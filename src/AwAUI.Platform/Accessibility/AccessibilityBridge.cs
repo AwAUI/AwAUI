@@ -203,6 +203,20 @@ public abstract class AccessibilityBridge
     /// <summary>接收一版语义树快照。平台桥应把它映射到原生无障碍元素。</summary>
     public abstract void Update(AccessibilitySnapshot snapshot);
 
+    /// <summary>
+    /// 当前是否有辅助技术需要接收更新。平台桥在没有客户端时返回 false，框架据此跳过语义树重建与推送；
+    /// 客户端出现后应通过 <see cref="SnapshotFactory"/> 拉取最新快照，或等待下一次布局完成时补推。
+    /// 默认 true（无头桥与测试桥保持每帧推送）。
+    /// </summary>
+    public virtual bool NeedsUpdates => true;
+
+    /// <summary>
+    /// 按需拉取一版最新快照（由框架在 <c>AccessibilityTree.ConnectBridge</c> 中设置，只可在 UI 线程调用）。
+    /// 平台桥在客户端首次连接（如 WM_GETOBJECT）时调用它，补齐此前因为 <see cref="NeedsUpdates"/> 为 false
+    /// 而跳过的更新。
+    /// </summary>
+    public Func<AccessibilitySnapshot>? SnapshotFactory { get; set; }
+
     /// <summary>辅助技术请求执行动作（在平台线程上触发；框架应封送到 UI 线程执行）。</summary>
     public event Action<AccessibilityActionRequest>? ActionRequested;
 
