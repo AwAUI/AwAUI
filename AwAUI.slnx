@@ -9,6 +9,7 @@
     <BuildType Name="B9Markup" />
   </Configurations>
   <Folder Name="/src/">
+    <Project Path="src/AwAUI/AwAUI.csproj" />
     <Project Path="src/AwAUI.Controls/AwAUI.Controls.csproj" />
     <Project Path="src/AwAUI.Controls.DataGrid/AwAUI.Controls.DataGrid.csproj" />
     <Project Path="src/AwAUI.Css/AwAUI.Css.csproj" />
@@ -23,6 +24,7 @@
     <Project Path="src/AwAUI.Mvvm/AwAUI.Mvvm.csproj" />
     <Project Path="src/AwAUI.Platform/AwAUI.Platform.csproj" />
     <Project Path="src/AwAUI.Render/AwAUI.Render.csproj" />
+    <Project Path="src/AwAUI.Scene/AwAUI.Scene.csproj" />
     <Project Path="src/AwAUI.Shadcn/AwAUI.Shadcn.csproj" />
     <Project Path="src/AwAUI.Svg/AwAUI.Svg.csproj" />
     <Project Path="src/AwAUI.Tailwind/AwAUI.Tailwind.csproj" />
@@ -48,15 +50,22 @@
     <Project Path="src/Markup/AwAUI.Markup.Generator/AwAUI.Markup.Generator.csproj" />
   </Folder>
   <Folder Name="/src/Rhi/">
+    <Project Path="src/Rhi/AwAUI.Rhi.D3D11/AwAUI.Rhi.D3D11.csproj" />
+    <Project Path="src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" />
     <Project Path="src/Rhi/AwAUI.Rhi.Metal/AwAUI.Rhi.Metal.csproj" />
+    <Project Path="src/Rhi/AwAUI.Rhi.WebGL/AwAUI.Rhi.WebGL.csproj" />
   </Folder>
   <Folder Name="/src/Windows/">
     <Project Path="src/Windows/AwAUI.Win32/AwAUI.Win32.csproj" />
   </Folder>
   <Folder Name="/src/tools/">
+    <Project Path="src/tools/AwAUI.Cli/AwAUI.Cli.csproj" />
     <Project Path="src/tools/AwAUI.Generators/AwAUI.Generators.csproj" />
     <Project Path="src/tools/CssPropertyGen/CssPropertyGen.csproj" />
     <Project Path="src/tools/UnicodeDataGen/UnicodeDataGen.csproj" />
+  </Folder>
+  <Folder Name="/templates/">
+    <Project Path="templates/AwAUI.Templates.csproj" />
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/BrowserDemo/BrowserDemo.csproj" />
@@ -74,6 +83,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AwAUI.ArchitectureTests/AwAUI.ArchitectureTests.csproj" />
+    <Project Path="tests/AwAUI.Cli.UnitTests/AwAUI.Cli.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Browser.Tests/AwAUI.Browser.Tests.csproj" />
     <Project Path="tests/AwAUI.Controls.UnitTests/AwAUI.Controls.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Controls.DataGrid.UnitTests/AwAUI.Controls.DataGrid.UnitTests.csproj" />
@@ -88,7 +98,12 @@
     <Project Path="tests/AwAUI.Markup.UnitTests/AwAUI.Markup.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Platform.UnitTests/AwAUI.Platform.UnitTests.csproj" />
     <Project Path="tests/AwAUI.RenderTests/AwAUI.RenderTests.csproj" />
+    <Project Path="tests/AwAUI.Scene.UnitTests/AwAUI.Scene.UnitTests.csproj" />
+    <Project Path="tests/AwAUI.Rhi.D3D11.Tests/AwAUI.Rhi.D3D11.Tests.csproj" />
+    <Project Path="tests/AwAUI.Rhi.Gles.Tests/AwAUI.Rhi.Gles.Tests.csproj" />
     <Project Path="tests/AwAUI.Rhi.Metal.Tests/AwAUI.Rhi.Metal.Tests.csproj" />
+    <Project Path="tests/AwAUI.Win32.Smoke/AwAUI.Win32.Smoke.csproj" />
+    <Project Path="tests/AwAUI.X11.Smoke/AwAUI.X11.Smoke.csproj" />
     <Project Path="tests/AwAUI.Samples.Tests/AwAUI.Samples.Tests.csproj" />
     <Project Path="tests/AwAUI.Svg.UnitTests/AwAUI.Svg.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Tailwind.UnitTests/AwAUI.Tailwind.UnitTests.csproj" />

@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    AwAUI 元包（design/15「使用方看到的包」）：聚合核心运行时、默认渲染器、文本栈、标准控件与 Fluent 主题。
+    本身不包含 lib 程序集，只通过 ProjectReference（PrivateAssets=none / IncludeAssets=all）把依赖写进 nuspec。
+    Shadcn、DataGrid、DevTools 等按需单独引用；桌面平台包用 AwAUI.Desktop，标记编译用 AwAUI.Markup。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI</RootNamespace>
+    <!-- 元包没有自己的程序集 -->
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <Description>AwAUI metapackage: core runtime, default software renderer, text stack, standard controls, and the Fluent theme.</Description>
+    <!--
+      只有依赖、没有 lib/ref 程序集的元包会触发 NU5128（依赖组没有对应的 lib/ref 目标框架）。
+      这是元包的正常形态（design/15「使用方看到的包」），因此按 NuGet 的建议在项目内关闭该警告。
+    -->
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 核心运行时 -->
+    <ProjectReference Include="../AwAUI.Foundation/AwAUI.Foundation.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../AwAUI.Graphics/AwAUI.Graphics.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../AwAUI.Imaging/AwAUI.Imaging.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../AwAUI.Unicode/AwAUI.Unicode.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../AwAUI.Text/AwAUI.Text.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../AwAUI.Css/AwAUI.Css.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../AwAUI.Layout/AwAUI.Layout.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../AwAUI.Platform/AwAUI.Platform.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../AwAUI.Svg/AwAUI.Svg.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../AwAUI.UI/AwAUI.UI.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <!-- 默认渲染器 -->
+    <ProjectReference Include="../AwAUI.Render/AwAUI.Render.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <!-- 控件与默认主题 -->
+    <ProjectReference Include="../AwAUI.Controls/AwAUI.Controls.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../AwAUI.Themes.Fluent/AwAUI.Themes.Fluent.csproj" PrivateAssets="none" IncludeAssets="all" />
+  </ItemGroup>
+</Project>

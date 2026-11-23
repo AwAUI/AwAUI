@@ -5,6 +5,7 @@
     <ProjectReference Include="../../src/AwAUI.Graphics/AwAUI.Graphics.csproj" />
     <ProjectReference Include="../../src/AwAUI.Imaging/AwAUI.Imaging.csproj" />
     <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Scene/AwAUI.Scene.csproj" />
     <ProjectReference Include="../../src/AwAUI.Platform/AwAUI.Platform.csproj" />
     <ProjectReference Include="../../src/Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
     <ProjectReference Include="../../src/MacOS/AwAUI.MacOS/AwAUI.MacOS.csproj" />
@@ -24,6 +25,8 @@
     <ProjectReference Include="../../src/AwAUI.Controls.DataGrid/AwAUI.Controls.DataGrid.csproj" />
     <ProjectReference Include="../../src/AwAUI.Mvvm/AwAUI.Mvvm.csproj" />
     <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.Metal/AwAUI.Rhi.Metal.csproj" />
+    <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.D3D11/AwAUI.Rhi.D3D11.csproj" />
+    <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" />
     <ProjectReference Include="../../src/Markup/AwAUI.Markup.Compiler/AwAUI.Markup.Compiler.csproj" />
   </ItemGroup>
 </Project>

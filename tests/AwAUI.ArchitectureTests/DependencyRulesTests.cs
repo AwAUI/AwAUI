@@ -12,6 +12,8 @@ public class DependencyRulesTests
         ["AwAUI.Graphics"] = new[] { "AwAUI.Foundation" },
         ["AwAUI.Imaging"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics" },
         ["AwAUI.Render"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics" },
+        // design/18：场景与合成器位于 UI 与渲染后端之间；软件合成复用 Render 的光栅与后端
+        ["AwAUI.Scene"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Render" },
         ["AwAUI.Platform"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics" },
         ["AwAUI.Headless"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
         ["AwAUI.MacOS"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
@@ -39,9 +41,12 @@ public class DependencyRulesTests
         ["AwAUI.Mvvm"] = new[] { "AwAUI.UI" },
         // design/15：RHI 抽象与 GPU 后端在 AwAUI.Render（Rhi/、Gpu/），各图形 API 的实现是 src/Rhi 下的独立程序集
         ["AwAUI.Rhi.Metal"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Render" },
+        // D3D11（Windows）与 GLES3/EGL（X11 / Wayland / Android）：与 Metal 相同的依赖面。WebGL2 只有 net10.0-browser 目标，不在此加载。
+        ["AwAUI.Rhi.D3D11"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Render" },
+        ["AwAUI.Rhi.Gles"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Render" },
         // 桌面组合根（design/01 规则 5、design/15）：按构建目标只引用一个平台后端（AwAUIDesktopTargetOS），
         // 允许列表列出全部可能项，实际依赖图里只有一个。
-        ["AwAUI.Desktop"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Text", "AwAUI.Render", "AwAUI.UI", "AwAUI.MacOS", "AwAUI.Win32", "AwAUI.X11" },
+        ["AwAUI.Desktop"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Text", "AwAUI.Render", "AwAUI.UI", "AwAUI.MacOS", "AwAUI.Win32", "AwAUI.X11", "AwAUI.Rhi.Metal", "AwAUI.Rhi.D3D11", "AwAUI.Rhi.Gles" },
     };
 
     public static IEnumerable<object[]> Assemblies => Allowed.Keys.Select(k => new object[] { k });
@@ -89,6 +94,10 @@ public class DependencyRulesTests
             // design/24：Android / Wayland 的 EGL 窗口表面能力（GLES RHI 查询，平台层不引用渲染实现）
             "AwAUI.Graphics.IAndroidWindowSurface",
             "AwAUI.Graphics.IWlEglSurface",
+            // design/02：D3D11 / GLES(X11) / WebGL2 的窗口表面能力，同上
+            "AwAUI.Graphics.IWin32WindowSurface",
+            "AwAUI.Graphics.IX11WindowSurface",
+            "AwAUI.Graphics.IWebCanvasSurface",
             "AwAUI.Platform.IWindowEvents",
             // design/04「IME」：由框架（UI 的可编辑元素）实现、平台只调用的文本输入客户端，与 IWindowEvents 同类
             "AwAUI.Platform.ITextInputClient",
@@ -104,6 +113,8 @@ public class DependencyRulesTests
             "AwAUI.Platform.IWindowStateEvents",
             // design/24：移动端的内存压力回调，同样用 Events as 查询
             "AwAUI.Platform.IWindowMemoryPressureEvents",
+            // design/04「拖放」：窗口作为拖放目标的可选回调，同样用 Events as 查询
+            "AwAUI.Platform.IWindowDragDropEvents",
             // design/23、24：MVVM 绑定目标与值转换器是小而稳定的能力契约，与 WPF 的 IValueConverter 对应
             "AwAUI.Mvvm.IBindingTarget",
             "AwAUI.Mvvm.IValueConverter",

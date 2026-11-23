@@ -38,6 +38,14 @@ jobs:
         with:
           name: x11-frame
           path: artifacts/x11-frame.png
+      # X11 后端冒烟：窗口生命周期、MIT-SHM / XPutImage 呈现与像素读回、XTest 输入、
+      # 剪贴板、所有者 / 模态窗口、托盘。真实 X 服务器（Xvfb）上运行，失败即 CI 失败。
+      - name: X11 backend smoke test
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y libxtst6
+          timeout 120 xvfb-run -a -s "-screen 0 1280x1024x24" \
+            dotnet tests/AwAUI.X11.Smoke/bin/Release/net10.0/AwAUI.X11.Smoke.dll
       # Win32 后端的第一次真实运行：Windows 托管运行器有交互式桌面会话
       - name: Win32 window smoke test
         if: runner.os == 'Windows'
