@@ -32,10 +32,15 @@ internal sealed class ShadowRasterizer
     // ---------------------------------------------------------------- 结果缓存
 
     /// <summary>
-    /// 缓存的蒙版总量上限（浮点数个数，约 4 MB）。超过上限的单个蒙版不缓存；放不下时淘汰最久未用的项。
+    /// 缓存的蒙版总量上限（浮点数个数，约 16 MB）。超过上限的单个蒙版不缓存；放不下时淘汰最久未用的项。
     /// 缓存的蒙版由多次 <see cref="Compute"/> 共享，调用方只读。
+    /// <para>
+    /// 蒙版大小随设备像素面积增长：高 DPI（2x）下一张卡片阴影就有几十万像素，4 MB 只放得下两三张，
+    /// 一次重绘里阴影超过这个数量时每帧都会全部重算（缓存抖动）。上限按「高 DPI 下一屏的几张卡片」取值，
+    /// 常规 DPI 的实际占用仍只与阴影数量成正比。
+    /// </para>
     /// </summary>
-    internal const int MaxCachedFloats = 1 << 20;
+    internal const int MaxCachedFloats = 1 << 22;
     const int MaxCacheEntries = 16;
 
     readonly struct CacheKey : IEquatable<CacheKey>

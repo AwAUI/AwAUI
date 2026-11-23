@@ -430,6 +430,26 @@ internal sealed partial class RasterContext
             return;
         }
         if (!RectArea(rect, aa, out var dev, out var area)) return;
+        // 不透明纯色、像素对齐、无蒙版裁剪：整行直接写像素，跳过逐像素覆盖率与混合。
+        // 背景铺满、卡片底色这类大面积矩形填充是软件后端的常见热点（整屏 4 个通道的覆盖率乘法）。
+        if (_state.Clip.Mask is null && brush is null
+            && paint.BlendMode is BlendMode.SrcOver or BlendMode.Src
+            && IsInt(dev.Left) && IsInt(dev.Top) && IsInt(dev.Right) && IsInt(dev.Bottom))
+        {
+            var p = Shader.Premultiply(paint.Color);
+            if (paint.BlendMode == BlendMode.Src || p.W >= 1f)
+            {
+                // Src 直接写预乘颜色（覆盖率视为 1）；SrcOver 只有在完全不透明时才与 Src 等价
+                byte r = ToByte(p.X), g = ToByte(p.Y), b = ToByte(p.Z);
+                byte a = paint.BlendMode == BlendMode.Src ? ToByte(p.W) : (byte)255;
+                if (_surface.Bitmap.Format == PixelFormat.Bgra8888) (r, b) = (b, r);
+                int rowBytes = area.Width * 4;
+                int offset = (area.X - _surface.OffsetX) * 4;
+                for (int y = area.Y; y < area.Bottom; y++)
+                    Kernels.FillPixels(_surface.Bitmap.GetRow(y - _surface.OffsetY).Slice(offset, rowBytes), r, g, b, a);
+                return;
+            }
+        }
         var sink = PrepareSink(paint, brush);
         if (sink == null) return;
         RectCoverage(dev, area, sink);

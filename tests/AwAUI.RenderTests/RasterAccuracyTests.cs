@@ -6,6 +6,8 @@ namespace AwAUI.RenderTests;
 /// <summary>光栅化的定量正确性：覆盖率是精确面积，而不是看起来差不多。</summary>
 public class RasterAccuracyTests
 {
+    static Color C(string hex) => Color.Parse(hex);
+
     static Bitmap RenderBlackOnTransparent(Action<DrawingContext> draw, int w, int h)
     {
         var dc = new DrawingContext();
@@ -42,6 +44,39 @@ public class RasterAccuracyTests
         for (int y = 0; y < 10; y++)
             for (int x = 0; x < 12; x++)
                 Assert.InRange(Alpha(fast, x, y) - Alpha(path, x, y), -1.5f / 255, 1.5f / 255);
+    }
+
+    [Fact]
+    public void Opaque_pixel_aligned_rect_writes_the_same_bytes_as_the_path_rasterizer()
+    {
+        // 不透明纯色 + 像素对齐 + 无蒙版裁剪：走整行直接写像素的快速路径（跳过逐像素覆盖率与混合）
+        var r = new Rect(3, 2, 8, 5);
+        var paint = new Paint(C("#3366cc"));
+        using var fast = Golden.Render(new DrawingContext().Let(dc => dc.FillRect(r, paint)), 16, 12, 1, Color.White);
+        using var path = Golden.Render(new DrawingContext().Let(dc => dc.FillPath(VectorPath.FromRect(r), paint)), 16, 12, 1, Color.White);
+        Assert.Equal(path.ToRgbaUnpremultiplied(), fast.ToRgbaUnpremultiplied());
+    }
+
+    [Fact]
+    public void Src_blend_rect_writes_source_even_when_translucent()
+    {
+        // BlendMode.Src 与覆盖率无关：半透明颜色也直接写预乘值，快速路径必须与通用路径一致
+        var r = new Rect(2, 2, 6, 6);
+        var paint = new Paint(C("#ff000080"), BlendMode.Src);
+        using var fast = Golden.Render(new DrawingContext().Let(dc => dc.FillRect(r, paint)), 10, 10, 1, Color.White);
+        using var path = Golden.Render(new DrawingContext().Let(dc => dc.FillPath(VectorPath.FromRect(r), paint)), 10, 10, 1, Color.White);
+        Assert.Equal(path.ToRgbaUnpremultiplied(), fast.ToRgbaUnpremultiplied());
+    }
+
+    [Fact]
+    public void Translucent_SrcOver_rect_still_blends_with_the_backdrop()
+    {
+        // 半透明 SrcOver 不满足快速路径（它只能直接写不透明颜色），结果与通用路径一致
+        var r = new Rect(2, 2, 6, 6);
+        var paint = new Paint(C("#00000080"));
+        using var fast = Golden.Render(new DrawingContext().Let(dc => dc.FillRect(r, paint)), 10, 10, 1, C("#ffffff"));
+        using var path = Golden.Render(new DrawingContext().Let(dc => dc.FillPath(VectorPath.FromRect(r), paint)), 10, 10, 1, C("#ffffff"));
+        Assert.Equal(path.ToRgbaUnpremultiplied(), fast.ToRgbaUnpremultiplied());
     }
 
     [Theory]
