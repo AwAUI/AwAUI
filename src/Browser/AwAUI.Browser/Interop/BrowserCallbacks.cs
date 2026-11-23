@@ -79,6 +79,26 @@ internal static partial class BrowserCallbacks
     [JSExport]
     internal static string? OnCopy(int handle, bool cut) => Find(handle)?.HandleCopy(cut);
 
+    // ---------------------------------------------------------------- 拖放 / 系统偏好
+
+    /// <summary>
+    /// HTML5 拖放目标事件。种类见 <see cref="BrowserDragCodec"/>：0 进入、1 悬停、2 离开、3 放下。
+    /// 进入 / 悬停只送格式列表；放下时送完整数据（文件已注册在 JS 文件表中，按 BrowserStorageCodec 编码）。
+    /// 返回要设置的 <c>dataTransfer.dropEffect</c>（"none" 表示拒绝，JS 不调用 preventDefault）。
+    /// </summary>
+    [JSExport]
+    internal static string OnDrag(int handle, int kind, double offsetX, double offsetY, string? effectAllowed, int modifiers,
+        string? formats, string? text, string? html, string? uriList, string? custom, string? files) =>
+        Find(handle)?.HandleDrag(kind, offsetX, offsetY, effectAllowed, modifiers, formats, text, html, uriList, custom, files) ?? "none";
+
+    /// <summary>系统外观 / 减少动态效果偏好变化：0 = 深色外观，1 = 减少动态效果。</summary>
+    [JSExport]
+    internal static void OnPreference(int kind, bool value) => BrowserPlatform.Current?.Preferences.HandleChange(kind, value);
+
+    /// <summary>强制颜色 / 对比度媒体查询变化：重新读取平台设置（<see cref="BrowserPlatform.Settings"/>）。</summary>
+    [JSExport]
+    internal static void OnPlatformSettingsChanged() => BrowserPlatform.Current?.BrowserSettings.Refresh();
+
     // ---------------------------------------------------------------- 影子 ARIA DOM
 
     static BrowserAccessibilityBridge? A11y(int handle) => Find(handle)?.Accessibility as BrowserAccessibilityBridge;

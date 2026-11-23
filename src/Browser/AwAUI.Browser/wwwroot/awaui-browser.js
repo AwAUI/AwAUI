@@ -11,7 +11,9 @@
 
 const POINTER_DOWN = 0, POINTER_UP = 1, POINTER_MOVE = 2, POINTER_ENTER = 3, POINTER_LEAVE = 4, POINTER_CANCEL = 5;
 const COMPOSITION_START = 0, COMPOSITION_UPDATE = 1, COMPOSITION_END = 2;
-const FLAG_PREVENT_CONTEXT_MENU = 1, FLAG_COALESCED = 2, FLAG_PAUSE_OFFSCREEN = 4;
+// 拖放事件种类（与 C# Translation/BrowserDragCodec.cs 一致）
+const DRAG_ENTER = 0, DRAG_OVER = 1, DRAG_LEAVE = 2, DRAG_DROP = 3;
+const FLAG_PREVENT_CONTEXT_MENU = 1, FLAG_COALESCED = 2, FLAG_PAUSE_OFFSCREEN = 4, FLAG_WEBGL = 8;
 const ATTACH_ALREADY = -1, ATTACH_NO_CONTEXT = -2;
 // AppLifecycle 的数值（与 AwAUI.Platform.AppLifecycle 一致）
 const LIFECYCLE_ACTIVE = 1, LIFECYCLE_INACTIVE = 2, LIFECYCLE_BACKGROUND = 3, LIFECYCLE_FOREGROUND = 4;
@@ -29,6 +31,8 @@ const A11Y_LIVE_OFF = 0, A11Y_LIVE_POLITE = 1, A11Y_LIVE_ASSERTIVE = 2;
 let runtime = null;
 let cb = null; // C# 的 BrowserCallbacks
 const windows = new Map(); // 句柄 → 窗口的 DOM 状态
+// 句柄 → canvas 元素；AwAUI.Rhi.WebGL 的 JS 模块据此按句柄找到 WebGL opt-in 的 canvas（见 attachCanvas）。
+const canvasRegistry = globalThis.__awauiCanvases ?? (globalThis.__awauiCanvases = new Map());
 let canvasCounter = 0;
 let screensWatching = false;
 let resolutionQuery = null, resolutionListener = null;
@@ -112,13 +116,17 @@ export function attachCanvas(handle, canvasId, transparent, flags) {
     if (!canvas || String(canvas.tagName).toUpperCase() !== 'CANVAS') return null;
     for (const other of windows.values()) if (other.canvas === canvas) return [ATTACH_ALREADY];
     let ctx = null;
-    try {
-        // 已有 WebGL / bitmaprenderer 上下文时返回 null；transferControlToOffscreen 之后抛 InvalidStateError
-        ctx = canvas.getContext('2d', { alpha: !!transparent });
-    } catch { /* 视为取不到 */ }
-    if (!ctx) return [ATTACH_NO_CONTEXT];
-    // 页面先以别的 alpha 选项取过 2D 上下文时，getContext 返回已有的上下文而忽略新选项：以实际值为准
-    const alpha = typeof ctx.getContextAttributes === 'function' ? ctx.getContextAttributes().alpha !== false : !!transparent;
+    const wantWebGL = (flags & FLAG_WEBGL) !== 0;
+    if (!wantWebGL) {
+        try {
+            // 已有 WebGL / bitmaprenderer 上下文时返回 null；transferControlToOffscreen 之后抛 InvalidStateError
+            ctx = canvas.getContext('2d', { alpha: !!transparent });
+        } catch { /* 视为取不到 */ }
+        if (!ctx) return [ATTACH_NO_CONTEXT];
+    }
+    // 页面先以别的 alpha 选项取过 2D 上下文时，getContext 返回已有的上下文而忽略新选项：以实际值为准。
+    // WebGL 模式下上下文稍后由 AwAUI.Rhi.WebGL 创建，透明度以请求值为准。
+    const alpha = ctx && typeof ctx.getContextAttributes === 'function' ? ctx.getContextAttributes().alpha !== false : !!transparent;
 
     const abort = new AbortController();
     const signal = abort.signal;
@@ -134,6 +142,8 @@ export function attachCanvas(handle, canvasId, transparent, flags) {
         a11y: null,
     };
     windows.set(handle, w);
+    // 供 AwAUI.Rhi.WebGL 的 JS 模块按句柄找到同一个 canvas（WebGL opt-in 时使用；2D 路径不读取它）
+    canvasRegistry.set(handle, canvas);
 
     // 浏览器不再自行处理 canvas 上的平移 / 缩放 / 选择文本：手势与滚动由框架实现（design/09 touch-action）
     canvas.style.touchAction = 'none';
@@ -145,6 +155,7 @@ export function attachCanvas(handle, canvasId, transparent, flags) {
     w.input = createProxyInput(w, signal);
     applyTextInput(w);
     attachPointer(w, flags, signal);
+    attachDragDrop(w, signal);
     attachResize(w);
     if (flags & FLAG_PAUSE_OFFSCREEN && typeof IntersectionObserver === 'function') {
         w.intersectionObserver = new IntersectionObserver((entries) => {
@@ -168,6 +179,7 @@ export function detach(handle, removeCanvas) {
     const w = windows.get(handle);
     if (!w) return;
     windows.delete(handle);
+    canvasRegistry.delete(handle);
     disposeA11y(w);
     if (w.raf) cancelAnimationFrame(w.raf);
     w.abort.abort();
@@ -203,6 +215,8 @@ export function cancelFrame(handle) {
 export function present(handle, address, width, height) {
     const w = windows.get(handle);
     if (!w) return 0;
+    // WebGL 窗口（或上下文已被 WebGL 占用）没有 2D 上下文：软件呈现没有可画的表面
+    if (!w.ctx) return 0;
     const t0 = performance.now();
     const buffer = runtime.localHeapViewU8().buffer;
     if (w.image === null || w.imageBuffer !== buffer || w.imagePtr !== address || w.image.width !== width || w.image.height !== height) {
@@ -221,6 +235,17 @@ export function present(handle, address, width, height) {
 export function setCursor(handle, css) {
     const w = windows.get(handle);
     if (w) w.canvas.style.cursor = css;
+}
+
+// WebGL opt-in 窗口的软件回退：attachCanvas 在 WebGL 模式下不取 2D 上下文，这里在第一次软件呈现时补取。
+// canvas 已经是 WebGL 上下文时 getContext('2d') 返回 null，返回 false（此后调用方每帧跳过呈现）。
+export function ensure2DContext(handle, transparent) {
+    const w = windows.get(handle);
+    if (!w) return false;
+    if (w.ctx) return true;
+    try { w.ctx = w.canvas.getContext('2d', { alpha: !!transparent }); }
+    catch { w.ctx = null; }
+    return !!w.ctx;
 }
 
 // ------------------------------------------------------------------ 窗口状态、焦点、安全区
@@ -343,6 +368,68 @@ export function watchScreens() {
     }
 }
 
+// ------------------------------------------------------------------ 系统偏好 / 平台设置
+
+let preferenceQueries = null; // { dark, reduced }
+let platformSettingQueries = null; // { forced, contrast }
+
+function mediaQuery(query) {
+    try { return typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia(query) : null; } catch { return null; }
+}
+
+function onMediaChange(mq, listener) {
+    if (mq && typeof mq.addEventListener === 'function') mq.addEventListener('change', listener);
+}
+
+// 外观（prefers-color-scheme: dark）与减少动态效果。页面级共享；返回 [深色 0/1, 减少动态效果 0/1]。
+export function preferencesInit() {
+    const dark = mediaQuery('(prefers-color-scheme: dark)');
+    const reduced = mediaQuery('(prefers-reduced-motion: reduce)');
+    if (!preferenceQueries) {
+        preferenceQueries = { dark, reduced };
+        onMediaChange(dark, () => { try { cb.OnPreference(0, !!dark.matches); } catch { /* 运行时已卸载 */ } });
+        onMediaChange(reduced, () => { try { cb.OnPreference(1, !!reduced.matches); } catch { /* 运行时已卸载 */ } });
+    }
+    return [dark && dark.matches ? 1 : 0, reduced && reduced.matches ? 1 : 0];
+}
+
+// 强制颜色 / 对比度与 CSS 系统色 AccentColor。编码 "高对比 0/1|强调色可用 0/1|CSS 颜色"，
+// 由 C# 的 BrowserPreferenceCodec 解析（AccentColor 的颜色格式因浏览器而异）。
+function readPlatformSettings() {
+    const forced = platformSettingQueries ? platformSettingQueries.forced : mediaQuery('(forced-colors: active)');
+    const contrast = platformSettingQueries ? platformSettingQueries.contrast : mediaQuery('(prefers-contrast: more)');
+    const highContrast = !!((forced && forced.matches) || (contrast && contrast.matches));
+    let supported = false, color = '';
+    try {
+        const css = globalThis.CSS;
+        if (css && typeof css.supports === 'function' && css.supports('color', 'AccentColor')
+            && typeof globalThis.getComputedStyle === 'function' && typeof document.createElement === 'function') {
+            const probe = document.createElement('div');
+            probe.style.color = 'AccentColor';
+            probe.style.display = 'none';
+            document.body.appendChild(probe);
+            try { color = globalThis.getComputedStyle(probe).color || ''; } finally { probe.remove(); }
+            supported = color.length > 0;
+        }
+    } catch { supported = false; color = ''; }
+    return `${highContrast ? 1 : 0}|${supported ? 1 : 0}|${color}`;
+}
+
+export function platformSettingsRead() { return readPlatformSettings(); }
+
+// 登记媒体查询监听并返回当前设置；变化经 OnPlatformSettingsChanged 让 C# 重新读取。
+export function platformSettingsInit() {
+    if (!platformSettingQueries) {
+        const forced = mediaQuery('(forced-colors: active)');
+        const contrast = mediaQuery('(prefers-contrast: more)');
+        platformSettingQueries = { forced, contrast };
+        const notify = () => { try { cb.OnPlatformSettingsChanged(); } catch { /* 运行时已卸载 */ } };
+        onMediaChange(forced, notify);
+        onMediaChange(contrast, notify);
+    }
+    return readPlatformSettings();
+}
+
 // ------------------------------------------------------------------ 尺寸、DPR、可见性
 
 function attachResize(w) {
@@ -435,6 +522,76 @@ function attachPointer(w, flags, signal) {
         cb.OnWheel(w.handle, e.clientX - r.left, e.clientY - r.top, r.width, r.height, e.deltaX, e.deltaY, e.deltaMode,
             legacy, e.buttons, modifiers(e), e.timeStamp);
     }, { passive: false, signal });
+}
+
+// ------------------------------------------------------------------ HTML5 拖放目标
+
+// 已知格式：进入 / 悬停阶段只暴露格式，放下阶段 getData 才能读到内容（Web 的安全模型）。
+const DRAG_KNOWN_FORMATS = new Set(['text/plain', 'text/html', 'text/uri-list', 'Files']);
+
+// 放下时把 File 对象登记到与文件选择器相同的注册表，C# 侧据此构造 StorageFile（BrowserStorageCodec 编码）。
+function registerDroppedFiles(list) {
+    const lines = [];
+    if (!list) return '';
+    for (let i = 0; i < list.length; i++) {
+        const file = list[i];
+        if (!file) continue;
+        const size = typeof file.size === 'number' ? file.size : -1;
+        const type = file.type || '';
+        const name = file.name || 'file';
+        const id = ++storageCounter;
+        storageFiles.set(id, { kind: 'r', file, name, size, type, writable: false });
+        lines.push(encodeStorageEntry(id, name, size, type, false));
+    }
+    return lines.join(STORAGE_RECORD);
+}
+
+function readDragData(dt) {
+    const get = (type) => {
+        try { return (dt && typeof dt.getData === 'function' ? dt.getData(type) : '') || ''; } catch { return ''; }
+    };
+    const types = dt && dt.types ? Array.from(dt.types) : [];
+    const records = [];
+    for (const type of types) {
+        if (DRAG_KNOWN_FORMATS.has(type)) continue;
+        const value = get(type);
+        if (value) records.push(encodeURIComponent(type) + STORAGE_FIELD + encodeURIComponent(value));
+    }
+    return {
+        text: get('text/plain'), html: get('text/html'), uris: get('text/uri-list'),
+        custom: records.join(STORAGE_RECORD), files: registerDroppedFiles(dt && dt.files),
+    };
+}
+
+function attachDragDrop(w, signal) {
+    const canvas = w.canvas;
+    const send = (kind, e, full) => {
+        const dt = e.dataTransfer;
+        const r = canvas.getBoundingClientRect();
+        const types = dt && dt.types ? Array.from(dt.types) : [];
+        const effectAllowed = dt && typeof dt.effectAllowed === 'string' ? dt.effectAllowed : 'uninitialized';
+        // 进入 / 悬停不读内容；放下时读完整数据（含文件注册）
+        const data = full ? readDragData(dt) : { text: '', html: '', uris: '', custom: '', files: '' };
+        const effect = cb.OnDrag(w.handle, kind, e.clientX - r.left, e.clientY - r.top, effectAllowed, modifiers(e),
+            types.join(STORAGE_FIELD), data.text, data.html, data.uris, data.custom, data.files);
+        return { effect: typeof effect === 'string' && effect.length > 0 ? effect : 'none', dt };
+    };
+    const on = (type, kind, full) => canvas.addEventListener(type, (e) => {
+        if (kind === DRAG_LEAVE) {
+            cb.OnDrag(w.handle, DRAG_LEAVE, 0, 0, 'uninitialized', 0, '', '', '', '', '', '');
+            return;
+        }
+        const { effect, dt } = send(kind, e, full);
+        // 拒绝时不阻止默认行为：文件拖进页面时浏览器仍可执行自己的默认动作。
+        if (effect !== 'none') {
+            e.preventDefault();
+            if (dt) { try { dt.dropEffect = effect; } catch { /* 只读或事件已结束 */ } }
+        }
+    }, { signal });
+    on('dragenter', DRAG_ENTER, false);
+    on('dragover', DRAG_OVER, false);
+    on('dragleave', DRAG_LEAVE, false);
+    on('drop', DRAG_DROP, true);
 }
 
 // ------------------------------------------------------------------ 键盘、文本、输入法、剪贴板

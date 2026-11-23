@@ -20,7 +20,7 @@ namespace AwAUI.Browser;
 /// 加 devicePixelRatio 变化监听，见 <see cref="CanvasMetrics"/>。
 /// </para>
 /// </summary>
-public sealed class BrowserWindow : WindowImpl, ITextInputSink
+public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurface
 {
     readonly BrowserPlatform _platform;
     readonly BrowserWindowOptions _options;
@@ -70,6 +70,12 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink
 
     /// <summary>JS 端识别该窗口的句柄。</summary>
     public int Handle { get; }
+
+    /// <summary>
+    /// 表面能力 <see cref="IWebCanvasSurface"/>：WebGL2 RHI 用这个编号在 JS 侧找到同一个 canvas。
+    /// 窗口关闭 / canvas 分离后为 0。
+    /// </summary>
+    public int CanvasHandle => _closed ? 0 : Handle;
 
     /// <summary>canvas 元素的 id。</summary>
     public string CanvasId { get; }
@@ -250,6 +256,7 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink
         _closed = true;
         if (_scheduler.Close()) BrowserInterop.CancelFrame(Handle);
         _composition.Reset();
+        _accessibility?.Dispose();
         BrowserInterop.Detach(Handle, _options.OwnsCanvas);
         _platform.Remove(this);
         Events?.OnClosed();
@@ -288,16 +295,45 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink
         if (!_closed) BrowserInterop.Focus(Handle);
     }
 
-    public override T? GetFeature<T>() where T : class => this as T ?? TextInput as T;
+    public override T? GetFeature<T>() where T : class
+    {
+        if (this is T self) return self;
+        if (TextInput is T input) return input;
+        // 系统的浅色 / 深色与减少动态效果偏好由页面级 matchMedia 决定，平台共享一个实例。
+        if (typeof(T) == typeof(IAppearancePreference) || typeof(T) == typeof(IReducedMotionPreference))
+            return _platform.Preferences as T;
+        return null;
+    }
 
     /// <summary>文本输入客户端（获得焦点的可编辑元素）；没有时为 null。</summary>
     ITextInputClient? Client => TextInput.Client;
 
     // ---------------------------------------------------------------- 呈现
 
+    /// <summary>
+    /// WebGL opt-in 窗口的软件回退：附加时没有取 2D 上下文（否则 WebGL 取不到上下文）。若 WebGL 设备创建失败，
+    /// 第一次软件呈现时再取 2D 上下文——只要 WebGL 上下文从未成功创建，canvas 仍可切换为 2D。
+    /// 返回 false 表示 canvas 已经是 WebGL 上下文（不能再用 2D 呈现）。
+    /// </summary>
+    bool EnsureSoftwarePresentation()
+    {
+        if (_softwareContext == 0)
+        {
+            bool ready;
+            try { ready = BrowserInterop.Ensure2DContext(Handle, _alpha); }
+            catch (Exception e) when (e is not OutOfMemoryException) { ready = false; }
+            _softwareContext = ready ? (sbyte)1 : (sbyte)-1;
+        }
+        return _softwareContext > 0;
+    }
+
+    /// <summary>0 = 尚未尝试取 2D 上下文，1 = 可用，-1 = canvas 已属于 WebGL（软件回退不可用）。</summary>
+    sbyte _softwareContext;
+
     internal void Present(Bitmap framebuffer)
     {
         if (_closed) return;
+        if (_options.WebGL && !EnsureSoftwarePresentation()) return;
         var source = framebuffer;
         // 以 2D 上下文的实际 alpha 为准（页面可能先以 alpha: true 取过上下文，见 AttachResult.Alpha）
         if (_alpha) source = _surface.Unpremultiplied(framebuffer);
@@ -338,6 +374,56 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink
         if (_closed) return;
         var e = PointerTranslator.TranslateWheel(sample, ClientSize);
         Events?.OnPointer(e);
+    }
+
+    /// <summary>
+    /// 2D 上下文是否真的带 alpha（页面先以 <c>alpha: true</c> 取过上下文时，即使窗口请求不透明也为 true）。
+    /// <see cref="WindowOptions.TransparentBackground"/> 映射为 canvas 的 alpha 选项；上下文已存在时由浏览器决定，
+    /// 无法表达时按不透明处理（透明背景被忽略）。
+    /// </summary>
+    public bool HasAlpha => _alpha;
+
+    /// <summary>
+    /// HTML5 拖放目标的一次事件（design/04「拖放」）。种类见 <see cref="BrowserDragCodec"/>；返回要设置的
+    /// <c>dataTransfer.dropEffect</c>。没有实现 <see cref="IWindowDragDropEvents"/> 时不接受拖放，返回 "none"。
+    /// 进入 / 悬停阶段 DOM 只暴露格式，放下时才有内容 —— 与 <see cref="RawDragEvent"/> 的约定一致。
+    /// </summary>
+    internal string HandleDrag(int kind, double offsetX, double offsetY, string? effectAllowed, int modifiers,
+        string? formats, string? text, string? html, string? uriList, string? custom, string? files)
+    {
+        if (_closed) return "none";
+        if (Events is not IWindowDragDropEvents dragDrop) return "none";
+
+        if (kind == BrowserDragCodec.LeaveKind)
+        {
+            dragDrop.OnDragLeave();
+            return "none";
+        }
+
+        var data = kind == BrowserDragCodec.DropKind
+            ? BrowserDragCodec.DecodeDrop(formats, text, html, uriList, custom)
+            : BrowserDragCodec.DecodeFormatOnly(formats);
+        if (kind == BrowserDragCodec.DropKind && !string.IsNullOrEmpty(files))
+        {
+            var entries = BrowserStorageCodec.Parse(files);
+            if (entries.Count > 0)
+            {
+                var list = new List<StorageFile>(entries.Count);
+                foreach (var entry in entries) list.Add(new BrowserStorageFile(entry));
+                data.Files = list;
+            }
+        }
+
+        var allowed = BrowserDragCodec.FromEffectAllowed(effectAllowed);
+        var e = new RawDragEvent(data, new Point((float)offsetX, (float)offsetY), allowed, BrowserDragCodec.ToModifiers(modifiers));
+        var chosen = kind switch
+        {
+            BrowserDragCodec.EnterKind => dragDrop.OnDragEnter(e),
+            BrowserDragCodec.OverKind => dragDrop.OnDragOver(e),
+            BrowserDragCodec.DropKind => dragDrop.OnDrop(e),
+            _ => DragDropEffects.None,
+        };
+        return BrowserDragCodec.ToDropEffectName(BrowserDragCodec.Sanitize(chosen, allowed));
     }
 
     internal bool HandleKey(bool down, string code, string key, int keyCode, int modifiers, bool repeat, bool composing, double timeMs)
@@ -571,6 +657,12 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink
         public override PixelSize Size => _owner._metrics.PixelSize;
         public override double Scale => _owner._metrics.Scale;
 
+        /// <summary>
+        /// 表面同时提供 <see cref="IFramebufferSurface"/>（软件呈现）与 <see cref="IWebCanvasSurface"/>（WebGL2）。
+        /// 后者由窗口实现；WebGL 后端通过它取得 canvas 句柄。
+        /// </summary>
+        public override T? GetFeature<T>() where T : class => this as T ?? _owner.GetFeature<T>();
+
         public ILockedFramebuffer Lock()
         {
             if (_owner._closed) throw new ObjectDisposedException(nameof(BrowserWindow));
@@ -586,8 +678,7 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink
         }
 
         /// <summary>透明 canvas：反预乘到暂存位图（ImageData 是非预乘的）。</summary>
-        public unsafe Bitmap Unpremultiplied(Bitmap source)
-        {
+        public unsafe Bitmap Unpremultiplied(Bitmap source)        {
             if (_staging == null || _staging.Size != source.Size)
             {
                 _staging?.Dispose();

@@ -46,6 +46,13 @@ internal static partial class BrowserInterop
     [JSImport("present", ModuleName)]
     public static partial double Present(int handle, int address, int width, int height);
 
+    /// <summary>
+    /// WebGL opt-in 窗口的软件回退：为 canvas 获取 2D 上下文（attachCanvas 在 WebGL 模式下跳过了它）。
+    /// 已有 WebGL 上下文时浏览器返回 null，此时返回 false（不能再用软件呈现）。
+    /// </summary>
+    [JSImport("ensure2DContext", ModuleName)]
+    public static partial bool Ensure2DContext(int handle, bool transparent);
+
     [JSImport("setCursor", ModuleName)]
     public static partial void SetCursor(int handle, string css);
 
@@ -181,6 +188,28 @@ internal static partial class BrowserInterop
     /// <summary>移除影子树与 DOM 监听器。</summary>
     [JSImport("a11yDetach", ModuleName)]
     public static partial void A11yDetach(int handle);
+
+    // ---------------------------------------------------------------- 系统偏好 / 平台设置
+
+    /// <summary>
+    /// 读取 <c>prefers-color-scheme: dark</c> 与 <c>prefers-reduced-motion: reduce</c>，并登记 change 监听
+    /// （变化经 <see cref="BrowserCallbacks.OnPreference"/> 回到 C#）。返回 [深色 0/1, 减少动态效果 0/1]。
+    /// </summary>
+    [JSImport("preferencesInit", ModuleName)]
+    [return: JSMarshalAs<JSType.Array<JSType.Number>>]
+    public static partial double[]? PreferencesInit();
+
+    /// <summary>
+    /// 读取 <c>forced-colors: active</c> / <c>prefers-contrast: more</c> 与 CSS 系统色 <c>AccentColor</c>，
+    /// 并登记 change 监听（变化经 <see cref="BrowserCallbacks.OnPlatformSettingsChanged"/> 通知 C#）。
+    /// 编码为 <c>"强制颜色(0/1)|强调色可用(0/1)|CSS 颜色"</c>，见 <see cref="BrowserPreferenceCodec"/>。
+    /// </summary>
+    [JSImport("platformSettingsInit", ModuleName)]
+    public static partial string? PlatformSettingsInit();
+
+    /// <summary>重新读取平台设置（不重复登记监听）；编码同 <see cref="PlatformSettingsInit"/>。</summary>
+    [JSImport("platformSettingsRead", ModuleName)]
+    public static partial string? PlatformSettingsRead();
 
     /// <summary>投递一次宏任务（MessageChannel），回调 <see cref="BrowserCallbacks.Drain"/>。</summary>
     [JSImport("scheduleDrain", ModuleName)]

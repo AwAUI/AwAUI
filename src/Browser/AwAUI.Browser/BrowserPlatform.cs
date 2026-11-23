@@ -28,6 +28,8 @@ public sealed class BrowserPlatform : PlatformBackend
     BrowserScreens? _screens;
     BrowserLauncher? _launcher;
     BrowserStorageProvider? _storage;
+    BrowserPreferences? _preferences;
+    BrowserPlatformSettings? _settings;
     int _nextHandle = 1;
 
     BrowserPlatform() { }
@@ -77,7 +79,8 @@ public sealed class BrowserPlatform : PlatformBackend
         _dispatcher.VerifyAccess();
         options ??= new BrowserWindowOptions();
         int handle = _nextHandle++;
-        int flags = (options.PreventContextMenu ? 1 : 0) | (options.UseCoalescedEvents ? 2 : 0) | (options.PauseWhenOffscreen ? 4 : 0);
+        int flags = (options.PreventContextMenu ? 1 : 0) | (options.UseCoalescedEvents ? 2 : 0) | (options.PauseWhenOffscreen ? 4 : 0)
+                    | (options.WebGL ? 8 : 0);
         var initial = AttachResult.Parse(BrowserInterop.AttachCanvas(handle, canvasId, options.Transparent, flags), options.Transparent);
         switch (initial.Status)
         {
@@ -99,7 +102,13 @@ public sealed class BrowserPlatform : PlatformBackend
         if (options is null) throw new ArgumentNullException(nameof(options));
         _dispatcher.VerifyAccess();
         string id = BrowserInterop.CreateCanvas(options.Size.Width, options.Size.Height);
-        var window = AttachCanvas(id, new BrowserWindowOptions { OwnsCanvas = true });
+        var window = AttachCanvas(id, new BrowserWindowOptions
+        {
+            OwnsCanvas = true,
+            // 透明背景：2D 上下文带 alpha；浏览器不支持 / 页面已用不透明上下文时由 AttachResult 按实际值处理，
+            // 此时 <see cref="BrowserWindow.HasAlpha"/> 为 false，透明被忽略（窗口仍不透明）。
+            Transparent = options.TransparentBackground,
+        });
         window.SetTitle(options.Title);
         window.ApplyOptions(options);
         return window;
@@ -120,7 +129,42 @@ public sealed class BrowserPlatform : PlatformBackend
     {
         // 与 macOS / Headless 一致：具体类型（BrowserClipboard、BrowserScreens……）也能取到。
         if (this is T self) return self;
-        return Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T;
+        var service = Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T;
+        if (service is not null) return service;
+        if (typeof(T) == typeof(IAppearancePreference) || typeof(T) == typeof(IReducedMotionPreference))
+            return Preferences as T;
+        if (typeof(T) == typeof(PlatformSettings)) return BrowserSettings as T;
+        return null;
+    }
+
+    /// <summary>系统外观与减少动态效果偏好（页面级 matchMedia；首次访问时建立监听）。</summary>
+    internal BrowserPreferences Preferences
+    {
+        get
+        {
+            if (_preferences is null)
+            {
+                var preferences = new BrowserPreferences();
+                preferences.Initialize();
+                _preferences = preferences;
+            }
+            return _preferences;
+        }
+    }
+
+    /// <summary>平台设置（强制颜色 / 对比度 / CSS 强调色；首次访问时建立监听）。</summary>
+    internal BrowserPlatformSettings BrowserSettings
+    {
+        get
+        {
+            if (_settings is null)
+            {
+                var settings = new BrowserPlatformSettings();
+                settings.Initialize();
+                _settings = settings;
+            }
+            return _settings;
+        }
     }
 
     /// <summary>浏览器只有一个逻辑显示器，见 <see cref="BrowserScreens"/>。</summary>
@@ -178,7 +222,8 @@ public sealed class BrowserWindowOptions
     /// <summary>
     /// canvas 是否透明（2D 上下文 alpha: true）。默认不透明：预乘帧缓冲可直接 putImageData；
     /// 透明时每帧多一遍反预乘。页面先以 alpha: true 取过该 canvas 的 2D 上下文时，浏览器返回那个已有的上下文，
-    /// 此时无论本选项如何都按透明处理。
+    /// 此时无论本选项如何都按透明处理。<see cref="WindowOptions.TransparentBackground"/> 经
+    /// <see cref="BrowserPlatform.CreateWindow"/> 映射到这里；上下文已存在且不透明时透明被忽略。
     /// </summary>
     public bool Transparent { get; set; }
 
@@ -196,4 +241,11 @@ public sealed class BrowserWindowOptions
 
     /// <summary>关闭窗口时从 DOM 移除 canvas（由 <see cref="BrowserPlatform.CreateWindow"/> 创建的 canvas）。</summary>
     internal bool OwnsCanvas { get; set; }
+
+    /// <summary>
+    /// 使用 WebGL2 GPU 渲染（opt-in，默认关闭，2D canvas 软件呈现保持不变）。为 true 时附加 canvas 不获取 2D 上下文——
+    /// WebGL 与 2D 上下文互斥，之后由 <c>AwAUI.Rhi.WebGL</c> 的 <c>WebGLRenderer.CreateAsync</c> 创建 WebGL2 上下文。
+    /// 若 WebGL 设备创建失败，第一次软件呈现时会再尝试获取 2D 上下文（只要 WebGL 上下文从未成功创建）。
+    /// </summary>
+    public bool WebGL { get; set; }
 }
