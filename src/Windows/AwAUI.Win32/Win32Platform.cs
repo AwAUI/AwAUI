@@ -30,13 +30,21 @@ public sealed unsafe class Win32Platform : PlatformBackend
     readonly Dictionary<IntPtr, Win32Window> _windowsByHandle = new();
     readonly List<Win32Window> _windows = new();
     readonly IntPtr _messageWindow;
+    readonly ushort _messageClass;
+    IntPtr _trayWindow;
     internal readonly IntPtr Instance;
     internal readonly ushort WindowClass;
     internal readonly Stopwatch Clock = Stopwatch.StartNew();
     Win32Window? _creating;
     bool _running;
+    bool _oleInitialized;
     readonly Win32AppearancePreference _appearance = new();
     readonly Win32ReducedMotionPreference _reducedMotion = new();
+    readonly Dictionary<int, Win32TrayIcon> _trayIcons = new();
+    int _nextTrayId;
+
+    /// <summary>OLE（STA）是否可用；不可用时拖放特性退化为 null / 拒绝。</summary>
+    internal bool OleAvailable { get; private set; }
 
     public Win32Platform()
     {
@@ -50,6 +58,7 @@ public sealed unsafe class Win32Platform : PlatformBackend
         var appIcon = User32.LoadIconW(IntPtr.Zero, new IntPtr(IDI_APPLICATION));
         WindowClass = RegisterClass(WindowClassName, CS_HREDRAW | CS_VREDRAW, User32.LoadCursorW(IntPtr.Zero, new IntPtr(IDC_ARROW)), appIcon);
         ushort messageClass = RegisterClass(MessageClassName, 0, IntPtr.Zero, IntPtr.Zero);
+        _messageClass = messageClass;
 
         // 先赋值 s_instance，窗口过程才能把消息路由到这里；仅消息窗口在创建期间的消息走 DefWindowProc
         s_instance = this;
@@ -61,6 +70,16 @@ public sealed unsafe class Win32Platform : PlatformBackend
             throw new InvalidOperationException($"CreateWindowExW (message window) failed, error {error}.");
         }
         _dispatcher = new Win32Dispatcher(_messageWindow);
+        // OLE 拖放要求窗口线程初始化 OLE（STA）；失败（例如线程已是 MTA）只关闭拖放能力。
+        try
+        {
+            _oleInitialized = Ole32.OleInitialize(IntPtr.Zero) >= 0;
+            OleAvailable = _oleInitialized;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            OleAvailable = false;
+        }
         RefreshPreferences();
     }
 
@@ -80,6 +99,8 @@ public sealed unsafe class Win32Platform : PlatformBackend
     Win32Screens? _screens;
     Win32StorageProvider? _storage;
     Win32Launcher? _launcher;
+    Win32PlatformSettings? _settings;
+    Win32TrayIconProvider? _trayProvider;
 
     /// <summary>系统剪贴板（文本、HTML、图片、文件）。</summary>
     public override Clipboard Clipboard => _clipboard ??= new Win32Clipboard(this);
@@ -98,7 +119,32 @@ public sealed unsafe class Win32Platform : PlatformBackend
         // 与 macOS / Headless 一致：具体类型（Win32Screens、Win32Clipboard……）也能取到，
         // 调用方不必知道服务属性声明成哪个抽象类型。
         if (this is T self) return self;
+        if (typeof(T) == typeof(PlatformSettings))
+            return (T)(object)(_settings ??= new Win32PlatformSettings());
+        if (typeof(T) == typeof(TrayIconProvider))
+            return (T)(object)(_trayProvider ??= new Win32TrayIconProvider(this));
         return Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T;
+    }
+
+    /// <summary>平台设置缓存；尚未创建时为 null（窗口收到系统设置消息时不强行创建）。</summary>
+    internal Win32PlatformSettings? SettingsOrNull => _settings;
+
+    /// <summary>托盘图标登记：返回进程内唯一的图标 ID（回调消息的 wParam）。</summary>
+    internal int RegisterTrayIcon(Win32TrayIcon icon)
+    {
+        int id = ++_nextTrayId;
+        _trayIcons[id] = icon;
+        return id;
+    }
+
+    internal void UnregisterTrayIcon(int id) => _trayIcons.Remove(id);
+
+    /// <summary>消息窗口收到托盘回调：按 wParam 找到图标，把 lParam（鼠标消息）转给它。</summary>
+    internal void HandleTrayMessage(IntPtr wParam, IntPtr lParam)
+    {
+        int id = (int)(long)wParam;
+        if (_trayIcons.TryGetValue(id, out var icon))
+            icon.HandleCallback((int)(long)lParam & 0xFFFF);
     }
 
     /// <summary>显示器布局变化（WM_DISPLAYCHANGE / SPI_SETWORKAREA）后刷新。</summary>
@@ -106,6 +152,23 @@ public sealed unsafe class Win32Platform : PlatformBackend
 
     /// <summary>仅消息窗口（剪贴板的所有者窗口）。</summary>
     internal IntPtr MessageWindow => _messageWindow;
+
+    /// <summary>
+    /// 托盘图标使用的隐藏顶层窗口（惰性创建）。它是普通顶层窗口而不是 HWND_MESSAGE：
+    /// TrackPopupMenu 需要能成为前台的窗口，点击别处时菜单才会关闭。
+    /// </summary>
+    internal IntPtr TrayWindow
+    {
+        get
+        {
+            if (_trayWindow != IntPtr.Zero) return _trayWindow;
+            // 创建托盘图标的约定是在 UI 线程；其他线程退回仅消息窗口（图标仍能出现，不抛异常）。
+            if (!_dispatcher.CheckAccess()) return _messageWindow;
+            _trayWindow = User32.CreateWindowExW(0, (char*)_messageClass, null, 0, 0, 0, 0, 0,
+                IntPtr.Zero, IntPtr.Zero, Instance, IntPtr.Zero);
+            return _trayWindow;
+        }
+    }
     public override IDispatcher Dispatcher => _dispatcher;
     public IReadOnlyList<Win32Window> Windows => _windows;
 
@@ -153,7 +216,18 @@ public sealed unsafe class Win32Platform : PlatformBackend
         finally
         {
             _running = false;
+            // 消息循环在 UI 线程上结束：配对此前成功的 OleInitialize（只调用一次）。
+            ReleaseOle();
         }
+    }
+
+    /// <summary>在初始化 OLE 的同一线程上配对 <see cref="Ole32.OleUninitialize"/>；初始化未成功时什么也不做。</summary>
+    void ReleaseOle()
+    {
+        if (!_oleInitialized) return;
+        _oleInitialized = false;
+        try { Ole32.OleUninitialize(); }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
     }
 
     public override void Exit()
@@ -190,6 +264,11 @@ public sealed unsafe class Win32Platform : PlatformBackend
             {
                 if (msg == WM_AWAUI_DRAIN) { p._dispatcher.Drain(); return IntPtr.Zero; }
                 if (msg == WM_AWAUI_EXIT) { if (p._running) User32.PostQuitMessage(0); return IntPtr.Zero; }
+                if (msg == WM_AWAUI_TRAY) { p.HandleTrayMessage(wParam, lParam); return IntPtr.Zero; }
+            }
+            else if (p._trayWindow != IntPtr.Zero && hwnd == p._trayWindow)
+            {
+                if (msg == WM_AWAUI_TRAY) { p.HandleTrayMessage(wParam, lParam); return IntPtr.Zero; }
             }
             else
             {

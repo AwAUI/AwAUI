@@ -215,3 +215,36 @@ internal struct CANDIDATEFORM
     public POINT ptCurrentPos;
     public RECT rcArea;
 }
+
+/// <summary>HIGHCONTRASTW（winuser.h）：x64 为 16 字节，x86 为 12 字节。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct HIGHCONTRASTW
+{
+    public uint cbSize;
+    public uint dwFlags;
+    public IntPtr lpszDefaultScheme;
+}
+
+/// <summary>
+/// NOTIFYICONDATAW（shellapi.h，Vista 形态）。x64 为 976 字节，x86 为 956 字节；
+/// cbSize 取 sizeof(NOTIFYICONDATAW)，与 SDK 的 NOTIFYICONDATAW_V3_SIZE 及以上一致。
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NOTIFYICONDATAW
+{
+    public uint cbSize;
+    public IntPtr hWnd;
+    public uint uID;
+    public uint uFlags;
+    public uint uCallbackMessage;
+    public IntPtr hIcon;
+    public fixed char szTip[128];
+    public uint dwState;
+    public uint dwStateMask;
+    public fixed char szInfo[256];
+    public uint uTimeoutOrVersion;
+    public fixed char szInfoTitle[64];
+    public uint dwInfoFlags;
+    public Guid guidItem;
+    public IntPtr hBalloonIcon;
+}

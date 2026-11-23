@@ -7,4 +7,8 @@
   <ItemGroup>
     <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- tests/AwAUI.Win32.Smoke：在真实 Windows 上驱动手写 COM vtable / 原生菜单 / 托盘的冒烟测试 -->
+    <InternalsVisibleTo Include="AwAUI.Win32.Smoke" />
+  </ItemGroup>
 </Project>

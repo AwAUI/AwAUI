@@ -1,0 +1,133 @@
+using System;
+using System.Runtime.InteropServices;
+using AwAUI.Platform;
+using AwAUI.Win32.Interop;
+using static AwAUI.Win32.Interop.Const;
+
+namespace AwAUI.Win32;
+
+/// <summary>
+/// 窗口作为 OLE 拖放目标：手写 IDropTarget vtable（design/04「拖放」）。RegisterDragDrop 要求窗口线程已
+/// <c>OleInitialize</c>；注册失败时窗口只是不接受拖放，不影响其他功能。回调把屏幕物理像素换算为客户区 DIP，
+/// 并把读取到的格式交给 <c>Events as IWindowDragDropEvents</c>。
+/// </summary>
+internal sealed unsafe class Win32DropTarget : Win32ComObject, IDisposable
+{
+    static readonly Guid s_iidDropTarget = new("00000122-0000-0000-C000-000000000046");
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int DragEnterCallback(IntPtr self, IntPtr dataObject, uint keyState, Win32PointL point, ref uint effect);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int DragOverCallback(IntPtr self, uint keyState, Win32PointL point, ref uint effect);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int DragLeaveCallback(IntPtr self);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int DropCallback(IntPtr self, IntPtr dataObject, uint keyState, Win32PointL point, ref uint effect);
+
+    static readonly DragEnterCallback s_dragEnter = DragEnter;
+    static readonly DragOverCallback s_dragOver = DragOver;
+    static readonly DragLeaveCallback s_dragLeave = DragLeave;
+    static readonly DropCallback s_drop = Drop;
+
+    static readonly IntPtr s_vtable = BuildVtable(
+        new Delegate[] { s_queryInterface, s_addRef, s_release, s_dragEnter, s_dragOver, s_dragLeave, s_drop });
+
+    readonly Win32Window _window;
+    DataTransfer? _data;
+    DragDropEffects _allowed = DragDropEffects.None;
+
+    internal Win32DropTarget(Win32Window window) => _window = window;
+
+    protected override Guid InterfaceId => s_iidDropTarget;
+    protected override IntPtr Vtable => s_vtable;
+
+    public void Dispose() => DisposeCom();
+
+    static int DragEnter(IntPtr self, IntPtr dataObject, uint keyState, Win32PointL point, ref uint effect)
+    {
+        try { return FromPointer<Win32DropTarget>(self).OnDragEnter(dataObject, keyState, point, ref effect); }
+        catch { effect = Win32OleConstants.DROPEFFECT_NONE; return Win32OleConstants.E_FAIL; }
+    }
+
+    static int DragOver(IntPtr self, uint keyState, Win32PointL point, ref uint effect)
+    {
+        try { return FromPointer<Win32DropTarget>(self).OnDragOver(keyState, point, ref effect); }
+        catch { effect = Win32OleConstants.DROPEFFECT_NONE; return Win32OleConstants.E_FAIL; }
+    }
+
+    static int DragLeave(IntPtr self)
+    {
+        try { return FromPointer<Win32DropTarget>(self).OnDragLeave(); }
+        catch { return Win32OleConstants.E_FAIL; }
+    }
+
+    static int Drop(IntPtr self, IntPtr dataObject, uint keyState, Win32PointL point, ref uint effect)
+    {
+        try { return FromPointer<Win32DropTarget>(self).OnDrop(dataObject, keyState, point, ref effect); }
+        catch { effect = Win32OleConstants.DROPEFFECT_NONE; return Win32OleConstants.E_FAIL; }
+    }
+
+    int OnDragEnter(IntPtr dataObject, uint keyState, Win32PointL point, ref uint effect)
+    {
+        _allowed = Win32DragDropLogic.ToEffects(effect);
+        _data = Win32DataObjectReader.Read(dataObject);
+        var events = _window.DragDropEvents;
+        if (events is null)
+        {
+            effect = Win32OleConstants.DROPEFFECT_NONE;
+            return Win32OleConstants.S_OK;
+        }
+        var result = events.OnDragEnter(CreateEvent(point, keyState, _allowed));
+        effect = Win32DragDropLogic.ToOleEffects(result & _allowed);
+        return Win32OleConstants.S_OK;
+    }
+
+    int OnDragOver(uint keyState, Win32PointL point, ref uint effect)
+    {
+        var events = _window.DragDropEvents;
+        if (events is null)
+        {
+            effect = Win32OleConstants.DROPEFFECT_NONE;
+            return Win32OleConstants.S_OK;
+        }
+        // DragOver 的 effect 入参是目标上一次选择的效果；允许集合来自 DragEnter。
+        var allowed = _allowed != DragDropEffects.None ? _allowed : Win32DragDropLogic.ToEffects(effect);
+        var data = _data ?? new DataTransfer();
+        var result = events.OnDragOver(CreateEvent(point, keyState, allowed, data));
+        effect = Win32DragDropLogic.ToOleEffects(result & allowed);
+        return Win32OleConstants.S_OK;
+    }
+
+    int OnDragLeave()
+    {
+        _data = null;
+        _allowed = DragDropEffects.None;
+        _window.DragDropEvents?.OnDragLeave();
+        return Win32OleConstants.S_OK;
+    }
+
+    int OnDrop(IntPtr dataObject, uint keyState, Win32PointL point, ref uint effect)
+    {
+        var data = dataObject != IntPtr.Zero ? Win32DataObjectReader.Read(dataObject) : _data ?? new DataTransfer();
+        _data = null;
+        var allowed = _allowed != DragDropEffects.None ? _allowed : Win32DragDropLogic.ToEffects(effect);
+        _allowed = DragDropEffects.None;
+        var events = _window.DragDropEvents;
+        if (events is null)
+        {
+            effect = Win32OleConstants.DROPEFFECT_NONE;
+            return Win32OleConstants.S_OK;
+        }
+        var result = events.OnDrop(CreateEvent(point, keyState, allowed, data));
+        effect = Win32DragDropLogic.ToOleEffects(result & allowed);
+        return Win32OleConstants.S_OK;
+    }
+
+    RawDragEvent CreateEvent(Win32PointL point, uint keyState, DragDropEffects allowed, DataTransfer? data = null)
+    {
+        var position = _window.ClientDipsFromScreen(point.X, point.Y);
+        bool meta = User32.GetKeyState(VK_LWIN) < 0 || User32.GetKeyState(VK_RWIN) < 0;
+        var modifiers = Win32DragDropLogic.ToModifiers((int)keyState, meta);
+        return new RawDragEvent(data ?? _data ?? new DataTransfer(), position, allowed, modifiers);
+    }
+}

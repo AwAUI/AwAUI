@@ -55,6 +55,12 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     Win32TextInput? _textInput;
     IntPtr _cursor;
     Win32AccessibilityBridge? _accessibility;
+    readonly IntPtr _ownerHandle;
+    readonly bool _isModal;
+    bool _ownerDisabled;
+    Win32DropTarget? _dropTarget;
+    Win32DragSource? _dragSource;
+    Win32NativeMenuBar? _menuBar;
 
     internal Win32Window(Win32Platform platform, WindowOptions options)
     {
@@ -82,13 +88,20 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         _exStyle = exStyle;
         _cursor = LoadCursor(CursorShape.Arrow);
 
+        // 所有者窗口（design/04「所有者与模态」）：hWndParent 让系统维持「总在所有者之上、随其最小化」。
+        // 只接受同一后端创建的窗口；其他类型的 Owner 被忽略（窗口成为顶层窗口）。
+        if (options.Owner is Win32Window owner && owner.Handle != IntPtr.Zero) _ownerHandle = owner.Handle;
+        _isModal = options.IsModal && _ownerHandle != IntPtr.Zero;
+        // TransparentBackground 暂不支持：软件呈现通过 GDI BitBlt 呈现不透明 DIB，改成逐像素 alpha 需要
+        // UpdateLayeredWindow 全套路径；WS_EX_NOREDIRECTIONBITMAP 又会让 GDI 内容不可见。这里保持不透明。
+
         IntPtr hwnd;
         platform.BeginCreate(this);
         try
         {
             fixed (char* title = options.Title ?? "")
                 hwnd = User32.CreateWindowExW(_exStyle, (char*)platform.WindowClass, title, _style,
-                    CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, IntPtr.Zero, IntPtr.Zero, platform.Instance, IntPtr.Zero);
+                    CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, _ownerHandle, IntPtr.Zero, platform.Instance, IntPtr.Zero);
         }
         finally
         {
@@ -97,6 +110,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (hwnd == IntPtr.Zero)
             throw new InvalidOperationException($"CreateWindowExW failed, error {Marshal.GetLastWin32Error()}.");
         _hwnd = hwnd;
+        TryRegisterDropTarget();
 
         // 窗口创建后才能知道它所在显示器的 DPI：据此把逻辑客户区尺寸换算为窗口尺寸，并按要求放置
         _dpi = Win32Platform.GetWindowDpi(hwnd);
@@ -309,7 +323,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     /// Bitmap（预乘 RGBA）→ HICON：32 位自下而上的颜色 DIB（直通 BGRA）+ 1 位 AND 掩码（alpha == 0 处置位）。
     /// 失败时返回 <see cref="IntPtr.Zero"/>，由窗口保留默认图标。
     /// </summary>
-    static unsafe IntPtr CreateIcon(Bitmap bitmap)
+    internal static unsafe IntPtr CreateIcon(Bitmap bitmap)
     {
         int width = bitmap.Width, height = bitmap.Height;
         long pixels = (long)width * height;
@@ -371,8 +385,60 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         return icon;
     }
 
-    public override T? GetFeature<T>() where T : class =>
-        base.GetFeature<T>() ?? _platform.AppearancePreference as T ?? _platform.ReducedMotionPreference as T;
+    public override T? GetFeature<T>() where T : class
+    {
+        var feature = base.GetFeature<T>();
+        if (feature is not null) return feature;
+        if (typeof(T) == typeof(NativeMenuBar))
+        {
+            var menuBar = MenuBar;
+            if (menuBar is T menuFeature) return menuFeature;
+        }
+        if (typeof(T) == typeof(DragSource) && _platform.OleAvailable)
+        {
+            var dragSource = _dragSource ??= new Win32DragSource(this);
+            if (dragSource is T dragFeature) return dragFeature;
+        }
+        return _platform.AppearancePreference as T ?? _platform.ReducedMotionPreference as T;
+    }
+
+    /// <summary>所属平台（拖放 / 菜单等特性需要消息队列与调度器）。</summary>
+    internal Win32Platform Platform => _platform;
+
+    /// <summary>窗口的拖放回调（框架实现 <see cref="IWindowDragDropEvents"/> 时才有）。</summary>
+    internal IWindowDragDropEvents? DragDropEvents => Events as IWindowDragDropEvents;
+
+    /// <summary>窗口级原生菜单栏（惰性创建；Windows 没有应用级菜单栏）。</summary>
+    internal NativeMenuBar MenuBar => _menuBar ??= new Win32NativeMenuBar(this);
+
+    /// <summary>屏幕物理像素 → 客户区逻辑像素（拖放回调使用）。</summary>
+    internal Point ClientDipsFromScreen(int screenX, int screenY)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return default;
+        var point = new POINT { X = screenX, Y = screenY };
+        User32.ScreenToClient(_hwnd, &point);
+        return ClientPoint(point.X, point.Y);
+    }
+
+    /// <summary>注册 OLE 拖放目标；OLE 不可用或注册失败时窗口只是不接受拖放。</summary>
+    void TryRegisterDropTarget()
+    {
+        if (!_platform.OleAvailable || _hwnd == IntPtr.Zero) return;
+        try
+        {
+            var target = new Win32DropTarget(this);
+            int hr = Ole32.RegisterDragDrop(_hwnd, target.InterfacePointer);
+            if (hr < 0)
+            {
+                target.Dispose();
+                return;
+            }
+            _dropTarget = target;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+        }
+    }
 
     /// <summary>HWND 句柄（窗口销毁后为 <see cref="IntPtr.Zero"/>）。</summary>
     public IntPtr Handle => _hwnd;
@@ -429,6 +495,14 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 _ => SW_SHOWNORMAL,
             };
             User32.ShowWindow(_hwnd, command);
+        }
+
+        // 模态：显示期间所有者不接受输入（design/04）。窗口销毁时恢复并激活所有者。
+        if (_isModal && !_ownerDisabled && _ownerHandle != IntPtr.Zero)
+        {
+            _ownerDisabled = true;
+            User32.EnableWindow(_ownerHandle, 0);
+            User32.SetForegroundWindow(_hwnd);
         }
 
         // 桌面没有安全区（刘海、软键盘占位）；向框架报告一次零内边距。
@@ -522,7 +596,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
     void SetInitialBounds(WindowOptions options)
     {
-        // 目标显示器决定缩放：显式位置按其所在显示器，居中用主显示器，未给信息时用窗口当前 DPI。
+        // 目标显示器决定缩放：显式位置按其所在显示器，CenterOwner 用所有者所在显示器，居中用主显示器。
         double scale = RenderScale;
         Point? requested = options.Position;
         Screen? targetScreen = null;
@@ -531,6 +605,11 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             try { targetScreen = _platform.Screens.FromPoint(position); }
             catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
             if (targetScreen is not null) scale = targetScreen.Scaling;
+        }
+        else if (options.StartupLocation == WindowStartupLocation.CenterOwner && _ownerHandle != IntPtr.Zero)
+        {
+            try { scale = Win32Platform.GetWindowDpi(_ownerHandle) / (double)USER_DEFAULT_SCREEN_DPI; }
+            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
         }
         else if (options.StartupLocation is WindowStartupLocation.CenterScreen or WindowStartupLocation.CenterOwner)
         {
@@ -544,10 +623,18 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
         uint flags = SWP_NOZORDER | SWP_NOACTIVATE;
         int x = 0, y = 0;
+        RECT ownerRect = default;
         if (requested is Point p)
         {
             x = ToPhysical(p.X, scale);
             y = ToPhysical(p.Y, scale);
+        }
+        else if (options.StartupLocation == WindowStartupLocation.CenterOwner && _ownerHandle != IntPtr.Zero
+                 && User32.GetWindowRect(_ownerHandle, &ownerRect) != 0)
+        {
+            // 在所有者窗口的客户区/边框矩形上居中（屏幕物理像素）
+            x = ownerRect.Left + Math.Max(0, (ownerRect.Width - width) / 2);
+            y = ownerRect.Top + Math.Max(0, (ownerRect.Height - height) / 2);
         }
         else if (targetScreen is not null)
         {
@@ -767,9 +854,23 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             case WM_SETTINGCHANGE:
                 // 外观（ImmersiveColorSet）、辅助功能与滚轮行数等系统设置变化
                 _platform.RefreshPreferences();
+                _platform.SettingsOrNull?.Refresh();
                 if ((uint)(long)wParam is SPI_SETWHEELSCROLLLINES or SPI_SETWHEELSCROLLCHARS) _wheelSettingsRead = false;
                 if ((uint)(long)wParam == SPI_SETWORKAREA) _platform.RefreshScreens();
                 return User32.DefWindowProcW(hwnd, msg, wParam, lParam);
+
+            case WM_SYSCOLORCHANGE:
+                _platform.SettingsOrNull?.Refresh();
+                break;
+
+            case WM_DWMCOLORIZATIONCOLORCHANGED:
+                _platform.SettingsOrNull?.Refresh();
+                return IntPtr.Zero;
+
+            case WM_COMMAND:
+                // 菜单命令（HIWORD = 0）；其余（控件 / 加速键通知）交给系统
+                if (HiWord(wParam) == 0 && _menuBar is not null && _menuBar.HandleCommand(LoWord(wParam))) return IntPtr.Zero;
+                break;
 
             case WM_THEMECHANGED:
                 _platform.RefreshPreferences();
@@ -809,7 +910,9 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 return User32.DefWindowProcW(hwnd, msg, wParam, lParam);
 
             case WM_SYSCHAR:
-                // Alt+字母：没有菜单可匹配，交给系统只会响起提示音；仅 Alt+空格 保留给系统菜单
+                // 有菜单栏时把 Alt+字母 交给 DefWindowProc 匹配助记符；
+                // 没有菜单可匹配时，交给系统只会响起提示音（仅 Alt+空格 保留给系统菜单）
+                if (_menuBar is { HasMenu: true }) break;
                 if ((long)wParam == ' ') break;
                 return IntPtr.Zero;
 
@@ -903,6 +1006,23 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         _tracking = false;
         // 窗口销毁前解除输入法关联并销毁自建的输入上下文
         _textInput?.Release(_hwnd);
+        // OLE 拖放目标必须在窗口销毁前注销
+        if (_dropTarget is not null)
+        {
+            try { Ole32.RevokeDragDrop(_hwnd); }
+            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
+            _dropTarget.Dispose();
+            _dropTarget = null;
+        }
+        _menuBar?.Dispose();
+        _menuBar = null;
+        // 模态结束：恢复所有者并把它带回前台
+        if (_ownerDisabled && _ownerHandle != IntPtr.Zero)
+        {
+            _ownerDisabled = false;
+            User32.EnableWindow(_ownerHandle, 1);
+            User32.SetForegroundWindow(_ownerHandle);
+        }
         // 无障碍桥先断开 UIA，再释放 provider 引用
         _accessibility?.Dispose();
         _accessibility = null;
@@ -1153,7 +1273,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     /// 软件呈现用的帧缓冲：DIB section（32 位 BI_RGB，biHeight 为负表示自上而下），内存顺序 B,G,R,X，
     /// 渲染器直接按 <see cref="PixelFormat.Bgra8888"/> 写入，无需转换。DIB 常驻在一个内存 DC 中供 BitBlt。
     /// </summary>
-    sealed class Win32Surface : NativeSurface, IFramebufferSurface, IDisposable
+    sealed class Win32Surface : NativeSurface, IFramebufferSurface, IWin32WindowSurface, IDisposable
     {
         readonly Win32Window _owner;
         IntPtr _memDC;
@@ -1163,6 +1283,9 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         PixelSize _size;
 
         public Win32Surface(Win32Window owner) => _owner = owner;
+
+        /// <summary>HWND（D3D11 交换链据此创建 DXGI 交换链）；窗口销毁后为 <see cref="IntPtr.Zero"/>。</summary>
+        public IntPtr Hwnd => _owner._hwnd;
 
         public override PixelSize Size => _owner._clientPx;
         public override double Scale => _owner.RenderScale;

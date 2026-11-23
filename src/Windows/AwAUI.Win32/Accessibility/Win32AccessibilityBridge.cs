@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
 using AwAUI.Platform;
 using static AwAUI.Win32.Win32UiaNative;
 
@@ -24,6 +26,15 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     volatile bool _disposed;
     IntPtr _hwnd;
 
+    // 客户端探测：NeedsUpdates 每个渲染帧都会被查询，UiaClientsAreListening 不宜每帧调用。
+    static readonly long ListeningCheckInterval = (long)(Stopwatch.Frequency * 0.5);
+    static readonly long ClientActivityHold = (long)(Stopwatch.Frequency * 10.0);
+
+    long _lastClientActivityTicks;
+    long _listeningCheckedTicks;
+    bool _listening;
+    long _lastSnapshotVersion = -1;
+
     internal Win32AccessibilityBridge(Win32Platform platform, Win32Window window)
     {
         _platform = platform ?? throw new ArgumentNullException(nameof(platform));
@@ -33,6 +44,42 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
 
     /// <summary>环境变量 <c>AWAUI_WIN32_UIA=0</c> 关闭桥；UIA 调用失败会全局关闭。</summary>
     internal static bool IsEnabled => s_available && s_enabled.Value;
+
+    /// <summary>
+    /// 没有辅助技术客户端时跳过语义树重建与推送。读屏器 / 自动化工具注册了 UIA 事件时由
+    /// <c>UiaClientsAreListening</c> 报告；只按需查询节点的客户端由最近的 provider 请求保持 10 秒。
+    /// </summary>
+    public override bool NeedsUpdates
+    {
+        get
+        {
+            if (!IsEnabled) return false;
+            long now = Stopwatch.GetTimestamp();
+            if (now - Interlocked.Read(ref _lastClientActivityTicks) < ClientActivityHold) return true;
+            if (now - _listeningCheckedTicks >= ListeningCheckInterval)
+            {
+                _listeningCheckedTicks = now;
+                _listening = QueryClientsListening();
+            }
+            return _listening;
+        }
+    }
+
+    static bool QueryClientsListening()
+    {
+        try
+        {
+            return UiaClientsAreListening() != 0;
+        }
+        catch (Exception)
+        {
+            // 查询失败时宁可多更新，也不能让辅助技术读到过期数据。
+            return true;
+        }
+    }
+
+    void MarkClientActive() =>
+        Interlocked.Exchange(ref _lastClientActivityTicks, Stopwatch.GetTimestamp());
 
     internal static bool IsRootObjectRequest(IntPtr lParam) =>
         unchecked((int)lParam.ToInt64()) == Win32UiaConstants.RootObjectId;
@@ -54,6 +101,7 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     {
         if (_disposed || !IsEnabled) return;
         if (!_core.TryUpdate(snapshot, out var previous)) return;
+        _lastSnapshotVersion = snapshot.Version;
         var current = _core.Index;
         if (current is null) return;
 
@@ -113,6 +161,8 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
 
     internal IntPtr GetProviderPointer(int nodeId, bool addRef)
     {
+        // 任何 UIA 交互都说明有客户端在按需查询：在接下来的一段时间内持续更新语义树。
+        MarkClientActive();
         // 在同一把锁内完成查找/创建与 AddRef，避免 UI 线程移除节点时与 UIA 线程竞争。
         lock (_providersGate)
         {
@@ -183,6 +233,9 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     {
         if (_disposed || !IsEnabled) return IntPtr.Zero;
         if (hwnd != IntPtr.Zero) _hwnd = hwnd;
+        MarkClientActive();
+        // 客户端首次接入：补齐没有客户端期间跳过的更新（WM_GETOBJECT 在 UI 线程上，可安全重建语义树）。
+        RefreshSnapshot();
         // 借用桥持有的引用：UIA 内部会按需 AddRef，窗口销毁时由 UiaDisconnectProvider 结束。
         var pointer = GetRootPointer(addRef: false);
         if (pointer == IntPtr.Zero) return IntPtr.Zero;
@@ -197,6 +250,24 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
             Disable(e);
         }
         return IntPtr.Zero;
+    }
+
+    /// <summary>客户端出现时按需补推一版：此前因为 NeedsUpdates 为 false 而跳过的更新在这里补齐。</summary>
+    void RefreshSnapshot()
+    {
+        var factory = SnapshotFactory;
+        if (factory is null) return;
+        AccessibilitySnapshot snapshot;
+        try
+        {
+            snapshot = factory();
+        }
+        catch (Exception e)
+        {
+            Disable(e);
+            return;
+        }
+        if (snapshot.Version != _lastSnapshotVersion) Update(snapshot);
     }
 
     /// <summary>窗口获得焦点时通知 UIA 当前焦点元素（失去焦点由系统转到其他窗口处理）。</summary>

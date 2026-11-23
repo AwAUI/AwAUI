@@ -49,6 +49,19 @@ internal static unsafe class User32
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr GetForegroundWindow();
     [DllImport(Lib, ExactSpelling = true)] public static extern int SetForegroundWindow(IntPtr hwnd);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr GetActiveWindow();
+    [DllImport(Lib, ExactSpelling = true)] public static extern int EnableWindow(IntPtr hwnd, int enable);
+    [DllImport(Lib, ExactSpelling = true)] public static extern uint GetDoubleClickTime();
+    [DllImport(Lib, ExactSpelling = true)] public static extern int GetCursorPos(POINT* point);
+
+    // ------------------------------------------------------------ 菜单（winuser.h）
+    [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr CreateMenu();
+    [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr CreatePopupMenu();
+    [DllImport(Lib, ExactSpelling = true)] public static extern int DestroyMenu(IntPtr menu);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int AppendMenuW(IntPtr menu, uint flags, IntPtr item, char* text);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int SetMenu(IntPtr hwnd, IntPtr menu);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int DrawMenuBar(IntPtr hwnd);
+    [DllImport(Lib, ExactSpelling = true)]
+    public static extern int TrackPopupMenu(IntPtr menu, uint flags, int x, int y, int reserved, IntPtr hwnd, RECT* rect);
     // Get/SetWindowLongPtrW 只在 64 位 user32 上导出；32 位用 Get/SetWindowLongW（调用方按 IntPtr.Size 选择）。
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr GetWindowLongPtrW(IntPtr hwnd, int index);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr SetWindowLongPtrW(IntPtr hwnd, int index, IntPtr value);
@@ -180,6 +193,9 @@ internal static unsafe class Shell32
     public static extern IntPtr SHBrowseForFolderW(BROWSEINFOW* info);
     [DllImport(Lib, ExactSpelling = true)]
     public static extern int SHGetPathFromIDListW(IntPtr pidl, char* path);
+    /// <summary>托盘图标（NIM_ADD / NIM_MODIFY / NIM_DELETE）。返回 0 表示失败。</summary>
+    [DllImport(Lib, ExactSpelling = true)]
+    public static extern int Shell_NotifyIconW(uint message, NOTIFYICONDATAW* data);
 }
 
 /// <summary>comdlg32.dll：经典打开/保存文件对话框。</summary>
@@ -193,9 +209,18 @@ internal static unsafe class Comdlg32
     public static extern int GetSaveFileNameW(OPENFILENAMEW* info);
 }
 
-/// <summary>ole32.dll：释放 shell 分配的 PIDL。</summary>
-internal static class Ole32
+/// <summary>ole32.dll：COM / OLE 拖放与 shell 分配的 PIDL。</summary>
+internal static unsafe class Ole32
 {
+    /// <summary>初始化 OLE（STA）。返回 RPC_E_CHANGED_MODE 时线程已是 MTA，拖放不可用。</summary>
+    [DllImport("ole32.dll", ExactSpelling = true)] public static extern int OleInitialize(IntPtr reserved);
+    [DllImport("ole32.dll", ExactSpelling = true)] public static extern void OleUninitialize();
+    [DllImport("ole32.dll", ExactSpelling = true)] public static extern int RegisterDragDrop(IntPtr hwnd, IntPtr dropTarget);
+    [DllImport("ole32.dll", ExactSpelling = true)] public static extern int RevokeDragDrop(IntPtr hwnd);
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    public static extern int DoDragDrop(IntPtr dataObject, IntPtr dropSource, uint okEffects, out uint effect);
+    /// <summary>释放 IDataObject::GetData 返回的 STGMEDIUM（TYMED_HGLOBAL 时释放 HGLOBAL）。</summary>
+    [DllImport("ole32.dll", ExactSpelling = true)] public static extern void ReleaseStgMedium(Win32StgMedium* medium);
     [DllImport("ole32.dll", ExactSpelling = true)] public static extern void CoTaskMemFree(IntPtr memory);
 }
 
@@ -203,6 +228,9 @@ internal static class Ole32
 internal static class Dwmapi
 {
     [DllImport("dwmapi.dll", ExactSpelling = true)] public static extern int DwmFlush();
+    /// <summary>当前强调色（0xAARRGGBB）与不透明混合量。</summary>
+    [DllImport("dwmapi.dll", ExactSpelling = true)]
+    public static extern int DwmGetColorizationColor(out uint colorizationColor, out int colorizationOpaqueBlend);
 }
 
 /// <summary>Windows SDK 常量（winuser.h / wingdi.h / shellscalingapi.h）。</summary>
@@ -373,6 +401,51 @@ internal static class Const
     public const uint CF_DIB = 8;
     public const uint CF_DIBV5 = 17;
     public const uint GMEM_MOVEABLE = 0x0002;
+
+    // 拖放 / OLE
+    /// <summary>托盘图标的回调消息（wParam = 图标 ID，lParam = 鼠标消息）。</summary>
+    public const uint WM_AWAUI_TRAY = WM_APP + 3;
+    public const uint WM_NULL = 0x0000;
+    public const uint WM_COMMAND = 0x0111;
+    public const uint WM_INITMENUPOPUP = 0x0117;
+    public const uint WM_SYSCOLORCHANGE = 0x0015;
+    public const uint WM_CONTEXTMENU = 0x007B;
+    public const uint WM_LBUTTONDBLCLK = 0x0203;
+    /// <summary>DWM 强调色变化（wParam = 0xAARRGGBB，lParam = 不透明混合量）。</summary>
+    public const uint WM_DWMCOLORIZATIONCOLORCHANGED = 0x0320;
+    public const int VK_ESCAPE = 0x1B;
+
+    // 系统设置
+    public const uint SPI_GETHIGHCONTRAST = 0x0042;
+    public const int SM_CXDOUBLECLK = 36;
+    public const int SM_CYDOUBLECLK = 37;
+
+    // 菜单（winuser.h）
+    public const uint MF_STRING = 0x00000000;
+    public const uint MF_POPUP = 0x00000010;
+    public const uint MF_SEPARATOR = 0x00000800;
+    public const uint MF_CHECKED = 0x00000008;
+    public const uint MF_UNCHECKED = 0x00000000;
+    public const uint MF_GRAYED = 0x00000001;
+    public const uint MF_DISABLED = 0x00000002;
+    public const uint MF_ENABLED = 0x00000000;
+    public const uint TPM_LEFTALIGN = 0x0000;
+    public const uint TPM_CENTERALIGN = 0x0004;
+    public const uint TPM_RIGHTALIGN = 0x0008;
+    public const uint TPM_BOTTOMALIGN = 0x0020;
+    public const uint TPM_RIGHTBUTTON = 0x0002;
+    public const uint TPM_RETURNCMD = 0x0100;
+    public const uint TPM_NONOTIFY = 0x0080;
+
+    // 托盘（shellapi.h）
+    public const uint NIF_MESSAGE = 0x00000001;
+    public const uint NIF_ICON = 0x00000002;
+    public const uint NIF_TIP = 0x00000004;
+    public const uint NIF_STATE = 0x00000008;
+    public const uint NIM_ADD = 0x00000000;
+    public const uint NIM_MODIFY = 0x00000001;
+    public const uint NIM_DELETE = 0x00000002;
+    public const uint NIS_HIDDEN = 0x00000001;
 
     // comdlg32 打开/保存标志
     public const uint OFN_READONLY = 0x00000001;
