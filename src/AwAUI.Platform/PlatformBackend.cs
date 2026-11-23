@@ -79,6 +79,23 @@ public sealed class WindowOptions
     public SizeToContent SizeToContent { get; set; } = SizeToContent.Manual;
 
     /// <summary>
+    /// 所有者窗口（design/04「所有者与模态」）：本窗口总在所有者之上、随其最小化 / 关闭，
+    /// <see cref="WindowStartupLocation.CenterOwner"/> 以它为基准。必须由同一个后端创建；null 表示顶层窗口。
+    /// </summary>
+    public WindowImpl? Owner { get; set; }
+
+    /// <summary>
+    /// 系统模态：显示期间所有者窗口不接收输入（Win32 EnableWindow(false)、macOS sheet / 模态会话、
+    /// X11 _NET_WM_STATE_MODAL）。没有 <see cref="Owner"/> 时忽略。
+    /// </summary>
+    public bool IsModal { get; set; }
+
+    /// <summary>
+    /// 窗口背景透明（逐像素 alpha）：客户区未绘制的部分透出桌面。后端不支持时忽略（窗口保持不透明）。
+    /// </summary>
+    public bool TransparentBackground { get; set; }
+
+    /// <summary>
     /// 应用标识（反向 DNS，例如 <c>com.example.app</c>）。Wayland 上对应
     /// <c>xdg_toplevel.set_app_id</c>（任务栏 / 应用菜单分组），Android / iOS 上作为包标识的提示；
     /// 其他平台忽略。null 时由后端使用默认值。

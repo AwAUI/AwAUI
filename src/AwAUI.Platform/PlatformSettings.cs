@@ -1,0 +1,31 @@
+using System;
+
+namespace AwAUI.Platform;
+
+/// <summary>
+/// 系统级外观与输入设置（design/04「平台偏好」）：强调色、高对比 / 强制颜色、双击参数。
+/// 经 <c>PlatformBackend.GetService&lt;PlatformSettings&gt;()</c> 查询；后端不提供时框架使用这里的默认值。
+/// 用抽象类：之后可以追加带默认实现的成员。
+/// </summary>
+public abstract class PlatformSettings
+{
+    /// <summary>系统强调色；平台没有该概念或无法读取时为 null。</summary>
+    public virtual Color? AccentColor => null;
+
+    /// <summary>系统处于高对比 / 强制颜色模式（CSS <c>forced-colors: active</c>、<c>prefers-contrast: more</c>）。</summary>
+    public virtual bool HighContrast => false;
+
+    /// <summary>两次点击被视为双击的最大间隔。</summary>
+    public virtual TimeSpan DoubleClickTime => TimeSpan.FromMilliseconds(500);
+
+    /// <summary>两次点击被视为双击的最大距离（逻辑像素，各方向）。</summary>
+    public virtual double DoubleClickDistance => 4;
+
+    /// <summary>触摸下的双击距离（逻辑像素）。</summary>
+    public virtual double TouchDoubleClickDistance => 16;
+
+    /// <summary>任一设置变化（在 UI 线程触发）。</summary>
+    public event Action? Changed;
+
+    protected void OnChanged() => Changed?.Invoke();
+}

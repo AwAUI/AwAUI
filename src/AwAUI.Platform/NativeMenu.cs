@@ -1,0 +1,118 @@
+using System;
+using System.Collections.Generic;
+using AwAUI.Graphics;
+
+namespace AwAUI.Platform;
+
+/// <summary>
+/// 原生菜单的平台无关模型（design/04「原生菜单」）：macOS 应用菜单栏、Win32 窗口菜单栏、托盘图标菜单共用。
+/// 模型是可变的；修改后调用 <see cref="NativeMenu.NotifyChanged"/> 让宿主重建原生菜单。
+/// </summary>
+public sealed class NativeMenu
+{
+    /// <summary>菜单项（按显示顺序）。</summary>
+    public IList<NativeMenuItem> Items { get; } = new List<NativeMenuItem>();
+
+    /// <summary>模型变化（项增删、文本 / 启用 / 勾选状态改变）。</summary>
+    public event Action? Changed;
+
+    /// <summary>通知宿主模型已变化。</summary>
+    public void NotifyChanged() => Changed?.Invoke();
+}
+
+/// <summary>原生菜单项。</summary>
+public sealed class NativeMenuItem
+{
+    public NativeMenuItem() { }
+
+    public NativeMenuItem(string text, Action? click = null)
+    {
+        Text = text;
+        if (click is not null) Click += click;
+    }
+
+    /// <summary>分隔线。</summary>
+    public static NativeMenuItem Separator() => new NativeMenuItem { IsSeparator = true };
+
+    /// <summary>显示文本；<c>&amp;</c> 标记助记符（不支持的平台剥离）。</summary>
+    public string Text { get; set; } = "";
+
+    /// <summary>快捷键，格式与 <c>aria-keyshortcuts</c> 相同（例如 <c>Control+S</c>、<c>Meta+Shift+Z</c>）；null 表示没有。</summary>
+    public string? Gesture { get; set; }
+
+    public bool IsEnabled { get; set; } = true;
+
+    /// <summary>勾选状态；null 表示不是可勾选项。</summary>
+    public bool? IsChecked { get; set; }
+
+    public bool IsSeparator { get; set; }
+
+    /// <summary>子菜单；null 表示普通项。</summary>
+    public NativeMenu? Submenu { get; set; }
+
+    /// <summary>
+    /// 平台标准角色（macOS：about / quit / hide / services 等放入应用菜单的项）。其他平台忽略。
+    /// </summary>
+    public NativeMenuItemRole Role { get; set; }
+
+    /// <summary>用户选择了该项（在 UI 线程触发）。</summary>
+    public event Action? Click;
+
+    /// <summary>由平台后端调用。禁用项与分隔线不触发。</summary>
+    public void RaiseClick()
+    {
+        if (IsEnabled && !IsSeparator) Click?.Invoke();
+    }
+}
+
+/// <summary>菜单项的平台标准角色。</summary>
+public enum NativeMenuItemRole
+{
+    None,
+    About,
+    Preferences,
+    Services,
+    Hide,
+    HideOthers,
+    ShowAll,
+    Quit,
+}
+
+/// <summary>
+/// 原生菜单栏宿主。窗口级菜单栏经 <c>WindowImpl.GetFeature&lt;NativeMenuBar&gt;()</c> 查询（Win32 / X11 无全局菜单时为 null），
+/// 应用级菜单栏（macOS）经 <c>PlatformBackend.GetService&lt;NativeMenuBar&gt;()</c> 查询。
+/// </summary>
+public abstract class NativeMenuBar
+{
+    /// <summary>当前菜单；null 表示恢复平台默认菜单。</summary>
+    public abstract NativeMenu? Menu { get; set; }
+}
+
+/// <summary>
+/// 系统托盘 / 状态栏图标（design/04「托盘」）。由 <see cref="TrayIconProvider.Create"/> 创建，Dispose 时移除。
+/// </summary>
+public abstract class TrayIcon : IDisposable
+{
+    /// <summary>图标；null 时使用应用默认图标。</summary>
+    public abstract Bitmap? Icon { get; set; }
+
+    public abstract string? ToolTip { get; set; }
+
+    /// <summary>右键 / 次要点击弹出的菜单。</summary>
+    public abstract NativeMenu? Menu { get; set; }
+
+    public abstract bool IsVisible { get; set; }
+
+    /// <summary>主要点击（左键）。</summary>
+    public event Action? Clicked;
+
+    protected void OnClicked() => Clicked?.Invoke();
+
+    public abstract void Dispose();
+}
+
+/// <summary>托盘图标工厂，经 <c>PlatformBackend.GetService&lt;TrayIconProvider&gt;()</c> 查询；平台没有托盘时为 null。</summary>
+public abstract class TrayIconProvider
+{
+    public abstract TrayIcon Create();
+}
