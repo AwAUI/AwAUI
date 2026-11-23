@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.ExceptionServices;
+using AwAUI.Platform;
 using AwAUI.Threading;
 using AwAUI.UI.Accessibility;
 
@@ -91,6 +92,7 @@ public sealed class UIRoot
         FocusManager = new FocusManager(this);
         Input = new InputManager(this);
         Selection = new TextSelection(this);
+        DragDrop = new DragDropManager(this);
         Overlay = new OverlayRoot(this);
     }
 
@@ -142,6 +144,15 @@ public sealed class UIRoot
 
     /// <summary>非编辑文本的鼠标选择（只读文本、代码块等）；输入框使用自身的选区。</summary>
     public TextSelection Selection { get; }
+
+    /// <summary>拖放路由（design/04）：命中、维护当前目标并派发 dragenter / dragover / dragleave / drop。</summary>
+    internal DragDropManager DragDrop { get; }
+
+    /// <summary>
+    /// 系统外观与输入设置（<c>PlatformBackend.GetService&lt;PlatformSettings&gt;()</c>）；没有平台服务时为 null，
+    /// 此时双击间隔等使用 <see cref="PlatformSettings"/> 的默认值。由 <see cref="UIHost"/> 在构造时设置。
+    /// </summary>
+    internal PlatformSettings? PlatformSettings { get; set; }
 
     /// <summary>窗口的覆盖层：<see cref="Portal"/> 的内容挂在这里，画在常规内容之上（design/23 第 1 层）。</summary>
     public OverlayRoot Overlay { get; }

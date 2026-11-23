@@ -484,11 +484,17 @@ public sealed partial class InputManager
         if (input.IsComposing) FinishComposition(input, commit: true, notifyPlatform: true);
         if (!input.IsAttached) return;
         input.History.BreakCoalescing(); // 点击定位后新的编辑单独成组
-        // 多击：只按平台给出的真实时间戳判断（合成事件的时间戳为 0，不会被当成双击）
+        // 多击：只按平台给出的真实时间戳判断（合成事件的时间戳为 0，不会被当成双击）。
+        // 间隔与位移来自 PlatformSettings；没有平台服务时用默认值（500 ms / 4 px）。
+        var settings = _root.PlatformSettings;
+        var interval = settings?.DoubleClickTime ?? MultiClickInterval;
+        double distance = settings is null
+            ? MultiClickDistance
+            : (raw.Device == PointerType.Touch ? settings.TouchDoubleClickDistance : settings.DoubleClickDistance);
         var dt = raw.Timestamp - _lastClickTime;
         bool repeat = ReferenceEquals(_lastClickInput, input) && raw.Timestamp > TimeSpan.Zero && _lastClickTime > TimeSpan.Zero
-            && dt >= TimeSpan.Zero && dt <= MultiClickInterval
-            && Math.Abs(raw.Position.X - _lastClickPosition.X) <= MultiClickDistance && Math.Abs(raw.Position.Y - _lastClickPosition.Y) <= MultiClickDistance;
+            && dt >= TimeSpan.Zero && dt <= interval
+            && Math.Abs(raw.Position.X - _lastClickPosition.X) <= distance && Math.Abs(raw.Position.Y - _lastClickPosition.Y) <= distance;
         _clickCount = repeat ? Math.Min(_clickCount + 1, 3) : 1;
         _lastClickInput = input;
         _lastClickTime = raw.Timestamp;

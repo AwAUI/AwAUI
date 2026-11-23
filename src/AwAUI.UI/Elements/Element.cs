@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
+using AwAUI.Platform;
 
 namespace AwAUI.UI;
 
@@ -446,6 +448,26 @@ public class Element
 
     /// <summary>该元素能否被禁用（决定 <c>:enabled</c> 是否可能匹配）。</summary>
     public virtual bool CanBeDisabled => false;
+
+    /// <summary>
+    /// 从本元素开始一次拖动（design/04「拖放」）。应在指针按下 / 移动的处理器中调用（例如
+    /// <c>e.CurrentTarget.StartDragAsync(data, DragDropEffects.Copy)</c>），指针必须仍按着。
+    /// <para>
+    /// 窗口提供 <see cref="DragSource"/> 特性时交给平台做跨应用拖动；否则框架在窗口内维护一次拖动会话：
+    /// 指针移动时按命中结果派发 <c>dragenter / dragover / dragleave</c>，抬起时派发 <c>drop</c>，
+    /// Escape、指针取消或窗口失焦时取消并在最后的目标链上派发 <c>dragleave</c>。
+    /// </para>
+    /// </summary>
+    /// <param name="data">拖动的数据。</param>
+    /// <param name="allowedEffects">源允许的效果；目标从中选择一个（通常是 <see cref="DragDropEffects.Copy"/>）。</param>
+    /// <returns>目标最终执行的效果；取消或被拒绝时为 <see cref="DragDropEffects.None"/>。</returns>
+    public Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects = DragDropEffects.Copy)
+    {
+        if (data is null) throw new ArgumentNullException(nameof(data));
+        return _root is null ? CompletedNone : _root.Input.StartDrag(this, data, allowedEffects);
+    }
+
+    static readonly Task<DragDropEffects> CompletedNone = Task.FromResult(DragDropEffects.None);
 
     // ------------------------------------------------------------ 无障碍与焦点
 

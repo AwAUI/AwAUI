@@ -64,7 +64,7 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
     UIHost IWindowHostProvider.CreateHost(Window window)
     {
         var impl = _platform.CreateWindow(window.Options);
-        return new UIHost(impl, _renderer, _textEngine, _platform.Dispatcher) { TopLevel = window };
+        return new UIHost(impl, _renderer, _textEngine, _platform.Dispatcher, _platform.GetService<PlatformSettings>()) { TopLevel = window };
     }
 
     internal override void OnHostReady(UIHost host) => HostConfigured?.Invoke(host);

@@ -54,12 +54,13 @@ public readonly struct HostFrameStatistics
 /// </list>
 /// 渲染后端与文本引擎由应用传入（UI 不引用 AwAUI.Render，design/01 规则 1）。所有方法只能在 UI 线程上调用。
 /// </summary>
-public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycleEvents, IWindowMemoryPressureEvents, IDisposable
+public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycleEvents, IWindowMemoryPressureEvents, IWindowDragDropEvents, IDisposable
 {
     readonly WindowImpl _window;
     readonly RenderTarget _target;
     readonly IReducedMotionPreference? _reducedMotion;
     readonly IAppearancePreference? _appearance;
+    readonly PlatformSettings? _settings;
     long _renderedVersion = -1;
     bool _needsPresent = true;
     bool _pointerInside;
@@ -77,12 +78,17 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     /// <param name="backend">渲染后端（软件 / GPU），由应用的组合根选择。</param>
     /// <param name="textEngine">文本引擎（字体、整形、段落）。</param>
     /// <param name="dispatcher">UI 线程调度器（通常是 <see cref="PlatformBackend.Dispatcher"/>），用于跨线程的 State 写入。</param>
-    public UIHost(WindowImpl window, RenderBackend backend, TextEngine textEngine, IDispatcher? dispatcher = null)
+    /// <param name="settings">
+    /// 系统外观与输入设置（通常是 <c>PlatformBackend.GetService&lt;PlatformSettings&gt;()</c>）；null 表示平台不提供，
+    /// 强制颜色 / 对比度保持默认、双击参数使用 <see cref="PlatformSettings"/> 的默认值。
+    /// </param>
+    public UIHost(WindowImpl window, RenderBackend backend, TextEngine textEngine, IDispatcher? dispatcher = null, PlatformSettings? settings = null)
     {
         _window = window ?? throw new ArgumentNullException(nameof(window));
         if (backend is null) throw new ArgumentNullException(nameof(backend));
         _dispatcher = dispatcher;
         _backend = backend;
+        _settings = settings;
         Root = new UIRoot(dispatcher);
         Root.Host = this;
         Pipeline = new RenderPipeline(textEngine);
@@ -115,6 +121,13 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             appearance.PrefersDarkChanged += OnAppearanceChanged;
             Pipeline.SetPrefersDark(appearance.PrefersDark);
         }
+        // 系统外观与输入设置（design/04「平台偏好」）：强制颜色 / 对比度、强调色与双击参数
+        Root.PlatformSettings = settings;
+        if (settings is { } platformSettings)
+        {
+            platformSettings.Changed += OnPlatformSettingsChanged;
+            ApplyPlatformSettings(platformSettings);
+        }
     }
 
     /// <summary>UI 根（组件、元素树、输入与焦点）。</summary>
@@ -124,6 +137,15 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     public RenderPipeline Pipeline { get; }
 
     public WindowImpl Window => _window;
+
+    /// <summary>系统外观与输入设置；平台不提供时为 null。</summary>
+    public PlatformSettings? PlatformSettings => _settings;
+
+    /// <summary>
+    /// 窗口级原生菜单栏（Win32 / X11；macOS 的菜单栏是应用级的，经 <see cref="PlatformBackend.GetService{T}"/> 查询）；
+    /// 平台不支持时为 null。
+    /// </summary>
+    public NativeMenuBar? MenuBar => _window.GetFeature<NativeMenuBar>();
 
     /// <summary>
     /// 托管这个宿主的顶层窗口（<see cref="AwAUI.UI.Window"/>）；宿主由 <see cref="AwApp.CreateHost"/> 直接创建时为 null。
@@ -174,6 +196,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     /// <summary>渲染后端的名字（DevTools 的 App.getInfo 报告它）。</summary>
     public string BackendName => _backend.Name;
+
+    /// <summary>渲染后端（DevTools 的 Render 域用它做离屏回放与截图）。</summary>
+    internal RenderBackend Backend => _backend;
 
     /// <summary>最近一次交给渲染后端的 DisplayList（应用帧；启用 DevTools 且有高亮时含叠加层）。</summary>
     public DisplayList PresentedFrame { get; private set; } = DisplayList.Empty;
@@ -289,8 +314,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         finally
         {
             UpdateCursor();
-            dt?.AfterFrame();
             LastFrame = new HostFrameStatistics(Root.FrameNumber, buildMs, timings, rasterMs, sw.Elapsed.TotalMilliseconds, rendered);
+            // DevTools 的 Perf 采样需要本帧统计；FlushFrame 仍在 FrameCompleted 之前执行
+            dt?.AfterFrame();
         }
         // 滚动动画、惯性与覆盖式滚动条淡出需要后续的帧
         if (Pipeline.NeedsAnimationFrame) RequestFrame();
@@ -424,8 +450,26 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     void IWindowEvents.OnFocusChanged(bool focused)
     {
         // 窗口失去键盘焦点：输入法会话随窗口失活而结束，放弃进行中的组合（恢复焦点时输入法会重新开始，无需额外动作）
-        if (!focused) Root.Input.TextInputMethod?.ResetComposition();
+        if (!focused)
+        {
+            Root.Input.TextInputMethod?.ResetComposition();
+            // 应用内拖动在窗口失焦时取消（与 DOM 一致）
+            Root.Input.CancelInProcessDrag();
+        }
     }
+
+    // ------------------------------------------------------------ 拖放目标（design/04「拖放」）
+
+    DragDropEffects IWindowDragDropEvents.OnDragEnter(RawDragEvent e) =>
+        Root.DragDrop.Enter(e.Data, e.Position, e.AllowedEffects, e.Modifiers);
+
+    DragDropEffects IWindowDragDropEvents.OnDragOver(RawDragEvent e) =>
+        Root.DragDrop.Over(e.Data, e.Position, e.AllowedEffects, e.Modifiers);
+
+    void IWindowDragDropEvents.OnDragLeave() => Root.DragDrop.Leave();
+
+    DragDropEffects IWindowDragDropEvents.OnDrop(RawDragEvent e) =>
+        Root.DragDrop.Drop(e.Data, e.Position, e.AllowedEffects, e.Modifiers);
 
     // ------------------------------------------------------------ 可选平台回调
 
@@ -489,6 +533,31 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         if (!_disposed && Pipeline.SetPrefersDark(value)) RequestFrame();
     }
 
+    // ------------------------------------------------------------ 平台设置（design/04「平台偏好」）
+
+    /// <summary>把平台设置同步到媒体查询与 CSS：<c>forced-colors</c> / <c>prefers-contrast</c> 与系统强调色。</summary>
+    void ApplyPlatformSettings(PlatformSettings settings)
+    {
+        Pipeline.SetForcedColors(settings.HighContrast);
+        ApplyAccentColor(settings.AccentColor);
+    }
+
+    /// <summary>
+    /// 系统强调色经根元素的自定义属性 <c>--awaui-accent-color</c> 暴露给 CSS（例如 <c>var(--awaui-accent-color)</c>）；
+    /// 平台没有强调色时移除该属性。
+    /// </summary>
+    void ApplyAccentColor(Color? accent)
+    {
+        Root.RootElement.SetStyleOverride("--awaui-accent-color", accent?.ToString());
+    }
+
+    void OnPlatformSettingsChanged()
+    {
+        if (_disposed || _settings is not { } settings) return;
+        ApplyPlatformSettings(settings);
+        RequestFrame();
+    }
+
     bool IWindowEvents.OnCloseRequested()
     {
         if (CloseApproved) return true;
@@ -510,6 +579,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         if (ReferenceEquals(Root.Host, this)) Root.Host = null;
         if (_reducedMotion is { } preference) preference.PrefersReducedMotionChanged -= OnReducedMotionChanged;
         if (_appearance is { } appearance) appearance.PrefersDarkChanged -= OnAppearanceChanged;
+        if (_settings is { } settings) settings.Changed -= OnPlatformSettingsChanged;
         if (ReferenceEquals(_window.Events, this)) _window.Events = null;
         _accessibilityConnection?.Dispose();
         _accessibilityConnection = null;
@@ -536,7 +606,7 @@ public static class AwApp
         if (platform is null) throw new ArgumentNullException(nameof(platform));
         if (root is null) throw new ArgumentNullException(nameof(root));
         var window = platform.CreateWindow(options ?? new WindowOptions());
-        var host = new UIHost(window, backend, textEngine, platform.Dispatcher);
+        var host = new UIHost(window, backend, textEngine, platform.Dispatcher, platform.GetService<PlatformSettings>());
         if (styleSheets is not null)
             foreach (var sheet in styleSheets)
                 if (sheet is not null) host.AddStyleSheet(sheet);

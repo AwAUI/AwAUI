@@ -72,6 +72,18 @@ public abstract class ElementNode : Node
 
     public Action<PointerEvent>? OnPointerCancel { get => Get<PointerEvent>(EventKind.PointerCancel); set => Set(EventKind.PointerCancel, value); }
 
+    /// <summary>拖动进入本元素或其后代（冒泡；design/04「拖放」）。处理器的 <see cref="DragEvent.Effect"/> 默认是 None（拒绝）。</summary>
+    public Action<DragEvent>? OnDragEnter { get => Get<DragEvent>(EventKind.DragEnter); set => Set(EventKind.DragEnter, value); }
+
+    /// <summary>拖动在本元素或其后代之上移动（冒泡），设置 <see cref="DragEvent.Effect"/> 表示接受。</summary>
+    public Action<DragEvent>? OnDragOver { get => Get<DragEvent>(EventKind.DragOver); set => Set(EventKind.DragOver, value); }
+
+    /// <summary>拖动离开本元素及其全部后代（冒泡）。</summary>
+    public Action<DragEvent>? OnDragLeave { get => Get<DragEvent>(EventKind.DragLeave); set => Set(EventKind.DragLeave, value); }
+
+    /// <summary>在本元素或其后代上放下（冒泡）；设置 <see cref="DragEvent.Effect"/> 为实际执行的效果。</summary>
+    public Action<DragEvent>? OnDrop { get => Get<DragEvent>(EventKind.Drop); set => Set(EventKind.Drop, value); }
+
     public Action<KeyEvent>? OnKeyDown { get => Get<KeyEvent>(EventKind.KeyDown); set => Set(EventKind.KeyDown, value); }
 
     public Action<KeyEvent>? OnKeyUp { get => Get<KeyEvent>(EventKind.KeyUp); set => Set(EventKind.KeyUp, value); }
@@ -255,6 +267,10 @@ public abstract class ElementNode : Node
             case "onpointerenter": return MergeHandler<PointerEvent>(EventKind.PointerEnter, name, value);
             case "onpointerleave": return MergeHandler<PointerEvent>(EventKind.PointerLeave, name, value);
             case "onpointercancel": return MergeHandler<PointerEvent>(EventKind.PointerCancel, name, value);
+            case "ondragenter": return MergeHandler<DragEvent>(EventKind.DragEnter, name, value);
+            case "ondragover": return MergeHandler<DragEvent>(EventKind.DragOver, name, value);
+            case "ondragleave": return MergeHandler<DragEvent>(EventKind.DragLeave, name, value);
+            case "ondrop": return MergeHandler<DragEvent>(EventKind.Drop, name, value);
             case "onkeydown": return MergeHandler<KeyEvent>(EventKind.KeyDown, name, value);
             case "onkeyup": return MergeHandler<KeyEvent>(EventKind.KeyUp, name, value);
             case "onfocus": return MergeHandler<FocusEvent>(EventKind.Focus, name, value);

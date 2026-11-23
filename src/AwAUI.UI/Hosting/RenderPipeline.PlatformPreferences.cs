@@ -26,4 +26,20 @@ public sealed partial class RenderPipeline
         StyleSheetsChanged();
         return true;
     }
+
+    /// <summary>
+    /// 同步系统的高对比 / 强制颜色模式：<c>forced-colors: active</c> 与 <c>prefers-contrast: more</c>（design/04「平台偏好」）。
+    /// 仅当媒体查询的匹配结果变化时重算样式。
+    /// </summary>
+    internal bool SetForcedColors(bool highContrast)
+    {
+        var media = _engine.Environment.Media;
+        var contrast = highContrast ? MediaContrastPreference.More : MediaContrastPreference.NoPreference;
+        if (media.ForcedColors == highContrast && media.PrefersContrast == contrast) return false;
+        media.ForcedColors = highContrast;
+        media.PrefersContrast = contrast;
+        if (!_engine.EnvironmentChanged()) return false;
+        StyleSheetsChanged();
+        return true;
+    }
 }

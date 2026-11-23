@@ -130,6 +130,12 @@ public sealed class Window
     /// <summary>打开 URI / 文件；平台不支持时为 null。</summary>
     public Launcher? Launcher => _host?.Window.Launcher;
 
+    /// <summary>窗口级原生菜单栏；平台不支持（或窗口尚未显示）时为 null。</summary>
+    public NativeMenuBar? MenuBar => _host?.MenuBar;
+
+    /// <summary>系统外观与输入设置；平台不提供（或窗口尚未显示）时为 null。</summary>
+    public PlatformSettings? PlatformSettings => _host?.PlatformSettings;
+
     /// <summary>窗口状态变化（包括用户通过系统标题栏改变最大化/最小化）。</summary>
     public event Action<Window>? StateChanged;
 

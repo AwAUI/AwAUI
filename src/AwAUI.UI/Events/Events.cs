@@ -38,6 +38,11 @@ internal enum EventKind : byte
     KeyUpCapture,
     Scroll,
     Wheel,
+    // 拖放（design/04；UIHost 作为 IWindowDragDropEvents 与元素内建拖动共用）
+    DragEnter,
+    DragOver,
+    DragLeave,
+    Drop,
     // CSS 动画与过渡（Animation/RenderPipeline.Animation.cs 派发）
     AnimationStart,
     AnimationIteration,

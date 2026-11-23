@@ -352,11 +352,15 @@ public sealed class TextSelection
 
     int NextClickCount(in RawPointerEvent raw, Element element)
     {
+        // 双击 / 三击参数来自平台设置；没有平台服务时用 DefaultPlatformSettings 的默认值（500 ms / 4 px）
+        var settings = _root.PlatformSettings;
+        var interval = settings?.DoubleClickTime ?? TimeSpan.FromMilliseconds(MultiClickMilliseconds);
+        double distance = settings?.DoubleClickDistance ?? MultiClickDistance;
         bool repeat = ReferenceEquals(_lastClickElement, element) && raw.Timestamp > TimeSpan.Zero && _lastClickTime > TimeSpan.Zero
             && raw.Timestamp - _lastClickTime >= TimeSpan.Zero
-            && raw.Timestamp - _lastClickTime <= TimeSpan.FromMilliseconds(MultiClickMilliseconds)
-            && Math.Abs(raw.Position.X - _lastClickPosition.X) <= MultiClickDistance
-            && Math.Abs(raw.Position.Y - _lastClickPosition.Y) <= MultiClickDistance;
+            && raw.Timestamp - _lastClickTime <= interval
+            && Math.Abs(raw.Position.X - _lastClickPosition.X) <= distance
+            && Math.Abs(raw.Position.Y - _lastClickPosition.Y) <= distance;
         _clickCount = repeat ? Math.Min(_clickCount + 1, 3) : 1;
         _lastClickElement = element;
         _lastClickTime = raw.Timestamp;

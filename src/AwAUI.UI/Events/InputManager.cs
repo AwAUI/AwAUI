@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using AwAUI.Platform;
 
 namespace AwAUI.UI;
@@ -30,6 +31,16 @@ public sealed partial class InputManager
     Element? _active;
     long _activePointer = long.MinValue;
     ButtonElement? _spacePressed;
+
+    // 最近一次指针事件（应用内拖动在起点与 dragleave 时使用）
+    long _lastPointerId = long.MinValue;
+    Point _lastPointerPosition;
+    KeyModifiers _lastPointerModifiers;
+    PointerType _lastPointerDevice = PointerType.Mouse;
+    PointerButtons _lastPointerButtons;
+
+    // 没有平台 DragSource 时的应用内拖动会话（design/04「拖放」）
+    InProcessDrag? _dragSession;
 
     internal InputManager(UIRoot root)
     {
@@ -98,6 +109,9 @@ public sealed partial class InputManager
     /// <summary>当前按下（<c>:active</c>）的最内层元素。</summary>
     public Element? ActiveElement => _active;
 
+    /// <summary>当前是否有按下的指针（拖动、长按、触摸中）。用于按交互节奏合并语义树等高成本更新。</summary>
+    public bool HasActivePointers => _activePointers.Count > 0;
+
     /// <summary>
     /// 活动指针（已按下、尚未抬起 / 取消的触摸、笔或鼠标）的位置或集合发生变化。DevTools 叠加层据此重新合成触摸点；
     /// 只跟踪经 <see cref="DispatchPointer(in RawPointerEvent, Element?)"/> 派发的指针，不改变命中、捕获、悬停与滚动手势行为。
@@ -148,6 +162,17 @@ public sealed partial class InputManager
         _root.BeginDispatch();
         try
         {
+            _lastPointerId = raw.PointerId;
+            _lastPointerPosition = raw.Position;
+            _lastPointerModifiers = raw.Modifiers;
+            _lastPointerDevice = raw.Device;
+            _lastPointerButtons = raw.Buttons;
+            // 应用内拖动（没有平台 DragSource 时）：该指针的后续事件全部用于拖动，不再走常规派发与点击合成
+            if (_dragSession is { } dragSession && dragSession.PointerId == raw.PointerId && raw.Type != RawPointerEventType.Down)
+            {
+                ContinueInProcessDrag(dragSession, raw);
+                return;
+            }
             // 覆盖层的触摸点叠加：被动记录，早于任何路由 / 接管逻辑，不影响既有行为
             TrackActivePointer(raw);
             if (hit is not null && !ReferenceEquals(hit.Root, _root)) hit = null;
@@ -289,6 +314,171 @@ public sealed partial class InputManager
         {
             _root.EndDispatch();
         }
+    }
+
+    // ------------------------------------------------------------ 应用内拖动（design/04「拖放」）
+
+    /// <summary>
+    /// 从元素开始一次拖动：窗口有 <see cref="DragSource"/> 特性时交给平台（跨应用拖动），否则建立应用内会话，
+    /// 由本管理器把该指针的后续移动 / 抬起翻译成拖放事件（design/04「拖放」）。只在指针按下 / 移动的处理器中调用。
+    /// </summary>
+    /// <remarks>
+    /// 平台拖动优先，回退规则（只依据「任务是否以异常结束」判断，保证确定性）：
+    /// <list type="bullet">
+    /// <item><c>StartDragAsync</c> 同步抛出、返回 null 或返回的任务出错（<see cref="Task.IsFaulted"/>）：
+    /// 平台没有完成这次拖动（例如原生调用失败），退回应用内会话。</item>
+    /// <item>任务以取消结束：平台已经接管并主动中止了拖动（用户按 ESC 等），返回 None，不再启动应用内会话。</item>
+    /// <item>任务正常完成，包括返回 <see cref="DragDropEffects.None"/>：平台确实执行过一次拖动
+    /// （用户取消或目标拒绝），不能把它当成「平台不可用」，因此不建立应用内会话。</item>
+    /// </list>
+    /// </remarks>
+    internal Task<DragDropEffects> StartDrag(Element source, DataTransfer data, DragDropEffects allowedEffects)
+    {
+        if (data is null) throw new ArgumentNullException(nameof(data));
+        if (source is null || !source.IsAttached || !ReferenceEquals(source.Root, _root))
+            return Task.FromResult(DragDropEffects.None);
+        var dragSource = _root.Host?.Window.GetFeature<DragSource>();
+        if (dragSource is not null)
+        {
+            Task<DragDropEffects>? platformTask;
+            try
+            {
+                platformTask = dragSource.StartDragAsync(data, allowedEffects);
+            }
+            catch
+            {
+                // 平台在调用中同步失败：退回应用内拖动
+                return StartInProcessDrag(source, data, allowedEffects);
+            }
+            if (platformTask is not null)
+                return AwaitPlatformDrag(platformTask, source, data, allowedEffects);
+            // 没有返回任务 = 平台没有开始拖动
+        }
+        return StartInProcessDrag(source, data, allowedEffects);
+    }
+
+    /// <summary>等待平台拖动；任务出错时退回应用内会话，取消 / 正常完成由平台负责。</summary>
+    async Task<DragDropEffects> AwaitPlatformDrag(Task<DragDropEffects> platformTask, Element source,
+        DataTransfer data, DragDropEffects allowedEffects)
+    {
+        try
+        {
+            return await platformTask.ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            // 平台已经接管并取消了这次拖动：这是一次真实拖动的取消，不是平台不可用
+            return DragDropEffects.None;
+        }
+        catch
+        {
+            // 任务出错 = 平台未能开始 / 完成拖动：退回应用内会话（与同步抛出同一规则）；
+            // 异步出错时续体可能在线程池上，应用内会话必须回到 UI 线程建立。
+            return await StartInProcessOnUiThread(source, data, allowedEffects).ConfigureAwait(true);
+        }
+    }
+
+    /// <summary>在 UI 线程建立应用内拖动会话（没有调度器或已在该线程时直接执行）。</summary>
+    Task<DragDropEffects> StartInProcessOnUiThread(Element source, DataTransfer data, DragDropEffects allowedEffects)
+    {
+        var dispatcher = _root.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+            return StartInProcessDrag(source, data, allowedEffects);
+        var completion = new TaskCompletionSource<DragDropEffects>(TaskCreationOptions.RunContinuationsAsynchronously);
+        dispatcher.Post(async () =>
+        {
+            try { completion.TrySetResult(await StartInProcessDrag(source, data, allowedEffects).ConfigureAwait(true)); }
+            catch (Exception e) { completion.TrySetException(e); }
+        });
+        return completion.Task;
+    }
+
+    /// <summary>建立应用内拖动会话；指针已经抬起或没有活动指针时返回 None。</summary>
+    Task<DragDropEffects> StartInProcessDrag(Element source, DataTransfer data, DragDropEffects allowedEffects)
+    {
+        CancelInProcessDrag();
+        if (_lastPointerId == long.MinValue || _lastPointerButtons == PointerButtons.None)
+            return Task.FromResult(DragDropEffects.None);
+        var session = new InProcessDrag(_lastPointerId, _lastPointerDevice, source, data, allowedEffects);
+        _dragSession = session;
+        _root.DragDrop.Enter(data, _lastPointerPosition, allowedEffects, _lastPointerModifiers);
+        // 指针未移动就放下时也要有 dragover 的机会（与 DOM 的 dragenter → dragover 顺序一致）
+        _root.DragDrop.Over(data, _lastPointerPosition, allowedEffects, _lastPointerModifiers);
+        return session.Completion.Task;
+    }
+
+    /// <summary>是否有进行中的应用内拖动会话。</summary>
+    internal bool IsDragging => _dragSession is not null;
+
+    /// <summary>取消进行中的应用内拖动（Escape、窗口失焦、指针取消）：结束并派发 <c>dragleave</c>。</summary>
+    internal void CancelInProcessDrag()
+    {
+        var session = _dragSession;
+        if (session is null) return;
+        _dragSession = null;
+        _root.DragDrop.Cancel();
+        session.Completion.TrySetResult(DragDropEffects.None);
+        _pressTargets.Remove(session.PointerId);
+        _captures.Remove(session.PointerId);
+        if (session.PointerId == _activePointer) ClearActive();
+        _gestures.PointerCancel(CreatePointerEvent("pointercancel", CancelEvent(session), bubbles: true));
+    }
+
+    RawPointerEvent CancelEvent(InProcessDrag session) =>
+        new(RawPointerEventType.Cancel, session.Device, session.PointerId, _lastPointerPosition,
+            PointerButtons.None, PointerButtons.None, _lastPointerModifiers, TimeSpan.Zero);
+
+    void ContinueInProcessDrag(InProcessDrag session, in RawPointerEvent raw)
+    {
+        switch (raw.Type)
+        {
+            case RawPointerEventType.Enter:
+            case RawPointerEventType.Move:
+                _root.DragDrop.Over(session.Data, raw.Position, session.Allowed, raw.Modifiers);
+                break;
+            case RawPointerEventType.Up:
+                FinishInProcessDrag(session, raw);
+                break;
+            case RawPointerEventType.Cancel:
+            case RawPointerEventType.Leave:
+                CancelInProcessDrag();
+                break;
+            // 滚轮等不属于拖动：吞掉，避免拖动中滚动内容
+        }
+    }
+
+    void FinishInProcessDrag(InProcessDrag session, in RawPointerEvent raw)
+    {
+        if (!ReferenceEquals(_dragSession, session)) return;
+        _dragSession = null;
+        var effect = _root.DragDrop.Drop(session.Data, raw.Position, session.Allowed, raw.Modifiers);
+        session.Completion.TrySetResult(effect);
+        if (raw.PointerId == _activePointer) ClearActive();
+        _pressTargets.Remove(raw.PointerId);
+        _captures.Remove(raw.PointerId);
+        TextPointerUp(raw.PointerId);
+        _root.Selection.PointerUp(raw.PointerId);
+        // 按下时入场的手势不再有机会完成，显式取消（不合成 click）
+        _gestures.PointerCancel(CreatePointerEvent("pointercancel", raw, bubbles: true));
+    }
+
+    sealed class InProcessDrag
+    {
+        internal InProcessDrag(long pointerId, PointerType device, Element source, DataTransfer data, DragDropEffects allowedEffects)
+        {
+            PointerId = pointerId;
+            Device = device;
+            Source = source;
+            Data = data;
+            Allowed = allowedEffects;
+        }
+
+        internal long PointerId { get; }
+        internal PointerType Device { get; }
+        internal Element Source { get; }
+        internal DataTransfer Data { get; }
+        internal DragDropEffects Allowed { get; }
+        internal TaskCompletionSource<DragDropEffects> Completion { get; } = new();
     }
 
     /// <summary>
@@ -441,9 +631,15 @@ public sealed partial class InputManager
         _root.BeginDispatch();
         try
         {
+            bool down = raw.Type == RawKeyEventType.Down;
+            // Escape 取消进行中的应用内拖动（平台拖动由平台自己处理）
+            if (down && raw.Key == PhysicalKey.Escape && _dragSession is not null)
+            {
+                CancelInProcessDrag();
+                return;
+            }
             if (!PhysicalKeys.IsModifier(raw.Key)) _root.FocusManager.LastInteractionWasKeyboard = true;
             var target = _root.FocusManager.FocusedElement ?? _root.RootElement;
-            bool down = raw.Type == RawKeyEventType.Down;
             var e = new KeyEvent(down ? "keydown" : "keyup")
             {
                 Key = KeyNames.Get(raw, text),
@@ -660,6 +856,8 @@ public sealed partial class InputManager
             _active = parent;
         }
         if (_spacePressed is not null && removed.IsInclusiveAncestorOf(_spacePressed)) _spacePressed = null;
+        if (_dragSession is { } dragSession && removed.IsInclusiveAncestorOf(dragSession.Source)) CancelInProcessDrag();
+        _root.DragDrop.OnSubtreeRemoved(removed);
         RemoveWithin(_captures, removed);
         RemoveWithin(_pressTargets, removed);
         OnTextSubtreeRemoved(removed);
