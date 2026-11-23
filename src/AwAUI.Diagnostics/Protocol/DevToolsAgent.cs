@@ -96,12 +96,18 @@ public sealed class DevToolsAgent : IDisposable
         Css = new CssDevToolsDomain();
         Layout = new LayoutDevToolsDomain();
         Overlay = new OverlayDevToolsDomain();
+        Render = new RenderDevToolsDomain();
+        Perf = new PerfDevToolsDomain();
+        Resources = new ResourcesDevToolsDomain();
         RegisterDomain(App);
         RegisterDomain(Console);
         RegisterDomain(Tree);
         RegisterDomain(Css);
         RegisterDomain(Layout);
         RegisterDomain(Overlay);
+        RegisterDomain(Render);
+        RegisterDomain(Perf);
+        RegisterDomain(Resources);
     }
 
     public DevToolsAgentOptions Options { get; }
@@ -119,6 +125,12 @@ public sealed class DevToolsAgent : IDisposable
     public LayoutDevToolsDomain Layout { get; }
     /// <summary>内建的 Overlay 域（高亮与拾取，执行者为 <see cref="DevToolsTarget.Overlay"/>）。</summary>
     public OverlayDevToolsDomain Overlay { get; }
+    /// <summary>内建的 Render 域（层树、DisplayList、回放、截图与统计，数据源为 <see cref="DevToolsTarget.Render"/>）。</summary>
+    public RenderDevToolsDomain Render { get; }
+    /// <summary>内建的 Perf 域（帧性能录制与实时推送，数据源为 <see cref="DevToolsTarget.Perf"/>）。</summary>
+    public PerfDevToolsDomain Perf { get; }
+    /// <summary>内建的 Resources 域（图片、字体、图集与内存，数据源为 <see cref="DevToolsTarget.Resources"/>）。</summary>
+    public ResourcesDevToolsDomain Resources { get; }
 
     /// <summary>已登记的 Domain（按登记顺序）。</summary>
     public IReadOnlyList<DevToolsDomain> Domains
@@ -185,6 +197,7 @@ public sealed class DevToolsAgent : IDisposable
         Tree.ForgetTarget(removed);
         Css.ForgetTarget(removed);
         Overlay.ForgetTarget(removed);
+        Perf.ForgetTarget(removed);
         return true;
     }
 

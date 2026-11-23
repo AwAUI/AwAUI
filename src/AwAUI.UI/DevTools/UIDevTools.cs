@@ -80,6 +80,9 @@ public sealed class UIDevTools : IDisposable
     readonly ElementInspectableTree _tree;
     readonly ElementStyleInspector _styles;
     readonly ElementOverlayHost _overlay;
+    readonly ElementRenderInspector _render;
+    readonly ElementPerfInspector _perf;
+    readonly ElementResourceInspector _resources;
     readonly ClassCandidateObserver? _classCandidates;
     readonly PhysicalKey? _toggleKey;
     WebSocketServerTransport? _webSocket;
@@ -106,12 +109,18 @@ public sealed class UIDevTools : IDisposable
         _tree = new ElementInspectableTree(host.Root, host.Pipeline);
         _styles = new ElementStyleInspector(host.Root, host.Pipeline, _tree);
         _overlay = new ElementOverlayHost(_tree, host.Pipeline, host.Root.Input, host.OnOverlayChanged);
+        _render = new ElementRenderInspector(_tree, host.Pipeline, host.Backend);
+        _perf = new ElementPerfInspector(host);
+        _resources = new ElementResourceInspector(host.Pipeline, host.Pipeline.TextEngine);
         if (options.ClassCandidates is not null || options.ClassCandidatesRemoved is not null)
             _classCandidates = new ClassCandidateObserver(host.Root, options.ClassCandidates, options.ClassCandidatesRemoved);
         if (_classCandidates is not null) host.Root.AddObserver(_classCandidates);
         Target.Tree = _tree;
         Target.Styles = _styles;
         Target.Overlay = _overlay;
+        Target.Render = _render;
+        Target.Perf = _perf;
+        Target.Resources = _resources;
         Agent.AddTarget(Target);
 
         if (options.ListenWebSocket)
@@ -234,6 +243,8 @@ public sealed class UIDevTools : IDisposable
         if (timings.LayoutRan)
             Agent.Layout.NotifyLayoutPass(Target, _host.Root.FrameNumber, timings.LayoutMs, layoutRan: true, _host.Pipeline.LastLayoutNodeCount);
         _classCandidates?.Flush();
+        // Perf 域：只有该域被启用时才采集本帧采样；未启用时连采样对象都不分配（design/20「未启用的 Domain 不付出开销」）。
+        if (Agent.Perf.IsEnabled && Target.Perf is { } perf) Agent.Perf.NotifyFrame(Target, perf.CaptureFrame());
         Agent.FlushFrame();
     }
 
@@ -317,9 +328,13 @@ public sealed class UIDevTools : IDisposable
         Target.Tree = null;
         Target.Styles = null;
         Target.Overlay = null;
+        Target.Render = null;
+        Target.Perf = null;
+        Target.Resources = null;
         _overlay.Dispose();
         _styles.Dispose();
         _tree.Dispose();
+        _render.Dispose();
         if (_classCandidates is not null) _host.Root.RemoveObserver(_classCandidates);
         if (_webSocket is { } ws)
         {

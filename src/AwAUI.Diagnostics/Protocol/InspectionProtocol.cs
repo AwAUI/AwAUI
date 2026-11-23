@@ -67,6 +67,24 @@ internal static class InspectionProtocol
         return t.Overlay ?? throw NotSupported(t, "an overlay");
     }
 
+    public static RenderInspector RequireRender(DevToolsCallContext ctx)
+    {
+        var t = RequireTarget(ctx);
+        return t.Render ?? throw NotSupported(t, "a render inspector");
+    }
+
+    public static PerfInspector RequirePerf(DevToolsCallContext ctx)
+    {
+        var t = RequireTarget(ctx);
+        return t.Perf ?? throw NotSupported(t, "a performance inspector");
+    }
+
+    public static ResourceInspector RequireResources(DevToolsCallContext ctx)
+    {
+        var t = RequireTarget(ctx);
+        return t.Resources ?? throw NotSupported(t, "a resource inspector");
+    }
+
     static DevToolsProtocolException NotSupported(DevToolsTarget t, string what) =>
         new(DevToolsErrorCodes.NotSupported, $"Target '{t.Id}' has no {what}.", new JsonObject { ["target"] = t.Id });
 
@@ -77,6 +95,24 @@ internal static class InspectionProtocol
 
     /// <summary>浮点坐标：非有限值无法写成 JSON，写为 0。</summary>
     public static JsonValue Number(float v) => float.IsNaN(v) || float.IsInfinity(v) ? JsonValue.Create(0L) : JsonValue.Create((double)v);
+
+    /// <summary>矩形 <c>{ x, y, width, height }</c>；非有限坐标写成 0。</summary>
+    public static JsonObject RectJson(Rect r) => new()
+    {
+        ["x"] = Number(r.X),
+        ["y"] = Number(r.Y),
+        ["width"] = Number(r.Width),
+        ["height"] = Number(r.Height),
+    };
+
+    /// <summary>可空的整数写成 JSON null（省略语义由调用方决定）。</summary>
+    public static JsonValue NullableLong(long? value) => value is { } v ? JsonValue.Create(v) : JsonValue.Null;
+
+    /// <summary>可空的整数写成 JSON null。</summary>
+    public static JsonValue NullableInt(int? value) => value is { } v ? JsonValue.Create((long)v) : JsonValue.Null;
+
+    /// <summary>可空的浮点数写成 JSON null；非有限值写成 0。</summary>
+    public static JsonValue NullableDouble(double? value) => value is { } v ? JsonValue.Create(double.IsNaN(v) || double.IsInfinity(v) ? 0 : v) : JsonValue.Null;
 
     public static JsonArray QuadJson(Quad q) => new()
     {

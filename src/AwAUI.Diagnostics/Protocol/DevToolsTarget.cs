@@ -16,6 +16,9 @@ public sealed class DevToolsTarget
     InspectableTree? _tree;
     StyleInspector? _styles;
     OverlayHost? _overlay;
+    RenderInspector? _render;
+    PerfInspector? _perf;
+    ResourceInspector? _resources;
 
     public DevToolsTarget(string id, string title, Size size, float scale = 1f)
     {
@@ -93,6 +96,57 @@ public sealed class DevToolsTarget
                 _overlay = value;
             }
             Agent?.OnTargetSeamsChanged(this, tree: false);
+        }
+    }
+
+    /// <summary>渲染检查接缝（层树、DisplayList、截图）。一个接缝实例只能属于一个目标。</summary>
+    public RenderInspector? Render
+    {
+        get => _render;
+        set
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_render, value)) return;
+                if (value?.Owner != null) throw new InvalidOperationException("The render inspector is already attached to a target.");
+                if (_render != null) _render.Owner = null;
+                if (value != null) value.Owner = this;
+                _render = value;
+            }
+        }
+    }
+
+    /// <summary>性能检查接缝（逐帧采样）。一个接缝实例只能属于一个目标。</summary>
+    public PerfInspector? Perf
+    {
+        get => _perf;
+        set
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_perf, value)) return;
+                if (value?.Owner != null) throw new InvalidOperationException("The performance inspector is already attached to a target.");
+                if (_perf != null) _perf.Owner = null;
+                if (value != null) value.Owner = this;
+                _perf = value;
+            }
+        }
+    }
+
+    /// <summary>资源检查接缝（图片、字体、内存）。一个接缝实例只能属于一个目标。</summary>
+    public ResourceInspector? Resources
+    {
+        get => _resources;
+        set
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_resources, value)) return;
+                if (value?.Owner != null) throw new InvalidOperationException("The resource inspector is already attached to a target.");
+                if (_resources != null) _resources.Owner = null;
+                if (value != null) value.Owner = this;
+                _resources = value;
+            }
         }
     }
 

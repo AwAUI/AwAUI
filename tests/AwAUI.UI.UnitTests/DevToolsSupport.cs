@@ -13,6 +13,7 @@ sealed class DevToolsClient
 {
     readonly InProcTransport _transport;
     readonly List<JsonObject> _messages = new();
+    readonly List<byte[]> _blobs = new();
     readonly object _gate = new();
     long _id;
 
@@ -26,11 +27,18 @@ sealed class DevToolsClient
             var o = JsonValue.Parse(m.Span).AsObject();
             lock (_gate) _messages.Add(o);
         };
+        clientSide.BlobReceived += b =>
+        {
+            lock (_gate) _blobs.Add(b.ToArray());
+        };
     }
 
     public List<JsonObject> Messages { get { lock (_gate) return new List<JsonObject>(_messages); } }
 
-    public void Clear() { lock (_gate) _messages.Clear(); }
+    /// <summary>响应之后到达的二进制旁路数据，按到达顺序。</summary>
+    public List<byte[]> Blobs { get { lock (_gate) return new List<byte[]>(_blobs); } }
+
+    public void Clear() { lock (_gate) { _messages.Clear(); _blobs.Clear(); } }
 
     /// <summary>名为 <paramref name="method"/> 的事件的参数，按到达顺序。</summary>
     public List<JsonObject> Events(string method)

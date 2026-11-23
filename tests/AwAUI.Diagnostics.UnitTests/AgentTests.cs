@@ -400,7 +400,7 @@ public class AgentTests
         agent.RegisterDomain(new TestDomain());
         Assert.Throws<InvalidOperationException>(() => agent.RegisterDomain(new TestDomain()));
         Assert.Throws<InvalidOperationException>(() => new DevToolsAgent().RegisterDomain(agent.Console));
-        Assert.Equal(new[] { "App", "Console", "Tree", "Css", "Layout", "Overlay", "Test" }, agent.Domains.Select(d => d.Name).ToArray());
+        Assert.Equal(new[] { "App", "Console", "Tree", "Css", "Layout", "Overlay", "Render", "Perf", "Resources", "Test" }, agent.Domains.Select(d => d.Name).ToArray());
     }
 
     [Fact]

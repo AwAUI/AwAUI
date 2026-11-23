@@ -14,7 +14,7 @@ public class TreeDomainTests
         var f = new InspectionFixture();
         var client = f.Connect();
         var domains = (await client.HelloAsync())["result"]!["domains"]!.AsArray().Select(d => d.GetString()).ToArray();
-        Assert.Equal(new[] { "App", "Console", "Tree", "Css", "Layout", "Overlay" }, domains);
+        Assert.Equal(new[] { "App", "Console", "Tree", "Css", "Layout", "Overlay", "Render", "Perf", "Resources" }, domains);
         Assert.Same(f.Target, f.Tree.Target);
         Assert.Same(f.Agent, f.Target.Agent);
     }
