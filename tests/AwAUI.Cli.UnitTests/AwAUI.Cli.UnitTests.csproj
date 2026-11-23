@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$(RepoRoot)build/Tests.props" />
+  <PropertyGroup>
+    <!-- AwAUI.Cli 只面向 net10.0；不要继承 build/Tests.props 在 Windows 上追加的 net48 目标。 -->
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/tools/AwAUI.Cli/AwAUI.Cli.csproj" />
+  </ItemGroup>
+</Project>

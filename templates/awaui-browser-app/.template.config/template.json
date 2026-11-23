@@ -1,0 +1,15 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "AwAUI",
+  "classifications": [ "AwAUI", "Browser", "GUI" ],
+  "identity": "AwAUI.Templates.BrowserApp",
+  "name": "AwAUI Browser App",
+  "description": "A minimal AwAUI WebAssembly application rendering into a canvas.",
+  "shortName": "awaui-browser-app",
+  "sourceName": "AwAUIBrowserApp",
+  "preferNameDirectory": true,
+  "tags": {
+    "language": "C#",
+    "type": "project"
+  }
+}

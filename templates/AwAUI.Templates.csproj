@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    dotnet new 模板包（design/15）：把 templates/ 下的两个项目模板作为 content 打包。
+    模板内容不是本项目的可编译源码，因此关闭默认项，只显式声明 Content。
+    用法：
+      dotnet pack templates/AwAUI.Templates.csproj -o <目录>
+      dotnet new install <目录>/AwAUI.Templates.<版本>.nupkg
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <PackageId>AwAUI.Templates</PackageId>
+    <PackageType>Template</PackageType>
+    <IsPackable>true</IsPackable>
+    <Description>Project templates for AwAUI: a desktop app and a WebAssembly browser app, both using .awaui pages.</Description>
+    <PackageTags>awaui;templates;dotnet-new</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <!-- 模板目录里没有需要编译的代码 -->
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+    <Content Include="awaui-app/**/*" PackagePath="content/awaui-app/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="awaui-browser-app/**/*" PackagePath="content/awaui-browser-app/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

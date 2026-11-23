@@ -1,0 +1,15 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "AwAUI",
+  "classifications": [ "AwAUI", "Desktop", "GUI" ],
+  "identity": "AwAUI.Templates.App",
+  "name": "AwAUI Desktop App",
+  "description": "A minimal AwAUI desktop application with an .awaui page.",
+  "shortName": "awaui-app",
+  "sourceName": "AwAUIApp",
+  "preferNameDirectory": true,
+  "tags": {
+    "language": "C#",
+    "type": "project"
+  }
+}

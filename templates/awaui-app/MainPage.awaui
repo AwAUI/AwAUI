@@ -1,0 +1,43 @@
+@* 主页：一个按钮和一个计数。修改后重新构建即可看到变化。 *@
+<div class="page">
+    <text class="title">Hello from AwAUI</text>
+    <text class="hint">编辑 MainPage.awaui 后重新构建。</text>
+    <Button class="primary" @onclick="() => count.Value++">点击 @count.Value 次</Button>
+</div>
+
+@code {
+    readonly State<int> count = new(0);
+}
+
+<style>
+    .page {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        width: 100%;
+        height: 100%;
+        background-image: linear-gradient(160deg, #eef2ff, #f8fafc);
+    }
+
+    .title {
+        font-size: 28px;
+        font-weight: 600;
+        color: #1e1b4b;
+    }
+
+    .hint {
+        color: #64748b;
+    }
+
+    button.primary {
+        height: 40px;
+        padding: 0 20px;
+        border-radius: 10px;
+        font-size: 15px;
+        color: #ffffff;
+        background-color: #4f46e5;
+        cursor: pointer;
+    }
+</style>

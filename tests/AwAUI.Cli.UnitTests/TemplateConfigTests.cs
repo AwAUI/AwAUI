@@ -1,0 +1,82 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+using Xunit;
+
+namespace AwAUI.Cli.UnitTests;
+
+public class TemplateConfigTests
+{
+    public static IEnumerable<object[]> Templates => new[]
+    {
+        new object[] { "awaui-app", "AwAUIApp", "awaui-app" },
+        new object[] { "awaui-browser-app", "AwAUIBrowserApp", "awaui-browser-app" },
+    };
+
+    [Theory]
+    [MemberData(nameof(Templates))]
+    public void Template_config_is_valid_and_has_the_required_fields(string directoryName, string sourceName, string shortName)
+    {
+        string path = Path.Combine(TestRepository.TemplatesRoot, directoryName, ".template.config", "template.json");
+        Assert.True(File.Exists(path), "missing " + path);
+
+        using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
+        JsonElement root = document.RootElement;
+        Assert.Equal(JsonValueKind.Object, root.ValueKind);
+
+        Assert.False(string.IsNullOrWhiteSpace(root.GetProperty("identity").GetString()));
+        Assert.False(string.IsNullOrWhiteSpace(root.GetProperty("name").GetString()));
+        Assert.Equal(sourceName, root.GetProperty("sourceName").GetString());
+        Assert.Equal(shortName, root.GetProperty("shortName").GetString());
+
+        JsonElement tags = root.GetProperty("tags");
+        Assert.Equal(JsonValueKind.Object, tags.ValueKind);
+        Assert.False(string.IsNullOrWhiteSpace(tags.GetProperty("language").GetString()));
+        Assert.False(string.IsNullOrWhiteSpace(tags.GetProperty("type").GetString()));
+    }
+
+    [Theory]
+    [MemberData(nameof(Templates))]
+    public void Cli_catalog_reads_the_same_metadata(string directoryName, string sourceName, string shortName)
+    {
+        IReadOnlyList<ProjectTemplate> templates = TemplateCatalog.Load(TestRepository.TemplatesRoot);
+        ProjectTemplate? template = TemplateCatalog.Find(templates, shortName);
+        Assert.NotNull(template);
+        Assert.Equal(sourceName, template!.SourceName);
+        Assert.Equal(directoryName, Path.GetFileName(template.DirectoryPath));
+        Assert.Contains(shortName, template.ShortNames);
+    }
+
+    [Fact]
+    public void Short_names_and_identities_are_unique()
+    {
+        var shortNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var identities = new HashSet<string>(StringComparer.Ordinal);
+        bool foundAny = false;
+
+        foreach (string directory in Directory.EnumerateDirectories(TestRepository.TemplatesRoot))
+        {
+            string config = Path.Combine(directory, ".template.config", "template.json");
+            if (!File.Exists(config)) continue;
+            foundAny = true;
+
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(config));
+            JsonElement root = document.RootElement;
+            Assert.True(shortNames.Add(root.GetProperty("shortName").GetString()!), "duplicate shortName");
+            Assert.True(identities.Add(root.GetProperty("identity").GetString()!), "duplicate identity");
+        }
+
+        Assert.True(foundAny, "templates/ 下没有找到模板");
+        Assert.Contains("awaui-app", shortNames);
+        Assert.Contains("awaui-browser-app", shortNames);
+    }
+
+    [Fact]
+    public void Default_template_root_can_be_found_from_the_repository()
+    {
+        string? root = TemplateCatalog.FindDefaultRoot(AppContext.BaseDirectory, TestRepository.Root);
+        Assert.NotNull(root);
+        Assert.Equal(Path.GetFullPath(TestRepository.TemplatesRoot), Path.GetFullPath(root!));
+    }
+}

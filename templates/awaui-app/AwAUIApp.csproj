@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    AwAUI 桌面应用：AwAUI 聚合包 + .awaui 标记编译器。
+    平台后端按构建机操作系统选择（只引用对应平台的包），并用 DefineConstants 告诉
+    PlatformFactory.cs 实例化哪一个后端，因此其他平台的代码不会进入依赖图。
+    这些包都随版本发布到 NuGet；桌面组合根包不发布（构建期平台选择会把打包机的平台固化），
+    所以组合根由 Program.cs 自己写。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>AwAUIApp</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 核心运行时、标准控件与默认渲染器 -->
+    <PackageReference Include="AwAUI" Version="0.1.0" />
+    <!-- .awaui 源生成器：自动把项目里的 *.awaui 编译成组件类 -->
+    <PackageReference Include="AwAUI.Markup" Version="0.1.0" />
+  </ItemGroup>
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+    <PackageReference Include="AwAUI.Win32" Version="0.1.0" />
+  </ItemGroup>
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('OSX'))">
+    <PackageReference Include="AwAUI.MacOS" Version="0.1.0" />
+  </ItemGroup>
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
+    <PackageReference Include="AwAUI.X11" Version="0.1.0" />
+  </ItemGroup>
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+    <DefineConstants>$(DefineConstants);AWAUI_PLATFORM_WIN32</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('OSX'))">
+    <DefineConstants>$(DefineConstants);AWAUI_PLATFORM_MACOS</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
+    <DefineConstants>$(DefineConstants);AWAUI_PLATFORM_X11</DefineConstants>
+  </PropertyGroup>
+</Project>
