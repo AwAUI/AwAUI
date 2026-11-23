@@ -1,0 +1,248 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices.JavaScript;
+using System.Threading.Tasks;
+using AwAUI.Graphics;
+using AwAUI.Render.Rhi;
+using AwAUI.Rhi.WebGL.Interop;
+
+namespace AwAUI.Rhi.WebGL;
+
+/// <summary>
+/// WebGL2 实现的 <see cref="GpuDevice"/>：一台 canvas 一个 WebGL2 上下文。所有 GL 调用都在 JS 侧，
+/// 因此 C# 只负责录制（<see cref="WebGLCommandList"/> 编码到命令缓冲），提交时一次 JSImport 交给解释器。
+/// <para>
+/// 用法（opt-in）：先附加 canvas 且不要取 2D 上下文（AwAUI.Browser 的 <c>BrowserWindowOptions.WebGL</c>），
+/// 再 <see cref="TryCreateAsync"/>；返回 null 时继续使用现有的软件 / 2D 呈现路径。
+/// 设备丢失（<c>webglcontextlost</c>）会触发 <see cref="GpuDevice.DeviceLost"/>；恢复后设备继续可用，
+/// 全部纹理按需重建（内容未定义，调用方每帧重画）。
+/// </para>
+/// 线程模型与 <see cref="GpuDevice"/> 一致：只在浏览器主线程使用。提交是同步的，没有真正的并发帧。
+/// </summary>
+public sealed class WebGLDevice : GpuDevice
+{
+    readonly int _canvasHandle;
+    readonly HashSet<WebGLTexture> _textures = new();
+    readonly List<int> _pendingDestroys = new();
+    int _nextTextureId = 1;
+    int _nextBufferId = 1;
+    GpuCapabilities _capabilities;
+    bool _lost;
+    bool _disposed;
+    bool _imported;
+
+    WebGLDevice(int canvasHandle, int maxTextureSize)
+    {
+        _canvasHandle = canvasHandle;
+        _capabilities = new GpuCapabilities(maxTextureSize > 0 ? maxTextureSize : 4096, supportsGpuTimestamps: false);
+        WebGLCallbacks.Register(canvasHandle, this);
+    }
+
+    /// <summary>创建 WebGL2 设备；没有 canvas、没有 WebGL2 或固定管线链接失败时返回 null。</summary>
+    /// <param name="canvasHandle">JS 侧 canvas 表中的编号（<see cref="IWebCanvasSurface.CanvasHandle"/>）。</param>
+    /// <param name="moduleUrl">awaui-webgl.js 的 URL；默认指向本包的静态 Web 资产。</param>
+    /// <param name="alpha">canvas 是否带 alpha（预乘 alpha 合成）。</param>
+    /// <param name="antialias">是否请求 MSAA；自绘的命令都是抗锯齿的，通常关闭。</param>
+    /// <param name="preserveDrawingBuffer">是否需要 <c>toDataURL</c> 之类的读取；关闭时性能更好。</param>
+    public static async Task<WebGLDevice?> TryCreateAsync(int canvasHandle, string? moduleUrl = null,
+        bool alpha = true, bool antialias = false, bool preserveDrawingBuffer = false)
+    {
+        if (canvasHandle <= 0) return null;
+        var device = new WebGLDevice(canvasHandle, 0);
+        try
+        {
+            await JSHost.ImportAsync(WebGLInterop.ModuleName, moduleUrl ?? WebGLInterop.DefaultModuleUrl).ConfigureAwait(true);
+            await WebGLInterop.Init().ConfigureAwait(true);
+            device._imported = true;
+            if (WebGLInterop.Create(canvasHandle, WebGLShaderSources.VertexSource, WebGLShaderSources.FragmentSource,
+                    alpha, antialias, preserveDrawingBuffer) == 0)
+            {
+                device.ReleaseWithoutContext();
+                return null;
+            }
+            int max = WebGLInterop.MaxTextureSize(canvasHandle);
+            device._capabilities = new GpuCapabilities(max > 0 ? max : 4096, supportsGpuTimestamps: false);
+            return device;
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            // JS 模块加载 / 互操作不可用：与「没有 WebGL2」同样处理，调用方回退到软件后端
+            device.ReleaseWithoutContext();
+            return null;
+        }
+    }
+
+    /// <summary>与 <see cref="TryCreateAsync"/> 相同，但失败时抛出异常（诊断 / 明确要求 GPU 的场景）。</summary>
+    public static async Task<WebGLDevice> CreateAsync(int canvasHandle, string? moduleUrl = null,
+        bool alpha = true, bool antialias = false, bool preserveDrawingBuffer = false)
+    {
+        if (canvasHandle <= 0) throw new ArgumentOutOfRangeException(nameof(canvasHandle));
+        var device = await TryCreateAsync(canvasHandle, moduleUrl, alpha, antialias, preserveDrawingBuffer).ConfigureAwait(true);
+        return device ?? throw new PlatformNotSupportedException("WebGL2 is not available for this canvas.");
+    }
+
+    public override string Name => "WebGL2 (canvas " + _canvasHandle + ")";
+
+    public override string Api => "WebGL2";
+
+    public override GpuCapabilities Capabilities => _capabilities;
+
+    /// <summary>canvas 句柄。</summary>
+    public int CanvasHandle => _canvasHandle;
+
+    /// <summary>上下文当前是否丢失（丢失期间交换链取不到图像，调用方跳过帧）。</summary>
+    public bool IsContextLost => _lost;
+
+    /// <summary>上下文恢复后触发（设备资源已失效，调用方应丢弃并重建缓存的纹理）。</summary>
+    public event Action? DeviceRestored;
+
+    public override GpuTexture CreateTexture(in GpuTextureDesc desc)
+    {
+        ThrowIfDisposed();
+        int max = Capabilities.MaxTextureSize;
+        if (desc.Width > max || desc.Height > max)
+            throw new ArgumentOutOfRangeException(nameof(desc), $"Texture size {desc.Width}x{desc.Height} exceeds the device limit {max}.");
+        var texture = new WebGLTexture(this, _nextTextureId++, desc.Width, desc.Height, desc.Format, desc.Usage, owned: true);
+        _textures.Add(texture);
+        return texture;
+    }
+
+    public override GpuSwapchain CreateSwapchain(NativeSurface surface)
+    {
+        if (surface is null) throw new ArgumentNullException(nameof(surface));
+        ThrowIfDisposed();
+        var canvas = surface.GetFeature<IWebCanvasSurface>()
+                     ?? throw new NotSupportedException("The WebGL device requires a surface that provides IWebCanvasSurface.");
+        if (canvas.CanvasHandle != _canvasHandle)
+            throw new NotSupportedException("The surface belongs to a different WebGL canvas.");
+        return new WebGLSwapchain(this, surface.Size);
+    }
+
+    public override GpuCommandList BeginCommands()
+    {
+        ThrowIfDisposed();
+        return new WebGLCommandList(this);
+    }
+
+    /// <summary>WebGL 提交是同步的：JSImport 返回时全部命令已经执行。</summary>
+    public override void WaitIdle() { }
+
+    internal int AllocateBufferId() => _nextBufferId++;
+
+    internal void ReleaseTexture(WebGLTexture texture)
+    {
+        _textures.Remove(texture);
+        if (texture.GpuCreated) _pendingDestroys.Add(texture.Id);
+    }
+
+    /// <summary>提交一帧：先把待创建的纹理（以及待销毁的纹理）编码成前导，再交给 JS 解释器。</summary>
+    internal WebGLSubmission Submit(byte[] commands, int commandLength, byte[] data, int dataLength)
+    {
+        if (_disposed) return new WebGLSubmission("The WebGL device has been disposed.");
+        if (!_imported) return new WebGLSubmission("The WebGL module is not loaded.");
+        if (_lost) return new WebGLSubmission();
+
+        var prologue = BuildPrologue();
+        int prologueLength = prologue.CommandLength;
+        byte[] combined;
+        int combinedLength;
+        if (prologueLength == 0)
+        {
+            combined = commands;
+            combinedLength = commandLength;
+        }
+        else
+        {
+            combinedLength = prologueLength + commandLength;
+            combined = new byte[combinedLength];
+            Array.Copy(prologue.CommandBuffer, 0, combined, 0, prologueLength);
+            Array.Copy(commands, 0, combined, prologueLength, commandLength);
+        }
+
+        int status;
+        unsafe
+        {
+            fixed (byte* commandPtr = combined)
+            fixed (byte* dataPtr = data)
+            {
+                status = WebGLInterop.Submit(_canvasHandle,
+                    combinedLength == 0 ? IntPtr.Zero : (IntPtr)commandPtr, combinedLength,
+                    dataLength == 0 ? IntPtr.Zero : (IntPtr)dataPtr, dataLength);
+            }
+        }
+
+        switch (status)
+        {
+            case 0:
+                return new WebGLSubmission();
+            case 1:
+                MarkLost();
+                return new WebGLSubmission("The WebGL context was lost.");
+            default:
+                return new WebGLSubmission("The WebGL command interpreter failed.");
+        }
+    }
+
+    WebGLEncoder BuildPrologue()
+    {
+        var prologue = new WebGLEncoder();
+        foreach (var texture in _textures)
+        {
+            if (texture.IsDisposed || texture.GpuCreated) continue;
+            prologue.CreateTexture(texture.Id, texture.Width, texture.Height, texture.Format, texture.Usage);
+            texture.GpuCreated = true;
+        }
+        foreach (int id in _pendingDestroys) prologue.DestroyTexture(id);
+        _pendingDestroys.Clear();
+        return prologue;
+    }
+
+    /// <summary>JS 报告 <c>webglcontextlost</c>：全部 GL 对象失效，等恢复后按需重建。</summary>
+    internal void HandleContextLost()
+    {
+        if (_disposed || _lost) return;
+        MarkLost();
+    }
+
+    /// <summary>JS 报告 <c>webglcontextrestored</c>：设备继续可用。</summary>
+    internal void HandleContextRestored()
+    {
+        if (_disposed) return;
+        _lost = false;
+        foreach (var texture in _textures) texture.GpuCreated = false;
+        DeviceRestored?.Invoke();
+    }
+
+    void MarkLost()
+    {
+        if (_lost) return;
+        _lost = true;
+        foreach (var texture in _textures) texture.GpuCreated = false;
+        OnDeviceLost();
+    }
+
+    void ReleaseWithoutContext()
+    {
+        _disposed = true;
+        WebGLCallbacks.Unregister(_canvasHandle, this);
+    }
+
+    void ThrowIfDisposed()
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(WebGLDevice));
+    }
+
+    public override void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _textures.Clear();
+        _pendingDestroys.Clear();
+        WebGLCallbacks.Unregister(_canvasHandle, this);
+        if (_imported)
+        {
+            try { WebGLInterop.Dispose(_canvasHandle); }
+            catch (Exception e) when (e is not OutOfMemoryException) { /* 页面正在卸载：忽略 */ }
+        }
+    }
+}

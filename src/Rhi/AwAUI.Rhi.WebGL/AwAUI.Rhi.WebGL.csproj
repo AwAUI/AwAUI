@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+  <!--
+    WebGL2 的 RHI 实现（design/02、design/15：src/Rhi/AwAUI.Rhi.WebGL，独立程序集），实现 AwAUI.Render.Rhi 的抽象类。
+    只有 net10.0-browser 一个目标：JSImport/JSExport 只在现代 .NET 的 browser TFM 上可用（与 AwAUI.Browser 相同）。
+    所有 GL 调用都跨 JS 边界，因此本后端把一帧编码成「命令缓冲 + 数据块」，每次提交只做一次 JSImport；
+    解释器在 wwwroot/awaui-webgl.js 中，按命令对 canvas 的 WebGL2RenderingContext 执行。
+
+    纯逻辑（Encoder/ 与 WebGLShaderSources）不依赖 JSImport，可经源码链接在普通 .NET 上测试
+    （tests/AwAUI.Browser.Tests 链接 Encoder/**）。
+  -->
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <TargetFramework>net10.0-browser</TargetFramework>
+    <RootNamespace>AwAUI.Rhi.WebGL</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Render/AwAUI.Render.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AwAUI.Browser.Tests" />
+  </ItemGroup>
+</Project>

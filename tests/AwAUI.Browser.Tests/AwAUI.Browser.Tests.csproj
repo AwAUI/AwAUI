@@ -9,9 +9,14 @@
   <Import Project="$(RepoRoot)build/Tests.props" />
   <ItemGroup>
     <Compile Include="../../src/Browser/AwAUI.Browser/Translation/**/*.cs" Link="Translation/%(RecursiveDir)%(Filename)%(Extension)" />
+    <!-- WebGL2 RHI 的纯逻辑（命令编码器、格式转换、GLSL 源）：在普通 .NET 上测试；JS 解释器见 node/webgl-smoke.mjs -->
+    <Compile Include="../../src/Rhi/AwAUI.Rhi.WebGL/Encoder/**/*.cs" Link="WebGL/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../../src/Rhi/AwAUI.Rhi.WebGL/WebGLShaderSources.cs" Link="WebGL/WebGLShaderSources.cs" />
     <None Include="node/**" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/AwAUI.Platform/AwAUI.Platform.csproj" />
+    <!-- RHI 抽象（GpuTextureFormat / GpuQuadInstance 等）在 AwAUI.Render -->
+    <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
   </ItemGroup>
 </Project>
