@@ -16,5 +16,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/AwAUI.Platform/AwAUI.Platform.csproj" />
+    <!-- HeadlessDesktop*.cs：无窗口平台的新平台契约（拖放 / 菜单 / 托盘 / 偏好 / 所有者）参考实现与测试床 -->
+    <ProjectReference Include="../../src/Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
   </ItemGroup>
 </Project>

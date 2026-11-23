@@ -20,6 +20,11 @@ public sealed class HeadlessPlatform : PlatformBackend
     readonly HeadlessScreens _screens = new();
     readonly HeadlessStorageProvider _storage = new();
     readonly HeadlessLauncher _launcher = new();
+    readonly HeadlessPlatformSettings _settings = new();
+    readonly HeadlessAppearancePreference _appearance = new();
+    readonly HeadlessReducedMotionPreference _reducedMotion = new();
+    readonly HeadlessMenuBar _appMenuBar = new();
+    readonly HeadlessTrayIconProvider _trayIcons = new();
     bool _exit;
     TimeSpan _time;
 
@@ -63,12 +68,32 @@ public sealed class HeadlessPlatform : PlatformBackend
     /// <inheritdoc cref="Launcher"/>
     public HeadlessLauncher HeadlessLauncher => _launcher;
 
+    /// <summary>可脚本化的系统设置（强调色、高对比、双击参数）；也经 <see cref="GetService{T}"/> 以 <see cref="PlatformSettings"/> 取得。</summary>
+    public HeadlessPlatformSettings HeadlessSettings => _settings;
+
+    /// <summary>可脚本化的系统外观偏好；窗口经 <c>GetFeature&lt;IAppearancePreference&gt;()</c> 取得同一实例。</summary>
+    public HeadlessAppearancePreference AppearancePreference => _appearance;
+
+    /// <summary>可脚本化的减少动态效果偏好；窗口经 <c>GetFeature&lt;IReducedMotionPreference&gt;()</c> 取得同一实例。</summary>
+    public HeadlessReducedMotionPreference ReducedMotionPreference => _reducedMotion;
+
+    /// <summary>应用级原生菜单栏（macOS 的全局菜单栏）；窗口级菜单栏见 <see cref="HeadlessWindow.MenuBar"/>。</summary>
+    public HeadlessMenuBar AppMenuBar => _appMenuBar;
+
+    /// <summary>可脚本化的托盘图标工厂。</summary>
+    public HeadlessTrayIconProvider TrayIcons => _trayIcons;
+
     public override T? GetService<T>() where T : class
     {
         if (_clipboard is T clipboard) return clipboard;
         if (_screens is T screens) return screens;
         if (_storage is T storage) return storage;
         if (_launcher is T launcher) return launcher;
+        if (_settings is T settings) return settings;
+        if (_appearance is T appearance) return appearance;
+        if (_reducedMotion is T reducedMotion) return reducedMotion;
+        if (_appMenuBar is T menuBar) return menuBar;
+        if (_trayIcons is T trayIconProvider) return trayIconProvider;
         return null;
     }
 
@@ -159,6 +184,8 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
 {
     readonly HeadlessPlatform _platform;
     readonly HeadlessSurface _surface;
+    readonly HeadlessMenuBar _menuBar = new();
+    readonly HeadlessDragSource _dragSource = new();
     Size _size;
     double _scale;
     Point _position;
@@ -173,6 +200,9 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     {
         _platform = platform;
         Options = Clone(options);
+        Owner = options.Owner;
+        IsModal = options.IsModal;
+        TransparentBackground = options.TransparentBackground;
         _scale = scale;
         _size = ApplySizeConstraints(Options.Size, Options);
         _position = ResolvePosition(Options, platform, _size);
@@ -183,6 +213,31 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         _textInput = new HeadlessTextInput(this);
         ScrollbarStyle = platform.DefaultScrollbarStyle;
     }
+
+    /// <summary>创建时请求的所有者窗口（design/04「所有者与模态」）；null 表示顶层窗口。</summary>
+    public WindowImpl? Owner { get; }
+
+    /// <summary>创建时请求的系统模态标记。没有 <see cref="Owner"/> 时物理平台会忽略它；这里按请求记录供测试断言。</summary>
+    public bool IsModal { get; }
+
+    /// <summary>模态是否实际生效（请求了模态且确实有所有者）。</summary>
+    public bool IsModalActive => IsModal && Owner is not null;
+
+    /// <summary>创建时是否请求透明背景（无窗口后端记录请求；呈现仍是 RGBA 帧缓冲）。</summary>
+    public bool TransparentBackground { get; }
+
+    /// <summary>窗口级原生菜单栏；经 <c>GetFeature&lt;NativeMenuBar&gt;()</c> 取得同一实例。</summary>
+    public HeadlessMenuBar MenuBar => _menuBar;
+
+    /// <summary>窗口的拖动源；经 <c>GetFeature&lt;DragSource&gt;()</c> 取得同一实例。</summary>
+    public HeadlessDragSource DragSource => _dragSource;
+
+    public override T? GetFeature<T>() where T : class =>
+        base.GetFeature<T>()
+        ?? _menuBar as T
+        ?? _dragSource as T
+        ?? _platform.AppearancePreference as T
+        ?? _platform.ReducedMotionPreference as T;
 
     /// <summary>创建时应用后的选项快照（之后的修改不会反映到这里）。</summary>
     public WindowOptions Options { get; }
@@ -365,6 +420,35 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     public void SendPointer(in RawPointerEvent e) => Events?.OnPointer(e);
     public void SendKey(in RawKeyEvent e) => Events?.OnKey(e);
 
+    // ------------------------------------------------------------ 拖放目标
+
+    /// <summary>
+    /// 像平台一样把一次「拖动进入」送给 <see cref="WindowImpl.Events"/> 上的 <see cref="IWindowDragDropEvents"/>，
+    /// 返回目标选择的效果（没有实现该接口时为 <see cref="DragDropEffects.None"/>，即不接受拖放）。
+    /// </summary>
+    public DragDropEffects SendDragEnter(DataTransfer data, Point position,
+        DragDropEffects allowedEffects = DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link,
+        KeyModifiers modifiers = KeyModifiers.None) =>
+        (Events as IWindowDragDropEvents)?.OnDragEnter(new RawDragEvent(data, position, allowedEffects, modifiers))
+        ?? DragDropEffects.None;
+
+    /// <summary>像平台一样把一次「拖动悬停」送给目标；返回值同上。</summary>
+    public DragDropEffects SendDragOver(DataTransfer data, Point position,
+        DragDropEffects allowedEffects = DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link,
+        KeyModifiers modifiers = KeyModifiers.None) =>
+        (Events as IWindowDragDropEvents)?.OnDragOver(new RawDragEvent(data, position, allowedEffects, modifiers))
+        ?? DragDropEffects.None;
+
+    /// <summary>像平台一样报告拖动离开（目标放弃高亮）；没有实现拖放接口时什么也不做。</summary>
+    public void SendDragLeave() => (Events as IWindowDragDropEvents)?.OnDragLeave();
+
+    /// <summary>像平台一样把一次「放下」送给目标；返回最终执行的效果（None 表示拒绝）。</summary>
+    public DragDropEffects SendDrop(DataTransfer data, Point position,
+        DragDropEffects allowedEffects = DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link,
+        KeyModifiers modifiers = KeyModifiers.None) =>
+        (Events as IWindowDragDropEvents)?.OnDrop(new RawDragEvent(data, position, allowedEffects, modifiers))
+        ?? DragDropEffects.None;
+
     /// <summary>
     /// 模拟可脚本化的滚轮输入：普通分格滚轮转动 <paramref name="down"/> 格（正值向下滚动，可为小数）与 <paramref name="right"/> 格（正值向右），
     /// 按 <paramref name="linesPerNotch"/> 行（Windows 默认 3 行）与 <see cref="WheelDeltas.PixelsPerLine"/> 换算成像素，与 Win32 / X11 后端一致。
@@ -432,6 +516,9 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         ShowInTaskbar = options.ShowInTaskbar,
         SizeToContent = options.SizeToContent,
         Decorations = options.Decorations,
+        Owner = options.Owner,
+        IsModal = options.IsModal,
+        TransparentBackground = options.TransparentBackground,
     };
 
     static Size ApplySizeConstraints(Size size, WindowOptions options)
@@ -451,7 +538,16 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     {
         if (options.StartupLocation == WindowStartupLocation.Manual)
             return options.Position ?? default;
-        // CenterOwner 没有所有者概念：与 CenterScreen 一样在主显示器工作区居中。
+        // CenterOwner 以所有者窗口左上角与客户区尺寸为基准（所有者可以来自任何后端：WindowImpl 暴露这两项）。
+        if (options.StartupLocation == WindowStartupLocation.CenterOwner && options.Owner is { } owner)
+        {
+            var origin = owner.Position;
+            var ownerSize = owner.ClientSize;
+            return new Point(
+                origin.X + (ownerSize.Width - size.Width) / 2f,
+                origin.Y + (ownerSize.Height - size.Height) / 2f);
+        }
+        // CenterScreen，或没有所有者的 CenterOwner：在主显示器工作区居中。
         var area = platform.Screens.Primary.WorkingArea;
         return new Point(area.X + (area.Width - size.Width) / 2f, area.Y + (area.Height - size.Height) / 2f);
     }
