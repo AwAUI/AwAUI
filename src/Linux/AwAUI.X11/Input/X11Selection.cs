@@ -151,6 +151,12 @@ internal sealed class X11SelectionServer
     public void OnSelectionClear(ulong selection)
     {
         if (selection != _a.Clipboard) return;
+        Clear();
+    }
+
+    /// <summary>放弃保存的内容并终止进行中的 INCR 传输（拖动结束后调用；选择所有者本身由调用方清除）。</summary>
+    public void Clear()
+    {
         _data = null;
         foreach (var t in _transfers) _io.SelectPropertyChanges(t.Requestor, false);
         _transfers.Clear();

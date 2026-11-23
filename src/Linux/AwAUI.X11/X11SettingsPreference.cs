@@ -16,29 +16,45 @@ namespace AwAUI.X11;
 /// 没有设置管理器（或属性不可读）时保持浅色外观与正常动效。
 /// </para>
 /// </summary>
-internal sealed unsafe class X11SettingsPreference : IAppearancePreference, IReducedMotionPreference
+internal sealed unsafe class X11SettingsPreference : PlatformSettings, IAppearancePreference, IReducedMotionPreference
 {
     readonly IntPtr _display;
     readonly ulong _root;
     readonly ulong _selectionAtom;
     readonly ulong _settingsAtom;
+    readonly double _scale;
 
     ulong _settingsWindow;
     ulong _lastOwnerCheck;
     Dictionary<string, XSettingValue>? _values;
 
+    Color? _accent;
+    bool _highContrast;
+    TimeSpan _doubleClickTime = TimeSpan.FromMilliseconds(XSettingsSemantics.DefaultDoubleClickTimeMs);
+    double _doubleClickDistance = XSettingsSemantics.DefaultDoubleClickDistance;
+    bool _applied;
+
     public bool PrefersDark { get; private set; }
 
     public bool PrefersReducedMotion { get; private set; }
+
+    public override Color? AccentColor => _accent;
+
+    public override bool HighContrast => _highContrast;
+
+    public override TimeSpan DoubleClickTime => _doubleClickTime;
+
+    public override double DoubleClickDistance => _doubleClickDistance;
 
     public event Action<bool>? PrefersDarkChanged;
 
     public event Action<bool>? PrefersReducedMotionChanged;
 
-    public X11SettingsPreference(IntPtr display, ulong root)
+    public X11SettingsPreference(IntPtr display, ulong root, double scale)
     {
         _display = display;
         _root = root;
+        _scale = scale > 0 && !double.IsNaN(scale) && !double.IsInfinity(scale) ? scale : 1;
         _selectionAtom = InternAtom(display, "_XSETTINGS_S0");
         _settingsAtom = InternAtom(display, "_XSETTINGS_SETTINGS");
         XSelectInput(_display, _root, PropertyChangeMask);
@@ -100,7 +116,25 @@ internal sealed unsafe class X11SettingsPreference : IAppearancePreference, IRed
 
     void Apply()
     {
-        bool dark = XSettingsSemantics.IsDarkTheme(GetString("Net/ThemeName"));
+        string? themeName = GetString("Net/ThemeName");
+        bool dark = XSettingsSemantics.IsDarkTheme(themeName);
+        bool highContrast = XSettingsSemantics.IsHighContrastTheme(themeName);
+        Color? accent = ReadAccentColor();
+        TimeSpan doubleClickTime = XSettingsSemantics.DoubleClickTime(GetInteger("Net/DoubleClickTime"));
+        int? distancePx = GetInteger("Net/DoubleClickDistance");
+        double doubleClickDistance = distancePx is int px
+            ? XSettingsSemantics.DoubleClickDistance(px, _scale)
+            : XSettingsSemantics.DefaultDoubleClickDistance;
+
+        bool settingsChanged = _applied
+            && (highContrast != _highContrast || accent != _accent || doubleClickTime != _doubleClickTime
+                || Math.Abs(doubleClickDistance - _doubleClickDistance) > 0.0001);
+        _highContrast = highContrast;
+        _accent = accent;
+        _doubleClickTime = doubleClickTime;
+        _doubleClickDistance = doubleClickDistance;
+        _applied = true;
+
         if (dark != PrefersDark)
         {
             PrefersDark = dark;
@@ -113,6 +147,23 @@ internal sealed unsafe class X11SettingsPreference : IAppearancePreference, IRed
             PrefersReducedMotion = reduced;
             PrefersReducedMotionChanged?.Invoke(reduced);
         }
+
+        if (settingsChanged) OnChanged();
+    }
+
+    Color? ReadAccentColor()
+    {
+        var value = GetValue("Gtk/AccentColor");
+        if (value is XSettingValue gtk && XSettingsSemantics.TryGetAccentColor(gtk, out var color)) return color;
+        value = GetValue("Net/AccentColor");
+        if (value is XSettingValue net && XSettingsSemantics.TryGetAccentColor(net, out color)) return color;
+        return null;
+    }
+
+    XSettingValue? GetValue(string name)
+    {
+        if (_values != null && _values.TryGetValue(name, out var value)) return value;
+        return null;
     }
 
     string? GetString(string name) =>

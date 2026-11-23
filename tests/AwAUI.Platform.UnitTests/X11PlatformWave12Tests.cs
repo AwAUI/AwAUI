@@ -163,9 +163,12 @@ public class X11ClipboardFormatsTests
     [Fact]
     public void Uri_list_round_trips_local_paths()
     {
-        var paths = new List<string> { "/tmp/a b.txt", "/tmp/plain" };
+        // X11 后端只在 Unix 上运行，但这段纯逻辑由跨平台测试编译：路径必须取自当前系统
+        // 的临时目录（Windows 上 "/tmp/x" 不是可解析的绝对 file URI）。
+        string root = Path.GetTempPath();
+        var paths = new List<string> { Path.Combine(root, "a b.txt"), Path.Combine(root, "plain") };
         string uriList = X11ClipboardFormats.BuildUriList(paths)!;
-        Assert.Contains("file:///tmp/a%20b.txt", uriList);
+        Assert.Contains(new Uri(paths[0]).AbsoluteUri, uriList);
         Assert.Equal(paths, X11ClipboardFormats.ParseUriList(uriList));
     }
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using AwAUI.Platform;
 
 namespace AwAUI.X11;
 
@@ -131,6 +132,18 @@ internal static class XSettingsParser
 /// <summary>XSETTINGS 到框架偏好的映射（纯逻辑，供 <see cref="X11SettingsPreference"/> 与测试共用）。</summary>
 internal static class XSettingsSemantics
 {
+    /// <summary>双击间隔的上限（毫秒）；XSETTINGS 来自不可信的桌面设置，异常值被钳制。</summary>
+    public const int MaxDoubleClickTimeMs = 5000;
+
+    /// <summary>默认双击间隔（与 <see cref="PlatformSettings.DoubleClickTime"/> 一致）。</summary>
+    public const int DefaultDoubleClickTimeMs = 500;
+
+    /// <summary>默认双击距离（逻辑像素，与 <see cref="PlatformSettings.DoubleClickDistance"/> 一致）。</summary>
+    public const double DefaultDoubleClickDistance = 4;
+
+    /// <summary>双击距离的上限（设备像素）；异常值被钳制。</summary>
+    public const int MaxDoubleClickDistancePx = 100;
+
     /// <summary>
     /// <c>Net/ThemeName</c> 是自由文本，桌面没有统一的明暗标志；名称包含 “dark” 时视为深色主题
     /// （Adwaita-dark、BreezeDark 等常见命名），否则按浅色处理。
@@ -140,4 +153,56 @@ internal static class XSettingsSemantics
 
     /// <summary><c>Gtk/EnableAnimations</c> 为 0 时为减少动效；其他值或缺少该键时为正常动效。</summary>
     public static bool IsReducedMotion(int? enableAnimations) => enableAnimations == 0;
+
+    /// <summary>
+    /// 高对比主题的常见命名：GNOME 的 HighContrast / HighContrastInverse、KDE 的 *-HighContrast、
+    /// 以及部分桌面使用的 forced-colors 名称。
+    /// </summary>
+    public static bool IsHighContrastTheme(string? themeName)
+    {
+        if (string.IsNullOrEmpty(themeName)) return false;
+        return themeName!.IndexOf("highcontrast", StringComparison.OrdinalIgnoreCase) >= 0
+            || themeName.IndexOf("high-contrast", StringComparison.OrdinalIgnoreCase) >= 0
+            || themeName.IndexOf("high_contrast", StringComparison.OrdinalIgnoreCase) >= 0
+            || themeName.IndexOf("forcedcolors", StringComparison.OrdinalIgnoreCase) >= 0
+            || themeName.IndexOf("forced-colors", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    /// <summary><c>Net/DoubleClickTime</c>（毫秒）→ <see cref="TimeSpan"/>；缺少或异常时用默认值，并钳制上限。</summary>
+    public static TimeSpan DoubleClickTime(int? milliseconds)
+    {
+        int value = milliseconds ?? DefaultDoubleClickTimeMs;
+        if (value <= 0) value = DefaultDoubleClickTimeMs;
+        if (value > MaxDoubleClickTimeMs) value = MaxDoubleClickTimeMs;
+        return TimeSpan.FromMilliseconds(value);
+    }
+
+    /// <summary>
+    /// <c>Net/DoubleClickDistance</c> 是设备像素；换算成框架使用的逻辑像素。
+    /// 缺少或异常时用默认值，并钳制上限。
+    /// </summary>
+    public static double DoubleClickDistance(int? devicePixels, double scale)
+    {
+        int value = devicePixels ?? (int)DefaultDoubleClickDistance;
+        if (value < 0) value = 0;
+        if (value > MaxDoubleClickDistancePx) value = MaxDoubleClickDistancePx;
+        if (scale <= 0 || double.IsNaN(scale) || double.IsInfinity(scale)) scale = 1;
+        return value / scale;
+    }
+
+    /// <summary>
+    /// 从 XSETTINGS 的 Color 值或 <c>#rrggbb</c> 字符串解析强调色。16 位分量取高 8 位。
+    /// </summary>
+    public static bool TryGetAccentColor(XSettingValue value, out Color color)
+    {
+        color = default;
+        if (value.Kind == XSettingKind.Color)
+        {
+            var c = value.Color;
+            color = Color.FromRgba((byte)(c.Red >> 8), (byte)(c.Green >> 8), (byte)(c.Blue >> 8), (byte)(c.Alpha >> 8));
+            return true;
+        }
+        if (value.Kind == XSettingKind.String) return Color.TryParse(value.Text, out color);
+        return false;
+    }
 }

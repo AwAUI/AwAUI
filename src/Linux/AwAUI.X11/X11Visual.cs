@@ -95,6 +95,34 @@ internal sealed unsafe class X11Visual
         OwnsColormap = false;
     }
 
+    /// <summary>
+    /// 尝试取得 32 位 ARGB TrueColor 视觉（<see cref="WindowOptions.TransparentBackground"/> 用）。
+    /// 服务器没有这种视觉，或通道掩码不是标准的 8 位布局（无法直接保留 alpha）时返回 null。
+    /// 返回的视觉始终拥有自己的颜色表，调用方负责 <see cref="Free"/>。
+    /// </summary>
+    public static X11Visual? TryChooseArgb(IntPtr display, int screen, ulong root)
+    {
+        XVisualInfo info;
+        if (XMatchVisualInfo(display, screen, 32, TrueColor, &info) == 0) return null;
+        var v = new X11Visual
+        {
+            Visual = info.visual,
+            Depth = info.depth,
+            RedMask = info.red_mask,
+            GreenMask = info.green_mask,
+            BlueMask = info.blue_mask,
+        };
+        v.BitsPerPixel = FindBitsPerPixel(display, v.Depth);
+        if (v.BitsPerPixel != 32 || v.GreenMask != 0x00FF00) return null;
+        if (v.RedMask == 0xFF0000 && v.BlueMask == 0x0000FF) v.DirectFormat = PixelFormat.Bgra8888;
+        else if (v.RedMask == 0x0000FF && v.BlueMask == 0xFF0000) v.DirectFormat = PixelFormat.Rgba8888;
+        else return null;
+        v.Colormap = XCreateColormap(display, root, info.visual, AllocNone);
+        if (v.Colormap == 0) return null;
+        v.OwnsColormap = true;
+        return v;
+    }
+
     static bool TryGetInfo(IntPtr display, int screen, IntPtr visual, out XVisualInfo info)
     {
         info = default;

@@ -11,24 +11,37 @@ internal static class X11WindowGeometry
 {
     /// <summary>
     /// 首次显示时的位置（逻辑像素）。<see cref="WindowStartupLocation.Manual"/> 有位置时原样返回；
-    /// 没有位置时返回 <see cref="Point.Zero"/>（交给窗口管理器）；居中时在主显示器工作区内居中。
+    /// 没有位置时返回 <see cref="Point.Zero"/>（交给窗口管理器）；<see cref="WindowStartupLocation.CenterOwner"/>
+    /// 在所有者窗口上居中（没有所有者或所有者边界无效时按 CenterScreen 的规则），其余在主显示器工作区内居中。
     /// </summary>
-    public static Point ResolveStartupPosition(WindowOptions options, Screen? primary)
+    public static Point ResolveStartupPosition(WindowOptions options, Screen? primary) =>
+        ResolveStartupPosition(options, primary, null);
+
+    /// <summary>带所有者边界的重载：<see cref="WindowStartupLocation.CenterOwner"/> 以 <paramref name="ownerBounds"/> 为基准。</summary>
+    public static Point ResolveStartupPosition(WindowOptions options, Screen? primary, Rect? ownerBounds)
     {
         if (options is null) throw new ArgumentNullException(nameof(options));
         if (options.StartupLocation == WindowStartupLocation.Manual)
             return options.Position ?? Point.Zero;
 
+        if (options.StartupLocation == WindowStartupLocation.CenterOwner
+            && ownerBounds is Rect owner && !owner.IsEmpty && owner.IsFinite)
+        {
+            float x = owner.X + (owner.Width - options.Size.Width) * 0.5f;
+            float y = owner.Y + (owner.Height - options.Size.Height) * 0.5f;
+            return new Point(x, y);
+        }
+
         var work = primary?.WorkingArea ?? Rect.Empty;
         if (work.IsEmpty || !work.IsFinite)
             return options.Position ?? Point.Zero;
 
-        float x = work.X + (work.Width - options.Size.Width) * 0.5f;
-        float y = work.Y + (work.Height - options.Size.Height) * 0.5f;
+        float cx = work.X + (work.Width - options.Size.Width) * 0.5f;
+        float cy = work.Y + (work.Height - options.Size.Height) * 0.5f;
         // 窗口比工作区大时贴住左上角，而不是得到负坐标（部分窗口管理器会拒绝负的初始位置）
-        if (x < work.X) x = work.X;
-        if (y < work.Y) y = work.Y;
-        return new Point(x, y);
+        if (cx < work.X) cx = work.X;
+        if (cy < work.Y) cy = work.Y;
+        return new Point(cx, cy);
     }
 
     /// <summary>

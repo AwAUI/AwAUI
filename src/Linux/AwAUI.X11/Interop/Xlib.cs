@@ -54,6 +54,19 @@ internal static unsafe class Xlib
     [DllImport(Lib, ExactSpelling = true)] public static extern ulong XInternAtom(IntPtr display, byte* name, int onlyIfExists);
     [DllImport(Lib, ExactSpelling = true)] public static extern int XSetWMProtocols(IntPtr display, ulong window, ulong* protocols, int count);
     [DllImport(Lib, ExactSpelling = true)]
+    public static extern int XGrabPointer(IntPtr display, ulong grabWindow, int ownerEvents, uint eventMask,
+        int pointerMode, int keyboardMode, ulong confineTo, ulong cursor, ulong time);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int XUngrabPointer(IntPtr display, ulong time);
+    /// <summary>Bool XQueryPointer(...)：指针不在该窗口上时返回 0（child 仍为窗口树中的子窗口）。</summary>
+    [DllImport(Lib, ExactSpelling = true)]
+    public static extern int XQueryPointer(IntPtr display, ulong window, ulong* rootReturn, ulong* childReturn,
+        int* rootX, int* rootY, int* winX, int* winY, uint* maskReturn);
+    /// <summary>Status XQueryTree(...)：children 数组需用 XFree 释放。</summary>
+    [DllImport(Lib, ExactSpelling = true)]
+    public static extern int XQueryTree(IntPtr display, ulong window, ulong* rootReturn, ulong* parentReturn,
+        ulong** childrenReturn, uint* nChildrenReturn);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int XClearArea(IntPtr display, ulong window, int x, int y, uint width, uint height, int exposures);
+    [DllImport(Lib, ExactSpelling = true)]
     public static extern int XChangeProperty(IntPtr display, ulong window, ulong property, ulong type, int format, int mode,
         byte* data, int nelements);
     [DllImport(Lib, ExactSpelling = true)] public static extern void XSetWMNormalHints(IntPtr display, ulong window, XSizeHints* hints);
@@ -175,7 +188,9 @@ internal static unsafe class Xlib
 
     // XCreateWindow 的 valuemask（CW*）
     public const ulong CWBackPixmap = 1UL << 0, CWBorderPixel = 1UL << 3, CWBitGravity = 1UL << 4, CWEventMask = 1UL << 11,
-        CWColormap = 1UL << 13;
+        CWColormap = 1UL << 13, CWOverrideRedirect = 1UL << 9;
+
+    public const int GrabModeAsync = 1, GrabSuccess = 0;
 
     public const uint InputOutput = 1;
     public const int AllocNone = 0;
@@ -200,7 +215,8 @@ internal static unsafe class Xlib
         PMinSize = 1L << 4, PMaxSize = 1L << 5;
 
     // 预定义原子（Xatom.h）
-    public const ulong XA_ATOM = 4, XA_CARDINAL = 6, XA_INTEGER = 19, XA_STRING = 31, XA_WM_ICON_NAME = 37, XA_WM_NAME = 39, XA_WM_CLASS = 67;
+    public const ulong XA_ATOM = 4, XA_CARDINAL = 6, XA_INTEGER = 19, XA_STRING = 31, XA_WINDOW = 33,
+        XA_WM_ICON_NAME = 37, XA_WM_NAME = 39, XA_WM_CLASS = 67;
     public const ulong AnyPropertyType = 0, CurrentTime = 0;
 
     // 光标字体（cursorfont.h）

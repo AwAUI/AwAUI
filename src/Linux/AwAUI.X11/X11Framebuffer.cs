@@ -29,10 +29,10 @@ internal sealed unsafe class X11Framebuffer : IDisposable
     bool _dirty;               // 转换形态：帧缓冲已更新，尚未转换
     bool _shmBusy;             // 已发出 XShmPutImage，服务器可能仍在读取共享内存
 
-    public X11Framebuffer(X11Platform platform, ulong drawable, IntPtr gc)
+    public X11Framebuffer(X11Platform platform, ulong drawable, IntPtr gc, X11Visual? visual = null)
     {
         _platform = platform;
-        _visual = platform.Visual;
+        _visual = visual ?? platform.Visual;
         _drawable = drawable;
         _gc = gc;
     }

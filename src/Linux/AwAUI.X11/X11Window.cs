@@ -27,10 +27,16 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     readonly IntPtr _gc;
     readonly X11Framebuffer _framebuffer;
     readonly X11Surface _surface;
+    readonly X11Window? _owner;
+    readonly X11Visual _visual;
+    readonly bool _ownsVisual;
+    readonly X11DragDropTarget _dragDropTarget;
+    X11DragSource? _dragSource;
     IntPtr _ic;
     IntPtr _icCallbacks;
     bool _onTheSpot;
     X11TextInput? _textInput;
+    X11AccessibilityBridge? _accessibility;
 
     PixelSize _clientPx;
     bool _closed;
@@ -65,17 +71,39 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     {
         _platform = platform;
         _display = platform.Display;
-        var visual = platform.Visual;
         double scale = platform.Scale;
         var px = PixelSize.FromSize(options.Size, scale);
         if (px.IsEmpty) px = new PixelSize(Math.Max(1, px.Width), Math.Max(1, px.Height));
         _clientPx = px;
 
-        // 首次显示的几何（design/04）：Position / StartupLocation 在主显示器工作区内换算为根窗口坐标
-        var start = X11WindowGeometry.ResolveStartupPosition(options, platform.Screens.Primary);
+        // 所有者（design/04「所有者与模态」）：必须由同一个后端创建，否则按顶层窗口处理
+        var owner = options.Owner as X11Window;
+        if (owner is not null && !ReferenceEquals(owner.Platform, platform)) owner = null;
+        _owner = owner;
+
+        // 首次显示的几何（design/04）：Position / StartupLocation（含 CenterOwner）换算为根窗口坐标
+        Rect? ownerBounds = owner is null
+            ? null
+            : new Rect(owner.Position.X, owner.Position.Y, owner.ClientSize.Width, owner.ClientSize.Height);
+        var start = X11WindowGeometry.ResolveStartupPosition(options, platform.Screens.Primary, ownerBounds);
         _position = start;
         int startX = X11WindowGeometry.ToPixelCoordinate(start.X, scale);
         int startY = X11WindowGeometry.ToPixelCoordinate(start.Y, scale);
+
+        // 透明背景需要 32 位 ARGB 视觉；没有合成管理器或服务器没有该视觉时忽略，窗口保持不透明（design/04）
+        X11Visual visual = platform.Visual;
+        bool ownsVisual = false;
+        if (options.TransparentBackground && platform.HasCompositor)
+        {
+            var argb = X11Visual.TryChooseArgb(_display, platform.Screen, platform.Root);
+            if (argb is not null)
+            {
+                visual = argb;
+                ownsVisual = true;
+            }
+        }
+        _visual = visual;
+        _ownsVisual = ownsVisual;
 
         // 初始状态 / 置顶 / 任务栏可见性：映射前写入 _NET_WM_STATE 属性（EWMH 要求映射后改用 ClientMessage）
         _windowState = options.State;
@@ -96,6 +124,9 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
             _preMapStates.Add(platform.NetWmStateSkipTaskbar);
             _preMapStates.Add(platform.NetWmStateSkipPager);
         }
+        // 系统模态：没有所有者时忽略
+        if (options.IsModal && owner is not null && platform.NetWmStateModal != 0)
+            _preMapStates.Add(platform.NetWmStateModal);
 
         var attributes = new XSetWindowAttributes
         {
@@ -112,6 +143,12 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
         ulong deleteWindow = platform.WmDeleteWindow;
         XSetWMProtocols(_display, _window, &deleteWindow, 1);
+        if (owner is not null)
+        {
+            // ICCCM：从属窗口总在所有者之上、随其最小化（WM_TRANSIENT_FOR 的语义）
+            ulong ownerHandle = owner.Handle;
+            XChangeProperty(_display, _window, platform.WmTransientFor, XA_WINDOW, 32, PropModeReplace, (byte*)&ownerHandle, 1);
+        }
         SetClassHint();
         SetTitle(options.Title);
         ApplyNormalHints(options, px, startX, startY);
@@ -132,9 +169,12 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
         _gc = XCreateGC(_display, _window, 0, null);
         _ic = platform.CreateInputContext(_window, out _icCallbacks, out _onTheSpot);
-        _framebuffer = new X11Framebuffer(platform, _window, _gc);
+        _framebuffer = new X11Framebuffer(platform, _window, _gc, _visual);
         _surface = new X11Surface(this);
+        _dragDropTarget = new X11DragDropTarget(this);
         XFlush(_display);
+        // AT-SPI2 桥（design/10）：连接失败时返回 null，框架因此不会构建语义树
+        _accessibility = X11AccessibilityBridge.TryCreate(this, platform.Dispatcher);
     }
 
     public override NativeSurface Surface => _surface;
@@ -143,8 +183,26 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
     public override double RenderScale => _platform.Scale;
 
-    public override T? GetFeature<T>() where T : class =>
-        base.GetFeature<T>() ?? _platform.AppearancePreference as T ?? _platform.ReducedMotionPreference as T;
+    public override T? GetFeature<T>() where T : class
+    {
+        if (typeof(T) == typeof(DragSource)) return (T)(object)(_dragSource ??= new X11DragSource(this));
+        return base.GetFeature<T>() ?? _platform.AppearancePreference as T ?? _platform.ReducedMotionPreference as T;
+    }
+
+    internal X11Platform Platform => _platform;
+
+    /// <summary>窗口是否已销毁（拖动源在开始前检查）。</summary>
+    internal bool IsClosed => _closed;
+
+    /// <summary>所有者窗口（WM_TRANSIENT_FOR）；它不是从属窗口，或不是同一个后端时为 null。</summary>
+    internal X11Window? OwnerWindow => _owner;
+
+    /// <summary>最近一次指针事件的根窗口坐标（拖动源用）。</summary>
+    internal int LastRootX => _lastRootX;
+    internal int LastRootY => _lastRootY;
+
+    /// <summary>本窗口正在进行的平台拖动的数据；同窗口拖放的目标直接取用（未拖动时为 null）。</summary>
+    internal DataTransfer? ActiveDragData => _dragSource?.ActiveDragData;
 
     // ------------------------------------------------------------ 窗口模型（design/04）
 
@@ -452,6 +510,9 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     /// <summary>平台剪贴板（CLIPBOARD 选择）。</summary>
     public override Clipboard Clipboard => _platform.Clipboard;
 
+    /// <summary>AT-SPI2 无障碍桥；无障碍总线不可用时为 null。</summary>
+    public override AccessibilityBridge? Accessibility => _accessibility;
+
     internal IntPtr InputContext => _closed ? IntPtr.Zero : _ic;
 
     /// <summary>输入上下文使用 on-the-spot 预编辑（XIMPreeditCallbacks）。</summary>
@@ -646,10 +707,16 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
                     RefreshStateFromProperties();
                 break;
             case ClientMessage:
+                // XDND：目标消息与拖动源的 XdndStatus / XdndFinished 都发到本窗口
+                if (_dragDropTarget.HandleEvent(ev)) break;
+                if (_dragSource is not null && _dragSource.HandleClientMessage(ev)) break;
                 if (ev->xclient.message_type == _platform.WmProtocols && (ulong)ev->xclient.l0 == _platform.WmDeleteWindow)
                 {
                     if (Events?.OnCloseRequested() ?? true) Destroy();
                 }
+                break;
+            case SelectionNotify:
+                _dragDropTarget.HandleEvent(ev);
                 break;
             case FocusIn:
             case FocusOut:
@@ -751,6 +818,10 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         if (down) text = LookupText(e, out keysym);
         else keysym = LookupKeysym(e);
 
+        // 平台拖动期间 Escape 取消：向当前目标发 XdndLeave，结果按 None 结束。
+        if (down && keysym == X11Keysyms.XK_Escape && _dragSource is { IsActive: true } dragSource)
+            dragSource.Cancel();
+
         // 输入法提交文本时会合成 keycode 为 0 的 KeyPress：只有文本，没有物理键
         if (code != 0 && code < 256)
         {
@@ -842,6 +913,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
     void OnButton(bool down, XButtonEvent* e)
     {
+        if (!down && _dragSource is not null) _dragSource.OnButtonReleased(e->time);
         var events = Events;
         var pos = ToLogical(e->x, e->y);
         var time = _platform.ServerTime(e->time);
@@ -889,6 +961,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     {
         _lastRootX = e->x_root;
         _lastRootY = e->y_root;
+        _dragSource?.OnMotion(e->x_root, e->y_root, e->time);
         float pressure = _buttons == PointerButtons.None ? 0f : 0.5f;
         Events?.OnPointer(new RawPointerEvent(RawPointerEventType.Move, PointerType.Mouse, 0, ToLogical(e->x, e->y),
             PointerButtons.None, _buttons, KeyMap.Modifiers(e->state), _platform.ServerTime(e->time), pressure));
@@ -924,6 +997,12 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         }
     }
 
+    /// <summary>拖放状态的超时检查（由平台的循环调用）。</summary>
+    internal void CheckDragDropTimeouts(long now) => _dragDropTarget.CheckTimeout(now);
+
+    /// <summary>放下数据转换的截止时间；没有等待中的转换时为 null。</summary>
+    internal long? NextDragDropDeadline => _dragDropTarget.NextDeadline;
+
     // ---------------------------------------------------------------- 关闭
 
     void Destroy()
@@ -931,6 +1010,10 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         if (_closed) return;
         _closed = true;
         Events?.OnClosed();
+        _dragSource?.Dispose();
+        _dragSource = null;
+        _accessibility?.Dispose();
+        _accessibility = null;
         if (_ic != IntPtr.Zero)
         {
             XDestroyIC(_ic);
@@ -944,12 +1027,16 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         _framebuffer.Dispose();
         XFreeGC(_display, _gc);
         XDestroyWindow(_display, _window);
+        if (_ownsVisual) _visual.Free(_display);
         XFlush(_display);
         _platform.OnWindowClosed(this);
     }
 
-    /// <summary>软件呈现用的帧缓冲表面。</summary>
-    sealed class X11Surface : NativeSurface, IFramebufferSurface
+    /// <summary>
+    /// 软件呈现用的帧缓冲表面；同时向 GPU 后端提供 EGL 窗口表面能力（Xlib <c>Display*</c>、<c>Window</c> 与 VisualID，
+    /// 见 design/02 的 <see cref="IX11WindowSurface"/>）。GLES RHI 据此创建 EGL 窗口表面，平台层不引用渲染实现。
+    /// </summary>
+    sealed class X11Surface : NativeSurface, IFramebufferSurface, IX11WindowSurface
     {
         readonly X11Window _owner;
 
@@ -957,6 +1044,13 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
         public override PixelSize Size => _owner._clientPx;
         public override double Scale => _owner.RenderScale;
+
+        // EGL 用 Display* 定位原生显示、Window 创建 EGLSurface，并用 VisualID 选择与窗口视觉匹配的配置。
+        IntPtr IX11WindowSurface.Display => _owner._display;
+
+        IntPtr IX11WindowSurface.Window => unchecked((IntPtr)(long)_owner._window);
+
+        IntPtr IX11WindowSurface.VisualId => unchecked((IntPtr)(long)XVisualIDFromVisual(_owner._visual.Visual));
 
         public ILockedFramebuffer Lock()
         {

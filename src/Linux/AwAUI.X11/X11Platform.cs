@@ -35,6 +35,9 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     X11Screens? _screens;
     X11StorageProvider? _storageProvider;
     X11Launcher? _launcher;
+    X11TrayIconProvider? _trayProvider;
+    readonly List<X11DragSource> _dragSources = new();
+    readonly List<X11TrayIcon> _trayIcons = new();
     ulong _lastRawTime;
     long _lastFrame;
     volatile bool _exit;
@@ -106,13 +109,16 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
             NetWorkarea = InternAtom(_display, "_NET_WORKAREA");
             NetCurrentDesktop = InternAtom(_display, "_NET_CURRENT_DESKTOP");
             WmState = InternAtom(_display, "WM_STATE");
+            // 所有者 / 模态（design/04「所有者与模态」）
+            WmTransientFor = InternAtom(_display, "WM_TRANSIENT_FOR");
+            NetWmStateModal = InternAtom(_display, "_NET_WM_STATE_MODAL");
 
             int supported = 0;
             DetectableAutoRepeat = XkbSetDetectableAutoRepeat(_display, 1, &supported) != 0 && supported != 0;
 
             InitSharedMemory(displayName!);
             InitInputMethod();
-            _preferences = new X11SettingsPreference(_display, Root);
+            _preferences = new X11SettingsPreference(_display, Root, Scale);
             _screens = new X11Screens(this);
             _dispatcher = new X11Dispatcher();
         }
@@ -185,6 +191,23 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     internal ulong NetWorkarea { get; }
     internal ulong NetCurrentDesktop { get; }
     internal ulong WmState { get; }
+    internal ulong WmTransientFor { get; }
+    internal ulong NetWmStateModal { get; }
+
+    /// <summary>
+    /// 当前屏幕是否有合成管理器（<c>_NET_WM_CM_S&lt;n&gt;</c> 选择的所有者）。决定
+    /// <see cref="WindowOptions.TransparentBackground"/> 是否可以得到 32 位 ARGB 视觉；每次现查（窗口创建很少）。
+    /// </summary>
+    internal bool HasCompositor
+    {
+        get
+        {
+            if (_display == IntPtr.Zero) return false;
+            try { return XGetSelectionOwner(_display, InternAtom(_display, "_NET_WM_CM_S" + Screen)) != 0; }
+            catch (DllNotFoundException) { return false; }
+            catch (EntryPointNotFoundException) { return false; }
+        }
+    }
 
     /// <summary>显示器集合（平台线程上创建；布局变化时触发 <see cref="Screens.Changed"/>）。</summary>
     public override Screens Screens => _screens!;
@@ -195,11 +218,18 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     /// <summary>用默认程序打开 URI / 文件（xdg-open）。</summary>
     public override Launcher Launcher => _launcher ??= new X11Launcher();
 
-    /// <summary>可选服务查询：剪贴板、显示器、文件选择器与启动器。</summary>
+    /// <summary>可选服务查询：剪贴板、显示器、文件选择器、启动器、系统偏好的托盘图标。</summary>
     public override T? GetService<T>() where T : class
     {
         // 与 macOS / Headless 一致：具体类型（X11Screens、X11Clipboard……）也能取到。
         if (this is T self) return self;
+        if (_preferences is T settings) return settings;
+        if (_trayProvider is T tray) return tray;
+        if (typeof(T) == typeof(TrayIconProvider))
+        {
+            _trayProvider ??= new X11TrayIconProvider(this);
+            return (T)(object)_trayProvider;
+        }
         return Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T;
     }
 
@@ -215,10 +245,23 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
 
     internal void OnWindowClosed(X11Window w)
     {
+        // 所有者关闭时一并关闭它的从属窗口（WM_TRANSIENT_FOR 的语义，design/04）
+        foreach (var child in _windows.ToArray())
+        {
+            if (!ReferenceEquals(child, w) && ReferenceEquals(child.OwnerWindow, w)) child.Close();
+        }
         _windowsByHandle.Remove(w.Handle);
         _windows.Remove(w);
         if (_windows.Count == 0) Exit();
     }
+
+    internal void RegisterDragSource(X11DragSource source) { if (!_dragSources.Contains(source)) _dragSources.Add(source); }
+
+    internal void UnregisterDragSource(X11DragSource source) => _dragSources.Remove(source);
+
+    internal void RegisterTrayIcon(X11TrayIcon icon) { if (!_trayIcons.Contains(icon)) _trayIcons.Add(icon); }
+
+    internal void UnregisterTrayIcon(X11TrayIcon icon) => _trayIcons.Remove(icon);
 
     // ---------------------------------------------------------------- 消息循环
 
@@ -235,7 +278,10 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         {
             while (!_exit)
             {
-                _clipboard?.CheckTimeouts(LibC.MonotonicTicks());
+                long loopNow = LibC.MonotonicTicks();
+                _clipboard?.CheckTimeouts(loopNow);
+                foreach (var window in _windows.ToArray()) window.CheckDragDropTimeouts(loopNow);
+                for (int i = 0; i < _dragSources.Count; i++) _dragSources[i].CheckTimeout(loopNow);
                 _dispatcher.Drain();
                 if (_exit) break;
                 ProcessEvents();
@@ -265,6 +311,20 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
                 if (_clipboard?.NextDeadline is long deadline)
                 {
                     long wait = deadline - LibC.MonotonicTicks();
+                    int ms = wait <= 0 ? 0 : (int)Math.Min(int.MaxValue, (wait + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond);
+                    timeout = timeout < 0 ? ms : Math.Min(timeout, ms);
+                }
+                foreach (var window in _windows.ToArray())
+                {
+                    if (window.NextDragDropDeadline is not long dragDeadline) continue;
+                    long wait = dragDeadline - LibC.MonotonicTicks();
+                    int ms = wait <= 0 ? 0 : (int)Math.Min(int.MaxValue, (wait + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond);
+                    timeout = timeout < 0 ? ms : Math.Min(timeout, ms);
+                }
+                foreach (var source in _dragSources.ToArray())
+                {
+                    if (source.NextDeadline is not long dragDeadline) continue;
+                    long wait = dragDeadline - LibC.MonotonicTicks();
                     int ms = wait <= 0 ? 0 : (int)Math.Min(int.MaxValue, (wait + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond);
                     timeout = timeout < 0 ? ms : Math.Min(timeout, ms);
                 }
@@ -315,6 +375,11 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         // 显示器布局事件（XRandR）与根窗口的工作区/尺寸变化先于 XSETTINGS：后者会消费所有根窗口 PropertyNotify
         if (_screens is not null && _screens.HandleEvent(ev)) return;
         if (_preferences is not null && _preferences.HandleEvent(ev)) return;
+        // 拖动源的选择服务器窗口与托盘图标窗口不属于普通顶层窗口；先于剪贴板，避免 INCR 通知被剪贴板的状态机吞掉
+        for (int i = 0; i < _dragSources.Count; i++)
+            if (_dragSources[i].OwnsWindow(ev->xany.window) && _dragSources[i].HandleEvent(ev)) return;
+        for (int i = 0; i < _trayIcons.Count; i++)
+            if (_trayIcons[i].OwnsWindow(ev->xany.window) && _trayIcons[i].HandleEvent(ev)) return;
         if (_clipboard is not null && _clipboard.HandleEvent(ev)) return;
         if (!_windowsByHandle.TryGetValue(ev->xany.window, out var w)) return;
         if (ShmEventBase >= 0 && ev->type == ShmEventBase + XShm.ShmCompletion)
@@ -575,6 +640,9 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     {
         if (_disposed) return;
         foreach (var w in _windows.ToArray()) w.Close();
+        _trayProvider?.Dispose();
+        _trayProvider = null;
+        foreach (var source in _dragSources.ToArray()) source.Dispose();
         _disposed = true;
         if (_display != IntPtr.Zero)
         {

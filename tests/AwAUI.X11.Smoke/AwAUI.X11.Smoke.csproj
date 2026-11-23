@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    在真实 X 服务器（Xvfb 或桌面会话）上运行的手写 Xlib / XTest 冒烟测试（不在 macOS / Windows 上运行）。
+    引用 src/Linux/AwAUI.X11；任何检查失败以非零退出码结束，没有 DISPLAY 时退出码 2。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>AwAUI.X11.Smoke</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Linux/AwAUI.X11/AwAUI.X11.csproj" />
+  </ItemGroup>
+</Project>
