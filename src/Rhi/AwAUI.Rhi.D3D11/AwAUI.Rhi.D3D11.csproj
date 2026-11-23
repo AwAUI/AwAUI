@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Direct3D 11 的 RHI 实现（design/02 接缝③、design/15：src/Rhi/AwAUI.Rhi.D3D11，独立程序集）。
+    手写 COM vtable 互操作（与 AwAUI.Win32 的 Accessibility/Desktop 同一风格，design/11：netstandard2.0 没有 ComWrappers），
+    HLSL 由 d3dcompiler_47.dll 在运行时编译（design/03 D10）。
+    按 design/11 用通用 TFM 编译：互操作只用 blittable 签名；netstandard2.0 产物在 Mono 等宿主上同样可编译。
+    只有在 Windows 上运行时才可用（D3D11Device.IsSupported）；其它平台创建失败时组合根回退到软件后端。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Rhi.D3D11</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Render/AwAUI.Render.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AwAUI.Rhi.D3D11.Tests" />
+  </ItemGroup>
+</Project>

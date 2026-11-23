@@ -1,0 +1,323 @@
+using System;
+using AwAUI.Render.Rhi;
+using AwAUI.Rhi.D3D11.Interop;
+
+namespace AwAUI.Rhi.D3D11.Tests;
+
+/// <summary>
+/// 手写 COM vtable 槽位与结构布局的单元测试。槽位值对照 Windows SDK 头文件
+/// （d3d11.h / dxgi.h / dxgi1_2.h / d3dcommon.h）的接口声明顺序；
+/// 结构大小对照头文件的 x64（8 字节指针）布局。
+/// </summary>
+public class D3D11InteropTests
+{
+    [Fact]
+    public void Vtable_slots_match_documented_interface_order()
+    {
+        // IUnknown
+        Assert.Equal(0, D3D11Vtables.IUnknown.QueryInterface);
+        Assert.Equal(1, D3D11Vtables.IUnknown.AddRef);
+        Assert.Equal(2, D3D11Vtables.IUnknown.Release);
+
+        // ID3D11Device（ID3D11Device 直接继承 IUnknown）
+        Assert.Equal(3, D3D11Vtables.Device.CreateBuffer);
+        Assert.Equal(4, D3D11Vtables.Device.CreateTexture1D);
+        Assert.Equal(5, D3D11Vtables.Device.CreateTexture2D);
+        Assert.Equal(6, D3D11Vtables.Device.CreateTexture3D);
+        Assert.Equal(7, D3D11Vtables.Device.CreateShaderResourceView);
+        Assert.Equal(9, D3D11Vtables.Device.CreateRenderTargetView);
+        Assert.Equal(11, D3D11Vtables.Device.CreateInputLayout);
+        Assert.Equal(12, D3D11Vtables.Device.CreateVertexShader);
+        Assert.Equal(15, D3D11Vtables.Device.CreatePixelShader);
+        Assert.Equal(20, D3D11Vtables.Device.CreateBlendState);
+        Assert.Equal(22, D3D11Vtables.Device.CreateRasterizerState);
+        Assert.Equal(23, D3D11Vtables.Device.CreateSamplerState);
+        Assert.Equal(24, D3D11Vtables.Device.CreateQuery);
+        Assert.Equal(27, D3D11Vtables.Device.CreateDeferredContext);
+        Assert.Equal(39, D3D11Vtables.Device.GetDeviceRemovedReason);
+        Assert.Equal(40, D3D11Vtables.Device.GetImmediateContext);
+
+        // ID3D11DeviceContext（ID3D11DeviceChild 带 3..6）
+        Assert.Equal(3, D3D11Vtables.Context.GetDevice);
+        Assert.Equal(7, D3D11Vtables.Context.VSSetConstantBuffers);
+        Assert.Equal(8, D3D11Vtables.Context.PSSetShaderResources);
+        Assert.Equal(9, D3D11Vtables.Context.PSSetShader);
+        Assert.Equal(10, D3D11Vtables.Context.PSSetSamplers);
+        Assert.Equal(11, D3D11Vtables.Context.VSSetShader);
+        Assert.Equal(14, D3D11Vtables.Context.Map);
+        Assert.Equal(15, D3D11Vtables.Context.Unmap);
+        Assert.Equal(16, D3D11Vtables.Context.PSSetConstantBuffers);
+        Assert.Equal(21, D3D11Vtables.Context.DrawInstanced);
+        Assert.Equal(24, D3D11Vtables.Context.IASetPrimitiveTopology);
+        Assert.Equal(27, D3D11Vtables.Context.Begin);
+        Assert.Equal(28, D3D11Vtables.Context.End);
+        Assert.Equal(29, D3D11Vtables.Context.GetData);
+        Assert.Equal(33, D3D11Vtables.Context.OMSetRenderTargets);
+        Assert.Equal(35, D3D11Vtables.Context.OMSetBlendState);
+        Assert.Equal(43, D3D11Vtables.Context.RSSetState);
+        Assert.Equal(44, D3D11Vtables.Context.RSSetViewports);
+        Assert.Equal(45, D3D11Vtables.Context.RSSetScissorRects);
+        Assert.Equal(46, D3D11Vtables.Context.CopySubresourceRegion);
+        Assert.Equal(47, D3D11Vtables.Context.CopyResource);
+        // UpdateSubresource 在 CopyResource 与 CopyStructureCount 之间（d3d11.h）。
+        Assert.Equal(48, D3D11Vtables.Context.UpdateSubresource);
+        Assert.Equal(49, D3D11Vtables.Context.CopyStructureCount);
+        Assert.Equal(50, D3D11Vtables.Context.ClearRenderTargetView);
+        Assert.Equal(58, D3D11Vtables.Context.ExecuteCommandList);
+
+        // IDXGISwapChain（IDXGIDeviceSubObject 的 GetDevice 在 7）
+        Assert.Equal(7, D3D11Vtables.SwapChain.GetDevice);
+        Assert.Equal(8, D3D11Vtables.SwapChain.Present);
+        Assert.Equal(9, D3D11Vtables.SwapChain.GetBuffer);
+        Assert.Equal(13, D3D11Vtables.SwapChain.ResizeBuffers);
+
+        // DXGI 对象
+        Assert.Equal(6, D3D11Vtables.DxgiObject.GetParent);
+        Assert.Equal(7, D3D11Vtables.DxgiDevice.GetAdapter);
+        Assert.Equal(8, D3D11Vtables.DxgiAdapter.GetDesc);
+        Assert.Equal(14, D3D11Vtables.Factory2.IsWindowedStereoEnabled);
+        Assert.Equal(15, D3D11Vtables.Factory2.CreateSwapChainForHwnd);
+
+        // ID3DBlob
+        Assert.Equal(3, D3D11Vtables.Blob.GetBufferPointer);
+        Assert.Equal(4, D3D11Vtables.Blob.GetBufferSize);
+    }
+
+    [Fact]
+    public void Vtable_slots_are_strictly_increasing()
+    {
+        Assert.True(D3D11Vtables.Device.CreateBuffer < D3D11Vtables.Device.GetImmediateContext);
+        Assert.True(D3D11Vtables.Context.GetDevice < D3D11Vtables.Context.ExecuteCommandList);
+        Assert.True(D3D11Vtables.SwapChain.GetDevice < D3D11Vtables.SwapChain.GetLastPresentCount);
+        Assert.True(D3D11Vtables.DxgiObject.GetParent < D3D11Vtables.DxgiDevice.GetAdapter);
+        Assert.True(D3D11Vtables.DxgiAdapter.GetDesc < D3D11Vtables.Factory2.CreateSwapChainForHwnd);
+    }
+
+    [Fact]
+    public void Struct_sizes_match_x64_header_layout()
+    {
+        // 指针/句柄 8 字节的结构（macOS arm64 与 x64 相同；本机测试直接验证布局）。
+        Assert.Equal(24, SizeOf<D3D11BufferDesc>());                 // 6 × UINT
+        Assert.Equal(44, SizeOf<D3D11Texture2DDesc>());              // 4 × UINT + format + sample(8) + 4 × UINT
+        Assert.Equal(16, SizeOf<D3D11SubresourceData>());            // void* + 2 × UINT
+        Assert.Equal(24, SizeOf<D3D11ShaderResourceViewDesc>());     // format + dimension + 16 字节联合体
+        Assert.Equal(32, SizeOf<D3D11RenderTargetBlendDesc>());      // 7 × 4 + mask + 3 字节填充
+        Assert.Equal(264, SizeOf<D3D11BlendDesc>());                 // 2 × BOOL + 8 × 32
+        Assert.Equal(40, SizeOf<D3D11RasterizerDesc>());             // 10 × 4
+        Assert.Equal(52, SizeOf<D3D11SamplerDesc>());                // 7 × 4 + BorderColor[4] + 2 × 4
+        Assert.Equal(24, SizeOf<D3D11Viewport>());                   // 6 × FLOAT
+        Assert.Equal(16, SizeOf<D3D11Rect>());                       // 4 × LONG
+        Assert.Equal(24, SizeOf<D3D11Box>());                        // 6 × UINT
+        Assert.Equal(16, SizeOf<D3D11MappedSubresource>());          // void* + 2 × UINT
+        Assert.Equal(8, SizeOf<D3D11QueryDesc>());                   // query + misc
+        Assert.Equal(16, SizeOf<D3D11QueryTimestampDisjoint>());     // UINT64 + BOOL(+padding)
+        Assert.Equal(8, SizeOf<DxgiSampleDesc>());                   // 2 × UINT
+        Assert.Equal(48, SizeOf<DxgiSwapChainDesc1>());              // 3 × UINT + BOOL + sample + 5 × 4
+        Assert.Equal(304, SizeOf<DxgiAdapterDesc>());                // WCHAR[128] + 4 × UINT + 3 × SIZE_T + LUID
+    }
+
+    [Fact]
+    public void Constants_match_windows_sdk_values()
+    {
+        Assert.Equal(7u, D3D11Constants.SDKVersion);
+        Assert.Equal(0x20u, D3D11Constants.CreateDeviceBgraSupport);
+        Assert.Equal(1, D3D11Constants.DriverTypeHardware);
+        Assert.Equal(5, D3D11Constants.DriverTypeWarp);
+        Assert.Equal(0xB000, D3D11Constants.FeatureLevel11_0);
+
+        Assert.Equal(2u, D3D11Constants.UsageDynamic);
+        Assert.Equal(3u, D3D11Constants.UsageStaging);
+        Assert.Equal(0x4u, D3D11Constants.BindConstantBuffer);
+        Assert.Equal(0x8u, D3D11Constants.BindShaderResource);
+        Assert.Equal(0x20u, D3D11Constants.BindRenderTarget);
+
+        Assert.Equal(2, D3D11Constants.MapWrite);
+        Assert.Equal(5, D3D11Constants.MapWriteNoOverwrite);
+        Assert.Equal(4, D3D11Constants.MapWriteDiscard);
+        Assert.Equal(5, D3D11Constants.PrimitiveTopologyTriangleStrip);
+
+        Assert.Equal(0, D3D11Constants.QueryEvent);
+        Assert.Equal(2, D3D11Constants.QueryTimestamp);
+        Assert.Equal(3, D3D11Constants.QueryTimestampDisjoint);
+        Assert.Equal(1u, D3D11Constants.AsyncGetDataDoNotFlush);
+
+        Assert.Equal(0x15, D3D11Constants.FilterMinMagMipLinear);
+        Assert.Equal(3, D3D11Constants.TextureAddressClamp);
+        Assert.Equal(8, D3D11Constants.ComparisonAlways);
+        Assert.Equal(2, D3D11Constants.BlendOne);
+        Assert.Equal(6, D3D11Constants.BlendInvSrcAlpha);
+        Assert.Equal(1, D3D11Constants.BlendOpAdd);
+        Assert.Equal((byte)0x0F, D3D11Constants.ColorWriteEnableAll);
+
+        Assert.Equal(28, D3D11Constants.DxgiFormatR8G8B8A8Unorm);
+        Assert.Equal(61, D3D11Constants.DxgiFormatR8Unorm);
+        Assert.Equal(87, D3D11Constants.DxgiFormatB8G8R8A8Unorm);
+        Assert.Equal(2, D3D11Constants.DxgiFormatR32G32B32A32Float);
+        Assert.Equal(0x20u, D3D11Constants.DxgiUsageRenderTargetOutput);
+        Assert.Equal(4, D3D11Constants.DxgiSwapEffectFlipDiscard);
+        Assert.Equal(3, D3D11Constants.DxgiSwapEffectFlipSequential);
+        Assert.Equal(0, D3D11Constants.DxgiSwapEffectDiscard);
+        Assert.Equal(3, D3D11Constants.DxgiAlphaModeIgnore);
+        Assert.Equal(0x087A0001, D3D11Constants.DxgiStatusOccluded);
+        Assert.Equal(unchecked((int)0x887A0005), D3D11Constants.DxgiErrorDeviceRemoved);
+        Assert.Equal(unchecked((int)0x887A0007), D3D11Constants.DxgiErrorDeviceReset);
+        Assert.Equal(unchecked((int)0x887A0001), D3D11Constants.DxgiErrorInvalidCall);
+    }
+
+    [Fact]
+    public void State_mapping_covers_every_blend_state()
+    {
+        foreach (GpuBlendState state in Enum.GetValues(typeof(GpuBlendState)))
+        {
+            var desc = D3D11Mappings.CreateBlendDesc(state);
+            Assert.Equal(0, desc.AlphaToCoverageEnable);
+            Assert.Equal(0, desc.IndependentBlendEnable);
+            Assert.Equal(D3D11Constants.ColorWriteEnableAll, desc.RenderTarget0.RenderTargetWriteMask);
+        }
+
+        var replace = D3D11Mappings.CreateBlendDesc(GpuBlendState.Replace);
+        Assert.Equal(0, replace.RenderTarget0.BlendEnable);
+
+        var over = D3D11Mappings.CreateBlendDesc(GpuBlendState.PremultipliedOver);
+        Assert.Equal(1, over.RenderTarget0.BlendEnable);
+        Assert.Equal(D3D11Constants.BlendOne, over.RenderTarget0.SrcBlend);
+        Assert.Equal(D3D11Constants.BlendInvSrcAlpha, over.RenderTarget0.DestBlend);
+        Assert.Equal(D3D11Constants.BlendOpAdd, over.RenderTarget0.BlendOp);
+        Assert.Equal(D3D11Constants.BlendOne, over.RenderTarget0.SrcBlendAlpha);
+        Assert.Equal(D3D11Constants.BlendInvSrcAlpha, over.RenderTarget0.DestBlendAlpha);
+        Assert.Equal(D3D11Constants.BlendOpAdd, over.RenderTarget0.BlendOpAlpha);
+    }
+
+    [Fact]
+    public void Format_mapping_covers_rhi_formats()
+    {
+        Assert.Equal(D3D11Constants.DxgiFormatR8G8B8A8Unorm, D3D11Mappings.ToDxgiFormat(GpuTextureFormat.Rgba8Unorm));
+        Assert.Equal(D3D11Constants.DxgiFormatB8G8R8A8Unorm, D3D11Mappings.ToDxgiFormat(GpuTextureFormat.Bgra8Unorm));
+        Assert.Equal(D3D11Constants.DxgiFormatR8Unorm, D3D11Mappings.ToDxgiFormat(GpuTextureFormat.R8Unorm));
+        Assert.True(D3D11Mappings.IsSwapchainFormat(GpuTextureFormat.Bgra8Unorm));
+        Assert.False(D3D11Mappings.IsSwapchainFormat(GpuTextureFormat.Rgba8Unorm));
+    }
+
+    [Fact]
+    public void Mask_formats_are_expanded_to_rgba8_for_d3d11_sampling()
+    {
+        // HLSL 纹理类型必须与 SRV 的组件数一致，固定管线全部声明 Texture2D<float4>。
+        Assert.Equal(D3D11Constants.DxgiFormatR8G8B8A8Unorm, D3D11Mappings.ToPhysicalDxgiFormat(GpuTextureFormat.R8Unorm));
+        Assert.Equal(D3D11Constants.DxgiFormatR8G8B8A8Unorm, D3D11Mappings.ToPhysicalDxgiFormat(GpuTextureFormat.Rgba8Unorm));
+        Assert.Equal(D3D11Constants.DxgiFormatB8G8R8A8Unorm, D3D11Mappings.ToPhysicalDxgiFormat(GpuTextureFormat.Bgra8Unorm));
+    }
+
+    [Fact]
+    public void Mask_rows_round_trip_through_rgba8_expansion()
+    {
+        byte[] mask = { 0, 64, 255, 128, 7 };
+        var rgba = new byte[mask.Length * 4];
+        var back = new byte[mask.Length];
+        D3D11Mappings.ExpandMaskRow(mask, rgba, mask.Length);
+        for (int i = 0; i < mask.Length; i++)
+        {
+            Assert.Equal(mask[i], rgba[i * 4]);
+            Assert.Equal((byte)0, rgba[i * 4 + 1]);
+            Assert.Equal((byte)0, rgba[i * 4 + 2]);
+            Assert.Equal((byte)255, rgba[i * 4 + 3]);
+        }
+        D3D11Mappings.CollapseMaskRow(rgba, back, mask.Length);
+        Assert.Equal(mask, back);
+        // 源不足一行时按 0 补齐，不越界
+        var shortMask = new byte[2];
+        var padded = new byte[4 * 3];
+        D3D11Mappings.ExpandMaskRow(shortMask, padded, 3);
+        Assert.Equal((byte)0, padded[8]);
+    }
+
+    [Fact]
+    public void Rasterizer_and_sampler_states_match_metal_semantics()
+    {
+        var raster = D3D11Mappings.CreateRasterizerDesc();
+        Assert.Equal(D3D11Constants.FillSolid, raster.FillMode);
+        Assert.Equal(D3D11Constants.CullNone, raster.CullMode);
+        Assert.Equal(1, raster.ScissorEnable);
+        Assert.Equal(1, raster.DepthClipEnable);
+
+        foreach (GpuSamplerFilter filter in Enum.GetValues(typeof(GpuSamplerFilter)))
+        {
+            var sampler = D3D11Mappings.CreateSamplerDesc(filter);
+            Assert.Equal(D3D11Constants.TextureAddressClamp, sampler.AddressU);
+            Assert.Equal(D3D11Constants.TextureAddressClamp, sampler.AddressV);
+            Assert.Equal(D3D11Constants.TextureAddressClamp, sampler.AddressW);
+            Assert.Equal(float.MaxValue, sampler.MaxLOD);
+            int expected = filter == GpuSamplerFilter.Linear
+                ? D3D11Constants.FilterMinMagMipLinear
+                : D3D11Constants.FilterMinMagMipPoint;
+            Assert.Equal(expected, sampler.Filter);
+        }
+    }
+
+    [Fact]
+    public void AlignUp_matches_upload_ring_contract()
+    {
+        Assert.Equal(0, D3D11Mappings.AlignUp(0, 16));
+        Assert.Equal(16, D3D11Mappings.AlignUp(1, 16));
+        Assert.Equal(16, D3D11Mappings.AlignUp(16, 16));
+        Assert.Equal(32, D3D11Mappings.AlignUp(17, 16));
+        Assert.Equal(256, D3D11Mappings.AlignUp(256, 256));
+        Assert.Equal(512, D3D11Mappings.AlignUp(257, 256));
+    }
+
+    [Fact]
+    public unsafe void Clear_color_is_premultiplied_and_clamped()
+    {
+        float* color = stackalloc float[4];
+        D3D11Mappings.PremultiplyClearColor(new AwAUI.Color(0.8f, 0.4f, 0.2f, 0.5f), color);
+        Assert.Equal(0.4f, color[0], 5);
+        Assert.Equal(0.2f, color[1], 5);
+        Assert.Equal(0.1f, color[2], 5);
+        Assert.Equal(0.5f, color[3], 5);
+
+        D3D11Mappings.PremultiplyClearColor(new AwAUI.Color(2f, -1f, 0.5f, 2f), color);
+        Assert.Equal(1f, color[0], 5);
+        Assert.Equal(0f, color[1], 5);
+        Assert.Equal(0.5f, color[2], 5);
+        Assert.Equal(1f, color[3], 5);
+    }
+
+    [Fact]
+    public void Hlsl_source_defines_both_entry_points_and_bindings()
+    {
+        string source = D3D11Shaders.Source;
+        Assert.Contains(D3D11Shaders.VertexFunction, source);
+        Assert.Contains(D3D11Shaders.FragmentFunction, source);
+        Assert.Contains("SV_VertexID", source);
+        Assert.Contains("SV_InstanceID", source);
+        Assert.Contains("SV_Position", source);
+        Assert.Contains("SV_Target", source);
+        // cbuffer b0 = 每批 uniform；b1 = 实例/裁剪形状在 float4 视图中的基址
+        Assert.Contains("register(b0)", source);
+        Assert.Contains("register(b1)", source);
+        // 实例数组 t0、裁剪形状 t1、纹理 t2..t5（t 寄存器由缓冲视图与纹理视图共用）
+        Assert.Contains("register(t0)", source);
+        Assert.Contains("register(t1)", source);
+        Assert.Contains("register(t2)", source);
+        Assert.Contains("register(t3)", source);
+        Assert.Contains("register(t4)", source);
+        Assert.Contains("register(t5)", source);
+        Assert.Equal("vs_5_0", D3D11Shaders.VertexProfile);
+        Assert.Equal("ps_5_0", D3D11Shaders.FragmentProfile);
+    }
+
+    [Fact]
+    public void Hlsl_instance_layout_matches_rhi_structs()
+    {
+        Assert.Equal(GpuQuadInstance.SizeInBytes, D3D11Shaders.InstanceSize);
+        Assert.Equal(GpuClipShape.SizeInBytes, D3D11Shaders.ClipShapeSize);
+        Assert.Equal(11, D3D11Shaders.InstanceWords);
+        Assert.Equal(4, D3D11Shaders.ClipShapeWords);
+        Assert.Equal(176, D3D11Shaders.InstanceSize);
+        Assert.Equal(64, D3D11Shaders.ClipShapeSize);
+        // loadInstance / loadClip 的步长必须与结构大小一致
+        Assert.Contains("kInstanceWords = 11u", D3D11Shaders.Source);
+        Assert.Contains("kClipWords = 4u", D3D11Shaders.Source);
+    }
+
+    static int SizeOf<T>() => System.Runtime.InteropServices.Marshal.SizeOf(typeof(T));
+}

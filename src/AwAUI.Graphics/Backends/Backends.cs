@@ -142,6 +142,42 @@ public interface IWlEglSurface
     IntPtr WlEglWindow { get; }
 }
 
+/// <summary>
+/// 提供 <c>HWND</c> 的 Win32 窗口表面（D3D11 据此创建 DXGI 交换链）。
+/// 表面能力接口（design/02），平台层因此不必引用 D3D11 实现。
+/// </summary>
+public interface IWin32WindowSurface
+{
+    /// <summary><c>HWND</c>；窗口销毁后为 <see cref="IntPtr.Zero"/>。</summary>
+    IntPtr Hwnd { get; }
+}
+
+/// <summary>
+/// 提供 Xlib <c>Display*</c> 与 <c>Window</c> 的 X11 窗口表面（EGL 据此创建窗口表面）。
+/// 表面能力接口（design/02），平台层因此不必引用 GLES 实现。
+/// </summary>
+public interface IX11WindowSurface
+{
+    /// <summary>Xlib <c>Display*</c> 指针（平台连接）。</summary>
+    IntPtr Display { get; }
+
+    /// <summary>X11 <c>Window</c> 标识；窗口销毁后为 <see cref="IntPtr.Zero"/>。</summary>
+    IntPtr Window { get; }
+
+    /// <summary>窗口使用的 <c>VisualID</c>；EGL 选择配置时需要匹配（0 表示未知）。</summary>
+    IntPtr VisualId { get; }
+}
+
+/// <summary>
+/// 提供浏览器 canvas 的表面（WebGL2 据此取得上下文）。句柄是 Browser 后端 JS 侧 canvas 表中的编号。
+/// 表面能力接口（design/02），WebGL2 实现因此不必引用 Browser 后端。
+/// </summary>
+public interface IWebCanvasSurface
+{
+    /// <summary>JS 侧 canvas 表中的句柄；canvas 分离后为 0。</summary>
+    int CanvasHandle { get; }
+}
+
 /// <summary>锁定期间可写的像素缓冲；Dispose 时提交显示。</summary>
 public interface ILockedFramebuffer : IDisposable
 {

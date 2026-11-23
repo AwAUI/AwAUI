@@ -1,0 +1,690 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using AwAUI.Graphics;
+using AwAUI.Render.Rhi;
+using AwAUI.Rhi.D3D11.Interop;
+
+namespace AwAUI.Rhi.D3D11;
+
+/// <summary>
+/// 一个 D3D11 命令列表。命令直接录制到设备的立即上下文（录制顺序即执行顺序），
+/// 因此 <see cref="SetTexture"/> 之后的绘制看到的是最新状态；<see cref="Submit"/> 结束时间戳查询、
+/// 呈现交换链并返回一个可等待的 <see cref="GpuSubmission"/>。
+/// <para>
+/// 与 Metal 参考实现相同的使用约束：同一时间最多一个打开的渲染通道；上传 / 拷贝 / 回读在通道之外。
+/// 直接录制意味着 <see cref="Dispose"/> 不会撤销已经进入 GPU 队列的绘制（调用方只在失败路径上丢弃命令列表）。
+/// </para>
+/// </summary>
+internal sealed unsafe class D3D11CommandList : GpuCommandList
+{
+    readonly D3D11Device _device;
+    readonly IntPtr _context;
+    readonly List<UploadChunk> _chunks = new List<UploadChunk>();
+    D3D11RenderPass? _pass;
+    D3D11Swapchain? _present;
+    IntPtr _disjoint;
+    IntPtr _timestampStart;
+    IntPtr _timestampEnd;
+    bool _done;
+
+    internal D3D11CommandList(D3D11Device device)
+    {
+        _device = device;
+        _context = device.Context;
+        if (device.Capabilities.SupportsGpuTimestamps)
+        {
+            if (device.CreateQuery(D3D11Constants.QueryTimestampDisjoint, out _disjoint)
+                && device.CreateQuery(D3D11Constants.QueryTimestamp, out _timestampStart)
+                && device.CreateQuery(D3D11Constants.QueryTimestamp, out _timestampEnd))
+            {
+                Com.Begin(_context, _disjoint);
+                Com.End(_context, _timestampStart);
+            }
+            else
+            {
+                ReleaseQueries();
+            }
+        }
+    }
+
+    internal D3D11Submission? Submission { get; private set; }
+
+    public override GpuBufferRange Upload(ReadOnlySpan<byte> data, int alignment = 256)
+    {
+        ThrowIfDone();
+        if (alignment < 16 || (alignment & (alignment - 1)) != 0)
+            throw new ArgumentOutOfRangeException(nameof(alignment));
+
+        int size = Math.Max(1, data.Length);
+        var (chunk, offset) = Allocate(size, alignment);
+        var mapped = default(D3D11MappedSubresource);
+        int mapType = offset == 0 ? D3D11Constants.MapWriteDiscard : D3D11Constants.MapWriteNoOverwrite;
+        int hr = Com.Map(_context, chunk.Buffer, 0, mapType, 0, &mapped);
+        if (hr < 0) throw new GpuException($"Could not map an upload buffer (HRESULT 0x{hr:X8}).");
+        try
+        {
+            if (data.Length > 0)
+            {
+                fixed (byte* source = data)
+                    Buffer.MemoryCopy(source, (byte*)mapped.Data + offset, size, data.Length);
+            }
+        }
+        finally
+        {
+            Com.Unmap(_context, chunk.Buffer, 0);
+        }
+        return new GpuBufferRange(chunk.Wrapper, offset, data.Length);
+    }
+
+    (UploadChunk Chunk, int Offset) Allocate(int size, int alignment)
+    {
+        if (_chunks.Count > 0)
+        {
+            var last = _chunks[_chunks.Count - 1];
+            int offset = D3D11Mappings.AlignUp(last.Used, alignment);
+            if (offset + size <= last.Size)
+            {
+                last.Used = offset + size;
+                return (last, offset);
+            }
+        }
+        var chunk = _device.RentChunk(size);
+        chunk.Used = size;
+        _chunks.Add(chunk);
+        return (chunk, 0);
+    }
+
+    public override void UploadTexture(GpuTexture texture, PixelRect region, ReadOnlySpan<byte> data, int rowBytes)
+    {
+        ThrowIfDone();
+        ThrowIfInPass();
+        var target = (D3D11Texture)texture;
+        if (region.IsEmpty) return;
+        if (region.X < 0 || region.Y < 0 || region.Right > target.Width || region.Bottom > target.Height)
+            throw new ArgumentOutOfRangeException(nameof(region));
+        int bpp = GpuTexture.BytesPerPixel(target.Format);
+        int tight = region.Width * bpp;
+        if (rowBytes < tight) throw new ArgumentOutOfRangeException(nameof(rowBytes));
+        long needed = (long)rowBytes * (region.Height - 1) + tight;
+        if (data.Length < needed) throw new ArgumentException("Not enough pixel data for the region.", nameof(data));
+
+        var box = new D3D11Box
+        {
+            Left = (uint)region.X,
+            Top = (uint)region.Y,
+            Front = 0,
+            Right = (uint)region.Right,
+            Bottom = (uint)region.Bottom,
+            Back = 1,
+        };
+        // 逻辑 R8（掩码 / 字形）在 D3D11 上存为 RGBA8，上传时按行展开（见 D3D11Mappings.ToPhysicalDxgiFormat）。
+        if (target.Format == GpuTextureFormat.R8Unorm)
+        {
+            UploadMaskTexture(target, region, data, rowBytes, &box);
+            return;
+        }
+        fixed (byte* source = data)
+        {
+            Com.UpdateSubresource(_context, target.Handle, 0, &box, source, (uint)rowBytes, 0);
+        }
+    }
+
+    void UploadMaskTexture(D3D11Texture target, PixelRect region, ReadOnlySpan<byte> data, int rowBytes, D3D11Box* box)
+    {
+        int width = region.Width;
+        int height = region.Height;
+        int stride = width * 4;
+        byte[] temp = ArrayPool<byte>.Shared.Rent(stride * height);
+        try
+        {
+            for (int y = 0; y < height; y++)
+                D3D11Mappings.ExpandMaskRow(data.Slice(y * rowBytes, width), new Span<byte>(temp, y * stride, stride), width);
+            fixed (byte* source = temp)
+            {
+                Com.UpdateSubresource(_context, target.Handle, 0, box, source, (uint)stride, 0);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(temp);
+        }
+    }
+
+    public override void CopyTexture(GpuTexture source, PixelRect sourceRect, GpuTexture destination, int destinationX, int destinationY)
+    {
+        ThrowIfDone();
+        ThrowIfInPass();
+        var src = (D3D11Texture)source;
+        var dst = (D3D11Texture)destination;
+        if (src.Format != dst.Format) throw new ArgumentException("Texture formats must match.", nameof(destination));
+        if (sourceRect.IsEmpty) return;
+        if (sourceRect.X < 0 || sourceRect.Y < 0 || sourceRect.Right > src.Width || sourceRect.Bottom > src.Height
+            || destinationX < 0 || destinationY < 0
+            || destinationX + sourceRect.Width > dst.Width || destinationY + sourceRect.Height > dst.Height)
+            throw new ArgumentOutOfRangeException(nameof(sourceRect));
+
+        var box = new D3D11Box
+        {
+            Left = (uint)sourceRect.X,
+            Top = (uint)sourceRect.Y,
+            Front = 0,
+            Right = (uint)sourceRect.Right,
+            Bottom = (uint)sourceRect.Bottom,
+            Back = 1,
+        };
+        Com.CopySubresourceRegion(_context, dst.Handle, 0, (uint)destinationX, (uint)destinationY, 0, src.Handle, 0, &box);
+    }
+
+    public override GpuReadback ReadTexture(GpuTexture texture, PixelRect rect)
+    {
+        ThrowIfDone();
+        ThrowIfInPass();
+        var target = (D3D11Texture)texture;
+        rect = rect.Intersect(new PixelRect(0, 0, target.Width, target.Height));
+        var readback = new D3D11Readback(_device, rect.Size, target.Format);
+        if (!rect.IsEmpty)
+        {
+            IntPtr staging = _device.CreateStagingTexture(rect.Width, rect.Height, D3D11Mappings.ToPhysicalDxgiFormat(target.Format));
+            readback.AttachStaging(staging);
+            var box = new D3D11Box
+            {
+                Left = (uint)rect.X,
+                Top = (uint)rect.Y,
+                Front = 0,
+                Right = (uint)rect.Right,
+                Bottom = (uint)rect.Bottom,
+                Back = 1,
+            };
+            Com.CopySubresourceRegion(_context, staging, 0, 0, 0, 0, target.Handle, 0, &box);
+        }
+        readback.Attach(this);
+        return readback;
+    }
+
+    public override GpuRenderPass BeginRenderPass(in GpuRenderPassDesc desc)
+    {
+        ThrowIfDone();
+        ThrowIfInPass();
+        var target = (D3D11Texture)desc.Target;
+        if ((target.Usage & GpuTextureUsage.RenderTarget) == 0 || target.Rtv == IntPtr.Zero)
+            throw new ArgumentException("The texture is not a render target.", nameof(desc));
+
+        // 先解除所有着色器资源绑定：上一帧用过的纹理可能即将作为渲染目标（D3D11 不允许同一资源同时作为 SRV 与 RTV）。
+        IntPtr* none = stackalloc IntPtr[6];
+        for (int i = 0; i < 6; i++) none[i] = IntPtr.Zero;
+        Com.VSSetShaderResources(_context, 0, 6, none);
+        Com.PSSetShaderResources(_context, 0, 6, none);
+
+        IntPtr rtv = target.Rtv;
+        Com.OMSetRenderTargets(_context, 1, &rtv, IntPtr.Zero);
+
+        var viewport = new D3D11Viewport
+        {
+            TopLeftX = 0,
+            TopLeftY = 0,
+            Width = target.Width,
+            Height = target.Height,
+            MinDepth = 0,
+            MaxDepth = 1,
+        };
+        Com.RSSetViewports(_context, 1, &viewport);
+        var full = new D3D11Rect { Left = 0, Top = 0, Right = target.Width, Bottom = target.Height };
+        Com.RSSetScissorRects(_context, 1, &full);
+        Com.RSSetState(_context, _device.RasterizerState);
+
+        // 常量缓冲在通道开始时绑定；SetUniforms / SetBuffer 之后只更新内容。
+        IntPtr uniforms = _device.UniformBuffer;
+        Com.VSSetConstantBuffers(_context, 0, 1, &uniforms);
+        Com.PSSetConstantBuffers(_context, 0, 1, &uniforms);
+        IntPtr bases = _device.BufferBasesBuffer;
+        Com.VSSetConstantBuffers(_context, 1, 1, &bases);
+        Com.PSSetConstantBuffers(_context, 1, 1, &bases);
+
+        if (desc.Load == GpuLoadAction.Clear)
+        {
+            float* clear = stackalloc float[4];
+            D3D11Mappings.PremultiplyClearColor(desc.ClearColor, clear);
+            Com.ClearRenderTargetView(_context, rtv, clear);
+        }
+
+        _pass = new D3D11RenderPass(this, _device, target);
+        return _pass;
+    }
+
+    internal void PassEnded(D3D11RenderPass pass)
+    {
+        if (_pass == pass) _pass = null;
+    }
+
+    public override void Present(GpuSwapchain swapchain)
+    {
+        ThrowIfDone();
+        _present = (D3D11Swapchain)swapchain;
+    }
+
+    public override GpuSubmission Submit()
+    {
+        ThrowIfDone();
+        if (_pass is not null) throw new InvalidOperationException("End the render pass before submitting.");
+
+        if (_timestampStart != IntPtr.Zero)
+        {
+            Com.End(_context, _timestampEnd);
+            Com.End(_context, _disjoint);
+        }
+
+        try
+        {
+            _present?.PresentFrame();
+        }
+        catch
+        {
+            ReleaseQueries();
+            throw;
+        }
+
+        // Present 之后检查设备移除；次帧起组合根会回退到软件后端（与 Metal 的 DeviceLost 相同）。
+        bool deviceLost = _device.GetDeviceRemovedReason() != 0;
+
+        IntPtr eventQuery = IntPtr.Zero;
+        bool hasEvent = _device.CreateQuery(D3D11Constants.QueryEvent, out eventQuery);
+        if (hasEvent) Com.End(_context, eventQuery);
+        else deviceLost = true;
+
+        var submission = new D3D11Submission(
+            _device, _context, eventQuery,
+            _timestampStart, _timestampEnd, _disjoint,
+            _chunks.ToArray());
+        _timestampStart = _timestampEnd = _disjoint = IntPtr.Zero;
+        if (deviceLost) submission.MarkDeviceLost();
+
+        _done = true;
+        _chunks.Clear();
+        Submission = submission;
+        _device.Track(submission);
+        if (deviceLost) _device.NotifyDeviceLost("the Direct3D 11 device was removed");
+        return submission;
+    }
+
+    void ReleaseQueries()
+    {
+        Com.Release(_disjoint);
+        Com.Release(_timestampStart);
+        Com.Release(_timestampEnd);
+        _disjoint = _timestampStart = _timestampEnd = IntPtr.Zero;
+    }
+
+    void ThrowIfDone()
+    {
+        if (_done) throw new InvalidOperationException("The command list has already been submitted or disposed.");
+    }
+
+    void ThrowIfInPass()
+    {
+        if (_pass is not null) throw new InvalidOperationException("This operation is not allowed while a render pass is open.");
+    }
+
+    public override void Dispose()
+    {
+        if (_done) return;
+        _done = true;
+        _pass?.Abandon();
+        _pass = null;
+        ReleaseQueries();
+        // 命令已经直接进入立即上下文，无法撤销；上传块仍是本命令私有，立即归还。
+        foreach (var chunk in _chunks)
+        {
+            chunk.Used = 0;
+            _device.ReturnChunkIfUnused(chunk);
+        }
+        _chunks.Clear();
+    }
+}
+
+internal sealed unsafe class D3D11RenderPass : GpuRenderPass
+{
+    readonly D3D11CommandList _owner;
+    readonly D3D11Device _device;
+    readonly D3D11Texture _target;
+    readonly IntPtr _context;
+    bool _ended;
+    IntPtr _instanceSrv;
+    IntPtr _clipSrv;
+    uint _instanceBase;
+    uint _clipBase;
+    // 已写进 b1 的实例基址（绝对值）。D3D11 的 SV_InstanceID 从 0 开始、不含 StartInstanceLocation，
+    // 因此每次绘制的实例基址 = 缓冲范围基址 + firstInstance × 11（见 DrawInstanced）。
+    uint _publishedInstanceBase;
+    bool _basesDirty;
+
+    public D3D11RenderPass(D3D11CommandList owner, D3D11Device device, D3D11Texture target)
+    {
+        _owner = owner;
+        _device = device;
+        _target = target;
+        _context = device.Context;
+    }
+
+    IntPtr Context => _ended ? throw new InvalidOperationException("The render pass has ended.") : _context;
+
+    public override GpuTexture Target => _target;
+
+    public override void SetPipeline(GpuPipelineKind kind, GpuBlendState blend)
+    {
+        if (kind != GpuPipelineKind.Quad) throw new ArgumentOutOfRangeException(nameof(kind));
+        var context = Context;
+        Com.VSSetShader(context, _device.VertexShader);
+        Com.PSSetShader(context, _device.PixelShader);
+        Com.IASetPrimitiveTopology(context, D3D11Constants.PrimitiveTopologyTriangleStrip);
+        Com.RSSetState(context, _device.RasterizerState);
+        Com.OMSetBlendState(context, _device.BlendState(blend), null, 0xFFFFFFFF);
+    }
+
+    public override void SetScissor(PixelRect rect)
+    {
+        rect = rect.Intersect(new PixelRect(0, 0, _target.Width, _target.Height));
+        // D3D11 的裁剪矩形不能为空：用 1×1 并在调用方跳过绘制
+        if (rect.IsEmpty) rect = new PixelRect(0, 0, 1, 1);
+        var scissor = new D3D11Rect { Left = rect.X, Top = rect.Y, Right = rect.Right, Bottom = rect.Bottom };
+        Com.RSSetScissorRects(Context, 1, &scissor);
+    }
+
+    public override void SetTexture(int slot, GpuTexture texture, GpuSamplerFilter filter = GpuSamplerFilter.Nearest)
+    {
+        var t = (D3D11Texture)texture;
+        if (t.Srv == IntPtr.Zero)
+            throw new ArgumentException("The texture does not have a shader resource view.", nameof(texture));
+        uint register = (uint)(2 + slot);
+        IntPtr srv = t.Srv;
+        Com.PSSetShaderResources(Context, register, 1, &srv);
+        IntPtr sampler = _device.Sampler(filter);
+        Com.PSSetSamplers(Context, register, 1, &sampler);
+    }
+
+    public override void SetBuffer(int slot, in GpuBufferRange range)
+    {
+        var buffer = (D3D11Buffer)range.Buffer;
+        if ((range.Offset & 15) != 0)
+            throw new InvalidOperationException("Buffer ranges must be aligned to 16 bytes (Buffer<float4> view).");
+        uint baseWord = (uint)(range.Offset / 16);
+        if (slot == GpuQuadUniforms.InstanceSlot)
+        {
+            _instanceSrv = buffer.Srv;
+            _instanceBase = baseWord;
+        }
+        else if (slot == GpuQuadUniforms.ClipShapeSlot)
+        {
+            _clipSrv = buffer.Srv;
+            _clipBase = baseWord;
+        }
+        else
+        {
+            throw new ArgumentOutOfRangeException(nameof(slot), "Unknown buffer slot.");
+        }
+
+        var context = Context;
+        IntPtr* srvs = stackalloc IntPtr[2];
+        srvs[0] = _instanceSrv;
+        srvs[1] = _clipSrv;
+        Com.VSSetShaderResources(context, 0, 2, srvs);
+        Com.PSSetShaderResources(context, 0, 2, srvs);
+
+        _basesDirty = true;
+        PublishBases(_instanceBase);
+    }
+
+    /// <summary>
+    /// 把实例数组的绝对 float4 基址与裁剪形状基址写进常量缓冲 b1。D3D11 的 <c>SV_InstanceID</c>
+    /// 是相对于本次绘制的（不含 <c>StartInstanceLocation</c>），所以绘制时传入的基址要加上 <c>firstInstance × 11</c>。
+    /// </summary>
+    void PublishBases(uint instanceWordBase)
+    {
+        if (!_basesDirty && _publishedInstanceBase == instanceWordBase) return;
+        int hr = _device.MapDynamic(_device.BufferBasesBuffer, out IntPtr mapped);
+        if (hr < 0) throw new GpuException($"Could not map the buffer-bases constant buffer (HRESULT 0x{hr:X8}).");
+        try
+        {
+            var data = new Span<uint>((void*)mapped, 4);
+            data[0] = instanceWordBase;
+            data[1] = _clipBase;
+            data[2] = 0;
+            data[3] = 0;
+        }
+        finally
+        {
+            _device.Unmap(_device.BufferBasesBuffer);
+        }
+        _publishedInstanceBase = instanceWordBase;
+        _basesDirty = false;
+    }
+
+    public override void SetUniforms(int slot, ReadOnlySpan<byte> data)
+    {
+        if (slot != GpuQuadUniforms.Slot)
+            throw new ArgumentOutOfRangeException(nameof(slot), "Unknown uniform slot.");
+        if (data.Length > 4096) throw new ArgumentOutOfRangeException(nameof(data), "Uniform data is limited to 4 KB.");
+        int hr = _device.MapDynamic(_device.UniformBuffer, out IntPtr mapped);
+        if (hr < 0) throw new GpuException($"Could not map the uniform constant buffer (HRESULT 0x{hr:X8}).");
+        try
+        {
+            var destination = new Span<byte>((void*)mapped, 4096);
+            destination.Clear();
+            data.CopyTo(destination);
+        }
+        finally
+        {
+            _device.Unmap(_device.UniformBuffer);
+        }
+    }
+
+    public override void DrawInstanced(int vertexCount, int instanceCount, int firstInstance)
+    {
+        if (vertexCount <= 0 || instanceCount <= 0) return;
+        // SV_InstanceID 从 0 开始（不含 StartInstanceLocation）：把 firstInstance 折算进常量缓冲里的实例基址。
+        PublishBases(_instanceBase + (uint)firstInstance * (uint)D3D11Shaders.InstanceWords);
+        Com.DrawInstanced(Context, (uint)vertexCount, (uint)instanceCount, 0, 0);
+    }
+
+    public override void End()
+    {
+        if (_ended) return;
+        _ended = true;
+        // 解绑颜色附件：接在通道之后的 CopyTexture / DstCopy 可能以这张纹理为拷贝源，
+        // D3D11 不允许源资源仍绑定为渲染目标（下一次 BeginRenderPass 会重新绑定）。
+        IntPtr none = IntPtr.Zero;
+        Com.OMSetRenderTargets(_context, 0, &none, IntPtr.Zero);
+        _owner.PassEnded(this);
+    }
+
+    internal void Abandon() => End();
+}
+
+internal sealed unsafe class D3D11Submission : GpuSubmission
+{
+    readonly D3D11Device _device;
+    readonly IntPtr _context;
+    IntPtr _event;
+    IntPtr _timestampStart;
+    IntPtr _timestampEnd;
+    IntPtr _disjoint;
+    UploadChunk[] _chunks;
+    bool _finished;
+    bool _deviceLost;
+    bool _failed;
+    string? _error;
+    TimeSpan? _gpuTime;
+
+    public D3D11Submission(D3D11Device device, IntPtr context, IntPtr eventQuery,
+        IntPtr timestampStart, IntPtr timestampEnd, IntPtr disjoint, UploadChunk[] chunks)
+    {
+        _device = device;
+        _context = context;
+        _event = eventQuery;
+        _timestampStart = timestampStart;
+        _timestampEnd = timestampEnd;
+        _disjoint = disjoint;
+        _chunks = chunks;
+    }
+
+    public bool DeviceLost => _deviceLost;
+
+    public override bool IsCompleted
+    {
+        get
+        {
+            if (_finished) return true;
+            if (_event == IntPtr.Zero)
+            {
+                Finish();
+                return true;
+            }
+            int value = 0;
+            int hr = Com.GetData(_context, _event, &value, 4, D3D11Constants.AsyncGetDataDoNotFlush);
+            if (hr == D3D11Constants.S_OK)
+            {
+                Finish();
+                return true;
+            }
+            if (hr < 0)
+            {
+                _failed = true;
+                _deviceLost = IsDeviceLost(hr);
+                _error = $"the completion query failed (HRESULT 0x{hr:X8})";
+                Finish();
+                return true;
+            }
+            return false;
+        }
+    }
+
+    public override TimeSpan? GpuTime => _gpuTime;
+
+    public override void Wait()
+    {
+        WaitNoThrow();
+        if (_failed) throw new GpuException("GPU command list failed: " + (_error ?? "unknown error"));
+    }
+
+    internal void WaitNoThrow()
+    {
+        if (_finished) return;
+        if (_event != IntPtr.Zero)
+        {
+            int value = 0;
+            // flags = 0：允许运行时刷新命令缓冲并阻塞到查询数据可用。
+            int hr = Com.GetData(_context, _event, &value, 4, 0);
+            if (hr < 0)
+            {
+                _failed = true;
+                _deviceLost = IsDeviceLost(hr);
+                _error = $"the completion query failed (HRESULT 0x{hr:X8})";
+            }
+        }
+        Finish();
+    }
+
+    void Finish()
+    {
+        if (_finished) return;
+        _finished = true;
+
+        if (_timestampStart != IntPtr.Zero && _disjoint != IntPtr.Zero)
+        {
+            var disjoint = default(D3D11QueryTimestampDisjoint);
+            ulong start = 0, end = 0;
+            int h0 = Com.GetData(_context, _disjoint, &disjoint, (uint)sizeof(D3D11QueryTimestampDisjoint), D3D11Constants.AsyncGetDataDoNotFlush);
+            int h1 = Com.GetData(_context, _timestampStart, &start, 8, D3D11Constants.AsyncGetDataDoNotFlush);
+            int h2 = Com.GetData(_context, _timestampEnd, &end, 8, D3D11Constants.AsyncGetDataDoNotFlush);
+            if (h0 == D3D11Constants.S_OK && h1 == D3D11Constants.S_OK && h2 == D3D11Constants.S_OK
+                && disjoint.Disjoint == 0 && disjoint.Frequency != 0 && end > start)
+            {
+                _gpuTime = TimeSpan.FromTicks((long)((end - start) * ((double)TimeSpan.TicksPerSecond / disjoint.Frequency)));
+            }
+        }
+
+        Com.Release(_event);
+        Com.Release(_timestampStart);
+        Com.Release(_timestampEnd);
+        Com.Release(_disjoint);
+        _event = _timestampStart = _timestampEnd = _disjoint = IntPtr.Zero;
+
+        if (_deviceLost)
+            _device.NotifyDeviceLost("the Direct3D 11 device was removed");
+    }
+
+    bool IsDeviceLost(int hr) =>
+        hr == D3D11Constants.DxgiErrorDeviceRemoved
+        || hr == D3D11Constants.DxgiErrorDeviceReset
+        || _device.GetDeviceRemovedReason() != 0;
+
+    internal void MarkDeviceLost() => _deviceLost = true;
+
+    internal UploadChunk[] TakeChunks()
+    {
+        var chunks = _chunks;
+        _chunks = Array.Empty<UploadChunk>();
+        foreach (var chunk in chunks) chunk.Used = 0;
+        return chunks;
+    }
+}
+
+internal sealed unsafe class D3D11Readback : GpuReadback
+{
+    readonly D3D11Device _device;
+    D3D11CommandList? _owner;
+    IntPtr _staging;
+
+    public D3D11Readback(D3D11Device device, PixelSize size, GpuTextureFormat format) : base(size, format)
+    {
+        _device = device;
+    }
+
+    internal void AttachStaging(IntPtr staging) => _staging = staging;
+
+    internal void Attach(D3D11CommandList owner) => _owner = owner;
+
+    public override void CopyTo(Span<byte> destination, int destinationRowBytes)
+    {
+        if (Size.IsEmpty) return;
+        if (_staging == IntPtr.Zero) throw new ObjectDisposedException(nameof(GpuReadback));
+        var submission = _owner?.Submission ?? throw new InvalidOperationException("Submit the command list before reading back.");
+        submission.Wait();
+        if (destinationRowBytes < RowBytes) throw new ArgumentOutOfRangeException(nameof(destinationRowBytes));
+        if (destination.Length < (long)destinationRowBytes * (Size.Height - 1) + RowBytes)
+            throw new ArgumentException("Destination is too small.", nameof(destination));
+
+        var mapped = default(D3D11MappedSubresource);
+        int hr = Com.Map(_device.Context, _staging, 0, D3D11Constants.MapRead, 0, &mapped);
+        if (hr < 0) throw new GpuException($"Could not map the readback staging texture (HRESULT 0x{hr:X8}).");
+        try
+        {
+            byte* source = (byte*)mapped.Data;
+            if (Format == GpuTextureFormat.R8Unorm)
+            {
+                // 暂存纹理是 RGBA8（见 D3D11Mappings.ToPhysicalDxgiFormat），读回时取 R 通道。
+                for (int y = 0; y < Size.Height; y++)
+                {
+                    var row = new ReadOnlySpan<byte>(source + (long)y * mapped.RowPitch, 4 * RowBytes);
+                    D3D11Mappings.CollapseMaskRow(row, destination.Slice(y * destinationRowBytes, RowBytes), RowBytes);
+                }
+                return;
+            }
+            for (int y = 0; y < Size.Height; y++)
+            {
+                new ReadOnlySpan<byte>(source + (long)y * mapped.RowPitch, RowBytes)
+                    .CopyTo(destination.Slice(y * destinationRowBytes, RowBytes));
+            }
+        }
+        finally
+        {
+            Com.Unmap(_device.Context, _staging, 0);
+        }
+    }
+
+    public override void Dispose()
+    {
+        Com.Release(_staging);
+        _staging = IntPtr.Zero;
+    }
+}

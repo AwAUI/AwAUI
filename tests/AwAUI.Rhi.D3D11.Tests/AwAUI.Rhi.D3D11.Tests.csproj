@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    目标框架由 build/Tests.props 提供（与 AwAUI.Rhi.Metal.Tests 相同的导入方式）：
+    测试在任意系统的 net10/net11 上运行纯逻辑，GPU 与 COM 互操作在非 Windows 上
+    以明确的原因跳过（见 D3D11DeviceTests）。不在此处硬编码 TargetFrameworks，
+    以免与共享的测试目标框架（Windows 上额外包含 net48）不一致。
+  -->
+  <Import Project="$(RepoRoot)build/Tests.props" />
+  <ItemGroup>
+    <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.D3D11/AwAUI.Rhi.D3D11.csproj" />
+    <!-- RHI 抽象与 GPU 后端：枚举、GpuQuadInstance 的布局契约 -->
+    <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
+    <!-- PNG 编码与字形场景用的文本栈 -->
+    <ProjectReference Include="../../src/AwAUI.Imaging/AwAUI.Imaging.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Text/AwAUI.Text.csproj" />
+    <!-- UI 图片场景（object-fit、采样、SVG 图标、失败占位）与 CSS 效果（滤镜、clip-path、混合模式）的 GPU 对照 -->
+    <ProjectReference Include="../../src/AwAUI.UI/AwAUI.UI.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- 黄金图像场景只读链接（与 Metal 测试共享同一组场景与容差） -->
+    <Compile Include="../AwAUI.RenderTests/Scenes.cs" Link="Linked/Scenes.cs" />
+    <Compile Include="../AwAUI.RenderTests/TextScenes.cs" Link="Linked/TextScenes.cs" />
+    <Compile Include="../AwAUI.RenderTests/ParagraphScenes.cs" Link="Linked/ParagraphScenes.cs" />
+    <Compile Include="../AwAUI.RenderTests/Golden.cs" Link="Linked/Golden.cs" />
+    <Compile Include="../AwAUI.RenderTests/DisplayListFuzzer.cs" Link="Linked/DisplayListFuzzer.cs" />
+    <Compile Include="../AwAUI.RenderTests/ImageScenes.cs" Link="Linked/ImageScenes.cs" />
+    <Compile Include="../AwAUI.RenderTests/EffectScenes.cs" Link="Linked/EffectScenes.cs" />
+    <Compile Include="../AwAUI.RenderTests/TestImages.cs" Link="Linked/TestImages.cs" />
+    <Compile Include="../AwAUI.Rhi.Metal.Tests/GpuScenes.cs" Link="Linked/GpuScenes.cs" />
+    <Compile Include="../../samples/RenderDemo/DemoScene.cs" Link="Linked/DemoScene.cs" />
+  </ItemGroup>
+</Project>
