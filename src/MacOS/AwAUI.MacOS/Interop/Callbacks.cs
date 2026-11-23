@@ -37,6 +37,11 @@ internal static unsafe class Callbacks
     /// <summary>文件面板结束（awPanelDidEnd:returnCode:contextInfo:）：panel、NSModalResponse、contextInfo。</summary>
     public static Action<IntPtr, long, IntPtr>? OnPanelEnd;
 
+    // 拖放（design/04）：目标返回 NSDragOperation（NSUInteger）；源在拖动会话中回答允许的效果并收到结束回调
+    public static Func<IntPtr, IntPtr, IntPtr, ulong>? OnDragOperation;                 // -(NSUInteger)draggingEntered:/draggingUpdated:
+    public static Func<IntPtr, IntPtr, IntPtr, long, ulong>? OnDragSourceOperationMask; // -(NSUInteger)draggingSession:sourceOperationMaskForDraggingContext:
+    public static Action<IntPtr, IntPtr, IntPtr, NSPoint, ulong>? OnDragSourceEnded;     // -(void)draggingSession:endedAtPoint:operation:
+
     /// <summary>CVDisplayLink 输出回调 (userInfo, inOutputTime)。在 CoreVideo 的后台线程上调用。</summary>
     public static Action<IntPtr, IntPtr>? OnDisplayLinkOutput;
 
@@ -114,6 +119,22 @@ internal static unsafe class Callbacks
         try { OnPanelEnd?.Invoke(panel, returnCode, contextInfo); } catch (Exception e) { Report(e); }
     }
 
+    static ulong DragOperationImpl(IntPtr self, IntPtr sel, IntPtr sender)
+    {
+        try { return OnDragOperation?.Invoke(self, sel, sender) ?? 0; } catch (Exception e) { Report(e); return 0; }
+    }
+
+    static ulong DragSourceOperationMaskImpl(IntPtr self, IntPtr sel, IntPtr session, long context)
+    {
+        try { return OnDragSourceOperationMask?.Invoke(self, sel, session, context) ?? 0; }
+        catch (Exception e) { Report(e); return 0; }
+    }
+
+    static void DragSourceEndedImpl(IntPtr self, IntPtr sel, IntPtr session, NSPoint point, ulong operation)
+    {
+        try { OnDragSourceEnded?.Invoke(self, sel, session, point, operation); } catch (Exception e) { Report(e); }
+    }
+
     static IntPtr A11yObjectImpl(IntPtr self, IntPtr sel)
     {
         try { return OnA11yObject?.Invoke(self, sel) ?? IntPtr.Zero; } catch (Exception e) { Report(e); return IntPtr.Zero; }
@@ -175,6 +196,9 @@ internal static unsafe class Callbacks
     [UnmanagedCallersOnly] static NSRect FirstRectEntry(IntPtr self, IntPtr sel, NSRange r, IntPtr a) => FirstRectImpl(self, sel, r, a);
     [UnmanagedCallersOnly] static ulong CharacterIndexEntry(IntPtr self, IntPtr sel, NSPoint p) => CharacterIndexImpl(self, sel, p);
     [UnmanagedCallersOnly] static void PanelEndEntry(IntPtr self, IntPtr sel, IntPtr panel, long code, IntPtr ctx) => PanelEndImpl(self, sel, panel, code, ctx);
+    [UnmanagedCallersOnly] static ulong DragOperationEntry(IntPtr self, IntPtr sel, IntPtr sender) => DragOperationImpl(self, sel, sender);
+    [UnmanagedCallersOnly] static ulong DragSourceOperationMaskEntry(IntPtr self, IntPtr sel, IntPtr session, long context) => DragSourceOperationMaskImpl(self, sel, session, context);
+    [UnmanagedCallersOnly] static void DragSourceEndedEntry(IntPtr self, IntPtr sel, IntPtr session, NSPoint point, ulong operation) => DragSourceEndedImpl(self, sel, session, point, operation);
 
     [UnmanagedCallersOnly] static IntPtr A11yObjectEntry(IntPtr self, IntPtr sel) => A11yObjectImpl(self, sel);
     [UnmanagedCallersOnly] static IntPtr A11yObjectArgEntry(IntPtr self, IntPtr sel, IntPtr arg) => A11yObjectArgImpl(self, sel, arg);
@@ -193,6 +217,9 @@ internal static unsafe class Callbacks
     public static IntPtr FirstRect => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, NSRange, IntPtr, NSRect>)&FirstRectEntry;
     public static IntPtr CharacterIndex => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, NSPoint, ulong>)&CharacterIndexEntry;
     public static IntPtr PanelEnd => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, long, IntPtr, void>)&PanelEndEntry;
+    public static IntPtr DragOperation => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, ulong>)&DragOperationEntry;
+    public static IntPtr DragSourceOperationMask => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, long, ulong>)&DragSourceOperationMaskEntry;
+    public static IntPtr DragSourceEnded => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, NSPoint, ulong, void>)&DragSourceEndedEntry;
 
     public static IntPtr A11yObject => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr>)&A11yObjectEntry;
     public static IntPtr A11yObjectArg => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, IntPtr>)&A11yObjectArgEntry;
@@ -229,6 +256,9 @@ internal static unsafe class Callbacks
     delegate NSRect FirstRectFn(IntPtr self, IntPtr sel, NSRange r, IntPtr a);
     delegate ulong CharacterIndexFn(IntPtr self, IntPtr sel, NSPoint p);
     delegate void PanelEndFn(IntPtr self, IntPtr sel, IntPtr panel, long code, IntPtr ctx);
+    delegate ulong DragOperationFn(IntPtr self, IntPtr sel, IntPtr sender);
+    delegate ulong DragSourceOperationMaskFn(IntPtr self, IntPtr sel, IntPtr session, long context);
+    delegate void DragSourceEndedFn(IntPtr self, IntPtr sel, IntPtr session, NSPoint point, ulong operation);
 
     delegate IntPtr A11yObjectFn(IntPtr self, IntPtr sel);
     delegate IntPtr A11yObjectArgFn(IntPtr self, IntPtr sel, IntPtr arg);
@@ -247,6 +277,9 @@ internal static unsafe class Callbacks
     static readonly A11yRectFn s_a11yRect = A11yRectImpl;
 
     static readonly PanelEndFn s_panelEnd = PanelEndImpl;
+    static readonly DragOperationFn s_dragOperation = DragOperationImpl;
+    static readonly DragSourceOperationMaskFn s_dragSourceOperationMask = DragSourceOperationMaskImpl;
+    static readonly DragSourceEndedFn s_dragSourceEnded = DragSourceEndedImpl;
     static readonly InsertTextFn s_insertText = InsertTextImpl;
     static readonly SetMarkedTextFn s_setMarkedText = SetMarkedTextImpl;
     static readonly VoidFn s_void = VoidImpl;
@@ -265,6 +298,9 @@ internal static unsafe class Callbacks
     public static IntPtr FirstRect => Marshal.GetFunctionPointerForDelegate(s_firstRect);
     public static IntPtr CharacterIndex => Marshal.GetFunctionPointerForDelegate(s_characterIndex);
     public static IntPtr PanelEnd => Marshal.GetFunctionPointerForDelegate(s_panelEnd);
+    public static IntPtr DragOperation => Marshal.GetFunctionPointerForDelegate(s_dragOperation);
+    public static IntPtr DragSourceOperationMask => Marshal.GetFunctionPointerForDelegate(s_dragSourceOperationMask);
+    public static IntPtr DragSourceEnded => Marshal.GetFunctionPointerForDelegate(s_dragSourceEnded);
 
     public static IntPtr A11yObject => Marshal.GetFunctionPointerForDelegate(s_a11yObject);
     public static IntPtr A11yObjectArg => Marshal.GetFunctionPointerForDelegate(s_a11yObjectArg);

@@ -49,6 +49,12 @@ internal static unsafe class ObjC
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void SendVoid(IntPtr self, IntPtr sel, IntPtr a, IntPtr b, IntPtr c, IntPtr d);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, long a);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, IntPtr a, long b);
+    /// <summary>-(void)xxx:(NSInteger)a（如 setState:）。</summary>
+    [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void SendVoidLong(IntPtr self, IntPtr sel, long a);
+    /// <summary>-(void)xxx:(NSUInteger)a（如 setKeyEquivalentModifierMask:）。</summary>
+    [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void SendVoidULong(IntPtr self, IntPtr sel, ulong a);
+    /// <summary>-(void)xxx:(NSRect)r yyy:(id)o（如 setDraggingFrame:contents:）。</summary>
+    [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void SendVoidRectObj(IntPtr self, IntPtr sel, NSRect a, IntPtr b);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void SendBool(IntPtr self, IntPtr sel, byte a);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void Send(IntPtr self, IntPtr sel, IntPtr a, IntPtr b, byte c);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void SendRectBool(IntPtr self, IntPtr sel, NSRect a, byte b);
@@ -60,6 +66,8 @@ internal static unsafe class ObjC
     /// <summary>-(void)xxx:(id)a yyy:(id)b（如 setObject:forKey:）。</summary>
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void SendVoid(IntPtr self, IntPtr sel, IntPtr a, IntPtr b);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void Send(IntPtr self, IntPtr sel, NSSize a);
+    /// <summary>-(id)xxx:(NSSize)s（如 initWithSize:）。</summary>
+    [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr SendSize(IntPtr self, IntPtr sel, NSSize a);
     /// <summary>-(void)xxx:(NSPoint)p（如 setFrameOrigin:）。</summary>
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void Send(IntPtr self, IntPtr sel, NSPoint a);
     /// <summary>-(id)xxx:(id)a yyy:(NSSize)b（如 initWithCGImage:size:）。</summary>

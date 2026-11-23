@@ -86,6 +86,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     Point _lastPointer;
     KeyModifiers _lastPointerModifiers;
     TimeSpan _lastPointerTime;
+    IntPtr _modalOwner;   // 模态窗口的所有者（关闭时恢复其输入）
 
     internal MacWindow(MacPlatform platform, WindowOptions options)
     {
@@ -118,6 +119,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         _delegate = Send(Send(Class("AwAUIWindowDelegate"), Sel("alloc")), Sel("init"));
         Send(_window, Sel("setDelegate:"), _delegate);
         ApplyStartupOptions(options);
+        RegisterDragTypes();
 
         _platform.Register(_view, this);
         _platform.Register(_delegate, this);
@@ -141,8 +143,16 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
 
     public override double RenderScale => SendDouble(_window, Sel("backingScaleFactor"));
 
-    public override T? GetFeature<T>() where T : class =>
-        base.GetFeature<T>() ?? _platform.ReducedMotionPreference as T ?? _platform.AppearancePreference as T;
+    public override T? GetFeature<T>() where T : class
+    {
+        var feature = base.GetFeature<T>();
+        if (feature is not null) return feature;
+        if (typeof(T) == typeof(DragSource)) return (_dragSource ??= new MacDragSource(this)) as T;
+        return _platform.ReducedMotionPreference as T ?? _platform.AppearancePreference as T;
+    }
+
+    /// <summary>NSWindow 指针（同后端的窗口之间建立所有者关系时使用）。</summary>
+    internal IntPtr WindowHandle => _window;
 
     /// <summary>
     /// 跟随系统设置「显示滚动条」：[NSScroller preferredScrollerStyle] 为 NSScrollerStyleOverlay（1）时用覆盖式，Legacy（0，接有鼠标或设为「始终」）时用经典式。
@@ -254,7 +264,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         }
     }
 
-    /// <summary>创建时应用 <see cref="WindowOptions"/>：位置 / 启动位置、最小最大尺寸、置顶、程序坞、图标与初始状态。</summary>
+    /// <summary>创建时应用 <see cref="WindowOptions"/>：位置 / 启动位置、所有者 / 模态、最小最大尺寸、置顶、程序坞、图标与初始状态。</summary>
     void ApplyStartupOptions(WindowOptions options)
     {
         if (options.MinWidth.HasValue || options.MinHeight.HasValue)
@@ -263,10 +273,19 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             Send(_window, Sel("setContentMaxSize:"),
                 new NSSize(options.MaxWidth ?? double.MaxValue, options.MaxHeight ?? double.MaxValue));
 
+        // 所有者必须是同一个后端创建的窗口；其他情况忽略（契约允许忽略）
+        var owner = options.Owner as MacWindow;
+        if (owner is not null && owner._closed) owner = null;
+
         if (options.StartupLocation == WindowStartupLocation.Manual && options.Position is { } position)
         {
             ApplyPosition(position);
             _lastPosition = position;
+        }
+        else if (options.StartupLocation == WindowStartupLocation.CenterOwner && owner is not null)
+        {
+            CenterOverOwner(owner);
+            _lastPosition = ReadPosition();
         }
         else
         {
@@ -274,6 +293,22 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             Send(_window, Sel("center"));
             _lastPosition = ReadPosition();
         }
+
+        if (owner is not null)
+        {
+            // 子窗口随所有者移动 / 最小化。
+            // 模态采用「禁用所有者输入直到本窗口关闭」而不是 beginSheet：sheet 会改变窗口外观且需要
+            // block 回调（本后端不封装 blocks）；禁用鼠标 + 本窗口成为 key window 已能挡住正常交互。
+            // 已知限制：用户用窗口菜单 / Cmd+` 显式激活所有者时仍可能给它键盘焦点。
+            Send(_window, Sel("addChildWindow:ordered:"), owner.WindowHandle, (IntPtr)1); // NSWindowAbove
+            if (options.IsModal)
+            {
+                _modalOwner = owner.WindowHandle;
+                SendBool(_modalOwner, Sel("setIgnoresMouseEvents:"), 1);
+            }
+        }
+
+        if (options.TransparentBackground) ApplyTransparentBackground();
 
         if (options.Topmost)
         {
@@ -289,6 +324,26 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
 
         _lastState = ReadState();
         _pendingState = options.State;
+    }
+
+    /// <summary>把窗口居中到所有者 frame 的中心（两者都在 Cocoa 屏幕坐标里）。</summary>
+    void CenterOverOwner(MacWindow owner)
+    {
+        var ownerFrame = SendRect(owner.WindowHandle, Sel("frame"));
+        var frame = SendRect(_window, Sel("frame"));
+        double x = ownerFrame.Origin.X + (ownerFrame.Size.Width - frame.Size.Width) / 2;
+        double y = ownerFrame.Origin.Y + (ownerFrame.Size.Height - frame.Size.Height) / 2;
+        Send(_window, Sel("setFrameOrigin:"), new NSPoint(x, y));
+    }
+
+    /// <summary>逐像素透明背景：窗口不透明性为 NO、背景色清空，内容视图的层也不标记为不透明。</summary>
+    void ApplyTransparentBackground()
+    {
+        SendBool(_window, Sel("setOpaque:"), 0);
+        Send(_window, Sel("setBackgroundColor:"), Send(Class("NSColor"), Sel("clearColor")));
+        SendBool(_view, Sel("setWantsLayer:"), 1);
+        var layer = Send(_view, Sel("layer"));
+        if (layer != IntPtr.Zero) SendBool(layer, Sel("setOpaque:"), 0);
     }
 
     void ApplyIcon(Bitmap icon)
@@ -714,6 +769,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         if (sel == Sel("windowDidEndLiveResize:")) { SetLiveResize(false); return; }
         if (sel == Sel("windowDidChangeOcclusionState:")) { UpdateOcclusion(); return; }
         if (sel == Sel("windowDidChangeScreen:")) { _clock?.ScreenChanged(_window); return; }
+        if (sel == Sel("draggingExited:")) { HandleDragLeave(); return; }
         if (Events == null || e == IntPtr.Zero) return;
 
         var time = Seconds(SendDouble(e, Sel("timestamp")));
@@ -1007,6 +1063,12 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     {
         if (_closed) return;
         _closed = true;
+        // 模态窗口关闭后恢复所有者输入（所有者可能已经先关闭：忽略的鼠标事件位没有副作用）
+        if (_modalOwner != IntPtr.Zero)
+        {
+            SendBool(_modalOwner, Sel("setIgnoresMouseEvents:"), 0);
+            _modalOwner = IntPtr.Zero;
+        }
         _accessibility?.Dispose(); // 释放代理元素并断开视图注册
         _accessibility = null;
         _clock?.Dispose(); // invalidate 显示链接，解除它对视图的持有

@@ -24,6 +24,9 @@ public sealed class MacPlatform : PlatformBackend
     readonly IntPtr _helper;
     readonly MacReducedMotionPreference? _reducedMotion;
     readonly MacAppearancePreference? _appearance;
+    MacAppMenuBar? _appMenuBar;
+    MacPlatformSettings? _settings;
+    MacTrayIconProvider? _trayIconProvider;
 
     /// <summary>帧时间戳的原点（主机时间，秒）：OnFrame 收到的是相对平台创建时刻的时间。</summary>
     internal readonly double Epoch;
@@ -49,7 +52,7 @@ public sealed class MacPlatform : PlatformBackend
         _appearance = MacAppearancePreference.TryCreate();
         _appearance?.Observe(_helper);
         ObserveNotifications();
-        BuildMenu();
+        _appMenuBar = new MacAppMenuBar(this); // 默认菜单（About / Hide / Quit）
         objc_autoreleasePoolPop(pool);
     }
 
@@ -88,6 +91,10 @@ public sealed class MacPlatform : PlatformBackend
     public override T? GetService<T>() where T : class
     {
         if (this is T self) return self;
+        // 按类型惰性创建，避免查询无关服务时初始化 AppKit 对象
+        if (typeof(T) == typeof(NativeMenuBar)) return _appMenuBar as T;
+        if (typeof(T) == typeof(TrayIconProvider)) return (_trayIconProvider ??= new MacTrayIconProvider(this)) as T;
+        if (typeof(T) == typeof(PlatformSettings)) return (_settings ??= new MacPlatformSettings(this)) as T;
         return Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T ?? _dispatcher as T;
     }
 
@@ -137,6 +144,14 @@ public sealed class MacPlatform : PlatformBackend
         Observe(center, "NSApplicationDidBecomeActiveNotification", Sel("awAppDidBecomeActive:"));
         Observe(center, "NSApplicationDidResignActiveNotification", Sel("awAppDidResignActive:"));
         Observe(center, "NSApplicationDidChangeScreenParametersNotification", Sel("awScreensChanged:"));
+        // 平台设置：系统颜色（强调色）与辅助功能显示选项（高对比）变化
+        Observe(center, "NSSystemColorsDidChangeNotification", Sel("awSystemColorsChanged:"));
+        Observe(center, "NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification", Sel("awAccessibilityDisplayChanged:"));
+        // 部分系统版本把工作区通知发到 NSWorkspace 自己的通知中心
+        var workspace = Send(Class("NSWorkspace"), Sel("sharedWorkspace"));
+        var workspaceCenter = workspace == IntPtr.Zero ? IntPtr.Zero : Send(workspace, Sel("notificationCenter"));
+        if (workspaceCenter != IntPtr.Zero && workspaceCenter != center)
+            Observe(workspaceCenter, "NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification", Sel("awAccessibilityDisplayChanged:"));
     }
 
     void Observe(IntPtr center, string notificationName, IntPtr selector)
@@ -150,22 +165,6 @@ public sealed class MacPlatform : PlatformBackend
     {
         // 回调可能关闭窗口（OnActivated 里调用 Window.Close）：倒序遍历，避免集合在枚举中变化
         for (int i = _windows.Count - 1; i >= 0; i--) _windows[i].NotifyApplicationActive(active);
-    }
-
-    void BuildMenu()
-    {
-        var mainMenu = Send(Send(Class("NSMenu"), Sel("alloc")), Sel("init"));
-        var appItem = Send(Send(Class("NSMenuItem"), Sel("alloc")), Sel("init"));
-        Send(mainMenu, Sel("addItem:"), appItem);
-        var appMenu = Send(Send(Class("NSMenu"), Sel("alloc")), Sel("init"));
-        var title = NewString("Quit");
-        var key = NewString("q");
-        var quit = Send(Send(Class("NSMenuItem"), Sel("alloc")), Sel("initWithTitle:action:keyEquivalent:"), title, Sel("awQuit:"), key);
-        Send(quit, Sel("setTarget:"), _helper);
-        Send(appMenu, Sel("addItem:"), quit);
-        Send(appItem, Sel("setSubmenu:"), appMenu);
-        Send(_app, Sel("setMainMenu:"), mainMenu);
-        Release(title); Release(key);
     }
 
     static void RegisterClasses()
@@ -192,8 +191,17 @@ public sealed class MacPlatform : PlatformBackend
         Callbacks.OnCharacterIndex = (self, point) =>
             s_instance?.Find(self)?.CharacterIndex(point) ?? Callbacks.NotFound;
         Callbacks.OnQueryBoolArg = (self, sel, arg) =>
-            sel == Sel("windowShouldClose:") ? s_instance?.Find(self)?.ShouldClose() ?? true : true;
+        {
+            if (sel == Sel("windowShouldClose:")) return s_instance?.Find(self)?.ShouldClose() ?? true;
+            if (sel == Sel("prepareForDragOperation:")) return true;
+            if (sel == Sel("performDragOperation:")) return s_instance?.Find(self)?.PerformDrag(arg) ?? false;
+            return true;
+        };
         Callbacks.OnPanelEnd = (panel, code, context) => MacStorageProvider.OnPanelEnd(panel, code, context);
+        Callbacks.OnDragOperation = (self, sel, sender) =>
+            s_instance?.Find(self)?.HandleDragOperation(sel, sender) ?? MacDragLogic.OperationNone;
+        Callbacks.OnDragSourceOperationMask = (self, sel, session, context) => MacDragSessions.OperationMask(self);
+        Callbacks.OnDragSourceEnded = (self, sel, session, point, operation) => MacDragSessions.Ended(self, operation);
 
         const string ev = "v@:@";
         var viewEvents = new[]
@@ -223,7 +231,30 @@ public sealed class MacPlatform : PlatformBackend
         methods.Add(("firstRectForCharacterRange:actualRange:", Callbacks.FirstRect, "{CGRect={CGPoint=dd}{CGSize=dd}}@:" + range + "^" + range));
         methods.Add(("characterIndexForPoint:", Callbacks.CharacterIndex, "Q@:{CGPoint=dd}"));
         methods.Add(("doCommandBySelector:", Callbacks.Event, "v@::"));
-        DefineClass("AwAUIView", "NSView", methods, new[] { "NSTextInputClient" });
+        // NSDraggingDestination：在视图上注册 pasteboard 类型后 AppKit 调用这些方法
+        methods.Add(("draggingEntered:", Callbacks.DragOperation, "Q@:@"));
+        methods.Add(("draggingUpdated:", Callbacks.DragOperation, "Q@:@"));
+        methods.Add(("draggingExited:", Callbacks.Event, ev));
+        methods.Add(("prepareForDragOperation:", Callbacks.BoolArg, "c@:@"));
+        methods.Add(("performDragOperation:", Callbacks.BoolArg, "c@:@"));
+        DefineClass("AwAUIView", "NSView", methods, new[] { "NSTextInputClient", "NSDraggingDestination" });
+
+        // 菜单动作目标：awMenuAction: 的 sender 是 NSMenuItem，宿主按指针找到模型项
+        DefineClass("AwAUIMenuTarget", "NSObject", new (string, IntPtr, string)[]
+        {
+            ("awMenuAction:", Callbacks.Event, ev),
+        });
+        // 托盘主点击目标
+        DefineClass("AwAUITrayTarget", "NSObject", new (string, IntPtr, string)[]
+        {
+            ("awTrayClicked:", Callbacks.Event, ev),
+        });
+        // 拖动源（NSDraggingSource）：回答允许的效果并在结束时报告最终操作
+        DefineClass("AwAUIDragSource", "NSObject", new (string, IntPtr, string)[]
+        {
+            ("draggingSession:sourceOperationMaskForDraggingContext:", Callbacks.DragSourceOperationMask, "Q@:@q"),
+            ("draggingSession:endedAtPoint:operation:", Callbacks.DragSourceEnded, "v@:@{CGPoint=dd}Q"),
+        }, new[] { "NSDraggingSource" });
 
         // 无边框窗口（WindowDecorations.None）：NSWindow 对 Borderless 默认返回 NO，无法成为 key window；
         // 自绘标题栏的窗口需要键盘焦点与拖动，因此用一个允许 key / main 的子类。
@@ -267,6 +298,8 @@ public sealed class MacPlatform : PlatformBackend
             ("awAppDidBecomeActive:", Callbacks.Event, ev),
             ("awAppDidResignActive:", Callbacks.Event, ev),
             ("awScreensChanged:", Callbacks.Event, ev),
+            ("awSystemColorsChanged:", Callbacks.Event, ev),
+            ("awAccessibilityDisplayChanged:", Callbacks.Event, ev),
             (MacReducedMotionPreference.ChangedSelector, Callbacks.Event, ev),
             (MacAppearancePreference.ChangedSelector, Callbacks.Event, ev),
         });
@@ -276,6 +309,12 @@ public sealed class MacPlatform : PlatformBackend
 
     void HandleEvent(IntPtr self, IntPtr sel, IntPtr arg)
     {
+        // 菜单 / 托盘的动作目标：按目标对象找到宿主
+        if (MacNativeTargets.TryGet(self, out var target))
+        {
+            target!(sel, arg);
+            return;
+        }
         if (self == _helper)
         {
             if (sel == Sel("awDrain:")) _dispatcher.Drain();
@@ -287,6 +326,8 @@ public sealed class MacPlatform : PlatformBackend
             else if (sel == Sel("awAppDidBecomeActive:")) SetApplicationActive(true);
             else if (sel == Sel("awAppDidResignActive:")) SetApplicationActive(false);
             else if (sel == Sel("awScreensChanged:")) _screens?.OnScreensChanged();
+            else if (sel == Sel("awSystemColorsChanged:") || sel == Sel("awAccessibilityDisplayChanged:"))
+                _settings?.OnSystemNotification();
             return;
         }
         Find(self)?.HandleEvent(sel, arg);
