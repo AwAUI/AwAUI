@@ -750,7 +750,7 @@ public sealed partial class AccessibilityTree
     static bool HasScrollAncestor(Element element)
     {
         for (var e = element.Parent; e is not null; e = e.Parent)
-            if (e.Parent is null || RenderPipeline.ScrollAxes(e) != 0) return true;
+            if (RenderPipeline.ScrollAxes(e) != 0) return true;
         return false;
     }
 

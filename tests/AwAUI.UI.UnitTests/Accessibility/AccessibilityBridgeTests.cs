@@ -123,4 +123,40 @@ public class AccessibilityBridgeTests
         Assert.InRange(after.Bottom, viewport.Top - 1, viewport.Bottom + 1);
         Assert.Equal(tree.Version, bridge.LastSnapshot!.Version);
     }
+
+    [Fact]
+    public void Frames_without_semantic_or_geometry_changes_do_not_rebuild_or_push_snapshots()
+    {
+        var (host, _, clock) = ScrollSupport.Create(new ScrollSupport.ListApp { Rows = 40 });
+        var tree = host.Root.Accessibility;
+        var bridge = new HeadlessAccessibilityBridge();
+        using var connection = tree.ConnectBridge(bridge);
+        ScrollSupport.Settle(host, clock);
+
+        long version = tree.Version;
+        int updates = bridge.UpdateCount, builds = tree.BuildCount;
+        for (int i = 0; i < 5; i++)
+        {
+            // 无变化的帧（LayoutCompleted 仍会触发）：Version 不前进，平台桥才能按 Version 增量。
+            host.Root.RaiseLayoutCompleted();
+            ScrollSupport.Step(host, clock);
+        }
+        Assert.Equal(version, tree.Version);
+        Assert.Equal(updates, bridge.UpdateCount);
+        Assert.Equal(builds, tree.BuildCount);
+
+        // 滚动改变了边界：下一帧重建并推送。
+        host.Root.RootElement.ById("scroller").ScrollController.ScrollTo(0, 80);
+        ScrollSupport.Settle(host, clock);
+        Assert.True(bridge.UpdateCount > updates);
+        Assert.Equal(tree.Version, bridge.LastSnapshot!.Version);
+    }
+
+    [Fact]
+    public void Scroll_into_view_is_only_offered_inside_a_scroll_container()
+    {
+        var root = new UIRoot();
+        root.Mount(new Lambda { Render = () => new Div { Children = { new Button { Id = "plain", Children = { "x" } } } } });
+        Assert.False(root.Accessibility.FindById("plain")!.Actions.HasFlag(AccessibilityAction.ScrollIntoView));
+    }
 }

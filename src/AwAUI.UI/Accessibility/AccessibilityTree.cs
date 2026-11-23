@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using AwAUI.Platform;
 
 namespace AwAUI.UI.Accessibility;
@@ -28,6 +29,14 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
     bool _building;
     AccessibilityBridge? _bridge;
     Func<AccessibilityActionRequest, bool>? _bridgeHandler;
+    Func<AccessibilitySnapshot>? _bridgeSnapshotFactory;
+    long _lastPushTicks;
+
+    /// <summary>
+    /// 有活动指针（拖动、触摸）时两次语义树推送之间的最小间隔。拖动期间每帧都会标脏，
+    /// 而重建是 O(节点) 的；在这个窗口内合并更新，指针抬起后的第一帧立即补推。
+    /// </summary>
+    internal TimeSpan MinimumPushInterval { get; set; } = TimeSpan.FromMilliseconds(50);
 
     internal AccessibilityTree(UIRoot root)
     {
@@ -135,8 +144,11 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
         _bridge = bridge;
         _bridgeHandler = request => PerformAction(request.NodeId, ToActionFlag(request.Action), request.Value);
         bridge.ActionHandler = _bridgeHandler;
+        _bridgeSnapshotFactory = CreateBridgeSnapshot;
+        bridge.SnapshotFactory = _bridgeSnapshotFactory;
         EnsureBuilt();
         bridge.Update(BuildSnapshotCore());
+        _lastPushTicks = Stopwatch.GetTimestamp();
         return new BridgeConnection(this, bridge);
     }
 
@@ -146,8 +158,11 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
         if (_bridge is null) return;
         if (_bridgeHandler is not null && ReferenceEquals(_bridge.ActionHandler, _bridgeHandler))
             _bridge.ActionHandler = null;
+        if (_bridgeSnapshotFactory is not null && ReferenceEquals(_bridge.SnapshotFactory, _bridgeSnapshotFactory))
+            _bridge.SnapshotFactory = null;
         _bridge = null;
         _bridgeHandler = null;
+        _bridgeSnapshotFactory = null;
     }
 
     /// <summary>按节点标识执行平台桥动作；节点不存在、动作不可用或处于禁用状态时返回 false。</summary>
@@ -164,13 +179,51 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
 
     void OnLayoutCompleted(UIRoot root)
     {
-        // 滚动偏移、变换与布局几何可能改变边界与命中顺序；只标脏，桥连接时才立即重建。
-        Invalidate();
-        if (_bridge is not null)
+        if (_bridge is null)
         {
-            EnsureBuilt();
-            _bridge.Update(BuildSnapshotCore());
+            // 滚动偏移、变换与布局几何可能改变边界与命中顺序；桥未连接时只标脏，保持惰性。
+            Invalidate();
+            return;
         }
+        // 没有辅助技术客户端时不重建、不推送：保持脏标记，客户端接入时经 SnapshotFactory 按需补齐。
+        // 这是拖动帧里最大的一笔开销（全树遍历 + 快照 + 桥更新）。
+        if (!_bridge.NeedsUpdates) return;
+        // 桥已连接：LayoutCompleted 每个渲染帧都会触发（滚动、动画），不能每帧全量重建并推送。
+        // 元素树 / 焦点 / 选区变化已经把树标脏；否则只做一次无分配的边界比对，几何没变就什么都不做，
+        // Version 因此保持不变，平台桥的「按 Version 增量」才成立。
+        if (!_dirty && _rootNode is not null
+            && _root.Selection.SelectionVersion == _selectionVersion && !BoundsChanged())
+            return;
+        // 拖动 / 触摸期间每帧都会标脏：重建是 O(节点) 的，按最小间隔合并推送。
+        // 指针抬起后的第一帧没有活动指针，立即补推，最终状态不会丢。
+        long now = Stopwatch.GetTimestamp();
+        if (_root.Input.HasActivePointers && MinimumPushInterval > TimeSpan.Zero && _lastPushTicks != 0
+            && now - _lastPushTicks < (long)(MinimumPushInterval.TotalSeconds * Stopwatch.Frequency))
+            return;
+        Invalidate();
+        EnsureBuilt();
+        _bridge.Update(BuildSnapshotCore());
+        _lastPushTicks = now;
+    }
+
+    /// <summary>
+    /// 客户端按需拉取最新快照。没有客户端期间布局几何可能变化过（滚动、动画），
+    /// 先做一次便宜的边界比对再构建，保证拉到的数据是当前的。
+    /// </summary>
+    AccessibilitySnapshot CreateBridgeSnapshot()
+    {
+        if (!_dirty && _rootNode is not null
+            && _root.Selection.SelectionVersion == _selectionVersion && BoundsChanged())
+            Invalidate();
+        EnsureBuilt();
+        return BuildSnapshotCore();
+    }
+
+    bool BoundsChanged()
+    {
+        foreach (var node in _nodes)
+            if (node.Bounds != node.Element.GetBoundingClientRect()) return true;
+        return false;
     }
 
     void EnsureBuilt()
