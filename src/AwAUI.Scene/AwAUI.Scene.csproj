@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    场景与合成器（design/18）：层树、场景帧、差异与损伤、软件合成器。
+    位于 UI 层与渲染后端之间，不依赖具体后端；第一版只接软件合成，不含 UI 集成。
+    依赖尽量少：Foundation（几何与颜色）、Graphics（DisplayList）、Render（软件后端）。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <!-- build/Trimming.props 尚未入库；TargetFrameworks.props 已为 net8+ 设置 AOT / 裁剪标记。 -->
+  <Import Project="$(RepoRoot)build/Trimming.props" Condition="Exists('$(RepoRoot)build/Trimming.props')" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Scene</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../AwAUI.Render/AwAUI.Render.csproj" />
+  </ItemGroup>
+</Project>

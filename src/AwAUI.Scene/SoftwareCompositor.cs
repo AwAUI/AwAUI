@@ -1,0 +1,827 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using AwAUI.Graphics;
+using AwAUI.Render;
+
+namespace AwAUI.Scene;
+
+/// <summary>软件合成器的可调参数。</summary>
+public sealed class CompositorOptions
+{
+    /// <summary>瓦片边长（设备像素）。默认 256，与 design/18 一致。</summary>
+    public int TileSize { get; set; } = 256;
+
+    /// <summary>视口附近额外预渲染的瓦片行数 / 列数（滚动方向会再加一份）。</summary>
+    public int PreRenderTiles { get; set; } = 1;
+
+    /// <summary>每帧最多光栅化的瓦片数；用完时缺失的瓦片保持透明。</summary>
+    public int MaxTilesPerFrame { get; set; } = 64;
+
+    /// <summary>是否对「远大于视口」的层内容启用瓦片。默认启用。</summary>
+    public bool EnableTiling { get; set; } = true;
+
+    /// <summary>瓦片内容的最小设备像素面积；小于它即使超过视口倍数也不切瓦片。</summary>
+    public int TilingThresholdPixels { get; set; } = 512 * 512;
+
+    /// <summary>内容面积超过视口面积的这个倍数才会切瓦片（避免给普通的全屏层切瓦片）。</summary>
+    public int TilingViewportFactor { get; set; } = 4;
+
+    /// <summary>单个层组位图允许的最大像素数；超过时整帧回退到压平重放。</summary>
+    public long MaxGroupPixels { get; set; } = 1L << 26;
+}
+
+/// <summary>一次合成的统计。</summary>
+public sealed class CompositorFrameStats
+{
+    public CompositorFrameStats(
+        int layersComposited,
+        int layersRasterized,
+        int cacheHits,
+        int tilesRasterized,
+        int tilesMissing,
+        bool usedFlattenFallback)
+    {
+        LayersComposited = layersComposited;
+        LayersRasterized = layersRasterized;
+        CacheHits = cacheHits;
+        TilesRasterized = tilesRasterized;
+        TilesMissing = tilesMissing;
+        UsedFlattenFallback = usedFlattenFallback;
+    }
+
+    /// <summary>参与合成的层数（含没有可见区域的层）。</summary>
+    public int LayersComposited { get; }
+
+    /// <summary>本帧重新光栅化的整层内容数（不含瓦片）。</summary>
+    public int LayersRasterized { get; }
+
+    /// <summary>本帧直接复用缓存位图 / 瓦片的次数。</summary>
+    public int CacheHits { get; }
+
+    public int TilesRasterized { get; }
+    public int TilesMissing { get; }
+
+    /// <summary>true 表示当前帧包含软件合成器不支持的能力，已回退为「整帧压平后直接重放」。</summary>
+    public bool UsedFlattenFallback { get; }
+}
+
+/// <summary>
+/// 第一版软件合成器（design/18，不含 UI 集成）：
+/// <list type="bullet">
+/// <item>把每层的 DisplayList 光栅化到按 <see cref="LayerId"/> 缓存的位图；内容引用相等且边界 / 缩放不变时直接复用。</item>
+/// <item>按变换（仅轴对齐缩放 + 平移）、不透明度与滚动偏移把层组合到目标；每层作为一个隔离组，
+/// 因此组不透明度、矩形 / 圆角裁剪与混合顺序都与 <see cref="SceneFlattener"/> 对齐。</item>
+/// <item>远大于视口的内容层可选切成 256 设备像素的瓦片，只保留视口附近与滚动方向预渲染的瓦片。</item>
+/// <item>遇到旋转 / 错切、非 SrcOver 混合、滤镜、背景滤镜或外部表面时，整帧回退到压平重放（结果仍然正确，只是没有层缓存收益）。</item>
+/// </list>
+/// <para>
+/// 坐标与目标：层的根坐标经 <see cref="SceneFrame.Scale"/> 映射到目标设备像素。合成器每次都重画整个目标（损伤部
+/// 由 <see cref="SceneDiff"/> 计算，留给将来支持局部合成的后端）；层位置按设备像素四舍五入，所以要和压平结果逐像素一致，
+/// 场景应使用整数坐标与整数缩放。
+/// </para>
+/// <para>
+/// 瓦片的已知不完整之处（不要当作已支持）：瓦片只覆盖层自身内容，组位图仍按整层可见范围分配，所以瓦片不降低组位图的峰值内存；
+/// 每帧瓦片预算用完时缺失的瓦片保持透明（没有低分辨率占位，也不显式填背景色）；瓦片边界按设备像素对齐，非整数缩放或非像素对齐的
+/// 层边界下与整层光栅可能有不超过 1 的差异；瓦片之间不做滤镜 / 属性重采样。图层组本身没有做跨帧缓存。
+/// </para>
+/// <para>本类是单线程状态机：同一个实例只能在同一个线程上使用。</para>
+/// </summary>
+public sealed class SoftwareCompositor : IDisposable
+{
+    readonly SoftwareRenderBackend _backend = new();
+    readonly CompositorOptions _options;
+    readonly Dictionary<LayerId, LayerCache> _cache = new();
+    readonly Dictionary<LayerId, Point> _lastScroll = new();
+    readonly Dictionary<LayerNode, Rect> _paintRects = new();
+
+    long _frameSerial;
+    PixelFormat _targetFormat;
+    long _viewportPixels;
+    int _layersComposited;
+    int _layersRasterized;
+    int _cacheHits;
+    int _tilesRasterized;
+    int _tilesMissing;
+    int _tilesRemaining;
+    bool _usedFallback;
+
+    public SoftwareCompositor(CompositorOptions? options = null) => _options = options ?? new CompositorOptions();
+
+    public CompositorOptions Options => _options;
+
+    /// <summary>缓存中的层数。</summary>
+    public int CachedLayerCount => _cache.Count;
+
+    /// <summary>缓存位图（含瓦片）占用的字节数。</summary>
+    public long CachedBytes
+    {
+        get
+        {
+            long total = 0;
+            foreach (var cache in _cache.Values)
+            {
+                if (cache.Full is not null)
+                    total += (long)cache.Full.Bitmap.Width * cache.Full.Bitmap.Height * 4;
+                if (cache.Tiles is not null)
+                    foreach (var tile in cache.Tiles.Values)
+                        total += (long)tile.Target.Bitmap.Width * tile.Target.Bitmap.Height * 4;
+            }
+            return total;
+        }
+    }
+
+    /// <summary>
+    /// 合成一帧到 <paramref name="target"/>。目标尺寸应与 <see cref="SceneFrame.ViewportSize"/> 一致（不一致时只画到交集）。
+    /// 第一版总是重画整个目标，损伤区域仅用于诊断与后端选择。
+    /// </summary>
+    public CompositorFrameStats Composite(SceneFrame frame, Bitmap target, Color? clearColor = null)
+    {
+        if (frame is null) throw new ArgumentNullException(nameof(frame));
+        if (target is null) throw new ArgumentNullException(nameof(target));
+
+        ResetFrameCounters();
+        _frameSerial++;
+        _targetFormat = target.Format;
+        _viewportPixels = (long)frame.ViewportSize.Width * frame.ViewportSize.Height;
+        _tilesRemaining = Math.Max(0, _options.MaxTilesPerFrame);
+
+        var clear = clearColor ?? Color.Transparent;
+
+        if (NeedsFallback(frame.Root, 1.0, frame.Scale))
+        {
+            _usedFallback = true;
+            RenderFlattened(frame, target, clear);
+            return CreateStats();
+        }
+
+        target.Clear(clear);
+        if (target.Size.IsEmpty) return CreateStats();
+
+        var root = RenderGroup(frame.Root, frame.Scale * frame.Root.Props.Transform.M11, 0);
+        if (root is not null)
+        {
+            var placed = root.Extent.TopLeft.Transform(frame.Root.Props.Transform);
+            int destX = (int)Math.Round(placed.X * frame.Scale);
+            int destY = (int)Math.Round(placed.Y * frame.Scale);
+            Blit(target, root.Bitmap, destX, destY, ClampOpacity(frame.Root.Props.Opacity), null);
+            root.Bitmap.Dispose();
+        }
+
+        EvictUnusedLayers();
+        return CreateStats();
+    }
+
+    /// <summary>丢弃指定层的缓存（内容身份没变但调用方知道像素已失效时使用）。</summary>
+    public void Invalidate(LayerId layer)
+    {
+        if (!_cache.TryGetValue(layer, out var cache)) return;
+        DisposeCache(cache);
+        _cache.Remove(layer);
+        _lastScroll.Remove(layer);
+    }
+
+    /// <summary>丢弃全部缓存。</summary>
+    public void ClearCache()
+    {
+        foreach (var cache in _cache.Values) DisposeCache(cache);
+        _cache.Clear();
+        _lastScroll.Clear();
+    }
+
+    public void Dispose()
+    {
+        ClearCache();
+        _backend.Dispose();
+    }
+
+    // ---------------------------------------------------------------- 层组
+
+    sealed class RenderedLayer
+    {
+        public RenderedLayer(Bitmap bitmap, Rect extent)
+        {
+            Bitmap = bitmap;
+            Extent = extent;
+        }
+
+        public Bitmap Bitmap { get; }
+
+        /// <summary>本层在自身局部坐标系中实际绘制的内容范围（已含滚动偏移，已扣裁剪）。</summary>
+        public Rect Extent { get; }
+    }
+
+    RenderedLayer? RenderGroup(LayerNode node, double deviceScale, int depth)
+    {
+        if (depth > 512) throw new InvalidOperationException("Layer tree is nested deeper than 512 levels.");
+        _layersComposited++;
+
+        var extent = ComputePaintRect(node, 0);
+        if (extent.IsEmpty || !(deviceScale > 0)) return null;
+
+        int width = PixelLength(extent.Width * deviceScale);
+        int height = PixelLength(extent.Height * deviceScale);
+        if (width <= 0 || height <= 0) return null;
+        if ((long)width * height > _options.MaxGroupPixels)
+            throw new InvalidOperationException(
+                $"Layer {node.Id} needs a {width}x{height} group bitmap; lower the viewport, enable tiling, or raise MaxGroupPixels.");
+
+        var group = new Bitmap(new PixelSize(width, height), _targetFormat);
+
+        var content = GetOwnContent(node);
+        if (content is not null && !content.IsEmpty)
+            DrawOwnContent(node, content, group, extent, deviceScale);
+
+        var scroll = node.Props.ScrollOffset;
+        for (int i = 0; i < node.Children.Count; i++)
+        {
+            var child = node.Children[i];
+            double childScale = child.Props.Transform.M11;
+            var childLayer = RenderGroup(child, deviceScale * childScale, depth + 1);
+            if (childLayer is null) continue;
+
+            var placed = childLayer.Extent.TopLeft.Transform(child.Props.Transform);
+            float dx = (float)((placed.X - scroll.X - extent.X) * deviceScale);
+            float dy = (float)((placed.Y - scroll.Y - extent.Y) * deviceScale);
+            Blit(group, childLayer.Bitmap, (int)Math.Round(dx), (int)Math.Round(dy),
+                ClampOpacity(child.Props.Opacity), null);
+            childLayer.Bitmap.Dispose();
+        }
+
+        ApplyMasks(node, group, extent, deviceScale);
+        return new RenderedLayer(group, extent);
+    }
+
+    /// <summary>
+    /// 本层实际绘制的范围，位于本层局部坐标系（与 <see cref="LayerNode.Bounds"/> 同一坐标系）。
+    /// <see cref="LayerNode.Bounds"/> 只是内容范围、不是裁剪：自身内容按 <see cref="DisplayList.Bounds"/> 与 Bounds 的并集计算，
+    /// 子层按放置后的范围并入，最后才与 <see cref="LayerNode.Clip"/> 求交。因此超出 Bounds 的内容不会被组位图截断。
+    /// </summary>
+    Rect ComputePaintRect(LayerNode node, int depth)
+    {
+        if (depth > 512) throw new InvalidOperationException("Layer tree is nested deeper than 512 levels.");
+        if (_paintRects.TryGetValue(node, out var cached)) return cached;
+
+        var scroll = node.Props.ScrollOffset;
+        var paint = Rect.Empty;
+
+        var content = GetOwnContent(node);
+        if (content is not null && !content.IsEmpty)
+        {
+            var own = GetOwnContentRect(node, content);
+            if (!own.IsEmpty) paint = own.Offset(-scroll.X, -scroll.Y);
+        }
+
+        for (int i = 0; i < node.Children.Count; i++)
+        {
+            var child = node.Children[i];
+            var childPaint = ComputePaintRect(child, depth + 1);
+            if (childPaint.IsEmpty) continue;
+            var placed = childPaint.TransformBounds(child.Props.Transform);
+            paint = paint.Union(placed.Offset(-scroll.X, -scroll.Y));
+        }
+
+        if (node.Clip is { } clip && !paint.IsEmpty) paint = paint.Intersect(clip.Rect);
+
+        _paintRects[node] = paint;
+        return paint;
+    }
+
+    /// <summary>自身内容实际覆盖的范围：<see cref="LayerNode.Bounds"/> 与内容包围盒的并集。</summary>
+    static Rect GetOwnContentRect(LayerNode node, DisplayList content)
+    {
+        var contentBounds = content.Bounds;
+        if (contentBounds.IsEmpty || !contentBounds.IsFinite) return node.Bounds;
+        return node.Bounds.Union(contentBounds);
+    }
+
+    static DisplayList? GetOwnContent(LayerNode node) =>
+        node switch
+        {
+            ContentLayer content => content.Content,
+            SurfaceLayer surface => surface.Fallback,
+            _ => null,
+        };
+
+    // ---------------------------------------------------------------- 层内容缓存
+
+    sealed class LayerCache
+    {
+        public DisplayList Content = DisplayList.Empty;
+        public Rect Bounds;
+        public double Scale;
+        public PixelFormat Format;
+        public bool Tiled;
+        public BitmapRenderTarget? Full;
+        public Dictionary<long, TileRender>? Tiles;
+        public long LastUsedFrame;
+    }
+
+    sealed class TileRender
+    {
+        public TileRender(BitmapRenderTarget target, float originX, float originY, int indexX, int indexY)
+        {
+            Target = target;
+            OriginX = originX;
+            OriginY = originY;
+            IndexX = indexX;
+            IndexY = indexY;
+        }
+
+        public BitmapRenderTarget Target { get; }
+        public float OriginX { get; }
+        public float OriginY { get; }
+        public int IndexX { get; }
+        public int IndexY { get; }
+    }
+
+    static long TileKey(int x, int y) => ((long)x << 32) | (uint)y;
+
+    void DrawOwnContent(LayerNode node, DisplayList content, Bitmap group, Rect extent, double deviceScale)
+    {
+        var contentRect = GetOwnContentRect(node, content);
+        if (contentRect.IsEmpty) return;
+
+        int pixelWidth = Math.Max(1, PixelLength(contentRect.Width * deviceScale));
+        int pixelHeight = Math.Max(1, PixelLength(contentRect.Height * deviceScale));
+        bool tiled = ShouldTile(pixelWidth, pixelHeight);
+        var cache = GetOrCreateCache(node.Id, content, contentRect, deviceScale, tiled);
+
+        var scroll = node.Props.ScrollOffset;
+        if (tiled)
+        {
+            DrawTiled(cache, node, content, group, extent, deviceScale, pixelWidth, pixelHeight, contentRect);
+        }
+        else
+        {
+            if (cache.Full is null)
+            {
+                RasterizeFull(cache, content, contentRect, deviceScale, pixelWidth, pixelHeight);
+                _layersRasterized++;
+            }
+            else
+            {
+                _cacheHits++;
+            }
+
+            float dx = (float)((contentRect.X - scroll.X - extent.X) * deviceScale);
+            float dy = (float)((contentRect.Y - scroll.Y - extent.Y) * deviceScale);
+            Blit(group, cache.Full!.Bitmap, (int)Math.Round(dx), (int)Math.Round(dy), 1f, null);
+        }
+
+        _lastScroll[node.Id] = scroll;
+    }
+
+    LayerCache GetOrCreateCache(LayerId id, DisplayList content, Rect contentRect, double scale, bool tiled)
+    {
+        if (_cache.TryGetValue(id, out var cache))
+        {
+            bool same = ReferenceEquals(cache.Content, content) && cache.Bounds == contentRect &&
+                        cache.Scale == scale && cache.Format == _targetFormat && cache.Tiled == tiled;
+            if (!same)
+            {
+                DisposeCache(cache);
+                cache = new LayerCache();
+                _cache[id] = cache;
+            }
+        }
+        else
+        {
+            cache = new LayerCache();
+            _cache[id] = cache;
+        }
+
+        cache.Content = content;
+        cache.Bounds = contentRect;
+        cache.Scale = scale;
+        cache.Format = _targetFormat;
+        cache.Tiled = tiled;
+        cache.LastUsedFrame = _frameSerial;
+        return cache;
+    }
+
+    void RasterizeFull(LayerCache cache, DisplayList content, Rect contentRect, double scale, int pixelWidth, int pixelHeight)
+    {
+        if ((long)pixelWidth * pixelHeight > _options.MaxGroupPixels)
+            throw new InvalidOperationException(
+                $"Layer content needs a {pixelWidth}x{pixelHeight} bitmap; enable tiling or raise MaxGroupPixels.");
+
+        var size = new PixelSize(pixelWidth, pixelHeight);
+        if (cache.Full is null || cache.Full.Bitmap.Size != size)
+        {
+            cache.Full?.Dispose();
+            cache.Full = (BitmapRenderTarget)_backend.CreateOffscreenTarget(size, scale);
+        }
+
+        var list = BuildTranslatedList(content, -contentRect.X, -contentRect.Y);
+        cache.Full.Render(list, new RenderOptions(Color.Transparent));
+    }
+
+    bool ShouldTile(int pixelWidth, int pixelHeight)
+    {
+        if (!_options.EnableTiling) return false;
+        long area = (long)pixelWidth * pixelHeight;
+        if (area < _options.TilingThresholdPixels) return false;
+        int tileSize = Math.Max(16, _options.TileSize);
+        if (pixelWidth <= tileSize * 2 && pixelHeight <= tileSize * 2) return false;
+        long viewportThreshold = Math.Max(1L, _viewportPixels) * Math.Max(1, _options.TilingViewportFactor);
+        return area > viewportThreshold;
+    }
+
+    void DrawTiled(
+        LayerCache cache,
+        LayerNode node,
+        DisplayList content,
+        Bitmap group,
+        Rect extent,
+        double deviceScale,
+        int pixelWidth,
+        int pixelHeight,
+        Rect contentRect)
+    {
+        cache.Tiles ??= new Dictionary<long, TileRender>();
+        int tileSize = Math.Max(16, _options.TileSize);
+        var scroll = node.Props.ScrollOffset;
+
+        var contentVisible = new Rect(extent.X + scroll.X, extent.Y + scroll.Y, extent.Width, extent.Height)
+            .Intersect(contentRect);
+        if (contentVisible.IsEmpty) return;
+
+        var direction = GetScrollDirection(node.Id, scroll);
+        var keep = ExpandForPreRender(contentVisible, contentRect, deviceScale, tileSize, direction);
+        EvictTiles(cache, contentRect, deviceScale, keep, tileSize);
+
+        int tileCountX = (int)(((long)pixelWidth + tileSize - 1) / tileSize);
+        int tileCountY = (int)(((long)pixelHeight + tileSize - 1) / tileSize);
+        int minTx = Math.Max(0, (int)Math.Floor((keep.X - contentRect.X) * deviceScale / tileSize));
+        int maxTx = Math.Min(tileCountX - 1, (int)Math.Floor((keep.Right - contentRect.X) * deviceScale / tileSize));
+        int minTy = Math.Max(0, (int)Math.Floor((keep.Y - contentRect.Y) * deviceScale / tileSize));
+        int maxTy = Math.Min(tileCountY - 1, (int)Math.Floor((keep.Bottom - contentRect.Y) * deviceScale / tileSize));
+
+        for (int ty = minTy; ty <= maxTy; ty++)
+        {
+            for (int tx = minTx; tx <= maxTx; tx++)
+            {
+                var tile = GetOrRasterizeTile(cache, content, contentRect, deviceScale, pixelWidth, pixelHeight, tileSize, tx, ty);
+                if (tile is null)
+                {
+                    var expected = TileLogicalRect(contentRect, deviceScale, tileSize, tx, ty, pixelWidth, pixelHeight);
+                    if (expected.Intersects(contentVisible)) _tilesMissing++;
+                    continue;
+                }
+
+                var tileRect = TileLogicalRect(contentRect, deviceScale, tileSize, tx, ty, pixelWidth, pixelHeight);
+                if (!tileRect.Intersects(contentVisible)) continue;
+
+                float dx = (float)((tile.OriginX - scroll.X - extent.X) * deviceScale);
+                float dy = (float)((tile.OriginY - scroll.Y - extent.Y) * deviceScale);
+                Blit(group, tile.Target.Bitmap, (int)Math.Round(dx), (int)Math.Round(dy), 1f, null);
+            }
+        }
+    }
+
+    TileRender? GetOrRasterizeTile(
+        LayerCache cache,
+        DisplayList content,
+        Rect contentRect,
+        double scale,
+        int pixelWidth,
+        int pixelHeight,
+        int tileSize,
+        int tx,
+        int ty)
+    {
+        long key = TileKey(tx, ty);
+        if (cache.Tiles!.TryGetValue(key, out var existing))
+        {
+            _cacheHits++;
+            return existing;
+        }
+        if (_tilesRemaining <= 0) return null;
+
+        int tilePixelWidth = Math.Min(tileSize, pixelWidth - tx * tileSize);
+        int tilePixelHeight = Math.Min(tileSize, pixelHeight - ty * tileSize);
+        if (tilePixelWidth <= 0 || tilePixelHeight <= 0) return null;
+
+        float logicalX = contentRect.X + (float)(tx * tileSize / scale);
+        float logicalY = contentRect.Y + (float)(ty * tileSize / scale);
+        var target = (BitmapRenderTarget)_backend.CreateOffscreenTarget(
+            new PixelSize(tilePixelWidth, tilePixelHeight), scale);
+        var list = BuildTranslatedList(content, -logicalX, -logicalY);
+        target.Render(list, new RenderOptions(Color.Transparent));
+
+        var tile = new TileRender(target, logicalX, logicalY, tx, ty);
+        cache.Tiles[key] = tile;
+        _tilesRemaining--;
+        _tilesRasterized++;
+        return tile;
+    }
+
+    static Rect TileLogicalRect(Rect contentRect, double scale, int tileSize, int tx, int ty, int pixelWidth, int pixelHeight)
+    {
+        float left = contentRect.X + (float)(tx * tileSize / scale);
+        float top = contentRect.Y + (float)(ty * tileSize / scale);
+        int pw = Math.Min(tileSize, pixelWidth - tx * tileSize);
+        int ph = Math.Min(tileSize, pixelHeight - ty * tileSize);
+        return new Rect(left, top, (float)(pw / scale), (float)(ph / scale));
+    }
+
+    Rect ExpandForPreRender(Rect contentVisible, Rect contentRect, double scale, int tileSize, Point direction)
+    {
+        float margin = (float)(Math.Max(0, _options.PreRenderTiles) * tileSize / scale);
+        float left = contentVisible.Left - margin;
+        float top = contentVisible.Top - margin;
+        float right = contentVisible.Right + margin;
+        float bottom = contentVisible.Bottom + margin;
+
+        if (direction.X > 0) right += margin;
+        else if (direction.X < 0) left -= margin;
+        if (direction.Y > 0) bottom += margin;
+        else if (direction.Y < 0) top -= margin;
+
+        return Rect.FromLTRB(left, top, right, bottom).Intersect(contentRect);
+    }
+
+    Point GetScrollDirection(LayerId id, Point scroll)
+    {
+        if (!_lastScroll.TryGetValue(id, out var previous)) return Point.Zero;
+        return new Point(scroll.X - previous.X, scroll.Y - previous.Y);
+    }
+
+    static void EvictTiles(LayerCache cache, Rect contentRect, double scale, Rect keep, int tileSize)
+    {
+        if (cache.Tiles is null || cache.Tiles.Count == 0) return;
+
+        int minTx = Math.Max(0, (int)Math.Floor((keep.X - contentRect.X) * scale / tileSize));
+        int maxTx = (int)Math.Floor((keep.Right - contentRect.X) * scale / tileSize);
+        int minTy = Math.Max(0, (int)Math.Floor((keep.Y - contentRect.Y) * scale / tileSize));
+        int maxTy = (int)Math.Floor((keep.Bottom - contentRect.Y) * scale / tileSize);
+
+        List<long>? remove = null;
+        foreach (var pair in cache.Tiles)
+        {
+            var tile = pair.Value;
+            if (tile.IndexX >= minTx && tile.IndexX <= maxTx && tile.IndexY >= minTy && tile.IndexY <= maxTy)
+                continue;
+            (remove ??= new List<long>()).Add(pair.Key);
+        }
+
+        if (remove is null) return;
+        for (int i = 0; i < remove.Count; i++)
+        {
+            var key = remove[i];
+            if (!cache.Tiles.TryGetValue(key, out var tile)) continue;
+            tile.Target.Dispose();
+            cache.Tiles.Remove(key);
+        }
+    }
+
+    static DisplayList BuildTranslatedList(DisplayList content, float dx, float dy)
+    {
+        if (dx == 0 && dy == 0) return content;
+        using var context = new DrawingContext();
+        context.Translate(dx, dy);
+        context.DrawDisplayList(content);
+        return context.Finish();
+    }
+
+    void DisposeCache(LayerCache cache)
+    {
+        cache.Full?.Dispose();
+        cache.Full = null;
+        if (cache.Tiles is not null)
+        {
+            foreach (var tile in cache.Tiles.Values) tile.Target.Dispose();
+            cache.Tiles.Clear();
+            cache.Tiles = null;
+        }
+    }
+
+    // ---------------------------------------------------------------- 遮罩
+
+    void ApplyMasks(LayerNode node, Bitmap group, Rect extent, double deviceScale)
+    {
+        if (node.Clip is { IsRect: false } clip) ApplyRoundMask(group, clip, extent, deviceScale);
+        if (node is EffectLayer effect && effect.Mask is { } mask) ApplyRoundMask(group, mask, extent, deviceScale);
+    }
+
+    void ApplyRoundMask(Bitmap group, RoundRect mask, Rect extent, double scale)
+    {
+        var rect = new Rect(
+            (mask.Rect.X - extent.X) * (float)scale,
+            (mask.Rect.Y - extent.Y) * (float)scale,
+            mask.Rect.Width * (float)scale,
+            mask.Rect.Height * (float)scale);
+
+        if (rect.IsEmpty)
+        {
+            group.Clear(Color.Transparent);
+            return;
+        }
+
+        var scaled = new RoundRect(rect,
+            ScaleSize(mask.TopLeft, scale), ScaleSize(mask.TopRight, scale),
+            ScaleSize(mask.BottomRight, scale), ScaleSize(mask.BottomLeft, scale));
+
+        DisplayList list;
+        using (var context = new DrawingContext())
+        {
+            context.FillRoundRect(scaled, new Paint(Color.White));
+            list = context.Finish();
+        }
+
+        using var target = (BitmapRenderTarget)_backend.CreateOffscreenTarget(group.Size, 1.0);
+        target.Render(list, new RenderOptions(Color.Transparent));
+        var alpha = target.Bitmap;
+
+        for (int y = 0; y < group.Height; y++)
+        {
+            var destination = group.GetRow(y);
+            var source = alpha.GetRow(y);
+            for (int x = 0; x < group.Width; x++)
+            {
+                int i = x * 4;
+                int a = source[i + 3];
+                if (a == 255) continue;
+                destination[i] = (byte)((destination[i] * a + 127) / 255);
+                destination[i + 1] = (byte)((destination[i + 1] * a + 127) / 255);
+                destination[i + 2] = (byte)((destination[i + 2] * a + 127) / 255);
+                destination[i + 3] = (byte)((destination[i + 3] * a + 127) / 255);
+            }
+        }
+
+        group.Invalidate();
+    }
+
+    static Size ScaleSize(Size size, double scale) =>
+        new((float)(size.Width * scale), (float)(size.Height * scale));
+
+    // ---------------------------------------------------------------- 回退
+
+    bool NeedsFallback(LayerNode node, double accumulatedScale, double frameScale)
+    {
+        var transform = node.Props.Transform;
+        if (!transform.IsScaleTranslate()) return true;
+
+        float scaleX = transform.M11;
+        float scaleY = transform.M22;
+        if (!IsFinite(scaleX) || !IsFinite(scaleY) || !IsFinite(transform.M31) || !IsFinite(transform.M32))
+            return true;
+        if (!(scaleX > 0) || scaleX != scaleY) return true;
+
+        double deviceScale = accumulatedScale * scaleX;
+
+        if (node is BackdropLayer) return true;
+        if (node is SurfaceLayer surface && surface.Surface is not null) return true;
+        if (node is EffectLayer effect && (effect.Filter is not null || effect.BlendMode != BlendMode.SrcOver))
+            return true;
+
+        var extent = ComputePaintRect(node, 0);
+        if (!extent.IsEmpty)
+        {
+            double width = Math.Ceiling(extent.Width * frameScale * deviceScale);
+            double height = Math.Ceiling(extent.Height * frameScale * deviceScale);
+            if (width * height > _options.MaxGroupPixels) return true;
+        }
+
+        for (int i = 0; i < node.Children.Count; i++)
+            if (NeedsFallback(node.Children[i], deviceScale, frameScale)) return true;
+
+        return false;
+    }
+
+    void RenderFlattened(SceneFrame frame, Bitmap target, Color clearColor)
+    {
+        if (target.Size.IsEmpty) return;
+
+        var list = SceneFlattener.Flatten(frame.Root);
+        using var rendered = (BitmapRenderTarget)_backend.CreateOffscreenTarget(target.Size, frame.Scale);
+        rendered.Render(list, new RenderOptions(clearColor));
+        rendered.Bitmap.CopyTo(target);
+    }
+
+    // ---------------------------------------------------------------- 位块合成
+
+    static void Blit(Bitmap destination, Bitmap source, int destX, int destY, float opacity, PixelRect? clip)
+    {
+        if (opacity <= 0 || source.Width <= 0 || source.Height <= 0) return;
+        if (opacity > 1) opacity = 1;
+
+        var area = new PixelRect(destX, destY, source.Width, source.Height)
+            .Intersect(new PixelRect(0, 0, destination.Width, destination.Height));
+        if (clip is { } bounds) area = area.Intersect(bounds);
+        if (area.IsEmpty) return;
+
+        // 缓存位图来自软件后端，固定为 Rgba8888；组位图则按目标格式分配。逐字节拷贝必须考虑通道顺序，
+        // 否则 Bgra8888 目标（Win32 DIB / X11 帧缓冲）会把红蓝互换。
+        int sourceRed = source.Format == PixelFormat.Bgra8888 ? 2 : 0;
+        int destinationRed = destination.Format == PixelFormat.Bgra8888 ? 2 : 0;
+
+        int sourceX = area.X - destX;
+        int width = area.Width;
+        for (int y = area.Y; y < area.Bottom; y++)
+        {
+            int sourceY = y - destY;
+            var from = source.GetRow(sourceY).Slice(sourceX * 4, width * 4);
+            var to = destination.GetRow(y).Slice(area.X * 4, width * 4);
+            BlendRow(to, from, opacity, sourceRed, destinationRed);
+        }
+
+        destination.Invalidate();
+    }
+
+    /// <summary>
+    /// 预乘 RGBA 的逐像素 SrcOver，与软件光栅器的 <c>Kernels.SrcOverBitmapRow</c> 使用同一套浮点运算与取整，
+    /// 因此按层合成与直接重放逐像素一致。<paramref name="sourceRed"/> / <paramref name="destinationRed"/>
+    /// 是红通道在像素中的字节偏移（Bgra8888 为 2），绿通道恒为 1，蓝通道为红通道的对称位置。
+    /// </summary>
+    static void BlendRow(Span<byte> destination, ReadOnlySpan<byte> source, float opacity, int sourceRed, int destinationRed)
+    {
+        int sourceBlue = 2 - sourceRed;
+        int destinationBlue = 2 - destinationRed;
+        const float ToFloat = 1f / 255f;
+        for (int i = 0; i < source.Length; i += 4)
+        {
+            float alpha = source[i + 3] * ToFloat;
+            if (opacity >= 1f && alpha >= 1f)
+            {
+                destination[i + destinationRed] = source[i + sourceRed];
+                destination[i + 1] = source[i + 1];
+                destination[i + destinationBlue] = source[i + sourceBlue];
+                destination[i + 3] = 255;
+                continue;
+            }
+
+            float coverage = opacity;
+            if (coverage <= 0) continue;
+
+            float r = source[i + sourceRed] * ToFloat * coverage;
+            float g = source[i + 1] * ToFloat * coverage;
+            float b = source[i + sourceBlue] * ToFloat * coverage;
+            alpha *= coverage;
+            float inverse = 1f - alpha;
+
+            destination[i + destinationRed] = ToByte(r + destination[i + destinationRed] * ToFloat * inverse);
+            destination[i + 1] = ToByte(g + destination[i + 1] * ToFloat * inverse);
+            destination[i + destinationBlue] = ToByte(b + destination[i + destinationBlue] * ToFloat * inverse);
+            destination[i + 3] = ToByte(alpha + destination[i + 3] * ToFloat * inverse);
+        }
+    }
+
+    static byte ToByte(float value) => (byte)(Math.Max(0f, Math.Min(1f, value)) * 255f + 0.5f);
+
+    static float ClampOpacity(float value)
+    {
+        if (float.IsNaN(value)) return 1f;
+        if (value <= 0f) return 0f;
+        return value >= 1f ? 1f : value;
+    }
+
+    static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+    /// <summary>把逻辑长度 × 缩放换算成设备像素长度，饱和到 int 范围，避免超大输入溢出。</summary>
+    static int PixelLength(double value)
+    {
+        if (!(value > 0)) return 0;
+        if (value >= int.MaxValue) return int.MaxValue;
+        return (int)Math.Ceiling(value);
+    }
+
+    void ResetFrameCounters()
+    {
+        _layersComposited = 0;
+        _layersRasterized = 0;
+        _cacheHits = 0;
+        _tilesRasterized = 0;
+        _tilesMissing = 0;
+        _usedFallback = false;
+        _paintRects.Clear();
+    }
+
+    /// <summary>
+    /// 丢弃本帧没有访问到的层的缓存（整层位图、瓦片与滚动记录），避免层离开场景后内存无限增长。
+    /// 只在正常合成路径结束后调用；每层在 <see cref="DrawOwnContent"/> 中把自己的 <see cref="LayerCache.LastUsedFrame"/>
+    /// 更新为当前帧序号，因此按 LastUsedFrame 扫描即可精确淘汰。
+    /// </summary>
+    void EvictUnusedLayers()
+    {
+        if (_cache.Count == 0 && _lastScroll.Count == 0) return;
+
+        List<LayerId>? unused = null;
+        foreach (var pair in _cache)
+            if (pair.Value.LastUsedFrame != _frameSerial)
+                (unused ??= new List<LayerId>()).Add(pair.Key);
+        if (unused is not null)
+            for (int i = 0; i < unused.Count; i++) Invalidate(unused[i]);
+
+        List<LayerId>? staleScroll = null;
+        foreach (var id in _lastScroll.Keys)
+            if (!_cache.ContainsKey(id))
+                (staleScroll ??= new List<LayerId>()).Add(id);
+        if (staleScroll is not null)
+            for (int i = 0; i < staleScroll.Count; i++) _lastScroll.Remove(staleScroll[i]);
+    }
+
+    CompositorFrameStats CreateStats() =>
+        new(_layersComposited, _layersRasterized, _cacheHits, _tilesRasterized, _tilesMissing, _usedFallback);
+}
