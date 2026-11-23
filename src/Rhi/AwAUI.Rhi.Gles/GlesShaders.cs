@@ -1,0 +1,617 @@
+using System;
+using AwAUI.Render.Rhi;
+
+namespace AwAUI.Rhi.Gles;
+
+/// <summary>
+/// 固定管线的 GLSL ES 3.00 源码（与 <c>MetalShaders</c> 一一对应，design/03 D10：手写、运行时编译）。
+/// 实例与常量的布局见 <see cref="GpuQuadInstance"/>、<see cref="GpuQuadUniforms"/>；覆盖率与混合公式与软件后端一致。
+/// <para>
+/// 与 Metal 版的差异只在数据通路，不在算法：
+/// </para>
+/// <list type="bullet">
+/// <item>实例数据走 11 个实例化顶点属性（location 0..10，divisor 1，stride 176），顶点着色器把 10 个字段以
+/// <c>flat</c> varying 传给片元着色器（GLES 3.0 的片元着色器不能读顶点缓冲）。</item>
+/// <item>常量走 std140 的 <c>QuadUniforms</c> UBO（绑定 0）。</item>
+/// <item>片元坐标：GL 原点在左下，顶点着色器的 y 映射也与 Metal 相反，结果 <c>gl_FragCoord.y</c> 与逻辑设备 y 同向，
+/// 因此 <c>p = gl_FragCoord.xy + target.xy</c>（详见 <see cref="GlesCoordinates"/>）。</item>
+/// <item>裁剪形状数组走 RGBA32F 纹理（每个形状 4 个纹素），没有 UBO 的 16 KB 上限。</item>
+/// <item>所有纹素读取都先做纹理边界检查，越界返回透明黑（与 Metal 的 <c>texture.read</c> 一致）。</item>
+/// </list>
+/// 纹理槽位与 Metal 相同：0 覆盖率 / 图层，1 渐变表（位图绘制时为位图），2 裁剪蒙版，3 目标拷贝；裁剪形状用单独的 4 号单元。
+/// </summary>
+internal static class GlesShaders
+{
+    /// <summary>顶点着色器入口（GLSL 没有命名入口，保留与 Metal 对应的名字供诊断）。</summary>
+    public const string VertexEntry = "main";
+
+    public const string FragmentEntry = "main";
+
+    /// <summary>实例数据的字节大小与顶点属性布局（供设备代码与测试共用）。</summary>
+    public const int InstanceStride = GpuQuadInstance.SizeInBytes;
+
+    public const int InstanceAttributeCount = 11;
+
+    /// <summary>每个 <see cref="GpuClipShape"/> 在裁剪形状纹理里占用的纹素列数（64 字节 = 4 个 RGBA32F 纹素）。</summary>
+    public const int ClipShapeTexels = 4;
+
+    public const string VertexSource = """
+#version 300 es
+precision highp float;
+precision highp int;
+
+layout(std140) uniform QuadUniforms {
+    vec4 target;
+    vec4 dst;
+} u;
+
+layout(location = 0) in vec4 aBounds;
+layout(location = 1) in vec4 aShape;
+layout(location = 2) in vec4 aRadiiX;
+layout(location = 3) in vec4 aRadiiY;
+layout(location = 4) in vec4 aColor;
+layout(location = 5) in vec4 aPaint0;
+layout(location = 6) in vec4 aPaint1;
+layout(location = 7) in vec4 aTex;
+layout(location = 8) in vec4 aClip;
+layout(location = 9) in vec4 aExtra;
+layout(location = 10) in uvec4 aKinds;
+
+flat out vec4 vShape;
+flat out vec4 vRadiiX;
+flat out vec4 vRadiiY;
+flat out vec4 vColor;
+flat out vec4 vPaint0;
+flat out vec4 vPaint1;
+flat out vec4 vTex;
+flat out vec4 vClip;
+flat out vec4 vExtra;
+flat out uvec4 vKinds;
+
+void main()
+{
+    float x = (gl_VertexID & 1) != 0 ? aBounds.z : aBounds.x;
+    float y = (gl_VertexID & 2) != 0 ? aBounds.w : aBounds.y;
+    // GL 原点在左下；逻辑 y 向下增大，所以 NDC y 用 + 号（见 GlesCoordinates 的说明）
+    gl_Position = vec4((x - u.target.x) * u.target.z - 1.0,
+                       (y - u.target.y) * u.target.w - 1.0,
+                       0.0, 1.0);
+    vShape = aShape;
+    vRadiiX = aRadiiX;
+    vRadiiY = aRadiiY;
+    vColor = aColor;
+    vPaint0 = aPaint0;
+    vPaint1 = aPaint1;
+    vTex = aTex;
+    vClip = aClip;
+    vExtra = aExtra;
+    vKinds = aKinds;
+}
+""";
+
+    public const string FragmentSource = """
+#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+layout(std140) uniform QuadUniforms {
+    vec4 target;
+    vec4 dst;
+} u;
+
+uniform sampler2D coverageTex;
+uniform sampler2D lutTex;
+uniform sampler2D clipTex;
+uniform sampler2D dstTex;
+uniform sampler2D clipShapesTex;
+
+flat in vec4 vShape;
+flat in vec4 vRadiiX;
+flat in vec4 vRadiiY;
+flat in vec4 vColor;
+flat in vec4 vPaint0;
+flat in vec4 vPaint1;
+flat in vec4 vTex;
+flat in vec4 vClip;
+flat in vec4 vExtra;
+flat in uvec4 vKinds;
+
+layout(location = 0) out vec4 fragColor;
+
+struct QuadInstance {
+    vec4 shape;
+    vec4 radiiX;
+    vec4 radiiY;
+    vec4 color;
+    vec4 paint0;
+    vec4 paint1;
+    vec4 tex;
+    vec4 clip;
+    vec4 extra;
+    uvec4 kinds;
+};
+
+// 纹理读取一律先检查边界：越界返回透明黑，与 Metal 的 texture.read 语义一致
+vec4 readTex(sampler2D t, ivec2 c)
+{
+    ivec2 size = textureSize(t, 0);
+    if (c.x < 0 || c.y < 0 || c.x >= size.x || c.y >= size.y) return vec4(0.0);
+    return texelFetch(t, c, 0);
+}
+
+vec4 readClipShape(int index, int column)
+{
+    ivec2 size = textureSize(clipShapesTex, 0);
+    if (index < 0 || index >= size.y || column < 0 || column >= size.x) return vec4(0.0);
+    return texelFetch(clipShapesTex, ivec2(column, index), 0);
+}
+
+// ---------------------------------------------------------------- 覆盖率
+
+// 像素 [p-0.5, p+0.5]² 与矩形 r 的重叠面积（与软件后端 FillRect 相同）
+float rectCoverage(vec4 r, vec2 p)
+{
+    vec2 lo = max(p - vec2(0.5), r.xy);
+    vec2 hi = min(p + vec2(0.5), r.zw);
+    vec2 o = max(hi - lo, vec2(0.0));
+    return o.x * o.y;
+}
+
+// 单位像素被半平面 { x : n·(x − c) ≤ s } 覆盖的精确面积；n 为单位向量，s 为像素中心到边界的有符号距离（内部为正）
+float halfPlaneCoverage(vec2 n, float s)
+{
+    float a = max(abs(n.x), abs(n.y));
+    float b = min(abs(n.x), abs(n.y));
+    float h = 0.5 * (a + b);
+    if (s >= h) return 1.0;
+    if (s <= -h) return 0.0;
+    float k = 0.5 * (a - b);
+    if (abs(s) <= k || b < 1e-6) return clamp(0.5 + s / max(a, 1e-6), 0.0, 1.0);
+    float t = h - abs(s);
+    float corner = t * t / (2.0 * a * b);
+    return s > 0.0 ? 1.0 - corner : corner;
+}
+
+vec2 cornerRadius(vec4 r, vec4 rx, vec4 ry, vec2 p, out bool left, out bool top)
+{
+    left = p.x < (r.x + r.z) * 0.5;
+    top = p.y < (r.y + r.w) * 0.5;
+    if (top) return left ? vec2(rx.x, ry.x) : vec2(rx.y, ry.y);
+    return left ? vec2(rx.w, ry.w) : vec2(rx.z, ry.z);
+}
+
+float roundRectCoverage(vec4 r, vec4 rx, vec4 ry, vec2 p)
+{
+    float baseCov = rectCoverage(r, p);
+    if (baseCov <= 0.0) return 0.0;
+    bool left;
+    bool top;
+    vec2 rad = cornerRadius(r, rx, ry, p, left, top);
+    if (rad.x <= 0.0 || rad.y <= 0.0) return baseCov;
+    vec2 c = vec2(left ? r.x + rad.x : r.z - rad.x, top ? r.y + rad.y : r.w - rad.y);
+    vec2 o = p - c;
+    o = vec2(left ? -o.x : o.x, top ? -o.y : o.y);   // 指向角外为正
+    if (o.x <= 0.0 || o.y <= 0.0) return baseCov;
+    // 到椭圆的近似有符号距离（圆时精确）与法线
+    vec2 g = o / (rad * rad);
+    float k1 = length(o / rad);
+    float k2 = length(g);
+    if (k2 <= 0.0) return baseCov;
+    float dist = k1 * (k1 - 1.0) / k2;
+    vec2 n = g / k2;
+    return min(baseCov, halfPlaneCoverage(n, -dist));
+}
+
+float applyAliasing(float cov, uint paintBits)
+{
+    return (paintBits & 256u) != 0u ? (cov >= 0.5 ? 1.0 : 0.0) : cov;
+}
+
+// ---------------------------------------------------------------- 阴影（解析高斯模糊）
+
+// Abramowitz–Stegun 7.1.26，最大误差 1.5e-7
+float erfApprox(float x)
+{
+    float a = abs(x);
+    float t = 1.0 / (1.0 + 0.3275911 * a);
+    float y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-a * a);
+    return x < 0.0 ? -y : y;
+}
+
+// 标准差 sigma 的高斯分布在 (-inf, x] 上的积分
+float gaussCdf(float x, float sigma)
+{
+    return 0.5 + 0.5 * erfApprox(x * (0.70710678 / sigma));
+}
+
+// 圆角矩形在高度 y 处的水平范围
+vec2 roundRectSpan(vec4 r, vec4 rx, vec4 ry, float y)
+{
+    float l = r.x;
+    float rr = r.z;
+    if (rx.x > 0.0 && ry.x > 0.0 && y < r.y + ry.x) {
+        float d = (r.y + ry.x - y) / ry.x;
+        l = r.x + rx.x * (1.0 - sqrt(max(0.0, 1.0 - d * d)));
+    } else if (rx.w > 0.0 && ry.w > 0.0 && y > r.w - ry.w) {
+        float d = (y - (r.w - ry.w)) / ry.w;
+        l = r.x + rx.w * (1.0 - sqrt(max(0.0, 1.0 - d * d)));
+    }
+    if (rx.y > 0.0 && ry.y > 0.0 && y < r.y + ry.y) {
+        float d = (r.y + ry.y - y) / ry.y;
+        rr = r.z - rx.y * (1.0 - sqrt(max(0.0, 1.0 - d * d)));
+    } else if (rx.z > 0.0 && ry.z > 0.0 && y > r.w - ry.z) {
+        float d = (y - (r.w - ry.z)) / ry.z;
+        rr = r.z - rx.z * (1.0 - sqrt(max(0.0, 1.0 - d * d)));
+    }
+    return vec2(l, rr);
+}
+
+// [y0, y1] 上按 n 段分段常数积分：∑ 横向覆盖(y_k) · 纵向高斯权重
+float blurBand(vec4 r, vec4 rx, vec4 ry, float sigma, vec2 p, float y0, float y1, int n)
+{
+    if (y1 <= y0) return 0.0;
+    float step = (y1 - y0) / float(n);
+    float sum = 0.0;
+    float prev = gaussCdf(p.y - y0, sigma);
+    for (int i = 0; i < n; i++) {
+        float ya = y0 + step * float(i);
+        float yb = ya + step;
+        float next = gaussCdf(p.y - yb, sigma);
+        vec2 span = roundRectSpan(r, rx, ry, 0.5 * (ya + yb));
+        float h = gaussCdf(p.x - span.x, sigma) - gaussCdf(p.x - span.y, sigma);
+        sum += h * (prev - next);
+        prev = next;
+    }
+    return sum;
+}
+
+// 圆角矩形覆盖率与各向同性高斯核的卷积：直边部分在 y 方向精确积分，圆角带按分段常数积分
+float blurredRoundRect(vec4 r, vec4 rx, vec4 ry, float sigma, vec2 p)
+{
+    float reach = 4.0 * sigma;
+    float y0 = max(r.y, p.y - reach);
+    float y1 = min(r.w, p.y + reach);
+    if (y1 <= y0) return 0.0;
+    // 离左右两侧的圆角列都超过 4σ：横向因子恒为 1，只剩纵向的闭式积分
+    if (p.x - reach > r.x + max(rx.x, rx.w) && p.x + reach < r.z - max(rx.y, rx.z))
+        return clamp(gaussCdf(p.y - r.y, sigma) - gaussCdf(p.y - r.w, sigma), 0.0, 1.0);
+    float m0 = min(r.y + max(ry.x, ry.y), r.w);
+    float m1 = max(r.w - max(ry.z, ry.w), m0);
+    float sum = 0.0;
+    sum += blurBand(r, rx, ry, sigma, p, y0, min(y1, m0), 12);
+    float a = max(y0, m0);
+    float b = min(y1, m1);
+    if (b > a) {
+        float h = gaussCdf(p.x - r.x, sigma) - gaussCdf(p.x - r.z, sigma);
+        sum += h * (gaussCdf(p.y - a, sigma) - gaussCdf(p.y - b, sigma));
+    }
+    sum += blurBand(r, rx, ry, sigma, p, max(y0, m1), y1, 12);
+    return clamp(sum, 0.0, 1.0);
+}
+
+float shadowShape(QuadInstance q, vec2 p)
+{
+    float sigma = q.extra.x;
+    return sigma < 0.3 ? roundRectCoverage(q.shape, q.radiiX, q.radiiY, p)
+                       : blurredRoundRect(q.shape, q.radiiX, q.radiiY, sigma, p);
+}
+
+// ---------------------------------------------------------------- 画刷
+
+float applySpread(float t, uint spread)
+{
+    if (spread == 1u) return t - floor(t);
+    if (spread == 2u) {
+        float m = mod(t, 2.0);
+        return m > 1.0 ? 2.0 - m : m;
+    }
+    return clamp(t, 0.0, 1.0);
+}
+
+// 双点锥形渐变（QuadPaint.TwoPointConical）：取 r0 + t·dr ≥ 0 的最大根；无解返回 false（像素透明）。
+bool twoPointConical(vec2 pt, vec4 e, float a, out float t)
+{
+    t = 0.0;
+    float b = dot(pt, e.xy) + e.z * e.w;
+    float c = dot(pt, pt) - e.z * e.z;
+    if (abs(a) < 1e-5) {
+        if (b == 0.0) return false;
+        t = c / (2.0 * b);
+        return e.z + t * e.w >= 0.0;
+    }
+    float disc = b * b - a * c;
+    if (disc < 0.0) return false;
+    float sq = sqrt(disc);
+    float t1 = (b + sq) / a;
+    float t2 = (b - sq) / a;
+    float hi = max(t1, t2);
+    float lo = min(t1, t2);
+    if (e.z + hi * e.w >= 0.0) { t = hi; return true; }
+    if (e.z + lo * e.w >= 0.0) { t = lo; return true; }
+    return false;
+}
+
+vec4 gradientColor(QuadInstance q, vec2 p, uint kind, uint spread, sampler2D lut)
+{
+    vec3 hp = vec3(p, 1.0);
+    float qx = dot(q.paint0.xyz, hp);
+    float t;
+    if (kind == 1u) {
+        t = applySpread(qx, spread);
+    } else if (kind == 2u) {
+        float qy = dot(q.paint1.xyz, hp);
+        t = applySpread(sqrt(qx * qx + qy * qy), spread);
+    } else if (kind == 4u) {
+        float qy = dot(q.paint1.xyz, hp);
+        float tc = 0.0;
+        if (!twoPointConical(vec2(qx, qy), q.extra, q.paint1.w, tc)) return vec4(0.0);
+        t = applySpread(tc, spread);
+    } else {
+        float qy = dot(q.paint1.xyz, hp);
+        const float twoPi = 6.28318530718;
+        float a = mod(atan(qy, qx) - q.paint1.w, twoPi);
+        if (a < 0.0) a += twoPi;
+        t = clamp(a / twoPi, 0.0, 1.0);
+    }
+    int row = int(q.paint0.w);
+    float f = t * 255.0;
+    int k = int(f);
+    if (k >= 255) return readTex(lut, ivec2(255, row));
+    if (k < 0) return readTex(lut, ivec2(0, row));
+    vec4 c0 = readTex(lut, ivec2(k, row));
+    vec4 c1 = readTex(lut, ivec2(k + 1, row));
+    return c0 + (c1 - c0) * (f - float(k));
+}
+
+// 位图采样（QuadPaint.Image）：(u, v) = (paint0·(p,1), paint1·(p,1)) 为纹素坐标；
+// extra = 纹素下标的钳制范围 (x0, y0, x1, y1)（含两端）；mode 0 = 最近，1 = 双线性；paint1.w = 不透明度。
+vec4 imageColor(QuadInstance q, vec2 p, uint mode, sampler2D img)
+{
+    vec3 hp = vec3(p, 1.0);
+    vec2 uv = vec2(dot(q.paint0.xyz, hp), dot(q.paint1.xyz, hp));
+    vec2 lo = q.extra.xy;
+    vec2 hi = q.extra.zw;
+    vec4 c;
+    if (mode == 0u) {
+        c = readTex(img, ivec2(clamp(floor(uv), lo, hi)));
+    } else {
+        vec2 f = uv - vec2(0.5);
+        vec2 i0 = floor(f);
+        vec2 t = clamp(f - i0, 0.0, 1.0);
+        ivec2 a = ivec2(clamp(i0, lo, hi));
+        ivec2 b = ivec2(clamp(i0 + vec2(1.0), lo, hi));
+        vec4 c00 = readTex(img, ivec2(a.x, a.y));
+        vec4 c10 = readTex(img, ivec2(b.x, a.y));
+        vec4 c01 = readTex(img, ivec2(a.x, b.y));
+        vec4 c11 = readTex(img, ivec2(b.x, b.y));
+        vec4 topRow = c00 + (c10 - c00) * t.x;
+        vec4 bottomRow = c01 + (c11 - c01) * t.x;
+        c = topRow + (bottomRow - topRow) * t.y;
+    }
+    return c * q.paint1.w;
+}
+
+// ---------------------------------------------------------------- 混合（W3C Compositing 1，可分离模式）
+
+float hardLight(float cs, float cb) { return cs <= 0.5 ? cb * 2.0 * cs : cb + (2.0 * cs - 1.0) - cb * (2.0 * cs - 1.0); }
+
+float softLight(float cs, float cb)
+{
+    if (cs <= 0.5) return cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
+    float d = cb <= 0.25 ? ((16.0 * cb - 12.0) * cb + 4.0) * cb : sqrt(cb);
+    return cb + (2.0 * cs - 1.0) * (d - cb);
+}
+
+float blendChannel(float cs, float cb, float sa, float da, uint mode)
+{
+    float Cs = sa > 0.0 ? cs / sa : 0.0;
+    float Cb = da > 0.0 ? cb / da : 0.0;
+    float b;
+    switch (mode) {
+        case 6u: b = Cs * Cb; break;                                     // Multiply
+        case 7u: b = Cs + Cb - Cs * Cb; break;                           // Screen
+        case 8u: b = hardLight(Cb, Cs); break;                           // Overlay
+        case 9u: b = min(Cs, Cb); break;                                 // Darken
+        case 10u: b = max(Cs, Cb); break;                                // Lighten
+        case 11u: b = Cb <= 0.0 ? 0.0 : (Cs >= 1.0 ? 1.0 : min(1.0, Cb / (1.0 - Cs))); break;          // ColorDodge
+        case 12u: b = Cb >= 1.0 ? 1.0 : (Cs <= 0.0 ? 0.0 : 1.0 - min(1.0, (1.0 - Cb) / Cs)); break;    // ColorBurn
+        case 13u: b = hardLight(Cs, Cb); break;                          // HardLight
+        case 14u: b = softLight(Cs, Cb); break;                          // SoftLight
+        case 15u: b = abs(Cs - Cb); break;                               // Difference
+        case 16u: b = Cs + Cb - 2.0 * Cs * Cb; break;                    // Exclusion
+        default: b = Cs; break;
+    }
+    return cs * (1.0 - da) + cb * (1.0 - sa) + sa * da * b;
+}
+
+vec4 blendModes(vec4 s, vec4 d, uint mode)
+{
+    switch (mode) {
+        case 0u: return s + d * (1.0 - s.w);           // SrcOver
+        case 1u: return s;                              // Src
+        case 2u: return vec4(0.0);                      // Clear
+        case 3u: return d * s.w;                        // DstIn
+        case 4u: return d * (1.0 - s.w);                // DstOut
+        case 5u: return min(vec4(1.0), s + d);          // Plus
+        default: break;
+    }
+    float sa = s.w;
+    float da = d.w;
+    return vec4(blendChannel(s.x, d.x, sa, da, mode),
+                blendChannel(s.y, d.y, sa, da, mode),
+                blendChannel(s.z, d.z, sa, da, mode),
+                sa + da - sa * da);
+}
+
+// ---------------------------------------------------------------- 滤镜（QuadShape.Filter，与软件后端的 FilterExecutor 逐步相同）
+
+vec4 filterRead(sampler2D t, ivec2 c, vec4 valid)
+{
+    if (c.x < int(valid.x) || c.y < int(valid.y) || c.x >= int(valid.z) || c.y >= int(valid.w)) return vec4(0.0);
+    ivec2 size = textureSize(t, 0);
+    if (c.x < 0 || c.y < 0 || c.x >= size.x || c.y >= size.y) return vec4(0.0);
+    return texelFetch(t, c, 0);
+}
+
+vec4 filterPass(QuadInstance q, vec2 p, ivec2 ip, sampler2D src, sampler2D src2)
+{
+    uint op = q.kinds.z;
+    ivec2 off = ivec2(q.tex.xy);
+    if (op == 0u) {
+        vec4 c = filterRead(src, ip + off, q.radiiY);
+        float a = c.w;
+        vec4 un = a > 0.0 ? vec4(c.xyz / a, a) : vec4(0.0, 0.0, 0.0, a);
+        float nr = clamp(dot(q.paint0, un) + q.extra.x, 0.0, 1.0);
+        float ng = clamp(dot(q.paint1, un) + q.extra.y, 0.0, 1.0);
+        float nb = clamp(dot(q.shape, un) + q.extra.z, 0.0, 1.0);
+        float na = clamp(dot(q.radiiX, un) + q.extra.w, 0.0, 1.0);
+        return vec4(nr * na, ng * na, nb * na, na);
+    }
+    if (op == 1u) {
+        int k = int(q.extra.x);
+        vec4 acc = vec4(0.0);
+        for (int b = 0; b < k; b++)
+            for (int a = 0; a < k; a++)
+                acc += filterRead(src, ip * k + ivec2(a, b) + off, q.radiiY);
+        return acc / float(k * k);
+    }
+    if (op == 2u || op == 3u) {
+        float inv = q.extra.x;
+        int r = int(q.extra.y);
+        ivec2 axis = op == 2u ? ivec2(1, 0) : ivec2(0, 1);
+        ivec2 c = ip + off;
+        vec4 acc = vec4(0.0);
+        for (int t = r; t >= 1; t--) {
+            float w = exp(-float(t * t) * inv);
+            acc += w * (filterRead(src, c - axis * t, q.radiiY) + filterRead(src, c + axis * t, q.radiiY));
+        }
+        acc += filterRead(src, c, q.radiiY);
+        return acc * q.extra.z;
+    }
+    if (op == 4u) {
+        float k = q.extra.x;
+        vec2 uv = p / k - vec2(0.5);
+        vec2 f = floor(uv);
+        vec2 t = uv - f;
+        ivec2 i0 = ivec2(f) + off;
+        vec4 c00 = filterRead(src, i0, q.radiiY);
+        vec4 c10 = filterRead(src, i0 + ivec2(1, 0), q.radiiY);
+        vec4 c01 = filterRead(src, i0 + ivec2(0, 1), q.radiiY);
+        vec4 c11 = filterRead(src, i0 + ivec2(1, 1), q.radiiY);
+        vec4 topRow = c00 + (c10 - c00) * t.x;
+        vec4 bottomRow = c01 + (c11 - c01) * t.x;
+        return topRow + (bottomRow - topRow) * t.y;
+    }
+    vec4 c = filterRead(src, ip + off, q.radiiY);
+    float s = filterRead(src2, ip + ivec2(q.paint0.xy), q.radiiX).w;
+    return c + q.color * (s * (1.0 - c.w));
+}
+
+// ---------------------------------------------------------------- 片元
+
+void main()
+{
+    QuadInstance q;
+    q.shape = vShape;
+    q.radiiX = vRadiiX;
+    q.radiiY = vRadiiY;
+    q.color = vColor;
+    q.paint0 = vPaint0;
+    q.paint1 = vPaint1;
+    q.tex = vTex;
+    q.clip = vClip;
+    q.extra = vExtra;
+    q.kinds = vKinds;
+
+    vec2 p = gl_FragCoord.xy + u.target.xy;
+    ivec2 ip = ivec2(floor(p));
+    uint shape = q.kinds.x;
+    uint paintBits = q.kinds.y;
+    float cov = 1.0;
+    vec4 src;
+
+    if (shape == 7u) {
+        fragColor = filterPass(q, p, ip, coverageTex, lutTex);
+        return;
+    }
+    if (shape == 4u) {
+        src = readTex(coverageTex, ip + ivec2(q.tex.xy));
+        cov = q.color.x;
+    } else {
+        if (shape == 0u) {
+            cov = rectCoverage(q.shape, p);
+        } else if (shape == 1u) {
+            cov = applyAliasing(roundRectCoverage(q.shape, q.radiiX, q.radiiY, p), paintBits);
+        } else if (shape == 2u) {
+            float lw = q.tex.x - q.shape.x;
+            float lh = q.tex.y - q.shape.y;
+            vec4 irx = max(q.radiiX - lw, vec4(0.0));
+            vec4 iry = max(q.radiiY - lh, vec4(0.0));
+            float outer = roundRectCoverage(q.shape, q.radiiX, q.radiiY, p);
+            float inner = (q.tex.z > q.tex.x && q.tex.w > q.tex.y) ? roundRectCoverage(q.tex, irx, iry, p) : 0.0;
+            cov = applyAliasing(clamp(outer - inner, 0.0, 1.0), paintBits);
+        } else if (shape == 3u) {
+            cov = readTex(coverageTex, ip + ivec2(q.tex.xy)).r;
+        } else if (shape == 5u) {
+            // 外阴影：被盒子完全盖住的像素不必求模糊
+            float box = roundRectCoverage(q.paint0, q.paint1, q.tex, p);
+            cov = box >= 1.0 ? 0.0 : shadowShape(q, p) * (1.0 - box);
+        } else {
+            float box = roundRectCoverage(q.paint0, q.paint1, q.tex, p);
+            cov = box <= 0.0 ? 0.0 : (1.0 - shadowShape(q, p)) * box;
+        }
+        uint paint = paintBits & 15u;
+        if (paint == 0u) {
+            src = q.color;
+        } else if (paint == 5u) {
+            src = imageColor(q, p, (paintBits >> 4) & 15u, lutTex);
+        } else {
+            src = gradientColor(q, p, paint, (paintBits >> 4) & 15u, lutTex);
+        }
+    }
+    if (q.clip.z != 0.0) cov *= readTex(clipTex, ip + ivec2(q.clip.xy)).r;
+    if (q.clip.w != 0.0) {
+        int clipIndex = int(q.clip.w) - 1;
+        vec4 cRect = readClipShape(clipIndex, 0);
+        vec4 cRadiiX = readClipShape(clipIndex, 1);
+        vec4 cRadiiY = readClipShape(clipIndex, 2);
+        vec4 cFlags = readClipShape(clipIndex, 3);
+        float cc = roundRectCoverage(cRect, cRadiiX, cRadiiY, p);
+        cov *= cFlags.x != 0.0 ? (cc >= 0.5 ? 1.0 : 0.0) : cc;
+    }
+
+    uint blend = q.kinds.w;
+    if (blend == 0u) {
+        fragColor = src * cov;
+        return;
+    }
+    vec4 d = readTex(dstTex, ip - ivec2(u.dst.xy));
+    vec4 r = blendModes(src, d, blend - 1u);
+    fragColor = d + (r - d) * cov;
+}
+""";
+
+    /// <summary>取得管线种类的着色器源码。目前只有 <see cref="GpuPipelineKind.Quad"/>。</summary>
+    public static bool TryGet(GpuPipelineKind kind, out string vertex, out string fragment)
+    {
+        if (kind == GpuPipelineKind.Quad)
+        {
+            vertex = VertexSource;
+            fragment = FragmentSource;
+            return true;
+        }
+        vertex = string.Empty;
+        fragment = string.Empty;
+        return false;
+    }
+
+    /// <summary>当前支持的全部管线种类（测试据此检查完整性）。</summary>
+    public static GpuPipelineKind[] PipelineKinds => new[] { GpuPipelineKind.Quad };
+
+    /// <summary>顶点属性个数（<see cref="InstanceAttributeCount"/> 是实例结构体的字段数，二者相同）。</summary>
+    public static int AttributeCount => InstanceAttributeCount;
+
+    /// <summary>片元着色器使用的纹理单元个数（0..3 为槽位，4 为裁剪形状）。</summary>
+    public const int TextureUnitCount = 5;
+}

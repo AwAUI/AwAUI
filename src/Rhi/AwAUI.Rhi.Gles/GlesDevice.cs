@@ -1,0 +1,628 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using AwAUI.Graphics;
+using AwAUI.Render.Rhi;
+using AwAUI.Rhi.Gles.Interop;
+using static AwAUI.Rhi.Gles.Interop.GlConstants;
+
+namespace AwAUI.Rhi.Gles;
+
+/// <summary>创建 <see cref="GlesDevice"/> 时选择 EGL 原生显示的方式。</summary>
+public enum GlesDisplayKind
+{
+    /// <summary><c>EGL_DEFAULT_DISPLAY</c>：Android、ANGLE，以及由 EGL 自己打开默认 X / Wayland 连接的桌面实现。</summary>
+    Default,
+    /// <summary>X11：<see cref="Create(IntPtr, GlesDisplayKind)"/> 的参数是 Xlib 的 <c>Display*</c>。</summary>
+    X11,
+    /// <summary>Wayland：参数是 <c>wl_display*</c>。</summary>
+    Wayland,
+}
+
+/// <summary>
+/// OpenGL ES 3.0（EGL）实现的 <see cref="GpuDevice"/>：一个 EGLDisplay、一个 ES 3.0 上下文、运行时编译的 GLSL 固定管线。
+/// 用 <see cref="IsSupported"/> / <see cref="TryCreate"/> 探测；没有 EGL 或 ES3 时 <see cref="IsSupported"/> 为 false、
+/// <see cref="Create()"/> 抛 <see cref="PlatformNotSupportedException"/>，组合根因此可以回退到软件后端。
+/// <para>
+/// <b>线程模型</b>：与 RHI 的约定相同，设备、它创建的纹理 / 交换链与命令列表只在一个线程（渲染线程）上使用。
+/// 上下文在创建线程上被 make current 并一直保持；所有 GL 调用都要求上下文 current，交换链呈现期间临时切换到窗口表面，
+/// 之后立即切回设备的离屏表面。从其他线程调用 <see cref="BeginCommands"/> 会抛 <see cref="InvalidOperationException"/>。
+/// </para>
+/// <para>
+/// <b>显示</b>：上下文绑定在一个 EGLDisplay 上。渲染到 X11 / Wayland 窗口时，必须用窗口所属的原生显示创建设备
+/// （<see cref="CreateForSurface"/> 或 <see cref="Create(IntPtr, GlesDisplayKind)"/>），否则 <see cref="CreateSwapchain"/>
+/// 会抛 <see cref="NotSupportedException"/>（不同原生连接对应不同的 EGLDisplay，纹理与上下文不共享）。
+/// </para>
+/// <para>
+/// <b>上下文丢失</b>：EGL 报 <c>EGL_CONTEXT_LOST</c> 或 GL 报 <c>GL_CONTEXT_LOST</c> 时触发 <see cref="GpuDevice.DeviceLost"/>，
+/// 之后所有操作抛 <see cref="GpuException"/>，调用方应丢弃全部设备资源并重建设备（与 Metal 设备丢失相同）。
+/// </para>
+/// </summary>
+public sealed unsafe class GlesDevice : GpuDevice
+{
+    /// <summary>同时在 GPU 上执行的命令列表上限；超出时 <see cref="BeginCommands"/> 等待最早的一个完成。</summary>
+    internal const int MaxFramesInFlight = 3;
+
+    /// <summary>quad 管线 Uniforms UBO 的大小（<see cref="GpuRenderPass.SetUniforms"/> 的上限是 4 KB）。</summary>
+    internal const int UniformBufferSize = 4096;
+
+    internal const uint GlInvalidIndex = 0xFFFFFFFF;
+
+    readonly EglApi _egl;
+    readonly GlesApi _gl;
+    readonly IntPtr _display;
+    readonly IntPtr _context;
+    readonly IntPtr _offscreenSurface;
+    readonly Queue<GlesSubmission> _inFlight = new();
+    readonly string _name;
+    int _program;
+    int _uniformBuffer;
+    int _samplerNearest;
+    int _samplerLinear;
+    int _clipPlaceholderTexture;
+    bool _disposed;
+    bool _lost;
+
+    GlesDevice(EglApi egl, GlesApi gl, IntPtr display, IntPtr context, IntPtr offscreenSurface)
+    {
+        _egl = egl;
+        _gl = gl;
+        _display = display;
+        _context = context;
+        _offscreenSurface = offscreenSurface;
+        _name = gl.GetStringValue(GL_RENDERER) ?? "OpenGL ES";
+        Capabilities = new GpuCapabilities(QueryMaxTextureSize(), supportsGpuTimestamps: false);
+        SupportsBgraUpload = DetectBgraUpload();
+        try
+        {
+            InitializeGl();
+        }
+        catch
+        {
+            ReleaseGlObjects();
+            throw;
+        }
+    }
+
+    // ------------------------------------------------------------------ 探测与创建
+
+    /// <summary>当前进程能否创建 OpenGL ES 3.0 设备（有 EGL 库且 EGL 默认显示可初始化）。</summary>
+    public static bool IsSupported => s_supported.Value;
+
+    static readonly Lazy<bool> s_supported = new(() =>
+    {
+        try
+        {
+            var egl = EglApi.TryLoad();
+            if (egl is null) return false;
+            var display = egl.GetDisplayFor(EglNativeDisplayKind.Default, IntPtr.Zero);
+            if (display == IntPtr.Zero) return false;
+            if (egl.Initialize(display, out _, out _) == 0)
+            {
+                egl.GetError();
+                return false;
+            }
+            egl.Terminate(display);
+            return true;
+        }
+        catch (DllNotFoundException) { return false; }
+        catch (EntryPointNotFoundException) { return false; }
+        catch (BadImageFormatException) { return false; }
+    });
+
+    /// <summary>创建使用 <c>EGL_DEFAULT_DISPLAY</c> 的设备；不支持时抛 <see cref="PlatformNotSupportedException"/>。</summary>
+    public static GlesDevice Create() => Create(IntPtr.Zero, GlesDisplayKind.Default);
+
+    /// <summary>用指定的原生显示创建 ES 3.0 设备（X11 传 <c>Display*</c>，Wayland 传 <c>wl_display*</c>）。</summary>
+    public static GlesDevice Create(IntPtr nativeDisplay, GlesDisplayKind kind)
+    {
+        var egl = EglApi.TryLoad()
+                  ?? throw new PlatformNotSupportedException("EGL is not available (libEGL.so.1 / libEGL.so / libEGL.dylib / libEGL.dll).");
+        var glesModule = NativeLibraryLoader.TryLoad(GlesApi.LibraryNames);
+        var gl = GlesApi.TryLoad(egl, glesModule)
+                 ?? throw new PlatformNotSupportedException("The OpenGL ES 3.0 entry points are not available.");
+
+        var eglKind = kind switch
+        {
+            GlesDisplayKind.X11 => EglNativeDisplayKind.X11,
+            GlesDisplayKind.Wayland => EglNativeDisplayKind.Wayland,
+            _ => EglNativeDisplayKind.Default,
+        };
+        var display = egl.GetDisplayFor(eglKind, nativeDisplay);
+        if (display == IntPtr.Zero)
+        {
+            egl.GetError();
+            throw new PlatformNotSupportedException("Could not obtain an EGL display for the requested native display.");
+        }
+        if (egl.Initialize(display, out _, out _) == 0)
+        {
+            int error = egl.GetError();
+            throw new PlatformNotSupportedException($"Could not initialize EGL (0x{error:X4}).");
+        }
+
+        IntPtr context = IntPtr.Zero;
+        IntPtr offscreen = IntPtr.Zero;
+        try
+        {
+            if (egl.BindApi(EglConstants.EGL_OPENGL_ES_API) == 0)
+                throw new GpuException("eglBindAPI(EGL_OPENGL_ES_API) failed.");
+
+            context = CreateContext(egl, display);
+            if (context == IntPtr.Zero)
+                throw new PlatformNotSupportedException("EGL does not offer an OpenGL ES 3.0 config.");
+
+            if (!MakeCurrent(egl, display, context, out offscreen))
+                throw new GpuException("Could not make the EGL context current (neither surfaceless nor pbuffer works).");
+
+            return new GlesDevice(egl, gl, display, context, offscreen);
+        }
+        catch
+        {
+            if (offscreen != IntPtr.Zero) egl.DestroySurface(display, offscreen);
+            if (context != IntPtr.Zero) egl.DestroyContext(display, context);
+            egl.Terminate(display);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 按表面的能力选择原生显示创建设备：Wayland → <c>wl_display</c>，X11 → <c>Display*</c>，
+    /// Android / Win32（ANGLE）→ <c>EGL_DEFAULT_DISPLAY</c>。
+    /// </summary>
+    public static GlesDevice CreateForSurface(NativeSurface surface)
+    {
+        if (surface is null) throw new ArgumentNullException(nameof(surface));
+        if (surface.GetFeature<IWlEglSurface>() is { } wayland)
+            return Create(wayland.WlDisplay, GlesDisplayKind.Wayland);
+        if (surface.GetFeature<IX11WindowSurface>() is { } x11)
+            return Create(x11.Display, GlesDisplayKind.X11);
+        if (surface.GetFeature<IAndroidWindowSurface>() is not null || surface.GetFeature<IWin32WindowSurface>() is not null)
+            return Create();
+        throw new NotSupportedException(
+            "The GLES device needs a surface that provides IWlEglSurface, IX11WindowSurface, IAndroidWindowSurface or IWin32WindowSurface.");
+    }
+
+    /// <summary>尝试创建设备；不支持时返回 null。</summary>
+    public static GlesDevice? TryCreate()
+    {
+        if (!IsSupported) return null;
+        try { return Create(); }
+        catch (PlatformNotSupportedException) { return null; }
+        catch (GpuException) { return null; }
+    }
+
+    static IntPtr CreateContext(EglApi egl, IntPtr display)
+    {
+        var candidates = new List<int[]>
+        {
+            EglConfigAttributes.BuildPbuffer(true),
+            EglConfigAttributes.BuildPbuffer(false),
+            EglConfigAttributes.BuildWindow(IntPtr.Zero, true),
+            EglConfigAttributes.BuildWindow(IntPtr.Zero, false),
+        };
+        var contextAttributes = EglConfigAttributes.BuildContext();
+        foreach (var attributes in candidates)
+        {
+            if (!TryChooseConfig(egl, display, attributes, out var config)) continue;
+            var context = egl.CreateContext(display, config, EglConstants.EGL_NO_CONTEXT, contextAttributes);
+            if (context != IntPtr.Zero) return context;
+            ClearEglErrors(egl);
+        }
+        return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// 让上下文 current：优先 surfaceless（不动窗口系统），不支持时建 1×1 pbuffer 作为离屏表面。
+    /// </summary>
+    static bool MakeCurrent(EglApi egl, IntPtr display, IntPtr context, out IntPtr offscreen)
+    {
+        offscreen = IntPtr.Zero;
+        if (egl.MakeCurrent(display, EglConstants.EGL_NO_SURFACE, EglConstants.EGL_NO_SURFACE, context) != 0)
+            return true;
+        ClearEglErrors(egl);
+
+        // 用与上下文相同的候选配置尝试 pbuffer（PBUFFER_BIT 的配置通常存在）
+        if (TryChooseConfig(egl, display, EglConfigAttributes.BuildPbuffer(true), out var config)
+            || TryChooseConfig(egl, display, EglConfigAttributes.BuildPbuffer(false), out config))
+        {
+            var pbuffer = egl.CreatePbufferSurface(display, config, EglConfigAttributes.BuildPbufferSurface(1, 1));
+            if (pbuffer != IntPtr.Zero)
+            {
+                if (egl.MakeCurrent(display, pbuffer, pbuffer, context) != 0)
+                {
+                    offscreen = pbuffer;
+                    return true;
+                }
+                egl.DestroySurface(display, pbuffer);
+            }
+        }
+        ClearEglErrors(egl);
+        return false;
+    }
+
+    static bool TryChooseConfig(EglApi egl, IntPtr display, int[] attributes, out IntPtr config)
+    {
+        config = IntPtr.Zero;
+        if (egl.ChooseConfig(display, attributes, IntPtr.Zero, 0, out int count) == 0 || count <= 0)
+        {
+            ClearEglErrors(egl);
+            return false;
+        }
+        var configs = new IntPtr[count];
+        fixed (IntPtr* p = configs)
+        {
+            if (egl.ChooseConfig(display, attributes, (IntPtr)p, count, out int written) == 0 || written <= 0)
+            {
+                ClearEglErrors(egl);
+                return false;
+            }
+            config = configs[0];
+            return true;
+        }
+    }
+
+    static void ClearEglErrors(EglApi egl)
+    {
+        for (int i = 0; i < 8; i++)
+            if (egl.GetError() == EglConstants.EGL_SUCCESS) return;
+    }
+
+    // ------------------------------------------------------------------ GL 初始化
+
+    void InitializeGl()
+    {
+        _gl.GetIntegerv(GL_MAJOR_VERSION, out int major);
+        if (major != 0 && major < 3)
+            throw new PlatformNotSupportedException($"OpenGL ES {major}.x is not supported; AwAUI requires OpenGL ES 3.0.");
+
+        int vertex = CompileShader(GL_VERTEX_SHADER, GlesShaders.VertexSource);
+        int fragment = -1;
+        try
+        {
+            fragment = CompileShader(GL_FRAGMENT_SHADER, GlesShaders.FragmentSource);
+            _program = _gl.CreateProgram();
+            if (_program == 0) throw new GpuException("glCreateProgram failed.");
+            _gl.AttachShader(_program, vertex);
+            _gl.AttachShader(_program, fragment);
+            _gl.LinkProgram(_program);
+            _gl.GetProgramiv(_program, GL_LINK_STATUS, out int linked);
+            if (linked == 0)
+                throw new GpuException("GLSL link failed: " + ProgramLog(_program));
+        }
+        finally
+        {
+            _gl.DeleteShader(vertex);
+            if (fragment != -1) _gl.DeleteShader(fragment);
+        }
+
+        _gl.UseProgram(_program);
+        // 采样器单元：0..3 与 Metal 的纹理槽位一一对应，4 是裁剪形状数组。
+        SetSamplerUniform("coverageTex", GpuQuadUniforms.CoverageTextureSlot);
+        SetSamplerUniform("lutTex", GpuQuadUniforms.GradientTextureSlot);
+        SetSamplerUniform("clipTex", GpuQuadUniforms.ClipTextureSlot);
+        SetSamplerUniform("dstTex", GpuQuadUniforms.DstTextureSlot);
+        SetSamplerUniform("clipShapesTex", 4);
+        uint block = _gl.GetUniformBlockIndex(_program, "QuadUniforms");
+        if (block != GlInvalidIndex)
+        {
+            _gl.UniformBlockBinding(_program, block, 0);
+        }
+        else
+        {
+            // 顶点与片元都声明了同一个块；没有块说明着色器没编译成功（上面已抛）或块被优化掉
+        }
+
+        _gl.GenBuffers(1, out _uniformBuffer);
+        _gl.BindBuffer(GL_UNIFORM_BUFFER, _uniformBuffer);
+        _gl.BufferData(GL_UNIFORM_BUFFER, (IntPtr)UniformBufferSize, IntPtr.Zero, GL_STREAM_DRAW);
+        _gl.BindBufferBase(GL_UNIFORM_BUFFER, 0, _uniformBuffer);
+
+        _samplerNearest = CreateSampler(GL_NEAREST);
+        _samplerLinear = CreateSampler(GL_LINEAR);
+        _clipPlaceholderTexture = CreateClipPlaceholderTexture();
+        CheckGl("device initialization");
+    }
+
+    void SetSamplerUniform(string name, int unit)
+    {
+        int location = _gl.GetUniformLocation(_program, name);
+        if (location >= 0) _gl.Uniform1i(location, unit);
+    }
+
+    int CreateSampler(uint filter)
+    {
+        _gl.GenSamplers(1, out int sampler);
+        _gl.SamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, (int)filter);
+        _gl.SamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, (int)filter);
+        _gl.SamplerParameteri(sampler, GL_TEXTURE_WRAP_S, (int)GL_CLAMP_TO_EDGE);
+        _gl.SamplerParameteri(sampler, GL_TEXTURE_WRAP_T, (int)GL_CLAMP_TO_EDGE);
+        return sampler;
+    }
+
+    int CreateClipPlaceholderTexture()
+    {
+        _gl.GenTextures(1, out int texture);
+        _gl.BindTexture(GL_TEXTURE_2D, texture);
+        _gl.TexImage2D(GL_TEXTURE_2D, 0, (int)GL_RGBA32F, 1, 1, 0, GL_RGBA, GL_FLOAT, IntPtr.Zero);
+        _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
+        _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
+        _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (int)GL_CLAMP_TO_EDGE);
+        _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (int)GL_CLAMP_TO_EDGE);
+        _gl.BindTexture(GL_TEXTURE_2D, 0);
+        return texture;
+    }
+
+    int CompileShader(uint type, string source)
+    {
+        int shader = _gl.CreateShader(type);
+        if (shader == 0) throw new GpuException("glCreateShader failed.");
+        IntPtr text = Marshal.StringToHGlobalAnsi(source);
+        try
+        {
+            IntPtr* strings = stackalloc IntPtr[1];
+            strings[0] = text;
+            _gl.ShaderSource(shader, 1, (IntPtr)strings, IntPtr.Zero);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(text);
+        }
+        _gl.CompileShader(shader);
+        _gl.GetShaderiv(shader, GL_COMPILE_STATUS, out int compiled);
+        if (compiled == 0)
+        {
+            string log = ShaderLog(shader);
+            _gl.DeleteShader(shader);
+            throw new GpuException("GLSL compile failed: " + log);
+        }
+        return shader;
+    }
+
+    string ShaderLog(int shader)
+    {
+        _gl.GetShaderiv(shader, GL_INFO_LOG_LENGTH, out int length);
+        if (length <= 1) return string.Empty;
+        IntPtr buffer = Marshal.AllocHGlobal(length);
+        try
+        {
+            _gl.GetShaderInfoLog(shader, length, out _, buffer);
+            return Marshal.PtrToStringAnsi(buffer) ?? string.Empty;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    string ProgramLog(int program)
+    {
+        _gl.GetProgramiv(program, GL_INFO_LOG_LENGTH, out int length);
+        if (length <= 1) return string.Empty;
+        IntPtr buffer = Marshal.AllocHGlobal(length);
+        try
+        {
+            _gl.GetProgramInfoLog(program, length, out _, buffer);
+            return Marshal.PtrToStringAnsi(buffer) ?? string.Empty;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    int QueryMaxTextureSize()
+    {
+        _gl.GetIntegerv(GL_MAX_TEXTURE_SIZE, out int max);
+        return max > 0 ? max : 2048;
+    }
+
+    bool DetectBgraUpload()
+    {
+        var extensions = _gl.GetStringValue(GL_EXTENSIONS) ?? string.Empty;
+        return extensions.Contains("GL_EXT_texture_format_BGRA8888")
+               || extensions.Contains("GL_NV_texture_format_BGRA8888");
+    }
+
+    // ------------------------------------------------------------------ GpuDevice
+
+    public override string Name => _name;
+
+    public override string Api => "OpenGL ES";
+
+    public override GpuCapabilities Capabilities { get; }
+
+    /// <summary>是否支持 <c>GL_BGRA_EXT</c> 上传（否则 BGRA8 在 CPU 上换成 RGBA8）。</summary>
+    internal bool SupportsBgraUpload { get; }
+
+    /// <summary>上下文是否已丢失（设备不可再用）。</summary>
+    public bool IsLost => _lost;
+
+    internal EglApi Egl => _egl;
+    internal GlesApi Gl => _gl;
+    internal IntPtr EglDisplay => _display;
+    internal IntPtr Context => _context;
+    internal int Program => _program;
+    internal int UniformBuffer => _uniformBuffer;
+    internal int ClipPlaceholderTexture => _clipPlaceholderTexture;
+    internal bool Disposed => _disposed;
+    internal int Sampler(GpuSamplerFilter filter) =>
+        filter == GpuSamplerFilter.Linear ? _samplerLinear : _samplerNearest;
+
+    public override GpuTexture CreateTexture(in GpuTextureDesc desc)
+    {
+        ThrowIfDisposed();
+        ThrowIfLost();
+        int max = Capabilities.MaxTextureSize;
+        if (desc.Width > max || desc.Height > max)
+            throw new ArgumentOutOfRangeException(nameof(desc), $"Texture size {desc.Width}x{desc.Height} exceeds the device limit {max}.");
+        var format = GlesFormats.Storage(desc.Format);
+        _gl.GenTextures(1, out int handle);
+        if (handle == 0) throw new GpuException("glGenTextures failed.");
+        _gl.BindTexture(GL_TEXTURE_2D, handle);
+        _gl.TexImage2D(GL_TEXTURE_2D, 0, format.InternalFormat, desc.Width, desc.Height, 0, format.Format, format.Type, IntPtr.Zero);
+        _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
+        _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
+        _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (int)GL_CLAMP_TO_EDGE);
+        _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (int)GL_CLAMP_TO_EDGE);
+        _gl.BindTexture(GL_TEXTURE_2D, 0);
+        CheckGl("texture creation");
+        return new GlesTexture(this, handle, desc.Width, desc.Height, desc.Format, desc.Usage);
+    }
+
+    public override GpuSwapchain CreateSwapchain(NativeSurface surface)
+    {
+        ThrowIfDisposed();
+        ThrowIfLost();
+        return GlesSwapchain.Create(this, surface);
+    }
+
+    public override GpuCommandList BeginCommands()
+    {
+        ThrowIfDisposed();
+        ThrowIfLost();
+        if (_egl.GetCurrentContext() != _context)
+            throw new InvalidOperationException(
+                "The GLES device must be used on the thread that created it (the EGL context is current only there).");
+        Recycle(block: false);
+        while (_inFlight.Count >= MaxFramesInFlight) Recycle(block: true);
+        return new GlesCommandList(this);
+    }
+
+    public override void WaitIdle()
+    {
+        if (_disposed) return;
+        try { _gl.Finish(); }
+        catch (Exception) { /* 设备丢失时等待可能失败 */ }
+        while (_inFlight.Count > 0) _inFlight.Dequeue().Finish();
+    }
+
+    internal void Track(GlesSubmission submission) => _inFlight.Enqueue(submission);
+
+    void Recycle(bool block)
+    {
+        while (_inFlight.Count > 0)
+        {
+            var submission = _inFlight.Peek();
+            if (!submission.IsCompleted)
+            {
+                if (!block) return;
+                submission.WaitNoThrow();
+                block = false;
+            }
+            _inFlight.Dequeue();
+            submission.Finish();
+        }
+    }
+
+    // ------------------------------------------------------------------ 上下文切换（呈现）
+
+    /// <summary>临时把窗口表面设为当前 draw / read 表面（呈现用）。</summary>
+    internal void MakeWindowCurrent(IntPtr eglSurface)
+    {
+        if (_egl.MakeCurrent(_display, eglSurface, eglSurface, _context) == 0)
+        {
+            int error = _egl.GetError();
+            if (error == EglConstants.EGL_CONTEXT_LOST) MarkLost();
+            throw new GpuException($"eglMakeCurrent(window) failed (0x{error:X4}).");
+        }
+    }
+
+    /// <summary>切回设备的离屏表面（surfaceless 或 pbuffer）。</summary>
+    internal void RestoreOffscreen() =>
+        _egl.MakeCurrent(_display, _offscreenSurface, _offscreenSurface, _context);
+
+    /// <summary>呈现窗口表面（eglSwapBuffers）；上下文丢失时触发 <see cref="GpuDevice.DeviceLost"/>。</summary>
+    internal void SwapBuffers(IntPtr eglSurface)
+    {
+        if (_egl.SwapBuffers(_display, eglSurface) != 0) return;
+        int error = _egl.GetError();
+        if (error == EglConstants.EGL_CONTEXT_LOST) MarkLost();
+        throw new GpuException($"eglSwapBuffers failed (0x{error:X4}).");
+    }
+
+    internal void SetSwapInterval(int interval)
+    {
+        if (_egl.SwapInterval(_display, interval) == 0)
+        {
+            int error = _egl.GetError();
+            if (error == EglConstants.EGL_CONTEXT_LOST) MarkLost();
+            throw new GpuException($"eglSwapInterval failed (0x{error:X4}).");
+        }
+    }
+
+    // ------------------------------------------------------------------ 错误与丢失
+
+    /// <summary>检查 <c>glGetError</c>；有错误时抛 <see cref="GpuException"/>，上下文丢失时先触发事件。</summary>
+    internal void CheckGl(string operation)
+    {
+        uint error = _gl.GetError();
+        if (error == GL_NO_ERROR) return;
+        if (error == GL_CONTEXT_LOST)
+        {
+            MarkLost();
+            throw new GpuException("The OpenGL ES context was lost during " + operation + ".");
+        }
+        throw new GpuException($"OpenGL ES error 0x{error:X4} during {operation}.");
+    }
+
+    /// <summary>标记设备丢失并触发一次 <see cref="GpuDevice.DeviceLost"/>（幂等）。</summary>
+    internal void MarkLost()
+    {
+        if (_lost) return;
+        _lost = true;
+        OnDeviceLost();
+    }
+
+    /// <summary>模拟设备丢失（测试与诊断用，语义同 Metal 的 <c>SimulateDeviceLoss</c>）。</summary>
+    internal void SimulateDeviceLoss() => MarkLost();
+
+    internal void DeleteTexture(int handle)
+    {
+        if (_disposed || handle == 0) return;
+        _gl.DeleteTextures(1, ref handle);
+    }
+
+    internal void DeleteFramebuffer(int handle)
+    {
+        if (_disposed || handle == 0) return;
+        _gl.DeleteFramebuffers(1, ref handle);
+    }
+
+    internal void DeleteBuffer(int handle)
+    {
+        if (_disposed || handle == 0) return;
+        _gl.DeleteBuffers(1, ref handle);
+    }
+
+    void ThrowIfDisposed()
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(GlesDevice));
+    }
+
+    void ThrowIfLost()
+    {
+        if (_lost) throw new GpuException("The OpenGL ES context was lost; recreate the device.");
+    }
+
+    void ReleaseGlObjects()
+    {
+        if (_program != 0) { _gl.DeleteProgram(_program); _program = 0; }
+        if (_uniformBuffer != 0) { int b = _uniformBuffer; _gl.DeleteBuffers(1, ref b); _uniformBuffer = 0; }
+        if (_samplerNearest != 0) { int s = _samplerNearest; _gl.DeleteSamplers(1, ref s); _samplerNearest = 0; }
+        if (_samplerLinear != 0) { int s = _samplerLinear; _gl.DeleteSamplers(1, ref s); _samplerLinear = 0; }
+        if (_clipPlaceholderTexture != 0) { int t = _clipPlaceholderTexture; _gl.DeleteTextures(1, ref t); _clipPlaceholderTexture = 0; }
+    }
+
+    public override void Dispose()
+    {
+        if (_disposed) return;
+        WaitIdle();
+        _disposed = true;
+        ReleaseGlObjects();
+        _egl.MakeCurrent(_display, EglConstants.EGL_NO_SURFACE, EglConstants.EGL_NO_SURFACE, EglConstants.EGL_NO_CONTEXT);
+        if (_offscreenSurface != IntPtr.Zero) _egl.DestroySurface(_display, _offscreenSurface);
+        _egl.DestroyContext(_display, _context);
+        _egl.Terminate(_display);
+        _egl.ReleaseThread?.Invoke();
+    }
+}

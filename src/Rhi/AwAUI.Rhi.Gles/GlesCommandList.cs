@@ -1,0 +1,671 @@
+using System;
+using AwAUI.Graphics;
+using AwAUI.Render.Rhi;
+using static AwAUI.Rhi.Gles.Interop.GlConstants;
+
+namespace AwAUI.Rhi.Gles;
+
+/// <summary>
+/// 一个 EGL/GLES 命令列表。GL 是立即模式：录制时命令立刻进入上下文的命令流，<see cref="Submit"/> 只做
+/// 交换链上屏、<c>glFlush</c> 与 fence 登记。因此「未提交就释放」无法撤回已经发出的绘制（Metal 可以丢弃命令缓冲）；
+/// 调用方总是整帧重画，丢弃的绘制只会留下本帧的部分内容，下一帧会被覆盖。
+/// <para>上传数据先写入 CPU 暂存区，第一次 <see cref="GpuRenderPass.SetBuffer"/> 时按需写入 GL 缓冲。</para>
+/// </summary>
+internal sealed unsafe class GlesCommandList : GpuCommandList
+{
+    readonly GlesDevice _device;
+    readonly Interop.GlesApi _gl;
+    readonly GlesUploadBuffer _buffer = new();
+    byte[] _staging = Array.Empty<byte>();
+    int _staged;
+    int _uploaded;
+    int _glBuffer;
+    int _glCapacity;
+    int _vertexArray;
+    int _clipTexture;
+    int _clipTextureHeight;
+    GpuBufferRange _instanceRange;
+    GlesRenderPass? _pass;
+    GlesSwapchain? _present;
+    bool _done;
+
+    public GlesCommandList(GlesDevice device)
+    {
+        _device = device;
+        _gl = device.Gl;
+    }
+
+    public override GpuBufferRange Upload(ReadOnlySpan<byte> data, int alignment = 256)
+    {
+        ThrowIfDone();
+        if (alignment < 16 || (alignment & (alignment - 1)) != 0)
+            throw new ArgumentOutOfRangeException(nameof(alignment), "Alignment must be a power of two of at least 16.");
+        int offset = AlignUp(_staged, alignment);
+        EnsureStaging(offset + data.Length);
+        data.CopyTo(new Span<byte>(_staging, offset, data.Length));
+        _staged = offset + data.Length;
+        return new GpuBufferRange(_buffer, offset, data.Length);
+    }
+
+    static int AlignUp(int value, int alignment) => (int)(((long)value + alignment - 1) & ~(long)(alignment - 1));
+
+    void EnsureStaging(int needed)
+    {
+        if (needed <= _staging.Length) return;
+        int size = Math.Max(Math.Max(needed, 4096), _staging.Length * 2);
+        Array.Resize(ref _staging, size);
+    }
+
+    public override void UploadTexture(GpuTexture texture, PixelRect region, ReadOnlySpan<byte> data, int rowBytes)
+    {
+        ThrowIfDone();
+        ThrowIfInPass();
+        if (texture is not GlesTexture target) throw new ArgumentException("The texture belongs to a different device.", nameof(texture));
+        if (region.IsEmpty) return;
+        if (region.X < 0 || region.Y < 0 || region.Right > target.Width || region.Bottom > target.Height)
+            throw new ArgumentOutOfRangeException(nameof(region));
+        int bpp = GpuTexture.BytesPerPixel(target.Format);
+        int tight = region.Width * bpp;
+        if (rowBytes < tight) throw new ArgumentOutOfRangeException(nameof(rowBytes));
+        long needed = (long)rowBytes * (region.Height - 1) + tight;
+        if (data.Length < needed) throw new ArgumentException("Not enough pixel data for the region.", nameof(data));
+
+        var storage = GlesFormats.Storage(target.Format);
+        uint uploadFormat = GlesFormats.UploadFormat(target.Format, _device.SupportsBgraUpload);
+        bool swapBgra = GlesFormats.RequiresBgraToRgbaSwap(target.Format, _device.SupportsBgraUpload);
+
+        _gl.BindTexture(GL_TEXTURE_2D, target.Handle);
+        _gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        try
+        {
+            if (swapBgra)
+            {
+                // 没有 EXT_texture_format_BGRA8888：逐行交换 R/B 后按紧密行距上传
+                var temp = new byte[tight * region.Height];
+                for (int y = 0; y < region.Height; y++)
+                {
+                    GlesFormats.SwapRedBlue(
+                        data.Slice(y * rowBytes, tight),
+                        new Span<byte>(temp, y * tight, tight));
+                }
+                _gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+                fixed (byte* p = temp)
+                    _gl.TexSubImage2D(GL_TEXTURE_2D, 0, region.X, region.Y, region.Width, region.Height,
+                        uploadFormat, storage.Type, (IntPtr)p);
+            }
+            else if (rowBytes % bpp == 0)
+            {
+                // GL_UNPACK_ROW_LENGTH 以像素计；行距不是 bpp 的整数倍时只能重排
+                _gl.PixelStorei(GL_UNPACK_ROW_LENGTH, rowBytes / bpp);
+                fixed (byte* p = data)
+                    _gl.TexSubImage2D(GL_TEXTURE_2D, 0, region.X, region.Y, region.Width, region.Height,
+                        uploadFormat, storage.Type, (IntPtr)p);
+            }
+            else
+            {
+                var temp = new byte[tight * region.Height];
+                for (int y = 0; y < region.Height; y++)
+                    data.Slice(y * rowBytes, tight).CopyTo(new Span<byte>(temp, y * tight, tight));
+                _gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+                fixed (byte* p = temp)
+                    _gl.TexSubImage2D(GL_TEXTURE_2D, 0, region.X, region.Y, region.Width, region.Height,
+                        uploadFormat, storage.Type, (IntPtr)p);
+            }
+        }
+        finally
+        {
+            _gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            _gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            _gl.BindTexture(GL_TEXTURE_2D, 0);
+        }
+    }
+
+    public override void CopyTexture(GpuTexture source, PixelRect sourceRect, GpuTexture destination, int destinationX, int destinationY)
+    {
+        ThrowIfDone();
+        ThrowIfInPass();
+        if (source is not GlesTexture src) throw new ArgumentException("The texture belongs to a different device.", nameof(source));
+        if (destination is not GlesTexture dst) throw new ArgumentException("The texture belongs to a different device.", nameof(destination));
+        if (src.Format != dst.Format) throw new ArgumentException("Texture formats must match.", nameof(destination));
+        if (sourceRect.IsEmpty) return;
+        if (sourceRect.X < 0 || sourceRect.Y < 0 || sourceRect.Right > src.Width || sourceRect.Bottom > src.Height
+            || destinationX < 0 || destinationY < 0
+            || destinationX + sourceRect.Width > dst.Width || destinationY + sourceRect.Height > dst.Height)
+            throw new ArgumentOutOfRangeException(nameof(sourceRect));
+
+        // 逻辑行号 == FBO 行号，源 / 目标矩形都直接使用（见 GlesCoordinates）。
+        int framebuffer = src.EnsureFramebuffer();
+        _gl.BindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+        _gl.BindTexture(GL_TEXTURE_2D, dst.Handle);
+        _gl.CopyTexSubImage2D(GL_TEXTURE_2D, 0, destinationX, destinationY,
+            sourceRect.X, sourceRect.Y, sourceRect.Width, sourceRect.Height);
+        _gl.BindTexture(GL_TEXTURE_2D, 0);
+        _device.CheckGl("texture copy");
+    }
+
+    public override GpuReadback ReadTexture(GpuTexture texture, PixelRect rect)
+    {
+        ThrowIfDone();
+        ThrowIfInPass();
+        if (texture is not GlesTexture target) throw new ArgumentException("The texture belongs to a different device.", nameof(texture));
+        rect = GlesCoordinates.Readback(rect, target.Size);
+        if (rect.IsEmpty) return new GlesReadback(rect.Size, target.Format, Array.Empty<byte>());
+
+        int bpp = GpuTexture.BytesPerPixel(target.Format);
+        int rowBytes = rect.Width * bpp;
+        var data = new byte[rowBytes * rect.Height];
+        var rgba = new byte[rect.Width * rect.Height * 4];
+
+        _gl.GetError(); // 清掉与本次读取无关的陈旧错误
+        int framebuffer = target.EnsureFramebuffer();
+        _gl.BindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+        _gl.PixelStorei(GL_PACK_ALIGNMENT, 1);
+        _gl.PixelStorei(GL_PACK_ROW_LENGTH, 0);
+        try
+        {
+            fixed (byte* p = rgba)
+                _gl.ReadPixels(rect.X, rect.Y, rect.Width, rect.Height, GL_RGBA, GL_UNSIGNED_BYTE, (IntPtr)p);
+
+            uint error = _gl.GetError();
+            if (error == GL_CONTEXT_LOST)
+            {
+                _device.MarkLost();
+                throw new GpuException("The OpenGL ES context was lost during texture readback.");
+            }
+            if (error != GL_NO_ERROR)
+            {
+                // 有的实现只接受 GL_IMPLEMENTATION_COLOR_READ_FORMAT。BGRA 时重读一次并交换 R/B。
+                _gl.GetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, out int implementationFormat);
+                if (implementationFormat == (int)GL_BGRA_EXT)
+                {
+                    fixed (byte* p = rgba)
+                        _gl.ReadPixels(rect.X, rect.Y, rect.Width, rect.Height, GL_BGRA_EXT, GL_UNSIGNED_BYTE, (IntPtr)p);
+                    uint retry = _gl.GetError();
+                    if (retry != GL_NO_ERROR) throw new GpuException($"glReadPixels failed (0x{retry:X4}).");
+                    for (int i = 0; i + 3 < rgba.Length; i += 4)
+                        (rgba[i], rgba[i + 2]) = (rgba[i + 2], rgba[i]);
+                }
+                else
+                {
+                    throw new GpuException($"glReadPixels failed (0x{error:X4}; implementation format 0x{implementationFormat:X4}).");
+                }
+            }
+
+            for (int y = 0; y < rect.Height; y++)
+            {
+                GlesFormats.ConvertReadbackRow(
+                    new ReadOnlySpan<byte>(rgba, y * rect.Width * 4, rect.Width * 4),
+                    new Span<byte>(data, y * rowBytes, rowBytes),
+                    rect.Width, target.Format);
+            }
+        }
+        finally
+        {
+            _gl.PixelStorei(GL_PACK_ALIGNMENT, 4);
+        }
+        return new GlesReadback(rect.Size, target.Format, data);
+    }
+
+    public override GpuRenderPass BeginRenderPass(in GpuRenderPassDesc desc)
+    {
+        ThrowIfDone();
+        ThrowIfInPass();
+        if (desc.Target is not GlesTexture target) throw new ArgumentException("The texture belongs to a different device.", nameof(desc));
+        if ((target.Usage & GpuTextureUsage.RenderTarget) == 0)
+            throw new ArgumentException("The texture is not a render target.", nameof(desc));
+
+        int framebuffer = target.EnsureFramebuffer();
+        _gl.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        _gl.Viewport(0, 0, target.Width, target.Height);
+        _gl.Enable(GL_SCISSOR_TEST);
+        _gl.Scissor(0, 0, target.Width, target.Height);
+        _gl.Disable(GL_DEPTH_TEST);
+        _gl.Disable(GL_CULL_FACE);
+        _gl.Disable(GL_STENCIL_TEST);
+        _gl.Disable(GL_DITHER);
+        _gl.ColorMask(255, 255, 255, 255);
+
+        if (desc.Load != GpuLoadAction.Load)
+        {
+            // Clear 用预乘色；DontCare 的内容未定义，清成透明黑最便宜且确定。
+            float a = desc.Load == GpuLoadAction.Clear ? Clamp01(desc.ClearColor.A) : 0f;
+            float r = desc.Load == GpuLoadAction.Clear ? Clamp01(desc.ClearColor.R) * a : 0f;
+            float g = desc.Load == GpuLoadAction.Clear ? Clamp01(desc.ClearColor.G) * a : 0f;
+            float b = desc.Load == GpuLoadAction.Clear ? Clamp01(desc.ClearColor.B) * a : 0f;
+            _gl.ClearColor(r, g, b, a);
+            _gl.Clear(GL_COLOR_BUFFER_BIT);
+        }
+
+        _instanceRange = default;
+        _pass = new GlesRenderPass(this, target);
+        return _pass;
+    }
+
+    static float Clamp01(float v) => v < 0 ? 0 : v > 1 ? 1 : v;
+
+    internal void PassEnded(GlesRenderPass pass)
+    {
+        if (ReferenceEquals(_pass, pass)) _pass = null;
+    }
+
+    public override void Present(GpuSwapchain swapchain)
+    {
+        ThrowIfDone();
+        if (swapchain is not GlesSwapchain gles) throw new ArgumentException("The swapchain belongs to a different device.", nameof(swapchain));
+        _present = gles;
+    }
+
+    public override GpuSubmission Submit()
+    {
+        ThrowIfDone();
+        if (_pass is not null)
+        {
+            _pass.End();
+            _pass = null;
+        }
+        if (_present is { } swapchain) PresentToWindow(swapchain);
+        _gl.Flush();
+        IntPtr fence = _gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        _done = true;
+        ReleaseGlObjects();
+        var submission = new GlesSubmission(_device, _gl, fence);
+        _device.Track(submission);
+        return submission;
+    }
+
+    /// <summary>把本帧的交换链纹理画进默认帧缓冲（上下翻转）并 <c>eglSwapBuffers</c>。</summary>
+    void PresentToWindow(GlesSwapchain swapchain)
+    {
+        var texture = swapchain.CurrentTexture;
+        if (texture is null || !swapchain.IsValid) return;
+
+        _device.MakeWindowCurrent(swapchain.EglSurface);
+        try
+        {
+            _gl.Disable(GL_SCISSOR_TEST);
+            _gl.ColorMask(255, 255, 255, 255);
+            int framebuffer = texture.EnsureFramebuffer();
+            _gl.BindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+            _gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+            var src = GlesCoordinates.PresentBlitSource(texture.Width, texture.Height);
+            var dst = GlesCoordinates.PresentBlitDestination(texture.Width, texture.Height);
+            _gl.BlitFramebuffer(src.X0, src.Y0, src.X1, src.Y1, dst.X0, dst.Y0, dst.X1, dst.Y1,
+                GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            _gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+            swapchain.ApplySwapInterval();
+            _device.SwapBuffers(swapchain.EglSurface);
+        }
+        finally
+        {
+            _device.RestoreOffscreen();
+        }
+    }
+
+    internal void OnInstanceBuffer(in GpuBufferRange range)
+    {
+        if (range.Buffer is null) throw new ArgumentException("The buffer range has no buffer.", nameof(range));
+        if (range.Buffer is not GlesUploadBuffer)
+            throw new ArgumentException("The buffer was not created by this command list.", nameof(range));
+        SyncStaging();
+        _instanceRange = range;
+    }
+
+    internal void OnClipBuffer(in GpuBufferRange range)
+    {
+        if (range.Buffer is null || range.Length < GpuClipShape.SizeInBytes)
+        {
+            return;   // 没有裁剪形状：绘制时绑定占位纹理
+        }
+        if (_instanceRange.Buffer == range.Buffer && _instanceRange.Offset == range.Offset && _instanceRange.Length == range.Length)
+        {
+            // 编码器在没有裁剪形状时把实例缓冲当作占位绑定（着色器不会读取）
+            return;
+        }
+        SyncStaging();
+        int count = range.Length / GpuClipShape.SizeInBytes;
+        UploadClipShapes(range.Offset, count);
+    }
+
+    void UploadClipShapes(int offset, int count)
+    {
+        if (count <= 0) return;
+        if (_clipTexture == 0)
+        {
+            _gl.GenTextures(1, out _clipTexture);
+            _gl.BindTexture(GL_TEXTURE_2D, _clipTexture);
+            _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
+            _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
+            _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (int)GL_CLAMP_TO_EDGE);
+            _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (int)GL_CLAMP_TO_EDGE);
+        }
+        else
+        {
+            _gl.BindTexture(GL_TEXTURE_2D, _clipTexture);
+        }
+        fixed (byte* p = _staging)
+        {
+            IntPtr data = (IntPtr)(p + offset);
+            if (count != _clipTextureHeight)
+            {
+                // 每个 GpuClipShape = 4 个连续的 RGBA32F 纹素；纹理宽 4、高 = 形状数
+                _gl.TexImage2D(GL_TEXTURE_2D, 0, (int)GL_RGBA32F, GlesShaders.ClipShapeTexels, count, 0,
+                    GL_RGBA, GL_FLOAT, data);
+                _clipTextureHeight = count;
+            }
+            else
+            {
+                _gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GlesShaders.ClipShapeTexels, count,
+                    GL_RGBA, GL_FLOAT, data);
+            }
+        }
+        _gl.BindTexture(GL_TEXTURE_2D, 0);
+        _device.CheckGl("clip shape upload");
+    }
+
+    void SyncStaging()
+    {
+        if (_staged <= _uploaded) return;
+        if (_glBuffer == 0 || _glCapacity < _staged)
+        {
+            int capacity = Math.Max(_staged, 4096);
+            if (_glBuffer == 0) _gl.GenBuffers(1, out _glBuffer);
+            _gl.BindBuffer(GL_ARRAY_BUFFER, _glBuffer);
+            _gl.BufferData(GL_ARRAY_BUFFER, (IntPtr)capacity, IntPtr.Zero, GL_STREAM_DRAW);
+            _glCapacity = capacity;
+            _uploaded = 0;
+        }
+        _gl.BindBuffer(GL_ARRAY_BUFFER, _glBuffer);
+        fixed (byte* p = _staging)
+            _gl.BufferSubData(GL_ARRAY_BUFFER, (IntPtr)_uploaded, (IntPtr)(_staged - _uploaded), (IntPtr)(p + _uploaded));
+        _uploaded = _staged;
+    }
+
+    internal void BindInstanceAttributes(int firstInstance)
+    {
+        if (_instanceRange.Buffer is null || _glBuffer == 0)
+            throw new InvalidOperationException("Bind the instance buffer (slot 0) before drawing.");
+        EnsureVertexArray();
+        _gl.BindVertexArray(_vertexArray);
+        _gl.BindBuffer(GL_ARRAY_BUFFER, _glBuffer);
+        int offset = GlesCoordinates.FirstInstanceByteOffset(_instanceRange.Offset, firstInstance);
+        int stride = GlesShaders.InstanceStride;
+        for (uint location = 0; location < 10; location++)
+        {
+            _gl.VertexAttribPointer(location, 4, GL_FLOAT, 0, stride, (IntPtr)(offset + (int)location * 16));
+            _gl.VertexAttribDivisor(location, 1);
+            _gl.EnableVertexAttribArray(location);
+        }
+        // 第 11 个属性是 uint4 Kinds，必须用整型属性指针
+        _gl.VertexAttribIPointer(10u, 4, GL_UNSIGNED_INT, stride, (IntPtr)(offset + 160));
+        _gl.VertexAttribDivisor(10u, 1);
+        _gl.EnableVertexAttribArray(10u);
+    }
+
+    void EnsureVertexArray()
+    {
+        if (_vertexArray != 0) return;
+        _gl.GenVertexArrays(1, out _vertexArray);
+    }
+
+    internal void BindClipShapeTexture()
+    {
+        uint unit = GL_TEXTURE0 + 4u;
+        _gl.ActiveTexture(unit);
+        _gl.BindTexture(GL_TEXTURE_2D, _clipTexture != 0 ? _clipTexture : _device.ClipPlaceholderTexture);
+        _gl.BindSampler(4, _device.Sampler(GpuSamplerFilter.Nearest));
+        _gl.ActiveTexture(GL_TEXTURE0);
+    }
+
+    internal void Draw(int vertexCount, int instanceCount, int firstInstance)
+    {
+        if (vertexCount <= 0 || instanceCount <= 0) return;
+        BindInstanceAttributes(firstInstance);
+        BindClipShapeTexture();
+        _gl.DrawArraysInstanced(GL_TRIANGLE_STRIP, 0, vertexCount, instanceCount);
+    }
+
+    internal void SetUniformBytes(ReadOnlySpan<byte> data)
+    {
+        _gl.BindBuffer(GL_UNIFORM_BUFFER, _device.UniformBuffer);
+        fixed (byte* p = data)
+            _gl.BufferSubData(GL_UNIFORM_BUFFER, IntPtr.Zero, (IntPtr)data.Length, (IntPtr)p);
+    }
+
+    internal void UsePipeline(GpuBlendState blend)
+    {
+        var state = GlesFormats.Blend(blend);
+        _gl.UseProgram(_device.Program);
+        if (state.Enabled)
+        {
+            _gl.Enable(GL_BLEND);
+            _gl.BlendEquation(state.Equation);
+            _gl.BlendFuncSeparate(state.SourceRgb, state.DestinationRgb, state.SourceAlpha, state.DestinationAlpha);
+        }
+        else
+        {
+            _gl.Disable(GL_BLEND);
+        }
+    }
+
+    internal Interop.GlesApi Gl => _gl;
+
+    internal int DeviceSampler(GpuSamplerFilter filter) => _device.Sampler(filter);
+
+    void ReleaseGlObjects()
+    {
+        if (_vertexArray != 0)
+        {
+            int vao = _vertexArray;
+            _gl.DeleteVertexArrays(1, ref vao);
+            _vertexArray = 0;
+        }
+        if (_glBuffer != 0)
+        {
+            int buffer = _glBuffer;
+            _gl.DeleteBuffers(1, ref buffer);
+            _glBuffer = 0;
+            _glCapacity = 0;
+        }
+        if (_clipTexture != 0)
+        {
+            int texture = _clipTexture;
+            _gl.DeleteTextures(1, ref texture);
+            _clipTexture = 0;
+            _clipTextureHeight = 0;
+        }
+        _uploaded = 0;
+    }
+
+    void ThrowIfDone()
+    {
+        if (_done) throw new InvalidOperationException("The command list has already been submitted or disposed.");
+    }
+
+    void ThrowIfInPass()
+    {
+        if (_pass is not null) throw new InvalidOperationException("This operation is not allowed while a render pass is open.");
+    }
+
+    public override void Dispose()
+    {
+        if (_done) return;
+        _done = true;
+        _pass = null;
+        // 立即模式：已录制的 GL 命令无法撤回，只释放本列表自己的上传资源（GL 推迟到使用它的命令完成）
+        ReleaseGlObjects();
+    }
+}
+
+/// <summary>渲染通道中的绘制命令。状态直接施加到当前上下文，命令按调用顺序进入 GL 命令流。</summary>
+internal sealed class GlesRenderPass : GpuRenderPass
+{
+    readonly GlesCommandList _owner;
+    readonly GlesTexture _target;
+    bool _ended;
+
+    public GlesRenderPass(GlesCommandList owner, GlesTexture target)
+    {
+        _owner = owner;
+        _target = target;
+    }
+
+    public override GpuTexture Target => _target;
+
+    void ThrowIfEnded()
+    {
+        if (_ended) throw new InvalidOperationException("The render pass has ended.");
+    }
+
+    public override void SetPipeline(GpuPipelineKind kind, GpuBlendState blend)
+    {
+        ThrowIfEnded();
+        if (kind != GpuPipelineKind.Quad)
+            throw new NotSupportedException($"The GLES backend does not implement the {kind} pipeline.");
+        _owner.UsePipeline(blend);
+    }
+
+    public override void SetScissor(PixelRect rect)
+    {
+        ThrowIfEnded();
+        rect = GlesCoordinates.Scissor(rect, _target.Size);
+        _owner.Gl.Scissor(rect.X, rect.Y, rect.Width, rect.Height);
+    }
+
+    public override void SetTexture(int slot, GpuTexture texture, GpuSamplerFilter filter = GpuSamplerFilter.Nearest)
+    {
+        ThrowIfEnded();
+        if (slot < 0 || slot >= 4) throw new ArgumentOutOfRangeException(nameof(slot), "The quad pipeline has texture slots 0..3.");
+        if (texture is not GlesTexture gles) throw new ArgumentException("The texture belongs to a different device.", nameof(texture));
+        var gl = _owner.Gl;
+        gl.ActiveTexture(GL_TEXTURE0 + (uint)slot);
+        gl.BindTexture(GL_TEXTURE_2D, gles.Handle);
+        gl.BindSampler((uint)slot, _owner.DeviceSampler(filter));
+    }
+
+    public override void SetBuffer(int slot, in GpuBufferRange range)
+    {
+        ThrowIfEnded();
+        if (slot == GpuQuadUniforms.InstanceSlot)
+        {
+            _owner.OnInstanceBuffer(range);
+            return;
+        }
+        if (slot == GpuQuadUniforms.ClipShapeSlot)
+        {
+            _owner.OnClipBuffer(range);
+            return;
+        }
+        throw new NotSupportedException($"The GLES backend does not have a buffer slot {slot}.");
+    }
+
+    public override void SetUniforms(int slot, ReadOnlySpan<byte> data)
+    {
+        ThrowIfEnded();
+        if (slot != GpuQuadUniforms.Slot)
+            throw new NotSupportedException($"The GLES backend does not have a uniform slot {slot}.");
+        if (data.Length > 4096) throw new ArgumentOutOfRangeException(nameof(data), "Uniform data is limited to 4 KB.");
+        _owner.SetUniformBytes(data);
+    }
+
+    public override void DrawInstanced(int vertexCount, int instanceCount, int firstInstance)
+    {
+        ThrowIfEnded();
+        _owner.Draw(vertexCount, instanceCount, firstInstance);
+    }
+
+    public override void End()
+    {
+        if (_ended) return;
+        _ended = true;
+        _owner.PassEnded(this);
+    }
+}
+
+/// <summary>一次提交的完成状态：GL fence（<c>glFenceSync</c> / <c>glClientWaitSync</c>）。GPU 计时不可用。</summary>
+internal sealed class GlesSubmission : GpuSubmission
+{
+    readonly GlesDevice _device;
+    readonly Interop.GlesApi _gl;
+    IntPtr _fence;
+    bool _finished;
+
+    public GlesSubmission(GlesDevice device, Interop.GlesApi gl, IntPtr fence)
+    {
+        _device = device;
+        _gl = gl;
+        _fence = fence;
+    }
+
+    public override bool IsCompleted
+    {
+        get
+        {
+            if (_finished) return true;
+            if (_fence == IntPtr.Zero) { Complete(); return true; }
+            uint status = _gl.ClientWaitSync(_fence, 0, 0);
+            if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED || status == GL_WAIT_FAILED)
+            {
+                Complete();
+                return true;
+            }
+            return false;
+        }
+    }
+
+    public override TimeSpan? GpuTime => null;
+
+    public override void Wait() => WaitNoThrow();
+
+    internal void WaitNoThrow()
+    {
+        if (_finished) return;
+        if (_fence == IntPtr.Zero) { Complete(); return; }
+        while (true)
+        {
+            uint status = _gl.ClientWaitSync(_fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1_000_000_000UL);
+            if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED || status == GL_WAIT_FAILED)
+            {
+                Complete();
+                return;
+            }
+            if (_device.Disposed) { Complete(); return; }
+        }
+    }
+
+    /// <summary>释放 fence；可重复调用。</summary>
+    internal void Finish() => Complete();
+
+    void Complete()
+    {
+        if (_finished) return;
+        _finished = true;
+        if (_fence != IntPtr.Zero)
+        {
+            if (!_device.Disposed) _gl.DeleteSync(_fence);
+            _fence = IntPtr.Zero;
+        }
+    }
+}
+
+/// <summary>一次纹理回读的结果（CPU 侧紧密缓冲，行序与逻辑像素从上到下一致）。</summary>
+internal sealed class GlesReadback : GpuReadback
+{
+    byte[] _data;
+
+    public GlesReadback(PixelSize size, GpuTextureFormat format, byte[] data) : base(size, format) => _data = data;
+
+    public override void CopyTo(Span<byte> destination, int destinationRowBytes)
+    {
+        if (Size.IsEmpty) return;
+        if (_data.Length == 0) throw new ObjectDisposedException(nameof(GlesReadback));
+        int rowBytes = RowBytes;
+        if (destinationRowBytes < rowBytes) throw new ArgumentOutOfRangeException(nameof(destinationRowBytes));
+        if (destination.Length < (long)destinationRowBytes * (Size.Height - 1) + rowBytes)
+            throw new ArgumentException("Destination is too small.", nameof(destination));
+        for (int y = 0; y < Size.Height; y++)
+            new ReadOnlySpan<byte>(_data, y * rowBytes, rowBytes)
+                .CopyTo(destination.Slice(y * destinationRowBytes, rowBytes));
+    }
+
+    public override void Dispose() => _data = Array.Empty<byte>();
+}

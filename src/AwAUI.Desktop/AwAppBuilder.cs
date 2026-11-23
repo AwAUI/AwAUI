@@ -78,6 +78,26 @@ public sealed class AwAppBuilder : IDisposable
         return this;
     }
 
+    /// <summary>
+    /// 使用目标平台的 GPU 渲染后端（可选，默认仍是软件渲染）：Windows → Direct3D 11，macOS → Metal，Linux → OpenGL ES 3（EGL）。
+    /// 设备不可用（没有驱动、远程会话、环境变量禁用）时各后端自己退回软件渲染，所以调用总是成功；
+    /// 运行中设备丢失同样退回软件渲染。裁剪 / NativeAOT 下不调用本方法就不会带上 GPU 后端的代码。
+    /// </summary>
+    public AwAppBuilder UseGpuRenderer()
+    {
+        ThrowIfDisposed();
+#if AWAUI_DESKTOP_WIN32
+        ReplaceOwnedRenderer(AwAUI.Rhi.D3D11.D3D11Renderer.Create(preferGpu: true));
+#elif AWAUI_DESKTOP_MACOS
+        ReplaceOwnedRenderer(AwAUI.Rhi.Metal.MetalRenderer.Create(preferGpu: true));
+#elif AWAUI_DESKTOP_X11
+        ReplaceOwnedRenderer(AwAUI.Rhi.Gles.GlesRenderer.Create(preferGpu: true));
+#else
+        ReplaceOwnedRenderer(new SoftwareRenderBackend());
+#endif
+        return this;
+    }
+
     /// <summary>使用调用方提供的渲染后端（GPU 后端等）；构建器不负责释放它。</summary>
     public AwAppBuilder UseRenderer(RenderBackend renderer)
     {

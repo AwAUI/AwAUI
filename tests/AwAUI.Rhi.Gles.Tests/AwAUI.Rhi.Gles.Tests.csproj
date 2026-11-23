@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    目标框架由 build/Tests.props 提供（与 AwAUI.Rhi.Metal.Tests 相同的导入方式）：
+    GLES 的纯逻辑测试（着色器源码、格式 / 混合映射、坐标换算、EGL 属性列表）在任何系统上运行；
+    需要真实 EGL + OpenGL ES 3.0 的冒烟测试在没有设备时以明确的原因跳过（macOS 上总是跳过）。
+    不在此处硬编码 TargetFrameworks，以免与共享的测试目标框架（Windows 上额外包含 net48）不一致。
+  -->
+  <Import Project="$(RepoRoot)build/Tests.props" />
+  <ItemGroup>
+    <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" />
+    <!-- RHI 抽象与软件后端 -->
+    <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
+  </ItemGroup>
+</Project>
