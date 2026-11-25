@@ -11,7 +11,7 @@ namespace AwAUI.Controls;
 public sealed partial class Expander : ContentControl
 {
     protected override string GlobalStyleSheet => """
-        @layer aw-disclosure-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-expander > [part="header"] > [part="indicator"]) {
             width: 9px;
             height: 6px;
@@ -110,7 +110,7 @@ public sealed partial class Expander : ContentControl
 public sealed partial class Flyout : ContentControl
 {
     protected override string GlobalStyleSheet => """
-        @layer aw-disclosure-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-flyout) { display: inline-block; }
           :where(.aw-flyout-content) {
             max-width: calc(100vw - 16px);
@@ -190,7 +190,7 @@ public sealed partial class Flyout : ContentControl
 public sealed partial class DialogHost : ContentControl
 {
     protected override string GlobalStyleSheet => """
-        @layer aw-disclosure-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-dialog-host) { display: inline-block; }
           :where(.aw-dialog-overlay) {
             position: fixed;

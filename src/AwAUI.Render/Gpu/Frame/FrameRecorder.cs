@@ -262,7 +262,8 @@ internal sealed partial class FrameRecorder
                 case DrawOp.Translate:
                 {
                     var c = reader.Read<TranslateCmd>();
-                    _state = _state.With(Matrix3x2.CreateTranslation(c.Dx, c.Dy) * _state.Ctm);
+                    // 与软件光栅器相同的平移累加（MatrixExtensions.PreTranslate）
+                    _state = _state.With(_state.Ctm.PreTranslate(c.Dx, c.Dy));
                     break;
                 }
                 case DrawOp.Transform:
@@ -605,10 +606,15 @@ internal sealed partial class FrameRecorder
                 break;
             }
             case ConicGradientBrush con:
+            {
+                // Extra.xy：转数 → t 的仿射参数（与软件后端相同，见 ConicGradientBrush.SweepParameters）；t 再按扩展模式映射
+                con.SweepParameters(out float bias, out float sweepScale);
                 q.Paint0 = new Vector4(inv.M11, inv.M21, inv.M31 - con.Center.X, row);
                 q.Paint1 = new Vector4(inv.M12, inv.M22, inv.M32 - con.Center.Y, con.StartAngle);
-                q.Kinds.Paint = QuadPaint.Conic;
+                q.Extra = new Vector4(bias, sweepScale, 0, 0);
+                q.Kinds.Paint = QuadPaint.Conic | spread;
                 break;
+            }
             default:
                 q.Paint0 = new Vector4(0, 0, 1, row);
                 q.Kinds.Paint = QuadPaint.Linear;
@@ -903,6 +909,7 @@ internal sealed partial class FrameRecorder
             Degrade("Box shadow with non-finite parameters ignored.");
             return;
         }
+        if (!(c.Color.A > 0)) return;
         var ctm = _state.Ctm;
         if (!IsPositiveScaleTranslate(ctm))
         {

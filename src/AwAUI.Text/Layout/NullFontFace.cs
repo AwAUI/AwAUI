@@ -49,19 +49,41 @@ sealed class NullFontFace : FontFace
     public override IReadOnlyList<VariationAxis> Axes => Array.Empty<VariationAxis>();
 }
 
-/// <summary>可按引用访问元素的增长数组（避免 List 的结构体副本）。</summary>
+/// <summary>
+/// 可按引用访问元素的增长数组（避免 List 的结构体副本）。按需分配：从 1 项起倍增（段落多数只有一行、一个行片段，
+/// 原来固定预分配 8 项，一行的段落白占 7 项）。
+/// </summary>
 sealed class ValueList<T>
 {
-    T[] _items = new T[8];
+    T[] _items = Array.Empty<T>();
 
     public int Count { get; private set; }
+
+    /// <summary>已分配的容量。</summary>
+    public int Capacity => _items.Length;
 
     public ref T this[int index] => ref _items[index];
 
     public void Add(in T item)
     {
-        if (Count == _items.Length) Array.Resize(ref _items, _items.Length * 2);
+        if (Count == _items.Length) Array.Resize(ref _items, _items.Length == 0 ? 1 : _items.Length * 2);
         _items[Count++] = item;
+    }
+
+    /// <summary>
+    /// 清空并按预计的元素数 <paramref name="expected"/> 准备容量：容量不足、或超过预计数的两倍时换成恰好的大小（旧内容不保留），
+    /// 否则沿用。用于每次重新生成全部内容、且事先知道（或能估计）元素数的列表。
+    /// </summary>
+    public void Reset(int expected)
+    {
+        Count = 0;
+        if (_items.Length < expected || _items.Length > 2 * Math.Max(1, expected)) _items = expected == 0 ? Array.Empty<T>() : new T[expected];
+    }
+
+    /// <summary>容量超过元素数的两倍时缩小到恰好（列表常驻、内容不再增长时调用）。</summary>
+    public void TrimExcess()
+    {
+        if (_items.Length > 1 && Count * 2 < _items.Length) Array.Resize(ref _items, Count);
     }
 
     public void Clear() => Count = 0;

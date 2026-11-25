@@ -238,7 +238,7 @@ public sealed partial class NumericUpDown : Control
 static class NumericUpDownStyles
 {
     internal const string StyleSheet = """
-        @layer aw-numeric-updown-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-numeric-updown) {
             display: inline-flex;
             flex-direction: row;

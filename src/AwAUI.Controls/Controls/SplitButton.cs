@@ -347,7 +347,7 @@ sealed class SplitButtonParts
     FocusOrigin _revealOrigin = FocusOrigin.Programmatic;
 
     internal const string StyleSheet = """
-        @layer aw-split-button-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-split-button) {
             display: inline-flex;
             flex-direction: row;

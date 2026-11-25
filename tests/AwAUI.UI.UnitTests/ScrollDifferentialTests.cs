@@ -56,9 +56,33 @@ public partial class ScrollDifferentialTests
 
     public static IEnumerable<object[]> Seeds()
     {
+        // AWAUI_SCROLL_DIFF_SEED=n 只跑一个种子（复现；带效果的变体内部再加 1000，即报错里的种子减去 1000）
+        if (int.TryParse(Environment.GetEnvironmentVariable("AWAUI_SCROLL_DIFF_SEED"), out int only) && only >= 0)
+        {
+            yield return new object[] { only, ScaleOf(only) };
+            yield break;
+        }
         int n = int.TryParse(Environment.GetEnvironmentVariable("AWAUI_SCROLL_DIFF_SEEDS"), out var v) && v > 0 ? v : 12;
-        for (int i = 0; i < n; i++) yield return new object[] { i, i % 3 == 0 ? 1.0 : i % 3 == 1 ? 1.5 : 2.0 };
+        for (int i = 0; i < n; i++) yield return new object[] { i, ScaleOf(i) };
     }
+
+    /// <summary>两帧 RGBA 像素不同之处的设备像素包围盒（失败信息用）。</summary>
+    static string DiffBounds(byte[] a, byte[] b, int width)
+    {
+        int x0 = int.MaxValue, y0 = int.MaxValue, x1 = -1, y1 = -1;
+        for (int i = 0; i + 3 < a.Length; i += 4)
+        {
+            if (a[i] == b[i] && a[i + 1] == b[i + 1] && a[i + 2] == b[i + 2] && a[i + 3] == b[i + 3]) continue;
+            int x = i / 4 % width, y = i / 4 / width;
+            x0 = Math.Min(x0, x);
+            y0 = Math.Min(y0, y);
+            x1 = Math.Max(x1, x);
+            y1 = Math.Max(y1, y);
+        }
+        return x1 < 0 ? "none" : $"[{x0}, {y0}, {x1 - x0 + 1}x{y1 - y0 + 1}]";
+    }
+
+    static double ScaleOf(int seed) => seed % 3 == 0 ? 1.0 : seed % 3 == 1 ? 1.5 : 2.0;
 
     [Theory]
     [MemberData(nameof(Seeds))]
@@ -202,7 +226,8 @@ public partial class ScrollDifferentialTests
             if (!pa.AsSpan().SequenceEqual(pb))
             {
                 bool rasterOk = FullRaster(a.Host).AsSpan().SequenceEqual(pb);
-                Assert.Fail($"seed {seed} scale {scale} step {step}: pixels differ ({(rasterOk ? "damage too small" : "stale cache")}), damage {a.Host.LastDamage}\n" + string.Join("\n", log));
+                Assert.Fail($"seed {seed} scale {scale} step {step}: pixels differ ({(rasterOk ? "damage too small" : "stale cache")}), damage {a.Host.LastDamage}, differing pixels {DiffBounds(pa, pb, (int)Math.Round(260 * scale))}\n"
+                    + string.Join("\n", log));
             }
             for (int y = 3; y < 220; y += 13)
             for (int x = 3; x < 260; x += 11)

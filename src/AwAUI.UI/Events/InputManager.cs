@@ -26,6 +26,7 @@ public sealed partial class InputManager
     readonly Dictionary<long, Element> _pressTargets = new();
     readonly Dictionary<long, ActivePointerInfo> _activePointers = new();
     readonly List<Element> _path = new();
+    readonly List<Element> _entering = new();
     readonly GestureArenaManager _gestures;
     Element? _hover;
     Element? _active;
@@ -201,8 +202,8 @@ public sealed partial class InputManager
                     if (target is not null) DispatchPointerEvent(target, "pointermove", EventKind.PointerMove, EventKind.PointerMoveCapture, raw);
                     TextPointerMove(raw);
                     _root.Selection.PointerMove(raw);
-                    // 手势竞技场观察全部存活识别器（指针捕获不改变竞技场的路由）
-                    _gestures.PointerMove(CreatePointerEvent("pointermove", raw, bubbles: true));
+                    // 手势竞技场观察全部存活识别器（指针捕获不改变竞技场的路由）；没有跟踪该指针时不创建事件
+                    if (_gestures.IsTracking(raw.PointerId)) _gestures.PointerMove(CreatePointerEvent("pointermove", raw, bubbles: true));
                     break;
 
                 case RawPointerEventType.Down:
@@ -530,8 +531,20 @@ public sealed partial class InputManager
 
     bool DispatchPointerEvent(Element target, string type, EventKind kind, EventKind? capture, in RawPointerEvent raw)
     {
+        // 传播路径上没有任何处理器时（例如大多数 pointermove）不创建事件：结果等同于「默认动作未被阻止」
+        if (!HasHandlerOnPath(target, kind, capture)) return true;
         var e = CreatePointerEvent(type, raw, bubbles: true);
         return Dispatch(target, e, kind, capture);
+    }
+
+    static bool HasHandlerOnPath(Element target, EventKind kind, EventKind? capture)
+    {
+        for (var el = target; el is not null; el = el.Parent)
+        {
+            if (el.GetHandler(kind) is not null) return true;
+            if (capture is { } ck && el.GetHandler(ck) is not null) return true;
+        }
+        return false;
     }
 
     static PointerEvent CreatePointerEvent(string type, in RawPointerEvent raw, bool bubbles) => new(type, bubbles)
@@ -559,18 +572,29 @@ public sealed partial class InputManager
         if (ReferenceEquals(old, hit)) return;
         var lca = CommonAncestor(old, hit);
         _hover = hit;
+        // pointerleave / pointerenter 不冒泡、没有捕获阶段：只有元素自身的处理器会被调用，没有处理器就不必创建事件
         for (var e = old; e is not null && !ReferenceEquals(e, lca); e = e.Parent)
         {
             e.SetState(PseudoStates.Hover, false);
-            Dispatch(e, CreatePointerEvent("pointerleave", raw, bubbles: false), EventKind.PointerLeave, null);
+            if (e.GetHandler(EventKind.PointerLeave) is not null)
+                Dispatch(e, CreatePointerEvent("pointerleave", raw, bubbles: false), EventKind.PointerLeave, null);
         }
-        var entering = new List<Element>();
-        for (var e = hit; e is not null && !ReferenceEquals(e, lca); e = e.Parent) entering.Add(e);
-        for (int i = entering.Count - 1; i >= 0; i--)
+        // 复用暂存列表；处理器里重入 UpdateHover 时列表非空，退回新建
+        var entering = _entering.Count == 0 ? _entering : new List<Element>();
+        try
         {
-            var e = entering[i];
-            e.SetState(PseudoStates.Hover, true);
-            Dispatch(e, CreatePointerEvent("pointerenter", raw, bubbles: false), EventKind.PointerEnter, null);
+            for (var e = hit; e is not null && !ReferenceEquals(e, lca); e = e.Parent) entering.Add(e);
+            for (int i = entering.Count - 1; i >= 0; i--)
+            {
+                var e = entering[i];
+                e.SetState(PseudoStates.Hover, true);
+                if (e.GetHandler(EventKind.PointerEnter) is not null)
+                    Dispatch(e, CreatePointerEvent("pointerenter", raw, bubbles: false), EventKind.PointerEnter, null);
+            }
+        }
+        finally
+        {
+            entering.Clear();
         }
     }
 

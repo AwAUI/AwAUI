@@ -81,10 +81,41 @@ public class AccessibilityBridgeGatingTests
         root.Input.DispatchPointer(up, button);
         Assert.False(root.Input.HasActivePointers);
 
-        // 指针抬起后的第一帧立即补推最终状态。
+        // 抬起后的下一次布局完成立即补推最终状态。
         root.RaiseLayoutCompleted();
         Assert.Equal(2, bridge.UpdateCount);
         Assert.Equal(tree.Version, bridge.LastVersion);
+    }
+
+    [Fact]
+    public void Snapshot_factory_pulls_current_state_after_skipped_updates()
+    {
+        var root = new UIRoot();
+        root.Mount(new Lambda
+        {
+            Render = () => new Div
+            {
+                Children = { new Button { Id = "btn", Children = { "保存" } } },
+            },
+        });
+        var tree = root.Accessibility;
+        var bridge = new GatedAccessibilityBridge { AllowUpdates = false };
+        using var connection = tree.ConnectBridge(bridge);
+
+        int builds = tree.BuildCount;
+        var button = root.RootElement.ById("btn")!;
+        button.SetAttributeOverride("aria-label", "保存按钮");
+        root.RaiseLayoutCompleted();
+        Assert.Equal(builds, tree.BuildCount);
+
+        // 模拟客户端首次接入（WM_GETOBJECT）：按需拉取，补齐跳过的更新。
+        var factory = bridge.SnapshotFactory;
+        Assert.NotNull(factory);
+        var snapshot = factory!();
+
+        Assert.True(tree.BuildCount > builds);
+        Assert.Equal(tree.Version, snapshot.Version);
+        Assert.Equal("保存按钮", snapshot.Find("btn")!.Name);
     }
 
     [Fact]

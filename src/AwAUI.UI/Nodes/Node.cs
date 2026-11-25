@@ -79,6 +79,13 @@ public sealed class NodeList : IReadOnlyList<Node>
 
     public NodeList() { }
 
+    /// <summary>按给定容量创建，避免逐项加入时的多次扩容（项数已知时使用）。</summary>
+    public NodeList(int capacity)
+    {
+        if (capacity < 0) throw new ArgumentOutOfRangeException(nameof(capacity));
+        if (capacity > 0) _items = new Node[capacity];
+    }
+
     public NodeList(IEnumerable<Node?>? nodes) => AddRange(nodes);
 
     public int Count => _count;
@@ -119,7 +126,19 @@ public sealed class NodeList : IReadOnlyList<Node>
             for (int i = 0; i < n0; i++) Add(_items[i]);
             return;
         }
+        // 已知项数时一次预留，避免逐项加入时的多次扩容（null 只会让实际项数更少）
+        if (nodes is ICollection<Node?> collection && collection.Count > 0)
+            EnsureCapacity(_count + collection.Count);
         foreach (var n in nodes) Add(n);
+    }
+
+    /// <summary>容量够用时不动；不足时按需一次分配并复制已有项。</summary>
+    void EnsureCapacity(int capacity)
+    {
+        if (capacity <= _items.Length || capacity <= 0) return;
+        var items = new Node[capacity];
+        if (_count > 0) Array.Copy(_items, items, _count);
+        _items = items;
     }
 
     public Enumerator GetEnumerator() => new(this);

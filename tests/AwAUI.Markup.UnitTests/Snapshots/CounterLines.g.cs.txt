@@ -38,7 +38,7 @@ namespace MyApp
 #line 5 "CounterLines.awaui"
          Button();
 #line hidden
-                __n4.OnClick = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PointerEvent>(
+                __n4.OnClick = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PointerEvent>(ref __hs0, ref __hr0, 
 #line 5 "CounterLines.awaui"
                           Reset);
 #line hidden
@@ -74,6 +74,11 @@ namespace MyApp
         protected override void AdoptProps(global::AwAUI.UI.Component other)
         {
         }
+#nullable restore
+
+#nullable disable
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)] private global::System.Delegate __hs0;
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)] private global::System.Action<global::AwAUI.UI.PointerEvent> __hr0;
 #nullable restore
     }
 }

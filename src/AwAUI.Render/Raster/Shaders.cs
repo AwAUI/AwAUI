@@ -41,9 +41,15 @@ internal abstract class Shader
 internal sealed class SolidShader : Shader
 {
     public SolidShader(Vector4 premultiplied) => Color = premultiplied;
-    public Vector4 Color { get; }
+    public Vector4 Color { get; private set; }
     public override bool IsConstant => true;
     public override void Shade(int x, int y, Span<Vector4> destination) => destination.Fill(Color);
+
+    /// <summary>
+    /// 改写颜色。纯色填充可以复用一个实例（<see cref="RasterContext"/> 持有一个）：着色器只在当前绘制命令内被读取，
+    /// 颜色由 <c>FillSink.Reset</c> 复制一份，所以下一条命令改写它不会影响已经结束的命令。
+    /// </summary>
+    public void Set(Vector4 premultiplied) => Color = premultiplied;
 }
 
 internal sealed class GradientShader : Shader
@@ -62,20 +68,30 @@ internal sealed class GradientShader : Shader
     readonly Vector2 _center;
     readonly float _invRadius;
     readonly float _startAngle;
+    // 锥形：转数 → t 的仿射参数（见 ConicGradientBrush.SweepParameters）
+    readonly float _sweepBias, _sweepScale = 1;
     // 双点锥形（带焦点的径向渐变），见 TwoPointConical
     readonly bool _conical;
     readonly double _fx, _fy, _norm, _cdx, _cdy, _r0, _dr, _a;
+
+    // 跨帧行颜色缓存的键（色标 + 形状 + 逆变换的模板）：同一画刷的每一行只组合 y / x / count
+    readonly StopsKey _rowStops;
+    readonly GradientShape _rowShape;
 
     public GradientShader(GradientBrush brush, Matrix3x2 inverse, GradientLutCache? luts = null)
     {
         _brush = brush;
         _inverse = inverse;
         _spread = brush.Spread;
-        if (luts is not null) _lut = luts.Get(brush);
+        if (luts is not null)
+        {
+            _lut = luts.Get(brush, out _rowStops);
+        }
         else
         {
             _lut = new Vector4[LutSize];
             GradientLut.Build(brush.Stops, _lut);
+            _rowStops = new StopsKey(brush.Stops).Freeze();
         }
         switch (brush)
         {
@@ -96,9 +112,25 @@ internal sealed class GradientShader : Shader
             case ConicGradientBrush con:
                 _center = con.Center;
                 _startAngle = con.StartAngle;
+                con.SweepParameters(out _sweepBias, out _sweepScale);
                 break;
         }
+        // 缓存的键按内容比较：查找表缓存里的色标键已经冻结（没有缓存时上面自行冻结），条目不会再持有画刷。
+        // 形状与逆变换之外，求值只依赖色标（经查找表）与展开模式，三者都在键里。
+        _rowShape = brush switch
+        {
+            LinearGradientBrush => GradientShape.Linear(_start.X, _start.Y, _axis.X, _axis.Y, _spread),
+            RadialGradientBrush when _conical => GradientShape.Conical(_fx, _fy, _norm, _cdx, _cdy, _r0, _dr, _a, _spread),
+            RadialGradientBrush => GradientShape.Radial(_center.X, _center.Y, _invRadius, _spread),
+            _ => GradientShape.Conic(_center.X, _center.Y, _startAngle, _sweepBias, _sweepScale, _spread),
+        };
     }
+
+    /// <summary>
+    /// 行 (y, x..x+count) 的缓存键。行颜色只取决于键里的内容：色标、形状、逆变换与像素坐标。
+    /// </summary>
+    internal GradientRowKey CreateRowKey(int y, int x, int count, bool bgra) =>
+        new(_rowStops, _rowShape, _inverse, y, x, count, bgra);
 
     /// <summary>
     /// 双点锥形渐变的归一化参数（GPU 后端用同一组参数，见 <c>QuadPaint.TwoPointConical</c>）：以焦点为原点、长度除以
@@ -149,7 +181,9 @@ internal sealed class GradientShader : Shader
         return double.NaN;
     }
 
-    float[] _t = Array.Empty<float>();
+    // 整行渐变参数 t 的复用缓冲（按线程）。Shade 是同步的、不会重入：同一线程上一次只服务一个着色器的一行，
+    // 不同 RasterContext（不同线程）各用各的。逐命令新建的 GradientShader 因此不再各自分配一份行缓冲。
+    [ThreadStatic] static float[]? _tScratch;
 
     /// <summary>
     /// 先求整行的渐变参数 t（线性与径向走 <see cref="Kernels"/> 的三档内核），再查表插值。
@@ -159,8 +193,9 @@ internal sealed class GradientShader : Shader
     public override void Shade(int x, int y, Span<Vector4> destination)
     {
         int n = destination.Length;
-        if (_t.Length < n) _t = new float[Math.Max(n, 64)];
-        var t = new Span<float>(_t, 0, n);
+        var scratch = _tScratch;
+        if (scratch is null || scratch.Length < n) _tScratch = scratch = new float[Math.Max(n, 64)];
+        var t = new Span<float>(scratch, 0, n);
         // 本行第 0 列像素中心；第 c 列为 p + c·step（c 为绝对列号）。按绝对列号求值使每个像素的结果与行从哪一列开始
         // （裁剪区、去掉零覆盖之后的起点）无关
         var p = Vector2.Transform(new Vector2(0.5f, y + 0.5f), _inverse);
@@ -200,7 +235,7 @@ internal sealed class GradientShader : Shader
                     float a = MathF.Atan2(dy, dx) - _startAngle;
                     a %= 2 * MathF.PI;
                     if (a < 0) a += 2 * MathF.PI;
-                    t[i] = a / (2 * MathF.PI);
+                    t[i] = (a / (2 * MathF.PI) - _sweepBias) * _sweepScale;
                 }
                 pad = false;
                 break;

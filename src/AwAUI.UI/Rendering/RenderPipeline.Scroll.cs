@@ -60,6 +60,8 @@ public sealed partial class RenderPipeline
     bool _scrollInkFull;
     ScrollbarStyle _scrollbarStyle = ScrollbarStyle.Overlay;
     bool _lastPointerWasTouch;
+    // 纯滚动快路径的三项子树探测（粘性元素 / 可平移性）复用的栈：三者由 TryComputeScrollShift 顺序调用、互不嵌套。
+    readonly Stack<Element> _probeStack = new();
 
     internal ScrollManager Scroll => _scrollManager ??= new ScrollManager(this);
 
@@ -277,7 +279,7 @@ public sealed partial class RenderPipeline
         var stack = _geometryStack;
         stack.Clear();
         float ux = box.ContentX - node.ContentBox.X, uy = box.ContentY - node.ContentBox.Y;
-        var ch = e.Children;
+        var ch = BoxChildrenOf(e);
         for (int i = ch.Count - 1; i >= 0; i--)
             stack.Push(new GeomWork(ch[i], box.Border.X, box.Border.Y, ux, uy, shift.X, shift.Y, csx, csy, acs.X, acs.Y));
         var (before, after) = GetGenerated(e);
@@ -285,6 +287,8 @@ public sealed partial class RenderPipeline
             stack.Push(new GeomWork(before, box.Border.X, box.Border.Y, ux, uy, shift.X, shift.Y, csx, csy, acs.X, acs.Y));
         if (after?.Render?.Layout is not null)
             stack.Push(new GeomWork(after, box.Border.X, box.Border.Y, ux, uy, shift.X, shift.Y, csx, csy, acs.X, acs.Y));
+        if (GetMarker(e) is { Outside: false, Host: null } marker && marker.Render?.Layout is not null)
+            stack.Push(new GeomWork(marker, box.Border.X, box.Border.Y, ux, uy, shift.X, shift.Y, csx, csy, acs.X, acs.Y));
         WalkGeometry(scrollOnly: true);
         RecomputeInkUpward(e);
         InvalidateCache(box);
@@ -488,9 +492,14 @@ public sealed partial class RenderPipeline
         // 容器内有 position: sticky 的后代时不搬移像素：粘性内容不随容器的像素平移（它相对滚动视口固定），
         // 搬移后的像素会与重画的粘性内容错位。保守但线性、便宜。
         if (HasStickyDescendant(e)) return false;
-        // 容器自己的背景必须是静止的不透明纯色：搬移的像素里含背景，渐变 / 图片 / 内阴影会跟着内容移动
-        if (!s.ResolveColor(s.BackgroundColor).IsOpaque) return false;
+        // 容器自己的背景必须是静止的不透明纯色，或是完全透明且背后（祖先纯色背景）在搬移区域内均匀无遮挡：
+        // 搬移的像素里含背景，半透明自身背景、渐变 / 图片 / 内阴影会跟着内容移动。
+        var bg = s.ResolveColor(s.BackgroundColor);
+        bool transparentBg = bg.IsTransparent;
+        if (!bg.IsOpaque && !transparentBg) return false;
         if (!s.BackgroundImage.IsNone || !s.BoxShadow.IsNone) return false;
+        // 边框图像（fill 的中间块）与 background-clip: text（背景随文字移动）同样不是静止的纯色
+        if (BoxPainter.HasBorderImage(s) || BoxPainter.HasTextClip(s)) return false;
         var outer = BoxPainter.OuterShape(s, b.Border);
         var inner = BoxPainter.InnerShape(outer, BoxPainter.GetBorderWidths(s, _scale));
         if (!inner.IsRect) return false;
@@ -521,13 +530,16 @@ public sealed partial class RenderPipeline
         }
         // 子树里不能有 fixed / sticky（不随内容平移）或逃逸裁剪的后代
         if (!ScrollSubtreeIsShiftable(e)) return false;
-        // 容器视口之内、搬移区域之上不能有来自子树之外的内容（滚动条由容器自己重画）
-        if (!NothingPaintedOver(e, region)) return false;
 
         int rx0 = RoundDev(region.Left), ry0 = RoundDev(region.Top);
         int rx1 = RoundDev(region.Right), ry1 = RoundDev(region.Bottom);
         if (rx1 <= rx0 || ry1 <= ry0) return false;
         var regionPx = PixelRect.FromLTRB(rx0, ry0, rx1, ry1);
+        // 容器自身背景透明时，确认背后祖先在搬移区域内提供空间均匀的纯色背景且无前置兄弟绘制落入其中
+        if (transparentBg && !HasUniformSolidBackdrop(e, region, regionPx)) return false;
+        // 绘制顺序在容器之后、不属于子树的内容的墨迹落进搬移区域的部分（滚动条由容器自己重画）
+        var over = _paintedOverScratch;
+        if (!CollectPaintedOver(e, regionPx, over)) return false;
         // 可见滚动条所在的条带不参与搬移（滑块位置随偏移变化），整条重画
         var g = ScrollbarGeometryFor(e);
         float opacity = EffectiveScrollbarStyle == ScrollbarStyle.Classic ? 1f : cand.Controller._scrollbarOpacity;
@@ -559,12 +571,21 @@ public sealed partial class RenderPipeline
                 : new PixelRect(src0.Right - ad, src0.Y, ad, src0.Height);
         }
         // 多个矩形：新露出的条带 + 可见滚动条的条带（包围盒是整个视口，必须分开重画）
-        var rects = new PixelRect[3];
+        // + 盖在搬移区域上、不随内容平移的墨迹 O：搬移后 O 处缺了它（被搬来的是 O - d 处的旧像素），
+        // O + d 处多了它的旧像素（O 处的旧像素被搬到那里），两处都重画（与搬移区域求交）
+        var rects = new PixelRect[3 + 2 * over.Count];
         int count = 0;
         rects[count++] = strip;
         if (showY && bx0 < rx1) rects[count++] = new PixelRect(bx0, ry0, rx1 - bx0, ry1 - ry0);
         if (showX && by0 < ry1) rects[count++] = new PixelRect(rx0, by0, rx1 - rx0, ry1 - by0);
-        if (count == 3) damageRects = rects;
+        for (int i = 0; i < over.Count; i++)
+        {
+            var o = over[i];
+            rects[count++] = o;
+            var moved = new PixelRect(o.X + dx, o.Y + dy, o.Width, o.Height).Intersect(regionPx);
+            if (!moved.IsEmpty) rects[count++] = moved;
+        }
+        if (count == rects.Length) damageRects = rects;
         else
         {
             var trimmed = new PixelRect[count];
@@ -583,7 +604,8 @@ public sealed partial class RenderPipeline
     {
         var root = _root?.RootElement;
         if (root is null) return false;
-        var stack = new Stack<Element>();
+        var stack = _probeStack;
+        stack.Clear();
         stack.Push(root);
         while (stack.Count > 0)
         {
@@ -598,7 +620,8 @@ public sealed partial class RenderPipeline
     /// <summary>容器子树里是否有 <c>position: sticky</c> 的后代（保守：粘性内容不随容器像素平移）。</summary>
     bool HasStickyDescendant(Element container)
     {
-        var stack = new Stack<Element>();
+        var stack = _probeStack;
+        stack.Clear();
         var children = container.Children;
         for (int i = 0; i < children.Count; i++) stack.Push(children[i]);
         while (stack.Count > 0)
@@ -614,7 +637,8 @@ public sealed partial class RenderPipeline
     /// <summary>子树里没有 fixed / sticky 后代，也没有逃逸裁剪链的层叠上下文（它们不随内容整体平移）。</summary>
     bool ScrollSubtreeIsShiftable(Element root)
     {
-        var stack = new Stack<Element>();
+        var stack = _probeStack;
+        stack.Clear();
         var ch = root.Children;
         for (int i = 0; i < ch.Count; i++) stack.Push(ch[i]);
         while (stack.Count > 0)
@@ -633,20 +657,136 @@ public sealed partial class RenderPipeline
         return true;
     }
 
-    /// <summary>绘制顺序中容器之后、且不属于它的内容不能与搬移区域相交（否则那些像素会被错误地搬走或覆盖）。</summary>
-    bool NothingPaintedOver(Element container, Rect region)
+    /// <summary>盖在搬移区域上的墨迹矩形超过这个数目时退回整视口重画（逐矩形重画不再划算）。</summary>
+    const int MaxPaintedOverRects = 8;
+
+    readonly List<PixelRect> _paintedOverScratch = new();
+
+    /// <summary>
+    /// 绘制顺序中容器之后、且不属于它的内容与搬移区域 <paramref name="regionPx"/>（设备像素）的关系：
+    /// <list type="bullet">
+    /// <item>命中形状（边框盒、滚动条轨道）与区域相交——真正盖在视口上的内容（覆盖层等）：返回 false，退回整视口重画。</item>
+    /// <item>只有伸出边框盒的<b>墨迹</b>与区域相交——字形的上伸 / 下伸部件、阴影、轮廓、滤镜外扩（例如紧挨在容器之后的一行文字，
+    /// 字形墨迹盖住视口最后一行设备像素的一部分）：这些像素不随内容平移，把相交部分（与祖先裁剪求交、向外取整到设备像素）
+    /// 收集到 <paramref name="over"/>，由调用方连同它们搬移后的像一起重画。</item>
+    /// </list>
+    /// 变换 / clip-path 空间里的命中项、相交矩形过多时也返回 false。
+    /// </summary>
+    bool CollectPaintedOver(Element container, PixelRect regionPx, List<PixelRect> over)
     {
+        over.Clear();
         if (_shiftCandidateHitIndex < 0) return false;
+        float scale = _scale;
         for (int i = _shiftCandidateHitIndex + 1; i < _hits.Count; i++)
         {
             var h = _hits[i];
             if (IsInSubtree(h.Element, container)) continue;
             // 变换 / clip-path 上下文里的命中项坐标不在根空间：保守退回
             if (h.Space is not null) return false;
-            if (!h.Shape.Rect.Intersects(region)) continue;
-            if (!h.Clip.Intersects(region)) continue;
-            return false;
+            // 完全透明且无任何自绘像素的空容器（如 pointer-events-none 的浮层宿主）不绘制像素；
+            // 其有绘制内容的后代各自有独立的命中项，仍会在本循环中被检查。
+            if (IsVisuallyEmptyContainer(h)) continue;
+            if (!DevRect(h.Shape.Rect.Intersect(h.Clip), scale).Intersect(regionPx).IsEmpty) return false;
+            // 滚动条只画在轨道之内；祖先（之后的条目只可能是它的滚动条之类）不按整个祖先的墨迹算
+            if (h.ScrollbarAxis != 0 || h.Element.Render is not { HasBox: true } hb || IsInSubtree(container, h.Element)) continue;
+            // 元素的墨迹（含后代、阴影、轮廓、字形溢出，见 OwnInk），只算祖先裁剪之内画得出来的部分
+            var ink = DevRect(hb.Ink.Intersect(h.Clip), scale).Intersect(regionPx);
+            if (ink.IsEmpty) continue;
+            if (!AddPaintedOver(over, ink)) return false;
         }
+        return true;
+    }
+
+    /// <summary>
+    /// 滚动容器自身背景透明时，验证其背后在 <paramref name="region"/> 内是均匀的纯色背景：
+    /// 向上找到最近的不透明纯色祖先（或其上全透明直到根窗口清屏色），沿途祖先的内边距盒完整覆盖 <paramref name="region"/>
+    /// 且无渐变/图片/阴影/边框图像/文本/特效；同时绘制顺序位于该背景祖先与滚动容器之间的非祖先元素没有像素落入 <paramref name="regionPx"/>。
+    /// </summary>
+    bool HasUniformSolidBackdrop(Element container, Rect region, PixelRect regionPx)
+    {
+        if (_shiftCandidateHitIndex < 0) return false;
+        Element? bgAncestor = null;
+        for (var a = container.Parent; a is not null; a = a.Parent)
+        {
+            var ab = a.Render;
+            if (ab is null || !ab.HasBox || ab.Kind != BoxKind.Container || ab.Style is not { } asStyle) return false;
+            if (ab.HasEffects || ab.Paragraph is not null) return false;
+            if (asStyle.Opacity < 1f || asStyle.MixBlendMode != CssBlendMode.Normal) return false;
+            if (!asStyle.BackgroundImage.IsNone || !asStyle.BoxShadow.IsNone) return false;
+            if (BoxPainter.HasBorderImage(asStyle) || BoxPainter.HasTextClip(asStyle)) return false;
+            if (a.Parent is not null)
+            {
+                var ai = BoxPainter.InnerShape(BoxPainter.OuterShape(asStyle, ab.Border), BoxPainter.GetBorderWidths(asStyle, _scale));
+                if (!ai.IsRect || !CoversRect(ai.Rect, region)) return false;
+            }
+            var abg = asStyle.ResolveColor(asStyle.BackgroundColor);
+            if (abg.IsOpaque)
+            {
+                bgAncestor = a;
+                break;
+            }
+            if (!abg.IsTransparent) return false;
+        }
+        float scale = _scale;
+        for (int i = _shiftCandidateHitIndex - 1; i >= 0; i--)
+        {
+            var h = _hits[i];
+            if (bgAncestor is not null && ReferenceEquals(h.Element, bgAncestor) && h.ScrollbarAxis == 0) break;
+            if (IsInSubtree(container, h.Element)) continue;
+            if (h.Space is not null) return false;
+            if (IsVisuallyEmptyContainer(h)) continue;
+            if (!DevRect(h.Shape.Rect.Intersect(h.Clip), scale).Intersect(regionPx).IsEmpty) return false;
+            if (h.ScrollbarAxis != 0 || h.Element.Render is not { HasBox: true } hb) continue;
+            if (!DevRect(hb.Ink.Intersect(h.Clip), scale).Intersect(regionPx).IsEmpty) return false;
+        }
+        return true;
+    }
+
+    static bool CoversRect(Rect outer, Rect inner) =>
+        outer.Left <= inner.Left + 1e-3f && outer.Top <= inner.Top + 1e-3f
+        && outer.Right >= inner.Right - 1e-3f && outer.Bottom >= inner.Bottom - 1e-3f;
+
+    bool IsVisuallyEmptyContainer(in HitEntry h)
+    {
+        if (h.ScrollbarAxis != 0) return false;
+        int budget = 8;
+        return IsVisuallyEmptySubtree(h.Element, ref budget);
+    }
+
+    bool IsVisuallyEmptySubtree(Element e, ref int budget)
+    {
+        if (e.IsTextNode || --budget < 0) return false;
+        if (e.Render is not { HasBox: true, Kind: BoxKind.Container, Paragraph: null, Flow: null, HasEffects: false, Style: { } s }) return false;
+        if (s.Opacity < 1f || s.MixBlendMode != CssBlendMode.Normal) return false;
+        if (s.Display is CssDisplay.Table or CssDisplay.InlineTable or CssDisplay.TableCell or CssDisplay.TableRow or CssDisplay.TableRowGroup
+            or CssDisplay.TableHeaderGroup or CssDisplay.TableFooterGroup or CssDisplay.TableColumn or CssDisplay.TableColumnGroup) return false;
+        if (!s.ResolveColor(s.BackgroundColor).IsTransparent) return false;
+        if (!s.BackgroundImage.IsNone || !s.BoxShadow.IsNone) return false;
+        if (BoxPainter.HasBorderImage(s) || !BoxPainter.GetBorderWidths(s, _scale).IsZero) return false;
+        if (s.OutlineStyle is not (CssLineStyle.None or CssLineStyle.Hidden) && s.OutlineWidth > 0) return false;
+        var (before, after) = GetGenerated(e);
+        if (before is not null || after is not null || GetMarker(e) is not null) return false;
+        var ch = e.Children;
+        for (int i = 0; i < ch.Count; i++)
+            if (!IsVisuallyEmptySubtree(ch[i], ref budget)) return false;
+        return true;
+    }
+
+    /// <summary>逻辑矩形 → 覆盖它的最小设备像素矩形（向外取整：部分覆盖的像素也算）。</summary>
+    static PixelRect DevRect(Rect r, float scale) =>
+        r.Width <= 0 || r.Height <= 0 ? default : PixelRect.RoundOut(new Rect(r.X * scale, r.Y * scale, r.Width * scale, r.Height * scale));
+
+    /// <summary>并入一个盖在搬移区域上的矩形：与已有矩形相交时合并；数目超过 <see cref="MaxPaintedOverRects"/> 返回 false。</summary>
+    static bool AddPaintedOver(List<PixelRect> over, PixelRect px)
+    {
+        for (int i = 0; i < over.Count; i++)
+        {
+            if (over[i].Intersect(px).IsEmpty) continue;
+            over[i] = over[i].Union(px);
+            return true;
+        }
+        if (over.Count >= MaxPaintedOverRects) return false;
+        over.Add(px);
         return true;
     }
 
@@ -692,6 +832,8 @@ public sealed partial class RenderPipeline
         for (var x = e; x is not null; x = x.Parent)
         {
             var b = x.Render;
+            // 行内元素（开启行内格式化时）没有自己的盒：块中行内的块级后代的墨迹归入最近的有盒的祖先
+            if (b is { Kind: BoxKind.Inline }) continue;
             if (b is null || !b.HasBox || b.Kind != BoxKind.Container) break;
             FinishInk(b, UnionChildInk(x, OwnInk(b)));
         }

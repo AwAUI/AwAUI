@@ -51,6 +51,7 @@ public sealed unsafe class GlesDevice : GpuDevice
     readonly EglApi _egl;
     readonly GlesApi _gl;
     readonly IntPtr _display;
+    readonly IntPtr _config;
     readonly IntPtr _context;
     readonly IntPtr _offscreenSurface;
     readonly Queue<GlesSubmission> _inFlight = new();
@@ -63,11 +64,12 @@ public sealed unsafe class GlesDevice : GpuDevice
     bool _disposed;
     bool _lost;
 
-    GlesDevice(EglApi egl, GlesApi gl, IntPtr display, IntPtr context, IntPtr offscreenSurface)
+    GlesDevice(EglApi egl, GlesApi gl, IntPtr display, IntPtr config, IntPtr context, IntPtr offscreenSurface)
     {
         _egl = egl;
         _gl = gl;
         _display = display;
+        _config = config;
         _context = context;
         _offscreenSurface = offscreenSurface;
         _name = gl.GetStringValue(GL_RENDERER) ?? "OpenGL ES";
@@ -114,7 +116,15 @@ public sealed unsafe class GlesDevice : GpuDevice
     public static GlesDevice Create() => Create(IntPtr.Zero, GlesDisplayKind.Default);
 
     /// <summary>用指定的原生显示创建 ES 3.0 设备（X11 传 <c>Display*</c>，Wayland 传 <c>wl_display*</c>）。</summary>
-    public static GlesDevice Create(IntPtr nativeDisplay, GlesDisplayKind kind)
+    public static GlesDevice Create(IntPtr nativeDisplay, GlesDisplayKind kind) =>
+        CreateCore(nativeDisplay, kind, preferredConfigAttributes: null);
+
+    /// <summary>
+    /// 实现：<paramref name="preferredConfigAttributes"/> 非 null 时优先用它选择上下文配置。窗口呈现必须让
+    /// 上下文与窗口表面的 EGL config 一致（EGL 对 config 不匹配的 <c>eglMakeCurrent</c> 报 <c>EGL_BAD_MATCH</c>），
+    /// 因此 <see cref="CreateForSurface"/> 会把窗口的配置属性传进来。
+    /// </summary>
+    static GlesDevice CreateCore(IntPtr nativeDisplay, GlesDisplayKind kind, int[]? preferredConfigAttributes)
     {
         var egl = EglApi.TryLoad()
                   ?? throw new PlatformNotSupportedException("EGL is not available (libEGL.so.1 / libEGL.so / libEGL.dylib / libEGL.dll).");
@@ -140,6 +150,7 @@ public sealed unsafe class GlesDevice : GpuDevice
             throw new PlatformNotSupportedException($"Could not initialize EGL (0x{error:X4}).");
         }
 
+        IntPtr config = IntPtr.Zero;
         IntPtr context = IntPtr.Zero;
         IntPtr offscreen = IntPtr.Zero;
         try
@@ -147,14 +158,14 @@ public sealed unsafe class GlesDevice : GpuDevice
             if (egl.BindApi(EglConstants.EGL_OPENGL_ES_API) == 0)
                 throw new GpuException("eglBindAPI(EGL_OPENGL_ES_API) failed.");
 
-            context = CreateContext(egl, display);
+            context = CreateContext(egl, display, preferredConfigAttributes, out config);
             if (context == IntPtr.Zero)
                 throw new PlatformNotSupportedException("EGL does not offer an OpenGL ES 3.0 config.");
 
-            if (!MakeCurrent(egl, display, context, out offscreen))
-                throw new GpuException("Could not make the EGL context current (neither surfaceless nor pbuffer works).");
+            if (!MakeCurrent(egl, display, context, config, out offscreen))
+                throw new GpuException("Could not make the EGL context current (neither surfaceless nor a matching pbuffer works).");
 
-            return new GlesDevice(egl, gl, display, context, offscreen);
+            return new GlesDevice(egl, gl, display, config, context, offscreen);
         }
         catch
         {
@@ -173,11 +184,12 @@ public sealed unsafe class GlesDevice : GpuDevice
     {
         if (surface is null) throw new ArgumentNullException(nameof(surface));
         if (surface.GetFeature<IWlEglSurface>() is { } wayland)
-            return Create(wayland.WlDisplay, GlesDisplayKind.Wayland);
+            return CreateCore(wayland.WlDisplay, GlesDisplayKind.Wayland, EglConfigAttributes.BuildWindow(IntPtr.Zero, alpha: true));
         if (surface.GetFeature<IX11WindowSurface>() is { } x11)
-            return Create(x11.Display, GlesDisplayKind.X11);
+            // 用与 GlesSwapchain 相同的属性选择配置（带 VisualID 时只按视觉约束）
+            return CreateCore(x11.Display, GlesDisplayKind.X11, EglConfigAttributes.BuildWindow(x11.VisualId, x11.VisualId == IntPtr.Zero));
         if (surface.GetFeature<IAndroidWindowSurface>() is not null || surface.GetFeature<IWin32WindowSurface>() is not null)
-            return Create();
+            return CreateCore(IntPtr.Zero, GlesDisplayKind.Default, EglConfigAttributes.BuildWindow(IntPtr.Zero, alpha: true));
         throw new NotSupportedException(
             "The GLES device needs a surface that provides IWlEglSurface, IX11WindowSurface, IAndroidWindowSurface or IWin32WindowSurface.");
     }
@@ -191,21 +203,25 @@ public sealed unsafe class GlesDevice : GpuDevice
         catch (GpuException) { return null; }
     }
 
-    static IntPtr CreateContext(EglApi egl, IntPtr display)
+    static IntPtr CreateContext(EglApi egl, IntPtr display, int[]? preferredAttributes, out IntPtr config)
     {
-        var candidates = new List<int[]>
-        {
-            EglConfigAttributes.BuildPbuffer(true),
-            EglConfigAttributes.BuildPbuffer(false),
-            EglConfigAttributes.BuildWindow(IntPtr.Zero, true),
-            EglConfigAttributes.BuildWindow(IntPtr.Zero, false),
-        };
+        config = IntPtr.Zero;
+        var candidates = new List<int[]>(5);
+        if (preferredAttributes is not null) candidates.Add(preferredAttributes);   // 窗口表面的配置：必须与交换链一致
+        candidates.Add(EglConfigAttributes.BuildPbuffer(true));
+        candidates.Add(EglConfigAttributes.BuildPbuffer(false));
+        candidates.Add(EglConfigAttributes.BuildWindow(IntPtr.Zero, true));
+        candidates.Add(EglConfigAttributes.BuildWindow(IntPtr.Zero, false));
         var contextAttributes = EglConfigAttributes.BuildContext();
         foreach (var attributes in candidates)
         {
-            if (!TryChooseConfig(egl, display, attributes, out var config)) continue;
-            var context = egl.CreateContext(display, config, EglConstants.EGL_NO_CONTEXT, contextAttributes);
-            if (context != IntPtr.Zero) return context;
+            if (!TryChooseConfig(egl, display, attributes, out var candidate)) continue;
+            var context = egl.CreateContext(display, candidate, EglConstants.EGL_NO_CONTEXT, contextAttributes);
+            if (context != IntPtr.Zero)
+            {
+                config = candidate;
+                return context;
+            }
             ClearEglErrors(egl);
         }
         return IntPtr.Zero;
@@ -213,17 +229,17 @@ public sealed unsafe class GlesDevice : GpuDevice
 
     /// <summary>
     /// 让上下文 current：优先 surfaceless（不动窗口系统），不支持时建 1×1 pbuffer 作为离屏表面。
+    /// pbuffer 必须使用与上下文**相同**的 EGL config，否则 <c>eglMakeCurrent</c> 报 <c>EGL_BAD_MATCH</c>
+    /// （窗口表面路径因此用窗口配置创建上下文，见 <see cref="CreateForSurface"/>）。
     /// </summary>
-    static bool MakeCurrent(EglApi egl, IntPtr display, IntPtr context, out IntPtr offscreen)
+    static bool MakeCurrent(EglApi egl, IntPtr display, IntPtr context, IntPtr config, out IntPtr offscreen)
     {
         offscreen = IntPtr.Zero;
         if (egl.MakeCurrent(display, EglConstants.EGL_NO_SURFACE, EglConstants.EGL_NO_SURFACE, context) != 0)
             return true;
         ClearEglErrors(egl);
 
-        // 用与上下文相同的候选配置尝试 pbuffer（PBUFFER_BIT 的配置通常存在）
-        if (TryChooseConfig(egl, display, EglConfigAttributes.BuildPbuffer(true), out var config)
-            || TryChooseConfig(egl, display, EglConfigAttributes.BuildPbuffer(false), out config))
+        if (config != IntPtr.Zero && ConfigSupportsPbuffer(egl, display, config))
         {
             var pbuffer = egl.CreatePbufferSurface(display, config, EglConfigAttributes.BuildPbufferSurface(1, 1));
             if (pbuffer != IntPtr.Zero)
@@ -238,6 +254,14 @@ public sealed unsafe class GlesDevice : GpuDevice
         }
         ClearEglErrors(egl);
         return false;
+    }
+
+    static bool ConfigSupportsPbuffer(EglApi egl, IntPtr display, IntPtr config)
+    {
+        if (egl.GetConfigAttrib is null) return true;   // 无法查询时直接尝试
+        if (egl.GetConfigAttrib(display, config, EglConstants.EGL_SURFACE_TYPE, out int surfaceType) == 0)
+            return false;
+        return (surfaceType & EglConstants.EGL_PBUFFER_BIT) != 0;
     }
 
     static bool TryChooseConfig(EglApi egl, IntPtr display, int[] attributes, out IntPtr config)
@@ -440,6 +464,9 @@ public sealed unsafe class GlesDevice : GpuDevice
     internal EglApi Egl => _egl;
     internal GlesApi Gl => _gl;
     internal IntPtr EglDisplay => _display;
+
+    /// <summary>创建上下文时使用的 EGL config（窗口交换链必须使用同一个，否则呈现时 <c>eglMakeCurrent</c> 报 BAD_MATCH）。</summary>
+    internal IntPtr Config => _config;
     internal IntPtr Context => _context;
     internal int Program => _program;
     internal int UniformBuffer => _uniformBuffer;

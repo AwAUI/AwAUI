@@ -1,33 +1,70 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace AwAUI.Cli.UnitTests;
 
-/// <summary>运行 <c>dotnet</c> 子进程并捕获输出（打包测试使用）。</summary>
+/// <summary>
+/// 运行 <c>dotnet</c> 子进程并捕获输出（打包测试使用）。
+/// <para>
+/// 偶发挂起的原因：测试宿主由 <c>dotnet test</c> 经 MSBuild 的 VSTest 任务启动，继承了 MSBuild 为它设置的
+/// <c>MSBUILDENSURESTDOUTFORTASKPROCESSES=1</c>。子进程 <c>dotnet pack</c> 带着这个变量运行时，新启动的 MSBuild 工作节点
+/// 不再重定向标准输出 / 标准错误，而是继承了本类读取的管道；工作节点默认可复用（nodeReuse），构建结束后还会空闲等待十几分钟。
+/// <c>dotnet pack</c> 本身很快退出，读输出的一端却要等到这些节点退出才读到 EOF，测试就卡在读取上（CPU 为 0）。
+/// 只有在没有可复用的空闲节点、子进程需要新建节点时才会发生（整套测试里其他构建占着节点），所以单独重跑通常通过。
+/// </para>
+/// <para>
+/// 对策：去掉这类从构建环境继承来的变量；不复用、不留下工作节点（<c>MSBUILDDISABLENODEREUSE=1</c>），不连接所有构建共用的
+/// MSBuild 服务器与编译器服务器；标准输入重定向后立即关闭；等待「进程退出且两个输出流都读到 EOF」整体有时限，
+/// 超时后结束进程树，并在异常里给出已收到的输出与卡在哪一步。
+/// </para>
+/// </summary>
 internal static class DotnetProcess
 {
+    /// <summary>单次调用的上限。正常的打包在几秒内完成；挂起时尽早失败并给出诊断，而不是拖到测试运行器的超时。</summary>
+    static readonly TimeSpan s_timeout = TimeSpan.FromMinutes(3);
+
     public static DotnetResult Run(string workingDirectory, params string[] args)
     {
         var startInfo = new ProcessStartInfo("dotnet")
         {
             WorkingDirectory = workingDirectory,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
         };
         foreach (string arg in args) startInfo.ArgumentList.Add(arg);
-        startInfo.Environment["DOTNET_NOLOGO"] = "1";
-        startInfo.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
-        startInfo.Environment["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1";
+        var env = startInfo.Environment;
+        env["DOTNET_NOLOGO"] = "1";
+        env["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+        env["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1";
+        env["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
+        env["MSBUILDDISABLENODEREUSE"] = "1";
+        env["UseSharedCompilation"] = "false";
+        foreach (string name in s_inheritedBuildVariables) env.Remove(name);
 
-        using Process process = Process.Start(startInfo) ?? throw new InvalidOperationException("无法启动 dotnet。");
-        // 先并发读完两个流，避免管道写满导致死锁。
-        var stdout = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
-        if (!process.WaitForExit(600_000))
+        var output = new StringBuilder();
+        var error = new StringBuilder();
+        using var process = new Process { StartInfo = startInfo };
+        process.OutputDataReceived += (_, e) => Append(output, e.Data);
+        process.ErrorDataReceived += (_, e) => Append(error, e.Data);
+        if (!process.Start()) throw new InvalidOperationException("无法启动 dotnet。");
+        process.StandardInput.Close();
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+
+        // WaitForExitAsync 在进程退出且重定向的输出流都读到 EOF 后才完成
+        using var timeout = new CancellationTokenSource(s_timeout);
+        try
         {
+            process.WaitForExitAsync(timeout.Token).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException)
+        {
+            bool exited = process.HasExited;
             try
             {
                 process.Kill(entireProcessTree: true);
@@ -35,10 +72,39 @@ internal static class DotnetProcess
             catch (InvalidOperationException)
             {
             }
-            throw new TimeoutException("dotnet " + string.Join(" ", args) + " 超过 10 分钟未结束。");
+            string phase = exited
+                ? "进程已退出，但输出管道仍被其后代进程持有"
+                : "进程未退出";
+            throw new TimeoutException("dotnet " + string.Join(" ", args) + " 超过 " + s_timeout.TotalMinutes + " 分钟未结束（" + phase + "）。"
+                + Environment.NewLine + Snapshot(output) + Environment.NewLine + Snapshot(error));
         }
 
-        return new DotnetResult(process.ExitCode, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult());
+        return new DotnetResult(process.ExitCode, Snapshot(output), Snapshot(error));
+    }
+
+    /// <summary>
+    /// 测试宿主从启动它的 MSBuild 继承、不应传给子进程的变量：让工作节点继承标准输出（挂起的原因，见类注释）、
+    /// 要求使用 MSBuild 服务器，以及固定到某个 SDK 的路径（子进程按仓库的 global.json 重新解析）。
+    /// </summary>
+    static readonly string[] s_inheritedBuildVariables =
+    {
+        "MSBUILDENSURESTDOUTFORTASKPROCESSES",
+        "MSBUILDUSESERVER",
+        "MSBuildExtensionsPath",
+        "MSBuildSDKsPath",
+        "MSBUILD_EXE_PATH",
+        "MSBuildLoadMicrosoftTargetsReadOnly",
+    };
+
+    static void Append(StringBuilder sb, string? line)
+    {
+        if (line is null) return;
+        lock (sb) sb.AppendLine(line);
+    }
+
+    static string Snapshot(StringBuilder sb)
+    {
+        lock (sb) return sb.ToString();
     }
 }
 

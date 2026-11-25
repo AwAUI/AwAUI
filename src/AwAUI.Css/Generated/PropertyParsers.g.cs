@@ -45,6 +45,9 @@ internal static partial class PropertyParsers
             case CssPropertyId.WebkitLineClamp: v = TextParsers.LineClamp(ref r); break;
             case CssPropertyId.WebkitBoxOrient: v = ValueParsers.Keyword(ref r, KeywordTables.CssBoxOrient); break;
             case CssPropertyId.Content: v = ContentParsers.Content(ref r); break;
+            case CssPropertyId.CounterReset: v = CounterParsers.CounterReset(ref r); break;
+            case CssPropertyId.CounterIncrement: v = CounterParsers.CounterIncrement(ref r); break;
+            case CssPropertyId.CounterSet: v = CounterParsers.CounterSet(ref r); break;
             case CssPropertyId.TableLayout: v = ValueParsers.Keyword(ref r, KeywordTables.CssTableLayout); break;
             case CssPropertyId.Appearance: v = ValueParsers.Keyword(ref r, KeywordTables.CssAppearance); break;
             case CssPropertyId.Resize: v = ValueParsers.Keyword(ref r, KeywordTables.CssResize); break;
@@ -111,6 +114,13 @@ internal static partial class PropertyParsers
             case CssPropertyId.BackgroundColor: v = ValueParsers.Color(ref r); break;
             case CssPropertyId.BackgroundImage: v = ValueParsers.ImageList(ref r); break;
             case CssPropertyId.BackgroundBlendMode: v = AnimationParsers.KeywordList(ref r, KeywordTables.CssBlendMode, static i => (CssBlendMode)i); break;
+            case CssPropertyId.BackgroundPositionX: v = BackgroundParsers.PositionX(ref r); break;
+            case CssPropertyId.BackgroundPositionY: v = BackgroundParsers.PositionY(ref r); break;
+            case CssPropertyId.BackgroundSize: v = BackgroundParsers.SizeList(ref r); break;
+            case CssPropertyId.BackgroundRepeat: v = BackgroundParsers.RepeatList(ref r); break;
+            case CssPropertyId.BackgroundAttachment: v = AnimationParsers.KeywordList(ref r, KeywordTables.CssBackgroundAttachment, static i => (CssBackgroundAttachment)i); break;
+            case CssPropertyId.BackgroundOrigin: v = AnimationParsers.KeywordList(ref r, KeywordTables.CssBackgroundOrigin, static i => (CssBackgroundOrigin)i); break;
+            case CssPropertyId.BackgroundClip: v = AnimationParsers.KeywordList(ref r, KeywordTables.CssBackgroundClip, static i => (CssBackgroundClip)i); break;
             case CssPropertyId.Opacity: v = ValueParsers.Alpha(ref r); break;
             case CssPropertyId.BoxShadow: v = ValueParsers.ShadowList(ref r); break;
             case CssPropertyId.TextOverflow: v = ValueParsers.Keyword(ref r, KeywordTables.CssTextOverflow); break;
@@ -236,6 +246,11 @@ internal static partial class PropertyParsers
             case CssPropertyId.ForcedColorAdjust: v = ValueParsers.Keyword(ref r, KeywordTables.CssForcedColorAdjust); break;
             case CssPropertyId.Cursor: v = ValueParsers.Cursor(ref r, KeywordTables.CssCursor); break;
             case CssPropertyId.PointerEvents: v = ValueParsers.Keyword(ref r, KeywordTables.CssPointerEvents); break;
+            case CssPropertyId.BorderImageSource: v = BorderImageParsers.SingleImage(ref r); break;
+            case CssPropertyId.BorderImageSlice: v = BorderImageParsers.Slice(ref r); break;
+            case CssPropertyId.BorderImageWidth: v = BorderImageParsers.Width(ref r); break;
+            case CssPropertyId.BorderImageOutset: v = BorderImageParsers.Outset(ref r); break;
+            case CssPropertyId.BorderImageRepeat: v = BorderImageParsers.Repeat(ref r); break;
             default: return null;
         }
         return v is not null && r.AtEnd ? v : null;
@@ -302,6 +317,7 @@ internal static partial class PropertyParsers
             case CssPropertyId.Overflow: return Shorthands.Pair(value, output, CssProperties.Get(id).LonghandIds);
             case CssPropertyId.Outline: return Shorthands.BorderSide(value, output, CssProperties.Get(id).LonghandIds);
             case CssPropertyId.Background: return Shorthands.Background(value, output, CssProperties.Get(id).LonghandIds);
+            case CssPropertyId.BackgroundPosition: return Shorthands.BackgroundPosition(value, output, CssProperties.Get(id).LonghandIds);
             case CssPropertyId.Font: return Shorthands.Font(value, output, CssProperties.Get(id).LonghandIds);
             case CssPropertyId.Transition: return Shorthands.Transition(value, output, CssProperties.Get(id).LonghandIds);
             case CssPropertyId.Animation: return Shorthands.Animation(value, output, CssProperties.Get(id).LonghandIds);
@@ -337,6 +353,9 @@ internal static partial class PropertyParsers
             case CssPropertyId.WebkitTransform: return Shorthands.Alias(value, output, CssProperties.Get(id).LonghandIds);
             case CssPropertyId.WordWrap: return Shorthands.Alias(value, output, CssProperties.Get(id).LonghandIds);
             case CssPropertyId.All: return Shorthands.All(value, output, CssProperties.Get(id).LonghandIds);
+            case CssPropertyId.BorderImage: return Shorthands.BorderImage(value, output, CssProperties.Get(id).LonghandIds);
+            case CssPropertyId.WebkitBorderImage: return Shorthands.WebkitBorderImage(value, output, CssProperties.Get(id).LonghandIds);
+            case CssPropertyId.WebkitBackgroundClip: return Shorthands.Alias(value, output, CssProperties.Get(id).LonghandIds);
             default: return false;
         }
     }

@@ -45,6 +45,19 @@ public sealed partial class StyleEngine
     bool _hasContainerRules;
     bool _dirty = true;
     int _mediaGeneration;
+    int _inputGeneration;
+
+    /// <summary>
+    /// 全局样式输入的代号：样式表增删替换、<see cref="EnvironmentChanged"/> 等会让所有元素的计算样式可能变化，
+    /// 每次这样的变化加一。宿主可据此跳过没有输入变化时的全量重算（见 RenderPipeline.InvalidateAll）。
+    /// </summary>
+    public int InputGeneration => _inputGeneration;
+
+    void MarkGlobalDirty()
+    {
+        _dirty = true;
+        _inputGeneration++;
+    }
 
     // :has() 的结果缓存：批次内共享，批次外每次解析前清空
     readonly HasMatchCache _hasCache = new();
@@ -97,6 +110,23 @@ public sealed partial class StyleEngine
         }
     }
 
+    /// <summary>
+    /// 计数器样式（CSS Counter Styles 3）：预定义样式加上各样式表中的 <c>@counter-style</c>（同名按来源、层与出现顺序取最后一条，
+    /// <c>@media</c> 中的规则按当前环境）。没有 <c>@counter-style</c> 时为 <see cref="CssCounterStyleRegistry.Predefined"/>；
+    /// 样式表变化后是新的实例（宿主可按引用判断计数器文字是否需要重新生成）。
+    /// </summary>
+    public CssCounterStyleRegistry CounterStyles
+    {
+        get
+        {
+            EnsureCompiled();
+            return _counterStyles;
+        }
+    }
+
+    CssCounterStyleRegistry _counterStyles = CssCounterStyleRegistry.Predefined;
+    CounterStyleRules? _counterStyleRules;
+
     /// <summary>样式表中是否有 <c>@container</c> 规则（宿主据此决定布局后是否需要第二遍样式计算）。</summary>
     public bool HasContainerQueries
     {
@@ -114,7 +144,11 @@ public sealed partial class StyleEngine
     /// </summary>
     public IDisposable BeginRecalcBatch()
     {
-        if (_batchDepth++ == 0) _hasCache.Clear();
+        if (_batchDepth++ == 0)
+        {
+            _hasCache.Clear();
+            ClearScopeRoots();
+        }
         return new BatchScope(this);
     }
 
@@ -129,7 +163,11 @@ public sealed partial class StyleEngine
             var e = _engine;
             if (e is null) return;
             _engine = null;
-            if (--e._batchDepth == 0) e._hasCache.Clear();
+            if (--e._batchDepth == 0)
+            {
+                e._hasCache.Clear();
+                e.ClearScopeRoots();
+            }
         }
     }
 
@@ -148,7 +186,7 @@ public sealed partial class StyleEngine
         var cs = new CascadeStyleSheet(sheet, origin);
         _sheets.Add(cs);
         ParseDeclarations(cs);
-        _dirty = true;
+        MarkGlobalDirty();
         return cs;
     }
 
@@ -156,7 +194,7 @@ public sealed partial class StyleEngine
     public bool RemoveStyleSheet(CascadeStyleSheet sheet)
     {
         if (!_sheets.Remove(sheet)) return false;
-        _dirty = true;
+        MarkGlobalDirty();
         return true;
     }
 
@@ -173,7 +211,7 @@ public sealed partial class StyleEngine
         var cs = new CascadeStyleSheet(replacement, sheet.Origin);
         _sheets[i] = cs;
         ParseDeclarations(cs);
-        _dirty = true;
+        MarkGlobalDirty();
         return cs;
     }
 
@@ -186,6 +224,8 @@ public sealed partial class StyleEngine
     {
         // 尚未编译（新加入/移除了样式表，或上次环境变化改变了层的排序）：编译本身就按当前环境求值，
         // 无从与旧结果比较，保守地报告「已变化」
+        // 视口单位与 env() 可能影响任意元素：无论 @media 结果是否变化都记一次输入变化
+        _inputGeneration++;
         if (_dirty)
         {
             EnsureCompiled();
@@ -231,9 +271,14 @@ public sealed partial class StyleEngine
         _dirty = false;
         _index = new SelectorIndex<CompiledRule>();
         _startingIndex = new SelectorIndex<CompiledRule>();
+        _scopedIndex = new SelectorIndex<CompiledRule>();
+        _startingScopedIndex = new SelectorIndex<CompiledRule>();
+        ClearScopeRoots();
+        _counterStyleRules = null;
         _gates.Clear();
         _keyframes.Clear();
         _compileGeneration++;
+        _vars.ResetMapCache();   // 注册表可能变了：按父映射缓存的子映射与声明捷径作废
         _hasContainerRules = false;
         _hasCache.Clear();
         for (int i = 0; i < _layerRoots.Length; i++) _layerRoots[i] = new LayerNode(null, null);
@@ -245,45 +290,55 @@ public sealed partial class StyleEngine
         foreach (var sheet in _sheets)
         {
             var root = _layerRoots[(int)sheet.Origin];
-            CompileRules(sheet.Sheet.Rules, sheet, root, null, null, starting: false, registry, has, ref order);
+            CompileRules(sheet.Sheet.Rules, sheet, root, null, null, null, starting: false, registry, has, ref order);
         }
         foreach (var root in _layerRoots) root.AssignRanks();
+        _counterStyles = _counterStyleRules is null ? CssCounterStyleRegistry.Predefined : CssCounterStyleRegistry.WithRules(_counterStyleRules);
         registry.Seal();
         _registry = registry;
         _hasInvalidation = has.Build();
     }
 
-    void CompileRules(IReadOnlyList<CssRule> rules, CascadeStyleSheet sheet, LayerNode layer, MediaGate? media, ContainerGate? container, bool starting,
-        CustomPropertyRegistry registry, HasInvalidationSet.Builder has, ref int order)
+    void CompileRules(IReadOnlyList<CssRule> rules, CascadeStyleSheet sheet, LayerNode layer, MediaGate? media, ContainerGate? container, ScopeGate? scope,
+        bool starting, CustomPropertyRegistry registry, HasInvalidationSet.Builder has, ref int order)
     {
         foreach (var rule in rules)
         {
             switch (rule)
             {
                 case CssStyleRule s:
-                    AddRule(s, s.Selectors, sheet, layer, media, container, starting, has, ref order);
-                    if (s.ChildRules.Count > 0) CompileRules(s.ChildRules, sheet, layer, media, container, starting, registry, has, ref order);
+                    AddRule(s, s.Selectors, sheet, layer, media, container, scope, starting, has, ref order);
+                    if (s.ChildRules.Count > 0) CompileRules(s.ChildRules, sheet, layer, media, container, scope, starting, registry, has, ref order);
                     break;
                 case CssNestedDeclarationsRule n:
-                    AddRule(n, n.Selectors, sheet, layer, media, container, starting, has, ref order);
+                    AddRule(n, n.Selectors, sheet, layer, media, container, scope, starting, has, ref order);
                     break;
                 case CssMediaRule m:
                 {
                     var gate = new MediaGate(m.Media, media);
                     _gates.Add(gate);
-                    CompileRules(m.Rules, sheet, layer, gate, container, starting, registry, has, ref order);
+                    CompileRules(m.Rules, sheet, layer, gate, container, scope, starting, registry, has, ref order);
                     break;
                 }
                 case CssSupportsRule sup:
                     // 条件在解析时已按本引擎的支持情况求值，运行期不变
-                    if (sup.Matches) CompileRules(sup.Rules, sheet, layer, media, container, starting, registry, has, ref order);
+                    if (sup.Matches) CompileRules(sup.Rules, sheet, layer, media, container, scope, starting, registry, has, ref order);
                     break;
                 case CssContainerRule cr:
                     _hasContainerRules = true;
-                    CompileRules(cr.Rules, sheet, layer, media, new ContainerGate(cr, container), starting, registry, has, ref order);
+                    CompileRules(cr.Rules, sheet, layer, media, new ContainerGate(cr, container), scope, starting, registry, has, ref order);
                     break;
                 case CssStartingStyleRule ss:
-                    CompileRules(ss.Rules, sheet, layer, media, container, starting: true, registry, has, ref order);
+                    CompileRules(ss.Rules, sheet, layer, media, container, scope, starting: true, registry, has, ref order);
+                    break;
+                case CssScopeRule sc:
+                    if (sc.Start is { } start) has.Add(start);
+                    if (sc.End is { } end) has.Add(end);
+                    CompileRules(sc.Rules, sheet, layer, media, container, new ScopeGate(sc, scope), starting, registry, has, ref order);
+                    break;
+                case CssCounterStyleRule csr when csr.Style is { } counterStyle:
+                    (_counterStyleRules ??= new CounterStyleRules(g => g.Evaluate(_mediaGeneration, Environment.Media), () => _mediaGeneration))
+                        .Add(new CounterStyleRules.Candidate(counterStyle, sheet.Origin, layer, media, order++));
                     break;
                 case CssKeyframesRule kf:
                 {
@@ -302,7 +357,7 @@ public sealed partial class StyleEngine
                     bool active = IsActive(media);
                     var node = !active ? layer.CreateDetached(l.Name)
                         : l.Name is null ? layer.CreateAnonymous() : layer.GetOrCreate(l.Name);
-                    CompileRules(l.Rules, sheet, node, media, container, starting, registry, has, ref order);
+                    CompileRules(l.Rules, sheet, node, media, container, scope, starting, registry, has, ref order);
                     break;
                 }
                 case CssLayerStatementRule ls:
@@ -327,15 +382,17 @@ public sealed partial class StyleEngine
     }
 
     void AddRule(CssRule rule, SelectorList selectors, CascadeStyleSheet sheet, LayerNode layer, MediaGate? media, ContainerGate? container,
-        bool starting, HasInvalidationSet.Builder has, ref int order)
+        ScopeGate? scope, bool starting, HasInvalidationSet.Builder has, ref int order)
     {
         if (!sheet.Blocks.TryGetValue(rule, out var block) || block.IsEmpty)
         {
             // 只有无效声明的规则不参与级联，但 DevTools 仍需要看到它们：保留空块规则
             if (block is null || block.RejectedDeclarations.Count == 0) return;
         }
-        var compiled = new CompiledRule(rule, selectors, block, sheet, layer, media) { Order = order++, Container = container };
-        (starting ? _startingIndex : _index).Add(selectors, compiled);
+        var compiled = new CompiledRule(rule, selectors, block, sheet, layer, media) { Order = order++, Container = container, Scope = scope };
+        // 作用域中的规则单独索引：匹配时还要求作用域根（见 StyleEngine.Scope）
+        var index = scope is null ? (starting ? _startingIndex : _index) : (starting ? _startingScopedIndex : _scopedIndex);
+        index.Add(selectors, compiled);
         has.Add(selectors);
     }
 
@@ -348,6 +405,8 @@ public sealed partial class StyleEngine
         public int Level;
         public int LayerKey;
         public Specificity Specificity;
+        /// <summary>作用域近似度（到 @scope 根的代数，越小越优先）；不在作用域中的为 int.MaxValue。</summary>
+        public int Proximity;
         public int Order;
         public CompiledRule? Rule;
         public LayerNode? Layer;
@@ -359,6 +418,7 @@ public sealed partial class StyleEngine
     sealed class BlockComparer : IComparer<Block>
     {
         public static readonly BlockComparer Descending = new();
+        public static readonly Comparison<Block> DescendingComparison = Descending.Compare;
 
         public int Compare(Block a, Block b)
         {
@@ -366,6 +426,8 @@ public sealed partial class StyleEngine
             if (a.LayerKey != b.LayerKey) return b.LayerKey.CompareTo(a.LayerKey);
             int s = b.Specificity.CompareTo(a.Specificity);
             if (s != 0) return s;
+            // 作用域近似度（CSS Cascade 6）：特异性之后、出现顺序之前，越近越优先
+            if (a.Proximity != b.Proximity) return a.Proximity.CompareTo(b.Proximity);
             return b.Order.CompareTo(a.Order);
         }
     }
@@ -412,9 +474,11 @@ public sealed partial class StyleEngine
     {
         if (element is null) throw new ArgumentNullException(nameof(element));
         EnsureCompiled();
-        if (_startingIndex.Count == 0) return false;
+        if (_startingIndex.Count == 0 && _startingScopedIndex.Count == 0) return false;
         var list = new List<SelectorIndex<CompiledRule>.Entry>();
         _startingIndex.CollectMatches(element, list, pseudoElement, _batchDepth > 0 ? _hasCache : null, out _);
+        // 作用域中的 @starting-style 规则：只按索引判断可能匹配（保守）
+        if (list.Count == 0 && _startingScopedIndex.Count > 0) _startingScopedIndex.CollectCandidates(element, list, pseudoElement);
         return list.Count > 0;
     }
 
@@ -438,13 +502,29 @@ public sealed partial class StyleEngine
         try
         {
             CollectBlocks(element, pseudoElement, record, startingStyle);
+            // 与元素当前的样式对齐（见 Compute 的末尾）。按内容比较，所以动画的基础样式解析（levels / early）同样适用；
+            // 伪元素（当前样式属于原始元素）、起始样式（过渡起点，单独的实例）与 DevTools 记录不参与
+            _previous = pseudoElement == PseudoElementKind.None && !startingStyle && record is null ? element.CurrentStyle : null;
+            // 匹配结果缓存（见 StyleEngine.MatchedCache）：普通解析才查（含根元素与 dir 提示，跳过过渡/动画中间帧）
+            byte dirHint = 0;
+            int slot = pseudoElement == PseudoElementKind.None && !startingStyle && record is null && early is null
+                ? MatchedCacheSlot(element, parent, isRoot, out dirHint) : -1;
+            if (slot >= 0 && MatchedCacheLookup(slot, parent, isRoot, dirHint) is { } cached)
+            {
+                if (isRoot) SetRootFont(cached.FontFamily, cached.FontWeight, cached.FontStyle);
+                return MatchedCacheReuse(cached, parent, levels);
+            }
             RunCascade(record, parent, element, pseudoElement);
             if (levels is not null) ReportLevels(levels);
             _early = early;
-            return Compute(element, pseudoElement, parent, isRoot, record);
+            var result = Compute(element, pseudoElement, parent, isRoot, record);
+            if (slot >= 0) MatchedCacheStore(slot, parent, isRoot, dirHint, result);
+            return result;
         }
         finally
         {
+            _previous = null;
+            _containerSource.End();
             // 即使元素适配器抛出异常，也不能把半途的状态留给下一次解析
             ResetSlots();
         }
@@ -458,7 +538,11 @@ public sealed partial class StyleEngine
         _blocks.Clear();
         _containerResults.Clear();
         _usedContainer = false;
-        if (_batchDepth == 0) _hasCache.Clear();
+        if (_batchDepth == 0)
+        {
+            _hasCache.Clear();
+            ClearScopeRoots();
+        }
         else _hasCache.ResetBudget();
         _index.CollectMatches(element, _entries, pseudo, _hasCache, out _evaluatedHas);
         if (startingStyle && _startingIndex.Count > 0)
@@ -496,8 +580,10 @@ public sealed partial class StyleEngine
             }
             last = rule;
             lastFirstBlock = _blocks.Count;
-            AddRuleBlocks(rule, e.Specificity, e.Selector, record is not null);
+            AddRuleBlocks(rule, e.Specificity, e.Selector, record is not null, int.MaxValue);
         }
+        // @scope 中的规则（没有时不进入）
+        if (_scopedIndex.Count > 0 || (startingStyle && _startingScopedIndex.Count > 0)) CollectScopedBlocks(element, pseudo, record, startingStyle);
 
         // 表现提示：作者来源、特异性 0、出现在所有作者规则之前；其中的 !important 被忽略
         if (pseudo == PseudoElementKind.None && element.PresentationalHints is { } hints)
@@ -507,7 +593,7 @@ public sealed partial class StyleEngine
             {
                 MatchedRule? rec = record is null ? null
                     : new MatchedRule(null, "presentational hints", null, default, CascadeOrigin.Author, isInline: false, null, Array.Empty<MediaQueryList>(), null, -1);
-                AddBlock(block.Normal, Array.Empty<RejectedDeclaration>(), LevelPresentationalHint, 0, default, -1, null, null, (byte)CascadeOrigin.Author, null, rec);
+                AddBlock(block.Normal, Array.Empty<RejectedDeclaration>(), LevelPresentationalHint, 0, default, int.MaxValue, -1, null, null, (byte)CascadeOrigin.Author, null, rec);
             }
         }
 
@@ -518,13 +604,14 @@ public sealed partial class StyleEngine
             {
                 MatchedRule? rec = record is null ? null
                     : new MatchedRule(null, string.Empty, null, default, CascadeOrigin.Author, isInline: true, null, Array.Empty<MediaQueryList>(), null, int.MaxValue);
-                AddBlock(block.Normal, block.Rejected, LevelInline, 0, default, int.MaxValue, null, null, 1, null, rec);
+                AddBlock(block.Normal, block.Rejected, LevelInline, 0, default, int.MaxValue, int.MaxValue, null, null, 1, null, rec);
                 if (block.Important.Length > 0)
-                    AddBlock(block.Important, Array.Empty<RejectedDeclaration>(), LevelInlineImportant, 0, default, int.MaxValue, null, null, 1, null, rec);
+                    AddBlock(block.Important, Array.Empty<RejectedDeclaration>(), LevelInlineImportant, 0, default, int.MaxValue, int.MaxValue, null, null, 1, null, rec);
             }
         }
 
-        if (_blocks.Count > 1) _blocks.Sort(BlockComparer.Descending);
+        // 用缓存的委托排序：List.Sort(IComparer) 每次调用都会把 comparer.Compare 包装成新的委托
+        if (_blocks.Count > 1) _blocks.Sort(BlockComparer.DescendingComparison);
 
         if (record is not null)
         {
@@ -537,7 +624,7 @@ public sealed partial class StyleEngine
         }
     }
 
-    void AddRuleBlocks(CompiledRule rule, Specificity specificity, ComplexSelector selector, bool recording)
+    void AddRuleBlocks(CompiledRule rule, Specificity specificity, ComplexSelector selector, bool recording, int proximity)
     {
         var block = rule.Block;
         var layer = rule.Layer;
@@ -552,9 +639,9 @@ public sealed partial class StyleEngine
         MatchedRule? rec = recording ? CreateRecord(rule, specificity, selector) : null;
         // 普通层：层按后序编号（未分层的根最大）；!important 层逆序（未分层最小）
         if (block.Normal.Length > 0 || (recording && block.Rejected.Length > 0))
-            AddBlock(block.Normal, block.Rejected, normalLevel, layer.Rank, specificity, rule.Order, rule, layer, originRank, selector, rec);
+            AddBlock(block.Normal, block.Rejected, normalLevel, layer.Rank, specificity, proximity, rule.Order, rule, layer, originRank, selector, rec);
         if (block.Important.Length > 0)
-            AddBlock(block.Important, Array.Empty<RejectedDeclaration>(), importantLevel, -layer.Rank, specificity, rule.Order, rule, layer, originRank, selector, rec);
+            AddBlock(block.Important, Array.Empty<RejectedDeclaration>(), importantLevel, -layer.Rank, specificity, proximity, rule.Order, rule, layer, originRank, selector, rec);
     }
 
     /// <summary>为一次解析中命中的规则创建 DevTools 记录（只在记录模式下调用）。</summary>
@@ -572,7 +659,7 @@ public sealed partial class StyleEngine
             rule.Layer.IsRoot ? null : rule.Layer.DisplayName, media, rule.Sheet, rule.Order);
     }
 
-    void AddBlock(ParsedDeclaration[] decls, RejectedDeclaration[] rejected, int level, int layerKey, Specificity specificity, int order,
+    void AddBlock(ParsedDeclaration[] decls, RejectedDeclaration[] rejected, int level, int layerKey, Specificity specificity, int proximity, int order,
         CompiledRule? rule, LayerNode? layer, byte originRank, ComplexSelector? selector, MatchedRule? rec)
     {
         _blocks.Add(new Block
@@ -582,6 +669,7 @@ public sealed partial class StyleEngine
             Level = level,
             LayerKey = layerKey,
             Specificity = specificity,
+            Proximity = proximity,
             Order = order,
             Rule = rule,
             Layer = layer,
@@ -625,6 +713,8 @@ public sealed partial class StyleEngine
                 {
                     // 逻辑行内属性只作为级联输入：翻译成物理长属性后参与比较、revert 与记录
                     var id = _translateLogical ? LogicalTarget(d.Id, _cascadeDirection) : d.Id;
+                    // ::marker 只接受少数属性（见 MarkerProperties），其余声明不参与级联
+                    if (pseudo == PseudoElementKind.Marker && !MarkerProperties.Applies(id)) continue;
                     ref var slot = ref _slots[(int)id];
                     if (slot.State == SlotState.Free) _touched.Add((int)id);
                     status = Consider(ref slot, b, d.Value);
@@ -797,10 +887,26 @@ public sealed partial class StyleEngine
 
     // ================= 计算值 =================
 
+    // 记录诊断的回调放在单独的方法里：lambda 捕获参数 record 时，C# 会在方法入口就分配闭包对象，
+    // 即使 record 为 null（绝大多数调用）也一样
+    CustomPropertyMap BuildCustomMap(StyleMatchRecord? record)
+        => record is null ? _vars.BuildMap() : _vars.BuildMap(InvalidVariableReporter(record));
+
+    static Action<string> InvalidVariableReporter(StyleMatchRecord record) => name =>
+    {
+        var w = record.GetWinner(name);
+        if (w is not null)
+        {
+            w.Status = DeclarationStatus.Invalid;
+            w.Reason = "var() 引用无效或存在循环，计算值时无效";
+        }
+    };
+
     ComputedStyle Compute(StyleElement element, PseudoElementKind pseudo, ComputedStyle parent, bool isRoot, StyleMatchRecord? record)
     {
         var c = _computer;
         c.Begin(isRoot ? null : parent, isRoot);
+        if (!isRoot) c.SetRootFont(_rootFamily, _rootWeight, _rootStyle);
         c.Element = element;
         _containerSource.Begin(element, pseudo);
         c.Containers = _containerSource;
@@ -823,31 +929,41 @@ public sealed partial class StyleEngine
         var b = _builder;
         b.ResetGroups(parent, ComputedStyle.Initial);
 
+        // 映射不依赖字体度量时先构建（font-size / line-height 中的 var() 替换因此可以按映射缓存）
+        CustomPropertyMap? customMap = _vars.NeedsMap && !_vars.MapDependsOnFont ? BuildCustomMap(record) : null;
+
         // font-size 先于其他属性（em 的基准），line-height 其次（lh 的基准）
         ApplySlot(CssPropertyId.FontSize, ref _slots[(int)CssPropertyId.FontSize], parent);
         if (_early is { FontSize: { } animatedFontSize }) Animation.AnimationDispatch.SetValue(b, CssPropertyId.FontSize, animatedFontSize);
         c.FontSize = b.Font.FontSize;
         if (isRoot) c.RootFontSize = b.Font.FontSize;
+        // 字体族、字重与风格先于其余属性（ex / ch / cap / ic 按本元素的字体度量换算，line-height 也可能用到它们）
+        ApplySlot(CssPropertyId.FontFamily, ref _slots[(int)CssPropertyId.FontFamily], parent);
+        ApplySlot(CssPropertyId.FontWeight, ref _slots[(int)CssPropertyId.FontWeight], parent);
+        ApplySlot(CssPropertyId.FontStyle, ref _slots[(int)CssPropertyId.FontStyle], parent);
+        var font = b.Font;
+        c.SetFont(font.FontFamily, font.FontWeight, font.FontStyle);
+        if (isRoot)
+        {
+            // 根元素上非 font-size 属性的根单位按根元素自身的字体（与 rem 相同）
+            c.SetRootFont(font.FontFamily, font.FontWeight, font.FontStyle);
+            SetRootFont(font.FontFamily, font.FontWeight, font.FontStyle);
+        }
         ApplySlot(CssPropertyId.LineHeight, ref _slots[(int)CssPropertyId.LineHeight], parent);
         if (_early is { LineHeight: { } animatedLineHeight }) Animation.AnimationDispatch.SetValue(b, CssPropertyId.LineHeight, animatedLineHeight);
         c.LineHeight = b.Font.LineHeight.Resolve(b.Font.FontSize);
         if (isRoot) c.RootLineHeight = c.LineHeight;
 
-        var customMap = _vars.NeedsMap
-            ? _vars.BuildMap(record is null ? null : name =>
-            {
-                var w = record.GetWinner(name);
-                if (w is not null)
-                {
-                    w.Status = DeclarationStatus.Invalid;
-                    w.Reason = "var() 引用无效或存在循环，计算值时无效";
-                }
-            })
-            : parentMap;
+        customMap ??= _vars.NeedsMap ? BuildCustomMap(record) : parentMap;
+
+        // color-scheme 先于颜色属性（light-dark() 按它选分支）；未声明时为继承值
+        ApplySlot(CssPropertyId.ColorScheme, ref _slots[(int)CssPropertyId.ColorScheme], parent);
+        c.ColorScheme = b.Text.ColorScheme;
 
         foreach (int i in _touched)
         {
-            if (i is (int)CssPropertyId.FontSize or (int)CssPropertyId.LineHeight) continue;
+            if (i is (int)CssPropertyId.FontSize or (int)CssPropertyId.LineHeight or (int)CssPropertyId.ColorScheme
+                or (int)CssPropertyId.FontFamily or (int)CssPropertyId.FontWeight or (int)CssPropertyId.FontStyle) continue;
             ApplySlot((CssPropertyId)i, ref _slots[i], parent);
         }
 
@@ -867,14 +983,75 @@ public sealed partial class StyleEngine
         b.CustomProperties = customMap;
         b.RootFontSize = isRoot ? b.Font.FontSize : parent.RootFontSize;
         b.RootLineHeight = isRoot ? (float)c.LineHeight : parent.RootLineHeight;
+        if ((c.Flags & ComputedStyleFlags.DependsOnFontMetrics) != 0)
+        {
+            _usedFontMetrics = true;
+            if (c.UsedRootFontMetrics) _usedRootFontMetrics = true;
+        }
         b.Flags = c.Flags | (_vars.UsedEnvironment ? ComputedStyleFlags.DependsOnEnvironment : ComputedStyleFlags.None)
                   | (_inheritsNonInherited ? ComputedStyleFlags.InheritsNonInherited : ComputedStyleFlags.None)
                   | (_usedContainer || _containerSource.Used ? ComputedStyleFlags.DependsOnContainer : ComputedStyleFlags.None)
                   | (_evaluatedHas ? ComputedStyleFlags.DependsOnHas : ComputedStyleFlags.None);
         c.Element = null;
         c.Containers = null;
-        return new ComputedStyle(b);
+        // 与上一次的结果对齐：内容不变的分组沿用旧实例；全部相同时直接返回旧样式（调用方的引用比较因此知道「没有变化」，
+        // 不再触发 Diff、子树级联与按样式引用的缓存失效）
+        if (_previous is { } previous && !ReferenceEquals(previous, parent) && b.ShareEqualGroups(previous)
+            && ReferenceEquals(b.CustomProperties, previous.CustomProperties)
+            && b.RootFontSize == previous.RootFontSize && b.RootLineHeight == previous.RootLineHeight && b.Flags == previous.Flags)
+            return previous;
+        var computed = new ComputedStyle(b);
+        if (_early is not null || parent.IsAnimatedSample) computed.IsAnimatedSample = true;
+        return computed;
     }
+
+    /// <summary>当前解析的元素上一次的计算样式（只在普通解析时设置）。</summary>
+    ComputedStyle? _previous;
+
+    // ================= 字体度量 =================
+
+    // 根元素的字体（rex / rch / rcap / ric 的基准）：解析根元素时记下，后代按它换算（不进入计算样式，避免每个样式多一个字段）
+    FontFamilyList? _rootFamily;
+    float _rootWeight = 400;
+    CssFontStyle _rootStyle;
+
+    void SetRootFont(FontFamilyList family, float weight, CssFontStyle style)
+    {
+        bool changed = (!ReferenceEquals(family, _rootFamily) && !family.Equals(_rootFamily)) || weight != _rootWeight || style != _rootStyle;
+        _rootFamily = family;
+        _rootWeight = weight;
+        _rootStyle = style;
+        // 根字体变了而有样式用到根字体度量：不随父样式变化的后代（以及缓存的匹配结果）可能过期，请宿主全量重算
+        if (changed && _usedRootFontMetrics)
+        {
+            _usedRootFontMetrics = false;
+            _matchedCacheGeneration = -1;
+            _inputGeneration++;
+        }
+    }
+
+    bool _usedRootFontMetrics;
+
+    /// <summary>
+    /// 通知字体度量可能已变化（字体加载、注册或回退变化，或更换了 <see cref="CssEnvironment.FontMetrics"/>）：清空度量缓存与匹配结果缓存。
+    /// 返回是否有样式用到过字体度量单位（ex、ch、cap、ic 及其根单位）——为 true 时调用方应重算带
+    /// <see cref="ComputedStyleFlags.DependsOnFontMetrics"/> 的元素。
+    /// </summary>
+    public bool FontMetricsChanged()
+    {
+        _computer.MetricsCache.Clear();
+        if (!_usedFontMetrics) return false;
+        _matchedCacheGeneration = -1;
+        return true;
+    }
+
+    bool _usedFontMetrics;
+
+    /// <summary>
+    /// 是否有样式用到过系统颜色（<c>Canvas</c>、<c>AccentColor</c> …）：宿主在强制颜色模式、强调色或平台调色板变化时据此决定
+    /// 是否需要重算（这些样式标记为 <see cref="ComputedStyleFlags.DependsOnEnvironment"/>）。
+    /// </summary>
+    public bool UsesSystemColors => _computer.UsedSystemColors;
 
     // ================= 容器查询 =================
 
@@ -910,6 +1087,9 @@ public sealed partial class StyleEngine
             _searchedWidth = _searchedHeight = false;
             Used = false;
         }
+
+        /// <summary>解析结束：不再引用元素（匹配结果缓存命中时不会再次 Begin，否则会一直留着最后计算的元素）。</summary>
+        public void End() => _element = null;
 
         public override bool TryGetWidth(out double width)
         {
@@ -965,11 +1145,14 @@ public sealed partial class StyleEngine
             }
         }
         _explicitBorderWidths |= BorderWidthBit(id);
-        // color: currentColor 等同 inherit；含 currentColor 的 color-mix() 按父元素的 color 求值（CSS Color 4 §4.4）
+        // color: currentColor 等同 inherit；含 currentColor 的 color-mix() 按父元素的 color 求值（CSS Color 4 §4.4）。
+        // light-dark() 先按本元素的 color-scheme 选定分支（选出的分支可能是 currentColor）
         if (id == CssPropertyId.Color && value is ColorValue { Color.DependsOnCurrentColor: true } colorValue)
         {
-            if (colorValue.Color.IsCurrentColor) b.CopyFrom(id, parent);
-            else b.Apply(id, new ColorValue(new CssColor(colorValue.Color.Resolve(parent.Color.Value))), _computer);
+            var color = _computer.ResolveColorScheme(colorValue.Color);
+            if (color.IsCurrentColor) b.CopyFrom(id, parent);
+            else if (color.DependsOnCurrentColor) b.Apply(id, new ColorValue(new CssColor(color.Resolve(parent.Color.Value))), _computer);
+            else b.Apply(id, new ColorValue(color), _computer);
             return;
         }
         b.Apply(id, value, _computer);
@@ -977,7 +1160,16 @@ public sealed partial class StyleEngine
 
     CssValue Substitute(CssPropertyId id, UnparsedValue u, ref Slot slot)
     {
+        bool cacheable = SubstitutionCacheable(out var source);
+        var key = new SubstitutionKey(u, source, id);
+        if (cacheable && _substitutions.TryGetValue(key, out var cached))
+        {
+            if (cached.Value is { } hit) return hit;
+            MarkInvalid(ref slot);
+            return CssWideKeywordValue.Unset;
+        }
         int budget = VariableResolver.MaxTokens;
+        int reads = _vars.AttributeReads;
         var tokens = _vars.Substitute(u.Tokens, ref budget);
         CssValue? parsed = null;
         if (tokens is not null)
@@ -985,12 +1177,78 @@ public sealed partial class StyleEngine
             var single = SingleWideKeyword(tokens);
             parsed = single ?? PropertyParsers.ParseLonghand(id, tokens);
         }
+        // 用到 attr() 的结果取决于元素本身，不按（声明, 映射）缓存
+        if (cacheable && !_vars.UsedEnvironment && _vars.AttributeReads == reads) StoreSubstitution(key, new SubstitutionResult(parsed, null, false));
         if (parsed is null)
         {
             MarkInvalid(ref slot);
             return CssWideKeywordValue.Unset;
         }
         return parsed;
+    }
+
+    // ---------------- var() 替换结果缓存 ----------------
+    // Tailwind v4 等样式表大量使用 padding: calc(var(--spacing) * 4)、color: var(--color-…)：这些值在每个元素每次重算时都要
+    // 重新替换 token 并重新解析。替换只取决于声明本身、查找来源映射与注册表：没有自定义属性声明的元素查父元素的映射，
+    // 有声明的元素查自己构建的映射（同一父映射上内容相同的映射共用实例，见 VariableResolver.BuildMap），
+    // 没有用到 env() 的结果因此可以按（声明, 属性, 来源映射）复用（见 VariableResolver.CacheSource）。
+    // 注册表只在编译时变化，缓存随编译代号清空；条目数有上限，满了整体清空。
+
+    readonly struct SubstitutionKey : IEquatable<SubstitutionKey>
+    {
+        public SubstitutionKey(CssValue declared, CustomPropertyMap source, CssPropertyId id)
+        {
+            Declared = declared;
+            Source = source;
+            Id = id;
+        }
+
+        public readonly CssValue Declared;
+        public readonly CustomPropertyMap Source;
+        public readonly CssPropertyId Id;
+
+        public bool Equals(SubstitutionKey o) => ReferenceEquals(Declared, o.Declared) && ReferenceEquals(Source, o.Source) && Id == o.Id;
+        public override bool Equals(object? obj) => obj is SubstitutionKey k && Equals(k);
+        public override int GetHashCode()
+            => HashCodeCompat.Combine(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Declared),
+                System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Source), (int)Id);
+    }
+
+    /// <summary>长属性的解析结果（null 表示计算值时无效）；简写占位值则是展开后的全部长属性。</summary>
+    readonly struct SubstitutionResult
+    {
+        public SubstitutionResult(CssValue? value, PropertyValue[]? expanded, bool valid)
+        {
+            Value = value;
+            Expanded = expanded;
+            Valid = valid;
+        }
+
+        public readonly CssValue? Value;
+        public readonly PropertyValue[]? Expanded;
+        public readonly bool Valid;
+    }
+
+    const int MaxSubstitutionEntries = 8192;
+    readonly Dictionary<SubstitutionKey, SubstitutionResult> _substitutions = new();
+    int _substitutionGeneration = -1;
+
+    bool SubstitutionCacheable(out CustomPropertyMap source)
+    {
+        if (_substitutionGeneration != _compileGeneration)
+        {
+            _substitutions.Clear();
+            _substitutionGeneration = _compileGeneration;
+        }
+        var cacheSource = _vars.CacheSource;
+        source = cacheSource ?? _vars.Source;
+        return cacheSource is not null;
+    }
+
+    void StoreSubstitution(SubstitutionKey key, SubstitutionResult result)
+    {
+        if (_substitutions.Count >= MaxSubstitutionEntries) _substitutions.Clear();
+        _substitutions[key] = result;
     }
 
     CssValue SubstitutePending(CssPropertyId id, PendingSubstitutionValue p, ref Slot slot)
@@ -1000,10 +1258,24 @@ public sealed partial class StyleEngine
         {
             _pendingKey = p;
             _pendingValues.Clear();
-            int budget = VariableResolver.MaxTokens;
-            var tokens = _vars.Substitute(p.Value.Tokens, ref budget);
-            _pendingValid = tokens is not null
-                && PropertyParsers.TryParseValue(CssProperties.Get(p.Shorthand), tokens, _pendingValues);
+            // 简写的展开结果与长属性无关：缓存键里的属性取简写本身
+            bool cacheable = SubstitutionCacheable(out var source);
+            var key = new SubstitutionKey(p, source, p.Shorthand);
+            if (cacheable && _substitutions.TryGetValue(key, out var cached))
+            {
+                _pendingValid = cached.Valid;
+                if (cached.Expanded is { } expanded) _pendingValues.AddRange(expanded);
+            }
+            else
+            {
+                int budget = VariableResolver.MaxTokens;
+                int reads = _vars.AttributeReads;
+                var tokens = _vars.Substitute(p.Value.Tokens, ref budget);
+                _pendingValid = tokens is not null
+                    && PropertyParsers.TryParseValue(CssProperties.Get(p.Shorthand), tokens, _pendingValues);
+                if (cacheable && !_vars.UsedEnvironment && _vars.AttributeReads == reads)
+                    StoreSubstitution(key, new SubstitutionResult(null, _pendingValid ? _pendingValues.ToArray() : null, _pendingValid));
+            }
         }
         if (_pendingValid)
         {

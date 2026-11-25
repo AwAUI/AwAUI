@@ -132,7 +132,7 @@ public sealed class GpuRenderBackend : RenderBackend
         }
         _atlas.EndFrame();
         _pool.ReturnAll();
-        _pool.Trim(_frame, 600);
+        _pool.Trim(_frame, 120);
         var total = sw.Elapsed;
         return new GpuFrameStats
         {

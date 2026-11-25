@@ -29,10 +29,11 @@ public static class ClockIdentifiers
 public sealed partial class TimePicker : Control
 {
     readonly ControllableState<TimeSpan?> _selected = new();
-    readonly Dictionary<string, Ref<Element>> _refs = new();
+    readonly Ref<Element> _focusRef = new();
     readonly Dictionary<string, string> _tabStops = new();
     CultureInfo _culture = CultureInfo.CurrentCulture;
-    string? _focusKey;
+    string? _focusColumn;
+    string? _focusValue;
     bool _focusRequested;
 
     protected override string GlobalStyleSheet => TimePickerStyles.StyleSheet;
@@ -94,10 +95,13 @@ public sealed partial class TimePicker : Control
         root.Attributes["data-disabled"] = IsEnabled ? null : "";
         root.Attributes["data-clock"] = twelveHour ? "12" : "24";
 
-        _refs.Clear();
         _tabStops.Clear();
+        bool requested = _focusRequested;
+        string? focusColumn = _focusColumn;
+        string? focusValue = _focusValue;
+        _focusRequested = false;
 
-        var hours = new List<int>();
+        var hours = new List<int>(twelveHour ? 12 : 24);
         if (twelveHour)
         {
             for (int value = 1; value <= 12; value++) hours.Add(value);
@@ -108,6 +112,7 @@ public sealed partial class TimePicker : Control
         }
         _tabStops["hour"] = displayHour.ToString(CultureInfo.InvariantCulture);
         root.Children.Add(BuildColumn("hour", "Hour", hours, displayHour, culture,
+            requested && focusColumn == "hour" ? focusValue : null,
             value => value.ToString(culture),
             (value, focus) => Commit(
                 twelveHour ? TimeMath.ToTwentyFourHour(value, isPm) : value,
@@ -116,6 +121,7 @@ public sealed partial class TimePicker : Control
         var minutes = WithCurrent(TimeMath.MinuteValues(MinuteIncrement), minute);
         _tabStops["minute"] = minute.ToString(CultureInfo.InvariantCulture);
         root.Children.Add(BuildColumn("minute", "Minute", minutes, minute, culture,
+            requested && focusColumn == "minute" ? focusValue : null,
             value => value.ToString("00", culture),
             (value, focus) => Commit(hour24, value, second, "minute", value.ToString(CultureInfo.InvariantCulture), focus)));
 
@@ -124,6 +130,7 @@ public sealed partial class TimePicker : Control
             var seconds = WithCurrent(TimeMath.SecondValues(SecondIncrement), second);
             _tabStops["second"] = second.ToString(CultureInfo.InvariantCulture);
             root.Children.Add(BuildColumn("second", "Second", seconds, second, culture,
+                requested && focusColumn == "second" ? focusValue : null,
                 value => value.ToString("00", culture),
                 (value, focus) => Commit(hour24, minute, value, "second", value.ToString(CultureInfo.InvariantCulture), focus)));
         }
@@ -133,27 +140,25 @@ public sealed partial class TimePicker : Control
             var periods = new List<int> { 0, 1 };
             _tabStops["period"] = isPm ? "pm" : "am";
             root.Children.Add(BuildColumn("period", "AM or PM", periods, isPm ? 1 : 0, culture,
+                requested && focusColumn == "period" ? focusValue : null,
                 value => value == 0 ? culture.DateTimeFormat.AMDesignator : culture.DateTimeFormat.PMDesignator,
                 (value, focus) => Commit(
                     TimeMath.ToTwentyFourHour(displayHour, value == 1), minute, second, "period",
                     value == 1 ? "pm" : "am", focus)));
         }
 
-        var focusKey = _focusKey;
-        bool requested = _focusRequested;
-        _focusRequested = false;
         UseEffect(() =>
         {
-            if (requested && focusKey is not null && _refs.TryGetValue(focusKey, out var reference) && reference.Current is { } element)
+            if (requested && _focusRef.Current is { } element)
                 element.Focus();
             return null;
-        }, focusKey, requested);
+        }, focusColumn, focusValue, requested);
 
         return root;
     }
 
     Div BuildColumn(string column, string label, IReadOnlyList<int> values, int selectedValue,
-        CultureInfo culture, Func<int, string> text, Action<int, bool> choose)
+        CultureInfo culture, string? focusTarget, Func<int, string> text, Action<int, bool> choose)
     {
         var list = new Div { Role = Role.ListBox, AriaLabel = label };
         list.Attributes["part"] = column;
@@ -164,6 +169,9 @@ public sealed partial class TimePicker : Control
             int value = values[index];
             bool isSelected = value == selectedValue;
             string optionText = text(value);
+            string dataValue = column == "period"
+                ? (value == 0 ? "am" : "pm")
+                : value.ToString(CultureInfo.InvariantCulture);
             var button = new UIButton
             {
                 Role = Role.Option,
@@ -175,15 +183,12 @@ public sealed partial class TimePicker : Control
             button.Attributes["type"] = "button";
             button.Attributes["part"] = "option";
             button.Attributes["data-column"] = column;
-            button.Attributes["data-value"] = column == "period"
-                ? (value == 0 ? "am" : "pm")
-                : value.ToString(CultureInfo.InvariantCulture);
+            button.Attributes["data-value"] = dataValue;
             button.Attributes["aria-selected"] = PartProps.Bool(isSelected);
             button.Attributes["data-selected"] = isSelected ? "" : null;
 
-            var reference = new Ref<Element>();
-            _refs[column + ":" + button.Attributes["data-value"]] = reference;
-            button.Ref = reference;
+            if (focusTarget is not null && string.Equals(focusTarget, dataValue, StringComparison.Ordinal))
+                button.Ref = _focusRef;
 
             int capturedIndex = index;
             button.OnClick = e =>
@@ -231,7 +236,8 @@ public sealed partial class TimePicker : Control
         if (index < 0 || index >= order.Count) return;
         string target = order[index];
         if (!_tabStops.TryGetValue(target, out string? value)) return;
-        _focusKey = target + ":" + value;
+        _focusColumn = target;
+        _focusValue = value;
         _focusRequested = true;
         Invalidate();
     }
@@ -241,7 +247,8 @@ public sealed partial class TimePicker : Control
         var time = TimeMath.Compose(hour, minute, second);
         if (focus)
         {
-            _focusKey = focusColumn + ":" + focusValue;
+            _focusColumn = focusColumn;
+            _focusValue = focusValue;
             _focusRequested = true;
         }
         _selected.Set(time);
@@ -264,7 +271,7 @@ public sealed partial class TimePicker : Control
 static class TimePickerStyles
 {
     internal const string StyleSheet = """
-        @layer aw-time-picker-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-time-picker) {
             display: inline-flex;
             flex-direction: row;

@@ -273,7 +273,7 @@ public sealed partial class Carousel : Control
 static class CarouselStyles
 {
     internal const string StyleSheet = """
-        @layer aw-carousel-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-carousel) {
             position: relative;
             display: flex;

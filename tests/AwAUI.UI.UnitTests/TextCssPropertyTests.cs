@@ -14,8 +14,8 @@ public class TextCssPropertyTests
         var e = h.El(id);
         var box = RenderBox.Get(e);
         if (box.Paragraph is { } p) return p.Layout;
-        // 容器中的匿名文本
-        return RenderBox.Get(e.Children[0]).Paragraph!.Layout;
+        // 容器中的匿名文本（开启行内格式化时是容器的匿名段落）
+        return Paragraphs.Containing(e.Children[0])!.Layout;
     }
 
     static TextStyle StyleOf(PipelineHarness h, string id) => Para(h, id).GetStyleAt(0);
@@ -151,7 +151,7 @@ public class TextCssPropertyTests
         // 传播：子元素的文字也带上父元素的下划线（颜色、样式取装饰盒的）
         var inner = StyleOf(h, "inner");
         Assert.Equal(TextDecorationLine.LineThrough | TextDecorationLine.Underline, inner.Decoration);
-        var anon = RenderBox.Get(h.El("link").Children[1]).Paragraph!.Layout.GetStyleAt(0);
+        var anon = Paragraphs.Containing(h.El("link").Children[1])!.Layout.GetStyleAt(0);
         Assert.Equal(TextDecorationLine.Underline, anon.Decoration);
         Assert.Equal(TextDecorationStyle.Wavy, anon.DecorationStyle);
         Assert.Equal(Color.Parse("#ff0000"), anon.DecorationColor);

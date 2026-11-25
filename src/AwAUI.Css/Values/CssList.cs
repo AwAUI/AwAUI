@@ -73,7 +73,16 @@ internal sealed class PrecomputedValue<T> : CssValue
 {
     public PrecomputedValue(T value) => Value = value;
 
+    public PrecomputedValue(T value, bool dependsOnColorScheme)
+    {
+        Value = value;
+        DependsOnColorScheme = dependsOnColorScheme;
+    }
+
     public T Value { get; }
+
+    /// <summary>值中的颜色含 <c>light-dark()</c>：计算值阶段由 <c>StyleComputer.Pre</c> 按元素的 color-scheme 选定。</summary>
+    public bool DependsOnColorScheme { get; }
 
     public override string ToString() => Value?.ToString() ?? string.Empty;
 }

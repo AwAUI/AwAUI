@@ -34,6 +34,26 @@ public sealed partial class TextLayout
         Navigable,
     }
 
+    // 视觉单元列表的线程内复用缓冲（命中测试、插入点与光标移动每次调用都要一个，原来每次新建并逐步扩容）。
+    // 两个实例：外层（t_visual）与在外层列表仍在使用时嵌套调用的内层（t_visualAll，Normalize / FindSlot）。
+    [ThreadStatic] static List<VisualUnit>? t_visual, t_visualAll;
+
+    /// <summary>超过这个容量的缓冲用完不保留（超长的单行不让线程长期占着大数组）。</summary>
+    const int MaxRetainedVisualUnits = 4096;
+
+    static List<VisualUnit> RentVisual(ref List<VisualUnit>? slot)
+    {
+        var list = slot ?? new List<VisualUnit>();
+        slot = null;
+        return list;
+    }
+
+    static void ReturnVisual(ref List<VisualUnit>? slot, List<VisualUnit> list)
+    {
+        list.Clear();
+        if (list.Capacity <= MaxRetainedVisualUnits) slot = list;
+    }
+
     void CollectVisualUnits(int lineIndex, List<VisualUnit> list, UnitFilter filter)
     {
         list.Clear();
@@ -107,16 +127,23 @@ public sealed partial class TextLayout
         EnsureLayout();
         if ((uint)lineIndex >= (uint)_lines.Count) throw new ArgumentOutOfRangeException(nameof(lineIndex));
         if (float.IsNaN(x)) x = 0;
-        var list = new List<VisualUnit>();
-        CollectVisualUnits(lineIndex, list, UnitFilter.NoHardBreak);
-        ref readonly var l = ref _lines[lineIndex];
-        if (list.Count == 0) return new TextPosition(l.StartOffset);
-        foreach (var vu in list)
+        var list = RentVisual(ref t_visual);
+        try
         {
-            if (x < vu.X + vu.Width / 2) return Normalize(lineIndex, LeftEdge(vu));
-            if (x < vu.Right) return Normalize(lineIndex, RightEdge(vu));
+            CollectVisualUnits(lineIndex, list, UnitFilter.NoHardBreak);
+            ref readonly var l = ref _lines[lineIndex];
+            if (list.Count == 0) return new TextPosition(l.StartOffset);
+            foreach (var vu in list)
+            {
+                if (x < vu.X + vu.Width / 2) return Normalize(lineIndex, LeftEdge(vu));
+                if (x < vu.Right) return Normalize(lineIndex, RightEdge(vu));
+            }
+            return Normalize(lineIndex, RightEdge(list[list.Count - 1]));
         }
-        return Normalize(lineIndex, RightEdge(list[list.Count - 1]));
+        finally
+        {
+            ReturnVisual(ref t_visual, list);
+        }
     }
 
     /// <summary>
@@ -127,10 +154,12 @@ public sealed partial class TextLayout
         if (p.Affinity == TextAffinity.Downstream) return p;
         ref readonly var l = ref _lines[lineIndex];
         if (p.Offset == l.EndOffset && !l.HardBreak && lineIndex + 1 < _lines.Count) return p;
-        var all = new List<VisualUnit>();
+        var all = RentVisual(ref t_visualAll);
         CollectVisualUnits(lineIndex, all, UnitFilter.All);
         var down = new TextPosition(p.Offset);
-        return Math.Abs(CaretX(all, l, down) - CaretX(all, l, p)) < Epsilon ? down : p;
+        var result = Math.Abs(CaretX(all, l, down) - CaretX(all, l, p)) < Epsilon ? down : p;
+        ReturnVisual(ref t_visualAll, all);
+        return result;
     }
 
     /// <summary>单元左边缘处的插入点：从左到右时是它之前（下游），从右到左时是它之后（上游）。</summary>
@@ -146,9 +175,11 @@ public sealed partial class TextLayout
         EnsureLayout();
         int li = LineIndexOf(position);
         ref readonly var l = ref _lines[li];
-        var list = new List<VisualUnit>();
+        var list = RentVisual(ref t_visual);
         CollectVisualUnits(li, list, UnitFilter.All);
-        return new Rect(CaretX(list, l, position), l.Top, 0, l.Height);
+        var rect = new Rect(CaretX(list, l, position), l.Top, 0, l.Height);
+        ReturnVisual(ref t_visual, list);
+        return rect;
     }
 
     float CaretX(List<VisualUnit> list, in LineInfo l, TextPosition position)
@@ -182,32 +213,43 @@ public sealed partial class TextLayout
         EnsureLayout();
         int min = ClampOffset(range.Min), max = ClampOffset(range.Max);
         if (min >= max) return;
-        var list = new List<VisualUnit>();
         for (int li = 0; li < _lines.Count; li++)
         {
             ref readonly var l = ref _lines[li];
             if (l.EndOffset <= min || l.StartOffset >= max) continue;
-            CollectVisualUnits(li, list, UnitFilter.All);
+            // 与 CollectVisualUnits(All) 相同的视觉顺序与坐标，逐个单元直接合并（不物化单元列表：几何遍历对每个行内元素都要调用）
             float left = float.NaN, right = 0;
-            foreach (var vu in list)
+            for (int f = l.FragStart; f < l.FragStart + l.FragCount; f++)
             {
-                if (vu.Width == 0) continue;
-                ref readonly var u = ref _units[vu.Unit];
-                bool selected = u.Start < max && u.End > min;
-                if (selected)
+                ref readonly var fr = ref _frags[f];
+                if (fr.Item < 0) continue;   // 省略号不对应文本
+                bool rtl = (fr.Level & 1) != 0;
+                float x = l.X + fr.X;
+                int count = fr.UnitEnd - fr.UnitStart;
+                for (int i = 0; i < count; i++)
                 {
-                    if (!float.IsNaN(left) && Math.Abs(vu.X - right) < Epsilon) right = vu.Right;
-                    else
+                    int ui = rtl ? fr.UnitEnd - 1 - i : fr.UnitStart + i;
+                    float w = UnitWidth(l, ui);
+                    float ux = x;
+                    x += w;
+                    if (w == 0) continue;
+                    ref readonly var u = ref _units[ui];
+                    bool selected = u.Start < max && u.End > min;
+                    if (selected)
                     {
-                        if (!float.IsNaN(left)) result.Add(Rect.FromLTRB(Math.Min(left, right), l.Top, Math.Max(left, right), l.Top + l.Height));
-                        left = vu.X;
-                        right = vu.Right;
+                        if (!float.IsNaN(left) && Math.Abs(ux - right) < Epsilon) right = ux + w;
+                        else
+                        {
+                            if (!float.IsNaN(left)) result.Add(Rect.FromLTRB(Math.Min(left, right), l.Top, Math.Max(left, right), l.Top + l.Height));
+                            left = ux;
+                            right = ux + w;
+                        }
                     }
-                }
-                else if (!float.IsNaN(left))
-                {
-                    result.Add(Rect.FromLTRB(Math.Min(left, right), l.Top, Math.Max(left, right), l.Top + l.Height));
-                    left = float.NaN;
+                    else if (!float.IsNaN(left))
+                    {
+                        result.Add(Rect.FromLTRB(Math.Min(left, right), l.Top, Math.Max(left, right), l.Top + l.Height));
+                        left = float.NaN;
+                    }
                 }
             }
             if (!float.IsNaN(left)) result.Add(Rect.FromLTRB(Math.Min(left, right), l.Top, Math.Max(left, right), l.Top + l.Height));
@@ -358,20 +400,27 @@ public sealed partial class TextLayout
     TextPosition MoveVisual(TextPosition from, bool right)
     {
         int li = LineIndexOf(from);
-        var list = new List<VisualUnit>();
-        CollectVisualUnits(li, list, UnitFilter.Navigable);
-        int slot = FindSlot(list, li, from);
-        bool rtlPara = (_lines[li].ParaLevel & 1) != 0;
-        if (right)
+        var list = RentVisual(ref t_visual);
+        try
         {
-            if (slot < list.Count) return Normalize(li, RightEdge(list[slot]));
-            // 越过行的右端：从左到右的段落进入下一行行首，从右到左的段落进入上一行行尾
-            if (!rtlPara) return li + 1 < _lines.Count ? new TextPosition(_lines[li + 1].StartOffset) : LineEndPosition(li);
-            return li > 0 ? LineEndPosition(li - 1) : new TextPosition(_lines[li].StartOffset);
+            CollectVisualUnits(li, list, UnitFilter.Navigable);
+            int slot = FindSlot(list, li, from);
+            bool rtlPara = (_lines[li].ParaLevel & 1) != 0;
+            if (right)
+            {
+                if (slot < list.Count) return Normalize(li, RightEdge(list[slot]));
+                // 越过行的右端：从左到右的段落进入下一行行首，从右到左的段落进入上一行行尾
+                if (!rtlPara) return li + 1 < _lines.Count ? new TextPosition(_lines[li + 1].StartOffset) : LineEndPosition(li);
+                return li > 0 ? LineEndPosition(li - 1) : new TextPosition(_lines[li].StartOffset);
+            }
+            if (slot > 0) return Normalize(li, LeftEdge(list[slot - 1]));
+            if (!rtlPara) return li > 0 ? LineEndPosition(li - 1) : new TextPosition(_lines[li].StartOffset);
+            return li + 1 < _lines.Count ? new TextPosition(_lines[li + 1].StartOffset) : LineEndPosition(li);
         }
-        if (slot > 0) return Normalize(li, LeftEdge(list[slot - 1]));
-        if (!rtlPara) return li > 0 ? LineEndPosition(li - 1) : new TextPosition(_lines[li].StartOffset);
-        return li + 1 < _lines.Count ? new TextPosition(_lines[li + 1].StartOffset) : LineEndPosition(li);
+        finally
+        {
+            ReturnVisual(ref t_visual, list);
+        }
     }
 
     /// <summary>插入点在视觉单元序列中的槽位（0..Count，槽 k 位于第 k 个单元的左边缘）。</summary>
@@ -389,9 +438,10 @@ public sealed partial class TextLayout
         if (after >= 0) return list[after].Rtl ? after + 1 : after;
         if (before >= 0) return list[before].Rtl ? before : before + 1;
         // 落在零宽单元或截断区域中：取 x 最近的槽位
-        var all = new List<VisualUnit>();
+        var all = RentVisual(ref t_visualAll);
         CollectVisualUnits(li, all, UnitFilter.All);
         float x = CaretX(all, _lines[li], position);
+        ReturnVisual(ref t_visualAll, all);
         int best = 0;
         float bestDist = float.PositiveInfinity;
         for (int k = 0; k <= list.Count; k++)

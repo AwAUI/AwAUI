@@ -1,0 +1,53 @@
+# AwAUI Samples
+
+本目录展示 AwAUI 的完整使用方式，按「入门阶梯 → 双栈多端组件总览 → 参考应用 → 底层 2D 绘制」组织，所有示例严格遵守单向依赖原则（核心库与单元测试不反向依赖 `samples/`）。
+
+## 示例清单
+
+| 示例 | 定位 | 宿主头 | 运行命令 |
+|---|---|---|---|
+| [HelloWorld](HelloWorld) | 最小桌面程序：单文件 `.awaui`、`AwAppBuilder`、Fluent 主题、NativeAOT 发布 | Desktop | `dotnet run --project samples/HelloWorld` |
+| [TodoApp](TodoApp) | 入门进阶：`State<T>` / `Computed<T>`、`@bind`、`@key`、`.awaui.cs`、纯 C# 组件互操作、F12 DevTools | Desktop | `dotnet run --project samples/TodoApp` |
+| [DrawingCanvas](DrawingCanvas) | 底层 2D 矢量绘制：直接使用 `DrawingContext` / `DisplayList` 与 Software/GPU 后端 | Desktop | `dotnet run --project samples/DrawingCanvas -- --gpu` |
+| [ControlCatalog](ControlCatalog) | **Stack A（Fluent）**：`AwAUI.Controls` 全家桶、`DataGrid`、`FluentTheme`、`AwAUI.Mvvm`（零 Tailwind/Shadcn） | Desktop + Browser | `dotnet run --project samples/ControlCatalog/ControlCatalog.Desktop` |
+| [ShadcnGallery](ShadcnGallery) | **Stack B（Shadcn）**：`AwAUI.Shadcn` 声明式 `.awaui` 同源示例、AI Elements、Tailwind v4 运行时 Playground（零 Fluent） | Desktop + Browser | `dotnet run --project samples/ShadcnGallery/ShadcnGallery.Desktop` |
+| [WorkspaceApp](WorkspaceApp) | 产品级参考应用：自定义无边框标题栏、多窗口、平台服务、三层 CSS、完整 CRUD + 校验 + Toast | Desktop + Browser | `dotnet run --project samples/WorkspaceApp/WorkspaceApp.Desktop` |
+
+## 常用选项
+
+### 桌面端选项（`*.Desktop` / `HelloWorld` / `TodoApp` / `DrawingCanvas`）
+
+- `--software`：强制使用 CPU 软件渲染后端（默认优先启用平台原生 GPU 后端：macOS Metal / Windows D3D11 / Linux GLES，不可用时自动回退软件渲染）
+- `--devtools`：启动时立即打开内嵌 DevTools 检查器窗口（任意时刻也可按 **F12** 打开）
+- `--dark` / `--rtl` / `--page <id>`：按指定主题、方向与初始页面启动
+
+### 浏览器端（`*.Browser`）
+
+每个多端示例的 `.Browser` 项目使用 `Microsoft.NET.Sdk.WebAssembly`（`net10.0-browser`），挂载与桌面完全相同的 `Application`（经 `SingleViewApplicationLifetime`）：
+
+```sh
+dotnet publish samples/ShadcnGallery/ShadcnGallery.Browser -c Release -o artifacts/wasm-shadcn
+# 用任意静态服务器托管 artifacts/wasm-shadcn/wwwroot，访问 ?renderer=webgl 可切换 WebGL2 后端
+```
+
+### 统一无头截图预览（`samples/_tools/SamplePreview`）
+
+无头截图逻辑集中放在 `_tools/SamplePreview`，不污染各示例的 `Program.cs`：
+
+```sh
+dotnet run --project samples/_tools/SamplePreview -- --app ShadcnGallery --page buttons --dark --out artifacts/shadcn-dark.png
+dotnet run --project samples/_tools/SamplePreview -- --app ControlCatalog --page datagrid --theme light --out artifacts/datagrid.png
+dotnet run --project samples/_tools/SamplePreview -- --app WorkspaceApp --page dashboard --out artifacts/workspace.png
+```
+
+### NativeAOT 单文件发布
+
+```sh
+dotnet publish samples/HelloWorld -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true -o artifacts/hello-aot
+```
+
+## 关于 `samples/Directory.Build.props` 与 `.targets`
+
+仓库内使用 `ProjectReference` 时，MSBuild 不会像 NuGet `PackageReference` 那样自动导入 `buildTransitive/*.props|targets`。
+`samples/Directory.Build.props` 与 `samples/Directory.Build.targets` 仅用于在仓库内模拟这一行为，让每个示例 `.csproj` 保持简洁；
+外部项目直接引用 `AwAUI`、`AwAUI.Markup` 等 NuGet 包时开箱即用，无需这些文件。

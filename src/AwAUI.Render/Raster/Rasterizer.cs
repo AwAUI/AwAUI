@@ -8,6 +8,20 @@ namespace AwAUI.Render.Raster;
 internal abstract class CoverageSink
 {
     public abstract void Row(int y, int x, Span<float> coverage);
+
+    float[] _runScratch = Array.Empty<float>();
+
+    /// <summary>
+    /// 一段覆盖率恒为 <paramref name="coverage"/>（&gt; 0）的像素（形状内部没有边经过的部分）。默认展开成一行再交给 <see cref="Row"/>；
+    /// 能直接处理常量段的接收者（不透明纯色的全覆盖段直接填充）重写它，结果必须与展开后调用 <see cref="Row"/> 逐字节相同。
+    /// </summary>
+    public virtual void Run(int y, int x, int length, float coverage)
+    {
+        if (_runScratch.Length < length) _runScratch = new float[Math.Max(length, 64)];
+        var row = new Span<float>(_runScratch, 0, length);
+        row.Fill(coverage);
+        Row(y, x, row);
+    }
 }
 
 /// <summary>
@@ -26,6 +40,9 @@ internal sealed class Rasterizer
     int _stride;
     int _width;
     int _bandTop;
+    // 每行被写入过的单元块（SparseBlock 个单元一位）：输出时据此区分有边经过的块与恒定的块，不必读取单元内容
+    ulong[] _blocks = Array.Empty<ulong>();
+    int _blockWords;
 
     /// <summary>
     /// 累计的工作量：每次填充加上 区域面积 + 点数 × 条带数（按条带扫描全部边、逐行累加）。调用方按帧清零，
@@ -63,6 +80,8 @@ internal sealed class Rasterizer
         _width = win.Width;
         _stride = _width + 2;
         EnsureBuffers(_stride * BandHeight, _width);
+        _blockWords = (_stride + SparseBlock * 64 - 1) / (SparseBlock * 64);
+        if (_blocks.Length < _blockWords * BandHeight) _blocks = new ulong[_blockWords * BandHeight];
 
         bool nonZero = rule == FillRule.NonZero;
         for (int bandTop = firstBand; bandTop < area.Bottom; bandTop += BandHeight)
@@ -72,6 +91,7 @@ internal sealed class Rasterizer
             _bandTop = bandTop;
             Array.Clear(_acc, 0, _stride * rows);
             for (int i = 0; i < rows; i++) { _rowMin[i] = int.MaxValue; _rowMax[i] = int.MinValue; }
+            Array.Clear(_blocks, 0, _blockWords * rows);
 
             // 只处理与本条带相交的边
             for (int c = 0; c < poly.ContourCount; c++)
@@ -96,15 +116,59 @@ internal sealed class Rasterizer
                 int from = Math.Max(0, _rowMin[i]);
                 int to = Math.Min(Math.Min(_width, _rowMax[i] + 1), outTo);   // 最后一个被写入的单元之后累积值回到 0
                 if (to <= outFrom || from >= to) continue;
-                int baseIdx = i * _stride;
-                var row = new Span<float>(_row, 0, to - from);
-                bool any = Kernels.AccumulateCoverage(new ReadOnlySpan<float>(_acc, baseIdx + from, to - from), 0, row, nonZero, antiAlias);
-                if (!any) continue;
-                int start = Math.Max(from, outFrom);
-                sink.Row(y, win.X + start, row.Slice(start - from));
+                EmitRow(y, i, i * _stride, from, to, outFrom, win.X, nonZero, antiAlias, sink);
             }
         }
     }
+
+    /// <summary>稀疏行的块大小：连续的全零块（没有边经过）组成常量段。是各 SIMD 档位分组宽度的倍数。</summary>
+    const int SparseBlock = 16;
+
+    /// <summary>
+    /// 输出一行 [<paramref name="from"/>, <paramref name="to"/>) 的覆盖率（单元坐标，相对窗口），只输出 outFrom 之后的部分。
+    /// 有边经过（写入过）的块照常前缀求和；没有写入过的连续块全为 0、覆盖率恒定（累积值加 0 不变），作为常量段交给
+    /// <see cref="CoverageSink.Run"/>：覆盖率为 0 的段（镂空形状的内部）直接跳过，内部的实心段由接收者整段处理。
+    /// 累积按单元顺序逐个相加，与一次处理整行完全相同，所以逐位一致。
+    /// </summary>
+    void EmitRow(int y, int row, int baseIdx, int from, int to, int outFrom, int originX, bool nonZero, bool antiAlias, CoverageSink sink)
+    {
+        float acc = 0;
+        int x = from;
+        int baseWord = row * _blockWords;
+        while (x < to)
+        {
+            bool dense = Touched(baseWord, x / SparseBlock);
+            // 延伸到第一个类别不同的块（块边界对齐到绝对单元下标）
+            int end = Math.Min((x / SparseBlock + 1) * SparseBlock, to);
+            while (end < to && Touched(baseWord, end / SparseBlock) == dense)
+                end = Math.Min(end + SparseBlock, to);
+            if (!dense)
+            {
+                // 没有写入过的块全为 0：累积值不变，覆盖率恒定
+                float c = ScalarKernels.Coverage(acc, nonZero, antiAlias);
+                int start = Math.Max(x, outFrom);
+                if (c > 0 && start < end) sink.Run(y, originX + start, end - start, c);
+            }
+            else
+            {
+                var cells = new ReadOnlySpan<float>(_acc, baseIdx + x, end - x);
+                if (end > outFrom)
+                {
+                    var buffer = new Span<float>(_row, 0, end - x);
+                    if (Kernels.AccumulateCoverage(cells, acc, buffer, nonZero, antiAlias))
+                    {
+                        int start = Math.Max(x, outFrom);
+                        sink.Row(y, originX + start, buffer.Slice(start - x));
+                    }
+                }
+                // 段末的累积值（与内核相同的顺序逐个相加）接到下一段
+                for (int k = 0; k < cells.Length; k++) acc += cells[k];
+            }
+            x = end;
+        }
+    }
+
+    bool Touched(int baseWord, int block) => (_blocks[baseWord + (block >> 6)] & (1UL << (block & 63))) != 0;
 
     void EnsureBuffers(int accSize, int width)
     {
@@ -219,5 +283,8 @@ internal sealed class Rasterizer
     {
         if (min < _rowMin[row]) _rowMin[row] = min;
         if (max > _rowMax[row]) _rowMax[row] = max;
+        int baseWord = row * _blockWords;
+        for (int blk = min / SparseBlock, last = max / SparseBlock; blk <= last; blk++)
+            _blocks[baseWord + (blk >> 6)] |= 1UL << (blk & 63);
     }
 }

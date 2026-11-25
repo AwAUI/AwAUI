@@ -20,6 +20,7 @@ internal sealed class ElementOverlayHost : OverlayHost
 {
     readonly ElementInspectableTree _tree;
     readonly RenderPipeline _pipeline;
+    readonly List<Rect> _fragments = new();
     readonly InputManager _input;
     readonly Action _changed;
     readonly List<ActivePointerInfo> _activePointers = new();
@@ -146,10 +147,16 @@ internal sealed class ElementOverlayHost : OverlayHost
         Rect border;
         if (box is null)
         {
-            // 没有自己的盒（段落内的 span、文本节点）：用元素报告的矩形画内容色
+            // 没有自己的盒（段落内的 span、文本节点）：用元素报告的矩形画内容色；开启行内格式化时逐个行片段着色（含内边距与边框）
             border = e.BoundingRect;
             if (border.Width <= 0 && border.Height <= 0) return;
-            dc.FillRect(border, config.ContentColor);
+            var fragments = _fragments;
+            fragments.Clear();
+            _pipeline.GetInlineFragmentRects(e, fragments);
+            if (fragments.Count == 0) dc.FillRect(border, config.ContentColor);
+            else
+                foreach (var f in fragments) dc.FillRect(f, config.ContentColor);
+            fragments.Clear();
         }
         else
         {

@@ -13,7 +13,7 @@ public sealed partial class RenderPipeline
     readonly Stack<Element> _layoutStack = new();
     readonly Stack<LayoutNode> _layoutCountStack = new();
     readonly List<LayoutNode> _desiredChildren = new();
-    readonly Stack<(Element Element, int Index, bool Pushed)> _inlineStack = new();
+    readonly Stack<(Element Element, int Index, bool Pushed, int Range, int Group)> _inlineStack = new();
 
     int _lastLayoutNodeCount = -1;
     LayoutNode? _lastLayoutRoot;
@@ -44,6 +44,8 @@ public sealed partial class RenderPipeline
         rootBox.Kind = BoxKind.Container;
         bool force = _forceParagraphRebuild;
         _forceParagraphRebuild = false;
+        // 字体集合或缩放变化：共享的分析结果不再有效
+        if (force) ClearSharedParagraphs();
         int paragraphs = 0;
         if (rootBox.Layout is null || force || ((rootEl.DirtyFlags | rootEl.DescendantDirtyFlags) & (ElementDirtyFlags.Layout | ElementDirtyFlags.Paint)) != 0)
             paragraphs = SyncLayoutTree(rootEl, force);
@@ -55,8 +57,11 @@ public sealed partial class RenderPipeline
         {
             try
             {
+                _reflowed.Clear();
                 _layoutEngine.Compute(node, _viewport);
                 LayoutEngine.RoundToPixels(node, _scale);
+                // 原子行内盒的尺寸变化让匿名段落重新断行（不重建段落）：段落重绘，行内元素的边界重算
+                if (_reflowed.Count > 0) OnParagraphsReflowed();
                 _lastLayoutRoot = node;
                 _lastLayoutNodeCount = -1;
                 layoutRan = true;
@@ -65,6 +70,8 @@ public sealed partial class RenderPipeline
             {
                 // 布局引擎在极深的树上抛出而不是让进程栈溢出：保留上一帧的几何，报告错误
                 root.ReportDiagnostic(new UIDiagnostic("AW0001", DiagnosticSeverity.Error, "布局失败：" + ex.Message));
+                // 对齐结果可能只更新了一部分，与绝对几何不再同步：下一次几何遍历退回全量
+                _geometryStale = true;
             }
         }
         if (layoutRan || _viewportChanged)
@@ -75,7 +82,17 @@ public sealed partial class RenderPipeline
         _viewportChanged = false;
         // 滚动：「滚动到可见」与变化了的偏移（没有完整几何遍历时只平移滚动容器的子树）
         ApplyScrollGeometry(fullWalkDone: geometryChanged);
+        // outside 列表标记：几何遍历没有访问到的列表项按其当前几何补放（RenderPipeline.Markers.cs）
+        FixupMarkers();
+        // 行内元素的边界：段落变了而几何遍历没有访问到它（RenderPipeline.Inline.cs）
+        FlushInlineBounds();
         return paragraphs;
+    }
+
+    void ClearSharedParagraphs()
+    {
+        _sharedParagraphs.Clear();
+        Array.Clear(_sharedParagraphSeen, 0, _sharedParagraphSeen.Length);
     }
 
     /// <summary>遍历布局节点树计数（显式栈，不受嵌套深度影响）。</summary>
@@ -117,16 +134,36 @@ public sealed partial class RenderPipeline
                 case BoxKind.Container:
                 {
                     MapLayoutStyle(box, node);
-                    if (created || force || (e.DirtyFlags & ElementDirtyFlags.Layout) != 0) SyncChildren(e, node);
-                    if (_generated.Count > 0 && (created || force || (e.DirtyFlags & ElementDirtyFlags.Layout) != 0))
+                    bool structural = created || force || (e.DirtyFlags & ElementDirtyFlags.Layout) != 0;
+                    // 表格：子文本在纯空白 / 非空白之间切换时重建匿名表格对象（RenderPipeline.TableCollapse.cs）
+                    if (!structural && _tableLayout && TableWhitespaceChanged(e)) structural = true;
+                    bool synced = structural;
+                    if (_inlineFormatting && EstablishesInlineContext(box.Style))
                     {
-                        var (before, after) = GetGenerated(e);
-                        paragraphs += SyncGenerated(before, force) + SyncGenerated(after, force);
+                        // 行内格式化上下文的根：盒树子节点、匿名段落与自身的伪元素一起同步（RenderPipeline.Inline.cs）
+                        synced = structural || box.Flow is null || InlineContentDirty(e);
+                        if (synced) paragraphs += SyncInlineFlow(e, box, node, force);
                     }
-                    var ch = e.Children;
+                    else
+                    {
+                        if (structural) SyncChildren(e, node);
+                        if (_generated.Count > 0 && structural)
+                        {
+                            var (before, after) = GetGenerated(e);
+                            paragraphs += SyncGenerated(before, force) + SyncGenerated(after, force);
+                        }
+                    }
+                    if (_markers.Count > 0)
+                    {
+                        if (synced) paragraphs += SyncMarker(e, force);
+                        else if ((flags & ElementDirtyFlags.Layout) != 0 && GetMarker(e) is { Outside: true }) QueueMarkerFixup(e);
+                    }
+                    var ch = BoxChildrenOf(e);
                     for (int i = ch.Count - 1; i >= 0; i--)
                     {
                         var c = ch[i];
+                        // 匿名段落已在 SyncInlineFlow 中重建
+                        if (c is AnonymousBlockElement) continue;
                         if (force || c.Render?.Layout is null || ((c.DirtyFlags | c.DescendantDirtyFlags) & (ElementDirtyFlags.Layout | ElementDirtyFlags.Paint)) != 0)
                             stack.Push(c);
                     }
@@ -146,7 +183,8 @@ public sealed partial class RenderPipeline
                     if (box.Paragraph is null || layoutChange || (flags & ElementDirtyFlags.Paint) != 0)
                     {
                         paragraphs++;
-                        var tl = BuildParagraph(box, out bool empty, out float maxFont);
+                        // 字体变化（force）时整形结果失效，不能复用旧布局；其余情况由 ParagraphBuilder 判断能否只换颜色
+                        var tl = BuildParagraph(box, force ? null : box.Paragraph?.Layout, out bool empty, out float maxFont);
                         if (box.Paragraph is null)
                         {
                             box.Paragraph = new TextParagraph(tl, empty);
@@ -161,6 +199,15 @@ public sealed partial class RenderPipeline
                             if (layoutChange) node.MarkDirty();
                         }
                         box.Paragraph.MaxFontSize = maxFont;
+                        // 元素区间表（开启行内格式化时，见 BuildParagraph）
+                        if (_inlineFormatting && e is not InputElement) UpdateRanges(box, layoutChange);
+                        else
+                        {
+                            box.Paragraph.Ranges = null;
+                            box.Paragraph.Decorations = null;
+                            box.Paragraph.Effects = null;
+                            box.Paragraph.SetPercentEdges(float.NaN);
+                        }
                         // 输入框：field-sizing: fixed（默认）时内容不撑开框宽，content 时随文字增长
                         bool fixedSize = e is InputElement && box.Style?.FieldSizing != CssFieldSizing.Content;
                         if (box.Paragraph.FixedInlineSize != fixedSize)
@@ -169,11 +216,16 @@ public sealed partial class RenderPipeline
                             node.MarkDirty();
                         }
                     }
+                    // 段落本身是列表项（display: list-item 的 text / span）：inside 标记已并入段落，outside 标记单独排版
+                    if (_markers.Count > 0 && box.Kind == BoxKind.Paragraph && (created || force || (flags & (ElementDirtyFlags.Layout | ElementDirtyFlags.Paint)) != 0))
+                        paragraphs += SyncMarker(e, force);
                     break;
                 }
             }
             e.ClearDirty(ElementDirtyFlags.Layout);
         }
+        // 段落构建缓冲（行内格式化的区间表、装饰表等）不跨帧引用元素
+        ReleaseSegmentScratch();
         return paragraphs;
     }
 
@@ -202,6 +254,44 @@ public sealed partial class RenderPipeline
         if (sizeChanged) node.MarkDirty();
     }
 
+    /// <summary>
+    /// 布局样式的共享表：<see cref="LayoutMapper.Map"/> 只取决于计算样式与（缩放、表格布局、行内格式化）三个参数，结果是不可变记录；
+    /// 样式引擎在样式相同的元素之间共享计算样式实例，所以按计算样式的引用复用映射结果。原来每个盒各映射一份（约 0.5 KB），
+    /// 列表的成千上万行几乎全部重复。两路组相联（按对象哈希分组，每组按最近使用排序），冲突只会少一次共享，不影响结果。
+    /// </summary>
+    readonly SharedLayoutStyle[] _sharedLayoutStyles = new SharedLayoutStyle[2 * SharedLayoutStyleSets];
+
+    const int SharedLayoutStyleSets = 128;
+
+    struct SharedLayoutStyle
+    {
+        public ComputedStyle? Source;
+        public float Scale;
+        public bool Tables, InlineFormatting;
+        public LayoutStyle Mapped;
+    }
+
+    bool Matches(in SharedLayoutStyle e, ComputedStyle s) =>
+        ReferenceEquals(e.Source, s) && e.Scale == _scale && e.Tables == _tableLayout && e.InlineFormatting == _inlineFormatting;
+
+    LayoutStyle MapShared(ComputedStyle s)
+    {
+        if (s.IsAnimatedSample)
+            return LayoutMapper.Map(s, _scale, _tableLayout, _inlineFormatting);
+        int set = 2 * (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s) & (SharedLayoutStyleSets - 1));
+        var table = _sharedLayoutStyles;
+        ref var first = ref table[set];
+        if (Matches(first, s)) return first.Mapped;
+        ref var second = ref table[set + 1];
+        var hit = second;
+        if (!Matches(hit, s))
+            hit = new SharedLayoutStyle { Source = s, Scale = _scale, Tables = _tableLayout, InlineFormatting = _inlineFormatting, Mapped = LayoutMapper.Map(s, _scale, _tableLayout, _inlineFormatting) };
+        // 命中的（或新映射的）放到第一路，原来第一路的退到第二路
+        second = first;
+        first = hit;
+        return hit.Mapped;
+    }
+
     void MapLayoutStyle(RenderBox box, LayoutNode node)
     {
         var s = box.Style;
@@ -211,9 +301,11 @@ public sealed partial class RenderPipeline
         if (box.MappedStyle is null || box.LayoutStyleDirty || !scaleSame || !LayoutMapper.LayoutGroupsSame(box.MappedStyle, s)
             || (!ReferenceEquals(box.MappedStyle.BehaviorGroup, s.BehaviorGroup) && GutterStale(box.Element, box)))
         {
-            var mapped = LayoutMapper.Map(s, _scale);
+            var mapped = MapShared(s);
             // 经典滚动条占据的槽（RenderPipeline.Gutter.cs）
             if (box.Kind == BoxKind.Container) mapped = ApplyGutter(box.Element, box, s, mapped);
+            // 表格：colspan / rowspan 表现提示、外层属性移到包装盒（RenderPipeline.Tables.cs）
+            if (_tableLayout) mapped = MapTableParts(box, mapped);
             // 替换元素：标记 IsReplaced（块级的 auto 宽度是固有宽度、不撑满包含块，CSS 2.1 §10.3.4；绝对定位不拉伸；
             // 网格 normal 对齐按 start），宽高比用测量合成的使用值
             if (box.Kind == BoxKind.Replaced && box.Element is ReplacedElement re)
@@ -225,38 +317,39 @@ public sealed partial class RenderPipeline
         box.LayoutStyleDirty = false;
     }
 
-    /// <summary>容器的子元素决定各自在布局树中的角色，并把布局子节点列表与元素子节点对齐（只在列表真的不同时修改）。</summary>
+    /// <summary>
+    /// 不建立行内格式化上下文的容器（开关关闭时的所有容器；开启时的 flex / grid / contents / 表格结构盒）：子元素按元素类型决定
+    /// 各自在布局树中的角色，并把布局子节点列表与元素子节点对齐（只在列表真的不同时修改）。
+    /// 开启行内格式化时 <c>span</c> 不再按标签特判（行内格式化上下文的根见 <see cref="SyncInlineFlow"/>）。
+    /// </summary>
     void SyncChildren(Element e, LayoutNode node)
     {
         var desired = _desiredChildren;
         desired.Clear();
-        // ::before / ::after 是第一个 / 最后一个布局子节点
+        // 原来是行内格式化上下文的根（display 变了或开关关闭）：匿名段落不再存在
+        if (e.Render?.Flow is not null) DropFlow(e.Render);
+        // ::before / ::after 是第一个 / 最后一个布局子节点；单独成行的 inside ::marker 在 ::before 之前
         var (before, after) = GetGenerated(e);
+        if (_markers.Count > 0) SyncMarkerChild(e, before, desired);
         AddGeneratedNode(before, desired);
+        bool spanIsParagraph = !_inlineFormatting;
         var ch = e.Children;
         for (int i = 0; i < ch.Count; i++)
         {
             var c = ch[i];
             var cb = RenderBox.Get(c);
             cb.Kind = c.IsTextNode ? BoxKind.AnonymousText
-                : c is TextElement or InputElement || string.Equals(c.Tag, "span", StringComparison.Ordinal) ? BoxKind.Paragraph
+                : c is TextElement or InputElement || (spanIsParagraph && string.Equals(c.Tag, "span", StringComparison.Ordinal)) ? BoxKind.Paragraph
                 : c is ReplacedElement ? BoxKind.Replaced
                 : BoxKind.Container;
+            cb.FlowRole = 0;
             cb.Layout ??= new LayoutNode { Owner = cb };
             desired.Add(cb.Layout);
         }
         AddGeneratedNode(after, desired);
-        bool same = node.ChildCount == desired.Count;
-        for (int i = 0; same && i < desired.Count; i++)
-            if (!ReferenceEquals(node.GetChild(i), desired[i])) same = false;
-        if (same) return;
-        node.ClearChildren();
-        foreach (var d in desired)
-        {
-            d.Parent?.RemoveChild(d);
-            node.AddChild(d);
-        }
-        desired.Clear();
+        // 表格：包装盒、匿名表格对象、丢弃表格内的空白（RenderPipeline.Tables.cs）
+        if (_tableLayout) FixupTableChildren(e, desired);
+        ApplyDesiredChildren(node, desired);
     }
 
     static void AddGeneratedNode(GeneratedContentElement? g, List<LayoutNode> desired)
@@ -270,7 +363,7 @@ public sealed partial class RenderPipeline
 
     // ------------------------------------------------------------ 段落
 
-    TextLayout BuildParagraph(RenderBox box, out bool empty, out float maxFontSize)
+    TextLayout BuildParagraph(RenderBox box, TextLayout? previous, out bool empty, out float maxFontSize)
     {
         var e = box.Element;
         var style = (box.Kind == BoxKind.AnonymousText ? e.Parent?.Render?.Style : box.Style) ?? box.Style ?? ComputedStyle.Initial;
@@ -280,33 +373,137 @@ public sealed partial class RenderPipeline
         _paragraphDecoration = DecorationInfo.Combine(DecorationInfo.Of(style), _paragraphDecoration);
         _inlineDecorations.Clear();
         _inlineShifts.Clear();
-        var ps = _textStyles.CreateParagraphStyle(style, ts, singleLine: e is InputElement { IsMultiline: false });
-        var builder = TextEngine.CreateParagraphBuilder(ps);
+        var ps = _textStyles.GetParagraphStyle(style, ts, singleLine: e is InputElement { IsMultiline: false });
+        // 构建器逐段复用（借出时置空：中途异常或重入时另建一个）
+        var builder = _paragraphBuilder;
+        _paragraphBuilder = null;
+        if (builder is null) builder = TextEngine.CreateParagraphBuilder(ps);
+        else builder.Reset(ps);
         _maxFontSize = style.FontSize;
+        // 元素区间表是共用的缓冲：裸文本与伪元素段落没有区间，不能带着上一个段落（例如刚同步的匿名段落）的区间
+        _segRanges.Clear();
+        // 行内盒装饰表同理；text 段落是行内格式化上下文的根，百分比间距相对它自己的内容盒宽度（第 2 期）
+        BeginDecorations(PercentBasisOf(box));
+        _decorateInline = false;
+        // 段落只由这一段文字构成时（没有标记、伪元素与行内子元素），按（原文, 段落样式）在段落之间共享分析结果，见 BuildShared
+        string? plainText = null;
         switch (e)
         {
             case TextNodeElement t:
+                // 列表项的 inside 标记以第一个裸文本为承载段落
+                if (_markers.Count > 0) AddGeneratedInline(InlineMarkerFor(t.Parent, t), builder);
                 builder.AddText(t.Text);
+                plainText = t.Text;
                 break;
             case InputElement input:
                 AddInputText(input, style, ts, builder);
                 break;
             case GeneratedContentElement g:
-                builder.AddText(g.Text);
+                if (_markers.Count > 0 && g.Kind == Css.Selectors.PseudoElementKind.Before) AddGeneratedInline(InlineMarkerFor(g.Originating, g), builder);
+                // 标记自己的段落（outside，或单独成行的 inside）：list-style-image 可用时是图像的占位
+                if (!TryAddMarkerImage(g, builder)) builder.AddText(g.Text);
                 break;
             default:
             {
+                if (_markers.Count > 0)
+                {
+                    // 段落自身是列表项：inside 标记在段落开头；或者段落是列表项的第一个行内内容
+                    if (GetMarker(e) is { Outside: false } own)
+                    {
+                        if (!ReferenceEquals(own.Host, e))
+                        {
+                            own.Host = e;
+                            HideMarkerBox(own);
+                        }
+                        AddGeneratedInline(own, builder);
+                    }
+                    else AddGeneratedInline(InlineMarkerFor(e.Parent, e), builder);
+                }
                 var (before, after) = GetGenerated(e);
-                AddGeneratedInline(before, builder);
-                if (e is TextElement te && te.Content is { Length: > 0 } content) builder.AddText(content);
+                // 开启行内格式化时记录元素区间表（供命中测试与几何查询；由调用方经 UpdateRanges 换上）与行内盒（第 2 期）
+                _recordRanges = _decorateInline = _inlineFormatting && e is not InputElement;
+                AddGeneratedInline(before, builder, 0);
+                if (e is TextElement te && te.Content is { Length: > 0 } content)
+                {
+                    builder.AddText(content);
+                    plainText = content;
+                }
+                _segRanges.Clear();
                 AddInlineChildren(e, builder);
-                AddGeneratedInline(after, builder);
+                _recordRanges = false;
+                AddGeneratedInline(after, builder, 0);
+                _decorateInline = false;
                 break;
             }
         }
         empty = builder.Length == 0;
         maxFontSize = _maxFontSize;
-        return builder.Build();
+        // 构建器中只有这段文字（长度相同、没有占位与行内盒；其余条件由 ParagraphBuilder.Build 的等价比较逐项核对）
+        var tl = previous is null && plainText is { Length: > 0 and <= MaxSharedParagraphLength } && builder.Length == plainText.Length
+                 && builder.PlaceholderCount == 0 && builder.InlineBoxCount == 0
+            ? BuildShared(builder, plainText, ps)
+            : builder.Build(previous);
+        _paragraphBuilder = builder;
+        return tl;
+    }
+
+    /// <summary>逐段复用的段落构建器（<see cref="ParagraphBuilder.Reset"/>）。</summary>
+    ParagraphBuilder? _paragraphBuilder;
+
+    // ------------------------------------------------------------ 段落共享
+
+    /// <summary>参与共享的段落文字的最大长度：长段落很少重复，比较与哈希也更贵。</summary>
+    const int MaxSharedParagraphLength = 256;
+
+    /// <summary>共享表的最大条目数（满了整体清空；条目只是对已有布局的引用，元素卸载后最多再保留这么多个）。</summary>
+    const int MaxSharedParagraphs = 512;
+
+    /// <summary>
+    /// 段落共享表：（原文, 段落样式）→ 作为模板的布局。同一原文、同一段落样式（<see cref="TextStyleMapper.GetParagraphStyle"/> 共享实例）的
+    /// 新段落把模板作为 <see cref="ParagraphBuilder.Build(TextLayout)"/> 的上一次布局：等价比较通过时得到共享分段、双向分析、
+    /// 字体回退与整形结果的新布局（各自断行），只分配布局对象本身。列表中每行都有的按钮文字、标签等因此只分析一次。
+    /// 字体集合变化（<see cref="InvalidateTextLayout"/> 强制重建段落）时清空。
+    /// </summary>
+    readonly Dictionary<SharedParagraphKey, TextLayout> _sharedParagraphs = new();
+
+    /// <summary>
+    /// 见过一次的（原文, 段落样式）的哈希（直接映射）：第二次出现才登记模板，只出现一次的文字（序号、各行不同的名称）不占共享表。
+    /// </summary>
+    readonly int[] _sharedParagraphSeen = new int[2048];
+
+    TextLayout BuildShared(ParagraphBuilder builder, string text, ParagraphStyle ps)
+    {
+        var key = new SharedParagraphKey(text, ps);
+        if (_sharedParagraphs.TryGetValue(key, out var template)) return builder.Build(template);
+        var tl = builder.Build(null);
+        ref int seen = ref _sharedParagraphSeen[key.Hash & (_sharedParagraphSeen.Length - 1)];
+        int tag = key.Hash | 1;
+        if (seen != tag)
+        {
+            seen = tag;
+            return tl;
+        }
+        if (_sharedParagraphs.Count >= MaxSharedParagraphs) _sharedParagraphs.Clear();
+        _sharedParagraphs[key] = tl;
+        return tl;
+    }
+
+    readonly struct SharedParagraphKey : IEquatable<SharedParagraphKey>
+    {
+        public SharedParagraphKey(string text, ParagraphStyle style)
+        {
+            Text = text;
+            Style = style;
+            Hash = HashCodeCompat.Combine(StringComparer.Ordinal.GetHashCode(text), System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(style));
+        }
+
+        public readonly string Text;
+        public readonly ParagraphStyle Style;
+        public readonly int Hash;
+
+        public bool Equals(SharedParagraphKey o) => Hash == o.Hash && ReferenceEquals(Style, o.Style) && string.Equals(Text, o.Text, StringComparison.Ordinal);
+        public override bool Equals(object? obj) => obj is SharedParagraphKey k && Equals(k);
+        public override int GetHashCode() => Hash;
     }
 
     float _maxFontSize;
@@ -316,12 +513,15 @@ public sealed partial class RenderPipeline
     readonly Stack<DecorationInfo> _inlineDecorations = new();
     readonly Stack<float> _inlineShifts = new();
 
+    /// <summary>AddInlineChildren 是否把各后代的区间记录到 <see cref="_segRanges"/>（开启行内格式化时的 text 段落）。</summary>
+    bool _recordRanges;
+
     /// <summary>把段落元素的后代（文本节点与 span 等行内元素）按树序追加到段落；元素的计算样式压栈。显式栈，不受嵌套深度影响。</summary>
     void AddInlineChildren(Element paragraph, ParagraphBuilder builder)
     {
         var stack = _inlineStack;
         stack.Clear();
-        stack.Push((paragraph, 0, false));
+        stack.Push((paragraph, 0, false, -1, -1));
         var decos = _inlineDecorations;
         decos.Clear();
         decos.Push(_paragraphDecoration);
@@ -330,12 +530,18 @@ public sealed partial class RenderPipeline
         shifts.Push(0);
         while (stack.Count > 0)
         {
-            var (el, index, pushed) = stack.Pop();
+            var (el, index, pushed, range, group) = stack.Pop();
             var ch = el.Children;
             if (index >= ch.Count)
             {
                 // 行内元素的 ::after（段落元素自身的由调用方加入）
-                if (!ReferenceEquals(el, paragraph) && _generated.Count > 0) AddGeneratedInline(GetGenerated(el).After, builder);
+                if (!ReferenceEquals(el, paragraph) && _generated.Count > 0) AddGeneratedInline(GetGenerated(el).After, builder, stack.Count);
+                if (range >= 0)
+                {
+                    var r = _segRanges[range];
+                    _segRanges[range] = r.WithEnd(builder.Length, false);
+                }
+                if (group >= 0) EndInlineGroup(group, builder.Length);
                 if (pushed)
                 {
                     builder.Pop();
@@ -344,7 +550,7 @@ public sealed partial class RenderPipeline
                 }
                 continue;
             }
-            stack.Push((el, index + 1, pushed));
+            stack.Push((el, index + 1, pushed, range, group));
             var c = ch[index];
             var cb = RenderBox.Get(c);
             cb.Kind = BoxKind.Inline;
@@ -352,25 +558,39 @@ public sealed partial class RenderPipeline
             c.ClearDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
             if (c is TextNodeElement t)
             {
+                int start = builder.Length;
                 if (t.Text.Length > 0) builder.AddText(t.Text);
+                if (_recordRanges) _segRanges.Add(new InlineRange(c, start, builder.Length, stack.Count, false));
                 continue;
             }
             var cs = cb.Style;
             if (cs is not null && cs.Display == CssDisplay.None) continue;
             bool push = cs is not null;
+            int deco = -1;
             if (push)
             {
                 var outer = decos.Peek();
                 // vertical-align（sub / super / 长度）：基线偏移随嵌套累加
                 float shift = shifts.Peek() + TextStyleMapper.BaselineShiftOf(cs!, el.Render?.Style);
-                builder.PushStyle(_textStyles.Get(cs!, 1f, outer, shift));
+                var ts = _textStyles.Get(cs!, 1f, outer, shift);
+                // 开启行内格式化时是行内盒：起止间距参与断行，背景 / 边框按片段绘制（RenderPipeline.InlineDecorations.cs）
+                if (_recordRanges) deco = PushInlineBox(builder, c, c, cs!, ts, stack.Count, openStart: false);
+                else builder.PushStyle(ts);
                 decos.Push(DecorationInfo.Combine(DecorationInfo.Of(cs!), outer));
                 shifts.Push(shift);
                 if (cs!.FontSize > _maxFontSize) _maxFontSize = cs.FontSize;
             }
-            if (_generated.Count > 0) AddGeneratedInline(GetGenerated(c).Before, builder);
+            int childRange = -1, childGroup = -1;
+            if (_recordRanges)
+            {
+                childRange = _segRanges.Count;
+                _segRanges.Add(new InlineRange(c, builder.Length, builder.Length, stack.Count, false, deco));
+                // opacity / filter / mix-blend-mode：元素与其内容成组绘制（第 3 期）
+                if (push && IsInlineEffect(cs!)) childGroup = BeginInlineGroup(c, cs!, builder.Length, deco);
+            }
+            if (_generated.Count > 0) AddGeneratedInline(GetGenerated(c).Before, builder, stack.Count);
             if (c is TextElement inner && inner.Content is { Length: > 0 } innerContent) builder.AddText(innerContent);
-            stack.Push((c, 0, push));
+            stack.Push((c, 0, push, childRange, childGroup));
         }
     }
 
@@ -402,6 +622,24 @@ public sealed partial class RenderPipeline
     }
 
     readonly Stack<GeomWork> _geometryStack = new();
+    // 隐藏子树 / 段落行内边界遍历的复用栈。必须与 _geometryStack 分开：HideSubtree 与 SetInlineBounds
+    // 在 WalkGeometry 正在使用 _geometryStack 时被调用；两者自身不会互相嵌套，分别复用一个实例即可。
+    readonly Stack<Element> _hideStack = new();
+    readonly Stack<Element> _inlineBoundsStack = new();
+
+    /// <summary>最近一次完整几何遍历访问的元素数。跳过了干净子树时它远小于元素总数；用于性能回归测试。</summary>
+    internal int LastGeometryWalkCount { get; private set; }
+
+    /// <summary>布局失败（栈深度）时对齐结果与绝对几何可能不同步：下一次遍历退回全量。</summary>
+    bool _geometryStale;
+
+    /// <summary>
+    /// 测试 / 差分校验：强制每次几何遍历全量执行（与增量结果逐元素比对）。
+    /// </summary>
+    internal bool ForceFullGeometryWalk { get; set; }
+
+    /// <summary>本次遍历是否全量执行（忽略干净子树）。</summary>
+    bool _walkAllGeometry;
 
     /// <summary>
     /// 布局之后：累加对齐后的边框盒得到绝对矩形（写入 <see cref="Element.BoundingRect"/>），并记录未对齐的内容盒供段落断行。
@@ -410,10 +648,50 @@ public sealed partial class RenderPipeline
     /// </summary>
     void UpdateGeometry(Element rootEl)
     {
+        _walkAllGeometry = _geometryStale || ForceFullGeometryWalk;
+        _geometryStale = false;
+        LastGeometryWalkCount = 0;
         var stack = _geometryStack;
         stack.Clear();
         stack.Push(new GeomWork(rootEl, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
         WalkGeometry(scrollOnly: false);
+        _walkAllGeometry = false;
+    }
+
+    /// <summary>
+    /// 完整几何遍历是否必须访问 <paramref name="e"/>：它的对齐盒 / 内容盒 / 相对父元素的偏移变了，或者子树里有这样的变化。
+    /// 干净子树在父元素没有整体平移（绝对位置、滚动平移都相同）时绝对几何与上一帧完全相同，可以整棵跳过。
+    /// 滚动容器与粘性元素的内容位置还取决于滚动状态，始终遍历。
+    /// </summary>
+    bool NeedsGeometry(Element e, float px, float py, float ux, float uy, float psx, float psy, float csx, float csy,
+        float asx, float asy)
+    {
+        if (_walkAllGeometry) return true;
+        var box = e.Render;
+        if (box is null) return false;
+        var node = box.Layout;
+        if (node is null) return true;
+        if (box.Kind == BoxKind.Inline) return false; // 段落内的元素由段落的 SetInlineBounds 统一更新
+        if (node.GeometryDirty || !box.HasBox) return true;
+        var style = box.Kind == BoxKind.AnonymousText ? e.Parent?.Render?.Style : box.Style;
+        if (style is null || style.Display == CssDisplay.None) return true;
+        var pos = box.Kind == BoxKind.AnonymousText ? CssPosition.Static : style.Position;
+        // 粘性偏移取决于滚动容器的视口；滚动容器自身的平移可能在没有布局变化时改变内容位置（见 ScrollSubtree）
+        if (pos == CssPosition.Sticky || ScrollAxes(e) != 0) return true;
+        float sx = pos == CssPosition.Fixed ? 0 : pos == CssPosition.Absolute ? asx : csx;
+        float sy = pos == CssPosition.Fixed ? 0 : pos == CssPosition.Absolute ? asy : csy;
+        var snapped = node.SnappedBorderBox;
+        float nx = node.X, ny = node.Y;
+        if (_tableLayout) AdjustForAnonymousTableBoxes(e, node, ref snapped, ref nx, ref ny);
+        if (_inlineFormatting) AdjustForInlineContent(node, ref snapped, ref nx, ref ny);
+        float ax = px + psx + snapped.X - sx, ay = py + psy + snapped.Y - sy;
+        var border = box.Border;
+        if (ax != border.X || ay != border.Y || snapped.Width != border.Width || snapped.Height != border.Height) return true;
+        if (ax - px != box.OffsetX || ay - py != box.OffsetY) return true;
+        var content = node.ContentBox;
+        return ux + psx + nx - sx + content.X != box.ContentX
+               || uy + psy + ny - sy + content.Y != box.ContentY
+               || content.Width != box.ContentWidth || content.Height != box.ContentHeight;
     }
 
     /// <summary>
@@ -431,6 +709,7 @@ public sealed partial class RenderPipeline
             var box = RenderBox.Get(e);
             var node = box.Layout;
             if (node is null || box.Kind == BoxKind.Inline) continue;
+            if (!scrollOnly) LastGeometryWalkCount++;
             var style = box.Kind == BoxKind.AnonymousText ? e.Parent?.Render?.Style : box.Style;
             if (scrollOnly)
             {
@@ -451,8 +730,13 @@ public sealed partial class RenderPipeline
             else if (pos == CssPosition.Absolute) { sx = w.ASX; sy = w.ASY; }
             else { sx = w.CSX; sy = w.CSY; }
             var snapped = node.SnappedBorderBox;
+            float nx = node.X, ny = node.Y;
+            // 表格：节点在匿名表格盒中时累加匿名祖先的偏移（RenderPipeline.Tables.cs）
+            if (_tableLayout) AdjustForAnonymousTableBoxes(e, node, ref snapped, ref nx, ref ny);
+            // 原子行内盒：布局节点在匿名段落节点中（RenderPipeline.Inline.cs）
+            if (_inlineFormatting) AdjustForInlineContent(node, ref snapped, ref nx, ref ny);
             var abs = new Rect(w.PX + w.PSX + snapped.X - sx, w.PY + w.PSY + snapped.Y - sy, snapped.Width, snapped.Height);
-            float ux = w.UX + w.PSX + node.X - sx, uy = w.UY + w.PSY + node.Y - sy;
+            float ux = w.UX + w.PSX + nx - sx, uy = w.UY + w.PSY + ny - sy;
             if (pos == CssPosition.Sticky)
             {
                 // 粘性定位：静态位置已含祖先（含最近滚动容器）的滚动平移，按滚动容器的视口与包含块求视觉偏移。
@@ -488,11 +772,12 @@ public sealed partial class RenderPipeline
             box.ContentY = uy + content.Y;
             box.ContentWidth = content.Width;
             box.ContentHeight = content.Height;
+            // 行内盒的百分比间距按最终宽度解析（RenderPipeline.InlineDecorations.cs）
+            if (box.Paragraph is { HasPercentEdges: true }) ApplyInlinePercentBasis(box);
+            // 首行样式按最终宽度换上首行布局（RenderPipeline.FirstLine.cs）
+            if (box.Paragraph is { FirstLine: not null }) ApplyInlineFirstLine(box);
             e.BoundingRect = abs;
-            // 绘制用到的每个对齐结果都要相对边框盒原点不变，缓存才能只平移复用（对齐是按绝对坐标做的）
-            var geometry = new PaintGeometry(abs.Width, abs.Height, Snap(box.ContentX) - abs.X, Snap(box.ContentY) - abs.Y, content.Width, content.Height,
-                Snap(box.ContentX + content.Width) - abs.X, Snap(box.ContentY + content.Height) - abs.Y,
-                e is InputElement ? box.ContentY - abs.Y : 0);
+            var geometry = LocalGeometry(abs, node, content, e is InputElement);
             if (!geometry.Equals(box.Geometry))
             {
                 box.Geometry = geometry;
@@ -502,15 +787,21 @@ public sealed partial class RenderPipeline
             float offX = abs.X - w.PX, offY = abs.Y - w.PY;
             if (offX != box.OffsetX || offY != box.OffsetY)
             {
+                // 只是两个绝对坐标相减的末位噪声（设备像素偏移不变）：父单元平移复用仍逐位相同，不重录（见 SameDeviceOffset）
+                bool noise = ToleratesOffsetNoise(box) && SameDeviceOffset(box.OffsetX, box.OffsetY, offX, offY, abs.X, abs.Y, w.PX, w.PY);
                 box.OffsetX = offX;
                 box.OffsetY = offY;
-                if (!scrollOnly) OnGeometryChanged(box, self: false);
+                if (noise) OnOffsetNoise(e.Parent?.Render);
+                else if (!scrollOnly) OnGeometryChanged(box, self: false);
                 else if (e.Parent?.Render is { } pb) InvalidateCache(pb);
             }
+            // outside 列表标记跟随列表项（RenderPipeline.Markers.cs）
+            if (_markers.Count > 0 && box.Kind is BoxKind.Container or BoxKind.Paragraph) PlaceOutsideMarker(e, box, scrollOnly);
             if (box.Kind != BoxKind.Container)
             {
-                // 段落内部的元素没有自己的盒：报告整个段落的矩形
-                if (box.Kind == BoxKind.Paragraph) SetInlineBounds(e, abs);
+                // 段落内部的元素没有自己的盒：开启行内格式化时报告各自文字区间的选区矩形之并，否则报告整个段落的矩形
+                if (box.Paragraph?.Ranges is not null) SetInlineRangeBounds(box);
+                else if (box.Kind == BoxKind.Paragraph) SetInlineBounds(e, abs);
                 continue;
             }
             double scrollX = 0, scrollY = 0;
@@ -547,21 +838,50 @@ public sealed partial class RenderPipeline
             float csx = sx + (float)scrollX, csy = sy + (float)scrollY;
             bool positioned = e.Parent is null || (style is not null && style.Position != CssPosition.Static);
             float asx = positioned ? csx : w.ASX, asy = positioned ? csy : w.ASY;
-            var ch = e.Children;
-            for (int i = ch.Count - 1; i >= 0; i--) stack.Push(new GeomWork(ch[i], abs.X, abs.Y, ux, uy, sx, sy, csx, csy, asx, asy));
+            var ch = BoxChildrenOf(e);
+            for (int i = ch.Count - 1; i >= 0; i--)
+            {
+                var c = ch[i];
+                if (scrollOnly || NeedsGeometry(c, abs.X, abs.Y, ux, uy, sx, sy, csx, csy, asx, asy))
+                    stack.Push(new GeomWork(c, abs.X, abs.Y, ux, uy, sx, sy, csx, csy, asx, asy));
+            }
             if (_generated.Count > 0)
             {
                 // 伪元素盒：与子元素同样的平移（它们的布局节点是原始元素的子节点）
                 var (before, after) = GetGenerated(e);
-                if (before?.Render?.Layout is not null) stack.Push(new GeomWork(before, abs.X, abs.Y, ux, uy, sx, sy, csx, csy, asx, asy));
-                if (after?.Render?.Layout is not null) stack.Push(new GeomWork(after, abs.X, abs.Y, ux, uy, sx, sy, csx, csy, asx, asy));
+                if (before?.Render?.Layout is not null
+                    && (scrollOnly || NeedsGeometry(before, abs.X, abs.Y, ux, uy, sx, sy, csx, csy, asx, asy)))
+                    stack.Push(new GeomWork(before, abs.X, abs.Y, ux, uy, sx, sy, csx, csy, asx, asy));
+                if (after?.Render?.Layout is not null
+                    && (scrollOnly || NeedsGeometry(after, abs.X, abs.Y, ux, uy, sx, sy, csx, csy, asx, asy)))
+                    stack.Push(new GeomWork(after, abs.X, abs.Y, ux, uy, sx, sy, csx, csy, asx, asy));
             }
+            // 单独成行的 inside 标记是列表项的布局子节点
+            if (_markers.Count > 0 && GetMarker(e) is { Outside: false, Host: null } im && im.Render?.Layout is not null
+                && (scrollOnly || NeedsGeometry(im, abs.X, abs.Y, ux, uy, sx, sy, csx, csy, asx, asy)))
+                stack.Push(new GeomWork(im, abs.X, abs.Y, ux, uy, sx, sy, csx, csy, asx, asy));
         }
+    }
+
+    /// <summary>
+    /// 元素的局部绘制几何（相对对齐后的边框盒原点）。内容盒由布局的内缩（边框 + 内边距，相对未对齐的边框盒）在局部坐标中对齐得到：
+    /// 左 / 上沿对齐左 / 上内缩，右 / 下沿取对齐后的边框盒宽高减去对齐的右 / 下内缩（没有内缩时与边框盒的边重合）。
+    /// 结果只取决于盒的尺寸与内缩，与它的绝对位置无关：元素只是移动时（分数缩放下也一样）几何不变，录制单元平移复用。
+    /// 若按「绝对坐标对齐后再减去边框盒原点」计算，分数缩放下的末位舍入、以及小数内缩在不同位置的取整都会随位置变化，几乎每次移动都要重录。
+    /// </summary>
+    PaintGeometry LocalGeometry(Rect abs, LayoutNode node, Rect content, bool input)
+    {
+        float right = Math.Max(0, node.Width - content.Right), bottom = Math.Max(0, node.Height - content.Bottom);
+        float cx = Snap(content.X), cy = Snap(content.Y);
+        float cr = Math.Max(cx, abs.Width - Snap(right)), cb = Math.Max(cy, abs.Height - Snap(bottom));
+        // 输入框的单行文本按未对齐的内容盒垂直居中后再对齐：记下未对齐的上内缩（同样与位置无关）
+        return new PaintGeometry(abs.Width, abs.Height, cx, cy, content.Width, content.Height, cr, cb, input ? content.Y : 0);
     }
 
     void HideSubtree(Element e)
     {
-        var stack = new Stack<Element>();
+        var stack = _hideStack;
+        stack.Clear();
         stack.Push(e);
         while (stack.Count > 0)
         {
@@ -575,15 +895,20 @@ public sealed partial class RenderPipeline
             x.BoundingRect = default;
             var ch = x.Children;
             for (int i = 0; i < ch.Count; i++) stack.Push(ch[i]);
+            // 行内格式化上下文的匿名段落（不在元素子节点中）
+            if (x.Render?.Flow is { } flow)
+                foreach (var a in flow.Anonymous) stack.Push(a);
             var (before, after) = GetGenerated(x);
             if (before is not null) stack.Push(before);
             if (after is not null) stack.Push(after);
+            if (GetMarker(x) is { } marker) stack.Push(marker);
         }
     }
 
-    static void SetInlineBounds(Element paragraph, Rect rect)
+    void SetInlineBounds(Element paragraph, Rect rect)
     {
-        var stack = new Stack<Element>();
+        var stack = _inlineBoundsStack;
+        stack.Clear();
         var ch0 = paragraph.Children;
         for (int i = 0; i < ch0.Count; i++) stack.Push(ch0[i]);
         while (stack.Count > 0)

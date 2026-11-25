@@ -106,6 +106,7 @@ public sealed partial class StyleEngine
         var parent = parentStyle ?? ComputedStyle.Initial;
         var c = _computer;
         c.Begin(isRoot ? null : parent, isRoot);
+        if (!isRoot) c.SetRootFont(_rootFamily, _rootWeight, _rootStyle);
         c.Element = element;
         _containerSource.Begin(element, PseudoElementKind.None);
         c.Containers = _containerSource;
@@ -121,14 +122,24 @@ public sealed partial class StyleEngine
         ApplySlot(CssPropertyId.FontSize, ref _slots[(int)CssPropertyId.FontSize], parent);
         c.FontSize = b.Font.FontSize;
         if (isRoot) c.RootFontSize = b.Font.FontSize;
+        // 关键帧中的 ex / ch 等按元素（含关键帧覆盖后）的字体换算
+        ApplySlot(CssPropertyId.FontFamily, ref _slots[(int)CssPropertyId.FontFamily], parent);
+        ApplySlot(CssPropertyId.FontWeight, ref _slots[(int)CssPropertyId.FontWeight], parent);
+        ApplySlot(CssPropertyId.FontStyle, ref _slots[(int)CssPropertyId.FontStyle], parent);
+        c.SetFont(b.Font.FontFamily, b.Font.FontWeight, b.Font.FontStyle);
+        if (isRoot) c.SetRootFont(b.Font.FontFamily, b.Font.FontWeight, b.Font.FontStyle);
         ApplySlot(CssPropertyId.LineHeight, ref _slots[(int)CssPropertyId.LineHeight], parent);
         c.LineHeight = b.Font.LineHeight.Resolve(b.Font.FontSize);
         if (isRoot) c.RootLineHeight = c.LineHeight;
 
         var customMap = _vars.NeedsMap ? _vars.BuildMap() : baseStyle.CustomProperties;
+        // color-scheme 先于颜色属性（light-dark() 按它选分支）
+        ApplySlot(CssPropertyId.ColorScheme, ref _slots[(int)CssPropertyId.ColorScheme], parent);
+        c.ColorScheme = b.Text.ColorScheme;
         foreach (int i in _touched)
         {
-            if (i is (int)CssPropertyId.FontSize or (int)CssPropertyId.LineHeight) continue;
+            if (i is (int)CssPropertyId.FontSize or (int)CssPropertyId.LineHeight or (int)CssPropertyId.ColorScheme
+                or (int)CssPropertyId.FontFamily or (int)CssPropertyId.FontWeight or (int)CssPropertyId.FontStyle) continue;
             ApplySlot((CssPropertyId)i, ref _slots[i], parent);
         }
         b.CustomProperties = customMap;
@@ -137,7 +148,7 @@ public sealed partial class StyleEngine
         b.Flags = baseStyle.Flags;
         c.Element = null;
         c.Containers = null;
-        return new ComputedStyle(b);
+        return new ComputedStyle(b) { IsAnimatedSample = true };
     }
 
     readonly StyleBuilder _overrideBuilder = new();
@@ -156,6 +167,6 @@ public sealed partial class StyleEngine
         b.RootFontSize = baseStyle.RootFontSize;
         b.RootLineHeight = baseStyle.RootLineHeight;
         b.Flags = baseStyle.Flags;
-        return new ComputedStyle(b);
+        return new ComputedStyle(b) { IsAnimatedSample = true };
     }
 }

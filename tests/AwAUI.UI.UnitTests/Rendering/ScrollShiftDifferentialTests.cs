@@ -199,6 +199,56 @@ public partial class ScrollShiftDifferentialTests(Xunit.Abstractions.ITestOutput
         Assert.True(d.Right >= vp.Right - 1, $"damage {d} should reach the scrollbar band at {vp.Right}");
     }
 
+    // ------------------------------------------------------------ 伸出边框盒的墨迹盖在视口边缘
+
+    const string InkOverCss = """
+        .clipbox { margin: 8px 8px 0; height: 40px; overflow: hidden; background-color: #fae8ff; }
+        .band { height: 22px; border-bottom: 1px solid #cbd5e1; background-color: #e0e7ff; }
+        .band.big { height: 37px; background-color: #fee2e2; }
+        .caption { margin: 0 8px; height: 22px; font-size: 12px; line-height: 12px; }
+        """;
+
+    /// <summary>overflow: hidden 的滚动容器之后紧挨着一行文字：文字的字形墨迹（OwnInk 的字形外扩）向上伸出它的边框盒，盖住容器视口的最后几行设备像素。</summary>
+    sealed partial class ClipThenCaption : Component
+    {
+        protected override Node Build() => new Div
+        {
+            Children =
+            [
+                new Div { Id = "scroller", Class = "clipbox", Children = [new Div { Class = "band" }, new Div { Class = "band big" }, new Div { Class = "band" }] },
+                new Div { Id = "caption", Class = "caption", Children = ["r0 caption"] },
+            ],
+        };
+    }
+
+    /// <summary>
+    /// 回归（ScrollDifferentialTests 种子 110 / 1017，2 倍缩放）：搬移区域之上「之后绘制的内容」只按命中形状（边框盒）检查，
+    /// 下一行文字的字形墨迹伸出边框盒、盖住视口最后一行设备像素，像素搬移把它带走了却没有重画（损伤偏小）。
+    /// 现在按墨迹收集这些像素：快路径仍然可用，但它们与搬移后的像都计入损伤。
+    /// </summary>
+    [Theory]
+    [InlineData(1f)]
+    [InlineData(1.5f)]
+    [InlineData(2f)]
+    public void Ink_of_later_content_overhanging_the_viewport_is_repainted_on_the_fast_path(float scale)
+    {
+        var (host, window) = Start(new ClipThenCaption(), scale, InkOverCss);
+        var c = Scroll(host);
+        var vp = host.Root.RootElement.ById("scroller").BoundingRect;
+        var caption = host.Root.RootElement.ById("caption").BoundingRect;
+        // 前提：文字的边框盒紧接在视口之下（不相交），但它的墨迹伸进视口
+        Assert.Equal(vp.Bottom, caption.Top, 0.01f);
+        Assert.True(host.Root.RootElement.ById("caption").Render!.Ink.Top < vp.Bottom);
+        // 第一次滚动不是纯滚动帧（首次滚动的状态变化），之后各帧都走快路径（位移都小于视口高度）
+        var offsets = new[] { 21.3f, 0f, 30f, 7f, 25.5f, 3.2f };
+        for (int i = 0; i < offsets.Length; i++)
+        {
+            c.JumpTo(new Point(0, offsets[i]));
+            host.RunFrame();
+            Expect(host, window, fast: i >= 1);
+        }
+    }
+
     // ------------------------------------------------------------ 2000 行列表的确定性测量
 
     const string CostCss = """
@@ -301,5 +351,65 @@ public partial class ScrollShiftDifferentialTests(Xunit.Abstractions.ITestOutput
             return s[s.Count / 2];
         }
         _output.WriteLine(FormattableString.Invariant($"2000 rows @2x, 3 logical px per frame, {measured} pure-scroll frames: before (no shift) {offPixels / (double)measured:F0} rasterized px/frame, {offCommands / (double)measured:F0} commands/frame, median raster {Median(offMs):F2} ms; after (shift) {onPixels / (double)measured:F0} rasterized px/frame, {onCommands / (double)measured:F0} commands/frame, {onBlits / (double)measured:F0} blit px/frame, median raster {Median(onMs):F2} ms"));
+    }
+
+    [Fact]
+    public void Transparent_scroller_over_opaque_solid_ancestor_uses_fast_path_and_matches_full_redraw()
+    {
+        var (host, window) = Start(new RowsApp(), 2f,
+            ".scroller { background-color: transparent; }");
+        for (int i = 0; i < 6; i++)
+        {
+            window.TrackpadScroll(new Point(100, 100), 3, 0, ScrollPhase.Changed);
+            host.RunFrame();
+            Expect(host, window, fast: i >= 1);
+        }
+    }
+
+    [Fact]
+    public void Transparent_scroller_over_painted_sibling_behind_falls_back_safely()
+    {
+        var rows = new NodeList();
+        for (int i = 0; i < 40; i++)
+            rows.Add(new Div { Key = i, Id = "row-" + i, Class = "row", Children = ["Row " + i] });
+        var tree = new Div
+        {
+            Children =
+            [
+                // 绘制在透明滚动容器背后的有色兄弟，与视口相交：背景不再空间均匀，必须退回整视口重画
+                new Div { Style = "position: absolute; left: 40px; top: 50px; width: 60px; height: 40px; background-color: #ef4444;" },
+                new Div { Id = "scroller", Class = "scroller", Style = "background-color: transparent;", Children = rows },
+            ],
+        };
+        var (host, window) = Start(tree, 1f);
+        for (int i = 0; i < 4; i++)
+        {
+            window.TrackpadScroll(new Point(100, 100), 3, 0, ScrollPhase.Changed);
+            host.RunFrame();
+            Expect(host, window, fast: false);
+        }
+    }
+
+    [Fact]
+    public void Visually_empty_transparent_overlay_above_scroller_does_not_block_fast_path()
+    {
+        var rows = new NodeList();
+        for (int i = 0; i < 40; i++)
+            rows.Add(new Div { Key = i, Id = "row-" + i, Class = "row", Children = ["Row " + i] });
+        var tree = new Div
+        {
+            Children =
+            [
+                new Div { Id = "scroller", Class = "scroller", Children = rows },
+                new Div { Style = "position: fixed; left: 70px; top: 80px; width: 70px; height: 40px; pointer-events: none; z-index: 50;" },
+            ],
+        };
+        var (host, window) = Start(tree, 2f);
+        for (int i = 0; i < 6; i++)
+        {
+            window.TrackpadScroll(new Point(100, 100), 3, 0, ScrollPhase.Changed);
+            host.RunFrame();
+            Expect(host, window, fast: i >= 1);
+        }
     }
 }

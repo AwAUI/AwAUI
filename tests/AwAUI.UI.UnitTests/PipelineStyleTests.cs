@@ -55,6 +55,49 @@ public partial class PipelineStyleTests
     }
 
     [Fact]
+    public void Restyle_with_unchanged_result_keeps_the_style_instance_and_does_not_cascade_into_children()
+    {
+        var on = new State<bool>(false);
+        var h = new PipelineHarness(new Lambda
+        {
+            Render = () => new Div
+            {
+                Id = "card", Class = ClassValue.Cx("card", ("noop", on.Value)),
+                Children = [new Div { Id = "a", Children = ["x"] }, new Div { Id = "b", Children = ["y"] }, new Div { Id = "c", Children = ["z"] }],
+            },
+        }, ".card { color: #112233; font-size: 18px; padding: 4px; } .noop { }");
+        var before = h.El("card").ComputedStyle;
+        var childBefore = h.El("a").ComputedStyle;
+
+        // 新增的 class 没有改变任何计算值：父元素重算后仍是同一个样式实例，继承分组的引用不变，子元素不被连带重算
+        on.Value = true;
+        h.Frame();
+        Assert.Same(before, h.El("card").ComputedStyle);
+        Assert.Same(childBefore, h.El("a").ComputedStyle);
+        Assert.Equal(1, h.Pipeline.LastTimings.StyledElements);
+        Assert.False(h.Pipeline.LastTimings.LayoutRan);
+    }
+
+    [Fact]
+    public void Restyle_with_a_changed_value_shares_the_unchanged_groups()
+    {
+        var on = new State<bool>(false);
+        var h = new PipelineHarness(new Lambda
+        {
+            Render = () => new Div { Id = "card", Class = ClassValue.Cx("card", ("hot", on.Value)), Children = ["x"] },
+        }, ".card { color: #112233; padding: 4px; } .card.hot { color: #ff0000; }");
+        var before = h.El("card").ComputedStyle!;
+        on.Value = true;
+        h.Frame();
+        var after = h.El("card").ComputedStyle!;
+        Assert.NotSame(before, after);
+        Assert.Equal(C("#ff0000"), ColorOf(h.El("card")));
+        // 只有颜色所在的分组是新的：盒模型分组（padding）沿用旧实例
+        Assert.Same(before.BoxGroup, after.BoxGroup);
+        Assert.NotSame(before.TextGroup, after.TextGroup);
+    }
+
+    [Fact]
     public void Inline_style_overrides_sheet_and_is_cached_per_text()
     {
         var diags = new List<UIDiagnostic>();
@@ -98,10 +141,49 @@ public partial class PipelineStyleTests
         h.Frame();
         Assert.Equal(C("#00ff00"), BackgroundOf(h.El("b")));
         Assert.True(h.Pipeline.FrameVersion > version);
-        // :hover 落在按钮、外层 div 与根上，每个只重算自身（没有用到 :hover 的后代选择器）
-        Assert.Equal(3, h.Pipeline.LastTimings.StyledElements);
+        // :hover 落在按钮、外层 div 与根上；只有 .b:hover 引用它，而只有按钮有 .b：只重算按钮
+        Assert.Equal(1, h.Pipeline.LastTimings.StyledElements);
         Assert.False(h.Pipeline.LastTimings.LayoutRan);
 
+        h.Move(390, 290);
+        h.Frame();
+        Assert.Equal(C("#ffffff"), BackgroundOf(h.El("b")));
+    }
+
+    [Theory]
+    [InlineData(":hover { outline-color: red; }", 3)]                       // 通配：悬停链上的每个元素都可能匹配
+    [InlineData("div:hover { outline-color: red; }", 2)]                    // 类型键：外层 div 与按钮（按钮本身有 .b:hover）
+    [InlineData("#outer:hover { outline-color: red; }", 2)]                 // id 键
+    [InlineData(".x { &:hover { outline-color: red; } }", 1)]               // 嵌套 &：取父选择器的键（没有元素有 .x）
+    [InlineData("div { &:hover { outline-color: red; } }", 2)]              // 嵌套 &：父选择器是类型
+    [InlineData(":is(#outer:hover, .y) { outline-color: red; }", 2)]        // 逻辑伪类参数里的状态按参数自身的键
+    [InlineData("[data-x]:hover { outline-color: red; }", 3)]               // 只有属性：按通配
+    public void Hover_restyles_elements_whose_keys_can_match_a_hover_rule(string extra, int expected)
+    {
+        var h = new PipelineHarness(new Div
+        {
+            Id = "outer", Style = "padding: 10px", Children = [new Button { Id = "b", Class = "b", Children = ["Go"] }],
+        }, ".b { width: 100px; height: 30px; background-color: #ffffff; } .b:hover { background-color: #00ff00; } " + extra);
+        h.Move(20, 20);
+        h.Frame();
+        Assert.Equal(C("#00ff00"), BackgroundOf(h.El("b")));
+        Assert.Equal(expected, h.Pipeline.LastTimings.StyledElements);
+    }
+
+    [Fact]
+    public void Hover_on_an_element_without_matching_keys_still_applies_rules_added_later()
+    {
+        var h = new PipelineHarness(new Div
+        {
+            Id = "outer", Style = "padding: 10px", Children = [new Div { Id = "b", Class = "b", Children = ["Go"] }],
+        }, ".b { width: 100px; height: 30px; background-color: #ffffff; }");
+        h.Move(20, 20);
+        h.Frame();
+        Assert.Equal(0, h.Pipeline.LastTimings.StyledElements);
+        // 悬停期间加入引用 :hover 的样式表：全量重算按当前状态匹配
+        h.Pipeline.AddStyleSheet(".b:hover { background-color: #00ff00; }");
+        h.Frame();
+        Assert.Equal(C("#00ff00"), BackgroundOf(h.El("b")));
         h.Move(390, 290);
         h.Frame();
         Assert.Equal(C("#ffffff"), BackgroundOf(h.El("b")));

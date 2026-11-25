@@ -13,7 +13,7 @@ namespace AwAUI.Controls;
 public sealed partial class MenuFlyout : ContentControl
 {
     protected override string GlobalStyleSheet => """
-        @layer aw-menu-flyout-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-menu-flyout) { display: inline-block; }
           :where(.aw-menu-flyout-content) {
             display: flex;

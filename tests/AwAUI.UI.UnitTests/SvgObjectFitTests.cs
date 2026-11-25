@@ -39,7 +39,7 @@ public class SvgObjectFitTests
     {
         var h = new PipelineHarness(new Div
         {
-            Style = "padding: 10px",
+            Style = "display: block; padding: 10px",
             Children = [new Svg(SvgDocument.Parse(Stretchy)) { Id = "s", Style = "display: block; width: 40px; height: 20px; object-fit: cover" }],
         }, defaultSheet: false);
         using var bmp = h.Render();

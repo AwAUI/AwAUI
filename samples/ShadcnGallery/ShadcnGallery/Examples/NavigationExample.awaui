@@ -1,0 +1,43 @@
+<div class="ex-stack">
+    <Card>
+        <CardHeader>
+            <CardTitle>Tabs &amp; Accordion</CardTitle>
+            <CardDescription>Keyboard-navigable tablists and collapsible disclosures.</CardDescription>
+        </CardHeader>
+        <CardContent Class="ex-stack">
+            <Tabs DefaultValue="architecture">
+                <TabsList>
+                    <TabsTrigger Value="architecture">Architecture</TabsTrigger>
+                    <TabsTrigger Value="styling">Styling</TabsTrigger>
+                    <TabsTrigger Value="deployment">Deployment</TabsTrigger>
+                </TabsList>
+                <TabsContent Value="architecture">
+                    <text class="ex-muted">Shared .awaui components compile to strongly typed C# Node trees with zero reflection.</text>
+                </TabsContent>
+                <TabsContent Value="styling">
+                    <text class="ex-muted">Standard CSS cascade with layers, custom properties, container queries, and Tailwind v4 utilities.</text>
+                </TabsContent>
+                <TabsContent Value="deployment">
+                    <text class="ex-muted">Publish native single-file executables via NativeAOT or browser bundles via .NET WebAssembly.</text>
+                </TabsContent>
+            </Tabs>
+
+            <Separator />
+
+            <Accordion DefaultValue="q1" Collapsible="true">
+                <AccordionItem Value="q1">
+                    <AccordionTrigger>How is source code shown in this gallery?</AccordionTrigger>
+                    <AccordionContent>
+                        Every example page is embedded directly from its live .awaui file, so the displayed markup always matches the rendered component.
+                    </AccordionContent>
+                </AccordionItem>
+                <AccordionItem Value="q2">
+                    <AccordionTrigger>Does ShadcnGallery depend on Fluent?</AccordionTrigger>
+                    <AccordionContent>
+                        No. Stack A (ControlCatalog) and Stack B (ShadcnGallery) keep completely separate dependencies and style layers.
+                    </AccordionContent>
+                </AccordionItem>
+            </Accordion>
+        </CardContent>
+    </Card>
+</div>

@@ -23,22 +23,37 @@ public sealed partial class TextLayout
 
     struct Frag
     {
-        public int Item;            // -1：省略号
+        public int Item;            // -1：省略号；-2：文本末尾的间距（TrailingEdgeItem）
         public int UnitStart, UnitEnd;
         public byte Level;
         public bool Hang;
+        /// <summary>0：文本；1 / 2：单元 <see cref="UnitStart"/> 之前 / 之后的一组行内盒间距（不含单元，<see cref="UnitEnd"/> = <see cref="UnitStart"/>）。</summary>
+        public byte Edge;
         public float X, Width;
     }
 
     readonly ValueList<LineInfo> _lines = new();
     readonly ValueList<Frag> _frags = new();
-    readonly ValueList<(int Start, int End)> _ranges = new();
+    /// <summary>
+    /// 断行区间：只在 <see cref="Layout"/> 期间使用，借用线程内的缓冲（原来每个段落常驻一个列表对象与 8 项的数组）。
+    /// </summary>
+    ValueList<(int Start, int End)> _ranges = null!;
+
+    [ThreadStatic] static ValueList<(int Start, int End)>? t_ranges;
     float _maxWidth = float.NaN;
     bool _laidOut;
     bool _exceeded;
     float _width, _height;
     Rect[]? _placeholderRects;
     PaintData? _paintData;
+
+    /// <summary>按断点切开的绘制数据（<see cref="Paint(DrawingContext, Point, int[], ReadOnlySpan{int}, int, Paint?)"/>）及其断点数组。</summary>
+    PaintData? _segmentPaintData;
+    int[]? _segmentBreaks;
+
+    /// <summary>按区间切开的遮罩绘制数据（<see cref="PaintGlyphMask(DrawingContext, Point, Paint, TextRange)"/>）及其断点 <c>[起点, 终点]</c>。</summary>
+    PaintData? _rangeMaskData;
+    int[]? _rangeMaskBreaks;
 
     /// <summary>
     /// 按可用宽度 <paramref name="maxWidth"/> 断行、重排与对齐。可用不同宽度反复调用：整形结果复用，只重新断行（相同宽度直接返回）。
@@ -54,8 +69,29 @@ public sealed partial class TextLayout
         _laidOut = true;
         _lines.Clear();
         _frags.Clear();
-        _ranges.Clear();
+        _ranges = t_ranges ?? new ValueList<(int Start, int End)>();
+        t_ranges = null;
+        try
+        {
+            LayoutLines(maxWidth);
+        }
+        finally
+        {
+            _ranges.Clear();
+            if (_ranges.Capacity <= 1024) t_ranges = _ranges;
+            _ranges = null!;
+        }
+        // 行片段常驻在段落上：增长之后容量远大于片段数时缩小到恰好
+        _frags.TrimExcess();
+    }
+
+    void LayoutLines(float maxWidth)
+    {
         _paintData = null;
+        _segmentPaintData = null;
+        _segmentBreaks = null;
+        _rangeMaskData = null;
+        _rangeMaskBreaks = null;
 
         bool wrap = _style.Wraps && !float.IsPositiveInfinity(maxWidth);
         bool emergency = _style.OverflowWrap != OverflowWrap.Normal;
@@ -83,6 +119,9 @@ public sealed partial class TextLayout
         if (!_exceeded && _ranges.Count < maxLines && (_units.Length == 0 || (_units[_units.Length - 1].Flags & UnitFlags.HardBreak) != 0))
             _ranges.Add((_units.Length, _units.Length));
 
+        // 行数此时已知：行数组按恰好的大小准备；行片段通常每行一个，按行数预留、不够时再增长
+        _lines.Reset(_ranges.Count);
+        _frags.Reset(_ranges.Count);
         bool hasEllipsis = !string.IsNullOrEmpty(_style.Ellipsis);
         for (int i = 0; i < _ranges.Count; i++)
         {
@@ -183,7 +222,7 @@ public sealed partial class TextLayout
         }
     }
 
-    /// <summary>第一行基线的 y 坐标。</summary>
+    /// <summary>第一行基线的 y 坐标。空文本有一个按支柱（段落默认样式）度量的空行，基线取它。</summary>
     public float FirstBaseline
     {
         get
@@ -193,7 +232,10 @@ public sealed partial class TextLayout
         }
     }
 
-    /// <summary>最后一行基线的 y 坐标。</summary>
+    /// <summary>
+    /// 最后一行基线的 y 坐标（CSS inline-block 的基线）。空文本与 <see cref="FirstBaseline"/> 相同（同一个空行）；
+    /// 以强制换行结束时是末尾空行的基线；被 <see cref="ParagraphStyle.MaxLines"/> 截断时是最后一个显示的行。
+    /// </summary>
     public float LastBaseline
     {
         get
@@ -224,6 +266,13 @@ public sealed partial class TextLayout
         return _placeholderRects![index];
     }
 
+    /// <summary>第 <paramref name="index"/> 个占位盒的样式（尺寸、对齐方式、基线与基线偏移）。</summary>
+    public PlaceholderStyle GetPlaceholderStyle(int index)
+    {
+        if ((uint)index >= (uint)_placeholders.Length) throw new ArgumentOutOfRangeException(nameof(index));
+        return _placeholders[index].Style;
+    }
+
     // ------------------------------------------------------------------ 断行
 
     /// <summary>从单元 <paramref name="start"/> 开始的一行在哪个单元结束（贪心：尽量多放）。</summary>
@@ -247,7 +296,7 @@ public sealed partial class TextLayout
             {
                 // 从段中间开始（上一行在此紧急断开）：用前缀和避免每行重新累加整段（长词逐行断开时会变成平方复杂度）
                 sw = PrefixSum(from, sg.UnitEnd);
-                hang = PrefixSum(Math.Max(from, sg.HangStart), sg.UnitEnd);
+                hang = GlyphPrefixSum(Math.Max(from, sg.HangStart), sg.UnitEnd);
             }
             if (wrap && w + sw - hang > maxWidth + Epsilon)
             {
@@ -261,7 +310,7 @@ public sealed partial class TextLayout
                     int k = from;
                     while (k < limit)
                     {
-                        float a = _units[k].Advance;
+                        float a = Outer(k);
                         if (any && acc + a > maxWidth + Epsilon) break;
                         acc += a;
                         if ((_units[k].Flags & UnitFlags.Removed) == 0) any = true;
@@ -300,8 +349,14 @@ public sealed partial class TextLayout
 
         int hangStart = end;
         while (hangStart > start && (_units[hangStart - 1].Flags & UnitFlags.Hang) != 0) hangStart--;
-        float width = SumAdvance(start, hangStart);
+        float width = SumOuter(start, hangStart);
         float hangWidth = SumAdvance(hangStart, end);
+        if (_edgeBefore is not null)
+        {
+            // 起止间距不悬挂：悬挂单元上的间距计入行宽；文本末尾空行上的间距
+            for (int u = hangStart; u < end; u++) width += EdgesOf(u);
+            if (start == _units.Length) width += TrailingEdges;
+        }
         int contentEnd = end;
 
         // 省略号：超出最大行数时的最后一行，或宽于可用宽度的行
@@ -315,10 +370,10 @@ public sealed partial class TextLayout
             float avail = maxWidth - ellipsisWidth;
             int k = hangStart;
             float w = width;
-            while (k > start && w > avail + Epsilon) w -= _units[--k].Advance;
+            while (k > start && w > avail + Epsilon) w -= Outer(--k);
             while (k > start && (_units[k - 1].Flags & UnitFlags.Hang) != 0) k--;
             contentEnd = hangStart = k;
-            width = SumAdvance(start, k) + ellipsisWidth;
+            width = SumOuter(start, k) + ellipsisWidth;
             hangWidth = 0;
             line.Ellipsis = run;
             line.EllipsisItem = item;
@@ -327,14 +382,18 @@ public sealed partial class TextLayout
         line.HangStart = hangStart;
         line.LastContentUnit = hangStart - 1;
 
-        // 片段：同一 run、同一层级的连续单元；行尾悬挂的空白按 L1 取段落层级
+        // 片段：同一 run、同一层级的连续单元；行尾悬挂的空白按 L1 取段落层级。行内盒的起止间距在所胶合的单元前后各自成为片段
         line.FragStart = _frags.Count;
+        bool edges = _edgeBefore is not null;
         for (int u = start; u < contentEnd;)
         {
+            if (edges) AddEdgeFrag(u, SideBefore, start, contentEnd, hangStart, line.ParaLevel);
             int item = _pieces[_units[u].Piece].Item;
             bool hang = u >= hangStart;
             int v = u + 1;
-            while (v < contentEnd && _pieces[_units[v].Piece].Item == item && (v >= hangStart) == hang) v++;
+            while (v < contentEnd && _pieces[_units[v].Piece].Item == item && (v >= hangStart) == hang
+                && (!edges || (_edgeAfter![v - 1] == 0 && _edgeBefore![v] == 0)))
+                v++;
             _frags.Add(new Frag
             {
                 Item = item,
@@ -344,8 +403,10 @@ public sealed partial class TextLayout
                 Hang = hang,
                 Width = SumAdvance(u, v),
             });
+            if (edges) AddEdgeFrag(v - 1, SideAfter, start, contentEnd, hangStart, line.ParaLevel);
             u = v;
         }
+        if (edges && start == _units.Length) AddEdgeFrag(start, SideBefore, start, contentEnd, hangStart, line.ParaLevel);
         if (line.Ellipsis != null)
             _frags.Add(new Frag { Item = -1, UnitStart = contentEnd, UnitEnd = contentEnd, Level = line.ParaLevel, Width = ellipsisWidth });
         line.FragCount = _frags.Count - line.FragStart;
@@ -381,6 +442,7 @@ public sealed partial class TextLayout
         float topAligned = 0, bottomAligned = 0;
         for (int f = line.FragStart; f < line.FragStart + line.FragCount; f++)
         {
+            if (_frags[f].Edge != 0) continue;
             int item = _frags[f].Item;
             if (item < 0)
             {
@@ -395,6 +457,8 @@ public sealed partial class TextLayout
                 continue;
             }
             var p = _placeholders[it.Placeholder].Style;
+            // 参照基线 = 行基线上移 BaselineShift；盒顶部相对参照基线的位置见 PlaceholderTop
+            float shift = p.BaselineShift;
             switch (p.Alignment)
             {
                 case PlaceholderAlignment.Top:
@@ -403,14 +467,13 @@ public sealed partial class TextLayout
                 case PlaceholderAlignment.Bottom:
                     bottomAligned = Math.Max(bottomAligned, p.Height);
                     break;
-                case PlaceholderAlignment.Middle:
-                    above = Math.Max(above, p.Height / 2 + _strutXHeight / 2);
-                    below = Math.Max(below, p.Height / 2 - _strutXHeight / 2);
-                    break;
                 default:
-                    above = Math.Max(above, p.Baseline);
-                    below = Math.Max(below, p.Height - p.Baseline);
+                {
+                    float rise = shift + PlaceholderRise(item, p);
+                    above = Math.Max(above, rise);
+                    below = Math.Max(below, p.Height - rise);
                     break;
+                }
             }
         }
         if (topAligned > above + below) below = topAligned - above;
@@ -457,6 +520,29 @@ public sealed partial class TextLayout
         }
         return _engine.ShapeWord(text.AsMemory(), face, info.Size, (paraLevel & 1) != 0, Script.Common, info.Style.Locale,
             info.Style.Variation, info.Features);
+    }
+
+    /// <summary>
+    /// 基线类对齐（除顶部 / 底部外）时占位盒顶部在参照基线之上的距离：baseline 为盒基线距顶部的距离；middle 为半个盒高加半个支柱 x 高度；
+    /// text-top / text-bottom 取占位字符处文字样式首选字体的上升 / 下降（行内盒的内容区，CSS 2.1 §10.8.1）。
+    /// </summary>
+    float PlaceholderRise(int item, in PlaceholderStyle p)
+    {
+        switch (p.Alignment)
+        {
+            case PlaceholderAlignment.Middle:
+                return p.Height / 2 + _strutXHeight / 2;
+            case PlaceholderAlignment.TextTop:
+            case PlaceholderAlignment.TextBottom:
+            {
+                var info = _styles[_items[item].Style];
+                var m = info.Primary.Metrics;
+                float scale = m.GetScale(info.Size);
+                return p.Alignment == PlaceholderAlignment.TextTop ? m.Ascender * scale : p.Height + m.Descender * scale;
+            }
+            default:
+                return p.Baseline;
+        }
     }
 
     void PositionLines(float maxWidth)
@@ -508,14 +594,13 @@ public sealed partial class TextLayout
             for (int f = l.FragStart; f < l.FragStart + l.FragCount; f++)
             {
                 ref readonly var fr = ref _frags[f];
-                if (fr.Item < 0 || _items[fr.Item].Placeholder < 0) continue;
+                if (fr.Edge != 0 || fr.Item < 0 || _items[fr.Item].Placeholder < 0) continue;
                 var p = _placeholders[_items[fr.Item].Placeholder].Style;
                 float top = p.Alignment switch
                 {
                     PlaceholderAlignment.Top => l.Top,
                     PlaceholderAlignment.Bottom => l.Top + l.Height - p.Height,
-                    PlaceholderAlignment.Middle => l.Baseline - _strutXHeight / 2 - p.Height / 2,
-                    _ => l.Baseline - p.Baseline,
+                    _ => l.Baseline - p.BaselineShift - PlaceholderRise(fr.Item, p),
                 };
                 _placeholderRects[_items[fr.Item].Placeholder] = new Rect(l.X + fr.X, top, p.Width, p.Height);
             }

@@ -8,8 +8,8 @@ public enum Display : byte
     /// <summary>块级 Flex 容器。</summary>
     Flex,
     /// <summary>
-    /// 行内级 Flex 容器。引擎不实现行内格式化上下文，它在块容器中仍纵向堆叠，
-    /// 区别只在于 <c>width: auto</c> 时取 fit-content 宽度而不是撑满。
+    /// 行内级 Flex 容器。在块流中纵向堆叠，区别只在于 <c>width: auto</c> 时取 fit-content 宽度而不是撑满；
+    /// 作为 <see cref="InlineContent"/> 的子节点时是参与行内排版的原子行内盒。
     /// </summary>
     InlineFlex,
     /// <summary>块级网格容器（CSS Grid Layout 1，见 <see cref="LayoutStyle.GridTemplateColumns"/> 等）。</summary>
@@ -20,6 +20,121 @@ public enum Display : byte
     None,
     /// <summary>自身不生成盒，子节点提升到父容器中参与布局；自身的布局结果为零。</summary>
     Contents,
+    /// <summary>
+    /// 表格包装盒（CSS 2.1 §17.4）：承载外边距、定位与 <see cref="TableCaption"/>，内含一个 <see cref="Table"/> 子节点。
+    /// 宽度等于表格盒的宽度（不撑满包含块），标题按 <see cref="LayoutStyle.CaptionSide"/> 放在表格盒上方或下方。
+    /// 没有标题时可以省略包装盒，直接把 <see cref="Table"/> 放进父容器（外边距与定位由表格盒自己承载）。
+    /// </summary>
+    TableWrapper,
+    /// <summary>
+    /// 表格盒（CSS 2.1 §17、CSS Tables 3）：子节点为行组、行、列、列组（缺失的行与单元格按匿名对象处理，见 LayoutEngine.Table.cs）。
+    /// 块级布局中按收缩适应取宽度（不撑满包含块）。
+    /// </summary>
+    Table,
+    /// <summary>表体行组（<c>table-row-group</c>）。</summary>
+    TableRowGroup,
+    /// <summary>表头行组：第一个排在所有行之前，其余按 <see cref="TableRowGroup"/> 处理。</summary>
+    TableHeaderGroup,
+    /// <summary>表尾行组：第一个排在所有行之后，其余按 <see cref="TableRowGroup"/> 处理。</summary>
+    TableFooterGroup,
+    /// <summary>表格行。</summary>
+    TableRow,
+    /// <summary>表格单元格：内容按块布局，按 <see cref="LayoutStyle.VerticalAlign"/> 在行高内对齐。</summary>
+    TableCell,
+    /// <summary>列组（<c>table-column-group</c>）：子节点为列；没有列子节点时占 <see cref="LayoutStyle.ColumnSpan"/> 列。</summary>
+    TableColumnGroup,
+    /// <summary>列（<c>table-column</c>）：占 <see cref="LayoutStyle.ColumnSpan"/> 列，<c>width</c> 作为列宽约束；子节点不参与布局。</summary>
+    TableColumn,
+    /// <summary>表格标题（<c>table-caption</c>）：<see cref="TableWrapper"/> 的子节点，内容按块布局。</summary>
+    TableCaption,
+    /// <summary>
+    /// 行内块（<c>inline-block</c>，design/27 §3.4）：内部按块布局（与 <see cref="Block"/> 相同）；作为 <see cref="InlineContent"/> 的原子子节点
+    /// 参与行内排版，出现在块流中时 <c>width: auto</c> 取 fit-content 宽度而不是撑满。
+    /// </summary>
+    InlineBlock,
+    /// <summary>
+    /// 行内内容（design/27 §3.4，行内格式化上下文中的匿名段落）：节点的 <see cref="LayoutNode.Measure"/> 必须是
+    /// <see cref="InlineContentMeasure"/>，子节点是原子行内盒（inline-block、inline-flex、替换元素 ...）。测量时由测量对象经
+    /// <see cref="InlineLayoutContext"/> 查询子节点的尺寸与基线并断行，完整布局时由它给出子节点的位置。测量对象不是
+    /// <see cref="InlineContentMeasure"/> 时按普通叶子处理（子节点被忽略）。
+    /// </summary>
+    InlineContent,
+}
+
+/// <summary><c>table-layout</c>。</summary>
+public enum TableLayout : byte
+{
+    /// <summary>自动表格布局：列宽由所有单元格的内容决定（CSS 2.1 §17.5.2.2）。</summary>
+    Auto,
+    /// <summary>固定表格布局（表格宽度不是 auto 时才生效）：只看列与第一行（CSS 2.1 §17.5.2.1）。</summary>
+    Fixed,
+}
+
+/// <summary><c>caption-side</c>。</summary>
+public enum CaptionSide : byte
+{
+    Top,
+    Bottom,
+}
+
+/// <summary>表格单元格的 <c>vertical-align</c>（其余取值按 baseline 处理，CSS 2.1 §17.5.3）。</summary>
+public enum CellVerticalAlign : byte
+{
+    Baseline,
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// <summary>
+/// 折叠边框模型（<c>border-collapse: collapse</c>）中参与冲突解决的边框样式。枚举值按 CSS 2.1 §17.6.2.1 的优先级从低到高排列
+/// （none 最低；<see cref="Hidden"/> 单独处理：它压制所有其他边框）。
+/// </summary>
+public enum TableBorderStyle : byte
+{
+    None,
+    Inset,
+    Groove,
+    Outset,
+    Ridge,
+    Dotted,
+    Dashed,
+    Solid,
+    Double,
+    Hidden,
+}
+
+/// <summary>折叠边框的来源（CSS 2.1 §17.6.2.1 第 4 条：宽度与样式都相同时，按 单元格 &gt; 行 &gt; 行组 &gt; 列 &gt; 列组 &gt; 表格 取胜）。</summary>
+public enum TableBorderOrigin : byte
+{
+    Table,
+    ColumnGroup,
+    Column,
+    RowGroup,
+    Row,
+    Cell,
+}
+
+/// <summary>盒的物理边（上、右、下、左；与 CSS 简写顺序一致）。</summary>
+public enum TableBorderSide : byte
+{
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+/// <summary>表格部件四条边的边框样式（折叠边框模型的冲突解决用；宽度在 <see cref="LayoutStyle.Border"/>）。</summary>
+public readonly record struct TableBorderStyles(TableBorderStyle Top, TableBorderStyle Right, TableBorderStyle Bottom, TableBorderStyle Left)
+{
+    /// <summary>第 <paramref name="side"/> 条边的样式。</summary>
+    public TableBorderStyle this[TableBorderSide side] => side switch
+    {
+        TableBorderSide.Top => Top,
+        TableBorderSide.Right => Right,
+        TableBorderSide.Bottom => Bottom,
+        _ => Left,
+    };
 }
 
 /// <summary>定位方案（<c>position</c>）。</summary>

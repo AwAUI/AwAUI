@@ -22,6 +22,22 @@ public sealed class GlesTheoryAttribute : TheoryAttribute
     }
 }
 
+/// <summary>
+/// 需要真实 X11 显示 + EGL 的测试：只在 Linux 上运行（Xvfb 或桌面），没有 EGL 或 DISPLAY 时跳过。
+/// </summary>
+public sealed class GlesX11FactAttribute : FactAttribute
+{
+    public GlesX11FactAttribute()
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            Skip = "EGL window/config tests need a real X11 connection and run on Linux only.";
+        else if (GlesTestSupport.SkipReason is { } reason)
+            Skip = reason;
+        else if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")))
+            Skip = "No DISPLAY is available; run under xvfb-run or a desktop session.";
+    }
+}
+
 public static class GlesTestSupport
 {
     /// <summary>为 null 表示可以运行需要真实 GLES 设备的测试。</summary>

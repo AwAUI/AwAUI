@@ -7,6 +7,8 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <!-- 帧管线的端到端测试：软件后端光栅化、无窗口平台、PNG 读写（测试不受 UI → Render 的依赖规则约束） -->
     <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
+    <!-- 层描述树验收：直接使用 Scene 的层树构建器与压平器（design/18） -->
+    <ProjectReference Include="../../src/AwAUI.Scene/AwAUI.Scene.csproj" />
     <ProjectReference Include="../../src/AwAUI.Imaging/AwAUI.Imaging.csproj" />
     <ProjectReference Include="../../src/Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
   </ItemGroup>

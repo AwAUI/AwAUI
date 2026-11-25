@@ -1,0 +1,75 @@
+<div class="ex-stack">
+    <Card>
+        <CardHeader>
+            <CardTitle>Button Variants &amp; Sizes</CardTitle>
+            <CardDescription>New York v4 variants styled with Tailwind utilities and Cva.</CardDescription>
+        </CardHeader>
+        <CardContent Class="ex-stack">
+            <div class="ex-row">
+                <Button @onclick="() => Notify(VariantDefault)">Default</Button>
+                <Button Variant="ButtonVariant.Secondary" @onclick="() => Notify(VariantSecondary)">Secondary</Button>
+                <Button Variant="ButtonVariant.Outline" @onclick="() => Notify(VariantOutline)">Outline</Button>
+                <Button Variant="ButtonVariant.Ghost" @onclick="() => Notify(VariantGhost)">Ghost</Button>
+                <Button Variant="ButtonVariant.Destructive" @onclick="() => Notify(VariantDestructive)">Destructive</Button>
+                <Button Variant="ButtonVariant.Link" @onclick="() => Notify(VariantLink)">Link</Button>
+            </div>
+            <div class="ex-row">
+                <Button Size="ButtonSize.Xs">Extra Small</Button>
+                <Button Size="ButtonSize.Sm">Small</Button>
+                <Button Size="ButtonSize.Default">Default</Button>
+                <Button Size="ButtonSize.Lg">Large</Button>
+                <Button Size="ButtonSize.Icon" Variant="ButtonVariant.Outline" aria-label="Theme icon">
+                    <Svg Document="@LucideIcons.Sun" Class="btn-icon" />
+                </Button>
+            </div>
+        </CardContent>
+    </Card>
+
+    <Card>
+        <CardHeader>
+            <CardTitle>Badges, Toggle &amp; Keyboard Shortcuts</CardTitle>
+            <CardDescription>Inline indicators, stateful toggles, and Kbd keycaps.</CardDescription>
+        </CardHeader>
+        <CardContent Class="ex-stack">
+            <div class="ex-row">
+                <Badge>Default</Badge>
+                <Badge Variant="BadgeVariant.Secondary">Secondary</Badge>
+                <Badge Variant="BadgeVariant.Outline">Outline</Badge>
+                <Badge Variant="BadgeVariant.Destructive">Destructive</Badge>
+            </div>
+            <div class="ex-row">
+                <Toggle Pressed="@_bold.Value" PressedChanged="v => _bold.Value = v" aria-label="Toggle bold">
+                    @(_bold.Value ? "Bold: On" : "Bold: Off")
+                </Toggle>
+                <Toggle Pressed="@_italic.Value" PressedChanged="v => _italic.Value = v" Variant="ToggleVariant.Outline" aria-label="Toggle italic">
+                    @(_italic.Value ? "Italic: On" : "Italic: Off")
+                </Toggle>
+                <KbdGroup>
+                    <Kbd>Cmd</Kbd>
+                    <Kbd>K</Kbd>
+                </KbdGroup>
+            </div>
+        </CardContent>
+    </Card>
+</div>
+
+@code {
+    const string VariantDefault = "Default";
+    const string VariantSecondary = "Secondary";
+    const string VariantOutline = "Outline";
+    const string VariantGhost = "Ghost";
+    const string VariantDestructive = "Destructive";
+    const string VariantLink = "Link";
+
+    public ToastStore? Toasts { get; set; }
+
+    readonly State<bool> _bold = new(true);
+    readonly State<bool> _italic = new(false);
+
+    void Notify(string variant) =>
+        Toasts?.Show(new ToastOptions { Title = $"{variant} button clicked", Description = "Triggered from ButtonsExample.awaui" });
+}
+
+<style>
+    .btn-icon { width: 16px; height: 16px; }
+</style>

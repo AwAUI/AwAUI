@@ -19,10 +19,11 @@ namespace AwAUI.Controls;
 public sealed partial class DatePicker : Control
 {
     readonly ControllableState<DateTime?> _selected = new();
-    readonly Dictionary<string, Ref<Element>> _refs = new();
+    readonly Ref<Element> _focusRef = new();
     readonly Dictionary<string, int> _tabStops = new();
     CultureInfo _culture = CultureInfo.CurrentCulture;
-    string? _focusKey;
+    string? _focusColumn;
+    int _focusValue;
     bool _focusRequested;
 
     protected override string GlobalStyleSheet => DatePickerStyles.StyleSheet;
@@ -80,55 +81,58 @@ public sealed partial class DatePicker : Control
         root.Attributes["aria-disabled"] = PartProps.Bool(!IsEnabled);
         root.Attributes["data-disabled"] = IsEnabled ? null : "";
 
-        _refs.Clear();
         _tabStops.Clear();
+        bool requested = _focusRequested;
+        string? focusColumn = _focusColumn;
+        int focusValue = _focusValue;
+        _focusRequested = false;
 
         if (YearVisible)
         {
-            var values = new List<int>();
+            var values = new List<int>(maxYear - minYear + 1);
             for (int value = minYear; value <= maxYear; value++) values.Add(value);
             _tabStops["year"] = year;
             root.Children.Add(BuildColumn("year", "Year", values, year, culture,
+                requested && focusColumn == "year" ? focusValue : null,
                 value => value.ToString(culture),
                 (value, focus) => CommitSelection(value, month, day, "year", value, focus)));
         }
 
         if (MonthVisible)
         {
-            var values = new List<int>();
+            var values = new List<int>(12);
             for (int value = 1; value <= 12; value++) values.Add(value);
             _tabStops["month"] = month;
             root.Children.Add(BuildColumn("month", "Month", values, month, culture,
+                requested && focusColumn == "month" ? focusValue : null,
                 value => culture.DateTimeFormat.GetMonthName(value),
                 (value, focus) => CommitSelection(year, value, day, "month", value, focus)));
         }
 
         if (DayVisible)
         {
-            var values = new List<int>();
             int days = DateTime.DaysInMonth(year, month);
+            var values = new List<int>(days);
             for (int value = 1; value <= days; value++) values.Add(value);
             _tabStops["day"] = day;
             root.Children.Add(BuildColumn("day", "Day", values, day, culture,
+                requested && focusColumn == "day" ? focusValue : null,
                 value => value.ToString(culture),
                 (value, focus) => CommitSelection(year, month, value, "day", value, focus)));
         }
 
-        var focusKey = _focusKey;
-        bool requested = _focusRequested;
-        _focusRequested = false;
         UseEffect(() =>
         {
-            if (requested && focusKey is not null && _refs.TryGetValue(focusKey, out var reference) && reference.Current is { } element)
+            if (requested && _focusRef.Current is { } element)
                 element.Focus();
             return null;
-        }, focusKey, requested);
+        }, focusColumn, focusValue, requested);
 
         return root;
     }
 
     Div BuildColumn(string column, string label, IReadOnlyList<int> values, int selectedValue,
-        CultureInfo culture, Func<int, string> text, Action<int, bool> choose)
+        CultureInfo culture, int? focusTarget, Func<int, string> text, Action<int, bool> choose)
     {
         var list = new Div { Role = Role.ListBox, AriaLabel = label };
         list.Attributes["part"] = column;
@@ -138,13 +142,14 @@ public sealed partial class DatePicker : Control
         {
             int value = values[index];
             bool isSelected = value == selectedValue;
+            string optionText = text(value);
             var button = new UIButton
             {
                 Role = Role.Option,
                 Disabled = !IsEnabled,
                 TabIndex = isSelected ? 0 : -1,
-                AriaLabel = text(value),
-                Children = new NodeList { new UIText(text(value)) },
+                AriaLabel = optionText,
+                Children = new NodeList { new UIText(optionText) },
             };
             button.Attributes["type"] = "button";
             button.Attributes["part"] = "option";
@@ -153,9 +158,8 @@ public sealed partial class DatePicker : Control
             button.Attributes["aria-selected"] = PartProps.Bool(isSelected);
             button.Attributes["data-selected"] = isSelected ? "" : null;
 
-            var reference = new Ref<Element>();
-            _refs[column + ":" + value.ToString(CultureInfo.InvariantCulture)] = reference;
-            button.Ref = reference;
+            if (focusTarget is int target && target == value)
+                button.Ref = _focusRef;
 
             int capturedIndex = index;
             button.OnClick = e =>
@@ -201,7 +205,8 @@ public sealed partial class DatePicker : Control
         else if (column == "day") target = direction < 0 && MonthVisible ? "month" : null;
         if (target is null || !_tabStops.TryGetValue(target, out int value)) return;
 
-        _focusKey = target + ":" + value.ToString(CultureInfo.InvariantCulture);
+        _focusColumn = target;
+        _focusValue = value;
         _focusRequested = true;
         Invalidate();
     }
@@ -213,7 +218,8 @@ public sealed partial class DatePicker : Control
         if (focus)
         {
             int tabValue = focusColumn == "day" ? clampedDay : focusColumn == "month" ? month : focusValue;
-            _focusKey = focusColumn + ":" + tabValue.ToString(CultureInfo.InvariantCulture);
+            _focusColumn = focusColumn;
+            _focusValue = tabValue;
             _focusRequested = true;
         }
         _selected.Set(date);
@@ -224,7 +230,7 @@ public sealed partial class DatePicker : Control
 static class DatePickerStyles
 {
     internal const string StyleSheet = """
-        @layer aw-date-picker-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-date-picker) {
             display: inline-flex;
             flex-direction: row;

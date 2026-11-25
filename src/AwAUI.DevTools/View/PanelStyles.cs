@@ -216,6 +216,10 @@ internal static class PanelStyles
         .dt-box-side { width: 22px; text-align: center; flex-shrink: 0; }
         .dt-box-label { position: absolute; left: 4px; top: 2px; font-size: 10px; color: #333333; }
         .dt-box-wrap { position: relative; }
+        .dt-box-inline-wrap { display: flex; align-items: center; gap: 12px; max-height: 190px; }
+        .dt-box-inline { display: flex; flex-direction: column; gap: 1px; max-height: 180px; overflow: auto; font-size: 11px; color: #1f2328; }
+        .dt-box-inline-title { font-weight: 600; color: #57606a; }
+        .dt-box-inline-row { white-space: nowrap; font-family: monospace; }
 
         /* 样式表编辑 */
         .dt-sheet-list { border-bottom: 1px solid #eaeef2; }

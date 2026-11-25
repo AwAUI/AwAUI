@@ -68,20 +68,23 @@
     <Project Path="templates/AwAUI.Templates.csproj" />
   </Folder>
   <Folder Name="/samples/">
-    <Project Path="samples/BrowserDemo/BrowserDemo.csproj" />
-    <Project Path="samples/ControlCatalog/ControlCatalog.csproj" />
-    <Project Path="samples/Counter/Counter.csproj" />
-    <Project Path="samples/CustomChrome/CustomChrome.csproj" />
-    <Project Path="samples/DeclarativeDemo/DeclarativeDemo.csproj" />
-    <Project Path="samples/GpuDemo/GpuDemo.csproj" />
-    <Project Path="samples/HelloAot/HelloAot.csproj" />
-    <Project Path="samples/RenderDemo/RenderDemo.csproj" />
-    <Project Path="samples/ShadcnGallery/ShadcnGallery.csproj" />
-    <Project Path="samples/TailwindDemo/TailwindDemo.csproj" />
-    <Project Path="samples/WasmProbe/Native/WasmProbe.Native.csproj" />
-    <Project Path="samples/WasmProbe/WasmProbe.csproj" />
+    <Project Path="samples/HelloWorld/HelloWorld.csproj" />
+    <Project Path="samples/TodoApp/TodoApp.csproj" />
+    <Project Path="samples/DrawingCanvas/DrawingCanvas.csproj" />
+    <Project Path="samples/ControlCatalog/ControlCatalog/ControlCatalog.csproj" />
+    <Project Path="samples/ControlCatalog/ControlCatalog.Desktop/ControlCatalog.Desktop.csproj" />
+    <Project Path="samples/ControlCatalog/ControlCatalog.Browser/ControlCatalog.Browser.csproj" />
+    <Project Path="samples/ShadcnGallery/ShadcnGallery/ShadcnGallery.csproj" />
+    <Project Path="samples/ShadcnGallery/ShadcnGallery.Desktop/ShadcnGallery.Desktop.csproj" />
+    <Project Path="samples/ShadcnGallery/ShadcnGallery.Browser/ShadcnGallery.Browser.csproj" />
+    <Project Path="samples/WorkspaceApp/WorkspaceApp/WorkspaceApp.csproj" />
+    <Project Path="samples/WorkspaceApp/WorkspaceApp.Desktop/WorkspaceApp.Desktop.csproj" />
+    <Project Path="samples/WorkspaceApp/WorkspaceApp.Browser/WorkspaceApp.Browser.csproj" />
+    <Project Path="samples/_shared/AwAUI.Samples.Browser/AwAUI.Samples.Browser.csproj" />
+    <Project Path="samples/_tools/SamplePreview/SamplePreview.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/AwAUI.AotSmokeTests/AwAUI.AotSmokeTests.csproj" />
     <Project Path="tests/AwAUI.ArchitectureTests/AwAUI.ArchitectureTests.csproj" />
     <Project Path="tests/AwAUI.Cli.UnitTests/AwAUI.Cli.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Browser.Tests/AwAUI.Browser.Tests.csproj" />

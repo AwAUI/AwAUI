@@ -78,9 +78,9 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
         }
     }
 
-    void MarkClientActive() =>
+    /// <summary>记录一次来自辅助技术的 UIA 调用（provider 属性、导航、动作）。</summary>
+    internal void MarkClientActive() =>
         Interlocked.Exchange(ref _lastClientActivityTicks, Stopwatch.GetTimestamp());
-
     internal static bool IsRootObjectRequest(IntPtr lParam) =>
         unchecked((int)lParam.ToInt64()) == Win32UiaConstants.RootObjectId;
 
@@ -161,9 +161,8 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
 
     internal IntPtr GetProviderPointer(int nodeId, bool addRef)
     {
-        // 任何 UIA 交互都说明有客户端在按需查询：在接下来的一段时间内持续更新语义树。
-        MarkClientActive();
-        // 在同一把锁内完成查找/创建与 AddRef，避免 UI 线程移除节点时与 UIA 线程竞争。
+        // 同一把锁内完成查找/创建与 AddRef，避免 UI 线程移除节点时与 UIA 线程竞争。
+        // 注意：事件推送内部也会走这里，因此不在这里标记客户端活动（否则自身事件会不断续期）。
         lock (_providersGate)
         {
             var provider = GetProvider(nodeId);

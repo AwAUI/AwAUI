@@ -1,0 +1,157 @@
+<div class="cat-page">
+    <div class="cat-card">
+        <text class="cat-card-title">ObservableObject + ObservableStateAdapter</text>
+        <div class="cat-grid-2">
+            <div class="cat-col">
+                <Label>ViewModel Name (INotifyPropertyChanged)</Label>
+                <TextBox Text="@VmName.Value" TextChanged="v => VmName.Value = v" />
+                <div class="cat-row">
+                    <Button @onclick="() => Vm.Visits++">Increment VM Visits</Button>
+                    <Button @onclick="() => Vm.Reset()">Reset VM</Button>
+                </div>
+            </div>
+            <div class="cat-col">
+                <text>Mirrored Name: @VmName.Value</text>
+                <text>Mirrored Visits: @VmVisits.Value</text>
+                <text class="cat-muted">Changes flow bidirectionally between INotifyPropertyChanged and State&lt;T&gt;.</text>
+            </div>
+        </div>
+    </div>
+
+    <div class="cat-card">
+        <text class="cat-card-title">CollectionView&lt;T&gt; (Filter &amp; Sort)</text>
+        <div class="cat-row">
+            <TextBox Text="@_search.Value" TextChanged="OnSearchChanged" Watermark="Filter packages..." />
+            <Button @onclick="ToggleSort">Sort: @(_descending.Value ? "Z → A" : "A → Z")</Button>
+            <text class="cat-muted">@View.Count of @s_source.Count shown</text>
+        </div>
+        <div class="mvvm-list">
+            @foreach (var pkg in View)
+            {
+                <div class="mvvm-row" @key="pkg.Name">
+                    <text class="mvvm-name">@pkg.Name</text>
+                    <text class="cat-muted">@pkg.Layer</text>
+                </div>
+            }
+        </div>
+    </div>
+</div>
+
+@code {
+    sealed class ProfileViewModel : ObservableObject
+    {
+        string _name = "AwAUI Developer";
+        int _visits = 1;
+
+        public string Name
+        {
+            get => _name;
+            set => SetProperty(ref _name, value);
+        }
+
+        public int Visits
+        {
+            get => _visits;
+            set => SetProperty(ref _visits, value);
+        }
+
+        public void Reset()
+        {
+            Name = "AwAUI Developer";
+            Visits = 1;
+        }
+    }
+
+    sealed record PackageRow(string Name, string Layer);
+
+    static readonly List<PackageRow> s_source =
+    [
+        new("AwAUI.Foundation", "Core"),
+        new("AwAUI.Graphics", "Graphics"),
+        new("AwAUI.Render", "Renderer"),
+        new("AwAUI.Css", "Style"),
+        new("AwAUI.Layout", "Layout"),
+        new("AwAUI.UI", "UI Core"),
+        new("AwAUI.Controls", "Controls"),
+        new("AwAUI.Shadcn", "Controls"),
+        new("AwAUI.Mvvm", "Architecture"),
+    ];
+
+    ProfileViewModel? _vm;
+    ObservableStateAdapter<string>? _vmName;
+    ObservableStateAdapter<int>? _vmVisits;
+    CollectionView<PackageRow>? _view;
+    readonly State<string> _search = new("");
+    readonly State<bool> _descending = new(false);
+
+    void EnsureInitialized()
+    {
+        if (_vm is not null) return;
+        _vm = new ProfileViewModel();
+        _vmName = ObservableStateAdapter.For<string>(_vm, nameof(ProfileViewModel.Name));
+        _vmVisits = ObservableStateAdapter.For<int>(_vm, nameof(ProfileViewModel.Visits));
+        _view = new CollectionView<PackageRow>(s_source);
+        _view.SortDescriptions.Add(new SortDescription(nameof(PackageRow.Name)));
+        _view.Refresh();
+    }
+
+    ProfileViewModel Vm { get { EnsureInitialized(); return _vm!; } }
+    ObservableStateAdapter<string> VmName { get { EnsureInitialized(); return _vmName!; } }
+    ObservableStateAdapter<int> VmVisits { get { EnsureInitialized(); return _vmVisits!; } }
+    CollectionView<PackageRow> View { get { EnsureInitialized(); return _view!; } }
+
+    protected override void OnUnmount()
+    {
+        _vmName?.Dispose();
+        _vmVisits?.Dispose();
+        _view?.Dispose();
+        _vmName = null;
+        _vmVisits = null;
+        _view = null;
+        _vm = null;
+    }
+
+    void OnSearchChanged(string text)
+    {
+        _search.Value = text;
+        string q = text.Trim();
+        var view = View;
+        view.Filter = q.Length == 0
+            ? null
+            : row => row.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
+                  || row.Layer.Contains(q, StringComparison.OrdinalIgnoreCase);
+        view.Refresh();
+    }
+
+    void ToggleSort()
+    {
+        _descending.Value = !_descending.Value;
+        var view = View;
+        view.SortDescriptions.Clear();
+        view.SortDescriptions.Add(new SortDescription(nameof(PackageRow.Name),
+            _descending.Value ? ListSortDirection.Descending : ListSortDirection.Ascending));
+        view.Refresh();
+    }
+}
+
+<style>
+    .mvvm-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    .mvvm-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 12px;
+        border-radius: 6px;
+        border: 1px solid var(--aw-border);
+        background-color: var(--aw-bg);
+    }
+
+    .mvvm-name {
+        font-weight: 600;
+    }
+</style>

@@ -1,0 +1,94 @@
+<div class="ex-stack">
+    <Card>
+        <CardHeader>
+            <CardTitle>Profile Settings</CardTitle>
+            <CardDescription>Controlled Input, Textarea, Checkbox, Switch, RadioGroup, Slider, Select, and InputOTP.</CardDescription>
+        </CardHeader>
+        <CardContent Class="ex-stack">
+            <div class="ex-grid-2">
+                <div class="ex-col">
+                    <Label For="sg-name">Full name</Label>
+                    <Input Id="sg-name" Value="@_name.Value" ValueChanged="v => _name.Value = v ?? string.Empty" Placeholder="Ada Lovelace" />
+
+                    <Label For="sg-bio">Bio</Label>
+                    <Textarea Id="sg-bio" Value="@_bio.Value" ValueChanged="v => _bio.Value = v ?? string.Empty" Placeholder="Tell us about your project..." />
+
+                    <Label>Preferred framework layer</Label>
+                    <Select Value="@_layer.Value" ValueChanged="v => _layer.Value = v">
+                        <SelectTrigger><SelectValue Placeholder="Select a layer" /></SelectTrigger>
+                        <SelectContent>
+                            <SelectItem Value="shadcn">AwAUI.Shadcn + Tailwind v4</SelectItem>
+                            <SelectItem Value="fluent">AwAUI.Controls + Fluent</SelectItem>
+                            <SelectItem Value="graphics">AwAUI.Graphics (DrawingContext)</SelectItem>
+                        </SelectContent>
+                    </Select>
+                </div>
+
+                <div class="ex-col">
+                    <div class="ex-row">
+                        <Checkbox Id="sg-terms" Checked="@_terms.Value" CheckedChanged="v => _terms.Value = v" />
+                        <Label For="sg-terms">Accept release updates</Label>
+                    </div>
+                    <div class="ex-row">
+                        <Switch Id="sg-gpu" Checked="@_gpu.Value" CheckedChanged="v => _gpu.Value = v" />
+                        <Label For="sg-gpu">Prefer GPU acceleration (@(_gpu.Value ? "On" : "Off"))</Label>
+                    </div>
+
+                    <Separator />
+                    <text class="ex-muted">Density: @_density.Value</text>
+                    <RadioGroup Value="@_density.Value" ValueChanged="v => _density.Value = v">
+                        <div class="ex-row">
+                            <RadioGroupItem Id="d-comfortable" Value="comfortable" />
+                            <Label For="d-comfortable">Comfortable</Label>
+                            <RadioGroupItem Id="d-compact" Value="compact" />
+                            <Label For="d-compact">Compact</Label>
+                        </div>
+                    </RadioGroup>
+
+                    <text class="ex-muted">Opacity threshold: @_slider.Value.ToString("0")%</text>
+                    <Slider Min="0" Max="100" Value="@_slider.Value" ValueChanged="v => _slider.Value = v" />
+
+                    <text class="ex-muted">Verification code (InputOTP): @_otp.Value</text>
+                    <InputOTP MaxLength="6" Value="@_otp.Value" ValueChanged="v => _otp.Value = v">
+                        <InputOTPGroup>
+                            <InputOTPSlot Index="0" />
+                            <InputOTPSlot Index="1" />
+                            <InputOTPSlot Index="2" />
+                        </InputOTPGroup>
+                        <InputOTPSeparator />
+                        <InputOTPGroup>
+                            <InputOTPSlot Index="3" />
+                            <InputOTPSlot Index="4" />
+                            <InputOTPSlot Index="5" />
+                        </InputOTPGroup>
+                    </InputOTP>
+                </div>
+            </div>
+        </CardContent>
+        <CardFooter Class="ex-row">
+            <Button id="sg-save-form" @onclick="Save">Save preferences</Button>
+            <text class="ex-muted">Layer: @_layer.Value · Terms: @(_terms.Value ? "Yes" : "No")</text>
+        </CardFooter>
+    </Card>
+</div>
+
+@code {
+    public ToastStore? Toasts { get; set; }
+
+    readonly State<string> _name = new("Alex Rivera");
+    readonly State<string> _bio = new("Building cross-platform desktop and WebAssembly interfaces in pure C#.");
+    readonly State<string> _layer = new("shadcn");
+    readonly State<bool> _terms = new(true);
+    readonly State<bool> _gpu = new(true);
+    readonly State<string> _density = new("comfortable");
+    readonly State<double> _slider = new(80);
+    readonly State<string> _otp = new("420815");
+
+    void Save() =>
+        Toasts?.Show(new ToastOptions
+        {
+            Title = "Preferences saved",
+            Description = $"{_name.Value} · {_layer.Value} · {_density.Value}",
+            Variant = ToastVariant.Success,
+        });
+}

@@ -42,18 +42,22 @@ dotnet build AwAUI.slnx -p:IncludeNetFx=true
 
 ## 运行示例
 
-- [ControlCatalog](samples/ControlCatalog)：Fluent 标准控件，支持明、暗、高对比与紧凑密度。
-- [ShadcnGallery](samples/ShadcnGallery)：Shadcn 组件与浮层示例，并提供软件渲染和 Metal 的同场景测量。
-- [DeclarativeDemo](samples/DeclarativeDemo)：Blazor 风格的 `.awaui` 声明式示例（代码隐藏、作用域 / 全局 / 共享 CSS）。
-- [HelloAot](samples/HelloAot)：最小 `AwAppBuilder` 桌面程序与 NativeAOT 发布示例。
-- [TailwindDemo](samples/TailwindDemo)：构建期与运行时 Tailwind 的逐字节对照。
+完整索引与多端说明见 [samples/README.md](samples/README.md)：
+
+- [HelloWorld](samples/HelloWorld)：最小桌面程序与 NativeAOT 单文件发布示例。
+- [TodoApp](samples/TodoApp)：`State<T>` / `Computed<T>`、`.awaui` 与纯 C# 组件互操作、F12 内嵌 DevTools。
+- [DrawingCanvas](samples/DrawingCanvas)：直接使用 `DrawingContext` / `DisplayList` 的底层 2D 与 GPU 绘制示例。
+- [ControlCatalog](samples/ControlCatalog)：Fluent 标准控件、`DataGrid` 与 `AwAUI.Mvvm` 多端总览（Desktop + Browser）。
+- [ShadcnGallery](samples/ShadcnGallery)：Shadcn 组件声明式 `.awaui` 同源展示与 Tailwind v4 运行时 Playground（Desktop + Browser）。
+- [WorkspaceApp](samples/WorkspaceApp)：产品级参考应用（自定义标题栏、多窗口、三层 CSS、平台服务；Desktop + Browser）。
 
 ```sh
-dotnet run --project samples/RenderDemo                       # macOS：打开窗口
-dotnet run --project samples/RenderDemo -- --headless out.png # 任意平台：渲染一帧到 PNG
+dotnet run --project samples/HelloWorld                                         # 最小桌面窗口
+dotnet run --project samples/ShadcnGallery/ShadcnGallery.Desktop -- --gpu       # GPU 加速运行 Shadcn 总览
+dotnet run --project samples/_tools/SamplePreview -- --app WorkspaceApp --out preview.png
 
 # NativeAOT 单文件发布
-dotnet publish samples/RenderDemo -c Release -r osx-arm64 -p:NativeAot=true -o artifacts/aot
+dotnet publish samples/HelloWorld -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true -o artifacts/hello-aot
 ```
 
 ## 最小用法

@@ -238,21 +238,21 @@ public partial class IncrementalPaintTests
     {
         var h = new PipelineHarness(new Div
         {
-            Id = "cb", Style = "position: relative; width: 200px; height: 200px",
+            Id = "cb", Style = "display: block; position: relative; width: 200px; height: 200px",
             Children =
             [
                 new Div
                 {
-                    Id = "clipper", Style = "overflow: hidden; width: 50px; height: 50px; background-color: #0000ff",
+                    Id = "clipper", Style = "display: block; overflow: hidden; width: 50px; height: 50px; background-color: #0000ff",
                     Children =
                     [
                         new Div
                         {
-                            Id = "fade", Style = "opacity: 0.99; width: 40px; height: 40px",
+                            Id = "fade", Style = "display: block; opacity: 0.99; width: 40px; height: 40px",
                             Children =
                             [
                                 new Div { Id = "abs", Style = "position: absolute; left: 100px; top: 100px; width: 30px; height: 30px; background-color: #ff0000" },
-                                new Div { Id = "inflow", Style = "width: 200px; height: 10px; background-color: #00ff00" },
+                                new Div { Id = "inflow", Style = "display: block; width: 200px; height: 10px; background-color: #00ff00" },
                             ],
                         },
                     ],
@@ -277,12 +277,13 @@ public partial class IncrementalPaintTests
     {
         var h = new PipelineHarness(new Div
         {
-            Style = "overflow: hidden; position: relative; width: 50px; height: 50px",
+            // 不带默认样式表时 div 是 inline：写明 block（开启行内格式化时 inline 元素不裁剪、不承载宽高，design/27）
+            Style = "display: block; overflow: hidden; position: relative; width: 50px; height: 50px",
             Children =
             [
                 new Div
                 {
-                    Style = "opacity: 0.99",
+                    Style = "display: block; opacity: 0.99",
                     Children = [new Div { Id = "abs", Style = "position: absolute; left: 30px; top: 30px; width: 40px; height: 40px; background-color: #ff0000" }],
                 },
             ],

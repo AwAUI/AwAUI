@@ -1,0 +1,39 @@
+:root {
+    background-color: var(--background);
+    color: var(--foreground);
+}
+
+.sg-nav-btn {
+    justify-content: flex-start;
+    width: 100%;
+}
+
+.ex-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.ex-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+
+.ex-col {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.ex-grid-2 {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 16px;
+}
+
+.ex-muted {
+    font-size: 13px;
+    color: var(--muted-foreground);
+}

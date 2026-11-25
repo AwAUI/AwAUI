@@ -352,7 +352,7 @@ vec4 gradientColor(QuadInstance q, vec2 p, uint kind, uint spread, sampler2D lut
         const float twoPi = 6.28318530718;
         float a = mod(atan(qy, qx) - q.paint1.w, twoPi);
         if (a < 0.0) a += twoPi;
-        t = clamp(a / twoPi, 0.0, 1.0);
+        t = applySpread((a / twoPi - q.extra.x) * q.extra.y, spread);   // 转数 → t（Extra.xy，见 QuadPaint.Conic）
     }
     int row = int(q.paint0.w);
     float f = t * 255.0;

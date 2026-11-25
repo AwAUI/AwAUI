@@ -52,6 +52,54 @@ public class DataGridVirtualizationTests
         Assert.True(root.ScrollController!.OffsetY > 0);
     }
 
+    /// <summary>带计数模板列的网格：<paramref name="built"/> 记录每次构建的行（单元格模板的调用）。</summary>
+    static DataGrid CountingGrid(int count, List<string> built)
+    {
+        var items = Enumerable.Range(0, count).Select(i => new Row { Name = "row-" + i }).ToList();
+        var grid = new DataGrid { Style = "height:100px;width:400px;", ItemsSource = items, RowHeight = 20, HeaderHeight = 20, Overscan = 0 };
+        grid.Columns.Add(new DataGridTemplateColumn
+        {
+            Header = "Name", Width = DataGridLength.Pixel(100),
+            CellTemplate = item => { built.Add(((Row)item!).Name); return new AwAUI.UI.Text(((Row)item!).Name); },
+        });
+        return grid;
+    }
+
+    [Fact]
+    public void Vertical_scrolling_builds_only_the_rows_that_come_into_view()
+    {
+        var built = new List<string>();
+        var h = new UIHarness(() => CountingGrid(1_000, built));
+        var root = GridTest.GridRoot(h);
+        var before = GridTest.Rows(h).Select(GridTest.RowIndex).ToHashSet();
+        built.Clear();
+
+        root.ScrollController!.JumpTo(new Point(0, 40));   // 两行
+        h.Frame();
+
+        var after = GridTest.Rows(h).Select(GridTest.RowIndex).ToList();
+        var entering = after.Where(i => !before.Contains(i)).Select(i => "row-" + i).ToList();
+        Assert.NotEmpty(entering);
+        // 原来就可见的行 Props 不变：不重建，只构建新进入视口的行
+        Assert.Equal(entering.OrderBy(x => x), built.OrderBy(x => x));
+        // 每个可见行显示的仍是自己的数据
+        foreach (var row in GridTest.Rows(h))
+            Assert.Equal("row-" + GridTest.RowIndex(row), row.TextContent.Trim());
+    }
+
+    [Fact]
+    public void Selection_and_refresh_still_rebuild_every_visible_row()
+    {
+        var built = new List<string>();
+        DataGrid? grid = null;
+        var h = new UIHarness(() => grid = CountingGrid(100, built));
+        int visible = GridTest.Rows(h).Count;
+        built.Clear();
+        grid!.Refresh();
+        h.Frame();
+        Assert.Equal(visible, built.Count);
+    }
+
     [Fact]
     public void Keyboard_navigation_scrolls_to_an_unrealized_row()
     {

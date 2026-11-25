@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Stack A（Fluent 标准控件 + DataGrid + MVVM）平台无关 UI 核心库：
+    零 Tailwind、零 Shadcn 依赖，同时被 ControlCatalog.Desktop 与 ControlCatalog.Browser 挂载。
+  -->
+  <PropertyGroup>
+    <RootNamespace>ControlCatalog</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RepoRoot)src/AwAUI/AwAUI.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Controls.DataGrid/AwAUI.Controls.DataGrid.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Mvvm/AwAUI.Mvvm.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,29 @@
+.metric-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 16px;
+}
+
+.metric-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.metric-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted-foreground);
+}
+
+.metric-value {
+    font-size: 26px;
+    font-weight: 700;
+}
+
+.metric-note {
+    font-size: 12px;
+    color: var(--muted-foreground);
+}

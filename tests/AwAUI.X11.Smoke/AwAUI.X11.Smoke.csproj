@@ -11,5 +11,14 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Linux/AwAUI.X11/AwAUI.X11.csproj" />
+    <!-- GLES 呈现冒烟：EGL 窗口表面 + GPU 后端 + 已呈现帧回读 -->
+    <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
+    <!--
+      生产路径冒烟（production 模式）：用 AwAppBuilder.Create().UsePlatformDetect().UseGpuRenderer()
+      组装真实的宿主，覆盖 GlesRenderer.CreateDeferred / GlesRenderBackend 的延迟创建与回退。
+      构建期按宿主 OS 只引入一个平台后端（Linux 上即 AwAUI.X11 + AwAUI.Rhi.Gles）。
+    -->
+    <ProjectReference Include="../../src/AwAUI.Desktop/AwAUI.Desktop.csproj" />
   </ItemGroup>
 </Project>

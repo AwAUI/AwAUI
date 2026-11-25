@@ -44,9 +44,36 @@ internal sealed class GutterLength : LayoutCalc
 public sealed partial class RenderPipeline
 {
     /// <summary>
-    /// 曾经计算过滚动条槽的滚动容器（滚动条样式在经典与覆盖之间切换时重新映射它们的布局样式）。离开树的在下次切换时移除。
+    /// 曾经计算过滚动条槽的滚动容器（滚动条样式在经典与覆盖之间切换时重新映射它们的布局样式）。子树移除时同步清理，避免钉住已卸载子树。
     /// </summary>
     readonly HashSet<Element> _gutterBoxes = new();
+    readonly Stack<Element> _pruneStack = new();
+
+    /// <summary>子树离开元素树时，移除该子树内登记在 <see cref="_gutterBoxes"/>、<see cref="_queryContainers"/> 与 <see cref="_counterNodes"/> 的引用，防止内存泄漏。</summary>
+    void PruneRemovedSubtreeRegistrations(Element removedRoot)
+    {
+        bool hasGutter = _gutterBoxes.Count > 0;
+        bool hasQuery = _queryContainers.Count > 0;
+        bool hasCounter = _counterNodes.Count > 0;
+        if (!hasGutter && !hasQuery && !hasCounter) return;
+        var stack = _pruneStack;
+        stack.Clear();
+        stack.Push(removedRoot);
+        while (stack.Count > 0)
+        {
+            var e = stack.Pop();
+            if (hasGutter && _gutterBoxes.Remove(e) && _gutterBoxes.Count == 0) hasGutter = false;
+            if (hasQuery && _queryContainers.Remove(e) && _queryContainers.Count == 0) hasQuery = false;
+            if (hasCounter && _counterNodes.Remove(e) && _counterNodes.Count == 0) hasCounter = false;
+            if (!hasGutter && !hasQuery && !hasCounter)
+            {
+                stack.Clear();
+                return;
+            }
+            var ch = e.Children;
+            for (int i = ch.Count - 1; i >= 0; i--) stack.Push(ch[i]);
+        }
+    }
 
     /// <summary>本次布局中 <c>overflow: auto</c> 的容器是否出现 / 消失了溢出而改变了滚动条槽（需要再布局一次）。</summary>
     bool _gutterChanged;

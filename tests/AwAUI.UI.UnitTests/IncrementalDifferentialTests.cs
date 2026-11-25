@@ -45,6 +45,11 @@ public class IncrementalDifferentialTests
         .ga::after { content: ''; position: absolute; left: 2px; top: 2px; width: 6px; height: 6px; background-color: #00cc88; }
         .ud { text-decoration: underline wavy #aa0000; text-shadow: 1px 1px 0 #00aa00; }
         .ls { letter-spacing: 2px; text-indent: 5px; }
+        .bi { border: 3px solid #000000; border-image: linear-gradient(45deg, #ff0000, #00aa00, #0000ff) 30% / 3.5px / 2px round; }
+        .co { background-image: conic-gradient(from 20deg at 30% 60%, #ff0000, #00ff00, #0000ff, #ff0000); }
+        .rc { background-image: repeating-conic-gradient(#222222 0 10%, #eeeeee 0 20%); }
+        .ct { background-image: linear-gradient(90deg, #ff0000, #0000ff); background-clip: text; color: transparent; }
+        .rd { border-style: dashed dotted; border-width: 3px 2px; border-color: #cc0000 #0000cc; border-radius: 6px; }
         """;
 
     static readonly string[] Classes = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "p", "q", "r", "s", "t", "u", "v", "k", "c", "hv"];
@@ -54,6 +59,9 @@ public class IncrementalDifferentialTests
 
     /// <summary>第九批：伪元素（::before 文字、绝对定位的 ::after 盒）、文本装饰与阴影、字距与缩进。</summary>
     static readonly string[] ContentClasses = [.. Classes, "gb", "ga", "ud", "ls", "gb", "ga"];
+
+    /// <summary>绘制缺口：边框图像（outset 外扩墨迹）、锥形渐变、background-clip: text（遮罩随后代文字变化）、圆角上分边的虚线 / 点线。</summary>
+    static readonly string[] GapClasses = [.. Classes, "bi", "co", "rc", "ct", "rd", "ct", "bi"];
 
     const string TintedSvg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' width='12' height='12'><circle cx='5' cy='5' r='4' fill='currentColor'/></svg>";
 
@@ -76,9 +84,9 @@ public class IncrementalDifferentialTests
 
         readonly string[] _classes;
 
-        public Model(int seed, bool effects = false, bool content = false)
+        public Model(int seed, bool effects = false, bool content = false, bool gaps = false)
         {
-            _classes = content ? ContentClasses : effects ? EffectClasses : Classes;
+            _classes = gaps ? GapClasses : content ? ContentClasses : effects ? EffectClasses : Classes;
             Rng = new Random(seed);
             for (int i = 0; i < 14; i++) AddRandom();
         }
@@ -272,10 +280,15 @@ public class IncrementalDifferentialTests
     [MemberData(nameof(ContentSeeds))]
     public void Random_mutations_with_generated_content_match_full_repaint(int seed, float scale) => Run(seed + 9000, scale, effects: false, content: true);
 
-    static void Run(int seed, float scale, bool effects, bool content = false)
+    /// <summary>绘制缺口：随机树中的元素还会切换边框图像、锥形渐变、background-clip: text 与圆角上分边的虚线。</summary>
+    [Theory]
+    [MemberData(nameof(Seeds))]
+    public void Random_mutations_with_paint_gap_features_match_full_repaint(int seed, float scale) => Run(seed + 13000, scale, effects: false, gaps: true);
+
+    static void Run(int seed, float scale, bool effects, bool content = false, bool gaps = false)
     {
         const float W = 220, H = 180;
-        var model = new Model(seed, effects, content);
+        var model = new Model(seed, effects, content, gaps);
         var version = new State<int>(0);
         var refVersion = new State<int>(0);
         var h = new PipelineHarness(new Lambda { Render = () => { _ = version.Value; return model.Build(model.Root); } }, Css, W, H, scale);

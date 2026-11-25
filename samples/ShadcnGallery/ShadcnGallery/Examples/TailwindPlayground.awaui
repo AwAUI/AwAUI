@@ -1,0 +1,151 @@
+@using AwAUI.Tailwind.Runtime
+
+<div class="ex-stack">
+    <Card>
+        <CardHeader>
+            <CardTitle>Tailwind v4 Runtime Completion</CardTitle>
+            <CardDescription>
+                Type any Tailwind v4 utility classes below — even ones never seen at build time.
+                TailwindRuntime compiles new rules incrementally via AppStyleSheet.Update.
+            </CardDescription>
+        </CardHeader>
+        <CardContent Class="ex-stack">
+            <div class="ex-row">
+                <Input id="tw-class-input"
+                       Class="tw-input"
+                       Value="@_classes.Value"
+                       ValueChanged="OnClassesChanged"
+                       Placeholder="e.g. rounded-2xl bg-emerald-600 text-white p-6 shadow-lg"
+                       aria-label="Tailwind utility classes" />
+                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => ApplyPreset(PresetEmerald)">Emerald</Button>
+                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => ApplyPreset(PresetAmber)">Amber</Button>
+                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => ApplyPreset(PresetIndigo)">Indigo</Button>
+            </div>
+
+            <div class="tw-preview-frame">
+                <div id="tw-preview-box" class="@_classes.Value">
+                    <text class="tw-preview-title">Live Tailwind v4 Target</text>
+                    <text class="tw-preview-sub">Classes: @_classes.Value</text>
+                </div>
+            </div>
+
+            @if (_invalidClasses.Value.Count > 0)
+            {
+                <Alert Variant="AlertVariant.Destructive">
+                    <AlertTitle>AW2001 · Unrecognized utility class(es)</AlertTitle>
+                    <AlertDescription>@string.Join(", ", _invalidClasses.Value)</AlertDescription>
+                </Alert>
+            }
+
+            <text class="ex-muted">
+                Generated stylesheet size: @(_cssLength.Value) chars · Last incremental offset: @_lastOffset.Value
+            </text>
+        </CardContent>
+    </Card>
+</div>
+
+@code {
+    const string PresetEmerald = "rounded-2xl bg-emerald-600 text-white p-6 shadow-lg border-2 border-emerald-300";
+    const string PresetAmber = "rounded-xl bg-amber-300 text-slate-950 p-5 border-2 border-amber-600";
+    const string PresetIndigo = "rounded-3xl bg-indigo-600 text-white px-8 py-6 shadow-xl";
+
+    static readonly object s_lock = new();
+    static TailwindRuntime? s_runtime;
+    static AppStyleSheet? s_sheet;
+
+    readonly State<string> _classes = new(PresetEmerald);
+    readonly State<int> _cssLength = new(0);
+    readonly State<int> _lastOffset = new(0);
+    readonly State<IReadOnlyList<string>> _invalidClasses = new(Array.Empty<string>());
+
+    protected override void OnMount()
+    {
+        EnsureRuntime();
+        if (s_runtime is not null)
+        {
+            s_runtime.Changed += OnRuntimeChanged;
+            _cssLength.Value = s_runtime.Css.Length;
+            _lastOffset.Value = s_runtime.LastChangeOffset;
+        }
+        ApplyClasses(_classes.Value);
+    }
+
+    protected override void OnUnmount()
+    {
+        if (s_runtime is not null)
+            s_runtime.Changed -= OnRuntimeChanged;
+    }
+
+    static void EnsureRuntime()
+    {
+        lock (s_lock)
+        {
+            if (s_runtime is null)
+            {
+                TailwindRuntime.Enabled = true;
+                s_runtime = PlaygroundTailwind.CreateRuntime();
+                s_sheet = AppStyleSheets.Register(s_runtime.Css, PlaygroundTailwind.SourceName);
+                // 保持静态绑定无实例捕获，避免组件与 UIRoot 被静态回调永久保活。
+                s_runtime.BindIncremental(static (css, offset) => s_sheet!.Update(css, offset));
+            }
+        }
+    }
+
+    void OnRuntimeChanged(TailwindRuntime runtime)
+    {
+        _cssLength.Value = runtime.Css.Length;
+        _lastOffset.Value = runtime.LastChangeOffset;
+    }
+
+    void OnClassesChanged(string? value)
+    {
+        string next = value ?? "";
+        _classes.Value = next;
+        ApplyClasses(next);
+    }
+
+    void ApplyPreset(string preset)
+    {
+        _classes.Value = preset;
+        ApplyClasses(preset);
+    }
+
+    void ApplyClasses(string raw)
+    {
+        if (s_runtime is null) return;
+        string[] tokens = raw.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length > 0) s_runtime.AddCandidates(tokens);
+        List<string>? invalid = null;
+        foreach (string token in tokens)
+        {
+            if (s_runtime.InvalidCandidates.Contains(token))
+                (invalid ??= new List<string>()).Add(token);
+        }
+        _invalidClasses.Value = invalid is null ? Array.Empty<string>() : invalid;
+        _cssLength.Value = s_runtime.Css.Length;
+    }
+}
+
+<style>
+    .tw-input {
+        flex: 1;
+        min-width: 240px;
+    }
+
+    .tw-preview-frame {
+        padding: 24px;
+        border-radius: 10px;
+        border: 1px dashed var(--border);
+        background-color: var(--muted);
+    }
+
+    .tw-preview-title {
+        font-size: 16px;
+        font-weight: 700;
+    }
+
+    .tw-preview-sub {
+        font-size: 12px;
+        opacity: 0.9;
+    }
+</style>

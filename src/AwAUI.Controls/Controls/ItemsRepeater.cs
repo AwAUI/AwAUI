@@ -153,8 +153,8 @@ public sealed partial class ItemsRepeater : Control
             TabIndex = 0,
             ScrollController = host.Controller,
             Style = horizontal
-                ? "overflow-y:hidden;overflow-x:auto;max-width:240px;"
-                : "overflow-x:hidden;overflow-y:auto;max-height:240px;",
+                ? "overflow-y:hidden;overflow-x:auto;max-width:240px;isolation:isolate;"
+                : "overflow-x:hidden;overflow-y:auto;max-height:240px;isolation:isolate;",
             Children = [rows],
         }, "aw-items-repeater");
     }

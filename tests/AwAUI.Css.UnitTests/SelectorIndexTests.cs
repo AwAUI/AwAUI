@@ -42,6 +42,109 @@ public class SelectorIndexTests
         Assert.Contains(matches, m => m.Selector.ToString() == ".list > :hover");
     }
 
+    static SelectorIndex<string> Index(string css)
+    {
+        var sheet = StyleSheet.Parse(css);
+        var index = new SelectorIndex<string>();
+        foreach (var r in sheet.EnumerateRules().OfType<CssStyleRule>())
+            foreach (var sel in r.Selectors.Selectors) index.Add(sel, sel.ToString());
+        return index;
+    }
+
+    [Fact]
+    public void Single_argument_is_and_where_borrow_the_key_of_their_argument()
+    {
+        var index = Index(":is(:where(.group):hover .tip) { } :where(.a > .b) { } :is(.x, .y) { } :is(#id) { } :where(span) { } :is(.k *) { }");
+        // 多参数的 :is(.x, .y) 与主体为 * 的 :is(.k *) 仍在通配桶
+        Assert.Equal(2, index.UniversalCount);
+
+        var tip = new El("div", classes: "tip");
+        var group = new El("div", classes: "group").Add(tip);
+        group.State = PseudoStates.Hover;
+        var matches = new List<SelectorIndex<string>.Entry>();
+        index.CollectMatches(tip, matches);
+        Assert.Equal(new[] { ":is(:where(.group):hover .tip)" }, matches.Select(m => m.Value));   // 没有 .k 祖先
+        var b = new El("p", classes: "b");
+        new El("div", classes: "a k").Add(b);
+        matches.Clear();
+        index.CollectMatches(b, matches);
+        Assert.Equal(new[] { ":where(.a > .b)", ":is(.k *)" }, matches.Select(m => m.Value));
+    }
+
+    [Fact]
+    public void Pseudo_element_selectors_are_only_candidates_for_their_pseudo_element()
+    {
+        var index = Index("::before { } .a::after { } * { } .a { } ::placeholder { } .a::part(x) { }");
+        var el = new El("div", classes: "a");
+        var matches = new List<SelectorIndex<string>.Entry>();
+        index.CollectMatches(el, matches);
+        Assert.Equal(new[] { "*", ".a" }, matches.Select(m => m.Value));
+        matches.Clear();
+        index.CollectMatches(el, matches, PseudoElementKind.Before);
+        Assert.Equal(new[] { "::before" }, matches.Select(m => m.Value));
+        matches.Clear();
+        index.CollectMatches(el, matches, PseudoElementKind.After);
+        Assert.Equal(new[] { ".a::after" }, matches.Select(m => m.Value));
+        // 公开的候选收集仍包含两组（.a::part(x) 按 part 名分桶，元素没有这个 part，不是候选）
+        var candidates = new List<SelectorIndex<string>.Entry>();
+        index.CollectCandidates(el, candidates);
+        Assert.Equal(new[] { "::before", ".a::after", "*", ".a", "::placeholder" }, candidates.Select(c => c.Value));
+    }
+
+    /// <summary>索引的匹配结果与逐个选择器暴力匹配完全相同（随机元素、随机选择器、普通元素与伪元素）。</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void Index_matches_agree_with_brute_force(int seed)
+    {
+        var rng = new Random(seed);
+        string[] parts =
+        [
+            ".a", ".b", "#i", "div", "span", "*", ":hover", "[data-x]", ":first-child", ":is(.a .b)", ":where(.c > span)", ":is(.a, .b)",
+            ":is(:where(.g):hover .b)", ":not(.a)", ":where(#i)", ":is(div)", ":has(> .a)", ".g .a", ".a + .b", "::before", "::after",
+            ".a::before", ":is(.b)::after", ":where(.a .b)::before",
+        ];
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < 80; i++)
+        {
+            string sel = parts[rng.Next(parts.Length)];
+            if (!sel.Contains("::") && rng.Next(2) == 0) sel = parts[rng.Next(parts.Length)].Split("::")[0] + " " + sel;
+            if (rng.Next(3) == 0 && !sel.Contains("::")) sel += parts[rng.Next(6)];
+            sb.Append(sel).Append(" { } ");
+        }
+        var sheet = StyleSheet.Parse(sb.ToString());
+        var all = new List<ComplexSelector>();
+        var index = new SelectorIndex<int>();
+        foreach (var r in sheet.EnumerateRules().OfType<CssStyleRule>())
+            foreach (var sel in r.Selectors.Selectors) { index.Add(sel, all.Count); all.Add(sel); }
+
+        var els = new List<El>();
+        El Make(int depth)
+        {
+            var e = new El(rng.Next(2) == 0 ? "div" : "span", id: rng.Next(6) == 0 ? "i" : null,
+                classes: string.Join(" ", new[] { "a", "b", "c", "g" }.Where(_ => rng.Next(3) == 0)));
+            if (rng.Next(4) == 0) e.Attr("data-x", "1");
+            if (rng.Next(4) == 0) e.State = PseudoStates.Hover;
+            els.Add(e);
+            if (depth > 0) for (int i = rng.Next(4); i > 0; i--) e.Add(Make(depth - 1));
+            return e;
+        }
+        Make(4);
+        var got = new List<SelectorIndex<int>.Entry>();
+        foreach (var el in els)
+        {
+            foreach (var pe in new[] { PseudoElementKind.None, PseudoElementKind.Before, PseudoElementKind.After })
+            {
+                got.Clear();
+                index.CollectMatches(el, got, pe);
+                var expected = Enumerable.Range(0, all.Count).Where(i => SelectorMatcher.Matches(all[i], el, pe));
+                Assert.Equal(expected, got.Select(g => g.Value));
+            }
+        }
+    }
+
     [Fact]
     public void Nested_selectors_and_parts_are_found()
     {

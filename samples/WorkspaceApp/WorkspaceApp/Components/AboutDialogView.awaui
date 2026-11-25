@@ -1,0 +1,36 @@
+<div class="about-root">
+    <text class="about-title">Northwind Workspace</text>
+    <text class="ws-muted">Secondary top-level window opened via DesktopApplicationLifetime.</text>
+    <text class="ws-muted">Closing the main window closes secondary windows automatically (ShutdownMode.OnMainWindowClose).</text>
+    <div class="about-actions">
+        <Button Size="ButtonSize.Sm" @onclick="CloseWindow">Close window</Button>
+    </div>
+</div>
+
+@code {
+    void CloseWindow() => Root?.Host?.TopLevel?.Close();
+}
+
+<style>
+    .about-root {
+        width: 100%;
+        height: 100%;
+        padding: 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        background-color: var(--background);
+        color: var(--foreground);
+    }
+
+    .about-title {
+        font-size: 18px;
+        font-weight: 700;
+    }
+
+    .about-actions {
+        margin-top: auto;
+        display: flex;
+        justify-content: flex-end;
+    }
+</style>

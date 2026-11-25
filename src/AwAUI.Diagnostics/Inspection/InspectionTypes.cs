@@ -196,4 +196,36 @@ public sealed class BoxModelInfo
     public Point? ScrollOffset { get; set; }
     /// <summary>滚动容器的内容尺寸；不是滚动容器为 null。</summary>
     public Size? ScrollSize { get; set; }
+
+    /// <summary>
+    /// 非原子行内盒（开启行内格式化时文字行中的行内元素）的逐行片段（边框盒，按行与视觉顺序）；其他盒为 null。此时四个盒是片段之并：
+    /// 外边距只在行内方向、纵向内边距与边框不影响行高。
+    /// </summary>
+    public IReadOnlyList<InlineFragmentInfo>? InlineFragments { get; set; }
+
+    /// <summary>行内盒在逻辑起始 / 结束侧的间距（外边距 + 边框 + 内边距，参与断行；只出现在第一个 / 最后一个片段上）。</summary>
+    public float InlineStart { get; set; }
+
+    /// <inheritdoc cref="InlineStart"/>
+    public float InlineEnd { get; set; }
+}
+
+/// <summary>行内盒的一个行片段（<see cref="BoxModelInfo.InlineFragments"/>），窗口坐标、DIP。</summary>
+public readonly struct InlineFragmentInfo
+{
+    public InlineFragmentInfo(Rect border, bool isStart, bool isEnd)
+    {
+        Border = border;
+        IsStart = isStart;
+        IsEnd = isEnd;
+    }
+
+    /// <summary>片段的边框盒。</summary>
+    public Rect Border { get; }
+
+    /// <summary>片段带着元素的起始侧（画起始侧的边框、有起始间距）；跨行的中间片段两侧都开口。</summary>
+    public bool IsStart { get; }
+
+    /// <summary>片段带着元素的结束侧。</summary>
+    public bool IsEnd { get; }
 }

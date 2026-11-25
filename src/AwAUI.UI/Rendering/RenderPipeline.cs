@@ -117,10 +117,28 @@ public sealed partial class RenderPipeline : FramePipeline
     {
         TextEngine = textEngine ?? throw new ArgumentNullException(nameof(textEngine));
         _engine = new StyleEngine(environment);
+        // ex / ch / cap / ic 按文本引擎匹配到的真实字体换算（宿主已提供度量来源时沿用）
+        _engine.Environment.FontMetrics ??= new TextEngineFontMetrics(textEngine);
         if (includeDefaultStyleSheet) _engine.AddStyleSheet(DefaultStyleSheet.Sheet, CascadeOrigin.UserAgent);
+        _includeDefaultStyleSheet = includeDefaultStyleSheet;
         _observer = new PipelineObserver(this);
         _hitTester = new GeneratedAwareHitTester(this);
+        // 预览新布局（design/27 §7 决策点 1，默认化之前的验证手段）：环境变量 AWAUI_NEW_LAYOUT=1 时两个开关默认开启，
+        // 整个测试套件与宿主（AwAppBuilder / UIHost）都以开启模式运行；之后显式赋值仍可覆盖
+        if (NewLayoutFromEnvironment)
+        {
+            TableLayoutEnabled = true;
+            InlineFormattingEnabled = true;
+        }
     }
+
+    readonly bool _includeDefaultStyleSheet;
+
+    /// <summary>
+    /// 环境变量 <c>AWAUI_NEW_LAYOUT=1</c>：新建的管线默认开启 <see cref="InlineFormattingEnabled"/> 与 <see cref="TableLayoutEnabled"/>
+    /// （进程启动时读取一次）。只用于在默认化之前以开启模式运行测试套件与示例。
+    /// </summary>
+    internal static readonly bool NewLayoutFromEnvironment = Environment.GetEnvironmentVariable("AWAUI_NEW_LAYOUT") == "1";
 
     /// <summary>文本引擎。</summary>
     public TextEngine TextEngine { get; }
@@ -288,20 +306,53 @@ public sealed partial class RenderPipeline : FramePipeline
 
     static float Sanitize(float v) => float.IsNaN(v) || v < 0 ? 0 : Math.Min(v, 1e6f);
 
-    /// <summary>强制下一帧全量重算样式、重新布局并重绘（例如字体注册变化后）。</summary>
+    /// <summary>
+    /// 强制下一帧重算样式并重绘（例如主题或全局视觉效果变化后）。
+    /// <para>
+    /// 样式表、环境或媒体条件没有变化时（<see cref="StyleEngine.InputGeneration"/> 未变），重算的结果与上一帧相同，
+    /// 因此只失效绘制缓存并全帧重绘，不重复做选择器匹配与级联。
+    /// 文本布局与文本样式缓存总是保留：段落只在它自己的样式或内容变化时重建。字体注册、字体回退等改变了
+    /// 字形来源的变化请改用 <see cref="InvalidateTextLayout"/>，否则旧段落会继续使用按旧字体形状的布局。
+    /// </para>
+    /// </summary>
     public void InvalidateAll()
     {
-        _fullRestyle = true;
+        if (_engine.InputGeneration != _resolvedInputGeneration) _fullRestyle = true;
         _forceRepaint = true;
-        _textStyles.Clear();
-        _forceParagraphRebuild = true;
         _cacheEpoch++;
         _damageAll = true;
         LayeringChanged();
-        _root?.RootElement.MarkDirty(ElementDirtyFlags.All);
+        // 样式输入变化时由 _fullRestyle 驱动全量重算，不需要再把根标脏样式
+        _root?.RootElement.MarkDirty(ElementDirtyFlags.Paint);
+    }
+
+    /// <summary>
+    /// 强制下一帧重建全部文本段落与文本样式缓存（字体集合或字体回退变化后）。
+    /// 比 <see cref="InvalidateAll"/> 贵得多：所有段落重新 shaping 与断行。
+    /// </summary>
+    public void InvalidateTextLayout()
+    {
+        // 字体度量随字体集合变化：用到 ex / ch / cap / ic 的样式要重算
+        if (_engine.FontMetricsChanged())
+        {
+            _fontMetricsRestyle = true;
+            _root?.RootElement.MarkDirty(ElementDirtyFlags.Style);
+        }
+        _textStyles.Clear();
+        _forceParagraphRebuild = true;
+        _forceRepaint = true;
+        _cacheEpoch++;
+        _damageAll = true;
+        _root?.RootElement.MarkDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
     }
 
     bool _forceParagraphRebuild;
+
+    /// <summary>字体集合变化后，下一次样式阶段重算依赖字体度量的元素（<see cref="ComputedStyleFlags.DependsOnFontMetrics"/>）。</summary>
+    bool _fontMetricsRestyle;
+
+    /// <summary>上一次样式阶段看到的全局样式输入代号（见 <see cref="StyleEngine.InputGeneration"/>）。</summary>
+    int _resolvedInputGeneration;
 
     // ------------------------------------------------------------ 帧
 
@@ -319,12 +370,12 @@ public sealed partial class RenderPipeline : FramePipeline
         // 滚动动画、惯性与回弹按帧时钟推进（偏移在布局阶段之后施加到几何上）
         LastFrameScrolled = false;
         _scrollManager?.BeginFrame();
-        var sw = Stopwatch.StartNew();
+        long sw = Stopwatch.GetTimestamp();
         // CSS 动画与过渡：读取帧时钟，推进只有时间变化的元素（Animation/RenderPipeline.Animation.cs）
         BeginAnimationFrame(root);
         int styled = StylePass(root);
-        double styleMs = sw.Elapsed.TotalMilliseconds;
-        sw.Restart();
+        double styleMs = FrameClock.ElapsedMs(sw);
+        sw = Stopwatch.GetTimestamp();
         int paragraphs = LayoutPass(root, out bool layoutRan, out bool geometryChanged);
         // 容器查询：查询容器的尺寸由布局给出，依赖它的元素在布局之后重算样式并再布局（有上限，RenderPipeline.Containers.cs）。
         // 不只在本帧布局过时检查：上一帧布局完成事件之后的再布局也可能改变了容器尺寸（只比较登记的容器，开销与容器数成正比）
@@ -344,15 +395,17 @@ public sealed partial class RenderPipeline : FramePipeline
             geometryChanged |= gc;
             if (rebuilt) paragraphs += ContainerQueryPasses(root, ref styled, ref layoutRan, ref geometryChanged);
         }
-        double layoutMs = sw.Elapsed.TotalMilliseconds;
-        sw.Restart();
+        double layoutMs = FrameClock.ElapsedMs(sw);
+        sw = Stopwatch.GetTimestamp();
         var dirty = root.RootElement.DirtyFlags | root.RootElement.DescendantDirtyFlags;
         bool repaint = geometryChanged || _forceRepaint || _scrollRepaint || dirty != ElementDirtyFlags.None;
         // 纯滚动帧：只有滚动偏移变化，没有样式 / 布局 / 绘制变化，滚动条外观也没变。绘制之后若能证明安全，
         // PaintPass 会把损伤缩小到新露出的条带并提供帧缓冲位块搬移（design/18）。
         _allowScrollShift = ScrollShiftOptimization && !geometryChanged && !_forceRepaint && !_scrollInkFull
                             && !_scrollbarVisualChanged && dirty == ElementDirtyFlags.None && _shiftCandidate is not null;
-        if (repaint) PaintPass(root, geometryChanged || _forceRepaint || _scrollInkFull);
+        // 传给绘制阶段的几何标记只表示「墨迹可能变了」：纯 _forceRepaint（InvalidateAll、滚动条样式变化等）
+        // 不改几何，墨迹沿用上一帧，只沿绘制脏路径重算即可。
+        if (repaint) PaintPass(root, geometryChanged || _scrollInkFull);
         else
         {
             _recordedUnits = _reusedUnits = 0;
@@ -363,7 +416,7 @@ public sealed partial class RenderPipeline : FramePipeline
         ClearAllFlags(root.RootElement);
         // 动画事件与下一帧的请求（继续采样进行中的动画，或为延迟阶段安排定时器）
         EndAnimationFrame(root);
-        double paintMs = sw.Elapsed.TotalMilliseconds;
+        double paintMs = FrameClock.ElapsedMs(sw);
         LastTimings = new FrameTimings(styleMs, layoutMs, paintMs, styled, paragraphs, layoutRan, repaint, _frame.CommandCount, _recordedUnits, _reusedUnits);
         // 每帧最多一次的 scroll / scrollend（处理器可能写 State，下一帧生效）
         _scrollManager?.EndFrame();
@@ -378,9 +431,12 @@ public sealed partial class RenderPipeline : FramePipeline
             if (ReferenceEquals(_root.Input.HitTester, _hitTester)) _root.Input.HitTester = null;
             if (ReferenceEquals(_root.Input.Scrolling, _scrollManager)) _root.Input.Scrolling = null;
         }
-        if (_generated.Count > 0) _pruneGenerated = true;
+        if (_generated.Count > 0 || _markers.Count > 0 || _inlinePseudo.Count > 0) _pruneGenerated = true;
+        _countersDirty = true;
         _root = root;
         root.AddObserver(_observer);
+        _layerTree = null;
+        _layerTreeStale = true;
         root.Input.HitTester = _hitTester;
         Scroll.Attach(root);
         root.Input.Scrolling = Scroll;
@@ -394,10 +450,13 @@ public sealed partial class RenderPipeline : FramePipeline
     }
 
     /// <summary>帧末清除剩余的脏标记（段落内部元素的布局 / 绘制标记、语义标记等）。只沿脏路径走。</summary>
-    static void ClearAllFlags(Element rootElement)
+    readonly Stack<Element> _clearStack = new();
+
+    void ClearAllFlags(Element rootElement)
     {
         if ((rootElement.DirtyFlags | rootElement.DescendantDirtyFlags) == ElementDirtyFlags.None) return;
-        var stack = new Stack<Element>();
+        var stack = _clearStack;
+        stack.Clear();
         stack.Push(rootElement);
         while (stack.Count > 0)
         {
@@ -411,6 +470,10 @@ public sealed partial class RenderPipeline : FramePipeline
                 var c = ch[i];
                 if ((c.DirtyFlags | c.DescendantDirtyFlags) != ElementDirtyFlags.None) stack.Push(c);
             }
+            // 行内格式化上下文的匿名段落（不在元素子节点中，标记由布局阶段与文本选择打上）
+            if (e.Render?.Flow is { } flow)
+                foreach (var a in flow.Anonymous)
+                    if (a.DirtyFlags != ElementDirtyFlags.None) stack.Push(a);
         }
     }
 
@@ -446,7 +509,15 @@ public sealed partial class RenderPipeline : FramePipeline
 
     readonly Stack<StyleWork> _styleStack = new();
 
+    /// <summary>样式阶段：重算脏元素的样式与伪元素，之后按树序求出计数器与依赖它们的生成文字（RenderPipeline.Counters.cs）。</summary>
     int StylePass(UIRoot root)
+    {
+        int count = StylePassCore(root);
+        EvaluateCounters();
+        return count;
+    }
+
+    int StylePassCore(UIRoot root)
     {
         if (_invalidationDirty)
         {
@@ -457,9 +528,18 @@ public sealed partial class RenderPipeline : FramePipeline
         if (_viewportRestyle)
         {
             _viewportRestyle = false;
-            if (!_fullRestyle) MarkViewportDependent(rootEl);
+            if (!_fullRestyle) MarkDependent(rootEl, ComputedStyleFlags.DependsOnViewport | ComputedStyleFlags.DependsOnEnvironment);
         }
-        bool full = _fullRestyle;
+        if (_fontMetricsRestyle)
+        {
+            _fontMetricsRestyle = false;
+            if (!_fullRestyle) MarkDependent(rootEl, ComputedStyleFlags.DependsOnFontMetrics);
+        }
+        // 样式表、环境或媒体条件变化后，即使没有元素被标脏也要全量重算（外部代码可能只调用了 EnvironmentChanged）
+        bool inputsChanged = _engine.InputGeneration != _resolvedInputGeneration;
+        _resolvedInputGeneration = _engine.InputGeneration;
+        if (inputsChanged) CounterStylesMayHaveChanged();
+        bool full = _fullRestyle || inputsChanged;
         _fullRestyle = false;
         if (!full && ((rootEl.DirtyFlags | rootEl.DescendantDirtyFlags) & ElementDirtyFlags.Style) == 0) return 0;
 
@@ -511,12 +591,17 @@ public sealed partial class RenderPipeline : FramePipeline
                         ApplyStyleDifference(e, box, diff, old, next);
                         if (AffectsLayering(old, next)) LayeringChanged();
                         if (old is null || InheritedChanged(old, next)) childMode = Math.Max(childMode, (byte)1);
+                        // 子元素的块级化（CSS Display 3 §2.7）取决于本元素是不是 flex / grid 容器：变了时子元素的计算 display 随之变化
+                        else if (BlockifiesChildren(old.Display) != BlockifiesChildren(next.Display)) childMode = Math.Max(childMode, (byte)1);
                         // 祖先的 display:none 切换会停止或重启后代的动画，包括暂停和延迟的动画。
                         if (old is not null && (old.Display == CssDisplay.None) != (next.Display == CssDisplay.None)) childMode = 2;
-                        if (old is not null && DecorationChanged(old, next)) MarkDecoratedText(e);
+                        if (old is not null && (DecorationChanged(old, next) || (_inlineFormatting && (DecorationColorChanged(old, next) || DecorationBarrierChanged(old, next)))))
+                            MarkDecoratedText(e);
                     }
-                    // 伪元素（::before / ::after / ::placeholder / ::selection）随原始元素一起重算（RenderPipeline.Pseudo.cs）
+                    // 伪元素（::before / ::after / ::marker / ::placeholder / ::selection）随原始元素一起重算（RenderPipeline.Pseudo.cs）
                     UpdatePseudoElements(e, box);
+                    // 计数器：元素是否参与、参与的输入是否变化（RenderPipeline.Counters.cs）
+                    UpdateCounterMembership(e, box, old);
                 }
                 box.RestyleSubtree = false;
                 byte directMode = childMode;
@@ -556,18 +641,31 @@ public sealed partial class RenderPipeline : FramePipeline
         return count;
     }
 
+    /// <summary>容器的子元素是否被块级化（与 StyleEngine 的块级化条件一致）。</summary>
+    static bool BlockifiesChildren(CssDisplay d) =>
+        d is CssDisplay.Flex or CssDisplay.InlineFlex or CssDisplay.Grid or CssDisplay.InlineGrid or CssDisplay.WebkitBox or CssDisplay.WebkitInlineBox;
+
+    /// <summary>
+    /// 子元素的计算值可能随之变化：继承分组、自定义属性，以及沿树传递的根字号 / 根行高（rem、rlh）。
+    /// 样式引擎在结果不变时沿用旧的分组实例（StyleBuilder.ShareEqualGroups），所以引用相同即内容相同；
+    /// 根字号不在分组里，中间元素自己设置了 font-size 时它的字体分组不变，必须单独比较。
+    /// </summary>
     static bool InheritedChanged(ComputedStyle a, ComputedStyle b) =>
         !ReferenceEquals(a.FontGroup, b.FontGroup) || !ReferenceEquals(a.TextGroup, b.TextGroup)
-        || !ReferenceEquals(a.InteractionGroup, b.InteractionGroup) || !ReferenceEquals(a.CustomProperties, b.CustomProperties);
+        || !ReferenceEquals(a.InteractionGroup, b.InteractionGroup) || !ReferenceEquals(a.CustomProperties, b.CustomProperties)
+        || a.RootFontSize != b.RootFontSize || a.RootLineHeight != b.RootLineHeight;
 
     void ApplyStyleDifference(Element e, RenderBox box, Css.Values.StyleDifference diff, ComputedStyle? old, ComputedStyle next)
     {
         const Css.Values.StyleDifference layout = Css.Values.StyleDifference.Structure | Css.Values.StyleDifference.Layout;
         const Css.Values.StyleDifference paint = Css.Values.StyleDifference.Paint | Css.Values.StyleDifference.Composite;
+        // 表格部件：visibility: collapse 影响布局，折叠边框的格线由表格绘制（RenderPipeline.TableCollapse.cs）
+        if (_tableLayout && old is not null) OnTablePartStyleChanged(e, box, old, next);
         if ((diff & layout) != 0)
         {
             box.LayoutStyleDirty = true;
             e.MarkDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
+            OnDisplayChangedForTables(e, old, next);
         }
         else if ((diff & paint) != 0)
         {
@@ -607,15 +705,15 @@ public sealed partial class RenderPipeline : FramePipeline
         else if (paint) e.MarkDirty(ElementDirtyFlags.Paint);
     }
 
-    /// <summary>视口尺寸变化但媒体查询结果未变：只重算用到视口单位的元素。</summary>
-    static void MarkViewportDependent(Element rootEl)
+    /// <summary>视口尺寸变化但媒体查询结果未变（或字体集合变化）：只重算带有 <paramref name="flags"/> 中依赖标记的元素。</summary>
+    static void MarkDependent(Element rootEl, ComputedStyleFlags flags)
     {
         var stack = new Stack<Element>();
         stack.Push(rootEl);
         while (stack.Count > 0)
         {
             var e = stack.Pop();
-            if (e.Render?.Style is { } s && !e.IsTextNode && (s.Flags & (ComputedStyleFlags.DependsOnViewport | ComputedStyleFlags.DependsOnEnvironment)) != 0)
+            if (e.Render?.Style is { } s && !e.IsTextNode && (s.Flags & flags) != 0)
                 e.MarkDirty(ElementDirtyFlags.Style);
             var ch = e.Children;
             for (int i = ch.Count - 1; i >= 0; i--) stack.Push(ch[i]);
@@ -654,13 +752,15 @@ public sealed partial class RenderPipeline : FramePipeline
             var inv = Inv;
             if (inv.HasRelevantClassChange(old, now)) inv.InvalidateHas(element, inclusive: false);
             // ::before / ::after 的候选键可能变化：元素自身已标记样式失效，伪元素随之重算
+            // 下标遍历：对 IReadOnlyList 用 foreach 会为每次 class 变化分配枚举器
             if (old is not null)
             {
-                foreach (var c in old)
-                    if (inv.IsDeepClass(c) && !element.HasClass(c)) { Deep(element); return; }
+                for (int i = 0; i < old.Count; i++)
+                    if (inv.IsDeepClass(old[i]) && !element.HasClass(old[i])) { Deep(element); return; }
             }
-            foreach (var c in now)
+            for (int n = 0; n < now.Count; n++)
             {
+                var c = now[n];
                 if (!inv.IsDeepClass(c)) continue;
                 bool had = false;
                 if (old is not null)
@@ -685,6 +785,8 @@ public sealed partial class RenderPipeline : FramePipeline
         {
             var inv = Inv;
             if (inv.IsDeepAttribute(name)) Deep(element);
+            // attr() 读取的属性：反射字段（输入框的 value 等）变化时元素本身也要重算（普通属性的变化已由元素标记）
+            if (inv.IsAttrFunctionName(name)) element.MarkDirty(ElementDirtyFlags.Style);
             bool state = inv.UsesStatePseudoClasses && StyleInvalidation.IsStateAttribute(name);
             // 状态伪类（:invalid、:read-write ...）：属性或输入框的值变化后元素自身重算；用在非主体位置时连带子树
             if (state)
@@ -698,6 +800,10 @@ public sealed partial class RenderPipeline : FramePipeline
                 element.MarkDirty(ElementDirtyFlags.Style);
             }
             if (inv.Has.IsRelevantAttribute(name) || (state && inv.Has.UsesStatePseudoClasses)) inv.InvalidateHas(element, inclusive: false);
+            // 表格的 colspan / rowspan / span 是布局样式的表现提示（RenderPipeline.Tables.cs）
+            if (name is "colspan" or "rowspan" or "span") _p.OnTableSpanAttributeChanged(element);
+            // 表格元素的 width / height 属性是表现提示（ElementStyleView.TableHintText）
+            else if (name is "width" or "height") _p.OnTableSizeAttributeChanged(element);
         }
 
         public override void OnPseudoStatesChanged(Element element, PseudoStates oldStates)
@@ -706,7 +812,7 @@ public sealed partial class RenderPipeline : FramePipeline
             if ((changed & Inv.DeepStates) != 0) Deep(element);
             if ((changed & (PseudoStates)(int)Inv.Has.States) != 0) Inv.InvalidateHas(element, inclusive: false); // 两个枚举的位定义相同
             // 输入框的光标由绘制阶段按焦点画出：即使没有任何 :focus 规则（计算样式不变）也要重绘
-            if (element is InputElement && (changed & PseudoStates.Focus) != 0) element.MarkDirty(ElementDirtyFlags.Paint);
+            if (element is InputElement && (changed & PseudoStates.Focus) != 0) element.MarkDirty(ElementDirtyFlags.Overlay);
         }
 
         public override void OnTextChanged(Element element)
@@ -729,7 +835,8 @@ public sealed partial class RenderPipeline : FramePipeline
 
         public override void OnChildInserted(Element parent, Element child)
         {
-            _p.LayeringChanged();
+            _p.OnCounterStructureChanged(child, inserted: true);
+            // 新子树还没有样式：是否影响层叠结构由样式阶段对每个新元素判断（AffectsLayering(null, 新样式)）
             Structure(parent);
             if (Inv.Has.UsesHas) Inv.InvalidateHas(child, inclusive: false);
         }
@@ -738,18 +845,35 @@ public sealed partial class RenderPipeline : FramePipeline
         {
             if (Inv.Has.UsesHas) Inv.InvalidateHas(parent, inclusive: true);
             _p.OnSubtreeRemoved(parent, child);
-            if (_p._generated.Count > 0) _p._pruneGenerated = true;
+            // ::first-line / ::first-letter 的容器登记（_inlinePseudo）也在这里清理：页面可能只有这两种伪元素、没有 ::before / ::marker
+            if (_p._generated.Count > 0 || _p._markers.Count > 0 || _p._inlinePseudo.Count > 0) _p._pruneGenerated = true;
+            _p.OnCounterStructureChanged(child, inserted: false);
+            _p.PruneRemovedSubtreeRegistrations(child);
             _p._scrollManager?.OnSubtreeRemoved(child);
             ReplacedContent.ReleaseSubtree(child);
+            if (_p._inlineFormatting) _p.DetachAnonymousBlocks(child);
             Structure(parent);
         }
 
         public override void OnChildMoved(Element parent, Element child)
         {
-            _p.LayeringChanged();
+            _p.OnCounterStructureChanged(child, inserted: false);
+            _p.OnChildMovedDamage(child);
+            if (_p.SubtreeHasLayered(child)) _p.LayeringChanged();
             Structure(parent);
             if (Inv.Has.HasSiblingRelative || Inv.Has.UsesStructural) Inv.InvalidateHas(parent, inclusive: true);
         }
+    }
+
+    /// <summary>
+    /// 伪状态变化是否需要重算元素自身的样式（见 <see cref="StyleInvalidation.StateChangeAffectsSelf"/>）；
+    /// 位于非主体位置的状态（<see cref="StyleInvalidation.DeepStates"/>）总是需要，子树的连带失效由观察者负责。
+    /// </summary>
+    internal bool PseudoStatesAffectStyle(UIRoot root, Element element, PseudoStates changed)
+    {
+        if (!ReferenceEquals(_root, root)) return true;
+        var inv = EnsureInvalidation();
+        return (changed & inv.DeepStates) != 0 || inv.StateChangeAffectsSelf(element, changed);
     }
 
     StyleInvalidation EnsureInvalidation()

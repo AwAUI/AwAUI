@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    WebAssembly 浏览器示例头共享的轻量辅助：
+    1. 嵌入 NotoSans-Regular.ttf 字体（浏览器沙箱无法直接访问宿主系统字体目录）；
+    2. 读取页面 URL 查询参数（?renderer=webgl）决定是否启用 WebGL2 GPU 后端。
+    每个浏览器示例的 Program.cs 仍然显式展示完整的 BrowserPlatform + SingleViewApplicationLifetime 启动流程。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-browser</TargetFramework>
+    <RootNamespace>AwAUI.Samples.Browser</RootNamespace>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Text/AwAUI.Text.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/Browser/AwAUI.Browser/AwAUI.Browser.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="$(RepoRoot)tests/TestFiles/Fonts/NotoSans-Regular.ttf"
+                      LogicalName="AwAUI.Samples.Browser.NotoSans-Regular.ttf" />
+  </ItemGroup>
+</Project>

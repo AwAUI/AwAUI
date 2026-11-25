@@ -17,13 +17,15 @@ public sealed unsafe class MetalDevice : GpuDevice
     /// <summary>同时在 GPU 上执行的命令列表上限；超出时 <see cref="BeginCommands"/> 等待最早的一个。</summary>
     public const int MaxFramesInFlight = 3;
 
-    const int UploadChunkSize = 4 << 20;
+    // 常规 UI 帧的实例与脏区上传通常仅数十 KB：512 KB 起步可避免 3 帧并发即常驻 12 MB+ 共享显存，
+    // 超出单块的大纹理上传仍按需向上取整到 4 KB 分配并在归还后超出上限时立即释放。
+    const int UploadChunkSize = 512 << 10;
 
     /// <summary>
     /// 复用池中空闲上传块的总字节数上限。超出时释放最大的空闲块：一帧里的大上传（超大实例数组、比图集页还大的掩码）
     /// 不会让池子永久占着峰值时的内存。
     /// </summary>
-    internal const long MaxFreeUploadBytes = 32L << 20;
+    internal const long MaxFreeUploadBytes = 4L << 20;
 
     readonly IntPtr _device;
     readonly IntPtr _queue;

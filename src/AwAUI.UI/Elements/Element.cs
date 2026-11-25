@@ -43,7 +43,33 @@ public enum ElementDirtyFlags : byte
     /// <summary>无障碍语义（角色、名称、Tab 顺序）变化。</summary>
     Semantics = 1 << 3,
 
-    All = Style | Layout | Paint | Semantics,
+    /// <summary>
+    /// 只需要重录绘制的叠加内容（光标、选区、焦点光标），文本与布局的输入都没有变化：与 <see cref="Paint"/> 一样使绘制缓存失效、
+    /// 计入受损区域，但不重建段落（不重新整形），也不触发布局遍历。
+    /// </summary>
+    Overlay = 1 << 4,
+
+    /// <summary>
+    /// 子元素的集合或顺序变化（插入、移除、移动）：录制单元要重录（它合成的子列表变了），但元素自身的绘制没有变化——
+    /// 受损区域只由被插入 / 移除 / 移动的子元素各自给出，而不是整个元素的墨迹（往长列表末尾追加一行不再整屏重画）。
+    /// 段落与替换元素自己绘制子内容，它们的子元素变化仍按自身重绘处理。
+    /// </summary>
+    Children = 1 << 5,
+
+    All = Style | Layout | Paint | Semantics | Overlay | Children,
+}
+
+/// <summary>脏标记的组合。</summary>
+internal static class DirtyMasks
+{
+    /// <summary>
+    /// 录制结果失效、需要重录：自身绘制（<see cref="ElementDirtyFlags.Paint"/>）、叠加内容（<see cref="ElementDirtyFlags.Overlay"/>）
+    /// 或子元素集合（<see cref="ElementDirtyFlags.Children"/>）变化。
+    /// </summary>
+    public const ElementDirtyFlags Repaint = ElementDirtyFlags.Paint | ElementDirtyFlags.Overlay | ElementDirtyFlags.Children;
+
+    /// <summary>元素自身的像素变化，整个墨迹计入受损区域（不含只改变子元素集合的 <see cref="ElementDirtyFlags.Children"/>）。</summary>
+    public const ElementDirtyFlags SelfPaint = ElementDirtyFlags.Paint | ElementDirtyFlags.Overlay;
 }
 
 /// <summary>
@@ -102,10 +128,14 @@ public class Element
     /// <summary>帧管线（样式 → 布局 → 绘制）为本元素保存的数据：样式视图、计算样式、布局节点、段落、绘制结果。</summary>
     internal RenderBox? Render;
 
+    /// <summary><c>background-image</c> 中 <c>url()</c> 图层在图片缓存中的登记（绘制时按需创建，移出树时释放）。</summary>
+    internal BackgroundImageSet? BackgroundImages;
+
     public Element(string tag)
     {
         _tag = tag ?? throw new ArgumentNullException(nameof(tag));
         UniqueId = Interlocked.Increment(ref s_nextId);
+        _isTextNode = this is TextNodeElement;
     }
 
     // ------------------------------------------------------------ 身份
@@ -214,8 +244,10 @@ public class Element
 
     public bool IsAttached => _root is not null;
 
-    /// <summary>是否为纯文本节点（<see cref="TextNodeElement"/>）。</summary>
-    public virtual bool IsTextNode => false;
+    readonly bool _isTextNode;
+
+    /// <summary>是否为纯文本节点（<see cref="TextNodeElement"/>）。构造时确定，帧管线的每个遍历都会读它，所以不用虚属性。</summary>
+    public bool IsTextNode => _isTextNode;
 
     // ------------------------------------------------------------ 树结构
 
@@ -439,7 +471,8 @@ public class Element
 
     void OnStatesChanged(PseudoStates old)
     {
-        MarkDirty(ElementDirtyFlags.Style);
+        // 样式表没有针对本元素引用变化的状态时（例如只有 button:hover，而本元素是悬停链上的 div），自身样式不变
+        if (_root is null || _root.PseudoStatesAffectStyle(this, old ^ States)) MarkDirty(ElementDirtyFlags.Style);
         _root?.NotifyPseudoStatesChanged(this, old);
     }
 
@@ -1037,6 +1070,17 @@ public class Element
         _root?.OnElementDirty();
     }
 
+    /// <summary>
+    /// 帧管线内部标记（行内格式化上下文的匿名段落在布局阶段重建时）：打脏标记并向祖先传播「后代脏」，
+    /// 但不改写失效来源（匿名盒不是 DevTools 可见的来源），也不请求新的一帧（调用方正处于帧内）。
+    /// </summary>
+    internal void MarkDirtyQuiet(ElementDirtyFlags flags)
+    {
+        if (flags == ElementDirtyFlags.None) return;
+        _dirty |= flags;
+        for (var p = _parent; p is not null; p = p._parent) p._descendantDirty |= flags;
+    }
+
     /// <summary>帧管线处理完某一阶段后清除标记（本元素与后代标记分别清除）。</summary>
     public void ClearDirty(ElementDirtyFlags flags, bool includeDescendantFlags = true)
     {
@@ -1147,16 +1191,29 @@ public class Element
 
     internal void SetHandlers(Delegate?[]? handlers)
     {
-        if (handlers is null)
+        if (handlers is null || handlers.Length == 0)
         {
             if (_handlers is not null) Array.Clear(_handlers, 0, _handlers.Length);
             return;
         }
-        _handlers ??= new Delegate?[(int)EventKind.Count];
+        // 描述侧的数组按实际用到的最大种类分配，长度可能比元素当前的数组短：
+        // 只复制新数组的前缀，元素数组多出来的尾部槽位清零（那些处理器已不再设置）。
+        // 元素侧只增长不收缩，避免处理器集合来回变化时反复分配。
+        if (_handlers is null)
+            _handlers = new Delegate?[handlers.Length];
+        else if (_handlers.Length < handlers.Length)
+            Array.Resize(ref _handlers, handlers.Length);
         Array.Copy(handlers, _handlers, handlers.Length);
+        if (_handlers.Length > handlers.Length)
+            Array.Clear(_handlers, handlers.Length, _handlers.Length - handlers.Length);
     }
 
-    internal Delegate? GetHandler(EventKind kind) => _handlers?[(int)kind];
+    internal Delegate? GetHandler(EventKind kind)
+    {
+        var handlers = _handlers;
+        int index = (int)kind;
+        return handlers is not null && (uint)index < (uint)handlers.Length ? handlers[index] : null;
+    }
 
     // ------------------------------------------------------------ 子节点（协调器的宿主同步）
 
@@ -1202,7 +1259,7 @@ public class Element
         if (_root is not null) SetRootRecursive(child, _root);
         child.MarkInsertedDirty();
         _root?.NotifyChildInserted(this, child);
-        MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
+        MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Layout | ElementDirtyFlags.Children);
     }
 
     /// <summary>不经协调器移除子元素（与 <see cref="InsertChildDirect"/> 配对）。</summary>
@@ -1218,7 +1275,7 @@ public class Element
         if (root is not null) root.OnSubtreeRemoved(this, child);
         SetRootRecursive(child, null);
         root?.NotifyChildRemoved(this, child);
-        MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
+        MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Layout | ElementDirtyFlags.Children);
         return true;
     }
 
@@ -1270,8 +1327,6 @@ public sealed class TextNodeElement : Element
     public TextNodeElement(string text) : base("#text") => _text = text ?? "";
 
     public string Text => _text;
-
-    public override bool IsTextNode => true;
 
     internal void SetText(string text)
     {

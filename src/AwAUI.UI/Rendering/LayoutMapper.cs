@@ -40,7 +40,8 @@ internal sealed class CssLayoutCalc : LayoutCalc
 /// <see cref="RenderBox.MappedStyle"/>），映射结果相等时 <see cref="LayoutNode.Style"/> 不会标脏。
 /// <list type="bullet">
 /// <item>CSS 的 <c>display</c> 初始值是 <c>inline</c>：没有行内格式化上下文（design/08），<c>inline</c> / <c>inline-block</c> 映射为
-/// 收缩适应宽度的 <see cref="Display.InlineFlex"/>（<c>inline-block</c> 用纵向主轴，子元素像块一样堆叠）；<c>grid / inline-grid</c> 映射为网格。</item>
+/// 收缩适应宽度的 <see cref="Display.InlineFlex"/>（<c>inline-block</c> 用纵向主轴，子元素像块一样堆叠）；<c>grid / inline-grid</c> 映射为网格。
+/// 开启行内格式化上下文时 <c>inline-block</c> 映射为 <see cref="Display.InlineBlock"/>（内部按块布局，在行内上下文中是原子行内盒，design/27 P1）。</item>
 /// <item>网格的轨道列表、区域与放置线按内容转换为布局类型（按计算值实例缓存）；<c>order</c>、<c>justify-self</c>、网格放置属性对所有元素映射。</item>
 /// <item>含百分比的 padding / gap 由布局引擎在解析后截断为非负；宽高等尺寸由引擎按 min/max 约束处理。</item>
 /// <item><c>position: sticky</c> 映射为 <see cref="Position.Sticky"/>：布局时与 static 相同（占据静态空间），
@@ -52,10 +53,25 @@ internal static class LayoutMapper
     /// <summary>匿名文本叶子（容器中的裸字符串）使用的样式：块级、无盒模型装饰。</summary>
     public static readonly LayoutStyle AnonymousText = LayoutStyle.Default;
 
+    /// <summary>含原子行内盒的匿名段落（design/27 P1）：行内内容节点，方向取容器的（原子盒的相对定位按它解析）。</summary>
+    public static readonly LayoutStyle InlineContent = LayoutStyle.Default with { Display = Display.InlineContent };
+    public static readonly LayoutStyle InlineContentRtl = InlineContent with { Direction = Direction.Rtl };
+
     /// <param name="scale">设备像素比：边框宽度与绘制一样向下对齐到设备像素（非零时至少 1 个设备像素），布局与绘制的边框一致。</param>
-    public static LayoutStyle Map(ComputedStyle s, float scale)
+    /// <param name="tables">是否启用表格布局（<see cref="RenderPipeline.TableLayoutEnabled"/>）：启用时 <c>table*</c> 映射为表格的盒类型，
+    /// 关闭时按原来的近似（表格、行组、单元格按块，<c>table-row</c> 近似为横向 flex）。</param>
+    /// <param name="inlineFormatting">是否启用行内格式化上下文（<see cref="RenderPipeline.InlineFormattingEnabled"/>）：启用时
+    /// <c>inline-block</c>（以及未启用表格布局时的 <c>inline-table</c>）映射为内部按块布局的 <see cref="Display.InlineBlock"/>，
+    /// 它们在行内上下文中是原子行内盒（design/27 §3.4）；关闭时按原来的纵向 <see cref="Display.InlineFlex"/> 近似。</param>
+    public static LayoutStyle Map(ComputedStyle s, float scale, bool tables = false, bool inlineFormatting = false)
     {
-        var display = MapDisplay(s.Display, out bool inlineBlock);
+        bool inlineBlock = false;
+        var display = tables && MapTableDisplay(s.Display) is Display td ? td : MapDisplay(s.Display, out inlineBlock);
+        if (inlineBlock && inlineFormatting && s.Display is CssDisplay.InlineBlock or CssDisplay.WebkitInlineBox or CssDisplay.InlineTable)
+        {
+            display = Display.InlineBlock;
+            inlineBlock = false;
+        }
         var style = new LayoutStyle
         {
             Display = display,
@@ -101,7 +117,10 @@ internal static class LayoutMapper
             // inline-block：子元素按块堆叠（纵向主轴、拉伸），flex 容器属性不生效
             return style with { FlexDirection = FlexDirection.Column };
         }
-        if (s.Display == CssDisplay.TableRow)
+        if (tables && display is Display.Table or Display.TableCell or Display.TableCaption or Display.TableRow or Display.TableRowGroup
+                or Display.TableHeaderGroup or Display.TableFooterGroup or Display.TableColumn or Display.TableColumnGroup)
+            return MapTableProperties(s, style);
+        if (s.Display == CssDisplay.TableRow && !tables)
         {
             // 表格行映射为横向 flex：单元格默认拉伸到行高（与表格单元格一样等高）
             return style with { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Stretch };
@@ -159,10 +178,14 @@ internal static class LayoutMapper
     internal static IReadOnlyList<Element> PaintOrder(Element container, List<Element> scratch)
     {
         // ::before / ::after 盒（帧管线私有的元素，不在子节点列表中）：第一个 / 最后一个绘制
-        var (before, after) = container.Render?.Kind == BoxKind.Container ? RenderPipeline.GeneratedOf(container) : (null, null);
-        if (before is null && after is null) return OrderedChildren(container, scratch);
+        // ::marker（outside 或单独成行的 inside 标记）在 ::before 之前
+        bool isContainer = container.Render?.Kind == BoxKind.Container;
+        var (before, after) = isContainer ? RenderPipeline.GeneratedOf(container) : (null, null);
+        var marker = isContainer ? RenderPipeline.MarkerBoxOf(container) : null;
+        if (before is null && after is null && marker is null) return OrderedChildren(container, scratch);
         var ordered = OrderedChildren(container, scratch);
-        var list = new List<Element>(ordered.Count + 2);
+        var list = new List<Element>(ordered.Count + 3);
+        if (marker is not null) list.Add(marker);
         if (before is not null) list.Add(before);
         list.AddRange(ordered);
         if (after is not null) list.Add(after);
@@ -173,7 +196,8 @@ internal static class LayoutMapper
 
     static IReadOnlyList<Element> OrderedChildren(Element container, List<Element> scratch)
     {
-        var ch = container.Children;
+        // 行内格式化上下文的根：盒树子节点（匿名段落与块级盒，树序；见 RenderPipeline.Inline.cs）
+        var ch = RenderPipeline.BoxChildrenOf(container);
         var display = container.Render?.Style?.Display;
         if (display is not (CssDisplay.Flex or CssDisplay.InlineFlex or CssDisplay.Grid or CssDisplay.InlineGrid)) return ch;
         bool any = false;
@@ -219,6 +243,89 @@ internal static class LayoutMapper
     /// <summary>与 <see cref="BoxPainter.GetBorderWidths"/> 相同的使用值：none / hidden 为 0，其余对齐到设备像素。</summary>
     static float BorderWidth(float width, CssLineStyle style, float scale) =>
         style is CssLineStyle.None or CssLineStyle.Hidden ? 0 : BoxPainter.SnapWidth(width, scale);
+
+    /// <summary>
+    /// 表格布局开启时的 display 映射。<c>inline-table</c> 与 <c>table</c> 一样映射为表格盒（UI 层再包上包装盒）：没有行内格式化上下文，
+    /// 它与 inline-block 一样在块流中纵向堆叠、宽度收缩适应。
+    /// </summary>
+    static Display? MapTableDisplay(CssDisplay d) => d switch
+    {
+        CssDisplay.Table or CssDisplay.InlineTable => Display.Table,
+        CssDisplay.TableRowGroup => Display.TableRowGroup,
+        CssDisplay.TableHeaderGroup => Display.TableHeaderGroup,
+        CssDisplay.TableFooterGroup => Display.TableFooterGroup,
+        CssDisplay.TableRow => Display.TableRow,
+        CssDisplay.TableCell => Display.TableCell,
+        CssDisplay.TableColumn => Display.TableColumn,
+        CssDisplay.TableColumnGroup => Display.TableColumnGroup,
+        CssDisplay.TableCaption => Display.TableCaption,
+        _ => null,
+    };
+
+    /// <summary>
+    /// 表格盒的 <c>border-spacing / table-layout / border-collapse</c>、单元格的 <c>vertical-align</c>、标题的 <c>caption-side</c>；
+    /// 表格、行组、行、列、列组、单元格的四边边框样式（折叠边框模型的冲突解决用，见 LayoutEngine.TableCollapse.cs）；
+    /// 行、行组、列、列组的 <c>visibility: collapse</c>。<c>border-collapse: collapse</c> 时 border-spacing 不生效（按 0）。
+    /// 单元格中 baseline 以外的取值：top / text-top → top，bottom / text-bottom → bottom，middle → middle，其余（sub、super、长度）按 baseline（CSS 2.1 §17.5.3）。
+    /// </summary>
+    static LayoutStyle MapTableProperties(ComputedStyle s, LayoutStyle style)
+    {
+        switch (style.Display)
+        {
+            case Display.Table:
+            {
+                bool collapse = s.BorderCollapse == CssBorderCollapse.Collapse;
+                var spacing = s.BorderSpacing;
+                return style with
+                {
+                    BorderSpacingX = collapse ? 0 : spacing.Horizontal,
+                    BorderSpacingY = collapse ? 0 : spacing.Vertical,
+                    TableLayout = s.TableLayout == CssTableLayout.Fixed ? TableLayout.Fixed : TableLayout.Auto,
+                    BorderCollapse = collapse,
+                    TableBorderStyles = TableBorderStylesOf(s),
+                };
+            }
+            case Display.TableCell:
+                return style with
+                {
+                    VerticalAlign = s.VerticalAlign.Kind switch
+                    {
+                        CssVerticalAlignKind.Top or CssVerticalAlignKind.TextTop => CellVerticalAlign.Top,
+                        CssVerticalAlignKind.Bottom or CssVerticalAlignKind.TextBottom => CellVerticalAlign.Bottom,
+                        CssVerticalAlignKind.Middle => CellVerticalAlign.Middle,
+                        _ => CellVerticalAlign.Baseline,
+                    },
+                    TableBorderStyles = TableBorderStylesOf(s),
+                };
+            case Display.TableCaption:
+                return style with { CaptionSide = s.CaptionSide == CssCaptionSide.Bottom ? CaptionSide.Bottom : CaptionSide.Top };
+            default:
+                // 行、行组、列、列组
+                return style with
+                {
+                    TableBorderStyles = TableBorderStylesOf(s),
+                    VisibilityCollapse = s.Visibility == CssVisibility.Collapse,
+                };
+        }
+    }
+
+    static TableBorderStyles TableBorderStylesOf(ComputedStyle s) =>
+        new(ToTableBorderStyle(s.BorderTopStyle), ToTableBorderStyle(s.BorderRightStyle), ToTableBorderStyle(s.BorderBottomStyle), ToTableBorderStyle(s.BorderLeftStyle));
+
+    /// <summary>边框样式按折叠边框模型的优先级映射（CSS 2.1 §17.6.2.1）。</summary>
+    internal static TableBorderStyle ToTableBorderStyle(CssLineStyle style) => style switch
+    {
+        CssLineStyle.Hidden => TableBorderStyle.Hidden,
+        CssLineStyle.Dotted => TableBorderStyle.Dotted,
+        CssLineStyle.Dashed => TableBorderStyle.Dashed,
+        CssLineStyle.Solid => TableBorderStyle.Solid,
+        CssLineStyle.Double => TableBorderStyle.Double,
+        CssLineStyle.Groove => TableBorderStyle.Groove,
+        CssLineStyle.Ridge => TableBorderStyle.Ridge,
+        CssLineStyle.Inset => TableBorderStyle.Inset,
+        CssLineStyle.Outset => TableBorderStyle.Outset,
+        _ => TableBorderStyle.None,
+    };
 
     static Display MapDisplay(CssDisplay d, out bool inlineBlock)
     {
@@ -503,10 +610,19 @@ internal static class LayoutMapper
     static LayoutLength ToGap(SizeValue v) => v.Kind == SizeKind.LengthPercentage ? ToLength(v.Value) : LayoutLength.Zero;
 
     /// <summary>
-    /// 两个计算样式的布局映射是否可能不同：只看布局相关的分组引用（Box、Position、Flex、Border 的宽度）。
-    /// 引用都相同时不必重新映射。
+    /// 两个计算样式的布局映射是否相同：只看布局相关的分组（Box、Position、Flex、Border 的宽度）。
+    /// 分组按值比较：样式重算即使换了新实例，只要值没变（悬停 / 点击时大多数元素如此）就不必重新映射，
+    /// 省掉每个元素的 <see cref="LayoutStyle"/> 分配。分组没有改动时级联按引用共享，值比较与引用比较同样快。
     /// </summary>
     public static bool LayoutGroupsSame(ComputedStyle a, ComputedStyle b) =>
-        ReferenceEquals(a.BoxGroup, b.BoxGroup) && ReferenceEquals(a.PositionGroup, b.PositionGroup)
-        && ReferenceEquals(a.FlexGroup, b.FlexGroup) && ReferenceEquals(a.BorderGroup, b.BorderGroup);
+        Equals(a.BoxGroup, b.BoxGroup) && Equals(a.PositionGroup, b.PositionGroup)
+        && Equals(a.FlexGroup, b.FlexGroup) && BorderLayoutSame(a.BorderGroup, b.BorderGroup);
+
+    /// <summary>仅比较影响布局的边框属性（宽与线型），忽略颜色与圆角，避免切主题或 border-color 过渡触发无谓的 LayoutStyle 重建。</summary>
+    static bool BorderLayoutSame(BorderStyleGroup a, BorderStyleGroup b) =>
+        ReferenceEquals(a, b)
+        || (a.BorderTopWidth.Equals(b.BorderTopWidth) && a.BorderRightWidth.Equals(b.BorderRightWidth)
+            && a.BorderBottomWidth.Equals(b.BorderBottomWidth) && a.BorderLeftWidth.Equals(b.BorderLeftWidth)
+            && a.BorderTopStyle == b.BorderTopStyle && a.BorderRightStyle == b.BorderRightStyle
+            && a.BorderBottomStyle == b.BorderBottomStyle && a.BorderLeftStyle == b.BorderLeftStyle);
 }

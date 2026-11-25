@@ -538,7 +538,7 @@ public sealed partial class Calendar : Control
 static class CalendarStyles
 {
     internal const string StyleSheet = """
-        @layer aw-calendar-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-calendar) {
             display: inline-flex;
             flex-direction: column;

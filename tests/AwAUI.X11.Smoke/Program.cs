@@ -8,8 +8,14 @@
 //   5. 剪贴板（CLIPBOARD 选择的所有者路径）
 //   6. 托盘工厂、所有者 / 模态窗口
 //   7. 可选：AT-SPI2 桥（AWAUI_EXPECT_A11Y=1 时要求总线可用）
+//   8. （--production）生产组合根 AwAppBuilder.Create().UsePlatformDetect().UseGpuRenderer()：
+//      延迟创建设备、捕获帧回读、后端名，以及隐藏 libEGL 时的软件回退诊断
 //
 // 用法（在 Linux 上）：xvfb-run -a dotnet run --project tests/AwAUI.X11.Smoke/AwAUI.X11.Smoke.csproj
+//   --gles-only         只跑 GLES 呈现检查（CI 的独立 GPU 作业用）
+//   --production        只跑生产组合根冒烟（GPU 路径）
+//   --production --expect-fallback
+//                       同上，但要求 libEGL 不可用时正常回退软件并上报 GLES-INIT-FAILED
 // 任一检查失败时退出码非零；没有 DISPLAY 时退出码 2。
 
 using System;
@@ -36,9 +42,31 @@ internal static unsafe class Program
     /// <summary>当前被测窗口（帧回调在尺寸尚未就绪时用它再请求一帧）。</summary>
     internal static X11Window? Window { get; set; }
 
-    static int Main()
+    /// <summary><c>--gles-only</c>：只跑 OpenGL ES 呈现检查（CI 的独立 GPU 作业用）。</summary>
+    internal static bool GlesOnly { get; private set; }
+
+    /// <summary><c>--production</c>：只跑生产组合根（AwAppBuilder）冒烟。</summary>
+    internal static bool Production { get; private set; }
+
+    /// <summary><c>--expect-fallback</c>：生产模式要求 EGL 不可用、后端回退软件（用于隐藏 libEGL 的负向用例）。</summary>
+    internal static bool ExpectFallback { get; private set; }
+
+    static int Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
+        GlesOnly = Array.IndexOf(args, "--gles-only") >= 0;
+        Production = Array.IndexOf(args, "--production") >= 0;
+        ExpectFallback = Array.IndexOf(args, "--expect-fallback") >= 0;
+        if (ExpectFallback && !Production)
+        {
+            Console.Error.WriteLine("--expect-fallback 只能与 --production 一起使用。");
+            return 2;
+        }
+        if (Production && GlesOnly)
+        {
+            Console.Error.WriteLine("--production 与 --gles-only 不能同时使用。");
+            return 2;
+        }
         if (!OperatingSystem.IsLinux())
         {
             Console.Error.WriteLine("AwAUI.X11.Smoke 只能在 Linux 上运行。");
@@ -88,6 +116,8 @@ internal static unsafe class Program
             Console.WriteLine("failures:");
             foreach (string failure in s_failures) Console.WriteLine("  - " + failure);
         }
+        // 明确区分的跳过码：--gles-only 在没有 EGL/ES3 设备时返回 77，而不是伪装成通过或失败。
+        if (exitCode == 0 && GlesOnly && GlesPresentation.Skipped) return 77;
         return exitCode;
     }
 
@@ -215,6 +245,9 @@ internal static class Scenario
     static readonly List<X11Window> s_windows = new();
     static IntPtr s_display;
 
+    /// <summary>独立的 Xlib 连接（读回像素、合成输入事件用）。</summary>
+    internal static IntPtr Display => s_display;
+
     internal static void Run()
     {
         try
@@ -223,11 +256,31 @@ internal static class Scenario
             Program.Check(s_display != IntPtr.Zero, "0.1 second X connection opens", "display=0x" + s_display.ToString("X", CultureInfo.InvariantCulture));
             if (s_display == IntPtr.Zero) return;
 
+            if (Program.Production)
+            {
+                ProductionPath.Run();
+                // 生产宿主使用自己的平台连接与消息循环；跑完后结束外层的冒烟事件循环。
+                Program.s_platform.Dispatcher.Post(() => Program.s_platform.Exit());
+                return;
+            }
+
+            if (Program.GlesOnly)
+            {
+                GlesPresentation.Run();
+                // 跳过 / 提前失败时可能一个窗口都没创建过：主动结束事件循环，否则 Run() 永远不返回。
+                // 用 Post 而不是直接调用：即使 Run() 还没开始，消息也会在进入循环时被处理。
+                Program.s_platform.Dispatcher.Post(() => Program.s_platform.Exit());
+                return;
+            }
+
             Program.Section("1. platform & services");
             CheckPlatformServices();
 
             Program.Section("2. window lifecycle, framebuffer & XPutImage readback");
             CheckWindowAndFramebuffer();
+
+            // GLES 呈现（EGL 窗口表面 → 离屏 FBO → blit → eglSwapBuffers → 回读断言）
+            GlesPresentation.Run();
 
             Program.Section("3. synthesised pointer and keyboard input (XTest)");
             CheckInput();
@@ -507,9 +560,9 @@ internal static class Scenario
 
     // ------------------------------------------------------------------ helpers
 
-    static void Ui(Action action) => Ui(() => { action(); return 0; });
+    internal static void Ui(Action action) => Ui(() => { action(); return 0; });
 
-    static T Ui<T>(Func<T> action)
+    internal static T Ui<T>(Func<T> action)
     {
         if (Program.HoldsUiThread) return action();
         using var done = new ManualResetEventSlim(false);
@@ -526,7 +579,7 @@ internal static class Scenario
         return result;
     }
 
-    static bool WaitFor(Func<bool> condition, int milliseconds)
+    internal static bool WaitFor(Func<bool> condition, int milliseconds)
     {
         long deadline = Environment.TickCount64 + milliseconds;
         while (Environment.TickCount64 < deadline)

@@ -86,9 +86,16 @@ public sealed partial class RenderPipeline
     /// 输入法选中的文节加粗下划线。文本比内容盒宽时水平滚动使插入点可见，并裁剪到内边距盒。
     /// 记录段落原点与插入点（相对边框盒），供命中测试与候选窗定位。
     /// </summary>
-    void PaintInput(RenderBox b, ComputedStyle style, TextParagraph para, InputElement input)
+    void PaintInput(RenderBox b, ComputedStyle style, TextParagraph para, InputElement input) =>
+        PaintInputCore(_dc!, b, style, para, input, shiftX: 0, shiftY: 0);
+
+    /// <summary>
+    /// <see cref="PaintInput"/> 的实现：<paramref name="shiftX"/>/<paramref name="shiftY"/> 是录制坐标相对滚动后绝对坐标的祖先滚动平移
+    /// （层树内联录制用；整帧路径为 0）。记录的段落原点与插入点始终相对边框盒（<see cref="RenderBox.Border"/>），与平移无关。
+    /// </summary>
+    void PaintInputCore(DrawingContext dc, RenderBox b, ComputedStyle style, TextParagraph para, InputElement input,
+        float shiftX, float shiftY)
     {
-        var dc = _dc!;
         var tl = para.Layout;
         tl.Layout(b.ContentWidth + TextParagraph.WidthSlack);
         string doc = input.DisplayText;
@@ -127,8 +134,10 @@ public sealed partial class RenderPipeline
         input.ScrollX = scroll;
 
         // 单行输入框：文本在内容盒内垂直居中
-        // 水平滚动量单独对齐：录制结果只依赖对齐后的内容盒（PaintGeometry），元素整体移动后缓存平移复用时像素不变
-        float originY;
+        // 水平滚动量单独对齐；段落原点相对边框盒原点、只由 PaintGeometry 与段落自身得到（与盒的位置无关），
+        // 元素整体移动后缓存平移复用时像素不变
+        var g = b.Geometry;
+        float localY;
         bool clipsHeight = false;
         if (input.IsMultiline)
         {
@@ -140,28 +149,33 @@ public sealed partial class RenderPipeline
                 if (caretRect.Bottom > scrollY + b.ContentHeight) scrollY = caretRect.Bottom - b.ContentHeight;
             }
             input.ScrollY = Math.Max(0, Math.Min(scrollY, fullHeight - b.ContentHeight));
-            originY = Snap(b.ContentY) - Snap(input.ScrollY);
+            localY = g.ContentY - Snap(input.ScrollY);
             clipsHeight = fullHeight > b.ContentHeight + 0.5f;
         }
-        else originY = Snap(b.ContentY + Math.Max(0, (b.ContentHeight - tl.Height) / 2));
-        var origin = new Point(Snap(b.ContentX) - Snap(scroll), originY);
+        // 垂直居中按未对齐的内容盒上沿（Fraction：相对未对齐边框盒的内缩）计算后再对齐
+        else localY = Snap(g.Fraction + Math.Max(0, (b.ContentHeight - tl.Height) / 2));
+        var local = new Point(g.ContentX - Snap(scroll), localY);
         bool clip = clipsHeight || scroll > 0 || textW > contentW + 0.5f;
         if (clip)
         {
             dc.Save();
             var bw = BoxPainter.GetBorderWidths(style, _scale);
-            dc.ClipRect(Rect.FromLTRB(b.Border.Left + bw.Left, b.Border.Top + bw.Top, b.Border.Right - bw.Right, b.Border.Bottom - bw.Bottom));
+            dc.ClipRect(Rect.FromLTRB(b.Border.Left + bw.Left + shiftX, b.Border.Top + bw.Top + shiftY,
+                b.Border.Right - bw.Right + shiftX, b.Border.Bottom - bw.Bottom + shiftY));
         }
 
+        // 选区、文字、输入法下划线与插入点都在段落局部坐标中录制（与 TextLayout.Paint 相同）：小数坐标不随输入框的绝对位置舍入
+        dc.Save();
+        dc.Translate(b.Border.X + local.X + shiftX, b.Border.Y + local.Y + shiftY);
         if (focused && hasText && selStartDoc != selEndDoc)
         {
             int ds = TextEditing.ToDisplay(doc, selStartDoc, pw), de = TextEditing.ToDisplay(doc, selEndDoc, pw);
             _inputRects.Clear();
             tl.GetSelectionRects(new TextRange(ds, de), _inputRects);
             var highlight = SelectionHighlight(input) ?? SelectionColor; // ::selection 的背景色
-            foreach (var r in _inputRects) dc.FillRect(new Rect(origin.X + r.X, origin.Y + r.Y, r.Width, r.Height), highlight);
+            foreach (var r in _inputRects) dc.FillRect(r, highlight);
         }
-        if (!para.IsEmpty) tl.Paint(dc, origin);
+        if (!para.IsEmpty) tl.Paint(dc, default);
         // ::selection 的文字色（selection:text-*）：只在选区矩形内用该颜色重绘字形。
         var elementColor = style.ResolveColor(style.Color);
         if (focused && hasText && selStartDoc != selEndDoc && SelectionTextColor(input) is { } selColor && selColor != elementColor)
@@ -170,8 +184,8 @@ public sealed partial class RenderPipeline
             foreach (var r in _inputRects)
             {
                 dc.Save();
-                dc.ClipRect(new Rect(origin.X + r.X, origin.Y + r.Y, r.Width, r.Height));
-                tl.Paint(dc, origin, paint);
+                dc.ClipRect(r);
+                tl.Paint(dc, default, paint);
                 dc.Restore();
             }
         }
@@ -187,14 +201,18 @@ public sealed partial class RenderPipeline
             int ds = input.CompositionStart + input.CompositionSelectionStart, de = input.CompositionStart + input.CompositionSelectionEnd;
             _inputRects.Clear();
             tl.GetSelectionRects(new TextRange(ds, de), _inputRects);
-            foreach (var r in _inputRects) dc.FillRect(new Rect(origin.X + r.X, origin.Y + r.Bottom - 2 * line, r.Width, 2 * line), color);
+            foreach (var r in _inputRects) dc.FillRect(new Rect(r.X, r.Bottom - 2 * line, r.Width, 2 * line), color);
         }
+        // 段落原点已对齐设备像素：插入点在局部坐标中对齐即对齐到设备像素
+        float caretX = Snap(caretRect.X);
         if (caretActive && input.CaretVisible)
-            dc.FillRect(new Rect(Snap(origin.X + caretRect.X), origin.Y + caretRect.Y, line, caretRect.Height), color);
+            dc.FillRect(new Rect(caretX, caretRect.Y, line, caretRect.Height), color);
+        dc.Restore();
         if (clip) dc.Restore();
 
-        input.TextOriginLocal = new Point(origin.X - b.Border.X, origin.Y - b.Border.Y);
-        input.CaretLocal = new Rect(origin.X + caretRect.X - b.Border.X, origin.Y + caretRect.Y - b.Border.Y, line, caretRect.Height);
+        // 记录几何始终相对边框盒，与平移无关（层树重录不会污染整帧路径写入的值）
+        input.TextOriginLocal = local;
+        input.CaretLocal = new Rect(local.X + caretX, local.Y + caretRect.Y, line, caretRect.Height);
         input.PaintedText = hasText ? tl.Text : "";
         input.HasPaintedGeometry = true;
     }
@@ -240,7 +258,7 @@ public sealed partial class RenderPipeline
         _caretBlinkTimer = null;
         if (_caretBlinkInput is not { } input || !input.IsAttached || !ReferenceEquals(input.Root, _root)) return;
         input.CaretVisible = !input.CaretVisible;
-        input.MarkDirty(ElementDirtyFlags.Paint);
+        input.MarkDirty(ElementDirtyFlags.Overlay);
         _root?.OnElementDirty();
     }
 

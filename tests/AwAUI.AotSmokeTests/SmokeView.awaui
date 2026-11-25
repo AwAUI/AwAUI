@@ -1,0 +1,44 @@
+<div class="smoke-card">
+    <text class="smoke-title">AwAUI NativeAOT Smoke</text>
+    <text class="smoke-count" id="count">Clicks: @_clicks.Value</text>
+    <Button id="increment" @onclick="Increment">Increment</Button>
+</div>
+
+@code {
+    readonly State<int> _clicks = new(0);
+
+    void Increment() => _clicks.Value++;
+}
+
+<style global>
+    :root {
+        font-family: "Noto Sans", sans-serif;
+        font-size: 14px;
+        background-color: #f3f6fb;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+</style>
+
+<style>
+    .smoke-card {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 24px 32px;
+        border-radius: 12px;
+        background-color: #ffffff;
+        border: 1px solid #cbd5e1;
+    }
+
+    .smoke-title {
+        font-size: 20px;
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .smoke-count {
+        color: #475569;
+    }
+</style>

@@ -21,6 +21,11 @@ public sealed class CustomPropertyMap
     readonly Dictionary<string, CustomPropertyValue?> _own;
     readonly int _depth;
 
+    // 构造时的输入（父映射与差异）：用于判断再次构造会不会得到相同的映射（见 Matches）。
+    // 链未压平时差异就是 _own；压平后 _own 是合并结果，另存一份差异。
+    CustomPropertyMap? _base;
+    Dictionary<string, CustomPropertyValue?>? _changes;
+
     CustomPropertyMap(CustomPropertyMap? parent, Dictionary<string, CustomPropertyValue?> own, int depth)
     {
         _parent = parent;
@@ -45,7 +50,70 @@ public sealed class CustomPropertyMap
         var m = changes.Count == 0 ? new CustomPropertyMap(parent, new Dictionary<string, CustomPropertyValue?>(StringComparer.Ordinal), parent._depth + 1) : Create(parent, changes);
         if (ReferenceEquals(m, parent)) m = new CustomPropertyMap(parent, new Dictionary<string, CustomPropertyValue?>(StringComparer.Ordinal), parent._depth + 1);
         m.NonInheritedNames = nonInherited;
+        m._base = parent;
+        if (m._parent is null) m._changes = new Dictionary<string, CustomPropertyValue?>(changes, StringComparer.Ordinal);
         return m;
+    }
+
+    /// <summary>
+    /// 以 <paramref name="parent"/>、<paramref name="changes"/> 与 <paramref name="nonInherited"/> 调用 <see cref="Create(CustomPropertyMap, Dictionary{string, CustomPropertyValue?}, string[])"/>
+    /// 是否会得到与本映射内容相同的映射：同一个父映射，差异的名称相同、值逐个等价（<see cref="SameValue"/>），不继承的名称相同。
+    /// 成立时可以直接复用本映射（引用不变，依赖映射引用的缓存与「样式没有变化」的判断因此继续有效）。
+    /// </summary>
+    internal bool Matches(CustomPropertyMap parent, Dictionary<string, CustomPropertyValue?> changes, IReadOnlyList<string>? nonInherited)
+    {
+        if (!ReferenceEquals(_base, parent)) return false;
+        var own = _changes ?? _own;
+        if (own.Count != changes.Count) return false;
+        foreach (var kv in changes)
+            if (!own.TryGetValue(kv.Key, out var v) || !SameValue(v, kv.Value)) return false;
+        var names = NonInheritedNames;
+        if (names is null || nonInherited is null) return names is null && nonInherited is null;
+        if (names.Length != nonInherited.Count) return false;
+        for (int i = 0; i < names.Length; i++)
+            if (!string.Equals(names[i], nonInherited[i], StringComparison.Ordinal)) return false;
+        return true;
+    }
+
+    /// <summary>
+    /// 两个计算值是否等价：同一实例，或组件值逐个结构相同（含 <c>var()</c> 的值每次替换都得到新实例，内容通常不变）。
+    /// 源位置不参与比较；url 记号与 url() 函数只按引用比较（相对地址的解析取决于来源样式表）。
+    /// </summary>
+    internal static bool SameValue(CustomPropertyValue? a, CustomPropertyValue? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null || a.HasReferences != b.HasReferences) return false;
+        return SameTokens(a.Tokens, b.Tokens);
+    }
+
+    static bool SameTokens(IReadOnlyList<CssComponentValue> a, IReadOnlyList<CssComponentValue> b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+            if (!SameComponent(a[i], b[i])) return false;
+        return true;
+    }
+
+    static bool SameComponent(CssComponentValue a, CssComponentValue b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        switch (a)
+        {
+            case CssToken x when b is CssToken y:
+                return x.Type == y.Type && x.Type is not (CssTokenType.Url or CssTokenType.BadUrl)
+                    && x.Delim == y.Delim && x.Number.Equals(y.Number) && x.NumberType == y.NumberType && x.HasSign == y.HasSign
+                    && x.HashType == y.HashType && string.Equals(x.Value, y.Value, StringComparison.Ordinal)
+                    && string.Equals(x.Unit, y.Unit, StringComparison.Ordinal);
+            case CssFunction x when b is CssFunction y:
+                return string.Equals(x.Name, y.Name, StringComparison.Ordinal) && x.IsClosed == y.IsClosed
+                    && !string.Equals(x.Name, "url", StringComparison.OrdinalIgnoreCase)
+                    && SameTokens(x.Arguments, y.Arguments);
+            case CssSimpleBlock x when b is CssSimpleBlock y:
+                return x.Open == y.Open && x.IsClosed == y.IsClosed && SameTokens(x.Values, y.Values);
+            default:
+                return false;
+        }
     }
 
     /// <summary>在 <paramref name="parent"/> 上应用差异（值为 null 表示移除）。差异为空时返回 parent 本身。</summary>
@@ -142,6 +210,18 @@ internal sealed class VariableResolver
     /// <summary>本元素的计算中是否用到了 env()。</summary>
     public bool UsedEnvironment { get; private set; }
 
+    /// <summary>
+    /// 本元素上 <c>attr()</c> 读取元素属性的累计次数（替换前后比较即知某次替换的结果是否依赖元素本身，依赖时不能按映射缓存）。
+    /// 读取时同时标记 <see cref="StyleComputer.UsedElement"/>（匹配结果缓存因此不缓存该元素）。
+    /// </summary>
+    public int AttributeReads { get; private set; }
+
+    /// <summary>正在替换的组件位于产生 URL 的函数（url()、image-set() …）之内的深度：其中不能使用 attr() 的结果。</summary>
+    int _urlDepth;
+
+    /// <summary>当前替换是否用到了 attr() 的结果（直接或经由引用了它的自定义属性）。</summary>
+    bool _tainted;
+
     public void Begin(CustomPropertyMap parent, CssEnvironment environment) => Begin(parent, environment, CustomPropertyRegistry.Empty, null);
 
     /// <summary>
@@ -158,7 +238,9 @@ internal sealed class VariableResolver
     public void Begin(CustomPropertyMap parent, CssEnvironment environment, CustomPropertyRegistry registry, StyleComputer? computer, bool ownMap)
     {
         _ownMap = ownMap;
+        _built = null;
         _entries.Clear();
+        _entryPoolUsed = 0;
         _stack.Clear();
         _parent = parent;
         _environment = environment;
@@ -167,12 +249,63 @@ internal sealed class VariableResolver
         _depth = 0;
         _elementBudget = MaxTokensPerElement;
         UsedEnvironment = false;
+        AttributeReads = 0;
+        _urlDepth = 0;
+        _tainted = false;
     }
 
     /// <summary>登记本元素上胜出的自定义属性声明（值为 <see cref="CustomPropertyValue"/> 或全局关键字）。</summary>
-    public void Declare(string name, CssValue value) => _entries[name] = new Entry { Declared = value };
+    public void Declare(string name, CssValue value)
+    {
+        // 条目只在当前元素内使用：从池中取（Begin 时全部归还），避免每个元素每条声明分配一次
+        Entry e;
+        if (_entryPoolUsed < _entryPool.Count) e = _entryPool[_entryPoolUsed];
+        else _entryPool.Add(e = new Entry());
+        _entryPoolUsed++;
+        e.Declared = value;
+        e.State = State.Unresolved;
+        e.InCycle = false;
+        e.Result = null;
+        _entries[name] = e;
+    }
+
+    readonly List<Entry> _entryPool = new();
+    int _entryPoolUsed;
 
     public bool HasDeclarations => _entries.Count > 0;
+
+    /// <summary>
+    /// 本元素查找 <c>var()</c> 的来源映射。<see cref="NeedsMap"/> 为 false 时（本元素没有自定义属性声明，也不需要重置不继承的属性），
+    /// 替换结果只取决于这个映射（与注册表）以及是否用到 env()。
+    /// </summary>
+    public CustomPropertyMap Source => _parent;
+
+    CustomPropertyMap? _built;
+
+    /// <summary>
+    /// 本元素 var() 替换结果的缓存键（替换结果只取决于它与注册表）；null 表示不可缓存。
+    /// 没有声明时是父元素的映射；有声明时是 <see cref="BuildMap"/> 构建的本元素映射：映射里正是本元素对每个名称的解析结果
+    /// （已声明的取解析值，无效的被移除，不继承的已注册属性已重置），所以按它查找与按声明逐个解析相同。
+    /// 映射构建之前（font-size / line-height 先于其他属性计算）、动画求值（<c>ownMap</c>）与用到 env() 时不可缓存。
+    /// </summary>
+    public CustomPropertyMap? CacheSource => UsedEnvironment ? null : !NeedsMap ? _parent : _ownMap ? null : _built;
+    // 注：attr() 不使来源不可缓存——映射里已经是本元素解析后的值；直接含 attr() 的声明由调用方按 AttributeReads 判断不存入缓存
+
+    /// <summary>
+    /// 构建映射是否依赖当前元素的字体度量：只有带类型的已注册属性（语法不是 <c>*</c>）在本元素上声明时，
+    /// 计算值才按当前字体大小换算长度（<see cref="Typed"/>）。不依赖时映射可以在 font-size 之前构建，
+    /// font-size / line-height 中的 var() 替换因此也能按映射缓存（见 <see cref="CacheSource"/>）。
+    /// </summary>
+    public bool MapDependsOnFont
+    {
+        get
+        {
+            if (_registry.Count == 0) return false;
+            foreach (var kv in _entries)
+                if (_registry.TryGet(kv.Key, out var reg) && !reg.Syntax.IsUniversal) return true;
+            return false;
+        }
+    }
 
     /// <summary>是否需要构建新映射：有声明，或父元素设置了不继承的已注册属性（本元素要重置它们）。</summary>
     public bool NeedsMap => _entries.Count > 0 || (!_ownMap && _parent.NonInheritedNames is not null);
@@ -181,8 +314,19 @@ internal sealed class VariableResolver
     public CustomPropertyMap BuildMap(Action<string>? onInvalid = null)
     {
         if (!NeedsMap) return _parent;
-        var changes = new Dictionary<string, CustomPropertyValue?>(StringComparer.Ordinal);
+        var children = ChildrenOf(_parent);
+        // 同一父映射、同一组声明实例（兄弟元素命中同样的规则；同一元素重算）的结果相同：直接沿用，不再逐个解析。
+        // 解析还取决于 env()、字体度量（带类型的已注册属性）与动画求值，这些情况不走捷径（见 RememberDeclarations 的条件）；
+        // 需要报告无效声明（DevTools 记录）时也完整解析。未解析的声明在后续 var() 查找时按需解析，结果相同。
+        bool shortcut = !_ownMap && onInvalid is null && !MapDependsOnFont;
+        if (shortcut && children.FindByDeclarations(_entries) is { } known) return _built = known;
+        int reads = AttributeReads;
+
+        // 差异先写进复用的字典：多数情况下会命中已有的映射（Create 会复制它）
+        var changes = _changes;
+        changes.Clear();
         List<string>? nonInherited = null;
+        _nonInherited.Clear();
         foreach (var kv in _entries)
         {
             var e = kv.Value;
@@ -195,7 +339,7 @@ internal sealed class VariableResolver
                 continue;
             }
             if (v is null && e.Declared is not CssWideKeywordValue) onInvalid?.Invoke(kv.Key);
-            if (reg is not null && !reg.Inherits && !ReferenceEquals(v, reg.InitialValue)) (nonInherited ??= new List<string>()).Add(kv.Key);
+            if (reg is not null && !reg.Inherits && !ReferenceEquals(v, reg.InitialValue)) (nonInherited ??= _nonInherited).Add(kv.Key);
             if (v is null)
             {
                 if (_parent.TryGetValue(kv.Key, out _)) changes[kv.Key] = null;
@@ -213,7 +357,102 @@ internal sealed class VariableResolver
                 changes[name] = reg.InitialValue;
             }
         }
-        return CustomPropertyMap.Create(_parent, changes, nonInherited?.ToArray());
+        CustomPropertyMap map;
+        if (changes.Count == 0 && nonInherited is null)
+        {
+            map = _parent;
+        }
+        else
+        {
+            // 同一个父映射上内容相同的映射只保留一个实例：重算时（悬停、环境或主题切换）元素得到与上次相同的映射，
+            // 兄弟元素声明相同的自定义属性时（Tailwind 在每个元素上声明 --tw-*）共用一个映射。映射引用不变，
+            // 样式的「没有变化」判断与按映射引用缓存的 var() 替换结果才能沿用到整棵子树。
+            map = children.Find(_parent, changes, nonInherited)!;
+            if (map is null)
+            {
+                map = CustomPropertyMap.Create(_parent, changes, nonInherited?.ToArray());
+                children.Add(map);
+            }
+        }
+        // 用到 attr() 的声明集合因元素而异：不按声明实例记忆
+        if (shortcut && !UsedEnvironment && AttributeReads == reads) children.RememberDeclarations(_entries, map);
+        return _built = map;
+    }
+
+    ChildMaps ChildrenOf(CustomPropertyMap parent)
+    {
+        if (!_childMaps.TryGetValue(parent, out var children))
+        {
+            children = new ChildMaps();
+            _childMaps.Add(parent, children);
+        }
+        return children;
+    }
+
+    /// <summary>丢弃映射缓存（样式表重新编译、注册表可能变化时）。</summary>
+    public void ResetMapCache() => _childMaps = new();
+
+    readonly Dictionary<string, CustomPropertyValue?> _changes = new(StringComparer.Ordinal);
+    readonly List<string> _nonInherited = new();
+
+    // 每个父映射最近构造的子映射（按父映射弱引用；父映射不再使用时随之回收）
+    System.Runtime.CompilerServices.ConditionalWeakTable<CustomPropertyMap, ChildMaps> _childMaps = new();
+
+    /// <summary>一个父映射上最近构造的若干子映射（环形，至多 <see cref="Capacity"/> 个）。</summary>
+    sealed class ChildMaps
+    {
+        const int Capacity = 8;
+        readonly CustomPropertyMap?[] _items = new CustomPropertyMap?[Capacity];
+        int _next;
+
+        public CustomPropertyMap? Find(CustomPropertyMap parent, Dictionary<string, CustomPropertyValue?> changes, IReadOnlyList<string>? names)
+        {
+            foreach (var m in _items)
+                if (m is not null && m.Matches(parent, changes, names)) return m;
+            return null;
+        }
+
+        public void Add(CustomPropertyMap map)
+        {
+            _items[_next] = map;
+            _next = (_next + 1) % Capacity;
+        }
+
+        // 声明集合（名称 → 声明值实例）到结果映射（也是环形，至多 Capacity 个）
+        readonly KeyValuePair<string, CssValue>[]?[] _declarations = new KeyValuePair<string, CssValue>[]?[Capacity];
+        readonly CustomPropertyMap?[] _declared = new CustomPropertyMap?[Capacity];
+        int _nextDeclared;
+
+        public CustomPropertyMap? FindByDeclarations(Dictionary<string, Entry> entries)
+        {
+            for (int i = 0; i < Capacity; i++)
+            {
+                var d = _declarations[i];
+                if (d is null || d.Length != entries.Count) continue;
+                bool same = true;
+                foreach (var kv in d)
+                {
+                    if (!entries.TryGetValue(kv.Key, out var e) || !ReferenceEquals(e.Declared, kv.Value))
+                    {
+                        same = false;
+                        break;
+                    }
+                }
+                if (same) return _declared[i];
+            }
+            return null;
+        }
+
+        public void RememberDeclarations(Dictionary<string, Entry> entries, CustomPropertyMap map)
+        {
+            if (FindByDeclarations(entries) is not null) return;
+            var d = new KeyValuePair<string, CssValue>[entries.Count];
+            int k = 0;
+            foreach (var kv in entries) d[k++] = new KeyValuePair<string, CssValue>(kv.Key, kv.Value.Declared);
+            _declarations[_nextDeclared] = d;
+            _declared[_nextDeclared] = map;
+            _nextDeclared = (_nextDeclared + 1) % Capacity;
+        }
     }
 
     CustomPropertyValue? Resolve(string name, Entry e)
@@ -260,11 +499,19 @@ internal sealed class VariableResolver
         _stack.Add(e);
         _depth++;
         int budget = MaxTokens;
+        // 自定义属性的值单独替换：外层所在的 url() 上下文不适用，attr-taint 按属性自身记录
+        int urlDepth = _urlDepth;
+        bool tainted = _tainted;
+        _urlDepth = 0;
+        _tainted = false;
         var list = Substitute(cv.Tokens, ref budget);
+        bool selfTainted = _tainted;
+        _urlDepth = urlDepth;
+        _tainted = tainted;
         _depth--;
         _stack.RemoveAt(_stack.Count - 1);
         e.State = State.Resolved;
-        e.Result = e.InCycle || list is null ? null : new CustomPropertyValue(list, hasReferences: false);
+        e.Result = e.InCycle || list is null ? null : new CustomPropertyValue(list, hasReferences: false) { AttrTainted = selfTainted };
         if (reg is not null)
         {
             // 计算值时无效的已注册属性按 unset 处理：继承的取父值，不继承的取初始值
@@ -320,7 +567,10 @@ internal sealed class VariableResolver
                     }
                     case CssFunction f:
                     {
+                        bool url = Values.AttrFunction.IsUrlFunction(f.Name);
+                        if (url) _urlDepth++;
                         var args = Substitute(f.Arguments, ref budget);
+                        if (url) _urlDepth--;
                         if (args is null) return null;
                         result.Add(ReferenceEquals(args, f.Arguments) ? f : new CssFunction(f.Name, args, f.Range, f.IsClosed));
                         break;
@@ -347,6 +597,7 @@ internal sealed class VariableResolver
 
     bool SubstituteReference(CssFunction f, List<CssComponentValue> result, ref int budget)
     {
+        if (Values.AttrFunction.IsAttr(f.Name)) return SubstituteAttr(f, result, ref budget);
         // 参数：名称 [, 回退]
         var args = f.Arguments;
         int i = 0;
@@ -368,6 +619,12 @@ internal sealed class VariableResolver
             var v = Lookup(nameTok.Value);
             if (v is not null)
             {
+                if (v.AttrTainted)
+                {
+                    // 引用了 attr() 结果的自定义属性同样不能进入 url()
+                    if (_urlDepth > 0) return false;
+                    _tainted = true;
+                }
                 // 依赖图包含回退中的引用（CSS Variables 1 §2.3）：回退未被使用也要参与循环检测
                 if (fallback is not null && _stack.Count > 0) VisitFallbackReferences(fallback, 0);
                 budget -= v.Weight;
@@ -390,6 +647,45 @@ internal sealed class VariableResolver
         var sub = Substitute(fallback, ref budget);
         if (sub is null) return false;
         result.AddRange(sub);
+        return true;
+    }
+
+    /// <summary>
+    /// <c>attr()</c>（CSS Values 5 §7.7）：取正在计算的元素（伪元素取原始元素）的属性，按类型转换后替换；
+    /// 缺失或类型不符时用回退值（没有回退：无类型为空串，有类型则替换失败）。位于 url() 等之内时失败（attr-taint）。
+    /// </summary>
+    bool SubstituteAttr(CssFunction f, List<CssComponentValue> result, ref int budget)
+    {
+        if (_urlDepth > 0 || !Values.AttrFunction.TryParse(f.Arguments, out var attr)) return false;
+        _tainted = true;
+        string? value = null;
+        if (_computer?.Element is { } element)
+        {
+            AttributeReads++;
+            _computer.UsedElement = true;
+            value = element.GetAttribute(attr.Name);
+        }
+        var sub = attr.Substitute(value);
+        if (sub is not null)
+        {
+            budget -= sub.Count;
+            _elementBudget -= sub.Count;
+            if (budget < 0 || _elementBudget < 0) return false;
+            result.AddRange(sub);
+            return true;
+        }
+        if (attr.FallbackStart < 0)
+        {
+            if (attr.HasType) return false;
+            result.Add(CssToken.CreateString(string.Empty));
+            return true;
+        }
+        var fallback = new List<CssComponentValue>();
+        for (int k = attr.FallbackStart; k < f.Arguments.Count; k++) fallback.Add(f.Arguments[k]);
+        Trim(fallback);
+        var subFallback = Substitute(fallback, ref budget);
+        if (subFallback is null) return false;
+        result.AddRange(subFallback);
         return true;
     }
 

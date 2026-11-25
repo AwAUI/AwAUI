@@ -1,0 +1,58 @@
+<div class="cat-page">
+    <div class="cat-card">
+        <text class="cat-card-title">TextBox &amp; NumericUpDown</text>
+        <div class="cat-grid-2">
+            <div class="cat-col">
+                <Label Target="user-name">Display name</Label>
+                <TextBox Id="user-name" Text="@_name.Value" TextChanged="v => _name.Value = v" Watermark="Enter your name" />
+                <Label Target="user-secret">API key</Label>
+                <TextBox Id="user-secret" IsPassword="true" Text="@_secret.Value" TextChanged="v => _secret.Value = v" Watermark="Secret token" />
+                <Label Target="user-notes">Notes (multiline)</Label>
+                <TextBox Id="user-notes" AcceptsReturn="true" Text="@_notes.Value" TextChanged="v => _notes.Value = v" Watermark="Press Enter for a new line" />
+            </div>
+            <div class="cat-col">
+                <Label>Quantity (NumericUpDown)</Label>
+                <NumericUpDown Value="@_quantity.Value" ValueChanged="v => _quantity.Value = v" Minimum="0" Maximum="100" Increment="5" ClipValueToMinMax="true" />
+                <Label>Framework search (AutoCompleteBox)</Label>
+                <AutoCompleteBox ItemsSource="@Frameworks"
+                                 Text="@_framework.Value"
+                                 TextChanged="v => _framework.Value = v"
+                                 Watermark="Type e.g. AwAUI, Metal, Win32..." />
+                <text class="cat-muted">Hello, @_name.Value · qty @(_quantity.Value?.ToString("0") ?? "—") · @_framework.Value</text>
+            </div>
+        </div>
+    </div>
+
+    <div class="cat-card">
+        <text class="cat-card-title">Slider, ProgressBar &amp; ProgressRing</text>
+        <div class="cat-col">
+            <div class="cat-row">
+                <text>Completion: @_progress.Value.ToString("0")%</text>
+                <CheckBox IsChecked="@_indeterminate.Value" IsCheckedChanged="v => _indeterminate.Value = v == true">Indeterminate</CheckBox>
+            </div>
+            <Slider Minimum="0" Maximum="100" Value="@_progress.Value" ValueChanged="v => _progress.Value = v" />
+            <ProgressBar Value="@_progress.Value" IsIndeterminate="@_indeterminate.Value" ShowProgressText="true" />
+            <div class="cat-row">
+                <ProgressRing Value="@_progress.Value" IsIndeterminate="@_indeterminate.Value" ShowProgressText="true" Diameter="52" Thickness="5" />
+                <text class="cat-muted">ProgressRing renders via AwAUI.Svg and inherits theme accent tokens.</text>
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    static readonly string[] Frameworks =
+    [
+        "AwAUI.UI", "AwAUI.Controls", "AwAUI.Shadcn", "AwAUI.Tailwind",
+        "AwAUI.Render", "AwAUI.Rhi.Metal", "AwAUI.Rhi.D3D11", "AwAUI.Rhi.Gles",
+        "AwAUI.Rhi.WebGL", "AwAUI.Win32", "AwAUI.MacOS", "AwAUI.X11", "AwAUI.Browser",
+    ];
+
+    readonly State<string> _name = new("Ada Lovelace");
+    readonly State<string> _secret = new("awaui-demo-token");
+    readonly State<string> _notes = new("Declarative .awaui controls\nStyled with Fluent 2 CSS tokens.");
+    readonly State<double?> _quantity = new(25);
+    readonly State<string> _framework = new("AwAUI.Controls");
+    readonly State<double> _progress = new(64);
+    readonly State<bool> _indeterminate = new(false);
+}

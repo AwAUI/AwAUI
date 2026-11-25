@@ -270,7 +270,7 @@ public class ComplexValueTests
     [Fact]
     public void Planned_property_reports_phase()
     {
-        var d = Assert.Single(Diagnostics("background-size: cover"));
+        var d = Assert.Single(Diagnostics("-aw-hit-slop: 4px"));
         Assert.Equal(CssDiagnosticCodes.UnsupportedProperty, d.Code);
         Assert.Contains("第 2 期", d.Message);
         var f = Assert.Single(Diagnostics("float: left"));

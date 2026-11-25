@@ -1,0 +1,65 @@
+<div class="cat-page">
+    <div class="cat-card">
+        <div class="cat-row">
+            <text class="cat-card-title">AwAUI.Controls.DataGrid</text>
+            <Button @onclick="AddRow">Add engineer</Button>
+            <text class="cat-muted">Click column headers to sort; double-click cells to edit inline.</text>
+        </div>
+        <div class="dg-host">
+            <DataGrid ItemsSource="@_rows.Value"
+                      Columns="@GridColumns"
+                      CanUserSortColumns="true"
+                      RowHeight="34"
+                      Style="flex:1;min-height:0;" />
+        </div>
+    </div>
+</div>
+
+@code {
+    public sealed class EngineerRow
+    {
+        public string Name { get; set; } = "";
+        public string Team { get; set; } = "";
+        public string Platform { get; set; } = "";
+        public bool Active { get; set; }
+    }
+
+    IList<DataGridColumn>? _columns;
+    IList<DataGridColumn> GridColumns => _columns ??=
+    [
+        new DataGridTextColumn { Header = "Name", Binding = nameof(EngineerRow.Name) },
+        new DataGridTextColumn { Header = "Team", Binding = nameof(EngineerRow.Team) },
+        new DataGridTextColumn { Header = "Platform", Binding = nameof(EngineerRow.Platform) },
+        new DataGridCheckBoxColumn { Header = "Active", Binding = nameof(EngineerRow.Active) },
+    ];
+
+    readonly State<List<EngineerRow>> _rows = new(
+    [
+        new() { Name = "Lin Mei", Team = "Renderer", Platform = "Metal / Software", Active = true },
+        new() { Name = "Carlos Ruiz", Team = "Layout", Platform = "Cross-platform", Active = true },
+        new() { Name = "Hannah Kim", Team = "Controls", Platform = "Win32 / D3D11", Active = true },
+        new() { Name = "David Okafor", Team = "Web", Platform = "WASM / WebGL2", Active = false },
+        new() { Name = "Sofia Novak", Team = "DevTools", Platform = "Linux / X11", Active = true },
+    ]);
+
+    void AddRow()
+    {
+        int n = _rows.Value.Count + 1;
+        _rows.Update(list =>
+        {
+            var next = new List<EngineerRow>(list)
+            {
+                new() { Name = $"Contributor #{n}", Team = "Community", Platform = "Cross-platform", Active = true },
+            };
+            return next;
+        });
+    }
+}
+
+<style>
+    .dg-host {
+        height: 300px;
+        display: flex;
+        flex-direction: column;
+    }
+</style>

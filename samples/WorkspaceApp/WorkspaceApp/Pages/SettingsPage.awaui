@@ -1,0 +1,91 @@
+<div class="ws-page">
+    <div class="ws-page-head">
+        <div class="ws-col">
+            <text class="ws-page-title">Settings</text>
+            <text class="ws-page-sub">Appearance, notifications, and live platform service inspection.</text>
+        </div>
+    </div>
+
+    <Tabs DefaultValue="appearance">
+        <TabsList>
+            <TabsTrigger Value="appearance">Appearance</TabsTrigger>
+            <TabsTrigger Value="notifications">Notifications</TabsTrigger>
+            <TabsTrigger Value="platform">Platform &amp; Host</TabsTrigger>
+        </TabsList>
+
+        <TabsContent Value="appearance">
+            <Card>
+                <CardHeader>
+                    <CardTitle>Theme</CardTitle>
+                    <CardDescription>Toggle between light and dark Shadcn palettes.</CardDescription>
+                </CardHeader>
+                <CardContent Class="ws-row">
+                    <Switch Id="settings-dark" Checked="@Dark" CheckedChanged="_ => OnToggleDark?.Invoke()" />
+                    <Label For="settings-dark">Dark mode (@(Dark ? "Enabled" : "Disabled"))</Label>
+                </CardContent>
+            </Card>
+        </TabsContent>
+
+        <TabsContent Value="notifications">
+            <Card>
+                <CardHeader>
+                    <CardTitle>Notification Preferences</CardTitle>
+                    <CardDescription>Control workspace alerts and digest frequency.</CardDescription>
+                </CardHeader>
+                <CardContent Class="ws-col">
+                    <div class="ws-row">
+                        <Switch Id="weekly-digest" Checked="@_weeklyDigest.Value" CheckedChanged="v => _weeklyDigest.Value = v" />
+                        <Label For="weekly-digest">Weekly summary digest</Label>
+                    </div>
+                    <div class="ws-row">
+                        <Switch Id="ci-alerts" Checked="@_ciAlerts.Value" CheckedChanged="v => _ciAlerts.Value = v" />
+                        <Label For="ci-alerts">CI build failure alerts</Label>
+                    </div>
+                </CardContent>
+            </Card>
+        </TabsContent>
+
+        <TabsContent Value="platform">
+            <Card>
+                <CardHeader>
+                    <CardTitle>Runtime &amp; Platform Services</CardTitle>
+                    <CardDescription>Inspect capabilities exposed by the current host (Desktop vs Browser).</CardDescription>
+                </CardHeader>
+                <CardContent Class="ws-col">
+                    <text class="ws-muted">Renderer backend: @BackendName</text>
+                    <text class="ws-muted">Lifetime mode: @LifetimeName</text>
+                    <text class="ws-muted">StorageProvider: @(HasStorage ? "Available" : "Unavailable") · Launcher: @(HasLauncher ? "Available" : "Unavailable")</text>
+                    <div class="ws-row">
+                        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="CopyDiagnostics">Copy host summary</Button>
+                    </div>
+                </CardContent>
+            </Card>
+        </TabsContent>
+    </Tabs>
+</div>
+
+@code {
+    public bool Dark { get; set; }
+    public Action? OnToggleDark { get; set; }
+    public ToastStore? Toasts { get; set; }
+
+    readonly State<bool> _weeklyDigest = new(true);
+    readonly State<bool> _ciAlerts = new(true);
+
+    string BackendName => Root?.Host?.BackendName ?? "Headless";
+    string LifetimeName => Application.Current?.Lifetime?.GetType().Name ?? "Standalone";
+    bool HasStorage => Root?.Host?.Window.StorageProvider is not null;
+    bool HasLauncher => Root?.Host?.Window.Launcher is not null;
+
+    void CopyDiagnostics()
+    {
+        string summary = $"AwAUI WorkspaceApp · Backend={BackendName} · Lifetime={LifetimeName}";
+        _ = Root?.Host?.Window.Clipboard?.SetTextAsync(summary);
+        Toasts?.Show(new ToastOptions
+        {
+            Title = "Host summary copied",
+            Description = summary,
+            Variant = ToastVariant.Info,
+        });
+    }
+}

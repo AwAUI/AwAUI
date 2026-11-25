@@ -21,7 +21,12 @@ namespace AwAUI.UI;
 /// </summary>
 internal sealed class GeneratedContentElement : Element
 {
-    public GeneratedContentElement(Element originating, PseudoElementKind kind) : base(kind == PseudoElementKind.Before ? "::before" : "::after")
+    public GeneratedContentElement(Element originating, PseudoElementKind kind)
+        : base(kind switch
+        {
+            PseudoElementKind.Before => "::before", PseudoElementKind.Marker => "::marker", PseudoElementKind.FirstLetter => "::first-letter",
+            PseudoElementKind.FirstLine => "::first-line", _ => "::after",
+        })
     {
         Originating = originating;
         Kind = kind;
@@ -44,6 +49,30 @@ internal sealed class GeneratedContentElement : Element
     /// <summary>只需要重建段落（颜色等绘制属性变化）。</summary>
     public bool PaintDirty;
 
+    /// <summary><c>content</c> 用到了计数器（<c>counter()</c> / <c>counters()</c>）：文字由计数器阶段求出（RenderPipeline.Counters.cs）。</summary>
+    public bool UsesCounters;
+
+    /// <summary><c>::marker</c>：<c>list-style-position: outside</c>，放在原始元素的边框盒之外（RenderPipeline.Markers.cs）。</summary>
+    public bool Outside;
+
+    /// <summary>
+    /// <c>::marker</c>（inside）：承载标记文字的段落——原始元素的第一个行内内容（裸文本、<c>text</c> / <c>span</c>、带文字的 <c>::before</c>，
+    /// 或原始元素自身是段落）；没有时为 null，标记作为第一个块级布局子节点。
+    /// </summary>
+    public Element? Host;
+
+    /// <summary>
+    /// <c>::marker</c>：<c>content: normal</c> 且 <c>list-style-type</c> 为 disc / circle / square 时的符号（1 / 2 / 3，否则 0）。
+    /// 有自己的盒时按几何图形绘制（不依赖字体是否含 •◦▪ 字形，与浏览器一致）；文字只用于排版宽度与并入段落的 inside 标记。
+    /// </summary>
+    public byte Symbol;
+
+    /// <summary><c>::marker</c>：列表项 <c>list-style-image</c> 的 url 在图片缓存中的登记（RenderPipeline.MarkerImages.cs）。</summary>
+    public MarkerImageSlot? ListImage;
+
+    /// <summary><c>::marker</c>：最近一次构建段落时用来代替文字的图像；为 null 表示按文字（list-style-type）排版与绘制。</summary>
+    public MarkerImageUse? ImageUse;
+
     public override string ToString() => Originating + Tag;
 }
 
@@ -60,7 +89,7 @@ public sealed partial class RenderPipeline
     /// <summary>元素的 <c>::before</c> / <c>::after</c> 盒（没有时为 null）。</summary>
     internal (GeneratedContentElement? Before, GeneratedContentElement? After) GetGenerated(Element e)
     {
-        if (_generated.Count == 0 || e is GeneratedContentElement || e.IsTextNode || e.Render is not { } box) return (null, null);
+        if (_generated.Count == 0 || e is GeneratedContentElement or AnonymousBlockElement || e.IsTextNode || e.Render is not { } box) return (null, null);
         var view = box.GetView(this);
         return (view.Before, view.After);
     }
@@ -92,6 +121,10 @@ public sealed partial class RenderPipeline
             if (inv.UsesPlaceholder || inv.UsesSelection) UpdateInputPseudo(e, box, style);
             return;
         }
+        // 列表项的 ::marker（RenderPipeline.Markers.cs）
+        if (style.Display == CssDisplay.ListItem || _markers.Count > 0) UpdateMarker(e, box, style);
+        // 块容器的 ::first-line / ::first-letter（开启行内格式化时，RenderPipeline.FirstLine.cs）
+        if (_inlineFormatting && (inv.UsesFirstLine || inv.UsesFirstLetter || _inlinePseudo.Count > 0)) UpdateInlinePseudo(e, box, style);
         bool may = style.Display != CssDisplay.None && e is not ReplacedElement && inv.MayGenerateContent(e);
         if (!may && _generated.Count == 0) return;
         var view = box.GetView(this);
@@ -116,6 +149,7 @@ public sealed partial class RenderPipeline
             }
             if (ps is not null) text = GeneratedText(ps);
         }
+        bool usesCounters = text is not null && UsesCounters(ps!.Content);
         if (text is null || ps is null)
         {
             if (slot is not null)
@@ -135,7 +169,13 @@ public sealed partial class RenderPipeline
         g._root = e._root;
         var gb = RenderBox.Get(g);
         var old = gb.Style;
-        if (!string.Equals(g.Text, text, StringComparison.Ordinal))
+        // 用到计数器的文字由计数器阶段（样式阶段末尾）求出：这里只登记需要重算
+        if (usesCounters || g.UsesCounters || HasCounterOps(ps) || (old is not null && HasCounterOps(old)))
+        {
+            if (old is null || usesCounters != g.UsesCounters || !Equals(old.Content, ps!.Content) || !SameCounterOps(old, ps)) _countersDirty = true;
+        }
+        g.UsesCounters = usesCounters;
+        if (!usesCounters && !string.Equals(g.Text, text, StringComparison.Ordinal))
         {
             g.Text = text;
             g.LayoutDirty = true;
@@ -168,6 +208,8 @@ public sealed partial class RenderPipeline
     void RemoveGenerated(Element e, GeneratedContentElement g)
     {
         _generated.Remove(g);
+        g.BackgroundImages?.Release();
+        if (g.UsesCounters || HasCounterOps(g.Render?.Style)) _countersDirty = true;
         if (g.Render is { } gb)
         {
             if (gb.HasBox)
@@ -185,15 +227,22 @@ public sealed partial class RenderPipeline
     }
 
     /// <summary>
-    /// <c>content</c> 的文字；不生成盒（<c>normal</c>、<c>none</c>、<c>display: none</c>）时为 null。
-    /// 字符串与 <c>attr()</c>（计算值阶段已替换）原样连接；<c>open-quote / close-quote</c> 取 <c>quotes</c> 的第一对（auto 为弯引号）；
-    /// 计数器（未实现计数器作用域）与图像（不支持图像内容）不产生文字。
+    /// <c>content</c> 的文字；不生成盒（<c>normal</c>、<c>none</c>、<c>display: none</c>）时为 null。见 <see cref="ContentText"/>；
+    /// 计数器在这里不产生文字（由计数器阶段按树序求值后替换，RenderPipeline.Counters.cs）。
     /// </summary>
     internal static string? GeneratedText(ComputedStyle ps)
     {
         if (ps.Display == CssDisplay.None) return null;
-        var content = ps.Content;
-        if (content.Kind != CssContentKind.List) return null;
+        if (ps.Content.Kind != CssContentKind.List) return null;
+        return ContentText(ps.Content, ps, null);
+    }
+
+    /// <summary>
+    /// 内容列表的文字：字符串与 <c>attr()</c>（计算值阶段已替换）原样连接；<c>open-quote / close-quote</c> 取 <c>quotes</c> 的第一对（auto 为弯引号）；
+    /// <c>counter() / counters()</c> 经 <paramref name="counters"/> 求值（为 null 时不产生文字）；图像（不支持图像内容）不产生文字。
+    /// </summary>
+    internal static string ContentText(CssContent content, ComputedStyle ps, Func<CssContentItem, string>? counters)
+    {
         var items = content.Items;
         if (items.Count == 1 && items[0].Kind == CssContentItemKind.String) return items[0].Text ?? "";
         var sb = new StringBuilder();
@@ -203,6 +252,10 @@ public sealed partial class RenderPipeline
             {
                 case CssContentItemKind.String:
                     sb.Append(item.Text);
+                    break;
+                case CssContentItemKind.Counter:
+                case CssContentItemKind.Counters:
+                    if (counters is not null) sb.Append(counters(item));
                     break;
                 case CssContentItemKind.OpenQuote:
                 case CssContentItemKind.CloseQuote:
@@ -218,6 +271,16 @@ public sealed partial class RenderPipeline
             if (sb.Length > MaxGeneratedText) break;
         }
         return sb.Length > MaxGeneratedText ? sb.ToString(0, MaxGeneratedText) : sb.ToString();
+    }
+
+    /// <summary>内容列表中是否有 <c>counter() / counters()</c>。</summary>
+    internal static bool UsesCounters(CssContent content)
+    {
+        if (content.Kind != CssContentKind.List) return false;
+        var items = content.Items;
+        for (int i = 0; i < items.Count; i++)
+            if (items[i].Kind is CssContentItemKind.Counter or CssContentItemKind.Counters) return true;
+        return false;
     }
 
     /// <summary>一个伪元素生成文字的长度上限（UTF-16 单元）。</summary>
@@ -317,7 +380,7 @@ public sealed partial class RenderPipeline
             if (gb.Paragraph is null || layoutChange || g.PaintDirty)
             {
                 paragraphs++;
-                var tl = BuildParagraph(gb, out bool empty, out float maxFont);
+                var tl = BuildParagraph(gb, force ? null : gb.Paragraph?.Layout, out bool empty, out float maxFont);
                 if (gb.Paragraph is null) gb.Paragraph = new TextParagraph(tl, empty);
                 else
                 {
@@ -340,15 +403,46 @@ public sealed partial class RenderPipeline
     }
 
     /// <summary>段落中的伪元素文字（原始元素是段落或段落内的行内元素）：以伪元素的样式加进段落。</summary>
-    void AddGeneratedInline(GeneratedContentElement? g, ParagraphBuilder builder)
+    /// <param name="depth">
+    /// 开启行内格式化时（<see cref="_decorateInline"/>）行内的 <c>::before / ::after</c> 是行内盒（起止间距与装饰，第 2 期），
+    /// 命中归属原始元素，这是原始元素在段落中的嵌套深度；为负时（列表标记等）只是样式片段。
+    /// </param>
+    void AddGeneratedInline(GeneratedContentElement? g, ParagraphBuilder builder, int depth = -1)
     {
-        if (g is null || g.Text.Length == 0 || g.Render?.Style is not { } ps) return;
+        if (g is null || g.Render?.Style is not { } ps) return;
+        // 列表标记的图像（list-style-image）：以占位代替文字。行内格式化的匿名段落（_seg）中它是段落开头的第 0 个占位，
+        // 原子行内盒的占位排在它之后（EndSegment 按前导占位记录尺寸，TextParagraph 据此对应原子盒的序号）
+        if (g.Kind == Css.Selectors.PseudoElementKind.Marker)
+        {
+            var mts = _textStyles.Get(ps, 1f, _inlineDecorations.Count > 0 ? _inlineDecorations.Peek() : _paragraphDecoration, _inlineShifts.Count > 0 ? _inlineShifts.Peek() : 0);
+            builder.PushStyle(mts);
+            bool image = TryAddMarkerImage(g, builder);
+            builder.Pop();
+            if (image)
+            {
+                if (ps.FontSize > _maxFontSize) _maxFontSize = ps.FontSize;
+                g.LayoutDirty = g.PaintDirty = false;
+                return;
+            }
+        }
+        if (g.Text.Length == 0) return;
         // 伪元素的装饰叠加在原始元素（及其祖先）传播来的装饰上
         var outer = _inlineDecorations.Count > 0 ? _inlineDecorations.Peek() : _paragraphDecoration;
         float shift = _inlineShifts.Count > 0 ? _inlineShifts.Peek() : 0;
-        builder.PushStyle(_textStyles.Get(ps, 1f, outer, shift));
+        var ts = _textStyles.Get(ps, 1f, outer, shift);
+        int group = -1;
+        // 首字母之前有带文字的伪元素：首字母不再适用（RenderPipeline.FirstLine.cs）
+        if (_letterPending && g.Kind != Css.Selectors.PseudoElementKind.Marker && HasContent(g.Text)) NoteNonTextContent();
+        if (_decorateInline && depth >= 0 && g.Kind is Css.Selectors.PseudoElementKind.Before or Css.Selectors.PseudoElementKind.After)
+        {
+            int deco = PushInlineBox(builder, g, g.Originating, ps, ts, depth, openStart: false);
+            // 伪元素上的 opacity / filter / mix-blend-mode：成组绘制（第 3 期）
+            if (IsInlineEffect(ps)) group = BeginInlineGroup(g, ps, builder.Length, deco);
+        }
+        else builder.PushStyle(ts);
         if (ps.FontSize > _maxFontSize) _maxFontSize = ps.FontSize;
         builder.AddText(g.Text);
+        if (group >= 0) EndInlineGroup(group, builder.Length);
         builder.Pop();
         g.LayoutDirty = g.PaintDirty = false;
     }
@@ -358,18 +452,26 @@ public sealed partial class RenderPipeline
     {
         if (!_pruneGenerated) return;
         _pruneGenerated = false;
+        PruneInlinePseudo();
         var stale = _generatedScratch;
         foreach (var g in _generated)
             if (!g.Originating.IsAttached || !ReferenceEquals(g.Originating.Root, _root)) stale.Add(g);
+        foreach (var m in _markers)
+            if (!m.Originating.IsAttached || !ReferenceEquals(m.Originating.Root, _root)) stale.Add(m);
         foreach (var g in stale)
         {
             _generated.Remove(g);
+            _markers.Remove(g);
             g._root = null;
+            g.BackgroundImages?.Release();
+            g.ListImage?.Release();
+            g.ListImage = null;
             if (g.Render is { } gb) gb.Layout?.Parent?.RemoveChild(gb.Layout);
             if (g.Originating.Render is { } ob && ob.GetView(this) is { } v)
             {
                 if (ReferenceEquals(v.Before, g)) v.Before = null;
                 if (ReferenceEquals(v.After, g)) v.After = null;
+                if (ReferenceEquals(v.Marker, g)) v.Marker = null;
             }
         }
         stale.Clear();
@@ -384,6 +486,24 @@ public sealed partial class RenderPipeline
             || !a.TextDecorationColor.Equals(b.TextDecorationColor) || !a.TextDecorationThickness.Equals(b.TextDecorationThickness));
 
     /// <summary>
+    /// 装饰线的使用颜色变化（<c>currentColor</c> 随 <c>color</c> 变化，计算值不变）：传播到的后代中自己设置了颜色的段落不会因继承而重建，
+    /// 要单独标脏。只在开启行内格式化时检查（关闭时保持原有行为）。
+    /// </summary>
+    static bool DecorationColorChanged(ComputedStyle a, ComputedStyle b) =>
+        a.TextDecorationLine != CssTextDecorationLine.None
+        && !a.ResolveColor(a.TextDecorationColor).Equals(b.ResolveColor(b.TextDecorationColor));
+
+    /// <summary>
+    /// 元素是否开始 / 不再阻断外层装饰的传播（脱离常规流、原子行内盒，见 <see cref="DecorationInfo.Propagated"/>）：
+    /// 后代段落的装饰随之变化。只在开启行内格式化时检查（关闭时保持原有行为）。
+    /// </summary>
+    static bool DecorationBarrierChanged(ComputedStyle a, ComputedStyle b) => BlocksDecoration(a) != BlocksDecoration(b);
+
+    static bool BlocksDecoration(ComputedStyle s) =>
+        s.Position is CssPosition.Absolute or CssPosition.Fixed
+        || s.Display is CssDisplay.InlineBlock or CssDisplay.InlineFlex or CssDisplay.InlineGrid or CssDisplay.InlineTable;
+
+    /// <summary>
     /// 元素的文本装饰变化：它传播到的后代段落（<c>text</c>、<c>span</c>、裸文本）要重建。不进入脱离常规流的后代（装饰不传播给它们）。
     /// </summary>
     static void MarkDecoratedText(Element e)
@@ -393,6 +513,9 @@ public sealed partial class RenderPipeline
         while (stack.Count > 0)
         {
             var x = stack.Pop();
+            // 行内格式化上下文的根（只在开启行内格式化时存在）：自身的行内 ::before / ::after 与 inside 标记也并入匿名段落，
+            // 不在子节点中，标脏容器让它的匿名段落全部重建（内容不变时只换样式）
+            if (x.Render?.Flow is not null) x.MarkDirty(ElementDirtyFlags.Layout);
             var ch = x.Children;
             for (int i = 0; i < ch.Count; i++)
             {

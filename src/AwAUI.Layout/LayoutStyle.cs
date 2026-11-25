@@ -94,10 +94,36 @@ public sealed record LayoutStyle
     /// <summary><c>justify-self</c>（网格项目；flex 项目忽略）。</summary>
     public JustifySelf JustifySelf { get; init; } = JustifySelf.Auto;
 
+    // ---------------- 表格（CSS 2.1 §17、CSS Tables 3；见 LayoutEngine.Table.cs） ----------------
+
+    /// <summary><c>border-spacing</c> 的水平分量（px，表格盒）：相邻列之间以及首末列与表格内边距之间的间距。</summary>
+    public float BorderSpacingX { get; init; }
+    /// <summary><c>border-spacing</c> 的垂直分量（px，表格盒）。</summary>
+    public float BorderSpacingY { get; init; }
+    /// <summary><c>table-layout</c>（表格盒）。</summary>
+    public TableLayout TableLayout { get; init; }
+    /// <summary><c>caption-side</c>（表格标题）。</summary>
+    public CaptionSide CaptionSide { get; init; }
+    /// <summary>单元格的 <c>vertical-align</c>。</summary>
+    public CellVerticalAlign VerticalAlign { get; init; }
+    /// <summary>单元格占的列数（HTML <c>colspan</c>），列与列组占的列数（<c>span</c>）。小于 1 按 1。</summary>
+    public int ColumnSpan { get; init; } = 1;
+    /// <summary>单元格占的行数（HTML <c>rowspan</c>）；0 表示延伸到所在行组的末尾。超出行组的部分被截断。</summary>
+    public int RowSpan { get; init; } = 1;
+
+    /// <summary><c>border-collapse: collapse</c>（表格盒）：单元格之间没有间距，相邻边框按 CSS 2.1 §17.6.2.1 解决冲突后按格线绘制
+    /// （<see cref="LayoutNode.CollapsedBorders"/>）；表格的内边距不生效。</summary>
+    public bool BorderCollapse { get; init; }
+    /// <summary>四条边的边框样式（表格、行组、行、列、列组、单元格）：折叠边框模型的冲突解决用。宽度为 <see cref="Border"/>
+    /// （none / hidden 的宽度应为 0）。</summary>
+    public TableBorderStyles TableBorderStyles { get; init; }
+    /// <summary><c>visibility: collapse</c>（行、行组、列、列组）：该行 / 列不占空间，跨越它的单元格被缩短并裁剪（CSS 2.1 §17.5.5）。</summary>
+    public bool VisibilityCollapse { get; init; }
+
     internal bool IsOutOfFlow => Position is Position.Absolute or Position.Fixed;
 
-    /// <summary><c>width: auto</c> 时不撑满包含块（行内级容器与替换元素），而取 fit-content / 固有宽度。</summary>
-    internal bool IsShrinkToFit => Display is Display.InlineFlex or Display.InlineGrid || IsReplaced;
+    /// <summary><c>width: auto</c> 时不撑满包含块（行内级容器、行内块、表格与替换元素），而取 fit-content / 固有宽度。</summary>
+    internal bool IsShrinkToFit => Display is Display.InlineFlex or Display.InlineGrid or Display.InlineBlock or Display.Table or Display.TableWrapper || IsReplaced;
 
     /// <summary>是否为滚动容器（任一方向 overflow 为 hidden/scroll/auto；clip 不算）。</summary>
     internal bool IsScrollContainer =>

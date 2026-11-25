@@ -1,0 +1,49 @@
+<div class="ex-stack">
+    <Card>
+        <CardHeader>
+            <CardTitle>AI Elements: Conversation &amp; Execution Trace</CardTitle>
+            <CardDescription>First-class Bubble, Message, and Trace primitives built into AwAUI.Shadcn.</CardDescription>
+        </CardHeader>
+        <CardContent Class="ex-stack">
+            <MessageGroup>
+                <Message Align="MessageAlign.End">
+                    <MessageContent>
+                        <Bubble Variant="BubbleVariant.Default" Align="BubbleAlign.End">
+                            <BubbleContent>Redesign samples/ with a shared multi-head Desktop + Browser architecture.</BubbleContent>
+                        </Bubble>
+                    </MessageContent>
+                </Message>
+                <Message Align="MessageAlign.Start">
+                    <MessageAvatar>
+                        <Avatar Size="AvatarSize.Sm"><AvatarFallback>AI</AvatarFallback></Avatar>
+                    </MessageAvatar>
+                    <MessageContent>
+                        <Bubble Variant="BubbleVariant.Secondary" Align="BubbleAlign.Start">
+                            <BubbleContent>Done — ControlCatalog, ShadcnGallery, and WorkspaceApp now share platform-independent .awaui libraries across Desktop and WebAssembly.</BubbleContent>
+                        </Bubble>
+                    </MessageContent>
+                </Message>
+            </MessageGroup>
+
+            <Separator />
+
+            <Trace>
+                <TraceLine Status="TraceStatusKind.Complete">
+                    <TraceStatus Status="TraceStatusKind.Complete" />
+                    <TraceTitle>SingleViewApplicationLifetime</TraceTitle>
+                    <TraceDuration Duration="12 ms" />
+                </TraceLine>
+                <TraceLine Status="TraceStatusKind.Complete">
+                    <TraceStatus Status="TraceStatusKind.Complete" />
+                    <TraceTitle>Compile ControlCatalog.Browser (net10.0-browser)</TraceTitle>
+                    <TraceDuration Duration="3.9 s" />
+                </TraceLine>
+                <TraceLine Status="TraceStatusKind.Running">
+                    <TraceStatus Status="TraceStatusKind.Running" />
+                    <TraceTitle>Verify all gallery pages headless</TraceTitle>
+                    <TraceDuration Duration="..." />
+                </TraceLine>
+            </Trace>
+        </CardContent>
+    </Card>
+</div>

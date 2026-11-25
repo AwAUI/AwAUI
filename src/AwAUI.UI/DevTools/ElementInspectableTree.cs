@@ -209,7 +209,8 @@ internal sealed class ElementInspectableTree : InspectableTree
     {
         var e = Find(nodeId);
         if (e is null || e.IsTextNode) return null;
-        return BoxModelOf(e);
+        // 文字行中的行内元素（开启行内格式化时）：片段之并与逐行片段、起止间距（design/27 P3）
+        return BoxModelOf(e) ?? _pipeline.GetInlineBoxModel(e);
     }
 
     /// <summary>元素的四个盒（窗口坐标，逻辑像素）；没有自己的布局盒（display:none、段落内部的 span、尚未布局）时返回 null。</summary>

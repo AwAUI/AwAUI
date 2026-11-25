@@ -62,7 +62,10 @@ public struct GpuQuadInstance
     /// </summary>
     public Vector4 Clip;
 
-    /// <summary>种类相关参数：阴影种类中 x = 高斯 σ（设备像素）；双点锥形渐变中为 (cd.x, cd.y, r0, dr)。</summary>
+    /// <summary>
+    /// 种类相关参数：阴影种类中 x = 高斯 σ（设备像素）；双点锥形渐变中为 (cd.x, cd.y, r0, dr)；
+    /// 锥形渐变中 xy = (bias, scale)：t = (转数 − bias) · scale，再按扩展模式映射（见 <see cref="QuadPaint.Conic"/>）。
+    /// </summary>
     public Vector4 Extra;
 
     /// <summary>x = <see cref="QuadShape"/>；y = <see cref="QuadPaint"/> | (扩展模式 &lt;&lt; 4) | (不抗锯齿 &lt;&lt; 8)；z = <see cref="QuadShape.Filter"/> 的操作（<see cref="QuadFilterOp"/>），其他形状为 0；w = 0 或 混合模式 + 1（读目标）。</summary>
@@ -140,6 +143,10 @@ public static class QuadPaint
     public const uint Solid = 0;
     public const uint Linear = 1;
     public const uint Radial = 2;
+    /// <summary>
+    /// 锥形渐变。q = (Paint0·(p,1), Paint1·(p,1)) 是以圆心为原点的渐变空间坐标，Paint1.w = 起始角（弧度）；
+    /// 转数 u = ((atan2(q.y, q.x) − 起始角) mod 2π) / 2π ∈ [0, 1)，t = (u − Extra.x) · Extra.y，再按扩展模式映射后查表。
+    /// </summary>
     public const uint Conic = 3;
 
     /// <summary>

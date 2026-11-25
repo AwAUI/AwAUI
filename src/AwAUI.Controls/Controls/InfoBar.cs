@@ -142,7 +142,7 @@ public sealed partial class InfoBar : Control
 static class InfoBarStyles
 {
     internal const string StyleSheet = """
-        @layer aw-infobar-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-infobar) {
             display: flex;
             flex-direction: row;

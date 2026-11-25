@@ -1,0 +1,55 @@
+<div class="ex-stack">
+    <div class="ex-grid-2">
+        <Card>
+            <CardHeader>
+                <CardTitle>Workspace Deployment</CardTitle>
+                <CardDescription>Pure C# UI compiled for Desktop and WebAssembly.</CardDescription>
+            </CardHeader>
+            <CardContent Class="ex-col">
+                <div class="ex-row">
+                    <Avatar Size="AvatarSize.Sm"><AvatarFallback>AL</AvatarFallback></Avatar>
+                    <Avatar Size="AvatarSize.Default"><AvatarFallback>AW</AvatarFallback></Avatar>
+                    <Avatar Size="AvatarSize.Lg"><AvatarFallback>UI</AvatarFallback></Avatar>
+                </div>
+                <Separator />
+                <div class="ex-col">
+                    <text class="ex-muted">Build progress (@_progress.Value.ToString("0")%)</text>
+                    <Progress Value="@_progress.Value" />
+                </div>
+                <div class="ex-row">
+                    <Spinner />
+                    <text class="ex-muted">Syncing shader cache...</text>
+                </div>
+            </CardContent>
+            <CardFooter Class="ex-row">
+                <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" @onclick="() => _progress.Value = Math.Max(0, _progress.Value - 15)">-15%</Button>
+                <Button Size="ButtonSize.Sm" @onclick="() => _progress.Value = Math.Min(100, _progress.Value + 15)">+15%</Button>
+            </CardFooter>
+        </Card>
+
+        <Card>
+            <CardHeader>
+                <CardTitle>Alerts &amp; Skeleton</CardTitle>
+                <CardDescription>Feedback banners and loading placeholders.</CardDescription>
+            </CardHeader>
+            <CardContent Class="ex-stack">
+                <Alert>
+                    <AlertTitle>Heads up</AlertTitle>
+                    <AlertDescription>Every page in this gallery compiles from real .awaui source.</AlertDescription>
+                </Alert>
+                <Alert Variant="AlertVariant.Destructive">
+                    <AlertTitle>Connection interrupted</AlertTitle>
+                    <AlertDescription>Retrying WebSocket transport automatically.</AlertDescription>
+                </Alert>
+                <div class="ex-col">
+                    <Skeleton Class="h-4 w-48" />
+                    <Skeleton Class="h-4 w-64" />
+                </div>
+            </CardContent>
+        </Card>
+    </div>
+</div>
+
+@code {
+    readonly State<double> _progress = new(72);
+}

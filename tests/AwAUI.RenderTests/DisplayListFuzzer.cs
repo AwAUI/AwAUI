@@ -56,7 +56,7 @@ public sealed class DisplayListFuzzer
             1 => new LinearGradientBrush(new Point(Pos(), Pos()), new Point(Pos(), Pos()), stops, spread, m),
             2 when _rng.Next(2) == 0 => new RadialGradientBrush(new Point(Pos(), Pos()), F(80), stops, spread, m),
             2 => new RadialGradientBrush(new Point(Pos(), Pos()), F(80), new Point(Pos(), Pos()), F(40), stops, spread, m),   // 带焦点
-            _ => new ConicGradientBrush(new Point(Pos(), Pos()), F(7), stops, m),
+            _ => new ConicGradientBrush(new Point(Pos(), Pos()), F(7), stops, spread, stops[0].Offset - 0.5f, stops[0].Offset + 0.25f, m),
         };
     }
 

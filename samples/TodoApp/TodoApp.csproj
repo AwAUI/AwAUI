@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    入门进阶示例（对应 design/12 与 design/14）：
+    展示 State<T> / Computed<T>、@bind、@foreach + @key、代码隐藏（.awaui.cs）、
+    作用域样式（.awaui.css）、.awaui 与纯 C# 组件混用，以及 F12 DevToolsPanel。
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>TodoApp</RootNamespace>
+    <AwAUIUseDesktop>true</AwAUIUseDesktop>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RepoRoot)src/AwAUI/AwAUI.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.DevTools/AwAUI.DevTools.csproj" />
+  </ItemGroup>
+</Project>

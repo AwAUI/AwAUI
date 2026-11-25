@@ -118,7 +118,7 @@ public sealed partial class ProgressRing : Control
 static class ProgressRingStyles
 {
     internal const string StyleSheet = """
-        @layer aw-progress-ring-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-progress-ring) {
             display: inline-flex;
             flex-direction: row;

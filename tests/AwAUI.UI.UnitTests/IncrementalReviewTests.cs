@@ -5,6 +5,12 @@ namespace AwAUI.UI.UnitTests;
 /// <summary>增量绘制评审发现的问题的回归测试。</summary>
 public class IncrementalReviewTests
 {
+    /// <summary>
+    /// 这些用例不带默认样式表，但按块级盒书写：div 的 display 初始值是 inline，开启行内格式化（design/27）后 inline 元素不承载宽高、
+    /// 不裁剪，所以写明 block，两种模式下含义相同。
+    /// </summary>
+    const string BlockDivs = "div { display: block }";
+
     static bool IsColor(Color c, Color expected) =>
         Math.Abs(c.R - expected.R) < 0.05f && Math.Abs(c.G - expected.G) < 0.05f && Math.Abs(c.B - expected.B) < 0.05f;
 
@@ -21,7 +27,7 @@ public class IncrementalReviewTests
                 Style = "opacity: " + (hidden.Value ? "0" : "1"),
                 Children = [new Div { Id = "box", Style = "width: 40px; height: 40px; background-color: " + color.Value }],
             },
-        }, defaultSheet: false);
+        }, BlockDivs, defaultSheet: false);
         hidden.Value = true;
         h.Frame();
         color.Value = "#0000ff";
@@ -52,7 +58,7 @@ public class IncrementalReviewTests
                     },
                 ],
             },
-        }, width: 100, height: 100, defaultSheet: false);
+        }, BlockDivs, width: 100, height: 100, defaultSheet: false);
         offset.Value = 500;
         h.Frame();
         color.Value = "#0000ff";
@@ -94,7 +100,7 @@ public class IncrementalReviewTests
                     },
                 ],
             },
-        }, defaultSheet: false);
+        }, BlockDivs, defaultSheet: false);
         clip.Value = true;
         h.Frame();
         color.Value = "#0000ff";

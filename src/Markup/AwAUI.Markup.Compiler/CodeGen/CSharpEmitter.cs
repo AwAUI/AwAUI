@@ -155,6 +155,7 @@ public static class CSharpEmitter
         readonly ImportScope _scope;
         HashSet<string> _stateTargets = new(StringComparer.Ordinal);
         readonly List<string> _svgFields = new();
+        readonly List<(string Source, string Result, string ArgsType)> _handlerFields = new();
         int _indent;
         int _counter;
         bool _scoped;
@@ -372,6 +373,18 @@ public static class CSharpEmitter
                 if (styleScope != null) Line("protected override string ScopedStyleSheet => StyleSheetSource;");
                 if (globalCss != null) Line("protected override string GlobalStyleSheet => GlobalStyleSheetSource;");
                 Raw("#pragma warning restore 0108");
+            }
+            if (_handlerFields.Count > 0)
+            {
+                // 事件处理器缓存（每个 @onxxx 发射点一对）：不参与可空分析，也不出现在 IntelliSense 中
+                Line("");
+                if (_options.EmitNullableRestore) Raw("#nullable disable");
+                foreach (var (source, result, argsType) in _handlerFields)
+                {
+                    Line($"[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)] private global::System.Delegate {source};");
+                    Line($"[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)] private global::System.Action<{UI}{argsType}> {result};");
+                }
+                if (_options.EmitNullableRestore) Raw("#nullable restore");
             }
             if (_svgFields.Count > 0)
             {
@@ -1112,7 +1125,7 @@ public static class CSharpEmitter
                             $"事件 @{a.Name} 尚未被运行时（AwAUI.UI）实现：<{intrinsic}> 上没有对应的处理器属性");
                     return; // 未知事件：AW4003 已报告
                 }
-                Mapped($"{v}.{evt.Member} = {UI}EventHandlers.Wrap<{UI}{evt.ArgsType}>(", code.Text, code.Offset, ");", a.Span.Start);
+                Mapped($"{v}.{evt.Member} = {UI}EventHandlers.Wrap<{UI}{evt.ArgsType}>({HandlerCacheArgs(evt.ArgsType)}", code.Text, code.Offset, ");", a.Span.Start);
                 return;
             }
 
@@ -1123,7 +1136,7 @@ public static class CSharpEmitter
             string? args = prop != null ? RuntimeElements.EventArgsOfHandlerType(prop.TypeName) : known?.ArgsType;
             if (prop != null && prop.TypeName == null) args = known?.ArgsType;
             if (args != null)
-                Mapped($"{v}.{member} = {UI}EventHandlers.Wrap<{UI}{args}>(", code.Text, code.Offset, ");", a.Span.Start);
+                Mapped($"{v}.{member} = {UI}EventHandlers.Wrap<{UI}{args}>({HandlerCacheArgs(args)}", code.Text, code.Offset, ");", a.Span.Start);
             else
                 Mapped($"{v}.{member} = ", code.Text, code.Offset, ";", a.Span.Start);
         }
@@ -1250,6 +1263,18 @@ public static class CSharpEmitter
         // ------------------------------------------------------------ 输出工具
 
         string Next(string prefix) => prefix + (_counter++).ToString(CultureInfo.InvariantCulture);
+
+        /// <summary>
+        /// 事件处理器的缓存字段（见 <c>EventHandlers.Wrap(handler, ref lastSource, ref lastResult)</c>）：每个发射点一对实例字段，
+        /// 源处理器与上次相等时复用上次的包装，避免每次 Build 都分配包装闭包。返回调用开头的两个 ref 参数。
+        /// </summary>
+        string HandlerCacheArgs(string argsType)
+        {
+            string id = _handlerFields.Count.ToString(CultureInfo.InvariantCulture);
+            string source = "__hs" + id, result = "__hr" + id;
+            _handlerFields.Add((source, result, argsType));
+            return $"ref {source}, ref {result}, ";
+        }
 
         void Line(string text)
         {

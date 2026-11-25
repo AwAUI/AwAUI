@@ -210,6 +210,9 @@ internal sealed class CompiledRule
     /// <summary>所在的 <c>@container</c> 条件链；没有为 null。</summary>
     public ContainerGate? Container;
 
+    /// <summary>所在的 <c>@scope</c>（可嵌套）；没有为 null。</summary>
+    public ScopeGate? Scope;
+
     /// <summary>全局出现顺序（跨样式表）。</summary>
     public int Order;
 }

@@ -143,6 +143,7 @@ internal sealed class GradientLutCache
     Entry? _head, _tail;
     GradientBrush? _lastBrush;
     Vector4[]? _lastLut;
+    StopsKey _lastKey;
 
     public GradientLutCache(int maxEntries = DefaultMaxEntries) => _maxEntries = Math.Max(1, maxEntries);
 
@@ -152,9 +153,16 @@ internal sealed class GradientLutCache
     public long Builds { get; private set; }
 
     /// <summary>画刷的查找表。返回的数组不可修改（可能被其他画刷共享）。</summary>
-    public Vector4[] Get(GradientBrush brush)
+    public Vector4[] Get(GradientBrush brush) => Get(brush, out _);
+
+    /// <summary>画刷的查找表，同时返回按内容冻结的色标键（渐变行缓存直接复用，避免每帧再复制一份色标）。</summary>
+    public Vector4[] Get(GradientBrush brush, out StopsKey key)
     {
-        if (ReferenceEquals(brush, _lastBrush)) return _lastLut!;
+        if (ReferenceEquals(brush, _lastBrush))
+        {
+            key = _lastKey;
+            return _lastLut!;
+        }
         var probe = new StopsKey(brush.Stops);
         if (_map.TryGetValue(probe, out var e))
         {
@@ -176,6 +184,8 @@ internal sealed class GradientLutCache
         }
         _lastBrush = brush;
         _lastLut = e.Lut;
+        _lastKey = e.Key;
+        key = e.Key;
         return e.Lut;
     }
 

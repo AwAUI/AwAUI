@@ -38,6 +38,66 @@ public class ShadowCacheTests
         Assert.Equal(1, shadows.CacheHits);
     }
 
+    static BoxShadowCmd At(BoxShadowCmd c, float x, float y)
+    {
+        c.Shape = new RoundRect(new Rect(x, y, c.Shape.Rect.Width, c.Shape.Rect.Height), 16);
+        return c;
+    }
+
+    [Theory]
+    [InlineData(false, 1f)]
+    [InlineData(true, 1f)]
+    [InlineData(false, 2f)]
+    [InlineData(false, 0.5f)]
+    public void Shadows_of_the_same_shape_at_different_positions_share_one_mask(bool inset, float scale)
+    {
+        var ctm = Matrix3x2.CreateScale(scale);
+        var window = new PixelRect(0, 0, (int)(400 * scale), (int)(600 * scale));
+        var a = At(Shadow(inset: inset), 100, 100);
+        var b = At(Shadow(inset: inset), 100, 340);   // 同一列表中下方的卡片
+        var shared = Create();
+        Assert.True(shared.Compute(a, ctm, window, window, out var ma, out var ra, out _));
+        Assert.True(shared.Compute(b, ctm, window, window, out var mb, out var rb, out var ob));
+        Assert.Same(ma, mb);
+        Assert.Equal(1, shared.CacheHits);
+        Assert.Equal(rb.Width, ra.Width);
+
+        // 与单独计算（新的光栅器、没有缓存）逐位相同：结果不取决于渲染顺序
+        Assert.True(Create().Compute(b, ctm, window, window, out var fresh, out var freshRect, out var freshOut));
+        Assert.Equal(freshOut, ob);
+        for (int y = ob.Y; y < ob.Bottom; y++)
+        for (int x = ob.X; x < ob.Right; x++)
+            Assert.Equal(fresh[(y - freshRect.Y) * freshRect.Width + (x - freshRect.X)], mb[(y - rb.Y) * rb.Width + (x - rb.X)]);
+    }
+
+    [Fact]
+    public void Large_blur_with_downsampling_is_shared_across_positions()
+    {
+        var window = new PixelRect(0, 0, 1200, 1600);
+        var a = At(Shadow(blur: 120), 300, 300);
+        var b = At(Shadow(blur: 120), 300, 900);
+        var shared = Create();
+        Assert.True(shared.Compute(a, Matrix3x2.Identity, window, window, out var ma, out _, out _));
+        Assert.True(shared.Compute(b, Matrix3x2.Identity, window, window, out var mb, out var rb, out var ob));
+        Assert.Same(ma, mb);
+        Assert.True(Create().Compute(b, Matrix3x2.Identity, window, window, out var fresh, out var freshRect, out _));
+        for (int y = ob.Y; y < ob.Bottom; y++)
+        for (int x = ob.X; x < ob.Right; x++)
+            Assert.Equal(fresh[(y - freshRect.Y) * freshRect.Width + (x - freshRect.X)], mb[(y - rb.Y) * rb.Width + (x - rb.X)]);
+    }
+
+    [Fact]
+    public void Shadows_crossing_the_window_edge_are_computed_in_place()
+    {
+        var shared = Create();
+        var inside = At(Shadow(), 80, 60);
+        var edge = At(Shadow(), 300, 60);   // 阴影范围越过窗口右缘（窗口宽 400）
+        Assert.True(shared.Compute(inside, Matrix3x2.Identity, Window, Window, out var mi, out _, out _));
+        Assert.True(shared.Compute(edge, Matrix3x2.Identity, Window, Window, out var me, out _, out _));
+        Assert.NotSame(mi, me);
+        Assert.Equal(0, shared.CacheHits);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -63,22 +123,22 @@ public class ShadowCacheTests
     }
 
     [Fact]
-    public void Larger_request_and_different_geometry_miss()
+    public void Partial_request_caches_the_whole_shadow_and_different_geometry_misses()
     {
         var shadows = Create();
         var clip = new PixelRect(60, 40, 90, 70);
         Assert.True(shadows.Compute(Shadow(), Matrix3x2.Identity, clip, Window, out var small, out _, out _));
-        // 缓存的只是一个角：整个阴影要重新计算，并取代旧项
+        // 阴影完整位于窗口内：即使只请求一个角，规范计算也一次算出整个阴影，随后的完整请求直接命中
         Assert.True(shadows.Compute(Shadow(), Matrix3x2.Identity, Window, Window, out var full, out _, out _));
-        Assert.NotSame(small, full);
-        Assert.Equal(0, shadows.CacheHits);
+        Assert.Same(small, full);
+        Assert.Equal(1, shadows.CacheHits);
         Assert.Equal(full.Length, shadows.CachedFloats);
 
         Assert.True(shadows.Compute(Shadow(blur: 12), Matrix3x2.Identity, Window, Window, out var other, out _, out _));
         Assert.NotSame(full, other);
         Assert.True(shadows.Compute(Shadow(), Matrix3x2.CreateScale(2), Window, Window, out var scaled, out _, out _));
         Assert.NotSame(full, scaled);
-        Assert.Equal(0, shadows.CacheHits);
+        Assert.Equal(1, shadows.CacheHits);
     }
 
     [Fact]
@@ -90,5 +150,82 @@ public class ShadowCacheTests
             Assert.True(shadows.Compute(Shadow(blur: 10 + i), Matrix3x2.Identity, Window, Window, out _, out _, out _));
             Assert.InRange(shadows.CachedFloats, 0, ShadowRasterizer.MaxCachedFloats);
         }
+    }
+
+    [Fact]
+    public void Transparent_box_shadows_are_skipped_without_polluting_cache()
+    {
+        var dc = new DrawingContext();
+        var shape = new RoundRect(new Rect(30, 30, 160, 100), 12);
+        dc.DrawBoxShadow(shape, new BoxShadow(0, 0, 0, 0, Color.Transparent));
+        dc.DrawBoxShadow(shape, new BoxShadow(0, 6, 12, 0, new Color(0, 0, 0, 0)));
+        dc.DrawBoxShadow(shape, new BoxShadow(0, 4, 8, 0, new Color(0, 0, 0, 0), inset: true));
+        var dl = dc.Finish();
+        using var backend = new AwAUI.Render.SoftwareRenderBackend { RasterThreads = 1 };
+        using var target = (AwAUI.Render.BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(240, 180), 1.0);
+        target.Render(dl, new RenderOptions(Color.White));
+        Assert.Equal(0, target.LastFrameStats.RasterizedPixels);
+        Assert.Equal(Color.White, target.Bitmap.GetPixel(30, 30));
+    }
+
+    [Theory]
+    [InlineData(1f, 3f, 0f, 1f, 0f)]
+    [InlineData(2f, 3f, 0f, 1f, 0f)]
+    [InlineData(2f, 15f, 0f, 10f, -3f)]
+    [InlineData(1.5f, 6f, 2f, 4f, 2f)]
+    public void Nine_slice_outer_shadow_matches_full_raster_and_shares_cache_across_sizes(float scale, float blur, float ox, float oy, float spread)
+    {
+        var dc = new DrawingContext();
+        dc.DrawBoxShadow(new RoundRect(new Rect(30, 30, 420, 180), 12), new BoxShadow(ox, oy, blur, spread, Color.Parse("#00000040")));
+        var dl = dc.Finish();
+        int pw = (int)(500 * scale), ph = (int)(260 * scale);
+        Bitmap nine, full;
+        using (var sw = new AwAUI.Render.SoftwareRenderBackend { RasterThreads = 1 })
+        using (var t = (AwAUI.Render.BitmapRenderTarget)sw.CreateOffscreenTarget(new PixelSize(pw, ph), scale))
+        {
+            t.Render(dl, new RenderOptions(Color.White));
+            nine = new Bitmap(t.Bitmap.Size);
+            t.Bitmap.CopyTo(nine);
+        }
+        try
+        {
+            // WorkPixelsOverride 非空时走原始完整路径，验证九宫格输出与完整光栅误差在 1/255 以内
+            ShadowRasterizer.WorkPixelsOverride = long.MaxValue;
+            using var sw = new AwAUI.Render.SoftwareRenderBackend { RasterThreads = 1 };
+            using var t = (AwAUI.Render.BitmapRenderTarget)sw.CreateOffscreenTarget(new PixelSize(pw, ph), scale);
+            t.Render(dl, new RenderOptions(Color.White));
+            full = new Bitmap(t.Bitmap.Size);
+            t.Bitmap.CopyTo(full);
+        }
+        finally
+        {
+            ShadowRasterizer.WorkPixelsOverride = null;
+        }
+        using (nine)
+        using (full)
+        {
+            int worst = 0;
+            for (int y = 0; y < ph; y++)
+            for (int x = 0; x < pw; x++)
+            {
+                var a = nine.GetPixel(x, y);
+                var b = full.GetPixel(x, y);
+                worst = Math.Max(worst, (int)Math.Round(Math.Max(Math.Max(Math.Abs(a.R - b.R), Math.Abs(a.G - b.G)), Math.Abs(a.B - b.B)) * 255));
+            }
+            Assert.True(worst <= 1, $"scale={scale} blur={blur}: max channel diff {worst}");
+        }
+
+        // 不同尺寸的卡片共享同一份九宫格阴影缓存（包含 scale=1.5 非整数缩放与 k>1 降采样模糊）
+        var sr = Create();
+        var win = new PixelRect(0, 0, (int)(1200 * scale), (int)(800 * scale));
+        var ctm = Matrix3x2.CreateScale(scale);
+        var cardA = new BoxShadowCmd { Shape = new RoundRect(new Rect(40, 40, 600, 300), 12), OffsetX = ox, OffsetY = oy, Blur = blur, Spread = spread, Color = Color.Parse("#000000ff"), Inset = 0 };
+        var cardB = new BoxShadowCmd { Shape = new RoundRect(new Rect(40, 40, 820, 420), 12), OffsetX = ox, OffsetY = oy, Blur = blur, Spread = spread, Color = Color.Parse("#000000ff"), Inset = 0 };
+        Assert.True(sr.ComputePatch(cardA, ctm, win, win, out var pA));
+        Assert.True(pA.IsNineSlice);
+        Assert.True(sr.ComputePatch(cardB, ctm, win, win, out var pB));
+        Assert.True(pB.IsNineSlice);
+        Assert.Same(pA.Mask, pB.Mask);
+        Assert.Equal(1, sr.CacheHits);
     }
 }

@@ -71,8 +71,10 @@ public readonly struct RenderOptions
     public PixelRect? Damage { get; }
 
     /// <summary>
-    /// 受损区域的精确分解（设备像素，均在 <see cref="Damage"/> 之内）。纯滚动帧的损伤是「新露出的条带 + 滚动条条带」，
-    /// 它们的包围盒是整个视口，所以支持多矩形的后端应按这些矩形分别重画；不支持的后端退回按 <see cref="Damage"/> 重画。
+    /// 受损区域的精确分解（设备像素，均在 <see cref="Damage"/> 之内）：若干互不相连的小区域，例如纯滚动帧的
+    /// 「新露出的条带 + 滚动条条带」，或两段相隔较远的行（旧的选中行与新的选中行）。它们的包围盒可能远大于各矩形之和，
+    /// 所以支持多矩形的后端应按这些矩形分别清屏与重画（结果与按包围盒重画逐字节相同）；不支持的后端退回按
+    /// <see cref="Damage"/> 重画。为 null 或空表示按 <see cref="Damage"/> 重画。
     /// </summary>
     public IReadOnlyList<PixelRect>? DamageRects { get; }
 

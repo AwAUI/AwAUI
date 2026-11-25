@@ -1,0 +1,139 @@
+<div class="ws-page">
+    <div class="ws-page-head">
+        <div class="ws-col">
+            <text class="ws-page-title">Projects</text>
+            <text class="ws-page-sub">Search, sort, create validated records, and trigger Sonner feedback.</text>
+        </div>
+
+        <Dialog Open="@_dialogOpen.Value" OnOpenChange="OnDialogOpenChange">
+            <DialogTrigger AsChild>
+                <Button id="ws-new-project">New project</Button>
+            </DialogTrigger>
+            <DialogContent>
+                <DialogHeader>
+                    <DialogTitle>Create project</DialogTitle>
+                    <DialogDescription>Add a new workstream to Northwind Workspace.</DialogDescription>
+                </DialogHeader>
+                <div class="ws-col">
+                    <Label For="proj-name">Project name</Label>
+                    <Input Id="proj-name" Value="@_newName.Value" ValueChanged="v => _newName.Value = v ?? string.Empty" Placeholder="e.g. Wayland Backend" />
+                    @if (_error.Value is { Length: > 0 } err)
+                    {
+                        <text class="proj-error" id="proj-error">@err</text>
+                    }
+                    <Label For="proj-owner">Owner</Label>
+                    <Input Id="proj-owner" Value="@_newOwner.Value" ValueChanged="v => _newOwner.Value = v ?? string.Empty" Placeholder="e.g. Alex Rivera" />
+                </div>
+                <DialogFooter>
+                    <Button Variant="ButtonVariant.Outline" @onclick="() => _dialogOpen.Value = false">Cancel</Button>
+                    <Button id="ws-create-project" @onclick="CreateProject">Create project</Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    </div>
+
+    <Card>
+        <CardContent Class="proj-table-wrap">
+            @(BuildProjectsTable())
+        </CardContent>
+    </Card>
+</div>
+
+@code {
+    public IReadOnlyList<ProjectRecord> Projects { get; set; } = Array.Empty<ProjectRecord>();
+    public Action<ProjectRecord>? OnAddProject { get; set; }
+    public Action<string>? OnDeleteProject { get; set; }
+    public ToastStore? Toasts { get; set; }
+
+    readonly State<bool> _dialogOpen = new(false);
+    readonly State<string> _newName = new("");
+    readonly State<string> _newOwner = new("Alex Rivera");
+    readonly State<string> _error = new("");
+
+    void OnDialogOpenChange(bool open)
+    {
+        _dialogOpen.Value = open;
+        if (open) _error.Value = "";
+    }
+
+    void CreateProject()
+    {
+        string name = _newName.Value.Trim();
+        if (name.Length == 0)
+        {
+            _error.Value = "Give the project a name.";
+            Toasts?.Show(new ToastOptions
+            {
+                Title = "Check the form",
+                Description = "Project name is required.",
+                Variant = ToastVariant.Warning,
+            });
+            return;
+        }
+
+        string owner = string.IsNullOrWhiteSpace(_newOwner.Value) ? "Unassigned" : _newOwner.Value.Trim();
+        var record = new ProjectRecord("p-" + Guid.NewGuid().ToString("N")[..6], name, owner, "Planning", 10, "Desktop + Web");
+        OnAddProject?.Invoke(record);
+        _newName.Value = "";
+        _error.Value = "";
+        _dialogOpen.Value = false;
+        Toasts?.Show(new ToastOptions
+        {
+            Title = "Project created",
+            Description = record.Name,
+            Variant = ToastVariant.Success,
+        });
+    }
+
+    void Delete(ProjectRecord record)
+    {
+        OnDeleteProject?.Invoke(record.Id);
+        Toasts?.Show(new ToastOptions
+        {
+            Title = "Project deleted",
+            Description = record.Name,
+            Variant = ToastVariant.Info,
+        });
+    }
+
+    static readonly Func<ProjectRecord, string> s_rowKey = static p => p.Id;
+    DataTableColumn<ProjectRecord>[]? _columns;
+
+    Node BuildProjectsTable() => new DataTable<ProjectRecord>
+    {
+        Rows = Projects,
+        RowKey = s_rowKey,
+        PageSize = 6,
+        FilterPlaceholder = "Search projects...",
+        Columns = _columns ??=
+        [
+            new DataTableColumn<ProjectRecord> { Key = "name", Header = "Project", Value = static p => p.Name },
+            new DataTableColumn<ProjectRecord> { Key = "owner", Header = "Owner", Value = static p => p.Owner },
+            new DataTableColumn<ProjectRecord> { Key = "target", Header = "Target", Value = static p => p.Target },
+            new DataTableColumn<ProjectRecord> { Key = "status", Header = "Status", Value = static p => p.Status },
+            new DataTableColumn<ProjectRecord>
+            {
+                Key = "actions",
+                Header = "",
+                Cell = p => new AwAUI.Shadcn.Button
+                {
+                    Variant = ButtonVariant.Ghost,
+                    Size = ButtonSize.Xs,
+                    OnClick = _ => Delete(p),
+                    Children = ["Delete"],
+                },
+            },
+        ],
+    };
+}
+
+<style>
+    .proj-table-wrap {
+        padding-top: 16px;
+    }
+
+    .proj-error {
+        font-size: 12px;
+        color: var(--destructive);
+    }
+</style>

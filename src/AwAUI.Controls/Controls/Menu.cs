@@ -516,7 +516,7 @@ public sealed partial class MenuItem : Control
 internal static class MenuStyles
 {
     internal const string StyleSheet = """
-        @layer aw-menu-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-menu) {
             display: flex;
             flex-direction: row;

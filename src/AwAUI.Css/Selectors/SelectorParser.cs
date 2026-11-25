@@ -184,8 +184,9 @@ public static class SelectorParser
             }
             else if (relative && (leading is not null || !containsNesting))
             {
-                // 嵌套规则：不含 & 或以组合器开头的选择器前补隐式的 &
-                compounds.Insert(0, new CompoundSelector(new SimpleSelector[] { new NestingSelector(_parent) }, null,
+                // 嵌套规则：不含 & 或以组合器开头的选择器前补隐式的 &；@scope 规则体中补零特异性的 :where(:scope)（CSS Cascade 6 §2.5.2）
+                SimpleSelector anchor = _parent is { IsScopeRoot: true } ? ScopeRootSelector.Implicit : new NestingSelector(_parent);
+                compounds.Insert(0, new CompoundSelector(new SimpleSelector[] { anchor }, null,
                     CompoundSelector.NoSelectors, isImplicit: true));
                 combinators.Insert(0, leading ?? Combinator.Descendant);
                 implicitNesting = true;
@@ -487,6 +488,8 @@ public static class SelectorParser
             {
                 string lower = CssSerializer.ToAsciiLower(id.Value);
                 var pc = KeywordPseudoClass(lower);
+                // @scope 规则体中含 :scope 的选择器与含 & 的一样不再补隐式前缀
+                if (pc == PseudoClass.Scope && _parent is { IsScopeRoot: true }) _nestingCount++;
                 if (pc is not null) return new PseudoClassSelector(pc.Value);
                 switch (lower)
                 {

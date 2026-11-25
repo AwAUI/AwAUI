@@ -1,4 +1,5 @@
-@layer aw-fluent-tokens, aw-fluent-controls;
+/* Order: Tailwind resets (theme, base) < control defaults < Fluent theme < components/utilities. */
+@layer theme, base, aw-controls-defaults, aw-fluent-tokens, aw-fluent-controls, components, utilities;
 
 @layer aw-fluent-tokens {
   :root[data-aw-fluent] {
@@ -764,6 +765,17 @@
     opacity: 1;
     color: var(--aw-disabled-text);
   }
+  :where(:root[data-aw-fluent]) .aw-split-button > [part="primary"] {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+  :where(:root[data-aw-fluent]) .aw-split-button > [part="toggle"] {
+    min-width: 26px;
+    padding: 0 6px;
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+    border-inline-start-width: 0;
+  }
   :where(:root[data-aw-fluent]) .aw-split-button > [part="toggle"] > [part="indicator"] {
     border-color: currentColor;
   }
@@ -1079,11 +1091,12 @@
     min-height: 32px;
     border: 1px solid transparent;
     border-radius: var(--aw-radius);
+    outline: none;
     background-color: transparent;
     color: var(--aw-text);
     font: inherit;
   }
-  :where(:root[data-aw-fluent]) .aw-calendar [part="day"]:not([aria-disabled="true"]):hover {
+  :where(:root[data-aw-fluent]) .aw-calendar [part="day"]:not([aria-disabled="true"]):not([data-selected="true"]):hover {
     background-color: var(--aw-control-hover);
   }
   :where(:root[data-aw-fluent]) .aw-calendar [part="day"]:focus-visible {
@@ -1103,11 +1116,19 @@
     background-color: var(--aw-accent);
     color: var(--aw-accent-text);
   }
+  :where(:root[data-aw-fluent]) .aw-calendar [part="day"][data-selected="true"]:not([aria-disabled="true"]):hover {
+    border-color: var(--aw-accent-hover);
+    background-color: var(--aw-accent-hover);
+  }
   /* 范围选择用强调色淡底表示区间，端点同样清晰可辨。 */
   :where(:root[data-aw-fluent]) .aw-calendar[data-selection-mode="range"] [part="day"][data-selected="true"] {
     border-color: var(--aw-accent);
     background-color: color-mix(in srgb, var(--aw-accent) 30%, var(--aw-surface));
     color: var(--aw-text);
+  }
+  :where(:root[data-aw-fluent]) .aw-calendar[data-selection-mode="range"] [part="day"][data-selected="true"]:not([aria-disabled="true"]):hover {
+    border-color: var(--aw-accent);
+    background-color: color-mix(in srgb, var(--aw-accent) 40%, var(--aw-surface));
   }
   :where(:root[data-aw-fluent]) .aw-calendar [part="day"][aria-disabled="true"],
   :where(:root[data-aw-fluent]) .aw-calendar [part="day"][data-selected="true"][aria-disabled="true"] {
@@ -1203,12 +1224,15 @@
     border-radius: 3px;
     color: var(--aw-text);
   }
-  :where(:root[data-aw-fluent]) :is(.aw-date-picker, .aw-time-picker) [part="option"]:hover {
+  :where(:root[data-aw-fluent]) :is(.aw-date-picker, .aw-time-picker) [part="option"]:not(:disabled):hover {
     background-color: var(--aw-control-hover);
   }
   :where(:root[data-aw-fluent]) :is(.aw-date-picker, .aw-time-picker) [part="option"][data-selected] {
     background-color: var(--aw-accent);
     color: var(--aw-accent-text);
+  }
+  :where(:root[data-aw-fluent]) :is(.aw-date-picker, .aw-time-picker) [part="option"][data-selected]:not(:disabled):hover {
+    background-color: var(--aw-accent-hover);
   }
   :where(:root[data-aw-fluent]) :is(.aw-date-picker, .aw-time-picker) [part="option"]:focus-visible {
     outline: 2px solid var(--aw-focus);
@@ -1218,6 +1242,10 @@
     color: var(--aw-disabled-text);
   }
   :where(:root[data-aw-fluent]) :is(.aw-date-picker, .aw-time-picker)[data-disabled] [part="option"] {
+    color: var(--aw-disabled-text);
+  }
+  :where(:root[data-aw-fluent]) :is(.aw-date-picker, .aw-time-picker)[data-disabled] [part="option"][data-selected] {
+    background-color: var(--aw-disabled-surface);
     color: var(--aw-disabled-text);
   }
 

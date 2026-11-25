@@ -1,0 +1,75 @@
+<div class="catalog-shell">
+    <div class="catalog-sidebar" role="navigation" aria-label="Control categories">
+        <div class="catalog-brand">
+            <text class="catalog-brand-title">Control Catalog</text>
+            <text class="catalog-brand-sub">AwAUI.Controls · Fluent Theme</text>
+        </div>
+
+        <div class="catalog-nav">
+            @foreach (var page in CatalogPages.All)
+            {
+                <Button @key="page.Id"
+                        id="@("nav-" + page.Id)"
+                        class="@(ActivePageId == page.Id ? "nav-item is-active" : "nav-item")"
+                        @onclick="() => SelectPage(page.Id)">
+                    @page.Title
+                </Button>
+            }
+        </div>
+
+        <div class="catalog-controls">
+            <text class="section-label">Appearance</text>
+            <Button id="theme-cycle" @onclick="CycleTheme">Theme: @ThemeLabel</Button>
+            <CheckBox id="compact-toggle" IsChecked="@IsCompact" IsCheckedChanged="SetCompact">Compact density</CheckBox>
+        </div>
+    </div>
+
+    <div class="catalog-main">
+        <div class="catalog-header">
+            <div class="catalog-header-copy">
+                <text class="page-title" id="page-title">@CurrentPage.Title</text>
+                <text class="page-desc">@CurrentPage.Description</text>
+            </div>
+            <text class="theme-pill">@ThemeLabel · @(IsCompact ? "Compact" : "Standard")</text>
+        </div>
+
+        <div class="catalog-body" id="catalog-body">
+            @if (ActivePageId == "buttons")
+            {
+                <ButtonsPage />
+            }
+            else if (ActivePageId == "inputs")
+            {
+                <InputsPage />
+            }
+            else if (ActivePageId == "selection")
+            {
+                <SelectionPage />
+            }
+            else if (ActivePageId == "layout")
+            {
+                <LayoutPage />
+            }
+            else if (ActivePageId == "overlays")
+            {
+                <OverlaysPage />
+            }
+            else if (ActivePageId == "pickers")
+            {
+                <PickersPage />
+            }
+            else if (ActivePageId == "datagrid")
+            {
+                <DataGridPage />
+            }
+            else if (ActivePageId == "mvvm")
+            {
+                <MvvmPage />
+            }
+            else
+            {
+                <ButtonsPage />
+            }
+        </div>
+    </div>
+</div>

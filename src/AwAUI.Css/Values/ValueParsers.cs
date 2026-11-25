@@ -332,7 +332,7 @@ internal static class ValueParsers
         return new ImageListValue(layers.ToArray(), computed);
     }
 
-    /// <summary>&lt;image&gt;：<c>url()</c> 或渐变函数。</summary>
+    /// <summary>&lt;image&gt;：<c>url()</c>、渐变函数或 <c>image-set()</c>。</summary>
     internal static SpecifiedImage? Image(CssComponentValue? v)
     {
         switch (v)
@@ -354,6 +354,8 @@ internal static class ValueParsers
                     case "repeating-radial-gradient": return RadialGradient(f.Arguments, repeating: true);
                     case "conic-gradient": return ConicGradient(f.Arguments, repeating: false);
                     case "repeating-conic-gradient": return ConicGradient(f.Arguments, repeating: true);
+                    case "image-set":
+                    case "-webkit-image-set": return SpecifiedImageSet.Parse(f.Arguments);
                     default: return null;
                 }
             default:

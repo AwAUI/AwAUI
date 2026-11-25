@@ -157,7 +157,7 @@ public class ClipIndependenceTests
                 0 => new LinearGradientBrush(new Point(R(200), R(150)), new Point(R(200), R(150)), stops, spread),
                 1 => new RadialGradientBrush(new Point(R(200), R(150)), 5 + R(100), stops, spread),
                 2 => new RadialGradientBrush(new Point(R(200), R(150)), 20 + R(80), new Point(R(200), R(150)), R(10), stops, spread),
-                3 => new ConicGradientBrush(new Point(R(200), R(150)), R(6), stops),
+                3 => new ConicGradientBrush(new Point(R(200), R(150)), R(6), stops, spread, stops[1].Offset - 0.6f, stops[1].Offset + 0.15f),
                 _ => new SolidColorBrush(Col()),
             };
         }

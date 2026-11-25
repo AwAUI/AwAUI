@@ -9,13 +9,39 @@ public sealed class PathBuilder
     /// <summary>用三次贝塞尔近似四分之一圆弧的控制点系数。</summary>
     internal const float Kappa = 0.5522847498f;
 
-    readonly List<PathVerb> _verbs = new();
-    readonly List<Point> _points = new();
+    // 用数组而不是 List：ToPathShared 可以把数组直接交给 VectorPath（共享视图），避免每条命令复制两份数组。
+    PathVerb[] _verbs = new PathVerb[16];
+    Point[] _points = new Point[32];
+    int _verbCount;
+    int _pointCount;
     Point _current;
     Point _subpathStart;
     bool _hasSubpath;
 
     public FillRule FillRule { get; set; }
+
+    /// <summary>清空内容并保留已分配的缓冲，供下一次构建复用。</summary>
+    public PathBuilder Clear()
+    {
+        _verbCount = 0;
+        _pointCount = 0;
+        _current = default;
+        _subpathStart = default;
+        _hasSubpath = false;
+        return this;
+    }
+
+    void AddVerb(PathVerb verb)
+    {
+        if (_verbCount == _verbs.Length) Array.Resize(ref _verbs, _verbs.Length * 2);
+        _verbs[_verbCount++] = verb;
+    }
+
+    void AddPoint(Point p)
+    {
+        if (_pointCount == _points.Length) Array.Resize(ref _points, _points.Length * 2);
+        _points[_pointCount++] = p;
+    }
 
     public PathBuilder MoveTo(float x, float y) => MoveTo(new Point(x, y));
     public PathBuilder LineTo(float x, float y) => LineTo(new Point(x, y));
@@ -23,12 +49,12 @@ public sealed class PathBuilder
     public PathBuilder MoveTo(Point p)
     {
         // 连续的 MoveTo 只保留最后一个
-        if (_verbs.Count > 0 && _verbs[_verbs.Count - 1] == PathVerb.Move)
-            _points[_points.Count - 1] = p;
+        if (_verbCount > 0 && _verbs[_verbCount - 1] == PathVerb.Move)
+            _points[_pointCount - 1] = p;
         else
         {
-            _verbs.Add(PathVerb.Move);
-            _points.Add(p);
+            AddVerb(PathVerb.Move);
+            AddPoint(p);
         }
         _current = _subpathStart = p;
         _hasSubpath = true;
@@ -43,8 +69,8 @@ public sealed class PathBuilder
     public PathBuilder LineTo(Point p)
     {
         EnsureSubpath();
-        _verbs.Add(PathVerb.Line);
-        _points.Add(p);
+        AddVerb(PathVerb.Line);
+        AddPoint(p);
         _current = p;
         return this;
     }
@@ -52,9 +78,9 @@ public sealed class PathBuilder
     public PathBuilder QuadTo(Point c, Point p)
     {
         EnsureSubpath();
-        _verbs.Add(PathVerb.Quad);
-        _points.Add(c);
-        _points.Add(p);
+        AddVerb(PathVerb.Quad);
+        AddPoint(c);
+        AddPoint(p);
         _current = p;
         return this;
     }
@@ -62,18 +88,18 @@ public sealed class PathBuilder
     public PathBuilder CubicTo(Point c1, Point c2, Point p)
     {
         EnsureSubpath();
-        _verbs.Add(PathVerb.Cubic);
-        _points.Add(c1);
-        _points.Add(c2);
-        _points.Add(p);
+        AddVerb(PathVerb.Cubic);
+        AddPoint(c1);
+        AddPoint(c2);
+        AddPoint(p);
         _current = p;
         return this;
     }
 
     public PathBuilder Close()
     {
-        if (_hasSubpath && _verbs.Count > 0 && _verbs[_verbs.Count - 1] != PathVerb.Close)
-            _verbs.Add(PathVerb.Close);
+        if (_hasSubpath && _verbCount > 0 && _verbs[_verbCount - 1] != PathVerb.Close)
+            AddVerb(PathVerb.Close);
         _current = _subpathStart;
         _hasSubpath = false;
         return this;
@@ -168,13 +194,32 @@ public sealed class PathBuilder
     public VectorPath ToPath()
     {
         // 去掉末尾孤立的 MoveTo
-        var verbs = _verbs.ToArray();
-        var points = _points.ToArray();
-        if (verbs.Length > 0 && verbs[verbs.Length - 1] == PathVerb.Move)
+        int verbs = _verbCount, points = _pointCount;
+        if (verbs > 0 && _verbs[verbs - 1] == PathVerb.Move)
         {
-            Array.Resize(ref verbs, verbs.Length - 1);
-            Array.Resize(ref points, points.Length - 1);
+            verbs--;
+            points--;
         }
-        return new VectorPath(verbs, points, FillRule);
+        var copiedVerbs = new PathVerb[verbs];
+        var copiedPoints = new Point[points];
+        Array.Copy(_verbs, copiedVerbs, verbs);
+        Array.Copy(_points, copiedPoints, points);
+        return new VectorPath(copiedVerbs, verbs, copiedPoints, points, FillRule);
+    }
+
+    /// <summary>
+    /// 返回共享当前缓冲的路径视图（不复制数组）。只在下次修改 / <see cref="Clear"/> 之前有效，
+    /// 供逐命令复用同一个构建器的渲染循环使用。调用方不得保存该路径。
+    /// </summary>
+    public VectorPath ToPathShared()
+    {
+        // 去掉末尾孤立的 MoveTo（只缩短视图长度，不修改缓冲）
+        int verbs = _verbCount, points = _pointCount;
+        if (verbs > 0 && _verbs[verbs - 1] == PathVerb.Move)
+        {
+            verbs--;
+            points--;
+        }
+        return new VectorPath(_verbs, verbs, _points, points, FillRule);
     }
 }

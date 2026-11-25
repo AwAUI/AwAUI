@@ -396,7 +396,7 @@ internal sealed class ElementStyleInspector : StyleInspector
             if (info is not null) result.Inherited.Add(info);
         }
 
-        foreach (var (kind, name) in new[] { (PseudoElementKind.Before, "before"), (PseudoElementKind.After, "after") })
+        foreach (var (kind, name) in s_pseudoElements)
         {
             var rec = Record(e, kind);
             if (rec.MatchedRules.Count == 0) continue;
@@ -408,6 +408,13 @@ internal sealed class ElementStyleInspector : StyleInspector
         }
         return result;
     }
+
+    /// <summary>匹配记录中列出的伪元素：<c>::before / ::after</c>，以及块容器的 <c>::first-line / ::first-letter</c>（design/27 P3）。</summary>
+    static readonly (PseudoElementKind Kind, string Name)[] s_pseudoElements =
+    [
+        (PseudoElementKind.Before, "before"), (PseudoElementKind.After, "after"),
+        (PseudoElementKind.FirstLine, "first-line"), (PseudoElementKind.FirstLetter, "first-letter"),
+    ];
 
     static bool HasInheritedDeclaration(CssRule rule)
     {

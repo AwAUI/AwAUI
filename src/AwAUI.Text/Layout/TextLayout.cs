@@ -109,55 +109,171 @@ public sealed partial class TextLayout
     readonly int[] _unitOfChar;
     readonly Segment[] _segments;
 
-    internal TextLayout(TextEngine engine, ParagraphStyle style, string text, StyleSpan[] spans, PlaceholderRun[] placeholders)
+    internal TextLayout(TextEngine engine, ParagraphStyle style, string text, StyleSpan[] spans, PlaceholderRun[] placeholders,
+        InlineBoxRun[]? boxes = null)
     {
         _engine = engine;
         _style = style;
         _source = text;
         _placeholders = placeholders;
         _spanList = spans;
+        _boxes = boxes ?? Array.Empty<InlineBoxRun>();
         int n = text.Length;
         _text = text.ToCharArray();
 
-        // 样式表（按对象引用去重）
-        var styleIndex = new Dictionary<TextStyle, int>(ReferenceEqualityComparer<TextStyle>.Instance);
-        var styles = new List<StyleInfo>();
-        _strutStyle = CreateStyleInfo(style.TextStyle);
-        var spanStyles = new int[spans.Length];
-        for (int i = 0; i < spans.Length; i++)
+        // 构造期间的临时缓冲（字符样式下标、字符标志、字素边界、分段与片段列表）借自线程内的复用实例，见 BuildScratch
+        var scratch = BuildScratch.Rent();
+        try
         {
-            if (!styleIndex.TryGetValue(spans[i].Style, out int idx))
+            // 样式表（按对象引用去重）。绝大多数段落只有一个样式：此时跳过字典与列表，避免每段的固定开销，各字符的样式下标都是 0
+            // （缓冲已清零，不必逐字符填写）；单样式段落的样式信息与样式表数组在线程内按（文本样式, 行高, 主字型）共享，见 SharedStyles
+            var charStyle = BuildScratch.Take(ref scratch.CharStyle, n);
+            if (spans.Length == 0 || (spans.Length == 1 && ReferenceEquals(spans[0].Style, style.TextStyle)))
+                (_strutStyle, _styles) = SharedStyles(style.TextStyle);
+            else if (spans.Length == 1)
             {
-                idx = styles.Count;
-                styles.Add(ReferenceEquals(spans[i].Style, style.TextStyle) ? _strutStyle : CreateStyleInfo(spans[i].Style));
-                styleIndex.Add(spans[i].Style, idx);
+                _strutStyle = SharedStyles(style.TextStyle).Info;
+                _styles = SharedStyles(spans[0].Style).Array;
             }
-            spanStyles[i] = idx;
+            else
+            {
+                _strutStyle = CreateStyleInfo(style.TextStyle);
+                var spanStyles = new int[spans.Length];
+                var styleIndex = new Dictionary<TextStyle, int>(spans.Length, ReferenceEqualityComparer<TextStyle>.Instance);
+                var styles = new List<StyleInfo>(spans.Length);
+                for (int i = 0; i < spans.Length; i++)
+                {
+                    if (!styleIndex.TryGetValue(spans[i].Style, out int idx))
+                    {
+                        idx = styles.Count;
+                        styles.Add(ReferenceEquals(spans[i].Style, style.TextStyle) ? _strutStyle : CreateStyleInfo(spans[i].Style));
+                        styleIndex.Add(spans[i].Style, idx);
+                    }
+                    spanStyles[i] = idx;
+                }
+                _styles = styles.ToArray();
+                for (int i = 0; i < spans.Length; i++)
+                    for (int j = spans[i].Start; j < spans[i].End; j++) charStyle[j] = spanStyles[i];
+            }
+
+            ComputeVerticalMetrics(_strutStyle, _strutStyle.Primary, out _strutAbove, out _strutBelow);
+            _strutXHeight = _strutStyle.Primary.Metrics.XHeight * _strutStyle.Primary.Metrics.GetScale(_strutStyle.Size);
+
+            var flags = BuildScratch.Take(ref scratch.Flags, n);
+            foreach (var p in placeholders) flags[p.Offset] |= CharFlags.Placeholder;
+
+            ApplyTextTransform(charStyle, flags);
+            ProcessWhiteSpace(flags);
+
+            var graphemes = ComputeGraphemes(scratch);
+            _breaks = ComputeBreaks(graphemes, flags, scratch);
+            _levels = new byte[n];
+            ResolveBidi(out _paraStarts, out _paraLevels);
+            _shapeText = BuildShapeText(flags);
+            _items = Itemize(graphemes, charStyle, flags, scratch.Items);
+            _unitOfChar = new int[n];
+            BuildPiecesAndUnits(graphemes, scratch.Pieces, out _pieces, out _units);
+            AnchorInlineBoxEdges(out _edgeMarks, out _edgeBefore, out _edgeAfter);
+            _segments = BuildSegments();
         }
-        if (styles.Count == 0) styles.Add(_strutStyle);
-        _styles = styles.ToArray();
-        var charStyle = new int[n];
-        for (int i = 0; i < spans.Length; i++)
-            for (int j = spans[i].Start; j < spans[i].End; j++) charStyle[j] = spanStyles[i];
+        finally
+        {
+            BuildScratch.Return(scratch);
+        }
+    }
 
-        ComputeVerticalMetrics(_strutStyle, _strutStyle.Primary, out _strutAbove, out _strutBelow);
-        _strutXHeight = _strutStyle.Primary.Metrics.XHeight * _strutStyle.Primary.Metrics.GetScale(_strutStyle.Size);
+    /// <summary>
+    /// 构造期间的临时缓冲（每线程一份）：字符样式下标、字符标志、字素边界、原始断点，以及分段 / 整形片段的列表只在构造函数内使用，
+    /// 原来每个段落各分配一次，在短段落（列表中的一行文字）的固定开销中占很大比例。借出时线程内的槽位置空，嵌套构造（不会发生，
+    /// 仍按防御处理）时另建一份；超过 <see cref="MaxRetainedLength"/> 的缓冲不归还，避免一个超长段落之后长期占用内存。
+    /// </summary>
+    sealed class BuildScratch
+    {
+        const int MaxRetainedLength = 4096;
 
-        var flags = new CharFlags[n];
-        foreach (var p in placeholders) flags[p.Offset] |= CharFlags.Placeholder;
+        public int[] CharStyle = Array.Empty<int>();
+        public CharFlags[] Flags = Array.Empty<CharFlags>();
+        public int[] Graphemes = Array.Empty<int>();
+        public byte[] RawBreaks = Array.Empty<byte>();
+        public readonly List<Item> Items = new();
+        public readonly List<Piece> Pieces = new();
 
-        ApplyTextTransform(charStyle, flags);
-        ProcessWhiteSpace(flags);
+        [ThreadStatic] static BuildScratch? t_instance;
 
-        var graphemes = ComputeGraphemes();
-        _breaks = ComputeBreaks(graphemes, flags);
-        _levels = new byte[n];
-        ResolveBidi(out _paraStarts, out _paraLevels);
-        _shapeText = BuildShapeText(flags);
-        _items = Itemize(graphemes, charStyle, flags);
-        _unitOfChar = new int[n];
-        BuildPiecesAndUnits(graphemes, out _pieces, out _units);
-        _segments = BuildSegments();
+        public static BuildScratch Rent()
+        {
+            var s = t_instance ?? new BuildScratch();
+            t_instance = null;
+            return s;
+        }
+
+        public static void Return(BuildScratch s)
+        {
+            // List.Clear 对含引用的元素清零（不让缓冲引用字型与整形结果）
+            s.Items.Clear();
+            s.Pieces.Clear();
+            if (s.CharStyle.Length > MaxRetainedLength || s.Graphemes.Length > MaxRetainedLength
+                || s.Items.Capacity > MaxRetainedLength || s.Pieces.Capacity > MaxRetainedLength)
+                return;
+            t_instance = s;
+        }
+
+        /// <summary>长度为 <paramref name="length"/> 的清零缓冲（与新建的数组相同）。</summary>
+        public static Span<T> Take<T>(ref T[] buffer, int length)
+        {
+            if (buffer.Length < length) buffer = new T[Math.Max(length, Math.Min(MaxRetainedLength, buffer.Length * 2))];
+            var span = buffer.AsSpan(0, length);
+            span.Clear();
+            return span;
+        }
+    }
+
+    /// <summary>
+    /// 单样式段落的样式信息（字体匹配结果、画笔、间距与特性）与只含它的样式表数组：同一文本样式在同一行高与主字型下内容完全相同、
+    /// 构造之后不再修改，所以在线程内按引用共享（列表中成百上千行文字原来各持有一份样式信息、画笔与画刷）。
+    /// 主字型每次仍按字体管理器重新匹配并参与比较：字体集合变化后匹配结果不同，不会沿用旧的样式信息。
+    /// </summary>
+    (StyleInfo Info, StyleInfo[] Array) SharedStyles(TextStyle s)
+    {
+        var primary = ResolvePrimary(s, out var query);
+        var cache = t_styleCache ??= new StyleCacheEntry[2 * StyleCacheSets];
+        int set = 2 * (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s) & (StyleCacheSets - 1));
+        var hit = cache[set];
+        if (!SameStyleInfo(hit, s, primary, query))
+        {
+            hit = cache[set + 1];
+            if (!SameStyleInfo(hit, s, primary, query)) hit = new StyleCacheEntry(_engine, _style.LineHeight, CreateStyleInfo(s, primary, query));
+            // 命中的（或新建的）放到第一路，原来第一路的退到第二路
+            cache[set + 1] = cache[set];
+            cache[set] = hit;
+        }
+        return (hit!.Info, hit.Array);
+    }
+
+    bool SameStyleInfo(StyleCacheEntry? e, TextStyle s, FontFace primary, in FontQuery query) =>
+        e is not null && ReferenceEquals(e.Info.Style, s) && ReferenceEquals(e.Engine, _engine) && ReferenceEquals(e.Info.Primary, primary)
+        && ReferenceEquals(e.Info.Query.Families, query.Families) && e.ParagraphLineHeight.Equals(_style.LineHeight);
+
+    const int StyleCacheSets = 32;
+
+    /// <summary>样式信息的线程内共享表（两路组相联，按文本样式的对象哈希分组；冲突只会少一次共享）。</summary>
+    [ThreadStatic] static StyleCacheEntry[]? t_styleCache;
+
+    sealed class StyleCacheEntry
+    {
+        public StyleCacheEntry(TextEngine engine, LineHeight paragraphLineHeight, StyleInfo info)
+        {
+            Engine = engine;
+            ParagraphLineHeight = paragraphLineHeight;
+            Info = info;
+            Array = new[] { info };
+        }
+
+        public readonly TextEngine Engine;
+        /// <summary>段落的行高：文本样式没有指定行高时样式信息取它。</summary>
+        public readonly LineHeight ParagraphLineHeight;
+        public readonly StyleInfo Info;
+        public readonly StyleInfo[] Array;
     }
 
     /// <summary>构建时追加的原文。</summary>
@@ -185,8 +301,15 @@ public sealed partial class TextLayout
 
     StyleInfo CreateStyleInfo(TextStyle s)
     {
+        var primary = ResolvePrimary(s, out var query);
+        return CreateStyleInfo(s, primary, query);
+    }
+
+    /// <summary>文本样式的主字型：样式的族名 → 引擎的默认族 → 第一个已注册的族；都没有时为 null。</summary>
+    FontFace ResolvePrimary(TextStyle s, out FontQuery query)
+    {
         var families = s.FontFamilies is { Count: > 0 } f ? f : _engine.DefaultFontFamilies;
-        var query = new FontQuery(families, s.FontWeight, s.FontStyle, s.FontStretch);
+        query = new FontQuery(families, s.FontWeight, s.FontStyle, s.FontStretch);
         var fonts = _engine.Fonts;
         var primary = fonts.Match(query);
         if (primary is null)
@@ -198,6 +321,11 @@ public sealed partial class TextLayout
                 if (names.Count > 0) primary = fonts.Match(new FontQuery(names[0], s.FontWeight, s.FontStyle, s.FontStretch));
             }
         }
+        return primary ?? NullFontFace.Instance;
+    }
+
+    StyleInfo CreateStyleInfo(TextStyle s, FontFace primary, in FontQuery query)
+    {
         float letterSpacing = TextStyle.Sanitize(s.LetterSpacing, -TextStyle.MaxFontSize, TextStyle.MaxFontSize);
         // CSS Text 3 §8.2：字母间距不为 0 时不应用可选连字（与浏览器相同，关闭 liga / clig / dlig / calt）；
         // 否则连字画成一个字形而它的各个字素单元分别加上间距。放在样式特性之前，显式设置的特性仍然优先（后出现的覆盖先出现的）
@@ -214,7 +342,7 @@ public sealed partial class TextLayout
         {
             Style = s,
             Query = query,
-            Primary = primary ?? NullFontFace.Instance,
+            Primary = primary,
             Paint = s.Foreground is { } brush ? new Paint(brush) : new Paint(s.Color),
             Size = s.EffectiveFontSize,
             LetterSpacing = letterSpacing,
@@ -243,7 +371,7 @@ public sealed partial class TextLayout
 
     // ------------------------------------------------------------------ 大小写变换
 
-    void ApplyTextTransform(int[] charStyle, CharFlags[] flags)
+    void ApplyTextTransform(Span<int> charStyle, Span<CharFlags> flags)
     {
         bool any = false, capitalize = false;
         foreach (var s in _styles)
@@ -294,7 +422,7 @@ public sealed partial class TextLayout
 
     static bool IsSegmentBreak(char c) => c == '\n' || c == '\r';
 
-    void ProcessWhiteSpace(CharFlags[] flags)
+    void ProcessWhiteSpace(Span<CharFlags> flags)
     {
         if (!_style.CollapsesSpaces) return;
         var t = _text;
@@ -380,25 +508,27 @@ public sealed partial class TextLayout
     /// 字素簇边界（升序，首项 0，末项为文本长度；空文本只有 0）。
     /// 占位盒是原子行内盒：它的前后总是边界（否则前置字符 Prepend 或其后的组合标记会把 U+FFFC 并入文本簇，占位盒随之丢失）。
     /// </summary>
-    int[] ComputeGraphemes()
+    ReadOnlySpan<int> ComputeGraphemes(BuildScratch scratch)
     {
-        var list = new List<int>(_text.Length + 1);
+        // 边界数不超过文本长度 + 1（与占位盒两侧归并去重之后仍严格递增、不超过文本长度）
+        var buffer = BuildScratch.Take(ref scratch.Graphemes, _text.Length + 1);
+        int count = 0;
         var e = TextSegmenter.EnumerateGraphemes(_text);
-        while (e.MoveNext()) list.Add(e.Current.Start);
-        list.Add(_text.Length);
-        if (_placeholders.Length == 0) return list.ToArray();
+        while (e.MoveNext()) buffer[count++] = e.Current.Start;
+        buffer[count++] = _text.Length;
+        if (_placeholders.Length == 0) return buffer.Slice(0, count);
 
         // 与占位盒两侧的边界（同样升序）归并去重
-        var merged = new List<int>(list.Count + 2 * _placeholders.Length);
+        var merged = new List<int>(count + 2 * _placeholders.Length);
         int i = 0, k = 0, extra = 2 * _placeholders.Length;
-        while (i < list.Count || k < extra)
+        while (i < count || k < extra)
         {
             int v;
-            if (k >= extra) v = list[i++];
+            if (k >= extra) v = buffer[i++];
             else
             {
                 int pv = _placeholders[k >> 1].Offset + (k & 1);
-                if (i < list.Count && list[i] <= pv) v = list[i++];
+                if (i < count && buffer[i] <= pv) v = buffer[i++];
                 else
                 {
                     v = pv;
@@ -407,18 +537,19 @@ public sealed partial class TextLayout
             }
             if (merged.Count == 0 || merged[merged.Count - 1] < v) merged.Add(v);
         }
-        return merged.ToArray();
+        for (int j = 0; j < merged.Count; j++) buffer[j] = merged[j];
+        return buffer.Slice(0, merged.Count);
     }
 
     /// <summary>
     /// 每个位置之前的断行机会（0 不可断，1 可断，2 强制）。可选断点在去掉折叠字符（工作文本中的 ZWSP）的文本上计算再映射回原文：
     /// 否则 ZWSP（类别 ZW）会在原本不可断开处制造断点，例如东亚字符之间被移除的换行符后面紧跟避头标点「。」或 keep-all 的表意文字。
     /// </summary>
-    byte[] ComputeBreaks(int[] graphemes, CharFlags[] flags)
+    byte[] ComputeBreaks(ReadOnlySpan<int> graphemes, Span<CharFlags> flags, BuildScratch scratch)
     {
         var t = _text;
         int n = t.Length;
-        var raw = new byte[n + 1];
+        var raw = BuildScratch.Take(ref scratch.RawBreaks, n + 1);
         int removedCount = 0;
         for (int i = 0; i < n; i++)
             if ((flags[i] & CharFlags.Removed) != 0) removedCount++;
@@ -531,15 +662,33 @@ public sealed partial class TextLayout
         }
         if (needed) BidiAlgorithm.ResolveLevels(t, direction, _levels);
 
-        // 双向段落：以段落分隔符（B）结束
-        var starts = new List<int> { 0 };
+        // 双向段落：以段落分隔符（B）结束。单段落（常见情况）不分配列表
+        List<int>? starts = null;
         for (int i = 0; i < n;)
         {
             int cp = CodePoint.Decode(t, i, out int len);
             i += len;
             if (cp < 0x80 ? cp is not ('\n' or '\r' or 0x1C or 0x1D or 0x1E) : UnicodeData.GetBidiClass(cp) != BidiClass.B) continue;
             if (cp == '\r' && i < n && t[i] == '\n') i++;
-            if (i < n) starts.Add(i);
+            if (i < n)
+            {
+                starts ??= new List<int> { 0 };
+                starts.Add(i);
+            }
+        }
+        if (starts is null)
+        {
+            // 单段落（常见情况）：起点与层级数组在所有布局之间共享（构造之后只读）
+            paraStarts = s_singleParagraphStart;
+            byte level = direction switch
+            {
+                BidiDirection.RightToLeft => 1,
+                BidiDirection.LeftToRight => 0,
+                _ when !needed => 0,
+                _ => (byte)BidiAlgorithm.GetParagraphLevel(t.AsSpan(0, n), 0),
+            };
+            paraLevels = level == 0 ? s_singleParagraphLtr : level == 1 ? s_singleParagraphRtl : new[] { level };
+            return;
         }
         paraStarts = starts.ToArray();
         paraLevels = new byte[paraStarts.Length];
@@ -556,6 +705,9 @@ public sealed partial class TextLayout
         }
     }
 
+    static readonly int[] s_singleParagraphStart = { 0 };
+    static readonly byte[] s_singleParagraphLtr = { 0 }, s_singleParagraphRtl = { 1 };
+
     byte ParagraphLevelAt(int offset)
     {
         int i = Array.BinarySearch(_paraStarts, offset);
@@ -568,10 +720,15 @@ public sealed partial class TextLayout
 
     // ------------------------------------------------------------------ 整形文本
 
-    char[] BuildShapeText(CharFlags[] flags)
+    /// <summary>整形文本。没有需要替换的字符（常见情况）时与工作文本共用同一个数组（两者构造之后都只读）。</summary>
+    char[] BuildShapeText(Span<CharFlags> flags)
     {
-        var s = (char[])_text.Clone();
-        for (int i = 0; i < s.Length; i++)
+        var t = _text;
+        int i = 0;
+        while (i < t.Length && !NeedsShapeReplacement(t[i], i, flags)) i++;
+        if (i == t.Length) return t;
+        var s = (char[])t.Clone();
+        for (; i < s.Length; i++)
         {
             char c = s[i];
             if (c == '\t') s[i] = ' ';
@@ -586,18 +743,28 @@ public sealed partial class TextLayout
         return s;
     }
 
+    /// <summary>与 <see cref="BuildShapeText"/> 的替换条件一致：该字符在整形文本中是否与工作文本不同。</summary>
+    bool NeedsShapeReplacement(char c, int i, Span<CharFlags> flags)
+    {
+        if (c == '\t' || c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == '\u2028' || c == '\u2029') return true;
+        if ((_levels[i] & 1) == 0 || (flags[i] & CharFlags.Placeholder) != 0 || char.IsSurrogate(c) || !UnicodeData.IsBidiMirrored(c)) return false;
+        int m = UnicodeData.GetBidiMirroringGlyph(c);
+        return m < 0x10000 && !char.IsSurrogate((char)m) && (char)m != c;
+    }
+
     // ------------------------------------------------------------------ 分段
 
-    Item[] Itemize(int[] graphemes, int[] charStyle, CharFlags[] flags)
+    Item[] Itemize(ReadOnlySpan<int> graphemes, Span<int> charStyle, Span<CharFlags> flags, List<Item> items)
     {
-        var items = new List<Item>();
         var t = _text;
         int placeholderCursor = 0;
         Item cur = default;
         bool open = false;
         FontFace? prevFace = null;
         int prevStyle = -1;
-        var memo = new CoverageMemo();
+        // 字形覆盖缓存是线程内共用的（见 CoverageMemo）；缺字回退结果按段落记忆，只有真正回退时才分配
+        var memo = CoverageMemo.Current;
+        Dictionary<long, FontFace?>? fallbacks = null;
         for (int g = 0; g + 1 < graphemes.Length; g++)
         {
             int s = graphemes[g], e = graphemes[g + 1];
@@ -614,7 +781,7 @@ public sealed partial class TextLayout
 
             var info = _styles[style];
             var clusterScript = ClusterScript(t, s, e, out int firstReal);
-            var face = ChooseFace(t, s, e, style, info, style == prevStyle ? prevFace : null, memo);
+            var face = ChooseFace(t, s, e, style, info, style == prevStyle ? prevFace : null, memo, ref fallbacks);
             prevFace = face;
             prevStyle = style;
 
@@ -677,7 +844,7 @@ public sealed partial class TextLayout
     /// 为一个字素簇选择字型：主字型 → 前一个簇的（回退）字型 → <see cref="FontManager.Fallback"/>；整个簇使用同一个字型。
     /// 没有需要字形的码点（零宽、控制字符）时沿用前一个簇的字型，避免无谓地切分 run。
     /// </summary>
-    FontFace ChooseFace(char[] t, int s, int e, int style, StyleInfo info, FontFace? prev, CoverageMemo memo)
+    FontFace ChooseFace(char[] t, int s, int e, int style, StyleInfo info, FontFace? prev, CoverageMemo memo, ref Dictionary<long, FontFace?>? fallbacks)
     {
         var primary = info.Primary;
         int first = -1;
@@ -685,8 +852,9 @@ public sealed partial class TextLayout
         if (prev != null && !ReferenceEquals(prev, primary) && Covers(prev, t, s, e, ref first, memo)) return prev;
         // 回退结果按（样式、码点）记忆：缺字的长文本不必为每个簇都查询字体管理器
         long key = ((long)style << 21) | (uint)first;
-        if (!memo.Fallbacks.TryGetValue(key, out var fallback))
-            memo.Fallbacks[key] = fallback = _engine.Fonts.Fallback(first, info.Query, info.Style.Locale);
+        fallbacks ??= new Dictionary<long, FontFace?>();
+        if (!fallbacks.TryGetValue(key, out var fallback))
+            fallbacks[key] = fallback = _engine.Fonts.Fallback(first, info.Query, info.Style.Locale);
         return fallback ?? primary;
     }
 
@@ -703,19 +871,26 @@ public sealed partial class TextLayout
         return true;
     }
 
-    /// <summary>分段时的字形覆盖查询缓存（直接映射，按码点低位索引）：同一段落中的字符大量重复，避免反复查 cmap。</summary>
+    /// <summary>
+    /// 分段时的字形覆盖查询缓存（直接映射，按码点低位索引，每线程一份）：段落内与段落之间的字符大量重复，避免反复查 cmap。
+    /// 结果只取决于（字型, 码点），跨段落沿用仍然正确；碰撞只会少一次缓存命中，不影响结果。原来每个段落各建一张表
+    /// （按段落规模 16–512 槽），短段落的固定开销中它占了约 0.5 KB。
+    /// </summary>
     sealed class CoverageMemo
     {
         const int Size = 512;
+        const int Mask = Size - 1;
         readonly int[] _cp = new int[Size];
         readonly FontFace?[] _face = new FontFace?[Size];
         readonly bool[] _has = new bool[Size];
 
-        public readonly Dictionary<long, FontFace?> Fallbacks = new();
+        [ThreadStatic] static CoverageMemo? t_current;
+
+        public static CoverageMemo Current => t_current ??= new CoverageMemo();
 
         public bool HasGlyph(FontFace face, int cp)
         {
-            int slot = cp & (Size - 1);
+            int slot = cp & Mask;
             if (_cp[slot] == cp && ReferenceEquals(_face[slot], face)) return _has[slot];
             bool has = face.TryGetGlyph(cp, out _);
             _cp[slot] = cp;
@@ -735,9 +910,8 @@ public sealed partial class TextLayout
 
     // ------------------------------------------------------------------ 整形与字素单元
 
-    void BuildPiecesAndUnits(int[] graphemes, out Piece[] piecesOut, out Unit[] unitsOut)
+    void BuildPiecesAndUnits(ReadOnlySpan<int> graphemes, List<Piece> pieces, out Piece[] piecesOut, out Unit[] unitsOut)
     {
-        var pieces = new List<Piece>(_items.Length * 2);
         var units = new Unit[Math.Max(0, graphemes.Length - 1)];
         int unitCount = 0;
         int gi = 0;
@@ -960,12 +1134,17 @@ public sealed partial class TextLayout
 
     Segment[] BuildSegments()
     {
-        var list = new List<Segment>();
-        int start = 0;
+        // 先数出段数再填写（只分配结果数组）：断行段在单元上的划分只取决于断行机会
+        int count = 0;
+        for (int u = 0; u < _units.Length; u++)
+            if (_breaks[_units[u].End] != 0 || u + 1 == _units.Length) count++;
+        var result = count == 0 ? Array.Empty<Segment>() : new Segment[count];
+        int start = 0, k = 0;
         float width = 0;
         for (int u = 0; u < _units.Length; u++)
         {
-            width += _units[u].Advance;
+            // 行内盒的起止间距胶合在单元上：计入段宽，但不悬挂（悬挂宽度只算单元自身的前进量）
+            width += Outer(u);
             byte b = _breaks[_units[u].End];
             if (b == 0 && u + 1 < _units.Length) continue;
             int hangStart = u + 1;
@@ -975,31 +1154,54 @@ public sealed partial class TextLayout
                 hangStart--;
                 hang += _units[hangStart].Advance;
             }
-            list.Add(new Segment { UnitStart = start, UnitEnd = u + 1, HangStart = hangStart, Width = width, Hang = hang, Mandatory = b == 2 || (_units[u].Flags & UnitFlags.HardBreak) != 0 });
+            result[k++] = new Segment { UnitStart = start, UnitEnd = u + 1, HangStart = hangStart, Width = width, Hang = hang, Mandatory = b == 2 || (_units[u].Flags & UnitFlags.HardBreak) != 0 };
             start = u + 1;
             width = 0;
         }
-        return list.ToArray();
+        return result;
     }
 
-    double[]? _prefix;
+    double[]? _prefix, _glyphPrefix;
 
-    /// <summary>单元前进量的区间和（前缀和，O(1)；首次调用时建立）。</summary>
+    /// <summary>单元宽度（含胶合的起止间距）的区间和（前缀和，O(1)；首次调用时建立）。</summary>
     float PrefixSum(int from, int to)
     {
         if (_prefix is null)
         {
             var p = new double[_units.Length + 1];
-            for (int i = 0; i < _units.Length; i++) p[i + 1] = p[i] + _units[i].Advance;
+            for (int i = 0; i < _units.Length; i++) p[i + 1] = p[i] + Outer(i);
             _prefix = p;
         }
         return (float)(_prefix[to] - _prefix[from]);
     }
 
+    /// <summary>单元自身前进量（不含起止间距）的区间和：悬挂宽度用它（间距不悬挂）。没有间距时与 <see cref="PrefixSum"/> 相同。</summary>
+    float GlyphPrefixSum(int from, int to)
+    {
+        if (_edgeBefore is null) return PrefixSum(from, to);
+        if (_glyphPrefix is null)
+        {
+            var p = new double[_units.Length + 1];
+            for (int i = 0; i < _units.Length; i++) p[i + 1] = p[i] + _units[i].Advance;
+            _glyphPrefix = p;
+        }
+        return (float)(_glyphPrefix[to] - _glyphPrefix[from]);
+    }
+
+    /// <summary>单元自身前进量之和（不含起止间距）。</summary>
     float SumAdvance(int from, int to)
     {
         float w = 0;
         for (int u = from; u < to; u++) w += _units[u].Advance;
+        return w;
+    }
+
+    /// <summary>单元宽度之和（含胶合的起止间距）。没有间距时与 <see cref="SumAdvance"/> 相同。</summary>
+    float SumOuter(int from, int to)
+    {
+        if (_edgeBefore is null) return SumAdvance(from, to);
+        float w = 0;
+        for (int u = from; u < to; u++) w += Outer(u);
         return w;
     }
 
@@ -1018,11 +1220,18 @@ public sealed partial class TextLayout
                 if (!_style.Wraps) m = MaxIntrinsicWidth;
                 else if (_style.OverflowWrap == OverflowWrap.Anywhere)
                 {
-                    foreach (var u in _units)
-                        if ((u.Flags & UnitFlags.Hang) == 0) m = Math.Max(m, u.Advance);
+                    if (_edgeBefore is null)
+                    {
+                        foreach (var u in _units)
+                            if ((u.Flags & UnitFlags.Hang) == 0) m = Math.Max(m, u.Advance);
+                    }
+                    else
+                        for (int i = 0; i < _units.Length; i++)
+                            m = Math.Max(m, (_units[i].Flags & UnitFlags.Hang) == 0 ? Outer(i) : EdgesOf(i));
                 }
                 else
                     foreach (var s in _segments) m = Math.Max(m, s.Width - s.Hang);
+                if (_edgeBefore is not null) m = Math.Max(m, TrailingEdges);
                 _minIntrinsic = m + IntrinsicIndent;
             }
             return _minIntrinsic;
@@ -1049,6 +1258,8 @@ public sealed partial class TextLayout
                     }
                     else w += s.Width;
                 }
+                // 文本末尾空行（空文本或以强制换行结束）上只有间距的行内盒
+                if (_edgeBefore is not null) w += TrailingEdges;
                 _maxIntrinsic = Math.Max(m, w) + IntrinsicIndent;
             }
             return _maxIntrinsic;

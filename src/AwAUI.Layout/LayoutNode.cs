@@ -48,6 +48,8 @@ public class LayoutNode
         bool h = Pct(s.Height.Kind) || Pct(s.MinHeight.Kind) || Pct(s.MaxHeight.Kind);
         // 宽高比会把一个轴的百分比传递到另一个轴
         if (s.AspectRatio is not null && (w || h)) w = h = true;
+        // 表格包装盒把包含块尺寸原样传给表格盒（表格的百分比宽高相对包装盒的包含块）
+        if (s.Display == Display.TableWrapper) w = h = true;
         return (byte)((w ? UsesParentWidth : 0) | (h ? UsesParentHeight : 0));
     }
 
@@ -57,24 +59,66 @@ public class LayoutNode
     internal float _scrollW, _scrollH;
     internal BoxEdges _margin, _padding, _border;
 
+    // ---- 只有部分节点用到的状态（绝对定位的静态位置、网格包含块、表格单元格、DevTools 的轨道）放在按需分配的附加对象里：
+    //      多数节点（普通块、flex 项目、文本叶子）从不写入它们，原来每个节点都常驻约 100 字节。
+    //      下面的属性保持原来的字段名与读写方式：读取时没有附加对象即为默认值，写入默认值不分配 ----
+    LayoutNodeExtra? _extra;
+
+    LayoutNodeExtra Extra => _extra ??= new LayoutNodeExtra();
+
+    /// <summary>+0（按位为零）：写入它等同于默认值，不必分配附加对象（-0 仍按值保存，结果逐位不变）。</summary>
+    static bool IsPositiveZero(float v) => v == 0 && 1 / v > 0;
+
     // ---- 绝对定位的静态位置：相对盒父节点边框盒的矩形 + 每轴对齐（0 起始、1 居中、2 末端） ----
-    internal float _staticX, _staticY, _staticW, _staticH;
-    internal byte _staticAlignX, _staticAlignY;
+    internal float _staticX { get => _extra?.StaticX ?? 0; set { if (_extra is not null || !IsPositiveZero(value)) Extra.StaticX = value; } }
+    internal float _staticY { get => _extra?.StaticY ?? 0; set { if (_extra is not null || !IsPositiveZero(value)) Extra.StaticY = value; } }
+    internal float _staticW { get => _extra?.StaticW ?? 0; set { if (_extra is not null || !IsPositiveZero(value)) Extra.StaticW = value; } }
+    internal float _staticH { get => _extra?.StaticH ?? 0; set { if (_extra is not null || !IsPositiveZero(value)) Extra.StaticH = value; } }
+    internal byte _staticAlignX { get => _extra?.StaticAlignX ?? 0; set { if (_extra is not null || value != 0) Extra.StaticAlignX = value; } }
+    internal byte _staticAlignY { get => _extra?.StaticAlignY ?? 0; set { if (_extra is not null || value != 0) Extra.StaticAlignY = value; } }
 
     // ---- 绝对定位的网格子节点：网格容器为包含块时的网格区域（网格容器边框盒坐标），由网格的完整布局写入 ----
-    internal LayoutNode? _gridCbOwner;
-    internal float _gridCbX, _gridCbY, _gridCbW, _gridCbH;
+    internal LayoutNode? _gridCbOwner { get => _extra?.GridCbOwner; set { if (_extra is not null || value is not null) Extra.GridCbOwner = value; } }
+    internal float _gridCbX { get => _extra?.GridCbX ?? 0; set { if (_extra is not null || !IsPositiveZero(value)) Extra.GridCbX = value; } }
+    internal float _gridCbY { get => _extra?.GridCbY ?? 0; set { if (_extra is not null || !IsPositiveZero(value)) Extra.GridCbY = value; } }
+    internal float _gridCbW { get => _extra?.GridCbW ?? 0; set { if (_extra is not null || !IsPositiveZero(value)) Extra.GridCbW = value; } }
+    internal float _gridCbH { get => _extra?.GridCbH ?? 0; set { if (_extra is not null || !IsPositiveZero(value)) Extra.GridCbH = value; } }
+
+    // ---- 表格单元格：内容的纵向偏移（vertical-align），由表格的完整布局在布局单元格之前写入 ----
+    internal float _cellShift { get => _extra?.CellShift ?? 0; set { if (_extra is not null || !IsPositiveZero(value)) Extra.CellShift = value; } }
+
+    // ---- 折叠边框模型（border-collapse: collapse）：单元格布局用的边框宽度（所在格线胜出边框宽度的一半），由表格在测量单元格之前写入；
+    //      表格的格线与各段胜出的边框（供绘制）。见 LayoutEngine.TableCollapse.cs ----
+    internal BoxEdges _collapsedBorder { get => _extra?.CollapsedBorder ?? default; set => Extra.CollapsedBorder = value; }
+    internal bool _hasCollapsedBorder { get => _extra?.HasCollapsedBorder ?? false; set { if (_extra is not null || value) Extra.HasCollapsedBorder = value; } }
+    internal TableCollapsedBorders? _collapsedBorders { get => _extra?.CollapsedBorders; set { if (_extra is not null || value is not null) Extra.CollapsedBorders = value; } }
+
+    // ---- 单元格跨越了 visibility: collapse 的行 / 列（尺寸被缩短，内容应裁剪到单元格），由表格的完整布局写入 ----
+    internal bool _tableCellClipped { get => _extra?.TableCellClipped ?? false; set { if (_extra is not null || value) Extra.TableCellClipped = value; } }
 
     // ---- 像素对齐结果 ----
     internal float _snapX, _snapY, _snapW, _snapH;
+    /// <summary>上次像素对齐时内容盒相对边框盒的内缩（边框 + 内边距），用于 <see cref="GeometryDirty"/>。</summary>
+    internal BoxEdges _roundInsets;
+
+    /// <summary>
+    /// 本次像素对齐后，本节点子树内是否有对齐边框盒（相对父盒）或内容盒的内缩（边框 + 内边距）发生变化。
+    /// 由 <see cref="LayoutEngine.RoundToPixels"/> 每轮布局重新计算：为 false 的子树在父元素没有整体平移时，
+    /// 绝对几何与上一帧完全相同，帧管线可以整棵跳过它。
+    /// </summary>
+    public bool GeometryDirty => _geometryDirty;
+
+    internal bool _geometryDirty;
 
     // ---- 最近一次完整布局使用的轨道（逻辑像素；不含间距）----
     // 供 DevTools 的布局网格叠加（Layout.getLayoutInfo / Overlay.setShowOptions）读取。不参与缓存键，也不改变增量布局的判定：
     // 只在真正执行完整布局时覆盖，下一次完整布局写入新数组。只记录实际有轨道的方向：flex 容器只写主轴
     // （row -> X，column -> Y），grid 容器写两轴。
-    internal float[]? _usedTracksX, _usedTracksY;
+    internal float[]? _usedTracksX { get => _extra?.UsedTracksX; set { if (_extra is not null || value is not null) Extra.UsedTracksX = value; } }
+    internal float[]? _usedTracksY { get => _extra?.UsedTracksY; set { if (_extra is not null || value is not null) Extra.UsedTracksY = value; } }
     // 各轨道起点（相对容器内容盒左上角），与 _usedTracksX / _usedTracksY 的下标一一对应。
-    internal float[]? _usedTrackPositionsX, _usedTrackPositionsY;
+    internal float[]? _usedTrackPositionsX { get => _extra?.UsedTrackPositionsX; set { if (_extra is not null || value is not null) Extra.UsedTrackPositionsX = value; } }
+    internal float[]? _usedTrackPositionsY { get => _extra?.UsedTrackPositionsY; set { if (_extra is not null || value is not null) Extra.UsedTrackPositionsY = value; } }
 
     public LayoutNode() { }
 
@@ -224,6 +268,15 @@ public class LayoutNode
         return min;
     }
 
+    /// <summary>
+    /// 折叠边框模型的表格（<see cref="LayoutStyle.BorderCollapse"/>）最近一次完整布局解决的格线边框；其他节点（含分离边框模型的表格、
+    /// 已不再是表格的节点）为 null。
+    /// </summary>
+    public TableCollapsedBorders? CollapsedBorders => _style.Display == Display.Table ? _collapsedBorders : null;
+
+    /// <summary>表格单元格跨越了 <c>visibility: collapse</c> 的行或列：尺寸已缩短，绘制时内容应裁剪到单元格（CSS 2.1 §17.5.5）。</summary>
+    public bool TableCellClipped => _tableCellClipped;
+
     /// <summary>第一条基线到边框盒顶部的距离；没有基线时为 NaN。</summary>
     public float Baseline => _baseline;
 
@@ -248,8 +301,9 @@ public class LayoutNode
     /// <summary>清除最近一次布局使用的轨道数据（布局不再是 flex / grid 容器时调用）。</summary>
     internal void ClearUsedTracks()
     {
-        _usedTracksX = _usedTracksY = null;
-        _usedTrackPositionsX = _usedTrackPositionsY = null;
+        if (_extra is not { } x) return;
+        x.UsedTracksX = x.UsedTracksY = null;
+        x.UsedTrackPositionsX = x.UsedTrackPositionsY = null;
     }
 
     internal void ZeroLayout()
@@ -263,6 +317,12 @@ public class LayoutNode
     // ---------------- 缓存 ----------------
 
     internal const int CacheSize = 6;
+
+    /// <summary>
+    /// 缓存数组的初始槽数（不够时一次扩到 <see cref="CacheSize"/>）：首次布局时多数节点只存一两个结果（固有尺寸与确定宽度下的尺寸），
+    /// 再留两个槽给另一个可用宽度下的结果（窗口在两个宽度之间来回调整时不必扩容，稳定状态的重排仍然零分配）。
+    /// </summary>
+    internal const int InitialCacheSize = 4;
 
     internal bool TryGetCached(in LayoutInput input, out LayoutOutput output)
     {
@@ -286,15 +346,20 @@ public class LayoutNode
 
     internal void StoreCache(in LayoutInput input, in LayoutOutput output)
     {
-        _cache ??= new CacheEntry[CacheSize];
         int slot;
-        if (_cacheCount < CacheSize) slot = _cacheCount++;
+        if (_cacheCount < CacheSize)
+        {
+            // 按需增长：多数节点一次布局只存一两个测量结果（例如固有尺寸与确定宽度），不必一开始就占满 CacheSize 个槽
+            if (_cache is null) _cache = new CacheEntry[InitialCacheSize];
+            else if (_cacheCount == _cache.Length) Array.Resize(ref _cache, CacheSize);
+            slot = _cacheCount++;
+        }
         else
         {
             slot = _cacheNext;
             _cacheNext = (_cacheNext + 1) % CacheSize;
         }
-        _cache[slot] = new CacheEntry { Input = input, Output = output };
+        _cache![slot] = new CacheEntry { Input = input, Output = output };
     }
 
     internal bool TryGetMeasured(in MeasureConstraints c, out Size size)
@@ -315,4 +380,20 @@ public class LayoutNode
 
     public override string ToString() =>
         FormattableString.Invariant($"LayoutNode {_style.Display} [{_x}, {_y}, {_w}x{_h}]");
+}
+
+/// <summary><see cref="LayoutNode"/> 中只有部分节点用到的状态（按需分配）。各字段含义见 LayoutNode 中同名的属性。</summary>
+sealed class LayoutNodeExtra
+{
+    public float StaticX, StaticY, StaticW, StaticH;
+    public byte StaticAlignX, StaticAlignY;
+    public LayoutNode? GridCbOwner;
+    public float GridCbX, GridCbY, GridCbW, GridCbH;
+    public float CellShift;
+    public BoxEdges CollapsedBorder;
+    public bool HasCollapsedBorder;
+    public TableCollapsedBorders? CollapsedBorders;
+    public bool TableCellClipped;
+    public float[]? UsedTracksX, UsedTracksY;
+    public float[]? UsedTrackPositionsX, UsedTrackPositionsY;
 }

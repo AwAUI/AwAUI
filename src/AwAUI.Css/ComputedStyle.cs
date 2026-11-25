@@ -26,6 +26,11 @@ public enum ComputedStyleFlags
     DependsOnContainer = 1 << 3,
     /// <summary>匹配时求值了 <c>:has()</c>：后代或兄弟的变化可能改变该元素的样式（见 <see cref="Cascade.HasInvalidationSet"/>）。</summary>
     DependsOnHas = 1 << 4,
+    /// <summary>
+    /// 用到了依赖字体度量的单位（ex、ch、cap、ic 及其根单位）：字体加载或回退变化后需要重算（见
+    /// <see cref="Cascade.StyleEngine.FontMetricsChanged"/>）。
+    /// </summary>
+    DependsOnFontMetrics = 1 << 5,
 }
 
 /// <summary>
@@ -49,6 +54,9 @@ public sealed partial class ComputedStyle
     public float RootLineHeight { get; }
 
     public ComputedStyleFlags Flags { get; }
+
+    /// <summary>是否为动画 / 过渡中间帧采样产生的临时样式（不进长期缓存，避免中间帧污染稳态缓存）。</summary>
+    public bool IsAnimatedSample { get; internal set; }
 
     /// <summary>得到颜色的使用值：<c>currentColor</c> 取本元素的 <c>color</c>。</summary>
     public global::AwAUI.Color ResolveColor(CssColor color) => color.Resolve(TextGroup.Color.Value);

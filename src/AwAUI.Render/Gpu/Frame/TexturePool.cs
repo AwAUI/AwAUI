@@ -66,9 +66,13 @@ internal sealed class TexturePool : IDisposable
         foreach (var e in _entries) e.InUse = false;
     }
 
-    /// <summary>释放 <paramref name="maxAge"/> 帧内没有用过的纹理。</summary>
+    /// <summary>空闲离屏纹理总显存上限（字节）；超出时按最久未用优先回收，避免关闭全屏弹窗/浮层后长期滞留数十 MB 显存。</summary>
+    internal const long MaxIdleBytes = 16L << 20;
+
+    /// <summary>释放 <paramref name="maxAge"/> 帧内没有用过的纹理，并将剩余空闲显存收敛到 <see cref="MaxIdleBytes"/> 以内。</summary>
     public void Trim(long frame, long maxAge)
     {
+        long idleBytes = 0;
         for (int i = _entries.Count - 1; i >= 0; i--)
         {
             var e = _entries[i];
@@ -77,8 +81,29 @@ internal sealed class TexturePool : IDisposable
                 e.Texture.Dispose();
                 _entries.RemoveAt(i);
             }
+            else if (!e.InUse)
+            {
+                idleBytes += TextureBytes(e.Texture);
+            }
+        }
+        while (idleBytes > MaxIdleBytes)
+        {
+            int oldest = -1;
+            for (int i = 0; i < _entries.Count; i++)
+            {
+                var e = _entries[i];
+                // 留出在途帧（MaxFramesInFlight = 3）余量，避免回收 GPU 仍在执行的离屏纹理
+                if (e.InUse || frame - e.LastUsed < 4) continue;
+                if (oldest < 0 || e.LastUsed < _entries[oldest].LastUsed) oldest = i;
+            }
+            if (oldest < 0) break;
+            idleBytes -= TextureBytes(_entries[oldest].Texture);
+            _entries[oldest].Texture.Dispose();
+            _entries.RemoveAt(oldest);
         }
     }
+
+    static long TextureBytes(GpuTexture t) => (long)t.Width * t.Height * GpuTexture.BytesPerPixel(t.Format);
 
     public void Dispose()
     {

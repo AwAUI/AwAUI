@@ -59,6 +59,6 @@ public static class DisplayListSlicing
         bytes.Slice(0, end).CopyTo(commands);
         var resources = new object[list.Resources.Count];
         for (int i = 0; i < resources.Length; i++) resources[i] = list.Resources[i];
-        return new DisplayList(commands, resources, list.Bounds, kept);
+        return new DisplayList(commands, resources, list.Bounds, kept, list.HasBackdrop);
     }
 }

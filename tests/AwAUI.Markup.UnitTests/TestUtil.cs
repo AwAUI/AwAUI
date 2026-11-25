@@ -6,6 +6,13 @@ namespace AwAUI.Markup.UnitTests;
 
 static class TestUtil
 {
+    /// <summary>
+    /// 生成代码中带缓存的事件处理器赋值（<c>EventHandlers.Wrap&lt;T&gt;(ref __hsN, ref __hrN, handler)</c>）的正则：
+    /// <paramref name="prefix"/> 是到 <c>Wrap&lt;T&gt;(</c> 为止的文本，<paramref name="handler"/> 是处理器表达式与结尾。
+    /// </summary>
+    public static string CachedHandler(string prefix, string handler)
+        => System.Text.RegularExpressions.Regex.Escape(prefix) + @"ref __hs\d+, ref __hr\d+, " + System.Text.RegularExpressions.Regex.Escape(handler);
+
     /// <summary>解析并断言没有任何诊断（含检查器的诊断）。</summary>
     public static DocumentSyntax ParseClean(string text)
     {

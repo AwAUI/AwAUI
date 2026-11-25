@@ -1,0 +1,27 @@
+.row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--aw-border);
+    background-color: var(--aw-control);
+}
+
+.row-title {
+    flex: 1;
+    min-width: 0;
+}
+
+.row.is-done .row-title {
+    color: var(--aw-text-muted);
+    text-decoration-line: line-through;
+}
+
+.row-tag {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    background-color: var(--aw-bg);
+    color: var(--aw-text-muted);
+}

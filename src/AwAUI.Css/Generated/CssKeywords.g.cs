@@ -1074,6 +1074,41 @@ public enum CssMaskOrigin : byte
     ViewBox,
 }
 
+/// <summary>关键字枚举（声明顺序即 CSS 关键字顺序）。</summary>
+public enum CssBackgroundAttachment : byte
+{
+    /// <summary><c>scroll</c></summary>
+    Scroll,
+    /// <summary><c>fixed</c></summary>
+    Fixed,
+    /// <summary><c>local</c></summary>
+    Local,
+}
+
+/// <summary>关键字枚举（声明顺序即 CSS 关键字顺序）。</summary>
+public enum CssBackgroundOrigin : byte
+{
+    /// <summary><c>border-box</c></summary>
+    BorderBox,
+    /// <summary><c>padding-box</c></summary>
+    PaddingBox,
+    /// <summary><c>content-box</c></summary>
+    ContentBox,
+}
+
+/// <summary>关键字枚举（声明顺序即 CSS 关键字顺序）。</summary>
+public enum CssBackgroundClip : byte
+{
+    /// <summary><c>border-box</c></summary>
+    BorderBox,
+    /// <summary><c>padding-box</c></summary>
+    PaddingBox,
+    /// <summary><c>content-box</c></summary>
+    ContentBox,
+    /// <summary><c>text</c></summary>
+    Text,
+}
+
 /// <summary>各关键字枚举的名称表（ASCII 小写），下标即枚举值。</summary>
 internal static class KeywordTables
 {
@@ -1144,4 +1179,7 @@ internal static class KeywordTables
     public static readonly KeywordTable CssMaskComposite = new(new[] { "add", "subtract", "intersect", "exclude" });
     public static readonly KeywordTable CssMaskClip = new(new[] { "border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box", "no-clip" });
     public static readonly KeywordTable CssMaskOrigin = new(new[] { "border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box" });
+    public static readonly KeywordTable CssBackgroundAttachment = new(new[] { "scroll", "fixed", "local" });
+    public static readonly KeywordTable CssBackgroundOrigin = new(new[] { "border-box", "padding-box", "content-box" });
+    public static readonly KeywordTable CssBackgroundClip = new(new[] { "border-box", "padding-box", "content-box", "text" });
 }

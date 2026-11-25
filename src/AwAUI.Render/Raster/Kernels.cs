@@ -64,6 +64,23 @@ internal static partial class Kernels
     }
 
     /// <summary>
+    /// 不透明像素的整行直接写入：alpha 全部 ≥ 1 时按目标的通道顺序写入预乘字节（A = 255）并返回 true，
+    /// 否则返回 false（半透明像素及其后未写）。见 <see cref="ScalarKernels.TryPackOpaque"/>。
+    /// </summary>
+    public static bool TryPackOpaque(Span<byte> dst, bool bgra, ReadOnlySpan<Vector4> src)
+    {
+        if (dst.Length < src.Length * 4) throw new ArgumentException("Destination too short.", nameof(dst));
+        switch (s_active)
+        {
+#if NET8_0_OR_GREATER
+            case SimdTier.Vector128: return Vector128Kernels.TryPackOpaque(dst, bgra, src);
+#endif
+            case SimdTier.Vector: return VectorKernels.TryPackOpaque(dst, bgra, src);
+            default: return ScalarKernels.TryPackOpaque(dst, bgra, src);
+        }
+    }
+
+    /// <summary>
     /// 光栅器的行内前缀和与覆盖率换算：row[x] = Coverage(acc + Σ cells[0..x])。返回是否有非零覆盖。
     /// </summary>
     public static bool AccumulateCoverage(ReadOnlySpan<float> cells, float acc, Span<float> row, bool nonZero, bool antiAlias)

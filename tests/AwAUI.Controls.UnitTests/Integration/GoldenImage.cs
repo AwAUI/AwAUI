@@ -43,12 +43,43 @@ static class GoldenImage
     /// <summary>
     /// 比较当前帧与同名的黄金图片。像素逐通道精确比较；<paramref name="tolerance"/> 默认 0，只有明确需要容忍后端舍入时才应放宽。
     /// </summary>
-    public static void AssertMatches(string name, Bitmap actual, int tolerance = 0)
+    /// <param name="newLayout">
+    /// 渲染时新布局（行内格式化 + 表格布局，design/27）是否开启：null 取 <c>AWAUI_NEW_LAYOUT</c>。开启时先找 <c>Golden/new-layout/名称.png</c>，
+    /// 没有就与关闭模式共用 <c>Golden/名称.png</c>（两种模式渲染相同是常态，只有确有变化的画面才单独存一张）。
+    /// 更新（<c>AWAUI_UPDATE_GOLDEN=1</c>）时开启模式的结果与关闭模式的图相同就不保存变体（并删掉过时的变体）。
+    /// </param>
+    public static void AssertMatches(string name, Bitmap actual, int tolerance = 0, bool? newLayout = null)
     {
         if (name is null) throw new ArgumentNullException(nameof(name));
         if (actual is null) throw new ArgumentNullException(nameof(actual));
-        var path = Path.Combine(GoldenDirectory, name + ".png");
-        if (Environment.GetEnvironmentVariable("AWAUI_UPDATE_GOLDEN") == "1")
+        var basePath = Path.Combine(GoldenDirectory, name + ".png");
+        var path = basePath;
+        bool update = Environment.GetEnvironmentVariable("AWAUI_UPDATE_GOLDEN") == "1";
+        if (newLayout ?? TestSupport.LayoutModeParity.NewLayoutFromEnvironment)
+        {
+            var variant = Path.Combine(GoldenDirectory, NewLayoutDirectory, name + ".png");
+            if (update)
+            {
+                bool same = false;
+                if (File.Exists(basePath))
+                {
+                    using var baseImage = PngCodec.Load(basePath);
+                    same = baseImage.Size == actual.Size && CountDifferences(baseImage, actual, tolerance) == 0;
+                }
+                if (same)
+                {
+                    if (File.Exists(variant)) File.Delete(variant);
+                }
+                else
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(variant)!);
+                    PngCodec.Save(actual, variant);
+                }
+                return;
+            }
+            if (File.Exists(variant)) path = variant;
+        }
+        else if (update)
         {
             PngCodec.Save(actual, path);
             return;
@@ -128,6 +159,23 @@ static class GoldenImage
             $"(max channel delta {maxDiff.ToString(CultureInfo.InvariantCulture)}, first difference at {firstX.ToString(CultureInfo.InvariantCulture)}," +
             $"{firstY.ToString(CultureInfo.InvariantCulture)}). Expected: {path}. Actual: {actualPath}. Diff: {diffPath}. " +
             "Run with AWAUI_UPDATE_GOLDEN=1 after reviewing the change.");
+    }
+
+    /// <summary>开启新布局时的黄金图子目录（见 <see cref="AssertMatches"/>）。</summary>
+    public const string NewLayoutDirectory = "new-layout";
+
+    static int CountDifferences(Bitmap expected, Bitmap actual, int tolerance)
+    {
+        var e = expected.ToRgbaUnpremultiplied();
+        var a = actual.ToRgbaUnpremultiplied();
+        int bad = 0;
+        for (int i = 0; i < e.Length; i += 4)
+        {
+            int channel = 0;
+            for (int c = 0; c < 4; c++) channel = Math.Max(channel, Math.Abs(e[i + c] - a[i + c]));
+            if (channel > tolerance) bad++;
+        }
+        return bad;
     }
 
     static string FindRepoRoot()

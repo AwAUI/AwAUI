@@ -17,5 +17,7 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="AwAUI.Rhi.Gles.Tests" />
+    <!-- X11 冒烟测试在真实 Xvfb 窗口上验证呈现，需要 GlesSwapchain.ReadPresentedFrame 诊断钩子 -->
+    <InternalsVisibleTo Include="AwAUI.X11.Smoke" />
   </ItemGroup>
 </Project>

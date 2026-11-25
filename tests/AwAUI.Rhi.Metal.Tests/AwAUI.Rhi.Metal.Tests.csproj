@@ -26,6 +26,6 @@
     <Compile Include="../AwAUI.RenderTests/ImageScenes.cs" Link="Linked/ImageScenes.cs" />
     <Compile Include="../AwAUI.RenderTests/EffectScenes.cs" Link="Linked/EffectScenes.cs" />
     <Compile Include="../AwAUI.RenderTests/TestImages.cs" Link="Linked/TestImages.cs" />
-    <Compile Include="../../samples/RenderDemo/DemoScene.cs" Link="Linked/DemoScene.cs" />
+    <Compile Include="../Shared/DemoScene.cs" Link="Linked/DemoScene.cs" />
   </ItemGroup>
 </Project>

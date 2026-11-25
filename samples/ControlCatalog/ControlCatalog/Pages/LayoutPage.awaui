@@ -1,0 +1,111 @@
+<div class="cat-page">
+    <div class="cat-card">
+        <text class="cat-card-title">TabControl &amp; Expander</text>
+        <TabControl Items="@_tabs" SelectedIndex="@_tabIndex.Value" SelectedIndexChanged="i => _tabIndex.Value = i" />
+        <Expander Header="@("Advanced rendering options")" DefaultIsExpanded="true">
+            <div class="cat-col">
+                <text class="cat-muted">Panels map directly onto AwAUI's CSS flexbox and grid layout engine.</text>
+                <WrapPanel Spacing="8">
+                    <Button>Alpha</Button>
+                    <Button>Beta</Button>
+                    <Button>Gamma</Button>
+                    <Button>Delta</Button>
+                    <Button>Epsilon</Button>
+                </WrapPanel>
+            </div>
+        </Expander>
+    </div>
+
+    <div class="cat-card">
+        <text class="cat-card-title">GridSplitter &amp; SplitView</text>
+        <div class="splitter-box">
+            <GridSplitter DefaultSplitPosition="0.4" MinSize="120">
+                <div class="split-pane">
+                    <text class="cat-card-title">Left pane</text>
+                    <text class="cat-muted">Drag the divider or use arrow keys.</text>
+                </div>
+                <div class="split-pane">
+                    <text class="cat-card-title">Right pane</text>
+                    <text class="cat-muted">Resizes dynamically via Primitives.ResizableSplit.</text>
+                </div>
+            </GridSplitter>
+        </div>
+        <div class="cat-row">
+            <Button @onclick="() => _paneOpen.Value = !_paneOpen.Value">@(_paneOpen.Value ? "Collapse SplitView" : "Expand SplitView")</Button>
+        </div>
+        <div class="splitview-box">
+            <SplitView DisplayMode="SplitViewDisplayMode.CompactInline"
+                       IsPaneOpen="@_paneOpen.Value"
+                       IsPaneOpenChanged="v => _paneOpen.Value = v"
+                       OpenPaneLength="180"
+                       CompactPaneLength="48">
+                <Pane>
+                    <div class="sv-pane">
+                        <text class="cat-card-title">Navigation</text>
+                        <text class="cat-muted">Overview</text>
+                        <text class="cat-muted">Diagnostics</text>
+                    </div>
+                </Pane>
+                <CompactPane>
+                    <div class="sv-compact">
+                        <text>N</text>
+                    </div>
+                </CompactPane>
+                <div class="sv-content">
+                    <text>Main SplitView content adapts smoothly between full and compact rail modes.</text>
+                </div>
+            </SplitView>
+        </div>
+    </div>
+</div>
+
+@code {
+    static readonly IReadOnlyList<TabItem> _tabs =
+    [
+        new("Overview", new Div { Class = "tab-body", Children = [new Text("TabControl supports arrow-key navigation, Home/End, and ARIA tabpanel wiring.")] }),
+        new("Layout", new Div { Class = "tab-body", Children = [new Text("StackPanel, WrapPanel, Grid, DockPanel, and UniformGrid compose with zero wrapper bloat.")] }),
+        new("Accessibility", new Div { Class = "tab-body", Children = [new Text("Every Fluent control publishes semantic roles and states to UIA / NSAccessibility / AT-SPI / Browser ARIA.")] }),
+    ];
+
+    readonly State<int> _tabIndex = new(0);
+    readonly State<bool> _paneOpen = new(true);
+}
+
+<style>
+    .splitter-box {
+        height: 120px;
+        border: 1px solid var(--aw-border);
+        border-radius: 6px;
+        overflow: hidden;
+    }
+
+    .split-pane {
+        height: 100%;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        background-color: var(--aw-bg);
+    }
+
+    .splitview-box {
+        height: 130px;
+        border: 1px solid var(--aw-border);
+        border-radius: 6px;
+        overflow: hidden;
+    }
+
+    .sv-pane, .sv-compact, .sv-content {
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+</style>
+
+<style global>
+    .tab-body {
+        padding: 12px;
+        color: var(--aw-text-muted);
+    }
+</style>

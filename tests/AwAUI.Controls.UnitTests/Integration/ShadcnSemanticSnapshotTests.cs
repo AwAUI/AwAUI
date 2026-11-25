@@ -15,12 +15,13 @@ public class ShadcnSemanticSnapshotTests
 {
     static ShadcnSemanticSnapshotTests() => ShadcnTheme.Register();
 
-    static UIHarness Harness(Func<Node> render) =>
-        new(render, appStyleSheets: true, width: 640, height: 480);
+    static UIHarness Harness(Func<Node> render, bool? newLayout = null) =>
+        new(render, appStyleSheets: true, width: 640, height: 480, newLayout: newLayout);
 
-    static void AssertSnapshot(string name, Func<Node> render)
+    /// <param name="newLayout">新布局开关（design/27）：null 取管线默认值；结构随开关变化的组件（Table 的原生模式多一个 colgroup）显式指定。</param>
+    static void AssertSnapshot(string name, Func<Node> render, bool? newLayout = null)
     {
-        var h = Harness(render);
+        var h = Harness(render, newLayout);
         h.Frame();
         SnapshotFile.AssertMatches(name, SemanticTreeSerializer.Serialize(h.Root.RootElement));
     }
@@ -165,8 +166,14 @@ public class ShadcnSemanticSnapshotTests
         ],
     });
 
+    // 表格布局关闭时是 grid 近似（与浏览器的元素结构相同）；开启时是原生表格，Columns 换成 colgroup（table-native.txt）
     [Fact]
-    public void Table() => AssertSnapshot("table", () => new Table
+    public void Table() => AssertSnapshot("table", TableScene, newLayout: false);
+
+    [Fact]
+    public void Table_native() => AssertSnapshot("table-native", TableScene, newLayout: true);
+
+    static Node TableScene() => new Table
     {
         Columns = "3",
         Children =
@@ -202,7 +209,7 @@ public class ShadcnSemanticSnapshotTests
                 ],
             },
         ],
-    });
+    };
 
     [Fact]
     public void Input_with_invalid_state() => AssertSnapshot("input-invalid", () => new Div

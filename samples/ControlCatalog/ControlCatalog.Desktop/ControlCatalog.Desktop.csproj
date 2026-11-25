@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- ControlCatalog 桌面宿主头（Win32 / macOS / X11；支持 software 与 gpu 渲染、F12 DevTools）。 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>ControlCatalog.Desktop</RootNamespace>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+    <AwAUIUseDesktop>true</AwAUIUseDesktop>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../ControlCatalog/ControlCatalog.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.DevTools/AwAUI.DevTools.csproj" />
+  </ItemGroup>
+</Project>

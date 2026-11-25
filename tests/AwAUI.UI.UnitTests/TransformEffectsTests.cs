@@ -462,12 +462,11 @@ public class TransformEffectsTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "global.json"))) root = root.Parent;
         Assert.NotNull(root);
         var dir = Path.Combine(root!.FullName, "tests", "TestFiles", "Golden", "UI");
-        var path = Path.Combine(dir, name + ".png");
+        var path = GoldenVariants.PathFor(dir, name);
         var outDir = Path.Combine(root.FullName, "tests", "TestFiles", "Output");
         if (Environment.GetEnvironmentVariable("AWAUI_UPDATE_GOLDEN") == "1")
         {
-            Directory.CreateDirectory(dir);
-            PngCodec.Save(actual, path);
+            GoldenVariants.Update(dir, name, actual, tolerance);
             return;
         }
         Directory.CreateDirectory(outDir);

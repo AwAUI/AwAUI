@@ -16,8 +16,13 @@ namespace AwAUI.UI;
 /// 段落叶子的测量（design/07「文本测量」）：内容盒约束 → <see cref="TextLayout.Layout"/>；min-content / max-content 用
 /// <see cref="TextLayout.MinIntrinsicWidth"/> / <see cref="TextLayout.MaxIntrinsicWidth"/>（不触发断行）；基线用
 /// <see cref="TextLayout.FirstBaseline"/>。同一个 <see cref="TextLayout"/> 在内容与样式不变时跨帧复用，绘制直接使用它。
+/// <para>
+/// 含原子行内盒的匿名段落（design/27 P1，布局节点为 <see cref="Display.InlineContent"/>）：原子盒在段落中是占位（序号与布局子节点一一对应；段落开头的 inside 列表标记图像是前导占位，原子盒的序号排在它之后），
+/// 占位尺寸来自引擎对子节点的测量（外边距盒与基线），按可用宽度经 <see cref="TextLayout.WithPlaceholderSizes"/> 得到共享整形结果的布局
+/// （不重新整形）；完整布局时子节点的位置取 <see cref="TextLayout.GetPlaceholderRect"/>，最终宽度下的布局成为 <see cref="Layout"/>（绘制、命中、几何用它）。
+/// </para>
 /// </summary>
-internal sealed class TextParagraph : LayoutMeasure
+internal sealed class TextParagraph : InlineContentMeasure
 {
     /// <summary>
     /// 断行宽度的余量：测量得到的 max-content 宽度回传为盒宽后再按该宽度断行时，浮点累加误差可能让最后一个词换到下一行。
@@ -26,14 +31,44 @@ internal sealed class TextParagraph : LayoutMeasure
 
     public TextParagraph(TextLayout layout, bool isEmpty)
     {
-        Layout = layout;
+        _layout = _plain = layout;
         IsEmpty = isEmpty;
     }
 
+    TextLayout _layout, _plain;
+
     /// <summary>
     /// 当前段落。只有绘制属性（颜色）变化时宿主原地换成新段落而不标脏布局节点：新旧段落的度量相同，引擎缓存的测量结果仍然有效。
+    /// 有首行样式（<see cref="FirstLine"/>）时是按最终宽度换上首行样式的布局；赋值时同时作为不含首行样式的布局。
     /// </summary>
-    public TextLayout Layout { get; set; }
+    public TextLayout Layout
+    {
+        get => _layout;
+        set => _layout = _plain = value;
+    }
+
+    /// <summary>不含首行样式的布局（没有首行样式时就是 <see cref="Layout"/>）：重建段落时作为复用整形结果的上一次布局。</summary>
+    public TextLayout PlainLayout => _plain;
+
+    // ------------------------------------------------------------ 首行样式（design/27 P3）
+
+    /// <summary>
+    /// 段落是容器的首行段落且有 <c>::first-line</c> 时的首行样式（RenderPipeline.FirstLine.cs）：各个宽度下的布局在不含首行样式的布局上
+    /// 换上首行样式（第一行的断点按首行样式求出）。没有时为 null。
+    /// </summary>
+    public FirstLineStyler? FirstLine { get; set; }
+
+    /// <summary>不含首行样式的布局 <paramref name="plain"/> 在内容宽度 <paramref name="width"/> 下实际使用的布局。</summary>
+    TextLayout Styled(TextLayout plain, float width) => FirstLine is { } fl ? fl.Apply(plain, width) : plain;
+
+    /// <summary>几何遍历与段落重建：按内容宽度换上首行布局。返回 <see cref="Layout"/> 是否变了（段落要重绘）。</summary>
+    public bool ApplyFirstLine(float width)
+    {
+        var tl = Styled(_plain, width);
+        if (ReferenceEquals(tl, _layout)) return false;
+        _layout = tl;
+        return true;
+    }
 
     /// <summary>没有任何文本（空的 <c>text</c> 元素）：与浏览器一样不产生行盒，尺寸为 0。</summary>
     public bool IsEmpty { get; set; }
@@ -62,16 +97,23 @@ internal sealed class TextParagraph : LayoutMeasure
         switch (constraints.Width.Kind)
         {
             case AvailableSpaceKind.Definite:
+                // 百分比间距相对包含块宽度（行内格式化上下文根的内容宽度，即这里的可用宽度）
+                tl = Styled(At(constraints.Width.Value), constraints.Width.Value);
                 tl.Layout(constraints.Width.Value + WidthSlack);
                 return new Size(Math.Min(tl.Width, constraints.Width.Value), tl.Height);
             case AvailableSpaceKind.MinContent:
             {
+                // 固有尺寸：百分比间距按 0 解析（循环依赖的百分比，CSS Sizing 3 §5.2.1）；首行按宽度 0 时的第一行（第一个不可断的片段）
+                var plain = At(0);
+                tl = Styled(plain, 0);
                 float w = tl.MinIntrinsicWidth;
+                tl = Styled(plain, w);
                 tl.Layout(w + WidthSlack);
                 return new Size(w, tl.Height);
             }
             default:
             {
+                tl = Styled(At(0), float.PositiveInfinity);
                 tl.Layout(float.PositiveInfinity);
                 return new Size(tl.MaxIntrinsicWidth, tl.Height);
             }
@@ -81,9 +123,343 @@ internal sealed class TextParagraph : LayoutMeasure
     public override float GetBaseline(LayoutNode node, Size contentSize)
     {
         if (IsEmpty) return float.NaN;
-        Layout.Layout(contentSize.Width + WidthSlack);
-        return Layout.FirstBaseline;
+        var tl = Styled(At(contentSize.Width), contentSize.Width);
+        tl.Layout(contentSize.Width + WidthSlack);
+        return tl.FirstBaseline;
     }
+
+    public override float GetLastBaseline(LayoutNode node, Size contentSize)
+    {
+        if (IsEmpty) return float.NaN;
+        var tl = Styled(At(contentSize.Width), contentSize.Width);
+        tl.Layout(contentSize.Width + WidthSlack);
+        return tl.LastBaseline;
+    }
+
+    // ------------------------------------------------------------ 百分比间距（design/27 P2）
+
+    /// <summary>
+    /// 段落构建时解析行内盒百分比间距所用的包含块宽度；没有百分比间距时为 NaN。各个宽度下的布局由构建时的布局经
+    /// <see cref="TextLayout.WithInlineBoxEdges"/> 得到（共享整形结果），装饰表随之重新解析。
+    /// </summary>
+    public float PercentBasis { get; private set; } = float.NaN;
+
+    public bool HasPercentEdges => !float.IsNaN(PercentBasis);
+
+    /// <summary>构建时的布局（含原子行内盒时是 <see cref="_base"/>）与装饰表。</summary>
+    TextLayout? _edgeBase;
+    InlineDecoration[]? _edgeDecos;
+
+    /// <summary>最近用到的几个包含块宽度下的布局与装饰表（最近的在前）。按需分配：多数段落没有百分比间距，不占列表对象。</summary>
+    List<(float Basis, TextLayout Layout, InlineDecoration[] Decorations)>? _edgeVariants;
+
+    /// <summary>
+    /// 段落（与 <see cref="Decorations"/>）重建之后：记下百分比间距的解析宽度（没有时传 NaN）。须在换上新的布局之后调用。
+    /// </summary>
+    public void SetPercentEdges(float basis)
+    {
+        _edgeVariants?.Clear();
+        PercentBasis = Decorations is null ? float.NaN : basis;
+        _edgeBase = HasPercentEdges ? (Atomics is not null ? _base : _plain) : null;
+        _edgeDecos = HasPercentEdges ? Decorations : null;
+    }
+
+    /// <summary>包含块宽度为 <paramref name="basis"/> 时的构建布局（尚未换占位尺寸）与装饰表。</summary>
+    (TextLayout Layout, InlineDecoration[] Decorations) EdgesAt(float basis)
+    {
+        if (basis.Equals(PercentBasis)) return (_edgeBase!, _edgeDecos!);
+        var variants = _edgeVariants ??= new();
+        for (int i = 0; i < variants.Count; i++)
+        {
+            var v = variants[i];
+            if (!v.Basis.Equals(basis)) continue;
+            if (i > 0)
+            {
+                variants.RemoveAt(i);
+                variants.Insert(0, v);
+            }
+            return (v.Layout, v.Decorations);
+        }
+        var src = _edgeDecos!;
+        var decos = new InlineDecoration[src.Length];
+        var edges = new InlineBoxEdges[_edgeBase!.InlineBoxCount];
+        for (int i = 0; i < src.Length; i++)
+        {
+            decos[i] = src[i].WithBasis(basis);
+            if ((uint)decos[i].Box < (uint)edges.Length) edges[decos[i].Box] = decos[i].Edges;
+        }
+        var tl = _edgeBase.WithInlineBoxEdges(edges);
+        if (variants.Count >= MaxVariants) variants.RemoveAt(variants.Count - 1);
+        variants.Insert(0, (basis, tl, decos));
+        return (tl, decos);
+    }
+
+    /// <summary>没有原子行内盒的段落在包含块宽度 <paramref name="basis"/> 下的布局（没有百分比间距时就是 <see cref="Layout"/>）。</summary>
+    TextLayout At(float basis) => HasPercentEdges && Atomics is null ? EdgesAt(basis).Layout : _plain;
+
+    /// <summary>
+    /// 几何遍历：按段落盒最终的内容宽度换上对应的布局（没有原子行内盒时；有时已在 <see cref="ArrangeInline"/> 中换上）与装饰表。
+    /// 返回是否有变化（段落要重绘）。
+    /// </summary>
+    public bool ApplyPercentBasis(float width)
+    {
+        if (!HasPercentEdges) return false;
+        var (tl, decos) = EdgesAt(width);
+        bool changed = !ReferenceEquals(Decorations, decos);
+        Decorations = decos;
+        if (Atomics is null && !ReferenceEquals(_plain, tl))
+        {
+            Layout = tl;
+            ApplyFirstLine(width);
+            changed = true;
+        }
+        return changed;
+    }
+
+    // ------------------------------------------------------------ 原子行内盒（design/27 P1）
+
+    /// <summary>段落中的原子行内盒，按占位序号（与布局子节点一一对应）；没有时为 null（按普通段落叶子测量）。</summary>
+    public RenderBox[]? Atomics { get; private set; }
+
+    /// <summary>重建段落得到的布局（占位尺寸为 <see cref="_baseSizes"/>）；各个可用宽度下的布局由它换占位尺寸得到。</summary>
+    TextLayout? _base;
+    PlaceholderSize[] _baseSizes = Array.Empty<PlaceholderSize>();
+
+    /// <summary>
+    /// 最近用到的几组（占位尺寸、百分比间距的包含块宽度）对应的布局（最近的在前）：测量、基线与放置在同一宽度下反复查询，不必每次复制。
+    /// 没有百分比间距时宽度记为 NaN。按需分配：只有含原子行内盒的段落用到。
+    /// </summary>
+    List<(PlaceholderSize[] Sizes, float Basis, TextLayout Layout)>? _variants;
+    const int MaxVariants = 4;
+
+    /// <summary>完整布局后 <see cref="Layout"/> 换成了别的布局（原子盒尺寸变了而重新断行）：登记到这里，帧管线随后重绘段落、重算行内元素的边界。</summary>
+    public List<RenderBox>? ReflowSink { get; set; }
+
+    /// <summary>段落所属的盒（<see cref="ReflowSink"/> 登记的对象）。</summary>
+    public RenderBox? Box { get; set; }
+
+    /// <summary>
+    /// 不属于原子行内盒的前导占位数（段落开头的 inside 列表标记图像，RenderPipeline.MarkerImages.cs）：尺寸固定，取 <see cref="_baseSizes"/>
+    /// 的前几项；第 i 个原子盒对应第 <c>i + _leading</c> 个占位。
+    /// </summary>
+    int _leading;
+
+    /// <summary>
+    /// 换上重建的段落：<paramref name="atomics"/> 为空时是普通段落；否则 <paramref name="layout"/> 的占位按 <paramref name="sizes"/>
+    /// （各原子盒上次排版的尺寸）构建，内容不变时它就是上次完整布局的结果，不需要再排一次。<paramref name="sizes"/> 比原子盒多出的
+    /// 前几项是段落开头不属于原子盒的占位（列表标记图像）的固定尺寸。
+    /// </summary>
+    public void SetLayout(TextLayout layout, RenderBox[]? atomics, PlaceholderSize[]? sizes)
+    {
+        Layout = layout;
+        _variants?.Clear();
+        if (atomics is null || atomics.Length == 0)
+        {
+            Atomics = null;
+            _base = null;
+            _baseSizes = Array.Empty<PlaceholderSize>();
+            _leading = 0;
+            return;
+        }
+        Atomics = atomics;
+        _base = layout;
+        _baseSizes = sizes ?? new PlaceholderSize[atomics.Length];
+        _leading = _baseSizes.Length - atomics.Length;
+        if (_sizesScratch is not null && _sizesScratch.Length != _leading + atomics.Length) _sizesScratch = null;
+    }
+
+    bool HasAtomics => Atomics is not null && _base is not null && !IsEmpty;
+
+    /// <summary>
+    /// 原子盒的基线：替换元素与 overflow 不为 visible 的行内块取下外边距沿（CSS 2.1 §10.8.1）；inline-flex / inline-grid / inline-table 与输入框
+    /// 取第一条基线（Flexbox / Grid / Tables）；其余（行内块、text）取最后一个行盒的基线，没有行盒时也是下外边距沿。
+    /// </summary>
+    enum BaselineSource : byte { MarginBottom, First, Last }
+
+    static BaselineSource SourceOf(RenderBox b)
+    {
+        if (b.Kind == BoxKind.Replaced || b.Style is not { } s) return BaselineSource.MarginBottom;
+        if (s.Display is CssDisplay.InlineFlex or CssDisplay.InlineGrid or CssDisplay.InlineTable || b.Element is InputElement) return BaselineSource.First;
+        if (s.OverflowX != CssOverflow.Visible || s.OverflowY != CssOverflow.Visible) return BaselineSource.MarginBottom;
+        return BaselineSource.Last;
+    }
+
+    /// <summary>
+    /// <see cref="SizesAt"/> 的结果缓冲（测量、基线与放置在每次布局中反复调用，原来每次新建数组）。只在当次调用中使用：
+    /// <see cref="Variant"/> 登记新的变体时复制一份。测量子节点不会重新进入本段落的测量，所以一个段落一个缓冲即可。
+    /// </summary>
+    PlaceholderSize[]? _sizesScratch;
+
+    PlaceholderSize[] SizesAt(InlineLayoutContext ctx, AvailableSpace width, bool widthOnly)
+    {
+        var atomics = Atomics!;
+        // 前导占位（列表标记图像）的尺寸固定，原子盒的尺寸接在后面；结果写进复用的缓冲
+        int lead = _leading;
+        int count = lead + atomics.Length;
+        var sizes = _sizesScratch is { } scratch && scratch.Length == count ? scratch : _sizesScratch = new PlaceholderSize[count];
+        for (int i = 0; i < lead; i++) sizes[i] = _baseSizes[i];
+        int n = Math.Min(atomics.Length, ctx.ChildCount);
+        for (int i = 0; i < n; i++)
+        {
+            var source = SourceOf(atomics[i]);
+            var m = ctx.MeasureChild(i, width, widthOnly, lastBaseline: source == BaselineSource.Last);
+            float w = Math.Max(0, m.OuterWidth);
+            if (widthOnly)
+            {
+                sizes[lead + i] = new PlaceholderSize(w, 0);
+                continue;
+            }
+            float b = source switch
+            {
+                BaselineSource.First => m.Baseline,
+                BaselineSource.Last => m.LastBaseline,
+                _ => float.NaN,
+            };
+            sizes[lead + i] = new PlaceholderSize(w, Math.Max(0, m.OuterHeight), float.IsNaN(b) ? float.NaN : b + m.Margin.Top);
+        }
+        return sizes;
+    }
+
+    static bool Same(PlaceholderSize[] a, PlaceholderSize[] b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+            if (!a[i].Width.Equals(b[i].Width) || !a[i].Height.Equals(b[i].Height) || !a[i].Baseline.Equals(b[i].Baseline)) return false;
+        return true;
+    }
+
+    /// <summary>占位尺寸为 <paramref name="sizes"/>、百分比间距按包含块宽度 <paramref name="basis"/> 解析的布局（共享整形结果）。</summary>
+    TextLayout Variant(PlaceholderSize[] sizes, float basis)
+    {
+        if (!HasPercentEdges || basis.Equals(PercentBasis)) basis = float.NaN;
+        if (float.IsNaN(basis) && Same(sizes, _baseSizes)) return _base!;
+        var variants = _variants ??= new();
+        for (int i = 0; i < variants.Count; i++)
+        {
+            if (!variants[i].Basis.Equals(basis) || !Same(sizes, variants[i].Sizes)) continue;
+            var hit = variants[i];
+            if (i > 0)
+            {
+                variants.RemoveAt(i);
+                variants.Insert(0, hit);
+            }
+            return hit.Layout;
+        }
+        var source = float.IsNaN(basis) ? _base! : EdgesAt(basis).Layout;
+        var tl = Same(sizes, _baseSizes) ? source : source.WithPlaceholderSizes(sizes);
+        if (variants.Count >= MaxVariants) variants.RemoveAt(variants.Count - 1);
+        // sizes 是 SizesAt 的复用缓冲：登记的变体保存一份副本
+        variants.Insert(0, ((PlaceholderSize[])sizes.Clone(), basis, tl));
+        return tl;
+    }
+
+    /// <summary>内容盒宽度为 <paramref name="width"/> 时的布局（原子盒按该可用宽度收缩适应），已按该宽度断行。</summary>
+    TextLayout LayoutAt(InlineLayoutContext ctx, float width)
+    {
+        var tl = Styled(Variant(SizesAt(ctx, AvailableSpace.Definite(width), widthOnly: false), width), width);
+        tl.Layout(width + WidthSlack);
+        return tl;
+    }
+
+    public override Size MeasureInline(LayoutNode node, in MeasureConstraints constraints, InlineLayoutContext context)
+    {
+        if (!HasAtomics) return Measure(node, constraints);
+        var width = constraints.Width;
+        if (width.IsDefinite)
+        {
+            var tl = LayoutAt(context, width.Value);
+            return new Size(Math.Min(tl.Width, width.Value), tl.Height);
+        }
+        // 固有宽度：原子盒取对应的固有宽度贡献（design/27 §3.4）；高度按该宽度实际排版（与随后按这个宽度的完整布局一致）
+        var intrinsic = Variant(SizesAt(context, width, widthOnly: true), 0);
+        float w = width.Kind == AvailableSpaceKind.MinContent ? Styled(intrinsic, 0).MinIntrinsicWidth : Styled(intrinsic, float.PositiveInfinity).MaxIntrinsicWidth;
+        if (context.WidthOnly) return new Size(w, 0);
+        return new Size(w, LayoutAt(context, w).Height);
+    }
+
+    public override float GetInlineBaseline(LayoutNode node, Size contentSize, InlineLayoutContext context, bool last)
+    {
+        if (!HasAtomics) return last ? GetLastBaseline(node, contentSize) : GetBaseline(node, contentSize);
+        var tl = LayoutAt(context, contentSize.Width);
+        return last ? tl.LastBaseline : tl.FirstBaseline;
+    }
+
+    public override void ArrangeInline(LayoutNode node, Size contentSize, InlineLayoutContext context)
+    {
+        if (!HasAtomics) return;
+        var sizes = SizesAt(context, AvailableSpace.Definite(contentSize.Width), widthOnly: false);
+        var plain = Variant(sizes, contentSize.Width);
+        var tl = Styled(plain, contentSize.Width);
+        tl.Layout(contentSize.Width + WidthSlack);
+        var atomics = Atomics!;
+        int lead = _leading;
+        int n = Math.Min(Math.Min(atomics.Length, context.ChildCount), tl.PlaceholderCount - lead);
+        for (int i = 0; i < n; i++)
+        {
+            var size = sizes[lead + i];
+            atomics[i].AtomicSize = size;
+            var r = tl.GetPlaceholderRect(lead + i);
+            // 被行数截断或省略号截掉的占位：原子盒整体隐藏（引擎清零未放置的子节点）
+            if (r == default && (size.Width > 0 || size.Height > 0)) continue;
+            context.PlaceChild(i, r.X, r.Y);
+        }
+        _plain = plain;
+        if (!ReferenceEquals(_layout, tl))
+        {
+            _layout = tl;
+            if (Box is { } b) ReflowSink?.Add(b);
+        }
+    }
+
+    /// <summary>
+    /// 元素区间表（开启行内格式化时记录，design/27 §3.2）：段落中每个行内元素与文本节点在段落文本中的 <c>[Start, End)</c>，
+    /// 按开始位置（树序）排列；含 <c>::before / ::after</c> 的文字（计入原始元素）。供命中测试、几何查询使用。没有记录时为 null。
+    /// </summary>
+    public InlineRange[]? Ranges { get; set; }
+
+    /// <summary>
+    /// 行内盒装饰表（design/27 P2，开启行内格式化时记录）：段落中每个行内元素（与行内的 <c>::before / ::after</c>）的行内盒序号与已解析的
+    /// 外边距 / 边框 / 内边距，按树序排列；绘制背景、边框、阴影与轮廓，计算几何与命中测试用它。没有行内盒时为 null。
+    /// </summary>
+    public InlineDecoration[]? Decorations { get; set; }
+
+    /// <summary>行内盒片段几何的缓存（按布局对象、断行宽度与装饰表，见 RenderPipeline.InlineDecorations.cs）。</summary>
+    internal InlineDecorationGeometry? DecorationGeometry;
+
+    /// <summary>
+    /// 图层组（design/27 P3，开启行内格式化时记录）：段落中带 opacity / filter / mix-blend-mode 的行内元素与它们的内容（文字区间、装饰、
+    /// 原子行内盒），绘制时各自成组（RenderPipeline.InlineEffects.cs）。没有这样的元素时为 null。
+    /// </summary>
+    public InlineEffects? Effects { get; set; }
+}
+
+/// <summary>元素区间表的一项（见 <see cref="TextParagraph.Ranges"/>）。</summary>
+internal readonly struct InlineRange
+{
+    public InlineRange(Element element, int start, int end, int depth, bool split, int deco = -1)
+    {
+        Element = element;
+        Start = start;
+        End = end;
+        Depth = depth;
+        Split = split;
+        Deco = deco;
+    }
+
+    /// <summary>同一项，结束位置与拆分标记换成新的值。</summary>
+    public InlineRange WithEnd(int end, bool split) => new(Element, Start, end, Depth, split, Deco);
+
+    public readonly Element Element;
+    public readonly int Start, End;
+
+    /// <summary>相对段落根的嵌套深度（直接子节点为 1）：命中测试取包含命中字符的最深一项。</summary>
+    public readonly int Depth;
+
+    /// <summary>行内元素被块级后代拆开（块中行内，CSS 2.1 §9.2.1.1），在同一容器的其他匿名段落中还有续段。</summary>
+    public readonly bool Split;
+
+    /// <summary>元素的行内盒在 <see cref="TextParagraph.Decorations"/> 中的下标；文本节点与没有样式的元素为 -1。</summary>
+    public readonly int Deco;
 }
 
 /// <summary>
@@ -174,7 +550,7 @@ internal sealed class TextStyleMapper
 {
     // 按（字体分组, 文本分组, 装饰, 基线偏移, 语言）缓存：同一组合的 TextStyle 复用同一实例，ParagraphBuilder 可以合并相邻片段
     readonly Dictionary<(FontStyleGroup, TextStyleGroup, DecorationInfo, float, string?), TextStyle> _cache = new();
-    const int MaxCacheEntries = 4096;
+    const int MaxCacheEntries = 512;
 
     /// <summary>
     /// 进程的语言环境（BCP 47）：解析 <c>locl</c> 特性、汉字变体与字体回退（design/19「字体回退」）。
@@ -190,8 +566,26 @@ internal sealed class TextStyleMapper
     /// <param name="baselineShift">行内元素的 <c>vertical-align</c> 换算出的基线偏移（px，向上为正，见 <see cref="BaselineShiftOf"/>）。</param>
     public TextStyle Get(ComputedStyle s, float alphaFactor = 1f, DecorationInfo inherited = default, float baselineShift = 0)
     {
+        if (alphaFactor != 1f || s.IsAnimatedSample)
+            return Create(s, alphaFactor, DecorationInfo.Combine(DecorationInfo.Of(s), inherited), baselineShift);
+        // 前置的按引用共享表：样式相同的元素共享计算样式实例，同一（计算样式, 传播来的装饰, 基线偏移）直接得到同一个文本样式，
+        // 不必再取装饰、按分组内容求哈希查主表（列表的每行文字原来都要走一遍）。两路组相联，按最近使用排序
+        int set = 2 * (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s) & (TextStyleSets - 1));
+        var front = _textStyleFront;
+        ref var first = ref front[set];
+        if (ReferenceEquals(first.Source, s) && first.Inherited.Equals(inherited) && first.Shift.Equals(baselineShift)) return first.Style!;
+        ref var second = ref front[set + 1];
+        var hit = second;
+        if (!(ReferenceEquals(hit.Source, s) && hit.Inherited.Equals(inherited) && hit.Shift.Equals(baselineShift)))
+            hit = (s, inherited, baselineShift, GetShared(s, inherited, baselineShift));
+        second = first;
+        first = hit;
+        return hit.Style!;
+    }
+
+    TextStyle GetShared(ComputedStyle s, in DecorationInfo inherited, float baselineShift)
+    {
         var deco = DecorationInfo.Combine(DecorationInfo.Of(s), inherited);
-        if (alphaFactor != 1f) return Create(s, alphaFactor, deco, baselineShift);
         var key = (s.FontGroup, s.TextGroup, deco, baselineShift, s_locale);
         if (_cache.TryGetValue(key, out var ts)) return ts;
         ts = Create(s, 1f, deco, baselineShift);
@@ -200,7 +594,16 @@ internal sealed class TextStyleMapper
         return ts;
     }
 
-    public void Clear() => _cache.Clear();
+    const int TextStyleSets = 64;
+
+    readonly (ComputedStyle? Source, DecorationInfo Inherited, float Shift, TextStyle? Style)[] _textStyleFront = new (ComputedStyle?, DecorationInfo, float, TextStyle?)[2 * TextStyleSets];
+
+    public void Clear()
+    {
+        _cache.Clear();
+        Array.Clear(_textStyleFront, 0, _textStyleFront.Length);
+        Array.Clear(_paragraphStyles, 0, _paragraphStyles.Length);
+    }
 
     /// <summary>
     /// 段落中行内元素的 <c>vertical-align</c> 换算为基线偏移（px，向上为正）：<c>sub</c> 降低父元素字号的 0.2 倍、<c>super</c>
@@ -367,6 +770,32 @@ internal sealed class TextStyleMapper
             }
         }
         return (FontStretch)(best + 1);
+    }
+
+    /// <summary>
+    /// 段落样式的共享表：段落样式只取决于计算样式、文本样式与是否单行，且不可变；样式引擎在样式相同的元素之间共享计算样式实例，
+    /// 所以按（计算样式, 文本样式, 单行）的引用复用（列表中每行文字原来各建一份）。共享的段落样式也让 <see cref="TextLayout"/>
+    /// 的等价比较与段落共享表（RenderPipeline.BuildShared）直接按引用命中。两路组相联（每组按最近使用排序），冲突只会少一次共享。
+    /// </summary>
+    readonly (ComputedStyle? Source, TextStyle? Text, bool SingleLine, ParagraphStyle? Style)[] _paragraphStyles = new (ComputedStyle?, TextStyle?, bool, ParagraphStyle?)[2 * ParagraphStyleSets];
+
+    const int ParagraphStyleSets = 64;
+
+    public ParagraphStyle GetParagraphStyle(ComputedStyle s, TextStyle textStyle, bool singleLine)
+    {
+        if (s.IsAnimatedSample) return CreateParagraphStyle(s, textStyle, singleLine);
+        int set = 2 * ((System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s) * 31 + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(textStyle)) & (ParagraphStyleSets - 1));
+        var table = _paragraphStyles;
+        ref var first = ref table[set];
+        if (ReferenceEquals(first.Source, s) && ReferenceEquals(first.Text, textStyle) && first.SingleLine == singleLine) return first.Style!;
+        ref var second = ref table[set + 1];
+        var hit = second;
+        if (!(ReferenceEquals(hit.Source, s) && ReferenceEquals(hit.Text, textStyle) && hit.SingleLine == singleLine))
+            hit = (s, textStyle, singleLine, CreateParagraphStyle(s, textStyle, singleLine));
+        // 命中的（或新建的）放到第一路，原来第一路的退到第二路
+        second = first;
+        first = hit;
+        return hit.Style!;
     }
 
     public ParagraphStyle CreateParagraphStyle(ComputedStyle s, TextStyle textStyle, bool singleLine)

@@ -29,6 +29,7 @@ public sealed class TextSelection
     readonly List<Element> _walk = new();
     readonly Dictionary<Element, (int Start, int End)> _ranges = new();
     readonly List<Element> _oldRangeElements = new();
+    readonly List<TextRange> _spans = new();
 
     Element? _anchorElement;
     Element? _focusElement;
@@ -95,16 +96,24 @@ public sealed class TextSelection
 
             var sb = new StringBuilder();
             int lastContributed = -1;
+            var pipeline = _root.Pipeline as RenderPipeline;
+            var spans = _spans;
             for (int i = ai; i <= fi; i++)
             {
                 var fragment = _fragments[i];
                 int start = i == ai ? ao : 0;
                 int end = i == fi ? fo : fragment.Text.Length;
                 if (start >= end) continue;
+                // 段落中 user-select: none 的行内元素（开启行内格式化时并入匿名段落）的文字不复制
+                bool partial = pipeline is not null && fragment.Box.Paragraph is { } para
+                    && pipeline.GetSelectableSpans(fragment.Element, para, start, end, spans);
+                if (partial && spans.Count == 0) continue;
                 if (lastContributed >= 0 && !OnSameLine(_fragments[lastContributed], fragment)) sb.Append('\n');
-                sb.Append(fragment.Text, start, end - start);
+                if (!partial) sb.Append(fragment.Text, start, end - start);
+                else foreach (var r in spans) sb.Append(fragment.Text, r.Start, r.End - r.Start);
                 lastContributed = i;
             }
+            spans.Clear();
             return sb.ToString();
         }
     }
@@ -216,6 +225,17 @@ public sealed class TextSelection
             _focusOffset = offset;
             _dragMode = 1;
         }
+        else if (pipeline.GetUsedUserSelect(fragment.Element) != CssUserSelect.All && fragment.Box.Paragraph is { } para
+            && pipeline.InlineFormattingEnabled && (target.IsTextNode ? target.Parent : target) is { Render.Kind: BoxKind.Inline } inline
+            && pipeline.TryGetUserSelectAllRange(inline, para, out int allStart, out int allEnd))
+        {
+            // 段落中 user-select: all 的行内元素：按下即选中该元素的整个区间；拖动时与双击选词相同，以该区间为不可分的单位扩展
+            _anchorElement = _focusElement = fragment.Element;
+            _anchorOffset = _dragWordStart = allStart;
+            _focusOffset = _dragWordEnd = allEnd;
+            _dragMode = 2;
+            _dragElement = fragment.Element;
+        }
         else if (pipeline.GetUsedUserSelect(fragment.Element) == CssUserSelect.All)
         {
             // user-select: all：按下即选中整段（再拖动由 PointerMove 继续扩展）
@@ -261,8 +281,12 @@ public sealed class TextSelection
 
         _dragging = true;
         _dragPointer = raw.PointerId;
-        _captureElement = fragment.Element;
-        if (fragment.Element.IsAttached) _root.Input.SetCapture(raw.PointerId, fragment.Element);
+        // 行内格式化：按在段落中的行内元素上时由它捕获（随后的 click 合成到它上面，链接可以点击）；
+        // 匿名段落不在元素树中，否则由它的容器捕获
+        var capture = pipeline.InlineFormattingEnabled && target.Render is { Kind: BoxKind.Inline } && !target.IsTextNode ? target
+            : fragment.Element is AnonymousBlockElement { Parent: { } container } ? container : fragment.Element;
+        _captureElement = capture;
+        if (capture.IsAttached) _root.Input.SetCapture(raw.PointerId, capture);
     }
 
     /// <summary>指针移动：拖动时把插入点移到指针处的文本位置。</summary>
@@ -335,8 +359,11 @@ public sealed class TextSelection
     internal void OnTextChanged(Element changed)
     {
         if (_anchorElement is null || _focusElement is null) return;
-        if (_anchorElement.IsInclusiveAncestorOf(changed) || _focusElement.IsInclusiveAncestorOf(changed))
+        if (Scope(_anchorElement).IsInclusiveAncestorOf(changed) || Scope(_focusElement).IsInclusiveAncestorOf(changed))
             Clear();
+
+        // 匿名段落的内容是容器的行内后代（不是它的子孙）：按容器判断
+        static Element Scope(Element e) => e is AnonymousBlockElement { Parent: { } container } ? container : e;
     }
 
     void EndDrag()
@@ -468,7 +495,8 @@ public sealed class TextSelection
                     continue; // 段落的后代是行内 run，没有独立的盒
                 }
             }
-            var children = e.Children;
+            // 盒树子节点：行内格式化上下文的根取匿名段落与块级盒
+            var children = RenderPipeline.BoxChildrenOf(e);
             for (int i = children.Count - 1; i >= 0; i--) _walk.Add(children[i]);
         }
     }
@@ -490,6 +518,9 @@ public sealed class TextSelection
             if (hit.IsTextNode && hit.Parent is { } parent) hit = parent;
             if (hit is InputElement || AncestorInput(hit) is not null) return false;
             if (forStart && pipeline.GetUsedUserSelect(hit) == CssUserSelect.None) return false;
+            // 行内格式化：命中的行内元素没有自己的盒，换成包含它的段落（text 或匿名段落）
+            if (pipeline.InlineFormattingEnabled && hit.Render is { Kind: BoxKind.Inline } && pipeline.InlineParagraphHost(hit, position) is { } host)
+                hit = host;
             for (var e = hit; e is not null; e = e.Parent)
             {
                 for (int i = 0; i < _fragments.Count; i++)
@@ -557,9 +588,10 @@ public sealed class TextSelection
 
     static void MarkSelectionDirty(Element element)
     {
-        element.MarkDirty(ElementDirtyFlags.Paint);
-        // 匿名文本由父元素的录制单元绘制（容器遍历子节点调用 PaintParagraph）
-        if (element.IsTextNode && element.Parent is { } parent) parent.MarkDirty(ElementDirtyFlags.Paint);
+        // 选区画在字形之下（独立的矩形），不改变段落：只重录绘制，不重建段落
+        element.MarkDirty(ElementDirtyFlags.Overlay);
+        // 匿名文本（与行内格式化的匿名段落）由父元素的录制单元绘制（容器遍历子节点调用 PaintParagraph）
+        if ((element.IsTextNode || element is AnonymousBlockElement) && element.Parent is { } parent) parent.MarkDirty(ElementDirtyFlags.Overlay);
     }
 
     static int Clamp(int value, int min, int max) => value < min ? min : value > max ? max : value;

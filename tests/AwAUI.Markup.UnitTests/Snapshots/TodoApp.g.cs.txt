@@ -35,12 +35,12 @@ namespace MyApp
             __n6.Value = global::AwAUI.UI.Binding.Get(draft);
             __n6.OnInput = __e => global::AwAUI.UI.Binding.Set(draft, __e.Value);
             __n6.Placeholder = "要做什么？";
-            __n6.OnSubmit = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.SubmitEvent>(Add);
+            __n6.OnSubmit = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.SubmitEvent>(ref __hs0, ref __hr0, Add);
             __n6.__Scope = __StyleScope;
             __c5.Add(__n6);
             var __n7 = new global::AwAUI.Controls.Button();
             __n7.Class = "primary";
-            __n7.OnClick = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PointerEvent>(Add);
+            __n7.OnClick = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PointerEvent>(ref __hs1, ref __hr1, Add);
             var __c8 = new global::AwAUI.UI.NodeList();
             __c8.Add("添加");
             __n7.Children = __c8;
@@ -120,5 +120,12 @@ namespace MyApp
 
         protected override string ScopedStyleSheet => StyleSheetSource;
 #pragma warning restore 0108
+
+#nullable disable
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)] private global::System.Delegate __hs0;
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)] private global::System.Action<global::AwAUI.UI.SubmitEvent> __hr0;
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)] private global::System.Delegate __hs1;
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)] private global::System.Action<global::AwAUI.UI.PointerEvent> __hr1;
+#nullable restore
     }
 }

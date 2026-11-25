@@ -112,8 +112,8 @@ public class GridPipelineTests
                     Id = "g", Class = "g", Children = [new Text("abc") { Id = "t1" }, new Text("abcdef") { Id = "t2" }],
                 },
             ],
-        }, ".g { display: inline-grid; grid-template-columns: auto auto; column-gap: 4px; } text { font-size: 10px; }");
-        // max-content：30 + 4 + 60
+        }, ".g { display: inline-grid; grid-template-columns: auto auto; column-gap: 4px; vertical-align: top; } text { font-size: 10px; }");
+        // max-content：30 + 4 + 60。vertical-align: top：开启行内格式化时 inline-grid 是行内的原子盒，默认按基线对齐会让出行高支柱的上方空间（design/27）
         Assert.Equal(94, h.Box("g").Width);
         Assert.Equal(new Rect(34, 0, 60, 10), h.Box("t2"));
     }

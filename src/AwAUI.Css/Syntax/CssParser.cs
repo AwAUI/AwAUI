@@ -30,7 +30,7 @@ internal sealed class CssParser
         Declarations,
     }
 
-    enum AtRuleKind { Media, Layer, Keyframes, FontFace, Import, Charset, Supports, Container, StartingStyle, Property, KnownUnsupported, Unknown }
+    enum AtRuleKind { Media, Layer, Keyframes, FontFace, Import, Charset, Supports, Container, StartingStyle, Property, CounterStyle, Scope, KnownUnsupported, Unknown }
 
     readonly CssSourceText _src;
     readonly List<CssDiagnostic> _d;
@@ -658,7 +658,9 @@ internal sealed class CssParser
         "container" => AtRuleKind.Container,
         "starting-style" => AtRuleKind.StartingStyle,
         "property" => AtRuleKind.Property,
-        "namespace" or "page" or "scope" or "counter-style"
+        "counter-style" => AtRuleKind.CounterStyle,
+        "scope" => AtRuleKind.Scope,
+        "namespace" or "page"
             or "font-feature-values" or "font-palette-values" or "view-transition"
             or "position-try" or "document" => AtRuleKind.KnownUnsupported,
         _ => AtRuleKind.Unknown,
@@ -667,9 +669,10 @@ internal sealed class CssParser
     static bool IsAllowed(AtRuleKind kind, BlockContext ctx) => kind switch
     {
         AtRuleKind.Import or AtRuleKind.Charset => ctx == BlockContext.TopLevel,
-        AtRuleKind.Media or AtRuleKind.Layer or AtRuleKind.Supports or AtRuleKind.Container or AtRuleKind.StartingStyle
+        AtRuleKind.Media or AtRuleKind.Layer or AtRuleKind.Supports or AtRuleKind.Container or AtRuleKind.StartingStyle or AtRuleKind.Scope
             => ctx is BlockContext.TopLevel or BlockContext.GroupTopLevel or BlockContext.StyleRule,
-        AtRuleKind.Keyframes or AtRuleKind.FontFace or AtRuleKind.Property => ctx is BlockContext.TopLevel or BlockContext.GroupTopLevel,
+        AtRuleKind.Keyframes or AtRuleKind.FontFace or AtRuleKind.Property or AtRuleKind.CounterStyle
+            => ctx is BlockContext.TopLevel or BlockContext.GroupTopLevel,
         _ => ctx is BlockContext.TopLevel or BlockContext.GroupTopLevel or BlockContext.StyleRule,
     };
 
@@ -682,6 +685,7 @@ internal sealed class CssParser
         bool nested = ctx != BlockContext.TopLevel;
         bool allowed = IsAllowed(kind, ctx);
         var prelude = new List<CssComponentValue>();
+        ScopePrelude? scope = null;
 
         while (true)
         {
@@ -706,9 +710,22 @@ internal sealed class CssParser
                         var raw = ConsumeSimpleBlock(brace);
                         return Finish(raw, null, raw.Range.End);
                     }
+                    if (kind == AtRuleKind.Scope)
+                    {
+                        // 序言先解析：规则体中的选择器要以作用域根为隐式父选择器
+                        scope = ParseScopePrelude(prelude, parentStyle, new SourceRange(kw.Range.Start, brace.Range.Start));
+                        if (scope is null)
+                        {
+                            var raw = ConsumeSimpleBlock(brace);
+                            return Finish(raw, null, raw.Range.End);
+                        }
+                    }
                     var contents = new BlockResult();
                     switch (kind)
                     {
+                        case AtRuleKind.Scope:
+                            contents.End = ConsumeBlockContents(BlockContext.StyleRule, scope!.Body, contents.Decls, contents.Rules, topLevelList: false);
+                            break;
                         case AtRuleKind.Media:
                         case AtRuleKind.Layer:
                         case AtRuleKind.Supports:
@@ -722,6 +739,7 @@ internal sealed class CssParser
                             break;
                         case AtRuleKind.FontFace:
                         case AtRuleKind.Property:
+                        case AtRuleKind.CounterStyle:
                             contents.End = ConsumeBlockContents(BlockContext.Declarations, null, contents.Decls, contents.Rules, topLevelList: false);
                             break;
                     }
@@ -757,6 +775,8 @@ internal sealed class CssParser
                 AtRuleKind.Container => BuildContainer(prelude, contents, parentStyle, range),
                 AtRuleKind.StartingStyle => BuildStartingStyle(prelude, contents, parentStyle, range),
                 AtRuleKind.Property => BuildProperty(prelude, contents, range),
+                AtRuleKind.CounterStyle => BuildCounterStyle(prelude, contents, range),
+                AtRuleKind.Scope => BuildScope(prelude, contents, scope, rawBlock, range),
                 AtRuleKind.Charset => null, // 编码由加载方决定，@charset 在解析层面忽略
                 AtRuleKind.KnownUnsupported => Unknown(name, prelude, rawBlock, true, range),
                 _ => Unknown(name, prelude, rawBlock, false, range),
@@ -950,6 +970,118 @@ internal sealed class CssParser
             return null;
         }
         return new CssPropertyRule(nameTok.Value, syntax, inherits.Value, initial, contents.Decls, range);
+    }
+
+    CssRule? BuildCounterStyle(List<CssComponentValue> prelude, BlockResult? contents, SourceRange range)
+    {
+        if (contents is null)
+        {
+            InvalidAtRule("@counter-style 需要一个块，已丢弃。", range);
+            return null;
+        }
+        int i = 0;
+        SkipWs(prelude, ref i);
+        var nameTok = i < prelude.Count ? prelude[i] as CssToken : null;
+        string? name = Values.CounterStyleParser.CounterStyleName(nameTok);
+        i++;
+        SkipWs(prelude, ref i);
+        if (name is null || i < prelude.Count)
+        {
+            InvalidAtRule("@counter-style 的序言必须是一个计数器样式名（不能是 none 或 CSS 全局关键字），规则被丢弃。", range);
+            return null;
+        }
+        if (Values.CounterStyleParser.IsNonOverridable(name))
+        {
+            InvalidAtRule($"预定义计数器样式 {name} 不能被 @counter-style 重新定义，规则被丢弃。", range);
+            return null;
+        }
+        var style = Values.CounterStyleParser.Parse(name, contents.Decls, _d, range);
+        return new CssCounterStyleRule(name, style, contents.Decls, range);
+    }
+
+    /// <summary><c>@scope</c> 的序言与规则体的隐式父规则。</summary>
+    sealed class ScopePrelude
+    {
+        public SelectorList? Start;
+        public SelectorList? End;
+
+        /// <summary>规则体的隐式父规则 <c>:where(:scope)</c>（直接写在 @scope 中的声明以它为选择器）。</summary>
+        public CssStyleRule Body = null!;
+    }
+
+    /// <summary>
+    /// <c>[(&lt;scope-start&gt;)]? [to (&lt;scope-end&gt;)]?</c>：start 按普通选择器解析（嵌套在样式规则中时相对父规则），
+    /// end 相对作用域根（前补 <c>:where(:scope)</c>）。无效时报告并返回 null（整条规则被丢弃）。
+    /// </summary>
+    ScopePrelude? ParseScopePrelude(List<CssComponentValue> prelude, CssStyleRule? parentStyle, SourceRange range)
+    {
+        int i = 0;
+        SkipWs(prelude, ref i);
+        CssSimpleBlock? startBlock = null, endBlock = null;
+        if (i < prelude.Count && prelude[i] is CssSimpleBlock { Open: '(' } sb)
+        {
+            startBlock = sb;
+            i++;
+            SkipWs(prelude, ref i);
+        }
+        if (i < prelude.Count && prelude[i] is CssToken to && to.IsIdent("to"))
+        {
+            i++;
+            SkipWs(prelude, ref i);
+            if (i < prelude.Count && prelude[i] is CssSimpleBlock { Open: '(' } eb) endBlock = eb;
+            else
+            {
+                InvalidAtRule("@scope 的 to 之后需要括号中的选择器（例：@scope (.card) to (.content)），规则被丢弃。", range);
+                return null;
+            }
+            i++;
+            SkipWs(prelude, ref i);
+        }
+        if (i < prelude.Count)
+        {
+            InvalidAtRule("无效的 @scope 序言（应为 [(<scope-start>)]? [to (<scope-end>)]?），规则被丢弃。", range);
+            return null;
+        }
+        var result = new ScopePrelude();
+        if (startBlock is not null)
+        {
+            result.Start = SelectorParser.ParseRulePrelude(startBlock.Values, parentStyle?.Selectors, parentStyle is not null, _d,
+                TrimmedRange(startBlock.Values, startBlock.Range.Start));
+            if (result.Start is null) return null;
+        }
+        else if (parentStyle is not null)
+        {
+            // 嵌套在样式规则中且省略 start：作用域根是父规则匹配的元素
+            result.Start = parentStyle.Selectors;
+        }
+        // 规则体的隐式父选择器：嵌套选择器补零特异性的 :where(:scope)，显式的 & 取 scope-start 的特异性
+        var body = SelectorList.CreateScopeRoot(result.Start?.MaxSpecificity ?? Specificity.Zero);
+        if (endBlock is not null)
+        {
+            result.End = SelectorParser.ParseRulePrelude(endBlock.Values, body, nested: true, _d, TrimmedRange(endBlock.Values, endBlock.Range.Start));
+            if (result.End is null) return null;
+        }
+        result.Body = new CssStyleRule(Array.Empty<CssComponentValue>(), ":where(:scope)", body, null, range, range);
+        return result;
+    }
+
+    CssRule? BuildScope(List<CssComponentValue> prelude, BlockResult? contents, ScopePrelude? scope, CssSimpleBlock? rawBlock, SourceRange range)
+    {
+        // 序言无效时块已原样跳过（诊断已报告）
+        if (rawBlock is not null) return null;
+        if (contents is null || scope is null)
+        {
+            InvalidAtRule("@scope 需要一个块，已丢弃。", range);
+            return null;
+        }
+        // 直接写在 @scope 中的声明：按 :where(:scope) 匹配作用域根
+        var rules = contents.Rules;
+        if (contents.Decls.Count > 0)
+        {
+            var d = contents.Decls;
+            rules.Insert(0, new CssNestedDeclarationsRule(d, scope.Body, new SourceRange(d[0].Range.Start, d[d.Count - 1].Range.End)));
+        }
+        return new CssScopeRule(prelude, scope.Start, scope.End, rules, range);
     }
 
     CssRule? BuildLayer(List<CssComponentValue> prelude, BlockResult? contents, CssStyleRule? parentStyle, SourceRange range)

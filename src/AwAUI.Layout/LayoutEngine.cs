@@ -7,7 +7,8 @@ namespace AwAUI.Layout;
 
 /// <summary>
 /// CSS 布局引擎（design/05、design/08「布局」）：Flexbox（CSS Flexible Box Layout Level 1 §9）、Grid（CSS Grid Layout 1，
-/// 不含子网格与基线对齐）、简化的块布局、相对/绝对/固定定位、min-content / max-content 固有尺寸。
+/// 不含子网格与基线对齐）、表格（CSS 2.1 §17，design/27 §5）、简化的块布局、行内内容（原子行内盒的测量与放置，文字排版由
+/// <see cref="InlineContentMeasure"/> 负责，design/27 §3.4）、相对/绝对/固定定位、min-content / max-content 固有尺寸。
 /// <para>
 /// 内部协议是「约束下传、尺寸上报」：每个节点按（已知尺寸、包含块尺寸、可用空间、模式）计算，结果按该键缓存在节点上，
 /// 干净子树在相同约束下的重复布局为 O(1)。单线程使用；实例持有可复用的临时缓冲区，不应并发调用。
@@ -150,6 +151,10 @@ public sealed partial class LayoutEngine
         if (node.Measure is not null) output = ComputeLeaf(node, input);
         else if (style.Display is Display.Flex or Display.InlineFlex) output = ComputeFlex(node, input);
         else if (style.Display is Display.Grid or Display.InlineGrid) output = ComputeGrid(node, input);
+        else if (style.Display == Display.Table) output = ComputeTable(node, input);
+        else if (style.Display == Display.TableWrapper) output = ComputeTableWrapper(node, input);
+        else if (style.Display == Display.TableCell) output = ComputeTableCell(node, input);
+        // 其余表格内部盒（行、行组、列、标题）由表格 / 包装盒直接放置；出现在表格之外时按块处理
         else output = ComputeBlock(node, input);
 
         if (input.IsPerform)
@@ -198,7 +203,7 @@ public sealed partial class LayoutEngine
     {
         var s = node.Style;
         var pad = ResolvePadding(s, input.ParentWidth);
-        var bor = ResolveBorder(s);
+        var bor = ResolveBorder(node);
         float pbW = pad.Horizontal + bor.Horizontal, pbH = pad.Vertical + bor.Vertical;
 
         StyleSizes sz;
@@ -213,18 +218,20 @@ public sealed partial class LayoutEngine
         bool ratioMin = inherent && RatioDerivedHeight(s, ref w, ref h, pbW, pbH, in sz, input.KnownHeight) && RatioAutoMin(s);
 
         bool perform = input.IsPerform;
-        if (perform)
+        // 行内内容（design/27 §3.4）：子节点是原子行内盒，由测量对象放置（LayoutEngine.Inline.cs）；其余叶子的子节点不参与布局
+        bool inline = IsInlineContent(node);
+        if (perform && !inline)
         {
             var children = node.ChildList;
             for (int i = 0; i < children.Count; i++) HideSubtree(children[i]);
         }
-        if (!perform && IsDef(w) && IsDef(h) && !ratioMin && !input.RequestBaseline) return new LayoutOutput(w, h, float.NaN);
+        if (!perform && IsDef(w) && IsDef(h) && !ratioMin && !input.RequestBaseline && !input.RequestLastBaseline) return new LayoutOutput(w, h, float.NaN);
 
         var margin = ResolveMargin(s, input.ParentWidth, out _);
         // 宽度确定时高度只作为可用空间传递（文本只关心宽度），使「求高」与「最终布局」共享同一个测量结果
         var cw = IsDef(w) ? AvailableSpace.Definite(w - pbW) : input.AvailableWidth.Shrink(margin.Horizontal + pbW);
         var ch = IsDef(h) && !IsDef(w) ? AvailableSpace.Definite(h - pbH) : input.AvailableHeight.Shrink(margin.Vertical + pbH);
-        var measured = MeasureLeaf(node, new MeasureConstraints(cw, ch));
+        var measured = inline ? MeasureInlineContent(node, new MeasureConstraints(cw, ch), input.WidthOnly) : MeasureLeaf(node, new MeasureConstraints(cw, ch));
 
         if (!IsDef(w))
         {
@@ -253,7 +260,8 @@ public sealed partial class LayoutEngine
                     h = RatioHeight(s, ratio, w, pbW, pbH, in sz);
                     ratioMin = RatioAutoMin(s) && measured.Width + measured.Height > 0;
                     if (ratioMin && !input.WidthOnly && Math.Abs(w - natW) > 0.001f)
-                        measured = MeasureLeaf(node, new MeasureConstraints(AvailableSpace.Definite(w - pbW), ch));
+                        measured = inline ? MeasureInlineContent(node, new MeasureConstraints(AvailableSpace.Definite(w - pbW), ch), false)
+                            : MeasureLeaf(node, new MeasureConstraints(AvailableSpace.Definite(w - pbW), ch));
                 }
             }
             else
@@ -261,7 +269,8 @@ public sealed partial class LayoutEngine
                 w = Clamp(measured.Width + pbW, sz.MinWidth, sz.MaxWidth);
                 // 宽度被 min/max 改变后，高度要按最终宽度重新测量（文本换行）
                 if (!IsDef(h) && !input.WidthOnly && Math.Abs(w - (measured.Width + pbW)) > 0.001f)
-                    measured = MeasureLeaf(node, new MeasureConstraints(AvailableSpace.Definite(w - pbW), ch));
+                    measured = inline ? MeasureInlineContent(node, new MeasureConstraints(AvailableSpace.Definite(w - pbW), ch), false)
+                        : MeasureLeaf(node, new MeasureConstraints(AvailableSpace.Definite(w - pbW), ch));
             }
         }
         if (!IsDef(h)) h = Clamp(measured.Height + pbH, sz.MinHeight, sz.MaxHeight);
@@ -269,10 +278,13 @@ public sealed partial class LayoutEngine
             h = Math.Max(h, Math.Min(measured.Height + pbH, sz.MaxHeight));
 
         var contentSize = new Size(Math.Max(0, w - pbW), Math.Max(0, h - pbH));
-        float baseline = node.Measure!.GetBaseline(node, contentSize);
-        // 防御：基线为无穷时按「没有基线」处理（否则基线对齐中 ∞ - ∞ 产生 NaN 位置）；有限值钳制到长度上限
-        if (float.IsInfinity(baseline)) baseline = float.NaN;
-        if (IsDef(baseline)) baseline = Lim(baseline) + pad.Top + bor.Top;
+        // 行内内容只求宽度时不排出子节点（基线无意义，且会让子节点按某个宽度布局，见 LayoutInput.WidthOnly）
+        float baseline = !inline ? node.Measure!.GetBaseline(node, contentSize)
+            : input.WidthOnly ? float.NaN : InlineContentBaseline(node, contentSize, last: false);
+        baseline = LeafBaseline(baseline, pad, bor);
+        float lastBaseline = float.NaN;
+        if (input.RequestLastBaseline && !input.WidthOnly)
+            lastBaseline = LeafBaseline(inline ? InlineContentBaseline(node, contentSize, last: true) : node.Measure!.GetLastBaseline(node, contentSize), pad, bor);
 
         if (perform)
         {
@@ -281,8 +293,29 @@ public sealed partial class LayoutEngine
             // 替换元素的内容按使用尺寸缩放绘制，不会溢出；测量结果（固有尺寸）不计入可滚动溢出
             node._scrollW = s.IsReplaced ? Math.Max(0, w - bor.Horizontal) : Math.Max(w - bor.Horizontal, measured.Width + pad.Horizontal);
             node._scrollH = s.IsReplaced ? Math.Max(0, h - bor.Vertical) : Math.Max(h - bor.Vertical, measured.Height + pad.Vertical);
+            if (inline)
+            {
+                ArrangeInlineContent(node, contentSize, pad, bor, out float extentR, out float extentB);
+                node._scrollW = Math.Max(node._scrollW, extentR + pad.Right - bor.Left);
+                node._scrollH = Math.Max(node._scrollH, extentB + pad.Bottom - bor.Top);
+            }
         }
-        return new LayoutOutput(w, h, baseline);
+        var output = new LayoutOutput(w, h, baseline);
+        if (input.RequestLastBaseline)
+        {
+            output.LastBaseline = lastBaseline;
+            output.HasLastBaseline = true;
+        }
+        return output;
+    }
+
+    /// <summary>
+    /// 叶子基线换算到边框盒：基线为无穷时按「没有基线」处理（否则基线对齐中 ∞ - ∞ 产生 NaN 位置）；有限值钳制到长度上限。
+    /// </summary>
+    static float LeafBaseline(float baseline, in BoxEdges pad, in BoxEdges bor)
+    {
+        if (float.IsInfinity(baseline)) return float.NaN;
+        return IsDef(baseline) ? Lim(baseline) + pad.Top + bor.Top : baseline;
     }
 
     /// <summary>
@@ -626,6 +659,8 @@ public sealed partial class LayoutEngine
     /// <summary>
     /// 按设备缩放把每个盒的边对齐到设备像素（对齐的是绝对坐标下的边而不是尺寸，相邻盒保持无缝）。
     /// 结果写入 <see cref="LayoutNode.SnappedBorderBox"/>；未对齐的结果保持不变，供增量布局继续使用。
+    /// 同时维护 <see cref="LayoutNode.GeometryDirty"/>：子树的某个对齐盒相对父盒变化（或内容盒的内缩变化）时，整条祖先链都会置位，
+    /// 绝对几何遍历据此只重算受影响的子树。
     /// </summary>
     public static void RoundToPixels(LayoutNode root, float scale)
     {
@@ -634,20 +669,50 @@ public sealed partial class LayoutEngine
         RoundNode(root, 0, 0, 0, 0, scale);
     }
 
-    static void RoundNode(LayoutNode n, float parentAbsX, float parentAbsY, float parentSnapX, float parentSnapY, float scale)
+    /// <summary>
+    /// 对齐一个子树；返回子树内（含本节点）是否有对齐盒相对父盒变化。<paramref name="parentDevX"/> / <paramref name="parentDevY"/> 是父盒
+    /// 左上角对齐到的设备像素序号。相对位置与尺寸都由设备像素序号之差换算（整数 / 缩放），而不是两个对齐后的逻辑坐标相减：
+    /// 分数缩放下后者的末位随绝对位置变化（40 可能算成 39.999996），只是移动了的盒的尺寸与相对偏移因此也在浮点上「变了」，
+    /// 帧管线会把它的录制单元判为失效（design/05 单元复用）。
+    /// </summary>
+    static bool RoundNode(LayoutNode n, float parentAbsX, float parentAbsY, float parentDevX, float parentDevY, float scale)
     {
         RuntimeHelpers.EnsureSufficientExecutionStack();
         float absX = parentAbsX + n._x, absY = parentAbsY + n._y;
-        float l = SnapEdge(absX, scale), t = SnapEdge(absY, scale);
-        float r = SnapEdge(absX + n._w, scale), b = SnapEdge(absY + n._h, scale);
-        n._snapX = l - parentSnapX;
-        n._snapY = t - parentSnapY;
-        n._snapW = r - l;
-        n._snapH = b - t;
+        float dl = DevicePixel(absX, scale), dt = DevicePixel(absY, scale);
+        float dr = DevicePixel(absX + n._w, scale), db = DevicePixel(absY + n._h, scale);
+        float snapX = (dl - parentDevX) / scale, snapY = (dt - parentDevY) / scale, snapW = (dr - dl) / scale, snapH = (db - dt) / scale;
+        // 内容盒相对边框盒的内缩（边框 + 内边距）：边框盒不变而内边距变了（border-box 尺寸固定的叶子）时内容盒也变了
+        var insets = new BoxEdges(n._border.Left + n._padding.Left, n._border.Top + n._padding.Top,
+            n._border.Right + n._padding.Right, n._border.Bottom + n._padding.Bottom);
+        // NaN / 无穷与自身也不相等：异常几何按「已变化」处理，宁可多遍历一次
+        bool any = !(n._snapX == snapX && n._snapY == snapY && n._snapW == snapW && n._snapH == snapH) || !n._roundInsets.Equals(insets);
+        n._snapX = snapX;
+        n._snapY = snapY;
+        n._snapW = snapW;
+        n._snapH = snapH;
+        n._roundInsets = insets;
+        // 折叠边框的格线与单元格的边一样按绝对坐标对齐（LayoutEngine.TableCollapse.cs）
+        if (n._collapsedBorders is { } cb && cb.Snap(absX, absY, dl, dt, scale)) any = true;
         var children = n.ChildList;
-        for (int i = 0; i < children.Count; i++) RoundNode(children[i], absX, absY, l, t, scale);
+        for (int i = 0; i < children.Count; i++)
+            if (RoundNode(children[i], absX, absY, dl, dt, scale)) any = true;
+        n._geometryDirty = any;
+        return any;
     }
 
     /// <summary>把一条边（逻辑像素坐标）对齐到最近的设备像素边界。</summary>
-    public static float SnapEdge(float value, float scale) => (float)Math.Floor(value * scale + 0.5f) / scale;
+    public static float SnapEdge(float value, float scale) => DevicePixel(value, scale) / scale;
+
+    /// <summary>
+    /// 一条边（逻辑像素坐标）对齐到的设备像素边界序号（整数值）。恰在半个设备像素上的边（<c>value · scale + 0.5</c> 在实数上是整数）
+    /// 一律向上取整：浮点末位让它随绝对位置落在整数两侧时（父盒的位置 + 子盒的偏移先在逻辑坐标里求和），在舍入误差的容差内
+    /// （同 <see cref="MatrixExtensions.PreTranslate"/>）取该整数。否则父盒整体平移整数个设备像素时，落在半像素上的子盒
+    /// （1.5 倍下 1px 边框之内的子盒）会随位置时而向上、时而向下对齐，相对父盒的偏移与对齐尺寸随之变化，父盒的录制单元只能重录。
+    /// </summary>
+    internal static float DevicePixel(float value, float scale)
+    {
+        float d = value * scale + 0.5f;
+        return MatrixExtensions.IsNearInteger(d, out float rounded) ? rounded : (float)Math.Floor(d);
+    }
 }

@@ -63,7 +63,7 @@ internal sealed partial class RasterContext
 
         _fillSink.Reset(_surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, new ImageShader(plan, image, level, c.Opacity), BlendMode.SrcOver);
         if (scaleTranslate) RectCoverage(dev, area, _fillSink);
-        else FillPath(VectorPath.FromRect(c.Dst), aa, _fillSink);
+        else FillPath(RectPath(c.Dst), aa, _fillSink);
     }
 
     /// <summary>

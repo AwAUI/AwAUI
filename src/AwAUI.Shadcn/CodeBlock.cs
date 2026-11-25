@@ -92,7 +92,7 @@ public sealed partial class CodeBlock : Component
         children.Add(new UIText(copied ? "Copied" : "Copy"));
 
         var button = new UIButton { Children = children };
-        button.Class = TailwindMerge.Cn(CopyClass);
+        button.Class = s_copyButtonClass;
         button.Attributes["type"] = "button";
         button.Attributes["data-slot"] = "code-block-copy";
         button.Attributes["data-copied"] = TabsParts.Bool(copied);
@@ -104,19 +104,26 @@ public sealed partial class CodeBlock : Component
         return button;
     }
 
+    static readonly string s_copyButtonClass = TailwindMerge.Cn(CopyClass);
+    static readonly string s_linesWrapClass = TailwindMerge.Cn("overflow-x-auto p-4 text-sm", "whitespace-pre-wrap break-words");
+    static readonly string s_linesNoWrapClass = TailwindMerge.Cn("overflow-x-auto p-4 text-sm", "whitespace-pre");
+    static readonly string s_codeWrapClass = TailwindMerge.Cn(CodeClass, "whitespace-pre-wrap break-words");
+    static readonly string s_codeNoWrapClass = TailwindMerge.Cn(CodeClass, "whitespace-pre");
+
     Div BuildLines()
     {
+        bool wrap = Wrap;
         var lines = new Div
         {
-            Class = TailwindMerge.Cn("overflow-x-auto p-4 text-sm",
-                Wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"),
+            Class = wrap ? s_linesWrapClass : s_linesNoWrapClass,
         };
         lines.Attributes["data-slot"] = "code-block-lines";
 
+        string codeClass = wrap ? s_codeWrapClass : s_codeNoWrapClass;
         string[] source = (Code ?? "").Split(new[] { '\n' }, StringSplitOptions.None);
         for (int index = 0; index < source.Length; index++)
         {
-            var line = new Div { Class = "flex min-h-[1.25rem]" };
+            var line = new Div { Key = index, Class = "flex min-h-[1.25rem]" };
             line.Attributes["data-slot"] = "code-block-line";
             if (ShowLineNumbers)
             {
@@ -127,7 +134,7 @@ public sealed partial class CodeBlock : Component
             }
             var code = new Span(source[index])
             {
-                Class = TailwindMerge.Cn(CodeClass, Wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"),
+                Class = codeClass,
             };
             code.Attributes["data-slot"] = "code-block-code";
             line.Children.Add(code);

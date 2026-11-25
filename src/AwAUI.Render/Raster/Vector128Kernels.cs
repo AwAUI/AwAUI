@@ -202,6 +202,47 @@ internal static unsafe class Vector128Kernels
         }
     }
 
+    /// <summary>
+    /// 不透明像素的整行直接写入（见 <see cref="ScalarKernels.TryPackOpaque"/>）：一次 4 个像素，
+    /// BGRA 目标先混洗通道；结果与标量档逐字节相同。
+    /// </summary>
+    public static bool TryPackOpaque(Span<byte> dst, bool bgra, ReadOnlySpan<Vector4> src)
+    {
+        int n = src.Length;
+        fixed (byte* pd = dst)
+        fixed (Vector4* ps = src)
+        {
+            int i = 0;
+            for (; i <= n - 4; i += 4)
+            {
+                var s = ps + i;
+                if (!(s[0].W >= 1f && s[1].W >= 1f && s[2].W >= 1f && s[3].W >= 1f)) return false;
+                var q0 = s[0].AsVector128();
+                var q1 = s[1].AsVector128();
+                var q2 = s[2].AsVector128();
+                var q3 = s[3].AsVector128();
+                if (bgra)
+                {
+                    q0 = Vector128.Shuffle(q0, Vector128.Create(2, 1, 0, 3));
+                    q1 = Vector128.Shuffle(q1, Vector128.Create(2, 1, 0, 3));
+                    q2 = Vector128.Shuffle(q2, Vector128.Create(2, 1, 0, 3));
+                    q3 = Vector128.Shuffle(q3, Vector128.Create(2, 1, 0, 3));
+                }
+                Vector128.Narrow(Vector128.Narrow(ToByte(q0), ToByte(q1)), Vector128.Narrow(ToByte(q2), ToByte(q3))).Store(pd + i * 4);
+            }
+            for (; i < n; i++)
+            {
+                var s = ps[i];
+                if (!(s.W >= 1f)) return false;
+                pd[i * 4] = ScalarKernels.ToByte(bgra ? s.Z : s.X);
+                pd[i * 4 + 1] = ScalarKernels.ToByte(s.Y);
+                pd[i * 4 + 2] = ScalarKernels.ToByte(bgra ? s.X : s.Z);
+                pd[i * 4 + 3] = 255;
+            }
+        }
+        return true;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static Vector128<float> Coverage(Vector128<float> v, bool nonZero, bool antiAlias)
     {

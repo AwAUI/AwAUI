@@ -6,8 +6,11 @@
     <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
     <ProjectReference Include="../../src/AwAUI.Text/AwAUI.Text.csproj" />
     <ProjectReference Include="../../src/AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <!-- 新布局（design/27）对照：大表用 Fluent 主题渲染 -->
+    <ProjectReference Include="../../src/AwAUI.Themes.Fluent/AwAUI.Themes.Fluent.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../AwAUI.Controls.UnitTests/Integration/UIHarness.cs" Link="Integration/UIHarness.cs" />
+    <Compile Include="../Shared/LayoutModeParity.cs" Link="Shared/LayoutModeParity.cs" />
   </ItemGroup>
 </Project>

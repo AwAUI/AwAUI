@@ -746,6 +746,14 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 Paint();
                 return IntPtr.Zero;
 
+            case Win32Platform.WM_AWAUI_FRAME:
+                // 连续动画的下一帧：WM_PAINT 已经返回（更新区域已验证），先处理队列里的输入，
+                // 再等 DWM 下一次合成并请求重绘。帧等待不再堵在绘制处理器里。
+                if (_closed) return IntPtr.Zero;
+                Win32Platform.WaitForVBlank();
+                User32.InvalidateRect(_hwnd, null, 0);
+                return IntPtr.Zero;
+
             case WM_ERASEBKGND:
                 return new IntPtr(1); // 整个客户区都由帧缓冲覆盖，跳过擦除以免闪烁
 
@@ -981,9 +989,14 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (_framePending && !_closed)
         {
             _framePending = false;
-            // 连续动画：等到 DWM 下一次合成再请求下一帧，帧率跟随显示器刷新率
-            Win32Platform.WaitForVBlank();
-            User32.InvalidateRect(_hwnd, null, 0);
+            // 连续动画：等到 DWM 下一次合成再请求下一帧，帧率跟随显示器刷新率。
+            // 投递给消息循环而不是在这里阻塞：排队中的输入（拖动）先于帧等待被处理。
+            if (User32.PostMessageW(_hwnd, Win32Platform.WM_AWAUI_FRAME, IntPtr.Zero, IntPtr.Zero) == 0)
+            {
+                // 消息队列满（极罕见）：退回同步等待，动画不能停
+                Win32Platform.WaitForVBlank();
+                User32.InvalidateRect(_hwnd, null, 0);
+            }
         }
     }
 
@@ -1342,7 +1355,10 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             _size = default;
         }
 
-        /// <summary>把帧缓冲 1:1 拷贝到窗口；尚无帧缓冲时用黑色填充，避免露出未初始化内容。</summary>
+        /// <summary>
+        /// 把帧缓冲 1:1 拷贝到窗口；尚无帧缓冲时用黑色填充，避免露出未初始化内容。
+        /// <paramref name="paintRect"/> 非 null 时只拷贝更新区域（<c>rcPaint</c>）：其他区域的帧缓冲内容与窗口一致，不必整面拷贝。
+        /// </summary>
         public void Blit(IntPtr hdc, RECT* paintRect)
         {
             if (_bitmap == IntPtr.Zero)
@@ -1356,7 +1372,16 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 User32.FillRect(hdc, paintRect, Gdi32.GetStockObject(BLACK_BRUSH));
                 return;
             }
-            Gdi32.BitBlt(hdc, 0, 0, _size.Width, _size.Height, _memDC, 0, 0, SRCCOPY);
+            if (paintRect is null)
+            {
+                Gdi32.BitBlt(hdc, 0, 0, _size.Width, _size.Height, _memDC, 0, 0, SRCCOPY);
+                return;
+            }
+            int x0 = Math.Max(0, Math.Min(paintRect->Left, _size.Width));
+            int y0 = Math.Max(0, Math.Min(paintRect->Top, _size.Height));
+            int x1 = Math.Max(0, Math.Min(paintRect->Right, _size.Width));
+            int y1 = Math.Max(0, Math.Min(paintRect->Bottom, _size.Height));
+            if (x1 > x0 && y1 > y0) Gdi32.BitBlt(hdc, x0, y0, x1 - x0, y1 - y0, _memDC, x0, y0, SRCCOPY);
         }
 
         public void Dispose()

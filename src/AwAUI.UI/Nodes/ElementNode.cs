@@ -14,6 +14,8 @@ public abstract class ElementNode : Node
 {
     NodeList? _children;
     AttributeMap? _attributes;
+    // 按 EventKind 下标存放，但长度只到「实际用到的最大种类 + 1」：常见节点只设一两个事件，
+    // 不必为全部 EventKind.Count 个槽位分配数组。未设置的下标读取时为 null（见 Get）。
     internal Delegate?[]? _handlers;
 
     public string? Id { get; set; }
@@ -176,16 +178,40 @@ public abstract class ElementNode : Node
 
     public Action<KeyEvent>? OnKeyUpCapture { get => Get<KeyEvent>(EventKind.KeyUpCapture); set => Set(EventKind.KeyUpCapture, value); }
 
-    private protected Action<T>? Get<T>(EventKind kind) where T : Event => _handlers?[(int)kind] as Action<T>;
+    private protected Action<T>? Get<T>(EventKind kind) where T : Event
+    {
+        var handlers = _handlers;
+        int index = (int)kind;
+        return handlers is not null && (uint)index < (uint)handlers.Length ? handlers[index] as Action<T> : null;
+    }
 
     private protected void Set(EventKind kind, Delegate? handler)
     {
-        if (_handlers is null)
+        int index = (int)kind;
+        var handlers = _handlers;
+        if (handler is null)
         {
-            if (handler is null) return;
-            _handlers = new Delegate?[(int)EventKind.Count];
+            // 清除后把数组缩到最后一个仍设置的下标，避免曾经的最高种类让数组永久保持较大
+            if (handlers is null || (uint)index >= (uint)handlers.Length) return;
+            handlers[index] = null;
+            int length = handlers.Length;
+            while (length > 0 && handlers[length - 1] is null) length--;
+            if (length == 0) _handlers = null;
+            else if (length != handlers.Length) Array.Resize(ref _handlers, length);
+            return;
         }
-        _handlers[(int)kind] = handler;
+        if (handlers is null)
+        {
+            _handlers = handlers = new Delegate?[index + 1];
+        }
+        else if (index >= handlers.Length)
+        {
+            // 按需增长（倍增，但不超过 EventKind.Count），连续设置多个种类时不会每次都扩容
+            int size = Math.Min((int)EventKind.Count, Math.Max(index + 1, handlers.Length * 2));
+            Array.Resize(ref _handlers, size);
+            handlers = _handlers;
+        }
+        handlers[index] = handler;
     }
 
     // ---- 属性展开（@attributes）
@@ -302,7 +328,9 @@ public abstract class ElementNode : Node
     /// <summary>属性展开中的事件处理器：节点上还没有该事件的处理器时写入。</summary>
     private protected bool MergeHandler<T>(EventKind kind, string name, object value) where T : Event
     {
-        if (_handlers?[(int)kind] is not null) return true;
+        var handlers = _handlers;
+        int index = (int)kind;
+        if (handlers is not null && (uint)index < (uint)handlers.Length && handlers[index] is not null) return true;
         switch (value)
         {
             case Action<T> typed: Set(kind, typed); return true;

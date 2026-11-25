@@ -13,7 +13,7 @@ namespace AwAUI.UI;
 /// 替换元素（<see cref="ImageElement"/>、<see cref="SvgElement"/>）的基类：内容不由子元素构成，尺寸来自内容的固有尺寸，
 /// 绘制时内容画在内容盒内（裁剪到内容盒）。子节点不参与布局与绘制。
 /// </summary>
-public abstract class ReplacedElement : Element
+public abstract class ReplacedElement : Element, IImageUser
 {
     private protected ReplacedElement(string tag) : base(tag) { }
 
@@ -28,6 +28,8 @@ public abstract class ReplacedElement : Element
     /// <summary>内容变化（异步解码完成、动画换帧）：重新布局（固有尺寸可能变化）或只重绘。</summary>
     internal void OnContentChanged(bool layout) =>
         MarkDirty(layout ? ElementDirtyFlags.Layout | ElementDirtyFlags.Paint : ElementDirtyFlags.Paint);
+
+    void IImageUser.OnContentChanged(bool layout) => OnContentChanged(layout);
 
     /// <summary>
     /// HTML 的 <c>width</c> / <c>height</c> 属性。它们是<b>表现提示</b>（HTML §15.4.3）：经 <see cref="PresentationalHintText"/> 映射为
@@ -223,7 +225,10 @@ internal abstract class ReplacedContent
     /// <summary><see cref="NaturalSize"/> 是否同时给出固有宽高比；占位内容（失败图标、替代文本）为 false。</summary>
     public virtual bool SizeDefinesRatio => true;
 
-    /// <summary>在内容盒 <paramref name="contentBox"/>（逻辑像素，已对齐设备像素）内绘制。</summary>
+    /// <summary>
+    /// 在内容盒 <paramref name="contentBox"/>（逻辑像素，已对齐设备像素）内绘制。帧管线传入的是内容盒局部坐标（原点为对齐后的内容盒左上角，
+    /// 平移已在外面施加）：对象矩形、SVG 的平移等小数几何与元素的绝对位置无关，录制单元平移复用与整树重建逐位相同。
+    /// </summary>
     public abstract void Paint(DrawingContext dc, Rect contentBox, ComputedStyle style, float scale);
 
     /// <summary>本轮绘制中可见（录制或只遍历都会调用）。</summary>
@@ -252,29 +257,33 @@ internal abstract class ReplacedContent
     protected static bool Overflows(Rect dst, Rect contentBox) =>
         dst.Left < contentBox.Left || dst.Top < contentBox.Top || dst.Right > contentBox.Right || dst.Bottom > contentBox.Bottom;
 
-    /// <summary>内容盒的圆角形状；元素没有圆角（或圆角被边框与内边距完全吃掉）时为 null。</summary>
+    /// <summary>
+    /// 内容盒的圆角形状（矩形即 <paramref name="contentBox"/>，与它同一坐标空间）；元素没有圆角（或圆角被边框与内边距完全吃掉）时为 null。
+    /// </summary>
     internal static RoundRect? ContentShape(Rect contentBox, ComputedStyle style, Element? owner)
     {
         if (owner?.Render is not { HasBox: true } b) return null;
         var border = b.Border;
         if (!(border.Width > 0) || !(border.Height > 0) || !(contentBox.Width > 0) || !(contentBox.Height > 0)) return null;
-        var outer = BoxPainter.OuterShape(style, border);
+        var outer = BoxPainter.OuterShape(style, new Rect(0, 0, border.Width, border.Height));
         if (outer.IsRect) return null;
-        // 各边的「边框 + 内边距」= 内容盒与边框盒（都已对齐设备像素）之差
-        float l = Math.Max(0, contentBox.Left - border.Left), t = Math.Max(0, contentBox.Top - border.Top);
-        float r = Math.Max(0, border.Right - contentBox.Right), btm = Math.Max(0, border.Bottom - contentBox.Bottom);
+        // 各边的「边框 + 内边距」= 对齐后的内容盒相对边框盒的内缩（局部绘制几何，与内容盒所在的坐标空间、元素的位置都无关）
+        var g = b.Geometry;
+        float l = Math.Max(0, g.ContentX), t = Math.Max(0, g.ContentY);
+        float r = Math.Max(0, border.Width - g.ContentRight), btm = Math.Max(0, border.Height - g.ContentBottom);
         static Size Shrink(Size s, float w, float h) => new(Math.Max(0, s.Width - w), Math.Max(0, s.Height - h));
         var shape = new RoundRect(contentBox, Shrink(outer.TopLeft, l, t), Shrink(outer.TopRight, r, t),
             Shrink(outer.BottomRight, r, btm), Shrink(outer.BottomLeft, l, btm));
         return shape.IsRect ? null : shape;
     }
 
-    /// <summary>元素子树被移出树：释放其中替换元素占用的缓存项（显式栈）。</summary>
+    /// <summary>元素子树被移出树：释放其中替换元素与背景图层占用的缓存项（显式栈）。</summary>
     internal static void ReleaseSubtree(Element top)
     {
-        if (top is ReplacedElement r0 && top.ChildCount == 0)
+        if (top.ChildCount == 0)
         {
-            r0.ReleaseContent();
+            if (top is ReplacedElement r0) r0.ReleaseContent();
+            top.BackgroundImages?.Release();
             return;
         }
         var stack = new Stack<Element>();
@@ -283,6 +292,7 @@ internal abstract class ReplacedContent
         {
             var e = stack.Pop();
             if (e is ReplacedElement r) r.ReleaseContent();
+            e.BackgroundImages?.Release();
             var ch = e.Children;
             for (int i = 0; i < ch.Count; i++) stack.Push(ch[i]);
         }

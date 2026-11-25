@@ -71,6 +71,7 @@ internal static unsafe class User32
 
     // ------------------------------------------------------------ 消息循环
     [DllImport(Lib, ExactSpelling = true)] public static extern int GetMessageW(MSG* msg, IntPtr hwnd, uint filterMin, uint filterMax);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int PeekMessageW(MSG* msg, IntPtr hwnd, uint filterMin, uint filterMax, uint removeMsg);
     [DllImport(Lib, ExactSpelling = true)] public static extern int TranslateMessage(MSG* msg);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr DispatchMessageW(MSG* msg);
     [DllImport(Lib, ExactSpelling = true)] public static extern int PostMessageW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -333,6 +334,10 @@ internal static class Const
     public const uint WM_DISPLAYCHANGE = 0x007E;
     public const uint WM_THEMECHANGED = 0x031A;
     public const uint WM_APP = 0x8000;
+    /// <summary>PeekMessageW 的 removeMsg：只查看队首消息，不取走。</summary>
+    public const uint PM_NOREMOVE = 0x0000;
+    /// <summary>PeekMessageW 的 removeMsg：取走消息（而不是只查看）。</summary>
+    public const uint PM_REMOVE = 0x0001;
 
     public const int SIZE_RESTORED = 0;
     public const int SIZE_MINIMIZED = 1;

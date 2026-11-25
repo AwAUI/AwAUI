@@ -1,0 +1,60 @@
+@using TodoApp.Components
+
+<div class="page">
+    <div class="panel">
+        <div class="header">
+            <div class="heading">
+                <text class="title">Tasks</text>
+                <text class="subtitle">Reactive State&lt;T&gt;, Computed&lt;T&gt;, scoped CSS &amp; C# component interop</text>
+            </div>
+            @* 纯 C# 编写的 Component，与 .awaui 无缝混用 *@
+            <SummaryBadge ActiveCount="@_activeCount.Value" TotalCount="@_items.Value.Count" />
+        </div>
+
+        <div class="composer">
+            <input id="draft"
+                   class="draft-input"
+                   @bind="_draft"
+                   placeholder="Add a task and press Enter..."
+                   @onsubmit="AddTask" />
+            <Button id="add-task" IsAccent="true" @onclick="AddTask">Add</Button>
+        </div>
+
+        <div class="toolbar">
+            <div class="filters">
+                <Button id="filter-all" class="@FilterClass(TodoFilter.All)" @onclick="() => _filter.Value = TodoFilter.All">All</Button>
+                <Button id="filter-active" class="@FilterClass(TodoFilter.Active)" @onclick="() => _filter.Value = TodoFilter.Active">Active</Button>
+                <Button id="filter-completed" class="@FilterClass(TodoFilter.Completed)" @onclick="() => _filter.Value = TodoFilter.Completed">Completed</Button>
+            </div>
+            <div class="bulk-actions">
+                <Button id="toggle-all" @onclick="ToggleAll">Toggle all</Button>
+                @if (_completedCount.Value > 0)
+                {
+                    <Button id="clear-completed" @onclick="ClearCompleted">Clear done (@_completedCount.Value)</Button>
+                }
+            </div>
+        </div>
+
+        @if (_visibleItems.Value.Count == 0)
+        {
+            <div class="empty" id="empty-state">
+                <text class="empty-title">No tasks in this view</text>
+                <text class="empty-hint">Type a task above or switch the active filter.</text>
+            </div>
+        }
+        else
+        {
+            <div class="list" id="todo-list">
+                @foreach (var item in _visibleItems.Value)
+                {
+                    <TodoRow @key="item.Id" Item="item" OnToggle="_toggleItemHandler" OnRemove="_removeItemHandler" />
+                }
+            </div>
+        }
+
+        <div class="footer">
+            <text class="hint">Tip: press F12 in a desktop window to open the built-in DevTools inspector.</text>
+            <Button id="theme-toggle" @onclick="ToggleTheme">@(_dark.Value ? "Light theme" : "Dark theme")</Button>
+        </div>
+    </div>
+</div>

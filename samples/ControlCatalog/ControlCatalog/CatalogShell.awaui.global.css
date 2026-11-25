@@ -1,0 +1,63 @@
+:root {
+    background-color: var(--aw-bg);
+    color: var(--aw-text);
+}
+
+.nav-item {
+    justify-content: flex-start;
+    text-align: left;
+    border-color: transparent;
+    background-color: transparent;
+}
+
+.nav-item.is-active {
+    background-color: var(--aw-accent);
+    color: var(--aw-accent-text);
+    border-color: var(--aw-accent);
+}
+
+.cat-page {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    max-width: 920px;
+}
+
+.cat-card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px 18px;
+    border-radius: 8px;
+    border: 1px solid var(--aw-border);
+    background-color: var(--aw-surface);
+}
+
+.cat-card-title {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.cat-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+
+.cat-col {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.cat-grid-2 {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 14px;
+}
+
+.cat-muted {
+    font-size: 12px;
+    color: var(--aw-text-muted);
+}

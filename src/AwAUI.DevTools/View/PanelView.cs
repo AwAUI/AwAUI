@@ -1173,12 +1173,34 @@ internal sealed class BoxModelView : Component
             var padding = Layer("padding", "dt-box-padding", b.Padding, content);
             var border = Layer("border", "dt-box-border", b.Border, padding);
             body = Layer("margin", "dt-box-margin", b.Margin, border);
+            // 文字行中的行内元素：逐行片段与行内方向的起止间距（四层是片段之并）
+            if (b.Fragments is { } frags) body = new Div { Class = "dt-box-inline-wrap", Children = [body, InlineFragments(b, frags)] };
         }
         else
         {
             body = new UIText { Class = "dt-note", Children = [_m.Selected is null ? "Box model" : "No layout box for this node."] };
         }
         return new Div { Class = "dt-boxpane", Ref = _refs.BoxPane, Children = [body] };
+    }
+
+    static Node InlineFragments(BoxSnapshot b, List<BoxSnapshot.InlineFragment> frags)
+    {
+        var rows = new NodeList
+        {
+            new UIText { Class = "dt-box-inline-title", Children = ["inline · " + frags.Count.ToString(CultureInfo.InvariantCulture) + (frags.Count == 1 ? " fragment" : " fragments")] },
+            new UIText { Class = "dt-box-inline-row", Children = ["start " + BoxSnapshot.Format(b.InlineStart) + " · end " + BoxSnapshot.Format(b.InlineEnd)] },
+        };
+        for (int i = 0; i < frags.Count; i++)
+        {
+            var f = frags[i];
+            string marks = f.IsStart && f.IsEnd ? "  [start, end]" : f.IsStart ? "  [start" : f.IsEnd ? "  end]" : "";
+            rows.Add(new UIText
+            {
+                Class = "dt-box-inline-row",
+                Children = ["#" + (i + 1).ToString(CultureInfo.InvariantCulture) + "  " + BoxSnapshot.Format(f.Width) + " × " + BoxSnapshot.Format(f.Height) + marks],
+            });
+        }
+        return new Div { Class = "dt-box-inline", Id = "dt-box-inline", Children = rows };
     }
 
     static Node Layer(string label, string cls, BoxSnapshot.Thickness t, Node inner) =>

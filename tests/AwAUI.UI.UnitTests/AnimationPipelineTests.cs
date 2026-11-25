@@ -329,6 +329,22 @@ public class AnimationPipelineTests
     }
 
     [Fact]
+    public void Prefers_dark_recomputes_light_dark_without_media_queries()
+    {
+        // 没有 @media (prefers-color-scheme)：媒体查询结果不变，但 light-dark() 依赖环境偏好，必须重算
+        const string css = ".card { width: 10px; height: 10px; background-color: light-dark(rgb(255, 255, 255), rgb(0, 0, 0)); }";
+        var s = new Scene("card", css);
+        Assert.Equal(new Color(1, 1, 1), s.Style.ResolveColor(s.Style.BackgroundColor));
+        Assert.True(s.H.Pipeline.SetPrefersDark(true));
+        Assert.True(s.H.Root.NeedsFrame);
+        s.H.Root.RunFrame();
+        Assert.Equal(new Color(0, 0, 0), s.Style.ResolveColor(s.Style.BackgroundColor));
+        Assert.True(s.H.Pipeline.SetPrefersDark(false));
+        s.H.Root.RunFrame();
+        Assert.Equal(new Color(1, 1, 1), s.Style.ResolveColor(s.Style.BackgroundColor));
+    }
+
+    [Fact]
     public void Animation_values_are_reflected_in_computed_style_text()
     {
         var s = new Scene("grow");

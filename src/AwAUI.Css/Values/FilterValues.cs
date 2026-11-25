@@ -188,7 +188,8 @@ internal static class FilterParsers
         var arr = list.ToArray();
         bool dependent = false;
         foreach (var f in arr)
-            if (f.Length is { IsContextDependent: true } || f.X is { IsContextDependent: true } || f.Y is { IsContextDependent: true }) dependent = true;
+            if (f.Length is { IsContextDependent: true } || f.X is { IsContextDependent: true } || f.Y is { IsContextDependent: true }
+                || f.Color.DependsOnColorScheme) dependent = true;
         return new FilterListValue(arr, dependent ? null : Compute(arr, new LengthContext(16, 16, s_env)));
     }
 
@@ -202,7 +203,7 @@ internal static class FilterParsers
             result[i] = f.Kind switch
             {
                 CssFilterKind.Blur => new CssFilterFunction(CssFilterKind.Blur, Math.Max(0, Px(f.Length, ctx))),
-                CssFilterKind.DropShadow => new CssFilterFunction(CssFilterKind.DropShadow, Math.Max(0, Px(f.Length, ctx)), Px(f.X, ctx), Px(f.Y, ctx), f.Color),
+                CssFilterKind.DropShadow => new CssFilterFunction(CssFilterKind.DropShadow, Math.Max(0, Px(f.Length, ctx)), Px(f.X, ctx), Px(f.Y, ctx), ctx.ResolveColor(f.Color)),
                 CssFilterKind.Url => new CssFilterFunction(CssFilterKind.Url, 0, url: f.Url),
                 _ => new CssFilterFunction(f.Kind, (float)f.Amount),
             };

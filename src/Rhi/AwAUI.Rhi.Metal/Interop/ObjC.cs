@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using AwAUI.Render.Rhi;
 
 namespace AwAUI.Rhi.Metal.Interop;
@@ -93,15 +94,35 @@ internal static unsafe class ObjC
     static readonly Dictionary<string, IntPtr> Selectors = new();
     static readonly Dictionary<string, IntPtr> Classes = new();
 
+    // 按引用的选择器快照：调用点传入的几乎都是字符串字面量（驻留，引用恒定）。热路径（编码命令、分发事件）
+    // 先在只读快照里按引用查找：不哈希字符串内容、不加锁。未命中时走加锁的按内容查找，并以写时复制把驻留字符串加入快照。
+    static Dictionary<string, IntPtr> s_selectorsByReference = new(ReferenceComparer.Instance);
+
     public static IntPtr Sel(string name)
     {
+        if (Volatile.Read(ref s_selectorsByReference).TryGetValue(name, out var cached)) return cached;
         lock (Selectors)
         {
-            if (Selectors.TryGetValue(name, out var s)) return s;
-            fixed (byte* p = Utf8(name)) s = sel_registerName(p);
-            Selectors[name] = s;
+            if (!Selectors.TryGetValue(name, out var s))
+            {
+                fixed (byte* p = Utf8(name)) s = sel_registerName(p);
+                Selectors[name] = s;
+            }
+            // 只收录驻留字符串：动态拼出的名字每次都是新引用，收录只会让快照无限增长
+            if (ReferenceEquals(string.IsInterned(name), name))
+            {
+                var next = new Dictionary<string, IntPtr>(s_selectorsByReference, ReferenceComparer.Instance) { [name] = s };
+                Volatile.Write(ref s_selectorsByReference, next);
+            }
             return s;
         }
+    }
+
+    sealed class ReferenceComparer : IEqualityComparer<string>
+    {
+        public static readonly ReferenceComparer Instance = new();
+        public bool Equals(string? x, string? y) => ReferenceEquals(x, y);
+        public int GetHashCode(string obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
     }
 
     public static IntPtr Class(string name)

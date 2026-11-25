@@ -147,7 +147,7 @@ public sealed partial class ProgressBar : Control
 static class ProgressBarStyles
 {
     internal const string StyleSheet = """
-        @layer aw-progressbar-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-progressbar) {
             display: inline-flex;
             flex-direction: row;

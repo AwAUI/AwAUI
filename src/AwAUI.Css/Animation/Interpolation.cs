@@ -786,4 +786,70 @@ public static class CssInterpolation
         double dx = a.AxisX / la - b.AxisX / lb, dy = a.AxisY / la - b.AxisY / lb, dz = a.AxisZ / la - b.AxisZ / lb;
         return dx * dx + dy * dy + dz * dz < 1e-12;
     }
+
+    // ================= 背景图层列表 =================
+
+    /// <summary>
+    /// 「可重复列表」（CSS Values 4 §3.2，<c>background-position-x</c>、<c>background-size</c> 等）的配对长度：两个列表长度的最小公倍数，
+    /// 较短的列表循环重复。过长（病态输入）时返回 0，按离散处理。
+    /// </summary>
+    static int RepeatableLength(int a, int b)
+    {
+        if (a == 0 || b == 0) return 0;
+        long x = a, y = b;
+        while (y != 0) (x, y) = (y, x % y);
+        long lcm = (long)a / x * b;
+        return lcm > 1024 ? 0 : (int)lcm;
+    }
+
+    /// <summary>背景位置列表：按可重复列表配对后逐项插值。</summary>
+    internal static bool LengthPercentageList(CssList<LengthPercentage> a, CssList<LengthPercentage> b, double p, bool nonNegative, out CssList<LengthPercentage> result)
+    {
+        result = a;
+        int n = RepeatableLength(a.Count, b.Count);
+        if (n == 0) return false;
+        var items = new LengthPercentage[n];
+        for (int i = 0; i < n; i++) items[i] = LerpLength(a.GetRepeated(i), b.GetRepeated(i), p, nonNegative);
+        result = new CssList<LengthPercentage>(items);
+        return true;
+    }
+
+    /// <summary>背景位置列表的加法合成：按可重复列表配对后逐项相加。</summary>
+    internal static bool LengthPercentageListAdd(CssList<LengthPercentage> a, CssList<LengthPercentage> b, bool accumulate, bool nonNegative, out CssList<LengthPercentage> result)
+    {
+        result = b;
+        int n = RepeatableLength(a.Count, b.Count);
+        if (n == 0) return false;
+        var items = new LengthPercentage[n];
+        for (int i = 0; i < n; i++) items[i] = Combine(a.GetRepeated(i), 1, b.GetRepeated(i), 1);
+        result = new CssList<LengthPercentage>(items);
+        return true;
+    }
+
+    /// <summary>
+    /// <c>background-size</c>：按可重复列表配对，每对都是相同 auto 结构的两个分量时逐分量插值（非负），
+    /// 相同的 <c>cover</c> / <c>contain</c> 原样保留；任一对不能插值时整个列表离散。
+    /// </summary>
+    internal static bool BackgroundSizeList(CssList<CssBackgroundSize> a, CssList<CssBackgroundSize> b, double p, bool nonNegative, out CssList<CssBackgroundSize> result)
+    {
+        result = a;
+        int n = RepeatableLength(a.Count, b.Count);
+        if (n == 0) return false;
+        var items = new CssBackgroundSize[n];
+        for (int i = 0; i < n; i++)
+        {
+            var x = a.GetRepeated(i);
+            var y = b.GetRepeated(i);
+            if (x.Kind != y.Kind || x.WidthIsAuto != y.WidthIsAuto || x.HeightIsAuto != y.HeightIsAuto) return false;
+            if (x.Kind != CssBackgroundSizeKind.Explicit)
+            {
+                items[i] = x;
+                continue;
+            }
+            items[i] = new CssBackgroundSize(x.WidthIsAuto ? null : LerpLength(x.Width, y.Width, p, true),
+                x.HeightIsAuto ? null : LerpLength(x.Height, y.Height, p, true));
+        }
+        result = new CssList<CssBackgroundSize>(items);
+        return true;
+    }
 }

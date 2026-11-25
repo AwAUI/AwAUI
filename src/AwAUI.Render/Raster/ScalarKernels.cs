@@ -71,6 +71,25 @@ internal static unsafe class ScalarKernels
         for (int i = 0; i + 3 < row.Length; i += 4) { row[i] = c0; row[i + 1] = c1; row[i + 2] = c2; row[i + 3] = c3; }
     }
 
+    /// <summary>
+    /// 不透明像素的整行直接写入（不透明渐变的矩形快路径）：全部 alpha ≥ 1 时按目标通道顺序写入预乘字节（A = 255）并返回 true；
+    /// 碰到半透明（或 NaN alpha）的像素就返回 false，此时该像素及其后的像素未写。
+    /// 与 <see cref="Blender"/> 在覆盖率 1、alpha ≥ 1 时的快速分支逐字节相同。
+    /// </summary>
+    public static bool TryPackOpaque(Span<byte> dst, bool bgra, ReadOnlySpan<Vector4> src)
+    {
+        for (int i = 0, o = 0; i < src.Length; i++, o += 4)
+        {
+            var s = src[i];
+            if (!(s.W >= 1f)) return false;
+            dst[o] = ToByte(bgra ? s.Z : s.X);
+            dst[o + 1] = ToByte(s.Y);
+            dst[o + 2] = ToByte(bgra ? s.X : s.Z);
+            dst[o + 3] = 255;
+        }
+        return true;
+    }
+
     /// <summary>有符号面积累积值 → 覆盖率（非零 / 奇偶规则，可选关闭抗锯齿）。</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static float Coverage(float acc, bool nonZero, bool antiAlias)

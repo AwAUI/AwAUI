@@ -76,6 +76,23 @@ public sealed class SelectorList
     /// <summary>列表中最大的特异性（<c>:is()</c>、<c>:not()</c> 与 <c>&amp;</c> 的特异性）。</summary>
     public Specificity MaxSpecificity { get; }
 
+    /// <summary>
+    /// <c>@scope</c> 规则体的隐式父选择器（<c>:where(:scope)</c>）：其中的嵌套选择器不含 <c>:scope</c> / <c>&amp;</c> 时前补
+    /// 零特异性的作用域根，显式的 <c>&amp;</c> 匹配作用域根、特异性取 <see cref="ScopeNestingSpecificity"/>（scope-start 的特异性）。
+    /// </summary>
+    internal bool IsScopeRoot { get; private set; }
+
+    /// <summary>作用域规则中显式 <c>&amp;</c> 的特异性（CSS Cascade 6：等同 <c>:is(&lt;scope-start&gt;)</c>）。</summary>
+    internal Specificity ScopeNestingSpecificity { get; private set; }
+
+    /// <summary>创建 <c>@scope</c> 规则体的隐式父选择器列表（单个 <c>:where(:scope)</c>）。</summary>
+    internal static SelectorList CreateScopeRoot(Specificity nestingSpecificity)
+    {
+        var compound = new CompoundSelector(new SimpleSelector[] { ScopeRootSelector.Explicit }, null, CompoundSelector.NoSelectors, isImplicit: false);
+        var complex = new ComplexSelector(new[] { compound }, Array.Empty<Combinator>(), implicitNesting: false, explicitLeadingCombinator: false, default);
+        return new SelectorList(new[] { complex }) { IsScopeRoot = true, ScopeNestingSpecificity = nestingSpecificity };
+    }
+
     public void WriteCss(StringBuilder sb)
     {
         for (int i = 0; i < Selectors.Count; i++)
@@ -618,8 +635,9 @@ public sealed class PseudoClassSelector : SimpleSelector
             case PseudoClass.OnlyOfType:
                 return NthSelector.HasNoSameTypeSibling(e, false, ref context) && NthSelector.HasNoSameTypeSibling(e, true, ref context);
             case PseudoClass.Empty: return e.IsEmpty;
-            case PseudoClass.Root:
-            case PseudoClass.Scope: return e.IsRoot; // 样式表上下文中 :scope 即根
+            case PseudoClass.Root: return e.IsRoot;
+            // @scope 中 :scope 是作用域根；其余样式表上下文中即根元素
+            case PseudoClass.Scope: return context.ScopeRoot is { } scopeRoot ? ReferenceEquals(e, scopeRoot) : e.IsRoot;
             case PseudoClass.Host: return false;
             default: return e.MatchesStatePseudoClass(PseudoClass);
         }
@@ -779,7 +797,8 @@ public sealed class NestingSelector : SimpleSelector
     /// <summary>绑定的父选择器列表；顶层为 null。</summary>
     public SelectorList? Parent { get; }
 
-    public override Specificity Specificity => Parent?.MaxSpecificity ?? Specificity.Zero;
+    public override Specificity Specificity => Parent is null ? Specificity.Zero
+        : Parent.IsScopeRoot ? Parent.ScopeNestingSpecificity : Parent.MaxSpecificity;
 
     internal override int InnerMatchDepth => Parent is null ? 0 : Parent.MatchDepth + 1;
 
@@ -930,6 +949,7 @@ public sealed class HasSelector : SimpleSelector
 
     internal override bool Matches(StyleElement element, ref MatchContext context)
     {
+        context.EvaluatedHas = true;
         // 没有缓存（公共 Matches 等）时为这次顶层匹配创建一个：结果缓存与访问预算同样生效
         var cache = context.HasCache ??= new HasMatchCache();
         if (cache.TryGet(this, element, out bool cached)) return cached;
@@ -1025,6 +1045,32 @@ public sealed class HasSelector : SimpleSelector
     }
 
     static bool Visit(ref MatchContext context) => context.VisitHasStep();
+}
+
+/// <summary>
+/// <c>@scope</c> 中的作用域根（<c>:where(:scope)</c>，零特异性）：作用域规则的隐式前缀与规则体的隐式父选择器。
+/// 匹配当前作用域根（<see cref="MatchContext.ScopeRoot"/>）；没有作用域时匹配根元素。
+/// </summary>
+public sealed class ScopeRootSelector : SimpleSelector
+{
+    /// <summary>补在选择器前的隐式前缀（序列化时不输出）。</summary>
+    internal static readonly ScopeRootSelector Implicit = new();
+
+    /// <summary>规则体的隐式父选择器（序列化为 <c>:where(:scope)</c>）。</summary>
+    internal static readonly ScopeRootSelector Explicit = new();
+
+    ScopeRootSelector()
+    {
+    }
+
+    public override SimpleSelectorKind Kind => SimpleSelectorKind.Nesting;
+
+    public override Specificity Specificity => Specificity.Zero;
+
+    public override void WriteCss(StringBuilder sb) => sb.Append(":where(:scope)");
+
+    internal override bool Matches(StyleElement element, ref MatchContext context)
+        => context.ScopeRoot is { } root ? ReferenceEquals(element, root) : element.IsRoot;
 }
 
 /// <summary><c>:has()</c> 相对选择器中隐式的锚点：只匹配当前正在求值的 <c>:has()</c> 的锚点元素。</summary>

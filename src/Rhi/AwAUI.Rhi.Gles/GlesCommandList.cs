@@ -291,6 +291,9 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
             var dst = GlesCoordinates.PresentBlitDestination(texture.Width, texture.Height);
             _gl.BlitFramebuffer(src.X0, src.Y0, src.X1, src.Y1, dst.X0, dst.Y0, dst.X1, dst.Y1,
                 GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            // 诊断：读回实际送到窗口的像素（blit 之后、swap 之前），这样捕获帧也包含上屏的 y 翻转。
+            if (swapchain.CapturePresentedFrames)
+                swapchain.SetCapture(ReadDefaultFramebuffer(texture.Width, texture.Height));
             _gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
             swapchain.ApplySwapInterval();
             _device.SwapBuffers(swapchain.EglSurface);
@@ -299,6 +302,60 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         {
             _device.RestoreOffscreen();
         }
+    }
+
+    /// <summary>
+    /// 读回窗口默认帧缓冲的整帧像素（RGBA8）。默认帧缓冲原点在左下，行序要翻转回逻辑像素的从上到下。
+    /// 只在 <see cref="GlesSwapchain.CapturePresentedFrames"/> 打开时调用。
+    /// </summary>
+    GpuReadback ReadDefaultFramebuffer(int width, int height)
+    {
+        int rowBytes = width * 4;
+        var data = new byte[rowBytes * height];
+        var rgba = new byte[rowBytes * height];
+
+        _gl.GetError(); // 清掉与本次读取无关的陈旧错误
+        _gl.BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        _gl.PixelStorei(GL_PACK_ALIGNMENT, 1);
+        _gl.PixelStorei(GL_PACK_ROW_LENGTH, 0);
+        try
+        {
+            fixed (byte* p = rgba)
+                _gl.ReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, (IntPtr)p);
+
+            uint error = _gl.GetError();
+            if (error == GL_CONTEXT_LOST)
+            {
+                _device.MarkLost();
+                throw new GpuException("The OpenGL ES context was lost during presented-frame readback.");
+            }
+            if (error != GL_NO_ERROR)
+            {
+                _gl.GetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, out int implementationFormat);
+                if (implementationFormat == (int)GL_BGRA_EXT)
+                {
+                    fixed (byte* p = rgba)
+                        _gl.ReadPixels(0, 0, width, height, GL_BGRA_EXT, GL_UNSIGNED_BYTE, (IntPtr)p);
+                    uint retry = _gl.GetError();
+                    if (retry != GL_NO_ERROR) throw new GpuException($"glReadPixels(window) failed (0x{retry:X4}).");
+                    for (int i = 0; i + 3 < rgba.Length; i += 4)
+                        (rgba[i], rgba[i + 2]) = (rgba[i + 2], rgba[i]);
+                }
+                else
+                {
+                    throw new GpuException($"glReadPixels(window) failed (0x{error:X4}; implementation format 0x{implementationFormat:X4}).");
+                }
+            }
+
+            // GL 第 0 行是窗口底部；逻辑第 0 行是窗口顶部
+            for (int y = 0; y < height; y++)
+                Buffer.BlockCopy(rgba, (height - 1 - y) * rowBytes, data, y * rowBytes, rowBytes);
+        }
+        finally
+        {
+            _gl.PixelStorei(GL_PACK_ALIGNMENT, 4);
+        }
+        return new GlesReadback(new PixelSize(width, height), GpuTextureFormat.Rgba8Unorm, data);
     }
 
     internal void OnInstanceBuffer(in GpuBufferRange range)

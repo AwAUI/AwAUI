@@ -26,8 +26,15 @@ internal sealed class ShadowRasterizer
 
     readonly Rasterizer _rasterizer;
     readonly PolyList _scratch = new();
+    // 阴影形状与模糊形状同时存活：各用一个可复用构建器，避免每个阴影分配两份路径数组。
+    readonly PathBuilder _boxScratch = new();
+    readonly PathBuilder _blurredScratch = new();
 
-    public ShadowRasterizer(Rasterizer rasterizer) => _rasterizer = rasterizer;
+    public ShadowRasterizer(Rasterizer rasterizer, MaskCache? cache = null)
+    {
+        _rasterizer = rasterizer;
+        _cache = cache ?? new MaskCache();
+    }
 
     // ---------------------------------------------------------------- 结果缓存
 
@@ -41,9 +48,9 @@ internal sealed class ShadowRasterizer
     /// </para>
     /// </summary>
     internal const int MaxCachedFloats = 1 << 22;
-    const int MaxCacheEntries = 16;
+    const int MaxCacheEntries = 64;
 
-    readonly struct CacheKey : IEquatable<CacheKey>
+    internal readonly struct CacheKey : IEquatable<CacheKey>
     {
         readonly RoundRect _shape;
         readonly float _offsetX, _offsetY, _blur, _spread;
@@ -70,64 +77,129 @@ internal sealed class ShadowRasterizer
         public override int GetHashCode() => _shape.GetHashCode() ^ _blur.GetHashCode() ^ _ctm.GetHashCode();
     }
 
-    sealed class CacheEntry
+    /// <summary>
+    /// 蒙版缓存的存储。可以由多个 <see cref="ShadowRasterizer"/> 共享（并行分条带光栅的各个工作上下文，见 <see cref="RasterContext"/>）：
+    /// 访问加锁；缓存的蒙版写入之后不再修改，可以跨线程只读。同一键并发未命中时通过 <c>_inFlight</c> 去重，
+    /// 避免多个条带工作线程同时重复分配并模糊同一份大阴影。
+    /// </summary>
+    internal sealed class MaskCache
     {
-        public CacheKey Key;
-        public float[] Mask = Array.Empty<float>();
-        public PixelRect MaskRect, OutRect;
-        public long LastUsed;
+        sealed class Entry
+        {
+            public CacheKey Key;
+            public float[] Mask = Array.Empty<float>();
+            public PixelRect MaskRect, OutRect;
+            public long LastUsed;
+        }
+
+        readonly System.Collections.Generic.List<Entry> _entries = new();
+        readonly System.Collections.Generic.HashSet<CacheKey> _inFlight = new();
+        long _clock;
+        int _floats;
+
+        /// <summary>当前缓存的蒙版总量（浮点数个数）。</summary>
+        public int CachedFloats
+        {
+            get { lock (_entries) return _floats; }
+        }
+
+        public bool TryGetOrBegin(in CacheKey key, PixelRect outRect, out float[] mask, out PixelRect maskRect)
+        {
+            lock (_entries)
+            {
+                while (true)
+                {
+                    foreach (var e in _entries)
+                    {
+                        if (!e.Key.Equals(key)) continue;
+                        var o = e.OutRect;
+                        if (outRect.X < o.X || outRect.Y < o.Y || outRect.Right > o.Right || outRect.Bottom > o.Bottom) break;
+                        e.LastUsed = ++_clock;
+                        mask = e.Mask;
+                        maskRect = e.MaskRect;
+                        return true;
+                    }
+                    if (!_inFlight.Contains(key))
+                    {
+                        _inFlight.Add(key);
+                        break;
+                    }
+                    System.Threading.Monitor.Wait(_entries);
+                }
+            }
+            mask = Array.Empty<float>();
+            maskRect = default;
+            return false;
+        }
+
+        public void EndCompute(in CacheKey key)
+        {
+            lock (_entries)
+            {
+                if (_inFlight.Remove(key))
+                    System.Threading.Monitor.PulseAll(_entries);
+            }
+        }
+
+        public void Store(in CacheKey key, float[] mask, PixelRect maskRect, PixelRect outRect)
+        {
+            lock (_entries)
+            {
+                // 同一个阴影的旧结果（输出区较小，例如上次只重画了一部分）被新结果取代
+                for (int i = _entries.Count - 1; i >= 0; i--)
+                    if (_entries[i].Key.Equals(key)) Evict(i);
+                if (mask.Length <= MaxCachedFloats)
+                {
+                    while (_entries.Count > 0 && (_floats + mask.Length > MaxCachedFloats || _entries.Count >= MaxCacheEntries))
+                    {
+                        int oldest = 0;
+                        for (int i = 1; i < _entries.Count; i++)
+                            if (_entries[i].LastUsed < _entries[oldest].LastUsed) oldest = i;
+                        Evict(oldest);
+                    }
+                    _entries.Add(new Entry { Key = key, Mask = mask, MaskRect = maskRect, OutRect = outRect, LastUsed = ++_clock });
+                    _floats += mask.Length;
+                }
+                if (_inFlight.Remove(key))
+                    System.Threading.Monitor.PulseAll(_entries);
+            }
+        }
+
+        public void Clear()
+        {
+            lock (_entries)
+            {
+                _entries.Clear();
+                _floats = 0;
+            }
+        }
+
+        void Evict(int index)
+        {
+            _floats -= _entries[index].Mask.Length;
+            _entries.RemoveAt(index);
+        }
     }
 
-    readonly System.Collections.Generic.List<CacheEntry> _cache = new();
-    long _cacheClock;
-    int _cachedFloats;
+    readonly MaskCache _cache;
 
-    /// <summary>缓存命中次数（测试与诊断）。</summary>
+    /// <summary>缓存命中次数（本实例；测试与诊断）。</summary>
     internal long CacheHits { get; private set; }
 
     /// <summary>当前缓存的蒙版总量（浮点数个数；测试与诊断）。</summary>
-    internal int CachedFloats => _cachedFloats;
+    internal int CachedFloats => _cache.CachedFloats;
 
-    bool TryGetCached(in CacheKey key, PixelRect outRect, out float[] mask, out PixelRect maskRect)
+    /// <summary>本实例使用的蒙版缓存（并行光栅的工作上下文共享它）。</summary>
+    internal MaskCache Cache => _cache;
+
+    bool TryGetOrBeginCached(in CacheKey key, PixelRect outRect, out float[] mask, out PixelRect maskRect)
     {
-        foreach (var e in _cache)
-        {
-            if (!e.Key.Equals(key)) continue;
-            var o = e.OutRect;
-            if (outRect.X < o.X || outRect.Y < o.Y || outRect.Right > o.Right || outRect.Bottom > o.Bottom) break;
-            e.LastUsed = ++_cacheClock;
-            CacheHits++;
-            mask = e.Mask;
-            maskRect = e.MaskRect;
-            return true;
-        }
-        mask = Array.Empty<float>();
-        maskRect = default;
-        return false;
+        if (!_cache.TryGetOrBegin(key, outRect, out mask, out maskRect)) return false;
+        CacheHits++;
+        return true;
     }
 
-    void Store(in CacheKey key, float[] mask, PixelRect maskRect, PixelRect outRect)
-    {
-        // 同一个阴影的旧结果（输出区较小，例如上次只重画了一部分）被新结果取代
-        for (int i = _cache.Count - 1; i >= 0; i--)
-            if (_cache[i].Key.Equals(key)) Evict(i);
-        if (mask.Length > MaxCachedFloats) return;
-        while (_cache.Count > 0 && (_cachedFloats + mask.Length > MaxCachedFloats || _cache.Count >= MaxCacheEntries))
-        {
-            int oldest = 0;
-            for (int i = 1; i < _cache.Count; i++)
-                if (_cache[i].LastUsed < _cache[oldest].LastUsed) oldest = i;
-            Evict(oldest);
-        }
-        _cache.Add(new CacheEntry { Key = key, Mask = mask, MaskRect = maskRect, OutRect = outRect, LastUsed = ++_cacheClock });
-        _cachedFloats += mask.Length;
-    }
-
-    void Evict(int index)
-    {
-        _cachedFloats -= _cache[index].Mask.Length;
-        _cache.RemoveAt(index);
-    }
+    void Store(in CacheKey key, float[] mask, PixelRect maskRect, PixelRect outRect) => _cache.Store(key, mask, maskRect, outRect);
 
     /// <summary>把形状覆盖率的补（1 − 覆盖率）逐行乘进蒙版。</summary>
     sealed class ComplementSink : CoverageSink
@@ -178,31 +250,182 @@ internal sealed class ShadowRasterizer
     /// 形状覆盖率按扩大后的窗口光栅化；是否走低分辨率路径及其倍数按整个阴影（与窗口求交）而不是裁剪后的工作区决定。
     /// </para>
     /// </summary>
+    /// <summary>阴影蒙版结果；九宫格模式（<see cref="IsNineSlice"/>）把大圆角矩形中间的平直拉伸带折叠，只缓存小尺寸四角与边带。</summary>
+    internal readonly struct ShadowPatch
+    {
+        public readonly float[] Mask;
+        public readonly PixelRect MaskRect;
+        public readonly PixelRect OutRect;
+        public readonly int StretchX0;
+        public readonly int ShrinkX;
+        public readonly int StretchY0;
+        public readonly int ShrinkY;
+
+        public ShadowPatch(float[] mask, PixelRect maskRect, PixelRect outRect,
+            int stretchX0 = 0, int shrinkX = 0, int stretchY0 = 0, int shrinkY = 0)
+        {
+            Mask = mask;
+            MaskRect = maskRect;
+            OutRect = outRect;
+            StretchX0 = stretchX0;
+            ShrinkX = shrinkX;
+            StretchY0 = stretchY0;
+            ShrinkY = shrinkY;
+        }
+
+        public bool IsNineSlice => ShrinkX > 0 || ShrinkY > 0;
+    }
+
+    /// <summary>
+    /// 计算阴影蒙版（供软件合成使用）：大尺寸轴对齐外阴影优先走九宫格（<see cref="TryNineSlice"/>），
+    /// 折叠中间平直拉伸区使耗时与缓存占用与卡片宽高解耦，且不同尺寸卡片与窗口缩放帧共用同一份小蒙版。
+    /// </summary>
+    public bool ComputePatch(in BoxShadowCmd c, in Matrix3x2 ctm, PixelRect clipBounds, PixelRect window, out ShadowPatch patch,
+        Action<string>? degraded = null)
+    {
+        if (TryNineSlice(c, ctm, clipBounds, window, out patch, degraded, out bool handled)) return true;
+        if (handled) return false;
+        if (!Compute(c, ctm, clipBounds, window, out var mask, out var maskRect, out var outRect, degraded))
+        {
+            patch = default;
+            return false;
+        }
+        patch = new ShadowPatch(mask, maskRect, outRect);
+        return true;
+    }
+
     public bool Compute(in BoxShadowCmd c, in Matrix3x2 ctm, PixelRect clipBounds, PixelRect window, out float[] mask, out PixelRect maskRect,
         out PixelRect outRect, Action<string>? degraded = null)
     {
+        // 列表里的卡片阴影形状相同、只是位置不同：先尝试在规范位置上计算并按整数偏移复用（见 TryCanonical），
+        // 不必为此先在原位置构造路径
+        if (TryCanonical(c, ctm, clipBounds, window, out mask, out maskRect, out outRect, degraded, out bool handled)) return true;
+        if (handled) return false;
+        return ComputeCore(c, ctm, clipBounds, window, out mask, out maskRect, out outRect, degraded, canonical: false);
+    }
+
+    /// <summary>
+    /// 外阴影九宫格路径：正缩放平移且完整位于窗口内时，把圆角与模糊支撑之外的平直中段沿 X / Y 折叠掉整数个降采样步长 <c>k</c>，
+    /// 在规范位置只光栅化并模糊缩小后的小圆角矩形；合成时中段按单列 / 单行重复展开（中心已挖空为 0 的卡片内部 O(1) 跳过）。
+    /// 折叠量只取决于阴影几何与 σ，与 <paramref name="clipBounds"/> 无关，因此保持裁剪无关性。
+    /// </summary>
+    bool TryNineSlice(in BoxShadowCmd c, in Matrix3x2 ctm, PixelRect clipBounds, PixelRect window, out ShadowPatch patch,
+        Action<string>? degraded, out bool handled)
+    {
+        patch = default;
+        handled = false;
+        if (clipBounds.IsEmpty || c.Inset != 0 || WorkPixelsOverride is not null || !HasFiniteParameters(c)) return false;
+        if (ctm.M12 != 0 || ctm.M21 != 0 || !(ctm.M11 > 0) || !(ctm.M22 > 0)) return false;
+        var shape = c.Shape.Rect;
+        if (!(shape.Width > 0 && shape.Height > 0)) return false;
+        var offsetShape = new RoundRect(shape.Offset(c.OffsetX, c.OffsetY),
+            c.Shape.TopLeft, c.Shape.TopRight, c.Shape.BottomRight, c.Shape.BottomLeft);
+        var blurred = c.Spread != 0 ? offsetShape.Inflate(c.Spread) : offsetShape;
+        if (!(blurred.Rect.Width > 0 && blurred.Rect.Height > 0)) return false;
+
+        float sigma = Sigma(c, ctm, out bool clamped);
+        int margin = (int)MathF.Ceiling(sigma * 3) + 1;
+        var boxRect = shape.TransformBounds(ctm);
+        var blurRect = blurred.Rect.TransformBounds(ctm);
+        var approx = Inflate(PixelRect.RoundOut(blurRect), margin + 1);
+        if (approx.X < window.X || approx.Y < window.Y || approx.Right > window.Right || approx.Bottom > window.Bottom) return false;
+
+        int k = Blur.DownsampleFactor(sigma);
+        int workMargin = Math.Max(margin, Blur.Support(sigma, k)) + k;
+        float leftR = MathF.Max(MathF.Max(c.Shape.TopLeft.Width, c.Shape.BottomLeft.Width),
+            MathF.Max(blurred.TopLeft.Width, blurred.BottomLeft.Width)) * ctm.M11;
+        float rightR = MathF.Max(MathF.Max(c.Shape.TopRight.Width, c.Shape.BottomRight.Width),
+            MathF.Max(blurred.TopRight.Width, blurred.BottomRight.Width)) * ctm.M11;
+        float topR = MathF.Max(MathF.Max(c.Shape.TopLeft.Height, c.Shape.TopRight.Height),
+            MathF.Max(blurred.TopLeft.Height, blurred.TopRight.Height)) * ctm.M22;
+        float botR = MathF.Max(MathF.Max(c.Shape.BottomLeft.Height, c.Shape.BottomRight.Height),
+            MathF.Max(blurred.BottomLeft.Height, blurred.BottomRight.Height)) * ctm.M22;
+
+        // 只有在左侧非均匀区（圆角 + 模糊支撑）与右侧非均匀区之间留出足够平直段时才折叠
+        int sx0 = (int)MathF.Ceiling(MathF.Max(boxRect.Left + leftR, blurRect.Left + leftR) + workMargin + 2);
+        int sx1 = (int)MathF.Floor(MathF.Min(boxRect.Right - rightR, blurRect.Right - rightR) - workMargin - 2);
+        int sy0 = (int)MathF.Ceiling(MathF.Max(boxRect.Top + topR, blurRect.Top + topR) + workMargin + 2);
+        int sy1 = (int)MathF.Floor(MathF.Min(boxRect.Bottom - botR, blurRect.Bottom - botR) - workMargin - 2);
+
+        int availX = sx1 - sx0 - k;
+        int availY = sy1 - sy0 - k;
+        // 只要中间留出足够平直段就按整像素折叠：规范尺寸只取决于圆角与 σ（不随原始宽高模 k 漂移），
+        // 于是任意宽高的同类卡片及缩放过程都共享同一份小蒙版；两端平直段已留足 workMargin + k，模糊核无交叉。
+        int shrinkX = availX > 0 ? availX : 0;
+        int shrinkY = availY > 0 ? availY : 0;
+        if (shrinkX < 16 && shrinkY < 16) return false;
+
+        double smallPxW = shape.Width * (double)ctm.M11 - shrinkX;
+        double smallPxH = shape.Height * (double)ctm.M22 - shrinkY;
+        float smallW = (float)(smallPxW / ctm.M11);
+        float smallH = (float)(smallPxH / ctm.M22);
+        if (!(smallW > 1 && smallH > 1)) return false;
+
+        int tx = approx.X, ty = approx.Y;
+        var cc = c;
+        cc.Shape = new RoundRect(new Rect(0, 0, smallW, smallH), c.Shape.TopLeft, c.Shape.TopRight, c.Shape.BottomRight, c.Shape.BottomLeft);
+        var cm = ctm;
+        cm.M31 = ctm.M31 + shape.X * ctm.M11 - tx;
+        cm.M32 = ctm.M32 + shape.Y * ctm.M22 - ty;
+        int smallApproxW = Math.Max(1, approx.Width - shrinkX);
+        int smallApproxH = Math.Max(1, approx.Height - shrinkY);
+        var bound = new PixelRect(-2, -2, smallApproxW + 4, smallApproxH + 4);
+        if (!ComputeCore(cc, cm, default, default, out var m, out var mr, out var or, null, canonical: true, bound)) return false;
+
+        var placedMaskRect = new PixelRect(mr.X + tx, mr.Y + ty, mr.Width, mr.Height);
+        if (shrinkX > 0 && (sx0 < placedMaskRect.X || sx0 >= placedMaskRect.Right)) return false;
+        if (shrinkY > 0 && (sy0 < placedMaskRect.Y || sy0 >= placedMaskRect.Bottom)) return false;
+
+        handled = true;
+        if (clamped) degraded?.Invoke(SigmaClampedMessage);
+        var placed = new PixelRect(or.X + tx, or.Y + ty, or.Width + shrinkX, or.Height + shrinkY);
+        var outRect = placed.Intersect(clipBounds);
+        if (outRect.IsEmpty) return false;
+        patch = new ShadowPatch(m, placedMaskRect, outRect, sx0, shrinkX, sy0, shrinkY);
+        return true;
+    }
+
+    /// <param name="canonical">
+    /// 规范位置上的计算（见 <see cref="TryCanonical"/>）：形状已平移到局部原点、设备平移只剩阴影范围之内的小数部分；
+    /// 窗口与裁剪都取阴影自身的完整范围，结果只取决于缓存键。
+    /// </param>
+    /// <param name="canonicalBound">规范计算时阴影范围必须落在其中（由调用方的估计给出）；否则放弃，由调用方按原位置计算。</param>
+    bool ComputeCore(in BoxShadowCmd c, in Matrix3x2 ctm, PixelRect clipBounds, PixelRect window, out float[] mask, out PixelRect maskRect,
+        out PixelRect outRect, Action<string>? degraded, bool canonical, PixelRect canonicalBound = default)
+    {
         mask = Array.Empty<float>();
         maskRect = outRect = default;
-        if (clipBounds.IsEmpty || !HasFiniteParameters(c)) return false;
+        // 规范计算的裁剪与窗口在求出阴影范围之后才确定（见下方），传入的是占位值
+        if ((!canonical && clipBounds.IsEmpty) || !HasFiniteParameters(c)) return false;
         float sigma = Sigma(c, ctm, out bool clamped);
         if (clamped) degraded?.Invoke(SigmaClampedMessage);
         int margin = (int)MathF.Ceiling(sigma * 3) + 1;
         var offsetShape = new RoundRect(c.Shape.Rect.Offset(c.OffsetX, c.OffsetY),
             c.Shape.TopLeft, c.Shape.TopRight, c.Shape.BottomRight, c.Shape.BottomLeft);
-        var box = VectorPath.FromRoundRect(c.Shape);
+        var box = _boxScratch.Clear().AddRoundRect(c.Shape).ToPathShared();
 
         VectorPath blurred;
         PixelRect extentBase;
         bool inset = c.Inset != 0;
         if (!inset)
         {
-            blurred = VectorPath.FromRoundRect(c.Spread != 0 ? offsetShape.Inflate(c.Spread) : offsetShape);
+            blurred = _blurredScratch.Clear().AddRoundRect(c.Spread != 0 ? offsetShape.Inflate(c.Spread) : offsetShape).ToPathShared();
             extentBase = Inflate(DeviceBounds(blurred, ctm), margin);
         }
         else
         {
-            blurred = VectorPath.FromRoundRect(offsetShape.Inflate(-c.Spread));
+            blurred = _blurredScratch.Clear().AddRoundRect(offsetShape.Inflate(-c.Spread)).ToPathShared();
             extentBase = DeviceBounds(box, ctm);
+        }
+        if (canonical)
+        {
+            // 浮点精度失效（病态的超大坐标配合极小缩放）时规范位置的范围可能与估计相差很远：不在估计之内就放弃，
+            // 否则规范计算不受窗口约束，工作区可能任意大
+            if (extentBase.X < canonicalBound.X || extentBase.Y < canonicalBound.Y
+                || extentBase.Right > canonicalBound.Right || extentBase.Bottom > canonicalBound.Bottom) return false;
+            // 规范计算：窗口与裁剪都取阴影的完整范围（它们只由形状与 σ 决定），整个阴影一次算出、供任意裁剪复用
+            window = extentBase;
+            clipBounds = extentBase;
         }
         outRect = extentBase.Intersect(clipBounds);
         if (outRect.IsEmpty) return false;
@@ -220,38 +443,95 @@ internal sealed class ShadowRasterizer
         // 相同几何的阴影（界面的大多数重绘：文字、悬停状态变了，卡片没动）直接复用上次的结果。
         // 蒙版与裁剪无关，所以裁剪后的输出区只要落在缓存项的输出区之内就可以用。
         var key = new CacheKey(c, ctm, window, WorkPixelsOverride ?? MaxShadowWorkPixels);
-        if (TryGetCached(key, outRect, out mask, out maskRect)) return true;
+        if (TryGetOrBeginCached(key, outRect, out mask, out maskRect)) return true;
 
-        var rasterWindow = Inflate(window, workMargin + k);
-        var work = AlignOut(Inflate(outRect, workMargin), k);
-        if (lowRes)
+        bool stored = false;
+        try
         {
-            mask = BlurredLowRes(blurred, ctm, work, outRect, sigma, k, inset, rasterWindow);
-            maskRect = outRect;
-        }
-        else
-        {
-            mask = Coverage(blurred, ctm, work, rasterWindow);
+            var rasterWindow = Inflate(window, workMargin + k);
+            var work = AlignOut(Inflate(outRect, workMargin), k);
+            if (lowRes)
+            {
+                mask = BlurredLowRes(blurred, ctm, work, outRect, sigma, k, inset, rasterWindow);
+                maskRect = outRect;
+            }
+            else
+            {
+                mask = Coverage(blurred, ctm, work, rasterWindow);
+                if (inset)
+                    for (int i = 0; i < mask.Length; i++) mask[i] = 1 - mask[i];
+                Blur.Gaussian(mask, work.Width, work.Height, sigma, work.X, work.Y);
+                maskRect = work;
+            }
             if (inset)
-                for (int i = 0; i < mask.Length; i++) mask[i] = 1 - mask[i];
-            Blur.Gaussian(mask, work.Width, work.Height, sigma, work.X, work.Y);
-            maskRect = work;
+            {
+                // 内阴影：乘上形状覆盖率，形状之外必须变成 0，需要完整的形状蒙版
+                Kernels.Multiply(mask, Coverage(box, ctm, maskRect, rasterWindow, scratch: true));
+                if (_shape.Length > MaxRetainedScratch) _shape = Array.Empty<float>();
+            }
+            else
+            {
+                // 外阴影：挖掉形状。光栅器没有送来的像素覆盖率为 0，乘 (1 - 0) 不变，
+                // 所以逐行直接乘进蒙版即可，不必再分配一份与工作区等大的形状蒙版
+                _scratch.Clear();
+                Flattener.FlattenToPolygons(box, ctm, Flattener.DefaultTolerance, _scratch, CullRect.FromPixels(rasterWindow, 1));
+                _rasterizer.Fill(_scratch, box.FillRule, true, maskRect, rasterWindow, _complement.Reset(mask, maskRect));
+            }
+            Store(key, mask, maskRect, outRect);
+            stored = true;
+            return true;
         }
-        if (inset)
+        finally
         {
-            // 内阴影：乘上形状覆盖率，形状之外必须变成 0，需要完整的形状蒙版
-            Kernels.Multiply(mask, Coverage(box, ctm, maskRect, rasterWindow, scratch: true));
-            if (_shape.Length > MaxRetainedScratch) _shape = Array.Empty<float>();
+            if (!stored) _cache.EndCompute(key);
         }
-        else
+    }
+
+    /// <summary>
+    /// 平移无关的复用：变换只有正缩放与平移、阴影完整位于窗口之内（窗口不影响结果）时，把形状平移到局部原点、设备平移量减去
+    /// 阴影范围左上角的整数坐标 <c>T</c>，在这个规范位置上计算（结果只取决于缓存键，与位置和渲染顺序无关），
+    /// 再按 <c>T</c> 平移回来。同一尺寸的阴影（列表中的卡片）因此共用一份蒙版。
+    /// 输出区取规范结果的范围（平移回来）与裁剪的交集。不满足条件时 <paramref name="handled"/> 为 false，调用方按原位置计算。
+    /// </summary>
+    bool TryCanonical(in BoxShadowCmd c, in Matrix3x2 ctm, PixelRect clipBounds, PixelRect window, out float[] mask, out PixelRect maskRect,
+        out PixelRect outRect, Action<string>? degraded, out bool handled)
+    {
+        mask = Array.Empty<float>();
+        maskRect = outRect = default;
+        handled = false;
+        if (clipBounds.IsEmpty || !HasFiniteParameters(c)) return false;
+        if (ctm.M12 != 0 || ctm.M21 != 0 || !(ctm.M11 > 0) || !(ctm.M22 > 0)) return false;
+        float sigma = Sigma(c, ctm, out bool clamped);
+        int margin = (int)MathF.Ceiling(sigma * 3) + 1;
+        // 阴影范围的估计（与 ComputeCore 的 extentBase 相同的构造，但直接由矩形求得、不构造路径）；
+        // 只用来判断是否完整位于窗口内与选取平移量，留 1 像素余量，最终范围由规范计算给出
+        var shape = c.Shape.Rect;
+        PixelRect approx;
+        if (c.Inset == 0)
         {
-            // 外阴影：挖掉形状。光栅器没有送来的像素覆盖率为 0，乘 (1 - 0) 不变，
-            // 所以逐行直接乘进蒙版即可，不必再分配一份与工作区等大的形状蒙版
-            _scratch.Clear();
-            Flattener.FlattenToPolygons(box, ctm, Flattener.DefaultTolerance, _scratch, CullRect.FromPixels(rasterWindow, 1));
-            _rasterizer.Fill(_scratch, box.FillRule, true, maskRect, rasterWindow, _complement.Reset(mask, maskRect));
+            var blurred = shape.Offset(c.OffsetX, c.OffsetY).Inflate(c.Spread);
+            approx = Inflate(PixelRect.RoundOut(blurred.TransformBounds(ctm)), margin + 1);
         }
-        Store(key, mask, maskRect, outRect);
+        else approx = Inflate(PixelRect.RoundOut(shape.TransformBounds(ctm)), 1);
+        if (approx.X < window.X || approx.Y < window.Y || approx.Right > window.Right || approx.Bottom > window.Bottom) return false;
+        // 平移量取估计范围的左上角：规范结果的降采样网格对齐到阴影自身（而不是绝对坐标），任意整数间距的卡片都能共用。
+        // 全量重画与局部重画用的是同一份规范结果，裁剪无关性不受影响
+        int tx = approx.X, ty = approx.Y;
+        var cc = c;
+        cc.Shape = new RoundRect(new Rect(0, 0, shape.Width, shape.Height), c.Shape.TopLeft, c.Shape.TopRight, c.Shape.BottomRight, c.Shape.BottomLeft);
+        var cm = ctm;
+        cm.M31 = ctm.M31 + shape.X * ctm.M11 - tx;
+        cm.M32 = ctm.M32 + shape.Y * ctm.M22 - ty;
+        var bound = new PixelRect(-2, -2, approx.Width + 4, approx.Height + 4);
+        if (!ComputeCore(cc, cm, default, default, out var m, out var mr, out var or, null, canonical: true, bound)) return false;
+        // 规范计算已经得出结论（含「不可见」）：σ 被钳制的降级只上报一次
+        handled = true;
+        if (clamped) degraded?.Invoke(SigmaClampedMessage);
+        var placed = new PixelRect(or.X + tx, or.Y + ty, or.Width, or.Height);
+        outRect = placed.Intersect(clipBounds);
+        if (outRect.IsEmpty) return false;
+        mask = m;
+        maskRect = new PixelRect(mr.X + tx, mr.Y + ty, mr.Width, mr.Height);
         return true;
     }
 

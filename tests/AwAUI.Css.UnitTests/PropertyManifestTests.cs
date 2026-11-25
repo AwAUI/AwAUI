@@ -129,7 +129,8 @@ public class PropertyManifestTests
     [Fact]
     public void Planned_and_unsupported_lookup()
     {
-        Assert.True(CssProperties.TryGetPlannedPhase("background-size", out var phase));
+        Assert.True(CssProperties.TryGetPlannedPhase("-aw-hit-slop", out var phase));
+        Assert.False(CssProperties.TryGetPlannedPhase("background-size", out _));
         Assert.Equal(2, phase);
         Assert.False(CssProperties.TryGetPlannedPhase("transform", out _));
         Assert.True(CssProperties.TryGetUnsupportedHint("float", out var hint));

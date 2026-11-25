@@ -18,7 +18,7 @@ public enum CssRuleKind
     Keyframe,
     FontFace,
     Import,
-    /// <summary>未知或暂不支持的 at 规则（如 <c>@scope</c>），内容按原样保留但不生效。</summary>
+    /// <summary>未知或暂不支持的 at 规则（如 <c>@page</c>），内容按原样保留但不生效。</summary>
     UnknownAtRule,
     /// <summary><c>@supports</c>。</summary>
     Supports,
@@ -28,6 +28,10 @@ public enum CssRuleKind
     StartingStyle,
     /// <summary><c>@property</c>。</summary>
     Property,
+    /// <summary><c>@counter-style</c>。</summary>
+    CounterStyle,
+    /// <summary><c>@scope</c>。</summary>
+    Scope,
 }
 
 /// <summary>规则基类。规则树是不可变的解析结果。</summary>
@@ -284,6 +288,69 @@ public sealed class CssPropertyRule : CssRule
 
     /// <summary>描述符原样（DevTools）。</summary>
     public IReadOnlyList<CssDeclaration> Declarations { get; }
+}
+
+/// <summary>
+/// <c>@counter-style name { system: …; symbols: …; … }</c>（CSS Counter Styles 3）。描述符在解析时校验：无效的描述符被忽略并报告，
+/// 缺少系统所需符号等使规则整体无效（<see cref="Style"/> 为 null，规则不定义样式）；不能重新定义的预定义名称
+/// （decimal、disc、square、circle、disclosure-open、disclosure-closed）与 none 在解析时报告并丢弃。
+/// 同名规则按（来源、层、出现顺序）取最后一条（见 <see cref="Cascade.StyleEngine.CounterStyles"/>）。
+/// </summary>
+public sealed class CssCounterStyleRule : CssRule
+{
+    internal CssCounterStyleRule(string name, Values.CssCounterStyle? style, IReadOnlyList<CssDeclaration> declarations, SourceRange range) : base(range)
+    {
+        Name = name;
+        Style = style;
+        Declarations = declarations;
+    }
+
+    public override CssRuleKind Kind => CssRuleKind.CounterStyle;
+
+    /// <summary>样式名（预定义名称按 ASCII 小写，其余区分大小写）。</summary>
+    public string Name { get; }
+
+    /// <summary>解析后的定义（<c>extends</c> 尚未解析）；规则无效时为 null。</summary>
+    public Values.CssCounterStyle? Style { get; }
+
+    /// <summary>描述符原样（DevTools）。</summary>
+    public IReadOnlyList<CssDeclaration> Declarations { get; }
+}
+
+/// <summary>
+/// <c>@scope [(&lt;scope-start&gt;)]? [to (&lt;scope-end&gt;)]? { … }</c>（CSS Cascade 6 §2.5）：其中的样式规则只匹配作用域根（匹配
+/// <c>scope-start</c> 的元素）及其后代、且不越过作用域界限（匹配 <c>scope-end</c> 的元素及其后代被排除）。
+/// <para>
+/// 作用域内的选择器：不含 <c>:scope</c> 或 <c>&amp;</c> 的选择器前补隐式的 <c>:where(:scope)</c> 与后代组合器（不增加特异性）；
+/// <c>:scope</c> 匹配作用域根；直接写在 <c>@scope</c> 中的声明相当于 <c>:where(:scope) { … }</c>。级联时作用域近似度
+/// （元素到作用域根的代数，越近越优先）排在特异性之后、出现顺序之前。
+/// 省略 <c>scope-start</c> 时：嵌套在样式规则中按父规则的选择器（<c>&amp;</c>），否则作用域根是树的根元素（本引擎的样式表没有所属节点）。
+/// </para>
+/// </summary>
+public sealed class CssScopeRule : CssRule
+{
+    internal CssScopeRule(IReadOnlyList<CssComponentValue> prelude, SelectorList? start, SelectorList? end, IReadOnlyList<CssRule> rules, SourceRange range)
+        : base(range)
+    {
+        Prelude = prelude;
+        Start = start;
+        End = end;
+        Rules = rules;
+    }
+
+    public override CssRuleKind Kind => CssRuleKind.Scope;
+
+    public IReadOnlyList<CssComponentValue> Prelude { get; }
+
+    /// <summary><c>scope-start</c> 选择器；null 表示隐式作用域（树的根元素）。</summary>
+    public SelectorList? Start { get; }
+
+    /// <summary><c>scope-end</c> 选择器（作用域界限，相对作用域根）；null 表示没有界限。</summary>
+    public SelectorList? End { get; }
+
+    public IReadOnlyList<CssRule> Rules { get; }
+
+    public override IReadOnlyList<CssRule> ChildRules => Rules;
 }
 
 /// <summary>块形式的 <c>@layer</c>：<c>@layer name { … }</c> 或匿名 <c>@layer { … }</c>。</summary>

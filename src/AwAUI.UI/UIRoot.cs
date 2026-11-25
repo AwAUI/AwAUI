@@ -283,13 +283,24 @@ public sealed class UIRoot
     List<Component>? _layoutRebuilds;
     bool _collectLayoutRebuilds;
 
+    Action<UIRoot>? _layoutCompleted;
+
     /// <summary>
     /// 每帧布局（含滚动的几何平移）完成之后、绘制之前触发：此时 <see cref="Element.GetBoundingClientRect"/> 等几何是本帧的结果。
     /// 处理器可以命令式地改变样式（<see cref="Element.SetStyleOverride"/>、<see cref="Element.SetAttributeOverride"/>）或移动焦点，
     /// 帧管线随即重算样式与布局，结果在同一帧内绘制（最多重复 <see cref="RenderPipeline.MaxLayoutCompletedRounds"/> 轮，之后的变化留到下一帧）。
     /// 写 State 引起的重建发生在下一帧。没有 <see cref="RenderPipeline"/> 时在每帧末尾触发。
     /// </summary>
-    public event Action<UIRoot>? LayoutCompleted;
+    public event Action<UIRoot>? LayoutCompleted
+    {
+        add => _layoutCompleted += value;
+        remove
+        {
+            _layoutCompleted -= value;
+            _layoutCompletedFor = null;
+            _layoutCompletedList = null;
+        }
+    }
 
     /// <summary>
     /// 在下一次布局完成时（同 <see cref="LayoutCompleted"/>，在其处理器之前）调用一次 <paramref name="callback"/>，并请求一帧。
@@ -302,7 +313,7 @@ public sealed class UIRoot
         RequestFrame();
     }
 
-    internal bool HasLayoutCompletedWork => LayoutCompleted is not null || _afterLayout.Count > 0;
+    internal bool HasLayoutCompletedWork => _layoutCompleted is not null || _afterLayout.Count > 0;
 
     /// <summary>是否有尚未执行的一次性布局完成回调（回调中新请求的回调在下一轮执行）。</summary>
     internal bool HasPendingAfterLayout => _afterLayout.Count > 0;
@@ -338,6 +349,9 @@ public sealed class UIRoot
     }
 
     /// <summary>由帧管线在布局之后调用：先执行一次性的回调，再触发 <see cref="LayoutCompleted"/>。处理器中的异常交给错误处理。</summary>
+    Action<UIRoot>? _layoutCompletedFor;
+    Delegate[]? _layoutCompletedList;
+
     internal void RaiseLayoutCompleted()
     {
         _layoutCompletedRaised = true;
@@ -360,9 +374,20 @@ public sealed class UIRoot
             }
             list.Clear();
         }
-        var handler = LayoutCompleted;
-        if (handler is null) return;
-        foreach (Action<UIRoot> h in handler.GetInvocationList())
+        var handler = _layoutCompleted;
+        if (handler is null)
+        {
+            _layoutCompletedFor = null;
+            _layoutCompletedList = null;
+            return;
+        }
+        // 委托不可变：订阅不变时复用上次的调用列表，避免每帧 GetInvocationList 分配数组
+        if (!ReferenceEquals(handler, _layoutCompletedFor))
+        {
+            _layoutCompletedList = handler.GetInvocationList();
+            _layoutCompletedFor = handler;
+        }
+        foreach (Action<UIRoot> h in _layoutCompletedList!)
         {
             try
             {
@@ -569,7 +594,7 @@ public sealed class UIRoot
         RequestFrame();
     }
 
-    void RequestFrame()
+    internal void RequestFrame()
     {
         if (_inFrame || _inPipeline || _frameRequested) return;
         RaiseFrameRequested();
@@ -727,6 +752,10 @@ public sealed class UIRoot
     {
         foreach (var o in _observers) o.OnInlineStyleChanged(e);
     }
+
+    /// <summary>伪状态变化是否可能改变元素自身的样式；没有接入 <see cref="RenderPipeline"/> 时保守地返回 true。</summary>
+    internal bool PseudoStatesAffectStyle(Element e, PseudoStates changed)
+        => Pipeline is not RenderPipeline p || p.PseudoStatesAffectStyle(this, e, changed);
 
     internal void NotifyPseudoStatesChanged(Element e, PseudoStates old)
     {

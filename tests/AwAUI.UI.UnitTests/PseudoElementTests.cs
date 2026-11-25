@@ -254,14 +254,13 @@ static class GoldenImage
     public static void AssertMatches(string name, Bitmap actual, int tolerance = 2)
     {
         var dir = Dir();
-        var path = Path.Combine(dir, name + ".png");
+        var path = GoldenVariants.PathFor(dir, name);
         var outDir = Path.Combine(AppContext.BaseDirectory, "GoldenOutput");
         Directory.CreateDirectory(outDir);
         PngCodec.Save(actual, Path.Combine(outDir, name + ".actual.png"));
         if (Environment.GetEnvironmentVariable("AWAUI_UPDATE_GOLDEN") == "1")
         {
-            Directory.CreateDirectory(dir);
-            PngCodec.Save(actual, path);
+            GoldenVariants.Update(dir, name, actual, tolerance);
             return;
         }
         if (!File.Exists(path)) Assert.Fail($"Golden image '{name}.png' is missing. Review {outDir} and run with AWAUI_UPDATE_GOLDEN=1.");

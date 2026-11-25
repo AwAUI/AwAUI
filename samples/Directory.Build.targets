@@ -1,0 +1,35 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.targets', '$(MSBuildThisFileDirectory)../'))" />
+
+  <!-- .awaui 标记源生成器与组件 Props 胶水生成器（对应外部项目的 PackageReference AwAUI.Markup） -->
+  <Import Project="$(RepoRoot)src/Markup/AwAUI.Markup.Generator/buildTransitive/AwAUI.Markup.props"
+          Condition="'$(AwAUIUseMarkup)' == 'true'" />
+  <ItemGroup Condition="'$(AwAUIUseMarkup)' == 'true'">
+    <ProjectReference Include="$(RepoRoot)src/Markup/AwAUI.Markup.Generator/AwAUI.Markup.Generator.csproj"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false" />
+    <ProjectReference Include="$(RepoRoot)src/tools/AwAUI.Generators/AwAUI.Generators.csproj"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <Import Project="$(RepoRoot)src/Markup/AwAUI.Markup.Generator/buildTransitive/AwAUI.Markup.targets"
+          Condition="'$(AwAUIUseMarkup)' == 'true'" />
+
+  <!-- 桌面组合根：按 RuntimeIdentifier 或宿主 OS 自动选定目标平台（Win32 / macOS / X11） -->
+  <Import Project="$(RepoRoot)src/AwAUI.Desktop/buildTransitive/AwAUI.Desktop.props"
+          Condition="'$(AwAUIUseDesktop)' == 'true'" />
+  <ItemGroup Condition="'$(AwAUIUseDesktop)' == 'true'">
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Desktop/AwAUI.Desktop.csproj"
+                      AdditionalProperties="AwAUIDesktopTargetOS=$(AwAUIDesktopTargetOS)" />
+  </ItemGroup>
+
+  <!-- 可选：随附开源拉丁回退字体（用于无头截图与确定性测试） -->
+  <ItemGroup Condition="'$(AwAUIUseFallbackFont)' == 'true'">
+    <None Include="$(RepoRoot)tests/TestFiles/Fonts/NotoSans-Regular.ttf"
+          Link="Fonts/NotoSans-Regular.ttf"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(RepoRoot)tests/TestFiles/Fonts/NotoSans-OFL.txt"
+          Link="Fonts/NotoSans-OFL.txt"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

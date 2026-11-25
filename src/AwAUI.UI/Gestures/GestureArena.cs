@@ -402,6 +402,9 @@ internal sealed class GestureArenaManager
         }
     }
 
+    /// <summary>该指针上有竞技场或多指识别器在跟踪（否则 <see cref="PointerMove"/> 什么也不做，调用方可以省去创建事件）。</summary>
+    internal bool IsTracking(long pointerId) => _arenas.ContainsKey(pointerId) || _pointers.ContainsKey(pointerId);
+
     internal void PointerMove(in PointerEvent move)
     {
         if (_arenas.TryGetValue(move.PointerId, out var arena)) arena.Dispatch(move);

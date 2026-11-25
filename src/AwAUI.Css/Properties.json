@@ -81,7 +81,10 @@
     { "name": "CssMaskMode", "values": ["match-source", "alpha", "luminance"] },
     { "name": "CssMaskComposite", "values": ["add", "subtract", "intersect", "exclude"] },
     { "name": "CssMaskClip", "values": ["border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box", "no-clip"] },
-    { "name": "CssMaskOrigin", "values": ["border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"] }
+    { "name": "CssMaskOrigin", "values": ["border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"] },
+    { "name": "CssBackgroundAttachment", "values": ["scroll", "fixed", "local"] },
+    { "name": "CssBackgroundOrigin", "values": ["border-box", "padding-box", "content-box"] },
+    { "name": "CssBackgroundClip", "values": ["border-box", "padding-box", "content-box", "text"] }
   ],
   "longhands": [
     { "name": "display", "type": "Keyword", "enum": "CssDisplay", "initial": "inline", "inherited": false, "animatable": "discrete", "affects": "structure", "group": "Box", "phase": 1 },
@@ -114,6 +117,9 @@
     { "name": "-webkit-line-clamp", "type": "LineClamp", "initial": "none", "inherited": false, "animatable": "discrete", "affects": "layout", "group": "Box", "phase": 1 },
     { "name": "-webkit-box-orient", "type": "Keyword", "enum": "CssBoxOrient", "initial": "horizontal", "inherited": false, "animatable": "discrete", "affects": "layout", "group": "Box", "phase": 1 },
     { "name": "content", "type": "Content", "initial": "normal", "inherited": false, "animatable": "discrete", "affects": "structure", "group": "Box", "phase": 1 },
+    { "name": "counter-reset", "type": "CounterList", "enum": "CounterReset", "initial": "none", "inherited": false, "animatable": "discrete", "affects": "none", "group": "Box", "phase": 1 },
+    { "name": "counter-increment", "type": "CounterList", "enum": "CounterIncrement", "initial": "none", "inherited": false, "animatable": "discrete", "affects": "none", "group": "Box", "phase": 1 },
+    { "name": "counter-set", "type": "CounterList", "enum": "CounterSet", "initial": "none", "inherited": false, "animatable": "discrete", "affects": "none", "group": "Box", "phase": 1 },
     { "name": "table-layout", "type": "Keyword", "enum": "CssTableLayout", "initial": "auto", "inherited": false, "animatable": "discrete", "affects": "layout", "group": "Box", "phase": 1 },
     { "name": "appearance", "type": "Keyword", "enum": "CssAppearance", "initial": "none", "inherited": false, "animatable": "discrete", "affects": "paint", "group": "Box", "phase": 1 },
     { "name": "resize", "type": "Keyword", "enum": "CssResize", "initial": "none", "inherited": false, "animatable": "discrete", "affects": "none", "group": "Box", "phase": 1 },
@@ -184,6 +190,13 @@
     { "name": "background-color", "type": "Color", "initial": "transparent", "inherited": false, "animatable": "by-computed-value", "affects": "paint", "group": "Background", "phase": 1 },
     { "name": "background-image", "type": "ImageList", "initial": "none", "inherited": false, "animatable": "discrete", "affects": "paint", "group": "Background", "phase": 1 },
     { "name": "background-blend-mode", "type": "KeywordList", "enum": "CssBlendMode", "initial": "normal", "inherited": false, "animatable": "discrete", "affects": "paint", "group": "Background", "phase": 1 },
+    { "name": "background-position-x", "type": "BgPositionX", "initial": "0%", "inherited": false, "animatable": "by-computed-value", "affects": "paint", "group": "Background", "phase": 2 },
+    { "name": "background-position-y", "type": "BgPositionY", "initial": "0%", "inherited": false, "animatable": "by-computed-value", "affects": "paint", "group": "Background", "phase": 2 },
+    { "name": "background-size", "type": "BgSize", "initial": "auto", "inherited": false, "animatable": "by-computed-value", "affects": "paint", "group": "Background", "phase": 2 },
+    { "name": "background-repeat", "type": "BgRepeat", "initial": "repeat", "inherited": false, "animatable": "discrete", "affects": "paint", "group": "Background", "phase": 2 },
+    { "name": "background-attachment", "type": "KeywordList", "enum": "CssBackgroundAttachment", "initial": "scroll", "inherited": false, "animatable": "discrete", "affects": "paint", "group": "Background", "phase": 2 },
+    { "name": "background-origin", "type": "KeywordList", "enum": "CssBackgroundOrigin", "initial": "padding-box", "inherited": false, "animatable": "discrete", "affects": "paint", "group": "Background", "phase": 2 },
+    { "name": "background-clip", "type": "KeywordList", "enum": "CssBackgroundClip", "initial": "border-box", "inherited": false, "animatable": "discrete", "affects": "paint", "group": "Background", "phase": 2 },
 
     { "name": "opacity", "type": "Alpha", "initial": "1", "inherited": false, "animatable": "by-computed-value", "affects": "composite", "group": "Effects", "phase": 1 },
     { "name": "box-shadow", "type": "ShadowList", "initial": "none", "inherited": false, "animatable": "by-computed-value", "affects": "paint", "group": "Effects", "phase": 1 },
@@ -315,7 +328,12 @@
     { "name": "forced-color-adjust", "type": "Keyword", "enum": "CssForcedColorAdjust", "initial": "auto", "inherited": true, "animatable": "discrete", "affects": "paint", "group": "Text", "phase": 1 },
 
     { "name": "cursor", "type": "Cursor", "enum": "CssCursor", "initial": "auto", "inherited": true, "animatable": "discrete", "affects": "none", "group": "Interaction", "phase": 1 },
-    { "name": "pointer-events", "type": "Keyword", "enum": "CssPointerEvents", "initial": "auto", "inherited": true, "animatable": "discrete", "affects": "none", "group": "Interaction", "phase": 1 }
+    { "name": "pointer-events", "type": "Keyword", "enum": "CssPointerEvents", "initial": "auto", "inherited": true, "animatable": "discrete", "affects": "none", "group": "Interaction", "phase": 1 },
+    { "name": "border-image-source", "type": "Image", "initial": "none", "inherited": false, "animatable": "discrete", "affects": "paint", "group": "Border", "phase": 4 },
+    { "name": "border-image-slice", "type": "BorderImageSlice", "initial": "100%", "inherited": false, "animatable": "discrete", "affects": "paint", "group": "Border", "phase": 4 },
+    { "name": "border-image-width", "type": "BorderImageWidth", "initial": "1", "inherited": false, "animatable": "discrete", "affects": "paint", "group": "Border", "phase": 4 },
+    { "name": "border-image-outset", "type": "BorderImageOutset", "initial": "0", "inherited": false, "animatable": "discrete", "affects": "paint", "group": "Border", "phase": 4 },
+    { "name": "border-image-repeat", "type": "BorderImageRepeat", "initial": "stretch", "inherited": false, "animatable": "discrete", "affects": "paint", "group": "Border", "phase": 4 }
   ],
   "shorthands": [
     { "name": "margin", "parser": "Box4", "longhands": ["margin-top", "margin-right", "margin-bottom", "margin-left"], "phase": 1 },
@@ -373,7 +391,8 @@
     { "name": "gap", "parser": "Pair", "longhands": ["row-gap", "column-gap"], "phase": 1 },
     { "name": "overflow", "parser": "Pair", "longhands": ["overflow-x", "overflow-y"], "phase": 1 },
     { "name": "outline", "parser": "BorderSide", "longhands": ["outline-width", "outline-style", "outline-color"], "phase": 1 },
-    { "name": "background", "parser": "Background", "longhands": ["background-color", "background-image"], "phase": 1 },
+    { "name": "background", "parser": "Background", "longhands": ["background-color", "background-image", "background-position-x", "background-position-y", "background-size", "background-repeat", "background-attachment", "background-origin", "background-clip"], "phase": 1 },
+    { "name": "background-position", "parser": "BackgroundPosition", "longhands": ["background-position-x", "background-position-y"], "phase": 2 },
     { "name": "font", "parser": "Font", "longhands": ["font-style", "font-weight", "font-stretch", "font-size", "line-height", "font-family"], "phase": 1 },
     { "name": "transition", "parser": "Transition", "longhands": ["transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior"], "phase": 1 },
     { "name": "animation", "parser": "Animation", "longhands": ["animation-name", "animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count", "animation-direction", "animation-fill-mode", "animation-play-state", "animation-composition"], "phase": 1 },
@@ -408,24 +427,13 @@
     { "name": "-webkit-mask-image", "parser": "Alias", "longhands": ["mask-image"], "phase": 1 },
     { "name": "-webkit-transform", "parser": "Alias", "longhands": ["transform"], "phase": 1 },
     { "name": "word-wrap", "parser": "Alias", "longhands": ["overflow-wrap"], "phase": 1 },
-    { "name": "all", "parser": "All", "longhands": [], "phase": 1 }
+    { "name": "all", "parser": "All", "longhands": [], "phase": 1 },
+    { "name": "border-image", "parser": "BorderImage", "longhands": ["border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat"], "phase": 4 },
+    { "name": "-webkit-border-image", "parser": "WebkitBorderImage", "longhands": ["border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat"], "phase": 4 },
+    { "name": "-webkit-background-clip", "parser": "Alias", "longhands": ["background-clip"], "phase": 2 }
   ],
   "planned": [
-    { "name": "background-size", "phase": 2 },
-    { "name": "background-position", "phase": 2 },
-    { "name": "background-position-x", "phase": 2 },
-    { "name": "background-position-y", "phase": 2 },
-    { "name": "background-repeat", "phase": 2 },
-    { "name": "background-clip", "phase": 2 },
-    { "name": "background-origin", "phase": 2 },
-    { "name": "background-attachment", "phase": 2 },
     { "name": "mask", "phase": 4 },
-    { "name": "border-image", "phase": 4 },
-    { "name": "border-image-source", "phase": 4 },
-    { "name": "border-image-slice", "phase": 4 },
-    { "name": "border-image-width", "phase": 4 },
-    { "name": "border-image-outset", "phase": 4 },
-    { "name": "border-image-repeat", "phase": 4 },
     { "name": "unicode-bidi", "phase": 4 },
     { "name": "writing-mode", "phase": 4 },
     { "name": "text-orientation", "phase": 4 },

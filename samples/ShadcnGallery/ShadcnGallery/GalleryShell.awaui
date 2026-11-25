@@ -1,0 +1,106 @@
+<div class="sg-shell">
+    <div class="sg-sidebar" role="navigation" aria-label="Component gallery">
+        <div class="sg-brand">
+            <div class="sg-brand-row">
+                <text class="sg-brand-title">AwAUI Shadcn</text>
+                <Badge Variant="BadgeVariant.Secondary">new-york-v4</Badge>
+            </div>
+            <text class="sg-brand-sub">Declarative .awaui + Tailwind v4</text>
+        </div>
+
+        <Input id="gallery-search"
+               Placeholder="Filter pages..."
+               Value="@_query.Value"
+               ValueChanged="v => _query.Value = v ?? string.Empty"
+               aria-label="Filter pages" />
+
+        <div class="sg-nav">
+            @foreach (var page in FilteredPages)
+            {
+                <Button @key="page.Id"
+                        id="@("sg-nav-" + page.Id)"
+                        Variant="@(ActivePageId == page.Id ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                        Size="ButtonSize.Sm"
+                        Class="sg-nav-btn"
+                        @onclick="() => SelectPage(page.Id)">
+                    <text class="sg-nav-cat">@page.Category</text>
+                    <text class="sg-nav-title">@page.Title</text>
+                </Button>
+            }
+        </div>
+    </div>
+
+    <div class="sg-main">
+        <div class="sg-header">
+            <div class="sg-header-left">
+                <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconSm" Class="sg-mobile-btn" @onclick="() => _mobileOpen.Value = true" aria-label="Open navigation">
+                    <Svg Document="@LucideIcons.PanelLeft" Class="sg-icon" />
+                </Button>
+                <Breadcrumb>
+                    <BreadcrumbList>
+                        <BreadcrumbItem><BreadcrumbLink OnClick="_ => SelectPage(GalleryCatalog.Pages[0].Id)">Gallery</BreadcrumbLink></BreadcrumbItem>
+                        <BreadcrumbSeparator />
+                        <BreadcrumbItem><BreadcrumbPage>@CurrentPage.Title</BreadcrumbPage></BreadcrumbItem>
+                    </BreadcrumbList>
+                </Breadcrumb>
+            </div>
+            <div class="sg-header-actions">
+                <Button id="sg-code-toggle"
+                        Variant="@(_showCode.Value ? ButtonVariant.Secondary : ButtonVariant.Outline)"
+                        Size="ButtonSize.Sm"
+                        @onclick="() => _showCode.Value = !_showCode.Value">
+                    @(_showCode.Value ? "Hide .awaui Source" : "View .awaui Source")
+                </Button>
+                <Button id="sg-rtl-toggle" Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="ToggleRtl">
+                    @(IsRtl ? "RTL" : "LTR")
+                </Button>
+                <Button id="sg-theme-toggle" Variant="ButtonVariant.Outline" Size="ButtonSize.IconSm" @onclick="ToggleTheme" aria-label="Toggle theme">
+                    <Svg Document="@(IsDark ? LucideIcons.Sun : LucideIcons.Moon)" Class="sg-icon" />
+                </Button>
+            </div>
+        </div>
+
+        <div class="sg-body" id="sg-body">
+            <div class="sg-page-head">
+                <text class="sg-page-title" id="sg-page-title">@CurrentPage.Title</text>
+                <text class="sg-page-desc">@CurrentPage.Description</text>
+            </div>
+
+            <div class="sg-stage">
+                @(CurrentPage.Build(_toasts))
+            </div>
+
+            @if (_showCode.Value)
+            {
+                <div class="sg-source" id="sg-source-panel">
+                    <CodeBlock FileName="@CurrentPage.SourceFile"
+                               Language="awaui"
+                               Code="@GalleryCatalog.ReadSource(CurrentPage.SourceFile)" />
+                </div>
+            }
+        </div>
+    </div>
+</div>
+
+<Sheet Open="@_mobileOpen.Value" OnOpenChange="v => _mobileOpen.Value = v">
+    <SheetContent Side="Side.Left">
+        <SheetHeader>
+            <SheetTitle>AwAUI Shadcn</SheetTitle>
+            <SheetDescription>Browse declarative component examples</SheetDescription>
+        </SheetHeader>
+        <div class="sg-sheet-nav">
+            @foreach (var page in GalleryCatalog.Pages)
+            {
+                <Button @key="page.Id"
+                        Variant="@(ActivePageId == page.Id ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                        Size="ButtonSize.Sm"
+                        Class="sg-nav-btn"
+                        @onclick="() => SelectPage(page.Id)">
+                    @page.Title
+                </Button>
+            }
+        </div>
+    </SheetContent>
+</Sheet>
+
+<Toaster Store="@_toasts" Position="ToasterPosition.BottomRight" />

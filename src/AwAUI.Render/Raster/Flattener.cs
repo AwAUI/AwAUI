@@ -12,6 +12,37 @@ internal sealed class Polyline
     public bool Closed;
 }
 
+/// <summary>
+/// 可复用的折线缓冲：展平（以及描边）逐命令复用同一批 <see cref="Polyline"/> 与它们的点列表，
+/// 避免每条描边命令分配新的 <see cref="List{T}"/> 与内部数组。只在 <see cref="Clear"/> 之前有效。
+/// </summary>
+internal sealed class PolylinePool : IReadOnlyList<Polyline>
+{
+    readonly List<Polyline> _all = new();
+    int _count;
+
+    public int Count => _count;
+    public Polyline this[int index] => _all[index];
+
+    public void Clear() => _count = 0;
+
+    public Polyline Rent()
+    {
+        if (_count == _all.Count) _all.Add(new Polyline());
+        var line = _all[_count++];
+        line.Points.Clear();
+        line.Closed = false;
+        return line;
+    }
+
+    public IEnumerator<Polyline> GetEnumerator()
+    {
+        for (int i = 0; i < _count; i++) yield return _all[i];
+    }
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+}
+
 /// <summary>轴对齐的可见范围（剔除用；坐标系由使用方决定：填充为设备像素，描边为局部坐标）。</summary>
 internal readonly struct CullRect
 {
@@ -153,7 +184,20 @@ internal static class Flattener
     /// </summary>
     public static List<Polyline> FlattenToPolylines(VectorPath path, float tolerance, CullRect? cull = null)
     {
-        var result = new List<Polyline>();
+        var pool = new PolylinePool();
+        FlattenToPolylines(path, tolerance, cull, pool);
+        var result = new List<Polyline>(pool.Count);
+        for (int i = 0; i < pool.Count; i++) result.Add(pool[i]);
+        return result;
+    }
+
+    /// <summary>
+    /// 展平到可复用缓冲（<paramref name="output"/> 会先清空）。折线与点列表都来自缓冲池，
+    /// 下一次调用前有效；绘制流程逐命令复用同一个缓冲时不再分配。
+    /// </summary>
+    public static void FlattenToPolylines(VectorPath path, float tolerance, CullRect? cull, PolylinePool output)
+    {
+        output.Clear();
         Polyline? current = null;
         Vector2 last = default, start = default;
         int budget = MaxSubdivisionPoints;
@@ -163,9 +207,8 @@ internal static class Flattener
         {
             if (current == null)
             {
-                current = new Polyline();
+                current = output.Rent();
                 current.Points.Add(start);
-                result.Add(current);
             }
             return current;
         }
@@ -212,7 +255,6 @@ internal static class Flattener
                     break;
             }
         }
-        return result;
     }
 
     static Vector2 T(Point p, in Matrix3x2 m) => Vector2.Transform(new Vector2(p.X, p.Y), m);

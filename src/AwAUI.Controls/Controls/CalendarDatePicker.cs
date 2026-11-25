@@ -273,7 +273,7 @@ public sealed partial class CalendarDatePicker : Control
 static class CalendarDatePickerStyles
 {
     internal const string StyleSheet = """
-        @layer aw-calendar-date-picker-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-calendar-date-picker) {
             display: inline-flex;
             flex-direction: column;

@@ -23,10 +23,10 @@ public sealed unsafe class D3D11Device : GpuDevice
     /// <summary>同时在 GPU 上执行的命令列表上限；超出时 <see cref="BeginCommands"/> 等待最早的一个。</summary>
     public const int MaxFramesInFlight = 3;
 
-    const int UploadChunkSize = 4 << 20;
+    const int UploadChunkSize = 512 << 10;
 
     /// <summary>复用池中空闲上传块的总字节数上限；超出时释放最大的空闲块。</summary>
-    internal const long MaxFreeUploadBytes = 32L << 20;
+    internal const long MaxFreeUploadBytes = 4L << 20;
 
     readonly IntPtr _device;
     readonly IntPtr _context;

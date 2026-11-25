@@ -310,7 +310,7 @@ float4 gradientColor(QuadInstance q, float2 p, uint kind, uint spread, Texture2D
         const float twoPi = 6.28318530718;
         float a = fmod(atan2(qy, qx) - q.paint1.w, twoPi);
         if (a < 0.0) a += twoPi;
-        t = clamp(a / twoPi, 0.0, 1.0);
+        t = applySpread((a / twoPi - q.extra.x) * q.extra.y, spread);   // 转数 → t（Extra.xy，见 QuadPaint.Conic）
     }
     int row = (int)q.paint0.w;
     float f = t * 255.0;

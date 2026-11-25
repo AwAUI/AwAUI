@@ -1,0 +1,65 @@
+/* 项目级共享样式（通过 <AwAUIGlobalStylesheet> 自动登记到 AppStyleSheets） */
+:root {
+    background-color: var(--background);
+    color: var(--foreground);
+}
+
+.ws-page {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    max-width: 1040px;
+}
+
+.ws-page-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.ws-page-title {
+    font-size: 22px;
+    font-weight: 700;
+}
+
+.ws-page-sub {
+    font-size: 13px;
+    color: var(--muted-foreground);
+}
+
+.ws-grid-4 {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+}
+
+.ws-grid-2 {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 16px;
+}
+
+.ws-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.ws-col {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.ws-muted {
+    font-size: 13px;
+    color: var(--muted-foreground);
+}
+
+@media (max-width: 960px) {
+    .ws-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .ws-grid-2 { grid-template-columns: minmax(0, 1fr); }
+}

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <!-- ShadcnGallery 浏览器宿主头（WebAssembly；默认 2D Canvas，URL 加 ?renderer=webgl 启用 WebGL2）。 -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-browser</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>ShadcnGallery.Browser</RootNamespace>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../ShadcnGallery/ShadcnGallery.csproj" />
+    <ProjectReference Include="../../_shared/AwAUI.Samples.Browser/AwAUI.Samples.Browser.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/Rhi/AwAUI.Rhi.WebGL/AwAUI.Rhi.WebGL.csproj" />
+  </ItemGroup>
+</Project>

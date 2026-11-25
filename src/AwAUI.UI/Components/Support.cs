@@ -79,6 +79,32 @@ public static class EventHandlers
     public static Action<T>? Wrap<T>(Action<T>? handler) where T : Event => handler;
 
     public static Action<T>? Wrap<T>(Action? handler) where T : Event => handler is null ? null : _ => handler();
+
+    // ---- 生成代码使用的带缓存版本 ----
+    // 每个 @onxxx 发射点在组件上有一对字段：上次的源处理器与上次返回的处理器。源处理器与上次相等
+    // （Delegate.Equals：同一目标对象与同一方法——方法组、只引用 this 的 lambda）时直接返回上次的结果：
+    // 省去每次 Build 的包装闭包，且返回的引用稳定，子组件的 Props 比较可以按引用短路。
+    // 捕获了局部变量的 lambda 每次的闭包对象不同，永远不相等，行为与不缓存时完全相同。
+
+    /// <summary>生成代码使用：<see cref="Wrap{T}(Action{T})"/> 的缓存版本。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static Action<T>? Wrap<T>(ref Delegate? lastSource, ref Action<T>? lastResult, Action<T>? handler) where T : Event
+    {
+        if (handler is null) return null;
+        if (lastResult is not null && handler.Equals(lastSource)) return lastResult;
+        lastSource = handler;
+        return lastResult = handler;
+    }
+
+    /// <summary>生成代码使用：<see cref="Wrap{T}(Action)"/> 的缓存版本（无参处理器的包装只在源处理器变化时重建）。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static Action<T>? Wrap<T>(ref Delegate? lastSource, ref Action<T>? lastResult, Action? handler) where T : Event
+    {
+        if (handler is null) return null;
+        if (lastResult is not null && handler.Equals(lastSource)) return lastResult;
+        lastSource = handler;
+        return lastResult = _ => handler();
+    }
 }
 
 /// <summary><c>@bind</c> 展开使用的读写辅助。</summary>

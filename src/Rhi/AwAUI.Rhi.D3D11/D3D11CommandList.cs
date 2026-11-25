@@ -459,6 +459,8 @@ internal sealed unsafe class D3D11RenderPass : GpuRenderPass
         _basesDirty = false;
     }
 
+    const int UniformClearBytes = 256;
+
     public override void SetUniforms(int slot, ReadOnlySpan<byte> data)
     {
         if (slot != GpuQuadUniforms.Slot)
@@ -469,8 +471,10 @@ internal sealed unsafe class D3D11RenderPass : GpuRenderPass
         try
         {
             var destination = new Span<byte>((void*)mapped, 4096);
-            destination.Clear();
             data.CopyTo(destination);
+            // WRITE_DISCARD 之后缓冲内容未定义。着色器只读声明的常量（目前 32 字节，与上传的数据等长）；
+            // 保守起见把其后到 256 字节（常量缓冲偏移粒度，16 个寄存器）清零，而不是每次清满 4 KB。
+            if (data.Length < UniformClearBytes) destination.Slice(data.Length, UniformClearBytes - data.Length).Clear();
         }
         finally
         {

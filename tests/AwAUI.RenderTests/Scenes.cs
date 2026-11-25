@@ -21,7 +21,37 @@ public static class Scenes
         ("blend-modes", 300, 90, BlendModes),
         ("gradients-focal", 300, 160, FocalGradients),
         ("layer-isolation", 300, 90, LayerIsolation),
+        ("gradients-conic", 300, 160, ConicGradients),
     };
+
+    /// <summary>
+    /// 锥形渐变的转数区间与扩展模式（CSS conic-gradient / repeating-conic-gradient 的画刷形式）：重复、区间超出整圈的 Pad、
+    /// 硬色标的饼图、带变换，以及 background-clip: text 所用的 DstIn 遮罩组（离屏组内画锥形渐变，再以 DstIn 合成遮罩形状）。
+    /// </summary>
+    public static void ConicGradients(DrawingContext dc)
+    {
+        // 重复：每 1/8 圈一个周期
+        dc.FillCircle(new Point(45, 45), 35, new ConicGradientBrush(new Point(45, 45), -MathF.PI / 2,
+            Stops((0, "#e91e63"), (0.5f, "#ffeb3b"), (1, "#e91e63")), SpreadMode.Repeat, 0, 0.125f));
+        // 区间 [-0.25, 1.25]（色标落在整圈之外）的 Pad
+        dc.FillRect(new Rect(90, 10, 70, 70), new ConicGradientBrush(new Point(125, 45), 0,
+            Stops((0, "#1a237e"), (0.5f, "#42a5f5"), (1, "#e8f5e9")), SpreadMode.Pad, -0.25f, 1.25f));
+        // 饼图：硬色标
+        dc.FillCircle(new Point(210, 45), 35, new ConicGradientBrush(new Point(210, 45), -MathF.PI / 2,
+            Stops((0, "#f44336"), (0.25f, "#f44336"), (0.25f, "#4caf50"), (0.6f, "#4caf50"), (0.6f, "#2196f3"), (1, "#2196f3"))));
+        // 起点不在 0 的重复（相位从 0.1 起算）与变换
+        dc.FillRect(new Rect(10, 90, 80, 60), new ConicGradientBrush(new Point(50, 120), 0.3f,
+            Stops((0, "#000000"), (1, "#ffffff")), SpreadMode.Repeat, 0.1f, 0.35f, Matrix3x2.CreateScale(1, 0.6f, new Vector2(50, 120))));
+        // DstIn 遮罩组
+        dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, new Rect(110, 90, 180, 60)));
+        dc.FillRect(new Rect(110, 90, 180, 60), new ConicGradientBrush(new Point(200, 120), 0,
+            Stops((0, "#ff5722"), (0.5f, "#3f51b5"), (1, "#ff5722")), SpreadMode.Repeat, 0, 0.5f));
+        dc.PushLayer(new LayerOptions(1, BlendMode.DstIn, new Rect(110, 90, 180, 60)));
+        dc.FillRoundRect(new RoundRect(new Rect(120, 100, 60, 40), 12), C("#000000"));
+        dc.FillCircle(new Point(240, 120), 22, C("#000000"));
+        dc.PopLayer();
+        dc.PopLayer();
+    }
 
     public static void Shapes(DrawingContext dc)
     {

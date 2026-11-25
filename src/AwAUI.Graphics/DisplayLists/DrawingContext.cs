@@ -24,6 +24,7 @@ public sealed class DrawingContext : IDisposable
     readonly Stack<State> _stack = new();
     State _state = new(Matrix3x2.Identity, null, false);
     Rect _bounds = Rect.Empty;
+    bool _hasBackdrop;
     bool _finished;
 
     readonly struct State
@@ -74,7 +75,8 @@ public sealed class DrawingContext : IDisposable
     {
         if (dx == 0 && dy == 0) return;
         if (!IsFinite(dx) || !IsFinite(dy)) return;
-        SetCtm(Matrix3x2.CreateTranslation(dx, dy) * _state.Ctm);
+        // 与回放端相同的累加方式（MatrixExtensions.PreTranslate），录制时跟踪的变换（剔除、边界）与光栅化一致
+        SetCtm(_state.Ctm.PreTranslate(dx, dy));
         Write(DrawOp.Translate, DrawFlags.None, new TranslateCmd { Dx = dx, Dy = dy });
     }
 
@@ -117,12 +119,32 @@ public sealed class DrawingContext : IDisposable
         Write(DrawOp.FillRect, Flags(paint), new FillRectCmd { Rect = rect, Paint = Encode(paint) });
     }
 
+    /// <summary>
+    /// 纯色快速路径（与 <c>FillRect(rect, (Paint)color)</c> 的编码完全一致）：不构造 <see cref="Paint"/> 与
+    /// <see cref="SolidColorBrush"/>，绘制热路径上的每条纯色命令因此零分配。混合模式固定为 SrcOver、抗锯齿开启。
+    /// </summary>
+    public void FillRect(Rect rect, Color color)
+    {
+        if (rect.IsEmpty || !rect.IsFinite || color.IsTransparent) return;
+        Include(rect);
+        Write(DrawOp.FillRect, DrawFlags.AntiAlias, new FillRectCmd { Rect = rect, Paint = new PaintData(color, -1, BlendMode.SrcOver) });
+    }
+
     public void FillRoundRect(in RoundRect shape, Paint paint)
     {
         if (shape.Rect.IsEmpty || !shape.Rect.IsFinite || IsInvisible(paint)) return;
         if (shape.IsRect) { FillRect(shape.Rect, paint); return; }
         Include(shape.Rect);
         Write(DrawOp.FillRoundRect, Flags(paint), new FillRoundRectCmd { Shape = shape, Paint = Encode(paint) });
+    }
+
+    /// <summary>纯色快速路径，见 <see cref="FillRect(Rect, Color)"/>。</summary>
+    public void FillRoundRect(in RoundRect shape, Color color)
+    {
+        if (shape.Rect.IsEmpty || !shape.Rect.IsFinite || color.IsTransparent) return;
+        if (shape.IsRect) { FillRect(shape.Rect, color); return; }
+        Include(shape.Rect);
+        Write(DrawOp.FillRoundRect, DrawFlags.AntiAlias, new FillRoundRectCmd { Shape = shape, Paint = new PaintData(color, -1, BlendMode.SrcOver) });
     }
 
     public void StrokeRect(Rect rect, Paint paint, Stroke stroke)
@@ -132,11 +154,27 @@ public sealed class DrawingContext : IDisposable
         Write(DrawOp.StrokeRect, Flags(paint), new StrokeRectCmd { Rect = rect, Paint = Encode(paint), StrokeRef = AddResource(stroke) });
     }
 
+    /// <summary>纯色快速路径，见 <see cref="FillRect(Rect, Color)"/>。</summary>
+    public void StrokeRect(Rect rect, Color color, Stroke stroke)
+    {
+        if (!rect.IsFinite || !IsDrawable(stroke) || color.IsTransparent) return;
+        Include(rect.Inflate(stroke.Outset));
+        Write(DrawOp.StrokeRect, DrawFlags.AntiAlias, new StrokeRectCmd { Rect = rect, Paint = new PaintData(color, -1, BlendMode.SrcOver), StrokeRef = AddResource(stroke) });
+    }
+
     public void StrokeRoundRect(in RoundRect shape, Paint paint, Stroke stroke)
     {
         if (!shape.Rect.IsFinite || !IsDrawable(stroke) || IsInvisible(paint)) return;
         Include(shape.Rect.Inflate(stroke.Outset));
         Write(DrawOp.StrokeRoundRect, Flags(paint), new StrokeRoundRectCmd { Shape = shape, Paint = Encode(paint), StrokeRef = AddResource(stroke) });
+    }
+
+    /// <summary>纯色快速路径，见 <see cref="FillRect(Rect, Color)"/>。</summary>
+    public void StrokeRoundRect(in RoundRect shape, Color color, Stroke stroke)
+    {
+        if (!shape.Rect.IsFinite || !IsDrawable(stroke) || color.IsTransparent) return;
+        Include(shape.Rect.Inflate(stroke.Outset));
+        Write(DrawOp.StrokeRoundRect, DrawFlags.AntiAlias, new StrokeRoundRectCmd { Shape = shape, Paint = new PaintData(color, -1, BlendMode.SrcOver), StrokeRef = AddResource(stroke) });
     }
 
     public void DrawLine(Point p0, Point p1, Paint paint, Stroke stroke)
@@ -149,12 +187,32 @@ public sealed class DrawingContext : IDisposable
         Write(DrawOp.DrawLine, Flags(paint), new DrawLineCmd { P0 = p0, P1 = p1, Paint = Encode(paint), StrokeRef = AddResource(stroke) });
     }
 
+    /// <summary>纯色快速路径，见 <see cref="FillRect(Rect, Color)"/>。</summary>
+    public void DrawLine(Point p0, Point p1, Color color, Stroke stroke)
+    {
+        if (!IsFinite(p0.X) || !IsFinite(p0.Y) || !IsFinite(p1.X) || !IsFinite(p1.Y)) return;
+        if (!IsDrawable(stroke) || color.IsTransparent) return;
+        if (p0 == p1 && stroke.Cap == StrokeCap.Butt) return;
+        var r = Rect.FromLTRB(Math.Min(p0.X, p1.X), Math.Min(p0.Y, p1.Y), Math.Max(p0.X, p1.X), Math.Max(p0.Y, p1.Y));
+        Include(r.Inflate(stroke.Outset));
+        Write(DrawOp.DrawLine, DrawFlags.AntiAlias, new DrawLineCmd { P0 = p0, P1 = p1, Paint = new PaintData(color, -1, BlendMode.SrcOver), StrokeRef = AddResource(stroke) });
+    }
+
     public void FillPath(VectorPath path, Paint paint)
     {
         if (path is null) throw new ArgumentNullException(nameof(path));
         if (path.IsEmpty || IsInvisible(paint)) return;
         Include(path.Bounds);
         Write(DrawOp.FillPath, Flags(paint), new FillPathCmd { PathRef = AddResource(path), Paint = Encode(paint) });
+    }
+
+    /// <summary>纯色快速路径，见 <see cref="FillRect(Rect, Color)"/>。</summary>
+    public void FillPath(VectorPath path, Color color)
+    {
+        if (path is null) throw new ArgumentNullException(nameof(path));
+        if (path.IsEmpty || color.IsTransparent) return;
+        Include(path.Bounds);
+        Write(DrawOp.FillPath, DrawFlags.AntiAlias, new FillPathCmd { PathRef = AddResource(path), Paint = new PaintData(color, -1, BlendMode.SrcOver) });
     }
 
     public void StrokePath(VectorPath path, Paint paint, Stroke stroke)
@@ -165,14 +223,34 @@ public sealed class DrawingContext : IDisposable
         Write(DrawOp.StrokePath, Flags(paint), new StrokePathCmd { PathRef = AddResource(path), Paint = Encode(paint), StrokeRef = AddResource(stroke) });
     }
 
+    /// <summary>纯色快速路径，见 <see cref="FillRect(Rect, Color)"/>。</summary>
+    public void StrokePath(VectorPath path, Color color, Stroke stroke)
+    {
+        if (path is null) throw new ArgumentNullException(nameof(path));
+        if (path.IsEmpty || !IsDrawable(stroke) || color.IsTransparent) return;
+        Include(path.Bounds.Inflate(stroke.Outset));
+        Write(DrawOp.StrokePath, DrawFlags.AntiAlias, new StrokePathCmd { PathRef = AddResource(path), Paint = new PaintData(color, -1, BlendMode.SrcOver), StrokeRef = AddResource(stroke) });
+    }
+
     public void FillEllipse(Rect rect, Paint paint)
     {
         if (rect.IsEmpty) return;
         FillPath(VectorPath.FromEllipse(rect), paint);
     }
 
+    /// <summary>纯色快速路径，见 <see cref="FillRect(Rect, Color)"/>。</summary>
+    public void FillEllipse(Rect rect, Color color)
+    {
+        if (rect.IsEmpty) return;
+        FillPath(VectorPath.FromEllipse(rect), color);
+    }
+
     public void FillCircle(Point center, float radius, Paint paint) =>
         FillEllipse(new Rect(center.X - radius, center.Y - radius, radius * 2, radius * 2), paint);
+
+    /// <summary>纯色快速路径，见 <see cref="FillRect(Rect, Color)"/>。</summary>
+    public void FillCircle(Point center, float radius, Color color) =>
+        FillEllipse(new Rect(center.X - radius, center.Y - radius, radius * 2, radius * 2), color);
 
     /// <summary>
     /// 绘制已整形的字形串。<paramref name="origin"/> 是字形位置的参照原点（通常为第一个字形在基线上的原点）。
@@ -324,6 +402,7 @@ public sealed class DrawingContext : IDisposable
         if (!(opacity > 0)) return;
         if (opacity > 1) opacity = 1;
         Include(shape.Rect);
+        _hasBackdrop = true;
         Write(DrawOp.DrawBackdrop, DrawFlags.AntiAlias, new DrawBackdropCmd { Shape = shape, FilterRef = AddResource(filter), Opacity = opacity });
     }
 
@@ -333,6 +412,7 @@ public sealed class DrawingContext : IDisposable
         if (child is null) throw new ArgumentNullException(nameof(child));
         if (child.IsEmpty) return;
         Include(child.Bounds);
+        _hasBackdrop |= child.HasBackdrop;
         Write(DrawOp.DrawDisplayList, DrawFlags.None, new DrawDisplayListCmd { DisplayListRef = AddResource(child) });
     }
 
@@ -353,12 +433,39 @@ public sealed class DrawingContext : IDisposable
         _finished = true;
         var bytes = new byte[_length];
         Buffer.BlockCopy(_buffer, 0, bytes, 0, _length);
-        var list = new DisplayList(bytes, _resources.ToArray(), _bounds, _commandCount);
+        var list = new DisplayList(bytes, _resources.ToArray(), _bounds, _commandCount, _hasBackdrop);
         ReturnBuffer();
         return list;
     }
 
     public void Dispose() => ReturnBuffer();
+
+    /// <summary>
+    /// 清空录制状态并保留已分配的内部缓冲（Resources 列表、引用索引与状态栈），让同一个实例可以继续录制下一段内容。
+    /// 对象池据此避免稳态帧反复分配它们的后备存储。<see cref="Finish"/> 已经把命令字节与资源复制进
+    /// <see cref="DisplayList"/>，所以重置不会影响任何已产出的列表。可以在 <see cref="Finish"/> 之后或录制中途调用。
+    /// </summary>
+    public void Reset(int initialCapacity = 256)
+    {
+        _stack.Clear();
+        _state = new State(Matrix3x2.Identity, null, false);
+        _bounds = Rect.Empty;
+        _hasBackdrop = false;
+        _length = 0;
+        _commandCount = 0;
+        _resources.Clear();
+        _resourceIndex.Clear();
+        _finished = false;
+        if (_buffer.Length == 0)
+        {
+            _buffer = ArrayPool<byte>.Shared.Rent(Math.Max(64, initialCapacity));
+        }
+        else if (_buffer.Length < initialCapacity)
+        {
+            ArrayPool<byte>.Shared.Return(_buffer);
+            _buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
+        }
+    }
 
     void ReturnBuffer()
     {

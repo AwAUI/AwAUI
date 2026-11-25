@@ -88,6 +88,15 @@ public sealed partial class BoxStyleGroup : IEquatable<BoxStyleGroup>
     /// <summary><c>content</c></summary>
     public CssContent Content { get; internal set; } = null!;
 
+    /// <summary><c>counter-reset</c></summary>
+    public CssCounterList CounterReset { get; internal set; } = null!;
+
+    /// <summary><c>counter-increment</c></summary>
+    public CssCounterList CounterIncrement { get; internal set; } = null!;
+
+    /// <summary><c>counter-set</c></summary>
+    public CssCounterList CounterSet { get; internal set; } = null!;
+
     /// <summary><c>table-layout</c></summary>
     public CssTableLayout TableLayout { get; internal set; }
 
@@ -101,6 +110,44 @@ public sealed partial class BoxStyleGroup : IEquatable<BoxStyleGroup>
     public CssContain Contain { get; internal set; }
 
     internal BoxStyleGroup Clone() => (BoxStyleGroup)MemberwiseClone();
+
+    /// <summary>复制全部属性（StyleBuilder 复用未发布的实例，见 ShareEqualGroups）。</summary>
+    internal void CopyFrom(BoxStyleGroup other)
+    {
+        Display = other.Display;
+        BoxSizing = other.BoxSizing;
+        Width = other.Width;
+        Height = other.Height;
+        MinWidth = other.MinWidth;
+        MinHeight = other.MinHeight;
+        MaxWidth = other.MaxWidth;
+        MaxHeight = other.MaxHeight;
+        MarginTop = other.MarginTop;
+        MarginRight = other.MarginRight;
+        MarginBottom = other.MarginBottom;
+        MarginLeft = other.MarginLeft;
+        PaddingTop = other.PaddingTop;
+        PaddingRight = other.PaddingRight;
+        PaddingBottom = other.PaddingBottom;
+        PaddingLeft = other.PaddingLeft;
+        OverflowX = other.OverflowX;
+        OverflowY = other.OverflowY;
+        AspectRatio = other.AspectRatio;
+        VerticalAlign = other.VerticalAlign;
+        FieldSizing = other.FieldSizing;
+        ContainerType = other.ContainerType;
+        ContainerName = other.ContainerName;
+        WebkitLineClamp = other.WebkitLineClamp;
+        WebkitBoxOrient = other.WebkitBoxOrient;
+        Content = other.Content;
+        CounterReset = other.CounterReset;
+        CounterIncrement = other.CounterIncrement;
+        CounterSet = other.CounterSet;
+        TableLayout = other.TableLayout;
+        Appearance = other.Appearance;
+        Resize = other.Resize;
+        Contain = other.Contain;
+    }
 
     public bool Equals(BoxStyleGroup? other)
     {
@@ -132,6 +179,9 @@ public sealed partial class BoxStyleGroup : IEquatable<BoxStyleGroup>
         if (WebkitLineClamp != other.WebkitLineClamp) return false;
         if (WebkitBoxOrient != other.WebkitBoxOrient) return false;
         if (!object.Equals(Content, other.Content)) return false;
+        if (!object.Equals(CounterReset, other.CounterReset)) return false;
+        if (!object.Equals(CounterIncrement, other.CounterIncrement)) return false;
+        if (!object.Equals(CounterSet, other.CounterSet)) return false;
         if (TableLayout != other.TableLayout) return false;
         if (Appearance != other.Appearance) return false;
         if (Resize != other.Resize) return false;
@@ -170,6 +220,9 @@ public sealed partial class BoxStyleGroup : IEquatable<BoxStyleGroup>
         h = HashCodeCompat.Combine(h, WebkitLineClamp.GetHashCode());
         h = HashCodeCompat.Combine(h, (int)WebkitBoxOrient);
         h = HashCodeCompat.Combine(h, (Content?.GetHashCode() ?? 0));
+        h = HashCodeCompat.Combine(h, (CounterReset?.GetHashCode() ?? 0));
+        h = HashCodeCompat.Combine(h, (CounterIncrement?.GetHashCode() ?? 0));
+        h = HashCodeCompat.Combine(h, (CounterSet?.GetHashCode() ?? 0));
         h = HashCodeCompat.Combine(h, (int)TableLayout);
         h = HashCodeCompat.Combine(h, (int)Appearance);
         h = HashCodeCompat.Combine(h, (int)Resize);
@@ -203,6 +256,18 @@ public sealed partial class PositionStyleGroup : IEquatable<PositionStyleGroup>
     public CssIsolation Isolation { get; internal set; }
 
     internal PositionStyleGroup Clone() => (PositionStyleGroup)MemberwiseClone();
+
+    /// <summary>复制全部属性（StyleBuilder 复用未发布的实例，见 ShareEqualGroups）。</summary>
+    internal void CopyFrom(PositionStyleGroup other)
+    {
+        Position = other.Position;
+        Top = other.Top;
+        Right = other.Right;
+        Bottom = other.Bottom;
+        Left = other.Left;
+        ZIndex = other.ZIndex;
+        Isolation = other.Isolation;
+    }
 
     public bool Equals(PositionStyleGroup? other)
     {
@@ -310,6 +375,35 @@ public sealed partial class FlexStyleGroup : IEquatable<FlexStyleGroup>
     public CssGridLine GridColumnEnd { get; internal set; }
 
     internal FlexStyleGroup Clone() => (FlexStyleGroup)MemberwiseClone();
+
+    /// <summary>复制全部属性（StyleBuilder 复用未发布的实例，见 ShareEqualGroups）。</summary>
+    internal void CopyFrom(FlexStyleGroup other)
+    {
+        FlexDirection = other.FlexDirection;
+        FlexWrap = other.FlexWrap;
+        FlexGrow = other.FlexGrow;
+        FlexShrink = other.FlexShrink;
+        FlexBasis = other.FlexBasis;
+        JustifyContent = other.JustifyContent;
+        AlignItems = other.AlignItems;
+        AlignSelf = other.AlignSelf;
+        AlignContent = other.AlignContent;
+        RowGap = other.RowGap;
+        ColumnGap = other.ColumnGap;
+        Order = other.Order;
+        JustifyItems = other.JustifyItems;
+        JustifySelf = other.JustifySelf;
+        GridTemplateColumns = other.GridTemplateColumns;
+        GridTemplateRows = other.GridTemplateRows;
+        GridTemplateAreas = other.GridTemplateAreas;
+        GridAutoColumns = other.GridAutoColumns;
+        GridAutoRows = other.GridAutoRows;
+        GridAutoFlow = other.GridAutoFlow;
+        GridRowStart = other.GridRowStart;
+        GridRowEnd = other.GridRowEnd;
+        GridColumnStart = other.GridColumnStart;
+        GridColumnEnd = other.GridColumnEnd;
+    }
 
     public bool Equals(FlexStyleGroup? other)
     {
@@ -426,7 +520,48 @@ public sealed partial class BorderStyleGroup : IEquatable<BorderStyleGroup>
     /// <summary><c>border-bottom-left-radius</c></summary>
     public CornerRadius BorderBottomLeftRadius { get; internal set; }
 
+    /// <summary><c>border-image-source</c></summary>
+    public ImageList BorderImageSource { get; internal set; } = null!;
+
+    /// <summary><c>border-image-slice</c></summary>
+    public CssBorderImageSlice BorderImageSlice { get; internal set; }
+
+    /// <summary><c>border-image-width</c></summary>
+    public CssBorderImageSides BorderImageWidth { get; internal set; }
+
+    /// <summary><c>border-image-outset</c></summary>
+    public CssBorderImageSides BorderImageOutset { get; internal set; }
+
+    /// <summary><c>border-image-repeat</c></summary>
+    public CssBorderImageRepeat BorderImageRepeat { get; internal set; }
+
     internal BorderStyleGroup Clone() => (BorderStyleGroup)MemberwiseClone();
+
+    /// <summary>复制全部属性（StyleBuilder 复用未发布的实例，见 ShareEqualGroups）。</summary>
+    internal void CopyFrom(BorderStyleGroup other)
+    {
+        BorderTopWidth = other.BorderTopWidth;
+        BorderRightWidth = other.BorderRightWidth;
+        BorderBottomWidth = other.BorderBottomWidth;
+        BorderLeftWidth = other.BorderLeftWidth;
+        BorderTopStyle = other.BorderTopStyle;
+        BorderRightStyle = other.BorderRightStyle;
+        BorderBottomStyle = other.BorderBottomStyle;
+        BorderLeftStyle = other.BorderLeftStyle;
+        BorderTopColor = other.BorderTopColor;
+        BorderRightColor = other.BorderRightColor;
+        BorderBottomColor = other.BorderBottomColor;
+        BorderLeftColor = other.BorderLeftColor;
+        BorderTopLeftRadius = other.BorderTopLeftRadius;
+        BorderTopRightRadius = other.BorderTopRightRadius;
+        BorderBottomRightRadius = other.BorderBottomRightRadius;
+        BorderBottomLeftRadius = other.BorderBottomLeftRadius;
+        BorderImageSource = other.BorderImageSource;
+        BorderImageSlice = other.BorderImageSlice;
+        BorderImageWidth = other.BorderImageWidth;
+        BorderImageOutset = other.BorderImageOutset;
+        BorderImageRepeat = other.BorderImageRepeat;
+    }
 
     public bool Equals(BorderStyleGroup? other)
     {
@@ -448,6 +583,11 @@ public sealed partial class BorderStyleGroup : IEquatable<BorderStyleGroup>
         if (!BorderTopRightRadius.Equals(other.BorderTopRightRadius)) return false;
         if (!BorderBottomRightRadius.Equals(other.BorderBottomRightRadius)) return false;
         if (!BorderBottomLeftRadius.Equals(other.BorderBottomLeftRadius)) return false;
+        if (!object.Equals(BorderImageSource, other.BorderImageSource)) return false;
+        if (!BorderImageSlice.Equals(other.BorderImageSlice)) return false;
+        if (!BorderImageWidth.Equals(other.BorderImageWidth)) return false;
+        if (!BorderImageOutset.Equals(other.BorderImageOutset)) return false;
+        if (!BorderImageRepeat.Equals(other.BorderImageRepeat)) return false;
         return true;
     }
 
@@ -472,6 +612,11 @@ public sealed partial class BorderStyleGroup : IEquatable<BorderStyleGroup>
         h = HashCodeCompat.Combine(h, BorderTopRightRadius.GetHashCode());
         h = HashCodeCompat.Combine(h, BorderBottomRightRadius.GetHashCode());
         h = HashCodeCompat.Combine(h, BorderBottomLeftRadius.GetHashCode());
+        h = HashCodeCompat.Combine(h, (BorderImageSource?.GetHashCode() ?? 0));
+        h = HashCodeCompat.Combine(h, BorderImageSlice.GetHashCode());
+        h = HashCodeCompat.Combine(h, BorderImageWidth.GetHashCode());
+        h = HashCodeCompat.Combine(h, BorderImageOutset.GetHashCode());
+        h = HashCodeCompat.Combine(h, BorderImageRepeat.GetHashCode());
         return h;
     }
 }
@@ -488,7 +633,43 @@ public sealed partial class BackgroundStyleGroup : IEquatable<BackgroundStyleGro
     /// <summary><c>background-blend-mode</c></summary>
     public CssList<CssBlendMode> BackgroundBlendMode { get; internal set; } = null!;
 
+    /// <summary><c>background-position-x</c></summary>
+    public CssList<LengthPercentage> BackgroundPositionX { get; internal set; } = null!;
+
+    /// <summary><c>background-position-y</c></summary>
+    public CssList<LengthPercentage> BackgroundPositionY { get; internal set; } = null!;
+
+    /// <summary><c>background-size</c></summary>
+    public CssList<CssBackgroundSize> BackgroundSize { get; internal set; } = null!;
+
+    /// <summary><c>background-repeat</c></summary>
+    public CssList<CssBackgroundRepeat> BackgroundRepeat { get; internal set; } = null!;
+
+    /// <summary><c>background-attachment</c></summary>
+    public CssList<CssBackgroundAttachment> BackgroundAttachment { get; internal set; } = null!;
+
+    /// <summary><c>background-origin</c></summary>
+    public CssList<CssBackgroundOrigin> BackgroundOrigin { get; internal set; } = null!;
+
+    /// <summary><c>background-clip</c></summary>
+    public CssList<CssBackgroundClip> BackgroundClip { get; internal set; } = null!;
+
     internal BackgroundStyleGroup Clone() => (BackgroundStyleGroup)MemberwiseClone();
+
+    /// <summary>复制全部属性（StyleBuilder 复用未发布的实例，见 ShareEqualGroups）。</summary>
+    internal void CopyFrom(BackgroundStyleGroup other)
+    {
+        BackgroundColor = other.BackgroundColor;
+        BackgroundImage = other.BackgroundImage;
+        BackgroundBlendMode = other.BackgroundBlendMode;
+        BackgroundPositionX = other.BackgroundPositionX;
+        BackgroundPositionY = other.BackgroundPositionY;
+        BackgroundSize = other.BackgroundSize;
+        BackgroundRepeat = other.BackgroundRepeat;
+        BackgroundAttachment = other.BackgroundAttachment;
+        BackgroundOrigin = other.BackgroundOrigin;
+        BackgroundClip = other.BackgroundClip;
+    }
 
     public bool Equals(BackgroundStyleGroup? other)
     {
@@ -497,6 +678,13 @@ public sealed partial class BackgroundStyleGroup : IEquatable<BackgroundStyleGro
         if (!BackgroundColor.Equals(other.BackgroundColor)) return false;
         if (!object.Equals(BackgroundImage, other.BackgroundImage)) return false;
         if (!object.Equals(BackgroundBlendMode, other.BackgroundBlendMode)) return false;
+        if (!object.Equals(BackgroundPositionX, other.BackgroundPositionX)) return false;
+        if (!object.Equals(BackgroundPositionY, other.BackgroundPositionY)) return false;
+        if (!object.Equals(BackgroundSize, other.BackgroundSize)) return false;
+        if (!object.Equals(BackgroundRepeat, other.BackgroundRepeat)) return false;
+        if (!object.Equals(BackgroundAttachment, other.BackgroundAttachment)) return false;
+        if (!object.Equals(BackgroundOrigin, other.BackgroundOrigin)) return false;
+        if (!object.Equals(BackgroundClip, other.BackgroundClip)) return false;
         return true;
     }
 
@@ -508,6 +696,13 @@ public sealed partial class BackgroundStyleGroup : IEquatable<BackgroundStyleGro
         h = HashCodeCompat.Combine(h, BackgroundColor.GetHashCode());
         h = HashCodeCompat.Combine(h, (BackgroundImage?.GetHashCode() ?? 0));
         h = HashCodeCompat.Combine(h, (BackgroundBlendMode?.GetHashCode() ?? 0));
+        h = HashCodeCompat.Combine(h, (BackgroundPositionX?.GetHashCode() ?? 0));
+        h = HashCodeCompat.Combine(h, (BackgroundPositionY?.GetHashCode() ?? 0));
+        h = HashCodeCompat.Combine(h, (BackgroundSize?.GetHashCode() ?? 0));
+        h = HashCodeCompat.Combine(h, (BackgroundRepeat?.GetHashCode() ?? 0));
+        h = HashCodeCompat.Combine(h, (BackgroundAttachment?.GetHashCode() ?? 0));
+        h = HashCodeCompat.Combine(h, (BackgroundOrigin?.GetHashCode() ?? 0));
+        h = HashCodeCompat.Combine(h, (BackgroundClip?.GetHashCode() ?? 0));
         return h;
     }
 }
@@ -594,6 +789,37 @@ public sealed partial class EffectsStyleGroup : IEquatable<EffectsStyleGroup>
     public CssMaskType MaskType { get; internal set; }
 
     internal EffectsStyleGroup Clone() => (EffectsStyleGroup)MemberwiseClone();
+
+    /// <summary>复制全部属性（StyleBuilder 复用未发布的实例，见 ShareEqualGroups）。</summary>
+    internal void CopyFrom(EffectsStyleGroup other)
+    {
+        Opacity = other.Opacity;
+        BoxShadow = other.BoxShadow;
+        TextOverflow = other.TextOverflow;
+        OutlineWidth = other.OutlineWidth;
+        OutlineStyle = other.OutlineStyle;
+        OutlineColor = other.OutlineColor;
+        OutlineOffset = other.OutlineOffset;
+        ObjectFit = other.ObjectFit;
+        ObjectPosition = other.ObjectPosition;
+        Filter = other.Filter;
+        BackdropFilter = other.BackdropFilter;
+        ClipPath = other.ClipPath;
+        MixBlendMode = other.MixBlendMode;
+        TextDecorationLine = other.TextDecorationLine;
+        TextDecorationStyle = other.TextDecorationStyle;
+        TextDecorationColor = other.TextDecorationColor;
+        TextDecorationThickness = other.TextDecorationThickness;
+        MaskImage = other.MaskImage;
+        MaskMode = other.MaskMode;
+        MaskRepeat = other.MaskRepeat;
+        MaskPosition = other.MaskPosition;
+        MaskClip = other.MaskClip;
+        MaskOrigin = other.MaskOrigin;
+        MaskSize = other.MaskSize;
+        MaskComposite = other.MaskComposite;
+        MaskType = other.MaskType;
+    }
 
     public bool Equals(EffectsStyleGroup? other)
     {
@@ -698,6 +924,21 @@ public sealed partial class TransformStyleGroup : IEquatable<TransformStyleGroup
 
     internal TransformStyleGroup Clone() => (TransformStyleGroup)MemberwiseClone();
 
+    /// <summary>复制全部属性（StyleBuilder 复用未发布的实例，见 ShareEqualGroups）。</summary>
+    internal void CopyFrom(TransformStyleGroup other)
+    {
+        Transform = other.Transform;
+        TransformOrigin = other.TransformOrigin;
+        TransformBox = other.TransformBox;
+        Translate = other.Translate;
+        Rotate = other.Rotate;
+        Scale = other.Scale;
+        Perspective = other.Perspective;
+        PerspectiveOrigin = other.PerspectiveOrigin;
+        BackfaceVisibility = other.BackfaceVisibility;
+        TransformStyle = other.TransformStyle;
+    }
+
     public bool Equals(TransformStyleGroup? other)
     {
         if (ReferenceEquals(this, other)) return true;
@@ -780,6 +1021,25 @@ public sealed partial class AnimationStyleGroup : IEquatable<AnimationStyleGroup
     public CssList<CssAnimationComposition> AnimationComposition { get; internal set; } = null!;
 
     internal AnimationStyleGroup Clone() => (AnimationStyleGroup)MemberwiseClone();
+
+    /// <summary>复制全部属性（StyleBuilder 复用未发布的实例，见 ShareEqualGroups）。</summary>
+    internal void CopyFrom(AnimationStyleGroup other)
+    {
+        TransitionProperty = other.TransitionProperty;
+        TransitionDuration = other.TransitionDuration;
+        TransitionTimingFunction = other.TransitionTimingFunction;
+        TransitionDelay = other.TransitionDelay;
+        TransitionBehavior = other.TransitionBehavior;
+        AnimationName = other.AnimationName;
+        AnimationDuration = other.AnimationDuration;
+        AnimationTimingFunction = other.AnimationTimingFunction;
+        AnimationDelay = other.AnimationDelay;
+        AnimationIterationCount = other.AnimationIterationCount;
+        AnimationDirection = other.AnimationDirection;
+        AnimationFillMode = other.AnimationFillMode;
+        AnimationPlayState = other.AnimationPlayState;
+        AnimationComposition = other.AnimationComposition;
+    }
 
     public bool Equals(AnimationStyleGroup? other)
     {
@@ -887,6 +1147,30 @@ public sealed partial class BehaviorStyleGroup : IEquatable<BehaviorStyleGroup>
 
     internal BehaviorStyleGroup Clone() => (BehaviorStyleGroup)MemberwiseClone();
 
+    /// <summary>复制全部属性（StyleBuilder 复用未发布的实例，见 ShareEqualGroups）。</summary>
+    internal void CopyFrom(BehaviorStyleGroup other)
+    {
+        UserSelect = other.UserSelect;
+        TouchAction = other.TouchAction;
+        WillChange = other.WillChange;
+        ScrollBehavior = other.ScrollBehavior;
+        OverscrollBehaviorX = other.OverscrollBehaviorX;
+        OverscrollBehaviorY = other.OverscrollBehaviorY;
+        ScrollSnapType = other.ScrollSnapType;
+        ScrollSnapAlign = other.ScrollSnapAlign;
+        ScrollSnapStop = other.ScrollSnapStop;
+        ScrollMarginTop = other.ScrollMarginTop;
+        ScrollMarginRight = other.ScrollMarginRight;
+        ScrollMarginBottom = other.ScrollMarginBottom;
+        ScrollMarginLeft = other.ScrollMarginLeft;
+        ScrollPaddingTop = other.ScrollPaddingTop;
+        ScrollPaddingRight = other.ScrollPaddingRight;
+        ScrollPaddingBottom = other.ScrollPaddingBottom;
+        ScrollPaddingLeft = other.ScrollPaddingLeft;
+        ScrollbarWidth = other.ScrollbarWidth;
+        ScrollbarGutter = other.ScrollbarGutter;
+    }
+
     public bool Equals(BehaviorStyleGroup? other)
     {
         if (ReferenceEquals(this, other)) return true;
@@ -987,6 +1271,25 @@ public sealed partial class FontStyleGroup : IEquatable<FontStyleGroup>
     public CssOsxFontSmoothing MozOsxFontSmoothing { get; internal set; }
 
     internal FontStyleGroup Clone() => (FontStyleGroup)MemberwiseClone();
+
+    /// <summary>复制全部属性（StyleBuilder 复用未发布的实例，见 ShareEqualGroups）。</summary>
+    internal void CopyFrom(FontStyleGroup other)
+    {
+        FontFamily = other.FontFamily;
+        FontSize = other.FontSize;
+        FontWeight = other.FontWeight;
+        FontStyle = other.FontStyle;
+        FontStretch = other.FontStretch;
+        LineHeight = other.LineHeight;
+        FontFeatureSettings = other.FontFeatureSettings;
+        FontVariationSettings = other.FontVariationSettings;
+        FontVariantNumeric = other.FontVariantNumeric;
+        FontVariantCaps = other.FontVariantCaps;
+        FontKerning = other.FontKerning;
+        FontOpticalSizing = other.FontOpticalSizing;
+        WebkitFontSmoothing = other.WebkitFontSmoothing;
+        MozOsxFontSmoothing = other.MozOsxFontSmoothing;
+    }
 
     public bool Equals(FontStyleGroup? other)
     {
@@ -1145,6 +1448,47 @@ public sealed partial class TextStyleGroup : IEquatable<TextStyleGroup>
 
     internal TextStyleGroup Clone() => (TextStyleGroup)MemberwiseClone();
 
+    /// <summary>复制全部属性（StyleBuilder 复用未发布的实例，见 ShareEqualGroups）。</summary>
+    internal void CopyFrom(TextStyleGroup other)
+    {
+        Color = other.Color;
+        TextAlign = other.TextAlign;
+        Direction = other.Direction;
+        WhiteSpace = other.WhiteSpace;
+        WordBreak = other.WordBreak;
+        OverflowWrap = other.OverflowWrap;
+        Visibility = other.Visibility;
+        ImageRendering = other.ImageRendering;
+        LetterSpacing = other.LetterSpacing;
+        WordSpacing = other.WordSpacing;
+        TextIndent = other.TextIndent;
+        TabSize = other.TabSize;
+        TextWrapMode = other.TextWrapMode;
+        TextWrapStyle = other.TextWrapStyle;
+        TextTransform = other.TextTransform;
+        TextShadow = other.TextShadow;
+        TextUnderlineOffset = other.TextUnderlineOffset;
+        TextUnderlinePosition = other.TextUnderlinePosition;
+        Hyphens = other.Hyphens;
+        WebkitTextFillColor = other.WebkitTextFillColor;
+        Quotes = other.Quotes;
+        ListStyleType = other.ListStyleType;
+        ListStylePosition = other.ListStylePosition;
+        ListStyleImage = other.ListStyleImage;
+        BorderCollapse = other.BorderCollapse;
+        BorderSpacing = other.BorderSpacing;
+        CaptionSide = other.CaptionSide;
+        EmptyCells = other.EmptyCells;
+        CaretColor = other.CaretColor;
+        AccentColor = other.AccentColor;
+        ScrollbarColor = other.ScrollbarColor;
+        ColorScheme = other.ColorScheme;
+        Fill = other.Fill;
+        Stroke = other.Stroke;
+        StrokeWidth = other.StrokeWidth;
+        ForcedColorAdjust = other.ForcedColorAdjust;
+    }
+
     public bool Equals(TextStyleGroup? other)
     {
         if (ReferenceEquals(this, other)) return true;
@@ -1243,6 +1587,13 @@ public sealed partial class InteractionStyleGroup : IEquatable<InteractionStyleG
     public CssPointerEvents PointerEvents { get; internal set; }
 
     internal InteractionStyleGroup Clone() => (InteractionStyleGroup)MemberwiseClone();
+
+    /// <summary>复制全部属性（StyleBuilder 复用未发布的实例，见 ShareEqualGroups）。</summary>
+    internal void CopyFrom(InteractionStyleGroup other)
+    {
+        Cursor = other.Cursor;
+        PointerEvents = other.PointerEvents;
+    }
 
     public bool Equals(InteractionStyleGroup? other)
     {
@@ -1411,6 +1762,15 @@ public sealed partial class ComputedStyle
 
     /// <summary><c>content</c></summary>
     public CssContent Content => BoxGroup.Content;
+
+    /// <summary><c>counter-reset</c></summary>
+    public CssCounterList CounterReset => BoxGroup.CounterReset;
+
+    /// <summary><c>counter-increment</c></summary>
+    public CssCounterList CounterIncrement => BoxGroup.CounterIncrement;
+
+    /// <summary><c>counter-set</c></summary>
+    public CssCounterList CounterSet => BoxGroup.CounterSet;
 
     /// <summary><c>table-layout</c></summary>
     public CssTableLayout TableLayout => BoxGroup.TableLayout;
@@ -1609,6 +1969,27 @@ public sealed partial class ComputedStyle
 
     /// <summary><c>background-blend-mode</c></summary>
     public CssList<CssBlendMode> BackgroundBlendMode => BackgroundGroup.BackgroundBlendMode;
+
+    /// <summary><c>background-position-x</c></summary>
+    public CssList<LengthPercentage> BackgroundPositionX => BackgroundGroup.BackgroundPositionX;
+
+    /// <summary><c>background-position-y</c></summary>
+    public CssList<LengthPercentage> BackgroundPositionY => BackgroundGroup.BackgroundPositionY;
+
+    /// <summary><c>background-size</c></summary>
+    public CssList<CssBackgroundSize> BackgroundSize => BackgroundGroup.BackgroundSize;
+
+    /// <summary><c>background-repeat</c></summary>
+    public CssList<CssBackgroundRepeat> BackgroundRepeat => BackgroundGroup.BackgroundRepeat;
+
+    /// <summary><c>background-attachment</c></summary>
+    public CssList<CssBackgroundAttachment> BackgroundAttachment => BackgroundGroup.BackgroundAttachment;
+
+    /// <summary><c>background-origin</c></summary>
+    public CssList<CssBackgroundOrigin> BackgroundOrigin => BackgroundGroup.BackgroundOrigin;
+
+    /// <summary><c>background-clip</c></summary>
+    public CssList<CssBackgroundClip> BackgroundClip => BackgroundGroup.BackgroundClip;
 
     /// <summary><c>opacity</c></summary>
     public float Opacity => EffectsGroup.Opacity;
@@ -1985,6 +2366,21 @@ public sealed partial class ComputedStyle
     /// <summary><c>pointer-events</c></summary>
     public CssPointerEvents PointerEvents => InteractionGroup.PointerEvents;
 
+    /// <summary><c>border-image-source</c></summary>
+    public ImageList BorderImageSource => BorderGroup.BorderImageSource;
+
+    /// <summary><c>border-image-slice</c></summary>
+    public CssBorderImageSlice BorderImageSlice => BorderGroup.BorderImageSlice;
+
+    /// <summary><c>border-image-width</c></summary>
+    public CssBorderImageSides BorderImageWidth => BorderGroup.BorderImageWidth;
+
+    /// <summary><c>border-image-outset</c></summary>
+    public CssBorderImageSides BorderImageOutset => BorderGroup.BorderImageOutset;
+
+    /// <summary><c>border-image-repeat</c></summary>
+    public CssBorderImageRepeat BorderImageRepeat => BorderGroup.BorderImageRepeat;
+
     /// <summary>逐分组比较：引用相同的分组直接跳过。</summary>
     static StyleDifference DiffGroups(ComputedStyle a, ComputedStyle b)
     {
@@ -2019,6 +2415,9 @@ public sealed partial class ComputedStyle
             if (x.WebkitLineClamp != y.WebkitLineClamp) d |= StyleDifference.Layout;
             if (x.WebkitBoxOrient != y.WebkitBoxOrient) d |= StyleDifference.Layout;
             if (!object.Equals(x.Content, y.Content)) d |= StyleDifference.Structure;
+            if (!object.Equals(x.CounterReset, y.CounterReset)) d |= StyleDifference.Behavior;
+            if (!object.Equals(x.CounterIncrement, y.CounterIncrement)) d |= StyleDifference.Behavior;
+            if (!object.Equals(x.CounterSet, y.CounterSet)) d |= StyleDifference.Behavior;
             if (x.TableLayout != y.TableLayout) d |= StyleDifference.Layout;
             if (x.Appearance != y.Appearance) d |= StyleDifference.Paint;
             if (x.Resize != y.Resize) d |= StyleDifference.Behavior;
@@ -2085,6 +2484,11 @@ public sealed partial class ComputedStyle
             if (!x.BorderTopRightRadius.Equals(y.BorderTopRightRadius)) d |= StyleDifference.Paint;
             if (!x.BorderBottomRightRadius.Equals(y.BorderBottomRightRadius)) d |= StyleDifference.Paint;
             if (!x.BorderBottomLeftRadius.Equals(y.BorderBottomLeftRadius)) d |= StyleDifference.Paint;
+            if (!object.Equals(x.BorderImageSource, y.BorderImageSource)) d |= StyleDifference.Paint;
+            if (!x.BorderImageSlice.Equals(y.BorderImageSlice)) d |= StyleDifference.Paint;
+            if (!x.BorderImageWidth.Equals(y.BorderImageWidth)) d |= StyleDifference.Paint;
+            if (!x.BorderImageOutset.Equals(y.BorderImageOutset)) d |= StyleDifference.Paint;
+            if (!x.BorderImageRepeat.Equals(y.BorderImageRepeat)) d |= StyleDifference.Paint;
         }
         if (!ReferenceEquals(a.BackgroundGroup, b.BackgroundGroup))
         {
@@ -2093,6 +2497,13 @@ public sealed partial class ComputedStyle
             if (!x.BackgroundColor.Equals(y.BackgroundColor)) d |= StyleDifference.Paint;
             if (!object.Equals(x.BackgroundImage, y.BackgroundImage)) d |= StyleDifference.Paint;
             if (!object.Equals(x.BackgroundBlendMode, y.BackgroundBlendMode)) d |= StyleDifference.Paint;
+            if (!object.Equals(x.BackgroundPositionX, y.BackgroundPositionX)) d |= StyleDifference.Paint;
+            if (!object.Equals(x.BackgroundPositionY, y.BackgroundPositionY)) d |= StyleDifference.Paint;
+            if (!object.Equals(x.BackgroundSize, y.BackgroundSize)) d |= StyleDifference.Paint;
+            if (!object.Equals(x.BackgroundRepeat, y.BackgroundRepeat)) d |= StyleDifference.Paint;
+            if (!object.Equals(x.BackgroundAttachment, y.BackgroundAttachment)) d |= StyleDifference.Paint;
+            if (!object.Equals(x.BackgroundOrigin, y.BackgroundOrigin)) d |= StyleDifference.Paint;
+            if (!object.Equals(x.BackgroundClip, y.BackgroundClip)) d |= StyleDifference.Paint;
         }
         if (!ReferenceEquals(a.EffectsGroup, b.EffectsGroup))
         {
@@ -2288,6 +2699,9 @@ public sealed partial class ComputedStyle
             case CssPropertyId.WebkitLineClamp: { var x = BoxGroup.WebkitLineClamp; return x == 0 ? "none" : ValueText.Integer(x); }
             case CssPropertyId.WebkitBoxOrient: { var x = BoxGroup.WebkitBoxOrient; return KeywordTables.CssBoxOrient.NameOf((int)x); }
             case CssPropertyId.Content: { var x = BoxGroup.Content; return x.ToString(); }
+            case CssPropertyId.CounterReset: { var x = BoxGroup.CounterReset; return x.ToString(); }
+            case CssPropertyId.CounterIncrement: { var x = BoxGroup.CounterIncrement; return x.ToString(); }
+            case CssPropertyId.CounterSet: { var x = BoxGroup.CounterSet; return x.ToString(); }
             case CssPropertyId.TableLayout: { var x = BoxGroup.TableLayout; return KeywordTables.CssTableLayout.NameOf((int)x); }
             case CssPropertyId.Appearance: { var x = BoxGroup.Appearance; return KeywordTables.CssAppearance.NameOf((int)x); }
             case CssPropertyId.Resize: { var x = BoxGroup.Resize; return KeywordTables.CssResize.NameOf((int)x); }
@@ -2354,6 +2768,13 @@ public sealed partial class ComputedStyle
             case CssPropertyId.BackgroundColor: { var x = BackgroundGroup.BackgroundColor; return x.ToString(); }
             case CssPropertyId.BackgroundImage: { var x = BackgroundGroup.BackgroundImage; return x.ToString(); }
             case CssPropertyId.BackgroundBlendMode: { var x = BackgroundGroup.BackgroundBlendMode; return x.Join(e => KeywordTables.CssBlendMode.NameOf((int)e), "none"); }
+            case CssPropertyId.BackgroundPositionX: { var x = BackgroundGroup.BackgroundPositionX; return x.Join(e => e.ToString(), "0%"); }
+            case CssPropertyId.BackgroundPositionY: { var x = BackgroundGroup.BackgroundPositionY; return x.Join(e => e.ToString(), "0%"); }
+            case CssPropertyId.BackgroundSize: { var x = BackgroundGroup.BackgroundSize; return x.Join(e => e.ToString(), "auto"); }
+            case CssPropertyId.BackgroundRepeat: { var x = BackgroundGroup.BackgroundRepeat; return x.Join(e => e.ToString(), "repeat"); }
+            case CssPropertyId.BackgroundAttachment: { var x = BackgroundGroup.BackgroundAttachment; return x.Join(e => KeywordTables.CssBackgroundAttachment.NameOf((int)e), "none"); }
+            case CssPropertyId.BackgroundOrigin: { var x = BackgroundGroup.BackgroundOrigin; return x.Join(e => KeywordTables.CssBackgroundOrigin.NameOf((int)e), "none"); }
+            case CssPropertyId.BackgroundClip: { var x = BackgroundGroup.BackgroundClip; return x.Join(e => KeywordTables.CssBackgroundClip.NameOf((int)e), "none"); }
             case CssPropertyId.Opacity: { var x = EffectsGroup.Opacity; return ValueText.Number(x); }
             case CssPropertyId.BoxShadow: { var x = EffectsGroup.BoxShadow; return x.ToString(); }
             case CssPropertyId.TextOverflow: { var x = EffectsGroup.TextOverflow; return KeywordTables.CssTextOverflow.NameOf((int)x); }
@@ -2479,6 +2900,11 @@ public sealed partial class ComputedStyle
             case CssPropertyId.ForcedColorAdjust: { var x = TextGroup.ForcedColorAdjust; return KeywordTables.CssForcedColorAdjust.NameOf((int)x); }
             case CssPropertyId.Cursor: { var x = InteractionGroup.Cursor; return KeywordTables.CssCursor.NameOf((int)x); }
             case CssPropertyId.PointerEvents: { var x = InteractionGroup.PointerEvents; return KeywordTables.CssPointerEvents.NameOf((int)x); }
+            case CssPropertyId.BorderImageSource: { var x = BorderGroup.BorderImageSource; return x.ToString(); }
+            case CssPropertyId.BorderImageSlice: { var x = BorderGroup.BorderImageSlice; return x.ToString(); }
+            case CssPropertyId.BorderImageWidth: { var x = BorderGroup.BorderImageWidth; return x.ToString(); }
+            case CssPropertyId.BorderImageOutset: { var x = BorderGroup.BorderImageOutset; return x.ToString(); }
+            case CssPropertyId.BorderImageRepeat: { var x = BorderGroup.BorderImageRepeat; return x.ToString(); }
             default: return string.Empty;
         }
     }
@@ -2488,109 +2914,193 @@ internal sealed partial class StyleBuilder
 {
     public BoxStyleGroup Box = null!;
     bool _boxOwned;
+    BoxStyleGroup? _boxSpare;
 
     public BoxStyleGroup MutableBox()
     {
-        if (!_boxOwned) { Box = Box.Clone(); _boxOwned = true; }
+        if (!_boxOwned)
+        {
+            var spare = _boxSpare;
+            if (spare is null) Box = Box.Clone();
+            else { _boxSpare = null; spare.CopyFrom(Box); Box = spare; }
+            _boxOwned = true;
+        }
         return Box;
     }
 
     public PositionStyleGroup Position = null!;
     bool _positionOwned;
+    PositionStyleGroup? _positionSpare;
 
     public PositionStyleGroup MutablePosition()
     {
-        if (!_positionOwned) { Position = Position.Clone(); _positionOwned = true; }
+        if (!_positionOwned)
+        {
+            var spare = _positionSpare;
+            if (spare is null) Position = Position.Clone();
+            else { _positionSpare = null; spare.CopyFrom(Position); Position = spare; }
+            _positionOwned = true;
+        }
         return Position;
     }
 
     public FlexStyleGroup Flex = null!;
     bool _flexOwned;
+    FlexStyleGroup? _flexSpare;
 
     public FlexStyleGroup MutableFlex()
     {
-        if (!_flexOwned) { Flex = Flex.Clone(); _flexOwned = true; }
+        if (!_flexOwned)
+        {
+            var spare = _flexSpare;
+            if (spare is null) Flex = Flex.Clone();
+            else { _flexSpare = null; spare.CopyFrom(Flex); Flex = spare; }
+            _flexOwned = true;
+        }
         return Flex;
     }
 
     public BorderStyleGroup Border = null!;
     bool _borderOwned;
+    BorderStyleGroup? _borderSpare;
 
     public BorderStyleGroup MutableBorder()
     {
-        if (!_borderOwned) { Border = Border.Clone(); _borderOwned = true; }
+        if (!_borderOwned)
+        {
+            var spare = _borderSpare;
+            if (spare is null) Border = Border.Clone();
+            else { _borderSpare = null; spare.CopyFrom(Border); Border = spare; }
+            _borderOwned = true;
+        }
         return Border;
     }
 
     public BackgroundStyleGroup Background = null!;
     bool _backgroundOwned;
+    BackgroundStyleGroup? _backgroundSpare;
 
     public BackgroundStyleGroup MutableBackground()
     {
-        if (!_backgroundOwned) { Background = Background.Clone(); _backgroundOwned = true; }
+        if (!_backgroundOwned)
+        {
+            var spare = _backgroundSpare;
+            if (spare is null) Background = Background.Clone();
+            else { _backgroundSpare = null; spare.CopyFrom(Background); Background = spare; }
+            _backgroundOwned = true;
+        }
         return Background;
     }
 
     public EffectsStyleGroup Effects = null!;
     bool _effectsOwned;
+    EffectsStyleGroup? _effectsSpare;
 
     public EffectsStyleGroup MutableEffects()
     {
-        if (!_effectsOwned) { Effects = Effects.Clone(); _effectsOwned = true; }
+        if (!_effectsOwned)
+        {
+            var spare = _effectsSpare;
+            if (spare is null) Effects = Effects.Clone();
+            else { _effectsSpare = null; spare.CopyFrom(Effects); Effects = spare; }
+            _effectsOwned = true;
+        }
         return Effects;
     }
 
     public TransformStyleGroup Transform = null!;
     bool _transformOwned;
+    TransformStyleGroup? _transformSpare;
 
     public TransformStyleGroup MutableTransform()
     {
-        if (!_transformOwned) { Transform = Transform.Clone(); _transformOwned = true; }
+        if (!_transformOwned)
+        {
+            var spare = _transformSpare;
+            if (spare is null) Transform = Transform.Clone();
+            else { _transformSpare = null; spare.CopyFrom(Transform); Transform = spare; }
+            _transformOwned = true;
+        }
         return Transform;
     }
 
     public AnimationStyleGroup Animation = null!;
     bool _animationOwned;
+    AnimationStyleGroup? _animationSpare;
 
     public AnimationStyleGroup MutableAnimation()
     {
-        if (!_animationOwned) { Animation = Animation.Clone(); _animationOwned = true; }
+        if (!_animationOwned)
+        {
+            var spare = _animationSpare;
+            if (spare is null) Animation = Animation.Clone();
+            else { _animationSpare = null; spare.CopyFrom(Animation); Animation = spare; }
+            _animationOwned = true;
+        }
         return Animation;
     }
 
     public BehaviorStyleGroup Behavior = null!;
     bool _behaviorOwned;
+    BehaviorStyleGroup? _behaviorSpare;
 
     public BehaviorStyleGroup MutableBehavior()
     {
-        if (!_behaviorOwned) { Behavior = Behavior.Clone(); _behaviorOwned = true; }
+        if (!_behaviorOwned)
+        {
+            var spare = _behaviorSpare;
+            if (spare is null) Behavior = Behavior.Clone();
+            else { _behaviorSpare = null; spare.CopyFrom(Behavior); Behavior = spare; }
+            _behaviorOwned = true;
+        }
         return Behavior;
     }
 
     public FontStyleGroup Font = null!;
     bool _fontOwned;
+    FontStyleGroup? _fontSpare;
 
     public FontStyleGroup MutableFont()
     {
-        if (!_fontOwned) { Font = Font.Clone(); _fontOwned = true; }
+        if (!_fontOwned)
+        {
+            var spare = _fontSpare;
+            if (spare is null) Font = Font.Clone();
+            else { _fontSpare = null; spare.CopyFrom(Font); Font = spare; }
+            _fontOwned = true;
+        }
         return Font;
     }
 
     public TextStyleGroup Text = null!;
     bool _textOwned;
+    TextStyleGroup? _textSpare;
 
     public TextStyleGroup MutableText()
     {
-        if (!_textOwned) { Text = Text.Clone(); _textOwned = true; }
+        if (!_textOwned)
+        {
+            var spare = _textSpare;
+            if (spare is null) Text = Text.Clone();
+            else { _textSpare = null; spare.CopyFrom(Text); Text = spare; }
+            _textOwned = true;
+        }
         return Text;
     }
 
     public InteractionStyleGroup Interaction = null!;
     bool _interactionOwned;
+    InteractionStyleGroup? _interactionSpare;
 
     public InteractionStyleGroup MutableInteraction()
     {
-        if (!_interactionOwned) { Interaction = Interaction.Clone(); _interactionOwned = true; }
+        if (!_interactionOwned)
+        {
+            var spare = _interactionSpare;
+            if (spare is null) Interaction = Interaction.Clone();
+            else { _interactionSpare = null; spare.CopyFrom(Interaction); Interaction = spare; }
+            _interactionOwned = true;
+        }
         return Interaction;
     }
 
@@ -2650,6 +3160,78 @@ internal sealed partial class StyleBuilder
         _textOwned = false;
         Interaction = source.InteractionGroup;
         _interactionOwned = false;
+    }
+
+    /// <summary>
+    /// 与同一元素上一次的计算结果对齐：内容与 <paramref name="previous"/> 相同的分组改用它的实例（不再拥有）。
+    /// 这样重算结果不变时分组的引用也不变：继承分组的引用比较可以截断子树级联，按引用的缓存继续命中。
+    /// 返回全部分组是否都与 <paramref name="previous"/> 是同一实例。分组的 Equals 与 ComputedStyle.Diff 使用的相同。
+    /// 被取代的自有分组从未发布（只在发布之前调用），留作下一次写时复制的空白实例，重算结果不变时因此不分配分组。
+    /// </summary>
+    public bool ShareEqualGroups(ComputedStyle previous)
+    {
+        bool same = true;
+        if (!ReferenceEquals(Box, previous.BoxGroup))
+        {
+            if (Box.Equals(previous.BoxGroup)) { if (_boxOwned) _boxSpare = Box; Box = previous.BoxGroup; _boxOwned = false; }
+            else same = false;
+        }
+        if (!ReferenceEquals(Position, previous.PositionGroup))
+        {
+            if (Position.Equals(previous.PositionGroup)) { if (_positionOwned) _positionSpare = Position; Position = previous.PositionGroup; _positionOwned = false; }
+            else same = false;
+        }
+        if (!ReferenceEquals(Flex, previous.FlexGroup))
+        {
+            if (Flex.Equals(previous.FlexGroup)) { if (_flexOwned) _flexSpare = Flex; Flex = previous.FlexGroup; _flexOwned = false; }
+            else same = false;
+        }
+        if (!ReferenceEquals(Border, previous.BorderGroup))
+        {
+            if (Border.Equals(previous.BorderGroup)) { if (_borderOwned) _borderSpare = Border; Border = previous.BorderGroup; _borderOwned = false; }
+            else same = false;
+        }
+        if (!ReferenceEquals(Background, previous.BackgroundGroup))
+        {
+            if (Background.Equals(previous.BackgroundGroup)) { if (_backgroundOwned) _backgroundSpare = Background; Background = previous.BackgroundGroup; _backgroundOwned = false; }
+            else same = false;
+        }
+        if (!ReferenceEquals(Effects, previous.EffectsGroup))
+        {
+            if (Effects.Equals(previous.EffectsGroup)) { if (_effectsOwned) _effectsSpare = Effects; Effects = previous.EffectsGroup; _effectsOwned = false; }
+            else same = false;
+        }
+        if (!ReferenceEquals(Transform, previous.TransformGroup))
+        {
+            if (Transform.Equals(previous.TransformGroup)) { if (_transformOwned) _transformSpare = Transform; Transform = previous.TransformGroup; _transformOwned = false; }
+            else same = false;
+        }
+        if (!ReferenceEquals(Animation, previous.AnimationGroup))
+        {
+            if (Animation.Equals(previous.AnimationGroup)) { if (_animationOwned) _animationSpare = Animation; Animation = previous.AnimationGroup; _animationOwned = false; }
+            else same = false;
+        }
+        if (!ReferenceEquals(Behavior, previous.BehaviorGroup))
+        {
+            if (Behavior.Equals(previous.BehaviorGroup)) { if (_behaviorOwned) _behaviorSpare = Behavior; Behavior = previous.BehaviorGroup; _behaviorOwned = false; }
+            else same = false;
+        }
+        if (!ReferenceEquals(Font, previous.FontGroup))
+        {
+            if (Font.Equals(previous.FontGroup)) { if (_fontOwned) _fontSpare = Font; Font = previous.FontGroup; _fontOwned = false; }
+            else same = false;
+        }
+        if (!ReferenceEquals(Text, previous.TextGroup))
+        {
+            if (Text.Equals(previous.TextGroup)) { if (_textOwned) _textSpare = Text; Text = previous.TextGroup; _textOwned = false; }
+            else same = false;
+        }
+        if (!ReferenceEquals(Interaction, previous.InteractionGroup))
+        {
+            if (Interaction.Equals(previous.InteractionGroup)) { if (_interactionOwned) _interactionSpare = Interaction; Interaction = previous.InteractionGroup; _interactionOwned = false; }
+            else same = false;
+        }
+        return same;
     }
 
     /// <summary>是否有分组被复制（写入过与来源不同的值）。</summary>
@@ -2715,6 +3297,9 @@ internal sealed partial class StyleBuilder
             case CssPropertyId.WebkitLineClamp: { var x = source.BoxGroup.WebkitLineClamp; if (Box.WebkitLineClamp != x) MutableBox().WebkitLineClamp = x; return; }
             case CssPropertyId.WebkitBoxOrient: { var x = source.BoxGroup.WebkitBoxOrient; if (Box.WebkitBoxOrient != x) MutableBox().WebkitBoxOrient = x; return; }
             case CssPropertyId.Content: { var x = source.BoxGroup.Content; if (!object.Equals(Box.Content, x)) MutableBox().Content = x; return; }
+            case CssPropertyId.CounterReset: { var x = source.BoxGroup.CounterReset; if (!object.Equals(Box.CounterReset, x)) MutableBox().CounterReset = x; return; }
+            case CssPropertyId.CounterIncrement: { var x = source.BoxGroup.CounterIncrement; if (!object.Equals(Box.CounterIncrement, x)) MutableBox().CounterIncrement = x; return; }
+            case CssPropertyId.CounterSet: { var x = source.BoxGroup.CounterSet; if (!object.Equals(Box.CounterSet, x)) MutableBox().CounterSet = x; return; }
             case CssPropertyId.TableLayout: { var x = source.BoxGroup.TableLayout; if (Box.TableLayout != x) MutableBox().TableLayout = x; return; }
             case CssPropertyId.Appearance: { var x = source.BoxGroup.Appearance; if (Box.Appearance != x) MutableBox().Appearance = x; return; }
             case CssPropertyId.Resize: { var x = source.BoxGroup.Resize; if (Box.Resize != x) MutableBox().Resize = x; return; }
@@ -2769,6 +3354,13 @@ internal sealed partial class StyleBuilder
             case CssPropertyId.BackgroundColor: { var x = source.BackgroundGroup.BackgroundColor; if (!Background.BackgroundColor.Equals(x)) MutableBackground().BackgroundColor = x; return; }
             case CssPropertyId.BackgroundImage: { var x = source.BackgroundGroup.BackgroundImage; if (!object.Equals(Background.BackgroundImage, x)) MutableBackground().BackgroundImage = x; return; }
             case CssPropertyId.BackgroundBlendMode: { var x = source.BackgroundGroup.BackgroundBlendMode; if (!object.Equals(Background.BackgroundBlendMode, x)) MutableBackground().BackgroundBlendMode = x; return; }
+            case CssPropertyId.BackgroundPositionX: { var x = source.BackgroundGroup.BackgroundPositionX; if (!object.Equals(Background.BackgroundPositionX, x)) MutableBackground().BackgroundPositionX = x; return; }
+            case CssPropertyId.BackgroundPositionY: { var x = source.BackgroundGroup.BackgroundPositionY; if (!object.Equals(Background.BackgroundPositionY, x)) MutableBackground().BackgroundPositionY = x; return; }
+            case CssPropertyId.BackgroundSize: { var x = source.BackgroundGroup.BackgroundSize; if (!object.Equals(Background.BackgroundSize, x)) MutableBackground().BackgroundSize = x; return; }
+            case CssPropertyId.BackgroundRepeat: { var x = source.BackgroundGroup.BackgroundRepeat; if (!object.Equals(Background.BackgroundRepeat, x)) MutableBackground().BackgroundRepeat = x; return; }
+            case CssPropertyId.BackgroundAttachment: { var x = source.BackgroundGroup.BackgroundAttachment; if (!object.Equals(Background.BackgroundAttachment, x)) MutableBackground().BackgroundAttachment = x; return; }
+            case CssPropertyId.BackgroundOrigin: { var x = source.BackgroundGroup.BackgroundOrigin; if (!object.Equals(Background.BackgroundOrigin, x)) MutableBackground().BackgroundOrigin = x; return; }
+            case CssPropertyId.BackgroundClip: { var x = source.BackgroundGroup.BackgroundClip; if (!object.Equals(Background.BackgroundClip, x)) MutableBackground().BackgroundClip = x; return; }
             case CssPropertyId.Opacity: { var x = source.EffectsGroup.Opacity; if (Effects.Opacity != x) MutableEffects().Opacity = x; return; }
             case CssPropertyId.BoxShadow: { var x = source.EffectsGroup.BoxShadow; if (!object.Equals(Effects.BoxShadow, x)) MutableEffects().BoxShadow = x; return; }
             case CssPropertyId.TextOverflow: { var x = source.EffectsGroup.TextOverflow; if (Effects.TextOverflow != x) MutableEffects().TextOverflow = x; return; }
@@ -2890,6 +3482,11 @@ internal sealed partial class StyleBuilder
             case CssPropertyId.ForcedColorAdjust: { var x = source.TextGroup.ForcedColorAdjust; if (Text.ForcedColorAdjust != x) MutableText().ForcedColorAdjust = x; return; }
             case CssPropertyId.Cursor: { var x = source.InteractionGroup.Cursor; if (Interaction.Cursor != x) MutableInteraction().Cursor = x; return; }
             case CssPropertyId.PointerEvents: { var x = source.InteractionGroup.PointerEvents; if (Interaction.PointerEvents != x) MutableInteraction().PointerEvents = x; return; }
+            case CssPropertyId.BorderImageSource: { var x = source.BorderGroup.BorderImageSource; if (!object.Equals(Border.BorderImageSource, x)) MutableBorder().BorderImageSource = x; return; }
+            case CssPropertyId.BorderImageSlice: { var x = source.BorderGroup.BorderImageSlice; if (!Border.BorderImageSlice.Equals(x)) MutableBorder().BorderImageSlice = x; return; }
+            case CssPropertyId.BorderImageWidth: { var x = source.BorderGroup.BorderImageWidth; if (!Border.BorderImageWidth.Equals(x)) MutableBorder().BorderImageWidth = x; return; }
+            case CssPropertyId.BorderImageOutset: { var x = source.BorderGroup.BorderImageOutset; if (!Border.BorderImageOutset.Equals(x)) MutableBorder().BorderImageOutset = x; return; }
+            case CssPropertyId.BorderImageRepeat: { var x = source.BorderGroup.BorderImageRepeat; if (!Border.BorderImageRepeat.Equals(x)) MutableBorder().BorderImageRepeat = x; return; }
         }
     }
 
@@ -2924,6 +3521,9 @@ internal sealed partial class StyleBuilder
             case CssPropertyId.WebkitLineClamp: { var x = c.ComputeInteger(value); if (Box.WebkitLineClamp != x) MutableBox().WebkitLineClamp = x; return; }
             case CssPropertyId.WebkitBoxOrient: { var x = (CssBoxOrient)c.Keyword(value); if (Box.WebkitBoxOrient != x) MutableBox().WebkitBoxOrient = x; return; }
             case CssPropertyId.Content: { var x = c.ComputeContent(value); if (!object.Equals(Box.Content, x)) MutableBox().Content = x; return; }
+            case CssPropertyId.CounterReset: { var x = c.Pre<CssCounterList>(value); if (!object.Equals(Box.CounterReset, x)) MutableBox().CounterReset = x; return; }
+            case CssPropertyId.CounterIncrement: { var x = c.Pre<CssCounterList>(value); if (!object.Equals(Box.CounterIncrement, x)) MutableBox().CounterIncrement = x; return; }
+            case CssPropertyId.CounterSet: { var x = c.Pre<CssCounterList>(value); if (!object.Equals(Box.CounterSet, x)) MutableBox().CounterSet = x; return; }
             case CssPropertyId.TableLayout: { var x = (CssTableLayout)c.Keyword(value); if (Box.TableLayout != x) MutableBox().TableLayout = x; return; }
             case CssPropertyId.Appearance: { var x = (CssAppearance)c.Keyword(value); if (Box.Appearance != x) MutableBox().Appearance = x; return; }
             case CssPropertyId.Resize: { var x = (CssResize)c.Keyword(value); if (Box.Resize != x) MutableBox().Resize = x; return; }
@@ -2978,6 +3578,13 @@ internal sealed partial class StyleBuilder
             case CssPropertyId.BackgroundColor: { var x = c.ComputeColor(value); if (!Background.BackgroundColor.Equals(x)) MutableBackground().BackgroundColor = x; return; }
             case CssPropertyId.BackgroundImage: { var x = c.ComputeImageList(value); if (!object.Equals(Background.BackgroundImage, x)) MutableBackground().BackgroundImage = x; return; }
             case CssPropertyId.BackgroundBlendMode: { var x = c.Pre<CssList<CssBlendMode>>(value); if (!object.Equals(Background.BackgroundBlendMode, x)) MutableBackground().BackgroundBlendMode = x; return; }
+            case CssPropertyId.BackgroundPositionX: { var x = c.ComputeBackgroundPositionList(value); if (!object.Equals(Background.BackgroundPositionX, x)) MutableBackground().BackgroundPositionX = x; return; }
+            case CssPropertyId.BackgroundPositionY: { var x = c.ComputeBackgroundPositionList(value); if (!object.Equals(Background.BackgroundPositionY, x)) MutableBackground().BackgroundPositionY = x; return; }
+            case CssPropertyId.BackgroundSize: { var x = c.ComputeBackgroundSizeList(value); if (!object.Equals(Background.BackgroundSize, x)) MutableBackground().BackgroundSize = x; return; }
+            case CssPropertyId.BackgroundRepeat: { var x = c.Pre<CssList<CssBackgroundRepeat>>(value); if (!object.Equals(Background.BackgroundRepeat, x)) MutableBackground().BackgroundRepeat = x; return; }
+            case CssPropertyId.BackgroundAttachment: { var x = c.Pre<CssList<CssBackgroundAttachment>>(value); if (!object.Equals(Background.BackgroundAttachment, x)) MutableBackground().BackgroundAttachment = x; return; }
+            case CssPropertyId.BackgroundOrigin: { var x = c.Pre<CssList<CssBackgroundOrigin>>(value); if (!object.Equals(Background.BackgroundOrigin, x)) MutableBackground().BackgroundOrigin = x; return; }
+            case CssPropertyId.BackgroundClip: { var x = c.Pre<CssList<CssBackgroundClip>>(value); if (!object.Equals(Background.BackgroundClip, x)) MutableBackground().BackgroundClip = x; return; }
             case CssPropertyId.Opacity: { var x = c.ComputeAlpha(value); if (Effects.Opacity != x) MutableEffects().Opacity = x; return; }
             case CssPropertyId.BoxShadow: { var x = c.ComputeShadowList(value); if (!object.Equals(Effects.BoxShadow, x)) MutableEffects().BoxShadow = x; return; }
             case CssPropertyId.TextOverflow: { var x = (CssTextOverflow)c.Keyword(value); if (Effects.TextOverflow != x) MutableEffects().TextOverflow = x; return; }
@@ -3099,6 +3706,11 @@ internal sealed partial class StyleBuilder
             case CssPropertyId.ForcedColorAdjust: { var x = (CssForcedColorAdjust)c.Keyword(value); if (Text.ForcedColorAdjust != x) MutableText().ForcedColorAdjust = x; return; }
             case CssPropertyId.Cursor: { var x = (CssCursor)c.Keyword(value); if (Interaction.Cursor != x) MutableInteraction().Cursor = x; return; }
             case CssPropertyId.PointerEvents: { var x = (CssPointerEvents)c.Keyword(value); if (Interaction.PointerEvents != x) MutableInteraction().PointerEvents = x; return; }
+            case CssPropertyId.BorderImageSource: { var x = c.ComputeImageList(value); if (!object.Equals(Border.BorderImageSource, x)) MutableBorder().BorderImageSource = x; return; }
+            case CssPropertyId.BorderImageSlice: { var x = c.Pre<CssBorderImageSlice>(value); if (!Border.BorderImageSlice.Equals(x)) MutableBorder().BorderImageSlice = x; return; }
+            case CssPropertyId.BorderImageWidth: { var x = c.ComputeBorderImageSides(value); if (!Border.BorderImageWidth.Equals(x)) MutableBorder().BorderImageWidth = x; return; }
+            case CssPropertyId.BorderImageOutset: { var x = c.ComputeBorderImageSides(value); if (!Border.BorderImageOutset.Equals(x)) MutableBorder().BorderImageOutset = x; return; }
+            case CssPropertyId.BorderImageRepeat: { var x = c.Pre<CssBorderImageRepeat>(value); if (!Border.BorderImageRepeat.Equals(x)) MutableBorder().BorderImageRepeat = x; return; }
         }
     }
 }

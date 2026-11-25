@@ -59,6 +59,7 @@ internal sealed partial class FrameRecorder
     {
         if (mask.Slot.IsValid)
         {
+            mask.Slot.Touch(_frame);
             slot = mask.Slot;
             return true;
         }

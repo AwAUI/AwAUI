@@ -1,0 +1,139 @@
+.sg-shell {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    background-color: var(--background);
+    color: var(--foreground);
+}
+
+.sg-sidebar {
+    width: 264px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px;
+    border-right: 1px solid var(--border);
+    background-color: var(--card);
+}
+
+.sg-brand {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.sg-brand-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.sg-brand-title {
+    font-size: 16px;
+    font-weight: 700;
+}
+
+.sg-brand-sub {
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.sg-nav {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.sg-nav-cat {
+    font-size: 10px;
+    color: var(--muted-foreground);
+    width: 66px;
+    flex-shrink: 0;
+    text-align: left;
+}
+
+.sg-nav-title {
+    flex: 1;
+    text-align: left;
+}
+
+.sg-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.sg-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 24px;
+    border-bottom: 1px solid var(--border);
+    background-color: var(--card);
+}
+
+.sg-header-left, .sg-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.sg-mobile-btn {
+    display: none;
+}
+
+.sg-icon {
+    width: 16px;
+    height: 16px;
+}
+
+.sg-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 24px;
+    background-color: var(--background);
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.sg-page-head {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-width: 960px;
+}
+
+.sg-page-title {
+    font-size: 24px;
+    font-weight: 700;
+}
+
+.sg-page-desc {
+    font-size: 13px;
+    color: var(--muted-foreground);
+}
+
+.sg-stage, .sg-source {
+    max-width: 960px;
+}
+
+.sg-sheet-nav {
+    margin-top: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+@media (max-width: 860px) {
+    .sg-sidebar { display: none; }
+    .sg-mobile-btn { display: inline-flex; }
+}

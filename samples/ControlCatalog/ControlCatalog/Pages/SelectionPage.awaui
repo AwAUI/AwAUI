@@ -1,0 +1,182 @@
+@using System.Collections
+@using System.Threading.Tasks
+
+<div class="cat-page">
+    <div class="cat-card">
+        <text class="cat-card-title">ComboBox &amp; Virtualized ListBox (10,000 rows)</text>
+        <div class="cat-row">
+            <ComboBox ItemsSource="@Regions"
+                      SelectedIndex="@_regionIndex.Value"
+                      SelectedIndexChanged="i => _regionIndex.Value = i"
+                      Placeholder="Select deployment region" />
+            <text class="cat-muted">Selected: @(Regions[_regionIndex.Value])</text>
+        </div>
+        <div class="cat-row">
+            <Button @onclick="() => _repeaterScroll.JumpTo(AwAUI.Point.Zero)">Jump to #1</Button>
+            <Button @onclick="() => _repeaterScroll.JumpTo(_repeaterScroll.MaxOffset)">Jump to #10,000</Button>
+            <text class="cat-muted">Only visible rows are realized in the element tree.</text>
+        </div>
+        <div class="virt-box">
+            <ItemsRepeater ItemsSource="@ActivityRows"
+                           ItemHeight="30"
+                           ScrollController="@_repeaterScroll"
+                           ItemTemplate="RenderActivityRow" />
+        </div>
+    </div>
+
+    <div class="cat-card">
+        <text class="cat-card-title">Lazy-Loading TreeView &amp; 4-Column Virtualized Grid</text>
+        <div class="cat-grid-2">
+            <div class="cat-col">
+                <text class="cat-muted">Expand a workspace folder to load children lazily.</text>
+                <div class="tree-box">
+                    <TreeView Items="@RootNodes"
+                              LoadChildren="LoadTreeChildren"
+                              SelectedKey="@_selectedTreeKey.Value"
+                              SelectedKeyChanged="k => _selectedTreeKey.Value = k" />
+                </div>
+            </div>
+            <div class="cat-col">
+                <text class="cat-muted">ItemsRepeater with Lanes=4, RowGap=8, ColumnGap=8</text>
+                <div class="tree-box">
+                    <ItemsRepeater ItemsSource="@GridTiles"
+                                   Lanes="4"
+                                   ItemHeight="52"
+                                   RowGap="8"
+                                   ColumnGap="8"
+                                   ItemTemplate="RenderTile" />
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    sealed class VirtualActivityList : IList
+    {
+        readonly int _count;
+        public VirtualActivityList(int count) => _count = count;
+
+        public int Count => _count;
+        public bool IsReadOnly => true;
+        public bool IsFixedSize => true;
+        public bool IsSynchronized => false;
+        public object SyncRoot => this;
+
+        public object? this[int index]
+        {
+            get
+            {
+                if ((uint)index >= (uint)_count) throw new ArgumentOutOfRangeException(nameof(index));
+                return $"Event #{index + 1:D5} · Build pipeline step completed";
+            }
+            set => throw new NotSupportedException();
+        }
+
+        public IEnumerator GetEnumerator()
+        {
+            for (int i = 0; i < _count; i++) yield return this[i];
+        }
+
+        public void CopyTo(Array array, int index)
+        {
+            for (int i = 0; i < _count; i++) array.SetValue(this[i], index + i);
+        }
+
+        public int Add(object? value) => throw new NotSupportedException();
+        public void Clear() => throw new NotSupportedException();
+        public bool Contains(object? value) => IndexOf(value) >= 0;
+        public int IndexOf(object? value) => -1;
+        public void Insert(int index, object? value) => throw new NotSupportedException();
+        public void Remove(object? value) => throw new NotSupportedException();
+        public void RemoveAt(int index) => throw new NotSupportedException();
+    }
+
+    static readonly string[] Regions = ["us-west-2 (Oregon)", "eu-central-1 (Frankfurt)", "ap-northeast-1 (Tokyo)", "ap-southeast-1 (Singapore)"];
+    static readonly IList ActivityRows = new VirtualActivityList(10_000);
+    static readonly string[] GridTiles = Enumerable.Range(1, 32).Select(i => $"Tile {i:D2}").ToArray();
+
+    static readonly IReadOnlyList<TreeViewItem> RootNodes =
+    [
+        new("src", "src (lazy)", Children: null),
+        new("samples", "samples (lazy)", Children: null),
+        new("tests", "tests (static)", Children:
+        [
+            new("tests/ui", "AwAUI.UI.UnitTests", Array.Empty<TreeViewItem>()),
+            new("tests/controls", "AwAUI.Controls.UnitTests", Array.Empty<TreeViewItem>()),
+        ]),
+    ];
+
+    readonly State<int> _regionIndex = new(0);
+    readonly State<object?> _selectedTreeKey = new((object?)"src");
+    readonly ScrollController _repeaterScroll = new();
+
+    static Node RenderActivityRow(object? item) =>
+        new Div { Class = "virt-row", Children = [new Text(item?.ToString() ?? "")] };
+
+    static Node RenderTile(object? item) =>
+        new Div { Class = "grid-tile", Children = [new Text(item?.ToString() ?? "")] };
+
+    static Task<IReadOnlyList<TreeViewItem>> LoadTreeChildren(TreeViewItem parent)
+    {
+        IReadOnlyList<TreeViewItem> children = parent.Key?.ToString() switch
+        {
+            "src" =>
+            [
+                new("src/ui", "AwAUI.UI", Array.Empty<TreeViewItem>()),
+                new("src/controls", "AwAUI.Controls", Array.Empty<TreeViewItem>()),
+                new("src/shadcn", "AwAUI.Shadcn", Array.Empty<TreeViewItem>()),
+            ],
+            "samples" =>
+            [
+                new("samples/hello", "HelloWorld", Array.Empty<TreeViewItem>()),
+                new("samples/catalog", "ControlCatalog", Array.Empty<TreeViewItem>()),
+                new("samples/gallery", "ShadcnGallery", Array.Empty<TreeViewItem>()),
+            ],
+            _ => Array.Empty<TreeViewItem>(),
+        };
+        return Task.FromResult(children);
+    }
+}
+
+<style>
+    .virt-box {
+        height: 180px;
+        border: 1px solid var(--aw-border);
+        border-radius: 6px;
+        overflow: hidden;
+        background-color: var(--aw-bg);
+    }
+
+    .tree-box {
+        height: 200px;
+        border: 1px solid var(--aw-border);
+        border-radius: 6px;
+        padding: 8px;
+        overflow-y: auto;
+        background-color: var(--aw-bg);
+    }
+</style>
+
+<style global>
+    .virt-row {
+        height: 30px;
+        padding: 0 12px;
+        display: flex;
+        align-items: center;
+        border-bottom: 1px solid var(--aw-border);
+        font-size: 13px;
+    }
+
+    .grid-tile {
+        height: 52px;
+        border-radius: 6px;
+        border: 1px solid var(--aw-border);
+        background-color: var(--aw-surface);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 12px;
+        font-weight: 600;
+    }
+</style>

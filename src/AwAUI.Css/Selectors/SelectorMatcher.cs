@@ -33,14 +33,63 @@ public static class SelectorMatcher
     /// 带 <c>:has()</c> 结果缓存的匹配（样式引擎在一次重算批次内共享 <paramref name="hasCache"/>）。
     /// </summary>
     public static bool Matches(ComplexSelector selector, StyleElement element, PseudoElementKind pseudoElement, HasMatchCache? hasCache)
+        => Matches(selector, element, pseudoElement, hasCache, out _);
+
+    /// <summary>
+    /// 带 <c>:has()</c> 结果缓存的匹配，并经 <paramref name="evaluatedHas"/> 报告匹配过程中是否实际求值了 <c>:has()</c>
+    /// （同一复合选择器中其他简单选择器已失败时不求值 <c>:has()</c>，因此不产生无效的 <c>DependsOnHas</c> 依赖）。
+    /// </summary>
+    internal static bool Matches(ComplexSelector selector, StyleElement element, PseudoElementKind pseudoElement, HasMatchCache? hasCache, out bool evaluatedHas)
     {
         if (selector is null) throw new ArgumentNullException(nameof(selector));
         if (element is null) throw new ArgumentNullException(nameof(element));
         var pe = selector.PseudoElement?.PseudoElement ?? PseudoElementKind.None;
         if (pe == PseudoElementKind.Part) pe = PseudoElementKind.None;
-        if (pe != pseudoElement) return false;
+        if (pe != pseudoElement)
+        {
+            evaluatedHas = false;
+            return false;
+        }
         var context = new MatchContext { HasCache = hasCache };
-        return MatchFrom(selector, selector.Compounds.Count - 1, element, ref context) == Result.Matched;
+        bool matched = MatchFrom(selector, selector.Compounds.Count - 1, element, ref context) == Result.Matched;
+        evaluatedHas = context.EvaluatedHas;
+        return matched;
+    }
+
+    /// <summary>
+    /// 在作用域根 <paramref name="scopeRoot"/> 下匹配（<c>@scope</c> 中的规则：<c>:scope</c> 与隐式的作用域前缀匹配它）。
+    /// </summary>
+    internal static bool Matches(ComplexSelector selector, StyleElement element, PseudoElementKind pseudoElement, HasMatchCache? hasCache, StyleElement? scopeRoot)
+        => Matches(selector, element, pseudoElement, hasCache, scopeRoot, out _);
+
+    internal static bool Matches(ComplexSelector selector, StyleElement element, PseudoElementKind pseudoElement, HasMatchCache? hasCache, StyleElement? scopeRoot, out bool evaluatedHas)
+    {
+        var pe = selector.PseudoElement?.PseudoElement ?? PseudoElementKind.None;
+        if (pe == PseudoElementKind.Part) pe = PseudoElementKind.None;
+        if (pe != pseudoElement)
+        {
+            evaluatedHas = false;
+            return false;
+        }
+        var context = new MatchContext { HasCache = hasCache, ScopeRoot = scopeRoot };
+        bool matched = MatchFrom(selector, selector.Compounds.Count - 1, element, ref context) == Result.Matched;
+        evaluatedHas = context.EvaluatedHas;
+        return matched;
+    }
+
+    /// <summary>列表中任一（不带伪元素的）选择器在作用域根 <paramref name="scopeRoot"/> 下匹配元素本身（<c>@scope</c> 的 start / end）。</summary>
+    internal static bool MatchesInScope(SelectorList list, StyleElement element, StyleElement? scopeRoot, HasMatchCache? hasCache)
+    {
+        var context = new MatchContext { HasCache = hasCache, ScopeRoot = scopeRoot };
+        var selectors = list.Selectors;
+        for (int i = 0; i < selectors.Count; i++)
+        {
+            var s = selectors[i];
+            if (s.PseudoElement is not null) continue;
+            if (MatchFrom(s, s.Compounds.Count - 1, element, ref context) == Result.Matched) return true;
+            if (context.HasBudgetExceeded) return false;
+        }
+        return false;
     }
 
     /// <summary><c>:has()</c> 的候选：相对选择器从主体开始匹配，第一个复合选择器（锚点）只匹配当前锚点。</summary>
@@ -78,8 +127,26 @@ public static class SelectorMatcher
 
     static bool MatchSimple(IReadOnlyList<SimpleSelector> list, StyleElement e, ref MatchContext context)
     {
+        // 先求值非 :has() 简单选择器，再求值 :has()：便宜条件失败时直接早退，既避免无谓子树扫描，也避免误标 DependsOnHas。
+        int deferredHas = -1;
         for (int i = 0; i < list.Count; i++)
-            if (!list[i].Matches(e, ref context) || context.HasBudgetExceeded) return false;
+        {
+            var s = list[i];
+            if (s is HasSelector)
+            {
+                if (deferredHas < 0) deferredHas = i;
+                continue;
+            }
+            if (!s.Matches(e, ref context) || context.HasBudgetExceeded) return false;
+        }
+        if (deferredHas >= 0)
+        {
+            for (int i = deferredHas; i < list.Count; i++)
+            {
+                if (list[i] is not HasSelector h) continue;
+                if (!h.Matches(e, ref context) || context.HasBudgetExceeded) return false;
+            }
+        }
         return true;
     }
 
@@ -136,7 +203,16 @@ public static class SelectorMatcher
 /// <summary>一次顶层匹配的上下文：(选择器列表, 元素) → 结果的记忆表，首次需要时才分配。</summary>
 internal struct MatchContext
 {
+    // 记忆表的前 4 项内联存放：带组合器的 :is() / :where()（Tailwind 的 dark:、group-hover: 等）几乎每个候选规则都会记一两项，
+    // 每次匹配都分配字典（连同桶数组约 400 字节）是整树重算的主要分配之一。超出 4 项才退回字典。
+    SelectorList? _l0, _l1, _l2, _l3;
+    StyleElement? _e0, _e1, _e2, _e3;
+    bool _v0, _v1, _v2, _v3;
+    int _inline;
     Dictionary<Key, bool>? _memo;
+
+    /// <summary><c>@scope</c> 中的作用域根（<c>:scope</c> 与 <see cref="ScopeRootSelector"/> 匹配它）；为 null 时 <c>:scope</c> 即根元素。</summary>
+    public StyleElement? ScopeRoot;
 
     /// <summary>正在求值的 <c>:has()</c> 的锚点（<see cref="HasAnchorSelector"/> 只匹配它）。</summary>
     public StyleElement? HasAnchor;
@@ -152,6 +228,9 @@ internal struct MatchContext
 
     /// <summary>正在求值 <c>:has()</c>。内部的组合器与伪类遍历也使用同一个预算。</summary>
     public bool InsideHas => HasRelative is not null;
+
+    /// <summary>本次顶层选择器匹配过程中是否实际求值了至少一次 <c>:has()</c>。</summary>
+    public bool EvaluatedHas;
 
     /// <summary>本次顶层选择器匹配因预算中止；这不是普通的不匹配，不能被 <c>:not()</c> 取反。</summary>
     public bool HasBudgetExceeded { get; private set; }
@@ -169,12 +248,41 @@ internal struct MatchContext
 
     public bool TryGet(SelectorList list, StyleElement element, out bool result)
     {
+        switch (InlineIndex(list, element))
+        {
+            case 0: result = _v0; return true;
+            case 1: result = _v1; return true;
+            case 2: result = _v2; return true;
+            case 3: result = _v3; return true;
+        }
         result = false;
         return _memo is not null && _memo.TryGetValue(new Key(list, element), out result);
     }
 
     public void Set(SelectorList list, StyleElement element, bool result)
-        => (_memo ??= new Dictionary<Key, bool>())[new Key(list, element)] = result;
+    {
+        int i = InlineIndex(list, element);
+        if (i < 0 && _inline < 4) i = _inline++;
+        switch (i)
+        {
+            case 0: _l0 = list; _e0 = element; _v0 = result; return;
+            case 1: _l1 = list; _e1 = element; _v1 = result; return;
+            case 2: _l2 = list; _e2 = element; _v2 = result; return;
+            case 3: _l3 = list; _e3 = element; _v3 = result; return;
+        }
+        (_memo ??= new Dictionary<Key, bool>())[new Key(list, element)] = result;
+    }
+
+    /// <summary>内联槽位中 (列表, 元素) 的下标（按引用比较），没有时为 -1。</summary>
+    readonly int InlineIndex(SelectorList list, StyleElement element)
+    {
+        int n = _inline;
+        if (n > 0 && ReferenceEquals(_l0, list) && ReferenceEquals(_e0, element)) return 0;
+        if (n > 1 && ReferenceEquals(_l1, list) && ReferenceEquals(_e1, element)) return 1;
+        if (n > 2 && ReferenceEquals(_l2, list) && ReferenceEquals(_e2, element)) return 2;
+        if (n > 3 && ReferenceEquals(_l3, list) && ReferenceEquals(_e3, element)) return 3;
+        return -1;
+    }
 
     /// <summary>按引用比较的键（元素适配器可能重写了 Equals）。</summary>
     readonly struct Key : IEquatable<Key>

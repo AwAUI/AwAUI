@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- WorkspaceApp 桌面宿主头（无边框自定义标题栏、多窗口、F12 DevTools、Software/GPU 渲染）。 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>WorkspaceApp.Desktop</RootNamespace>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+    <AwAUIUseDesktop>true</AwAUIUseDesktop>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../WorkspaceApp/WorkspaceApp.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.DevTools/AwAUI.DevTools.csproj" />
+  </ItemGroup>
+</Project>

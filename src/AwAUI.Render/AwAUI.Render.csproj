@@ -12,6 +12,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <!-- 软件合成器（design/18）是软件后端实现，位于 Compositing/；它复用场景模型（层树、场景帧）。 -->
+    <ProjectReference Include="../AwAUI.Scene/AwAUI.Scene.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- GPU 后端的平台无关单元测试（图集、合批、帧录制）与 Metal 一致性测试在同一个测试项目里 -->

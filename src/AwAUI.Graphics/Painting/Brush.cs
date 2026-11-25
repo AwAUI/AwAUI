@@ -115,19 +115,55 @@ public sealed class RadialGradientBrush : GradientBrush
         !(FocalPoint.X.Equals(Center.X) && FocalPoint.Y.Equals(Center.Y)) || FocalRadius != 0;   // Equals：NaN 圆心的简单形式仍是简单形式
 }
 
-/// <summary>锥形渐变：t = 自起始角顺时针转过的角度 / 360°。</summary>
+/// <summary>
+/// 锥形渐变：u = 自起始角顺时针转过的角度 / 360°（∈ [0, 1)），t = (u − <see cref="SweepStart"/>) / (<see cref="SweepEnd"/> − <see cref="SweepStart"/>)，
+/// 再按 <see cref="GradientBrush.Spread"/> 映射到 [0, 1] 查色标。默认区间 [0, 1] 时 t = u。
+/// <para>
+/// 区间用来表达 CSS 的锥形渐变（与 Skia 的 sweep gradient 的 startAngle / endAngle 相同）：色标位置可以落在整圈之外（负角度、超过 360°），
+/// 色标按 [首色标, 末色标] 归一化后给出对应的区间；<c>repeating-conic-gradient()</c> 取 [首色标, 末色标] 并以 Repeat 展开。
+/// 角度在起始角处回绕（u 从 1 跳回 0），与 CSS 相同。
+/// </para>
+/// </summary>
 public sealed class ConicGradientBrush : GradientBrush
 {
     public ConicGradientBrush(Point center, float startAngle, IReadOnlyList<GradientStop> stops,
         Matrix3x2? transform = null)
-        : base(stops, SpreadMode.Pad, transform ?? Matrix3x2.Identity)
+        : this(center, startAngle, stops, SpreadMode.Pad, 0, 1, transform)
+    {
+    }
+
+    /// <param name="sweepStart">t = 0 对应的转数（整圈为 1）。</param>
+    /// <param name="sweepEnd">t = 1 对应的转数；与 <paramref name="sweepStart"/> 相同（或非有限）时整个渐变取 Pad 的端点色。</param>
+    public ConicGradientBrush(Point center, float startAngle, IReadOnlyList<GradientStop> stops, SpreadMode spread,
+        float sweepStart = 0, float sweepEnd = 1, Matrix3x2? transform = null)
+        : base(stops, spread, transform ?? Matrix3x2.Identity)
     {
         Center = center;
         StartAngle = startAngle;
+        SweepStart = sweepStart;
+        SweepEnd = sweepEnd;
     }
 
     public Point Center { get; }
 
     /// <summary>起始角（弧度），0 指向 +x 方向。</summary>
     public float StartAngle { get; }
+
+    /// <summary>t = 0 处的转数（自起始角顺时针，整圈为 1）。</summary>
+    public float SweepStart { get; }
+
+    /// <summary>t = 1 处的转数。</summary>
+    public float SweepEnd { get; }
+
+    /// <summary>
+    /// 转数 → t 的仿射参数：t = (u − <paramref name="bias"/>) · <paramref name="scale"/>。区间退化（长度为 0、非有限）时 scale 为 0，
+    /// t 恒为 −bias·0 = 0 再经展开模式（Pad 取首色标；与 CSS 退化渐变取最后色标不同，调用方应先处理退化的 CSS 渐变）。
+    /// 软件与 GPU 后端共用。
+    /// </summary>
+    public void SweepParameters(out float bias, out float scale)
+    {
+        float span = SweepEnd - SweepStart;
+        bias = float.IsNaN(SweepStart) || float.IsInfinity(SweepStart) ? 0 : SweepStart;
+        scale = span > 1e-6f && !float.IsInfinity(span) ? 1 / span : 0;
+    }
 }

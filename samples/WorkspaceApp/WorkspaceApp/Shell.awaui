@@ -1,0 +1,137 @@
+<div class="ws-root">
+    @if (ShowCustomChrome)
+    {
+        <TitleBar Title="Northwind Workspace · AwAUI" />
+    }
+
+    <div class="ws-frame">
+        <div class="ws-sidebar" role="navigation" aria-label="Workspace navigation">
+            <div class="ws-brand">
+                <div class="ws-brand-badge">NW</div>
+                <div class="ws-col">
+                    <text class="ws-brand-name">Northwind</text>
+                    <text class="ws-brand-sub">Product workspace</text>
+                </div>
+            </div>
+
+            <div class="ws-nav">
+                @foreach (var item in SeedWorkspaceData.NavItems)
+                {
+                    <Button @key="item.Id"
+                            id="@("ws-nav-" + item.Id)"
+                            Variant="@(ActivePageId == item.Id ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                            Size="ButtonSize.Sm"
+                            Class="ws-nav-btn"
+                            @onclick="() => Navigate(item.Id)">
+                        <Svg Document="@item.Icon" Class="ws-icon" />
+                        <text class="ws-nav-label">@item.Title</text>
+                        @if (item.Badge is { } badge)
+                        {
+                            <Badge Variant="BadgeVariant.Secondary">@badge</Badge>
+                        }
+                    </Button>
+                }
+            </div>
+
+            <div class="ws-sidebar-foot">
+                <div class="ws-user">
+                    <Avatar Size="AvatarSize.Sm"><AvatarFallback>AR</AvatarFallback></Avatar>
+                    <div class="ws-col">
+                        <text class="ws-user-name">Alex Rivera</text>
+                        <text class="ws-brand-sub">alex@northwind.dev</text>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="ws-main">
+            <div class="ws-topbar">
+                <div class="ws-row">
+                    <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconSm" Class="ws-mobile-trigger" @onclick="() => _mobileOpen.Value = true" aria-label="Open navigation">
+                        <Svg Document="@LucideIcons.PanelLeft" Class="ws-icon" />
+                    </Button>
+                    <Breadcrumb>
+                        <BreadcrumbList>
+                            <BreadcrumbItem><BreadcrumbLink OnClick="_ => Navigate(PageDashboard)">Workspace</BreadcrumbLink></BreadcrumbItem>
+                            <BreadcrumbSeparator />
+                            <BreadcrumbItem><BreadcrumbPage>@CurrentTitle</BreadcrumbPage></BreadcrumbItem>
+                        </BreadcrumbList>
+                    </Breadcrumb>
+                </div>
+
+                <div class="ws-row">
+                    <Button id="ws-theme-toggle" Variant="ButtonVariant.Ghost" Size="ButtonSize.IconSm" @onclick="ToggleTheme" aria-label="Toggle theme">
+                        <Svg Document="@(IsDark ? LucideIcons.Sun : LucideIcons.Moon)" Class="ws-icon" />
+                    </Button>
+
+                    <DropdownMenu OnOpenChange="OnNotificationsOpen">
+                        <DropdownMenuTrigger AsChild>
+                            <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconSm" aria-label="Notifications">
+                                <Svg Document="@LucideIcons.Bell" Class="ws-icon" />
+                            </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent Align="PopperAlign.End">
+                            <DropdownMenuLabel>Notifications (@UnreadCount unread)</DropdownMenuLabel>
+                            <DropdownMenuSeparator />
+                            @foreach (var note in _notifications.Value)
+                            {
+                                <DropdownMenuItem @key="note.Id" OnSelect="_ => Notify(note.Title, note.Detail)">
+                                    <text>@note.Title · @note.Time</text>
+                                </DropdownMenuItem>
+                            }
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                </div>
+            </div>
+
+            <div class="ws-content" id="ws-content">
+                @if (ActivePageId == "dashboard")
+                {
+                    <DashboardPage Projects="@_projects.Value" OnOpenProjects="() => Navigate(PageProjects)" />
+                }
+                else if (ActivePageId == "projects")
+                {
+                    <ProjectsPage Projects="@_projects.Value"
+                                  OnAddProject="AddProject"
+                                  OnDeleteProject="DeleteProject"
+                                  Toasts="@_toasts" />
+                }
+                else if (ActivePageId == "schedule")
+                {
+                    <SchedulePage Toasts="@_toasts" />
+                }
+                else if (ActivePageId == "settings")
+                {
+                    <SettingsPage Dark="@IsDark" OnToggleDark="ToggleTheme" Toasts="@_toasts" />
+                }
+                else
+                {
+                    <DashboardPage Projects="@_projects.Value" OnOpenProjects="() => Navigate(PageProjects)" />
+                }
+            </div>
+        </div>
+    </div>
+</div>
+
+<Sheet Open="@_mobileOpen.Value" OnOpenChange="v => _mobileOpen.Value = v">
+    <SheetContent Side="Side.Left">
+        <SheetHeader>
+            <SheetTitle>Northwind</SheetTitle>
+            <SheetDescription>Workspace navigation</SheetDescription>
+        </SheetHeader>
+        <div class="ws-sheet-nav">
+            @foreach (var item in SeedWorkspaceData.NavItems)
+            {
+                <Button @key="item.Id"
+                        Variant="@(ActivePageId == item.Id ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                        Size="ButtonSize.Sm"
+                        Class="ws-nav-btn"
+                        @onclick="() => Navigate(item.Id)">
+                    @item.Title
+                </Button>
+            }
+        </div>
+    </SheetContent>
+</Sheet>
+
+<Toaster Store="@_toasts" Position="ToasterPosition.BottomRight" />

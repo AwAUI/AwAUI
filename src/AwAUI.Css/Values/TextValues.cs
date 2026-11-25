@@ -665,7 +665,7 @@ internal static class TextParsers
                 if (fb is CssToken n && n.IsIdent("none")) fallback = CssColor.Transparent;
                 else if (!CssColorParser.TryParse(fb, out fallback)) return null;
             }
-            return new PrecomputedValue<CssSvgPaint>(new CssSvgPaint(CssSvgPaintKind.Url, fallback, url));
+            return new PrecomputedValue<CssSvgPaint>(new CssSvgPaint(CssSvgPaintKind.Url, fallback, url), fallback.DependsOnColorScheme);
         }
         if (v is CssToken { Type: CssTokenType.Ident } id)
         {
@@ -676,7 +676,9 @@ internal static class TextParsers
                 case "context-stroke": return new PrecomputedValue<CssSvgPaint>(new CssSvgPaint(CssSvgPaintKind.ContextStroke));
             }
         }
-        return v is not null && CssColorParser.TryParse(v, out var c) ? new PrecomputedValue<CssSvgPaint>(new CssSvgPaint(CssSvgPaintKind.Color, c)) : null;
+        return v is not null && CssColorParser.TryParse(v, out var c)
+            ? new PrecomputedValue<CssSvgPaint>(new CssSvgPaint(CssSvgPaintKind.Color, c), c.DependsOnColorScheme)
+            : null;
     }
 
     /// <summary><c>auto | &lt;color&gt;</c></summary>
@@ -684,7 +686,7 @@ internal static class TextParsers
     {
         var v = r.Next();
         if (v is CssToken t && t.IsIdent("auto")) return new PrecomputedValue<CssAutoColor>(CssAutoColor.Auto);
-        return v is not null && CssColorParser.TryParse(v, out var c) ? new PrecomputedValue<CssAutoColor>(new CssAutoColor(c)) : null;
+        return v is not null && CssColorParser.TryParse(v, out var c) ? new PrecomputedValue<CssAutoColor>(new CssAutoColor(c), c.DependsOnColorScheme) : null;
     }
 
     /// <summary><c>scrollbar-color: auto | &lt;color&gt;{2}</c></summary>
@@ -695,7 +697,7 @@ internal static class TextParsers
         if (v is null || !CssColorParser.TryParse(v, out var thumb)) return null;
         var w = r.Next();
         if (w is null || !CssColorParser.TryParse(w, out var track)) return null;
-        return new PrecomputedValue<CssScrollbarColor>(new CssScrollbarColor(thumb, track));
+        return new PrecomputedValue<CssScrollbarColor>(new CssScrollbarColor(thumb, track), thumb.DependsOnColorScheme || track.DependsOnColorScheme);
     }
 
     /// <summary><c>stroke-width: &lt;length-percentage&gt; | &lt;number&gt;</c>（数按 px）。</summary>

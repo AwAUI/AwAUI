@@ -10,9 +10,17 @@ namespace AwAUI.UI;
 
 /// <summary>
 /// 盒绘制器（design/05「绘制与层」）：按计算样式与布局结果录制一个元素的背景、边框、圆角、盒阴影与轮廓。
-/// 所有矩形为绝对逻辑坐标，已对齐设备像素；边框宽度按 CSS 规则向下对齐到设备像素（非零时至少 1 个设备像素）。
+/// 所有矩形为逻辑坐标，已对齐设备像素；边框宽度按 CSS 规则向下对齐到设备像素（非零时至少 1 个设备像素）。
+/// <para>
+/// 盒局部坐标：传入的边框盒原点（对齐设备像素）只用作平移量，几何在以它为原点的局部坐标 (0, 0, 宽, 高) 中构造并录制
+/// （<c>Save → Translate(原点) → 局部绘制 → Restore</c>）。录制单元被整体平移复用时（design/05 单元复用），设备空间的整数平移增量
+/// 精确累加（<see cref="MatrixExtensions.PreTranslate"/>），所以渐变起点、虚线相位、圆角曲线、阴影等非整数几何与整树重建逐位相同；
+/// 若按「原点 + 局部偏移」的绝对坐标录制，两者在分数缩放下的末位舍入不同，落在量化边界上就差一级抗锯齿。
+/// 只由对齐设备像素的不透明纯色矩形组成的装饰（最常见的纯色背景、直角实线边框）在绝对坐标中也逐位相同，
+/// 省掉这三条命令（<see cref="IsPixelExact"/>）。宽高必须与重建路径同源（布局的对齐尺寸或局部对齐结果），不能由两个绝对坐标相减得到。
+/// </para>
 /// </summary>
-internal static class BoxPainter
+internal static partial class BoxPainter
 {
     /// <summary>四边（上、右、下、左）对齐到设备像素后的边框宽度；样式为 none / hidden 时为 0。</summary>
     public readonly struct BorderWidths
@@ -70,26 +78,58 @@ internal static class BoxPainter
             Shrink(outer.BottomRight, b.Right, b.Bottom), Shrink(outer.BottomLeft, b.Left, b.Bottom));
     }
 
-    /// <summary>外阴影 → 背景色 → 背景图层（渐变）→ 内阴影 → 边框。</summary>
-    public static void PaintBox(DrawingContext dc, ComputedStyle s, Rect border, float scale, bool skipBackgroundColor)
+    /// <summary>
+    /// 外阴影 → 背景色 → 背景图层（渐变与图片）→ 内阴影 → 边框。<paramref name="background"/> 给出内容盒（相对边框盒原点）、已解码的图片与剔除矩形。
+    /// 非平凡的几何在盒局部坐标中录制（见类型说明）。
+    /// </summary>
+    public static void PaintBox(DrawingContext dc, ComputedStyle s, Rect border, float scale, bool skipBackgroundColor, in BackgroundContext background = default)
     {
         if (border.Width <= 0 && border.Height <= 0) return;
-        var outer = OuterShape(s, border);
-        if (outer.IsRect || (border.X == 0 && border.Y == 0))
+        var widths = GetBorderWidths(s, scale);
+        if ((border.X == 0 && border.Y == 0) || IsPixelExact(s, border, widths, skipBackgroundColor, paintBorder: true))
         {
-            PaintBoxCore(dc, s, outer, scale, skipBackgroundColor);
+            PaintBoxCore(dc, s, OuterShape(s, border), widths, scale, skipBackgroundColor, background.At(border.X, border.Y), paintBorder: true);
             return;
         }
-        // 在局部坐标构造圆角曲线与边框圆环。先按绝对位置生成控制点再平移，会让同一缓存移动前后产生不同的浮点舍入。
         dc.Save();
         dc.Translate(border.X, border.Y);
-        PaintBoxCore(dc, s, OuterShape(s, new Rect(0, 0, border.Width, border.Height)), scale, skipBackgroundColor);
+        PaintBoxCore(dc, s, OuterShape(s, new Rect(0, 0, border.Width, border.Height)), widths, scale, skipBackgroundColor,
+            background.LocalTo(border.X, border.Y), paintBorder: true);
         dc.Restore();
     }
 
-    static void PaintBoxCore(DrawingContext dc, ComputedStyle s, in RoundRect outer, float scale, bool skipBackgroundColor)
+    /// <summary>
+    /// 盒装饰是否只由对齐设备像素的不透明纯色矩形组成：直角、没有阴影与背景图层，背景色不透明且裁剪到边框盒或内边距盒
+    /// （内容盒可能含未对齐的内边距），边框四边同色、不透明且都是实线（整环）。这样的命令覆盖率只有 0 / 1（快路径按四舍五入取整像素），
+    /// 按绝对坐标录制与盒局部坐标录制逐位相同，不必平移。
+    /// </summary>
+    static bool IsPixelExact(ComputedStyle s, Rect border, in BorderWidths widths, bool skipBackgroundColor, bool paintBorder)
     {
-        var widths = GetBorderWidths(s, scale);
+        if (!s.BoxShadow.IsNone || !s.BackgroundImage.IsNone) return false;
+        if (paintBorder && HasBorderImage(s)) return false;
+        if (!OuterShape(s, border).IsRect) return false;
+        if (!skipBackgroundColor)
+        {
+            var bg = s.ResolveColor(s.BackgroundColor);
+            if (!bg.IsTransparent && (!bg.IsOpaque || s.BackgroundClip.GetRepeated(0) is not (CssBackgroundClip.BorderBox or CssBackgroundClip.PaddingBox)))
+                return false;
+        }
+        if (!paintBorder || widths.IsZero) return true;
+        if (!SolidOrEmpty(s.BorderTopStyle, widths.Top) || !SolidOrEmpty(s.BorderRightStyle, widths.Right)
+            || !SolidOrEmpty(s.BorderBottomStyle, widths.Bottom) || !SolidOrEmpty(s.BorderLeftStyle, widths.Left)) return false;
+        // 各边颜色不同时按梯形分角（对角线上的覆盖率在 0 与 1 之间），不平凡
+        var c = s.ResolveColor(s.BorderTopColor);
+        return (c.IsOpaque || c.IsTransparent) && c == s.ResolveColor(s.BorderRightColor) && c == s.ResolveColor(s.BorderBottomColor)
+               && c == s.ResolveColor(s.BorderLeftColor);
+
+        static bool SolidOrEmpty(CssLineStyle style, float width) => !(width > 0) || style == CssLineStyle.Solid;
+    }
+
+    /// <param name="widths">背景的 padding-box / content-box 与内阴影使用的边框宽度。</param>
+    /// <param name="paintBorder">是否画边框（折叠边框模型的表格部件由表格按格线画边框，见 BoxPainter.Tables.cs）。</param>
+    static void PaintBoxCore(DrawingContext dc, ComputedStyle s, in RoundRect outer, in BorderWidths widths, float scale, bool skipBackgroundColor,
+        in BackgroundContext background, bool paintBorder)
+    {
         var shadows = s.BoxShadow;
 
         // 1. 外阴影：列表中的第一个在最上面，所以倒序绘制
@@ -99,29 +139,15 @@ internal static class BoxPainter
             {
                 var sh = shadows.Shadows[i];
                 if (sh.Inset) continue;
-                dc.DrawBoxShadow(outer, ToBoxShadow(s, sh));
+                var bs = ToBoxShadow(s, sh);
+                // 跳过完全透明的阴影层（如 Tailwind v4 未激活的 --tw-ring-shadow 占位层）
+                if (bs.Color.IsTransparent) continue;
+                dc.DrawBoxShadow(outer, bs);
             }
         }
 
-        // 2. 背景色（background-clip: border-box）
-        if (!skipBackgroundColor)
-        {
-            var bg = s.ResolveColor(s.BackgroundColor);
-            if (!bg.IsTransparent) dc.FillRoundRect(outer, bg);
-        }
-
-        // 3. 背景图层：第一层在最上面
-        var images = s.BackgroundImage;
-        if (!images.IsNone)
-        {
-            var padding = InnerShape(outer, widths).Rect;
-            for (int i = images.Layers.Count - 1; i >= 0; i--)
-            {
-                if (images.Layers[i] is not Gradient g) continue; // url() 图片：UI 层不解码图片（第 2 期）
-                var brush = CreateGradientBrush(s, g, padding);
-                if (brush is not null) dc.FillRoundRect(outer, new Paint(brush));
-            }
-        }
+        // 2–3. 背景色与背景图层（第一层在最上面），见 BoxPainter.Background.cs
+        PaintBackground(dc, s, outer, widths, scale, skipBackgroundColor, background);
 
         // 4. 内阴影：画在内边距盒内
         if (!shadows.IsNone)
@@ -131,13 +157,19 @@ internal static class BoxPainter
             {
                 var sh = shadows.Shadows[i];
                 if (!sh.Inset) continue;
+                var bs = ToBoxShadow(s, sh);
+                if (bs.Color.IsTransparent) continue;
                 inner ??= InnerShape(outer, widths);
-                dc.DrawBoxShadow(inner.Value, ToBoxShadow(s, sh));
+                dc.DrawBoxShadow(inner.Value, bs);
             }
         }
 
-        // 5. 边框
-        if (!widths.IsZero) PaintBorder(dc, s, outer, widths, scale);
+        // 5. 边框：有可显示的边框图像时它替代 border-style（BoxPainter.BorderImage.cs；图像加载中或失败时仍按样式绘制）
+        if (paintBorder)
+        {
+            if (HasBorderImage(s) && PaintBorderImage(dc, s, outer, widths, scale, background)) return;
+            if (!widths.IsZero) PaintBorder(dc, s, outer, widths, scale);
+        }
     }
 
     static BoxShadow ToBoxShadow(ComputedStyle s, in CssShadow sh) =>
@@ -171,7 +203,16 @@ internal static class BoxPainter
             return;
         }
 
-        // 其余样式（solid；double / groove / ridge / inset / outset 第 1 期按 solid 绘制）
+        // double / groove / ridge / inset / outset 与分边的 dashed / dotted：按色带分解（BoxPainter.BorderStyles.cs）
+        var sides = new StyledSides(new StyledSide(st, ct, w.Top), new StyledSide(s.BorderRightStyle, cr, w.Right),
+            new StyledSide(s.BorderBottomStyle, cb, w.Bottom), new StyledSide(s.BorderLeftStyle, cl, w.Left));
+        if (NeedsStyledPainter(sides))
+        {
+            PaintStyledBorder(dc, outer, inner, w, sides, scale);
+            return;
+        }
+
+        // 其余：solid
         if (uniformColor)
         {
             if (ct.IsTransparent) return;
@@ -214,7 +255,8 @@ internal static class BoxPainter
     static void PaintSide(DrawingContext dc, VectorPath? ring, Color color, float width, Point a, Point b, Point c, Point d)
     {
         if (width <= 0 || color.IsTransparent) return;
-        var trapezoid = new PathBuilder().MoveTo(a).LineTo(b).LineTo(c).LineTo(d).Close().ToPath();
+        // 复用构建器：ToPath 复制出精确长度的不可变路径（DisplayList 持有它），构建器自身的缓冲不必每次分配
+        var trapezoid = Scratch(FillRule.NonZero).MoveTo(a).LineTo(b).LineTo(c).LineTo(d).Close().ToPath();
         if (ring is null)
         {
             dc.FillPath(trapezoid, color);
@@ -227,13 +269,36 @@ internal static class BoxPainter
         dc.Restore();
     }
 
-    /// <summary>外圆角矩形减去内圆角矩形（奇偶规则）。</summary>
+    [ThreadStatic] static PathBuilder? t_scratch;
+    [ThreadStatic] static Dictionary<(RoundRect Outer, RoundRect Inner), VectorPath>? t_rings;
+
+    /// <summary>边框环路径缓存的上限；满了整体清空（边框形状的种类通常远少于此）。</summary>
+    const int MaxCachedRings = 512;
+
+    static PathBuilder Scratch(FillRule rule)
+    {
+        var pb = t_scratch ??= new PathBuilder();
+        pb.Clear();
+        pb.FillRule = rule;
+        return pb;
+    }
+
+    /// <summary>
+    /// 外圆角矩形减去内圆角矩形（奇偶规则）。路径不可变，按形状缓存：边框在帧间几乎不变，
+    /// 重录时复用同一条路径，既不分配，也让按路径引用缓存的后端（GPU 路径掩码）能够命中。
+    /// </summary>
     static VectorPath Ring(in RoundRect outer, in RoundRect inner)
     {
-        var pb = new PathBuilder { FillRule = FillRule.EvenOdd };
+        var cache = t_rings ??= new Dictionary<(RoundRect, RoundRect), VectorPath>();
+        var key = (outer, inner);
+        if (cache.TryGetValue(key, out var cached)) return cached;
+        var pb = Scratch(FillRule.EvenOdd);
         pb.AddRoundRect(outer);
         if (inner.Rect.Width > 0 && inner.Rect.Height > 0) pb.AddRoundRect(inner);
-        return pb.ToPath();
+        var path = pb.ToPath();
+        if (cache.Count >= MaxCachedRings) cache.Clear();
+        cache[key] = path;
+        return path;
     }
 
     // ------------------------------------------------------------ 轮廓
@@ -241,7 +306,13 @@ internal static class BoxPainter
     /// <summary>
     /// <c>outline</c>：画在边框盒之外 <c>outline-offset</c> 处，不占布局空间；圆角随边框盒的圆角外扩。
     /// </summary>
-    public static void PaintOutline(DrawingContext dc, ComputedStyle s, Rect border, float scale)
+    public static void PaintOutline(DrawingContext dc, ComputedStyle s, Rect border, float scale) => PaintOutline(dc, s, border, scale, false, false);
+
+    /// <summary>
+    /// <c>outline</c>；<paramref name="squareLeft"/> / <paramref name="squareRight"/> 时该侧的两个角不带圆角（行内盒在该侧开口的片段，
+    /// 见 RenderPipeline.InlineDecorations.cs）。
+    /// </summary>
+    public static void PaintOutline(DrawingContext dc, ComputedStyle s, Rect border, float scale, bool squareLeft, bool squareRight)
     {
         var style = s.OutlineStyle;
         if (!Visible(style)) return;
@@ -252,19 +323,24 @@ internal static class BoxPainter
         float offset = s.OutlineOffset.Resolve(0);
         if (float.IsNaN(offset) || float.IsInfinity(offset)) offset = 0;
         offset = (float)Math.Round(offset * scale) / scale;
-        var shape = OuterShape(s, border);
-        if (shape.IsRect || (border.X == 0 && border.Y == 0))
+        var shape = Square(OuterShape(s, border), squareLeft, squareRight);
+        // 直角的不透明实线轮廓是对齐设备像素的整环（偏移与宽度都已对齐）：绝对坐标与局部坐标逐位相同；其余（圆角、虚线 / 点线、色带、半透明）在盒局部坐标中录制
+        if ((border.X == 0 && border.Y == 0) || (shape.IsRect && style == CssLineStyle.Solid && color.IsOpaque))
         {
-            PaintOutlineCore(dc, shape, color, style, width, offset);
+            PaintOutlineCore(dc, shape, color, style, width, offset, scale);
             return;
         }
         dc.Save();
         dc.Translate(border.X, border.Y);
-        PaintOutlineCore(dc, OuterShape(s, new Rect(0, 0, border.Width, border.Height)), color, style, width, offset);
+        PaintOutlineCore(dc, Square(OuterShape(s, new Rect(0, 0, border.Width, border.Height)), squareLeft, squareRight), color, style, width, offset, scale);
         dc.Restore();
     }
 
-    static void PaintOutlineCore(DrawingContext dc, in RoundRect shape, Color color, CssLineStyle style, float width, float offset)
+    /// <summary>去掉左侧 / 右侧两个角的圆角。</summary>
+    static RoundRect Square(in RoundRect r, bool left, bool right) =>
+        !left && !right ? r : new RoundRect(r.Rect, left ? default : r.TopLeft, right ? default : r.TopRight, right ? default : r.BottomRight, left ? default : r.BottomLeft);
+
+    static void PaintOutlineCore(DrawingContext dc, in RoundRect shape, Color color, CssLineStyle style, float width, float offset, float scale)
     {
         var inner = Grow(shape, offset);
         var outer = Grow(shape, offset + width);
@@ -275,6 +351,13 @@ internal static class BoxPainter
                 ? new Stroke(width, StrokeCap.Butt, StrokeJoin.Miter, 4, new[] { width * 3, width * 3 })
                 : new Stroke(width, StrokeCap.Round, StrokeJoin.Round, 4, new[] { 0f, width * 2 });
             dc.StrokeRoundRect(mid, color, stroke);
+            return;
+        }
+        if (IsBandedStyle(style))
+        {
+            // 四边同样式的边框：同一套色带分解（inset 上左暗、下右亮，与边框一致）
+            var side = new StyledSide(style, color, width);
+            PaintStyledBorder(dc, outer, inner, new BorderWidths(width, width, width, width), new StyledSides(side, side, side, side), scale);
             return;
         }
         dc.FillPath(Ring(outer, inner), color);
@@ -347,6 +430,22 @@ internal static class BoxPainter
                 for (int i = 0; i < stops.Length; i++) stops[i] = new GradientStop(Math.Max(0, (list[i].Pos - origin) / radius), list[i].Color);
                 var transform = Matrix3x2.CreateScale(1, ry / rx) * Matrix3x2.CreateTranslation(cx, cy);
                 return new RadialGradientBrush(new Point(0, 0), radius, stops, g.Repeating ? SpreadMode.Repeat : SpreadMode.Pad, transform);
+            }
+            case ConicGradient conic:
+            {
+                // 锥形渐变（css-images-4 §3.4）：色标位置以整圈为单位（角度已换算为百分比），按与线性渐变相同的规则修正，
+                // 非重复时按 [min(0, 首色标), max(1, 末色标)] 归一化（Pad），重复时周期为 [首色标, 末色标]（Repeat）。
+                // CSS 的 0deg 指向上方、顺时针；画刷的起始角从 +x 起算（y 向下即顺时针），所以减去 90°
+                float cx = area.X + conic.CenterX.Resolve(area.Width);
+                float cy = area.Y + conic.CenterY.Resolve(area.Height);
+                if (!IsFinite(cx) || !IsFinite(cy)) return null;
+                var stops = ResolveStops(s, g, 1, out float lo, out float hi);
+                if (stops is null) return null;
+                if (stops.Length == 1) return new SolidColorBrush(stops[0].Color);
+                double from = conic.FromDegrees;
+                if (double.IsNaN(from) || double.IsInfinity(from)) from = 0;
+                float start = (float)((from % 360 - 90) * Math.PI / 180);
+                return new ConicGradientBrush(new Point(cx, cy), start, stops, g.Repeating ? SpreadMode.Repeat : SpreadMode.Pad, lo, hi);
             }
             default:
                 return null;

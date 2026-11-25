@@ -50,6 +50,70 @@ public static class GlesRenderer
         return new SoftwareRenderBackend();
     }
 
+    /// <summary>
+    /// 为特定原生表面创建 GPU 后端（无论是否偏好 GPU；不支持时返回 null）。
+    /// 与 <see cref="Create"/> 的区别是用表面所属的原生显示创建 EGL 设备（X11 的 <c>Display*</c>、Wayland 的 <c>wl_display*</c>），
+    /// 这样 <see cref="GpuDevice.CreateSwapchain"/> 能共享同一个 EGLDisplay。渲染到窗口时应当用这个入口。
+    /// </summary>
+    public static GpuRenderBackend? TryCreateForSurface(NativeSurface surface)
+    {
+        if (surface is null) throw new ArgumentNullException(nameof(surface));
+        return TryCreateForSurface(surface, out _);
+    }
+
+    /// <summary>
+    /// <see cref="TryCreateForSurface(NativeSurface)"/> 的实现：失败时经 <paramref name="failureReason"/> 给出原因，
+    /// 供延迟创建的组合根把 EGL 初始化失败上报成诊断。
+    /// </summary>
+    internal static GpuRenderBackend? TryCreateForSurface(NativeSurface surface, out string? failureReason)
+    {
+        failureReason = null;
+        GlesDevice device;
+        try
+        {
+            device = GlesDevice.CreateForSurface(surface);
+        }
+        catch (NotSupportedException e) { failureReason = e.Message; return null; }   // EGL 不可用或表面不提供原生窗口
+        catch (GpuException e) { failureReason = e.Message; return null; }
+        try
+        {
+            return new GpuRenderBackend(device);
+        }
+        catch (GpuException e)
+        {
+            device.Dispose();
+            failureReason = e.Message;
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 组合根用于窗口呈现的延迟入口：返回 <see cref="GlesRenderBackend"/>，它在第一次
+    /// <see cref="RenderBackend.CreateRenderTarget"/> 时才用窗口表面所属的原生显示创建 EGL 设备
+    /// （上下文与交换链因此共享同一个 EGLDisplay 与 config）。
+    /// EGL / OpenGL ES 初始化失败时退回软件并上报 <see cref="RenderBackend.Degraded"/>，所以调用总是成功。
+    /// <para>
+    /// <see cref="Create"/> 用默认显示（pbuffer）创建设备，适合离屏渲染；渲染到 X11 / Wayland 窗口请用本入口
+    /// （桌面组合根的 <c>UseGpuRenderer()</c> 即使用它），不要在窗口路径先调用 <see cref="Create"/>。
+    /// </para>
+    /// </summary>
+    public static RenderBackend CreateDeferred(bool preferGpu = true)
+    {
+        if (preferGpu && !SoftwareForced(ReadEnvironment())) return new GlesRenderBackend();
+        return new SoftwareRenderBackend();
+    }
+
+    /// <summary>
+    /// GPU 可用且 <paramref name="preferGpu"/> 时返回与 <paramref name="surface"/> 绑定的 GPU 后端，否则返回软件后端。
+    /// 窗口呈现用这个入口；离屏 / 默认显示用 <see cref="Create"/>。
+    /// </summary>
+    public static RenderBackend CreateForSurface(NativeSurface surface, bool preferGpu = true)
+    {
+        if (surface is null) throw new ArgumentNullException(nameof(surface));
+        if (preferGpu && !SoftwareForced(ReadEnvironment()) && TryCreateForSurface(surface) is { } gpu) return gpu;
+        return new SoftwareRenderBackend();
+    }
+
     internal static bool SoftwareForced(string? value) =>
         value is not null && string.Equals(value.Trim(), "software", StringComparison.OrdinalIgnoreCase);
 

@@ -73,8 +73,8 @@ public class LayoutMappingGridTests
         var expected = new[] { "k7" }.Concat(Enumerable.Range(0, 40).Where(i => i % 3 != 0 && i != 7).Select(i => "k" + i))
             .Concat(Enumerable.Range(0, 40).Where(i => i % 3 == 0).Select(i => "k" + i)).ToList();
         Assert.Equal(expected, order);
-        // 非 flex / grid 容器：保持文档顺序（且直接返回子元素列表）
-        Assert.Same(h.El("block").Children, LayoutMapper.PaintOrder(h.El("block"), new List<Element>()));
+        // 非 flex / grid 容器：保持文档顺序（且直接返回盒树子节点列表：开启行内格式化时是 RenderBox.Flow，否则是子元素列表）
+        Assert.Same(RenderPipeline.BoxChildrenOf(h.El("block")), LayoutMapper.PaintOrder(h.El("block"), new List<Element>()));
         // 布局顺序与之相同
         Assert.True(h.Box("k7").X < h.Box("k1").X);
         Assert.True(h.Box("k39").X > h.Box("k38").X);

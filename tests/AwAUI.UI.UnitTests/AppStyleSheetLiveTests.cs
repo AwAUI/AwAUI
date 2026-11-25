@@ -28,7 +28,7 @@ public class AppStyleSheetLiveTests
         Assert.True(AppStyleSheets.Revision > revision);
         Assert.Equal(0, sheet.Version);
 
-        var h = new PipelineHarness(new Div { Id = "awaui-live-box" });
+        var h = new PipelineHarness(new Div { Id = "awaui-live-box" }, includeAppStyleSheets: true);
         h.Frame();
         Assert.Equal(C("#112233"), BackgroundOf(h.El("awaui-live-box")));
         var before = Assert.Single(Applied(h, sheet));
@@ -62,7 +62,7 @@ public class AppStyleSheetLiveTests
                 new Div { Id = "awaui-live-first" },
                 new Div { Id = "awaui-live-second" },
             ],
-        });
+        }, includeAppStyleSheets: true);
         h.Frame();
         var firstBefore = Assert.Single(Applied(h, first));
         var secondBefore = Assert.Single(Applied(h, second));
@@ -156,7 +156,7 @@ public class AppStyleSheetLiveTests
     public void Repeated_update_with_same_text_still_bumps_version_revision_and_replaces()
     {
         var sheet = AppStyleSheets.Register("#awaui-live-same { background-color: #102030; }", Name("same"));
-        var h = new PipelineHarness(new Div { Id = "awaui-live-same" });
+        var h = new PipelineHarness(new Div { Id = "awaui-live-same" }, includeAppStyleSheets: true);
         h.Frame();
         var first = Assert.Single(Applied(h, sheet));
 

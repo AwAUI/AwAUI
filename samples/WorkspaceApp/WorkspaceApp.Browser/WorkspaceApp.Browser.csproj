@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <!-- WorkspaceApp 浏览器宿主头（单视图自动隐藏桌面自定义标题栏，支持 WebGL2 与 2D Canvas）。 -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-browser</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>WorkspaceApp.Browser</RootNamespace>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../WorkspaceApp/WorkspaceApp.csproj" />
+    <ProjectReference Include="../../_shared/AwAUI.Samples.Browser/AwAUI.Samples.Browser.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/Rhi/AwAUI.Rhi.WebGL/AwAUI.Rhi.WebGL.csproj" />
+  </ItemGroup>
+</Project>

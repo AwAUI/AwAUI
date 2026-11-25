@@ -244,6 +244,20 @@ internal sealed class BoxSnapshot
     public float ContentWidth, ContentHeight;
     public float X, Y;
 
+    /// <summary>非原子行内盒（文字行中的行内元素）：逐行片段的尺寸与起止标记，以及行内方向的起止间距；其他盒为 null。</summary>
+    public List<InlineFragment>? Fragments;
+    public float InlineStart, InlineEnd;
+
+    internal readonly struct InlineFragment
+    {
+        public InlineFragment(float width, float height, bool isStart, bool isEnd)
+        {
+            Width = width; Height = height; IsStart = isStart; IsEnd = isEnd;
+        }
+        public readonly float Width, Height;
+        public readonly bool IsStart, IsEnd;
+    }
+
     internal readonly struct Thickness
     {
         public Thickness(float top, float right, float bottom, float left)
@@ -257,8 +271,27 @@ internal sealed class BoxSnapshot
     {
         if (!Quad(r["margin"], out var m) || !Quad(r["border"], out var b) || !Quad(r["padding"], out var p) || !Quad(r["content"], out var c))
             return null;
+        List<InlineFragment>? fragments = null;
+        float start = 0, end = 0;
+        if (r["inline"] is JsonObject inline)
+        {
+            fragments = new List<InlineFragment>();
+            start = Num(inline["start"]);
+            end = Num(inline["end"]);
+            if (inline["fragments"] is JsonArray list)
+                foreach (var item in list)
+                {
+                    if (item is not JsonObject f || !Quad(f["border"], out var fb)) continue;
+                    fragments.Add(new InlineFragment(fb.R - fb.L, fb.B - fb.T, f["isStart"] is JsonBoolean bs && bs.GetBoolean(), f["isEnd"] is JsonBoolean be && be.GetBoolean()));
+                    // 面板只显示有限的行数
+                    if (fragments.Count >= 64) break;
+                }
+        }
         return new BoxSnapshot
         {
+            Fragments = fragments,
+            InlineStart = start,
+            InlineEnd = end,
             Width = Num(r["width"]),
             Height = Num(r["height"]),
             X = b.L,

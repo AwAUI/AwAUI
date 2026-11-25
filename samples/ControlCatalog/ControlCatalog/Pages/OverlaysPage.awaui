@@ -1,0 +1,79 @@
+<div class="cat-page">
+    <div class="cat-card">
+        <text class="cat-card-title">Overlays: Flyout, MenuFlyout, DialogHost, Popup &amp; ToolTip</text>
+        <div class="cat-row">
+            <Flyout Trigger="@("Open Flyout")" ShowCloseButton="true">
+                <div class="cat-col">
+                    <text class="cat-card-title">Quick settings</text>
+                    <text class="cat-muted">Anchored via Primitives.Popper with collision avoidance.</text>
+                </div>
+            </Flyout>
+
+            <MenuFlyout Trigger="@("Actions menu")">
+                <MenuFlyoutItem OnClick="_ => RecordAction(ActionNewFile)">New file</MenuFlyoutItem>
+                <MenuFlyoutItem OnClick="_ => RecordAction(ActionDuplicate)">Duplicate</MenuFlyoutItem>
+                <MenuFlyoutItem OnClick="_ => RecordAction(ActionArchive)">Archive</MenuFlyoutItem>
+            </MenuFlyout>
+
+            <DialogHost Trigger="@("Open Dialog")"
+                        Title="Confirm deployment"
+                        Description="This modal traps Tab focus and restores focus to the trigger when closed."
+                        IsLightDismissEnabled="true">
+                <div class="cat-col">
+                    <text>Deploy version 0.1.0 to production targets?</text>
+                </div>
+            </DialogHost>
+
+            <AwAUI.UI.Button class="aw-button" @ref="_popupAnchor" @onclick="() => _popupOpen.Value = !_popupOpen.Value">
+                @(_popupOpen.Value ? "Hide Popup" : "Show Popup")
+            </AwAUI.UI.Button>
+            <Popup Anchor="@_popupAnchor" IsOpen="@_popupOpen.Value" IsOpenChanged="v => _popupOpen.Value = v">
+                <div class="popup-card">
+                    <text class="cat-card-title">Explicit Popup</text>
+                    <text class="cat-muted">Press Escape or click outside to dismiss.</text>
+                </div>
+            </Popup>
+
+            <ToolTip Content="@("Tooltips open on hover or keyboard focus without adding a wrapper.")">
+                <AwAUI.UI.Button class="aw-button">Hover for ToolTip</AwAUI.UI.Button>
+            </ToolTip>
+        </div>
+        @if (_lastAction.Value is { Length: > 0 } action)
+        {
+            <text class="cat-muted">Last menu action: @action</text>
+        }
+    </div>
+
+    <div class="cat-card">
+        <text class="cat-card-title">InfoBar</text>
+        <div class="cat-col">
+            <InfoBar Severity="InfoBarSeverity.Informational" Title="Info" Message="Fluent tokens automatically track system light/dark preferences." IsClosable="false" />
+            <InfoBar Severity="InfoBarSeverity.Success" Title="Build succeeded" Message="0 warnings, 0 errors across Desktop and Browser targets." IsClosable="false" />
+            <InfoBar Severity="InfoBarSeverity.Warning" Title="Heads up" Message="High contrast mode can be previewed from the sidebar Theme button." IsClosable="false" />
+        </div>
+    </div>
+</div>
+
+@code {
+    const string ActionNewFile = "New file";
+    const string ActionDuplicate = "Duplicate";
+    const string ActionArchive = "Archive";
+
+    readonly Ref<Element> _popupAnchor = new();
+    readonly State<bool> _popupOpen = new(false);
+    readonly State<string> _lastAction = new("");
+
+    void RecordAction(string action) => _lastAction.Value = action;
+}
+
+<style>
+    .popup-card {
+        padding: 12px 14px;
+        border-radius: 8px;
+        border: 1px solid var(--aw-border);
+        background-color: var(--aw-surface);
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+</style>

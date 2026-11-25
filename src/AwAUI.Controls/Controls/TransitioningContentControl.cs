@@ -13,7 +13,7 @@ namespace AwAUI.Controls;
 public sealed partial class TransitioningContentControl : ContentControl
 {
     protected override string GlobalStyleSheet => """
-        @layer aw-content-transition-defaults {
+        @layer aw-controls-defaults {
           @keyframes aw-content-enter {
             from { opacity: .75; transform: translateY(4px); }
           }

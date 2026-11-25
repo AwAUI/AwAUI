@@ -66,6 +66,17 @@ public sealed class CssPropertySyntax
     /// <summary>是否为通用语法 <c>*</c>。</summary>
     public bool IsUniversal => _components.Length == 0;
 
+    /// <summary>语法中是否有 <c>&lt;url&gt;</c> 或 <c>&lt;image&gt;</c>（<c>attr(… type())</c> 不允许，见 <see cref="AttrFunction"/>）。</summary>
+    internal bool MentionsUrl
+    {
+        get
+        {
+            foreach (var c in _components)
+                if (c.Type is DataType.Url or DataType.Image) return true;
+            return false;
+        }
+    }
+
     /// <summary>解析语法字符串；无效返回 null。</summary>
     public static CssPropertySyntax? Parse(string text)
     {

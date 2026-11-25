@@ -77,7 +77,7 @@ public sealed class ImageCache
 
     // ------------------------------------------------------------ 使用者
 
-    internal ImageEntry Acquire(ImageSource source, ReplacedElement user)
+    internal ImageEntry Acquire(ImageSource source, IImageUser user)
     {
         var key = new CacheKey(source);
         if (!_entries.TryGetValue(key, out var entry))
@@ -92,7 +92,7 @@ public sealed class ImageCache
         return entry;
     }
 
-    internal void Release(ImageEntry entry, ReplacedElement user)
+    internal void Release(ImageEntry entry, IImageUser user)
     {
         if (!entry.Users.Remove(user) || entry.Users.Count > 0) return;
         _entries.Remove(new CacheKey(entry.Source));
@@ -385,7 +385,7 @@ internal sealed class ImageEntry
 
     public readonly ImageCache Cache;
     public readonly ImageSource Source;
-    public readonly HashSet<ReplacedElement> Users = new(ElementReferenceComparer.Instance);
+    public readonly HashSet<IImageUser> Users = new(ImageUserReferenceComparer.Instance);
     public ImageLoadState State = ImageLoadState.Loading;
     public ImageContent? Content;
     public Exception? Error;
@@ -403,11 +403,21 @@ internal sealed class ImageEntry
     public long PaintedSerial;
 }
 
-internal sealed class ElementReferenceComparer : IEqualityComparer<ReplacedElement>
+/// <summary>
+/// 缓存项的使用者：替换元素（<c>img</c>）与元素的背景图层（<see cref="BackgroundImageSet"/>）。
+/// 内容变化（异步解码完成、动画换帧、重新加载）时缓存在 UI 线程上回调它。
+/// </summary>
+internal interface IImageUser
 {
-    public static readonly ElementReferenceComparer Instance = new();
+    /// <summary>内容变化：<paramref name="layout"/> 为 true 时固有尺寸可能变化。</summary>
+    void OnContentChanged(bool layout);
+}
 
-    public bool Equals(ReplacedElement? x, ReplacedElement? y) => ReferenceEquals(x, y);
+internal sealed class ImageUserReferenceComparer : IEqualityComparer<IImageUser>
+{
+    public static readonly ImageUserReferenceComparer Instance = new();
 
-    public int GetHashCode(ReplacedElement obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
+    public bool Equals(IImageUser? x, IImageUser? y) => ReferenceEquals(x, y);
+
+    public int GetHashCode(IImageUser obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
 }

@@ -39,7 +39,7 @@ public class ShadcnGoldenTests
         .s1-wide { grid-column: 1 / -1; }
         """;
 
-    static UIHarness Harness() => new(Scene, GalleryCss, Width, Height, scale: 1, appStyleSheets: true);
+    internal static UIHarness Harness(bool? newLayout = null) => new(Scene, GalleryCss, Width, Height, scale: 1, appStyleSheets: true, newLayout: newLayout);
 
     static Node Scene() => new Div
     {

@@ -34,8 +34,8 @@ public class ShadcnS2GoldenTests
         .s2-wide { grid-column: 1 / -1; }
         """;
 
-    static UIHarness Harness(bool rtl = false) =>
-        new(() => Page(rtl), GalleryCss, Width, Height, scale: 1, appStyleSheets: true);
+    internal static UIHarness Harness(bool rtl = false, bool? newLayout = null) =>
+        new(() => Page(rtl), GalleryCss, Width, Height, scale: 1, appStyleSheets: true, newLayout: newLayout);
 
     static Div Page(bool rtl)
     {

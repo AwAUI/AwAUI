@@ -346,4 +346,25 @@ public class HasSelectorTests
         Assert.Equal(PseudoStates.Hover, set.States);
         Assert.False(CascadeTestHelper.Engine(".a .b { color: red }").HasInvalidation.UsesHas);
     }
+
+    [Fact]
+    public void Universal_attribute_has_rule_does_not_flag_unrelated_elements_with_DependsOnHas()
+    {
+        // 类似控件库中的 [data-aw-popper-content-wrapper]:has(> .popup[data-state="closed"]) 进入通配桶；
+        // 不具备该属性的元素不会真正求值 :has()，因此不应被打上 DependsOnHas（避免任意增删触发整树重算）。
+        var engine = CascadeTestHelper.Engine(
+            ":where([data-wrapper]:has(> .popup[data-closed])) { pointer-events: none; }"
+            + ":has(> .x).target { color: red; }");
+        var root = new El("root").Add(
+            new El("div", null, "plain").Add(new El("span")),
+            new El("div", null, "wrapper").Attr("data-wrapper", "").Add(new El("div", null, "popup").Attr("data-closed", "")),
+            new El("div", null, "target").Add(new El("i", null, "x")));
+        var map = CascadeTestHelper.ResolveTree(engine, root);
+        Assert.Equal(ComputedStyleFlags.None, map[root].Flags & ComputedStyleFlags.DependsOnHas);
+        Assert.Equal(ComputedStyleFlags.None, map[(El)root[0]].Flags & ComputedStyleFlags.DependsOnHas);
+        Assert.Equal(ComputedStyleFlags.None, map[(El)root[0][0]].Flags & ComputedStyleFlags.DependsOnHas);
+        Assert.NotEqual(ComputedStyleFlags.None, map[(El)root[1]].Flags & ComputedStyleFlags.DependsOnHas);
+        Assert.NotEqual(ComputedStyleFlags.None, map[(El)root[2]].Flags & ComputedStyleFlags.DependsOnHas);
+        Assert.Equal("rgb(255, 0, 0)", map[(El)root[2]].GetPropertyValueText("color"));
+    }
 }

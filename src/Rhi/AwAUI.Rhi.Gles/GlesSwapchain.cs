@@ -83,8 +83,27 @@ public sealed class GlesSwapchain : GpuSwapchain
             return new GlesSwapchain(device, IntPtr.Zero, surface.Size);
         }
 
-        if (!TryChooseConfig(egl, display, configAttributes, out var config))
-            throw new GpuException("EGL has no OpenGL ES 3.0 window config for this surface.");
+        // 上下文与窗口表面必须使用同一个 EGL config（否则呈现时 eglMakeCurrent 报 EGL_BAD_MATCH）。
+        // CreateForSurface 已用窗口的配置属性创建上下文，这里直接复用；不是的话退回重新选择并明确报错。
+        IntPtr config;
+        if (device.Config != IntPtr.Zero && ConfigMatchesWindow(egl, display, device.Config, visualId))
+        {
+            config = device.Config;
+        }
+        else if (!TryChooseConfig(egl, display, configAttributes, out config))
+        {
+            // 该窗口的视觉没有对应的 ES3 窗口配置：只影响这个窗口，不是 EGL 初始化失败。
+            throw new GlesVisualMismatchException(
+                "EGL has no OpenGL ES 3.0 window config for this surface's visual (VisualID=" +
+                (visualId == IntPtr.Zero ? "unknown" : "0x" + EglConfigAttributes.ToEglInt(visualId).ToString("X", System.Globalization.CultureInfo.InvariantCulture)) + ").");
+        }
+        else if (device.Config != IntPtr.Zero && config != device.Config)
+        {
+            // 设备上下文绑定在另一个 EGL config（另一种视觉）上：同一个 EGL 设备只能服务一种视觉。
+            throw new GlesVisualMismatchException(
+                "The GLES device's EGL config does not match this window surface (the device was created for another visual). " +
+                "Create a separate device with GlesDevice.CreateForSurface(surface) for windows that need a different visual.");
+        }
 
         var eglSurface = egl.CreateWindowSurface(display, config, nativeWindow, new[] { EglConstants.EGL_NONE });
         if (eglSurface == IntPtr.Zero)
@@ -104,6 +123,15 @@ public sealed class GlesSwapchain : GpuSwapchain
             throw new NotSupportedException(
                 $"The {platform} surface uses a native display that differs from the device's EGL display. " +
                 "Create the device with GlesDevice.CreateForSurface(surface) (or the same native display) so the context is shared.");
+    }
+
+    /// <summary>设备的 config 是否能用于这个窗口（支持 EGL_WINDOW_BIT，且视觉与 X11 <c>VisualID</c> 匹配）。</summary>
+    static bool ConfigMatchesWindow(EglApi egl, IntPtr display, IntPtr config, IntPtr visualId)
+    {
+        if (egl.GetConfigAttrib is null) return true;
+        return GlesWindowConfig.IsCompatible(
+            name => egl.GetConfigAttrib(display, config, name, out int value) != 0 ? value : (int?)null,
+            visualId);
     }
 
     static bool TryChooseConfig(EglApi egl, IntPtr display, int[] attributes, out IntPtr config)
@@ -156,6 +184,36 @@ public sealed class GlesSwapchain : GpuSwapchain
     /// <summary>本帧取得、尚未呈现的纹理；呈现前为 null。</summary>
     internal GlesTexture? CurrentTexture => _texture;
 
+    /// <summary>
+    /// 诊断：为 true 时每次呈现都读回窗口默认帧缓冲的内容（上屏 blit 之后、<c>eglSwapBuffers</c> 之前），
+    /// <see cref="ReadPresentedFrame"/> 因此可以读回最近实际呈现到窗口的那一帧（已包含 y 翻转）。
+    /// 与 Metal 的 <c>CapturePresentedFrames</c> 语义一致（多一次整帧 <c>glReadPixels</c>）。默认关闭。
+    /// </summary>
+    internal bool CapturePresentedFrames { get; set; }
+
+    GpuReadback? _capture;
+
+    /// <summary>替换捕获的呈现帧（由命令列表在提交时调用）。</summary>
+    internal void SetCapture(GpuReadback readback)
+    {
+        _capture?.Dispose();
+        _capture = readback;
+    }
+
+    /// <summary>
+    /// 读回最近一次呈现的帧（RGBA8，预乘，行序与逻辑像素从上到下一致）；需要先打开 <see cref="CapturePresentedFrames"/>，
+    /// 还没有捕获到帧时返回 null。与 Metal 的 <c>ReadPresentedFrame</c> 相同：内容在提交呈现时已经复制到 CPU 侧缓冲，
+    /// 之后交换链纹理被下一帧覆盖也不影响返回值。
+    /// </summary>
+    internal unsafe Bitmap? ReadPresentedFrame()
+    {
+        var capture = _capture;
+        if (capture is null || capture.Size.IsEmpty) return null;
+        var bitmap = new Bitmap(capture.Size, PixelFormat.Rgba8888);
+        capture.CopyTo(new Span<byte>((void*)bitmap.Address, bitmap.RowBytes * bitmap.Height), bitmap.RowBytes);
+        return bitmap;
+    }
+
     public override void Resize(PixelSize size)
     {
         if (size == _size) return;
@@ -189,6 +247,8 @@ public sealed class GlesSwapchain : GpuSwapchain
 
     protected override void Release()
     {
+        _capture?.Dispose();
+        _capture = null;
         _texture?.Dispose();
         _texture = null;
         if (_eglSurface != IntPtr.Zero && !_device.Disposed)

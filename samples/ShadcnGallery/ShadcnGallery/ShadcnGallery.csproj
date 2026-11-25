@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Stack B（AwAUI.Shadcn + AwAUI.Tailwind + AwAUI.Icons.Lucide）平台无关 UI 核心库：
+    零 Fluent 依赖；所有示例页均为真实编译运行的 .awaui 声明式组件，同时作为嵌入资源供 Code 面板同源展示。
+  -->
+  <PropertyGroup>
+    <RootNamespace>ShadcnGallery</RootNamespace>
+    <!-- 显式关闭 AwAUI.Controls 内置标签命名空间，让 <Button>/<Slider>/<Calendar> 无歧义解析到 AwAUI.Shadcn -->
+    <AwAUIMarkupBuiltInNamespaces>none</AwAUIMarkupBuiltInNamespaces>
+    <!-- 为 Tailwind v4 Playground 生成运行时补全入口（TailwindStyles.CreateRuntime()） -->
+    <AwAUITailwindRuntime>true</AwAUITailwindRuntime>
+    <AwAUITailwindRegister>false</AwAUITailwindRegister>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Shadcn/AwAUI.Shadcn.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Tailwind/AwAUI.Tailwind.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Icons.Lucide/AwAUI.Icons.Lucide.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <AwAUITailwindStylesheet Include="Styles/playground.css" ClassName="PlaygroundTailwind" />
+    <!-- 同源源码展示：将真正编译运行的示例 .awaui 原样打包为嵌入资源 -->
+    <EmbeddedResource Include="Examples/*.awaui" LogicalName="ShadcnGallery.Examples.%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

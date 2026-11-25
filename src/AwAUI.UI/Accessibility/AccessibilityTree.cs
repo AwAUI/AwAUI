@@ -31,6 +31,7 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
     Func<AccessibilityActionRequest, bool>? _bridgeHandler;
     Func<AccessibilitySnapshot>? _bridgeSnapshotFactory;
     long _lastPushTicks;
+    bool _pushPending;
 
     /// <summary>
     /// 有活动指针（拖动、触摸）时两次语义树推送之间的最小间隔。拖动期间每帧都会标脏，
@@ -44,6 +45,7 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
         root.AddObserver(this);
         root.FocusManager.FocusChanged += _ => Invalidate();
         root.LayoutCompleted += OnLayoutCompleted;
+        root.Input.ActivePointersChanged += OnActivePointersChanged;
     }
 
     /// <summary>语义树的根节点。读取时按需构建。</summary>
@@ -199,11 +201,30 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
         long now = Stopwatch.GetTimestamp();
         if (_root.Input.HasActivePointers && MinimumPushInterval > TimeSpan.Zero && _lastPushTicks != 0
             && now - _lastPushTicks < (long)(MinimumPushInterval.TotalSeconds * Stopwatch.Frequency))
+        {
+            _pushPending = true;
             return;
+        }
         Invalidate();
         EnsureBuilt();
         _bridge.Update(BuildSnapshotCore());
         _lastPushTicks = now;
+        _pushPending = false;
+    }
+
+    /// <summary>
+    /// 指针全部抬起 / 取消时安排一次收尾更新：指针抬起不一定改变任何元素，不能只等下一帧的
+    /// LayoutCompleted；但抬起同一次派发里还会更新悬停 / <c>:active</c>，所以要放到下一帧再构建。
+    /// </summary>
+    void OnActivePointersChanged()
+    {
+        if (!_pushPending || _bridge is null || _root.Input.HasActivePointers) return;
+        if (!_bridge.NeedsUpdates)
+        {
+            _pushPending = false;
+            return;
+        }
+        _root.RequestFrame();
     }
 
     /// <summary>

@@ -1,0 +1,78 @@
+<div class="ws-page">
+    <div class="ws-page-head">
+        <div class="ws-col">
+            <text class="ws-page-title">Dashboard</text>
+            <text class="ws-page-sub">Live overview across Desktop (Win32 / macOS / X11) and WebAssembly targets.</text>
+        </div>
+        <Button id="dash-open-projects" @onclick="() => OnOpenProjects?.Invoke()">Manage projects</Button>
+    </div>
+
+    <div class="ws-grid-4">
+        <MetricCard Label="Active Projects" Value="@Projects.Count.ToString()" Delta="+2 this sprint" Note="Tracked in workspace" />
+        <MetricCard Label="Avg Completion" Value="@(AvgProgress + "%")" Delta="+6%" Note="Across active tracks" />
+        <MetricCard Label="Platforms" Value="4" Delta="Win · Mac · X11 · Web" Note="Single .awaui codebase" />
+        <MetricCard Label="Diagnostics" Value="0" Delta="Healthy" Note="Zero CSS / markup errors" />
+    </div>
+
+    <div class="ws-grid-2">
+        <Card>
+            <CardHeader>
+                <CardTitle>Weekly Throughput</CardTitle>
+                <CardDescription>Merged PRs and verified test runs per day.</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <Chart Kind="ChartKind.Bar" Labels="@Days" Series="@Series" Height="220" />
+            </CardContent>
+        </Card>
+
+        <Card>
+            <CardHeader>
+                <CardTitle>Active Tracks</CardTitle>
+                <CardDescription>Latest status from your project portfolio.</CardDescription>
+            </CardHeader>
+            <CardContent Class="ws-col">
+                @foreach (var p in Projects.Take(4))
+                {
+                    <div class="dash-item" @key="p.Id">
+                        <div class="ws-col">
+                            <text class="dash-item-name">@p.Name</text>
+                            <text class="ws-muted">@p.Owner · @p.Target</text>
+                        </div>
+                        <Badge Variant="BadgeVariant.Outline">@p.Status (@p.Progress%)</Badge>
+                    </div>
+                }
+            </CardContent>
+        </Card>
+    </div>
+</div>
+
+@code {
+    static readonly string[] Days = ["Mon", "Tue", "Wed", "Thu", "Fri"];
+    static readonly IReadOnlyList<ChartSeries> Series =
+    [
+        new("Completed", [12, 19, 15, 24, 21]),
+        new("Verified", [10, 17, 14, 22, 20]),
+    ];
+
+    public IReadOnlyList<ProjectRecord> Projects { get; set; } = Array.Empty<ProjectRecord>();
+    public Action? OnOpenProjects { get; set; }
+
+    int AvgProgress => Projects.Count == 0 ? 0 : (int)Math.Round(Projects.Average(p => p.Progress));
+}
+
+<style>
+    .dash-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+    }
+
+    .dash-item-name {
+        font-size: 14px;
+        font-weight: 600;
+    }
+</style>

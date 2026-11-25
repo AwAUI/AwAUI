@@ -1,0 +1,36 @@
+.tb-bar {
+    height: 40px;
+    flex-shrink: 0;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid var(--border);
+    background-color: var(--card);
+    user-select: none;
+}
+
+.tb-brand, .tb-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.tb-logo {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background-color: var(--primary);
+    color: var(--primary-foreground);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.tb-title {
+    font-size: 13px;
+    font-weight: 600;
+}

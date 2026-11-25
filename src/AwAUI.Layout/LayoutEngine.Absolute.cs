@@ -68,7 +68,8 @@ public sealed partial class LayoutEngine
         if (n._escValid) return;
         RuntimeHelpers.EnsureSufficientExecutionStack();
         bool abs = false, fix = false;
-        if (n.Measure is null)
+        // 叶子的子节点不参与布局；行内内容节点的子节点（原子行内盒）参与，其中的绝对定位后代可能越过它们寻找包含块
+        if (n.Measure is null || IsInlineContent(n))
         {
             var list = RentList();
             CollectChildren(n, list, false);

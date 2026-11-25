@@ -66,12 +66,15 @@ public partial class ImageDrawTests
         return d;
     }
 
-    /// <summary>一张 40×40 的图片，内容盒在 (10, 10)，背景黑色（留白处可见）。页面白色。</summary>
+    /// <summary>
+    /// 一张 40×40 的图片，内容盒在 (10, 10)，背景黑色（留白处可见）。页面白色。不带默认样式表时 div 的 display 是初始值 inline，
+    /// 所以外层写明 block（开启行内格式化时 inline 元素的纵向内边距不推开其中的块级子元素，design/27）。
+    /// </summary>
     static Bitmap RenderFit(Bitmap bitmap, string style, float scale = 1)
     {
         var h = new PipelineHarness(new Div
         {
-            Style = "padding: 10px",
+            Style = "display: block; padding: 10px",
             Children = [new Image { Id = "img", Source = ImageSource.FromBitmap(bitmap), Style = "display: block; width: 40px; height: 40px; background-color: #000; " + style }],
         }, width: 80, height: 70, scale: scale, defaultSheet: false);
         return h.Render();
@@ -114,7 +117,7 @@ public partial class ImageDrawTests
         using var src = Columns();
         var h = new PipelineHarness(new Div
         {
-            Style = "padding: 10px",
+            Style = "display: block; padding: 10px",
             Children = [new Image { Id = "img", Source = ImageSource.FromBitmap(src), Style = "display: block; width: 40px; height: 40px; object-fit: cover; image-rendering: pixelated" }],
         }, width: 80, height: 70, defaultSheet: false);
         using var bmp = h.Render();
@@ -254,7 +257,7 @@ public partial class ImageDrawTests
         using var src = Make(4, 4, (_, _) => ((byte)0, (byte)0, (byte)255));
         var h = new PipelineHarness(new Div
         {
-            Style = "padding: 10px",
+            Style = "display: block; padding: 10px",
             Children = [new Image { Id = "img", Source = ImageSource.FromBitmap(src), Style = "display: block; width: 20px; height: 20px; padding: 10px; border-radius: 10px" }],
         }, width: 80, height: 70, defaultSheet: false);
         var ops = FrameWalker.Ops(h.Pipeline.Frame);
@@ -285,7 +288,7 @@ public partial class ImageDrawTests
             + "<image x='10' width='10' height='10' href='data:image/png;base64,AAAA'/></svg>";
         var h = new PipelineHarness(new Div
         {
-            Style = "padding: 10px",
+            Style = "display: block; padding: 10px",
             Children = [new Image { Id = "img", Source = ImageSource.FromBytes(System.Text.Encoding.UTF8.GetBytes(svg)), Style = "display: block" }],
         }, width: 60, height: 60, defaultSheet: false);
         Assert.Equal(ImageLoadState.Ready, ((ImageElement)h.El("img")).LoadState);

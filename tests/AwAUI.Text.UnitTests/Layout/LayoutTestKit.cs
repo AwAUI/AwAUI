@@ -52,25 +52,48 @@ static class Kit
 
     public sealed record RectOp(Rect Rect);
 
-    public static (List<GlyphOp> Glyphs, List<RectOp> Rects, List<DrawOp> Ops) Record(TextLayout layout, Point origin = default)
+    public static (List<GlyphOp> Glyphs, List<RectOp> Rects, List<DrawOp> Ops) Record(TextLayout layout, Point origin = default) =>
+        Record(dc => layout.Paint(dc, origin));
+
+    /// <summary>录制 <paramref name="paint"/> 画出的命令（坐标按绝对坐标累加平移）。</summary>
+    public static (List<GlyphOp> Glyphs, List<RectOp> Rects, List<DrawOp> Ops) Record(Action<DrawingContext> paint)
     {
         var dc = new DrawingContext();
-        layout.Paint(dc, origin);
+        paint(dc);
         var list = dc.Finish();
         var glyphs = new List<GlyphOp>();
         var rects = new List<RectOp>();
         var ops = new List<DrawOp>();
+        // 段落在以 origin 为原点的局部坐标中录制（Save / Translate / Restore 包住绘制命令）：这里把平移累加回去，
+        // 报告的坐标与操作序列都与 origin 无关地按绝对坐标比较
         var reader = list.GetReader();
+        var saved = new Stack<Point>();
+        var offset = default(Point);
         while (reader.MoveNext())
         {
+            switch (reader.Op)
+            {
+                case DrawOp.Save:
+                    saved.Push(offset);
+                    continue;
+                case DrawOp.Restore:
+                    offset = saved.Pop();
+                    continue;
+                case DrawOp.Translate:
+                {
+                    var t = reader.Read<TranslateCmd>();
+                    offset = new Point(offset.X + t.Dx, offset.Y + t.Dy);
+                    continue;
+                }
+            }
             ops.Add(reader.Op);
             if (reader.Op == DrawOp.DrawGlyphRun)
             {
                 var cmd = reader.Read<DrawGlyphRunCmd>();
-                glyphs.Add(new GlyphOp(reader.GetGlyphRun(cmd), cmd.Origin, cmd.Paint));
+                glyphs.Add(new GlyphOp(reader.GetGlyphRun(cmd), new Point(cmd.Origin.X + offset.X, cmd.Origin.Y + offset.Y), cmd.Paint));
             }
             else if (reader.Op == DrawOp.FillRect)
-                rects.Add(new RectOp(reader.Read<FillRectCmd>().Rect));
+                rects.Add(new RectOp(reader.Read<FillRectCmd>().Rect.Offset(offset.X, offset.Y)));
         }
         return (glyphs, rects, ops);
     }

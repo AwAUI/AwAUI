@@ -1,0 +1,100 @@
+@using AwAUI.Themes.Fluent
+
+<div class="shell">
+    <div class="card">
+        <div class="header">
+            <text class="badge">AwAUI</text>
+            <Button id="theme-toggle" @onclick="ToggleTheme">@(_dark.Value ? "Light" : "Dark")</Button>
+        </div>
+        <text class="title">Hello, AwAUI</text>
+        <text class="subtitle">Pure C# declarative UI · Standard CSS · NativeAOT ready</text>
+        <div class="actions">
+            <Button id="decrement" @onclick="() => _clicks.Value--">-</Button>
+            <text class="counter" id="count">@_clicks.Value</text>
+            <Button id="increment" IsAccent="true" @onclick="() => _clicks.Value++">+ 1</Button>
+        </div>
+    </div>
+</div>
+
+@code {
+    readonly State<int> _clicks = new(0);
+    readonly State<bool> _dark = new(false);
+
+    void ToggleTheme()
+    {
+        _dark.Value = !_dark.Value;
+        if (Root is { } root)
+            FluentTheme.SetVariant(root, _dark.Value ? FluentThemeVariant.Dark : FluentThemeVariant.Light);
+    }
+}
+
+<style global>
+    :root {
+        background-color: var(--aw-bg);
+        color: var(--aw-text);
+        font-family: var(--aw-font-family);
+        font-size: var(--aw-font-size);
+    }
+</style>
+
+<style>
+    .shell {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+    }
+
+    .card {
+        width: 360px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 24px;
+        border-radius: 12px;
+        background-color: var(--aw-surface);
+        border: 1px solid var(--aw-border);
+        box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+    }
+
+    .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+    }
+
+    .badge {
+        padding: 2px 10px;
+        border-radius: 999px;
+        background-color: var(--aw-accent);
+        color: var(--aw-accent-text);
+        font-size: 12px;
+        font-weight: 600;
+    }
+
+    .title {
+        font-size: 24px;
+        font-weight: 600;
+    }
+
+    .subtitle {
+        color: var(--aw-text-muted);
+        font-size: 13px;
+    }
+
+    .actions {
+        margin-top: 8px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+
+    .counter {
+        min-width: 48px;
+        text-align: center;
+        font-size: 20px;
+        font-weight: 600;
+    }
+</style>

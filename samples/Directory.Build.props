@@ -1,0 +1,41 @@
+<Project>
+  <!--
+    samples/ 公共 MSBuild 属性：
+    仓库内使用 ProjectReference 时，MSBuild 不会像 NuGet PackageReference 那样自动导入
+    buildTransitive/*.props|targets。本文件与 Directory.Build.targets 收拢这些仓库内胶水，
+    让每个示例的 .csproj 尽量贴近外部用户引用 NuGet 包时的简洁写法。
+  -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <!-- 默认面向 net10.0；Browser 宿主在各自 csproj 中显式设为 net10.0-browser -->
+    <TargetFramework>net10.0</TargetFramework>
+    <!-- 声明式开关：由各示例 csproj 按需开启或关闭，在 Directory.Build.targets 中生效 -->
+    <AwAUIUseMarkup>true</AwAUIUseMarkup>
+    <AwAUIUseDesktop>false</AwAUIUseDesktop>
+    <AwAUIUseFallbackFont>false</AwAUIUseFallbackFont>
+    <!-- 桌面示例收敛 GC 提交堆水线，避免大内存宿主机上托管堆膨胀至存活对象的 3 倍 -->
+    <GarbageCollectionAdaptationMode>1</GarbageCollectionAdaptationMode>
+    <!-- NativeAOT 发布开关：dotnet publish -c Release -r osx-arm64 -p:NativeAot=true -->
+    <PublishAot Condition="'$(NativeAot)' == 'true'">true</PublishAot>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' != 'net10.0-browser'">
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+  </ItemGroup>
+
+  <!-- 体积优先的 NativeAOT 预设：附加 -p:SizeOptimized=true -->
+  <PropertyGroup Condition="'$(NativeAot)' == 'true' and '$(SizeOptimized)' == 'true'">
+    <StripSymbols>true</StripSymbols>
+    <DebugType>None</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <InvariantTimezone>true</InvariantTimezone>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <StackTraceSupport>false</StackTraceSupport>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <IlcFoldIdenticalMethodBodies>all</IlcFoldIdenticalMethodBodies>
+    <IlcGenerateCompleteTypeMetadata>false</IlcGenerateCompleteTypeMetadata>
+  </PropertyGroup>
+</Project>

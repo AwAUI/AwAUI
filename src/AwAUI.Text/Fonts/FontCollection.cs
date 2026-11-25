@@ -38,6 +38,10 @@ public sealed class FontCollection : FontManager
     readonly Dictionary<string, string[]> _generic = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<(int, int, FontStyle, FontStretch, string, string), FontFace?> _fallbackCache = new();
     const int MaxFallbackCache = 4096;
+    // 匹配结果缓存：按（族名列表、字重、风格、字宽）记忆。注册字体、通用族名映射或系统字体变化时清空。
+    // 命中时只做一次哈希与字典查找，不再加迭代器、不再分配；条目数受样式数量限制。
+    readonly Dictionary<MatchKey, FontFace?> _matchCache = new();
+    const int MaxMatchCache = 1024;
     // 系统字体：族名 → 字型（首次解析后缓存）；文件路径 → 文件中的全部字型。
     // 全量索引只记录（文件、面）位置——族名从 name 表读取，字型在命中族名后才加载，
     // 否则 Windows 的 Fonts 目录（约 470 MB）会整个进入进程内存。
@@ -86,6 +90,7 @@ public sealed class FontCollection : FontManager
                 _systemIndex.Clear();
                 _systemIndexBuilt = false;
                 _fallbackCache.Clear();
+                _matchCache.Clear();
             }
         }
     }
@@ -129,6 +134,7 @@ public sealed class FontCollection : FontManager
             if (families.Length == 0) _generic.Remove(name);
             else _generic[name] = (string[])families.Clone();
             _fallbackCache.Clear();
+            _matchCache.Clear();
         }
     }
 
@@ -185,26 +191,42 @@ public sealed class FontCollection : FontManager
                 if (d.FamilyName.Length > 0 && _familySet.Add(d.FamilyName)) _familyNames.Add(d.FamilyName);
             }
             _fallbackCache.Clear();
+            _matchCache.Clear();
         }
         return new FontRegistration(source, faces, descriptors);
     }
 
     public override FontFace? Match(in FontQuery query)
     {
+        var key = new MatchKey(query);
         lock (_lock)
         {
+            // 命中时不分配、不展开族名（不产生迭代器）
+            if (_matchCache.TryGetValue(key, out var cached)) return cached;
+
+            FontFace? result = null;
             foreach (var family in ExpandFamilies(query.Families))
             {
                 if (_byFamily.TryGetValue(family, out var list) && list.Count > 0)
-                    return SelectBest(list, query)?.Face;
+                {
+                    result = SelectBest(list, query)?.Face;
+                    break;
+                }
                 // 系统字体：族名（含未映射的通用族名解析出的默认族）按需加载
                 var system = ResolveSystemFamily(family, query);
-                if (system is not null) return system.Face;
+                if (system is not null)
+                {
+                    result = system.Face;
+                    break;
+                }
             }
             // 指定的族名都不存在：退回系统默认族（与浏览器对未知 font-family 的处理一致）
-            if (_systemFonts?.DefaultFamilyName is { } defaultFamily)
-                return ResolveSystemFamily(defaultFamily, query)?.Face;
-            return null;
+            if (result is null && _systemFonts?.DefaultFamilyName is { } defaultFamily)
+                result = ResolveSystemFamily(defaultFamily, query)?.Face;
+
+            if (_matchCache.Count >= MaxMatchCache) _matchCache.Clear();
+            _matchCache[key.Detach()] = result;
+            return result;
         }
     }
 
@@ -462,6 +484,62 @@ public sealed class FontCollection : FontManager
                 foreach (var m in mapped) yield return m;
             else yield return name;
         }
+    }
+
+    /// <summary>
+    /// 字体匹配查询的缓存键：族名列表按内容比较。查找时引用调用方的列表（不分配）；
+    /// 入表前 <see cref="Detach"/> 复制一份，避免调用方之后修改列表让缓存键与自身哈希不一致。
+    /// </summary>
+    readonly struct MatchKey : IEquatable<MatchKey>
+    {
+        readonly IReadOnlyList<string> _families;
+        readonly int _hash;
+
+        public MatchKey(in FontQuery query)
+        {
+            _families = query.Families;
+            Weight = query.Weight.Value;
+            Style = query.Style;
+            Stretch = query.Stretch;
+            int h = HashCodeCompat.Combine(Weight, (int)Style, (int)Stretch);
+            h = HashCodeCompat.Combine(h, _families.Count);
+            for (int i = 0; i < _families.Count; i++)
+            {
+                var f = _families[i];
+                h = HashCodeCompat.Combine(h, f is null ? 0 : StringComparer.Ordinal.GetHashCode(f));
+            }
+            _hash = h;
+        }
+
+        MatchKey(in MatchKey key, IReadOnlyList<string> families)
+        {
+            this = key;
+            _families = families;
+        }
+
+        public int Weight { get; }
+        public FontStyle Style { get; }
+        public FontStretch Stretch { get; }
+
+        public MatchKey Detach()
+        {
+            int count = _families.Count;
+            var copy = new string[count];
+            for (int i = 0; i < count; i++) copy[i] = _families[i];
+            return new MatchKey(this, copy);
+        }
+
+        public bool Equals(MatchKey other)
+        {
+            if (_hash != other._hash || Weight != other.Weight || Style != other.Style || Stretch != other.Stretch
+                || _families.Count != other._families.Count) return false;
+            for (int i = 0; i < _families.Count; i++)
+                if (!string.Equals(_families[i], other._families[i], StringComparison.Ordinal)) return false;
+            return true;
+        }
+
+        public override bool Equals(object? obj) => obj is MatchKey key && Equals(key);
+        public override int GetHashCode() => _hash;
     }
 
     // ---------------------------------------------------------------- CSS Fonts 4 §5.2 字体匹配

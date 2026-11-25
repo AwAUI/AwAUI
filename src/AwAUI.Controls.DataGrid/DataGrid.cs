@@ -277,7 +277,6 @@ public sealed partial class DataGrid : Control
     protected override Node Build()
     {
         AttachRoot();
-        _revision++;
         UseObservableSource();
 
         var raw = ReadSource();
@@ -341,6 +340,14 @@ public sealed partial class DataGrid : Control
 
         ComputeVisibleColumns(viewportWidth, ref _builtColumnStart, ref _builtColumnEnd);
 
+        // 行与单元格组件除 Props 之外还读取网格级状态（列宽、可见列、编辑状态、列的显示模板读取的数据项……）。
+        // 只有确定这些都没变时才沿用上一次的 Revision，让 Props 未变的行跳过重建：
+        // 本次重建只由纵向可见范围变化引起（滚动），且行读取的网格级状态逐项相同。其余任何原因（属性、选择、编辑、
+        // 数据源与列变化、Refresh、响应式状态、父组件）都递增 Revision，所有可见行照旧重建。
+        bool rowInputsChanged = RowInputsChanged(rowHeight, totalWidth, rowHeaderWidth);
+        if (_fullRebuildPending || !_viewportRebuildPending || rowInputsChanged) _revision++;
+        _fullRebuildPending = _viewportRebuildPending = false;
+
         double contentHeight = headerHeight + RowCount * rowHeight;
         IReadOnlyList<VirtualItem> rows;
         if (IsVirtualized)
@@ -383,7 +390,7 @@ public sealed partial class DataGrid : Control
         {
             Role = Role.Grid,
             TabIndex = IsEnabled ? 0 : null,
-            Style = "position:relative;overflow:auto;",
+            Style = "position:relative;overflow:auto;isolation:isolate;",
             ScrollController = _scrollController,
             OnKeyDown = HandleKeyDown,
         };
@@ -404,6 +411,73 @@ public sealed partial class DataGrid : Control
         if ((GridLines & DataGridGridLines.Horizontal) != 0) className += " aw-datagrid-gridlines-horizontal";
         if ((GridLines & DataGridGridLines.Vertical) != 0) className += " aw-datagrid-gridlines-vertical";
         return Apply(grid, className);
+    }
+
+    // ---------------- 重建原因 ----------------
+
+    bool _fullRebuildPending = true, _viewportRebuildPending;
+    readonly List<double> _rowInputs = new(), _builtRowInputs = new();
+    readonly List<object?> _rowInputRefs = new(), _builtRowInputRefs = new();
+
+    /// <summary>请求完整重建（所有可见行随之重建）。网格内部的全部失效都经过这里。</summary>
+    new void Invalidate()
+    {
+        _fullRebuildPending = true;
+        base.Invalidate();
+    }
+
+    /// <summary>只因纵向可见范围变化而重建：已实现的行 Props 不变时跳过它们的重建。</summary>
+    void InvalidateViewport(bool fromLayout)
+    {
+        _viewportRebuildPending = true;
+        if (fromLayout) InvalidateFromLayout();
+        else base.Invalidate();
+    }
+
+    /// <summary>行组件构建时读取的网格级状态与上次构建相比是否变化（逐项精确比较）。</summary>
+    bool RowInputsChanged(double rowHeight, double totalWidth, double rowHeaderWidth)
+    {
+        _rowInputs.Clear();
+        _rowInputRefs.Clear();
+        _rowInputs.Add(rowHeight);
+        _rowInputs.Add(totalWidth);
+        _rowInputs.Add(rowHeaderWidth);
+        _rowInputs.Add(ShowsRowHeaders ? 1 : 0);
+        _rowInputs.Add(_builtColumnStart);
+        _rowInputs.Add(_builtColumnEnd);
+        _rowInputs.Add(_currentRow);
+        _rowInputs.Add(_currentColumn);
+        _rowInputs.Add(_isEditing ? 1 : 0);
+        _rowInputs.Add(_editRow);
+        _rowInputs.Add(_editColumn);
+        _rowInputs.Add(_editInvalid ? 1 : 0);
+        _rowInputs.Add(IsReadOnly ? 1 : 0);
+        _rowInputs.Add(IsEnabled ? 1 : 0);
+        foreach (var w in _columnWidths) _rowInputs.Add(w);
+        foreach (var o in _columnOffsets) _rowInputs.Add(o);
+        foreach (var c in _columns) _rowInputRefs.Add(c);
+        bool changed = !Same(_rowInputs, _builtRowInputs) || !SameRefs(_rowInputRefs, _builtRowInputRefs);
+        _builtRowInputs.Clear();
+        _builtRowInputs.AddRange(_rowInputs);
+        _builtRowInputRefs.Clear();
+        _builtRowInputRefs.AddRange(_rowInputRefs);
+        return changed;
+
+        static bool Same(List<double> a, List<double> b)
+        {
+            if (a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+                if (!a[i].Equals(b[i])) return false;
+            return true;
+        }
+
+        static bool SameRefs(List<object?> a, List<object?> b)
+        {
+            if (a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+                if (!ReferenceEquals(a[i], b[i])) return false;
+            return true;
+        }
     }
 
     bool ShowsColumnHeaders => HeadersVisibility == DataGridHeadersVisibility.Column || HeadersVisibility == DataGridHeadersVisibility.All;
@@ -798,7 +872,9 @@ public sealed partial class DataGrid : Control
             changed = after.StartIndex != _builtRange.StartIndex || after.EndIndex != _builtRange.EndIndex
                 || after.OverscanStartIndex != _builtRange.OverscanStartIndex || after.OverscanEndIndex != _builtRange.OverscanEndIndex;
         }
-        if (changed || VisibleColumnsChanged()) Invalidate();
+        // 可见列变化：行的子单元格集合变了，完整重建；只有纵向范围变化：已实现的行可以跳过
+        if (VisibleColumnsChanged()) Invalidate();
+        else if (changed) InvalidateViewport(fromLayout: false);
     }
 
     void OnLayoutCompleted(UIRoot root)
@@ -819,7 +895,8 @@ public sealed partial class DataGrid : Control
             if (before.StartIndex != after.StartIndex || before.EndIndex != after.EndIndex
                 || before.OverscanStartIndex != after.OverscanStartIndex || before.OverscanEndIndex != after.OverscanEndIndex)
             {
-                InvalidateFromLayout();
+                if (VisibleColumnsChanged()) InvalidateFromLayout();
+                else InvalidateViewport(fromLayout: true);
                 return;
             }
         }
@@ -839,6 +916,11 @@ public sealed partial class DataGrid : Control
     {
         if (_root is not null) _root.LayoutCompleted -= OnLayoutCompleted;
         _root = null;
+        for (int i = 0; i < _columns.Count; i++)
+        {
+            if (ReferenceEquals(_columns[i].Owner, this)) _columns[i].Owner = null;
+        }
+        _columns.Clear();
         base.OnUnmount();
     }
 

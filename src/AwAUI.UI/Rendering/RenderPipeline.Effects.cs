@@ -216,8 +216,11 @@ public sealed partial class RenderPipeline
         if (r.Width <= 0 && r.Height <= 0) return r;
         float slack = 4f / Math.Max(0.25f, _scale) + 1;
         float l = 0, t = 0, ri = 0, bo = 0;
-        foreach (var op in f.Operations)
+        // 按下标遍历：foreach 经 IReadOnlyList 接口会装箱枚举器（墨迹计算每帧都要调用）
+        var ops = f.Operations;
+        for (int i = 0; i < ops.Count; i++)
         {
+            var op = ops[i];
             if (op.Kind == FilterKind.ColorMatrix) continue;
             float ex = op.StdDeviationX > 0 ? 4 * op.StdDeviationX + slack : 0;
             float ey = op.StdDeviationY > 0 ? 4 * op.StdDeviationY + slack : 0;
@@ -246,7 +249,8 @@ public sealed partial class RenderPipeline
         EnsureEffects(b);
         if (!b.HasEffects)
         {
-            b.Ink = contentInk;
+            // 行内元素图层组中的原子行内盒：按组的滤镜外扩（RenderPipeline.InlineEffects.cs；没有这样的盒时不查表）
+            b.Ink = _inlineFilterAtomics.Count > 0 ? InflateForInlineGroups(b, contentInk) : contentInk;
             return;
         }
         if (b.EffectsInvisible)
@@ -257,6 +261,7 @@ public sealed partial class RenderPipeline
         var r = contentInk;
         if (b.Filter is { } f) r = InflateForFilter(f, r);
         if (b.HasTransform && (r.Width > 0 || r.Height > 0)) r = r.TransformBounds(b.Transform);
+        if (_inlineFilterAtomics.Count > 0) r = InflateForInlineGroups(b, r);
         if (!r.IsFinite) r = Rect.FromLTRB(-1e7f, -1e7f, 1e7f, 1e7f);
         b.Ink = r;
     }
@@ -473,6 +478,8 @@ public sealed partial class RenderPipeline
         if (!ctx.HasEffects) return true;
         if (ctx.EffectsInvisible) return false;
         var s = ctx.Style!;
+        // 变换矩阵、裁剪路径与背景滤镜的形状都按绝对坐标录制在外层单元里（见 RenderBox.CacheAbsoluteContent）
+        if (ctx.HasTransform || ctx.ClipPath is not null || ctx.BackdropFilter is not null) _absoluteContentSerial++;
         if (ctx.HasTransform)
         {
             _transformDepth++;
@@ -575,7 +582,10 @@ public sealed partial class RenderPipeline
         if (!_incremental || old is null || e.Parent is null || !box.HasBox || box.Kind is BoxKind.Inline or BoxKind.AnonymousText) return false;
         if (!CompositeOnlyChange(old, next)) return false;
         DamageBox(box);
-        if (e.Parent.Render is { } pb) InvalidateCache(pb);
+        // 合成进父盒的录制单元：块中行内的块级盒的父元素是行内元素（没有盒），要作废最近的有盒的祖先
+        var parent = e.Parent;
+        while (parent?.Render is { Kind: BoxKind.Inline }) parent = parent.Parent;
+        if (parent?.Render is { } pb) InvalidateCache(pb);
         _compositeChanged.Add(box);
         _scrollRepaint = true;   // 没有脏标记也要重画（与滚动的几何平移相同的机制；样式阶段在帧内，本帧就会绘制）
         return true;

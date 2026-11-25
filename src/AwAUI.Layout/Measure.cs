@@ -100,4 +100,10 @@ public abstract class LayoutMeasure
     /// <paramref name="contentSize"/> 是最终内容盒尺寸。
     /// </summary>
     public virtual float GetBaseline(LayoutNode node, Size contentSize) => float.NaN;
+
+    /// <summary>
+    /// 最后一条基线到内容盒顶部的距离（行内块的基线取其最后一个行盒的基线，CSS 2.1 §10.8.1）；没有时返回 NaN。默认与
+    /// <see cref="GetBaseline"/> 相同（单行内容）。只在引擎被要求最后基线时调用。
+    /// </summary>
+    public virtual float GetLastBaseline(LayoutNode node, Size contentSize) => GetBaseline(node, contentSize);
 }

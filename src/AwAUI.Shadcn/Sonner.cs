@@ -233,6 +233,10 @@ public sealed partial class Toaster : Component
     const string ViewportBase =
         "pointer-events-none fixed z-50 flex w-[356px] max-w-[calc(100vw-2rem)] flex-col gap-2 p-4";
 
+    // 无通知时收缩为零尺寸，保留 role="status" 活动区域与 Alt+T 快捷键聚焦能力，但不覆盖右下角滚动视口（避免阻断纯滚动像素搬移快路径）。
+    const string ViewportEmptyBase =
+        "pointer-events-none fixed z-50 flex w-0 p-0";
+
     readonly State<bool> _expanded = new(false);
     readonly Ref<Element> _ownRef = new();
 
@@ -298,7 +302,8 @@ public sealed partial class Toaster : Component
         string listClass = "relative flex w-full flex-col gap-2" +
             (ToastRow.IsBottom(Position) ? " flex-col-reverse" : "");
 
-        var attributes = DialogAttributes.ForPart("sonner-toaster", Rest, Class, ViewportBase + " " + PositionClass(Position));
+        string viewportBase = count > 0 ? ViewportBase : ViewportEmptyBase;
+        var attributes = DialogAttributes.ForPart("sonner-toaster", Rest, Class, viewportBase + " " + PositionClass(Position));
         attributes["role"] = Role.Status;
         attributes["aria-live"] = "polite";
         attributes["aria-atomic"] = "false";

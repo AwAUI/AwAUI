@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 最小桌面程序：单文件 .awaui 组件 + AwAppBuilder 组合根 + NativeAOT 支持。 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>HelloWorld</RootNamespace>
+    <AwAUIUseDesktop>true</AwAUIUseDesktop>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RepoRoot)src/AwAUI/AwAUI.csproj" />
+  </ItemGroup>
+</Project>

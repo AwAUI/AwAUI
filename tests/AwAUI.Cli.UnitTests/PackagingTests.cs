@@ -11,8 +11,12 @@ using Xunit.Abstractions;
 namespace AwAUI.Cli.UnitTests;
 
 /// <summary>
-/// 实际执行 <c>dotnet pack</c> 并解包检查 nuspec / 内容。测试串行运行（见 AssemblyInfo），
-/// 因此不会与其他打包测试并发写 obj/bin。
+/// 实际执行 <c>dotnet pack</c> 并解包检查 nuspec / 内容。
+/// <para>
+/// 两个包都没有自己的程序集（<c>IncludeBuildOutput=false</c>），打包时不构建（<c>NoBuild=true</c>）：不依赖引用项目的 Release 产物
+/// （干净的克隆里没有它们，编译元包会报 CS0006），也不与同时进行的构建争用编译器。中间文件、输出与 nuspec 都写进本测试的临时目录：
+/// 测试项目按 net10.0 / net11.0 两个测试宿主并行运行，各自的打包不会并发写仓库里的 obj/bin。子进程的隔离见 <see cref="DotnetProcess"/>。
+/// </para>
 /// </summary>
 public class PackagingTests
 {
@@ -44,9 +48,7 @@ public class PackagingTests
         string outputDirectory = Path.Combine(temp.Path, "packages");
 
         var stopwatch = Stopwatch.StartNew();
-        DotnetResult result = DotnetProcess.Run(TestRepository.Root,
-            "pack", TestRepository.TemplatesProject,
-            "--nologo", "-c", "Release", "-o", outputDirectory, "-p:IncludeSymbols=false");
+        DotnetResult result = DotnetProcess.Run(TestRepository.Root, PackArguments(TestRepository.TemplatesProject, temp.Path, outputDirectory));
         stopwatch.Stop();
         _output.WriteLine("dotnet pack templates: exit {0}, {1} ms", result.ExitCode, stopwatch.ElapsedMilliseconds);
 
@@ -72,11 +74,8 @@ public class PackagingTests
         string outputDirectory = Path.Combine(temp.Path, "packages");
 
         var stopwatch = Stopwatch.StartNew();
-        // 元包只声明依赖：不构建引用项目，避免测试顺带构建整个仓库；依赖版本来自各项目自己的 csproj。
-        DotnetResult result = DotnetProcess.Run(TestRepository.Root,
-            "pack", TestRepository.MetaProject,
-            "--nologo", "-c", "Release", "-o", outputDirectory,
-            "-p:BuildProjectReferences=false", "-p:IncludeSymbols=false");
+        // 元包只声明依赖：不构建（也就不构建引用项目），依赖版本来自各项目自己的 csproj。
+        DotnetResult result = DotnetProcess.Run(TestRepository.Root, PackArguments(TestRepository.MetaProject, temp.Path, outputDirectory));
         stopwatch.Stop();
         _output.WriteLine("dotnet pack AwAUI metapackage: exit {0}, {1} ms", result.ExitCode, stopwatch.ElapsedMilliseconds);
 
@@ -123,6 +122,20 @@ public class PackagingTests
         Assert.DoesNotContain("net48", result.Output);
         Assert.Contains("net10.0", result.Output);
         Assert.Contains("net11.0", result.Output);
+    }
+
+    /// <summary>不构建、中间文件写进临时目录的 <c>dotnet pack</c> 参数（见类注释）。</summary>
+    static string[] PackArguments(string project, string tempDirectory, string outputDirectory)
+    {
+        string intermediate = Path.Combine(tempDirectory, "obj") + Path.DirectorySeparatorChar;
+        return new[]
+        {
+            "pack", project, "--nologo", "-c", "Release", "-o", outputDirectory,
+            "-p:NoBuild=true", "-p:IncludeSymbols=false",
+            "-p:IntermediateOutputPath=" + intermediate,
+            "-p:NuspecOutputPath=" + intermediate,
+            "-p:OutputPath=" + Path.Combine(tempDirectory, "bin") + Path.DirectorySeparatorChar,
+        };
     }
 
     static string FindPackage(string directory)

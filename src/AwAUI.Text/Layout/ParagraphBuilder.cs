@@ -12,9 +12,13 @@ public sealed class ParagraphBuilder
     /// <summary>占位盒在文本中占用的字符（U+FFFC OBJECT REPLACEMENT CHARACTER）。</summary>
     public const char PlaceholderChar = '\uFFFC';
 
-    readonly ParagraphStyle _style;
+    ParagraphStyle _style;
     readonly TextEngine _engine;
     readonly List<TextStyle> _stack = new();
+    /// <summary>与 <see cref="_stack"/> 平行：该层对应的行内盒序号，普通样式为 -1。</summary>
+    readonly List<int> _stackBoxes = new();
+    readonly List<InlineBoxRun> _boxes = new();
+    int _boxSeq;
     readonly List<StyleSpan> _spans = new();
     readonly List<PlaceholderRun> _placeholders = new();
     char[] _buffer = new char[64];
@@ -26,6 +30,27 @@ public sealed class ParagraphBuilder
         _engine = engine ?? throw new ArgumentNullException(nameof(engine));
     }
 
+    /// <summary>
+    /// 清空已追加的内容（文本、样式栈、行内盒与占位盒）并换上段落样式 <paramref name="style"/>，之后与新建的构建器相同，
+    /// 但沿用内部缓冲：逐段构建大量段落的调用方（帧管线）可以只用一个构建器，不必每段分配构建器、文本缓冲与各个列表。
+    /// 已经 <see cref="Build()"/> 出的布局不引用这些缓冲，不受影响。
+    /// </summary>
+    public void Reset(ParagraphStyle style)
+    {
+        _style = style ?? throw new ArgumentNullException(nameof(style));
+        _stack.Clear();
+        _stackBoxes.Clear();
+        _boxes.Clear();
+        _boxSeq = 0;
+        _spans.Clear();
+        _placeholders.Clear();
+        _length = 0;
+        // 偶尔出现的超长段落不让缓冲长期占用内存
+        if (_buffer.Length > MaxRetainedBuffer) _buffer = new char[64];
+    }
+
+    const int MaxRetainedBuffer = 4096;
+
     /// <summary>当前样式（栈顶；栈为空时为段落的默认文本样式）。</summary>
     public TextStyle CurrentStyle => _stack.Count > 0 ? _stack[_stack.Count - 1] : _style.TextStyle;
 
@@ -35,13 +60,53 @@ public sealed class ParagraphBuilder
     /// <summary>已追加的占位盒数量。</summary>
     public int PlaceholderCount => _placeholders.Count;
 
-    /// <summary>压入样式：之后追加的文本使用它，直到对应的 <see cref="Pop"/>。</summary>
-    public void PushStyle(TextStyle style) => _stack.Add(style ?? throw new ArgumentNullException(nameof(style)));
+    /// <summary>已压入的行内盒数量（<see cref="PushStyle(TextStyle, InlineBoxEdges)"/> 的次数）。</summary>
+    public int InlineBoxCount => _boxes.Count;
 
-    /// <summary>弹出最近压入的样式。栈为空时不做任何事。</summary>
+    /// <summary>压入样式：之后追加的文本使用它，直到对应的 <see cref="Pop"/>。</summary>
+    public void PushStyle(TextStyle style)
+    {
+        _stack.Add(style ?? throw new ArgumentNullException(nameof(style)));
+        _stackBoxes.Add(-1);
+    }
+
+    /// <summary>
+    /// 压入样式并开始一个行内盒（CSS 非原子行内元素），直到对应的 <see cref="Pop"/>。<paramref name="edges"/> 是它在行内方向的起止间距：
+    /// 起始量加在盒内第一个可见字素簇之前、结束量加在最后一个之后，占据行内宽度并参与断行，但不产生断点（胶合在相邻字素簇上）；
+    /// 盒被断行拆到多行时起始量只出现在第一次出现的行、结束量只出现在最后一次出现的行（<c>box-decoration-break: slice</c>）；
+    /// 嵌套的盒在同一位置的间距叠加；没有文字的盒也按间距占位。
+    /// </summary>
+    /// <returns>行内盒的序号（从 0 起，按压入顺序），即 <see cref="TextLayout.GetInlineBoxFragments"/> 的参数。</returns>
+    public int PushStyle(TextStyle style, InlineBoxEdges edges)
+    {
+        if (style is null) throw new ArgumentNullException(nameof(style));
+        int parent = -1;
+        for (int i = _stackBoxes.Count - 1; i >= 0 && parent < 0; i--) parent = _stackBoxes[i];
+        int index = _boxes.Count;
+        _boxes.Add(new InlineBoxRun(_length, -1, edges, style, parent, index, _boxSeq++, -1));
+        _stack.Add(style);
+        _stackBoxes.Add(index);
+        return index;
+    }
+
+    /// <summary>
+    /// 改写已压入的第 <paramref name="box"/> 个行内盒的起止间距（<see cref="PushStyle(TextStyle, InlineBoxEdges)"/> 的返回值；可以已经弹出）。
+    /// 用于压入时还不知道某一侧是否真正结束的场合，例如 CSS 块中行内把行内盒拆到几个段落中时，到段尾仍未结束的盒去掉结束间距。
+    /// </summary>
+    public void SetInlineBoxEdges(int box, InlineBoxEdges edges)
+    {
+        if ((uint)box >= (uint)_boxes.Count) throw new ArgumentOutOfRangeException(nameof(box));
+        _boxes[box] = _boxes[box].WithEdges(edges);
+    }
+
+    /// <summary>弹出最近压入的样式（及其行内盒）。栈为空时不做任何事。</summary>
     public void Pop()
     {
-        if (_stack.Count > 0) _stack.RemoveAt(_stack.Count - 1);
+        if (_stack.Count == 0) return;
+        int box = _stackBoxes[_stackBoxes.Count - 1];
+        _stack.RemoveAt(_stack.Count - 1);
+        _stackBoxes.RemoveAt(_stackBoxes.Count - 1);
+        if (box >= 0) _boxes[box] = _boxes[box].Close(_length, _boxes.Count - 1, _boxSeq++);
     }
 
     public void AddText(string text) => AddText((text ?? throw new ArgumentNullException(nameof(text))).AsSpan());
@@ -81,10 +146,36 @@ public sealed class ParagraphBuilder
     }
 
     /// <summary>完成构建：分段、双向分析、字体回退与整形在此完成；断行在 <see cref="TextLayout.Layout"/> 中进行。</summary>
-    public TextLayout Build()
+    public TextLayout Build() => Build(null);
+
+    /// <summary>
+    /// 完成构建。<paramref name="previous"/> 是同一段落上一次的布局：原文、占位盒位置、行内盒与片段边界都相同、样式只有绘制属性
+    /// （颜色、前景、装饰、文字阴影）不同、占位盒只有尺寸与对齐不同时，复用它的整形结果，只换样式与占位尺寸
+    /// （返回新实例，<paramref name="previous"/> 不变）。
+    /// 字体集合发生变化（注册字体、回退变化）后不要传入旧布局：字体匹配结果不会重新计算。
+    /// </summary>
+    public TextLayout Build(TextLayout? previous)
     {
+        var boxes = SnapshotBoxes();
+        if (previous is not null
+            && TextLayout.TryRecolor(previous, _engine, _style, new ReadOnlySpan<char>(_buffer, 0, _length), _spans, _placeholders, boxes) is { } recolored)
+            return recolored;
         var text = new string(_buffer, 0, _length);
-        return new TextLayout(_engine, _style, text, _spans.ToArray(), _placeholders.ToArray());
+        return new TextLayout(_engine, _style, text, _spans.ToArray(), _placeholders.ToArray(), boxes);
+    }
+
+    /// <summary>行内盒的快照：尚未弹出的盒按从内到外的顺序在当前末尾结束（不改变构建器的状态，之后仍可继续追加）。</summary>
+    InlineBoxRun[] SnapshotBoxes()
+    {
+        if (_boxes.Count == 0) return Array.Empty<InlineBoxRun>();
+        var boxes = _boxes.ToArray();
+        int seq = _boxSeq;
+        for (int i = _stackBoxes.Count - 1; i >= 0; i--)
+        {
+            int b = _stackBoxes[i];
+            if (b >= 0) boxes[b] = boxes[b].Close(_length, boxes.Length - 1, seq++);
+        }
+        return boxes;
     }
 }
 

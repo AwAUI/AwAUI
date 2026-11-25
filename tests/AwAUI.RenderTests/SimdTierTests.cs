@@ -297,7 +297,12 @@ public class SimdTierTests
             {
                 case 0: return new Paint(new LinearGradientBrush(P(), P(), Stops(), spread, transform), mode, aa);
                 case 1: return new Paint(new RadialGradientBrush(P(), F(1, 60), Stops(), spread, transform), mode, aa);
-                case 2: return new Paint(new ConicGradientBrush(P(), F(0, 6), Stops(), transform), mode, aa);
+                case 2:
+                {
+                    // 转数区间与扩展模式（CSS 的 conic / repeating-conic）：区间端点由角度派生，不改变随机序列
+                    float a = F(0, 6);
+                    return new Paint(new ConicGradientBrush(P(), a, Stops(), spread, a / 6 - 0.4f, a / 6 + 0.1f + a / 12, transform), mode, aa);
+                }
                 default: return new Paint(C(), mode, aa);
             }
         }

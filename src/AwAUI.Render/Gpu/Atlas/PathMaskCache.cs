@@ -35,6 +35,7 @@ internal sealed class PathMaskCache
             if (e.Slot.IsValid)
             {
                 e.LastUsed = frame;
+                e.Slot.Touch(frame);
                 slot = e.Slot;
                 Hits++;
                 return true;

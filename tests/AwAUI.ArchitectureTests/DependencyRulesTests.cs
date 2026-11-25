@@ -11,9 +11,9 @@ public class DependencyRulesTests
         ["AwAUI.Foundation"] = Array.Empty<string>(),
         ["AwAUI.Graphics"] = new[] { "AwAUI.Foundation" },
         ["AwAUI.Imaging"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics" },
-        ["AwAUI.Render"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics" },
-        // design/18：场景与合成器位于 UI 与渲染后端之间；软件合成复用 Render 的光栅与后端
-        ["AwAUI.Scene"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Render" },
+        ["AwAUI.Render"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Scene" },
+        // design/18：Scene 是与后端无关的层树模型（Foundation + Graphics）；软件合成器是渲染后端实现，放在 AwAUI.Render.Compositing
+        ["AwAUI.Scene"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics" },
         ["AwAUI.Platform"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics" },
         ["AwAUI.Headless"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
         ["AwAUI.MacOS"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
@@ -24,8 +24,9 @@ public class DependencyRulesTests
         ["AwAUI.Css"] = new[] { "AwAUI.Foundation" },
         ["AwAUI.Text"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Unicode" },
         ["AwAUI.Layout"] = new[] { "AwAUI.Foundation" },
-        // design/01：UI 不引用 Render（渲染后端由应用的组合根选择）；Diagnostics 提供 DevTools 的检查接缝
-        ["AwAUI.UI"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Layout", "AwAUI.Text", "AwAUI.Diagnostics", "AwAUI.Imaging", "AwAUI.Svg" },
+        // design/01：UI 不引用 Render（渲染后端由应用的组合根选择）；Diagnostics 提供 DevTools 的检查接缝。
+        // design/18：UI 在绘制阶段产出 LayerDescription 层树（Scene 只含与后端无关的模型），呈现仍由组合根选择的后端负责。
+        ["AwAUI.UI"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Layout", "AwAUI.Text", "AwAUI.Diagnostics", "AwAUI.Imaging", "AwAUI.Svg", "AwAUI.Scene" },
         // 内嵌 DevTools 面板：用 UI 写成，只经 Diagnostics 的协议客户端访问被检查的应用；不引用 Render（后端由组合根传入）
         ["AwAUI.DevTools"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Layout", "AwAUI.Text", "AwAUI.Diagnostics", "AwAUI.UI" },
         ["AwAUI.Markup.Compiler"] = Array.Empty<string>(),
@@ -126,5 +127,35 @@ public class DependencyRulesTests
             .ToArray();
         Assert.True(unexpected.Length == 0,
             $"New public interfaces need review (prefer abstract classes): {string.Join(", ", unexpected)}");
+    }
+
+    [Fact]
+    public void Src_and_core_tests_do_not_reference_samples()
+    {
+        var root = FindRepoRoot();
+        var violations = new List<string>();
+        foreach (string area in new[] { "src", "tests" })
+        {
+            string dir = Path.Combine(root, area);
+            if (!Directory.Exists(dir)) continue;
+            foreach (string csproj in Directory.EnumerateFiles(dir, "*.csproj", SearchOption.AllDirectories))
+            {
+                string rel = Path.GetRelativePath(root, csproj).Replace('\\', '/');
+                if (rel.StartsWith("tests/AwAUI.Samples.Tests/", StringComparison.Ordinal)) continue;
+                string text = File.ReadAllText(csproj);
+                if (text.Contains("/samples/", StringComparison.OrdinalIgnoreCase)
+                    || text.Contains("\\samples\\", StringComparison.OrdinalIgnoreCase))
+                    violations.Add(rel);
+            }
+        }
+        Assert.True(violations.Count == 0,
+            "Core libraries and non-sample tests must not reference samples/: " + string.Join(", ", violations));
+    }
+
+    static string FindRepoRoot()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+            if (File.Exists(Path.Combine(dir.FullName, "AwAUI.slnx"))) return dir.FullName;
+        throw new DirectoryNotFoundException("Repository root (AwAUI.slnx) not found above " + AppContext.BaseDirectory);
     }
 }

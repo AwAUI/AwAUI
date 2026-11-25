@@ -81,15 +81,14 @@ public class PipelineGoldenTests
     static string GoldenDir([System.Runtime.CompilerServices.CallerFilePath] string file = "") =>
         Path.Combine(Path.GetDirectoryName(file)!, "Golden");
 
-    static void AssertMatches(string name, Bitmap actual, int tolerance = 2)
+    internal static void AssertMatches(string name, Bitmap actual, int tolerance = 2)
     {
         var dir = GoldenDir();
-        var path = Path.Combine(dir, name + ".png");
+        var path = GoldenVariants.PathFor(dir, name);
         var outDir = Path.Combine(AppContext.BaseDirectory, "GoldenOutput");
         if (Environment.GetEnvironmentVariable("AWAUI_UPDATE_GOLDEN") == "1")
         {
-            Directory.CreateDirectory(dir);
-            PngCodec.Save(actual, path);
+            GoldenVariants.Update(dir, name, actual, tolerance);
             return;
         }
         Directory.CreateDirectory(outDir);

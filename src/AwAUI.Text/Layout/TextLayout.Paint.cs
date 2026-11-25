@@ -9,13 +9,17 @@ public sealed partial class TextLayout
 {
     readonly struct GlyphRunOp
     {
-        public GlyphRunOp(GlyphRun run, float x, float y, Paint paint)
+        public GlyphRunOp(GlyphRun run, float x, float y, Paint paint, int seg = 0)
         {
             Run = run;
             X = x;
             Y = y;
             Paint = paint;
+            Seg = seg;
         }
+
+        /// <summary>所在的绘制段（按断点切开时，见 <see cref="SegmentOf"/>；不切开时为 0）。</summary>
+        public int Seg { get; }
 
         public GlyphRun Run { get; }
         public float X { get; }
@@ -25,7 +29,7 @@ public sealed partial class TextLayout
 
     readonly struct DecorationOp
     {
-        public DecorationOp(Rect rect, VectorPath? wave, float thickness, Paint paint, float dx = 0, float dy = 0)
+        public DecorationOp(Rect rect, VectorPath? wave, float thickness, Paint paint, float dx = 0, float dy = 0, int seg = 0)
         {
             Rect = rect;
             Wave = wave;
@@ -33,13 +37,19 @@ public sealed partial class TextLayout
             Paint = paint;
             Dx = dx;
             Dy = dy;
+            Seg = seg;
         }
+
+        /// <summary>所在的绘制段。</summary>
+        public int Seg { get; }
 
         /// <summary>绘制时的平移（阴影层；<see cref="Rect"/> 与 <see cref="Wave"/> 不含它）。</summary>
         public float Dx { get; }
         public float Dy { get; }
 
-        public DecorationOp WithShadow(float dx, float dy, Paint paint) => new(Rect, Wave, Thickness, paint, Dx + dx, Dy + dy);
+        public DecorationOp WithShadow(float dx, float dy, Paint paint) => new(Rect, Wave, Thickness, paint, Dx + dx, Dy + dy, Seg);
+
+        public DecorationOp WithSeg(int seg) => new(Rect, Wave, Thickness, Paint, Dx, Dy, seg);
 
         public Rect Rect { get; }
         /// <summary>波浪线（坐标相对布局原点）；为 null 时填充 <see cref="Rect"/>。</summary>
@@ -79,6 +89,8 @@ public sealed partial class TextLayout
         public GlyphRunOp Run { get; }
         public DecorationOp Decoration { get; }
         public bool IsRun { get; }
+
+        public int Seg => IsRun ? Run.Seg : Decoration.Seg;
     }
 
     /// <summary>
@@ -91,15 +103,133 @@ public sealed partial class TextLayout
     {
         if (dc is null) throw new ArgumentNullException(nameof(dc));
         EnsureLayout();
-        var data = _paintData ??= BuildPaintData();
+        var data = _paintData ??= BuildPaintData(null);
+        PaintOps(dc, origin, data, default, 0, colorOverride);
+    }
+
+    /// <summary>
+    /// 只绘制段落的一部分：按文本偏移 <paramref name="breaks"/>（严格递增）把字形串、装饰线与阴影切开，使任何一条绘制命令都不跨越断点，
+    /// 再只绘制「所在段的标签 <c>labels[段号]</c> 等于 <paramref name="label"/>」的命令（段号 = 不大于命令起点的断点个数，
+    /// 共 <c>breaks.Length + 1</c> 段）。各段的字形位置与整体绘制时完全相同，所以把各个标签分别绘制一次，结果与 <see cref="Paint(DrawingContext, Point, Paint?)"/>
+    /// 只在命令的先后上不同（行内元素的 opacity / filter 等需要把属于它的文字单独成组绘制）。切开的结果按断点数组的引用缓存到下一次 <see cref="Layout"/>。
+    /// 断点落在字素簇内部时按字素簇的起点归段。
+    /// </summary>
+    public void Paint(DrawingContext dc, Point origin, int[] breaks, ReadOnlySpan<int> labels, int label, Paint? colorOverride = null)
+    {
+        if (dc is null) throw new ArgumentNullException(nameof(dc));
+        if (breaks is null) throw new ArgumentNullException(nameof(breaks));
+        if (labels.Length < breaks.Length + 1) throw new ArgumentException("Expected one label per segment.", nameof(labels));
+        EnsureLayout();
+        if (!ReferenceEquals(_segmentBreaks, breaks) || _segmentPaintData is null)
+        {
+            _segmentPaintData = BuildPaintData(breaks);
+            _segmentBreaks = breaks;
+        }
+        PaintOps(dc, origin, _segmentPaintData, labels, label, colorOverride);
+    }
+
+    /// <summary>偏移 <paramref name="offset"/> 所在的绘制段：不大于它的断点个数。</summary>
+    static int SegmentOf(int[]? breaks, int offset)
+    {
+        if (breaks is null) return 0;
+        int lo = 0, hi = breaks.Length;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) >> 1;
+            if (breaks[mid] <= offset) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+    /// <param name="labels">为空时绘制全部命令；否则只绘制 <c>labels[op.Seg] == label</c> 的命令。</param>
+    static void PaintOps(DrawingContext dc, Point origin, PaintData data, ReadOnlySpan<int> labels, int label, Paint? colorOverride)
+    {
+        if (data.Runs.Length == 0 && data.Under.Length == 0 && data.Through.Length == 0 && data.Shadows.Length == 0) return;
+        // 在以 origin 为原点的局部坐标中录制：字形与装饰线的坐标只取决于排版结果，origin（通常对齐到设备像素）作为平移量进入变换。
+        // 若把 origin 加进每个坐标，同一段落在不同位置（或经由不同的录制单元平移组合）录制时，「origin + 局部坐标」的浮点舍入
+        // 随 origin 变化，落在半像素 / 1/4 像素边界上的字形会差一个设备像素（见 MatrixExtensions.PreTranslate）
+        bool translate = origin.X != 0 || origin.Y != 0;
+        if (translate)
+        {
+            dc.Save();
+            dc.Translate(origin.X, origin.Y);
+            origin = default;
+        }
+        bool all = labels.IsEmpty;
         foreach (var sh in data.Shadows)
         {
+            if (!all && labels[sh.Seg] != label) continue;
             if (sh.IsRun) dc.DrawGlyphRun(sh.Run.Run, new Point(origin.X + sh.Run.X, origin.Y + sh.Run.Y), colorOverride ?? sh.Run.Paint);
             else DrawDecoration(dc, origin, sh.Decoration);
         }
-        foreach (var d in data.Under) DrawDecoration(dc, origin, d);
-        foreach (var r in data.Runs) dc.DrawGlyphRun(r.Run, new Point(origin.X + r.X, origin.Y + r.Y), colorOverride ?? r.Paint);
-        foreach (var d in data.Through) DrawDecoration(dc, origin, d);
+        foreach (var d in data.Under)
+            if (all || labels[d.Seg] == label) DrawDecoration(dc, origin, d);
+        foreach (var r in data.Runs)
+            if (all || labels[r.Seg] == label) dc.DrawGlyphRun(r.Run, new Point(origin.X + r.X, origin.Y + r.Y), colorOverride ?? r.Paint);
+        foreach (var d in data.Through)
+            if (all || labels[d.Seg] == label) DrawDecoration(dc, origin, d);
+        if (translate) dc.Restore();
+    }
+
+    /// <summary>
+    /// 只录制字形（不含阴影与装饰线），全部用 <paramref name="paint"/> 着色：CSS <c>background-clip: text</c> 的文字遮罩。
+    /// 坐标与 <see cref="Paint(DrawingContext, Point, Paint?)"/> 完全相同（同样在以 <paramref name="origin"/> 为原点的局部坐标中录制），
+    /// 遮罩与真正的文字逐像素重合。
+    /// </summary>
+    public void PaintGlyphMask(DrawingContext dc, Point origin, Paint paint)
+    {
+        if (dc is null) throw new ArgumentNullException(nameof(dc));
+        if (paint is null) throw new ArgumentNullException(nameof(paint));
+        EnsureLayout();
+        var data = _paintData ??= BuildPaintData(null);
+        if (data.Runs.Length == 0) return;
+        bool translate = origin.X != 0 || origin.Y != 0;
+        if (translate)
+        {
+            dc.Save();
+            dc.Translate(origin.X, origin.Y);
+            origin = default;
+        }
+        foreach (var r in data.Runs) dc.DrawGlyphRun(r.Run, new Point(origin.X + r.X, origin.Y + r.Y), paint);
+        if (translate) dc.Restore();
+    }
+
+    /// <summary>
+    /// 只录制区间 <paramref name="range"/> 内的字形（按字素簇归属，与 <see cref="Paint(DrawingContext, Point, int[], ReadOnlySpan{int}, int, Paint?)"/>
+    /// 的切分相同），全部用 <paramref name="paint"/> 着色：行内元素的 <c>background-clip: text</c> 以它的文字区间为遮罩。
+    /// 字形坐标与整段绘制完全相同。切开的结果按区间缓存到下一次 <see cref="Layout"/>；区间覆盖全文时等同于不带区间的重载。
+    /// </summary>
+    public void PaintGlyphMask(DrawingContext dc, Point origin, Paint paint, TextRange range)
+    {
+        if (dc is null) throw new ArgumentNullException(nameof(dc));
+        if (paint is null) throw new ArgumentNullException(nameof(paint));
+        int start = Math.Max(0, Math.Min(range.Min, Text.Length)), end = Math.Max(0, Math.Min(range.Max, Text.Length));
+        if (start >= end) return;
+        if (start == 0 && end == Text.Length)
+        {
+            PaintGlyphMask(dc, origin, paint);
+            return;
+        }
+        EnsureLayout();
+        if (_rangeMaskData is null || _rangeMaskBreaks![0] != start || _rangeMaskBreaks[1] != end)
+        {
+            _rangeMaskBreaks = new[] { start, end };
+            _rangeMaskData = BuildPaintData(_rangeMaskBreaks);
+        }
+        var data = _rangeMaskData;
+        if (data.Runs.Length == 0) return;
+        bool translate = origin.X != 0 || origin.Y != 0;
+        if (translate)
+        {
+            dc.Save();
+            dc.Translate(origin.X, origin.Y);
+            origin = default;
+        }
+        // 断点 [start, end] 把文本分成三段：区间内是第 1 段
+        foreach (var r in data.Runs)
+            if (r.Seg == 1) dc.DrawGlyphRun(r.Run, new Point(origin.X + r.X, origin.Y + r.Y), paint);
+        if (translate) dc.Restore();
     }
 
     static void DrawDecoration(DrawingContext dc, Point origin, in DecorationOp d)
@@ -114,7 +244,8 @@ public sealed partial class TextLayout
         else dc.FillRect(d.Rect.Offset(origin.X + d.Dx, origin.Y + d.Dy), d.Paint);
     }
 
-    PaintData BuildPaintData()
+    /// <param name="breaks">绘制段的断点（见 <see cref="Paint(DrawingContext, Point, int[], ReadOnlySpan{int}, int, Paint?)"/>）；为 null 时不切开（所有命令在第 0 段）。</param>
+    PaintData BuildPaintData(int[]? breaks)
     {
         var runs = new List<GlyphRunOp>();
         var under = new List<DecorationOp>();
@@ -133,16 +264,13 @@ public sealed partial class TextLayout
                 int g = f + 1;
                 while (g < end && _frags[g].Item == item) g++;
                 int styleItem = item >= 0 ? item : line.EllipsisItem;
-                if (item >= 0 && _items[item].Placeholder >= 0)
+                if (item == TrailingEdgeItem || (item >= 0 && _items[item].Placeholder >= 0))
                 {
                     f = g;
                     continue;
                 }
 
-                glyphs.Clear();
-                positions.Clear();
                 float groupX = _frags[f].X;
-                float decoStart = float.NaN, decoEnd = float.NaN;
                 FontFace face;
                 float size;
                 GlyphRunFlags synthetic;
@@ -162,44 +290,65 @@ public sealed partial class TextLayout
                     size = run.Size;
                     synthetic = styleItem >= 0 ? _items[styleItem].Synthetic : GlyphRunFlags.None;
                 }
+                float baseline = line.Baseline - TextStyle.Sanitize(info.Style.BaselineShift, -TextStyle.MaxFontSize, TextStyle.MaxFontSize);
+                float originX = line.X + groupX;
+                var group = new RunGroup(this, runs, under, through, glyphs, positions, face, size, synthetic, info, line.X, originX, baseline);
 
                 for (int k = f; k < g; k++)
                 {
                     ref readonly var fr = ref _frags[k];
+                    if (fr.Edge != 0) continue;   // 行内盒的间距：不绘制（背景与边框由调用方按 GetInlineBoxFragments 绘制），不计入装饰线的两端
                     float x = fr.X - groupX;
-                    if (!fr.Hang)
-                    {
-                        if (float.IsNaN(decoStart)) decoStart = fr.X;
-                        decoEnd = fr.X + fr.Width;
-                    }
                     if (fr.Item < 0)
                     {
+                        // 省略号：归入它之前的命令所在的段（没有时按行尾）
+                        if (group.Seg < 0) group.Seg = SegmentOf(breaks, Math.Max(line.StartOffset, line.EndOffset - 1));
+                        if (!fr.Hang) group.ExtendDecoration(fr.X, fr.X + fr.Width);
                         AppendGlyphs(line.Ellipsis!, 0, line.Ellipsis!.Count, x, glyphs, positions);
                         continue;
                     }
                     bool rtl = (fr.Level & 1) != 0;
-                    for (int i = 0; i < fr.UnitEnd - fr.UnitStart; i++)
+                    int n = fr.UnitEnd - fr.UnitStart;
+                    int firstSeg = breaks is null || n == 0 ? Math.Max(group.Seg, 0) : SegmentOf(breaks, _units[fr.UnitStart].Start);
+                    if (breaks is null || n == 0 || firstSeg == SegmentOf(breaks, _units[fr.UnitEnd - 1].Start))
+                    {
+                        // 整个片段在同一段中（不切开时总是如此）：装饰线的两端按片段计
+                        if (group.Seg != firstSeg)
+                        {
+                            if (group.Seg >= 0) group.Flush(ref decorationBudget, ref shadowLayers);
+                            group.Seg = firstSeg;
+                        }
+                        if (!fr.Hang) group.ExtendDecoration(fr.X, fr.X + fr.Width);
+                        for (int i = 0; i < n; i++)
+                        {
+                            int u = rtl ? fr.UnitEnd - 1 - i : fr.UnitStart + i;
+                            ref readonly var unit = ref _units[u];
+                            if (_pieces[unit.Piece].Run is { } run && unit.GlyphCount > 0)
+                                AppendGlyphs(run, unit.GlyphStart, unit.GlyphCount, x, glyphs, positions);
+                            x += UnitWidth(line, u);
+                        }
+                        continue;
+                    }
+                    // 片段跨越断点：逐个单元归段，装饰线的两端按单元计
+                    for (int i = 0; i < n; i++)
                     {
                         int u = rtl ? fr.UnitEnd - 1 - i : fr.UnitStart + i;
                         ref readonly var unit = ref _units[u];
+                        int seg = SegmentOf(breaks, unit.Start);
+                        if (seg != group.Seg)
+                        {
+                            if (group.Seg >= 0) group.Flush(ref decorationBudget, ref shadowLayers);
+                            group.Seg = seg;
+                        }
+                        float w = UnitWidth(line, u);
+                        if (!fr.Hang) group.ExtendDecoration(groupX + x, groupX + x + w);
                         if (_pieces[unit.Piece].Run is { } run && unit.GlyphCount > 0)
                             AppendGlyphs(run, unit.GlyphStart, unit.GlyphCount, x, glyphs, positions);
-                        x += UnitWidth(line, u);
+                        x += w;
                     }
                 }
-
-                float baseline = line.Baseline - TextStyle.Sanitize(info.Style.BaselineShift, -TextStyle.MaxFontSize, TextStyle.MaxFontSize);
-                float originX = line.X + groupX;
-                int runIndex = runs.Count, underIndex = under.Count, throughIndex = through.Count;
-                if (glyphs.Count > 0 && size > 0)
-                    runs.Add(new GlyphRunOp(new GlyphRun(face, size, glyphs.ToArray(), positions.ToArray(), synthetic, info.Style.Variation),
-                        originX, baseline, info.Paint));
-
-                var deco = info.Style.Decoration;
-                if (deco != TextDecorationLine.None && !float.IsNaN(decoStart) && decoEnd > decoStart)
-                    AddDecorations(info, face, size, line.X + decoStart, line.X + decoEnd, baseline, under, through, ref decorationBudget);
-                if (info.Style.Shadows is { Count: > 0 } shadows)
-                    AddShadows(shadows, runs, runIndex, under, underIndex, through, throughIndex, ref shadowLayers);
+                if (group.Seg < 0) group.Seg = 0;
+                group.Flush(ref decorationBudget, ref shadowLayers);
                 f = g;
             }
         }
@@ -213,6 +362,79 @@ public sealed partial class TextLayout
             data.Shadows = all.ToArray();
         }
         return data;
+    }
+
+    /// <summary>
+    /// 构建绘制数据时的一个字形串组（同一行、同一样式项的视觉连续片段）：累积字形与装饰线的两端，<see cref="Flush"/> 时生成字形串、
+    /// 装饰线与阴影命令（标上段号 <see cref="Seg"/>）。不切开时每组只 Flush 一次。
+    /// </summary>
+    struct RunGroup
+    {
+        readonly TextLayout _owner;
+        readonly List<GlyphRunOp> _runs;
+        readonly List<DecorationOp> _under, _through;
+        readonly List<ushort> _glyphs;
+        readonly List<Point> _positions;
+        readonly FontFace _face;
+        readonly float _size, _lineX, _originX, _baseline;
+        readonly GlyphRunFlags _synthetic;
+        readonly StyleInfo _info;
+        float _decoStart, _decoEnd;
+
+        /// <summary>当前累积的命令所在的段；还没有内容时为 -1。</summary>
+        public int Seg;
+
+        public RunGroup(TextLayout owner, List<GlyphRunOp> runs, List<DecorationOp> under, List<DecorationOp> through, List<ushort> glyphs, List<Point> positions,
+            FontFace face, float size, GlyphRunFlags synthetic, StyleInfo info, float lineX, float originX, float baseline)
+        {
+            _owner = owner;
+            _runs = runs;
+            _under = under;
+            _through = through;
+            _glyphs = glyphs;
+            _positions = positions;
+            _face = face;
+            _size = size;
+            _synthetic = synthetic;
+            _info = info;
+            _lineX = lineX;
+            _originX = originX;
+            _baseline = baseline;
+            _decoStart = _decoEnd = float.NaN;
+            Seg = -1;
+            glyphs.Clear();
+            positions.Clear();
+        }
+
+        /// <summary>装饰线覆盖到 [<paramref name="x0"/>, <paramref name="x1"/>)（相对行的原点）。</summary>
+        public void ExtendDecoration(float x0, float x1)
+        {
+            if (float.IsNaN(_decoStart)) _decoStart = x0;
+            _decoEnd = x1;
+        }
+
+        public void Flush(ref int budget, ref List<ShadowOp>[]? shadowLayers)
+        {
+            int runIndex = _runs.Count, underIndex = _under.Count, throughIndex = _through.Count;
+            if (_glyphs.Count > 0 && _size > 0)
+                _runs.Add(new GlyphRunOp(new GlyphRun(_face, _size, _glyphs.ToArray(), _positions.ToArray(), _synthetic, _info.Style.Variation),
+                    _originX, _baseline, _info.Paint, Seg));
+            var deco = _info.Style.Decoration;
+            if (deco != TextDecorationLine.None && !float.IsNaN(_decoStart) && _decoEnd > _decoStart)
+            {
+                _owner.AddDecorations(_info, _face, _size, _lineX + _decoStart, _lineX + _decoEnd, _baseline, _under, _through, ref budget);
+                if (Seg != 0)
+                {
+                    for (int i = underIndex; i < _under.Count; i++) _under[i] = _under[i].WithSeg(Seg);
+                    for (int i = throughIndex; i < _through.Count; i++) _through[i] = _through[i].WithSeg(Seg);
+                }
+            }
+            if (_info.Style.Shadows is { Count: > 0 } shadows)
+                AddShadows(shadows, _runs, runIndex, _under, underIndex, _through, throughIndex, ref shadowLayers);
+            _glyphs.Clear();
+            _positions.Clear();
+            _decoStart = _decoEnd = float.NaN;
+        }
     }
 
     /// <summary>
@@ -236,12 +458,13 @@ public sealed partial class TextLayout
             for (int i = runIndex; i < runs.Count; i++)
             {
                 var r = runs[i];
-                layer.Add(new ShadowOp(new GlyphRunOp(r.Run, r.X + sh.OffsetX, r.Y + sh.OffsetY, paint)));
+                layer.Add(new ShadowOp(new GlyphRunOp(r.Run, r.X + sh.OffsetX, r.Y + sh.OffsetY, paint, r.Seg)));
             }
             for (int i = throughIndex; i < through.Count; i++) layer.Add(new ShadowOp(through[i].WithShadow(sh.OffsetX, sh.OffsetY, paint)));
         }
     }
 
+    /// <summary>单元在行中的绘制宽度：自身前进量 + 两端对齐的扩展（不含起止间距，间距是单独的片段）。</summary>
     float UnitWidth(in LineInfo line, int u)
     {
         float w = _units[u].Advance;

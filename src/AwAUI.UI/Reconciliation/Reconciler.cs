@@ -21,6 +21,10 @@ internal sealed class Reconciler
     long _stamp;
     readonly Stack<List<Element>> _elementLists = new();
     readonly Stack<List<Fiber>> _fiberLists = new();
+    // 哈希匹配用的两个字典按层租借：MatchHashed 期间不递归，但 MatchHashed 之外仍可能重入，
+    // 因此用栈而不是单个共享实例，任何嵌套深度都拿到独立的一份。
+    readonly Stack<Dictionary<MatchKey, Fiber>> _keyedPool = new();
+    readonly Stack<Dictionary<Type, int>> _ordinalPool = new();
 
     public Reconciler(UIRoot root) => _root = root;
 
@@ -144,47 +148,73 @@ internal sealed class Reconciler
 
     void MatchHashed(List<Fiber> old, NodeList? list, Node? single, int count, Fiber?[] matches, long stamp, Component? owner)
     {
-        var keyed = new Dictionary<MatchKey, Fiber>();
-        var ordinals = new Dictionary<Type, int>();
-        foreach (var f in old)
+        var keyed = RentKeyedMap();
+        var ordinals = RentOrdinalMap();
+        try
         {
-            MatchKey k;
-            if (f.Key is not null)
+            foreach (var f in old)
             {
-                k = new MatchKey(f.Type!, f.Key, -1);
+                MatchKey k;
+                if (f.Key is not null)
+                {
+                    k = new MatchKey(f.Type!, f.Key, -1);
+                }
+                else
+                {
+                    ordinals.TryGetValue(f.Type!, out int o);
+                    ordinals[f.Type!] = o + 1;
+                    k = new MatchKey(f.Type!, null, o);
+                }
+                if (!keyed.ContainsKey(k)) keyed.Add(k, f);
             }
-            else
+            ordinals.Clear();
+            for (int i = 0; i < count; i++)
             {
-                ordinals.TryGetValue(f.Type!, out int o);
-                ordinals[f.Type!] = o + 1;
-                k = new MatchKey(f.Type!, null, o);
+                var node = list is not null ? list[i] : single!;
+                var type = node.MatchType;
+                MatchKey k;
+                if (node.Key is not null)
+                {
+                    k = new MatchKey(type, node.Key, -1);
+                }
+                else
+                {
+                    ordinals.TryGetValue(type, out int o);
+                    ordinals[type] = o + 1;
+                    k = new MatchKey(type, null, o);
+                }
+                Fiber? found = null;
+                if (keyed.TryGetValue(k, out var f))
+                {
+                    if (f.Stamp == stamp) ReportDuplicateKey(type, node.Key!, owner);
+                    else found = f;
+                }
+                matches[i] = Accept(found, node, stamp);
             }
-            if (!keyed.ContainsKey(k)) keyed.Add(k, f);
         }
-        ordinals.Clear();
-        for (int i = 0; i < count; i++)
+        finally
         {
-            var node = list is not null ? list[i] : single!;
-            var type = node.MatchType;
-            MatchKey k;
-            if (node.Key is not null)
-            {
-                k = new MatchKey(type, node.Key, -1);
-            }
-            else
-            {
-                ordinals.TryGetValue(type, out int o);
-                ordinals[type] = o + 1;
-                k = new MatchKey(type, null, o);
-            }
-            Fiber? found = null;
-            if (keyed.TryGetValue(k, out var f))
-            {
-                if (f.Stamp == stamp) ReportDuplicateKey(type, node.Key!, owner);
-                else found = f;
-            }
-            matches[i] = Accept(found, node, stamp);
+            ReturnKeyedMap(keyed);
+            ReturnOrdinalMap(ordinals);
         }
+    }
+
+    Dictionary<MatchKey, Fiber> RentKeyedMap() =>
+        _keyedPool.Count > 0 ? _keyedPool.Pop() : new Dictionary<MatchKey, Fiber>();
+
+    void ReturnKeyedMap(Dictionary<MatchKey, Fiber> map)
+    {
+        map.Clear();
+        _keyedPool.Push(map);
+    }
+
+    Dictionary<Type, int> RentOrdinalMap() =>
+        _ordinalPool.Count > 0 ? _ordinalPool.Pop() : new Dictionary<Type, int>();
+
+    void ReturnOrdinalMap(Dictionary<Type, int> map)
+    {
+        map.Clear();
+        _ordinalPool.Push(map);
     }
 
     /// <summary>首次挂载的列表中查找重复的「类型 + Key」。O(n)。</summary>
@@ -730,7 +760,8 @@ internal sealed class Reconciler
                 ArrayPool<bool>.Shared.Return(keep);
                 ArrayPool<byte>.Shared.Return(kinds);
             }
-            host.MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
+            // 子元素集合变化：重录宿主的录制单元，受损区域由插入 / 移除 / 移动的子元素各自给出（见 ElementDirtyFlags.Children）
+            host.MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Layout | ElementDirtyFlags.Children);
         }
         finally
         {

@@ -33,7 +33,7 @@ public enum SplitViewPanePlacement : byte
 public sealed partial class SplitView : ContentControl
 {
     protected override string GlobalStyleSheet => """
-        @layer aw-split-view-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-split-view) {
             display: flex;
             flex-direction: column;

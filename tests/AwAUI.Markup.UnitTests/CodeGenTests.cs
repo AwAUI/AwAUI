@@ -206,20 +206,20 @@ public class CodeGenTests
         Assert.Contains(".Disabled = true;", cs);
         Assert.Contains(".ReadOnly = false;", cs);
         Assert.Contains(".Attributes[\"name\"] = \"n\";", cs);
-        Assert.Contains(".OnChange = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.InputEvent>(Changed);", cs);
-        Assert.Contains(".OnSubmit = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.SubmitEvent>(() => Go());", cs);
-        Assert.Contains(".OnClick = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PointerEvent>(Go);", cs);
-        Assert.Contains(".OnKeyDown = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.KeyEvent>(e => Key(e));", cs);
-        Assert.Contains(".OnFocusIn = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.FocusEvent>(F);", cs);
-        Assert.Contains(".OnPointerEnter = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PointerEvent>(P);", cs);
-        Assert.Contains(".OnTap = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.TapEvent>(T);", cs);
-        Assert.Contains(".OnPan = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PanEvent>(Pan);", cs);
-        Assert.Contains(".OnLongPress = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.LongPressEvent>(L);", cs);
-        Assert.Contains(".OnDoubleTap = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.DoubleTapEvent>(D);", cs);
-        Assert.Contains(".OnSwipe = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.SwipeEvent>(S);", cs);
-        Assert.Contains(".OnPinch = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PinchEvent>(Pi);", cs);
-        Assert.Contains(".OnRotate = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.RotateEvent>(Ro);", cs);
-        Assert.Contains(".OnEdgeSwipe = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.EdgeSwipeEvent>(Ed);", cs);
+        Assert.Matches(TestUtil.CachedHandler(".OnChange = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.InputEvent>(", "Changed);"), cs);
+        Assert.Matches(TestUtil.CachedHandler(".OnSubmit = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.SubmitEvent>(", "() => Go());"), cs);
+        Assert.Matches(TestUtil.CachedHandler(".OnClick = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PointerEvent>(", "Go);"), cs);
+        Assert.Matches(TestUtil.CachedHandler(".OnKeyDown = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.KeyEvent>(", "e => Key(e));"), cs);
+        Assert.Matches(TestUtil.CachedHandler(".OnFocusIn = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.FocusEvent>(", "F);"), cs);
+        Assert.Matches(TestUtil.CachedHandler(".OnPointerEnter = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PointerEvent>(", "P);"), cs);
+        Assert.Matches(TestUtil.CachedHandler(".OnTap = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.TapEvent>(", "T);"), cs);
+        Assert.Matches(TestUtil.CachedHandler(".OnPan = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PanEvent>(", "Pan);"), cs);
+        Assert.Matches(TestUtil.CachedHandler(".OnLongPress = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.LongPressEvent>(", "L);"), cs);
+        Assert.Matches(TestUtil.CachedHandler(".OnDoubleTap = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.DoubleTapEvent>(", "D);"), cs);
+        Assert.Matches(TestUtil.CachedHandler(".OnSwipe = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.SwipeEvent>(", "S);"), cs);
+        Assert.Matches(TestUtil.CachedHandler(".OnPinch = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PinchEvent>(", "Pi);"), cs);
+        Assert.Matches(TestUtil.CachedHandler(".OnRotate = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.RotateEvent>(", "Ro);"), cs);
+        Assert.Matches(TestUtil.CachedHandler(".OnEdgeSwipe = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.EdgeSwipeEvent>(", "Ed);"), cs);
         // 只有行为未实现的属性报 AW4012 警告；没有错误
         Assert.False(c.HasErrors, string.Join("\n", c.Diagnostics));
         Assert.Equal(new[] { "hidden" }, c.Diagnostics.Where(d => d.Code == DiagnosticCodes.NotSupportedByRuntime).Select(d => d.Message.Split(' ')[1]));
@@ -282,8 +282,8 @@ public class CodeGenTests
             """, "S.awaui", new CSharpEmitOptions { EmitLineDirectives = false });
         Assert.False(c.HasErrors, string.Join("\n", c.Diagnostics));
         Assert.DoesNotContain(c.Diagnostics, d => d.Code == DiagnosticCodes.NotSupportedByRuntime);
-        Assert.Contains(".OnScroll = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.ScrollEvent>(S);", c.GeneratedCode);
-        Assert.Contains(".OnWheel = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.WheelEvent>(e => W(e));", c.GeneratedCode);
+        Assert.Matches(TestUtil.CachedHandler(".OnScroll = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.ScrollEvent>(", "S);"), c.GeneratedCode);
+        Assert.Matches(TestUtil.CachedHandler(".OnWheel = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.WheelEvent>(", "e => W(e));"), c.GeneratedCode);
     }
 
     [Fact]
@@ -318,7 +318,7 @@ public class CodeGenTests
         Assert.Contains(".TabIndex = 1;", cs);
         Assert.Contains("__n1.__Scope = __StyleScope;", cs);       // 元素描述类型参与作用域
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(cs, "__Scope = ")); // 组件不参与
-        Assert.Contains(".OnPick = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PointerEvent>(Go);", cs);
+        Assert.Matches(TestUtil.CachedHandler(".OnPick = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PointerEvent>(", "Go);"), cs);
         Assert.Contains(".OnRemove = Remove;", cs);                // 非事件类型的委托 Prop 直接赋值
         Assert.Contains(".Value = global::AwAUI.UI.Binding.Get(level);", cs);
         Assert.Contains(".ValueChanged = __v => global::AwAUI.UI.Binding.Set(level, __v);", cs);

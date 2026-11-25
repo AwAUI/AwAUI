@@ -25,6 +25,28 @@ public sealed class SoftwareRenderBackend : RenderBackend
     public override RenderTarget CreateOffscreenTarget(PixelSize size, double scale) => new BitmapRenderTarget(this, size, scale);
 
     internal RasterContext CreateContext() => new(ReportDegradation);
+
+    int _rasterThreads;
+
+    /// <summary>
+    /// 大面积重画（整帧、窗口缩放、大块损伤）时并行光栅的最大线程数（含渲染线程）。0（默认）为自动：处理器数，至多 4；1 为串行。
+    /// 区域按行切成条带并行重放，结果与串行逐字节相同；小区域（典型的交互重画）总是串行。
+    /// </summary>
+    public int RasterThreads
+    {
+        get => _rasterThreads;
+        set => _rasterThreads = value >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(value));
+    }
+
+    /// <summary>自动模式的线程数上限：再多时每个条带重放命令流的固定开销抵消并行的收益，还要多占工作线程。</summary>
+    internal const int MaxAutoRasterThreads = 4;
+
+    internal int EffectiveRasterThreads =>
+        s_singleThreaded ? 1 : _rasterThreads > 0 ? _rasterThreads : Math.Min(Environment.ProcessorCount, MaxAutoRasterThreads);
+
+    /// <summary>浏览器（WebAssembly）运行时：主线程不能阻塞等待工作线程，总是串行光栅。</summary>
+    static readonly bool s_singleThreaded =
+        System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Create("BROWSER"));
 }
 
 /// <summary>软件后端一帧的工作量统计（确定性，可用于测量滚动快路径的效果）。</summary>
@@ -58,12 +80,14 @@ public readonly struct SoftwareFrameStats
 /// <summary>渲染到自有位图的离屏目标。</summary>
 public sealed class BitmapRenderTarget : RenderTarget
 {
+    readonly SoftwareRenderBackend _backend;
     readonly RasterContext _context;
     Bitmap _bitmap;
     double _scale;
 
     internal BitmapRenderTarget(SoftwareRenderBackend backend, PixelSize size, double scale)
     {
+        _backend = backend;
         _context = backend.CreateContext();
         _bitmap = new Bitmap(size);
         _scale = scale;
@@ -77,6 +101,9 @@ public sealed class BitmapRenderTarget : RenderTarget
     public SoftwareFrameStats LastFrameStats => new(_context.LastFrameRasterizedPixels, _context.LastFrameWork,
         _context.LastFrameCommands, _context.LastFrameBlitCalls, _context.LastFrameBlitPixels);
 
+    /// <summary>最近一次 <see cref="Render"/> 使用的条带数（1 为串行；测试与诊断用）。</summary>
+    internal int LastFrameBands => _context.LastFrameBands;
+
     public override void Resize(PixelSize size, double scale)
     {
         _scale = scale;
@@ -85,24 +112,33 @@ public sealed class BitmapRenderTarget : RenderTarget
         _bitmap = new Bitmap(size);
     }
 
-    public override void Render(DisplayList content, in RenderOptions options) =>
+    public override void Render(DisplayList content, in RenderOptions options)
+    {
+        _context.MaxThreads = _backend.EffectiveRasterThreads;
         _context.Render(content, _bitmap, _scale, options);
+    }
 
     public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format) =>
         PixelCopy.Copy(_bitmap, rect, destination, format);
 
-    public override void Dispose() => _bitmap.Dispose();
+    public override void Dispose()
+    {
+        _bitmap.Dispose();
+        _context.ReleasePooledResources();
+    }
 }
 
 /// <summary>渲染到平台帧缓冲（锁定 → 绘制 → 提交）。</summary>
 internal sealed class FramebufferRenderTarget : RenderTarget
 {
+    readonly SoftwareRenderBackend _backend;
     readonly RasterContext _context;
     readonly NativeSurface _surface;
     readonly IFramebufferSurface _framebuffer;
 
     public FramebufferRenderTarget(SoftwareRenderBackend backend, NativeSurface surface, IFramebufferSurface framebuffer)
     {
+        _backend = backend;
         _context = backend.CreateContext();
         _surface = surface;
         _framebuffer = framebuffer;
@@ -117,6 +153,7 @@ internal sealed class FramebufferRenderTarget : RenderTarget
     {
         using var locked = _framebuffer.Lock();
         var bitmap = Bitmap.Wrap(locked.Address, locked.Size, locked.RowBytes, locked.Format);
+        _context.MaxThreads = _backend.EffectiveRasterThreads;
         _context.Render(content, bitmap, _surface.Scale, options);
     }
 
@@ -126,6 +163,7 @@ internal sealed class FramebufferRenderTarget : RenderTarget
         var bitmap = Bitmap.Wrap(locked.Address, locked.Size, locked.RowBytes, locked.Format);
         PixelCopy.Copy(bitmap, rect, destination, format);
     }
+    public override void Dispose() => _context.ReleasePooledResources();
 }
 
 internal static class PixelCopy

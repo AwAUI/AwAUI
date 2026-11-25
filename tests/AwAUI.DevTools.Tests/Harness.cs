@@ -143,6 +143,9 @@ internal sealed class Harness : IDisposable
         Settle();
     }
 
+    /// <summary>只向面板窗口分发一次指针移动（不推进帧；开销测量逐帧调用面板根的 <see cref="UIRoot.RunFrame"/>）。</summary>
+    public void MovePanelNoFrame(Point p) => Send(PanelWindow, RawPointerEventType.Move, p, PointerButtons.None, PointerButtons.None);
+
     public void LeavePanel()
     {
         Send(PanelWindow, RawPointerEventType.Leave, new Point(-1, -1), PointerButtons.None, PointerButtons.None);

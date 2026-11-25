@@ -18,6 +18,7 @@ internal sealed class FrameEncoder : IDisposable
     readonly TexturePool _pool;
     GpuTexture? _placeholder;
     GpuTexture? _dstRgba, _dstBgra;
+    long _dstRgbaLastUsed, _dstBgraLastUsed;
     GpuCommandList _commands = null!;
     GpuBufferRange _instances;
     GpuBufferRange _clipShapes;
@@ -131,8 +132,26 @@ internal sealed class FrameEncoder : IDisposable
         }
         Scan(graph.Main, mainFormat);
         foreach (var l in graph.Layers) Scan(l, GpuTextureFormat.Rgba8Unorm);
-        _dstRgba = Ensure(_dstRgba, rw, rh, GpuTextureFormat.Rgba8Unorm);
-        _dstBgra = Ensure(_dstBgra, bw, bh, GpuTextureFormat.Bgra8Unorm);
+        if (rw > 0 && rh > 0)
+        {
+            _dstRgba = Ensure(_dstRgba, rw, rh, GpuTextureFormat.Rgba8Unorm);
+            _dstRgbaLastUsed = _frame;
+        }
+        else if (_dstRgba is not null && _frame - _dstRgbaLastUsed > 120)
+        {
+            _dstRgba.Dispose();
+            _dstRgba = null;
+        }
+        if (bw > 0 && bh > 0)
+        {
+            _dstBgra = Ensure(_dstBgra, bw, bh, GpuTextureFormat.Bgra8Unorm);
+            _dstBgraLastUsed = _frame;
+        }
+        else if (_dstBgra is not null && _frame - _dstBgraLastUsed > 120)
+        {
+            _dstBgra.Dispose();
+            _dstBgra = null;
+        }
     }
 
     GpuTexture? Ensure(GpuTexture? current, int w, int h, GpuTextureFormat format)

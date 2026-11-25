@@ -1,0 +1,24 @@
+<div class="cat-page">
+    <div class="cat-card">
+        <text class="cat-card-title">DatePicker, TimePicker &amp; Calendar</text>
+        <div class="cat-grid-2">
+            <div class="cat-col">
+                <Label>Release date (DatePicker)</Label>
+                <DatePicker SelectedDate="@_date.Value" SelectedDateChanged="d => _date.Value = d" MinYear="2020" MaxYear="2035" />
+                <Label>Daily build time (TimePicker)</Label>
+                <TimePicker SelectedTime="@_time.Value" SelectedTimeChanged="t => _time.Value = t" MinuteIncrement="5" />
+                <text class="cat-muted">
+                    Selected: @(_date.Value?.ToString("yyyy-MM-dd") ?? "none") @(_time.Value?.ToString(@"hh\:mm") ?? "")
+                </text>
+            </div>
+            <div class="cat-col">
+                <Calendar SelectedDate="@_date.Value" SelectedDateChanged="d => _date.Value = d" />
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    readonly State<DateTime?> _date = new(new DateTime(2026, 11, 25));
+    readonly State<TimeSpan?> _time = new(new TimeSpan(9, 30, 0));
+}

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    参考应用（Reference Application）平台无关核心库：
+    展示 Blazor 风格 .awaui + .awaui.cs + 三层样式（.awaui.css / .awaui.global.css / <AwAUIGlobalStylesheet>）、
+    自定义标题栏（Desktop 自动启用，Browser 单视图自动退化）、多窗口协作、平台服务与完整业务交互。
+  -->
+  <PropertyGroup>
+    <RootNamespace>WorkspaceApp</RootNamespace>
+    <AwAUIMarkupBuiltInNamespaces>none</AwAUIMarkupBuiltInNamespaces>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Shadcn/AwAUI.Shadcn.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Icons.Lucide/AwAUI.Icons.Lucide.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- 第三层：项目级共享样式，自动生成 WorkspaceApp.AwAUIGlobalStyles 并在模块初始化时登记 -->
+    <AwAUIGlobalStylesheet Include="Styles/workspace.css" />
+  </ItemGroup>
+</Project>

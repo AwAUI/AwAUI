@@ -139,8 +139,11 @@ public sealed class CustomPropertyValue : CssValue
 
     public IReadOnlyList<CssComponentValue> Tokens { get; }
 
-    /// <summary>是否含 <c>var()</c> / <c>env()</c>。</summary>
+    /// <summary>是否含 <c>var()</c> / <c>env()</c> / <c>attr()</c>。</summary>
     public bool HasReferences { get; }
+
+    /// <summary>值（替换后）来自 <c>attr()</c>：不能用于产生 URL 的函数（CSS Values 5 的 attr-taint）。</summary>
+    internal bool AttrTainted { get; set; }
 
     int _weight = -1;
 
@@ -369,7 +372,7 @@ internal abstract class SpecifiedGradient : SpecifiedImage
         Repeating = repeating;
         Stops = stops;
         foreach (var s in stops)
-            if (s.Position is { IsContextDependent: true }) _contextDependent = true;
+            if (s.Position is { IsContextDependent: true } || s.Color.DependsOnColorScheme) _contextDependent = true;
     }
 
     readonly bool _contextDependent;
@@ -401,7 +404,7 @@ internal abstract class SpecifiedGradient : SpecifiedImage
         {
             var s = Stops[i];
             LengthPercentage? pos = s.Position is null ? null : s.Position.Compute(context).ToLengthPercentage();
-            result[i] = s.IsHint ? ColorStop.Hint(pos!.Value) : new ColorStop(s.Color, pos);
+            result[i] = s.IsHint ? ColorStop.Hint(pos!.Value) : new ColorStop(context.ResolveColor(s.Color), pos);
         }
         return result;
     }

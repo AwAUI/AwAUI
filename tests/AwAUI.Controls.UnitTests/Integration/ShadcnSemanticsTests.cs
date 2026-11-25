@@ -9,8 +9,8 @@ public class ShadcnSemanticsTests
 {
     static ShadcnSemanticsTests() => ShadcnTheme.Register();
 
-    static UIHarness Harness(Func<Node> render) =>
-        new(render, appStyleSheets: true, width: 640, height: 480);
+    static UIHarness Harness(Func<Node> render, bool? newLayout = null) =>
+        new(render, appStyleSheets: true, width: 640, height: 480, newLayout: newLayout);
 
     static string? A(Element e, string name) => e.GetAttribute(name);
 
@@ -175,8 +175,11 @@ public class ShadcnSemanticsTests
 
     // ------------------------------------------------------------ 表格
 
-    [Fact]
-    public void Table_uses_native_table_elements()
+    // 两种模式都用原生元素；只有表格布局关闭时 Columns 才是行网格的轨道（开启时换成 colgroup，见 TableTests）
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Table_uses_native_table_elements(bool newLayout)
     {
         var h = Harness(() => new Table
         {
@@ -194,7 +197,7 @@ public class ShadcnSemanticsTests
                 new TableFooter { Children = [new TableRow { Children = [new TableCell { Children = [new UIText("2 people")] }] }] },
                 new TableCaption { Children = [new UIText("Members")] },
             ],
-        });
+        }, newLayout);
 
         Assert.Equal("table", BySlot(h, "table").Tag);
         Assert.Equal("thead", BySlot(h, "table-header").Tag);
@@ -204,7 +207,8 @@ public class ShadcnSemanticsTests
         Assert.Equal("th", BySlot(h, "table-head").Tag);
         Assert.Equal("td", BySlot(h, "table-cell").Tag);
         Assert.Equal("caption", BySlot(h, "table-caption").Tag);
-        Assert.Contains("--aw-table-columns", A(BySlot(h, "table"), "style"));
+        if (newLayout) Assert.Equal(2, h.FindAll(e => e.Tag == "col").Count);
+        else Assert.Contains("--aw-table-columns", A(BySlot(h, "table"), "style"));
     }
 
     // ------------------------------------------------------------ 文本输入

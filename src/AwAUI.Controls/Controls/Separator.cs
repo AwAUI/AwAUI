@@ -28,7 +28,7 @@ public sealed partial class Separator : Control
 static class SeparatorStyles
 {
     internal const string StyleSheet = """
-        @layer aw-separator-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-separator) {
             flex: 0 0 auto;
             align-self: stretch;

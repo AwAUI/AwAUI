@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
 using AwAUI.Graphics;
@@ -26,10 +27,11 @@ internal static class Stroker
     /// 只按弧长推进虚线相位（O(1)）。否则巨大的虚线 / 点线边框（如 CSS 中 10⁶px 的盒子）会生成数百万段、占用数百 MB。
     /// </param>
     /// <returns>虚线是否按要求生效（超出 <see cref="MaxDashPieces"/> 时改为实线，返回 false）。</returns>
-    public static bool Stroke(List<Polyline> lines, Stroke stroke, float tolerance, PolyList output, CullRect? cull = null)
+    public static bool Stroke(IReadOnlyList<Polyline> lines, Stroke stroke, float tolerance, PolyList output, CullRect? cull = null,
+        List<Vector2>? pointsScratch = null)
     {
         bool dashed = true;
-        var pieces = lines;
+        IReadOnlyList<Polyline> pieces = lines;
         if (stroke.Dashes is { } dashes)
         {
             if (Dash(lines, dashes, stroke.DashOffset, cull) is { } d) pieces = d;
@@ -37,9 +39,11 @@ internal static class Stroker
         }
         float hw = stroke.Width * 0.5f;
         int arcBudget = MaxArcPoints;
-        var pts = new List<Vector2>();
-        foreach (var line in pieces)
+        // 逐折线复用点列表（同一时刻只有一条折线在用）
+        var pts = pointsScratch ?? new List<Vector2>();
+        for (int li = 0; li < pieces.Count; li++)
         {
+            var line = pieces[li];
             pts.Clear();
             foreach (var p in line.Points)
                 if (pts.Count == 0 || Vector2.DistanceSquared(pts[pts.Count - 1], p) > 1e-12f) pts.Add(p);
@@ -64,27 +68,44 @@ internal static class Stroker
     static void StrokeOpen(List<Vector2> p, float hw, Stroke s, float tol, PolyList o, ref int budget)
     {
         int n = p.Count;
-        var d = new Vector2[n - 1];
-        for (int i = 0; i < n - 1; i++) d[i] = Vector2.Normalize(p[i + 1] - p[i]);
+        // 方向数组逐条折线复用（池化；展开期间只有本条折线在使用）
+        var rented = ArrayPool<Vector2>.Shared.Rent(n - 1);
+        var d = rented;
+        try
+        {
+            for (int i = 0; i < n - 1; i++) d[i] = Vector2.Normalize(p[i + 1] - p[i]);
 
-        o.BeginContour();
-        o.Add(p[0] + Normal(d[0]) * hw);
-        for (int k = 1; k < n - 1; k++) Join(o, p[k], d[k - 1], d[k], hw, s, tol, ref budget);
-        Cap(o, p[n - 1], d[n - 2], hw, s.Cap, tol, ref budget);
-        for (int k = n - 2; k >= 1; k--) Join(o, p[k], -d[k], -d[k - 1], hw, s, tol, ref budget);
-        Cap(o, p[0], -d[0], hw, s.Cap, tol, ref budget);
+            o.BeginContour();
+            o.Add(p[0] + Normal(d[0]) * hw);
+            for (int k = 1; k < n - 1; k++) Join(o, p[k], d[k - 1], d[k], hw, s, tol, ref budget);
+            Cap(o, p[n - 1], d[n - 2], hw, s.Cap, tol, ref budget);
+            for (int k = n - 2; k >= 1; k--) Join(o, p[k], -d[k], -d[k - 1], hw, s, tol, ref budget);
+            Cap(o, p[0], -d[0], hw, s.Cap, tol, ref budget);
+        }
+        finally
+        {
+            ArrayPool<Vector2>.Shared.Return(rented);
+        }
     }
 
     static void StrokeClosed(List<Vector2> p, float hw, Stroke s, float tol, PolyList o, ref int budget)
     {
         int n = p.Count;
-        var d = new Vector2[n];
-        for (int i = 0; i < n; i++) d[i] = Vector2.Normalize(p[(i + 1) % n] - p[i]);
+        var rented = ArrayPool<Vector2>.Shared.Rent(n);
+        var d = rented;
+        try
+        {
+            for (int i = 0; i < n; i++) d[i] = Vector2.Normalize(p[(i + 1) % n] - p[i]);
 
-        o.BeginContour();
-        for (int k = 0; k < n; k++) Join(o, p[k], d[(k + n - 1) % n], d[k], hw, s, tol, ref budget);
-        o.BeginContour();
-        for (int k = n - 1; k >= 0; k--) Join(o, p[k], -d[k], -d[(k + n - 1) % n], hw, s, tol, ref budget);
+            o.BeginContour();
+            for (int k = 0; k < n; k++) Join(o, p[k], d[(k + n - 1) % n], d[k], hw, s, tol, ref budget);
+            o.BeginContour();
+            for (int k = n - 1; k >= 0; k--) Join(o, p[k], -d[k], -d[(k + n - 1) % n], hw, s, tol, ref budget);
+        }
+        finally
+        {
+            ArrayPool<Vector2>.Shared.Return(rented);
+        }
     }
 
     /// <summary>在顶点 p 处、沿 +法线一侧，从入射边连接到出射边。</summary>
@@ -204,7 +225,7 @@ internal static class Stroker
     /// 直接推进虚线状态（取模，O(模式长度)），所以耗时与内存只与可见的虚线段数成正比。
     /// 段数超过 <see cref="MaxDashPieces"/> 时返回 null（调用方按实线描边）。
     /// </summary>
-    internal static List<Polyline>? Dash(List<Polyline> lines, IReadOnlyList<float> pattern, float offset, CullRect? cull = null)
+    internal static List<Polyline>? Dash(IReadOnlyList<Polyline> lines, IReadOnlyList<float> pattern, float offset, CullRect? cull = null)
     {
         float total = 0;
         foreach (var d in pattern) total += d;
@@ -212,8 +233,9 @@ internal static class Stroker
         // 构造 Stroke 时模式已规范为偶数项、总长为正，所以一个周期后开 / 关状态复原
         int count = pattern.Count;
 
-        foreach (var line in lines)
+        for (int lineIndex = 0; lineIndex < lines.Count; lineIndex++)
         {
+            var line = lines[lineIndex];
             var pts = new List<Vector2>(line.Points);
             if (line.Closed && pts.Count > 1) pts.Add(pts[0]);
             if (pts.Count == 0) continue;

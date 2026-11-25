@@ -388,6 +388,97 @@ public abstract class CalcExpression : IEquatable<CalcExpression>
         public override int GetHashCode() => HashCodeCompat.Combine(Min.GetHashCode(), Value.GetHashCode(), Max.GetHashCode());
     }
 
+    /// <summary>
+    /// 常量：数、角度（度）或时间（毫秒）。只出现在含百分比的数学函数的参数中（如 <c>round(50%, 10px)</c> 之外的
+    /// <c>calc(10px * pow(sign(50% - 1px), 2))</c> 里的 2）。
+    /// </summary>
+    public sealed class Constant : CalcExpression
+    {
+        public Constant(double value, string unit)
+        {
+            Value = value;
+            Unit = unit ?? string.Empty;
+        }
+
+        public double Value { get; }
+
+        /// <summary>序列化用的单位：空（数）、<c>deg</c> 或 <c>ms</c>。</summary>
+        public string Unit { get; }
+
+        internal override double EvaluateCore(double basis) => Value;
+
+        internal override void Write(StringBuilder sb, bool top)
+        {
+            if (double.IsNaN(Value)) { sb.Append(Unit.Length == 0 ? "NaN" : "(NaN * 1" + Unit + ")"); return; }
+            if (double.IsInfinity(Value))
+            {
+                var inf = Value > 0 ? "infinity" : "-infinity";
+                sb.Append(Unit.Length == 0 ? inf : "(" + inf + " * 1" + Unit + ")");
+                return;
+            }
+            sb.Append(Num(Value)).Append(Unit);
+        }
+
+        public override bool Equals(CalcExpression? other) => other is Constant c && c.Value.Equals(Value) && c.Unit == Unit;
+        public override int GetHashCode() => HashCodeCompat.Combine(Value.GetHashCode(), Unit.GetHashCode());
+    }
+
+    /// <summary>
+    /// 数学函数（<c>round()</c>、<c>mod()</c>、<c>abs()</c>、<c>sign()</c>、三角与指数函数等，见 <see cref="CalcFunctionKind"/>）
+    /// 或依赖百分比的数值因子之积 / 倒数。参数与结果都以 px、度、毫秒或数为单位。
+    /// </summary>
+    public sealed class Function : CalcExpression
+    {
+        public Function(CalcFunctionKind kind, IReadOnlyList<CalcExpression> arguments, bool degreesArgument = false)
+        {
+            Kind = kind;
+            Arguments = arguments ?? throw new ArgumentNullException(nameof(arguments));
+            DegreesArgument = degreesArgument;
+        }
+
+        public CalcFunctionKind Kind { get; }
+
+        public IReadOnlyList<CalcExpression> Arguments { get; }
+
+        /// <summary>sin/cos/tan 的参数是角度（度）而不是弧度。</summary>
+        public bool DegreesArgument { get; }
+
+        internal override double EvaluateCore(double basis)
+        {
+            var args = new double[Arguments.Count];
+            for (int i = 0; i < args.Length; i++) args[i] = Arguments[i].EvaluateCore(basis);
+            return CalcFunctions.Evaluate(Kind, DegreesArgument, args);
+        }
+
+        internal override void Write(StringBuilder sb, bool top)
+        {
+            if (Kind is CalcFunctionKind.Multiply or CalcFunctionKind.Invert)
+            {
+                sb.Append(top ? "calc(" : "(");
+                if (Kind == CalcFunctionKind.Invert) sb.Append("1 / ");
+                for (int i = 0; i < Arguments.Count; i++)
+                {
+                    if (i > 0) sb.Append(" * ");
+                    Arguments[i].Write(sb, false);
+                }
+                sb.Append(')');
+                return;
+            }
+            CalcFunctions.WriteOpening(sb, Kind);
+            for (int i = 0; i < Arguments.Count; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                Arguments[i].Write(sb, true);
+            }
+            sb.Append(')');
+        }
+
+        public override bool Equals(CalcExpression? other)
+            => other is Function f && f.Kind == Kind && f.DegreesArgument == DegreesArgument && ListEquals(Arguments, f.Arguments);
+
+        public override int GetHashCode() => ListHash(Arguments, 16 + (int)Kind * 2 + (DegreesArgument ? 1 : 0));
+    }
+
     static string Num(double v)
     {
         double r = Math.Round(v, 4);

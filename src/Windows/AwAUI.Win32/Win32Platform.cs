@@ -20,6 +20,8 @@ public sealed unsafe class Win32Platform : PlatformBackend
     internal const uint WM_AWAUI_DRAIN = WM_APP + 1;
     /// <summary>私有消息：从其他线程请求退出消息循环。</summary>
     internal const uint WM_AWAUI_EXIT = WM_APP + 2;
+    /// <summary>私有消息：连续动画的下一帧（等 DWM 合成后请求重绘，见 <see cref="Win32Window.Paint"/>）。</summary>
+    internal const uint WM_AWAUI_FRAME = WM_APP + 4;
 
     const string WindowClassName = "AwAUIWindow";
     const string MessageClassName = "AwAUIMessageWindow";
@@ -211,6 +213,26 @@ public sealed unsafe class Win32Platform : PlatformBackend
             {
                 User32.TranslateMessage(&msg); // 由 WM_KEYDOWN 生成 WM_CHAR
                 User32.DispatchMessageW(&msg);
+                // 鼠标移动合并：拖动时每次移动都会派发指针事件并请求一帧，队列里积压的旧位置已经没有用；
+                // 只派发最后一个位置，让消息队列尽快空出来给 WM_PAINT（合成消息在队列空时才产生），
+                // 避免高频输入把绘制饿死。只合并队首连续的移动：按下 / 抬起 / 离开等消息不跳序。
+                if (msg.message == WM_MOUSEMOVE)
+                {
+                    MSG latest = default;
+                    bool any = false;
+                    while (true)
+                    {
+                        MSG next;
+                        if (User32.PeekMessageW(&next, msg.hwnd, 0, 0, PM_NOREMOVE) == 0 || next.message != WM_MOUSEMOVE) break;
+                        User32.PeekMessageW(&latest, msg.hwnd, 0, 0, PM_REMOVE);
+                        any = true;
+                    }
+                    if (any)
+                    {
+                        User32.TranslateMessage(&latest);
+                        User32.DispatchMessageW(&latest);
+                    }
+                }
             }
         }
         finally

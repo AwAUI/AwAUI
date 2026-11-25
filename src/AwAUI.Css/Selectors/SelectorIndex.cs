@@ -33,19 +33,68 @@ public sealed class SelectorIndex<T>
 
     enum BucketKind { Id, Class, Tag, Part, Universal }
 
-    static readonly IComparer<Entry> ByOrder = Comparer<Entry>.Create((a, b) => a.Order.CompareTo(b.Order));
+    static readonly Comparison<Entry> ByOrderComparison = (a, b) => a.Order.CompareTo(b.Order);
+    static readonly IComparer<Entry> ByOrder = Comparer<Entry>.Create(ByOrderComparison);
 
-    readonly Dictionary<string, List<Entry>> _ids = new(StringComparer.Ordinal);
-    readonly Dictionary<string, List<Entry>> _classes = new(StringComparer.Ordinal);
-    readonly Dictionary<string, List<Entry>> _tags = new(AsciiCase.Comparer);
-    readonly Dictionary<string, List<Entry>> _parts = new(StringComparer.Ordinal);
-    readonly List<Entry> _universal = new();
+    /// <summary>一组桶。</summary>
+    sealed class Buckets
+    {
+        public readonly Dictionary<string, List<Entry>> Ids = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, List<Entry>> Classes = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, List<Entry>> Tags = new(AsciiCase.Comparer);
+        public readonly Dictionary<string, List<Entry>> Parts = new(StringComparer.Ordinal);
+        public readonly List<Entry> Universal = new();
+
+        public void Add(BucketKind kind, string? key, Entry entry)
+        {
+            switch (kind)
+            {
+                case BucketKind.Id: AddTo(Ids, key!, entry); break;
+                case BucketKind.Class: AddTo(Classes, key!, entry); break;
+                case BucketKind.Tag: AddTo(Tags, key!, entry); break;
+                case BucketKind.Part: AddTo(Parts, key!, entry); break;
+                default: Universal.Add(entry); break;
+            }
+        }
+
+        /// <summary>追加元素可能命中的候选（未排序）。</summary>
+        public void Collect(StyleElement element, List<Entry> result)
+        {
+            if (element.Id is { } id && Ids.TryGetValue(id, out var byId)) result.AddRange(byId);
+            var classes = element.Classes;
+            if (Classes.Count > 0)
+            {
+                for (int i = 0; i < classes.Count; i++)
+                {
+                    var c = classes[i];
+                    if (IsDuplicate(classes, i)) continue;
+                    if (Classes.TryGetValue(c, out var byClass)) result.AddRange(byClass);
+                }
+            }
+            if (Tags.TryGetValue(element.Tag, out var byTag)) result.AddRange(byTag);
+            if (Parts.Count > 0)
+            {
+                var parts = element.Parts;
+                for (int i = 0; i < parts.Count; i++)
+                {
+                    if (IsDuplicate(parts, i)) continue;
+                    if (Parts.TryGetValue(parts[i], out var byPart)) result.AddRange(byPart);
+                }
+            }
+            result.AddRange(Universal);
+        }
+    }
+
+    // 主体带伪元素（::before、::placeholder…，::part() 除外）的选择器只在计算对应伪元素的样式时才可能匹配，
+    // 单独成组：计算普通元素时不再把它们当作候选（Tailwind 的预设样式里有几十个 ::-webkit-* / ::file-selector-button）。
+    readonly Buckets _normal = new();
+    readonly Buckets _pseudo = new();
 
     /// <summary>索引中的选择器数。</summary>
     public int Count { get; private set; }
 
     /// <summary>落入通配桶（每个元素都要检查）的选择器数，可用于诊断索引效率。</summary>
-    public int UniversalCount => _universal.Count;
+    public int UniversalCount => _normal.Universal.Count + _pseudo.Universal.Count;
 
     /// <summary>加入一个选择器。</summary>
     public Entry Add(ComplexSelector selector, T value)
@@ -53,14 +102,7 @@ public sealed class SelectorIndex<T>
         if (selector is null) throw new ArgumentNullException(nameof(selector));
         var entry = new Entry(selector, value, Count++);
         var (kind, key) = KeyOf(selector);
-        switch (kind)
-        {
-            case BucketKind.Id: AddTo(_ids, key!, entry); break;
-            case BucketKind.Class: AddTo(_classes, key!, entry); break;
-            case BucketKind.Tag: AddTo(_tags, key!, entry); break;
-            case BucketKind.Part: AddTo(_parts, key!, entry); break;
-            default: _universal.Add(entry); break;
-        }
+        (TargetsPseudoElement(selector) ? _pseudo : _normal).Add(kind, key, entry);
         return entry;
     }
 
@@ -76,6 +118,12 @@ public sealed class SelectorIndex<T>
         if (!map.TryGetValue(key, out var list)) map[key] = list = new List<Entry>();
         list.Add(entry);
     }
+
+    /// <summary>与 <see cref="SelectorMatcher.Matches(ComplexSelector, StyleElement, PseudoElementKind, HasMatchCache?)"/> 的伪元素判断一致。</summary>
+    static bool TargetsPseudoElement(ComplexSelector selector)
+        => selector.PseudoElement?.PseudoElement is { } pe && pe != PseudoElementKind.Part && pe != PseudoElementKind.None;
+
+    static bool TargetsPseudoElement(PseudoElementKind pseudoElement) => pseudoElement != PseudoElementKind.None;
 
     static (BucketKind, string?) KeyOf(ComplexSelector selector)
     {
@@ -95,6 +143,18 @@ public sealed class SelectorIndex<T>
                 case IdSelector id: return (BucketKind.Id, id.Id);
                 case ClassSelector c: cls ??= c.Name; break;
                 case TypeSelector t: tag ??= t.Name; break;
+                // :is(A B) / :where(A B) 只有一个参数时，匹配的元素必须匹配参数的主体 B：借用 B 的键
+                // （Tailwind 的 group-* / peer-* 变体都是这种形式）。多个参数时各自的键不同，不能只取其一。
+                case LogicalSelector { LogicalKind: LogicalKind.Is or LogicalKind.Where, Arguments.Selectors.Count: 1 } logical when depth < 8:
+                {
+                    var inner = logical.Arguments.Selectors[0];
+                    if (inner.PseudoElement is not null) break;
+                    var (k, v) = KeyOfCompound(inner.Subject, depth + 1);
+                    if (k == BucketKind.Id) return (k, v);
+                    if (k == BucketKind.Class) cls ??= v;
+                    else if (k == BucketKind.Tag) tag ??= v;
+                    break;
+                }
             }
         }
         if (cls is not null) return (BucketKind.Class, cls);
@@ -121,23 +181,30 @@ public sealed class SelectorIndex<T>
         if (element is null) throw new ArgumentNullException(nameof(element));
         if (result is null) throw new ArgumentNullException(nameof(result));
         int start = result.Count;
-        if (element.Id is { } id && _ids.TryGetValue(id, out var byId)) result.AddRange(byId);
-        var classes = element.Classes;
-        for (int i = 0; i < classes.Count; i++)
+        _normal.Collect(element, result);
+        _pseudo.Collect(element, result);
+        SortByOrder(result, start);
+    }
+
+    /// <summary>只收集能在 <paramref name="pseudoElement"/> 上匹配的组（普通元素或伪元素）的候选，按出现顺序排列。</summary>
+    internal void CollectCandidates(StyleElement element, List<Entry> result, PseudoElementKind pseudoElement)
+    {
+        int start = result.Count;
+        (TargetsPseudoElement(pseudoElement) ? _pseudo : _normal).Collect(element, result);
+        SortByOrder(result, start);
+    }
+
+    static void SortByOrder(List<Entry> result, int start)
+    {
+        if (result.Count - start > 1)
         {
-            var c = classes[i];
-            if (IsDuplicate(classes, i)) continue;
-            if (_classes.TryGetValue(c, out var byClass)) result.AddRange(byClass);
+#if NET5_0_OR_GREATER
+            // 按范围排序的 List.Sort(IComparer) 每次调用都会把 comparer.Compare 包装成新的委托；Span 排序直接用缓存的委托
+            System.Runtime.InteropServices.CollectionsMarshal.AsSpan(result).Slice(start, result.Count - start).Sort(ByOrderComparison);
+#else
+            result.Sort(start, result.Count - start, ByOrder);
+#endif
         }
-        if (_tags.TryGetValue(element.Tag, out var byTag)) result.AddRange(byTag);
-        var parts = element.Parts;
-        for (int i = 0; i < parts.Count; i++)
-        {
-            if (IsDuplicate(parts, i)) continue;
-            if (_parts.TryGetValue(parts[i], out var byPart)) result.AddRange(byPart);
-        }
-        result.AddRange(_universal);
-        if (result.Count - start > 1) result.Sort(start, result.Count - start, ByOrder);
     }
 
     /// <summary>收集与元素（或其伪元素）匹配的项，按出现顺序排列。</summary>
@@ -151,18 +218,24 @@ public sealed class SelectorIndex<T>
     public void CollectMatches(StyleElement element, List<Entry> result, PseudoElementKind pseudoElement, HasMatchCache? hasCache, out bool evaluatedHas)
     {
         int start = result.Count;
-        CollectCandidates(element, result);
+        CollectCandidates(element, result, pseudoElement);
         int write = start;
         evaluatedHas = false;
         for (int i = start; i < result.Count; i++)
         {
             var e = result[i];
+            bool matched;
             if (e.Selector.ContainsHas)
             {
-                evaluatedHas = true;
                 hasCache ??= new HasMatchCache(); // 这次收集内的候选共享一个访问预算
+                matched = SelectorMatcher.Matches(e.Selector, element, pseudoElement, hasCache, out bool hasEval);
+                if (hasEval) evaluatedHas = true;
             }
-            if (SelectorMatcher.Matches(e.Selector, element, pseudoElement, hasCache)) result[write++] = e;
+            else
+            {
+                matched = SelectorMatcher.Matches(e.Selector, element, pseudoElement, hasCache);
+            }
+            if (matched) result[write++] = e;
         }
         result.RemoveRange(write, result.Count - write);
     }

@@ -50,6 +50,10 @@ public class DiffTests
         var div = new El("div").Add(span);
         var p1 = e.Resolve(div, null);
         var c1 = e.Resolve(span, p1);
+        // 匹配结果与父样式相同：命中匹配结果缓存，直接得到同一实例
+        Assert.Same(c1, e.Resolve(span, p1));
+        // 不经缓存重新计算：新实例，但内容不变的分组共享
+        e.MatchedCacheEnabled = false;
         var c2 = e.Resolve(span, p1);
         Assert.NotSame(c1, c2);
         Assert.Same(c1.TextGroup, c2.TextGroup);

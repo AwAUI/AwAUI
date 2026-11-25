@@ -142,6 +142,8 @@ internal static class PropertyCodeGenerator
         ["Content"] = new("CssContent", "ContentParsers.Content(ref r)", "c.ComputeContent(value)", "x.ToString()", Kind.Class),
         ["Quotes"] = Pre("CssQuotes", "ContentParsers.Quotes(ref r)", "x.ToString()", Kind.Class),
         ["ListStyleType"] = Pre("CssListStyleType", "ContentParsers.ListStyleType(ref r)", "x.ToString()", Kind.Struct),
+        // counter-reset / counter-increment / counter-set：enum 字段给出 CounterParsers 中的解析器名（默认整数不同）
+        ["CounterList"] = Pre("CssCounterList", "CounterParsers.{0}(ref r)", "x.ToString()", Kind.Class),
         ["VerticalAlign"] = new("CssVerticalAlign", "TextParsers.VerticalAlign(ref r)", "c.ComputeVerticalAlign(value)", "x.ToString()", Kind.Struct),
         ["Spacing"] = new("float", "TextParsers.Spacing(ref r)", "c.ComputeSignedLength(value)", "x == 0 ? \"normal\" : ValueText.Px(x)", Kind.Operator),
         ["Length"] = new("float", "ValueParsers.SignedLength(ref r)", "c.ComputeSignedLength(value)", "ValueText.Px(x)", Kind.Operator),
@@ -166,7 +168,18 @@ internal static class PropertyCodeGenerator
         ["ScrollSnapType"] = Pre("CssScrollSnapType", "BehaviorParsers.ScrollSnapType(ref r)", "x.ToString()", Kind.Struct),
         ["ScrollSnapAlign"] = Pre("CssScrollSnapAlign", "BehaviorParsers.ScrollSnapAlign(ref r)", "x.ToString()", Kind.Struct),
         ["ScrollbarGutter"] = new("{0}", "BehaviorParsers.ScrollbarGutter(ref r)", "({0})c.Keyword(value)", "BehaviorParsers.ScrollbarGutterText(x)", Kind.Enum),
+        // ---- 背景图层（逐层列表，层数按 background-image 循环对齐） ----
+        ["BgPositionX"] = new("CssList<LengthPercentage>", "BackgroundParsers.PositionX(ref r)", "c.ComputeBackgroundPositionList(value)", "x.Join(e => e.ToString(), \"0%\")", Kind.Class),
+        ["BgPositionY"] = new("CssList<LengthPercentage>", "BackgroundParsers.PositionY(ref r)", "c.ComputeBackgroundPositionList(value)", "x.Join(e => e.ToString(), \"0%\")", Kind.Class),
+        ["BgSize"] = new("CssList<CssBackgroundSize>", "BackgroundParsers.SizeList(ref r)", "c.ComputeBackgroundSizeList(value)", "x.Join(e => e.ToString(), \"auto\")", Kind.Class),
+        ["BgRepeat"] = Pre("CssList<CssBackgroundRepeat>", "BackgroundParsers.RepeatList(ref r)", "x.Join(e => e.ToString(), \"repeat\")", Kind.Class),
         ["Raw"] = Pre("string", "RawParsers.{0}(ref r)", "x", Kind.Operator),
+        // ---- 边框图像（border-image-*） ----
+        ["Image"] = new("ImageList", "BorderImageParsers.SingleImage(ref r)", "c.ComputeImageList(value)", "x.ToString()", Kind.Class),
+        ["BorderImageSlice"] = Pre("CssBorderImageSlice", "BorderImageParsers.Slice(ref r)", "x.ToString()", Kind.Struct),
+        ["BorderImageWidth"] = new("CssBorderImageSides", "BorderImageParsers.Width(ref r)", "c.ComputeBorderImageSides(value)", "x.ToString()", Kind.Struct),
+        ["BorderImageOutset"] = new("CssBorderImageSides", "BorderImageParsers.Outset(ref r)", "c.ComputeBorderImageSides(value)", "x.ToString()", Kind.Struct),
+        ["BorderImageRepeat"] = Pre("CssBorderImageRepeat", "BorderImageParsers.Repeat(ref r)", "x.ToString()", Kind.Struct),
     };
 
     static readonly HashSet<string> KnownFlags = new(StringComparer.Ordinal) { "Auto", "None", "Normal", "Intrinsic", "Content", "NonNegative" };
@@ -214,6 +227,9 @@ internal static class PropertyCodeGenerator
         ["AutoColor"] = ("AutoColor", null, false),
         ["ScrollbarColor"] = ("ScrollbarColor", null, false),
         ["FontVariations"] = ("FontVariations", null, false),
+        ["BgPositionX"] = ("LengthPercentageList", "LengthPercentageListAdd", false),
+        ["BgPositionY"] = ("LengthPercentageList", "LengthPercentageListAdd", false),
+        ["BgSize"] = ("BackgroundSizeList", null, true),
     };
 
     /// <summary>按属性名覆盖插值方法（规范为该属性定义了特殊的插值规则）。</summary>
@@ -299,6 +315,8 @@ internal static class PropertyCodeGenerator
                 throw new FormatException($"{l.Name}: 缺少或未知的枚举 {l.Enum}");
             if (l.Type == "Raw" && string.IsNullOrEmpty(l.Enum))
                 throw new FormatException($"{l.Name}: Raw 类型需要以 enum 字段给出解析器名");
+            if (l.Type == "CounterList" && string.IsNullOrEmpty(l.Enum))
+                throw new FormatException($"{l.Name}: CounterList 类型需要以 enum 字段给出解析器名");
             if (!groupByName.TryGetValue(Str(d, "group"), out var g)) throw new FormatException($"{l.Name}: 未知分组");
             if (g.Inherited != l.Inherited) throw new FormatException($"{l.Name}: 继承性与分组 {g.Name} 不一致");
             if (l.Affects is not ("structure" or "layout" or "paint" or "composite" or "none")) throw new FormatException($"{l.Name}: affects 无效");
@@ -546,6 +564,12 @@ internal static class PropertyCodeGenerator
                 w.Line($"/// <summary><c>{l.Name}</c></summary>").Line($"public {Cs(l)} {l.Pascal} {{ get; internal set; }}{(IsClass(l) ? " = null!;" : "")}").Line();
             w.Line($"internal {g.Type} Clone() => ({g.Type})MemberwiseClone();");
             w.Line();
+            w.Line("/// <summary>复制全部属性（StyleBuilder 复用未发布的实例，见 ShareEqualGroups）。</summary>");
+            w.Line($"internal void CopyFrom({g.Type} other)");
+            w.Open();
+            foreach (var l in g.Members) w.Line($"{l.Pascal} = other.{l.Pascal};");
+            w.Close();
+            w.Line();
             w.Line($"public bool Equals({g.Type}? other)");
             w.Open();
             w.Line("if (ReferenceEquals(this, other)) return true;");
@@ -642,10 +666,17 @@ internal static class PropertyCodeGenerator
         {
             w.Line($"public {g.Type} {g.Name} = null!;");
             w.Line($"bool {g.Field}Owned;");
+            w.Line($"{g.Type}? {g.Field}Spare;");
             w.Line();
             w.Line($"public {g.Type} Mutable{g.Name}()");
             w.Open();
-            w.Line($"if (!{g.Field}Owned) {{ {g.Name} = {g.Name}.Clone(); {g.Field}Owned = true; }}");
+            w.Line($"if (!{g.Field}Owned)");
+            w.Open();
+            w.Line($"var spare = {g.Field}Spare;");
+            w.Line($"if (spare is null) {g.Name} = {g.Name}.Clone();");
+            w.Line($"else {{ {g.Field}Spare = null; spare.CopyFrom({g.Name}); {g.Name} = spare; }}");
+            w.Line($"{g.Field}Owned = true;");
+            w.Close();
             w.Line($"return {g.Name};");
             w.Close();
             w.Line();
@@ -668,6 +699,26 @@ internal static class PropertyCodeGenerator
             w.Line($"{g.Name} = source.{g.Prop};");
             w.Line($"{g.Field}Owned = false;");
         }
+        w.Close();
+        w.Line();
+        w.Line("/// <summary>");
+        w.Line("/// 与同一元素上一次的计算结果对齐：内容与 <paramref name=\"previous\"/> 相同的分组改用它的实例（不再拥有）。");
+        w.Line("/// 这样重算结果不变时分组的引用也不变：继承分组的引用比较可以截断子树级联，按引用的缓存继续命中。");
+        w.Line("/// 返回全部分组是否都与 <paramref name=\"previous\"/> 是同一实例。分组的 Equals 与 ComputedStyle.Diff 使用的相同。");
+        w.Line("/// 被取代的自有分组从未发布（只在发布之前调用），留作下一次写时复制的空白实例，重算结果不变时因此不分配分组。");
+        w.Line("/// </summary>");
+        w.Line("public bool ShareEqualGroups(ComputedStyle previous)");
+        w.Open();
+        w.Line("bool same = true;");
+        foreach (var g in groups)
+        {
+            w.Line($"if (!ReferenceEquals({g.Name}, previous.{g.Prop}))");
+            w.Open();
+            w.Line($"if ({g.Name}.Equals(previous.{g.Prop})) {{ if ({g.Field}Owned) {g.Field}Spare = {g.Name}; {g.Name} = previous.{g.Prop}; {g.Field}Owned = false; }}");
+            w.Line("else same = false;");
+            w.Close();
+        }
+        w.Line("return same;");
         w.Close();
         w.Line();
         w.Line("/// <summary>是否有分组被复制（写入过与来源不同的值）。</summary>");

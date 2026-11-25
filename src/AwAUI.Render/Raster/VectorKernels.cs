@@ -195,6 +195,51 @@ internal static unsafe class VectorKernels
     }
 
     /// <summary>
+    /// 不透明像素的整行直接写入（见 <see cref="ScalarKernels.TryPackOpaque"/>）。RGBA 目标按 AoS 直接窄化，
+    /// BGRA 目标先把一组像素转置为每通道一个向量再打包；结果与标量档逐字节相同。
+    /// </summary>
+    public static bool TryPackOpaque(Span<byte> dst, bool bgra, ReadOnlySpan<Vector4> src)
+    {
+        int n = src.Length;
+        int w = Vector<float>.Count;
+        float* t = stackalloc float[4 * w];
+        fixed (byte* pd = dst)
+        fixed (Vector4* ps = src)
+        {
+            uint* pu = (uint*)pd;
+            int i = 0;
+            for (; i <= n - w; i += w)
+            {
+                var s = ps + i;
+                if (!AllOpaque(s, w)) return false;
+                if (!bgra)
+                {
+                    // RGBA 目标与 Vector4 的通道顺序相同：按 AoS 窄化（与 SrcOver 的全覆盖不透明分支相同）
+                    var f = (float*)s;
+                    var b01 = Vector.Narrow(ToByte(Load(f)), ToByte(Load(f + w)));
+                    var b23 = Vector.Narrow(ToByte(Load(f + 2 * w)), ToByte(Load(f + 3 * w)));
+                    Unsafe.WriteUnaligned(pd + i * 4, Vector.Narrow(b01, b23));
+                }
+                else
+                {
+                    for (int j = 0; j < w; j++) { t[j] = s[j].Z; t[w + j] = s[j].Y; t[2 * w + j] = s[j].X; t[3 * w + j] = s[j].W; }
+                    Store(pu + i, Pack(ToByte(Load(t)), ToByte(Load(t + w)), ToByte(Load(t + 2 * w)), ToByte(Load(t + 3 * w))));
+                }
+            }
+            for (; i < n; i++)
+            {
+                var s = ps[i];
+                if (!(s.W >= 1f)) return false;
+                pd[i * 4] = ScalarKernels.ToByte(bgra ? s.Z : s.X);
+                pd[i * 4 + 1] = ScalarKernels.ToByte(s.Y);
+                pd[i * 4 + 2] = ScalarKernels.ToByte(bgra ? s.X : s.Z);
+                pd[i * 4 + 3] = 255;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
     /// 覆盖率换算（见 <see cref="ScalarKernels.Coverage(float, bool, bool)"/>）。奇偶规则需要 floor，
     /// netstandard2.0 的 Vector 没有，用整数截断代替：只在 |v| &lt; 2^24 时精确，否则返回 false 由调用方退回标量。
     /// </summary>

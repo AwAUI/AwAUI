@@ -30,6 +30,11 @@ internal struct LayoutInput
     public SizingMode Sizing;
     public bool RequestBaseline;
     /// <summary>
+    /// 调用方需要最后一条基线（<see cref="LayoutOutput.LastBaseline"/>，行内块在行内排版中的基线，design/27 §3.4）。
+    /// 只在求尺寸时有意义；块布局据此向所有在流子节点询问最后基线，叶子调用 <see cref="LayoutMeasure.GetLastBaseline"/>。
+    /// </summary>
+    public bool RequestLastBaseline;
+    /// <summary>
     /// 调用方只需要宽度（固有宽度查询：min/max-content 贡献、flex 基准尺寸等）。算法在宽度确定后立即返回，
     /// 输出的高度无意义（NaN）。这样固有宽度查询不会触发子孙的「按某个宽度求高度」布局，
     /// 否则每一层的内容尺寸上下文都会派生出一批新的已知宽度，缓存键随深度增长而失效，计算量呈指数增长。
@@ -46,9 +51,11 @@ internal struct LayoutInput
         Same(ParentWidth, o.ParentWidth) && Same(ParentHeight, o.ParentHeight) &&
         AvailableWidth.Equals(o.AvailableWidth) && AvailableHeight.Equals(o.AvailableHeight) &&
         Sizing == o.Sizing && (RequestBaseline == o.RequestBaseline || !o.RequestBaseline) &&
+        (RequestLastBaseline == o.RequestLastBaseline || !o.RequestLastBaseline) &&
         (!WidthOnly || o.WidthOnly); // 完整结果可以回答只求宽度的查询，反之不行
 
-    public bool SameAs(in LayoutInput o) => Mode == o.Mode && SameKey(o) && RequestBaseline == o.RequestBaseline;
+    public bool SameAs(in LayoutInput o) => Mode == o.Mode && SameKey(o) && RequestBaseline == o.RequestBaseline
+        && RequestLastBaseline == o.RequestLastBaseline;
 }
 
 /// <summary>一次节点计算的输出（尺寸上报）。</summary>
@@ -58,12 +65,23 @@ internal struct LayoutOutput
     /// <summary>第一条基线到边框盒顶部的距离，没有时为 NaN。</summary>
     public float Baseline;
 
+    /// <summary>
+    /// 最后一条基线到边框盒顶部的距离（只在 <see cref="HasLastBaseline"/> 时有效，见 <see cref="LayoutInput.RequestLastBaseline"/>）。
+    /// </summary>
+    public float LastBaseline;
+    public bool HasLastBaseline;
+
     public LayoutOutput(float width, float height, float baseline)
     {
         Width = width;
         Height = height;
         Baseline = baseline;
+        LastBaseline = float.NaN;
+        HasLastBaseline = false;
     }
+
+    /// <summary>最后基线；没有单独计算时取第一条基线（flex、网格、表格的基线集合只提供第一条）。</summary>
+    public readonly float Last => HasLastBaseline ? LastBaseline : Baseline;
 }
 
 internal struct CacheEntry

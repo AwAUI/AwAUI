@@ -1,0 +1,64 @@
+<div class="cat-page">
+    <div class="cat-card">
+        <text class="cat-card-title">Buttons</text>
+        <div class="cat-row">
+            <Button id="btn-standard" @onclick="() => _clicks.Value++">Standard (@_clicks.Value)</Button>
+            <Button id="btn-accent" IsAccent="true" @onclick="() => _clicks.Value++">Accent Action</Button>
+            <Button IsEnabled="false">Disabled</Button>
+            <RepeatButton id="btn-repeat" @onclick="() => _repeatCount.Value++">Hold to repeat (@_repeatCount.Value)</RepeatButton>
+            <ToggleButton IsChecked="@_pinned.Value" IsCheckedChanged="v => _pinned.Value = v">
+                @(_pinned.Value ? "Pinned" : "Pin")
+            </ToggleButton>
+            <HyperlinkButton NavigateUri="https://github.com/AwAUI/AwAUI" OnNavigate="u => _lastUri.Value = u.ToString()">
+                AwAUI Repository
+            </HyperlinkButton>
+        </div>
+        @if (_lastUri.Value is { Length: > 0 } uri)
+        {
+            <text class="cat-muted">Last link activated: @uri</text>
+        }
+    </div>
+
+    <div class="cat-card">
+        <text class="cat-card-title">CheckBox, ToggleSwitch &amp; RadioButton</text>
+        <div class="cat-grid-2">
+            <div class="cat-col">
+                <CheckBox IsChecked="@_subscribe.Value" IsCheckedChanged="v => _subscribe.Value = v == true">
+                    Email release notes
+                </CheckBox>
+                <CheckBox IsThreeState="true" IsChecked="@_triState.Value" IsCheckedChanged="v => _triState.Value = v">
+                    Three-state notifications (@(_triState.Value is null ? "Indeterminate" : _triState.Value == true ? "On" : "Off"))
+                </CheckBox>
+                <ToggleSwitch IsChecked="@_autoSave.Value" IsCheckedChanged="v => _autoSave.Value = v">
+                    Auto-save workspace
+                </ToggleSwitch>
+            </div>
+            <div class="cat-col">
+                <text class="cat-muted">Release channel (@_channel.Value)</text>
+                <RadioButton GroupName="channel" IsChecked="@(_channel.Value == "Stable")" IsCheckedChanged="c => SelectChannel(c, ChannelStable)">Stable</RadioButton>
+                <RadioButton GroupName="channel" IsChecked="@(_channel.Value == "Preview")" IsCheckedChanged="c => SelectChannel(c, ChannelPreview)">Preview</RadioButton>
+                <RadioButton GroupName="channel" IsChecked="@(_channel.Value == "Nightly")" IsCheckedChanged="c => SelectChannel(c, ChannelNightly)">Nightly</RadioButton>
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    const string ChannelStable = "Stable";
+    const string ChannelPreview = "Preview";
+    const string ChannelNightly = "Nightly";
+
+    readonly State<int> _clicks = new(0);
+    readonly State<int> _repeatCount = new(0);
+    readonly State<bool> _pinned = new(false);
+    readonly State<bool> _subscribe = new(true);
+    readonly State<bool?> _triState = new((bool?)null);
+    readonly State<bool> _autoSave = new(true);
+    readonly State<string> _channel = new(ChannelStable);
+    readonly State<string> _lastUri = new("");
+
+    void SelectChannel(bool checkedState, string channel)
+    {
+        if (checkedState) _channel.Value = channel;
+    }
+}

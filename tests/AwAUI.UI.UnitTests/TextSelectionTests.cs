@@ -46,6 +46,26 @@ public class TextSelectionTests
         }, css);
 
     [Fact]
+    public void Extending_a_selection_repaints_without_rebuilding_paragraphs()
+    {
+        var h = TwoLines();
+        h.Frame();
+        var a = h.El("a");
+        var b = h.El("b");
+        Down(h, At(a, 1));
+        Drag(h, At(a, 3));
+        h.Frame();
+        // 选区是画在字形之下的矩形：拖动扩展选区只重录绘制，不重新构建（整形）段落，也不跑布局
+        Drag(h, At(b, 2));
+        h.Frame();
+        Assert.True(h.Root.Selection.HasSelection);
+        Assert.Equal(0, h.Pipeline.LastTimings.ParagraphsBuilt);
+        Assert.False(h.Pipeline.LastTimings.LayoutRan);
+        Assert.True(h.Pipeline.LastTimings.RecordedElements > 0);
+        Up(h, At(b, 2));
+    }
+
+    [Fact]
     public void Dragging_selects_text_across_paragraphs()
     {
         var h = TwoLines();

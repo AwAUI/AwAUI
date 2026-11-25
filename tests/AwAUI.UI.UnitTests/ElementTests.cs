@@ -5,14 +5,14 @@ public class ElementTests
     [Fact]
     public void Ui_assembly_references_only_allowed_layers()
     {
-        // design/01：UI 可以看到 Css、Layout、Text、Graphics（抽象）、Platform、Diagnostics（DevTools 接缝），以及纯 C# 的图片解码与 SVG（Image / Svg 元素），
-        // 绝不能引用渲染器 AwAUI.Render
+        // design/01：UI 可以看到 Css、Layout、Text、Graphics（抽象）、Platform、Diagnostics（DevTools 接缝）、纯 C# 的图片解码与 SVG（Image / Svg 元素），
+        // 以及场景与合成器模型 AwAUI.Scene（design/18：绘制阶段产出层描述树）。绝不能引用具体渲染后端 AwAUI.Render
         var refs = typeof(Component).Assembly.GetReferencedAssemblies()
             .Select(r => r.Name!)
             .Where(n => n.StartsWith("AwAUI", StringComparison.Ordinal))
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToArray();
-        var allowed = new[] { "AwAUI.Css", "AwAUI.Diagnostics", "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Imaging", "AwAUI.Layout", "AwAUI.Platform", "AwAUI.Svg", "AwAUI.Text" };
+        var allowed = new[] { "AwAUI.Css", "AwAUI.Diagnostics", "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Imaging", "AwAUI.Layout", "AwAUI.Platform", "AwAUI.Scene", "AwAUI.Svg", "AwAUI.Text" };
         Assert.Empty(refs.Except(allowed));
         Assert.DoesNotContain("AwAUI.Render", refs);
         Assert.DoesNotContain(typeof(Component).Assembly.GetExportedTypes(), t => t.IsInterface);

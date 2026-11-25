@@ -10,7 +10,7 @@ namespace AwAUI.UI;
 public sealed partial class RenderPipeline
 {
     /// <summary>命中测试表的一项：按绘制顺序记录，越靠后越在上层。</summary>
-    readonly struct HitEntry
+    internal readonly struct HitEntry
     {
         public HitEntry(Element element, in RoundRect shape, Rect clip, in RoundRect clipShape, bool pointerEventsNone, HitSpace? space, byte scrollbarAxis = 0)
         {
@@ -70,6 +70,80 @@ public sealed partial class RenderPipeline
     int _recordedUnits;
     int _reusedUnits;
 
+    /// <summary>
+    /// 一个录制单元的命中表快照。只在以下条件下缓存：录制期间没有发生「只有遍历才会产生的副作用」
+    /// （替换内容可见性、背景滤镜读取范围、滚动条快路径候选），且所有条目的坐标空间与裁剪上下文都等于单元开始录制时的值。
+    /// 表格以单元的 <see cref="DisplayList"/> 实例为键：缓存列表重录后键随之换新，失效条件与 DisplayList 缓存完全一致。
+    /// </summary>
+    internal sealed class UnitHitCache
+    {
+        public UnitHitCache(DisplayList forList, HitEntry[]? entries, Rect startClip, RoundRect startClipShape, int nestedUnits, long layeringSerial)
+            => Set(forList, entries, startClip, startClipShape, nestedUnits, layeringSerial);
+
+        /// <summary>
+        /// 改写快照（每个 <see cref="RenderBox"/> 复用一个实例，重录时不再分配）。<paramref name="entries"/> 为 null 表示
+        /// 录制时只留下元数据、不复制命中表：单元第一次被复用时才把遍历产生的条目物化进来（见 <see cref="MaterializeHits"/>）。
+        /// 每帧都重录的单元因此不再为永远不会重放的快照分配数组。
+        /// </summary>
+        public void Set(DisplayList forList, HitEntry[]? entries, Rect startClip, RoundRect startClipShape, int nestedUnits, long layeringSerial)
+        {
+            ForList = forList;
+            Entries = entries;
+            StartClip = startClip;
+            StartClipShape = startClipShape;
+            NestedUnits = nestedUnits;
+            LayeringSerial = layeringSerial;
+        }
+
+        /// <summary>丢弃已物化的条目（保留元数据）：下次复用时遍历一次，再按当时的坐标重新物化。</summary>
+        public void DropEntries() => Entries = null;
+
+        /// <summary>快照所属的录制结果：只有 <see cref="RenderBox.Cache"/> 仍是这份列表时快照才有效。</summary>
+        public DisplayList ForList { get; private set; } = null!;
+
+        /// <summary>命中表条目的快照；null 表示尚未物化（第一次复用时填充）。</summary>
+        public HitEntry[]? Entries { get; private set; }
+        public Rect StartClip { get; private set; }
+        public RoundRect StartClipShape { get; private set; }
+
+        /// <summary>录制时的层叠结构版本：层叠项顺序、逃逸裁剪等变化后命中表也要重新生成（保守地退回遍历）。</summary>
+        public long LayeringSerial { get; private set; }
+
+        /// <summary>录制时该单元子树内的其他录制单元数：重放时它们同样算作复用（FrameTimings）。</summary>
+        public int NestedUnits { get; private set; }
+    }
+
+    static void SetHitCache(RenderBox b, DisplayList list, HitEntry[]? entries, Rect startClip, RoundRect startClipShape, int nestedUnits, long layeringSerial)
+    {
+        if (b.HitCache is { } cache) cache.Set(list, entries, startClip, startClipShape, nestedUnits, layeringSerial);
+        else b.HitCache = new UnitHitCache(list, entries, startClip, startClipShape, nestedUnits, layeringSerial);
+    }
+
+    /// <summary>
+    /// 树上没有变化、但需要整帧重绘时，命中表可以按录制单元原样重放：见 <see cref="TryReplayHits"/>。
+    /// 快照存在 <see cref="RenderBox.HitCache"/> 上，并以 <see cref="UnitHitCache.ForList"/> 与 <see cref="RenderBox.Cache"/>
+    /// 的引用相等作为有效条件（等同于以 DisplayList 实例为键，但不需要弱表的句柄分配）。
+    /// </summary>
+    static UnitHitCache? GetHitCache(RenderBox b)
+        => b.Cache is { } list && b.HitCache is { } cache && ReferenceEquals(cache.ForList, list) ? cache : null;
+
+    /// <summary>复用绘制上下文的上限。单元的实现会递归，所以中级单元同时借用的数量与树深有关。</summary>
+    const int MaxPooledDrawingContexts = 32;
+
+    readonly Stack<DrawingContext> _dcPool = new();
+
+    /// <summary>
+    /// 绘制阶段的单调计数器：遍历被跳过的单元在复用时才需要重放的副作用会让它加一
+    /// （替换内容的 <c>NotePainted</c>、滚动条像素搬移的候选命中项）。单元录制前后比较它即可知道子树里有没有副作用。
+    /// </summary>
+    long _paintSideEffectSerial;
+
+    /// <summary>
+    /// 绘制阶段的单调计数器：录制了平移后不能与整树重建逐位相同的绝对坐标内容（变换、clip-path、背景滤镜、带输入范围的滤镜图层），
+    /// 或合成了含有这类内容 / 按绝对坐标录制的单元时加一。单元录制前后比较它得到 <see cref="RenderBox.CacheAbsoluteContent"/>。
+    /// </summary>
+    long _absoluteContentSerial;
+
     /// <summary>当前（下一次）绘制轮次。失效标记 <see cref="RenderBox.DirtySerial"/> 与缓存 <see cref="RenderBox.CacheSerial"/> 都以它计。</summary>
     long _paintSerial = 1;
 
@@ -81,11 +155,22 @@ public sealed partial class RenderPipeline
     bool _escapeDirty = true;
     bool _escapeEverywhere;
 
-    // 损伤跟踪（逻辑像素）：本轮所有变化的旧、新墨迹之并
+    // 损伤跟踪（逻辑像素）：本轮所有变化的旧、新墨迹之并（包围盒）与它的分解
     Rect _damage;
     bool _damageAll = true;
     readonly List<RenderBox> _damageBoxes = new();
+
+    /// <summary>损伤分解的最大矩形数；再多就退回单个包围盒（宿主与后端逐矩形重放的成本随矩形数线性增长）。</summary>
+    const int MaxDamageRects = 4;
+
+    /// <summary>损伤区域的互不相连分解（逻辑像素，至多 <see cref="MaxDamageRects"/> 个）。</summary>
+    readonly List<Rect> _damageRects = new(MaxDamageRects);
+
+    /// <summary>分解数量超过上限：本帧只按包围盒重画。</summary>
+    bool _damageRectsCollapsed;
+
     Rect? _lastDamage;
+    Rect[]? _lastDamageRects;
 
     static readonly Rect s_noClip = new(-1e9f, -1e9f, 2e9f, 2e9f);
 
@@ -95,8 +180,40 @@ public sealed partial class RenderPipeline
     /// </summary>
     public Rect? LastDamage => _lastDamage;
 
+    /// <summary>
+    /// 最近一次重录相对上一帧的损伤分解（逻辑像素，已与视口求交、互不重叠）：宿主应让支持多矩形的后端按这些矩形分别重画，
+    /// 而不是按 <see cref="LastDamage"/> 的包围盒重画。为 null 表示按包围盒重画（整帧、单个矩形、分解超限，
+    /// 或存在背景滤镜——背景滤镜读取目标上已有的像素，分解出的空洞会读到上一帧的内容）。只在 <see cref="LastDamage"/>
+    /// 同样可用时有效。
+    /// </summary>
+    public IReadOnlyList<Rect>? LastDamageRects => _lastDamageRects;
+
     /// <summary>最近一次绘制中重新录制了 DisplayList 的元素（录制单元），按录制完成顺序。DevTools 的重绘闪烁与测试使用。</summary>
     public IReadOnlyList<Element> LastRecordedElements => _recordedElements;
+
+    /// <summary>借用一个绘制上下文：稳态帧复用其 Resources 列表、引用索引与状态栈的后备存储。</summary>
+    DrawingContext RentDrawingContext(int initialCapacity)
+    {
+        if (_dcPool.Count > 0)
+        {
+            var pooled = _dcPool.Pop();
+            pooled.Reset(initialCapacity);
+            return pooled;
+        }
+        return new DrawingContext(initialCapacity);
+    }
+
+    /// <summary>归还绘制上下文。Finished 的列表已经拥有独立的字节与资源副本，可以安全复用。</summary>
+    void ReturnDrawingContext(DrawingContext dc, int initialCapacity = 256)
+    {
+        if (_dcPool.Count >= MaxPooledDrawingContexts)
+        {
+            dc.Dispose();
+            return;
+        }
+        dc.Reset(initialCapacity);
+        _dcPool.Push(dc);
+    }
 
     /// <summary>
     /// 绘制阶段：按 CSS 2.1 附录 E 的简化层叠顺序录制。每个层叠上下文内依次是：自身背景与边框 → z 为负的子上下文 →
@@ -108,13 +225,16 @@ public sealed partial class RenderPipeline
     /// <b>增量录制</b>：每个元素（以及每个层叠上下文的内部）是一个录制单元，DisplayList 按自身边框盒原点的局部坐标缓存，
     /// 由外层单元以「平移 + <see cref="DrawingContext.DrawDisplayList"/>」合成。单元在以下情况重录：自身或后代有绘制脏标记、
     /// 子树内任何元素的局部几何或相对父元素的偏移变化、剔除结果可能不同、全局世代变化。只移动了位置的子树不重录，
-    /// 只是外层单元重新合成它。命中测试表每次绘制都重建（对缓存的子树只遍历、不录制）。
+    /// 只是外层单元重新合成它。命中测试表每次绘制都重建：对缓存的子树一般只遍历、不录制；上下文与副作用都允许时
+    /// 直接把该单元录制时的命中表项拼回（<see cref="TryReplayHits"/>），连遍历也省掉。
     /// </para>
     /// </summary>
     void PaintPass(UIRoot root, bool geometryChanged)
     {
         var rootEl = root.RootElement;
-        var dc = new DrawingContext(4096);
+        // 层描述树（design/18）：本帧重新构建（第一次读取时按当前几何录制）。
+        _layerTreeStale = true;
+        var dc = RentDrawingContext(4096);
         _dc = dc;
         _hits.Clear();
         _recordedElements.Clear();
@@ -135,7 +255,10 @@ public sealed partial class RenderPipeline
         if (!_damageAll) CollectDamageBefore(rootEl);
         // 合成变化会改写祖先的墨迹，因此要先收集旧墨迹。
         ApplyCompositeChanges();
-        ComputeInk(rootEl, dirtyOnly: !geometryChanged && !_damageAll);
+        // 墨迹只取决于布局几何与（会标记绘制脏的）样式变化：没有布局几何变化时（例如 InvalidateAll /
+        // 滚动条样式变化触发的整帧重绘）只沿绘制脏路径重算，不再遍历整棵树。合成属性的变化已由
+        // ApplyCompositeChanges 就地更新。调用方在 _scrollInkFull 时把 geometryChanged 置为 true。
+        ComputeInk(rootEl, dirtyOnly: !geometryChanged);
         foreach (var b in _damageBoxes)
             if (b.HasBox && b.Element.IsAttached) AddDamage(InkInRoot(b));
         try
@@ -157,22 +280,29 @@ public sealed partial class RenderPipeline
         }
         ExpandBackdropDamage();
         _frame = dc.Finish();
+        ReturnDrawingContext(dc, 4096);
         _frameVersion++;
         _forceRepaint = false;
         if (_damageAll)
         {
             _lastDamage = null;
+            _lastDamageRects = null;
         }
         else
         {
             var d = _damage.Intersect(_cull);
             _lastDamage = d.Width > 0 && d.Height > 0 ? d : Rect.Empty;
+            _lastDamageRects = DecomposeDamage(d);
             // 纯滚动帧：只保留新露出的条带作为损伤，搬移由宿主交给后端（帧缓冲里已有的像素不动）
             TryApplyScrollShift();
+            // 纯滚动帧的精确矩形由 LastScrollDamage 给出（设备像素），不再使用这里的逻辑像素分解
+            if (LastScrollShift is not null) _lastDamageRects = null;
         }
         _damageAll = false;
         _damage = Rect.Empty;
         _damageBoxes.Clear();
+        _damageRects.Clear();
+        _damageRectsCollapsed = false;
         _paintSerial++;
         _root?.ImagesOrNull?.AfterPaint();
     }
@@ -207,11 +337,11 @@ public sealed partial class RenderPipeline
                 stack.Push((e, true));
                 if (b.Kind == BoxKind.Container)
                 {
-                    var ch = e.Children;
+                    var ch = BoxChildrenOf(e);
                     for (int i = 0; i < ch.Count; i++)
                     {
                         var c = ch[i];
-                        if (dirtyOnly && ((c.DirtyFlags | c.DescendantDirtyFlags) & ElementDirtyFlags.Paint) == 0) continue;
+                        if (dirtyOnly && ((c.DirtyFlags | c.DescendantDirtyFlags) & DirtyMasks.Repaint) == 0) continue;
                         stack.Push((c, false));
                     }
                     // 伪元素的布局与绘制变化由原始元素的脏标记表示。
@@ -219,22 +349,27 @@ public sealed partial class RenderPipeline
                     if (before is not null) stack.Push((before, false));
                     if (after is not null) stack.Push((after, false));
                 }
+                // 列表标记（outside 标记也可能属于段落列表项）
+                if (_markers.Count > 0 && GetMarker(e) is { } marker) stack.Push((marker, false));
                 continue;
             }
             // 自身的效果：滤镜外扩、变换映射到父空间（见 RenderPipeline.Effects.cs）
-            FinishInk(b, b.Kind == BoxKind.Container ? UnionChildInk(e, OwnInk(b)) : OwnInk(b));
+            var ink = b.Kind == BoxKind.Container ? UnionChildInk(e, OwnInk(b)) : OwnInk(b);
+            if (_markers.Count > 0 && b.Kind != BoxKind.Container && GetMarker(e)?.Render is { HasBox: true } mb) ink = Union(ink, mb.Ink);
+            FinishInk(b, ink);
         }
     }
 
     /// <summary>普通子节点和生成的盒都参与父盒的墨迹，并影响剔除、滤镜输入范围和损伤。</summary>
     Rect UnionChildInk(Element e, Rect ink)
     {
-        var ch = e.Children;
+        var ch = BoxChildrenOf(e);
         for (int i = 0; i < ch.Count; i++)
             if (ch[i].Render is { HasBox: true } cb) ink = Union(ink, cb.Ink);
         var (before, after) = GetGenerated(e);
         if (before?.Render is { HasBox: true } b) ink = Union(ink, b.Ink);
         if (after?.Render is { HasBox: true } a) ink = Union(ink, a.Ink);
+        if (_markers.Count > 0 && GetMarker(e)?.Render is { HasBox: true } m) ink = Union(ink, m.Ink);
         return ink;
     }
 
@@ -259,10 +394,15 @@ public sealed partial class RenderPipeline
         if (!s.BoxShadow.IsNone)
         {
             foreach (var sh in s.BoxShadow.Shadows)
-                if (!sh.Inset) grow = Math.Max(grow, Math.Abs(sh.OffsetX) + Math.Abs(sh.OffsetY) + sh.Blur + Math.Max(0, sh.Spread));
+                if (!sh.Inset && !s.ResolveColor(sh.Color).IsTransparent)
+                    grow = Math.Max(grow, Math.Abs(sh.OffsetX) + Math.Abs(sh.OffsetY) + sh.Blur + Math.Max(0, sh.Spread));
         }
         if (s.OutlineStyle is not (CssLineStyle.None or CssLineStyle.Hidden))
             grow = Math.Max(grow, Math.Abs(s.OutlineOffset.Resolve(0)) + s.OutlineWidth);
+        // border-image-outset：边框图像画在外扩后的区域
+        if (BoxPainter.HasBorderImage(s)) grow = Math.Max(grow, BoxPainter.BorderImageReach(s, _scale));
+        // 折叠边框的表格：后面的行更宽的两侧格线、格线交点可能伸出边框盒
+        if (_tableLayout && b.Kind == BoxKind.Container) grow = Math.Max(grow, CollapsedBorderReach(b));
         if (!(grow >= 0) || float.IsInfinity(grow)) grow = 1e6f;
         if (grow > 0) r = r.Inflate(grow + 1);
         if (b.Paragraph is { IsEmpty: false } para)
@@ -278,15 +418,30 @@ public sealed partial class RenderPipeline
             int lines = tl.LineCount;
             for (int i = 0; i < lines; i++) minLine = Math.Min(minLine, tl.GetLine(i).Height);
             if (float.IsInfinity(minLine)) minLine = 0;
+            // 含原子行内盒的段落：行盒的高度由原子盒撑开，文字在自己的行内盒（段落的 line-height）中，字形伸出的是那个盒，
+            // 而不是行盒（例如 line-height 小于字号的文字与高图片同行，文字落在行盒底部时下伸部件伸出段落）
+            if (para.Atomics is not null) minLine = Math.Min(minLine, LineHeightOf(s));
             float glyphY = Math.Max(0, (GlyphExtentEm * em - minLine) / 2);
             float glyphX = GlyphOverhangEm * em;
             if (!(glyphY < 1e6f)) glyphY = 1e6f;
             if (!(glyphX < 1e6f)) glyphX = 1e6f;
             r = Union(r, new Rect(b.ContentX - over - glyphX - 1, b.ContentY - glyphY - 1, b.ContentWidth + 2 * (over + glyphX) + 2,
                 Math.Max(tl.Height, b.ContentHeight) + 2 * glyphY + 2));
+            // 行内盒的背景 / 边框（纵向内边距可能伸出段落）、阴影与 outline（RenderPipeline.InlineDecorations.cs）
+            if (para.Decorations is not null) r = Union(r, InlineDecorationInk(b, para));
+            // 行内元素的滤镜外扩（RenderPipeline.InlineEffects.cs）
+            if (para.Effects is { HasFilter: true }) r = Union(r, InlineEffectsInk(b, para));
         }
         return r;
     }
+
+    /// <summary>计算样式的行高（px；normal 按 1.2 倍字号）。</summary>
+    static float LineHeightOf(ComputedStyle s) => s.LineHeight.Kind switch
+    {
+        LineHeightKind.Number => s.LineHeight.Value * s.FontSize,
+        LineHeightKind.Length => s.LineHeight.Value,
+        _ => 1.2f * s.FontSize,
+    };
 
     // ------------------------------------------------------------ 损伤
 
@@ -294,6 +449,103 @@ public sealed partial class RenderPipeline
     {
         if (r.Width <= 0 || r.Height <= 0) return;
         _damage = Union(_damage, r);
+        AddDamageRect(r);
+    }
+
+    /// <summary>
+    /// 把矩形并入损伤分解：与已有矩形相交或并集浪费很小时合并（选中行 / 悬停行这类两小块损伤保持为两个矩形，
+    /// 不会膨胀成两者之间的整块包围盒），数量超过 <see cref="MaxDamageRects"/> 后退回包围盒。
+    /// </summary>
+    void AddDamageRect(Rect r)
+    {
+        if (_damageRectsCollapsed) return;
+        int count = _damageRects.Count;
+        if (count == 0)
+        {
+            _damageRects.Add(r);
+            return;
+        }
+        // 与已有矩形相交：并集不浪费任何面积，直接合并
+        for (int i = 0; i < count; i++)
+        {
+            if (!_damageRects[i].Intersects(r)) continue;
+            _damageRects[i] = _damageRects[i].Union(r);
+            MergeIntersectingDamageRects();
+            return;
+        }
+        // 不相交：找并集浪费最小的矩形。浪费小于新矩形面积的一半时并入（相邻行、同一元素的外扩边），
+        // 否则保留为独立矩形（相隔较远的旧 / 新选中行）。
+        int best = 0;
+        float bestWaste = DamageMergeWaste(_damageRects[0], r);
+        for (int i = 1; i < count; i++)
+        {
+            float waste = DamageMergeWaste(_damageRects[i], r);
+            if (waste < bestWaste) { bestWaste = waste; best = i; }
+        }
+        if (bestWaste <= r.Width * r.Height * 0.5f)
+        {
+            _damageRects[best] = _damageRects[best].Union(r);
+            MergeIntersectingDamageRects();
+            return;
+        }
+        if (count >= MaxDamageRects)
+        {
+            // 数量已满：分解不再划算，本帧退回包围盒
+            _damageRectsCollapsed = true;
+            _damageRects.Clear();
+            return;
+        }
+        _damageRects.Add(r);
+    }
+
+    /// <summary>两个矩形的并集比它们各自面积之和多出的面积（相交时小于 0）。</summary>
+    static float DamageMergeWaste(Rect a, Rect b)
+    {
+        var u = a.Union(b);
+        return u.Width * u.Height - a.Width * a.Height - b.Width * b.Height;
+    }
+
+    /// <summary>合并后可能产生新的相交：反复合并直到没有相交的矩形对（至多 <see cref="MaxDamageRects"/> 个，成本可忽略）。</summary>
+    void MergeIntersectingDamageRects()
+    {
+        for (int i = 0; i < _damageRects.Count; i++)
+        {
+            for (int j = i + 1; j < _damageRects.Count; j++)
+            {
+                if (!_damageRects[i].Intersects(_damageRects[j])) continue;
+                _damageRects[i] = _damageRects[i].Union(_damageRects[j]);
+                _damageRects.RemoveAt(j);
+                j = _damageRects.Count; // 结束内层循环
+                i = -1;                 // 从头重新检查
+                break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 把本轮的损伤分解转换成宿主可分别重画的矩形。以下情况退回包围盒（返回 null）：分解已退化、只剩一个矩形、
+    /// 与视口求交后不覆盖包围盒（例如背景滤镜直接扩大了 <see cref="_damage"/>），或存在背景滤镜。
+    /// </summary>
+    Rect[]? DecomposeDamage(Rect bbox)
+    {
+        if (_damageRectsCollapsed || _damageRects.Count <= 1) return null;
+        // 背景滤镜读取目标上已有的像素：分解出的空洞没有重画，会读到上一帧的内容，只在整体重画时安全
+        if (_backdrops.Count != 0) return null;
+        if (bbox.Width <= 0 || bbox.Height <= 0) return null;
+        var rects = new Rect[_damageRects.Count];
+        int count = 0;
+        var cover = Rect.Empty;
+        for (int i = 0; i < _damageRects.Count; i++)
+        {
+            var r = _damageRects[i].Intersect(_cull);
+            if (r.Width <= 0 || r.Height <= 0) continue;
+            rects[count++] = r;
+            cover = Union(cover, r);
+        }
+        // 分解必须覆盖包围盒；否则包围盒里有些像素只在 _damage 中（直接扩容的路径），按分解重画会漏掉它们
+        if (count <= 1 || cover != bbox) return null;
+        if (count != rects.Length) Array.Resize(ref rects, count);
+        return rects;
     }
 
     /// <summary>几何变化或自身绘制变化：旧墨迹现在计入损伤，新墨迹在本轮墨迹重算后计入。</summary>
@@ -309,7 +561,7 @@ public sealed partial class RenderPipeline
     /// <summary>沿绘制脏路径找出自身有变化的盒（段落连同其行内后代的变化），记录旧墨迹；其墨迹已覆盖后代，不再深入。</summary>
     void CollectDamageBefore(Element rootEl)
     {
-        if ((rootEl.DirtyFlags & ElementDirtyFlags.Paint) != 0)
+        if ((rootEl.DirtyFlags & DirtyMasks.SelfPaint) != 0)
         {
             // 根的背景铺满画布
             _damageAll = true;
@@ -323,18 +575,48 @@ public sealed partial class RenderPipeline
             var e = stack.Pop();
             var b = e.Render;
             if (b is null) continue;
-            bool self = (e.DirtyFlags & ElementDirtyFlags.Paint) != 0
-                        || (b.Kind is BoxKind.Paragraph or BoxKind.Replaced && (e.DescendantDirtyFlags & ElementDirtyFlags.Paint) != 0);
+            // 只有子元素集合变化（Children）的容器不计入自身墨迹：插入的子元素自带绘制脏、移除与移动在观察者里各自计入损伤。
+            // 段落与替换元素自己绘制子内容，子元素的任何变化都按自身重绘
+            bool self = (e.DirtyFlags & DirtyMasks.SelfPaint) != 0
+                        || (b.Kind is BoxKind.Paragraph or BoxKind.Replaced && ((e.DirtyFlags | e.DescendantDirtyFlags) & DirtyMasks.Repaint) != 0)
+                        // empty-cells: hide 的单元格：内容变化可能让它在「空 / 非空」之间切换，背景与边框随之出现或消失
+                        || (_tableLayout && b.Style is { Display: CssDisplay.TableCell, EmptyCells: CssEmptyCells.Hide }
+                            && ((e.DirtyFlags | e.DescendantDirtyFlags) & DirtyMasks.Repaint) != 0);
             if (self && !ReferenceEquals(e, rootEl))
             {
                 DamageBox(b);
+                // 行内元素（开启行内格式化时）没有自己的盒与墨迹：它的像素在所在匿名段落里（段落自己计入损伤），
+                // 它的块中行内片段、原子盒与定位后代却是各自成盒、挂在别处的。元素变成别的角色（例如切换为绝对定位）时
+                // 这些盒的旧位置也必须计入损伤（design/27 §3.1）。样式阶段已经改了角色，所以按"上一帧没有墨迹"判断
+                if (_inlineFormatting && (b.Kind == BoxKind.Inline || (b.Ink.Width <= 0 && b.Ink.Height <= 0))) DamageInlineDescendants(e);
                 continue;
             }
-            var ch = e.Children;
+            var ch = BoxChildrenOf(e);
             for (int i = 0; i < ch.Count; i++)
-                if (((ch[i].DirtyFlags | ch[i].DescendantDirtyFlags) & ElementDirtyFlags.Paint) != 0) stack.Push(ch[i]);
+                if (((ch[i].DirtyFlags | ch[i].DescendantDirtyFlags) & DirtyMasks.Repaint) != 0) stack.Push(ch[i]);
         }
     }
+
+    /// <summary>行内元素的后代中各自成盒的元素：记录它们的旧墨迹（盒的墨迹已覆盖其子树，不再深入）。</summary>
+    void DamageInlineDescendants(Element inline)
+    {
+        var stack = _inlineDamageStack;
+        stack.Clear();
+        stack.Push(inline);
+        while (stack.Count > 0)
+        {
+            var ch = stack.Pop().Children;
+            for (int i = 0; i < ch.Count; i++)
+            {
+                var c = ch[i];
+                if (c.Render is not { } cb) continue;
+                if (cb.Kind == BoxKind.Inline || !cb.HasBox) stack.Push(c);
+                else DamageBox(cb);
+            }
+        }
+    }
+
+    readonly Stack<Element> _inlineDamageStack = new();
 
     /// <summary>
     /// 把本轮的绘制脏标记转成持久的缓存失效（<see cref="RenderBox.DirtySerial"/>）：脏标记在帧末清除，而本轮没有录制的元素
@@ -343,7 +625,7 @@ public sealed partial class RenderPipeline
     /// </summary>
     void InvalidatePaintDirtyCaches(Element rootEl)
     {
-        if (((rootEl.DirtyFlags | rootEl.DescendantDirtyFlags) & ElementDirtyFlags.Paint) == 0) return;
+        if (((rootEl.DirtyFlags | rootEl.DescendantDirtyFlags) & DirtyMasks.Repaint) == 0) return;
         var stack = _layoutStack;
         stack.Clear();
         stack.Push(rootEl);
@@ -351,19 +633,93 @@ public sealed partial class RenderPipeline
         {
             var e = stack.Pop();
             if (e.Render is { } b) b.DirtySerial = _paintSerial;
-            if ((e.DescendantDirtyFlags & ElementDirtyFlags.Paint) == 0) continue;
-            var ch = e.Children;
+            if ((e.DescendantDirtyFlags & DirtyMasks.Repaint) == 0) continue;
+            var ch = BoxChildrenOf(e);
             for (int i = 0; i < ch.Count; i++)
-                if (((ch[i].DirtyFlags | ch[i].DescendantDirtyFlags) & ElementDirtyFlags.Paint) != 0) stack.Push(ch[i]);
+                if (((ch[i].DirtyFlags | ch[i].DescendantDirtyFlags) & DirtyMasks.Repaint) != 0) stack.Push(ch[i]);
         }
     }
 
     /// <summary>布局阶段报告的几何变化：<paramref name="self"/> 为局部几何（尺寸、内容盒）变化，否则为相对父元素的偏移变化。</summary>
     void OnGeometryChanged(RenderBox b, bool self)
     {
-        DamageBox(b);
+        // 整体移位：全部像素随之移动，新旧墨迹都计入。只是尺寸变化：自身没有任何随尺寸变化的外观时不计入整个墨迹——
+        // 移动了的子元素各自报告几何变化，插入 / 移除的子元素各自计入损伤（往长列表追加一行时，列表容器变高不再整屏重画）
+        if (!self || SizeChangeRepaintsSelf(b)) DamageBox(b);
         var target = self ? b : b.Element.Parent?.Render;
         if (target is not null) InvalidateCache(target);
+    }
+
+    /// <summary>
+    /// 盒相对父盒的偏移在浮点上变了，但设备像素偏移没变：新旧偏移与两端（盒与父盒）的绝对坐标在设备空间都接近整数
+    /// （容差同 <see cref="MatrixExtensions.PreTranslate"/>），且新旧偏移取整后相等。
+    /// <para>
+    /// 偏移由两个对齐后的绝对坐标相减（k / 缩放在二进制里不精确），分数缩放下父盒与子盒整体平移同一个整数设备像素增量时
+    /// 差值的末位也会变（8 算成 7.999999）。这样的变化不改变任何像素：父单元在局部坐标录制，子单元按绝对坐标合成
+    /// （<c>Translate(子盒原点)</c>），两次平移的设备增量都是整数，经 <c>PreTranslate</c> 精确累加，平移复用的父单元与整树重建逐位相同。
+    /// 设备像素偏移真的变了（子盒按绝对位置对齐，小数内缩使它与父盒的取整不同）时返回 false，父单元照旧重录。
+    /// </para>
+    /// </summary>
+    bool SameDeviceOffset(float oldX, float oldY, float newX, float newY, float absX, float absY, float parentX, float parentY)
+    {
+        float s = _scale;
+        return SameDevice(oldX, newX, absX, parentX, s) && SameDevice(oldY, newY, absY, parentY, s);
+
+        static bool SameDevice(float oldOff, float newOff, float abs, float parent, float s)
+            => MatrixExtensions.IsNearInteger(abs * s, out _) && MatrixExtensions.IsNearInteger(parent * s, out _)
+               && MatrixExtensions.IsNearInteger(oldOff * s, out float o) && MatrixExtensions.IsNearInteger(newOff * s, out float n) && o == n;
+    }
+
+    /// <summary>
+    /// 盒的偏移变化能否按末位噪声处理（<see cref="OnOffsetNoise"/>）：盒本身不能有按绝对坐标录制在外层单元里的效果
+    /// （变换矩阵、裁剪路径、背景滤镜、滤镜图层都按它的绝对位置算出），它的缓存也不能含有这类内容或按绝对坐标录制——
+    /// 这些都要求外层单元按新的绝对坐标重录，照旧走 <see cref="OnGeometryChanged"/>。
+    /// </summary>
+    static bool ToleratesOffsetNoise(RenderBox b) =>
+        !b.HasEffects && (b.Cache is null || b.CacheLocalOrigin && !b.CacheAbsoluteContent);
+
+    /// <summary>
+    /// 偏移只有末位噪声（<see cref="SameDeviceOffset"/>）时代替 <see cref="OnGeometryChanged"/>：不计入损伤（像素不变），
+    /// 不作废只含平移无关内容的局部原点单元，只处理不容忍浮点噪声的缓存。从父盒向上直到本帧已作废的单元（通常就是子元素真正移动了的
+    /// 那个祖先，它与更上层都会重录）：
+    /// 按绝对坐标录制（变换之内）或含有绝对坐标内容（<see cref="RenderBox.CacheAbsoluteContent"/>）的单元连同祖先链作废——
+    /// 平移复用它们与整树重建在末位上不同（设计说明见 <c>PaintUnit</c> 中「变换之内」一段）；
+    /// 原位复用的单元的命中表快照按绝对坐标记录，原位重放会重放旧坐标，丢弃条目后遍历一次重新物化（已移动的单元本帧本来就遍历）。
+    /// </summary>
+    void OnOffsetNoise(RenderBox? parent)
+    {
+        for (var x = parent; x is not null; x = x.Element.Parent?.Render)
+        {
+            if (x.DirtySerial == _paintSerial) return;
+            if (x.Cache is null) continue;
+            if (!x.CacheLocalOrigin || x.CacheAbsoluteContent)
+            {
+                InvalidateCache(x);
+                return;
+            }
+            if (x.CacheOrigin.X == x.Border.X && x.CacheOrigin.Y == x.Border.Y) GetHitCache(x)?.DropEntries();
+        }
+    }
+
+    /// <summary>
+    /// 尺寸变化是否改变元素自身绘制的像素：除了没有背景、边框、阴影、轮廓、标记，不裁剪溢出、不建立效果上下文（变换的原点、
+    /// 滤镜、clip-path 等都与尺寸有关）的普通容器之外，一律保守地返回 true。根元素（画布背景）与段落、替换元素总是 true。
+    /// </summary>
+    static bool SizeChangeRepaintsSelf(RenderBox b)
+    {
+        if (b.Kind != BoxKind.Container || b.Style is not { } s || b.Element.Parent is null) return true;
+        // 折叠边框的表格：格线（含表格外缘的一半）由表格绘制
+        if (b.Layout?.CollapsedBorders is not null) return true;
+        if (!s.ResolveColor(s.BackgroundColor).IsTransparent || !s.BackgroundImage.IsNone || !s.MaskImage.IsNone) return true;
+        if (!s.BoxShadow.IsNone || BoxPainter.HasBorderImage(s)) return true;
+        if (HasVisibleBorder(s.BorderTopWidth, s.BorderTopStyle) || HasVisibleBorder(s.BorderRightWidth, s.BorderRightStyle)
+            || HasVisibleBorder(s.BorderBottomWidth, s.BorderBottomStyle) || HasVisibleBorder(s.BorderLeftWidth, s.BorderLeftStyle)) return true;
+        if (HasVisibleBorder(s.OutlineWidth, s.OutlineStyle)) return true;
+        if (s.OverflowX != CssOverflow.Visible || s.OverflowY != CssOverflow.Visible) return true;
+        if (s.Display == CssDisplay.ListItem) return true;
+        return CreatesEffectContext(s);
+
+        static bool HasVisibleBorder(float width, CssLineStyle style) => width > 0 && style is not (CssLineStyle.None or CssLineStyle.Hidden);
     }
 
     /// <summary>作废一个元素及其全部祖先的缓存（祖先的 DisplayList 引用了它的列表或包含它的录制内容）。</summary>
@@ -385,10 +741,19 @@ public sealed partial class RenderPipeline
         if (child.Render is { } b && !_damageAll)
         {
             if (_effectsSeen && parent is null) _damageAll = true;
-            else AddDamageIn(parent, b.Ink);
+            // 行内元素没有自己的盒（墨迹为空）：它子树中的盒（块中行内的块级后代等）各自计入
+            else AddDamageIn(parent, b.Kind == BoxKind.Inline && _inlineFormatting ? InlineSubtreeInk(child) : b.Ink);
         }
-        _layeringSerial++;
-        _escapeDirty = true;
+        // 移除普通流中的静态子树（列表行）不改变层叠结构：不必作废全部命中表、重算逃逸
+        if (SubtreeHasLayered(child)) LayeringChanged();
+    }
+
+    /// <summary>子元素被移动（顺序变化）：几何不变时层叠顺序仍可能变化（重叠的定位元素），新旧墨迹计入损伤。</summary>
+    void OnChildMovedDamage(Element child)
+    {
+        if (child.Render is { HasBox: true } b) DamageBox(b);
+        // 行内元素没有自己的盒：它子树中的盒（块中行内的块级后代、绝对定位的后代）的绘制顺序随之变化
+        else if (_inlineFormatting && child.Render is { Kind: BoxKind.Inline } && !_damageAll) AddDamageIn(child.Parent, InlineSubtreeInk(child));
     }
 
     void LayeringChanged()
@@ -425,9 +790,42 @@ public sealed partial class RenderPipeline
     static bool IsLayered(RenderBox b) =>
         b.Kind is BoxKind.Container or BoxKind.Paragraph or BoxKind.Replaced && b.Style is { } s && (IsPositioned(s) || IsStackingContext(b));
 
+    /// <summary>
+    /// 新元素（第一次得到样式）是否可能成为层叠项或改变层叠结构：定位、z-index、opacity &lt; 1、建立效果上下文、几何效果或 order。
+    /// 普通流中的静态元素（列表行等）不影响层叠结构：它的父元素因子元素变化重录，其余单元的命中表与逃逸计算都不受影响。
+    /// </summary>
+    static bool MayBeLayered(ComputedStyle s) =>
+        s.Position != CssPosition.Static || !s.ZIndex.IsAuto || s.Opacity < 1f || s.Order != 0
+        || CreatesEffectContext(s) || HasGeometryEffects(s);
+
+    readonly Stack<Element> _layeredScan = new();
+
+    /// <summary>子树中（含 ::before / ::after 盒）是否有层叠项（按已有的样式）：移除或移动这样的子树才改变层叠结构。</summary>
+    internal bool SubtreeHasLayered(Element top)
+    {
+        var stack = _layeredScan;
+        stack.Clear();
+        stack.Push(top);
+        while (stack.Count > 0)
+        {
+            var e = stack.Pop();
+            if (e.Render is { } b && (b.Style is null || IsLayered(b))) { stack.Clear(); return true; }   // 没有样式：保守处理
+            if (_generated.Count > 0)
+            {
+                var (before, after) = GetGenerated(e);
+                if (before is not null) stack.Push(before);
+                if (after is not null) stack.Push(after);
+            }
+            var ch = e.Children;
+            for (int i = 0; i < ch.Count; i++)
+                if (!ch[i].IsTextNode) stack.Push(ch[i]);
+        }
+        return false;
+    }
+
     /// <summary>样式变化是否影响层叠结构（层叠项的收集与排序）。</summary>
     static bool AffectsLayering(ComputedStyle? a, ComputedStyle b) =>
-        a is null || !a.ZIndex.Equals(b.ZIndex) || (a.Opacity < 1f) != (b.Opacity < 1f) || a.Position != b.Position || a.Display != b.Display
+        a is null ? MayBeLayered(b) : !a.ZIndex.Equals(b.ZIndex) || (a.Opacity < 1f) != (b.Opacity < 1f) || a.Position != b.Position || a.Display != b.Display
         || ClipsOverflow(a) != ClipsOverflow(b) || a.Order != b.Order
         || CreatesEffectContext(a) != CreatesEffectContext(b) || HasGeometryEffects(a) != HasGeometryEffects(b);
 
@@ -455,7 +853,7 @@ public sealed partial class RenderPipeline
             if (!b.HasBox || b.Style is null || b.Kind is BoxKind.Inline or BoxKind.AnonymousText) continue;
             if (b.Style.Position is CssPosition.Absolute or CssPosition.Fixed) positioned.Add(b);
             if (b.Kind != BoxKind.Container) continue;
-            var ch = e.Children;
+            var ch = BoxChildrenOf(e);
             for (int i = 0; i < ch.Count; i++) stack.Push(ch[i]);
             var (before, after) = GetGenerated(e);
             if (before is not null) stack.Push(before);
@@ -503,7 +901,7 @@ public sealed partial class RenderPipeline
         bool local = _transformDepth == 0;
         if (b.CacheLocalOrigin != local || !local && (b.CacheOrigin.X != b.Border.X || b.CacheOrigin.Y != b.Border.Y)) return false;
         var e = b.Element;
-        if (((e.DirtyFlags | e.DescendantDirtyFlags) & ElementDirtyFlags.Paint) != 0) return false;
+        if (((e.DirtyFlags | e.DescendantDirtyFlags) & DirtyMasks.Repaint) != 0) return false;
         // 剔除：录制时没有剔除任何内容且现在也完全可见，或者相对视口的位置没有变化
         if (b.CacheComplete && ContainsRect(_cull, b.Ink)) return true;
         return b.CacheCullLocal.Equals(LocalCull(b));
@@ -535,7 +933,8 @@ public sealed partial class RenderPipeline
     }
 
     /// <summary>
-    /// 把一个录制单元合成进当前录制：缓存有效时直接引用（并只遍历子树以重建命中测试表），否则录制新的局部 DisplayList。
+    /// 把一个录制单元合成进当前录制：缓存有效时直接引用；命中表快照可重放时连子树的遍历也跳过
+    /// （见 <see cref="TryReplayHits"/>），否则遍历子树以重建命中测试表。缓存无效时录制新的局部 DisplayList。
     /// </summary>
     void PaintUnit(RenderBox b, bool isContext)
     {
@@ -544,6 +943,16 @@ public sealed partial class RenderPipeline
         {
             Compose(parent, b);
             _reusedUnits++;
+            if (!b.CacheLocalOrigin || b.CacheAbsoluteContent) _absoluteContentSerial++;
+            if (TryReplayHits(b)) return;
+            // 首次复用：完整遍历一次，再按需把命中表物化进缓存（录制时只留下元数据，不复制数组）
+            int reuseHitStart = _hits.Count;
+            int reuseBackdropStart = _backdrops.Count;
+            long reuseSideEffectStart = _paintSideEffectSerial;
+            int reuseUnitsStart = _recordedUnits + _reusedUnits;
+            Rect reuseStartClip = _hitClip;
+            RoundRect reuseStartClipShape = _hitClipShape;
+            bool reuseStartSpaceNull = _hitSpace is null;
             _dc = null;
             try
             {
@@ -553,15 +962,27 @@ public sealed partial class RenderPipeline
             {
                 _dc = parent;
             }
+            MaterializeHits(b, reuseHitStart, reuseBackdropStart, reuseSideEffectStart, reuseUnitsStart,
+                reuseStartClip, reuseStartClipShape, reuseStartSpaceNull);
             return;
         }
-        var child = new DrawingContext(256);
+        var child = RentDrawingContext(256);
         // 变换之内不用「平移到局部原点 + 合成时平移回来」：非轴对齐的变换下这对平移在浮点中不能精确抵消，
         // 结果会与整帧录制（不分单元）差 1/255。这时按绝对坐标录制，元素移动时重录
         bool local = _transformDepth == 0;
         if (local) child.Translate(-b.Border.X, -b.Border.Y);
         _dc = child;
         _unitDepth++;
+        // 录制前快照：命中表条目只要全部处在同一个（未变换、未裁剪的）空间里，并且录制期间没有发生
+        // 只有遍历才会产生的副作用，就可以在之后复用单元时原样拼回去，不必再遍历子树。
+        int hitStart = _hits.Count;
+        int backdropStart = _backdrops.Count;
+        long sideEffectStart = _paintSideEffectSerial;
+        long absoluteStart = _absoluteContentSerial;
+        int unitsStart = _recordedUnits + _reusedUnits;
+        Rect startClip = _hitClip;
+        RoundRect startClipShape = _hitClipShape;
+        bool startSpaceNull = _hitSpace is null;
         DisplayList list;
         try
         {
@@ -572,9 +993,22 @@ public sealed partial class RenderPipeline
             _unitDepth--;
             _dc = parent;
             list = child.Finish();
+            // 列表已拥有独立的字节与资源副本，绘制上下文可以立即归还池（异常路径也不滞留租用的缓冲）。
+            ReturnDrawingContext(child);
         }
+        int hitEnd = _hits.Count;
+        if (startSpaceNull && sideEffectStart == _paintSideEffectSerial && backdropStart == _backdrops.Count
+            && HitsAreReusable(hitStart, hitEnd, startClip, startClipShape))
+        {
+            // 只记录元数据：条目在单元第一次被复用时才复制进缓存（见 MaterializeHits）。
+            // 每帧都重录的单元因此不会为永远不会重放的快照分配 HitEntry[]。
+            SetHitCache(b, list, null, startClip, startClipShape, _recordedUnits + _reusedUnits - unitsStart, _layeringSerial);
+        }
+        else b.HitCache = null;
         b.Cache = list;
         b.CacheLocalOrigin = local;
+        b.CacheAbsoluteContent = absoluteStart != _absoluteContentSerial;
+        if (!local || b.CacheAbsoluteContent) _absoluteContentSerial++;
         b.CacheOrigin = new Point(b.Border.X, b.Border.Y);
         b.CacheIsContext = isContext;
         b.CacheSerial = _paintSerial;
@@ -584,6 +1018,71 @@ public sealed partial class RenderPipeline
         _recordedUnits++;
         _recordedElements.Add(b.Element);
         Compose(parent, b);
+    }
+
+    /// <summary>命中表条目是否全部位于同一（未变换、未裁剪的）坐标空间：全部满足时才可原样重放。</summary>
+    bool HitsAreReusable(int hitStart, int hitEnd, Rect startClip, RoundRect startClipShape)
+    {
+        for (int i = hitStart; i < hitEnd; i++)
+        {
+            var h = _hits[i];
+            if (h.Space is not null || !h.Clip.Equals(startClip) || !h.ClipShape.Equals(startClipShape)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 单元第一次被复用（缓存里只有元数据）时，把刚才完整遍历产生的命中表条目复制进缓存。
+    /// 只有遍历产生的条目与录制时处于同一坐标空间 / 裁剪上下文、且没有只有遍历才会触发的副作用时才物化；
+    /// 之后该单元的复用就能直接重放，不再遍历子树。
+    /// </summary>
+    void MaterializeHits(RenderBox b, int hitStart, int backdropStart, long sideEffectStart, int unitsStart,
+        Rect startClip, RoundRect startClipShape, bool startSpaceNull)
+    {
+        if (GetHitCache(b) is not { } cache || cache.Entries is not null) return;
+        int hitEnd = _hits.Count;
+        if (!startSpaceNull || sideEffectStart != _paintSideEffectSerial || backdropStart != _backdrops.Count
+            || !HitsAreReusable(hitStart, hitEnd, startClip, startClipShape)) return;
+        var entries = new HitEntry[hitEnd - hitStart];
+        _hits.CopyTo(hitStart, entries, 0, entries.Length);
+        // 条目是本次遍历按当前层叠结构产生的：元数据以本次为准，下次即可直接重放。
+        cache.Set(cache.ForList, entries, startClip, startClipShape, _recordedUnits + _reusedUnits - unitsStart, _layeringSerial);
+        // 条目按本次遍历时的绝对坐标记录：重放守卫比较的原点也要跟着更新，否则单元滚回录制时的位置时
+        // 会重放后来这次遍历的旧坐标（局部原点的单元在两次遍历之间可能已经被滚动平移过）。
+        b.CacheOrigin = new Point(b.Border.X, b.Border.Y);
+    }
+
+    /// <summary>
+    /// 复用录制单元时直接拼回缓存的命中表项。只有条目全部位于单元开始时的命中空间与裁剪上下文里，
+    /// 且当前上下文与之相同（<see cref="_hitSpace"/> 为 null、裁剪矩形与圆角裁剪相等）时才可重放；
+    /// 否则返回 false，调用方照旧遍历子树。像素来自已合成的 DisplayList，重放只补命中表与 FrameTimings 计数。
+    /// </summary>
+    bool TryReplayHits(RenderBox b)
+    {
+        if (GetHitCache(b) is not { } cache) return false;
+        // 尚未物化（录制时只留下元数据）：调用方完整遍历一次，再由 MaterializeHits 填充缓存。
+        if (cache.Entries is not { } replay) return false;
+        if (cache.LayeringSerial != _layeringSerial) return false;
+        if (_hitSpace is not null || !_hitClip.Equals(cache.StartClip) || !_hitClipShape.Equals(cache.StartClipShape)) return false;
+        // 命中项按绝对坐标记录：局部原点的单元被平移复用时（滚动、元素移动），缓存项仍在旧位置，
+        // 必须退回遍历以按新位置重建命中表。
+        if (b.CacheOrigin.X != b.Border.X || b.CacheOrigin.Y != b.Border.Y) return false;
+        // 滚动条像素搬移快路径需要知道候选容器在命中表中的位置：与遍历时一样，取第一个属于它的普通条目。
+        if (_shiftCandidateHitIndex < 0 && _shiftCandidate is { } sc)
+        {
+            for (int i = 0; i < replay.Length; i++)
+            {
+                var h = replay[i];
+                if (h.ScrollbarAxis == 0 && ReferenceEquals(h.Element, sc.Element))
+                {
+                    _shiftCandidateHitIndex = _hits.Count + i;
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < replay.Length; i++) _hits.Add(replay[i]);
+        _reusedUnits += cache.NestedUnits;
+        return true;
     }
 
     static void Compose(DrawingContext dc, RenderBox b)
@@ -677,6 +1176,8 @@ public sealed partial class RenderPipeline
         {
             if (_suppress == 0)
                 _dc?.PushLayer(new LayerOptions(Math.Min(1, opacity), blend, filter is not null ? ctx.ContentInk : null, filter));
+            // 滤镜图层的输入范围是绝对坐标的墨迹
+            if (filter is not null) _absoluteContentSerial++;
             return true;
         }
         return false;
@@ -863,14 +1364,32 @@ public sealed partial class RenderPipeline
         var s = b.Style!;
         if (s.Display == CssDisplay.Contents) return;
         bool visible = s.Visibility == CssVisibility.Visible;
-        if (visible && _suppress == 0 && _dc is { } dc) BoxPainter.PaintBox(dc, s, b.Border, _scale, skipBackgroundColor: isRoot);
+        if (visible && _suppress == 0)
+        {
+            // url() 背景图：录制与只遍历都登记并上报可见性（动画背景只在可见时换帧）；含动画时包含它的单元不做命中表缓存
+            var images = BackgroundImagesFor(b, s);
+            if (images is not null && images.NotePainted()) _paintSideEffectSerial++;
+            if (_dc is { } dc)
+            {
+                var canvas = isRoot ? new Rect(0, 0, _viewport.Width, _viewport.Height) : (Rect?)null;
+                var bg = new BackgroundContext(LocalContentRect(b), images, _cull, canvas);
+                // background-clip: text 的文字遮罩（RenderPipeline.TextClip.cs）
+                if (BoxPainter.HasTextClip(s)) bg = bg.WithTextMask(this, b);
+                // 表格部件：折叠边框模型只画背景（格线由表格画）、行 / 列不画边框、empty-cells（RenderPipeline.TableCollapse.cs）
+                if (!_tableLayout || !PaintTablePartBox(dc, b, s, bg)) BoxPainter.PaintBox(dc, s, b.Border, _scale, skipBackgroundColor: isRoot, bg);
+            }
+        }
         if (visible)
         {
             var shape = isRoot ? new RoundRect(new Rect(0, 0, _viewport.Width, _viewport.Height), 0) : BoxPainter.OuterShape(s, b.Border);
             _hits.Add(new HitEntry(b.Element, shape, _hitClip, _hitClipShape, s.PointerEvents == CssPointerEvents.None, _hitSpace));
             // 纯滚动快路径：记下滚动容器的绘制位置，绘制结束后据此检查它之上有没有别的内容
             if (_shiftCandidateHitIndex < 0 && _shiftCandidate is { } sc && ReferenceEquals(b.Element, sc.Element))
+            {
                 _shiftCandidateHitIndex = _hits.Count - 1;
+                // 该副作用只在遍历时发生：让包含它的单元不做命中表缓存，复用单元时照旧遍历子树
+                _paintSideEffectSerial++;
+            }
         }
     }
 
@@ -886,6 +1405,8 @@ public sealed partial class RenderPipeline
     {
         var s = b.Style!;
         bool clip = ClipsOverflow(s) && s.Display != CssDisplay.Contents;
+        // 跨越 visibility: collapse 的行 / 列的单元格：内容裁剪到单元格（CSS 2.1 §17.5.5）
+        if (!clip && _tableLayout && b.Layout is { TableCellClipped: true }) clip = true;
         var savedClip = _hitClip;
         var savedShape = _hitClipShape;
         if (clip)
@@ -895,6 +1416,8 @@ public sealed partial class RenderPipeline
         }
         if (b.Kind == BoxKind.Paragraph)
         {
+            // 段落列表项的 outside 标记（容器列表项的标记经 LayoutMapper.PaintOrder 绘制）
+            if (_markers.Count > 0 && GetMarker(b.Element) is { Outside: true, Render: { HasBox: true, Style: not null } mb }) PaintElement(mb);
             PaintParagraph(b, s);
         }
         else if (b.Kind == BoxKind.Replaced)
@@ -907,26 +1430,55 @@ public sealed partial class RenderPipeline
             // 命中测试按绘制记录的逆序进行，所以随之一致
             var scratch = RentOrderScratch();
             var ch = LayoutMapper.PaintOrder(b.Element, scratch);
+            // 含原子行内盒的匿名段落：行内盒的 outline 画在其后的原子行内盒之后（design/27 §3.5）；图层组（第 3 期）画在 outline 之后，
+            // 组内的原子行内盒由组绘制（RenderPipeline.InlineEffects.cs）
+            RenderBox? pending = null;
+            int atomicCursor = 0;
             for (int i = 0; i < ch.Count; i++)
             {
                 var cb = ch[i].Render;
+                if (pending is not null && cb?.FlowRole != (byte)FlowRole.Atomic)
+                {
+                    FinishAtomicParagraph(pending);
+                    pending = null;
+                }
                 if (cb is null || !cb.HasBox || cb.Style is null) continue;
                 if (cb.Kind == BoxKind.AnonymousText)
                 {
-                    if (!Culled(cb)) PaintParagraph(cb, s);
+                    if (Culled(cb)) continue;
+                    PaintParagraph(cb, s);
+                    if (cb.Paragraph is { Atomics: not null } ap && (ap.Effects is not null || HasInlineOutlines(ap)))
+                    {
+                        pending = cb;
+                        atomicCursor = 0;
+                    }
                     continue;
                 }
                 if (IsLayered(cb)) continue;
+                if (pending?.Paragraph is { Effects: not null } pp && AtomicLabelOf(pp, cb, ref atomicCursor) >= 0) continue;
                 PaintElement(cb);
             }
+            if (pending is not null) FinishAtomicParagraph(pending);
             ReturnOrderScratch(scratch);
         }
         if (clip) _dc?.Restore();
+        // 折叠边框模型的表格：所有单元格之后按格线画边框
+        if (_tableLayout && b.Kind == BoxKind.Container) PaintCollapsedTableBorders(b);
         _hitClip = savedClip;
         _hitClipShape = savedShape;
     }
 
     readonly List<Rect> _selectionRects = new();
+    readonly List<TextRange> _selectionSpans = new();
+
+    /// <summary>含原子行内盒的匿名段落在其原子盒之后的部分：不在组中的 outline，再画图层组（只遍历时也要遍历组内的原子盒）。</summary>
+    void FinishAtomicParagraph(RenderBox b)
+    {
+        var para = b.Paragraph!;
+        var fx = para.Effects;
+        PaintInlineOutlines(b, fx?.DecoLabels, -1);
+        if (fx is not null) PaintInlineGroups(b, para, fx, -1);
+    }
 
     void PaintParagraph(RenderBox b, ComputedStyle style)
     {
@@ -940,12 +1492,38 @@ public sealed partial class RenderPipeline
             return;
         }
         var tl = para.Layout;
-        var origin = new Point(Snap(b.ContentX), Snap(b.ContentY));
+        var origin = ContentOrigin(b);
         if (!para.IsEmpty)
         {
             tl.Layout(b.ContentWidth + TextParagraph.WidthSlack);
+            // 列表标记的图像（list-style-image，RenderPipeline.MarkerImages.cs）：标记自己的段落只有图像；承载 inside 标记的段落在文字之后补画
+            var markerImage = ParagraphMarkerImage(b);
+            if (markerImage is not null && ReferenceEquals(markerImage, b.Element))
+            {
+                PaintMarkerImage(_dc, tl, origin, markerImage);
+                return;
+            }
+            // 列表标记的 disc / circle / square 画成图形（RenderPipeline.Markers.cs）
+            if (b.Element is GeneratedContentElement { Symbol: > 0 } marker)
+            {
+                PaintMarkerSymbol(tl, origin, style, marker.Symbol);
+                return;
+            }
+            // 行内盒的背景 / 边框 / 阴影在选区与文字之下，outline 在文字（与原子行内盒）之上（RenderPipeline.InlineDecorations.cs）
+            var fx = para.Effects;
+            // ::first-line 的背景在所有行内盒之下（RenderPipeline.FirstLine.cs）
+            if (para.FirstLine is not null) PaintFirstLineBackground(para, tl, origin);
+            if (para.Decorations is not null) PaintInlineBoxes(b, para, origin, fx?.DecoLabels, -1);
             PaintTextSelection(b, tl, origin);
-            tl.Paint(_dc, origin);
+            // 带 opacity / filter / mix-blend-mode 的行内元素的文字在各自的图层中（RenderPipeline.InlineEffects.cs）
+            if (fx is null) tl.Paint(_dc, origin);
+            else tl.Paint(_dc, origin, fx.Breaks, fx.SegmentLabels, -1);
+            if (markerImage is not null) PaintMarkerImage(_dc, tl, origin, markerImage);
+            if (para.Atomics is null)
+            {
+                if (para.Decorations is not null) PaintInlineOutlines(b, fx?.DecoLabels, -1);
+                if (fx is not null) PaintInlineGroups(b, para, fx, -1);
+            }
         }
     }
 
@@ -954,9 +1532,20 @@ public sealed partial class RenderPipeline
     {
         if (_root?.Selection is not { } selection || !selection.TryGetRange(b.Element, out int start, out int end)) return;
         _selectionRects.Clear();
-        tl.GetSelectionRects(new TextRange(start, end), _selectionRects);
-        foreach (var r in _selectionRects)
-            _dc!.FillRect(new Rect(origin.X + r.X, origin.Y + r.Y, r.Width, r.Height), SelectionColor);
+        // 段落中 user-select: none 的行内元素的区间不画选区（RenderPipeline.UserSelect.cs）
+        if (b.Paragraph is { Ranges: not null } para && GetSelectableSpans(b.Element, para, start, end, _selectionSpans))
+        {
+            foreach (var r in _selectionSpans) tl.GetSelectionRects(r, _selectionRects);
+            _selectionSpans.Clear();
+        }
+        else tl.GetSelectionRects(new TextRange(start, end), _selectionRects);
+        if (_selectionRects.Count == 0) return;
+        // 与字形一样在段落的局部坐标中录制（见 TextLayout.Paint）：选区矩形的小数坐标不随段落的绝对位置舍入
+        var dc = _dc!;
+        dc.Save();
+        dc.Translate(origin.X, origin.Y);
+        foreach (var r in _selectionRects) dc.FillRect(r, SelectionColor);
+        dc.Restore();
     }
 
     /// <summary>替换元素（图片、SVG）：内容画在内容盒内，裁剪到内容盒。只遍历时也记录可见性（动画图片只在可见时推进）。</summary>
@@ -964,15 +1553,57 @@ public sealed partial class RenderPipeline
     {
         var content = b.Replaced;
         if (content is null || style.Visibility != CssVisibility.Visible || _suppress != 0) return;
-        var rect = new Rect(Snap(b.ContentX), Snap(b.ContentY), b.ContentWidth, b.ContentHeight);
-        rect = Rect.FromLTRB(rect.Left, rect.Top, Snap(b.ContentX + b.ContentWidth), Snap(b.ContentY + b.ContentHeight));
+        var rect = LocalContentRect(b);
         if (rect.Width <= 0 || rect.Height <= 0) return;
         content.NotePainted();
+        // 动画图片的可见性只在遍历时上报：包含替换内容的单元因此不做命中表缓存（复用时要真的遍历子树）
+        _paintSideEffectSerial++;
         if (_dc is null) return;
-        content.Paint(_dc, rect, style, _scale);
+        PaintReplacedLocal(_dc, content, b, style, 0, 0);
+    }
+
+    /// <summary>
+    /// 替换内容在内容盒局部坐标中录制（与盒装饰相同，见 <see cref="ReplacedContent.Paint"/>）：平移到对齐后的内容盒原点，
+    /// 尺寸取局部绘制几何（不由两个绝对坐标相减）。<paramref name="shiftX"/> / <paramref name="shiftY"/> 是层树录制的祖先滚动平移。
+    /// </summary>
+    void PaintReplacedLocal(DrawingContext dc, ReplacedContent content, RenderBox b, ComputedStyle style, float shiftX, float shiftY)
+    {
+        var rect = LocalContentRect(b);
+        if (rect.Width <= 0 || rect.Height <= 0) return;
+        dc.Save();
+        dc.Translate(b.Border.X + rect.X + shiftX, b.Border.Y + rect.Y + shiftY);
+        content.Paint(dc, new Rect(0, 0, rect.Width, rect.Height), style, _scale);
+        dc.Restore();
     }
 
     float Snap(float v) => (float)Math.Floor(v * _scale + 0.5f) / _scale;
+
+    /// <summary>
+    /// 对齐设备像素的内容盒，相对边框盒原点（<see cref="PaintGeometry"/>：由布局的内缩直接对齐得到，与盒的位置无关）。
+    /// 绘制只能经由它（或 <see cref="ContentOrigin"/>）使用内容盒：录制结果因此只依赖缓存校验的局部几何，
+    /// 单元平移复用与整树重建逐位相同。
+    /// </summary>
+    static Rect LocalContentRect(RenderBox b)
+    {
+        var g = b.Geometry;
+        return Rect.FromLTRB(g.ContentX, g.ContentY, g.ContentRight, g.ContentBottom);
+    }
+
+    /// <summary>对齐设备像素的内容盒左上角（绝对）：边框盒原点 + <see cref="LocalContentRect"/> 的偏移。段落文字的原点。</summary>
+    static Point ContentOrigin(RenderBox b) => new(b.Border.X + b.Geometry.ContentX, b.Border.Y + b.Geometry.ContentY);
+
+
+    /// <summary>
+    /// 元素的 url() 背景图层与 url() 边框图像的登记（按计算样式对账）；都没有 url 也没有旧登记时为 null。
+    /// 没有边框图像的元素只多一次对初始值单例的引用比较（<see cref="ImageList.None"/>）。
+    /// </summary>
+    BackgroundImageSet? BackgroundImagesFor(RenderBox b, ComputedStyle s)
+    {
+        var e = b.Element;
+        var border = s.BorderImageSource;
+        if (e.BackgroundImages is null && !BackgroundImageSet.HasUrl(s.BackgroundImage) && (ReferenceEquals(border, ImageList.None) || !BackgroundImageSet.HasUrl(border))) return null;
+        return BackgroundImageSet.Update(e, s.BackgroundImage, border, _root?.Images);
+    }
 
     /// <summary>裁剪到内边距盒（溢出裁剪作用于内边距盒，圆角取内缘半径）。</summary>
     void ClipToPaddingBox(RenderBox b)
@@ -983,11 +1614,24 @@ public sealed partial class RenderPipeline
         if (_dc is { } dc)
         {
             if (inner.IsRect) dc.ClipRect(inner.Rect);
-            else dc.ClipRoundRect(inner);
+            else ClipRoundRectLocal(dc, s, b);
         }
         _hitClip = _hitClip.Intersect(inner.Rect);
         if (_hitClip.IsEmpty) _hitClip = default;
         if (!inner.IsRect) _hitClipShape = inner;
+    }
+
+    /// <summary>
+    /// 圆角的内边距盒裁剪在盒局部坐标中构造（与 <see cref="BoxPainter"/> 的装饰相同）：裁剪蒙版的抗锯齿边缘不随盒的绝对位置舍入。
+    /// 裁剪要留在调用方的状态里，所以不用 Save / Restore，而是平移回来（设备空间的整数增量精确抵消）。
+    /// </summary>
+    void ClipRoundRectLocal(DrawingContext dc, ComputedStyle s, RenderBox b)
+    {
+        var border = b.Border;
+        var inner = BoxPainter.InnerShape(BoxPainter.OuterShape(s, new Rect(0, 0, border.Width, border.Height)), BoxPainter.GetBorderWidths(s, _scale));
+        dc.Translate(border.X, border.Y);
+        dc.ClipRoundRect(inner);
+        dc.Translate(-border.X, -border.Y);
     }
 
     /// <summary>
@@ -1040,7 +1684,8 @@ public sealed partial class RenderPipeline
             if (h.PointerEventsNone && !ignorePointerEvents) continue;
             if (!HitsEntry(h, p)) continue;
             if (!h.Element.IsAttached || !ReferenceEquals(h.Element.Root, _root)) continue;
-            return h.Element;
+            // 行内格式化：命中段落时细化到字符下方的行内元素（RenderPipeline.Inline.cs）
+            return _inlineFormatting ? RefineInlineHit(h, p) : h.Element;
         }
         return null;
     }

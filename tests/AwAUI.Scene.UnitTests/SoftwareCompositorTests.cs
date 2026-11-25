@@ -1,5 +1,6 @@
 using System.Numerics;
 using AwAUI.Graphics;
+using AwAUI.Render.Compositing;
 
 namespace AwAUI.Scene.UnitTests;
 

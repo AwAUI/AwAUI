@@ -5,9 +5,10 @@ namespace AwAUI.Diagnostics.Protocol;
 
 /// <summary>
 /// Layout 域（design/20 <c>Layout / Overlay</c>）：
-/// <c>getBoxModel({ nodeId }) → { content, padding, border, margin: Quad, width, height, scrollOffset?: { x, y }, scrollSize?: { width, height } }</c>
+/// <c>getBoxModel({ nodeId }) → { content, padding, border, margin: Quad, width, height, scrollOffset?: { x, y }, scrollSize?: { width, height },
+/// inline?: { start, end, fragments: { border: Quad, isStart, isEnd }[] } }</c>
 /// 的数据源是 <see cref="Inspection.InspectableTree.GetBoxModel"/>；Quad 为窗口坐标的 8 个数（四个角，顺时针，从左上开始），
-/// width / height 为边框盒尺寸。
+/// width / height 为边框盒尺寸。<c>inline</c> 只出现在文字行中的非原子行内盒上：逐行片段与行内方向的起止间距（四个盒是片段之并）。
 /// <para><c>getLayoutInfo({ nodeId }) → { display, constraints: { minWidth, maxWidth, minHeight, maxHeight }, flex?,
 /// grid?, isLayoutBoundary, lastLayoutFrame, invalidatedBy? }</c> 的数据源是 <see cref="Inspection.InspectableTree.GetLayoutInfo"/>。
 /// 约束是计算样式中的固定像素值；<c>auto</c> / <c>none</c> / 百分比等无法表示为固定像素的约束写成 null。
@@ -69,6 +70,23 @@ public sealed class LayoutDevToolsDomain : DevToolsDomain
             o["scrollOffset"] = new JsonObject { ["x"] = InspectionProtocol.Number(so.X), ["y"] = InspectionProtocol.Number(so.Y) };
         if (box.ScrollSize is { } ss)
             o["scrollSize"] = new JsonObject { ["width"] = InspectionProtocol.Number(ss.Width), ["height"] = InspectionProtocol.Number(ss.Height) };
+        if (box.InlineFragments is { } frags)
+        {
+            var list = new JsonArray();
+            foreach (var f in frags)
+                list.Add(new JsonObject
+                {
+                    ["border"] = InspectionProtocol.QuadJson(Inspection.Quad.FromRect(f.Border)),
+                    ["isStart"] = f.IsStart,
+                    ["isEnd"] = f.IsEnd,
+                });
+            o["inline"] = new JsonObject
+            {
+                ["start"] = InspectionProtocol.Number(box.InlineStart),
+                ["end"] = InspectionProtocol.Number(box.InlineEnd),
+                ["fragments"] = list,
+            };
+        }
         return o;
     }
 

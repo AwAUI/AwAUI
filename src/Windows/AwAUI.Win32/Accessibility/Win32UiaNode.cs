@@ -22,6 +22,9 @@ internal sealed unsafe class Win32UiaNode : Win32ComProvider
 
     internal int NodeId => _nodeId;
 
+    /// <summary>UIA 线程上调用的入口，用于让框架知道仍有客户端在使用这棵树。</summary>
+    internal void MarkClientActive() => _bridge.MarkClientActive();
+
     internal Win32AccessibilityEntry? Entry => _entry;
 
     internal void UpdateEntry(Win32AccessibilityEntry? entry)

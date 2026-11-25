@@ -91,7 +91,8 @@ public sealed partial class RenderPipeline
                 }
                 // 伪元素的样式随原始元素重算；伪元素用了容器查询时也要重算原始元素
                 else if (_generated.Count > 0 && GetGenerated(e) is var (b, a)
-                         && ((b?.Render?.Style?.Flags ?? 0) & ComputedStyleFlags.DependsOnContainer | (a?.Render?.Style?.Flags ?? 0) & ComputedStyleFlags.DependsOnContainer) != 0)
+                         && ((b?.Render?.Style?.Flags ?? 0) & ComputedStyleFlags.DependsOnContainer | (a?.Render?.Style?.Flags ?? 0) & ComputedStyleFlags.DependsOnContainer) != 0
+                         || (_markers.Count > 0 && ((GetMarker(e)?.Render?.Style?.Flags ?? 0) & ComputedStyleFlags.DependsOnContainer) != 0))
                 {
                     e.MarkDirty(ElementDirtyFlags.Style);
                     any = true;

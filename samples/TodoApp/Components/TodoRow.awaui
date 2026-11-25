@@ -1,0 +1,12 @@
+<div class="row @(Item.Completed ? "is-done" : "")" data-todo-id="@Item.Id">
+    <CheckBox IsChecked="@Item.Completed" IsCheckedChanged="_ => OnToggle?.Invoke(Item.Id)" />
+    <text class="row-title">@Item.Title</text>
+    <text class="row-tag">@Item.Tag</text>
+    <Button class="remove-btn" @onclick="() => OnRemove?.Invoke(Item.Id)" aria-label="@("Remove " + Item.Title)">×</Button>
+</div>
+
+@code {
+    public TodoItem Item { get; set; } = null!;
+    public Action<Guid>? OnToggle { get; set; }
+    public Action<Guid>? OnRemove { get; set; }
+}

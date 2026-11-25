@@ -1,0 +1,183 @@
+using System.Linq;
+using AwAUI.Platform;
+using AwAUI.Themes.Fluent;
+using ControlCatalog;
+using HelloWorld;
+using ShadcnGallery;
+using TodoApp;
+using WorkspaceApp;
+
+namespace AwAUI.Samples.Tests;
+
+[Collection("Application")]
+public class SamplesSmokeAndInteractionTests
+{
+    [Fact]
+    public void HelloWorld_increments_counter_and_toggles_theme()
+    {
+        using var app = new SampleHarness(new HelloApplication(), useFluentTheme: true, width: 480, height: 320);
+        app.AssertHealthyFrame("HelloWorld");
+        Assert.Equal("0", app.ById("count").TextContent);
+
+        app.Click(app.ById("increment"));
+        app.Click(app.ById("increment"));
+        Assert.Equal("2", app.ById("count").TextContent);
+
+        app.Click(app.ById("theme-toggle"));
+        Assert.Equal("dark", app.Root.GetAttribute("data-theme"));
+        app.AssertHealthyFrame("HelloWorld dark");
+    }
+
+    [Fact]
+    public void TodoApp_adds_filters_and_updates_pure_csharp_summary_badge()
+    {
+        using var app = new SampleHarness(new TodoApplication(), useFluentTheme: true, width: 680, height: 560);
+        app.AssertHealthyFrame("TodoApp");
+        Assert.Equal("3 of 4 left", app.ById("summary-badge").TextContent);
+
+        app.Click(app.ById("draft"));
+        app.Type("Ship redesigned samples");
+        app.Key(PhysicalKey.Enter);
+        app.Settle(4);
+
+        Assert.Equal("4 of 5 left", app.ById("summary-badge").TextContent);
+        Assert.True(app.HasText("Ship redesigned samples"));
+
+        app.Click(app.ById("filter-completed"));
+        Assert.Single(app.All(e => e.GetAttribute("data-todo-id") is not null));
+        app.AssertHealthyFrame("TodoApp filtered");
+    }
+
+    [Theory]
+    [InlineData("buttons")]
+    [InlineData("inputs")]
+    [InlineData("selection")]
+    [InlineData("layout")]
+    [InlineData("overlays")]
+    [InlineData("pickers")]
+    [InlineData("datagrid")]
+    [InlineData("mvvm")]
+    public void ControlCatalog_every_page_renders_cleanly(string pageId)
+    {
+        using var app = new SampleHarness(new ControlCatalogApp(pageId, FluentThemeVariant.Light), useFluentTheme: true);
+        app.AssertHealthyFrame("ControlCatalog/" + pageId);
+    }
+
+    [Fact]
+    public void ControlCatalog_switches_theme_and_compact_density()
+    {
+        using var app = new SampleHarness(new ControlCatalogApp("buttons", FluentThemeVariant.Light), useFluentTheme: true);
+        Assert.Equal("light", app.Root.GetAttribute("data-theme"));
+
+        app.Click(app.ById("theme-cycle"));
+        Assert.Equal("dark", app.Root.GetAttribute("data-theme"));
+
+        app.Click(app.ById("compact-toggle"));
+        Assert.NotNull(app.Root.GetAttribute("data-aw-compact"));
+        app.AssertHealthyFrame("ControlCatalog dark compact");
+    }
+
+    [Fact]
+    public void ControlCatalog_pickers_keep_visible_selected_styles_under_fluent_theme()
+    {
+        using var app = new SampleHarness(new ControlCatalogApp("pickers", FluentThemeVariant.Light), useFluentTheme: true);
+
+        var day18 = app.Find(e => e.GetAttribute("part") == "day" && e.GetAttribute("data-date") == "2026-11-18");
+        app.Click(day18);
+
+        var minute15 = app.Find(e =>
+            e.GetAttribute("part") == "option" &&
+            e.GetAttribute("data-column") == "minute" &&
+            e.GetAttribute("data-value") == "15");
+        app.Click(minute15);
+
+        var year2026 = app.Find(e =>
+            e.GetAttribute("part") == "option" &&
+            e.GetAttribute("data-column") == "year" &&
+            e.GetAttribute("data-value") == "2026");
+
+        Assert.Equal("rgb(0, 95, 184)", day18.ComputedStyle!.BackgroundColor.ToString());
+        Assert.Equal("rgb(255, 255, 255)", day18.ComputedStyle!.Color.ToString());
+
+        Assert.Equal("rgb(0, 95, 184)", year2026.ComputedStyle!.BackgroundColor.ToString());
+        Assert.Equal("rgb(255, 255, 255)", year2026.ComputedStyle!.Color.ToString());
+
+        // Pointer remains over minute15 after clicking it, so it gets Fluent's accent hover fill.
+        Assert.Equal("rgb(0, 84, 159)", minute15.ComputedStyle!.BackgroundColor.ToString());
+        Assert.Equal("rgb(255, 255, 255)", minute15.ComputedStyle!.Color.ToString());
+
+        app.AssertHealthyFrame("ControlCatalog/pickers selected");
+    }
+
+    [Theory]
+    [InlineData("buttons")]
+    [InlineData("cards")]
+    [InlineData("forms")]
+    [InlineData("overlays")]
+    [InlineData("navigation")]
+    [InlineData("data")]
+    [InlineData("ai")]
+    [InlineData("tailwind")]
+    public void ShadcnGallery_every_page_renders_and_exposes_embedded_source(string pageId)
+    {
+        using var app = new SampleHarness(new ShadcnGalleryApp(pageId));
+        app.AssertHealthyFrame("ShadcnGallery/" + pageId);
+
+        var page = GalleryCatalog.Pages.Single(p => p.Id == pageId);
+        string source = GalleryCatalog.ReadSource(page.SourceFile);
+        Assert.False(string.IsNullOrWhiteSpace(source));
+        Assert.DoesNotContain("Source resource not found", source);
+    }
+
+    [Fact]
+    public void ShadcnGallery_toggles_source_panel_dark_theme_and_rtl()
+    {
+        using var app = new SampleHarness(new ShadcnGalleryApp("buttons"));
+        Assert.Null(app.TryFind(e => e.Id == "sg-source-panel"));
+
+        app.Click(app.ById("sg-code-toggle"));
+        Assert.NotNull(app.TryFind(e => e.Id == "sg-source-panel"));
+
+        app.Click(app.ById("sg-theme-toggle"));
+        Assert.Equal("dark", app.Root.GetAttribute("data-aw-theme"));
+
+        app.Click(app.ById("sg-rtl-toggle"));
+        Assert.Equal("rtl", app.Root.GetAttribute("dir"));
+        app.AssertHealthyFrame("ShadcnGallery source dark rtl");
+    }
+
+    [Theory]
+    [InlineData("dashboard")]
+    [InlineData("projects")]
+    [InlineData("schedule")]
+    [InlineData("settings")]
+    public void WorkspaceApp_every_page_renders_cleanly(string pageId)
+    {
+        using var app = new SampleHarness(new WorkspaceApplication(pageId, dark: false, customChrome: false));
+        app.AssertHealthyFrame("WorkspaceApp/" + pageId);
+    }
+
+    [Fact]
+    public void WorkspaceApp_validates_and_creates_project_and_auto_dismisses_toast()
+    {
+        using var app = new SampleHarness(new WorkspaceApplication("projects", dark: false, customChrome: false));
+
+        app.Click(app.ById("ws-new-project"));
+        app.Settle(20);
+        app.Click(app.ById("ws-create-project"));
+        app.Settle(8);
+        Assert.Equal("Give the project a name.", app.ById("proj-error").TextContent);
+
+        app.Click(app.ById("proj-name"));
+        app.Type("Wayland EGL Backend");
+        app.Click(app.ById("ws-create-project"));
+        app.Settle(20);
+
+        Assert.True(app.HasText("Wayland EGL Backend"));
+        Assert.NotNull(app.TryFind(e => e.GetAttribute("data-slot") == "sonner-toast"));
+
+        app.Advance(4500);
+        Assert.Null(app.TryFind(e => e.GetAttribute("data-slot") == "sonner-toast"));
+        app.AssertHealthyFrame("WorkspaceApp created project");
+    }
+}

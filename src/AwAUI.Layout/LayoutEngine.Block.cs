@@ -15,7 +15,7 @@ public sealed partial class LayoutEngine
     {
         var s = node.Style;
         var pad = ResolvePadding(s, input.ParentWidth);
-        var bor = ResolveBorder(s);
+        var bor = ResolveBorder(node);
         float pbW = pad.Horizontal + bor.Horizontal, pbH = pad.Vertical + bor.Vertical;
 
         StyleSizes sz;
@@ -28,7 +28,8 @@ public sealed partial class LayoutEngine
         bool ratioMin = input.Sizing == SizingMode.Inherent && RatioDerivedHeight(s, ref w, ref h, pbW, pbH, in sz, input.KnownHeight) && RatioAutoMin(s);
 
         bool perform = input.IsPerform;
-        if (!perform && IsDef(w) && ((IsDef(h) && !ratioMin) || input.WidthOnly) && !input.RequestBaseline) return new LayoutOutput(w, h, float.NaN);
+        if (!perform && IsDef(w) && ((IsDef(h) && !ratioMin) || input.WidthOnly) && !input.RequestBaseline && !input.RequestLastBaseline)
+            return new LayoutOutput(w, h, float.NaN);
 
         var children = RentList();
         CollectChildren(node, children, perform);
@@ -53,7 +54,7 @@ public sealed partial class LayoutEngine
 
         float contentLeft = bor.Left + pad.Left, contentTop = bor.Top + pad.Top;
         float y = contentTop;
-        float baseline = float.NaN;
+        float baseline = float.NaN, lastBaseline = float.NaN;
         float extentR = 0, extentB = 0;
 
         for (int i = 0; i < children.Count; i++)
@@ -97,6 +98,8 @@ public sealed partial class LayoutEngine
                 // 块容器的基线取第一个「有基线」的在流子节点：前面的子节点没有基线时要继续向后问，
                 // 否则求尺寸（ComputeSize）与完整布局得到的基线会不一致
                 RequestBaseline = !perform && input.RequestBaseline && !IsDef(baseline),
+                // 最后基线（行内块，design/27 §3.4）：最后一个有基线的在流子节点的最后基线（嵌套块递归）
+                RequestLastBaseline = !perform && input.RequestLastBaseline,
             };
             var o = ComputeNode(c, ci);
 
@@ -121,6 +124,7 @@ public sealed partial class LayoutEngine
                 AccumulateExtent(c, ref extentR, ref extentB);
             }
             if (!IsDef(baseline) && IsDef(o.Baseline)) baseline = y + o.Baseline;
+            if (input.RequestLastBaseline && IsDef(o.Last)) lastBaseline = y + o.Last;
 
             y += o.Height + cm.Bottom;
         }
@@ -130,7 +134,13 @@ public sealed partial class LayoutEngine
 
         if (perform) FinishContainer(node, w, h, baseline, pad, bor, extentR, extentB);
         ReturnList(children);
-        return new LayoutOutput(w, h, baseline);
+        var output = new LayoutOutput(w, h, baseline);
+        if (input.RequestLastBaseline && !perform)
+        {
+            output.LastBaseline = lastBaseline;
+            output.HasLastBaseline = true;
+        }
+        return output;
     }
 
     /// <summary>块容器内容的固有宽度：子节点外边距盒贡献的最大值；确定可用空间时取 fit-content。</summary>

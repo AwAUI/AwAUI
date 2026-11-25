@@ -6,7 +6,7 @@ namespace AwAUI.Controls;
 public sealed partial class SelectableTextBlock : Control
 {
     protected override string GlobalStyleSheet => """
-        @layer aw-selectable-text-defaults {
+        @layer aw-controls-defaults {
           :where(.aw-selectable-textblock) {
             display: block;
             max-width: 100%;

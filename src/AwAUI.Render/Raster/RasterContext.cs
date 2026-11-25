@@ -13,15 +13,30 @@ internal sealed partial class RasterContext
 {
     readonly Rasterizer _rasterizer = new();
     readonly PolyList _poly = new();
+    // 描边展平 / 展开的复用缓冲（逐命令清空；避免每条描边分配折线与点列表）
+    readonly PolylinePool _polylines = new();
+    readonly List<Vector2> _strokePoints = new();
+    // 逐命令复用的路径构建器：圆角矩形 / 矩形的控制点直接写进可复用数组，避免每条命令分配路径数组
+    // （VectorPath.FromRoundRect 每次都会复制 Verb/Point 数组）。视图只在下一次命令前有效。
+    readonly PathBuilder _pathScratch = new();
     readonly FillSink _fillSink = new();
+    // 纯色填充复用的着色器（每条命令只改写颜色，避免逐命令分配；见 SolidShader.Set）
+    readonly SolidShader _solidShader = new SolidShader(default);
     readonly Stack<State> _stack = new();
     readonly Stack<LayerFrame> _layers = new();
+    // 已弹出的图层帧（复用对象，避免每次 PushLayer 分配；Reset 后字段全部清空）
+    readonly Stack<LayerFrame> _freeFrames = new();
     readonly Action<string>? _degraded;
     readonly Action<string>? _degradedSink;
     readonly HashSet<string> _reportedThisFrame = new();
     readonly ShadowRasterizer _shadows;
     readonly GradientLutCache _luts = new();
+    readonly GradientRowCache _gradientRows = new();
     readonly FilterExecutor _filters = new();
+
+    // 行颜色缓存对应的目标尺寸与缩放：变化时整批作废（旧的行颜色是为另一套设备像素算的）
+    int _rowCacheWidth = -1, _rowCacheHeight = -1;
+    double _rowCacheScale = double.NaN;
 
     Surface _surface = null!;
     State _state;
@@ -40,10 +55,10 @@ internal sealed partial class RasterContext
     long _frameRasterPixels;
 
     /// <summary>最近一帧重放的命令数（含嵌套 DisplayList 展开）。诊断与测量用。</summary>
-    public long LastFrameCommands => _frameCommands;
+    public long LastFrameCommands => _frameCommands + _bandCommands;
 
     /// <summary>最近一帧实际着色的像素数（已按裁剪区域截断，不含被裁剪掉的覆盖）。诊断与测量用。</summary>
-    public long LastFrameRasterizedPixels => _frameRasterPixels;
+    public long LastFrameRasterizedPixels => _frameRasterPixels + _bandRasterPixels;
 
     /// <summary>最近一帧执行的帧间位块搬移次数（纯滚动快路径）。</summary>
     public int LastFrameBlitCalls { get; private set; }
@@ -53,6 +68,14 @@ internal sealed partial class RasterContext
 
     /// <summary>嵌套 DisplayList 的最大深度；更深的部分忽略并上报降级（防止恶意构造的深嵌套耗尽栈）。</summary>
     public const int MaxNestingDepth = 256;
+
+    /// <summary>
+    /// 一次最多分别重画的损伤矩形数。更多时按包围盒重放一次：逐矩形重放要把命令流遍历 N 遍，矩形太多时开销反而更大。
+    /// </summary>
+    const int MaxDamageAreas = 8;
+
+    /// <summary>整理后的损伤区域（避免每次 Render 分配；只在 <see cref="Render"/> 内有效）。</summary>
+    readonly PixelRect[] _damageAreas = new PixelRect[MaxDamageAreas];
 
     /// <summary>
     /// 一帧最多重放的命令数（含嵌套 DisplayList 展开后的命令）。DisplayList 可以多次引用同一个子列表，
@@ -81,7 +104,7 @@ internal sealed partial class RasterContext
     internal long FrameWork => _rasterizer.Work + _fillSink.Pixels + _filterWork;
 
     /// <summary>最近一帧的工作量（诊断与测量；下一次渲染之前保持有效）。</summary>
-    public long LastFrameWork => FrameWork;
+    public long LastFrameWork => FrameWork + _bandWork;
 
     /// <summary>
     /// 一个滤镜图层的最大面积（设备像素）。超出时不应用滤镜（按普通图层绘制）并上报降级：滤镜图层不受裁剪限制，
@@ -90,13 +113,18 @@ internal sealed partial class RasterContext
     public const long MaxFilterLayerPixels = 1L << 24;
 
     public RasterContext(Action<string>? degraded = null, GlyphCache? glyphCache = null)
+        : this(degraded, glyphCache, null)
+    {
+    }
+
+    RasterContext(Action<string>? degraded, GlyphCache? glyphCache, ShadowRasterizer.MaskCache? shadowCache)
     {
         _degradedSink = degraded;
         // 同一帧内相同的降级信息只上报一次：恶意输入可以让同一种降级在一帧里出现数百万次
         _degraded = degraded is null ? null : ReportOnce;
         _glyphCache = glyphCache ?? new GlyphCache();
         _glyphRasterizer = new GlyphRasterizer(_rasterizer);
-        _shadows = new ShadowRasterizer(_rasterizer);
+        _shadows = new ShadowRasterizer(_rasterizer, shadowCache);
     }
 
     void ReportOnce(string message)
@@ -106,6 +134,17 @@ internal sealed partial class RasterContext
 
     /// <summary>本上下文的渐变查找表缓存（测试与诊断用）。</summary>
     internal GradientLutCache GradientLuts => _luts;
+
+    /// <summary>本上下文的渐变行颜色缓存（测试与诊断用）。</summary>
+    internal GradientRowCache GradientRows => _gradientRows;
+
+    /// <summary>测试用：关闭后渐变只走逐像素着色（用于断言缓存与否的输出逐字节相同）。</summary>
+    internal bool GradientRowCacheEnabled { get; set; } = true;
+
+    /// <summary>
+    /// 测试用：关闭后不透明像素对齐的矩形渐变走通用路径（覆盖率数组 + 混合），用于断言快路径的输出逐字节相同。
+    /// </summary>
+    internal bool GradientFastPathEnabled { get; set; } = true;
 
     sealed class Surface
     {
@@ -137,6 +176,19 @@ internal sealed partial class RasterContext
         public Filter? Filter;
         public Matrix3x2 Ctm;
         public PixelRect FilterLimit;
+
+        /// <summary>归还到复用池之前清空所有字段（不留下位图与父表面的引用）。</summary>
+        public void Reset()
+        {
+            Parent = null;
+            Layer = null;
+            Opacity = 0;
+            BlendMode = default;
+            Offscreen = false;
+            Filter = null;
+            Ctm = default;
+            FilterLimit = default;
+        }
     }
 
     /// <summary>把 DisplayList 画到位图上。DisplayList 坐标乘以 scale 得到设备像素。</summary>
@@ -147,25 +199,23 @@ internal sealed partial class RasterContext
         _frameRasterPixels = 0;
         LastFrameBlitCalls = 0;
         LastFrameBlitPixels = 0;
-        // 受损区域可以分解成多个互不相连的矩形（纯滚动帧：新露出的条带 + 滚动条条带）。包围盒是整个视口，
-        // 只按包围盒重画会失去像素复用的意义；每个矩形单独清屏 + 重放（光栅结果与裁剪无关，见 Rasterizer）。
+        // 受损区域可以分解成多个互不相连的矩形（纯滚动帧：新露出的条带 + 滚动条条带；以及多个不相连的损伤区）。
+        // 包围盒可能远大于各矩形之和，只按包围盒重画会失去像素复用的意义；每个矩形单独清屏 + 重放（光栅结果与裁剪无关，见 Rasterizer）。
+        //
+        // 但逐矩形重放要把命令流遍历 N 遍：矩形填充 / 图片的剔除很便宜（裁剪范围与区域求交后直接返回），
+        // 路径填充与描边却每次都要展平。因此只在面积节省明显时分解，否则按包围盒重放一次——像素结果相同。
         bool multi = options.DamageRects is { Count: > 0 };
         var single = (options.Damage is { } dmg ? dmg : full).Intersect(full);
+        int areaCount = 0;
+        bool useMulti = multi && PrepareDamageAreas(options.DamageRects!, full, out areaCount);
         if (!multi && single.IsEmpty) return;
+        if (multi && areaCount == 0) return;            // 分解里没有与目标相交的区域
 
-        _surface = new Surface(target, 0, 0);
-        _window = full;
-        _layerDepth = 0;
-        _commandBudget = MaxCommandsPerFrame;
-        _workBudget = WorkBudgetOverride ?? MaxWorkPerFrame;
-        _rasterizer.Work = 0;
-        _fillSink.Pixels = 0;
-        _fillSink.RasterPixels = 0;
-        _filterWork = 0;
-        _budgetReported = false;
-        _reportedThisFrame.Clear();
-
-        BeginImageFrame();
+        BeginFrame(target, scale, WorkBudgetOverride ?? MaxWorkPerFrame);
+        _bandCommands = 0;
+        _bandRasterPixels = 0;
+        _bandWork = 0;
+        LastFrameBands = 0;
         // 纯滚动快路径：先把上一帧的像素搬到新位置，再只重画受损区域（新露出的条带、滚动条）。
         // 只有 Damage 非空（局部光栅化）时才搬移；整帧重画时搬移没有意义。
         if (options.Damage is not null && options.Shift is { } shift)
@@ -177,23 +227,105 @@ internal sealed partial class RasterContext
                 LastFrameBlitPixels = moved;
             }
         }
-        if (multi)
+        if (useMulti)
         {
-            var rects = options.DamageRects!;
-            for (int i = 0; i < rects.Count; i++)
-            {
-                var area = rects[i].Intersect(full);
-                if (!area.IsEmpty) RenderArea(list, target, scale, area, options.ClearColor);
-            }
+            for (int i = 0; i < areaCount; i++)
+                RenderAreaBanded(list, target, scale, _damageAreas[i], options.ClearColor);
         }
-        else
+        else if (!single.IsEmpty)
         {
-            RenderArea(list, target, scale, single, options.ClearColor);
+            RenderAreaBanded(list, target, scale, single, options.ClearColor);
         }
         _frameRasterPixels = _fillSink.RasterPixels;
         _surface = null!;
         // 目标位图的内容变了：把它当作图片画的缓存（按版本做键）随之失效
         target.Invalidate();
+    }
+
+    /// <summary>帧开始：绑定目标、重置预算与统计。主上下文与并行条带的工作上下文都从这里开始一帧。</summary>
+    void BeginFrame(Bitmap target, double scale, long workBudget)
+    {
+        _frameCommands = 0;
+        _frameRasterPixels = 0;
+        _surface = new Surface(target, 0, 0);
+        // 行颜色是按设备像素算的：目标尺寸或缩放变了，旧条目全部作废（缓存也随之重新计数）
+        if (target.Width != _rowCacheWidth || target.Height != _rowCacheHeight || !scale.Equals(_rowCacheScale))
+        {
+            _rowCacheWidth = target.Width;
+            _rowCacheHeight = target.Height;
+            _rowCacheScale = scale;
+            _gradientRows.Clear();
+        }
+        _window = new PixelRect(0, 0, target.Width, target.Height);
+        _layerDepth = 0;
+        _commandBudget = MaxCommandsPerFrame;
+        _workBudget = workBudget;
+        _rasterizer.Work = 0;
+        _fillSink.Pixels = 0;
+        _fillSink.RasterPixels = 0;
+        _filterWork = 0;
+        _budgetReported = false;
+        _reportedThisFrame.Clear();
+        BeginImageFrame();
+    }
+
+    /// <summary>
+    /// 把调用方给出的受损矩形整理成可分别重画的区域：与目标求交、合并相交的矩形，并判断分解是否值得。
+    /// 返回 true 时 <see cref="_damageAreas"/> 的前 <paramref name="count"/> 个区域应分别重画；false 时按包围盒重放一次。
+    /// 面积节省不足（总面积超过包围盒面积的 3/4，例如两个相邻的行）时，逐矩形重放只会多遍历命令流。
+    /// </summary>
+    bool PrepareDamageAreas(IReadOnlyList<PixelRect> rects, PixelRect full, out int count)
+    {
+        var areas = _damageAreas;
+        count = 0;
+        for (int i = 0; i < rects.Count; i++)
+        {
+            var area = rects[i].Intersect(full);
+            if (area.IsEmpty) continue;
+            bool merged = false;
+            for (int j = 0; j < count; j++)
+            {
+                if (areas[j].Intersect(area).IsEmpty) continue;
+                areas[j] = areas[j].Union(area);
+                merged = true;
+                break;
+            }
+            if (merged)
+            {
+                count = MergeDamageAreas(areas, count);
+                continue;
+            }
+            if (count >= MaxDamageAreas) return false; // 矩形太多：退回包围盒
+            areas[count++] = area;
+        }
+        if (count <= 1) return false;
+        long sum = 0;
+        var box = default(PixelRect);
+        for (int i = 0; i < count; i++)
+        {
+            sum += (long)areas[i].Width * areas[i].Height;
+            box = box.Union(areas[i]);
+        }
+        // 面积至少省四分之一才值得把命令流多遍历一遍（路径填充 / 描边每次都要展平）
+        return sum * 4 <= (long)box.Width * box.Height * 3;
+    }
+
+    /// <summary>合并前 <paramref name="count"/> 个区域中相交的项（数量很少，O(n²)）。</summary>
+    static int MergeDamageAreas(PixelRect[] areas, int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            for (int j = i + 1; j < count; j++)
+            {
+                if (areas[i].Intersect(areas[j]).IsEmpty) continue;
+                areas[i] = areas[i].Union(areas[j]);
+                for (int k = j; k + 1 < count; k++) areas[k] = areas[k + 1];
+                count--;
+                i = -1; // 从头重新检查（合并后的区域可能又与更早的相交）
+                break;
+            }
+        }
+        return count;
     }
 
     void RenderArea(DisplayList list, Bitmap target, double scale, PixelRect area, Color clearColor)
@@ -202,10 +334,36 @@ internal sealed partial class RasterContext
         _layers.Clear();
         _layerDepth = 0;
         _state = new State(Matrix3x2.CreateScale((float)scale), new ClipState(area), false);
-        ClearArea(target, area, clearColor);
+        // 首条命令整块覆盖区域时，清屏的像素会被它完全覆盖：跳过清屏（结果逐字节相同）。
+        // 预算检查与 Replay 的命令循环一致——首条命令会被跳过时不能省清屏，否则区域保持旧内容。
+        var ctm = _state.Ctm;
+        bool firstCovers = _commandBudget > 0 && FrameWork <= _workBudget && FirstFillCoversArea(list, area, ctm);
+        if (!firstCovers) ClearArea(target, area, clearColor);
         Replay(list, 0);
         // 损坏的输入可能留下未关闭的图层：合成回去并释放离屏位图
         while (_layers.Count > 0) PopLayer();
+    }
+
+    /// <summary>
+    /// 首条绘制命令是否为不透明、无裁剪、无变换的矩形填充，并且覆盖整个 <paramref name="area"/>：此时清屏的像素会被
+    /// 随后的填充整块覆盖，可以跳过清屏（结果逐字节相同）。判断条件与 <see cref="FillRect"/> 的纯色快路径一致：
+    /// 无画刷、Src / SrcOver、覆盖率恰为 1（边落在整像素上）、预处理后不透明。
+    /// </summary>
+    static bool FirstFillCoversArea(DisplayList list, PixelRect area, in Matrix3x2 ctm)
+    {
+        var reader = list.GetReader();
+        if (!reader.MoveNext() || reader.Op != DrawOp.FillRect) return false;
+        var c = reader.Read<FillRectCmd>();
+        if (c.Paint.BrushRef >= 0 || c.Paint.BlendMode is not (BlendMode.Src or BlendMode.SrcOver)) return false;
+        var p = Shader.Premultiply(c.Paint.Color);
+        if (c.Paint.BlendMode == BlendMode.SrcOver && !(p.W >= 1f)) return false;
+        // 与 RectArea 相同：不抗锯齿时边先对齐到整像素
+        bool aa = (reader.Flags & DrawFlags.AntiAlias) != 0;
+        var dev = c.Rect.TransformBounds(ctm);
+        if (!aa)
+            dev = Rect.FromLTRB(MathF.Round(dev.Left), MathF.Round(dev.Top), MathF.Round(dev.Right), MathF.Round(dev.Bottom));
+        return IsInt(dev.Left) && IsInt(dev.Top) && IsInt(dev.Right) && IsInt(dev.Bottom)
+            && dev.Left <= area.X && dev.Top <= area.Y && dev.Right >= area.Right && dev.Bottom >= area.Bottom;
     }
 
     static void ClearArea(Bitmap target, PixelRect area, Color color)
@@ -251,7 +409,8 @@ internal sealed partial class RasterContext
                 case DrawOp.Translate:
                 {
                     var c = reader.Read<TranslateCmd>();
-                    _state = _state.With(Matrix3x2.CreateTranslation(c.Dx, c.Dy) * _state.Ctm);
+                    // 设备空间的整数增量精确累加（MatrixExtensions.PreTranslate）：不同平移组合下的同一局部坐标逐位相同
+                    _state = _state.With(_state.Ctm.PreTranslate(c.Dx, c.Dy));
                     break;
                 }
                 case DrawOp.Transform:
@@ -264,7 +423,7 @@ internal sealed partial class RasterContext
                 {
                     var c = reader.Read<ClipRoundRectCmd>();
                     if (c.Shape.IsRect) ClipRect(c.Shape.Rect, aa);
-                    else ClipPath(VectorPath.FromRoundRect(c.Shape), aa);
+                    else ClipRoundRect(c.Shape, aa);
                     break;
                 }
                 case DrawOp.ClipPath:
@@ -279,25 +438,25 @@ internal sealed partial class RasterContext
                 case DrawOp.FillRoundRect:
                 {
                     var c = reader.Read<FillRoundRectCmd>();
-                    FillPath(VectorPath.FromRoundRect(c.Shape), c.Paint, reader.GetBrush(c.Paint), aa);
+                    FillPath(RoundRectPath(c.Shape), c.Paint, reader.GetBrush(c.Paint), aa);
                     break;
                 }
                 case DrawOp.StrokeRect:
                 {
                     var c = reader.Read<StrokeRectCmd>();
-                    StrokePath(VectorPath.FromRect(c.Rect), c.Paint, reader.GetBrush(c.Paint), reader.GetResource<Stroke>(c.StrokeRef), aa);
+                    StrokePath(RectPath(c.Rect), c.Paint, reader.GetBrush(c.Paint), reader.GetResource<Stroke>(c.StrokeRef), aa);
                     break;
                 }
                 case DrawOp.StrokeRoundRect:
                 {
                     var c = reader.Read<StrokeRoundRectCmd>();
-                    StrokePath(VectorPath.FromRoundRect(c.Shape), c.Paint, reader.GetBrush(c.Paint), reader.GetResource<Stroke>(c.StrokeRef), aa);
+                    StrokePath(RoundRectPath(c.Shape), c.Paint, reader.GetBrush(c.Paint), reader.GetResource<Stroke>(c.StrokeRef), aa);
                     break;
                 }
                 case DrawOp.DrawLine:
                 {
                     var c = reader.Read<DrawLineCmd>();
-                    var path = new PathBuilder().MoveTo(c.P0).LineTo(c.P1).ToPath();
+                    var path = _pathScratch.Clear().MoveTo(c.P0).LineTo(c.P1).ToPathShared();
                     StrokePath(path, c.Paint, reader.GetBrush(c.Paint), reader.GetResource<Stroke>(c.StrokeRef), aa);
                     break;
                 }
@@ -377,6 +536,12 @@ internal sealed partial class RasterContext
 
     // ---------------------------------------------------------------- 裁剪
 
+    /// <summary>把矩形写进可复用构建器并返回共享视图（下一条命令前有效）。</summary>
+    VectorPath RectPath(Rect rect) => _pathScratch.Clear().AddRect(rect).ToPathShared();
+
+    /// <summary>把圆角矩形写进可复用构建器并返回共享视图（下一条命令前有效）。</summary>
+    VectorPath RoundRectPath(in RoundRect shape) => _pathScratch.Clear().AddRoundRect(shape).ToPathShared();
+
     void ClipRect(Rect rect, bool aa)
     {
         if (_state.Ctm.IsScaleTranslate())
@@ -389,7 +554,166 @@ internal sealed partial class RasterContext
                 return;
             }
         }
-        ClipPath(VectorPath.FromRect(rect), aa);
+        ClipPath(RectPath(rect), aa);
+    }
+
+    // 圆角裁剪蒙版的小型 LRU 缓存（每个上下文最多 16 项、总计 ≤ 1 MB）：同一容器内大量绝对定位子项
+    // 或跨帧重绘重复 ClipRoundRect 时零分配复用，且只保存上下圆角条带而非整幅矩形。
+    const int MaxRoundClipCacheEntries = 16;
+    const int MaxRoundClipCacheFloats = 1 << 18; // 256K floats = 1 MB
+
+    readonly struct RoundClipKey : IEquatable<RoundClipKey>
+    {
+        readonly RoundRect _shape;
+        readonly Matrix3x2 _ctm;
+        readonly PixelRect _window;
+        readonly bool _aa;
+
+        public RoundClipKey(in RoundRect shape, in Matrix3x2 ctm, PixelRect window, bool aa)
+        {
+            _shape = shape;
+            _ctm = ctm;
+            _window = window;
+            _aa = aa;
+        }
+
+        public bool Equals(RoundClipKey o) =>
+            _aa == o._aa && _shape.Equals(o._shape) && _ctm == o._ctm && _window.Equals(o._window);
+
+        public override bool Equals(object? obj) => obj is RoundClipKey o && Equals(o);
+        public override int GetHashCode() => _shape.GetHashCode() ^ _ctm.GetHashCode() ^ _window.GetHashCode();
+    }
+
+    sealed class RoundClipEntry
+    {
+        public RoundClipKey Key;
+        public RoundRectMask Mask = null!;
+        public long LastUsed;
+    }
+
+    readonly List<RoundClipEntry> _roundClips = new();
+    long _roundClipClock;
+    int _roundClipFloats;
+
+    void ClipRoundRect(in RoundRect shape, bool aa)
+    {
+        var clip = _state.Clip;
+        if (clip.IsEmpty) return;
+        var ctm = _state.Ctm;
+        // 仅在正向轴对齐缩放+平移下启用圆角条带快路径；旋转、错切或翻转退回通用 ClipPath。
+        if (ctm.M12 != 0 || ctm.M21 != 0 || !(ctm.M11 > 0) || !(ctm.M22 > 0)
+            || !(shape.Rect.Width > 0) || !(shape.Rect.Height > 0))
+        {
+            ClipPath(RoundRectPath(shape), aa);
+            return;
+        }
+        var dev = shape.Rect.TransformBounds(ctm);
+        if (!dev.IsFinite)
+        {
+            ClipPath(RoundRectPath(shape), aa);
+            return;
+        }
+        float maxTopRy = MathF.Max(shape.TopLeft.Height, shape.TopRight.Height) * ctm.M22;
+        float maxBotRy = MathF.Max(shape.BottomLeft.Height, shape.BottomRight.Height) * ctm.M22;
+        if (!(maxTopRy >= 0) || float.IsInfinity(maxTopRy) || !(maxBotRy >= 0) || float.IsInfinity(maxBotRy))
+        {
+            ClipPath(RoundRectPath(shape), aa);
+            return;
+        }
+
+        var shapeBounds = PixelRect.RoundOut(dev).Intersect(_window);
+        if (shapeBounds.IsEmpty)
+        {
+            _state = _state.With(ClipState.Empty);
+            return;
+        }
+        var rect = shapeBounds.Intersect(clip.Bounds);
+        if (rect.IsEmpty)
+        {
+            _state = _state.With(ClipState.Empty);
+            return;
+        }
+
+        var key = new RoundClipKey(shape, ctm, _window, aa);
+        RoundRectMask? cached = null;
+        for (int i = 0; i < _roundClips.Count; i++)
+        {
+            var e = _roundClips[i];
+            if (!e.Key.Equals(key)) continue;
+            e.LastUsed = ++_roundClipClock;
+            cached = e.Mask;
+            break;
+        }
+
+        if (cached is null)
+        {
+            int topEnd = Math.Min(shapeBounds.Bottom, Math.Max(shapeBounds.Y, (int)MathF.Ceiling(dev.Top + maxTopRy) + 1));
+            int botStart = Math.Max(topEnd, Math.Min(shapeBounds.Bottom, (int)MathF.Floor(dev.Bottom - maxBotRy) - 1));
+            int stripRows = (topEnd - shapeBounds.Y) + (shapeBounds.Bottom - botStart);
+            // 极端大椭圆/全屏圆角（条带几乎覆盖整屏）时直接退回按当前裁剪区域光栅化
+            if ((long)shapeBounds.Width * stripRows > MaxRoundClipCacheFloats)
+            {
+                ClipPath(RoundRectPath(shape), aa);
+                return;
+            }
+
+            var path = RoundRectPath(shape);
+            _poly.Clear();
+            Flattener.FlattenToPolygons(path, ctm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(_window, 1));
+            if (!_poly.TryGetBounds(out _, out _, out _, out _))
+            {
+                _state = _state.With(ClipState.Empty);
+                return;
+            }
+
+            float[]? topMask = null;
+            if (topEnd > shapeBounds.Y)
+            {
+                var topRect = new PixelRect(shapeBounds.X, shapeBounds.Y, shapeBounds.Width, topEnd - shapeBounds.Y);
+                topMask = new float[topRect.Width * topRect.Height];
+                _rasterizer.Fill(_poly, path.FillRule, aa, topRect, _window, new MaskSink(topMask, topRect, null));
+            }
+
+            float[]? botMask = null;
+            if (botStart < shapeBounds.Bottom)
+            {
+                var botRect = new PixelRect(shapeBounds.X, botStart, shapeBounds.Width, shapeBounds.Bottom - botStart);
+                botMask = new float[botRect.Width * botRect.Height];
+                _rasterizer.Fill(_poly, path.FillRule, aa, botRect, _window, new MaskSink(botMask, botRect, null));
+            }
+
+            float[]? midRow = null;
+            if (topEnd < botStart)
+            {
+                var midRect = new PixelRect(shapeBounds.X, topEnd, shapeBounds.Width, 1);
+                var row = new float[shapeBounds.Width];
+                _rasterizer.Fill(_poly, path.FillRule, aa, midRect, _window, new MaskSink(row, midRect, null));
+                bool allOne = true;
+                for (int i = 0; i < row.Length; i++)
+                {
+                    if (row[i] != 1f) { allOne = false; break; }
+                }
+                if (!allOne) midRow = row;
+            }
+
+            cached = new RoundRectMask(shapeBounds, topEnd, botStart, topMask, midRow, botMask);
+            int floats = cached.Floats;
+            if (floats <= MaxRoundClipCacheFloats)
+            {
+                while (_roundClips.Count > 0 && (_roundClipFloats + floats > MaxRoundClipCacheFloats || _roundClips.Count >= MaxRoundClipCacheEntries))
+                {
+                    int oldest = 0;
+                    for (int i = 1; i < _roundClips.Count; i++)
+                        if (_roundClips[i].LastUsed < _roundClips[oldest].LastUsed) oldest = i;
+                    _roundClipFloats -= _roundClips[oldest].Mask.Floats;
+                    _roundClips.RemoveAt(oldest);
+                }
+                _roundClips.Add(new RoundClipEntry { Key = key, Mask = cached, LastUsed = ++_roundClipClock });
+                _roundClipFloats += floats;
+            }
+        }
+
+        _state = _state.With(new ClipState(rect, cached, clip.HasMask ? clip : null));
     }
 
     void ClipPath(VectorPath path, bool aa)
@@ -400,13 +724,13 @@ internal sealed partial class RasterContext
         Flattener.FlattenToPolygons(path, _state.Ctm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(_window, 1));
         if (!_poly.TryGetBounds(out var l, out var t, out var r, out var b))
         {
-            _state = _state.With(new ClipState(default));
+            _state = _state.With(ClipState.Empty);
             return;
         }
         var rect = PixelRect.RoundOut(Rect.FromLTRB(l, t, r, b)).Intersect(clip.Bounds);
         if (rect.IsEmpty)
         {
-            _state = _state.With(new ClipState(default));
+            _state = _state.With(ClipState.Empty);
             return;
         }
         var mask = new float[rect.Width * rect.Height];
@@ -417,6 +741,12 @@ internal sealed partial class RasterContext
     static bool IsPixelAligned(Rect r) =>
         IsInt(r.Left) && IsInt(r.Top) && IsInt(r.Right) && IsInt(r.Bottom);
 
+    /// <summary>边恰好落在整像素上（不只落在 <see cref="IsInt"/> 的 1e-3 容差内）：覆盖率恰为 1 的必要条件。</summary>
+    static bool IsExactPixelAligned(Rect r) =>
+        IsExactInt(r.Left) && IsExactInt(r.Top) && IsExactInt(r.Right) && IsExactInt(r.Bottom);
+
+    static bool IsExactInt(float v) => IsInt(v) && v == MathF.Round(v);
+
     static bool IsInt(float v) => MathF.Abs(v - MathF.Round(v)) < 1e-3f;
     static int Round(float v) => (int)MathF.Round(v);
 
@@ -426,19 +756,23 @@ internal sealed partial class RasterContext
     {
         if (!_state.Ctm.IsScaleTranslate())
         {
-            FillPath(VectorPath.FromRect(rect), paint, brush, aa);
+            FillPath(RectPath(rect), paint, brush, aa);
             return;
         }
         if (!RectArea(rect, aa, out var dev, out var area)) return;
         // 不透明纯色、像素对齐、无蒙版裁剪：整行直接写像素，跳过逐像素覆盖率与混合。
         // 背景铺满、卡片底色这类大面积矩形填充是软件后端的常见热点（整屏 4 个通道的覆盖率乘法）。
-        if (_state.Clip.Mask is null && brush is null
+        if (!_state.Clip.HasMask && brush is null
             && paint.BlendMode is BlendMode.SrcOver or BlendMode.Src
             && IsInt(dev.Left) && IsInt(dev.Top) && IsInt(dev.Right) && IsInt(dev.Bottom))
         {
             var p = Shader.Premultiply(paint.Color);
             if (paint.BlendMode == BlendMode.Src || p.W >= 1f)
             {
+                // 范围取四舍五入后的整像素边（与 ClipRect 的像素对齐路径一致）。按 RoundOut 取会把 227.99997 这样只差浮点舍入误差的边
+                // 扩出整整一行 / 一列，与边恰为 228 时的结果不同：同一矩形经由不同的平移组合录制（录制单元复用与整树重建）就差一整行像素
+                area = PixelRect.FromLTRB(Round(dev.Left), Round(dev.Top), Round(dev.Right), Round(dev.Bottom)).Intersect(_state.Clip.Bounds);
+                if (area.IsEmpty) return;
                 // Src 直接写预乘颜色（覆盖率视为 1）；SrcOver 只有在完全不透明时才与 Src 等价
                 byte r = ToByte(p.X), g = ToByte(p.Y), b = ToByte(p.Z);
                 byte a = paint.BlendMode == BlendMode.Src ? ToByte(p.W) : (byte)255;
@@ -450,9 +784,65 @@ internal sealed partial class RasterContext
                 return;
             }
         }
-        var sink = PrepareSink(paint, brush);
+        // 不透明渐变、像素对齐、无蒙版裁剪：逐行着色后把预乘字节直接写进帧缓冲，跳过覆盖率数组与逐像素混合。
+        // 覆盖率恰为 1，且 Src / SrcOver 在全覆盖、alpha ≥ 1 时都直接写源颜色（A = 255），所以与通用路径逐字节相同。
+        // 大面积渐变（背景铺满、整块色带）在软件后端是常见热点。
+        Shader? precreated = null;
+        if (GradientFastPathEnabled && !_state.Clip.HasMask && brush is GradientBrush gradientBrush
+            && paint.BlendMode is BlendMode.Src or BlendMode.SrcOver
+            && IsExactPixelAligned(dev))
+        {
+            precreated = Shader.Create(gradientBrush, paint.Color, _state.Ctm, _luts);
+            if (precreated is GradientShader gradient && FillOpaqueGradient(area, gradient)) return;
+        }
+        var sink = PrepareSink(paint, brush, precreated);
         if (sink == null) return;
         RectCoverage(dev, area, sink);
+    }
+
+    // 不透明渐变快路径的行缓冲（预乘颜色，按需增长；一次绘制命令内有效）
+    Vector4[] _gradientRow = Array.Empty<Vector4>();
+
+    /// <summary>
+    /// 不透明渐变的矩形快路径：逐行着色，再由 <see cref="Kernels.TryPackOpaque"/> 按目标的通道顺序直接写入帧缓冲。
+    /// 行内出现半透明像素（或 alpha 非有限）时返回 false，由调用方走通用路径；此前已写入的行（或像素）与通用路径的结果
+    /// 相同，所以放弃是安全的（通用路径会重画整个矩形，结果不变）。
+    /// </summary>
+    bool FillOpaqueGradient(PixelRect area, GradientShader shader)
+    {
+        int width = area.Width, rowBytes = width * 4;
+        if (_gradientRow.Length < width) _gradientRow = new Vector4[Math.Max(width, 256)];
+        var colors = new Span<Vector4>(_gradientRow, 0, width);
+        bool bgra = _surface.Bitmap.Format == PixelFormat.Bgra8888;
+        // 静态渐变每帧的结果相同：整行命中时直接搬字节，不再逐像素求 t 与插值查找表
+        bool cacheRows = GradientRowCacheEnabled && width >= GradientRowCache.MinSpan;
+        long pixels = 0;
+        for (int y = area.Y; y < area.Bottom; y++)
+        {
+            var row = _surface.Bitmap.GetRow(y - _surface.OffsetY).Slice((area.X - _surface.OffsetX) * 4, rowBytes);
+            if (cacheRows)
+            {
+                var key = shader.CreateRowKey(y, area.X, width, bgra);
+                if (_gradientRows.TryGet(key, out var packed))
+                {
+                    packed.AsSpan(0, rowBytes).CopyTo(row);
+                    pixels += width;
+                    continue;
+                }
+                shader.Shade(area.X, y, colors);
+                if (!Kernels.TryPackOpaque(row, bgra, colors)) return false;
+                _gradientRows.Store(key, row);
+                pixels += width;
+                continue;
+            }
+            shader.Shade(area.X, y, colors);
+            if (!Kernels.TryPackOpaque(row, bgra, colors)) return false;
+            pixels += width;
+        }
+        // 与通用路径的工作量统计一致：RectCoverage + FillSink 对每个像素计入 Pixels 与 RasterPixels
+        _fillSink.Pixels += pixels;
+        _fillSink.RasterPixels += pixels;
+        return true;
     }
 
     /// <summary>缩放 + 平移下矩形的设备范围（不抗锯齿时边对齐到整像素）与它和裁剪的交集；不可见时返回 false。</summary>
@@ -529,9 +919,9 @@ internal sealed partial class RasterContext
         // 剔除范围取整个目标而不是裁剪区：范围外以弦代替的曲线、未生成的虚线段会改变同一行上浮点累积的舍入
         var cull = LocalCull(_window, _state.Ctm, stroke);
         // 虚线不能用弦代替范围外的曲线（会改变弧长与可见部分的虚线相位），只在生成虚线时裁剪
-        var lines = Flattener.FlattenToPolylines(path, tol, stroke.Dashes is null ? cull : null);
+        Flattener.FlattenToPolylines(path, tol, stroke.Dashes is null ? cull : null, _polylines);
         _poly.Clear();
-        if (!Stroker.Stroke(lines, stroke, tol, _poly, stroke.Dashes is null ? null : cull))
+        if (!Stroker.Stroke(_polylines, stroke, tol, _poly, stroke.Dashes is null ? null : cull, _strokePoints))
             _degraded?.Invoke($"Dash pattern produces more than {Stroker.MaxDashPieces} visible dashes; stroked as a solid line.");
         _poly.Transform(_state.Ctm);
         var sink = PrepareSink(paint, brush);
@@ -546,7 +936,7 @@ internal sealed partial class RasterContext
     internal static CullRect? LocalCull(PixelRect device, in Matrix3x2 ctm, Stroke stroke) =>
         CullRect.FromDevice(device, ctm, stroke.Width * 0.5f * MathF.Max(stroke.MiterLimit, 1.5f));
 
-    FillSink? PrepareSink(in PaintData paint, object? brush)
+    FillSink? PrepareSink(in PaintData paint, object? brush, Shader? precreated = null)
     {
         var mode = paint.BlendMode;
         if (!Blender.IsSupported(mode))
@@ -554,9 +944,24 @@ internal sealed partial class RasterContext
             _degraded?.Invoke($"Blend mode {mode} is not supported by the software renderer; using SrcOver.");
             mode = BlendMode.SrcOver;
         }
-        var shader = Shader.Create(brush as Brush, paint.Color, _state.Ctm, _luts);
+        Shader shader;
+        if (precreated is not null)
+        {
+            shader = precreated;
+        }
+        else if (brush is null or SolidColorBrush)
+        {
+            // 纯色填充复用同一个实例（FillSink 会复制颜色，命令结束后不再读取着色器）
+            _solidShader.Set(Shader.Premultiply(brush is SolidColorBrush s ? s.Color : paint.Color));
+            shader = _solidShader;
+        }
+        else
+        {
+            shader = Shader.Create(brush as Brush, paint.Color, _state.Ctm, _luts);
+        }
         if (shader is SolidShader { Color.W: <= 0 } && mode == BlendMode.SrcOver) return null;
-        _fillSink.Reset(_surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, shader, mode);
+        _fillSink.Reset(_surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, shader, mode,
+            _gradientRows, GradientRowCacheEnabled);
         return _fillSink;
     }
 
@@ -574,19 +979,91 @@ internal sealed partial class RasterContext
             _degraded?.Invoke("Box shadow with non-finite parameters ignored.");
             return;
         }
-        if (!_shadows.Compute(c, _state.Ctm, clip.Bounds, _window, out var mask, out var maskRect, out var outRect, _degraded)) return;
-        Composite(maskRect, mask, outRect, Shader.Premultiply(c.Color));
+        // 完全透明的阴影不可见：直接跳过，避免浪费整盒模糊、挤出阴影缓存并逐像素混合全零透明值
+        if (!(c.Color.A > 0)) return;
+        if (!_shadows.ComputePatch(c, _state.Ctm, clip.Bounds, _window, out var patch, _degraded)) return;
+        CompositeShadow(c, patch, Shader.Premultiply(c.Color));
     }
 
-    void Composite(PixelRect maskRect, float[] mask, PixelRect outRect, Vector4 color)
+    void CompositeShadow(in BoxShadowCmd c, in ShadowRasterizer.ShadowPatch patch, Vector4 color)
     {
-        _fillSink.Reset(_surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, new SolidShader(color), BlendMode.SrcOver);
-        var row = RowScratch(ref _rowA, outRect.Width);
-        for (int y = outRect.Y; y < outRect.Bottom; y++)
+        _solidShader.Set(color);
+        _fillSink.Reset(_surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, _solidShader, BlendMode.SrcOver);
+        var mask = patch.Mask;
+        var maskRect = patch.MaskRect;
+        var outRect = patch.OutRect;
+        if (patch.IsNineSlice)
         {
-            mask.AsSpan((y - maskRect.Y) * maskRect.Width + (outRect.X - maskRect.X), outRect.Width).CopyTo(row);
-            _fillSink.Row(y, outRect.X, row);
+            int sx0 = patch.StretchX0, shrinkX = patch.ShrinkX;
+            int sy0 = patch.StretchY0, shrinkY = patch.ShrinkY;
+            int leftEnd = shrinkX > 0 ? Math.Max(outRect.X, Math.Min(outRect.Right, sx0)) : outRect.Right;
+            int midEnd = shrinkX > 0 ? Math.Max(leftEnd, Math.Min(outRect.Right, sx0 + shrinkX)) : outRect.Right;
+            int leftW = leftEnd - outRect.X;
+            int midW = midEnd - leftEnd;
+            int rightW = outRect.Right - midEnd;
+            int leftSrcOff = outRect.X - maskRect.X;
+            int midSrcCol = sx0 - maskRect.X;
+            int rightSrcOff = midEnd - shrinkX - maskRect.X;
+            for (int y = outRect.Y; y < outRect.Bottom; y++)
+            {
+                int sy = shrinkY <= 0 ? y
+                    : y < sy0 ? y
+                    : y < sy0 + shrinkY ? sy0
+                    : y - shrinkY;
+                int rowBase = (sy - maskRect.Y) * maskRect.Width;
+                if (leftW > 0)
+                    _fillSink.Row(y, outRect.X, mask.AsSpan(rowBase + leftSrcOff, leftW));
+                if (midW > 0)
+                {
+                    float midCov = mask[rowBase + midSrcCol];
+                    // 卡片内部已被挖空为 0：常数段 O(1) 跳过；上/下平直阴影边带按常量覆盖率一次合成
+                    if (midCov > 0f) _fillSink.Run(y, leftEnd, midW, midCov);
+                }
+                if (rightW > 0)
+                    _fillSink.Row(y, midEnd, mask.AsSpan(rowBase + rightSrcOff, rightW));
+            }
+            return;
         }
+        // 非九宫格（小阴影或旋转）：正缩放平移下的外阴影跳过中间已挖空的内接矩形
+        var ctm = _state.Ctm;
+        if (c.Inset == 0 && ctm.M12 == 0 && ctm.M21 == 0 && ctm.M11 > 0 && ctm.M22 > 0)
+        {
+            var dev = c.Shape.Rect.TransformBounds(ctm);
+            float topR = MathF.Max(c.Shape.TopLeft.Height, c.Shape.TopRight.Height) * ctm.M22;
+            float botR = MathF.Max(c.Shape.BottomLeft.Height, c.Shape.BottomRight.Height) * ctm.M22;
+            float fl = MathF.Ceiling(dev.Left) + 1f;
+            float fr = MathF.Floor(dev.Right) - 1f;
+            float ft = MathF.Ceiling(dev.Top + topR) + 1f;
+            float fb = MathF.Floor(dev.Bottom - botR) - 1f;
+            if (fr > fl && fb > ft)
+            {
+                int holeLeft = fl <= outRect.X ? outRect.X : fl >= outRect.Right ? outRect.Right : (int)fl;
+                int holeRight = fr >= outRect.Right ? outRect.Right : fr <= outRect.X ? outRect.X : (int)fr;
+                int holeTop = ft <= outRect.Y ? outRect.Y : ft >= outRect.Bottom ? outRect.Bottom : (int)ft;
+                int holeBottom = fb >= outRect.Bottom ? outRect.Bottom : fb <= outRect.Y ? outRect.Y : (int)fb;
+                if (holeRight > holeLeft && holeBottom > holeTop)
+                {
+                    int leftW = holeLeft - outRect.X;
+                    int rightW = outRect.Right - holeRight;
+                    for (int y = outRect.Y; y < holeTop; y++)
+                        _fillSink.Row(y, outRect.X, mask.AsSpan((y - maskRect.Y) * maskRect.Width + (outRect.X - maskRect.X), outRect.Width));
+                    for (int y = holeTop; y < holeBottom; y++)
+                    {
+                        int rowBase = (y - maskRect.Y) * maskRect.Width;
+                        if (leftW > 0)
+                            _fillSink.Row(y, outRect.X, mask.AsSpan(rowBase + (outRect.X - maskRect.X), leftW));
+                        if (rightW > 0)
+                            _fillSink.Row(y, holeRight, mask.AsSpan(rowBase + (holeRight - maskRect.X), rightW));
+                    }
+                    for (int y = holeBottom; y < outRect.Bottom; y++)
+                        _fillSink.Row(y, outRect.X, mask.AsSpan((y - maskRect.Y) * maskRect.Width + (outRect.X - maskRect.X), outRect.Width));
+                    return;
+                }
+            }
+        }
+        // FillSink.Row 不修改传入的覆盖率（有裁剪蒙版时它自己先复制），直接交给它蒙版的行
+        for (int y = outRect.Y; y < outRect.Bottom; y++)
+            _fillSink.Row(y, outRect.X, mask.AsSpan((y - maskRect.Y) * maskRect.Width + (outRect.X - maskRect.X), outRect.Width));
     }
 
     // ---------------------------------------------------------------- 图层
@@ -594,7 +1071,10 @@ internal sealed partial class RasterContext
     void PushLayer(in PushLayerCmd c, bool isolate, Filter? filter)
     {
         _stack.Push(_state);
-        var frame = new LayerFrame { Parent = _surface, Opacity = c.Opacity, BlendMode = c.BlendMode };
+        var frame = _freeFrames.Count > 0 ? _freeFrames.Pop() : new LayerFrame();
+        frame.Parent = _surface;
+        frame.Opacity = c.Opacity;
+        frame.BlendMode = c.BlendMode;
         _layers.Push(frame);
         if (filter is not null && PushFilterLayer(c, frame, filter)) return;
 
@@ -606,7 +1086,7 @@ internal sealed partial class RasterContext
         if (!isolate) return;
         if (clip.IsEmpty || c.Opacity <= 0f && c.BlendMode == BlendMode.SrcOver)
         {
-            _state = _state.With(new ClipState(default));
+            _state = _state.With(ClipState.Empty);
             return;
         }
         if (_layerDepth >= MaxLayerDepth)
@@ -617,7 +1097,7 @@ internal sealed partial class RasterContext
         _layerDepth++;
         frame.Offscreen = true;
         var b = clip.Bounds;
-        var bitmap = new Bitmap(b.Size, _surface.Bitmap.Format);
+        var bitmap = RentLayerBitmap(b.Size, _surface.Bitmap.Format);
         frame.Layer = new Surface(bitmap, b.X, b.Y);
         _surface = frame.Layer;
     }
@@ -639,7 +1119,7 @@ internal sealed partial class RasterContext
         var reach = PixelRect.FromLTRB(rect.X - l, rect.Y - t, rect.Right + r, rect.Bottom + b);
         if (rect.IsEmpty || parentClip.IsEmpty || reach.Intersect(parentClip.Bounds).IsEmpty || c.Opacity <= 0f && c.BlendMode == BlendMode.SrcOver)
         {
-            _state = new State(ctm, new ClipState(default), true);
+            _state = new State(ctm, ClipState.Empty, true);
             return true;
         }
         if ((long)rect.Width * rect.Height > MaxFilterLayerPixels)
@@ -657,7 +1137,7 @@ internal sealed partial class RasterContext
         frame.Filter = filter;
         frame.Ctm = ctm;
         frame.FilterLimit = limit;
-        frame.Layer = new Surface(new Bitmap(rect.Size, _surface.Bitmap.Format), rect.X, rect.Y);
+        frame.Layer = new Surface(RentLayerBitmap(rect.Size, _surface.Bitmap.Format), rect.X, rect.Y);
         _surface = frame.Layer;
         _state = new State(ctm, new ClipState(rect), true);
         return true;
@@ -670,10 +1150,15 @@ internal sealed partial class RasterContext
         var inner = _state;
         _state = _stack.Count > 0 ? _stack.Pop() : _state;
         if (frame.Offscreen) _layerDepth--;
-        if (frame.Layer == null) return;
+        if (frame.Layer == null)
+        {
+            ReleaseFrame(frame);
+            return;
+        }
         if (frame.Filter is not null)
         {
             PopFilterLayer(frame);
+            ReleaseFrame(frame);
             return;
         }
 
@@ -703,15 +1188,76 @@ internal sealed partial class RasterContext
                     Kernels.SrcOverBitmapRow(dst, src, frame.Opacity);
                 }
             }
-            layer.Bitmap.Dispose();
+            ReturnLayerBitmap(layer.Bitmap);
+            ReleaseFrame(frame);
             return;
         }
         _fillSink.Reset(_surface.Bitmap, _surface.OffsetX, _surface.OffsetY,
             new ClipState(inner.Clip.Bounds), new BitmapRowShader(layer.Bitmap, layer.OffsetX, layer.OffsetY), mode);
-        var cov = new float[layer.Bitmap.Width];
+        // 行缓冲复用（FillSink 会立即把覆盖率复制走）
+        var cov = RowScratch(ref _rowA, layer.Bitmap.Width);
         for (int i = 0; i < cov.Length; i++) cov[i] = frame.Opacity;
-        for (int y = 0; y < layer.Bitmap.Height; y++) _fillSink.Row(layer.OffsetY + y, layer.OffsetX, cov.AsSpan());
-        layer.Bitmap.Dispose();
+        for (int y = 0; y < layer.Bitmap.Height; y++) _fillSink.Row(layer.OffsetY + y, layer.OffsetX, cov);
+        ReturnLayerBitmap(layer.Bitmap);
+        ReleaseFrame(frame);
+    }
+
+    // ---------------- 离屏图层位图池 ----------------
+    // 透明度 / 混合模式 / 滤镜图层每帧都要一张与图层范围同尺寸的离屏位图。逐帧 new Bitmap 是一次本机分配加整幅清零，
+    // 并注册终结器；同一图层在相邻帧里尺寸通常不变，所以按（尺寸, 格式）精确匹配复用少量位图。位图只在图层弹出之后归还，
+    // 归还时它已不再被任何着色器引用。
+
+    const int MaxPooledLayers = 4;
+    const long MaxPooledLayerBytes = 16L << 20;
+    readonly List<Bitmap> _layerPool = new();
+
+    Bitmap RentLayerBitmap(PixelSize size, PixelFormat format)
+    {
+        for (int i = _layerPool.Count - 1; i >= 0; i--)
+        {
+            var b = _layerPool[i];
+            if (b.Size != size || b.Format != format) continue;
+            _layerPool.RemoveAt(i);
+            // 与新建位图一样从全透明开始
+            for (int y = 0; y < b.Height; y++) b.GetRow(y).Clear();
+            return b;
+        }
+        return new Bitmap(size, format);
+    }
+
+    void ReturnLayerBitmap(Bitmap bitmap)
+    {
+        if ((long)bitmap.RowBytes * bitmap.Height > MaxPooledLayerBytes)
+        {
+            bitmap.Dispose();
+            return;
+        }
+        if (_layerPool.Count >= MaxPooledLayers)
+        {
+            _layerPool[0].Dispose();
+            _layerPool.RemoveAt(0);
+        }
+        _layerPool.Add(bitmap);
+    }
+
+    /// <summary>释放池中的离屏位图（渲染目标释放时调用；遗漏时由位图的终结器兜底）。</summary>
+    internal void ReleasePooledResources()
+    {
+        foreach (var b in _layerPool) b.Dispose();
+        _layerPool.Clear();
+        _roundClips.Clear();
+        _roundClipFloats = 0;
+        _shadows.Cache.Clear();
+        _glyphCache.Clear();
+        _gradientRows.Clear();
+        ReleaseBandWorkers();
+    }
+
+    /// <summary>把图层帧清空后放回复用池（不留下位图与父表面的引用）。</summary>
+    void ReleaseFrame(LayerFrame frame)
+    {
+        frame.Reset();
+        _freeFrames.Push(frame);
     }
 
     void PopFilterLayer(LayerFrame frame)
@@ -728,7 +1274,7 @@ internal sealed partial class RasterContext
         }
         finally
         {
-            layer.Bitmap.Dispose();
+            ReturnLayerBitmap(layer.Bitmap);
         }
         if (result is null) return;
         try
@@ -744,9 +1290,10 @@ internal sealed partial class RasterContext
             var area = rr.Intersect(clip.Bounds);
             if (area.IsEmpty) return;
             _fillSink.Reset(_surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, new BitmapRowShader(result, rr.X, rr.Y), mode);
-            var cov = new float[area.Width];
+            // 行缓冲复用（FillSink 会立即把覆盖率复制走）
+            var cov = RowScratch(ref _rowA, area.Width);
             for (int i = 0; i < cov.Length; i++) cov[i] = frame.Opacity;
-            for (int y = area.Y; y < area.Bottom; y++) _fillSink.Row(y, area.X, cov.AsSpan());
+            for (int y = area.Y; y < area.Bottom; y++) _fillSink.Row(y, area.X, cov);
         }
         finally
         {
@@ -800,7 +1347,7 @@ internal sealed partial class RasterContext
             }
             else
             {
-                var path = c.Shape.IsRect ? VectorPath.FromRect(c.Shape.Rect) : VectorPath.FromRoundRect(c.Shape);
+                var path = c.Shape.IsRect ? RectPath(c.Shape.Rect) : RoundRectPath(c.Shape);
                 _poly.Clear();
                 Flattener.FlattenToPolygons(path, ctm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(_window, 1));
                 _rasterizer.Fill(_poly, FillRule.NonZero, aa, area, _window, maskSink);
@@ -879,12 +1426,17 @@ internal sealed partial class RasterContext
         public long RasterPixels;
         bool _isSolid;
         float[] _cov = new float[256];
+        GradientRowCache? _rows;
+        bool _rowsEnabled;
 
-        public void Reset(Bitmap target, int ox, int oy, ClipState clip, Shader shader, BlendMode mode)
+        public void Reset(Bitmap target, int ox, int oy, ClipState clip, Shader shader, BlendMode mode,
+            GradientRowCache? rows = null, bool rowsEnabled = true)
         {
             _target = target; _ox = ox; _oy = oy; _clip = clip; _shader = shader; _mode = mode;
             _isSolid = shader is SolidShader;
             _solid = shader is SolidShader solid ? solid.Color : default;
+            _rows = rows;
+            _rowsEnabled = rowsEnabled;
         }
 
         public override void Row(int y, int x, Span<float> coverage)
@@ -896,9 +1448,40 @@ internal sealed partial class RasterContext
             if (end <= start) return;
             int n = end - start;
             if (_cov.Length < n) { _cov = new float[n]; _colors = new Vector4[n]; }
+            // 没有裁剪蒙版时 Blend 只读覆盖率：直接用调用方的行（光栅器的行缓冲、阴影蒙版），省去逐行复制。
+            // 有蒙版时 ClipState.Apply 要原地相乘，先复制到自己的缓冲（调用方的数据可能是共享的缓存）
+            if (!_clip.HasMaskAt(y))
+            {
+                Blend(y, start, coverage.Slice(start - x, n));
+                return;
+            }
             var cov = new Span<float>(_cov, 0, n);
             coverage.Slice(start - x, n).CopyTo(cov);
             Blend(y, start, cov);
+        }
+
+        /// <summary>
+        /// 常量覆盖率段（形状内部）。不透明纯色、SrcOver、没有裁剪蒙版且全覆盖时直接整段写入打包好的颜色——
+        /// 与 SrcOverSolid 在覆盖率 1、alpha 1 时写入的字节相同；其余情况展开后走 <see cref="Row"/>。
+        /// </summary>
+        public override void Run(int y, int x, int length, float coverage)
+        {
+            if (coverage >= 1f && _isSolid && _solid.W >= 1f && _mode == BlendMode.SrcOver && !_clip.HasMaskAt(y))
+            {
+                var b = _clip.Bounds;
+                if (y < b.Y || y >= b.Bottom) return;
+                int start = Math.Max(x, b.X), end = Math.Min(x + length, b.Right);
+                if (end <= start) return;
+                int n = end - start;
+                Pixels += n;
+                RasterPixels += n;
+                var dst = _target.GetRow(y - _oy).Slice((start - _ox) * 4, n * 4);
+                bool bgra = _target.Format == PixelFormat.Bgra8888;
+                float r = bgra ? _solid.Z : _solid.X, g = _solid.Y, bl = bgra ? _solid.X : _solid.Z;
+                Kernels.FillPixels(dst, ScalarKernels.ToByte(r), ScalarKernels.ToByte(g), ScalarKernels.ToByte(bl), 255);
+                return;
+            }
+            base.Run(y, x, length, coverage);
         }
 
         /// <summary>
@@ -925,7 +1508,7 @@ internal sealed partial class RasterContext
         {
             int n = cov.Length;
             Pixels += n;
-            _clip.Apply(y, start, cov);
+            if (_clip.HasMaskAt(y)) _clip.Apply(y, start, cov);
 
             // 去掉两端的零覆盖，减少着色量
             int first = 0, last = n - 1;
@@ -944,8 +1527,75 @@ internal sealed partial class RasterContext
                 return;
             }
             var colors = new Span<Vector4>(_colors, 0, count);
+            // 静态渐变：整行/整段命中行颜色缓存时直接写预乘字节；覆盖率不足 1 的像素仍走 Shade + BlendRow，
+            // 所以结果与未命中逐字节相同。只在 Src / SrcOver 下使用（其他混合模式依赖目标像素，不能直接写）。
+            if (_rows is not null && _rowsEnabled && count >= GradientRowCache.MinSpan
+                && _shader is GradientShader gradient && _mode is BlendMode.Src or BlendMode.SrcOver)
+            {
+                var covSlice = cov.Slice(first, count);
+                var key = gradient.CreateRowKey(y, start + first, count, bgra);
+                if (_rows.TryGet(key, out var packed))
+                {
+                    BlendCachedGradient(gradient, packed, y, start + first, count, covSlice, dst, bgra);
+                    return;
+                }
+                gradient.Shade(start + first, y, colors);
+                Blender.BlendRow(dst, bgra, colors, covSlice, _mode);
+                // 只缓存整行 alpha ≥ 1 的结果：半透明像素的混合依赖目标，缓存没有意义
+                if (AllOpaque(colors) && _rows.CanStore(key, count)) _rows.StoreOwned(key, PackRow(colors, bgra));
+                return;
+            }
             _shader.Shade(start + first, y, colors);
             Blender.BlendRow(dst, bgra, colors, cov.Slice(first, count), _mode);
+        }
+
+        /// <summary>命中行缓存：覆盖率恰为 1 的线段直接写缓存字节，其余线段照旧着色 + 混合（逐像素结果不变）。</summary>
+        void BlendCachedGradient(GradientShader shader, ReadOnlySpan<byte> packed, int y, int x, int count,
+            Span<float> cov, Span<byte> dst, bool bgra)
+        {
+            int i = 0;
+            while (i < count)
+            {
+                if (cov[i] >= 1f)
+                {
+                    int j = i + 1;
+                    while (j < count && cov[j] >= 1f) j++;
+                    packed.Slice(i * 4, (j - i) * 4).CopyTo(dst.Slice(i * 4, (j - i) * 4));
+                    i = j;
+                }
+                else
+                {
+                    int j = i + 1;
+                    while (j < count && cov[j] < 1f) j++;
+                    int len = j - i;
+                    var colors = new Span<Vector4>(_colors, 0, len);
+                    shader.Shade(x + i, y, colors);
+                    Blender.BlendRow(dst.Slice(i * 4, len * 4), bgra, colors, cov.Slice(i, len), _mode);
+                    i = j;
+                }
+            }
+        }
+
+        static bool AllOpaque(ReadOnlySpan<Vector4> colors)
+        {
+            for (int i = 0; i < colors.Length; i++)
+                if (!(colors[i].W >= 1f)) return false;   // NaN 也视为不透明失败
+            return true;
+        }
+
+        static byte[] PackRow(ReadOnlySpan<Vector4> colors, bool bgra)
+        {
+            var packed = new byte[colors.Length * 4];
+            for (int i = 0; i < colors.Length; i++)
+            {
+                var c = colors[i];
+                int o = i * 4;
+                packed[o] = ScalarKernels.ToByte(bgra ? c.Z : c.X);
+                packed[o + 1] = ScalarKernels.ToByte(c.Y);
+                packed[o + 2] = ScalarKernels.ToByte(bgra ? c.X : c.Z);
+                packed[o + 3] = 255;
+            }
+            return packed;
         }
     }
 }

@@ -154,7 +154,10 @@ internal static partial class PropertyParsers
             return DeclarationStatus.Unsupported;
         }
         var value = d.Value;
-        if (TryParseValue(property, value, output)) return DeclarationStatus.Active;
+        if (TryParseValue(property, value, output))
+        {
+            return DeclarationStatus.Active;
+        }
         reason = $"属性 {property.Name} 的值“{Truncate(d.ValueText)}”无效，该声明被忽略。";
         diagnostics.Report(CssDiagnosticCodes.InvalidValue, CssDiagnosticSeverity.Error, reason, d.ValueRange);
         return DeclarationStatus.Invalid;
@@ -180,6 +183,13 @@ internal static partial class PropertyParsers
         }
         if (ContainsReferences(value, 0))
         {
+            // content 中只有 CSS 2 形式的 attr()（字符串结果）时按原有方式解析：计算值阶段直接取属性，不需要逐元素替换后重新解析
+            if (property.Id == CssPropertyId.Content && !ContainsReferences(value, 0, includeAttr: false)
+                && ParseLonghand(property.Id, value) is { } content)
+            {
+                output.Add(new PropertyValue(property.Id, content));
+                return true;
+            }
             if (!ValidateReferences(value, 0)) return false;
             var unparsed = new UnparsedValue(value);
             if (property.IsShorthand)
@@ -198,8 +208,8 @@ internal static partial class PropertyParsers
         return true;
     }
 
-    /// <summary>值中是否含 <c>var()</c> 或 <c>env()</c>（任意深度；组件值的嵌套深度由解析器限制）。</summary>
-    internal static bool ContainsReferences(IReadOnlyList<CssComponentValue> list, int depth)
+    /// <summary>值中是否含替换函数 <c>var()</c>、<c>env()</c> 或 <c>attr()</c>（任意深度；组件值的嵌套深度由解析器限制）。</summary>
+    internal static bool ContainsReferences(IReadOnlyList<CssComponentValue> list, int depth, bool includeAttr = true)
     {
         if (depth > 512) return false;
         for (int i = 0; i < list.Count; i++)
@@ -207,21 +217,24 @@ internal static partial class PropertyParsers
             switch (list[i])
             {
                 case CssFunction f:
-                    if (IsReferenceFunction(f.Name)) return true;
-                    if (ContainsReferences(f.Arguments, depth + 1)) return true;
+                    if (includeAttr ? IsReferenceFunction(f.Name) : IsVarOrEnv(f.Name)) return true;
+                    if (ContainsReferences(f.Arguments, depth + 1, includeAttr)) return true;
                     break;
                 case CssSimpleBlock b:
-                    if (ContainsReferences(b.Values, depth + 1)) return true;
+                    if (ContainsReferences(b.Values, depth + 1, includeAttr)) return true;
                     break;
             }
         }
         return false;
     }
 
-    internal static bool IsReferenceFunction(string name)
+    /// <summary>替换函数：<c>var()</c>、<c>env()</c> 与 <c>attr()</c>（CSS Values 5：attr() 可用于任何属性）。</summary>
+    internal static bool IsReferenceFunction(string name) => IsVarOrEnv(name) || AttrFunction.IsAttr(name);
+
+    static bool IsVarOrEnv(string name)
         => CssSerializer.EqualsIgnoreAsciiCase(name, "var") || CssSerializer.EqualsIgnoreAsciiCase(name, "env");
 
-    /// <summary>检查 <c>var(--name [, fallback]?)</c> 与 <c>env(name [, fallback]?)</c> 的语法。</summary>
+    /// <summary>检查 <c>var(--name [, fallback]?)</c>、<c>env(name [, fallback]?)</c> 与 <c>attr(name type?, fallback?)</c> 的语法。</summary>
     static bool ValidateReferences(IReadOnlyList<CssComponentValue> list, int depth)
     {
         if (depth > 512) return false;
@@ -230,7 +243,11 @@ internal static partial class PropertyParsers
             switch (list[i])
             {
                 case CssFunction f:
-                    if (IsReferenceFunction(f.Name))
+                    if (AttrFunction.IsAttr(f.Name))
+                    {
+                        if (!AttrFunction.TryParse(f.Arguments, out _)) return false;
+                    }
+                    else if (IsReferenceFunction(f.Name))
                     {
                         var r = new ValueReader(f.Arguments);
                         if (r.Next() is not CssToken { Type: CssTokenType.Ident } name) return false;

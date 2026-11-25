@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 底层 2D 矢量与渲染管线示例：直接面向 DrawingContext / DisplayList / RenderBackend，不经过 UI 元素树与 CSS。 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>DrawingCanvas</RootNamespace>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+    <AwAUIUseDesktop>true</AwAUIUseDesktop>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Render/AwAUI.Render.csproj" />
+  </ItemGroup>
+</Project>

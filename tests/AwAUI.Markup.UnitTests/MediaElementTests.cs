@@ -96,7 +96,7 @@ public class MediaElementTests
         Assert.Contains(".Style = \"color: red\";", c.Code);
         Assert.Contains(".AriaLabel = \"标志\";", c.Code);
         Assert.Contains(".Attributes[\"data-k\"] = \"1\";", c.Code);
-        Assert.Contains(".OnClick = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PointerEvent>(Go);", c.Code);
+        Assert.Matches(TestUtil.CachedHandler(".OnClick = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PointerEvent>(", "Go);"), c.Code);
         Assert.Contains(".Document = __svg0 ?? (__svg0 = global::AwAUI.Svg.SvgDocument.Parse(", c.Code);
         Assert.Contains("private static global::AwAUI.Svg.SvgDocument __svg0;", c.Code);
         var xml = Assert.Single(SvgTexts(c.Code));

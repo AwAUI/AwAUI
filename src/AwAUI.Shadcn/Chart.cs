@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -54,6 +53,18 @@ public sealed partial class Chart : Component
 
     readonly State<int?> _hovered = new((int?)null);
 
+    // 实例级图层缓存：悬停切换 tooltip 重建时，若数据与外观参数未变则直接复用已解析的 (SvgDocument, Color)，
+    // 不再重复用 StringBuilder 拼装 SVG XML。
+    List<(SvgDocument Doc, string Color)>? _cachedLayers;
+    ChartKind _cachedKind;
+    float _cachedHeight;
+    bool _cachedShowGrid;
+    string? _cachedPreserveAspectRatio;
+    string[]? _cachedLabels;
+    string[]? _cachedSeriesNames;
+    string[]? _cachedSeriesColors;
+    double[][]? _cachedSeriesValues;
+
     public ChartKind Kind { get; set; }
 
     /// <summary>Category labels. Missing entries are numbered automatically.</summary>
@@ -100,7 +111,7 @@ public sealed partial class Chart : Component
         var svgWrap = new Div { Class = SvgWrapClass };
         svgWrap.Attributes["data-slot"] = "chart-svg";
         svgWrap.Style = "position:absolute;top:0;right:0;bottom:0;left:0";
-        foreach (var layer in ChartParts.BuildLayers(Kind, series, labels, config, ShowGrid, height, PreserveAspectRatio))
+        foreach (var layer in GetOrBuildLayers(Kind, series, labels, config, ShowGrid, height, PreserveAspectRatio))
             svgWrap.Children.Add(layer);
 
         var plot = new Div { Class = PlotClass, Children = { svgWrap } };
@@ -132,6 +143,93 @@ public sealed partial class Chart : Component
         if (Children is not null) rootChildren.AddRange(Children);
 
         return StaticParts.Style(new Div { Children = rootChildren }, "chart", RootClass, Class, Rest);
+    }
+
+    List<UISvg> GetOrBuildLayers(ChartKind kind, IReadOnlyList<ChartSeries> series, IReadOnlyList<string> labels,
+        IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, float height, string? preserveAspectRatio)
+    {
+        if (_cachedLayers is not null && MatchesLayerCache(kind, series, labels, config, showGrid, height, preserveAspectRatio))
+        {
+            var reused = new List<UISvg>(_cachedLayers.Count);
+            for (int i = 0; i < _cachedLayers.Count; i++)
+                reused.Add(ChartParts.CreateSvgNode(_cachedLayers[i].Doc, _cachedLayers[i].Color));
+            return reused;
+        }
+
+        var specs = ChartParts.BuildLayerSpecs(kind, series, labels, config, showGrid, height, preserveAspectRatio);
+        StoreLayerCache(specs, kind, series, labels, config, showGrid, height, preserveAspectRatio);
+        var built = new List<UISvg>(specs.Count);
+        for (int i = 0; i < specs.Count; i++)
+            built.Add(ChartParts.CreateSvgNode(specs[i].Doc, specs[i].Color));
+        return built;
+    }
+
+    bool MatchesLayerCache(ChartKind kind, IReadOnlyList<ChartSeries> series, IReadOnlyList<string> labels,
+        IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, float height, string? preserveAspectRatio)
+    {
+        if (_cachedKind != kind || _cachedHeight != height || _cachedShowGrid != showGrid
+            || !string.Equals(_cachedPreserveAspectRatio, preserveAspectRatio, StringComparison.Ordinal))
+            return false;
+        if (_cachedLabels is null || _cachedLabels.Length != labels.Count) return false;
+        for (int i = 0; i < labels.Count; i++)
+            if (!string.Equals(_cachedLabels[i], labels[i], StringComparison.Ordinal)) return false;
+        if (_cachedSeriesNames is null || _cachedSeriesColors is null || _cachedSeriesValues is null
+            || _cachedSeriesNames.Length != series.Count)
+            return false;
+        if (kind == ChartKind.Pie)
+        {
+            if (_cachedSeriesColors.Length != labels.Count) return false;
+            for (int i = 0; i < labels.Count; i++)
+                if (!string.Equals(_cachedSeriesColors[i], ChartParts.CategoryColor(labels[i], i, config), StringComparison.Ordinal))
+                    return false;
+        }
+        for (int i = 0; i < series.Count; i++)
+        {
+            var s = series[i];
+            if (!string.Equals(_cachedSeriesNames[i], s.Name, StringComparison.Ordinal)) return false;
+            if (kind != ChartKind.Pie
+                && !string.Equals(_cachedSeriesColors[i], ChartParts.SeriesColor(s, i, config), StringComparison.Ordinal))
+                return false;
+            var vals = s.Values;
+            var cachedVals = _cachedSeriesValues[i];
+            int len = vals?.Count ?? 0;
+            if (cachedVals.Length != len) return false;
+            for (int j = 0; j < len; j++)
+                if (!cachedVals[j].Equals(vals![j])) return false;
+        }
+        return true;
+    }
+
+    void StoreLayerCache(List<(SvgDocument Doc, string Color)> specs, ChartKind kind, IReadOnlyList<ChartSeries> series,
+        IReadOnlyList<string> labels, IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, float height,
+        string? preserveAspectRatio)
+    {
+        _cachedLayers = specs;
+        _cachedKind = kind;
+        _cachedHeight = height;
+        _cachedShowGrid = showGrid;
+        _cachedPreserveAspectRatio = preserveAspectRatio;
+        _cachedLabels = new string[labels.Count];
+        for (int i = 0; i < labels.Count; i++) _cachedLabels[i] = labels[i];
+        _cachedSeriesNames = new string[series.Count];
+        _cachedSeriesValues = new double[series.Count][];
+        _cachedSeriesColors = kind == ChartKind.Pie ? new string[labels.Count] : new string[series.Count];
+        if (kind == ChartKind.Pie)
+        {
+            for (int i = 0; i < labels.Count; i++)
+                _cachedSeriesColors[i] = ChartParts.CategoryColor(labels[i], i, config);
+        }
+        for (int i = 0; i < series.Count; i++)
+        {
+            var s = series[i];
+            _cachedSeriesNames[i] = s.Name;
+            if (kind != ChartKind.Pie) _cachedSeriesColors[i] = ChartParts.SeriesColor(s, i, config);
+            var vals = s.Values;
+            int len = vals?.Count ?? 0;
+            var copy = new double[len];
+            for (int j = 0; j < len; j++) copy[j] = vals![j];
+            _cachedSeriesValues[i] = copy;
+        }
     }
 
     void AddHitTargets(Div plot, int count)
@@ -330,7 +428,41 @@ internal static class ChartParts
         "var(--chart-5)",
     };
 
-    static readonly ConcurrentDictionary<string, SvgDocument> Documents = new(StringComparer.Ordinal);
+    const int MaxCachedSvgDocuments = 256;
+    static readonly object s_docGate = new();
+    static readonly Dictionary<string, LinkedListNode<(string Key, SvgDocument Doc)>> s_docMap = new(StringComparer.Ordinal);
+    static readonly LinkedList<(string Key, SvgDocument Doc)> s_docLru = new();
+
+    static SvgDocument GetOrParseDocument(string markup)
+    {
+        lock (s_docGate)
+        {
+            if (s_docMap.TryGetValue(markup, out var existing))
+            {
+                s_docLru.Remove(existing);
+                s_docLru.AddFirst(existing);
+                return existing.Value.Doc;
+            }
+        }
+        var parsed = SvgDocument.Parse(markup);
+        lock (s_docGate)
+        {
+            if (s_docMap.TryGetValue(markup, out var existing))
+            {
+                s_docLru.Remove(existing);
+                s_docLru.AddFirst(existing);
+                return existing.Value.Doc;
+            }
+            var node = s_docLru.AddFirst((markup, parsed));
+            s_docMap[markup] = node;
+            while (s_docMap.Count > MaxCachedSvgDocuments && s_docLru.Last is { } oldest)
+            {
+                s_docMap.Remove(oldest.Value.Key);
+                s_docLru.RemoveLast();
+            }
+        }
+        return parsed;
+    }
 
     internal sealed class LegendEntry
     {
@@ -445,22 +577,22 @@ internal static class ChartParts
         return swatch;
     }
 
-    internal static List<UISvg> BuildLayers(ChartKind kind, IReadOnlyList<ChartSeries> series,
+    internal static List<(SvgDocument Doc, string Color)> BuildLayerSpecs(ChartKind kind, IReadOnlyList<ChartSeries> series,
         IReadOnlyList<string> labels, IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, float height,
         string? preserveAspectRatio)
     {
-        var layers = new List<UISvg>();
+        var layers = new List<(SvgDocument Doc, string Color)>();
         if (height <= 0) return layers;
 
         if (kind == ChartKind.Pie)
         {
-            BuildPie(series, labels, config, height, preserveAspectRatio, layers);
+            BuildPieSpecs(series, labels, config, height, preserveAspectRatio, layers);
             return layers;
         }
 
         double min, max;
         Domain(series, kind, out min, out max);
-        if (showGrid) layers.Add(Layer(GridMarkup(height, preserveAspectRatio), "var(--border)"));
+        if (showGrid) layers.Add((GetOrParseDocument(GridMarkup(height, preserveAspectRatio)), "var(--border)"));
 
         for (int i = 0; i < series.Count; i++)
         {
@@ -470,14 +602,13 @@ internal static class ChartParts
                 ChartKind.Area => AreaMarkup(series[i], labels.Count, min, max, height, preserveAspectRatio),
                 _ => LineMarkup(series[i], labels.Count, min, max, height, preserveAspectRatio),
             };
-            layers.Add(Layer(markup, SeriesColor(series[i], i, config)));
+            layers.Add((GetOrParseDocument(markup), SeriesColor(series[i], i, config)));
         }
         return layers;
     }
 
-    static UISvg Layer(string markup, string color)
+    internal static UISvg CreateSvgNode(SvgDocument document, string color)
     {
-        var document = Documents.GetOrAdd(markup, static text => SvgDocument.Parse(text));
         var svg = new UISvg(document) { Class = "absolute inset-0 size-full" };
         svg.Style = "position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;color:" + color;
         svg.Attributes["aria-hidden"] = "true";
@@ -716,9 +847,9 @@ internal static class ChartParts
         return (geometry.Cx, geometry.Cy);
     }
 
-    static void BuildPie(IReadOnlyList<ChartSeries> series, IReadOnlyList<string> labels,
+    static void BuildPieSpecs(IReadOnlyList<ChartSeries> series, IReadOnlyList<string> labels,
         IReadOnlyDictionary<string, ChartConfig>? config, float height, string? preserveAspectRatio,
-        List<UISvg> layers)
+        List<(SvgDocument Doc, string Color)> layers)
     {
         var values = PieValues(series);
         double total = PositiveTotal(values);
@@ -729,7 +860,7 @@ internal static class ChartParts
         double radius = geometry.Radius;
         if (total <= 0)
         {
-            layers.Add(Layer(Root("", height, preserveAspectRatio), Palette[0]));
+            layers.Add((GetOrParseDocument(Root("", height, preserveAspectRatio)), Palette[0]));
             return;
         }
 
@@ -758,7 +889,7 @@ internal static class ChartParts
                           " A " + N(radius) + " " + N(radius) + " 0 " + large + " 1 " + N(x2) + " " + N(y2) +
                           " Z\" fill=\"currentColor\"/>";
             }
-            layers.Add(Layer(Root(content, height, preserveAspectRatio), CategoryColor(name, i, config)));
+            layers.Add((GetOrParseDocument(Root(content, height, preserveAspectRatio)), CategoryColor(name, i, config)));
             angle += sweep;
         }
     }

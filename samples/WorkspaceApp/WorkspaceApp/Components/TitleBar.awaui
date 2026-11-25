@@ -1,0 +1,46 @@
+@using AwAUI
+@using AwAUI.Platform
+
+<div class="tb-bar" @onpointerdown="OnDragStart">
+    <div class="tb-brand">
+        <div class="tb-logo">N</div>
+        <text class="tb-title">@Title</text>
+        <Badge Variant="BadgeVariant.Outline">Custom Chrome</Badge>
+    </div>
+    <div class="tb-actions">
+        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Xs" @onclick="OpenAboutWindow">New Window</Button>
+        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs" @onclick="Minimize" aria-label="Minimize">—</Button>
+        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs" @onclick="ToggleMaximize" aria-label="Maximize">□</Button>
+        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs" Class="tb-close" @onclick="Close" aria-label="Close">×</Button>
+    </div>
+</div>
+
+@code {
+    public string Title { get; set; } = "Northwind Workspace";
+
+    Window? CurrentWindow => Root?.Host?.TopLevel;
+
+    void OnDragStart(PointerEvent e)
+    {
+        if (e.Button == PointerButtons.Left)
+            CurrentWindow?.BeginDragMove();
+    }
+
+    void Minimize() => CurrentWindow?.Minimize();
+    void ToggleMaximize() => CurrentWindow?.ToggleMaximize();
+    void Close() => CurrentWindow?.Close();
+
+    void OpenAboutWindow()
+    {
+        if (Application.Current?.Lifetime is not DesktopApplicationLifetime) return;
+        var win = new Window(new WindowOptions
+        {
+            Title = "About Northwind Workspace",
+            Size = new Size(420, 260),
+        })
+        {
+            Content = new AboutDialogView(),
+        };
+        win.Show();
+    }
+}

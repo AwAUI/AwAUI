@@ -10,6 +10,7 @@ namespace AwAUI.UI.UnitTests;
 /// 应用与窗口托管（design/01 规则 5）：Application 的生命周期、窗口登记与退出策略、关闭取消、
 /// 以及自绘标题栏经 IWindowChrome 转发到平台窗口。
 /// </summary>
+[Collection("Application")]
 public partial class ApplicationLifetimeTests
 {
     sealed partial class Blank : Component

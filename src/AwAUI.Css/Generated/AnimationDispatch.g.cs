@@ -39,6 +39,9 @@ internal static class AnimationDispatch
             case CssPropertyId.WebkitLineClamp: return s.BoxGroup.WebkitLineClamp;
             case CssPropertyId.WebkitBoxOrient: return s.BoxGroup.WebkitBoxOrient;
             case CssPropertyId.Content: return s.BoxGroup.Content;
+            case CssPropertyId.CounterReset: return s.BoxGroup.CounterReset;
+            case CssPropertyId.CounterIncrement: return s.BoxGroup.CounterIncrement;
+            case CssPropertyId.CounterSet: return s.BoxGroup.CounterSet;
             case CssPropertyId.TableLayout: return s.BoxGroup.TableLayout;
             case CssPropertyId.Appearance: return s.BoxGroup.Appearance;
             case CssPropertyId.Resize: return s.BoxGroup.Resize;
@@ -93,6 +96,13 @@ internal static class AnimationDispatch
             case CssPropertyId.BackgroundColor: return s.BackgroundGroup.BackgroundColor;
             case CssPropertyId.BackgroundImage: return s.BackgroundGroup.BackgroundImage;
             case CssPropertyId.BackgroundBlendMode: return s.BackgroundGroup.BackgroundBlendMode;
+            case CssPropertyId.BackgroundPositionX: return s.BackgroundGroup.BackgroundPositionX;
+            case CssPropertyId.BackgroundPositionY: return s.BackgroundGroup.BackgroundPositionY;
+            case CssPropertyId.BackgroundSize: return s.BackgroundGroup.BackgroundSize;
+            case CssPropertyId.BackgroundRepeat: return s.BackgroundGroup.BackgroundRepeat;
+            case CssPropertyId.BackgroundAttachment: return s.BackgroundGroup.BackgroundAttachment;
+            case CssPropertyId.BackgroundOrigin: return s.BackgroundGroup.BackgroundOrigin;
+            case CssPropertyId.BackgroundClip: return s.BackgroundGroup.BackgroundClip;
             case CssPropertyId.Opacity: return s.EffectsGroup.Opacity;
             case CssPropertyId.BoxShadow: return s.EffectsGroup.BoxShadow;
             case CssPropertyId.TextOverflow: return s.EffectsGroup.TextOverflow;
@@ -214,6 +224,11 @@ internal static class AnimationDispatch
             case CssPropertyId.ForcedColorAdjust: return s.TextGroup.ForcedColorAdjust;
             case CssPropertyId.Cursor: return s.InteractionGroup.Cursor;
             case CssPropertyId.PointerEvents: return s.InteractionGroup.PointerEvents;
+            case CssPropertyId.BorderImageSource: return s.BorderGroup.BorderImageSource;
+            case CssPropertyId.BorderImageSlice: return s.BorderGroup.BorderImageSlice;
+            case CssPropertyId.BorderImageWidth: return s.BorderGroup.BorderImageWidth;
+            case CssPropertyId.BorderImageOutset: return s.BorderGroup.BorderImageOutset;
+            case CssPropertyId.BorderImageRepeat: return s.BorderGroup.BorderImageRepeat;
             default: throw new System.ArgumentOutOfRangeException(nameof(id));
         }
     }
@@ -270,6 +285,9 @@ internal static class AnimationDispatch
             case CssPropertyId.WebkitLineClamp: { var x = (int)value; if (b.Box.WebkitLineClamp != x) b.MutableBox().WebkitLineClamp = x; return; }
             case CssPropertyId.WebkitBoxOrient: { var x = (CssBoxOrient)value; if (b.Box.WebkitBoxOrient != x) b.MutableBox().WebkitBoxOrient = x; return; }
             case CssPropertyId.Content: { var x = (CssContent)value; if (!object.Equals(b.Box.Content, x)) b.MutableBox().Content = x; return; }
+            case CssPropertyId.CounterReset: { var x = (CssCounterList)value; if (!object.Equals(b.Box.CounterReset, x)) b.MutableBox().CounterReset = x; return; }
+            case CssPropertyId.CounterIncrement: { var x = (CssCounterList)value; if (!object.Equals(b.Box.CounterIncrement, x)) b.MutableBox().CounterIncrement = x; return; }
+            case CssPropertyId.CounterSet: { var x = (CssCounterList)value; if (!object.Equals(b.Box.CounterSet, x)) b.MutableBox().CounterSet = x; return; }
             case CssPropertyId.TableLayout: { var x = (CssTableLayout)value; if (b.Box.TableLayout != x) b.MutableBox().TableLayout = x; return; }
             case CssPropertyId.Appearance: { var x = (CssAppearance)value; if (b.Box.Appearance != x) b.MutableBox().Appearance = x; return; }
             case CssPropertyId.Resize: { var x = (CssResize)value; if (b.Box.Resize != x) b.MutableBox().Resize = x; return; }
@@ -324,6 +342,13 @@ internal static class AnimationDispatch
             case CssPropertyId.BackgroundColor: { var x = (CssColor)value; if (!b.Background.BackgroundColor.Equals(x)) b.MutableBackground().BackgroundColor = x; return; }
             case CssPropertyId.BackgroundImage: { var x = (ImageList)value; if (!object.Equals(b.Background.BackgroundImage, x)) b.MutableBackground().BackgroundImage = x; return; }
             case CssPropertyId.BackgroundBlendMode: { var x = (CssList<CssBlendMode>)value; if (!object.Equals(b.Background.BackgroundBlendMode, x)) b.MutableBackground().BackgroundBlendMode = x; return; }
+            case CssPropertyId.BackgroundPositionX: { var x = (CssList<LengthPercentage>)value; if (!object.Equals(b.Background.BackgroundPositionX, x)) b.MutableBackground().BackgroundPositionX = x; return; }
+            case CssPropertyId.BackgroundPositionY: { var x = (CssList<LengthPercentage>)value; if (!object.Equals(b.Background.BackgroundPositionY, x)) b.MutableBackground().BackgroundPositionY = x; return; }
+            case CssPropertyId.BackgroundSize: { var x = (CssList<CssBackgroundSize>)value; if (!object.Equals(b.Background.BackgroundSize, x)) b.MutableBackground().BackgroundSize = x; return; }
+            case CssPropertyId.BackgroundRepeat: { var x = (CssList<CssBackgroundRepeat>)value; if (!object.Equals(b.Background.BackgroundRepeat, x)) b.MutableBackground().BackgroundRepeat = x; return; }
+            case CssPropertyId.BackgroundAttachment: { var x = (CssList<CssBackgroundAttachment>)value; if (!object.Equals(b.Background.BackgroundAttachment, x)) b.MutableBackground().BackgroundAttachment = x; return; }
+            case CssPropertyId.BackgroundOrigin: { var x = (CssList<CssBackgroundOrigin>)value; if (!object.Equals(b.Background.BackgroundOrigin, x)) b.MutableBackground().BackgroundOrigin = x; return; }
+            case CssPropertyId.BackgroundClip: { var x = (CssList<CssBackgroundClip>)value; if (!object.Equals(b.Background.BackgroundClip, x)) b.MutableBackground().BackgroundClip = x; return; }
             case CssPropertyId.Opacity: { var x = (float)value; if (b.Effects.Opacity != x) b.MutableEffects().Opacity = x; return; }
             case CssPropertyId.BoxShadow: { var x = (ShadowList)value; if (!object.Equals(b.Effects.BoxShadow, x)) b.MutableEffects().BoxShadow = x; return; }
             case CssPropertyId.TextOverflow: { var x = (CssTextOverflow)value; if (b.Effects.TextOverflow != x) b.MutableEffects().TextOverflow = x; return; }
@@ -445,6 +470,11 @@ internal static class AnimationDispatch
             case CssPropertyId.ForcedColorAdjust: { var x = (CssForcedColorAdjust)value; if (b.Text.ForcedColorAdjust != x) b.MutableText().ForcedColorAdjust = x; return; }
             case CssPropertyId.Cursor: { var x = (CssCursor)value; if (b.Interaction.Cursor != x) b.MutableInteraction().Cursor = x; return; }
             case CssPropertyId.PointerEvents: { var x = (CssPointerEvents)value; if (b.Interaction.PointerEvents != x) b.MutableInteraction().PointerEvents = x; return; }
+            case CssPropertyId.BorderImageSource: { var x = (ImageList)value; if (!object.Equals(b.Border.BorderImageSource, x)) b.MutableBorder().BorderImageSource = x; return; }
+            case CssPropertyId.BorderImageSlice: { var x = (CssBorderImageSlice)value; if (!b.Border.BorderImageSlice.Equals(x)) b.MutableBorder().BorderImageSlice = x; return; }
+            case CssPropertyId.BorderImageWidth: { var x = (CssBorderImageSides)value; if (!b.Border.BorderImageWidth.Equals(x)) b.MutableBorder().BorderImageWidth = x; return; }
+            case CssPropertyId.BorderImageOutset: { var x = (CssBorderImageSides)value; if (!b.Border.BorderImageOutset.Equals(x)) b.MutableBorder().BorderImageOutset = x; return; }
+            case CssPropertyId.BorderImageRepeat: { var x = (CssBorderImageRepeat)value; if (!b.Border.BorderImageRepeat.Equals(x)) b.MutableBorder().BorderImageRepeat = x; return; }
         }
     }
 
@@ -493,6 +523,9 @@ internal static class AnimationDispatch
             case CssPropertyId.BorderBottomRightRadius:
             case CssPropertyId.BorderBottomLeftRadius:
             case CssPropertyId.BackgroundColor:
+            case CssPropertyId.BackgroundPositionX:
+            case CssPropertyId.BackgroundPositionY:
+            case CssPropertyId.BackgroundSize:
             case CssPropertyId.Opacity:
             case CssPropertyId.BoxShadow:
             case CssPropertyId.OutlineWidth:
@@ -590,6 +623,9 @@ internal static class AnimationDispatch
             case CssPropertyId.BorderBottomRightRadius: { if (CssInterpolation.Radius((CornerRadius)a, (CornerRadius)b, p, true, out var r)) { result = r; return true; } break; }
             case CssPropertyId.BorderBottomLeftRadius: { if (CssInterpolation.Radius((CornerRadius)a, (CornerRadius)b, p, true, out var r)) { result = r; return true; } break; }
             case CssPropertyId.BackgroundColor: { if (CssInterpolation.Color((CssColor)a, (CssColor)b, p, false, out var r)) { result = r; return true; } break; }
+            case CssPropertyId.BackgroundPositionX: { if (CssInterpolation.LengthPercentageList((CssList<LengthPercentage>)a, (CssList<LengthPercentage>)b, p, false, out var r)) { result = r; return true; } break; }
+            case CssPropertyId.BackgroundPositionY: { if (CssInterpolation.LengthPercentageList((CssList<LengthPercentage>)a, (CssList<LengthPercentage>)b, p, false, out var r)) { result = r; return true; } break; }
+            case CssPropertyId.BackgroundSize: { if (CssInterpolation.BackgroundSizeList((CssList<CssBackgroundSize>)a, (CssList<CssBackgroundSize>)b, p, true, out var r)) { result = r; return true; } break; }
             case CssPropertyId.Opacity: { if (CssInterpolation.Alpha((float)a, (float)b, p, false, out var r)) { result = r; return true; } break; }
             case CssPropertyId.BoxShadow: { if (CssInterpolation.Shadows((ShadowList)a, (ShadowList)b, p, false, out var r)) { result = r; return true; } break; }
             case CssPropertyId.OutlineWidth: { if (CssInterpolation.Float((float)a, (float)b, p, true, out var r)) { result = r; return true; } break; }
@@ -685,6 +721,8 @@ internal static class AnimationDispatch
             case CssPropertyId.BorderBottomRightRadius: { if (CssInterpolation.RadiusAdd((CornerRadius)a, (CornerRadius)b, accumulate, true, out var r)) { result = r; return true; } break; }
             case CssPropertyId.BorderBottomLeftRadius: { if (CssInterpolation.RadiusAdd((CornerRadius)a, (CornerRadius)b, accumulate, true, out var r)) { result = r; return true; } break; }
             case CssPropertyId.BackgroundColor: { if (CssInterpolation.ColorAdd((CssColor)a, (CssColor)b, accumulate, false, out var r)) { result = r; return true; } break; }
+            case CssPropertyId.BackgroundPositionX: { if (CssInterpolation.LengthPercentageListAdd((CssList<LengthPercentage>)a, (CssList<LengthPercentage>)b, accumulate, false, out var r)) { result = r; return true; } break; }
+            case CssPropertyId.BackgroundPositionY: { if (CssInterpolation.LengthPercentageListAdd((CssList<LengthPercentage>)a, (CssList<LengthPercentage>)b, accumulate, false, out var r)) { result = r; return true; } break; }
             case CssPropertyId.Opacity: { if (CssInterpolation.AlphaAdd((float)a, (float)b, accumulate, false, out var r)) { result = r; return true; } break; }
             case CssPropertyId.BoxShadow: { if (CssInterpolation.ShadowsAdd((ShadowList)a, (ShadowList)b, accumulate, false, out var r)) { result = r; return true; } break; }
             case CssPropertyId.OutlineWidth: { if (CssInterpolation.FloatAdd((float)a, (float)b, accumulate, true, out var r)) { result = r; return true; } break; }

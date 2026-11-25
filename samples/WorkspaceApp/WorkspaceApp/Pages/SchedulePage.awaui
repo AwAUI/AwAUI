@@ -1,0 +1,71 @@
+<div class="ws-page">
+    <div class="ws-page-head">
+        <div class="ws-col">
+            <text class="ws-page-title">Schedule</text>
+            <text class="ws-page-sub">Upcoming milestones and deterministic toast notifications.</text>
+        </div>
+        <Button id="ws-share-schedule" @onclick="ShareSchedule">Share with team</Button>
+    </div>
+
+    <div class="ws-grid-2">
+        <Card>
+            <CardHeader>
+                <CardTitle>Milestone Calendar</CardTitle>
+                <CardDescription>Selected: @(_date.Value?.ToString("yyyy-MM-dd") ?? "none")</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <Calendar SelectedDate="@_date.Value" SelectedDateChanged="d => _date.Value = d" />
+            </CardContent>
+        </Card>
+
+        <Card>
+            <CardHeader>
+                <CardTitle>Upcoming Milestones</CardTitle>
+                <CardDescription>Synced across all platform engineering tracks.</CardDescription>
+            </CardHeader>
+            <CardContent Class="ws-col">
+                @foreach (var m in SeedWorkspaceData.Milestones)
+                {
+                    <div class="sched-row" @key="m.Id">
+                        <div class="ws-col">
+                            <text class="sched-title">@m.Title</text>
+                            <text class="ws-muted">@m.Date · @m.Owner</text>
+                        </div>
+                        <Badge Variant="BadgeVariant.Secondary">@m.State</Badge>
+                    </div>
+                }
+            </CardContent>
+        </Card>
+    </div>
+</div>
+
+@code {
+    public ToastStore? Toasts { get; set; }
+
+    readonly State<DateTime?> _date = new(new DateTime(2026, 11, 25));
+
+    void ShareSchedule() =>
+        Toasts?.Show(new ToastOptions
+        {
+            Title = "Schedule shared",
+            Description = $"Snapshot for {_date.Value?.ToString("yyyy-MM-dd") ?? "current sprint"} copied to team feed.",
+            Variant = ToastVariant.Success,
+        });
+}
+
+<style>
+    .sched-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+    }
+
+    .sched-title {
+        font-size: 14px;
+        font-weight: 600;
+    }
+</style>

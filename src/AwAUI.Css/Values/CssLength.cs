@@ -18,9 +18,9 @@ public enum CssLengthUnit : byte
     Em,
     /// <summary>相对根元素字体大小。</summary>
     Rem,
-    /// <summary>x-height，没有字体度量时按 0.5em 近似。</summary>
+    /// <summary>第一可用字体的 x-height（<see cref="CssEnvironment.FontMetrics"/>），没有字体度量时按 0.5em。</summary>
     Ex,
-    /// <summary>「0」的步进宽度，没有字体度量时按 0.5em 近似。</summary>
+    /// <summary>「0」的前进宽度，没有字体度量时按 0.5em。</summary>
     Ch,
     Vw,
     Vh,
@@ -58,6 +58,18 @@ public enum CssLengthUnit : byte
     Lh,
     /// <summary>根元素的行高。</summary>
     Rlh,
+    /// <summary>大写字母高度（cap-height），缺失时取字体的 ascent，没有字体度量时约 0.7em。</summary>
+    Cap,
+    /// <summary>「水」的前进宽度（表意字符宽度），缺失时按 1em。</summary>
+    Ic,
+    /// <summary>根元素字体的 x-height。</summary>
+    Rex,
+    /// <summary>根元素字体中「0」的前进宽度。</summary>
+    Rch,
+    /// <summary>根元素字体的大写字母高度。</summary>
+    Rcap,
+    /// <summary>根元素字体中「水」的前进宽度。</summary>
+    Ric,
 }
 
 /// <summary>
@@ -89,14 +101,32 @@ public readonly struct LengthContext
     }
 
     public LengthContext(double fontSize, double rootFontSize, CssEnvironment environment, ContainerLengthSource? containers, double lineHeight, double rootLineHeight)
+        : this(fontSize, rootFontSize, environment, containers, lineHeight, rootLineHeight, null)
     {
+    }
+
+    internal LengthContext(double fontSize, double rootFontSize, CssEnvironment environment, ContainerLengthSource? containers, double lineHeight,
+        double rootLineHeight, ColorSchemeSource? colorScheme, FontMetricsSource? fontMetrics = null)
+    {
+        FontMetrics = fontMetrics;
         FontSize = fontSize;
         RootFontSize = rootFontSize;
         Environment = environment ?? throw new ArgumentNullException(nameof(environment));
         Containers = containers;
         LineHeight = lineHeight;
         RootLineHeight = rootLineHeight;
+        ColorScheme = colorScheme;
     }
+
+    /// <summary>字体相对单位（ex / ch / cap / ic 及根单位）的度量来源；为 null 时（解析期、布局期）按规范的回退比例换算。</summary>
+    internal FontMetricsSource? FontMetrics { get; }
+
+    /// <summary>元素的 used color-scheme（<c>light-dark()</c> 选分支用）；为 null 时（解析期预计算）不选定，保留原值。</summary>
+    internal ColorSchemeSource? ColorScheme { get; }
+
+    /// <summary>按元素的 used color-scheme 选定颜色中 <c>light-dark()</c> 的分支。</summary>
+    internal CssColor ResolveColor(CssColor color)
+        => color.DependsOnColorScheme && ColorScheme is { } scheme ? scheme.Resolve(color) : color;
 
     /// <summary><c>lh</c> 的基准（px）；NaN 时按 1.2 倍 <see cref="FontSize"/>。</summary>
     public double LineHeight { get; }
@@ -138,7 +168,11 @@ public readonly struct CssLength : IEquatable<CssLength>
     public bool IsAbsolute => Unit <= CssLengthUnit.Pc;
 
     /// <summary>是否依赖字体大小。</summary>
-    public bool IsFontRelative => Unit is CssLengthUnit.Em or CssLengthUnit.Rem or CssLengthUnit.Ex or CssLengthUnit.Ch or CssLengthUnit.Lh or CssLengthUnit.Rlh;
+    public bool IsFontRelative => Unit is CssLengthUnit.Em or CssLengthUnit.Rem or CssLengthUnit.Ex or CssLengthUnit.Ch or CssLengthUnit.Lh or CssLengthUnit.Rlh
+        || Unit >= CssLengthUnit.Cap;
+
+    /// <summary>是否依赖字体度量（ex、ch、cap、ic 及其根单位）。</summary>
+    public bool IsFontMetricRelative => Unit is CssLengthUnit.Ex or CssLengthUnit.Ch || Unit >= CssLengthUnit.Cap;
 
     /// <summary>是否依赖视口尺寸。</summary>
     public bool IsViewportRelative => Unit >= CssLengthUnit.Vw && Unit <= CssLengthUnit.Dvmax;
@@ -156,7 +190,15 @@ public readonly struct CssLength : IEquatable<CssLength>
             case CssLengthUnit.Em: return Value * context.FontSize;
             case CssLengthUnit.Rem: return Value * context.RootFontSize;
             case CssLengthUnit.Ex:
-            case CssLengthUnit.Ch: return Value * context.FontSize * 0.5;
+            case CssLengthUnit.Ch:
+            case CssLengthUnit.Cap:
+            case CssLengthUnit.Ic:
+                return Value * (context.FontMetrics is { } fm ? fm.Measure(Unit, context) : FontMetricsSource.Fallback(Unit, context.FontSize));
+            case CssLengthUnit.Rex:
+            case CssLengthUnit.Rch:
+            case CssLengthUnit.Rcap:
+            case CssLengthUnit.Ric:
+                return Value * (context.FontMetrics is { } rm ? rm.Measure(Unit, context) : FontMetricsSource.Fallback(Unit, context.RootFontSize));
             case CssLengthUnit.Vw:
             case CssLengthUnit.Vi: return Value * env.ViewportWidth / 100;
             case CssLengthUnit.Vh:
@@ -251,6 +293,12 @@ public readonly struct CssLength : IEquatable<CssLength>
             case "cqmax": result = CssLengthUnit.Cqmax; return true;
             case "lh": result = CssLengthUnit.Lh; return true;
             case "rlh": result = CssLengthUnit.Rlh; return true;
+            case "cap": result = CssLengthUnit.Cap; return true;
+            case "ic": result = CssLengthUnit.Ic; return true;
+            case "rex": result = CssLengthUnit.Rex; return true;
+            case "rch": result = CssLengthUnit.Rch; return true;
+            case "rcap": result = CssLengthUnit.Rcap; return true;
+            case "ric": result = CssLengthUnit.Ric; return true;
             default: return false;
         }
     }
@@ -264,7 +312,7 @@ public readonly struct CssLength : IEquatable<CssLength>
     {
         "px", "cm", "mm", "q", "in", "pt", "pc", "em", "rem", "ex", "ch", "vw", "vh", "vmin", "vmax", "vi", "vb",
         "svw", "svh", "svmin", "svmax", "lvw", "lvh", "lvmin", "lvmax", "dvw", "dvh", "dvmin", "dvmax", "%",
-        "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "lh", "rlh",
+        "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "lh", "rlh", "cap", "ic", "rex", "rch", "rcap", "ric",
     };
 
     public bool Equals(CssLength other) => Value.Equals(other.Value) && Unit == other.Unit;
@@ -306,4 +354,17 @@ public static class CssUnits
     }
 
     internal static string Format(double value) => value.ToString("R", CultureInfo.InvariantCulture);
+}
+
+/// <summary>
+/// 元素的 used color-scheme（CSS Color Adjust 1 §2）：由级联按元素的 <c>color-scheme</c> 与环境的 <c>prefers-color-scheme</c> 惰性求出，
+/// 读取环境时把样式标记为依赖环境（偏好变化时重算）。
+/// </summary>
+internal abstract class ColorSchemeSource
+{
+    /// <summary>是否使用深色方案。</summary>
+    public abstract bool IsDark { get; }
+
+    /// <summary>选定颜色中 <c>light-dark()</c> 的分支并取系统颜色的值（默认按 <see cref="IsDark"/> 与默认调色板）。</summary>
+    public virtual CssColor Resolve(CssColor color) => color.ResolveColorScheme(new ColorSchemeContext(IsDark, null));
 }

@@ -1,0 +1,17 @@
+<Card Class="metric-card">
+    <CardContent Class="metric-body">
+        <div class="metric-head">
+            <text class="metric-label">@Label</text>
+            <Badge Variant="BadgeVariant.Secondary">@Delta</Badge>
+        </div>
+        <text class="metric-value">@Value</text>
+        <text class="metric-note">@Note</text>
+    </CardContent>
+</Card>
+
+@code {
+    public string Label { get; set; } = "";
+    public string Value { get; set; } = "";
+    public string Delta { get; set; } = "";
+    public string Note { get; set; } = "";
+}

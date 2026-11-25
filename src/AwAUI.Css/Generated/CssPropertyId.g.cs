@@ -66,6 +66,12 @@ public enum CssPropertyId : ushort
     WebkitBoxOrient,
     /// <summary><c>content</c></summary>
     Content,
+    /// <summary><c>counter-reset</c></summary>
+    CounterReset,
+    /// <summary><c>counter-increment</c></summary>
+    CounterIncrement,
+    /// <summary><c>counter-set</c></summary>
+    CounterSet,
     /// <summary><c>table-layout</c></summary>
     TableLayout,
     /// <summary><c>appearance</c></summary>
@@ -198,6 +204,20 @@ public enum CssPropertyId : ushort
     BackgroundImage,
     /// <summary><c>background-blend-mode</c></summary>
     BackgroundBlendMode,
+    /// <summary><c>background-position-x</c></summary>
+    BackgroundPositionX,
+    /// <summary><c>background-position-y</c></summary>
+    BackgroundPositionY,
+    /// <summary><c>background-size</c></summary>
+    BackgroundSize,
+    /// <summary><c>background-repeat</c></summary>
+    BackgroundRepeat,
+    /// <summary><c>background-attachment</c></summary>
+    BackgroundAttachment,
+    /// <summary><c>background-origin</c></summary>
+    BackgroundOrigin,
+    /// <summary><c>background-clip</c></summary>
+    BackgroundClip,
     /// <summary><c>opacity</c></summary>
     Opacity,
     /// <summary><c>box-shadow</c></summary>
@@ -448,6 +468,16 @@ public enum CssPropertyId : ushort
     Cursor,
     /// <summary><c>pointer-events</c></summary>
     PointerEvents,
+    /// <summary><c>border-image-source</c></summary>
+    BorderImageSource,
+    /// <summary><c>border-image-slice</c></summary>
+    BorderImageSlice,
+    /// <summary><c>border-image-width</c></summary>
+    BorderImageWidth,
+    /// <summary><c>border-image-outset</c></summary>
+    BorderImageOutset,
+    /// <summary><c>border-image-repeat</c></summary>
+    BorderImageRepeat,
     /// <summary><c>margin</c>（简写）</summary>
     Margin,
     /// <summary><c>padding</c>（简写）</summary>
@@ -560,6 +590,8 @@ public enum CssPropertyId : ushort
     Outline,
     /// <summary><c>background</c>（简写）</summary>
     Background,
+    /// <summary><c>background-position</c>（简写）</summary>
+    BackgroundPosition,
     /// <summary><c>font</c>（简写）</summary>
     Font,
     /// <summary><c>transition</c>（简写）</summary>
@@ -630,6 +662,12 @@ public enum CssPropertyId : ushort
     WordWrap,
     /// <summary><c>all</c>（简写）</summary>
     All,
+    /// <summary><c>border-image</c>（简写）</summary>
+    BorderImage,
+    /// <summary><c>-webkit-border-image</c>（简写）</summary>
+    WebkitBorderImage,
+    /// <summary><c>-webkit-background-clip</c>（简写）</summary>
+    WebkitBackgroundClip,
 }
 
 /// <summary>属性所属的 <see cref="ComputedStyle"/> 分组（design/16「ComputedStyle 的存储」）。</summary>
@@ -664,8 +702,8 @@ public enum CssPropertyGroup : byte
 public static partial class CssProperties
 {
     /// <summary>长属性个数（ID 0 .. LonghandCount-1）。</summary>
-    public const int LonghandCount = 221;
+    public const int LonghandCount = 236;
 
     /// <summary>属性总数（含简写）。</summary>
-    public const int Count = 312;
+    public const int Count = 331;
 }

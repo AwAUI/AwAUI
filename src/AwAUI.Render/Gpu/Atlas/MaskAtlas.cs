@@ -15,7 +15,9 @@ namespace AwAUI.Render.Gpu.Atlas;
 /// </summary>
 internal sealed class MaskAtlas : IDisposable
 {
-    public const int DefaultPageSize = 2048;
+    // 1024×1024 单页（1 MB GPU + 1 MB CPU 影子）足以容纳千余字形与图标，且将 4 页峰值占用从 32 MB 降至 8 MB；
+    // 超过单页尺寸的超大路径仍自动走单帧专用页。
+    public const int DefaultPageSize = 1024;
     public const int DefaultMaxPages = 4;
 
     /// <summary>

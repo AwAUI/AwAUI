@@ -376,6 +376,19 @@ public static partial class CssProperties
     {
         CssPropertyId.BackgroundColor,
         CssPropertyId.BackgroundImage,
+        CssPropertyId.BackgroundPositionX,
+        CssPropertyId.BackgroundPositionY,
+        CssPropertyId.BackgroundSize,
+        CssPropertyId.BackgroundRepeat,
+        CssPropertyId.BackgroundAttachment,
+        CssPropertyId.BackgroundOrigin,
+        CssPropertyId.BackgroundClip,
+    };
+
+    static readonly CssPropertyId[] s_longhandsBackgroundPosition =
+    {
+        CssPropertyId.BackgroundPositionX,
+        CssPropertyId.BackgroundPositionY,
     };
 
     static readonly CssPropertyId[] s_longhandsFont =
@@ -615,6 +628,9 @@ public static partial class CssProperties
         CssPropertyId.WebkitLineClamp,
         CssPropertyId.WebkitBoxOrient,
         CssPropertyId.Content,
+        CssPropertyId.CounterReset,
+        CssPropertyId.CounterIncrement,
+        CssPropertyId.CounterSet,
         CssPropertyId.TableLayout,
         CssPropertyId.Appearance,
         CssPropertyId.Resize,
@@ -681,6 +697,13 @@ public static partial class CssProperties
         CssPropertyId.BackgroundColor,
         CssPropertyId.BackgroundImage,
         CssPropertyId.BackgroundBlendMode,
+        CssPropertyId.BackgroundPositionX,
+        CssPropertyId.BackgroundPositionY,
+        CssPropertyId.BackgroundSize,
+        CssPropertyId.BackgroundRepeat,
+        CssPropertyId.BackgroundAttachment,
+        CssPropertyId.BackgroundOrigin,
+        CssPropertyId.BackgroundClip,
         CssPropertyId.Opacity,
         CssPropertyId.BoxShadow,
         CssPropertyId.TextOverflow,
@@ -806,6 +829,34 @@ public static partial class CssProperties
         CssPropertyId.ForcedColorAdjust,
         CssPropertyId.Cursor,
         CssPropertyId.PointerEvents,
+        CssPropertyId.BorderImageSource,
+        CssPropertyId.BorderImageSlice,
+        CssPropertyId.BorderImageWidth,
+        CssPropertyId.BorderImageOutset,
+        CssPropertyId.BorderImageRepeat,
+    };
+
+    static readonly CssPropertyId[] s_longhandsBorderImage =
+    {
+        CssPropertyId.BorderImageSource,
+        CssPropertyId.BorderImageSlice,
+        CssPropertyId.BorderImageWidth,
+        CssPropertyId.BorderImageOutset,
+        CssPropertyId.BorderImageRepeat,
+    };
+
+    static readonly CssPropertyId[] s_longhandsWebkitBorderImage =
+    {
+        CssPropertyId.BorderImageSource,
+        CssPropertyId.BorderImageSlice,
+        CssPropertyId.BorderImageWidth,
+        CssPropertyId.BorderImageOutset,
+        CssPropertyId.BorderImageRepeat,
+    };
+
+    static readonly CssPropertyId[] s_longhandsWebkitBackgroundClip =
+    {
+        CssPropertyId.BackgroundClip,
     };
 
     static readonly CssProperty[] s_all =
@@ -840,6 +891,9 @@ public static partial class CssProperties
         new(CssPropertyId.WebkitLineClamp, "-webkit-line-clamp", inherited: false, CssAnimatable.Discrete, StyleDifference.Layout, CssPropertyGroup.Box, phase: 1, initial: "none", System.Array.Empty<CssPropertyId>()),
         new(CssPropertyId.WebkitBoxOrient, "-webkit-box-orient", inherited: false, CssAnimatable.Discrete, StyleDifference.Layout, CssPropertyGroup.Box, phase: 1, initial: "horizontal", System.Array.Empty<CssPropertyId>()),
         new(CssPropertyId.Content, "content", inherited: false, CssAnimatable.Discrete, StyleDifference.Structure, CssPropertyGroup.Box, phase: 1, initial: "normal", System.Array.Empty<CssPropertyId>()),
+        new(CssPropertyId.CounterReset, "counter-reset", inherited: false, CssAnimatable.Discrete, StyleDifference.Behavior, CssPropertyGroup.Box, phase: 1, initial: "none", System.Array.Empty<CssPropertyId>()),
+        new(CssPropertyId.CounterIncrement, "counter-increment", inherited: false, CssAnimatable.Discrete, StyleDifference.Behavior, CssPropertyGroup.Box, phase: 1, initial: "none", System.Array.Empty<CssPropertyId>()),
+        new(CssPropertyId.CounterSet, "counter-set", inherited: false, CssAnimatable.Discrete, StyleDifference.Behavior, CssPropertyGroup.Box, phase: 1, initial: "none", System.Array.Empty<CssPropertyId>()),
         new(CssPropertyId.TableLayout, "table-layout", inherited: false, CssAnimatable.Discrete, StyleDifference.Layout, CssPropertyGroup.Box, phase: 1, initial: "auto", System.Array.Empty<CssPropertyId>()),
         new(CssPropertyId.Appearance, "appearance", inherited: false, CssAnimatable.Discrete, StyleDifference.Paint, CssPropertyGroup.Box, phase: 1, initial: "none", System.Array.Empty<CssPropertyId>()),
         new(CssPropertyId.Resize, "resize", inherited: false, CssAnimatable.Discrete, StyleDifference.Behavior, CssPropertyGroup.Box, phase: 1, initial: "none", System.Array.Empty<CssPropertyId>()),
@@ -906,6 +960,13 @@ public static partial class CssProperties
         new(CssPropertyId.BackgroundColor, "background-color", inherited: false, CssAnimatable.ByComputedValue, StyleDifference.Paint, CssPropertyGroup.Background, phase: 1, initial: "transparent", System.Array.Empty<CssPropertyId>()),
         new(CssPropertyId.BackgroundImage, "background-image", inherited: false, CssAnimatable.Discrete, StyleDifference.Paint, CssPropertyGroup.Background, phase: 1, initial: "none", System.Array.Empty<CssPropertyId>()),
         new(CssPropertyId.BackgroundBlendMode, "background-blend-mode", inherited: false, CssAnimatable.Discrete, StyleDifference.Paint, CssPropertyGroup.Background, phase: 1, initial: "normal", System.Array.Empty<CssPropertyId>()),
+        new(CssPropertyId.BackgroundPositionX, "background-position-x", inherited: false, CssAnimatable.ByComputedValue, StyleDifference.Paint, CssPropertyGroup.Background, phase: 2, initial: "0%", System.Array.Empty<CssPropertyId>()),
+        new(CssPropertyId.BackgroundPositionY, "background-position-y", inherited: false, CssAnimatable.ByComputedValue, StyleDifference.Paint, CssPropertyGroup.Background, phase: 2, initial: "0%", System.Array.Empty<CssPropertyId>()),
+        new(CssPropertyId.BackgroundSize, "background-size", inherited: false, CssAnimatable.ByComputedValue, StyleDifference.Paint, CssPropertyGroup.Background, phase: 2, initial: "auto", System.Array.Empty<CssPropertyId>()),
+        new(CssPropertyId.BackgroundRepeat, "background-repeat", inherited: false, CssAnimatable.Discrete, StyleDifference.Paint, CssPropertyGroup.Background, phase: 2, initial: "repeat", System.Array.Empty<CssPropertyId>()),
+        new(CssPropertyId.BackgroundAttachment, "background-attachment", inherited: false, CssAnimatable.Discrete, StyleDifference.Paint, CssPropertyGroup.Background, phase: 2, initial: "scroll", System.Array.Empty<CssPropertyId>()),
+        new(CssPropertyId.BackgroundOrigin, "background-origin", inherited: false, CssAnimatable.Discrete, StyleDifference.Paint, CssPropertyGroup.Background, phase: 2, initial: "padding-box", System.Array.Empty<CssPropertyId>()),
+        new(CssPropertyId.BackgroundClip, "background-clip", inherited: false, CssAnimatable.Discrete, StyleDifference.Paint, CssPropertyGroup.Background, phase: 2, initial: "border-box", System.Array.Empty<CssPropertyId>()),
         new(CssPropertyId.Opacity, "opacity", inherited: false, CssAnimatable.ByComputedValue, StyleDifference.Composite, CssPropertyGroup.Effects, phase: 1, initial: "1", System.Array.Empty<CssPropertyId>()),
         new(CssPropertyId.BoxShadow, "box-shadow", inherited: false, CssAnimatable.ByComputedValue, StyleDifference.Paint, CssPropertyGroup.Effects, phase: 1, initial: "none", System.Array.Empty<CssPropertyId>()),
         new(CssPropertyId.TextOverflow, "text-overflow", inherited: false, CssAnimatable.Discrete, StyleDifference.Paint, CssPropertyGroup.Effects, phase: 1, initial: "clip", System.Array.Empty<CssPropertyId>()),
@@ -1031,6 +1092,11 @@ public static partial class CssProperties
         new(CssPropertyId.ForcedColorAdjust, "forced-color-adjust", inherited: true, CssAnimatable.Discrete, StyleDifference.Paint, CssPropertyGroup.Text, phase: 1, initial: "auto", System.Array.Empty<CssPropertyId>()),
         new(CssPropertyId.Cursor, "cursor", inherited: true, CssAnimatable.Discrete, StyleDifference.Behavior, CssPropertyGroup.Interaction, phase: 1, initial: "auto", System.Array.Empty<CssPropertyId>()),
         new(CssPropertyId.PointerEvents, "pointer-events", inherited: true, CssAnimatable.Discrete, StyleDifference.Behavior, CssPropertyGroup.Interaction, phase: 1, initial: "auto", System.Array.Empty<CssPropertyId>()),
+        new(CssPropertyId.BorderImageSource, "border-image-source", inherited: false, CssAnimatable.Discrete, StyleDifference.Paint, CssPropertyGroup.Border, phase: 4, initial: "none", System.Array.Empty<CssPropertyId>()),
+        new(CssPropertyId.BorderImageSlice, "border-image-slice", inherited: false, CssAnimatable.Discrete, StyleDifference.Paint, CssPropertyGroup.Border, phase: 4, initial: "100%", System.Array.Empty<CssPropertyId>()),
+        new(CssPropertyId.BorderImageWidth, "border-image-width", inherited: false, CssAnimatable.Discrete, StyleDifference.Paint, CssPropertyGroup.Border, phase: 4, initial: "1", System.Array.Empty<CssPropertyId>()),
+        new(CssPropertyId.BorderImageOutset, "border-image-outset", inherited: false, CssAnimatable.Discrete, StyleDifference.Paint, CssPropertyGroup.Border, phase: 4, initial: "0", System.Array.Empty<CssPropertyId>()),
+        new(CssPropertyId.BorderImageRepeat, "border-image-repeat", inherited: false, CssAnimatable.Discrete, StyleDifference.Paint, CssPropertyGroup.Border, phase: 4, initial: "stretch", System.Array.Empty<CssPropertyId>()),
         new(CssPropertyId.Margin, "margin", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 1, initial: null, s_longhandsMargin),
         new(CssPropertyId.Padding, "padding", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 1, initial: null, s_longhandsPadding),
         new(CssPropertyId.Inset, "inset", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 1, initial: null, s_longhandsInset),
@@ -1087,6 +1153,7 @@ public static partial class CssProperties
         new(CssPropertyId.Overflow, "overflow", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 1, initial: null, s_longhandsOverflow),
         new(CssPropertyId.Outline, "outline", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 1, initial: null, s_longhandsOutline),
         new(CssPropertyId.Background, "background", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 1, initial: null, s_longhandsBackground),
+        new(CssPropertyId.BackgroundPosition, "background-position", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 2, initial: null, s_longhandsBackgroundPosition),
         new(CssPropertyId.Font, "font", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 1, initial: null, s_longhandsFont),
         new(CssPropertyId.Transition, "transition", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 1, initial: null, s_longhandsTransition),
         new(CssPropertyId.Animation, "animation", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 1, initial: null, s_longhandsAnimation),
@@ -1122,26 +1189,15 @@ public static partial class CssProperties
         new(CssPropertyId.WebkitTransform, "-webkit-transform", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 1, initial: null, s_longhandsWebkitTransform),
         new(CssPropertyId.WordWrap, "word-wrap", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 1, initial: null, s_longhandsWordWrap),
         new(CssPropertyId.All, "all", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 1, initial: null, s_longhandsAll),
+        new(CssPropertyId.BorderImage, "border-image", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 4, initial: null, s_longhandsBorderImage),
+        new(CssPropertyId.WebkitBorderImage, "-webkit-border-image", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 4, initial: null, s_longhandsWebkitBorderImage),
+        new(CssPropertyId.WebkitBackgroundClip, "-webkit-background-clip", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 2, initial: null, s_longhandsWebkitBackgroundClip),
     };
 
     /// <summary>清单中计划在后续阶段支持的属性：名称 → 期。</summary>
     static readonly (string Name, int Phase)[] s_planned =
     {
-        ("background-size", 2),
-        ("background-position", 2),
-        ("background-position-x", 2),
-        ("background-position-y", 2),
-        ("background-repeat", 2),
-        ("background-clip", 2),
-        ("background-origin", 2),
-        ("background-attachment", 2),
         ("mask", 4),
-        ("border-image", 4),
-        ("border-image-source", 4),
-        ("border-image-slice", 4),
-        ("border-image-width", 4),
-        ("border-image-outset", 4),
-        ("border-image-repeat", 4),
         ("unicode-bidi", 4),
         ("writing-mode", 4),
         ("text-orientation", 4),

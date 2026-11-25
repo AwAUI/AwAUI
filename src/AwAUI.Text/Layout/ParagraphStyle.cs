@@ -158,6 +158,13 @@ public enum PlaceholderAlignment : byte
     Bottom,
     /// <summary>盒的中心与基线上方半个 x 高度处对齐（CSS <c>vertical-align: middle</c>）。</summary>
     Middle,
+    /// <summary>
+    /// 盒的顶部与所在行内盒（占位字符处的文字样式）的内容区顶部对齐（CSS <c>vertical-align: text-top</c>）：
+    /// 参照基线向上该样式首选字体的上升（ascent）处。
+    /// </summary>
+    TextTop,
+    /// <summary>盒的底部与所在行内盒的内容区底部对齐（CSS <c>vertical-align: text-bottom</c>）：参照基线向下该样式首选字体的下降处。</summary>
+    TextBottom,
 }
 
 /// <summary>行内占位盒：在文本流中占据一个 U+FFFC 字符的位置与给定的尺寸，由调用方在 <see cref="TextLayout.GetPlaceholderRect"/> 处绘制内容。</summary>
@@ -168,17 +175,34 @@ public readonly struct PlaceholderStyle
     /// <param name="alignment">竖直对齐。</param>
     /// <param name="baseline">盒顶部到盒基线的距离；NaN 表示盒底部即基线（替换元素的默认行为）。</param>
     public PlaceholderStyle(float width, float height, PlaceholderAlignment alignment = PlaceholderAlignment.Baseline, float baseline = float.NaN)
+        : this(width, height, alignment, baseline, 0)
+    {
+    }
+
+    /// <param name="width">宽度（逻辑像素）。</param>
+    /// <param name="height">高度（逻辑像素）。</param>
+    /// <param name="alignment">竖直对齐。</param>
+    /// <param name="baseline">盒顶部到盒基线的距离；NaN 表示盒底部即基线（替换元素的默认行为）。</param>
+    /// <param name="baselineShift">
+    /// 参照基线相对行基线的偏移（逻辑像素，向上为正）：除 <see cref="PlaceholderAlignment.Top"/> / <see cref="PlaceholderAlignment.Bottom"/>
+    /// 外的对齐方式都以「行基线上移该量」为参照（CSS <c>vertical-align</c> 的 <c>sub / super / 长度 / 百分比</c>，以及外层行内盒的基线偏移）。
+    /// </param>
+    public PlaceholderStyle(float width, float height, PlaceholderAlignment alignment, float baseline, float baselineShift)
     {
         Width = TextStyle.Sanitize(width, 0, TextStyle.MaxFontSize * 10);
         Height = TextStyle.Sanitize(height, 0, TextStyle.MaxFontSize * 10);
         Alignment = alignment;
         Baseline = float.IsNaN(baseline) ? Height : TextStyle.Sanitize(baseline, -Height * 2 - 1, Height * 2 + 1);
+        BaselineShift = TextStyle.Sanitize(baselineShift, -TextStyle.MaxFontSize * 10, TextStyle.MaxFontSize * 10);
     }
 
     public float Width { get; }
     public float Height { get; }
     public PlaceholderAlignment Alignment { get; }
     public float Baseline { get; }
+
+    /// <summary>参照基线相对行基线的偏移（向上为正）；顶部 / 底部对齐时不使用。</summary>
+    public float BaselineShift { get; }
 }
 
 /// <summary>插入点的亲和性：同一偏移在软换行处既是上一行的末尾也是下一行的开头。</summary>

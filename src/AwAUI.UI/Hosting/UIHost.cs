@@ -243,9 +243,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     public void Mount(Node root)
     {
         // UIRoot.Mount 立即执行一帧（Build → Style → Layout → Paint）；光栅化留给下一次帧时钟回调
-        var sw = Stopwatch.StartNew();
+        long sw = Stopwatch.GetTimestamp();
         Root.Mount(root);
-        double total = sw.Elapsed.TotalMilliseconds;
+        double total = FrameClock.ElapsedMs(sw);
         var t = Pipeline.LastTimings;
         LastFrame = new HostFrameStatistics(Root.FrameNumber, Math.Max(0, total - t.StyleMs - t.LayoutMs - t.PaintMs), t, 0, total, false);
         MountStatistics = LastFrame;
@@ -268,9 +268,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     public void RunFrame()
     {
         if (_disposed) return;
-        var sw = Stopwatch.StartNew();
+        long sw = Stopwatch.GetTimestamp();
         Root.RunFrame();
-        double frameMs = sw.Elapsed.TotalMilliseconds;
+        double frameMs = FrameClock.ElapsedMs(sw);
         var timings = Pipeline.LastTimings;
         double buildMs = Math.Max(0, frameMs - timings.StyleMs - timings.LayoutMs - timings.PaintMs);
         double rasterMs = 0;
@@ -280,7 +280,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         int overlayVersion = dt?.OverlayVersion ?? -1;
         if (Pipeline.FrameVersion != _renderedVersion || _needsPresent || overlay != _overlayShown || (overlay && overlayVersion != _renderedOverlayVersion))
         {
-            var r = Stopwatch.StartNew();
+            long r = Stopwatch.GetTimestamp();
             // DevTools 的叠加层画在应用帧之上（独立于应用的 DisplayList，不参与命中测试），跟随最新布局
             var frame = overlay ? dt!.Compose(Pipeline.Frame) : Pipeline.Frame;
             var damage = ComputeDamage(overlay);
@@ -288,10 +288,14 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             bool submitted = damage is not { IsEmpty: true };
             // 纯滚动帧：把上一帧的像素按位移搬移，只重画新露出的条带（软件后端；GPU 交换链不保留像素，damage 为 null 时忽略）
             var shift = damage is null ? null : Pipeline.LastScrollShift;
-            var shiftRects = shift is null ? null : ExpandDamageRects(Pipeline.LastScrollDamage, _target.PixelSize);
-            if (submitted) _target.Render(frame, new RenderOptions(ClearColor, damage, shift, shiftRects));
+            // 受损区域的精确分解：纯滚动帧用 LastScrollDamage（设备像素），其余局部光栅化用逻辑损伤矩形。
+            // 不支持多矩形的后端忽略它，退回按 Damage 包围盒重画（结果相同）。
+            IReadOnlyList<PixelRect>? damageRects = shift is null ? null : ExpandDamageRects(Pipeline.LastScrollDamage, _target.PixelSize);
+            if (damageRects is null && damage is { IsEmpty: false } && Pipeline.LastDamageRects is { Count: > 1 } logical)
+                damageRects = ExpandDamageRects(logical, Pipeline.Scale, _target.PixelSize);
+            if (submitted) _target.Render(frame, new RenderOptions(ClearColor, damage, shift, damageRects));
             PresentedFrame = frame;
-            rasterMs = r.Elapsed.TotalMilliseconds;
+            rasterMs = FrameClock.ElapsedMs(r);
             _renderedVersion = Pipeline.FrameVersion;
             _renderedOverlayVersion = overlayVersion;
             _overlayShown = overlay;
@@ -314,7 +318,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         finally
         {
             UpdateCursor();
-            LastFrame = new HostFrameStatistics(Root.FrameNumber, buildMs, timings, rasterMs, sw.Elapsed.TotalMilliseconds, rendered);
+            LastFrame = new HostFrameStatistics(Root.FrameNumber, buildMs, timings, rasterMs, FrameClock.ElapsedMs(sw), rendered);
             // DevTools 的 Perf 采样需要本帧统计；FlushFrame 仍在 FrameCompleted 之前执行
             dt?.AfterFrame();
         }
@@ -350,6 +354,26 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         x0 = Math.Max(0, x0);
         y0 = Math.Max(0, y0);
         return new PixelRect(x0, y0, Math.Max(0, x1 - x0), Math.Max(0, y1 - y0));
+    }
+
+    /// <summary>
+    /// 非滚动帧的损伤分解：逻辑像素转设备像素，取整与余量规则与 <see cref="ComputeDamage"/> 的包围盒完全一致
+    /// （向外取整、四周多扩一个设备像素），再裁剪到目标。各矩形的包围盒因此恰为 <see cref="ComputeDamage"/> 的结果。
+    /// </summary>
+    static PixelRect[] ExpandDamageRects(IReadOnlyList<Rect> rects, double scale, PixelSize size)
+    {
+        var full = new PixelRect(0, 0, size.Width, size.Height);
+        var result = new PixelRect[rects.Count];
+        for (int i = 0; i < result.Length; i++)
+        {
+            var r = rects[i];
+            int x0 = Math.Max(0, (int)Math.Floor(r.Left * scale) - 1);
+            int y0 = Math.Max(0, (int)Math.Floor(r.Top * scale) - 1);
+            int x1 = (int)Math.Ceiling(r.Right * scale) + 1;
+            int y1 = (int)Math.Ceiling(r.Bottom * scale) + 1;
+            result[i] = PixelRect.FromLTRB(x0, y0, x1, y1).Intersect(full);
+        }
+        return result;
     }
 
     /// <summary>纯滚动帧的多个受损矩形：各向外扩一个设备像素（抗锯齿边缘）并裁剪到目标。</summary>
@@ -549,6 +573,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     void ApplyAccentColor(Color? accent)
     {
         Root.RootElement.SetStyleOverride("--awaui-accent-color", accent?.ToString());
+        // 系统颜色 AccentColor 等（CSS Color 4 §6.2）同样取平台强调色
+        Pipeline.SetAccentColor(accent);
     }
 
     void OnPlatformSettingsChanged()
@@ -576,6 +602,16 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     {
         if (_disposed) return;
         _disposed = true;
+        if (Root.RootNode is not null && (_dispatcher is null || _dispatcher.CheckAccess()))
+        {
+            // 释放窗口宿主前卸载组件树，让各组件的 OnUnmount / UseEffect 清理执行（解除外部订阅与适配器）；
+            // 临时断开 Pipeline，避免销毁阶段再做空树的样式/布局/绘制。
+            var prevPipeline = Root.Pipeline;
+            Root.Pipeline = null;
+            try { Root.Unmount(); }
+            catch (InvalidOperationException) { }
+            finally { Root.Pipeline = prevPipeline; }
+        }
         if (ReferenceEquals(Root.Host, this)) Root.Host = null;
         if (_reducedMotion is { } preference) preference.PrefersReducedMotionChanged -= OnReducedMotionChanged;
         if (_appearance is { } appearance) appearance.PrefersDarkChanged -= OnAppearanceChanged;

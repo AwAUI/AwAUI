@@ -91,7 +91,7 @@ public sealed class InputElement : Element
             if (_caretBlinkInterval == value) return;
             _caretBlinkInterval = value;
             // 新周期在下一次绘制时生效（更短周期或常亮应立即看到）
-            MarkDirty(ElementDirtyFlags.Paint);
+            MarkDirty(ElementDirtyFlags.Overlay);
             Root?.OnElementDirty();
         }
     }
@@ -163,7 +163,7 @@ public sealed class InputElement : Element
         _anchor = anchor;
         _focus = focus;
         CaretBlinkVersion++;
-        MarkDirty(ElementDirtyFlags.Paint);
+        MarkDirty(ElementDirtyFlags.Overlay);
     }
 
     /// <summary>编辑产生的新值与选区（不派发事件；由 <see cref="InputManager"/> 派发 <c>input</c>）。返回值是否变化。</summary>

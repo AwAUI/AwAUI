@@ -27,16 +27,26 @@ sealed class UIHarness
     public readonly List<UIDiagnostic> Diagnostics = new();
     TimeSpan _time;
 
+    /// <param name="newLayout">
+    /// 行内格式化与表格布局两个开关（design/27）：null 取管线默认值（关闭；环境变量 <c>AWAUI_NEW_LAYOUT=1</c> 时开启），true / false 显式指定。
+    /// </param>
+    /// <param name="beforeMount">挂载之前对根的额外配置（例如加入主题样式表并设置根上的主题属性）。</param>
     public UIHarness(Func<Node> render, string? css = null, float width = 800, float height = 600, float scale = 1, TextEngine? text = null,
-        bool appStyleSheets = false)
+        bool appStyleSheets = false, bool? newLayout = null, Action<UIRoot>? beforeMount = null)
     {
         Pipeline = new RenderPipeline(text ?? new TestTextEngine());
+        if (newLayout is { } on)
+        {
+            Pipeline.InlineFormattingEnabled = on;
+            Pipeline.TableLayoutEnabled = on;
+        }
         // 只有需要组件库样式的验收（Shadcn）才接入程序集级样式表：它含 preflight，会改变其他用例依赖的默认盒模型
         Pipeline.IncludeAppStyleSheets = appStyleSheets;
         if (css is not null) Pipeline.AddStyleSheet(css, "test.css");
         Pipeline.SetViewport(new Size(width, height), scale);
         Root = new UIRoot { Pipeline = Pipeline };
         Root.Diagnostic += Diagnostics.Add;
+        beforeMount?.Invoke(Root);
         Root.Mount(new Host { Render = render });
         Frame();
     }
@@ -122,6 +132,9 @@ sealed class UIHarness
         Root.Input.DispatchPointer(P(RawPointerEventType.Down, p, button, button, mods));
         Frame();
     }
+
+    /// <summary>只分发一次指针移动（不执行帧；开销测量逐帧调用 <see cref="UIRoot.RunFrame"/>）。</summary>
+    public void MoveTo(Point p) => Root.Input.DispatchPointer(P(RawPointerEventType.Move, p, PointerButtons.None, PointerButtons.None));
 
     public void PointerMove(Point p, PointerButtons buttons = PointerButtons.Left, KeyModifiers mods = KeyModifiers.None)
     {

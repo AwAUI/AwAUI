@@ -11,6 +11,9 @@ namespace AwAUI.UI;
 /// <item>根元素填满视口高度；字体、颜色在根上设置并向下继承。</item>
 /// <item><c>div</c>、<c>text</c> 为块级；<c>span</c> 为行内（只在 <c>text</c> 内部排版）；<c>img</c>、<c>svg</c> 为行内块（替换元素，尺寸取固有尺寸）；
 /// <see cref="Icon"/> 的 <c>svg.aw-icon</c> 为 <c>1em × 1em</c>。</item>
+/// <item>列表（HTML 的 UA 样式）：<c>ul / ol / menu</c> 为块级、行内起始内边距 40px 并重置 <c>list-item</c> 计数器；<c>ul</c> 用 disc
+/// （嵌套一层 circle、两层 square），<c>ol</c> 用 decimal；<c>li</c> 为 <c>list-item</c>（生成 <c>::marker</c>，隐式递增 list-item，
+/// 见 RenderPipeline.Counters.cs / RenderPipeline.Markers.cs）；<c>::marker</c> 保留空白、等宽数字。</item>
 /// <item><c>button</c> 为 <c>inline-flex</c> 居中内容，带悬停、按下、禁用与键盘焦点环（<c>:focus-visible</c>）样式。</item>
 /// <item><c>input</c> 为带边框的单行框，占位文本用较淡的颜色（没有 <c>::placeholder</c> 规则时在 <see cref="RenderPipeline"/> 中按 <c>color</c>
 /// 的 50% 不透明度绘制）；<c>field-sizing</c> 取 CSS 的初始值 fixed：框宽由 <c>min-width</c> 等决定，不随文字变宽（<c>field-sizing: content</c> 时变宽）。</item>
@@ -32,6 +35,13 @@ public static class DefaultStyleSheet
         div, text { display: block; }
         span { display: inline; }
         img, svg { display: inline-block; }
+        ul, ol, menu { display: block; padding-inline-start: 40px; counter-reset: list-item; }
+        ul, menu { list-style-type: disc; }
+        ol { list-style-type: decimal; }
+        ul ul, ol ul, ul menu, ol menu { list-style-type: circle; }
+        ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style-type: square; }
+        li { display: list-item; }
+        ::marker { white-space: pre; font-variant-numeric: tabular-nums; text-transform: none; }
         svg.aw-icon { width: 1em; height: 1em; flex-shrink: 0; }
         button {
           display: inline-flex;

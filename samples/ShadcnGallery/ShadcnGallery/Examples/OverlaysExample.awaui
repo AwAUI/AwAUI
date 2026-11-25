@@ -1,0 +1,104 @@
+<div class="ex-stack">
+    <Card>
+        <CardHeader>
+            <CardTitle>Interactive Overlays &amp; Toasts</CardTitle>
+            <CardDescription>Portal-hosted Dialog, Sheet, Popover, Tooltip, DropdownMenu, and Sonner notifications.</CardDescription>
+        </CardHeader>
+        <CardContent Class="ex-row">
+            <Dialog Open="@_dialogOpen.Value" OnOpenChange="v => _dialogOpen.Value = v">
+                <DialogTrigger AsChild>
+                    <Button id="sg-open-dialog" Variant="ButtonVariant.Outline">Open Dialog</Button>
+                </DialogTrigger>
+                <DialogContent>
+                    <DialogHeader>
+                        <DialogTitle>Edit workspace</DialogTitle>
+                        <DialogDescription>Update the display title and save changes.</DialogDescription>
+                    </DialogHeader>
+                    <div class="ex-col">
+                        <Label For="ws-title">Workspace name</Label>
+                        <Input Id="ws-title" Value="@_workspaceName.Value" ValueChanged="v => _workspaceName.Value = v ?? string.Empty" />
+                    </div>
+                    <DialogFooter>
+                        <Button Variant="ButtonVariant.Outline" @onclick="() => _dialogOpen.Value = false">Cancel</Button>
+                        <Button @onclick="SaveDialog">Save</Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            <Sheet>
+                <SheetTrigger AsChild>
+                    <Button Variant="ButtonVariant.Outline">Open Sheet</Button>
+                </SheetTrigger>
+                <SheetContent Side="Side.Right">
+                    <SheetHeader>
+                        <SheetTitle>Inspector drawer</SheetTitle>
+                        <SheetDescription>Slides in from the edge with focus trapping and Escape dismissal.</SheetDescription>
+                    </SheetHeader>
+                    <div class="ex-col">
+                        <text class="ex-muted">Current workspace: @_workspaceName.Value</text>
+                    </div>
+                </SheetContent>
+            </Sheet>
+
+            <Popover>
+                <PopoverTrigger AsChild>
+                    <Button Variant="ButtonVariant.Outline">Open Popover</Button>
+                </PopoverTrigger>
+                <PopoverContent>
+                    <PopoverHeader>
+                        <PopoverTitle>Dimensions</PopoverTitle>
+                        <PopoverDescription>Set the logical pixel bounds for export.</PopoverDescription>
+                    </PopoverHeader>
+                </PopoverContent>
+            </Popover>
+
+            <DropdownMenu>
+                <DropdownMenuTrigger AsChild>
+                    <Button Variant="ButtonVariant.Outline">Open Menu</Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent>
+                    <DropdownMenuLabel>Actions</DropdownMenuLabel>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem OnSelect="_ => Toast(MenuActionProfile)">Profile</DropdownMenuItem>
+                    <DropdownMenuItem OnSelect="_ => Toast(MenuActionBilling)">Billing</DropdownMenuItem>
+                    <DropdownMenuItem OnSelect="_ => Toast(MenuActionShortcuts)">Keyboard shortcuts</DropdownMenuItem>
+                </DropdownMenuContent>
+            </DropdownMenu>
+
+            <Tooltip>
+                <TooltipTrigger AsChild>
+                    <Button Variant="ButtonVariant.Secondary">Hover Tooltip</Button>
+                </TooltipTrigger>
+                <TooltipContent>Rendered in the top-level Portal overlay layer.</TooltipContent>
+            </Tooltip>
+
+            <Button id="sg-toast-btn" @onclick="() => Toast(ToastTriggered)">Show Toast</Button>
+        </CardContent>
+    </Card>
+</div>
+
+@code {
+    const string MenuActionProfile = "Opened Profile";
+    const string MenuActionBilling = "Opened Billing";
+    const string MenuActionShortcuts = "Opened Shortcuts";
+    const string ToastTriggered = "Sonner notification dispatched";
+
+    public ToastStore? Toasts { get; set; }
+
+    readonly State<bool> _dialogOpen = new(false);
+    readonly State<string> _workspaceName = new("AwAUI Studio");
+
+    void SaveDialog()
+    {
+        _dialogOpen.Value = false;
+        Toasts?.Show(new ToastOptions
+        {
+            Title = "Workspace updated",
+            Description = _workspaceName.Value,
+            Variant = ToastVariant.Success,
+        });
+    }
+
+    void Toast(string title) =>
+        Toasts?.Show(new ToastOptions { Title = title, Variant = ToastVariant.Info });
+}

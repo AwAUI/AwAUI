@@ -282,7 +282,13 @@ internal static unsafe class Win32UiaVtables
         return pointer;
     }
 
-    static Win32UiaNode Node(IntPtr self) => (Win32UiaNode)Win32ComProvider.FromPointer(self);
+    static Win32UiaNode Node(IntPtr self)
+    {
+        var node = (Win32UiaNode)Win32ComProvider.FromPointer(self);
+        // 所有从 UIA 进入 provider 的 COM 调用都经过这里：视为客户端仍在交互。
+        node.MarkClientActive();
+        return node;
+    }
 
     // ------------------------------------------------------------ IUnknown
     static int QueryInterface(IntPtr self, ref Guid iid, out IntPtr interfacePointer)
