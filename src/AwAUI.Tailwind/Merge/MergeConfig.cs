@@ -3,37 +3,19 @@ using System.Collections.Generic;
 
 namespace AwAUI.Tailwind.Merge;
 
-internal enum DefKind : byte
+/// <summary>主题刻度引用（tailwind-merge 的 <c>fromTheme(key)</c>）。</summary>
+internal sealed class ThemeRef
 {
-    Literal,
-    Validator,
-    Theme,
-    Object,
+    public ThemeRef(string key) => Key = key;
+    public string Key { get; }
 }
 
 /// <summary>类组定义项：字面量、校验器、主题引用或嵌套对象（tailwind-merge 的 <c>ClassDefinition</c>）。</summary>
-internal readonly struct Def
+internal union Def(string, Func<string, bool>, ThemeRef, (string Key, Def[] Defs)[])
 {
-    public readonly DefKind Kind;
-    public readonly string? Text;
-    public readonly Func<string, bool>? Validator;
-    public readonly (string Key, Def[] Defs)[]? Entries;
+    public static Def Theme(string key) => new ThemeRef(key);
 
-    Def(DefKind kind, string? text, Func<string, bool>? validator, (string, Def[])[]? entries)
-    {
-        Kind = kind;
-        Text = text;
-        Validator = validator;
-        Entries = entries;
-    }
-
-    public static implicit operator Def(string literal) => new(DefKind.Literal, literal, null, null);
-
-    public static implicit operator Def(Func<string, bool> validator) => new(DefKind.Validator, null, validator, null);
-
-    public static Def Theme(string key) => new(DefKind.Theme, key, null, null);
-
-    public static Def Object((string Key, Def[] Defs)[] entries) => new(DefKind.Object, null, null, entries);
+    public static Def Object((string Key, Def[] Defs)[] entries) => entries;
 }
 
 /// <summary>合并配置（类组、主题刻度、冲突关系）。</summary>

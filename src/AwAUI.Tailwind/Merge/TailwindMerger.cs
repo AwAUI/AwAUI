@@ -119,22 +119,22 @@ public sealed class TailwindMerger
     void Process(Def def, ClassPart part, string groupId, Dictionary<string, List<Def>> themes, int depth)
     {
         if (depth > 32) return;
-        switch (def.Kind)
+        switch (def)
         {
-            case DefKind.Literal:
-                (def.Text!.Length == 0 ? part : GetPart(part, def.Text)).GroupId = groupId;
+            case string text:
+                (text.Length == 0 ? part : GetPart(part, text)).GroupId = groupId;
                 break;
-            case DefKind.Validator:
-                (part.Validators ??= new List<KeyValuePair<string, Func<string, bool>>>()).Add(new KeyValuePair<string, Func<string, bool>>(groupId, def.Validator!));
+            case Func<string, bool> validator:
+                (part.Validators ??= new List<KeyValuePair<string, Func<string, bool>>>()).Add(new KeyValuePair<string, Func<string, bool>>(groupId, validator));
                 break;
-            case DefKind.Theme:
-                if (themes.TryGetValue(def.Text!, out var themeDefs))
+            case ThemeRef theme:
+                if (themes.TryGetValue(theme.Key, out var themeDefs))
                 {
                     foreach (var t in themeDefs) Process(t, part, groupId, themes, depth + 1);
                 }
                 break;
-            case DefKind.Object:
-                foreach (var (key, defs) in def.Entries!)
+            case (string Key, Def[] Defs)[] entries:
+                foreach (var (key, defs) in entries)
                 {
                     var target = GetPart(part, key);
                     foreach (var d in defs) Process(d, target, groupId, themes, depth + 1);
