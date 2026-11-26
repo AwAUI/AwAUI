@@ -97,18 +97,51 @@ internal enum FrameOpKind : byte
     CopyToLayer,
 }
 
+/// <summary>槽位 0 的纹理来源：<see cref="Atlas.AtlasPage"/>（掩码 / 字形）或 <see cref="FrameTarget"/>（图层）；<c>default</c> 表示未绑定。</summary>
+internal union CoverageSource(Atlas.AtlasPage, FrameTarget)
+{
+    public bool IsEmpty => Value is null;
+
+    public GpuTexture? Texture => this switch
+    {
+        Atlas.AtlasPage p => p.Texture,
+        FrameTarget t => t.Texture,
+        null => null,
+    };
+
+    public static bool Compatible(CoverageSource a, CoverageSource b) =>
+        a.Value is null || b.Value is null || ReferenceEquals(a.Value, b.Value);
+}
+
+/// <summary>槽位 1 的纹理来源：<see cref="Atlas.GradientLuts.LutPage"/>、<see cref="Atlas.ImageTextures.Entry"/> 或 <see cref="FrameTarget"/>；<c>default</c> 表示未绑定。</summary>
+internal union LutSource(Atlas.GradientLuts.LutPage, Atlas.ImageTextures.Entry, FrameTarget)
+{
+    public bool IsEmpty => Value is null;
+
+    public GpuTexture? Texture => this switch
+    {
+        Atlas.GradientLuts.LutPage l => l.Texture,
+        Atlas.ImageTextures.Entry i => i.Texture,
+        FrameTarget t => t.Texture,
+        null => null,
+    };
+
+    public static bool Compatible(LutSource a, LutSource b) =>
+        a.Value is null || b.Value is null || ReferenceEquals(a.Value, b.Value);
+}
+
 /// <summary>帧内的一个操作。</summary>
 internal sealed class FrameOp
 {
     public FrameOpKind Kind;
     public int First;
     public int Count;
-    /// <summary>槽位 0 的纹理来源：<see cref="Atlas.AtlasPage"/>（掩码 / 字形）或 <see cref="FrameTarget"/>（图层）；null 时绑定占位纹理。</summary>
-    public object? Coverage;
+    /// <summary>槽位 0 的纹理来源：<see cref="Atlas.AtlasPage"/>（掩码 / 字形）或 <see cref="FrameTarget"/>（图层）；空值时绑定占位纹理。</summary>
+    public CoverageSource Coverage;
     /// <summary>槽位 1：<see cref="Atlas.GradientLuts.LutPage"/>、位图纹理（<see cref="Atlas.ImageTextures.Entry"/>）或滤镜的第二输入（<see cref="FrameTarget"/>）。</summary>
-    public object? Lut;
+    public LutSource Lut;
     /// <summary>槽位 2：裁剪蒙版所在的 <see cref="Atlas.AtlasPage"/>。</summary>
-    public object? Clip;
+    public Atlas.AtlasPage? Clip;
     public GpuBlendState Blend;
     /// <summary>DstCopy：要拷贝的设备像素区域（同组的实例加入时扩大）。</summary>
     public PixelRect CopyRect;

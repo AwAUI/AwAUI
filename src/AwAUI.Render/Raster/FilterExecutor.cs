@@ -44,8 +44,9 @@ internal sealed class FilterExecutor
             var lastUse = new int[_images.Count];
             for (int i = 0; i < _passes.Count; i++)
             {
-                lastUse[_passes[i].Input] = i;
-                if (_passes[i].Input2 >= 0) lastUse[_passes[i].Input2] = i;
+                var p = _passes[i];
+                lastUse[p.Input] = i;
+                if (p is DropShadowPass ds) lastUse[ds.Input2] = i;
             }
             for (int i = 0; i < _passes.Count; i++)
             {
@@ -55,7 +56,7 @@ internal sealed class FilterExecutor
                 if (!outRect.IsEmpty) Execute(p, buffer, outRect);
                 _buffers[p.Output] = buffer;
                 if (lastUse[p.Input] == i && p.Input != last) Return(p.Input);
-                if (p.Input2 >= 0 && lastUse[p.Input2] == i && p.Input2 != last) Return(p.Input2);
+                if (p is DropShadowPass ds && lastUse[ds.Input2] == i && ds.Input2 != last) Return(ds.Input2);
             }
             resultRect = _images[last].Rect;
             if (resultRect.IsEmpty) return null;
@@ -79,13 +80,14 @@ internal sealed class FilterExecutor
         foreach (var p in _passes)
         {
             long area = Area(p.Output);
-            long taps = p.Kind switch
+            long taps = p switch
             {
-                FilterPassKind.BlurX or FilterPassKind.BlurY => 2 * p.Radius + 1,
-                FilterPassKind.Downsample => (long)p.Scale * p.Scale,
-                FilterPassKind.Upsample => 4,
-                FilterPassKind.DropShadow => 2,
-                _ => 1,
+                BlurXPass bx => 2 * bx.Radius + 1,
+                BlurYPass by => 2 * by.Radius + 1,
+                DownsamplePass d => (long)d.Scale * d.Scale,
+                UpsamplePass => 4,
+                DropShadowPass => 2,
+                ColorMatrixPass => 1,
             };
             cost += area * taps * 4;
         }
@@ -165,15 +167,15 @@ internal sealed class FilterExecutor
     {
         var inRect = _images[p.Input].Rect;
         var src = _buffers[p.Input]!;
-        switch (p.Kind)
+        switch (p)
         {
-            case FilterPassKind.ColorMatrix: ColorMatrix(src, inRect, dst, outRect, p.Matrix!); break;
-            case FilterPassKind.Downsample: Downsample(src, inRect, dst, outRect, p.Scale); break;
-            case FilterPassKind.BlurX: BlurX(src, inRect, dst, outRect, p.Sigma, p.Radius); break;
-            case FilterPassKind.BlurY: BlurY(src, inRect, dst, outRect, p.Sigma, p.Radius); break;
-            case FilterPassKind.Upsample: Upsample(src, inRect, dst, outRect, p.Scale); break;
-            case FilterPassKind.DropShadow:
-                DropShadow(src, inRect, _buffers[p.Input2]!, _images[p.Input2].Rect, dst, outRect, p.Color, p.Dx, p.Dy);
+            case ColorMatrixPass cm: ColorMatrix(src, inRect, dst, outRect, cm.Matrix); break;
+            case DownsamplePass d: Downsample(src, inRect, dst, outRect, d.Scale); break;
+            case BlurXPass bx: BlurX(src, inRect, dst, outRect, bx.Sigma, bx.Radius); break;
+            case BlurYPass by: BlurY(src, inRect, dst, outRect, by.Sigma, by.Radius); break;
+            case UpsamplePass u: Upsample(src, inRect, dst, outRect, u.Scale); break;
+            case DropShadowPass ds:
+                DropShadow(src, inRect, _buffers[ds.Input2]!, _images[ds.Input2].Rect, dst, outRect, ds.Color, ds.Dx, ds.Dy);
                 break;
         }
     }

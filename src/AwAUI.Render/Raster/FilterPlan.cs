@@ -1,68 +1,174 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AwAUI.Graphics;
 
 namespace AwAUI.Render.Raster;
 
-/// <summary>滤镜执行计划中一步的种类（软件与 GPU 后端按同一语义执行，见 <see cref="FilterPlan"/>）。</summary>
-internal enum FilterPassKind : byte
-{
-    /// <summary>颜色矩阵：非预乘颜色 × 4×5 矩阵，钳制到 [0, 1] 后再预乘。</summary>
-    ColorMatrix,
-    /// <summary>k×k 方块平均降采样（输出在 1/k 分辨率的坐标系中，块按绝对坐标对齐到 k 的倍数）。</summary>
-    Downsample,
-    /// <summary>水平方向的高斯卷积（半径 <see cref="FilterPass.Radius"/>，权重 exp(−t²/2σ²) 归一化）。</summary>
-    BlurX,
-    /// <summary>垂直方向的高斯卷积。</summary>
-    BlurY,
-    /// <summary>从 1/k 分辨率双线性放大回设备像素：纹素中心在 (i + 0.5)·k。</summary>
-    Upsample,
-    /// <summary>投影合成：out = I + 颜色 × S.a(p − d) × (1 − I.a)，I 为 <see cref="FilterPass.Input"/>，S 为 <see cref="FilterPass.Input2"/>。</summary>
-    DropShadow,
-}
+/// <summary>颜色矩阵步：非预乘颜色 × 4×5 矩阵，钳制到 [0, 1] 后再预乘。</summary>
+internal readonly record struct ColorMatrixPass(int Input, int Output, float[] Matrix);
+
+/// <summary>k×k 方块平均降采样步（输出在 1/k 分辨率的坐标系中，块按绝对坐标对齐到 k 的倍数）。</summary>
+internal readonly record struct DownsamplePass(int Input, int Output, int Scale);
+
+/// <summary>水平方向高斯卷积步（半径 <see cref="Radius"/>，权重 exp(−t²/2σ²) 归一化）。</summary>
+internal readonly record struct BlurXPass(int Input, int Output, float Sigma, int Radius);
+
+/// <summary>垂直方向高斯卷积步。</summary>
+internal readonly record struct BlurYPass(int Input, int Output, float Sigma, int Radius);
+
+/// <summary>从 1/k 分辨率双线性放大回设备像素：纹素中心在 (i + 0.5)·k。</summary>
+internal readonly record struct UpsamplePass(int Input, int Output, int Scale);
+
+/// <summary>投影合成步：out = I + 颜色 × S.a(p − d) × (1 − I.a)，I 为 <see cref="Input"/>，S 为 <see cref="Input2"/>。</summary>
+internal readonly record struct DropShadowPass(int Input, int Input2, int Output, Vector4 Color, int Dx, int Dy);
 
 /// <summary>计划中的一张中间图像：设备像素（或 1/<see cref="Scale"/> 分辨率）坐标中的矩形。第 0 张是滤镜的输入。</summary>
-internal readonly struct FilterImage
-{
-    public FilterImage(PixelRect rect, int scale) { Rect = rect; Scale = scale; }
-    public PixelRect Rect { get; }
-    public int Scale { get; }
-}
+internal readonly record struct FilterImage(PixelRect Rect, int Scale);
 
-/// <summary>计划中的一步：读取 <see cref="Input"/>（与 <see cref="Input2"/>），写出图像 <see cref="Output"/>。</summary>
+/// <summary>
+/// 计划中的一步（零装箱自定义 C# 15 Union）：各变体通过重叠负载共享内存，只暴露对应步骤的强类型字段。
+/// </summary>
+[Union]
 internal readonly struct FilterPass
 {
-    public FilterPass(FilterPassKind kind, int input, int input2, int output, int scale, float sigma, int radius,
-        float[]? matrix, Vector4 color, int dx, int dy)
+    [StructLayout(LayoutKind.Explicit)]
+    struct Payload
     {
-        Kind = kind; Input = input; Input2 = input2; Output = output; Scale = scale; Sigma = sigma; Radius = radius;
-        Matrix = matrix; Color = color; Dx = dx; Dy = dy;
+        [FieldOffset(0)] public int Scale;
+        [FieldOffset(0)] public float Sigma;
+        [FieldOffset(4)] public int Radius;
+        [FieldOffset(0)] public Vector4 Color;
+        [FieldOffset(16)] public int Input2;
+        [FieldOffset(20)] public int Dx;
+        [FieldOffset(24)] public int Dy;
     }
 
-    public FilterPassKind Kind { get; }
-    public int Input { get; }
-    public int Input2 { get; }
-    public int Output { get; }
+    const byte TagColorMatrix = 1;
+    const byte TagDownsample = 2;
+    const byte TagBlurX = 3;
+    const byte TagBlurY = 4;
+    const byte TagUpsample = 5;
+    const byte TagDropShadow = 6;
 
-    /// <summary>降采样 / 放大的因子 k。</summary>
-    public int Scale { get; }
+    readonly float[]? _matrix;
+    readonly Payload _payload;
+    readonly int _input;
+    readonly int _output;
+    readonly byte _tag;
 
-    /// <summary>模糊的标准差（所在分辨率的像素）。</summary>
-    public float Sigma { get; }
+    public FilterPass(ColorMatrixPass pass)
+    {
+        _tag = TagColorMatrix;
+        _input = pass.Input;
+        _output = pass.Output;
+        _matrix = pass.Matrix;
+        _payload = default;
+    }
 
-    /// <summary>模糊核半径 ⌈3σ⌉。</summary>
-    public int Radius { get; }
+    public FilterPass(DownsamplePass pass)
+    {
+        _tag = TagDownsample;
+        _input = pass.Input;
+        _output = pass.Output;
+        _matrix = null;
+        _payload = new Payload { Scale = pass.Scale };
+    }
 
-    /// <summary>颜色矩阵（20 个系数，行主序；通道顺序 R、G、B、A）。</summary>
-    public float[]? Matrix { get; }
+    public FilterPass(BlurXPass pass)
+    {
+        _tag = TagBlurX;
+        _input = pass.Input;
+        _output = pass.Output;
+        _matrix = null;
+        _payload = new Payload { Sigma = pass.Sigma, Radius = pass.Radius };
+    }
 
-    /// <summary>投影的预乘颜色。</summary>
-    public Vector4 Color { get; }
+    public FilterPass(BlurYPass pass)
+    {
+        _tag = TagBlurY;
+        _input = pass.Input;
+        _output = pass.Output;
+        _matrix = null;
+        _payload = new Payload { Sigma = pass.Sigma, Radius = pass.Radius };
+    }
 
-    /// <summary>投影的偏移（设备像素，已取整）。</summary>
-    public int Dx { get; }
-    public int Dy { get; }
+    public FilterPass(UpsamplePass pass)
+    {
+        _tag = TagUpsample;
+        _input = pass.Input;
+        _output = pass.Output;
+        _matrix = null;
+        _payload = new Payload { Scale = pass.Scale };
+    }
+
+    public FilterPass(DropShadowPass pass)
+    {
+        _tag = TagDropShadow;
+        _input = pass.Input;
+        _output = pass.Output;
+        _matrix = null;
+        _payload = new Payload { Color = pass.Color, Input2 = pass.Input2, Dx = pass.Dx, Dy = pass.Dy };
+    }
+
+    public int Input => _input;
+    public int Output => _output;
+    public bool HasValue => _tag != 0;
+
+    public object? Value => _tag switch
+    {
+        TagColorMatrix => new ColorMatrixPass(_input, _output, _matrix!),
+        TagDownsample => new DownsamplePass(_input, _output, _payload.Scale),
+        TagBlurX => new BlurXPass(_input, _output, _payload.Sigma, _payload.Radius),
+        TagBlurY => new BlurYPass(_input, _output, _payload.Sigma, _payload.Radius),
+        TagUpsample => new UpsamplePass(_input, _output, _payload.Scale),
+        TagDropShadow => new DropShadowPass(_input, _payload.Input2, _output, _payload.Color, _payload.Dx, _payload.Dy),
+        _ => null,
+    };
+
+    public bool TryGetValue(out ColorMatrixPass value)
+    {
+        if (_tag == TagColorMatrix) { value = new ColorMatrixPass(_input, _output, _matrix!); return true; }
+        value = default;
+        return false;
+    }
+
+    public bool TryGetValue(out DownsamplePass value)
+    {
+        if (_tag == TagDownsample) { value = new DownsamplePass(_input, _output, _payload.Scale); return true; }
+        value = default;
+        return false;
+    }
+
+    public bool TryGetValue(out BlurXPass value)
+    {
+        if (_tag == TagBlurX) { value = new BlurXPass(_input, _output, _payload.Sigma, _payload.Radius); return true; }
+        value = default;
+        return false;
+    }
+
+    public bool TryGetValue(out BlurYPass value)
+    {
+        if (_tag == TagBlurY) { value = new BlurYPass(_input, _output, _payload.Sigma, _payload.Radius); return true; }
+        value = default;
+        return false;
+    }
+
+    public bool TryGetValue(out UpsamplePass value)
+    {
+        if (_tag == TagUpsample) { value = new UpsamplePass(_input, _output, _payload.Scale); return true; }
+        value = default;
+        return false;
+    }
+
+    public bool TryGetValue(out DropShadowPass value)
+    {
+        if (_tag == TagDropShadow) { value = new DropShadowPass(_input, _payload.Input2, _output, _payload.Color, _payload.Dx, _payload.Dy); return true; }
+        value = default;
+        return false;
+    }
 }
 
 /// <summary>
@@ -180,7 +286,9 @@ internal static class FilterPlan
                 {
                     var m = new float[20];
                     for (int j = 0; j < 20 && j < op.Matrix.Count; j++) m[j] = op.Matrix[j];
-                    current = AddPass(images, passes, FilterPassKind.ColorMatrix, current, -1, images[current].Rect, 1, 0, 0, m, default, 0, 0);
+                    int output = AddImage(images, images[current].Rect, 1);
+                    passes.Add(new ColorMatrixPass(current, output, m));
+                    current = output;
                     break;
                 }
                 case FilterKind.Blur:
@@ -202,7 +310,9 @@ internal static class FilterPlan
                     var c = op.Color;
                     float a = Math.Max(0, Math.Min(1, c.A));
                     var color = new Vector4(Clamp01(c.R) * a, Clamp01(c.G) * a, Clamp01(c.B) * a, a);
-                    current = AddPass(images, passes, FilterPassKind.DropShadow, current, blurred, outRect, 1, 0, 0, null, color, dx, dy);
+                    int output = AddImage(images, outRect, 1);
+                    passes.Add(new DropShadowPass(current, blurred, output, color, dx, dy));
+                    current = output;
                     break;
                 }
             }
@@ -212,13 +322,10 @@ internal static class FilterPlan
 
     static float Clamp01(float v) => float.IsNaN(v) ? 0 : v < 0 ? 0 : v > 1 ? 1 : v;
 
-    static int AddPass(List<FilterImage> images, List<FilterPass> passes, FilterPassKind kind, int input, int input2, PixelRect rect, int scale,
-        float sigma, int radius, float[]? matrix, Vector4 color, int dx, int dy)
+    static int AddImage(List<FilterImage> images, PixelRect rect, int scale)
     {
         images.Add(new FilterImage(rect, scale));
-        int output = images.Count - 1;
-        passes.Add(new FilterPass(kind, input, input2, output, scale, sigma, radius, matrix, color, dx, dy));
-        return output;
+        return images.Count - 1;
     }
 
     /// <summary>分离的高斯模糊（必要时降采样）；σ 都不大于 0 时原样返回输入。</summary>
@@ -232,7 +339,9 @@ internal static class FilterPlan
         if (k > 1)
         {
             var low = PixelRect.FromLTRB(FloorDiv(src.X, k), FloorDiv(src.Y, k), CeilDiv(src.Right, k), CeilDiv(src.Bottom, k));
-            cur = AddPass(images, passes, FilterPassKind.Downsample, cur, -1, low, k, 0, 0, null, default, 0, 0);
+            int output = AddImage(images, low, k);
+            passes.Add(new DownsamplePass(cur, output, k));
+            cur = output;
         }
         float lsx = sx / k, lsy = sy / k;
         if (lsx > 0)
@@ -240,21 +349,27 @@ internal static class FilterPlan
             int r = (int)Math.Ceiling(3 * lsx);
             var rect = images[cur].Rect;
             rect = PixelRect.FromLTRB(rect.X - r, rect.Y, rect.Right + r, rect.Bottom).Intersect(lowLimit);
-            cur = AddPass(images, passes, FilterPassKind.BlurX, cur, -1, rect, k, lsx, r, null, default, 0, 0);
+            int output = AddImage(images, rect, k);
+            passes.Add(new BlurXPass(cur, output, lsx, r));
+            cur = output;
         }
         if (lsy > 0)
         {
             int r = (int)Math.Ceiling(3 * lsy);
             var rect = images[cur].Rect;
             rect = PixelRect.FromLTRB(rect.X, rect.Y - r, rect.Right, rect.Bottom + r).Intersect(lowLimit);
-            cur = AddPass(images, passes, FilterPassKind.BlurY, cur, -1, rect, k, lsy, r, null, default, 0, 0);
+            int output = AddImage(images, rect, k);
+            passes.Add(new BlurYPass(cur, output, lsy, r));
+            cur = output;
         }
         if (k > 1)
         {
             var lr = images[cur].Rect;
             // 双线性放大的支撑比低分辨率范围多半个纹素：外扩 k 个设备像素
             var up = PixelRect.FromLTRB(lr.X * k - k, lr.Y * k - k, lr.Right * k + k, lr.Bottom * k + k).Intersect(limit);
-            cur = AddPass(images, passes, FilterPassKind.Upsample, cur, -1, up, k, 0, 0, null, default, 0, 0);
+            int output = AddImage(images, up, k);
+            passes.Add(new UpsamplePass(cur, output, k));
+            cur = output;
         }
         return cur;
     }

@@ -1,32 +1,159 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using AwAUI.Graphics;
 using AwAUI.Svg.Model;
 using AwAUI.Svg.Values;
 
 namespace AwAUI.Svg.Rendering;
 
-internal enum PaintKind : byte { None, Color, CurrentColor, Url }
+/// <summary>表示 SVG 画法为 <c>currentColor</c> 的标记值。</summary>
+internal readonly struct CurrentColorPaint;
 
-/// <summary>fill / stroke 的值：none、颜色、currentColor，或 url(#id) 加可选的回退。</summary>
-internal readonly struct SvgPaint
+/// <summary>SVG <c>url(#id)</c> 的可选回退画法（零装箱自定义 C# 15 Union）：<c>default</c> 表示无回退（<c>none</c>）。</summary>
+[Union]
+internal readonly struct SvgPaintFallback
 {
-    public SvgPaint(PaintKind kind, Color color = default, string? url = null, PaintKind fallbackKind = PaintKind.None, Color fallbackColor = default)
+    const byte TagColor = 1;
+    const byte TagCurrentColor = 2;
+
+    readonly Color _color;
+    readonly byte _tag;
+
+    public SvgPaintFallback(Color color)
     {
-        Kind = kind;
-        Color = color;
-        Url = url;
-        FallbackKind = fallbackKind;
-        FallbackColor = fallbackColor;
+        _tag = TagColor;
+        _color = color;
     }
 
-    public PaintKind Kind { get; }
-    public Color Color { get; }
-    public string? Url { get; }
-    public PaintKind FallbackKind { get; }
-    public Color FallbackColor { get; }
+    public SvgPaintFallback(CurrentColorPaint _)
+    {
+        _tag = TagCurrentColor;
+        _color = default;
+    }
 
-    public static SvgPaint None => new(PaintKind.None);
+    public bool HasValue => _tag != 0;
+
+    public object? Value => _tag switch
+    {
+        TagColor => _color,
+        TagCurrentColor => default(CurrentColorPaint),
+        _ => null,
+    };
+
+    public bool TryGetValue(out Color value)
+    {
+        if (_tag == TagColor) { value = _color; return true; }
+        value = default;
+        return false;
+    }
+
+    public bool TryGetValue(out CurrentColorPaint value)
+    {
+        value = default;
+        return _tag == TagCurrentColor;
+    }
+}
+
+/// <summary>SVG <c>url(#id)</c> 画法服务器引用及其可选回退。</summary>
+internal readonly record struct UrlPaint(string Id, SvgPaintFallback Fallback = default);
+
+/// <summary>
+/// fill / stroke 的值（零装箱自定义 C# 15 Union）：<c>default</c>（<see cref="None"/>）表示 <c>none</c>，
+/// 其余变体为 <see cref="Color"/>、<see cref="CurrentColorPaint"/> 或 <see cref="UrlPaint"/>。
+/// </summary>
+[Union]
+internal readonly struct SvgPaint
+{
+    const byte TagColor = 1;
+    const byte TagCurrentColor = 2;
+    const byte TagUrl = 3;
+    const byte TagUrlColorFallback = 4;
+    const byte TagUrlCurrentColorFallback = 5;
+
+    readonly string? _url;
+    readonly Color _color;
+    readonly byte _tag;
+
+    public SvgPaint(Color color)
+    {
+        _tag = TagColor;
+        _url = null;
+        _color = color;
+    }
+
+    public SvgPaint(CurrentColorPaint _)
+    {
+        _tag = TagCurrentColor;
+        _url = null;
+        _color = default;
+    }
+
+    public SvgPaint(UrlPaint url)
+    {
+        _url = url.Id;
+        switch (url.Fallback)
+        {
+            case Color c:
+                _tag = TagUrlColorFallback;
+                _color = c;
+                break;
+            case CurrentColorPaint:
+                _tag = TagUrlCurrentColorFallback;
+                _color = default;
+                break;
+            default:
+                _tag = TagUrl;
+                _color = default;
+                break;
+        }
+    }
+
+    public static SvgPaint None => default;
+
+    public bool HasValue => _tag != 0;
+
+    public object? Value => _tag switch
+    {
+        TagColor => _color,
+        TagCurrentColor => default(CurrentColorPaint),
+        TagUrl => new UrlPaint(_url!),
+        TagUrlColorFallback => new UrlPaint(_url!, _color),
+        TagUrlCurrentColorFallback => new UrlPaint(_url!, default(CurrentColorPaint)),
+        _ => null,
+    };
+
+    public bool TryGetValue(out Color value)
+    {
+        if (_tag == TagColor) { value = _color; return true; }
+        value = default;
+        return false;
+    }
+
+    public bool TryGetValue(out CurrentColorPaint value)
+    {
+        value = default;
+        return _tag == TagCurrentColor;
+    }
+
+    public bool TryGetValue(out UrlPaint value)
+    {
+        switch (_tag)
+        {
+            case TagUrl:
+                value = new UrlPaint(_url!);
+                return true;
+            case TagUrlColorFallback:
+                value = new UrlPaint(_url!, _color);
+                return true;
+            case TagUrlCurrentColorFallback:
+                value = new UrlPaint(_url!, default(CurrentColorPaint));
+                return true;
+            default:
+                value = default;
+                return false;
+        }
+    }
 
     public static bool TryParse(string text, out SvgPaint paint)
     {
@@ -36,23 +163,30 @@ internal readonly struct SvgPaint
         {
             if (!SvgRef.TryParseUrl(s, out var id, out int end)) return false;
             var rest = s.Substring(end).Trim();
-            if (rest.Length == 0) { paint = new SvgPaint(PaintKind.Url, url: id); return true; }
-            if (!TryParseSimple(rest, out var fb)) return false;
-            paint = new SvgPaint(PaintKind.Url, url: id, fallbackKind: fb.Kind, fallbackColor: fb.Color);
+            if (rest.Length == 0) { paint = new UrlPaint(id); return true; }
+            if (!TryParseFallback(rest, out var fallback)) return false;
+            paint = new UrlPaint(id, fallback);
             return true;
         }
-        return TryParseSimple(s, out paint);
+        if (!TryParseFallback(s, out var simple)) return false;
+        paint = simple switch
+        {
+            Color c => c,
+            CurrentColorPaint => default(CurrentColorPaint),
+            _ => None,
+        };
+        return true;
     }
 
-    static bool TryParseSimple(string s, out SvgPaint paint)
+    static bool TryParseFallback(string s, out SvgPaintFallback fallback)
     {
-        paint = None;
+        fallback = default;
         if (s.Equals("none", StringComparison.OrdinalIgnoreCase)) return true;
-        if (s.Equals("currentColor", StringComparison.OrdinalIgnoreCase)) { paint = new SvgPaint(PaintKind.CurrentColor); return true; }
+        if (s.Equals("currentColor", StringComparison.OrdinalIgnoreCase)) { fallback = default(CurrentColorPaint); return true; }
         // context-fill / context-stroke 只对 marker 与 use 有意义，此处按 none 处理
         if (s.Equals("context-fill", StringComparison.OrdinalIgnoreCase) || s.Equals("context-stroke", StringComparison.OrdinalIgnoreCase))
             return true;
-        if (SvgColor.TryParse(s, out var c)) { paint = new SvgPaint(PaintKind.Color, c); return true; }
+        if (SvgColor.TryParse(s, out var c)) { fallback = c; return true; }
         return false;
     }
 }
@@ -93,7 +227,7 @@ internal static class SvgRef
 internal sealed class ComputedStyle
 {
     // 可继承
-    public SvgPaint Fill = new(PaintKind.Color, Color.Black);
+    public SvgPaint Fill = Color.Black;
     public float FillOpacity = 1;
     public FillRule FillRule = FillRule.NonZero;
     public SvgPaint Stroke = SvgPaint.None;

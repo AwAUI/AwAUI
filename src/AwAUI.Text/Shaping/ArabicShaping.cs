@@ -16,17 +16,20 @@ internal static class ArabicShaping
     /// <summary>s_arabicFeatures 中的下标与动作值相同。</summary>
     public static int ActionForFeatureIndex(int i) => i;
 
-    // 列：U, L, R, D, ALAPH, DALATH_RISH；每项 (前一字符动作, 当前字符动作, 下一状态)
-    static readonly byte[,,] s_table =
-    {
-        { { None, None, 0 }, { None, Isol, 2 }, { None, Isol, 1 }, { None, Isol, 2 }, { None, Isol, 1 }, { None, Isol, 6 } },
-        { { None, None, 0 }, { None, Isol, 2 }, { None, Isol, 1 }, { None, Isol, 2 }, { None, Fin2, 5 }, { None, Isol, 6 } },
-        { { None, None, 0 }, { None, Isol, 2 }, { Init, Fina, 1 }, { Init, Fina, 3 }, { Init, Fina, 4 }, { Init, Fina, 6 } },
-        { { None, None, 0 }, { None, Isol, 2 }, { Medi, Fina, 1 }, { Medi, Fina, 3 }, { Medi, Fina, 4 }, { Medi, Fina, 6 } },
-        { { None, None, 0 }, { None, Isol, 2 }, { Med2, Isol, 1 }, { Med2, Isol, 2 }, { Med2, Fin2, 5 }, { Med2, Isol, 6 } },
-        { { None, None, 0 }, { None, Isol, 2 }, { Isol, Isol, 1 }, { Isol, Isol, 2 }, { Isol, Fin2, 5 }, { Isol, Isol, 6 } },
-        { { None, None, 0 }, { None, Isol, 2 }, { None, Isol, 1 }, { None, Isol, 2 }, { None, Fin3, 5 }, { None, Isol, 6 } },
-    };
+    // 列：U, L, R, D, ALAPH, DALATH_RISH（6 列 × 3 字节 = 18 字节/行）；每项 (前一字符动作, 当前字符动作, 下一状态)
+    // 静态 ReadOnlySpan<byte> 直接编译进 PE .rodata 段，零托管堆分配且无多维数组索引开销
+    static ReadOnlySpan<byte> StateTable =>
+    [
+        None, None, 0,  None, Isol, 2,  None, Isol, 1,  None, Isol, 2,  None, Isol, 1,  None, Isol, 6,
+        None, None, 0,  None, Isol, 2,  None, Isol, 1,  None, Isol, 2,  None, Fin2, 5,  None, Isol, 6,
+        None, None, 0,  None, Isol, 2,  Init, Fina, 1,  Init, Fina, 3,  Init, Fina, 4,  Init, Fina, 6,
+        None, None, 0,  None, Isol, 2,  Medi, Fina, 1,  Medi, Fina, 3,  Medi, Fina, 4,  Medi, Fina, 6,
+        None, None, 0,  None, Isol, 2,  Med2, Isol, 1,  Med2, Isol, 2,  Med2, Fin2, 5,  Med2, Isol, 6,
+        None, None, 0,  None, Isol, 2,  Isol, Isol, 1,  Isol, Isol, 2,  Isol, Fin2, 5,  Isol, Isol, 6,
+        None, None, 0,  None, Isol, 2,  None, Isol, 1,  None, Isol, 2,  None, Fin3, 5,  None, Isol, 6,
+    ];
+
+    static int TableIndex(int state, int col) => (state * 6 + col) * 3;
 
     const int ColT = -1;
 
@@ -56,6 +59,7 @@ internal static class ArabicShaping
     /// </summary>
     public static void SetupMasks(GlyphBuffer buffer, uint[] masks, ReadOnlySpan<char> before, ReadOnlySpan<char> after)
     {
+        var table = StateTable;
         var info = buffer.Info;
         int count = buffer.Len;
         int prev = -1, state = 0;
@@ -66,7 +70,7 @@ internal static class ArabicShaping
             i -= len;
             int col = Column(cp);
             if (col == ColT) continue;
-            state = s_table[state, col, 2];
+            state = table[TableIndex(state, col) + 2];
             break;
         }
         for (int i = 0; i < count; i++)
@@ -77,11 +81,12 @@ internal static class ArabicShaping
                 info[i].JoiningAction = None;
                 continue;
             }
-            byte prevAction = s_table[state, col, 0];
+            int idx = TableIndex(state, col);
+            byte prevAction = table[idx];
             if (prevAction != None && prev >= 0) info[prev].JoiningAction = prevAction;
-            info[i].JoiningAction = s_table[state, col, 1];
+            info[i].JoiningAction = table[idx + 1];
             prev = i;
-            state = s_table[state, col, 2];
+            state = table[idx + 2];
         }
         for (int i = 0, k = 0; i < after.Length && k < ContextLength; k++)
         {
@@ -89,7 +94,7 @@ internal static class ArabicShaping
             i += len;
             int col = Column(cp);
             if (col == ColT) continue;
-            byte prevAction = s_table[state, col, 0];
+            byte prevAction = table[TableIndex(state, col)];
             if (prevAction != None && prev >= 0) info[prev].JoiningAction = prevAction;
             break;
         }

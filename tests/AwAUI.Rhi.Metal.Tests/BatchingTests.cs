@@ -74,8 +74,8 @@ public class BatchingTests
         // 一页图集 + 一页查找表：全部并为一批（掩码、字形、解析矩形与渐变共用一个管线）
         var op = Assert.Single(r.Graph.Main.Ops);
         Assert.Equal(r.Graph.InstanceCount, op.Count);
-        Assert.IsType<AtlasPage>(op.Coverage);
-        Assert.IsType<GradientLuts.LutPage>(op.Lut);
+        Assert.True(op.Coverage is AtlasPage);
+        Assert.True(op.Lut is GradientLuts.LutPage);
     }
 
     [Fact]
@@ -153,7 +153,7 @@ public class BatchingTests
         Assert.Equal(FrameOpKind.Draw, ops[0].Kind);
         Assert.Equal(FrameOpKind.RenderLayer, ops[1].Kind);
         Assert.Same(layer, ops[1].Layer);
-        Assert.Same(layer, ops[2].Coverage);
+        Assert.True(ops[2].Coverage is FrameTarget cov && ReferenceEquals(layer, cov));
         var composite = r.Graph.Instances[ops[2].First];
         Assert.Equal(QuadShape.Layer, composite.Kinds.Shape);
         Assert.Equal(0.5f, composite.Color.X);

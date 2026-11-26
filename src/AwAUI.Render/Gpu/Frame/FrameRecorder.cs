@@ -522,10 +522,10 @@ internal sealed partial class FrameRecorder
     /// <summary>
     /// 填写实例的画刷部分（与软件后端的 Shader.Create 相同的规则）。返回 false 表示不可见（透明纯色 + SrcOver），调用方跳过绘制。
     /// </summary>
-    bool SetPaint(ref GpuQuadInstance q, in PaintData paint, object? brush, out object? lut, out BlendMode mode)
+    bool SetPaint(ref GpuQuadInstance q, in PaintData paint, object? brush, out LutSource lut, out BlendMode mode)
     {
         mode = ResolveBlend(paint.BlendMode);
-        lut = null;
+        lut = default;
         Vector4 solid;
         switch (brush)
         {
@@ -628,9 +628,9 @@ internal sealed partial class FrameRecorder
     /// 追加一个实例。与上一批的纹理（不用的槽位不算）、混合相同且紧接其后时并入该批；读目标的混合模式按「组内两两不重叠」分组，
     /// 每组前插入一次目标拷贝（Replace 写回：组内每个像素只被一个实例写，覆盖率为 0 处写回拷贝的原值）。
     /// </summary>
-    void Emit(ref GpuQuadInstance q, object? coverage, object? lut, BlendMode mode, ClipInfo clip)
+    void Emit(ref GpuQuadInstance q, CoverageSource coverage, LutSource lut, BlendMode mode, ClipInfo clip)
     {
-        object? clipKey = null;
+        AtlasPage? clipKey = null;
         if (clip.Mask is not null)
         {
             if (!ClipSlot(clip, out var slot)) return;
@@ -650,11 +650,11 @@ internal sealed partial class FrameRecorder
         {
             if (last is { Kind: FrameOpKind.Draw, CopyOp: null, Blend: GpuBlendState.PremultipliedOver }
                 && last.First + last.Count == index
-                && Compatible(last.Coverage, coverage) && Compatible(last.Lut, lut) && Compatible(last.Clip, clipKey))
+                && CoverageSource.Compatible(last.Coverage, coverage) && LutSource.Compatible(last.Lut, lut) && Compatible(last.Clip, clipKey))
             {
                 last.Count++;
-                last.Coverage ??= coverage;
-                last.Lut ??= lut;
+                if (last.Coverage.IsEmpty) last.Coverage = coverage;
+                if (last.Lut.IsEmpty) last.Lut = lut;
                 last.Clip ??= clipKey;
                 return;
             }
@@ -667,12 +667,12 @@ internal sealed partial class FrameRecorder
         }
 
         if (last is not null && last == _dstOp && last.First + last.Count == index
-            && Compatible(last.Coverage, coverage) && Compatible(last.Lut, lut) && Compatible(last.Clip, clipKey)
+            && CoverageSource.Compatible(last.Coverage, coverage) && LutSource.Compatible(last.Lut, lut) && Compatible(last.Clip, clipKey)
             && _dstRects.Count < MaxDstGroup && !OverlapsGroup(bounds))
         {
             last.Count++;
-            last.Coverage ??= coverage;
-            last.Lut ??= lut;
+            if (last.Coverage.IsEmpty) last.Coverage = coverage;
+            if (last.Lut.IsEmpty) last.Lut = lut;
             last.Clip ??= clipKey;
             last.CopyOp!.CopyRect = last.CopyOp.CopyRect.Union(bounds);
             _dstRects.Add(bounds);
@@ -690,8 +690,8 @@ internal sealed partial class FrameRecorder
         _dstRects.Add(bounds);
     }
 
-    /// <summary>不读某个槽位的实例（键为 null）与任何绑定兼容：合批后该槽位绑定另一方的纹理。</summary>
-    static bool Compatible(object? a, object? b) => a is null || b is null || ReferenceEquals(a, b);
+    /// <summary>不读裁剪槽位的实例（键为 null）与任何绑定兼容：合批后该槽位绑定另一方的纹理。</summary>
+    static bool Compatible(AtlasPage? a, AtlasPage? b) => a is null || b is null || ReferenceEquals(a, b);
 
     bool OverlapsGroup(PixelRect r)
     {
@@ -701,7 +701,7 @@ internal sealed partial class FrameRecorder
     }
 
     /// <summary>A8 掩码实例：覆盖率取自图集 <paramref name="slot"/>，掩码左上角对应设备像素 (<paramref name="left"/>, <paramref name="top"/>)。</summary>
-    void EmitMask(GpuQuadInstance q, AtlasSlot slot, int left, int top, PixelRect bounds, object? lut, BlendMode mode)
+    void EmitMask(GpuQuadInstance q, AtlasSlot slot, int left, int top, PixelRect bounds, LutSource lut, BlendMode mode)
     {
         slot.Touch(_frame);
         q.Bounds = Box(bounds);
@@ -731,7 +731,7 @@ internal sealed partial class FrameRecorder
         q.Bounds = Box(area);
         q.Shape = Box(dev);
         q.Kinds.Shape = QuadShape.Rect;
-        Emit(ref q, null, lut, mode, clip);
+        Emit(ref q, default, lut, mode, clip);
     }
 
     /// <summary>变换是否为正缩放 + 平移（解析形状快速路径的前提：角的顺序不变）。</summary>
@@ -757,7 +757,7 @@ internal sealed partial class FrameRecorder
         SetRadii(ref q, shape, ctm.M11, ctm.M22);
         q.Kinds.Shape = QuadShape.RoundRect;
         if (!aa) q.Kinds.Paint |= QuadPaint.Aliased;
-        Emit(ref q, null, lut, mode, clip);
+        Emit(ref q, default, lut, mode, clip);
     }
 
     static void SetRadii(ref GpuQuadInstance q, in RoundRect s, float sx, float sy)
@@ -831,7 +831,7 @@ internal sealed partial class FrameRecorder
         q.RadiiY = radiiY * ctm.M22;
         q.Kinds.Shape = QuadShape.Ring;
         if (!aa) q.Kinds.Paint |= QuadPaint.Aliased;
-        Emit(ref q, null, lut, mode, clip);
+        Emit(ref q, default, lut, mode, clip);
     }
 
     void FillPath(VectorPath path, in PaintData paint, object? brush, bool aa)
@@ -950,7 +950,7 @@ internal sealed partial class FrameRecorder
         q.Bounds = Box(outRect);
         q.Shape = Box(blurred.Rect.TransformBounds(ctm));
         SetRadii(ref q, blurred, ctm.M11, ctm.M22);
-        Emit(ref q, null, null, BlendMode.SrcOver, clip);
+        Emit(ref q, default, default, BlendMode.SrcOver, clip);
     }
 
     static PixelRect Inflate(PixelRect r, int d) => new(r.X - d, r.Y - d, r.Width + 2 * d, r.Height + 2 * d);
@@ -969,7 +969,7 @@ internal sealed partial class FrameRecorder
         }
         slot.Commit();
         var q = new GpuQuadInstance { Color = GradientLuts.Premultiply(c.Color) };
-        EmitMask(q, slot, outRect.X, outRect.Y, outRect, null, BlendMode.SrcOver);
+        EmitMask(q, slot, outRect.X, outRect.Y, outRect, default, BlendMode.SrcOver);
     }
 
     // ---------------------------------------------------------------- 图层
@@ -1035,7 +1035,7 @@ internal sealed partial class FrameRecorder
             Kinds = new QuadKinds { Shape = QuadShape.Layer },
         };
         // 图层内部已经应用过裁剪，合成时只按矩形范围写回
-        Emit(ref q, layer, null, mode, new ClipInfo(inner.Clip.Bounds));
+        Emit(ref q, layer, default, mode, new ClipInfo(inner.Clip.Bounds));
     }
 
     // ---------------------------------------------------------------- 滤镜（与软件后端相同的 FilterPlan）
@@ -1108,7 +1108,7 @@ internal sealed partial class FrameRecorder
             Texture = new Vector4(-result.Rect.X, -result.Rect.Y, 0, 0),
             Kinds = new QuadKinds { Shape = QuadShape.Layer },
         };
-        Emit(ref q, result, null, mode, clip);
+        Emit(ref q, result, default, mode, clip);
     }
 
     /// <summary>
@@ -1131,10 +1131,10 @@ internal sealed partial class FrameRecorder
             _graph.Layers.Add(t);
             t.Ops.Add(new FrameOp { Kind = FrameOpKind.RenderLayer, Layer = input });
             FrameTarget? second = null;
-            if (p.Input2 >= 0)
+            if (p is DropShadowPass dsPass)
             {
-                second = targets[p.Input2];
-                if (second is null || images[p.Input2].Rect.IsEmpty) return null;
+                second = targets[dsPass.Input2];
+                if (second is null || images[dsPass.Input2].Rect.IsEmpty) return null;
                 t.Ops.Add(new FrameOp { Kind = FrameOpKind.RenderLayer, Layer = second });
             }
             var q = new GpuQuadInstance
@@ -1145,11 +1145,11 @@ internal sealed partial class FrameRecorder
                 Kinds = new QuadKinds { Shape = QuadShape.Filter },
             };
             long taps = 1;
-            switch (p.Kind)
+            switch (p)
             {
-                case FilterPassKind.ColorMatrix:
+                case ColorMatrixPass cm:
                 {
-                    var m = p.Matrix!;
+                    var m = cm.Matrix;
                     q.Kinds.Reserved = QuadFilterOp.ColorMatrix;
                     q.Paint0 = new Vector4(m[0], m[1], m[2], m[3]);
                     q.Paint1 = new Vector4(m[5], m[6], m[7], m[8]);
@@ -1158,31 +1158,38 @@ internal sealed partial class FrameRecorder
                     q.Extra = new Vector4(m[4], m[9], m[14], m[19]);
                     break;
                 }
-                case FilterPassKind.Downsample:
+                case DownsamplePass d:
                     q.Kinds.Reserved = QuadFilterOp.Downsample;
-                    q.Extra = new Vector4(p.Scale, 0, 0, 0);
-                    taps = (long)p.Scale * p.Scale;
+                    q.Extra = new Vector4(d.Scale, 0, 0, 0);
+                    taps = (long)d.Scale * d.Scale;
                     break;
-                case FilterPassKind.BlurX:
-                case FilterPassKind.BlurY:
+                case BlurXPass bx:
                 {
-                    FilterPlan.Weights(p.Sigma, p.Radius, out float sum);
-                    q.Kinds.Reserved = p.Kind == FilterPassKind.BlurX ? QuadFilterOp.BlurX : QuadFilterOp.BlurY;
-                    q.Extra = new Vector4(1 / (2 * p.Sigma * p.Sigma), p.Radius, 1 / sum, 0);
-                    taps = 2L * p.Radius + 1;
+                    FilterPlan.Weights(bx.Sigma, bx.Radius, out float sum);
+                    q.Kinds.Reserved = QuadFilterOp.BlurX;
+                    q.Extra = new Vector4(1 / (2 * bx.Sigma * bx.Sigma), bx.Radius, 1 / sum, 0);
+                    taps = 2L * bx.Radius + 1;
                     break;
                 }
-                case FilterPassKind.Upsample:
+                case BlurYPass by:
+                {
+                    FilterPlan.Weights(by.Sigma, by.Radius, out float sum);
+                    q.Kinds.Reserved = QuadFilterOp.BlurY;
+                    q.Extra = new Vector4(1 / (2 * by.Sigma * by.Sigma), by.Radius, 1 / sum, 0);
+                    taps = 2L * by.Radius + 1;
+                    break;
+                }
+                case UpsamplePass u:
                     q.Kinds.Reserved = QuadFilterOp.Upsample;
-                    q.Extra = new Vector4(p.Scale, 0, 0, 0);
+                    q.Extra = new Vector4(u.Scale, 0, 0, 0);
                     taps = 4;
                     break;
-                case FilterPassKind.DropShadow:
+                case DropShadowPass ds:
                 {
-                    var r2 = images[p.Input2].Rect;
+                    var r2 = images[ds.Input2].Rect;
                     q.Kinds.Reserved = QuadFilterOp.DropShadow;
-                    q.Color = p.Color;
-                    q.Paint0 = new Vector4(-(p.Dx + r2.X), -(p.Dy + r2.Y), 0, 0);
+                    q.Color = ds.Color;
+                    q.Paint0 = new Vector4(-(ds.Dx + r2.X), -(ds.Dy + r2.Y), 0, 0);
                     q.RadiiX = new Vector4(0, 0, r2.Width, r2.Height);
                     taps = 2;
                     break;
@@ -1192,7 +1199,7 @@ internal sealed partial class FrameRecorder
             _instancePixels += (long)outRect.Width * outRect.Height * taps;
             t.Ops.Add(new FrameOp
             {
-                Kind = FrameOpKind.Draw, First = index, Count = 1, Coverage = input, Lut = second, Blend = GpuBlendState.Replace,
+                Kind = FrameOpKind.Draw, First = index, Count = 1, Coverage = input, Lut = second is not null ? (LutSource)second : default, Blend = GpuBlendState.Replace,
             });
             targets[p.Output] = t;
         }
@@ -1245,6 +1252,6 @@ internal sealed partial class FrameRecorder
             Texture = new Vector4(-result.Rect.X, -result.Rect.Y, 0, 0),
             Kinds = new QuadKinds { Shape = QuadShape.Layer },
         };
-        Emit(ref q, result, null, BlendMode.Src, shapeClip);
+        Emit(ref q, result, default, BlendMode.Src, shapeClip);
     }
 }

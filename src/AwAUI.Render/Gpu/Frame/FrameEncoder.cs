@@ -101,7 +101,7 @@ internal sealed class FrameEncoder : IDisposable
             {
                 if (op.Kind != FrameOpKind.Draw) continue;
                 if (op.Coverage is FrameTarget a) a.Uses++;
-                if (op.Lut is FrameTarget b && !ReferenceEquals(b, op.Coverage)) b.Uses++;
+                if (op.Lut is FrameTarget b && !(op.Coverage is FrameTarget c && ReferenceEquals(b, c))) b.Uses++;
             }
         }
         Count(graph.Main);
@@ -162,15 +162,6 @@ internal sealed class FrameEncoder : IDisposable
         current?.Dispose();
         return _device.CreateTexture(new GpuTextureDesc(nw, nh, format, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled, "AwAUI dst copy"));
     }
-
-    static GpuTexture? Resolve(object? source) => source switch
-    {
-        AtlasPage p => p.Texture,
-        FrameTarget t => t.Texture,
-        GradientLuts.LutPage l => l.Texture,
-        ImageTextures.Entry i => i.Texture,
-        _ => null,
-    };
 
     /// <summary>一个目标的编码状态：渲染通道按需打开，记录已绑定的状态以跳过冗余调用。</summary>
     sealed class TargetState
@@ -245,9 +236,9 @@ internal sealed class FrameEncoder : IDisposable
                 st.Blend = op.Blend;
                 st.HasPipeline = true;
             }
-            Bind(pass, GpuQuadUniforms.CoverageTextureSlot, Resolve(op.Coverage) ?? placeholder, ref st.Coverage);
-            Bind(pass, GpuQuadUniforms.GradientTextureSlot, Resolve(op.Lut) ?? placeholder, ref st.Lut);
-            Bind(pass, GpuQuadUniforms.ClipTextureSlot, Resolve(op.Clip) ?? placeholder, ref st.Clip);
+            Bind(pass, GpuQuadUniforms.CoverageTextureSlot, op.Coverage.Texture ?? placeholder, ref st.Coverage);
+            Bind(pass, GpuQuadUniforms.GradientTextureSlot, op.Lut.Texture ?? placeholder, ref st.Lut);
+            Bind(pass, GpuQuadUniforms.ClipTextureSlot, op.Clip?.Texture ?? placeholder, ref st.Clip);
             Bind(pass, GpuQuadUniforms.DstTextureSlot, op.CopyOp is not null ? dst! : placeholder, ref st.Dst);
             var dstOrigin = op.CopyOp is { } copy ? new Vector4(copy.CopyRect.X, copy.CopyRect.Y, 0, 0) : default;
             if (!st.HasUniforms || st.DstOrigin != dstOrigin)
@@ -266,7 +257,7 @@ internal sealed class FrameEncoder : IDisposable
                 Release(composited);
                 if (composited.Texture is null) st.Coverage = null;
             }
-            if (op.Lut is FrameTarget second && !ReferenceEquals(second, op.Coverage))
+            if (op.Lut is FrameTarget second && !(op.Coverage is FrameTarget same && ReferenceEquals(second, same)))
             {
                 Release(second);
                 if (second.Texture is null) st.Lut = null;

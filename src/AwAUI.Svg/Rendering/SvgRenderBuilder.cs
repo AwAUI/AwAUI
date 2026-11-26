@@ -554,7 +554,7 @@ internal sealed class SvgRenderBuilder
 
     Stroke? MakeStroke(ComputedStyle style, VectorPath path, SvgNode n)
     {
-        if (style.Stroke.Kind == PaintKind.None) return null;
+        if (!style.Stroke.HasValue) return null;
         float width = style.StrokeWidth;
         if (!(width > 0) || !SvgNumber.IsFinite(width)) return null;
         var dashes = style.StrokeDashes;
@@ -726,14 +726,18 @@ internal sealed class SvgRenderBuilder
     RenderPaint? BuildPaint(SvgPaint paint, float opacity, ComputedStyle style, Rect bbox, SvgNode n)
     {
         bool aa = style.AntiAlias;
-        switch (paint.Kind)
+        return paint switch
         {
-            case PaintKind.None: return null;
-            case PaintKind.Color: return Solid(paint.Color, opacity, aa);
-            case PaintKind.CurrentColor: return CurrentColor(style, opacity, aa);
-        }
+            Color c => Solid(c, opacity, aa),
+            CurrentColorPaint => CurrentColor(style, opacity, aa),
+            UrlPaint url => BuildUrlPaint(url, opacity, style, bbox, n, aa),
+            _ => null,
+        };
+    }
 
-        if (_ids.TryGetValue(paint.Url!, out var target))
+    RenderPaint? BuildUrlPaint(UrlPaint url, float opacity, ComputedStyle style, Rect bbox, SvgNode n, bool aa)
+    {
+        if (_ids.TryGetValue(url.Id, out var target))
         {
             if (target.Kind is SvgElementKind.LinearGradient or SvgElementKind.RadialGradient)
                 return BuildGradient(target, opacity, bbox, aa, style);
@@ -741,12 +745,12 @@ internal sealed class SvgRenderBuilder
         }
         else
         {
-            Report(SvgDiagnosticCode.MissingReference, "Paint reference '#" + Truncate(paint.Url!) + "' was not found.", n);
+            Report(SvgDiagnosticCode.MissingReference, "Paint reference '#" + Truncate(url.Id) + "' was not found.", n);
         }
-        return paint.FallbackKind switch
+        return url.Fallback switch
         {
-            PaintKind.Color => Solid(paint.FallbackColor, opacity, aa),
-            PaintKind.CurrentColor => CurrentColor(style, opacity, aa),
+            Color c => Solid(c, opacity, aa),
+            CurrentColorPaint => CurrentColor(style, opacity, aa),
             _ => null,
         };
     }

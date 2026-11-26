@@ -103,7 +103,7 @@ internal sealed partial class FrameRecorder
             q.Bounds = Box(area);
             q.Shape = Box(dev);
             q.Kinds.Shape = QuadShape.Rect;
-            Emit(ref q, null, texture, BlendMode.SrcOver, clip);
+            Emit(ref q, default, texture, BlendMode.SrcOver, clip);
         }
         else if (PathMask(path!, null, ctm, area, aa, out var slot))
         {

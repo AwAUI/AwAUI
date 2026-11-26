@@ -4,6 +4,9 @@ using AwAUI.Graphics;
 
 namespace AwAUI.Svg.Rendering;
 
+/// <summary>画法来源：固定 <see cref="Paint"/>，或依赖 <c>currentColor</c> 的工厂。</summary>
+internal union PaintSource(Paint, Func<Color, Paint>);
+
 /// <summary>
 /// 一个已解析的画法：固定的 <see cref="Paint"/>，或依赖调用方 currentColor 的工厂。
 /// 工厂结果按颜色缓存最近一次（对象引用的原子替换，多线程绘制安全）。
@@ -17,21 +20,25 @@ internal sealed class RenderPaint
         public readonly Paint Paint;
     }
 
-    readonly Paint? _fixed;
-    readonly Func<Color, Paint>? _factory;
+    readonly PaintSource _source;
     Cache? _cache;
 
-    public RenderPaint(Paint paint) => _fixed = paint;
-    public RenderPaint(Func<Color, Paint> factory) => _factory = factory;
+    public RenderPaint(Paint paint) => _source = paint;
+    public RenderPaint(Func<Color, Paint> factory) => _source = factory;
 
-    public bool DependsOnCurrentColor => _factory != null;
+    public bool DependsOnCurrentColor => _source is Func<Color, Paint>;
 
-    public Paint Resolve(Color currentColor)
+    public Paint Resolve(Color currentColor) => _source switch
     {
-        if (_fixed != null) return _fixed;
+        Paint p => p,
+        Func<Color, Paint> factory => ResolveDynamic(factory, currentColor),
+    };
+
+    Paint ResolveDynamic(Func<Color, Paint> factory, Color currentColor)
+    {
         var c = _cache;
         if (c != null && c.Color == currentColor) return c.Paint;
-        var p = _factory!(currentColor);
+        var p = factory(currentColor);
         _cache = new Cache(currentColor, p);
         return p;
     }
