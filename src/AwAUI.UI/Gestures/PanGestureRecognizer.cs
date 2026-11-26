@@ -29,12 +29,31 @@ public enum PanAxis : byte
 /// </summary>
 public sealed class PanGestureRecognizer : GestureRecognizer
 {
+    sealed class Pending(Point start)
+    {
+        public Point Start { get; } = start;
+    }
+
+    sealed class Active(Point start, Point last, bool lockX, bool lockY)
+    {
+        public Point Start { get; } = start;
+        public Point Last { get; set; } = last;
+        public bool LockX { get; } = lockX;
+        public bool LockY { get; } = lockY;
+
+        public Point LockedTotal(Point position)
+        {
+            var total = position - Start;
+            return new Point(LockX ? 0 : total.X, LockY ? 0 : total.Y);
+        }
+
+        public Point LockedDelta(Point delta) => new(LockX ? 0 : delta.X, LockY ? 0 : delta.Y);
+    }
+
+    internal union PhaseState(Pending, Active);
+
     readonly VelocityTracker _tracker = new();
-    Point _start;
-    Point _last;
-    bool _began;
-    bool _lockX;
-    bool _lockY;
+    PhaseState _phase;
 
     /// <summary>开始拖动所需的最大位移（逻辑像素）；null 时按 <see cref="GestureSettings.SlopFor"/> 选取。</summary>
     public float? MaxDistance { get; set; }
@@ -60,83 +79,85 @@ public sealed class PanGestureRecognizer : GestureRecognizer
     /// <summary>被取消（<c>pointercancel</c>）。</summary>
     public event Action<PanEvent>? Cancelled;
 
-    protected internal override bool AcceptsPointer(in PointerEvent down) =>
-        (down.Button & PointerButtons.Left) != 0 || down.Button == PointerButtons.None;
+    protected internal override bool AcceptsPointer(in PointerEvent down) => IsPrimaryPointer(down);
 
     internal override bool AllowsTouchAction(CssTouchAction action) => (action & CssTouchAction.None) == 0;
 
     /// <summary>胜出只表示赢得竞技场；真正开始拖动要等移动超过容差，所以不推进状态。</summary>
     protected internal override void OnAccepted(long pointerId) { }
 
+    internal override void Reset()
+    {
+        base.Reset();
+        _phase = default;
+    }
+
     protected internal override void HandleEvent(in PointerEvent e, ArenaEntry entry)
     {
         switch (e.Type)
         {
             case "pointerdown":
-                _start = _last = e.Position;
-                _began = false;
-                _lockX = _lockY = false;
+                _phase = new Pending(e.Position);
                 _tracker.Reset();
                 _tracker.AddSample(e.Timestamp, e.Position);
                 break;
 
             case "pointermove":
                 _tracker.AddSample(e.Timestamp, e.Position);
-                if (State is GestureState.Failed or GestureState.Cancelled or GestureState.Ended) break;
-                if (!_began)
+                if (IsTerminal) break;
+                switch (_phase)
                 {
-                    var total = e.Position - _start;
-                    float slop = MaxDistance ?? Settings.SlopFor(e.PointerType);
-                    if (total.X * total.X + total.Y * total.Y <= slop * slop)
-                    {
-                        _last = e.Position;
+                    case Pending pending:
+                        if (!ExceedsSlop(pending.Start, e.Position, MaxDistance, e.PointerType)) break;
+                        if (!ResolveAxis(e.Position - pending.Start, entry, out bool lockX, out bool lockY)) break;
+                        entry.Accept();
+                        var started = new Active(pending.Start, e.Position, lockX, lockY);
+                        _phase = started;
+                        State = GestureState.Began;
+                        // 拖动开始才捕获指针：普通点击（未越过容差）不改变 click 的目标
+                        Target?.SetPointerCapture(e.PointerId);
+                        Dispatch(GesturePhase.Started, e, Point.Zero, started.LockedTotal(e.Position), _tracker.GetVelocity());
                         break;
-                    }
-                    if (!ResolveAxis(total, entry)) break;
-                    entry.Accept();
-                    _began = true;
-                    State = GestureState.Began;
-                    _last = e.Position;
-                    // 拖动开始才捕获指针：普通点击（未越过容差）不改变 click 的目标
-                    Target?.SetPointerCapture(e.PointerId);
-                    Dispatch(PanPhase.Started, e, Point.Zero, LockedTotal(e.Position), _tracker.GetVelocity());
-                    break;
-                }
-                {
-                    var delta = e.Position - _last;
-                    _last = e.Position;
-                    State = GestureState.Changed;
-                    Dispatch(PanPhase.Changed, e, new Point(_lockX ? 0 : delta.X, _lockY ? 0 : delta.Y),
-                        LockedTotal(e.Position), _tracker.GetVelocity());
+
+                    case Active active:
+                        var delta = e.Position - active.Last;
+                        active.Last = e.Position;
+                        State = GestureState.Changed;
+                        Dispatch(GesturePhase.Changed, e, active.LockedDelta(delta),
+                            active.LockedTotal(e.Position), _tracker.GetVelocity());
+                        break;
                 }
                 break;
 
             case "pointerup":
-                if (!_began || State is GestureState.Failed or GestureState.Cancelled or GestureState.Ended) break;
+                if (_phase is not Active activeUp || IsTerminal) break;
                 _tracker.AddSample(e.Timestamp, e.Position);
                 State = GestureState.Ended;
-                Dispatch(PanPhase.Ended, e, Point.Zero, LockedTotal(e.Position), _tracker.GetVelocity());
+                _phase = default;
+                Dispatch(GesturePhase.Ended, e, Point.Zero, activeUp.LockedTotal(e.Position), _tracker.GetVelocity());
                 Target?.ReleasePointerCapture(e.PointerId);
                 break;
 
             case "pointercancel":
-                if (_began && State is not (GestureState.Failed or GestureState.Cancelled or GestureState.Ended))
+                if (_phase is Active activeCancel && !IsTerminal)
                 {
                     State = GestureState.Cancelled;
-                    Dispatch(PanPhase.Cancelled, e, Point.Zero, LockedTotal(e.Position), default);
+                    Dispatch(GesturePhase.Cancelled, e, Point.Zero, activeCancel.LockedTotal(e.Position), default);
                 }
                 else
                 {
                     State = GestureState.Cancelled;
                 }
+                _phase = default;
                 Target?.ReleasePointerCapture(e.PointerId);
                 break;
         }
     }
 
     /// <summary>根据 <see cref="Axis"/> 与 <c>touch-action</c> 决定是否入场；返回 false 表示退出竞技场。</summary>
-    bool ResolveAxis(Point total, ArenaEntry entry)
+    bool ResolveAxis(Point total, ArenaEntry entry, out bool lockX, out bool lockY)
     {
+        lockX = lockY = false;
         bool allowX = Axis != PanAxis.Y;
         bool allowY = Axis != PanAxis.X;
         var action = TouchAction;
@@ -164,24 +185,18 @@ public sealed class PanGestureRecognizer : GestureRecognizer
                 return false;
             }
         }
-        _lockX = !allowX;
-        _lockY = !allowY;
+        lockX = !allowX;
+        lockY = !allowY;
         if (LockAxis && allowX && allowY)
         {
             float ratio = AxisLockRatio ?? Settings.AxisLockRatio;
-            _lockX = Math.Abs(total.Y) > ratio * Math.Abs(total.X);
-            _lockY = Math.Abs(total.X) > ratio * Math.Abs(total.Y);
+            lockX = Math.Abs(total.Y) > ratio * Math.Abs(total.X);
+            lockY = Math.Abs(total.X) > ratio * Math.Abs(total.Y);
         }
         return true;
     }
 
-    Point LockedTotal(Point position)
-    {
-        var total = position - _start;
-        return new Point(_lockX ? 0 : total.X, _lockY ? 0 : total.Y);
-    }
-
-    void Dispatch(PanPhase phase, in PointerEvent e, Point delta, Point total, Point velocity)
+    void Dispatch(GesturePhase phase, in PointerEvent e, Point delta, Point total, Point velocity)
     {
         var pan = new PanEvent
         {
@@ -193,21 +208,13 @@ public sealed class PanGestureRecognizer : GestureRecognizer
         };
         switch (phase)
         {
-            case PanPhase.Started: Started?.Invoke(pan); break;
-            case PanPhase.Changed: Changed?.Invoke(pan); break;
-            case PanPhase.Ended: Ended?.Invoke(pan); break;
-            case PanPhase.Cancelled: Cancelled?.Invoke(pan); break;
+            case GesturePhase.Started: Started?.Invoke(pan); break;
+            case GesturePhase.Changed: Changed?.Invoke(pan); break;
+            case GesturePhase.Ended: Ended?.Invoke(pan); break;
+            case GesturePhase.Cancelled: Cancelled?.Invoke(pan); break;
         }
         // 高层 pan 事件（OnPan）：每个阶段都派发，阶段由上面的回调区分（PanEvent 没有 Phase）
         if (Target?.Root is { } root)
             root.Input.DispatchGesture(Target, pan, EventKind.Pan);
-    }
-
-    enum PanPhase : byte
-    {
-        Started,
-        Changed,
-        Ended,
-        Cancelled,
     }
 }

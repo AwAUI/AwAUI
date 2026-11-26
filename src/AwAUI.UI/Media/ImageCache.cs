@@ -92,16 +92,17 @@ public sealed class ImageCache
         return entry;
     }
 
+    static readonly Exception s_unknownLoadError = new InvalidOperationException("图片加载失败。");
+
     internal void Release(ImageEntry entry, IImageUser user)
     {
         if (!entry.Users.Remove(user) || entry.Users.Count > 0) return;
         _entries.Remove(new CacheKey(entry.Source));
         entry.Released = true;
-        entry.Timer?.Dispose();
-        entry.Timer = null;
+        entry.ResetPlayback();
         if (entry.Content is { } c)
         {
-            entry.Content = null;
+            entry.Result = default;
             _releaseAfterPaint.Add(c);
         }
     }
@@ -129,8 +130,7 @@ public sealed class ImageCache
         }
         if (entry.Content?.Vector is not null && entry.Source.IsDocumentSource) return true; // 已解析的文档不可变，没有可重新加载的数据
         entry.Generation++;
-        entry.Timer?.Dispose();
-        entry.Timer = null;
+        entry.ResetPlayback();
         StartLoad(entry);
         // 同步加载在这里已经完成；异步加载完成时再次通知使用者
         foreach (var u in entry.Users) u.OnContentChanged(layout: true);
@@ -145,7 +145,7 @@ public sealed class ImageCache
         if (AsyncDecoding && dispatcher is not null && entry.Source.PreferAsync)
         {
             // 重新加载时旧内容在新内容就绪之前继续显示
-            if (entry.Content is null) entry.State = ImageLoadState.Loading;
+            if (entry.Content is null) entry.Result = default;
             PendingLoads++;
             var source = entry.Source;
             Task.Run(() => source.Load(context)).ContinueWith(t =>
@@ -186,15 +186,10 @@ public sealed class ImageCache
         }
         // 重新加载：旧内容可能仍被已录制的帧引用，绘制之后再释放
         if (entry.Content is { } old && !ReferenceEquals(old, content)) _releaseAfterPaint.Add(old);
-        entry.Timer?.Dispose();
-        entry.Timer = null;
-        entry.Content = content;
-        entry.Error = error;
-        entry.State = content is not null ? ImageLoadState.Ready : ImageLoadState.Failed;
-        entry.FrameIndex = 0;
-        entry.FrameStart = null;
-        entry.LoopsDone = 0;
-        entry.Finished = false;
+        entry.ResetPlayback();
+        entry.Result = content is not null
+            ? (ImageLoadResult)content
+            : (error ?? s_unknownLoadError);
         var diagnostic = error is null ? null : new UIDiagnostic("AW1010", DiagnosticSeverity.Warning,
             "图片加载失败（" + entry.Source + "）：" + error.Message, null);
         if (!synchronous)
@@ -261,19 +256,21 @@ public sealed class ImageCache
     /// <summary>缓存项在本轮绘制中可见：动画据此安排下一帧的定时器。</summary>
     internal void NotePainted(ImageEntry entry)
     {
-        entry.PaintedSerial = _paintSerial;
-        if (entry.Content?.Animation is not { } anim || entry.Finished || entry.Timer is not null || entry.Released) return;
+        if (entry.Content?.Animation is not { } anim || entry.Released) return;
+        var playback = entry.Playback ??= new ImagePlayback();
+        playback.PaintedSerial = _paintSerial;
+        if (playback.Finished || playback.Timer is not null) return;
         var clock = _root.Clock;
         if (clock is null) return;
         var now = clock.Now;
-        if (entry.FrameStart is not { } start || now - start > FrameDuration(anim, entry.FrameIndex))
+        if (playback.FrameStart is not { } start || now - start > FrameDuration(anim, playback.FrameIndex))
         {
             // 第一次显示，或暂停（不可见）之后恢复：当前帧从现在起完整显示一个时长
-            entry.FrameStart = start = now;
+            playback.FrameStart = start = now;
         }
-        var remaining = FrameDuration(anim, entry.FrameIndex) - (now - start);
+        var remaining = FrameDuration(anim, playback.FrameIndex) - (now - start);
         if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
-        entry.Timer = clock.Schedule(remaining, () => OnFrameTimer(entry));
+        playback.Timer = clock.Schedule(remaining, () => OnFrameTimer(entry));
     }
 
     /// <summary>帧时长（≤ 10 ms 按 100 ms）。</summary>
@@ -286,14 +283,15 @@ public sealed class ImageCache
 
     void OnFrameTimer(ImageEntry entry)
     {
-        entry.Timer = null;
-        if (entry.Released || entry.Content is not { Animation: { } anim, Bitmap: { } frame } content) return;
+        if (entry.Playback is not { } playback) return;
+        playback.Timer = null;
+        if (entry.Released || entry.Content is not { Animation: { } anim, Bitmap: { } frame }) return;
         // 最近一轮绘制中不可见：暂停，回到可见时由 NotePainted 恢复
-        if (entry.PaintedSerial < _paintSerial - 1) return;
+        if (playback.PaintedSerial < _paintSerial - 1) return;
         var clock = _root.Clock!;
         var now = clock.Now;
-        var start = entry.FrameStart ?? now;
-        int index = entry.FrameIndex;
+        var start = playback.FrameStart ?? now;
+        int index = playback.FrameIndex;
         int count = anim.FrameCount;
         // 推进到现在应显示的帧（定时器可能晚到）；最多走一轮，过期太久时从当前帧重新计时
         for (int steps = 0; steps < count; steps++)
@@ -306,35 +304,35 @@ public sealed class ImageCache
                 index++;
                 continue;
             }
-            entry.LoopsDone++;
-            if (anim.LoopCount != 0 && entry.LoopsDone >= anim.LoopCount)
+            playback.LoopsDone++;
+            if (anim.LoopCount != 0 && playback.LoopsDone >= anim.LoopCount)
             {
-                entry.Finished = true;
+                playback.Finished = true;
                 break;
             }
             index = 0;
         }
         if (now - start >= FrameDuration(anim, index)) start = now;
-        entry.FrameStart = start;
-        if (index == entry.FrameIndex)
+        playback.FrameStart = start;
+        if (index == playback.FrameIndex)
         {
             // 定时器比帧时长早到（系统定时器与单调时钟的粒度不同）：没有换帧也就没有重绘与 NotePainted，必须自己续上，否则动画就此停住
-            if (!entry.Finished)
+            if (!playback.Finished)
             {
                 var remaining = FrameDuration(anim, index) - (now - start);
                 if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
-                entry.Timer = clock.Schedule(remaining, () => OnFrameTimer(entry));
+                playback.Timer = clock.Schedule(remaining, () => OnFrameTimer(entry));
             }
             return;
         }
-        entry.FrameIndex = index;
+        playback.FrameIndex = index;
         try
         {
             anim.RenderFrame(index, frame);
         }
         catch (Exception ex) when (ex is InvalidDataException or NotSupportedException)
         {
-            entry.Finished = true;
+            playback.Finished = true;
             _root.ReportDiagnostic(new UIDiagnostic("AW1010", DiagnosticSeverity.Warning,
                 "动画图片的第 " + index + " 帧解码失败（" + entry.Source + "）：" + ex.Message, null));
             // 不返回：像素可能已部分改写，照常让使用者重绘，软件（局部光栅）与 GPU 后端显示一致
@@ -374,7 +372,27 @@ public enum ImageLoadState : byte
     Failed,
 }
 
-/// <summary>缓存中的一张图片：解码结果、使用者与动画播放状态。</summary>
+/// <summary>缓存项的加载结果：<c>default</c> 表示加载中，<see cref="ImageContent"/> 表示已就绪，<see cref="Exception"/> 表示失败。</summary>
+internal union ImageLoadResult(ImageContent, Exception);
+
+/// <summary>动画图片的播放时间线（静态图片不分配）。</summary>
+internal sealed class ImagePlayback
+{
+    public int FrameIndex;
+    public int LoopsDone;
+    public bool Finished;
+    public TimeSpan? FrameStart;
+    public IDisposable? Timer;
+    public long PaintedSerial;
+
+    public void Stop()
+    {
+        Timer?.Dispose();
+        Timer = null;
+    }
+}
+
+/// <summary>缓存中的一张图片：解码结果、使用者与按需分配的动画播放状态。</summary>
 internal sealed class ImageEntry
 {
     public ImageEntry(ImageCache cache, ImageSource source)
@@ -386,21 +404,31 @@ internal sealed class ImageEntry
     public readonly ImageCache Cache;
     public readonly ImageSource Source;
     public readonly HashSet<IImageUser> Users = new(ImageUserReferenceComparer.Instance);
-    public ImageLoadState State = ImageLoadState.Loading;
-    public ImageContent? Content;
-    public Exception? Error;
+    public ImageLoadResult Result;
     public bool Released;
 
     /// <summary>加载的代数（<see cref="ImageCache.NotifyChanged"/> 加一）：过时的异步结果被丢弃。</summary>
     public int Generation;
 
-    // 动画
-    public int FrameIndex;
-    public int LoopsDone;
-    public bool Finished;
-    public TimeSpan? FrameStart;
-    public IDisposable? Timer;
-    public long PaintedSerial;
+    /// <summary>仅动画图片按需分配的播放状态。</summary>
+    public ImagePlayback? Playback;
+
+    public ImageLoadState State => Result switch
+    {
+        ImageContent => ImageLoadState.Ready,
+        Exception => ImageLoadState.Failed,
+        _ => ImageLoadState.Loading,
+    };
+
+    public ImageContent? Content => Result is ImageContent content ? content : null;
+
+    public int FrameIndex => Playback?.FrameIndex ?? 0;
+
+    public void ResetPlayback()
+    {
+        Playback?.Stop();
+        Playback = null;
+    }
 }
 
 /// <summary>

@@ -40,13 +40,30 @@ public sealed class TextSelection
     long _rangesVersion = -1;
     long _emptyCheckedFrame = -1;
 
-    bool _dragging;
-    long _dragPointer = long.MinValue;
-    Element? _captureElement;
-    int _dragMode;
-    Element? _dragElement;
-    int _dragWordStart;
-    int _dragWordEnd;
+    enum SelectionGranularity : byte { Character, Word, Paragraph }
+
+    sealed class DragSession
+    {
+        public DragSession(long pointerId, Element captureElement, SelectionGranularity granularity,
+            Element? anchorElement = null, int wordStart = 0, int wordEnd = 0)
+        {
+            PointerId = pointerId;
+            CaptureElement = captureElement;
+            Granularity = granularity;
+            AnchorElement = anchorElement;
+            WordStart = wordStart;
+            WordEnd = wordEnd;
+        }
+
+        public readonly long PointerId;
+        public readonly Element CaptureElement;
+        public readonly SelectionGranularity Granularity;
+        public readonly Element? AnchorElement;
+        public readonly int WordStart;
+        public readonly int WordEnd;
+    }
+
+    DragSession? _drag;
 
     Element? _lastClickElement;
     Point _lastClickPosition;
@@ -219,11 +236,14 @@ public sealed class TextSelection
 
         int clickCount = NextClickCount(raw, fragment.Element);
         bool shift = (raw.Modifiers & KeyModifiers.Shift) != 0;
+        var granularity = SelectionGranularity.Character;
+        Element? dragAnchor = null;
+        int dragWordStart = 0, dragWordEnd = 0;
+
         if (shift && _anchorElement is not null)
         {
             _focusElement = fragment.Element;
             _focusOffset = offset;
-            _dragMode = 1;
         }
         else if (pipeline.GetUsedUserSelect(fragment.Element) != CssUserSelect.All && fragment.Box.Paragraph is { } para
             && pipeline.InlineFormattingEnabled && (target.IsTextNode ? target.Parent : target) is { Render.Kind: BoxKind.Inline } inline
@@ -231,10 +251,10 @@ public sealed class TextSelection
         {
             // 段落中 user-select: all 的行内元素：按下即选中该元素的整个区间；拖动时与双击选词相同，以该区间为不可分的单位扩展
             _anchorElement = _focusElement = fragment.Element;
-            _anchorOffset = _dragWordStart = allStart;
-            _focusOffset = _dragWordEnd = allEnd;
-            _dragMode = 2;
-            _dragElement = fragment.Element;
+            _anchorOffset = dragWordStart = allStart;
+            _focusOffset = dragWordEnd = allEnd;
+            granularity = SelectionGranularity.Word;
+            dragAnchor = fragment.Element;
         }
         else if (pipeline.GetUsedUserSelect(fragment.Element) == CssUserSelect.All)
         {
@@ -242,8 +262,8 @@ public sealed class TextSelection
             _anchorElement = _focusElement = fragment.Element;
             _anchorOffset = 0;
             _focusOffset = fragment.Text.Length;
-            _dragMode = 3;
-            _dragElement = fragment.Element;
+            granularity = SelectionGranularity.Paragraph;
+            dragAnchor = fragment.Element;
         }
         else
         {
@@ -253,24 +273,22 @@ public sealed class TextSelection
                 {
                     var (ws, we) = TextEditing.WordAt(fragment.Text, offset);
                     _anchorElement = _focusElement = fragment.Element;
-                    _anchorOffset = ws;
-                    _focusOffset = we;
-                    _dragMode = 2;
-                    _dragElement = fragment.Element;
-                    _dragWordStart = ws;
-                    _dragWordEnd = we;
+                    _anchorOffset = dragWordStart = ws;
+                    _focusOffset = dragWordEnd = we;
+                    granularity = SelectionGranularity.Word;
+                    dragAnchor = fragment.Element;
                     break;
                 }
                 case 3:
                     _anchorElement = _focusElement = fragment.Element;
                     _anchorOffset = 0;
                     _focusOffset = fragment.Text.Length;
-                    _dragMode = 3;
+                    granularity = SelectionGranularity.Paragraph;
+                    dragAnchor = fragment.Element;
                     break;
                 default:
                     _anchorElement = _focusElement = fragment.Element;
                     _anchorOffset = _focusOffset = offset;
-                    _dragMode = 1;
                     break;
             }
         }
@@ -279,20 +297,18 @@ public sealed class TextSelection
         EnsureRanges();
         RepaintChanged();
 
-        _dragging = true;
-        _dragPointer = raw.PointerId;
         // 行内格式化：按在段落中的行内元素上时由它捕获（随后的 click 合成到它上面，链接可以点击）；
         // 匿名段落不在元素树中，否则由它的容器捕获
         var capture = pipeline.InlineFormattingEnabled && target.Render is { Kind: BoxKind.Inline } && !target.IsTextNode ? target
             : fragment.Element is AnonymousBlockElement { Parent: { } container } ? container : fragment.Element;
-        _captureElement = capture;
+        _drag = new DragSession(raw.PointerId, capture, granularity, dragAnchor, dragWordStart, dragWordEnd);
         if (capture.IsAttached) _root.Input.SetCapture(raw.PointerId, capture);
     }
 
     /// <summary>指针移动：拖动时把插入点移到指针处的文本位置。</summary>
     internal void PointerMove(in RawPointerEvent raw)
     {
-        if (!_dragging || raw.PointerId != _dragPointer) return;
+        if (_drag is not { } drag || raw.PointerId != drag.PointerId) return;
         if (raw.Device == PointerType.Mouse && raw.Buttons == PointerButtons.None)
         {
             EndDrag();
@@ -306,21 +322,21 @@ public sealed class TextSelection
         int focusOffset = offset;
         Element anchorElement = _anchorElement;
         Element focusElement = fragment.Element;
-        if (_dragMode == 2 && ReferenceEquals(fragment.Element, _dragElement))
+        if (drag.Granularity == SelectionGranularity.Word && ReferenceEquals(fragment.Element, drag.AnchorElement))
         {
             // 双击后拖动：按词扩展（与输入框一致）
-            if (offset < _dragWordStart)
+            if (offset < drag.WordStart)
             {
                 focusElement = anchorElement = fragment.Element;
-                anchorOffset = _dragWordEnd;
+                anchorOffset = drag.WordEnd;
                 focusOffset = TextEditing.WordAt(fragment.Text, offset).Start;
             }
             else
             {
-                focusOffset = Math.Max(_dragWordEnd, TextEditing.WordAt(fragment.Text, Math.Max(0, offset - 1)).End);
+                focusOffset = Math.Max(drag.WordEnd, TextEditing.WordAt(fragment.Text, Math.Max(0, offset - 1)).End);
             }
         }
-        else if (_dragMode == 3 && ReferenceEquals(fragment.Element, _dragElement))
+        else if (drag.Granularity == SelectionGranularity.Paragraph && ReferenceEquals(fragment.Element, drag.AnchorElement))
         {
             // 三击后拖动：整段成为选区
             anchorOffset = 0;
@@ -345,7 +361,7 @@ public sealed class TextSelection
 
     internal void PointerUp(long pointerId)
     {
-        if (_dragging && pointerId == _dragPointer) EndDrag();
+        if (_drag is { } drag && pointerId == drag.PointerId) EndDrag();
     }
 
     internal void OnSubtreeRemoved(Element removed)
@@ -368,13 +384,9 @@ public sealed class TextSelection
 
     void EndDrag()
     {
-        if (_captureElement is not null && _dragPointer != long.MinValue)
-            _root.Input.ReleaseCapture(_dragPointer, _captureElement);
-        _captureElement = null;
-        _dragging = false;
-        _dragPointer = long.MinValue;
-        _dragMode = 0;
-        _dragElement = null;
+        if (_drag is not { } drag) return;
+        _drag = null;
+        _root.Input.ReleaseCapture(drag.PointerId, drag.CaptureElement);
     }
 
     int NextClickCount(in RawPointerEvent raw, Element element)

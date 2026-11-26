@@ -17,12 +17,13 @@ namespace AwAUI.UI;
 /// </summary>
 public sealed class EdgeSwipeGestureRecognizer : GestureRecognizer
 {
+    enum EdgeSwipeStage : byte { Idle, Tracking, Active }
+
     readonly VelocityTracker _tracker = new();
     Point _start;
     PointerType _pointerType = PointerType.Touch;
     EdgeSwipeEdge _edge = EdgeSwipeEdge.Left;
-    bool _pointerDown;
-    bool _began;
+    EdgeSwipeStage _stage;
 
     /// <summary>边缘带宽度（逻辑像素，默认 20）：按下位置距边缘不超过它时进入竞技场。</summary>
     public float EdgeWidth { get; set; } = 20f;
@@ -32,8 +33,7 @@ public sealed class EdgeSwipeGestureRecognizer : GestureRecognizer
 
     /// <summary>只接受主按钮（触摸 / 笔的按下，或鼠标左键）。</summary>
     protected internal override bool AcceptsPointer(in PointerEvent down) =>
-        ((down.Button & PointerButtons.Left) != 0 || down.Button == PointerButtons.None)
-        && TryEdgeOf(down.Position, out _);
+        IsPrimaryPointer(down) && TryEdgeOf(down.Position, out _);
 
     /// <summary>边缘手势是系统返回手势：<c>touch-action</c> 不阻止它入场。</summary>
     internal override bool AllowsTouchAction(CssTouchAction action) => true;
@@ -45,8 +45,7 @@ public sealed class EdgeSwipeGestureRecognizer : GestureRecognizer
     {
         base.Reset();
         _tracker.Reset();
-        _pointerDown = false;
-        _began = false;
+        _stage = EdgeSwipeStage.Idle;
     }
 
     protected internal override void HandleEvent(in PointerEvent e, ArenaEntry entry)
@@ -54,8 +53,7 @@ public sealed class EdgeSwipeGestureRecognizer : GestureRecognizer
         switch (e.Type)
         {
             case "pointerdown":
-                _pointerDown = true;
-                _began = false;
+                _stage = EdgeSwipeStage.Tracking;
                 _start = e.Position;
                 _pointerType = e.PointerType;
                 _tracker.Reset();
@@ -69,10 +67,10 @@ public sealed class EdgeSwipeGestureRecognizer : GestureRecognizer
                 break;
 
             case "pointermove":
-                if (!_pointerDown) break;
+                if (_stage == EdgeSwipeStage.Idle) break;
                 _tracker.AddSample(e.Timestamp, e.Position);
-                if (State is GestureState.Failed or GestureState.Cancelled or GestureState.Ended) break;
-                if (_began)
+                if (IsTerminal) break;
+                if (_stage == EdgeSwipeStage.Active)
                 {
                     State = GestureState.Changed;
                     break;
@@ -82,7 +80,7 @@ public sealed class EdgeSwipeGestureRecognizer : GestureRecognizer
                 float slop = Settings.SlopFor(e.PointerType);
                 if (inward > slop)
                 {
-                    _began = true;
+                    _stage = EdgeSwipeStage.Active;
                     State = GestureState.Began;
                     entry.Accept();
                 }
@@ -95,13 +93,13 @@ public sealed class EdgeSwipeGestureRecognizer : GestureRecognizer
                 break;
 
             case "pointerup":
-                if (!_pointerDown) break;
-                _pointerDown = false;
+                if (_stage == EdgeSwipeStage.Idle) break;
+                bool wasActive = _stage == EdgeSwipeStage.Active;
+                _stage = EdgeSwipeStage.Idle;
                 _tracker.AddSample(e.Timestamp, e.Position);
-                if (!_began || State is GestureState.Failed or GestureState.Cancelled or GestureState.Ended)
+                if (!wasActive || IsTerminal)
                 {
-                    if (State is not (GestureState.Failed or GestureState.Cancelled or GestureState.Ended))
-                        State = GestureState.Failed;
+                    if (!IsTerminal) State = GestureState.Failed;
                     break;
                 }
                 State = GestureState.Ended;
@@ -109,8 +107,7 @@ public sealed class EdgeSwipeGestureRecognizer : GestureRecognizer
                 break;
 
             case "pointercancel":
-                _pointerDown = false;
-                _began = false;
+                _stage = EdgeSwipeStage.Idle;
                 State = GestureState.Cancelled;
                 break;
         }

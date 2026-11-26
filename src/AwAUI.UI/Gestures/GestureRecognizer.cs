@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using AwAUI.Css.Values;
+using AwAUI.Platform;
 
 namespace AwAUI.UI;
 
@@ -95,4 +96,30 @@ public abstract class GestureRecognizer
 
     /// <summary>新的指针序列开始：把状态复位为 <see cref="GestureState.Possible"/>。</summary>
     internal virtual void Reset() => State = GestureState.Possible;
+
+    /// <summary>当前是否处于终态（Failed / Cancelled / Ended）。</summary>
+    internal bool IsTerminal => State is GestureState.Failed or GestureState.Cancelled or GestureState.Ended;
+
+    /// <summary>是否为主按钮按下（触摸 / 笔或鼠标左键）。</summary>
+    internal static bool IsPrimaryPointer(in PointerEvent down) =>
+        (down.Button & PointerButtons.Left) != 0 || down.Button == PointerButtons.None;
+
+    /// <summary>两点距离是否超过容差（<paramref name="maxDistance"/> 为 null 时按 <see cref="GestureSettings.SlopFor"/> 选取）。</summary>
+    internal bool ExceedsSlop(Point from, Point to, float? maxDistance, PointerType type)
+    {
+        float slop = maxDistance ?? Settings.SlopFor(type);
+        var d = to - from;
+        return d.X * d.X + d.Y * d.Y > slop * slop;
+    }
+
+    /// <summary>两点距离是否在给定半径内（含边界）。</summary>
+    internal static bool WithinDistance(Point a, Point b, float distance)
+    {
+        var d = a - b;
+        return d.X * d.X + d.Y * d.Y <= distance * distance;
+    }
+
+    /// <summary>双指手势（捏合 / 旋转）的 <c>touch-action</c> 检查：仅 <c>auto</c>、<c>pinch-zoom</c> 或 <c>manipulation</c> 允许。</summary>
+    internal static bool AllowsTwoPointerTouchAction(CssTouchAction action) =>
+        action == CssTouchAction.Auto || (action & (CssTouchAction.PinchZoom | CssTouchAction.Manipulation)) != 0;
 }

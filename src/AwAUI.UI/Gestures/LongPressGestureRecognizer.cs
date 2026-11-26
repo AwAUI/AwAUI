@@ -15,16 +15,27 @@ namespace AwAUI.UI;
 /// </summary>
 public sealed class LongPressGestureRecognizer : GestureRecognizer
 {
-    IDisposable? _timer;
-    ArenaEntry _entry;
-    Point _start;
-    Point _last;
-    TimeSpan _downTimestamp;
-    TimeSpan _lastTimestamp;
-    PointerType _pointerType = PointerType.Touch;
-    bool _pointerDown;
-    bool _began;
-    bool _activating;
+    sealed class Pressing(Point start, TimeSpan downTimestamp, PointerType pointerType, ArenaEntry entry)
+    {
+        public Point Start { get; } = start;
+        public Point Last { get; set; } = start;
+        public TimeSpan DownTimestamp { get; } = downTimestamp;
+        public TimeSpan LastTimestamp { get; set; } = downTimestamp;
+        public PointerType PointerType { get; } = pointerType;
+        public ArenaEntry Entry { get; } = entry;
+        public IDisposable? Timer { get; set; }
+        public bool Activating { get; set; }
+    }
+
+    sealed class Active(Point last, PointerType pointerType)
+    {
+        public Point Last { get; set; } = last;
+        public PointerType PointerType { get; } = pointerType;
+    }
+
+    internal union PhaseState(Pressing, Active);
+
+    PhaseState _phase;
 
     /// <summary>长按所需时长；null 时取 <see cref="GestureSettings.LongPressDuration"/>。</summary>
     public TimeSpan? Duration { get; set; }
@@ -33,8 +44,7 @@ public sealed class LongPressGestureRecognizer : GestureRecognizer
     public float? MaxDistance { get; set; }
 
     /// <summary>只接受主按钮（触摸 / 笔的按下，或鼠标左键）。</summary>
-    protected internal override bool AcceptsPointer(in PointerEvent down) =>
-        (down.Button & PointerButtons.Left) != 0 || down.Button == PointerButtons.None;
+    protected internal override bool AcceptsPointer(in PointerEvent down) => IsPrimaryPointer(down);
 
     /// <summary>长按与 <c>touch-action</c> 无关（它不是 CSS 默认手势）。</summary>
     internal override bool AllowsTouchAction(CssTouchAction action) => true;
@@ -44,26 +54,23 @@ public sealed class LongPressGestureRecognizer : GestureRecognizer
     {
         if (State == GestureState.Possible) State = GestureState.Began;
         // 因 RequireFailureOf 被推迟到时长之后才获准时，补上已到期的长按
-        if (State == GestureState.Began && _pointerDown && !_began)
+        if (State == GestureState.Began && _phase is Pressing p)
         {
             var duration = Duration ?? Settings.LongPressDuration;
-            if (_lastTimestamp - _downTimestamp >= duration) Activate(_lastTimestamp);
+            if (p.LastTimestamp - p.DownTimestamp >= duration) Activate(p, p.LastTimestamp);
         }
     }
 
     protected internal override void OnRejected(long pointerId)
     {
-        CancelTimer();
-        _pointerDown = false;
+        ClearPhase();
         base.OnRejected(pointerId);
     }
 
     internal override void Reset()
     {
         base.Reset();
-        CancelTimer();
-        _pointerDown = false;
-        _began = false;
+        ClearPhase();
     }
 
     protected internal override void HandleEvent(in PointerEvent e, ArenaEntry entry)
@@ -71,143 +78,149 @@ public sealed class LongPressGestureRecognizer : GestureRecognizer
         switch (e.Type)
         {
             case "pointerdown":
-                _entry = entry;
-                _pointerDown = true;
-                _began = false;
-                _start = _last = e.Position;
-                _downTimestamp = _lastTimestamp = e.Timestamp;
-                _pointerType = e.PointerType;
-                ScheduleTimer();
+                ClearPhase();
+                var pressing = new Pressing(e.Position, e.Timestamp, e.PointerType, entry);
+                _phase = pressing;
+                ScheduleTimer(pressing);
                 break;
 
             case "pointermove":
-                if (!_pointerDown || State is GestureState.Failed or GestureState.Cancelled or GestureState.Ended) break;
-                _last = e.Position;
-                _lastTimestamp = e.Timestamp;
-                if (!_began)
+                if (IsTerminal) break;
+                switch (_phase)
                 {
-                    if (OutsideSlop(e.Position, e.PointerType))
-                    {
-                        Fail(entry);
+                    case Pressing p:
+                        p.Last = e.Position;
+                        p.LastTimestamp = e.Timestamp;
+                        if (ExceedsSlop(p.Start, e.Position, MaxDistance, e.PointerType))
+                        {
+                            Fail(entry);
+                            break;
+                        }
+                        // 没有时钟时的回退：按住够久就在移动事件上开始
+                        MaybeExpire(p, e.Timestamp);
                         break;
-                    }
-                    // 没有时钟时的回退：按住够久就在移动事件上开始
-                    MaybeExpire(e.Timestamp);
-                    break;
+
+                    case Active a:
+                        a.Last = e.Position;
+                        State = GestureState.Changed;
+                        Dispatch(LongPressPhase.Moved, e.Position, a.PointerType, e.Timestamp);
+                        break;
                 }
-                State = GestureState.Changed;
-                Dispatch(LongPressPhase.Moved, e.Position, e.Timestamp);
                 break;
 
             case "pointerup":
-                if (_pointerDown)
+                switch (_phase)
                 {
-                    _last = e.Position;
-                    _lastTimestamp = e.Timestamp;
-                    if (!_began)
-                    {
-                        if (!OutsideSlop(e.Position, e.PointerType)) MaybeExpire(e.Timestamp);
-                        if (!_began) State = GestureState.Failed;
-                    }
-                    if (_began)
-                    {
+                    case Pressing p:
+                        p.Last = e.Position;
+                        p.LastTimestamp = e.Timestamp;
+                        if (!ExceedsSlop(p.Start, e.Position, MaxDistance, e.PointerType))
+                            MaybeExpire(p, e.Timestamp);
+                        if (_phase is Active activated)
+                        {
+                            State = GestureState.Ended;
+                            Dispatch(LongPressPhase.Ended, e.Position, activated.PointerType, e.Timestamp);
+                        }
+                        else
+                        {
+                            State = GestureState.Failed;
+                        }
+                        ClearPhase();
+                        break;
+
+                    case Active a:
                         State = GestureState.Ended;
-                        Dispatch(LongPressPhase.Ended, e.Position, e.Timestamp);
-                    }
+                        Dispatch(LongPressPhase.Ended, e.Position, a.PointerType, e.Timestamp);
+                        _phase = default;
+                        break;
                 }
-                _pointerDown = false;
-                CancelTimer();
                 break;
 
             case "pointercancel":
-                _pointerDown = false;
-                CancelTimer();
-                if (_began) Dispatch(LongPressPhase.Cancelled, _last, e.Timestamp);
+                if (_phase is Active active)
+                    Dispatch(LongPressPhase.Cancelled, active.Last, active.PointerType, e.Timestamp);
+                ClearPhase();
                 State = GestureState.Cancelled;
                 break;
         }
     }
 
-    void ScheduleTimer()
+    void ScheduleTimer(Pressing pressing)
     {
         var clock = Target?.Root?.Clock;
         if (clock is null) return;
-        CancelTimer();
         var duration = Duration ?? Settings.LongPressDuration;
         if (duration < TimeSpan.Zero) duration = TimeSpan.Zero;
-        _timer = clock.Schedule(duration, () =>
+        pressing.Timer = clock.Schedule(duration, () =>
         {
-            _timer = null;
-            if (!_pointerDown) return;
-            Activate(_downTimestamp + duration);
-            if (!_began) CancelTimer();
+            pressing.Timer = null;
+            if (!(_phase is Pressing current && ReferenceEquals(current, pressing))) return;
+            Activate(pressing, pressing.DownTimestamp + duration);
         });
     }
 
-    void CancelTimer()
+    void ClearPhase()
     {
-        _timer?.Dispose();
-        _timer = null;
+        if (_phase is Pressing p)
+        {
+            p.Timer?.Dispose();
+            p.Timer = null;
+        }
+        _phase = default;
     }
 
     /// <summary>没有时钟时的回退：事件时间戳距按下已超过时长则开始。</summary>
-    void MaybeExpire(TimeSpan timestamp)
+    void MaybeExpire(Pressing p, TimeSpan timestamp)
     {
-        if (_began) return;
         var duration = Duration ?? Settings.LongPressDuration;
-        if (timestamp - _downTimestamp < duration) return;
-        Activate(timestamp);
+        if (timestamp - p.DownTimestamp < duration) return;
+        Activate(p, timestamp);
     }
 
-    void Activate(TimeSpan timestamp)
+    void Activate(Pressing p, TimeSpan timestamp)
     {
-        if (_activating || _began || !_pointerDown) return;
-        if (State is GestureState.Failed or GestureState.Cancelled or GestureState.Ended) return;
-        if (OutsideSlop(_last, _pointerType))
+        if (p.Activating || IsTerminal) return;
+        if (!(_phase is Pressing current && ReferenceEquals(current, p))) return;
+        if (ExceedsSlop(p.Start, p.Last, MaxDistance, p.PointerType))
         {
             State = GestureState.Failed;
-            _entry.Reject();
+            ClearPhase();
+            p.Entry.Reject();
             return;
         }
-        _activating = true;
+        p.Activating = true;
         try
         {
-            if (State != GestureState.Began) _entry.Accept();
+            if (State != GestureState.Began) p.Entry.Accept();
             // RequireFailureOf 仍阻止胜出时保持可能（状态不变），等对方失败后再由竞技场裁决
             if (State != GestureState.Began) return;
-            _began = true;
+            p.Timer?.Dispose();
+            p.Timer = null;
+            _phase = new Active(p.Last, p.PointerType);
             State = GestureState.Began;
-            Dispatch(LongPressPhase.Started, _last, timestamp);
+            Dispatch(LongPressPhase.Started, p.Last, p.PointerType, timestamp);
         }
         finally
         {
-            _activating = false;
+            p.Activating = false;
         }
     }
 
     void Fail(ArenaEntry entry)
     {
         State = GestureState.Failed;
-        _pointerDown = false;
-        CancelTimer();
+        ClearPhase();
         entry.Reject();
     }
 
-    bool OutsideSlop(Point position, PointerType type)
-    {
-        float slop = MaxDistance ?? Settings.SlopFor(type);
-        var d = position - _start;
-        return d.X * d.X + d.Y * d.Y > slop * slop;
-    }
-
-    void Dispatch(LongPressPhase phase, Point position, TimeSpan timestamp)
+    void Dispatch(LongPressPhase phase, Point position, PointerType pointerType, TimeSpan timestamp)
     {
         if (Target?.Root is not { } root) return;
         var e = new LongPressEvent
         {
             Position = position,
             Phase = phase,
-            PointerType = _pointerType,
+            PointerType = pointerType,
             Timestamp = timestamp,
         };
         root.Input.DispatchGesture(Target, e, EventKind.LongPress);

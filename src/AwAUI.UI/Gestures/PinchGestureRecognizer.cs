@@ -4,6 +4,14 @@ using AwAUI.Platform;
 
 namespace AwAUI.UI;
 
+/// <summary>双指识别器（<see cref="PinchGestureRecognizer"/> 与 <see cref="RotateGestureRecognizer"/>）共用的三态追踪机。</summary>
+internal enum TwoPointerStage : byte
+{
+    Idle,
+    Tracking,
+    Active,
+}
+
 /// <summary>
 /// 捏合识别器（design/21）：观察同时落在命中路径上的两个指针，两指距离相对初始值变化超过
 /// <see cref="ScaleThreshold"/>（默认 <see cref="GestureSettings.PinchScaleThreshold"/>）后开始，
@@ -15,10 +23,7 @@ namespace AwAUI.UI;
 /// </summary>
 public sealed class PinchGestureRecognizer : GestureRecognizer
 {
-    bool _tracking;
-    bool _began;
-    Point _first;
-    Point _second;
+    TwoPointerStage _stage;
     float _startDistance;
     float _lastScale = 1f;
 
@@ -28,8 +33,7 @@ public sealed class PinchGestureRecognizer : GestureRecognizer
     internal override bool UsesAllPointers => true;
 
     /// <summary><c>touch-action: none</c> 禁止捏合；只有 <c>auto</c>、<c>pinch-zoom</c> 或 <c>manipulation</c> 允许。</summary>
-    internal override bool AllowsTouchAction(CssTouchAction action) =>
-        action == CssTouchAction.Auto || (action & (CssTouchAction.PinchZoom | CssTouchAction.Manipulation)) != 0;
+    internal override bool AllowsTouchAction(CssTouchAction action) => AllowsTwoPointerTouchAction(action);
 
     /// <summary>多指识别器不处理单指针事件。</summary>
     protected internal override void HandleEvent(in PointerEvent e, ArenaEntry entry) { }
@@ -37,8 +41,7 @@ public sealed class PinchGestureRecognizer : GestureRecognizer
     internal override void Reset()
     {
         base.Reset();
-        _tracking = false;
-        _began = false;
+        _stage = TwoPointerStage.Idle;
         _startDistance = 0f;
         _lastScale = 1f;
     }
@@ -48,21 +51,16 @@ public sealed class PinchGestureRecognizer : GestureRecognizer
         switch (e.Type)
         {
             case "pointerdown":
-                if (_tracking) return; // 第三根手指：保持当前两指
-                _tracking = true;
-                _began = false;
-                _first = e.First.Position;
-                _second = e.Second.Position;
-                _startDistance = Distance(_first, _second);
+                if (_stage != TwoPointerStage.Idle) return; // 第三根手指：保持当前两指
+                _stage = TwoPointerStage.Tracking;
+                _startDistance = Distance(e.First.Position, e.Second.Position);
                 _lastScale = 1f;
                 State = GestureState.Possible;
                 break;
 
             case "pointermove":
-                if (!_tracking) return;
-                _first = e.First.Position;
-                _second = e.Second.Position;
-                float distance = Distance(_first, _second);
+                if (_stage == TwoPointerStage.Idle) return;
+                float distance = Distance(e.First.Position, e.Second.Position);
                 if (_startDistance <= 1e-4f)
                 {
                     // 两指从同一点出发：以第一次分开的距离为基准
@@ -70,14 +68,14 @@ public sealed class PinchGestureRecognizer : GestureRecognizer
                     return;
                 }
                 float scale = distance / _startDistance;
-                if (!_began)
+                if (_stage == TwoPointerStage.Tracking)
                 {
                     if (Math.Abs(scale - 1f) < Threshold())
                     {
                         _lastScale = scale;
                         return;
                     }
-                    _began = true;
+                    _stage = TwoPointerStage.Active;
                     _lastScale = scale;
                     State = GestureState.Began;
                     Dispatch(GesturePhase.Started, scale, scale - 1f, e.Focus, e.Changed.PointerType, e.Timestamp);
@@ -90,10 +88,8 @@ public sealed class PinchGestureRecognizer : GestureRecognizer
                 break;
 
             case "pointerup":
-                if (!_tracking) return;
-                _first = e.First.Position;
-                _second = e.Second.Position;
-                if (_began)
+                if (_stage == TwoPointerStage.Idle) return;
+                if (_stage == TwoPointerStage.Active)
                 {
                     State = GestureState.Ended;
                     Dispatch(GesturePhase.Ended, _lastScale, 0f, e.Focus, e.Changed.PointerType, e.Timestamp);
@@ -102,17 +98,13 @@ public sealed class PinchGestureRecognizer : GestureRecognizer
                 {
                     State = GestureState.Failed;
                 }
-                _tracking = false;
-                _began = false;
+                _stage = TwoPointerStage.Idle;
                 break;
 
             case "pointercancel":
-                _first = e.First.Position;
-                _second = e.Second.Position;
-                if (_tracking && _began)
+                if (_stage == TwoPointerStage.Active)
                     Dispatch(GesturePhase.Cancelled, _lastScale, 0f, e.Focus, e.Changed.PointerType, e.Timestamp);
-                _tracking = false;
-                _began = false;
+                _stage = TwoPointerStage.Idle;
                 State = GestureState.Cancelled;
                 break;
         }

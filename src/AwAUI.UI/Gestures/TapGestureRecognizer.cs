@@ -19,8 +19,7 @@ public sealed class TapGestureRecognizer : GestureRecognizer
     public int TapCount { get; set; } = 1;
 
     /// <summary>只接受主按钮（触摸 / 笔的按下，或鼠标左键）。</summary>
-    protected internal override bool AcceptsPointer(in PointerEvent down) =>
-        (down.Button & PointerButtons.Left) != 0 || down.Button == PointerButtons.None;
+    protected internal override bool AcceptsPointer(in PointerEvent down) => IsPrimaryPointer(down);
 
     protected internal override void HandleEvent(in PointerEvent e, ArenaEntry entry)
     {
@@ -32,8 +31,8 @@ public sealed class TapGestureRecognizer : GestureRecognizer
                 break;
 
             case "pointermove":
-                if (State is GestureState.Failed or GestureState.Cancelled or GestureState.Ended) break;
-                if (OutsideSlop(e.Position, e.PointerType))
+                if (IsTerminal) break;
+                if (ExceedsSlop(_start, e.Position, MaxDistance, e.PointerType))
                 {
                     State = GestureState.Failed;
                     entry.Reject();
@@ -42,7 +41,7 @@ public sealed class TapGestureRecognizer : GestureRecognizer
 
             case "pointerup":
                 if (State is not (GestureState.Began or GestureState.Changed)) break;
-                if (OutsideSlop(e.Position, e.PointerType))
+                if (ExceedsSlop(_start, e.Position, MaxDistance, e.PointerType))
                 {
                     State = GestureState.Failed;
                     entry.Reject();
@@ -56,13 +55,6 @@ public sealed class TapGestureRecognizer : GestureRecognizer
                 State = GestureState.Cancelled;
                 break;
         }
-    }
-
-    bool OutsideSlop(Point position, PointerType type)
-    {
-        float slop = MaxDistance ?? Settings.SlopFor(type);
-        var d = position - _start;
-        return d.X * d.X + d.Y * d.Y > slop * slop;
     }
 
     void Dispatch(in PointerEvent e)

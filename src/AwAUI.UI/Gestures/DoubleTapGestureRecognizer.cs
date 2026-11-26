@@ -15,16 +15,30 @@ namespace AwAUI.UI;
 /// </summary>
 public sealed class DoubleTapGestureRecognizer : GestureRecognizer
 {
-    IDisposable? _timer;
-    ArenaEntry _firstEntry;
-    bool _hasFirstEntry;
-    bool _hasFirst;
-    bool _awaitingSecond;
-    bool _pointerDown;
-    Point _downPosition;
-    Point _firstUpPosition;
-    TimeSpan _firstUpTimestamp;
-    PointerType _pointerType = PointerType.Touch;
+    sealed class FirstDown(Point downPosition, PointerType pointerType)
+    {
+        public Point DownPosition { get; } = downPosition;
+        public PointerType PointerType { get; } = pointerType;
+    }
+
+    sealed class WaitingSecond(Point upPosition, TimeSpan upTimestamp, PointerType pointerType, ArenaEntry firstEntry)
+    {
+        public Point UpPosition { get; } = upPosition;
+        public TimeSpan UpTimestamp { get; } = upTimestamp;
+        public PointerType PointerType { get; } = pointerType;
+        public ArenaEntry FirstEntry { get; } = firstEntry;
+        public IDisposable? Timer { get; set; }
+    }
+
+    sealed class SecondDown(Point downPosition, PointerType pointerType)
+    {
+        public Point DownPosition { get; } = downPosition;
+        public PointerType PointerType { get; } = pointerType;
+    }
+
+    internal union PhaseState(FirstDown, WaitingSecond, SecondDown);
+
+    PhaseState _phase;
 
     /// <summary>两次点按的最大间隔；null 时取 <see cref="GestureSettings.DoubleTapInterval"/>。</summary>
     public TimeSpan? Interval { get; set; }
@@ -33,22 +47,23 @@ public sealed class DoubleTapGestureRecognizer : GestureRecognizer
     public float? MaxDistance { get; set; }
 
     /// <summary>只接受主按钮（触摸 / 笔的按下，或鼠标左键）。</summary>
-    protected internal override bool AcceptsPointer(in PointerEvent down) =>
-        (down.Button & PointerButtons.Left) != 0 || down.Button == PointerButtons.None;
+    protected internal override bool AcceptsPointer(in PointerEvent down) => IsPrimaryPointer(down);
 
     internal override void Reset()
     {
         base.Reset();
-        _pointerDown = false;
-        _awaitingSecond = false;
         // 第一次点按的待定状态保留：紧接着的按下可能就是第二次点按
+        if (_phase is not WaitingSecond) _phase = default;
     }
 
     protected internal override void OnRejected(long pointerId)
     {
         // 相邻竞技场（第一次点按）的裁决结果不应打断第二次点按
-        CancelTimer();
-        _hasFirst = false;
+        if (_phase is WaitingSecond w)
+        {
+            w.Timer?.Dispose();
+            _phase = default;
+        }
         base.OnRejected(pointerId);
     }
 
@@ -58,31 +73,26 @@ public sealed class DoubleTapGestureRecognizer : GestureRecognizer
         {
             case "pointerdown":
             {
-                _pointerDown = true;
-                _downPosition = e.Position;
-                _pointerType = e.PointerType;
                 var interval = Interval ?? Settings.DoubleTapInterval;
                 float maxDistance = MaxDistance ?? Settings.DoubleTapDistance;
-                bool second = _hasFirst
-                    && e.Timestamp - _firstUpTimestamp <= interval
-                    && InRange(e.Position, _firstUpPosition, maxDistance);
-                if (second)
+                if (_phase is WaitingSecond waiting)
                 {
-                    _awaitingSecond = true;
-                    _hasFirst = false;
-                    CancelTimer();
-                    // 第一次点按的竞技场仍在延后：释放它，避免残留
-                    if (_hasFirstEntry)
+                    waiting.Timer?.Dispose();
+                    if (e.Timestamp - waiting.UpTimestamp <= interval
+                        && WithinDistance(e.Position, waiting.UpPosition, maxDistance))
                     {
-                        _firstEntry.Release();
-                        _hasFirstEntry = false;
+                        // 第一次点按的竞技场仍在延后：释放它，避免残留
+                        waiting.FirstEntry.Release();
+                        _phase = new SecondDown(e.Position, e.PointerType);
+                    }
+                    else
+                    {
+                        _phase = new FirstDown(e.Position, e.PointerType);
                     }
                 }
                 else
                 {
-                    CancelTimer();
-                    _hasFirst = false;
-                    _awaitingSecond = false;
+                    _phase = new FirstDown(e.Position, e.PointerType);
                 }
                 // 延后裁决：等第二次点按或超时
                 entry.Hold();
@@ -90,112 +100,94 @@ public sealed class DoubleTapGestureRecognizer : GestureRecognizer
             }
 
             case "pointermove":
-                if (!_pointerDown) break;
-                if (!InRange(e.Position, _downPosition, MaxDistance ?? Settings.SlopFor(e.PointerType)))
-                    Fail(entry);
+                if (_phase is FirstDown f)
+                {
+                    if (!WithinDistance(e.Position, f.DownPosition, MaxDistance ?? Settings.SlopFor(e.PointerType)))
+                        Fail(entry);
+                }
+                else if (_phase is SecondDown s)
+                {
+                    if (!WithinDistance(e.Position, s.DownPosition, MaxDistance ?? Settings.SlopFor(e.PointerType)))
+                        Fail(entry);
+                }
                 break;
 
             case "pointerup":
-                if (!_pointerDown) break;
-                _pointerDown = false;
-                if (!InRange(e.Position, _downPosition, MaxDistance ?? Settings.SlopFor(e.PointerType)))
+                switch (_phase)
                 {
-                    Fail(entry);
-                    break;
-                }
-                if (_awaitingSecond)
-                {
-                    _awaitingSecond = false;
-                    _hasFirst = false;
-                    CancelTimer();
-                    entry.Accept();
-                    State = GestureState.Ended;
-                    Dispatch(e);
-                }
-                else
-                {
-                    _hasFirst = true;
-                    _firstUpTimestamp = e.Timestamp;
-                    _firstUpPosition = e.Position;
-                    _pointerType = e.PointerType;
-                    _firstEntry = entry;
-                    _hasFirstEntry = true;
-                    ScheduleTimer();
+                    case SecondDown second:
+                        _phase = default;
+                        if (!WithinDistance(e.Position, second.DownPosition, MaxDistance ?? Settings.SlopFor(e.PointerType)))
+                        {
+                            Fail(entry);
+                            break;
+                        }
+                        entry.Accept();
+                        State = GestureState.Ended;
+                        Dispatch(e, second.PointerType);
+                        break;
+
+                    case FirstDown first:
+                        if (!WithinDistance(e.Position, first.DownPosition, MaxDistance ?? Settings.SlopFor(e.PointerType)))
+                        {
+                            Fail(entry);
+                            break;
+                        }
+                        var waiting = new WaitingSecond(e.Position, e.Timestamp, e.PointerType, entry);
+                        _phase = waiting;
+                        ScheduleTimer(waiting);
+                        break;
                 }
                 break;
 
             case "pointercancel":
-                _pointerDown = false;
-                _hasFirst = false;
-                _awaitingSecond = false;
-                CancelTimer();
-                if (_hasFirstEntry)
+                if (_phase is WaitingSecond w)
                 {
-                    _firstEntry.Reject();
-                    _hasFirstEntry = false;
+                    w.Timer?.Dispose();
+                    w.FirstEntry.Reject();
                 }
+                _phase = default;
                 State = GestureState.Cancelled;
                 break;
         }
     }
 
-    void ScheduleTimer()
+    void ScheduleTimer(WaitingSecond waiting)
     {
         var clock = Target?.Root?.Clock;
         if (clock is null) return;
-        CancelTimer();
         var interval = Interval ?? Settings.DoubleTapInterval;
         if (interval < TimeSpan.Zero) interval = TimeSpan.Zero;
-        _timer = clock.Schedule(interval, () =>
+        waiting.Timer = clock.Schedule(interval, () =>
         {
-            _timer = null;
-            if (!_hasFirst) return;
-            _hasFirst = false;
+            waiting.Timer = null;
+            if (!(_phase is WaitingSecond current && ReferenceEquals(current, waiting))) return;
+            _phase = default;
             State = GestureState.Failed;
-            if (_hasFirstEntry)
-            {
-                var entry = _firstEntry;
-                _hasFirstEntry = false;
-                // 让同一竞技场里的其它识别器（例如要求双击失败的单击）继续裁决
-                entry.Reject();
-            }
+            // 让同一竞技场里的其它识别器（例如要求双击失败的单击）继续裁决
+            waiting.FirstEntry.Reject();
         });
-    }
-
-    void CancelTimer()
-    {
-        _timer?.Dispose();
-        _timer = null;
     }
 
     void Fail(ArenaEntry entry)
     {
         State = GestureState.Failed;
-        _pointerDown = false;
-        _hasFirst = false;
-        _awaitingSecond = false;
-        CancelTimer();
-        if (_hasFirstEntry)
+        if (_phase is WaitingSecond w)
         {
-            _firstEntry.Reject();
-            _hasFirstEntry = false;
+            w.Timer?.Dispose();
+            w.FirstEntry.Reject();
         }
+        _phase = default;
         entry.Reject();
     }
 
-    static bool InRange(Point a, Point b, float distance)
-    {
-        var d = a - b;
-        return d.X * d.X + d.Y * d.Y <= distance * distance;
-    }
-
-    void Dispatch(in PointerEvent e)
+    void Dispatch(in PointerEvent e, PointerType pointerType)
     {
         if (Target?.Root is not { } root) return;
         var tap = new DoubleTapEvent
         {
             Position = e.Position,
-            PointerType = _pointerType,
+            PointerType = pointerType,
             Timestamp = e.Timestamp,
         };
         root.Input.DispatchGesture(Target, tap, EventKind.DoubleTap);
