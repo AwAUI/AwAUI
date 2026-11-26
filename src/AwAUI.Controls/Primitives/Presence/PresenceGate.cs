@@ -12,12 +12,25 @@ namespace AwAUI.Controls.Primitives;
 /// </summary>
 public sealed partial class PresenceGate : Component
 {
+    sealed class ExitWatch
+    {
+        public ExitWatch(UIRoot root, UIClock clock, List<Element> targets, HashSet<CssPendingMotion> motion)
+        {
+            Root = root;
+            Clock = clock;
+            Targets = targets;
+            Motion = motion;
+        }
+
+        public readonly UIRoot Root;
+        public readonly UIClock Clock;
+        public readonly List<Element> Targets;
+        public HashSet<CssPendingMotion> Motion;
+        public IDisposable? Deadline;
+    }
+
     Presence? _presence;
-    UIRoot? _exitRoot;
-    UIClock? _exitClock;
-    List<Element>? _exitTargets;
-    HashSet<CssPendingMotion>? _motion;
-    IDisposable? _deadline;
+    ExitWatch? _exit;
 
     public bool Present { get; set; }
 
@@ -40,7 +53,7 @@ public sealed partial class PresenceGate : Component
             if (Present) _presence.SetPresent(true, default, TimeSpan.Zero);
             else _presence.FinishExit();
         }
-        else if (_presence.State == PresenceState.Mounted && _exitRoot is null)
+        else if (_presence.State == PresenceState.Mounted && _exit is null)
         {
             // Capture the live elements and their motion before the closed styles are resolved.
             var targets = new List<Element>();
@@ -52,10 +65,7 @@ public sealed partial class PresenceGate : Component
             if (targets.Count == 0) _presence.FinishExit();
             else
             {
-                _exitRoot = root;
-                _exitClock = clock;
-                _exitTargets = targets;
-                _motion = new HashSet<CssPendingMotion>(PendingMotion(pipeline));
+                _exit = new ExitWatch(root, clock, targets, new HashSet<CssPendingMotion>(PendingMotion(pipeline, targets)));
                 root.LayoutCompleted += ObserveExit;
             }
         }
@@ -76,17 +86,17 @@ public sealed partial class PresenceGate : Component
         }
     }
 
-    IEnumerable<CssPendingMotion> PendingMotion(RenderPipeline pipeline)
+    static IEnumerable<CssPendingMotion> PendingMotion(RenderPipeline pipeline, List<Element> targets)
     {
-        foreach (var target in _exitTargets!)
+        foreach (var target in targets)
             if (target.IsRendered && pipeline.GetAnimationState(target) is { } state)
                 foreach (var motion in state.PendingFiniteMotion) yield return motion;
     }
 
     void ObserveExit(UIRoot root)
     {
-        if (_exitTargets is not { } targets) return;
-        if (root.Pipeline is not RenderPipeline pipeline || root.Clock is not { } clock || !ReferenceEquals(clock, _exitClock))
+        if (_exit is not { } exit) return;
+        if (root.Pipeline is not RenderPipeline pipeline || root.Clock is not { } clock || !ReferenceEquals(clock, exit.Clock))
         {
             CompleteExit();
             return;
@@ -100,7 +110,7 @@ public sealed partial class PresenceGate : Component
         }
 
         // Focus and positioning callbacks can request another style pass in this frame.
-        foreach (var target in targets)
+        foreach (var target in exit.Targets)
         {
             if (!ReferenceEquals(target.Root, root)) continue;
             for (Element? e = target; e is not null; e = e.Parent)
@@ -116,18 +126,18 @@ public sealed partial class PresenceGate : Component
             var exits = new HashSet<CssPendingMotion>();
             var now = clock.Now;
             double longest = 0;
-            foreach (var motion in PendingMotion(pipeline))
+            foreach (var motion in PendingMotion(pipeline, exit.Targets))
             {
-                if (_motion!.Contains(motion)) continue;
+                if (exit.Motion.Contains(motion)) continue;
                 exits.Add(motion);
                 longest = Math.Max(longest, motion.EndTime - now.TotalSeconds);
             }
             if (exits.Count != 0)
             {
-                _motion = exits;
+                exit.Motion = exits;
                 var duration = longest >= TimeSpan.MaxValue.TotalSeconds ? TimeSpan.MaxValue : TimeSpan.FromSeconds(longest);
                 _presence.SuspendExit(duration, now);
-                ScheduleDeadline(clock, exits);
+                ScheduleDeadline(exit, exits);
                 return;
             }
         }
@@ -135,26 +145,26 @@ public sealed partial class PresenceGate : Component
         {
             // Settled and cancelled instances disappear from the runtime's pending set.
             // Matching by identity also ignores replacements and events from descendants.
-            foreach (var motion in PendingMotion(pipeline))
-                if (_motion!.Contains(motion)) return;
+            foreach (var motion in PendingMotion(pipeline, exit.Targets))
+                if (exit.Motion.Contains(motion)) return;
         }
         CompleteExit();
     }
 
-    void ScheduleDeadline(UIClock clock, HashSet<CssPendingMotion> exits)
+    void ScheduleDeadline(ExitWatch exit, HashSet<CssPendingMotion> exits)
     {
-        var remaining = _presence!.Deadline - clock.Now;
+        var remaining = _presence!.Deadline - exit.Clock.Now;
         if (remaining <= TimeSpan.Zero)
         {
             // Let the pipeline sample the final frame and dispatch its events before removing the targets.
             Invalidate();
             return;
         }
-        _deadline = clock.Schedule(remaining, () =>
+        exit.Deadline = exit.Clock.Schedule(remaining, () =>
         {
             // A system clock callback may already have been posted when an exit is cancelled.
-            if (!ReferenceEquals(_motion, exits)) return;
-            ScheduleDeadline(clock, exits);
+            if (!ReferenceEquals(_exit, exit) || !ReferenceEquals(exit.Motion, exits)) return;
+            ScheduleDeadline(exit, exits);
         });
     }
 
@@ -167,13 +177,10 @@ public sealed partial class PresenceGate : Component
 
     void StopWatchingExit()
     {
-        if (_exitRoot is { } root) root.LayoutCompleted -= ObserveExit;
-        _exitRoot = null;
-        _exitClock = null;
-        _exitTargets = null;
-        _motion = null;
-        _deadline?.Dispose();
-        _deadline = null;
+        if (_exit is not { } exit) return;
+        _exit = null;
+        exit.Root.LayoutCompleted -= ObserveExit;
+        exit.Deadline?.Dispose();
     }
 
     protected override void OnUnmount()

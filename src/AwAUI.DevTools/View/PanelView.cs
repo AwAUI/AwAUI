@@ -205,8 +205,7 @@ internal sealed class TreeView : Component
 {
     readonly InspectorModel _m;
     readonly PanelRefs _refs;
-    float _dragStartY, _dragStartScroll;
-    bool _dragging;
+    PointerDragSession<float> _drag;
 
     public TreeView(InspectorModel m, PanelRefs refs)
     {
@@ -381,22 +380,16 @@ internal sealed class TreeView : Component
                     Style = "top:" + Px(top) + ";height:" + Px(thumb),
                     OnPointerDown = e =>
                     {
-                        _dragging = true;
-                        _dragStartY = e.Position.Y;
-                        _dragStartScroll = _m.TreeScrollTop;
-                        e.CurrentTarget?.SetPointerCapture(e.PointerId);
+                        if (e.CurrentTarget is { } target) _drag.Begin(target, e, _m.TreeScrollTop);
                     },
                     OnPointerMove = e =>
                     {
-                        if (!_dragging) return;
+                        if (!_drag.IsActiveFor(e)) return;
                         float track = Math.Max(1, _m.TreeViewportHeight - thumb);
-                        _m.ScrollTreeTo(_dragStartScroll + (e.Position.Y - _dragStartY) / track * _m.MaxTreeScroll);
+                        _m.ScrollTreeTo(_drag.State + (e.Position.Y - _drag.StartPosition.Y) / track * _m.MaxTreeScroll);
                     },
-                    OnPointerUp = e =>
-                    {
-                        _dragging = false;
-                        e.CurrentTarget?.ReleasePointerCapture(e.PointerId);
-                    },
+                    OnPointerUp = e => _drag.EndIfMatches(e),
+                    OnPointerCancel = _ => _drag.End(),
                 },
             ],
         };

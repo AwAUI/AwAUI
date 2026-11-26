@@ -54,11 +54,16 @@ public readonly struct PresenceStyle
 /// </summary>
 public sealed class Presence
 {
+    sealed class ExitTracker
+    {
+        public string? AnimationName;
+        public int PendingTransitions;
+        public bool WaitingAnimation;
+        public TimeSpan Deadline;
+    }
+
     string _prevAnimationName = "none";
-    string? _currentAnimationName;
-    int _pendingTransitions;
-    bool _waitingAnimation;
-    TimeSpan _deadline;
+    ExitTracker? _exit;
 
     public Presence(bool present) => State = present ? PresenceState.Mounted : PresenceState.Unmounted;
 
@@ -77,7 +82,7 @@ public sealed class Presence
     public TimeSpan FallbackTimeout { get; set; } = TimeSpan.FromSeconds(2);
 
     /// <summary>挂起的截止时间（仅在 <see cref="PresenceState.UnmountSuspended"/> 时有意义）。</summary>
-    public TimeSpan Deadline => _deadline;
+    public TimeSpan Deadline => _exit?.Deadline ?? TimeSpan.Zero;
 
     /// <summary>
     /// 内容渲染后（或 <c>animationstart</c> 时）记录当前的 <c>animation-name</c>：退出时据此判断动画名是否变化（Radix 的 <c>prevAnimationNameRef</c>）。
@@ -93,8 +98,7 @@ public sealed class Presence
         {
             // 与 Radix 相同：打开后的动画名作为「之前的动画名」，关闭时动画名变化才算有退出动画
             _prevAnimationName = Normalize(style.AnimationName);
-            _pendingTransitions = 0;
-            _waitingAnimation = false;
+            _exit = null;
             Transition(PresenceState.Mounted);
             return;
         }
@@ -107,53 +111,58 @@ public sealed class Presence
             Transition(PresenceState.Unmounted);
             return;
         }
-        _currentAnimationName = current;
-        _waitingAnimation = animating;
-        _pendingTransitions = transitioning ? style.RunningTransitions : 0;
         TimeSpan longest = TimeSpan.Zero;
         if (animating && style.AnimationDuration > longest) longest = style.AnimationDuration;
         if (transitioning && style.TransitionDuration > longest) longest = style.TransitionDuration;
-        SuspendExit(longest, now);
+        SuspendExit(longest, now, current, animating, transitioning ? style.RunningTransitions : 0);
     }
 
     // The component tracks the actual runtime instances as a group, including multiple animations.
-    internal void SuspendExit(TimeSpan longest, TimeSpan now)
+    internal void SuspendExit(TimeSpan longest, TimeSpan now) => SuspendExit(longest, now, null, false, 0);
+
+    void SuspendExit(TimeSpan longest, TimeSpan now, string? animationName, bool waitingAnimation, int pendingTransitions)
     {
         // 时长来自样式（可能极大）：饱和相加，不溢出
-        _deadline = longest > TimeSpan.Zero ? SaturatingAdd(SaturatingAdd(now, longest), EndEventGrace) : SaturatingAdd(now, FallbackTimeout);
+        var deadline = longest > TimeSpan.Zero ? SaturatingAdd(SaturatingAdd(now, longest), EndEventGrace) : SaturatingAdd(now, FallbackTimeout);
+        _exit = new ExitTracker
+        {
+            AnimationName = animationName,
+            WaitingAnimation = waitingAnimation,
+            PendingTransitions = pendingTransitions,
+            Deadline = deadline,
+        };
         Transition(PresenceState.UnmountSuspended);
     }
 
     /// <summary><c>animationend</c> / <c>animationcancel</c>（目标是内容根元素时）。</summary>
     public void OnAnimationEnd(string? animationName)
     {
-        if (State != PresenceState.UnmountSuspended || !_waitingAnimation) return;
+        if (_exit is not { WaitingAnimation: true } exit) return;
         var name = animationName ?? "";
-        if (!ContainsName(_currentAnimationName, name)) return;
-        _waitingAnimation = false;
-        if (_pendingTransitions == 0) FinishExit();
+        if (!ContainsName(exit.AnimationName, name)) return;
+        exit.WaitingAnimation = false;
+        if (exit.PendingTransitions == 0) FinishExit();
     }
 
     /// <summary><c>transitionend</c> / <c>transitioncancel</c>（目标是内容根元素时）。</summary>
     public void OnTransitionEnd()
     {
-        if (State != PresenceState.UnmountSuspended || _pendingTransitions == 0) return;
-        _pendingTransitions--;
-        if (_pendingTransitions == 0 && !_waitingAnimation) FinishExit();
+        if (_exit is not { PendingTransitions: > 0 } exit) return;
+        exit.PendingTransitions--;
+        if (exit.PendingTransitions == 0 && !exit.WaitingAnimation) FinishExit();
     }
 
     /// <summary>推进时间：挂起超过截止时间时卸载。返回是否因此卸载。</summary>
     public bool Tick(TimeSpan now)
     {
-        if (State != PresenceState.UnmountSuspended || now < _deadline) return false;
+        if (_exit is not { } exit || now < exit.Deadline) return false;
         FinishExit();
         return true;
     }
 
     internal void FinishExit()
     {
-        _pendingTransitions = 0;
-        _waitingAnimation = false;
+        _exit = null;
         Transition(PresenceState.Unmounted);
     }
 

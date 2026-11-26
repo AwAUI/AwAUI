@@ -113,11 +113,7 @@ public sealed partial class DrawerContent : Component
     readonly State<float> _offset = new(0f);
 
     OpenableShared? _shared;
-    Element? _captureTarget;
-    long _pointerId = -1;
-    float _startX;
-    float _startY;
-    TimeSpan _startTime;
+    PointerDragSession<TimeSpan> _drag;
 
     public DrawerSide Side { get; set; } = DrawerSide.Bottom;
     /// <summary>Allows a pointer drag along the closing axis to move and dismiss the drawer.</summary>
@@ -216,17 +212,14 @@ public sealed partial class DrawerContent : Component
 
     protected override void OnMount()
     {
-        _pointerId = -1;
-        _captureTarget = null;
+        _drag.End();
         if (_dragging.Peek()) _dragging.Value = false;
         if (_offset.Peek() != 0f) _offset.Value = 0f;
     }
 
     protected override void OnUnmount()
     {
-        if (_pointerId >= 0 && _captureTarget is { } target) target.ReleasePointerCapture(_pointerId);
-        _pointerId = -1;
-        _captureTarget = null;
+        _drag.End();
     }
 
     void HandlePointerDown(PointerEvent e)
@@ -237,36 +230,28 @@ public sealed partial class DrawerContent : Component
         for (var target = e.Target; target is not null && !ReferenceEquals(target, host); target = target.Parent)
             if (target.IsFocusable) return;
 
-        _pointerId = e.PointerId;
-        _captureTarget = host;
-        _startX = e.Position.X;
-        _startY = e.Position.Y;
-        _startTime = e.Timestamp;
+        _drag.Begin(host, e, e.Timestamp);
         _offset.Value = 0f;
         _dragging.Value = true;
-        host.SetPointerCapture(e.PointerId);
     }
 
     void HandlePointerMove(PointerEvent e)
     {
-        if (e.PointerId != _pointerId || !_dragging.Peek()) return;
+        if (!_drag.IsActiveFor(e) || !_dragging.Peek()) return;
         float along = Along(e.Position);
         _offset.Value = Math.Max(0f, along);
     }
 
     void HandlePointerUp(PointerEvent e)
     {
-        if (e.PointerId != _pointerId) return;
-        _pointerId = -1;
-        if (_captureTarget is { } capture) capture.ReleasePointerCapture(e.PointerId);
-        _captureTarget = null;
+        if (!_drag.EndIfMatches(e, out var startTime)) return;
         bool wasDragging = _dragging.Peek();
         float along = _offset.Peek();
         _dragging.Value = false;
         _offset.Value = 0f;
         if (!wasDragging || along <= 0f || _shared is null) return;
 
-        double elapsedMs = Math.Max(1d, (e.Timestamp - _startTime).TotalMilliseconds);
+        double elapsedMs = Math.Max(1d, (e.Timestamp - startTime).TotalMilliseconds);
         float size = Side switch
         {
             DrawerSide.Top or DrawerSide.Bottom => (e.CurrentTarget as Element)?.GetBoundingClientRect().Height ?? 0f,
@@ -279,20 +264,17 @@ public sealed partial class DrawerContent : Component
 
     void HandlePointerCancel(PointerEvent e)
     {
-        if (e.PointerId != _pointerId) return;
-        _pointerId = -1;
-        if (_captureTarget is { } capture) capture.ReleasePointerCapture(e.PointerId);
-        _captureTarget = null;
+        if (!_drag.EndIfMatches(e)) return;
         _dragging.Value = false;
         _offset.Value = 0f;
     }
 
     float Along(Point position) => Side switch
     {
-        DrawerSide.Top => _startY - position.Y,
-        DrawerSide.Bottom => position.Y - _startY,
-        DrawerSide.Left or DrawerSide.InlineStart => _startX - position.X,
-        _ => position.X - _startX,
+        DrawerSide.Top => _drag.StartPosition.Y - position.Y,
+        DrawerSide.Bottom => position.Y - _drag.StartPosition.Y,
+        DrawerSide.Left or DrawerSide.InlineStart => _drag.StartPosition.X - position.X,
+        _ => position.X - _drag.StartPosition.X,
     };
 
     static string SideName(DrawerSide side) => side switch

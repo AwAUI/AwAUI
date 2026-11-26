@@ -20,10 +20,7 @@ public sealed partial class ResizableSplit : Control
     readonly ControllableState<double> _position = new();
     readonly Ref<Element> _container = new();
     readonly Ref<Element> _bar = new();
-    bool _dragging;
-    long _pointerId;
-    Point _startPointer;
-    double _startFraction;
+    PointerDragSession<double> _drag;
 
     /// <summary>Class name applied to the container in addition to the caller's classes.</summary>
     public string BaseClass { get; set; } = "aw-resizable-split";
@@ -68,8 +65,8 @@ public sealed partial class ResizableSplit : Control
             Ref = _bar,
             OnPointerDown = e => OnPointerDown(e, horizontal),
             OnPointerMove = e => OnPointerMove(e, horizontal),
-            OnPointerUp = OnPointerUp,
-            OnPointerCancel = _ => EndDrag(),
+            OnPointerUp = e => _drag.EndIfMatches(e),
+            OnPointerCancel = _ => _drag.End(),
             OnKeyDown = e => OnKeyDown(e, horizontal),
         };
         bar.Attributes["part"] = "splitter";
@@ -100,33 +97,18 @@ public sealed partial class ResizableSplit : Control
         if (!IsEnabled || e.DefaultPrevented || e.Button != PointerButtons.Left
             || e.CurrentTarget is not { IsDisabled: false } bar) return;
         e.PreventDefault();
-        bar.SetPointerCapture(e.PointerId);
-        _dragging = true;
-        _pointerId = e.PointerId;
-        _startPointer = e.Position;
-        _startFraction = _position.Value;
+        _drag.Begin(bar, e, _position.Value);
     }
 
     void OnPointerMove(PointerEvent e, bool horizontal)
     {
-        if (!_dragging || e.PointerId != _pointerId || _container.Current is not { } container) return;
+        if (!_drag.IsActiveFor(e) || _container.Current is not { } container) return;
         var rect = container.BoundingRect;
         float extent = horizontal ? rect.Width : rect.Height;
         if (!(extent > 0)) return;
-        float delta = (horizontal ? e.Position.X - _startPointer.X : e.Position.Y - _startPointer.Y) / extent;
-        _position.Set(Clamp(_startFraction + delta, horizontal));
-    }
-
-    void OnPointerUp(PointerEvent e)
-    {
-        if (e.PointerId == _pointerId) EndDrag();
-    }
-
-    void EndDrag()
-    {
-        if (!_dragging) return;
-        _dragging = false;
-        _bar.Current?.ReleasePointerCapture(_pointerId);
+        var start = _drag.StartPosition;
+        float delta = (horizontal ? e.Position.X - start.X : e.Position.Y - start.Y) / extent;
+        _position.Set(Clamp(_drag.State + delta, horizontal));
     }
 
     void OnKeyDown(KeyEvent e, bool horizontal)

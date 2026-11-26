@@ -24,10 +24,7 @@ public sealed partial class Carousel : Control
     readonly Ref<Element> _track = new();
     readonly List<Ref<Element>> _indicators = new();
     readonly string _baseId = PrimitiveIds.Next("carousel");
-    bool _dragging;
-    long _pointerId;
-    Point _dragStart;
-    float _dragDelta;
+    PointerDragSession<float> _drag;
     bool _focusIndicator;
 
     protected override string GlobalStyleSheet => CarouselStyles.StyleSheet;
@@ -187,44 +184,43 @@ public sealed partial class Carousel : Control
         if (!IsEnabled || e.DefaultPrevented || e.Button != PointerButtons.Left
             || e.CurrentTarget is not { IsDisabled: false } viewport) return;
         e.PreventDefault();
-        viewport.SetPointerCapture(e.PointerId);
-        _dragging = true;
-        _pointerId = e.PointerId;
-        _dragStart = e.Position;
-        _dragDelta = 0;
+        _drag.Begin(viewport, e, 0f);
     }
 
     void OnPointerMove(PointerEvent e)
     {
-        if (!_dragging || e.PointerId != _pointerId || _viewport.Current is not { } viewport
+        if (!_drag.IsActiveFor(e) || _viewport.Current is not { } viewport
             || _track.Current is not { } track) return;
-        _dragDelta = e.Position.X - _dragStart.X;
+        float delta = e.Position.X - _drag.StartPosition.X;
+        _drag.State = delta;
         float width = viewport.BoundingRect.Width;
         if (!(width > 0)) return;
         int index = _selected.Value;
         track.SetStyleOverride("transition", "none");
-        track.SetStyleOverride("transform", FormattableString.Invariant($"translateX({(-index * width + _dragDelta).ToString("R", CultureInfo.InvariantCulture)}px)"));
+        track.SetStyleOverride("transform", FormattableString.Invariant($"translateX({(-index * width + delta).ToString("R", CultureInfo.InvariantCulture)}px)"));
     }
 
     void OnPointerUp(PointerEvent e)
     {
-        if (e.PointerId == _pointerId) EndDrag(_selected.Value, cancel: false);
+        if (_drag.EndIfMatches(e, out float delta)) FinishDrag(_selected.Value, delta, cancel: false);
     }
 
     void EndDrag(int index, bool cancel)
     {
-        if (!_dragging) return;
-        _dragging = false;
-        _viewport.Current?.ReleasePointerCapture(_pointerId);
+        if (_drag.End(out float delta)) FinishDrag(index, delta, cancel);
+    }
+
+    void FinishDrag(int index, float delta, bool cancel)
+    {
         _track.Current?.SetStyleOverride("transition", null);
         _track.Current?.SetStyleOverride("transform", null);
-        if (cancel || _dragDelta == 0) return;
+        if (cancel || delta == 0) return;
         float width = _viewport.Current?.BoundingRect.Width ?? 0;
         if (!(width > 0)) return;
         int count = Children?.Count ?? 0;
         if (count <= 1) return;
-        if (Math.Abs(_dragDelta) >= width / 5)
-            MoveTo(index, count, _dragDelta < 0 ? 1 : -1);
+        if (Math.Abs(delta) >= width / 5)
+            MoveTo(index, count, delta < 0 ? 1 : -1);
     }
 
     void OnIndicatorKeyDown(KeyEvent e, int index, int count)

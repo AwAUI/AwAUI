@@ -189,14 +189,10 @@ public sealed partial class ResizableHandle : Component
         "aria-[orientation=horizontal]:after:-translate-y-1/2";
 
     readonly Ref<Element> _element = new();
-    Element? _captureElement;
-    bool _dragging;
+    PointerDragSession<double[]> _drag;
     bool _hasLastDown;
-    long _pointerId;
     double _lastDownMs;
     Point _lastDownPosition;
-    Point _startPosition;
-    double[] _startSizes = [];
 
     public bool WithHandle { get; set; }
     public bool Disabled { get; set; }
@@ -253,8 +249,8 @@ public sealed partial class ResizableHandle : Component
         {
             node.OnPointerDown = EventComposition.Chain(node.OnPointerDown, e => PointerDown(scope, e, horizontal));
             node.OnPointerMove = EventComposition.Chain(node.OnPointerMove, e => PointerMove(scope, e, horizontal));
-            node.OnPointerUp = EventComposition.Chain(node.OnPointerUp, PointerUp);
-            node.OnPointerCancel = EventComposition.Chain(node.OnPointerCancel, _ => EndDrag());
+            node.OnPointerUp = EventComposition.Chain(node.OnPointerUp, e => _drag.EndIfMatches(e));
+            node.OnPointerCancel = EventComposition.Chain(node.OnPointerCancel, _ => _drag.End());
             node.OnKeyDown = EventComposition.Chain(node.OnKeyDown, e => KeyDown(scope, e, horizontal));
         }
         return node;
@@ -278,39 +274,23 @@ public sealed partial class ResizableHandle : Component
         }
 
         if (e.CurrentTarget is not { IsDisabled: false } handle) return;
-        handle.SetPointerCapture(e.PointerId);
-        _captureElement = handle;
-        _dragging = true;
-        _pointerId = e.PointerId;
-        _startPosition = e.Position;
-        _startSizes = (double[])scope.Sizes.Clone();
+        _drag.Begin(handle, e, (double[])scope.Sizes.Clone());
         _ = horizontal;
     }
 
     void PointerMove(ResizableScope scope, PointerEvent e, bool horizontal)
     {
-        if (!_dragging || e.PointerId != _pointerId || scope.GroupElement is not { } group) return;
-        if (_startSizes.Length < 2 || BoundaryIndex < 0 || BoundaryIndex + 1 >= _startSizes.Length) return;
+        if (!_drag.IsActiveFor(e) || scope.GroupElement is not { } group) return;
+        var startSizes = _drag.State;
+        if (startSizes.Length < 2 || BoundaryIndex < 0 || BoundaryIndex + 1 >= startSizes.Length) return;
         var rect = group.BoundingRect;
         double extent = horizontal ? rect.Width : rect.Height;
         if (!(extent > 0)) return;
-        double delta = horizontal ? e.Position.X - _startPosition.X : e.Position.Y - _startPosition.Y;
+        var start = _drag.StartPosition;
+        double delta = horizontal ? e.Position.X - start.X : e.Position.Y - start.Y;
         if (horizontal && scope.IsRtl(group)) delta = -delta;
-        double desired = _startSizes[BoundaryIndex] + delta / extent * 100;
+        double desired = startSizes[BoundaryIndex] + delta / extent * 100;
         ApplyBoundary(scope, BoundaryIndex, desired);
-    }
-
-    void PointerUp(PointerEvent e)
-    {
-        if (e.PointerId == _pointerId) EndDrag();
-    }
-
-    void EndDrag()
-    {
-        if (!_dragging) return;
-        _dragging = false;
-        _captureElement?.ReleasePointerCapture(_pointerId);
-        _captureElement = null;
     }
 
     void KeyDown(ResizableScope scope, KeyEvent e, bool horizontal)
