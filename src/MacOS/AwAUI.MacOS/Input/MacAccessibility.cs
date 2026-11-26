@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AwAUI.Platform;
 
 namespace AwAUI.MacOS;
@@ -24,56 +26,80 @@ internal enum MacAccessibilityNotification
     AnnouncementRequested,
 }
 
-/// <summary>平台无关的 AX 值种类。</summary>
-internal enum MacAccessibilityValueKind
-{
-    /// <summary>没有值。</summary>
-    None,
-
-    /// <summary>文本值。</summary>
-    Text,
-
-    /// <summary>数值（滑块、进度条、数值框）。</summary>
-    Number,
-
-    /// <summary>布尔值（复选框、单选、开关）。</summary>
-    Boolean,
-}
-
 /// <summary>
-/// 格式化后的 AX 值：平台桥据此选择 NSString / NSNumber。纯数据，便于单元测试。
+/// 格式化后的 AX 值（零装箱自定义 C# 15 Union）：平台桥据此选择 NSString / NSNumber。<c>default</c>（<see cref="None"/>）表示无值。
 /// </summary>
+[Union]
 internal readonly struct MacAccessibilityValue
 {
-    MacAccessibilityValue(MacAccessibilityValueKind kind, string? text, double number, bool boolean)
+    [StructLayout(LayoutKind.Explicit)]
+    struct ScalarPayload
     {
-        Kind = kind;
-        Text = text;
-        Number = number;
-        Boolean = boolean;
+        [FieldOffset(0)] public double Number;
+        [FieldOffset(0)] public bool Boolean;
     }
 
-    public MacAccessibilityValueKind Kind { get; }
+    const byte TagText = 1;
+    const byte TagNumber = 2;
+    const byte TagBoolean = 3;
 
-    /// <summary>文本值（<see cref="MacAccessibilityValueKind.Text"/> 时）。</summary>
-    public string? Text { get; }
+    readonly string? _text;
+    readonly ScalarPayload _scalar;
+    readonly byte _tag;
 
-    /// <summary>数值（<see cref="MacAccessibilityValueKind.Number"/> 时）。</summary>
-    public double Number { get; }
+    public MacAccessibilityValue(string text)
+    {
+        _tag = TagText;
+        _text = text ?? "";
+        _scalar = default;
+    }
 
-    /// <summary>布尔值（<see cref="MacAccessibilityValueKind.Boolean"/> 时）。</summary>
-    public bool Boolean { get; }
+    public MacAccessibilityValue(double number)
+    {
+        _tag = TagNumber;
+        _text = null;
+        _scalar = new ScalarPayload { Number = number };
+    }
 
-    public static MacAccessibilityValue None => new(MacAccessibilityValueKind.None, null, 0, false);
+    public MacAccessibilityValue(bool value)
+    {
+        _tag = TagBoolean;
+        _text = null;
+        _scalar = new ScalarPayload { Boolean = value };
+    }
 
-    public static MacAccessibilityValue FromText(string text) =>
-        new(MacAccessibilityValueKind.Text, text ?? "", 0, false);
+    public static MacAccessibilityValue None => default;
 
-    public static MacAccessibilityValue FromNumber(double number) =>
-        new(MacAccessibilityValueKind.Number, null, number, false);
+    public bool HasValue => _tag != 0;
 
-    public static MacAccessibilityValue FromBoolean(bool value) =>
-        new(MacAccessibilityValueKind.Boolean, null, 0, value);
+    public object? Value => _tag switch
+    {
+        TagText => _text,
+        TagNumber => _scalar.Number,
+        TagBoolean => _scalar.Boolean,
+        _ => null,
+    };
+
+    public bool TryGetValue(out string value)
+    {
+        if (_tag == TagText) { value = _text!; return true; }
+        value = "";
+        return false;
+    }
+
+    public bool TryGetValue(out double value)
+    {
+        if (_tag == TagNumber) { value = _scalar.Number; return true; }
+        value = 0;
+        return false;
+    }
+
+    public bool TryGetValue(out bool value)
+    {
+        if (_tag == TagBoolean) { value = _scalar.Boolean; return true; }
+        value = false;
+        return false;
+    }
 }
 
 /// <summary>Cocoa 屏幕坐标中的矩形（原点在主显示器左下，y 向上）。</summary>
@@ -366,19 +392,19 @@ internal static class MacAccessibility
 
         if (IsCheckable(role))
         {
-            if (ContainsState(states, "mixed")) return MacAccessibilityValue.FromText("mixed");
-            return MacAccessibilityValue.FromBoolean(ContainsState(states, "checked"));
+            if (ContainsState(states, "mixed")) return "mixed";
+            return ContainsState(states, "checked");
         }
 
         if (IsNumeric(role))
         {
             if (hasText && double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number))
-                return MacAccessibilityValue.FromNumber(number);
-            return hasText ? MacAccessibilityValue.FromText(value!) : MacAccessibilityValue.None;
+                return number;
+            return hasText ? value! : MacAccessibilityValue.None;
         }
 
-        if (IsTextual(role)) return value is null ? MacAccessibilityValue.None : MacAccessibilityValue.FromText(value);
-        return hasText ? MacAccessibilityValue.FromText(value!) : MacAccessibilityValue.None;
+        if (IsTextual(role)) return value is null ? MacAccessibilityValue.None : value;
+        return hasText ? value! : MacAccessibilityValue.None;
     }
 
     /// <summary>角色是否具有 <c>AXMinValue</c> / <c>AXMaxValue</c>；有则给出默认区间。</summary>

@@ -22,6 +22,27 @@ internal sealed unsafe class X11DragSource : DragSource
     /// <summary>发送 XdndDrop 后等待 XdndFinished 的时间上限。</summary>
     public static readonly long FinishTimeoutTicks = TimeSpan.FromSeconds(5).Ticks;
 
+    sealed class DraggingState(TaskCompletionSource<DragDropEffects> completion, DataTransfer data, ulong requestedAction)
+    {
+        public readonly TaskCompletionSource<DragDropEffects> Completion = completion;
+        public readonly DataTransfer Data = data;
+        public readonly ulong RequestedAction = requestedAction;
+        public ulong Target;
+        public bool TargetAccepted;
+        public ulong AcceptedAction;
+    }
+
+    sealed class AwaitingFinishState(TaskCompletionSource<DragDropEffects> completion, DataTransfer data, ulong target, ulong acceptedAction, long deadline)
+    {
+        public readonly TaskCompletionSource<DragDropEffects> Completion = completion;
+        public readonly DataTransfer Data = data;
+        public readonly ulong Target = target;
+        public readonly ulong AcceptedAction = acceptedAction;
+        public readonly long Deadline = deadline;
+    }
+
+    internal union DragPhase(DraggingState, AwaitingFinishState);
+
     readonly X11Window _window;
     readonly X11Platform _platform;
     readonly IntPtr _display;
@@ -30,17 +51,7 @@ internal sealed unsafe class X11DragSource : DragSource
 
     XlibSelectionIO? _io;
     X11SelectionServer? _server;
-    TaskCompletionSource<DragDropEffects>? _completion;
-    DataTransfer? _data;
-
-    ulong _target;
-    ulong _acceptedAction;
-    ulong _requestedAction;
-    DragDropEffects _allowed;
-    long _deadline;
-    bool _active;
-    bool _dropping;
-    bool _targetAccepted;
+    DragPhase _phase;
     bool _ownsSelection;
 
     public X11DragSource(X11Window window)
@@ -75,8 +86,12 @@ internal sealed unsafe class X11DragSource : DragSource
             catch (Exception e)
             {
                 try { Console.Error.WriteLine("[AwAUI.X11] drag start failed: " + e.Message); } catch { }
-                if (_completion is not null) Finish(DragDropEffects.None);
-                else tcs.TrySetResult(DragDropEffects.None);
+                if (_phase.Value is not null) Finish(DragDropEffects.None);
+                else
+                {
+                    ReleaseOwnership();
+                    tcs.TrySetResult(DragDropEffects.None);
+                }
             }
         }
         if (_platform.Dispatcher.CheckAccess()) Start();
@@ -88,25 +103,24 @@ internal sealed unsafe class X11DragSource : DragSource
     public bool OwnsWindow(ulong window) => _io is not null && window == _io.Window;
 
     /// <summary>拖动进行中（指针抓取有效）。Escape 取消等操作据此判断。</summary>
-    internal bool IsActive => _active;
+    internal bool IsActive => _phase.Value is not null;
 
     /// <summary>正在拖动的数据；同窗口拖放时目标直接取用，避免选择转换。未拖动时为 null。</summary>
-    internal DataTransfer? ActiveDragData => _active ? _data : null;
+    internal DataTransfer? ActiveDragData => _phase switch
+    {
+        DraggingState d => d.Data,
+        AwaitingFinishState w => w.Data,
+        _ => null,
+    };
 
     /// <summary>拖动结束后等待目标确认的截止时间。</summary>
-    public long? NextDeadline => _dropping ? _deadline : (long?)null;
+    public long? NextDeadline => _phase is AwaitingFinishState w ? w.Deadline : null;
 
     void StartCore(DataTransfer data, DragDropEffects allowedEffects, TaskCompletionSource<DragDropEffects> tcs)
     {
-        if (_active || _completion is not null || _window.IsClosed)
+        if (_phase.Value is not null || _window.IsClosed || allowedEffects == DragDropEffects.None)
         {
             tcs.TrySetResult(DragDropEffects.None);
-            return;
-        }
-        _completion = tcs;
-        if (allowedEffects == DragDropEffects.None)
-        {
-            Finish(DragDropEffects.None);
             return;
         }
         EnsureSelection();
@@ -118,14 +132,14 @@ internal sealed unsafe class X11DragSource : DragSource
         };
         if (content.IsEmpty)
         {
-            Finish(DragDropEffects.None);
+            tcs.TrySetResult(DragDropEffects.None);
             return;
         }
 
         ulong time = _platform.LastEventTime;
         if (!_server!.Own(content, time))
         {
-            Finish(DragDropEffects.None);
+            tcs.TrySetResult(DragDropEffects.None);
             return;
         }
         _ownsSelection = true;
@@ -148,24 +162,20 @@ internal sealed unsafe class X11DragSource : DragSource
         if ((allowedEffects & DragDropEffects.Link) != 0) actions.Add(_atoms.ActionLink);
         WriteAtomList(_atoms.ActionList, actions);
 
-        _requestedAction = XdndProtocol.ToAction(allowedEffects, _atoms);
+        ulong requestedAction = XdndProtocol.ToAction(allowedEffects, _atoms);
         int grab = XGrabPointer(_display, _window.Handle, 0, (uint)(ButtonReleaseMask | PointerMotionMask),
             GrabModeAsync, GrabModeAsync, 0, 0, time);
         if (grab != GrabSuccess)
         {
-            Finish(DragDropEffects.None);
+            ReleaseOwnership();
+            XFlush(_display);
+            tcs.TrySetResult(DragDropEffects.None);
             return;
         }
 
-        _allowed = allowedEffects;
-        _data = data;
-        _active = true;
-        _dropping = false;
-        _target = 0;
-        _targetAccepted = false;
-        _acceptedAction = 0;
-
-        UpdateTarget(_window.LastRootX, _window.LastRootY, time);
+        var drag = new DraggingState(tcs, data, requestedAction);
+        _phase = drag;
+        UpdateTarget(drag, _window.LastRootX, _window.LastRootY, time);
         XFlush(_display);
     }
 
@@ -181,20 +191,20 @@ internal sealed unsafe class X11DragSource : DragSource
     /// <summary>指针移动（来自抓取期间的 MotionNotify）：切换到新的目标并发送位置。</summary>
     internal void OnMotion(int rootX, int rootY, ulong time)
     {
-        if (!_active || _dropping) return;
-        UpdateTarget(rootX, rootY, time);
+        if (_phase is not DraggingState drag) return;
+        UpdateTarget(drag, rootX, rootY, time);
         XFlush(_display);
     }
 
     /// <summary>指针抬起：向接受的目标发送 XdndDrop，否则结束为 None。</summary>
     internal void OnButtonReleased(ulong time)
     {
-        if (!_active || _dropping) return;
-        if (_target != 0 && _targetAccepted)
+        if (_phase is not DraggingState drag) return;
+        if (drag.Target != 0 && drag.TargetAccepted)
         {
-            SendDrop(_target, time);
-            _dropping = true;
-            _deadline = LibC.MonotonicTicks() + FinishTimeoutTicks;
+            SendDrop(drag.Target, time);
+            _phase = new AwaitingFinishState(drag.Completion, drag.Data, drag.Target, drag.AcceptedAction,
+                LibC.MonotonicTicks() + FinishTimeoutTicks);
             XFlush(_display);
             return;
         }
@@ -208,17 +218,23 @@ internal sealed unsafe class X11DragSource : DragSource
         ulong type = ev->xclient.message_type;
         if (type == _atoms.Status)
         {
-            if (_target == 0 || (ulong)ev->xclient.l0 != _target) return false;
+            if (_phase is not DraggingState drag || drag.Target == 0 || (ulong)ev->xclient.l0 != drag.Target) return false;
             XdndProtocol.TryParseStatus(ev->xclient.l1, ev->xclient.l4, out bool accepted, out ulong action);
-            _targetAccepted = accepted;
-            _acceptedAction = accepted ? (action != 0 ? action : _requestedAction) : 0;
+            drag.TargetAccepted = accepted;
+            drag.AcceptedAction = accepted ? (action != 0 ? action : drag.RequestedAction) : 0;
             return true;
         }
         if (type == _atoms.Finished)
         {
-            if (_target == 0 || (ulong)ev->xclient.l0 != _target) return false;
+            (ulong target, ulong acceptedAction) = _phase switch
+            {
+                DraggingState d => (d.Target, d.AcceptedAction),
+                AwaitingFinishState w => (w.Target, w.AcceptedAction),
+                _ => (0UL, 0UL),
+            };
+            if (target == 0 || (ulong)ev->xclient.l0 != target) return false;
             XdndProtocol.TryParseFinished(ev->xclient.l1, ev->xclient.l2, out bool success, out ulong action);
-            var effect = success ? XdndProtocol.ToEffect(action != 0 ? action : _acceptedAction, _atoms) : DragDropEffects.None;
+            var effect = success ? XdndProtocol.ToEffect(action != 0 ? action : acceptedAction, _atoms) : DragDropEffects.None;
             Finish(effect);
             return true;
         }
@@ -252,7 +268,7 @@ internal sealed unsafe class X11DragSource : DragSource
 
     public void CheckTimeout(long now)
     {
-        if (_dropping && now >= _deadline) Finish(DragDropEffects.None);
+        if (_phase is AwaitingFinishState waiting && now >= waiting.Deadline) Finish(DragDropEffects.None);
     }
 
     /// <summary>
@@ -261,8 +277,7 @@ internal sealed unsafe class X11DragSource : DragSource
     /// </summary>
     public void Cancel()
     {
-        if (_dropping) return;
-        Finish(DragDropEffects.None);
+        if (_phase is DraggingState) Finish(DragDropEffects.None);
     }
 
     public void Dispose()
@@ -274,44 +289,49 @@ internal sealed unsafe class X11DragSource : DragSource
         _server = null;
     }
 
-    void UpdateTarget(int rootX, int rootY, ulong time)
+    void UpdateTarget(DraggingState drag, int rootX, int rootY, ulong time)
     {
         ulong target = FindTarget(rootX, rootY);
-        if (target == _target)
+        if (target == drag.Target)
         {
-            if (target != 0) SendPosition(target, rootX, rootY, time);
+            if (target != 0) SendPosition(target, rootX, rootY, time, drag.RequestedAction);
             return;
         }
-        if (_target != 0) SendLeave(_target);
-        _target = 0;
-        _targetAccepted = false;
-        _acceptedAction = 0;
+        if (drag.Target != 0) SendLeave(drag.Target);
+        drag.Target = 0;
+        drag.TargetAccepted = false;
+        drag.AcceptedAction = 0;
         if (target == 0) return;
         SendEnter(target, time);
-        _target = target;
-        SendPosition(target, rootX, rootY, time);
+        drag.Target = target;
+        SendPosition(target, rootX, rootY, time, drag.RequestedAction);
     }
 
     void Finish(DragDropEffects effect)
     {
-        var completion = _completion;
-        if (!_active && completion is null) return;
-        // 没有发出 XdndDrop（抬起时目标拒绝、取消、窗口销毁）就结束：目标仍需 XdndLeave。
-        bool sendLeave = _active && !_dropping && _target != 0;
-        ulong target = _target;
-        _completion = null;
+        if (_phase.Value is null) return;
+        var phase = _phase;
+        _phase = default;
+        TaskCompletionSource<DragDropEffects> completion;
+        ulong leaveTarget = 0;
+        switch (phase)
+        {
+            case DraggingState d:
+                // 没有发出 XdndDrop（抬起时目标拒绝、取消、窗口销毁）就结束：目标仍需 XdndLeave。
+                completion = d.Completion;
+                leaveTarget = d.Target;
+                break;
+            case AwaitingFinishState w:
+                completion = w.Completion;
+                break;
+            default:
+                return;
+        }
         XUngrabPointer(_display, 0); // CurrentTime
         ReleaseOwnership();
-        if (sendLeave) SendLeave(target);
-        _active = false;
-        _dropping = false;
-        _target = 0;
-        _targetAccepted = false;
-        _acceptedAction = 0;
-        _data = null;
-        _deadline = 0;
+        if (leaveTarget != 0) SendLeave(leaveTarget);
         XFlush(_display);
-        completion?.TrySetResult(effect);
+        completion.TrySetResult(effect);
     }
 
     void ReleaseOwnership()
@@ -343,14 +363,14 @@ internal sealed unsafe class X11DragSource : DragSource
         XSendEvent(_display, target, 0, 0, &ev);
     }
 
-    void SendPosition(ulong target, int rootX, int rootY, ulong time)
+    void SendPosition(ulong target, int rootX, int rootY, ulong time, ulong requestedAction)
     {
         var ev = NewMessage(target, _atoms.Position);
         ev.xclient.l0 = (long)_window.Handle;
         ev.xclient.l1 = 0;
         ev.xclient.l2 = XdndProtocol.EncodePosition(rootX, rootY);
         ev.xclient.l3 = (long)time;
-        ev.xclient.l4 = (long)_requestedAction;
+        ev.xclient.l4 = (long)requestedAction;
         XSendEvent(_display, target, 0, 0, &ev);
     }
 

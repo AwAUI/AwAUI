@@ -710,16 +710,13 @@ internal sealed class MacAccessibilityBridge : AccessibilityBridge, IDisposable
 
     static IntPtr TextObject(string? text) => text is null ? IntPtr.Zero : NewAutoreleasedString(text);
 
-    static IntPtr ValueObject(MacAccessibilityValue value)
+    static IntPtr ValueObject(MacAccessibilityValue value) => value switch
     {
-        switch (value.Kind)
-        {
-            case MacAccessibilityValueKind.Text: return TextObject(value.Text);
-            case MacAccessibilityValueKind.Number: return NewNumber(value.Number);
-            case MacAccessibilityValueKind.Boolean: return NewInteger(value.Boolean ? 1 : 0);
-            default: return IntPtr.Zero;
-        }
-    }
+        string text => TextObject(text),
+        double number => NewNumber(number),
+        bool flag => NewInteger(flag ? 1 : 0),
+        null => IntPtr.Zero,
+    };
 
     static void AddString(IntPtr array, string text)
     {

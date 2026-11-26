@@ -3,34 +3,23 @@ using System.Text;
 
 namespace AwAUI.X11;
 
-/// <summary>SASL 握手回复的种类。</summary>
-internal enum DBusAuthReplyKind
-{
-    Ok,
-    Rejected,
-    Error,
-    Data,
-    Unknown,
-}
+/// <summary><c>OK</c> 回复及其可选服务器 GUID。</summary>
+internal sealed record DBusAuthOk(string? Guid);
+
+/// <summary><c>REJECTED</c> 回复及其可用机制列表。</summary>
+internal sealed record DBusAuthRejected(string? Mechanisms);
+
+/// <summary><c>ERROR</c> 回复及其错误说明。</summary>
+internal sealed record DBusAuthError(string? Message);
+
+/// <summary><c>DATA</c> 回复及其负载。</summary>
+internal sealed record DBusAuthData(string? Payload);
+
+/// <summary>未识别或空回复。</summary>
+internal sealed record DBusAuthUnknown(string? Arguments);
 
 /// <summary>一条 SASL 服务器回复。</summary>
-internal sealed class DBusAuthReply
-{
-    public DBusAuthReply(DBusAuthReplyKind kind, string? guid, string? mechanisms)
-    {
-        Kind = kind;
-        Guid = guid;
-        Mechanisms = mechanisms;
-    }
-
-    public DBusAuthReplyKind Kind { get; }
-
-    /// <summary><c>OK</c> 后面的服务器 GUID。</summary>
-    public string? Guid { get; }
-
-    /// <summary><c>REJECTED</c> 后面的可用机制列表。</summary>
-    public string? Mechanisms { get; }
-}
+internal union DBusAuthReply(DBusAuthOk, DBusAuthRejected, DBusAuthError, DBusAuthData, DBusAuthUnknown);
 
 /// <summary>
 /// D-Bus 的 SASL EXTERNAL 认证（本机 uid 由内核 socket 凭证验证）：纯字符串构造与回复解析，
@@ -69,9 +58,9 @@ internal static class DBusAuth
     /// <summary>解析一行（可带 <c>\r\n</c>）SASL 回复。</summary>
     public static DBusAuthReply ParseReply(string? line)
     {
-        if (line is null) return new DBusAuthReply(DBusAuthReplyKind.Unknown, null, null);
+        if (line is null) return new DBusAuthUnknown(null);
         string trimmed = line.TrimEnd('\r', '\n');
-        if (trimmed.Length == 0) return new DBusAuthReply(DBusAuthReplyKind.Unknown, null, null);
+        if (trimmed.Length == 0) return new DBusAuthUnknown(null);
 
         string? arguments = null;
         string command;
@@ -86,18 +75,13 @@ internal static class DBusAuth
             command = trimmed;
         }
 
-        switch (command.ToUpperInvariant())
+        return command.ToUpperInvariant() switch
         {
-            case "OK":
-                return new DBusAuthReply(DBusAuthReplyKind.Ok, string.IsNullOrEmpty(arguments) ? null : arguments, null);
-            case "REJECTED":
-                return new DBusAuthReply(DBusAuthReplyKind.Rejected, null, arguments);
-            case "ERROR":
-                return new DBusAuthReply(DBusAuthReplyKind.Error, null, arguments);
-            case "DATA":
-                return new DBusAuthReply(DBusAuthReplyKind.Data, null, arguments);
-            default:
-                return new DBusAuthReply(DBusAuthReplyKind.Unknown, null, arguments);
-        }
+            "OK" => new DBusAuthOk(string.IsNullOrEmpty(arguments) ? null : arguments),
+            "REJECTED" => new DBusAuthRejected(arguments),
+            "ERROR" => new DBusAuthError(arguments),
+            "DATA" => new DBusAuthData(arguments),
+            _ => new DBusAuthUnknown(arguments),
+        };
     }
 }

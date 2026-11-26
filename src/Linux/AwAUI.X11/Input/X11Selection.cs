@@ -323,26 +323,36 @@ internal sealed class X11SelectionReader
     public const long MaxBytes = 4L * Clipboard.MaxTextLength;
     public static readonly long TimeoutTicks = TimeSpan.FromSeconds(2).Ticks;
 
-    enum State : byte { Idle, WaitingNotify, Incremental }
+    internal union PendingWaiter(List<Action<string?>>, Action<byte[]?>);
 
     sealed class Pending
     {
         public ulong Target;
         public ulong FallbackTarget;
         public long MaxBytes;
-        public bool Text;
-        public List<Action<string?>>? TextWaiters;
-        public Action<byte[]?>? BytesDone;
+        public PendingWaiter Waiter;
         public bool FallbackTried;
     }
+
+    sealed class WaitingNotify(Pending request, long deadline)
+    {
+        public readonly Pending Request = request;
+        public readonly long Deadline = deadline;
+    }
+
+    sealed class IncrementalTransfer(Pending request, long deadline)
+    {
+        public readonly Pending Request = request;
+        public long Deadline = deadline;
+        public ulong Type;
+    }
+
+    internal union ReaderState(WaitingNotify, IncrementalTransfer);
 
     readonly X11SelectionIO _io;
     readonly X11SelectionAtoms _a;
     readonly Queue<Pending> _queue = new();
-    Pending? _current;
-    State _state;
-    ulong _incrType;
-    long _deadline;
+    ReaderState _state;
     readonly MemoryStream _buffer = new();
 
     public X11SelectionReader(X11SelectionIO io, X11SelectionAtoms atoms)
@@ -351,23 +361,34 @@ internal sealed class X11SelectionReader
         _a = atoms;
     }
 
-    public bool Busy => _state != State.Idle;
+    public bool Busy => _state.Value is not null;
 
-    public long? NextDeadline => _state == State.Idle ? null : _deadline;
+    public long? NextDeadline => _state switch
+    {
+        WaitingNotify w => w.Deadline,
+        IncrementalTransfer i => i.Deadline,
+        _ => null,
+    };
 
     /// <summary>请求读取剪贴板文本；进行中或排队中的文本请求会合并（所有等待者得到同一个结果）。</summary>
     public void Request(long now, Action<string?> done)
     {
         if (done is null) throw new ArgumentNullException(nameof(done));
-        if (_current is { Text: true } current && current.Target == _a.Utf8String)
+        Pending? active = _state switch
         {
-            current.TextWaiters!.Add(done);
+            WaitingNotify w => w.Request,
+            IncrementalTransfer i => i.Request,
+            _ => null,
+        };
+        if (active is not null && active.Target == _a.Utf8String && active.Waiter is List<Action<string?>> activeWaiters)
+        {
+            activeWaiters.Add(done);
             return;
         }
         foreach (var queued in _queue)
         {
-            if (!queued.Text) continue;
-            queued.TextWaiters!.Add(done);
+            if (queued.Waiter is not List<Action<string?>> queuedWaiters) continue;
+            queuedWaiters.Add(done);
             return;
         }
         var request = new Pending
@@ -375,8 +396,7 @@ internal sealed class X11SelectionReader
             Target = _a.Utf8String,
             FallbackTarget = _a.String,
             MaxBytes = MaxBytes,
-            Text = true,
-            TextWaiters = new List<Action<string?>> { done },
+            Waiter = new List<Action<string?>> { done },
         };
         _queue.Enqueue(request);
         StartNext(now);
@@ -391,39 +411,36 @@ internal sealed class X11SelectionReader
             done(null);
             return;
         }
-        _queue.Enqueue(new Pending { Target = target, MaxBytes = maxBytes, BytesDone = done });
+        _queue.Enqueue(new Pending { Target = target, MaxBytes = maxBytes, Waiter = done });
         StartNext(now);
     }
 
     void StartNext(long now)
     {
-        while (_state == State.Idle && _queue.Count > 0)
+        while (_state.Value is null && _queue.Count > 0)
         {
-            _current = _queue.Dequeue();
-            Begin(_current.Target, now);
+            var next = _queue.Dequeue();
+            Begin(next, next.Target, now);
         }
     }
 
-    void Begin(ulong target, long now)
+    void Begin(Pending request, ulong target, long now)
     {
-        _state = State.WaitingNotify;
-        _deadline = now + TimeoutTicks;
-        _incrType = 0;
+        _state = new WaitingNotify(request, now + TimeoutTicks);
         _buffer.SetLength(0);
         _io.ConvertSelection(_a.Clipboard, target, _a.Property, 0);
     }
 
     public void OnSelectionNotify(ulong selection, ulong target, ulong property, long now)
     {
-        if (_state != State.WaitingNotify || selection != _a.Clipboard) return;
-        var request = _current;
-        if (request is null) return;
+        if (_state is not WaitingNotify waiting || selection != _a.Clipboard) return;
+        var request = waiting.Request;
         if (property == 0)
         {
-            if (request.Text && !request.FallbackTried && request.FallbackTarget != 0)
+            if (request.Waiter is List<Action<string?>> && !request.FallbackTried && request.FallbackTarget != 0)
             {
                 request.FallbackTried = true;
-                Begin(request.FallbackTarget, now);
+                Begin(request, request.FallbackTarget, now);
                 return;
             }
             Complete(null, 0, now);
@@ -437,10 +454,8 @@ internal sealed class X11SelectionReader
         if (type == _a.Incr)
         {
             // 删除属性（上面已经删除）通知所有者开始发送分块
-            _state = State.Incremental;
-            _incrType = 0;
+            _state = new IncrementalTransfer(request, now + TimeoutTicks);
             _buffer.SetLength(0);
-            _deadline = now + TimeoutTicks;
             return;
         }
         Complete(after > 0 ? null : data, after > 0 ? 0 : type, now);
@@ -448,9 +463,8 @@ internal sealed class X11SelectionReader
 
     public void OnPropertyNewValue(ulong window, ulong property, long now)
     {
-        if (_state != State.Incremental || window != _io.Window || property != _a.Property) return;
-        var request = _current;
-        if (request is null) return;
+        if (_state is not IncrementalTransfer incr || window != _io.Window || property != _a.Property) return;
+        var request = incr.Request;
         if (!_io.GetProperty(window, property, true, request.MaxBytes, out var type, out _, out var data, out _))
         {
             Complete(null, 0, now);
@@ -458,41 +472,48 @@ internal sealed class X11SelectionReader
         }
         if (data.Length == 0)
         {
-            Complete(_buffer.ToArray(), _incrType, now);
+            Complete(_buffer.ToArray(), incr.Type, now);
             return;
         }
-        if (_incrType == 0) _incrType = type;
+        if (incr.Type == 0) incr.Type = type;
         if (_buffer.Length + data.Length > request.MaxBytes)
         {
             Complete(null, 0, now);
             return;
         }
         _buffer.Write(data, 0, data.Length);
-        _deadline = now + TimeoutTicks;
+        incr.Deadline = now + TimeoutTicks;
     }
 
     public void CheckTimeouts(long now)
     {
-        if (_state != State.Idle && now >= _deadline) Complete(null, 0, now);
+        if (NextDeadline is { } deadline && now >= deadline) Complete(null, 0, now);
     }
 
     void Complete(byte[]? data, ulong type, long now)
     {
-        var request = _current;
-        _current = null;
-        _state = State.Idle;
-        _incrType = 0;
+        Pending? request = _state switch
+        {
+            WaitingNotify w => w.Request,
+            IncrementalTransfer i => i.Request,
+            _ => null,
+        };
+        _state = default;
         _buffer.SetLength(0);
         if (_buffer.Capacity > 1 << 20) _buffer.Capacity = 0;
         // 先启动队列里的下一个请求，回调里再次 Request 时会并入新请求而不是并发出两个转换
         StartNext(now);
         if (request is null) return;
-        if (request.Text)
+        switch (request.Waiter)
         {
-            string? text = DecodeText(type, data);
-            foreach (var waiter in request.TextWaiters!) waiter(text);
+            case List<Action<string?>> textWaiters:
+                string? text = DecodeText(type, data);
+                foreach (var waiter in textWaiters) waiter(text);
+                break;
+            case Action<byte[]?> bytesDone:
+                bytesDone(data);
+                break;
         }
-        else request.BytesDone?.Invoke(data);
     }
 
     string? DecodeText(ulong type, byte[]? data)

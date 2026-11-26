@@ -153,24 +153,19 @@ internal sealed unsafe class X11SettingsPreference : PlatformSettings, IAppearan
 
     Color? ReadAccentColor()
     {
-        var value = GetValue("Gtk/AccentColor");
-        if (value is XSettingValue gtk && XSettingsSemantics.TryGetAccentColor(gtk, out var color)) return color;
-        value = GetValue("Net/AccentColor");
-        if (value is XSettingValue net && XSettingsSemantics.TryGetAccentColor(net, out color)) return color;
+        if (XSettingsSemantics.TryGetAccentColor(GetValue("Gtk/AccentColor"), out var color)) return color;
+        if (XSettingsSemantics.TryGetAccentColor(GetValue("Net/AccentColor"), out color)) return color;
         return null;
     }
 
-    XSettingValue? GetValue(string name)
-    {
-        if (_values != null && _values.TryGetValue(name, out var value)) return value;
-        return null;
-    }
+    XSettingValue GetValue(string name) =>
+        _values != null && _values.TryGetValue(name, out var value) ? value : default;
 
     string? GetString(string name) =>
-        _values != null && _values.TryGetValue(name, out var value) && value.Kind == XSettingKind.String ? value.Text : null;
+        _values != null && _values.TryGetValue(name, out var value) && value is string text ? text : null;
 
     int? GetInteger(string name) =>
-        _values != null && _values.TryGetValue(name, out var value) && value.Kind == XSettingKind.Integer ? value.Integer : null;
+        _values != null && _values.TryGetValue(name, out var value) && value is int number ? number : null;
 
     Dictionary<string, XSettingValue>? ReadSettings(ulong window)
     {

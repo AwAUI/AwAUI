@@ -23,24 +23,24 @@ public class DBusAuthTests
     }
 
     [Theory]
-    [InlineData("OK deadbeef", 0, "deadbeef")]
-    [InlineData("OK\r\n", 0, null)]
-    [InlineData("REJECTED EXTERNAL ANONYMOUS", 1, null)]
-    [InlineData("ERROR bad", 2, null)]
-    [InlineData("DATA", 3, null)]
-    [InlineData("", 4, null)]
-    [InlineData(null, 4, null)]
-    public void Replies_are_parsed(string? line, int kind, string? guid)
+    [InlineData("OK deadbeef", typeof(DBusAuthOk), "deadbeef")]
+    [InlineData("OK\r\n", typeof(DBusAuthOk), null)]
+    [InlineData("REJECTED EXTERNAL ANONYMOUS", typeof(DBusAuthRejected), null)]
+    [InlineData("ERROR bad", typeof(DBusAuthError), null)]
+    [InlineData("DATA", typeof(DBusAuthData), null)]
+    [InlineData("", typeof(DBusAuthUnknown), null)]
+    [InlineData(null, typeof(DBusAuthUnknown), null)]
+    public void Replies_are_parsed(string? line, Type expectedType, string? guid)
     {
         var reply = DBusAuth.ParseReply(line);
-        Assert.Equal((DBusAuthReplyKind)kind, reply.Kind);
-        Assert.Equal(guid, reply.Guid);
+        Assert.Equal(expectedType, reply.Value?.GetType());
+        if (reply is DBusAuthOk ok) Assert.Equal(guid, ok.Guid);
     }
 
     [Fact]
     public void Rejected_reply_lists_the_offered_mechanisms()
     {
         var reply = DBusAuth.ParseReply("REJECTED EXTERNAL ANONYMOUS\r\n");
-        Assert.Equal("EXTERNAL ANONYMOUS", reply.Mechanisms);
+        Assert.True(reply is DBusAuthRejected { Mechanisms: "EXTERNAL ANONYMOUS" });
     }
 }

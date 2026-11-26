@@ -112,53 +112,46 @@ public class MacAccessibilityTests
     public void Formats_checkable_values_from_states()
     {
         var checkedValue = MacAccessibility.FormatValue("checkbox", null, new[] { "checked" });
-        Assert.Equal(MacAccessibilityValueKind.Boolean, checkedValue.Kind);
-        Assert.True(checkedValue.Boolean);
+        Assert.True(checkedValue is true);
 
         var uncheckedValue = MacAccessibility.FormatValue("radio", null, Array.Empty<string>());
-        Assert.Equal(MacAccessibilityValueKind.Boolean, uncheckedValue.Kind);
-        Assert.False(uncheckedValue.Boolean);
+        Assert.True(uncheckedValue is false);
 
         var mixedValue = MacAccessibility.FormatValue("checkbox", null, new[] { "mixed" });
-        Assert.Equal(MacAccessibilityValueKind.Text, mixedValue.Kind);
-        Assert.Equal("mixed", mixedValue.Text);
+        Assert.True(mixedValue is "mixed");
     }
 
     [Fact]
     public void Formats_numeric_values_and_falls_back_to_text()
     {
         var number = MacAccessibility.FormatValue("slider", "42.5", Array.Empty<string>());
-        Assert.Equal(MacAccessibilityValueKind.Number, number.Kind);
-        Assert.Equal(42.5, number.Number, 3);
+        Assert.True(number is double n && Math.Abs(n - 42.5) < 1e-3);
 
         var text = MacAccessibility.FormatValue("progressbar", "almost done", Array.Empty<string>());
-        Assert.Equal(MacAccessibilityValueKind.Text, text.Kind);
-        Assert.Equal("almost done", text.Text);
+        Assert.True(text is "almost done");
 
         var none = MacAccessibility.FormatValue("slider", null, Array.Empty<string>());
-        Assert.Equal(MacAccessibilityValueKind.None, none.Kind);
+        Assert.True(none is null);
     }
 
     [Fact]
     public void Formats_text_values_including_empty_strings()
     {
         var empty = MacAccessibility.FormatValue("textbox", "", Array.Empty<string>());
-        Assert.Equal(MacAccessibilityValueKind.Text, empty.Kind);
-        Assert.Equal("", empty.Text);
+        Assert.True(empty is "");
 
         var missing = MacAccessibility.FormatValue("textarea", null, Array.Empty<string>());
-        Assert.Equal(MacAccessibilityValueKind.None, missing.Kind);
+        Assert.True(missing is null);
     }
 
     [Fact]
     public void Formats_other_roles_as_optional_text()
     {
-        Assert.Equal(MacAccessibilityValueKind.None, MacAccessibility.FormatValue("button", null, null).Kind);
-        Assert.Equal(MacAccessibilityValueKind.None, MacAccessibility.FormatValue("button", "", null).Kind);
+        Assert.True(MacAccessibility.FormatValue("button", null, null) is null);
+        Assert.True(MacAccessibility.FormatValue("button", "", null) is null);
 
         var text = MacAccessibility.FormatValue("link", "docs", null);
-        Assert.Equal(MacAccessibilityValueKind.Text, text.Kind);
-        Assert.Equal("docs", text.Text);
+        Assert.True(text is "docs");
     }
 
     [Theory]

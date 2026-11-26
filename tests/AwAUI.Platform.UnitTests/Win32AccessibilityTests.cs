@@ -215,28 +215,22 @@ public class Win32AccessibilityTests
 
         int buttonId = core.Index!.EntryId("btn");
         var name = core.GetProperty(buttonId, Win32UiaPropertyIds.Name);
-        Assert.Equal(Win32AccessibilityValueKind.String, name.Kind);
-        Assert.Equal("Save", name.StringValue);
+        Assert.True(name is "Save");
 
         var controlType = core.GetProperty(buttonId, Win32UiaPropertyIds.ControlType);
-        Assert.Equal(Win32AccessibilityValueKind.Int32, controlType.Kind);
-        Assert.Equal(50000, controlType.IntValue);
+        Assert.True(controlType is 50000);
 
         var enabled = core.GetProperty(buttonId, Win32UiaPropertyIds.IsEnabled);
-        Assert.True(enabled.BoolValue);
+        Assert.True(enabled is true);
 
         var focusable = core.GetProperty(buttonId, Win32UiaPropertyIds.IsKeyboardFocusable);
-        Assert.True(focusable.BoolValue);
+        Assert.True(focusable is true);
 
         var bounds = core.GetProperty(buttonId, Win32UiaPropertyIds.BoundingRectangle);
-        Assert.Equal(Win32AccessibilityValueKind.Rect, bounds.Kind);
-        Assert.Equal(70, bounds.RectValue.Left);
-        Assert.Equal(80, bounds.RectValue.Top);
-        Assert.Equal(270, bounds.RectValue.Right);
-        Assert.Equal(140, bounds.RectValue.Bottom);
+        Assert.True(bounds is Win32AccessibilityRect rect && rect.Left == 70 && rect.Top == 80 && rect.Right == 270 && rect.Bottom == 140);
 
         var invokeAvailable = core.GetProperty(buttonId, Win32UiaPropertyIds.IsInvokePatternAvailable);
-        Assert.True(invokeAvailable.BoolValue);
+        Assert.True(invokeAvailable is true);
     }
 
     [Fact]
@@ -249,10 +243,10 @@ public class Win32AccessibilityTests
                 actions: new[] { AccessibilityActionKind.SetValue })));
 
         int id = core.Index!.EntryId("slider");
-        Assert.Equal(42, core.GetProperty(id, Win32UiaPropertyIds.RangeValueValue).DoubleValue);
-        Assert.Equal(0, core.GetProperty(id, Win32UiaPropertyIds.RangeValueMinimum).DoubleValue);
-        Assert.Equal(100, core.GetProperty(id, Win32UiaPropertyIds.RangeValueMaximum).DoubleValue);
-        Assert.False(core.GetProperty(id, Win32UiaPropertyIds.RangeValueIsReadOnly).BoolValue);
+        Assert.True(core.GetProperty(id, Win32UiaPropertyIds.RangeValueValue) is 42.0);
+        Assert.True(core.GetProperty(id, Win32UiaPropertyIds.RangeValueMinimum) is 0.0);
+        Assert.True(core.GetProperty(id, Win32UiaPropertyIds.RangeValueMaximum) is 100.0);
+        Assert.True(core.GetProperty(id, Win32UiaPropertyIds.RangeValueIsReadOnly) is false);
     }
 
     [Fact]
@@ -267,8 +261,8 @@ public class Win32AccessibilityTests
             Node("c", "listitem", parent: "list")));
 
         int b = core.Index!.EntryId("b");
-        Assert.Equal(2, core.GetProperty(b, Win32UiaPropertyIds.PositionInSet).IntValue);
-        Assert.Equal(3, core.GetProperty(b, Win32UiaPropertyIds.SizeOfSet).IntValue);
+        Assert.True(core.GetProperty(b, Win32UiaPropertyIds.PositionInSet) is 2);
+        Assert.True(core.GetProperty(b, Win32UiaPropertyIds.SizeOfSet) is 3);
     }
 
     [Fact]
@@ -281,8 +275,8 @@ public class Win32AccessibilityTests
             Node("parent", "treeitem", parent: "tree", childIds: new[] { "child" }),
             Node("child", "treeitem", parent: "parent")));
 
-        Assert.Equal(1, core.GetProperty(core.Index!.EntryId("parent"), Win32UiaPropertyIds.Level).IntValue);
-        Assert.Equal(2, core.GetProperty(core.Index!.EntryId("child"), Win32UiaPropertyIds.Level).IntValue);
+        Assert.True(core.GetProperty(core.Index!.EntryId("parent"), Win32UiaPropertyIds.Level) is 1);
+        Assert.True(core.GetProperty(core.Index!.EntryId("child"), Win32UiaPropertyIds.Level) is 2);
     }
 
     [Fact]
@@ -294,8 +288,8 @@ public class Win32AccessibilityTests
             Node("hidden", "button", parent: "root", states: new[] { "hidden" }, bounds: new Rect(1, 1, 10, 10)),
             Node("outside", "button", parent: "root", bounds: new Rect(200, 200, 10, 10))));
 
-        Assert.True(core.GetProperty(core.Index!.EntryId("hidden"), Win32UiaPropertyIds.IsOffscreen).BoolValue);
-        Assert.True(core.GetProperty(core.Index!.EntryId("outside"), Win32UiaPropertyIds.IsOffscreen).BoolValue);
+        Assert.True(core.GetProperty(core.Index!.EntryId("hidden"), Win32UiaPropertyIds.IsOffscreen) is true);
+        Assert.True(core.GetProperty(core.Index!.EntryId("outside"), Win32UiaPropertyIds.IsOffscreen) is true);
     }
 
     // ------------------------------------------------------------ 版本增量与 diff

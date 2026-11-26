@@ -52,10 +52,10 @@ internal sealed class DBusClient : IDisposable
         WriteRaw(DBusAuth.BuildExternalInitialBytes(uid));
         string? line = ReadLine();
         var reply = DBusAuth.ParseReply(line);
-        if (reply.Kind != DBusAuthReplyKind.Ok)
+        if (reply is not DBusAuthOk)
         {
-            throw new DBusAuthException(reply.Kind == DBusAuthReplyKind.Rejected
-                ? $"D-Bus EXTERNAL authentication was rejected (offered: {reply.Mechanisms ?? "none"})."
+            throw new DBusAuthException(reply is DBusAuthRejected rejected
+                ? $"D-Bus EXTERNAL authentication was rejected (offered: {rejected.Mechanisms ?? "none"})."
                 : $"Unexpected D-Bus authentication reply: {line ?? "<closed>"}.");
         }
         WriteRaw(DBusAuth.BuildBeginBytes());

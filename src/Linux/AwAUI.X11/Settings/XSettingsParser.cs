@@ -1,17 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using AwAUI.Platform;
 
 namespace AwAUI.X11;
-
-/// <summary>XSETTINGS 条目的值类型（0 = 整数，1 = 字符串，2 = 颜色）。</summary>
-internal enum XSettingKind : byte
-{
-    Integer = 0,
-    String = 1,
-    Color = 2,
-}
 
 /// <summary>XSETTINGS 颜色：四个 16 位分量（规范不规定色彩空间，桌面通常按 sRGB 解释）。</summary>
 internal readonly struct XSettingColor
@@ -30,25 +24,76 @@ internal readonly struct XSettingColor
     public ushort Alpha { get; }
 }
 
-/// <summary>XSETTINGS 的一个值；<see cref="Kind"/> 决定哪个成员有效。</summary>
+/// <summary>XSETTINGS 的一个值（零装箱自定义 C# 15 Union：整数、字符串或 16 位 RGBA 颜色）。</summary>
+[Union]
 internal readonly struct XSettingValue
 {
-    XSettingValue(XSettingKind kind, int integer, string? text, XSettingColor color)
+    [StructLayout(LayoutKind.Explicit)]
+    struct ScalarPayload
     {
-        Kind = kind;
-        Integer = integer;
-        Text = text;
-        Color = color;
+        [FieldOffset(0)] public int Integer;
+        [FieldOffset(0)] public XSettingColor Color;
     }
 
-    public XSettingKind Kind { get; }
-    public int Integer { get; }
-    public string? Text { get; }
-    public XSettingColor Color { get; }
+    const byte TagInteger = 1;
+    const byte TagString = 2;
+    const byte TagColor = 3;
 
-    public static XSettingValue FromInteger(int value) => new(XSettingKind.Integer, value, null, default);
-    public static XSettingValue FromString(string value) => new(XSettingKind.String, 0, value, default);
-    public static XSettingValue FromColor(XSettingColor value) => new(XSettingKind.Color, 0, null, value);
+    readonly string? _text;
+    readonly ScalarPayload _scalar;
+    readonly byte _tag;
+
+    public XSettingValue(int value)
+    {
+        _tag = TagInteger;
+        _text = null;
+        _scalar = new ScalarPayload { Integer = value };
+    }
+
+    public XSettingValue(string value)
+    {
+        _tag = TagString;
+        _text = value ?? "";
+        _scalar = default;
+    }
+
+    public XSettingValue(XSettingColor value)
+    {
+        _tag = TagColor;
+        _text = null;
+        _scalar = new ScalarPayload { Color = value };
+    }
+
+    public bool HasValue => _tag != 0;
+
+    public object? Value => _tag switch
+    {
+        TagInteger => _scalar.Integer,
+        TagString => _text,
+        TagColor => _scalar.Color,
+        _ => null,
+    };
+
+    public bool TryGetValue(out int value)
+    {
+        if (_tag == TagInteger) { value = _scalar.Integer; return true; }
+        value = 0;
+        return false;
+    }
+
+    public bool TryGetValue(out string value)
+    {
+        if (_tag == TagString) { value = _text!; return true; }
+        value = "";
+        return false;
+    }
+
+    public bool TryGetValue(out XSettingColor value)
+    {
+        if (_tag == TagColor) { value = _scalar.Color; return true; }
+        value = default;
+        return false;
+    }
 }
 
 /// <summary>
@@ -58,6 +103,9 @@ internal readonly struct XSettingValue
 /// </summary>
 internal static class XSettingsParser
 {
+    internal const byte WireTypeInteger = 0;
+    internal const byte WireTypeString = 1;
+    internal const byte WireTypeColor = 2;
     public static bool TryParse(byte[]? data, out Dictionary<string, XSettingValue> values)
     {
         values = new Dictionary<string, XSettingValue>(StringComparer.Ordinal);
@@ -84,26 +132,26 @@ internal static class XSettingsParser
 
             switch (type)
             {
-                case (byte)XSettingKind.Integer:
+                case WireTypeInteger:
                     if (offset + 4 > data.Length) return false;
-                    values[name] = XSettingValue.FromInteger(ReadI32(data, offset, msb));
+                    values[name] = ReadI32(data, offset, msb);
                     offset += 4;
                     break;
-                case (byte)XSettingKind.String:
+                case WireTypeString:
                 {
                     if (offset + 4 > data.Length) return false;
                     uint length = ReadU32(data, offset, msb);
                     offset += 4;
                     if (length > (uint)(data.Length - offset)) return false;
-                    values[name] = XSettingValue.FromString(Encoding.UTF8.GetString(data, offset, (int)length));
+                    values[name] = Encoding.UTF8.GetString(data, offset, (int)length);
                     offset += Pad4((int)length);
                     break;
                 }
-                case (byte)XSettingKind.Color:
+                case WireTypeColor:
                     if (offset + 8 > data.Length) return false;
-                    values[name] = XSettingValue.FromColor(new XSettingColor(
+                    values[name] = new XSettingColor(
                         ReadU16(data, offset, msb), ReadU16(data, offset + 2, msb),
-                        ReadU16(data, offset + 4, msb), ReadU16(data, offset + 6, msb)));
+                        ReadU16(data, offset + 4, msb), ReadU16(data, offset + 6, msb));
                     offset += 8;
                     break;
                 default:
@@ -195,14 +243,17 @@ internal static class XSettingsSemantics
     /// </summary>
     public static bool TryGetAccentColor(XSettingValue value, out Color color)
     {
-        color = default;
-        if (value.Kind == XSettingKind.Color)
+        Color parsed = default;
+        bool ok = value switch
         {
-            var c = value.Color;
-            color = Color.FromRgba((byte)(c.Red >> 8), (byte)(c.Green >> 8), (byte)(c.Blue >> 8), (byte)(c.Alpha >> 8));
-            return true;
-        }
-        if (value.Kind == XSettingKind.String) return Color.TryParse(value.Text, out color);
-        return false;
+            XSettingColor c => Set(Color.FromRgba((byte)(c.Red >> 8), (byte)(c.Green >> 8), (byte)(c.Blue >> 8), (byte)(c.Alpha >> 8)), out parsed),
+            string text => Color.TryParse(text, out parsed),
+            int => false,
+            null => false,
+        };
+        color = parsed;
+        return ok;
+
+        static bool Set(Color value, out Color target) { target = value; return true; }
     }
 }

@@ -398,21 +398,26 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
 
     static Win32UiaVariant ToVariant(Win32AccessibilityValue value, out IntPtr bstr)
     {
-        bstr = IntPtr.Zero;
-        switch (value.Kind)
+        IntPtr allocated = IntPtr.Zero;
+        var variant = value switch
         {
-            case Win32AccessibilityValueKind.String:
-                if (string.IsNullOrEmpty(value.StringValue)) return Win32UiaVariant.FromBstr(IntPtr.Zero);
-                bstr = AllocBstr(value.StringValue);
-                return Win32UiaVariant.FromBstr(bstr);
-            case Win32AccessibilityValueKind.Int32:
-                return Win32UiaVariant.FromInt(value.IntValue);
-            case Win32AccessibilityValueKind.Double:
-                return Win32UiaVariant.FromDouble(value.DoubleValue);
-            case Win32AccessibilityValueKind.Boolean:
-                return Win32UiaVariant.FromBool(value.BoolValue);
-            default:
-                return Win32UiaVariant.Empty;
+            string text => ToBstrVariant(text, out allocated),
+            int number => Win32UiaVariant.FromInt(number),
+            double number => Win32UiaVariant.FromDouble(number),
+            bool flag => Win32UiaVariant.FromBool(flag),
+            Win32AccessibilityRect => Win32UiaVariant.Empty,
+            Win32NodeRef => Win32UiaVariant.Empty,
+            int[] => Win32UiaVariant.Empty,
+            null => Win32UiaVariant.Empty,
+        };
+        bstr = allocated;
+        return variant;
+
+        static Win32UiaVariant ToBstrVariant(string text, out IntPtr bstrOut)
+        {
+            if (string.IsNullOrEmpty(text)) { bstrOut = IntPtr.Zero; return Win32UiaVariant.FromBstr(IntPtr.Zero); }
+            bstrOut = AllocBstr(text);
+            return Win32UiaVariant.FromBstr(bstrOut);
         }
     }
 

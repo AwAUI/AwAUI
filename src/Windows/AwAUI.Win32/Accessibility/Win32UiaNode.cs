@@ -117,51 +117,52 @@ internal sealed unsafe class Win32UiaNode : Win32ComProvider
             return Win32UiaNative.S_OK;
         }
         var property = _bridge.Core.GetProperty(_nodeId, propertyId);
-        switch (property.Kind)
+        return property switch
         {
-            case Win32AccessibilityValueKind.String:
-                var bstr = Win32UiaNative.AllocBstr(property.StringValue ?? "");
-                if (bstr == IntPtr.Zero) return Win32UiaNative.E_FAIL;
-                *value = Win32UiaVariant.FromBstr(bstr);
-                return Win32UiaNative.S_OK;
+            string text => FillString(text, value),
+            int number => FillScalar(Win32UiaVariant.FromInt(number), value),
+            double number => FillScalar(Win32UiaVariant.FromDouble(number), value),
+            bool flag => FillScalar(Win32UiaVariant.FromBool(flag), value),
+            Win32AccessibilityRect rect => FillRect(rect, value),
+            Win32NodeRef node => FillNode(node.Id, value),
+            int[] nodeIds => FillNodeArray(nodeIds, value),
+            null => FillScalar(default, value),
+        };
+    }
 
-            case Win32AccessibilityValueKind.Int32:
-                *value = Win32UiaVariant.FromInt(property.IntValue);
-                return Win32UiaNative.S_OK;
+    static int FillScalar(Win32UiaVariant variant, Win32UiaVariant* value)
+    {
+        *value = variant;
+        return Win32UiaNative.S_OK;
+    }
 
-            case Win32AccessibilityValueKind.Double:
-                *value = Win32UiaVariant.FromDouble(property.DoubleValue);
-                return Win32UiaNative.S_OK;
+    static int FillString(string text, Win32UiaVariant* value)
+    {
+        var bstr = Win32UiaNative.AllocBstr(text);
+        if (bstr == IntPtr.Zero) return Win32UiaNative.E_FAIL;
+        *value = Win32UiaVariant.FromBstr(bstr);
+        return Win32UiaNative.S_OK;
+    }
 
-            case Win32AccessibilityValueKind.Boolean:
-                *value = Win32UiaVariant.FromBool(property.BoolValue);
-                return Win32UiaNative.S_OK;
+    static int FillRect(Win32AccessibilityRect rect, Win32UiaVariant* value)
+    {
+        var array = Win32UiaNative.CreateDoubleArray(new[]
+        {
+            (double)rect.Left, (double)rect.Top, (double)rect.Width, (double)rect.Height,
+        });
+        if (array == IntPtr.Zero) return Win32UiaNative.E_FAIL;
+        *value = Win32UiaVariant.FromDoubleArray(array);
+        return Win32UiaNative.S_OK;
+    }
 
-            case Win32AccessibilityValueKind.Rect:
-                var rect = property.RectValue;
-                var array = Win32UiaNative.CreateDoubleArray(new[]
-                {
-                    (double)rect.Left, (double)rect.Top, (double)rect.Width, (double)rect.Height,
-                });
-                if (array == IntPtr.Zero) return Win32UiaNative.E_FAIL;
-                *value = Win32UiaVariant.FromDoubleArray(array);
-                return Win32UiaNative.S_OK;
-
-            case Win32AccessibilityValueKind.NodeId:
-                if (property.NodeId < 0) { *value = default; return Win32UiaNative.S_OK; }
-                var nodePointer = _bridge.GetProviderPointer(property.NodeId, addRef: true);
-                *value = nodePointer == IntPtr.Zero
-                    ? default
-                    : Win32UiaVariant.FromUnknown(nodePointer);
-                return Win32UiaNative.S_OK;
-
-            case Win32AccessibilityValueKind.NodeIds:
-                return FillNodeArray(property.NodeIds, value);
-
-            default:
-                *value = default;
-                return Win32UiaNative.S_OK;
-        }
+    int FillNode(int nodeId, Win32UiaVariant* value)
+    {
+        if (nodeId < 0) { *value = default; return Win32UiaNative.S_OK; }
+        var nodePointer = _bridge.GetProviderPointer(nodeId, addRef: true);
+        *value = nodePointer == IntPtr.Zero
+            ? default
+            : Win32UiaVariant.FromUnknown(nodePointer);
+        return Win32UiaNative.S_OK;
     }
 
     int FillNodeArray(int[]? nodeIds, Win32UiaVariant* value)

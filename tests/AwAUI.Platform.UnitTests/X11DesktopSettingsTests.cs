@@ -42,16 +42,16 @@ public class X11DesktopSettingsTests
     public void Accent_color_comes_from_a_color_value_or_a_hex_string()
     {
         var color = new XSettingColor(0xFF00, 0x8000, 0x0000, 0xFFFF);
-        Assert.True(XSettingsSemantics.TryGetAccentColor(XSettingValue.FromColor(color), out var parsed));
+        Assert.True(XSettingsSemantics.TryGetAccentColor(color, out var parsed));
         Assert.Equal(0xFF, (int)Math.Round(parsed.R * 255));
         Assert.Equal(0x80, (int)Math.Round(parsed.G * 255));
         Assert.Equal(0, (int)Math.Round(parsed.B * 255));
 
-        Assert.True(XSettingsSemantics.TryGetAccentColor(XSettingValue.FromString("#336699"), out parsed));
+        Assert.True(XSettingsSemantics.TryGetAccentColor("#336699", out parsed));
         Assert.Equal("#336699ff", parsed.ToString());
 
-        Assert.False(XSettingsSemantics.TryGetAccentColor(XSettingValue.FromString("not a color"), out _));
-        Assert.False(XSettingsSemantics.TryGetAccentColor(XSettingValue.FromInteger(1), out _));
+        Assert.False(XSettingsSemantics.TryGetAccentColor("not a color", out _));
+        Assert.False(XSettingsSemantics.TryGetAccentColor(1, out _));
     }
 }
 

@@ -22,14 +22,10 @@ public class XSettingsTests
 
         Assert.True(XSettingsParser.TryParse(data, out var values));
         Assert.Equal(4, values.Count);
-        Assert.Equal(XSettingKind.String, values["Net/ThemeName"].Kind);
-        Assert.Equal("Adwaita-dark", values["Net/ThemeName"].Text);
-        Assert.Equal(XSettingKind.Integer, values["Gtk/EnableAnimations"].Kind);
-        Assert.Equal(0, values["Gtk/EnableAnimations"].Integer);
-        Assert.Equal("Papirus", values["Net/IconThemeName"].Text);
-        Assert.Equal(XSettingKind.Color, values["Gtk/ColorPalette"].Kind);
-        Assert.Equal(0x1000, values["Gtk/ColorPalette"].Color.Red);
-        Assert.Equal(0xFFFF, values["Gtk/ColorPalette"].Color.Alpha);
+        Assert.True(values["Net/ThemeName"] is "Adwaita-dark");
+        Assert.True(values["Gtk/EnableAnimations"] is 0);
+        Assert.True(values["Net/IconThemeName"] is "Papirus");
+        Assert.True(values["Gtk/ColorPalette"] is XSettingColor { Red: 0x1000, Alpha: 0xFFFF });
     }
 
     [Fact]
@@ -126,9 +122,9 @@ public class XSettingsTests
         {
             byte type = value switch
             {
-                int => (byte)XSettingKind.Integer,
-                string => (byte)XSettingKind.String,
-                ushort[] => (byte)XSettingKind.Color,
+                int => XSettingsParser.WireTypeInteger,
+                string => XSettingsParser.WireTypeString,
+                ushort[] => XSettingsParser.WireTypeColor,
                 _ => throw new ArgumentException("unsupported test value", nameof(entries)),
             };
             bytes.Add(type);
