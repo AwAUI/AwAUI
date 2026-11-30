@@ -80,6 +80,9 @@ internal sealed class FrameTarget
 
     /// <summary>纹理已经渲染（或拷贝）完成：再次出现的 <see cref="FrameOpKind.RenderLayer"/> 跳过它。</summary>
     internal bool Rendered;
+
+    /// <summary>保留层缓存纹理：编码结束后不归还给 <see cref="TexturePool"/>。</summary>
+    internal bool Retained;
 }
 
 internal enum FrameOpKind : byte

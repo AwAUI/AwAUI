@@ -1071,6 +1071,7 @@ internal sealed class ComponentsView : Component
     protected override Node Build()
     {
         _ = _m.TreeRevision.Value;
+        _ = _m.ComponentsRevision.Value;
         var content = new NodeList();
         int count = _m.ComponentCount;
         string summary = count + (count == 1 ? " component instance" : " component instances") + (_m.ComponentsTruncated ? " (truncated)" : "");
@@ -1085,6 +1086,27 @@ internal sealed class ComponentsView : Component
                 Id = "dt-components-detail",
                 Children = [(_m.SelectedComponentName ?? "?") + "  ·  node " + _m.SelectedComponentNodeId.ToString(CultureInfo.InvariantCulture) + "  ·  " + label],
             });
+            var details = _m.SelectedComponentDetails;
+            var source = details?.Source ?? node?.Source;
+            if (source is { } src)
+            {
+                content.Add(new UIText
+                {
+                    Class = "dt-component-source",
+                    Id = "dt-component-source",
+                    Children = ["Source: " + FormatSource(src)],
+                });
+            }
+            if (details is not null && details.Props.Count > 0)
+            {
+                content.Add(new UIText { Class = "dt-section-title", Children = ["Props"] });
+                content.Add(ValueList("dt-component-props", details.Props));
+            }
+            if (details is not null && details.State.Count > 0)
+            {
+                content.Add(new UIText { Class = "dt-section-title", Children = ["State"] });
+                content.Add(ValueList("dt-component-state", details.State));
+            }
         }
         else
         {
@@ -1136,6 +1158,34 @@ internal sealed class ComponentsView : Component
         };
         row.Attributes["data-component-node"] = node.Id.ToString(CultureInfo.InvariantCulture);
         return row;
+    }
+
+    static Node ValueList(string id, IReadOnlyList<ComponentValueEntry> values)
+    {
+        var list = new NodeList();
+        foreach (var v in values)
+        {
+            list.Add(new Div
+            {
+                Class = "dt-component-kv",
+                Children =
+                [
+                    new Span { Class = "dt-prop", Children = [v.Name] },
+                    new Span { Class = "dt-punct", Children = [": "] },
+                    new Span { Class = "dt-val", Children = [TreeView.Clip(v.Preview, 120)] },
+                    new Span { Class = "dt-component-type", Children = [" (" + v.Type + ")"] },
+                ],
+            });
+        }
+        return new Div { Class = "dt-component-values", Id = id, Children = list };
+    }
+
+    static string FormatSource(AwAUI.Diagnostics.Inspection.SourceLocation src)
+    {
+        if (src.Line <= 0) return src.FilePath;
+        return src.Column > 0
+            ? src.FilePath + ":" + src.Line.ToString(CultureInfo.InvariantCulture) + ":" + src.Column.ToString(CultureInfo.InvariantCulture)
+            : src.FilePath + ":" + src.Line.ToString(CultureInfo.InvariantCulture);
     }
 }
 

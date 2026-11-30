@@ -1,6 +1,8 @@
 using System;
 using AwAUI.Graphics;
+using AwAUI.Render.Compositing;
 using AwAUI.Render.Raster;
+using AwAUI.Scene;
 
 namespace AwAUI.Render;
 
@@ -12,7 +14,8 @@ public sealed class SoftwareRenderBackend : RenderBackend
 {
     public override string Name => "Software";
 
-    public override BackendCapabilities Capabilities => BackendCapabilities.BlurFilter | BackendCapabilities.AdvancedBlendModes;
+    public override BackendCapabilities Capabilities =>
+        BackendCapabilities.RetainedLayers | BackendCapabilities.BlurFilter | BackendCapabilities.AdvancedBlendModes;
 
     public override RenderTarget CreateRenderTarget(NativeSurface surface)
     {
@@ -84,6 +87,8 @@ public sealed class BitmapRenderTarget : RenderTarget
     readonly RasterContext _context;
     Bitmap _bitmap;
     double _scale;
+    SoftwareCompositor? _compositor;
+    SoftwareSceneTarget? _sceneTarget;
 
     internal BitmapRenderTarget(SoftwareRenderBackend backend, PixelSize size, double scale)
     {
@@ -104,6 +109,12 @@ public sealed class BitmapRenderTarget : RenderTarget
     /// <summary>最近一次 <see cref="Render"/> 使用的条带数（1 为串行；测试与诊断用）。</summary>
     internal int LastFrameBands => _context.LastFrameBands;
 
+    /// <summary>最近一次 <see cref="SceneRenderTarget.RenderScene"/> 的合成统计。</summary>
+    public CompositorFrameStats? LastCompositorStats { get; private set; }
+
+    public override T? GetFeature<T>() where T : class =>
+        typeof(T) == typeof(SceneRenderTarget) ? (_sceneTarget ??= new SoftwareSceneTarget(RenderScene)) as T : base.GetFeature<T>();
+
     public override void Resize(PixelSize size, double scale)
     {
         _scale = scale;
@@ -118,11 +129,16 @@ public sealed class BitmapRenderTarget : RenderTarget
         _context.Render(content, _bitmap, _scale, options);
     }
 
+    void RenderScene(SceneFrame frame, in RenderOptions options) =>
+        LastCompositorStats = (_compositor ??= new SoftwareCompositor()).Composite(frame, _bitmap, options);
+
     public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format) =>
         PixelCopy.Copy(_bitmap, rect, destination, format);
 
     public override void Dispose()
     {
+        _compositor?.Dispose();
+        _compositor = null;
         _bitmap.Dispose();
         _context.ReleasePooledResources();
     }
@@ -135,6 +151,8 @@ internal sealed class FramebufferRenderTarget : RenderTarget
     readonly RasterContext _context;
     readonly NativeSurface _surface;
     readonly IFramebufferSurface _framebuffer;
+    SoftwareCompositor? _compositor;
+    SoftwareSceneTarget? _sceneTarget;
 
     public FramebufferRenderTarget(SoftwareRenderBackend backend, NativeSurface surface, IFramebufferSurface framebuffer)
     {
@@ -147,6 +165,9 @@ internal sealed class FramebufferRenderTarget : RenderTarget
     public override PixelSize PixelSize => _surface.Size;
     public override double Scale => _surface.Scale;
 
+    public override T? GetFeature<T>() where T : class =>
+        typeof(T) == typeof(SceneRenderTarget) ? (_sceneTarget ??= new SoftwareSceneTarget(RenderScene)) as T : base.GetFeature<T>();
+
     public override void Resize(PixelSize size, double scale) { }
 
     public override void Render(DisplayList content, in RenderOptions options)
@@ -157,13 +178,35 @@ internal sealed class FramebufferRenderTarget : RenderTarget
         _context.Render(content, bitmap, _surface.Scale, options);
     }
 
+    void RenderScene(SceneFrame frame, in RenderOptions options)
+    {
+        using var locked = _framebuffer.Lock();
+        var bitmap = Bitmap.Wrap(locked.Address, locked.Size, locked.RowBytes, locked.Format);
+        (_compositor ??= new SoftwareCompositor()).Composite(frame, bitmap, options);
+    }
+
     public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format)
     {
         using var locked = _framebuffer.Lock();
         var bitmap = Bitmap.Wrap(locked.Address, locked.Size, locked.RowBytes, locked.Format);
         PixelCopy.Copy(bitmap, rect, destination, format);
     }
-    public override void Dispose() => _context.ReleasePooledResources();
+
+    public override void Dispose()
+    {
+        _compositor?.Dispose();
+        _compositor = null;
+        _context.ReleasePooledResources();
+    }
+}
+
+internal delegate void SceneRenderAction(SceneFrame frame, in RenderOptions options);
+
+internal sealed class SoftwareSceneTarget : SceneRenderTarget
+{
+    readonly SceneRenderAction _render;
+    public SoftwareSceneTarget(SceneRenderAction render) => _render = render;
+    public override void RenderScene(SceneFrame frame, in RenderOptions options) => _render(frame, options);
 }
 
 internal static class PixelCopy

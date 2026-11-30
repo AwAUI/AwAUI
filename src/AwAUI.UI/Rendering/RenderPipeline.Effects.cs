@@ -471,9 +471,13 @@ public sealed partial class RenderPipeline
     /// 进入层叠上下文的几何效果（在外部裁剪链之后、录制单元之外）：变换、clip-path、背景滤镜。命中空间与剔除矩形随之切换。
     /// 返回 false 表示元素不可见（奇异变换、背面隐藏），调用方跳过它与它的后代。
     /// </summary>
-    bool EnterEffects(RenderBox ctx, ref EffectsScope scope)
+    bool EnterEffects(RenderBox ctx, ref EffectsScope scope) =>
+        EnterEffects(ctx, ref scope, out _, out _);
+
+    bool EnterEffects(RenderBox ctx, ref EffectsScope scope, out int fxStart, out int fxEnd)
     {
         scope = new EffectsScope(_hitSpace, _cull, _hitClip, _hitClipShape, entered: false, transformed: false);
+        fxStart = fxEnd = _dc?.CommandByteLength ?? 0;
         EnsureEffects(ctx);
         if (!ctx.HasEffects) return true;
         if (ctx.EffectsInvisible) return false;
@@ -488,6 +492,7 @@ public sealed partial class RenderPipeline
             var c = _cull.TransformBounds(ctx.InverseTransform);
             _cull = c.IsFinite ? c : new Rect(-1e7f, -1e7f, 2e7f, 2e7f);
         }
+        fxStart = _dc?.CommandByteLength ?? 0;
         if (ctx.ClipPath is { } clip) _dc?.ClipPath(clip);
         if (ctx.HasTransform || ctx.ClipPath is not null)
         {
@@ -505,6 +510,7 @@ public sealed partial class RenderPipeline
             if (ctx.ClipPath is { } cp) read = read.Intersect(InflateForFilter(backdrop, cp.Bounds));
             _backdrops.Add(MapDamageToRoot(ctx.Element, read));
         }
+        fxEnd = _dc?.CommandByteLength ?? 0;
         return true;
     }
 

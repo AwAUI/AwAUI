@@ -77,8 +77,8 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Packing version $version"
 
-      # IsPackable=false 的项目（tests、samples、tools、AwAUI.Desktop、AwAUI.Markup.Compiler）
-      # 不会产生包；包写入 artifacts/packages。
+      # IsPackable=false 的项目（tests、samples、tools、AwAUI.Markup.Compiler）
+      # 不会产生包；AwAUI.Desktop、AwAUI.Desktop.* 与 AwAUI.Charts 均已可打包，包写入 artifacts/packages。
       - name: Pack
         shell: bash
         env:

@@ -10,10 +10,14 @@
   </Configurations>
   <Folder Name="/src/">
     <Project Path="src/AwAUI/AwAUI.csproj" />
+    <Project Path="src/AwAUI.Charts/AwAUI.Charts.csproj" />
     <Project Path="src/AwAUI.Controls/AwAUI.Controls.csproj" />
     <Project Path="src/AwAUI.Controls.DataGrid/AwAUI.Controls.DataGrid.csproj" />
     <Project Path="src/AwAUI.Css/AwAUI.Css.csproj" />
     <Project Path="src/AwAUI.Desktop/AwAUI.Desktop.csproj" />
+    <Project Path="src/AwAUI.Desktop.Linux/AwAUI.Desktop.Linux.csproj" />
+    <Project Path="src/AwAUI.Desktop.macOS/AwAUI.Desktop.macOS.csproj" />
+    <Project Path="src/AwAUI.Desktop.Windows/AwAUI.Desktop.Windows.csproj" />
     <Project Path="src/AwAUI.DevTools/AwAUI.DevTools.csproj" />
     <Project Path="src/AwAUI.Diagnostics/AwAUI.Diagnostics.csproj" />
     <Project Path="src/AwAUI.Foundation/AwAUI.Foundation.csproj" />
@@ -40,6 +44,7 @@
     <Project Path="src/Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
   </Folder>
   <Folder Name="/src/Linux/">
+    <Project Path="src/Linux/AwAUI.Wayland/AwAUI.Wayland.csproj" />
     <Project Path="src/Linux/AwAUI.X11/AwAUI.X11.csproj" />
   </Folder>
   <Folder Name="/src/MacOS/">
@@ -61,6 +66,7 @@
   <Folder Name="/src/tools/">
     <Project Path="src/tools/AwAUI.Cli/AwAUI.Cli.csproj" />
     <Project Path="src/tools/AwAUI.Generators/AwAUI.Generators.csproj" />
+    <Project Path="src/tools/AwAUI.LanguageServer/AwAUI.LanguageServer.csproj" />
     <Project Path="src/tools/CssPropertyGen/CssPropertyGen.csproj" />
     <Project Path="src/tools/UnicodeDataGen/UnicodeDataGen.csproj" />
   </Folder>
@@ -88,6 +94,7 @@
     <Project Path="tests/AwAUI.ArchitectureTests/AwAUI.ArchitectureTests.csproj" />
     <Project Path="tests/AwAUI.Cli.UnitTests/AwAUI.Cli.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Browser.Tests/AwAUI.Browser.Tests.csproj" />
+    <Project Path="tests/AwAUI.Charts.UnitTests/AwAUI.Charts.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Controls.UnitTests/AwAUI.Controls.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Controls.DataGrid.UnitTests/AwAUI.Controls.DataGrid.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Mvvm.UnitTests/AwAUI.Mvvm.UnitTests.csproj" />
@@ -96,7 +103,9 @@
     <Project Path="tests/AwAUI.Diagnostics.UnitTests/AwAUI.Diagnostics.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Graphics.UnitTests/AwAUI.Graphics.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Imaging.UnitTests/AwAUI.Imaging.UnitTests.csproj" />
+    <Project Path="tests/AwAUI.LanguageServer.UnitTests/AwAUI.LanguageServer.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Layout.UnitTests/AwAUI.Layout.UnitTests.csproj" />
+    <Project Path="tests/AwAUI.Mobile.UnitTests/AwAUI.Mobile.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Markup.IntegrationTests/AwAUI.Markup.IntegrationTests.csproj" />
     <Project Path="tests/AwAUI.Markup.UnitTests/AwAUI.Markup.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Platform.UnitTests/AwAUI.Platform.UnitTests.csproj" />
@@ -113,6 +122,7 @@
     <Project Path="tests/AwAUI.Text.UnitTests/AwAUI.Text.UnitTests.csproj" />
     <Project Path="tests/AwAUI.UI.UnitTests/AwAUI.UI.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Unicode.UnitTests/AwAUI.Unicode.UnitTests.csproj" />
+    <Project Path="tests/AwAUI.Wayland.UnitTests/AwAUI.Wayland.UnitTests.csproj" />
   </Folder>
   <Folder Name="/build/">
     <File Path="build/Interop.props" />

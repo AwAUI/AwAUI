@@ -274,4 +274,31 @@ public class SoftwareCompositorTests
         Assert.True(compositor.CachedBytes <= 64 * 64 * 4 * 2,
             $"离开场景的层位图必须释放；实际仍占用 {compositor.CachedBytes} 字节。");
     }
+
+    [Fact]
+    public void SoftwareRenderBackend_scene_target_matches_flattened_across_updates_and_scroll()
+    {
+        using var backend = new AwAUI.Render.SoftwareRenderBackend();
+        Assert.True(backend.Capabilities.HasFlag(BackendCapabilities.RetainedLayers));
+        using var target = (AwAUI.Render.BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(64, 64), 1.0);
+        var sceneTarget = target.GetFeature<SceneRenderTarget>();
+        Assert.NotNull(sceneTarget);
+
+        var childContent = TestScene.Fill(new Rect(0, 0, 24, 24), Red);
+        for (int step = 0; step < 3; step++)
+        {
+            var scroll = new Point(step * 2, step * 3);
+            var child = Layer(2, new Rect(0, 0, 24, 24), childContent,
+                CompositorProps.Identity.WithTransform(Matrix3x2.CreateTranslation(12, 10)).WithScrollOffset(scroll),
+                new RoundRect(new Rect(0, 0, 20, 20), 0f));
+            var frame = new SceneFrame(step + 1, new PixelSize(64, 64), 1.0, Root(child));
+
+            sceneTarget!.RenderScene(frame, new RenderOptions(Clear));
+
+            using var reference = TestScene.RenderFlattened(frame, Clear);
+            var (differing, maximum) = TestScene.Compare(reference.ToRgbaUnpremultiplied(), target.Bitmap.ToRgbaUnpremultiplied());
+            Assert.True(differing == 0,
+                $"SoftwareRenderBackend.RenderScene 第 {step} 帧必须与压平重放逐像素一致；实际 {differing} 处不同，最大差值 {maximum}。");
+        }
+    }
 }

@@ -117,6 +117,9 @@ internal sealed class InspectorModel : IDisposable
     int _documentToken;
     int _searchToken;
     int _sheetTextToken;
+    int _componentDetailsToken;
+    bool _hasComponentsDomain;
+    bool _componentsEnabled;
     bool _searchScheduled;
     bool _refreshQueued;
     bool _refreshAfterEdit;
@@ -153,6 +156,9 @@ internal sealed class InspectorModel : IDisposable
 
     /// <summary>样式表列表与样式表编辑页的版本。</summary>
     public readonly State<int> SheetsRevision = new(0);
+
+    /// <summary>组件详情（Props / State / 源码位置）的版本。</summary>
+    public readonly State<int> ComponentsRevision = new(0);
 
     public string? TargetId { get; private set; }
     public string? AppName { get; private set; }
@@ -209,6 +215,9 @@ internal sealed class InspectorModel : IDisposable
 
     /// <summary>组件页里最近一次点击的实例名。</summary>
     public string? SelectedComponentName { get; private set; }
+
+    /// <summary>当前选中组件的详情快照（Props / State / 源码位置）。</summary>
+    public ComponentDetailsSnapshot? SelectedComponentDetails { get; private set; }
 
     public StylesSnapshot? Styles { get; private set; }
     public List<ComputedEntry>? Computed { get; private set; }
@@ -326,12 +335,23 @@ internal sealed class InspectorModel : IDisposable
             if (TargetId is null && o["targets"] is JsonArray { Count: > 0 } targets && targets[0] is JsonObject t0)
                 TargetId = t0.GetStringOrDefault("id");
             Connected = true;
+            _hasComponentsDomain = HasDomain(o["domains"] as JsonArray, "Components");
             Call("Tree.enable", null, null);
             Call("Css.enable", null, null);
             Call("Overlay.enable", null, null);
+            if (_hasComponentsDomain)
+                Call("Components.enable", null, ce => { if (!ce.IsError) _componentsEnabled = true; });
             LoadStyleSheets();
             LoadDocument();
         });
+    }
+
+    static bool HasDomain(JsonArray? domains, string name)
+    {
+        if (domains is null) return false;
+        foreach (var d in domains)
+            if (d is JsonString s && string.Equals(s.Value, name, StringComparison.Ordinal)) return true;
+        return false;
     }
 
     /// <summary>
@@ -537,8 +557,54 @@ internal sealed class InspectorModel : IDisposable
         if (instance is null) return;
         SelectedComponentNodeId = instance.Node.Id;
         SelectedComponentName = instance.Name;
+        var details = new ComponentDetailsSnapshot(
+            instance.ComponentId,
+            instance.Name,
+            instance.Node.Id,
+            instance.Source ?? instance.Node.Source,
+            Array.Empty<ComponentValueEntry>(),
+            Array.Empty<ComponentValueEntry>(),
+            false);
+        SelectedComponentDetails = details;
+        LoadComponentDetails(details);
         RevealAndSelect(instance.Node.Id);
         BumpTree();
+        ComponentsRevision.Value++;
+    }
+
+    void LoadComponentDetails(ComponentDetailsSnapshot details)
+    {
+        int token = ++_componentDetailsToken;
+        long componentId = details.ComponentId;
+        if (!_componentsEnabled || componentId <= 0) return;
+
+        var p = new JsonObject { ["componentId"] = componentId };
+        Call("Components.getProps", p, r =>
+        {
+            if (token != _componentDetailsToken || r.IsError) return;
+            details.ProtocolSupported = true;
+            details.Props = ComponentTreeBuilder.ParseValues(r.ResultObject["props"] as JsonArray);
+            ComponentsRevision.Value++;
+        });
+        Call("Components.getState", p, r =>
+        {
+            if (token != _componentDetailsToken || r.IsError) return;
+            details.ProtocolSupported = true;
+            details.State = ComponentTreeBuilder.ParseValues(r.ResultObject["state"] as JsonArray);
+            ComponentsRevision.Value++;
+        });
+        Call("Components.getSourceLocation", p, r =>
+        {
+            if (token != _componentDetailsToken || r.IsError) return;
+            if (r.ResultObject["source"] is JsonObject src && src.GetStringOrDefault("file") is { } file)
+            {
+                int line = src["line"] is JsonNumber ln && ln.TryGetInt64(out long l) ? (int)Math.Max(0, Math.Min(int.MaxValue, l)) : 0;
+                int col = src["column"] is JsonNumber cn && cn.TryGetInt64(out long c) ? (int)Math.Max(0, Math.Min(int.MaxValue, c)) : 0;
+                details.Source = new SourceLocation(file, line, col);
+                details.ProtocolSupported = true;
+                ComponentsRevision.Value++;
+            }
+        });
     }
 
     /// <summary>（重新）加载整棵树：保留之前的选中（若节点仍在）。</summary>

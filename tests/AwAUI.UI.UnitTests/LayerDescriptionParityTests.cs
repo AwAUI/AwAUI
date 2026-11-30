@@ -1047,13 +1047,13 @@ public class LayerDescriptionParityTests
             Children =
             [
                 new Div { Style = "width: 140px; height: 70px; background-color: #ff0000" },
-                new Div { Style = "width: 90px; height: 40px; background-color: #00ff00" },
+                new Div { Style = "width: 90px; height: 40px; background-color: #00ff00; opacity: 0.5" },
             ],
         }, ":root { background-color: #ffffff; }");
         h.Frame();
 
-        // 普通块全部内联进根层：只有根这一个层，内容段不计为层。
-        Assert.Equal(1, h.Pipeline.LayerDescriptionCount);
+        // 根层 + opacity 子层 = 2 个层；合成出来的内容段（负 ID）不计为层。
+        Assert.Equal(2, h.Pipeline.LayerDescriptionCount);
         Assert.NotNull(FindLayer(h.Pipeline.LayerDescriptionTree!, l => l.Id.Value < 0 && l.Kind == LayerKind.Content));
     }
 
@@ -1077,11 +1077,11 @@ public class LayerDescriptionParityTests
                 new Div
                 {
                     Id = "scroll",
-                    Style = "width: 120px; height: 80px; overflow: auto; scrollbar-width: none;",
+                    Style = "width: 120px; height: 4400px; overflow: auto; scrollbar-width: none;",
                     Children = children,
                 },
             ],
-        }, ":root { background-color: #ffffff; }");
+        }, ":root { background-color: #ffffff; }", width: 200, height: 4500);
         h.Frame();
 
         var ids = new HashSet<long>();
@@ -1134,6 +1134,197 @@ public class LayerDescriptionParityTests
         Assert.Contains(scrollLayers, l => Nearly(l.ContentSize, inner.ContentSize));
         foreach (var layer in scrollLayers)
             Assert.True((layer.Reasons & LayerReasons.Scroll) != 0, "滚动层必须带 Scroll 原因。");
+    }
+
+    // ---------------------------------------------------------------- 第二期：逃逸 / 裁剪 / 嵌套滚动 / SceneFrame 集成
+
+    [Fact]
+    public void Escaped_fixed_descendant_through_clip_and_stacking_context_matches_commands_and_pixels()
+    {
+        // ClipEscape：overflow:clip 容器内有 z-index 层叠上下文，其内部有 fixed 后代（逃逸所有祖先裁剪）。
+        var h = new PipelineHarness(new Div
+        {
+            Id = "root",
+            Children =
+            [
+                new Div
+                {
+                    Id = "clip",
+                    Style = "width: 80px; height: 80px; margin: 10px; overflow: clip; background-color: #dddddd;",
+                    Children =
+                    [
+                        new Div
+                        {
+                            Id = "mid",
+                            Style = "position: relative; z-index: 1; width: 60px; height: 60px; background-color: #aaaaaa;",
+                            Children =
+                            [
+                                new Div
+                                {
+                                    Id = "fix",
+                                    Style = "position: fixed; left: 50px; top: 50px; width: 100px; height: 60px; background-color: #ff0000;",
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        }, ":root { background-color: #ffffff; }", width: 200, height: 150);
+        h.Frame();
+
+        AssertParity(h);
+        using var bmp = RenderFlattened(h);
+        // fixed 后代在 (130, 80) 处不被 80x80 的 #clip 裁掉。
+        ColorAssert.Near(Color.Parse("#ff0000"), bmp.GetPixel(130, 80), 0.01f);
+    }
+
+    [Fact]
+    public void Escaped_absolute_descendant_through_intermediate_stacking_context_matches_commands_and_pixels()
+    {
+        // containing block (#cb) 在 #clip 之上，#mid 是位于两者之间的无几何效果层叠上下文（ClipEscape = true）。
+        var h = new PipelineHarness(new Div
+        {
+            Id = "root",
+            Children =
+            [
+                new Div
+                {
+                    Id = "cb",
+                    Style = "position: relative; width: 180px; height: 130px; margin: 10px;",
+                    Children =
+                    [
+                        new Div
+                        {
+                            Id = "clip",
+                            Style = "width: 70px; height: 70px; overflow: clip; background-color: #eeeeee;",
+                            Children =
+                            [
+                                new Div
+                                {
+                                    Id = "mid",
+                                    Style = "opacity: 0.9; width: 50px; height: 50px; background-color: #cccccc;",
+                                    Children =
+                                    [
+                                        new Div
+                                        {
+                                            Id = "abs",
+                                            Style = "position: absolute; left: 90px; top: 20px; width: 60px; height: 60px; background-color: #0044ff;",
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        }, ":root { background-color: #ffffff; }", width: 220, height: 160);
+        h.Frame();
+
+        AssertParity(h);
+        using var bmp = RenderFlattened(h);
+        // #abs 不受 #clip（70x70）裁剪，经 0.9 不透明度的 #mid 合成在白色背景上呈 #1a57ff。
+        ColorAssert.Near(Color.Parse("#1a57ff"), bmp.GetPixel(120, 50), 0.02f);
+    }
+
+    [Fact]
+    public void Clip_path_containing_scroll_container_with_promoted_descendant_matches_commands_and_pixels()
+    {
+        // design/18 第一期已知缺口：clip-path 子树内的滚动容器含提升后代（z-index / transform）。
+        var h = new PipelineHarness(new Div
+        {
+            Id = "root",
+            Children =
+            [
+                new Div
+                {
+                    Id = "cp",
+                    Style = "width: 140px; height: 120px; margin: 10px; clip-path: circle(50%); background-color: #eeeeee;",
+                    Children =
+                    [
+                        new Div
+                        {
+                            Id = "scroll",
+                            Style = "width: 120px; height: 90px; overflow: auto; scrollbar-width: none; background-color: #dddddd;",
+                            Children =
+                            [
+                                new Div { Style = "height: 40px; background-color: #ff8800" },
+                                new Div
+                                {
+                                    Style = "position: relative; z-index: 2; width: 70px; height: 50px; background-color: #2266cc;"
+                                          + " transform: rotate(15deg);",
+                                },
+                                new Div { Style = "height: 80px; background-color: #33aa55" },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        }, ":root { background-color: #ffffff; }", width: 200, height: 160);
+        h.Frame();
+        h.El("scroll").ScrollController.JumpTo(0, 20);
+        h.Frame();
+
+        AssertParity(h);
+    }
+
+    [Fact]
+    public void Scroll_container_with_negative_z_and_overlapping_sibling_matches_commands_and_pixels()
+    {
+        // design/18 第一期已知缺口：滚动容器本身不建层叠上下文，其负 z 后代画在容器背景之下、正 z 后代与外部后随兄弟按外层上下文排序。
+        var h = new PipelineHarness(new Div
+        {
+            Id = "root",
+            Children =
+            [
+                new Div
+                {
+                    Id = "scroll",
+                    Style = "width: 120px; height: 90px; overflow: auto; scrollbar-width: none; background-color: #eeeeee80;",
+                    Children =
+                    [
+                        new Div { Style = "position: relative; z-index: -1; width: 80px; height: 60px; background-color: #ff0000;" },
+                        new Div { Style = "position: relative; z-index: 1; width: 80px; height: 60px; margin-top: -30px; background-color: #0000ff;" },
+                        new Div { Style = "height: 100px; background-color: #cccccc;" },
+                    ],
+                },
+                new Div { Style = "position: relative; z-index: 1; width: 90px; height: 50px; margin-top: -60px; margin-left: 30px; background-color: #00cc44;" },
+            ],
+        }, ":root { background-color: #ffffff; }", width: 200, height: 160);
+        h.Frame();
+        h.El("scroll").ScrollController.JumpTo(0, 15);
+        h.Frame();
+
+        AssertParity(h);
+    }
+
+    [Fact]
+    public void SceneFrame_and_SceneDiff_track_changes_across_frames_without_breaking_damage()
+    {
+        var h = new PipelineHarness(new Div
+        {
+            Id = "root",
+            Children =
+            [
+                new Div { Id = "box", Style = "width: 80px; height: 40px; background-color: #ff0000" },
+                new Div { Id = "fade", Style = "width: 60px; height: 40px; background-color: #00ff00; opacity: 0.5" },
+            ],
+        }, ":root { background-color: #ffffff; } .alt { background-color: #0000ff !important; }", width: 200, height: 140);
+
+        h.Frame();
+        var frame1 = h.Pipeline.SceneFrame;
+        Assert.NotNull(frame1);
+        Assert.Null(h.Pipeline.LastSceneDiff);
+        AssertParity(h);
+
+        h.El("box").SetInlineStyle("width: 80px; height: 40px; background-color: #0000ff");
+        h.Frame();
+        var frame2 = h.Pipeline.SceneFrame;
+        var diff = h.Pipeline.LastSceneDiff;
+        Assert.NotNull(frame2);
+        Assert.NotNull(diff);
+        Assert.False(diff!.IsEmpty);
+        Assert.NotNull(h.Pipeline.LastDamage);
+        AssertParity(h);
     }
 
     // ---------------------------------------------------------------- 工具
@@ -1212,11 +1403,13 @@ public class LayerDescriptionParityTests
                && Math.Abs(c.B - color.B) < 0.004f && Math.Abs(c.A - color.A) < 0.004f;
     }
 
-    /// <summary>把层树经构建器 → 压平 → 软件后端渲染，与整帧 DisplayList 的渲染逐字节比较。</summary>
+    /// <summary>把层树经构建器 → 压平 → 软件后端渲染，与整帧 DisplayList 进行逐命令与逐字节对照。</summary>
     static void AssertParity(PipelineHarness h)
     {
         var flattened = Flattened(h);
         var tree = new LayerTreeBuilder().Build(h.Pipeline.LayerDescriptionTree!);
+
+        AssertCommandParity(h.Pipeline.Frame, flattened);
 
         using var reference = RenderDisplayList(h, h.Pipeline.Frame);
         using var actual = RenderDisplayList(h, flattened);
@@ -1236,6 +1429,154 @@ public class LayerDescriptionParityTests
 
         Assert.True(differing == 0,
             $"层树压平的渲染必须与整帧 DisplayList 逐字节一致（容差 0）；实际有 {differing} 个通道不同，最大差值 {max}；层数 {tree.LayerCount}。");
+    }
+
+    static void AssertCommandParity(DisplayList expected, DisplayList actual)
+    {
+        var expCmds = ExtractNormalizedCommands(expected);
+        var actCmds = ExtractNormalizedCommands(actual);
+        Assert.True(expCmds.Count == actCmds.Count,
+            $"Command count mismatch: expected {expCmds.Count}, actual {actCmds.Count}.\nExpected:\n  {string.Join("\n  ", expCmds)}\nActual:\n  {string.Join("\n  ", actCmds)}");
+        for (int i = 0; i < expCmds.Count; i++)
+        {
+            Assert.Equal(expCmds[i], actCmds[i]);
+        }
+    }
+
+    static List<string> ExtractNormalizedCommands(DisplayList list)
+    {
+        var result = new List<string>();
+        ExtractNormalizedCommands(list, System.Numerics.Matrix3x2.Identity, result, 0);
+        return result;
+    }
+
+    static void ExtractNormalizedCommands(DisplayList list, System.Numerics.Matrix3x2 rootCtm, List<string> output, int depth)
+    {
+        if (depth > 256) throw new InvalidOperationException("DisplayList nesting too deep");
+        var stack = new Stack<System.Numerics.Matrix3x2>();
+        var ctm = rootCtm;
+        var r = list.GetReader();
+        while (r.MoveNext())
+        {
+            switch (r.Op)
+            {
+                case DrawOp.Save:
+                    stack.Push(ctm);
+                    break;
+                case DrawOp.Restore:
+                    if (stack.Count > 0) ctm = stack.Pop();
+                    break;
+                case DrawOp.Translate:
+                {
+                    var t = r.Read<TranslateCmd>();
+                    ctm = ctm.PreTranslate(t.Dx, t.Dy);
+                    break;
+                }
+                case DrawOp.Transform:
+                {
+                    var t = r.Read<TransformCmd>();
+                    ctm = t.Matrix * ctm;
+                    break;
+                }
+                case DrawOp.DrawDisplayList:
+                {
+                    var child = r.GetResource<DisplayList>(r.Read<DrawDisplayListCmd>().DisplayListRef);
+                    ExtractNormalizedCommands(child, ctm, output, depth + 1);
+                    break;
+                }
+                default:
+                    output.Add(FormatCommand(r.Op, ctm, ref r));
+                    break;
+            }
+        }
+    }
+
+    static string FormatCommand(DrawOp op, in System.Numerics.Matrix3x2 ctm, ref DisplayListReader r)
+    {
+        bool pureTranslation = ctm.M11 == 1f && ctm.M12 == 0f && ctm.M21 == 0f && ctm.M22 == 1f;
+        float tx = pureTranslation ? ctm.M31 : 0f;
+        float ty = pureTranslation ? ctm.M32 : 0f;
+        string ctmStr = pureTranslation
+            ? "I"
+            : FormattableString.Invariant($"[{ctm.M11:G6},{ctm.M12:G6},{ctm.M21:G6},{ctm.M22:G6},{ctm.M31:G6},{ctm.M32:G6}]");
+
+        switch (op)
+        {
+            case DrawOp.FillRect:
+            {
+                var c = r.Read<FillRectCmd>();
+                return FormattableString.Invariant($"FillRect {ctmStr} {FmtRect(c.Rect, tx, ty)} {FmtPaint(c.Paint)}");
+            }
+            case DrawOp.FillRoundRect:
+            {
+                var c = r.Read<FillRoundRectCmd>();
+                return FormattableString.Invariant($"FillRoundRect {ctmStr} {FmtRoundRect(c.Shape, tx, ty)} {FmtPaint(c.Paint)}");
+            }
+            case DrawOp.StrokeRect:
+            {
+                var c = r.Read<StrokeRectCmd>();
+                return FormattableString.Invariant($"StrokeRect {ctmStr} {FmtRect(c.Rect, tx, ty)} {FmtPaint(c.Paint)} {c.StrokeRef}");
+            }
+            case DrawOp.StrokeRoundRect:
+            {
+                var c = r.Read<StrokeRoundRectCmd>();
+                return FormattableString.Invariant($"StrokeRoundRect {ctmStr} {FmtRoundRect(c.Shape, tx, ty)} {FmtPaint(c.Paint)} {c.StrokeRef}");
+            }
+            case DrawOp.ClipRect:
+            {
+                var c = r.Read<ClipRectCmd>();
+                return FormattableString.Invariant($"ClipRect {ctmStr} {FmtRect(c.Rect, tx, ty)}");
+            }
+            case DrawOp.ClipRoundRect:
+            {
+                var c = r.Read<ClipRoundRectCmd>();
+                return FormattableString.Invariant($"ClipRoundRect {ctmStr} {FmtRoundRect(c.Shape, tx, ty)}");
+            }
+            case DrawOp.ClipPath:
+            {
+                var c = r.Read<ClipPathCmd>();
+                var path = r.GetResource<VectorPath>(c.PathRef);
+                return FormattableString.Invariant($"ClipPath {ctmStr} {FmtRect(path.Bounds, tx, ty)} {path.Verbs.Length}");
+            }
+            case DrawOp.DrawBoxShadow:
+            {
+                var c = r.Read<BoxShadowCmd>();
+                return FormattableString.Invariant($"DrawBoxShadow {ctmStr} {FmtRoundRect(c.Shape, tx, ty)} ({c.OffsetX:G6},{c.OffsetY:G6},{c.Blur:G6},{c.Spread:G6},{c.Inset}) {c.Color}");
+            }
+            case DrawOp.DrawGlyphRun:
+            {
+                var c = r.Read<DrawGlyphRunCmd>();
+                return FormattableString.Invariant($"DrawGlyphRun {ctmStr} ({c.Origin.X + tx:G6},{c.Origin.Y + ty:G6}) {FmtPaint(c.Paint)} {r.GetGlyphRun(c).Bounds}");
+            }
+            case DrawOp.DrawImage:
+            {
+                var c = r.Read<DrawImageCmd>();
+                return FormattableString.Invariant($"DrawImage {ctmStr} {c.Src} -> {FmtRect(c.Dst, tx, ty)} {c.Opacity:G6}");
+            }
+            case DrawOp.PushLayer:
+            {
+                var c = r.Read<PushLayerCmd>();
+                return FormattableString.Invariant($"PushLayer {ctmStr} {c.Opacity:G6} {c.BlendMode} {c.HasFilter}");
+            }
+            case DrawOp.PopLayer:
+                return "PopLayer";
+            case DrawOp.DrawBackdrop:
+            {
+                var c = r.Read<DrawBackdropCmd>();
+                return FormattableString.Invariant($"DrawBackdrop {ctmStr} {FmtRoundRect(c.Shape, tx, ty)} {c.Opacity:G6}");
+            }
+            default:
+                return FormattableString.Invariant($"{op} {ctmStr}");
+        }
+
+        static string FmtRect(Rect r, float dx, float dy) =>
+            FormattableString.Invariant($"({r.X + dx:G6},{r.Y + dy:G6},{r.Width:G6},{r.Height:G6})");
+
+        static string FmtRoundRect(in RoundRect rr, float dx, float dy) =>
+            FormattableString.Invariant($"({rr.Rect.X + dx:G6},{rr.Rect.Y + dy:G6},{rr.Rect.Width:G6},{rr.Rect.Height:G6}; {rr.TopLeft.Width:G4},{rr.TopRight.Width:G4},{rr.BottomRight.Width:G4},{rr.BottomLeft.Width:G4})");
+
+        static string FmtPaint(in PaintData p) =>
+            p.IsSolid ? p.Color.ToString() : FormattableString.Invariant($"brush:{p.BrushRef}:{p.BlendMode}");
     }
 
     static Bitmap RenderDisplayList(PipelineHarness h, DisplayList list)

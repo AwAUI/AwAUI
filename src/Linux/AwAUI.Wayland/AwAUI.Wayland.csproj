@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <Import Project="$(RepoRoot)build/Interop.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Wayland</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AwAUI.Wayland.UnitTests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
+  </ItemGroup>
+</Project>

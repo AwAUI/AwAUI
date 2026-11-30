@@ -1,0 +1,768 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace AwAUI.Wayland;
+
+/// <summary>
+/// Pure C# P/Invoke bindings to <c>libwayland-client.so.0</c>, <c>libwayland-egl.so.1</c>,
+/// <c>libxkbcommon.so.0</c>, and <c>libc.so.6</c>, plus Wayland wire protocol structs,
+/// interface descriptors, and marshalling helpers. Zero third-party native binaries.
+/// </summary>
+internal static unsafe class WaylandNative
+{
+    public const string WaylandClientLib = "libwayland-client.so.0";
+    public const string WaylandEglLib = "libwayland-egl.so.1";
+    public const string XkbCommonLib = "libxkbcommon.so.0";
+    public const string LibC = "libc.so.6";
+
+    // ---------------------------------------------------------------- wl_display / wl_proxy
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern IntPtr wl_display_connect(byte* name);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern void wl_display_disconnect(IntPtr display);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern int wl_display_get_fd(IntPtr display);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern int wl_display_dispatch(IntPtr display);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern int wl_display_dispatch_pending(IntPtr display);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern int wl_display_prepare_read(IntPtr display);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern int wl_display_read_events(IntPtr display);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern void wl_display_cancel_read(IntPtr display);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern int wl_display_flush(IntPtr display);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern int wl_display_roundtrip(IntPtr display);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern int wl_display_get_error(IntPtr display);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern IntPtr wl_proxy_marshal_array_flags(
+        IntPtr proxy,
+        uint opcode,
+        WlInterface* @interface,
+        uint version,
+        uint flags,
+        WlArgument* args);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern int wl_proxy_add_listener(IntPtr proxy, IntPtr* implementation, IntPtr data);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern void wl_proxy_destroy(IntPtr proxy);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern uint wl_proxy_get_version(IntPtr proxy);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern uint wl_proxy_get_id(IntPtr proxy);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern void wl_proxy_set_user_data(IntPtr proxy, IntPtr userData);
+
+    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    public static extern IntPtr wl_proxy_get_user_data(IntPtr proxy);
+
+    public const uint WL_MARSHAL_FLAG_DESTROY = 1u << 0;
+
+    // ---------------------------------------------------------------- wl_egl_window
+
+    [DllImport(WaylandEglLib, ExactSpelling = true)]
+    public static extern IntPtr wl_egl_window_create(IntPtr surface, int width, int height);
+
+    [DllImport(WaylandEglLib, ExactSpelling = true)]
+    public static extern void wl_egl_window_destroy(IntPtr eglWindow);
+
+    [DllImport(WaylandEglLib, ExactSpelling = true)]
+    public static extern void wl_egl_window_resize(IntPtr eglWindow, int width, int height, int dx, int dy);
+
+    [DllImport(WaylandEglLib, ExactSpelling = true)]
+    public static extern void wl_egl_window_get_attached_size(IntPtr eglWindow, int* width, int* height);
+
+    // ---------------------------------------------------------------- libxkbcommon
+
+    [DllImport(XkbCommonLib, ExactSpelling = true)]
+    public static extern IntPtr xkb_context_new(uint flags);
+
+    [DllImport(XkbCommonLib, ExactSpelling = true)]
+    public static extern void xkb_context_unref(IntPtr context);
+
+    [DllImport(XkbCommonLib, ExactSpelling = true)]
+    public static extern IntPtr xkb_keymap_new_from_string(IntPtr context, byte* @string, uint format, uint flags);
+
+    [DllImport(XkbCommonLib, ExactSpelling = true)]
+    public static extern void xkb_keymap_unref(IntPtr keymap);
+
+    [DllImport(XkbCommonLib, ExactSpelling = true)]
+    public static extern uint xkb_keymap_mod_get_index(IntPtr keymap, byte* name);
+
+    [DllImport(XkbCommonLib, ExactSpelling = true)]
+    public static extern IntPtr xkb_state_new(IntPtr keymap);
+
+    [DllImport(XkbCommonLib, ExactSpelling = true)]
+    public static extern void xkb_state_unref(IntPtr state);
+
+    [DllImport(XkbCommonLib, ExactSpelling = true)]
+    public static extern uint xkb_state_update_mask(
+        IntPtr state,
+        uint depressedMods,
+        uint latchedMods,
+        uint lockedMods,
+        uint depressedLayout,
+        uint latchedLayout,
+        uint lockedLayout);
+
+    [DllImport(XkbCommonLib, ExactSpelling = true)]
+    public static extern uint xkb_state_key_get_one_sym(IntPtr state, uint key);
+
+    [DllImport(XkbCommonLib, ExactSpelling = true)]
+    public static extern int xkb_state_key_get_utf8(IntPtr state, uint key, byte* buffer, UIntPtr size);
+
+    public const uint XKB_KEYMAP_FORMAT_TEXT_V1 = 1;
+
+    // ---------------------------------------------------------------- libc
+
+    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
+    public static extern int pipe2(int* fds, int flags);
+
+    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
+    public static extern int poll(PollFd* fds, ulong nfds, int timeout);
+
+    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
+    public static extern IntPtr read(int fd, void* buffer, UIntPtr count);
+
+    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
+    public static extern IntPtr write(int fd, void* buffer, UIntPtr count);
+
+    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
+    public static extern int close(int fd);
+
+    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
+    public static extern int clock_gettime(int clockId, Timespec* ts);
+
+    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
+    public static extern int memfd_create(byte* name, uint flags);
+
+    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
+    public static extern int ftruncate(int fd, long length);
+
+    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
+    public static extern IntPtr mmap(IntPtr addr, UIntPtr length, int prot, int flags, int fd, long offset);
+
+    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
+    public static extern int munmap(IntPtr addr, UIntPtr length);
+
+    [DllImport(LibC, ExactSpelling = true)]
+    public static extern IntPtr dlopen(byte* filename, int flags);
+
+    [DllImport(LibC, ExactSpelling = true)]
+    public static extern int dlclose(IntPtr handle);
+
+    public const int O_NONBLOCK = 0x800;
+    public const int O_CLOEXEC = 0x80000;
+    public const short POLLIN = 0x1;
+    public const short POLLERR = 0x8;
+    public const short POLLHUP = 0x10;
+    public const int CLOCK_MONOTONIC = 1;
+    public const uint MFD_CLOEXEC = 0x0001;
+    public const int PROT_READ = 0x1;
+    public const int PROT_WRITE = 0x2;
+    public const int MAP_SHARED = 0x01;
+    public const int RTLD_LAZY = 0x00001;
+
+    public static long MonotonicTicks()
+    {
+        Timespec ts;
+        if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+            return DateTime.UtcNow.Ticks;
+        return ts.tv_sec * TimeSpan.TicksPerSecond + ts.tv_nsec / 100;
+    }
+
+    public static TimeSpan MonotonicTime() => TimeSpan.FromTicks(MonotonicTicks());
+
+    public static bool CanLoadLibrary(string libraryName)
+    {
+        if (string.IsNullOrEmpty(libraryName)) return false;
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        {
+            byte[] utf8 = Encoding.UTF8.GetBytes(libraryName + "\0");
+            fixed (byte* p = utf8)
+            {
+                IntPtr handle = dlopen(p, RTLD_LAZY);
+                if (handle == IntPtr.Zero) return false;
+                dlclose(handle);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ---------------------------------------------------------------- Protocol constants
+
+    public const uint WL_SHM_FORMAT_ARGB8888 = 0;
+    public const uint WL_SHM_FORMAT_XRGB8888 = 1;
+
+    public const uint WL_SEAT_CAPABILITY_POINTER = 1;
+    public const uint WL_SEAT_CAPABILITY_KEYBOARD = 2;
+    public const uint WL_SEAT_CAPABILITY_TOUCH = 4;
+
+    public const uint WL_POINTER_BUTTON_STATE_RELEASED = 0;
+    public const uint WL_POINTER_BUTTON_STATE_PRESSED = 1;
+
+    public const uint WL_POINTER_AXIS_VERTICAL_SCROLL = 0;
+    public const uint WL_POINTER_AXIS_HORIZONTAL_SCROLL = 1;
+
+    public const uint WL_POINTER_AXIS_SOURCE_WHEEL = 0;
+    public const uint WL_POINTER_AXIS_SOURCE_FINGER = 1;
+    public const uint WL_POINTER_AXIS_SOURCE_CONTINUOUS = 2;
+    public const uint WL_POINTER_AXIS_SOURCE_WHEEL_TILT = 3;
+
+    public const uint WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP = 0;
+    public const uint WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 = 1;
+
+    public const uint WL_KEYBOARD_KEY_STATE_RELEASED = 0;
+    public const uint WL_KEYBOARD_KEY_STATE_PRESSED = 1;
+
+    public const uint XDG_TOPLEVEL_STATE_MAXIMIZED = 1;
+    public const uint XDG_TOPLEVEL_STATE_FULLSCREEN = 2;
+    public const uint XDG_TOPLEVEL_STATE_RESIZING = 3;
+    public const uint XDG_TOPLEVEL_STATE_ACTIVATED = 4;
+
+    public const uint ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE = 1;
+    public const uint ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE = 2;
+
+    // ---------------------------------------------------------------- Opcodes
+
+    // wl_display
+    public const uint WL_DISPLAY_SYNC = 0;
+    public const uint WL_DISPLAY_GET_REGISTRY = 1;
+
+    // wl_registry
+    public const uint WL_REGISTRY_BIND = 0;
+
+    // wl_compositor
+    public const uint WL_COMPOSITOR_CREATE_SURFACE = 0;
+
+    // wl_shm
+    public const uint WL_SHM_CREATE_POOL = 0;
+
+    // wl_shm_pool
+    public const uint WL_SHM_POOL_CREATE_BUFFER = 0;
+    public const uint WL_SHM_POOL_DESTROY = 1;
+    public const uint WL_SHM_POOL_RESIZE = 2;
+
+    // wl_buffer
+    public const uint WL_BUFFER_DESTROY = 0;
+
+    // wl_surface
+    public const uint WL_SURFACE_DESTROY = 0;
+    public const uint WL_SURFACE_ATTACH = 1;
+    public const uint WL_SURFACE_DAMAGE = 2;
+    public const uint WL_SURFACE_FRAME = 3;
+    public const uint WL_SURFACE_COMMIT = 6;
+    public const uint WL_SURFACE_SET_BUFFER_SCALE = 8;
+    public const uint WL_SURFACE_DAMAGE_BUFFER = 9;
+
+    // wl_seat
+    public const uint WL_SEAT_GET_POINTER = 0;
+    public const uint WL_SEAT_GET_KEYBOARD = 1;
+    public const uint WL_SEAT_GET_TOUCH = 2;
+
+    // wl_pointer
+    public const uint WL_POINTER_SET_CURSOR = 0;
+    public const uint WL_POINTER_RELEASE = 1;
+
+    // wl_keyboard
+    public const uint WL_KEYBOARD_RELEASE = 0;
+
+    // wl_output
+    public const uint WL_OUTPUT_RELEASE = 0;
+
+    // wl_data_device_manager
+    public const uint WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE = 0;
+    public const uint WL_DATA_DEVICE_MANAGER_GET_DATA_DEVICE = 1;
+
+    // wl_data_source
+    public const uint WL_DATA_SOURCE_OFFER = 0;
+    public const uint WL_DATA_SOURCE_DESTROY = 1;
+
+    // wl_data_offer
+    public const uint WL_DATA_OFFER_ACCEPT = 0;
+    public const uint WL_DATA_OFFER_RECEIVE = 1;
+    public const uint WL_DATA_OFFER_DESTROY = 2;
+
+    // wl_data_device
+    public const uint WL_DATA_DEVICE_SET_SELECTION = 1;
+
+    // xdg_wm_base
+    public const uint XDG_WM_BASE_DESTROY = 0;
+    public const uint XDG_WM_BASE_GET_XDG_SURFACE = 2;
+    public const uint XDG_WM_BASE_PONG = 3;
+
+    // xdg_surface
+    public const uint XDG_SURFACE_DESTROY = 0;
+    public const uint XDG_SURFACE_GET_TOPLEVEL = 1;
+    public const uint XDG_SURFACE_ACK_CONFIGURE = 4;
+
+    // xdg_toplevel
+    public const uint XDG_TOPLEVEL_DESTROY = 0;
+    public const uint XDG_TOPLEVEL_SET_PARENT = 1;
+    public const uint XDG_TOPLEVEL_SET_TITLE = 2;
+    public const uint XDG_TOPLEVEL_SET_APP_ID = 3;
+    public const uint XDG_TOPLEVEL_MOVE = 5;
+    public const uint XDG_TOPLEVEL_SET_MAX_SIZE = 7;
+    public const uint XDG_TOPLEVEL_SET_MIN_SIZE = 8;
+    public const uint XDG_TOPLEVEL_SET_MAXIMIZED = 9;
+    public const uint XDG_TOPLEVEL_UNSET_MAXIMIZED = 10;
+    public const uint XDG_TOPLEVEL_SET_FULLSCREEN = 11;
+    public const uint XDG_TOPLEVEL_UNSET_FULLSCREEN = 12;
+    public const uint XDG_TOPLEVEL_SET_MINIMIZED = 13;
+
+    // zxdg_decoration_manager_v1
+    public const uint ZXDG_DECORATION_MANAGER_V1_DESTROY = 0;
+    public const uint ZXDG_DECORATION_MANAGER_V1_GET_TOPLEVEL_DECORATION = 1;
+
+    // zxdg_toplevel_decoration_v1
+    public const uint ZXDG_TOPLEVEL_DECORATION_V1_DESTROY = 0;
+    public const uint ZXDG_TOPLEVEL_DECORATION_V1_SET_MODE = 1;
+
+    // wp_fractional_scale_manager_v1
+    public const uint WP_FRACTIONAL_SCALE_MANAGER_V1_DESTROY = 0;
+    public const uint WP_FRACTIONAL_SCALE_MANAGER_V1_GET_FRACTIONAL_SCALE = 1;
+
+    // wp_fractional_scale_v1
+    public const uint WP_FRACTIONAL_SCALE_V1_DESTROY = 0;
+
+    // wp_viewporter
+    public const uint WP_VIEWPORTER_DESTROY = 0;
+    public const uint WP_VIEWPORTER_GET_VIEWPORT = 1;
+
+    // wp_viewport
+    public const uint WP_VIEWPORT_DESTROY = 0;
+    public const uint WP_VIEWPORT_SET_DESTINATION = 2;
+
+    // ---------------------------------------------------------------- Marshal helpers
+
+    public static IntPtr MarshalConstructor(IntPtr proxy, uint opcode, WlInterface* @interface, uint version)
+    {
+        WlArgument arg = default;
+        return wl_proxy_marshal_array_flags(proxy, opcode, @interface, version, 0, &arg);
+    }
+
+    public static IntPtr MarshalConstructor(IntPtr proxy, uint opcode, WlInterface* @interface, uint version, params WlArgument[] args)
+    {
+        fixed (WlArgument* p = args)
+        {
+            return wl_proxy_marshal_array_flags(proxy, opcode, @interface, version, 0, p);
+        }
+    }
+
+    public static void MarshalVoid(IntPtr proxy, uint opcode, params WlArgument[] args)
+    {
+        if (args.Length == 0)
+        {
+            wl_proxy_marshal_array_flags(proxy, opcode, null, wl_proxy_get_version(proxy), 0, null);
+            return;
+        }
+        fixed (WlArgument* p = args)
+        {
+            wl_proxy_marshal_array_flags(proxy, opcode, null, wl_proxy_get_version(proxy), 0, p);
+        }
+    }
+
+    public static void MarshalDestroy(IntPtr proxy, uint opcode)
+    {
+        if (proxy == IntPtr.Zero) return;
+        wl_proxy_marshal_array_flags(proxy, opcode, null, wl_proxy_get_version(proxy), WL_MARSHAL_FLAG_DESTROY, null);
+    }
+
+    public static IntPtr RegistryBind(IntPtr registry, uint name, WlInterface* @interface, uint version)
+    {
+        var args = stackalloc WlArgument[4];
+        args[0] = WlArgument.FromUint(name);
+        args[1] = WlArgument.FromPointer((IntPtr)@interface->name);
+        args[2] = WlArgument.FromUint(version);
+        args[3] = default; // new_id placeholder
+        return wl_proxy_marshal_array_flags(registry, WL_REGISTRY_BIND, @interface, version, 0, args);
+    }
+
+    public static double WlFixedToDouble(int wlFixed) => wlFixed / 256.0;
+
+    public static int DoubleToWlFixed(double value) => (int)Math.Round(value * 256.0);
+
+    public static string? PtrToStringUtf8(byte* ptr)
+    {
+        if (ptr == null) return null;
+        int len = 0;
+        while (ptr[len] != 0) len++;
+        if (len == 0) return string.Empty;
+        return Encoding.UTF8.GetString(ptr, len);
+    }
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 8)]
+internal struct WlArgument
+{
+    [FieldOffset(0)] public int i;
+    [FieldOffset(0)] public uint u;
+    [FieldOffset(0)] public int f;
+    [FieldOffset(0)] public IntPtr s;
+    [FieldOffset(0)] public IntPtr o;
+    [FieldOffset(0)] public uint n;
+    [FieldOffset(0)] public IntPtr a;
+    [FieldOffset(0)] public int h;
+
+    public static WlArgument FromInt(int v) => new() { i = v };
+    public static WlArgument FromUint(uint v) => new() { u = v };
+    public static WlArgument FromFixed(int v) => new() { f = v };
+    public static WlArgument FromPointer(IntPtr p) => new() { o = p };
+    public static WlArgument FromFd(int fd) => new() { h = fd };
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct WlArray
+{
+    public UIntPtr size;
+    public UIntPtr alloc;
+    public IntPtr data;
+
+    public readonly ReadOnlySpan<uint> AsUInt32Span()
+    {
+        if (data == IntPtr.Zero || size == UIntPtr.Zero) return ReadOnlySpan<uint>.Empty;
+        int count = checked((int)((ulong)size / sizeof(uint)));
+        return new ReadOnlySpan<uint>((void*)data, count);
+    }
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct WlMessage
+{
+    public byte* name;
+    public byte* signature;
+    public WlInterface** types;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct WlInterface
+{
+    public byte* name;
+    public int version;
+    public int method_count;
+    public WlMessage* methods;
+    public int event_count;
+    public WlMessage* events;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct PollFd
+{
+    public int fd;
+    public short events;
+    public short revents;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct Timespec
+{
+    public long tv_sec;
+    public long tv_nsec;
+}
+
+/// <summary>
+/// Unmanaged <c>wl_interface</c> descriptors for core Wayland, xdg-shell, decoration,
+/// fractional-scale, and viewporter protocols. Allocated once in unmanaged memory.
+/// </summary>
+internal static unsafe class WlProtocols
+{
+    public static readonly WlInterface* WlRegistry;
+    public static readonly WlInterface* WlCallback;
+    public static readonly WlInterface* WlCompositor;
+    public static readonly WlInterface* WlShmPool;
+    public static readonly WlInterface* WlShm;
+    public static readonly WlInterface* WlBuffer;
+    public static readonly WlInterface* WlDataOffer;
+    public static readonly WlInterface* WlDataSource;
+    public static readonly WlInterface* WlDataDevice;
+    public static readonly WlInterface* WlDataDeviceManager;
+    public static readonly WlInterface* WlSurface;
+    public static readonly WlInterface* WlSeat;
+    public static readonly WlInterface* WlPointer;
+    public static readonly WlInterface* WlKeyboard;
+    public static readonly WlInterface* WlTouch;
+    public static readonly WlInterface* WlOutput;
+    public static readonly WlInterface* XdgWmBase;
+    public static readonly WlInterface* XdgSurface;
+    public static readonly WlInterface* XdgToplevel;
+    public static readonly WlInterface* ZxdgDecorationManagerV1;
+    public static readonly WlInterface* ZxdgToplevelDecorationV1;
+    public static readonly WlInterface* WpFractionalScaleManagerV1;
+    public static readonly WlInterface* WpFractionalScaleV1;
+    public static readonly WlInterface* WpViewporter;
+    public static readonly WlInterface* WpViewport;
+
+    static WlProtocols()
+    {
+        WlRegistry = AllocInterface("wl_registry", 1);
+        WlCallback = AllocInterface("wl_callback", 1);
+        WlCompositor = AllocInterface("wl_compositor", 6);
+        WlShmPool = AllocInterface("wl_shm_pool", 1);
+        WlShm = AllocInterface("wl_shm", 1);
+        WlBuffer = AllocInterface("wl_buffer", 1);
+        WlDataOffer = AllocInterface("wl_data_offer", 3);
+        WlDataSource = AllocInterface("wl_data_source", 3);
+        WlDataDevice = AllocInterface("wl_data_device", 3);
+        WlDataDeviceManager = AllocInterface("wl_data_device_manager", 3);
+        WlSurface = AllocInterface("wl_surface", 6);
+        WlSeat = AllocInterface("wl_seat", 7);
+        WlPointer = AllocInterface("wl_pointer", 7);
+        WlKeyboard = AllocInterface("wl_keyboard", 7);
+        WlTouch = AllocInterface("wl_touch", 7);
+        WlOutput = AllocInterface("wl_output", 4);
+        XdgWmBase = AllocInterface("xdg_wm_base", 5);
+        XdgSurface = AllocInterface("xdg_surface", 5);
+        XdgToplevel = AllocInterface("xdg_toplevel", 5);
+        ZxdgDecorationManagerV1 = AllocInterface("zxdg_decoration_manager_v1", 1);
+        ZxdgToplevelDecorationV1 = AllocInterface("zxdg_toplevel_decoration_v1", 1);
+        WpFractionalScaleManagerV1 = AllocInterface("wp_fractional_scale_manager_v1", 1);
+        WpFractionalScaleV1 = AllocInterface("wp_fractional_scale_v1", 1);
+        WpViewporter = AllocInterface("wp_viewporter", 1);
+        WpViewport = AllocInterface("wp_viewport", 1);
+
+        // Populate methods/events needed by libwayland-client for new_id & object signature verification.
+        SetMethods(WlRegistry, ("bind", "usun", new[] { null, null, null, (WlInterface*)null }));
+        SetEvents(WlRegistry, ("global", "usu", null), ("global_remove", "u", null));
+
+        SetEvents(WlCallback, ("done", "u", null));
+
+        SetMethods(WlCompositor, ("create_surface", "n", new[] { WlSurface }), ("create_region", "n", new[] { (WlInterface*)null }));
+
+        SetMethods(WlShm, ("create_pool", "nhi", new[] { WlShmPool, null, null }));
+        SetEvents(WlShm, ("format", "u", null));
+
+        SetMethods(WlShmPool,
+            ("create_buffer", "niiiiu", new[] { WlBuffer, null, null, null, null, null }),
+            ("destroy", "", null),
+            ("resize", "i", null));
+
+        SetMethods(WlBuffer, ("destroy", "", null));
+        SetEvents(WlBuffer, ("release", "", null));
+
+        SetMethods(WlSurface,
+            ("destroy", "", null),
+            ("attach", "?oii", new[] { WlBuffer, null, null }),
+            ("damage", "iiii", null),
+            ("frame", "n", new[] { WlCallback }),
+            ("set_opaque_region", "?o", new[] { (WlInterface*)null }),
+            ("set_input_region", "?o", new[] { (WlInterface*)null }),
+            ("commit", "", null),
+            ("set_buffer_transform", "i", null),
+            ("set_buffer_scale", "i", null),
+            ("damage_buffer", "iiii", null));
+        SetEvents(WlSurface,
+            ("enter", "o", new[] { WlOutput }),
+            ("leave", "o", new[] { WlOutput }),
+            ("preferred_buffer_scale", "i", null),
+            ("preferred_buffer_transform", "u", null));
+
+        SetMethods(WlSeat,
+            ("get_pointer", "n", new[] { WlPointer }),
+            ("get_keyboard", "n", new[] { WlKeyboard }),
+            ("get_touch", "n", new[] { WlTouch }),
+            ("release", "", null));
+        SetEvents(WlSeat, ("capabilities", "u", null), ("name", "s", null));
+
+        SetMethods(WlPointer,
+            ("set_cursor", "u?oii", new[] { null, WlSurface, null, null }),
+            ("release", "", null));
+        SetEvents(WlPointer,
+            ("enter", "uoff", new[] { null, WlSurface, null, null }),
+            ("leave", "uo", new[] { null, WlSurface }),
+            ("motion", "uff", null),
+            ("button", "uuuu", null),
+            ("axis", "uuf", null),
+            ("frame", "", null),
+            ("axis_source", "u", null),
+            ("axis_stop", "uu", null),
+            ("axis_discrete", "ui", null),
+            ("axis_value120", "ui", null),
+            ("axis_relative_direction", "uu", null));
+
+        SetMethods(WlKeyboard, ("release", "", null));
+        SetEvents(WlKeyboard,
+            ("keymap", "uhu", null),
+            ("enter", "uoa", new[] { null, WlSurface, null }),
+            ("leave", "uo", new[] { null, WlSurface }),
+            ("key", "uuuu", null),
+            ("modifiers", "uuuuu", null),
+            ("repeat_info", "ii", null));
+
+        SetMethods(WlOutput, ("release", "", null));
+        SetEvents(WlOutput,
+            ("geometry", "iiiiissi", null),
+            ("mode", "uiii", null),
+            ("done", "", null),
+            ("scale", "i", null),
+            ("name", "s", null),
+            ("description", "s", null));
+
+        SetMethods(WlDataOffer,
+            ("accept", "u?s", null),
+            ("receive", "sh", null),
+            ("destroy", "", null));
+        SetEvents(WlDataOffer,
+            ("offer", "s", null),
+            ("source_actions", "u", null),
+            ("action", "u", null));
+
+        SetMethods(WlDataSource,
+            ("offer", "s", null),
+            ("destroy", "", null));
+        SetEvents(WlDataSource,
+            ("target", "?s", null),
+            ("send", "sh", null),
+            ("cancelled", "", null));
+
+        SetMethods(WlDataDevice,
+            ("start_drag", "?o?o?ou", null),
+            ("set_selection", "?ou", new[] { WlDataSource, null }),
+            ("release", "", null));
+        SetEvents(WlDataDevice,
+            ("data_offer", "n", new[] { WlDataOffer }),
+            ("enter", "uoff?o", new[] { null, WlSurface, null, null, WlDataOffer }),
+            ("leave", "", null),
+            ("motion", "uff", null),
+            ("drop", "", null),
+            ("selection", "?o", new[] { WlDataOffer }));
+
+        SetMethods(WlDataDeviceManager,
+            ("create_data_source", "n", new[] { WlDataSource }),
+            ("get_data_device", "no", new[] { WlDataDevice, WlSeat }));
+
+        SetMethods(XdgWmBase,
+            ("destroy", "", null),
+            ("create_positioner", "n", new[] { (WlInterface*)null }),
+            ("get_xdg_surface", "no", new[] { XdgSurface, WlSurface }),
+            ("pong", "u", null));
+        SetEvents(XdgWmBase, ("ping", "u", null));
+
+        SetMethods(XdgSurface,
+            ("destroy", "", null),
+            ("get_toplevel", "n", new[] { XdgToplevel }),
+            ("get_popup", "n?oo", null),
+            ("set_window_geometry", "iiii", null),
+            ("ack_configure", "u", null));
+        SetEvents(XdgSurface, ("configure", "u", null));
+
+        SetMethods(XdgToplevel,
+            ("destroy", "", null),
+            ("set_parent", "?o", new[] { XdgToplevel }),
+            ("set_title", "s", null),
+            ("set_app_id", "s", null),
+            ("show_window_menu", "ouii", new[] { WlSeat, null, null, null }),
+            ("move", "ou", new[] { WlSeat, null }),
+            ("resize", "ouu", new[] { WlSeat, null, null }),
+            ("set_max_size", "ii", null),
+            ("set_min_size", "ii", null),
+            ("set_maximized", "", null),
+            ("unset_maximized", "", null),
+            ("set_fullscreen", "?o", new[] { WlOutput }),
+            ("unset_fullscreen", "", null),
+            ("set_minimized", "", null));
+        SetEvents(XdgToplevel,
+            ("configure", "iia", null),
+            ("close", "", null),
+            ("configure_bounds", "ii", null),
+            ("wm_capabilities", "a", null));
+
+        SetMethods(ZxdgDecorationManagerV1,
+            ("destroy", "", null),
+            ("get_toplevel_decoration", "no", new[] { ZxdgToplevelDecorationV1, XdgToplevel }));
+        SetMethods(ZxdgToplevelDecorationV1,
+            ("destroy", "", null),
+            ("set_mode", "u", null),
+            ("unset_mode", "", null));
+        SetEvents(ZxdgToplevelDecorationV1, ("configure", "u", null));
+
+        SetMethods(WpFractionalScaleManagerV1,
+            ("destroy", "", null),
+            ("get_fractional_scale", "no", new[] { WpFractionalScaleV1, WlSurface }));
+        SetMethods(WpFractionalScaleV1, ("destroy", "", null));
+        SetEvents(WpFractionalScaleV1, ("preferred_scale", "u", null));
+
+        SetMethods(WpViewporter,
+            ("destroy", "", null),
+            ("get_viewport", "no", new[] { WpViewport, WlSurface }));
+        SetMethods(WpViewport,
+            ("destroy", "", null),
+            ("set_source", "ffff", null),
+            ("set_destination", "ii", null));
+    }
+
+    static WlInterface* AllocInterface(string name, int version)
+    {
+        var iface = (WlInterface*)Marshal.AllocHGlobal(sizeof(WlInterface));
+        *iface = new WlInterface
+        {
+            name = AllocUtf8(name),
+            version = version,
+        };
+        return iface;
+    }
+
+    static void SetMethods(WlInterface* iface, params (string name, string sig, WlInterface*[]? types)[] defs)
+    {
+        iface->method_count = defs.Length;
+        iface->methods = AllocMessages(defs);
+    }
+
+    static void SetEvents(WlInterface* iface, params (string name, string sig, WlInterface*[]? types)[] defs)
+    {
+        iface->event_count = defs.Length;
+        iface->events = AllocMessages(defs);
+    }
+
+    static WlMessage* AllocMessages((string name, string sig, WlInterface*[]? types)[] defs)
+    {
+        var msgs = (WlMessage*)Marshal.AllocHGlobal(sizeof(WlMessage) * defs.Length);
+        for (int i = 0; i < defs.Length; i++)
+        {
+            WlInterface** typePtr = null;
+            if (defs[i].types is { Length: > 0 } t)
+            {
+                typePtr = (WlInterface**)Marshal.AllocHGlobal(sizeof(IntPtr) * t.Length);
+                for (int j = 0; j < t.Length; j++) typePtr[j] = t[j];
+            }
+            msgs[i] = new WlMessage
+            {
+                name = AllocUtf8(defs[i].name),
+                signature = AllocUtf8(defs[i].sig),
+                types = typePtr,
+            };
+        }
+        return msgs;
+    }
+
+    static byte* AllocUtf8(string s)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(s);
+        var ptr = (byte*)Marshal.AllocHGlobal(bytes.Length + 1);
+        Marshal.Copy(bytes, 0, (IntPtr)ptr, bytes.Length);
+        ptr[bytes.Length] = 0;
+        return ptr;
+    }
+}

@@ -1,0 +1,127 @@
+<div class="cat-page">
+    <div class="cat-card">
+        <text class="cat-card-title">ColorView &amp; ColorPicker</text>
+        <div class="cat-row">
+            <CheckBox IsChecked="@_alphaEnabled.Value" IsCheckedChanged="v => _alphaEnabled.Value = v == true">
+                Alpha channel
+            </CheckBox>
+            <CheckBox IsChecked="@_hexVisible.Value" IsCheckedChanged="v => _hexVisible.Value = v == true">
+                Hex input
+            </CheckBox>
+            <Button @onclick='() => _paletteName.Value = "Default"'>Default palette</Button>
+            <Button @onclick='() => _paletteName.Value = "Ocean"'>Ocean palette</Button>
+            <Button @onclick='() => _paletteName.Value = "Warm"'>Warm palette</Button>
+        </div>
+
+        <div class="cat-grid-2">
+            <div class="cat-col">
+                <Label>Inline ColorView</Label>
+                <ColorView Color="@_color.Value"
+                           ColorChanged="c => _color.Value = c"
+                           IsAlphaEnabled="@_alphaEnabled.Value"
+                           IsHexInputVisible="@_hexVisible.Value"
+                           PaletteColors="@ActivePalette" />
+            </div>
+
+            <div class="cat-col">
+                <Label>Dropdown ColorPicker</Label>
+                <ColorPicker Color="@_color.Value"
+                             ColorChanged="c => _color.Value = c"
+                             IsAlphaEnabled="@_alphaEnabled.Value"
+                             IsHexInputVisible="@_hexVisible.Value"
+                             PaletteColors="@ActivePalette" />
+
+                <Label>Live Color Preview</Label>
+                <div class="color-preview-box" style="@PreviewStyle">
+                    <text class="color-preview-hex">@HexLabel</text>
+                </div>
+                <text class="cat-muted">@RgbaLabel · Palette: @_paletteName.Value</text>
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    readonly State<AwAUI.Color> _color = new(AwAUI.Color.FromRgba(59, 130, 246, 230));
+    readonly State<bool> _alphaEnabled = new(true);
+    readonly State<bool> _hexVisible = new(true);
+    readonly State<string> _paletteName = new("Default");
+
+    static readonly AwAUI.Color[] OceanPalette =
+    [
+        AwAUI.Color.FromRgb(15, 23, 42),
+        AwAUI.Color.FromRgb(30, 58, 138),
+        AwAUI.Color.FromRgb(29, 78, 216),
+        AwAUI.Color.FromRgb(59, 130, 246),
+        AwAUI.Color.FromRgb(14, 165, 233),
+        AwAUI.Color.FromRgb(6, 182, 212),
+        AwAUI.Color.FromRgb(20, 184, 166),
+        AwAUI.Color.FromRgb(153, 246, 228),
+    ];
+
+    static readonly AwAUI.Color[] WarmPalette =
+    [
+        AwAUI.Color.FromRgb(127, 29, 29),
+        AwAUI.Color.FromRgb(220, 38, 38),
+        AwAUI.Color.FromRgb(234, 88, 12),
+        AwAUI.Color.FromRgb(245, 158, 11),
+        AwAUI.Color.FromRgb(250, 204, 21),
+        AwAUI.Color.FromRgb(236, 72, 153),
+        AwAUI.Color.FromRgb(190, 24, 93),
+        AwAUI.Color.FromRgb(254, 240, 138),
+    ];
+
+    IReadOnlyList<AwAUI.Color>? ActivePalette => _paletteName.Value switch
+    {
+        "Ocean" => OceanPalette,
+        "Warm" => WarmPalette,
+        _ => null,
+    };
+
+    string HexLabel => ColorMath.FormatHex(_color.Value, includeAlpha: _alphaEnabled.Value);
+
+    string RgbaLabel
+    {
+        get
+        {
+            var c = _color.Value;
+            int r = (int)Math.Round(c.R * 255f);
+            int g = (int)Math.Round(c.G * 255f);
+            int b = (int)Math.Round(c.B * 255f);
+            int a = (int)Math.Round((_alphaEnabled.Value ? c.A : 1f) * 100f);
+            return $"RGBA({r}, {g}, {b}, {a}%)";
+        }
+    }
+
+    string PreviewStyle
+    {
+        get
+        {
+            var c = _color.Value;
+            int r = (int)Math.Round(c.R * 255f);
+            int g = (int)Math.Round(c.G * 255f);
+            int b = (int)Math.Round(c.B * 255f);
+            float a = _alphaEnabled.Value ? c.A : 1f;
+            float lum = 0.2126f * c.R + 0.7152f * c.G + 0.0722f * c.B;
+            string fg = (lum > 0.55f || a < 0.45f) ? "#111827" : "#ffffff";
+            return $"background-color: rgba({r}, {g}, {b}, {a.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)}); color: {fg};";
+        }
+    }
+}
+
+<style>
+    .color-preview-box {
+        height: 72px;
+        border-radius: 8px;
+        border: 1px solid var(--aw-border);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0 12px;
+    }
+
+    .color-preview-hex {
+        font-size: 14px;
+        font-weight: 600;
+    }
+</style>

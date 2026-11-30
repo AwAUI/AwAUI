@@ -51,6 +51,14 @@ public abstract class TextEngine
     /// <summary>清空整形缓存（字体集合变化后调用）。</summary>
     public void ClearCaches() => _cache.Clear();
 
+    /// <summary>读取 COLR v0 彩色字形的分层矢量列表。</summary>
+    public bool TryGetColorGlyphLayers(FontFace face, ushort glyph, out IReadOnlyList<OpenType.ColorGlyphLayer> layers, int paletteIndex = 0) =>
+        face.TryGetColorGlyphLayers(glyph, out layers, paletteIndex);
+
+    /// <summary>读取 sbix 或 CBDT/CBLC 位图彩色字形。</summary>
+    public bool TryGetBitmapGlyph(FontFace face, ushort glyph, float size, out OpenType.BitmapGlyphData bitmap) =>
+        face.TryGetBitmapGlyph(glyph, size, out bitmap);
+
     /// <summary>
     /// 整形一个词（两个断行机会之间、同一 run 内的文本），结果按「文本 + 字型 + 字号 + 方向 + 文字 + 语言 + 轴取值 + 特性设置 + 连写上下文」缓存。
     /// 返回的 <see cref="ShapedRun.Clusters"/> 相对于 <paramref name="word"/> 的起点。过长的词不缓存。

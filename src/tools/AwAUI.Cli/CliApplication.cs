@@ -68,6 +68,14 @@ public static class CliApplication
                 return RunCheck(commandArgs, output, error);
             case "new":
                 return RunNew(commandArgs, output, error);
+            case "init":
+                return RunInit(commandArgs, output, error);
+            case "add":
+                return RunAdd(commandArgs, output, error);
+            case "diff":
+                return RunDiff(commandArgs, output, error);
+            case "build":
+                return RunBuild(commandArgs, output, error);
             default:
                 error.WriteLine("awaui: 未知命令 '" + args[0] + "'。");
                 error.Write(HelpText);
@@ -294,6 +302,327 @@ public static class CliApplication
             output, error);
     }
 
+    static int RunInit(List<string> args, TextWriter output, TextWriter error)
+    {
+        string? directory = null;
+        string? style = null;
+        string? cssPath = null;
+        string? componentsDirectory = null;
+        string? registry = null;
+        bool force = false;
+        bool yes = false;
+        bool endOfOptions = false;
+
+        for (int i = 0; i < args.Count; i++)
+        {
+            string arg = args[i];
+            if (!endOfOptions && arg == "--")
+            {
+                endOfOptions = true;
+                continue;
+            }
+            if (!endOfOptions && arg.Length > 1 && arg[0] == '-')
+            {
+                switch (arg)
+                {
+                    case "-h":
+                    case "--help":
+                        output.Write(InitHelp);
+                        return ExitSuccess;
+                    case "-d":
+                    case "--dir":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 " + arg + " 缺少目录。");
+                            return ExitFailure;
+                        }
+                        directory = args[i];
+                        break;
+                    case "--style":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 " + arg + " 缺少样式名。");
+                            return ExitFailure;
+                        }
+                        style = args[i];
+                        break;
+                    case "--css":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 " + arg + " 缺少样式路径。");
+                            return ExitFailure;
+                        }
+                        cssPath = args[i];
+                        break;
+                    case "--components":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 " + arg + " 缺少组件目录。");
+                            return ExitFailure;
+                        }
+                        componentsDirectory = args[i];
+                        break;
+                    case "--registry":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 " + arg + " 缺少注册表路径或 URL。");
+                            return ExitFailure;
+                        }
+                        registry = args[i];
+                        break;
+                    case "-f":
+                    case "--force":
+                        force = true;
+                        break;
+                    case "-y":
+                    case "--yes":
+                        yes = true;
+                        break;
+                    default:
+                        error.WriteLine("awaui: 未知选项 '" + arg + "'。");
+                        error.Write(InitHelp);
+                        return ExitFailure;
+                }
+                continue;
+            }
+
+            if (directory is not null)
+            {
+                error.WriteLine("awaui: init 只接受一个目标目录，多余参数 '" + arg + "'。");
+                error.Write(InitHelp);
+                return ExitFailure;
+            }
+            directory = arg;
+        }
+
+        return new InitCommand().Execute(
+            new InitOptions(
+                directory ?? Environment.CurrentDirectory,
+                style ?? AwAuiConfig.DefaultStyle,
+                cssPath ?? AwAuiConfig.DefaultCssPath,
+                componentsDirectory ?? AwAuiConfig.DefaultComponentsDirectory,
+                registry ?? AwAuiConfig.DefaultRegistry,
+                force,
+                yes),
+            output, error);
+    }
+
+    static int RunAdd(List<string> args, TextWriter output, TextWriter error)
+    {
+        var components = new List<string>();
+        string? directory = null;
+        string? outputDirectory = null;
+        string? registry = null;
+        bool list = false;
+        bool all = false;
+        bool overwrite = false;
+        bool endOfOptions = false;
+
+        for (int i = 0; i < args.Count; i++)
+        {
+            string arg = args[i];
+            if (!endOfOptions && arg == "--")
+            {
+                endOfOptions = true;
+                continue;
+            }
+            if (!endOfOptions && arg.Length > 1 && arg[0] == '-')
+            {
+                switch (arg)
+                {
+                    case "-h":
+                    case "--help":
+                        output.Write(AddHelp);
+                        return ExitSuccess;
+                    case "-d":
+                    case "--dir":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 " + arg + " 缺少目录。");
+                            return ExitFailure;
+                        }
+                        directory = args[i];
+                        break;
+                    case "-o":
+                    case "--out":
+                    case "--output":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 " + arg + " 缺少目录。");
+                            return ExitFailure;
+                        }
+                        outputDirectory = args[i];
+                        break;
+                    case "--registry":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 " + arg + " 缺少注册表路径或 URL。");
+                            return ExitFailure;
+                        }
+                        registry = args[i];
+                        break;
+                    case "-l":
+                    case "--list":
+                        list = true;
+                        break;
+                    case "-a":
+                    case "--all":
+                        all = true;
+                        break;
+                    case "--overwrite":
+                    case "-f":
+                    case "--force":
+                        overwrite = true;
+                        break;
+                    default:
+                        error.WriteLine("awaui: 未知选项 '" + arg + "'。");
+                        error.Write(AddHelp);
+                        return ExitFailure;
+                }
+                continue;
+            }
+            components.Add(arg);
+        }
+
+        if (!list && !all && components.Count == 0)
+        {
+            error.WriteLine("awaui: add 需要至少一个组件名，或使用 --all / --list。");
+            error.Write(AddHelp);
+            return ExitFailure;
+        }
+
+        return new AddCommand().Execute(
+            new AddOptions(components, directory ?? Environment.CurrentDirectory, outputDirectory, registry, list, all, overwrite),
+            output, error);
+    }
+
+    static int RunDiff(List<string> args, TextWriter output, TextWriter error)
+    {
+        var components = new List<string>();
+        string? directory = null;
+        string? outputDirectory = null;
+        string? registry = null;
+        bool endOfOptions = false;
+
+        for (int i = 0; i < args.Count; i++)
+        {
+            string arg = args[i];
+            if (!endOfOptions && arg == "--")
+            {
+                endOfOptions = true;
+                continue;
+            }
+            if (!endOfOptions && arg.Length > 1 && arg[0] == '-')
+            {
+                switch (arg)
+                {
+                    case "-h":
+                    case "--help":
+                        output.Write(DiffHelp);
+                        return ExitSuccess;
+                    case "-d":
+                    case "--dir":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 " + arg + " 缺少目录。");
+                            return ExitFailure;
+                        }
+                        directory = args[i];
+                        break;
+                    case "-o":
+                    case "--out":
+                    case "--components":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 " + arg + " 缺少目录。");
+                            return ExitFailure;
+                        }
+                        outputDirectory = args[i];
+                        break;
+                    case "--registry":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 " + arg + " 缺少注册表路径或 URL。");
+                            return ExitFailure;
+                        }
+                        registry = args[i];
+                        break;
+                    default:
+                        error.WriteLine("awaui: 未知选项 '" + arg + "'。");
+                        error.Write(DiffHelp);
+                        return ExitFailure;
+                }
+                continue;
+            }
+            components.Add(arg);
+        }
+
+        return new DiffCommand().Execute(
+            new DiffOptions(components, directory ?? Environment.CurrentDirectory, outputDirectory, registry),
+            output, error);
+    }
+
+    static int RunBuild(List<string> args, TextWriter output, TextWriter error)
+    {
+        string? targetPath = null;
+        string? configuration = null;
+        bool noRestore = false;
+        bool checkOnly = false;
+        bool endOfOptions = false;
+
+        for (int i = 0; i < args.Count; i++)
+        {
+            string arg = args[i];
+            if (!endOfOptions && arg == "--")
+            {
+                endOfOptions = true;
+                continue;
+            }
+            if (!endOfOptions && arg.Length > 1 && arg[0] == '-')
+            {
+                switch (arg)
+                {
+                    case "-h":
+                    case "--help":
+                        output.Write(BuildHelp);
+                        return ExitSuccess;
+                    case "-c":
+                    case "--configuration":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 " + arg + " 缺少配置名。");
+                            return ExitFailure;
+                        }
+                        configuration = args[i];
+                        break;
+                    case "--no-restore":
+                        noRestore = true;
+                        break;
+                    case "--check-only":
+                        checkOnly = true;
+                        break;
+                    default:
+                        error.WriteLine("awaui: 未知选项 '" + arg + "'。");
+                        error.Write(BuildHelp);
+                        return ExitFailure;
+                }
+                continue;
+            }
+
+            if (targetPath is not null)
+            {
+                error.WriteLine("awaui: build 只接受一个项目文件或目录，多余参数 '" + arg + "'。");
+                error.Write(BuildHelp);
+                return ExitFailure;
+            }
+            targetPath = arg;
+        }
+
+        return new BuildCommand().Execute(
+            new BuildOptions(targetPath ?? Environment.CurrentDirectory, configuration, noRestore, checkOnly),
+            output, error);
+    }
+
     // ================================================================ 帮助
 
     /// <summary>顶层帮助文本。</summary>
@@ -304,6 +633,10 @@ public static class CliApplication
         "  awaui <命令> [选项] [文件或目录...]\n" +
         "\n" +
         "命令:\n" +
+        "  init      初始化 AwAUI 项目配置（awaui.json）与默认样式\n" +
+        "  add       安装 Shadcn/AwAUI 组件到项目目录\n" +
+        "  diff      对比本地组件与目录/注册表版本的差异\n" +
+        "  build     执行 .awaui + CSS 检查并运行 dotnet build\n" +
         "  compile   把 .awaui 编译为 C#（默认写到标准输出）\n" +
         "  format    格式化 .awaui（--check 只检查）\n" +
         "  check     检查 .awaui 的诊断\n" +
@@ -352,4 +685,55 @@ public static class CliApplication
         "      --templates <目录>  模板根目录（默认从仓库结构自动查找）\n" +
         "  -f, --force             目标目录非空时覆盖同名文件\n" +
         "  -h, --help              显示帮助\n";
+
+    const string InitHelp =
+        "用法: awaui init [选项] [目录]\n" +
+        "\n" +
+        "初始化 AwAUI 项目配置（awaui.json）与默认样式、组件目录。\n" +
+        "\n" +
+        "选项:\n" +
+        "  -d, --dir <目录>        目标项目目录（默认当前目录）\n" +
+        "      --style <样式>      主题样式（默认 new-york）\n" +
+        "      --css <文件>        Tailwind CSS 入口路径（默认 Styles/app.css）\n" +
+        "      --components <目录> 组件输出目录（默认 Components/Ui）\n" +
+        "      --registry <来源>   默认组件注册表（默认 builtin）\n" +
+        "  -f, --force             覆盖已存在的 awaui.json 与样式入口\n" +
+        "  -y, --yes               使用默认配置，不交互确认\n" +
+        "  -h, --help              显示帮助\n";
+
+    const string AddHelp =
+        "用法: awaui add [选项] [组件...]\n" +
+        "\n" +
+        "安装 Shadcn/AwAUI 组件到项目的组件目录。\n" +
+        "\n" +
+        "选项:\n" +
+        "  -d, --dir <目录>        项目目录（默认当前目录，用于读取 awaui.json）\n" +
+        "  -o, --out <目录>        覆盖组件输出目录\n" +
+        "      --registry <路径>   本地注册表 JSON 文件或 URL\n" +
+        "  -l, --list              列出目录中的所有可用组件\n" +
+        "  -a, --all               安装全部可用组件\n" +
+        "      --overwrite         覆盖已存在的组件文件\n" +
+        "  -h, --help              显示帮助\n";
+
+    const string DiffHelp =
+        "用法: awaui diff [选项] [组件...]\n" +
+        "\n" +
+        "比较本地组件文件与目录/注册表版本；存在差异时返回 1，一致时返回 0。\n" +
+        "\n" +
+        "选项:\n" +
+        "  -d, --dir <目录>        项目目录（默认当前目录）\n" +
+        "  -o, --out <目录>        覆盖组件目录\n" +
+        "      --registry <路径>   本地注册表 JSON 文件或 URL\n" +
+        "  -h, --help              显示帮助\n";
+
+    const string BuildHelp =
+        "用法: awaui build [选项] [项目或目录]\n" +
+        "\n" +
+        "先执行 .awaui 与 CSS 检查，再调用 dotnet build。\n" +
+        "\n" +
+        "选项:\n" +
+        "  -c, --configuration <配置>  传递给 dotnet build 的生成配置（如 Debug/Release）\n" +
+        "      --no-restore            传递给 dotnet build，跳过还原\n" +
+        "      --check-only            只执行 .awaui 与 CSS 检查，不运行 dotnet build\n" +
+        "  -h, --help                  显示帮助\n";
 }

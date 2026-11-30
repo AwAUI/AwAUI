@@ -24,6 +24,8 @@ public readonly struct SourceLocation : IEquatable<SourceLocation>
 
     /// <summary>文件路径或样式表 URL。</summary>
     public string File { get; }
+    /// <summary><see cref="File"/> 的别名，表示源码文件路径。</summary>
+    public string FilePath => File;
     public int Line { get; }
     public int Column { get; }
 

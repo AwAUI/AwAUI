@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Android 平台后端（design/24 §2）。
+    只面向 net10.0-android：不导入 TargetFrameworks.props（会强制 netstandard2.0）与 Polyfills.props，
+    保留 Directory.Build.props 的可空、警告即错误与确定性构建。
+    只引用 Foundation / Graphics / Platform，遵守 ArchitectureTests 分层规则。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>24</SupportedOSPlatformVersion>
+    <RootNamespace>AwAUI.Android</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
+  </ItemGroup>
+</Project>

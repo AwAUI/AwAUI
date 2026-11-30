@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>awaui-lsp</AssemblyName>
+    <RootNamespace>AwAUI.LanguageServer</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <PublishAot>false</PublishAot>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Markup/AwAUI.Markup.Compiler/AwAUI.Markup.Compiler.csproj" />
+    <ProjectReference Include="../../AwAUI.Css/AwAUI.Css.csproj" />
+  </ItemGroup>
+</Project>

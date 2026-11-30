@@ -1,12 +1,15 @@
 using System;
 using AwAUI.Graphics;
 using AwAUI.Render.Rhi;
+using AwAUI.Scene;
 
 namespace AwAUI.Render.Gpu;
 
 /// <summary>GPU 后端的渲染目标基类：提供每帧统计与等待 GPU 完成。</summary>
 public abstract class GpuRenderTarget : RenderTarget
 {
+    SceneTargetFeature? _sceneTarget;
+
     private protected GpuRenderTarget(GpuRenderBackend backend) => Backend = backend;
 
     internal GpuRenderBackend Backend { get; }
@@ -15,6 +18,18 @@ public abstract class GpuRenderTarget : RenderTarget
 
     /// <summary>最近一帧的统计；<see cref="GpuFrameStats.GpuTime"/> 在 <see cref="WaitForGpu"/> 之后才有值。</summary>
     public GpuFrameStats? LastFrameStats { get; private protected set; }
+
+    public override T? GetFeature<T>() where T : class =>
+        typeof(T) == typeof(SceneRenderTarget) ? (_sceneTarget ??= new SceneTargetFeature(this)) as T : base.GetFeature<T>();
+
+    internal abstract void RenderScene(SceneFrame frame, in RenderOptions options);
+
+    sealed class SceneTargetFeature : SceneRenderTarget
+    {
+        readonly GpuRenderTarget _owner;
+        public SceneTargetFeature(GpuRenderTarget owner) => _owner = owner;
+        public override void RenderScene(SceneFrame frame, in RenderOptions options) => _owner.RenderScene(frame, options);
+    }
 
     /// <summary>等待最近一帧在 GPU 上执行完毕，并填入它的 GPU 时间。</summary>
     public void WaitForGpu()
@@ -104,6 +119,24 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
         }
     }
 
+    internal override void RenderScene(SceneFrame frame, in RenderOptions options)
+    {
+        var full = new PixelRect(0, 0, _texture.Width, _texture.Height);
+        var area = options.Damage is { } d ? d.Intersect(full) : full;
+        if (area.IsEmpty) return;
+        var commands = Backend.Device.BeginCommands();
+        try
+        {
+            var stats = Backend.RenderSceneFrame(commands, frame, _texture, area, options.ClearColor);
+            Submit(commands, stats);
+        }
+        catch
+        {
+            commands.Dispose();
+            throw;
+        }
+    }
+
     public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format) =>
         ReadBack(Backend.Device, _texture, rect, destination, format);
 
@@ -119,6 +152,7 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
     readonly GpuSwapchain _swapchain;
     double _scale;
     DisplayList? _last;
+    SceneFrame? _lastScene;
     Color _lastClear;
 
     public GpuSurfaceRenderTarget(GpuRenderBackend backend, GpuSwapchain swapchain, double scale) : base(backend)
@@ -144,6 +178,7 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
     public override void Render(DisplayList content, in RenderOptions options)
     {
         _last = content;
+        _lastScene = null;
         _lastClear = options.ClearColor;
         var texture = _swapchain.AcquireNextTexture();
         if (texture is null)
@@ -167,12 +202,39 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         }
     }
 
+    internal override void RenderScene(SceneFrame frame, in RenderOptions options)
+    {
+        _last = null;
+        _lastScene = frame;
+        _lastClear = options.ClearColor;
+        var texture = _swapchain.AcquireNextTexture();
+        if (texture is null)
+        {
+            _presented = false;
+            return;
+        }
+        var commands = Backend.Device.BeginCommands();
+        try
+        {
+            var stats = Backend.RenderSceneFrame(commands, frame, texture, new PixelRect(0, 0, texture.Width, texture.Height), options.ClearColor);
+            commands.Present(_swapchain);
+            Submit(commands, stats);
+            _presented = true;
+        }
+        catch
+        {
+            commands.Dispose();
+            throw;
+        }
+    }
+
     public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format)
     {
         var size = _swapchain.Size;
-        if (_last is null || size.IsEmpty) return;
+        if ((_last is null && _lastScene is null) || size.IsEmpty) return;
         using var offscreen = (GpuOffscreenRenderTarget)Backend.CreateOffscreenTarget(size, _scale);
-        offscreen.Render(_last, new RenderOptions(_lastClear));
+        if (_lastScene is not null) offscreen.RenderScene(_lastScene, new RenderOptions(_lastClear));
+        else offscreen.Render(_last!, new RenderOptions(_lastClear));
         offscreen.ReadPixels(rect, destination, format);
     }
 

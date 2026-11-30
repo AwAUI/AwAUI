@@ -169,24 +169,27 @@ internal sealed class GlyfTable
     }
 
     /// <summary>解码字形轮廓到 <paramref name="outline"/>。数据损坏时抛出 <see cref="InvalidFontException"/>。</summary>
-    public void Decode(int glyph, GlyphOutline outline)
+    public void Decode(int glyph, GlyphOutline outline) => Decode(glyph, outline, null, default);
+
+    /// <summary>解码字形轮廓到 <paramref name="outline"/>，可选应用 'gvar' 可变轴增量。</summary>
+    public void Decode(int glyph, GlyphOutline outline, GvarTable? gvar, ReadOnlySpan<float> normalizedCoords)
     {
         outline.Clear();
         int components = 0;
-        DecodeInto(glyph, outline, 0, ref components);
+        DecodeInto(glyph, outline, 0, ref components, gvar, normalizedCoords);
     }
 
-    void DecodeInto(int glyph, GlyphOutline outline, int depth, ref int components)
+    void DecodeInto(int glyph, GlyphOutline outline, int depth, ref int components, GvarTable? gvar, ReadOnlySpan<float> coords)
     {
         if ((uint)glyph >= (uint)_numGlyphs) throw new InvalidFontException($"Glyph {glyph} is out of range.");
         var g = GetGlyphData(glyph);
         if (g.Length == 0) return;
         int contours = Be.I16(g, 0);
-        if (contours >= 0) DecodeSimple(g, contours, outline);
-        else DecodeComposite(g, outline, depth, ref components);
+        if (contours >= 0) DecodeSimple(glyph, g, contours, outline, gvar, coords);
+        else DecodeComposite(glyph, g, outline, depth, ref components, gvar, coords);
     }
 
-    static void DecodeSimple(ReadOnlySpan<byte> g, int contours, GlyphOutline outline)
+    static void DecodeSimple(int glyph, ReadOnlySpan<byte> g, int contours, GlyphOutline outline, GvarTable? gvar, ReadOnlySpan<float> coords)
     {
         if (contours == 0) return;
         int pos = 10;
@@ -254,12 +257,25 @@ internal sealed class GlyfTable
             outline.OnCurve.Add((flags[i] & 0x01) != 0);
         }
 
+        int contourStart = outline.ContourCount;
         prevEnd = -1;
         for (int i = 0; i < contours; i++)
         {
             int end = Be.U16(g, 10 + i * 2);
             if (end != prevEnd) outline.ContourEnds.Add(baseIndex + end);
             prevEnd = end;
+        }
+
+        if (gvar is not null && !coords.IsEmpty && numPoints > 0)
+        {
+            var orig = new Vector2[numPoints];
+            for (int i = 0; i < numPoints; i++) orig[i] = outline.Points[baseIndex + i];
+            int cCount = outline.ContourCount - contourStart;
+            var localEnds = new int[cCount];
+            for (int i = 0; i < cCount; i++) localEnds[i] = outline.ContourEnds[contourStart + i] - baseIndex;
+            var deltas = new Vector2[numPoints];
+            gvar.AccumulateDeltas(glyph, coords, numPoints, orig, localEnds, deltas);
+            for (int i = 0; i < numPoints; i++) outline.Points[baseIndex + i] += deltas[i];
         }
     }
 
@@ -273,11 +289,34 @@ internal sealed class GlyfTable
     const int ScaledComponentOffset = 0x0800;
     const int UnscaledComponentOffset = 0x1000;
 
-    void DecodeComposite(ReadOnlySpan<byte> g, GlyphOutline outline, int depth, ref int components)
+    void DecodeComposite(int glyph, ReadOnlySpan<byte> g, GlyphOutline outline, int depth, ref int components, GvarTable? gvar, ReadOnlySpan<float> coords)
     {
         if (depth >= MaxCompositeDepth) throw new InvalidFontException("Composite glyph nesting is too deep.");
         int pos = 10;
         int compositeStart = outline.PointCount;
+        int compIndex = 0;
+        Vector2[]? compOffsets = null;
+        if (gvar is not null && !coords.IsEmpty)
+        {
+            // 先统计组件数量以计算 gvar 组件偏移增量
+            int countPos = 10, compCount = 0;
+            int cf;
+            do
+            {
+                if (countPos + 4 > g.Length) break;
+                cf = Be.U16(g, countPos);
+                countPos += 4 + ((cf & Arg1And2AreWords) != 0 ? 4 : 2);
+                if ((cf & WeHaveAScale) != 0) countPos += 2;
+                else if ((cf & WeHaveAnXAndYScale) != 0) countPos += 4;
+                else if ((cf & WeHaveATwoByTwo) != 0) countPos += 8;
+                compCount++;
+            } while ((cf & MoreComponents) != 0 && compCount < MaxComponents);
+            if (compCount > 0)
+            {
+                compOffsets = new Vector2[compCount];
+                gvar.AccumulateDeltas(glyph, coords, compCount, default, default, compOffsets);
+            }
+        }
         int flags;
         do
         {
@@ -322,7 +361,7 @@ internal sealed class GlyfTable
             }
 
             int first = outline.PointCount;
-            DecodeInto(child, outline, depth + 1, ref components);
+            DecodeInto(child, outline, depth + 1, ref components, gvar, coords);
             int count = outline.PointCount - first;
 
             // 先做线性变换：x' = a·x + c·y，y' = b·x + d·y
@@ -338,6 +377,8 @@ internal sealed class GlyfTable
             if (xy)
             {
                 offset = new Vector2(arg1, arg2);
+                if (compOffsets is not null && compIndex < compOffsets.Length)
+                    offset += compOffsets[compIndex];
                 // 默认按 Microsoft 的约定不缩放偏移；显式要求时才变换偏移
                 if (linear && (flags & ScaledComponentOffset) != 0 && (flags & UnscaledComponentOffset) == 0)
                     offset = new Vector2(a * offset.X + c * offset.Y, b * offset.X + d * offset.Y);
@@ -350,6 +391,7 @@ internal sealed class GlyfTable
             }
             if (offset != Vector2.Zero)
                 for (int i = first; i < first + count; i++) outline.Points[i] += offset;
+            compIndex++;
         } while ((flags & MoreComponents) != 0);
     }
 }

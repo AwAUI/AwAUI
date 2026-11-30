@@ -1,0 +1,78 @@
+{
+  "name": "vscode-awaui",
+  "displayName": "AwAUI",
+  "description": "Language support, syntax highlighting, and completions for AwAUI (.awaui) single-file components.",
+  "version": "0.1.0",
+  "publisher": "awaui",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Other"
+  ],
+  "keywords": [
+    "awaui",
+    "ui",
+    "csharp",
+    "dotnet",
+    "razor",
+    "components"
+  ],
+  "activationEvents": [
+    "onLanguage:awaui"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "awaui",
+        "aliases": [
+          "AwAUI",
+          "awaui"
+        ],
+        "extensions": [
+          ".awaui"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "awaui",
+        "scopeName": "source.awaui",
+        "path": "./syntaxes/awaui.tmLanguage.json",
+        "embeddedLanguages": {
+          "source.cs": "csharp",
+          "source.css": "css"
+        }
+      }
+    ],
+    "configuration": {
+      "title": "AwAUI",
+      "properties": {
+        "awaui.lsp.path": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to an external AwAUI Language Server executable for diagnostics, hover, and go-to-definition."
+        },
+        "awaui.completion.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable built-in completions for .awaui directives, intrinsic elements, and attributes."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test": "node test/grammar.test.mjs",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0"
+  }
+}

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using AwAUI.Diagnostics.Inspection;
 using AwAUI.Diagnostics.Json;
 
 namespace AwAUI.DevTools;
@@ -18,7 +19,9 @@ internal sealed class DomNode
     public List<KeyValuePair<string, string>>? Attributes;
     public string? Text;
     public bool TextTruncated;
+    public long ComponentId;
     public string? ComponentName;
+    public SourceLocation? Source;
     public string[]? PseudoStates;
     public int ChildCount;
 
@@ -179,7 +182,9 @@ internal sealed class TreeMirror
         node.Classes = StringArray(o["classes"]);
         node.Text = o.GetStringOrDefault("text");
         node.TextTruncated = o["textTruncated"] is JsonBoolean { } b && b.GetBoolean();
+        node.ComponentId = o["componentId"] is JsonNumber cid && cid.TryGetInt64(out long compId) ? compId : 0;
         node.ComponentName = o.GetStringOrDefault("componentName");
+        node.Source = ParseSource(o["source"]);
         node.PseudoStates = StringArray(o["pseudoStates"]);
         node.ChildCount = o["childCount"] is JsonNumber cn && cn.TryGetInt64(out long cc) ? (int)Math.Max(0, Math.Min(int.MaxValue, cc)) : 0;
         node.Attributes = null;
@@ -224,6 +229,14 @@ internal sealed class TreeMirror
             if (n.Children is { } c)
                 foreach (var ch in c) stack.Push(ch);
         }
+    }
+
+    static SourceLocation? ParseSource(JsonValue? v)
+    {
+        if (v is not JsonObject o || o.GetStringOrDefault("file") is not { } file) return null;
+        int line = o["line"] is JsonNumber ln && ln.TryGetInt64(out long l) ? (int)Math.Max(0, Math.Min(int.MaxValue, l)) : 0;
+        int col = o["column"] is JsonNumber cn && cn.TryGetInt64(out long c) ? (int)Math.Max(0, Math.Min(int.MaxValue, c)) : 0;
+        return new SourceLocation(file, line, col);
     }
 
     static string[]? StringArray(JsonValue? v)

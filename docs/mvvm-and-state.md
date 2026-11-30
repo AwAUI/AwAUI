@@ -1,0 +1,162 @@
+# MVVM & Reactive State
+
+AwAUI supports two complementary state management models that interoperate cleanly:
+
+1. **Fine-grained Reactive Signals (`State<T>` & `Computed<T>`)** in `AwAUI.UI` — ideal for local component state, derived values, and direct declarative `.awaui` bindings.
+2. **Classic MVVM (`AwAUI.Mvvm`)** — ideal for ViewModels implementing `INotifyPropertyChanged`, `ICommand`, validation, collection filtering/sorting, ViewModel-first navigation (`ViewLocator` / `ViewHost`), and `IServiceProvider` dependency injection.
+
+---
+
+## Reactive Signals: `State<T>` and `Computed<T>`
+
+### `State<T>`
+
+`State<T>` holds a mutable value and automatically tracks which `Component.Build()` or `Computed<T>` scopes read `.Value`:
+
+```csharp
+readonly State<int> _count = new(0);
+readonly State<List<TodoItem>> _items = new([]);
+```
+
+- **Reading**: Accessing `_count.Value` inside `Build()` or `Computed<T>` registers a dependency. Use `_count.Peek()` to read without registering a dependency.
+- **Writing**: Assigning `_count.Value = next` ignores equal values (via `EqualityComparer<T>.Default` or a custom comparer). Non-UI-thread writes are automatically marshaled to the UI dispatcher (`IDispatcher`).
+- **Collections**: Replace collection state immutably rather than mutating in place, or use `Update`:
+
+```csharp
+_items.Update(list => [..list, newItem]);
+```
+
+- **Lazy initialization**: Pass a factory `new State<ExpensiveData>(() => LoadData())` to defer initialization until first read/write.
+
+### `Computed<T>`
+
+`Computed<T>` derives a cached value from one or more `State<T>` or other `Computed<T>` cells:
+
+```csharp
+readonly Computed<int> _activeCount;
+
+public App()
+{
+    _activeCount = new Computed<int>(() => _items.Value.Count(i => !i.Done));
+}
+```
+
+- Evaluated lazily and cached until an upstream dependency changes.
+- Downstream observers only recompute when the computed output actually changes.
+- Must be pure (writing to a `State<T>` inside a `Computed<T>` callback throws `InvalidOperationException`).
+
+---
+
+## Classic MVVM: `AwAUI.Mvvm`
+
+Reference `AwAUI.Mvvm` when migrating existing MVVM codebases or structuring larger applications with ViewModels, commands, and DI.
+
+### `ObservableObject`
+
+Base class implementing `INotifyPropertyChanged`:
+
+```csharp
+using AwAUI.Mvvm;
+
+public sealed class ProfileViewModel : ObservableObject
+{
+    string _name = "AwAUI Developer";
+    int _visits = 1;
+
+    public string Name
+    {
+        get => _name;
+        set => SetProperty(ref _name, value);
+    }
+
+    public int Visits
+    {
+        get => _visits;
+        set => SetProperty(ref _visits, value);
+    }
+
+    public void Reset()
+    {
+        Name = "AwAUI Developer";
+        Visits = 1;
+    }
+}
+```
+
+`ObservableObject` provides:
+- `SetProperty<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)`
+- `SetProperty<T>(ref T field, T value, IEqualityComparer<T>? comparer, [CallerMemberName] string? propertyName = null)`
+- `RaisePropertyChanged(string? propertyName)` and `RaisePropertyChanged(params string[] propertyNames)`
+
+### `RelayCommand`, `RelayCommand<T>`, and `AsyncRelayCommand`
+
+`AwAUI.Mvvm` provides zero-dependency `ICommand` implementations compatible with `Button.Command` and `Button.CommandParameter`:
+
+```csharp
+public ICommand SaveCommand { get; }
+public ICommand DeleteCommand { get; }
+public AsyncRelayCommand RefreshCommand { get; }
+
+public MyViewModel()
+{
+    SaveCommand = new RelayCommand(Save, () => CanSave);
+    DeleteCommand = new RelayCommand<TodoItem>(item => { if (item is not null) Remove(item); });
+    RefreshCommand = new AsyncRelayCommand(RefreshAsync);
+}
+```
+
+- `RelayCommand` / `RelayCommand<T>`: Expose `NotifyCanExecuteChanged()` to re-evaluate `CanExecute`.
+- `AsyncRelayCommand`: Inherits `ObservableObject`, tracks running execution state, prevents concurrent execution by default (`allowConcurrentExecutions = false`), and supports `Func<CancellationToken, Task>` cancellation.
+
+---
+
+## Bridging MVVM and Reactive UI
+
+### `ObservableStateAdapter<T>`
+
+Bridge any `INotifyPropertyChanged` property to AwAUI's fine-grained reactive graph so `.awaui` templates re-render automatically when ViewModel properties change (and vice versa). See `samples/ControlCatalog/ControlCatalog/Pages/MvvmPage.awaui` for a full interactive example.
+
+### `CollectionView<T>`
+
+`CollectionView<T>` provides reactive filtering and sorting over a source collection without mutating the underlying data list. Bind `@foreach (var item in View)` directly in `.awaui`.
+
+---
+
+## ViewModel-First Navigation: `ViewLocator` & `ViewHost`
+
+`ViewLocator` (inheriting `DataTemplateViewLocator`) maps ViewModel types to `Node` views or factories, optionally activating views via `IServiceProvider` and propagating `DataContext` down the created node tree:
+
+```csharp
+var locator = new ViewLocator(serviceProvider)
+    .Register<HomeViewModel, HomeView>()
+    .Register<SettingsViewModel>(vm => new SettingsView { ViewModel = vm });
+```
+
+Render any ViewModel in `.awaui` or C# with `ViewHost`:
+
+```razor
+<ViewHost ViewModel="@currentVm.Value" Locator="@locator" />
+```
+
+`ViewHost` resolves the matching view from `Locator`, wraps it in a `DataContextScope`, and falls back to `Fallback` (or a `Text` node of `ViewModel?.ToString()`) if no template matches.
+
+---
+
+## Dependency Injection (`ServiceProviderExtensions`)
+
+`ServiceProviderExtensions` resolves ViewModels and activates views from any standard `IServiceProvider` without taking a dependency on a specific DI container package:
+
+- `provider.GetService<T>()` / `provider.GetRequiredService<T>()`
+- `provider.Activate<T>(params object?[] parameters)` — selects the greediest public constructor satisfiable from explicit parameters, `IServiceProvider`, and default values.
+- `provider.ResolveViewModel<T>(params object?[] parameters)` — returns a registered instance or falls back to `Activate<T>()`.
+- `provider.Scope<TViewModel>(vm => new MyView())` — resolves `TViewModel` and wraps the built `Node` in a `DataContextScope`.
+
+---
+
+## Which Should I Choose?
+
+| Scenario | Recommended Approach |
+|---|---|
+| Local UI state (toggles, drafts, dialog open/close, tabs) | `State<T>` + `Computed<T>` |
+| Shared ViewModels with `INotifyPropertyChanged`, commands, or existing Avalonia/WPF code | `AwAUI.Mvvm` (`ObservableObject`, `RelayCommand`, `AsyncRelayCommand`) + `ObservableStateAdapter<T>` |
+| ViewModel-first navigation & DI | `ViewLocator` + `ViewHost` + `ServiceProviderExtensions` |

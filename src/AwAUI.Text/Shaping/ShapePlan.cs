@@ -14,6 +14,16 @@ internal enum ScriptShaperKind : byte
     Arabic,
     /// <summary>希伯来文：标记宽度在 GPOS 之前清零。</summary>
     Hebrew,
+    /// <summary>印度系文字（Devanagari / Bengali / Gurmukhi / Gujarati / Oriya / Tamil / Telugu / Kannada / Malayalam）。</summary>
+    Indic,
+    /// <summary>泰文 / 老挝文：Sara Am 分解与声调标记重排。</summary>
+    Thai,
+    /// <summary>高棉文：前置元音与 Coeng+Ro 重排。</summary>
+    Khmer,
+    /// <summary>缅甸文：Kinzi / 前置元音 / Medial Ra 重排。</summary>
+    Myanmar,
+    /// <summary>Universal Shaping Engine：其余复杂文字。</summary>
+    Use,
 }
 
 /// <summary>一个已选定的查找及其掩码与 ZWJ / ZWNJ 行为。</summary>
@@ -74,11 +84,20 @@ internal sealed class ShapePlan
     public bool ApplyGpos;
     /// <summary>GPOS 中没有 'kern' 时使用旧式 'kern' 表。</summary>
     public bool ApplyKernTable;
+    /// <summary>GPOS 中没有 'kern' 时使用 AAT 'kerx' 表。</summary>
+    public bool ApplyKerxTable;
     public uint KernMask;
     /// <summary>GPOS 'kern' 特性中的成对定位查找（供词边界的字距补偿使用）。</summary>
     public OtLookup[] PairKernLookups = Array.Empty<OtLookup>();
     /// <summary>字体没有 GPOS 时按 HarfBuzz 的做法在清零标记宽度时保留其相对位置。</summary>
     public bool AdjustMarkOffsetsWhenZeroing;
+    /// <summary>Indic / USE 需要在该 GSUB 阶段索引执行完毕后进行最终重排（-1 表示不需要）。</summary>
+    public int FinalReorderAfterStage = -1;
+    public uint IndicRphfMask;
+    public uint IndicHalfMask;
+    public uint IndicBlwfMask;
+    public uint IndicPstfMask;
+    public uint IndicPrefMask;
 
     public FeatureMask? FindFeature(uint tag)
     {
@@ -182,6 +201,36 @@ internal sealed class ShapePlan
             b.Enable(T("mset"), FFlags.ManualZwj);
         }
 
+        else if (plan.Kind is ScriptShaperKind.Indic or ScriptShaperKind.Khmer or ScriptShaperKind.Myanmar or ScriptShaperKind.Use)
+        {
+            // 阶段 0：locl / ccmp
+            b.Enable(T("ccmp"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            b.Enable(T("locl"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            b.GsubPause();
+
+            // 阶段 1：基本音节整形特性（rphf / half / blwf / pstf / pref 按字形掩码控制）
+            b.Enable(T("nukt"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            b.Enable(T("akhn"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            b.Add(T("rphf"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            b.Enable(T("rkrf"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            b.Add(T("pref"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            b.Add(T("blwf"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            b.Enable(T("abvf"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            b.Add(T("half"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            b.Add(T("pstf"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            b.Enable(T("vatu"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            b.Enable(T("cjct"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            plan.FinalReorderAfterStage = b.Stage0;
+            b.GsubPause();
+
+            // 阶段 2+：表现特性
+            b.Enable(T("pres"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            b.Enable(T("abvs"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            b.Enable(T("blws"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            b.Enable(T("psts"), FFlags.ManualZwj | FFlags.ManualZwnj);
+            b.Enable(T("haln"), FFlags.ManualZwj | FFlags.ManualZwnj);
+        }
+
         // 公共特性
         b.Enable(T("abvm"));
         b.Enable(T("blwm"));
@@ -212,6 +261,21 @@ internal sealed class ShapePlan
             or Script.PsalterPahlavi or Script.Adlam or Script.HanifiRohingya or Script.Sogdian or Script.OldUyghur or Script.Chorasmian
             => ScriptShaperKind.Arabic,
         Script.Hebrew => ScriptShaperKind.Hebrew,
+        Script.Devanagari or Script.Bengali or Script.Gurmukhi or Script.Gujarati or Script.Oriya
+            or Script.Tamil or Script.Telugu or Script.Kannada or Script.Malayalam
+            => ScriptShaperKind.Indic,
+        Script.Thai or Script.Lao => ScriptShaperKind.Thai,
+        Script.Khmer => ScriptShaperKind.Khmer,
+        Script.Myanmar => ScriptShaperKind.Myanmar,
+        Script.Tibetan or Script.Sinhala or Script.Javanese or Script.Balinese or Script.Buginese or Script.Batak
+            or Script.Sundanese or Script.Cham or Script.TaiTham or Script.NewTaiLue or Script.Limbu or Script.Lepcha
+            or Script.MeeteiMayek or Script.Saurashtra or Script.Chakma or Script.Brahmi or Script.Grantha
+            or Script.Siddham or Script.Sharada or Script.Tirhuta or Script.Modi or Script.Takri or Script.Kharoshthi
+            or Script.Tagalog or Script.Hanunoo or Script.Buhid or Script.Tagbanwa or Script.KayahLi or Script.Thaana
+            or Script.Ahom or Script.Bhaiksuki or Script.Dogra or Script.GunjalaGondi or Script.MasaramGondi
+            or Script.Kaithi or Script.Khojki or Script.Mahajani or Script.Multani or Script.Nandinagari
+            or Script.Soyombo or Script.ZanabazarSquare or Script.Marchen or Script.Kawi
+            => ScriptShaperKind.Use,
         _ => ScriptShaperKind.Default,
     };
 
@@ -290,6 +354,7 @@ internal sealed class ShapePlan
         var lookups = new List<PlannedLookup>();
         var tmp = new List<int>();
         var stages = new List<PlannedLookup[]>();
+        int newFinalReorderStage = -1;
         if (gsub is not null)
         {
             for (int stage = 0; stage <= b.Stage0; stage++)
@@ -300,8 +365,10 @@ internal sealed class ShapePlan
                     if (f.Info.Stage0 == stage && f.GsubIndex >= 0)
                         AddLookups(gsub, f.GsubIndex, f.Map.Mask, (f.Info.Flags & FFlags.ManualZwj) == 0, (f.Info.Flags & FFlags.ManualZwnj) == 0, lookups, tmp);
                 if (lookups.Count > 0) stages.Add(SortMerge(lookups));
+                if (stage == plan.FinalReorderAfterStage) newFinalReorderStage = stages.Count - 1;
             }
         }
+        plan.FinalReorderAfterStage = newFinalReorderStage;
         plan.GsubStages = stages.ToArray();
 
         lookups.Clear();
@@ -333,8 +400,18 @@ internal sealed class ShapePlan
             }
         }
         plan.ApplyGpos = gpos is not null && gpos.LookupCount > 0;
-        plan.ApplyKernTable = !gposKern && data.Kern is not null && plan.KernMask != 0;
+        plan.ApplyKerxTable = !gposKern && data.Kerx is not null && plan.KernMask != 0;
+        plan.ApplyKernTable = !gposKern && !plan.ApplyKerxTable && data.Kern is not null && plan.KernMask != 0;
         plan.AdjustMarkOffsetsWhenZeroing = !plan.ApplyGpos;
+
+        if (plan.Kind is ScriptShaperKind.Indic or ScriptShaperKind.Khmer or ScriptShaperKind.Myanmar or ScriptShaperKind.Use)
+        {
+            if (plan.FindFeature(T("rphf")) is { } rphf) plan.IndicRphfMask = (1u << rphf.Shift) & rphf.Mask;
+            if (plan.FindFeature(T("half")) is { } half) plan.IndicHalfMask = (1u << half.Shift) & half.Mask;
+            if (plan.FindFeature(T("blwf")) is { } blwf) plan.IndicBlwfMask = (1u << blwf.Shift) & blwf.Mask;
+            if (plan.FindFeature(T("pstf")) is { } pstf) plan.IndicPstfMask = (1u << pstf.Shift) & pstf.Mask;
+            if (plan.FindFeature(T("pref")) is { } pref) plan.IndicPrefMask = (1u << pref.Shift) & pref.Mask;
+        }
 
         if (plan.Kind == ScriptShaperKind.Arabic)
         {

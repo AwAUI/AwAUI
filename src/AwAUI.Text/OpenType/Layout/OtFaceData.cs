@@ -20,6 +20,8 @@ internal sealed class OtFaceData
         Gsub = TryParse(face, OpenTypeTag.Make("GSUB"), d => LayoutTable.Parse(d, false));
         Gpos = TryParse(face, OpenTypeTag.Make("GPOS"), d => LayoutTable.Parse(d, true));
         Kern = face.Kern;
+        Morx = face.Morx;
+        Kerx = face.Kerx;
         face.TryGetGlyph(' ', out var sp);
         SpaceGlyph = sp;
     }
@@ -29,6 +31,8 @@ internal sealed class OtFaceData
     public LayoutTable? Gsub { get; }
     public LayoutTable? Gpos { get; }
     public KernTable? Kern { get; }
+    public MorxTable? Morx { get; }
+    public KerxTable? Kerx { get; }
     public ushort SpaceGlyph { get; }
 
     static T? TryParse<T>(OpenTypeFace face, uint tag, Func<ReadOnlyMemory<byte>, T> parse) where T : class

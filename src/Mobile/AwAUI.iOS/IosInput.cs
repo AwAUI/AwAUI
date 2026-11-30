@@ -1,0 +1,124 @@
+using System;
+using System.Runtime.CompilerServices;
+using AwAUI.Platform;
+using Foundation;
+using UIKit;
+
+namespace AwAUI.iOS;
+
+internal sealed class IosTouchState
+{
+    readonly ConditionalWeakTable<UITouch, StrongBox<long>> _ids = new();
+    long _nextId = 1;
+
+    public long GetOrCreateId(UITouch touch)
+    {
+        if (_ids.TryGetValue(touch, out var box)) return box.Value;
+        long id = _nextId++;
+        _ids.Add(touch, new StrongBox<long>(id));
+        return id;
+    }
+
+    public void Remove(UITouch touch) => _ids.Remove(touch);
+}
+
+/// <summary>把 <see cref="UITouch"/> 与 <see cref="UIPress"/> 翻译为 <see cref="IWindowEvents"/>。</summary>
+internal static class IosInput
+{
+    public static void DispatchTouches(IosWindow window, UIView view, IosTouchState state, NSSet touches, UIEvent? evt)
+    {
+        var events = window.Events;
+        if (events is null) return;
+
+        foreach (NSObject obj in touches)
+        {
+            if (obj is not UITouch touch) continue;
+            long pointerId = state.GetOrCreateId(touch);
+            int phase = (int)touch.Phase;
+            int touchType = (int)touch.Type;
+
+            var coalesced = evt?.GetCoalescedTouches(touch);
+            if (coalesced is { Length: > 0 })
+            {
+                for (int i = 0; i < coalesced.Length; i++)
+                {
+                    var sample = coalesced[i];
+                    var loc = touchType == IosInputMapping.TouchTypePencil
+                        ? sample.GetPreciseLocation(view)
+                        : sample.LocationInView(view);
+                    if (IosInputMapping.TryCreateTouchEvent(
+                        phase, touchType, pointerId,
+                        (double)loc.X, (double)loc.Y,
+                        (double)sample.Force, (double)sample.MaximumPossibleForce,
+                        sample.Timestamp, isPredicted: false, out var pe))
+                    {
+                        events.OnPointer(pe);
+                    }
+                }
+            }
+            else
+            {
+                var loc = touchType == IosInputMapping.TouchTypePencil
+                    ? touch.GetPreciseLocation(view)
+                    : touch.LocationInView(view);
+                if (IosInputMapping.TryCreateTouchEvent(
+                    phase, touchType, pointerId,
+                    (double)loc.X, (double)loc.Y,
+                    (double)touch.Force, (double)touch.MaximumPossibleForce,
+                    touch.Timestamp, isPredicted: false, out var pe))
+                {
+                    events.OnPointer(pe);
+                }
+            }
+
+            if (phase == IosInputMapping.TouchPhaseMoved && evt?.GetPredictedTouches(touch) is { Length: > 0 } predicted)
+            {
+                for (int i = 0; i < predicted.Length; i++)
+                {
+                    var sample = predicted[i];
+                    var loc = sample.LocationInView(view);
+                    if (IosInputMapping.TryCreateTouchEvent(
+                        phase, touchType, pointerId,
+                        (double)loc.X, (double)loc.Y,
+                        (double)sample.Force, (double)sample.MaximumPossibleForce,
+                        sample.Timestamp, isPredicted: true, out var pe))
+                    {
+                        events.OnPointer(pe);
+                    }
+                }
+            }
+
+            if (phase is IosInputMapping.TouchPhaseEnded or IosInputMapping.TouchPhaseCancelled)
+                state.Remove(touch);
+        }
+    }
+
+    public static bool DispatchPresses(IosWindow window, NSSet<UIPress> presses, bool isDown)
+    {
+        var events = window.Events;
+        if (events is null) return false;
+
+        bool handled = false;
+        foreach (UIPress press in presses)
+        {
+            var key = press.Key;
+            if (key is null) continue;
+            var physical = IosInputMapping.MapHidUsage((long)key.KeyCode);
+            var mods = IosInputMapping.MapModifiers((long)key.ModifierFlags);
+            string? chars = key.Characters;
+            var raw = new RawKeyEvent(
+                isDown ? RawKeyEventType.Down : RawKeyEventType.Up,
+                physical,
+                mods,
+                isRepeat: false,
+                nativeCode: (int)key.KeyCode,
+                TimeSpan.FromSeconds(press.Timestamp),
+                string.IsNullOrEmpty(chars) ? null : chars);
+            events.OnKey(raw);
+            if (isDown && !string.IsNullOrEmpty(chars) && window.TextInput?.Client is null && (mods & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) == 0)
+                events.OnTextInput(chars);
+            handled = true;
+        }
+        return handled;
+    }
+}

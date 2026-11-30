@@ -58,9 +58,21 @@
             {
                 <PickersPage />
             }
+            else if (ActivePageId == "colors")
+            {
+                <ColorsPage />
+            }
             else if (ActivePageId == "datagrid")
             {
                 <DataGridPage />
+            }
+            else if (ActivePageId == "treedatagrid")
+            {
+                <TreeDataGridPage />
+            }
+            else if (ActivePageId == "charts")
+            {
+                <ChartsPage />
             }
             else if (ActivePageId == "mvvm")
             {

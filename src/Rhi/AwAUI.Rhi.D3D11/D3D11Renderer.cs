@@ -325,6 +325,8 @@ internal sealed class FallbackRenderTarget : RenderTarget
     public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format) =>
         _active?.ReadPixels(rect, destination, format);
 
+    public override T? GetFeature<T>() where T : class => _active?.GetFeature<T>() ?? base.GetFeature<T>();
+
     public override void Dispose()
     {
         if (_disposed) return;

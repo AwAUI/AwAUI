@@ -15,7 +15,7 @@ namespace AwAUI.Render.Raster;
 // 回退路径：旋转、错切、非均匀缩放、翻转、超大字号或掩码超出上限时，把字形轮廓变换到局部坐标后
 // 合并成一条路径直接填充（不缓存）。
 //
-// 彩色字形（COLR / sbix / CBDT）尚未支持：按普通轮廓绘制（没有轮廓的位图字形不绘制）。
+// 彩色字形（COLR v0 / CPAL 分层矢量与 sbix / CBDT 位图）按层或位图绘制并复用掩码/位图缓存。
 internal sealed partial class RasterContext
 {
     /// <summary>入缓存的最大设备字号（px）。</summary>
@@ -47,19 +47,66 @@ internal sealed partial class RasterContext
         if (clip.IsEmpty || run.IsEmpty) return;
         if (run.Face.Metrics.UnitsPerEm <= 0) return;
 
+        var colorTables = ColorGlyphTables.Get(run.Face);
         if (!GlyphRasterizer.TryPlan(run, _state.Ctm, aa, out var plan, out bool visible))
         {
-            DrawGlyphsAsPath(run, origin, 0, run.Count, paint, brush, aa);
+            if (!colorTables.HasOpenTypeColorTables)
+                DrawGlyphsAsPath(run, origin, 0, run.Count, paint, brush, aa);
+            else
+                DrawColorGlyphsAsPath(run, origin, paint, brush, aa, colorTables);
             return;
         }
         if (!visible) return;
 
-        var sink = PrepareSink(paint, brush);
-        if (sink == null) return;
+        float deviceSize = run.Size * plan.Scale;
+        FillSink? sink = null;
         var bounds = clip.Bounds;
+        var glyphs = run.Glyphs;
         for (int i = 0; i < run.Count; i++)
         {
             if (!GlyphRasterizer.TryPlace(plan, origin, i, out var key, out int ix, out int iy)) continue;
+
+            if (colorTables.TryGetColrLayers(glyphs[i], out var layers))
+            {
+                if (!GlyphRasterizer.IsCulled(plan, ix, iy, bounds))
+                {
+                    foreach (var layer in layers)
+                    {
+                        ColorGlyphTables.ResolveLayerPaint(layer, paint, brush, out var layerPaint, out var layerBrush);
+                        var layerKey = new GlyphKey(key.Face, key.Variation, layer.GlyphId, key.SizeBucket, key.SubpixelX, key.Style, key.BoldBucket);
+                        if (!_glyphCache.TryGet(layerKey, out var layerMask))
+                        {
+                            layerMask = _glyphRasterizer.Rasterize(layerKey);
+                            _glyphCache.Add(layerMask);
+                        }
+                        if (layerMask.TooLarge)
+                        {
+                            DrawSingleGlyphAsPath(run, origin, i, layer.GlyphId, layerPaint, layerBrush, aa);
+                            continue;
+                        }
+                        if (layerMask.IsEmpty) continue;
+                        var layerSink = PrepareSink(layerPaint, layerBrush);
+                        if (layerSink != null) CompositeGlyphMask(layerMask, ix + layerMask.Left, iy + layerMask.Top, bounds, layerSink);
+                    }
+                    sink = null;
+                }
+                continue;
+            }
+
+            if (colorTables.TryGetBitmapGlyph(run.Face, glyphs[i], run.Size, deviceSize, out var bmp, out var relDst) && bmp is not null)
+            {
+                float opacity = paint.IsSolid ? paint.Color.A : 1f;
+                if (opacity > 0f)
+                {
+                    var pos = run.Positions[i];
+                    var dst = new Rect(origin.X + pos.X + relDst.X, origin.Y + pos.Y + relDst.Y, relDst.Width, relDst.Height);
+                    var src = new Rect(0, 0, bmp.Width, bmp.Height);
+                    DrawImage(new DrawImageCmd(-1, src, dst, ImageSampling.Linear, opacity), bmp, aa);
+                    sink = null;
+                }
+                continue;
+            }
+
             if (!_glyphCache.TryGet(key, out var mask))
             {
                 if (GlyphRasterizer.IsCulled(plan, ix, iy, bounds)) continue;
@@ -69,10 +116,12 @@ internal sealed partial class RasterContext
             if (mask.TooLarge)
             {
                 DrawGlyphsAsPath(run, origin, i, 1, paint, brush, aa);
-                sink = PrepareSink(paint, brush)!;   // 路径填充重置了共享的 FillSink
+                sink = null;   // 路径填充重置了共享的 FillSink
                 continue;
             }
             if (mask.IsEmpty) continue;
+            sink ??= PrepareSink(paint, brush);
+            if (sink == null) return;
             CompositeGlyphMask(mask, ix + mask.Left, iy + mask.Top, bounds, sink);
         }
     }
@@ -94,5 +143,45 @@ internal sealed partial class RasterContext
         GlyphRasterizer.AppendOutlines(run, origin, start, count, _state.Ctm, _window, pb);   // 按整个目标剔除，见 _window
         var path = pb.ToPath();
         if (!path.IsEmpty) FillPath(path, paint, brush, aa);
+    }
+
+    void DrawSingleGlyphAsPath(GlyphRun run, Point origin, int index, ushort glyphId, in PaintData paint, object? brush, bool aa)
+    {
+        var pb = new PathBuilder();
+        GlyphRasterizer.AppendSingleOutline(run, origin, index, glyphId, _state.Ctm, _window, pb);
+        var path = pb.ToPath();
+        if (!path.IsEmpty) FillPath(path, paint, brush, aa);
+    }
+
+    void DrawColorGlyphsAsPath(GlyphRun run, Point origin, in PaintData paint, object? brush, bool aa, ColorGlyphTables colorTables)
+    {
+        float approxSize = run.Size * MathF.Sqrt(MathF.Abs(_state.Ctm.M11 * _state.Ctm.M22 - _state.Ctm.M12 * _state.Ctm.M21));
+        var glyphs = run.Glyphs;
+        for (int i = 0; i < run.Count; i++)
+        {
+            if (colorTables.TryGetColrLayers(glyphs[i], out var layers))
+            {
+                foreach (var layer in layers)
+                {
+                    ColorGlyphTables.ResolveLayerPaint(layer, paint, brush, out var layerPaint, out var layerBrush);
+                    DrawSingleGlyphAsPath(run, origin, i, layer.GlyphId, layerPaint, layerBrush, aa);
+                }
+            }
+            else if (colorTables.TryGetBitmapGlyph(run.Face, glyphs[i], run.Size, approxSize, out var bmp, out var relDst) && bmp is not null)
+            {
+                float opacity = paint.IsSolid ? paint.Color.A : 1f;
+                if (opacity > 0f)
+                {
+                    var pos = run.Positions[i];
+                    var dst = new Rect(origin.X + pos.X + relDst.X, origin.Y + pos.Y + relDst.Y, relDst.Width, relDst.Height);
+                    var src = new Rect(0, 0, bmp.Width, bmp.Height);
+                    DrawImage(new DrawImageCmd(-1, src, dst, ImageSampling.Linear, opacity), bmp, aa);
+                }
+            }
+            else
+            {
+                DrawSingleGlyphAsPath(run, origin, i, glyphs[i], paint, brush, aa);
+            }
+        }
     }
 }

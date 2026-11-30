@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="$(RepoRoot)src/AwAUI/AwAUI.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Charts/AwAUI.Charts.csproj" />
     <ProjectReference Include="$(RepoRoot)src/AwAUI.Controls.DataGrid/AwAUI.Controls.DataGrid.csproj" />
     <ProjectReference Include="$(RepoRoot)src/AwAUI.Mvvm/AwAUI.Mvvm.csproj" />
   </ItemGroup>

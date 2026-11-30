@@ -10,6 +10,10 @@ public class CliBasicsTests
     {
         CliRun run = CliHarness.Run();
         Assert.Equal(0, run.ExitCode);
+        Assert.Contains("init", run.Output);
+        Assert.Contains("add", run.Output);
+        Assert.Contains("diff", run.Output);
+        Assert.Contains("build", run.Output);
         Assert.Contains("compile", run.Output);
         Assert.Contains("format", run.Output);
         Assert.Contains("check", run.Output);

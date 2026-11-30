@@ -238,4 +238,23 @@ internal sealed class GlyphRasterizer
                     face.GetOutline(glyphs[i], run.Variation, pb, glyphMatrix * Matrix3x2.CreateTranslation(x + o.X * bold, y + o.Y * bold));
         }
     }
+
+    /// <summary>把指定位置与字形 ID（用于 COLR 图层）的轮廓追加到 <paramref name="pb"/>。</summary>
+    public static void AppendSingleOutline(GlyphRun run, Point origin, int index, ushort glyphId, in Matrix3x2 ctm, PixelRect clip, PathBuilder pb)
+    {
+        var face = run.Face;
+        float scale = run.Size / face.Metrics.UnitsPerEm;
+        var glyphMatrix = GlyphMatrix(scale, run.IsSyntheticOblique);
+        float bold = run.IsSyntheticBold ? GlyphRun.GetSyntheticBoldExtent(run.Size) : 0;
+        var pos = run.Positions[index];
+        float x = origin.X + pos.X, y = origin.Y + pos.Y;
+        if (!(Math.Abs(x) < 1e7f) || !(Math.Abs(y) < 1e7f)) return;
+        GetCullExtents(face, run.IsSyntheticOblique, run.Size, 0, out float cl, out float ct, out float cr, out float cb);
+        var dev = Rect.FromLTRB(x + cl, y + ct, x + cr, y + cb).TransformBounds(ctm);
+        if (!(dev.Right >= clip.X - 1 && dev.Left <= clip.Right + 1 && dev.Bottom >= clip.Y - 1 && dev.Top <= clip.Bottom + 1)) return;
+        if (!face.GetOutline(glyphId, run.Variation, pb, glyphMatrix * Matrix3x2.CreateTranslation(x, y))) return;
+        if (bold > 0)
+            foreach (var o in BoldOffsets)
+                face.GetOutline(glyphId, run.Variation, pb, glyphMatrix * Matrix3x2.CreateTranslation(x + o.X * bold, y + o.Y * bold));
+    }
 }

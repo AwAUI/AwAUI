@@ -5,6 +5,7 @@ using AwAUI.Css;
 using AwAUI.Css.Values;
 using AwAUI.Graphics;
 using AwAUI.Platform;
+using AwAUI.Scene;
 using AwAUI.Text;
 using AwAUI.Threading;
 
@@ -293,7 +294,14 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             IReadOnlyList<PixelRect>? damageRects = shift is null ? null : ExpandDamageRects(Pipeline.LastScrollDamage, _target.PixelSize);
             if (damageRects is null && damage is { IsEmpty: false } && Pipeline.LastDamageRects is { Count: > 1 } logical)
                 damageRects = ExpandDamageRects(logical, Pipeline.Scale, _target.PixelSize);
-            if (submitted) _target.Render(frame, new RenderOptions(ClearColor, damage, shift, damageRects));
+            if (submitted)
+            {
+                var options = new RenderOptions(ClearColor, damage, shift, damageRects);
+                if (!overlay && Pipeline.SceneFrame is { } sceneFrame && _target.GetFeature<SceneRenderTarget>() is { } sceneTarget)
+                    sceneTarget.RenderScene(sceneFrame, options);
+                else
+                    _target.Render(frame, options);
+            }
             PresentedFrame = frame;
             rasterMs = FrameClock.ElapsedMs(r);
             _renderedVersion = Pipeline.FrameVersion;

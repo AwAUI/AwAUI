@@ -10,7 +10,7 @@ namespace AwAUI.Rhi.Metal;
 
 /// <summary>
 /// Metal 实现的 <see cref="GpuDevice"/>：系统默认设备、一个命令队列、运行时编译的 MSL 固定管线。
-/// 只能在 macOS 上使用（iOS 将来复用同一实现）；用 <see cref="IsSupported"/> 或 <see cref="TryCreate"/> 探测。
+/// 可在 macOS 与 iOS 上使用；用 <see cref="IsSupported"/> 或 <see cref="TryCreate"/> 探测。
 /// </summary>
 public sealed unsafe class MetalDevice : GpuDevice
 {
@@ -67,12 +67,23 @@ public sealed unsafe class MetalDevice : GpuDevice
         Capabilities = new GpuCapabilities(maxTextureSize: 16384, supportsGpuTimestamps: true);
     }
 
-    /// <summary>当前进程能否创建 Metal 设备（macOS 且有支持 Metal 的 GPU）。</summary>
+    /// <summary>当前进程能否创建 Metal 设备（macOS / iOS 且有支持 Metal 的 GPU）。</summary>
     public static bool IsSupported => s_supported.Value;
+
+    static bool IsApplePlatform()
+    {
+#if NET8_0_OR_GREATER
+        return OperatingSystem.IsMacOS() || OperatingSystem.IsIOS() || OperatingSystem.IsMacCatalyst();
+#else
+        return RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ||
+               RuntimeInformation.IsOSPlatform(OSPlatform.Create("IOS")) ||
+               RuntimeInformation.IsOSPlatform(OSPlatform.Create("MACCATALYST"));
+#endif
+    }
 
     static readonly Lazy<bool> s_supported = new(() =>
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) return false;
+        if (!IsApplePlatform()) return false;
         try
         {
             LoadFrameworks();
@@ -88,7 +99,7 @@ public sealed unsafe class MetalDevice : GpuDevice
     /// <summary>创建系统默认 Metal 设备。不支持时抛出 <see cref="PlatformNotSupportedException"/>，着色器编译失败时抛出 <see cref="GpuException"/>。</summary>
     public static MetalDevice Create()
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+        if (!IsApplePlatform())
             throw new PlatformNotSupportedException("Metal is only available on Apple platforms.");
         LoadFrameworks();
         var device = MTLCreateSystemDefaultDevice();

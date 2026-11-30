@@ -1,7 +1,9 @@
+using System.Numerics;
 using AwAUI.Graphics;
 using AwAUI.Render.Gpu;
 using AwAUI.Render.Rhi;
 using AwAUI.RenderTests;
+using AwAUI.Scene;
 using Xunit.Abstractions;
 using AwAUI.Rhi.Metal.Interop;
 
@@ -276,6 +278,48 @@ public class GpuBackendTests
             target.Render(list, new RenderOptions(Color.White));
             using var actual = Read(target);
             AssertClose(expected, actual, "failed-frame-recovery");
+        }
+    }
+
+    [MetalFact]
+    public void Retained_layers_cache_and_composite_with_software_parity()
+    {
+        var bg = Scene(dc => dc.FillRect(new Rect(0, 0, 120, 100), Color.White));
+        var box = Scene(dc => dc.FillRect(new Rect(0, 0, 30, 30), Color.Parse("#e53935")));
+        var frame1 = new SceneFrame(1, new PixelSize(120, 100), 1.0,
+            new ContentLayer(new LayerId(1), new Rect(0, 0, 120, 100), bg,
+                children: new[]
+                {
+                    new ContentLayer(new LayerId(2), new Rect(0, 0, 30, 30), box,
+                        CompositorProps.Identity.WithTransform(Matrix3x2.CreateTranslation(20, 15))),
+                }));
+        var frame2 = new SceneFrame(2, new PixelSize(120, 100), 1.0,
+            new ContentLayer(new LayerId(1), new Rect(0, 0, 120, 100), bg,
+                children: new[]
+                {
+                    new ContentLayer(new LayerId(2), new Rect(0, 0, 30, 30), box,
+                        CompositorProps.Identity.WithTransform(Matrix3x2.CreateTranslation(50, 30)).WithOpacity(0.5f)),
+                }));
+
+        using var expected = MetalTestSupport.RenderSoftware(frame2.Flatten(), 120, 100);
+        lock (MetalTestSupport.Lock)
+        {
+            using var backend = new GpuRenderBackend(MetalTestSupport.Backend.Device, ownsDevice: false);
+            Assert.True(backend.Capabilities.HasFlag(BackendCapabilities.RetainedLayers));
+            using var target = (GpuRenderTarget)backend.CreateOffscreenTarget(new PixelSize(120, 100), 1);
+            var sceneTarget = target.GetFeature<SceneRenderTarget>();
+            Assert.NotNull(sceneTarget);
+
+            sceneTarget!.RenderScene(frame1, new RenderOptions(Color.White));
+            Assert.Equal(2, backend.Statistics.RetainedLayerMisses);
+            Assert.Equal(0, backend.Statistics.RetainedLayerHits);
+
+            sceneTarget.RenderScene(frame2, new RenderOptions(Color.White));
+            Assert.Equal(2, backend.Statistics.RetainedLayerMisses);
+            Assert.Equal(2, backend.Statistics.RetainedLayerHits);
+
+            using var actual = Read(target);
+            AssertClose(expected, actual, "metal-retained-layers");
         }
     }
 }

@@ -144,7 +144,12 @@ public sealed class OpenTypeFace : FontFace
     public override FontMetrics Metrics => _metrics;
     public override int GlyphCount => _numGlyphs;
     public override OutlineFormat OutlineFormat { get; }
-    public override IReadOnlyList<VariationAxis> Axes => Array.Empty<VariationAxis>();
+    public override IReadOnlyList<VariationAxis> Axes => Fvar?.Axes ?? Array.Empty<VariationAxis>();
+    public IReadOnlyList<NamedVariationInstance> NamedInstances => Fvar?.Instances ?? Array.Empty<NamedVariationInstance>();
+
+    /// <summary>返回绑定了指定可变轴取值的 <see cref="FontFace"/>。</summary>
+    public FontFace WithVariations(in FontVariation variation) =>
+        variation.IsDefault || Fvar is null ? this : new VariedFontFace(this, variation);
 
     /// <summary>字体中存在的表。</summary>
     public IEnumerable<uint> TableTags => _directory.Tags;
@@ -153,7 +158,8 @@ public sealed class OpenTypeFace : FontFace
 
     // 延迟解析的表：null = 尚未解析，Absent = 不存在或损坏。结果不可变，并发时重复解析也无害
     static readonly object Absent = new();
-    object? _cmap, _kern, _glyf, _cff, _layout;
+    object? _cmap, _kern, _morx, _kerx, _glyf, _cff, _layout;
+    object? _fvar, _avar, _gvar, _cpal, _colr, _sbix, _cbdt;
 
     /// <summary>OpenType 布局数据与整形计划缓存（<see cref="OpenTypeShaper"/> 使用）。</summary>
     internal Layout.OtFaceData LayoutData
@@ -180,6 +186,14 @@ public sealed class OpenTypeFace : FontFace
         ? v as KernTable
         : Publish(ref _kern, TryParse(OpenTypeTag.Kern, KernTable.Parse));
 
+    internal MorxTable? Morx => Volatile.Read(ref _morx) is { } v
+        ? v as MorxTable
+        : Publish(ref _morx, TryParse(OpenTypeTag.Morx, MorxTable.Parse));
+
+    internal KerxTable? Kerx => Volatile.Read(ref _kerx) is { } v
+        ? v as KerxTable
+        : Publish(ref _kerx, TryParse(OpenTypeTag.Kerx, KerxTable.Parse));
+
     internal GlyfTable? Glyf => Volatile.Read(ref _glyf) is { } v
         ? v as GlyfTable
         : Publish(ref _glyf, OutlineFormat == OutlineFormat.TrueType && _head.IndexToLocFormat is 0 or 1
@@ -192,6 +206,41 @@ public sealed class OpenTypeFace : FontFace
         : Publish(ref _cff, OutlineFormat is OutlineFormat.Cff or OutlineFormat.Cff2
             ? TryParse(OutlineFormat == OutlineFormat.Cff2 ? OpenTypeTag.Cff2 : OpenTypeTag.Cff,
                 t => CffTable.Parse(t, OutlineFormat == OutlineFormat.Cff2, _numGlyphs))
+            : null);
+
+    internal FvarTable? Fvar => Volatile.Read(ref _fvar) is { } v
+        ? v as FvarTable
+        : Publish(ref _fvar, TryParse(OpenTypeTag.Fvar,
+            t => FvarTable.Parse(t, _directory.TryGetTable(OpenTypeTag.Name, out var n) ? n.Span : default)));
+
+    internal AvarTable? Avar => Volatile.Read(ref _avar) is { } v
+        ? v as AvarTable
+        : Publish(ref _avar, Fvar is { } fvar
+            ? TryParse(OpenTypeTag.Avar, t => AvarTable.Parse(t, fvar.Axes.Length))
+            : null);
+
+    internal GvarTable? Gvar => Volatile.Read(ref _gvar) is { } v
+        ? v as GvarTable
+        : Publish(ref _gvar, Fvar is { } fvar
+            ? TryParse(OpenTypeTag.Gvar, t => GvarTable.Parse(t, fvar.Axes.Length))
+            : null);
+
+    internal CpalTable? Cpal => Volatile.Read(ref _cpal) is { } v
+        ? v as CpalTable
+        : Publish(ref _cpal, TryParse(OpenTypeTag.Cpal, CpalTable.Parse));
+
+    internal ColrTable? Colr => Volatile.Read(ref _colr) is { } v
+        ? v as ColrTable
+        : Publish(ref _colr, TryParse(OpenTypeTag.Colr, ColrTable.Parse));
+
+    internal SbixTable? Sbix => Volatile.Read(ref _sbix) is { } v
+        ? v as SbixTable
+        : Publish(ref _sbix, TryParse(OpenTypeTag.Sbix, t => SbixTable.Parse(t, _numGlyphs)));
+
+    internal CbdtTable? Cbdt => Volatile.Read(ref _cbdt) is { } v
+        ? v as CbdtTable
+        : Publish(ref _cbdt, _directory.TryGetTable(OpenTypeTag.Cblc, out var cblc)
+            ? TryParse(OpenTypeTag.Cbdt, cbdt => CbdtTable.Parse(cblc, cbdt))
             : null);
 
     /// <summary>是否含有可用的水平成对字距（'kern' 格式 0）。</summary>
@@ -306,6 +355,8 @@ public sealed class OpenTypeFace : FontFace
         try
         {
             t_cffInterpreter!.Decode(glyph, outline);
+            if (cff.TryGetDesignFontMatrix(glyph, _head.UnitsPerEm, out var fm))
+                outline.ApplyMatrix(fm);
             return outline;
         }
         catch (InvalidFontException)
@@ -332,7 +383,18 @@ public sealed class OpenTypeFace : FontFace
         var outline = t_outline ??= new GlyphOutline();
         try
         {
-            glyf.Decode(glyph, outline);
+            if (!variation.IsDefault && Fvar is { } fvar && Gvar is { } gvar && fvar.Axes.Length > 0)
+            {
+                Span<float> coords = fvar.Axes.Length <= 32
+                    ? stackalloc float[fvar.Axes.Length]
+                    : new float[fvar.Axes.Length];
+                fvar.Normalize(variation, Avar, coords);
+                glyf.Decode(glyph, outline, gvar, coords);
+            }
+            else
+            {
+                glyf.Decode(glyph, outline);
+            }
         }
         catch (InvalidFontException)
         {
@@ -340,6 +402,64 @@ public sealed class OpenTypeFace : FontFace
         }
         outline.Emit(sink, transform);
         return true;
+    }
+
+    /// <summary>获取应用可变轴取值后的精确字形边界框（设计单位，y 向下）。</summary>
+    public bool TryGetGlyphBounds(ushort glyph, in FontVariation variation, out Rect bounds)
+    {
+        if (variation.IsDefault || Fvar is not { } fvar || Gvar is not { } gvar || OutlineFormat != OutlineFormat.TrueType)
+            return TryGetGlyphBounds(glyph, out bounds);
+        bounds = default;
+        var glyf = Glyf;
+        if (glyf is null || glyph >= _numGlyphs) return false;
+        var outline = t_outline ??= new GlyphOutline();
+        try
+        {
+            Span<float> coords = fvar.Axes.Length <= 32
+                ? stackalloc float[fvar.Axes.Length]
+                : new float[fvar.Axes.Length];
+            fvar.Normalize(variation, Avar, coords);
+            glyf.Decode(glyph, outline, gvar, coords);
+        }
+        catch (InvalidFontException)
+        {
+            return false;
+        }
+        if (outline.PointCount == 0) return false;
+        float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
+        foreach (var p in outline.Points)
+        {
+            if (p.X < minX) minX = p.X;
+            if (p.X > maxX) maxX = p.X;
+            if (p.Y < minY) minY = p.Y;
+            if (p.Y > maxY) maxY = p.Y;
+        }
+        bounds = new Rect(minX, -maxY, maxX - minX, maxY - minY);
+        return true;
+    }
+
+    /// <summary>读取 COLR v0 彩色字形的分层矢量列表（底层到顶层）。</summary>
+    public bool TryGetColorGlyphLayers(ushort glyph, out IReadOnlyList<ColorGlyphLayer> layers, int paletteIndex = 0)
+    {
+        var colr = Colr;
+        if (colr is not null && colr.TryGetLayers(glyph, Cpal, paletteIndex, out var arr))
+        {
+            layers = arr;
+            return true;
+        }
+        layers = Array.Empty<ColorGlyphLayer>();
+        return false;
+    }
+
+    /// <summary>读取 sbix 或 CBDT/CBLC 位图彩色字形。</summary>
+    public bool TryGetBitmapGlyph(ushort glyph, float size, out BitmapGlyphData bitmap)
+    {
+        var sbix = Sbix;
+        if (sbix is not null && sbix.TryGetGlyph(glyph, size, out bitmap)) return true;
+        var cbdt = Cbdt;
+        if (cbdt is not null && cbdt.TryGetGlyph(glyph, size, out bitmap)) return true;
+        bitmap = default;
+        return false;
     }
 
     /// <summary>解码字形的原始 TrueType 轮廓（测试与诊断用）。</summary>

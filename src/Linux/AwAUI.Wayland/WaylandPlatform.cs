@@ -1,0 +1,1179 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading.Tasks;
+using AwAUI.Platform;
+using AwAUI.Threading;
+using static AwAUI.Wayland.WaylandNative;
+
+namespace AwAUI.Wayland;
+
+/// <summary>
+/// Linux Wayland platform backend: pure C# P/Invoke over <c>libwayland-client.so.0</c>,
+/// <c>libwayland-egl.so.1</c>, and <c>libxkbcommon.so.0</c>, with <c>wl_shm</c> software fallback.
+/// </summary>
+public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
+{
+    readonly WaylandDispatcher _dispatcher;
+    readonly List<WaylandWindow> _windows = new();
+    readonly Dictionary<IntPtr, WaylandWindow> _windowsBySurface = new();
+    readonly Dictionary<uint, WaylandOutputState> _outputs = new();
+    readonly WaylandScreens _screens;
+    readonly WaylandSettingsPreference _preferences;
+    readonly WaylandXkbState _xkb = new();
+    readonly GCHandle _selfHandle;
+    readonly int _threadId = Environment.CurrentManagedThreadId;
+
+    IntPtr _display;
+    IntPtr _registry;
+    IntPtr _compositor;
+    IntPtr _shm;
+    IntPtr _xdgWmBase;
+    IntPtr _seat;
+    IntPtr _pointer;
+    IntPtr _keyboard;
+    IntPtr _dataDeviceManager;
+    IntPtr _dataDevice;
+    IntPtr _decorationManager;
+    IntPtr _fractionalScaleManager;
+    IntPtr _viewporter;
+
+    IntPtr* _registryListener;
+    IntPtr* _xdgWmBaseListener;
+    IntPtr* _seatListener;
+    IntPtr* _pointerListener;
+    IntPtr* _keyboardListener;
+    IntPtr* _dataDeviceListener;
+
+    WaylandClipboard? _clipboard;
+    WaylandWindow? _pointerFocus;
+    WaylandWindow? _keyboardFocus;
+    Point _pointerPos;
+    PointerButtons _pointerButtons;
+    uint _lastPointerPressSerial;
+    uint _lastInputSerial;
+
+    // Pending wl_pointer.axis frame state
+    bool _hasPendingAxis;
+    uint _pendingAxisSource;
+    double _pendingAxisV;
+    double _pendingAxisH;
+    int? _pendingDiscreteV;
+    int? _pendingDiscreteH;
+    int? _pendingV120V;
+    int? _pendingV120H;
+    bool _hasAxisSource;
+
+    volatile bool _exit;
+    bool _running;
+    bool _disposed;
+
+    /// <summary>Returns true if the current process environment looks configured for Wayland.</summary>
+    public static bool IsEnvironmentConfigured()
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) return false;
+        if (IntPtr.Size != 8) return false;
+        return !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+    }
+
+    /// <summary>
+    /// Returns true if running on 64-bit Linux with <c>WAYLAND_DISPLAY</c> set and
+    /// <c>libwayland-client.so.0</c> loadable. Does not open a compositor connection.
+    /// </summary>
+    public static bool IsAvailable() =>
+        IsEnvironmentConfigured() && CanLoadLibrary(WaylandClientLib);
+
+    /// <summary>
+    /// Connects to the Wayland compositor specified by <c>WAYLAND_DISPLAY</c>.
+    /// Throws <see cref="PlatformNotSupportedException"/> if not on 64-bit Linux,
+    /// <c>WAYLAND_DISPLAY</c> is unset, <c>libwayland-client.so.0</c> is missing, or required globals are absent.
+    /// </summary>
+    public WaylandPlatform()
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            throw new PlatformNotSupportedException("WaylandPlatform requires Linux.");
+        if (IntPtr.Size != 8)
+            throw new PlatformNotSupportedException("WaylandPlatform supports 64-bit processes only.");
+        string? displayName = Environment.GetEnvironmentVariable("WAYLAND_DISPLAY");
+        if (string.IsNullOrEmpty(displayName))
+            throw new PlatformNotSupportedException("WaylandPlatform: WAYLAND_DISPLAY is not set.");
+
+        try
+        {
+            _display = wl_display_connect(null);
+        }
+        catch (DllNotFoundException e)
+        {
+            throw new PlatformNotSupportedException("WaylandPlatform: libwayland-client.so.0 could not be loaded.", e);
+        }
+        catch (EntryPointNotFoundException e)
+        {
+            throw new PlatformNotSupportedException("WaylandPlatform: libwayland-client.so.0 is missing required entry points.", e);
+        }
+
+        if (_display == IntPtr.Zero)
+            throw new PlatformNotSupportedException($"WaylandPlatform: cannot connect to Wayland display '{displayName}'.");
+
+        _selfHandle = GCHandle.Alloc(this);
+        _screens = new WaylandScreens();
+        _preferences = new WaylandSettingsPreference();
+
+        try
+        {
+            _registry = MarshalConstructor(_display, WL_DISPLAY_GET_REGISTRY, WlProtocols.WlRegistry, 1);
+            if (_registry == IntPtr.Zero)
+                throw new PlatformNotSupportedException("WaylandPlatform: wl_display_get_registry failed.");
+
+            _registryListener = AllocTable(2, RegistryGlobalEntry, RegistryGlobalRemoveEntry);
+            wl_proxy_add_listener(_registry, _registryListener, GCHandle.ToIntPtr(_selfHandle));
+
+            wl_display_roundtrip(_display);
+
+            if (_compositor == IntPtr.Zero || _shm == IntPtr.Zero || _xdgWmBase == IntPtr.Zero)
+                throw new PlatformNotSupportedException(
+                    "WaylandPlatform: compositor is missing required globals (wl_compositor, wl_shm, or xdg_wm_base).");
+
+            if (_dataDeviceManager != IntPtr.Zero && _seat != IntPtr.Zero)
+            {
+                _dataDevice = MarshalConstructor(_dataDeviceManager, WL_DATA_DEVICE_MANAGER_GET_DATA_DEVICE,
+                    WlProtocols.WlDataDevice, wl_proxy_get_version(_dataDeviceManager),
+                    default, WlArgument.FromPointer(_seat));
+                if (_dataDevice != IntPtr.Zero)
+                {
+                    _dataDeviceListener = AllocTable(6,
+                        DataDeviceOfferEntry, DataDeviceEnterEntry, DataDeviceLeaveEntry,
+                        DataDeviceMotionEntry, DataDeviceDropEntry, DataDeviceSelectionEntry);
+                    wl_proxy_add_listener(_dataDevice, _dataDeviceListener, GCHandle.ToIntPtr(_selfHandle));
+                }
+            }
+
+            wl_display_roundtrip(_display);
+            _dispatcher = new WaylandDispatcher();
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    public override string Name => "Wayland";
+    public override IDispatcher Dispatcher => _dispatcher;
+    public override Screens Screens => _screens;
+    public override Clipboard Clipboard => _clipboard ??= new WaylandClipboard(this);
+
+    internal IntPtr Display => _display;
+    internal IntPtr Compositor => _compositor;
+    internal IntPtr Shm => _shm;
+    internal IntPtr XdgWmBase => _xdgWmBase;
+    internal IntPtr Seat => _seat;
+    internal IntPtr DataDeviceManager => _dataDeviceManager;
+    internal IntPtr DataDevice => _dataDevice;
+    internal IntPtr DecorationManager => _decorationManager;
+    internal IntPtr FractionalScaleManager => _fractionalScaleManager;
+    internal IntPtr Viewporter => _viewporter;
+    internal uint LastPointerPressSerial => _lastPointerPressSerial;
+    internal uint LastInputSerial => _lastInputSerial;
+
+    public override T? GetService<T>() where T : class
+    {
+        if (this is T self) return self;
+        if (_preferences is T pref) return pref;
+        return Clipboard as T ?? Screens as T;
+    }
+
+    public override WindowImpl CreateWindow(WindowOptions options)
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(WaylandPlatform));
+        _dispatcher.VerifyAccess();
+        var window = new WaylandWindow(this, options);
+        _windows.Add(window);
+        _windowsBySurface[window.WlSurface] = window;
+        return window;
+    }
+
+    internal void OnWindowClosed(WaylandWindow window)
+    {
+        if (_pointerFocus == window) _pointerFocus = null;
+        if (_keyboardFocus == window) _keyboardFocus = null;
+        _windowsBySurface.Remove(window.WlSurface);
+        _windows.Remove(window);
+        if (_windows.Count == 0) Exit();
+    }
+
+    public override void Run()
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(WaylandPlatform));
+        if (Environment.CurrentManagedThreadId != _threadId)
+            throw new InvalidOperationException("WaylandPlatform.Run must be called on the thread that created the platform.");
+        if (_running) throw new InvalidOperationException("WaylandPlatform.Run is already running.");
+
+        _running = true;
+        _exit = false;
+        int displayFd = wl_display_get_fd(_display);
+        var fds = stackalloc PollFd[2];
+
+        try
+        {
+            while (!_exit)
+            {
+                _dispatcher.Drain();
+                if (_exit) break;
+
+                while (wl_display_prepare_read(_display) != 0)
+                {
+                    if (wl_display_dispatch_pending(_display) < 0)
+                    {
+                        _exit = true;
+                        break;
+                    }
+                    _dispatcher.Drain();
+                    if (_exit) break;
+                }
+                if (_exit)
+                {
+                    wl_display_cancel_read(_display);
+                    break;
+                }
+
+                wl_display_flush(_display);
+
+                fds[0] = new PollFd { fd = displayFd, events = POLLIN, revents = 0 };
+                fds[1] = new PollFd { fd = _dispatcher.WakeFd, events = POLLIN, revents = 0 };
+
+                int timeout = _dispatcher.HasWork ? 0 : -1;
+                int ready = poll(fds, 2, timeout);
+
+                if (ready > 0 && (fds[0].revents & POLLIN) != 0)
+                {
+                    if (wl_display_read_events(_display) < 0)
+                    {
+                        _exit = true;
+                        break;
+                    }
+                    if (wl_display_dispatch_pending(_display) < 0)
+                    {
+                        _exit = true;
+                        break;
+                    }
+                }
+                else
+                {
+                    wl_display_cancel_read(_display);
+                }
+
+                if (ready > 0 && (fds[1].revents & POLLIN) != 0)
+                    _dispatcher.ClearWake();
+
+                if (ready > 0 && ((fds[0].revents & (POLLERR | POLLHUP)) != 0))
+                {
+                    _exit = true;
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            _running = false;
+        }
+    }
+
+    public override void Exit()
+    {
+        _exit = true;
+        _dispatcher?.Wake();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _exit = true;
+
+        foreach (var w in _windows.ToArray()) w.Close();
+        _clipboard?.Dispose();
+        _xkb.Dispose();
+
+        foreach (var o in _outputs.Values) o.Dispose();
+        _outputs.Clear();
+
+        if (_pointer != IntPtr.Zero) { MarshalDestroy(_pointer, WL_POINTER_RELEASE); _pointer = IntPtr.Zero; }
+        if (_keyboard != IntPtr.Zero) { MarshalDestroy(_keyboard, WL_KEYBOARD_RELEASE); _keyboard = IntPtr.Zero; }
+        if (_dataDevice != IntPtr.Zero) { wl_proxy_destroy(_dataDevice); _dataDevice = IntPtr.Zero; }
+        if (_dataDeviceManager != IntPtr.Zero) { wl_proxy_destroy(_dataDeviceManager); _dataDeviceManager = IntPtr.Zero; }
+        if (_seat != IntPtr.Zero) { wl_proxy_destroy(_seat); _seat = IntPtr.Zero; }
+        if (_decorationManager != IntPtr.Zero) { MarshalDestroy(_decorationManager, ZXDG_DECORATION_MANAGER_V1_DESTROY); _decorationManager = IntPtr.Zero; }
+        if (_fractionalScaleManager != IntPtr.Zero) { MarshalDestroy(_fractionalScaleManager, WP_FRACTIONAL_SCALE_MANAGER_V1_DESTROY); _fractionalScaleManager = IntPtr.Zero; }
+        if (_viewporter != IntPtr.Zero) { MarshalDestroy(_viewporter, WP_VIEWPORTER_DESTROY); _viewporter = IntPtr.Zero; }
+        if (_xdgWmBase != IntPtr.Zero) { MarshalDestroy(_xdgWmBase, XDG_WM_BASE_DESTROY); _xdgWmBase = IntPtr.Zero; }
+        if (_shm != IntPtr.Zero) { wl_proxy_destroy(_shm); _shm = IntPtr.Zero; }
+        if (_compositor != IntPtr.Zero) { wl_proxy_destroy(_compositor); _compositor = IntPtr.Zero; }
+        if (_registry != IntPtr.Zero) { wl_proxy_destroy(_registry); _registry = IntPtr.Zero; }
+
+        FreeTable(ref _registryListener);
+        FreeTable(ref _xdgWmBaseListener);
+        FreeTable(ref _seatListener);
+        FreeTable(ref _pointerListener);
+        FreeTable(ref _keyboardListener);
+        FreeTable(ref _dataDeviceListener);
+
+        if (_display != IntPtr.Zero)
+        {
+            wl_display_disconnect(_display);
+            _display = IntPtr.Zero;
+        }
+        _dispatcher?.Dispose();
+        if (_selfHandle.IsAllocated) _selfHandle.Free();
+    }
+
+    // ---------------------------------------------------------------- Registry & Globals
+
+    void OnRegistryGlobal(uint name, byte* ifacePtr, uint version)
+    {
+        string? iface = PtrToStringUtf8(ifacePtr);
+        if (iface is null) return;
+
+        switch (iface)
+        {
+            case "wl_compositor":
+                _compositor = RegistryBind(_registry, name, WlProtocols.WlCompositor, Math.Min(version, 6u));
+                break;
+            case "wl_shm":
+                _shm = RegistryBind(_registry, name, WlProtocols.WlShm, Math.Min(version, 1u));
+                break;
+            case "xdg_wm_base":
+                _xdgWmBase = RegistryBind(_registry, name, WlProtocols.XdgWmBase, Math.Min(version, 5u));
+                if (_xdgWmBaseListener == null) _xdgWmBaseListener = AllocTable(1, XdgWmBasePingEntry);
+                wl_proxy_add_listener(_xdgWmBase, _xdgWmBaseListener, GCHandle.ToIntPtr(_selfHandle));
+                break;
+            case "wl_seat":
+                if (_seat == IntPtr.Zero)
+                {
+                    _seat = RegistryBind(_registry, name, WlProtocols.WlSeat, Math.Min(version, 7u));
+                    if (_seatListener == null) _seatListener = AllocTable(2, SeatCapabilitiesEntry, SeatNameEntry);
+                    wl_proxy_add_listener(_seat, _seatListener, GCHandle.ToIntPtr(_selfHandle));
+                }
+                break;
+            case "wl_output":
+                IntPtr outputProxy = RegistryBind(_registry, name, WlProtocols.WlOutput, Math.Min(version, 4u));
+                if (outputProxy != IntPtr.Zero)
+                {
+                    var output = new WaylandOutputState(name, outputProxy, _screens);
+                    _outputs[name] = output;
+                }
+                break;
+            case "wl_data_device_manager":
+                _dataDeviceManager = RegistryBind(_registry, name, WlProtocols.WlDataDeviceManager, Math.Min(version, 3u));
+                break;
+            case "zxdg_decoration_manager_v1":
+                _decorationManager = RegistryBind(_registry, name, WlProtocols.ZxdgDecorationManagerV1, 1u);
+                break;
+            case "wp_fractional_scale_manager_v1":
+                _fractionalScaleManager = RegistryBind(_registry, name, WlProtocols.WpFractionalScaleManagerV1, 1u);
+                break;
+            case "wp_viewporter":
+                _viewporter = RegistryBind(_registry, name, WlProtocols.WpViewporter, 1u);
+                break;
+        }
+    }
+
+    void OnRegistryGlobalRemove(uint name)
+    {
+        if (_outputs.TryGetValue(name, out var output))
+        {
+            _outputs.Remove(name);
+            _screens.RemoveOutput(output);
+            output.Dispose();
+        }
+    }
+
+    void OnSeatCapabilities(uint caps)
+    {
+        bool hasPointer = (caps & WL_SEAT_CAPABILITY_POINTER) != 0;
+        if (hasPointer && _pointer == IntPtr.Zero)
+        {
+            _pointer = MarshalConstructor(_seat, WL_SEAT_GET_POINTER, WlProtocols.WlPointer, wl_proxy_get_version(_seat));
+            if (_pointer != IntPtr.Zero)
+            {
+                if (_pointerListener == null)
+                    _pointerListener = AllocTable(11,
+                        PointerEnterEntry, PointerLeaveEntry, PointerMotionEntry, PointerButtonEntry,
+                        PointerAxisEntry, PointerFrameEntry, PointerAxisSourceEntry, PointerAxisStopEntry,
+                        PointerAxisDiscreteEntry, PointerAxisValue120Entry, PointerAxisRelativeDirEntry);
+                wl_proxy_add_listener(_pointer, _pointerListener, GCHandle.ToIntPtr(_selfHandle));
+            }
+        }
+        else if (!hasPointer && _pointer != IntPtr.Zero)
+        {
+            MarshalDestroy(_pointer, WL_POINTER_RELEASE);
+            _pointer = IntPtr.Zero;
+        }
+
+        bool hasKeyboard = (caps & WL_SEAT_CAPABILITY_KEYBOARD) != 0;
+        if (hasKeyboard && _keyboard == IntPtr.Zero)
+        {
+            _keyboard = MarshalConstructor(_seat, WL_SEAT_GET_KEYBOARD, WlProtocols.WlKeyboard, wl_proxy_get_version(_seat));
+            if (_keyboard != IntPtr.Zero)
+            {
+                if (_keyboardListener == null)
+                    _keyboardListener = AllocTable(6,
+                        KeyboardKeymapEntry, KeyboardEnterEntry, KeyboardLeaveEntry,
+                        KeyboardKeyEntry, KeyboardModifiersEntry, KeyboardRepeatInfoEntry);
+                wl_proxy_add_listener(_keyboard, _keyboardListener, GCHandle.ToIntPtr(_selfHandle));
+            }
+        }
+        else if (!hasKeyboard && _keyboard != IntPtr.Zero)
+        {
+            MarshalDestroy(_keyboard, WL_KEYBOARD_RELEASE);
+            _keyboard = IntPtr.Zero;
+        }
+    }
+
+    // ---------------------------------------------------------------- Pointer & Keyboard events
+
+    void OnPointerEnter(uint serial, IntPtr surface, int sx, int sy)
+    {
+        _lastInputSerial = serial;
+        _pointerPos = new Point((float)WlFixedToDouble(sx), (float)WlFixedToDouble(sy));
+        if (_windowsBySurface.TryGetValue(surface, out var win))
+        {
+            _pointerFocus = win;
+            win.DispatchPointer(new RawPointerEvent(
+                RawPointerEventType.Enter, PointerType.Mouse, 0, _pointerPos,
+                PointerButtons.None, _pointerButtons, _xkb.Modifiers, MonotonicTime()));
+        }
+    }
+
+    void OnPointerLeave(uint serial, IntPtr surface)
+    {
+        _lastInputSerial = serial;
+        if (_pointerFocus is { } win && win.WlSurface == surface)
+        {
+            win.DispatchPointer(new RawPointerEvent(
+                RawPointerEventType.Leave, PointerType.Mouse, 0, _pointerPos,
+                PointerButtons.None, _pointerButtons, _xkb.Modifiers, MonotonicTime()));
+            _pointerFocus = null;
+        }
+    }
+
+    void OnPointerMotion(uint time, int sx, int sy)
+    {
+        _pointerPos = new Point((float)WlFixedToDouble(sx), (float)WlFixedToDouble(sy));
+        _pointerFocus?.DispatchPointer(new RawPointerEvent(
+            RawPointerEventType.Move, PointerType.Mouse, 0, _pointerPos,
+            PointerButtons.None, _pointerButtons, _xkb.Modifiers, TimeSpan.FromMilliseconds(time)));
+    }
+
+    void OnPointerButton(uint serial, uint time, uint button, uint state)
+    {
+        _lastInputSerial = serial;
+        PointerButtons btn = WaylandInput.MapPointerButton(button);
+        if (btn == PointerButtons.None) return;
+
+        bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
+        if (pressed)
+        {
+            _lastPointerPressSerial = serial;
+            _pointerButtons |= btn;
+        }
+        else
+        {
+            _pointerButtons &= ~btn;
+        }
+
+        _pointerFocus?.DispatchPointer(new RawPointerEvent(
+            pressed ? RawPointerEventType.Down : RawPointerEventType.Up,
+            PointerType.Mouse, 0, _pointerPos, btn, _pointerButtons, _xkb.Modifiers,
+            TimeSpan.FromMilliseconds(time)));
+    }
+
+    void OnPointerAxis(uint time, uint axis, int value)
+    {
+        _hasPendingAxis = true;
+        double v = WlFixedToDouble(value);
+        if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) _pendingAxisH += v;
+        else _pendingAxisV += v;
+    }
+
+    void OnPointerAxisSource(uint source)
+    {
+        _hasAxisSource = true;
+        _pendingAxisSource = source;
+    }
+
+    void OnPointerAxisDiscrete(uint axis, int discrete)
+    {
+        if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) _pendingDiscreteH = (_pendingDiscreteH ?? 0) + discrete;
+        else _pendingDiscreteV = (_pendingDiscreteV ?? 0) + discrete;
+    }
+
+    void OnPointerAxisValue120(uint axis, int value120)
+    {
+        if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) _pendingV120H = (_pendingV120H ?? 0) + value120;
+        else _pendingV120V = (_pendingV120V ?? 0) + value120;
+    }
+
+    void OnPointerFrame()
+    {
+        if (!_hasPendingAxis) return;
+        uint? src = _hasAxisSource ? _pendingAxisSource : null;
+        TimeSpan ts = MonotonicTime();
+
+        if (_pointerFocus is { } win)
+        {
+            if (_pendingAxisV != 0 || _pendingDiscreteV is not null || _pendingV120V is not null)
+            {
+                win.DispatchPointer(WaylandInput.MapAxisWheel(
+                    _pointerPos, WL_POINTER_AXIS_VERTICAL_SCROLL, _pendingAxisV,
+                    src, _pendingDiscreteV, _pendingV120V, _pointerButtons, _xkb.Modifiers, ts));
+            }
+            if (_pendingAxisH != 0 || _pendingDiscreteH is not null || _pendingV120H is not null)
+            {
+                win.DispatchPointer(WaylandInput.MapAxisWheel(
+                    _pointerPos, WL_POINTER_AXIS_HORIZONTAL_SCROLL, _pendingAxisH,
+                    src, _pendingDiscreteH, _pendingV120H, _pointerButtons, _xkb.Modifiers, ts));
+            }
+        }
+
+        _hasPendingAxis = false;
+        _hasAxisSource = false;
+        _pendingAxisV = 0;
+        _pendingAxisH = 0;
+        _pendingDiscreteV = null;
+        _pendingDiscreteH = null;
+        _pendingV120V = null;
+        _pendingV120H = null;
+    }
+
+    void OnKeyboardKeymap(uint format, int fd, uint size)
+    {
+        try
+        {
+            if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && size > 0)
+            {
+                IntPtr mem = mmap(IntPtr.Zero, (UIntPtr)size, PROT_READ, MAP_SHARED, fd, 0);
+                if (mem != new IntPtr(-1))
+                {
+                    try { _xkb.LoadKeymapFromMemory(mem, size); }
+                    finally { munmap(mem, (UIntPtr)size); }
+                }
+            }
+        }
+        finally
+        {
+            if (fd >= 0) close(fd);
+        }
+    }
+
+    void OnKeyboardEnter(uint serial, IntPtr surface, WlArray* keys)
+    {
+        _lastInputSerial = serial;
+        if (_windowsBySurface.TryGetValue(surface, out var win))
+        {
+            _keyboardFocus = win;
+            win.DispatchFocusChanged(true);
+        }
+    }
+
+    void OnKeyboardLeave(uint serial, IntPtr surface)
+    {
+        _lastInputSerial = serial;
+        if (_keyboardFocus is { } win && win.WlSurface == surface)
+        {
+            win.DispatchFocusChanged(false);
+            _keyboardFocus = null;
+        }
+    }
+
+    void OnKeyboardKey(uint serial, uint time, uint key, uint state)
+    {
+        _lastInputSerial = serial;
+        if (_keyboardFocus is not { } win) return;
+
+        PhysicalKey physical = WaylandInput.EvdevToPhysicalKey(key);
+        bool down = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+        var (logical, utf8) = _xkb.TranslateKey(key);
+
+        win.DispatchKey(new RawKeyEvent(
+            down ? RawKeyEventType.Down : RawKeyEventType.Up,
+            physical,
+            _xkb.Modifiers,
+            isRepeat: false,
+            (int)key,
+            TimeSpan.FromMilliseconds(time),
+            logical));
+
+        if (down && !string.IsNullOrEmpty(utf8) && (_xkb.Modifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) == 0)
+        {
+            if (KeyValues.IsCharacter(utf8))
+                win.DispatchTextInput(utf8!);
+        }
+    }
+
+    void OnKeyboardModifiers(uint serial, uint depressed, uint latched, uint locked, uint group)
+    {
+        _xkb.UpdateModifiers(depressed, latched, locked, group);
+    }
+
+    // ---------------------------------------------------------------- Native callback trampolines
+
+    static WaylandPlatform? FromUserData(IntPtr data) =>
+        data != IntPtr.Zero && GCHandle.FromIntPtr(data).Target is WaylandPlatform p && !p._disposed ? p : null;
+
+    static IntPtr* AllocTable(int count, params IntPtr[] entries)
+    {
+        var table = (IntPtr*)Marshal.AllocHGlobal(sizeof(IntPtr) * count);
+        for (int i = 0; i < count; i++)
+            table[i] = i < entries.Length ? entries[i] : IntPtr.Zero;
+        return table;
+    }
+
+    static void FreeTable(ref IntPtr* table)
+    {
+        if (table != null) { Marshal.FreeHGlobal((IntPtr)table); table = null; }
+    }
+
+    static void RegistryGlobalImpl(IntPtr d, IntPtr r, uint n, byte* i, uint v) => FromUserData(d)?.OnRegistryGlobal(n, i, v);
+    static void RegistryGlobalRemoveImpl(IntPtr d, IntPtr r, uint n) => FromUserData(d)?.OnRegistryGlobalRemove(n);
+    static void XdgWmBasePingImpl(IntPtr d, IntPtr wm, uint serial) => MarshalVoid(wm, XDG_WM_BASE_PONG, WlArgument.FromUint(serial));
+    static void SeatCapabilitiesImpl(IntPtr d, IntPtr s, uint caps) => FromUserData(d)?.OnSeatCapabilities(caps);
+    static void SeatNameImpl(IntPtr d, IntPtr s, byte* name) { }
+    static void PointerEnterImpl(IntPtr d, IntPtr p, uint ser, IntPtr surf, int sx, int sy) => FromUserData(d)?.OnPointerEnter(ser, surf, sx, sy);
+    static void PointerLeaveImpl(IntPtr d, IntPtr p, uint ser, IntPtr surf) => FromUserData(d)?.OnPointerLeave(ser, surf);
+    static void PointerMotionImpl(IntPtr d, IntPtr p, uint t, int sx, int sy) => FromUserData(d)?.OnPointerMotion(t, sx, sy);
+    static void PointerButtonImpl(IntPtr d, IntPtr p, uint ser, uint t, uint btn, uint st) => FromUserData(d)?.OnPointerButton(ser, t, btn, st);
+    static void PointerAxisImpl(IntPtr d, IntPtr p, uint t, uint ax, int val) => FromUserData(d)?.OnPointerAxis(t, ax, val);
+    static void PointerFrameImpl(IntPtr d, IntPtr p) => FromUserData(d)?.OnPointerFrame();
+    static void PointerAxisSourceImpl(IntPtr d, IntPtr p, uint src) => FromUserData(d)?.OnPointerAxisSource(src);
+    static void PointerAxisStopImpl(IntPtr d, IntPtr p, uint t, uint ax) { }
+    static void PointerAxisDiscreteImpl(IntPtr d, IntPtr p, uint ax, int disc) => FromUserData(d)?.OnPointerAxisDiscrete(ax, disc);
+    static void PointerAxisValue120Impl(IntPtr d, IntPtr p, uint ax, int v120) => FromUserData(d)?.OnPointerAxisValue120(ax, v120);
+    static void PointerAxisRelDirImpl(IntPtr d, IntPtr p, uint ax, uint dir) { }
+    static void KeyboardKeymapImpl(IntPtr d, IntPtr k, uint fmt, int fd, uint sz) => FromUserData(d)?.OnKeyboardKeymap(fmt, fd, sz);
+    static void KeyboardEnterImpl(IntPtr d, IntPtr k, uint ser, IntPtr surf, WlArray* keys) => FromUserData(d)?.OnKeyboardEnter(ser, surf, keys);
+    static void KeyboardLeaveImpl(IntPtr d, IntPtr k, uint ser, IntPtr surf) => FromUserData(d)?.OnKeyboardLeave(ser, surf);
+    static void KeyboardKeyImpl(IntPtr d, IntPtr k, uint ser, uint t, uint key, uint st) => FromUserData(d)?.OnKeyboardKey(ser, t, key, st);
+    static void KeyboardModifiersImpl(IntPtr d, IntPtr k, uint ser, uint dep, uint lat, uint lck, uint grp) => FromUserData(d)?.OnKeyboardModifiers(ser, dep, lat, lck, grp);
+    static void KeyboardRepeatInfoImpl(IntPtr d, IntPtr k, int rate, int delay) { }
+    static void DataDeviceOfferImpl(IntPtr d, IntPtr dd, IntPtr offer) => FromUserData(d)?._clipboard?.OnDataOffer(offer);
+    static void DataDeviceEnterImpl(IntPtr d, IntPtr dd, uint ser, IntPtr surf, int x, int y, IntPtr offer) { }
+    static void DataDeviceLeaveImpl(IntPtr d, IntPtr dd) { }
+    static void DataDeviceMotionImpl(IntPtr d, IntPtr dd, uint t, int x, int y) { }
+    static void DataDeviceDropImpl(IntPtr d, IntPtr dd) { }
+    static void DataDeviceSelectionImpl(IntPtr d, IntPtr dd, IntPtr offer) => FromUserData(d)?._clipboard?.OnSelection(offer);
+
+#if NET8_0_OR_GREATER
+    [UnmanagedCallersOnly] static void RegGlobalCb(IntPtr d, IntPtr r, uint n, byte* i, uint v) => RegistryGlobalImpl(d, r, n, i, v);
+    [UnmanagedCallersOnly] static void RegRemoveCb(IntPtr d, IntPtr r, uint n) => RegistryGlobalRemoveImpl(d, r, n);
+    [UnmanagedCallersOnly] static void WmPingCb(IntPtr d, IntPtr w, uint s) => XdgWmBasePingImpl(d, w, s);
+    [UnmanagedCallersOnly] static void SeatCapsCb(IntPtr d, IntPtr s, uint c) => SeatCapabilitiesImpl(d, s, c);
+    [UnmanagedCallersOnly] static void SeatNameCb(IntPtr d, IntPtr s, byte* n) => SeatNameImpl(d, s, n);
+    [UnmanagedCallersOnly] static void PtrEnterCb(IntPtr d, IntPtr p, uint ser, IntPtr su, int x, int y) => PointerEnterImpl(d, p, ser, su, x, y);
+    [UnmanagedCallersOnly] static void PtrLeaveCb(IntPtr d, IntPtr p, uint ser, IntPtr su) => PointerLeaveImpl(d, p, ser, su);
+    [UnmanagedCallersOnly] static void PtrMotionCb(IntPtr d, IntPtr p, uint t, int x, int y) => PointerMotionImpl(d, p, t, x, y);
+    [UnmanagedCallersOnly] static void PtrBtnCb(IntPtr d, IntPtr p, uint ser, uint t, uint b, uint st) => PointerButtonImpl(d, p, ser, t, b, st);
+    [UnmanagedCallersOnly] static void PtrAxisCb(IntPtr d, IntPtr p, uint t, uint ax, int val) => PointerAxisImpl(d, p, t, ax, val);
+    [UnmanagedCallersOnly] static void PtrFrameCb(IntPtr d, IntPtr p) => PointerFrameImpl(d, p);
+    [UnmanagedCallersOnly] static void PtrAxisSrcCb(IntPtr d, IntPtr p, uint src) => PointerAxisSourceImpl(d, p, src);
+    [UnmanagedCallersOnly] static void PtrAxisStopCb(IntPtr d, IntPtr p, uint t, uint ax) => PointerAxisStopImpl(d, p, t, ax);
+    [UnmanagedCallersOnly] static void PtrAxisDiscCb(IntPtr d, IntPtr p, uint ax, int di) => PointerAxisDiscreteImpl(d, p, ax, di);
+    [UnmanagedCallersOnly] static void PtrAxisV120Cb(IntPtr d, IntPtr p, uint ax, int v) => PointerAxisValue120Impl(d, p, ax, v);
+    [UnmanagedCallersOnly] static void PtrAxisRelCb(IntPtr d, IntPtr p, uint ax, uint dir) => PointerAxisRelDirImpl(d, p, ax, dir);
+    [UnmanagedCallersOnly] static void KbdKeymapCb(IntPtr d, IntPtr k, uint fmt, int fd, uint sz) => KeyboardKeymapImpl(d, k, fmt, fd, sz);
+    [UnmanagedCallersOnly] static void KbdEnterCb(IntPtr d, IntPtr k, uint ser, IntPtr su, WlArray* keys) => KeyboardEnterImpl(d, k, ser, su, keys);
+    [UnmanagedCallersOnly] static void KbdLeaveCb(IntPtr d, IntPtr k, uint ser, IntPtr su) => KeyboardLeaveImpl(d, k, ser, su);
+    [UnmanagedCallersOnly] static void KbdKeyCb(IntPtr d, IntPtr k, uint ser, uint t, uint key, uint st) => KeyboardKeyImpl(d, k, ser, t, key, st);
+    [UnmanagedCallersOnly] static void KbdModsCb(IntPtr d, IntPtr k, uint ser, uint dep, uint lat, uint lck, uint grp) => KeyboardModifiersImpl(d, k, ser, dep, lat, lck, grp);
+    [UnmanagedCallersOnly] static void KbdRepCb(IntPtr d, IntPtr k, int r, int del) => KeyboardRepeatInfoImpl(d, k, r, del);
+    [UnmanagedCallersOnly] static void DdOfferCb(IntPtr d, IntPtr dd, IntPtr o) => DataDeviceOfferImpl(d, dd, o);
+    [UnmanagedCallersOnly] static void DdEnterCb(IntPtr d, IntPtr dd, uint s, IntPtr su, int x, int y, IntPtr o) => DataDeviceEnterImpl(d, dd, s, su, x, y, o);
+    [UnmanagedCallersOnly] static void DdLeaveCb(IntPtr d, IntPtr dd) => DataDeviceLeaveImpl(d, dd);
+    [UnmanagedCallersOnly] static void DdMotionCb(IntPtr d, IntPtr dd, uint t, int x, int y) => DataDeviceMotionImpl(d, dd, t, x, y);
+    [UnmanagedCallersOnly] static void DdDropCb(IntPtr d, IntPtr dd) => DataDeviceDropImpl(d, dd);
+    [UnmanagedCallersOnly] static void DdSelCb(IntPtr d, IntPtr dd, IntPtr o) => DataDeviceSelectionImpl(d, dd, o);
+
+    static IntPtr RegistryGlobalEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, byte*, uint, void>)&RegGlobalCb;
+    static IntPtr RegistryGlobalRemoveEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, void>)&RegRemoveCb;
+    static IntPtr XdgWmBasePingEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, void>)&WmPingCb;
+    static IntPtr SeatCapabilitiesEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, void>)&SeatCapsCb;
+    static IntPtr SeatNameEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, byte*, void>)&SeatNameCb;
+    static IntPtr PointerEnterEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, IntPtr, int, int, void>)&PtrEnterCb;
+    static IntPtr PointerLeaveEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, IntPtr, void>)&PtrLeaveCb;
+    static IntPtr PointerMotionEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, int, int, void>)&PtrMotionCb;
+    static IntPtr PointerButtonEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, uint, uint, void>)&PtrBtnCb;
+    static IntPtr PointerAxisEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, int, void>)&PtrAxisCb;
+    static IntPtr PointerFrameEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, void>)&PtrFrameCb;
+    static IntPtr PointerAxisSourceEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, void>)&PtrAxisSrcCb;
+    static IntPtr PointerAxisStopEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, void>)&PtrAxisStopCb;
+    static IntPtr PointerAxisDiscreteEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, int, void>)&PtrAxisDiscCb;
+    static IntPtr PointerAxisValue120Entry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, int, void>)&PtrAxisV120Cb;
+    static IntPtr PointerAxisRelativeDirEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, void>)&PtrAxisRelCb;
+    static IntPtr KeyboardKeymapEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, int, uint, void>)&KbdKeymapCb;
+    static IntPtr KeyboardEnterEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, IntPtr, WlArray*, void>)&KbdEnterCb;
+    static IntPtr KeyboardLeaveEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, IntPtr, void>)&KbdLeaveCb;
+    static IntPtr KeyboardKeyEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, uint, uint, void>)&KbdKeyCb;
+    static IntPtr KeyboardModifiersEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, uint, uint, uint, void>)&KbdModsCb;
+    static IntPtr KeyboardRepeatInfoEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, int, int, void>)&KbdRepCb;
+    static IntPtr DataDeviceOfferEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, void>)&DdOfferCb;
+    static IntPtr DataDeviceEnterEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, IntPtr, int, int, IntPtr, void>)&DdEnterCb;
+    static IntPtr DataDeviceLeaveEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, void>)&DdLeaveCb;
+    static IntPtr DataDeviceMotionEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, int, int, void>)&DdMotionCb;
+    static IntPtr DataDeviceDropEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, void>)&DdDropCb;
+    static IntPtr DataDeviceSelectionEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, void>)&DdSelCb;
+#else
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void RegGlobalFn(IntPtr d, IntPtr r, uint n, byte* i, uint v);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void PtrUintFn(IntPtr d, IntPtr a, uint b);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void PtrStrFn(IntPtr d, IntPtr a, byte* b);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void PtrEnterFn(IntPtr d, IntPtr p, uint ser, IntPtr su, int x, int y);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void PtrLeaveFn(IntPtr d, IntPtr p, uint ser, IntPtr su);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void PtrMotionFn(IntPtr d, IntPtr p, uint t, int x, int y);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void PtrBtnFn(IntPtr d, IntPtr p, uint ser, uint t, uint b, uint st);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void PtrAxisFn(IntPtr d, IntPtr p, uint t, uint ax, int val);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void PtrFn(IntPtr d, IntPtr p);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void Ptr2UintFn(IntPtr d, IntPtr p, uint a, uint b);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void PtrUintIntFn(IntPtr d, IntPtr p, uint a, int b);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void KbdKeymapFn(IntPtr d, IntPtr k, uint fmt, int fd, uint sz);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void KbdEnterFn(IntPtr d, IntPtr k, uint ser, IntPtr su, WlArray* keys);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void KbdModsFn(IntPtr d, IntPtr k, uint ser, uint dep, uint lat, uint lck, uint grp);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void Ptr2IntFn(IntPtr d, IntPtr k, int a, int b);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void PtrPtrFn(IntPtr d, IntPtr dd, IntPtr o);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void DdEnterFn(IntPtr d, IntPtr dd, uint s, IntPtr su, int x, int y, IntPtr o);
+
+    static readonly RegGlobalFn s_regGlobal = RegistryGlobalImpl;
+    static readonly PtrUintFn s_regRemove = RegistryGlobalRemoveImpl, s_wmPing = XdgWmBasePingImpl, s_seatCaps = SeatCapabilitiesImpl, s_axisSrc = PointerAxisSourceImpl;
+    static readonly PtrStrFn s_seatName = SeatNameImpl;
+    static readonly PtrEnterFn s_ptrEnter = PointerEnterImpl;
+    static readonly PtrLeaveFn s_ptrLeave = PointerLeaveImpl, s_kbdLeave = KeyboardLeaveImpl;
+    static readonly PtrMotionFn s_ptrMotion = PointerMotionImpl;
+    static readonly PtrBtnFn s_ptrBtn = PointerButtonImpl, s_kbdKey = KeyboardKeyImpl;
+    static readonly PtrAxisFn s_ptrAxis = PointerAxisImpl;
+    static readonly PtrFn s_ptrFrame = PointerFrameImpl, s_ddLeave = DataDeviceLeaveImpl, s_ddDrop = DataDeviceDropImpl;
+    static readonly Ptr2UintFn s_axisStop = PointerAxisStopImpl, s_axisRel = PointerAxisRelDirImpl;
+    static readonly PtrUintIntFn s_axisDisc = PointerAxisDiscreteImpl, s_axisV120 = PointerAxisValue120Impl;
+    static readonly KbdKeymapFn s_kbdKeymap = KeyboardKeymapImpl;
+    static readonly KbdEnterFn s_kbdEnter = KeyboardEnterImpl;
+    static readonly KbdModsFn s_kbdMods = KeyboardModifiersImpl;
+    static readonly Ptr2IntFn s_kbdRep = KeyboardRepeatInfoImpl;
+    static readonly PtrPtrFn s_ddOffer = DataDeviceOfferImpl, s_ddSel = DataDeviceSelectionImpl;
+    static readonly DdEnterFn s_ddEnter = DataDeviceEnterImpl;
+
+    static IntPtr RegistryGlobalEntry => Marshal.GetFunctionPointerForDelegate(s_regGlobal);
+    static IntPtr RegistryGlobalRemoveEntry => Marshal.GetFunctionPointerForDelegate(s_regRemove);
+    static IntPtr XdgWmBasePingEntry => Marshal.GetFunctionPointerForDelegate(s_wmPing);
+    static IntPtr SeatCapabilitiesEntry => Marshal.GetFunctionPointerForDelegate(s_seatCaps);
+    static IntPtr SeatNameEntry => Marshal.GetFunctionPointerForDelegate(s_seatName);
+    static IntPtr PointerEnterEntry => Marshal.GetFunctionPointerForDelegate(s_ptrEnter);
+    static IntPtr PointerLeaveEntry => Marshal.GetFunctionPointerForDelegate(s_ptrLeave);
+    static IntPtr PointerMotionEntry => Marshal.GetFunctionPointerForDelegate(s_ptrMotion);
+    static IntPtr PointerButtonEntry => Marshal.GetFunctionPointerForDelegate(s_ptrBtn);
+    static IntPtr PointerAxisEntry => Marshal.GetFunctionPointerForDelegate(s_ptrAxis);
+    static IntPtr PointerFrameEntry => Marshal.GetFunctionPointerForDelegate(s_ptrFrame);
+    static IntPtr PointerAxisSourceEntry => Marshal.GetFunctionPointerForDelegate(s_axisSrc);
+    static IntPtr PointerAxisStopEntry => Marshal.GetFunctionPointerForDelegate(s_axisStop);
+    static IntPtr PointerAxisDiscreteEntry => Marshal.GetFunctionPointerForDelegate(s_axisDisc);
+    static IntPtr PointerAxisValue120Entry => Marshal.GetFunctionPointerForDelegate(s_axisV120);
+    static IntPtr PointerAxisRelativeDirEntry => Marshal.GetFunctionPointerForDelegate(s_axisRel);
+    static IntPtr KeyboardKeymapEntry => Marshal.GetFunctionPointerForDelegate(s_kbdKeymap);
+    static IntPtr KeyboardEnterEntry => Marshal.GetFunctionPointerForDelegate(s_kbdEnter);
+    static IntPtr KeyboardLeaveEntry => Marshal.GetFunctionPointerForDelegate(s_kbdLeave);
+    static IntPtr KeyboardKeyEntry => Marshal.GetFunctionPointerForDelegate(s_kbdKey);
+    static IntPtr KeyboardModifiersEntry => Marshal.GetFunctionPointerForDelegate(s_kbdMods);
+    static IntPtr KeyboardRepeatInfoEntry => Marshal.GetFunctionPointerForDelegate(s_kbdRep);
+    static IntPtr DataDeviceOfferEntry => Marshal.GetFunctionPointerForDelegate(s_ddOffer);
+    static IntPtr DataDeviceEnterEntry => Marshal.GetFunctionPointerForDelegate(s_ddEnter);
+    static IntPtr DataDeviceLeaveEntry => Marshal.GetFunctionPointerForDelegate(s_ddLeave);
+    static IntPtr DataDeviceMotionEntry => Marshal.GetFunctionPointerForDelegate(s_ptrMotion);
+    static IntPtr DataDeviceDropEntry => Marshal.GetFunctionPointerForDelegate(s_ddDrop);
+    static IntPtr DataDeviceSelectionEntry => Marshal.GetFunctionPointerForDelegate(s_ddSel);
+#endif
+}
+
+/// <summary>Main-thread dispatcher using a non-blocking <c>pipe2</c> self-wake pipe.</summary>
+internal sealed unsafe class WaylandDispatcher : IDispatcher, IDisposable
+{
+    readonly Queue<Action> _queue = new();
+    readonly int _threadId = Environment.CurrentManagedThreadId;
+    readonly int _readFd;
+    readonly int _writeFd;
+    bool _signaled;
+
+    public WaylandDispatcher()
+    {
+        int* fds = stackalloc int[2];
+        if (pipe2(fds, O_NONBLOCK | O_CLOEXEC) != 0)
+            throw new InvalidOperationException($"pipe2 failed (errno {Marshal.GetLastWin32Error()}).");
+        _readFd = fds[0];
+        _writeFd = fds[1];
+    }
+
+    public int WakeFd => _readFd;
+    public bool CheckAccess() => Environment.CurrentManagedThreadId == _threadId;
+    public bool HasWork { get { lock (_queue) return _queue.Count > 0; } }
+
+    public void Post(Action action)
+    {
+        if (action == null) throw new ArgumentNullException(nameof(action));
+        bool wake;
+        lock (_queue)
+        {
+            _queue.Enqueue(action);
+            wake = !_signaled;
+            _signaled = true;
+        }
+        if (wake) Wake();
+    }
+
+    public void Wake()
+    {
+        byte b = 1;
+        write(_writeFd, &b, (UIntPtr)1u);
+    }
+
+    public void ClearWake()
+    {
+        byte* buf = stackalloc byte[64];
+        while ((long)read(_readFd, buf, (UIntPtr)64u) > 0) { }
+    }
+
+    public void Drain()
+    {
+        while (true)
+        {
+            Action a;
+            lock (_queue)
+            {
+                if (_queue.Count == 0) { _signaled = false; return; }
+                a = _queue.Dequeue();
+            }
+            a();
+        }
+    }
+
+    public void Dispose()
+    {
+        close(_readFd);
+        close(_writeFd);
+    }
+}
+
+internal sealed unsafe class WaylandOutputState : IDisposable
+{
+    readonly WaylandScreens _screens;
+    readonly GCHandle _selfHandle;
+    IntPtr _output;
+    IntPtr* _listener;
+
+    int _x, _y, _width = 1920, _height = 1080, _scale = 1;
+    string _name = "Wayland";
+
+    public WaylandOutputState(uint globalName, IntPtr output, WaylandScreens screens)
+    {
+        GlobalName = globalName;
+        _output = output;
+        _screens = screens;
+        _selfHandle = GCHandle.Alloc(this);
+        _listener = (IntPtr*)Marshal.AllocHGlobal(sizeof(IntPtr) * 6);
+        _listener[0] = GeometryEntry;
+        _listener[1] = ModeEntry;
+        _listener[2] = DoneEntry;
+        _listener[3] = ScaleEntry;
+        _listener[4] = NameEntry;
+        _listener[5] = DescriptionEntry;
+        wl_proxy_add_listener(_output, _listener, GCHandle.ToIntPtr(_selfHandle));
+    }
+
+    public uint GlobalName { get; }
+
+    public Screen ToScreen(bool isPrimary)
+    {
+        double s = _scale > 0 ? _scale : 1.0;
+        var bounds = new Rect(_x, _y, (float)(_width / s), (float)(_height / s));
+        return new Screen(_name, bounds, bounds, s, isPrimary);
+    }
+
+    public void Dispose()
+    {
+        if (_output != IntPtr.Zero) { MarshalDestroy(_output, WL_OUTPUT_RELEASE); _output = IntPtr.Zero; }
+        if (_listener != null) { Marshal.FreeHGlobal((IntPtr)_listener); _listener = null; }
+        if (_selfHandle.IsAllocated) _selfHandle.Free();
+    }
+
+    static WaylandOutputState? FromData(IntPtr d) =>
+        d != IntPtr.Zero && GCHandle.FromIntPtr(d).Target is WaylandOutputState o ? o : null;
+
+    static void GeometryImpl(IntPtr d, IntPtr o, int x, int y, int pw, int ph, int sub, byte* make, byte* model, int tx)
+    {
+        if (FromData(d) is { } s) { s._x = x; s._y = y; }
+    }
+    static void ModeImpl(IntPtr d, IntPtr o, uint flags, int w, int h, int refresh)
+    {
+        if (FromData(d) is { } s && (flags & 1u) != 0 && w > 0 && h > 0) { s._width = w; s._height = h; }
+    }
+    static void DoneImpl(IntPtr d, IntPtr o) => FromData(d)?._screens.AddOrUpdateOutput(FromData(d)!);
+    static void ScaleImpl(IntPtr d, IntPtr o, int factor) { if (FromData(d) is { } s && factor > 0) s._scale = factor; }
+    static void NameImpl(IntPtr d, IntPtr o, byte* name) { if (FromData(d) is { } s) s._name = PtrToStringUtf8(name) ?? "Wayland"; }
+    static void DescriptionImpl(IntPtr d, IntPtr o, byte* desc) { }
+
+#if NET8_0_OR_GREATER
+    [UnmanagedCallersOnly] static void GeoCb(IntPtr d, IntPtr o, int x, int y, int pw, int ph, int sub, byte* mk, byte* md, int tx) => GeometryImpl(d, o, x, y, pw, ph, sub, mk, md, tx);
+    [UnmanagedCallersOnly] static void ModeCb(IntPtr d, IntPtr o, uint fl, int w, int h, int r) => ModeImpl(d, o, fl, w, h, r);
+    [UnmanagedCallersOnly] static void DoneCb(IntPtr d, IntPtr o) => DoneImpl(d, o);
+    [UnmanagedCallersOnly] static void ScaleCb(IntPtr d, IntPtr o, int f) => ScaleImpl(d, o, f);
+    [UnmanagedCallersOnly] static void NameCb(IntPtr d, IntPtr o, byte* n) => NameImpl(d, o, n);
+    [UnmanagedCallersOnly] static void DescCb(IntPtr d, IntPtr o, byte* n) => DescriptionImpl(d, o, n);
+
+    static IntPtr GeometryEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, int, int, int, int, int, byte*, byte*, int, void>)&GeoCb;
+    static IntPtr ModeEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, int, int, int, void>)&ModeCb;
+    static IntPtr DoneEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, void>)&DoneCb;
+    static IntPtr ScaleEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, int, void>)&ScaleCb;
+    static IntPtr NameEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, byte*, void>)&NameCb;
+    static IntPtr DescriptionEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, byte*, void>)&DescCb;
+#else
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void GeoFn(IntPtr d, IntPtr o, int x, int y, int pw, int ph, int sub, byte* mk, byte* md, int tx);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void ModeFn(IntPtr d, IntPtr o, uint fl, int w, int h, int r);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void DoneFn(IntPtr d, IntPtr o);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void ScaleFn(IntPtr d, IntPtr o, int f);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void StrFn(IntPtr d, IntPtr o, byte* n);
+
+    static readonly GeoFn s_geo = GeometryImpl;
+    static readonly ModeFn s_mode = ModeImpl;
+    static readonly DoneFn s_done = DoneImpl;
+    static readonly ScaleFn s_scale = ScaleImpl;
+    static readonly StrFn s_name = NameImpl, s_desc = DescriptionImpl;
+
+    static IntPtr GeometryEntry => Marshal.GetFunctionPointerForDelegate(s_geo);
+    static IntPtr ModeEntry => Marshal.GetFunctionPointerForDelegate(s_mode);
+    static IntPtr DoneEntry => Marshal.GetFunctionPointerForDelegate(s_done);
+    static IntPtr ScaleEntry => Marshal.GetFunctionPointerForDelegate(s_scale);
+    static IntPtr NameEntry => Marshal.GetFunctionPointerForDelegate(s_name);
+    static IntPtr DescriptionEntry => Marshal.GetFunctionPointerForDelegate(s_desc);
+#endif
+}
+
+internal sealed class WaylandScreens : Screens
+{
+    readonly List<WaylandOutputState> _outputs = new();
+    readonly List<Screen> _screens = new() { new Screen("Wayland", new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1080), 1.0, isPrimary: true) };
+
+    public override IReadOnlyList<Screen> All => _screens;
+    public override Screen Primary => _screens[0];
+
+    public void AddOrUpdateOutput(WaylandOutputState output)
+    {
+        if (!_outputs.Contains(output)) _outputs.Add(output);
+        Rebuild();
+    }
+
+    public void RemoveOutput(WaylandOutputState output)
+    {
+        if (_outputs.Remove(output)) Rebuild();
+    }
+
+    void Rebuild()
+    {
+        _screens.Clear();
+        if (_outputs.Count == 0)
+        {
+            _screens.Add(new Screen("Wayland", new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1080), 1.0, isPrimary: true));
+        }
+        else
+        {
+            for (int i = 0; i < _outputs.Count; i++)
+                _screens.Add(_outputs[i].ToScreen(i == 0));
+        }
+        OnChanged();
+    }
+}
+
+internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
+{
+    readonly WaylandPlatform _platform;
+    readonly GCHandle _selfHandle;
+    IntPtr _currentOffer;
+    IntPtr _currentSource;
+    IntPtr* _sourceListener;
+    string _ownedText = string.Empty;
+
+    public WaylandClipboard(WaylandPlatform platform)
+    {
+        _platform = platform;
+        _selfHandle = GCHandle.Alloc(this);
+    }
+
+    public void OnDataOffer(IntPtr offer)
+    {
+        // Tracked via OnSelection
+    }
+
+    public void OnSelection(IntPtr offer)
+    {
+        if (_currentOffer != IntPtr.Zero && _currentOffer != offer)
+            MarshalDestroy(_currentOffer, WL_DATA_OFFER_DESTROY);
+        _currentOffer = offer;
+    }
+
+    public override Task<string?> GetTextAsync()
+    {
+        if (_currentOffer == IntPtr.Zero) return Task.FromResult<string?>(null);
+
+        int* fds = stackalloc int[2];
+        if (pipe2(fds, O_CLOEXEC) != 0) return Task.FromResult<string?>(null);
+
+        try
+        {
+            byte[] mime = Encoding.UTF8.GetBytes("text/plain;charset=utf-8\0");
+            fixed (byte* p = mime)
+            {
+                MarshalVoid(_currentOffer, WL_DATA_OFFER_RECEIVE,
+                    WlArgument.FromPointer((IntPtr)p), WlArgument.FromFd(fds[1]));
+            }
+            wl_display_flush(_platform.Display);
+            close(fds[1]);
+            fds[1] = -1;
+
+            var bytes = new List<byte>();
+            byte* buf = stackalloc byte[4096];
+            int maxBytes = MaxTextLength * 3;
+            while (bytes.Count < maxBytes)
+            {
+                long n = (long)read(fds[0], buf, (UIntPtr)4096u);
+                if (n <= 0) break;
+                for (int i = 0; i < n; i++) bytes.Add(buf[i]);
+            }
+
+            if (bytes.Count == 0) return Task.FromResult<string?>(string.Empty);
+            string text = Encoding.UTF8.GetString(bytes.ToArray());
+            return Task.FromResult<string?>(LimitLength(text));
+        }
+        finally
+        {
+            if (fds[1] >= 0) close(fds[1]);
+            if (fds[0] >= 0) close(fds[0]);
+        }
+    }
+
+    public override Task<bool> SetTextAsync(string text)
+    {
+        if (_platform.DataDeviceManager == IntPtr.Zero || _platform.DataDevice == IntPtr.Zero)
+            return Task.FromResult(false);
+
+        _ownedText = LimitLength(text ?? string.Empty);
+
+        if (_currentSource != IntPtr.Zero)
+        {
+            MarshalDestroy(_currentSource, WL_DATA_SOURCE_DESTROY);
+            _currentSource = IntPtr.Zero;
+        }
+
+        _currentSource = MarshalConstructor(_platform.DataDeviceManager, WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE,
+            WlProtocols.WlDataSource, wl_proxy_get_version(_platform.DataDeviceManager));
+        if (_currentSource == IntPtr.Zero) return Task.FromResult(false);
+
+        if (_sourceListener == null) _sourceListener = AllocSourceTable();
+        wl_proxy_add_listener(_currentSource, _sourceListener, GCHandle.ToIntPtr(_selfHandle));
+
+        OfferMime("text/plain;charset=utf-8");
+        OfferMime("text/plain");
+        OfferMime("UTF8_STRING");
+
+        MarshalVoid(_platform.DataDevice, WL_DATA_DEVICE_SET_SELECTION,
+            WlArgument.FromPointer(_currentSource), WlArgument.FromUint(_platform.LastInputSerial));
+        wl_display_flush(_platform.Display);
+        return Task.FromResult(true);
+    }
+
+    void OfferMime(string mime)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(mime + "\0");
+        fixed (byte* p = bytes)
+            MarshalVoid(_currentSource, WL_DATA_SOURCE_OFFER, WlArgument.FromPointer((IntPtr)p));
+    }
+
+    void OnSourceSend(int fd)
+    {
+        try
+        {
+            byte[] data = Encoding.UTF8.GetBytes(_ownedText);
+            fixed (byte* p = data)
+            {
+                int offset = 0;
+                while (offset < data.Length)
+                {
+                    long written = (long)write(fd, p + offset, (UIntPtr)(uint)(data.Length - offset));
+                    if (written <= 0) break;
+                    offset += (int)written;
+                }
+            }
+        }
+        finally
+        {
+            close(fd);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_currentOffer != IntPtr.Zero) { MarshalDestroy(_currentOffer, WL_DATA_OFFER_DESTROY); _currentOffer = IntPtr.Zero; }
+        if (_currentSource != IntPtr.Zero) { MarshalDestroy(_currentSource, WL_DATA_SOURCE_DESTROY); _currentSource = IntPtr.Zero; }
+        if (_sourceListener != null) { Marshal.FreeHGlobal((IntPtr)_sourceListener); _sourceListener = null; }
+        if (_selfHandle.IsAllocated) _selfHandle.Free();
+    }
+
+    static IntPtr* AllocSourceTable()
+    {
+        var t = (IntPtr*)Marshal.AllocHGlobal(sizeof(IntPtr) * 3);
+        t[0] = TargetEntry;
+        t[1] = SendEntry;
+        t[2] = CancelledEntry;
+        return t;
+    }
+
+    static WaylandClipboard? FromData(IntPtr d) =>
+        d != IntPtr.Zero && GCHandle.FromIntPtr(d).Target is WaylandClipboard c ? c : null;
+
+    static void TargetImpl(IntPtr d, IntPtr src, byte* mime) { }
+    static void SendImpl(IntPtr d, IntPtr src, byte* mime, int fd) => FromData(d)?.OnSourceSend(fd);
+    static void CancelledImpl(IntPtr d, IntPtr src) { }
+
+#if NET8_0_OR_GREATER
+    [UnmanagedCallersOnly] static void TargetCb(IntPtr d, IntPtr s, byte* m) => TargetImpl(d, s, m);
+    [UnmanagedCallersOnly] static void SendCb(IntPtr d, IntPtr s, byte* m, int fd) => SendImpl(d, s, m, fd);
+    [UnmanagedCallersOnly] static void CancelledCb(IntPtr d, IntPtr s) => CancelledImpl(d, s);
+    static IntPtr TargetEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, byte*, void>)&TargetCb;
+    static IntPtr SendEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, byte*, int, void>)&SendCb;
+    static IntPtr CancelledEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, void>)&CancelledCb;
+#else
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void TargetFn(IntPtr d, IntPtr s, byte* m);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void SendFn(IntPtr d, IntPtr s, byte* m, int fd);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void CancelFn(IntPtr d, IntPtr s);
+    static readonly TargetFn s_target = TargetImpl;
+    static readonly SendFn s_send = SendImpl;
+    static readonly CancelFn s_cancel = CancelledImpl;
+    static IntPtr TargetEntry => Marshal.GetFunctionPointerForDelegate(s_target);
+    static IntPtr SendEntry => Marshal.GetFunctionPointerForDelegate(s_send);
+    static IntPtr CancelledEntry => Marshal.GetFunctionPointerForDelegate(s_cancel);
+#endif
+}
+
+internal sealed class WaylandSettingsPreference : PlatformSettings, IAppearancePreference, IReducedMotionPreference
+{
+    public WaylandSettingsPreference()
+    {
+        string? gtkTheme = Environment.GetEnvironmentVariable("GTK_THEME");
+        PrefersDark = !string.IsNullOrEmpty(gtkTheme) &&
+            gtkTheme!.IndexOf("dark", StringComparison.OrdinalIgnoreCase) >= 0;
+
+        string? reduced = Environment.GetEnvironmentVariable("AWAUI_REDUCED_MOTION");
+        PrefersReducedMotion = string.Equals(reduced, "1", StringComparison.Ordinal) ||
+            string.Equals(reduced, "true", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public bool PrefersDark { get; private set; }
+    public bool PrefersReducedMotion { get; private set; }
+
+#pragma warning disable CS0067 // Events part of IAppearancePreference / IReducedMotionPreference
+    public event Action<bool>? PrefersDarkChanged;
+    public event Action<bool>? PrefersReducedMotionChanged;
+#pragma warning restore CS0067
+}

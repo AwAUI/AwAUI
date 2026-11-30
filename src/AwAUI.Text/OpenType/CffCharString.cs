@@ -19,6 +19,12 @@ internal sealed class CffOutline
         Points.Clear();
     }
 
+    public void ApplyMatrix(in Matrix3x2 m)
+    {
+        for (int i = 0; i < Points.Count; i++)
+            Points[i] = Vector2.Transform(Points[i], m);
+    }
+
     public bool IsEmpty => Verbs.Count == 0;
 
     public void Emit(PathBuilder sink, in Matrix3x2 m)

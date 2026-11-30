@@ -55,7 +55,10 @@ public class SamplesSmokeAndInteractionTests
     [InlineData("layout")]
     [InlineData("overlays")]
     [InlineData("pickers")]
+    [InlineData("colors")]
     [InlineData("datagrid")]
+    [InlineData("treedatagrid")]
+    [InlineData("charts")]
     [InlineData("mvvm")]
     public void ControlCatalog_every_page_renders_cleanly(string pageId)
     {

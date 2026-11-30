@@ -19,6 +19,7 @@ public sealed class DevToolsTarget
     RenderInspector? _render;
     PerfInspector? _perf;
     ResourceInspector? _resources;
+    ComponentInspector? _components;
 
     public DevToolsTarget(string id, string title, Size size, float scale = 1f)
     {
@@ -146,6 +147,23 @@ public sealed class DevToolsTarget
                 if (_resources != null) _resources.Owner = null;
                 if (value != null) value.Owner = this;
                 _resources = value;
+            }
+        }
+    }
+
+    /// <summary>组件检查接缝（组件树、State、Props、源码位置）。一个接缝实例只能属于一个目标。</summary>
+    public ComponentInspector? Components
+    {
+        get => _components;
+        set
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_components, value)) return;
+                if (value?.Owner != null) throw new InvalidOperationException("The component inspector is already attached to a target.");
+                if (_components != null) _components.Owner = null;
+                if (value != null) value.Owner = this;
+                _components = value;
             }
         }
     }

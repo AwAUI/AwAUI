@@ -21,9 +21,17 @@ jobs:
             8.0.x
             10.0.x
             11.0.x
-      # 编译全部目标：netstandard2.0 / net8.0 / net10.0（库）与 net10.0 / net11.0（测试；Windows 上另含 net48）
+      # 编译全部目标：netstandard2.0 / net8.0 / net10.0（库）与 net10.0 / net11.0（测试；含 AwAUI.Wayland.UnitTests、AwAUI.LanguageServer.UnitTests、AwAUI.Charts.UnitTests、AwAUI.Mobile.UnitTests；Windows 上另含 net48）
       - run: dotnet build AwAUI.slnx -c Release
       - run: dotnet test AwAUI.slnx -c Release --no-build --logger "console;verbosity=normal"
+      - name: Setup Node.js for vscode-awaui tests
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: vscode-awaui grammar & extension syntax test
+        if: runner.os == 'Linux'
+        run: node tooling/vscode-awaui/test/grammar.test.mjs
       # 新布局预览（design/27：行内格式化 + 表格布局两个开关默认开启）：组件库、DataGrid、DevTools、标记、Tailwind 与 UI 管线的测试
       # 以开启模式再跑一遍（关键画廊另有显式两种模式的用例，已在上一步覆盖）。UI 管线中两条已知的算法问题
       # （NewLayoutKnownIssuesTests 中的 Skip 复现）在开启模式下排除，修复后去掉过滤。只在 Linux 上跑，控制总时长。

@@ -14,6 +14,9 @@ namespace System.Runtime.CompilerServices
         public string FeatureName { get; }
         public bool IsOptional { get; init; }
     }
+
+    [AttributeUsage(AttributeTargets.Method, Inherited = false)]
+    internal sealed class ModuleInitializerAttribute : Attribute { }
 }
 
 namespace System.Diagnostics.CodeAnalysis

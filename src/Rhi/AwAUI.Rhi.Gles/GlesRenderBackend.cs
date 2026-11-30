@@ -67,7 +67,7 @@ public sealed class GlesRenderBackend : RenderBackend
     /// <summary>回退前是 GPU 后端的能力；回退后是软件后端的能力（UI 宿主据此启用局部光栅化）。</summary>
     public override BackendCapabilities Capabilities =>
         _fallbackReason is null
-            ? _gpu?.Capabilities ?? (BackendCapabilities.Gpu | BackendCapabilities.AdvancedBlendModes)
+            ? _gpu?.Capabilities ?? (BackendCapabilities.Gpu | BackendCapabilities.AdvancedBlendModes | BackendCapabilities.RetainedLayers)
             : Software.Capabilities;
 
     /// <summary>内部的 GPU 后端；设备还没有创建（或创建失败）时为 null。</summary>
@@ -388,6 +388,8 @@ internal sealed class GlesFallbackRenderTarget : RenderTarget
 
     public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format) =>
         _active?.ReadPixels(rect, destination, format);
+
+    public override T? GetFeature<T>() where T : class => _active?.GetFeature<T>() ?? base.GetFeature<T>();
 
     public override void Dispose()
     {

@@ -293,6 +293,8 @@ internal sealed class FallbackRenderTarget : RenderTarget
     /// <summary>转发当前目标的丢帧状态；切到软件之后恒为 true（软件目标不会丢帧）。</summary>
     public override bool LastFramePresented => _active?.LastFramePresented ?? true;
 
+    public override T? GetFeature<T>() where T : class => _active?.GetFeature<T>() ?? base.GetFeature<T>();
+
     public void SetCapture(bool capture)
     {
         if (_isGpu && Swapchain is not null) Swapchain.CapturePresentedFrames = capture;

@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using AwAUI.Css;
 using AwAUI.Css.Values;
 using AwAUI.Graphics;
+using AwAUI.Scene;
 using AwAUI.Text;
 
 namespace AwAUI.UI;
@@ -232,8 +234,9 @@ public sealed partial class RenderPipeline
     void PaintPass(UIRoot root, bool geometryChanged)
     {
         var rootEl = root.RootElement;
-        // 层描述树（design/18）：本帧重新构建（第一次读取时按当前几何录制）。
-        _layerTreeStale = true;
+        _layerTree = null;
+        _layerStack.Clear();
+        _suppressLayerPush = 0;
         var dc = RentDrawingContext(4096);
         _dc = dc;
         _hits.Clear();
@@ -266,6 +269,17 @@ public sealed partial class RenderPipeline
             var rootBox = rootEl.Render;
             if (rootBox?.Style is { } rs && rootBox.HasBox)
             {
+                PushLayerFrame(
+                    rootEl.UniqueId,
+                    LayerId.FromElementId(rootEl.UniqueId),
+                    LayerKind.Content,
+                    rootBox.Border,
+                    CompositorProps.Identity,
+                    clip: null,
+                    LayerReasons.Root,
+                    dc,
+                    dc.CommandByteLength,
+                    attachToParent: false);
                 // 根元素的背景铺满画布（CSS 的画布背景传播）
                 var bg = rs.ResolveColor(rs.BackgroundColor);
                 if (!bg.IsTransparent) dc.FillRect(new Rect(0, 0, _viewport.Width, _viewport.Height), bg);
@@ -274,14 +288,22 @@ public sealed partial class RenderPipeline
         }
         finally
         {
+            while (_layerStack.Count > 1) PopLayerFrame(resumeParent: false);
             _dc = null;
             _clipScope = null;
             _hitSpace = null;
         }
         ExpandBackdropDamage();
         _frame = dc.Finish();
+        if (_layerStack.Count > 0)
+        {
+            var finishedRoot = PopLayerFrame(resumeParent: false);
+            MaterializeDrawingContextSlices(finishedRoot, 0, dc, _frame);
+            _layerTree = BuildLayerDescription(finishedRoot);
+        }
         ReturnDrawingContext(dc, 4096);
         _frameVersion++;
+        FinalizeSceneFrame();
         _forceRepaint = false;
         if (_damageAll)
         {
@@ -939,9 +961,21 @@ public sealed partial class RenderPipeline
     void PaintUnit(RenderBox b, bool isContext)
     {
         var parent = _dc!;
+        var activeLayer = CurrentLayer;
         if (CanReuse(b, isContext))
         {
-            Compose(parent, b);
+            bool hasLayerCache = activeLayer is not null && b.LayerCache is { } lc && ReferenceEquals(lc.ForList, b.Cache);
+            if (hasLayerCache)
+            {
+                PauseLayerSegment(activeLayer);
+                ReplayUnitLayerCache(activeLayer!, b.LayerCache!, b);
+                Compose(parent, b);
+                ResumeLayerSegment(activeLayer, parent, activeLayer!.IsLocalUnit, activeLayer.UnitOrigin);
+            }
+            else
+            {
+                Compose(parent, b);
+            }
             _reusedUnits++;
             if (!b.CacheLocalOrigin || b.CacheAbsoluteContent) _absoluteContentSerial++;
             if (TryReplayHits(b)) return;
@@ -966,6 +1000,11 @@ public sealed partial class RenderPipeline
                 reuseStartClip, reuseStartClipShape, reuseStartSpaceNull);
             return;
         }
+        if (activeLayer is not null) PauseLayerSegment(activeLayer);
+        bool savedIsLocal = activeLayer?.IsLocalUnit ?? false;
+        Point savedUnitOrigin = activeLayer?.UnitOrigin ?? default;
+        int itemsBefore = activeLayer?.Items.Count ?? 0;
+
         var child = RentDrawingContext(256);
         // 变换之内不用「平移到局部原点 + 合成时平移回来」：非轴对齐的变换下这对平移在浮点中不能精确抵消，
         // 结果会与整帧录制（不分单元）差 1/255。这时按绝对坐标录制，元素移动时重录
@@ -973,6 +1012,8 @@ public sealed partial class RenderPipeline
         if (local) child.Translate(-b.Border.X, -b.Border.Y);
         _dc = child;
         _unitDepth++;
+        if (activeLayer is not null)
+            ResumeLayerSegment(activeLayer, child, isLocalUnit: local, unitOrigin: new Point(b.Border.X, b.Border.Y));
         // 录制前快照：命中表条目只要全部处在同一个（未变换、未裁剪的）空间里，并且录制期间没有发生
         // 只有遍历才会产生的副作用，就可以在之后复用单元时原样拼回去，不必再遍历子树。
         int hitStart = _hits.Count;
@@ -990,11 +1031,10 @@ public sealed partial class RenderPipeline
         }
         finally
         {
+            if (activeLayer is not null) PauseLayerSegment(activeLayer);
             _unitDepth--;
             _dc = parent;
             list = child.Finish();
-            // 列表已拥有独立的字节与资源副本，绘制上下文可以立即归还池（异常路径也不滞留租用的缓冲）。
-            ReturnDrawingContext(child);
         }
         int hitEnd = _hits.Count;
         if (startSpaceNull && sideEffectStart == _paintSideEffectSerial && backdropStart == _backdrops.Count
@@ -1017,7 +1057,34 @@ public sealed partial class RenderPipeline
         b.CacheComplete = ContainsRect(_cull, b.Ink);
         _recordedUnits++;
         _recordedElements.Add(b.Element);
-        Compose(parent, b);
+
+        if (activeLayer is not null)
+        {
+            if (HasChildLayerItems(activeLayer.Items, itemsBefore))
+            {
+                MaterializeDrawingContextSlices(activeLayer, itemsBefore, child, list);
+                b.LayerCache = new UnitLayerCache(list, new Point(b.Border.X, b.Border.Y),
+                    SnapshotUnitItems(activeLayer, itemsBefore));
+                Compose(parent, b);
+                ResumeLayerSegment(activeLayer, parent, savedIsLocal, savedUnitOrigin);
+            }
+            else
+            {
+                if (activeLayer.Items.Count > itemsBefore)
+                    activeLayer.Items.RemoveRange(itemsBefore, activeLayer.Items.Count - itemsBefore);
+                b.LayerCache = null;
+                ResumeLayerSegment(activeLayer, parent, savedIsLocal, savedUnitOrigin);
+                Compose(parent, b);
+            }
+        }
+        else
+        {
+            b.LayerCache = null;
+            Compose(parent, b);
+        }
+
+        // 列表已拥有独立的字节与资源副本，绘制上下文可以立即归还池（异常路径也不滞留租用的缓冲）。
+        ReturnDrawingContext(child);
     }
 
     /// <summary>命中表条目是否全部位于同一（未变换、未裁剪的）坐标空间：全部满足时才可原样重放。</summary>
@@ -1114,40 +1181,332 @@ public sealed partial class RenderPipeline
         if (!StackGuard.HasSufficientStack() || (!isRoot && Culled(ctx))) return;
         bool escape = !isRoot && (_escapeEverywhere || ctx.ClipEscape) && !HasGeometryEffects(ctx.Style!);
         var scope = default(EffectsScope);
-        if (isRoot || escape)
+        if (isRoot)
         {
-            // 根元素的效果（逃逸的上下文没有几何效果）
-            if (!isRoot)
+            if (_dc is { } dc)
+            {
+                PauseLayerSegment(CurrentLayer);
+                dc.Save();
+                if (EnterEffects(ctx, ref scope, out int fxStart, out int fxEnd))
+                {
+                    var s = ctx.Style!;
+                    var blend = ToBlendMode(s.MixBlendMode);
+                    var filter = ReferenceEquals(ctx.EffectsStyle, s) ? ctx.Filter : null;
+                    bool hasRootEffects = ctx.HasTransform || fxEnd > fxStart || s.Opacity < 1f || filter is not null || blend != BlendMode.SrcOver;
+                    if (hasRootEffects)
+                    {
+                        bool layer = BeginGroup(ctx);
+                        LayerFrame? outerFxFrame = null;
+                        LayerFrame? innerFrame = null;
+                        if (s.Opacity > 0)
+                        {
+                            var transform = ctx.HasTransform ? ctx.Transform : Matrix3x2.Identity;
+                            float opacity = ClampOpacity(s.Opacity);
+                            bool isEffect = layer && (opacity < 1f || filter is not null || blend != BlendMode.SrcOver);
+                            if (fxEnd > fxStart)
+                            {
+                                outerFxFrame = PushLayerFrame(
+                                    ctx.Element.UniqueId,
+                                    SyntheticId(ctx.Element.UniqueId, SyntheticGroupContent, 0),
+                                    LayerKind.Content,
+                                    ctx.Border,
+                                    CompositorProps.Identity.WithTransform(transform),
+                                    clip: null,
+                                    LayerReasons.None,
+                                    isEffect ? null : dc,
+                                    isEffect ? -1 : dc.CommandByteLength,
+                                    prefixDc: dc,
+                                    prefixStartByte: fxStart,
+                                    prefixEndByte: fxEnd);
+                                if (isEffect)
+                                {
+                                    innerFrame = PushLayerFrame(
+                                        ctx.Element.UniqueId,
+                                        SyntheticId(ctx.Element.UniqueId, SyntheticGroupContent, 1),
+                                        LayerKind.Effect,
+                                        ctx.ContentInk,
+                                        CompositorProps.Identity.WithOpacity(opacity),
+                                        clip: null,
+                                        LayerReasons.None,
+                                        dc,
+                                        dc.CommandByteLength,
+                                        filter,
+                                        blend);
+                                }
+                            }
+                            else
+                            {
+                                innerFrame = PushLayerFrame(
+                                    ctx.Element.UniqueId,
+                                    SyntheticId(ctx.Element.UniqueId, SyntheticGroupContent, 0),
+                                    isEffect ? LayerKind.Effect : LayerKind.Content,
+                                    isEffect ? ctx.ContentInk : ctx.Border,
+                                    isEffect ? CompositorProps.Identity.WithTransform(transform).WithOpacity(opacity)
+                                             : CompositorProps.Identity.WithTransform(transform),
+                                    clip: null,
+                                    LayerReasons.None,
+                                    dc,
+                                    dc.CommandByteLength,
+                                    filter,
+                                    blend);
+                            }
+                        }
+                        try
+                        {
+                            PaintContextBody(ctx, isRoot: true, escape: false, group: false);
+                        }
+                        finally
+                        {
+                            if (innerFrame is not null) PopLayerFrame();
+                            if (outerFxFrame is not null) PopLayerFrame();
+                            EndGroup(ctx, layer);
+                        }
+                    }
+                    else
+                    {
+                        ResumeLayerSegment(CurrentLayer, dc);
+                        PaintContextBody(ctx, isRoot: true, escape: false, group: true);
+                        PauseLayerSegment(CurrentLayer);
+                    }
+                }
+                LeaveEffects(scope);
+                dc.Restore();
+                ResumeLayerSegment(CurrentLayer, dc);
+            }
+            else
+            {
+                if (EnterEffects(ctx, ref scope)) PaintContextBody(ctx, isRoot: true, escape: false, group: true);
+                LeaveEffects(scope);
+            }
+            return;
+        }
+        if (escape)
+        {
+            if (_dc is { } dc && _suppressLayerPush == 0)
+            {
+                PauseLayerSegment(CurrentLayer);
+                bool layer = BeginGroup(ctx);
+                LayerFrame? innerFrame = null;
+                if (ctx.Style!.Opacity > 0)
+                {
+                    var s = ctx.Style;
+                    var blend = ToBlendMode(s.MixBlendMode);
+                    var filter = ReferenceEquals(ctx.EffectsStyle, s) ? ctx.Filter : null;
+                    float opacity = ClampOpacity(s.Opacity);
+                    var reasons = ComputeContextReasons(ctx, isRoot: false);
+                    bool isEffect = layer && (opacity < 1f || filter is not null || blend != BlendMode.SrcOver);
+                    innerFrame = PushLayerFrame(
+                        ctx.Element.UniqueId,
+                        LayerId.FromElementId(ctx.Element.UniqueId),
+                        isEffect ? LayerKind.Effect : LayerKind.Content,
+                        isEffect ? ctx.ContentInk : ctx.Border,
+                        isEffect ? CompositorProps.Identity.WithOpacity(opacity) : CompositorProps.Identity,
+                        clip: null,
+                        reasons,
+                        dc,
+                        dc.CommandByteLength,
+                        filter,
+                        blend);
+                }
+                else
+                {
+                    PushLayerFrame(ctx.Element.UniqueId, LayerId.FromElementId(ctx.Element.UniqueId),
+                        LayerKind.Content, ctx.Border, CompositorProps.Identity, null, ComputeContextReasons(ctx, false), null, -1);
+                    PopLayerFrame();
+                }
+                try
+                {
+                    PaintContextBody(ctx, isRoot: false, escape: true, group: false);
+                }
+                finally
+                {
+                    if (innerFrame is not null) PopLayerFrame();
+                    EndGroup(ctx, layer);
+                }
+                ResumeLayerSegment(CurrentLayer, dc, CurrentLayer?.IsLocalUnit ?? false, CurrentLayer?.UnitOrigin ?? default);
+            }
+            else
             {
                 PaintContextBody(ctx, isRoot, escape, group: true);
-                return;
             }
-            _dc?.Save();
-            if (EnterEffects(ctx, ref scope)) PaintContextBody(ctx, isRoot, escape, group: true);
-            LeaveEffects(scope);
-            _dc?.Restore();
             return;
         }
         var savedClip = _hitClip;
         var savedShape = _hitClipShape;
-        _dc?.Save();
-        ApplyClipChain(ctx);
-        // 变换、clip-path、背景滤镜与组（不透明度、filter、混合模式）都在录制单元之外施加：只改变它们时单元的缓存仍然有效（只重新合成）
-        if (EnterEffects(ctx, ref scope))
+        if (_dc is { } ndc && _suppressLayerPush == 0)
         {
-            bool layer = BeginGroup(ctx);
-            try
+            var outerLayer = CurrentLayer;
+            bool outerLocal = outerLayer?.IsLocalUnit ?? false;
+            Point outerOrigin = outerLayer?.UnitOrigin ?? default;
+            PauseLayerSegment(outerLayer);
+            int beforeSaveByte = ndc.CommandByteLength;
+            ndc.Save();
+            int clipStart = ndc.CommandByteLength;
+            ApplyClipChain(ctx);
+            int clipEnd = ndc.CommandByteLength;
+            LayerFrame? clipWrapper = null;
+            if (clipEnd > clipStart)
             {
-                if (CanBeUnit() && ctx.Style!.Opacity > 0) PaintUnit(ctx, isContext: true);
-                else PaintContextBody(ctx, isRoot: false, escape: false, group: false);
+                clipWrapper = PushLayerFrame(
+                    ctx.Element.UniqueId,
+                    SyntheticId(ctx.Element.UniqueId, SyntheticClip, 0),
+                    LayerKind.Content,
+                    ctx.Border,
+                    CompositorProps.Identity,
+                    clip: null,
+                    LayerReasons.None,
+                    dc: null,
+                    startByte: -1,
+                    isLocalUnit: outerLocal,
+                    unitOrigin: outerOrigin,
+                    prefixDc: ndc,
+                    prefixStartByte: clipStart,
+                    prefixEndByte: clipEnd,
+                    isClipWrapper: true);
             }
-            finally
+            // 变换、clip-path、背景滤镜与组（不透明度、filter、混合模式）都在录制单元之外施加：只改变它们时单元的缓存仍然有效（只重新合成）
+            bool inlineClipPath = false;
+            if (EnterEffects(ctx, ref scope, out int fxStart, out int fxEnd))
             {
-                EndGroup(ctx, layer);
+                if (ctx.ClipPath is not null)
+                {
+                    inlineClipPath = true;
+                    // clip-path 无法用 LayerDescription 表达：不提升为层（整棵子树留在当前层命令流中，由整帧路径施加裁剪）。
+                    var targetLayer = clipWrapper ?? outerLayer;
+                    if (targetLayer is not null)
+                    {
+                        targetLayer.ActiveDc = ndc;
+                        targetLayer.IsLocalUnit = outerLocal;
+                        targetLayer.UnitOrigin = outerOrigin;
+                        targetLayer.SegmentStartByte = clipWrapper is not null ? clipEnd : beforeSaveByte;
+                    }
+                    _suppressLayerPush++;
+                    bool layer = BeginGroup(ctx);
+                    try
+                    {
+                        if (CanBeUnit() && ctx.Style!.Opacity > 0) PaintUnit(ctx, isContext: true);
+                        else PaintContextBody(ctx, isRoot: false, escape: false, group: false);
+                    }
+                    finally
+                    {
+                        EndGroup(ctx, layer);
+                        _suppressLayerPush--;
+                    }
+                }
+                else
+                {
+                    bool layer = BeginGroup(ctx);
+                    LayerFrame? outerFxFrame = null;
+                    LayerFrame? innerFrame = null;
+                    if (ctx.Style!.Opacity > 0)
+                    {
+                        var s = ctx.Style;
+                        var transform = ctx.HasTransform ? ctx.Transform : Matrix3x2.Identity;
+                        var blend = ToBlendMode(s.MixBlendMode);
+                        var filter = ReferenceEquals(ctx.EffectsStyle, s) ? ctx.Filter : null;
+                        float opacity = ClampOpacity(s.Opacity);
+                        var reasons = ComputeContextReasons(ctx, isRoot: false);
+                        bool isEffect = layer && (opacity < 1f || filter is not null || blend != BlendMode.SrcOver);
+
+                        if (fxEnd > fxStart)
+                        {
+                            outerFxFrame = PushLayerFrame(
+                                ctx.Element.UniqueId,
+                                LayerId.FromElementId(ctx.Element.UniqueId),
+                                LayerKind.Content,
+                                ctx.Border,
+                                CompositorProps.Identity.WithTransform(transform),
+                                clip: null,
+                                reasons,
+                                isEffect ? null : ndc,
+                                isEffect ? -1 : ndc.CommandByteLength,
+                                isLocalUnit: outerLocal,
+                                unitOrigin: outerOrigin,
+                                prefixDc: ndc,
+                                prefixStartByte: fxStart,
+                                prefixEndByte: fxEnd);
+                            if (isEffect)
+                            {
+                                innerFrame = PushLayerFrame(
+                                    ctx.Element.UniqueId,
+                                    SyntheticId(ctx.Element.UniqueId, SyntheticGroupContent, 0),
+                                    LayerKind.Effect,
+                                    ctx.ContentInk,
+                                    CompositorProps.Identity.WithOpacity(opacity),
+                                    clip: null,
+                                    LayerReasons.None,
+                                    ndc,
+                                    ndc.CommandByteLength,
+                                    filter,
+                                    blend,
+                                    isLocalUnit: outerLocal,
+                                    unitOrigin: outerOrigin);
+                            }
+                        }
+                        else
+                        {
+                            innerFrame = PushLayerFrame(
+                                ctx.Element.UniqueId,
+                                LayerId.FromElementId(ctx.Element.UniqueId),
+                                isEffect ? LayerKind.Effect : LayerKind.Content,
+                                isEffect ? ctx.ContentInk : ctx.Border,
+                                isEffect ? CompositorProps.Identity.WithTransform(transform).WithOpacity(opacity)
+                                         : CompositorProps.Identity.WithTransform(transform),
+                                clip: null,
+                                reasons,
+                                ndc,
+                                ndc.CommandByteLength,
+                                filter,
+                                blend,
+                                isLocalUnit: outerLocal,
+                                unitOrigin: outerOrigin);
+                        }
+                    }
+                    else
+                    {
+                        PushLayerFrame(ctx.Element.UniqueId, LayerId.FromElementId(ctx.Element.UniqueId),
+                            LayerKind.Content, ctx.Border, CompositorProps.Identity, null, ComputeContextReasons(ctx, false), null, -1);
+                        PopLayerFrame();
+                    }
+                    try
+                    {
+                        if (CanBeUnit() && ctx.Style!.Opacity > 0) PaintUnit(ctx, isContext: true);
+                        else PaintContextBody(ctx, isRoot: false, escape: false, group: false);
+                    }
+                    finally
+                    {
+                        if (innerFrame is not null) PopLayerFrame();
+                        if (outerFxFrame is not null) PopLayerFrame();
+                        EndGroup(ctx, layer);
+                    }
+                }
             }
+            LeaveEffects(scope);
+            if (clipWrapper is not null) PopLayerFrame();
+            ndc.Restore();
+            if (!inlineClipPath)
+                ResumeLayerSegment(outerLayer, ndc, outerLocal, outerOrigin);
         }
-        LeaveEffects(scope);
-        _dc?.Restore();
+        else
+        {
+            _dc?.Save();
+            ApplyClipChain(ctx);
+            if (EnterEffects(ctx, ref scope))
+            {
+                bool layer = BeginGroup(ctx);
+                try
+                {
+                    if (CanBeUnit() && ctx.Style!.Opacity > 0) PaintUnit(ctx, isContext: true);
+                    else PaintContextBody(ctx, isRoot: false, escape: false, group: false);
+                }
+                finally
+                {
+                    EndGroup(ctx, layer);
+                }
+            }
+            LeaveEffects(scope);
+            _dc?.Restore();
+        }
         _hitClip = savedClip;
         _hitClipShape = savedShape;
     }
@@ -1409,10 +1768,87 @@ public sealed partial class RenderPipeline
         if (!clip && _tableLayout && b.Layout is { TableCellClipped: true }) clip = true;
         var savedClip = _hitClip;
         var savedShape = _hitClipShape;
+        LayerFrame? scrollOrClipFrame = null;
+        LayerFrame? scrollInnerFrame = null;
+        bool pausedParent = false;
         if (clip)
         {
-            _dc?.Save();
-            ClipToPaddingBox(b);
+            if (_dc is { } dc)
+            {
+                bool isScroll = _suppressLayerPush == 0 && b.Element.Parent is not null && ScrollAxes(b.Element) != 0 && b.Element._scroll is not null;
+                bool isClipLayer = _suppressLayerPush == 0 && !isScroll && b.Element.Parent is not null && CreatesClipLayer(b.Element, b);
+                if ((isScroll || isClipLayer) && CurrentLayer is { } cur)
+                {
+                    PauseLayerSegment(cur);
+                    pausedParent = true;
+                    dc.Save();
+                    ClipToPaddingBox(b);
+                    var paddingClip = PaddingBox(b.Element, 0, 0);
+                    var clipReasons = !paddingClip.IsRect ? LayerReasons.ClipWithRadius : LayerReasons.None;
+                    if (isScroll)
+                    {
+                        var controller = b.Element._scroll!;
+                        float appliedX = (float)controller._appliedX;
+                        float appliedY = (float)controller._appliedY;
+                        var contentSize = controller._hasMetrics ? controller.ContentSize : b.Border.Size;
+                        scrollOrClipFrame = PushLayerFrame(
+                            b.Element.UniqueId,
+                            SyntheticId(b.Element.UniqueId, SyntheticScroll, 0),
+                            LayerKind.Scroll,
+                            b.Border,
+                            CompositorProps.Identity.WithScrollOffset(new Point(appliedX, appliedY)),
+                            paddingClip,
+                            LayerReasons.Scroll | clipReasons,
+                            dc: (appliedX != 0 || appliedY != 0) ? null : dc,
+                            startByte: (appliedX != 0 || appliedY != 0) ? -1 : dc.CommandByteLength,
+                            contentSize: contentSize,
+                            isLocalUnit: cur.IsLocalUnit,
+                            unitOrigin: cur.UnitOrigin);
+                        if (appliedX != 0 || appliedY != 0)
+                        {
+                            scrollInnerFrame = PushLayerFrame(
+                                b.Element.UniqueId,
+                                SyntheticId(b.Element.UniqueId, SyntheticGroupContent, 0),
+                                LayerKind.Content,
+                                b.Border,
+                                CompositorProps.Identity.WithTransform(Matrix3x2.CreateTranslation(appliedX, appliedY)),
+                                clip: null,
+                                LayerReasons.None,
+                                dc,
+                                dc.CommandByteLength,
+                                isLocalUnit: cur.IsLocalUnit,
+                                unitOrigin: cur.UnitOrigin);
+                        }
+                    }
+                    else
+                    {
+                        var clipLayerId = IsStackingContext(b)
+                            ? SyntheticId(b.Element.UniqueId, SyntheticClip, 0)
+                            : LayerId.FromElementId(b.Element.UniqueId);
+                        scrollOrClipFrame = PushLayerFrame(
+                            b.Element.UniqueId,
+                            clipLayerId,
+                            LayerKind.Content,
+                            b.Border,
+                            CompositorProps.Identity,
+                            paddingClip,
+                            clipReasons,
+                            dc,
+                            dc.CommandByteLength,
+                            isLocalUnit: cur.IsLocalUnit,
+                            unitOrigin: cur.UnitOrigin);
+                    }
+                }
+                else
+                {
+                    dc.Save();
+                    ClipToPaddingBox(b);
+                }
+            }
+            else
+            {
+                ClipToPaddingBox(b);
+            }
         }
         if (b.Kind == BoxKind.Paragraph)
         {
@@ -1461,7 +1897,14 @@ public sealed partial class RenderPipeline
             if (pending is not null) FinishAtomicParagraph(pending);
             ReturnOrderScratch(scratch);
         }
-        if (clip) _dc?.Restore();
+        if (clip)
+        {
+            if (scrollInnerFrame is not null) PopLayerFrame();
+            if (scrollOrClipFrame is not null) PopLayerFrame();
+            _dc?.Restore();
+            if (pausedParent && _dc is { } dc)
+                ResumeLayerSegment(CurrentLayer, dc, CurrentLayer?.IsLocalUnit ?? false, CurrentLayer?.UnitOrigin ?? default);
+        }
         // 折叠边框模型的表格：所有单元格之后按格线画边框
         if (_tableLayout && b.Kind == BoxKind.Container) PaintCollapsedTableBorders(b);
         _hitClip = savedClip;

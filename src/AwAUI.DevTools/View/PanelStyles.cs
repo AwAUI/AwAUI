@@ -6,6 +6,11 @@ namespace AwAUI.DevTools;
 /// </summary>
 internal static class PanelStyles
 {
+    static string? s_dockedCss;
+
+    /// <summary>停靠模式样式表：把基础字体与颜色限定在 <c>.dt</c> 上，不污染宿主应用的 <c>root</c>。</summary>
+    public static string DockedCss => s_dockedCss ??= Css.Replace("root {", ".dt {", System.StringComparison.Ordinal);
+
     public const string Css = """
         root {
           font-family: sans-serif;
@@ -273,6 +278,21 @@ internal static class PanelStyles
         .dt-component-name { color: #8250df; font-family: monospace; font-size: 12px; }
         .dt-component-node { color: #57606a; font-family: monospace; font-size: 11px; overflow: hidden; }
         .dt-components-detail { padding: 4px 10px; color: #1f2328; font-family: monospace; font-size: 11px; white-space: nowrap; overflow: hidden; }
+        .dt-component-source { padding: 2px 10px 4px; color: #0969da; font-family: monospace; font-size: 11px; white-space: nowrap; overflow: hidden; }
+        .dt-component-values { padding: 2px 10px 6px; display: flex; flex-direction: column; gap: 2px; }
+        .dt-component-kv { display: flex; align-items: baseline; font-family: monospace; font-size: 11px; white-space: nowrap; overflow: hidden; }
+        .dt-component-type { color: #8c959f; font-size: 10px; }
+
+        /* 应用内停靠宿主 */
+        .dt-dock-host { display: flex; width: 100%; height: 100%; overflow: hidden; }
+        .dt-dock-host.row { flex-direction: row; }
+        .dt-dock-host.column { flex-direction: column; }
+        .dt-dock-app { flex: 1; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+        .dt-dock-panel { flex-shrink: 0; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+        .dt-dock-splitter { flex-shrink: 0; background-color: #d0d7de; }
+        .dt-dock-splitter.vertical { width: 4px; cursor: ew-resize; }
+        .dt-dock-splitter.horizontal { height: 4px; cursor: ns-resize; }
+        .dt-dock-splitter:hover { background-color: #0969da; }
 
         /* 状态栏 */
         .dt-status {

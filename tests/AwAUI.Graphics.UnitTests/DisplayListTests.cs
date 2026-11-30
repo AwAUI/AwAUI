@@ -139,6 +139,45 @@ public class DisplayListTests
     }
 
     [Fact]
+    public void Slice_materializes_single_and_multiple_command_intervals()
+    {
+        var dc = new DrawingContext();
+        int s0 = dc.CommandByteLength;
+        dc.FillRect(new Rect(0, 0, 10, 10), Color.Parse("#ff0000"));
+        int e0 = dc.CommandByteLength;
+
+        dc.FillRect(new Rect(10, 0, 10, 10), Color.Parse("#00ff00"));
+
+        int s1 = dc.CommandByteLength;
+        dc.FillRect(new Rect(20, 0, 10, 10), Color.Parse("#0000ff"));
+        int e1 = dc.CommandByteLength;
+
+        var full = dc.Finish();
+
+        var single = DisplayListSlicing.Slice(full, s0, e0);
+        Assert.Equal(1, single.CommandCount);
+        Assert.Equal(new[] { DrawOp.FillRect }, Ops(single));
+
+        var multi = DisplayListSlicing.Slice(full, new[]
+        {
+            new CommandInterval(s0, e0),
+            new CommandInterval(s1, e1),
+        });
+        Assert.Equal(2, multi.CommandCount);
+        Assert.Equal(new[] { DrawOp.FillRect, DrawOp.FillRect }, Ops(multi));
+
+        var r = multi.GetReader();
+        Assert.True(r.MoveNext());
+        Assert.Equal(Color.Parse("#ff0000"), r.Read<FillRectCmd>().Paint.Color);
+        Assert.True(r.MoveNext());
+        Assert.Equal(Color.Parse("#0000ff"), r.Read<FillRectCmd>().Paint.Color);
+        Assert.False(r.MoveNext());
+
+        Assert.Same(full, DisplayListSlicing.Slice(full, 0, full.CommandBytes.Length));
+        Assert.True(DisplayListSlicing.Slice(full, s0, s0).IsEmpty);
+    }
+
+    [Fact]
     public void Every_payload_is_four_byte_aligned()
     {
         unsafe

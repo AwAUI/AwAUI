@@ -4,6 +4,7 @@ using System.Runtime.ExceptionServices;
 using AwAUI.Platform;
 using AwAUI.Threading;
 using AwAUI.UI.Accessibility;
+using AwAUI.UI.HotReload;
 
 namespace AwAUI.UI;
 
@@ -94,6 +95,7 @@ public sealed class UIRoot
         Selection = new TextSelection(this);
         DragDrop = new DragDropManager(this);
         Overlay = new OverlayRoot(this);
+        HotReloadManager.Attach(this);
     }
 
     /// <summary>构造时给定的 UI 线程调度器（异步图片解码据此回到 UI 线程）。</summary>
@@ -609,6 +611,46 @@ public sealed class UIRoot
     internal void OnElementDirty()
     {
         if (Pipeline is not null) RequestFrame();
+    }
+
+    /// <summary>热重载通知：按类型过滤标记已挂载组件重建，并刷新样式与视觉。</summary>
+    internal void InvalidateForHotReload(Type[]? updatedTypes)
+    {
+        VerifyAccess();
+        bool filterByType = false;
+        if (updatedTypes is { Length: > 0 })
+        {
+            for (int i = 0; i < updatedTypes.Length; i++)
+            {
+                if (typeof(Component).IsAssignableFrom(updatedTypes[i]))
+                {
+                    filterByType = true;
+                    break;
+                }
+            }
+        }
+
+        InvalidateComponentsRecursive(_rootFiber, filterByType ? updatedTypes : null);
+        RootElement.MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Paint);
+        if (Pipeline is RenderPipeline rp) rp.InvalidateAll();
+        RequestFrame();
+    }
+
+    void InvalidateComponentsRecursive(Fiber fiber, Type[]? updatedTypes)
+    {
+        if (fiber.Kind == FiberKind.Component && fiber.Component is { } c && c._mounted && !c._unmounting)
+        {
+            if (updatedTypes is null || Array.IndexOf(updatedTypes, c.GetType()) >= 0)
+            {
+                c._forceRebuild = true;
+                ScheduleRebuild(c);
+            }
+        }
+        if (fiber.Children is { } children)
+        {
+            for (int i = 0; i < children.Count; i++)
+                InvalidateComponentsRecursive(children[i], updatedTypes);
+        }
     }
 
     void VerifyAccess() => _dispatcher?.VerifyAccess();

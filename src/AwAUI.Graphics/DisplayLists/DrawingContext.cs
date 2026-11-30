@@ -54,6 +54,9 @@ public sealed class DrawingContext : IDisposable
     /// <summary>当前 Save/PushLayer 嵌套深度。</summary>
     public int Depth => _stack.Count;
 
+    /// <summary>当前已写入的命令字节数（用于在录制过程中记录层边界区间 <c>[startByte, endByte)</c>）。</summary>
+    public int CommandByteLength => _length;
+
     // ---------------------------------------------------------------- 状态
 
     public void Save()

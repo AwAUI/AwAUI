@@ -1,0 +1,117 @@
+# CSS, Layout & Tailwind v4
+
+AwAUI styles every element and control with a **pure C# CSS engine** (`AwAUI.Css`) and **layout engine** (`AwAUI.Layout`), eliminating XAML `Style` / `ControlTheme` / `Setter` boilerplate. On top of this foundation, AwAUI offers two independent UI stacks:
+
+- **Stack A (`AwAUI.Controls` + `AwAUI.Themes.Fluent`)**: Classic desktop controls with Fluent design tokens.
+- **Stack B (`AwAUI.Shadcn` + `AwAUI.Tailwind`)**: New York v4 Shadcn components with Tailwind v4 utility classes.
+
+---
+
+## CSS Engine (`AwAUI.Css`)
+
+`AwAUI.Css` parses standard CSS stylesheets, evaluates selectors and specificity, resolves cascade layers (`@layer`), inherits `Font` / `Text` / `Interaction` properties, and computes `ComputedStyle` values for every node.
+
+### Supported Property Groups
+
+Defined in `src/AwAUI.Css/Properties.json`:
+
+| Group | Inherited | Examples |
+|---|---|---|
+| **Box** | No | `display`, `box-sizing`, `width`, `height`, `min-width`, `max-width`, `margin-*`, `padding-*`, `overflow` |
+| **Position** | No | `position` (`static`, `relative`, `absolute`, `fixed`, `sticky`), `top`, `right`, `bottom`, `left`, `z-index` |
+| **Flex & Grid** | No | `flex-direction`, `flex-wrap`, `justify-content`, `align-items`, `align-content`, `align-self`, `gap`, `grid-template-columns`, `grid-template-rows`, `justify-items`, `justify-self` |
+| **Border** | No | `border-width`, `border-style`, `border-color`, `border-radius` |
+| **Background** | No | `background-color`, `background-image` (gradients), `background-clip`, `background-origin` |
+| **Effects** | No | `opacity`, `box-shadow`, `mix-blend-mode`, `isolation`, `mask-*` |
+| **Transform** | No | `transform`, `transform-origin`, `transform-box`, `backface-visibility`, `transform-style` |
+| **Animation** | No | `transition-*`, `animation-*` |
+| **Behavior** | No | `pointer-events`, `scroll-behavior`, `overscroll-behavior`, `scroll-snap-*`, `scrollbar-width` |
+| **Font** | Yes | `font-family`, `font-size`, `font-weight`, `font-style`, `font-kerning` |
+| **Text** | Yes | `color`, `text-align`, `text-decoration-*`, `text-overflow`, `white-space`, `word-break`, `overflow-wrap`, `text-transform` |
+| **Interaction** | Yes | `cursor`, `user-select` |
+
+CSS custom properties (`--var-name` / `var(--var-name)`), `@media`, `@keyframes`, and `@layer` are supported.
+
+---
+
+## Layout Engine (`AwAUI.Layout`)
+
+`AwAUI.Layout` implements dedicated layout passes driven by `display` and `position`:
+
+- **Flexbox** (`display: flex` / `inline-flex`) — `LayoutEngine.Flex.cs`
+- **CSS Grid** (`display: grid` / `inline-grid`) — `LayoutEngine.Grid.cs` (supports `fr`, `auto`, `minmax()`, fixed tracks, gaps, alignment)
+- **Block & Inline** (`display: block`, `inline`, `inline-block`, `flow-root`) — `LayoutEngine.Block.cs` & `LayoutEngine.Inline.cs`
+- **Table** (`display: table`, `table-row`, `table-cell`, etc.) — `LayoutEngine.Table.cs`
+- **Absolute / Fixed / Sticky** (`position: absolute | fixed | sticky`) — `LayoutEngine.Absolute.cs`
+
+### Layout Panels in `AwAUI.Controls`
+
+If you prefer XAML-style panel names, `AwAUI.Controls` provides thin wrappers over CSS layout:
+- `StackPanel`, `WrapPanel`, `Grid` (accepts CSS tracks such as `1fr 2fr`), `UniformGrid`, `RelativePanel`
+- `DockPanel` (reads `data-dock` on children; fills remaining area with the last child by default)
+- `Canvas` (places children with `data-canvas-left`, `data-canvas-top`, `data-canvas-right`, or `data-canvas-bottom`)
+
+---
+
+## Stack A: `AwAUI.Themes.Fluent` + `AwAUI.Controls`
+
+`AwAUI.Controls` renders semantic `aw-*` classes and named `part` attributes. To apply the bundled Fluent appearance, call `host.UseFluentTheme()` before mounting your root:
+
+```csharp
+AwAppBuilder.Create()
+    .UsePlatformDetect()
+    .UseGpuRenderer()
+    .UseDefaultTextEngine()
+    .ConfigureHost(host => host.UseFluentTheme())
+    .Run<MyApplication>(args);
+```
+
+Switch between Light and Dark variants at runtime:
+
+```csharp
+FluentTheme.SetVariant(root, FluentThemeVariant.Dark);
+```
+
+Fluent exposes CSS tokens such as `--aw-bg`, `--aw-surface`, `--aw-text`, `--aw-text-muted`, `--aw-border`, `--aw-accent`, `--aw-accent-text`, `--aw-font-family`, and `--aw-font-size`. You can override `aw-*` rules in your own `<style>` or external CSS file loaded via `.UseStyleSheetFile("Styles/app.css")`.
+
+---
+
+## Stack B: `AwAUI.Shadcn` + `AwAUI.Tailwind` (v4)
+
+`AwAUI.Shadcn` provides New York v4 components (dialogs, sheets, drawers, forms, command palettes, comboboxes, calendars, date pickers, data tables, carousels, sidebars, toasts via `Sonner` / `Toaster`).
+
+### Registering Shadcn & Tailwind
+
+`AwAUI.Shadcn` registers its pre-generated component CSS when loaded. If your application declares custom CSS cascade layers, call `ShadcnTheme.Register()` before mounting the root so the package stylesheet is ordered ahead of component stylesheets:
+
+```csharp
+ShadcnTheme.Register();
+```
+
+Toggle window-wide dark mode (including portaled dialogs/popups):
+
+```csharp
+ShadcnTheme.SetDark(root, true);  // Dark mode
+ShadcnTheme.SetDark(root, false); // Light mode
+```
+
+*(Using the `.dark` CSS class on a regular element also scopes the dark palette to that element's subtree, though it does not cross portal boundaries.)*
+
+### Using Tailwind v4 Utility Classes
+
+Pass utility classes directly via `class` (on intrinsic elements) or `Class` (on components):
+
+```razor
+@using AwAUI.Shadcn
+
+<div class="flex flex-col gap-4 p-6 rounded-xl border bg-card text-card-foreground">
+    <AwAUI.Shadcn.Label Id="workspace-label" For="workspace">Workspace name</AwAUI.Shadcn.Label>
+    <AwAUI.Shadcn.Input Id="workspace" @bind-Value="workspaceName" aria-labelledby="workspace-label" />
+    <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Class="self-end">Save</AwAUI.Shadcn.Button>
+</div>
+```
+
+`AwAUI.Tailwind` includes a pure C# Tailwind v4 compiler (`TailwindCompiler`) that scans `.awaui` / `.cs` sources or compiles utility classes at runtime (demonstrated in `samples/ShadcnGallery`).
+
+> [!NOTE]
+> `AwAUI.Themes.Fluent` and `AwAUI.Shadcn` are designed as two clean, independent stacks. Avoid mixing Fluent and Shadcn theme stylesheets in the same `UIHost` unless you intentionally isolate them.

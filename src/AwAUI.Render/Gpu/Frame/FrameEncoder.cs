@@ -110,7 +110,7 @@ internal sealed class FrameEncoder : IDisposable
 
     void Release(FrameTarget t)
     {
-        if (--t.Uses > 0 || t.Texture is null || ReferenceEquals(t.Texture, _mainTexture)) return;
+        if (t.Retained || --t.Uses > 0 || t.Texture is null || ReferenceEquals(t.Texture, _mainTexture)) return;
         _pool.Return(t.Texture);
         t.Texture = null;
     }

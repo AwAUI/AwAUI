@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    移动端纯逻辑与架构约束单元测试（design/24）：
+    只面向 net10.0，在 macOS/Linux CI 上无需模拟器即可运行。
+    通过源码链接编译 Android / iOS 后端的纯逻辑映射（Input/*.cs），并校验两者的依赖规则。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);CS0436</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <ItemGroup>
+    <Compile Include="../../src/Mobile/AwAUI.Android/Input/AndroidInputMapping.cs" Link="Platforms/Android/AndroidInputMapping.cs" />
+    <Compile Include="../../src/Mobile/AwAUI.iOS/Input/IosInputMapping.cs" Link="Platforms/iOS/IosInputMapping.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/AwAUI.Platform/AwAUI.Platform.csproj" />
+  </ItemGroup>
+</Project>

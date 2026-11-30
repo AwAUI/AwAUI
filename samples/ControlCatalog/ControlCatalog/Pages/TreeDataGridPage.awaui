@@ -1,0 +1,120 @@
+<div class="cat-page">
+    <div class="cat-card">
+        <div class="cat-row">
+            <text class="cat-card-title">AwAUI.Controls.DataGrid.TreeDataGrid</text>
+            <Button @onclick="() => Source.ExpandAll()">Expand all</Button>
+            <Button @onclick="() => Source.CollapseAll()">Collapse all</Button>
+            <Button @onclick="ToggleSelectionMode">
+                Selection: @(_multiSelect.Value ? "Multiple" : "Single")
+            </Button>
+        </div>
+        <text class="cat-muted">
+            Click chevrons to expand/collapse branches, column headers to sort, or rows to select. Selected: @SelectedSummary
+        </text>
+        <div class="tdg-host">
+            <TreeDataGrid Source="@Source"
+                          SelectionMode="@(_multiSelect.Value ? AwAUI.Controls.DataGrid.SelectionMode.Multiple : AwAUI.Controls.DataGrid.SelectionMode.Single)"
+                          CanUserSortColumns="true"
+                          RowHeight="32"
+                          SelectedIndexChanged="idx => _selectedIndex.Value = idx"
+                          Style="flex:1;min-height:0;" />
+        </div>
+    </div>
+</div>
+
+@code {
+    public sealed class ProjectNode
+    {
+        public ProjectNode(string name, string kind, string owner, int sizeKb, params ProjectNode[] children)
+        {
+            Name = name;
+            Kind = kind;
+            Owner = owner;
+            SizeKb = sizeKb;
+            Children = children;
+        }
+
+        public string Name { get; }
+        public string Kind { get; }
+        public string Owner { get; }
+        public int SizeKb { get; }
+        public IReadOnlyList<ProjectNode> Children { get; }
+        public string SizeLabel => SizeKb > 0 ? $"{SizeKb} KB" : "—";
+    }
+
+    readonly State<bool> _multiSelect = new(false);
+    readonly State<int> _selectedIndex = new(-1);
+    HierarchicalTreeDataGridSource<ProjectNode>? _source;
+
+    HierarchicalTreeDataGridSource<ProjectNode> Source => _source ??= CreateSource();
+
+    static HierarchicalTreeDataGridSource<ProjectNode> CreateSource()
+    {
+        var controlsFolder = new ProjectNode(
+            "AwAUI.Controls", "Project", "Hannah Kim", 420,
+            new ProjectNode("ColorPicker.cs", "C# Source", "Hannah Kim", 24),
+            new ProjectNode("DatePicker.cs", "C# Source", "Hannah Kim", 18),
+            new ProjectNode("Calendar.cs", "C# Source", "Carlos Ruiz", 22));
+
+        var dataGridFolder = new ProjectNode(
+            "AwAUI.Controls.DataGrid", "Project", "Carlos Ruiz", 310,
+            new ProjectNode("DataGrid.cs", "C# Source", "Carlos Ruiz", 48),
+            new ProjectNode("TreeDataGrid.cs", "C# Source", "Carlos Ruiz", 32),
+            new ProjectNode("TreeDataGridSource.cs", "C# Source", "Carlos Ruiz", 14));
+
+        var chartsFolder = new ProjectNode(
+            "AwAUI.Charts", "Project", "Lin Mei", 260,
+            new ProjectNode("LineChart.cs", "C# Source", "Lin Mei", 16),
+            new ProjectNode("BarChart.cs", "C# Source", "Lin Mei", 19),
+            new ProjectNode("PieChart.cs", "C# Source", "Lin Mei", 15));
+
+        var root = new ProjectNode(
+            "src", "Folder", "Core Team", 990,
+            controlsFolder,
+            dataGridFolder,
+            chartsFolder);
+
+        var samples = new ProjectNode(
+            "samples", "Folder", "Community", 140,
+            new ProjectNode("ControlCatalog", "Sample App", "Sofia Novak", 85),
+            new ProjectNode("ShadcnGallery", "Sample App", "David Okafor", 55));
+
+        var source = new HierarchicalTreeDataGridSource<ProjectNode>(
+            [root, samples],
+            n => n.Children);
+
+        source.Columns.Add(new HierarchicalExpanderColumn<ProjectNode>(
+            new TextColumn<ProjectNode>("Name", n => n.Name, DataGridLength.Star(2))));
+        source.Columns.Add(new TextColumn<ProjectNode>("Kind", n => n.Kind, DataGridLength.Star(1)));
+        source.Columns.Add(new TextColumn<ProjectNode>("Owner", n => n.Owner, DataGridLength.Star(1)));
+        source.Columns.Add(new TextColumn<ProjectNode>("Size", n => n.SizeLabel, DataGridLength.Star(1))
+        {
+            Comparer = Comparer<ProjectNode>.Create((a, b) => a.SizeKb.CompareTo(b.SizeKb)),
+        });
+
+        source.SetExpanded(root, true);
+        source.SetExpanded(controlsFolder, true);
+        return source;
+    }
+
+    string SelectedSummary
+    {
+        get
+        {
+            int idx = _selectedIndex.Value;
+            if (idx >= 0 && idx < Source.Rows.Count && Source.Rows[idx].Model is ProjectNode node)
+                return $"{node.Name} ({node.Kind}, {node.Owner})";
+            return "none";
+        }
+    }
+
+    void ToggleSelectionMode() => _multiSelect.Value = !_multiSelect.Value;
+}
+
+<style>
+    .tdg-host {
+        height: 320px;
+        display: flex;
+        flex-direction: column;
+    }
+</style>

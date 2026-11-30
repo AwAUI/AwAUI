@@ -153,6 +153,72 @@ public partial class ComponentsPageTests
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(30), "the builder took " + sw.Elapsed);
     }
 
+    [Fact]
+    public void Components_tab_renders_source_location_props_and_state_from_protocol()
+    {
+        using var h = ComponentsHarness();
+        var alphaEl = h.AppById("child-alpha");
+        var inspector = new FakeComponentInspector(alphaEl.Owner!, alphaEl.UniqueId);
+        h.App.DevTools!.Target.Components = inspector;
+
+        h.Open();
+        h.Model.SetTab(SideTab.Components);
+        h.Settle();
+
+        var row = h.PanelById("dt-component-" + alphaEl.UniqueId)!;
+        h.ClickPanel(row);
+        h.Settle();
+
+        var source = h.PanelById("dt-component-source");
+        Assert.NotNull(source);
+        Assert.Contains("Views/ChildAlpha.awaui:18:4", source!.TextContent);
+
+        var props = h.PanelById("dt-component-props");
+        Assert.NotNull(props);
+        Assert.Contains("Title", props!.TextContent);
+        Assert.Contains("\"Hello\"", props.TextContent);
+
+        var state = h.PanelById("dt-component-state");
+        Assert.NotNull(state);
+        Assert.Contains("Expanded", state!.TextContent);
+        Assert.Contains("true", state.TextContent);
+    }
+
+    sealed class FakeComponentInspector : AwAUI.Diagnostics.Inspection.ComponentInspector
+    {
+        readonly long _componentId;
+        readonly long _nodeId;
+
+        public FakeComponentInspector(Component component, long nodeId)
+        {
+            _componentId = 777;
+            _nodeId = nodeId;
+            // Use a deterministic id matching what ElementInspectableTree emits?
+            // Note: we can also check TreeMirror's ComponentId, so let's read it dynamically or match via GetProps/GetState!
+        }
+
+        public override IReadOnlyList<AwAUI.Diagnostics.Inspection.ComponentNodeInfo> GetTree(int depth = -1) =>
+            new[]
+            {
+                new AwAUI.Diagnostics.Inspection.ComponentNodeInfo(_componentId, "ChildAlpha")
+                {
+                    RootNodeId = _nodeId,
+                    Source = new AwAUI.Diagnostics.Inspection.SourceLocation("Views/ChildAlpha.awaui", 18, 4),
+                },
+            };
+
+        public override IReadOnlyList<AwAUI.Diagnostics.Inspection.ComponentValueInfo>? GetState(long componentId) =>
+            new[] { new AwAUI.Diagnostics.Inspection.ComponentValueInfo("Expanded", "bool", "true") };
+
+        public override IReadOnlyList<AwAUI.Diagnostics.Inspection.ComponentValueInfo>? GetProps(long componentId) =>
+            new[] { new AwAUI.Diagnostics.Inspection.ComponentValueInfo("Title", "string", "\"Hello\"") };
+
+        public override AwAUI.Diagnostics.Inspection.SourceLocation? GetSourceLocation(long componentId) =>
+            new AwAUI.Diagnostics.Inspection.SourceLocation("Views/ChildAlpha.awaui", 18, 4);
+
+        public override bool ContainsComponent(long componentId) => componentId > 0;
+    }
+
     static JsonObject Node(long id, string? componentName, params JsonObject[] children)
     {
         var o = new JsonObject { ["id"] = id, ["kind"] = "element", ["tag"] = "div", ["childCount"] = children.Length };

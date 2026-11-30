@@ -1401,8 +1401,144 @@
     height: 3px;
   }
 
+  /* ColorView & ColorPicker */
+  :where(:root[data-aw-fluent]) .aw-color-view {
+    color: var(--aw-text);
+  }
+  :where(:root[data-aw-fluent]) .aw-color-view [part="spectrum"] {
+    border: 1px solid var(--aw-border);
+    border-radius: var(--aw-radius);
+  }
+  :where(:root[data-aw-fluent]) .aw-color-view [part="spectrum"]:focus-visible {
+    outline: 2px solid var(--aw-focus);
+    outline-offset: 2px;
+  }
+  :where(:root[data-aw-fluent]) .aw-color-view [part="preview"] {
+    border: 1px solid var(--aw-border);
+    border-radius: var(--aw-radius);
+  }
+  :where(:root[data-aw-fluent]) .aw-color-hue-slider [part="track"] {
+    height: 8px;
+    border-radius: 999px;
+    background: linear-gradient(to right, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000);
+  }
+  :where(:root[data-aw-fluent]) .aw-color-hue-slider [part="range"],
+  :where(:root[data-aw-fluent]) .aw-color-alpha-slider [part="range"] {
+    background-color: transparent;
+  }
+  :where(:root[data-aw-fluent]) .aw-color-alpha-slider [part="track"] {
+    height: 8px;
+    border: 1px solid var(--aw-border);
+    border-radius: 999px;
+    background: linear-gradient(to right, transparent, var(--aw-color-opaque, #000000));
+  }
+  :where(:root[data-aw-fluent]) .aw-color-view [part="swatch"] {
+    border: 1px solid var(--aw-border);
+    border-radius: var(--aw-radius);
+  }
+  :where(:root[data-aw-fluent]) .aw-color-view [part="swatch"]:hover {
+    outline: 1px solid var(--aw-control-edge);
+  }
+  :where(:root[data-aw-fluent]) .aw-color-view [part="swatch"][data-selected="true"] {
+    outline: 2px solid var(--aw-focus);
+    outline-offset: 1px;
+  }
+  :where(:root[data-aw-fluent]) .aw-color-picker-trigger [part="swatch"] {
+    border: 1px solid var(--aw-border);
+    border-radius: 3px;
+  }
+  :where(:root[data-aw-fluent]) .aw-color-picker-content {
+    padding: var(--aw-content-padding);
+    border: 1px solid var(--aw-border);
+    border-radius: 8px;
+    background-color: var(--aw-surface);
+    color: var(--aw-text);
+  }
+
+  /* TreeDataGrid */
+  :where(:root[data-aw-fluent]) .aw-treedatagrid {
+    display: block;
+    min-width: 0;
+    border: 1px solid var(--aw-border);
+    border-radius: var(--aw-radius);
+    background-color: var(--aw-surface);
+    color: var(--aw-text);
+  }
+  :where(:root[data-aw-fluent]) .aw-treedatagrid:focus-visible {
+    outline: 2px solid var(--aw-focus);
+    outline-offset: -2px;
+  }
+  :where(:root[data-aw-fluent]) .aw-treedatagrid[aria-disabled="true"] {
+    color: var(--aw-disabled-text);
+  }
+  :where(:root[data-aw-fluent]) .aw-treedatagrid-header {
+    border-bottom: 1px solid var(--aw-border);
+    background-color: var(--aw-control);
+    color: var(--aw-text);
+  }
+  :where(:root[data-aw-fluent]) .aw-treedatagrid-row {
+    background-color: var(--aw-surface);
+    color: var(--aw-text);
+  }
+  :where(:root[data-aw-fluent]) .aw-treedatagrid-row:hover {
+    background-color: var(--aw-control-hover);
+  }
+  :where(:root[data-aw-fluent]) .aw-treedatagrid-row[data-selected="true"] {
+    background-color: color-mix(in srgb, var(--aw-accent) 20%, var(--aw-surface));
+  }
+  :where(:root[data-aw-fluent]) :is(.aw-treedatagrid-cell, .aw-treedatagrid-column-header) {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    padding-inline: var(--aw-control-padding-x);
+    color: inherit;
+    font-size: var(--aw-font-size);
+  }
+  :where(:root[data-aw-fluent]) .aw-treedatagrid-column-header {
+    gap: 4px;
+    font-weight: 600;
+    color: var(--aw-text);
+  }
+  :where(:root[data-aw-fluent]) .aw-treedatagrid-column-header[data-sortable="true"] {
+    cursor: pointer;
+  }
+  :where(:root[data-aw-fluent]) .aw-treedatagrid-column-header[data-sortable="true"]:hover {
+    background-color: var(--aw-control-hover);
+  }
+  :where(:root[data-aw-fluent]) .aw-treedatagrid-column-header[data-sorted] {
+    color: var(--aw-accent);
+  }
+  :where(:root[data-aw-fluent]) .aw-treedatagrid-sort-indicator {
+    margin-left: auto;
+    color: var(--aw-text-muted);
+    font-size: 10px;
+    line-height: 1;
+  }
+  :where(:root[data-aw-fluent]) .aw-treedatagrid-column-header[data-sorted] .aw-treedatagrid-sort-indicator {
+    color: var(--aw-accent);
+  }
+  :where(:root[data-aw-fluent]) .aw-treedatagrid-expander {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--aw-radius);
+    background-color: transparent;
+    color: var(--aw-text-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  :where(:root[data-aw-fluent]) .aw-treedatagrid-expander:hover {
+    background-color: var(--aw-control-hover);
+    color: var(--aw-text);
+  }
+
   /* 高对比：令牌已给出白色边框，这里为选中项补上可见轮廓。 */
   :root[data-aw-fluent][data-theme="high-contrast"] .aw-datagrid-row[data-selected="true"],
+  :root[data-aw-fluent][data-theme="high-contrast"] .aw-treedatagrid-row[data-selected="true"],
   :root[data-aw-fluent][data-theme="high-contrast"] .aw-calendar [part="day"][data-selected="true"],
   :root[data-aw-fluent][data-theme="high-contrast"] :is(.aw-date-picker, .aw-time-picker) [part="option"][data-selected] {
     outline: 1px solid var(--aw-border);

@@ -85,11 +85,20 @@ internal static class InspectionProtocol
         return t.Resources ?? throw NotSupported(t, "a resource inspector");
     }
 
+    public static ComponentInspector RequireComponents(DevToolsCallContext ctx)
+    {
+        var t = RequireTarget(ctx);
+        return t.Components ?? throw NotSupported(t, "a component inspector");
+    }
+
     static DevToolsProtocolException NotSupported(DevToolsTarget t, string what) =>
         new(DevToolsErrorCodes.NotSupported, $"Target '{t.Id}' has no {what}.", new JsonObject { ["target"] = t.Id });
 
     public static DevToolsProtocolException NodeNotFound(long nodeId) =>
         new(DevToolsErrorCodes.NodeNotFound, "Node not found", new JsonObject { ["nodeId"] = nodeId });
+
+    public static DevToolsProtocolException ComponentNotFound(long componentId) =>
+        new(DevToolsErrorCodes.NodeNotFound, "Component not found", new JsonObject { ["componentId"] = componentId });
 
     // ---- 序列化 ----
 

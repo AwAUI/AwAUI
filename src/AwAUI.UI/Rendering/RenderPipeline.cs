@@ -436,7 +436,10 @@ public sealed partial class RenderPipeline : FramePipeline
         _root = root;
         root.AddObserver(_observer);
         _layerTree = null;
-        _layerTreeStale = true;
+        _sceneFrame = null;
+        _lastSceneDiff = null;
+        _lastLayerTreeResult = null;
+        _layerTreeBuilder.Reset();
         root.Input.HitTester = _hitTester;
         Scroll.Attach(root);
         root.Input.Scrolling = Scroll;

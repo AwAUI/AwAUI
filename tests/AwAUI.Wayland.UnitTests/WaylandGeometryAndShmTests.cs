@@ -1,0 +1,47 @@
+using AwAUI.Graphics;
+
+namespace AwAUI.Wayland.UnitTests;
+
+public class WaylandGeometryAndShmTests
+{
+    [Theory]
+    [InlineData(0u, 1.0)]
+    [InlineData(120u, 1.0)]
+    [InlineData(150u, 1.25)]
+    [InlineData(180u, 1.5)]
+    [InlineData(240u, 2.0)]
+    public void Fractional_scale_converts_from_120ths(uint scale120, double expected)
+    {
+        Assert.Equal(expected, WaylandGeometry.FractionalScaleToDouble(scale120), precision: 6);
+    }
+
+    [Theory]
+    [InlineData(800, 600, 1.0, 800, 600)]
+    [InlineData(800, 600, 1.5, 1200, 900)]
+    [InlineData(100, 100, 1.25, 125, 125)]
+    [InlineData(0, 0, 1.0, 1, 1)]
+    [InlineData(100, 100, double.NaN, 100, 100)]
+    public void LogicalToPixelSize_scales_and_clamps(float lw, float lh, double scale, int pw, int ph)
+    {
+        var px = WaylandGeometry.LogicalToPixelSize(new Size(lw, lh), scale);
+        Assert.Equal(new PixelSize(pw, ph), px);
+    }
+
+    [Fact]
+    public void Shm_stride_and_buffer_size_compute_32bpp_argb_layout()
+    {
+        int stride = WaylandGeometry.ComputeShmStride(1920);
+        int total = WaylandGeometry.ComputeShmBufferSize(new PixelSize(1920, 1080));
+
+        Assert.Equal(1920 * 4, stride);
+        Assert.Equal(1920 * 4 * 1080, total);
+    }
+
+    [Fact]
+    public void Shm_stride_and_buffer_size_guard_invalid_and_overflow_inputs()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => WaylandGeometry.ComputeShmStride(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => WaylandGeometry.ComputeShmBufferSize(new PixelSize(0, 10)));
+        Assert.Throws<OverflowException>(() => WaylandGeometry.ComputeShmStride(int.MaxValue));
+    }
+}

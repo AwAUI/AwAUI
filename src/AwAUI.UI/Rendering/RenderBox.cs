@@ -189,6 +189,9 @@ internal sealed class RenderBox
     /// <summary>录制单元的命中表快照（见 <see cref="RenderPipeline.UnitHitCache"/>）；只在其所属列表仍是 <see cref="Cache"/> 时有效。</summary>
     internal RenderPipeline.UnitHitCache? HitCache;
 
+    /// <summary>录制单元的层边界缓存（见 <see cref="RenderPipeline.UnitLayerCache"/>）；只在其所属列表仍是 <see cref="Cache"/> 时有效。</summary>
+    internal RenderPipeline.UnitLayerCache? LayerCache;
+
     /// <summary>缓存是作为层叠上下文录制的（否则是普通元素）。</summary>
     public bool CacheIsContext;
 

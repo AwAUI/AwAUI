@@ -1,0 +1,328 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Pipelines;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+using AwAUI.LanguageServer;
+using Xunit;
+
+namespace AwAUI.LanguageServer.UnitTests;
+
+public class LanguageServerTests
+{
+    [Fact]
+    public async Task JsonRpcTransport_RoundTripsUtf8Payloads()
+    {
+        using var stream = new MemoryStream();
+        using var writerTransport = new JsonRpcTransport(Stream.Null, stream);
+
+        await writerTransport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            w.WriteNumber("id", 1);
+            w.WriteString("method", "initialize");
+            w.WriteString("note", "你好 AwAUI 🚀");
+            w.WriteEndObject();
+        });
+
+        await writerTransport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            w.WriteString("method", "initialized");
+            w.WriteEndObject();
+        });
+
+        stream.Position = 0;
+        using var readerTransport = new JsonRpcTransport(stream, Stream.Null);
+
+        using JsonDocument? first = await readerTransport.ReadMessageAsync();
+        Assert.NotNull(first);
+        Assert.Equal(1, first!.RootElement.GetProperty("id").GetInt32());
+        Assert.Equal("initialize", first.RootElement.GetProperty("method").GetString());
+        Assert.Equal("你好 AwAUI 🚀", first.RootElement.GetProperty("note").GetString());
+
+        using JsonDocument? second = await readerTransport.ReadMessageAsync();
+        Assert.NotNull(second);
+        Assert.Equal("initialized", second!.RootElement.GetProperty("method").GetString());
+
+        using JsonDocument? eof = await readerTransport.ReadMessageAsync();
+        Assert.Null(eof);
+    }
+
+    [Fact]
+    public void LanguageService_ValidDocument_HasNoDiagnostics()
+    {
+        var service = new AwAuiLanguageService();
+        string source = """
+            @using System
+
+            <div class="p-4">
+                <text>Hello</text>
+            </div>
+
+            <style>
+                .p-4 {
+                    padding: 16px;
+                }
+            </style>
+            """;
+
+        IReadOnlyList<LspDiagnostic> diagnostics = service.OpenDocument("file:///Counter.awaui", source);
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public void LanguageService_BrokenMarkup_ReportsMarkupDiagnostics()
+    {
+        var service = new AwAuiLanguageService();
+        string source = """
+            <div>
+                <unknown-tag />
+            """;
+
+        IReadOnlyList<LspDiagnostic> diagnostics = service.OpenDocument("file:///Broken.awaui", source);
+        Assert.Contains(diagnostics, d => d.Code == "AW4001");
+        Assert.Contains(diagnostics, d => d.Code == "AW4002");
+    }
+
+    [Fact]
+    public void LanguageService_InvalidCssInStyleBlock_ReportsCssDiagnosticsWithDocumentLines()
+    {
+        var service = new AwAuiLanguageService();
+        string source = """
+            <div>
+                <text>Styled</text>
+            </div>
+            <style>
+                .box {
+                    not-a-real-prop: 10px;
+                    color: ???;
+                }
+            </style>
+            """;
+
+        IReadOnlyList<LspDiagnostic> diagnostics = service.OpenDocument("file:///Styled.awaui", source);
+        Assert.Contains(diagnostics, d => d.Source == "awaui-css" && d.Code == "AW2002" && d.Range.Start.Line == 5);
+        Assert.Contains(diagnostics, d => d.Source == "awaui-css" && d.Code == "AW2003" && d.Range.Start.Line == 6);
+    }
+
+    [Fact]
+    public void LanguageService_CompletionsAndHover_AreContextAware()
+    {
+        var service = new AwAuiLanguageService();
+        string source = """
+            @code {
+                int count = 0;
+            }
+            <div class="flex ">
+                <Button @onclick="Inc" />
+            </div>
+            <style>
+                .box {
+                    display: flex;
+                    
+                }
+            </style>
+            """;
+
+        service.OpenDocument("file:///Sample.awaui", source);
+
+        // Directive completion
+        service.UpdateDocument("file:///Dir.awaui", "@");
+        var dirCompletions = service.GetCompletions("file:///Dir.awaui", new LspPosition(0, 1));
+        Assert.Contains(dirCompletions, c => c.Label == "@code");
+        Assert.Contains(dirCompletions, c => c.Label == "@using");
+
+        // Tag completion
+        service.UpdateDocument("file:///Tag.awaui", "<");
+        var tagCompletions = service.GetCompletions("file:///Tag.awaui", new LspPosition(0, 1));
+        Assert.Contains(tagCompletions, c => c.Label == "div");
+        Assert.Contains(tagCompletions, c => c.Label == "Button");
+
+        // Attribute completion inside <div ...>
+        service.UpdateDocument("file:///Attr.awaui", "<div ");
+        var attrCompletions = service.GetCompletions("file:///Attr.awaui", new LspPosition(0, 5));
+        Assert.Contains(attrCompletions, c => c.Label == "class");
+        Assert.Contains(attrCompletions, c => c.Label == "@onclick");
+        Assert.Contains(attrCompletions, c => c.Label == "@bind");
+
+        // Tailwind completion inside class="..."
+        var twCompletions = service.GetCompletions("file:///Sample.awaui", new LspPosition(3, 17));
+        Assert.Contains(twCompletions, c => c.Label == "items-center");
+
+        // CSS property completion inside <style>
+        var cssCompletions = service.GetCompletions("file:///Sample.awaui", new LspPosition(9, 8));
+        Assert.Contains(cssCompletions, c => c.Label == "display");
+        Assert.Contains(cssCompletions, c => c.Label == "padding");
+
+        // Hover on @code directive
+        LspHover? codeHover = service.GetHover("file:///Sample.awaui", new LspPosition(0, 2));
+        Assert.NotNull(codeHover);
+        Assert.Contains("@code", codeHover!.Contents);
+
+        // Hover on <div> element
+        LspHover? divHover = service.GetHover("file:///Sample.awaui", new LspPosition(3, 2));
+        Assert.NotNull(divHover);
+        Assert.Contains("<div>", divHover!.Contents);
+
+        // Hover on CSS property inside <style>
+        LspHover? cssHover = service.GetHover("file:///Sample.awaui", new LspPosition(8, 10));
+        Assert.NotNull(cssHover);
+        Assert.Contains("display", cssHover!.Contents);
+    }
+
+    [Fact]
+    public async Task LanguageServer_EndToEndSession_HandlesLifecycleAndRequests()
+    {
+        var clientToServer = new Pipe();
+        var serverToClient = new Pipe();
+
+        using var serverTransport = new JsonRpcTransport(
+            clientToServer.Reader.AsStream(),
+            serverToClient.Writer.AsStream());
+        using var clientTransport = new JsonRpcTransport(
+            serverToClient.Reader.AsStream(),
+            clientToServer.Writer.AsStream());
+
+        var server = new LanguageServer(serverTransport);
+        Task<int> serverTask = server.RunAsync();
+
+        // 1. initialize
+        await clientTransport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            w.WriteNumber("id", 1);
+            w.WriteString("method", "initialize");
+            w.WriteStartObject("params");
+            w.WriteEndObject();
+            w.WriteEndObject();
+        });
+
+        using JsonDocument? initResp = await clientTransport.ReadMessageAsync();
+        Assert.NotNull(initResp);
+        Assert.Equal(1, initResp!.RootElement.GetProperty("id").GetInt32());
+        Assert.True(initResp.RootElement.GetProperty("result").GetProperty("capabilities").GetProperty("hoverProvider").GetBoolean());
+
+        // 2. initialized
+        await clientTransport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            w.WriteString("method", "initialized");
+            w.WriteEndObject();
+        });
+
+        // 3. didOpen -> triggers publishDiagnostics
+        string docUri = "file:///TestComponent.awaui";
+        string docText = """
+            @code {
+                int n = 1;
+            }
+            <div>
+                <unknown />
+            </div>
+            """;
+
+        await clientTransport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            w.WriteString("method", "textDocument/didOpen");
+            w.WriteStartObject("params");
+            w.WriteStartObject("textDocument");
+            w.WriteString("uri", docUri);
+            w.WriteString("languageId", "awaui");
+            w.WriteNumber("version", 1);
+            w.WriteString("text", docText);
+            w.WriteEndObject();
+            w.WriteEndObject();
+            w.WriteEndObject();
+        });
+
+        using JsonDocument? diagNotif = await clientTransport.ReadMessageAsync();
+        Assert.NotNull(diagNotif);
+        Assert.Equal("textDocument/publishDiagnostics", diagNotif!.RootElement.GetProperty("method").GetString());
+        var diags = diagNotif.RootElement.GetProperty("params").GetProperty("diagnostics");
+        Assert.True(diags.GetArrayLength() > 0);
+
+        // 4. completion
+        await clientTransport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            w.WriteNumber("id", 2);
+            w.WriteString("method", "textDocument/completion");
+            w.WriteStartObject("params");
+            w.WriteStartObject("textDocument");
+            w.WriteString("uri", docUri);
+            w.WriteEndObject();
+            w.WriteStartObject("position");
+            w.WriteNumber("line", 0);
+            w.WriteNumber("character", 1);
+            w.WriteEndObject();
+            w.WriteEndObject();
+            w.WriteEndObject();
+        });
+
+        using JsonDocument? compResp = await clientTransport.ReadMessageAsync();
+        Assert.NotNull(compResp);
+        Assert.Equal(2, compResp!.RootElement.GetProperty("id").GetInt32());
+        Assert.True(compResp.RootElement.GetProperty("result").GetArrayLength() > 0);
+
+        // 5. hover
+        await clientTransport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            w.WriteNumber("id", 3);
+            w.WriteString("method", "textDocument/hover");
+            w.WriteStartObject("params");
+            w.WriteStartObject("textDocument");
+            w.WriteString("uri", docUri);
+            w.WriteEndObject();
+            w.WriteStartObject("position");
+            w.WriteNumber("line", 3);
+            w.WriteNumber("character", 2);
+            w.WriteEndObject();
+            w.WriteEndObject();
+            w.WriteEndObject();
+        });
+
+        using JsonDocument? hoverResp = await clientTransport.ReadMessageAsync();
+        Assert.NotNull(hoverResp);
+        Assert.Equal(3, hoverResp!.RootElement.GetProperty("id").GetInt32());
+        string hoverValue = hoverResp.RootElement.GetProperty("result").GetProperty("contents").GetProperty("value").GetString()!;
+        Assert.Contains("<div>", hoverValue);
+
+        // 6. shutdown + exit
+        await clientTransport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            w.WriteNumber("id", 4);
+            w.WriteString("method", "shutdown");
+            w.WriteEndObject();
+        });
+
+        using JsonDocument? shutdownResp = await clientTransport.ReadMessageAsync();
+        Assert.NotNull(shutdownResp);
+        Assert.Equal(4, shutdownResp!.RootElement.GetProperty("id").GetInt32());
+
+        await clientTransport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            w.WriteString("method", "exit");
+            w.WriteEndObject();
+        });
+
+        int exitCode = await serverTask;
+        Assert.Equal(0, exitCode);
+    }
+}

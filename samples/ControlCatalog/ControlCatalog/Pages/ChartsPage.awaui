@@ -1,0 +1,102 @@
+<div class="cat-page">
+    <div class="cat-card">
+        <div class="cat-row">
+            <text class="cat-card-title">Interactive Series &amp; Options</text>
+            <CheckBox IsChecked="@_showDesktop.Value" IsCheckedChanged="v => _showDesktop.Value = v == true">Desktop</CheckBox>
+            <CheckBox IsChecked="@_showWeb.Value" IsCheckedChanged="v => _showWeb.Value = v == true">Web</CheckBox>
+            <CheckBox IsChecked="@_showMobile.Value" IsCheckedChanged="v => _showMobile.Value = v == true">Mobile</CheckBox>
+            <CheckBox IsChecked="@_smoothLines.Value" IsCheckedChanged="v => _smoothLines.Value = v == true">Smooth lines</CheckBox>
+            <CheckBox IsChecked="@_showArea.Value" IsCheckedChanged="v => _showArea.Value = v == true">Area fill</CheckBox>
+            <Button @onclick="ToggleBarMode">Bar mode: @(_stackedBars.Value ? "Stacked" : "Grouped")</Button>
+            <Button @onclick="ToggleDonut">Pie style: @(_donutMode.Value ? "Donut" : "Pie")</Button>
+        </div>
+    </div>
+
+    <div class="cat-grid-2">
+        <div class="cat-card">
+            <text class="cat-card-title">LineChart (Monthly Active Users)</text>
+            <LineChart Title="MAU (thousands)"
+                       Series="@ActiveSeries"
+                       XLabels="@Months"
+                       Smooth="@_smoothLines.Value"
+                       Width="420"
+                       Height="250" />
+        </div>
+
+        <div class="cat-card">
+            <text class="cat-card-title">BarChart (Quarterly Releases)</text>
+            <BarChart Title="Downloads by Quarter"
+                      Series="@ActiveSeries"
+                      Categories="@Quarters"
+                      Mode="@(_stackedBars.Value ? BarChartMode.Stacked : BarChartMode.Grouped)"
+                      Width="420"
+                      Height="250" />
+        </div>
+    </div>
+
+    <div class="cat-card">
+        <div class="cat-row">
+            <text class="cat-card-title">PieChart / Donut (Platform Share)</text>
+            <Button @onclick="RotateSlices">Cycle slice weights</Button>
+        </div>
+        <PieChart Title="Runtime Distribution"
+                  Slices="@ActiveSlices"
+                  InnerRadiusRatio="@(_donutMode.Value ? 0.55f : 0f)"
+                  Width="460"
+                  Height="260" />
+    </div>
+</div>
+
+@code {
+    readonly State<bool> _showDesktop = new(true);
+    readonly State<bool> _showWeb = new(true);
+    readonly State<bool> _showMobile = new(true);
+    readonly State<bool> _smoothLines = new(true);
+    readonly State<bool> _showArea = new(true);
+    readonly State<bool> _stackedBars = new(false);
+    readonly State<bool> _donutMode = new(true);
+    readonly State<int> _sliceVariant = new(0);
+
+    static readonly string[] Months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"];
+    static readonly string[] Quarters = ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"];
+
+    IReadOnlyList<ChartSeries> ActiveSeries =>
+    [
+        new ChartSeries("Desktop", [18, 24, 29, 35, 42, 48], AwAUI.Color.FromRgb(59, 130, 246))
+        {
+            IsVisible = _showDesktop.Value,
+            ShowArea = _showArea.Value,
+            AreaOpacity = 0.18f,
+        },
+        new ChartSeries("Web", [12, 16, 22, 27, 31, 39], AwAUI.Color.FromRgb(16, 185, 129))
+        {
+            IsVisible = _showWeb.Value,
+            ShowArea = _showArea.Value,
+            AreaOpacity = 0.16f,
+        },
+        new ChartSeries("Mobile", [8, 11, 14, 19, 23, 28], AwAUI.Color.FromRgb(245, 158, 11))
+        {
+            IsVisible = _showMobile.Value,
+            ShowArea = _showArea.Value,
+            AreaOpacity = 0.15f,
+        },
+    ];
+
+    IReadOnlyList<PieSlice> ActiveSlices => (_sliceVariant.Value % 2) == 0
+        ? [
+            new PieSlice("macOS / Metal", 38, AwAUI.Color.FromRgb(59, 130, 246)),
+            new PieSlice("Windows / D3D11", 32, AwAUI.Color.FromRgb(16, 185, 129)),
+            new PieSlice("Linux / Vulkan", 18, AwAUI.Color.FromRgb(245, 158, 11)),
+            new PieSlice("WASM / WebGL2", 12, AwAUI.Color.FromRgb(168, 85, 247)),
+        ]
+        : [
+            new PieSlice("macOS / Metal", 28, AwAUI.Color.FromRgb(59, 130, 246)),
+            new PieSlice("Windows / D3D11", 40, AwAUI.Color.FromRgb(16, 185, 129)),
+            new PieSlice("Linux / Vulkan", 14, AwAUI.Color.FromRgb(245, 158, 11)),
+            new PieSlice("WASM / WebGL2", 18, AwAUI.Color.FromRgb(168, 85, 247)),
+        ];
+
+    void ToggleBarMode() => _stackedBars.Value = !_stackedBars.Value;
+    void ToggleDonut() => _donutMode.Value = !_donutMode.Value;
+    void RotateSlices() => _sliceVariant.Value++;
+}

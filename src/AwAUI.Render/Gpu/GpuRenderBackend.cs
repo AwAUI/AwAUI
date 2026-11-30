@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Numerics;
 using AwAUI.Graphics;
 using AwAUI.Render.Gpu.Atlas;
 using AwAUI.Render.Gpu.Frame;
 using AwAUI.Render.Raster;
 using AwAUI.Render.Rhi;
+using AwAUI.Scene;
 
 namespace AwAUI.Render.Gpu;
 
@@ -15,7 +18,8 @@ namespace AwAUI.Render.Gpu;
 /// <para>
 /// 线程模型：后端及其全部渲染目标只在一个线程上使用（渲染线程）。图集、字形缓存、路径掩码缓存与纹理池在渲染目标之间共享。
 /// 位图（DrawImage）上传为纹理，按（位图，内容版本）缓存，缩小用 CPU 构造的 mip 级别，与软件后端采样相同的纹素。
-/// 尚未实现：保留层（<see cref="BackendCapabilities.RetainedLayers"/>，等 Scene 合成器）、滤镜、彩色字形。
+/// 支持保留层（<see cref="BackendCapabilities.RetainedLayers"/>）：按 <see cref="LayerId"/> / 内容版本缓存离屏层纹理并按树序合成。
+/// 尚未实现：滤镜、彩色字形。
 /// </para>
 /// </summary>
 public sealed class GpuRenderBackend : RenderBackend
@@ -28,10 +32,13 @@ public sealed class GpuRenderBackend : RenderBackend
     readonly PathMaskCache _paths = new();
     readonly TexturePool _pool;
     readonly ImageTextures _images;
+    readonly GpuLayerCache _layerCache = new();
     readonly FrameGraph _graph = new();
     readonly FrameRecorder _recorder;
     readonly FrameEncoder _encoder;
     long _frame;
+    long _retainedLayerHits;
+    long _retainedLayerMisses;
     bool _disposed;
 
     /// <param name="device">GPU 设备。</param>
@@ -55,7 +62,8 @@ public sealed class GpuRenderBackend : RenderBackend
 
     public override string Name => "GPU (" + _device.Api + ")";
 
-    public override BackendCapabilities Capabilities => BackendCapabilities.Gpu | BackendCapabilities.AdvancedBlendModes;
+    public override BackendCapabilities Capabilities =>
+        BackendCapabilities.Gpu | BackendCapabilities.AdvancedBlendModes | BackendCapabilities.RetainedLayers;
 
     public GpuDevice Device => _device;
 
@@ -87,6 +95,7 @@ public sealed class GpuRenderBackend : RenderBackend
         _paths.Clear();
         _glyphs.Clear();
         _images.Clear();
+        _layerCache.Clear();
         _pool.Dispose();
         _encoder.Dispose();
     }
@@ -97,6 +106,10 @@ public sealed class GpuRenderBackend : RenderBackend
         ImageTextures = _images.Count,
         ImageTextureBytes = _images.Bytes,
         ImageTexturesCreated = _images.Builds,
+        RetainedLayers = _layerCache.Count,
+        RetainedLayerBytes = _layerCache.Bytes,
+        RetainedLayerHits = _retainedLayerHits,
+        RetainedLayerMisses = _retainedLayerMisses,
     };
 
     /// <summary>录制并编码一帧到 <paramref name="texture"/>。<paramref name="area"/> 小于整个目标时只重画该区域（目标原有内容保留）。</summary>
@@ -148,6 +161,291 @@ public sealed class GpuRenderBackend : RenderBackend
             GlyphsRasterized = _recorder.GlyphsRasterized,
         };
     }
+
+    /// <summary>使用保留层缓存合成一帧 <see cref="SceneFrame"/> 到 <paramref name="texture"/>。</summary>
+    internal GpuFrameStats RenderSceneFrame(GpuCommandList commands, SceneFrame frame, GpuTexture texture, PixelRect area, Color clear)
+    {
+        ThrowIfDisposed();
+        if (frame is null) throw new ArgumentNullException(nameof(frame));
+
+        if (NeedsSceneFallback(frame.Root, 1.0, frame.Scale, _device.Capabilities.MaxTextureSize, false))
+            return RenderFrame(commands, frame.Flatten(), texture, frame.Scale, area, clear);
+
+        _frame++;
+        var sw = Stopwatch.StartNew();
+        _atlas.BeginFrame(_frame);
+        _luts.BeginFrame(_frame);
+        _images.BeginFrame(_frame);
+
+        var full = new PixelRect(0, 0, texture.Width, texture.Height);
+        area = area.Intersect(full);
+        bool partial = area != full;
+
+        var resolved = new Dictionary<LayerId, GpuLayerCache.Entry>();
+        int pathMasks = 0, glyphs = 0;
+        long uploadBytes = 0;
+        int drawCalls = 0, renderPasses = 0, dstCopies = 0;
+
+        try
+        {
+            PrepareRetainedLayers(commands, frame.Root, frame.Scale, resolved,
+                ref pathMasks, ref glyphs, ref uploadBytes, ref drawCalls, ref renderPasses, ref dstCopies);
+
+            _graph.Reset(full);
+            var rootCtm = Matrix3x2.CreateScale((float)frame.Scale);
+            CompositeLayerNode(frame.Root, rootCtm, area, null, 1f, resolved);
+            var record = sw.Elapsed;
+
+            _encoder.Encode(commands, _graph, texture, partial ? GpuLoadAction.Load : GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images);
+            drawCalls += _encoder.DrawCalls;
+            renderPasses += _encoder.RenderPasses;
+            dstCopies += _encoder.DstCopies;
+            uploadBytes += _encoder.UploadBytes;
+
+            _atlas.EndFrame();
+            _layerCache.EndFrame(_frame);
+            _pool.ReturnAll();
+            _pool.Trim(_frame, 120);
+
+            var total = sw.Elapsed;
+            return new GpuFrameStats
+            {
+                RecordTime = record,
+                EncodeTime = total - record,
+                Instances = _graph.InstanceCount,
+                Layers = resolved.Count,
+                DrawCalls = drawCalls,
+                RenderPasses = renderPasses,
+                DstCopies = dstCopies,
+                UploadBytes = uploadBytes,
+                PathMasksRasterized = pathMasks,
+                GlyphsRasterized = glyphs,
+            };
+        }
+        catch
+        {
+            _atlas.Clear();
+            _luts.Clear();
+            _paths.Clear();
+            _images.Clear();
+            _layerCache.Clear();
+            _pool.ReturnAll();
+            throw;
+        }
+    }
+
+    void PrepareRetainedLayers(
+        GpuCommandList commands,
+        LayerNode node,
+        double accumulatedScale,
+        Dictionary<LayerId, GpuLayerCache.Entry> resolved,
+        ref int pathMasks,
+        ref int glyphs,
+        ref long uploadBytes,
+        ref int drawCalls,
+        ref int renderPasses,
+        ref int dstCopies)
+    {
+        double deviceScale = accumulatedScale * node.Props.Transform.M11;
+        var content = GetOwnContent(node);
+        if (content is not null && !content.IsEmpty)
+        {
+            var contentRect = GetOwnContentRect(node, content);
+            if (!contentRect.IsEmpty)
+            {
+                int pw = Math.Max(1, PixelLength(contentRect.Width * deviceScale));
+                int ph = Math.Max(1, PixelLength(contentRect.Height * deviceScale));
+                if (_layerCache.TryGet(node.Id, content, contentRect, deviceScale, _frame, out var cached))
+                {
+                    _retainedLayerHits++;
+                    resolved[node.Id] = cached;
+                }
+                else
+                {
+                    _retainedLayerMisses++;
+                    var layerTex = _device.CreateTexture(new GpuTextureDesc(
+                        pw, ph, GpuTextureFormat.Rgba8Unorm,
+                        GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled,
+                        "AwAUI retained layer"));
+                    var translated = BuildTranslatedList(content, -contentRect.X, -contentRect.Y);
+                    var layerFull = new PixelRect(0, 0, pw, ph);
+                    _recorder.Record(translated, _graph, layerFull, layerFull, deviceScale, _frame, null);
+                    _encoder.Encode(commands, _graph, layerTex, GpuLoadAction.Clear, Color.Transparent, _atlas, _luts, _frame, _images);
+                    pathMasks += _recorder.PathMasksRasterized;
+                    glyphs += _recorder.GlyphsRasterized;
+                    uploadBytes += _encoder.UploadBytes;
+                    drawCalls += _encoder.DrawCalls;
+                    renderPasses += _encoder.RenderPasses;
+                    dstCopies += _encoder.DstCopies;
+                    resolved[node.Id] = _layerCache.Store(node.Id, layerTex, content, contentRect, deviceScale, _frame);
+                }
+            }
+        }
+
+        for (int i = 0; i < node.Children.Count; i++)
+            PrepareRetainedLayers(commands, node.Children[i], deviceScale, resolved,
+                ref pathMasks, ref glyphs, ref uploadBytes, ref drawCalls, ref renderPasses, ref dstCopies);
+    }
+
+    void CompositeLayerNode(
+        LayerNode node,
+        in Matrix3x2 parentCtm,
+        PixelRect clipBounds,
+        GpuClipShape? roundClip,
+        float parentOpacity,
+        Dictionary<LayerId, GpuLayerCache.Entry> resolved)
+    {
+        var props = node.Props;
+        var nodeCtm = props.Transform.IsIdentity ? parentCtm : props.Transform * parentCtm;
+
+        if (node.Clip is { } clip)
+        {
+            var devRect = clip.Rect.TransformBounds(nodeCtm);
+            clipBounds = clipBounds.Intersect(PixelRect.RoundOut(devRect));
+            if (clipBounds.IsEmpty) return;
+
+            if (!clip.IsRect || !IsIntegerRect(devRect))
+            {
+                float sx = nodeCtm.M11;
+                float sy = nodeCtm.M22;
+                roundClip = new GpuClipShape
+                {
+                    Rect = new Vector4(devRect.Left, devRect.Top, devRect.Right, devRect.Bottom),
+                    RadiiX = new Vector4(clip.TopLeft.Width * sx, clip.TopRight.Width * sx, clip.BottomRight.Width * sx, clip.BottomLeft.Width * sx),
+                    RadiiY = new Vector4(clip.TopLeft.Height * sy, clip.TopRight.Height * sy, clip.BottomRight.Height * sy, clip.BottomLeft.Height * sy),
+                    Flags = Vector4.Zero,
+                };
+            }
+        }
+
+        float opacity = parentOpacity * ClampOpacity(props.Opacity);
+        if (opacity <= 0f) return;
+
+        var scroll = props.ScrollOffset;
+        var contentCtm = (scroll.X != 0 || scroll.Y != 0)
+            ? Matrix3x2.CreateTranslation(-scroll.X, -scroll.Y) * nodeCtm
+            : nodeCtm;
+
+        if (resolved.TryGetValue(node.Id, out var entry))
+        {
+            var topLeft = entry.ContentRect.TopLeft.Transform(contentCtm);
+            int destX = (int)Math.Round(topLeft.X);
+            int destY = (int)Math.Round(topLeft.Y);
+            var layerRect = new PixelRect(destX, destY, entry.Texture.Width, entry.Texture.Height);
+            var drawBounds = layerRect.Intersect(clipBounds);
+            if (!drawBounds.IsEmpty)
+            {
+                int clipSlot = roundClip is { } rc ? _graph.AddClipShape(rc) + 1 : 0;
+                int index = _graph.Add(new GpuQuadInstance
+                {
+                    Bounds = new Vector4(drawBounds.X, drawBounds.Y, drawBounds.Right, drawBounds.Bottom),
+                    Color = new Vector4(opacity, 0, 0, 0),
+                    Texture = new Vector4(-layerRect.X, -layerRect.Y, 0, 0),
+                    Clip = new Vector4(0, 0, 0, clipSlot),
+                    Kinds = new QuadKinds { Shape = QuadShape.Layer },
+                });
+                var ft = new FrameTarget(layerRect, entry.Texture) { Retained = true };
+                _graph.Main.Ops.Add(new FrameOp
+                {
+                    Kind = FrameOpKind.Draw,
+                    First = index,
+                    Count = 1,
+                    Coverage = ft,
+                    Blend = GpuBlendState.PremultipliedOver,
+                });
+            }
+        }
+
+        for (int i = 0; i < node.Children.Count; i++)
+            CompositeLayerNode(node.Children[i], contentCtm, clipBounds, roundClip, opacity, resolved);
+    }
+
+    static bool NeedsSceneFallback(LayerNode node, double accumulatedScale, double frameScale, int maxTextureSize, bool hasRoundClip)
+    {
+        var transform = node.Props.Transform;
+        if (!transform.IsScaleTranslate()) return true;
+
+        float scaleX = transform.M11;
+        float scaleY = transform.M22;
+        if (float.IsNaN(scaleX) || float.IsInfinity(scaleX) || float.IsNaN(scaleY) || float.IsInfinity(scaleY)
+            || float.IsNaN(transform.M31) || float.IsInfinity(transform.M31)
+            || float.IsNaN(transform.M32) || float.IsInfinity(transform.M32))
+            return true;
+        if (!(scaleX > 0) || scaleX != scaleY) return true;
+
+        if (node is BackdropLayer) return true;
+        if (node is SurfaceLayer surface && surface.Surface is not null) return true;
+        if (node is EffectLayer effect && (effect.Filter is not null || effect.BlendMode != BlendMode.SrcOver || effect.Mask is not null))
+            return true;
+        if (ClampOpacity(node.Props.Opacity) < 1f && node.Children.Count > 0) return true;
+
+        if (node.Clip is { IsRect: false })
+        {
+            if (hasRoundClip) return true;
+            hasRoundClip = true;
+        }
+
+        double deviceScale = accumulatedScale * scaleX;
+        var content = GetOwnContent(node);
+        if (content is not null && !content.IsEmpty)
+        {
+            var contentRect = GetOwnContentRect(node, content);
+            if (!contentRect.IsEmpty)
+            {
+                int pw = PixelLength(contentRect.Width * frameScale * deviceScale);
+                int ph = PixelLength(contentRect.Height * frameScale * deviceScale);
+                if (pw > maxTextureSize || ph > maxTextureSize) return true;
+            }
+        }
+
+        for (int i = 0; i < node.Children.Count; i++)
+            if (NeedsSceneFallback(node.Children[i], deviceScale, frameScale, maxTextureSize, hasRoundClip))
+                return true;
+
+        return false;
+    }
+
+    static DisplayList? GetOwnContent(LayerNode node) =>
+        node switch
+        {
+            ContentLayer content => content.Content,
+            SurfaceLayer surface => surface.Fallback,
+            _ => null,
+        };
+
+    static Rect GetOwnContentRect(LayerNode node, DisplayList content)
+    {
+        var contentBounds = content.Bounds;
+        if (contentBounds.IsEmpty || !contentBounds.IsFinite) return node.Bounds;
+        return node.Bounds.Union(contentBounds);
+    }
+
+    static DisplayList BuildTranslatedList(DisplayList content, float dx, float dy)
+    {
+        if (dx == 0 && dy == 0) return content;
+        using var context = new DrawingContext();
+        context.Translate(dx, dy);
+        context.DrawDisplayList(content);
+        return context.Finish();
+    }
+
+    static int PixelLength(double value)
+    {
+        if (!(value > 0)) return 0;
+        if (value >= int.MaxValue) return int.MaxValue;
+        return (int)Math.Ceiling(value);
+    }
+
+    static float ClampOpacity(float value)
+    {
+        if (float.IsNaN(value)) return 1f;
+        if (value <= 0f) return 0f;
+        return value >= 1f ? 1f : value;
+    }
+
+    static bool IsIntegerRect(in Rect r) =>
+        r.Left == Math.Floor(r.Left) && r.Top == Math.Floor(r.Top)
+        && r.Right == Math.Floor(r.Right) && r.Bottom == Math.Floor(r.Bottom);
 
     void ThrowIfDisposed()
     {
@@ -220,4 +518,16 @@ public readonly struct GpuBackendStatistics
 
     /// <summary>累计新建的位图纹理数（命中缓存时不增加）。</summary>
     public long ImageTexturesCreated { get; init; }
+
+    /// <summary>缓存中的保留层纹理数。</summary>
+    public int RetainedLayers { get; init; }
+
+    /// <summary>保留层纹理占用的显存字节数。</summary>
+    public long RetainedLayerBytes { get; init; }
+
+    /// <summary>保留层缓存累计命中次数。</summary>
+    public long RetainedLayerHits { get; init; }
+
+    /// <summary>保留层缓存累计未命中（光栅化）次数。</summary>
+    public long RetainedLayerMisses { get; init; }
 }

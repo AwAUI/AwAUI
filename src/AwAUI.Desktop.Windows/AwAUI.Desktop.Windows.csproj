@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Windows 桌面平台元包（design/26 §2.2 方案 A）：
+    聚合平台中立的 AwAUI.Desktop、Win32 窗口后端与 D3D11 GPU 后端，并在模块加载时注册工厂。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Desktop.Windows</RootNamespace>
+    <Description>AwAUI desktop Windows backend package: Win32 windowing and Direct3D 11 GPU renderer.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AwAUI.Desktop/AwAUI.Desktop.csproj" />
+    <ProjectReference Include="../Windows/AwAUI.Win32/AwAUI.Win32.csproj" />
+    <ProjectReference Include="../Rhi/AwAUI.Rhi.D3D11/AwAUI.Rhi.D3D11.csproj" />
+  </ItemGroup>
+</Project>

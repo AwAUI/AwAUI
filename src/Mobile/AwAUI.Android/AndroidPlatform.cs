@@ -1,0 +1,380 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using Android.App;
+using Android.Content;
+using Android.Content.Res;
+using Android.Hardware.Display;
+using Android.OS;
+using Android.Provider;
+using Android.Runtime;
+using Android.Util;
+using Android.Views;
+using AwAUI.Platform;
+using AwAUI.Threading;
+using Clipboard = AwAUI.Platform.Clipboard;
+using Screen = AwAUI.Platform.Screen;
+
+namespace AwAUI.Android;
+
+/// <summary>
+/// Android 平台后端（design/24 §2）。单 Activity 单窗口模型；主线程调度由 <see cref="Looper.MainLooper"/> 驱动。
+/// </summary>
+public sealed class AndroidPlatform : PlatformBackend, IDisposable
+{
+    readonly Activity _activity;
+    readonly AndroidDispatcher _dispatcher;
+    readonly AndroidScreens _screens;
+    readonly AndroidClipboard _clipboard;
+    readonly AndroidPlatformSettings _settings;
+    readonly AndroidAppearancePreference _appearance;
+    readonly AndroidReducedMotionPreference _reducedMotion;
+    AndroidWindow? _window;
+    bool _disposed;
+
+    public AndroidPlatform(Activity activity)
+    {
+        _activity = activity ?? throw new ArgumentNullException(nameof(activity));
+        _dispatcher = new AndroidDispatcher();
+        _screens = new AndroidScreens(activity);
+        _clipboard = new AndroidClipboard(activity);
+        _settings = new AndroidPlatformSettings(activity);
+        _appearance = new AndroidAppearancePreference(activity);
+        _reducedMotion = new AndroidReducedMotionPreference(activity);
+    }
+
+    /// <summary>关联的宿主 <see cref="Activity"/>。</summary>
+    public Activity Activity => _activity;
+
+    public override string Name => "Android";
+    public override IDispatcher Dispatcher => _dispatcher;
+    public override Clipboard? Clipboard => _clipboard;
+    public override Screens? Screens => _screens;
+
+    public override T? GetService<T>() where T : class
+    {
+        if (typeof(T) == typeof(Clipboard)) return _clipboard as T;
+        if (typeof(T) == typeof(Screens)) return _screens as T;
+        if (typeof(T) == typeof(PlatformSettings)) return _settings as T;
+        if (typeof(T) == typeof(IAppearancePreference)) return _appearance as T;
+        if (typeof(T) == typeof(IReducedMotionPreference)) return _reducedMotion as T;
+        return null;
+    }
+
+    public override WindowImpl CreateWindow(WindowOptions options)
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(AndroidPlatform));
+        if (_window is not null)
+            throw new InvalidOperationException("Android backend supports only a single root window per Activity.");
+        _window = new AndroidWindow(this, _activity, options ?? new WindowOptions());
+        return _window;
+    }
+
+    /// <summary>Android 主消息循环由系统 Looper 托管，此方法为空操作。</summary>
+    public override void Run() { }
+
+    public override void Exit()
+    {
+        if (!_activity.IsFinishing)
+            _activity.Finish();
+    }
+
+    internal AndroidAppearancePreference Appearance => _appearance;
+    internal AndroidReducedMotionPreference ReducedMotion => _reducedMotion;
+
+    internal void OnConfigurationChanged(Configuration newConfig)
+    {
+        _screens.Refresh();
+        _appearance.UpdateFromConfiguration(newConfig);
+        _reducedMotion.Refresh();
+        _settings.NotifyChanged();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _window?.Dispose();
+        _window = null;
+        _screens.Dispose();
+        _reducedMotion.Dispose();
+    }
+}
+
+/// <summary>基于 <see cref="Looper.MainLooper"/> 的主线程调度器。</summary>
+public sealed class AndroidDispatcher : IDispatcher
+{
+    readonly Looper _mainLooper;
+    readonly Handler _handler;
+
+    public AndroidDispatcher()
+    {
+        _mainLooper = Looper.MainLooper ?? throw new InvalidOperationException("Main looper is unavailable.");
+        _handler = new Handler(_mainLooper);
+    }
+
+    public bool CheckAccess() => Looper.MyLooper() == _mainLooper;
+
+    public void Post(Action action)
+    {
+        if (action is null) throw new ArgumentNullException(nameof(action));
+        _handler.Post(action);
+    }
+}
+
+/// <summary>Android 显示器集合（<see cref="DisplayManager"/>）。</summary>
+public sealed class AndroidScreens : Screens, IDisposable
+{
+    readonly Activity _activity;
+    readonly DisplayManager? _displayManager;
+    readonly DisplayListener? _listener;
+    IReadOnlyList<Screen> _all;
+    Screen _primary;
+
+    public AndroidScreens(Activity activity)
+    {
+        _activity = activity;
+        _displayManager = activity.GetSystemService(Context.DisplayService) as DisplayManager;
+        (_all, _primary) = QueryScreens();
+        if (_displayManager is not null)
+        {
+            _listener = new DisplayListener(this);
+            _displayManager.RegisterDisplayListener(_listener, new Handler(Looper.MainLooper!));
+        }
+    }
+
+    public override IReadOnlyList<Screen> All => _all;
+    public override Screen Primary => _primary;
+
+    internal void Refresh()
+    {
+        (_all, _primary) = QueryScreens();
+        OnChanged();
+    }
+
+    (IReadOnlyList<Screen> All, Screen Primary) QueryScreens()
+    {
+        var metrics = _activity.Resources?.DisplayMetrics;
+        double density = AndroidInputMapping.NormalizeScale(metrics?.Density ?? 1.0);
+        var list = new List<Screen>();
+
+        var displays = _displayManager?.GetDisplays();
+        if (displays is { Length: > 0 })
+        {
+            for (int i = 0; i < displays.Length; i++)
+            {
+                var d = displays[i];
+                if (d is null) continue;
+                var screen = CreateScreenFromDisplay(d, density, isPrimary: d.DisplayId == Display.DefaultDisplay);
+                list.Add(screen);
+            }
+        }
+
+        if (list.Count == 0)
+        {
+            float w = (float)((metrics?.WidthPixels ?? 1080) / density);
+            float h = (float)((metrics?.HeightPixels ?? 1920) / density);
+            var bounds = new Rect(0, 0, w, h);
+            list.Add(new Screen("Default", bounds, bounds, density, isPrimary: true));
+        }
+
+        var primary = list[0];
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list[i].IsPrimary)
+            {
+                primary = list[i];
+                break;
+            }
+        }
+
+        return (list, primary);
+    }
+
+    Screen CreateScreenFromDisplay(Display display, double fallbackDensity, bool isPrimary)
+    {
+        double scale = fallbackDensity;
+        double widthPx;
+        double heightPx;
+
+        if (OperatingSystem.IsAndroidVersionAtLeast(30) && isPrimary && _activity.WindowManager?.CurrentWindowMetrics is { } wm)
+        {
+            var b = wm.Bounds;
+            widthPx = b.Width();
+            heightPx = b.Height();
+        }
+        else
+        {
+            var dm = new DisplayMetrics();
+#pragma warning disable CA1422 // API < 30 回退
+            display.GetRealMetrics(dm);
+#pragma warning restore CA1422
+            widthPx = dm.WidthPixels;
+            heightPx = dm.HeightPixels;
+            scale = AndroidInputMapping.NormalizeScale(dm.Density);
+        }
+
+        var bounds = new Rect(0, 0, (float)(widthPx / scale), (float)(heightPx / scale));
+        return new Screen(display.Name ?? "Display", bounds, bounds, scale, isPrimary);
+    }
+
+    public void Dispose()
+    {
+        if (_displayManager is not null && _listener is not null)
+            _displayManager.UnregisterDisplayListener(_listener);
+        _listener?.Dispose();
+    }
+
+    sealed class DisplayListener : Java.Lang.Object, DisplayManager.IDisplayListener
+    {
+        readonly AndroidScreens _owner;
+        public DisplayListener(AndroidScreens owner) => _owner = owner;
+        public void OnDisplayAdded(int displayId) => _owner.Refresh();
+        public void OnDisplayChanged(int displayId) => _owner.Refresh();
+        public void OnDisplayRemoved(int displayId) => _owner.Refresh();
+    }
+}
+
+/// <summary>Android 系统剪贴板（<see cref="ClipboardManager"/>）。</summary>
+public sealed class AndroidClipboard : Clipboard
+{
+    readonly ClipboardManager? _manager;
+
+    public AndroidClipboard(Context context)
+    {
+        _manager = context.GetSystemService(Context.ClipboardService) as ClipboardManager;
+    }
+
+    public override Task<string?> GetTextAsync()
+    {
+        if (_manager is null || !_manager.HasPrimaryClip)
+            return Task.FromResult<string?>(null);
+        try
+        {
+            var clip = _manager.PrimaryClip;
+            if (clip is null || clip.ItemCount == 0) return Task.FromResult<string?>(null);
+            var text = clip.GetItemAt(0)?.Text;
+            return Task.FromResult(text is null ? null : LimitLength(text));
+        }
+        catch (Java.Lang.SecurityException)
+        {
+            return Task.FromResult<string?>(null);
+        }
+    }
+
+    public override Task<bool> SetTextAsync(string text)
+    {
+        if (text is null) throw new ArgumentNullException(nameof(text));
+        if (_manager is null) return Task.FromResult(false);
+        try
+        {
+            var limited = LimitLength(text);
+            var clip = ClipData.NewPlainText("AwAUI", limited);
+            _manager.PrimaryClip = clip;
+            return Task.FromResult(true);
+        }
+        catch (Java.Lang.SecurityException)
+        {
+            return Task.FromResult(false);
+        }
+    }
+
+    public override Task<bool> SetHtmlAsync(string html)
+    {
+        if (html is null) throw new ArgumentNullException(nameof(html));
+        if (_manager is null) return Task.FromResult(false);
+        try
+        {
+            var limited = LimitLength(html);
+            var clip = ClipData.NewHtmlText("AwAUI", limited, limited);
+            _manager.PrimaryClip = clip;
+            return Task.FromResult(true);
+        }
+        catch (Java.Lang.SecurityException)
+        {
+            return Task.FromResult(false);
+        }
+    }
+}
+
+/// <summary>Android 平台系统设置（双击阈值等）。</summary>
+public sealed class AndroidPlatformSettings : PlatformSettings
+{
+    readonly int _touchSlop;
+
+    public AndroidPlatformSettings(Context context)
+    {
+        var vc = ViewConfiguration.Get(context);
+        double density = AndroidInputMapping.NormalizeScale(context.Resources?.DisplayMetrics?.Density ?? 1.0);
+        _touchSlop = vc is not null ? (int)Math.Ceiling(vc.ScaledTouchSlop / density) : 16;
+    }
+
+    public override double TouchDoubleClickDistance => Math.Max(16, _touchSlop);
+
+    internal void NotifyChanged() => OnChanged();
+}
+
+/// <summary>Android 深色模式偏好（<see cref="Configuration.UiMode"/>）。</summary>
+public sealed class AndroidAppearancePreference : IAppearancePreference
+{
+    bool _prefersDark;
+
+    public AndroidAppearancePreference(Context context)
+    {
+        _prefersDark = IsDark(context.Resources?.Configuration);
+    }
+
+    public bool PrefersDark => _prefersDark;
+    public event Action<bool>? PrefersDarkChanged;
+
+    internal void UpdateFromConfiguration(Configuration? config)
+    {
+        bool dark = IsDark(config);
+        if (dark == _prefersDark) return;
+        _prefersDark = dark;
+        PrefersDarkChanged?.Invoke(dark);
+    }
+
+    static bool IsDark(Configuration? config) =>
+        config is not null && (config.UiMode & UiMode.NightMask) == UiMode.NightYes;
+}
+
+/// <summary>Android 减少动态效果偏好（<c>Settings.Global.AnimatorDurationScale == 0</c>）。</summary>
+public sealed class AndroidReducedMotionPreference : IReducedMotionPreference, IDisposable
+{
+    readonly ContentResolver? _resolver;
+    bool _prefersReducedMotion;
+
+    public AndroidReducedMotionPreference(Context context)
+    {
+        _resolver = context.ContentResolver;
+        _prefersReducedMotion = Query();
+    }
+
+    public bool PrefersReducedMotion => _prefersReducedMotion;
+    public event Action<bool>? PrefersReducedMotionChanged;
+
+    internal void Refresh()
+    {
+        bool next = Query();
+        if (next == _prefersReducedMotion) return;
+        _prefersReducedMotion = next;
+        PrefersReducedMotionChanged?.Invoke(next);
+    }
+
+    bool Query()
+    {
+        if (_resolver is null) return false;
+        try
+        {
+            float scale = Settings.Global.GetFloat(_resolver, Settings.Global.AnimatorDurationScale, 1f);
+            return scale <= 0f;
+        }
+        catch (Java.Lang.SecurityException)
+        {
+            return false;
+        }
+    }
+
+    public void Dispose() { }
+}

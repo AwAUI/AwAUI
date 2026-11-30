@@ -1,0 +1,156 @@
+using System;
+using System.Collections.Generic;
+using AwAUI.Graphics;
+using AwAUI.Render.Rhi;
+using AwAUI.Scene;
+
+namespace AwAUI.Render.Gpu.Frame;
+
+/// <summary>
+/// GPU 保留层离屏纹理缓存（design/18「保留层」）：按 <see cref="LayerId"/> 缓存每层的离屏纹理，
+/// 校验 <see cref="DisplayList"/> 引用、内容哈希（<see cref="DisplayList.ContentHash"/>）、内容边界与设备缩放；
+/// 超出显存预算或长时间未使用的层按 LRU 淘汰，并在安全帧间隔（<see cref="RetiredDelayFrames"/>）后释放纹理。
+/// </summary>
+internal sealed class GpuLayerCache : IDisposable
+{
+    /// <summary>保留层缓存的默认显存预算（128 MB）。</summary>
+    public const long DefaultBudgetBytes = 128L << 20;
+
+    /// <summary>未访问帧数超过此值时自动淘汰。</summary>
+    public const long MaxAgeFrames = 120;
+
+    /// <summary>纹理替换/淘汰后延迟释放的帧数（覆盖 MaxFramesInFlight）。</summary>
+    const long RetiredDelayFrames = 4;
+
+    public sealed class Entry
+    {
+        public GpuTexture Texture = null!;
+        public DisplayList Content = DisplayList.Empty;
+        public ulong ContentHash;
+        public Rect ContentRect;
+        public double Scale;
+        public long LastUsedFrame;
+        public long ByteSize;
+    }
+
+    readonly Dictionary<LayerId, Entry> _entries = new();
+    readonly List<(GpuTexture Texture, long RetiredFrame)> _retired = new();
+    long _totalBytes;
+
+    public GpuLayerCache(long budgetBytes = DefaultBudgetBytes)
+    {
+        BudgetBytes = budgetBytes > 0 ? budgetBytes : DefaultBudgetBytes;
+    }
+
+    public long BudgetBytes { get; }
+    public int Count => _entries.Count;
+    public long Bytes => _totalBytes;
+
+    public bool TryGet(LayerId id, DisplayList content, Rect contentRect, double scale, long frame, out Entry entry)
+    {
+        if (_entries.TryGetValue(id, out var cached)
+            && ReferenceEquals(cached.Content, content)
+            && cached.ContentHash == content.ContentHash
+            && cached.ContentRect == contentRect
+            && cached.Scale == scale)
+        {
+            cached.LastUsedFrame = frame;
+            entry = cached;
+            return true;
+        }
+        entry = null!;
+        return false;
+    }
+
+    public Entry Store(LayerId id, GpuTexture texture, DisplayList content, Rect contentRect, double scale, long frame)
+    {
+        if (_entries.TryGetValue(id, out var existing))
+        {
+            _totalBytes -= existing.ByteSize;
+            _retired.Add((existing.Texture, frame));
+            _entries.Remove(id);
+        }
+
+        long bytes = (long)texture.Width * texture.Height * GpuTexture.BytesPerPixel(texture.Format);
+        var entry = new Entry
+        {
+            Texture = texture,
+            Content = content,
+            ContentHash = content.ContentHash,
+            ContentRect = contentRect,
+            Scale = scale,
+            LastUsedFrame = frame,
+            ByteSize = bytes,
+        };
+        _entries[id] = entry;
+        _totalBytes += bytes;
+        return entry;
+    }
+
+    public void EndFrame(long frame)
+    {
+        for (int i = _retired.Count - 1; i >= 0; i--)
+        {
+            if (frame - _retired[i].RetiredFrame >= RetiredDelayFrames)
+            {
+                _retired[i].Texture.Dispose();
+                _retired.RemoveAt(i);
+            }
+        }
+
+        List<LayerId>? expired = null;
+        foreach (var pair in _entries)
+        {
+            if (frame - pair.Value.LastUsedFrame > MaxAgeFrames)
+                (expired ??= new List<LayerId>()).Add(pair.Key);
+        }
+        if (expired is not null)
+        {
+            for (int i = 0; i < expired.Count; i++)
+                Evict(expired[i], frame);
+        }
+
+        while (_totalBytes > BudgetBytes && _entries.Count > 0)
+        {
+            LayerId oldestId = default;
+            long oldestFrame = long.MaxValue;
+            bool found = false;
+            foreach (var pair in _entries)
+            {
+                if (pair.Value.LastUsedFrame >= frame) continue;
+                if (!found || pair.Value.LastUsedFrame < oldestFrame)
+                {
+                    oldestId = pair.Key;
+                    oldestFrame = pair.Value.LastUsedFrame;
+                    found = true;
+                }
+            }
+            if (!found) break;
+            Evict(oldestId, frame);
+        }
+    }
+
+    void Evict(LayerId id, long frame)
+    {
+        if (!_entries.TryGetValue(id, out var entry)) return;
+        _totalBytes -= entry.ByteSize;
+        _entries.Remove(id);
+        if (frame - entry.LastUsedFrame >= RetiredDelayFrames)
+            entry.Texture.Dispose();
+        else
+            _retired.Add((entry.Texture, frame));
+    }
+
+    public void Clear()
+    {
+        foreach (var entry in _entries.Values)
+            entry.Texture.Dispose();
+        _entries.Clear();
+        for (int i = 0; i < _retired.Count; i++)
+            _retired[i].Texture.Dispose();
+        _retired.Clear();
+        _totalBytes = 0;
+    }
+
+    public void Dispose() => Clear();
+}

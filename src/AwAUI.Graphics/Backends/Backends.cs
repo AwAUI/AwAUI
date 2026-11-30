@@ -245,5 +245,8 @@ public abstract class RenderTarget : IDisposable
     /// <summary>回读像素（截图、黄金图像测试）。</summary>
     public abstract void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format);
 
+    /// <summary>查询目标的可选能力（例如 <c>SceneRenderTarget</c> 保留层提交）。不支持时返回 null。</summary>
+    public virtual T? GetFeature<T>() where T : class => this as T;
+
     public virtual void Dispose() { }
 }

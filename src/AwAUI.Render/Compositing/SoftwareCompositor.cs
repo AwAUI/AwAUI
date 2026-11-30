@@ -133,30 +133,46 @@ public sealed class SoftwareCompositor : IDisposable
 
     /// <summary>
     /// 合成一帧到 <paramref name="target"/>。目标尺寸应与 <see cref="SceneFrame.ViewportSize"/> 一致（不一致时只画到交集）。
-    /// 第一版总是重画整个目标，损伤区域仅用于诊断与后端选择。
     /// </summary>
-    public CompositorFrameStats Composite(SceneFrame frame, Bitmap target, Color? clearColor = null)
+    public CompositorFrameStats Composite(SceneFrame frame, Bitmap target, Color? clearColor = null) =>
+        Composite(frame, target, new RenderOptions(clearColor ?? Color.Transparent));
+
+    /// <summary>
+    /// 按 <paramref name="options"/>（清屏色与可选的受损区域裁剪）合成一帧到 <paramref name="target"/>。
+    /// 传入 <see cref="RenderOptions.Damage"/> 时只更新受损矩形内的像素，其余区域保留已有内容。
+    /// </summary>
+    public CompositorFrameStats Composite(SceneFrame frame, Bitmap target, in RenderOptions options)
     {
         if (frame is null) throw new ArgumentNullException(nameof(frame));
         if (target is null) throw new ArgumentNullException(nameof(target));
 
         ResetFrameCounters();
+        if (target.Size.IsEmpty) return CreateStats();
+
+        PixelRect? clip = null;
+        if (options.Damage is { } d)
+        {
+            var bounded = d.Intersect(new PixelRect(0, 0, target.Width, target.Height));
+            if (bounded.IsEmpty) return CreateStats();
+            clip = bounded;
+        }
+
         _frameSerial++;
         _targetFormat = target.Format;
         _viewportPixels = (long)frame.ViewportSize.Width * frame.ViewportSize.Height;
         _tilesRemaining = Math.Max(0, _options.MaxTilesPerFrame);
 
-        var clear = clearColor ?? Color.Transparent;
+        var clear = options.ClearColor;
 
         if (NeedsFallback(frame.Root, 1.0, frame.Scale))
         {
             _usedFallback = true;
-            RenderFlattened(frame, target, clear);
+            RenderFlattened(frame, target, clear, clip);
             return CreateStats();
         }
 
-        target.Clear(clear);
-        if (target.Size.IsEmpty) return CreateStats();
+        if (clip is { } c) ClearRect(target, c, clear);
+        else target.Clear(clear);
 
         var root = RenderGroup(frame.Root, frame.Scale * frame.Root.Props.Transform.M11, 0);
         if (root is not null)
@@ -164,7 +180,7 @@ public sealed class SoftwareCompositor : IDisposable
             var placed = root.Extent.TopLeft.Transform(frame.Root.Props.Transform);
             int destX = (int)Math.Round(placed.X * frame.Scale);
             int destY = (int)Math.Round(placed.Y * frame.Scale);
-            Blit(target, root.Bitmap, destX, destY, ClampOpacity(frame.Root.Props.Opacity), null);
+            Blit(target, root.Bitmap, destX, destY, ClampOpacity(frame.Root.Props.Opacity), clip);
             root.Bitmap.Dispose();
         }
 
@@ -690,14 +706,68 @@ public sealed class SoftwareCompositor : IDisposable
         return false;
     }
 
-    void RenderFlattened(SceneFrame frame, Bitmap target, Color clearColor)
+    void RenderFlattened(SceneFrame frame, Bitmap target, Color clearColor, PixelRect? clip)
     {
         if (target.Size.IsEmpty) return;
 
         var list = SceneFlattener.Flatten(frame.Root);
         using var rendered = (BitmapRenderTarget)_backend.CreateOffscreenTarget(target.Size, frame.Scale);
         rendered.Render(list, new RenderOptions(clearColor));
-        rendered.Bitmap.CopyTo(target);
+        if (clip is null)
+        {
+            rendered.Bitmap.CopyTo(target);
+            return;
+        }
+
+        var area = clip.Value.Intersect(new PixelRect(0, 0, target.Width, target.Height));
+        if (area.IsEmpty) return;
+        int srcRed = rendered.Bitmap.Format == PixelFormat.Bgra8888 ? 2 : 0;
+        int dstRed = target.Format == PixelFormat.Bgra8888 ? 2 : 0;
+        for (int y = area.Y; y < area.Bottom; y++)
+        {
+            var from = rendered.Bitmap.GetRow(y).Slice(area.X * 4, area.Width * 4);
+            var to = target.GetRow(y).Slice(area.X * 4, area.Width * 4);
+            if (srcRed == dstRed)
+            {
+                from.CopyTo(to);
+            }
+            else
+            {
+                for (int i = 0; i < from.Length; i += 4)
+                {
+                    to[i + dstRed] = from[i + srcRed];
+                    to[i + 1] = from[i + 1];
+                    to[i + 2 - dstRed] = from[i + 2 - srcRed];
+                    to[i + 3] = from[i + 3];
+                }
+            }
+        }
+        target.Invalidate();
+    }
+
+    static void ClearRect(Bitmap target, PixelRect rect, Color color)
+    {
+        var area = rect.Intersect(new PixelRect(0, 0, target.Width, target.Height));
+        if (area.IsEmpty) return;
+        byte a = ToByte(color.A);
+        byte r = ToByte(color.R * color.A);
+        byte g = ToByte(color.G * color.A);
+        byte b = ToByte(color.B * color.A);
+        bool bgra = target.Format == PixelFormat.Bgra8888;
+        byte c0 = bgra ? b : r;
+        byte c2 = bgra ? r : b;
+        for (int y = area.Y; y < area.Bottom; y++)
+        {
+            var row = target.GetRow(y).Slice(area.X * 4, area.Width * 4);
+            for (int i = 0; i < row.Length; i += 4)
+            {
+                row[i] = c0;
+                row[i + 1] = g;
+                row[i + 2] = c2;
+                row[i + 3] = a;
+            }
+        }
+        target.Invalidate();
     }
 
     // ---------------------------------------------------------------- 位块合成

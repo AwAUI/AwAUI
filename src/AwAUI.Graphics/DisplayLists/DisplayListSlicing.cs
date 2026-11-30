@@ -61,4 +61,101 @@ public static class DisplayListSlicing
         for (int i = 0; i < resources.Length; i++) resources[i] = list.Resources[i];
         return new DisplayList(commands, resources, list.Bounds, kept, list.HasBackdrop);
     }
+
+    /// <summary>
+    /// 从单个 <c>[startByte, endByte)</c> 命令字节区间切片物化出一份 <see cref="DisplayList"/>。
+    /// 区间必须落在命令边界上；资源表沿用原列表。
+    /// </summary>
+    public static DisplayList Slice(DisplayList list, int startByte, int endByte, Rect? bounds = null)
+    {
+        ReadOnlySpan<CommandInterval> single = stackalloc CommandInterval[1] { new CommandInterval(startByte, endByte) };
+        return Slice(list, single, bounds);
+    }
+
+    /// <summary>
+    /// 从一个或多个 <c>[startByte, endByte)</c> 命令字节区间按顺序拼接物化出一份 <see cref="DisplayList"/>。
+    /// 每个区间必须落在命令边界上；资源表沿用原列表。
+    /// </summary>
+    public static DisplayList Slice(DisplayList list, ReadOnlySpan<CommandInterval> intervals, Rect? bounds = null)
+    {
+        if (list is null) throw new ArgumentNullException(nameof(list));
+        if (intervals.IsEmpty) return DisplayList.Empty;
+
+        var bytes = list.CommandBytes;
+        int totalBytes = 0;
+        for (int i = 0; i < intervals.Length; i++)
+        {
+            var iv = intervals[i];
+            if (iv.StartByte < 0 || iv.EndByte < iv.StartByte || iv.EndByte > bytes.Length)
+                throw new ArgumentOutOfRangeException(nameof(intervals), $"Invalid command interval [{iv.StartByte}, {iv.EndByte}) for length {bytes.Length}.");
+            totalBytes += iv.Length;
+        }
+
+        if (totalBytes == 0) return DisplayList.Empty;
+        if (intervals.Length == 1 && intervals[0].StartByte == 0 && intervals[0].EndByte == bytes.Length && bounds is null)
+            return list;
+
+        var commands = new byte[totalBytes];
+        int dstOffset = 0;
+        int commandCount = 0;
+        bool hasBackdrop = false;
+
+        for (int i = 0; i < intervals.Length; i++)
+        {
+            var iv = intervals[i];
+            int len = iv.Length;
+            if (len == 0) continue;
+
+            var slice = bytes.Slice(iv.StartByte, len);
+            slice.CopyTo(commands.AsSpan(dstOffset));
+            dstOffset += len;
+
+            int pos = 0;
+            while (pos + 4 <= slice.Length)
+            {
+                var header = MemoryMarshal.Read<CommandHeader>(slice.Slice(pos));
+                int size = header.Size4 * 4;
+                if (size < 4 || pos + size > slice.Length)
+                    throw new InvalidOperationException($"Corrupt command interval [{iv.StartByte}, {iv.EndByte}) at relative offset {pos}.");
+
+                if (header.Op == DrawOp.DrawBackdrop)
+                {
+                    hasBackdrop = true;
+                }
+                else if (header.Op == DrawOp.DrawDisplayList && size >= 4 + 4)
+                {
+                    var cmd = MemoryMarshal.Read<DrawDisplayListCmd>(slice.Slice(pos + 4));
+                    if ((uint)cmd.DisplayListRef < (uint)list.Resources.Count &&
+                        list.Resources[cmd.DisplayListRef] is DisplayList child && child.HasBackdrop)
+                    {
+                        hasBackdrop = true;
+                    }
+                }
+
+                pos += size;
+                commandCount++;
+            }
+
+            if (pos != slice.Length)
+                throw new InvalidOperationException($"Incomplete command in interval [{iv.StartByte}, {iv.EndByte}).");
+        }
+
+        var resources = new object[list.Resources.Count];
+        for (int i = 0; i < resources.Length; i++) resources[i] = list.Resources[i];
+        return new DisplayList(commands, resources, bounds ?? list.Bounds, commandCount, hasBackdrop);
+    }
+}
+
+/// <summary>表示 <see cref="DisplayList.CommandBytes"/> 中的一个半开字节区间 <c>[StartByte, EndByte)</c>。</summary>
+public readonly struct CommandInterval
+{
+    public CommandInterval(int startByte, int endByte)
+    {
+        StartByte = startByte;
+        EndByte = endByte;
+    }
+
+    public int StartByte { get; }
+    public int EndByte { get; }
+    public int Length => EndByte - StartByte;
 }

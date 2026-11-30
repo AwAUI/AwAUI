@@ -3,6 +3,7 @@
     在真实 X 服务器（Xvfb 或桌面会话）上运行的手写 Xlib / XTest 冒烟测试（不在 macOS / Windows 上运行）。
     引用 src/Linux/AwAUI.X11；任何检查失败以非零退出码结束，没有 DISPLAY 时退出码 2。
   -->
+  <Import Project="$(RepoRoot)src/AwAUI.Desktop/buildTransitive/AwAUI.Desktop.props" />
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -19,6 +20,7 @@
       组装真实的宿主，覆盖 GlesRenderer.CreateDeferred / GlesRenderBackend 的延迟创建与回退。
       构建期按宿主 OS 只引入一个平台后端（Linux 上即 AwAUI.X11 + AwAUI.Rhi.Gles）。
     -->
-    <ProjectReference Include="../../src/AwAUI.Desktop/AwAUI.Desktop.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Desktop/AwAUI.Desktop.csproj"
+                      AdditionalProperties="AwAUIDesktopTargetOS=$(AwAUIDesktopTargetOS)" />
   </ItemGroup>
 </Project>

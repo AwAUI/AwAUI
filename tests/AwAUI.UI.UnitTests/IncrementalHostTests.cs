@@ -2,6 +2,7 @@ using AwAUI.Graphics;
 using AwAUI.Headless;
 using AwAUI.Platform;
 using AwAUI.Render;
+using AwAUI.Scene;
 using AwAUI.Text.Testing;
 using Xunit.Abstractions;
 
@@ -167,6 +168,114 @@ public partial class IncrementalHostTests
             var last = frames[frames.Count - 1].Pipeline;
             _output.WriteLine(FormattableString.Invariant(
                 $"{(incremental ? "incremental" : "full       ")}: style {Median(frames.Select(f => f.Pipeline.StyleMs)):F3}  layout {Median(frames.Select(f => f.Pipeline.LayoutMs)):F3}  paint {Median(frames.Select(f => f.Pipeline.PaintMs)):F3}  raster {Median(frames.Select(f => f.RasterMs)):F3}  total {Median(frames.Select(f => f.TotalMs)):F3} ms; recorded {last.RecordedElements}, reused {last.ReusedElements}, top-level cmds {last.CommandCount}, damage {host.LastDamage?.ToString() ?? "full"}; mount paint {mount.PaintMs:F2} ms ({mount.RecordedElements} recorded), first raster {firstRaster:F2} ms"));
+        }
+    }
+
+    [Fact]
+    public void UIHost_submits_SceneFrame_to_retained_target_and_falls_back_on_flat_target()
+    {
+        // 1. 支持 SceneRenderTarget 的目标：无叠加层时走 RenderScene，开启 DevTools 高亮时回退到 Render(composedDisplayList)
+        var retainedBackend = new RecordingBackend(new SoftwareRenderBackend(), exposeSceneTarget: true);
+        var platform1 = new HeadlessPlatform { DefaultScale = 1 };
+        var list1 = new StressList { Count = 4 };
+        var host1 = AwApp.CreateHost(platform1, new WindowOptions { Size = new Size(320, 240) },
+            retainedBackend, new TestTextEngine(), list1, AwAUI.Css.StyleSheet.Parse(ListCss));
+        platform1.RunFrame();
+
+        Assert.Equal(1, retainedBackend.SceneCalls);
+        Assert.Equal(0, retainedBackend.FlatCalls);
+
+        var dt = host1.EnableDevTools();
+        dt.Highlight(host1.Root.RootElement.ById("row-1"));
+        host1.RequestFrame();
+        platform1.RunFrame();
+
+        Assert.Equal(1, retainedBackend.SceneCalls);
+        Assert.Equal(1, retainedBackend.FlatCalls);
+
+        // 2. 不支持 SceneRenderTarget 的平面目标：始终干净回退到 RenderTarget.Render
+        var flatBackend = new RecordingBackend(new SoftwareRenderBackend(), exposeSceneTarget: false);
+        var platform2 = new HeadlessPlatform { DefaultScale = 1 };
+        var list2 = new StressList { Count = 4 };
+        AwApp.CreateHost(platform2, new WindowOptions { Size = new Size(320, 240) },
+            flatBackend, new TestTextEngine(), list2, AwAUI.Css.StyleSheet.Parse(ListCss));
+        platform2.RunFrame();
+
+        Assert.Equal(0, flatBackend.SceneCalls);
+        Assert.Equal(1, flatBackend.FlatCalls);
+    }
+
+    sealed class RecordingBackend : RenderBackend
+    {
+        readonly RenderBackend _inner;
+        readonly bool _exposeSceneTarget;
+        public int SceneCalls;
+        public int FlatCalls;
+
+        public RecordingBackend(RenderBackend inner, bool exposeSceneTarget)
+        {
+            _inner = inner;
+            _exposeSceneTarget = exposeSceneTarget;
+        }
+
+        public override string Name => _inner.Name;
+        public override BackendCapabilities Capabilities => _inner.Capabilities;
+
+        public override RenderTarget CreateRenderTarget(NativeSurface surface) =>
+            new RecordingTarget(this, _inner.CreateRenderTarget(surface), _exposeSceneTarget);
+
+        public override RenderTarget CreateOffscreenTarget(PixelSize size, double scale) =>
+            new RecordingTarget(this, _inner.CreateOffscreenTarget(size, scale), _exposeSceneTarget);
+
+        public override void Dispose() => _inner.Dispose();
+
+        sealed class RecordingTarget : RenderTarget
+        {
+            readonly RecordingBackend _owner;
+            readonly RenderTarget _inner;
+            readonly bool _exposeSceneTarget;
+            RecordingSceneTarget? _scene;
+
+            public RecordingTarget(RecordingBackend owner, RenderTarget inner, bool exposeSceneTarget)
+            {
+                _owner = owner;
+                _inner = inner;
+                _exposeSceneTarget = exposeSceneTarget;
+            }
+
+            public override PixelSize PixelSize => _inner.PixelSize;
+            public override double Scale => _inner.Scale;
+            public override void Resize(PixelSize size, double scale) => _inner.Resize(size, scale);
+
+            public override void Render(DisplayList content, in RenderOptions options)
+            {
+                _owner.FlatCalls++;
+                _inner.Render(content, options);
+            }
+
+            public override T? GetFeature<T>() where T : class
+            {
+                if (_exposeSceneTarget && typeof(T) == typeof(SceneRenderTarget) && _inner.GetFeature<SceneRenderTarget>() is { } innerScene)
+                    return (_scene ??= new RecordingSceneTarget(_owner, innerScene)) as T;
+                return base.GetFeature<T>();
+            }
+
+            public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format) =>
+                _inner.ReadPixels(rect, destination, format);
+
+            public override void Dispose() => _inner.Dispose();
+        }
+
+        sealed class RecordingSceneTarget : SceneRenderTarget
+        {
+            readonly RecordingBackend _owner;
+            readonly SceneRenderTarget _inner;
+            public RecordingSceneTarget(RecordingBackend owner, SceneRenderTarget inner) { _owner = owner; _inner = inner; }
+            public override void RenderScene(SceneFrame frame, in RenderOptions options)
+            {
+                _owner.SceneCalls++;
+                _inner.RenderScene(frame, options);
+            }
         }
     }
 }

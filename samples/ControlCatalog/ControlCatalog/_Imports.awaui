@@ -1,3 +1,4 @@
+@using AwAUI.Charts
 @using AwAUI.Controls
 @using AwAUI.Controls.DataGrid
 @using AwAUI.Controls.Primitives

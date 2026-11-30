@@ -90,6 +90,7 @@ public sealed class OpenTypeShaper : TextShaper
         var gdef = data.Gdef;
         bool gdefClasses = gdef is { HasGlyphClasses: true };
         bool prevZwj = false, anyMarks = false;
+        Span<int> decomp = stackalloc int[8];
         for (int i = range.Min; i < text.Length;)
         {
             int cp = CodePoint.Decode(text, i, out int len);
@@ -123,33 +124,91 @@ public sealed class OpenTypeShaper : TextShaper
                 anyMarks |= info.Ccc != 0;
             }
             info.Flags = fl;
-            face.TryGetGlyph(cp, out info.Glyph);
+            if (!face.TryGetGlyph(cp, out info.Glyph) && (fl & UFlags.DefaultIgnorable) == 0)
+            {
+                if (UnicodeNormalization.TryDecompose(cp, decomp, out int decompCount) && decompCount > 0 &&
+                    face.TryGetGlyph(decomp[0], out _))
+                {
+                    for (int d = 0; d < decompCount; d++)
+                    {
+                        int dcp = decomp[d];
+                        var dinfo = new GlyphInfo { CodePoint = dcp, Cluster = i, Mask = plan.GlobalMask };
+                        UFlags dfl = d > 0 ? UFlags.Continuation : 0;
+                        if (dcp >= 0x300)
+                        {
+                            var dgc = UnicodeData.GetGeneralCategory(dcp);
+                            if (dgc == GeneralCategory.NonspacingMark) dfl |= UFlags.NonspacingMark;
+                            dinfo.Ccc = MarkOrdering.ModifiedCombiningClass(dcp);
+                            anyMarks |= dinfo.Ccc != 0;
+                        }
+                        dinfo.Flags = dfl;
+                        face.TryGetGlyph(dcp, out dinfo.Glyph);
+                        if (gdefClasses) dinfo.Props = gdef!.GetGlyphProps(dinfo.Glyph);
+                        else dinfo.Props = (dfl & UFlags.NonspacingMark) != 0 ? GlyphProps.Mark : GlyphProps.BaseGlyph;
+                        b.Add(dinfo);
+                    }
+                    i += len;
+                    continue;
+                }
+            }
             if (gdefClasses) info.Props = gdef!.GetGlyphProps(info.Glyph);
             else info.Props = (fl & UFlags.NonspacingMark) != 0 && (fl & UFlags.DefaultIgnorable) == 0 ? GlyphProps.Mark : GlyphProps.BaseGlyph;
             b.Add(info);
             i += len;
         }
 
+        // ---- 复杂文字预处理（双段元音分解 / 泰文 Sara Am 分解）
+        if (plan.Kind == ScriptShaperKind.Indic)
+            IndicShaper.Preprocess(face, b, request.Script, gdef);
+        else if (plan.Kind == ScriptShaperKind.Thai)
+            IndicShaper.PreprocessThaiLao(face, b, request.Script, gdef);
+        else if (plan.Kind is ScriptShaperKind.Khmer or ScriptShaperKind.Myanmar or ScriptShaperKind.Use)
+            UseShaper.Preprocess(face, b, request.Script, gdef);
+
         // ---- 组合标记的规范排序（按修正后的组合类稳定排序；阿拉伯文另把修饰性组合标记移到前面），与 HarfBuzz 规范化的第二轮相同
         if (anyMarks) MarkOrdering.Reorder(b, plan.Kind == ScriptShaperKind.Arabic);
+        if (plan.Kind == ScriptShaperKind.Thai) IndicShaper.ReorderThaiLaoMarks(b);
 
-        // ---- 掩码
+        // ---- 掩码与初始重排
         if (plan.Kind == ScriptShaperKind.Arabic)
             ArabicShaping.SetupMasks(b, plan.ArabicMasks, request.Text.Slice(0, range.Min), request.Text.Slice(range.Max));
+        else if (plan.Kind == ScriptShaperKind.Indic)
+            IndicShaper.SetupMasksAndReorder(b, plan, request.Script);
+        else if (plan.Kind is ScriptShaperKind.Khmer or ScriptShaperKind.Myanmar or ScriptShaperKind.Use)
+            UseShaper.SetupMasksAndReorder(b, plan, request.Script);
         if (ranged.Count > 0) ApplyRangedFeatures(plan, b, ranged, scratch);
 
         // ---- GSUB（缓冲的字形摘要与查找的覆盖摘要不相交时整条查找跳过；替换后重算摘要）
         var ctx = new OtApplyContext(b, gdef);
         var digest = BufferDigest(b);
+        bool finalReordered = false;
         if (data.Gsub is { } gsub)
         {
             ctx.SetTable(gsub, false);
-            foreach (var stage in plan.GsubStages)
-                foreach (var l in stage)
+            for (int si = 0; si < plan.GsubStages.Length; si++)
+            {
+                foreach (var l in plan.GsubStages[si])
                 {
                     if (!l.Lookup.Digest.MayIntersect(digest)) continue;
                     if (ApplyLookup(ctx, l)) digest = BufferDigest(b);
                 }
+                if (si == plan.FinalReorderAfterStage)
+                {
+                    RunFinalReorder(b, plan, request.Script);
+                    digest = BufferDigest(b);
+                    finalReordered = true;
+                }
+            }
+        }
+        else if (data.Morx is { } morx && !plan.ArabicFallback)
+        {
+            morx.Apply(b);
+            digest = BufferDigest(b);
+        }
+        if (!finalReordered && plan.Kind is ScriptShaperKind.Indic or ScriptShaperKind.Khmer or ScriptShaperKind.Myanmar or ScriptShaperKind.Use)
+        {
+            RunFinalReorder(b, plan, request.Script);
+            digest = BufferDigest(b);
         }
         if (plan.ArabicFallback)
         {
@@ -190,7 +249,8 @@ public sealed class OpenTypeShaper : TextShaper
         if (attachments) PropagateAttachments(b, rtl, scratch);
 
         if (rtl) b.Reverse();
-        if (plan.ApplyKernTable) ApplyKernTable(face, b, plan.KernMask);
+        if (plan.ApplyKerxTable && data.Kerx is { } kerx) ApplyLegacyKern(null, kerx, b, plan.KernMask);
+        else if (plan.ApplyKernTable) ApplyLegacyKern(face, null, b, plan.KernMask);
 
         // ---- 输出
         float scale = face.Metrics.GetScale(request.Size);
@@ -419,8 +479,14 @@ public sealed class OpenTypeShaper : TextShaper
         }
     }
 
-    /// <summary>旧式 'kern' 表：视觉顺序的相邻字形对（跳过标记与不可见字形），值加在左侧字形上。</summary>
-    static void ApplyKernTable(OpenTypeFace face, GlyphBuffer b, uint kernMask)
+    static void RunFinalReorder(GlyphBuffer b, ShapePlan plan, Script script)
+    {
+        if (plan.Kind == ScriptShaperKind.Indic) IndicShaper.FinalReorder(b, plan, script);
+        else UseShaper.FinalReorder(b, plan, script);
+    }
+
+    /// <summary>旧式 'kern' 或 AAT 'kerx' 表：视觉顺序的相邻字形对（跳过标记与不可见字形），值加在左侧字形上。</summary>
+    static void ApplyLegacyKern(OpenTypeFace? face, KerxTable? kerx, GlyphBuffer b, uint kernMask)
     {
         var infos = b.Info;
         var pos = b.Pos;
@@ -430,7 +496,9 @@ public sealed class OpenTypeShaper : TextShaper
             if (infos[i].IsMark || (infos[i].Flags & UFlags.Hidden) != 0) continue;
             if (prev >= 0 && (infos[prev].Mask & kernMask) != 0 && (infos[i].Mask & kernMask) != 0)
             {
-                int k = face.GetKerning(infos[prev].Glyph, infos[i].Glyph);
+                int k = kerx is not null
+                    ? kerx.GetKerning(infos[prev].Glyph, infos[i].Glyph)
+                    : face!.GetKerning(infos[prev].Glyph, infos[i].Glyph);
                 if (k != 0)
                 {
                     pos[prev].XAdvance += k;
@@ -514,6 +582,7 @@ public sealed class OpenTypeShaper : TextShaper
                 }
             }
         }
+        else if (plan.ApplyKerxTable && data.Kerx is { } kerx) total = kerx.GetKerning(first, second);
         else if (plan.ApplyKernTable) total = face.GetKerning(first, second);
         return total * face.Metrics.GetScale(request.Size);
     }

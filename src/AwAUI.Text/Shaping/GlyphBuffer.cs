@@ -49,6 +49,12 @@ internal struct GlyphInfo
     public byte JoiningAction;
     /// <summary>修正后的规范组合类（见 <see cref="MarkOrdering.ModifiedCombiningClass"/>）。</summary>
     public byte Ccc;
+    /// <summary>复杂文字整形类别（Indic / USE / 东南亚）。</summary>
+    public byte ComplexCat;
+    /// <summary>复杂文字整形位置（Pre / Above / Below / Post 等）。</summary>
+    public byte ComplexPos;
+    /// <summary>音节编号与类型（Indic / USE）。</summary>
+    public ushort Syllable;
 
     public readonly bool IsMark => (Props & GlyphProps.Mark) != 0;
     public readonly bool IsLigature => (Props & GlyphProps.Ligature) != 0;

@@ -49,7 +49,13 @@ public static class OpenTypeTag
     public const uint Gpos = 0x47504F53;   // 'GPOS'
     public const uint Gdef = 0x47444546;   // 'GDEF'
     public const uint Fvar = 0x66766172;   // 'fvar'
+    public const uint Avar = 0x61766172;   // 'avar'
+    public const uint Gvar = 0x67766172;   // 'gvar'
     public const uint Sbix = 0x73626978;   // 'sbix'
     public const uint Cbdt = 0x43424454;   // 'CBDT'
+    public const uint Cblc = 0x43424C43;   // 'CBLC'
     public const uint Colr = 0x434F4C52;   // 'COLR'
+    public const uint Cpal = 0x4350414C;   // 'CPAL'
+    public const uint Morx = 0x6D6F7278;   // 'morx'
+    public const uint Kerx = 0x6B657278;   // 'kerx'
 }

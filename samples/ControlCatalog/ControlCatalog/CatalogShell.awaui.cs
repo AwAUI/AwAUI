@@ -17,7 +17,10 @@ public static class CatalogPages
         new("layout", "Panels, Split & Tabs", "StackPanel, WrapPanel, Grid, DockPanel, GridSplitter, SplitView, Expander, TabControl"),
         new("overlays", "Overlays & Feedback", "Flyout, MenuFlyout, DialogHost, Popup, ToolTip, InfoBar"),
         new("pickers", "Date & Time", "Calendar, DatePicker, TimePicker"),
+        new("colors", "ColorPicker & ColorView", "ColorView, ColorPicker: live color preview, alpha/hex toggle, preset palette"),
         new("datagrid", "DataGrid", "AwAUI.Controls.DataGrid: sorting, selection, inline editing, text and checkbox columns"),
+        new("treedatagrid", "TreeDataGrid", "AwAUI.Controls.DataGrid: hierarchical tree rows, expand/collapse, sorting, selection"),
+        new("charts", "Charts", "AwAUI.Charts: LineChart, BarChart, PieChart / donut with interactive series"),
         new("mvvm", "MVVM & CollectionView", "AwAUI.Mvvm: ObservableObject, ObservableStateAdapter, CollectionView sorting and filtering"),
     ];
 }

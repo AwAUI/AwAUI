@@ -81,11 +81,12 @@ internal sealed class CffTable
         public Index LocalSubrs;
         public bool HasLocalSubrs;
         public int VsIndex;
+        public double[]? FontMatrix;
     }
 
     // DICT 操作符（escape 操作符记为 1200 + b1）
     const int OpCharset = 15, OpCharStrings = 17, OpPrivate = 18, OpSubrs = 19, OpVsIndex = 22, OpBlend = 23, OpVarStore = 24;
-    const int OpRos = 1230, OpCharstringType = 1206, OpFdArray = 1236, OpFdSelect = 1237;
+    const int OpRos = 1230, OpCharstringType = 1206, OpFontMatrix = 1207, OpFdArray = 1236, OpFdSelect = 1237;
 
     /// <summary>DICT 的操作数栈上限（CFF 规范为 48，CFF2 为 513）。</summary>
     internal const int MaxStackCff = 48, MaxStackCff2 = 513;
@@ -101,6 +102,7 @@ internal sealed class CffTable
 
     public bool IsCff2 { get; }
     public bool IsCid { get; }
+    public double[]? TopFontMatrix { get; }
     internal Index CharStrings { get; }
     internal Index GlobalSubrs { get; }
     internal FontDict[] FontDicts { get; }
@@ -141,6 +143,8 @@ internal sealed class CffTable
 
         if (!cff2 && top.TryGetValue(OpCharstringType, out var cst) && cst.Length > 0 && cst[0] != 2)
             throw new InvalidFontException("Only Type 2 charstrings are supported.");
+        if (top.TryGetValue(OpFontMatrix, out var fm) && fm.Length >= 6)
+            TopFontMatrix = fm;
         if (!top.TryGetValue(OpCharStrings, out var cs) || cs.Length < 1) throw new InvalidFontException("CFF has no CharStrings.");
         CharStrings = Index.Read(s, CheckedOffset(cs[0], s.Length), cff2);
         if (CharStrings.Count == 0) throw new InvalidFontException("CFF CharStrings INDEX is empty.");
@@ -162,6 +166,8 @@ internal sealed class CffTable
                 fd.Clear();
                 ParseDict(s, fs, fl, fd, cff2, _dictStack);
                 FontDicts[i] = ReadPrivate(s, fd, cff2);
+                if (fd.TryGetValue(OpFontMatrix, out var fdm) && fdm.Length >= 6)
+                    FontDicts[i].FontMatrix = fdm;
             }
             if (top.TryGetValue(OpFdSelect, out var fds) && fds.Length > 0) _fdSelectOffset = CheckedOffset(fds[0], s.Length);
             else if (FontDicts.Length > 1) throw new InvalidFontException("CFF FDSelect is missing.");
@@ -246,6 +252,36 @@ internal sealed class CffTable
         int fd = SelectFd(Span, _fdSelectOffset, glyph, _numGlyphs);
         if ((uint)fd >= (uint)FontDicts.Length) throw new InvalidFontException("CFF FDSelect refers to a missing font DICT.");
         return FontDicts[fd];
+    }
+
+    /// <summary>获取字形的有效 FontMatrix（已乘以 unitsPerEm 转换为设计单位）；若为默认矩阵（等同单位阵）则返回 false。</summary>
+    internal bool TryGetDesignFontMatrix(int glyph, int unitsPerEm, out System.Numerics.Matrix3x2 matrix)
+    {
+        matrix = System.Numerics.Matrix3x2.Identity;
+        double[]? raw = null;
+        if (IsCid && _fdSelectOffset >= 0)
+        {
+            var fd = GetFontDict(glyph);
+            raw = fd.FontMatrix ?? TopFontMatrix;
+        }
+        else
+        {
+            raw = TopFontMatrix;
+        }
+        if (raw is null || raw.Length < 6) return false;
+
+        float m11 = (float)(raw[0] * unitsPerEm);
+        float m12 = (float)(raw[1] * unitsPerEm);
+        float m21 = (float)(raw[2] * unitsPerEm);
+        float m22 = (float)(raw[3] * unitsPerEm);
+        float m31 = (float)(raw[4] * unitsPerEm);
+        float m32 = (float)(raw[5] * unitsPerEm);
+        if (Math.Abs(m11 - 1f) < 1e-5f && Math.Abs(m12) < 1e-5f &&
+            Math.Abs(m21) < 1e-5f && Math.Abs(m22 - 1f) < 1e-5f &&
+            Math.Abs(m31) < 1e-4f && Math.Abs(m32) < 1e-4f)
+            return false;
+        matrix = new System.Numerics.Matrix3x2(m11, m12, m21, m22, m31, m32);
+        return true;
     }
 
     static int SelectFd(ReadOnlySpan<byte> s, int offset, int glyph, int numGlyphs)

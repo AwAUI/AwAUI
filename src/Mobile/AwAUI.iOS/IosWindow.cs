@@ -1,0 +1,465 @@
+using System;
+using AwAUI.Graphics;
+using AwAUI.Platform;
+using CoreAnimation;
+using CoreGraphics;
+using Foundation;
+using ObjCRuntime;
+using UIKit;
+
+namespace AwAUI.iOS;
+
+/// <summary>
+/// iOS 平台窗口：管理 <see cref="UIWindow"/>、<see cref="UIView"/>、<see cref="CAMetalLayer"/>、
+/// <see cref="CADisplayLink"/>、安全区与软键盘边距以及内存压力回调。
+/// </summary>
+public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotionPreference
+{
+    readonly IosPlatform _platform;
+    readonly UIWindow _uiWindow;
+    readonly AwAUIViewController _viewController;
+    readonly AwAUIView _view;
+    readonly IosSurface _surface;
+    readonly IosFrameClock _frameClock;
+    readonly IosTextInput _textInput;
+    readonly IosAccessibilityBridge _accessibility;
+    readonly NSObject _keyboardObserver;
+    double _keyboardOverlapHeight;
+    Thickness _safeAreaInsets;
+    bool _isActive = true;
+    bool _disposed;
+
+    internal IosWindow(IosPlatform platform, WindowOptions options)
+    {
+        _platform = platform;
+#pragma warning disable CA1422 // 单场景初始化回退
+        var bounds = UIScreen.MainScreen.Bounds;
+        _uiWindow = new UIWindow(bounds);
+#pragma warning restore CA1422
+        _view = new AwAUIView(bounds, this);
+        _viewController = new AwAUIViewController(this, _view);
+        _uiWindow.RootViewController = _viewController;
+
+        _surface = new IosSurface(this, _view);
+        _frameClock = new IosFrameClock(this);
+        _textInput = new IosTextInput(_view);
+        _accessibility = new IosAccessibilityBridge(_view);
+
+        _keyboardObserver = NSNotificationCenter.DefaultCenter.AddObserver(
+            UIKeyboard.WillChangeFrameNotification,
+            OnKeyboardFrameChanged);
+
+        _platform.Appearance.PrefersDarkChanged += v => PrefersDarkChanged?.Invoke(v);
+        _platform.ReducedMotion.PrefersReducedMotionChanged += v => PrefersReducedMotionChanged?.Invoke(v);
+    }
+
+    public UIWindow NativeWindow => _uiWindow;
+    public UIView View => _view;
+    public override NativeSurface Surface => _surface;
+
+    public override Size ClientSize
+    {
+        get
+        {
+            var b = _view.Bounds;
+            return new Size((float)Math.Max(1, (double)b.Width), (float)Math.Max(1, (double)b.Height));
+        }
+    }
+
+    public override double RenderScale
+    {
+        get
+        {
+            double s = (double)_view.ContentScaleFactor;
+            return s > 0 ? s : 1.0;
+        }
+    }
+
+    public override TextInputMethod? TextInput => _textInput;
+    public override Clipboard? Clipboard => _platform.Clipboard;
+    public override Screens? Screens => _platform.Screens;
+    public override AccessibilityBridge? Accessibility => _accessibility;
+    public override Thickness SafeAreaInsets => _safeAreaInsets;
+    public override bool IsActive => _isActive;
+    public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Overlay;
+
+    public bool PrefersDark => _platform.Appearance.PrefersDark;
+    public event Action<bool>? PrefersDarkChanged;
+
+    public bool PrefersReducedMotion => _platform.ReducedMotion.PrefersReducedMotion;
+    public event Action<bool>? PrefersReducedMotionChanged;
+
+    public override T? GetFeature<T>() where T : class
+    {
+        if (typeof(T) == typeof(IAppearancePreference)) return this as T;
+        if (typeof(T) == typeof(IReducedMotionPreference)) return this as T;
+        return base.GetFeature<T>();
+    }
+
+    public override void Show() => _uiWindow.MakeKeyAndVisible();
+
+    public override void Close()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _frameClock.Stop();
+        NSNotificationCenter.DefaultCenter.RemoveObserver(_keyboardObserver);
+        Events?.OnClosed();
+        _surface.Dispose();
+        _frameClock.Dispose();
+        _uiWindow.Hidden = true;
+    }
+
+    public override void SetTitle(string title) { }
+
+    public override void RequestFrame()
+    {
+        if (!_disposed) _frameClock.Request();
+    }
+
+    public override void Invalidate(in Rect rect) => RequestFrame();
+
+    /// <summary>通知内存压力（由 <c>DidReceiveMemoryWarning</c> 转发）。</summary>
+    public void NotifyMemoryPressure() => (Events as IWindowMemoryPressureEvents)?.OnMemoryPressure();
+
+    /// <summary>通知前后台与激活状态。</summary>
+    public void NotifyActivated(bool activated)
+    {
+        _isActive = activated;
+        (Events as IWindowLifecycleEvents)?.OnActivated(activated);
+        Events?.OnFocusChanged(activated);
+    }
+
+    /// <summary>通知进入后台或回到前台。</summary>
+    public void NotifyLifecycle(AppLifecycle state)
+    {
+        if (state == AppLifecycle.Background)
+        {
+            _frameClock.Pause();
+            (Events as IWindowLifecycleEvents)?.OnLifecycle(state);
+            (Events as IWindowLifecycleEvents)?.OnSurfaceLost();
+        }
+        else if (state == AppLifecycle.Foreground)
+        {
+            (Events as IWindowLifecycleEvents)?.OnSurfaceRestored();
+            (Events as IWindowLifecycleEvents)?.OnLifecycle(state);
+            UpdateSafeAreaInsets();
+            RequestFrame();
+        }
+        else
+        {
+            (Events as IWindowLifecycleEvents)?.OnLifecycle(state);
+        }
+    }
+
+    internal void StopFrameClock() => _frameClock.Pause();
+
+    internal void OnLayoutChanged()
+    {
+        _surface.UpdateLayerFrame();
+        Events?.OnResized(ClientSize, RenderScale);
+        UpdateSafeAreaInsets();
+        RequestFrame();
+    }
+
+    internal void UpdateSafeAreaInsets()
+    {
+        var insets = _view.SafeAreaInsets;
+        var next = IosInputMapping.MergeSafeAreaWithKeyboard(
+            (double)insets.Left,
+            (double)insets.Top,
+            (double)insets.Right,
+            (double)insets.Bottom,
+            _keyboardOverlapHeight);
+        if (next == _safeAreaInsets) return;
+        _safeAreaInsets = next;
+        (Events as IWindowLifecycleEvents)?.OnSafeAreaChanged(next);
+    }
+
+    void OnKeyboardFrameChanged(NSNotification notification)
+    {
+        if (notification.UserInfo is null) return;
+        if (notification.UserInfo.ObjectForKey(UIKeyboard.FrameEndUserInfoKey) is NSValue rectVal)
+        {
+            var kbFrame = rectVal.CGRectValue;
+            var viewInWindow = _view.ConvertRectToView(_view.Bounds, null);
+            var intersection = CGRect.Intersect(viewInWindow, kbFrame);
+            _keyboardOverlapHeight = intersection.IsEmpty ? 0 : Math.Max(0, (double)intersection.Height);
+            UpdateSafeAreaInsets();
+        }
+    }
+
+    internal void DispatchFrame(double timestampSeconds) =>
+        Events?.OnFrame(TimeSpan.FromSeconds(timestampSeconds));
+
+    internal void OnTraitCollectionChanged(UITraitCollection? traitCollection) =>
+        _platform.Appearance.UpdateFromTraitCollection(traitCollection);
+}
+
+/// <summary>iOS 原生表面：提供 <see cref="IMetalLayerSurface"/>（<see cref="CAMetalLayer"/>）与软件回退 <see cref="IFramebufferSurface"/>。</summary>
+internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLayerSurface, IDisposable
+{
+    readonly IosWindow _owner;
+    readonly UIView _view;
+    readonly CAMetalLayer _metalLayer;
+    Bitmap? _framebuffer;
+
+    public IosSurface(IosWindow owner, UIView view)
+    {
+        _owner = owner;
+        _view = view;
+        _metalLayer = new CAMetalLayer
+        {
+            Frame = view.Bounds,
+            ContentsScale = view.ContentScaleFactor,
+            Opaque = true,
+            AllowsNextDrawableTimeout = true,
+        };
+        view.Layer.AddSublayer(_metalLayer);
+    }
+
+    public override PixelSize Size => PixelSize.FromSize(_owner.ClientSize, _owner.RenderScale);
+    public override double Scale => _owner.RenderScale;
+    public IntPtr MetalLayer => _metalLayer.Handle;
+
+    internal void UpdateLayerFrame()
+    {
+        CATransaction.Begin();
+        CATransaction.DisableActions = true;
+        _metalLayer.Frame = _view.Bounds;
+        _metalLayer.ContentsScale = _view.ContentScaleFactor;
+        CATransaction.Commit();
+    }
+
+    public ILockedFramebuffer Lock()
+    {
+        var size = Size;
+        if (size.IsEmpty) size = new PixelSize(1, 1);
+        if (_framebuffer is null || _framebuffer.Size != size)
+        {
+            _framebuffer?.Dispose();
+            _framebuffer = new Bitmap(size, PixelFormat.Bgra8888);
+        }
+        return new LockedFramebuffer(_framebuffer, this);
+    }
+
+    internal unsafe void PresentSoftwareBitmap(Bitmap bitmap)
+    {
+        int byteCount = bitmap.RowBytes * bitmap.Size.Height;
+        var data = NSData.FromBytes(bitmap.Address, (nuint)byteCount);
+        using var provider = new CGDataProvider(data);
+        using var colorSpace = CGColorSpace.CreateDeviceRGB();
+        using var image = new CGImage(
+            bitmap.Size.Width,
+            bitmap.Size.Height,
+            8,
+            32,
+            bitmap.RowBytes,
+            colorSpace,
+            CGBitmapFlags.ByteOrder32Little | CGBitmapFlags.PremultipliedFirst,
+            provider,
+            decode: null,
+            shouldInterpolate: false,
+            CGColorRenderingIntent.Default);
+        CATransaction.Begin();
+        CATransaction.DisableActions = true;
+        _metalLayer.Contents = image;
+        CATransaction.Commit();
+    }
+
+    public void Dispose()
+    {
+        _metalLayer.RemoveFromSuperLayer();
+        _metalLayer.Dispose();
+        _framebuffer?.Dispose();
+        _framebuffer = null;
+    }
+
+    sealed class LockedFramebuffer : ILockedFramebuffer
+    {
+        readonly Bitmap _bitmap;
+        readonly IosSurface _surface;
+
+        public LockedFramebuffer(Bitmap bitmap, IosSurface surface)
+        {
+            _bitmap = bitmap;
+            _surface = surface;
+        }
+
+        public IntPtr Address => _bitmap.Address;
+        public PixelSize Size => _bitmap.Size;
+        public int RowBytes => _bitmap.RowBytes;
+        public PixelFormat Format => _bitmap.Format;
+        public void Dispose() => _surface.PresentSoftwareBitmap(_bitmap);
+    }
+}
+
+internal sealed class AwAUIViewController : UIViewController
+{
+    readonly IosWindow _owner;
+    readonly AwAUIView _rootView;
+
+    public AwAUIViewController(IosWindow owner, AwAUIView rootView)
+    {
+        _owner = owner;
+        _rootView = rootView;
+    }
+
+    public override void LoadView() => View = _rootView;
+
+    public override void ViewDidLayoutSubviews()
+    {
+        base.ViewDidLayoutSubviews();
+        _owner.OnLayoutChanged();
+    }
+
+    public override void DidReceiveMemoryWarning()
+    {
+        base.DidReceiveMemoryWarning();
+        _owner.NotifyMemoryPressure();
+    }
+}
+
+internal sealed class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityContainer
+{
+    readonly IosWindow _owner;
+    readonly IosTouchState _touchState = new();
+
+    public AwAUIView(CGRect frame, IosWindow owner) : base(frame)
+    {
+        _owner = owner;
+        MultipleTouchEnabled = true;
+        UserInteractionEnabled = true;
+#pragma warning disable CA1422
+        ContentScaleFactor = UIScreen.MainScreen.Scale;
+#pragma warning restore CA1422
+    }
+
+    public override bool CanBecomeFirstResponder => true;
+
+    public override void SafeAreaInsetsDidChange()
+    {
+        base.SafeAreaInsetsDidChange();
+        _owner.UpdateSafeAreaInsets();
+    }
+
+    public override void TraitCollectionDidChange(UITraitCollection? previousTraitCollection)
+    {
+#pragma warning disable CA1422
+        base.TraitCollectionDidChange(previousTraitCollection);
+#pragma warning restore CA1422
+        _owner.OnTraitCollectionChanged(TraitCollection);
+    }
+
+    public override void TouchesBegan(NSSet touches, UIEvent? evt) => IosInput.DispatchTouches(_owner, this, _touchState, touches, evt);
+    public override void TouchesMoved(NSSet touches, UIEvent? evt) => IosInput.DispatchTouches(_owner, this, _touchState, touches, evt);
+    public override void TouchesEnded(NSSet touches, UIEvent? evt) => IosInput.DispatchTouches(_owner, this, _touchState, touches, evt);
+    public override void TouchesCancelled(NSSet touches, UIEvent? evt) => IosInput.DispatchTouches(_owner, this, _touchState, touches, evt);
+
+    public override void PressesBegan(NSSet<UIPress> presses, UIPressesEvent evt)
+    {
+        if (!IosInput.DispatchPresses(_owner, presses, isDown: true))
+            base.PressesBegan(presses, evt);
+    }
+
+    public override void PressesEnded(NSSet<UIPress> presses, UIPressesEvent evt)
+    {
+        if (!IosInput.DispatchPresses(_owner, presses, isDown: false))
+            base.PressesEnded(presses, evt);
+    }
+
+    // IUIKeyInput（软键盘基础文本输入）
+    public bool HasText => (_owner.TextInput?.Client?.Length ?? 0) > 0;
+
+    public void InsertText(string text)
+    {
+        if (_owner.TextInput?.Client is { } client)
+            client.Commit(text);
+        else if (!string.IsNullOrEmpty(text))
+            _owner.Events?.OnTextInput(text);
+    }
+
+    public void DeleteBackward()
+    {
+        if (_owner.TextInput?.Client is { } client)
+        {
+            var sel = client.Selection;
+            if (!sel.IsEmpty)
+                client.ReplaceRange(sel, string.Empty);
+            else if (sel.Start > 0)
+                client.ReplaceRange(new TextInputRange(sel.Start - 1, sel.Start), string.Empty);
+        }
+        else
+        {
+            _owner.Events?.OnKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Backspace, KeyModifiers.None, false, 0, TimeSpan.Zero, "Backspace"));
+            _owner.Events?.OnKey(new RawKeyEvent(RawKeyEventType.Up, PhysicalKey.Backspace, KeyModifiers.None, false, 0, TimeSpan.Zero, "Backspace"));
+        }
+    }
+}
+
+/// <summary>基于 <see cref="CADisplayLink"/> 的 iOS 帧钟。</summary>
+internal sealed class IosFrameClock : NSObject
+{
+    readonly IosWindow _owner;
+    CADisplayLink? _displayLink;
+    bool _requested;
+
+    public IosFrameClock(IosWindow owner) => _owner = owner;
+
+    public void Request()
+    {
+        _requested = true;
+        if (_displayLink is null)
+        {
+            _displayLink = CADisplayLink.Create(OnDisplayLink);
+            _displayLink.AddToRunLoop(NSRunLoop.Main, NSRunLoopMode.Common);
+        }
+        _displayLink.Paused = false;
+    }
+
+    public void Pause()
+    {
+        _requested = false;
+        if (_displayLink is not null) _displayLink.Paused = true;
+    }
+
+    public void Stop()
+    {
+        _requested = false;
+        _displayLink?.Invalidate();
+        _displayLink?.Dispose();
+        _displayLink = null;
+    }
+
+    void OnDisplayLink()
+    {
+        if (!_requested || _displayLink is null) return;
+        _requested = false;
+        _displayLink.Paused = true;
+        using var pool = new NSAutoreleasePool();
+        _owner.DispatchFrame(_displayLink.Timestamp);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) Stop();
+        base.Dispose(disposing);
+    }
+}
+
+/// <summary>iOS 输入法桥。</summary>
+internal sealed class IosTextInput : TextInputMethod
+{
+    readonly UIView _view;
+
+    public IosTextInput(UIView view) => _view = view;
+
+    protected override void OnClientChanged(ITextInputClient? oldClient, ITextInputClient? newClient)
+    {
+        if (newClient is not null) Show();
+        else Hide();
+    }
+
+    public override void Show() => _view.BecomeFirstResponder();
+    public override void Hide() => _view.ResignFirstResponder();
+}

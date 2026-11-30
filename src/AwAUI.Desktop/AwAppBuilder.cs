@@ -91,17 +91,7 @@ public sealed class AwAppBuilder : IDisposable
     public AwAppBuilder UseGpuRenderer()
     {
         ThrowIfDisposed();
-#if AWAUI_DESKTOP_WIN32
-        ReplaceOwnedRenderer(AwAUI.Rhi.D3D11.D3D11Renderer.Create(preferGpu: true));
-#elif AWAUI_DESKTOP_MACOS
-        ReplaceOwnedRenderer(AwAUI.Rhi.Metal.MetalRenderer.Create(preferGpu: true));
-#elif AWAUI_DESKTOP_X11
-        // 延迟创建：UIHost 构造时 CreateRenderTarget(window.Surface) 才用窗口的 Display* 创建 EGL 设备；
-        // 直接 Create() 用默认显示创建设备，交换链随后会因 EGLDisplay 不同抛 NotSupportedException。
-        ReplaceOwnedRenderer(AwAUI.Rhi.Gles.GlesRenderer.CreateDeferred(preferGpu: true));
-#else
-        ReplaceOwnedRenderer(new SoftwareRenderBackend());
-#endif
+        ReplaceOwnedRenderer(DesktopPlatform.CreateRenderer(preferGpu: true));
         return this;
     }
 
