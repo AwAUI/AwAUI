@@ -175,7 +175,7 @@ public class CodeGenTests
             <div id="main" class="a @b" style="padding: @(p)px" role="navigation" tabindex="2" aria-label="主" aria-hidden="true"
                  data-id="@id" title="t" hidden="@h" dir="rtl" @attributes="extra" @ref="box" @key="k">
                 <img src="a.png" alt="A" width="10" />
-                <input type="password" value="@v" placeholder="p" disabled readonly="false" name="n" @onchange="Changed" @onsubmit="() => Go()" />
+                <input type="password" value="@v" placeholder="p" disabled readonly="false" name="n" inputmode="decimal" enterkeyhint="send" autocorrect="off" autocapitalize="words" @onchange="Changed" @onsubmit="() => Go()" />
                 <span @onclick="Go" @onkeydown="e => Key(e)" @onfocusin="F" @onpointerenter="P" @ontap="T" @onpan="Pan"
                       @onlongpress="L" @ondoubletap="D" @onswipe="S" @onpinch="Pi" @onrotate="Ro" @onedgeswipe="Ed">x</span>
             </div>
@@ -202,6 +202,10 @@ public class CodeGenTests
         Assert.Contains(".Alt = \"A\";", cs);
         Assert.Contains(".Width = 10f;", cs);
         Assert.Contains(".InputType = \"password\";", cs);
+        Assert.Contains(".InputMode = \"decimal\";", cs);
+        Assert.Contains(".EnterKeyHint = \"send\";", cs);
+        Assert.Contains(".AutoCorrect = \"off\";", cs);
+        Assert.Contains(".AutoCapitalize = \"words\";", cs);
         Assert.Contains(".Value = v;", cs);
         Assert.Contains(".Disabled = true;", cs);
         Assert.Contains(".ReadOnly = false;", cs);

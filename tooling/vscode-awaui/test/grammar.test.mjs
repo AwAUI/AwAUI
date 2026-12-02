@@ -82,10 +82,20 @@ walkGrammar(grammar);
 const tsconfig = readJson('tsconfig.json');
 assert.ok(tsconfig.compilerOptions?.outDir);
 
-// 5. Check TypeScript syntax (via tsc if available, otherwise Node type-stripping check)
+// 5. Editor completions and grammar must not advertise directives the compiler rejects.
 const extPath = path.join(root, 'src/extension.ts');
 assert.ok(fs.existsSync(extPath), 'src/extension.ts must exist');
+const extSource = fs.readFileSync(extPath, 'utf8');
+for (const unsupported of ['@inject', '@page', '@try', '@else', '@ondblclick']) {
+    assert.ok(!extSource.includes(unsupported), `extension must not complete unsupported ${unsupported}`);
+}
+assert.ok(!grammar.repository.directives.patterns[0].begin.includes('inject'));
+assert.ok(!grammar.repository.directives.patterns[0].begin.includes('page'));
+assert.ok(!grammar.repository['code-block'].begin.includes('functions'));
+assert.ok(!grammar.repository['control-flow'].patterns[0].begin.includes('catch'));
+assert.ok(!grammar.repository['control-flow'].patterns[1].match.includes('@'));
 
+// 6. Check TypeScript syntax (via tsc if available, otherwise Node type-stripping check)
 try {
     execFileSync('tsc', ['--version'], { stdio: 'ignore' });
     execFileSync('tsc', ['--noEmit', '-p', root], { stdio: 'inherit' });

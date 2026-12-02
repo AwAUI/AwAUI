@@ -137,6 +137,10 @@ public class LanguageServerTests
         var dirCompletions = service.GetCompletions("file:///Dir.awaui", new LspPosition(0, 1));
         Assert.Contains(dirCompletions, c => c.Label == "@code");
         Assert.Contains(dirCompletions, c => c.Label == "@using");
+        Assert.DoesNotContain(dirCompletions, c => c.Label == "@try");
+        Assert.DoesNotContain(dirCompletions, c => c.Label == "@page");
+        Assert.DoesNotContain(dirCompletions, c => c.Label == "@inject");
+        Assert.DoesNotContain(dirCompletions, c => c.Label == "@else");
 
         // Tag completion
         service.UpdateDocument("file:///Tag.awaui", "<");
@@ -150,6 +154,14 @@ public class LanguageServerTests
         Assert.Contains(attrCompletions, c => c.Label == "class");
         Assert.Contains(attrCompletions, c => c.Label == "@onclick");
         Assert.Contains(attrCompletions, c => c.Label == "@bind");
+        Assert.DoesNotContain(attrCompletions, c => c.Label == "@ondblclick");
+        Assert.DoesNotContain(attrCompletions, c => c.Label == "@onchange");
+
+        service.UpdateDocument("file:///InputAttr.awaui", "<input @");
+        var inputAttrCompletions = service.GetCompletions("file:///InputAttr.awaui", new LspPosition(0, 8));
+        Assert.Contains(inputAttrCompletions, c => c.Label == "@oninput");
+        Assert.Contains(inputAttrCompletions, c => c.Label == "@onchange");
+        Assert.Contains(inputAttrCompletions, c => c.Label == "@onsubmit");
 
         // Tailwind completion inside class="..."
         var twCompletions = service.GetCompletions("file:///Sample.awaui", new LspPosition(3, 17));

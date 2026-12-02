@@ -352,4 +352,119 @@ public class AnimationPipelineTests
         Assert.Equal("30px", s.Style.GetPropertyValueText("width"));
         Assert.NotNull(s.H.Pipeline.GetAnimationState(s.T));
     }
+
+    [Fact]
+    public void Pseudo_element_transition_ticks_and_reports_originating_element()
+    {
+        const string css = """
+            .host { display: flex; width: 100px; height: 20px; }
+            .host::before { content: ''; width: 10px; height: 10px; opacity: 1; transition: opacity 0.5s linear; }
+            .host.dim::before { opacity: 0; }
+            """;
+        var clock = new ManualUIClock();
+        var cls = new State<string>("host");
+        var log = new List<string>();
+        var h = new PipelineHarness(new Lambda
+        {
+            Render = () => new Div
+            {
+                Id = "host", Class = cls.Value,
+                OnTransitionRun = e => log.Add($"{e.Type}:{e.PropertyName}:{e.PseudoElement}@{e.ElapsedTime:0.###}"),
+                OnTransitionEnd = e => log.Add($"{e.Type}:{e.PropertyName}:{e.PseudoElement}@{e.ElapsedTime:0.###}"),
+            },
+        }, css, deferMount: true);
+        h.Root.Clock = clock;
+        h.MountNow();
+        h.Frame();
+        var before = h.Pipeline.GetGenerated(h.El("host")).Before;
+        Assert.NotNull(before);
+        Assert.Equal(1f, before!.ComputedStyle!.Opacity);
+
+        cls.Value = "host dim";
+        h.Root.RunFrame();
+        Assert.Equal(1f, h.Pipeline.GetGenerated(h.El("host")).Before!.ComputedStyle!.Opacity);
+        clock.Advance(TimeSpan.FromSeconds(0.25));
+        h.Root.RunFrame();
+        Assert.Equal(0.5f, h.Pipeline.GetGenerated(h.El("host")).Before!.ComputedStyle!.Opacity, 4);
+        Assert.Same(before, h.Pipeline.GetGenerated(h.El("host")).Before);
+        clock.Advance(TimeSpan.FromSeconds(0.25));
+        h.Root.RunFrame();
+        Assert.Equal(0f, h.Pipeline.GetGenerated(h.El("host")).Before!.ComputedStyle!.Opacity);
+        Assert.Equal(0, h.Pipeline.AnimatedElementCount);
+        Assert.Equal(new[] { "transitionrun:opacity:::before@0", "transitionend:opacity:::before@0.5" }, log);
+    }
+
+
+    [Fact]
+    public void Pseudo_element_transition_survives_originating_element_restyle()
+    {
+        const string css = """
+            .host { display: flex; width: 100px; height: 20px; }
+            .host::before { content: ''; width: 10px; height: 10px; opacity: 1; transition: opacity 0.5s linear; }
+            .host.dim::before { opacity: 0; }
+            .host.pad { padding-left: 1px; }
+            """;
+        var clock = new ManualUIClock();
+        var cls = new State<string>("host");
+        var h = new PipelineHarness(new Lambda
+        {
+            Render = () => new Div { Id = "host", Class = cls.Value },
+        }, css, deferMount: true);
+        h.Root.Clock = clock;
+        h.MountNow();
+        h.Frame();
+        cls.Value = "host dim";
+        h.Root.RunFrame();
+        clock.Advance(TimeSpan.FromSeconds(0.25));
+        h.Root.RunFrame();
+        Assert.Equal(0.5f, h.Pipeline.GetGenerated(h.El("host")).Before!.ComputedStyle!.Opacity, 4);
+
+        // 原始元素的无关重算不应让伪元素脱离动画管线：伪元素不在子树里，不能靠自身 Style 脏标记重采样。
+        cls.Value = "host dim pad";
+        h.Root.RunFrame();
+        clock.Advance(TimeSpan.FromSeconds(0.1));
+        h.Root.RunFrame();
+        Assert.Equal(0.3f, h.Pipeline.GetGenerated(h.El("host")).Before!.ComputedStyle!.Opacity, 4);
+    }
+
+    [Fact]
+    public void Pseudo_element_keyframes_animation_advances_layout_and_finishes()
+    {
+        const string css = """
+            @keyframes wide { from { width: 0px } to { width: 20px } }
+            .host { display: flex; width: 100px; height: 20px; }
+            .host.anim::before { content: ''; height: 10px; background-color: rgb(0, 0, 255); animation: wide 1s linear; }
+            """;
+        var clock = new ManualUIClock();
+        var cls = new State<string>("host");
+        var log = new List<string>();
+        var h = new PipelineHarness(new Lambda
+        {
+            Render = () => new Div
+            {
+                Id = "host", Class = cls.Value,
+                OnAnimationStart = e => log.Add($"{e.Type}:{e.AnimationName}:{e.PseudoElement}@{e.ElapsedTime:0.###}"),
+                OnAnimationEnd = e => log.Add($"{e.Type}:{e.AnimationName}:{e.PseudoElement}@{e.ElapsedTime:0.###}"),
+            },
+        }, css, deferMount: true);
+        h.Root.Clock = clock;
+        h.MountNow();
+        h.Frame();
+        Assert.Null(h.Pipeline.GetGenerated(h.El("host")).Before);
+
+        cls.Value = "host anim";
+        h.Root.RunFrame();
+        var before = h.Pipeline.GetGenerated(h.El("host")).Before;
+        Assert.NotNull(before);
+        Assert.Equal(0, before!.BoundingRect.Width);
+        clock.Advance(TimeSpan.FromSeconds(0.5));
+        h.Root.RunFrame();
+        Assert.Equal(10, h.Pipeline.GetGenerated(h.El("host")).Before!.BoundingRect.Width, 3);
+        using (var bmp = h.Render()) Assert.Equal(new Color(0, 0, 1), bmp.GetPixel(5, 5));
+        clock.Advance(TimeSpan.FromSeconds(0.5));
+        h.Root.RunFrame();
+        // 与普通元素一致：有限动画结束后保留静止状态（不再请求帧，也不再有活动效果）。
+        Assert.False(h.Root.NeedsFrame);
+        Assert.Equal(new[] { "animationstart:wide:::before@0", "animationend:wide:::before@1" }, log);
+    }
 }
