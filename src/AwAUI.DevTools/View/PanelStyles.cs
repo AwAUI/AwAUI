@@ -9,7 +9,7 @@ internal static class PanelStyles
     static string? s_dockedCss;
 
     /// <summary>停靠模式样式表：把基础字体与颜色限定在 <c>.dt</c> 上，不污染宿主应用的 <c>root</c>。</summary>
-    public static string DockedCss => s_dockedCss ??= Css.Replace("root {", ".dt {", System.StringComparison.Ordinal);
+    public static string DockedCss => s_dockedCss ??= Css.Replace("root {", ".dt {");
 
     public const string Css = """
         root {
