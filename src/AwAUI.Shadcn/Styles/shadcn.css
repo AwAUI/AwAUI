@@ -166,3 +166,102 @@
     transition: none;
   }
 }
+
+/* Coarse-pointer density: interactive targets are at least 44px (design/23 system integration). */
+@media (pointer: coarse) {
+  :is([data-slot=button], [data-slot=toggle], [data-slot=toggle-group-item], [data-slot=select-trigger],
+      [data-slot=navigation-menu-trigger], [data-slot=navigation-menu-link], [data-slot=pagination-link],
+      [data-slot=sidebar-menu-button], [data-slot=sidebar-menu-sub-button], [data-slot=carousel-previous],
+      [data-slot=carousel-next], [data-slot=dialog-close], [data-slot=sheet-close], [data-slot=drawer-close]) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  :is([data-slot=select-item], [data-slot=dropdown-menu-item], [data-slot=dropdown-menu-checkbox-item],
+      [data-slot=dropdown-menu-radio-item], [data-slot=context-menu-item], [data-slot=context-menu-checkbox-item],
+      [data-slot=context-menu-radio-item], [data-slot=menubar-item], [data-slot=menubar-checkbox-item],
+      [data-slot=menubar-radio-item], [data-slot=menu-item], [data-slot=menu-sub-item], [data-slot=command-item],
+      [data-slot=combobox-item], [data-slot=sidebar-menu-item], [data-slot=sidebar-menu-sub-item]) {
+    min-height: 44px;
+  }
+}
+
+/* Mobile select: the same popup becomes a bottom sheet under a coarse primary pointer. */
+@layer components {
+  [data-slot=select-overlay],
+  [data-slot=select-sheet-handle] {
+    display: none;
+  }
+}
+
+@keyframes aw-select-sheet-in {
+  from { transform: translate3d(0, 100%, 0); }
+}
+
+@keyframes aw-select-sheet-out {
+  to { transform: translate3d(0, 100%, 0); }
+}
+
+@media (pointer: coarse) {
+  [data-slot=select-overlay] {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    background: rgb(0 0 0 / 50%);
+  }
+  [data-slot=select-overlay][data-state=open] {
+    animation: aw-dialog-backdrop-in .15s ease;
+  }
+  [data-slot=select-overlay][data-state=closed] {
+    animation: aw-dialog-backdrop-out .15s ease forwards;
+  }
+
+  [data-aw-popper-content-wrapper]:has(> [data-slot=select-content]) {
+    left: 0 !important;
+    right: 0 !important;
+    top: auto !important;
+    bottom: 0 !important;
+    min-width: 0 !important;
+  }
+
+  [data-slot=select-content] {
+    min-width: 0 !important;
+    max-width: 100vw !important;
+    max-height: 70vh !important;
+    border-bottom-width: 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+    transition: transform .2s ease-out;
+  }
+  [data-slot=select-content][data-state=open] {
+    animation: aw-select-sheet-in .25s ease-out !important;
+  }
+  [data-slot=select-content][data-state=closed] {
+    animation: aw-select-sheet-out .2s ease-in forwards !important;
+  }
+
+  [data-slot=select-sheet-handle] {
+    display: block;
+    flex: none;
+    height: 32px;
+    cursor: grab;
+    touch-action: none;
+  }
+  [data-slot=select-sheet-handle]::before {
+    content: "";
+    display: block;
+    width: 100px;
+    height: 4px;
+    margin: 10px auto 0;
+    border-radius: 999px;
+    background: var(--muted);
+  }
+}
+
+@media (pointer: coarse) and (prefers-reduced-motion: reduce) {
+  :is([data-slot=select-overlay], [data-slot=select-content])[data-state] {
+    animation: none !important;
+    transition: none !important;
+  }
+}

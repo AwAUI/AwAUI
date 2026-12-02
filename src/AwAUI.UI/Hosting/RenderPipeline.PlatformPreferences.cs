@@ -1,4 +1,5 @@
 using AwAUI.Css.Media;
+using AwAUI.Platform;
 
 namespace AwAUI.UI;
 
@@ -29,6 +30,43 @@ public sealed partial class RenderPipeline
         StyleSheetsChanged();
         return true;
     }
+
+    /// <summary>
+    /// 同步平台的指针精确度能力：<c>pointer</c> 与 <c>any-pointer</c> 媒体查询。返回值表示媒体查询环境发生变化；
+    /// 变化时重算样式，组件也可以在事件处理中读取当前能力（例如粗指针下的底部抽屉拖动）。
+    /// </summary>
+    public bool SetPointerCapabilities(PointerCapability primary, PointerCapability any)
+    {
+        var media = _engine.Environment.Media;
+        var primaryMedia = ToMediaCapability(primary);
+        var anyMedia = ToMediaCapability(any);
+        if (media.Pointer == primaryMedia && media.AnyPointer == anyMedia) return false;
+        media.Pointer = primaryMedia;
+        media.AnyPointer = anyMedia;
+        if (!_engine.EnvironmentChanged()) return false;
+        StyleSheetsChanged();
+        return true;
+    }
+
+    /// <summary>当前媒体查询环境中的主指针能力。</summary>
+    public PointerCapability PrimaryPointerCapability => FromMediaCapability(_engine.Environment.Media.Pointer);
+
+    /// <summary>当前媒体查询环境中的任一指针能力。</summary>
+    public PointerCapability AnyPointerCapability => FromMediaCapability(_engine.Environment.Media.AnyPointer);
+
+    static MediaPointerCapability ToMediaCapability(PointerCapability value) => value switch
+    {
+        PointerCapability.Coarse => MediaPointerCapability.Coarse,
+        PointerCapability.None => MediaPointerCapability.None,
+        _ => MediaPointerCapability.Fine,
+    };
+
+    static PointerCapability FromMediaCapability(MediaPointerCapability value) => value switch
+    {
+        MediaPointerCapability.Coarse => PointerCapability.Coarse,
+        MediaPointerCapability.None => PointerCapability.None,
+        _ => PointerCapability.Fine,
+    };
 
     /// <summary>
     /// 同步系统的高对比 / 强制颜色模式：<c>forced-colors: active</c> 与 <c>prefers-contrast: more</c>（design/04「平台偏好」）。

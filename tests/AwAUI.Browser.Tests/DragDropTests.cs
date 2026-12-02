@@ -160,6 +160,20 @@ public class BrowserPreferenceCodecTests
         Assert.Equal(122, (int)Math.Round(color.G * 255));
         Assert.Equal(255, (int)Math.Round(color.B * 255));
         Assert.Equal(1f, color.A);
+        Assert.False(snapshot.PrimaryPointerCoarse);
+        Assert.False(snapshot.AnyPointerCoarse);
+    }
+
+    [Fact]
+    public void Settings_parse_pointer_capabilities_with_backward_compatible_defaults()
+    {
+        var coarse = BrowserPreferenceCodec.ParseSettings("0|0||1|1");
+        Assert.True(coarse.PrimaryPointerCoarse);
+        Assert.True(coarse.AnyPointerCoarse);
+
+        var legacy = BrowserPreferenceCodec.ParseSettings("0|0|");
+        Assert.False(legacy.PrimaryPointerCoarse);
+        Assert.False(legacy.AnyPointerCoarse);
     }
 
     [Theory]
@@ -208,5 +222,6 @@ public class BrowserPreferenceCodecTests
         var c = new BrowserPlatformSettingsSnapshot(true, null);
         Assert.True(a.Equals(b));
         Assert.False(a.Equals(c));
+        Assert.False(a.Equals(new BrowserPlatformSettingsSnapshot(true, a.AccentColor, primaryPointerCoarse: true)));
     }
 }

@@ -65,6 +65,8 @@ public sealed class HeadlessPlatformSettings : PlatformSettings
     TimeSpan _doubleClickTime = TimeSpan.FromMilliseconds(500);
     double _doubleClickDistance = 4;
     double _touchDoubleClickDistance = 16;
+    PointerCapability _primaryPointerCapability = PointerCapability.Fine;
+    PointerCapability _anyPointerCapability = PointerCapability.Fine;
 
     public override Color? AccentColor => _accentColor;
 
@@ -75,6 +77,10 @@ public sealed class HeadlessPlatformSettings : PlatformSettings
     public override double DoubleClickDistance => _doubleClickDistance;
 
     public override double TouchDoubleClickDistance => _touchDoubleClickDistance;
+
+    public override PointerCapability PrimaryPointerCapability => _primaryPointerCapability;
+
+    public override PointerCapability AnyPointerCapability => _anyPointerCapability;
 
     /// <summary>设置系统强调色（null 表示没有该概念）；触发 <see cref="PlatformSettings.Changed"/>。</summary>
     public void SetAccentColor(Color? color)
@@ -113,6 +119,15 @@ public sealed class HeadlessPlatformSettings : PlatformSettings
     {
         if (_touchDoubleClickDistance == value) return;
         _touchDoubleClickDistance = value;
+        OnChanged();
+    }
+
+    /// <summary>设置主指针与任一指针能力；触发 <see cref="PlatformSettings.Changed"/>。</summary>
+    public void SetPointerCapabilities(PointerCapability primary, PointerCapability any)
+    {
+        if (_primaryPointerCapability == primary && _anyPointerCapability == any) return;
+        _primaryPointerCapability = primary;
+        _anyPointerCapability = any;
         OnChanged();
     }
 

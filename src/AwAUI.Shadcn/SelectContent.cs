@@ -19,6 +19,7 @@ public sealed partial class SelectContent : Component
     readonly Ref<Element> _viewport = new();
     readonly Ref<Element> _content = new();
     readonly SelectScrollContext _scroll = new();
+    readonly BottomSheetDragBehavior _sheetDrag = new();
     SelectContext _context;
     OpenableShared? _popup;
     bool _hasCustomLabeling;
@@ -64,9 +65,14 @@ public sealed partial class SelectContent : Component
 
         viewport.Class = ShowScrollButtons ? ViewportClass + " [scrollbar-width:none]" : ViewportClass;
         viewport.ScrollController = _scroll.Controller;
-        var parts = ShowScrollButtons
-            ? new NodeList { ScrollUpButton ?? new SelectScrollUpButton(), viewport, ScrollDownButton ?? new SelectScrollDownButton() }
-            : new NodeList { viewport };
+        var parts = new NodeList { BuildSheetHandle() };
+        if (ShowScrollButtons)
+        {
+            parts.Add(ScrollUpButton ?? new SelectScrollUpButton());
+            parts.Add(viewport);
+            parts.Add(ScrollDownButton ?? new SelectScrollDownButton());
+        }
+        else parts.Add(viewport);
         var attrs = DialogAttributes.ForPart("select-content", Rest, Class, ContentClass);
         attrs["data-state"] = TabsParts.OpenState(popover.Open);
         if (!popover.Open) attrs["aria-hidden"] = "true";
@@ -82,7 +88,7 @@ public sealed partial class SelectContent : Component
         {
             Present = popover.Open,
             Fallback = hidden,
-            Children = [new Portal { Children = [new FocusScope
+            Children = [new Portal { Children = [BuildSheetOverlay(popover.Open), new FocusScope
             {
                 Active = popover.Open,
                 Trapped = false,
@@ -115,6 +121,36 @@ public sealed partial class SelectContent : Component
         };
     }
 
+    Div BuildSheetOverlay(bool open)
+    {
+        var overlay = new Div();
+        overlay.Attributes["data-slot"] = "select-overlay";
+        overlay.Attributes["aria-hidden"] = "true";
+        overlay.Attributes["data-state"] = TabsParts.OpenState(open);
+        return overlay;
+    }
+
+    Div BuildSheetHandle()
+    {
+        var handle = new Div
+        {
+            OnPointerDown = e =>
+            {
+                if (Root?.HasCoarsePrimaryPointer == true && _content.Current is { } sheet)
+                    _sheetDrag.Begin(sheet, e);
+            },
+            OnPointerMove = e => _sheetDrag.Move(e),
+            OnPointerUp = e =>
+            {
+                if (_sheetDrag.End(e, out bool dismiss) && dismiss) _popup?.SetOpen(false);
+            },
+            OnPointerCancel = e => _sheetDrag.Cancel(e),
+        };
+        handle.Attributes["data-slot"] = "select-sheet-handle";
+        handle.Attributes["aria-hidden"] = "true";
+        return handle;
+    }
+
     protected override void OnMount()
     {
         _context.Scope.Content = this;
@@ -123,6 +159,7 @@ public sealed partial class SelectContent : Component
 
     protected override void OnUnmount()
     {
+        _sheetDrag.Reset();
         Root!.LayoutCompleted -= UpdateFromLayout;
         if (!ReferenceEquals(_context.Scope.Content, this)) return;
         var scope = _context.Scope;

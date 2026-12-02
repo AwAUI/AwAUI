@@ -4,6 +4,9 @@ namespace AwAUI.Platform;
 
 public enum PointerType : byte { Mouse, Touch, Pen }
 
+/// <summary>指针设备的精确度能力（CSS Media Queries 的 pointer / any-pointer 取值）。</summary>
+public enum PointerCapability : byte { None, Coarse, Fine }
+
 public enum RawPointerEventType : byte { Down, Up, Move, Enter, Leave, Cancel, Wheel }
 
 [Flags]

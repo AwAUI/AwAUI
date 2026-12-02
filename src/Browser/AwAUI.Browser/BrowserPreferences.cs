@@ -75,12 +75,18 @@ internal sealed class BrowserPreferences : IAppearancePreference, IReducedMotion
 internal sealed class BrowserPlatformSettings : PlatformSettings
 {
     bool _highContrast;
+    bool _primaryPointerCoarse;
+    bool _anyPointerCoarse;
     Color? _accentColor;
     bool _initialized;
 
     public override bool HighContrast => _highContrast;
 
     public override Color? AccentColor => _accentColor;
+
+    public override PointerCapability PrimaryPointerCapability => _primaryPointerCoarse ? PointerCapability.Coarse : PointerCapability.Fine;
+
+    public override PointerCapability AnyPointerCapability => _anyPointerCoarse ? PointerCapability.Coarse : PointerCapability.Fine;
 
     /// <summary>读取初值并登记 JS 端的媒体查询监听；可重复调用。</summary>
     internal void Initialize()
@@ -114,9 +120,12 @@ internal sealed class BrowserPlatformSettings : PlatformSettings
 
     void Apply(BrowserPlatformSettingsSnapshot snapshot)
     {
-        bool changed = snapshot.HighContrast != _highContrast || !Nullable.Equals(snapshot.AccentColor, _accentColor);
+        bool changed = snapshot.HighContrast != _highContrast || !Nullable.Equals(snapshot.AccentColor, _accentColor)
+            || snapshot.PrimaryPointerCoarse != _primaryPointerCoarse || snapshot.AnyPointerCoarse != _anyPointerCoarse;
         _highContrast = snapshot.HighContrast;
         _accentColor = snapshot.AccentColor;
+        _primaryPointerCoarse = snapshot.PrimaryPointerCoarse;
+        _anyPointerCoarse = snapshot.AnyPointerCoarse;
         if (changed) OnChanged();
     }
 }

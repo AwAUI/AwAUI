@@ -24,6 +24,12 @@ public abstract class PlatformSettings
     /// <summary>触摸下的双击距离（逻辑像素）。</summary>
     public virtual double TouchDoubleClickDistance => 16;
 
+    /// <summary>主指针的精确度（触屏通常为 <see cref="PointerCapability.Coarse"/>，鼠标 / 触控板为 <see cref="PointerCapability.Fine"/>）。</summary>
+    public virtual PointerCapability PrimaryPointerCapability => PointerCapability.Fine;
+
+    /// <summary>任一可用指针中最不精确的能力（存在触屏时通常为 <see cref="PointerCapability.Coarse"/>）。</summary>
+    public virtual PointerCapability AnyPointerCapability => PointerCapability.Fine;
+
     /// <summary>任一设置变化（在 UI 线程触发）。</summary>
     public event Action? Changed;
 

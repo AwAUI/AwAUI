@@ -571,6 +571,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     void ApplyPlatformSettings(PlatformSettings settings)
     {
         Pipeline.SetForcedColors(settings.HighContrast);
+        Pipeline.SetPointerCapabilities(settings.PrimaryPointerCapability, settings.AnyPointerCapability);
         ApplyAccentColor(settings.AccentColor);
     }
 

@@ -48,6 +48,38 @@ public class PlatformSettingsIntegrationTests
     }
 
     [Fact]
+    public void Pointer_capabilities_drive_pointer_media_queries_and_update_on_changed()
+    {
+        var settings = new PlatformIntegrationSupport.FakePlatformSettings
+        {
+            PrimaryPointer = PointerCapability.Coarse,
+            AnyPointer = PointerCapability.Coarse,
+        };
+        const string css = """
+            #probe { position: absolute; left: 0; top: 0; width: 10px; height: 10px; }
+            @media (pointer: coarse) { #probe { width: 44px; } }
+            @media (any-pointer: coarse) { #probe { height: 44px; } }
+            """;
+        var host = PlatformIntegrationSupport.CreateHost(new Div { Id = "probe" }, css, settings);
+        using (host)
+        {
+            var probe = host.Root.RootElement.ById("probe");
+            Assert.Equal(44, probe.BoundingRect.Width, 3);
+            Assert.Equal(44, probe.BoundingRect.Height, 3);
+            Assert.True(host.Root.HasCoarsePrimaryPointer);
+
+            settings.PrimaryPointer = PointerCapability.Fine;
+            settings.AnyPointer = PointerCapability.Fine;
+            settings.RaiseChanged();
+            host.RunFrame();
+
+            Assert.Equal(10, probe.BoundingRect.Width, 3);
+            Assert.Equal(10, probe.BoundingRect.Height, 3);
+            Assert.False(host.Root.HasCoarsePrimaryPointer);
+        }
+    }
+
+    [Fact]
     public void Accent_color_is_exposed_as_a_css_custom_property_and_updates_on_changed()
     {
         var settings = new PlatformIntegrationSupport.FakePlatformSettings { Accent = Color.FromRgb(0x12, 0x34, 0x56) };
