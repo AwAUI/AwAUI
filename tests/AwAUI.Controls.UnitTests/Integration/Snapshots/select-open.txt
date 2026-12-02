@@ -5,8 +5,10 @@ root
     svg aria-hidden="true" data-slot="select-icon"
   aw-overlay
     aw-portal
+      div aria-hidden="true" data-slot="select-overlay" data-state="open"
       div data-aw-popper-content-wrapper=""
         div aria-labelledby="@0" aria-orientation="vertical" data-align="start" data-side="bottom" data-slot="select-content" data-state="open" id="@1" role="listbox" tabindex="-1"
+          div aria-hidden="true" data-slot="select-sheet-handle"
           div data-slot="select-viewport" role="presentation"
             button aria-disabled="false" aria-selected="true" data-highlighted="" data-slot="select-item" data-state="checked" role="option" tabindex="-1" type="button" state=selected
               div data-slot="select-item-text"

@@ -393,12 +393,17 @@ export function preferencesInit() {
     return [dark && dark.matches ? 1 : 0, reduced && reduced.matches ? 1 : 0];
 }
 
-// 强制颜色 / 对比度与 CSS 系统色 AccentColor。编码 "高对比 0/1|强调色可用 0/1|CSS 颜色"，
+// 强制颜色 / 对比度、CSS 系统色 AccentColor 与指针能力。编码
+// "高对比 0/1|强调色可用 0/1|CSS 颜色|pointer-coarse 0/1|any-pointer-coarse 0/1"，
 // 由 C# 的 BrowserPreferenceCodec 解析（AccentColor 的颜色格式因浏览器而异）。
 function readPlatformSettings() {
     const forced = platformSettingQueries ? platformSettingQueries.forced : mediaQuery('(forced-colors: active)');
     const contrast = platformSettingQueries ? platformSettingQueries.contrast : mediaQuery('(prefers-contrast: more)');
+    const pointer = platformSettingQueries ? platformSettingQueries.pointer : mediaQuery('(pointer: coarse)');
+    const anyPointer = platformSettingQueries ? platformSettingQueries.anyPointer : mediaQuery('(any-pointer: coarse)');
     const highContrast = !!((forced && forced.matches) || (contrast && contrast.matches));
+    const pointerCoarse = !!(pointer && pointer.matches);
+    const anyPointerCoarse = !!(anyPointer && anyPointer.matches);
     let supported = false, color = '';
     try {
         const css = globalThis.CSS;
@@ -412,7 +417,7 @@ function readPlatformSettings() {
             supported = color.length > 0;
         }
     } catch { supported = false; color = ''; }
-    return `${highContrast ? 1 : 0}|${supported ? 1 : 0}|${color}`;
+    return `${highContrast ? 1 : 0}|${supported ? 1 : 0}|${color}|${pointerCoarse ? 1 : 0}|${anyPointerCoarse ? 1 : 0}`;
 }
 
 export function platformSettingsRead() { return readPlatformSettings(); }
@@ -422,10 +427,14 @@ export function platformSettingsInit() {
     if (!platformSettingQueries) {
         const forced = mediaQuery('(forced-colors: active)');
         const contrast = mediaQuery('(prefers-contrast: more)');
-        platformSettingQueries = { forced, contrast };
+        const pointer = mediaQuery('(pointer: coarse)');
+        const anyPointer = mediaQuery('(any-pointer: coarse)');
+        platformSettingQueries = { forced, contrast, pointer, anyPointer };
         const notify = () => { try { cb.OnPlatformSettingsChanged(); } catch { /* 运行时已卸载 */ } };
         onMediaChange(forced, notify);
         onMediaChange(contrast, notify);
+        onMediaChange(pointer, notify);
+        onMediaChange(anyPointer, notify);
     }
     return readPlatformSettings();
 }

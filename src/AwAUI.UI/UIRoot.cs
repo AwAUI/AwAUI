@@ -156,6 +156,9 @@ public sealed class UIRoot
     /// </summary>
     internal PlatformSettings? PlatformSettings { get; set; }
 
+    /// <summary>当前媒体查询环境中的主指针是否为粗指针（触屏等）。没有渲染管线时为 false。</summary>
+    public bool HasCoarsePrimaryPointer => Pipeline is RenderPipeline p && p.PrimaryPointerCapability == PointerCapability.Coarse;
+
     /// <summary>窗口的覆盖层：<see cref="Portal"/> 的内容挂在这里，画在常规内容之上（design/23 第 1 层）。</summary>
     public OverlayRoot Overlay { get; }
 

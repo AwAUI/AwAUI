@@ -55,6 +55,8 @@ public class HeadlessDesktopPreferencesTests
         Assert.Equal(TimeSpan.FromMilliseconds(500), settings.DoubleClickTime);
         Assert.Equal(4.0, settings.DoubleClickDistance);
         Assert.Equal(16.0, settings.TouchDoubleClickDistance);
+        Assert.Equal(PointerCapability.Fine, settings.PrimaryPointerCapability);
+        Assert.Equal(PointerCapability.Fine, settings.AnyPointerCapability);
     }
 
     [Fact]
@@ -70,6 +72,7 @@ public class HeadlessDesktopPreferencesTests
         settings.SetDoubleClickTime(TimeSpan.FromMilliseconds(400));
         settings.SetDoubleClickDistance(8);
         settings.SetTouchDoubleClickDistance(24);
+        settings.SetPointerCapabilities(PointerCapability.Coarse, PointerCapability.Coarse);
 
         PlatformSettings baseView = settings;
         Assert.Equal(accent, baseView.AccentColor);
@@ -77,14 +80,16 @@ public class HeadlessDesktopPreferencesTests
         Assert.Equal(TimeSpan.FromMilliseconds(400), baseView.DoubleClickTime);
         Assert.Equal(8.0, baseView.DoubleClickDistance);
         Assert.Equal(24.0, baseView.TouchDoubleClickDistance);
-        Assert.Equal(5, changed);
+        Assert.Equal(PointerCapability.Coarse, baseView.PrimaryPointerCapability);
+        Assert.Equal(PointerCapability.Coarse, baseView.AnyPointerCapability);
+        Assert.Equal(6, changed);
 
         // 相同值不再触发
         settings.SetHighContrast(true);
-        Assert.Equal(5, changed);
+        Assert.Equal(6, changed);
 
         settings.RaiseChanged();
-        Assert.Equal(6, changed);
+        Assert.Equal(7, changed);
     }
 
     [Fact]

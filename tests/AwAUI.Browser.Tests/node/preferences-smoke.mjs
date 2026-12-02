@@ -65,19 +65,22 @@ check('preferencesInit is idempotent', dark.listenerCount('change') === 1 && red
 // ---------------------------------------------------------------- 平台设置
 const encoded = glue.platformSettingsInit();
 check('platformSettingsInit encodes high contrast, support and CSS color',
-    encoded === '1|1|rgb(0, 122, 255)', encoded);
+    encoded === '1|1|rgb(0, 122, 255)|1|1', encoded);
 check('platformSettingsRead re-reads without adding listeners', glue.platformSettingsRead() === encoded);
 
 const forced = shim.mediaQueries.find((mq) => mq.media === '(forced-colors: active)');
 const contrast = shim.mediaQueries.find((mq) => mq.media === '(prefers-contrast: more)');
-check('settings queries registered', !!forced && !!contrast && forced.listenerCount('change') === 1 &&
-    contrast.listenerCount('change') === 1);
+const pointer = shim.mediaQueries.find((mq) => mq.media === '(pointer: coarse)');
+const anyPointer = shim.mediaQueries.find((mq) => mq.media === '(any-pointer: coarse)');
+check('settings queries registered', !!forced && !!contrast && !!pointer && !!anyPointer &&
+    forced.listenerCount('change') === 1 && contrast.listenerCount('change') === 1 &&
+    pointer.listenerCount('change') === 1 && anyPointer.listenerCount('change') === 1);
 
 forced.matches = false;
 contrast.matches = false;
 forced.fire('change');
 check('settings change reported to C#', settingsChanges === 1, String(settingsChanges));
-check('settings read reflects the change', glue.platformSettingsRead() === '0|1|rgb(0, 122, 255)',
+check('settings read reflects the change', glue.platformSettingsRead() === '0|1|rgb(0, 122, 255)|1|1',
     glue.platformSettingsRead());
 
 // 浏览器不支持 CSS 系统色 / getComputedStyle 时安全降级为不支持（不抛异常）
@@ -85,7 +88,7 @@ const savedSupports = globalThis.CSS;
 const savedComputed = globalThis.getComputedStyle;
 try {
     globalThis.CSS = { supports: () => false };
-    check('unsupported AccentColor degrades safely', glue.platformSettingsRead() === '0|0|', glue.platformSettingsRead());
+    check('unsupported AccentColor degrades safely', glue.platformSettingsRead() === '0|0||1|1', glue.platformSettingsRead());
 } finally {
     globalThis.CSS = savedSupports;
     globalThis.getComputedStyle = savedComputed;

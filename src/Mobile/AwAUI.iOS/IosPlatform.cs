@@ -212,6 +212,10 @@ public sealed class IosClipboard : Clipboard
 public sealed class IosPlatformSettings : PlatformSettings
 {
     public override double TouchDoubleClickDistance => 16;
+
+    public override PointerCapability PrimaryPointerCapability => PointerCapability.Coarse;
+
+    public override PointerCapability AnyPointerCapability => PointerCapability.Coarse;
 }
 
 /// <summary>iOS 深色模式偏好（<see cref="UITraitCollection"/>）。</summary>

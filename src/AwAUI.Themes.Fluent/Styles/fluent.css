@@ -1553,3 +1553,103 @@
     }
   }
 }
+
+/* Coarse-pointer density: interactive targets are at least 44px (design/22 controls contract). */
+@layer aw-fluent-controls {
+  @media (pointer: coarse) {
+    :where(:root[data-aw-fluent]) :is(.aw-button, .aw-hyperlink-button, .aw-combobox, .aw-autocomplete-box-button,
+        .aw-numeric-updown-button, .aw-calendar-date-picker [part="button"], .aw-carousel [part="previous"],
+        .aw-carousel [part="next"], .aw-treedatagrid-expander) {
+      min-width: 44px;
+      min-height: 44px;
+    }
+
+    :where(:root[data-aw-fluent]) :is(.aw-menu-item, .aw-combobox-item, .aw-listbox-item,
+        .aw-tree-view [part="row"], .aw-date-picker [part="option"], .aw-time-picker [part="option"]) {
+      min-height: 44px;
+    }
+  }
+
+  /* Mobile combo box: the popup becomes a bottom sheet under a coarse primary pointer. */
+  :where(:root[data-aw-fluent]) :is(.aw-combobox-sheet-overlay, .aw-combobox-sheet-handle) {
+    display: none;
+  }
+
+  @media (pointer: coarse) {
+    :where(:root[data-aw-fluent]) .aw-combobox-sheet-overlay {
+      display: block;
+      position: fixed;
+      inset: 0;
+      background: #0008;
+    }
+    :where(:root[data-aw-fluent]) .aw-combobox-sheet-overlay[data-state="open"] {
+      animation: aw-fluent-combobox-sheet-backdrop-in 150ms ease-out;
+    }
+    :where(:root[data-aw-fluent]) .aw-combobox-sheet-overlay[data-state="closed"] {
+      animation: aw-fluent-combobox-sheet-backdrop-out 150ms ease-in forwards;
+    }
+
+    [data-aw-popper-content-wrapper]:has(> .aw-combobox-popup) {
+      left: 0 !important;
+      right: 0 !important;
+      top: auto !important;
+      bottom: 0 !important;
+      min-width: 0 !important;
+    }
+
+    :where(:root[data-aw-fluent]) .aw-combobox-popup {
+      min-width: 0 !important;
+      max-width: 100vw !important;
+      max-height: 70vh !important;
+      border-bottom-width: 0;
+      border-radius: var(--aw-radius) var(--aw-radius) 0 0;
+      padding-bottom: env(safe-area-inset-bottom);
+      transition: transform .2s ease-out;
+    }
+    :where(:root[data-aw-fluent]) .aw-combobox-popup[data-state="open"] {
+      animation: aw-fluent-combobox-sheet-in 240ms ease-out;
+    }
+    :where(:root[data-aw-fluent]) .aw-combobox-popup[data-state="closed"] {
+      animation: aw-fluent-combobox-sheet-out 180ms ease-in forwards;
+    }
+
+    :where(:root[data-aw-fluent]) .aw-combobox-sheet-handle {
+      display: block;
+      height: 32px;
+      cursor: grab;
+      touch-action: none;
+    }
+    :where(:root[data-aw-fluent]) .aw-combobox-sheet-handle::before {
+      content: "";
+      display: block;
+      width: 72px;
+      height: 4px;
+      margin: 10px auto 0;
+      border-radius: 999px;
+      background: var(--aw-border);
+    }
+  }
+
+  @media (pointer: coarse) and (prefers-reduced-motion: reduce) {
+    :where(:root[data-aw-fluent]) :is(.aw-combobox-sheet-overlay, .aw-combobox-popup)[data-state] {
+      animation: none;
+      transition: none;
+    }
+  }
+}
+
+@keyframes aw-fluent-combobox-sheet-in {
+  from { transform: translate3d(0, 100%, 0); }
+}
+
+@keyframes aw-fluent-combobox-sheet-out {
+  to { transform: translate3d(0, 100%, 0); }
+}
+
+@keyframes aw-fluent-combobox-sheet-backdrop-in {
+  from { opacity: 0; }
+}
+
+@keyframes aw-fluent-combobox-sheet-backdrop-out {
+  to { opacity: 0; }
+}

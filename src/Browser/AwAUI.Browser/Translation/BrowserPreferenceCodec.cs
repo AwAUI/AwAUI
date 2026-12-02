@@ -9,10 +9,12 @@ namespace AwAUI.Browser;
 /// <summary>系统平台设置的一次快照（design/04「平台偏好」）。</summary>
 internal readonly struct BrowserPlatformSettingsSnapshot : IEquatable<BrowserPlatformSettingsSnapshot>
 {
-    public BrowserPlatformSettingsSnapshot(bool highContrast, Color? accentColor)
+    public BrowserPlatformSettingsSnapshot(bool highContrast, Color? accentColor, bool primaryPointerCoarse = false, bool anyPointerCoarse = false)
     {
         HighContrast = highContrast;
         AccentColor = accentColor;
+        PrimaryPointerCoarse = primaryPointerCoarse;
+        AnyPointerCoarse = anyPointerCoarse;
     }
 
     public bool HighContrast { get; }
@@ -20,8 +22,15 @@ internal readonly struct BrowserPlatformSettingsSnapshot : IEquatable<BrowserPla
     /// <summary>CSS 系统色 <c>AccentColor</c> 解析出的颜色；浏览器不支持时为 null。</summary>
     public Color? AccentColor { get; }
 
+    /// <summary>主指针是粗指针（<c>pointer: coarse</c>）。</summary>
+    public bool PrimaryPointerCoarse { get; }
+
+    /// <summary>任一可用指针是粗指针（<c>any-pointer: coarse</c>）。</summary>
+    public bool AnyPointerCoarse { get; }
+
     public bool Equals(BrowserPlatformSettingsSnapshot other) =>
-        HighContrast == other.HighContrast && Nullable.Equals(AccentColor, other.AccentColor);
+        HighContrast == other.HighContrast && Nullable.Equals(AccentColor, other.AccentColor)
+        && PrimaryPointerCoarse == other.PrimaryPointerCoarse && AnyPointerCoarse == other.AnyPointerCoarse;
 
     public override bool Equals(object? obj) => obj is BrowserPlatformSettingsSnapshot other && Equals(other);
 
@@ -31,7 +40,7 @@ internal readonly struct BrowserPlatformSettingsSnapshot : IEquatable<BrowserPla
 /// <summary>
 /// <c>matchMedia</c> 结果与 CSS <c>AccentColor</c> 的纯解析逻辑（浏览器互操作本身在 JS 胶水与
 /// <c>BrowserPreferences</c> / <c>BrowserPlatformSettings</c> 中）。JS 端把设置编码成
-/// <c>"强制颜色(0/1)|强调色可用(0/1)|CSS 颜色"</c>，这里只做字符串与颜色解析，方便在普通 .NET 上验证。
+/// <c>"强制颜色(0/1)|强调色可用(0/1)|CSS 颜色|pointer-coarse(0/1)|any-pointer-coarse(0/1)"</c>，这里只做字符串与颜色解析，方便在普通 .NET 上验证。
 /// </summary>
 internal static class BrowserPreferenceCodec
 {
@@ -50,7 +59,9 @@ internal static class BrowserPreferenceCodec
         bool highContrast = parts.Length > 0 && parts[0] == "1";
         Color? accent = null;
         if (parts.Length >= 3 && parts[1] == "1" && TryParseCssColor(parts[2], out var color)) accent = color;
-        return new BrowserPlatformSettingsSnapshot(highContrast, accent);
+        bool primaryCoarse = parts.Length > 3 && parts[3] == "1";
+        bool anyCoarse = parts.Length > 4 && parts[4] == "1";
+        return new BrowserPlatformSettingsSnapshot(highContrast, accent, primaryCoarse, anyCoarse);
     }
 
     /// <summary>

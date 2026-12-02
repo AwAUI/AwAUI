@@ -64,11 +64,15 @@ static class PlatformIntegrationSupport
         public bool Contrast { get; set; }
         public TimeSpan ClickTime { get; set; } = TimeSpan.FromMilliseconds(500);
         public double ClickDistance { get; set; } = 4;
+        public PointerCapability PrimaryPointer { get; set; } = PointerCapability.Fine;
+        public PointerCapability AnyPointer { get; set; } = PointerCapability.Fine;
 
         public override Color? AccentColor => Accent;
         public override bool HighContrast => Contrast;
         public override TimeSpan DoubleClickTime => ClickTime;
         public override double DoubleClickDistance => ClickDistance;
+        public override PointerCapability PrimaryPointerCapability => PrimaryPointer;
+        public override PointerCapability AnyPointerCapability => AnyPointer;
 
         public void RaiseChanged() => OnChanged();
     }

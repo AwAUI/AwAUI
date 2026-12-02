@@ -24,6 +24,7 @@ public sealed partial class ComboBox : ItemsControl
     readonly SelectionModel<object?> _selection = new();
     readonly ControllableState<bool> _open = new();
     readonly TypeAhead _typeAhead = new();
+    readonly BottomSheetDragBehavior _sheetDrag = new();
     DismissableLayer<Element>? _layer;
     ItemRow? _highlight;
     FocusIntent _openingIntent;
@@ -141,8 +142,17 @@ public sealed partial class ComboBox : ItemsControl
         return Provide(_popper, new Fragment([trigger, new PresenceGate
         {
             Present = open,
-            Children = [new UIPortal { Children = [BuildPopup(items, trigger, open)] }],
+            Children = [new UIPortal { Children = [BuildSheetOverlay(open), BuildPopup(items, trigger, open)] }],
         }]));
+    }
+
+    Div BuildSheetOverlay(bool open)
+    {
+        var overlay = new Div { Class = "aw-combobox-sheet-overlay" };
+        overlay.Attributes["part"] = "overlay";
+        overlay.Attributes["aria-hidden"] = "true";
+        overlay.Attributes["data-state"] = PartProps.OpenState(open);
+        return overlay;
     }
 
     PopperContent BuildPopup(ItemView items, UIButton trigger, bool open)
@@ -150,6 +160,7 @@ public sealed partial class ComboBox : ItemsControl
         var options = new NodeList();
         // Keep the option tree during exit, but only the open popup can receive input.
         bool keepOptions = open || _popup.Current is not null;
+        options.Add(BuildSheetHandle());
         if (keepOptions)
             for (int i = 0; i < items.Count; i++) options.Add(BuildOption(items, i, open));
 
@@ -180,6 +191,28 @@ public sealed partial class ComboBox : ItemsControl
             Attributes = attrs,
             Children = keepOptions ? PresentItems(options) : options,
         };
+    }
+
+    Div BuildSheetHandle()
+    {
+        var handle = new Div
+        {
+            Class = "aw-combobox-sheet-handle",
+            OnPointerDown = e =>
+            {
+                if (Root?.HasCoarsePrimaryPointer == true && _popup.Current is { } sheet)
+                    _sheetDrag.Begin(sheet, e);
+            },
+            OnPointerMove = e => _sheetDrag.Move(e),
+            OnPointerUp = e =>
+            {
+                if (_sheetDrag.End(e, out bool dismiss) && dismiss) Close();
+            },
+            OnPointerCancel = e => _sheetDrag.Cancel(e),
+        };
+        handle.Attributes["part"] = "sheet-handle";
+        handle.Attributes["aria-hidden"] = "true";
+        return handle;
     }
 
     Div BuildOption(ItemView items, int index, bool open)
@@ -219,6 +252,12 @@ public sealed partial class ComboBox : ItemsControl
         option.Attributes["data-highlighted"] = open && ReferenceEquals(row, _highlight) ? "" : null;
         option.Attributes["data-disabled"] = enabled ? null : "";
         return option;
+    }
+
+    protected override void OnUnmount()
+    {
+        _sheetDrag.Reset();
+        base.OnUnmount();
     }
 
     void UseDismissal(bool open)

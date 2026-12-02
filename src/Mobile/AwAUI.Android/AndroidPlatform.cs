@@ -311,6 +311,10 @@ public sealed class AndroidPlatformSettings : PlatformSettings
 
     public override double TouchDoubleClickDistance => Math.Max(16, _touchSlop);
 
+    public override PointerCapability PrimaryPointerCapability => PointerCapability.Coarse;
+
+    public override PointerCapability AnyPointerCapability => PointerCapability.Coarse;
+
     internal void NotifyChanged() => OnChanged();
 }
 
