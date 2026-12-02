@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace AwAUI.UI;
 
@@ -49,6 +50,18 @@ public abstract class Component : Node
 
     /// <summary>从树上移除前调用（副作用清理之后）。</summary>
     protected virtual void OnUnmount() { }
+
+    /// <summary>页面第一次进入导航前景时调用；<see cref="NavigationEventArgs.Parameter"/> 是导航参数。</summary>
+    protected virtual void OnNavigatedTo(NavigationEventArgs args) { }
+
+    /// <summary>页面离开导航前景时调用：可能是被新页面覆盖（进入后台），也可能是被弹出销毁。</summary>
+    protected virtual void OnNavigatedFrom(NavigationEventArgs args) { }
+
+    /// <summary>上方页面弹出后，本页面重新回到导航前景时调用；<see cref="NavigationEventArgs.Result"/> 是弹出页面携带的结果。</summary>
+    protected virtual void OnNavigatedBackTo(NavigationEventArgs args) { }
+
+    /// <summary>返回、替换或弹到根之前询问页面是否允许离开；只有栈顶页面会被询问。默认允许。</summary>
+    protected virtual Task<bool> CanNavigateAway(NavigatingEventArgs args) => Task.FromResult(true);
 
     /// <summary>
     /// 判断载体 <paramref name="other"/> 的 Props 是否与本实例相同。由源生成器为 partial 组件实现：
@@ -138,6 +151,9 @@ public abstract class Component : Node
         throw new InvalidOperationException("没有祖先组件提供类型为 " + typeof(T).Name + " 的上下文（用 Provide<T>(value, child) 提供）。");
     }
 
+    /// <summary>读取最近祖先 <see cref="NavigationHost"/> 提供的导航服务；没有导航宿主时抛出异常。</summary>
+    protected Navigator UseNavigator() => Use<Navigator>();
+
     /// <summary>读取上下文；找不到时返回 false。</summary>
     protected bool TryUse<T>(out T value)
     {
@@ -210,6 +226,14 @@ public abstract class Component : Node
     internal void InvokeOnMount() => OnMount();
 
     internal void InvokeOnUnmount() => OnUnmount();
+
+    internal void InvokeOnNavigatedTo(NavigationEventArgs args) => OnNavigatedTo(args);
+
+    internal void InvokeOnNavigatedFrom(NavigationEventArgs args) => OnNavigatedFrom(args);
+
+    internal void InvokeOnNavigatedBackTo(NavigationEventArgs args) => OnNavigatedBackTo(args);
+
+    internal Task<bool> InvokeCanNavigateAway(NavigatingEventArgs args) => CanNavigateAway(args);
 
     internal Node InvokeBuild()
     {
