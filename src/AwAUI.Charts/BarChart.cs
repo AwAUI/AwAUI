@@ -248,6 +248,25 @@ public sealed partial class BarChart : ChartBase
         return null;
     }
 
+    protected override IReadOnlyList<ChartHitTestResult> GetDataPoints(Rect bounds)
+    {
+        var plotArea = ComputePlotArea(bounds);
+        if (plotArea.Width <= 0 || plotArea.Height <= 0) return Array.Empty<ChartHitTestResult>();
+
+        var bars = ComputeBars(plotArea, ComputeYRange());
+        var result = new List<ChartHitTestResult>(bars.Count);
+        foreach (var bar in bars)
+        {
+            string seriesName = bar.SeriesIndex < Series.Count ? Series[bar.SeriesIndex].Name : string.Empty;
+            string label = bar.CategoryIndex < Categories.Count
+                ? Categories[bar.CategoryIndex]
+                : (bar.CategoryIndex + 1).ToString(CultureInfo.InvariantCulture);
+            var anchor = new Point(bar.Rect.X + bar.Rect.Width * 0.5f, bar.Rect.Top);
+            result.Add(new ChartHitTestResult(bar.SeriesIndex, bar.CategoryIndex, seriesName, label, bar.Value, anchor, bar.Color));
+        }
+        return result;
+    }
+
     protected override IReadOnlyList<(string Name, Color Color)> GetLegendItems()
     {
         var list = new List<(string, Color)>();
@@ -272,12 +291,6 @@ public sealed partial class BarChart : ChartBase
             foreach (double tick in yRange.Ticks)
             {
                 float y = ChartScale.MapY(tick, yRange.Min, yRange.Max, plotArea);
-                var gridLine = new Div
-                {
-                    Style = $"width:{Fmt(plotArea.Width)}px;height:1px;background-color:{ToCssHex(GridColor)};",
-                };
-                children.Add(Canvas.SetPosition(gridLine, left: plotArea.Left, top: y));
-
                 var tickLabel = new Div
                 {
                     Style = "font-size:10px;color:#64748b;text-align:right;width:36px;",
@@ -288,26 +301,9 @@ public sealed partial class BarChart : ChartBase
             }
         }
 
-        if (ShowAxes)
-        {
-            var yAxis = new Div { Style = $"width:1px;height:{Fmt(plotArea.Height)}px;background-color:{ToCssHex(AxisColor)};" };
-            var xAxis = new Div { Style = $"width:{Fmt(plotArea.Width)}px;height:1px;background-color:{ToCssHex(AxisColor)};" };
-            children.Add(Canvas.SetPosition(yAxis, left: plotArea.Left, top: plotArea.Top));
-            children.Add(Canvas.SetPosition(xAxis, left: plotArea.Left, top: plotArea.Bottom));
-        }
-
         var bars = ComputeBars(plotArea, yRange);
         foreach (var bar in bars)
         {
-            bool isHovered = hovered is not null && hovered.SeriesIndex == bar.SeriesIndex && hovered.PointIndex == bar.CategoryIndex;
-            string hex = ToCssHex(isHovered ? bar.Color.WithAlpha(0.8f) : bar.Color);
-            var barNode = new Div
-            {
-                Style = $"width:{Fmt(bar.Rect.Width)}px;height:{Fmt(bar.Rect.Height)}px;background-color:{hex};border-radius:{Fmt(CornerRadius)}px;",
-            };
-            barNode.Attributes["part"] = "bar";
-            children.Add(Canvas.SetPosition(barNode, left: bar.Rect.Left, top: bar.Rect.Top));
-
             if (ShowValueLabels)
             {
                 var valLabel = new Div

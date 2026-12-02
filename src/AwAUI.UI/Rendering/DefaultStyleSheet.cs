@@ -9,7 +9,7 @@ namespace AwAUI.UI;
 /// <item><c>box-sizing: border-box</c>（design/08「与浏览器的已知差异」）；<c>scroll-behavior: smooth</c>（程序滚动默认平滑，
 /// 作者样式 <c>scroll-behavior: auto</c> 改为立即）。</item>
 /// <item>根元素填满视口高度；字体、颜色在根上设置并向下继承。</item>
-/// <item><c>div</c>、<c>text</c> 为块级；<c>span</c> 为行内（只在 <c>text</c> 内部排版）；<c>img</c>、<c>svg</c> 为行内块（替换元素，尺寸取固有尺寸）；
+/// <item><c>div</c>、<c>text</c> 为块级；<c>span</c> 为行内（只在 <c>text</c> 内部排版）；<c>img</c>、<c>svg</c>、<c>paint</c> 为行内块（替换元素，尺寸取固有尺寸）；
 /// <see cref="Icon"/> 的 <c>svg.aw-icon</c> 为 <c>1em × 1em</c>。</item>
 /// <item>列表（HTML 的 UA 样式）：<c>ul / ol / menu</c> 为块级、行内起始内边距 40px 并重置 <c>list-item</c> 计数器；<c>ul</c> 用 disc
 /// （嵌套一层 circle、两层 square），<c>ol</c> 用 decimal；<c>li</c> 为 <c>list-item</c>（生成 <c>::marker</c>，隐式递增 list-item，
@@ -34,7 +34,7 @@ public static class DefaultStyleSheet
         }
         div, text { display: block; }
         span { display: inline; }
-        img, svg { display: inline-block; }
+        img, svg, paint { display: inline-block; }
         ul, ol, menu { display: block; padding-inline-start: 40px; counter-reset: list-item; }
         ul, menu { list-style-type: disc; }
         ol { list-style-type: decimal; }

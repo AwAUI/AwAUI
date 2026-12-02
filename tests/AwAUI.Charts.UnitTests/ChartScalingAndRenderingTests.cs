@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Commands;
 using AwAUI.Platform;
 using AwAUI.Render;
 using AwAUI.Text.Testing;
@@ -219,6 +220,220 @@ public sealed class ChartScalingAndRenderingTests
         Assert.Contains(parts, e => e.GetAttribute("part") == "title");
         Assert.Contains(parts, e => e.GetAttribute("part") == "legend");
         Assert.Contains(parts, e => e.GetAttribute("part") == "plot");
+        int expectedPoints = kind == "pie" ? 2 : 3;
+        Assert.Equal(expectedPoints, parts.Count(e => e.GetAttribute("part") == "data-point"));
+    }
+
+    [Fact]
+    public void LineChart_LiveUiTree_ContainsVectorStrokeAndDataPointTargets()
+    {
+        var color = Color.FromRgb(220, 38, 38);
+        var chart = new LineChart
+        {
+            Title = "Revenue",
+            Width = 400,
+            Height = 240,
+            Series = new[]
+            {
+                new ChartSeries("Sales", new double[] { 10, 30, 20 }) { Color = color, ShowArea = true },
+            },
+        };
+
+        var (root, pipeline) = Mount(chart);
+        var elements = CollectElements(root.RootElement!);
+
+        Assert.Contains(elements, e => e.GetAttribute("part") == "vector");
+        Assert.Equal(3, elements.Count(e => e.GetAttribute("part") == "data-point"));
+        Assert.True(CountSolidStrokePaths(pipeline.Frame, color) > 0, "line stroke path should reach the live frame DisplayList");
+        Assert.True(CountSolidFillPaths(pipeline.Frame, color.WithAlpha(0.2f)) > 0, "area fill path should reach the live frame DisplayList");
+    }
+
+    [Fact]
+    public void BarChart_LiveUiTree_ContainsVectorBarFills()
+    {
+        var color = Color.FromRgb(37, 99, 235);
+        var chart = new BarChart
+        {
+            Title = "Revenue",
+            Width = 400,
+            Height = 240,
+            CornerRadius = 0,
+            Categories = new[] { "A", "B", "C" },
+            Series = new[]
+            {
+                new ChartSeries("Sales", new double[] { 10, 30, 20 }) { Color = color },
+            },
+        };
+
+        var (_, pipeline) = Mount(chart);
+
+        Assert.True(CountSolidFillRects(pipeline.Frame, color) >= 3, "bar fills should reach the live frame DisplayList");
+    }
+
+    [Fact]
+    public void PieChart_LiveUiTree_ContainsVectorSliceFills()
+    {
+        var first = Color.FromRgb(37, 99, 235);
+        var second = Color.FromRgb(22, 163, 74);
+        var chart = new PieChart
+        {
+            Title = "Share",
+            Width = 320,
+            Height = 240,
+            Slices = new[]
+            {
+                new PieSlice("A", 60, first),
+                new PieSlice("B", 40, second),
+            },
+        };
+
+        var (_, pipeline) = Mount(chart);
+
+        Assert.True(CountSolidFillPaths(pipeline.Frame, first) > 0, "first pie slice fill should reach the live frame DisplayList");
+        Assert.True(CountSolidFillPaths(pipeline.Frame, second) > 0, "second pie slice fill should reach the live frame DisplayList");
+    }
+
+    [Fact]
+    public void LineChart_KeyboardNavigation_FocusesPointsShowsTooltipAndEscapeClears()
+    {
+        var chart = new LineChart
+        {
+            Title = "Revenue",
+            Width = 400,
+            Height = 240,
+            Series = new[]
+            {
+                new ChartSeries("Sales", new double[] { 10, 30, 20 }),
+            },
+        };
+
+        var (root, _) = Mount(chart);
+        var plot = CollectElements(root.RootElement!).Single(e => e.GetAttribute("part") == "plot");
+        Assert.Equal(Role.List, plot.Role);
+        Assert.Equal(0, plot.TabIndex);
+        Assert.False(string.IsNullOrWhiteSpace(plot.AriaLabel));
+        Assert.Contains("3 data points", plot.AriaLabel);
+        Assert.True(plot.Focus(new FocusOptions { Origin = FocusOrigin.Keyboard, PreventScroll = true }));
+        RunSettled(root);
+        plot = CollectElements(root.RootElement!).Single(e => e.GetAttribute("part") == "plot");
+        Assert.Contains("outline:2px", plot.InlineStyle ?? "", StringComparison.Ordinal);
+
+        Press(root, PhysicalKey.ArrowRight);
+        var focused = root.FocusManager.FocusedElement;
+        Assert.NotNull(focused);
+        Assert.Equal("data-point", focused!.GetAttribute("part"));
+        Assert.Equal("0", focused.GetAttribute("data-point-index"));
+        Assert.Equal(-1, focused.TabIndex);
+        Assert.Contains("Sales", focused.AriaLabel);
+        var firstTooltip = CollectElements(root.RootElement!).Single(e => e.GetAttribute("part") == "tooltip");
+        Assert.Equal("polite", firstTooltip.GetAttribute("aria-live"));
+        var firstTooltipX = firstTooltip.GetBoundingClientRect().X;
+
+        Press(root, PhysicalKey.ArrowRight);
+        focused = root.FocusManager.FocusedElement;
+        Assert.NotNull(focused);
+        Assert.Equal("data-point", focused!.GetAttribute("part"));
+        Assert.Equal("1", focused.GetAttribute("data-point-index"));
+        var secondTooltip = CollectElements(root.RootElement!).Single(e => e.GetAttribute("part") == "tooltip");
+        Assert.NotEqual(firstTooltipX, secondTooltip.GetBoundingClientRect().X);
+
+        Press(root, PhysicalKey.ArrowLeft);
+        focused = root.FocusManager.FocusedElement;
+        Assert.NotNull(focused);
+        Assert.Equal("0", focused!.GetAttribute("data-point-index"));
+
+        Press(root, PhysicalKey.Escape);
+        Assert.DoesNotContain(CollectElements(root.RootElement!), e => e.GetAttribute("part") == "tooltip");
+        Assert.Equal("plot", root.FocusManager.FocusedElement?.GetAttribute("part"));
+    }
+
+    static (UIRoot Root, RenderPipeline Pipeline) Mount(ChartBase chart)
+    {
+        var pipeline = new RenderPipeline(new TestTextEngine());
+        pipeline.SetViewport(new Size(640, 480), 1f);
+        var root = new UIRoot { Pipeline = pipeline };
+        root.Mount(new ChartTestHost { Render = () => chart });
+        RunSettled(root);
+        return (root, pipeline);
+    }
+
+    static void RunSettled(UIRoot root)
+    {
+        for (int i = 0; i < 20; i++)
+        {
+            root.RunFrame();
+            if (!root.NeedsFrame) break;
+        }
+    }
+
+    static void Press(UIRoot root, PhysicalKey key)
+    {
+        root.Input.DispatchKey(new RawKeyEvent(RawKeyEventType.Down, key, KeyModifiers.None, false, 0, TimeSpan.Zero));
+        root.Input.DispatchKey(new RawKeyEvent(RawKeyEventType.Up, key, KeyModifiers.None, false, 0, TimeSpan.Zero));
+        RunSettled(root);
+    }
+
+    static int CountSolidStrokePaths(DisplayList list, Color color, int depth = 0)
+    {
+        if (depth > 64) return 0;
+        int count = 0;
+        var reader = list.GetReader();
+        while (reader.MoveNext())
+        {
+            if (reader.Op == DrawOp.StrokePath)
+            {
+                var command = reader.Read<StrokePathCmd>();
+                if (command.Paint.IsSolid && command.Paint.Color.Equals(color)) count++;
+            }
+            else if (reader.Op == DrawOp.DrawDisplayList)
+            {
+                count += CountSolidStrokePaths(
+                    reader.GetResource<DisplayList>(reader.Read<DrawDisplayListCmd>().DisplayListRef), color, depth + 1);
+            }
+        }
+        return count;
+    }
+
+    static int CountSolidFillRects(DisplayList list, Color color, int depth = 0)
+    {
+        if (depth > 64) return 0;
+        int count = 0;
+        var reader = list.GetReader();
+        while (reader.MoveNext())
+        {
+            if (reader.Op == DrawOp.FillRect)
+            {
+                var command = reader.Read<FillRectCmd>();
+                if (command.Paint.IsSolid && command.Paint.Color.Equals(color)) count++;
+            }
+            else if (reader.Op == DrawOp.DrawDisplayList)
+            {
+                count += CountSolidFillRects(
+                    reader.GetResource<DisplayList>(reader.Read<DrawDisplayListCmd>().DisplayListRef), color, depth + 1);
+            }
+        }
+        return count;
+    }
+
+    static int CountSolidFillPaths(DisplayList list, Color color, int depth = 0)
+    {
+        if (depth > 64) return 0;
+        int count = 0;
+        var reader = list.GetReader();
+        while (reader.MoveNext())
+        {
+            if (reader.Op == DrawOp.FillPath)
+            {
+                var command = reader.Read<FillPathCmd>();
+                if (command.Paint.IsSolid && command.Paint.Color.Equals(color)) count++;
+            }
+            else if (reader.Op == DrawOp.DrawDisplayList)
+            {
+                count += CountSolidFillPaths(
+                    reader.GetResource<DisplayList>(reader.Read<DrawDisplayListCmd>().DisplayListRef), color, depth + 1);
+            }
+        }
+        return count;
     }
 
     static List<Element> CollectElements(Element root)

@@ -11,11 +11,16 @@ namespace AwAUI.Charts;
 /// <summary>
 /// Abstract base class for pure-C# self-drawn chart controls.
 /// Provides title, legend, palette, padding, responsive sizing, <see cref="DrawingContext"/> rendering,
-/// and pointer hover tooltip hit-testing.
+/// pointer hover tooltip hit-testing, and keyboard data-point exploration.
 /// </summary>
 public abstract partial class ChartBase : Control
 {
     readonly State<ChartHitTestResult?> _hovered = new((ChartHitTestResult?)null);
+    readonly State<int?> _activeDataPoint = new((int?)null);
+    readonly State<bool> _plotFocusVisible = new(false);
+    readonly List<Ref<Element>> _dataPointRefs = new();
+    readonly Ref<Element> _plotRef = new();
+    int _dataPointCount;
 
     /// <summary>Optional chart title displayed above the plot.</summary>
     public string? Title { get; set; }
@@ -40,6 +45,12 @@ public abstract partial class ChartBase : Control
 
     /// <summary>Whether to show a hover tooltip when the pointer is over a data element.</summary>
     public bool ShowTooltip { get; set; } = true;
+
+    /// <summary>Whether the plot is keyboard focusable and arrow keys move through its data points.</summary>
+    public bool KeyboardNavigationEnabled { get; set; } = true;
+
+    /// <summary>Optional accessible summary for the plot. A generated summary is used when null.</summary>
+    public string? AccessibilitySummary { get; set; }
 
     /// <summary>Callback invoked when the hovered data element changes.</summary>
     public Action<ChartHitTestResult?>? HoveredChanged { get; set; }
@@ -103,14 +114,29 @@ public abstract partial class ChartBase : Control
     /// <summary>Returns legend entries for the current chart data.</summary>
     protected abstract IReadOnlyList<(string Name, Color Color)> GetLegendItems();
 
-    /// <summary>Builds the visual nodes inside the plot <see cref="Canvas"/> for UI tree rendering.</summary>
+    /// <summary>Builds overlay nodes (labels and other DOM affordances) inside the plot <see cref="Canvas"/>; vector geometry is rendered by <see cref="RenderPlot"/>.</summary>
     protected abstract void PopulatePlotCanvas(NodeList children, Rect bounds, ChartHitTestResult? hovered);
+
+    /// <summary>Returns the keyboard-navigable data points in reading/exploration order.</summary>
+    protected virtual IReadOnlyList<ChartHitTestResult> GetDataPoints(Rect bounds) => Array.Empty<ChartHitTestResult>();
+
+    /// <summary>Builds the plot's accessible summary.</summary>
+    protected virtual string GetAccessibilitySummary(int dataPointCount)
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilitySummary)) return AccessibilitySummary!;
+        string kind = GetType().Name;
+        if (kind.EndsWith("Chart", StringComparison.Ordinal)) kind = kind.Substring(0, kind.Length - "Chart".Length);
+        string subject = string.IsNullOrWhiteSpace(Title) ? kind + " chart" : Title!;
+        return subject + ": " + dataPointCount.ToString(CultureInfo.InvariantCulture) +
+            " data points. Use Left and Right arrow keys to explore data points; Escape clears the active data point.";
+    }
 
     /// <inheritdoc />
     protected override Node Build()
     {
         var hoveredState = _hovered;
-        var hovered = hoveredState.Value;
+        var pointerHover = hoveredState.Value;
+        int? activeIndex = _activeDataPoint.Value;
 
         string sizeStyle = Responsive
             ? $"width:100%;max-width:{Fmt(Width)}px;display:flex;flex-direction:column;gap:8px;position:relative;"
@@ -158,19 +184,42 @@ public abstract partial class ChartBase : Control
         }
 
         var plotBounds = new Rect(0, 0, Width, Height);
-        var canvasChildren = new NodeList();
-        PopulatePlotCanvas(canvasChildren, plotBounds, hovered);
+        var dataPoints = KeyboardNavigationEnabled ? GetDataPoints(plotBounds) : Array.Empty<ChartHitTestResult>();
+        _dataPointCount = dataPoints.Count;
+        EnsureDataPointRefs(dataPoints.Count);
 
-        if (ShowTooltip && hovered is not null)
+        ChartHitTestResult? keyboardHit = null;
+        if (activeIndex is int active && active >= 0 && active < dataPoints.Count)
+            keyboardHit = dataPoints[active];
+        var highlighted = keyboardHit ?? pointerHover;
+
+        var canvasChildren = new NodeList();
+        var vector = new PaintSurface
         {
-            float tx = Math.Max(4f, Math.Min(Width - 140f, hovered.Anchor.X + 8f));
-            float ty = Math.Max(4f, hovered.Anchor.Y - 28f);
+            Width = Width,
+            Height = Height,
+            Draw = (dc, contentBox) => RenderPlot(dc, ComputePlotArea(contentBox), highlighted),
+        };
+        vector.Attributes["part"] = "vector";
+        vector.Attributes["aria-hidden"] = "true";
+        canvasChildren.Add(Canvas.SetPosition(vector, left: 0, top: 0));
+
+        PopulatePlotCanvas(canvasChildren, plotBounds, highlighted);
+        if (KeyboardNavigationEnabled)
+            AddDataPointFocusTargets(canvasChildren, dataPoints, activeIndex);
+
+        if (ShowTooltip && highlighted is not null)
+        {
+            float tx = Math.Max(4f, Math.Min(Width - 140f, highlighted.Anchor.X + 8f));
+            float ty = Math.Max(4f, highlighted.Anchor.Y - 28f);
             var tooltip = new Div
             {
+                Role = Role.Tooltip,
                 Style = $"background-color:#0f172a;color:#f8fafc;padding:4px 8px;border-radius:4px;font-size:11px;white-space:nowrap;pointer-events:none;",
-                Children = { new UIText(hovered.TooltipText) },
+                Children = { new UIText(highlighted.TooltipText) },
             };
             tooltip.Attributes["part"] = "tooltip";
+            tooltip.Attributes["aria-live"] = "polite";
             canvasChildren.Add(Canvas.SetPosition(tooltip, left: tx, top: ty));
         }
 
@@ -184,9 +233,11 @@ public abstract partial class ChartBase : Control
             Children = canvasChildren,
         };
 
+        string plotStyle = canvasStyle + (_plotFocusVisible.Value ? "outline:2px solid #2563eb;outline-offset:2px;" : "");
         var plotHost = new Div
         {
-            Style = canvasStyle,
+            Ref = _plotRef,
+            Style = plotStyle,
             Children = { canvas },
             OnPointerMove = e =>
             {
@@ -195,7 +246,7 @@ public abstract partial class ChartBase : Control
                 float bh = rect.Height > 0 ? rect.Height : Height;
                 var local = new Point(e.Position.X - rect.X, e.Position.Y - rect.Y);
                 var hit = HitTest(local, new Rect(0, 0, bw, bh));
-                if (!ReferenceEquals(hit, hoveredState.Value))
+                if (!SameDataHit(hit, hoveredState.Value))
                 {
                     hoveredState.Value = hit;
                     HoveredChanged?.Invoke(hit);
@@ -209,11 +260,137 @@ public abstract partial class ChartBase : Control
                     HoveredChanged?.Invoke(null);
                 }
             },
+            OnKeyDown = OnPlotKeyDown,
+            OnFocus = e => _plotFocusVisible.Value = e.CurrentTarget is Element element && element.States.HasFlag(PseudoStates.FocusVisible),
+            OnBlur = _ => _plotFocusVisible.Value = false,
         };
         plotHost.Attributes["part"] = "plot";
+        if (KeyboardNavigationEnabled)
+        {
+            plotHost.TabIndex = dataPoints.Count > 0 ? 0 : (int?)null;
+            plotHost.Role = Role.List;
+            plotHost.AriaLabel = GetAccessibilitySummary(dataPoints.Count);
+            plotHost.Attributes["aria-roledescription"] = "chart";
+            plotHost.Attributes["aria-keyshortcuts"] = "ArrowLeft ArrowRight Escape";
+        }
+        else
+        {
+            plotHost.Role = Role.Image;
+            plotHost.AriaLabel = AccessibilitySummary ?? Title;
+        }
         root.Children.Add(plotHost);
 
         return root;
+    }
+
+    void AddDataPointFocusTargets(NodeList children, IReadOnlyList<ChartHitTestResult> dataPoints, int? activeIndex)
+    {
+        for (int i = 0; i < dataPoints.Count; i++)
+        {
+            var hit = dataPoints[i];
+            bool active = activeIndex == i;
+            string outline = active ? "outline:2px solid #2563eb;outline-offset:1px;" : "";
+            var point = new Div
+            {
+                Key = "chart-data-point-" + i,
+                Ref = _dataPointRefs[i],
+                Role = Role.ListItem,
+                TabIndex = -1,
+                AriaLabel = hit.TooltipText,
+                Style = "width:16px;height:16px;border-radius:9999px;pointer-events:none;" + outline,
+            };
+            point.Attributes["part"] = "data-point";
+            point.Attributes["data-point-index"] = i.ToString(CultureInfo.InvariantCulture);
+            point.Attributes["aria-roledescription"] = "data point";
+            point.Attributes["aria-posinset"] = (i + 1).ToString(CultureInfo.InvariantCulture);
+            point.Attributes["aria-setsize"] = dataPoints.Count.ToString(CultureInfo.InvariantCulture);
+
+            int captured = i;
+            point.OnFocus = _ => _activeDataPoint.Value = captured;
+            point.OnBlur = _ =>
+            {
+                if (_activeDataPoint.Value == captured) _activeDataPoint.Value = null;
+            };
+            children.Add(Canvas.SetPosition(point, left: hit.Anchor.X - 8f, top: hit.Anchor.Y - 8f));
+        }
+    }
+
+    void OnPlotKeyDown(KeyEvent e)
+    {
+        if (!KeyboardNavigationEnabled || e.DefaultPrevented) return;
+        int delta = e.Key switch
+        {
+            "ArrowLeft" => -1,
+            "ArrowRight" => 1,
+            _ => 0,
+        };
+        if (delta != 0)
+        {
+            if (MoveDataPointFocus(delta)) e.PreventDefault();
+            return;
+        }
+        if (e.Key == "Escape" && ClearDataHighlight(focusPlot: true))
+            e.PreventDefault();
+    }
+
+    bool MoveDataPointFocus(int delta)
+    {
+        int count = _dataPointCount;
+        if (count == 0) return false;
+
+        int next;
+        int? current = _activeDataPoint.Value;
+        if (current is int index && index >= 0 && index < count)
+        {
+            next = index + delta;
+            if (next < 0 || next >= count) return false;
+        }
+        else
+        {
+            next = delta > 0 ? 0 : count - 1;
+        }
+
+        if ((uint)next >= (uint)_dataPointRefs.Count || _dataPointRefs[next].Current is not { } element)
+            return false;
+        return element.Focus(new FocusOptions { Origin = FocusOrigin.Keyboard, PreventScroll = true });
+    }
+
+    bool ClearDataHighlight(bool focusPlot)
+    {
+        bool changed = false;
+        if (_activeDataPoint.Value is not null)
+        {
+            _activeDataPoint.Value = null;
+            changed = true;
+        }
+        if (_hovered.Value is not null)
+        {
+            _hovered.Value = null;
+            HoveredChanged?.Invoke(null);
+            changed = true;
+        }
+        if (focusPlot && _plotRef.Current is { } plot)
+            plot.Focus(new FocusOptions { Origin = FocusOrigin.Keyboard, PreventScroll = true });
+        return changed;
+    }
+
+    static bool SameDataHit(ChartHitTestResult? left, ChartHitTestResult? right)
+    {
+        if (ReferenceEquals(left, right)) return true;
+        if (left is null || right is null) return false;
+        return left.SeriesIndex == right.SeriesIndex
+            && left.PointIndex == right.PointIndex
+            && left.Value.Equals(right.Value)
+            && Nullable.Equals(left.XValue, right.XValue)
+            && string.Equals(left.SeriesName, right.SeriesName, StringComparison.Ordinal)
+            && string.Equals(left.Label, right.Label, StringComparison.Ordinal)
+            && left.Anchor.Equals(right.Anchor)
+            && left.Color.Equals(right.Color);
+    }
+
+    void EnsureDataPointRefs(int count)
+    {
+        while (_dataPointRefs.Count < count) _dataPointRefs.Add(new Ref<Element>());
     }
 
     protected static string Fmt(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);

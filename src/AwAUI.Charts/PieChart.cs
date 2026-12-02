@@ -169,6 +169,21 @@ public sealed partial class PieChart : ChartBase
         return null;
     }
 
+    protected override IReadOnlyList<ChartHitTestResult> GetDataPoints(Rect bounds)
+    {
+        var plotArea = ComputePlotArea(bounds);
+        var geometries = ComputeSlices(plotArea);
+        var result = new List<ChartHitTestResult>(geometries.Count);
+        foreach (var g in geometries)
+        {
+            float mid = g.StartRadians + g.SweepRadians * 0.5f;
+            float rMid = (g.InnerRadius + g.OuterRadius) * 0.5f;
+            var anchor = new Point(g.Center.X + (float)Math.Cos(mid) * rMid, g.Center.Y + (float)Math.Sin(mid) * rMid);
+            result.Add(new ChartHitTestResult(0, g.Index, Title ?? string.Empty, g.Slice.Label, g.Slice.Value, anchor, g.Color));
+        }
+        return result;
+    }
+
     protected override IReadOnlyList<(string Name, Color Color)> GetLegendItems()
     {
         var list = new List<(string, Color)>();
@@ -190,7 +205,7 @@ public sealed partial class PieChart : ChartBase
         var first = geometries[0];
         var ring = new Div
         {
-            Style = $"width:{Fmt(first.OuterRadius * 2f)}px;height:{Fmt(first.OuterRadius * 2f)}px;border-radius:9999px;border:1px solid {ToCssHex(AxisColor)};",
+            Style = $"width:{Fmt(first.OuterRadius * 2f)}px;height:{Fmt(first.OuterRadius * 2f)}px;border-radius:9999px;border:1px solid {ToCssHex(AxisColor)};pointer-events:none;",
         };
         ring.Attributes["part"] = "pie-ring";
         children.Add(Canvas.SetPosition(ring, left: first.Center.X - first.OuterRadius, top: first.Center.Y - first.OuterRadius));
