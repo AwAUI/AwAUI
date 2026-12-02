@@ -14,11 +14,39 @@ public sealed partial class RadioButton : Control
     static readonly ConditionalWeakTable<UIRoot, Groups> s_groups = new();
     static readonly FocusOptions s_keyboardFocus = new() { Origin = FocusOrigin.Keyboard };
     readonly ControllableState<bool> _checked = new();
+    readonly FormControlBehavior _form = new();
     Element? _element;
     Group? _group;
 
     /// <summary>Matching names share a group within a UI root. Null or empty names group by immediate element parent.</summary>
     public string? GroupName { get; set; }
+
+    /// <summary>The form field name. When <see cref="GroupName"/> is empty, matching form names also share a radio group.</summary>
+    public string? Name { get; set; }
+
+    /// <summary>The value submitted for the group when this radio is selected. Defaults to the HTML-like value <c>on</c>.</summary>
+    public string Value { get; set; } = "on";
+
+    /// <summary>Whether a selection is required during form validation.</summary>
+    public bool Required { get; set; }
+
+    /// <summary>The message used when <see cref="Required"/> fails. Null uses the default required message.</summary>
+    public string? RequiredMessage { get; set; }
+
+    /// <summary>Synchronous form validation rules for this field.</summary>
+    public IReadOnlyList<FormValidator>? Validators { get; set; }
+
+    /// <summary>Asynchronous form validation rules for this field.</summary>
+    public IReadOnlyList<AsyncFormValidator>? AsyncValidators { get; set; }
+
+    /// <summary>Whether the control is visually and semantically invalid outside form validation.</summary>
+    public bool Invalid { get; set; }
+
+    /// <summary>The validation message shown when <see cref="Invalid"/> is set outside a form.</summary>
+    public string? ValidationMessage { get; set; }
+
+    /// <summary>Disables the control. This is additive with <see cref="IsEnabled"/>.</summary>
+    public bool Disabled { get; set; }
 
     /// <summary>Set to control the checked state. Bind all controlled members to one selection so only one value is true.</summary>
     public bool? IsChecked { get; set; }
@@ -33,6 +61,7 @@ public sealed partial class RadioButton : Control
 
     protected override Node Build()
     {
+        var form = UseFormContext();
         bool requested = _checked.Sync(IsChecked, DefaultIsChecked, null);
         bool selected = _group is null ? requested : ReferenceEquals(_group.Selected, this);
         var indicator = new Div();
@@ -45,18 +74,24 @@ public sealed partial class RadioButton : Control
             indicator.Children.Add(mark);
         }
 
-        var button = ControlParts.BinaryButton(Role.Radio, selected, IsEnabled, indicator, Children);
+        var button = ControlParts.BinaryButton(Role.Radio, selected, IsEnabled && !Disabled, indicator, Children);
         button.OnKeyDown = Move;
         Apply(button, "aw-radio-button");
         button.TabIndex = _group is null || ReferenceEquals(_group.TabStop, this) ? 0 : -1;
         button.Attributes["aria-disabled"] = button.Disabled ? "true" : null;
+        bool invalid = _form.IsInvalid(Invalid);
+        string? validationMessage = _form.ValidationMessage(Invalid, ValidationMessage);
+        _form.ApplyContract(button, Name, Required, invalid, validationMessage);
+        button.Attributes["data-invalid"] = invalid ? "" : null;
         ControlParts.OnActivate(button, Select);
         UseEffect(() =>
         {
-            UpdateMembership();
+            UpdateMembership(form);
             return null;
-        }, GroupName, IsChecked.HasValue, requested);
-        return button;
+        }, form, GroupName, Name, IsChecked.HasValue, requested);
+        UseFormControl(_form, form, Name, Required, RequiredMessage, Validators, AsyncValidators,
+            FormValue, FormValue(), SetFormValue, !IsEnabled || Disabled, false);
+        return new Fragment([button, _form.BuildMessage(invalid, validationMessage)]);
     }
 
     protected override void OnUnmount()
@@ -66,7 +101,7 @@ public sealed partial class RadioButton : Control
         _element = null;
     }
 
-    void UpdateMembership()
+    void UpdateMembership(FormContext? form)
     {
         if (Root is not { } root) return;
         if (_element is null)
@@ -75,7 +110,9 @@ public sealed partial class RadioButton : Control
             if (elements.Count == 0) return;
             _element = elements[0];
         }
-        object key = GroupName is { Length: > 0 } name ? name : (_element.Parent ?? root.RootElement);
+        object key = GroupName is { Length: > 0 } groupName ? groupName
+            : form is not null && Name is { Length: > 0 } formName ? new RadioFormKey(form, formName)
+            : (_element.Parent ?? root.RootElement);
         var groups = s_groups.GetValue(root, static r => new Groups(r));
         var group = groups.Get(key);
         if (!ReferenceEquals(group, _group))
@@ -86,6 +123,33 @@ public sealed partial class RadioButton : Control
             root.RequestAfterLayout(InvalidateFromLayout);
         }
         group.SelectionDirty = true;
+    }
+
+    object? FormValue()
+    {
+        if (_group is { } group)
+        {
+            for (int i = 0; i < group.Members.Count; i++)
+                if (group.Members[i]._checked.Value) return group.Members[i].Value;
+            return null;
+        }
+        return _checked.Value ? Value : null;
+    }
+
+    void SetFormValue(object? value)
+    {
+        string? text = value as string ?? value?.ToString();
+        if (_group is { } group)
+        {
+            for (int i = 0; i < group.Members.Count; i++)
+                if (string.Equals(group.Members[i].Value, text, StringComparison.Ordinal))
+                {
+                    group.Members[i].Select();
+                    return;
+                }
+            return;
+        }
+        if (string.Equals(Value, text, StringComparison.Ordinal)) Select();
     }
 
     void Select()
@@ -132,6 +196,22 @@ public sealed partial class RadioButton : Control
     }
 
     bool CanNavigate => _element is { IsFocusable: true, IsVisible: true };
+
+    readonly struct RadioFormKey : IEquatable<RadioFormKey>
+    {
+        readonly FormContext _form;
+        readonly string _name;
+
+        internal RadioFormKey(FormContext form, string name)
+        {
+            _form = form;
+            _name = name;
+        }
+
+        public bool Equals(RadioFormKey other) => ReferenceEquals(_form, other._form) && string.Equals(_name, other._name, StringComparison.Ordinal);
+        public override bool Equals(object? obj) => obj is RadioFormKey other && Equals(other);
+        public override int GetHashCode() => HashCodeCompat.Combine(_form.GetHashCode(), StringComparer.Ordinal.GetHashCode(_name));
+    }
 
     sealed class Groups
     {

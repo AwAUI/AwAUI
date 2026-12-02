@@ -27,6 +27,7 @@ public sealed class SliderBehavior
         string? valueText = null, Func<double, string?>? formatValueText = null)
     {
         var scale = new SliderScale(min, max, step);
+        _scale = scale;
         double current = scale.Clamp(_value.Sync(value, scale.Clamp(defaultValue ?? min), onValueChange));
         string percent = (scale.Fraction(current) * 100).ToString("0.##########", CultureInfo.InvariantCulture) + "%";
 
@@ -152,6 +153,12 @@ public sealed class SliderBehavior
 
         return (track, range, thumbs);
     }
+
+    /// <summary>The current single value exposed by the most recent <see cref="Attach"/> call.</summary>
+    public double CurrentValue => _value.Value;
+
+    /// <summary>Requests a single-value change, clamped to the current scale. Controlled sliders forward the request to their change callback.</summary>
+    public void SetCurrentValue(double value) => SetValue(_scale, _scale.Clamp(value));
 
     /// <summary>
     /// Register as a post-commit effect with the range host's disabled state as its dependency.
