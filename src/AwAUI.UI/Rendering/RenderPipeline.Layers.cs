@@ -572,6 +572,7 @@ public sealed partial class RenderPipeline
         if (s.Opacity < 1f) reasons |= LayerReasons.Opacity;
         if (b.Filter is not null) reasons |= LayerReasons.Filter;
         if (b.BackdropFilter is not null) reasons |= LayerReasons.Backdrop;
+        if (!s.MaskImage.IsNone) reasons |= LayerReasons.Mask;
         if (WillChangeCreatesContext(s.WillChange)) reasons |= LayerReasons.WillChange;
         if (s.Position == CssPosition.Fixed) reasons |= LayerReasons.Fixed;
         else if (s.Position == CssPosition.Sticky) reasons |= LayerReasons.Sticky;

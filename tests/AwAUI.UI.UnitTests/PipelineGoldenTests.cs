@@ -78,6 +78,32 @@ public class PipelineGoldenTests
         AssertMatches("ui-borders", bmp);
     }
 
+
+    [Fact]
+    public void Css_masks()
+    {
+        const string css = """
+            root { background-color: #ffffff; padding: 10px; }
+            .col { display: flex; flex-direction: column; gap: 10px; width: 240px; }
+            .box { position: relative; width: 220px; height: 48px; background-color: #dc2626; }
+            .fade { mask-image: linear-gradient(to right, black 20%, transparent 95%); }
+            .hole { background-color: #2563eb; mask-image: radial-gradient(circle 18px at 50% 50%, transparent 98%, black 100%); }
+            .child { position: absolute; left: 24px; top: 12px; width: 160px; height: 24px; background-color: #16a34a; }
+            .intersect { mask-image: linear-gradient(to right, black 65%, transparent 65%), linear-gradient(to bottom, black 55%, transparent 55%); mask-composite: intersect; }
+            """;
+        var h = new PipelineHarness(new Div
+        {
+            Class = "col", Children =
+            [
+                new Div { Class = "box fade" },
+                new Div { Class = "box hole", Children = [new Div { Class = "child" }] },
+                new Div { Class = "box intersect" },
+            ],
+        }, css, width: 260, height: 190, scale: 1);
+        using var bmp = h.Render();
+        AssertMatches("ui-masks", bmp);
+    }
+
     static string GoldenDir([System.Runtime.CompilerServices.CallerFilePath] string file = "") =>
         Path.Combine(Path.GetDirectoryName(file)!, "Golden");
 

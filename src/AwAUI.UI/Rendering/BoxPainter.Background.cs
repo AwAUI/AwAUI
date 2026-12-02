@@ -553,7 +553,7 @@ internal static partial class BoxPainter
     // ------------------------------------------------------------ 渐变
 
     static void PaintGradientLayer(DrawingContext dc, ComputedStyle s, Gradient g, in RoundRect clip, Rect visible,
-        AxisTiling ax, AxisTiling ay, float scale)
+        AxisTiling ax, AxisTiling ay, float scale, bool luminanceMask = false)
     {
         ax.Range(visible.Left, visible.Right, out long fx, out long lx);
         ay.Range(visible.Top, visible.Bottom, out long fy, out long ly);
@@ -566,6 +566,7 @@ internal static partial class BoxPainter
             TileSpan(ay, fy, scale, out float t, out float b);
             var tile = Rect.FromLTRB(l, t, r, b);
             var brush = CreateGradientBrush(s, g, tile);
+            if (luminanceMask) brush = LuminanceBrush(brush);
             if (brush is null) return;
             var paint = new Paint(brush);
             if (tile.Left <= clipRect.Left && tile.Top <= clipRect.Top && tile.Right >= clipRect.Right && tile.Bottom >= clipRect.Bottom)
@@ -619,6 +620,7 @@ internal static partial class BoxPainter
                 if (!made[slot])
                 {
                     brushes[slot] = CreateGradientBrush(s, g, new Rect(0, 0, tile.Width, tile.Height));
+                    if (luminanceMask) brushes[slot] = LuminanceBrush(brushes[slot]);
                     made[slot] = true;
                 }
                 brush = brushes[slot];
