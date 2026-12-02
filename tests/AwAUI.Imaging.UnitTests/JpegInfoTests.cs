@@ -41,10 +41,10 @@ public class JpegInfoTests
         var info = JpegCodec.ReadInfo(TestImages.Read("exif-orientation-6.jpg"));
         Assert.Equal(6, info.Orientation);
         Assert.True(info.OrientationSwapsDimensions);
-        // 不旋转像素：尺寸保持存储方向
+        // 普通 Decode 应用方向：元数据仍描述 240×120 的存储帧，输出位图旋转为 120×240
         using var bmp = JpegCodec.Decode(TestImages.Read("exif-orientation-6.jpg"));
-        Assert.Equal(240, bmp.Width);
-        Assert.Equal(120, bmp.Height);
+        Assert.Equal(120, bmp.Width);
+        Assert.Equal(240, bmp.Height);
     }
 
     [Theory]
@@ -57,7 +57,52 @@ public class JpegInfoTests
         var data = InsertApp1(TestImages.Read("gray.jpg"), BigEndianExif(stored));
         Assert.Equal(expected, JpegCodec.ReadInfo(data).Orientation);
         using var bmp = JpegCodec.Decode(data);
-        Assert.Equal(240, bmp.Width);
+        Assert.Equal(expected >= 5 ? 120 : 240, bmp.Width);
+        Assert.Equal(expected >= 5 ? 240 : 120, bmp.Height);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(8)]
+    public void DecodeAppliesExifOrientationToPixels(int orientation)
+    {
+        var jpeg = TestImages.Read("gray.jpg");
+        using var stored = JpegCodec.Decode(InsertApp1(jpeg, BigEndianExif(1)));
+        using var oriented = JpegCodec.Decode(InsertApp1(jpeg, BigEndianExif(orientation)));
+
+        bool swap = orientation >= 5;
+        Assert.Equal(swap ? stored.Height : stored.Width, oriented.Width);
+        Assert.Equal(swap ? stored.Width : stored.Height, oriented.Height);
+
+        int w = stored.Width, h = stored.Height;
+        for (int y = 0; y < oriented.Height; y++)
+        {
+            var actual = oriented.GetRow(y);
+            for (int x = 0; x < oriented.Width; x++)
+            {
+                (int sx, int sy) = orientation switch
+                {
+                    1 => (x, y),
+                    2 => (w - 1 - x, y),
+                    3 => (w - 1 - x, h - 1 - y),
+                    4 => (x, h - 1 - y),
+                    5 => (y, x),
+                    6 => (y, h - 1 - x),
+                    7 => (w - 1 - y, h - 1 - x),
+                    _ => (w - 1 - y, x),
+                };
+                var expected = stored.GetRow(sy).Slice(sx * 4, 4);
+                var actualPixel = actual.Slice(x * 4, 4);
+                Assert.True(expected.SequenceEqual(actualPixel),
+                    $"orientation {orientation}: output ({x},{y}) should come from stored ({sx},{sy})");
+            }
+        }
     }
 
     [Fact]

@@ -90,7 +90,7 @@ internal sealed partial class RasterContext
     public const int MaxLayerDepth = 32;
 
     /// <summary>
-    /// 一帧的工作量上限（抽象单位：着色混合的像素数 + 光栅化扫过的单元数 + 边数 × 条带数，见 <see cref="FrameWork"/>）。
+    /// 一帧的工作量上限（抽象单位：着色混合的像素数 + 光栅化扫过的单元数 + 边数 × 条带数；图像与滤镜按实际采样读取次数加权，见 <see cref="FrameWork"/>）。
     /// 命令数上限挡不住「少量命令、每条都很贵」的输入：嵌套 DisplayList 的扇出可以用几百字节重放 2²² 次全屏填充（软件后端数小时）。
     /// 2³⁰ 约为 1280×880 全屏重画 1000 次，是正常界面帧（通常 10⁶–10⁷）的百倍以上；超出时停止本帧其余的绘制并上报降级。
     /// GPU 后端用同一上限（实例按覆盖的像素计）。
@@ -152,6 +152,15 @@ internal sealed partial class RasterContext
         public Bitmap Bitmap { get; }
         public int OffsetX { get; }
         public int OffsetY { get; }
+
+        /// <summary>位图内本帧被任何绘制路径写过的像素的包围盒（位图局部坐标）。盒外保证仍是初始的透明像素。</summary>
+        public PixelRect ContentBounds { get; private set; }
+
+        public void MarkContent(int x, int y, int width, int height)
+        {
+            if (width <= 0 || height <= 0) return;
+            ContentBounds = ContentBounds.Union(new PixelRect(x, y, width, height));
+        }
     }
 
     readonly struct State
@@ -781,6 +790,7 @@ internal sealed partial class RasterContext
                 int offset = (area.X - _surface.OffsetX) * 4;
                 for (int y = area.Y; y < area.Bottom; y++)
                     Kernels.FillPixels(_surface.Bitmap.GetRow(y - _surface.OffsetY).Slice(offset, rowBytes), r, g, b, a);
+                _surface.MarkContent(area.X - _surface.OffsetX, area.Y - _surface.OffsetY, area.Width, area.Height);
                 return;
             }
         }
@@ -842,6 +852,7 @@ internal sealed partial class RasterContext
         // 与通用路径的工作量统计一致：RectCoverage + FillSink 对每个像素计入 Pixels 与 RasterPixels
         _fillSink.Pixels += pixels;
         _fillSink.RasterPixels += pixels;
+        _surface.MarkContent(area.X - _surface.OffsetX, area.Y - _surface.OffsetY, area.Width, area.Height);
         return true;
     }
 
@@ -960,7 +971,7 @@ internal sealed partial class RasterContext
             shader = Shader.Create(brush as Brush, paint.Color, _state.Ctm, _luts);
         }
         if (shader is SolidShader { Color.W: <= 0 } && mode == BlendMode.SrcOver) return null;
-        _fillSink.Reset(_surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, shader, mode,
+        _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, shader, mode,
             _gradientRows, GradientRowCacheEnabled);
         return _fillSink;
     }
@@ -988,7 +999,7 @@ internal sealed partial class RasterContext
     void CompositeShadow(in BoxShadowCmd c, in ShadowRasterizer.ShadowPatch patch, Vector4 color)
     {
         _solidShader.Set(color);
-        _fillSink.Reset(_surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, _solidShader, BlendMode.SrcOver);
+        _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, _solidShader, BlendMode.SrcOver);
         var mask = patch.Mask;
         var maskRect = patch.MaskRect;
         var outRect = patch.OutRect;
@@ -1170,11 +1181,24 @@ internal sealed partial class RasterContext
             _degraded?.Invoke($"Blend mode {mode} is not supported by the software renderer; using SrcOver.");
             mode = BlendMode.SrcOver;
         }
-        // 图层内部已经应用过裁剪，合成时只按矩形范围写回
+        // 图层内部已经应用过裁剪，合成时只按矩形范围写回。从未写入的像素仍是透明的；
+        // 对透明源是恒等操作的混合模式（除 Src / Clear / DstIn 外）可以只合成实际内容的包围盒。
+        var layerRect = new PixelRect(layer.OffsetX, layer.OffsetY, layer.Bitmap.Width, layer.Bitmap.Height);
+        var contentRect = layer.ContentBounds.IsEmpty ? default
+            : new PixelRect(layer.OffsetX + layer.ContentBounds.X, layer.OffsetY + layer.ContentBounds.Y,
+                layer.ContentBounds.Width, layer.ContentBounds.Height);
+        bool canCropToContent = TransparentSourceIsIdentity(mode);
+        var compositeRect = canCropToContent ? contentRect : layerRect;
+        if (compositeRect.IsEmpty)
+        {
+            ReturnLayerBitmap(layer.Bitmap);
+            ReleaseFrame(frame);
+            return;
+        }
+
         if (mode == BlendMode.SrcOver && layer.Bitmap.Format == _surface.Bitmap.Format)
         {
-            var layerRect = new PixelRect(layer.OffsetX, layer.OffsetY, layer.Bitmap.Width, layer.Bitmap.Height);
-            var area = layerRect.Intersect(inner.Clip.Bounds);
+            var area = compositeRect.Intersect(inner.Clip.Bounds);
             _fillSink.Pixels += (long)area.Width * area.Height;
             if (frame.Opacity > 0 && !area.IsEmpty)
             {
@@ -1187,20 +1211,25 @@ internal sealed partial class RasterContext
                     var dst = _surface.Bitmap.GetRow(y - _surface.OffsetY).Slice(dstX, width);
                     Kernels.SrcOverBitmapRow(dst, src, frame.Opacity);
                 }
+                _surface.MarkContent(area.X - _surface.OffsetX, area.Y - _surface.OffsetY, area.Width, area.Height);
             }
             ReturnLayerBitmap(layer.Bitmap);
             ReleaseFrame(frame);
             return;
         }
-        _fillSink.Reset(_surface.Bitmap, _surface.OffsetX, _surface.OffsetY,
+        _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY,
             new ClipState(inner.Clip.Bounds), new BitmapRowShader(layer.Bitmap, layer.OffsetX, layer.OffsetY), mode);
         // 行缓冲复用（FillSink 会立即把覆盖率复制走）
-        var cov = RowScratch(ref _rowA, layer.Bitmap.Width);
+        var cov = RowScratch(ref _rowA, compositeRect.Width);
         for (int i = 0; i < cov.Length; i++) cov[i] = frame.Opacity;
-        for (int y = 0; y < layer.Bitmap.Height; y++) _fillSink.Row(layer.OffsetY + y, layer.OffsetX, cov);
+        for (int y = compositeRect.Y; y < compositeRect.Bottom; y++) _fillSink.Row(y, compositeRect.X, cov);
         ReturnLayerBitmap(layer.Bitmap);
         ReleaseFrame(frame);
     }
+
+    /// <summary>源像素完全透明时该混合 / 合成模式是否保持目标不变。Src 与 Clear 会写入透明，DstIn 会把目标裁掉。</summary>
+    static bool TransparentSourceIsIdentity(BlendMode mode) =>
+        mode is not (BlendMode.Src or BlendMode.Clear or BlendMode.DstIn);
 
     // ---------------- 离屏图层位图池 ----------------
     // 透明度 / 混合模式 / 滤镜图层每帧都要一张与图层范围同尺寸的离屏位图。逐帧 new Bitmap 是一次本机分配加整幅清零，
@@ -1289,7 +1318,7 @@ internal sealed partial class RasterContext
             var clip = _state.Clip;
             var area = rr.Intersect(clip.Bounds);
             if (area.IsEmpty) return;
-            _fillSink.Reset(_surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, new BitmapRowShader(result, rr.X, rr.Y), mode);
+            _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, new BitmapRowShader(result, rr.X, rr.Y), mode);
             // 行缓冲复用（FillSink 会立即把覆盖率复制走）
             var cov = RowScratch(ref _rowA, area.Width);
             for (int i = 0; i < cov.Length; i++) cov[i] = frame.Opacity;
@@ -1355,7 +1384,7 @@ internal sealed partial class RasterContext
             if (c.Opacity < 1)
                 for (int i = 0; i < mask.Length; i++) mask[i] *= c.Opacity;
             // 结果之外（被 limit 截掉）的像素按透明写回：与 GPU 后端相同
-            _fillSink.Reset(_surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, new FilteredBackdropShader(result, rr), BlendMode.Src);
+            _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, new FilteredBackdropShader(result, rr), BlendMode.Src);
             var cov = new float[area.Width];
             for (int y = area.Y; y < area.Bottom; y++)
             {
@@ -1412,6 +1441,7 @@ internal sealed partial class RasterContext
     sealed class FillSink : CoverageSink
     {
         Bitmap _target = null!;
+        Surface _surface = null!;
         int _ox, _oy;
         ClipState _clip = null!;
         Shader _shader = null!;
@@ -1429,10 +1459,10 @@ internal sealed partial class RasterContext
         GradientRowCache? _rows;
         bool _rowsEnabled;
 
-        public void Reset(Bitmap target, int ox, int oy, ClipState clip, Shader shader, BlendMode mode,
+        public void Reset(Surface surface, Bitmap target, int ox, int oy, ClipState clip, Shader shader, BlendMode mode,
             GradientRowCache? rows = null, bool rowsEnabled = true)
         {
-            _target = target; _ox = ox; _oy = oy; _clip = clip; _shader = shader; _mode = mode;
+            _target = target; _surface = surface; _ox = ox; _oy = oy; _clip = clip; _shader = shader; _mode = mode;
             _isSolid = shader is SolidShader;
             _solid = shader is SolidShader solid ? solid.Color : default;
             _rows = rows;
@@ -1479,6 +1509,7 @@ internal sealed partial class RasterContext
                 bool bgra = _target.Format == PixelFormat.Bgra8888;
                 float r = bgra ? _solid.Z : _solid.X, g = _solid.Y, bl = bgra ? _solid.X : _solid.Z;
                 Kernels.FillPixels(dst, ScalarKernels.ToByte(r), ScalarKernels.ToByte(g), ScalarKernels.ToByte(bl), 255);
+                _surface.MarkContent(start - _ox, y - _oy, n, 1);
                 return;
             }
             base.Run(y, x, length, coverage);
@@ -1517,6 +1548,7 @@ internal sealed partial class RasterContext
             if (first > last) return;
             int count = last - first + 1;
             RasterPixels += count;
+            _surface.MarkContent(start + first - _ox, y - _oy, count, 1);
 
             var dst = _target.GetRow(y - _oy).Slice((start + first - _ox) * 4, count * 4);
             bool bgra = _target.Format == PixelFormat.Bgra8888;

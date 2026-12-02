@@ -392,7 +392,7 @@ vec4 imageColor(QuadInstance q, vec2 p, uint mode, sampler2D img)
     return c * q.paint1.w;
 }
 
-// ---------------------------------------------------------------- 混合（W3C Compositing 1，可分离模式）
+// ---------------------------------------------------------------- 混合（W3C Compositing 1）
 
 float hardLight(float cs, float cb) { return cs <= 0.5 ? cb * 2.0 * cs : cb + (2.0 * cs - 1.0) - cb * (2.0 * cs - 1.0); }
 
@@ -401,6 +401,44 @@ float softLight(float cs, float cb)
     if (cs <= 0.5) return cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
     float d = cb <= 0.25 ? ((16.0 * cb - 12.0) * cb + 4.0) * cb : sqrt(cb);
     return cb + (2.0 * cs - 1.0) * (d - cb);
+}
+
+
+float luminosity(vec3 c) { return 0.3 * c.x + 0.59 * c.y + 0.11 * c.z; }
+float saturation(vec3 c) { return max(c.x, max(c.y, c.z)) - min(c.x, min(c.y, c.z)); }
+
+vec3 clipColor(vec3 c)
+{
+    float l = luminosity(c);
+    float n = min(c.x, min(c.y, c.z));
+    float x = max(c.x, max(c.y, c.z));
+    if (n < 0.0) c = vec3(l) + (c - vec3(l)) * (l / (l - n));
+    if (x > 1.0) c = vec3(l) + (c - vec3(l)) * ((1.0 - l) / (x - l));
+    return c;
+}
+
+vec3 setLuminosity(vec3 c, float l)
+{
+    return clipColor(c + vec3(l - luminosity(c)));
+}
+
+vec3 setSaturation(vec3 c, float s)
+{
+    float n = min(c.x, min(c.y, c.z));
+    float x = max(c.x, max(c.y, c.z));
+    if (!(x > n)) return vec3(0.0);
+    float k = s / (x - n);
+    return vec3(c.x == n ? 0.0 : (c.x == x ? s : (c.x - n) * k),
+                c.y == n ? 0.0 : (c.y == x ? s : (c.y - n) * k),
+                c.z == n ? 0.0 : (c.z == x ? s : (c.z - n) * k));
+}
+
+vec3 nonSeparable(vec3 cs, vec3 cb, uint mode)
+{
+    if (mode == 17u) return setLuminosity(setSaturation(cs, saturation(cb)), luminosity(cb));   // Hue
+    if (mode == 18u) return setLuminosity(setSaturation(cb, saturation(cs)), luminosity(cb));   // Saturation
+    if (mode == 19u) return setLuminosity(cs, luminosity(cb));                                  // Color
+    return setLuminosity(cb, luminosity(cs));                                                   // Luminosity
 }
 
 float blendChannel(float cs, float cb, float sa, float da, uint mode)
@@ -438,6 +476,13 @@ vec4 blendModes(vec4 s, vec4 d, uint mode)
     }
     float sa = s.w;
     float da = d.w;
+    if (mode >= 17u && mode <= 20u) {
+        vec3 Cs = vec3(sa > 0.0 ? s.x / sa : 0.0, sa > 0.0 ? s.y / sa : 0.0, sa > 0.0 ? s.z / sa : 0.0);
+        vec3 Cb = vec3(da > 0.0 ? d.x / da : 0.0, da > 0.0 ? d.y / da : 0.0, da > 0.0 ? d.z / da : 0.0);
+        vec3 b = nonSeparable(Cs, Cb, mode);
+        return vec4(s.xyz * (1.0 - da) + d.xyz * (1.0 - sa) + (sa * da) * b,
+                    sa + da - sa * da);
+    }
     return vec4(blendChannel(s.x, d.x, sa, da, mode),
                 blendChannel(s.y, d.y, sa, da, mode),
                 blendChannel(s.z, d.z, sa, da, mode),

@@ -134,6 +134,31 @@ public class SoftwareCompositorTests
     }
 
     [Fact]
+    public void Missing_tiles_use_low_resolution_placeholder_instead_of_transparent_holes()
+    {
+        var clip = new RoundRect(new Rect(0, 0, 64, 64), 0f);
+        var content = TestScene.Fill(new Rect(0, 0, 2000, 1000), Red);
+        var large = Layer(2, new Rect(0, 0, 2000, 1000), content, CompositorProps.Identity, clip);
+        var frame = Frame(Root(large));
+        var options = new CompositorOptions
+        {
+            TileSize = 16,
+            PreRenderTiles = 0,
+            MaxTilesPerFrame = 2,
+        };
+
+        using var reference = TestScene.RenderFlattened(frame, Clear);
+        using var compositor = new SoftwareCompositor(options);
+        var actual = TestScene.Composite(compositor, frame, Clear, out var stats);
+
+        Assert.Equal(2, stats.TilesRasterized);
+        Assert.True(stats.TilesMissing > 0, "测试必须真的耗尽瓦片预算");
+        var (differing, maximum) = TestScene.Compare(reference.ToRgbaUnpremultiplied(), actual);
+        Assert.True(differing == 0,
+            $"纯色内容下低分辨率占位也必须与精确瓦片一致；实际有 {differing} 个通道不同，最大差值 {maximum}。");
+    }
+
+    [Fact]
     public void Scroll_offset_shifts_the_layer_content_and_matches_flattened_replay()
     {
         var content = TestScene.Fill(new Rect(0, 0, 12, 10), Red);

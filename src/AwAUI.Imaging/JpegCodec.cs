@@ -23,8 +23,9 @@ public enum JpegColorSpace
 }
 
 /// <summary>
-/// 不解码像素即可得到的 JPEG 信息。<see cref="Orientation"/> 来自 APP1 Exif 的 Orientation 标签，
-/// 解码器不会据此旋转像素，由调用方决定如何显示。
+/// 不解码像素即可得到的 JPEG 信息。<see cref="Orientation"/> 来自 APP1 Exif 的 Orientation 标签。
+/// <see cref="Width"/> / <see cref="Height"/> 是 JPEG 帧的存储尺寸；普通解码输出会按方向旋转 / 镜像，
+/// 因此 Orientation 为 5–8 时位图尺寸与这里相比交换宽高。
 /// </summary>
 public sealed class JpegInfo
 {
@@ -92,7 +93,7 @@ public static class JpegCodec
 
     public static JpegInfo ReadInfo(string path) => ReadInfo(File.ReadAllBytes(path));
 
-    /// <summary>解码为预乘 RGBA 位图（JPEG 不含透明度，alpha 恒为 255）。</summary>
+    /// <summary>解码为显示方向的预乘 RGBA 位图（JPEG 不含透明度，alpha 恒为 255）；Exif Orientation 会在输出前应用。</summary>
     public static Bitmap Decode(byte[] data)
     {
         if (data == null) throw new ArgumentNullException(nameof(data));

@@ -186,8 +186,8 @@ public class FuzzReproTests
     [Fact]
     public void Repeated_degradations_are_reported_once_per_frame()
     {
-        // 恶意输入可以让同一种降级在一帧里出现数百万次（这里 2¹⁶ 次不支持的混合模式），每帧只上报一次
-        var leaf = new DrawingContext().Let(dc => dc.FillRect(new Rect(0, 0, 2, 2), new Paint(Color.Parse("#ff0000"), BlendMode.Hue)));
+        // 恶意输入可以让同一种降级在一帧里出现数百万次（这里 2¹⁶ 次越界的混合模式枚举值），每帧只上报一次
+        var leaf = new DrawingContext().Let(dc => dc.FillRect(new Rect(0, 0, 2, 2), new Paint(Color.Parse("#ff0000"), (BlendMode)200)));
         var list = FanOut(leaf, 16);
         var degraded = new List<string>();
         using var backend = new SoftwareRenderBackend();

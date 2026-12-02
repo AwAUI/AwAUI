@@ -92,13 +92,51 @@ internal sealed unsafe partial class JpegDecoder
                     }
                 }
             }
-            return bitmap;
+            return ApplyOrientation(bitmap);
         }
         catch
         {
             bitmap.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// 按 Exif Orientation 把存储方向的像素调整为显示方向。Orientation 的 Width/Height 元数据仍描述 JPEG 帧；
+    /// 5–8 的输出位图交换宽高。JPEG 不透明，因此可以按 4 字节原样移动预乘像素。
+    /// </summary>
+    Bitmap ApplyOrientation(Bitmap bitmap)
+    {
+        if (_orientation == 1) return bitmap;
+
+        bool swap = _orientation >= 5;
+        int outWidth = swap ? _height : _width;
+        int outHeight = swap ? _width : _height;
+        var oriented = new Bitmap(new PixelSize(outWidth, outHeight), bitmap.Format);
+        for (int y = 0; y < outHeight; y++)
+        {
+            var dst = oriented.GetRow(y);
+            for (int x = 0; x < outWidth; x++)
+            {
+                int sx, sy;
+                switch (_orientation)
+                {
+                    case 2: sx = _width - 1 - x; sy = y; break;                         // 水平镜像
+                    case 3: sx = _width - 1 - x; sy = _height - 1 - y; break;             // 旋转 180°
+                    case 4: sx = x; sy = _height - 1 - y; break;                         // 垂直镜像
+                    case 5: sx = y; sy = x; break;                                       // 主对角线转置
+                    case 6: sx = y; sy = _height - 1 - x; break;                         // 顺时针 90°
+                    case 7: sx = _width - 1 - y; sy = _height - 1 - x; break;            // 副对角线转置
+                    case 8: sx = _width - 1 - y; sy = x; break;                          // 逆时针 90°
+                    default: sx = x; sy = y; break;
+                }
+                var src = bitmap.GetRow(sy);
+                src.Slice(sx * 4, 4).CopyTo(dst.Slice(x * 4, 4));
+            }
+        }
+        oriented.Invalidate();
+        bitmap.Dispose();
+        return oriented;
     }
 
     /// <summary>

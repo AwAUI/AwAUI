@@ -56,12 +56,31 @@ internal sealed partial class RasterContext
         PixelRect area = default;
         if (scaleTranslate && !RectArea(c.Dst, aa, out dev, out area)) return;
         // 其他变换：完全在裁剪区之外的图片不构造 mip（不然屏幕外、损伤矩形外的旋转图片每帧都要付构造代价与内存）
-        if (!scaleTranslate && PixelRect.RoundOut(c.Dst.TransformBounds(_state.Ctm)).Intersect(clip.Bounds).IsEmpty) return;
+        PixelRect boundsArea = default;
+        if (!scaleTranslate)
+        {
+            boundsArea = PixelRect.RoundOut(c.Dst.TransformBounds(_state.Ctm)).Intersect(clip.Bounds);
+            if (boundsArea.IsEmpty) return;
+        }
+
+        // 双线性每个输出像素读取四个纹素；FillSink 只按一个着色像素计数，这里补上额外三次读取的代价，
+        // 否则嵌套 DisplayList 的扇出可以用几十万字节重放数百次全目标双线性采样而突破每帧时间上限。
+        if (c.Sampling != ImageSampling.Nearest)
+        {
+            var costArea = scaleTranslate ? area : boundsArea;
+            long extra = (long)costArea.Width * costArea.Height * 3;
+            _rasterizer.Work += extra;
+            if (FrameWork > _workBudget)
+            {
+                _degraded?.Invoke($"Frame exceeded the work limit of {_workBudget} pixel operations while sampling an image; the image was skipped.");
+                return;
+            }
+        }
 
         ImageLevel? level = null;
         if (plan.Level > 0 && !TryGetLevel(image, ref plan, out level, c)) return;
 
-        _fillSink.Reset(_surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, new ImageShader(plan, image, level, c.Opacity), BlendMode.SrcOver);
+        _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, new ImageShader(plan, image, level, c.Opacity), BlendMode.SrcOver);
         if (scaleTranslate) RectCoverage(dev, area, _fillSink);
         else FillPath(RectPath(c.Dst), aa, _fillSink);
     }
