@@ -1,0 +1,446 @@
+using System;
+using System.Runtime.InteropServices;
+using AwAUI.Mobile;
+using AwAUI.Platform;
+using CoreGraphics;
+using Foundation;
+using ObjCRuntime;
+using UIKit;
+
+namespace AwAUI.iOS;
+
+/// <summary>AwAUI 文档中的 UTF-16 位置（UITextInput 的位置抽象）。</summary>
+internal sealed class AwAUITextPosition : UITextPosition, INSCopying
+{
+    public AwAUITextPosition(int index) => Index = Math.Max(0, index);
+    public int Index { get; }
+    public NSObject Copy(NSZone? zone) => new AwAUITextPosition(Index);
+}
+
+/// <summary>AwAUI 文档中的 UTF-16 范围（UITextInput 的范围抽象）。</summary>
+internal sealed class AwAUITextRange : UITextRange, INSCopying
+{
+    UITextPosition? _start;
+    UITextPosition? _end;
+
+    public AwAUITextRange(int start, int end)
+    {
+        var r = new TextInputRange(start, end);
+        StartIndex = r.Start;
+        EndIndex = r.End;
+    }
+
+    public int StartIndex { get; }
+    public int EndIndex { get; }
+    public override bool IsEmpty => StartIndex == EndIndex;
+    public override UITextPosition Start => _start ??= new AwAUITextPosition(StartIndex);
+    public override UITextPosition End => _end ??= new AwAUITextPosition(EndIndex);
+    public NSObject Copy(NSZone? zone) => new AwAUITextRange(StartIndex, EndIndex);
+}
+
+/// <summary>单行选区矩形。客户端几何接口只暴露范围第一行，因此当前只能向 UIKit 报告这一段。</summary>
+internal sealed class AwAUITextSelectionRect : UITextSelectionRect
+{
+    readonly CGRect _rect;
+
+    public AwAUITextSelectionRect(CGRect rect, bool containsStart, bool containsEnd)
+    {
+        _rect = rect;
+        ContainsStartValue = containsStart;
+        ContainsEndValue = containsEnd;
+    }
+
+    bool ContainsStartValue { get; }
+    bool ContainsEndValue { get; }
+    public override CGRect Rect => _rect;
+    public override NSWritingDirection WritingDirection => NSWritingDirection.LeftToRight;
+    public override bool ContainsStart => ContainsStartValue;
+    public override bool ContainsEnd => ContainsEndValue;
+    public override bool IsVertical => false;
+    public override CGAffineTransform Transform => CGAffineTransform.MakeIdentity();
+}
+
+[Adopts("UITextInput")]
+[Adopts("UITextInputTraits")]
+internal sealed partial class AwAUIView : IUITextInput
+{
+    static readonly IntPtr SelectionWillChangeSelector = Selector.GetHandle("selectionWillChange:");
+    static readonly IntPtr SelectionDidChangeSelector = Selector.GetHandle("selectionDidChange:");
+    static readonly IntPtr TextWillChangeSelector = Selector.GetHandle("textWillChange:");
+    static readonly IntPtr TextDidChangeSelector = Selector.GetHandle("textDidChange:");
+
+    readonly NSString _textInputContextIdentifier = new(Guid.NewGuid().ToString());
+    UITextInputStringTokenizer? _tokenizer;
+    NSObject? _inputDelegate;
+    NSDictionary? _markedTextStyle;
+    int _platformEditDepth;
+
+    [DllImport("/usr/lib/libobjc.dylib", EntryPoint = "objc_msgSend")]
+    static extern void ObjcSend(IntPtr receiver, IntPtr selector, IntPtr arg);
+
+    ITextInputClient? TextClient => _owner.TextInput?.Client;
+
+    static int PositionIndex(UITextPosition? position) =>
+        position is AwAUITextPosition p ? p.Index : 0;
+
+    static TextInputRange RangeIndex(UITextRange? range, int length)
+    {
+        if (range is null) return new TextInputRange(0, 0);
+        if (range is AwAUITextRange r) return new TextInputRange(r.StartIndex, r.EndIndex).Clamp(length);
+        return new TextInputRange(PositionIndex(range.Start), PositionIndex(range.End)).Clamp(length);
+    }
+
+    static int NsLocationToOffset(NSRange range, int fallback)
+    {
+        if (range.Location == NSRange.NotFound || range.Location > int.MaxValue) return fallback;
+        return Math.Max(0, (int)range.Location);
+    }
+
+    static int ClampNint(nint value)
+    {
+        if (value > int.MaxValue) return int.MaxValue;
+        if (value < int.MinValue) return int.MinValue;
+        return (int)value;
+    }
+
+    string DocumentText(ITextInputClient client) => client.GetText(new TextInputRange(0, client.Length));
+
+    static CGRect ToCGRect(Rect rect)
+    {
+        if (!rect.IsFinite) return CGRect.Empty;
+        return new CGRect(rect.X, rect.Y, Math.Max(0, rect.Width), Math.Max(0, rect.Height));
+    }
+
+    void SendInputDelegate(IntPtr selector)
+    {
+        if (_inputDelegate is null) return;
+        ObjcSend((IntPtr)_inputDelegate.Handle, selector, (IntPtr)Handle);
+    }
+
+    /// <summary>平台发起的编辑：按 UITextInputDelegate 约定包住 will/did 通知，并抑制客户端状态变化造成的重入通知。</summary>
+    void PerformTextInputEdit(Action action)
+    {
+        bool notify = _platformEditDepth == 0 && _inputDelegate is not null;
+        if (notify)
+        {
+            SendInputDelegate(TextWillChangeSelector);
+            SendInputDelegate(SelectionWillChangeSelector);
+        }
+        _platformEditDepth++;
+        try
+        {
+            action();
+        }
+        finally
+        {
+            _platformEditDepth--;
+            if (notify)
+            {
+                SendInputDelegate(TextDidChangeSelector);
+                SendInputDelegate(SelectionDidChangeSelector);
+            }
+        }
+    }
+
+    /// <summary>客户端自行改内容 / 选区后同步给 UIKit 文本系统。</summary>
+    internal void NotifyTextInputClientStateChanged()
+    {
+        if (_platformEditDepth != 0 || _inputDelegate is null) return;
+        SendInputDelegate(TextWillChangeSelector);
+        SendInputDelegate(TextDidChangeSelector);
+        SendInputDelegate(SelectionWillChangeSelector);
+        SendInputDelegate(SelectionDidChangeSelector);
+    }
+
+    // UITextInputTraits：按客户端 TextInputOptions 配置软键盘。
+    [Export("autocapitalizationType")]
+    public UITextAutocapitalizationType AutocapitalizationType => TextClient?.Options.AutoCapitalization switch
+    {
+        TextInputAutoCapitalization.Sentences => UITextAutocapitalizationType.Sentences,
+        TextInputAutoCapitalization.Words => UITextAutocapitalizationType.Words,
+        TextInputAutoCapitalization.Characters => UITextAutocapitalizationType.AllCharacters,
+        _ => UITextAutocapitalizationType.None,
+    };
+
+    [Export("autocorrectionType")]
+    public UITextAutocorrectionType AutocorrectionType
+    {
+        get
+        {
+            var options = TextClient?.Options ?? default;
+            return options.AutoCorrect && options.ShowSuggestions && !options.IsSensitive
+                ? UITextAutocorrectionType.Yes
+                : UITextAutocorrectionType.No;
+        }
+    }
+
+    [Export("keyboardType")]
+    public UIKeyboardType KeyboardType => TextClient?.Options.ContentType switch
+    {
+        TextInputContentType.Number => UIKeyboardType.DecimalPad,
+        TextInputContentType.Email => UIKeyboardType.EmailAddress,
+        TextInputContentType.Url => UIKeyboardType.Url,
+        TextInputContentType.Search => UIKeyboardType.WebSearch,
+        TextInputContentType.Phone => UIKeyboardType.PhonePad,
+        _ => UIKeyboardType.Default,
+    };
+
+    [Export("keyboardAppearance")]
+    public UIKeyboardAppearance KeyboardAppearance => UIKeyboardAppearance.Default;
+
+    [Export("returnKeyType")]
+    public UIReturnKeyType ReturnKeyType => TextClient?.Options.ReturnKeyType switch
+    {
+        TextInputReturnKeyType.Done => UIReturnKeyType.Done,
+        TextInputReturnKeyType.Go => UIReturnKeyType.Go,
+        TextInputReturnKeyType.Next => UIReturnKeyType.Next,
+        TextInputReturnKeyType.Search => UIReturnKeyType.Search,
+        TextInputReturnKeyType.Send => UIReturnKeyType.Send,
+        _ => UIReturnKeyType.Default,
+    };
+
+    [Export("enablesReturnKeyAutomatically")]
+    public bool EnablesReturnKeyAutomatically => false;
+
+    [Export("isSecureTextEntry")]
+    public bool SecureTextEntry => TextClient?.Options.IsPassword == true;
+
+    [Export("spellCheckingType")]
+    public UITextSpellCheckingType SpellCheckingType
+    {
+        get
+        {
+            var options = TextClient?.Options ?? default;
+            return options.AutoCorrect && options.ShowSuggestions && !options.IsSensitive
+                ? UITextSpellCheckingType.Yes
+                : UITextSpellCheckingType.No;
+        }
+    }
+
+    [Export("textContentType")]
+    public NSString TextContentType => TextClient?.Options.ContentType switch
+    {
+        TextInputContentType.Password => UITextContentType.Password,
+        TextInputContentType.Email => UITextContentType.EmailAddress,
+        TextInputContentType.Url => UITextContentType.Url,
+        TextInputContentType.Phone => UITextContentType.TelephoneNumber,
+        _ => null!,
+    };
+
+    [Export("smartQuotesType")]
+    public UITextSmartQuotesType SmartQuotesType => TextClient?.Options.IsSensitive == true ? UITextSmartQuotesType.No : UITextSmartQuotesType.Default;
+
+    [Export("smartDashesType")]
+    public UITextSmartDashesType SmartDashesType => TextClient?.Options.IsSensitive == true ? UITextSmartDashesType.No : UITextSmartDashesType.Default;
+
+    [Export("smartInsertDeleteType")]
+    public UITextSmartInsertDeleteType SmartInsertDeleteType => UITextSmartInsertDeleteType.Default;
+
+    [Export("passwordRules")]
+    public UITextInputPasswordRules? PasswordRules => null;
+
+    public override UIEditingInteractionConfiguration EditingInteractionConfiguration => UIEditingInteractionConfiguration.Default;
+    public override NSString TextInputContextIdentifier => _textInputContextIdentifier;
+
+    // UITextInput：文本查询与替换。
+    public string TextInRange(UITextRange range)
+    {
+        if (TextClient is not { } client) return string.Empty;
+        return client.GetText(RangeIndex(range, client.Length));
+    }
+
+    public void ReplaceText(UITextRange range, string text)
+    {
+        if (TextClient is not { } client) return;
+        PerformTextInputEdit(() => client.ReplaceRange(RangeIndex(range, client.Length), text ?? string.Empty));
+    }
+
+    // marked text 生命周期：组合文本是客户端文档的一部分，范围直接来自 ITextInputClient.Composition。
+    public void SetMarkedText(string markedText, NSRange selectedRange)
+    {
+        if (TextClient is not { } client) return;
+        string text = markedText ?? string.Empty;
+        PerformTextInputEdit(() =>
+        {
+            // 密码框通过 secureTextEntry 关闭组合；若 IME 仍送来预编辑则忽略，最终候选会经 insertText 提交。
+            // 不能把每次更新的预编辑直接 Commit，否则 "n" -> "ni" 会插入成 "nni"。
+            if (client.Options.IsPassword) return;
+            int location = NsLocationToOffset(selectedRange, text.Length);
+            int length = selectedRange.Length > int.MaxValue ? 0 : (int)selectedRange.Length;
+            location = Math.Min(location, text.Length);
+            var selection = new TextInputRange(location, Math.Min(text.Length, location + Math.Max(0, length)));
+            client.SetComposition(text, selection);
+        });
+    }
+
+    public void UnmarkText()
+    {
+        if (TextClient is not { } client || client.Composition is not { } composition) return;
+        PerformTextInputEdit(() => client.Commit(client.GetText(composition)));
+    }
+
+    public UITextRange? SelectedTextRange
+    {
+        get
+        {
+            if (TextClient is not { } client) return null;
+            var sel = client.Selection.Clamp(client.Length);
+            return new AwAUITextRange(sel.Start, sel.End);
+        }
+        set
+        {
+            if (TextClient is not { } client) return;
+            PerformTextInputEdit(() => client.Selection = RangeIndex(value, client.Length));
+        }
+    }
+
+    public NSDictionary? MarkedTextStyle
+    {
+        get => _markedTextStyle!;
+        set => _markedTextStyle = value;
+    }
+
+    public UITextRange MarkedTextRange
+    {
+        get
+        {
+            if (TextClient?.Composition is not { } composition) return null!;
+            return new AwAUITextRange(composition.Start, composition.End);
+        }
+    }
+
+    public UITextPosition BeginningOfDocument => new AwAUITextPosition(0);
+    public UITextPosition EndOfDocument => new AwAUITextPosition(TextClient?.Length ?? 0);
+
+    public NSObject? WeakInputDelegate
+    {
+        get => _inputDelegate!;
+        set => _inputDelegate = value;
+    }
+
+    public NSObject WeakTokenizer => _tokenizer ??= new UITextInputStringTokenizer(this);
+
+    // UITextInput：位置 / 范围换算。移动以字素簇为单位，不拆 UTF-16 代理对、组合字符与 emoji 序列。
+    public UITextRange GetTextRange(UITextPosition fromPosition, UITextPosition toPosition) =>
+        new AwAUITextRange(PositionIndex(fromPosition), PositionIndex(toPosition));
+
+    public UITextPosition GetPosition(UITextPosition fromPosition, nint offset)
+    {
+        if (TextClient is not { } client || fromPosition is not AwAUITextPosition position) return null!;
+        var moved = MobileTextInputEditing.MoveByGraphemes(DocumentText(client), position.Index, ClampNint(offset));
+        return moved is { } index ? new AwAUITextPosition(index) : null!;
+    }
+
+    public UITextPosition GetPosition(UITextPosition fromPosition, UITextLayoutDirection inDirection, nint offset)
+    {
+        if (TextClient is not { } client || fromPosition is not AwAUITextPosition position) return null!;
+        bool forward = inDirection is UITextLayoutDirection.Right or UITextLayoutDirection.Down;
+        int index = MobileTextInputEditing.MoveInDirection(DocumentText(client), position.Index, forward, ClampNint(offset));
+        return new AwAUITextPosition(index);
+    }
+
+    public NSComparisonResult ComparePosition(UITextPosition first, UITextPosition second)
+    {
+        int a = PositionIndex(first), b = PositionIndex(second);
+        return a < b ? NSComparisonResult.Ascending : a > b ? NSComparisonResult.Descending : NSComparisonResult.Same;
+    }
+
+    public nint GetOffsetFromPosition(UITextPosition fromPosition, UITextPosition toPosition) =>
+        PositionIndex(toPosition) - PositionIndex(fromPosition);
+
+    public UITextPosition GetPositionWithinRange(UITextRange range, UITextLayoutDirection direction)
+    {
+        var r = RangeIndex(range, TextClient?.Length ?? 0);
+        bool end = direction is UITextLayoutDirection.Right or UITextLayoutDirection.Down;
+        return new AwAUITextPosition(end ? r.End : r.Start);
+    }
+
+    public UITextRange GetCharacterRange(UITextPosition byExtendingPosition, UITextLayoutDirection direction)
+    {
+        if (TextClient is not { } client) return new AwAUITextRange(0, 0);
+        string text = DocumentText(client);
+        int position = Math.Min(PositionIndex(byExtendingPosition), text.Length);
+        bool forward = direction is UITextLayoutDirection.Right or UITextLayoutDirection.Down;
+        if (forward)
+        {
+            int end = MobileTextInputEditing.NextGraphemeBoundary(text, position);
+            return new AwAUITextRange(position, end);
+        }
+        int start = MobileTextInputEditing.PreviousGraphemeBoundary(text, position);
+        return new AwAUITextRange(start, position);
+    }
+
+    public NSWritingDirection GetBaseWritingDirection(UITextPosition forPosition, UITextStorageDirection direction) =>
+        NSWritingDirection.LeftToRight;
+
+    public void SetBaseWritingDirectionforRange(NSWritingDirection writingDirection, UITextRange range)
+    {
+        // 文本方向由 AwAUI 文本栈按 Unicode bidi 算法决定，平台桥不覆盖。
+    }
+
+    // UITextInput：几何查询，坐标已经是 UIView 使用的客户区逻辑坐标。
+    public CGRect GetFirstRectForRange(UITextRange range)
+    {
+        if (TextClient is not { } client) return CGRect.Empty;
+        return ToCGRect(client.GetTextBounds(RangeIndex(range, client.Length)));
+    }
+
+    public CGRect GetCaretRectForPosition(UITextPosition? position)
+    {
+        if (TextClient is not { } client) return CGRect.Empty;
+        int index = PositionIndex(position);
+        var selection = client.Selection.Clamp(client.Length);
+        return ToCGRect(index == selection.End || index == selection.Start
+            ? client.GetCaretRect()
+            : client.GetTextBounds(TextInputRange.Caret(index)));
+    }
+
+    public UITextPosition GetClosestPositionToPoint(CGPoint point)
+    {
+        if (TextClient is not { } client) return new AwAUITextPosition(0);
+        int index = MobileTextInputEditing.CharacterIndexAtPoint(client, new Point((float)point.X, (float)point.Y));
+        return new AwAUITextPosition(index);
+    }
+
+    public UITextPosition GetClosestPositionToPoint(CGPoint point, UITextRange withinRange)
+    {
+        if (TextClient is not { } client) return new AwAUITextPosition(0);
+        int index = MobileTextInputEditing.CharacterIndexAtPoint(client, new Point((float)point.X, (float)point.Y));
+        var range = RangeIndex(withinRange, client.Length);
+        return new AwAUITextPosition(Math.Min(range.End, Math.Max(range.Start, index)));
+    }
+
+    public UITextRange GetCharacterRangeAtPoint(CGPoint point)
+    {
+        if (TextClient is not { } client) return new AwAUITextRange(0, 0);
+        int index = MobileTextInputEditing.CharacterIndexAtPoint(client, new Point((float)point.X, (float)point.Y));
+        var grapheme = MobileTextInputEditing.GraphemeRangeAt(DocumentText(client), index);
+        return new AwAUITextRange(grapheme.Start, grapheme.End);
+    }
+
+    [Export("selectionRectsForRange:")]
+    public UITextSelectionRect[] GetSelectionRects(UITextRange range)
+    {
+        if (TextClient is not { } client) return Array.Empty<UITextSelectionRect>();
+        var r = RangeIndex(range, client.Length);
+        var rect = ToCGRect(client.GetTextBounds(r));
+        if (rect.IsEmpty) return Array.Empty<UITextSelectionRect>();
+        return new UITextSelectionRect[]
+        {
+            new AwAUITextSelectionRect(rect, containsStart: true, containsEnd: true),
+        };
+    }
+
+    [Export("shouldChangeTextInRange:replacementText:")]
+    public bool ShouldChangeTextInRange(UITextRange range, string replacementText) => TextClient is not null;
+}
+
+internal sealed partial class IosTextInput
+{
+    public override void NotifyStateChanged()
+    {
+        if (_view is AwAUIView view) view.NotifyTextInputClientStateChanged();
+    }
+
+    public override void ResetComposition() => _view.ReloadInputViews();
+}

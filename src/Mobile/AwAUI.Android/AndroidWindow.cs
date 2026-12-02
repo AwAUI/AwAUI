@@ -195,6 +195,89 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
             imm.RestartInput(_view);
     }
 
+    internal void NotifyTextInputStateChanged(bool forceCursorAnchorInfo = false)
+    {
+        var client = _textInput.Client;
+        if (client is null || _activity.GetSystemService(Context.InputMethodService) is not InputMethodManager imm)
+            return;
+
+        int length = client.Length;
+        var selection = client.Selection.Clamp(length);
+        var composition = client.Composition?.Clamp(length);
+        imm.UpdateSelection(
+            _view,
+            selection.Start,
+            selection.End,
+            composition?.Start ?? -1,
+            composition?.End ?? -1);
+
+        if (forceCursorAnchorInfo || _textInput.CursorUpdatesRequested)
+            UpdateCursorAnchorInfo(imm, client, selection, composition);
+    }
+
+    void UpdateCursorAnchorInfo(InputMethodManager imm, ITextInputClient client, TextInputRange selection, TextInputRange? composition)
+    {
+        double scale = RenderScale;
+        using var builder = new CursorAnchorInfo.Builder();
+        builder.SetSelectionRange(selection.Start, selection.End);
+        using var matrix = new global::Android.Graphics.Matrix();
+        if (OperatingSystem.IsAndroidVersionAtLeast(29))
+        {
+            _view.TransformMatrixToGlobal(matrix);
+        }
+        else
+        {
+            matrix.Set(_view.Matrix);
+            int[] location = new int[2];
+            _view.GetLocationOnScreen(location);
+            matrix.PostTranslate(location[0], location[1]);
+        }
+        builder.SetMatrix(matrix);
+
+        if (composition is { } comp && comp.End > comp.Start)
+        {
+            string text = client.GetText(comp);
+            builder.SetComposingText(comp.Start, new Java.Lang.String(text));
+            int count = Math.Min(text.Length, 256);
+            for (int i = 0; i < count; i++)
+            {
+                var bounds = client.GetTextBounds(new TextInputRange(comp.Start + i, comp.Start + i + 1));
+                if (!bounds.IsFinite) continue;
+                builder.AddCharacterBounds(
+                    comp.Start + i,
+                    (float)(bounds.X * scale),
+                    (float)(bounds.Y * scale),
+                    (float)(bounds.Right * scale),
+                    (float)(bounds.Bottom * scale),
+                    GetCursorAnchorVisibilityFlags(bounds));
+            }
+        }
+
+        var caret = client.GetCaretRect();
+        if (caret.IsFinite)
+        {
+            float x = (float)(caret.X * scale);
+            float top = (float)(caret.Y * scale);
+            float bottom = (float)(caret.Bottom * scale);
+            builder.SetInsertionMarkerLocation(x, top, bottom, bottom, GetCursorAnchorVisibilityFlags(caret));
+        }
+
+        using var info = builder.Build();
+        if (info is not null)
+            imm.UpdateCursorAnchorInfo(_view, info);
+    }
+
+    CursorAnchorFlags GetCursorAnchorVisibilityFlags(Rect rect)
+    {
+        bool horizontal = rect.X >= 0 && rect.X <= (float)ClientSize.Width;
+        bool topVisible = horizontal && rect.Y >= 0 && rect.Y <= (float)ClientSize.Height;
+        bool bottomVisible = horizontal && rect.Bottom >= 0 && rect.Bottom <= (float)ClientSize.Height;
+        CursorAnchorFlags flags = 0;
+        if (topVisible || bottomVisible) flags |= CursorAnchorFlags.HasVisibleRegion;
+        if (!topVisible || !bottomVisible) flags |= CursorAnchorFlags.HasInvisibleRegion;
+        return flags;
+    }
+
     internal AndroidAccessibilityBridge AccessibilityBridge => _accessibility;
     internal AndroidTextInput TextInputMethod => _textInput;
 }
@@ -356,8 +439,8 @@ internal sealed class AwAUISurfaceView : SurfaceView, ISurfaceHolderCallback, Vi
     {
         var client = _owner.TextInputMethod.Client;
         if (client is null || outAttrs is null) return null;
-        AndroidTextInput.ConfigureEditorInfo(client.Options, client.Selection, outAttrs);
-        return new AwAUIInputConnection(this, client);
+        AndroidTextInput.ConfigureEditorInfo(client, outAttrs);
+        return new AwAUIInputConnection(this, client, _owner.TextInputMethod);
     }
 
     public override AccessibilityNodeProvider? AccessibilityNodeProvider => _accessibilityProvider;
@@ -396,6 +479,7 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
 internal sealed class AndroidTextInput : TextInputMethod
 {
     readonly AndroidWindow _owner;
+    int _cursorUpdateMode;
 
     public AndroidTextInput(AndroidWindow owner) => _owner = owner;
 
@@ -407,11 +491,21 @@ internal sealed class AndroidTextInput : TextInputMethod
     }
 
     public override void ResetComposition() => _owner.RestartInput();
+    public override void NotifyStateChanged() => _owner.NotifyTextInputStateChanged();
+    internal void NotifyEditorStateChanged(bool forceCursorAnchorInfo = false) => _owner.NotifyTextInputStateChanged(forceCursorAnchorInfo);
+
+    internal bool CursorUpdatesRequested => (_cursorUpdateMode & (int)CursorUpdate.Monitor) != 0;
+
+    internal void SetCursorUpdateRequest(int cursorUpdateMode) => _cursorUpdateMode = cursorUpdateMode;
+
     public override void Show() => _owner.ShowSoftKeyboard();
     public override void Hide() => _owner.HideSoftKeyboard();
 
-    internal static void ConfigureEditorInfo(TextInputOptions options, TextInputRange selection, EditorInfo outAttrs)
+    internal static void ConfigureEditorInfo(ITextInputClient client, EditorInfo outAttrs)
     {
+        TextInputOptions options = client.Options;
+        int length = client.Length;
+        TextInputRange selection = client.Selection.Clamp(length);
         InputTypes inputType = options.ContentType switch
         {
             TextInputContentType.Password => InputTypes.ClassText | InputTypes.TextVariationPassword,
@@ -436,8 +530,9 @@ internal sealed class AndroidTextInput : TextInputMethod
             _ => 0,
         };
 
-        outAttrs.InputType = inputType;
-        outAttrs.ImeOptions = ImeFlags.NoExtractUi | (ImeFlags)(options.ReturnKeyType switch
+        string textBeforeCursor = client.GetText(new TextInputRange(0, selection.End));
+        var capsMode = TextUtils.GetCapsMode(textBeforeCursor, selection.End, CapitalizationMode.Sentences);
+        ImeFlags imeOptions = ImeFlags.NoExtractUi | (ImeFlags)(options.ReturnKeyType switch
         {
             TextInputReturnKeyType.Done => ImeAction.Done,
             TextInputReturnKeyType.Go => ImeAction.Go,
@@ -446,61 +541,27 @@ internal sealed class AndroidTextInput : TextInputMethod
             TextInputReturnKeyType.Send => ImeAction.Send,
             _ => ImeAction.None,
         });
+        if ((options.IsPassword || options.IsSensitive) && OperatingSystem.IsAndroidVersionAtLeast(26))
+            imeOptions |= ImeFlags.NoPersonalizedLearning;
+
+        outAttrs.InputType = inputType;
+        outAttrs.ImeOptions = imeOptions;
         outAttrs.InitialSelStart = selection.Start;
         outAttrs.InitialSelEnd = selection.End;
-    }
-}
+        outAttrs.InitialCapsMode = capsMode;
 
-/// <summary>Android <see cref="BaseInputConnection"/> 实现，把输入法操作转发到 <see cref="ITextInputClient"/>。</summary>
-internal sealed class AwAUIInputConnection : BaseInputConnection
-{
-    readonly ITextInputClient _client;
+        if (!OperatingSystem.IsAndroidVersionAtLeast(30)) return;
 
-    public AwAUIInputConnection(View targetView, ITextInputClient client) : base(targetView, true)
-    {
-        _client = client;
-    }
-
-    public override bool CommitText(Java.Lang.ICharSequence? text, int newCursorPosition)
-    {
-        _client.Commit(text?.ToString() ?? string.Empty);
-        return true;
-    }
-
-    public override bool SetComposingText(Java.Lang.ICharSequence? text, int newCursorPosition)
-    {
-        string value = text?.ToString() ?? string.Empty;
-        if (_client.Options.IsPassword)
+        const int inlineDocumentLimit = 4096;
+        if (length <= inlineDocumentLimit)
         {
-            _client.Commit(value);
-            return true;
+            outAttrs.SetInitialSurroundingText(client.GetText(new TextInputRange(0, length)));
         }
-        int caret = newCursorPosition > 0 ? value.Length : 0;
-        _client.SetComposition(value, TextInputRange.Caret(caret));
-        return true;
-    }
-
-    public override bool FinishComposingText()
-    {
-        if (_client.Composition is { } comp)
-            _client.Commit(_client.GetText(comp));
-        return true;
-    }
-
-    public override bool DeleteSurroundingText(int beforeLength, int afterLength)
-    {
-        var sel = _client.Selection;
-        int start = Math.Max(0, sel.Start - Math.Max(0, beforeLength));
-        int end = Math.Min(_client.Length, sel.End + Math.Max(0, afterLength));
-        if (end > start)
-            _client.ReplaceRange(new TextInputRange(start, end), string.Empty);
-        return true;
-    }
-
-    public override bool SetSelection(int start, int end)
-    {
-        _client.Selection = new TextInputRange(start, end);
-        return true;
+        else
+        {
+            var surrounding = AwAUI.Mobile.MobileTextInputEditing.GetSurroundingText(client, beforeLength: 128, afterLength: 128);
+            outAttrs.SetInitialSurroundingSubText(surrounding.Text, surrounding.Offset);
+        }
     }
 }
 

@@ -1,0 +1,197 @@
+using AwAUI.Mobile;
+using AwAUI.Platform;
+
+namespace AwAUI.Mobile.UnitTests;
+
+public class MobileTextInputEditingTests
+{
+    [Fact]
+    public void Grapheme_boundaries_keep_extended_clusters_together()
+    {
+        const string text = "a👨‍👩‍👧‍👦b";
+
+        Assert.Equal(1, MobileTextInputEditing.NextGraphemeBoundary(text, 0));
+        Assert.Equal(12, MobileTextInputEditing.NextGraphemeBoundary(text, 1));
+        Assert.Equal(13, MobileTextInputEditing.NextGraphemeBoundary(text, 12));
+        Assert.Equal(1, MobileTextInputEditing.PreviousGraphemeBoundary(text, 12));
+        Assert.Equal(0, MobileTextInputEditing.PreviousGraphemeBoundary(text, 1));
+    }
+
+    [Fact]
+    public void Grapheme_boundaries_cover_flags_combining_marks_and_emoji_modifiers()
+    {
+        Assert.Equal(4, MobileTextInputEditing.NextGraphemeBoundary("🇺🇸x", 0));
+        Assert.Equal(2, MobileTextInputEditing.NextGraphemeBoundary("e\u0301x", 0));
+        Assert.Equal(4, MobileTextInputEditing.NextGraphemeBoundary("👍🏽x", 0));
+    }
+
+    [Fact]
+    public void Move_by_graphemes_counts_visible_characters_not_utf16_units()
+    {
+        const string text = "a👨‍👩‍👧‍👦b";
+
+        Assert.Equal(12, MobileTextInputEditing.MoveByGraphemes(text, 1, 1));
+        Assert.Equal(1, MobileTextInputEditing.MoveByGraphemes(text, 12, -1));
+        Assert.Equal(13, MobileTextInputEditing.MoveByGraphemes(text, 0, 3));
+        Assert.Null(MobileTextInputEditing.MoveByGraphemes(text, 0, 4));
+        Assert.Null(MobileTextInputEditing.MoveByGraphemes(text, 13, -4));
+    }
+
+    [Fact]
+    public void Directional_movement_clamps_at_document_edges()
+    {
+        const string text = "a👨‍👩‍👧‍👦b";
+
+        Assert.Equal(text.Length, MobileTextInputEditing.MoveInDirection(text, 12, forward: true, 10));
+        Assert.Equal(0, MobileTextInputEditing.MoveInDirection(text, 1, forward: false, 10));
+    }
+
+    [Fact]
+    public void Delete_backward_deletes_selection_or_previous_grapheme()
+    {
+        const string text = "a👨‍👩‍👧‍👦b";
+
+        Assert.Equal(new TextInputRange(2, 6), MobileTextInputEditing.DeleteBackwardRange(text, new TextInputRange(2, 6)));
+        Assert.Equal(new TextInputRange(1, 12), MobileTextInputEditing.DeleteBackwardRange(text, TextInputRange.Caret(12)));
+        Assert.Equal(new TextInputRange(12, 13), MobileTextInputEditing.DeleteBackwardRange(text, TextInputRange.Caret(13)));
+        Assert.Equal(new TextInputRange(0, 0), MobileTextInputEditing.DeleteBackwardRange(text, TextInputRange.Caret(0)));
+    }
+
+    [Fact]
+    public void Grapheme_range_at_offset_returns_whole_cluster()
+    {
+        const string text = "a👨‍👩‍👧‍👦b";
+
+        Assert.Equal(new TextInputRange(1, 12), MobileTextInputEditing.GraphemeRangeAt(text, 1));
+        Assert.Equal(new TextInputRange(1, 12), MobileTextInputEditing.GraphemeRangeAt(text, 8));
+        Assert.Equal(new TextInputRange(12, 13), MobileTextInputEditing.GraphemeRangeAt(text, 12));
+    }
+
+    [Theory]
+    [InlineData(5, 1, 5)]
+    [InlineData(5, 0, 0)]
+    [InlineData(5, -2, 0)]
+    [InlineData(5, 3, 5)]
+    [InlineData(0, 1, 0)]
+    public void Android_cursor_position_is_translated_and_clamped(int textLength, int newCursorPosition, int expected)
+    {
+        Assert.Equal(expected, MobileTextInputEditing.AndroidCursorOffsetInInsertedText(textLength, newCursorPosition));
+    }
+
+    [Fact]
+    public void Context_queries_use_selection_edges_and_clamp_lengths()
+    {
+        var client = new FakeClient("0123456789") { Selection = new TextInputRange(4, 6) };
+
+        Assert.Equal("23", MobileTextInputEditing.GetTextBeforeCursor(client, 2));
+        Assert.Equal("6789", MobileTextInputEditing.GetTextAfterCursor(client, 10));
+        Assert.Equal("45", MobileTextInputEditing.GetSelectedText(client));
+        client.Selection = TextInputRange.Caret(4);
+        Assert.Equal(string.Empty, MobileTextInputEditing.GetSelectedText(client));
+    }
+
+    [Fact]
+    public void Surrounding_text_reports_relative_selection_and_document_offset()
+    {
+        var client = new FakeClient("0123456789") { Selection = new TextInputRange(4, 6) };
+
+        var surrounding = MobileTextInputEditing.GetSurroundingText(client, beforeLength: 3, afterLength: 2);
+
+        Assert.Equal("1234567", surrounding.Text);
+        Assert.Equal(3, surrounding.SelectionStart);
+        Assert.Equal(5, surrounding.SelectionEnd);
+        Assert.Equal(1, surrounding.Offset);
+    }
+
+    [Fact]
+    public void Delete_surrounding_text_preserves_the_selection_itself()
+    {
+        var client = new FakeClient("abcdeFG") { Selection = new TextInputRange(2, 4) };
+
+        MobileTextInputEditing.DeleteSurroundingText(client, beforeLength: 2, afterLength: 2);
+
+        Assert.Equal("cdG", client.Text);
+        Assert.Equal(2, client.ReplaceCount);
+    }
+
+    [Fact]
+    public void Delete_surrounding_zero_zero_is_a_noop()
+    {
+        var client = new FakeClient("abcde") { Selection = new TextInputRange(1, 3) };
+
+        MobileTextInputEditing.DeleteSurroundingText(client, 0, 0);
+
+        Assert.Equal("abcde", client.Text);
+        Assert.Equal(0, client.ReplaceCount);
+    }
+
+    [Fact]
+    public void Character_index_uses_client_caret_geometry()
+    {
+        var client = new FakeClient(new string('x', 10));
+
+        Assert.Equal(2, MobileTextInputEditing.CharacterIndexAtPoint(client, new Point(25, 5)));
+        Assert.Equal(0, MobileTextInputEditing.CharacterIndexAtPoint(client, new Point(-100, 5)));
+        Assert.Equal(10, MobileTextInputEditing.CharacterIndexAtPoint(client, new Point(1000, 5)));
+    }
+
+    sealed class FakeClient : ITextInputClient
+    {
+        string _text;
+
+        public FakeClient(string text) => _text = text;
+
+        public string Text => _text;
+        public int ReplaceCount { get; private set; }
+        public TextInputOptions Options => default;
+        public int Length => _text.Length;
+        public TextInputRange Selection { get; set; }
+        public TextInputRange? Composition { get; private set; }
+
+        public string GetText(TextInputRange range)
+        {
+            var r = range.Clamp(Length);
+            return r.IsEmpty ? string.Empty : _text.Substring(r.Start, r.Length);
+        }
+
+        public Rect GetCaretRect() => GetTextBounds(TextInputRange.Caret(Selection.Start));
+        public Rect GetTextBounds(TextInputRange range) => new(range.Start * 10, 0, 10, 10);
+
+        public void SetComposition(string text, TextInputRange selection)
+        {
+            var target = Composition ?? Selection.Clamp(Length);
+            Replace(target, text);
+            Composition = text.Length == 0 ? null : new TextInputRange(target.Start, target.Start + text.Length);
+            var rel = selection.Clamp(text.Length);
+            Selection = new TextInputRange(target.Start + rel.Start, target.Start + rel.End);
+        }
+
+        public void Commit(string text)
+        {
+            var target = Composition ?? Selection.Clamp(Length);
+            Replace(target, text);
+            Composition = null;
+            Selection = TextInputRange.Caret(target.Start + text.Length);
+        }
+
+        public void ReplaceRange(TextInputRange range, string text)
+        {
+            ReplaceCount++;
+            Replace(range.Clamp(Length), text);
+        }
+
+        void Replace(TextInputRange range, string text)
+        {
+            _text = _text.Remove(range.Start, range.Length).Insert(range.Start, text);
+            int delta = text.Length - range.Length;
+            if (Composition is { } comp)
+            {
+                if (range.End <= comp.Start)
+                    Composition = new TextInputRange(comp.Start + delta, comp.End + delta);
+                else if (range.Start < comp.End)
+                    Composition = null;
+            }
+            Selection = TextInputRange.Caret(range.Start + text.Length);
+        }
+    }
+}

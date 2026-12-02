@@ -14,6 +14,10 @@
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/MobileTextInputEditing.cs" Link="Input/MobileTextInputEditing.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
     <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
     <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
