@@ -1,5 +1,6 @@
 using System;
 using AwAUI.Graphics;
+using AwAUI.Mobile;
 using AwAUI.Platform;
 using CoreAnimation;
 using CoreGraphics;
@@ -320,7 +321,7 @@ internal sealed class AwAUIViewController : UIViewController
     }
 }
 
-internal sealed class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityContainer
+internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityContainer
 {
     readonly IosWindow _owner;
     readonly IosTouchState _touchState = new();
@@ -374,7 +375,7 @@ internal sealed class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityContainer
     public void InsertText(string text)
     {
         if (_owner.TextInput?.Client is { } client)
-            client.Commit(text);
+            PerformTextInputEdit(() => client.Commit(text));
         else if (!string.IsNullOrEmpty(text))
             _owner.Events?.OnTextInput(text);
     }
@@ -383,11 +384,13 @@ internal sealed class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityContainer
     {
         if (_owner.TextInput?.Client is { } client)
         {
-            var sel = client.Selection;
-            if (!sel.IsEmpty)
-                client.ReplaceRange(sel, string.Empty);
-            else if (sel.Start > 0)
-                client.ReplaceRange(new TextInputRange(sel.Start - 1, sel.Start), string.Empty);
+            PerformTextInputEdit(() =>
+            {
+                string document = client.GetText(new TextInputRange(0, client.Length));
+                var range = MobileTextInputEditing.DeleteBackwardRange(document, client.Selection);
+                if (!range.IsEmpty)
+                    client.ReplaceRange(range, string.Empty);
+            });
         }
         else
         {
@@ -448,7 +451,7 @@ internal sealed class IosFrameClock : NSObject
 }
 
 /// <summary>iOS 输入法桥。</summary>
-internal sealed class IosTextInput : TextInputMethod
+internal sealed partial class IosTextInput : TextInputMethod
 {
     readonly UIView _view;
 
@@ -458,6 +461,7 @@ internal sealed class IosTextInput : TextInputMethod
     {
         if (newClient is not null) Show();
         else Hide();
+        _view.ReloadInputViews();
     }
 
     public override void Show() => _view.BecomeFirstResponder();
