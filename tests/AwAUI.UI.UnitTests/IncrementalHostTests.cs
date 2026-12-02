@@ -172,9 +172,9 @@ public partial class IncrementalHostTests
     }
 
     [Fact]
-    public void UIHost_submits_SceneFrame_to_retained_target_and_falls_back_on_flat_target()
+    public void UIHost_replays_the_canonical_display_list_even_on_retained_targets()
     {
-        // 1. 支持 SceneRenderTarget 的目标：无叠加层时走 RenderScene，开启 DevTools 高亮时回退到 Render(composedDisplayList)
+        // 1. 即使目标支持 SceneRenderTarget，宿主也用 canonical DisplayList：合成器的层缓存是 ±1 近似，不能满足增量重放的逐字节契约
         var retainedBackend = new RecordingBackend(new SoftwareRenderBackend(), exposeSceneTarget: true);
         var platform1 = new HeadlessPlatform { DefaultScale = 1 };
         var list1 = new StressList { Count = 4 };
@@ -182,16 +182,16 @@ public partial class IncrementalHostTests
             retainedBackend, new TestTextEngine(), list1, AwAUI.Css.StyleSheet.Parse(ListCss));
         platform1.RunFrame();
 
-        Assert.Equal(1, retainedBackend.SceneCalls);
-        Assert.Equal(0, retainedBackend.FlatCalls);
+        Assert.Equal(0, retainedBackend.SceneCalls);
+        Assert.Equal(1, retainedBackend.FlatCalls);
 
         var dt = host1.EnableDevTools();
         dt.Highlight(host1.Root.RootElement.ById("row-1"));
         host1.RequestFrame();
         platform1.RunFrame();
 
-        Assert.Equal(1, retainedBackend.SceneCalls);
-        Assert.Equal(1, retainedBackend.FlatCalls);
+        Assert.Equal(0, retainedBackend.SceneCalls);
+        Assert.Equal(2, retainedBackend.FlatCalls);
 
         // 2. 不支持 SceneRenderTarget 的平面目标：始终干净回退到 RenderTarget.Render
         var flatBackend = new RecordingBackend(new SoftwareRenderBackend(), exposeSceneTarget: false);
