@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using AwAUI.Controls.Primitives;
 using AwAUI.UI;
 using UIText = AwAUI.UI.Text;
@@ -22,6 +23,66 @@ public abstract partial class Control : Component
         element.Ref = Ref;
         element.AriaLabel = AriaLabel;
         return PartProps.Apply(element, Class, Style, Attributes);
+    }
+
+    /// <summary>Reads the nearest form context and subscribes the control to its validation revision.</summary>
+    protected FormContext? UseFormContext()
+    {
+        if (!TryUse<FormContext>(out var context)) return null;
+        _ = context.Revision;
+        return context;
+    }
+
+    /// <summary>
+    /// Registers an input control with <paramref name="context"/> in a post-commit effect and keeps the form value
+    /// synchronized. This helper centralizes the shared form contract for the concrete input controls.
+    /// </summary>
+    protected void UseFormControl(
+        FormControlBehavior behavior,
+        FormContext? context,
+        string? name,
+        bool required,
+        string? requiredMessage,
+        IReadOnlyList<FormValidator>? validators,
+        IReadOnlyList<AsyncFormValidator>? asyncValidators,
+        Func<object?> getValue,
+        object? currentValue,
+        Action<object?>? setValue,
+        bool disabled,
+        bool readOnly,
+        params object?[] additionalDependencies)
+    {
+        var dependencies = new List<object?>
+        {
+            context, name, required, requiredMessage, validators, asyncValidators, disabled, readOnly,
+        };
+        if (additionalDependencies is not null) dependencies.AddRange(additionalDependencies);
+        FormFieldRegistration Registration() => new()
+        {
+            Name = name ?? "",
+            GetValue = getValue,
+            SetValue = setValue,
+            Validators = validators,
+            AsyncValidators = asyncValidators,
+            Required = required,
+            RequiredMessage = requiredMessage,
+            IsDisabled = () => disabled,
+            IsReadOnly = () => readOnly,
+            FocusTarget = () => FormControlBehavior.FirstFocusable(GetRootElements()),
+        };
+        // Identity (context + name) owns attach/detach. Rule and state probes are updated separately so changing
+        // validation rules or Disabled does not drop Dirty/Error/Value by unregistering the field.
+        UseEffect(() => behavior.Attach(context, Registration()), context, name);
+        UseEffect(() =>
+        {
+            behavior.UpdateRegistration(Registration());
+            return null;
+        }, dependencies.ToArray());
+        UseEffect(() =>
+        {
+            behavior.NotifyValueChanged(currentValue);
+            return null;
+        }, currentValue);
     }
 }
 

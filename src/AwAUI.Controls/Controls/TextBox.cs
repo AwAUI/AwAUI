@@ -10,6 +10,34 @@ namespace AwAUI.Controls;
 public sealed partial class TextBox : Control
 {
     readonly ControllableState<string> _text = new(StringComparer.Ordinal);
+    readonly FormControlBehavior _form = new();
+
+    /// <summary>The form field name. A named control registers with the nearest <see cref="FormContext"/>.</summary>
+    public string? Name { get; set; }
+
+    /// <summary>Whether a non-empty value is required during form validation.</summary>
+    public bool Required { get; set; }
+
+    /// <summary>The message used when <see cref="Required"/> fails. Null uses the default required message.</summary>
+    public string? RequiredMessage { get; set; }
+
+    /// <summary>Synchronous form validation rules for this field.</summary>
+    public IReadOnlyList<FormValidator>? Validators { get; set; }
+
+    /// <summary>Asynchronous form validation rules for this field.</summary>
+    public IReadOnlyList<AsyncFormValidator>? AsyncValidators { get; set; }
+
+    /// <summary>The validation message shown when <see cref="Invalid"/> is set outside a form.</summary>
+    public string? ValidationMessage { get; set; }
+
+    /// <summary>Marks the control invalid. This is additive with the legacy <see cref="IsInvalid"/> property.</summary>
+    public bool Invalid { get; set; }
+
+    /// <summary>Disables the control. This is additive with <see cref="IsEnabled"/>.</summary>
+    public bool Disabled { get; set; }
+
+    /// <summary>Makes the control read-only. This is additive with the legacy <see cref="IsReadOnly"/> property.</summary>
+    public bool ReadOnly { get; set; }
 
     public string? Text { get; set; }
     public string DefaultText { get; set; } = "";
@@ -26,7 +54,14 @@ public sealed partial class TextBox : Control
 
     protected override Node Build()
     {
+        var form = UseFormContext();
         string text = _text.Sync(Text, DefaultText, TextChanged);
+        UseFormControl(_form, form, Name, Required, RequiredMessage, Validators, AsyncValidators,
+            () => _text.Value, text, value => _text.Set(value as string ?? value?.ToString() ?? ""),
+            !IsEnabled || Disabled, IsReadOnly || ReadOnly);
+
+        bool invalid = _form.IsInvalid(IsInvalid || Invalid);
+        string? validationMessage = _form.ValidationMessage(IsInvalid || Invalid, ValidationMessage);
         Input input = AcceptsReturn && !IsPassword ? new TextArea() : new Input();
         input.Id = Id;
         input.Ref = Ref;
@@ -34,13 +69,13 @@ public sealed partial class TextBox : Control
         input.Role = Role.TextBox;
         input.Value = text;
         input.Placeholder = Watermark;
-        input.ReadOnly = IsReadOnly;
-        input.Disabled = !IsEnabled;
+        input.ReadOnly = IsReadOnly || ReadOnly;
+        input.Disabled = !IsEnabled || Disabled;
         input.InputType = IsPassword ? "password" : null;
         input.OnSubmit = OnSubmit;
         input.Attributes["part"] = "input";
-        input.Attributes["aria-invalid"] = IsInvalid ? "true" : null;
         input.MergeAttributes(Attributes);
+        _form.ApplyContract(input, Name, Required, invalid, validationMessage);
         var inputHandler = input.OnInput;
         input.OnInput = e =>
         {
@@ -50,12 +85,12 @@ public sealed partial class TextBox : Control
 
         var box = PartProps.Apply(new Div { Class = "aw-textbox" }, Class, Style, null);
         box.Attributes["aria-disabled"] = input.Disabled ? "true" : null;
-        box.Attributes["data-invalid"] = input.Attributes["aria-invalid"];
+        box.Attributes["data-invalid"] = invalid ? "true" : null;
         box.Attributes["data-multiline"] = input is TextArea ? "true" : null;
         if (InnerLeftContent is { } before) box.Children.Add(Adornment("leading", before));
         box.Children.Add(input);
         if (InnerRightContent is { } after) box.Children.Add(Adornment("trailing", after));
-        return box;
+        return new Fragment([box, _form.BuildMessage(invalid, validationMessage)]);
     }
 
     static Div Adornment(string part, Node content)

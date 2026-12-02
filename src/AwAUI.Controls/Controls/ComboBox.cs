@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Text;
 using AwAUI.Controls.Primitives;
@@ -22,6 +23,7 @@ public sealed partial class ComboBox : ItemsControl
     readonly Ref<Element> _popup = new();
     readonly ConditionalWeakTable<ItemRow, string> _optionIds = new();
     readonly SelectionModel<object?> _selection = new();
+    readonly FormControlBehavior _form = new();
     readonly ControllableState<bool> _open = new();
     readonly TypeAhead _typeAhead = new();
     DismissableLayer<Element>? _layer;
@@ -52,6 +54,34 @@ public sealed partial class ComboBox : ItemsControl
     public Action<bool>? DropDownOpenChanged { get; set; }
 
     public bool IsEnabled { get; set; } = true;
+
+    /// <summary>The form field name. A named control registers with the nearest <see cref="FormContext"/>.</summary>
+    public string? Name { get; set; }
+
+    /// <summary>Whether a selected item is required during form validation.</summary>
+    public bool Required { get; set; }
+
+    /// <summary>The message used when <see cref="Required"/> fails. Null uses the default required message.</summary>
+    public string? RequiredMessage { get; set; }
+
+    /// <summary>Synchronous form validation rules for this field. The field value is the selected item.</summary>
+    public IReadOnlyList<FormValidator>? Validators { get; set; }
+
+    /// <summary>Asynchronous form validation rules for this field. The field value is the selected item.</summary>
+    public IReadOnlyList<AsyncFormValidator>? AsyncValidators { get; set; }
+
+    /// <summary>Whether the control is visually and semantically invalid outside form validation.</summary>
+    public bool Invalid { get; set; }
+
+    /// <summary>The validation message shown when <see cref="Invalid"/> is set outside a form.</summary>
+    public string? ValidationMessage { get; set; }
+
+    /// <summary>Disables the control. This is additive with <see cref="IsEnabled"/>.</summary>
+    public bool Disabled { get; set; }
+
+    /// <summary>Prevents user interaction from opening the popup or changing the selection while keeping the trigger focusable.</summary>
+    public bool ReadOnly { get; set; }
+
     public string? Placeholder { get; set; }
 
     /// <summary>Provides the trigger label and typeahead text for an item. Set this for custom item nodes without plain text.</summary>
@@ -70,19 +100,22 @@ public sealed partial class ComboBox : ItemsControl
 
     protected override Node Build()
     {
+        var form = UseFormContext();
         var items = ReadItems();
         _selection.Source = items;
         if (SelectedIndex is int controlled) SyncSelection(items, controlled);
         else if (!_initialized) SyncSelection(items, DefaultSelectedIndex);
         _initialized = true;
+        UseFormControl(_form, form, Name, Required, RequiredMessage, Validators, AsyncValidators,
+            () => SelectedItem, SelectedItem, SetFormValue, !IsEnabled || Disabled, ReadOnly);
 
         var trigger = Apply(new UIButton
         {
             Role = Role.ComboBox,
-            Disabled = !IsEnabled,
+            Disabled = !IsEnabled || Disabled,
             OnClick = e =>
             {
-                if (e.DefaultPrevented || !_enabled) return;
+                if (e.DefaultPrevented || !_enabled || ReadOnly) return;
                 if (IsOpen) Close();
                 else Open();
             },
@@ -133,16 +166,24 @@ public sealed partial class ComboBox : ItemsControl
         trigger.Attributes["aria-disabled"] = _enabled ? null : "true";
         trigger.Attributes["aria-controls"] = open ? _popupId : null;
         trigger.Attributes["aria-activedescendant"] = open && _highlight is { } row ? OptionId(row) : null;
+        bool invalid = _form.IsInvalid(Invalid);
+        string? validationMessage = _form.ValidationMessage(Invalid, ValidationMessage);
+        _form.ApplyContract(trigger, Name, Required, invalid, validationMessage);
+        trigger.Attributes["data-invalid"] = invalid ? "" : null;
+        trigger.Attributes["aria-readonly"] = ReadOnly ? "true" : null;
 
         _popper.DefaultAnchor = this;
         UseDismissal(open);
         UseHighlightReveal(open);
 
-        return Provide(_popper, new Fragment([trigger, new PresenceGate
+        var content = new NodeList { trigger };
+        if (_form.BuildMessage(invalid, validationMessage) is { } message) content.Add(message);
+        content.Add(new PresenceGate
         {
             Present = open,
             Children = [new UIPortal { Children = [BuildPopup(items, trigger, open)] }],
-        }]));
+        });
+        return Provide(_popper, new Fragment(content));
     }
 
     PopperContent BuildPopup(ItemView items, UIButton trigger, bool open)
@@ -199,7 +240,7 @@ public sealed partial class ComboBox : ItemsControl
                 ? new UIText(TextOf(item)) : PresentItem(item)],
             OnClick = e =>
             {
-                if (e.DefaultPrevented || !IsOpen || _closeRequested) return;
+                if (e.DefaultPrevented || !IsOpen || _closeRequested || ReadOnly) return;
                 int target = items.IndexOf(row);
                 if (!ReferenceEquals(items, _selection.Source) || !CanSelect(items, target)) return;
                 FocusTrigger();
@@ -277,7 +318,7 @@ public sealed partial class ComboBox : ItemsControl
 
     void HandleKey(ItemView items, KeyEvent e)
     {
-        if (e.DefaultPrevented || !_enabled || !ReferenceEquals(items, _selection.Source)) return;
+        if (e.DefaultPrevented || !_enabled || ReadOnly || !ReferenceEquals(items, _selection.Source)) return;
         var modifiers = e.Modifiers;
         int active = HighlightedIndex(items);
         bool open = IsOpen;
@@ -340,7 +381,7 @@ public sealed partial class ComboBox : ItemsControl
 
     void Open(FocusIntent intent = FocusIntent.None, ItemRow? highlight = null, bool keepSearch = false)
     {
-        if (!_enabled || IsOpen) return;
+        if (!_enabled || ReadOnly || IsOpen) return;
         if (!keepSearch) _typeAhead.Reset();
         _openingIntent = intent;
         _highlight = highlight;
@@ -348,6 +389,24 @@ public sealed partial class ComboBox : ItemsControl
         _open.Set(true);
         // Also consume the initial navigation intent if a controlled owner leaves the popup closed.
         Invalidate();
+    }
+
+    void SetFormValue(object? value)
+    {
+        if (_selection.Source is not ItemView items) return;
+        int next = -1;
+        if (value is not null)
+        {
+            for (int i = 0; i < items.Count; i++)
+                if (Equals(items[i], value) && CanSelect(items, i))
+                {
+                    next = i;
+                    break;
+                }
+        }
+        if (next == CurrentSelectedIndex) return;
+        if (!SelectedIndex.HasValue) _selection.SelectedIndex = next;
+        SelectedIndexChanged?.Invoke(next);
     }
 
     void Close(ItemView? items = null, int index = -1)

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using AwAUI.Controls.Primitives;
 using AwAUI.Platform;
@@ -21,6 +22,7 @@ namespace AwAUI.Controls;
 public sealed partial class NumericUpDown : Control
 {
     readonly ControllableState<double?> _value = new();
+    readonly FormControlBehavior _form = new();
     CultureInfo _culture = CultureInfo.CurrentCulture;
     bool _editing;
     string? _editText;
@@ -65,6 +67,33 @@ public sealed partial class NumericUpDown : Control
 
     public bool IsEnabled { get; set; } = true;
 
+    /// <summary>The form field name. A named control registers with the nearest <see cref="FormContext"/>.</summary>
+    public string? Name { get; set; }
+
+    /// <summary>Whether a numeric value is required during form validation.</summary>
+    public bool Required { get; set; }
+
+    /// <summary>The message used when <see cref="Required"/> fails. Null uses the default required message.</summary>
+    public string? RequiredMessage { get; set; }
+
+    /// <summary>Synchronous form validation rules for this field.</summary>
+    public IReadOnlyList<FormValidator>? Validators { get; set; }
+
+    /// <summary>Asynchronous form validation rules for this field.</summary>
+    public IReadOnlyList<AsyncFormValidator>? AsyncValidators { get; set; }
+
+    /// <summary>Whether the control is visually and semantically invalid outside form validation.</summary>
+    public bool Invalid { get; set; }
+
+    /// <summary>The validation message shown when invalid outside form validation.</summary>
+    public string? ValidationMessage { get; set; }
+
+    /// <summary>Disables the control. This is additive with <see cref="IsEnabled"/>.</summary>
+    public bool Disabled { get; set; }
+
+    /// <summary>Makes the control read-only. This is additive with the legacy <see cref="IsReadOnly"/> property.</summary>
+    public bool ReadOnly { get; set; }
+
     public string? Watermark { get; set; }
 
     public string? IncreaseButtonAriaLabel { get; set; } = "Increase";
@@ -73,16 +102,22 @@ public sealed partial class NumericUpDown : Control
 
     protected override Node Build()
     {
+        var form = UseFormContext();
         double? value = _value.Sync(Value.HasValue, Value.GetValueOrDefault(), DefaultValue ?? 0, ValueChanged);
+        UseFormControl(_form, form, Name, Required, RequiredMessage, Validators, AsyncValidators,
+            () => _value.Value, value, input => _value.Set(FormDouble(input)), !IsEnabled || Disabled, IsReadOnly || ReadOnly);
         double? clamped = value is { } current ? Clamp(current) : null;
+        bool localInvalid = _invalid || Invalid;
+        bool invalid = _form.IsInvalid(localInvalid);
+        string? validationMessage = _form.ValidationMessage(localInvalid, ValidationMessage);
 
         var input = new Input
         {
             Role = Role.TextBox,
             Value = _editing ? _editText : Format(clamped),
             Placeholder = Watermark,
-            ReadOnly = IsReadOnly,
-            Disabled = !IsEnabled,
+            ReadOnly = IsReadOnly || ReadOnly,
+            Disabled = !IsEnabled || Disabled,
             InputType = "text",
             OnInput = e => OnInput(e),
             OnChange = _ => Commit(),
@@ -94,14 +129,15 @@ public sealed partial class NumericUpDown : Control
         input.Attributes["aria-valuemin"] = double.IsNegativeInfinity(Minimum) ? null : FormatInvariant(Minimum);
         input.Attributes["aria-valuemax"] = double.IsPositiveInfinity(Maximum) ? null : FormatInvariant(Maximum);
         input.Attributes["aria-valuenow"] = clamped is { } now ? FormatInvariant(now) : null;
-        input.Attributes["aria-invalid"] = _invalid ? "true" : null;
+        _form.ApplyContract(input, Name, Required, invalid, validationMessage);
 
         var box = new Div { Children = [input] };
         box.Attributes["part"] = "container";
 
         var root = new Div { Children = [box] };
         root.Attributes["role"] = "group";
-        root.Attributes["data-disabled"] = IsEnabled ? null : "";
+        root.Attributes["data-disabled"] = IsEnabled && !Disabled ? null : "";
+        root.Attributes["data-invalid"] = invalid ? "true" : null;
 
         if (ShowButtonSpinner)
         {
@@ -113,7 +149,8 @@ public sealed partial class NumericUpDown : Control
             root.Children.Add(spinner);
         }
 
-        return Apply(root, "aw-numeric-updown");
+        var applied = Apply(root, "aw-numeric-updown");
+        return new Fragment([applied, _form.BuildMessage(invalid, validationMessage)]);
     }
 
     UIButton SpinButton(string part, string? label, int direction)
@@ -123,7 +160,7 @@ public sealed partial class NumericUpDown : Control
         indicator.Attributes["aria-hidden"] = "true";
         var button = new UIButton
         {
-            Disabled = !IsEnabled || IsReadOnly,
+            Disabled = !IsEnabled || Disabled || IsReadOnly || ReadOnly,
             Children = [indicator],
             OnClick = e =>
             {
@@ -231,6 +268,13 @@ public sealed partial class NumericUpDown : Control
             : string.IsNullOrEmpty(FormatString)
                 ? number.ToString(Culture)
                 : number.ToString(FormatString, Culture);
+
+    static double? FormDouble(object? value)
+    {
+        if (value is null) return null;
+        if (value is double number) return number;
+        return Convert.ToDouble(value, CultureInfo.InvariantCulture);
+    }
 
     static string FormatInvariant(double value) => value.ToString(CultureInfo.InvariantCulture);
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using AwAUI.Controls.Primitives;
 using AwAUI.Platform;
@@ -30,6 +31,7 @@ namespace AwAUI.Controls;
 public sealed partial class MaskedTextBox : Control
 {
     readonly ControllableState<string> _text = new(StringComparer.Ordinal);
+    readonly FormControlBehavior _form = new();
     readonly Ref<Element> _inputRef = new();
 
     MaskedTextProvider _provider = new("");
@@ -67,6 +69,33 @@ public sealed partial class MaskedTextBox : Control
 
     public bool IsEnabled { get; set; } = true;
 
+    /// <summary>The form field name. A named control registers with the nearest <see cref="FormContext"/>.</summary>
+    public string? Name { get; set; }
+
+    /// <summary>Whether a completed value is required during form validation.</summary>
+    public bool Required { get; set; }
+
+    /// <summary>The message used when <see cref="Required"/> fails. Null uses the default required message.</summary>
+    public string? RequiredMessage { get; set; }
+
+    /// <summary>Synchronous form validation rules for this field.</summary>
+    public IReadOnlyList<FormValidator>? Validators { get; set; }
+
+    /// <summary>Asynchronous form validation rules for this field.</summary>
+    public IReadOnlyList<AsyncFormValidator>? AsyncValidators { get; set; }
+
+    /// <summary>Whether the control is visually and semantically invalid outside form validation.</summary>
+    public bool Invalid { get; set; }
+
+    /// <summary>The validation message shown when <see cref="Invalid"/> is set outside a form.</summary>
+    public string? ValidationMessage { get; set; }
+
+    /// <summary>Disables the control. This is additive with <see cref="IsEnabled"/>.</summary>
+    public bool Disabled { get; set; }
+
+    /// <summary>Makes the control read-only. This is additive with the legacy <see cref="IsReadOnly"/> property.</summary>
+    public bool ReadOnly { get; set; }
+
     /// <summary>Every editable position is filled.</summary>
     public bool MaskFull => _provider.MaskFull;
 
@@ -95,6 +124,7 @@ public sealed partial class MaskedTextBox : Control
     protected override Node Build()
     {
         SyncProvider();
+        var form = UseFormContext();
 
         string incoming = _text.Sync(Text, DefaultText, TextChanged);
         if (_provider.Mask.Length == 0)
@@ -112,6 +142,10 @@ public sealed partial class MaskedTextBox : Control
                 _formatted = _provider.Text;
             }
         }
+
+        UseFormControl(_form, form, Name, Required, RequiredMessage, Validators, AsyncValidators,
+            () => _formatted, _formatted, value => _text.Set(value as string ?? value?.ToString() ?? ""),
+            !IsEnabled || Disabled, IsReadOnly || ReadOnly);
 
         // 每次输入（_editVersion）或格式化值变化后，把计算好的掩码选区写回输入元素；受控值重建会把插入点移到末尾，
         // 因此必须在这里恢复。
@@ -133,8 +167,8 @@ public sealed partial class MaskedTextBox : Control
             Role = Role.TextBox,
             Value = _formatted,
             Placeholder = Watermark,
-            ReadOnly = IsReadOnly,
-            Disabled = !IsEnabled,
+            ReadOnly = IsReadOnly || ReadOnly,
+            Disabled = !IsEnabled || Disabled,
             InputType = "text",
             OnInput = OnInput,
             OnKeyDown = OnEditKeyDown,
@@ -143,11 +177,15 @@ public sealed partial class MaskedTextBox : Control
         input.Attributes["aria-valuetext"] = _formatted;
         input.Attributes["data-mask-complete"] = MaskCompleted ? "true" : null;
         input.MergeAttributes(Attributes);
+        bool invalid = _form.IsInvalid(Invalid);
+        string? validationMessage = _form.ValidationMessage(Invalid, ValidationMessage);
+        _form.ApplyContract(input, Name, Required, invalid, validationMessage);
 
         var box = PartProps.Apply(new Div { Class = "aw-textbox aw-masked-textbox" }, Class, Style, null);
         box.Attributes["aria-disabled"] = input.Disabled ? "true" : null;
+        box.Attributes["data-invalid"] = invalid ? "true" : null;
         box.Children.Add(input);
-        return box;
+        return new Fragment([box, _form.BuildMessage(invalid, validationMessage)]);
     }
 
     /// <summary>记住 Backspace / Delete 按下前的插入点：删除字面量时据此决定清理哪一侧的可编辑位置。</summary>
