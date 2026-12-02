@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using AwAUI.Graphics;
 using AwAUI.Platform;
@@ -49,6 +50,10 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     bool _tracking;
     PointerButtons _buttons;
     Point _lastPosition;
+    /// <summary>WM_POINTER 触点仍在接触的 pointerId（多点触摸 / 笔；隐式捕获由系统完成）。</summary>
+    readonly HashSet<uint> _activePointerContacts = new();
+    /// <summary>见过 WM_POINTER 的触摸 / 笔后，过滤系统为它们合成的鼠标兼容消息，避免同一输入重复派发。</summary>
+    bool _sawNonMousePointer;
     Utf16Assembler _chars;
     /// <summary>刚由输入法提交结果串：随后投递的 WM_CHAR 是同一结果，丢弃（下一次 WM_KEYUP 清除）。</summary>
     bool _ignoreWmChar;
@@ -829,34 +834,49 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 }
                 break;
 
+            case WM_POINTERUPDATE:
+            case WM_POINTERDOWN:
+            case WM_POINTERUP:
+            case WM_POINTERENTER:
+            case WM_POINTERLEAVE:
+            case WM_POINTERCAPTURECHANGED:
+                // 处理触摸 / 笔时必须返回 0：DefWindowProc 会把未处理的 WM_POINTER 再转成鼠标消息（重复输入）
+                if (OnPointerMessage(msg, wParam, lParam)) return IntPtr.Zero;
+                break;
+
+            case WM_POINTERWHEEL:
+            case WM_POINTERHWHEEL:
+                if (OnPointerWheel(msg == WM_POINTERHWHEEL, wParam, lParam)) return IntPtr.Zero;
+                break;
+
             case WM_MOUSEMOVE:
-                OnMouseMove(wParam, lParam);
+                if (!ShouldIgnoreSyntheticMouseMessage()) OnMouseMove(wParam, lParam);
                 return IntPtr.Zero;
 
             case WM_MOUSELEAVE:
                 if (!_tracking) return IntPtr.Zero; // 已在释放捕获时处理过
                 _tracking = false;
-                RaisePointer(RawPointerEventType.Leave, PointerButtons.None, _buttons, _lastPosition);
+                if (!ShouldIgnoreSyntheticMouseMessage()) RaisePointer(RawPointerEventType.Leave, PointerButtons.None, _buttons, _lastPosition);
                 return IntPtr.Zero;
 
-            case WM_LBUTTONDOWN: OnButton(true, PointerButtons.Left, wParam, lParam); return IntPtr.Zero;
-            case WM_LBUTTONUP: OnButton(false, PointerButtons.Left, wParam, lParam); return IntPtr.Zero;
-            case WM_RBUTTONDOWN: OnButton(true, PointerButtons.Right, wParam, lParam); return IntPtr.Zero;
-            case WM_RBUTTONUP: OnButton(false, PointerButtons.Right, wParam, lParam); return IntPtr.Zero;
-            case WM_MBUTTONDOWN: OnButton(true, PointerButtons.Middle, wParam, lParam); return IntPtr.Zero;
-            case WM_MBUTTONUP: OnButton(false, PointerButtons.Middle, wParam, lParam); return IntPtr.Zero;
+            case WM_LBUTTONDOWN: if (!ShouldIgnoreSyntheticMouseMessage()) OnButton(true, PointerButtons.Left, wParam, lParam); return IntPtr.Zero;
+            case WM_LBUTTONUP: if (!ShouldIgnoreSyntheticMouseMessage()) OnButton(false, PointerButtons.Left, wParam, lParam); return IntPtr.Zero;
+            case WM_RBUTTONDOWN: if (!ShouldIgnoreSyntheticMouseMessage()) OnButton(true, PointerButtons.Right, wParam, lParam); return IntPtr.Zero;
+            case WM_RBUTTONUP: if (!ShouldIgnoreSyntheticMouseMessage()) OnButton(false, PointerButtons.Right, wParam, lParam); return IntPtr.Zero;
+            case WM_MBUTTONDOWN: if (!ShouldIgnoreSyntheticMouseMessage()) OnButton(true, PointerButtons.Middle, wParam, lParam); return IntPtr.Zero;
+            case WM_MBUTTONUP: if (!ShouldIgnoreSyntheticMouseMessage()) OnButton(false, PointerButtons.Middle, wParam, lParam); return IntPtr.Zero;
             case WM_XBUTTONDOWN:
             case WM_XBUTTONUP:
             {
                 int which = HiWord(wParam); // GET_XBUTTON_WPARAM
                 var button = which == XBUTTON1 ? PointerButtons.X1 : which == XBUTTON2 ? PointerButtons.X2 : PointerButtons.None;
-                if (button != PointerButtons.None) OnButton(msg == WM_XBUTTONDOWN, button, wParam, lParam);
+                if (button != PointerButtons.None && !ShouldIgnoreSyntheticMouseMessage()) OnButton(msg == WM_XBUTTONDOWN, button, wParam, lParam);
                 return new IntPtr(1); // 文档要求 X 按钮消息返回 TRUE
             }
 
             case WM_MOUSEWHEEL:
             case WM_MOUSEHWHEEL:
-                OnWheel(msg == WM_MOUSEHWHEEL, wParam, lParam);
+                if (!ShouldIgnoreSyntheticMouseMessage()) OnWheel(msg == WM_MOUSEHWHEEL, wParam, lParam);
                 return IntPtr.Zero;
 
             case WM_SETTINGCHANGE:
@@ -1103,6 +1123,128 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         float pressure = type == RawPointerEventType.Wheel || (type == RawPointerEventType.Move && buttons == PointerButtons.None) ? 0f : 0.5f;
         events.OnPointer(new RawPointerEvent(type, PointerType.Mouse, 0, position, changed, buttons, KeyMap.Modifiers(),
             MessageTime(), pressure, dx, dy, preciseWheel: false));
+    }
+
+    /// <summary>触摸 / 笔经 WM_POINTER 处理之后，系统为旧应用合成的鼠标消息要忽略（真实鼠标没有该签名）。</summary>
+    bool ShouldIgnoreSyntheticMouseMessage() =>
+        _sawNonMousePointer && Win32Pointer.IsSyntheticTouchOrPenMouseMessage(User32.GetMessageExtraInfo().ToInt64());
+
+    static bool TryGetPointerInfo(uint pointerId, out POINTER_INFO info)
+    {
+        POINTER_INFO value = default;
+        bool result;
+        try { result = User32.GetPointerInfo(pointerId, &value) != 0; }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { result = false; }
+        info = value;
+        return result;
+    }
+
+    /// <summary>读取触摸 / 笔的压感并归一；设备不报告压感时用接触的 0.5 约定，悬停与抬起为 0。</summary>
+    static float ReadPointerPressure(uint pointerId, uint pointerType, bool inContact)
+    {
+        uint raw = 0;
+        bool valid = false;
+        try
+        {
+            if (pointerType == Win32Pointer.TypePen)
+            {
+                POINTER_PEN_INFO pen;
+                if (User32.GetPointerPenInfo(pointerId, &pen) != 0)
+                {
+                    raw = pen.pressure;
+                    valid = (pen.penMask & Win32Pointer.MaskPressure) != 0;
+                }
+            }
+            else if (pointerType == Win32Pointer.TypeTouch)
+            {
+                POINTER_TOUCH_INFO touch;
+                if (User32.GetPointerTouchInfo(pointerId, &touch) != 0)
+                {
+                    raw = touch.pressure;
+                    valid = (touch.touchMask & Win32Pointer.MaskPressure) != 0;
+                }
+            }
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            raw = 0;
+            valid = false;
+        }
+        return Win32Pointer.NormalizePressure(raw, valid, inContact);
+    }
+
+    static TimeSpan PointerTimestamp(uint milliseconds) =>
+        milliseconds != 0 ? TimeSpan.FromMilliseconds(milliseconds) : MessageTime();
+
+    /// <summary>把 WM_POINTER lParam 的物理屏幕坐标换算成客户区逻辑像素。</summary>
+    Point PointerPositionFromLParam(IntPtr lParam)
+    {
+        var pt = new POINT { X = (short)LoWord(lParam), Y = (short)HiWord(lParam) };
+        return PointerPositionFromScreenPoint(pt);
+    }
+
+    /// <summary>把 POINTER_INFO 里的物理屏幕坐标换算成客户区逻辑像素。</summary>
+    Point PointerPositionFromScreenPoint(POINT pt)
+    {
+        User32.ScreenToClient(_hwnd, &pt);
+        return ClientPoint(pt.X, pt.Y);
+    }
+
+    /// <summary>
+    /// 处理触摸 / 笔的 WM_POINTER*。PT_MOUSE 默认不进 WM_POINTER（除非应用启用 EnableMouseInPointer，本后端不启用），
+    /// 即使收到也交还 DefWindowProc 走既有鼠标路径；PT_TOUCHPAD 的原始触点不是屏幕坐标，不作为触摸点派发。
+    /// 返回 false 表示应由 DefWindowProc 生成兼容鼠标消息。
+    /// </summary>
+    bool OnPointerMessage(uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        uint pointerId = (uint)LoWord(wParam); // GET_POINTERID_WPARAM
+        if (!TryGetPointerInfo(pointerId, out var info)) return false;
+        // 精密触控板的原始触点坐标在触控板设备空间而不是屏幕空间：吞掉以免 DefWindowProc 误合成鼠标，
+        // 其滚动由 WM_POINTERWHEEL/HWHEEL 路径处理；触点手势识别（pinch/rotate）需要 InteractionContext，超出本层。
+        if (info.pointerType == Win32Pointer.TypeTouchpad) return true;
+        if (!Win32Pointer.IsContactDevice(info.pointerType)) return false;
+        if (!Win32Pointer.TryMapEventType(msg, info.pointerFlags, out var type)) return true;
+
+        bool wasInContact = _activePointerContacts.Contains(pointerId);
+        // POINTERCAPTURECHANGED 在每次隐式捕获结束后也会到来；只有仍被跟踪的触点才真正取消
+        if (msg == WM_POINTERCAPTURECHANGED && !wasInContact) return true;
+
+        bool inContact = (info.pointerFlags & Win32Pointer.FlagInContact) != 0;
+        // WM_POINTERCAPTURECHANGED 的 lParam 是接管捕获的 HWND 而不是坐标；该消息没有新位置，
+        // GetPointerInfo 返回的是捕获丢失前最后一份 POINTER_INFO
+        var position = msg == WM_POINTERCAPTURECHANGED ? PointerPositionFromScreenPoint(info.ptPixelLocation) : PointerPositionFromLParam(lParam);
+        var buttons = Win32Pointer.ButtonsFromFlags(info.pointerFlags);
+        var changed = Win32Pointer.ChangedButton(info.ButtonChangeType, type);
+        float pressure = ReadPointerPressure(pointerId, info.pointerType, inContact);
+        var device = Win32Pointer.MapDevice(info.pointerType);
+        _sawNonMousePointer = true;
+
+        if (type == RawPointerEventType.Down) _activePointerContacts.Add(pointerId);
+        else if (type is RawPointerEventType.Up or RawPointerEventType.Cancel) _activePointerContacts.Remove(pointerId);
+        Events?.OnPointer(new RawPointerEvent(type, device, pointerId, position, changed, buttons, KeyMap.Modifiers(),
+            PointerTimestamp(info.dwTime), pressure));
+        return true;
+    }
+
+    /// <summary>
+    /// WM_POINTERWHEEL/HWHEEL：触摸板与高分辨率设备的滚动。POINTER_INFO.InputData 保留完整 32 位增量
+    /// （wParam 高 16 位只是截断形式）；PT_TOUCHPAD 按连续精确设备处理。
+    /// </summary>
+    bool OnPointerWheel(bool horizontal, IntPtr wParam, IntPtr lParam)
+    {
+        uint pointerId = (uint)LoWord(wParam);
+        if (!TryGetPointerInfo(pointerId, out var info)) return false;
+        if (info.pointerType is not (Win32Pointer.TypeTouch or Win32Pointer.TypePen or Win32Pointer.TypeTouchpad)) return false;
+        if (!_wheelSettingsRead) ReadWheelSettings();
+
+        int raw = info.InputData != 0 ? info.InputData : (short)HiWord(wParam);
+        bool forcePrecise = info.pointerType == Win32Pointer.TypeTouchpad;
+        if (!_wheel.Translate(horizontal, raw, ClientSize, out float dx, out float dy, out var mode, out bool precise, forcePrecise)) return true;
+        var position = PointerPositionFromLParam(lParam);
+        var device = Win32Pointer.MapDevice(info.pointerType);
+        Events?.OnPointer(RawPointerEvent.CreateWheel(position, dx, dy, mode, precise, ScrollPhase.None, ScrollPhase.None,
+            _buttons, KeyMap.Modifiers(), PointerTimestamp(info.dwTime), device, pointerId));
+        return true;
     }
 
     void OnMouseMove(IntPtr wParam, IntPtr lParam)

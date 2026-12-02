@@ -101,6 +101,57 @@ internal struct TRACKMOUSEEVENT
     public uint dwHoverTime;
 }
 
+/// <summary>
+/// POINTER_INFO（winuser.h）：x64 为 96 字节，x86 为 88 字节。字段顺序与 SDK 一致；
+/// ULONGLONG 的自然对齐使末尾有填充，不能使用 Pack=1。
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct POINTER_INFO
+{
+    public uint pointerType;
+    public uint pointerId;
+    public uint frameId;
+    public uint pointerFlags;
+    public IntPtr sourceDevice;
+    public IntPtr hwndTarget;
+    public POINT ptPixelLocation;
+    public POINT ptHimetricLocation;
+    public POINT ptPixelLocationRaw;
+    public POINT ptHimetricLocationRaw;
+    public uint dwTime;
+    public uint historyCount;
+    public int InputData;
+    public uint dwKeyStates;
+    public ulong PerformanceCount;
+    public int ButtonChangeType;
+}
+
+/// <summary>POINTER_TOUCH_INFO（winuser.h）：x64 为 144 字节，x86 为 136 字节；PT_TOUCHPAD 也使用这一布局。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct POINTER_TOUCH_INFO
+{
+    public POINTER_INFO pointerInfo;
+    public uint touchFlags;
+    public uint touchMask;
+    public RECT rcContact;
+    public RECT rcContactRaw;
+    public uint orientation;
+    public uint pressure;
+}
+
+/// <summary>POINTER_PEN_INFO（winuser.h）：通用信息后跟笔的掩码、压感、旋转与倾斜。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct POINTER_PEN_INFO
+{
+    public POINTER_INFO pointerInfo;
+    public uint penFlags;
+    public uint penMask;
+    public uint pressure;
+    public uint rotation;
+    public int tiltX;
+    public int tiltY;
+}
+
 /// <summary>MINMAXINFO（winuser.h）：5 个 POINT，40 字节。</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct MINMAXINFO

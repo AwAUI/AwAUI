@@ -92,6 +92,16 @@ internal static unsafe class User32
     [DllImport(Lib, ExactSpelling = true)] public static extern int ReleaseCapture();
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr GetCapture();
     [DllImport(Lib, ExactSpelling = true)] public static extern int TrackMouseEvent(TRACKMOUSEEVENT* tme);
+    /// <summary>当前消息的额外设备信息；用于识别由触摸 / 笔合成的鼠标兼容消息。</summary>
+    [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr GetMessageExtraInfo();
+    /// <summary>WM_POINTER 的通用信息（Windows 8+；只有收到相应消息时才调用）。</summary>
+    [DllImport(Lib, ExactSpelling = true)] public static extern int GetPointerInfo(uint pointerId, POINTER_INFO* pointerInfo);
+    /// <summary>PT_TOUCH 的触点信息（压感 0..1024，掩码指示字段是否有效）。</summary>
+    [DllImport(Lib, ExactSpelling = true)] public static extern int GetPointerTouchInfo(uint pointerId, POINTER_TOUCH_INFO* touchInfo);
+    /// <summary>PT_PEN 的笔信息（压感 0..1024）。</summary>
+    [DllImport(Lib, ExactSpelling = true)] public static extern int GetPointerPenInfo(uint pointerId, POINTER_PEN_INFO* penInfo);
+    /// <summary>PT_TOUCHPAD 的触点信息（布局与 POINTER_TOUCH_INFO 相同；Windows 10+）。</summary>
+    [DllImport(Lib, ExactSpelling = true)] public static extern int GetPointerTouchpadInfo(uint pointerId, POINTER_TOUCH_INFO* touchpadInfo);
     [DllImport(Lib, ExactSpelling = true)] public static extern short GetKeyState(int virtualKey);
     [DllImport(Lib, ExactSpelling = true)] public static extern uint MapVirtualKeyW(uint code, uint mapType);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr LoadCursorW(IntPtr instance, IntPtr cursorName);
@@ -328,6 +338,15 @@ internal static class Const
     public const uint WM_XBUTTONUP = 0x020C;
     public const uint WM_MOUSEHWHEEL = 0x020E;
     public const uint WM_CAPTURECHANGED = 0x0215;
+    // WM_POINTER*（Windows 8+；winuser.h）。触摸 / 笔消息由应用直接处理，不让 DefWindowProc 再降级成鼠标消息。
+    public const uint WM_POINTERUPDATE = 0x0245;
+    public const uint WM_POINTERDOWN = 0x0246;
+    public const uint WM_POINTERUP = 0x0247;
+    public const uint WM_POINTERENTER = 0x0249;
+    public const uint WM_POINTERLEAVE = 0x024A;
+    public const uint WM_POINTERCAPTURECHANGED = 0x024C;
+    public const uint WM_POINTERWHEEL = 0x024E;
+    public const uint WM_POINTERHWHEEL = 0x024F;
     public const uint WM_NCLBUTTONDOWN = 0x00A1;
     public const uint WM_MOUSELEAVE = 0x02A3;
     public const uint WM_DPICHANGED = 0x02E0;
