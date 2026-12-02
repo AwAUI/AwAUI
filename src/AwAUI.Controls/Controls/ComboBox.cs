@@ -79,6 +79,9 @@ public sealed partial class ComboBox : ItemsControl
     /// <summary>Disables the control. This is additive with <see cref="IsEnabled"/>.</summary>
     public bool Disabled { get; set; }
 
+    /// <summary>Prevents user interaction from opening the popup or changing the selection while keeping the trigger focusable.</summary>
+    public bool ReadOnly { get; set; }
+
     public string? Placeholder { get; set; }
 
     /// <summary>Provides the trigger label and typeahead text for an item. Set this for custom item nodes without plain text.</summary>
@@ -104,7 +107,7 @@ public sealed partial class ComboBox : ItemsControl
         else if (!_initialized) SyncSelection(items, DefaultSelectedIndex);
         _initialized = true;
         UseFormControl(_form, form, Name, Required, RequiredMessage, Validators, AsyncValidators,
-            () => SelectedItem, SelectedItem, SetFormValue, !IsEnabled || Disabled, false);
+            () => SelectedItem, SelectedItem, SetFormValue, !IsEnabled || Disabled, ReadOnly);
 
         var trigger = Apply(new UIButton
         {
@@ -112,7 +115,7 @@ public sealed partial class ComboBox : ItemsControl
             Disabled = !IsEnabled || Disabled,
             OnClick = e =>
             {
-                if (e.DefaultPrevented || !_enabled) return;
+                if (e.DefaultPrevented || !_enabled || ReadOnly) return;
                 if (IsOpen) Close();
                 else Open();
             },
@@ -167,6 +170,7 @@ public sealed partial class ComboBox : ItemsControl
         string? validationMessage = _form.ValidationMessage(Invalid, ValidationMessage);
         _form.ApplyContract(trigger, Name, Required, invalid, validationMessage);
         trigger.Attributes["data-invalid"] = invalid ? "" : null;
+        trigger.Attributes["aria-readonly"] = ReadOnly ? "true" : null;
 
         _popper.DefaultAnchor = this;
         UseDismissal(open);
@@ -236,7 +240,7 @@ public sealed partial class ComboBox : ItemsControl
                 ? new UIText(TextOf(item)) : PresentItem(item)],
             OnClick = e =>
             {
-                if (e.DefaultPrevented || !IsOpen || _closeRequested) return;
+                if (e.DefaultPrevented || !IsOpen || _closeRequested || ReadOnly) return;
                 int target = items.IndexOf(row);
                 if (!ReferenceEquals(items, _selection.Source) || !CanSelect(items, target)) return;
                 FocusTrigger();
@@ -314,7 +318,7 @@ public sealed partial class ComboBox : ItemsControl
 
     void HandleKey(ItemView items, KeyEvent e)
     {
-        if (e.DefaultPrevented || !_enabled || !ReferenceEquals(items, _selection.Source)) return;
+        if (e.DefaultPrevented || !_enabled || ReadOnly || !ReferenceEquals(items, _selection.Source)) return;
         var modifiers = e.Modifiers;
         int active = HighlightedIndex(items);
         bool open = IsOpen;
@@ -377,7 +381,7 @@ public sealed partial class ComboBox : ItemsControl
 
     void Open(FocusIntent intent = FocusIntent.None, ItemRow? highlight = null, bool keepSearch = false)
     {
-        if (!_enabled || IsOpen) return;
+        if (!_enabled || ReadOnly || IsOpen) return;
         if (!keepSearch) _typeAhead.Reset();
         _openingIntent = intent;
         _highlight = highlight;

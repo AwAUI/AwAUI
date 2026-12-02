@@ -24,7 +24,7 @@ public sealed class SliderBehavior
     /// <summary>Attaches slider semantics and input handlers to the host and returns its parts for styling.</summary>
     public (Div Track, Div Range, Div Thumb) Attach(UIButton root, double min, double max, double step,
         double? value, double? defaultValue, Action<double>? onValueChange,
-        string? valueText = null, Func<double, string?>? formatValueText = null)
+        string? valueText = null, Func<double, string?>? formatValueText = null, bool readOnly = false)
     {
         var scale = new SliderScale(min, max, step);
         _scale = scale;
@@ -43,6 +43,8 @@ public sealed class SliderBehavior
         root.Attributes["aria-valuenow"] = Number(current);
         root.Attributes["aria-valuetext"] = formatValueText?.Invoke(current) ?? valueText ?? root.Attributes["aria-valuetext"];
         root.Attributes["aria-disabled"] = disabled ? "true" : null;
+        root.Attributes["aria-readonly"] = readOnly ? "true" : null;
+        bool interactionDisabled = disabled || readOnly;
 
         var range = new Div { Style = "width: " + percent };
         SetPart(range, "slider-range", state, disabled);
@@ -53,18 +55,18 @@ public sealed class SliderBehavior
         track.Attributes["aria-hidden"] = "true";
         root.Children.Add(track);
 
-        root.OnKeyDown = EventComposition.Compose(root.OnKeyDown, e => KeyDown(e, scale, disabled));
+        root.OnKeyDown = EventComposition.Compose(root.OnKeyDown, e => KeyDown(e, scale, interactionDisabled));
         root.OnPointerDown = EventComposition.Compose(root.OnPointerDown, e =>
         {
-            if (!disabled) StartDrag(e, scale);
+            if (!interactionDisabled) StartDrag(e, scale);
         });
         root.OnPointerMove = EventComposition.Compose(root.OnPointerMove, e =>
         {
-            if (!disabled && _drag.Peek() is { } drag && drag.PointerId == e.PointerId) MoveDrag(e, scale, drag);
+            if (!interactionDisabled && _drag.Peek() is { } drag && drag.PointerId == e.PointerId) MoveDrag(e, scale, drag);
         });
         var up = root.OnPointerUp;
         var cancel = root.OnPointerCancel;
-        root.OnPointerUp = e => EndDrag(e, up, scale, update: !disabled);
+        root.OnPointerUp = e => EndDrag(e, up, scale, update: !interactionDisabled);
         root.OnPointerCancel = e => EndDrag(e, cancel, scale, update: false);
 
         return (track, range, thumb);

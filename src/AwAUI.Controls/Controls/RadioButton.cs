@@ -48,6 +48,9 @@ public sealed partial class RadioButton : Control
     /// <summary>Disables the control. This is additive with <see cref="IsEnabled"/>.</summary>
     public bool Disabled { get; set; }
 
+    /// <summary>Prevents user interaction from changing the selection while keeping the control focusable.</summary>
+    public bool ReadOnly { get; set; }
+
     /// <summary>Set to control the checked state. Bind all controlled members to one selection so only one value is true.</summary>
     public bool? IsChecked { get; set; }
 
@@ -83,14 +86,15 @@ public sealed partial class RadioButton : Control
         string? validationMessage = _form.ValidationMessage(Invalid, ValidationMessage);
         _form.ApplyContract(button, Name, Required, invalid, validationMessage);
         button.Attributes["data-invalid"] = invalid ? "" : null;
-        ControlParts.OnActivate(button, Select);
+        button.Attributes["aria-readonly"] = ReadOnly ? "true" : null;
+        ControlParts.OnActivate(button, () => { if (!ReadOnly) Select(); });
         UseEffect(() =>
         {
             UpdateMembership(form);
             return null;
         }, form, GroupName, Name, IsChecked.HasValue, requested);
         UseFormControl(_form, form, Name, Required, RequiredMessage, Validators, AsyncValidators,
-            FormValue, FormValue(), SetFormValue, !IsEnabled || Disabled, false);
+            FormValue, FormValue(), SetFormValue, !IsEnabled || Disabled, ReadOnly);
         return new Fragment([button, _form.BuildMessage(invalid, validationMessage)]);
     }
 
@@ -192,7 +196,7 @@ public sealed partial class RadioButton : Control
         var intent = RovingFocus.GetFocusIntent(e.Key, null, direction);
         int next = RovingFocus.Navigate(intent, items.IndexOf(this), items.Count, null, loop: true);
         if (next >= 0 && items[next]._element is { } target && target.Focus(s_keyboardFocus) && target.IsFocused)
-            items[next].Select();
+            if (!items[next].ReadOnly) items[next].Select();
     }
 
     bool CanNavigate => _element is { IsFocusable: true, IsVisible: true };

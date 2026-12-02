@@ -59,14 +59,17 @@ public sealed partial class Slider : Control
     /// <summary>Disables the control. This is additive with <see cref="IsEnabled"/>.</summary>
     public bool Disabled { get; set; }
 
+    /// <summary>Prevents user interaction from changing the value while keeping the control focusable.</summary>
+    public bool ReadOnly { get; set; }
+
     protected override Node Build()
     {
         var form = UseFormContext();
         var root = Apply(new UIButton { Role = Role.Slider, Disabled = !IsEnabled || Disabled }, "aw-slider");
-        var parts = _slider.Attach(root, Minimum, Maximum, SmallChange, Value, DefaultValue, ValueChanged, ValueText, FormatValueText);
+        var parts = _slider.Attach(root, Minimum, Maximum, SmallChange, Value, DefaultValue, ValueChanged, ValueText, FormatValueText, ReadOnly);
         UseFormControl(_form, form, Name, Required, RequiredMessage, Validators, AsyncValidators,
             () => _slider.CurrentValue, _slider.CurrentValue, input => _slider.SetCurrentValue(Convert.ToDouble(input, System.Globalization.CultureInfo.InvariantCulture)),
-            !IsEnabled || Disabled, false);
+            !IsEnabled || Disabled, ReadOnly);
         parts.Track.Attributes["part"] = "track";
         parts.Range.Attributes["part"] = "range";
         parts.Thumb.Attributes["part"] = "thumb";

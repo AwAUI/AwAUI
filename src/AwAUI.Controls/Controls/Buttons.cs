@@ -113,6 +113,9 @@ public sealed partial class CheckBox : Control
     /// <summary>Disables the control. This is additive with <see cref="IsEnabled"/>.</summary>
     public bool Disabled { get; set; }
 
+    /// <summary>Prevents user interaction from changing the checked state while keeping the control focusable.</summary>
+    public bool ReadOnly { get; set; }
+
     public NodeList? Children { get; set; }
 
     protected override Node Build()
@@ -120,7 +123,7 @@ public sealed partial class CheckBox : Control
         var form = UseFormContext();
         bool? value = _checked.Sync(_hasCheckedProp, _checkedProp, DefaultIsChecked, IsCheckedChanged);
         UseFormControl(_form, form, Name, Required, RequiredMessage, Validators, AsyncValidators,
-            () => _checked.Value, value, input => _checked.Set(FormBoolean(input)), !IsEnabled || Disabled, false);
+            () => _checked.Value, value, input => _checked.Set(FormBoolean(input)), !IsEnabled || Disabled, ReadOnly);
         var indicator = new Div();
         indicator.Attributes["part"] = "indicator";
         indicator.Attributes["aria-hidden"] = "true";
@@ -136,12 +139,16 @@ public sealed partial class CheckBox : Control
         string? validationMessage = _form.ValidationMessage(Invalid, ValidationMessage);
         _form.ApplyContract(button, Name, Required, invalid, validationMessage);
         button.Attributes["data-invalid"] = invalid ? "" : null;
-        ControlParts.OnActivate(button, () => _checked.Set(_checked.Value switch
+        button.Attributes["aria-readonly"] = ReadOnly ? "true" : null;
+        ControlParts.OnActivate(button, () =>
         {
-            false => true,
-            true when IsThreeState => null,
-            _ => false,
-        }));
+            if (!ReadOnly) _checked.Set(_checked.Value switch
+            {
+                false => true,
+                true when IsThreeState => null,
+                _ => false,
+            });
+        });
         return new Fragment([button, _form.BuildMessage(invalid, validationMessage)]);
     }
 
@@ -152,7 +159,7 @@ public sealed partial class CheckBox : Control
         && IsThreeState == box.IsThreeState && IsEnabled == box.IsEnabled
         && Name == box.Name && Required == box.Required && RequiredMessage == box.RequiredMessage
         && Equals(Validators, box.Validators) && Equals(AsyncValidators, box.AsyncValidators)
-        && Invalid == box.Invalid && ValidationMessage == box.ValidationMessage && Disabled == box.Disabled
+        && Invalid == box.Invalid && ValidationMessage == box.ValidationMessage && Disabled == box.Disabled && ReadOnly == box.ReadOnly
         && ReferenceEquals(Children, box.Children);
 
     protected override void AdoptProps(Component other)
@@ -173,6 +180,7 @@ public sealed partial class CheckBox : Control
         Invalid = box.Invalid;
         ValidationMessage = box.ValidationMessage;
         Disabled = box.Disabled;
+        ReadOnly = box.ReadOnly;
         Children = box.Children;
     }
 
