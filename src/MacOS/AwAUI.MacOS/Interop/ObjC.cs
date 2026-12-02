@@ -92,8 +92,14 @@ internal static unsafe class ObjC
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void SendVoid(IntPtr self, IntPtr sel, IntPtr a, NSRange b, NSRange c);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern NSRange SendRange(IntPtr self, IntPtr sel);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern NSPoint SendPoint(IntPtr self, IntPtr sel);
+    /// <summary>-(NSPoint)xxx:(id)a（如 NSTouch locationInView:）。</summary>
+    [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern NSPoint SendPoint(IntPtr self, IntPtr sel, IntPtr a);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern NSPoint SendPoint(IntPtr self, IntPtr sel, NSPoint p, IntPtr view);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern double SendDouble(IntPtr self, IntPtr sel);
+    /// <summary>-(float)xxx（如 NSEvent pressure）。float 与 double 的返回 ABI 不同，不能混用 SendDouble。</summary>
+    [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern float SendFloat(IntPtr self, IntPtr sel);
+    /// <summary>-(short)xxx（如 NSEvent subtype；NSEventSubtype 是 short 枚举）。</summary>
+    [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern short SendShort(IntPtr self, IntPtr sel);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern ulong SendULong(IntPtr self, IntPtr sel);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern byte SendByte(IntPtr self, IntPtr sel);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern byte SendByte(IntPtr self, IntPtr sel, IntPtr a);

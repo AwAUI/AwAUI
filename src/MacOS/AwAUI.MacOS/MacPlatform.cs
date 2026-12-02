@@ -208,7 +208,9 @@ public sealed class MacPlatform : PlatformBackend
         {
             "mouseDown:", "mouseUp:", "mouseDragged:", "mouseMoved:", "mouseEntered:", "mouseExited:",
             "rightMouseDown:", "rightMouseUp:", "rightMouseDragged:", "otherMouseDown:", "otherMouseUp:", "otherMouseDragged:",
-            "scrollWheel:", "keyDown:", "keyUp:", "flagsChanged:",
+            "scrollWheel:", "tabletPoint:", "tabletProximity:", "pressureChangeWithEvent:",
+            "touchesBeganWithEvent:", "touchesMovedWithEvent:", "touchesEndedWithEvent:", "touchesCancelledWithEvent:",
+            "keyDown:", "keyUp:", "flagsChanged:",
         };
         var methods = new List<(string, IntPtr, string)>
         {

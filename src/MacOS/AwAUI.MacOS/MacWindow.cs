@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using AwAUI.Graphics;
 using AwAUI.MacOS.Accessibility;
 using AwAUI.MacOS.Interop;
@@ -86,6 +87,13 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     Point _lastPointer;
     KeyModifiers _lastPointerModifiers;
     TimeSpan _lastPointerTime;
+
+    // 手写笔状态：buttonMask 是权威来源（笔尖 / 两个桶键可以组合），相邻事件比较出变化的按钮。
+    PointerButtons _penButtons;
+    long _penPointerId = MacPointerInput.TabletPointerId(0);
+    bool _penInProximity;
+    // 直接触摸（触摸屏 / 支持 direct touch 的设备）的活动指针；触控板 indirect touch 不映射成屏幕触摸。
+    readonly HashSet<long> _activeTouchPointers = new();
     IntPtr _modalOwner;   // 模态窗口的所有者（关闭时恢复其输入）
 
     internal MacWindow(MacPlatform platform, WindowOptions options)
@@ -108,6 +116,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         Send(_window, Sel("setContentView:"), _view);
         SendBool(_window, Sel("setAcceptsMouseMovedEvents:"), 1);
         Send(_window, Sel("makeFirstResponder:"), _view);
+        ConfigureTouchInput();
 
         // 跟踪区域：鼠标进入/离开/移动（InVisibleRect 让它随视图大小自动更新）
         const ulong trackingOptions = 0x01 | 0x02 | 0x80 | 0x200;
@@ -785,10 +794,25 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             HandleFlagsChanged(e, mods, time);
             return;
         }
+        if (sel == Sel("touchesBeganWithEvent:") || sel == Sel("touchesMovedWithEvent:") ||
+            sel == Sel("touchesEndedWithEvent:") || sel == Sel("touchesCancelledWithEvent:"))
+        {
+            HandleTouchSequence(sel, e, mods, time);
+            return;
+        }
+        if (sel == Sel("tabletProximity:"))
+        {
+            HandleTabletProximity(e, mods, time);
+            return;
+        }
+        if (sel == Sel("pressureChangeWithEvent:"))
+        {
+            // pressure 是手势事件而不是普通鼠标事件；位置沿用最近一次指针位置，避免依赖该事件的 locationInWindow
+            HandlePressureChange(e, _lastPointer, mods, time);
+            return;
+        }
 
-        var location = SendPoint(e, Sel("locationInWindow"));
-        var local = SendPoint(_view, Sel("convertPoint:fromView:"), location, IntPtr.Zero);
-        var pos = new Point((float)local.X, (float)(ClientSize.Height - local.Y));
+        var pos = EventPosition(e);
         _lastPointer = pos;
         _lastPointerModifiers = mods;
         _lastPointerTime = time;
@@ -801,7 +825,19 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
                 out float dx, out float dy, out var mode);
             var phase = MacWheel.MapPhase(SendULong(e, Sel("phase")));
             var momentum = MacWheel.MapPhase(SendULong(e, Sel("momentumPhase")));
-            Events.OnPointer(RawPointerEvent.CreateWheel(pos, dx, dy, mode, precise, phase, momentum, _buttons, mods, time));
+            long scrollSubtype = SendShort(e, Sel("subtype"));
+            var device = MacPointerInput.IsTouchScrollDevice(scrollSubtype, SendULong(e, Sel("phase")), SendULong(e, Sel("momentumPhase")))
+                ? PointerType.Touch : PointerType.Mouse;
+            Events.OnPointer(RawPointerEvent.CreateWheel(pos, dx, dy, mode, precise, phase, momentum, _buttons, mods, time, device));
+            return;
+        }
+        ulong eventType = SendULong(e, Sel("type"));
+        long subtype = MacPointerInput.CanReadSubtype(eventType) ? SendShort(e, Sel("subtype")) : 0;
+        // MouseEntered/Exited 不能读 subtype（会抛异常）；笔在感应区时它们按笔事件归属
+        bool penEnterLeave = _penInProximity && (sel == Sel("mouseEntered:") || sel == Sel("mouseExited:"));
+        if (sel == Sel("tabletPoint:") || penEnterLeave || MacPointerInput.IsTabletPoint(eventType, subtype) || MacPointerInput.IsTabletProximity(eventType, subtype))
+        {
+            HandleTabletPoint(sel, e, pos, mods, time);
             return;
         }
 
@@ -819,7 +855,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
 
         if (type == RawPointerEventType.Down) _buttons |= changed;
         else if (type == RawPointerEventType.Up) _buttons &= ~changed;
-        float pressure = type == RawPointerEventType.Move && _buttons == PointerButtons.None ? 0f : 0.5f;
+        float pressure = MacPointerInput.PressureForEvent(0, pressureSensitive: false, type, _buttons);
         Events.OnPointer(new RawPointerEvent(type, PointerType.Mouse, 0, pos, changed, _buttons, mods, time, pressure));
     }
 
@@ -830,6 +866,169 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         4 => PointerButtons.X2,
         _ => PointerButtons.None,
     };
+
+    /// <summary>AppKit 事件在内容视图客户区中的位置（左上原点）。</summary>
+    Point EventPosition(IntPtr e)
+    {
+        var location = SendPoint(e, Sel("locationInWindow"));
+        var local = SendPoint(_view, Sel("convertPoint:fromView:"), location, IntPtr.Zero);
+        return MacPointerInput.PositionInView(local.X, local.Y, ClientSize.Height);
+    }
+
+    /// <summary>
+    /// 只接收 direct touch（触摸屏类设备）。macOS 触控板是 indirect touch：触点坐标在触控板设备空间，
+    /// 不是窗口坐标，把它冒充屏幕触摸会破坏 Pointer 模型；触控板滚动与手势仍走 scrollWheel:/手势事件。
+    /// </summary>
+    void ConfigureTouchInput()
+    {
+        const ulong directTouchTypeMask = 1; // NSTouchTypeMaskDirect
+        if (SendByte(_view, Sel("respondsToSelector:"), Sel("setAllowedTouchTypes:")) != 0)
+            SendVoidULong(_view, Sel("setAllowedTouchTypes:"), directTouchTypeMask);
+        else if (SendByte(_view, Sel("respondsToSelector:"), Sel("setAcceptsTouchEvents:")) != 0)
+            SendBool(_view, Sel("setAcceptsTouchEvents:"), 1); // 旧系统；处理器再按 NSTouch.type 过滤
+    }
+
+    /// <summary>
+    /// 直接触摸序列。NSTouch 的每个相位都是新快照对象，identity 在同一手指的序列中稳定；
+    /// indirect（触控板）触点没有屏幕位置，明确忽略。
+    /// </summary>
+    void HandleTouchSequence(IntPtr sel, IntPtr e, KeyModifiers mods, TimeSpan time)
+    {
+        var events = Events;
+        if (events == null) return;
+        ulong wanted = sel == Sel("touchesBeganWithEvent:") ? MacPointerInput.TouchPhaseBegan
+            : sel == Sel("touchesEndedWithEvent:") ? MacPointerInput.TouchPhaseEnded
+            : sel == Sel("touchesCancelledWithEvent:") ? MacPointerInput.TouchPhaseCancelled
+            : MacPointerInput.TouchPhaseMoved;
+        var set = Send(e, Sel("touchesMatchingPhase:inView:"), (IntPtr)(long)wanted, _view);
+        if (set == IntPtr.Zero) return;
+        var touches = Send(set, Sel("allObjects"));
+        if (touches == IntPtr.Zero) return;
+        ulong count = SendULong(touches, Sel("count"));
+        var size = ClientSize;
+        for (ulong i = 0; i < count; i++)
+        {
+            var touch = Send(touches, Sel("objectAtIndex:"), (long)i);
+            if (touch == IntPtr.Zero) continue;
+            // NSTouchTypeDirect = 0；旧系统没有 type 属性，而旧系统上这些触点只可能来自间接触控板
+            if (SendByte(touch, Sel("respondsToSelector:"), Sel("type")) == 0 || SendULong(touch, Sel("type")) != 0) continue;
+
+            ulong identity = unchecked((ulong)Send(touch, Sel("identity")).ToInt64());
+            ulong device = unchecked((ulong)Send(touch, Sel("device")).ToInt64());
+            long pointerId = MacPointerInput.TouchPointerId(identity, device);
+            ulong phase = SendULong(touch, Sel("phase"));
+            RawPointerEventType type = (phase & MacPointerInput.TouchPhaseBegan) != 0 ? RawPointerEventType.Down
+                : (phase & MacPointerInput.TouchPhaseEnded) != 0 ? RawPointerEventType.Up
+                : (phase & MacPointerInput.TouchPhaseCancelled) != 0 ? RawPointerEventType.Cancel
+                : RawPointerEventType.Move;
+            if ((type == RawPointerEventType.Up || type == RawPointerEventType.Cancel) && !_activeTouchPointers.Contains(pointerId)) continue;
+
+            Point pos;
+            if (SendByte(touch, Sel("respondsToSelector:"), Sel("locationInView:")) != 0)
+            {
+                var local = SendPoint(touch, Sel("locationInView:"), _view);
+                pos = MacPointerInput.PositionInView(local.X, local.Y, size.Height);
+            }
+            else
+            {
+                var normalized = SendPoint(touch, Sel("normalizedPosition"));
+                pos = MacPointerInput.NormalizedTouchPosition(normalized.X, normalized.Y, size.Width, size.Height);
+            }
+
+            var changed = PointerButtons.None;
+            var buttons = PointerButtons.None;
+            if (type == RawPointerEventType.Down)
+            {
+                changed = PointerButtons.Left;
+                buttons = PointerButtons.Left;
+                _activeTouchPointers.Add(pointerId);
+            }
+            else if (type == RawPointerEventType.Move)
+            {
+                buttons = PointerButtons.Left;
+            }
+            else if (type == RawPointerEventType.Up)
+            {
+                changed = PointerButtons.Left;
+                _activeTouchPointers.Remove(pointerId);
+            }
+            else if (type == RawPointerEventType.Cancel)
+            {
+                _activeTouchPointers.Remove(pointerId);
+            }
+            float pressure = MacPointerInput.ResolvePressure(0, pressureSensitive: false, type == RawPointerEventType.Down || type == RawPointerEventType.Move);
+            events.OnPointer(new RawPointerEvent(type, PointerType.Touch, pointerId, pos, changed, buttons, mods, time, pressure));
+        }
+    }
+
+    /// <summary>手写笔进出感应区。离区时若仍在接触，补一个 Cancel；Enter/Leave 仍按指针是否进入视图由普通事件路径产生。</summary>
+    void HandleTabletProximity(IntPtr e, KeyModifiers mods, TimeSpan time)
+    {
+        ulong deviceId = SendULong(e, Sel("deviceID"));
+        if (deviceId != 0) _penPointerId = MacPointerInput.TabletPointerId(deviceId);
+        bool entering = SendByte(e, Sel("isEnteringProximity")) != 0;
+        _penInProximity = entering;
+        if (entering)
+        {
+            _penButtons = PointerButtons.None;
+            return;
+        }
+        if (_penButtons != PointerButtons.None)
+        {
+            Events?.OnPointer(new RawPointerEvent(RawPointerEventType.Cancel, PointerType.Pen, _penPointerId, _lastPointer,
+                PointerButtons.None, PointerButtons.None, mods, time, 0f));
+        }
+        _penButtons = PointerButtons.None;
+    }
+
+    /// <summary>
+    /// 手写笔点事件。大多数驱动把笔事件包装成带 tablet subtype 的鼠标事件；少数情况（例如只有压力变化、
+    /// 第二支笔不移动光标）产生原生 NSTabletPoint，两种路径都汇到这里。buttonMask 是权威按钮状态。
+    /// </summary>
+    void HandleTabletPoint(IntPtr sel, IntPtr e, Point pos, KeyModifiers mods, TimeSpan time)
+    {
+        ulong deviceId = SendULong(e, Sel("deviceID"));
+        if (deviceId != 0) _penPointerId = MacPointerInput.TabletPointerId(deviceId);
+        var buttons = MacPointerInput.TabletButtons(SendULong(e, Sel("buttonMask")));
+        var changed = MacPointerInput.FirstButtonTransition(_penButtons, buttons, out var type);
+
+        // 兼容不报告完整 buttonMask 的旧驱动：按鼠标事件选择器补出按下 / 松开语义
+        if (type == RawPointerEventType.Move)
+        {
+            PointerButtons fallback = sel == Sel("mouseDown:") || sel == Sel("mouseUp:") ? PointerButtons.Left
+                : sel == Sel("rightMouseDown:") || sel == Sel("rightMouseUp:") ? PointerButtons.Right
+                : sel == Sel("otherMouseDown:") || sel == Sel("otherMouseUp:") ? OtherButton(e)
+                : PointerButtons.None;
+            if (fallback != PointerButtons.None)
+            {
+                bool down = sel == Sel("mouseDown:") || sel == Sel("rightMouseDown:") || sel == Sel("otherMouseDown:");
+                type = down ? RawPointerEventType.Down : RawPointerEventType.Up;
+                changed = fallback;
+                if (down) buttons |= fallback;
+                else buttons &= ~fallback;
+            }
+        }
+        if (sel == Sel("mouseEntered:")) { type = RawPointerEventType.Enter; changed = PointerButtons.None; }
+        else if (sel == Sel("mouseExited:")) { type = RawPointerEventType.Leave; changed = PointerButtons.None; }
+
+        _penButtons = buttons;
+        ulong eventType = SendULong(e, Sel("type"));
+        double nativePressure = MacPointerInput.CanReadPressure(eventType) ? SendFloat(e, Sel("pressure")) : 0;
+        float pressure = MacPointerInput.PressureForEvent(nativePressure, pressureSensitive: true, type, buttons);
+        Events?.OnPointer(new RawPointerEvent(type, PointerType.Pen, _penPointerId, pos, changed, buttons, mods, time, pressure));
+    }
+
+    /// <summary>
+    /// Force Touch 触控板的 pressure 事件。它仍由光标位置寻址，所以设备类型保持 Mouse；
+    /// 与普通的 0/0.5 鼠标压力不同，这里上交真实压强，按键状态沿用当前鼠标按钮。
+    /// </summary>
+    void HandlePressureChange(IntPtr e, Point pos, KeyModifiers mods, TimeSpan time)
+    {
+        if (_buttons == PointerButtons.None) return;
+        float pressure = MacPointerInput.ClampPressure(SendFloat(e, Sel("pressure")));
+        Events?.OnPointer(new RawPointerEvent(RawPointerEventType.Move, PointerType.Mouse, 0, pos,
+            PointerButtons.None, _buttons, mods, time, pressure));
+    }
 
     /// <summary>
     /// <c>flagsChanged:</c>：单独按下 / 松开修饰键不产生 <c>keyDown:</c> / <c>keyUp:</c>，只来这一个事件。
