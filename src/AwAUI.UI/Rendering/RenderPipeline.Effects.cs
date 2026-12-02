@@ -77,7 +77,7 @@ public sealed partial class RenderPipeline
     internal static bool CreatesEffectContext(ComputedStyle s) =>
         HasTransformStyle(s) || s.Perspective >= 0 || s.TransformStyle == CssTransformStyle.Preserve3d
         || !s.Filter.IsNone || !s.BackdropFilter.IsNone || s.ClipPath.Kind != CssClipPathKind.None
-        || s.MixBlendMode != CssBlendMode.Normal || s.Isolation == CssIsolation.Isolate
+        || s.MixBlendMode != CssBlendMode.Normal || s.Isolation == CssIsolation.Isolate || !s.MaskImage.IsNone
         || (s.Contain & (CssContain.Layout | CssContain.Paint)) != 0 || WillChangeCreatesContext(s.WillChange);
 
     static bool WillChangeCreatesContext(CssList<string> list)
@@ -87,7 +87,7 @@ public sealed partial class RenderPipeline
             switch (list[i])
             {
                 case "transform": case "translate": case "rotate": case "scale": case "perspective": case "opacity":
-                case "filter": case "backdrop-filter": case "clip-path": case "mix-blend-mode": case "isolation":
+                case "filter": case "backdrop-filter": case "clip-path": case "mix-blend-mode": case "isolation": case "mask": case "mask-image":
                     return true;
             }
         }

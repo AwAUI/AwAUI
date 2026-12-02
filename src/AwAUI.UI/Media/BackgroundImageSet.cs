@@ -23,6 +23,7 @@ internal sealed class BackgroundImageSet : IImageUser
     readonly List<(string Url, ImageEntry Entry)> _entries = new();
     ImageList? _images;
     ImageList? _border;
+    ImageList? _mask;
     ImageCache? _cache;
 
     BackgroundImageSet(Element owner) => _owner = owner;
@@ -34,18 +35,18 @@ internal sealed class BackgroundImageSet : IImageUser
     /// 按 <paramref name="images"/> 对账元素的登记：没有 <c>url()</c> 图层且原本没有登记时返回 null（不分配）。
     /// 返回的集合供 <see cref="BoxPainter"/> 按地址查找已解码的内容。
     /// </summary>
-    public static BackgroundImageSet? Update(Element owner, ImageList images, ImageCache? cache) => Update(owner, images, ImageList.None, cache);
+    public static BackgroundImageSet? Update(Element owner, ImageList images, ImageCache? cache) => Update(owner, images, ImageList.None, ImageList.None, cache);
 
     /// <summary>同上，另登记 <c>border-image-source</c>（<paramref name="border"/>）的 <c>url()</c>。</summary>
-    public static BackgroundImageSet? Update(Element owner, ImageList images, ImageList border, ImageCache? cache)
+    public static BackgroundImageSet? Update(Element owner, ImageList images, ImageList border, ImageList mask, ImageCache? cache)
     {
         var set = owner.BackgroundImages;
         if (set is null)
         {
-            if (cache is null || (!HasUrl(images) && !HasUrl(border))) return null;
+            if (cache is null || (!HasUrl(images) && !HasUrl(border) && !HasUrl(mask))) return null;
             set = owner.BackgroundImages = new BackgroundImageSet(owner);
         }
-        set.Reconcile(images, border, cache);
+        set.Reconcile(images, border, mask, cache);
         return set;
     }
 
@@ -58,26 +59,29 @@ internal sealed class BackgroundImageSet : IImageUser
         return false;
     }
 
-    void Reconcile(ImageList images, ImageList border, ImageCache? cache)
+    void Reconcile(ImageList images, ImageList border, ImageList mask, ImageCache? cache)
     {
-        if (ReferenceEquals(images, _images) && ReferenceEquals(border, _border) && ReferenceEquals(cache, _cache) && !AnyReleased()) return;
+        if (ReferenceEquals(images, _images) && ReferenceEquals(border, _border) && ReferenceEquals(mask, _mask) && ReferenceEquals(cache, _cache) && !AnyReleased()) return;
         if (!ReferenceEquals(cache, _cache)) Release();
         _images = images;
         _border = border;
+        _mask = mask;
         _cache = cache;
         if (cache is null) return;
         var layers = images.Layers;
         var borderLayers = border.Layers;
+        var maskLayers = mask.Layers;
         // 释放不再使用的地址（以及被缓存提前作废的项）
         for (int i = _entries.Count - 1; i >= 0; i--)
         {
             var (url, entry) = _entries[i];
-            if (!entry.Released && (Uses(layers, url) || Uses(borderLayers, url))) continue;
+            if (!entry.Released && (Uses(layers, url) || Uses(borderLayers, url) || Uses(maskLayers, url))) continue;
             if (!entry.Released) entry.Cache.Release(entry, this);
             _entries.RemoveAt(i);
         }
         Acquire(layers, cache);
         Acquire(borderLayers, cache);
+        Acquire(maskLayers, cache);
     }
 
     void Acquire(IReadOnlyList<CssImage?> layers, ImageCache cache)
@@ -172,6 +176,7 @@ internal sealed class BackgroundImageSet : IImageUser
         _svgLists = null;
         _images = null;
         _border = null;
+        _mask = null;
         _cache = null;
     }
 

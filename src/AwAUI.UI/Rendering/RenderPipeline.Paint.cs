@@ -1192,7 +1192,7 @@ public sealed partial class RenderPipeline
                     var s = ctx.Style!;
                     var blend = ToBlendMode(s.MixBlendMode);
                     var filter = ReferenceEquals(ctx.EffectsStyle, s) ? ctx.Filter : null;
-                    bool hasRootEffects = ctx.HasTransform || fxEnd > fxStart || s.Opacity < 1f || filter is not null || blend != BlendMode.SrcOver;
+                    bool hasRootEffects = ctx.HasTransform || fxEnd > fxStart || s.Opacity < 1f || filter is not null || blend != BlendMode.SrcOver || !s.MaskImage.IsNone;
                     if (hasRootEffects)
                     {
                         bool layer = BeginGroup(ctx);
@@ -1240,7 +1240,7 @@ public sealed partial class RenderPipeline
                                     ctx.Element.UniqueId,
                                     SyntheticId(ctx.Element.UniqueId, SyntheticGroupContent, 0),
                                     isEffect ? LayerKind.Effect : LayerKind.Content,
-                                    isEffect ? ctx.ContentInk : ctx.Border,
+                                    (isEffect || !s.MaskImage.IsNone) ? ctx.ContentInk : ctx.Border,
                                     isEffect ? CompositorProps.Identity.WithTransform(transform).WithOpacity(opacity)
                                              : CompositorProps.Identity.WithTransform(transform),
                                     clip: null,
@@ -1299,7 +1299,7 @@ public sealed partial class RenderPipeline
                         ctx.Element.UniqueId,
                         LayerId.FromElementId(ctx.Element.UniqueId),
                         isEffect ? LayerKind.Effect : LayerKind.Content,
-                        isEffect ? ctx.ContentInk : ctx.Border,
+                        (isEffect || !s.MaskImage.IsNone) ? ctx.ContentInk : ctx.Border,
                         isEffect ? CompositorProps.Identity.WithOpacity(opacity) : CompositorProps.Identity,
                         clip: null,
                         reasons,
@@ -1449,7 +1449,7 @@ public sealed partial class RenderPipeline
                                 ctx.Element.UniqueId,
                                 LayerId.FromElementId(ctx.Element.UniqueId),
                                 isEffect ? LayerKind.Effect : LayerKind.Content,
-                                isEffect ? ctx.ContentInk : ctx.Border,
+                                (isEffect || !s.MaskImage.IsNone) ? ctx.ContentInk : ctx.Border,
                                 isEffect ? CompositorProps.Identity.WithTransform(transform).WithOpacity(opacity)
                                          : CompositorProps.Identity.WithTransform(transform),
                                 clip: null,
@@ -1531,12 +1531,13 @@ public sealed partial class RenderPipeline
         }
         var blend = ToBlendMode(s.MixBlendMode);
         var filter = ReferenceEquals(ctx.EffectsStyle, s) ? ctx.Filter : null;
-        if (opacity < 1 || filter is not null || blend != BlendMode.SrcOver || s.Isolation == CssIsolation.Isolate)
+        bool mask = !s.MaskImage.IsNone;
+        if (opacity < 1 || filter is not null || blend != BlendMode.SrcOver || s.Isolation == CssIsolation.Isolate || mask)
         {
             if (_suppress == 0)
-                _dc?.PushLayer(new LayerOptions(Math.Min(1, opacity), blend, filter is not null ? ctx.ContentInk : null, filter));
-            // 滤镜图层的输入范围是绝对坐标的墨迹
-            if (filter is not null) _absoluteContentSerial++;
+                _dc?.PushLayer(new LayerOptions(Math.Min(1, opacity), blend, filter is not null || mask ? ctx.ContentInk : null, filter));
+            // 滤镜 / 遮罩图层的输入范围是绝对坐标的墨迹
+            if (filter is not null || mask) _absoluteContentSerial++;
             return true;
         }
         return false;
@@ -1544,8 +1545,23 @@ public sealed partial class RenderPipeline
 
     void EndGroup(RenderBox ctx, bool layer)
     {
-        if (ctx.Style!.Opacity <= 0) _suppress--;
-        else if (layer && _suppress == 0) _dc?.PopLayer();
+        var s = ctx.Style!;
+        if (s.Opacity <= 0) _suppress--;
+        else if (layer && _suppress == 0 && _dc is { } dc)
+        {
+            // css-masking-1：mask 在 filter/clip-path 之后、整组 opacity 合成之前作用于元素整组。
+            // 它作为组内容末尾的一个 DstIn 子层录制，弹出外层效果组时结果再统一按 opacity/blend 合成。
+            if (!s.MaskImage.IsNone)
+            {
+                var images = BackgroundImagesFor(ctx, s);
+                var bg = new BackgroundContext(LocalContentRect(ctx), images, _cull);
+                float rootFontSize = _root?.RootElement.Render?.Style?.FontSize ?? s.FontSize;
+                var lengths = new LengthContext(s.FontSize, rootFontSize, _engine.Environment);
+                BoxPainter.PaintCssMask(dc, s, BoxPainter.OuterShape(s, ctx.Border), BoxPainter.GetBorderWidths(s, _scale),
+                    _scale, bg, ctx.ContentInk, lengths);
+            }
+            dc.PopLayer();
+        }
     }
 
     void PaintContextBody(RenderBox ctx, bool isRoot, bool escape, bool group)
@@ -2044,8 +2060,9 @@ public sealed partial class RenderPipeline
     {
         var e = b.Element;
         var border = s.BorderImageSource;
-        if (e.BackgroundImages is null && !BackgroundImageSet.HasUrl(s.BackgroundImage) && (ReferenceEquals(border, ImageList.None) || !BackgroundImageSet.HasUrl(border))) return null;
-        return BackgroundImageSet.Update(e, s.BackgroundImage, border, _root?.Images);
+        if (e.BackgroundImages is null && !BackgroundImageSet.HasUrl(s.BackgroundImage) && !BackgroundImageSet.HasUrl(s.MaskImage)
+            && (ReferenceEquals(border, ImageList.None) || !BackgroundImageSet.HasUrl(border))) return null;
+        return BackgroundImageSet.Update(e, s.BackgroundImage, border, s.MaskImage, _root?.Images);
     }
 
     /// <summary>裁剪到内边距盒（溢出裁剪作用于内边距盒，圆角取内缘半径）。</summary>
