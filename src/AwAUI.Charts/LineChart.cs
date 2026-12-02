@@ -166,6 +166,32 @@ public sealed partial class LineChart : ChartBase
         return best;
     }
 
+    protected override IReadOnlyList<ChartHitTestResult> GetDataPoints(Rect bounds)
+    {
+        var plotArea = ComputePlotArea(bounds);
+        if (plotArea.Width <= 0 || plotArea.Height <= 0) return Array.Empty<ChartHitTestResult>();
+
+        var (xMin, xMax, yRange) = ComputeRanges();
+        var result = new List<ChartHitTestResult>();
+        for (int si = 0; si < Series.Count; si++)
+        {
+            var series = Series[si];
+            if (series is null || !series.IsVisible) continue;
+            var pts = MapSeriesPoints(series, plotArea, xMin, xMax, yRange.Min, yRange.Max);
+            for (int pi = 0; pi < pts.Count; pi++)
+            {
+                var raw = series.Points[pi];
+                if (double.IsNaN(raw.X) || double.IsNaN(raw.Y) || double.IsInfinity(raw.X) || double.IsInfinity(raw.Y))
+                    continue;
+                string label = raw.Label
+                    ?? (XLabels is not null && pi < XLabels.Count ? XLabels[pi] : raw.X.ToString("0.##", CultureInfo.InvariantCulture));
+                var color = series.Color ?? ResolveColor(si);
+                result.Add(new ChartHitTestResult(si, pi, series.Name, label, raw.Y, pts[pi], color, raw.X));
+            }
+        }
+        return result;
+    }
+
     protected override IReadOnlyList<(string Name, Color Color)> GetLegendItems()
     {
         var list = new List<(string, Color)>();
@@ -190,12 +216,6 @@ public sealed partial class LineChart : ChartBase
             foreach (double tick in yRange.Ticks)
             {
                 float y = ChartScale.MapY(tick, yRange.Min, yRange.Max, plotArea);
-                var gridLine = new Div
-                {
-                    Style = $"width:{Fmt(plotArea.Width)}px;height:1px;background-color:{ToCssHex(GridColor)};",
-                };
-                children.Add(Canvas.SetPosition(gridLine, left: plotArea.Left, top: y));
-
                 var tickLabel = new Div
                 {
                     Style = "font-size:10px;color:#64748b;text-align:right;width:36px;",
@@ -204,14 +224,6 @@ public sealed partial class LineChart : ChartBase
                 tickLabel.Attributes["part"] = "y-tick";
                 children.Add(Canvas.SetPosition(tickLabel, left: Math.Max(0f, plotArea.Left - 40f), top: y - 6f));
             }
-        }
-
-        if (ShowAxes)
-        {
-            var yAxis = new Div { Style = $"width:1px;height:{Fmt(plotArea.Height)}px;background-color:{ToCssHex(AxisColor)};" };
-            var xAxis = new Div { Style = $"width:{Fmt(plotArea.Width)}px;height:1px;background-color:{ToCssHex(AxisColor)};" };
-            children.Add(Canvas.SetPosition(yAxis, left: plotArea.Left, top: plotArea.Top));
-            children.Add(Canvas.SetPosition(xAxis, left: plotArea.Left, top: plotArea.Bottom));
         }
 
         if (XLabels is { Count: > 0 })
@@ -228,26 +240,6 @@ public sealed partial class LineChart : ChartBase
                 };
                 xLabel.Attributes["part"] = "x-tick";
                 children.Add(Canvas.SetPosition(xLabel, left: Math.Max(0f, x - 12f), top: plotArea.Bottom + 6f));
-            }
-        }
-
-        for (int si = 0; si < Series.Count; si++)
-        {
-            var series = Series[si];
-            if (series is null || !series.IsVisible || !series.ShowMarkers) continue;
-            var color = series.Color ?? ResolveColor(si);
-            string hex = ToCssHex(color);
-            var pts = MapSeriesPoints(series, plotArea, xMin, xMax, yRange.Min, yRange.Max);
-            for (int pi = 0; pi < pts.Count; pi++)
-            {
-                bool isHovered = hovered is not null && hovered.SeriesIndex == si && hovered.PointIndex == pi;
-                float r = isHovered ? series.MarkerRadius * 1.5f : series.MarkerRadius;
-                var marker = new Div
-                {
-                    Style = $"width:{Fmt(r * 2f)}px;height:{Fmt(r * 2f)}px;border-radius:9999px;background-color:{hex};",
-                };
-                marker.Attributes["part"] = "marker";
-                children.Add(Canvas.SetPosition(marker, left: pts[pi].X - r, top: pts[pi].Y - r));
             }
         }
     }
