@@ -5,7 +5,6 @@ using AwAUI.Css;
 using AwAUI.Css.Values;
 using AwAUI.Graphics;
 using AwAUI.Platform;
-using AwAUI.Scene;
 using AwAUI.Text;
 using AwAUI.Threading;
 
@@ -297,10 +296,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             if (submitted)
             {
                 var options = new RenderOptions(ClearColor, damage, shift, damageRects);
-                if (!overlay && Pipeline.SceneFrame is { } sceneFrame && _target.GetFeature<SceneRenderTarget>() is { } sceneTarget)
-                    sceneTarget.RenderScene(sceneFrame, options);
-                else
-                    _target.Render(frame, options);
+                _target.Render(frame, options);
             }
             PresentedFrame = frame;
             rasterMs = FrameClock.ElapsedMs(r);
