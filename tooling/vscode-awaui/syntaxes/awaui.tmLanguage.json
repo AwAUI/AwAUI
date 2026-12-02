@@ -90,7 +90,7 @@
       "patterns": [
         {
           "name": "meta.directive.awaui",
-          "begin": "^\\s*(@(?:using|namespace|inherits|implements|typeparam|attribute|inject|page))\\b",
+          "begin": "^\\s*(@(?:using|namespace|inherits|implements|typeparam|attribute))\\b",
           "end": "$",
           "beginCaptures": {
             "1": {
@@ -107,7 +107,7 @@
     },
     "code-block": {
       "name": "meta.code-block.awaui",
-      "begin": "(@(?:code|functions))\\s*(\\{)",
+      "begin": "(@code)\\s*(\\{)",
       "end": "\\}",
       "beginCaptures": {
         "1": {
@@ -177,7 +177,7 @@
       "patterns": [
         {
           "name": "meta.control.awaui",
-          "begin": "(@(?:if|foreach|for|while|switch|catch))\\s*(\\()",
+          "begin": "(@(?:if|foreach|for|while|switch))\\s*(\\()",
           "end": "\\)",
           "beginCaptures": {
             "1": {
@@ -207,7 +207,7 @@
         },
         {
           "name": "keyword.control.awaui",
-          "match": "(?:@(?:else|try|finally)\\b|\\belse(?:\\s+if)?\\b)"
+          "match": "\\belse(?:\\s+if)?\\b"
         },
         {
           "name": "keyword.control.switch.awaui",

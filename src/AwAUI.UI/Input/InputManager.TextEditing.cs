@@ -14,6 +14,8 @@ public sealed partial class InputManager
 
     // 最近一次通知平台时的状态（只在变化时调用 NotifyStateChanged）
     bool _notifyPending;
+    bool _hasNotifiedOptions;
+    TextInputOptions _notifiedOptions;
     TextInputRange _notifiedSelection;
     TextInputRange? _notifiedComposition;
     Rect _notifiedCaret;
@@ -74,6 +76,8 @@ public sealed partial class InputManager
     void AttachClient(InputElement input)
     {
         _activeClient = input.TextInputClient;
+        _notifiedOptions = _activeClient.Options;
+        _hasNotifiedOptions = true;
         _notifyPending = true;
         if (_textInput is null) return;
         _textInput.SetClient(_activeClient);
@@ -83,6 +87,7 @@ public sealed partial class InputManager
     void DetachClient()
     {
         _activeClient = null;
+        _hasNotifiedOptions = false;
         if (_textInput is null) return;
         _textInput.SetClient(null);
         _textInput.Hide();
@@ -121,13 +126,15 @@ public sealed partial class InputManager
         if (IsActive(e)) _textInput?.ResetComposition();
     }
 
-    /// <summary>输入类型变化（如切换为密码框）：重新交给输入法桥以应用新选项。</summary>
+    /// <summary>输入选项变化（如切换为密码框、改变 inputmode/lang）：重新交给输入法桥以应用新选项。</summary>
     internal void OnTextInputOptionsChanged(InputElement e)
     {
         if (!IsActive(e) || _textInput is null) return;
         if (e.IsComposing) FinishComposition(e, commit: true, notifyPlatform: true);
         _textInput.SetClient(null);
         _textInput.SetClient(e.TextInputClient);
+        _notifiedOptions = e.TextInputClient.Options;
+        _hasNotifiedOptions = true;
         _notifyPending = true;
     }
 
@@ -138,6 +145,9 @@ public sealed partial class InputManager
     {
         if (_activeClient is not { } c || _textInput is not { } tim) return;
         if (!c.Element.IsAttached) return;
+        // lang 继承自祖先、属性展开或运行时覆盖都可能改变选项而不经过输入框的 setter：逐帧比较，变化时重新交给平台。
+        var options = c.Options;
+        if (!_hasNotifiedOptions || !options.Equals(_notifiedOptions)) OnTextInputOptionsChanged(c.Element);
         var sel = c.Selection;
         var comp = c.Composition;
         var caret = c.GetCaretRect();

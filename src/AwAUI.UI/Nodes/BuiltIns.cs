@@ -257,6 +257,24 @@ public class Input : ElementNode
     /// <summary>输入类型（<c>text</c>、<c>password</c>、<c>search</c> ...）。</summary>
     public string? InputType { get; set; }
 
+    /// <summary>软键盘布局提示（HTML <c>inputmode</c>：<c>text</c>、<c>decimal</c>、<c>numeric</c> ...）。</summary>
+    public string? InputMode { get; set; }
+
+    /// <summary>软键盘回车键提示（HTML <c>enterkeyhint</c>：<c>enter</c>、<c>done</c>、<c>go</c> ...）。</summary>
+    public string? EnterKeyHint { get; set; }
+
+    /// <summary>自动更正提示（HTML <c>autocorrect</c>；<c>off</c> / <c>false</c> 为关闭）。</summary>
+    public string? AutoCorrect { get; set; }
+
+    /// <summary>自动大写提示（HTML <c>autocapitalize</c>：<c>sentences</c>、<c>words</c>、<c>characters</c> ...）。</summary>
+    public string? AutoCapitalize { get; set; }
+
+    /// <summary>是否向平台请求拼写建议 / 候选（提示；密码与敏感内容总是关闭）。</summary>
+    public bool ShowSuggestions { get; set; } = true;
+
+    /// <summary>敏感内容提示：平台不应记录输入，也不显示建议或候选。</summary>
+    public bool IsSensitive { get; set; }
+
     public bool Disabled { get; set; }
 
     public bool ReadOnly { get; set; }
@@ -283,6 +301,10 @@ public class Input : ElementNode
             case "value": Value ??= AttributeText(name, value); return true;
             case "placeholder": Placeholder ??= AttributeText(name, value); return true;
             case "type": InputType ??= AttributeText(name, value); return true;
+            case "inputmode": InputMode ??= AttributeText(name, value); return true;
+            case "enterkeyhint": EnterKeyHint ??= AttributeText(name, value); return true;
+            case "autocorrect": AutoCorrect ??= AttributeText(name, value); return true;
+            case "autocapitalize": AutoCapitalize ??= AttributeText(name, value); return true;
             case "disabled": if (!Disabled) Disabled = AttributeFlag(value); return true;
             case "readonly": if (!ReadOnly) ReadOnly = AttributeFlag(value); return true;
             case "oninput": return MergeHandler<InputEvent>(EventKind.Input, name, value);
@@ -303,6 +325,12 @@ public class Input : ElementNode
         if (Value is not null && !string.Equals(e.Value, Value, StringComparison.Ordinal)) e.SetValue(Value);
         if (old is null || !string.Equals(old.Placeholder, Placeholder, StringComparison.Ordinal)) e.SetPlaceholder(Placeholder);
         if (old is null || !string.Equals(old.InputType, InputType, StringComparison.Ordinal)) e.SetInputType(InputType);
+        if (old is null || !string.Equals(old.InputMode, InputMode, StringComparison.Ordinal)) e.SetInputMode(InputMode);
+        if (old is null || !string.Equals(old.EnterKeyHint, EnterKeyHint, StringComparison.Ordinal)) e.SetEnterKeyHint(EnterKeyHint);
+        if (old is null || !string.Equals(old.AutoCorrect, AutoCorrect, StringComparison.Ordinal)) e.SetAutoCorrect(AutoCorrect);
+        if (old is null || !string.Equals(old.AutoCapitalize, AutoCapitalize, StringComparison.Ordinal)) e.SetAutoCapitalize(AutoCapitalize);
+        if (old is null || old.ShowSuggestions != ShowSuggestions) e.SetShowSuggestions(ShowSuggestions);
+        if (old is null || old.IsSensitive != IsSensitive) e.SetIsSensitive(IsSensitive);
         if (old is null || old.Disabled != Disabled) e.SetDisabled(Disabled);
         if (old is null || old.ReadOnly != ReadOnly) e.SetReadOnly(ReadOnly);
         if (old is null || old.CaretBlinkInterval != CaretBlinkInterval) e.CaretBlinkInterval = CaretBlinkInterval;

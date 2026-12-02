@@ -183,6 +183,55 @@ public class TextInputFilterTests
     }
 }
 
+
+public class TextInputHintsMappingTests
+{
+    [Theory]
+    [InlineData(TextInputMode.None, "none")]
+    [InlineData(TextInputMode.Text, "text")]
+    [InlineData(TextInputMode.Decimal, "decimal")]
+    [InlineData(TextInputMode.Numeric, "numeric")]
+    [InlineData(TextInputMode.Tel, "tel")]
+    [InlineData(TextInputMode.Search, "search")]
+    [InlineData(TextInputMode.Email, "email")]
+    [InlineData(TextInputMode.Url, "url")]
+    public void ExplicitInputModeWins(TextInputMode mode, string expected)
+    {
+        var options = new TextInputOptions(TextInputContentType.Email) { InputMode = mode };
+        Assert.Equal(expected, TextInputHintsMapping.InputModeFor(options));
+    }
+
+    [Theory]
+    [InlineData(TextInputContentType.Number, "numeric")]
+    [InlineData(TextInputContentType.Email, "email")]
+    [InlineData(TextInputContentType.Url, "url")]
+    [InlineData(TextInputContentType.Search, "search")]
+    [InlineData(TextInputContentType.Phone, "tel")]
+    [InlineData(TextInputContentType.Text, "text")]
+    [InlineData(TextInputContentType.Password, "text")]
+    public void InputModeFallsBackToContentType(TextInputContentType type, string expected) =>
+        Assert.Equal(expected, TextInputHintsMapping.InputModeFor(new TextInputOptions(type)));
+
+    [Fact]
+    public void MultilineInputModeIsTextEvenForNumericContent() =>
+        Assert.Equal("text", TextInputHintsMapping.InputModeFor(new TextInputOptions(TextInputContentType.Number, multiline: true)));
+
+    [Theory]
+    [InlineData(TextInputReturnKeyType.Done, "done")]
+    [InlineData(TextInputReturnKeyType.Go, "go")]
+    [InlineData(TextInputReturnKeyType.Next, "next")]
+    [InlineData(TextInputReturnKeyType.Previous, "previous")]
+    [InlineData(TextInputReturnKeyType.Return, "enter")]
+    [InlineData(TextInputReturnKeyType.Search, "search")]
+    [InlineData(TextInputReturnKeyType.Send, "send")]
+    public void EnterKeyHints(TextInputReturnKeyType type, string expected) =>
+        Assert.Equal(expected, TextInputHintsMapping.EnterKeyHintFor(new TextInputOptions(TextInputContentType.Text) { ReturnKeyType = type }));
+
+    [Fact]
+    public void DefaultEnterKeyHintIsUnspecified() =>
+        Assert.Null(TextInputHintsMapping.EnterKeyHintFor(new TextInputOptions(TextInputContentType.Text)));
+}
+
 public class PresentHelperTests
 {
     [Theory]

@@ -19,8 +19,9 @@ namespace AwAUI.UI;
 /// 以便子元素与文本节点继承新值。</item>
 /// <item><b>帧请求</b>：只在有进行中的动画 / 过渡时请求下一帧；只处于延迟阶段时用时钟定时器在开始时刻唤醒；全部结束、暂停或保持填充时不请求帧。</item>
 /// <item><b>事件</b>：<c>animation*</c> / <c>transition*</c> 事件在帧末（绘制之后）按发生顺序派发给元素（冒泡）。被移除的元素上的动画静默丢弃。</item>
+/// <item><b>伪元素</b>：<c>::before</c> / <c>::after</c> 的动画状态保存在生成的内容上；事件派发给原始元素，
+/// 事件的 <c>pseudoElement</c> 指示伪元素。</item>
 /// </list>
-/// 伪元素（<c>::before</c> 等）上的动画与过渡尚未接入。
 /// </summary>
 public sealed partial class RenderPipeline
 {
@@ -140,16 +141,23 @@ public sealed partial class RenderPipeline
             if (e.Render is not { Style: { } old } box) continue;
             if (AncestorOrSelfNeedsRestyle(e) || !IsParentRendered(e))
             {
-                // 由样式阶段按本帧的祖先样式采样或取消，避免先派发基于旧样式的事件。
-                e.MarkDirty(ElementDirtyFlags.Style);
+                // 由样式阶段按本帧的祖先样式采样或取消，避免先派发基于旧样式的事件。伪元素不在子树里，
+                // 不能靠自身的脏标记进入样式阶段；原始元素标脏时 UpdatePseudoElements 会重新采样它。
+                if (e is not GeneratedContentElement) e.MarkDirty(ElementDirtyFlags.Style);
                 continue;
             }
             _animationEventScratch.Clear();
             var next = animator.Tick(entry.State, _animationTime, _animationEventScratch);
-            QueueAnimationEvents(e);
+            QueueAnimationEvents(e is GeneratedContentElement generated ? generated.Originating : e);
             if (ReferenceEquals(next, old))
             {
                 if (entry.State.IsEmpty) _cssAnimations.Remove(e);
+                continue;
+            }
+            if (e is GeneratedContentElement)
+            {
+                // 生成的内容没有子元素，样式差异由伪元素路径直接转成原始元素上的布局 / 绘制失效。
+                _ticked.Add((e, box, old, next, entry));
                 continue;
             }
             if (InheritedChanged(old, next) || next.Display != old.Display || DecorationChanged(old, next))
@@ -164,7 +172,13 @@ public sealed partial class RenderPipeline
             if (AncestorOrSelfNeedsRestyle(e))
             {
                 // 样式阶段会以同样的时间重新计算它（事件已在上面产生，不会重复）
-                e.MarkDirty(ElementDirtyFlags.Style);
+                if (e is not GeneratedContentElement) e.MarkDirty(ElementDirtyFlags.Style);
+                continue;
+            }
+            if (e is GeneratedContentElement generated)
+            {
+                ApplyGeneratedStyle(generated, old, next);
+                if (entry.State.IsEmpty) _cssAnimations.Remove(e);
                 continue;
             }
             box.Style = next;

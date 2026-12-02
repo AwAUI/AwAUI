@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using AwAUI.Css;
+using AwAUI.Css.Animation;
 using AwAUI.Css.Selectors;
 using AwAUI.Css.Values;
 using AwAUI.Layout;
@@ -137,11 +138,28 @@ public sealed partial class RenderPipeline
     {
         ComputedStyle? ps = null;
         string? text = null;
+        CssAnimationState? state = null;
+        AnimationEntry? entry = null;
+        if (slot is not null) _cssAnimations.TryGetValue(slot, out entry);
+        state = entry?.State;
         if (may)
         {
             try
             {
-                ps = _engine.Resolve(view, box.Style, kind, null);
+                var animator = Animator;
+                var baseStyle = animator.ResolveBase(view, box.Style, kind);
+                bool generates = GeneratedText(baseStyle) is not null;
+                if ((state is not null || generates) && (state is not null || CssAnimator.HasAnimationDeclarations(baseStyle)))
+                {
+                    _animationEventScratch.Clear();
+                    ps = animator.Animate(view, baseStyle, box.Style, kind, slot?.Render?.Style, IsParentRendered(e), ref state, _animationTime,
+                        _animationEventScratch);
+                    QueueAnimationEvents(e);
+                }
+                else
+                {
+                    ps = baseStyle;
+                }
             }
             catch (InsufficientExecutionStackException)
             {
@@ -154,6 +172,7 @@ public sealed partial class RenderPipeline
         {
             if (slot is not null)
             {
+                CancelGeneratedAnimation(slot, e);
                 RemoveGenerated(e, slot);
                 slot = null;
             }
@@ -165,6 +184,16 @@ public sealed partial class RenderPipeline
             g = slot = new GeneratedContentElement(e, kind);
             _generated.Add(g);
             LayeringChanged();
+        }
+        if (state is null)
+        {
+            if (entry is not null) _cssAnimations.Remove(g);
+        }
+        else if (entry is null) _cssAnimations[g] = new AnimationEntry(state) { WakeAt = _animationTime };
+        else
+        {
+            entry.State = state;
+            entry.WakeAt = _animationTime;
         }
         g._root = e._root;
         var gb = RenderBox.Get(g);
@@ -180,6 +209,13 @@ public sealed partial class RenderPipeline
             g.Text = text;
             g.LayoutDirty = true;
         }
+        ApplyGeneratedStyle(g, old, ps);
+    }
+
+    /// <summary>应用伪元素的最终计算样式，并把差异转成原始元素上的布局 / 绘制失效（伪元素不走普通元素的脏标记遍历）。</summary>
+    void ApplyGeneratedStyle(GeneratedContentElement g, ComputedStyle? old, ComputedStyle ps)
+    {
+        var gb = RenderBox.Get(g);
         if (!ReferenceEquals(old, ps))
         {
             gb.Style = ps;
@@ -193,21 +229,30 @@ public sealed partial class RenderPipeline
                 g.PaintDirty = true;
             if (AffectsLayering(old, ps)) LayeringChanged();
         }
-        if (g.LayoutDirty || g.PaintDirty)
+        if (!g.LayoutDirty && !g.PaintDirty) return;
+        // 原始元素经布局阶段同步伪元素（容器：布局子节点；段落：重建段落）
+        g.Originating.MarkDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
+        if (gb.HasBox)
         {
-            // 原始元素经布局阶段同步伪元素（容器：布局子节点；段落：重建段落）
-            e.MarkDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
-            if (gb.HasBox)
-            {
-                DamageBox(gb);
-                InvalidateCache(gb);
-            }
+            DamageBox(gb);
+            InvalidateCache(gb);
         }
+    }
+
+    /// <summary>伪元素不再生成（content/display 或原始元素隐藏）时取消其动画与过渡；事件派发给原始元素，事件的 pseudoElement 仍指示伪元素。</summary>
+    void CancelGeneratedAnimation(GeneratedContentElement g, Element eventTarget)
+    {
+        if (!_cssAnimations.TryGetValue(g, out var entry)) return;
+        _animationEventScratch.Clear();
+        Animator.Cancel(entry.State, _animationTime, _animationEventScratch);
+        QueueAnimationEvents(eventTarget);
+        _cssAnimations.Remove(g);
     }
 
     void RemoveGenerated(Element e, GeneratedContentElement g)
     {
         _generated.Remove(g);
+        _cssAnimations.Remove(g);
         g.BackgroundImages?.Release();
         if (g.UsesCounters || HasCounterOps(g.Render?.Style)) _countersDirty = true;
         if (g.Render is { } gb)
@@ -462,6 +507,7 @@ public sealed partial class RenderPipeline
         {
             _generated.Remove(g);
             _markers.Remove(g);
+            _cssAnimations.Remove(g);
             g._root = null;
             g.BackgroundImages?.Release();
             g.ListImage?.Release();

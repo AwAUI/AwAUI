@@ -498,7 +498,7 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurfac
 
     /// <summary>
     /// 把当前文本输入客户端的选项作为提示同步给隐藏的代理文本框：
-    /// <see cref="TextInputOptions.LocaleHints"/> 首项 → <c>lang</c>，<see cref="TextInputOptions.ContentType"/> / 多行 → <c>inputmode</c>，
+    /// <see cref="TextInputOptions.LocaleHints"/> 首项 → <c>lang</c>，<see cref="TextInputOptions.InputMode"/>（缺省按内容类型 / 多行推导）→ <c>inputmode</c>，
     /// <see cref="TextInputOptions.ReturnKeyType"/> → <c>enterkeyhint</c>。其余选项（自动更正、建议、敏感内容）桌面浏览器无法表达，只作为提示。
     /// </summary>
     void ApplyTextInputOptions()
@@ -507,43 +507,13 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurfac
         if (_textInput.Client is { } client)
         {
             var options = client.Options;
-            BrowserTextInputHints.SetTextInputOptions(Handle, FirstLocaleHint(options.LocaleHints), InputModeFor(options), EnterKeyHintFor(options));
+            BrowserTextInputHints.SetTextInputOptions(Handle, TextInputHintsMapping.FirstLocaleHint(options.LocaleHints), TextInputHintsMapping.InputModeFor(options), TextInputHintsMapping.EnterKeyHintFor(options));
         }
         else
         {
             BrowserTextInputHints.SetTextInputOptions(Handle, null, "text", null);
         }
     }
-
-    static string? FirstLocaleHint(IReadOnlyList<string>? hints) =>
-        hints is { Count: > 0 } && !string.IsNullOrWhiteSpace(hints[0]) ? hints[0] : null;
-
-    static string InputModeFor(in TextInputOptions options)
-    {
-        // 多行输入总是用 text（软键盘回车插入换行）；单行按内容类型选择键盘布局
-        if (options.Multiline) return "text";
-        return options.ContentType switch
-        {
-            TextInputContentType.Number => "numeric",
-            TextInputContentType.Email => "email",
-            TextInputContentType.Url => "url",
-            TextInputContentType.Search => "search",
-            TextInputContentType.Phone => "tel",
-            // 密码与普通文本都没有专用的 inputmode：浏览器不会把 textarea 当成密码框
-            _ => "text",
-        };
-    }
-
-    static string? EnterKeyHintFor(in TextInputOptions options) => options.ReturnKeyType switch
-    {
-        TextInputReturnKeyType.Done => "done",
-        TextInputReturnKeyType.Go => "go",
-        TextInputReturnKeyType.Next => "next",
-        TextInputReturnKeyType.Return => "enter",
-        TextInputReturnKeyType.Search => "search",
-        TextInputReturnKeyType.Send => "send",
-        _ => null, // Default：不设置，由浏览器决定
-    };
 
     internal void HandleFocus(bool focused)
     {

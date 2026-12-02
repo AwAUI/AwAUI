@@ -421,6 +421,19 @@ internal sealed class AndroidTextInput : TextInputMethod
             TextInputContentType.Phone => InputTypes.ClassPhone,
             _ => InputTypes.ClassText,
         };
+        if (options.InputMode != TextInputMode.Default)
+        {
+            inputType = options.InputMode switch
+            {
+                TextInputMode.None => (InputTypes)0,
+                TextInputMode.Decimal => InputTypes.ClassNumber | InputTypes.NumberFlagDecimal,
+                TextInputMode.Numeric => InputTypes.ClassNumber,
+                TextInputMode.Tel => InputTypes.ClassPhone,
+                TextInputMode.Email => InputTypes.ClassText | InputTypes.TextVariationEmailAddress,
+                TextInputMode.Url => InputTypes.ClassText | InputTypes.TextVariationUri,
+                _ => InputTypes.ClassText,
+            };
+        }
 
         if (options.Multiline) inputType |= InputTypes.TextFlagMultiLine;
         if (options.IsPassword || options.IsSensitive || !options.ShowSuggestions)
@@ -442,6 +455,7 @@ internal sealed class AndroidTextInput : TextInputMethod
             TextInputReturnKeyType.Done => ImeAction.Done,
             TextInputReturnKeyType.Go => ImeAction.Go,
             TextInputReturnKeyType.Next => ImeAction.Next,
+            TextInputReturnKeyType.Previous => ImeAction.Previous,
             TextInputReturnKeyType.Search => ImeAction.Search,
             TextInputReturnKeyType.Send => ImeAction.Send,
             _ => ImeAction.None,

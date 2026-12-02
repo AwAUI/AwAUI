@@ -62,12 +62,10 @@ public sealed class AwAuiLanguageService
         new("@typeparam", "typeparam $0", "Declare generic type parameter", "Adds a generic type parameter to the component class."),
         new("@attribute", "attribute [$0]", "Apply C# attribute", "Applies a C# attribute to the generated component class."),
         new("@if", "if ($1)\n{\n\t$0\n}", "Conditional markup block", "Conditionally renders markup based on a C# boolean expression."),
-        new("@else", "else\n{\n\t$0\n}", "Else branch", "Fallback branch following an `@if` block."),
         new("@foreach", "foreach (var ${1:item} in ${2:items})\n{\n\t$0\n}", "Foreach loop block", "Iterates over a collection and renders child markup for each item."),
         new("@for", "for (var ${1:i} = 0; ${1:i} < ${2:count}; ${1:i}++)\n{\n\t$0\n}", "For loop block", "Loops a fixed number of times and renders child markup."),
         new("@while", "while ($1)\n{\n\t$0\n}", "While loop block", "Repeats markup while a C# condition holds."),
         new("@switch", "switch ($1)\n{\n\tcase $2:\n\t\t$0\n\t\tbreak;\n}", "Switch statement block", "Branches markup rendering across C# `case` patterns."),
-        new("@try", "try\n{\n\t$0\n}\ncatch (Exception ex)\n{\n}", "Try/catch block", "Wraps markup rendering in a C# `try`/`catch` block."),
     };
 
     static readonly ElementInfo[] BuiltInElements =
@@ -102,11 +100,24 @@ public sealed class AwAuiLanguageService
         ("@attributes", "Splat unmatched attributes dictionary", "attributes=\"$0\""),
     };
 
+    // 与标记编译器的运行时事件表一致：这里列出的名字在内建元素上能实际生成处理器。
     static readonly string[] CommonEvents =
     {
-        "click", "dblclick", "pointerdown", "pointerup", "pointermove", "pointerenter", "pointerleave",
-        "keydown", "keyup", "input", "change", "submit", "focus", "blur", "wheel", "scroll",
+        "click", "pointerdown", "pointerup", "pointermove", "pointerenter", "pointerleave", "pointercancel",
+        "keydown", "keyup", "focus", "blur", "focusin", "focusout", "wheel", "scroll",
+        "tap", "doubletap", "longpress", "pan", "pinch", "rotate", "swipe", "edgeswipe",
     };
+
+    static readonly string[] TextInputEvents = { "input", "change", "submit" };
+
+    static bool IsRuntimeEventName(string eventName)
+    {
+        foreach (string evt in CommonEvents)
+            if (string.Equals(evt, eventName, StringComparison.Ordinal)) return true;
+        foreach (string evt in TextInputEvents)
+            if (string.Equals(evt, eventName, StringComparison.Ordinal)) return true;
+        return false;
+    }
 
     static readonly (string Utility, string Detail)[] TailwindUtilities =
     {
@@ -233,7 +244,7 @@ public sealed class AwAuiLanguageService
 
             if (linePrefix.EndsWith("@", StringComparison.Ordinal) || EndsWithPartialDirectiveAttribute(linePrefix))
             {
-                return GetAttributeDirectiveCompletions();
+                return GetAttributeDirectiveCompletions(tagName);
             }
 
             return GetTagAttributeCompletions(tagName);
@@ -295,7 +306,7 @@ public sealed class AwAuiLanguageService
                 if (word.StartsWith("@on", StringComparison.Ordinal) && word.Length > 3)
                 {
                     string evt = word.Substring(3);
-                    if (IntrinsicElements.IsKnownEvent(evt))
+                    if (IsRuntimeEventName(evt))
                     {
                         return new LspHover($"**{word}** — Event handler attribute for `{evt}`.",
                             SpanToRange(source, new TextSpan(start, end - start)));
@@ -466,9 +477,10 @@ public sealed class AwAuiLanguageService
         return items;
     }
 
-    static IReadOnlyList<LspCompletionItem> GetAttributeDirectiveCompletions()
+    static IReadOnlyList<LspCompletionItem> GetAttributeDirectiveCompletions(string? tagName)
     {
-        var items = new List<LspCompletionItem>(DirectiveAttributes.Length + CommonEvents.Length);
+        bool textInput = tagName is "input" or "textarea";
+        var items = new List<LspCompletionItem>(DirectiveAttributes.Length + CommonEvents.Length + (textInput ? TextInputEvents.Length : 0));
         foreach (var d in DirectiveAttributes)
         {
             items.Add(new LspCompletionItem(d.Label, CompletionItemKind.Keyword, d.Detail, d.InsertText, InsertTextFormat.Snippet));
@@ -476,6 +488,13 @@ public sealed class AwAuiLanguageService
         foreach (string evt in CommonEvents)
         {
             items.Add(new LspCompletionItem($"@on{evt}", CompletionItemKind.Method, $"Event handler for {evt}", $"on{evt}=\"$0\"", InsertTextFormat.Snippet));
+        }
+        if (textInput)
+        {
+            foreach (string evt in TextInputEvents)
+            {
+                items.Add(new LspCompletionItem($"@on{evt}", CompletionItemKind.Method, $"Event handler for {evt}", $"on{evt}=\"$0\"", InsertTextFormat.Snippet));
+            }
         }
         return items;
     }
@@ -513,6 +532,13 @@ public sealed class AwAuiLanguageService
         foreach (string evt in CommonEvents)
         {
             items.Add(new LspCompletionItem($"@on{evt}", CompletionItemKind.Method, $"Event handler for {evt}", $"@on{evt}=\"$0\"", InsertTextFormat.Snippet));
+        }
+        if (tagName is "input" or "textarea")
+        {
+            foreach (string evt in TextInputEvents)
+            {
+                items.Add(new LspCompletionItem($"@on{evt}", CompletionItemKind.Method, $"Event handler for {evt}", $"@on{evt}=\"$0\"", InsertTextFormat.Snippet));
+            }
         }
 
         return items;

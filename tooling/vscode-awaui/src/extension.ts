@@ -5,6 +5,7 @@ interface DirectiveItem {
     label: string;
     insertText: string;
     detail: string;
+    textInputOnly?: boolean;
 }
 
 const DIRECTIVES: DirectiveItem[] = [
@@ -15,21 +16,17 @@ const DIRECTIVES: DirectiveItem[] = [
     { label: '@implements', insertText: 'implements $0', detail: 'Implement interface' },
     { label: '@typeparam', insertText: 'typeparam $0', detail: 'Declare generic type parameter' },
     { label: '@attribute', insertText: 'attribute [$0]', detail: 'Apply C# attribute to generated class' },
-    { label: '@inject', insertText: 'inject $0', detail: 'Inject service' },
-    { label: '@page', insertText: 'page "$0"', detail: 'Specify route template' },
     { label: '@if', insertText: 'if ($1)\n{\n\t$0\n}', detail: 'Conditional markup block' },
-    { label: '@else', insertText: 'else\n{\n\t$0\n}', detail: 'Else branch' },
     { label: '@foreach', insertText: 'foreach (var ${1:item} in ${2:items})\n{\n\t$0\n}', detail: 'Foreach loop block' },
     { label: '@for', insertText: 'for (var ${1:i} = 0; ${1:i} < ${2:count}; ${1:i}++)\n{\n\t$0\n}', detail: 'For loop block' },
     { label: '@while', insertText: 'while ($1)\n{\n\t$0\n}', detail: 'While loop block' },
     { label: '@switch', insertText: 'switch ($1)\n{\n\tcase $2:\n\t\t$0\n\t\tbreak;\n}', detail: 'Switch statement block' },
-    { label: '@try', insertText: 'try\n{\n\t$0\n}\ncatch (Exception ex)\n{\n}', detail: 'Try/catch block' },
     { label: '@bind', insertText: 'bind="$0"', detail: 'Two-way state binding' },
     { label: '@bind-', insertText: 'bind-${1:Value}="$0"', detail: 'Named property two-way binding' },
     { label: '@onclick', insertText: 'onclick="$0"', detail: 'Pointer click event handler' },
-    { label: '@onsubmit', insertText: 'onsubmit="$0"', detail: 'Submit event handler' },
-    { label: '@oninput', insertText: 'oninput="$0"', detail: 'Input change event handler' },
-    { label: '@onchange', insertText: 'onchange="$0"', detail: 'Change event handler' },
+    { label: '@onsubmit', insertText: 'onsubmit="$0"', detail: 'Submit event handler', textInputOnly: true },
+    { label: '@oninput', insertText: 'oninput="$0"', detail: 'Input change event handler', textInputOnly: true },
+    { label: '@onchange', insertText: 'onchange="$0"', detail: 'Change event handler', textInputOnly: true },
     { label: '@ref', insertText: 'ref="$0"', detail: 'Capture element or component reference' },
     { label: '@key', insertText: 'key="$0"', detail: 'Reconciliation key for list items' },
     { label: '@attributes', insertText: 'attributes="$0"', detail: 'Splat unmatched attributes dictionary' },
@@ -405,6 +402,19 @@ function isInsideOpenTag(linePrefix: string): boolean {
     return lastOpen > lastClose;
 }
 
+function openTagName(linePrefix: string): string | undefined {
+    if (!isInsideOpenTag(linePrefix)) {
+        return undefined;
+    }
+    const afterOpen = linePrefix.slice(linePrefix.lastIndexOf('<') + 1);
+    const match = /^([A-Za-z][A-Za-z0-9_.-]*)/.exec(afterOpen);
+    return match?.[1];
+}
+
+function isTextInputTag(tagName: string | undefined): boolean {
+    return tagName === 'input' || tagName === 'textarea';
+}
+
 function provideFallbackCompletions(
     document: vscode.TextDocument,
     position: vscode.Position
@@ -413,7 +423,11 @@ function provideFallbackCompletions(
     const items: vscode.CompletionItem[] = [];
 
     if (linePrefix.endsWith('@') || /@[a-zA-Z-]*$/.test(linePrefix)) {
+        const tagName = openTagName(linePrefix);
         for (const directive of DIRECTIVES) {
+            if (directive.textInputOnly && !isTextInputTag(tagName)) {
+                continue;
+            }
             const item = new vscode.CompletionItem(
                 directive.label,
                 vscode.CompletionItemKind.Keyword

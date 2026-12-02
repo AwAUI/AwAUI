@@ -41,10 +41,42 @@ public sealed class InputElement : Element
 
     public string? InputType { get; private set; }
 
+    /// <summary>软键盘布局提示（HTML <c>inputmode</c> 的文本形式）。</summary>
+    public string? InputMode { get; private set; }
+
+    /// <summary>软键盘回车键提示（HTML <c>enterkeyhint</c> 的文本形式）。</summary>
+    public string? EnterKeyHint { get; private set; }
+
+    /// <summary>自动更正提示（HTML <c>autocorrect</c> 的文本形式；<c>off</c> / <c>false</c> 为关闭）。</summary>
+    public string? AutoCorrect { get; private set; }
+
+    /// <summary>自动大写提示（HTML <c>autocapitalize</c> 的文本形式）。</summary>
+    public string? AutoCapitalize { get; private set; }
+
+    /// <summary>是否向平台请求拼写建议 / 候选（提示；密码与敏感内容总是关闭）。</summary>
+    public bool ShowSuggestions { get; private set; } = true;
+
+    /// <summary>敏感内容提示：平台不应记录输入，也不显示建议或候选。</summary>
+    public bool IsSensitive { get; private set; }
+
     public bool ReadOnly { get; private set; }
 
     /// <summary>是否为密码框（<c>type="password"</c>）：显示为圆点、关闭输入法组合、不能复制。</summary>
     public bool IsPassword => !IsMultiline && string.Equals(InputType, "password", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>最近的有效 <c>lang</c>（自身或祖先；作为输入法语言提示）。</summary>
+    internal string? EffectiveLanguage
+    {
+        get
+        {
+            for (Element? e = this; e is not null; e = e.Parent)
+            {
+                var lang = e.GetAttribute("lang");
+                if (!string.IsNullOrWhiteSpace(lang)) return lang;
+            }
+            return null;
+        }
+    }
 
     /// <summary>选区起点（≤ <see cref="SelectionEnd"/>，<see cref="Value"/> 中的下标）。</summary>
     public int SelectionStart => Math.Min(_anchor, _focus);
@@ -132,6 +164,10 @@ public sealed class InputElement : Element
         "value" => _value,
         "placeholder" => Placeholder,
         "type" => IsMultiline ? null : InputType ?? "text",
+        "inputmode" => InputMode,
+        "enterkeyhint" => EnterKeyHint,
+        "autocorrect" => AutoCorrect,
+        "autocapitalize" => AutoCapitalize,
         "aria-multiline" when IsMultiline => "true",
         "disabled" => IsDisabled ? "" : null,
         "readonly" => ReadOnly ? "" : null,
@@ -226,6 +262,54 @@ public sealed class InputElement : Element
         InputType = type;
         // 类型影响显示（密码圆点）与输入法选项：重建段落，焦点所在时重新交给输入法桥
         PropertyChanged("type", ElementDirtyFlags.Style | ElementDirtyFlags.Layout | ElementDirtyFlags.Paint | ElementDirtyFlags.Semantics);
+        Root?.Input.OnTextInputOptionsChanged(this);
+    }
+
+    internal void SetInputMode(string? inputMode)
+    {
+        if (string.Equals(InputMode, inputMode, StringComparison.Ordinal)) return;
+        InputMode = inputMode;
+        InputOptionChanged("inputmode");
+    }
+
+    internal void SetEnterKeyHint(string? enterKeyHint)
+    {
+        if (string.Equals(EnterKeyHint, enterKeyHint, StringComparison.Ordinal)) return;
+        EnterKeyHint = enterKeyHint;
+        InputOptionChanged("enterkeyhint");
+    }
+
+    internal void SetAutoCorrect(string? autoCorrect)
+    {
+        if (string.Equals(AutoCorrect, autoCorrect, StringComparison.Ordinal)) return;
+        AutoCorrect = autoCorrect;
+        InputOptionChanged("autocorrect");
+    }
+
+    internal void SetAutoCapitalize(string? autoCapitalize)
+    {
+        if (string.Equals(AutoCapitalize, autoCapitalize, StringComparison.Ordinal)) return;
+        AutoCapitalize = autoCapitalize;
+        InputOptionChanged("autocapitalize");
+    }
+
+    internal void SetShowSuggestions(bool showSuggestions)
+    {
+        if (ShowSuggestions == showSuggestions) return;
+        ShowSuggestions = showSuggestions;
+        Root?.Input.OnTextInputOptionsChanged(this);
+    }
+
+    internal void SetIsSensitive(bool sensitive)
+    {
+        if (IsSensitive == sensitive) return;
+        IsSensitive = sensitive;
+        Root?.Input.OnTextInputOptionsChanged(this);
+    }
+
+    void InputOptionChanged(string name)
+    {
+        PropertyChanged(name, ElementDirtyFlags.Style | ElementDirtyFlags.Semantics);
         Root?.Input.OnTextInputOptionsChanged(this);
     }
 

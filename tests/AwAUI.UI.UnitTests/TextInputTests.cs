@@ -307,6 +307,82 @@ public class TextInputCompositionTests
         // 掩码按码点：插入点在第 3 个圆点之后
         Assert.Equal(f.CharX(3), f.Ime.LastCaretRect!.Value.X, 0.5f);
     }
+
+    [Fact]
+    public void Input_semantic_properties_reach_text_input_options()
+    {
+        var f = new TextInputFixture(_ => new Div
+        {
+            Attributes = { ["lang"] = "zh-CN" },
+            Children =
+            {
+                new Input
+                {
+                    Id = "in", InputType = "email", InputMode = "decimal", EnterKeyHint = "send",
+                    AutoCorrect = "off", AutoCapitalize = "words", ShowSuggestions = false, IsSensitive = true,
+                },
+            },
+        });
+        f.Focus();
+        var o = f.Ime.Client!.Options;
+        Assert.Equal(TextInputContentType.Email, o.ContentType);
+        Assert.Equal(TextInputMode.Decimal, o.InputMode);
+        Assert.Equal(TextInputReturnKeyType.Send, o.ReturnKeyType);
+        Assert.False(o.AutoCorrect);
+        Assert.Equal(TextInputAutoCapitalization.Words, o.AutoCapitalization);
+        Assert.False(o.ShowSuggestions);
+        Assert.True(o.IsSensitive);
+        Assert.Equal(new[] { "zh-CN" }, o.LocaleHints);
+        var input = f.Input();
+        Assert.Equal("decimal", input.GetAttribute("inputmode"));
+        Assert.Equal("send", input.GetAttribute("enterkeyhint"));
+    }
+
+
+    [Fact]
+    public void Inherited_language_change_reconfigures_platform_text_input()
+    {
+        var lang = new State<string>("en");
+        var f = new TextInputFixture(_ => new Div
+        {
+            Attributes = { ["lang"] = lang.Value },
+            Children = { new Input { Id = "in" } },
+        });
+        f.Focus();
+        Assert.Equal(new[] { "en" }, f.Ime.Client!.Options.LocaleHints);
+        int before = f.Ime.ClientChangedCount;
+
+        lang.Value = "ja";
+        f.Frame();
+
+        Assert.True(f.Ime.ClientChangedCount > before);
+        Assert.Equal(new[] { "ja" }, f.Ime.Client!.Options.LocaleHints);
+
+        // 运行时属性覆盖优先于节点属性，也不经过输入框的 setter；同样由逐帧比较接入平台。
+        f.Input().SetAttributeOverride("inputmode", "numeric");
+        before = f.Ime.ClientChangedCount;
+        f.Frame();
+        Assert.True(f.Ime.ClientChangedCount > before);
+        Assert.Equal(TextInputMode.Numeric, f.Ime.Client!.Options.InputMode);
+    }
+
+    [Fact]
+    public void Invalid_or_missing_input_semantics_fall_back_to_platform_defaults()
+    {
+        var f = new TextInputFixture(_ => new Input
+        {
+            Id = "in", InputType = "password", InputMode = "unknown", EnterKeyHint = "bogus",
+            AutoCorrect = "on", AutoCapitalize = "off",
+        });
+        f.Focus();
+        var o = f.Ime.Client!.Options;
+        Assert.True(o.IsPassword);
+        Assert.False(o.AutoCorrect); // 密码框总是关闭自动更正
+        Assert.Equal(TextInputMode.Default, o.InputMode);
+        Assert.Equal(TextInputReturnKeyType.Default, o.ReturnKeyType);
+        Assert.Equal(TextInputAutoCapitalization.None, o.AutoCapitalization);
+        Assert.Null(o.LocaleHints);
+    }
 }
 
 [Collection(nameof(ShortcutConventionsCollection))]

@@ -32,9 +32,54 @@ internal sealed class InputTextClient : ITextInputClient
                 "tel" => TextInputContentType.Phone,
                 _ => TextInputContentType.Text,
             };
-            return new TextInputOptions(_element.IsMultiline ? TextInputContentType.Text : type, multiline: _element.IsMultiline);
+            var lang = _element.EffectiveLanguage;
+            return new TextInputOptions(_element.IsMultiline ? TextInputContentType.Text : type, multiline: _element.IsMultiline,
+                autoCorrect: ParseAutoCorrect(_element.GetAttribute("autocorrect")))
+            {
+                InputMode = ParseInputMode(_element.GetAttribute("inputmode")),
+                ReturnKeyType = ParseReturnKeyType(_element.GetAttribute("enterkeyhint")),
+                AutoCapitalization = ParseAutoCapitalization(_element.GetAttribute("autocapitalize")),
+                IsSensitive = _element.IsSensitive,
+                ShowSuggestions = _element.ShowSuggestions,
+                LocaleHints = lang is null ? null : new[] { lang },
+            };
         }
     }
+
+    static TextInputMode ParseInputMode(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "none" => TextInputMode.None,
+        "text" => TextInputMode.Text,
+        "decimal" => TextInputMode.Decimal,
+        "numeric" => TextInputMode.Numeric,
+        "tel" => TextInputMode.Tel,
+        "search" => TextInputMode.Search,
+        "email" => TextInputMode.Email,
+        "url" => TextInputMode.Url,
+        _ => TextInputMode.Default,
+    };
+
+    static TextInputReturnKeyType ParseReturnKeyType(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "done" => TextInputReturnKeyType.Done,
+        "go" => TextInputReturnKeyType.Go,
+        "next" => TextInputReturnKeyType.Next,
+        "previous" => TextInputReturnKeyType.Previous,
+        "enter" => TextInputReturnKeyType.Return,
+        "search" => TextInputReturnKeyType.Search,
+        "send" => TextInputReturnKeyType.Send,
+        _ => TextInputReturnKeyType.Default,
+    };
+
+    static TextInputAutoCapitalization ParseAutoCapitalization(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "on" or "sentences" => TextInputAutoCapitalization.Sentences,
+        "words" => TextInputAutoCapitalization.Words,
+        "characters" => TextInputAutoCapitalization.Characters,
+        _ => TextInputAutoCapitalization.None,
+    };
+
+    static bool ParseAutoCorrect(string? value) => value?.Trim().ToLowerInvariant() is not ("off" or "false" or "no" or "0");
 
     public int Length => _element.Value.Length + _element.CompositionText.Length;
 

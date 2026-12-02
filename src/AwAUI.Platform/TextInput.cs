@@ -58,12 +58,27 @@ public enum TextInputReturnKeyType : byte
     Done,
     Go,
     Next,
+    Previous,
 
     /// <summary>换行（HTML 的 <c>enterkeyhint="enter"</c>）。</summary>
     Return,
 
     Search,
     Send,
+}
+
+/// <summary>软键盘布局（提示，桌面后端忽略）。与 HTML 的 <c>inputmode</c> 对应；<see cref="Default"/> 表示按 <see cref="TextInputOptions.ContentType"/> 推导。</summary>
+public enum TextInputMode : byte
+{
+    Default,
+    None,
+    Text,
+    Decimal,
+    Numeric,
+    Tel,
+    Search,
+    Email,
+    Url,
 }
 
 /// <summary>自动大写策略（提示，桌面后端忽略）。与 HTML 的 <c>autocapitalize</c> 对应。</summary>
@@ -100,6 +115,9 @@ public readonly struct TextInputOptions : IEquatable<TextInputOptions>
     /// <summary>密码框：平台应关闭输入法组合（只接受直接输入的字符），不显示候选。</summary>
     public bool IsPassword => ContentType == TextInputContentType.Password;
 
+    /// <summary>软键盘布局（提示）；<see cref="TextInputMode.Default"/> 时平台按 <see cref="ContentType"/> 推导。</summary>
+    public TextInputMode InputMode { get; init; }
+
     /// <summary>软键盘回车键的样式（提示）。</summary>
     public TextInputReturnKeyType ReturnKeyType { get; init; }
 
@@ -117,7 +135,7 @@ public readonly struct TextInputOptions : IEquatable<TextInputOptions>
 
     public bool Equals(TextInputOptions o) =>
         ContentType == o.ContentType && Multiline == o.Multiline && AutoCorrect == o.AutoCorrect
-        && ReturnKeyType == o.ReturnKeyType && AutoCapitalization == o.AutoCapitalization
+        && InputMode == o.InputMode && ReturnKeyType == o.ReturnKeyType && AutoCapitalization == o.AutoCapitalization
         && IsSensitive == o.IsSensitive && ShowSuggestions == o.ShowSuggestions
         && LocaleHintsEqual(LocaleHints, o.LocaleHints);
 
@@ -126,6 +144,7 @@ public readonly struct TextInputOptions : IEquatable<TextInputOptions>
     public override int GetHashCode()
     {
         int h = HashCodeCompat.Combine((int)ContentType, (int)ReturnKeyType);
+        h = HashCodeCompat.Combine(h, (int)InputMode);
         h = HashCodeCompat.Combine(h, (int)AutoCapitalization);
         h = HashCodeCompat.Combine(h, (Multiline ? 1 : 0) | (AutoCorrect ? 2 : 0) | (IsSensitive ? 4 : 0) | (ShowSuggestions ? 8 : 0));
         if (LocaleHints is { } hints)
