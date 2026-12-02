@@ -12,7 +12,7 @@ internal static class Blender
 {
     const float ToFloat = 1 / 255f;
 
-    public static bool IsSupported(BlendMode mode) => mode is not (BlendMode.Hue or BlendMode.Saturation or BlendMode.Color or BlendMode.Luminosity);
+    public static bool IsSupported(BlendMode mode) => mode is >= BlendMode.SrcOver and <= BlendMode.Luminosity;
 
     /// <param name="dst">目标行中从第一个像素开始的字节（每像素 4 字节）。</param>
     public static void BlendRow(Span<byte> dst, bool bgra, ReadOnlySpan<Vector4> src, ReadOnlySpan<float> coverage, BlendMode mode)
@@ -65,15 +65,80 @@ internal static class Blender
             case BlendMode.SrcOver: return s + d * (1 - s.W);
         }
 
-        // 可分离混合（W3C Compositing 1）：co = cs(1-ab) + cb(1-as) + as·ab·B(Cs, Cb)
         float sa = s.W, da = d.W;
         float ao = sa + da - sa * da;
+        if (mode is >= BlendMode.Hue)
+        {
+            // 非可分离混合（W3C Compositing 1）：B 同时作用于三个非预乘颜色通道，再按同一公式回到预乘输出。
+            var cs = new Vector3(sa > 0 ? s.X / sa : 0, sa > 0 ? s.Y / sa : 0, sa > 0 ? s.Z / sa : 0);
+            var cb = new Vector3(da > 0 ? d.X / da : 0, da > 0 ? d.Y / da : 0, da > 0 ? d.Z / da : 0);
+            var b = NonSeparable(cs, cb, mode);
+            return new Vector4(
+                s.X * (1 - da) + d.X * (1 - sa) + sa * da * b.X,
+                s.Y * (1 - da) + d.Y * (1 - sa) + sa * da * b.Y,
+                s.Z * (1 - da) + d.Z * (1 - sa) + sa * da * b.Z,
+                ao);
+        }
+
+        // 可分离混合（W3C Compositing 1）：co = cs(1-ab) + cb(1-as) + as·ab·B(Cs, Cb)
         return new Vector4(
             Channel(s.X, d.X, sa, da, mode),
             Channel(s.Y, d.Y, sa, da, mode),
             Channel(s.Z, d.Z, sa, da, mode),
             ao);
     }
+
+    // ---------------------------------------------------------------- 非可分离混合（W3C Compositing 1 §4.3.2）
+
+    static Vector3 NonSeparable(Vector3 cs, Vector3 cb, BlendMode mode) => mode switch
+    {
+        BlendMode.Hue => SetLuminosity(SetSaturation(cs, Saturation(cb)), Luminosity(cb)),
+        BlendMode.Saturation => SetLuminosity(SetSaturation(cb, Saturation(cs)), Luminosity(cb)),
+        BlendMode.Color => SetLuminosity(cs, Luminosity(cb)),
+        BlendMode.Luminosity => SetLuminosity(cb, Luminosity(cs)),
+        _ => cs,
+    };
+
+    static float Luminosity(Vector3 c) => 0.3f * c.X + 0.59f * c.Y + 0.11f * c.Z;
+
+    static float Saturation(Vector3 c) => Max(c) - Min(c);
+
+    static Vector3 SetLuminosity(Vector3 c, float l)
+    {
+        float d = l - Luminosity(c);
+        return ClipColor(c + new Vector3(d));
+    }
+
+    static Vector3 ClipColor(Vector3 c)
+    {
+        float l = Luminosity(c);
+        float n = Min(c), x = Max(c);
+        if (n < 0)
+        {
+            float k = l / (l - n);
+            c = new Vector3(l) + (c - new Vector3(l)) * k;
+        }
+        if (x > 1)
+        {
+            float k = (1 - l) / (x - l);
+            c = new Vector3(l) + (c - new Vector3(l)) * k;
+        }
+        return c;
+    }
+
+    static Vector3 SetSaturation(Vector3 c, float s)
+    {
+        float n = Min(c), x = Max(c);
+        if (!(x > n)) return Vector3.Zero;
+        float k = s / (x - n);
+        return new Vector3(
+            c.X == n ? 0 : c.X == x ? s : (c.X - n) * k,
+            c.Y == n ? 0 : c.Y == x ? s : (c.Y - n) * k,
+            c.Z == n ? 0 : c.Z == x ? s : (c.Z - n) * k);
+    }
+
+    static float Min(Vector3 c) => MathF.Min(c.X, MathF.Min(c.Y, c.Z));
+    static float Max(Vector3 c) => MathF.Max(c.X, MathF.Max(c.Y, c.Z));
 
     static float Channel(float cs, float cb, float sa, float da, BlendMode mode)
     {
@@ -91,7 +156,7 @@ internal static class Blender
             BlendMode.SoftLight => SoftLight(Cs, Cb),
             BlendMode.Difference => MathF.Abs(Cs - Cb),
             BlendMode.Exclusion => Cs + Cb - 2 * Cs * Cb,
-            _ => Cs, // 不支持的非可分离模式按 Normal 处理（后端会上报降级）
+            _ => Cs, // 未知枚举值的防御分支；正常路径会先降级为 SrcOver
         };
         return cs * (1 - da) + cb * (1 - sa) + sa * da * b;
     }

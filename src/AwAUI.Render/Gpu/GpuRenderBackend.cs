@@ -19,7 +19,7 @@ namespace AwAUI.Render.Gpu;
 /// 线程模型：后端及其全部渲染目标只在一个线程上使用（渲染线程）。图集、字形缓存、路径掩码缓存与纹理池在渲染目标之间共享。
 /// 位图（DrawImage）上传为纹理，按（位图，内容版本）缓存，缩小用 CPU 构造的 mip 级别，与软件后端采样相同的纹素。
 /// 支持保留层（<see cref="BackendCapabilities.RetainedLayers"/>）：按 <see cref="LayerId"/> / 内容版本缓存离屏层纹理并按树序合成。
-/// 尚未实现：滤镜、彩色字形。
+/// 滤镜与背景滤镜经离屏纹理的多 pass 计划执行；COLR v0 分层字形与 sbix / CBDT 位图字形按各自颜色或位图绘制。
 /// </para>
 /// </summary>
 public sealed class GpuRenderBackend : RenderBackend
@@ -63,7 +63,8 @@ public sealed class GpuRenderBackend : RenderBackend
     public override string Name => "GPU (" + _device.Api + ")";
 
     public override BackendCapabilities Capabilities =>
-        BackendCapabilities.Gpu | BackendCapabilities.AdvancedBlendModes | BackendCapabilities.RetainedLayers;
+        BackendCapabilities.Gpu | BackendCapabilities.RetainedLayers | BackendCapabilities.BlurFilter |
+        BackendCapabilities.BackdropFilter | BackendCapabilities.ColorGlyphs | BackendCapabilities.AdvancedBlendModes;
 
     public GpuDevice Device => _device;
 

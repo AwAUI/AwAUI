@@ -400,11 +400,11 @@ public class HardeningTests
         dc.FillRect(new Rect(0, 0, 4, 4), C("#ff0000"));
         dc.PopLayer();
         dc.PopLayer();
-        dc.PushLayer(new LayerOptions(1f));                                     // 4：不支持的非可分离模式按 SrcOver 画
+        dc.PushLayer(new LayerOptions(1f));                                     // 4：非可分离模式也读取组内目标
         dc.FillRect(new Rect(0, 0, 4, 4), new Paint(C("#000000"), BlendMode.Hue));
         dc.PopLayer();
         var summary = LayerIsolation.Analyze(dc.Finish());
-        Assert.Equal(new[] { false, true, true, false, false }, summary.NeedsIsolation);
+        Assert.Equal(new[] { false, true, true, false, true }, summary.NeedsIsolation);
         Assert.False(summary.TopLevelReadsDestination);
     }
 }

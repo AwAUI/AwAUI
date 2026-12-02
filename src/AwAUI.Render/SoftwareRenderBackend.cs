@@ -15,7 +15,8 @@ public sealed class SoftwareRenderBackend : RenderBackend
     public override string Name => "Software";
 
     public override BackendCapabilities Capabilities =>
-        BackendCapabilities.RetainedLayers | BackendCapabilities.BlurFilter | BackendCapabilities.AdvancedBlendModes;
+        BackendCapabilities.RetainedLayers | BackendCapabilities.BlurFilter | BackendCapabilities.BackdropFilter |
+        BackendCapabilities.ColorGlyphs | BackendCapabilities.AdvancedBlendModes;
 
     public override RenderTarget CreateRenderTarget(NativeSurface surface)
     {

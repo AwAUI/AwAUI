@@ -167,7 +167,7 @@ public class BatchingTests
     [InlineData(BlendMode.DstIn, true)]
     [InlineData(BlendMode.Clear, true)]
     [InlineData(BlendMode.Multiply, true)]
-    [InlineData(BlendMode.Hue, false)]   // 不支持的非可分离模式按 SrcOver 画，不需要隔离
+    [InlineData(BlendMode.Hue, true)]    // 非可分离模式也读取目标，需要隔离
     public void Opaque_layer_is_isolated_only_when_its_content_reads_the_destination(BlendMode mode, bool isolated)
     {
         // 与软件后端相同（LayerIsolation）：组内读目标的绘制必须作用于组自己的表面

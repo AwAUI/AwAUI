@@ -274,6 +274,7 @@ public class SimdTierTests
     {
         BlendMode.SrcOver, BlendMode.SrcOver, BlendMode.SrcOver, BlendMode.SrcOver, BlendMode.Multiply, BlendMode.Screen,
         BlendMode.Plus, BlendMode.DstIn, BlendMode.DstOut, BlendMode.Src, BlendMode.Difference, BlendMode.SoftLight,
+        BlendMode.Hue, BlendMode.Saturation, BlendMode.Color, BlendMode.Luminosity,
     };
 
     static void RandomScene(Random r, DrawingContext dc, int width, int height)

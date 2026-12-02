@@ -15,7 +15,7 @@ public sealed class CompositorOptions
     /// <summary>视口附近额外预渲染的瓦片行数 / 列数（滚动方向会再加一份）。</summary>
     public int PreRenderTiles { get; set; } = 1;
 
-    /// <summary>每帧最多光栅化的瓦片数；用完时缺失的瓦片保持透明。</summary>
+    /// <summary>每帧最多光栅化的瓦片数；用完时缺失的瓦片先用整层内容的低分辨率占位，后续帧再逐步替换为精确瓦片。</summary>
     public int MaxTilesPerFrame { get; set; } = 64;
 
     /// <summary>是否对「远大于视口」的层内容启用瓦片。默认启用。</summary>
@@ -82,8 +82,8 @@ public sealed class CompositorFrameStats
 /// </para>
 /// <para>
 /// 瓦片的已知不完整之处（不要当作已支持）：瓦片只覆盖层自身内容，组位图仍按整层可见范围分配，所以瓦片不降低组位图的峰值内存；
-/// 每帧瓦片预算用完时缺失的瓦片保持透明（没有低分辨率占位，也不显式填背景色）；瓦片边界按设备像素对齐，非整数缩放或非像素对齐的
-/// 层边界下与整层光栅可能有不超过 1 的差异；瓦片之间不做滤镜 / 属性重采样。图层组本身没有做跨帧缓存。
+/// 瓦片边界按设备像素对齐，非整数缩放或非像素对齐的层边界下与整层光栅可能有不超过 1 的差异；瓦片之间不做滤镜 / 属性重采样。
+/// 图层组本身没有做跨帧缓存。每帧瓦片预算用完时，缺失区域先按整层内容的低分辨率位图做最近邻占位，避免滚动时出现透明洞。
 /// </para>
 /// <para>本类是单线程状态机：同一个实例只能在同一个线程上使用。</para>
 /// </summary>
@@ -126,6 +126,8 @@ public sealed class SoftwareCompositor : IDisposable
                 if (cache.Tiles is not null)
                     foreach (var tile in cache.Tiles.Values)
                         total += (long)tile.Target.Bitmap.Width * tile.Target.Bitmap.Height * 4;
+                if (cache.Placeholder is not null)
+                    total += (long)cache.Placeholder.Bitmap.Width * cache.Placeholder.Bitmap.Height * 4;
             }
             return total;
         }
@@ -330,6 +332,8 @@ public sealed class SoftwareCompositor : IDisposable
         public bool Tiled;
         public BitmapRenderTarget? Full;
         public Dictionary<long, TileRender>? Tiles;
+        /// <summary>整层内容的低分辨率近似，只用于填补本帧预算没能光栅化的瓦片。</summary>
+        public BitmapRenderTarget? Placeholder;
         public long LastUsedFrame;
     }
 
@@ -479,14 +483,18 @@ public sealed class SoftwareCompositor : IDisposable
             for (int tx = minTx; tx <= maxTx; tx++)
             {
                 var tile = GetOrRasterizeTile(cache, content, contentRect, deviceScale, pixelWidth, pixelHeight, tileSize, tx, ty);
+                var tileRect = TileLogicalRect(contentRect, deviceScale, tileSize, tx, ty, pixelWidth, pixelHeight);
                 if (tile is null)
                 {
-                    var expected = TileLogicalRect(contentRect, deviceScale, tileSize, tx, ty, pixelWidth, pixelHeight);
-                    if (expected.Intersects(contentVisible)) _tilesMissing++;
+                    if (tileRect.Intersects(contentVisible))
+                    {
+                        _tilesMissing++;
+                        DrawPlaceholder(cache, content, group, extent, contentRect, contentVisible, tileRect, scroll, deviceScale,
+                            pixelWidth, pixelHeight, tileSize);
+                    }
                     continue;
                 }
 
-                var tileRect = TileLogicalRect(contentRect, deviceScale, tileSize, tx, ty, pixelWidth, pixelHeight);
                 if (!tileRect.Intersects(contentVisible)) continue;
 
                 float dx = (float)((tile.OriginX - scroll.X - extent.X) * deviceScale);
@@ -531,6 +539,59 @@ public sealed class SoftwareCompositor : IDisposable
         _tilesRemaining--;
         _tilesRasterized++;
         return tile;
+    }
+
+    /// <summary>低分辨率占位：最长边不超过一个瓦片，且至多为原分辨率的四分之一；只在第一次遇到缺失瓦片时生成。</summary>
+    BitmapRenderTarget EnsurePlaceholder(
+        LayerCache cache,
+        DisplayList content,
+        Rect contentRect,
+        double scale,
+        int pixelWidth,
+        int pixelHeight,
+        int tileSize)
+    {
+        if (cache.Placeholder is not null) return cache.Placeholder;
+
+        double ratio = Math.Min(0.25, tileSize / (double)Math.Max(pixelWidth, pixelHeight));
+        double placeholderScale = scale * ratio;
+        int width = Math.Max(1, PixelLength(contentRect.Width * placeholderScale));
+        int height = Math.Max(1, PixelLength(contentRect.Height * placeholderScale));
+        var target = (BitmapRenderTarget)_backend.CreateOffscreenTarget(new PixelSize(width, height), placeholderScale);
+        target.Render(BuildTranslatedList(content, -contentRect.X, -contentRect.Y), new RenderOptions(Color.Transparent));
+        cache.Placeholder = target;
+        return target;
+    }
+
+    void DrawPlaceholder(
+        LayerCache cache,
+        DisplayList content,
+        Bitmap group,
+        Rect extent,
+        Rect contentRect,
+        Rect contentVisible,
+        Rect tileRect,
+        Point scroll,
+        double scale,
+        int pixelWidth,
+        int pixelHeight,
+        int tileSize)
+    {
+        var visible = tileRect.Intersect(contentVisible);
+        if (visible.IsEmpty) return;
+        var placeholder = EnsurePlaceholder(cache, content, contentRect, scale, pixelWidth, pixelHeight, tileSize);
+
+        int x0 = (int)Math.Round((visible.X - scroll.X - extent.X) * scale);
+        int y0 = (int)Math.Round((visible.Y - scroll.Y - extent.Y) * scale);
+        int x1 = (int)Math.Round((visible.Right - scroll.X - extent.X) * scale);
+        int y1 = (int)Math.Round((visible.Bottom - scroll.Y - extent.Y) * scale);
+        if (x1 <= x0 || y1 <= y0) return;
+
+        double ps = placeholder.Scale;
+        double sourceX = (scroll.X + extent.X + (x0 + 0.5) / scale - contentRect.X) * ps;
+        double sourceY = (scroll.Y + extent.Y + (y0 + 0.5) / scale - contentRect.Y) * ps;
+        BlitScaledNearest(group, placeholder.Bitmap, x0, y0, x1 - x0, y1 - y0,
+            sourceX, sourceY, ps / scale, ps / scale, 1f, null);
     }
 
     static Rect TileLogicalRect(Rect contentRect, double scale, int tileSize, int tx, int ty, int pixelWidth, int pixelHeight)
@@ -605,6 +666,8 @@ public sealed class SoftwareCompositor : IDisposable
     {
         cache.Full?.Dispose();
         cache.Full = null;
+        cache.Placeholder?.Dispose();
+        cache.Placeholder = null;
         if (cache.Tiles is not null)
         {
             foreach (var tile in cache.Tiles.Values) tile.Target.Dispose();
@@ -771,6 +834,56 @@ public sealed class SoftwareCompositor : IDisposable
     }
 
     // ---------------------------------------------------------------- 位块合成
+
+    /// <summary>最近邻缩放的预乘 SrcOver（只用于低分辨率瓦片占位；sourceX/Y 是第一个目标像素中心对应的源像素坐标）。</summary>
+    static void BlitScaledNearest(
+        Bitmap destination,
+        Bitmap source,
+        int destX,
+        int destY,
+        int destWidth,
+        int destHeight,
+        double sourceX,
+        double sourceY,
+        double stepX,
+        double stepY,
+        float opacity,
+        PixelRect? clip)
+    {
+        if (opacity <= 0 || destWidth <= 0 || destHeight <= 0 || source.Width <= 0 || source.Height <= 0) return;
+        if (opacity > 1) opacity = 1;
+
+        var area = new PixelRect(destX, destY, destWidth, destHeight)
+            .Intersect(new PixelRect(0, 0, destination.Width, destination.Height));
+        if (clip is { } bounds) area = area.Intersect(bounds);
+        if (area.IsEmpty) return;
+
+        int sourceRed = source.Format == PixelFormat.Bgra8888 ? 2 : 0;
+        int destinationRed = destination.Format == PixelFormat.Bgra8888 ? 2 : 0;
+        int width = area.Width;
+        var scaled = new byte[width * 4];
+
+        for (int y = area.Y; y < area.Bottom; y++)
+        {
+            double fy = sourceY + (y - destY) * stepY;
+            int sy = fy <= 0 ? 0 : fy >= source.Height ? source.Height - 1 : (int)Math.Floor(fy);
+            var sourceRow = source.GetRow(sy);
+            for (int x = 0; x < width; x++)
+            {
+                double fx = sourceX + (area.X - destX + x) * stepX;
+                int sx = fx <= 0 ? 0 : fx >= source.Width ? source.Width - 1 : (int)Math.Floor(fx);
+                int si = sx * 4, di = x * 4;
+                scaled[di] = sourceRow[si];
+                scaled[di + 1] = sourceRow[si + 1];
+                scaled[di + 2] = sourceRow[si + 2];
+                scaled[di + 3] = sourceRow[si + 3];
+            }
+            var to = destination.GetRow(y).Slice(area.X * 4, width * 4);
+            BlendRow(to, scaled, opacity, sourceRed, destinationRed);
+        }
+
+        destination.Invalidate();
+    }
 
     static void Blit(Bitmap destination, Bitmap source, int destX, int destY, float opacity, PixelRect? clip)
     {

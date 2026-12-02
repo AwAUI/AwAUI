@@ -63,7 +63,7 @@ internal static class LayerIsolation
         return summary;
     }
 
-    /// <summary>后端实际使用的混合模式：不支持的非可分离模式按 SrcOver 绘制（并另行上报降级）。</summary>
+    /// <summary>后端实际使用的混合模式是否读取目标：未定义枚举值会先降级为 SrcOver，因此不参与隔离判定。</summary>
     static bool ReadsDestination(BlendMode mode) => mode != BlendMode.SrcOver && Blender.IsSupported(mode);
 
     static Summary Scan(DisplayList list, int depth)

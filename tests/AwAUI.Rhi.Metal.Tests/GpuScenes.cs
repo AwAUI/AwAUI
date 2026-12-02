@@ -167,8 +167,11 @@ public static class GpuScenes
         dc.FillCircle(new Point(120, 80), 50, new Paint(C("#3f51b5"), BlendMode.ColorDodge));
         dc.DrawGlyphRun(TextScenes.Run("Blend + clip", 22), new Point(70, 90), new Paint(C("#ffffff"), BlendMode.Difference));
         dc.Restore();
-        // 不支持的混合模式按 SrcOver（两个后端一致地降级）
-        dc.FillRect(new Rect(220, 20, 60, 60), new Paint(C("#00bcd4"), BlendMode.Hue));
+        // 非可分离混合在软件与 GPU 后端都按 W3C 公式实现
+        dc.FillRect(new Rect(220, 20, 30, 30), new Paint(C("#00bcd4"), BlendMode.Hue));
+        dc.FillRect(new Rect(250, 20, 30, 30), new Paint(C("#ffeb3b"), BlendMode.Saturation));
+        dc.FillRect(new Rect(220, 50, 30, 30), new Paint(C("#8bc34a"), BlendMode.Color));
+        dc.FillRect(new Rect(250, 50, 30, 30), new Paint(C("#9c27b0"), BlendMode.Luminosity));
         // 读目标混合里重叠的实例（逐个拷贝）
         for (int i = 0; i < 5; i++)
             dc.FillRoundRect(new RoundRect(new Rect(200 + i * 12, 95 + i * 6, 40, 40), 8), new Paint(C("#e91e6380"), BlendMode.Darken));
