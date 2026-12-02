@@ -161,6 +161,7 @@ internal static unsafe class Xlib
     [DllImport(Lib, ExactSpelling = true)] public static extern int XSelectInput(IntPtr display, ulong window, long mask);
     [DllImport(Lib, ExactSpelling = true)] public static extern long XMaxRequestSize(IntPtr display);
     [DllImport(Lib, ExactSpelling = true)] public static extern long XExtendedMaxRequestSize(IntPtr display);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int XQueryExtension(IntPtr display, byte* extension_name, int* major_opcode_return, int* first_event_return, int* first_error_return);
 
     // ------------------------------------------------------------ 常量（X.h / Xlib.h / Xutil.h / Xatom.h / cursorfont.h）
 
@@ -168,7 +169,7 @@ internal static unsafe class Xlib
     public const int KeyPress = 2, KeyRelease = 3, ButtonPress = 4, ButtonRelease = 5, MotionNotify = 6,
         EnterNotify = 7, LeaveNotify = 8, FocusIn = 9, FocusOut = 10, Expose = 12, DestroyNotify = 17,
         UnmapNotify = 18, MapNotify = 19, ConfigureNotify = 22, PropertyNotify = 28, SelectionClear = 29, SelectionRequest = 30,
-        SelectionNotify = 31, ClientMessage = 33, MappingNotify = 34;
+        SelectionNotify = 31, ClientMessage = 33, MappingNotify = 34, GenericEvent = 35;
     public const int PropertyNewValue = 0, PropertyDelete = 1;
     public const uint InputOnly = 2;
 
@@ -241,6 +242,12 @@ internal static unsafe class Xlib
         var bytes = Z(name);
         fixed (byte* p = bytes) return XInternAtom(display, p, 0);
     }
+
+    [DllImport(Lib, ExactSpelling = true)]
+    public static extern int XGetEventData(IntPtr display, XGenericEventCookie* cookie);
+
+    [DllImport(Lib, ExactSpelling = true)]
+    public static extern void XFreeEventData(IntPtr display, XGenericEventCookie* cookie);
 }
 
 /// <summary>MIT-SHM 扩展（libXext）。库或扩展不可用时调用方回退到 XPutImage。</summary>

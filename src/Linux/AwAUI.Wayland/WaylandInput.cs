@@ -299,6 +299,9 @@ internal sealed unsafe class WaylandXkbState : IDisposable
         Modifiers = WaylandInput.MapModifiers(depressed, latched, locked, _shiftMask, _ctrlMask, _altMask, _metaMask, _altGrMask);
     }
 
+    public bool KeyRepeats(uint evdevKeycode) =>
+        _keymap != IntPtr.Zero && WaylandNative.xkb_keymap_key_repeats(_keymap, evdevKeycode + 8) != 0;
+
     public (string? logicalKey, string? utf8Text) TranslateKey(uint evdevKeycode)
     {
         if (_state == IntPtr.Zero) return (null, null);

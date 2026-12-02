@@ -36,6 +36,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     X11StorageProvider? _storageProvider;
     X11Launcher? _launcher;
     X11TrayIconProvider? _trayProvider;
+    X11Input2Devices? _input2Devices;
     readonly List<X11DragSource> _dragSources = new();
     readonly List<X11TrayIcon> _trayIcons = new();
     ulong _lastRawTime;
@@ -116,6 +117,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
             int supported = 0;
             DetectableAutoRepeat = XkbSetDetectableAutoRepeat(_display, 1, &supported) != 0 && supported != 0;
 
+            InitInput2();
             InitSharedMemory(displayName!);
             InitInputMethod();
             _preferences = new X11SettingsPreference(_display, Root, Scale);
@@ -169,6 +171,10 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     internal ulong Root { get; }
     internal X11Visual Visual { get; }
     internal bool DetectableAutoRepeat { get; }
+    internal bool Input2Available { get; private set; }
+    internal int Input2Opcode { get; private set; }
+    internal int Input2Minor { get; private set; }
+    internal X11Input2Devices? Input2Devices => _input2Devices;
     internal int ShmEventBase { get; private set; } = -1;
     internal ulong WmProtocols { get; }
     internal ulong WmDeleteWindow { get; }
@@ -359,6 +365,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         while (!_exit && _display != IntPtr.Zero && XPending(_display) > 0)
         {
             XNextEvent(_display, &ev);
+            if (HandleInput2Event(&ev)) continue;
             // 输入法可能吞掉事件（组合键、候选选择）；所有事件都要先交给它
             if (XFilterEvent(&ev, 0) != 0) continue;
             Dispatch(&ev);
@@ -415,6 +422,86 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         if (t < _lastServerTime && _lastServerTime - t > 0x80000000u) _serverTimeWraps++;
         _lastServerTime = t;
         return TimeSpan.FromTicks(((_serverTimeWraps << 32) + t) * TimeSpan.TicksPerMillisecond);
+    }
+
+    // ---------------------------------------------------------------- XInput2
+
+    void InitInput2()
+    {
+        Input2Available = false;
+        if (Environment.GetEnvironmentVariable("AWAUI_X11_XI2") == "0") return;
+        try
+        {
+            int opcode = 0, firstEvent = 0, firstError = 0;
+            var name = Z("XInputExtension");
+            fixed (byte* p = name)
+                if (XQueryExtension(_display, p, &opcode, &firstEvent, &firstError) == 0) return;
+            int major = 2, minor = 2;
+            if (Xi.XIQueryVersion(_display, &major, &minor) != 0 || major < 2) return;
+            Input2Opcode = opcode;
+            Input2Minor = minor;
+            _input2Devices = X11Input2Devices.Query(_display);
+            Input2Available = true;
+            SelectInput2HierarchyEvents();
+        }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
+    }
+
+    void SelectInput2HierarchyEvents()
+    {
+        byte* mask = stackalloc byte[2];
+        Xi.SetMask(mask, Xi.XIHierarchyChanged);
+        var eventMask = new Xi.XIEventMask { deviceid = Xi.XIAllDevices, mask_len = 2, mask = mask };
+        try { Xi.XISelectEvents(_display, Root, &eventMask, 1); }
+        catch (DllNotFoundException) { Input2Available = false; }
+        catch (EntryPointNotFoundException) { Input2Available = false; }
+    }
+
+    /// <summary>Select XI2 touch, pen/motion and button events for a newly created window. BadWindow/BadValue is non-fatal.</summary>
+    internal bool SelectInput2(ulong window)
+    {
+        if (!Input2Available) return false;
+        byte* mask = stackalloc byte[3];
+        Xi.SetMask(mask, Xi.XIButtonPress);
+        Xi.SetMask(mask, Xi.XIButtonRelease);
+        Xi.SetMask(mask, Xi.XIMotion);
+        if (Input2Minor >= 2)
+        {
+            Xi.SetMask(mask, Xi.XITouchBegin);
+            Xi.SetMask(mask, Xi.XITouchUpdate);
+            Xi.SetMask(mask, Xi.XITouchEnd);
+        }
+        var eventMask = new Xi.XIEventMask { deviceid = Xi.XIAllDevices, mask_len = 3, mask = mask };
+        try { return Xi.XISelectEvents(_display, window, &eventMask, 1) == 0; }
+        catch (DllNotFoundException) { Input2Available = false; }
+        catch (EntryPointNotFoundException) { Input2Available = false; }
+        return false;
+    }
+
+    bool HandleInput2Event(XEvent* ev)
+    {
+        if (!Input2Available || ev->type != GenericEvent || ev->xcookie.extension != Input2Opcode) return false;
+        if (XGetEventData(_display, &ev->xcookie) == 0) return true;
+        try
+        {
+            byte* data = (byte*)ev->xcookie.data;
+            if (data == null) return true;
+            if (ev->xcookie.evtype == Xi.XIHierarchyChanged)
+            {
+                _input2Devices = X11Input2Devices.Query(_display);
+                foreach (var trackedWindow in _windowsByHandle.Values) trackedWindow.ResetInput2DeviceState();
+                return true;
+            }
+            ulong window = *(ulong*)(data + 72); // XIDeviceEvent.event, LP64
+            if (_windowsByHandle.TryGetValue(window, out var w))
+                w.HandleInput2(ev->xcookie.evtype, data);
+        }
+        finally
+        {
+            XFreeEventData(_display, &ev->xcookie);
+        }
+        return true;
     }
 
     // ---------------------------------------------------------------- MIT-SHM

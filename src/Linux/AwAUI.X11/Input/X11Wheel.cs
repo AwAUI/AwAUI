@@ -8,9 +8,8 @@ namespace AwAUI.X11;
 /// 核心协议的滚轮：按钮 4 / 5 / 6 / 7 = 向上 / 向下 / 向左 / 向右一格（只有按下有意义）。X11 没有统一的「每格行数」系统设置，
 /// 按 <see cref="WheelDeltas.DefaultLinesPerNotch"/> 行换算（每格 100 逻辑像素，与 Win32 默认一致）。
 /// <para>
-/// XInput2 的平滑滚动（滚动类 valuator，触控板与高分辨率滚轮的连续增量）没有实现：需要 XI2 事件选择、设备层级与 valuator 增量的跟踪，
-/// 并在收到 XI2 滚动时屏蔽重复的核心按钮事件。目前触控板在 X11 上按「分格滚轮」处理（框架做平滑动画）。
-/// </para>
+/// XInput2 可用时，触控板与高分辨率滚轮的 XIScrollClass valuator 由 X11Window 的 XI2 路径换算成精确像素增量；
+/// 这里的核心按钮路径仍是普通鼠标滚轮与 XI2 不可用时的后备。
 /// </summary>
 internal static class X11Wheel
 {

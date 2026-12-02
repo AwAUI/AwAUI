@@ -133,6 +133,9 @@ internal static unsafe class WaylandNative
     [DllImport(XkbCommonLib, ExactSpelling = true)]
     public static extern int xkb_state_key_get_utf8(IntPtr state, uint key, byte* buffer, UIntPtr size);
 
+    [DllImport(XkbCommonLib, ExactSpelling = true)]
+    public static extern int xkb_keymap_key_repeats(IntPtr keymap, uint key);
+
     public const uint XKB_KEYMAP_FORMAT_TEXT_V1 = 1;
 
     // ---------------------------------------------------------------- libc
@@ -289,6 +292,21 @@ internal static unsafe class WaylandNative
 
     // wl_keyboard
     public const uint WL_KEYBOARD_RELEASE = 0;
+
+    // wl_touch
+    public const uint WL_TOUCH_RELEASE = 0;
+
+    // zwp_text_input_manager_v3 / zwp_text_input_v3 (protocol version 1)
+    public const uint ZWP_TEXT_INPUT_MANAGER_V3_DESTROY = 0;
+    public const uint ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT = 1;
+    public const uint ZWP_TEXT_INPUT_V3_DESTROY = 0;
+    public const uint ZWP_TEXT_INPUT_V3_ENABLE = 1;
+    public const uint ZWP_TEXT_INPUT_V3_DISABLE = 2;
+    public const uint ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT = 3;
+    public const uint ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE = 4;
+    public const uint ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE = 5;
+    public const uint ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE = 6;
+    public const uint ZWP_TEXT_INPUT_V3_COMMIT = 7;
 
     // wl_output
     public const uint WL_OUTPUT_RELEASE = 0;
@@ -514,6 +532,8 @@ internal static unsafe class WlProtocols
     public static readonly WlInterface* WpFractionalScaleV1;
     public static readonly WlInterface* WpViewporter;
     public static readonly WlInterface* WpViewport;
+    public static readonly WlInterface* ZwpTextInputManagerV3;
+    public static readonly WlInterface* ZwpTextInputV3;
 
     static WlProtocols()
     {
@@ -542,6 +562,8 @@ internal static unsafe class WlProtocols
         WpFractionalScaleV1 = AllocInterface("wp_fractional_scale_v1", 1);
         WpViewporter = AllocInterface("wp_viewporter", 1);
         WpViewport = AllocInterface("wp_viewport", 1);
+        ZwpTextInputManagerV3 = AllocInterface("zwp_text_input_manager_v3", 1);
+        ZwpTextInputV3 = AllocInterface("zwp_text_input_v3", 1);
 
         // Populate methods/events needed by libwayland-client for new_id & object signature verification.
         SetMethods(WlRegistry, ("bind", "usun", new[] { null, null, null, (WlInterface*)null }));
@@ -610,6 +632,36 @@ internal static unsafe class WlProtocols
             ("key", "uuuu", null),
             ("modifiers", "uuuuu", null),
             ("repeat_info", "ii", null));
+
+        SetMethods(WlTouch, ("release", "", null));
+        SetEvents(WlTouch,
+            ("down", "uuoiff", new[] { null, null, WlSurface, null, null, null }),
+            ("up", "uui", null),
+            ("motion", "uiff", null),
+            ("frame", "", null),
+            ("cancel", "", null),
+            ("shape", "iff", null),
+            ("orientation", "if", null));
+
+        SetMethods(ZwpTextInputManagerV3,
+            ("destroy", "", null),
+            ("get_text_input", "no", new[] { ZwpTextInputV3, WlSeat }));
+        SetMethods(ZwpTextInputV3,
+            ("destroy", "", null),
+            ("enable", "", null),
+            ("disable", "", null),
+            ("set_surrounding_text", "sii", null),
+            ("set_text_change_cause", "u", null),
+            ("set_content_type", "uu", null),
+            ("set_cursor_rectangle", "iiii", null),
+            ("commit", "", null));
+        SetEvents(ZwpTextInputV3,
+            ("enter", "o", new[] { WlSurface }),
+            ("leave", "o", new[] { WlSurface }),
+            ("preedit_string", "?sii", null),
+            ("commit_string", "?s", null),
+            ("delete_surrounding_text", "uu", null),
+            ("done", "u", null));
 
         SetMethods(WlOutput, ("release", "", null));
         SetEvents(WlOutput,

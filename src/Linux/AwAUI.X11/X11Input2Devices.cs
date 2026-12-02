@@ -1,0 +1,103 @@
+using System;
+using System.Collections.Generic;
+using AwAUI.X11.Interop;
+using static AwAUI.X11.Interop.Xlib;
+
+namespace AwAUI.X11;
+
+/// <summary>Runtime device-class information collected with XIQueryDevice. Layout offsets are LP64 XI2 structs.</summary>
+internal sealed unsafe class X11Input2Devices
+{
+    public struct DeviceInfo
+    {
+        public bool HasPressure;
+        public int PressureNumber;
+        public double PressureMin;
+        public double PressureMax;
+        public int VerticalScrollNumber;
+        public double VerticalScrollIncrement;
+        public int HorizontalScrollNumber;
+        public double HorizontalScrollIncrement;
+    }
+
+    readonly Dictionary<int, DeviceInfo> _devices = new();
+
+    public int Count => _devices.Count;
+
+    public bool TryGet(int deviceId, int sourceId, out DeviceInfo info)
+    {
+        if (sourceId != 0 && _devices.TryGetValue(sourceId, out info)) return true;
+        return _devices.TryGetValue(deviceId, out info);
+    }
+
+    public static X11Input2Devices Query(IntPtr display)
+    {
+        var result = new X11Input2Devices();
+        int count = 0;
+        IntPtr devices;
+        try { devices = Xi.XIQueryDevice(display, Xi.XIAllDevices, &count); }
+        catch (DllNotFoundException) { return result; }
+        catch (EntryPointNotFoundException) { return result; }
+        if (devices == IntPtr.Zero) return result;
+
+        ulong absPressure = InternAtom(display, "Abs Pressure");
+        ulong absMtPressure = InternAtom(display, "Abs MT Pressure");
+        try
+        {
+            byte* basePtr = (byte*)devices;
+            for (int i = 0; i < count; i++)
+            {
+                byte* d = basePtr + i * 40; // XIDeviceInfo, LP64
+                int deviceId = *(int*)d;
+                int use = *(int*)(d + 16);
+                int numClasses = *(int*)(d + 28);
+                IntPtr* classes = *(IntPtr**)(d + 32);
+                if (classes == null || numClasses <= 0 || numClasses > 256) continue;
+
+                var info = new DeviceInfo { PressureNumber = -1, VerticalScrollNumber = -1, HorizontalScrollNumber = -1 };
+                for (int c = 0; c < numClasses; c++)
+                {
+                    byte* cls = (byte*)classes[c];
+                    if (cls == null) continue;
+                    int type = *(int*)cls;
+                    int number = *(int*)(cls + 8);
+                    if (type == Xi.XIValuatorClass)
+                    {
+                        ulong label = *(ulong*)(cls + 16);
+                        if (label == absPressure || label == absMtPressure)
+                        {
+                            info.HasPressure = true;
+                            info.PressureNumber = number;
+                            info.PressureMin = *(double*)(cls + 24);
+                            info.PressureMax = *(double*)(cls + 32);
+                        }
+                    }
+                    else if (type == Xi.XIScrollClass)
+                    {
+                        int scrollType = *(int*)(cls + 12);
+                        double increment = *(double*)(cls + 16);
+                        if (scrollType == Xi.XIScrollTypeVertical)
+                        {
+                            info.VerticalScrollNumber = number;
+                            info.VerticalScrollIncrement = increment;
+                        }
+                        else if (scrollType == Xi.XIScrollTypeHorizontal)
+                        {
+                            info.HorizontalScrollNumber = number;
+                            info.HorizontalScrollIncrement = increment;
+                        }
+                    }
+                }
+                // Master devices merge classes of their slaves and can be useful fallback, but floating/slave
+                // pointers carry the authoritative valuator classes. Keep all devices; lookup prefers sourceid.
+                _ = use;
+                result._devices[deviceId] = info;
+            }
+        }
+        finally
+        {
+            Xi.XIFreeDeviceInfo(devices);
+        }
+        return result;
+    }
+}

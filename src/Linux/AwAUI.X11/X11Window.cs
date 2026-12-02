@@ -66,6 +66,9 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
     // 键盘
     readonly bool[] _keyDown = new bool[256];
+    readonly bool _useInput2;
+    readonly Dictionary<long, X11ScrollValuatorState> _input2Scroll = new();
+    readonly Dictionary<long, float> _input2Pressure = new();
 
     internal X11Window(X11Platform platform, WindowOptions options)
     {
@@ -140,6 +143,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         _window = XCreateWindow(_display, platform.Root, startX, startY, (uint)px.Width, (uint)px.Height, 0, visual.Depth, InputOutput,
             visual.Visual, CWBackPixmap | CWBorderPixel | CWBitGravity | CWEventMask | CWColormap, &attributes);
         if (_window == 0) throw new InvalidOperationException("XCreateWindow failed.");
+        _useInput2 = platform.SelectInput2(_window);
 
         ulong deleteWindow = platform.WmDeleteWindow;
         XSetWMProtocols(_display, _window, &deleteWindow, 1);
@@ -911,8 +915,192 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         return new Point((float)(x / s), (float)(y / s));
     }
 
+    // ---------------------------------------------------------------- XInput2
+
+    static ulong Input2Time(byte* e) => *(ulong*)(e + 40);
+    static int Input2Device(byte* e) => *(int*)(e + 48);
+    static int Input2Source(byte* e) => *(int*)(e + 52);
+    static int Input2Detail(byte* e) => *(int*)(e + 56);
+    static double Input2RootX(byte* e) => *(double*)(e + 88);
+    static double Input2RootY(byte* e) => *(double*)(e + 96);
+    static double Input2EventX(byte* e) => *(double*)(e + 104);
+    static double Input2EventY(byte* e) => *(double*)(e + 112);
+    static int Input2Flags(byte* e) => *(int*)(e + 120);
+
+    static uint Input2ModifierState(byte* e)
+    {
+        // XIModifierState at offset 168 is base/latched/locked/effective; effective is the core-style union.
+        return (uint)*(int*)(e + 180);
+    }
+
+    static bool TryGetInput2Valuator(byte* e, int number, out double value)
+    {
+        value = 0;
+        if (number < 0) return false;
+        int maskLen = *(int*)(e + 144);
+        byte* mask = *(byte**)(e + 152);
+        double* values = *(double**)(e + 160);
+        if (values == null) return false;
+        int index = X11Input2Logic.ValuatorValueIndex(mask, maskLen, number);
+        if (index < 0) return false;
+        value = values[index]; // XI2 values are dense: one double per set mask bit, in valuator order
+        return true;
+    }
+
+    Point Input2Position(byte* e)
+    {
+        double scale = RenderScale;
+        return new Point((float)(Input2EventX(e) / scale), (float)(Input2EventY(e) / scale));
+    }
+
+    float Input2Pressure(byte* e, X11Input2Devices.DeviceInfo device, bool pressed)
+    {
+        if (!device.HasPressure) return pressed ? 0.5f : 0f;
+        int id = Input2Source(e) != 0 ? Input2Source(e) : Input2Device(e);
+        long key = ((long)id << 32) | (uint)device.PressureNumber;
+        if (TryGetInput2Valuator(e, device.PressureNumber, out double raw))
+        {
+            float normalized = X11Input2Logic.NormalizePressure(raw, device.PressureMin, device.PressureMax, pressed);
+            _input2Pressure[key] = normalized;
+            return normalized;
+        }
+        // XI2 only includes changed/reported valuators in each event; pressure often stays unchanged during motion.
+        if (!pressed)
+        {
+            _input2Pressure.Remove(key);
+            return 0f;
+        }
+        if (_input2Pressure.TryGetValue(key, out float last)) return last;
+        return 0.5f;
+    }
+
+    internal void ResetInput2DeviceState()
+    {
+        _input2Scroll.Clear();
+        _input2Pressure.Clear();
+    }
+
+    internal void HandleInput2(int evtype, byte* e)
+    {
+        if (_closed) return;
+        if (evtype is Xi.XITouchBegin or Xi.XITouchUpdate or Xi.XITouchEnd)
+        {
+            OnInput2Touch(evtype, e);
+            return;
+        }
+        if ((Input2Flags(e) & Xi.XIPointerEmulated) != 0) return; // compatibility event synthesized from touch or scroll valuators
+        if (evtype == Xi.XIMotion) OnInput2Motion(e);
+        else if (evtype is Xi.XIButtonPress or Xi.XIButtonRelease) OnInput2Button(evtype == Xi.XIButtonPress, e);
+    }
+
+    void OnInput2Touch(int evtype, byte* e)
+    {
+        int id = Input2Detail(e);
+        var pos = Input2Position(e);
+        var devices = _platform.Input2Devices;
+        var device = new X11Input2Devices.DeviceInfo();
+        devices?.TryGet(Input2Device(e), Input2Source(e), out device);
+        bool down = evtype != Xi.XITouchEnd;
+        float pressure = down
+            ? device.HasPressure ? Input2Pressure(e, device, true) : 1f
+            : 0f;
+
+        var eventType = evtype == Xi.XITouchBegin ? RawPointerEventType.Down : evtype == Xi.XITouchEnd ? RawPointerEventType.Up : RawPointerEventType.Move;
+        var (changed, buttons) = X11Input2Logic.TouchButtons(eventType);
+        Events?.OnPointer(new RawPointerEvent(
+            eventType, PointerType.Touch, id + 1L, pos, changed, buttons,
+            KeyMap.Modifiers(Input2ModifierState(e)), _platform.ServerTime(Input2Time(e)), pressure));
+    }
+
+    void OnInput2Motion(byte* e)
+    {
+        _lastRootX = (int)Math.Round(Input2RootX(e));
+        _lastRootY = (int)Math.Round(Input2RootY(e));
+        ulong rawTime = Input2Time(e);
+        var time = _platform.ServerTime(rawTime);
+        var pos = Input2Position(e);
+        var mods = KeyMap.Modifiers(Input2ModifierState(e));
+        _dragSource?.OnMotion(_lastRootX, _lastRootY, rawTime);
+        int deviceId = Input2Device(e), sourceId = Input2Source(e);
+        var devices = _platform.Input2Devices;
+        var device = new X11Input2Devices.DeviceInfo();
+        bool hasDevice = devices is not null && devices.TryGet(deviceId, sourceId, out device);
+
+        if (hasDevice) DispatchInput2Scroll(e, device, deviceId, sourceId, pos, mods, time);
+
+        bool pressed = _buttons != PointerButtons.None;
+        float pressure = Input2Pressure(e, device, pressed);
+        var pointerType = device.HasPressure ? PointerType.Pen : PointerType.Mouse;
+        Events?.OnPointer(new RawPointerEvent(RawPointerEventType.Move, pointerType, 0, pos,
+            PointerButtons.None, _buttons, mods, time, pressure));
+    }
+
+    void DispatchInput2Scroll(byte* e, X11Input2Devices.DeviceInfo device, int deviceId, int sourceId, Point pos, KeyModifiers mods, TimeSpan time)
+    {
+        float dx = 0, dy = 0;
+        dx = UpdateInput2Scroll(e, device.HorizontalScrollNumber, device.HorizontalScrollIncrement, deviceId, sourceId, horizontal: true);
+        dy = UpdateInput2Scroll(e, device.VerticalScrollNumber, device.VerticalScrollIncrement, deviceId, sourceId, horizontal: false);
+        if (dx == 0 && dy == 0) return;
+        Events?.OnPointer(RawPointerEvent.CreateWheel(pos, dx, dy, WheelDeltaMode.Pixel, precise: true,
+            ScrollPhase.None, ScrollPhase.None, _buttons, mods, time));
+    }
+
+    float UpdateInput2Scroll(byte* e, int number, double increment, int deviceId, int sourceId, bool horizontal)
+    {
+        if (number < 0 || !(increment != 0) || double.IsNaN(increment) || double.IsInfinity(increment) || !TryGetInput2Valuator(e, number, out double value)) return 0f;
+        int id = sourceId != 0 ? sourceId : deviceId;
+        long key = ((long)id << 32) | (uint)number;
+        if (!_input2Scroll.TryGetValue(key, out var state)) state = default;
+        float delta = state.Update(value, increment, WheelDeltas.DefaultLinesPerNotch, horizontal);
+        _input2Scroll[key] = state;
+        return delta;
+    }
+
+    void OnInput2Button(bool down, byte* e)
+    {
+        _lastRootX = (int)Math.Round(Input2RootX(e));
+        _lastRootY = (int)Math.Round(Input2RootY(e));
+        uint button = (uint)Input2Detail(e);
+        var pos = Input2Position(e);
+        var time = _platform.ServerTime(Input2Time(e));
+        var mods = KeyMap.Modifiers(Input2ModifierState(e));
+        int deviceId = Input2Device(e), sourceId = Input2Source(e);
+        var device = new X11Input2Devices.DeviceInfo();
+        bool hasDevice = _platform.Input2Devices is not null && _platform.Input2Devices.TryGet(deviceId, sourceId, out device);
+        if (!down) _dragSource?.OnButtonReleased(Input2Time(e));
+
+        if (X11Wheel.IsWheelButton(button))
+        {
+            if (!down) return;
+            // Devices with XI2 scroll classes already reported the continuous valuator in XI_Motion;
+            // these button events are the server's compatibility emulation and must not double-scroll.
+            if (hasDevice && (device.VerticalScrollNumber >= 0 || device.HorizontalScrollNumber >= 0)) return;
+            X11Wheel.TryGetDelta(button, WheelDeltas.DefaultLinesPerNotch, out float dx, out float dy);
+            Events?.OnPointer(RawPointerEvent.CreateWheel(pos, dx, dy, WheelDeltaMode.Line, precise: false,
+                ScrollPhase.None, ScrollPhase.None, _buttons, mods, time));
+            return;
+        }
+
+        var changed = button switch
+        {
+            1 => PointerButtons.Left,
+            2 => PointerButtons.Middle,
+            3 => PointerButtons.Right,
+            8 => PointerButtons.X1,
+            9 => PointerButtons.X2,
+            _ => PointerButtons.None,
+        };
+        if (changed == PointerButtons.None) return;
+        if (down) _buttons |= changed;
+        else _buttons &= ~changed;
+        float pressure = Input2Pressure(e, device, _buttons != PointerButtons.None || down);
+        Events?.OnPointer(new RawPointerEvent(down ? RawPointerEventType.Down : RawPointerEventType.Up,
+            device.HasPressure ? PointerType.Pen : PointerType.Mouse, 0, pos, changed, _buttons, mods, time, pressure));
+    }
+
     void OnButton(bool down, XButtonEvent* e)
     {
+        if (_useInput2) return; // XI2 button events carry valuators; the core event is the compatibility duplicate
         if (!down && _dragSource is not null) _dragSource.OnButtonReleased(e->time);
         var events = Events;
         var pos = ToLogical(e->x, e->y);
@@ -959,6 +1147,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
     void OnMotion(XMotionEvent* e)
     {
+        if (_useInput2) return; // XI2 motion is the authoritative stream (pressure and smooth-scroll valuators)
         _lastRootX = e->x_root;
         _lastRootY = e->y_root;
         _dragSource?.OnMotion(e->x_root, e->y_root, e->time);
