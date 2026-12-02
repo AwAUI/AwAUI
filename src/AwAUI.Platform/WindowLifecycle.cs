@@ -103,6 +103,17 @@ public interface IWindowStateEvents
 }
 
 /// <summary>
+/// 平台 → 框架的可选交互式尺寸调整回调。只在用户经系统边框、缩放柄、窗口菜单或
+/// <c>_NET_WM_MOVERESIZE</c> 等交互路径调整客户区尺寸时报告；程序调用 <see cref="WindowImpl.SetClientSize"/>、
+/// 最大化 / 全屏 / DPI 变化与窗口管理器的初始布局不算。宿主用它实现 SizeToContent 的「用户调整后停止自动跟随」语义。
+/// </summary>
+public interface IWindowUserResizeEvents
+{
+    /// <summary>用户开始或正在进行一次交互式尺寸调整；同一次拖动可以重复报告。</summary>
+    void OnUserResize();
+}
+
+/// <summary>
 /// 平台 → 框架的可选内存压力回调（iOS <c>didReceiveMemoryWarning</c>、Android <c>onTrimMemory</c>）。
 /// 宿主应释放可重建的缓存（图集、字形位图、离屏图层），不要丢弃窗口内容。
 /// </summary>

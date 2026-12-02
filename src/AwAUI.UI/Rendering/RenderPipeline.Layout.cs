@@ -18,6 +18,30 @@ public sealed partial class RenderPipeline
     int _lastLayoutNodeCount = -1;
     LayoutNode? _lastLayoutRoot;
 
+    // SizeToContent：由 UIHost 按创建窗口时的 WindowOptions 配置；布局阶段先按内容测量，
+    // 再用同一组约束求出目标客户区尺寸。只在非 Manual 的窗口上付出第二次布局测量的代价。
+    SizeToContent _contentSizeMode = SizeToContent.Manual;
+    double? _contentMinWidth, _contentMinHeight, _contentMaxWidth, _contentMaxHeight;
+    Size _contentSizeTarget;
+    bool _hasContentSizeTarget;
+
+    internal void ConfigureContentSizing(SizeToContent mode,
+        double? minWidth, double? minHeight, double? maxWidth, double? maxHeight)
+    {
+        _contentSizeMode = mode;
+        _contentMinWidth = minWidth;
+        _contentMinHeight = minHeight;
+        _contentMaxWidth = maxWidth;
+        _contentMaxHeight = maxHeight;
+    }
+
+    /// <summary>最近一次布局求出的 SizeToContent 目标客户区尺寸（已含窗口约束）；尚未测量时为 false。</summary>
+    internal bool TryGetContentSizeTarget(out Size size)
+    {
+        size = _contentSizeTarget;
+        return _hasContentSizeTarget;
+    }
+
     /// <summary>
     /// 最近一次完整布局计算遍历的布局节点数（含生成的伪元素节点），供 DevTools 的 <c>Layout.layoutPass</c> 事件使用。
     /// 只在 <see cref="LayoutPass"/> 真正运行布局引擎时更新；缓存的帧保留上一次的值。
@@ -58,6 +82,7 @@ public sealed partial class RenderPipeline
             try
             {
                 _reflowed.Clear();
+                if (_contentSizeMode != SizeToContent.Manual) MeasureContentSize(node);
                 _layoutEngine.Compute(node, _viewport);
                 LayoutEngine.RoundToPixels(node, _scale);
                 // 原子行内盒的尺寸变化让匿名段落重新断行（不重建段落）：段落重绘，行内元素的边界重算
@@ -88,6 +113,47 @@ public sealed partial class RenderPipeline
         FlushInlineBounds();
         return paragraphs;
     }
+
+    /// <summary>
+    /// 在真正的视口布局之前测量内容并求出 SizeToContent 的目标客户区尺寸。根作为外边距盒测量；
+    /// 宽度被窗口 min/max 钳制后，再用最终宽度补一次高度测量，使文本换行、百分比与宽高比按实际宽度求值。
+    /// 测量与正式布局使用不同的缓存键；正式布局随后立即覆盖节点的位置与尺寸结果。
+    /// </summary>
+    void MeasureContentSize(LayoutNode node)
+    {
+        bool autoWidth = SizeToContentResolver.UsesContentWidth(_contentSizeMode);
+        bool autoHeight = SizeToContentResolver.UsesContentHeight(_contentSizeMode);
+        var widthSpace = autoWidth ? AvailableSpace.MaxContent : AvailableSpace.Definite(_viewport.Width);
+        var heightSpace = autoHeight ? AvailableSpace.MaxContent : AvailableSpace.Definite(_viewport.Height);
+
+        _layoutEngine.Compute(node, widthSpace, heightSpace);
+        var measured = OuterSize(node);
+        var target = ResolveContentTarget(measured);
+
+        if (autoHeight)
+        {
+            // 第一次宽度测量是 max-content。若窗口约束改变了最终宽度，高度必须按这个宽度重新测量
+            // （文本会换行；宽度没有自动跟随时已按当前视口宽度测量，不必重算）。
+            float firstWidthBasis = autoWidth ? measured.Width : _viewport.Width;
+            if (Math.Abs(target.Width - firstWidthBasis) > 0.001f)
+            {
+                _layoutEngine.Compute(node, AvailableSpace.Definite(target.Width), AvailableSpace.MaxContent);
+                measured = OuterSize(node);
+                target = ResolveContentTarget(measured);
+            }
+        }
+
+        _contentSizeTarget = target;
+        _hasContentSizeTarget = true;
+    }
+
+    Size ResolveContentTarget(Size measured) =>
+        SizeToContentResolver.Resolve(_contentSizeMode, measured, _viewport,
+            _contentMinWidth, _contentMinHeight, _contentMaxWidth, _contentMaxHeight);
+
+    static Size OuterSize(LayoutNode node) => new(
+        Math.Max(0, node.Width + node.Margin.Horizontal),
+        Math.Max(0, node.Height + node.Margin.Vertical));
 
     void ClearSharedParagraphs()
     {
