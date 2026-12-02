@@ -48,6 +48,33 @@ public unsafe class WaylandProtocolTests
         Assert.Equal("wp_fractional_scale_v1", WaylandNative.PtrToStringUtf8(WlProtocols.WpFractionalScaleV1->name));
     }
 
+
+    [Fact]
+    public void Text_input_v3_descriptors_match_protocol_version_1()
+    {
+        Assert.Equal("zwp_text_input_manager_v3", WaylandNative.PtrToStringUtf8(WlProtocols.ZwpTextInputManagerV3->name));
+        Assert.Equal("zwp_text_input_v3", WaylandNative.PtrToStringUtf8(WlProtocols.ZwpTextInputV3->name));
+        Assert.Equal(2, WlProtocols.ZwpTextInputManagerV3->method_count);
+        Assert.Equal(8, WlProtocols.ZwpTextInputV3->method_count);
+        Assert.Equal(6, WlProtocols.ZwpTextInputV3->event_count);
+        Assert.Equal("sii", WaylandNative.PtrToStringUtf8(WlProtocols.ZwpTextInputV3->methods[3].signature));
+        Assert.Equal("u", WaylandNative.PtrToStringUtf8(WlProtocols.ZwpTextInputV3->methods[4].signature));
+        Assert.Equal("uu", WaylandNative.PtrToStringUtf8(WlProtocols.ZwpTextInputV3->methods[5].signature));
+        Assert.Equal("?sii", WaylandNative.PtrToStringUtf8(WlProtocols.ZwpTextInputV3->events[2].signature));
+        Assert.Equal("?s", WaylandNative.PtrToStringUtf8(WlProtocols.ZwpTextInputV3->events[3].signature));
+        Assert.Equal("uu", WaylandNative.PtrToStringUtf8(WlProtocols.ZwpTextInputV3->events[4].signature));
+        Assert.Equal("u", WaylandNative.PtrToStringUtf8(WlProtocols.ZwpTextInputV3->events[5].signature));
+    }
+
+    [Fact]
+    public void Touch_descriptor_matches_wl_touch_events()
+    {
+        Assert.Equal(7, WlProtocols.WlTouch->event_count);
+        Assert.Equal("uuoiff", WaylandNative.PtrToStringUtf8(WlProtocols.WlTouch->events[0].signature));
+        Assert.Equal("uui", WaylandNative.PtrToStringUtf8(WlProtocols.WlTouch->events[1].signature));
+        Assert.Equal("uiff", WaylandNative.PtrToStringUtf8(WlProtocols.WlTouch->events[2].signature));
+    }
+
     [Fact]
     public void WlArray_reads_uint32_span_safely()
     {

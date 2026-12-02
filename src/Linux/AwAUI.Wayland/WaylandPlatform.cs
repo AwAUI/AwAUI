@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Diagnostics;
 using System.Threading.Tasks;
 using AwAUI.Platform;
 using AwAUI.Threading;
@@ -22,6 +23,10 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     readonly WaylandScreens _screens;
     readonly WaylandSettingsPreference _preferences;
     readonly WaylandXkbState _xkb = new();
+    readonly WaylandAxisTracker _axisTracker = new();
+    readonly WaylandKeyRepeat _keyRepeat = new();
+    readonly Dictionary<int, WaylandWindow> _touches = new();
+    readonly Dictionary<int, Point> _touchPositions = new();
     readonly GCHandle _selfHandle;
     readonly int _threadId = Environment.CurrentManagedThreadId;
 
@@ -33,17 +38,20 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     IntPtr _seat;
     IntPtr _pointer;
     IntPtr _keyboard;
+    IntPtr _touch;
     IntPtr _dataDeviceManager;
     IntPtr _dataDevice;
     IntPtr _decorationManager;
     IntPtr _fractionalScaleManager;
     IntPtr _viewporter;
+    IntPtr _textInputManager;
 
     IntPtr* _registryListener;
     IntPtr* _xdgWmBaseListener;
     IntPtr* _seatListener;
     IntPtr* _pointerListener;
     IntPtr* _keyboardListener;
+    IntPtr* _touchListener;
     IntPtr* _dataDeviceListener;
 
     WaylandClipboard? _clipboard;
@@ -53,17 +61,6 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     PointerButtons _pointerButtons;
     uint _lastPointerPressSerial;
     uint _lastInputSerial;
-
-    // Pending wl_pointer.axis frame state
-    bool _hasPendingAxis;
-    uint _pendingAxisSource;
-    double _pendingAxisV;
-    double _pendingAxisH;
-    int? _pendingDiscreteV;
-    int? _pendingDiscreteH;
-    int? _pendingV120V;
-    int? _pendingV120H;
-    bool _hasAxisSource;
 
     volatile bool _exit;
     bool _running;
@@ -173,6 +170,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     internal IntPtr DecorationManager => _decorationManager;
     internal IntPtr FractionalScaleManager => _fractionalScaleManager;
     internal IntPtr Viewporter => _viewporter;
+    internal IntPtr TextInputManager => _textInputManager;
     internal uint LastPointerPressSerial => _lastPointerPressSerial;
     internal uint LastInputSerial => _lastInputSerial;
 
@@ -197,6 +195,14 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     {
         if (_pointerFocus == window) _pointerFocus = null;
         if (_keyboardFocus == window) _keyboardFocus = null;
+        var staleTouches = new List<int>();
+        foreach (var pair in _touches)
+            if (ReferenceEquals(pair.Value, window)) staleTouches.Add(pair.Key);
+        foreach (int id in staleTouches)
+        {
+            _touches.Remove(id);
+            _touchPositions.Remove(id);
+        }
         _windowsBySurface.Remove(window.WlSurface);
         _windows.Remove(window);
         if (_windows.Count == 0) Exit();
@@ -242,7 +248,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
                 fds[0] = new PollFd { fd = displayFd, events = POLLIN, revents = 0 };
                 fds[1] = new PollFd { fd = _dispatcher.WakeFd, events = POLLIN, revents = 0 };
 
-                int timeout = _dispatcher.HasWork ? 0 : -1;
+                int timeout = _dispatcher.HasWork ? 0 : RepeatPollTimeoutMilliseconds();
                 int ready = poll(fds, 2, timeout);
 
                 if (ready > 0 && (fds[0].revents & POLLIN) != 0)
@@ -271,6 +277,8 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
                     _exit = true;
                     break;
                 }
+
+                ProcessKeyRepeat();
             }
         }
         finally
@@ -300,12 +308,14 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
 
         if (_pointer != IntPtr.Zero) { MarshalDestroy(_pointer, WL_POINTER_RELEASE); _pointer = IntPtr.Zero; }
         if (_keyboard != IntPtr.Zero) { MarshalDestroy(_keyboard, WL_KEYBOARD_RELEASE); _keyboard = IntPtr.Zero; }
+        if (_touch != IntPtr.Zero) { MarshalDestroy(_touch, WL_TOUCH_RELEASE); _touch = IntPtr.Zero; }
         if (_dataDevice != IntPtr.Zero) { wl_proxy_destroy(_dataDevice); _dataDevice = IntPtr.Zero; }
         if (_dataDeviceManager != IntPtr.Zero) { wl_proxy_destroy(_dataDeviceManager); _dataDeviceManager = IntPtr.Zero; }
         if (_seat != IntPtr.Zero) { wl_proxy_destroy(_seat); _seat = IntPtr.Zero; }
         if (_decorationManager != IntPtr.Zero) { MarshalDestroy(_decorationManager, ZXDG_DECORATION_MANAGER_V1_DESTROY); _decorationManager = IntPtr.Zero; }
         if (_fractionalScaleManager != IntPtr.Zero) { MarshalDestroy(_fractionalScaleManager, WP_FRACTIONAL_SCALE_MANAGER_V1_DESTROY); _fractionalScaleManager = IntPtr.Zero; }
         if (_viewporter != IntPtr.Zero) { MarshalDestroy(_viewporter, WP_VIEWPORTER_DESTROY); _viewporter = IntPtr.Zero; }
+        if (_textInputManager != IntPtr.Zero) { MarshalDestroy(_textInputManager, ZWP_TEXT_INPUT_MANAGER_V3_DESTROY); _textInputManager = IntPtr.Zero; }
         if (_xdgWmBase != IntPtr.Zero) { MarshalDestroy(_xdgWmBase, XDG_WM_BASE_DESTROY); _xdgWmBase = IntPtr.Zero; }
         if (_shm != IntPtr.Zero) { wl_proxy_destroy(_shm); _shm = IntPtr.Zero; }
         if (_compositor != IntPtr.Zero) { wl_proxy_destroy(_compositor); _compositor = IntPtr.Zero; }
@@ -316,6 +326,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         FreeTable(ref _seatListener);
         FreeTable(ref _pointerListener);
         FreeTable(ref _keyboardListener);
+        FreeTable(ref _touchListener);
         FreeTable(ref _dataDeviceListener);
 
         if (_display != IntPtr.Zero)
@@ -375,6 +386,9 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
             case "wp_viewporter":
                 _viewporter = RegistryBind(_registry, name, WlProtocols.WpViewporter, 1u);
                 break;
+            case "zwp_text_input_manager_v3":
+                _textInputManager = RegistryBind(_registry, name, WlProtocols.ZwpTextInputManagerV3, 1u);
+                break;
         }
     }
 
@@ -427,6 +441,27 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         {
             MarshalDestroy(_keyboard, WL_KEYBOARD_RELEASE);
             _keyboard = IntPtr.Zero;
+        }
+
+        bool hasTouch = (caps & WL_SEAT_CAPABILITY_TOUCH) != 0;
+        if (hasTouch && _touch == IntPtr.Zero)
+        {
+            _touch = MarshalConstructor(_seat, WL_SEAT_GET_TOUCH, WlProtocols.WlTouch, wl_proxy_get_version(_seat));
+            if (_touch != IntPtr.Zero)
+            {
+                if (_touchListener == null)
+                    _touchListener = AllocTable(7,
+                        TouchDownEntry, TouchUpEntry, TouchMotionEntry, TouchFrameEntry,
+                        TouchCancelEntry, TouchShapeEntry, TouchOrientationEntry);
+                wl_proxy_add_listener(_touch, _touchListener, GCHandle.ToIntPtr(_selfHandle));
+            }
+        }
+        else if (!hasTouch && _touch != IntPtr.Zero)
+        {
+            MarshalDestroy(_touch, WL_TOUCH_RELEASE);
+            _touch = IntPtr.Zero;
+            _touches.Clear();
+            _touchPositions.Clear();
         }
     }
 
@@ -488,62 +523,85 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
             TimeSpan.FromMilliseconds(time)));
     }
 
-    void OnPointerAxis(uint time, uint axis, int value)
-    {
-        _hasPendingAxis = true;
-        double v = WlFixedToDouble(value);
-        if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) _pendingAxisH += v;
-        else _pendingAxisV += v;
-    }
+    void OnPointerAxis(uint time, uint axis, int value) => _axisTracker.OnAxis(time, axis, WlFixedToDouble(value));
 
-    void OnPointerAxisSource(uint source)
-    {
-        _hasAxisSource = true;
-        _pendingAxisSource = source;
-    }
+    void OnPointerAxisSource(uint source) => _axisTracker.OnAxisSource(source);
 
-    void OnPointerAxisDiscrete(uint axis, int discrete)
-    {
-        if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) _pendingDiscreteH = (_pendingDiscreteH ?? 0) + discrete;
-        else _pendingDiscreteV = (_pendingDiscreteV ?? 0) + discrete;
-    }
+    void OnPointerAxisDiscrete(uint axis, int discrete) => _axisTracker.OnAxisDiscrete(axis, discrete);
 
-    void OnPointerAxisValue120(uint axis, int value120)
-    {
-        if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) _pendingV120H = (_pendingV120H ?? 0) + value120;
-        else _pendingV120V = (_pendingV120V ?? 0) + value120;
-    }
+    void OnPointerAxisValue120(uint axis, int value120) => _axisTracker.OnAxisValue120(axis, value120);
+
+    void OnPointerAxisStop(uint time, uint axis) => _axisTracker.OnAxisStop(time, axis);
 
     void OnPointerFrame()
     {
-        if (!_hasPendingAxis) return;
-        uint? src = _hasAxisSource ? _pendingAxisSource : null;
-        TimeSpan ts = MonotonicTime();
-
-        if (_pointerFocus is { } win)
+        if (!_axisTracker.HasEvents || _pointerFocus is not { } win)
         {
-            if (_pendingAxisV != 0 || _pendingDiscreteV is not null || _pendingV120V is not null)
-            {
-                win.DispatchPointer(WaylandInput.MapAxisWheel(
-                    _pointerPos, WL_POINTER_AXIS_VERTICAL_SCROLL, _pendingAxisV,
-                    src, _pendingDiscreteV, _pendingV120V, _pointerButtons, _xkb.Modifiers, ts));
-            }
-            if (_pendingAxisH != 0 || _pendingDiscreteH is not null || _pendingV120H is not null)
-            {
-                win.DispatchPointer(WaylandInput.MapAxisWheel(
-                    _pointerPos, WL_POINTER_AXIS_HORIZONTAL_SCROLL, _pendingAxisH,
-                    src, _pendingDiscreteH, _pendingV120H, _pointerButtons, _xkb.Modifiers, ts));
-            }
+            _axisTracker.EndFrame(MonotonicTime());
+            return;
         }
 
-        _hasPendingAxis = false;
-        _hasAxisSource = false;
-        _pendingAxisV = 0;
-        _pendingAxisH = 0;
-        _pendingDiscreteV = null;
-        _pendingDiscreteH = null;
-        _pendingV120V = null;
-        _pendingV120H = null;
+        uint? source = _axisTracker.Source;
+        foreach (var axisEvent in _axisTracker.EndFrame(MonotonicTime()))
+        {
+            win.DispatchPointer(WaylandInput.MapAxisWheel(
+                _pointerPos, axisEvent.Axis, axisEvent.Value,
+                source, axisEvent.DiscreteSteps, axisEvent.Value120, _pointerButtons, _xkb.Modifiers,
+                axisEvent.Timestamp, axisEvent.Phase));
+        }
+    }
+
+    // ---------------------------------------------------------------- Touch events
+
+    void OnTouchDown(uint serial, uint time, IntPtr surface, int id, int sx, int sy)
+    {
+        _lastInputSerial = serial;
+        if (!_windowsBySurface.TryGetValue(surface, out var win)) return;
+        var pos = new Point((float)WlFixedToDouble(sx), (float)WlFixedToDouble(sy));
+        _touches[id] = win;
+        _touchPositions[id] = pos;
+        var (changed, buttons) = WaylandTouchMapping.ButtonsFor(RawPointerEventType.Down);
+        win.DispatchPointer(new RawPointerEvent(
+            RawPointerEventType.Down, PointerType.Touch, id + 1L, pos,
+            changed, buttons, _xkb.Modifiers,
+            TimeSpan.FromMilliseconds(time), pressure: 1f));
+    }
+
+    void OnTouchUp(uint time, int id)
+    {
+        if (!_touches.TryGetValue(id, out var win)) return;
+        _touches.Remove(id);
+        _touchPositions.TryGetValue(id, out var pos);
+        _touchPositions.Remove(id);
+        var (changed, buttons) = WaylandTouchMapping.ButtonsFor(RawPointerEventType.Up);
+        win.DispatchPointer(new RawPointerEvent(
+            RawPointerEventType.Up, PointerType.Touch, id + 1L, pos,
+            changed, buttons, _xkb.Modifiers,
+            TimeSpan.FromMilliseconds(time), pressure: 0f));
+    }
+
+    void OnTouchMotion(uint time, int id, int sx, int sy)
+    {
+        if (!_touches.TryGetValue(id, out var win)) return;
+        var pos = new Point((float)WlFixedToDouble(sx), (float)WlFixedToDouble(sy));
+        _touchPositions[id] = pos;
+        var (changed, buttons) = WaylandTouchMapping.ButtonsFor(RawPointerEventType.Move);
+        win.DispatchPointer(new RawPointerEvent(
+            RawPointerEventType.Move, PointerType.Touch, id + 1L, pos,
+            changed, buttons, _xkb.Modifiers,
+            TimeSpan.FromMilliseconds(time), pressure: 1f));
+    }
+
+    void OnTouchCancel()
+    {
+        foreach (var pair in _touches)
+        {
+            pair.Value.DispatchPointer(new RawPointerEvent(
+                RawPointerEventType.Cancel, PointerType.Touch, pair.Key + 1L, _touchPositions.TryGetValue(pair.Key, out var p) ? p : default,
+                PointerButtons.None, PointerButtons.None, _xkb.Modifiers, MonotonicTime(), pressure: 0f));
+        }
+        _touches.Clear();
+        _touchPositions.Clear();
     }
 
     void OnKeyboardKeymap(uint format, int fd, uint size)
@@ -583,23 +641,40 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         {
             win.DispatchFocusChanged(false);
             _keyboardFocus = null;
+            _keyRepeat.Cancel();
         }
     }
+
+    static long RepeatNowTicks => Stopwatch.GetTimestamp() * TimeSpan.TicksPerSecond / Stopwatch.Frequency;
 
     void OnKeyboardKey(uint serial, uint time, uint key, uint state)
     {
         _lastInputSerial = serial;
         if (_keyboardFocus is not { } win) return;
 
-        PhysicalKey physical = WaylandInput.EvdevToPhysicalKey(key);
         bool down = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+        if (down)
+        {
+            if (_xkb.KeyRepeats(key)) _keyRepeat.KeyDown(key, RepeatNowTicks);
+            else _keyRepeat.Cancel();
+        }
+        else
+        {
+            _keyRepeat.KeyUp(key);
+        }
+        DispatchKey(win, key, time, down, isRepeat: false);
+    }
+
+    void DispatchKey(WaylandWindow win, uint key, uint time, bool down, bool isRepeat)
+    {
+        PhysicalKey physical = WaylandInput.EvdevToPhysicalKey(key);
         var (logical, utf8) = _xkb.TranslateKey(key);
 
         win.DispatchKey(new RawKeyEvent(
             down ? RawKeyEventType.Down : RawKeyEventType.Up,
             physical,
             _xkb.Modifiers,
-            isRepeat: false,
+            isRepeat,
             (int)key,
             TimeSpan.FromMilliseconds(time),
             logical));
@@ -609,6 +684,27 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
             if (KeyValues.IsCharacter(utf8))
                 win.DispatchTextInput(utf8!);
         }
+    }
+
+    void OnKeyboardRepeatInfo(int rate, int delay) => _keyRepeat.Configure(rate, delay);
+
+    void ProcessKeyRepeat()
+    {
+        if (_keyboardFocus is not { } win) return;
+        long now = RepeatNowTicks;
+        int count = _keyRepeat.TakeDueCount(now);
+        if (count == 0 || _keyRepeat.RepeatedKey is not uint key) return;
+        uint time = (uint)Math.Max(0, Stopwatch.GetTimestamp() * 1000 / Stopwatch.Frequency);
+        for (int i = 0; i < count; i++)
+            DispatchKey(win, key, time, down: true, isRepeat: true);
+    }
+
+    int RepeatPollTimeoutMilliseconds()
+    {
+        if (_keyRepeat.NextDueTicks is not long due) return -1;
+        long remaining = due - RepeatNowTicks;
+        if (remaining <= 0) return 0;
+        return (int)Math.Min(int.MaxValue, (remaining + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond);
     }
 
     void OnKeyboardModifiers(uint serial, uint depressed, uint latched, uint locked, uint group)
@@ -646,7 +742,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     static void PointerAxisImpl(IntPtr d, IntPtr p, uint t, uint ax, int val) => FromUserData(d)?.OnPointerAxis(t, ax, val);
     static void PointerFrameImpl(IntPtr d, IntPtr p) => FromUserData(d)?.OnPointerFrame();
     static void PointerAxisSourceImpl(IntPtr d, IntPtr p, uint src) => FromUserData(d)?.OnPointerAxisSource(src);
-    static void PointerAxisStopImpl(IntPtr d, IntPtr p, uint t, uint ax) { }
+    static void PointerAxisStopImpl(IntPtr d, IntPtr p, uint t, uint ax) => FromUserData(d)?.OnPointerAxisStop(t, ax);
     static void PointerAxisDiscreteImpl(IntPtr d, IntPtr p, uint ax, int disc) => FromUserData(d)?.OnPointerAxisDiscrete(ax, disc);
     static void PointerAxisValue120Impl(IntPtr d, IntPtr p, uint ax, int v120) => FromUserData(d)?.OnPointerAxisValue120(ax, v120);
     static void PointerAxisRelDirImpl(IntPtr d, IntPtr p, uint ax, uint dir) { }
@@ -655,7 +751,14 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     static void KeyboardLeaveImpl(IntPtr d, IntPtr k, uint ser, IntPtr surf) => FromUserData(d)?.OnKeyboardLeave(ser, surf);
     static void KeyboardKeyImpl(IntPtr d, IntPtr k, uint ser, uint t, uint key, uint st) => FromUserData(d)?.OnKeyboardKey(ser, t, key, st);
     static void KeyboardModifiersImpl(IntPtr d, IntPtr k, uint ser, uint dep, uint lat, uint lck, uint grp) => FromUserData(d)?.OnKeyboardModifiers(ser, dep, lat, lck, grp);
-    static void KeyboardRepeatInfoImpl(IntPtr d, IntPtr k, int rate, int delay) { }
+    static void KeyboardRepeatInfoImpl(IntPtr d, IntPtr k, int rate, int delay) => FromUserData(d)?.OnKeyboardRepeatInfo(rate, delay);
+    static void TouchDownImpl(IntPtr d, IntPtr t, uint ser, uint time, IntPtr surf, int id, int x, int y) => FromUserData(d)?.OnTouchDown(ser, time, surf, id, x, y);
+    static void TouchUpImpl(IntPtr d, IntPtr t, uint ser, uint time, int id) => FromUserData(d)?.OnTouchUp(time, id);
+    static void TouchMotionImpl(IntPtr d, IntPtr t, uint time, int id, int x, int y) => FromUserData(d)?.OnTouchMotion(time, id, x, y);
+    static void TouchFrameImpl(IntPtr d, IntPtr t) { }
+    static void TouchCancelImpl(IntPtr d, IntPtr t) => FromUserData(d)?.OnTouchCancel();
+    static void TouchShapeImpl(IntPtr d, IntPtr t, int id, int major, int minor) { }
+    static void TouchOrientationImpl(IntPtr d, IntPtr t, int id, int orientation) { }
     static void DataDeviceOfferImpl(IntPtr d, IntPtr dd, IntPtr offer) => FromUserData(d)?._clipboard?.OnDataOffer(offer);
     static void DataDeviceEnterImpl(IntPtr d, IntPtr dd, uint ser, IntPtr surf, int x, int y, IntPtr offer) { }
     static void DataDeviceLeaveImpl(IntPtr d, IntPtr dd) { }
@@ -686,6 +789,13 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     [UnmanagedCallersOnly] static void KbdKeyCb(IntPtr d, IntPtr k, uint ser, uint t, uint key, uint st) => KeyboardKeyImpl(d, k, ser, t, key, st);
     [UnmanagedCallersOnly] static void KbdModsCb(IntPtr d, IntPtr k, uint ser, uint dep, uint lat, uint lck, uint grp) => KeyboardModifiersImpl(d, k, ser, dep, lat, lck, grp);
     [UnmanagedCallersOnly] static void KbdRepCb(IntPtr d, IntPtr k, int r, int del) => KeyboardRepeatInfoImpl(d, k, r, del);
+    [UnmanagedCallersOnly] static void TouchDownCb(IntPtr d, IntPtr t, uint ser, uint time, IntPtr su, int id, int x, int y) => TouchDownImpl(d, t, ser, time, su, id, x, y);
+    [UnmanagedCallersOnly] static void TouchUpCb(IntPtr d, IntPtr t, uint ser, uint time, int id) => TouchUpImpl(d, t, ser, time, id);
+    [UnmanagedCallersOnly] static void TouchMotionCb(IntPtr d, IntPtr t, uint time, int id, int x, int y) => TouchMotionImpl(d, t, time, id, x, y);
+    [UnmanagedCallersOnly] static void TouchFrameCb(IntPtr d, IntPtr t) => TouchFrameImpl(d, t);
+    [UnmanagedCallersOnly] static void TouchCancelCb(IntPtr d, IntPtr t) => TouchCancelImpl(d, t);
+    [UnmanagedCallersOnly] static void TouchShapeCb(IntPtr d, IntPtr t, int id, int major, int minor) => TouchShapeImpl(d, t, id, major, minor);
+    [UnmanagedCallersOnly] static void TouchOrientationCb(IntPtr d, IntPtr t, int id, int orientation) => TouchOrientationImpl(d, t, id, orientation);
     [UnmanagedCallersOnly] static void DdOfferCb(IntPtr d, IntPtr dd, IntPtr o) => DataDeviceOfferImpl(d, dd, o);
     [UnmanagedCallersOnly] static void DdEnterCb(IntPtr d, IntPtr dd, uint s, IntPtr su, int x, int y, IntPtr o) => DataDeviceEnterImpl(d, dd, s, su, x, y, o);
     [UnmanagedCallersOnly] static void DdLeaveCb(IntPtr d, IntPtr dd) => DataDeviceLeaveImpl(d, dd);
@@ -715,6 +825,13 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     static IntPtr KeyboardKeyEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, uint, uint, void>)&KbdKeyCb;
     static IntPtr KeyboardModifiersEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, uint, uint, uint, void>)&KbdModsCb;
     static IntPtr KeyboardRepeatInfoEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, int, int, void>)&KbdRepCb;
+    static IntPtr TouchDownEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, IntPtr, int, int, int, void>)&TouchDownCb;
+    static IntPtr TouchUpEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, int, void>)&TouchUpCb;
+    static IntPtr TouchMotionEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, int, int, int, void>)&TouchMotionCb;
+    static IntPtr TouchFrameEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, void>)&TouchFrameCb;
+    static IntPtr TouchCancelEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, void>)&TouchCancelCb;
+    static IntPtr TouchShapeEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, int, int, int, void>)&TouchShapeCb;
+    static IntPtr TouchOrientationEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, int, int, void>)&TouchOrientationCb;
     static IntPtr DataDeviceOfferEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, void>)&DdOfferCb;
     static IntPtr DataDeviceEnterEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, IntPtr, int, int, IntPtr, void>)&DdEnterCb;
     static IntPtr DataDeviceLeaveEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, void>)&DdLeaveCb;
@@ -739,6 +856,11 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void Ptr2IntFn(IntPtr d, IntPtr k, int a, int b);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void PtrPtrFn(IntPtr d, IntPtr dd, IntPtr o);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void DdEnterFn(IntPtr d, IntPtr dd, uint s, IntPtr su, int x, int y, IntPtr o);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void TouchDownFn(IntPtr d, IntPtr t, uint ser, uint time, IntPtr su, int id, int x, int y);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void TouchUpFn(IntPtr d, IntPtr t, uint ser, uint time, int id);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void TouchMotionFn(IntPtr d, IntPtr t, uint time, int id, int x, int y);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void TouchShapeFn(IntPtr d, IntPtr t, int id, int major, int minor);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void TouchOrientationFn(IntPtr d, IntPtr t, int id, int orientation);
 
     static readonly RegGlobalFn s_regGlobal = RegistryGlobalImpl;
     static readonly PtrUintFn s_regRemove = RegistryGlobalRemoveImpl, s_wmPing = XdgWmBasePingImpl, s_seatCaps = SeatCapabilitiesImpl, s_axisSrc = PointerAxisSourceImpl;
@@ -756,6 +878,12 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     static readonly KbdModsFn s_kbdMods = KeyboardModifiersImpl;
     static readonly Ptr2IntFn s_kbdRep = KeyboardRepeatInfoImpl;
     static readonly PtrPtrFn s_ddOffer = DataDeviceOfferImpl, s_ddSel = DataDeviceSelectionImpl;
+    static readonly TouchDownFn s_touchDown = TouchDownImpl;
+    static readonly TouchUpFn s_touchUp = TouchUpImpl;
+    static readonly TouchMotionFn s_touchMotion = TouchMotionImpl;
+    static readonly PtrFn s_touchFrame = TouchFrameImpl, s_touchCancel = TouchCancelImpl;
+    static readonly TouchShapeFn s_touchShape = TouchShapeImpl;
+    static readonly TouchOrientationFn s_touchOrientation = TouchOrientationImpl;
     static readonly DdEnterFn s_ddEnter = DataDeviceEnterImpl;
 
     static IntPtr RegistryGlobalEntry => Marshal.GetFunctionPointerForDelegate(s_regGlobal);
@@ -786,6 +914,13 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     static IntPtr DataDeviceMotionEntry => Marshal.GetFunctionPointerForDelegate(s_ptrMotion);
     static IntPtr DataDeviceDropEntry => Marshal.GetFunctionPointerForDelegate(s_ddDrop);
     static IntPtr DataDeviceSelectionEntry => Marshal.GetFunctionPointerForDelegate(s_ddSel);
+    static IntPtr TouchDownEntry => Marshal.GetFunctionPointerForDelegate(s_touchDown);
+    static IntPtr TouchUpEntry => Marshal.GetFunctionPointerForDelegate(s_touchUp);
+    static IntPtr TouchMotionEntry => Marshal.GetFunctionPointerForDelegate(s_touchMotion);
+    static IntPtr TouchFrameEntry => Marshal.GetFunctionPointerForDelegate(s_touchFrame);
+    static IntPtr TouchCancelEntry => Marshal.GetFunctionPointerForDelegate(s_touchCancel);
+    static IntPtr TouchShapeEntry => Marshal.GetFunctionPointerForDelegate(s_touchShape);
+    static IntPtr TouchOrientationEntry => Marshal.GetFunctionPointerForDelegate(s_touchOrientation);
 #endif
 }
 

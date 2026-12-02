@@ -176,6 +176,21 @@ internal struct XEvent
     [FieldOffset(0)] public XSelectionEvent xselection;
     [FieldOffset(0)] public XSelectionClearEvent xselectionclear;
     [FieldOffset(0)] public XPropertyEvent xproperty;
+    [FieldOffset(0)] public XGenericEventCookie xcookie;
+}
+
+/// <summary>XGenericEventCookie（56 字节，LP64）。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct XGenericEventCookie
+{
+    public int type;
+    public ulong serial;
+    public int send_event;
+    public IntPtr display;
+    public int extension;
+    public int evtype;
+    public uint cookie;
+    public IntPtr data;
 }
 
 /// <summary>XSelectionRequestEvent（80 字节）。</summary>

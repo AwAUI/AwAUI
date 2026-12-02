@@ -371,6 +371,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     readonly WaylandPlatform _platform;
     readonly WaylandSurface _surface;
     readonly GCHandle _selfHandle;
+    WaylandTextInput? _textInput;
 
     IntPtr _wlSurface;
     IntPtr _xdgSurface;
@@ -507,6 +508,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     public override StorageProvider? StorageProvider => _platform.StorageProvider;
     public override Launcher? Launcher => _platform.Launcher;
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Classic;
+    public override TextInputMethod TextInput => _textInput ??= new WaylandTextInput(this, _platform);
 
     public override T? GetFeature<T>() where T : class =>
         this as T ?? _platform.GetService<T>();
@@ -522,6 +524,8 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     {
         if (_closed) return;
         _closed = true;
+        _textInput?.Dispose();
+        _textInput = null;
 
         if (_frameCallback != IntPtr.Zero)
         {
