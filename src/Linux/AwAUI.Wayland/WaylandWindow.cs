@@ -500,6 +500,19 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
 
     public override NativeSurface Surface => _surface;
     public override Size ClientSize => _clientSize;
+
+    /// <summary>
+    /// 程序性设置客户区尺寸（SizeToContent 等）。xdg-shell 语义下窗口尺寸由 configure 事件决定：
+    /// 合成器配置非零尺寸时以合成器为准；配置 0×0（浮动窗口的常见行为）时尺寸由客户端决定，
+    /// 此时本方法更新的尺寸在下一次 commit 生效。若合成器随后给出其他尺寸，以 configure 为准。
+    /// </summary>
+    public override void SetClientSize(Size size)
+    {
+        if (_closed || _wlSurface == IntPtr.Zero) return;
+        UpdateScaleAndResize(new Size(Math.Max(1, size.Width), Math.Max(1, size.Height)), _renderScale);
+        MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
+        wl_display_flush(_platform.Display);
+    }
     public override double RenderScale => _renderScale;
     public override WindowState WindowState => _windowState;
     public override bool IsActive => _isActive;
@@ -685,9 +698,11 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     {
         if (_closed) return;
         Size newSize = width > 0 && height > 0 ? new Size(width, height) : _clientSize;
+        bool resizing = false;
         if (states != null)
         {
-            var (ws, activated, _) = WaylandGeometry.ParseToplevelStates(states->AsUInt32Span());
+            var (ws, activated, rs) = WaylandGeometry.ParseToplevelStates(states->AsUInt32Span());
+            resizing = rs;
             if (ws != _windowState)
             {
                 _windowState = ws;
@@ -699,6 +714,10 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
                 (Events as IWindowLifecycleEvents)?.OnActivated(activated);
             }
         }
+        // resizing 状态位是 xdg-shell 对「用户正在交互式拖动边框」的显式标记：
+        // 尺寸随拖动变化时报告「用户手动调整」，SizeToContent 停止跟随（WPF 语义）。
+        if (resizing && newSize != _clientSize)
+            (Events as IWindowUserResizeEvents)?.OnUserResize();
         UpdateScaleAndResize(newSize, _renderScale);
     }
 

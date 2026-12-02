@@ -58,6 +58,13 @@ public abstract class WindowImpl : IDisposable
     /// <summary>移动窗口（屏幕逻辑像素）。平台不支持时忽略。</summary>
     public virtual void SetPosition(Point position) { }
 
+    /// <summary>
+    /// 请求把客户区调整为指定逻辑尺寸。桌面后端按平台能力同步或异步应用，并仍可受窗口管理器、
+    /// DPI 取整与最小 / 最大尺寸约束影响；实际结果经 <see cref="IWindowEvents.OnResized"/> 回报。
+    /// 移动端与 Web 没有可程序调整尺寸的顶层窗口，默认忽略。
+    /// </summary>
+    public virtual void SetClientSize(Size size) { }
+
     /// <summary>当前窗口状态；平台不报告时为 <see cref="AwAUI.Platform.WindowState.Normal"/>。</summary>
     public virtual WindowState WindowState => AwAUI.Platform.WindowState.Normal;
 

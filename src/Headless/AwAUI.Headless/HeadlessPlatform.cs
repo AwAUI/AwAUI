@@ -377,6 +377,25 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         Events?.OnResized(_size, scale);
     }
 
+    /// <summary>
+    /// 程序性设置客户区尺寸（SizeToContent 等）。与真实后端一致：应用 min/max 约束并经
+    /// OnResized 上报实际结果；不触发「用户手动调整」（这是程序性路径）。
+    /// </summary>
+    public override void SetClientSize(Size size)
+    {
+        if (IsClosed) return;
+        var constrained = ApplySizeConstraints(size, Options);
+        if (constrained == _size) return;
+        _size = constrained;
+        Events?.OnResized(_size, _scale);
+    }
+
+    /// <summary>模拟用户交互式调整尺寸（拖动边框）：上报 <see cref="IWindowUserResizeEvents.OnUserResize"/>。</summary>
+    public void SendUserResize()
+    {
+        (Events as IWindowUserResizeEvents)?.OnUserResize();
+    }
+
     // ------------------------------------------------------------ 可脚本化的平台回调
 
     /// <summary>模拟平台报告窗口状态变化（同时更新 <see cref="WindowState"/>）。</summary>

@@ -39,6 +39,11 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     X11AccessibilityBridge? _accessibility;
 
     PixelSize _clientPx;
+    /// <summary>
+    /// 程序性缩放（SetClientSize）期待的目标设备尺寸。X11 无法区分配置是用户拖动还是程序请求：
+    /// ConfigureNotify 命中该尺寸时视为程序性；尺寸变化又不命中时视为外部（用户 / 窗口管理器）调整。
+    /// </summary>
+    PixelSize? _programmaticResizeTarget;
     bool _closed;
     bool _mapped;
     bool _focused;
@@ -184,6 +189,21 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     public override NativeSurface Surface => _surface;
 
     public override Size ClientSize => new((float)(_clientPx.Width / RenderScale), (float)(_clientPx.Height / RenderScale));
+
+    /// <summary>
+    /// 程序性设置客户区尺寸（SizeToContent 等）：XResizeWindow 只是请求，窗口管理器可依据
+    /// 尺寸约束（XSizeHints）或平铺策略改写到别的尺寸；实际结果经 ConfigureNotify → OnResized 上报。
+    /// </summary>
+    public override void SetClientSize(Size size)
+    {
+        if (_closed) return;
+        double scale = RenderScale;
+        var px = new PixelSize(Math.Max(1, (int)Math.Round(size.Width * scale)), Math.Max(1, (int)Math.Round(size.Height * scale)));
+        if (px == _clientPx) return;
+        _programmaticResizeTarget = px;
+        XResizeWindow(_display, _window, (uint)px.Width, (uint)px.Height);
+        XFlush(_display);
+    }
 
     public override double RenderScale => _platform.Scale;
 
@@ -763,7 +783,13 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         UpdatePosition(e);
         var size = new PixelSize(Math.Max(1, e->width), Math.Max(1, e->height));
         if (size == _clientPx) return; // 只是移动
+        bool programmatic = _programmaticResizeTarget is { } target
+            && Math.Abs(target.Width - size.Width) <= 2 && Math.Abs(target.Height - size.Height) <= 2;
+        if (programmatic || _programmaticResizeTarget is not null) _programmaticResizeTarget = null;
         _clientPx = size;
+        if (!programmatic)
+            // 非程序性尺寸变化（用户拖动边框、窗口管理器平铺/约束改写）：SizeToContent 停止跟随（WPF 语义）。
+            (Events as IWindowUserResizeEvents)?.OnUserResize();
         Events?.OnResized(ClientSize, RenderScale);
         _frameRequested = true;
     }

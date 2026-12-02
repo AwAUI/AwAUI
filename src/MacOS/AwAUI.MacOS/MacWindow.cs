@@ -53,6 +53,8 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     bool _accessibilityCreated;
 
     Size _lastSize;
+    /// <summary>交互式缩放开始时的客户区尺寸；结束时对比以判定用户是否真的调整了大小。</summary>
+    Size? _sizeAtLiveResizeStart;
     double _lastScale;
     bool _inFrame;          // 正在调用 OnFrame
     bool _inDrawRect;       // 正在 drawRect: 中（软件模式；之后会把帧缓冲画到视图上）
@@ -151,6 +153,16 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     }
 
     public override double RenderScale => SendDouble(_window, Sel("backingScaleFactor"));
+
+    /// <summary>
+    /// 程序性设置客户区（内容视图）尺寸（SizeToContent 等）。尺寸变化在下一帧节拍检测并经 OnResized 上报；
+    /// 同时 windowDidResize: 走正常的几何更新路径。
+    /// </summary>
+    public override void SetClientSize(Size size)
+    {
+        if (_window == IntPtr.Zero) return;
+        Send(_window, Sel("setContentSize:"), new NSSize(size.Width, size.Height));
+    }
 
     public override T? GetFeature<T>() where T : class
     {
@@ -774,8 +786,21 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             _accessibility?.OnGeometryChanged();
             return;
         }
-        if (sel == Sel("windowWillStartLiveResize:")) { SetLiveResize(true); return; }
-        if (sel == Sel("windowDidEndLiveResize:")) { SetLiveResize(false); return; }
+        if (sel == Sel("windowWillStartLiveResize:"))
+        {
+            _sizeAtLiveResizeStart = ClientSize;
+            SetLiveResize(true);
+            return;
+        }
+        if (sel == Sel("windowDidEndLiveResize:"))
+        {
+            SetLiveResize(false);
+            // 用户拖动边框完成且尺寸确实变化：报告「用户手动调整」，SizeToContent 停止跟随（WPF 语义）。
+            if (_sizeAtLiveResizeStart is { } start && start != ClientSize)
+                (Events as IWindowUserResizeEvents)?.OnUserResize();
+            _sizeAtLiveResizeStart = null;
+            return;
+        }
         if (sel == Sel("windowDidChangeOcclusionState:")) { UpdateOcclusion(); return; }
         if (sel == Sel("windowDidChangeScreen:")) { _clock?.ScreenChanged(_window); return; }
         if (sel == Sel("draggingExited:")) { HandleDragLeave(); return; }

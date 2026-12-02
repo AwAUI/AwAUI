@@ -31,6 +31,11 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
     IntPtr _hwnd;
     uint _dpi = USER_DEFAULT_SCREEN_DPI;
+    // 交互式缩放模态循环标记：只有用户在 WM_ENTERSIZEMOVE/EXITSIZEMOVE 之间拖动边框产生的 SIZE_RESTORED
+    // 才视为「用户手动调整」（SizeToContent 解除跟随）；程序性 SetWindowPos 与最大化/还原不在此循环内。
+    bool _inSizeMove;
+    bool _userResizeReported;
+
     PixelSize _clientPx;
     Size _lastSize;
     double _lastScale;
@@ -139,6 +144,21 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             double scale = RenderScale;
             return new Size((float)(_clientPx.Width / scale), (float)(_clientPx.Height / scale));
         }
+    }
+
+    /// <summary>
+    /// 程序性设置客户区尺寸（SizeToContent 等）：把逻辑客户区换算为含边框的窗口矩形后调整。
+    /// 结果尺寸经 WM_SIZE → OnResized 上报（DPI 取整后可能与请求略有差异）。
+    /// </summary>
+    public override void SetClientSize(Size size)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return;
+        double scale = RenderScale;
+        var r = new RECT(0, 0, ToPhysical(size.Width, scale), ToPhysical(size.Height, scale));
+        Win32Platform.AdjustWindowRect(&r, _style, _exStyle, (uint)Math.Max(96, Math.Round(scale * USER_DEFAULT_SCREEN_DPI)));
+        User32.SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, r.Width, r.Height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        UpdateClientSize();
+        CheckResize();
     }
 
     public override double RenderScale => _dpi / (double)USER_DEFAULT_SCREEN_DPI;
@@ -771,12 +791,26 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 // 最小化时客户区为 0×0：保留原尺寸，避免帧缓冲来回重建
                 if ((int)(long)wParam != SIZE_MINIMIZED)
                 {
+                    if (_inSizeMove && !_userResizeReported && (int)(long)wParam == SIZE_RESTORED)
+                    {
+                        _userResizeReported = true;
+                        (Events as IWindowUserResizeEvents)?.OnUserResize();
+                    }
                     _clientPx = new PixelSize(LoWord(lParam), HiWord(lParam));
                     CheckResize();
                     RaisePositionChangedIfNeeded();
                     RefreshAccessibilityGeometry();
                 }
                 RaiseStateChangedIfNeeded();
+                return IntPtr.Zero;
+
+            case WM_ENTERSIZEMOVE:
+                _inSizeMove = true;
+                _userResizeReported = false;
+                return IntPtr.Zero;
+
+            case WM_EXITSIZEMOVE:
+                _inSizeMove = false;
                 return IntPtr.Zero;
 
             case WM_SHOWWINDOW:

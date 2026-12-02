@@ -55,13 +55,15 @@ public readonly struct HostFrameStatistics
 /// </list>
 /// 渲染后端与文本引擎由应用传入（UI 不引用 AwAUI.Render，design/01 规则 1）。所有方法只能在 UI 线程上调用。
 /// </summary>
-public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycleEvents, IWindowMemoryPressureEvents, IWindowDragDropEvents, IDisposable
+public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycleEvents, IWindowMemoryPressureEvents, IWindowDragDropEvents, IWindowUserResizeEvents, IDisposable
 {
     readonly WindowImpl _window;
     readonly RenderTarget _target;
     readonly IReducedMotionPreference? _reducedMotion;
     readonly IAppearancePreference? _appearance;
     readonly PlatformSettings? _settings;
+    readonly SizeToContent _sizeToContent;
+    bool _sizeToContentFollows = true;
     long _renderedVersion = -1;
     bool _needsPresent = true;
     bool _pointerInside;
@@ -83,16 +85,21 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     /// 系统外观与输入设置（通常是 <c>PlatformBackend.GetService&lt;PlatformSettings&gt;()</c>）；null 表示平台不提供，
     /// 强制颜色 / 对比度保持默认、双击参数使用 <see cref="PlatformSettings"/> 的默认值。
     /// </param>
-    public UIHost(WindowImpl window, RenderBackend backend, TextEngine textEngine, IDispatcher? dispatcher = null, PlatformSettings? settings = null)
+    /// <param name="windowOptions">创建平台窗口时的选项；用于 SizeToContent 与尺寸约束。null 按 Manual 处理。</param>
+    public UIHost(WindowImpl window, RenderBackend backend, TextEngine textEngine, IDispatcher? dispatcher = null, PlatformSettings? settings = null,
+        WindowOptions? windowOptions = null)
     {
         _window = window ?? throw new ArgumentNullException(nameof(window));
         if (backend is null) throw new ArgumentNullException(nameof(backend));
         _dispatcher = dispatcher;
         _backend = backend;
         _settings = settings;
+        _sizeToContent = windowOptions?.SizeToContent ?? SizeToContent.Manual;
         Root = new UIRoot(dispatcher);
         Root.Host = this;
         Pipeline = new RenderPipeline(textEngine);
+        if (windowOptions is not null)
+            Pipeline.ConfigureContentSizing(_sizeToContent, windowOptions.MinWidth, windowOptions.MinHeight, windowOptions.MaxWidth, windowOptions.MaxHeight);
         Root.Pipeline = Pipeline;
         // 帧时钟：State 写入或脏标记出现时请求一帧（宿主调度，不在处理器里同步执行帧）
         Root.FrameRequested += _ => RequestFrame();
@@ -250,6 +257,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         var t = Pipeline.LastTimings;
         LastFrame = new HostFrameStatistics(Root.FrameNumber, Math.Max(0, total - t.StyleMs - t.LayoutMs - t.PaintMs), t, 0, total, false);
         MountStatistics = LastFrame;
+        ApplySizeToContent();
         RequestFrame();
     }
 
@@ -334,7 +342,24 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         if (Pipeline.NeedsAnimationFrame) RequestFrame();
         // 布局之后：输入框的插入点矩形可能变了，通知输入法（候选窗跟随）
         Root.Input.AfterFrame();
+        ApplySizeToContent();
         FrameCompleted?.Invoke(this);
+    }
+
+    /// <summary>
+    /// SizeToContent：布局阶段已按当前内容求出目标客户区尺寸。只在 Normal 状态下跟随；
+    /// 用户交互式调整尺寸后（平台经 <see cref="IWindowUserResizeEvents"/> 报告）永久停止跟随，与 WPF 一致。
+    /// 小于约半个设备像素的差异不调整，避免 DPI 取整在相邻两帧间来回振荡。
+    /// </summary>
+    void ApplySizeToContent()
+    {
+        if (_sizeToContent == SizeToContent.Manual || !_sizeToContentFollows || _disposed) return;
+        if (_window.WindowState != WindowState.Normal) return;
+        if (!Pipeline.TryGetContentSizeTarget(out var target) || target.IsEmpty) return;
+        var current = _window.ClientSize;
+        double tolerance = 0.51 / Math.Max(0.01, _window.RenderScale);
+        if (Math.Abs(target.Width - current.Width) <= tolerance && Math.Abs(target.Height - current.Height) <= tolerance) return;
+        _window.SetClientSize(target);
     }
 
     /// <summary>
@@ -513,6 +538,13 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     void IWindowStateEvents.OnPositionChanged(Point position) => WindowPositionChanged?.Invoke(position);
 
+    void IWindowUserResizeEvents.OnUserResize()
+    {
+        // WPF 语义：用户交互式调整尺寸之后停止自动跟随内容。程序性 SetClientSize、
+        // 最大化/还原与窗口状态切换不视为用户调整（平台只报告真正的交互式 resize）。
+        _sizeToContentFollows = false;
+    }
+
     void IWindowLifecycleEvents.OnSurfaceLost()
     {
         // 平台表面丢失：渲染目标与设备资源在恢复前不可用（移动端切后台、GPU 设备丢失）。
@@ -650,8 +682,9 @@ public static class AwApp
     {
         if (platform is null) throw new ArgumentNullException(nameof(platform));
         if (root is null) throw new ArgumentNullException(nameof(root));
-        var window = platform.CreateWindow(options ?? new WindowOptions());
-        var host = new UIHost(window, backend, textEngine, platform.Dispatcher, platform.GetService<PlatformSettings>());
+        var effectiveOptions = options ?? new WindowOptions();
+        var window = platform.CreateWindow(effectiveOptions);
+        var host = new UIHost(window, backend, textEngine, platform.Dispatcher, platform.GetService<PlatformSettings>(), effectiveOptions);
         if (styleSheets is not null)
             foreach (var sheet in styleSheets)
                 if (sheet is not null) host.AddStyleSheet(sheet);

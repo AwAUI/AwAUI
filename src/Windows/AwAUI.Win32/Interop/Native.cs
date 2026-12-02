@@ -317,6 +317,10 @@ internal static class Const
     /// <summary>输入语言改变（切换键盘布局 / 输入法）。</summary>
     public const uint WM_INPUTLANGCHANGE = 0x0051;
     public const uint WM_GETMINMAXINFO = 0x0024;
+    /// <summary>进入交互式移动/缩放模态循环（拖动边框或标题栏）。</summary>
+    public const uint WM_ENTERSIZEMOVE = 0x0231;
+    /// <summary>退出交互式移动/缩放模态循环。</summary>
+    public const uint WM_EXITSIZEMOVE = 0x0232;
     /// <summary>设置窗口的大/小图标（lParam 为 HICON，wParam 为 ICON_BIG / ICON_SMALL）。</summary>
     public const uint WM_SETICON = 0x007F;
     public const uint WM_NCDESTROY = 0x0082;
