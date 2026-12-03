@@ -77,7 +77,7 @@ public class TailwindGeneratorTests
     /// <summary>生成代码中 <c>Candidates</c> 数组的元素（解码 C# 字符串字面量）。</summary>
     static List<string> CandidateList(string code)
     {
-        int start = code.IndexOf("Candidates { get; } = new string[]", StringComparison.Ordinal);
+        int start = code.IndexOf("Candidates => new string[]", StringComparison.Ordinal);
         int end = code.IndexOf("};", start, StringComparison.Ordinal);
         var tree = CSharpSyntaxTree.ParseText("class C { string[] a = new string[] " + code.Substring(code.IndexOf('{', start + 20), end - code.IndexOf('{', start + 20) + 1) + "; }");
         return tree.GetRoot().DescendantTokens().Where(t => t.IsKind(SyntaxKind.StringLiteralToken)).Select(t => t.ValueText).ToList();
@@ -116,7 +116,7 @@ public class TailwindGeneratorTests
             .Run();
         r.AssertNoErrors();
         string code = Styles(r);
-        Assert.Contains("[global::System.Runtime.CompilerServices.ModuleInitializer]\n        public static void Register() => global::AwAUI.UI.AppStyleSheets.Register(Css, SourceName);", code);
+        Assert.Contains("[global::System.Runtime.CompilerServices.ModuleInitializer]\n        public static void Register() => global::AwAUI.UI.AppStyleSheets.RegisterOrUpdate(Css, SourceName);", code);
         Assert.Contains("public const string SourceName = \"tailwind:My.App/Styles/app.css\";", code);
         Assert.Contains("namespace TestApp", code);
         // net10 自带 ModuleInitializerAttribute：不生成内部的同名特性
@@ -475,7 +475,7 @@ public class TailwindGeneratorTests
                 """)
             .Run();
         using var loaded = r.Load();
-        string css = (string)loaded.Type("TestApp.TailwindStyles").GetField("Css")!.GetRawConstantValue()!;
+        string css = (string)loaded.Type("TestApp.TailwindStyles").GetProperty("Css")!.GetValue(null)!;
         var pipeline = new RenderPipeline(new TestTextEngine()) { IncludeAppStyleSheets = false };
         var sheet = StyleSheet.Parse(css, "tailwind");
         pipeline.AddStyleSheet(sheet);

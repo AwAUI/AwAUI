@@ -21,6 +21,12 @@ public abstract class FramePipeline
     /// 管线应把它加入级联（Author 来源）。挂接到根之前登记的样式表见 <see cref="UIRoot.ComponentStyleSheets"/>。
     /// </summary>
     public virtual void OnComponentStyleSheet(UIRoot root, ComponentStyleSheet sheet) { }
+
+    /// <summary>
+    /// 热重载替换或移除了一张已登记的组件样式表。<paramref name="replacement"/> 为 null 表示移除；
+    /// 管线应原位替换级联中的样式表，保持它在其他组件样式表之间的顺序。
+    /// </summary>
+    public virtual void OnComponentStyleSheetUpdated(UIRoot root, ComponentStyleSheet previous, ComponentStyleSheet? replacement) { }
 }
 
 /// <summary>组件类型带来的一张样式表（<see cref="Component.ScopedStyleSheet"/> 或 <see cref="Component.GlobalStyleSheet"/>）。</summary>
@@ -630,17 +636,54 @@ public sealed class UIRoot
             }
         }
 
+        if (updatedTypes is null || updatedTypes.Length == 0)
+        {
+            _styledTypes.Clear();
+            RefreshComponentStylesRecursive(_rootFiber, null, new HashSet<Type>());
+        }
+        else if (filterByType)
+        {
+            var styledTypes = new List<Type>(_styledTypes);
+            foreach (Type styled in styledTypes)
+                if (IsUpdatedComponentType(styled, updatedTypes))
+                    _styledTypes.Remove(styled);
+            RefreshComponentStylesRecursive(_rootFiber, updatedTypes, new HashSet<Type>());
+        }
+
         InvalidateComponentsRecursive(_rootFiber, filterByType ? updatedTypes : null);
         RootElement.MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Paint);
         if (Pipeline is RenderPipeline rp) rp.InvalidateAll();
         RequestFrame();
     }
 
+    void RefreshComponentStylesRecursive(Fiber fiber, Type[]? updatedTypes, HashSet<Type> refreshed)
+    {
+        if (fiber.Kind == FiberKind.Component && fiber.Component is { } c && c._mounted && !c._unmounting)
+        {
+            var type = c.GetType();
+            if ((updatedTypes is null || IsUpdatedComponentType(type, updatedTypes)) && refreshed.Add(type))
+                RefreshComponentStyles(c);
+        }
+        if (fiber.Children is { } children)
+        {
+            for (int i = 0; i < children.Count; i++)
+                RefreshComponentStylesRecursive(children[i], updatedTypes, refreshed);
+        }
+    }
+
+    static bool IsUpdatedComponentType(Type type, Type[] updatedTypes)
+    {
+        // 基类的方法体更新会影响继承其 Build / 样式钩子的派生组件实例。
+        for (int i = 0; i < updatedTypes.Length; i++)
+            if (updatedTypes[i].IsAssignableFrom(type)) return true;
+        return false;
+    }
+
     void InvalidateComponentsRecursive(Fiber fiber, Type[]? updatedTypes)
     {
         if (fiber.Kind == FiberKind.Component && fiber.Component is { } c && c._mounted && !c._unmounting)
         {
-            if (updatedTypes is null || Array.IndexOf(updatedTypes, c.GetType()) >= 0)
+            if (updatedTypes is null || IsUpdatedComponentType(c.GetType(), updatedTypes))
             {
                 c._forceRebuild = true;
                 ScheduleRebuild(c);
@@ -709,11 +752,30 @@ public sealed class UIRoot
 
     // ------------------------------------------------------------ 组件样式
 
+    readonly struct ComponentStyleKey : IEquatable<ComponentStyleKey>
+    {
+        public ComponentStyleKey(Type type, bool isGlobal)
+        {
+            Type = type;
+            IsGlobal = isGlobal;
+        }
+
+        public Type Type { get; }
+        public bool IsGlobal { get; }
+
+        public bool Equals(ComponentStyleKey other) => Type == other.Type && IsGlobal == other.IsGlobal;
+        public override bool Equals(object? obj) => obj is ComponentStyleKey other && Equals(other);
+        public override int GetHashCode() => (Type.GetHashCode() * 397) ^ IsGlobal.GetHashCode();
+    }
+
     readonly HashSet<Type> _styledTypes = new();
-    readonly HashSet<string> _styleTexts = new(StringComparer.Ordinal);
+    // 每个组件类型的 scoped/global 钩子当前贡献的文本；相同文本只产生一张物理样式表。
+    readonly Dictionary<ComponentStyleKey, string> _componentStyleTexts = new();
+    // 计数的是逻辑引用（组件类型贡献），不是物理样式表：共享同一段 CSS 的派生类型也各占一份。
+    readonly Dictionary<string, int> _styleTextCounts = new(StringComparer.Ordinal);
     readonly List<ComponentStyleSheet> _componentStyles = new();
 
-    /// <summary>已登记的组件样式表，按首次挂载的顺序（在根的生命期内保留）。</summary>
+    /// <summary>已登记的组件样式表，按首次挂载的顺序（热重载替换时保留原位置）。</summary>
     public IReadOnlyList<ComponentStyleSheet> ComponentStyleSheets => _componentStyles;
 
     /// <summary>组件实例首次挂载：每个组件类型只读取一次样式钩子；相同的文本（例如派生类型继承了基类的样式）只登记一次。</summary>
@@ -721,27 +783,107 @@ public sealed class UIRoot
     {
         var type = c.GetType();
         if (!_styledTypes.Add(type)) return;
-        string? scoped, global;
+        if (!TryReadComponentStyles(c, out string? scoped, out string? global)) return;
+        SetComponentStyle(type, global, isGlobal: true);
+        SetComponentStyle(type, scoped, isGlobal: false);
+    }
+
+    /// <summary>热重载时重新读取已挂载组件的样式钩子，并原位替换、添加或移除对应样式表。</summary>
+    void RefreshComponentStyles(Component c)
+    {
+        if (!TryReadComponentStyles(c, out string? scoped, out string? global)) return;
+        var type = c.GetType();
+        SetComponentStyle(type, global, isGlobal: true);
+        SetComponentStyle(type, scoped, isGlobal: false);
+    }
+
+    bool TryReadComponentStyles(Component c, out string? scoped, out string? global)
+    {
         try
         {
             scoped = c.ScopedStyleSheet;
             global = c.GlobalStyleSheet;
+            return true;
         }
         catch (Exception ex)
         {
+            scoped = null;
+            global = null;
             ReportError(ex, c, ErrorPhase.Build);
-            return;
+            return false;
         }
-        if (global is { Length: > 0 }) AddComponentStyle(type, global, isGlobal: true);
-        if (scoped is { Length: > 0 }) AddComponentStyle(type, scoped, isGlobal: false);
+    }
+
+    void SetComponentStyle(Type type, string? text, bool isGlobal)
+    {
+        string? newText = string.IsNullOrEmpty(text) ? null : text;
+        var key = new ComponentStyleKey(type, isGlobal);
+        bool hadOld = _componentStyleTexts.TryGetValue(key, out string? oldText);
+        if (hadOld && string.Equals(oldText, newText, StringComparison.Ordinal)) return;
+        if (!hadOld && newText is null) return;
+
+        // 唯一使用者把 A 改成 B，且 B 尚未登记：直接原位替换物理样式表，保持级联顺序。
+        if (hadOld && oldText is not null && newText is not null
+            && _styleTextCounts.TryGetValue(oldText, out int oldCount) && oldCount == 1
+            && !_styleTextCounts.ContainsKey(newText))
+        {
+            int replaceIndex = FindComponentStyleIndexByText(oldText);
+            if (replaceIndex >= 0)
+            {
+                var previous = _componentStyles[replaceIndex];
+                var replacement = new ComponentStyleSheet(type, newText, isGlobal);
+                _componentStyles[replaceIndex] = replacement;
+                _styleTextCounts.Remove(oldText);
+                _styleTextCounts[newText] = 1;
+                _componentStyleTexts[key] = newText;
+                Pipeline?.OnComponentStyleSheetUpdated(this, previous, replacement);
+                return;
+            }
+        }
+
+        if (hadOld && oldText is not null) ReleaseStyleText(oldText);
+        if (newText is not null) AddComponentStyle(type, newText, isGlobal);
+
+        if (newText is null) _componentStyleTexts.Remove(key);
+        else _componentStyleTexts[key] = newText;
+    }
+
+    int FindComponentStyleIndexByText(string text)
+    {
+        for (int i = 0; i < _componentStyles.Count; i++)
+            if (string.Equals(_componentStyles[i].Text, text, StringComparison.Ordinal)) return i;
+        return -1;
     }
 
     void AddComponentStyle(Type type, string text, bool isGlobal)
     {
-        if (!_styleTexts.Add(text)) return;
+        if (_styleTextCounts.TryGetValue(text, out int count) && count > 0)
+        {
+            _styleTextCounts[text] = count + 1;
+            return;
+        }
+
         var sheet = new ComponentStyleSheet(type, text, isGlobal);
         _componentStyles.Add(sheet);
+        _styleTextCounts[text] = 1;
         Pipeline?.OnComponentStyleSheet(this, sheet);
+    }
+
+    void ReleaseStyleText(string text)
+    {
+        if (!_styleTextCounts.TryGetValue(text, out int count)) return;
+        if (count > 1)
+        {
+            _styleTextCounts[text] = count - 1;
+            return;
+        }
+
+        _styleTextCounts.Remove(text);
+        int index = FindComponentStyleIndexByText(text);
+        if (index < 0) return;
+        var previous = _componentStyles[index];
+        _componentStyles.RemoveAt(index);
+        Pipeline?.OnComponentStyleSheetUpdated(this, previous, null);
     }
 
     // ------------------------------------------------------------ 观察者

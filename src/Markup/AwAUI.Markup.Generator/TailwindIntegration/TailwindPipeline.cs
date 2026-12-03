@@ -257,7 +257,7 @@ internal static class TailwindPipeline
         var attr = compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.ModuleInitializerAttribute");
         bool attrAvailable = attr is not null && compilation.IsSymbolAccessibleWithin(attr, compilation.Assembly);
         bool language = parseOptions is CSharpParseOptions p && p.LanguageVersion >= LanguageVersion.CSharp9;
-        return new TailwindCompilationInfo(hasSheets, attrAvailable, language);
+        return new TailwindCompilationInfo(hasSheets, HotReloadFeatureDetection.SupportsGeneratedStyleUpdates(compilation), attrAvailable, language);
     }
 
     // ------------------------------------------------------------ 入口

@@ -14,6 +14,9 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="AwAUI.Cli.UnitTests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../Markup/AwAUI.Markup.Compiler/AwAUI.Markup.Compiler.csproj" />
   </ItemGroup>
 </Project>

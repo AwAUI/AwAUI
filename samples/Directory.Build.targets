@@ -32,4 +32,16 @@
           Link="Fonts/NotoSans-OFL.txt"
           CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <!--
+    仓库示例通过 ProjectReference 引用整个框架。dotnet watch 默认递归扫描完整引用图，
+    会把 AwAUI 的几十个多目标库与条件桌面后端都纳入 Hot Reload 设计时构建（启动慢且输出大量重复图诊断）。
+    示例默认只 watch 应用源码；库代码仍正常编译引用，只是编辑库源码不会触发示例的热重载。
+    需要开发框架源码本身时把环境变量/MSBuild 属性 AwAUIWatchFrameworkSources 设为 true。
+    这个 Update 必须放在所有 ProjectReference 声明之后。
+  -->
+  <ItemGroup Condition="'$(AwAUIWatchFrameworkSources)' != 'true'">
+    <ProjectReference Update="@(ProjectReference)" Watch="false" />
+  </ItemGroup>
+
 </Project>
