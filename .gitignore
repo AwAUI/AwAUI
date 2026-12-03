@@ -9,3 +9,7 @@ tests/TestFiles/Output/
 
 # 设计文档仅保留在本地，不提交
 /design/
+
+# 测试运行产物（VSTest 结果目录可能包含数 GB 的转储文件）
+**/TestResults/
+*.dmp
