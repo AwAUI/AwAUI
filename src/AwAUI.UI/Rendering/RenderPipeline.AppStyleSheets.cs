@@ -33,7 +33,7 @@ public sealed partial class RenderPipeline
     /// <summary>
     /// 把尚未加入的应用样式表按登记顺序加入（Author 来源），并替换内容变化过的样式表（<see cref="AppStyleSheet.Update"/>）。
     /// 每帧开始与加入组件样式表之前调用：<see cref="AppStyleSheets.Revision"/> 与登记数都没有变化时只做两次比较。
-    /// 变化过的表先 <see cref="RemoveStyleSheet"/> 旧句柄、再加入新解析的样式表，因此级联里不会留下重复的旧规则。
+    /// 变化过的表用 <see cref="ReplaceStyleSheet"/> 原位替换；句柄已不在级联中时退回移除旧句柄并重新加入，因此级联里不会留下重复的旧规则。
     /// 解析与级联的诊断（不支持的属性、选择器 ...）报告到 <see cref="UIRoot.Diagnostic"/>，与组件样式表相同：
     /// 构建期生成的 CSS 里 AwAUI 不支持的部分不会悄悄失效。
     /// </summary>
@@ -52,8 +52,24 @@ public sealed partial class RenderPipeline
                 state = _appSheets[i];
                 int version = app.Version;
                 if (state.Version == version) continue;
-                // 先移除旧句柄再加入新解析的表：内容变化时级联中只保留一张表
-                if (state.Cascade is not null) RemoveStyleSheet(state.Cascade);
+                if (state.Cascade is not null)
+                {
+                    // 原位替换：多张应用样式表之间的登记顺序（以及它们相对组件样式表的位置）不因热重载改变
+                    var replacement = app.StyleSheet;
+                    var replaced = ReplaceStyleSheet(state.Cascade, replacement);
+                    if (replaced is not null)
+                    {
+                        state.Cascade = replaced;
+                        state.Version = version;
+                        if (root is not null)
+                        {
+                            foreach (var d in replacement.Diagnostics) ReportAppSheetDiagnostic(root, app, d);
+                            foreach (var d in replaced.Diagnostics) ReportAppSheetDiagnostic(root, app, d);
+                        }
+                        continue;
+                    }
+                    RemoveStyleSheet(state.Cascade);
+                }
             }
             else
             {

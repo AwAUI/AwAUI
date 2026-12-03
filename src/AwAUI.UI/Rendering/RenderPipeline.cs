@@ -220,12 +220,46 @@ public sealed partial class RenderPipeline : FramePipeline
     // ------------------------------------------------------------ 组件样式表
 
     UIRoot? _componentSheetsRoot;
-    int _componentSheetsAdded;
+    readonly Dictionary<ComponentStyleSheet, CascadeStyleSheet> _componentSheetMap = new();
 
     public override void OnComponentStyleSheet(UIRoot root, ComponentStyleSheet sheet)
     {
         if (root is null) throw new ArgumentNullException(nameof(root));
         AddPendingComponentSheets(root);
+    }
+
+    /// <summary>热重载替换或移除组件样式表；替换保持原级联位置，因此组件样式之间的覆盖顺序不变。</summary>
+    public override void OnComponentStyleSheetUpdated(UIRoot root, ComponentStyleSheet previous, ComponentStyleSheet? replacement)
+    {
+        if (root is null) throw new ArgumentNullException(nameof(root));
+        if (previous is null) throw new ArgumentNullException(nameof(previous));
+
+        if (!_componentSheetMap.TryGetValue(previous, out var existing))
+        {
+            if (replacement is not null) AddComponentStyleSheet(root, replacement);
+            return;
+        }
+
+        if (replacement is null)
+        {
+            _componentSheetMap.Remove(previous);
+            RemoveStyleSheet(existing);
+            return;
+        }
+
+        var parsed = StyleSheet.Parse(replacement.Text, replacement.SourceName);
+        var replaced = ReplaceStyleSheet(existing, parsed);
+        _componentSheetMap.Remove(previous);
+        if (replaced is not null)
+        {
+            _componentSheetMap[replacement] = replaced;
+            foreach (var d in parsed.Diagnostics) ReportSheetDiagnostic(root, replacement, d);
+            foreach (var d in replaced.Diagnostics) ReportSheetDiagnostic(root, replacement, d);
+        }
+        else
+        {
+            AddComponentStyleSheet(root, replacement);
+        }
     }
 
     /// <summary>把根上尚未加入的组件样式表按登记顺序加入（Author 来源）。解析诊断报告到 <see cref="UIRoot.Diagnostic"/>。</summary>
@@ -234,19 +268,25 @@ public sealed partial class RenderPipeline : FramePipeline
         if (!ReferenceEquals(_componentSheetsRoot, root))
         {
             _componentSheetsRoot = root;
-            _componentSheetsAdded = 0;
+            _componentSheetMap.Clear();
         }
         // 应用样式表（Tailwind 等）先于组件样式表：它的 @layer 声明（theme, base, components, utilities）要先确立层顺序
         AddPendingAppStyleSheets(root);
         var list = root.ComponentStyleSheets;
-        while (_componentSheetsAdded < list.Count)
+        foreach (var cs in list)
         {
-            var cs = list[_componentSheetsAdded++];
-            var parsed = StyleSheet.Parse(cs.Text, cs.SourceName);
-            var added = AddStyleSheet(parsed);
-            foreach (var d in parsed.Diagnostics) ReportSheetDiagnostic(root, cs, d);
-            foreach (var d in added.Diagnostics) ReportSheetDiagnostic(root, cs, d);
+            if (_componentSheetMap.ContainsKey(cs)) continue;
+            AddComponentStyleSheet(root, cs);
         }
+    }
+
+    void AddComponentStyleSheet(UIRoot root, ComponentStyleSheet cs)
+    {
+        var parsed = StyleSheet.Parse(cs.Text, cs.SourceName);
+        var added = AddStyleSheet(parsed);
+        _componentSheetMap[cs] = added;
+        foreach (var d in parsed.Diagnostics) ReportSheetDiagnostic(root, cs, d);
+        foreach (var d in added.Diagnostics) ReportSheetDiagnostic(root, cs, d);
     }
 
     static void ReportSheetDiagnostic(UIRoot root, ComponentStyleSheet sheet, CssDiagnostic d) =>

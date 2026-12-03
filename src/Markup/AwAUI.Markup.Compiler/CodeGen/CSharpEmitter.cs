@@ -69,7 +69,7 @@ public sealed class CSharpEmitOptions
 /// <item>内建元素按 <see cref="RuntimeElements"/> 映射到运行时实际存在的类型与成员；运行时尚未实现的元素、事件报 AW4012 错误且不生成代码，
 /// 行为尚未实现的属性透传为自定义属性并报 AW4012 警告。</item>
 /// <item>Props 胶水由共享的 <c>ComponentGlueEmitter</c> 产出（与 C# 源生成器同一份逻辑）。</item>
-/// <item><c>&lt;style&gt;</c> 的选择器由 <see cref="ScopedCss"/> 改写后以常量 <c>StyleSheetSource</c> 输出，本组件产出的元素带作用域标记。</item>
+/// <item><c>&lt;style&gt;</c> 的选择器由 <see cref="ScopedCss"/> 改写后以静态属性 <c>StyleSheetSource</c> 输出，本组件产出的元素带作用域标记。</item>
 /// </list>
 /// </summary>
 public static class CSharpEmitter
@@ -346,7 +346,7 @@ public static class CSharpEmitter
 
             if (styleScope != null || globalCss != null)
             {
-                // 派生自另一个带样式的组件（@inherits）时，这些静态常量有意隐藏基类的同名常量：不报 CS0108
+                // 派生自另一个带样式的组件（@inherits）时，这些静态成员有意隐藏基类的同名成员：不报 CS0108
                 Line("");
                 Raw("#pragma warning disable 0108");
             }
@@ -357,13 +357,23 @@ public static class CSharpEmitter
                 Line($"public const string __StyleScope = {Literal(styleScope)};");
                 Line("");
                 Line("/// <summary>本组件 <c>&lt;style&gt;</c> 的样式表文本（选择器已附加作用域属性选择器），由运行时注册。</summary>");
-                Line($"public const string StyleSheetSource = {Literal(scopedCss!)};");
+                Line("/// <remarks>保持为属性而不是常量：CSS 文本变化才能作为方法体更新通过 .NET Hot Reload 应用。</remarks>");
+                Line("public static string StyleSheetSource");
+                Line("{");
+                Line("    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]");
+                Line($"    get => {Literal(scopedCss!)};");
+                Line("}");
             }
             if (globalCss != null)
             {
                 if (styleScope != null) Line("");
                 Line("/// <summary>本组件 <c>&lt;style global&gt;</c> 的样式表文本（不限定作用域），由运行时注册。</summary>");
-                Line($"public const string GlobalStyleSheetSource = {Literal(globalCss)};");
+                Line("/// <remarks>保持为属性而不是常量：CSS 文本变化才能作为方法体更新通过 .NET Hot Reload 应用。</remarks>");
+                Line("public static string GlobalStyleSheetSource");
+                Line("{");
+                Line("    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]");
+                Line($"    get => {Literal(globalCss)};");
+                Line("}");
             }
             if (styleScope != null || globalCss != null)
             {

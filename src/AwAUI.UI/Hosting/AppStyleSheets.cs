@@ -10,7 +10,7 @@ namespace AwAUI.UI;
 /// 在模块初始化时调用 <see cref="Register"/>，之后每个 <see cref="RenderPipeline"/> 在加入组件样式表之前与每帧开始时把尚未加入的登记项按登记顺序加入级联（Author 来源，
 /// 位于宿主先前用 <see cref="UIHost.AddStyleSheet(StyleSheet)"/> 加入的样式表之后、组件样式表之前，因此 Tailwind 的
 /// <c>@layer theme, base, components, utilities</c> 先确立层顺序，组件 <c>&lt;style&gt;</c> 里的 <c>@layer components</c> 排在 preflight 之上）。不需要它的管线设 <see cref="RenderPipeline.IncludeAppStyleSheets"/> 为 false。
-/// <para>线程安全；同一来源名重复登记时以第一次为准（模块初始化器只运行一次，重复登记通常来自同名的入口）。样式表文本在第一次被管线使用时解析一次，之后共享。</para>
+/// <para>线程安全。<see cref="Register"/> 对同一来源名以第一次为准；<see cref="RegisterOrUpdate"/> 允许热重载用同名新文本替换既有登记。样式表文本在第一次被管线使用时解析一次，之后共享。</para>
 /// </summary>
 public static class AppStyleSheets
 {
@@ -41,6 +41,34 @@ public static class AppStyleSheets
         {
             foreach (var s in s_sheets)
                 if (string.Equals(s.SourceName, sourceName, StringComparison.Ordinal)) return s;
+            var sheet = new AppStyleSheet(css, sourceName);
+            var next = new AppStyleSheet[s_sheets.Length + 1];
+            Array.Copy(s_sheets, next, s_sheets.Length);
+            next[next.Length - 1] = sheet;
+            Volatile.Write(ref s_sheets, next);
+            BumpRevision();
+            return sheet;
+        }
+    }
+
+    /// <summary>
+    /// 登记一张应用样式表；若 <paramref name="sourceName"/> 已登记且文本不同，则替换既有登记项的内容。
+    /// 源生成器在模块初始化与 .NET Hot Reload 元数据更新后都调用它：首次调用等价于 <see cref="Register"/>，
+    /// 热重载后的重复调用会把新生成的 CSS 应用到所有活跃渲染管线。
+    /// </summary>
+    public static AppStyleSheet RegisterOrUpdate(string css, string sourceName)
+    {
+        if (css is null) throw new ArgumentNullException(nameof(css));
+        if (sourceName is null) throw new ArgumentNullException(nameof(sourceName));
+        lock (s_gate)
+        {
+            foreach (var s in s_sheets)
+            {
+                if (!string.Equals(s.SourceName, sourceName, StringComparison.Ordinal)) continue;
+                if (!string.Equals(s.Text, css, StringComparison.Ordinal)) s.Update(css);
+                return s;
+            }
+
             var sheet = new AppStyleSheet(css, sourceName);
             var next = new AppStyleSheet[s_sheets.Length + 1];
             Array.Copy(s_sheets, next, s_sheets.Length);

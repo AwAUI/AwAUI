@@ -116,7 +116,12 @@ namespace MyApp
         public const string __StyleScope = "aw-cad4348b";
 
         /// <summary>本组件 <c>&lt;style&gt;</c> 的样式表文本（选择器已附加作用域属性选择器），由运行时注册。</summary>
-        public const string StyleSheetSource = "\n    .todo-app[aw-cad4348b] { display: flex; flex-direction: column; gap: 12px; padding: 16px; }\n    .row[aw-cad4348b] { display: flex; gap: 8px; }\n    .row > input[aw-cad4348b] { flex: 1; }\n    .empty[aw-cad4348b] { color: var(--text-secondary); }\n";
+        /// <remarks>保持为属性而不是常量：CSS 文本变化才能作为方法体更新通过 .NET Hot Reload 应用。</remarks>
+        public static string StyleSheetSource
+        {
+            [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+            get => "\n    .todo-app[aw-cad4348b] { display: flex; flex-direction: column; gap: 12px; padding: 16px; }\n    .row[aw-cad4348b] { display: flex; gap: 8px; }\n    .row > input[aw-cad4348b] { flex: 1; }\n    .empty[aw-cad4348b] { color: var(--text-secondary); }\n";
+        }
 
         protected override string ScopedStyleSheet => StyleSheetSource;
 #pragma warning restore 0108

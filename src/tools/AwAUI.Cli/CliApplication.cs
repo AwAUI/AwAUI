@@ -76,6 +76,9 @@ public static class CliApplication
                 return RunDiff(commandArgs, output, error);
             case "build":
                 return RunBuild(commandArgs, output, error);
+            case "dev":
+            case "watch":
+                return RunDev(commandArgs, output, error);
             default:
                 error.WriteLine("awaui: 未知命令 '" + args[0] + "'。");
                 error.Write(HelpText);
@@ -623,6 +626,104 @@ public static class CliApplication
             output, error);
     }
 
+    static int RunDev(List<string> args, TextWriter output, TextWriter error)
+    {
+        string? targetPath = null;
+        string? configuration = null;
+        string? framework = null;
+        bool noRestore = false;
+        bool noHotReload = false;
+        bool noCheck = false;
+        bool nonInteractive = false;
+        bool verbose = false;
+        bool endOfOptions = false;
+        var applicationArguments = new List<string>();
+
+        for (int i = 0; i < args.Count; i++)
+        {
+            string arg = args[i];
+            if (!endOfOptions && arg == "--")
+            {
+                endOfOptions = true;
+                continue;
+            }
+            if (endOfOptions)
+            {
+                applicationArguments.Add(arg);
+                continue;
+            }
+            if (arg.Length > 1 && arg[0] == '-')
+            {
+                switch (arg)
+                {
+                    case "-h":
+                    case "--help":
+                        output.Write(DevHelp);
+                        return ExitSuccess;
+                    case "-c":
+                    case "--configuration":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 " + arg + " 缺少配置名。");
+                            return ExitFailure;
+                        }
+                        configuration = args[i];
+                        break;
+                    case "-f":
+                    case "--framework":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 " + arg + " 缺少目标框架。");
+                            return ExitFailure;
+                        }
+                        framework = args[i];
+                        break;
+                    case "--no-restore":
+                        noRestore = true;
+                        break;
+                    case "--no-hot-reload":
+                        noHotReload = true;
+                        break;
+                    case "--no-check":
+                        noCheck = true;
+                        break;
+                    case "--non-interactive":
+                        nonInteractive = true;
+                        break;
+                    case "--verbose":
+                        verbose = true;
+                        break;
+                    default:
+                        error.WriteLine("awaui: 未知选项 '" + arg + "'。");
+                        error.Write(DevHelp);
+                        return ExitFailure;
+                }
+                continue;
+            }
+
+            if (targetPath is not null)
+            {
+                error.WriteLine("awaui: dev 只接受一个项目文件或目录，多余参数 '" + arg + "'。");
+                error.Write(DevHelp);
+                return ExitFailure;
+            }
+            targetPath = arg;
+        }
+
+        return new DevCommand().Execute(
+            new DevOptions(
+                targetPath ?? Environment.CurrentDirectory,
+                configuration,
+                framework,
+                noRestore,
+                noHotReload,
+                noCheck,
+                nonInteractive,
+                verbose,
+                applicationArguments),
+            output, error);
+    }
+
     // ================================================================ 帮助
 
     /// <summary>顶层帮助文本。</summary>
@@ -637,6 +738,7 @@ public static class CliApplication
         "  add       安装 Shadcn/AwAUI 组件到项目目录\n" +
         "  diff      对比本地组件与目录/注册表版本的差异\n" +
         "  build     执行 .awaui + CSS 检查并运行 dotnet build\n" +
+        "  dev       启动热重载开发循环（别名 watch）\n" +
         "  compile   把 .awaui 编译为 C#（默认写到标准输出）\n" +
         "  format    格式化 .awaui（--check 只检查）\n" +
         "  check     检查 .awaui 的诊断\n" +
@@ -736,4 +838,26 @@ public static class CliApplication
         "      --no-restore            传递给 dotnet build，跳过还原\n" +
         "      --check-only            只执行 .awaui 与 CSS 检查，不运行 dotnet build\n" +
         "  -h, --help                  显示帮助\n";
+
+    const string DevHelp =
+        "用法: awaui dev [选项] [项目或目录] [-- 应用参数...]\n" +
+        "     awaui watch [选项] [项目或目录] [-- 应用参数...]\n" +
+        "\n" +
+        "启动热重载开发循环：先检查 .awaui 与 CSS，然后用 dotnet watch 运行应用。\n" +
+        ".awaui/.css/.cs 变化会触发增量编译；支持的变更热替换到运行中的应用，不支持的变更自动重启。\n" +
+        "\n" +
+        "选项:\n" +
+        "  -c, --configuration <配置>  生成配置（如 Debug/Release）\n" +
+        "  -f, --framework <框架>      目标框架（多目标项目必填其一）\n" +
+        "      --no-restore            跳过 NuGet 还原\n" +
+        "      --no-hot-reload         禁用 .NET Hot Reload（变化时重建并重启）\n" +
+        "      --no-check              跳过启动前 .awaui 与 CSS 预检查\n" +
+        "      --non-interactive       以非交互模式运行 dotnet watch\n" +
+        "      --verbose               打开 dotnet watch 详细输出\n" +
+        "  -h, --help                  显示帮助\n" +
+        "\n" +
+        "示例:\n" +
+        "  awaui dev samples/TodoApp\n" +
+        "  awaui watch samples/HelloWorld -- --software\n";
+
 }

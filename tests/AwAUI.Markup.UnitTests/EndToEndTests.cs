@@ -562,8 +562,8 @@ public class EndToEndTests
         using var asm = r.Load();
         var type = asm.Type("TestApp.Styled");
         string scope = (string)type.GetField("__StyleScope")!.GetRawConstantValue()!;
-        string css = (string)type.GetField("StyleSheetSource")!.GetRawConstantValue()!;
-        string global = (string)type.GetField("GlobalStyleSheetSource")!.GetRawConstantValue()!;
+        string css = (string)type.GetProperty("StyleSheetSource")!.GetValue(null)!;
+        string global = (string)type.GetProperty("GlobalStyleSheetSource")!.GetValue(null)!;
         Assert.Matches("^aw-[0-9a-f]{8}$", scope);
         Assert.Contains($".box > .t[{scope}]::before", css);
         Assert.Contains($".box[{scope}] {{ color: red; }}", css);
@@ -594,10 +594,10 @@ public class EndToEndTests
         using var asm = r.Load();
         var type = asm.Type("TestApp.Externally");
         string scope = (string)type.GetField("__StyleScope")!.GetRawConstantValue()!;
-        string css = (string)type.GetField("StyleSheetSource")!.GetRawConstantValue()!;
+        string css = (string)type.GetProperty("StyleSheetSource")!.GetValue(null)!;
         Assert.Matches("^aw-[0-9a-f]{8}$", scope);
         Assert.Equal($".outer[{scope}] {{ color: red }}\n.inner[{scope}]::before {{ content: \"»\" }}", css);
-        Assert.Null(type.GetField("GlobalStyleSheetSource"));
+        Assert.Null(type.GetProperty("GlobalStyleSheetSource"));
 
         var root = new UIRoot();
         root.Mount(asm.Create("TestApp.Externally"));
@@ -619,8 +619,8 @@ public class EndToEndTests
 
         using var asm = r.Load();
         var type = asm.Type("TestApp.Externally");
-        string css = (string)type.GetField("StyleSheetSource")!.GetRawConstantValue()!;
-        string global = (string)type.GetField("GlobalStyleSheetSource")!.GetRawConstantValue()!;
+        string css = (string)type.GetProperty("StyleSheetSource")!.GetValue(null)!;
+        string global = (string)type.GetProperty("GlobalStyleSheetSource")!.GetValue(null)!;
         Assert.Contains(".outer[", css);
         Assert.Contains(".inline-global { }", global);
         Assert.Contains(".external-global { color: green }", global);
@@ -645,7 +645,7 @@ public class EndToEndTests
 
         using var asm = r.Load();
         var type = asm.Type("TestApp.AwAUIGlobalStyles");
-        string css = (string)type.GetField("Css")!.GetRawConstantValue()!;
+        string css = (string)type.GetProperty("Css")!.GetValue(null)!;
         // 按路径排序，构建结果稳定
         Assert.True(css.IndexOf("body {", StringComparison.Ordinal) < css.IndexOf(".theme {", StringComparison.Ordinal));
     }
@@ -661,7 +661,9 @@ public class EndToEndTests
         r.AssertNoErrors();
         Assert.DoesNotContain(r.AllDiagnostics, d => d.Severity >= RoslynSeverity.Warning);
         using var asm = r.Load();
-        string Const(string type, string name) => (string)asm.Type(type).GetField(name)!.GetRawConstantValue()!;
+        string Const(string type, string name) => name == "__StyleScope"
+            ? (string)asm.Type(type).GetField(name)!.GetRawConstantValue()!
+            : (string)asm.Type(type).GetProperty(name)!.GetValue(null)!;
         string baseScope = Const("TestApp.Base", "__StyleScope"), derivedScope = Const("TestApp.Derived", "__StyleScope");
         Assert.NotEqual(baseScope, derivedScope);
         Assert.Contains($".derived[{derivedScope}]", Const("TestApp.Derived", "StyleSheetSource"));

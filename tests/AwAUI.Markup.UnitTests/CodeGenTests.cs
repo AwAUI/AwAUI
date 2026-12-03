@@ -337,8 +337,9 @@ public class CodeGenTests
         Assert.Equal(AwAUI.Markup.Compiler.Styles.ScopedCss.ScopeAttributeFor("N.S"), c.StyleScope);
         Assert.Equal($".a[{c.StyleScope}] {{ color: red }}", c.ScopedStyleSheet);
         Assert.Equal("body { margin: 0 }", c.GlobalStyleSheet);
-        Assert.Contains("public const string StyleSheetSource = ", c.GeneratedCode);
-        Assert.Contains("public const string GlobalStyleSheetSource = \"body { margin: 0 }\";", c.GeneratedCode);
+        Assert.Contains("public static string StyleSheetSource", c.GeneratedCode);
+        Assert.Contains("public static string GlobalStyleSheetSource", c.GeneratedCode);
+        Assert.Contains("get => \"body { margin: 0 }\";", c.GeneratedCode);
         var none = MarkupCompiler.Compile("<div/>", "S.awaui");
         Assert.Null(none.StyleScope);
         Assert.DoesNotContain("__Scope", none.GeneratedCode);

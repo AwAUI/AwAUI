@@ -35,6 +35,7 @@ internal sealed record TailwindFile(string Path, string Role, string? ClassName,
 /// <param name="LanguageSupportsModuleInitializer">C# 9 及以上。</param>
 internal sealed record TailwindCompilationInfo(
     bool HasAppStyleSheets,
+    bool SupportsGeneratedStyleUpdates,
     bool ModuleInitializerAvailable,
     bool LanguageSupportsModuleInitializer);
 

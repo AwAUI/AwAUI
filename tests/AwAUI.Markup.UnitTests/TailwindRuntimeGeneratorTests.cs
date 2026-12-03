@@ -23,7 +23,7 @@ public class TailwindRuntimeGeneratorTests
             .Run();
         Assert.DoesNotContain(r.GeneratorDiagnostics, d => d.Severity == DiagnosticSeverity.Error);
         string code = Styles(r);
-        Assert.Contains("public const string EntryCss = @\"", code);
+        Assert.Contains("public static string EntryCss", code);
         Assert.Contains("@import \"\"tailwindcss/utilities.css\"\";", code);
         Assert.Contains("public static global::AwAUI.Tailwind.Runtime.TailwindRuntime CreateRuntime()", code);
         Assert.Contains("=> new global::AwAUI.Tailwind.Runtime.TailwindRuntime(EntryCss, Candidates, new global::AwAUI.Tailwind.TailwindOptions", code);
@@ -42,7 +42,7 @@ public class TailwindRuntimeGeneratorTests
             .Run();
         Assert.DoesNotContain(r.GeneratorDiagnostics, d => d.Severity == DiagnosticSeverity.Error);
         string code = Styles(r);
-        Assert.Contains("public const string Css", code);
+        Assert.Contains("public static string Css", code);
         Assert.DoesNotContain("EntryCss", code);
         Assert.DoesNotContain("CreateRuntime", code);
     }

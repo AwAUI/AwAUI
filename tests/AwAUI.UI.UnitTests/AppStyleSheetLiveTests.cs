@@ -6,7 +6,7 @@ namespace AwAUI.UI.UnitTests;
 
 /// <summary>
 /// 应用样式表的热更新（design/23 机制 3、6）：<see cref="AppStyleSheet.Update"/> 改变内容版本与 <see cref="AppStyleSheets.Revision"/>，
-/// 渲染管线在下一帧移除旧级联表、加入新表并全量重算样式；未变化的表不会重复加入。
+/// 渲染管线在下一帧原位替换级联表并全量重算样式；未变化的表不会重复加入。
 /// </summary>
 public class AppStyleSheetLiveTests
 {
@@ -68,14 +68,24 @@ public class AppStyleSheetLiveTests
         var secondBefore = Assert.Single(Applied(h, second));
         Assert.Equal(C("#010203"), BackgroundOf(h.El("awaui-live-first")));
 
-        second.Update("#awaui-live-second { background-color: #070809; }");
+        first.Update("#awaui-live-first { background-color: #090a0b; }");
         h.Frame();
 
-        // 未变化的表仍是原来的级联句柄，没有重复加入
-        Assert.Same(firstBefore, Assert.Single(Applied(h, first)));
-        Assert.NotSame(secondBefore, Assert.Single(Applied(h, second)));
-        Assert.Equal(C("#010203"), BackgroundOf(h.El("awaui-live-first")));
-        Assert.Equal(C("#070809"), BackgroundOf(h.El("awaui-live-second")));
+        // 未变化的表仍是原来的级联句柄，没有重复加入；更新第一张也不把它移到级联末尾
+        var firstAfter = Assert.Single(Applied(h, first));
+        var secondAfter = Assert.Single(Applied(h, second));
+        Assert.NotSame(firstBefore, firstAfter);
+        Assert.Same(secondBefore, secondAfter);
+        var cascade = h.Pipeline.StyleEngine.StyleSheets;
+        int firstIndex = -1, secondIndex = -1;
+        for (int i = 0; i < cascade.Count; i++)
+        {
+            if (ReferenceEquals(cascade[i], firstAfter)) firstIndex = i;
+            if (ReferenceEquals(cascade[i], secondAfter)) secondIndex = i;
+        }
+        Assert.True(firstIndex >= 0 && secondIndex >= 0 && firstIndex < secondIndex);
+        Assert.Equal(C("#090a0b"), BackgroundOf(h.El("awaui-live-first")));
+        Assert.Equal(C("#040506"), BackgroundOf(h.El("awaui-live-second")));
     }
 
     [Fact]

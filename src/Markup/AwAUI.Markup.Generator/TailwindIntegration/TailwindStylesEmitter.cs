@@ -8,9 +8,9 @@ namespace AwAUI.Markup.Generator.TailwindIntegration;
 /// internal static partial class TailwindStyles
 /// {
 ///     public const string SourceName = "tailwind:Styles/app.css";
-///     public const string Css = @"...";                       // 构建期生成的整份样式表
+///     public static string Css => @"...";                    // 构建期生成的整份样式表（属性以便 Hot Reload）
 ///     public static IReadOnlyList&lt;string&gt; Candidates { get; } // 生成了样式的类名（运行时补全的基线）
-///     [ModuleInitializer] public static void Register() => AppStyleSheets.Register(Css, SourceName);
+///     [ModuleInitializer] public static void Register() => AppStyleSheets.RegisterOrUpdate(Css, SourceName);
 /// }
 /// </code>
 /// 引用了 AwAUI.UI 才生成 <c>Register</c>；AwAUITailwindRegister=false 或 C# 9 以下时不加模块初始化器（由应用自己调用）。
@@ -44,18 +44,28 @@ internal static class TailwindStylesEmitter
         sb.Append("namespace ").Append(settings.RootNamespace).Append("\n{\n");
         sb.Append("    /// <summary>Tailwind 样式表 <c>").Append(Xml(entry.RelativePath)).Append("</c> 按项目中用到的类名生成的 CSS（AwAUI.Markup 源生成器）。</summary>\n");
         sb.Append("    [global::System.CodeDom.Compiler.GeneratedCode(\"AwAUI.Markup\", \"1.0\")]\n");
+        if (info.SupportsGeneratedStyleUpdates) sb.Append("    [global::AwAUI.UI.HotReload.AwAuiHotReloadStylesAttribute]\n");
         sb.Append("    internal static partial class ").Append(entry.ClassName).Append("\n    {\n");
         sb.Append("        /// <summary>来源名（诊断与 DevTools 显示，也是 <c>AppStyleSheets</c> 的登记键）。</summary>\n");
         sb.Append("        public const string SourceName = ").Append(CSharpLiterals.String(sourceName)).Append(";\n\n");
         sb.Append("        /// <summary>生成的样式表。</summary>\n");
-        sb.Append("        public const string Css = ").Append(CSharpLiterals.Verbatim(result.Css ?? "")).Append(";\n\n");
+        sb.Append("        /// <remarks>保持为属性而不是常量：CSS 文本变化才能作为方法体更新通过 .NET Hot Reload 应用。</remarks>\n");
+        sb.Append("        public static string Css\n");
+        sb.Append("        {\n");
+        sb.Append("            [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]\n");
+        sb.Append("            get => ").Append(CSharpLiterals.Verbatim(result.Css ?? "")).Append(";\n");
+        sb.Append("        }\n\n");
         if (settings.Runtime)
         {
             sb.Append("        /// <summary>入口样式表原文：运行时补全用它重建编译器（<see cref=\"Css\"/> 是构建期按当前类名生成的输出）。</summary>\n");
-            sb.Append("        public const string EntryCss = ").Append(CSharpLiterals.Verbatim(entry.File.Text)).Append(";\n\n");
+            sb.Append("        public static string EntryCss\n");
+            sb.Append("        {\n");
+            sb.Append("            [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]\n");
+            sb.Append("            get => ").Append(CSharpLiterals.Verbatim(entry.File.Text)).Append(";\n");
+            sb.Append("        }\n\n");
         }
         sb.Append("        /// <summary>生成了样式的类名（按序数排序）：运行时补全以它们为基线（先 <c>Build([])</c>，再 <c>AddCandidates(Candidates)</c>）。</summary>\n");
-        sb.Append("        public static global::System.Collections.Generic.IReadOnlyList<string> Candidates { get; } = new string[]\n        {\n");
+        sb.Append("        public static global::System.Collections.Generic.IReadOnlyList<string> Candidates => new string[]\n        {\n");
         foreach (var c in result.Candidates) sb.Append("            ").Append(CSharpLiterals.String(c)).Append(",\n");
         sb.Append("        };\n");
         if (settings.Runtime)
@@ -82,7 +92,7 @@ internal static class TailwindStylesEmitter
             sb.Append(init ? "模块初始化时已自动调用；重复调用无害。\n" : "未启用自动登记（AwAUITailwindRegister=false 或 C# 9 以下），由应用在创建界面前调用。\n");
             sb.Append("        /// </summary>\n");
             if (init) sb.Append("        [global::System.Runtime.CompilerServices.ModuleInitializer]\n");
-            sb.Append("        public static void Register() => global::AwAUI.UI.AppStyleSheets.Register(Css, SourceName);\n");
+            sb.Append("        public static void Register() => global::AwAUI.UI.AppStyleSheets.").Append(info.SupportsGeneratedStyleUpdates ? "RegisterOrUpdate" : "Register").Append("(Css, SourceName);\n");
         }
         sb.Append("    }\n}\n");
         return sb.ToString();
