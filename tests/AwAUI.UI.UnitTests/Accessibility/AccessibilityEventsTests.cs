@@ -40,15 +40,15 @@ public class AccessibilityEventsTests
 
         Assert.Equal(events.Count, seen.Count); // 订阅者收到同一批事件
 
-        var name = Assert.Single(events, e => e.Kind == AccessibilityEventKind.NameChanged);
+        var name = Assert.Single(events.OfType<NameChangedAccessibilityEvent>());
         Assert.Equal("btn", name.NodeId);
         Assert.Equal("B", name.Name);
 
-        var value = Assert.Single(events, e => e.Kind == AccessibilityEventKind.ValueChanged);
+        var value = Assert.Single(events.OfType<ValueChangedAccessibilityEvent>());
         Assert.Equal("field", value.NodeId);
         Assert.Equal("two", value.Value);
 
-        var structure = Assert.Single(events, e => e.Kind == AccessibilityEventKind.StructureChanged);
+        var structure = Assert.Single(events.OfType<StructureChangedAccessibilityEvent>());
         Assert.Contains("extra", structure.RemovedNodeIds);
 
         Assert.All(events, e => Assert.Equal(tree.Version, e.Version));
@@ -70,22 +70,19 @@ public class AccessibilityEventsTests
         tree.ClearEvents();
 
         root.RootElement.ById("first").Focus();
-        var first = Assert.Single(tree.RecentEvents);
-        Assert.Equal(AccessibilityEventKind.FocusChanged, first.Kind);
+        var first = Assert.IsType<FocusChangedAccessibilityEvent>(Assert.Single(tree.RecentEvents));
         Assert.Equal("first", first.NodeId);
         Assert.Null(first.PreviousNodeId);
 
         tree.ClearEvents();
         root.RootElement.ById("second").Focus();
-        var second = Assert.Single(tree.RecentEvents);
-        Assert.Equal(AccessibilityEventKind.FocusChanged, second.Kind);
+        var second = Assert.IsType<FocusChangedAccessibilityEvent>(Assert.Single(tree.RecentEvents));
         Assert.Equal("second", second.NodeId);
         Assert.Equal("first", second.PreviousNodeId);
 
         tree.ClearEvents();
         root.RootElement.ById("second").Blur();
-        var blurred = Assert.Single(tree.RecentEvents);
-        Assert.Equal(AccessibilityEventKind.FocusChanged, blurred.Kind);
+        var blurred = Assert.IsType<FocusChangedAccessibilityEvent>(Assert.Single(tree.RecentEvents));
         Assert.Null(blurred.NodeId);
         Assert.Equal("second", blurred.PreviousNodeId);
     }
@@ -115,7 +112,7 @@ public class AccessibilityEventsTests
         root.Mount(new Lambda { Render = () => Build("保存失败") });
         var events = tree.RecentEvents;
 
-        var announcement = Assert.Single(events, e => e.Kind == AccessibilityEventKind.Announcement);
+        var announcement = Assert.Single(events.OfType<AnnouncementAccessibilityEvent>());
         Assert.Equal("status", announcement.NodeId);
         Assert.Equal(AccessibilityLiveRegion.Polite, announcement.Politeness);
         Assert.Equal("保存失败", announcement.Text);
@@ -124,7 +121,7 @@ public class AccessibilityEventsTests
         int count = events.Count;
         _ = tree.RecentEvents;
         Assert.Equal(count, events.Count);
-        Assert.DoesNotContain(tree.RecentEvents, e => e.Kind == AccessibilityEventKind.Announcement && e.Text == "已保存");
+        Assert.DoesNotContain(tree.RecentEvents, e => e is AnnouncementAccessibilityEvent { Text: "已保存" });
     }
 
     [Fact]

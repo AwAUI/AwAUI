@@ -4,8 +4,8 @@ using AwAUI.Graphics;
 
 namespace AwAUI.Render.Raster;
 
-/// <summary>为一行像素产生预乘颜色（RGBA，0..1）。</summary>
-internal abstract class Shader
+/// <summary>为一行像素产生预乘颜色（RGBA，0..1，C# 15 封闭继承层次）。</summary>
+internal closed class Shader
 {
     /// <summary>所有像素颜色相同（可跳过逐像素求值）。</summary>
     public virtual bool IsConstant => false;
@@ -19,23 +19,15 @@ internal abstract class Shader
     /// 按画刷创建着色器。<paramref name="deviceTransform"/> 为局部坐标到设备像素的完整变换。
     /// 渐变的查找表从 <paramref name="luts"/> 取（按色标内容缓存）；为 null 时每次重新构造。
     /// </summary>
-    public static Shader Create(Brush? brush, Color solid, in Matrix3x2 deviceTransform, GradientLutCache? luts = null)
-    {
-        switch (brush)
+    public static Shader Create(Brush? brush, Color solid, in Matrix3x2 deviceTransform, GradientLutCache? luts = null) =>
+        brush switch
         {
-            case null:
-                return new SolidShader(Premultiply(solid));
-            case SolidColorBrush s:
-                return new SolidShader(Premultiply(s.Color));
-            case GradientBrush g:
-                // 设备像素 → 渐变空间：inverse(brush.Transform · deviceTransform)
-                if (!Matrix3x2.Invert(g.Transform * deviceTransform, out var inv))
-                    return new SolidShader(GradientLut.Premultiply(g.Stops[g.Stops.Count - 1].Color));
-                return new GradientShader(g, inv, luts);
-            default:
-                return new SolidShader(Premultiply(solid));
-        }
-    }
+            null => new SolidShader(Premultiply(solid)),
+            SolidColorBrush s => new SolidShader(Premultiply(s.Color)),
+            GradientBrush g => Matrix3x2.Invert(g.Transform * deviceTransform, out var inv)
+                ? new GradientShader(g, inv, luts)
+                : new SolidShader(GradientLut.Premultiply(g.Stops[g.Stops.Count - 1].Color)),
+        };
 }
 
 internal sealed class SolidShader : Shader
@@ -122,7 +114,7 @@ internal sealed class GradientShader : Shader
             LinearGradientBrush => GradientShape.Linear(_start.X, _start.Y, _axis.X, _axis.Y, _spread),
             RadialGradientBrush when _conical => GradientShape.Conical(_fx, _fy, _norm, _cdx, _cdy, _r0, _dr, _a, _spread),
             RadialGradientBrush => GradientShape.Radial(_center.X, _center.Y, _invRadius, _spread),
-            _ => GradientShape.Conic(_center.X, _center.Y, _startAngle, _sweepBias, _sweepScale, _spread),
+            ConicGradientBrush => GradientShape.Conic(_center.X, _center.Y, _startAngle, _sweepBias, _sweepScale, _spread),
         };
     }
 
@@ -226,7 +218,7 @@ internal sealed class GradientShader : Shader
                 if (_invRadius > 0) Kernels.RadialDistance(t, p.X - _center.X, p.Y - _center.Y, step.X, step.Y, _invRadius, pad, x);
                 else t.Fill(1);
                 break;
-            default:
+            case ConicGradientBrush:
                 for (int i = 0; i < n; i++)
                 {
                     float k = x + i;

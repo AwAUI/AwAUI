@@ -81,12 +81,13 @@ internal static class VariableNames
 /// <summary>阴影值中的颜色替换（移植自 Tailwind <c>replaceShadowColors</c>）。</summary>
 internal static class ShadowColors
 {
-    static readonly HashSet<string> s_keywords = new(StringComparer.Ordinal) { "inset", "inherit", "initial", "revert", "unset" };
-    static readonly HashSet<string> s_mathFns = new(StringComparer.Ordinal) { "calc", "clamp", "max", "min", "--spacing" };
-    static readonly HashSet<string> s_colorFns = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> s_keywords = [with(StringComparer.Ordinal), "inset", "inherit", "initial", "revert", "unset"];
+    static readonly HashSet<string> s_mathFns = [with(StringComparer.Ordinal), "calc", "clamp", "max", "min", "--spacing"];
+    static readonly HashSet<string> s_colorFns =
+    [
+        with(StringComparer.Ordinal),
         "color", "color-mix", "contrast-color", "device-cmyk", "hsl", "hsla", "hwb", "lab", "lch", "light-dark", "oklab", "oklch", "rgb", "rgba", "--alpha",
-    };
+    ];
     static readonly Regex s_length = new(@"^-?(\d+|\.\d+)(.*?)$", RegexOptions.CultureInvariant);
 
     public static string Replace(string input, Func<string, string> replacement)

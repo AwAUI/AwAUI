@@ -118,11 +118,11 @@ internal sealed class DiagnosticBag
     public SvgDiagnostic[] ToArray()
     {
         if (_dropped == 0) return _items.ToArray();
-        var list = new List<SvgDiagnostic>(_items)
-        {
+        return
+        [
+            .. _items,
             new(SvgDiagnosticCode.DiagnosticsTruncated,
                 string.Format(CultureInfo.InvariantCulture, "{0} more diagnostics were omitted.", _dropped), 0, 0),
-        };
-        return list.ToArray();
+        ];
     }
 }

@@ -34,8 +34,8 @@ public class X11AccessibilityDiffTests
             Nodes = nodes,
         };
 
-    static X11AccessibilityEvent Single(IReadOnlyList<X11AccessibilityEvent> events, X11AccessibilityEventKind kind) =>
-        Assert.Single(events, e => e.Kind == kind);
+    static T Single<T>(IReadOnlyList<X11AccessibilityEvent> events) where T : X11AccessibilityEvent =>
+        Assert.Single(events.OfType<T>());
 
     [Fact]
     public void First_snapshot_or_same_version_produces_no_events()
@@ -53,17 +53,16 @@ public class X11AccessibilityDiffTests
             Node("a", parent: "root", states: new[] { "focused", "checked" }));
 
         var events = X11AccessibilityDiff.Compute(before, after);
-        var stateEvents = events.Where(e => e.Kind == X11AccessibilityEventKind.StateChanged).ToList();
+        var stateEvents = events.OfType<X11StateChangedEvent>().ToList();
         Assert.Contains(stateEvents, e => e.StateBit == X11AccessibilityStates.Checked && e.StateValue);
         Assert.Contains(stateEvents, e => e.StateBit == X11AccessibilityStates.Checkable && e.StateValue);
-        Assert.DoesNotContain(events, e => e.Kind == X11AccessibilityEventKind.Focus);
+        Assert.DoesNotContain(events, e => e is X11FocusEvent);
 
         var unfocused = Snapshot(3, Node("root", "root", children: "a"), Node("a", parent: "root"));
         var focused = Snapshot(4, Node("root", "root", children: "a"), Node("a", parent: "root", states: new[] { "focused" }));
         var focusEvents = X11AccessibilityDiff.Compute(unfocused, focused);
-        Assert.Single(focusEvents, e => e.Kind == X11AccessibilityEventKind.Focus);
-        Assert.Contains(focusEvents, e => e.Kind == X11AccessibilityEventKind.StateChanged
-            && e.StateBit == X11AccessibilityStates.Focused && e.StateValue);
+        Assert.Single(focusEvents.OfType<X11FocusEvent>());
+        Assert.Contains(focusEvents.OfType<X11StateChangedEvent>(), e => e.StateBit == X11AccessibilityStates.Focused && e.StateValue);
     }
 
     [Fact]
@@ -73,13 +72,13 @@ public class X11AccessibilityDiffTests
         var after = Snapshot(2, Node("root", "root", children: new[] { "a", "b" }),
             Node("a", parent: "root"), Node("b", parent: "root"));
 
-        var add = Single(X11AccessibilityDiff.Compute(before, after), X11AccessibilityEventKind.ChildrenChanged);
+        var add = Single<X11ChildrenChangedEvent>(X11AccessibilityDiff.Compute(before, after));
         Assert.Equal("root", add.NodeId);
         Assert.Equal("b", add.ChildId);
         Assert.True(add.Added);
         Assert.Equal(1, add.Index);
 
-        var remove = Single(X11AccessibilityDiff.Compute(after, before), X11AccessibilityEventKind.ChildrenChanged);
+        var remove = Single<X11ChildrenChangedEvent>(X11AccessibilityDiff.Compute(after, before));
         Assert.Equal("root", remove.NodeId);
         Assert.Equal("b", remove.ChildId);
         Assert.False(remove.Added);
@@ -95,7 +94,7 @@ public class X11AccessibilityDiffTests
             Node("child", parent: "panel"));
 
         var children = X11AccessibilityDiff.Compute(before, after)
-            .Where(e => e.Kind == X11AccessibilityEventKind.ChildrenChanged).ToList();
+            .OfType<X11ChildrenChangedEvent>().ToList();
         Assert.Single(children);
         Assert.Equal("panel", children[0].ChildId);
     }
@@ -108,10 +107,8 @@ public class X11AccessibilityDiffTests
         var after = Snapshot(2, Node("root", "root", children: "a"),
             Node("a", parent: "root", name: "New", value: "2"));
         var events = X11AccessibilityDiff.Compute(before, after);
-        Assert.Contains(events, e => e.Kind == X11AccessibilityEventKind.PropertyChanged
-            && e.Property == "accessible-name" && e.Value == "New");
-        Assert.Contains(events, e => e.Kind == X11AccessibilityEventKind.PropertyChanged
-            && e.Property == "accessible-value" && e.Value == "2");
+        Assert.Contains(events.OfType<X11PropertyChangedEvent>(), e => e.Property == "accessible-name" && e.Value == "New");
+        Assert.Contains(events.OfType<X11PropertyChangedEvent>(), e => e.Property == "accessible-value" && e.Value == "2");
     }
 
     [Fact]
@@ -125,12 +122,12 @@ public class X11AccessibilityDiffTests
                 text: new AccessibilityTextSnapshot { Value = "abd", SelectionFocus = 3 }));
 
         var events = X11AccessibilityDiff.Compute(before, after);
-        var changed = Single(events, X11AccessibilityEventKind.TextChanged);
+        var changed = Single<X11TextChangedEvent>(events);
         Assert.Equal("edit", changed.NodeId);
         Assert.Equal(2, changed.Index);
         Assert.Equal("abd", changed.Value);
 
-        var caret = Single(events, X11AccessibilityEventKind.TextCaretMoved);
+        var caret = Single<X11TextCaretMovedEvent>(events);
         Assert.Equal(3, caret.Index);
     }
 
@@ -143,7 +140,7 @@ public class X11AccessibilityDiffTests
             Node("status", "status", parent: "root", name: "Done", live: AccessibilityPoliteness.Assertive));
 
         var events = X11AccessibilityDiff.Compute(before, after);
-        var announcement = Single(events, X11AccessibilityEventKind.Announcement);
+        var announcement = Single<X11AnnouncementEvent>(events);
         Assert.Equal("Done", announcement.Value);
         Assert.Equal(AccessibilityPoliteness.Assertive, announcement.Politeness);
     }

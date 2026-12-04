@@ -69,12 +69,17 @@ internal sealed class ClipState
         MaskRect = maskRect;
     }
 
-    public ClipState(PixelRect bounds, RoundRectMask roundMask, ClipState? parent)
+    public ClipState(PixelRect bounds, RoundRectMask roundMask, ClipState? parent, int roundOffsetX = 0, int roundOffsetY = 0)
     {
         Bounds = bounds;
         RoundMask = roundMask;
         Parent = parent;
+        _roundOffsetX = roundOffsetX;
+        _roundOffsetY = roundOffsetY;
     }
+
+    readonly int _roundOffsetX;
+    readonly int _roundOffsetY;
 
     public PixelRect Bounds { get; }
     public float[]? Mask { get; }
@@ -91,7 +96,7 @@ internal sealed class ClipState
     public bool HasMaskAt(int y)
     {
         if (Mask is not null) return true;
-        if (RoundMask is { } rm && rm.HasMaskAt(y)) return true;
+        if (RoundMask is { } rm && rm.HasMaskAt(y - _roundOffsetY)) return true;
         return Parent is { } p && p.HasMaskAt(y);
     }
 
@@ -99,7 +104,7 @@ internal sealed class ClipState
     public void Apply(int y, int x, Span<float> coverage)
     {
         Parent?.Apply(y, x, coverage);
-        RoundMask?.Apply(y, x, coverage);
+        RoundMask?.Apply(y - _roundOffsetY, x - _roundOffsetX, coverage);
         if (Mask is not null)
         {
             int offset = (y - MaskRect.Y) * MaskRect.Width + (x - MaskRect.X);
@@ -116,7 +121,7 @@ internal sealed class ClipState
         var intersection = Bounds.Intersect(bounds);
         if (intersection.Equals(Bounds)) return this;
         return RoundMask is not null
-            ? new ClipState(intersection, RoundMask, Parent)
+            ? new ClipState(intersection, RoundMask, Parent, _roundOffsetX, _roundOffsetY)
             : new ClipState(intersection, Mask, MaskRect);
     }
 }

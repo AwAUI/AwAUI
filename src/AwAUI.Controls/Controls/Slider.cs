@@ -74,7 +74,7 @@ public sealed partial class Slider : Control
         parts.Range.Attributes["part"] = "range";
         parts.Thumb.Attributes["part"] = "thumb";
 
-        // The track's bounds are the pointer scale, so the fill and thumb use it as their containing block.
+        // The track's bounds are the pointer scale; the range uses the track and the thumb uses the rail wrapper as their containing blocks.
         parts.Track.Style = "position: relative";
         parts.Range.Style = "position: absolute; top: 0; bottom: 0; left: 0; pointer-events: none; " + parts.Range.Style.Text;
         parts.Thumb.Style = "position: absolute; top: 50%; " + parts.Thumb.Style.Text;

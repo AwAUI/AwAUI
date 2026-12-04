@@ -328,7 +328,15 @@ internal sealed class ShadowRasterizer
         var boxRect = shape.TransformBounds(ctm);
         var blurRect = blurred.Rect.TransformBounds(ctm);
         var approx = Inflate(PixelRect.RoundOut(blurRect), margin + 1);
-        if (approx.X < window.X || approx.Y < window.Y || approx.Right > window.Right || approx.Bottom > window.Bottom) return false;
+        if (approx.Intersect(clipBounds).IsEmpty)
+        {
+            handled = true;
+            return false;
+        }
+        // 卡片滚动部分越出视口边界时仍可安全复用九宫格规范蒙版（只要整体阴影在常规像素预算内且坐标有限）
+        if (approx.Width <= 0 || approx.Height <= 0 || (long)approx.Width * approx.Height > MaxShadowWorkPixels
+            || MathF.Abs(ctm.M31) >= 1e6f || MathF.Abs(ctm.M32) >= 1e6f)
+            return false;
 
         int k = Blur.DownsampleFactor(sigma);
         int workMargin = Math.Max(margin, Blur.Support(sigma, k)) + k;
@@ -513,7 +521,19 @@ internal sealed class ShadowRasterizer
             approx = Inflate(PixelRect.RoundOut(blurred.TransformBounds(ctm)), margin + 1);
         }
         else approx = Inflate(PixelRect.RoundOut(shape.TransformBounds(ctm)), 1);
-        if (approx.X < window.X || approx.Y < window.Y || approx.Right > window.Right || approx.Bottom > window.Bottom) return false;
+        if (approx.Intersect(clipBounds).IsEmpty)
+        {
+            handled = true;
+            return false;
+        }
+        bool insideWindow = approx.X >= window.X && approx.Y >= window.Y && approx.Right <= window.Right && approx.Bottom <= window.Bottom;
+        if (!insideWindow)
+        {
+            if (WorkPixelsOverride is not null || approx.Width <= 0 || approx.Height <= 0
+                || (long)approx.Width * approx.Height > MaxShadowWorkPixels
+                || MathF.Abs(ctm.M31) >= 1e6f || MathF.Abs(ctm.M32) >= 1e6f)
+                return false;
+        }
         // 平移量取估计范围的左上角：规范结果的降采样网格对齐到阴影自身（而不是绝对坐标），任意整数间距的卡片都能共用。
         // 全量重画与局部重画用的是同一份规范结果，裁剪无关性不受影响
         int tx = approx.X, ty = approx.Y;

@@ -99,6 +99,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         Pipeline = new RenderPipeline(textEngine);
         if (windowOptions is not null)
             Pipeline.ConfigureContentSizing(_sizeToContent, windowOptions.MinWidth, windowOptions.MinHeight, windowOptions.MaxWidth, windowOptions.MaxHeight);
+        // UIHost 直接向渲染目标提交规范的 DisplayList（Pipeline.Frame），不消费 SceneFrame / LayerDescriptionTree：
+        // 关闭每帧层树与命令流切片构建可显著降低每帧分配与常驻内存。
+        Pipeline.BuildLayerTree = false;
         Root.Pipeline = Pipeline;
         // 帧时钟：State 写入或脏标记出现时请求一帧（宿主调度，不在处理器里同步执行帧）
         Root.FrameRequested += _ => RequestFrame();

@@ -72,11 +72,13 @@ public class DispatchQueueTests
 /// <summary>JS attachCanvas 返回值的解析。</summary>
 public class AttachResultTests
 {
+    static AttachedCanvas RequireAttached(AttachResult result) =>
+        result is AttachedCanvas c ? c : throw new Xunit.Sdk.XunitException($"Expected AttachedCanvas, got {result.Value?.GetType().Name}.");
+
     [Fact]
     public void Success()
     {
-        var r = AttachResult.Parse(new[] { 640.0, 440, 2, double.NaN, double.NaN, 0, 1 }, requestedAlpha: false);
-        Assert.Equal(AttachStatus.Ok, r.Status);
+        var r = RequireAttached(AttachResult.Parse(new[] { 640.0, 440, 2, double.NaN, double.NaN, 0, 1 }, requestedAlpha: false));
         Assert.False(r.Alpha);
         Assert.True(r.Visible);
         Assert.Equal(new PixelSize(1280, 880), r.Metrics.PixelSize);
@@ -87,24 +89,33 @@ public class AttachResultTests
     public void ActualContextAlphaWinsOverRequest()
     {
         // 页面先以 alpha: true 取过 2D 上下文：请求不透明也得到透明上下文，必须走反预乘路径（审查发现的问题）
-        Assert.True(AttachResult.Parse(new[] { 10.0, 10, 1, double.NaN, double.NaN, 1, 1 }, requestedAlpha: false).Alpha);
-        Assert.False(AttachResult.Parse(new[] { 10.0, 10, 1, double.NaN, double.NaN, 0, 1 }, requestedAlpha: true).Alpha);
+        Assert.True(RequireAttached(AttachResult.Parse(new[] { 10.0, 10, 1, double.NaN, double.NaN, 1, 1 }, requestedAlpha: false)).Alpha);
+        Assert.False(RequireAttached(AttachResult.Parse(new[] { 10.0, 10, 1, double.NaN, double.NaN, 0, 1 }, requestedAlpha: true)).Alpha);
         // 非法标志：按请求
-        Assert.True(AttachResult.Parse(new[] { 10.0, 10, 1, double.NaN, double.NaN, double.NaN, 1 }, requestedAlpha: true).Alpha);
-        Assert.False(AttachResult.Parse(new[] { 10.0, 10, 1, double.NaN, double.NaN, double.NaN, 1 }, requestedAlpha: false).Alpha);
+        Assert.True(RequireAttached(AttachResult.Parse(new[] { 10.0, 10, 1, double.NaN, double.NaN, double.NaN, 1 }, requestedAlpha: true)).Alpha);
+        Assert.False(RequireAttached(AttachResult.Parse(new[] { 10.0, 10, 1, double.NaN, double.NaN, double.NaN, 1 }, requestedAlpha: false)).Alpha);
     }
 
     [Fact]
     public void HiddenPageAtAttach() =>
-        Assert.False(AttachResult.Parse(new[] { 10.0, 10, 1, double.NaN, double.NaN, 0, 0 }, false).Visible);
+        Assert.False(RequireAttached(AttachResult.Parse(new[] { 10.0, 10, 1, double.NaN, double.NaN, 0, 0 }, false)).Visible);
 
     [Theory]
-    // AttachStatus 是 internal 类型，参数用 int（public 测试方法的签名不能引用 internal 类型）
-    [InlineData(null, (int)AttachStatus.NotFound)]
-    [InlineData(new double[0], (int)AttachStatus.NotFound)]
-    [InlineData(new[] { -1.0 }, (int)AttachStatus.AlreadyAttached)]
-    [InlineData(new[] { -2.0 }, (int)AttachStatus.NoContext)]
-    [InlineData(new[] { -7.0 }, (int)AttachStatus.NotFound)]
-    [InlineData(new[] { 1.0, 2, 3, 4, 5 }, (int)AttachStatus.NotFound)] // 旧格式 / 截断：不当作成功
-    public void Errors(double[]? values, int expected) => Assert.Equal((AttachStatus)expected, AttachResult.Parse(values, false).Status);
+    [InlineData(null, "notfound")]
+    [InlineData(new double[0], "notfound")]
+    [InlineData(new[] { -1.0 }, "already")]
+    [InlineData(new[] { -2.0 }, "nocontext")]
+    [InlineData(new[] { -7.0 }, "notfound")]
+    [InlineData(new[] { 1.0, 2, 3, 4, 5 }, "notfound")] // 旧格式 / 截断：不当作成功
+    public void Errors(double[]? values, string expected)
+    {
+        string actual = AttachResult.Parse(values, false) switch
+        {
+            AttachedCanvas => "ok",
+            AttachNotFound => "notfound",
+            AttachAlreadyAttached => "already",
+            AttachNoContext => "nocontext",
+        };
+        Assert.Equal(expected, actual);
+    }
 }

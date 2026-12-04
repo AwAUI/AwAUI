@@ -58,14 +58,14 @@ public readonly struct ClassValue : IEquatable<ClassValue>
         }
         else
         {
+            nextPart:
             for (int i = 0; i < parts.Length; i++)
             {
-                bool dup = false;
                 for (int j = 0; j < n; j++)
                 {
-                    if (string.Equals(parts[j], parts[i], StringComparison.Ordinal)) { dup = true; break; }
+                    if (string.Equals(parts[j], parts[i], StringComparison.Ordinal)) continue nextPart;
                 }
-                if (!dup) parts[n++] = parts[i];
+                parts[n++] = parts[i];
             }
         }
         if (n != parts.Length) Array.Resize(ref parts, n);

@@ -133,7 +133,7 @@ internal sealed class ElementStyleInspector : StyleInspector
         t = new RuleTable();
         foreach (var r in sheet.EnumerateRules())
         {
-            if (r.Kind is not (CssRuleKind.Style or CssRuleKind.NestedDeclarations)) continue;
+            if (r is not (CssStyleRule or CssNestedDeclarationsRule)) continue;
             t.Index[r] = t.Rules.Count;
             t.Rules.Add(r);
         }
@@ -558,7 +558,7 @@ internal sealed class ElementStyleInspector : StyleInspector
         while (top.Parent is { } parent) top = parent;
         var replacement = StyleSheet.ParseIncremental(newText, cs.Sheet.SourceName, cs.Sheet, top.Range.Start.Offset);
         var newTable = Rules(replacement);
-        if (newTable.Rules.Count != rules.Rules.Count || newTable.Rules[index].Kind != rule.Kind)
+        if (newTable.Rules.Count != rules.Rules.Count || newTable.Rules[index].GetType() != rule.GetType())
         {
             _ruleTables.Remove(replacement);
             throw new FormatException("The declaration text changes the structure of the style sheet.");

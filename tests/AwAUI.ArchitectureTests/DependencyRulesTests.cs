@@ -129,6 +129,38 @@ public class DependencyRulesTests
             $"New public interfaces need review (prefer abstract classes): {string.Join(", ", unexpected)}");
     }
 
+    [Theory]
+    [MemberData(nameof(Assemblies))]
+    public void Public_fake_closed_hierarchies_must_use_csharp15_closed_modifier(string name)
+    {
+        // C# 15 CS9383 限制：非泛型 closed 类不能拥有引入新类型参数的直接泛型子类，下列基类因此保留 abstract + private protected ctor。
+        HashSet<string> genericSubclassExceptions =
+        [
+            with(StringComparer.Ordinal),
+            "AwAUI.Css.Values.CssValue",
+            "AwAUI.UI.ReactiveCell",
+            "AwAUI.Controls.DataGrid.TreeDataGridColumn",
+        ];
+        var asm = Assembly.Load(name);
+        var violations = new List<string>();
+        foreach (var t in asm.GetExportedTypes())
+        {
+            if (!t.IsClass || !t.IsAbstract || t.IsSealed || t.IsGenericType) continue;
+            if (genericSubclassExceptions.Contains(t.FullName!)) continue;
+            bool isClosed = t.GetCustomAttributes(inherit: false)
+                .Any(a => a.GetType().FullName == "System.Runtime.CompilerServices.IsClosedTypeAttribute");
+            if (isClosed) continue;
+
+            var ctors = t.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (ctors.Length > 0 && ctors.All(c => c.IsFamilyAndAssembly || c.IsAssembly || c.IsPrivate))
+            {
+                violations.Add(t.FullName!);
+            }
+        }
+        Assert.True(violations.Count == 0,
+            $"Public abstract classes with only internal/private-protected constructors must be declared 'closed': {string.Join(", ", violations)}");
+    }
+
     [Fact]
     public void Src_and_core_tests_do_not_reference_samples()
     {

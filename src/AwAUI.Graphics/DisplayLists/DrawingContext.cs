@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AwAUI.Graphics.Commands;
 using AwAUI.Graphics.Text;
 
@@ -530,17 +531,15 @@ public sealed class DrawingContext : IDisposable
         _commandCount++;
     }
 
-    unsafe void Write<T>(DrawOp op, DrawFlags flags, T payload) where T : unmanaged
+    void Write<T>(DrawOp op, DrawFlags flags, T payload) where T : unmanaged
     {
         if (_finished) throw new InvalidOperationException("DrawingContext has already been finished.");
         int size = 4 + ((sizeof(T) + 3) & ~3);
         EnsureCapacity(size);
-        fixed (byte* p = &_buffer[_length])
-        {
-            new Span<byte>(p, size).Clear();
-            *(CommandHeader*)p = new CommandHeader { Op = op, Flags = flags, Size4 = (ushort)(size / 4) };
-            *(T*)(p + 4) = payload;
-        }
+        var slice = _buffer.AsSpan(_length, size);
+        slice.Clear();
+        MemoryMarshal.Cast<byte, CommandHeader>(slice)[0] = new CommandHeader { Op = op, Flags = flags, Size4 = (ushort)(size / 4) };
+        MemoryMarshal.Cast<byte, T>(slice.Slice(4))[0] = payload;
         _length += size;
         _commandCount++;
     }

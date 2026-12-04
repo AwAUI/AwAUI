@@ -424,10 +424,10 @@ internal static partial class BoxPainter
     /// <summary>变换后的渐变画刷（源坐标 → 盒局部坐标）。纯色原样返回。</summary>
     static Brush WithTransform(Brush brush, in Matrix3x2 m) => brush switch
     {
+        SolidColorBrush => brush,
         LinearGradientBrush l => new LinearGradientBrush(l.Start, l.End, l.Stops, l.Spread, l.Transform * m),
         RadialGradientBrush r => new RadialGradientBrush(r.Center, r.Radius, r.FocalPoint, r.FocalRadius, r.Stops, r.Spread, r.Transform * m),
         ConicGradientBrush c => new ConicGradientBrush(c.Center, c.StartAngle, c.Stops, c.Spread, c.SweepStart, c.SweepEnd, c.Transform * m),
-        _ => brush,
     };
 
     // ------------------------------------------------------------ 条带缓存

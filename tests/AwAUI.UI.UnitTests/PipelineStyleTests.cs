@@ -157,7 +157,8 @@ public partial class PipelineStyleTests
     [InlineData(".x { &:hover { outline-color: red; } }", 1)]               // 嵌套 &：取父选择器的键（没有元素有 .x）
     [InlineData("div { &:hover { outline-color: red; } }", 2)]              // 嵌套 &：父选择器是类型
     [InlineData(":is(#outer:hover, .y) { outline-color: red; }", 2)]        // 逻辑伪类参数里的状态按参数自身的键
-    [InlineData("[data-x]:hover { outline-color: red; }", 3)]               // 只有属性：按通配
+    [InlineData("[data-x]:hover { outline-color: red; }", 1)]               // 属性键：没有元素带 data-x，只重算有 .b 的按钮
+    [InlineData(":not(.x):hover { outline-color: red; }", 3)]               // :not() 无法提取正键：按通配
     public void Hover_restyles_elements_whose_keys_can_match_a_hover_rule(string extra, int expected)
     {
         var h = new PipelineHarness(new Div
@@ -168,6 +169,32 @@ public partial class PipelineStyleTests
         h.Frame();
         Assert.Equal(C("#00ff00"), BackgroundOf(h.El("b")));
         Assert.Equal(expected, h.Pipeline.LastTimings.StyledElements);
+    }
+
+    [Fact]
+    public void Deep_and_sibling_state_invalidation_only_restyles_matching_keys()
+    {
+        // Tailwind 典型模式：:where(.group):hover .child（后代依赖）+ :where(.peer):disabled ~ .sib（兄弟依赖）
+        var h = new PipelineHarness(new Div
+        {
+            Id = "root", Style = "padding: 10px",
+            Children =
+            [
+                new Div { Id = "plain", Style = "width: 100px; height: 40px", Children = [new Div { Id = "plain-child", Style = "height: 20px" }] },
+                new Div { Id = "grp", Class = "group", Style = "width: 100px; height: 40px", Children = [new Div { Id = "grp-child", Class = "child", Style = "height: 20px" }] },
+            ],
+        }, ".child { background-color: #ffffff; } :is(:where(.group):hover .child) { background-color: #00ff00; } :is(:where(.peer):disabled ~ .sib) { opacity: 0.5; }");
+
+        // 悬停在普通 div 上：既不匹配 .group 也不匹配 .peer，不应触发任何重算
+        h.Move(20, 20);
+        h.Frame();
+        Assert.Equal(0, h.Pipeline.LastTimings.StyledElements);
+
+        // 悬停在 .group 上：仅重算 .group 子树（不连带重算兄弟 #plain 子树），且 .child 样式生效
+        h.Move(20, 60);
+        h.Frame();
+        Assert.Equal(C("#00ff00"), BackgroundOf(h.El("grp-child")));
+        Assert.Equal(2, h.Pipeline.LastTimings.StyledElements);
     }
 
     [Fact]

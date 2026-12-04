@@ -8,8 +8,9 @@ namespace AwAUI.Tailwind.Internal;
 /// <summary>任意值的数据类型推断（移植自 Tailwind <c>infer-data-type.ts</c> 与 <c>is-color.ts</c>）。</summary>
 internal static class DataTypes
 {
-    static readonly HashSet<string> s_namedColors = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> s_namedColors =
+    [
+        with(StringComparer.Ordinal),
         "black", "silver", "gray", "white", "maroon", "red", "purple", "fuchsia", "green", "lime", "olive", "yellow", "navy", "blue", "teal", "aqua",
         "aliceblue", "antiquewhite", "aquamarine", "azure", "beige", "bisque", "blanchedalmond", "blueviolet", "brown", "burlywood", "cadetblue",
         "chartreuse", "chocolate", "coral", "cornflowerblue", "cornsilk", "crimson", "cyan", "darkblue", "darkcyan", "darkgoldenrod", "darkgray",
@@ -27,7 +28,7 @@ internal static class DataTypes
         "yellowgreen", "transparent", "currentcolor", "canvas", "canvastext", "linktext", "visitedtext", "activetext", "buttonface", "buttontext",
         "buttonborder", "field", "fieldtext", "highlight", "highlighttext", "selecteditem", "selecteditemtext", "mark", "marktext", "graytext",
         "accentcolor", "accentcolortext",
-    };
+    ];
 
     static readonly Regex s_colorFunction = new(@"^(rgba?|hsla?|hwb|color|(ok)?(lab|lch)|light-dark|color-mix|--alpha)\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 

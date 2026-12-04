@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using AwAUI.Graphics.Commands;
 
 namespace AwAUI.Graphics;
@@ -36,11 +37,10 @@ public ref struct DisplayListReader
     /// <summary>当前命令的序号（从 0 开始）。</summary>
     public int Index { get; private set; }
 
-    public unsafe bool MoveNext()
+    public bool MoveNext()
     {
         if (_pos + 4 > _data.Length) return false;
-        CommandHeader h;
-        fixed (byte* p = &_data[_pos]) h = *(CommandHeader*)p;
+        var h = MemoryMarshal.Read<CommandHeader>(_data.Slice(_pos));
         int size = h.Size4 * 4;
         if (size < 4 || _pos + size > _data.Length)
             throw new InvalidOperationException($"Corrupt display list at offset {_pos}.");
@@ -55,11 +55,11 @@ public ref struct DisplayListReader
 
     public ReadOnlySpan<byte> Payload => _data.Slice(_payloadStart, _payloadLength);
 
-    public unsafe T Read<T>() where T : unmanaged
+    public T Read<T>() where T : unmanaged
     {
         if (sizeof(T) > _payloadLength)
             throw new InvalidOperationException($"Payload of {Op} is {_payloadLength} bytes, {typeof(T).Name} needs {sizeof(T)}.");
-        fixed (byte* p = &_data[_payloadStart]) return *(T*)p;
+        return MemoryMarshal.Read<T>(_data.Slice(_payloadStart, _payloadLength));
     }
 
     public T GetResource<T>(int index) where T : class =>

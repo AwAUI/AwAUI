@@ -99,7 +99,7 @@ public class FilterHardeningTests
     public void Long_filter_chains_are_truncated()
     {
         var degraded = new List<string>();
-        var ops = Enumerable.Range(0, 50_000).Select(i => i % 2 == 0 ? FilterOperation.Blur(1) : FilterOperation.HueRotate(i)).ToArray();
+        var ops = Enumerable.Range(0, 50_000).Select(FilterOperation (i) => i % 2 == 0 ? FilterOperation.Blur(1) : FilterOperation.HueRotate(i)).ToArray();
         var sw = Stopwatch.StartNew();
         using var b = Render(dc =>
         {

@@ -5,10 +5,10 @@ using AwAUI.Css.Syntax;
 
 namespace AwAUI.Css.Values;
 
-/// <summary>图像计算值：<c>url()</c> 或渐变（<c>background-image</c> 的一层）。</summary>
-public abstract class CssImage : IEquatable<CssImage>
+/// <summary>图像计算值封闭基类：<c>url()</c>、渐变或 <c>image-set()</c>。</summary>
+public closed class CssImage : IEquatable<CssImage>
 {
-    private protected CssImage() { }
+    protected CssImage() { }
 
     public abstract bool Equals(CssImage? other);
     public override bool Equals(object? obj) => obj is CssImage i && Equals(i);
@@ -74,10 +74,10 @@ public enum GradientCorner : byte
     BottomLeft,
 }
 
-/// <summary>渐变公共部分。</summary>
-public abstract class Gradient : CssImage
+/// <summary>渐变公共封闭基类。</summary>
+public closed class Gradient : CssImage
 {
-    private protected Gradient(bool repeating, IReadOnlyList<ColorStop> stops)
+    protected Gradient(bool repeating, IReadOnlyList<ColorStop> stops)
     {
         Repeating = repeating;
         Stops = stops;

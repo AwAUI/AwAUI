@@ -20,31 +20,35 @@ internal sealed class MarkupParser
 
     const int CodeBodyWeight = 3;
 
-    static readonly HashSet<string> DirectiveNames = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> DirectiveNames =
+    [
+        with(StringComparer.Ordinal),
         "using", "namespace", "inherits", "implements", "typeparam", "attribute",
-    };
+    ];
 
     /// <summary>Razor 中存在而 .awaui 不支持的指令：位于顶层行首时报告 AW4007。</summary>
-    static readonly HashSet<string> UnsupportedDirectiveNames = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> UnsupportedDirectiveNames =
+    [
+        with(StringComparer.Ordinal),
         "page", "inject", "layout", "model", "section", "functions", "preservewhitespace",
         "rendermode", "addTagHelper", "removeTagHelper", "tagHelperPrefix", "helper",
-    };
+    ];
 
     internal static bool IsUnsupportedDirectiveName(string name) => UnsupportedDirectiveNames.Contains(name);
 
     /// <summary>代码模式中，其后的 <c>( … )</c> 结束时处于语句开始位置的关键字。</summary>
-    static readonly HashSet<string> HeaderKeywords = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> HeaderKeywords =
+    [
+        with(StringComparer.Ordinal),
         "if", "while", "for", "foreach", "using", "lock", "fixed",
-    };
+    ];
 
     /// <summary>其后直接处于语句开始位置的关键字。</summary>
-    static readonly HashSet<string> StatementPrefixKeywords = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> StatementPrefixKeywords =
+    [
+        with(StringComparer.Ordinal),
         "else", "do", "try", "finally",
-    };
+    ];
 
     enum Context
     {

@@ -143,7 +143,7 @@ public sealed class LayerTreeBuilder
                     break;
                 }
 
-                var mergedIds = new List<LayerId>(candidate.Value.Parent.Children.Count);
+                List<LayerId> mergedIds = [with(capacity: candidate.Value.Parent.Children.Count)];
                 for (int i = 0; i < candidate.Value.Parent.Children.Count; i++)
                     mergedIds.Add(candidate.Value.Parent.Children[i].Id);
 
@@ -198,8 +198,7 @@ public sealed class LayerTreeBuilder
             childNodes[i] = BuildNode(description.Children[i], context, depth + 1);
 
         LayerNode? previous = context.Previous.TryGetValue(description.Id, out var candidate) ? candidate : null;
-        if (previous is not null && previous.Kind == description.Kind && SameValues(previous, description) &&
-            SameChildren(previous, childNodes))
+        if (previous is not null && SameValues(previous, description) && SameChildren(previous, childNodes))
         {
             context.Reused.Add(description.Id);
             return previous;
@@ -223,70 +222,33 @@ public sealed class LayerTreeBuilder
         if (!NullableRoundRectEquals(previous.Clip, description.Clip)) return false;
         if (previous.Reasons != description.Reasons) return false;
 
-        switch (description.Kind)
+        return (previous, description) switch
         {
-            case LayerKind.Content:
-                return ReferenceEquals(((ContentLayer)previous).Content, description.Content);
-            case LayerKind.Scroll:
-            {
-                var scroll = (ScrollLayer)previous;
-                return scroll.ContentSize == description.ContentSize &&
-                       SequenceEqual(scroll.SnapPoints, description.SnapPoints);
-            }
-            case LayerKind.Effect:
-            {
-                var effect = (EffectLayer)previous;
-                return ReferenceEquals(effect.Filter, description.Filter) &&
-                       effect.BlendMode == description.BlendMode &&
-                       NullableRoundRectEquals(effect.Mask, description.Mask);
-            }
-            case LayerKind.Backdrop:
-            {
-                var backdrop = (BackdropLayer)previous;
-                return NullableRoundRectEquals(backdrop.Shape, description.Shape) &&
-                       ReferenceEquals(backdrop.Filter, description.Filter);
-            }
-            case LayerKind.Surface:
-            {
-                var surface = (SurfaceLayer)previous;
-                return ReferenceEquals(surface.Surface, description.Surface) &&
-                       ReferenceEquals(surface.Fallback, description.Fallback);
-            }
-            default:
-                return false;
-        }
+            (ContentLayer prev, ContentLayerDescription desc) =>
+                ReferenceEquals(prev.Content, desc.Content),
+            (ScrollLayer prev, ScrollLayerDescription desc) =>
+                prev.ContentSize == desc.ContentSize && SequenceEqual(prev.SnapPoints, desc.SnapPoints),
+            (EffectLayer prev, EffectLayerDescription desc) =>
+                ReferenceEquals(prev.Filter, desc.Filter) &&
+                prev.BlendMode == desc.BlendMode &&
+                NullableRoundRectEquals(prev.Mask, desc.Mask),
+            (BackdropLayer prev, BackdropLayerDescription desc) =>
+                prev.Shape.Equals(desc.Shape) && ReferenceEquals(prev.Filter, desc.Filter),
+            (SurfaceLayer prev, SurfaceLayerDescription desc) =>
+                ReferenceEquals(prev.Surface, desc.Surface) && ReferenceEquals(prev.Fallback, desc.Fallback),
+            _ => false,
+        };
     }
 
-    static LayerNode CreateNode(LayerDescription description, IReadOnlyList<LayerNode> children)
-    {
-        switch (description.Kind)
+    static LayerNode CreateNode(LayerDescription description, IReadOnlyList<LayerNode> children) =>
+        description switch
         {
-            case LayerKind.Content:
-                return new ContentLayer(description.Id, description.Bounds, description.Content,
-                    description.Props, description.Clip, description.Reasons, children);
-
-            case LayerKind.Scroll:
-                return new ScrollLayer(description.Id, description.Bounds, description.ContentSize,
-                    description.Props, description.Clip, description.Reasons, children, description.SnapPoints);
-
-            case LayerKind.Effect:
-                return new EffectLayer(description.Id, description.Bounds, description.Props, description.Clip,
-                    description.Reasons, children, description.Filter, description.BlendMode, description.Mask);
-
-            case LayerKind.Backdrop:
-                if (description.Shape is not { } shape)
-                    throw new ArgumentException("A backdrop layer description requires Shape.", nameof(description));
-                return new BackdropLayer(description.Id, description.Bounds, shape, description.Filter,
-                    description.Props, description.Clip, description.Reasons, children);
-
-            case LayerKind.Surface:
-                return new SurfaceLayer(description.Id, description.Bounds, description.Surface, description.Fallback,
-                    description.Props, description.Clip, description.Reasons, children);
-
-            default:
-                throw new ArgumentOutOfRangeException(nameof(description), "Unknown layer kind.");
-        }
-    }
+            ContentLayerDescription c => new ContentLayer(c.Id, c.Bounds, c.Content, c.Props, c.Clip, c.Reasons, children),
+            ScrollLayerDescription s => new ScrollLayer(s.Id, s.Bounds, s.ContentSize, s.Props, s.Clip, s.Reasons, children, s.SnapPoints),
+            EffectLayerDescription e => new EffectLayer(e.Id, e.Bounds, e.Props, e.Clip, e.Reasons, children, e.Filter, e.BlendMode, e.Mask),
+            BackdropLayerDescription b => new BackdropLayer(b.Id, b.Bounds, b.Shape, b.Filter, b.Props, b.Clip, b.Reasons, children),
+            SurfaceLayerDescription s => new SurfaceLayer(s.Id, s.Bounds, s.Surface, s.Fallback, s.Props, s.Clip, s.Reasons, children),
+        };
 
     // ---------------------------------------------------------------- 年龄与预算
 
@@ -443,7 +405,6 @@ public sealed class LayerTreeBuilder
                 backdrop.Props, backdrop.Clip, backdrop.Reasons, children),
             SurfaceLayer surface => new SurfaceLayer(surface.Id, surface.Bounds, surface.Surface, surface.Fallback,
                 surface.Props, surface.Clip, surface.Reasons, children),
-            _ => throw new InvalidOperationException($"Unknown layer node type {node.GetType().Name}."),
         };
 
     // ---------------------------------------------------------------- 小工具

@@ -13,9 +13,9 @@ namespace AwAUI.UI;
 /// 替换元素（<see cref="ImageElement"/>、<see cref="SvgElement"/>）的基类：内容不由子元素构成，尺寸来自内容的固有尺寸，
 /// 绘制时内容画在内容盒内（裁剪到内容盒）。子节点不参与布局与绘制。
 /// </summary>
-public abstract class ReplacedElement : Element, IImageUser
+public closed class ReplacedElement : Element, IImageUser
 {
-    private protected ReplacedElement(string tag) : base(tag) { }
+    protected ReplacedElement(string tag) : base(tag) { }
 
     internal readonly ReplacedMeasure Measure = new();
 
@@ -213,8 +213,8 @@ internal sealed class ReplacedMeasure : LayoutMeasure
     public override float GetBaseline(LayoutNode node, Size contentSize) => float.NaN;
 }
 
-/// <summary>替换元素的内容：固有尺寸与绘制。</summary>
-internal abstract class ReplacedContent
+/// <summary>替换元素的内容封闭基类：固有尺寸与绘制。</summary>
+internal closed class ReplacedContent
 {
     /// <summary>固有尺寸；没有时为 0。</summary>
     public abstract Size NaturalSize { get; }

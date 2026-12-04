@@ -4,91 +4,46 @@ using System.Collections.Generic;
 namespace AwAUI.UI.Accessibility;
 
 /// <summary>
-/// Kinds of semantic-tree events (design/10). Events are produced while the semantic tree is rebuilt
-/// from the differences between the previous and current snapshots; they are independent of the
-/// platform bridge, which still consumes <see cref="AccessibilityTree.CreateSnapshot"/>.
+/// A structured semantic-tree event (C# 15 closed hierarchy, design/10).
+/// Direct subtypes are <see cref="FocusChangedAccessibilityEvent"/>, <see cref="ValueChangedAccessibilityEvent"/>,
+/// <see cref="NameChangedAccessibilityEvent"/>, <see cref="StructureChangedAccessibilityEvent"/>, and
+/// <see cref="AnnouncementAccessibilityEvent"/>.
 /// </summary>
-public enum AccessibilityEventKind
+public closed record class AccessibilityEvent(long Version, string? NodeId)
 {
-    /// <summary>Focus moved from one node to another.</summary>
-    FocusChanged,
-
-    /// <summary>A node's value or text selection changed.</summary>
-    ValueChanged,
-
-    /// <summary>A node's accessible name changed.</summary>
-    NameChanged,
-
-    /// <summary>A node was added or removed, or its role/parent relationship changed.</summary>
-    StructureChanged,
-
-    /// <summary>The readable text of a live region changed and should be announced.</summary>
-    Announcement,
+    public sealed override string ToString() => this switch
+    {
+        FocusChangedAccessibilityEvent f => "FocusChanged " + (f.PreviousNodeId ?? "-") + " -> " + (f.NodeId ?? "-"),
+        NameChangedAccessibilityEvent n => "NameChanged " + n.NodeId + " \"" + n.PreviousName + "\" -> \"" + n.Name + "\"",
+        ValueChangedAccessibilityEvent v => "ValueChanged " + v.NodeId + " \"" + v.PreviousValue + "\" -> \"" + v.Value + "\"",
+        StructureChangedAccessibilityEvent s => "StructureChanged +" + s.AddedNodeIds.Count + " -" + s.RemovedNodeIds.Count,
+        AnnouncementAccessibilityEvent a => "Announcement " + a.Politeness + " \"" + a.Text + "\"",
+    };
 }
 
-/// <summary>
-/// A structured semantic-tree event. Fields are used according to <see cref="Kind"/>; unused fields
-/// keep their default values.
-/// </summary>
-public sealed class AccessibilityEvent
-{
-    internal AccessibilityEvent(AccessibilityEventKind kind, long version, string? nodeId)
-    {
-        Kind = kind;
-        Version = version;
-        NodeId = nodeId;
-    }
+/// <summary>Focus moved from <see cref="PreviousNodeId"/> to <see cref="AccessibilityEvent.NodeId"/>.</summary>
+public sealed record class FocusChangedAccessibilityEvent(long Version, string? NodeId, string? PreviousNodeId)
+    : AccessibilityEvent(Version, NodeId);
 
-    /// <summary>The event kind.</summary>
-    public AccessibilityEventKind Kind { get; }
+/// <summary>A node's value or text selection changed.</summary>
+public sealed record class ValueChangedAccessibilityEvent(long Version, string NodeId, string? PreviousValue, string? Value)
+    : AccessibilityEvent(Version, NodeId);
 
-    /// <summary>Semantic-tree version at which the event was produced.</summary>
-    public long Version { get; }
+/// <summary>A node's accessible name changed.</summary>
+public sealed record class NameChangedAccessibilityEvent(long Version, string NodeId, string? PreviousName, string? Name)
+    : AccessibilityEvent(Version, NodeId);
 
-    /// <summary>The node the event refers to; null when focus was lost and no new node gained it.</summary>
-    public string? NodeId { get; internal set; }
+/// <summary>Nodes were added/removed or their role/parent relationship changed.</summary>
+public sealed record class StructureChangedAccessibilityEvent(
+    long Version,
+    IReadOnlyList<string> AddedNodeIds,
+    IReadOnlyList<string> RemovedNodeIds)
+    : AccessibilityEvent(Version, null);
 
-    /// <summary>The previously focused node id (only for <see cref="AccessibilityEventKind.FocusChanged"/>).</summary>
-    public string? PreviousNodeId { get; internal set; }
-
-    /// <summary>The current name (only for <see cref="AccessibilityEventKind.NameChanged"/>).</summary>
-    public string? Name { get; internal set; }
-
-    /// <summary>The previous name (only for <see cref="AccessibilityEventKind.NameChanged"/>).</summary>
-    public string? PreviousName { get; internal set; }
-
-    /// <summary>The current value (used by <see cref="AccessibilityEventKind.ValueChanged"/> and announcements).</summary>
-    public string? Value { get; internal set; }
-
-    /// <summary>The previous value (only for <see cref="AccessibilityEventKind.ValueChanged"/>).</summary>
-    public string? PreviousValue { get; internal set; }
-
-    /// <summary>Announcement politeness (only for <see cref="AccessibilityEventKind.Announcement"/>).</summary>
-    public AccessibilityLiveRegion Politeness { get; internal set; }
-
-    /// <summary>The text to announce (only for <see cref="AccessibilityEventKind.Announcement"/>).</summary>
-    public string? Text { get; internal set; }
-
-    /// <summary>Ids of newly added nodes (only for <see cref="AccessibilityEventKind.StructureChanged"/>; may be empty).</summary>
-    public IReadOnlyList<string> AddedNodeIds { get; internal set; } = Array.Empty<string>();
-
-    /// <summary>Ids of removed nodes (only for <see cref="AccessibilityEventKind.StructureChanged"/>; may be empty).</summary>
-    public IReadOnlyList<string> RemovedNodeIds { get; internal set; } = Array.Empty<string>();
-
-    public override string ToString()
-    {
-        switch (Kind)
-        {
-            case AccessibilityEventKind.FocusChanged:
-                return "FocusChanged " + (PreviousNodeId ?? "-") + " -> " + (NodeId ?? "-");
-            case AccessibilityEventKind.NameChanged:
-                return "NameChanged " + NodeId + " \"" + PreviousName + "\" -> \"" + Name + "\"";
-            case AccessibilityEventKind.ValueChanged:
-                return "ValueChanged " + NodeId + " \"" + PreviousValue + "\" -> \"" + Value + "\"";
-            case AccessibilityEventKind.StructureChanged:
-                return "StructureChanged +" + AddedNodeIds.Count + " -" + RemovedNodeIds.Count;
-            default:
-                return "Announcement " + Politeness + " \"" + Text + "\"";
-        }
-    }
-}
+/// <summary>The readable text of a live region changed and should be announced.</summary>
+public sealed record class AnnouncementAccessibilityEvent(
+    long Version,
+    string NodeId,
+    AccessibilityLiveRegion Politeness,
+    string Text)
+    : AccessibilityEvent(Version, NodeId);

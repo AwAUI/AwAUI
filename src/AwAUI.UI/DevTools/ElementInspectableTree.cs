@@ -347,10 +347,11 @@ internal sealed class ElementInspectableTree : InspectableTree
 
     // ------------------------------------------------------------ 编辑
 
-    static readonly HashSet<string> s_readOnlyReflected = new(StringComparer.OrdinalIgnoreCase)
-    {
+    static readonly HashSet<string> s_readOnlyReflected =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "role", "aria-label", "tabindex", "src", "alt", "type", "value", "placeholder", "disabled", "readonly",
-    };
+    ];
 
     public override bool SetAttribute(long nodeId, string name, string? value)
     {

@@ -13,8 +13,9 @@ namespace AwAUI.Markup.Compiler.Analysis;
 /// </summary>
 public static class MarkupValidator
 {
-    static readonly HashSet<string> CSharpKeywords = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> CSharpKeywords =
+    [
+        with(StringComparer.Ordinal),
         "abstract", "as", "base", "bool", "break", "byte", "case", "catch", "char", "checked", "class", "const",
         "continue", "decimal", "default", "delegate", "do", "double", "else", "enum", "event", "explicit", "extern",
         "false", "finally", "fixed", "float", "for", "foreach", "goto", "if", "implicit", "in", "int", "interface",
@@ -22,7 +23,7 @@ public static class MarkupValidator
         "params", "private", "protected", "public", "readonly", "ref", "return", "sbyte", "sealed", "short",
         "sizeof", "stackalloc", "static", "string", "struct", "switch", "this", "throw", "true", "try", "typeof",
         "uint", "ulong", "unchecked", "unsafe", "ushort", "using", "virtual", "void", "volatile", "while",
-    };
+    ];
 
     /// <summary>对语法树做检查，返回新增的诊断（不含 <see cref="MarkupSyntaxTree.Diagnostics"/>）。</summary>
     public static IReadOnlyList<MarkupDiagnostic> Validate(MarkupSyntaxTree tree)

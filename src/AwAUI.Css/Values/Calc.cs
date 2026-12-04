@@ -61,7 +61,7 @@ public enum CalcFunctionKind : byte
 /// 指定值阶段的数值表达式：普通数值/维度是叶子，<c>calc()/min()/max()/clamp()</c> 是内部节点。
 /// 在计算值阶段经 <see cref="Compute"/> 化为 px + % 的线性形式或 <see cref="CalcExpression"/> 树。
 /// </summary>
-internal abstract class CalcNode
+internal closed class CalcNode
 {
     public CalcCategory Category { get; protected set; }
 

@@ -24,7 +24,7 @@ public enum MacFrameClockKind
 /// 由 <see cref="MacWindow"/> 决定是否出帧；不需要帧时 <see cref="Stop"/>，应用完全静止。
 /// 时间统一为主机时间（秒，见 <see cref="HostTime"/>）。
 /// </summary>
-internal abstract class MacFrameClock : IDisposable
+internal closed class MacFrameClock : IDisposable
 {
     public const string TickSelector = "awTick:";
 

@@ -6,43 +6,13 @@ using AwAUI.Css.Syntax;
 
 namespace AwAUI.Css;
 
-/// <summary>规则种类。</summary>
-public enum CssRuleKind
-{
-    Style,
-    NestedDeclarations,
-    Media,
-    LayerBlock,
-    LayerStatement,
-    Keyframes,
-    Keyframe,
-    FontFace,
-    Import,
-    /// <summary>未知或暂不支持的 at 规则（如 <c>@page</c>），内容按原样保留但不生效。</summary>
-    UnknownAtRule,
-    /// <summary><c>@supports</c>。</summary>
-    Supports,
-    /// <summary><c>@container</c>。</summary>
-    Container,
-    /// <summary><c>@starting-style</c>。</summary>
-    StartingStyle,
-    /// <summary><c>@property</c>。</summary>
-    Property,
-    /// <summary><c>@counter-style</c>。</summary>
-    CounterStyle,
-    /// <summary><c>@scope</c>。</summary>
-    Scope,
-}
-
-/// <summary>规则基类。规则树是不可变的解析结果。</summary>
-public abstract class CssRule
+/// <summary>规则封闭基类。规则树是不可变的解析结果。</summary>
+public closed class CssRule
 {
     internal static readonly IReadOnlyList<CssRule> NoRules = Array.Empty<CssRule>();
     internal static readonly IReadOnlyList<CssDeclaration> NoDeclarations = Array.Empty<CssDeclaration>();
 
-    private protected CssRule(SourceRange range) => Range = range;
-
-    public abstract CssRuleKind Kind { get; }
+    protected CssRule(SourceRange range) => Range = range;
 
     /// <summary>整条规则（含块）在原始文本中的区间。</summary>
     public SourceRange Range { get; internal set; }
@@ -109,8 +79,6 @@ public sealed class CssStyleRule : CssRule
         PreludeRange = preludeRange;
     }
 
-    public override CssRuleKind Kind => CssRuleKind.Style;
-
     /// <summary>序言的组件值（原样）。</summary>
     public IReadOnlyList<CssComponentValue> Prelude { get; }
 
@@ -148,8 +116,6 @@ public sealed class CssNestedDeclarationsRule : CssRule
         ParentStyleRule = parentStyleRule;
     }
 
-    public override CssRuleKind Kind => CssRuleKind.NestedDeclarations;
-
     public IReadOnlyList<CssDeclaration> Declarations { get; }
 
     /// <summary>决定匹配与特异性的外层样式规则。</summary>
@@ -169,8 +135,6 @@ public sealed class CssMediaRule : CssRule
         Media = media;
         Rules = rules;
     }
-
-    public override CssRuleKind Kind => CssRuleKind.Media;
 
     /// <summary>序言的组件值（原样）。</summary>
     public IReadOnlyList<CssComponentValue> Prelude { get; }
@@ -197,8 +161,6 @@ public sealed class CssSupportsRule : CssRule
         Matches = matches;
         Rules = rules;
     }
-
-    public override CssRuleKind Kind => CssRuleKind.Supports;
 
     public IReadOnlyList<CssComponentValue> Prelude { get; }
 
@@ -228,8 +190,6 @@ public sealed class CssContainerRule : CssRule
         Rules = rules;
     }
 
-    public override CssRuleKind Kind => CssRuleKind.Container;
-
     public IReadOnlyList<CssComponentValue> Prelude { get; }
 
     /// <summary>容器名（区分大小写）；省略为 null（匹配任何查询容器）。</summary>
@@ -251,8 +211,6 @@ public sealed class CssStartingStyleRule : CssRule
 {
     internal CssStartingStyleRule(IReadOnlyList<CssRule> rules, SourceRange range) : base(range) => Rules = rules;
 
-    public override CssRuleKind Kind => CssRuleKind.StartingStyle;
-
     public IReadOnlyList<CssRule> Rules { get; }
 
     public override IReadOnlyList<CssRule> ChildRules => Rules;
@@ -273,8 +231,6 @@ public sealed class CssPropertyRule : CssRule
         InitialValue = initialValue;
         Declarations = declarations;
     }
-
-    public override CssRuleKind Kind => CssRuleKind.Property;
 
     /// <summary>自定义属性名（含 <c>--</c>，区分大小写）。</summary>
     public string Name { get; }
@@ -304,8 +260,6 @@ public sealed class CssCounterStyleRule : CssRule
         Style = style;
         Declarations = declarations;
     }
-
-    public override CssRuleKind Kind => CssRuleKind.CounterStyle;
 
     /// <summary>样式名（预定义名称按 ASCII 小写，其余区分大小写）。</summary>
     public string Name { get; }
@@ -338,8 +292,6 @@ public sealed class CssScopeRule : CssRule
         Rules = rules;
     }
 
-    public override CssRuleKind Kind => CssRuleKind.Scope;
-
     public IReadOnlyList<CssComponentValue> Prelude { get; }
 
     /// <summary><c>scope-start</c> 选择器；null 表示隐式作用域（树的根元素）。</summary>
@@ -362,8 +314,6 @@ public sealed class CssLayerBlockRule : CssRule
         Rules = rules;
     }
 
-    public override CssRuleKind Kind => CssRuleKind.LayerBlock;
-
     /// <summary>层名（点分形式，如 <c>base.reset</c>）；匿名层为 null。</summary>
     public string? Name { get; }
 
@@ -377,8 +327,6 @@ public sealed class CssLayerStatementRule : CssRule
 {
     internal CssLayerStatementRule(IReadOnlyList<string> names, SourceRange range) : base(range) => Names = names;
 
-    public override CssRuleKind Kind => CssRuleKind.LayerStatement;
-
     public IReadOnlyList<string> Names { get; }
 }
 
@@ -390,8 +338,6 @@ public sealed class CssKeyframesRule : CssRule
         Name = name;
         Keyframes = keyframes;
     }
-
-    public override CssRuleKind Kind => CssRuleKind.Keyframes;
 
     public string Name { get; }
 
@@ -411,8 +357,6 @@ public sealed class CssKeyframeRule : CssRule
         Declarations = declarations;
     }
 
-    public override CssRuleKind Kind => CssRuleKind.Keyframe;
-
     /// <summary>关键帧位置，0–1（<c>from</c> = 0，<c>to</c> = 1）。</summary>
     public IReadOnlyList<double> Offsets { get; }
 
@@ -427,8 +371,6 @@ public sealed class CssKeyframeRule : CssRule
 public sealed class CssFontFaceRule : CssRule
 {
     internal CssFontFaceRule(IReadOnlyList<CssDeclaration> declarations, SourceRange range) : base(range) => Declarations = declarations;
-
-    public override CssRuleKind Kind => CssRuleKind.FontFace;
 
     public IReadOnlyList<CssDeclaration> Declarations { get; }
 }
@@ -445,8 +387,6 @@ public sealed class CssImportRule : CssRule
         SupportsText = supportsText;
         Media = media;
     }
-
-    public override CssRuleKind Kind => CssRuleKind.Import;
 
     public string Url { get; }
 
@@ -476,8 +416,6 @@ public sealed class CssUnknownAtRule : CssRule
         Block = block;
         IsKnownUnsupported = isKnown;
     }
-
-    public override CssRuleKind Kind => CssRuleKind.UnknownAtRule;
 
     /// <summary>at 规则名（ASCII 小写，不含 @）。</summary>
     public string Name { get; }

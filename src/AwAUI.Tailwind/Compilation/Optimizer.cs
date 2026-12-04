@@ -248,15 +248,17 @@ internal static class Optimizer
     // 嵌套展开（Tailwind v4.3 在输出前把 & 嵌套展开为普通选择器）
     // ------------------------------------------------------------------
 
-    static readonly HashSet<string> s_groupingAtRules = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> s_groupingAtRules =
+    [
+        with(StringComparer.Ordinal),
         "@container", "@layer", "@media", "@page", "@scope", "@starting-style", "@supports", "@view-transition",
-    };
+    ];
 
-    static readonly HashSet<string> s_conditionalAtRules = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> s_conditionalAtRules =
+    [
+        with(StringComparer.Ordinal),
         "@container", "@media", "@page", "@scope", "@starting-style", "@supports", "@view-transition",
-    };
+    ];
 
     sealed class SelectorEntry
     {
@@ -574,14 +576,15 @@ internal static class Optimizer
         return (isList ? ":is(" + parent + ")" : parent) + " " + selector;
     }
 
-    static readonly HashSet<string> s_knownPseudoElements = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> s_knownPseudoElements =
+    [
+        with(StringComparer.Ordinal),
         "::after", "::backdrop", "::before", "::checkmark", "::column", "::cue", "::cue-region", "::details-content", "::file-selector-button",
         "::first-letter", "::first-line", "::grammar-error", "::highlight", "::marker", "::part", "::picker", "::picker-icon", "::placeholder",
         "::scroll-button", "::scroll-marker", "::scroll-marker-group", "::search-text", "::selection", "::slotted", "::spelling-error",
         "::target-text", "::view-transition", "::view-transition-group", "::view-transition-group-children", "::view-transition-image-pair",
         "::view-transition-new", "::view-transition-old",
-    };
+    ];
 
     static bool IsKnownPseudoElement(SelectorNode e)
     {

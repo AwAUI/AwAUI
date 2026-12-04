@@ -346,9 +346,8 @@ public sealed class GpuRenderBackend : RenderBackend
                     Kinds = new QuadKinds { Shape = QuadShape.Layer },
                 });
                 var ft = new FrameTarget(layerRect, entry.Texture) { Retained = true };
-                _graph.Main.Ops.Add(new FrameOp
+                _graph.Main.Ops.Add(new DrawFrameOp
                 {
-                    Kind = FrameOpKind.Draw,
                     First = index,
                     Count = 1,
                     Coverage = ft,

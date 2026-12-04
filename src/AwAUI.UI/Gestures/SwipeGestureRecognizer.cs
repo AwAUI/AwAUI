@@ -12,12 +12,22 @@ namespace AwAUI.UI;
 /// </summary>
 public sealed class SwipeGestureRecognizer : GestureRecognizer
 {
-    enum SwipeStage : byte { Idle, Tracking, Accepted }
+    sealed class Tracking(Point start, PointerType pointerType)
+    {
+        public Point Start { get; } = start;
+        public PointerType PointerType { get; } = pointerType;
+    }
+
+    sealed class Accepted(Point start, PointerType pointerType)
+    {
+        public Point Start { get; } = start;
+        public PointerType PointerType { get; } = pointerType;
+    }
+
+    internal union PhaseState(Tracking, Accepted);
 
     readonly VelocityTracker _tracker = new();
-    Point _start;
-    PointerType _pointerType = PointerType.Touch;
-    SwipeStage _stage;
+    PhaseState _phase;
 
     /// <summary>抬起时需要超过的最小速度（逻辑像素每秒）；null 时取 <see cref="GestureSettings.SwipeMinVelocity"/>。</summary>
     public float? MinVelocity { get; set; }
@@ -33,7 +43,7 @@ public sealed class SwipeGestureRecognizer : GestureRecognizer
 
     protected internal override void OnAccepted(long pointerId)
     {
-        if (_stage == SwipeStage.Tracking) _stage = SwipeStage.Accepted;
+        if (_phase is Tracking t) _phase = new Accepted(t.Start, t.PointerType);
         base.OnAccepted(pointerId);
     }
 
@@ -41,7 +51,7 @@ public sealed class SwipeGestureRecognizer : GestureRecognizer
     {
         base.Reset();
         _tracker.Reset();
-        _stage = SwipeStage.Idle;
+        _phase = default;
     }
 
     protected internal override void HandleEvent(in PointerEvent e, ArenaEntry entry)
@@ -49,41 +59,64 @@ public sealed class SwipeGestureRecognizer : GestureRecognizer
         switch (e.Type)
         {
             case "pointerdown":
-                _stage = SwipeStage.Tracking;
-                _start = e.Position;
-                _pointerType = e.PointerType;
+                _phase = new Tracking(e.Position, e.PointerType);
                 _tracker.Reset();
                 _tracker.AddSample(e.Timestamp, e.Position);
                 break;
 
             case "pointermove":
-                if (_stage == SwipeStage.Idle) break;
-                _tracker.AddSample(e.Timestamp, e.Position);
-                if (IsTerminal || _stage == SwipeStage.Accepted) break;
-                if (!ExceedsSlop(_start, e.Position, MaxDistance, e.PointerType)) break;
-                // 移动中速度已足够时先赢下竞技场；抬起时再按最终速度确认
-                if (Velocity().Length() >= MinVelocityValue())
+                switch (_phase)
                 {
-                    _stage = SwipeStage.Accepted;
-                    State = GestureState.Began;
-                    entry.Accept();
+                    case null:
+                        break;
+                    case Accepted:
+                        _tracker.AddSample(e.Timestamp, e.Position);
+                        break;
+                    case Tracking t:
+                        _tracker.AddSample(e.Timestamp, e.Position);
+                        if (IsTerminal) break;
+                        if (!ExceedsSlop(t.Start, e.Position, MaxDistance, e.PointerType)) break;
+                        // 移动中速度已足够时先赢下竞技场；抬起时再按最终速度确认
+                        if (Velocity().Length() >= MinVelocityValue())
+                        {
+                            _phase = new Accepted(t.Start, t.PointerType);
+                            State = GestureState.Began;
+                            entry.Accept();
+                        }
+                        break;
                 }
                 break;
 
             case "pointerup":
             {
-                if (_stage == SwipeStage.Idle) break;
-                bool wasAccepted = _stage == SwipeStage.Accepted;
-                _stage = SwipeStage.Idle;
+                Point start;
+                PointerType pointerType;
+                bool wasAccepted;
+                switch (_phase)
+                {
+                    case null:
+                        return;
+                    case Tracking t:
+                        start = t.Start;
+                        pointerType = t.PointerType;
+                        wasAccepted = false;
+                        break;
+                    case Accepted a:
+                        start = a.Start;
+                        pointerType = a.PointerType;
+                        wasAccepted = true;
+                        break;
+                }
+                _phase = default;
                 _tracker.AddSample(e.Timestamp, e.Position);
                 if (IsTerminal) break;
-                var distance = e.Position - _start;
+                var distance = e.Position - start;
                 var velocity = Velocity();
-                if (ExceedsSlop(_start, e.Position, MaxDistance, e.PointerType) && velocity.Length() >= MinVelocityValue())
+                if (ExceedsSlop(start, e.Position, MaxDistance, e.PointerType) && velocity.Length() >= MinVelocityValue())
                 {
                     State = GestureState.Ended;
                     if (!wasAccepted) entry.Accept();
-                    Dispatch(e, distance, velocity);
+                    Dispatch(e, pointerType, distance, velocity);
                 }
                 else
                 {
@@ -94,7 +127,7 @@ public sealed class SwipeGestureRecognizer : GestureRecognizer
             }
 
             case "pointercancel":
-                _stage = SwipeStage.Idle;
+                _phase = default;
                 State = GestureState.Cancelled;
                 break;
         }
@@ -104,7 +137,7 @@ public sealed class SwipeGestureRecognizer : GestureRecognizer
 
     Vector2 Velocity() => _tracker.GetVelocity();
 
-    void Dispatch(in PointerEvent e, Point distance, Vector2 velocity)
+    void Dispatch(in PointerEvent e, PointerType pointerType, Point distance, Vector2 velocity)
     {
         if (Target?.Root is not { } root) return;
         var swipe = new SwipeEvent
@@ -113,13 +146,12 @@ public sealed class SwipeGestureRecognizer : GestureRecognizer
             Velocity = new Point(velocity.X, velocity.Y),
             Distance = distance,
             Position = e.Position,
-            PointerType = _pointerType,
+            PointerType = pointerType,
             Timestamp = e.Timestamp,
         };
         root.Input.DispatchGesture(Target, swipe, EventKind.Swipe);
     }
 
-    /// <summary>方向按位移的主导轴判定（水平位移更大时取左右，否则取上下）。</summary>
     static SwipeDirection DirectionOf(Point distance)
     {
         if (Math.Abs(distance.X) >= Math.Abs(distance.Y))

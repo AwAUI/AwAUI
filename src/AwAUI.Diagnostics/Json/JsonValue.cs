@@ -6,27 +6,14 @@ using System.Text;
 
 namespace AwAUI.Diagnostics.Json;
 
-/// <summary>JSON 值的种类。</summary>
-public enum JsonValueKind : byte
-{
-    Null,
-    Boolean,
-    Number,
-    String,
-    Array,
-    Object,
-}
-
 /// <summary>
 /// 极简 JSON DOM 的基类（用于协议参数与结果）。子类：<see cref="JsonObject"/>、<see cref="JsonArray"/>、
 /// <see cref="JsonString"/>、<see cref="JsonNumber"/>、<see cref="JsonBoolean"/>、<see cref="JsonNull"/>。
 /// 无反射序列化：需要哪个字段就显式读写哪个字段。
 /// </summary>
-public abstract class JsonValue
+public closed class JsonValue
 {
-    private protected JsonValue() { }
-
-    public abstract JsonValueKind Kind { get; }
+    protected JsonValue() { }
 
     public static JsonValue Null => JsonNull.Instance;
     public static JsonValue True => JsonBoolean.TrueValue;
@@ -43,7 +30,7 @@ public abstract class JsonValue
     public static implicit operator JsonValue(long value) => Create(value);
     public static implicit operator JsonValue(double value) => Create(value);
 
-    public bool IsNull => Kind == JsonValueKind.Null;
+    public bool IsNull => this is JsonNull;
 
     /// <summary>字符串值；不是字符串时抛 <see cref="InvalidOperationException"/>。</summary>
     public virtual string GetString() => throw WrongKind("string");
@@ -80,8 +67,19 @@ public abstract class JsonValue
     /// <summary>深度比较（对象按键集合比较，与顺序无关；数字按数值比较）。</summary>
     public abstract bool DeepEquals(JsonValue? other);
 
-    private protected InvalidOperationException WrongKind(string expected) =>
-        new($"The JSON value is {Kind}, not {expected}.");
+    private protected InvalidOperationException WrongKind(string expected)
+    {
+        string actual = this switch
+        {
+            JsonNull => "Null",
+            JsonBoolean => "Boolean",
+            JsonNumber => "Number",
+            JsonString => "String",
+            JsonArray => "Array",
+            JsonObject => "Object",
+        };
+        return new($"The JSON value is {actual}, not {expected}.");
+    }
 
     // ---- 解析 ----
 
@@ -137,9 +135,8 @@ public sealed class JsonNull : JsonValue
 {
     internal static readonly JsonNull Instance = new();
     JsonNull() { }
-    public override JsonValueKind Kind => JsonValueKind.Null;
     public override void WriteTo(JsonWriter writer) => writer.WriteNull();
-    public override bool DeepEquals(JsonValue? other) => other is null || other.Kind == JsonValueKind.Null;
+    public override bool DeepEquals(JsonValue? other) => other is null or JsonNull;
 }
 
 public sealed class JsonBoolean : JsonValue
@@ -148,7 +145,6 @@ public sealed class JsonBoolean : JsonValue
     internal static readonly JsonBoolean FalseValue = new(false);
     readonly bool _value;
     JsonBoolean(bool value) => _value = value;
-    public override JsonValueKind Kind => JsonValueKind.Boolean;
     public override bool GetBoolean() => _value;
     public override void WriteTo(JsonWriter writer) => writer.WriteBoolean(_value);
     public override bool DeepEquals(JsonValue? other) => other is JsonBoolean b && b._value == _value;
@@ -158,7 +154,6 @@ public sealed class JsonString : JsonValue
 {
     public JsonString(string value) => Value = value ?? throw new ArgumentNullException(nameof(value));
     public string Value { get; }
-    public override JsonValueKind Kind => JsonValueKind.String;
     public override string GetString() => Value;
     public override void WriteTo(JsonWriter writer) => writer.WriteString(Value);
     public override bool DeepEquals(JsonValue? other) => other is JsonString s && s.Value == Value;
@@ -188,7 +183,6 @@ public sealed class JsonNumber : JsonValue
 
     /// <summary>JSON 数字文本。</summary>
     public string RawText => _raw;
-    public override JsonValueKind Kind => JsonValueKind.Number;
 
     public override double GetDouble()
     {
@@ -284,7 +278,6 @@ public sealed class JsonArray : JsonValue, IEnumerable<JsonValue>
     public JsonArray() { }
     public JsonArray(IEnumerable<JsonValue?> items) { foreach (var i in items) Add(i); }
 
-    public override JsonValueKind Kind => JsonValueKind.Array;
     public int Count => _items.Count;
     public override JsonValue this[int index] => _items[index];
 
@@ -317,7 +310,6 @@ public sealed class JsonObject : JsonValue, IEnumerable<KeyValuePair<string, Jso
     readonly List<KeyValuePair<string, JsonValue>> _items = new();
     Dictionary<string, int>? _index;   // 属性较多时建立索引
 
-    public override JsonValueKind Kind => JsonValueKind.Object;
     public int Count => _items.Count;
 
     /// <summary>读写属性。读不存在的属性返回 null；写 null 记为 JSON null。</summary>

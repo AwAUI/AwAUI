@@ -243,7 +243,6 @@ public class CounterStyleRuleTests
         Assert.NotNull(rule.Style);
         Assert.Equal(". ", rule.Style!.Suffix);
         Assert.Equal(3, sheet.Diagnostics.Count(d => d.Severity == CssDiagnosticSeverity.Warning));
-        Assert.Equal(CssRuleKind.CounterStyle, rule.Kind);
     }
 
     [Fact]

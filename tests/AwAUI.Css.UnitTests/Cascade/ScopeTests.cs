@@ -142,7 +142,6 @@ public class ScopeTests
         Assert.Equal(":scope p", rules[1].Selectors.ToString());
         Assert.Equal("#main", scope.Start!.ToString());
         Assert.Null(scope.End);
-        Assert.Equal(CssRuleKind.Scope, scope.Kind);
 
         var engine = Engine("@scope (#main) { p { color: red } } div p { color: blue }");
         var p = new El("p");

@@ -117,10 +117,13 @@ internal static partial class BoxPainter
         if (!paintBorder || widths.IsZero) return true;
         if (!SolidOrEmpty(s.BorderTopStyle, widths.Top) || !SolidOrEmpty(s.BorderRightStyle, widths.Right)
             || !SolidOrEmpty(s.BorderBottomStyle, widths.Bottom) || !SolidOrEmpty(s.BorderLeftStyle, widths.Left)) return false;
-        // 各边颜色不同时按梯形分角（对角线上的覆盖率在 0 与 1 之间），不平凡
-        var c = s.ResolveColor(s.BorderTopColor);
-        return (c.IsOpaque || c.IsTransparent) && c == s.ResolveColor(s.BorderRightColor) && c == s.ResolveColor(s.BorderBottomColor)
-               && c == s.ResolveColor(s.BorderLeftColor);
+        // 各边颜色不同时按梯形分角（对角线上的覆盖率在 0 与 1 之间），不平凡；只比较非零宽度的可见边
+        Color? active = null;
+        if (widths.Top > 0) active = s.ResolveColor(s.BorderTopColor);
+        if (widths.Right > 0) { var cr = s.ResolveColor(s.BorderRightColor); if (active is null) active = cr; else if (active.Value != cr) return false; }
+        if (widths.Bottom > 0) { var cb = s.ResolveColor(s.BorderBottomColor); if (active is null) active = cb; else if (active.Value != cb) return false; }
+        if (widths.Left > 0) { var cl = s.ResolveColor(s.BorderLeftColor); if (active is null) active = cl; else if (active.Value != cl) return false; }
+        return active is not { } c || c.IsOpaque || c.IsTransparent;
 
         static bool SolidOrEmpty(CssLineStyle style, float width) => !(width > 0) || style == CssLineStyle.Solid;
     }
@@ -186,8 +189,14 @@ internal static partial class BoxPainter
         var cl = s.ResolveColor(s.BorderLeftColor);
         var st = s.BorderTopStyle;
         bool uniformStyle = st == s.BorderRightStyle && st == s.BorderBottomStyle && st == s.BorderLeftStyle;
-        bool uniformColor = ct == cr && ct == cb && ct == cl;
         bool uniformWidth = w.Top == w.Right && w.Top == w.Bottom && w.Top == w.Left;
+        // 统一颜色只比较实际可见（宽度 > 0）的边，避免单边边框因不可见边颜色不同退化为梯形路径
+        Color? activeColor = null;
+        bool uniformColor = true;
+        if (w.Top > 0) activeColor = ct;
+        if (w.Right > 0) { if (activeColor is null) activeColor = cr; else if (activeColor.Value != cr) uniformColor = false; }
+        if (w.Bottom > 0) { if (activeColor is null) activeColor = cb; else if (activeColor.Value != cb) uniformColor = false; }
+        if (w.Left > 0) { if (activeColor is null) activeColor = cl; else if (activeColor.Value != cl) uniformColor = false; }
 
         if (uniformStyle && uniformColor && uniformWidth && st is CssLineStyle.Dashed or CssLineStyle.Dotted)
         {
@@ -215,8 +224,29 @@ internal static partial class BoxPainter
         // 其余：solid
         if (uniformColor)
         {
-            if (ct.IsTransparent) return;
-            dc.FillPath(Ring(outer, inner), ct);
+            if (activeColor is not { } color || color.IsTransparent) return;
+            // 1. 直角边框：分解为至多 4 条互不重叠的轴对齐矩形条带，避免构造覆盖整盒的 EvenOdd 路径掩码
+            if (outer.IsRect)
+            {
+                var r = outer.Rect;
+                float topB = Math.Min(r.Bottom, r.Top + w.Top);
+                float botT = Math.Max(topB, r.Bottom - w.Bottom);
+                if (topB > r.Top) dc.FillRect(Rect.FromLTRB(r.Left, r.Top, r.Right, topB), color);
+                if (r.Bottom > botT) dc.FillRect(Rect.FromLTRB(r.Left, botT, r.Right, r.Bottom), color);
+                if (botT > topB)
+                {
+                    float leftR = Math.Min(r.Right, r.Left + w.Left);
+                    float rightL = Math.Max(leftR, r.Right - w.Right);
+                    if (leftR > r.Left) dc.FillRect(Rect.FromLTRB(r.Left, topB, leftR, botT), color);
+                    if (r.Right > rightL) dc.FillRect(Rect.FromLTRB(rightL, topB, r.Right, botT), color);
+                }
+                return;
+            }
+            // 2. 单边边框且该边两端为直角（如带顶部圆角的标题栏底部 1px 分隔线）：直接画单条 FillRect
+            if (TryPaintSingleStraightSide(dc, outer, w, color)) return;
+            // 3. 均匀等宽圆角实线边框（圆角为正圆且半径为 0 或大于半线宽）：用 StrokeRoundRect 走 GPU 解析环快路径
+            if (uniformWidth && TryPaintUniformRoundBorder(dc, outer, w.Top, color)) return;
+            dc.FillPath(Ring(outer, inner), color);
             return;
         }
 
@@ -251,6 +281,57 @@ internal static partial class BoxPainter
     static Point Shift(Point p, float dx, float dy) => new(p.X + dx, p.Y + dy);
 
     static Size Half(Size a, Size b) => a.IsEmpty ? a : new Size((a.Width + b.Width) / 2, (a.Height + b.Height) / 2);
+
+    /// <summary>只有一条边有宽度、且该边两端角为直角时，边框就是一条轴对齐矩形。</summary>
+    static bool TryPaintSingleStraightSide(DrawingContext dc, in RoundRect outer, in BorderWidths w, Color color)
+    {
+        var o = outer.Rect;
+        int sides = (w.Top > 0 ? 1 : 0) + (w.Right > 0 ? 1 : 0) + (w.Bottom > 0 ? 1 : 0) + (w.Left > 0 ? 1 : 0);
+        if (sides != 1) return false;
+        if (w.Top > 0 && outer.TopLeft.IsEmpty && outer.TopRight.IsEmpty)
+        {
+            dc.FillRect(Rect.FromLTRB(o.Left, o.Top, o.Right, Math.Min(o.Bottom, o.Top + w.Top)), color);
+            return true;
+        }
+        if (w.Bottom > 0 && outer.BottomLeft.IsEmpty && outer.BottomRight.IsEmpty)
+        {
+            dc.FillRect(Rect.FromLTRB(o.Left, Math.Max(o.Top, o.Bottom - w.Bottom), o.Right, o.Bottom), color);
+            return true;
+        }
+        if (w.Left > 0 && outer.TopLeft.IsEmpty && outer.BottomLeft.IsEmpty)
+        {
+            dc.FillRect(Rect.FromLTRB(o.Left, o.Top, Math.Min(o.Right, o.Left + w.Left), o.Bottom), color);
+            return true;
+        }
+        if (w.Right > 0 && outer.TopRight.IsEmpty && outer.BottomRight.IsEmpty)
+        {
+            dc.FillRect(Rect.FromLTRB(Math.Max(o.Left, o.Right - w.Right), o.Top, o.Right, o.Bottom), color);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 均匀等宽圆角实线边框转 <see cref="DrawingContext.StrokeRoundRect"/>：外缘半径 R 与半线宽 hw 满足 R == 0 或 R &gt; hw
+    /// 且水平/垂直半径相等时，中线圆角矩形描边的外缘与内缘与 <see cref="Ring"/> 几何完全一致，GPU 可直接走解析圆环而不分配路径掩码。
+    /// </summary>
+    static bool TryPaintUniformRoundBorder(DrawingContext dc, in RoundRect outer, float width, Color color)
+    {
+        var r = outer.Rect;
+        if (!(width > 0) || width * 2 >= r.Width || width * 2 >= r.Height) return false;
+        float hw = width * 0.5f;
+        if (!IsStrokeableCorner(outer.TopLeft, hw) || !IsStrokeableCorner(outer.TopRight, hw)
+            || !IsStrokeableCorner(outer.BottomRight, hw) || !IsStrokeableCorner(outer.BottomLeft, hw))
+            return false;
+        static Size Shrink(Size s, float d) => s.Width > 0 ? new Size(s.Width - d, s.Height - d) : default;
+        var mid = new RoundRect(r.Inflate(-hw), Shrink(outer.TopLeft, hw), Shrink(outer.TopRight, hw),
+            Shrink(outer.BottomRight, hw), Shrink(outer.BottomLeft, hw));
+        dc.StrokeRoundRect(mid, color, new Stroke(width, StrokeCap.Butt, StrokeJoin.Miter, 4));
+        return true;
+
+        static bool IsStrokeableCorner(Size s, float halfWidth) =>
+            s.Width == s.Height && (s.Width == 0 || s.Width > halfWidth);
+    }
 
     static void PaintSide(DrawingContext dc, VectorPath? ring, Color color, float width, Point a, Point b, Point c, Point d)
     {
@@ -360,6 +441,23 @@ internal static partial class BoxPainter
             PaintStyledBorder(dc, outer, inner, new BorderWidths(width, width, width, width), new StyledSides(side, side, side, side), scale);
             return;
         }
+        if (outer.IsRect)
+        {
+            var o = outer.Rect;
+            float topB = Math.Min(o.Bottom, o.Top + width);
+            float botT = Math.Max(topB, o.Bottom - width);
+            if (topB > o.Top) dc.FillRect(Rect.FromLTRB(o.Left, o.Top, o.Right, topB), color);
+            if (o.Bottom > botT) dc.FillRect(Rect.FromLTRB(o.Left, botT, o.Right, o.Bottom), color);
+            if (botT > topB)
+            {
+                float leftR = Math.Min(o.Right, o.Left + width);
+                float rightL = Math.Max(leftR, o.Right - width);
+                if (leftR > o.Left) dc.FillRect(Rect.FromLTRB(o.Left, topB, leftR, botT), color);
+                if (o.Right > rightL) dc.FillRect(Rect.FromLTRB(rightL, topB, o.Right, botT), color);
+            }
+            return;
+        }
+        if (TryPaintUniformRoundBorder(dc, outer, width, color)) return;
         dc.FillPath(Ring(outer, inner), color);
     }
 

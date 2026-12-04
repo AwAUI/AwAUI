@@ -262,6 +262,131 @@ public class FormsInputsTests
         Assert.Contains("bg-muted", Classes(track));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Slider_thumb_renders_unclipped_outside_overflow_hidden_track(bool newLayout)
+    {
+        var h = new UIHarness(
+            () => new Div
+            {
+                Style = "padding: 20px; width: 300px; background-color: #ffffff;",
+                Children = [new Slider { Id = "s", Min = 0, Max = 100, DefaultValue = 53 }],
+            },
+            appStyleSheets: true,
+            width: 340,
+            height: 80,
+            newLayout: newLayout);
+
+        var track = Slot(h, "slider-track");
+        var thumb = Slot(h, "slider-thumb");
+
+        Assert.False(track.IsInclusiveAncestorOf(thumb));
+
+        var trackRect = track.GetBoundingClientRect();
+        var thumbRect = thumb.GetBoundingClientRect();
+        Assert.InRange(thumbRect.Center.X, trackRect.Left + trackRect.Width * 0.53f - 1.5f, trackRect.Left + trackRect.Width * 0.53f + 1.5f);
+        Assert.InRange(thumbRect.Center.Y, trackRect.Center.Y - 1.5f, trackRect.Center.Y + 1.5f);
+        Assert.True(thumbRect.Top < trackRect.Top - 2f, $"expected thumb top ({thumbRect.Top}) above track top ({trackRect.Top})");
+        Assert.True(thumbRect.Bottom > trackRect.Bottom + 2f, $"expected thumb bottom ({thumbRect.Bottom}) below track bottom ({trackRect.Bottom})");
+
+        using var bitmap = h.Render(Color.White);
+        int cx = (int)MathF.Round(thumbRect.Center.X);
+        bool paintedAboveTrack = false;
+        for (int y = Math.Max(0, (int)MathF.Floor(thumbRect.Top) - 1); y < (int)MathF.Floor(trackRect.Top); y++)
+        {
+            var c = bitmap.GetPixel(cx, y);
+            if (c.R < 0.7f && c.G < 0.7f && c.B < 0.7f)
+            {
+                paintedAboveTrack = true;
+                break;
+            }
+        }
+        bool paintedBelowTrack = false;
+        for (int y = (int)MathF.Ceiling(trackRect.Bottom) + 1; y <= Math.Min(bitmap.Height - 1, (int)MathF.Ceiling(thumbRect.Bottom) + 1); y++)
+        {
+            var c = bitmap.GetPixel(cx, y);
+            if (c.R < 0.7f && c.G < 0.7f && c.B < 0.7f)
+            {
+                paintedBelowTrack = true;
+                break;
+            }
+        }
+
+        Assert.True(paintedAboveTrack, "Expected top arc of slider thumb to be visible above the track.");
+        Assert.True(paintedBelowTrack, "Expected bottom arc of slider thumb to be visible below the track.");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Slider_range_thumbs_render_unclipped_outside_overflow_hidden_track(bool newLayout)
+    {
+        var h = new UIHarness(
+            () => new Div
+            {
+                Style = "padding: 20px; width: 300px; background-color: #ffffff;",
+                Children = [new Slider { Id = "s", Min = 0, Max = 100, DefaultValues = [20, 80] }],
+            },
+            appStyleSheets: true,
+            width: 340,
+            height: 80,
+            newLayout: newLayout);
+
+        var track = Slot(h, "slider-track");
+        var thumbs = Slots(h, "slider-thumb");
+        var trackRect = track.GetBoundingClientRect();
+
+        Assert.Equal(2, thumbs.Count);
+        using var bitmap = h.Render(Color.White);
+        foreach (var thumb in thumbs)
+        {
+            Assert.False(track.IsInclusiveAncestorOf(thumb));
+            var thumbRect = thumb.GetBoundingClientRect();
+            Assert.True(thumbRect.Top < trackRect.Top - 2f);
+            Assert.True(thumbRect.Bottom > trackRect.Bottom + 2f);
+
+            int cx = (int)MathF.Round(thumbRect.Center.X);
+            bool paintedAbove = false;
+            for (int y = Math.Max(0, (int)MathF.Floor(thumbRect.Top) - 1); y < (int)MathF.Floor(trackRect.Top); y++)
+            {
+                var c = bitmap.GetPixel(cx, y);
+                if (c.R < 0.7f && c.G < 0.7f && c.B < 0.7f)
+                {
+                    paintedAbove = true;
+                    break;
+                }
+            }
+            Assert.True(paintedAbove, "Expected range slider thumb to render unclipped above the track.");
+        }
+    }
+
+    [Fact]
+    public void Slider_single_thumb_drag_preserves_grab_offset_and_updates_value()
+    {
+        var value = new State<double>(50);
+        var h = Harness(() => new Slider
+        {
+            Id = "s",
+            Min = 0,
+            Max = 100,
+            Step = 1,
+            Value = value.Value,
+            ValueChanged = v => value.Value = v,
+        });
+
+        var thumbRect = Slot(h, "slider-thumb").GetBoundingClientRect();
+        var trackRect = Slot(h, "slider-track").GetBoundingClientRect();
+        // Press slightly off-center inside the thumb (above the 6px track, where only the unclipped thumb sits).
+        var press = new Point(thumbRect.Center.X + 4f, thumbRect.Top + 3f);
+        h.PointerDown(press);
+        Assert.Equal(50, value.Value);
+
+        h.PointerMove(new Point(press.X + trackRect.Width * 0.20f, press.Y));
+        h.PointerUp(new Point(press.X + trackRect.Width * 0.20f, press.Y));
+        Assert.Equal(70, value.Value);
+    }
+
     // ------------------------------------------------------------ select
 
     [Fact]

@@ -106,8 +106,7 @@ public sealed class FlipMiddleware : PopperMiddleware
         bool hasAxisDirection = FallbackAxisSideDirection != FallbackAxisSideDirection.None;
         if (FallbackPlacements is null && hasAxisDirection)
             fallbacks.AddRange(PopperEngine.GetOppositeAxisPlacements(initial, FlipAlignment, FallbackAxisSideDirection, rtl));
-        var placements = new List<Placement>(fallbacks.Count + 1) { initial };
-        placements.AddRange(fallbacks);
+        List<Placement> placements = [with(capacity: fallbacks.Count + 1), initial, .. fallbacks];
 
         var overflow = state.DetectOverflow(Overflow);
         var overflows = new List<float>(3);
@@ -118,10 +117,7 @@ public sealed class FlipMiddleware : PopperMiddleware
             overflows.Add(overflow[a]);
             overflows.Add(overflow[b]);
         }
-        var history = new List<PlacementOverflow>(data.Flip?.Overflows ?? Array.Empty<PlacementOverflow>())
-        {
-            new(placement, overflows.ToArray()),
-        };
+        List<PlacementOverflow> history = [.. data.Flip?.Overflows ?? [], new(placement, overflows.ToArray())];
 
         if (overflows.All(o => o <= 0)) return PopperMiddlewareResult.None;
 
@@ -514,10 +510,7 @@ public sealed class AutoPlacementMiddleware : PopperMiddleware
         var current = placements[currentIndex];
         if (state.Placement != current) return new PopperMiddlewareResult { ResetPlacement = placements[0] };
         var (a, b) = PopperEngine.GetAlignmentSides(current, state.Rects, state.Rtl);
-        var all = new List<PlacementOverflow>(data.AutoPlacement?.Overflows ?? Array.Empty<PlacementOverflow>())
-        {
-            new(current, new[] { overflow[current.Side], overflow[a], overflow[b] }),
-        };
+        List<PlacementOverflow> all = [.. data.AutoPlacement?.Overflows ?? [], new(current, [overflow[current.Side], overflow[a], overflow[b]])];
         if (currentIndex + 1 < placements.Count)
         {
             data.AutoPlacement = new AutoPlacementData(currentIndex + 1, all);

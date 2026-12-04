@@ -177,7 +177,7 @@ public class JsonValueTests
     {
         const string json = "{\"a\":[1,2.5,-3e-2,\"x\",true,false,null],\"b\":{\"c\":\"\\u00e9\\n\"},\"big\":123456789012345678901234567890}";
         var v = JsonValue.Parse(json);
-        Assert.Equal(JsonValueKind.Object, v.Kind);
+        Assert.IsType<JsonObject>(v);
         Assert.Equal("{\"a\":[1,2.5,-3e-2,\"x\",true,false,null],\"b\":{\"c\":\"é\\n\"},\"big\":123456789012345678901234567890}", v.ToJsonString());
         Assert.True(v.DeepEquals(JsonValue.Parse(v.ToJsonString())));
     }

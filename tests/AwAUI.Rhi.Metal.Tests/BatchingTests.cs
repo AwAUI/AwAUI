@@ -33,7 +33,7 @@ public class BatchingTests
         return r;
     }
 
-    static List<FrameOp> Draws(FrameTarget t) => t.Ops.Where(o => o.Kind == FrameOpKind.Draw).ToList();
+    static List<DrawFrameOp> Draws(FrameTarget t) => t.Ops.OfType<DrawFrameOp>().ToList();
 
     [Fact]
     public void Solid_shapes_merge_into_one_batch_in_order()
@@ -49,8 +49,7 @@ public class BatchingTests
             dc.DrawBoxShadow(new RoundRect(new Rect(100, 100, 50, 50), 8), new BoxShadow(0, 2, 8, 0, Color.Black));
         });
         Assert.Equal(202, r.Graph.InstanceCount);
-        var op = Assert.Single(r.Graph.Main.Ops);
-        Assert.Equal(FrameOpKind.Draw, op.Kind);
+        var op = Assert.IsType<DrawFrameOp>(Assert.Single(r.Graph.Main.Ops));
         Assert.Equal((0, 202), (op.First, op.Count));
         Assert.Equal(GpuBlendState.PremultipliedOver, op.Blend);
         // 顺序不变：矩形与圆角矩形交替
@@ -72,7 +71,7 @@ public class BatchingTests
             dc.FillCircle(new Point(80, 30), 20, g);
         });
         // 一页图集 + 一页查找表：全部并为一批（掩码、字形、解析矩形与渐变共用一个管线）
-        var op = Assert.Single(r.Graph.Main.Ops);
+        var op = Assert.IsType<DrawFrameOp>(Assert.Single(r.Graph.Main.Ops));
         Assert.Equal(r.Graph.InstanceCount, op.Count);
         Assert.True(op.Coverage is AtlasPage);
         Assert.True(op.Lut is GradientLuts.LutPage);
@@ -104,7 +103,7 @@ public class BatchingTests
         var nested = r.Graph.Instances[6];
         Assert.Equal((1f, 0f), (nested.Clip.Z, nested.Clip.W));     // 蒙版
         // 不读裁剪槽位的实例与带裁剪的实例同批
-        var op = Assert.Single(r.Graph.Main.Ops);
+        var op = Assert.IsType<DrawFrameOp>(Assert.Single(r.Graph.Main.Ops));
         Assert.IsType<AtlasPage>(op.Clip);
     }
 
@@ -119,14 +118,15 @@ public class BatchingTests
         });
         var ops = r.Graph.Main.Ops;
         // 第一组：4 个 Multiply 与第一个 Screen 互不重叠（混合模式按实例记录，可以同组）
-        Assert.Equal(FrameOpKind.DstCopy, ops[0].Kind);
-        Assert.Equal(new PixelRect(0, 0, 110, 70), ops[0].CopyRect);
-        Assert.Equal((5, GpuBlendState.Replace), (ops[1].Count, ops[1].Blend));
-        Assert.Same(ops[0], ops[1].CopyOp);
+        var dst0 = Assert.IsType<DstCopyFrameOp>(ops[0]);
+        Assert.Equal(new PixelRect(0, 0, 110, 70), dst0.CopyRect);
+        var draw1 = Assert.IsType<DrawFrameOp>(ops[1]);
+        Assert.Equal((5, GpuBlendState.Replace), (draw1.Count, draw1.Blend));
+        Assert.Same(dst0, draw1.CopyOp);
         // 后两个 Screen 与前一个重叠：各自拷贝一次
-        Assert.Equal(2, ops.Count(o => o.Kind == FrameOpKind.DstCopy && o.CopyRect.Y == 50));
-        Assert.Equal(3, ops.Count(o => o.Kind == FrameOpKind.DstCopy));
-        Assert.Equal(GpuBlendState.PremultipliedOver, ops[ops.Count - 1].Blend);
+        Assert.Equal(2, ops.OfType<DstCopyFrameOp>().Count(o => o.CopyRect.Y == 50));
+        Assert.Equal(3, ops.OfType<DstCopyFrameOp>().Count());
+        Assert.Equal(GpuBlendState.PremultipliedOver, Assert.IsType<DrawFrameOp>(ops[ops.Count - 1]).Blend);
         Assert.Equal((uint)BlendMode.Multiply + 1, r.Graph.Instances[0].Kinds.Blend);
         Assert.Equal(0u, r.Graph.Instances[r.Graph.InstanceCount - 1].Kinds.Blend);
     }
@@ -150,15 +150,16 @@ public class BatchingTests
         Assert.Equal(new PixelRect(20, 20, 50, 40), layer.Rect);
         var ops = r.Graph.Main.Ops;
         Assert.Equal(3, ops.Count);
-        Assert.Equal(FrameOpKind.Draw, ops[0].Kind);
-        Assert.Equal(FrameOpKind.RenderLayer, ops[1].Kind);
-        Assert.Same(layer, ops[1].Layer);
-        Assert.True(ops[2].Coverage is FrameTarget cov && ReferenceEquals(layer, cov));
-        var composite = r.Graph.Instances[ops[2].First];
+        Assert.IsType<DrawFrameOp>(ops[0]);
+        var renderOp = Assert.IsType<RenderLayerFrameOp>(ops[1]);
+        Assert.Same(layer, renderOp.Layer);
+        var draw2 = Assert.IsType<DrawFrameOp>(ops[2]);
+        Assert.True(draw2.Coverage is FrameTarget cov && ReferenceEquals(layer, cov));
+        var composite = r.Graph.Instances[draw2.First];
         Assert.Equal(QuadShape.Layer, composite.Kinds.Shape);
         Assert.Equal(0.5f, composite.Color.X);
         // 图层内的矩形被裁到图层范围
-        Assert.Equal(new Vector4(20, 20, 70, 60), r.Graph.Instances[layer.Ops[0].First].Bounds);
+        Assert.Equal(new Vector4(20, 20, 70, 60), r.Graph.Instances[Assert.IsType<DrawFrameOp>(layer.Ops[0]).First].Bounds);
     }
 
     [Theory]
@@ -327,7 +328,7 @@ public class BatchingTests
         var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null);
         var graph = new FrameGraph();
         recorder.Record(dc.Finish(), graph, new PixelRect(0, 0, 100, 100), new PixelRect(10, 20, 30, 40), 1, 1, Color.White);
-        Assert.Equal(GpuBlendState.Replace, graph.Main.Ops[0].Blend);
+        Assert.Equal(GpuBlendState.Replace, Assert.IsType<DrawFrameOp>(graph.Main.Ops[0]).Blend);
         Assert.Equal(new Vector4(10, 20, 40, 60), graph.Instances[0].Bounds);
         Assert.Equal(new Vector4(10, 20, 40, 60), graph.Instances[1].Bounds);   // 绘制也只在受损区域内
     }

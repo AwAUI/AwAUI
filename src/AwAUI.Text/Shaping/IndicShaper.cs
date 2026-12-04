@@ -341,6 +341,7 @@ internal static class IndicShaper
         int baseIdx = start;
         int limit = end;
         // 若存在后置 H + Ra 且字型支持 pref（如 Malayalam / Telugu / Kannada / Bengali），则最后一个非 Ra 辅音可作为基辅音
+        findBase:
         for (int k = end - 1; k >= (hasReph ? start + 2 : start); k--)
         {
             Cat c = (Cat)info[k].ComplexCat;
@@ -349,12 +350,10 @@ internal static class IndicShaper
                 if (c == Cat.Ra && k >= start + 2 && (Cat)info[k - 1].ComplexCat == Cat.H && plan.IndicPrefMask != 0)
                 {
                     // 检查前面是否还有辅音
-                    bool prevCons = false;
                     for (int p = k - 2; p >= (hasReph ? start + 2 : start); p--)
                     {
-                        if ((Cat)info[p].ComplexCat is Cat.C or Cat.Ra) { prevCons = true; break; }
+                        if ((Cat)info[p].ComplexCat is Cat.C or Cat.Ra) continue findBase;
                     }
-                    if (prevCons) continue;
                 }
                 baseIdx = k;
                 break;

@@ -220,20 +220,27 @@ public sealed partial class RenderPipeline
         var ops = f.Operations;
         for (int i = 0; i < ops.Count; i++)
         {
-            var op = ops[i];
-            if (op.Kind == FilterKind.ColorMatrix) continue;
-            float ex = op.StdDeviationX > 0 ? 4 * op.StdDeviationX + slack : 0;
-            float ey = op.StdDeviationY > 0 ? 4 * op.StdDeviationY + slack : 0;
-            if (op.Kind == FilterKind.Blur)
+            switch (ops[i])
             {
-                l += ex; ri += ex; t += ey; bo += ey;
-            }
-            else
-            {
-                l += Math.Max(0, ex - op.OffsetX) + 1;
-                ri += Math.Max(0, ex + op.OffsetX) + 1;
-                t += Math.Max(0, ey - op.OffsetY) + 1;
-                bo += Math.Max(0, ey + op.OffsetY) + 1;
+                case ColorMatrixFilterOperation:
+                    break;
+                case BlurFilterOperation blur:
+                {
+                    float ex = blur.StdDeviationX > 0 ? 4 * blur.StdDeviationX + slack : 0;
+                    float ey = blur.StdDeviationY > 0 ? 4 * blur.StdDeviationY + slack : 0;
+                    l += ex; ri += ex; t += ey; bo += ey;
+                    break;
+                }
+                case DropShadowFilterOperation shadow:
+                {
+                    float ex = shadow.StdDeviationX > 0 ? 4 * shadow.StdDeviationX + slack : 0;
+                    float ey = shadow.StdDeviationY > 0 ? 4 * shadow.StdDeviationY + slack : 0;
+                    l += Math.Max(0, ex - shadow.OffsetX) + 1;
+                    ri += Math.Max(0, ex + shadow.OffsetX) + 1;
+                    t += Math.Max(0, ey - shadow.OffsetY) + 1;
+                    bo += Math.Max(0, ey + shadow.OffsetY) + 1;
+                    break;
+                }
             }
         }
         const float max = 1e6f;

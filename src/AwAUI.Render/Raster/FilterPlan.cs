@@ -208,19 +208,26 @@ internal static class FilterPlan
         int n = Math.Min(ops.Count, MaxOperations);
         for (int i = 0; i < n; i++)
         {
-            var op = ops[i];
-            if (op.Kind == FilterKind.ColorMatrix) continue;
-            DeviceSigma(op, ctm, out float sx, out float sy, out _);
-            int rx = Reach(sx), ry = Reach(sy);
-            if (op.Kind == FilterKind.Blur)
+            switch (ops[i])
             {
-                left = Add(left, rx); right = Add(right, rx); top = Add(top, ry); bottom = Add(bottom, ry);
-            }
-            else
-            {
-                ShadowOffset(op, ctm, out int dx, out int dy);
-                left = Add(left, Math.Max(0, rx - dx)); right = Add(right, Math.Max(0, rx + dx));
-                top = Add(top, Math.Max(0, ry - dy)); bottom = Add(bottom, Math.Max(0, ry + dy));
+                case ColorMatrixFilterOperation:
+                    break;
+                case BlurFilterOperation blur:
+                {
+                    DeviceSigma(blur.StdDeviationX, blur.StdDeviationY, ctm, out float sx, out float sy, out _);
+                    int rx = Reach(sx), ry = Reach(sy);
+                    left = Add(left, rx); right = Add(right, rx); top = Add(top, ry); bottom = Add(bottom, ry);
+                    break;
+                }
+                case DropShadowFilterOperation shadow:
+                {
+                    DeviceSigma(shadow.StdDeviationX, shadow.StdDeviationY, ctm, out float sx, out float sy, out _);
+                    int rx = Reach(sx), ry = Reach(sy);
+                    ShadowOffset(shadow.OffsetX, shadow.OffsetY, ctm, out int dx, out int dy);
+                    left = Add(left, Math.Max(0, rx - dx)); right = Add(right, Math.Max(0, rx + dx));
+                    top = Add(top, Math.Max(0, ry - dy)); bottom = Add(bottom, Math.Max(0, ry + dy));
+                    break;
+                }
             }
         }
     }
@@ -240,22 +247,22 @@ internal static class FilterPlan
     static int DownsampleFactor(float sigma) => sigma <= MaxDirectSigma ? 1 : (int)Math.Min(256, Math.Ceiling(sigma / MaxDirectSigma));
 
     /// <summary>操作的设备标准差：局部标准差乘以变换在两个轴上的缩放（旋转下是近似）。</summary>
-    static void DeviceSigma(FilterOperation op, in Matrix3x2 ctm, out float sx, out float sy, out bool clamped)
+    static void DeviceSigma(float stdDevX, float stdDevY, in Matrix3x2 ctm, out float sx, out float sy, out bool clamped)
     {
         float kx = MathF.Sqrt(ctm.M11 * ctm.M11 + ctm.M12 * ctm.M12);
         float ky = MathF.Sqrt(ctm.M21 * ctm.M21 + ctm.M22 * ctm.M22);
-        sx = op.StdDeviationX * kx;
-        sy = op.StdDeviationY * ky;
+        sx = stdDevX * kx;
+        sy = stdDevY * ky;
         clamped = false;
         if (!(sx <= MaxSigma)) { sx = float.IsNaN(sx) ? 0 : MaxSigma; clamped = true; }
         if (!(sy <= MaxSigma)) { sy = float.IsNaN(sy) ? 0 : MaxSigma; clamped = true; }
     }
 
     /// <summary>投影偏移（局部向量经变换的线性部分，四舍五入到整设备像素）。</summary>
-    static void ShadowOffset(FilterOperation op, in Matrix3x2 ctm, out int dx, out int dy)
+    static void ShadowOffset(float offsetX, float offsetY, in Matrix3x2 ctm, out int dx, out int dy)
     {
-        float fx = op.OffsetX * ctm.M11 + op.OffsetY * ctm.M21;
-        float fy = op.OffsetX * ctm.M12 + op.OffsetY * ctm.M22;
+        float fx = offsetX * ctm.M11 + offsetY * ctm.M21;
+        float fy = offsetX * ctm.M12 + offsetY * ctm.M22;
         dx = ClampInt(fx);
         dy = ClampInt(fy);
     }
@@ -280,34 +287,34 @@ internal static class FilterPlan
         {
             var op = ops[i];
             if (images[current].Rect.IsEmpty) break;
-            switch (op.Kind)
+            switch (op)
             {
-                case FilterKind.ColorMatrix:
+                case ColorMatrixFilterOperation cm:
                 {
                     var m = new float[20];
-                    for (int j = 0; j < 20 && j < op.Matrix.Count; j++) m[j] = op.Matrix[j];
+                    for (int j = 0; j < 20 && j < cm.Matrix.Count; j++) m[j] = cm.Matrix[j];
                     int output = AddImage(images, images[current].Rect, 1);
                     passes.Add(new ColorMatrixPass(current, output, m));
                     current = output;
                     break;
                 }
-                case FilterKind.Blur:
+                case BlurFilterOperation blur:
                 {
-                    DeviceSigma(op, ctm, out float sx, out float sy, out bool clamped);
+                    DeviceSigma(blur.StdDeviationX, blur.StdDeviationY, ctm, out float sx, out float sy, out bool clamped);
                     if (clamped) degraded?.Invoke($"Filter blur larger than {MaxSigma} device pixels was clamped.");
                     current = Blur(images, passes, current, sx, sy, limit);
                     break;
                 }
-                case FilterKind.DropShadow:
+                case DropShadowFilterOperation shadow:
                 {
-                    DeviceSigma(op, ctm, out float sx, out float sy, out bool clamped);
+                    DeviceSigma(shadow.StdDeviationX, shadow.StdDeviationY, ctm, out float sx, out float sy, out bool clamped);
                     if (clamped) degraded?.Invoke($"Filter blur larger than {MaxSigma} device pixels was clamped.");
-                    ShadowOffset(op, ctm, out int dx, out int dy);
+                    ShadowOffset(shadow.OffsetX, shadow.OffsetY, ctm, out int dx, out int dy);
                     int blurred = Blur(images, passes, current, sx, sy, limit);
                     var shifted = images[blurred].Rect;
                     shifted = new PixelRect(shifted.X + dx, shifted.Y + dy, shifted.Width, shifted.Height);
                     var outRect = images[current].Rect.Union(shifted).Intersect(limit);
-                    var c = op.Color;
+                    var c = shadow.Color;
                     float a = Math.Max(0, Math.Min(1, c.A));
                     var color = new Vector4(Clamp01(c.R) * a, Clamp01(c.G) * a, Clamp01(c.B) * a, a);
                     int output = AddImage(images, outRect, 1);

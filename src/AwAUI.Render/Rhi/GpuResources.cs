@@ -82,8 +82,8 @@ public enum GpuLoadAction : byte
     DontCare,
 }
 
-/// <summary>GPU 资源的基类。Dispose 只释放本方的引用：仍被已提交命令使用的资源由图形 API 保证在执行完毕前有效。</summary>
-public abstract class GpuResource : IDisposable
+/// <summary>GPU 资源的封闭基类（直接子类固定为 <see cref="GpuTexture"/>、<see cref="GpuBuffer"/>、<see cref="GpuSwapchain"/>）。</summary>
+public closed class GpuResource : IDisposable
 {
     public bool IsDisposed { get; private set; }
 

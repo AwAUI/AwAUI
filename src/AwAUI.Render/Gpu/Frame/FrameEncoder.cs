@@ -8,7 +8,7 @@ namespace AwAUI.Render.Gpu.Frame;
 
 /// <summary>
 /// 把 <see cref="FrameGraph"/> 编码成 RHI 命令：先上传（图集脏区、查找表、整帧实例数组一次），再按操作顺序编码主目标。
-/// 渲染通道在第一次绘制时才打开；图层（<see cref="FrameOpKind.RenderLayer"/>）与目标拷贝（<see cref="FrameOpKind.DstCopy"/>）
+/// 渲染通道在第一次绘制时才打开；图层（<see cref="RenderLayerFrameOp"/>）与目标拷贝（<see cref="DstCopyFrameOp"/>）
 /// 会结束已打开的通道，之后以 Load 重新打开。图层纹理在编码图层时租用、在它的合成绘制编码之后归还：
 /// 同一队列上的命令按序执行，归还后的复用总是发生在合成读取之后。冗余的管线、纹理与常量绑定被跳过。
 /// </summary>
@@ -99,9 +99,9 @@ internal sealed class FrameEncoder : IDisposable
         {
             foreach (var op in t.Ops)
             {
-                if (op.Kind != FrameOpKind.Draw) continue;
-                if (op.Coverage is FrameTarget a) a.Uses++;
-                if (op.Lut is FrameTarget b && !(op.Coverage is FrameTarget c && ReferenceEquals(b, c))) b.Uses++;
+                if (op is not DrawFrameOp draw) continue;
+                if (draw.Coverage is FrameTarget a) a.Uses++;
+                if (draw.Lut is FrameTarget b && !(draw.Coverage is FrameTarget c && ReferenceEquals(b, c))) b.Uses++;
             }
         }
         Count(graph.Main);
@@ -125,9 +125,9 @@ internal sealed class FrameEncoder : IDisposable
         {
             foreach (var op in t.Ops)
             {
-                if (op.Kind != FrameOpKind.DstCopy) continue;
-                if (f == GpuTextureFormat.Bgra8Unorm) { bw = Math.Max(bw, op.CopyRect.Width); bh = Math.Max(bh, op.CopyRect.Height); }
-                else { rw = Math.Max(rw, op.CopyRect.Width); rh = Math.Max(rh, op.CopyRect.Height); }
+                if (op is not DstCopyFrameOp dstCopy) continue;
+                if (f == GpuTextureFormat.Bgra8Unorm) { bw = Math.Max(bw, dstCopy.CopyRect.Width); bh = Math.Max(bh, dstCopy.CopyRect.Height); }
+                else { rw = Math.Max(rw, dstCopy.CopyRect.Width); rh = Math.Max(rh, dstCopy.CopyRect.Height); }
             }
         }
         Scan(graph.Main, mainFormat);
@@ -188,11 +188,11 @@ internal sealed class FrameEncoder : IDisposable
 
         foreach (var op in target.Ops)
         {
-            switch (op.Kind)
+            switch (op)
             {
-                case FrameOpKind.RenderLayer:
+                case RenderLayerFrameOp renderLayer:
                 {
-                    var layer = op.Layer!;
+                    var layer = renderLayer.Layer;
                     // 滤镜的中间图像可能被两个后续步骤引用：只渲染一次
                     if (layer.Rendered) continue;
                     EndPass(st);
@@ -201,13 +201,13 @@ internal sealed class FrameEncoder : IDisposable
                     EncodeTarget(layer, GpuLoadAction.Clear, default);
                     continue;
                 }
-                case FrameOpKind.CopyToLayer:
+                case CopyToLayerFrameOp copyToLayer:
                 {
                     if (st.Pass is null && st.NextLoad == GpuLoadAction.Clear) st.Pass = BeginPass(texture, st);
                     EndPass(st);
-                    var layer = op.Layer!;
+                    var layer = copyToLayer.Layer;
                     layer.Rendered = true;
-                    var r = op.CopyRect;
+                    var r = copyToLayer.CopyRect;
                     layer.Texture = _pool.Rent(r.Width, r.Height, texture.Format, _frame);
                     _commands.CopyTexture(texture, new PixelRect(r.X - target.Rect.X, r.Y - target.Rect.Y, r.Width, r.Height), layer.Texture, 0, 0);
                     if (layer.Uses <= 0)
@@ -217,50 +217,53 @@ internal sealed class FrameEncoder : IDisposable
                     }
                     continue;
                 }
-                case FrameOpKind.DstCopy:
+                case DstCopyFrameOp dstCopy:
                 {
                     // 还没清屏的目标要先清，否则拷贝到的是旧内容
                     if (st.Pass is null && st.NextLoad == GpuLoadAction.Clear) st.Pass = BeginPass(texture, st);
                     EndPass(st);
-                    var src = new PixelRect(op.CopyRect.X - target.Rect.X, op.CopyRect.Y - target.Rect.Y, op.CopyRect.Width, op.CopyRect.Height);
+                    var src = new PixelRect(dstCopy.CopyRect.X - target.Rect.X, dstCopy.CopyRect.Y - target.Rect.Y, dstCopy.CopyRect.Width, dstCopy.CopyRect.Height);
                     _commands.CopyTexture(texture, src, dst!, 0, 0);
                     DstCopies++;
                     continue;
                 }
-            }
+                case DrawFrameOp draw:
+                {
+                    var pass = st.Pass ??= BeginPass(texture, st);
+                    if (st.Blend != draw.Blend || !st.HasPipeline)
+                    {
+                        pass.SetPipeline(GpuPipelineKind.Quad, draw.Blend);
+                        st.Blend = draw.Blend;
+                        st.HasPipeline = true;
+                    }
+                    Bind(pass, GpuQuadUniforms.CoverageTextureSlot, draw.Coverage.Texture ?? placeholder, ref st.Coverage);
+                    Bind(pass, GpuQuadUniforms.GradientTextureSlot, draw.Lut.Texture ?? placeholder, ref st.Lut);
+                    Bind(pass, GpuQuadUniforms.ClipTextureSlot, draw.Clip?.Texture ?? placeholder, ref st.Clip);
+                    Bind(pass, GpuQuadUniforms.DstTextureSlot, draw.CopyOp is not null ? dst! : placeholder, ref st.Dst);
+                    var dstOrigin = draw.CopyOp is { } copy ? new Vector4(copy.CopyRect.X, copy.CopyRect.Y, 0, 0) : default;
+                    if (!st.HasUniforms || st.DstOrigin != dstOrigin)
+                    {
+                        uniforms.Dst = dstOrigin;
+                        SetUniforms(pass, uniforms);
+                        st.DstOrigin = dstOrigin;
+                        st.HasUniforms = true;
+                    }
+                    pass.DrawInstanced(GpuQuadUniforms.VertexCount, draw.Count, draw.First);
+                    DrawCalls++;
 
-            var pass = st.Pass ??= BeginPass(texture, st);
-            if (st.Blend != op.Blend || !st.HasPipeline)
-            {
-                pass.SetPipeline(GpuPipelineKind.Quad, op.Blend);
-                st.Blend = op.Blend;
-                st.HasPipeline = true;
-            }
-            Bind(pass, GpuQuadUniforms.CoverageTextureSlot, op.Coverage.Texture ?? placeholder, ref st.Coverage);
-            Bind(pass, GpuQuadUniforms.GradientTextureSlot, op.Lut.Texture ?? placeholder, ref st.Lut);
-            Bind(pass, GpuQuadUniforms.ClipTextureSlot, op.Clip?.Texture ?? placeholder, ref st.Clip);
-            Bind(pass, GpuQuadUniforms.DstTextureSlot, op.CopyOp is not null ? dst! : placeholder, ref st.Dst);
-            var dstOrigin = op.CopyOp is { } copy ? new Vector4(copy.CopyRect.X, copy.CopyRect.Y, 0, 0) : default;
-            if (!st.HasUniforms || st.DstOrigin != dstOrigin)
-            {
-                uniforms.Dst = dstOrigin;
-                SetUniforms(pass, uniforms);
-                st.DstOrigin = dstOrigin;
-                st.HasUniforms = true;
-            }
-            pass.DrawInstanced(GpuQuadUniforms.VertexCount, op.Count, op.First);
-            DrawCalls++;
-
-            // 图层的合成（或滤镜的最后一次读取）已经编码：纹理可以给后面的图层复用
-            if (op.Coverage is FrameTarget composited)
-            {
-                Release(composited);
-                if (composited.Texture is null) st.Coverage = null;
-            }
-            if (op.Lut is FrameTarget second && !(op.Coverage is FrameTarget same && ReferenceEquals(second, same)))
-            {
-                Release(second);
-                if (second.Texture is null) st.Lut = null;
+                    // 图层的合成（或滤镜的最后一次读取）已经编码：纹理可以给后面的图层复用
+                    if (draw.Coverage is FrameTarget composited)
+                    {
+                        Release(composited);
+                        if (composited.Texture is null) st.Coverage = null;
+                    }
+                    if (draw.Lut is FrameTarget second && !(draw.Coverage is FrameTarget same && ReferenceEquals(second, same)))
+                    {
+                        Release(second);
+                        if (second.Texture is null) st.Lut = null;
+                    }
+                    break;
+                }
             }
         }
         // 没有任何绘制的目标也要执行清屏

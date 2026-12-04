@@ -100,7 +100,7 @@ internal sealed class CmapTable
         return 0;
     }
 
-    abstract class Subtable
+    closed class Subtable
     {
         protected Subtable(ReadOnlyMemory<byte> data, int format)
         {

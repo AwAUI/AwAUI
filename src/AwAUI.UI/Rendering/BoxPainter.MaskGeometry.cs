@@ -137,7 +137,7 @@ internal static partial class BoxPainter
                 height = SizeComponent(t[1], out autoHeight);
                 if (height is null && !autoHeight) return null;
             }
-            return new MaskSize(MaskSizeKind.Explicit, width, height);
+            return new ExplicitMaskSize(width, height);
         }
 
         static LengthExpression? SizeComponent(CssComponentValue v, out bool auto)
@@ -414,23 +414,43 @@ internal static partial class BoxPainter
         }
     }
 
-    enum MaskSizeKind : byte { Explicit, Cover, Contain }
+    readonly record struct ExplicitMaskSize(LengthExpression? Width, LengthExpression? Height);
+    readonly struct CoverMaskSize;
+    readonly struct ContainMaskSize;
 
+    [System.Runtime.CompilerServices.Union]
     readonly struct MaskSize
     {
-        public static readonly MaskSize Auto = new(MaskSizeKind.Explicit, null, null);
-        public static readonly MaskSize Cover = new(MaskSizeKind.Cover, null, null);
-        public static readonly MaskSize Contain = new(MaskSizeKind.Contain, null, null);
+        const byte TagExplicit = 0, TagCover = 1, TagContain = 2;
+        readonly byte _tag;
+        readonly LengthExpression? _width;
+        readonly LengthExpression? _height;
 
-        public readonly MaskSizeKind Kind;
-        public readonly LengthExpression? Width;
-        public readonly LengthExpression? Height;
+        public MaskSize(ExplicitMaskSize e) { _tag = TagExplicit; _width = e.Width; _height = e.Height; }
+        public MaskSize(CoverMaskSize _) { _tag = TagCover; _width = null; _height = null; }
+        public MaskSize(ContainMaskSize _) { _tag = TagContain; _width = null; _height = null; }
 
-        public MaskSize(MaskSizeKind kind, LengthExpression? width, LengthExpression? height)
+        public static readonly MaskSize Auto = default;
+        public static readonly MaskSize Cover = new(default(CoverMaskSize));
+        public static readonly MaskSize Contain = new(default(ContainMaskSize));
+
+        public bool HasValue => true;
+
+        public object? Value => _tag switch
         {
-            Kind = kind;
-            Width = width;
-            Height = height;
+            TagCover => default(CoverMaskSize),
+            TagContain => default(ContainMaskSize),
+            _ => new ExplicitMaskSize(_width, _height),
+        };
+
+        public bool TryGetValue(out ExplicitMaskSize value)
+        {
+            if (_tag == TagExplicit) { value = new ExplicitMaskSize(_width, _height); return true; }
+            value = default;
+            return false;
         }
+
+        public bool TryGetValue(out CoverMaskSize value) { value = default; return _tag == TagCover; }
+        public bool TryGetValue(out ContainMaskSize value) { value = default; return _tag == TagContain; }
     }
 }

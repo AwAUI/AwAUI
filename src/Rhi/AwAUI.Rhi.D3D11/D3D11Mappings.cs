@@ -120,7 +120,7 @@ internal static class D3D11Mappings
     public static int AlignUp(int value, int alignment) => (value + alignment - 1) & ~(alignment - 1);
 
     /// <summary>清屏色按 Metal 参考实现预乘（RGB 乘以 alpha，alpha 钳制到 [0,1]）。</summary>
-    public static unsafe void PremultiplyClearColor(Color color, float* destination)
+    public static void PremultiplyClearColor(Color color, Span<float> destination)
     {
         float a = Clamp01(color.A);
         destination[0] = Clamp01(color.R) * a;

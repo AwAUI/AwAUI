@@ -6,16 +6,14 @@ using AwAUI.Graphics;
 namespace AwAUI.Scene;
 
 /// <summary>
-/// 不可变的层树节点（design/18）。内容没有变化的子树在相邻两帧之间是同一个对象：合成器用引用相等判断
+/// 不可变的层树节点（design/18，C# 15 封闭继承层次）。内容没有变化的子树在相邻两帧之间是同一个对象：合成器用引用相等判断
 /// 「这一层要不要重新光栅化」，无需比较内容。
 /// <para>
-/// 坐标约定：<see cref="Bounds"/> 是本层局部坐标系中的内容范围；<see cref="CompositorProps.Transform"/> 把层局部坐标映射到父层坐标，
-/// <see cref="Clip"/> 与 <see cref="CompositorProps.ScrollOffset"/> 都在层局部坐标系中解释。
-/// 层的显示内容 = 自身内容（<see cref="ContentLayer.Content"/> 或 <see cref="SurfaceLayer.Fallback"/>）
-/// 按 <see cref="CompositorProps.ScrollOffset"/> 平移后，再按子层顺序叠加子层。
+/// 直接子类固定为 <see cref="ContentLayer"/>、<see cref="ScrollLayer"/>、<see cref="EffectLayer"/>、
+/// <see cref="BackdropLayer"/> 与 <see cref="SurfaceLayer"/>。
 /// </para>
 /// </summary>
-public abstract class LayerNode
+public closed class LayerNode
 {
     static readonly ReadOnlyCollection<LayerNode> s_emptyChildren = new(Array.Empty<LayerNode>());
 
@@ -65,9 +63,6 @@ public abstract class LayerNode
     /// <summary>子层；永远非空（可能为空数组）。</summary>
     public IReadOnlyList<LayerNode> Children => _children;
 
-    /// <summary>层类型。</summary>
-    public abstract LayerKind Kind { get; }
-
     /// <summary>深度优先查找具有指定标识的层；找不到时返回 null。</summary>
     public LayerNode? Find(LayerId id)
     {
@@ -99,8 +94,6 @@ public sealed class ContentLayer : LayerNode
 
     /// <summary>本层内容（局部坐标）。</summary>
     public DisplayList Content { get; }
-
-    public override LayerKind Kind => LayerKind.Content;
 }
 
 /// <summary>滚动层：视口裁剪（<see cref="LayerNode.Clip"/>）+ 可滚动内容子层 + 滚动范围与吸附点。</summary>
@@ -139,8 +132,6 @@ public sealed class ScrollLayer : LayerNode
 
     /// <summary>吸附点（滚动偏移，逻辑像素）。</summary>
     public IReadOnlyList<Point> SnapPoints => _snapPoints;
-
-    public override LayerKind Kind => LayerKind.Scroll;
 }
 
 /// <summary>效果层：组透明度、滤镜、混合模式、遮罩（design/18）。</summary>
@@ -171,8 +162,6 @@ public sealed class EffectLayer : LayerNode
 
     /// <summary>附加遮罩（局部坐标）；为空表示没有。</summary>
     public RoundRect? Mask { get; }
-
-    public override LayerKind Kind => LayerKind.Effect;
 }
 
 /// <summary>背景滤镜层：读取背后的内容并施加滤镜（CSS <c>backdrop-filter</c>）。</summary>
@@ -198,8 +187,6 @@ public sealed class BackdropLayer : LayerNode
 
     /// <summary>滤镜；为空时本层没有视觉效果。</summary>
     public Filter? Filter { get; }
-
-    public override LayerKind Kind => LayerKind.Backdrop;
 }
 
 /// <summary>外部内容层：原生表面、视频帧、DrawCustom 等逃生舱。</summary>
@@ -228,6 +215,4 @@ public sealed class SurfaceLayer : LayerNode
     /// 第一版软件合成器不解释 <see cref="Surface"/>，只绘制这份后备内容（没有后备时回退到压平重放，同样画不出外部表面）。
     /// </summary>
     public DisplayList? Fallback { get; }
-
-    public override LayerKind Kind => LayerKind.Surface;
 }

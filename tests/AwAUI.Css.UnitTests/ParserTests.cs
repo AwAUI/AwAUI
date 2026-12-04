@@ -258,7 +258,7 @@ public class ParserTests
     public void Unknown_at_rule_does_not_block_import()
     {
         var s = StyleSheet.Parse("@foo; @import 'a.css'; @supports (x: y) {} @import 'b.css';");
-        Assert.Equal(new[] { "UnknownAtRule", "Import", "Supports" }, s.Rules.Select(r => r.Kind.ToString()));
+        Assert.Equal([typeof(CssUnknownAtRule), typeof(CssImportRule), typeof(CssSupportsRule)], s.Rules.Select(r => r.GetType()));
     }
 
     [Fact]
@@ -363,8 +363,8 @@ public class ParserTests
     public void Enumerate_rules_is_preorder()
     {
         var s = StyleSheet.Parse(".a { .b { } } @media all { .c { } } .d { }");
-        var kinds = s.EnumerateRules().Select(r => r is CssStyleRule sr ? sr.SelectorText : r.Kind.ToString()).ToArray();
-        Assert.Equal(new[] { ".a", ".b", "Media", ".c", ".d" }, kinds);
+        var kinds = s.EnumerateRules().Select(r => r is CssStyleRule sr ? sr.SelectorText : r.GetType().Name).ToArray();
+        Assert.Equal([".a", ".b", nameof(CssMediaRule), ".c", ".d"], kinds);
     }
 
     [Fact]

@@ -39,11 +39,12 @@ public sealed class NewProjectOptions
 /// </summary>
 public sealed class NewProjectCommand
 {
-    static readonly HashSet<string> s_textExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
+    static readonly HashSet<string> s_textExtensions =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         ".cs", ".csproj", ".awaui", ".css", ".html", ".js", ".json", ".md",
         ".props", ".targets", ".txt", ".xml", ".razor", ".editorconfig",
-    };
+    ];
 
     public int Execute(NewProjectOptions options, TextWriter output, TextWriter error)
     {

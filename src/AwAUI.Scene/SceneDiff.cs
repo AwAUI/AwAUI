@@ -188,47 +188,19 @@ public static class SceneDiff
     /// <summary>自身内容（含边界与直接子层 ID 序列），不含合成器属性。</summary>
     static bool SameOwnContent(LayerNode a, LayerNode b)
     {
-        if (a.Kind != b.Kind) return false;
         if (a.Bounds != b.Bounds) return false;
         if (!ChildrenIdsEqual(a, b)) return false;
 
-        switch (a.Kind)
+        return (a, b) switch
         {
-            case LayerKind.Content:
-                return ReferenceEquals(((ContentLayer)a).Content, ((ContentLayer)b).Content);
-
-            case LayerKind.Scroll:
-            {
-                var sa = (ScrollLayer)a;
-                var sb = (ScrollLayer)b;
-                return sa.ContentSize == sb.ContentSize && SequenceEqual(sa.SnapPoints, sb.SnapPoints);
-            }
-
-            case LayerKind.Effect:
-            {
-                var ea = (EffectLayer)a;
-                var eb = (EffectLayer)b;
-                return ReferenceEquals(ea.Filter, eb.Filter) && ea.BlendMode == eb.BlendMode &&
-                       NullableRoundRectEquals(ea.Mask, eb.Mask);
-            }
-
-            case LayerKind.Backdrop:
-            {
-                var ba = (BackdropLayer)a;
-                var bb = (BackdropLayer)b;
-                return NullableRoundRectEquals(ba.Shape, bb.Shape) && ReferenceEquals(ba.Filter, bb.Filter);
-            }
-
-            case LayerKind.Surface:
-            {
-                var sa = (SurfaceLayer)a;
-                var sb = (SurfaceLayer)b;
-                return ReferenceEquals(sa.Surface, sb.Surface) && ReferenceEquals(sa.Fallback, sb.Fallback);
-            }
-
-            default:
-                return false;
-        }
+            (ContentLayer ca, ContentLayer cb) => ReferenceEquals(ca.Content, cb.Content),
+            (ScrollLayer sa, ScrollLayer sb) => sa.ContentSize == sb.ContentSize && SequenceEqual(sa.SnapPoints, sb.SnapPoints),
+            (EffectLayer ea, EffectLayer eb) => ReferenceEquals(ea.Filter, eb.Filter) && ea.BlendMode == eb.BlendMode &&
+                NullableRoundRectEquals(ea.Mask, eb.Mask),
+            (BackdropLayer ba, BackdropLayer bb) => ba.Shape.Equals(bb.Shape) && ReferenceEquals(ba.Filter, bb.Filter),
+            (SurfaceLayer sa, SurfaceLayer sb) => ReferenceEquals(sa.Surface, sb.Surface) && ReferenceEquals(sa.Fallback, sb.Fallback),
+            _ => false,
+        };
     }
 
     static bool SameProperties(LayerNode a, LayerNode b) =>

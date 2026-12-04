@@ -164,11 +164,12 @@ internal static class RuntimeElements
     };
 
     /// <summary>运行时中派生自 <c>AwAUI.UI.Event</c> 的事件参数类型（简单名）。</summary>
-    static readonly HashSet<string> EventArgTypes = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> EventArgTypes =
+    [
+        with(StringComparer.Ordinal),
         "Event", "PointerEvent", "KeyEvent", "FocusEvent", "InputEvent", "SubmitEvent", "TapEvent", "PanEvent",
         "LongPressEvent", "DoubleTapEvent", "SwipeEvent", "PinchEvent", "RotateEvent", "EdgeSwipeEvent", "ScrollEvent", "WheelEvent",
-    };
+    ];
 
     /// <summary>ARIA 角色名 → <c>AwAUI.UI.Role</c> 成员名。</summary>
     static readonly Dictionary<string, string> Roles = BuildRoles();

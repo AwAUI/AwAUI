@@ -9,7 +9,6 @@ public sealed class DocumentSyntax : SyntaxNode
     public DocumentSyntax(TextSpan span, IReadOnlyList<SyntaxNode> items) : base(span) => Items = items;
 
     public IReadOnlyList<SyntaxNode> Items { get; }
-    public override SyntaxKind Kind => SyntaxKind.Document;
     public override IEnumerable<SyntaxNode> ChildNodes() => Items;
 }
 
@@ -45,7 +44,6 @@ public sealed class DirectiveSyntax : SyntaxNode
     public TextSpan NameSpan { get; }
     public string Value { get; }
     public TextSpan ValueSpan { get; }
-    public override SyntaxKind Kind => SyntaxKind.Directive;
     public override IEnumerable<SyntaxNode> ChildNodes() => None;
 }
 
@@ -63,7 +61,6 @@ public sealed class CodeBlockSyntax : SyntaxNode
     public string Code { get; }
     public TextSpan CodeSpan { get; }
     public bool IsClosed { get; }
-    public override SyntaxKind Kind => SyntaxKind.CodeBlock;
     public override IEnumerable<SyntaxNode> ChildNodes() => None;
 }
 
@@ -93,7 +90,6 @@ public sealed class StyleBlockSyntax : SyntaxNode
     public string Content { get; }
     public TextSpan ContentSpan { get; }
     public bool IsClosed { get; }
-    public override SyntaxKind Kind => SyntaxKind.StyleBlock;
     public override IEnumerable<SyntaxNode> ChildNodes() => Attributes;
 }
 
@@ -112,7 +108,6 @@ public sealed class CommentSyntax : SyntaxNode
 
     /// <summary>是否是 HTML 注释 <c>&lt;!-- … --&gt;</c>（否则为 <c>@* … *@</c>）。</summary>
     public bool IsHtml { get; }
-    public override SyntaxKind Kind => SyntaxKind.Comment;
     public override IEnumerable<SyntaxNode> ChildNodes() => None;
 }
 
@@ -130,7 +125,6 @@ public sealed class TextSyntax : SyntaxNode
 
     public string Text { get; }
     public string Value { get; }
-    public override SyntaxKind Kind => SyntaxKind.Text;
     public override IEnumerable<SyntaxNode> ChildNodes() => None;
 }
 
@@ -148,7 +142,6 @@ public sealed class ExpressionSyntax : SyntaxNode
     public string Code { get; }
     public TextSpan CodeSpan { get; }
     public bool IsExplicit { get; }
-    public override SyntaxKind Kind => SyntaxKind.Expression;
     public override IEnumerable<SyntaxNode> ChildNodes() => None;
 }
 
@@ -191,7 +184,6 @@ public sealed class ElementSyntax : SyntaxNode
     /// <summary>自闭合，或有匹配的结束标签。</summary>
     public bool IsClosed => IsSelfClosing || EndTagSpan.HasValue;
     public ElementKind ElementKind => Classify(Name);
-    public override SyntaxKind Kind => SyntaxKind.Element;
 
     public override IEnumerable<SyntaxNode> ChildNodes()
     {
@@ -224,7 +216,6 @@ public sealed class FragmentSyntax : SyntaxNode
     public TextSpan StartTagSpan { get; }
     public TextSpan? EndTagSpan { get; }
     public bool IsClosed => EndTagSpan.HasValue;
-    public override SyntaxKind Kind => SyntaxKind.Fragment;
     public override IEnumerable<SyntaxNode> ChildNodes() => Children;
 }
 
@@ -257,7 +248,6 @@ public sealed class AttributeSyntax : SyntaxNode
     /// <summary>源中的完整名称写法：<c>@bind:event</c>、<c>class</c>。</summary>
     public string FullName => (IsDirective ? "@" : "") + Name + (Parameter != null ? ":" + Parameter : "");
 
-    public override SyntaxKind Kind => SyntaxKind.Attribute;
     public override IEnumerable<SyntaxNode> ChildNodes() => Value != null ? new SyntaxNode[] { Value } : None;
 }
 
@@ -273,7 +263,6 @@ public sealed class AttributeValueSyntax : SyntaxNode
     public char Quote { get; }
     /// <summary><see cref="AttributeLiteralSyntax"/> 与 <see cref="ExpressionSyntax"/> 的序列。</summary>
     public IReadOnlyList<SyntaxNode> Parts { get; }
-    public override SyntaxKind Kind => SyntaxKind.AttributeValue;
     public override IEnumerable<SyntaxNode> ChildNodes() => Parts;
 
     /// <summary>值是否恰好是一个表达式（忽略引号）。</summary>
@@ -313,7 +302,6 @@ public sealed class AttributeLiteralSyntax : SyntaxNode
 
     public string Text { get; }
     public string Value { get; }
-    public override SyntaxKind Kind => SyntaxKind.AttributeLiteral;
     public override IEnumerable<SyntaxNode> ChildNodes() => None;
 }
 
@@ -323,7 +311,6 @@ public sealed class StatementBlockSyntax : SyntaxNode
     public StatementBlockSyntax(TextSpan span, CodeBodySyntax body) : base(span) => Body = body;
 
     public CodeBodySyntax Body { get; }
-    public override SyntaxKind Kind => SyntaxKind.StatementBlock;
     public override IEnumerable<SyntaxNode> ChildNodes() => new SyntaxNode[] { Body };
 }
 
@@ -333,7 +320,6 @@ public sealed class CSharpCodeSyntax : SyntaxNode
     public CSharpCodeSyntax(TextSpan span, string code) : base(span) => Code = code;
 
     public string Code { get; }
-    public override SyntaxKind Kind => SyntaxKind.CSharpCode;
     public override IEnumerable<SyntaxNode> ChildNodes() => None;
 }
 
@@ -353,7 +339,6 @@ public sealed class CodeBodySyntax : SyntaxNode
     public IReadOnlyList<SyntaxNode> Nodes { get; }
     public bool HasOpenBrace { get; }
     public bool IsClosed { get; }
-    public override SyntaxKind Kind => SyntaxKind.CodeBody;
     public override IEnumerable<SyntaxNode> ChildNodes() => Nodes;
 }
 
@@ -363,7 +348,6 @@ public sealed class IfSyntax : SyntaxNode
     public IfSyntax(TextSpan span, IReadOnlyList<IfBranchSyntax> branches) : base(span) => Branches = branches;
 
     public IReadOnlyList<IfBranchSyntax> Branches { get; }
-    public override SyntaxKind Kind => SyntaxKind.If;
     public override IEnumerable<SyntaxNode> ChildNodes() => Branches;
 }
 
@@ -389,7 +373,6 @@ public sealed class IfBranchSyntax : SyntaxNode
     public string? Condition { get; }
     public TextSpan ConditionSpan { get; }
     public CodeBodySyntax Body { get; }
-    public override SyntaxKind Kind => SyntaxKind.IfBranch;
     public override IEnumerable<SyntaxNode> ChildNodes() => new SyntaxNode[] { Body };
 }
 
@@ -417,7 +400,6 @@ public sealed class LoopSyntax : SyntaxNode
     public TextSpan HeaderSpan { get; }
     public CodeBodySyntax Body { get; }
     public string Keyword => LoopKind switch { LoopKind.Foreach => "foreach", LoopKind.For => "for", _ => "while" };
-    public override SyntaxKind Kind => SyntaxKind.Loop;
     public override IEnumerable<SyntaxNode> ChildNodes() => new SyntaxNode[] { Body };
 }
 
@@ -439,7 +421,6 @@ public sealed class SwitchSyntax : SyntaxNode
     public IReadOnlyList<SwitchSectionSyntax> Sections { get; }
     public bool HasOpenBrace { get; }
     public bool IsClosed { get; }
-    public override SyntaxKind Kind => SyntaxKind.Switch;
     public override IEnumerable<SyntaxNode> ChildNodes() => Sections;
 }
 
@@ -454,7 +435,6 @@ public sealed class SwitchSectionSyntax : SyntaxNode
 
     public IReadOnlyList<SwitchLabelSyntax> Labels { get; }
     public IReadOnlyList<SyntaxNode> Nodes { get; }
-    public override SyntaxKind Kind => SyntaxKind.SwitchSection;
 
     public override IEnumerable<SyntaxNode> ChildNodes()
     {
@@ -474,7 +454,6 @@ public sealed class SwitchLabelSyntax : SyntaxNode
 
     public string Text { get; }
     public bool IsDefault { get; }
-    public override SyntaxKind Kind => SyntaxKind.SwitchLabel;
     public override IEnumerable<SyntaxNode> ChildNodes() => None;
 }
 
@@ -484,6 +463,5 @@ public sealed class LineTextSyntax : SyntaxNode
     public LineTextSyntax(TextSpan span, IReadOnlyList<SyntaxNode> children) : base(span) => Children = children;
 
     public IReadOnlyList<SyntaxNode> Children { get; }
-    public override SyntaxKind Kind => SyntaxKind.LineText;
     public override IEnumerable<SyntaxNode> ChildNodes() => Children;
 }

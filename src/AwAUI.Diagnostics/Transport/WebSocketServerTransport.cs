@@ -99,11 +99,11 @@ public sealed class WebSocketServerTransport : DevToolsTransport
         {
             accepted = await conn.HandshakeAsync(result =>
             {
-                if (!result.Accepted) return result;
+                if (result is not WebSocketHandshake.AcceptedResult) return result;
                 lock (_gate)
                 {
-                    if (_stopped) return new WebSocketHandshake.Result(503, "Server is stopping");
-                    if (_current != null) return new WebSocketHandshake.Result(503, "Another DevTools client is already connected");
+                    if (_stopped) return new WebSocketHandshake.RejectedResult(503, "Server is stopping");
+                    if (_current != null) return new WebSocketHandshake.RejectedResult(503, "Another DevTools client is already connected");
                     _current = conn;
                 }
                 return result;

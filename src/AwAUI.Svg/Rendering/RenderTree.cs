@@ -44,8 +44,8 @@ internal sealed class RenderPaint
     }
 }
 
-/// <summary>渲染树节点。全部在构建时确定，绘制时只发出命令。</summary>
-internal abstract class RenderNode
+/// <summary>渲染树封闭基类。全部在构建时确定，绘制时只发出命令。</summary>
+internal closed class RenderNode
 {
     /// <summary>节点自身坐标系 → 父坐标系。</summary>
     public Matrix3x2 Transform = Matrix3x2.Identity;

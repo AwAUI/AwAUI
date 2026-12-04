@@ -11,7 +11,7 @@ namespace AwAUI.Controls.DataGrid;
 /// Derive from <see cref="DataGridTextColumn"/>, <see cref="DataGridCheckBoxColumn"/>, or
 /// <see cref="DataGridTemplateColumn"/> for the built-in cell kinds.
 /// </summary>
-public abstract class DataGridColumn
+public closed class DataGridColumn
 {
     /// <summary>The header content: a <see cref="Node"/> or a value formatted as text.</summary>
     public object? Header { get; set; }

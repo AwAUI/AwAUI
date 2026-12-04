@@ -101,39 +101,26 @@ internal struct Win32DropFiles
     public int fWide;
 }
 
-/// <summary>拖动源要提供的格式种类。</summary>
-internal enum Win32DragFormatKind
-{
-    /// <summary>CF_UNICODETEXT（UTF-16、NUL 结尾）。</summary>
-    UnicodeText,
-
-    /// <summary>CF_HDROP（DROPFILES + 文件列表）。</summary>
-    HDrop,
-
-    /// <summary>按名称注册的格式：HTML Format、CFSTR_INETURLW 或应用自定义格式。</summary>
-    Registered,
-}
-
 /// <summary>
-/// 一个待提供的剪贴板格式及其 HGLOBAL 内容。纯数据（不含 P/Invoke），格式名到格式 ID 的解析由窗口后端完成，
+/// 一个待提供的剪贴板格式及其 HGLOBAL 内容（C# 15 封闭继承层次）。纯数据（不含 P/Invoke），格式名到格式 ID 的解析由窗口后端完成，
 /// 因此选择与编码逻辑可以在任意系统上测试。
 /// </summary>
-internal sealed class Win32DragFormat
+internal closed class Win32DragFormat(byte[] bytes)
 {
-    public Win32DragFormat(Win32DragFormatKind kind, string? name, byte[] bytes)
-    {
-        Kind = kind;
-        Name = name;
-        Bytes = bytes ?? throw new ArgumentNullException(nameof(bytes));
-    }
-
-    public Win32DragFormatKind Kind { get; }
-
-    /// <summary><see cref="Win32DragFormatKind.Registered"/> 时 RegisterClipboardFormatW 的名称，否则为 null。</summary>
-    public string? Name { get; }
-
     /// <summary>写入 HGLOBAL 的字节。</summary>
-    public byte[] Bytes { get; }
+    public byte[] Bytes { get; } = bytes ?? throw new ArgumentNullException(nameof(bytes));
+}
+
+/// <summary>CF_UNICODETEXT（UTF-16、NUL 结尾）。</summary>
+internal sealed class Win32UnicodeTextDragFormat(byte[] bytes) : Win32DragFormat(bytes);
+
+/// <summary>CF_HDROP（DROPFILES + 文件列表）。</summary>
+internal sealed class Win32HDropDragFormat(byte[] bytes) : Win32DragFormat(bytes);
+
+/// <summary>按名称注册的格式：HTML Format、CFSTR_INETURLW 或应用自定义格式。</summary>
+internal sealed class Win32RegisteredDragFormat(string name, byte[] bytes) : Win32DragFormat(bytes)
+{
+    public string Name { get; } = name;
 }
 
 /// <summary>
@@ -212,7 +199,7 @@ internal static class Win32DragDropLogic
         string? text = data.Text;
         if (text is null && data.Html is not null) text = Win32ClipboardHtml.ToPlainText(data.Html);
         if (!string.IsNullOrEmpty(text))
-            formats.Add(new Win32DragFormat(Win32DragFormatKind.UnicodeText, null, EncodeUnicodeText(text)));
+            formats.Add(new Win32UnicodeTextDragFormat(EncodeUnicodeText(text)));
 
         var paths = new List<string>();
         foreach (var file in data.Files)
@@ -221,12 +208,11 @@ internal static class Win32DragDropLogic
             if (Win32Path.IsSafeAbsolutePath(file.Path)) paths.Add(file.Path);
         }
         var drop = BuildHDrop(paths);
-        if (drop is not null) formats.Add(new Win32DragFormat(Win32DragFormatKind.HDrop, null, drop));
+        if (drop is not null) formats.Add(new Win32HDropDragFormat(drop));
 
         bool hasHtml = !string.IsNullOrEmpty(data.Html);
         if (hasHtml)
-            formats.Add(new Win32DragFormat(Win32DragFormatKind.Registered, Win32ClipboardHtml.FormatName,
-                Win32ClipboardHtml.Encode(data.Html!)));
+            formats.Add(new Win32RegisteredDragFormat(Win32ClipboardHtml.FormatName, Win32ClipboardHtml.Encode(data.Html!)));
 
         bool hasUrl = false;
         if (data.Uris.Count > 0 && data.Uris[0] is { } uri)
@@ -234,7 +220,7 @@ internal static class Win32DragDropLogic
             string url = uri.AbsoluteUri;
             if (!string.IsNullOrEmpty(url))
             {
-                formats.Add(new Win32DragFormat(Win32DragFormatKind.Registered, InternetUrlFormat, EncodeWideStringZ(url)));
+                formats.Add(new Win32RegisteredDragFormat(InternetUrlFormat, EncodeWideStringZ(url)));
                 hasUrl = true;
             }
         }
@@ -248,7 +234,7 @@ internal static class Win32DragDropLogic
             // 已经以标准格式提供同名内容时不重复登记（否则目标会看到两个相同格式 ID）。
             if (hasHtml && string.Equals(name, Win32ClipboardHtml.FormatName, StringComparison.Ordinal)) continue;
             if (hasUrl && string.Equals(name, InternetUrlFormat, StringComparison.Ordinal)) continue;
-            formats.Add(new Win32DragFormat(Win32DragFormatKind.Registered, name, bytes));
+            formats.Add(new Win32RegisteredDragFormat(name, bytes));
         }
         return formats;
     }

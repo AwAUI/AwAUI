@@ -42,8 +42,8 @@ public class GpuFuzzTests
             {
                 foreach (var op in t.Ops)
                 {
-                    if (op.Kind != FrameOpKind.Draw) continue;
-                    for (int i = op.First; i < op.First + op.Count; i++)
+                    if (op is not DrawFrameOp draw) continue;
+                    for (int i = draw.First; i < draw.First + draw.Count; i++)
                     {
                         var q = instances[i];
                         Assert.InRange(q.Bounds.X, t.Rect.X, t.Rect.Right);

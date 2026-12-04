@@ -208,9 +208,9 @@ public readonly struct IntegerOrAuto : IEquatable<IntegerOrAuto>
 /// <summary>
 /// 计算后的非线性 calc 表达式树：叶子只含 px 与百分比，求值时代入百分比基准。由 <c>min()/max()/clamp()</c> 与百分比混用产生。
 /// </summary>
-public abstract class CalcExpression : IEquatable<CalcExpression>
+public closed class CalcExpression : IEquatable<CalcExpression>
 {
-    private protected CalcExpression() { }
+    protected CalcExpression() { }
 
     /// <summary>代入百分比基准（px）求值。结果钳制在有限范围内。</summary>
     public float Evaluate(float percentageBasis) => CalcMath.Finite(EvaluateCore(percentageBasis));

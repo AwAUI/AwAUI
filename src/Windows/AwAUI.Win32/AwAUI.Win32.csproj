@@ -1,8 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
-  <PropertyGroup>
-    <EnableUnionPolyfill>true</EnableUnionPolyfill>
-  </PropertyGroup>
   <Import Project="$(RepoRoot)build/Polyfills.props" />
   <PropertyGroup>
     <RootNamespace>AwAUI.Win32</RootNamespace>

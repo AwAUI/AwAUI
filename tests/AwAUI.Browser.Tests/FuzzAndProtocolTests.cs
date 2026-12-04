@@ -80,7 +80,7 @@ public class FuzzTests
             KeyboardPolicy.ShouldPreventDefault((PhysicalKey)keys.GetValue(r.Next(keys.Length))!, DomKeyMap.ToModifiers(I(r)), r.Next(2) == 0, I(r),
                 r.Next(10) == 0 ? null : S(r), r.Next(2) == 0);
             var attach = AttachResult.Parse(r.Next(10) == 0 ? null : Enumerable.Range(0, r.Next(0, 9)).Select(_ => D(r)).ToArray(), r.Next(2) == 0);
-            if (attach.Status == AttachStatus.Ok) Assert.True(attach.Metrics.Scale > 0);
+            if (attach is AttachedCanvas canvas) Assert.True(canvas.Metrics.Scale > 0);
             TextInputFilter.Classify(S(r), r.Next(2) == 0);
             var clean = TextInputFilter.SanitizeCommit(S(r));
             foreach (var c in clean) Assert.False(c < 0x20 && c != '\t' && c != '\n');

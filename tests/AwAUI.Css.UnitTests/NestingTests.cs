@@ -53,7 +53,7 @@ public class NestingTests
         var s = StyleSheet.Parse(".a { x: 1; .b { } y: 2; z: 3; .c { } w: 4 }");
         var a = Style(Assert.Single(s.Rules));
         Assert.Equal("x", Assert.Single(a.Declarations).Name);
-        Assert.Equal(new[] { "Style", "NestedDeclarations", "Style", "NestedDeclarations" }, a.ChildRules.Select(r => r.Kind.ToString()));
+        Assert.Equal([typeof(CssStyleRule), typeof(CssNestedDeclarationsRule), typeof(CssStyleRule), typeof(CssNestedDeclarationsRule)], a.ChildRules.Select(r => r.GetType()));
         Assert.Equal(new[] { "y", "z" }, ((CssNestedDeclarationsRule)a.ChildRules[1]).Declarations.Select(d => d.Name));
     }
 

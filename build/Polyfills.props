@@ -1,7 +1,6 @@
 <Project>
   <ItemGroup>
     <Compile Include="$(RepoRoot)src/Shared/Polyfills/**/*.cs" Link="Shared/Polyfills/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Compile Include="$(RepoRoot)src/Shared/UnionPolyfill.cs" Link="Shared/UnionPolyfill.cs" Condition="'$(EnableUnionPolyfill)' == 'true'" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0' or '$(TargetFrameworkIdentifier)' == '.NETFramework'">
     <PackageReference Include="System.Memory" />

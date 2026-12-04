@@ -14,34 +14,13 @@ namespace AwAUI.DevTools;
 /// <summary>右侧面板的页签。</summary>
 internal enum SideTab : byte { Styles, Computed, Attributes, Events, Stylesheets, Components }
 
-/// <summary>属性查看器正在编辑的字段。</summary>
-internal enum AttributeEditKind : byte
-{
-    /// <summary><c>DomNode.Attributes</c> 里的自定义属性。</summary>
-    Attribute,
-    /// <summary>元素的 class 列表（用 <c>Tree.setClasses</c> 写回）。</summary>
-    Class,
-    /// <summary>元素的 id（用 <c>Tree.setAttribute</c> 写回）。</summary>
-    Id,
-    /// <summary>新增一条属性（输入 <c>name=value</c>）。</summary>
-    NewAttribute,
-}
+/// <summary>属性查看器里的一次编辑（C# 15 封闭继承层次，彻底替代旧 <c>AttributeEditKind</c> + 可空 Name）。</summary>
+internal closed record class AttributeEditState;
 
-/// <summary>属性查看器里的一次编辑：哪一个字段（<see cref="Name"/> 只在自定义属性时有意义）。</summary>
-internal sealed class AttributeEditState
-{
-    public AttributeEditState(AttributeEditKind kind, string? name = null)
-    {
-        Kind = kind;
-        Name = name;
-    }
-
-    public readonly AttributeEditKind Kind;
-    public readonly string? Name;
-
-    public bool Matches(AttributeEditKind kind, string? name) =>
-        Kind == kind && (kind != AttributeEditKind.Attribute || string.Equals(Name, name, StringComparison.Ordinal));
-}
+internal sealed record class IdAttributeEdit : AttributeEditState;
+internal sealed record class ClassAttributeEdit : AttributeEditState;
+internal sealed record class CustomAttributeEdit(string Name) : AttributeEditState;
+internal sealed record class NewAttributeEdit : AttributeEditState;
 
 /// <summary><c>Tree.search</c> 的一条结果：节点 id、命中原因与短标签。</summary>
 internal sealed class SearchResult
@@ -956,26 +935,26 @@ internal sealed class InspectorModel : IDisposable
     public void BeginIdEdit()
     {
         if (Selected is not { } node || node.IsText) return;
-        BeginAttributeEditCore(new AttributeEditState(AttributeEditKind.Id, "id"), node.ElementId ?? "");
+        BeginAttributeEditCore(new IdAttributeEdit(), node.ElementId ?? "");
     }
 
     public void BeginClassEdit()
     {
         if (Selected is not { } node || node.IsText) return;
         var classes = node.Classes;
-        BeginAttributeEditCore(new AttributeEditState(AttributeEditKind.Class, "class"), classes is { Length: > 0 } ? string.Join(" ", classes) : "");
+        BeginAttributeEditCore(new ClassAttributeEdit(), classes is { Length: > 0 } ? string.Join(" ", classes) : "");
     }
 
     public void BeginAttributeEdit(string name, string value)
     {
         if (Selected is not { } node || node.IsText) return;
-        BeginAttributeEditCore(new AttributeEditState(AttributeEditKind.Attribute, name), value ?? "");
+        BeginAttributeEditCore(new CustomAttributeEdit(name), value ?? "");
     }
 
     public void BeginAddAttribute()
     {
         if (Selected is not { } node || node.IsText) return;
-        BeginAttributeEditCore(new AttributeEditState(AttributeEditKind.NewAttribute), "");
+        BeginAttributeEditCore(new NewAttributeEdit(), "");
     }
 
     void BeginAttributeEditCore(AttributeEditState edit, string draft)
@@ -1011,19 +990,19 @@ internal sealed class InspectorModel : IDisposable
         AttributesError = null;
         long id = node.Id;
         string value = text ?? "";
-        switch (edit.Kind)
+        switch (edit)
         {
-            case AttributeEditKind.Id:
+            case IdAttributeEdit:
             {
                 string trimmed = value.Trim();
                 if (trimmed.Length == 0) SendRemoveAttribute(id, "id");
                 else SendSetAttribute(id, "id", trimmed);
                 break;
             }
-            case AttributeEditKind.Class:
+            case ClassAttributeEdit:
                 SendSetClasses(id, ParseClasses(value));
                 break;
-            case AttributeEditKind.NewAttribute:
+            case NewAttributeEdit:
             {
                 string t = value.Trim();
                 int sep = t.IndexOf('=');
@@ -1045,11 +1024,10 @@ internal sealed class InspectorModel : IDisposable
                 SendSetAttribute(id, name, v);
                 break;
             }
-            default:
+            case CustomAttributeEdit custom:
             {
-                string name = edit.Name ?? "";
-                if (value.Length == 0) SendRemoveAttribute(id, name);
-                else SendSetAttribute(id, name, value);
+                if (value.Length == 0) SendRemoveAttribute(id, custom.Name);
+                else SendSetAttribute(id, custom.Name, value);
                 break;
             }
         }

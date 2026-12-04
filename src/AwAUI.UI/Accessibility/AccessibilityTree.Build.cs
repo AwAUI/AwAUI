@@ -9,12 +9,13 @@ namespace AwAUI.UI.Accessibility;
 
 public sealed partial class AccessibilityTree
 {
-    static readonly HashSet<string> s_nameFromContents = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> s_nameFromContents =
+    [
+        with(StringComparer.Ordinal),
         "button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "menuitemcheckbox",
         "menuitemradio", "option", "treeitem", "heading", "cell", "columnheader", "rowheader",
         "tooltip", "text", "statictext", "paragraph", "listitem",
-    };
+    ];
 
     static readonly char[] s_whitespace = { ' ', '\t', '\n', '\r', '\f' };
 

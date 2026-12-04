@@ -28,18 +28,11 @@ internal static class WebSocketHandshake
         public string? Header(string name) => Headers.TryGetValue(name, out var v) ? v : null;
     }
 
-    /// <summary>握手校验结果：成功时 <see cref="Status"/> 为 101。</summary>
-    internal readonly struct Result
-    {
-        public Result(int status, string message, string? key = null)
-        {
-            Status = status; Message = message; Key = key;
-        }
-        public int Status { get; }
-        public string Message { get; }
-        public string? Key { get; }
-        public bool Accepted => Status == 101;
-    }
+    internal readonly record struct AcceptedResult(string Key);
+    internal readonly record struct RejectedResult(int Status, string Message);
+
+    /// <summary>握手校验结果：接受（携带客户端 Sec-WebSocket-Key）或拒绝（HTTP 状态码与原因）。</summary>
+    internal union Result(AcceptedResult, RejectedResult);
 
     /// <summary>解析请求头块（不含结尾的空行）。格式错误返回 null。</summary>
     public static Request? Parse(string head)
@@ -66,26 +59,26 @@ internal static class WebSocketHandshake
 
     public static Result Validate(Request? req, WebSocketServerOptions options)
     {
-        if (req is null) return new Result(400, "Malformed HTTP request");
-        if (req.Method != "GET") return new Result(405, "Method Not Allowed");
+        if (req is null) return new RejectedResult(400, "Malformed HTTP request");
+        if (req.Method != "GET") return new RejectedResult(405, "Method Not Allowed");
         if (!req.Version.StartsWith("HTTP/1.", StringComparison.Ordinal) || req.Version == "HTTP/1.0")
-            return new Result(400, "HTTP/1.1 or later is required");
+            return new RejectedResult(400, "HTTP/1.1 or later is required");
         if (options.Path != null)
         {
             string path = req.Target;
             int q = path.IndexOf('?');
             if (q >= 0) path = path.Substring(0, q);
-            if (!string.Equals(path, options.Path, StringComparison.Ordinal)) return new Result(404, "Not Found");
+            if (!string.Equals(path, options.Path, StringComparison.Ordinal)) return new RejectedResult(404, "Not Found");
         }
-        if (req.Header("Host") is null) return new Result(400, "Missing Host header");
-        if (!HasToken(req.Header("Upgrade"), "websocket")) return new Result(400, "Missing 'Upgrade: websocket'");
-        if (!HasToken(req.Header("Connection"), "Upgrade")) return new Result(400, "Missing 'Connection: Upgrade'");
-        if (!HasToken(req.Header("Sec-WebSocket-Version"), "13")) return new Result(426, "Unsupported WebSocket version");
+        if (req.Header("Host") is null) return new RejectedResult(400, "Missing Host header");
+        if (!HasToken(req.Header("Upgrade"), "websocket")) return new RejectedResult(400, "Missing 'Upgrade: websocket'");
+        if (!HasToken(req.Header("Connection"), "Upgrade")) return new RejectedResult(400, "Missing 'Connection: Upgrade'");
+        if (!HasToken(req.Header("Sec-WebSocket-Version"), "13")) return new RejectedResult(426, "Unsupported WebSocket version");
         string? key = req.Header("Sec-WebSocket-Key");
-        if (key is null || !IsValidKey(key)) return new Result(400, "Invalid Sec-WebSocket-Key");
+        if (key is null || !IsValidKey(key)) return new RejectedResult(400, "Invalid Sec-WebSocket-Key");
         var validator = options.OriginValidator ?? WebSocketServerOptions.IsLocalOrigin;
-        if (!validator(req.Header("Origin"))) return new Result(403, "Origin not allowed");
-        return new Result(101, "Switching Protocols", key);
+        if (!validator(req.Header("Origin"))) return new RejectedResult(403, "Origin not allowed");
+        return new AcceptedResult(key);
     }
 
     static bool IsValidKey(string key)

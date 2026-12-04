@@ -279,30 +279,67 @@ internal sealed partial class RasterContext
     }
 
     /// <summary>
-    /// 把调用方给出的受损矩形整理成可分别重画的区域：与目标求交、合并相交的矩形，并判断分解是否值得。
+    /// 把调用方给出的受损矩形整理成互不重叠、可分别重画的区域：与目标求交，只在合并包围盒不扩大总面积时合并，
+    /// 否则裁切掉重叠部分（避免 L 形相邻条带如底边滚动条带 + 右侧滚动条外扩 1px 重叠后被并成整屏包围盒）。
     /// 返回 true 时 <see cref="_damageAreas"/> 的前 <paramref name="count"/> 个区域应分别重画；false 时按包围盒重放一次。
-    /// 面积节省不足（总面积超过包围盒面积的 3/4，例如两个相邻的行）时，逐矩形重放只会多遍历命令流。
     /// </summary>
     bool PrepareDamageAreas(IReadOnlyList<PixelRect> rects, PixelRect full, out int count)
     {
         var areas = _damageAreas;
         count = 0;
+        // 局部工作队列（数量极少，最多 MaxDamageAreas）
+        Span<PixelRect> pending = stackalloc PixelRect[MaxDamageAreas * 2];
+        int pendingCount = 0;
         for (int i = 0; i < rects.Count; i++)
         {
             var area = rects[i].Intersect(full);
             if (area.IsEmpty) continue;
-            bool merged = false;
+            if (pendingCount >= pending.Length) return false;
+            pending[pendingCount++] = area;
+        }
+        Span<PixelRect> cutExisting = stackalloc PixelRect[4];
+        Span<PixelRect> cutArea = stackalloc PixelRect[4];
+        int head = 0;
+        nextArea:
+        while (head < pendingCount)
+        {
+            var area = pending[head++];
+            if (area.IsEmpty) continue;
             for (int j = 0; j < count; j++)
             {
-                if (areas[j].Intersect(area).IsEmpty) continue;
-                areas[j] = areas[j].Union(area);
-                merged = true;
-                break;
-            }
-            if (merged)
-            {
-                count = MergeDamageAreas(areas, count);
-                continue;
+                var existing = areas[j];
+                var inter = existing.Intersect(area);
+                if (inter.IsEmpty) continue;
+                // 已经完全包含：直接丢弃
+                if (inter == area) continue nextArea;
+                if (inter == existing)
+                {
+                    areas[j] = areas[--count];
+                    j--;
+                    continue;
+                }
+                var u = existing.Union(area);
+                long unionArea = (long)u.Width * u.Height;
+                long sumArea = (long)existing.Width * existing.Height + (long)area.Width * area.Height;
+                if (unionArea <= sumArea)
+                {
+                    // 合并包围盒不增加像素：用并集取代并重新进入队列，确保与其余区域也不重叠
+                    areas[j] = areas[--count];
+                    if (pendingCount >= pending.Length) return false;
+                    pending[pendingCount++] = u;
+                    continue nextArea;
+                }
+                // L 形 / 十字重叠：优先选择只切出 1 块的一侧（常见：水平滚动条带与垂直滚动条边带）
+                int ce = SubtractRect(existing, inter, cutExisting);
+                if (ce == 1)
+                {
+                    areas[j] = cutExisting[0];
+                    continue;
+                }
+                int ca = SubtractRect(area, inter, cutArea);
+                if (pendingCount + ca > pending.Length) return false;
+                for (int k = 0; k < ca; k++) pending[pendingCount++] = cutArea[k];
+                continue nextArea;
             }
             if (count >= MaxDamageAreas) return false; // 矩形太多：退回包围盒
             areas[count++] = area;
@@ -319,22 +356,15 @@ internal sealed partial class RasterContext
         return sum * 4 <= (long)box.Width * box.Height * 3;
     }
 
-    /// <summary>合并前 <paramref name="count"/> 个区域中相交的项（数量很少，O(n²)）。</summary>
-    static int MergeDamageAreas(PixelRect[] areas, int count)
+    /// <summary>从 <paramref name="rect"/> 减去其内部矩形 <paramref name="cut"/>，得到 0..4 块互不重叠的剩余矩形。</summary>
+    static int SubtractRect(PixelRect rect, PixelRect cut, Span<PixelRect> dst)
     {
-        for (int i = 0; i < count; i++)
-        {
-            for (int j = i + 1; j < count; j++)
-            {
-                if (areas[i].Intersect(areas[j]).IsEmpty) continue;
-                areas[i] = areas[i].Union(areas[j]);
-                for (int k = j; k + 1 < count; k++) areas[k] = areas[k + 1];
-                count--;
-                i = -1; // 从头重新检查（合并后的区域可能又与更早的相交）
-                break;
-            }
-        }
-        return count;
+        int n = 0;
+        if (cut.Y > rect.Y) dst[n++] = PixelRect.FromLTRB(rect.X, rect.Y, rect.Right, cut.Y);
+        if (rect.Bottom > cut.Bottom) dst[n++] = PixelRect.FromLTRB(rect.X, cut.Bottom, rect.Right, rect.Bottom);
+        if (cut.X > rect.X) dst[n++] = PixelRect.FromLTRB(rect.X, cut.Y, cut.X, cut.Bottom);
+        if (rect.Right > cut.Right) dst[n++] = PixelRect.FromLTRB(cut.Right, cut.Y, rect.Right, cut.Bottom);
+        return n;
     }
 
     void RenderArea(DisplayList list, Bitmap target, double scale, PixelRect area, Color clearColor)
@@ -447,26 +477,39 @@ internal sealed partial class RasterContext
                 case DrawOp.FillRoundRect:
                 {
                     var c = reader.Read<FillRoundRectCmd>();
-                    FillPath(RoundRectPath(c.Shape), c.Paint, reader.GetBrush(c.Paint), aa);
+                    if (!_state.Clip.IsEmpty && IntersectsClip(c.Shape.Rect))
+                        FillPath(RoundRectPath(c.Shape), c.Paint, reader.GetBrush(c.Paint), aa);
                     break;
                 }
                 case DrawOp.StrokeRect:
                 {
                     var c = reader.Read<StrokeRectCmd>();
-                    StrokePath(RectPath(c.Rect), c.Paint, reader.GetBrush(c.Paint), reader.GetResource<Stroke>(c.StrokeRef), aa);
+                    var stroke = reader.GetResource<Stroke>(c.StrokeRef);
+                    if (!_state.Clip.IsEmpty && IntersectsClip(c.Rect.Inflate(stroke.Outset)))
+                        StrokePath(RectPath(c.Rect), c.Paint, reader.GetBrush(c.Paint), stroke, aa);
                     break;
                 }
                 case DrawOp.StrokeRoundRect:
                 {
                     var c = reader.Read<StrokeRoundRectCmd>();
-                    StrokePath(RoundRectPath(c.Shape), c.Paint, reader.GetBrush(c.Paint), reader.GetResource<Stroke>(c.StrokeRef), aa);
+                    var stroke = reader.GetResource<Stroke>(c.StrokeRef);
+                    if (!_state.Clip.IsEmpty && IntersectsClip(c.Shape.Rect.Inflate(stroke.Outset)))
+                        StrokeRoundRect(c.Shape, c.Paint, reader.GetBrush(c.Paint), stroke, aa);
                     break;
                 }
                 case DrawOp.DrawLine:
                 {
                     var c = reader.Read<DrawLineCmd>();
-                    var path = _pathScratch.Clear().MoveTo(c.P0).LineTo(c.P1).ToPathShared();
-                    StrokePath(path, c.Paint, reader.GetBrush(c.Paint), reader.GetResource<Stroke>(c.StrokeRef), aa);
+                    var stroke = reader.GetResource<Stroke>(c.StrokeRef);
+                    var lineBounds = Rect.FromLTRB(MathF.Min(c.P0.X, c.P1.X), MathF.Min(c.P0.Y, c.P1.Y),
+                        MathF.Max(c.P0.X, c.P1.X), MathF.Max(c.P0.Y, c.P1.Y)).Inflate(stroke.Outset);
+                    if (!_state.Clip.IsEmpty && IntersectsClip(lineBounds))
+                    {
+                        _pathScratch.Clear();
+                        _pathScratch.FillRule = FillRule.NonZero;
+                        var path = _pathScratch.MoveTo(c.P0).LineTo(c.P1).ToPathShared();
+                        StrokePath(path, c.Paint, reader.GetBrush(c.Paint), stroke, aa);
+                    }
                     break;
                 }
                 case DrawOp.FillPath:
@@ -546,10 +589,55 @@ internal sealed partial class RasterContext
     // ---------------------------------------------------------------- 裁剪
 
     /// <summary>把矩形写进可复用构建器并返回共享视图（下一条命令前有效）。</summary>
-    VectorPath RectPath(Rect rect) => _pathScratch.Clear().AddRect(rect).ToPathShared();
+    VectorPath RectPath(Rect rect)
+    {
+        _pathScratch.Clear();
+        _pathScratch.FillRule = FillRule.NonZero;
+        return _pathScratch.AddRect(rect).ToPathShared();
+    }
 
     /// <summary>把圆角矩形写进可复用构建器并返回共享视图（下一条命令前有效）。</summary>
-    VectorPath RoundRectPath(in RoundRect shape) => _pathScratch.Clear().AddRoundRect(shape).ToPathShared();
+    VectorPath RoundRectPath(in RoundRect shape)
+    {
+        _pathScratch.Clear();
+        _pathScratch.FillRule = FillRule.NonZero;
+        return _pathScratch.AddRoundRect(shape).ToPathShared();
+    }
+
+    /// <summary>
+    /// 均匀缩放 + 无虚线 + 正圆角的圆角矩形描边直接作为外圆角矩形减内圆角矩形的奇偶填充（与 GPU 的 <c>QuadShape.Ring</c> 几何一致），
+    /// 省掉折线展平与描边展开。
+    /// </summary>
+    void StrokeRoundRect(in RoundRect shape, in PaintData paint, object? brush, Stroke stroke, bool aa)
+    {
+        var ctm = _state.Ctm;
+        var r = shape.Rect;
+        if (ctm.M12 == 0 && ctm.M21 == 0 && ctm.M11 > 0 && ctm.M11 == ctm.M22
+            && stroke.Dashes is null && stroke.Width > 0 && stroke.Width < r.Width && stroke.Width < r.Height
+            && shape.TopLeft.Width == shape.TopLeft.Height && shape.TopRight.Width == shape.TopRight.Height
+            && shape.BottomRight.Width == shape.BottomRight.Height && shape.BottomLeft.Width == shape.BottomLeft.Height)
+        {
+            bool hasSharp = shape.TopLeft.Width == 0 || shape.TopRight.Width == 0
+                         || shape.BottomRight.Width == 0 || shape.BottomLeft.Width == 0;
+            if (!hasSharp || (stroke.Join == StrokeJoin.Miter && stroke.MiterLimit >= 1.5f))
+            {
+                float hw = stroke.Width * 0.5f;
+                static Size Grow(Size s, float d) => s.Width > 0 ? new Size(s.Width + d, s.Height + d) : default;
+                static Size Shrink(Size s, float d) => s.Width > d ? new Size(s.Width - d, s.Height - d) : default;
+                var outer = new RoundRect(r.Inflate(hw), Grow(shape.TopLeft, hw), Grow(shape.TopRight, hw),
+                    Grow(shape.BottomRight, hw), Grow(shape.BottomLeft, hw));
+                var inner = new RoundRect(r.Inflate(-hw), Shrink(shape.TopLeft, hw), Shrink(shape.TopRight, hw),
+                    Shrink(shape.BottomRight, hw), Shrink(shape.BottomLeft, hw));
+                _pathScratch.Clear();
+                _pathScratch.FillRule = FillRule.EvenOdd;
+                _pathScratch.AddRoundRect(outer);
+                if (inner.Rect.Width > 0 && inner.Rect.Height > 0) _pathScratch.AddRoundRect(inner);
+                FillPath(_pathScratch.ToPathShared(), paint, brush, aa);
+                return;
+            }
+        }
+        StrokePath(RoundRectPath(shape), paint, brush, stroke, aa);
+    }
 
     void ClipRect(Rect rect, bool aa)
     {
@@ -575,22 +663,20 @@ internal sealed partial class RasterContext
     {
         readonly RoundRect _shape;
         readonly Matrix3x2 _ctm;
-        readonly PixelRect _window;
         readonly bool _aa;
 
-        public RoundClipKey(in RoundRect shape, in Matrix3x2 ctm, PixelRect window, bool aa)
+        public RoundClipKey(in RoundRect shape, in Matrix3x2 ctm, bool aa)
         {
             _shape = shape;
             _ctm = ctm;
-            _window = window;
             _aa = aa;
         }
 
         public bool Equals(RoundClipKey o) =>
-            _aa == o._aa && _shape.Equals(o._shape) && _ctm == o._ctm && _window.Equals(o._window);
+            _aa == o._aa && _shape.Equals(o._shape) && _ctm == o._ctm;
 
         public override bool Equals(object? obj) => obj is RoundClipKey o && Equals(o);
-        public override int GetHashCode() => _shape.GetHashCode() ^ _ctm.GetHashCode() ^ _window.GetHashCode();
+        public override int GetHashCode() => _shape.GetHashCode() ^ _ctm.GetHashCode() ^ (_aa ? 1 : 0);
     }
 
     sealed class RoundClipEntry
@@ -630,7 +716,8 @@ internal sealed partial class RasterContext
             return;
         }
 
-        var shapeBounds = PixelRect.RoundOut(dev).Intersect(_window);
+        var devBounds = PixelRect.RoundOut(dev);
+        var shapeBounds = devBounds.Intersect(_window);
         if (shapeBounds.IsEmpty)
         {
             _state = _state.With(ClipState.Empty);
@@ -643,7 +730,31 @@ internal sealed partial class RasterContext
             return;
         }
 
-        var key = new RoundClipKey(shape, ctm, _window, aa);
+        // 当前裁剪条带完全落在上下圆角之外的平直中段、且左右边缘覆盖整条带时，圆角裁剪等价于普通矩形裁剪（零分配零光栅）
+        int absTopEnd = Math.Min(devBounds.Bottom, Math.Max(devBounds.Y, (int)MathF.Ceiling(dev.Top + maxTopRy) + 1));
+        int absBotStart = Math.Max(absTopEnd, Math.Min(devBounds.Bottom, (int)MathF.Floor(dev.Bottom - maxBotRy) - 1));
+        if (rect.Y >= absTopEnd && rect.Bottom <= absBotStart && dev.Left <= rect.X && dev.Right >= rect.Right)
+        {
+            _state = _state.With(clip.WithBounds(rect));
+            return;
+        }
+
+        // 平移不变规范化：提取整数设备偏移 (tx, ty)，让滚动中的圆角容器跨帧 100% 复用同一份上下圆角条带数组
+        if (devBounds.Width > 16384 || devBounds.Height > 16384 || MathF.Abs(ctm.M31) >= 1e7f || MathF.Abs(ctm.M32) >= 1e7f)
+        {
+            ClipPath(RoundRectPath(shape), aa);
+            return;
+        }
+        int tx = devBounds.X, ty = devBounds.Y;
+        var normShape = new RoundRect(new Rect(0, 0, shape.Rect.Width, shape.Rect.Height),
+            shape.TopLeft, shape.TopRight, shape.BottomRight, shape.BottomLeft);
+        var normCtm = new Matrix3x2(ctm.M11, ctm.M12, ctm.M21, ctm.M22,
+            ctm.M31 + shape.Rect.X * ctm.M11 - tx, ctm.M32 + shape.Rect.Y * ctm.M22 - ty);
+        var normBounds = new PixelRect(0, 0, devBounds.Width, devBounds.Height);
+        int topEnd = absTopEnd - ty;
+        int botStart = absBotStart - ty;
+
+        var key = new RoundClipKey(normShape, normCtm, aa);
         RoundRectMask? cached = null;
         for (int i = 0; i < _roundClips.Count; i++)
         {
@@ -656,19 +767,17 @@ internal sealed partial class RasterContext
 
         if (cached is null)
         {
-            int topEnd = Math.Min(shapeBounds.Bottom, Math.Max(shapeBounds.Y, (int)MathF.Ceiling(dev.Top + maxTopRy) + 1));
-            int botStart = Math.Max(topEnd, Math.Min(shapeBounds.Bottom, (int)MathF.Floor(dev.Bottom - maxBotRy) - 1));
-            int stripRows = (topEnd - shapeBounds.Y) + (shapeBounds.Bottom - botStart);
+            int stripRows = topEnd + (normBounds.Bottom - botStart);
             // 极端大椭圆/全屏圆角（条带几乎覆盖整屏）时直接退回按当前裁剪区域光栅化
-            if ((long)shapeBounds.Width * stripRows > MaxRoundClipCacheFloats)
+            if ((long)normBounds.Width * stripRows > MaxRoundClipCacheFloats)
             {
                 ClipPath(RoundRectPath(shape), aa);
                 return;
             }
 
-            var path = RoundRectPath(shape);
+            var path = RoundRectPath(normShape);
             _poly.Clear();
-            Flattener.FlattenToPolygons(path, ctm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(_window, 1));
+            Flattener.FlattenToPolygons(path, normCtm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(normBounds, 1));
             if (!_poly.TryGetBounds(out _, out _, out _, out _))
             {
                 _state = _state.With(ClipState.Empty);
@@ -676,27 +785,27 @@ internal sealed partial class RasterContext
             }
 
             float[]? topMask = null;
-            if (topEnd > shapeBounds.Y)
+            if (topEnd > 0)
             {
-                var topRect = new PixelRect(shapeBounds.X, shapeBounds.Y, shapeBounds.Width, topEnd - shapeBounds.Y);
+                var topRect = new PixelRect(0, 0, normBounds.Width, topEnd);
                 topMask = new float[topRect.Width * topRect.Height];
-                _rasterizer.Fill(_poly, path.FillRule, aa, topRect, _window, new MaskSink(topMask, topRect, null));
+                _rasterizer.Fill(_poly, path.FillRule, aa, topRect, normBounds, new MaskSink(topMask, topRect, null));
             }
 
             float[]? botMask = null;
-            if (botStart < shapeBounds.Bottom)
+            if (botStart < normBounds.Bottom)
             {
-                var botRect = new PixelRect(shapeBounds.X, botStart, shapeBounds.Width, shapeBounds.Bottom - botStart);
+                var botRect = new PixelRect(0, botStart, normBounds.Width, normBounds.Bottom - botStart);
                 botMask = new float[botRect.Width * botRect.Height];
-                _rasterizer.Fill(_poly, path.FillRule, aa, botRect, _window, new MaskSink(botMask, botRect, null));
+                _rasterizer.Fill(_poly, path.FillRule, aa, botRect, normBounds, new MaskSink(botMask, botRect, null));
             }
 
             float[]? midRow = null;
             if (topEnd < botStart)
             {
-                var midRect = new PixelRect(shapeBounds.X, topEnd, shapeBounds.Width, 1);
-                var row = new float[shapeBounds.Width];
-                _rasterizer.Fill(_poly, path.FillRule, aa, midRect, _window, new MaskSink(row, midRect, null));
+                var midRect = new PixelRect(0, topEnd, normBounds.Width, 1);
+                var row = new float[normBounds.Width];
+                _rasterizer.Fill(_poly, path.FillRule, aa, midRect, normBounds, new MaskSink(row, midRect, null));
                 bool allOne = true;
                 for (int i = 0; i < row.Length; i++)
                 {
@@ -705,7 +814,7 @@ internal sealed partial class RasterContext
                 if (!allOne) midRow = row;
             }
 
-            cached = new RoundRectMask(shapeBounds, topEnd, botStart, topMask, midRow, botMask);
+            cached = new RoundRectMask(normBounds, topEnd, botStart, topMask, midRow, botMask);
             int floats = cached.Floats;
             if (floats <= MaxRoundClipCacheFloats)
             {
@@ -722,7 +831,7 @@ internal sealed partial class RasterContext
             }
         }
 
-        _state = _state.With(new ClipState(rect, cached, clip.HasMask ? clip : null));
+        _state = _state.With(new ClipState(rect, cached, clip.HasMask ? clip : null, tx, ty));
     }
 
     void ClipPath(VectorPath path, bool aa)
@@ -904,9 +1013,18 @@ internal sealed partial class RasterContext
     static float Overlap(float a0, float a1, float b0, float b1) =>
         MathF.Max(0, MathF.Min(a1, b1) - MathF.Max(a0, b0));
 
+    /// <summary>局部空间包围盒变换到设备空间后是否与当前裁剪范围相交（非有限值保守返回 true）。</summary>
+    bool IntersectsClip(Rect localBounds)
+    {
+        if (!localBounds.IsFinite) return true;
+        var dev = localBounds.TransformBounds(_state.Ctm);
+        if (!dev.IsFinite) return true;
+        return !PixelRect.RoundOut(dev).Intersect(_state.Clip.Bounds).IsEmpty;
+    }
+
     void FillPath(VectorPath path, in PaintData paint, object? brush, bool aa)
     {
-        if (_state.Clip.IsEmpty) return;
+        if (_state.Clip.IsEmpty || path.IsEmpty || !IntersectsClip(path.Bounds)) return;
         var sink = PrepareSink(paint, brush);
         if (sink == null) return;
         FillPath(path, aa, sink);
@@ -914,7 +1032,7 @@ internal sealed partial class RasterContext
 
     void FillPath(VectorPath path, bool aa, FillSink sink)
     {
-        if (_state.Clip.IsEmpty) return;
+        if (_state.Clip.IsEmpty || path.IsEmpty || !IntersectsClip(path.Bounds)) return;
         _poly.Clear();
         Flattener.FlattenToPolygons(path, _state.Ctm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(_window, 1));
         _rasterizer.Fill(_poly, path.FillRule, aa, _state.Clip.Bounds, _window, sink);
@@ -922,7 +1040,7 @@ internal sealed partial class RasterContext
 
     void StrokePath(VectorPath path, in PaintData paint, object? brush, Stroke stroke, bool aa)
     {
-        if (_state.Clip.IsEmpty) return;
+        if (_state.Clip.IsEmpty || path.IsEmpty || !IntersectsClip(path.Bounds.Inflate(stroke.Outset))) return;
         // 在局部空间展平与描边（非均匀缩放下线宽随之变形），再变换到设备空间
         float scale = _state.Ctm.MaxScale();
         if (scale <= 0) return;

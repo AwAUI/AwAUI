@@ -48,7 +48,7 @@ public class AgentTests
         Assert.Equal("Demo", r["app"]!["name"]!.GetString());
         Assert.Equal("software", r["app"]!["renderBackend"]!.GetString());
         Assert.False(string.IsNullOrEmpty(r["app"]!["runtime"]!.GetString()));
-        Assert.Equal(JsonValueKind.Boolean, r["app"]!["features"]!["aot"]!.Kind);
+        Assert.IsType<JsonBoolean>(r["app"]!["features"]!["aot"]);
         var t = r["targets"]![0];
         Assert.Equal("w1", t["id"]!.GetString());
         Assert.Equal(800, t["size"]!["width"]!.GetDouble());

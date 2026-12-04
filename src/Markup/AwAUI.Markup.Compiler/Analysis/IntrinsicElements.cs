@@ -83,8 +83,9 @@ public static class IntrinsicElements
     };
 
     /// <summary>内建元素上可用的事件（<c>@on</c> 之后的部分，小写）。</summary>
-    static readonly HashSet<string> EventNames = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> EventNames =
+    [
+        with(StringComparer.Ordinal),
         "click", "dblclick", "contextmenu", "auxclick",
         "pointerdown", "pointerup", "pointermove", "pointerenter", "pointerleave", "pointerover", "pointerout", "pointercancel",
         "gotpointercapture", "lostpointercapture", "wheel",
@@ -94,7 +95,7 @@ public static class IntrinsicElements
         "scroll", "tap", "doubletap", "longpress", "pan", "pinch", "rotate", "swipe", "edgeswipe",
         "dragstart", "drag", "dragend", "dragenter", "dragleave", "dragover", "drop",
         "resize", "load", "error",
-    };
+    ];
 
     /// <summary>全部内建元素名。</summary>
     public static IReadOnlyList<string> Names => ElementNames;

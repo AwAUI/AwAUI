@@ -206,48 +206,39 @@ internal static partial class BoxPainter
     {
         float aw = Math.Max(0, area.Width), ah = Math.Max(0, area.Height);
         bool natural = nw > 0 && nh > 0;
-        switch (size.Kind)
+        (w, h) = size switch
         {
-            case MaskSizeKind.Cover:
-            case MaskSizeKind.Contain:
-                if (natural)
-                {
-                    float sx = aw / nw, sy = ah / nh;
-                    float k = size.Kind == MaskSizeKind.Cover ? Math.Max(sx, sy) : Math.Min(sx, sy);
-                    w = nw * k;
-                    h = nh * k;
-                }
-                else
-                {
-                    w = aw;
-                    h = ah;
-                }
-                break;
-            default:
-            {
-                float? ew = size.Width is null ? null : Math.Max(0, size.Width.Resolve(aw, context));
-                float? eh = size.Height is null ? null : Math.Max(0, size.Height.Resolve(ah, context));
-                if (ew is { } fw && eh is { } fh) { w = fw; h = fh; }
-                else if (ew is { } w1) { w = w1; h = natural ? w1 * nh / nw : ah; }
-                else if (eh is { } h1) { h = h1; w = natural ? h1 * nw / nh : aw; }
-                else if (natural) { w = nw; h = nh; }
-                else { w = aw; h = ah; }
-                break;
-            }
-        }
+            CoverMaskSize => natural
+                ? Math.Max(aw / nw, ah / nh) is var k ? (nw * k, nh * k) : (aw, ah)
+                : (aw, ah),
+            ContainMaskSize => natural
+                ? Math.Min(aw / nw, ah / nh) is var k ? (nw * k, nh * k) : (aw, ah)
+                : (aw, ah),
+            ExplicitMaskSize explicitSize => ResolveExplicitMaskSize(explicitSize, aw, ah, nw, nh, natural, context),
+        };
         bool roundX = repeat.X == CssBackgroundRepeatStyle.Round, roundY = repeat.Y == CssBackgroundRepeatStyle.Round;
         if (roundX || roundY)
         {
             float w0 = w, h0 = h;
             if (roundX && w > 0) w = aw / (float)Math.Max(1, Math.Round(aw / w, MidpointRounding.AwayFromZero));
             if (roundY && h > 0) h = ah / (float)Math.Max(1, Math.Round(ah / h, MidpointRounding.AwayFromZero));
-            if (size.Kind == MaskSizeKind.Explicit && w0 > 0 && h0 > 0)
+            if (size is ExplicitMaskSize exp && w0 > 0 && h0 > 0)
             {
-                if (roundX && !roundY && size.Height is null) h = h0 * w / w0;
-                else if (roundY && !roundX && size.Width is null) w = w0 * h / h0;
+                if (roundX && !roundY && exp.Height is null) h = h0 * w / w0;
+                else if (roundY && !roundX && exp.Width is null) w = w0 * h / h0;
             }
         }
         return w > 0 && h > 0 && w < 1e7f && h < 1e7f;
+    }
+
+    static (float W, float H) ResolveExplicitMaskSize(ExplicitMaskSize explicitSize, float aw, float ah, float nw, float nh, bool natural, in LengthContext context)
+    {
+        float? ew = explicitSize.Width is null ? null : Math.Max(0, explicitSize.Width.Resolve(aw, context));
+        float? eh = explicitSize.Height is null ? null : Math.Max(0, explicitSize.Height.Resolve(ah, context));
+        if (ew is { } fw && eh is { } fh) return (fw, fh);
+        if (ew is { } w1) return (w1, natural ? w1 * nh / nw : ah);
+        if (eh is { } h1) return (natural ? h1 * nw / nh : aw, h1);
+        return natural ? (nw, nh) : (aw, ah);
     }
 
     static AxisTiling MaskAxis(CssBackgroundRepeatStyle style, LengthExpression position, float start, float length, float tile, in LengthContext context)
@@ -347,16 +338,11 @@ internal static partial class BoxPainter
             float a = Math.Max(0, Math.Min(1, (0.2126f * Linear(c.R) + 0.7152f * Linear(c.G) + 0.0722f * Linear(c.B)) * c.A));
             stops[i] = new GradientStop(g.Stops[i].Offset, new Color(1, 1, 1, a));
         }
-        switch (g)
+        return g switch
         {
-            case LinearGradientBrush l:
-                return new LinearGradientBrush(l.Start, l.End, stops, l.Spread, l.Transform);
-            case RadialGradientBrush r:
-                return new RadialGradientBrush(r.Center, r.Radius, r.FocalPoint, r.FocalRadius, stops, r.Spread, r.Transform);
-            case ConicGradientBrush c:
-                return new ConicGradientBrush(c.Center, c.StartAngle, stops, c.Spread, c.SweepStart, c.SweepEnd, c.Transform);
-            default:
-                return brush;
-        }
+            LinearGradientBrush l => new LinearGradientBrush(l.Start, l.End, stops, l.Spread, l.Transform),
+            RadialGradientBrush r => new RadialGradientBrush(r.Center, r.Radius, r.FocalPoint, r.FocalRadius, stops, r.Spread, r.Transform),
+            ConicGradientBrush c => new ConicGradientBrush(c.Center, c.StartAngle, stops, c.Spread, c.SweepStart, c.SweepEnd, c.Transform),
+        };
     }
 }

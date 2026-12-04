@@ -640,13 +640,12 @@ internal static class TailwindPipeline
                 if (scoped[i].Contains(scan.Path)) covering.Add(i);
             if (covering.Count == 0) continue;
             string? stylesheets = null;
+            nextToken:
             foreach (var t in scan.ClassTokens)
             {
                 if (globalClasses.Contains(t.Value)) continue;
-                bool all = true;
                 foreach (int i in covering)
-                    if (!invalid[i].Contains(t.Value)) { all = false; break; }
-                if (!all) continue;
+                    if (!invalid[i].Contains(t.Value)) continue nextToken;
                 if (stylesheets == null)
                 {
                     names.Clear();

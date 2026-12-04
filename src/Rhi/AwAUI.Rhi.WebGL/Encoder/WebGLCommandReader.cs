@@ -35,9 +35,5 @@ internal ref struct WebGLCommandReader
         return value;
     }
 
-    public unsafe float ReadFloat()
-    {
-        int value = ReadInt32();
-        return *(float*)&value;
-    }
+    public float ReadFloat() => BitConverter.Int32BitsToSingle(ReadInt32());
 }

@@ -18,21 +18,6 @@ public enum Combinator : byte
     SubsequentSibling,
 }
 
-/// <summary>简单选择器的种类。</summary>
-public enum SimpleSelectorKind : byte
-{
-    Type,
-    Universal,
-    Id,
-    Class,
-    Attribute,
-    PseudoClass,
-    Nth,
-    Logical,
-    Nesting,
-    PseudoElement,
-}
-
 /// <summary>选择器列表（逗号分隔）。</summary>
 public sealed class SelectorList
 {
@@ -266,14 +251,12 @@ public sealed class CompoundSelector
     }
 }
 
-/// <summary>简单选择器基类。层级是封闭的：匹配逻辑由引擎实现。</summary>
-public abstract class SimpleSelector
+/// <summary>简单选择器封闭基类（C# 15）：匹配逻辑由引擎实现。</summary>
+public closed class SimpleSelector
 {
-    private protected SimpleSelector()
+    protected SimpleSelector()
     {
     }
-
-    public abstract SimpleSelectorKind Kind { get; }
 
     public abstract Specificity Specificity { get; }
 
@@ -297,8 +280,6 @@ public sealed class TypeSelector : SimpleSelector
 {
     internal TypeSelector(string name) => Name = name;
 
-    public override SimpleSelectorKind Kind => SimpleSelectorKind.Type;
-
     public string Name { get; }
 
     public override Specificity Specificity => new(0, 0, 1);
@@ -317,8 +298,6 @@ public sealed class UniversalSelector : SimpleSelector
     {
     }
 
-    public override SimpleSelectorKind Kind => SimpleSelectorKind.Universal;
-
     public override Specificity Specificity => Specificity.Zero;
 
     public override void WriteCss(StringBuilder sb) => sb.Append('*');
@@ -330,8 +309,6 @@ public sealed class UniversalSelector : SimpleSelector
 public sealed class IdSelector : SimpleSelector
 {
     internal IdSelector(string id) => Id = id;
-
-    public override SimpleSelectorKind Kind => SimpleSelectorKind.Id;
 
     public string Id { get; }
 
@@ -350,8 +327,6 @@ public sealed class IdSelector : SimpleSelector
 public sealed class ClassSelector : SimpleSelector
 {
     internal ClassSelector(string name) => Name = name;
-
-    public override SimpleSelectorKind Kind => SimpleSelectorKind.Class;
 
     public string Name { get; }
 
@@ -406,8 +381,6 @@ public sealed class AttributeSelector : SimpleSelector
         Value = value;
         CaseSensitivity = caseSensitivity;
     }
-
-    public override SimpleSelectorKind Kind => SimpleSelectorKind.Attribute;
 
     public string Name { get; }
 
@@ -544,8 +517,6 @@ public sealed class PseudoClassSelector : SimpleSelector
 {
     internal PseudoClassSelector(PseudoClass pseudoClass) => PseudoClass = pseudoClass;
 
-    public override SimpleSelectorKind Kind => SimpleSelectorKind.PseudoClass;
-
     public PseudoClass PseudoClass { get; }
 
     public override Specificity Specificity => new(0, 1, 0);
@@ -664,8 +635,6 @@ public sealed class NthSelector : SimpleSelector
         Of = of;
     }
 
-    public override SimpleSelectorKind Kind => SimpleSelectorKind.Nth;
-
     public NthKind NthKind { get; }
 
     public int A { get; }
@@ -759,8 +728,6 @@ public sealed class LogicalSelector : SimpleSelector
         Arguments = arguments;
     }
 
-    public override SimpleSelectorKind Kind => SimpleSelectorKind.Logical;
-
     public LogicalKind LogicalKind { get; }
 
     /// <summary>参数列表。<c>:is()</c> 与 <c>:where()</c> 是宽容列表，无效项已被丢弃（可能为空，此时不匹配任何元素）。</summary>
@@ -791,8 +758,6 @@ public sealed class LogicalSelector : SimpleSelector
 public sealed class NestingSelector : SimpleSelector
 {
     internal NestingSelector(SelectorList? parent) => Parent = parent;
-
-    public override SimpleSelectorKind Kind => SimpleSelectorKind.Nesting;
 
     /// <summary>绑定的父选择器列表；顶层为 null。</summary>
     public SelectorList? Parent { get; }
@@ -849,8 +814,6 @@ public sealed class PseudoElementSelector : SimpleSelector
         IsLegacySyntax = legacySyntax;
         VendorName = vendorName;
     }
-
-    public override SimpleSelectorKind Kind => SimpleSelectorKind.PseudoElement;
 
     public PseudoElementKind PseudoElement { get; }
 
@@ -930,8 +893,6 @@ public sealed class HasSelector : SimpleSelector
     }
 
     readonly Specificity _specificity;
-
-    public override SimpleSelectorKind Kind => SimpleSelectorKind.Logical;
 
     /// <summary>相对选择器列表；每项的第一个复合选择器是隐式的锚点（<see cref="ComplexSelector.HasImplicitNesting"/> 为真）。</summary>
     public SelectorList Arguments { get; }
@@ -1063,8 +1024,6 @@ public sealed class ScopeRootSelector : SimpleSelector
     {
     }
 
-    public override SimpleSelectorKind Kind => SimpleSelectorKind.Nesting;
-
     public override Specificity Specificity => Specificity.Zero;
 
     public override void WriteCss(StringBuilder sb) => sb.Append(":where(:scope)");
@@ -1081,8 +1040,6 @@ public sealed class HasAnchorSelector : SimpleSelector
     HasAnchorSelector()
     {
     }
-
-    public override SimpleSelectorKind Kind => SimpleSelectorKind.Nesting;
 
     public override Specificity Specificity => Specificity.Zero;
 
@@ -1105,8 +1062,6 @@ public sealed class DirSelector : SimpleSelector
 
     public StyleDirection Direction { get; }
 
-    public override SimpleSelectorKind Kind => SimpleSelectorKind.PseudoClass;
-
     public override Specificity Specificity => new(0, 1, 0);
 
     public override void WriteCss(StringBuilder sb) => sb.Append(Direction == StyleDirection.Rtl ? ":dir(rtl)" : ":dir(ltr)");
@@ -1120,8 +1075,6 @@ public sealed class LangSelector : SimpleSelector
     internal LangSelector(IReadOnlyList<string> ranges) => Ranges = ranges;
 
     public IReadOnlyList<string> Ranges { get; }
-
-    public override SimpleSelectorKind Kind => SimpleSelectorKind.PseudoClass;
 
     public override Specificity Specificity => new(0, 1, 0);
 
@@ -1177,8 +1130,6 @@ public sealed class HostFunctionSelector : SimpleSelector
     public bool IsContext { get; }
 
     public SelectorList Argument { get; }
-
-    public override SimpleSelectorKind Kind => SimpleSelectorKind.PseudoClass;
 
     public override Specificity Specificity => new Specificity(0, 1, 0) + Argument.MaxSpecificity;
 

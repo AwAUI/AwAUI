@@ -6,10 +6,12 @@ using System.Globalization;
 namespace AwAUI.UI;
 
 /// <summary>
-/// 界面描述对象（design/12）。<see cref="Component.Build"/> 每次返回新的描述树，协调器把它与上一次的结果比较后
+/// 界面描述对象封闭基类（design/12，C# 15）。<see cref="Component.Build"/> 每次返回新的描述树，协调器把它与上一次的结果比较后
 /// 把变化写到保留的 <see cref="Element"/> 树上。描述交给框架后不应再修改。
+/// 直接子类固定为 <see cref="Component"/>、<see cref="ElementNode"/>、<see cref="TextNode"/>、<see cref="Fragment"/> 与 <see cref="Portal"/>
+/// （其中 <see cref="Component"/> 与 <see cref="ElementNode"/> 仍保持开放供用户派生）。
 /// </summary>
-public abstract class Node
+public closed class Node
 {
     /// <summary>同级之间的身份。带 Key 的节点按「类型 + Key」匹配，否则按「类型 + 同类型中的序号」匹配。</summary>
     public object? Key { get; set; }

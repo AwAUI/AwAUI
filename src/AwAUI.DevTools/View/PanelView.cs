@@ -713,12 +713,12 @@ internal sealed class AttributesView : Component
         {
             var node = _m.Selected;
             content.Add(new UIText { Class = "dt-section-title", Children = ["Attributes"] });
-            content.Add(Row(AttributeEditKind.Id, "id", node.ElementId ?? ""));
-            content.Add(Row(AttributeEditKind.Class, "class", node.Classes is { Length: > 0 } classes ? string.Join(" ", classes) : ""));
+            content.Add(Row(new IdAttributeEdit(), "id", node.ElementId ?? ""));
+            content.Add(Row(new ClassAttributeEdit(), "class", node.Classes is { Length: > 0 } classes ? string.Join(" ", classes) : ""));
             if (node.Attributes is { } attrs)
                 foreach (var kv in attrs)
-                    content.Add(Row(AttributeEditKind.Attribute, kv.Key, kv.Value));
-            if (_m.AttributeEditing is { Kind: AttributeEditKind.NewAttribute })
+                    content.Add(Row(new CustomAttributeEdit(kv.Key), kv.Key, kv.Value));
+            if (_m.AttributeEditing is NewAttributeEdit)
                 content.Add(new Div { Class = "dt-attr-row", Children = [new AttrEditBox(_m, "name=value") { Key = "new" }] });
             else
                 content.Add(new Div
@@ -737,13 +737,13 @@ internal sealed class AttributesView : Component
         };
     }
 
-    Node Row(AttributeEditKind kind, string name, string value)
+    Node Row(AttributeEditState target, string name, string value)
     {
-        bool editing = _m.AttributeEditing is { } edit && edit.Matches(kind, name);
+        bool editing = target.Equals(_m.AttributeEditing);
         Node shown;
         if (editing)
         {
-            shown = new AttrEditBox(_m, kind == AttributeEditKind.Attribute ? "value" : name) { Key = "edit" };
+            shown = new AttrEditBox(_m, target is CustomAttributeEdit ? "value" : name) { Key = "edit" };
         }
         else
         {
@@ -752,7 +752,7 @@ internal sealed class AttributesView : Component
                 Class = "dt-attr-value",
                 Children = [value.Length == 0 ? "\"\"" : TreeView.Clip(value, 160)],
             };
-            text.OnClick = _ => Begin(kind, name, value);
+            text.OnClick = _ => Begin(target, value);
             text.Attributes["data-attr-value"] = name;
             shown = text;
         }
@@ -777,13 +777,14 @@ internal sealed class AttributesView : Component
         return row;
     }
 
-    void Begin(AttributeEditKind kind, string name, string value)
+    void Begin(AttributeEditState target, string value)
     {
-        switch (kind)
+        switch (target)
         {
-            case AttributeEditKind.Id: _m.BeginIdEdit(); break;
-            case AttributeEditKind.Class: _m.BeginClassEdit(); break;
-            default: _m.BeginAttributeEdit(name, value); break;
+            case IdAttributeEdit: _m.BeginIdEdit(); break;
+            case ClassAttributeEdit: _m.BeginClassEdit(); break;
+            case CustomAttributeEdit custom: _m.BeginAttributeEdit(custom.Name, value); break;
+            case NewAttributeEdit: _m.BeginAddAttribute(); break;
         }
     }
 }

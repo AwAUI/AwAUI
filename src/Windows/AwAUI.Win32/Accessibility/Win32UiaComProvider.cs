@@ -109,27 +109,27 @@ internal abstract unsafe class Win32ComProvider
 internal static unsafe class Win32UiaVtables
 {
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int QueryInterfaceCallback(IntPtr self, ref Guid iid, out IntPtr interfacePointer);
+    delegate int QueryInterfaceCallback(IntPtr self, Guid* iid, IntPtr* interfacePointer);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate uint AddRefCallback(IntPtr self);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate uint ReleaseCallback(IntPtr self);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int GetIntCallback(IntPtr self, out int value);
+    delegate int GetIntCallback(IntPtr self, int* value);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int GetDoubleCallback(IntPtr self, out double value);
+    delegate int GetDoubleCallback(IntPtr self, double* value);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int GetStringCallback(IntPtr self, out IntPtr value);
+    delegate int GetStringCallback(IntPtr self, IntPtr* value);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int GetProviderCallback(IntPtr self, out IntPtr provider);
+    delegate int GetProviderCallback(IntPtr self, IntPtr* provider);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int GetPatternProviderCallback(IntPtr self, int patternId, out IntPtr provider);
+    delegate int GetPatternProviderCallback(IntPtr self, int patternId, IntPtr* provider);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate int GetPropertyValueCallback(IntPtr self, int propertyId, Win32UiaVariant* value);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int NavigateCallback(IntPtr self, int direction, out IntPtr provider);
+    delegate int NavigateCallback(IntPtr self, int direction, IntPtr* provider);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int GetSafeArrayCallback(IntPtr self, out IntPtr array);
+    delegate int GetSafeArrayCallback(IntPtr self, IntPtr* array);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate int GetRectCallback(IntPtr self, Win32UiaRect* rect);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -139,9 +139,9 @@ internal static unsafe class Win32UiaVtables
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate int SetDoubleCallback(IntPtr self, double value);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int GetItemCallback(IntPtr self, int row, int column, out IntPtr provider);
+    delegate int GetItemCallback(IntPtr self, int row, int column, IntPtr* provider);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int ElementFromPointCallback(IntPtr self, double x, double y, out IntPtr provider);
+    delegate int ElementFromPointCallback(IntPtr self, double x, double y, IntPtr* provider);
 
     // ------------------------------------------------------------ 静态委托（保持强引用）
     static readonly QueryInterfaceCallback s_queryInterface = QueryInterface;
@@ -290,135 +290,162 @@ internal static unsafe class Win32UiaVtables
         return node;
     }
 
-    // ------------------------------------------------------------ IUnknown
-    static int QueryInterface(IntPtr self, ref Guid iid, out IntPtr interfacePointer)
+    delegate int NodeOutPtrAction(Win32UiaNode node, out IntPtr value);
+    delegate int NodeOutIntAction(Win32UiaNode node, out int value);
+    delegate int NodeOutDoubleAction(Win32UiaNode node, out double value);
+
+    static int InvokeOutPtr(IntPtr self, IntPtr* output, NodeOutPtrAction action)
     {
-        interfacePointer = IntPtr.Zero;
+        if (output == null) return Win32UiaNative.E_POINTER;
+        *output = IntPtr.Zero;
+        if (self == IntPtr.Zero) return Win32UiaNative.E_INVALIDARG;
+        try { return action(Node(self), out *output); }
+        catch { *output = IntPtr.Zero; return Win32UiaNative.E_FAIL; }
+    }
+
+    static int InvokeOutInt(IntPtr self, int* output, int fallback, NodeOutIntAction action)
+    {
+        if (output == null) return Win32UiaNative.E_POINTER;
+        *output = fallback;
+        if (self == IntPtr.Zero) return Win32UiaNative.E_INVALIDARG;
+        try { return action(Node(self), out *output); }
+        catch { *output = fallback; return Win32UiaNative.E_FAIL; }
+    }
+
+    static int InvokeOutDouble(IntPtr self, double* output, NodeOutDoubleAction action)
+    {
+        if (output == null) return Win32UiaNative.E_POINTER;
+        *output = 0;
+        if (self == IntPtr.Zero) return Win32UiaNative.E_INVALIDARG;
+        try { return action(Node(self), out *output); }
+        catch { *output = 0; return Win32UiaNative.E_FAIL; }
+    }
+
+    static int InvokeNoArg(IntPtr self, Func<Win32UiaNode, int> action)
+    {
+        if (self == IntPtr.Zero) return Win32UiaNative.E_INVALIDARG;
+        try { return action(Node(self)); }
+        catch { return Win32UiaNative.E_FAIL; }
+    }
+
+    // ------------------------------------------------------------ IUnknown
+    static int QueryInterface(IntPtr self, Guid* iid, IntPtr* interfacePointer)
+    {
+        if (interfacePointer == null) return Win32UiaNative.E_POINTER;
+        *interfacePointer = IntPtr.Zero;
+        if (self == IntPtr.Zero || iid == null) return Win32UiaNative.E_INVALIDARG;
         try
         {
-            return Win32ComProvider.FromPointer(self).QueryInterfaceCore(ref iid, out interfacePointer);
+            return Win32ComProvider.FromPointer(self).QueryInterfaceCore(ref *iid, out *interfacePointer);
         }
-        catch { return Win32UiaNative.E_FAIL; }
+        catch { *interfacePointer = IntPtr.Zero; return Win32UiaNative.E_FAIL; }
     }
 
     static uint AddRef(IntPtr self)
     {
+        if (self == IntPtr.Zero) return 0;
         try { return Win32ComProvider.FromPointer(self).AddRefCore(); }
         catch { return 0; }
     }
 
     static uint Release(IntPtr self)
     {
+        if (self == IntPtr.Zero) return 0;
         try { return Win32ComProvider.FromPointer(self).ReleaseCore(); }
         catch { return 0; }
     }
 
     // ------------------------------------------------------------ IRawElementProviderSimple
-    static int GetProviderOptions(IntPtr self, out int value)
+    static int GetProviderOptions(IntPtr self, int* value)
     {
-        value = Win32UiaConstants.ProviderOptionsServerSide;
+        if (value == null) return Win32UiaNative.E_POINTER;
+        *value = Win32UiaConstants.ProviderOptionsServerSide;
         return Win32UiaNative.S_OK;
     }
 
-    static int GetHostRawElementProvider(IntPtr self, out IntPtr provider)
-    {
-        provider = IntPtr.Zero;
-        try { return Node(self).GetHostRawElementProvider(out provider); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetHostRawElementProvider(IntPtr self, IntPtr* provider) =>
+        InvokeOutPtr(self, provider, static (Win32UiaNode n, out IntPtr p) => n.GetHostRawElementProvider(out p));
 
-    static int GetPatternProvider(IntPtr self, int patternId, out IntPtr provider)
+    static int GetPatternProvider(IntPtr self, int patternId, IntPtr* provider)
     {
-        provider = IntPtr.Zero;
-        try { return Node(self).GetPatternProvider(patternId, out provider); }
-        catch { return Win32UiaNative.E_FAIL; }
+        if (provider == null) return Win32UiaNative.E_POINTER;
+        *provider = IntPtr.Zero;
+        if (self == IntPtr.Zero) return Win32UiaNative.E_INVALIDARG;
+        try { return Node(self).GetPatternProvider(patternId, out *provider); }
+        catch { *provider = IntPtr.Zero; return Win32UiaNative.E_FAIL; }
     }
 
     static int GetPropertyValue(IntPtr self, int propertyId, Win32UiaVariant* value)
     {
+        if (value == null) return Win32UiaNative.E_POINTER;
+        *value = default;
+        if (self == IntPtr.Zero) return Win32UiaNative.E_INVALIDARG;
         try { return Node(self).GetPropertyValue(propertyId, value); }
-        catch { if (value != null) *value = default; return Win32UiaNative.E_FAIL; }
+        catch { *value = default; return Win32UiaNative.E_FAIL; }
     }
 
     // ------------------------------------------------------------ IRawElementProviderFragment
-    static int Navigate(IntPtr self, int direction, out IntPtr provider)
+    static int Navigate(IntPtr self, int direction, IntPtr* provider)
     {
-        provider = IntPtr.Zero;
-        try { return Node(self).Navigate(direction, out provider); }
-        catch { return Win32UiaNative.E_FAIL; }
+        if (provider == null) return Win32UiaNative.E_POINTER;
+        *provider = IntPtr.Zero;
+        if (self == IntPtr.Zero) return Win32UiaNative.E_INVALIDARG;
+        try { return Node(self).Navigate(direction, out *provider); }
+        catch { *provider = IntPtr.Zero; return Win32UiaNative.E_FAIL; }
     }
 
-    static int GetRuntimeId(IntPtr self, out IntPtr array)
-    {
-        array = IntPtr.Zero;
-        try { return Node(self).GetRuntimeId(out array); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetRuntimeId(IntPtr self, IntPtr* array) =>
+        InvokeOutPtr(self, array, static (Win32UiaNode n, out IntPtr a) => n.GetRuntimeId(out a));
 
     static int GetBoundingRectangle(IntPtr self, Win32UiaRect* rect)
     {
+        if (rect == null) return Win32UiaNative.E_POINTER;
+        if (self == IntPtr.Zero) return Win32UiaNative.E_INVALIDARG;
         try { return Node(self).GetBoundingRectangle(rect); }
         catch { return Win32UiaNative.E_FAIL; }
     }
 
-    static int GetEmbeddedFragmentRoots(IntPtr self, out IntPtr array)
+    static int GetEmbeddedFragmentRoots(IntPtr self, IntPtr* array)
     {
-        array = IntPtr.Zero;
+        if (array == null) return Win32UiaNative.E_POINTER;
+        *array = IntPtr.Zero;
         return Win32UiaNative.S_OK;
     }
 
-    static int SetFocus(IntPtr self)
-    {
-        try { return Node(self).SetFocus(); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int SetFocus(IntPtr self) =>
+        InvokeNoArg(self, static n => n.SetFocus());
 
-    static int GetFragmentRoot(IntPtr self, out IntPtr provider)
-    {
-        provider = IntPtr.Zero;
-        try { return Node(self).GetFragmentRoot(out provider); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetFragmentRoot(IntPtr self, IntPtr* provider) =>
+        InvokeOutPtr(self, provider, static (Win32UiaNode n, out IntPtr p) => n.GetFragmentRoot(out p));
 
     // ------------------------------------------------------------ IRawElementProviderFragmentRoot
-    static int ElementProviderFromPoint(IntPtr self, double x, double y, out IntPtr provider)
+    static int ElementProviderFromPoint(IntPtr self, double x, double y, IntPtr* provider)
     {
-        provider = IntPtr.Zero;
-        try { return Node(self).ElementProviderFromPoint(x, y, out provider); }
-        catch { return Win32UiaNative.E_FAIL; }
+        if (provider == null) return Win32UiaNative.E_POINTER;
+        *provider = IntPtr.Zero;
+        if (self == IntPtr.Zero) return Win32UiaNative.E_INVALIDARG;
+        try { return Node(self).ElementProviderFromPoint(x, y, out *provider); }
+        catch { *provider = IntPtr.Zero; return Win32UiaNative.E_FAIL; }
     }
 
-    static int GetFocus(IntPtr self, out IntPtr provider)
-    {
-        provider = IntPtr.Zero;
-        try { return Node(self).GetFocus(out provider); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetFocus(IntPtr self, IntPtr* provider) =>
+        InvokeOutPtr(self, provider, static (Win32UiaNode n, out IntPtr p) => n.GetFocus(out p));
 
     // ------------------------------------------------------------ IInvokeProvider
-    static int Invoke(IntPtr self)
-    {
-        try { return Node(self).Invoke(); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int Invoke(IntPtr self) =>
+        InvokeNoArg(self, static n => n.Invoke());
 
     // ------------------------------------------------------------ IToggleProvider
-    static int Toggle(IntPtr self)
-    {
-        try { return Node(self).Toggle(); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int Toggle(IntPtr self) =>
+        InvokeNoArg(self, static n => n.Toggle());
 
-    static int GetToggleState(IntPtr self, out int value)
-    {
-        value = 0;
-        try { return Node(self).GetToggleState(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetToggleState(IntPtr self, int* value) =>
+        InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetToggleState(out v));
 
     // ------------------------------------------------------------ IValueProvider
     static int SetValueString(IntPtr self, char* value)
     {
+        if (self == IntPtr.Zero) return Win32UiaNative.E_INVALIDARG;
         try
         {
             string text = value == null ? "" : Marshal.PtrToStringUni((IntPtr)value) ?? "";
@@ -427,199 +454,105 @@ internal static unsafe class Win32UiaVtables
         catch { return Win32UiaNative.E_FAIL; }
     }
 
-    static int GetValueString(IntPtr self, out IntPtr value)
-    {
-        value = IntPtr.Zero;
-        try { return Node(self).GetValue(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetValueString(IntPtr self, IntPtr* value) =>
+        InvokeOutPtr(self, value, static (Win32UiaNode n, out IntPtr v) => n.GetValue(out v));
 
-    static int GetIsReadOnly(IntPtr self, out int value)
-    {
-        value = 0;
-        try { return Node(self).GetIsReadOnly(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetIsReadOnly(IntPtr self, int* value) =>
+        InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetIsReadOnly(out v));
 
     // ------------------------------------------------------------ IRangeValueProvider
     static int SetValueDouble(IntPtr self, double value)
     {
+        if (self == IntPtr.Zero) return Win32UiaNative.E_INVALIDARG;
         try { return Node(self).SetRangeValue(value); }
         catch { return Win32UiaNative.E_FAIL; }
     }
 
-    static int GetValueDouble(IntPtr self, out double value)
-    {
-        value = 0;
-        try { return Node(self).GetRangeValue(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetValueDouble(IntPtr self, double* value) =>
+        InvokeOutDouble(self, value, static (Win32UiaNode n, out double v) => n.GetRangeValue(out v));
 
-    static int GetMaximum(IntPtr self, out double value)
-    {
-        value = 0;
-        try { return Node(self).GetRangeMaximum(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetMaximum(IntPtr self, double* value) =>
+        InvokeOutDouble(self, value, static (Win32UiaNode n, out double v) => n.GetRangeMaximum(out v));
 
-    static int GetMinimum(IntPtr self, out double value)
-    {
-        value = 0;
-        try { return Node(self).GetRangeMinimum(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetMinimum(IntPtr self, double* value) =>
+        InvokeOutDouble(self, value, static (Win32UiaNode n, out double v) => n.GetRangeMinimum(out v));
 
-    static int GetLargeChange(IntPtr self, out double value)
-    {
-        value = 0;
-        try { return Node(self).GetRangeLargeChange(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetLargeChange(IntPtr self, double* value) =>
+        InvokeOutDouble(self, value, static (Win32UiaNode n, out double v) => n.GetRangeLargeChange(out v));
 
-    static int GetSmallChange(IntPtr self, out double value)
-    {
-        value = 0;
-        try { return Node(self).GetRangeSmallChange(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetSmallChange(IntPtr self, double* value) =>
+        InvokeOutDouble(self, value, static (Win32UiaNode n, out double v) => n.GetRangeSmallChange(out v));
 
     // ------------------------------------------------------------ IExpandCollapseProvider
-    static int Expand(IntPtr self)
-    {
-        try { return Node(self).Expand(); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int Expand(IntPtr self) =>
+        InvokeNoArg(self, static n => n.Expand());
 
-    static int Collapse(IntPtr self)
-    {
-        try { return Node(self).Collapse(); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int Collapse(IntPtr self) =>
+        InvokeNoArg(self, static n => n.Collapse());
 
-    static int GetExpandCollapseState(IntPtr self, out int value)
-    {
-        value = Win32UiaConstants.ExpandCollapseStateLeafNode;
-        try { return Node(self).GetExpandCollapseState(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetExpandCollapseState(IntPtr self, int* value) =>
+        InvokeOutInt(self, value, Win32UiaConstants.ExpandCollapseStateLeafNode,
+            static (Win32UiaNode n, out int v) => n.GetExpandCollapseState(out v));
 
     // ------------------------------------------------------------ ISelectionItemProvider
-    static int Select(IntPtr self)
-    {
-        try { return Node(self).Select(); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int Select(IntPtr self) =>
+        InvokeNoArg(self, static n => n.Select());
 
-    static int AddToSelection(IntPtr self)
-    {
-        try { return Node(self).AddToSelection(); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int AddToSelection(IntPtr self) =>
+        InvokeNoArg(self, static n => n.AddToSelection());
 
-    static int RemoveFromSelection(IntPtr self)
-    {
-        try { return Node(self).RemoveFromSelection(); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int RemoveFromSelection(IntPtr self) =>
+        InvokeNoArg(self, static n => n.RemoveFromSelection());
 
-    static int GetIsSelected(IntPtr self, out int value)
-    {
-        value = 0;
-        try { return Node(self).GetIsSelected(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetIsSelected(IntPtr self, int* value) =>
+        InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetIsSelected(out v));
 
-    static int GetSelectionContainer(IntPtr self, out IntPtr provider)
-    {
-        provider = IntPtr.Zero;
-        try { return Node(self).GetSelectionContainer(out provider); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetSelectionContainer(IntPtr self, IntPtr* provider) =>
+        InvokeOutPtr(self, provider, static (Win32UiaNode n, out IntPtr p) => n.GetSelectionContainer(out p));
 
     // ------------------------------------------------------------ ISelectionProvider
-    static int GetSelectionArray(IntPtr self, out IntPtr array)
-    {
-        array = IntPtr.Zero;
-        try { return Node(self).GetSelectionArray(out array); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetSelectionArray(IntPtr self, IntPtr* array) =>
+        InvokeOutPtr(self, array, static (Win32UiaNode n, out IntPtr a) => n.GetSelectionArray(out a));
 
-    static int GetCanSelectMultiple(IntPtr self, out int value)
-    {
-        value = 0;
-        try { return Node(self).GetCanSelectMultiple(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetCanSelectMultiple(IntPtr self, int* value) =>
+        InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetCanSelectMultiple(out v));
 
-    static int GetIsSelectionRequired(IntPtr self, out int value)
-    {
-        value = 0;
-        try { return Node(self).GetIsSelectionRequired(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetIsSelectionRequired(IntPtr self, int* value) =>
+        InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetIsSelectionRequired(out v));
 
     // ------------------------------------------------------------ IGridProvider
-    static int GridGetItem(IntPtr self, int row, int column, out IntPtr provider)
+    static int GridGetItem(IntPtr self, int row, int column, IntPtr* provider)
     {
-        provider = IntPtr.Zero;
-        try { return Node(self).GridGetItem(row, column, out provider); }
-        catch { return Win32UiaNative.E_FAIL; }
+        if (provider == null) return Win32UiaNative.E_POINTER;
+        *provider = IntPtr.Zero;
+        if (self == IntPtr.Zero) return Win32UiaNative.E_INVALIDARG;
+        try { return Node(self).GridGetItem(row, column, out *provider); }
+        catch { *provider = IntPtr.Zero; return Win32UiaNative.E_FAIL; }
     }
 
-    static int GetRowCount(IntPtr self, out int value)
-    {
-        value = 0;
-        try { return Node(self).GetRowCount(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetRowCount(IntPtr self, int* value) =>
+        InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetRowCount(out v));
 
-    static int GetColumnCount(IntPtr self, out int value)
-    {
-        value = 0;
-        try { return Node(self).GetColumnCount(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetColumnCount(IntPtr self, int* value) =>
+        InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetColumnCount(out v));
 
     // ------------------------------------------------------------ IGridItemProvider
-    static int GetGridRow(IntPtr self, out int value)
-    {
-        value = 0;
-        try { return Node(self).GetGridRow(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetGridRow(IntPtr self, int* value) =>
+        InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetGridRow(out v));
 
-    static int GetGridColumn(IntPtr self, out int value)
-    {
-        value = 0;
-        try { return Node(self).GetGridColumn(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetGridColumn(IntPtr self, int* value) =>
+        InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetGridColumn(out v));
 
-    static int GetGridRowSpan(IntPtr self, out int value)
-    {
-        value = 1;
-        try { return Node(self).GetGridRowSpan(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetGridRowSpan(IntPtr self, int* value) =>
+        InvokeOutInt(self, value, 1, static (Win32UiaNode n, out int v) => n.GetGridRowSpan(out v));
 
-    static int GetGridColumnSpan(IntPtr self, out int value)
-    {
-        value = 1;
-        try { return Node(self).GetGridColumnSpan(out value); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetGridColumnSpan(IntPtr self, int* value) =>
+        InvokeOutInt(self, value, 1, static (Win32UiaNode n, out int v) => n.GetGridColumnSpan(out v));
 
-    static int GetContainingGrid(IntPtr self, out IntPtr provider)
-    {
-        provider = IntPtr.Zero;
-        try { return Node(self).GetContainingGrid(out provider); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int GetContainingGrid(IntPtr self, IntPtr* provider) =>
+        InvokeOutPtr(self, provider, static (Win32UiaNode n, out IntPtr p) => n.GetContainingGrid(out p));
 
     // ------------------------------------------------------------ IScrollItemProvider
-    static int ScrollIntoViewAction(IntPtr self)
-    {
-        try { return Node(self).ScrollIntoViewAction(); }
-        catch { return Win32UiaNative.E_FAIL; }
-    }
+    static int ScrollIntoViewAction(IntPtr self) =>
+        InvokeNoArg(self, static n => n.ScrollIntoViewAction());
 }

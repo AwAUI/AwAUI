@@ -1139,6 +1139,7 @@ public sealed partial class LayoutEngine
                 else if (wd.Kind == DimensionKind.Percent && wd.Value > 0) g.ColPct[i] = wd.Value;
             }
         }
+        nextCell:
         for (int k = 0; k < g.CellCount; k++)
         {
             ref var c = ref g.Cells[k];
@@ -1152,10 +1153,8 @@ public sealed partial class LayoutEngine
             float pct = s.Width.Kind == DimensionKind.Percent && s.Width.Value > 0 ? s.Width.Value : 0;
             if (!IsDef(sz.Width) && pct <= 0) continue;
             int c0 = c.Col, c1 = c.Col + c.ColSpan;
-            bool unset = true;
             for (int i = c0; i < c1; i++)
-                if (IsDef(g.ColSpec[i]) || g.ColPct[i] > 0) unset = false;
-            if (!unset) continue;
+                if (IsDef(g.ColSpec[i]) || g.ColPct[i] > 0) continue nextCell;
             for (int i = c0; i < c1; i++)
             {
                 if (IsDef(sz.Width)) g.ColSpec[i] = Math.Max(0, (sz.Width - (c.ColSpan - 1) * hs) / c.ColSpan);

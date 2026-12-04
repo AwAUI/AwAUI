@@ -18,7 +18,7 @@ public static class SyntaxPrinter
 
     static void Write(StringBuilder sb, SyntaxNode node, int indent, bool spans, bool structural)
     {
-        sb.Append(' ', indent * 2).Append(node.Kind);
+        sb.Append(' ', indent * 2).Append(node.KindName);
         switch (node)
         {
             case DirectiveSyntax d:

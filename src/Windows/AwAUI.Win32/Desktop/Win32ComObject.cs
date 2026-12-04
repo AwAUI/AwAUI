@@ -7,7 +7,7 @@ namespace AwAUI.Win32;
 // 引用计数与 { vtable, GCHandle } 接口块；回调经 GCHandle 取回托管对象，与 Accessibility/Win32UiaComProvider.cs 同一模式。
 
 /// <summary>手写 COM 对象的基类：接口块、引用计数与 QueryInterface。</summary>
-internal abstract unsafe class Win32ComObject
+internal closed unsafe class Win32ComObject
 {
     static readonly Guid s_iunknown = new("00000000-0000-0000-C000-000000000046");
 

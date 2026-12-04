@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Text;
 
@@ -70,41 +71,83 @@ public enum TextTransform : byte
     Capitalize,
 }
 
+/// <summary>行高为 <c>normal</c> 的变体标记。</summary>
+public readonly struct NormalLineHeight;
+
+/// <summary>行高为字号倍数的变体。</summary>
+public readonly record struct MultipleLineHeight(float Factor);
+
+/// <summary>行高为绝对逻辑像素的变体。</summary>
+public readonly record struct PixelLineHeight(float Pixels);
+
 /// <summary>
-/// 行高（CSS <c>line-height</c>）：<see cref="Normal"/> 取字体度量（上升 + 下降 + 行间距），
-/// 数值倍数相对字号，像素为绝对值。非有限或负的取值按 <see cref="Normal"/> 处理；求出的行高不超过 1,000,000 逻辑像素。
+/// 行高（CSS <c>line-height</c>，零装箱自定义 C# 15 Union）：<see cref="NormalLineHeight"/> 取字体度量，
+/// <see cref="MultipleLineHeight"/> 为相对字号倍数，<see cref="PixelLineHeight"/> 为绝对像素。
+/// 非有限或负的取值按 <see cref="Normal"/> 处理；求出的行高不超过 1,000,000 逻辑像素。
 /// </summary>
+[Union]
 public readonly struct LineHeight : IEquatable<LineHeight>
 {
-    const byte KindNormal = 0, KindMultiple = 1, KindPixels = 2;
-    readonly byte _kind;
+    const byte TagNormal = 0, TagMultiple = 1, TagPixels = 2;
+    readonly byte _tag;
+    readonly float _amount;
 
-    LineHeight(byte kind, float value)
+    public LineHeight(NormalLineHeight _) { _tag = TagNormal; _amount = 0; }
+    public LineHeight(MultipleLineHeight multiple) : this(TagMultiple, multiple.Factor) { }
+    public LineHeight(PixelLineHeight pixels) : this(TagPixels, pixels.Pixels) { }
+
+    LineHeight(byte tag, float value)
     {
         if (!(value >= 0) || float.IsInfinity(value))
         {
-            kind = KindNormal;
+            tag = TagNormal;
             value = 0;
         }
-        _kind = kind;
-        Value = value;
+        _tag = tag;
+        _amount = value;
     }
 
     /// <summary><c>line-height: normal</c>。</summary>
     public static LineHeight Normal => default;
 
     /// <summary>无单位数值：字号的倍数。</summary>
-    public static LineHeight Multiple(float factor) => new(KindMultiple, factor);
+    public static LineHeight Multiple(float factor) => new(new MultipleLineHeight(factor));
 
     /// <summary>绝对长度（逻辑像素）。</summary>
-    public static LineHeight Pixels(float pixels) => new(KindPixels, pixels);
+    public static LineHeight Pixels(float pixels) => new(new PixelLineHeight(pixels));
 
-    public bool IsNormal => _kind == KindNormal;
-    public bool IsMultiple => _kind == KindMultiple;
-    public bool IsPixels => _kind == KindPixels;
+    public bool HasValue => true;
 
-    /// <summary>倍数或像素值（<see cref="Normal"/> 时为 0）。</summary>
-    public float Value { get; }
+    public object? Value => _tag switch
+    {
+        TagMultiple => new MultipleLineHeight(_amount),
+        TagPixels => new PixelLineHeight(_amount),
+        _ => default(NormalLineHeight),
+    };
+
+    public bool TryGetValue(out NormalLineHeight value)
+    {
+        value = default;
+        return _tag == TagNormal;
+    }
+
+    public bool TryGetValue(out MultipleLineHeight value)
+    {
+        if (_tag == TagMultiple) { value = new MultipleLineHeight(_amount); return true; }
+        value = default;
+        return false;
+    }
+
+    public bool TryGetValue(out PixelLineHeight value)
+    {
+        if (_tag == TagPixels) { value = new PixelLineHeight(_amount); return true; }
+        value = default;
+        return false;
+    }
+
+    public bool IsNormal => _tag == TagNormal;
+    public bool IsMultiple => _tag == TagMultiple;
+    public bool IsPixels => _tag == TagPixels;
 
     /// <summary>求出的行高上限（逻辑像素）：更大的取值只会让行的坐标溢出为无穷大。</summary>
     internal const float MaxResolved = TextStyle.MaxFontSize * 10;
@@ -112,26 +155,26 @@ public readonly struct LineHeight : IEquatable<LineHeight>
     /// <summary>求出行高：<paramref name="normal"/> 是字体度量给出的默认行高。结果限制在 [0, <see cref="MaxResolved"/>]。</summary>
     internal float Resolve(float fontSize, float normal)
     {
-        float v = _kind switch
+        float v = this switch
         {
-            KindMultiple => Value * fontSize,
-            KindPixels => Value,
-            _ => normal,
+            MultipleLineHeight m => m.Factor * fontSize,
+            PixelLineHeight p => p.Pixels,
+            NormalLineHeight => normal,
         };
         return v > MaxResolved ? MaxResolved : v;
     }
 
-    public bool Equals(LineHeight other) => _kind == other._kind && Value.Equals(other.Value);
+    public bool Equals(LineHeight other) => _tag == other._tag && _amount.Equals(other._amount);
     public override bool Equals(object? obj) => obj is LineHeight l && Equals(l);
-    public override int GetHashCode() => HashCodeCompat.Combine(_kind, Value.GetHashCode());
+    public override int GetHashCode() => HashCodeCompat.Combine(_tag, _amount.GetHashCode());
     public static bool operator ==(LineHeight a, LineHeight b) => a.Equals(b);
     public static bool operator !=(LineHeight a, LineHeight b) => !a.Equals(b);
 
-    public override string ToString() => _kind switch
+    public override string ToString() => this switch
     {
-        KindMultiple => Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
-        KindPixels => Value.ToString(System.Globalization.CultureInfo.InvariantCulture) + "px",
-        _ => "normal",
+        MultipleLineHeight m => m.Factor.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        PixelLineHeight p => p.Pixels.ToString(System.Globalization.CultureInfo.InvariantCulture) + "px",
+        NormalLineHeight => "normal",
     };
 }
 

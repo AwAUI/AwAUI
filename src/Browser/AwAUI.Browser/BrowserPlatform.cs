@@ -81,14 +81,14 @@ public sealed class BrowserPlatform : PlatformBackend
         int handle = _nextHandle++;
         int flags = (options.PreventContextMenu ? 1 : 0) | (options.UseCoalescedEvents ? 2 : 0) | (options.PauseWhenOffscreen ? 4 : 0)
                     | (options.WebGL ? 8 : 0);
-        var initial = AttachResult.Parse(BrowserInterop.AttachCanvas(handle, canvasId, options.Transparent, flags), options.Transparent);
-        switch (initial.Status)
+        var attached = AttachResult.Parse(BrowserInterop.AttachCanvas(handle, canvasId, options.Transparent, flags), options.Transparent) switch
         {
-            case AttachStatus.NotFound: throw new ArgumentException($"No <canvas> element with id '{canvasId}'.", nameof(canvasId));
-            case AttachStatus.AlreadyAttached: throw new InvalidOperationException($"The <canvas> '{canvasId}' is already attached to a window.");
-            case AttachStatus.NoContext: throw new InvalidOperationException($"Cannot get a 2D context for <canvas> '{canvasId}' (it already has another context type).");
-        }
-        var window = new BrowserWindow(this, handle, canvasId, options, initial);
+            AttachedCanvas c => c,
+            AttachNotFound => throw new ArgumentException($"No <canvas> element with id '{canvasId}'.", nameof(canvasId)),
+            AttachAlreadyAttached => throw new InvalidOperationException($"The <canvas> '{canvasId}' is already attached to a window."),
+            AttachNoContext => throw new InvalidOperationException($"Cannot get a 2D context for <canvas> '{canvasId}' (it already has another context type)."),
+        };
+        var window = new BrowserWindow(this, handle, canvasId, options, attached);
         _windows.Add(handle, window);
         return window;
     }

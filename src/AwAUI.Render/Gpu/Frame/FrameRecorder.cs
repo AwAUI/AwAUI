@@ -81,7 +81,7 @@ internal sealed partial class FrameRecorder
     long _workBudget;
     long _instancePixels;
     bool _budgetReported;
-    FrameOp? _dstOp;
+    DrawFrameOp? _dstOp;
 
     public FrameRecorder(MaskAtlas atlas, GradientLuts luts, GlyphCache glyphCache, PathMaskCache pathCache, Action<string>? degraded)
     {
@@ -197,7 +197,7 @@ internal sealed partial class FrameRecorder
                 Kinds = new QuadKinds { Shape = QuadShape.Rect },
             };
             int index = graph.Add(q);
-            _target.Ops.Add(new FrameOp { Kind = FrameOpKind.Draw, First = index, Count = 1, Blend = GpuBlendState.Replace });
+            _target.Ops.Add(new DrawFrameOp { First = index, Count = 1, Blend = GpuBlendState.Replace });
         }
         if (!area.IsEmpty) Replay(list);
         while (_layers.Count > 0) PopLayer();
@@ -615,10 +615,6 @@ internal sealed partial class FrameRecorder
                 q.Kinds.Paint = QuadPaint.Conic | spread;
                 break;
             }
-            default:
-                q.Paint0 = new Vector4(0, 0, 1, row);
-                q.Kinds.Paint = QuadPaint.Linear;
-                break;
         }
     }
 
@@ -648,41 +644,41 @@ internal sealed partial class FrameRecorder
 
         if (!readsDst)
         {
-            if (last is { Kind: FrameOpKind.Draw, CopyOp: null, Blend: GpuBlendState.PremultipliedOver }
-                && last.First + last.Count == index
-                && CoverageSource.Compatible(last.Coverage, coverage) && LutSource.Compatible(last.Lut, lut) && Compatible(last.Clip, clipKey))
+            if (last is DrawFrameOp { CopyOp: null, Blend: GpuBlendState.PremultipliedOver } drawLast
+                && drawLast.First + drawLast.Count == index
+                && CoverageSource.Compatible(drawLast.Coverage, coverage) && LutSource.Compatible(drawLast.Lut, lut) && Compatible(drawLast.Clip, clipKey))
             {
-                last.Count++;
-                if (last.Coverage.IsEmpty) last.Coverage = coverage;
-                if (last.Lut.IsEmpty) last.Lut = lut;
-                last.Clip ??= clipKey;
+                drawLast.Count++;
+                if (drawLast.Coverage.IsEmpty) drawLast.Coverage = coverage;
+                if (drawLast.Lut.IsEmpty) drawLast.Lut = lut;
+                drawLast.Clip ??= clipKey;
                 return;
             }
-            ops.Add(new FrameOp
+            ops.Add(new DrawFrameOp
             {
-                Kind = FrameOpKind.Draw, First = index, Count = 1, Coverage = coverage, Lut = lut, Clip = clipKey,
+                First = index, Count = 1, Coverage = coverage, Lut = lut, Clip = clipKey,
                 Blend = GpuBlendState.PremultipliedOver,
             });
             return;
         }
 
-        if (last is not null && last == _dstOp && last.First + last.Count == index
-            && CoverageSource.Compatible(last.Coverage, coverage) && LutSource.Compatible(last.Lut, lut) && Compatible(last.Clip, clipKey)
+        if (last is DrawFrameOp dstDraw && ReferenceEquals(dstDraw, _dstOp) && dstDraw.First + dstDraw.Count == index
+            && CoverageSource.Compatible(dstDraw.Coverage, coverage) && LutSource.Compatible(dstDraw.Lut, lut) && Compatible(dstDraw.Clip, clipKey)
             && _dstRects.Count < MaxDstGroup && !OverlapsGroup(bounds))
         {
-            last.Count++;
-            if (last.Coverage.IsEmpty) last.Coverage = coverage;
-            if (last.Lut.IsEmpty) last.Lut = lut;
-            last.Clip ??= clipKey;
-            last.CopyOp!.CopyRect = last.CopyOp.CopyRect.Union(bounds);
+            dstDraw.Count++;
+            if (dstDraw.Coverage.IsEmpty) dstDraw.Coverage = coverage;
+            if (dstDraw.Lut.IsEmpty) dstDraw.Lut = lut;
+            dstDraw.Clip ??= clipKey;
+            dstDraw.CopyOp!.CopyRect = dstDraw.CopyOp.CopyRect.Union(bounds);
             _dstRects.Add(bounds);
             return;
         }
-        var copy = new FrameOp { Kind = FrameOpKind.DstCopy, CopyRect = bounds };
+        var copy = new DstCopyFrameOp { CopyRect = bounds };
         ops.Add(copy);
-        _dstOp = new FrameOp
+        _dstOp = new DrawFrameOp
         {
-            Kind = FrameOpKind.Draw, First = index, Count = 1, Coverage = coverage, Lut = lut, Clip = clipKey,
+            First = index, Count = 1, Coverage = coverage, Lut = lut, Clip = clipKey,
             Blend = GpuBlendState.Replace, CopyOp = copy,
         };
         ops.Add(_dstOp);
@@ -780,7 +776,9 @@ internal sealed partial class FrameRecorder
             EmitRing(rect.Inflate(hw), rect.Inflate(-hw), default, default, paint, brush, aa);
             return;
         }
-        StrokePath(VectorPath.FromRect(rect), paint, brush, stroke, aa);
+        var path = VectorPath.FromRect(rect);
+        if (IsPositiveScaleTranslate(ctm) && TryStrokeHollowStrips(path, rect, default, default, paint, brush, stroke, aa)) return;
+        StrokePath(path, paint, brush, stroke, aa);
     }
 
     /// <summary>
@@ -802,7 +800,14 @@ internal sealed partial class FrameRecorder
             EmitRing(r.Inflate(hw), r.Inflate(-hw), outerR, outerR, paint, brush, aa);
             return;
         }
-        StrokePath(VectorPath.FromRoundRect(shape), paint, brush, stroke, aa);
+        var path = VectorPath.FromRoundRect(shape);
+        if (IsPositiveScaleTranslate(ctm))
+        {
+            var rx = new Vector4(shape.TopLeft.Width, shape.TopRight.Width, shape.BottomRight.Width, shape.BottomLeft.Width) * ctm.M11;
+            var ry = new Vector4(shape.TopLeft.Height, shape.TopRight.Height, shape.BottomRight.Height, shape.BottomLeft.Height) * ctm.M22;
+            if (TryStrokeHollowStrips(path, r, rx, ry, paint, brush, stroke, aa)) return;
+        }
+        StrokePath(path, paint, brush, stroke, aa);
     }
 
     static bool IsCircular(in RoundRect s, out bool hasSharpCorner)
@@ -824,14 +829,58 @@ internal sealed partial class FrameRecorder
         if (area.IsEmpty) return;
         var q = new GpuQuadInstance();
         if (!SetPaint(ref q, paint, brush, out var lut, out var mode)) return;
-        q.Bounds = Box(area);
         q.Shape = Box(devOuter);
         q.Texture = Box(devInner);
         q.RadiiX = radiiX * ctm.M11;
         q.RadiiY = radiiY * ctm.M22;
         q.Kinds.Shape = QuadShape.Ring;
         if (!aa) q.Kinds.Paint |= QuadPaint.Aliased;
+        if (mode == BlendMode.SrcOver)
+        {
+            float lw = devInner.Left - devOuter.Left, lh = devInner.Top - devOuter.Top;
+            var irx = Vector4.Max(q.RadiiX - new Vector4(lw), Vector4.Zero);
+            var iry = Vector4.Max(q.RadiiY - new Vector4(lh), Vector4.Zero);
+            if (TryEmitHollowStrips(ref q, area, devInner, irx, iry, lut, mode, clip)) return;
+        }
+        q.Bounds = Box(area);
         Emit(ref q, default, lut, mode, clip);
+    }
+
+    /// <summary>
+    /// 跳过保证覆盖率为 0 的矩形核心（圆环内部或外阴影被原盒完全盖住的区域），把实例拆成至多 4 条互不重叠的边缘条带。
+    /// 4 条带共享同一管线与纹理绑定，自动合入同一绘制调用，片元输出逐位相同。
+    /// </summary>
+    bool TryEmitHollowStrips(ref GpuQuadInstance q, PixelRect area, Rect coreRect, Vector4 coreRx, Vector4 coreRy,
+        LutSource lut, BlendMode mode, ClipInfo clip)
+    {
+        int holeL = (int)MathF.Ceiling(coreRect.Left + MathF.Max(coreRx.X, coreRx.W)) + 1;
+        int holeR = (int)MathF.Floor(coreRect.Right - MathF.Max(coreRx.Y, coreRx.Z)) - 1;
+        int holeT = (int)MathF.Ceiling(coreRect.Top + MathF.Max(coreRy.X, coreRy.Y)) + 1;
+        int holeB = (int)MathF.Floor(coreRect.Bottom - MathF.Max(coreRy.Z, coreRy.W)) - 1;
+        if (holeR <= holeL || holeB <= holeT) return false;
+        var hole = PixelRect.FromLTRB(holeL, holeT, holeR, holeB).Intersect(area);
+        if (hole.IsEmpty || (long)hole.Width * hole.Height < 4096) return false;
+        if (hole.Y > area.Y)
+        {
+            q.Bounds = Box(PixelRect.FromLTRB(area.X, area.Y, area.Right, hole.Y));
+            Emit(ref q, default, lut, mode, clip);
+        }
+        if (area.Bottom > hole.Bottom)
+        {
+            q.Bounds = Box(PixelRect.FromLTRB(area.X, hole.Bottom, area.Right, area.Bottom));
+            Emit(ref q, default, lut, mode, clip);
+        }
+        if (hole.X > area.X)
+        {
+            q.Bounds = Box(PixelRect.FromLTRB(area.X, hole.Y, hole.X, hole.Bottom));
+            Emit(ref q, default, lut, mode, clip);
+        }
+        if (area.Right > hole.Right)
+        {
+            q.Bounds = Box(PixelRect.FromLTRB(hole.Right, hole.Y, area.Right, hole.Bottom));
+            Emit(ref q, default, lut, mode, clip);
+        }
+        return true;
     }
 
     void FillPath(VectorPath path, in PaintData paint, object? brush, bool aa)
@@ -846,6 +895,60 @@ internal sealed partial class FrameRecorder
         if (!SetPaint(ref q, paint, brush, out var lut, out var mode)) return;
 
         if (PathMask(path, null, ctm, area, aa, out var slot)) EmitMask(q, slot, area.X, area.Y, area, lut, mode);
+    }
+
+    /// <summary>
+    /// 跳过虚线/点线矩形或圆角矩形描边保证为空的内部核心，按至多 4 条薄边缘条带光栅化，并将超过图集页尺寸的细长条带
+    /// 切分为不超过 <see cref="MaskAtlas.PageSize"/> 的块：避免大虚线框退回每帧分配销毁的临时专用页，使其 100% 驻留常规图集并跨帧命中缓存。
+    /// </summary>
+    bool TryStrokeHollowStrips(VectorPath path, Rect localRect, Vector4 radiiX, Vector4 radiiY, in PaintData paint, object? brush, Stroke stroke, bool aa)
+    {
+        var clip = _state.Clip;
+        if (clip.IsEmpty) return true;
+        var ctm = _state.Ctm;
+        if (ctm.MaxScale() <= 0) return true;
+        var area = PixelRect.RoundOut(localRect.Inflate(stroke.Outset).TransformBounds(ctm)).Intersect(clip.Bounds);
+        if (area.IsEmpty) return true;
+
+        var dev = localRect.TransformBounds(ctm);
+        float outX = stroke.Outset * ctm.M11;
+        float outY = stroke.Outset * ctm.M22;
+        int holeL = (int)MathF.Ceiling(dev.Left + MathF.Max(radiiX.X, radiiX.W) + outX) + 1;
+        int holeR = (int)MathF.Floor(dev.Right - MathF.Max(radiiX.Y, radiiX.Z) - outX) - 1;
+        int holeT = (int)MathF.Ceiling(dev.Top + MathF.Max(radiiY.X, radiiY.Y) + outY) + 1;
+        int holeB = (int)MathF.Floor(dev.Bottom - MathF.Max(radiiY.Z, radiiY.W) - outY) - 1;
+        if (holeR <= holeL || holeB <= holeT) return false;
+        var hole = PixelRect.FromLTRB(holeL, holeT, holeR, holeB).Intersect(area);
+        if (hole.IsEmpty || (long)hole.Width * hole.Height < 16384) return false;
+
+        var q = new GpuQuadInstance();
+        if (!SetPaint(ref q, paint, brush, out var lut, out var mode)) return true;
+
+        if (hole.Y > area.Y)
+            EmitTiledPathMask(q, path, stroke, ctm, PixelRect.FromLTRB(area.X, area.Y, area.Right, hole.Y), aa, lut, mode);
+        if (area.Bottom > hole.Bottom)
+            EmitTiledPathMask(q, path, stroke, ctm, PixelRect.FromLTRB(area.X, hole.Bottom, area.Right, area.Bottom), aa, lut, mode);
+        if (hole.X > area.X)
+            EmitTiledPathMask(q, path, stroke, ctm, PixelRect.FromLTRB(area.X, hole.Y, hole.X, hole.Bottom), aa, lut, mode);
+        if (area.Right > hole.Right)
+            EmitTiledPathMask(q, path, stroke, ctm, PixelRect.FromLTRB(hole.Right, hole.Y, area.Right, hole.Bottom), aa, lut, mode);
+        return true;
+    }
+
+    void EmitTiledPathMask(GpuQuadInstance q, VectorPath path, Stroke stroke, in Matrix3x2 ctm, PixelRect strip, bool aa, LutSource lut, BlendMode mode)
+    {
+        int max = _atlas.PageSize;
+        for (int y = strip.Y; y < strip.Bottom; y += max)
+        {
+            int h = Math.Min(max, strip.Bottom - y);
+            for (int x = strip.X; x < strip.Right; x += max)
+            {
+                int w = Math.Min(max, strip.Right - x);
+                var tile = new PixelRect(x, y, w, h);
+                if (PathMask(path, stroke, ctm, tile, aa, out var slot))
+                    EmitMask(q, slot, tile.X, tile.Y, tile, lut, mode);
+            }
+        }
     }
 
     void StrokePath(VectorPath path, in PaintData paint, object? brush, Stroke stroke, bool aa)
@@ -865,30 +968,44 @@ internal sealed partial class FrameRecorder
     /// <summary>路径（或其描边）在 <paramref name="area"/> 内的 A8 覆盖率：先查跨帧缓存，未命中时用与软件后端相同的光栅器生成。</summary>
     bool PathMask(VectorPath path, Stroke? stroke, in Matrix3x2 ctm, PixelRect area, bool aa, out AtlasSlot slot)
     {
+        // 提取整数设备像素平移：滚动或平移同一路径时只改变整数平移量，归一化到 [0, 1) 子像素偏移后可跨帧 100% 命中缓存
+        int tx = 0, ty = 0;
+        var normCtm = ctm;
+        var normArea = area;
+        if (MathF.Abs(ctm.M31) < 1e7f && MathF.Abs(ctm.M32) < 1e7f)
+        {
+            tx = (int)MathF.Floor(ctm.M31);
+            ty = (int)MathF.Floor(ctm.M32);
+            if (tx != 0 || ty != 0)
+            {
+                normCtm = new Matrix3x2(ctm.M11, ctm.M12, ctm.M21, ctm.M22, ctm.M31 - tx, ctm.M32 - ty);
+                normArea = new PixelRect(area.X - tx, area.Y - ty, area.Width, area.Height);
+            }
+        }
         bool cacheable = PathMaskKey.IsCacheable(path);
-        var key = cacheable ? new PathMaskKey(path, stroke, ctm, area, aa) : default;
+        var key = cacheable ? new PathMaskKey(path, stroke, normCtm, normArea, aa) : default;
         if (cacheable && _pathCache.TryGet(key, _frame, out slot)) return true;
-        if (!Allocate(area.Width, area.Height, out slot)) return false;
+        if (!Allocate(normArea.Width, normArea.Height, out slot)) return false;
 
         _poly.Clear();
         if (stroke is null)
         {
-            Flattener.FlattenToPolygons(path, ctm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(area, 1));
+            Flattener.FlattenToPolygons(path, normCtm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(normArea, 1));
         }
         else
         {
             // 与软件后端相同：在局部空间展平与描边（非均匀缩放下线宽随之变形），再变换到设备空间；范围外的曲线以弦代替（虚线除外）、
             // 虚线只在范围内生成
-            float tol = Flattener.DefaultTolerance / ctm.MaxScale();
-            var cull = RasterContext.LocalCull(area, ctm, stroke);
+            float tol = Flattener.DefaultTolerance / normCtm.MaxScale();
+            var cull = RasterContext.LocalCull(normArea, normCtm, stroke);
             var lines = Flattener.FlattenToPolylines(path, tol, stroke.Dashes is null ? cull : null);
             if (!Stroker.Stroke(lines, stroke, tol, _poly, stroke.Dashes is null ? null : cull))
                 Degrade($"Dash pattern produces more than {Stroker.MaxDashPieces} visible dashes; stroked as a solid line.");
-            _poly.Transform(ctm);
+            _poly.Transform(normCtm);
         }
         slot.Clear();
-        _rasterizer.Fill(_poly, stroke is null ? path.FillRule : FillRule.NonZero, aa, area,
-            _byteSink.Reset(slot.Page.Shadow, slot.Offset, slot.Page.Width, area));
+        _rasterizer.Fill(_poly, stroke is null ? path.FillRule : FillRule.NonZero, aa, normArea,
+            _byteSink.Reset(slot.Page.Shadow, slot.Offset, slot.Page.Width, normArea));
         slot.Commit();
         PathMasksRasterized++;
         if (cacheable) _pathCache.Add(key, slot, _frame);
@@ -947,9 +1064,11 @@ internal sealed partial class FrameRecorder
             q.Kinds.Shape = QuadShape.InsetShadow;
         }
         if (outRect.IsEmpty) return;
-        q.Bounds = Box(outRect);
         q.Shape = Box(blurred.Rect.TransformBounds(ctm));
         SetRadii(ref q, blurred, ctm.M11, ctm.M22);
+        if (c.Inset == 0 && TryEmitHollowStrips(ref q, outRect, box.Rect.TransformBounds(ctm), q.Paint1, q.Texture, default, BlendMode.SrcOver, clip))
+            return;
+        q.Bounds = Box(outRect);
         Emit(ref q, default, default, BlendMode.SrcOver, clip);
     }
 
@@ -1026,7 +1145,7 @@ internal sealed partial class FrameRecorder
         var mode = ResolveBlend(frame.BlendMode);
         var bounds = layer.Rect.Intersect(inner.Clip.Bounds);
         if (bounds.IsEmpty) return;
-        _target.Ops.Add(new FrameOp { Kind = FrameOpKind.RenderLayer, Layer = layer });
+        _target.Ops.Add(new RenderLayerFrameOp(layer));
         var q = new GpuQuadInstance
         {
             Bounds = Box(bounds),
@@ -1100,7 +1219,7 @@ internal sealed partial class FrameRecorder
         var clip = _state.Clip;
         var bounds = result.Rect.Intersect(clip.Bounds);
         if (bounds.IsEmpty) return;
-        _target.Ops.Add(new FrameOp { Kind = FrameOpKind.RenderLayer, Layer = result });
+        _target.Ops.Add(new RenderLayerFrameOp(result));
         var q = new GpuQuadInstance
         {
             Bounds = Box(bounds),
@@ -1129,13 +1248,13 @@ internal sealed partial class FrameRecorder
             var input = targets[p.Input]!;
             var t = new FrameTarget(outRect, null);
             _graph.Layers.Add(t);
-            t.Ops.Add(new FrameOp { Kind = FrameOpKind.RenderLayer, Layer = input });
+            t.Ops.Add(new RenderLayerFrameOp(input));
             FrameTarget? second = null;
             if (p is DropShadowPass dsPass)
             {
                 second = targets[dsPass.Input2];
                 if (second is null || images[dsPass.Input2].Rect.IsEmpty) return null;
-                t.Ops.Add(new FrameOp { Kind = FrameOpKind.RenderLayer, Layer = second });
+                t.Ops.Add(new RenderLayerFrameOp(second));
             }
             var q = new GpuQuadInstance
             {
@@ -1197,9 +1316,9 @@ internal sealed partial class FrameRecorder
             }
             int index = _graph.Add(q);
             _instancePixels += (long)outRect.Width * outRect.Height * taps;
-            t.Ops.Add(new FrameOp
+            t.Ops.Add(new DrawFrameOp
             {
-                Kind = FrameOpKind.Draw, First = index, Count = 1, Coverage = input, Lut = second is not null ? (LutSource)second : default, Blend = GpuBlendState.Replace,
+                First = index, Count = 1, Coverage = input, Lut = second is not null ? (LutSource)second : default, Blend = GpuBlendState.Replace,
             });
             targets[p.Output] = t;
         }
@@ -1231,11 +1350,11 @@ internal sealed partial class FrameRecorder
         if (copyRect.IsEmpty) return;
         var source = new FrameTarget(copyRect, null);
         _graph.Layers.Add(source);
-        _target.Ops.Add(new FrameOp { Kind = FrameOpKind.CopyToLayer, Layer = source, CopyRect = copyRect });
+        _target.Ops.Add(new CopyToLayerFrameOp(source, copyRect));
         _dstOp = null;
         var result = RecordFilter(filter, ctm, source, _window);
         if (result is null) return;
-        _target.Ops.Add(new FrameOp { Kind = FrameOpKind.RenderLayer, Layer = result });
+        _target.Ops.Add(new RenderLayerFrameOp(result));
 
         // 形状作为裁剪：解析的圆角矩形或蒙版（与软件后端的覆盖率相同的算法）
         var saved = _state;

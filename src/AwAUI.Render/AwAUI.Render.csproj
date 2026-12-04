@@ -6,9 +6,6 @@
       Gpu/     GPU 渲染后端：解释、图集、批处理、编码
   -->
   <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
-  <PropertyGroup>
-    <EnableUnionPolyfill>true</EnableUnionPolyfill>
-  </PropertyGroup>
   <Import Project="$(RepoRoot)build/Polyfills.props" />
   <PropertyGroup>
     <RootNamespace>AwAUI.Render</RootNamespace>

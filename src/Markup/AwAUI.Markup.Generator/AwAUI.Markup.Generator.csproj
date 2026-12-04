@@ -30,7 +30,6 @@
     <Compile Include="$(RepoRoot)src/AwAUI.Tailwind/**/*.cs" Exclude="$(RepoRoot)src/AwAUI.Tailwind/bin/**;$(RepoRoot)src/AwAUI.Tailwind/obj/**" Link="Tailwind/%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="$(RepoRoot)src/Shared/CodeGen/**/*.cs" Link="Shared/CodeGen/%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="$(RepoRoot)src/Shared/Polyfills/**/*.cs" Link="Shared/Polyfills/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Compile Include="$(RepoRoot)src/Shared/UnionPolyfill.cs" Link="Shared/UnionPolyfill.cs" />
     <AdditionalFiles Include="AnalyzerReleases.Shipped.md" />
     <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
   </ItemGroup>

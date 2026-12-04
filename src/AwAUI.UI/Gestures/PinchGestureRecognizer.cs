@@ -4,28 +4,27 @@ using AwAUI.Platform;
 
 namespace AwAUI.UI;
 
-/// <summary>双指识别器（<see cref="PinchGestureRecognizer"/> 与 <see cref="RotateGestureRecognizer"/>）共用的三态追踪机。</summary>
-internal enum TwoPointerStage : byte
-{
-    Idle,
-    Tracking,
-    Active,
-}
-
 /// <summary>
 /// 捏合识别器（design/21）：观察同时落在命中路径上的两个指针，两指距离相对初始值变化超过
 /// <see cref="ScaleThreshold"/>（默认 <see cref="GestureSettings.PinchScaleThreshold"/>）后开始，
 /// 派发 <see cref="PinchEvent"/>（冒泡，<c>OnPinch</c>）；两指中点为 <see cref="PinchEvent.Focus"/>。
-/// <para>
-/// 这是多指识别器（<see cref="UsesAllPointers"/>），不进入单指针竞技场；第二根手指不会重置同一元素上的 Tap / Pan 竞技场。
-/// <c>touch-action: none</c> 禁止捏合，<c>pinch-zoom</c> / <c>manipulation</c>（以及 <c>auto</c>）允许。
-/// </para>
 /// </summary>
 public sealed class PinchGestureRecognizer : GestureRecognizer
 {
-    TwoPointerStage _stage;
-    float _startDistance;
-    float _lastScale = 1f;
+    sealed class Tracking(float startDistance)
+    {
+        public float StartDistance { get; set; } = startDistance;
+    }
+
+    sealed class Active(float startDistance, float lastScale)
+    {
+        public float StartDistance { get; } = startDistance;
+        public float LastScale { get; set; } = lastScale;
+    }
+
+    internal union PhaseState(Tracking, Active);
+
+    PhaseState _phase;
 
     /// <summary>判为捏合所需的缩放比变化；null 时取 <see cref="GestureSettings.PinchScaleThreshold"/>。</summary>
     public float? ScaleThreshold { get; set; }
@@ -41,9 +40,7 @@ public sealed class PinchGestureRecognizer : GestureRecognizer
     internal override void Reset()
     {
         base.Reset();
-        _stage = TwoPointerStage.Idle;
-        _startDistance = 0f;
-        _lastScale = 1f;
+        _phase = default;
     }
 
     internal override void HandleMultiPointer(in MultiPointerEvent e)
@@ -51,60 +48,62 @@ public sealed class PinchGestureRecognizer : GestureRecognizer
         switch (e.Type)
         {
             case "pointerdown":
-                if (_stage != TwoPointerStage.Idle) return; // 第三根手指：保持当前两指
-                _stage = TwoPointerStage.Tracking;
-                _startDistance = Distance(e.First.Position, e.Second.Position);
-                _lastScale = 1f;
+                if (_phase.Value is not null) return; // 第三根手指：保持当前两指
+                _phase = new Tracking(Distance(e.First.Position, e.Second.Position));
                 State = GestureState.Possible;
                 break;
 
             case "pointermove":
-                if (_stage == TwoPointerStage.Idle) return;
-                float distance = Distance(e.First.Position, e.Second.Position);
-                if (_startDistance <= 1e-4f)
+                switch (_phase)
                 {
-                    // 两指从同一点出发：以第一次分开的距离为基准
-                    _startDistance = distance;
-                    return;
-                }
-                float scale = distance / _startDistance;
-                if (_stage == TwoPointerStage.Tracking)
-                {
-                    if (Math.Abs(scale - 1f) < Threshold())
+                    case null:
+                        return;
+                    case Tracking t:
                     {
-                        _lastScale = scale;
+                        float distance = Distance(e.First.Position, e.Second.Position);
+                        if (t.StartDistance <= 1e-4f)
+                        {
+                            // 两指从同一点出发：以第一次分开的距离为基准
+                            t.StartDistance = distance;
+                            return;
+                        }
+                        float scale = distance / t.StartDistance;
+                        if (Math.Abs(scale - 1f) < Threshold()) return;
+                        _phase = new Active(t.StartDistance, scale);
+                        State = GestureState.Began;
+                        Dispatch(GesturePhase.Started, scale, scale - 1f, e.Focus, e.Changed.PointerType, e.Timestamp);
                         return;
                     }
-                    _stage = TwoPointerStage.Active;
-                    _lastScale = scale;
-                    State = GestureState.Began;
-                    Dispatch(GesturePhase.Started, scale, scale - 1f, e.Focus, e.Changed.PointerType, e.Timestamp);
-                    return;
+                    case Active a:
+                    {
+                        float scale = Distance(e.First.Position, e.Second.Position) / a.StartDistance;
+                        float delta = scale - a.LastScale;
+                        a.LastScale = scale;
+                        State = GestureState.Changed;
+                        Dispatch(GesturePhase.Changed, scale, delta, e.Focus, e.Changed.PointerType, e.Timestamp);
+                        return;
+                    }
                 }
-                float delta = scale - _lastScale;
-                _lastScale = scale;
-                State = GestureState.Changed;
-                Dispatch(GesturePhase.Changed, scale, delta, e.Focus, e.Changed.PointerType, e.Timestamp);
-                break;
 
             case "pointerup":
-                if (_stage == TwoPointerStage.Idle) return;
-                if (_stage == TwoPointerStage.Active)
+                switch (_phase)
                 {
-                    State = GestureState.Ended;
-                    Dispatch(GesturePhase.Ended, _lastScale, 0f, e.Focus, e.Changed.PointerType, e.Timestamp);
+                    case Active a:
+                        _phase = default;
+                        State = GestureState.Ended;
+                        Dispatch(GesturePhase.Ended, a.LastScale, 0f, e.Focus, e.Changed.PointerType, e.Timestamp);
+                        break;
+                    case Tracking:
+                        _phase = default;
+                        State = GestureState.Failed;
+                        break;
                 }
-                else
-                {
-                    State = GestureState.Failed;
-                }
-                _stage = TwoPointerStage.Idle;
                 break;
 
             case "pointercancel":
-                if (_stage == TwoPointerStage.Active)
-                    Dispatch(GesturePhase.Cancelled, _lastScale, 0f, e.Focus, e.Changed.PointerType, e.Timestamp);
-                _stage = TwoPointerStage.Idle;
+                if (_phase is Active active)
+                    Dispatch(GesturePhase.Cancelled, active.LastScale, 0f, e.Focus, e.Changed.PointerType, e.Timestamp);
+                _phase = default;
                 State = GestureState.Cancelled;
                 break;
         }

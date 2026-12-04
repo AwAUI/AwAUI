@@ -15,7 +15,7 @@ public class WhitespaceTests
             TextSyntax t => "T:" + t.Value,
             ExpressionSyntax e => "E:" + e.Code,
             ElementSyntax e => "<" + e.Name + ">",
-            _ => c.Kind.ToString(),
+            _ => c.GetType().Name,
         }).ToArray();
 
     [Theory]
@@ -91,7 +91,7 @@ public class WhitespaceTests
     public void Top_level_whitespace_is_dropped()
     {
         var doc = ParseNormalized("\n\n@using X\n\n<div/>\n\n@code { }\n\n");
-        Assert.Equal(new[] { SyntaxKind.Directive, SyntaxKind.Element, SyntaxKind.CodeBlock }, doc.Items.Select(i => i.Kind));
+        Assert.Equal(new[] { typeof(DirectiveSyntax), typeof(ElementSyntax), typeof(CodeBlockSyntax) }, doc.Items.Select(i => i.GetType()));
     }
 
     [Fact]

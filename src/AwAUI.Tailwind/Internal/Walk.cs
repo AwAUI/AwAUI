@@ -1,40 +1,84 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace AwAUI.Tailwind.Internal;
 
-/// <summary>树遍历的动作（与 Tailwind 的 <c>WalkAction</c> 一致）。</summary>
-internal enum WalkKind : byte
-{
-    Continue,
-    Skip,
-    Stop,
-    Replace,
-    ReplaceSkip,
-    ReplaceStop,
-}
+internal readonly struct WalkContinue;
+internal readonly struct WalkSkip;
+internal readonly struct WalkStop;
+internal readonly record struct WalkReplace<T>(List<T> Nodes);
+internal readonly record struct WalkReplaceSkip<T>(List<T> Nodes);
+internal readonly record struct WalkReplaceStop<T>(List<T> Nodes);
 
-/// <summary>遍历回调的返回值。</summary>
+/// <summary>遍历回调的返回值（零装箱自定义 C# 15 Union，彻底替代旧 <c>WalkKind</c> 枚举）。</summary>
+[Union]
 internal readonly struct WalkAction<T>
 {
-    public readonly WalkKind Kind;
-    public readonly List<T>? Nodes;
+    const byte TagContinue = 0;
+    const byte TagSkip = 1;
+    const byte TagStop = 2;
+    const byte TagReplace = 3;
+    const byte TagReplaceSkip = 4;
+    const byte TagReplaceStop = 5;
 
-    WalkAction(WalkKind kind, List<T>? nodes)
+    readonly byte _tag;
+    readonly List<T>? _nodes;
+
+    public WalkAction(WalkContinue _) { _tag = TagContinue; _nodes = null; }
+    public WalkAction(WalkSkip _) { _tag = TagSkip; _nodes = null; }
+    public WalkAction(WalkStop _) { _tag = TagStop; _nodes = null; }
+    public WalkAction(WalkReplace<T> r) { _tag = TagReplace; _nodes = r.Nodes; }
+    public WalkAction(WalkReplaceSkip<T> r) { _tag = TagReplaceSkip; _nodes = r.Nodes; }
+    public WalkAction(WalkReplaceStop<T> r) { _tag = TagReplaceStop; _nodes = r.Nodes; }
+
+    public bool HasValue => true;
+
+    public object? Value => _tag switch
     {
-        Kind = kind;
-        Nodes = nodes;
+        TagContinue => default(WalkContinue),
+        TagSkip => default(WalkSkip),
+        TagStop => default(WalkStop),
+        TagReplace => new WalkReplace<T>(_nodes!),
+        TagReplaceSkip => new WalkReplaceSkip<T>(_nodes!),
+        TagReplaceStop => new WalkReplaceStop<T>(_nodes!),
+        _ => null,
+    };
+
+    public bool TryGetValue(out WalkContinue value) { value = default; return _tag == TagContinue; }
+    public bool TryGetValue(out WalkSkip value) { value = default; return _tag == TagSkip; }
+    public bool TryGetValue(out WalkStop value) { value = default; return _tag == TagStop; }
+
+    public bool TryGetValue(out WalkReplace<T> value)
+    {
+        if (_tag == TagReplace) { value = new WalkReplace<T>(_nodes!); return true; }
+        value = default;
+        return false;
+    }
+
+    public bool TryGetValue(out WalkReplaceSkip<T> value)
+    {
+        if (_tag == TagReplaceSkip) { value = new WalkReplaceSkip<T>(_nodes!); return true; }
+        value = default;
+        return false;
+    }
+
+    public bool TryGetValue(out WalkReplaceStop<T> value)
+    {
+        if (_tag == TagReplaceStop) { value = new WalkReplaceStop<T>(_nodes!); return true; }
+        value = default;
+        return false;
     }
 
     public static WalkAction<T> Continue => default;
-    public static WalkAction<T> Skip => new(WalkKind.Skip, null);
-    public static WalkAction<T> Stop => new(WalkKind.Stop, null);
-    public static WalkAction<T> Replace(List<T> nodes) => new(WalkKind.Replace, nodes);
-    public static WalkAction<T> Replace(T node) => new(WalkKind.Replace, new List<T> { node });
-    public static WalkAction<T> ReplaceSkip(List<T> nodes) => new(WalkKind.ReplaceSkip, nodes);
-    public static WalkAction<T> ReplaceSkip(T node) => new(WalkKind.ReplaceSkip, new List<T> { node });
-    public static WalkAction<T> ReplaceStop(List<T> nodes) => new(WalkKind.ReplaceStop, nodes);
-    public static WalkAction<T> ReplaceStop(T node) => new(WalkKind.ReplaceStop, new List<T> { node });
+    public static WalkAction<T> Skip => new(default(WalkSkip));
+    public static WalkAction<T> Stop => new(default(WalkStop));
+    public static WalkAction<T> Replace(List<T> nodes) => new(new WalkReplace<T>(nodes));
+    public static WalkAction<T> Replace(T node) => new(new WalkReplace<T>([node]));
+    public static WalkAction<T> ReplaceSkip(List<T> nodes) => new(new WalkReplaceSkip<T>(nodes));
+    public static WalkAction<T> ReplaceSkip(T node) => new(new WalkReplaceSkip<T>([node]));
+    public static WalkAction<T> ReplaceStop(List<T> nodes) => new(new WalkReplaceStop<T>(nodes));
+    public static WalkAction<T> ReplaceStop(T node) => new(new WalkReplaceStop<T>([node]));
 }
 
 /// <summary>遍历上下文：父节点、兄弟列表、下标、深度与路径。</summary>
@@ -97,10 +141,9 @@ internal static class Walker
             {
                 ctx.Index = p;
                 T node = list[p];
-                var action = enter(node, ctx);
-                switch (action.Kind)
+                switch (enter(node, ctx))
                 {
-                    case WalkKind.Continue:
+                    case WalkContinue:
                     {
                         var kids = children(node);
                         top.Index = ~p;
@@ -111,23 +154,23 @@ internal static class Walker
                         }
                         continue;
                     }
-                    case WalkKind.Stop:
+                    case WalkStop:
                         return;
-                    case WalkKind.Skip:
+                    case WalkSkip:
                         top.Index = ~p;
                         continue;
-                    case WalkKind.Replace:
+                    case WalkReplace<T> r:
                         list.RemoveAt(p);
-                        list.InsertRange(p, action.Nodes!);
+                        list.InsertRange(p, r.Nodes);
                         continue;
-                    case WalkKind.ReplaceStop:
+                    case WalkReplaceStop<T> rs:
                         list.RemoveAt(p);
-                        list.InsertRange(p, action.Nodes!);
+                        list.InsertRange(p, rs.Nodes);
                         return;
-                    case WalkKind.ReplaceSkip:
+                    case WalkReplaceSkip<T> rk:
                         list.RemoveAt(p);
-                        list.InsertRange(p, action.Nodes!);
-                        top.Index += action.Nodes!.Count;
+                        list.InsertRange(p, rk.Nodes);
+                        top.Index += rk.Nodes.Count;
                         continue;
                 }
             }
@@ -139,24 +182,26 @@ internal static class Walker
                 continue;
             }
             T exiting = list[c];
-            var ex = exit(exiting, ctx);
-            switch (ex.Kind)
+            switch (exit(exiting, ctx))
             {
-                case WalkKind.Continue:
-                case WalkKind.Skip:
+                case WalkContinue or WalkSkip:
                     top.Index = c + 1;
                     continue;
-                case WalkKind.Stop:
+                case WalkStop:
                     return;
-                case WalkKind.Replace:
-                case WalkKind.ReplaceSkip:
+                case WalkReplace<T> r:
                     list.RemoveAt(c);
-                    list.InsertRange(c, ex.Nodes!);
-                    top.Index = c + ex.Nodes!.Count;
+                    list.InsertRange(c, r.Nodes);
+                    top.Index = c + r.Nodes.Count;
                     continue;
-                case WalkKind.ReplaceStop:
+                case WalkReplaceSkip<T> rk:
                     list.RemoveAt(c);
-                    list.InsertRange(c, ex.Nodes!);
+                    list.InsertRange(c, rk.Nodes);
+                    top.Index = c + rk.Nodes.Count;
+                    continue;
+                case WalkReplaceStop<T> rs:
+                    list.RemoveAt(c);
+                    list.InsertRange(c, rs.Nodes);
                     return;
             }
         }

@@ -49,18 +49,20 @@ internal static class BrowserAriaCodec
     /// <summary>SetValue 等动作的字符串参数长度上限（1M 字符，与文本提交一致）。</summary>
     public const int MaxValueLength = CompositionTracker.MaxCommitLength;
 
-    static readonly HashSet<string> s_knownStates = new HashSet<string>(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> s_knownStates =
+    [
+        with(StringComparer.Ordinal),
         "disabled", "checked", "mixed", "selected", "expanded", "pressed", "invalid", "busy",
         "hidden", "focused", "required", "readonly", "multiselectable", "live",
-    };
+    ];
 
     // 支持 aria-activedescendant 的复合角色。
-    static readonly HashSet<string> s_compositeRoles = new HashSet<string>(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> s_compositeRoles =
+    [
+        with(StringComparer.Ordinal),
         "application", "combobox", "grid", "group", "listbox", "menu", "menubar", "radiogroup",
         "row", "searchbox", "tablist", "textbox", "toolbar", "tree", "treegrid",
-    };
+    ];
 
     /// <summary>把一版语义树快照编码成 JSON。<paramref name="keyShortcuts"/> 可为节点提供额外的快捷键文本。</summary>
     public static string Encode(AccessibilitySnapshot snapshot, IReadOnlyDictionary<string, string>? keyShortcuts = null)

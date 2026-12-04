@@ -24,11 +24,12 @@ internal static class EglConfigAttributes
     /// <summary>窗口表面的 <c>eglChooseConfig</c> 属性列表（以 EGL_NONE 结束）。</summary>
     public static int[] BuildWindow(IntPtr visualId, bool alpha)
     {
-        var list = new List<int>(24)
-        {
+        List<int> list =
+        [
+            with(capacity: 24),
             EglConstants.EGL_SURFACE_TYPE, EglConstants.EGL_WINDOW_BIT,
             EglConstants.EGL_RENDERABLE_TYPE, EglConstants.EGL_OPENGL_ES3_BIT,
-        };
+        ];
         if (visualId != IntPtr.Zero)
         {
             list.Add(EglConstants.EGL_NATIVE_VISUAL_ID);
@@ -45,11 +46,12 @@ internal static class EglConfigAttributes
     /// <summary>离屏（pbuffer）表面的 <c>eglChooseConfig</c> 属性列表。</summary>
     public static int[] BuildPbuffer(bool alpha)
     {
-        var list = new List<int>(24)
-        {
+        List<int> list =
+        [
+            with(capacity: 24),
             EglConstants.EGL_SURFACE_TYPE, EglConstants.EGL_PBUFFER_BIT,
             EglConstants.EGL_RENDERABLE_TYPE, EglConstants.EGL_OPENGL_ES3_BIT,
-        };
+        ];
         AddColorSizes(list, alpha);
         list.Add(EglConstants.EGL_NONE);
         return list.ToArray();

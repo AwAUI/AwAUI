@@ -801,15 +801,16 @@ public sealed partial class RenderPipeline : FramePipeline
                 for (int i = 0; i < old.Count; i++)
                     if (inv.IsDeepClass(old[i]) && !element.HasClass(old[i])) { Deep(element); return; }
             }
+            nextClass:
             for (int n = 0; n < now.Count; n++)
             {
                 var c = now[n];
                 if (!inv.IsDeepClass(c)) continue;
-                bool had = false;
                 if (old is not null)
                     for (int i = 0; i < old.Count; i++)
-                        if (string.Equals(old[i], c, StringComparison.Ordinal)) { had = true; break; }
-                if (!had) { Deep(element); return; }
+                        if (string.Equals(old[i], c, StringComparison.Ordinal)) continue nextClass;
+                Deep(element);
+                return;
             }
         }
 
@@ -852,8 +853,19 @@ public sealed partial class RenderPipeline : FramePipeline
         public override void OnPseudoStatesChanged(Element element, PseudoStates oldStates)
         {
             var changed = oldStates ^ element.States;
-            if ((changed & Inv.DeepStates) != 0) Deep(element);
-            if ((changed & (PseudoStates)(int)Inv.Has.States) != 0) Inv.InvalidateHas(element, inclusive: false); // 两个枚举的位定义相同
+            var inv = Inv;
+            if (inv.StateChangeAffectsDeep(element, changed) && element.Render is { } box)
+            {
+                box.RestyleSubtree = true;
+                element.MarkDirty(ElementDirtyFlags.Style);
+            }
+            if (inv.StateChangeAffectsSibling(element, changed) && element.Parent is { } parent)
+            {
+                var pb = RenderBox.Get(parent);
+                pb.RestyleChildren = pb.RestyleChildSubtrees = true;
+                parent.MarkDirty(ElementDirtyFlags.Style);
+            }
+            if ((changed & (PseudoStates)(int)inv.Has.States) != 0) inv.InvalidateHas(element, inclusive: false); // 两个枚举的位定义相同
             // 输入框的光标由绘制阶段按焦点画出：即使没有任何 :focus 规则（计算样式不变）也要重绘
             if (element is InputElement && (changed & PseudoStates.Focus) != 0) element.MarkDirty(ElementDirtyFlags.Overlay);
         }
@@ -910,13 +922,13 @@ public sealed partial class RenderPipeline : FramePipeline
 
     /// <summary>
     /// 伪状态变化是否需要重算元素自身的样式（见 <see cref="StyleInvalidation.StateChangeAffectsSelf"/>）；
-    /// 位于非主体位置的状态（<see cref="StyleInvalidation.DeepStates"/>）总是需要，子树的连带失效由观察者负责。
+    /// 匹配非主体位置（后代依赖）的状态也需要标记自身以便样式阶段向子树传播。
     /// </summary>
     internal bool PseudoStatesAffectStyle(UIRoot root, Element element, PseudoStates changed)
     {
         if (!ReferenceEquals(_root, root)) return true;
         var inv = EnsureInvalidation();
-        return (changed & inv.DeepStates) != 0 || inv.StateChangeAffectsSelf(element, changed);
+        return inv.StateChangeAffectsSelf(element, changed) || inv.StateChangeAffectsDeep(element, changed);
     }
 
     StyleInvalidation EnsureInvalidation()

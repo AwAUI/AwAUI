@@ -277,10 +277,10 @@ public sealed class ConsoleDevToolsDomain : DevToolsDomain
 
     static bool Matches(ConsoleParameterType type, JsonValue v) => type switch
     {
-        ConsoleParameterType.String => v.Kind == JsonValueKind.String,
+        ConsoleParameterType.String => v is JsonString,
         ConsoleParameterType.Integer => v is JsonNumber n && n.TryGetInt64(out _),
-        ConsoleParameterType.Number => v.Kind == JsonValueKind.Number,
-        ConsoleParameterType.Boolean => v.Kind == JsonValueKind.Boolean,
+        ConsoleParameterType.Number => v is JsonNumber,
+        ConsoleParameterType.Boolean => v is JsonBoolean,
         _ => true,
     };
 }

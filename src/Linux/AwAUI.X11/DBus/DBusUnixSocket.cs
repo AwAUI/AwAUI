@@ -81,7 +81,7 @@ internal static unsafe class DBusUnixSocket
                 sockaddr[1] = (byte)(AF_UNIX & 0xFF);
             }
             uint length;
-            if (address.Kind == DBusAddressKind.UnixAbstract)
+            if (address is DBusUnixAbstractAddress)
             {
                 // Linux 抽象命名空间：sun_path[0] = NUL，后面紧跟名字，长度不含结尾 NUL
                 if (bytes.Length > 107) { error = "D-Bus abstract socket name is too long."; Close(fd); return null; }

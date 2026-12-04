@@ -2,25 +2,6 @@ using System;
 
 namespace AwAUI.Scene;
 
-/// <summary>层类型（design/18 的数据模型表）。</summary>
-public enum LayerKind : byte
-{
-    /// <summary>一份 DisplayList（根层、带合成器动画 / will-change / 显式提升的元素）。</summary>
-    Content,
-
-    /// <summary>视口裁剪 + 可滚动内容子层 + 滚动范围与吸附点。</summary>
-    Scroll,
-
-    /// <summary>组透明度、滤镜、混合模式、遮罩。</summary>
-    Effect,
-
-    /// <summary>读取背后内容并施加滤镜（backdrop-filter）。</summary>
-    Backdrop,
-
-    /// <summary>外部内容（原生表面、视频帧、DrawCustom）的逃生舱。</summary>
-    Surface,
-}
-
 /// <summary>
 /// 一个层被提升为独立层的原因（design/18）。标志集，DevTools 层树面板直接显示；多个原因可以同时成立。
 /// </summary>

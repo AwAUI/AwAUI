@@ -407,6 +407,7 @@ internal static class ValueParsers
         if (r.TryIdent("to"))
         {
             int h = 0, v = 0;
+            dir:
             for (int i = 0; i < 2; i++)
             {
                 switch (r.PeekIdentLower())
@@ -415,11 +416,10 @@ internal static class ValueParsers
                     case "right" when h == 0: h = 1; break;
                     case "top" when v == 0: v = -1; break;
                     case "bottom" when v == 0: v = 1; break;
-                    default: goto done;
+                    default: break dir;
                 }
                 r.Advance();
             }
-        done:
             if (h == 0 && v == 0) return null;
             if (h != 0 && v != 0)
                 corner = v < 0 ? (h < 0 ? GradientCorner.TopLeft : GradientCorner.TopRight) : (h < 0 ? GradientCorner.BottomLeft : GradientCorner.BottomRight);

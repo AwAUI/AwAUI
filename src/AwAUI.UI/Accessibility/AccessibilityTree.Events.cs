@@ -114,10 +114,7 @@ public sealed partial class AccessibilityTree
         string? newFocus = FindFocused(current);
         if (!string.Equals(oldFocus, newFocus, StringComparison.Ordinal))
         {
-            Emit(new AccessibilityEvent(AccessibilityEventKind.FocusChanged, _version, newFocus)
-            {
-                PreviousNodeId = oldFocus,
-            });
+            Emit(new FocusChangedAccessibilityEvent(_version, newFocus, oldFocus));
         }
 
         // 2. 值、文本与选区变化（按树序，每个节点最多一条）。
@@ -131,20 +128,12 @@ public sealed partial class AccessibilityTree
                 || old.SelectionStart != now.SelectionStart || old.SelectionEnd != now.SelectionEnd;
             if (valueChanged)
             {
-                Emit(new AccessibilityEvent(AccessibilityEventKind.ValueChanged, _version, node.Id)
-                {
-                    PreviousValue = old.Value ?? old.TextValue,
-                    Value = now.Value ?? now.TextValue,
-                });
+                Emit(new ValueChangedAccessibilityEvent(_version, node.Id, old.Value ?? old.TextValue, now.Value ?? now.TextValue));
             }
 
             if (!string.Equals(old.Name, now.Name, StringComparison.Ordinal))
             {
-                Emit(new AccessibilityEvent(AccessibilityEventKind.NameChanged, _version, node.Id)
-                {
-                    PreviousName = old.Name,
-                    Name = now.Name,
-                });
+                Emit(new NameChangedAccessibilityEvent(_version, node.Id, old.Name, now.Name));
             }
         }
 
@@ -171,11 +160,7 @@ public sealed partial class AccessibilityTree
         }
         if (structureChanged)
         {
-            Emit(new AccessibilityEvent(AccessibilityEventKind.StructureChanged, _version, null)
-            {
-                AddedNodeIds = added,
-                RemovedNodeIds = removed,
-            });
+            Emit(new StructureChangedAccessibilityEvent(_version, added, removed));
         }
 
         // 4. 实时区域播报：可读文本变化时产生 Announcement，按节点去重。
@@ -195,12 +180,7 @@ public sealed partial class AccessibilityTree
                 continue;
 
             _lastAnnouncements[node.Id] = text!;
-            Emit(new AccessibilityEvent(AccessibilityEventKind.Announcement, _version, node.Id)
-            {
-                Politeness = node.LiveRegion,
-                Text = text,
-                Value = text,
-            });
+            Emit(new AnnouncementAccessibilityEvent(_version, node.Id, node.LiveRegion, text!));
         }
     }
 

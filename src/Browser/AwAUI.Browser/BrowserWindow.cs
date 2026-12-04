@@ -39,7 +39,7 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurfac
     AppLifecycle _lifecycle;
     Thickness _safeArea;
 
-    internal BrowserWindow(BrowserPlatform platform, int handle, string canvasId, BrowserWindowOptions options, in AttachResult initial)
+    internal BrowserWindow(BrowserPlatform platform, int handle, string canvasId, BrowserWindowOptions options, in AttachedCanvas initial)
     {
         _platform = platform;
         Handle = handle;

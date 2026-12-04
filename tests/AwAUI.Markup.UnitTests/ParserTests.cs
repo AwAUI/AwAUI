@@ -390,7 +390,7 @@ public class ParserTests
     {
         var doc = ParseNormalized("@{ if (x) <div/> else <span/> }");
         var nodes = ((StatementBlockSyntax)doc.Items[0]).Body.Nodes;
-        Assert.Equal(new[] { SyntaxKind.CSharpCode, SyntaxKind.Element, SyntaxKind.CSharpCode, SyntaxKind.Element }, nodes.Select(n => n.Kind));
+        Assert.Equal(new[] { typeof(CSharpCodeSyntax), typeof(ElementSyntax), typeof(CSharpCodeSyntax), typeof(ElementSyntax) }, nodes.Select(n => n.GetType()));
     }
 
     [Fact]
@@ -545,7 +545,7 @@ public class ParserTests
         var doc = ParseClean("@{\n    @:Hello, @name! <span>x</span>\n    var y = 1;\n}");
         var nodes = ((StatementBlockSyntax)doc.Items[0]).Body.Nodes;
         var lt = Assert.IsType<LineTextSyntax>(nodes[0]);
-        Assert.Equal(new[] { SyntaxKind.Text, SyntaxKind.Expression, SyntaxKind.Text, SyntaxKind.Element }, lt.Children.Select(c => c.Kind));
+        Assert.Equal(new[] { typeof(TextSyntax), typeof(ExpressionSyntax), typeof(TextSyntax), typeof(ElementSyntax) }, lt.Children.Select(c => c.GetType()));
         Assert.Equal("var y = 1;", ((CSharpCodeSyntax)nodes[1]).Code.Trim());
     }
 

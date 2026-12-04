@@ -1,3 +1,4 @@
+using System;
 using System.Numerics;
 using AwAUI.Css.Values;
 using AwAUI.Platform;
@@ -7,23 +8,27 @@ namespace AwAUI.UI;
 /// <summary>
 /// 边缘滑动识别器（design/09「可用性约束」的系统返回手势，<c>edgeswipe</c>）：按下位置落在屏幕边缘带内、
 /// 且向视口内侧移动超过触摸容差后胜出，抬起时派发 <see cref="EdgeSwipeEvent"/>（冒泡，<c>OnEdgeSwipe</c>）。
-/// <list type="bullet">
-/// <item>边缘带按视口坐标计算：距离对应边缘不超过 <see cref="EdgeWidth"/>（默认 20 逻辑像素）。</item>
-/// <item>默认四个边缘都接受，<see cref="Edge"/> 可限制为某一条（例如只做左边缘返回）；角上按左 / 右 / 上 / 下的顺序判定。</item>
-/// <item>向内移动超过容差即胜出；向外拖动（或方向与边缘的向内方向相反）失败；抬起时才派发。</item>
-/// <item>边缘手势与平台返回手势同类，<c>touch-action: none</c> 不阻止它入场。</item>
-/// <item>不需要时钟：只按指针事件推进。</item>
-/// </list>
 /// </summary>
 public sealed class EdgeSwipeGestureRecognizer : GestureRecognizer
 {
-    enum EdgeSwipeStage : byte { Idle, Tracking, Active }
+    sealed class Tracking(Point start, PointerType pointerType, EdgeSwipeEdge edge)
+    {
+        public Point Start { get; } = start;
+        public PointerType PointerType { get; } = pointerType;
+        public EdgeSwipeEdge Edge { get; } = edge;
+    }
+
+    sealed class Active(Point start, PointerType pointerType, EdgeSwipeEdge edge)
+    {
+        public Point Start { get; } = start;
+        public PointerType PointerType { get; } = pointerType;
+        public EdgeSwipeEdge Edge { get; } = edge;
+    }
+
+    internal union PhaseState(Tracking, Active);
 
     readonly VelocityTracker _tracker = new();
-    Point _start;
-    PointerType _pointerType = PointerType.Touch;
-    EdgeSwipeEdge _edge = EdgeSwipeEdge.Left;
-    EdgeSwipeStage _stage;
+    PhaseState _phase;
 
     /// <summary>边缘带宽度（逻辑像素，默认 20）：按下位置距边缘不超过它时进入竞技场。</summary>
     public float EdgeWidth { get; set; } = 20f;
@@ -45,7 +50,7 @@ public sealed class EdgeSwipeGestureRecognizer : GestureRecognizer
     {
         base.Reset();
         _tracker.Reset();
-        _stage = EdgeSwipeStage.Idle;
+        _phase = default;
     }
 
     protected internal override void HandleEvent(in PointerEvent e, ArenaEntry entry)
@@ -53,70 +58,76 @@ public sealed class EdgeSwipeGestureRecognizer : GestureRecognizer
         switch (e.Type)
         {
             case "pointerdown":
-                _stage = EdgeSwipeStage.Tracking;
-                _start = e.Position;
-                _pointerType = e.PointerType;
                 _tracker.Reset();
                 _tracker.AddSample(e.Timestamp, e.Position);
-                if (!TryEdgeOf(e.Position, out _edge))
+                if (!TryEdgeOf(e.Position, out var edge))
                 {
                     // 视口在按下后变化等情况下兜底
+                    _phase = default;
                     State = GestureState.Failed;
                     entry.Reject();
+                    break;
                 }
+                _phase = new Tracking(e.Position, e.PointerType, edge);
                 break;
 
             case "pointermove":
-                if (_stage == EdgeSwipeStage.Idle) break;
-                _tracker.AddSample(e.Timestamp, e.Position);
-                if (IsTerminal) break;
-                if (_stage == EdgeSwipeStage.Active)
+                switch (_phase)
                 {
-                    State = GestureState.Changed;
-                    break;
-                }
-                var total = e.Position - _start;
-                float inward = InwardDistance(_edge, total);
-                float slop = Settings.SlopFor(e.PointerType);
-                if (inward > slop)
-                {
-                    _stage = EdgeSwipeStage.Active;
-                    State = GestureState.Began;
-                    entry.Accept();
-                }
-                else if (inward <= 0f && total.Length > slop)
-                {
-                    // 方向不对（向外拖动或沿边缘平行移动）：失败
-                    State = GestureState.Failed;
-                    entry.Reject();
+                    case null:
+                        break;
+                    case Active:
+                        _tracker.AddSample(e.Timestamp, e.Position);
+                        if (!IsTerminal) State = GestureState.Changed;
+                        break;
+                    case Tracking t:
+                        _tracker.AddSample(e.Timestamp, e.Position);
+                        if (IsTerminal) break;
+                        var total = e.Position - t.Start;
+                        float inward = InwardDistance(t.Edge, total);
+                        float slop = Settings.SlopFor(e.PointerType);
+                        if (inward > slop)
+                        {
+                            _phase = new Active(t.Start, t.PointerType, t.Edge);
+                            State = GestureState.Began;
+                            entry.Accept();
+                        }
+                        else if (inward <= 0f && total.Length > slop)
+                        {
+                            // 方向不对（向外拖动或沿边缘平行移动）：失败
+                            _phase = default;
+                            State = GestureState.Failed;
+                            entry.Reject();
+                        }
+                        break;
                 }
                 break;
 
             case "pointerup":
-                if (_stage == EdgeSwipeStage.Idle) break;
-                bool wasActive = _stage == EdgeSwipeStage.Active;
-                _stage = EdgeSwipeStage.Idle;
-                _tracker.AddSample(e.Timestamp, e.Position);
-                if (!wasActive || IsTerminal)
+                switch (_phase)
                 {
-                    if (!IsTerminal) State = GestureState.Failed;
-                    break;
+                    case Active a:
+                        _phase = default;
+                        _tracker.AddSample(e.Timestamp, e.Position);
+                        if (IsTerminal) break;
+                        State = GestureState.Ended;
+                        Dispatch(e, a.Edge, a.PointerType, e.Position - a.Start, _tracker.GetVelocity());
+                        break;
+                    case Tracking:
+                        _phase = default;
+                        _tracker.AddSample(e.Timestamp, e.Position);
+                        if (!IsTerminal) State = GestureState.Failed;
+                        break;
                 }
-                State = GestureState.Ended;
-                Dispatch(e, e.Position - _start, _tracker.GetVelocity());
                 break;
 
             case "pointercancel":
-                _stage = EdgeSwipeStage.Idle;
+                _phase = default;
                 State = GestureState.Cancelled;
                 break;
         }
     }
 
-    /// <summary>
-    /// 按下位置是否落在（配置的）边缘带内。视口为零（没有帧管线）时没有边缘可言，返回 false。
-    /// 角上按左、右、上、下的顺序判定，因此左上角算左边缘。
-    /// </summary>
     bool TryEdgeOf(Point position, out EdgeSwipeEdge edge)
     {
         edge = EdgeSwipeEdge.Left;
@@ -134,7 +145,6 @@ public sealed class EdgeSwipeGestureRecognizer : GestureRecognizer
         return true;
     }
 
-    /// <summary>位移在边缘「向内」方向上的投影。</summary>
     static float InwardDistance(EdgeSwipeEdge edge, Point total) => edge switch
     {
         EdgeSwipeEdge.Left => total.X,
@@ -143,16 +153,16 @@ public sealed class EdgeSwipeGestureRecognizer : GestureRecognizer
         _ => -total.Y,
     };
 
-    void Dispatch(in PointerEvent e, Point distance, Vector2 velocity)
+    void Dispatch(in PointerEvent e, EdgeSwipeEdge edge, PointerType pointerType, Point distance, Vector2 velocity)
     {
         if (Target?.Root is not { } root) return;
         var edgeSwipe = new EdgeSwipeEvent
         {
-            Edge = _edge,
+            Edge = edge,
             Position = e.Position,
             Distance = distance,
             Velocity = new Point(velocity.X, velocity.Y),
-            PointerType = _pointerType,
+            PointerType = pointerType,
             Timestamp = e.Timestamp,
         };
         root.Input.DispatchGesture(Target, edgeSwipe, EventKind.EdgeSwipe);

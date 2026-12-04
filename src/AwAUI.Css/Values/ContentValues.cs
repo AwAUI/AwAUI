@@ -397,14 +397,15 @@ internal static class ContentParsers
         return new PrecomputedValue<CssQuotes>(new CssQuotes(false, list.ToArray()));
     }
 
-    static readonly HashSet<string> PredefinedCounterStyles = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> PredefinedCounterStyles =
+    [
+        with(StringComparer.Ordinal),
         "disc", "circle", "square", "decimal", "decimal-leading-zero", "lower-roman", "upper-roman", "lower-greek", "lower-alpha", "lower-latin",
         "upper-alpha", "upper-latin", "armenian", "georgian", "lower-armenian", "upper-armenian", "hebrew", "cjk-decimal", "cjk-ideographic",
         "hiragana", "katakana", "hiragana-iroha", "katakana-iroha", "disclosure-open", "disclosure-closed", "arabic-indic", "bengali",
         "devanagari", "japanese-informal", "japanese-formal", "korean-hangul-formal", "simp-chinese-informal", "simp-chinese-formal",
         "trad-chinese-informal", "trad-chinese-formal", "ethiopic-numeric", "persian", "thai", "tamil",
-    };
+    ];
 
     /// <summary><c>list-style-type: &lt;counter-style&gt; | &lt;string&gt; | none</c></summary>
     public static CssValue? ListStyleType(ref ValueReader r)

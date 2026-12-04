@@ -27,6 +27,29 @@ public sealed partial class RenderPipeline
     SceneFrame? _sceneFrame;
     SceneDiffResult? _lastSceneDiff;
     LayerTreeResult? _lastLayerTreeResult;
+    bool _buildLayerTree = true;
+
+    /// <summary>
+    /// 是否在绘制阶段同步构建 <see cref="LayerDescriptionTree"/> / <see cref="SceneFrame"/> / <see cref="LastSceneDiff"/>（默认 true）。
+    /// 直接渲染 <see cref="Frame"/>（<see cref="DisplayList"/>）而不使用场景合成器的宿主（如 <see cref="UIHost"/>）可将其关闭，
+    /// 省去每帧的层边界记录、命令流切片复制、层树构建与差异计算以及常驻的上一帧 <see cref="SceneFrame"/> 内存。
+    /// </summary>
+    public bool BuildLayerTree
+    {
+        get => _buildLayerTree;
+        set
+        {
+            if (_buildLayerTree == value) return;
+            _buildLayerTree = value;
+            if (!value)
+            {
+                _layerTree = null;
+                _sceneFrame = null;
+                _lastSceneDiff = null;
+                _lastLayerTreeResult = null;
+            }
+        }
+    }
 
     // 合成层的种类（见 SyntheticId）。
     const int SyntheticRun = 1;
@@ -51,7 +74,7 @@ public sealed partial class RenderPipeline
 
     /// <summary>
     /// 层树中的层数（含根层；诊断用）。没有层树时为 0。
-    /// 合成出来的内容段（负 ID 的 <see cref="LayerKind.Content"/>，见 <see cref="SyntheticId"/>）不计为层。
+    /// 合成出来的内容段（负 ID 的 <see cref="ContentLayerDescription"/>，见 <see cref="SyntheticId"/>）不计为层。
     /// </summary>
     public int LayerDescriptionCount
     {
@@ -65,7 +88,7 @@ public sealed partial class RenderPipeline
 
     static void CountLayers(LayerDescription layer, ref int count)
     {
-        if (layer.Kind == LayerKind.Scroll || layer.Id.Value > 0) count++;
+        if (layer is ScrollLayerDescription || layer.Id.Value > 0) count++;
         var children = layer.Children;
         for (int i = 0; i < children.Count; i++) CountLayers(children[i], ref count);
     }
@@ -86,46 +109,33 @@ public sealed partial class RenderPipeline
         public LayerItemSnapshot[] Items { get; }
     }
 
-    internal readonly struct LayerItemSnapshot
-    {
-        public LayerItemSnapshot(DisplayList? content, LayerDescription? layer)
-        {
-            Content = content;
-            Layer = layer;
-        }
-
-        public DisplayList? Content { get; }
-        public LayerDescription? Layer { get; }
-    }
+    internal union LayerItemSnapshot(DisplayList, LayerDescription);
 
     // ---------------------------------------------------------------- 活动层栈
 
-    enum LayerItemKind : byte
+    enum LayerFrameKind : byte
     {
-        RawSlice,
-        MaterializedList,
-        ChildFrame,
-        BuiltLayer,
+        Content,
+        Scroll,
+        Effect,
     }
 
-    struct LayerItem
+    sealed class RawSliceItem(DrawingContext dc, int startByte, int endByte, bool isLocalUnit, Point unitOrigin)
     {
-        public LayerItemKind Kind;
-        public DrawingContext? Dc;
-        public int StartByte;
-        public int EndByte;
-        public bool IsLocalUnit;
-        public Point UnitOrigin;
-        public DisplayList? List;
-        public LayerFrame? Frame;
-        public LayerDescription? Layer;
+        public DrawingContext Dc { get; } = dc;
+        public int StartByte { get; } = startByte;
+        public int EndByte { get; } = endByte;
+        public bool IsLocalUnit { get; } = isLocalUnit;
+        public Point UnitOrigin { get; } = unitOrigin;
     }
+
+    internal union LayerItem(RawSliceItem, DisplayList, LayerFrame, LayerDescription);
 
     sealed class LayerFrame
     {
         public long ElementId;
         public LayerId Id;
-        public LayerKind Kind;
+        public LayerFrameKind Kind;
         public Rect Bounds;
         public CompositorProps Props;
         public RoundRect? Clip;
@@ -154,7 +164,7 @@ public sealed partial class RenderPipeline
     LayerFrame PushLayerFrame(
         long elementId,
         LayerId id,
-        LayerKind kind,
+        LayerFrameKind kind,
         Rect bounds,
         CompositorProps props,
         RoundRect? clip,
@@ -197,7 +207,7 @@ public sealed partial class RenderPipeline
                 IsLocalUnit = isLocalUnit,
                 UnitOrigin = unitOrigin,
             };
-            parent.Items.Add(new LayerItem { Kind = LayerItemKind.ChildFrame, Frame = child });
+            parent.Items.Add(child);
             _layerStack.Push(child);
             return child;
         }
@@ -246,15 +256,7 @@ public sealed partial class RenderPipeline
         int endByte = dc.CommandByteLength;
         if (endByte > frame.SegmentStartByte)
         {
-            frame.Items.Add(new LayerItem
-            {
-                Kind = LayerItemKind.RawSlice,
-                Dc = dc,
-                StartByte = frame.SegmentStartByte,
-                EndByte = endByte,
-                IsLocalUnit = frame.IsLocalUnit,
-                UnitOrigin = frame.UnitOrigin,
-            });
+            frame.Items.Add(new RawSliceItem(dc, frame.SegmentStartByte, endByte, frame.IsLocalUnit, frame.UnitOrigin));
         }
         frame.SegmentStartByte = -1;
     }
@@ -278,15 +280,7 @@ public sealed partial class RenderPipeline
     {
         if (endByte <= startByte || _layerStack.Count == 0) return;
         var frame = _layerStack.Peek();
-        frame.Items.Add(new LayerItem
-        {
-            Kind = LayerItemKind.RawSlice,
-            Dc = dc,
-            StartByte = startByte,
-            EndByte = endByte,
-            IsLocalUnit = frame.IsLocalUnit,
-            UnitOrigin = frame.UnitOrigin,
-        });
+        frame.Items.Add(new RawSliceItem(dc, startByte, endByte, frame.IsLocalUnit, frame.UnitOrigin));
     }
 
     // ---------------------------------------------------------------- 物化与构建
@@ -309,35 +303,28 @@ public sealed partial class RenderPipeline
         var items = frame.Items;
         for (int i = itemStartIndex; i < items.Count; i++)
         {
-            var item = items[i];
-            if (item.Kind == LayerItemKind.ChildFrame && item.Frame is { } child)
+            if (items[i] is LayerFrame child)
             {
                 MaterializeDrawingContextSlices(child, 0, dc, list);
                 continue;
             }
-            if (item.Kind != LayerItemKind.RawSlice || !ReferenceEquals(item.Dc, dc)) continue;
+            if (items[i] is not RawSliceItem raw || !ReferenceEquals(raw.Dc, dc)) continue;
 
             // 合并同一 DrawingContext 且同局部原点状态的相邻区间
             int j = i + 1;
-            while (j < items.Count && items[j].Kind == LayerItemKind.RawSlice &&
-                   ReferenceEquals(items[j].Dc, dc) &&
-                   items[j].IsLocalUnit == item.IsLocalUnit &&
-                   items[j].UnitOrigin.Equals(item.UnitOrigin))
+            while (j < items.Count && items[j] is RawSliceItem next &&
+                   ReferenceEquals(next.Dc, dc) &&
+                   next.IsLocalUnit == raw.IsLocalUnit &&
+                   next.UnitOrigin.Equals(raw.UnitOrigin))
             {
                 j++;
             }
 
-            DisplayList sliced;
-            if (j == i + 1)
-            {
-                sliced = DisplayListSlicing.Slice(list, item.StartByte, item.EndByte);
-            }
-            else
-            {
-                sliced = SliceMergedIntervals(list, items, i, j);
-            }
+            DisplayList sliced = j == i + 1
+                ? DisplayListSlicing.Slice(list, raw.StartByte, raw.EndByte)
+                : SliceMergedIntervals(list, items, i, j);
 
-            items[i] = new LayerItem { Kind = LayerItemKind.MaterializedList, List = sliced };
+            items[i] = sliced;
             if (j > i + 1)
             {
                 items.RemoveRange(i + 1, j - i - 1);
@@ -350,7 +337,10 @@ public sealed partial class RenderPipeline
         int count = endIndex - startIndex;
         var intervals = count <= 16 ? stackalloc CommandInterval[count] : new CommandInterval[count];
         for (int k = 0; k < count; k++)
-            intervals[k] = new CommandInterval(items[startIndex + k].StartByte, items[startIndex + k].EndByte);
+        {
+            var raw = (RawSliceItem)items[startIndex + k].Value!;
+            intervals[k] = new CommandInterval(raw.StartByte, raw.EndByte);
+        }
         return DisplayListSlicing.Slice(list, intervals);
     }
 
@@ -362,15 +352,15 @@ public sealed partial class RenderPipeline
 
         for (int i = 0; i < frame.Items.Count; i++)
         {
-            var item = frame.Items[i];
-            if (item.Kind is LayerItemKind.ChildFrame or LayerItemKind.BuiltLayer)
+            switch (frame.Items[i])
             {
-                hasChildLayers = true;
-            }
-            else if (item.Kind == LayerItemKind.MaterializedList && item.List is { IsEmpty: false } list)
-            {
-                nonEmptyLists++;
-                singleList = list;
+                case LayerFrame or LayerDescription:
+                    hasChildLayers = true;
+                    break;
+                case DisplayList { IsEmpty: false } list:
+                    nonEmptyLists++;
+                    singleList = list;
+                    break;
             }
         }
 
@@ -380,20 +370,18 @@ public sealed partial class RenderPipeline
             var childrenList = new List<LayerDescription>(frame.Items.Count);
             for (int i = 0; i < frame.Items.Count; i++)
             {
-                var item = frame.Items[i];
-                switch (item.Kind)
+                switch (frame.Items[i])
                 {
-                    case LayerItemKind.MaterializedList:
-                        if (item.List is { IsEmpty: false } l)
-                            childrenList.Add(LayerDescription.CreateContent(
-                                SyntheticId(frame.ElementId, SyntheticRun, ++frame.RunIndex),
-                                frame.Bounds, l, CompositorProps.Identity));
+                    case DisplayList { IsEmpty: false } l:
+                        childrenList.Add(LayerDescription.CreateContent(
+                            SyntheticId(frame.ElementId, SyntheticRun, ++frame.RunIndex),
+                            frame.Bounds, l, CompositorProps.Identity));
                         break;
-                    case LayerItemKind.ChildFrame:
-                        childrenList.Add(BuildLayerDescription(item.Frame!));
+                    case LayerFrame childFrame:
+                        childrenList.Add(BuildLayerDescription(childFrame));
                         break;
-                    case LayerItemKind.BuiltLayer:
-                        childrenList.Add(item.Layer!);
+                    case LayerDescription builtLayer:
+                        childrenList.Add(builtLayer);
                         break;
                 }
             }
@@ -408,12 +396,12 @@ public sealed partial class RenderPipeline
             }
             return cur[0];
         }
-        if (frame.Kind == LayerKind.Content && !hasChildLayers && nonEmptyLists == 0)
+        if (frame.Kind == LayerFrameKind.Content && !hasChildLayers && nonEmptyLists == 0)
         {
             return LayerDescription.CreateContent(frame.Id, frame.Bounds, ownContent ?? DisplayList.Empty,
                 frame.Props, frame.Clip, frame.Reasons);
         }
-        else if (frame.Kind == LayerKind.Content && !hasChildLayers && nonEmptyLists == 1 && ownContent is null)
+        else if (frame.Kind == LayerFrameKind.Content && !hasChildLayers && nonEmptyLists == 1 && ownContent is null)
         {
             return LayerDescription.CreateContent(frame.Id, frame.Bounds, singleList ?? DisplayList.Empty,
                 frame.Props, frame.Clip, frame.Reasons);
@@ -422,31 +410,27 @@ public sealed partial class RenderPipeline
         var children = new List<LayerDescription>(frame.Items.Count);
         for (int i = 0; i < frame.Items.Count; i++)
         {
-            var item = frame.Items[i];
-            switch (item.Kind)
+            switch (frame.Items[i])
             {
-                case LayerItemKind.MaterializedList:
-                    if (item.List is { IsEmpty: false } list)
-                    {
-                        children.Add(LayerDescription.CreateContent(
-                            SyntheticId(frame.ElementId, SyntheticRun, ++frame.RunIndex),
-                            frame.Bounds, list, CompositorProps.Identity));
-                    }
+                case DisplayList { IsEmpty: false } list:
+                    children.Add(LayerDescription.CreateContent(
+                        SyntheticId(frame.ElementId, SyntheticRun, ++frame.RunIndex),
+                        frame.Bounds, list, CompositorProps.Identity));
                     break;
-                case LayerItemKind.ChildFrame:
-                    children.Add(BuildLayerDescription(item.Frame!));
+                case LayerFrame childFrame:
+                    children.Add(BuildLayerDescription(childFrame));
                     break;
-                case LayerItemKind.BuiltLayer:
-                    children.Add(item.Layer!);
+                case LayerDescription builtLayer:
+                    children.Add(builtLayer);
                     break;
             }
         }
 
         return frame.Kind switch
         {
-            LayerKind.Scroll => LayerDescription.CreateScroll(
+            LayerFrameKind.Scroll => LayerDescription.CreateScroll(
                 frame.Id, frame.Bounds, frame.ContentSize, frame.Props, frame.Clip, frame.Reasons, children),
-            LayerKind.Effect => LayerDescription.CreateEffect(
+            LayerFrameKind.Effect => LayerDescription.CreateEffect(
                 frame.Id, frame.Bounds, frame.Props, frame.Clip, frame.Reasons, children, frame.Filter, frame.BlendMode),
             _ => LayerDescription.CreateContent(
                 frame.Id, frame.Bounds, ownContent, frame.Props, frame.Clip, frame.Reasons, children),
@@ -457,7 +441,7 @@ public sealed partial class RenderPipeline
     {
         for (int i = startIndex; i < items.Count; i++)
         {
-            if (items[i].Kind is LayerItemKind.ChildFrame or LayerItemKind.BuiltLayer)
+            if (items[i] is LayerFrame or LayerDescription)
                 return true;
         }
         return false;
@@ -469,22 +453,20 @@ public sealed partial class RenderPipeline
         var result = new List<LayerItemSnapshot>(count);
         for (int i = startIndex; i < frame.Items.Count; i++)
         {
-            var item = frame.Items[i];
-            switch (item.Kind)
+            switch (frame.Items[i])
             {
-                case LayerItemKind.MaterializedList:
-                    if (item.List is { IsEmpty: false } list)
-                        result.Add(new LayerItemSnapshot(list, null));
+                case DisplayList { IsEmpty: false } list:
+                    result.Add(list);
                     break;
-                case LayerItemKind.ChildFrame:
+                case LayerFrame childFrame:
                 {
-                    var built = BuildLayerDescription(item.Frame!);
-                    frame.Items[i] = new LayerItem { Kind = LayerItemKind.BuiltLayer, Layer = built };
-                    result.Add(new LayerItemSnapshot(null, built));
+                    var built = BuildLayerDescription(childFrame);
+                    frame.Items[i] = built;
+                    result.Add(built);
                     break;
                 }
-                case LayerItemKind.BuiltLayer:
-                    result.Add(new LayerItemSnapshot(null, item.Layer));
+                case LayerDescription builtLayer:
+                    result.Add(builtLayer);
                     break;
             }
         }
@@ -499,23 +481,23 @@ public sealed partial class RenderPipeline
 
         for (int i = 0; i < cache.Items.Length; i++)
         {
-            var snap = cache.Items[i];
-            if (snap.Content is { } list)
+            switch (cache.Items[i])
             {
-                if (offset)
-                {
-                    var tmp = RentDrawingContext(64);
-                    tmp.Translate(dx, dy);
-                    tmp.DrawDisplayList(list);
-                    list = tmp.Finish();
-                    ReturnDrawingContext(tmp, 64);
-                }
-                target.Items.Add(new LayerItem { Kind = LayerItemKind.MaterializedList, List = list });
-            }
-            else if (snap.Layer is { } layer)
-            {
-                if (offset) layer = OffsetLayerDescription(layer, dx, dy);
-                target.Items.Add(new LayerItem { Kind = LayerItemKind.BuiltLayer, Layer = layer });
+                case DisplayList list:
+                    if (offset)
+                    {
+                        var tmp = RentDrawingContext(64);
+                        tmp.Translate(dx, dy);
+                        tmp.DrawDisplayList(list);
+                        list = tmp.Finish();
+                        ReturnDrawingContext(tmp, 64);
+                    }
+                    target.Items.Add(list);
+                    break;
+                case LayerDescription layer:
+                    if (offset) layer = OffsetLayerDescription(layer, dx, dy);
+                    target.Items.Add(layer);
+                    break;
             }
         }
     }
@@ -533,16 +515,6 @@ public sealed partial class RenderPipeline
             props = props.WithTransform(t);
         }
 
-        DisplayList? content = layer.Content;
-        if (content is { IsEmpty: false })
-        {
-            var tmp = RentDrawingContext(64);
-            tmp.Translate(dx, dy);
-            tmp.DrawDisplayList(content);
-            content = tmp.Finish();
-            ReturnDrawingContext(tmp, 64);
-        }
-
         LayerDescription[]? children = null;
         if (layer.Children.Count > 0)
         {
@@ -551,15 +523,34 @@ public sealed partial class RenderPipeline
                 children[i] = OffsetLayerDescription(layer.Children[i], dx, dy);
         }
 
-        return layer.Kind switch
+        return layer switch
         {
-            LayerKind.Scroll => LayerDescription.CreateScroll(
-                layer.Id, bounds, layer.ContentSize, props, clip, layer.Reasons, children, layer.SnapPoints),
-            LayerKind.Effect => LayerDescription.CreateEffect(
-                layer.Id, bounds, props, clip, layer.Reasons, children, layer.Filter, layer.BlendMode, layer.Mask),
-            _ => LayerDescription.CreateContent(
-                layer.Id, bounds, content, props, clip, layer.Reasons, children),
+            ContentLayerDescription contentLayer => LayerDescription.CreateContent(
+                contentLayer.Id, bounds, OffsetDisplayList(contentLayer.Content, dx, dy), props, clip, contentLayer.Reasons, children),
+            ScrollLayerDescription scrollLayer => LayerDescription.CreateScroll(
+                scrollLayer.Id, bounds, scrollLayer.ContentSize, props, clip, scrollLayer.Reasons, children, scrollLayer.SnapPoints),
+            EffectLayerDescription effectLayer => LayerDescription.CreateEffect(
+                effectLayer.Id, bounds, props, clip, effectLayer.Reasons, children, effectLayer.Filter, effectLayer.BlendMode, effectLayer.Mask),
+            BackdropLayerDescription backdropLayer => LayerDescription.CreateBackdrop(
+                backdropLayer.Id, bounds,
+                new RoundRect(backdropLayer.Shape.Rect.Offset(dx, dy), backdropLayer.Shape.TopLeft, backdropLayer.Shape.TopRight, backdropLayer.Shape.BottomRight, backdropLayer.Shape.BottomLeft),
+                backdropLayer.Filter, props, clip, backdropLayer.Reasons, children),
+            SurfaceLayerDescription surfaceLayer => LayerDescription.CreateSurface(
+                surfaceLayer.Id, bounds, surfaceLayer.Surface,
+                surfaceLayer.Fallback is { } fb ? OffsetDisplayList(fb, dx, dy) : null,
+                props, clip, surfaceLayer.Reasons, children),
         };
+    }
+
+    DisplayList OffsetDisplayList(DisplayList list, float dx, float dy)
+    {
+        if (list.IsEmpty) return list;
+        var tmp = RentDrawingContext(64);
+        tmp.Translate(dx, dy);
+        tmp.DrawDisplayList(list);
+        var shifted = tmp.Finish();
+        ReturnDrawingContext(tmp, 64);
+        return shifted;
     }
 
     // ---------------------------------------------------------------- 判定与属性映射

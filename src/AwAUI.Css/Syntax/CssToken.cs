@@ -53,28 +53,15 @@ public enum CssHashType : byte
     Id,
 }
 
-/// <summary>组件值的种类。</summary>
-public enum CssComponentKind : byte
-{
-    /// <summary>保留记号。</summary>
-    Token,
-    /// <summary>函数。</summary>
-    Function,
-    /// <summary>简单块：<c>{}</c>、<c>[]</c> 或 <c>()</c>。</summary>
-    SimpleBlock,
-}
-
 /// <summary>
-/// 组件值（CSS Syntax 3 §5）：保留记号、函数或简单块。解析器保留全部组件值，供后续值解析、DevTools 与诊断使用。
+/// 组件值封闭基类（CSS Syntax 3 §5）：保留记号、函数或简单块。解析器保留全部组件值，供后续值解析、DevTools 与诊断使用。
 /// </summary>
-public abstract class CssComponentValue
+public closed class CssComponentValue
 {
-    private protected CssComponentValue(SourceRange range) => Range = range;
+    protected CssComponentValue(SourceRange range) => Range = range;
 
     /// <summary>在原始文本中的区间。</summary>
     public SourceRange Range { get; }
-
-    public abstract CssComponentKind Kind { get; }
 
     /// <summary>把该组件值序列化为 CSS 文本。</summary>
     public abstract void WriteCss(StringBuilder sb);
@@ -170,8 +157,6 @@ public sealed class CssToken : CssComponentValue
         Value = string.Empty;
         Unit = string.Empty;
     }
-
-    public override CssComponentKind Kind => CssComponentKind.Token;
 
     /// <summary>构造一个不对应源文本的 dimension 记号（<c>env()</c> 替换等）。</summary>
     internal static CssToken CreateDimension(double value, string unit)
@@ -300,8 +285,6 @@ public sealed class CssFunction : CssComponentValue
         IsClosed = closed;
     }
 
-    public override CssComponentKind Kind => CssComponentKind.Function;
-
     /// <summary>函数名（已处理转义，保留原始大小写）。</summary>
     public string Name { get; }
 
@@ -329,8 +312,6 @@ public sealed class CssSimpleBlock : CssComponentValue
         Values = values;
         IsClosed = closed;
     }
-
-    public override CssComponentKind Kind => CssComponentKind.SimpleBlock;
 
     /// <summary>开括号字符：<c>{</c>、<c>[</c> 或 <c>(</c>。</summary>
     public char Open { get; }

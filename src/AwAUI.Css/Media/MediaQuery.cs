@@ -14,17 +14,6 @@ public enum MediaQueryModifier
     Only,
 }
 
-/// <summary>媒体条件节点的种类。</summary>
-public enum MediaConditionKind
-{
-    Not,
-    And,
-    Or,
-    Feature,
-    /// <summary>语法上合法但无法识别的条件（未知特性、无效值、函数形式），求值为「未知」。</summary>
-    GeneralEnclosed,
-}
-
 /// <summary>范围比较运算。</summary>
 public enum MediaComparison
 {
@@ -138,14 +127,12 @@ public sealed class MediaQuery
     }
 }
 
-/// <summary>媒体条件树的节点。</summary>
-public abstract class MediaCondition
+/// <summary>媒体条件树的封闭基类。</summary>
+public closed class MediaCondition
 {
-    private protected MediaCondition()
+    protected MediaCondition()
     {
     }
-
-    public abstract MediaConditionKind Kind { get; }
 
     /// <summary>在给定环境下求值；结果为「未知」时视为不成立。</summary>
     public bool Matches(MediaEnvironment environment) => Evaluate(environment) == MediaTri.True;
@@ -171,8 +158,6 @@ public sealed class MediaNotCondition : MediaCondition
 {
     internal MediaNotCondition(MediaCondition operand) => Operand = operand;
 
-    public override MediaConditionKind Kind => MediaConditionKind.Not;
-
     public MediaCondition Operand { get; }
 
     internal override MediaTri Evaluate(MediaEnvironment environment) => Not(Operand.Evaluate(environment));
@@ -184,7 +169,7 @@ public sealed class MediaNotCondition : MediaCondition
     public override string ToString() => "not " + Paren(Operand);
 
     internal static string Paren(MediaCondition c)
-        => c.Kind is MediaConditionKind.Feature or MediaConditionKind.GeneralEnclosed ? c.ToString()! : "(" + c + ")";
+        => c is MediaFeature or MediaGeneralEnclosed ? c.ToString()! : "(" + c + ")";
 }
 
 /// <summary><c>(…) and (…)</c> 或 <c>(…) or (…)</c>。</summary>
@@ -195,8 +180,6 @@ public sealed class MediaCombinedCondition : MediaCondition
         IsAnd = isAnd;
         Operands = operands;
     }
-
-    public override MediaConditionKind Kind => IsAnd ? MediaConditionKind.And : MediaConditionKind.Or;
 
     public bool IsAnd { get; }
 
@@ -256,8 +239,6 @@ public sealed class MediaCombinedCondition : MediaCondition
 public sealed class MediaGeneralEnclosed : MediaCondition
 {
     internal MediaGeneralEnclosed(string text) => Text = text;
-
-    public override MediaConditionKind Kind => MediaConditionKind.GeneralEnclosed;
 
     /// <summary>原文（含括号）。</summary>
     public string Text { get; }
@@ -337,8 +318,6 @@ public sealed class MediaFeature : MediaCondition
         Constraints = constraints;
         Text = text;
     }
-
-    public override MediaConditionKind Kind => MediaConditionKind.Feature;
 
     /// <summary>特性名（ASCII 小写，已去掉 min-/max- 前缀）。</summary>
     public string Name { get; }

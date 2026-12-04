@@ -38,73 +38,102 @@ public readonly struct SpringDescription
     public float Damping { get; }
 }
 
-/// <summary>阻尼弹簧：从 <c>start</c> 以初速度 <c>velocity</c> 运动到 <c>end</c>（临界、过阻尼、欠阻尼三种解析解）。</summary>
+/// <summary>阻尼弹簧：从 <c>start</c> 以初速度 <c>velocity</c> 运动到 <c>end</c>（临界、过阻尼、欠阻尼三种解析解，C# 15 封闭层次）。</summary>
 public sealed class SpringSimulation : Simulation
 {
+    readonly record struct Critical(double R, double C1, double C2);
+    readonly record struct Overdamped(double R1, double R2, double C1, double C2);
+    readonly record struct Underdamped(double R, double W, double C1, double C2);
+
+    [System.Runtime.CompilerServices.Union]
+    readonly struct SpringSolution
+    {
+        const byte TagCritical = 0, TagOverdamped = 1, TagUnderdamped = 2;
+        readonly byte _tag;
+        readonly double _a, _b, _c, _d;
+
+        public SpringSolution(Critical s) { _tag = TagCritical; _a = s.R; _b = s.C1; _c = s.C2; _d = 0; }
+        public SpringSolution(Overdamped s) { _tag = TagOverdamped; _a = s.R1; _b = s.R2; _c = s.C1; _d = s.C2; }
+        public SpringSolution(Underdamped s) { _tag = TagUnderdamped; _a = s.R; _b = s.W; _c = s.C1; _d = s.C2; }
+
+        public bool HasValue => true;
+
+        public object? Value => _tag switch
+        {
+            TagCritical => new Critical(_a, _b, _c),
+            TagOverdamped => new Overdamped(_a, _b, _c, _d),
+            _ => new Underdamped(_a, _b, _c, _d),
+        };
+
+        public bool TryGetValue(out Critical value)
+        {
+            if (_tag == TagCritical) { value = new Critical(_a, _b, _c); return true; }
+            value = default;
+            return false;
+        }
+
+        public bool TryGetValue(out Overdamped value)
+        {
+            if (_tag == TagOverdamped) { value = new Overdamped(_a, _b, _c, _d); return true; }
+            value = default;
+            return false;
+        }
+
+        public bool TryGetValue(out Underdamped value)
+        {
+            if (_tag == TagUnderdamped) { value = new Underdamped(_a, _b, _c, _d); return true; }
+            value = default;
+            return false;
+        }
+    }
+
     readonly double _end;
-    readonly double _r1, _r2, _c1, _c2, _w;
-    readonly int _kind; // 0 临界，1 过阻尼，2 欠阻尼
+    readonly SpringSolution _solution;
 
     public SpringSimulation(SpringDescription spring, double start, double end, double velocity)
     {
         _end = end;
         double m = spring.Mass, k = spring.Stiffness, c = spring.Damping;
-        double d = start - (double)end, v = Sanitize(velocity);
+        double d = start - end, v = Sanitize(velocity);
         double cmk = c * c - 4 * m * k;
         if (Math.Abs(cmk) < 1e-9)
         {
-            _kind = 0;
-            _r1 = -c / (2 * m);
-            _c1 = d;
-            _c2 = v - _r1 * d;
+            double r = -c / (2 * m);
+            _solution = new Critical(r, d, v - r * d);
         }
         else if (cmk > 0)
         {
-            _kind = 1;
             double s = Math.Sqrt(cmk);
-            _r1 = (-c - s) / (2 * m);
-            _r2 = (-c + s) / (2 * m);
-            _c2 = (v - _r1 * d) / (_r2 - _r1);
-            _c1 = d - _c2;
+            double r1 = (-c - s) / (2 * m);
+            double r2 = (-c + s) / (2 * m);
+            double c2 = (v - r1 * d) / (r2 - r1);
+            _solution = new Overdamped(r1, r2, d - c2, c2);
         }
         else
         {
-            _kind = 2;
-            _w = Math.Sqrt(4 * m * k - c * c) / (2 * m);
-            _r1 = -(c / 2 / m);
-            _c1 = d;
-            _c2 = (v - _r1 * d) / _w;
+            double w = Math.Sqrt(4 * m * k - c * c) / (2 * m);
+            double r = -(c / 2 / m);
+            _solution = new Underdamped(r, w, d, (v - r * d) / w);
         }
     }
 
     static double Sanitize(double v) => double.IsNaN(v) || double.IsInfinity(v) ? 0 : v;
 
-    double X(double t) => _kind switch
+    double X(double t) => _solution switch
     {
-        0 => (_c1 + _c2 * t) * Math.Exp(_r1 * t),
-        1 => _c1 * Math.Exp(_r1 * t) + _c2 * Math.Exp(_r2 * t),
-        _ => Math.Exp(_r1 * t) * (_c1 * Math.Cos(_w * t) + _c2 * Math.Sin(_w * t)),
+        Critical s => (s.C1 + s.C2 * t) * Math.Exp(s.R * t),
+        Overdamped s => s.C1 * Math.Exp(s.R1 * t) + s.C2 * Math.Exp(s.R2 * t),
+        Underdamped s => Math.Exp(s.R * t) * (s.C1 * Math.Cos(s.W * t) + s.C2 * Math.Sin(s.W * t)),
     };
 
-    double Dx(double t)
+    double Dx(double t) => _solution switch
     {
-        switch (_kind)
-        {
-            case 0:
-            {
-                double e = Math.Exp(_r1 * t);
-                return _r1 * (_c1 + _c2 * t) * e + _c2 * e;
-            }
-            case 1:
-                return _c1 * _r1 * Math.Exp(_r1 * t) + _c2 * _r2 * Math.Exp(_r2 * t);
-            default:
-            {
-                double e = Math.Exp(_r1 * t);
-                double cos = Math.Cos(_w * t), sin = Math.Sin(_w * t);
-                return e * (_c2 * _w * cos - _c1 * _w * sin) + _r1 * e * (_c2 * sin + _c1 * cos);
-            }
-        }
-    }
+        Critical s => Math.Exp(s.R * t) is var e ? s.R * (s.C1 + s.C2 * t) * e + s.C2 * e : 0,
+        Overdamped s => s.C1 * s.R1 * Math.Exp(s.R1 * t) + s.C2 * s.R2 * Math.Exp(s.R2 * t),
+        Underdamped s => (Math.Exp(s.R * t), Math.Cos(s.W * t), Math.Sin(s.W * t)) is var (e, cos, sin)
+            ? e * (s.C2 * s.W * cos - s.C1 * s.W * sin) + s.R * e * (s.C2 * sin + s.C1 * cos)
+            : 0,
+    };
 
     public override double Position(double seconds) => _end + X(Math.Max(0, seconds));
 

@@ -487,13 +487,14 @@ public sealed class TreeDevToolsDomain : DevToolsDomain
     // ---- getOuterText ----
 
     /// <summary>includeStyles: "key" 输出的计算值。</summary>
-    static readonly HashSet<string> s_keyProperties = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> s_keyProperties =
+    [
+        with(StringComparer.Ordinal),
         "display", "position", "width", "height", "flex-direction", "justify-content", "align-items", "gap",
         "margin-top", "margin-right", "margin-bottom", "margin-left",
         "padding-top", "padding-right", "padding-bottom", "padding-left",
         "color", "background-color", "font-size", "font-weight", "overflow-x", "overflow-y", "opacity", "visibility",
-    };
+    ];
 
     /// <summary>getOuterText 的输出上限（UTF-16 单元）。</summary>
     const int MaxOuterTextLength = 1 << 20;

@@ -238,8 +238,8 @@ public sealed class AnimatedImage
     }
 }
 
-/// <summary>按顺序把帧合成到非预乘 RGBA 画布上。各格式实现自己的处置与混合规则。</summary>
-internal abstract class AnimationCompositor
+/// <summary>按顺序把帧合成到非预乘 RGBA 画布上（C# 15 封闭继承层次）。各格式实现自己的处置与混合规则。</summary>
+internal closed class AnimationCompositor
 {
     readonly byte[] _canvas;
 

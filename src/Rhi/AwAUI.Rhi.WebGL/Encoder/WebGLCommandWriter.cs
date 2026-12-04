@@ -43,7 +43,7 @@ internal sealed class WebGLCommandWriter
         _buffer[_length++] = (byte)(value >> 24);
     }
 
-    public unsafe void WriteFloat(float value) => WriteInt32(*(int*)&value);
+    public void WriteFloat(float value) => WriteInt32(BitConverter.SingleToInt32Bits(value));
 
     public void WriteBytes(ReadOnlySpan<byte> data)
     {

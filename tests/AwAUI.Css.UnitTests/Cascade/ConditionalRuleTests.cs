@@ -88,7 +88,7 @@ public class ConditionalRuleTests
         Assert.True(engine.HasStartingStyle(a));
         Assert.False(engine.HasStartingStyle(root));
         var rule = StyleSheet.Parse("@starting-style { .x { color: red } }").Rules[0];
-        Assert.Equal(CssRuleKind.StartingStyle, rule.Kind);
+        Assert.IsType<CssStartingStyleRule>(rule);
     }
 
     // ---------------- @container ----------------

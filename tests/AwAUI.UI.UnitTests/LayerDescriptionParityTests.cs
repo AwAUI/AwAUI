@@ -962,7 +962,7 @@ public class LayerDescriptionParityTests
         var h = Simple();
         var root = h.Pipeline.LayerDescriptionTree;
         Assert.NotNull(root);
-        Assert.Equal(LayerKind.Content, root!.Kind);
+        Assert.IsType<ContentLayerDescription>(root);
         Assert.True((root.Reasons & LayerReasons.Root) != 0);
     }
 
@@ -976,7 +976,7 @@ public class LayerDescriptionParityTests
         }, ":root { background-color: #ffffff; }");
         h.Frame();
 
-        var effect = FindLayer(h.Pipeline.LayerDescriptionTree!, l => l.Kind == LayerKind.Effect);
+        var effect = FindLayer(h.Pipeline.LayerDescriptionTree!, l => l is EffectLayerDescription);
         Assert.NotNull(effect);
         Assert.True((effect!.Reasons & LayerReasons.Opacity) != 0);
         Assert.InRange(effect.Props.Opacity, 0.399f, 0.401f);
@@ -1032,7 +1032,7 @@ public class LayerDescriptionParityTests
         }, ":root { background-color: #ffffff; }");
         h.Frame();
 
-        var scroll = FindLayer(h.Pipeline.LayerDescriptionTree!, l => l.Kind == LayerKind.Scroll && l.Id.Value < 0);
+        var scroll = FindLayer(h.Pipeline.LayerDescriptionTree!, l => l is ScrollLayerDescription && l.Id.Value < 0);
         Assert.NotNull(scroll);
         Assert.True((scroll!.Reasons & LayerReasons.ClipWithRadius) != 0, "圆角 overflow 容器的 ScrollLayer 应带 ClipWithRadius 原因。");
         Assert.False(scroll.Clip!.Value.IsRect);
@@ -1054,7 +1054,7 @@ public class LayerDescriptionParityTests
 
         // 根层 + opacity 子层 = 2 个层；合成出来的内容段（负 ID）不计为层。
         Assert.Equal(2, h.Pipeline.LayerDescriptionCount);
-        Assert.NotNull(FindLayer(h.Pipeline.LayerDescriptionTree!, l => l.Id.Value < 0 && l.Kind == LayerKind.Content));
+        Assert.NotNull(FindLayer(h.Pipeline.LayerDescriptionTree!, l => l.Id.Value < 0 && l is ContentLayerDescription));
     }
 
     [Fact]
@@ -1094,7 +1094,7 @@ public class LayerDescriptionParityTests
     static void CollectIds(LayerDescription layer, HashSet<long> ids, ref int nodes)
     {
         nodes++;
-        Assert.True(ids.Add(layer.Id.Value), $"层 ID 冲突：{layer.Id.Value}（{layer.Kind}）");
+        Assert.True(ids.Add(layer.Id.Value), $"层 ID 冲突：{layer.Id.Value}（{layer.GetType().Name}）");
         foreach (var child in layer.Children) CollectIds(child, ids, ref nodes);
     }
 
@@ -1124,7 +1124,7 @@ public class LayerDescriptionParityTests
         }, ":root { background-color: #ffffff; }");
         h.Frame();
 
-        var scrollLayers = new List<LayerDescription>();
+        var scrollLayers = new List<ScrollLayerDescription>();
         Collect(h.Pipeline.LayerDescriptionTree!, scrollLayers);
         Assert.True(scrollLayers.Count >= 2, $"嵌套滚动应至少有两个 ScrollLayer，实际 {scrollLayers.Count}。");
 
@@ -1348,9 +1348,9 @@ public class LayerDescriptionParityTests
         return null;
     }
 
-    static void Collect(LayerDescription layer, List<LayerDescription> output)
+    static void Collect(LayerDescription layer, List<ScrollLayerDescription> output)
     {
-        if (layer.Kind == LayerKind.Scroll) output.Add(layer);
+        if (layer is ScrollLayerDescription scroll) output.Add(scroll);
         foreach (var child in layer.Children) Collect(child, output);
     }
 

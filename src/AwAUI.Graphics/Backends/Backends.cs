@@ -189,6 +189,24 @@ public interface ILockedFramebuffer : IDisposable
     PixelFormat Format { get; }
 }
 
+/// <summary><see cref="ILockedFramebuffer"/> 的 C# 15 扩展索引器：按行取得可写像素切片。</summary>
+public static class LockedFramebufferExtensions
+{
+    extension(ILockedFramebuffer fb)
+    {
+        /// <summary>取得第 <paramref name="y"/> 行对应的像素字节切片。</summary>
+        public safe Span<byte> this[int y]
+        {
+            get
+            {
+                if ((uint)y >= (uint)fb.Size.Height) throw new ArgumentOutOfRangeException(nameof(y));
+                byte* row = (byte*)fb.Address + (nint)y * fb.RowBytes;
+                return unsafe(new Span<byte>(row, fb.RowBytes));
+            }
+        }
+    }
+}
+
 /// <summary>
 /// 渲染后端（design/02 的接缝②）。用抽象类而不是接口：发布后仍可追加带默认实现的成员（design/11）。
 /// </summary>

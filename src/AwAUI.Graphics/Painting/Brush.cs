@@ -4,10 +4,9 @@ using System.Numerics;
 
 namespace AwAUI.Graphics;
 
-/// <summary>画刷基类。全部不可变。</summary>
-public abstract class Brush
+/// <summary>画刷封闭基类。全部不可变。</summary>
+public closed class Brush
 {
-    private protected Brush() { }
 }
 
 public sealed class SolidColorBrush : Brush
@@ -26,9 +25,9 @@ public readonly struct GradientStop
 /// <summary>渐变在 [0,1] 之外的扩展方式。</summary>
 public enum SpreadMode : byte { Pad, Repeat, Reflect }
 
-public abstract class GradientBrush : Brush
+public closed class GradientBrush : Brush
 {
-    private protected GradientBrush(IReadOnlyList<GradientStop> stops, SpreadMode spread, Matrix3x2 transform)
+    protected GradientBrush(IReadOnlyList<GradientStop> stops, SpreadMode spread, Matrix3x2 transform)
     {
         if (stops.Count == 0) throw new ArgumentException("Gradient requires at least one stop.", nameof(stops));
         // 按 CSS 规则修正色标：偏移单调不减。NaN 偏移视为与前一个色标相同（第一个为 0）：

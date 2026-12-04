@@ -12,7 +12,7 @@ namespace AwAUI.Layout;
 /// </para>
 /// <para>非线程安全：一棵树只能在一个线程上修改与布局。</para>
 /// </summary>
-public class LayoutNode
+public sealed class LayoutNode
 {
     LayoutStyle _style = LayoutStyle.Default;  // 默认样式不引用包含块尺寸，_basisFlags 初值 0 与之一致
     LayoutNode? _parent;

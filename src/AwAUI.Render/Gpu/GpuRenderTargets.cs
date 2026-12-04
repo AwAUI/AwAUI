@@ -5,12 +5,12 @@ using AwAUI.Scene;
 
 namespace AwAUI.Render.Gpu;
 
-/// <summary>GPU 后端的渲染目标基类：提供每帧统计与等待 GPU 完成。</summary>
-public abstract class GpuRenderTarget : RenderTarget
+/// <summary>GPU 后端的渲染目标封闭基类：提供每帧统计与等待 GPU 完成。</summary>
+public closed class GpuRenderTarget : RenderTarget
 {
     SceneTargetFeature? _sceneTarget;
 
-    private protected GpuRenderTarget(GpuRenderBackend backend) => Backend = backend;
+    protected GpuRenderTarget(GpuRenderBackend backend) => Backend = backend;
 
     internal GpuRenderBackend Backend { get; }
 
@@ -143,6 +143,8 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
     public override void Dispose() => _texture.Dispose();
 }
 
+internal union RenderedFrame(DisplayList, SceneFrame);
+
 /// <summary>
 /// 渲染到窗口交换链的目标。交换链图像每帧轮换且内容未定义，因此受损区域被忽略、总是整帧重画。
 /// <see cref="ReadPixels"/> 把最近一帧的内容重画到离屏纹理后回读（截图与测试用）。
@@ -151,8 +153,7 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
 {
     readonly GpuSwapchain _swapchain;
     double _scale;
-    DisplayList? _last;
-    SceneFrame? _lastScene;
+    RenderedFrame _lastFrame;
     Color _lastClear;
 
     public GpuSurfaceRenderTarget(GpuRenderBackend backend, GpuSwapchain swapchain, double scale) : base(backend)
@@ -177,8 +178,7 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
 
     public override void Render(DisplayList content, in RenderOptions options)
     {
-        _last = content;
-        _lastScene = null;
+        _lastFrame = content;
         _lastClear = options.ClearColor;
         var texture = _swapchain.AcquireNextTexture();
         if (texture is null)
@@ -204,8 +204,7 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
 
     internal override void RenderScene(SceneFrame frame, in RenderOptions options)
     {
-        _last = null;
-        _lastScene = frame;
+        _lastFrame = frame;
         _lastClear = options.ClearColor;
         var texture = _swapchain.AcquireNextTexture();
         if (texture is null)
@@ -231,10 +230,17 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
     public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format)
     {
         var size = _swapchain.Size;
-        if ((_last is null && _lastScene is null) || size.IsEmpty) return;
+        if (_lastFrame.Value is null || size.IsEmpty) return;
         using var offscreen = (GpuOffscreenRenderTarget)Backend.CreateOffscreenTarget(size, _scale);
-        if (_lastScene is not null) offscreen.RenderScene(_lastScene, new RenderOptions(_lastClear));
-        else offscreen.Render(_last!, new RenderOptions(_lastClear));
+        switch (_lastFrame)
+        {
+            case SceneFrame scene:
+                offscreen.RenderScene(scene, new RenderOptions(_lastClear));
+                break;
+            case DisplayList list:
+                offscreen.Render(list, new RenderOptions(_lastClear));
+                break;
+        }
         offscreen.ReadPixels(rect, destination, format);
     }
 

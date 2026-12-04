@@ -236,7 +236,7 @@ public sealed partial class RenderPipeline
         var rootEl = root.RootElement;
         _layerTree = null;
         _layerStack.Clear();
-        _suppressLayerPush = 0;
+        _suppressLayerPush = _buildLayerTree ? 0 : 1;
         var dc = RentDrawingContext(4096);
         _dc = dc;
         _hits.Clear();
@@ -269,17 +269,20 @@ public sealed partial class RenderPipeline
             var rootBox = rootEl.Render;
             if (rootBox?.Style is { } rs && rootBox.HasBox)
             {
-                PushLayerFrame(
-                    rootEl.UniqueId,
-                    LayerId.FromElementId(rootEl.UniqueId),
-                    LayerKind.Content,
-                    rootBox.Border,
-                    CompositorProps.Identity,
-                    clip: null,
-                    LayerReasons.Root,
-                    dc,
-                    dc.CommandByteLength,
-                    attachToParent: false);
+                if (_buildLayerTree)
+                {
+                    PushLayerFrame(
+                        rootEl.UniqueId,
+                        LayerId.FromElementId(rootEl.UniqueId),
+                        LayerFrameKind.Content,
+                        rootBox.Border,
+                        CompositorProps.Identity,
+                        clip: null,
+                        LayerReasons.Root,
+                        dc,
+                        dc.CommandByteLength,
+                        attachToParent: false);
+                }
                 // 根元素的背景铺满画布（CSS 的画布背景传播）
                 var bg = rs.ResolveColor(rs.BackgroundColor);
                 if (!bg.IsTransparent) dc.FillRect(new Rect(0, 0, _viewport.Width, _viewport.Height), bg);
@@ -303,7 +306,13 @@ public sealed partial class RenderPipeline
         }
         ReturnDrawingContext(dc, 4096);
         _frameVersion++;
-        FinalizeSceneFrame();
+        if (_buildLayerTree) FinalizeSceneFrame();
+        else
+        {
+            _sceneFrame = null;
+            _lastSceneDiff = null;
+            _lastLayerTreeResult = null;
+        }
         _forceRepaint = false;
         if (_damageAll)
         {
@@ -1198,7 +1207,7 @@ public sealed partial class RenderPipeline
                         bool layer = BeginGroup(ctx);
                         LayerFrame? outerFxFrame = null;
                         LayerFrame? innerFrame = null;
-                        if (s.Opacity > 0)
+                        if (s.Opacity > 0 && _suppressLayerPush == 0)
                         {
                             var transform = ctx.HasTransform ? ctx.Transform : Matrix3x2.Identity;
                             float opacity = ClampOpacity(s.Opacity);
@@ -1208,7 +1217,7 @@ public sealed partial class RenderPipeline
                                 outerFxFrame = PushLayerFrame(
                                     ctx.Element.UniqueId,
                                     SyntheticId(ctx.Element.UniqueId, SyntheticGroupContent, 0),
-                                    LayerKind.Content,
+                                    LayerFrameKind.Content,
                                     ctx.Border,
                                     CompositorProps.Identity.WithTransform(transform),
                                     clip: null,
@@ -1223,7 +1232,7 @@ public sealed partial class RenderPipeline
                                     innerFrame = PushLayerFrame(
                                         ctx.Element.UniqueId,
                                         SyntheticId(ctx.Element.UniqueId, SyntheticGroupContent, 1),
-                                        LayerKind.Effect,
+                                        LayerFrameKind.Effect,
                                         ctx.ContentInk,
                                         CompositorProps.Identity.WithOpacity(opacity),
                                         clip: null,
@@ -1239,7 +1248,7 @@ public sealed partial class RenderPipeline
                                 innerFrame = PushLayerFrame(
                                     ctx.Element.UniqueId,
                                     SyntheticId(ctx.Element.UniqueId, SyntheticGroupContent, 0),
-                                    isEffect ? LayerKind.Effect : LayerKind.Content,
+                                    isEffect ? LayerFrameKind.Effect : LayerFrameKind.Content,
                                     (isEffect || !s.MaskImage.IsNone) ? ctx.ContentInk : ctx.Border,
                                     isEffect ? CompositorProps.Identity.WithTransform(transform).WithOpacity(opacity)
                                              : CompositorProps.Identity.WithTransform(transform),
@@ -1298,7 +1307,7 @@ public sealed partial class RenderPipeline
                     innerFrame = PushLayerFrame(
                         ctx.Element.UniqueId,
                         LayerId.FromElementId(ctx.Element.UniqueId),
-                        isEffect ? LayerKind.Effect : LayerKind.Content,
+                        isEffect ? LayerFrameKind.Effect : LayerFrameKind.Content,
                         (isEffect || !s.MaskImage.IsNone) ? ctx.ContentInk : ctx.Border,
                         isEffect ? CompositorProps.Identity.WithOpacity(opacity) : CompositorProps.Identity,
                         clip: null,
@@ -1311,7 +1320,7 @@ public sealed partial class RenderPipeline
                 else
                 {
                     PushLayerFrame(ctx.Element.UniqueId, LayerId.FromElementId(ctx.Element.UniqueId),
-                        LayerKind.Content, ctx.Border, CompositorProps.Identity, null, ComputeContextReasons(ctx, false), null, -1);
+                        LayerFrameKind.Content, ctx.Border, CompositorProps.Identity, null, ComputeContextReasons(ctx, false), null, -1);
                     PopLayerFrame();
                 }
                 try
@@ -1350,7 +1359,7 @@ public sealed partial class RenderPipeline
                 clipWrapper = PushLayerFrame(
                     ctx.Element.UniqueId,
                     SyntheticId(ctx.Element.UniqueId, SyntheticClip, 0),
-                    LayerKind.Content,
+                    LayerFrameKind.Content,
                     ctx.Border,
                     CompositorProps.Identity,
                     clip: null,
@@ -1413,7 +1422,7 @@ public sealed partial class RenderPipeline
                             outerFxFrame = PushLayerFrame(
                                 ctx.Element.UniqueId,
                                 LayerId.FromElementId(ctx.Element.UniqueId),
-                                LayerKind.Content,
+                                LayerFrameKind.Content,
                                 ctx.Border,
                                 CompositorProps.Identity.WithTransform(transform),
                                 clip: null,
@@ -1430,7 +1439,7 @@ public sealed partial class RenderPipeline
                                 innerFrame = PushLayerFrame(
                                     ctx.Element.UniqueId,
                                     SyntheticId(ctx.Element.UniqueId, SyntheticGroupContent, 0),
-                                    LayerKind.Effect,
+                                    LayerFrameKind.Effect,
                                     ctx.ContentInk,
                                     CompositorProps.Identity.WithOpacity(opacity),
                                     clip: null,
@@ -1448,7 +1457,7 @@ public sealed partial class RenderPipeline
                             innerFrame = PushLayerFrame(
                                 ctx.Element.UniqueId,
                                 LayerId.FromElementId(ctx.Element.UniqueId),
-                                isEffect ? LayerKind.Effect : LayerKind.Content,
+                                isEffect ? LayerFrameKind.Effect : LayerFrameKind.Content,
                                 (isEffect || !s.MaskImage.IsNone) ? ctx.ContentInk : ctx.Border,
                                 isEffect ? CompositorProps.Identity.WithTransform(transform).WithOpacity(opacity)
                                          : CompositorProps.Identity.WithTransform(transform),
@@ -1465,7 +1474,7 @@ public sealed partial class RenderPipeline
                     else
                     {
                         PushLayerFrame(ctx.Element.UniqueId, LayerId.FromElementId(ctx.Element.UniqueId),
-                            LayerKind.Content, ctx.Border, CompositorProps.Identity, null, ComputeContextReasons(ctx, false), null, -1);
+                            LayerFrameKind.Content, ctx.Border, CompositorProps.Identity, null, ComputeContextReasons(ctx, false), null, -1);
                         PopLayerFrame();
                     }
                     try
@@ -1810,7 +1819,7 @@ public sealed partial class RenderPipeline
                         scrollOrClipFrame = PushLayerFrame(
                             b.Element.UniqueId,
                             SyntheticId(b.Element.UniqueId, SyntheticScroll, 0),
-                            LayerKind.Scroll,
+                            LayerFrameKind.Scroll,
                             b.Border,
                             CompositorProps.Identity.WithScrollOffset(new Point(appliedX, appliedY)),
                             paddingClip,
@@ -1825,7 +1834,7 @@ public sealed partial class RenderPipeline
                             scrollInnerFrame = PushLayerFrame(
                                 b.Element.UniqueId,
                                 SyntheticId(b.Element.UniqueId, SyntheticGroupContent, 0),
-                                LayerKind.Content,
+                                LayerFrameKind.Content,
                                 b.Border,
                                 CompositorProps.Identity.WithTransform(Matrix3x2.CreateTranslation(appliedX, appliedY)),
                                 clip: null,
@@ -1844,7 +1853,7 @@ public sealed partial class RenderPipeline
                         scrollOrClipFrame = PushLayerFrame(
                             b.Element.UniqueId,
                             clipLayerId,
-                            LayerKind.Content,
+                            LayerFrameKind.Content,
                             b.Border,
                             CompositorProps.Identity,
                             paddingClip,

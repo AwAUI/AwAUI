@@ -6,7 +6,7 @@ namespace AwAUI.Render.Gpu.Frame;
 
 /// <summary>
 /// 一帧录制的结果：所有实例放在同一个数组里（一次上传），每个渲染目标（主目标或离屏图层）是一串按顺序执行的操作。
-/// 图层在父目标的操作序列中以 <see cref="FrameOpKind.RenderLayer"/> 出现在它的合成之前：编码时就地渲染，合成后纹理立即归还，
+/// 图层在父目标的操作序列中以 <see cref="RenderLayerFrameOp"/> 出现在它的合成之前：编码时就地渲染，合成后纹理立即归还，
 /// 因此同时占用的离屏纹理数只取决于嵌套深度，而不是本帧的图层总数。父目标的渲染通道在第一次绘制时才打开，
 /// 位于开头的图层不会打断它。
 /// </summary>
@@ -78,26 +78,11 @@ internal sealed class FrameTarget
     /// <summary>编码时：还有多少个绘制操作要读取本目标的纹理（为 0 时归还给纹理池）。</summary>
     internal int Uses;
 
-    /// <summary>纹理已经渲染（或拷贝）完成：再次出现的 <see cref="FrameOpKind.RenderLayer"/> 跳过它。</summary>
+    /// <summary>纹理已经渲染（或拷贝）完成：再次出现的 <see cref="RenderLayerFrameOp"/> 跳过它。</summary>
     internal bool Rendered;
 
     /// <summary>保留层缓存纹理：编码结束后不归还给 <see cref="TexturePool"/>。</summary>
     internal bool Retained;
-}
-
-internal enum FrameOpKind : byte
-{
-    /// <summary>一批连续的实例。</summary>
-    Draw,
-    /// <summary>把目标的 <see cref="FrameOp.CopyRect"/> 拷贝到目标拷贝纹理（读目标的混合模式需要），会打断渲染通道。</summary>
-    DstCopy,
-    /// <summary>渲染图层 <see cref="FrameOp.Layer"/> 的内容（在它的合成之前），会打断已打开的渲染通道。</summary>
-    RenderLayer,
-    /// <summary>
-    /// 把当前目标的 <see cref="FrameOp.CopyRect"/> 拷贝到新租用的纹理，作为 <see cref="FrameOp.Layer"/> 的内容（背景滤镜的输入，格式与当前目标相同），
-    /// 会打断渲染通道。
-    /// </summary>
-    CopyToLayer,
 }
 
 /// <summary>槽位 0 的纹理来源：<see cref="Atlas.AtlasPage"/>（掩码 / 字形）或 <see cref="FrameTarget"/>（图层）；<c>default</c> 表示未绑定。</summary>
@@ -133,10 +118,12 @@ internal union LutSource(Atlas.GradientLuts.LutPage, Atlas.ImageTextures.Entry, 
         a.Value is null || b.Value is null || ReferenceEquals(a.Value, b.Value);
 }
 
-/// <summary>帧内的一个操作。</summary>
-internal sealed class FrameOp
+/// <summary>帧内的一个操作（C# 15 封闭继承层次）。</summary>
+internal closed class FrameOp;
+
+/// <summary>一批连续的实例绘制。</summary>
+internal sealed class DrawFrameOp : FrameOp
 {
-    public FrameOpKind Kind;
     public int First;
     public int Count;
     /// <summary>槽位 0 的纹理来源：<see cref="Atlas.AtlasPage"/>（掩码 / 字形）或 <see cref="FrameTarget"/>（图层）；空值时绑定占位纹理。</summary>
@@ -146,10 +133,28 @@ internal sealed class FrameOp
     /// <summary>槽位 2：裁剪蒙版所在的 <see cref="Atlas.AtlasPage"/>。</summary>
     public Atlas.AtlasPage? Clip;
     public GpuBlendState Blend;
-    /// <summary>DstCopy：要拷贝的设备像素区域（同组的实例加入时扩大）。</summary>
+    /// <summary>读目标的绘制：它所依赖的 <see cref="DstCopyFrameOp"/>（着色器常量取其区域左上角）。</summary>
+    public DstCopyFrameOp? CopyOp;
+}
+
+/// <summary>把目标的 <see cref="CopyRect"/> 拷贝到目标拷贝纹理（读目标的混合模式需要），会打断渲染通道。</summary>
+internal sealed class DstCopyFrameOp : FrameOp
+{
     public PixelRect CopyRect;
-    /// <summary>读目标的绘制：它所依赖的 DstCopy（着色器常量取其区域左上角）。</summary>
-    public FrameOp? CopyOp;
-    /// <summary>RenderLayer：要渲染的图层。</summary>
-    public FrameTarget? Layer;
+}
+
+/// <summary>渲染图层 <see cref="Layer"/> 的内容（在它的合成之前），会打断已打开的渲染通道。</summary>
+internal sealed class RenderLayerFrameOp(FrameTarget layer) : FrameOp
+{
+    public FrameTarget Layer { get; } = layer;
+}
+
+/// <summary>
+/// 把当前目标的 <see cref="CopyRect"/> 拷贝到新租用的纹理，作为 <see cref="Layer"/> 的内容（背景滤镜的输入，格式与当前目标相同），
+/// 会打断渲染通道。
+/// </summary>
+internal sealed class CopyToLayerFrameOp(FrameTarget layer, PixelRect copyRect) : FrameOp
+{
+    public FrameTarget Layer { get; } = layer;
+    public PixelRect CopyRect { get; } = copyRect;
 }

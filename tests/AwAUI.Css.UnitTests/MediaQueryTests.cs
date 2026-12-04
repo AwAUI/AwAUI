@@ -128,7 +128,7 @@ public class MediaQueryTests
         var d = new List<CssDiagnostic>();
         var list = MediaQueryList.Parse(query, d);
         Assert.False(list.Queries[0].IsInvalid);
-        Assert.Equal(MediaConditionKind.GeneralEnclosed, list.Queries[0].Condition!.Kind);
+        Assert.IsType<MediaGeneralEnclosed>(list.Queries[0].Condition);
         Assert.False(list.Matches(new MediaEnvironment()));
         Assert.Contains(d, x => x.Code == CssDiagnosticCodes.InvalidMediaQuery && x.Severity == CssDiagnosticSeverity.Warning);
     }
@@ -162,7 +162,7 @@ public class MediaQueryTests
         // '< =' 中间有空白不是 <=
         var d = new List<CssDiagnostic>();
         var list = MediaQueryList.Parse("(width < = 10px)", d);
-        Assert.Equal(MediaConditionKind.GeneralEnclosed, list.Queries[0].Condition!.Kind);
+        Assert.IsType<MediaGeneralEnclosed>(list.Queries[0].Condition);
     }
 
     [Fact]

@@ -340,43 +340,43 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
         string? rootId;
         lock (_gate) rootId = _rootId;
         string path = X11AccessibilityPaths.ForNode(evt.NodeId, rootId);
-        switch (evt.Kind)
+        switch (evt)
         {
-            case X11AccessibilityEventKind.StateChanged:
+            case X11StateChangedEvent state:
             {
-                string name = X11AccessibilityStates.Name(evt.StateBit);
+                string name = X11AccessibilityStates.Name(state.StateBit);
                 var variant = DBusValue.Variant(DBusValue.Int32(
-                    evt.StateBit == X11AccessibilityStates.Enabled && evt.StateValue ? 1 : 0));
+                    state.StateBit == X11AccessibilityStates.Enabled && state.StateValue ? 1 : 0));
                 EmitObject(path, "StateChanged", name, 0, variant);
                 break;
             }
-            case X11AccessibilityEventKind.Focus:
+            case X11FocusEvent:
                 _bus.EmitSignal(path, X11AccessibilityInterfaces.EventFocus, "Focus", EventBody("", 0,
                     DBusValue.Variant(DBusValue.Int32(0))));
                 break;
-            case X11AccessibilityEventKind.ChildrenChanged:
+            case X11ChildrenChangedEvent children:
             {
-                string childPath = X11AccessibilityPaths.ForNode(evt.ChildId, rootId);
+                string childPath = X11AccessibilityPaths.ForNode(children.ChildId, rootId);
                 var child = DBusValue.Variant(DBusValue.Struct(DBusValue.String(_uniqueName),
                     DBusValue.ObjectPath(childPath)));
-                EmitObject(path, "ChildrenChanged", evt.Added ? "add" : "remove", evt.Index, child);
+                EmitObject(path, "ChildrenChanged", children.Added ? "add" : "remove", children.Index, child);
                 break;
             }
-            case X11AccessibilityEventKind.PropertyChanged:
-                EmitObject(path, "PropertyChange", evt.Property ?? "accessible-name", 0,
-                    DBusValue.Variant(DBusValue.String(evt.Value ?? "")));
+            case X11PropertyChangedEvent prop:
+                EmitObject(path, "PropertyChange", prop.Property, 0,
+                    DBusValue.Variant(DBusValue.String(prop.Value)));
                 break;
-            case X11AccessibilityEventKind.TextChanged:
-                EmitObject(path, "TextChanged", "update", evt.Index,
-                    DBusValue.Variant(DBusValue.String(evt.Value ?? "")));
+            case X11TextChangedEvent text:
+                EmitObject(path, "TextChanged", "update", text.Index,
+                    DBusValue.Variant(DBusValue.String(text.Value)));
                 break;
-            case X11AccessibilityEventKind.TextCaretMoved:
-                EmitObject(path, "TextCaretMoved", "", evt.Index, DBusValue.Variant(DBusValue.Int32(0)));
+            case X11TextCaretMovedEvent caret:
+                EmitObject(path, "TextCaretMoved", "", caret.Index, DBusValue.Variant(DBusValue.Int32(0)));
                 break;
-            case X11AccessibilityEventKind.Announcement:
+            case X11AnnouncementEvent announce:
                 EmitObject(path, "Announcement",
-                    evt.Politeness == AccessibilityPoliteness.Assertive ? "assertive" : "polite",
-                    0, DBusValue.Variant(DBusValue.String(evt.Value ?? "")));
+                    announce.Politeness == AccessibilityPoliteness.Assertive ? "assertive" : "polite",
+                    0, DBusValue.Variant(DBusValue.String(announce.Value)));
                 break;
         }
     }

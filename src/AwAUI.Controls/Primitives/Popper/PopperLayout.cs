@@ -154,10 +154,11 @@ public static class PopperLayout
             Boundary = options.CollisionBoundary,
             AltBoundary = explicitBoundary,
         };
-        var list = new List<PopperMiddleware>(7)
-        {
+        List<PopperMiddleware> list =
+        [
+            with(capacity: 7),
             new OffsetMiddleware(Finite(options.SideOffset) + Finite(arrowHeight)) { AlignmentAxis = Finite(options.AlignOffset) },
-        };
+        ];
         if (options.AvoidCollisions)
         {
             list.Add(new ShiftMiddleware

@@ -378,7 +378,7 @@ internal static class StylesheetCompiler
             if (!deps.ContainsKey(name) || done.Contains(name)) return;
             if (visiting.Contains(name))
             {
-                var chain = new List<string>(path) { name };
+                List<string> chain = [with(capacity: path.Count + 1), .. path, name];
                 throw new TailwindException("Circular dependency detected in custom variants:\n\n" + string.Join(" -> ", chain));
             }
             if (path.Count > 1000) throw new TailwindException("Custom variant dependency chain is too deep.");

@@ -596,7 +596,7 @@
     touch-action: none;
     user-select: none;
   }
-  :where(:root[data-aw-fluent]) .aw-slider > [part="track"] {
+  :where(:root[data-aw-fluent]) .aw-slider [part="track"] {
     width: 100%;
     height: 4px;
     border-radius: 999px;

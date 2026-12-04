@@ -265,9 +265,9 @@ public class D3D11InteropTests
     }
 
     [Fact]
-    public unsafe void Clear_color_is_premultiplied_and_clamped()
+    public void Clear_color_is_premultiplied_and_clamped()
     {
-        float* color = stackalloc float[4];
+        Span<float> color = stackalloc float[4];
         D3D11Mappings.PremultiplyClearColor(new AwAUI.Color(0.8f, 0.4f, 0.2f, 0.5f), color);
         Assert.Equal(0.4f, color[0], 5);
         Assert.Equal(0.2f, color[1], 5);

@@ -1,9 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- 组件运行时（design/05、12）：Node 描述、组件、响应式状态、协调器、保留元素树、事件与焦点、帧管线（样式 → 布局 → 绘制）与窗口宿主 -->
   <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
-  <PropertyGroup>
-    <EnableUnionPolyfill>true</EnableUnionPolyfill>
-  </PropertyGroup>
   <Import Project="$(RepoRoot)build/Polyfills.props" />
   <PropertyGroup>
     <RootNamespace>AwAUI.UI</RootNamespace>

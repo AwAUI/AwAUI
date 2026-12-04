@@ -85,13 +85,13 @@ internal sealed class WebSocketConnection
         string head = Encoding.ASCII.GetString(_rbuf, 0, headerEnd);
         _rpos = headerEnd + 4;   // 之后的字节（若有）属于第一帧
         var result = accept(WebSocketHandshake.Validate(WebSocketHandshake.Parse(head), _options));
-        if (!result.Accepted)
+        var (response, ok) = result switch
         {
-            await WriteRawAsync(WebSocketHandshake.BuildErrorResponse(result.Status, result.Message)).ConfigureAwait(false);
-            return false;
-        }
-        await WriteRawAsync(WebSocketHandshake.BuildAcceptResponse(result.Key!)).ConfigureAwait(false);
-        return !timeout.IsCancellationRequested;
+            WebSocketHandshake.RejectedResult rejected => (WebSocketHandshake.BuildErrorResponse(rejected.Status, rejected.Message), false),
+            WebSocketHandshake.AcceptedResult accepted => (WebSocketHandshake.BuildAcceptResponse(accepted.Key), true),
+        };
+        await WriteRawAsync(response).ConfigureAwait(false);
+        return ok && !timeout.IsCancellationRequested;
     }
 
     int IndexOfHeaderEnd()

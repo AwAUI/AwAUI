@@ -182,7 +182,7 @@ internal static class PropertyCodeGenerator
         ["BorderImageRepeat"] = Pre("CssBorderImageRepeat", "BorderImageParsers.Repeat(ref r)", "x.ToString()", Kind.Struct),
     };
 
-    static readonly HashSet<string> KnownFlags = new(StringComparer.Ordinal) { "Auto", "None", "Normal", "Intrinsic", "Content", "NonNegative" };
+    static readonly HashSet<string> KnownFlags = [with(StringComparer.Ordinal), "Auto", "None", "Normal", "Intrinsic", "Content", "NonNegative"];
 
     /// <summary>
     /// 插值与合成（design/16「动画插值」）：计算值类型 → <c>CssInterpolation</c> 中的插值方法、加法方法（null 表示只能替换）、

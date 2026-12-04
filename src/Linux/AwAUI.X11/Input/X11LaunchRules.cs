@@ -16,10 +16,11 @@ internal static class X11LaunchRules
     /// <summary>Linux 的 PATH_MAX；更长的路径直接拒绝。</summary>
     public const int MaxPathLength = 4096;
 
-    static readonly HashSet<string> AllowedSchemes = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> AllowedSchemes =
+    [
+        with(StringComparer.Ordinal),
         Uri.UriSchemeHttp, Uri.UriSchemeHttps, "mailto", "tel", "ftp", Uri.UriSchemeFile,
-    };
+    ];
 
     /// <summary>是否允许用系统默认程序打开该 URI。</summary>
     public static bool CanLaunch(Uri? uri)

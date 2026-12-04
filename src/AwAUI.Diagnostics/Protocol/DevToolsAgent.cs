@@ -365,7 +365,7 @@ public sealed class DevToolsAgent : IDisposable
         }
 
         bool isNotification = !req.TryGetValue("id", out var id);
-        if (!isNotification && id.Kind is not (JsonValueKind.Number or JsonValueKind.String or JsonValueKind.Null))
+        if (!isNotification && id is not (JsonNumber or JsonString or JsonNull))
         {
             SendError(session, JsonValue.Null, DevToolsErrorCodes.InvalidRequest, "Invalid request: 'id' must be a string, number or null.");
             return;

@@ -4,37 +4,21 @@ using System.Text;
 
 namespace AwAUI.X11;
 
-/// <summary>D-Bus 服务器地址的种类。</summary>
-internal enum DBusAddressKind
+/// <summary>解析后的 D-Bus 服务器地址（C# 15 封闭继承层次）。</summary>
+internal closed record class DBusAddress(string Value, string? Guid)
 {
-    /// <summary><c>unix:path=...</c> 文件系统路径套接字。</summary>
-    UnixPath,
-
-    /// <summary><c>unix:abstract=...</c> Linux 抽象命名空间套接字。</summary>
-    UnixAbstract,
-}
-
-/// <summary>解析后的 D-Bus 服务器地址。</summary>
-internal sealed class DBusAddress
-{
-    public DBusAddress(DBusAddressKind kind, string value, string? guid)
+    public sealed override string ToString() => this switch
     {
-        Kind = kind;
-        Value = value;
-        Guid = guid;
-    }
-
-    public DBusAddressKind Kind { get; }
-
-    /// <summary>套接字路径（抽象地址不含前导 NUL）。</summary>
-    public string Value { get; }
-
-    /// <summary>握手时服务器返回的 GUID；地址里没有时为 null。</summary>
-    public string? Guid { get; }
-
-    public override string ToString() =>
-        (Kind == DBusAddressKind.UnixPath ? "unix:path=" : "unix:abstract=") + Value;
+        DBusUnixPathAddress => "unix:path=" + Value,
+        DBusUnixAbstractAddress => "unix:abstract=" + Value,
+    };
 }
+
+/// <summary><c>unix:path=...</c> 文件系统路径套接字。</summary>
+internal sealed record class DBusUnixPathAddress(string Value, string? Guid) : DBusAddress(Value, Guid);
+
+/// <summary><c>unix:abstract=...</c> Linux 抽象命名空间套接字。</summary>
+internal sealed record class DBusUnixAbstractAddress(string Value, string? Guid) : DBusAddress(Value, Guid);
 
 /// <summary>
 /// 解析 <c>DBUS_SESSION_BUS_ADDRESS</c> / <c>AT_SPI_BUS_ADDRESS</c> 形式的多段地址：
@@ -96,12 +80,12 @@ internal static class DBusAddressParser
 
             if (!string.IsNullOrEmpty(path))
             {
-                result = new DBusAddress(DBusAddressKind.UnixPath, path!, guid);
+                result = new DBusUnixPathAddress(path!, guid);
                 return true;
             }
             if (!string.IsNullOrEmpty(abstractName))
             {
-                result = new DBusAddress(DBusAddressKind.UnixAbstract, abstractName!, guid);
+                result = new DBusUnixAbstractAddress(abstractName!, guid);
                 return true;
             }
             error ??= $"Unix D-Bus address entry '{entry}' has neither 'path' nor 'abstract'.";

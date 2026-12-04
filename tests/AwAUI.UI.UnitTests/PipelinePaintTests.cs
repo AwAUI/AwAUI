@@ -51,7 +51,7 @@ public class PipelinePaintTests
         int layer = ops.IndexOf("PushLayer 0.5");
         int shadow = ops.IndexOf("DrawBoxShadow");
         int bg = ops.FindIndex(o => o.StartsWith("FillRoundRect [0, 0, 100x50] #ff0000ff", StringComparison.Ordinal));
-        int border = ops.IndexOf("FillPath");
+        int border = ops.FindIndex(o => o is "FillPath" or "StrokeRoundRect");
         Assert.True(layer >= 0 && shadow > layer && bg > shadow && border > bg, string.Join("\n", ops));
         Assert.Contains("PopLayer", ops);
     }
@@ -207,12 +207,12 @@ public class PipelinePaintTests
     public void Focus_visible_outline_is_painted_after_keyboard_focus()
     {
         var h = new PipelineHarness(new Button { Id = "b", Children = ["Go"] }, "button { outline-color: #ff00ff; }");
-        int Paths() => Ops(h.Pipeline.Frame).Count(o => o == "FillPath");
-        int before = Paths();
+        int Borders() => Ops(h.Pipeline.Frame).Count(o => o is "FillPath" or "StrokeRoundRect");
+        int before = Borders();
         h.Root.Press(Platform.PhysicalKey.Tab);
         h.Frame();
         Assert.True(h.El("b").States.HasFlag(PseudoStates.FocusVisible));
-        Assert.Equal(before + 1, Paths()); // 轮廓圆环
+        Assert.Equal(before + 1, Borders()); // 轮廓圆环
         using var bmp = h.Render();
         // UA 样式：2px 轮廓，外偏移 2px；按钮从 (0,0) 开始，轮廓在 x ∈ [-4, -2)，看按钮下方
         var b = h.Box("b");

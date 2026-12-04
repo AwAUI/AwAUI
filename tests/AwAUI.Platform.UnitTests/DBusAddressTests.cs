@@ -11,7 +11,7 @@ public class DBusAddressTests
     {
         Assert.True(DBusAddressParser.TryParse("unix:path=/run/user/1000/bus", out var address, out _));
         Assert.NotNull(address);
-        Assert.Equal(DBusAddressKind.UnixPath, address!.Kind);
+        Assert.IsType<DBusUnixPathAddress>(address);
         Assert.Equal("/run/user/1000/bus", address.Value);
         Assert.Null(address.Guid);
     }
@@ -21,7 +21,7 @@ public class DBusAddressTests
     {
         Assert.True(DBusAddressParser.TryParse("unix:abstract=/tmp/dbus-AbC123,guid=deadbeef", out var address, out _));
         Assert.NotNull(address);
-        Assert.Equal(DBusAddressKind.UnixAbstract, address!.Kind);
+        Assert.IsType<DBusUnixAbstractAddress>(address);
         Assert.Equal("/tmp/dbus-AbC123", address.Value);
         Assert.Equal("deadbeef", address.Guid);
     }
@@ -31,7 +31,7 @@ public class DBusAddressTests
     {
         Assert.True(DBusAddressParser.TryParse(
             "tcp:host=localhost,port=1234;unix:path=/tmp/bus,guid=1;unix:path=/other", out var address, out _));
-        Assert.Equal(DBusAddressKind.UnixPath, address!.Kind);
+        Assert.IsType<DBusUnixPathAddress>(address);
         Assert.Equal("/tmp/bus", address.Value);
         Assert.Equal("1", address.Guid);
     }
@@ -40,7 +40,7 @@ public class DBusAddressTests
     public void Prefers_path_when_both_path_and_abstract_are_present()
     {
         Assert.True(DBusAddressParser.TryParse("unix:abstract=/tmp/a,path=/tmp/b", out var address, out _));
-        Assert.Equal(DBusAddressKind.UnixPath, address!.Kind);
+        Assert.IsType<DBusUnixPathAddress>(address);
         Assert.Equal("/tmp/b", address.Value);
     }
 

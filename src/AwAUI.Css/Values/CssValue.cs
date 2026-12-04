@@ -331,8 +331,8 @@ internal sealed class ImageListValue : CssValue
     public ImageList? Computed { get; }
 }
 
-/// <summary>图像的指定值。</summary>
-internal abstract class SpecifiedImage
+/// <summary>图像的指定值（封闭基类）。</summary>
+internal closed class SpecifiedImage
 {
     /// <summary>是否含有需要上下文（em、视口单位）的长度。</summary>
     public abstract bool IsContextDependent { get; }
@@ -365,7 +365,7 @@ internal readonly struct SpecifiedStop
     public bool IsHint { get; }
 }
 
-internal abstract class SpecifiedGradient : SpecifiedImage
+internal closed class SpecifiedGradient : SpecifiedImage
 {
     protected SpecifiedGradient(bool repeating, SpecifiedStop[] stops)
     {

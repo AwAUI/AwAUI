@@ -8,16 +8,24 @@ namespace AwAUI.UI;
 /// 旋转识别器（design/21）：观察同时落在命中路径上的两个指针，两指连线角度相对初始值变化超过
 /// <see cref="AngleThreshold"/>（度，默认 <see cref="GestureSettings.RotateAngleThreshold"/>）后开始，
 /// 派发 <see cref="RotateEvent"/>（冒泡，<c>OnRotate</c>）；两指中点为 <see cref="RotateEvent.Focus"/>。
-/// <para>
-/// 这是多指识别器（<see cref="UsesAllPointers"/>），不进入单指针竞技场；<c>touch-action: none</c> 禁止，
-/// <c>pinch-zoom</c> / <c>manipulation</c>（以及 <c>auto</c>）允许。
-/// </para>
 /// </summary>
 public sealed class RotateGestureRecognizer : GestureRecognizer
 {
-    TwoPointerStage _stage;
-    float _lastAngle;
-    float _accumulatedDegrees;
+    sealed class Tracking(float lastAngle)
+    {
+        public float LastAngle { get; set; } = lastAngle;
+        public float AccumulatedDegrees { get; set; }
+    }
+
+    sealed class Active(float lastAngle, float accumulatedDegrees)
+    {
+        public float LastAngle { get; set; } = lastAngle;
+        public float AccumulatedDegrees { get; set; } = accumulatedDegrees;
+    }
+
+    internal union PhaseState(Tracking, Active);
+
+    PhaseState _phase;
 
     /// <summary>判为旋转所需的角度变化（度）；null 时取 <see cref="GestureSettings.RotateAngleThreshold"/>。</summary>
     public float? AngleThreshold { get; set; }
@@ -33,9 +41,7 @@ public sealed class RotateGestureRecognizer : GestureRecognizer
     internal override void Reset()
     {
         base.Reset();
-        _stage = TwoPointerStage.Idle;
-        _lastAngle = 0f;
-        _accumulatedDegrees = 0f;
+        _phase = default;
     }
 
     internal override void HandleMultiPointer(in MultiPointerEvent e)
@@ -43,50 +49,59 @@ public sealed class RotateGestureRecognizer : GestureRecognizer
         switch (e.Type)
         {
             case "pointerdown":
-                if (_stage != TwoPointerStage.Idle) return; // 第三根手指：保持当前两指
-                _stage = TwoPointerStage.Tracking;
-                _lastAngle = Angle(e.First.Position, e.Second.Position);
-                _accumulatedDegrees = 0f;
+                if (_phase.Value is not null) return; // 第三根手指：保持当前两指
+                _phase = new Tracking(Angle(e.First.Position, e.Second.Position));
                 State = GestureState.Possible;
                 break;
 
             case "pointermove":
-                if (_stage == TwoPointerStage.Idle) return;
-                float angle = Angle(e.First.Position, e.Second.Position);
-                float delta = NormalizeDegrees((angle - _lastAngle) * (180f / MathF.PI));
-                _lastAngle = angle;
-                _accumulatedDegrees += delta;
-                if (_stage == TwoPointerStage.Tracking)
+                switch (_phase)
                 {
-                    if (Math.Abs(_accumulatedDegrees) < Threshold())
+                    case null:
                         return;
-                    _stage = TwoPointerStage.Active;
-                    State = GestureState.Began;
-                    Dispatch(GesturePhase.Started, _accumulatedDegrees, _accumulatedDegrees, e.Focus, e.Changed.PointerType, e.Timestamp);
-                    return;
+                    case Tracking t:
+                    {
+                        float angle = Angle(e.First.Position, e.Second.Position);
+                        float delta = NormalizeDegrees((angle - t.LastAngle) * (180f / MathF.PI));
+                        t.LastAngle = angle;
+                        t.AccumulatedDegrees += delta;
+                        if (Math.Abs(t.AccumulatedDegrees) < Threshold()) return;
+                        _phase = new Active(angle, t.AccumulatedDegrees);
+                        State = GestureState.Began;
+                        Dispatch(GesturePhase.Started, t.AccumulatedDegrees, t.AccumulatedDegrees, e.Focus, e.Changed.PointerType, e.Timestamp);
+                        return;
+                    }
+                    case Active a:
+                    {
+                        float angle = Angle(e.First.Position, e.Second.Position);
+                        float delta = NormalizeDegrees((angle - a.LastAngle) * (180f / MathF.PI));
+                        a.LastAngle = angle;
+                        a.AccumulatedDegrees += delta;
+                        State = GestureState.Changed;
+                        Dispatch(GesturePhase.Changed, a.AccumulatedDegrees, delta, e.Focus, e.Changed.PointerType, e.Timestamp);
+                        return;
+                    }
                 }
-                State = GestureState.Changed;
-                Dispatch(GesturePhase.Changed, _accumulatedDegrees, delta, e.Focus, e.Changed.PointerType, e.Timestamp);
-                break;
 
             case "pointerup":
-                if (_stage == TwoPointerStage.Idle) return;
-                if (_stage == TwoPointerStage.Active)
+                switch (_phase)
                 {
-                    State = GestureState.Ended;
-                    Dispatch(GesturePhase.Ended, _accumulatedDegrees, 0f, e.Focus, e.Changed.PointerType, e.Timestamp);
+                    case Active a:
+                        _phase = default;
+                        State = GestureState.Ended;
+                        Dispatch(GesturePhase.Ended, a.AccumulatedDegrees, 0f, e.Focus, e.Changed.PointerType, e.Timestamp);
+                        break;
+                    case Tracking:
+                        _phase = default;
+                        State = GestureState.Failed;
+                        break;
                 }
-                else
-                {
-                    State = GestureState.Failed;
-                }
-                _stage = TwoPointerStage.Idle;
                 break;
 
             case "pointercancel":
-                if (_stage == TwoPointerStage.Active)
-                    Dispatch(GesturePhase.Cancelled, _accumulatedDegrees, 0f, e.Focus, e.Changed.PointerType, e.Timestamp);
-                _stage = TwoPointerStage.Idle;
+                if (_phase is Active active)
+                    Dispatch(GesturePhase.Cancelled, active.AccumulatedDegrees, 0f, e.Focus, e.Changed.PointerType, e.Timestamp);
+                _phase = default;
                 State = GestureState.Cancelled;
                 break;
         }
@@ -100,7 +115,6 @@ public sealed class RotateGestureRecognizer : GestureRecognizer
 
     static float Angle(Point a, Point b) => MathF.Atan2(b.Y - a.Y, b.X - a.X);
 
-    /// <summary>把角度增量折算到 (-180, 180] 度，避免两指连线跨越 ±π 时出现 360 度跳变。</summary>
     static float NormalizeDegrees(float degrees)
     {
         degrees %= 360f;

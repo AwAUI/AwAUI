@@ -58,24 +58,25 @@ public class WebSocketHandshakeTests
     public void Validates_requests()
     {
         var opts = new WebSocketServerOptions { Path = "/devtools" };
-        Assert.True(WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Good)), opts).Accepted);
-        Assert.Equal(404, WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Good)), new WebSocketServerOptions { Path = "/other" }).Status);
+        static int RejectedStatus(WebSocketHandshake.Result r) => Assert.IsType<WebSocketHandshake.RejectedResult>(r.Value).Status;
+        Assert.True(WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Good)), opts) is WebSocketHandshake.AcceptedResult);
+        Assert.Equal(404, RejectedStatus(WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Good)), new WebSocketServerOptions { Path = "/other" })));
 
         string[] Without(string prefix) => Good.Where(h => !h.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
-        Assert.Equal(400, WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Without("Upgrade"))), opts).Status);
-        Assert.Equal(400, WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Without("Connection"))), opts).Status);
-        Assert.Equal(400, WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Without("Sec-WebSocket-Key"))), opts).Status);
-        Assert.Equal(400, WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Without("Host"))), opts).Status);
-        Assert.Equal(426, WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Without("Sec-WebSocket-Version").Append("Sec-WebSocket-Version: 8").ToArray())), opts).Status);
-        Assert.Equal(400, WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Without("Sec-WebSocket-Key").Append("Sec-WebSocket-Key: c2hvcnQ=").ToArray())), opts).Status);
-        Assert.Equal(403, WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Good.Append("Origin: https://evil.example").ToArray())), opts).Status);
-        Assert.True(WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Good.Append("Origin: http://localhost:3000").ToArray())), opts).Accepted);
-        Assert.Equal(403, WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Good.Append("Origin: null").ToArray())), opts).Status);
-        Assert.Equal(405, WebSocketHandshake.Validate(WebSocketHandshake.Parse("POST / HTTP/1.1\r\n" + string.Join("\r\n", Good)), opts).Status);
-        Assert.Equal(400, WebSocketHandshake.Validate(WebSocketHandshake.Parse("GET / HTTP/1.0\r\n" + string.Join("\r\n", Good)), new WebSocketServerOptions()).Status);
-        Assert.Equal(400, WebSocketHandshake.Validate(WebSocketHandshake.Parse("garbage"), opts).Status);
+        Assert.Equal(400, RejectedStatus(WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Without("Upgrade"))), opts)));
+        Assert.Equal(400, RejectedStatus(WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Without("Connection"))), opts)));
+        Assert.Equal(400, RejectedStatus(WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Without("Sec-WebSocket-Key"))), opts)));
+        Assert.Equal(400, RejectedStatus(WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Without("Host"))), opts)));
+        Assert.Equal(426, RejectedStatus(WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Without("Sec-WebSocket-Version").Append("Sec-WebSocket-Version: 8").ToArray())), opts)));
+        Assert.Equal(400, RejectedStatus(WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Without("Sec-WebSocket-Key").Append("Sec-WebSocket-Key: c2hvcnQ=").ToArray())), opts)));
+        Assert.Equal(403, RejectedStatus(WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Good.Append("Origin: https://evil.example").ToArray())), opts)));
+        Assert.True(WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Good.Append("Origin: http://localhost:3000").ToArray())), opts) is WebSocketHandshake.AcceptedResult);
+        Assert.Equal(403, RejectedStatus(WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Good.Append("Origin: null").ToArray())), opts)));
+        Assert.Equal(405, RejectedStatus(WebSocketHandshake.Validate(WebSocketHandshake.Parse("POST / HTTP/1.1\r\n" + string.Join("\r\n", Good)), opts)));
+        Assert.Equal(400, RejectedStatus(WebSocketHandshake.Validate(WebSocketHandshake.Parse("GET / HTTP/1.0\r\n" + string.Join("\r\n", Good)), new WebSocketServerOptions())));
+        Assert.Equal(400, RejectedStatus(WebSocketHandshake.Validate(WebSocketHandshake.Parse("garbage"), opts)));
         // 头名大小写不敏感，令牌大小写不敏感
-        Assert.True(WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Good.Select(h => h.ToUpperInvariant().Replace("DGHLIHNHBXBSZSBUB25JZQ==", "dGhlIHNhbXBsZSBub25jZQ==")).ToArray())), opts).Accepted);
+        Assert.True(WebSocketHandshake.Validate(WebSocketHandshake.Parse(Request(Good.Select(h => h.ToUpperInvariant().Replace("DGHLIHNHBXBSZSBUB25JZQ==", "dGhlIHNhbXBsZSBub25jZQ==")).ToArray())), opts) is WebSocketHandshake.AcceptedResult);
     }
 }
 

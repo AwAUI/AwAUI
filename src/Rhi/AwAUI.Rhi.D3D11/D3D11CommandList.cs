@@ -243,9 +243,10 @@ internal sealed unsafe class D3D11CommandList : GpuCommandList
 
         if (desc.Load == GpuLoadAction.Clear)
         {
-            float* clear = stackalloc float[4];
+            Span<float> clear = stackalloc float[4];
             D3D11Mappings.PremultiplyClearColor(desc.ClearColor, clear);
-            Com.ClearRenderTargetView(_context, rtv, clear);
+            fixed (float* p = clear)
+                Com.ClearRenderTargetView(_context, rtv, p);
         }
 
         _pass = new D3D11RenderPass(this, _device, target);

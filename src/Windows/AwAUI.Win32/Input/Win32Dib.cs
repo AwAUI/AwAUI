@@ -120,11 +120,12 @@ internal static class Win32Dib
         bool alphaAllZero = true;
         if (bitCount == 32 && compression == 0)
         {
-            for (int row = 0; row < rows && alphaAllZero; row++)
+            scanAlpha:
+            for (int row = 0; row < rows; row++)
             {
                 int at = (int)(pixelOffset + (long)row * stride);
                 for (int x = 0; x < w; x++)
-                    if (data[at + x * 4 + 3] != 0) { alphaAllZero = false; break; }
+                    if (data[at + x * 4 + 3] != 0) { alphaAllZero = false; break scanAlpha; }
             }
         }
 

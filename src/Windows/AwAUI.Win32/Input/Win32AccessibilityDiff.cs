@@ -255,12 +255,12 @@ internal sealed class Win32AccessibilityDiff
 
     static bool SameSet(int[] a, int[] b)
     {
+        nextA:
         for (int i = 0; i < a.Length; i++)
         {
-            bool found = false;
             for (int j = 0; j < b.Length; j++)
-                if (a[i] == b[j]) { found = true; break; }
-            if (!found) return false;
+                if (a[i] == b[j]) continue nextA;
+            return false;
         }
         return true;
     }

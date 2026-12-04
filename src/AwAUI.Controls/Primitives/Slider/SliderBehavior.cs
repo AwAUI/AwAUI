@@ -16,6 +16,7 @@ public sealed class SliderBehavior
     readonly State<Drag?> _drag = new((Drag?)null);
     readonly State<RangeDrag?> _rangeDrag = new((RangeDrag?)null);
     readonly Ref<Element> _track = new();
+    readonly Ref<Element> _thumb = new();
     List<Ref<Element>> _thumbs = new();
     SliderScale _scale;
     double _gap;
@@ -48,12 +49,19 @@ public sealed class SliderBehavior
 
         var range = new Div { Style = "width: " + percent };
         SetPart(range, "slider-range", state, disabled);
-        var thumb = new Div { Style = "left: " + percent + "; transform: translate(-50%, -50%)" };
+        var thumb = new Div { Ref = _thumb, Style = "left: " + percent + "; transform: translate(-50%, -50%)" };
         SetPart(thumb, "slider-thumb", state, disabled);
-        var track = new Div { Ref = _track, Children = [range, thumb] };
+        var track = new Div { Ref = _track, Children = [range] };
         SetPart(track, "slider-track", state, disabled);
-        track.Attributes["aria-hidden"] = "true";
-        root.Children.Add(track);
+        // Keep the thumb outside the track so overflow: hidden on the track clips only the range fill,
+        // while the rail wrapper matches the track's bounds inside a padded root.
+        var rail = new Div
+        {
+            Style = "position: relative; display: flex; align-items: center; width: 100%; flex-grow: 1; min-width: 0",
+            Children = [track, thumb],
+        };
+        rail.Attributes["aria-hidden"] = "true";
+        root.Children.Add(rail);
 
         root.OnKeyDown = EventComposition.Compose(root.OnKeyDown, e => KeyDown(e, scale, interactionDisabled));
         root.OnPointerDown = EventComposition.Compose(root.OnPointerDown, e =>
@@ -133,11 +141,16 @@ public sealed class SliderBehavior
         SetPart(range, "slider-range", state, disabled);
         range.Attributes["aria-hidden"] = "true";
 
-        var track = new Div { Ref = _track };
+        var track = new Div { Ref = _track, Children = [range] };
         SetPart(track, "slider-track", state, disabled);
-        track.Children.Add(range);
-        foreach (var thumb in thumbs) track.Children.Add(thumb);
-        root.Children.Add(track);
+        track.Attributes["aria-hidden"] = "true";
+        var rail = new Div
+        {
+            Style = "position: relative; display: flex; align-items: center; width: 100%; flex-grow: 1; min-width: 0",
+        };
+        rail.Children.Add(track);
+        foreach (var thumb in thumbs) rail.Children.Add(thumb);
+        root.Children.Add(rail);
 
         root.OnKeyDown = EventComposition.Compose(root.OnKeyDown, e => RangeKeyDown(e, disabled));
         root.OnPointerDown = EventComposition.Compose(root.OnPointerDown, e =>
@@ -178,7 +191,7 @@ public sealed class SliderBehavior
     /// </summary>
     public Action CommitAvailability()
     {
-        if (_track.Current?.Parent is { IsDisabled: true } host)
+        if (_track.Current?.Parent?.Parent is { IsDisabled: true } host)
         {
             StopDrag();
             host.Blur();
@@ -428,7 +441,7 @@ public sealed class SliderBehavior
         if (e.CurrentTarget is not { } host || !TryPointerFraction(e, out double fraction)) return;
 
         // Grabbing the thumb keeps it under the same point of the pointer; pressing the track jumps to it.
-        bool thumbPressed = ReferenceEquals(e.Target, _track.Current?.LastChild);
+        bool thumbPressed = e.Target is { } target && _thumb.Current is { } thumb && thumb.IsInclusiveAncestorOf(target);
         var drag = new Drag(host, e.PointerId, thumbPressed ? fraction - scale.Fraction(_value.Value) : 0);
         host.SetPointerCapture(e.PointerId);
         _drag.Value = drag;

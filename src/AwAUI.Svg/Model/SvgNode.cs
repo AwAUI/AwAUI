@@ -32,7 +32,7 @@ internal sealed class SvgNode
         Id = xml.GetAttribute("id");
         var cls = xml.GetAttribute("class");
         Classes = string.IsNullOrEmpty(cls) ? Array.Empty<string>() : SplitClasses(cls!);
-        if (Classes.Length > 8) _classSet = new HashSet<string>(Classes, StringComparer.Ordinal);
+        if (Classes.Length > 8) _classSet = [with(StringComparer.Ordinal), .. Classes];
     }
 
     readonly HashSet<string>? _classSet;
@@ -85,8 +85,8 @@ internal sealed class SvgNode
     {
         var parts = s.Split(new[] { ' ', '\t', '\r', '\n', '\f' }, StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length < 2) return parts;
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var unique = new List<string>(parts.Length);
+        HashSet<string> seen = [with(StringComparer.Ordinal)];
+        List<string> unique = [with(capacity: parts.Length)];
         foreach (var p in parts) if (seen.Add(p)) unique.Add(p);
         return unique.Count == parts.Length ? parts : unique.ToArray();
     }

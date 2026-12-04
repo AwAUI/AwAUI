@@ -13,16 +13,18 @@ namespace AwAUI.Markup.Compiler.CodeGen;
 /// </summary>
 internal sealed class CodeMembers
 {
-    static readonly HashSet<string> Modifiers = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> Modifiers =
+    [
+        with(StringComparer.Ordinal),
         "public", "private", "protected", "internal", "static", "readonly", "override", "virtual", "new", "sealed",
         "abstract", "required", "partial", "unsafe", "extern", "async", "volatile", "const", "file", "ref", "fixed",
-    };
+    ];
 
-    static readonly HashSet<string> TypeKeywords = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> TypeKeywords =
+    [
+        with(StringComparer.Ordinal),
         "class", "struct", "interface", "enum", "record", "delegate", "event", "operator", "implicit", "explicit",
-    };
+    ];
 
     public List<ComponentPropDeclaration> Props { get; } = new();
 

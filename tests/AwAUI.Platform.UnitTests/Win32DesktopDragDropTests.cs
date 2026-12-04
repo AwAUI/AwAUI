@@ -164,25 +164,24 @@ public class Win32DesktopDragDropTests
 
         Assert.Equal(5, formats.Count);
 
-        Assert.Equal(Win32DragFormatKind.UnicodeText, formats[0].Kind);
-        Assert.Null(formats[0].Name);
+        Assert.IsType<Win32UnicodeTextDragFormat>(formats[0]);
         Assert.Equal("hello", Win32DragDropLogic.DecodeUnicodeText(formats[0].Bytes));
 
-        Assert.Equal(Win32DragFormatKind.HDrop, formats[1].Kind);
+        Assert.IsType<Win32HDropDragFormat>(formats[1]);
         Assert.Equal(new[] { path }, Win32DragDropLogic.ParseHDrop(formats[1].Bytes));
 
-        Assert.Equal(Win32DragFormatKind.Registered, formats[2].Kind);
-        Assert.Equal("HTML Format", formats[2].Name);
-        Assert.Equal("<b>hello</b>", Win32ClipboardHtml.Decode(formats[2].Bytes));
+        var htmlFmt = Assert.IsType<Win32RegisteredDragFormat>(formats[2]);
+        Assert.Equal("HTML Format", htmlFmt.Name);
+        Assert.Equal("<b>hello</b>", Win32ClipboardHtml.Decode(htmlFmt.Bytes));
 
-        Assert.Equal(Win32DragFormatKind.Registered, formats[3].Kind);
-        Assert.Equal(Win32DragDropLogic.InternetUrlFormat, formats[3].Name);
-        Assert.Equal("UniformResourceLocatorW", formats[3].Name);
-        Assert.Equal(uri.AbsoluteUri, Win32DragDropLogic.DecodeWideStringZ(formats[3].Bytes));
+        var urlFmt = Assert.IsType<Win32RegisteredDragFormat>(formats[3]);
+        Assert.Equal(Win32DragDropLogic.InternetUrlFormat, urlFmt.Name);
+        Assert.Equal("UniformResourceLocatorW", urlFmt.Name);
+        Assert.Equal(uri.AbsoluteUri, Win32DragDropLogic.DecodeWideStringZ(urlFmt.Bytes));
 
-        Assert.Equal(Win32DragFormatKind.Registered, formats[4].Kind);
-        Assert.Equal("application/x-awaui", formats[4].Name);
-        Assert.Equal(custom, formats[4].Bytes);
+        var customFmt = Assert.IsType<Win32RegisteredDragFormat>(formats[4]);
+        Assert.Equal("application/x-awaui", customFmt.Name);
+        Assert.Equal(custom, customFmt.Bytes);
     }
 
     [Fact]
@@ -191,9 +190,9 @@ public class Win32DesktopDragDropTests
         var formats = Win32DragDropLogic.SelectFormats(new DataTransfer { Html = "<b>bold</b> text" });
 
         Assert.Equal(2, formats.Count);
-        Assert.Equal(Win32DragFormatKind.UnicodeText, formats[0].Kind);
+        Assert.IsType<Win32UnicodeTextDragFormat>(formats[0]);
         Assert.Contains("bold", Win32DragDropLogic.DecodeUnicodeText(formats[0].Bytes));
-        Assert.Equal("HTML Format", formats[1].Name);
+        Assert.Equal("HTML Format", Assert.IsType<Win32RegisteredDragFormat>(formats[1]).Name);
     }
 
     [Fact]
@@ -214,11 +213,12 @@ public class Win32DesktopDragDropTests
         var formats = Win32DragDropLogic.SelectFormats(data);
 
         Assert.Equal(4, formats.Count);
-        Assert.Equal(Win32DragFormatKind.UnicodeText, formats[0].Kind);
-        Assert.Equal("HTML Format", formats[1].Name);
-        Assert.Equal(Win32DragDropLogic.InternetUrlFormat, formats[2].Name);
-        Assert.Equal("application/x-ok", formats[3].Name);
-        Assert.Equal(new byte[] { 7 }, formats[3].Bytes);
+        Assert.IsType<Win32UnicodeTextDragFormat>(formats[0]);
+        Assert.Equal("HTML Format", Assert.IsType<Win32RegisteredDragFormat>(formats[1]).Name);
+        Assert.Equal(Win32DragDropLogic.InternetUrlFormat, Assert.IsType<Win32RegisteredDragFormat>(formats[2]).Name);
+        var okFmt = Assert.IsType<Win32RegisteredDragFormat>(formats[3]);
+        Assert.Equal("application/x-ok", okFmt.Name);
+        Assert.Equal(new byte[] { 7 }, okFmt.Bytes);
     }
 
     [Fact]
@@ -229,7 +229,7 @@ public class Win32DesktopDragDropTests
 
         var formats = Win32DragDropLogic.SelectFormats(data);
 
-        var format = Assert.Single(formats);
+        var format = Assert.IsType<Win32RegisteredDragFormat>(Assert.Single(formats));
         Assert.Equal(Win32DragDropLogic.InternetUrlFormat, format.Name);
         Assert.Equal(new byte[] { 1, 2, 3 }, format.Bytes);
     }

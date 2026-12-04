@@ -82,19 +82,12 @@ internal sealed unsafe class Win32DragDataObject : Win32ComObject, IDisposable
     }
 
     /// <summary>把纯逻辑选出的格式解析为剪贴板格式 ID；注册失败 / 超出 FORMATETC 的 16 位范围时返回 0（跳过）。</summary>
-    static ushort ResolveFormat(Win32DragFormat format)
+    static ushort ResolveFormat(Win32DragFormat format) => format switch
     {
-        switch (format.Kind)
-        {
-            case Win32DragFormatKind.UnicodeText:
-                return (ushort)Win32OleConstants.CF_UNICODETEXT;
-            case Win32DragFormatKind.HDrop:
-                return (ushort)Win32OleConstants.CF_HDROP;
-            default:
-                uint id = Win32DataObjectReader.ClipboardFormat(format.Name);
-                return id > 0 && id <= ushort.MaxValue ? (ushort)id : (ushort)0;
-        }
-    }
+        Win32UnicodeTextDragFormat => (ushort)Win32OleConstants.CF_UNICODETEXT,
+        Win32HDropDragFormat => (ushort)Win32OleConstants.CF_HDROP,
+        Win32RegisteredDragFormat reg => Win32DataObjectReader.ClipboardFormat(reg.Name) is var id && id > 0 && id <= ushort.MaxValue ? (ushort)id : (ushort)0,
+    };
 
     int IndexOf(ushort format)
     {
