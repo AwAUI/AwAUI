@@ -15,12 +15,24 @@ internal sealed class FrameGraph
     GpuQuadInstance[] _instances = new GpuQuadInstance[1024];
     GpuClipShape[] _clips = new GpuClipShape[16];
 
+    // 帧内目标与操作对象池（按帧游标复用，Reset 时清空全部引用避免滞留纹理 / 图集页）
+    readonly List<FrameTarget> _targetPool = new();
+    int _targetPoolUsed;
+    readonly List<DrawFrameOp> _drawOpPool = new();
+    int _drawOpUsed;
+    readonly List<DstCopyFrameOp> _dstCopyOpPool = new();
+    int _dstCopyOpUsed;
+    readonly List<RenderLayerFrameOp> _renderLayerOpPool = new();
+    int _renderLayerOpUsed;
+    readonly List<CopyToLayerFrameOp> _copyToLayerOpPool = new();
+    int _copyToLayerOpUsed;
+
     public FrameGraph()
     {
         Main = new FrameTarget(default, null);
     }
 
-    public FrameTarget Main { get; private set; }
+    public FrameTarget Main { get; }
 
     public int InstanceCount { get; private set; }
 
@@ -45,8 +57,93 @@ internal sealed class FrameGraph
     {
         InstanceCount = 0;
         ClipShapeCount = 0;
+        Main.Reset(mainRect, null);
         Layers.Clear();
-        Main = new FrameTarget(mainRect, null);
+        for (int i = 0; i < _targetPoolUsed; i++) _targetPool[i].ClearReferences();
+        _targetPoolUsed = 0;
+        for (int i = 0; i < _drawOpUsed; i++) _drawOpPool[i].ClearReferences();
+        _drawOpUsed = 0;
+        _dstCopyOpUsed = 0;
+        for (int i = 0; i < _renderLayerOpUsed; i++) _renderLayerOpPool[i].ClearReferences();
+        _renderLayerOpUsed = 0;
+        for (int i = 0; i < _copyToLayerOpUsed; i++) _copyToLayerOpPool[i].ClearReferences();
+        _copyToLayerOpUsed = 0;
+    }
+
+    public FrameTarget RentTarget(PixelRect rect, GpuTexture? texture = null)
+    {
+        FrameTarget target;
+        if (_targetPoolUsed < _targetPool.Count)
+        {
+            target = _targetPool[_targetPoolUsed++];
+            target.Reset(rect, texture);
+        }
+        else
+        {
+            target = new FrameTarget(rect, texture);
+            _targetPool.Add(target);
+            _targetPoolUsed++;
+        }
+        return target;
+    }
+
+    public DrawFrameOp RentDrawOp(int first, int count, CoverageSource coverage, LutSource lut, Atlas.AtlasPage? clip, GpuBlendState blend, DstCopyFrameOp? copyOp = null, GpuPipelineKind pipeline = GpuPipelineKind.Quad)
+    {
+        DrawFrameOp op;
+        if (_drawOpUsed < _drawOpPool.Count) op = _drawOpPool[_drawOpUsed++];
+        else { op = new DrawFrameOp(); _drawOpPool.Add(op); _drawOpUsed++; }
+        op.First = first;
+        op.Count = count;
+        op.Coverage = coverage;
+        op.Lut = lut;
+        op.Clip = clip;
+        op.Blend = blend;
+        op.CopyOp = copyOp;
+        op.Pipeline = pipeline;
+        return op;
+    }
+
+    public DstCopyFrameOp RentDstCopyOp(PixelRect copyRect)
+    {
+        DstCopyFrameOp op;
+        if (_dstCopyOpUsed < _dstCopyOpPool.Count) op = _dstCopyOpPool[_dstCopyOpUsed++];
+        else { op = new DstCopyFrameOp(); _dstCopyOpPool.Add(op); _dstCopyOpUsed++; }
+        op.CopyRect = copyRect;
+        return op;
+    }
+
+    public RenderLayerFrameOp RentRenderLayerOp(FrameTarget layer)
+    {
+        RenderLayerFrameOp op;
+        if (_renderLayerOpUsed < _renderLayerOpPool.Count)
+        {
+            op = _renderLayerOpPool[_renderLayerOpUsed++];
+            op.Reset(layer);
+        }
+        else
+        {
+            op = new RenderLayerFrameOp(layer);
+            _renderLayerOpPool.Add(op);
+            _renderLayerOpUsed++;
+        }
+        return op;
+    }
+
+    public CopyToLayerFrameOp RentCopyToLayerOp(FrameTarget layer, PixelRect copyRect)
+    {
+        CopyToLayerFrameOp op;
+        if (_copyToLayerOpUsed < _copyToLayerOpPool.Count)
+        {
+            op = _copyToLayerOpPool[_copyToLayerOpUsed++];
+            op.Reset(layer, copyRect);
+        }
+        else
+        {
+            op = new CopyToLayerFrameOp(layer, copyRect);
+            _copyToLayerOpPool.Add(op);
+            _copyToLayerOpUsed++;
+        }
+        return op;
     }
 
     public int Add(in GpuQuadInstance instance)
@@ -69,7 +166,7 @@ internal sealed class FrameTarget
     }
 
     /// <summary>目标覆盖的设备像素区域；纹理左上角对应 Rect 的左上角。</summary>
-    public PixelRect Rect { get; }
+    public PixelRect Rect { get; private set; }
 
     public GpuTexture? Texture { get; set; }
 
@@ -83,6 +180,26 @@ internal sealed class FrameTarget
 
     /// <summary>保留层缓存纹理：编码结束后不归还给 <see cref="TexturePool"/>。</summary>
     internal bool Retained;
+
+    /// <summary>目标由单个 Replace 实例完整覆盖（如滤镜中间层），渲染通道可用 <see cref="GpuLoadAction.DontCare"/> 免清屏。</summary>
+    internal bool FullCoverReplace;
+
+    internal void Reset(PixelRect rect, GpuTexture? texture)
+    {
+        Rect = rect;
+        Texture = texture;
+        Ops.Clear();
+        Uses = 0;
+        Rendered = false;
+        Retained = false;
+        FullCoverReplace = false;
+    }
+
+    internal void ClearReferences()
+    {
+        Texture = null;
+        Ops.Clear();
+    }
 }
 
 /// <summary>槽位 0 的纹理来源：<see cref="Atlas.AtlasPage"/>（掩码 / 字形）或 <see cref="FrameTarget"/>（图层）；<c>default</c> 表示未绑定。</summary>
@@ -133,8 +250,17 @@ internal sealed class DrawFrameOp : FrameOp
     /// <summary>槽位 2：裁剪蒙版所在的 <see cref="Atlas.AtlasPage"/>。</summary>
     public Atlas.AtlasPage? Clip;
     public GpuBlendState Blend;
+    public GpuPipelineKind Pipeline;
     /// <summary>读目标的绘制：它所依赖的 <see cref="DstCopyFrameOp"/>（着色器常量取其区域左上角）。</summary>
     public DstCopyFrameOp? CopyOp;
+
+    internal void ClearReferences()
+    {
+        Coverage = default;
+        Lut = default;
+        Clip = null;
+        CopyOp = null;
+    }
 }
 
 /// <summary>把目标的 <see cref="CopyRect"/> 拷贝到目标拷贝纹理（读目标的混合模式需要），会打断渲染通道。</summary>
@@ -146,7 +272,9 @@ internal sealed class DstCopyFrameOp : FrameOp
 /// <summary>渲染图层 <see cref="Layer"/> 的内容（在它的合成之前），会打断已打开的渲染通道。</summary>
 internal sealed class RenderLayerFrameOp(FrameTarget layer) : FrameOp
 {
-    public FrameTarget Layer { get; } = layer;
+    public FrameTarget Layer { get; private set; } = layer;
+    internal void Reset(FrameTarget layer) => Layer = layer;
+    internal void ClearReferences() => Layer = null!;
 }
 
 /// <summary>
@@ -155,6 +283,8 @@ internal sealed class RenderLayerFrameOp(FrameTarget layer) : FrameOp
 /// </summary>
 internal sealed class CopyToLayerFrameOp(FrameTarget layer, PixelRect copyRect) : FrameOp
 {
-    public FrameTarget Layer { get; } = layer;
-    public PixelRect CopyRect { get; } = copyRect;
+    public FrameTarget Layer { get; private set; } = layer;
+    public PixelRect CopyRect { get; private set; } = copyRect;
+    internal void Reset(FrameTarget layer, PixelRect copyRect) { Layer = layer; CopyRect = copyRect; }
+    internal void ClearReferences() => Layer = null!;
 }

@@ -135,6 +135,68 @@ public class MobileTextInputEditingTests
         Assert.Equal(10, MobileTextInputEditing.CharacterIndexAtPoint(client, new Point(1000, 5)));
     }
 
+    [Fact]
+    public void Delete_forward_range_preserves_grapheme_clusters_and_selection()
+    {
+        Assert.Equal(TextInputRange.Caret(0), MobileTextInputEditing.DeleteForwardRange("", TextInputRange.Caret(0)));
+        Assert.Equal(new TextInputRange(0, 2), MobileTextInputEditing.DeleteForwardRange("👍a", TextInputRange.Caret(0)));
+        Assert.Equal(new TextInputRange(1, 3), MobileTextInputEditing.DeleteForwardRange("hello", new TextInputRange(1, 3)));
+    }
+
+    [Fact]
+    public void Edit_menu_capabilities_respect_selection_password_and_readonly()
+    {
+        var normal = new FakeClient("hello world") { Selection = new TextInputRange(0, 5) };
+        Assert.True(MobileTextInputEditing.CanCopy(normal));
+        Assert.True(MobileTextInputEditing.CanCut(normal));
+        Assert.True(MobileTextInputEditing.CanPaste(normal, clipboardHasText: true));
+        Assert.False(MobileTextInputEditing.CanPaste(normal, clipboardHasText: false));
+        Assert.True(MobileTextInputEditing.CanSelectAll(normal));
+
+        Assert.True(MobileTextInputEditing.SelectAll(normal));
+        Assert.False(MobileTextInputEditing.CanSelectAll(normal));
+
+        var pwd = new FakeClient("secret")
+        {
+            Options = new TextInputOptions(TextInputContentType.Password),
+            Selection = new TextInputRange(0, 6),
+        };
+        Assert.False(MobileTextInputEditing.CanCopy(pwd));
+        Assert.False(MobileTextInputEditing.CanCut(pwd));
+        Assert.True(MobileTextInputEditing.CanPaste(pwd, clipboardHasText: true));
+
+        var ro = new FakeClient("readonly")
+        {
+            Options = new TextInputOptions { IsReadOnly = true },
+            Selection = new TextInputRange(0, 4),
+        };
+        Assert.True(MobileTextInputEditing.CanCopy(ro));
+        Assert.False(MobileTextInputEditing.CanCut(ro));
+        Assert.False(MobileTextInputEditing.CanPaste(ro, clipboardHasText: true));
+    }
+
+    [Fact]
+    public void Copy_cut_paste_word_selection_and_composing_region_work()
+    {
+        var client = new FakeClient("hello world") { Selection = new TextInputRange(6, 11) };
+        Assert.True(MobileTextInputEditing.TryCopySelection(client, out string copied));
+        Assert.Equal("world", copied);
+
+        Assert.True(MobileTextInputEditing.TryCutSelection(client, out string cut));
+        Assert.Equal("world", cut);
+        Assert.Equal("hello ", client.Text);
+
+        Assert.True(MobileTextInputEditing.PasteText(client, "AwAUI"));
+        Assert.Equal("hello AwAUI", client.Text);
+
+        Assert.Equal(new TextInputRange(6, 11), MobileTextInputEditing.WordRangeAt("hello AwAUI", 8));
+        Assert.Equal(new TextInputRange(0, 5), MobileTextInputEditing.WordRangeAt("hello AwAUI", 5));
+
+        Assert.True(MobileTextInputEditing.SetComposingRegion(client, 6, 11));
+        Assert.Equal(new TextInputRange(6, 11), client.Composition);
+        Assert.Equal("hello AwAUI", client.Text);
+    }
+
     sealed class FakeClient : ITextInputClient
     {
         string _text;
@@ -143,7 +205,7 @@ public class MobileTextInputEditingTests
 
         public string Text => _text;
         public int ReplaceCount { get; private set; }
-        public TextInputOptions Options => default;
+        public TextInputOptions Options { get; set; }
         public int Length => _text.Length;
         public TextInputRange Selection { get; set; }
         public TextInputRange? Composition { get; private set; }

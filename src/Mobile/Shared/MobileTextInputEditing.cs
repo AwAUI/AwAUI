@@ -226,6 +226,142 @@ internal static class MobileTextInputEditing
         float dy = point.Y < caret.Y ? caret.Y - point.Y : point.Y > caret.Bottom ? point.Y - caret.Bottom : 0f;
         return dx + dy;
     }
+
+    /// <summary>前向删除（Delete 键）范围：优先删除选区；插入点处删除后一个完整字素簇。</summary>
+    public static TextInputRange DeleteForwardRange(string text, TextInputRange selection)
+    {
+        int length = text?.Length ?? 0;
+        var sel = selection.Clamp(length);
+        if (!sel.IsEmpty) return sel;
+        int end = NextGraphemeBoundary(text ?? string.Empty, sel.End);
+        return new TextInputRange(sel.End, end);
+    }
+
+    /// <summary>按偏移定位所在词的范围（用于移动端长按选词）。空白或标点退回单个字素簇。</summary>
+    public static TextInputRange WordRangeAt(string text, int offset)
+    {
+        text ??= string.Empty;
+        if (text.Length == 0) return new TextInputRange(0, 0);
+        int index = ClampOffset(offset, text.Length - 1);
+        if (!IsWordChar(text[index]))
+        {
+            if (index > 0 && IsWordChar(text[index - 1]))
+                index--;
+            else
+                return GraphemeRangeAt(text, index);
+        }
+
+        int start = index;
+        while (start > 0 && IsWordChar(text[start - 1])) start--;
+        int end = index + 1;
+        while (end < text.Length && IsWordChar(text[end])) end++;
+        return new TextInputRange(start, end);
+    }
+
+    static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+    /// <summary>是否允许从客户端复制选中文本（密码框或空选区不允许）。</summary>
+    public static bool CanCopy(ITextInputClient? client) =>
+        client is not null
+        && !client.Options.IsPassword
+        && !client.Selection.Clamp(client.Length).IsEmpty;
+
+    /// <summary>是否允许剪切选中文本（密码框、只读或空选区不允许）。</summary>
+    public static bool CanCut(ITextInputClient? client) =>
+        client is not null
+        && !client.Options.IsPassword
+        && !client.Options.IsReadOnly
+        && !client.Selection.Clamp(client.Length).IsEmpty;
+
+    /// <summary>是否允许粘贴文本（只读或剪贴板无文本时不允许）。</summary>
+    public static bool CanPaste(ITextInputClient? client, bool clipboardHasText) =>
+        client is not null && !client.Options.IsReadOnly && clipboardHasText;
+
+    /// <summary>是否显示「全选」动作（文档非空且尚未全选）。</summary>
+    public static bool CanSelectAll(ITextInputClient? client)
+    {
+        if (client is null || client.Length <= 0) return false;
+        var sel = client.Selection.Clamp(client.Length);
+        return !(sel.Start == 0 && sel.End == client.Length);
+    }
+
+    /// <summary>复制当前选区文本；不允许或为空时返回 false。</summary>
+    public static bool TryCopySelection(ITextInputClient client, out string text)
+    {
+        if (!CanCopy(client))
+        {
+            text = string.Empty;
+            return false;
+        }
+        var sel = client.Selection.Clamp(client.Length);
+        text = client.GetText(sel);
+        return text.Length > 0;
+    }
+
+    /// <summary>剪切当前选区文本并删除对应范围；不允许或为空时返回 false。</summary>
+    public static bool TryCutSelection(ITextInputClient client, out string text)
+    {
+        if (!CanCut(client))
+        {
+            text = string.Empty;
+            return false;
+        }
+        var sel = client.Selection.Clamp(client.Length);
+        text = client.GetText(sel);
+        if (text.Length == 0) return false;
+        client.ReplaceRange(sel, string.Empty);
+        return true;
+    }
+
+    /// <summary>向客户端粘贴文本；只读或空文本时返回 false。</summary>
+    public static bool PasteText(ITextInputClient client, string? text)
+    {
+        if (client is null || client.Options.IsReadOnly || string.IsNullOrEmpty(text))
+            return false;
+        string limited = Clipboard.LimitLength(text!);
+        if (client.Composition is not null)
+        {
+            client.Commit(limited);
+        }
+        else
+        {
+            var sel = client.Selection.Clamp(client.Length);
+            client.ReplaceRange(sel, limited);
+        }
+        return true;
+    }
+
+    /// <summary>全选客户端文档。</summary>
+    public static bool SelectAll(ITextInputClient client)
+    {
+        if (client is null || client.Length <= 0) return false;
+        client.Selection = new TextInputRange(0, client.Length);
+        return true;
+    }
+
+    /// <summary>
+    /// Android <c>InputConnection.setComposingRegion</c>：把已有文档区间 <c>[start, end)</c> 转为预编辑组合区。
+    /// 密码框、只读框或空区间返回 false。
+    /// </summary>
+    public static bool SetComposingRegion(ITextInputClient client, int start, int end)
+    {
+        if (client is null || client.Options.IsPassword || client.Options.IsReadOnly)
+            return false;
+
+        if (client.Composition is { } existing)
+        {
+            string existingText = client.GetText(existing);
+            client.Commit(existingText);
+        }
+
+        var region = new TextInputRange(start, end).Clamp(client.Length);
+        if (region.IsEmpty) return false;
+
+        string text = client.GetText(region);
+        client.Selection = region;
+        client.SetComposition(text, TextInputRange.Caret(text.Length));
+        return true;
+    }
 }
 
 /// <summary>一段连续上下文中选区的相对位置与文档绝对偏移。</summary>

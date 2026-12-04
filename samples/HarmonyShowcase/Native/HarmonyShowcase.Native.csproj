@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <RootNamespace>AwAUI.Samples.HarmonyShowcase</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <PublishAot>true</PublishAot>
+    <NativeLib>Shared</NativeLib>
+    <SelfContained>true</SelfContained>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <StripSymbols>true</StripSymbols>
+    <IlcExportUnmanagedEntrypoints>true</IlcExportUnmanagedEntrypoints>
+    <AssemblyName>AwAUIApp</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <UnmanagedEntryPointsAssembly Include="AwAUI.HarmonyOS" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <LinkerArg Include="--target=aarch64-linux-ohos" />
+    <LinkerArg Include="-Wl,-soname,libAwAUIApp.so" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../../../src/AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../../../src/AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="../../../src/AwAUI.Css/AwAUI.Css.csproj" />
+    <ProjectReference Include="../../../src/AwAUI.Layout/AwAUI.Layout.csproj" />
+    <ProjectReference Include="../../../src/AwAUI.Text/AwAUI.Text.csproj" />
+    <ProjectReference Include="../../../src/AwAUI.Svg/AwAUI.Svg.csproj" />
+    <ProjectReference Include="../../../src/AwAUI.Scene/AwAUI.Scene.csproj" />
+    <ProjectReference Include="../../../src/AwAUI.Render/AwAUI.Render.csproj" />
+    <ProjectReference Include="../../../src/AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="../../../src/AwAUI.Controls/AwAUI.Controls.csproj" />
+    <ProjectReference Include="../../../src/AwAUI.Controls.DataGrid/AwAUI.Controls.DataGrid.csproj" />
+    <ProjectReference Include="../../../src/AwAUI.Themes.Fluent/AwAUI.Themes.Fluent.csproj" />
+    <ProjectReference Include="../../../src/AwAUI.Charts/AwAUI.Charts.csproj" />
+    <ProjectReference Include="../../../src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" />
+    <ProjectReference Include="../../../src/Mobile/AwAUI.HarmonyOS/AwAUI.HarmonyOS.csproj" />
+  </ItemGroup>
+</Project>

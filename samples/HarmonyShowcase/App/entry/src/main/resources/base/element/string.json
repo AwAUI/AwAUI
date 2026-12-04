@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "AwAUI HarmonyOS Showcase"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "AwAUI Studio Showcase"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "AwAUI Studio"
+    }
+  ]
+}

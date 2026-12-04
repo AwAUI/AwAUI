@@ -206,14 +206,14 @@ public sealed partial class RenderPipeline
     }
 
     /// <summary>归还绘制上下文。Finished 的列表已经拥有独立的字节与资源副本，可以安全复用。</summary>
-    void ReturnDrawingContext(DrawingContext dc, int initialCapacity = 256)
+    void ReturnDrawingContext(DrawingContext dc, int initialCapacity = 0)
     {
         if (_dcPool.Count >= MaxPooledDrawingContexts)
         {
             dc.Dispose();
             return;
         }
-        dc.Reset(initialCapacity);
+        dc.Reset(0);
         _dcPool.Push(dc);
     }
 
@@ -304,7 +304,7 @@ public sealed partial class RenderPipeline
             MaterializeDrawingContextSlices(finishedRoot, 0, dc, _frame);
             _layerTree = BuildLayerDescription(finishedRoot);
         }
-        ReturnDrawingContext(dc, 4096);
+        ReturnDrawingContext(dc);
         _frameVersion++;
         if (_buildLayerTree) FinalizeSceneFrame();
         else
@@ -933,8 +933,9 @@ public sealed partial class RenderPipeline
         if (b.CacheLocalOrigin != local || !local && (b.CacheOrigin.X != b.Border.X || b.CacheOrigin.Y != b.Border.Y)) return false;
         var e = b.Element;
         if (((e.DirtyFlags | e.DescendantDirtyFlags) & DirtyMasks.Repaint) != 0) return false;
-        // 剔除：录制时没有剔除任何内容且现在也完全可见，或者相对视口的位置没有变化
-        if (b.CacheComplete && ContainsRect(_cull, b.Ink)) return true;
+        // 剔除：录制时已完整包含整个子树（没有裁剪掉任何后代）时，即便后续滚出视口边缘也可直接复用缓存，
+        // 避免卡片进出视口边界时每帧反复重录；未完整录制的单元（如长列表容器）仅在相对视口位置未变时复用。
+        if (b.CacheComplete) return true;
         return b.CacheCullLocal.Equals(LocalCull(b));
     }
 

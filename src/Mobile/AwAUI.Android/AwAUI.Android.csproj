@@ -15,6 +15,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Shared/MobileTextInputEditing.cs" Link="Input/MobileTextInputEditing.cs" />
+    <Compile Include="../Shared/MobilePlatformLogic.cs" Link="Shared/MobilePlatformLogic.cs" />
   </ItemGroup>
 
   <ItemGroup>

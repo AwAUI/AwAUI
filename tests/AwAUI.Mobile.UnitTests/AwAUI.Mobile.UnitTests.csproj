@@ -21,9 +21,9 @@
   <ItemGroup>
     <Compile Include="../../src/Mobile/AwAUI.Android/Input/AndroidInputMapping.cs" Link="Platforms/Android/AndroidInputMapping.cs" />
     <Compile Include="../../src/Mobile/AwAUI.iOS/Input/IosInputMapping.cs" Link="Platforms/iOS/IosInputMapping.cs" />
-    <Compile Include="../../src/Mobile/Shared/MobileTextInputEditing.cs" Link="Shared/MobileTextInputEditing.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="../../src/Mobile/AwAUI.HarmonyOS/AwAUI.HarmonyOS.csproj" />
   </ItemGroup>
 </Project>

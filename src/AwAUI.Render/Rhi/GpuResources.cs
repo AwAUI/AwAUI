@@ -60,6 +60,12 @@ public enum GpuPipelineKind : byte
 {
     /// <summary>2D 四边形通用管线：实例格式见 <see cref="GpuQuadInstance"/>，常量见 <see cref="GpuQuadUniforms"/>。</summary>
     Quad,
+    /// <summary>无解析阴影 / 无高级混合 / 无滤镜的轻量常规管线（仅在 <see cref="GpuCapabilities.SupportsSpecializedPipelines"/> 为真时使用）。</summary>
+    QuadFast,
+    /// <summary>纯滤镜通道专用管线（仅在 <see cref="GpuCapabilities.SupportsSpecializedPipelines"/> 为真时使用）。</summary>
+    QuadFilter,
+    /// <summary>片上帧缓冲直读混合管线（仅在 <see cref="GpuCapabilities.SupportsFramebufferFetch"/> 为真时使用，零 DstCopy）。</summary>
+    QuadFramebufferFetch,
 }
 
 /// <summary>固定功能混合状态。片元着色器输出预乘颜色。</summary>

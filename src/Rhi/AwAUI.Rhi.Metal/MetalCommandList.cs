@@ -17,6 +17,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
     IntPtr _commandBuffer;
     IntPtr _blit;
     MetalRenderPass? _pass;
+    MetalRenderPass? _reusablePass;
     MetalSwapchain? _present;
     bool _done;
 
@@ -149,7 +150,9 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
             encoder = Retain(Send(_commandBuffer, Sel("renderCommandEncoderWithDescriptor:"), rp));
         }
         if (encoder == IntPtr.Zero) throw new GpuException("Could not create a Metal render command encoder.");
-        _pass = new MetalRenderPass(this, _device, encoder, target);
+        var rpObj = _reusablePass ??= new MetalRenderPass(this, _device);
+        rpObj.Reset(encoder, target);
+        _pass = rpObj;
         return _pass;
     }
 
@@ -239,13 +242,17 @@ internal sealed unsafe class MetalRenderPass : GpuRenderPass
 {
     readonly MetalCommandList _owner;
     readonly MetalDevice _device;
-    readonly MetalTexture _target;
+    MetalTexture _target = null!;
     IntPtr _encoder;
 
-    public MetalRenderPass(MetalCommandList owner, MetalDevice device, IntPtr encoder, MetalTexture target)
+    public MetalRenderPass(MetalCommandList owner, MetalDevice device)
     {
         _owner = owner;
         _device = device;
+    }
+
+    internal void Reset(IntPtr encoder, MetalTexture target)
+    {
         _encoder = encoder;
         _target = target;
     }

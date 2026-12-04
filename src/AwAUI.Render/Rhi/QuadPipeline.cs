@@ -135,6 +135,12 @@ public static class QuadFilterOp
 
     /// <summary>投影合成：I = 输入（槽位 0），S = 第二输入（槽位 1，纹素 = floor(p) + Paint0.xy，有效范围 RadiiX），输出 I + Color × S.a × (1 − I.a)。</summary>
     public const uint DropShadow = 5;
+
+    /// <summary>水平可分离降采样（Extra.x = k）：输出纹素 (i, y) 读输入 (i·k + 0..k−1, y) + Texture.xy。</summary>
+    public const uint DownsampleX = 6;
+
+    /// <summary>垂直可分离降采样（Extra.x = k）：输出纹素 (x, j) 读输入 (x, j·k + 0..k−1) + Texture.xy。</summary>
+    public const uint DownsampleY = 7;
 }
 
 /// <summary><see cref="GpuQuadInstance.Kinds"/>.y 的低 4 位：画刷种类。</summary>

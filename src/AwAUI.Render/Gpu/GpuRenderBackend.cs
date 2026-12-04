@@ -55,7 +55,7 @@ public sealed class GpuRenderBackend : RenderBackend
         _luts = new GradientLuts(device);
         _pool = new TexturePool(device);
         _images = new ImageTextures(device);
-        _recorder = new FrameRecorder(_atlas, _luts, _glyphs, _paths, ReportDegradation) { Images = _images };
+        _recorder = new FrameRecorder(_atlas, _luts, _glyphs, _paths, ReportDegradation, device.Capabilities) { Images = _images };
         _encoder = new FrameEncoder(device, _pool);
         device.DeviceLost += InvalidateDeviceResources;
     }
@@ -129,7 +129,7 @@ public sealed class GpuRenderBackend : RenderBackend
         TimeSpan record;
         try
         {
-            _recorder.Record(list, _graph, full, area, scale, _frame, partial ? clear : null);
+            _recorder.Record(list, _graph, full, area, scale, _frame, partial ? clear : null, targetOpaque: !partial && clear.A >= 1f);
             record = sw.Elapsed;
             _encoder.Encode(commands, _graph, texture, partial ? GpuLoadAction.Load : GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images);
         }

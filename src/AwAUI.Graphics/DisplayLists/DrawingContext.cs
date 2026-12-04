@@ -434,10 +434,17 @@ public sealed class DrawingContext : IDisposable
         {
             if (_state.IsLayer) PopLayer(); else Restore();
         }
+        if (_commandCount == 0)
+        {
+            _finished = true;
+            ReturnBuffer();
+            return DisplayList.Empty;
+        }
         _finished = true;
         var bytes = new byte[_length];
         Buffer.BlockCopy(_buffer, 0, bytes, 0, _length);
-        var list = new DisplayList(bytes, _resources.ToArray(), _bounds, _commandCount, _hasBackdrop);
+        var resources = _resources.Count == 0 ? Array.Empty<object>() : _resources.ToArray();
+        var list = new DisplayList(bytes, resources, _bounds, _commandCount, _hasBackdrop);
         ReturnBuffer();
         return list;
     }
@@ -460,7 +467,11 @@ public sealed class DrawingContext : IDisposable
         _resources.Clear();
         _resourceIndex.Clear();
         _finished = false;
-        if (_buffer.Length == 0)
+        if (initialCapacity <= 0)
+        {
+            ReturnBuffer();
+        }
+        else if (_buffer.Length == 0)
         {
             _buffer = ArrayPool<byte>.Shared.Rent(Math.Max(64, initialCapacity));
         }

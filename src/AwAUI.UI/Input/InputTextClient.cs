@@ -22,16 +22,7 @@ internal sealed class InputTextClient : ITextInputClient
     {
         get
         {
-            var type = (_element.InputType ?? "text").ToLowerInvariant() switch
-            {
-                "password" => TextInputContentType.Password,
-                "number" => TextInputContentType.Number,
-                "email" => TextInputContentType.Email,
-                "url" => TextInputContentType.Url,
-                "search" => TextInputContentType.Search,
-                "tel" => TextInputContentType.Phone,
-                _ => TextInputContentType.Text,
-            };
+            var type = ResolveContentType(_element.InputType, _element.GetAttribute("autocomplete"));
             var lang = _element.EffectiveLanguage;
             return new TextInputOptions(_element.IsMultiline ? TextInputContentType.Text : type, multiline: _element.IsMultiline,
                 autoCorrect: ParseAutoCorrect(_element.GetAttribute("autocorrect")))
@@ -39,11 +30,38 @@ internal sealed class InputTextClient : ITextInputClient
                 InputMode = ParseInputMode(_element.GetAttribute("inputmode")),
                 ReturnKeyType = ParseReturnKeyType(_element.GetAttribute("enterkeyhint")),
                 AutoCapitalization = ParseAutoCapitalization(_element.GetAttribute("autocapitalize")),
-                IsSensitive = _element.IsSensitive,
-                ShowSuggestions = _element.ShowSuggestions,
+                IsSensitive = _element.IsSensitive || type is TextInputContentType.Password or TextInputContentType.NewPassword or TextInputContentType.OneTimeCode,
+                ShowSuggestions = _element.ShowSuggestions && type != TextInputContentType.OneTimeCode,
+                IsReadOnly = _element.ReadOnly,
                 LocaleHints = lang is null ? null : new[] { lang },
             };
         }
+    }
+
+    static TextInputContentType ResolveContentType(string? inputType, string? autoComplete)
+    {
+        string? ac = autoComplete?.Trim().ToLowerInvariant();
+        if (ac == "one-time-code") return TextInputContentType.OneTimeCode;
+        if (ac == "new-password") return TextInputContentType.NewPassword;
+        if (ac == "current-password") return TextInputContentType.Password;
+        if (ac == "username") return TextInputContentType.Username;
+
+        return (inputType ?? "text").ToLowerInvariant() switch
+        {
+            "password" => TextInputContentType.Password,
+            "number" => TextInputContentType.Number,
+            "email" => TextInputContentType.Email,
+            "url" => TextInputContentType.Url,
+            "search" => TextInputContentType.Search,
+            "tel" => TextInputContentType.Phone,
+            _ => ac switch
+            {
+                "email" => TextInputContentType.Email,
+                "tel" => TextInputContentType.Phone,
+                "url" => TextInputContentType.Url,
+                _ => TextInputContentType.Text,
+            },
+        };
     }
 
     static TextInputMode ParseInputMode(string? value) => value?.Trim().ToLowerInvariant() switch

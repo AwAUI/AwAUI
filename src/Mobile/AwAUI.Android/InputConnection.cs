@@ -28,6 +28,7 @@ internal sealed class AwAUIInputConnection : BaseInputConnection
 
     public override bool CommitText(Java.Lang.ICharSequence? text, int newCursorPosition)
     {
+        if (_client.Options.IsReadOnly) return false;
         string value = text?.ToString() ?? string.Empty;
         int lengthBefore = _client.Length;
         int insertionStart = (_client.Composition ?? _client.Selection).Clamp(lengthBefore).Start;
@@ -36,12 +37,14 @@ internal sealed class AwAUIInputConnection : BaseInputConnection
         int caret = insertionStart + MobileTextInputEditing.AndroidCursorOffsetInInsertedText(value.Length, newCursorPosition);
         caret = Math.Clamp(caret, 0, _client.Length);
         _client.Selection = TextInputRange.Caret(caret);
+        _inputMethod.DismissEditMenu();
         NotifyStateChanged();
         return true;
     }
 
     public override bool SetComposingText(Java.Lang.ICharSequence? text, int newCursorPosition)
     {
+        if (_client.Options.IsReadOnly) return false;
         string value = text?.ToString() ?? string.Empty;
         if (_client.Options.IsPassword)
         {
@@ -51,6 +54,15 @@ internal sealed class AwAUIInputConnection : BaseInputConnection
 
         int relativeCaret = MobileTextInputEditing.AndroidCursorOffsetInInsertedText(value.Length, newCursorPosition);
         _client.SetComposition(value, TextInputRange.Caret(relativeCaret));
+        _inputMethod.DismissEditMenu();
+        NotifyStateChanged();
+        return true;
+    }
+
+    public override bool SetComposingRegion(int start, int end)
+    {
+        if (!MobileTextInputEditing.SetComposingRegion(_client, start, end))
+            return false;
         NotifyStateChanged();
         return true;
     }
@@ -70,7 +82,9 @@ internal sealed class AwAUIInputConnection : BaseInputConnection
 
     public override bool DeleteSurroundingText(int beforeLength, int afterLength)
     {
+        if (_client.Options.IsReadOnly) return false;
         MobileTextInputEditing.DeleteSurroundingText(_client, beforeLength, afterLength);
+        _inputMethod.DismissEditMenu();
         NotifyStateChanged();
         return true;
     }
@@ -133,6 +147,31 @@ internal sealed class AwAUIInputConnection : BaseInputConnection
         };
     }
 
+    public override bool PerformContextMenuAction(int id)
+    {
+        switch (id)
+        {
+            case global::Android.Resource.Id.SelectAll:
+                return _inputMethod.SelectAll();
+
+            case global::Android.Resource.Id.Copy:
+                return _inputMethod.CopySelection();
+
+            case global::Android.Resource.Id.Cut:
+                return _inputMethod.CutSelection();
+
+            case global::Android.Resource.Id.Paste:
+            case global::Android.Resource.Id.PasteAsPlainText:
+                return _inputMethod.PasteFromClipboard();
+
+            default:
+                return base.PerformContextMenuAction(id);
+        }
+    }
+
+    public override bool PerformEditorAction([GeneratedEnum] ImeAction actionCode) =>
+        _inputMethod.PerformEditorAction(actionCode);
+
     public override bool BeginBatchEdit()
     {
         _batchDepth++;
@@ -148,20 +187,65 @@ internal sealed class AwAUIInputConnection : BaseInputConnection
 
     public override bool SendKeyEvent(KeyEvent? e)
     {
-        if (e?.KeyCode != Keycode.Del)
-            return base.SendKeyEvent(e);
+        if (e is null) return false;
 
-        if (e.Action == KeyEventActions.Down)
+        if (e.KeyCode == Keycode.Del)
         {
-            string document = _client.GetText(new TextInputRange(0, _client.Length));
-            TextInputRange range = MobileTextInputEditing.DeleteBackwardRange(document, _client.Selection);
-            if (!range.IsEmpty)
+            if (e.Action == KeyEventActions.Down && !_client.Options.IsReadOnly)
             {
-                _client.ReplaceRange(range, string.Empty);
-                NotifyStateChanged();
+                string document = _client.GetText(new TextInputRange(0, _client.Length));
+                TextInputRange range = MobileTextInputEditing.DeleteBackwardRange(document, _client.Selection);
+                if (!range.IsEmpty)
+                {
+                    _client.ReplaceRange(range, string.Empty);
+                    _inputMethod.DismissEditMenu();
+                    NotifyStateChanged();
+                }
             }
+            return true;
         }
-        return true;
+
+        if (e.KeyCode == Keycode.ForwardDel)
+        {
+            if (e.Action == KeyEventActions.Down && !_client.Options.IsReadOnly)
+            {
+                string document = _client.GetText(new TextInputRange(0, _client.Length));
+                TextInputRange range = MobileTextInputEditing.DeleteForwardRange(document, _client.Selection);
+                if (!range.IsEmpty)
+                {
+                    _client.ReplaceRange(range, string.Empty);
+                    _inputMethod.DismissEditMenu();
+                    NotifyStateChanged();
+                }
+            }
+            return true;
+        }
+
+        if (e.KeyCode is Keycode.Enter or Keycode.NumpadEnter)
+        {
+            if (e.Action == KeyEventActions.Down)
+            {
+                if (_client.Options.Multiline && !_client.Options.IsReadOnly)
+                {
+                    _client.Commit("\n");
+                    _inputMethod.DismissEditMenu();
+                    NotifyStateChanged();
+                }
+                else
+                {
+                    _inputMethod.DispatchEnterKey();
+                }
+            }
+            return true;
+        }
+
+        if (e.KeyCode is Keycode.DpadLeft or Keycode.DpadRight or Keycode.DpadUp or Keycode.DpadDown or Keycode.MoveHome or Keycode.MoveEnd)
+        {
+            if (e.Action is KeyEventActions.Down or KeyEventActions.Up)
+                return _inputMethod.DispatchNavigationKey(e, isDown: e.Action == KeyEventActions.Down);
+        }
+
+        return base.SendKeyEvent(e);
     }
 
     public override bool RequestCursorUpdates(int cursorUpdateMode)

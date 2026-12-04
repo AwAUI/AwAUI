@@ -163,13 +163,14 @@ internal sealed class FrameEncoder : IDisposable
         return _device.CreateTexture(new GpuTextureDesc(nw, nh, format, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled, "AwAUI dst copy"));
     }
 
-    /// <summary>一个目标的编码状态：渲染通道按需打开，记录已绑定的状态以跳过冗余调用。</summary>
-    sealed class TargetState
+    /// <summary>一个目标的编码状态：值类型零堆分配，渲染通道按需打开，记录已绑定的状态以跳过冗余调用。</summary>
+    struct TargetState
     {
         public GpuRenderPass? Pass;
         public GpuLoadAction NextLoad;
         public Color Clear;
         public bool HasPipeline, HasUniforms;
+        public GpuPipelineKind Pipeline;
         public GpuBlendState Blend;
         public GpuTexture? Coverage, Lut, Clip, Dst;
         public Vector4 DstOrigin;
@@ -195,16 +196,16 @@ internal sealed class FrameEncoder : IDisposable
                     var layer = renderLayer.Layer;
                     // 滤镜的中间图像可能被两个后续步骤引用：只渲染一次
                     if (layer.Rendered) continue;
-                    EndPass(st);
+                    EndPass(ref st);
                     layer.Rendered = true;
                     layer.Texture = _pool.Rent(layer.Rect.Width, layer.Rect.Height, GpuTextureFormat.Rgba8Unorm, _frame);
-                    EncodeTarget(layer, GpuLoadAction.Clear, default);
+                    EncodeTarget(layer, layer.FullCoverReplace ? GpuLoadAction.DontCare : GpuLoadAction.Clear, default);
                     continue;
                 }
                 case CopyToLayerFrameOp copyToLayer:
                 {
-                    if (st.Pass is null && st.NextLoad == GpuLoadAction.Clear) st.Pass = BeginPass(texture, st);
-                    EndPass(st);
+                    if (st.Pass is null && st.NextLoad == GpuLoadAction.Clear) st.Pass = BeginPass(texture, ref st);
+                    EndPass(ref st);
                     var layer = copyToLayer.Layer;
                     layer.Rendered = true;
                     var r = copyToLayer.CopyRect;
@@ -220,8 +221,8 @@ internal sealed class FrameEncoder : IDisposable
                 case DstCopyFrameOp dstCopy:
                 {
                     // 还没清屏的目标要先清，否则拷贝到的是旧内容
-                    if (st.Pass is null && st.NextLoad == GpuLoadAction.Clear) st.Pass = BeginPass(texture, st);
-                    EndPass(st);
+                    if (st.Pass is null && st.NextLoad == GpuLoadAction.Clear) st.Pass = BeginPass(texture, ref st);
+                    EndPass(ref st);
                     var src = new PixelRect(dstCopy.CopyRect.X - target.Rect.X, dstCopy.CopyRect.Y - target.Rect.Y, dstCopy.CopyRect.Width, dstCopy.CopyRect.Height);
                     _commands.CopyTexture(texture, src, dst!, 0, 0);
                     DstCopies++;
@@ -229,10 +230,11 @@ internal sealed class FrameEncoder : IDisposable
                 }
                 case DrawFrameOp draw:
                 {
-                    var pass = st.Pass ??= BeginPass(texture, st);
-                    if (st.Blend != draw.Blend || !st.HasPipeline)
+                    var pass = st.Pass ??= BeginPass(texture, ref st);
+                    if (st.Pipeline != draw.Pipeline || st.Blend != draw.Blend || !st.HasPipeline)
                     {
-                        pass.SetPipeline(GpuPipelineKind.Quad, draw.Blend);
+                        pass.SetPipeline(draw.Pipeline, draw.Blend);
+                        st.Pipeline = draw.Pipeline;
                         st.Blend = draw.Blend;
                         st.HasPipeline = true;
                     }
@@ -267,11 +269,11 @@ internal sealed class FrameEncoder : IDisposable
             }
         }
         // 没有任何绘制的目标也要执行清屏
-        if (st.Pass is null && st.NextLoad == GpuLoadAction.Clear) st.Pass = BeginPass(texture, st);
-        EndPass(st);
+        if (st.Pass is null && st.NextLoad == GpuLoadAction.Clear) st.Pass = BeginPass(texture, ref st);
+        EndPass(ref st);
     }
 
-    GpuRenderPass BeginPass(GpuTexture texture, TargetState st)
+    GpuRenderPass BeginPass(GpuTexture texture, ref TargetState st)
     {
         var pass = _commands.BeginRenderPass(new GpuRenderPassDesc(texture, st.NextLoad, st.Clear));
         RenderPasses++;
@@ -283,7 +285,7 @@ internal sealed class FrameEncoder : IDisposable
         return pass;
     }
 
-    static void EndPass(TargetState st)
+    static void EndPass(ref TargetState st)
     {
         if (st.Pass is null) return;
         st.Pass.End();

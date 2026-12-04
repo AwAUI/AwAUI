@@ -98,4 +98,21 @@ public sealed partial class RenderPipeline
         StyleSheetsChanged();
         return true;
     }
+
+    /// <summary>当前根字体缩放倍数（用于 Android <c>fontScale</c> 与 iOS Dynamic Type，驱动 <c>rem</c> 与默认字号基准）。</summary>
+    public double RootFontScale => _engine.Environment.FontScale;
+
+    /// <summary>
+    /// 同步系统根字体缩放倍数（design/24 §1）。变化时重新计算样式与布局。
+    /// </summary>
+    public bool SetRootFontScale(double scale)
+    {
+        var env = _engine.Environment;
+        double prev = env.FontScale;
+        env.FontScale = scale;
+        if (env.FontScale.Equals(prev)) return false;
+        _engine.EnvironmentChanged();
+        StyleSheetsChanged();
+        return true;
+    }
 }

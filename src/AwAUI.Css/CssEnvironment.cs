@@ -51,8 +51,28 @@ public sealed class CssEnvironment
     /// <summary><c>env(safe-area-inset-left)</c>（px）。</summary>
     public double SafeAreaInsetLeft { get; set; }
 
-    /// <summary><c>medium</c> 字体大小，即 <c>font-size</c> 的初始值与根元素 <c>rem</c> 的基准（px）。CSS 规范与浏览器默认为 16。</summary>
-    public double DefaultFontSize => 16;
+    double _fontScale = 1.0;
+
+    /// <summary>
+    /// 系统字体缩放倍数（Android <c>fontScale</c>、iOS Dynamic Type），默认 1.0，范围限制在 <c>[0.25, 8.0]</c>。
+    /// 修改后调用 <see cref="Cascade.StyleEngine.EnvironmentChanged"/> 以重算根字号与 <c>rem</c>。
+    /// </summary>
+    public double FontScale
+    {
+        get => _fontScale;
+        set => _fontScale = SanitizeFontScale(value);
+    }
+
+    /// <summary><c>medium</c> 字体大小，即 <c>font-size</c> 的初始值与根元素 <c>rem</c> 的基准（px）。CSS 规范与浏览器默认为 16 × <see cref="FontScale"/>。</summary>
+    public double DefaultFontSize => 16.0 * _fontScale;
+
+    static double SanitizeFontScale(double value)
+    {
+        if (double.IsNaN(value) || double.IsInfinity(value) || value <= 0) return 1.0;
+        if (value < 0.25) return 0.25;
+        if (value > 8.0) return 8.0;
+        return value;
+    }
 
     // ================= 系统颜色（CSS Color 4 §6.2） =================
 

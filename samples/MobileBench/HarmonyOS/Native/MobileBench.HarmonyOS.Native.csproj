@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <RootNamespace>AwAUI.Samples.MobileBench.HarmonyOS</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <PublishAot>true</PublishAot>
+    <NativeLib>Shared</NativeLib>
+    <SelfContained>true</SelfContained>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <StripSymbols>true</StripSymbols>
+    <!-- 导出 AwAUI.HarmonyOS 中的 [UnmanagedCallersOnly] 符号 -->
+    <IlcExportUnmanagedEntrypoints>true</IlcExportUnmanagedEntrypoints>
+    <!-- 仅输出纯 C ABI 动态库 -->
+    <AssemblyName>AwAUIApp</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <UnmanagedEntryPointsAssembly Include="AwAUI.HarmonyOS" />
+  </ItemGroup>
+
+  <!-- 覆盖 linux-musl-arm64 默认追加的 - -target=aarch64-linux-musl，使 OpenHarmony clang 正确定位 aarch64-linux-ohos sysroot 与 compiler-rt -->
+  <ItemGroup>
+    <LinkerArg Include="--target=aarch64-linux-ohos" />
+    <LinkerArg Include="-Wl,-soname,libAwAUIApp.so" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../../Shared/MobileBenchApp.cs" Link="Shared/MobileBenchApp.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../../src/AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../../../../src/AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../../../../src/AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="../../../../src/AwAUI.Css/AwAUI.Css.csproj" />
+    <ProjectReference Include="../../../../src/AwAUI.Layout/AwAUI.Layout.csproj" />
+    <ProjectReference Include="../../../../src/AwAUI.Text/AwAUI.Text.csproj" />
+    <ProjectReference Include="../../../../src/AwAUI.Scene/AwAUI.Scene.csproj" />
+    <ProjectReference Include="../../../../src/AwAUI.Render/AwAUI.Render.csproj" />
+    <ProjectReference Include="../../../../src/AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="../../../../src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" />
+    <ProjectReference Include="../../../../src/Mobile/AwAUI.HarmonyOS/AwAUI.HarmonyOS.csproj" />
+  </ItemGroup>
+</Project>

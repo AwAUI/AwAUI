@@ -92,8 +92,9 @@ public class DependencyRulesTests
             "AwAUI.Graphics.ILockedFramebuffer",
             // design/02 的表面能力接口（平台层实现，Metal 设备查询）
             "AwAUI.Graphics.IMetalLayerSurface",
-            // design/24：Android / Wayland 的 EGL 窗口表面能力（GLES RHI 查询，平台层不引用渲染实现）
+            // design/24：Android / HarmonyOS / Wayland 的 EGL 窗口表面能力（GLES RHI 查询，平台层不引用渲染实现）
             "AwAUI.Graphics.IAndroidWindowSurface",
+            "AwAUI.Graphics.IOhosWindowSurface",
             "AwAUI.Graphics.IWlEglSurface",
             // design/02：D3D11 / GLES(X11) / WebGL2 的窗口表面能力，同上
             "AwAUI.Graphics.IWin32WindowSurface",
@@ -112,10 +113,17 @@ public class DependencyRulesTests
             // 否则既有实现（示例、测试宿主）会因 netstandard2.0 无默认接口成员而无法编译
             "AwAUI.Platform.IWindowLifecycleEvents",
             "AwAUI.Platform.IWindowStateEvents",
+            "AwAUI.Platform.IWindowUserResizeEvents",
             // design/24：移动端的内存压力回调，同样用 Events as 查询
             "AwAUI.Platform.IWindowMemoryPressureEvents",
             // design/04「拖放」：窗口作为拖放目标的可选回调，同样用 Events as 查询
             "AwAUI.Platform.IWindowDragDropEvents",
+            // design/24：移动端系统服务能力契约（返回键、触觉、分享、外部唤起、系统栏），经 GetService/GetFeature 查询
+            "AwAUI.Platform.IBackButtonService",
+            "AwAUI.Platform.IHapticsService",
+            "AwAUI.Platform.IShareService",
+            "AwAUI.Platform.IAppActivationService",
+            "AwAUI.Platform.ISystemBarsService",
             // design/23、24：MVVM 绑定目标与值转换器是小而稳定的能力契约，与 WPF 的 IValueConverter 对应
             "AwAUI.Mvvm.IBindingTarget",
             "AwAUI.Mvvm.IValueConverter",

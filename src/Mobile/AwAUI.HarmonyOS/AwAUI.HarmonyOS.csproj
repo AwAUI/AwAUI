@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    HarmonyOS NEXT / OpenHarmony 平台后端（design/24）。
+    采用纯 blittable P/Invoke（libnative_window.so / libnative_vsync.so / libhilog_ndk.z.so）
+    与 NativeAOT 友好的 C ABI 宿主桥，可直接以 net10.0 在任意开发机编译与测试，
+    并配合 OpenHarmony NDK 交叉链接为 arm64-v8a / x86_64 原生共享库（libAwAUIApp.so）。
+    只引用 Foundation / Graphics / Platform，遵守 ArchitectureTests 分层规则。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>AwAUI.HarmonyOS</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AwAUI.Mobile.UnitTests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/MobileTextInputEditing.cs" Link="Input/MobileTextInputEditing.cs" />
+    <Compile Include="../Shared/MobilePlatformLogic.cs" Link="Shared/MobilePlatformLogic.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
+  </ItemGroup>
+</Project>

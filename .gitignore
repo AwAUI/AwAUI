@@ -13,3 +13,13 @@ tests/TestFiles/Output/
 # 测试运行产物（VSTest 结果目录可能包含数 GB 的转储文件）
 **/TestResults/
 *.dmp
+
+# HarmonyOS 构建产物
+**/.hvigor/
+**/.cxx/
+**/oh_modules/
+samples/**/App/entry/build/
+samples/**/App/entry/libs/
+
+# 本机开发工具状态/设备标识
+/Library/

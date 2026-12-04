@@ -60,7 +60,7 @@ public sealed partial class RenderPipeline
     bool _scrollInkFull;
     ScrollbarStyle _scrollbarStyle = ScrollbarStyle.Overlay;
     bool _lastPointerWasTouch;
-    // 纯滚动快路径的三项子树探测（粘性元素 / 可平移性）复用的栈：三者由 TryComputeScrollShift 顺序调用、互不嵌套。
+    readonly List<ScrollController> _scrollDirtyScratch = new();
     readonly Stack<Element> _probeStack = new();
 
     internal ScrollManager Scroll => _scrollManager ??= new ScrollManager(this);
@@ -241,9 +241,11 @@ public sealed partial class RenderPipeline
         m.ProcessReveals();
         if (dirty.Count > 0)
         {
-            var list = dirty.ToArray();
+            _scrollDirtyScratch.Clear();
+            for (int i = 0; i < dirty.Count; i++) _scrollDirtyScratch.Add(dirty[i]);
             dirty.Clear();
-            foreach (var c in list) ScrollSubtree(c);
+            for (int i = 0; i < _scrollDirtyScratch.Count; i++) ScrollSubtree(_scrollDirtyScratch[i]);
+            _scrollDirtyScratch.Clear();
         }
         // 几何已是最新：采样 / 校正滚动锚定（fullWalkDone 时偏移已在完整遍历中施加，否则由上面的 ScrollSubtree 施加）
         ApplyScrollAnchoring();

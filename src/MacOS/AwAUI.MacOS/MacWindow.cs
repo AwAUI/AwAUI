@@ -66,6 +66,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     WindowState _pendingState;   // 显示后要应用的状态（全屏等需要窗口已上屏）
     bool _topmost;
     bool _active;
+    bool _transparentBackground;
 
     // 呈现方式（只在主线程上访问）
     MacPresentationMode _mode;
@@ -329,7 +330,8 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             }
         }
 
-        if (options.TransparentBackground) ApplyTransparentBackground();
+        _transparentBackground = options.TransparentBackground;
+        if (_transparentBackground) ApplyTransparentBackground();
 
         if (options.Topmost)
         {
@@ -1209,6 +1211,8 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             if (_liveResize) SendBool(layer, Sel("setPresentsWithTransaction:"), 1);
             // 与软件模式的 CGImage 一样标记为 sRGB：未标记的层按显示器色彩空间解释（P3 屏上颜色偏艳，两种模式不一致）
             Send(layer, Sel("setColorspace:"), SrgbColorSpace);
+            // CAMetalLayer 默认 opaque = YES；逐像素透明窗口必须显式关闭，否则透明区域在 Metal 下显示为黑底
+            if (_transparentBackground) SendBool(layer, Sel("setOpaque:"), 0);
             _savedRedrawPolicy = (long)SendULong(_view, Sel("layerContentsRedrawPolicy"));
             Send(_view, Sel("setLayerContentsRedrawPolicy:"), 0L); // NSViewLayerContentsRedrawNever
             Send(host, Sel("setContents:"), IntPtr.Zero); // 软件模式画过的内容不能从透明像素后面透出来

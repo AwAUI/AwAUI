@@ -32,6 +32,9 @@ public sealed unsafe class MetalDevice : GpuDevice
     readonly IntPtr _library;
     readonly IntPtr _vertexFunction;
     readonly IntPtr _fragmentFunction;
+    readonly IntPtr _fragmentFastFunction;
+    readonly IntPtr _fragmentFilterFunction;
+    readonly IntPtr _fragmentFbFetchFunction;
     readonly IntPtr[] _samplers = new IntPtr[2];
     readonly Dictionary<(GpuPipelineKind, GpuBlendState, GpuTextureFormat), IntPtr> _pipelines = new();
     readonly Queue<MetalSubmission> _inFlight = new();
@@ -40,7 +43,7 @@ public sealed unsafe class MetalDevice : GpuDevice
     readonly string _name;
     bool _disposed;
 
-    MetalDevice(IntPtr device)
+    MetalDevice(IntPtr device, string? metallibPath)
     {
         _device = device;
         using (AutoreleasePool.Push())
@@ -48,23 +51,96 @@ public sealed unsafe class MetalDevice : GpuDevice
         _queue = Send(device, Sel("newCommandQueue"));
         if (_queue == IntPtr.Zero) throw new GpuException("Could not create a Metal command queue.");
 
+        // Apple Silicon（MTLGPUFamilyApple4 = 1004 及以上）支持 TBDR 片上帧缓冲直读 [[color(0)]]
+        bool hwFbFetch = SendByte(device, Sel("respondsToSelector:"), (ulong)Sel("supportsFamily:")) != 0
+            && SendByte(device, Sel("supportsFamily:"), 1004UL) != 0;
+
         using (AutoreleasePool.Push())
         {
-            var source = NewString(MetalShaders.Source);
-            var options = New("MTLCompileOptions");
-            IntPtr error = IntPtr.Zero;
-            _library = Send(device, Sel("newLibraryWithSource:options:error:"), source, options, (IntPtr)(&error));
-            Release(options);
-            Release(source);
-            if (_library == IntPtr.Zero)
-                throw new GpuException("Metal shader compilation failed: " + (ErrorDescription(error) ?? "unknown error"));
-            _vertexFunction = NewFunction(MetalShaders.VertexFunction);
-            _fragmentFunction = NewFunction(MetalShaders.FragmentFunction);
+            if (TryLoadPrecompiledLibrary(device, metallibPath, out var precompiled, out var vf, out var ff))
+            {
+                _library = precompiled;
+                _vertexFunction = vf;
+                _fragmentFunction = ff;
+                UsedPrecompiledLibrary = true;
+            }
+            else
+            {
+                var source = NewString(MetalShaders.GetSource(hwFbFetch));
+                var options = New("MTLCompileOptions");
+                IntPtr error = IntPtr.Zero;
+                _library = Send(device, Sel("newLibraryWithSource:options:error:"), source, options, (IntPtr)(&error));
+                Release(options);
+                Release(source);
+                if (_library == IntPtr.Zero)
+                    throw new GpuException("Metal shader compilation failed: " + (ErrorDescription(error) ?? "unknown error"));
+                _vertexFunction = NewFunction(MetalShaders.VertexFunction);
+                _fragmentFunction = NewFunction(MetalShaders.FragmentFunction);
+            }
+            _fragmentFastFunction = TryNewFunction(MetalShaders.FragmentFastFunction);
+            _fragmentFilterFunction = TryNewFunction(MetalShaders.FragmentFilterFunction);
+            _fragmentFbFetchFunction = hwFbFetch ? TryNewFunction(MetalShaders.FragmentFbFetchFunction) : IntPtr.Zero;
         }
 
         _samplers[(int)GpuSamplerFilter.Nearest] = CreateSampler(Mtl.SamplerFilterNearest);
         _samplers[(int)GpuSamplerFilter.Linear] = CreateSampler(Mtl.SamplerFilterLinear);
-        Capabilities = new GpuCapabilities(maxTextureSize: 16384, supportsGpuTimestamps: true);
+        bool hasSpecialized = _fragmentFastFunction != IntPtr.Zero && _fragmentFilterFunction != IntPtr.Zero;
+        Capabilities = new GpuCapabilities(
+            maxTextureSize: 16384,
+            supportsGpuTimestamps: true,
+            supportsFramebufferFetch: _fragmentFbFetchFunction != IntPtr.Zero,
+            supportsFusedFilterLayer: hasSpecialized,
+            supportsSpecializedPipelines: hasSpecialized);
+    }
+
+    /// <summary>本设备是否直接加载了预编译的 <c>.metallib</c>（跳过启动期 MSL 源码编译）。</summary>
+    public bool UsedPrecompiledLibrary { get; }
+
+    static bool TryLoadPrecompiledLibrary(IntPtr device, string? metallibPath, out IntPtr library, out IntPtr vertexFn, out IntPtr fragmentFn)
+    {
+        library = IntPtr.Zero;
+        vertexFn = IntPtr.Zero;
+        fragmentFn = IntPtr.Zero;
+
+        IntPtr candidate = IntPtr.Zero;
+        if (!string.IsNullOrEmpty(metallibPath))
+        {
+            var nsPath = NewString(metallibPath!);
+            var url = Send(Class("NSURL"), Sel("fileURLWithPath:"), nsPath);
+            Release(nsPath);
+            if (url != IntPtr.Zero)
+            {
+                IntPtr error = IntPtr.Zero;
+                candidate = Send(device, Sel("newLibraryWithURL:error:"), url, (IntPtr)(&error));
+            }
+        }
+        else
+        {
+            // iOS / macOS 应用包若随包提供含 AwAUI 着色器的 default.metallib，则直接零编译启动
+            candidate = Send(device, Sel("newDefaultLibrary"));
+        }
+
+        if (candidate == IntPtr.Zero) return false;
+
+        var vName = NewString(MetalShaders.VertexFunction);
+        var fName = NewString(MetalShaders.FragmentFunction);
+        var vf = Send(candidate, Sel("newFunctionWithName:"), vName);
+        var ff = Send(candidate, Sel("newFunctionWithName:"), fName);
+        Release(vName);
+        Release(fName);
+
+        if (vf != IntPtr.Zero && ff != IntPtr.Zero)
+        {
+            library = candidate;
+            vertexFn = vf;
+            fragmentFn = ff;
+            return true;
+        }
+
+        if (vf != IntPtr.Zero) Release(vf);
+        if (ff != IntPtr.Zero) Release(ff);
+        Release(candidate);
+        return false;
     }
 
     /// <summary>当前进程能否创建 Metal 设备（macOS / iOS 且有支持 Metal 的 GPU）。</summary>
@@ -97,7 +173,13 @@ public sealed unsafe class MetalDevice : GpuDevice
     });
 
     /// <summary>创建系统默认 Metal 设备。不支持时抛出 <see cref="PlatformNotSupportedException"/>，着色器编译失败时抛出 <see cref="GpuException"/>。</summary>
-    public static MetalDevice Create()
+    public static MetalDevice Create() => Create(metallibPath: null);
+
+    /// <summary>
+    /// 创建系统默认 Metal 设备，并优先从 <paramref name="metallibPath"/>（或应用包内 <c>default.metallib</c>）加载预编译着色器库；
+    /// 找不到匹配着色器时自动回退到运行时 MSL 源码编译。
+    /// </summary>
+    public static MetalDevice Create(string? metallibPath)
     {
         if (!IsApplePlatform())
             throw new PlatformNotSupportedException("Metal is only available on Apple platforms.");
@@ -106,7 +188,7 @@ public sealed unsafe class MetalDevice : GpuDevice
         if (device == IntPtr.Zero) throw new PlatformNotSupportedException("No Metal device is available.");
         try
         {
-            return new MetalDevice(device);
+            return new MetalDevice(device, metallibPath);
         }
         catch
         {
@@ -127,6 +209,9 @@ public sealed unsafe class MetalDevice : GpuDevice
 
     /// <summary>尝试创建设备；不支持 Metal 时返回 null。</summary>
     public static MetalDevice? TryCreate() => IsSupported ? Create() : null;
+
+    /// <summary>尝试使用预编译 <c>.metallib</c> 路径创建设备；不支持 Metal 时返回 null。</summary>
+    public static MetalDevice? TryCreate(string? metallibPath) => IsSupported ? Create(metallibPath) : null;
 
     public override string Name => _name;
     public override string Api => "Metal";
@@ -301,7 +386,14 @@ public sealed unsafe class MetalDevice : GpuDevice
         try
         {
             SendVoid(desc, Sel("setVertexFunction:"), _vertexFunction);
-            SendVoid(desc, Sel("setFragmentFunction:"), _fragmentFunction);
+            var frag = kind switch
+            {
+                GpuPipelineKind.QuadFast when _fragmentFastFunction != IntPtr.Zero => _fragmentFastFunction,
+                GpuPipelineKind.QuadFilter when _fragmentFilterFunction != IntPtr.Zero => _fragmentFilterFunction,
+                GpuPipelineKind.QuadFramebufferFetch when _fragmentFbFetchFunction != IntPtr.Zero => _fragmentFbFetchFunction,
+                _ => _fragmentFunction,
+            };
+            SendVoid(desc, Sel("setFragmentFunction:"), frag);
             var attachments = Send(desc, Sel("colorAttachments"));
             var a0 = Send(attachments, Sel("objectAtIndexedSubscript:"), 0UL);
             SendVoid(a0, Sel("setPixelFormat:"), Mtl.PixelFormat(format));
@@ -331,10 +423,16 @@ public sealed unsafe class MetalDevice : GpuDevice
 
     IntPtr NewFunction(string name)
     {
+        var f = TryNewFunction(name);
+        if (f == IntPtr.Zero) throw new GpuException($"Metal function '{name}' not found.");
+        return f;
+    }
+
+    IntPtr TryNewFunction(string name)
+    {
         var s = NewString(name);
         var f = Send(_library, Sel("newFunctionWithName:"), s);
         Release(s);
-        if (f == IntPtr.Zero) throw new GpuException($"Metal function '{name}' not found.");
         return f;
     }
 
@@ -368,6 +466,9 @@ public sealed unsafe class MetalDevice : GpuDevice
         foreach (var s in _samplers) Release(s);
         Release(_vertexFunction);
         Release(_fragmentFunction);
+        if (_fragmentFastFunction != IntPtr.Zero) Release(_fragmentFastFunction);
+        if (_fragmentFilterFunction != IntPtr.Zero) Release(_fragmentFilterFunction);
+        if (_fragmentFbFetchFunction != IntPtr.Zero) Release(_fragmentFbFetchFunction);
         Release(_library);
         Release(_queue);
         Release(_device);

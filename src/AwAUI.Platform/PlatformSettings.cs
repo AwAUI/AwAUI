@@ -30,6 +30,12 @@ public abstract class PlatformSettings
     /// <summary>任一可用指针中最不精确的能力（存在触屏时通常为 <see cref="PointerCapability.Coarse"/>）。</summary>
     public virtual PointerCapability AnyPointerCapability => PointerCapability.Fine;
 
+    /// <summary>
+    /// 系统文本缩放倍数（Android <c>Configuration.FontScale</c>、iOS Dynamic Type 相对默认字号的缩放比例）。
+    /// 默认为 1.0；框架据此调整 CSS <c>rem</c> 与根默认字号基准。
+    /// </summary>
+    public virtual double FontScale => 1.0;
+
     /// <summary>任一设置变化（在 UI 线程触发）。</summary>
     public event Action? Changed;
 

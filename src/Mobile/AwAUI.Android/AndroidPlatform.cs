@@ -10,6 +10,7 @@ using Android.Provider;
 using Android.Runtime;
 using Android.Util;
 using Android.Views;
+using AwAUI.Mobile;
 using AwAUI.Platform;
 using AwAUI.Threading;
 using Clipboard = AwAUI.Platform.Clipboard;
@@ -26,6 +27,13 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
     readonly AndroidDispatcher _dispatcher;
     readonly AndroidScreens _screens;
     readonly AndroidClipboard _clipboard;
+    readonly AndroidStorageProvider _storageProvider;
+    readonly AndroidLauncher _launcher;
+    readonly AndroidBackButtonService _backButton;
+    readonly AndroidHapticsService _haptics;
+    readonly AndroidShareService _share;
+    readonly AndroidAppActivationService _activation;
+    readonly AndroidSystemBarsService _systemBars;
     readonly AndroidPlatformSettings _settings;
     readonly AndroidAppearancePreference _appearance;
     readonly AndroidReducedMotionPreference _reducedMotion;
@@ -38,6 +46,13 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
         _dispatcher = new AndroidDispatcher();
         _screens = new AndroidScreens(activity);
         _clipboard = new AndroidClipboard(activity);
+        _storageProvider = new AndroidStorageProvider(activity, _dispatcher);
+        _launcher = new AndroidLauncher(activity, _dispatcher);
+        _backButton = new AndroidBackButtonService();
+        _haptics = new AndroidHapticsService(this, activity);
+        _share = new AndroidShareService(activity, _dispatcher);
+        _activation = new AndroidAppActivationService(activity);
+        _systemBars = new AndroidSystemBarsService(activity);
         _settings = new AndroidPlatformSettings(activity);
         _appearance = new AndroidAppearancePreference(activity);
         _reducedMotion = new AndroidReducedMotionPreference(activity);
@@ -46,15 +61,27 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
     /// <summary>关联的宿主 <see cref="Activity"/>。</summary>
     public Activity Activity => _activity;
 
+    /// <summary>当前创建的根窗口；未创建或已释放时为 null。</summary>
+    public AndroidWindow? CurrentWindow => _window;
+
     public override string Name => "Android";
     public override IDispatcher Dispatcher => _dispatcher;
     public override Clipboard? Clipboard => _clipboard;
     public override Screens? Screens => _screens;
+    public override StorageProvider? StorageProvider => _storageProvider;
+    public override Launcher? Launcher => _launcher;
 
     public override T? GetService<T>() where T : class
     {
         if (typeof(T) == typeof(Clipboard)) return _clipboard as T;
         if (typeof(T) == typeof(Screens)) return _screens as T;
+        if (typeof(T) == typeof(StorageProvider)) return _storageProvider as T;
+        if (typeof(T) == typeof(Launcher)) return _launcher as T;
+        if (typeof(T) == typeof(IBackButtonService)) return _backButton as T;
+        if (typeof(T) == typeof(IHapticsService)) return _haptics as T;
+        if (typeof(T) == typeof(IShareService)) return _share as T;
+        if (typeof(T) == typeof(IAppActivationService)) return _activation as T;
+        if (typeof(T) == typeof(ISystemBarsService)) return _systemBars as T;
         if (typeof(T) == typeof(PlatformSettings)) return _settings as T;
         if (typeof(T) == typeof(IAppearancePreference)) return _appearance as T;
         if (typeof(T) == typeof(IReducedMotionPreference)) return _reducedMotion as T;
@@ -81,19 +108,36 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
 
     internal AndroidAppearancePreference Appearance => _appearance;
     internal AndroidReducedMotionPreference ReducedMotion => _reducedMotion;
+    internal AndroidBackButtonService BackButtonService => _backButton;
+    internal AndroidHapticsService HapticsService => _haptics;
+    internal AndroidShareService ShareService => _share;
+    internal AndroidAppActivationService ActivationService => _activation;
+    internal AndroidSystemBarsService SystemBarsService => _systemBars;
+    internal AndroidScreens ScreensInternal => _screens;
+
+    /// <summary>把宿主 Activity 的 <c>OnNewIntent</c> 转发给应用唤起服务（Deep Link / 文件打开）。</summary>
+    public void HandleNewIntent(Intent? intent) => _activation.HandleIntent(intent);
+
+    /// <summary>把宿主 Activity 的 <c>OnActivityResult</c> 转发给平台服务（如 SAF 文件选择器）。</summary>
+    public bool HandleActivityResult(int requestCode, Result resultCode, Intent? data) =>
+        _storageProvider.HandleActivityResult(requestCode, resultCode, data);
+
+    /// <summary>把宿主 Activity 的 <c>OnConfigurationChanged</c> 转发给平台服务。</summary>
+    public void HandleConfigurationChanged(Configuration newConfig) => OnConfigurationChanged(newConfig);
 
     internal void OnConfigurationChanged(Configuration newConfig)
     {
         _screens.Refresh();
         _appearance.UpdateFromConfiguration(newConfig);
         _reducedMotion.Refresh();
-        _settings.NotifyChanged();
+        _settings.UpdateFromConfiguration(_activity, newConfig);
     }
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        _storageProvider.Dispose();
         _window?.Dispose();
         _window = null;
         _screens.Dispose();
@@ -128,6 +172,7 @@ public sealed class AndroidScreens : Screens, IDisposable
     readonly Activity _activity;
     readonly DisplayManager? _displayManager;
     readonly DisplayListener? _listener;
+    Thickness _systemBarInsets;
     IReadOnlyList<Screen> _all;
     Screen _primary;
 
@@ -145,6 +190,13 @@ public sealed class AndroidScreens : Screens, IDisposable
 
     public override IReadOnlyList<Screen> All => _all;
     public override Screen Primary => _primary;
+
+    internal void UpdateSystemBarInsets(Thickness insets)
+    {
+        if (insets == _systemBarInsets) return;
+        _systemBarInsets = insets;
+        Refresh();
+    }
 
     internal void Refresh()
     {
@@ -175,7 +227,8 @@ public sealed class AndroidScreens : Screens, IDisposable
             float w = (float)((metrics?.WidthPixels ?? 1080) / density);
             float h = (float)((metrics?.HeightPixels ?? 1920) / density);
             var bounds = new Rect(0, 0, w, h);
-            list.Add(new Screen("Default", bounds, bounds, density, isPrimary: true));
+            var work = MobileScreenGeometry.ComputeWorkingArea(bounds, _systemBarInsets);
+            list.Add(new Screen("Default", bounds, work, density, isPrimary: true));
         }
 
         var primary = list[0];
@@ -196,12 +249,16 @@ public sealed class AndroidScreens : Screens, IDisposable
         double scale = fallbackDensity;
         double widthPx;
         double heightPx;
+        Thickness insets = isPrimary ? _systemBarInsets : Thickness.Zero;
 
         if (OperatingSystem.IsAndroidVersionAtLeast(30) && isPrimary && _activity.WindowManager?.CurrentWindowMetrics is { } wm)
         {
             var b = wm.Bounds;
             widthPx = b.Width();
             heightPx = b.Height();
+            var sysInsets = wm.WindowInsets?.GetInsetsIgnoringVisibility(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout());
+            if (sysInsets is not null)
+                insets = AndroidInputMapping.InsetsFromPixels(sysInsets.Left, sysInsets.Top, sysInsets.Right, sysInsets.Bottom, scale);
         }
         else
         {
@@ -215,7 +272,8 @@ public sealed class AndroidScreens : Screens, IDisposable
         }
 
         var bounds = new Rect(0, 0, (float)(widthPx / scale), (float)(heightPx / scale));
-        return new Screen(display.Name ?? "Display", bounds, bounds, scale, isPrimary);
+        var workingArea = isPrimary ? MobileScreenGeometry.ComputeWorkingArea(bounds, insets) : bounds;
+        return new Screen(display.Name ?? "Display", bounds, workingArea, scale, isPrimary);
     }
 
     public void Dispose()
@@ -279,6 +337,23 @@ public sealed class AndroidClipboard : Clipboard
         }
     }
 
+    public override Task<string?> GetHtmlAsync()
+    {
+        if (_manager is null || !_manager.HasPrimaryClip)
+            return Task.FromResult<string?>(null);
+        try
+        {
+            var clip = _manager.PrimaryClip;
+            if (clip is null || clip.ItemCount == 0) return Task.FromResult<string?>(null);
+            var html = clip.GetItemAt(0)?.HtmlText;
+            return Task.FromResult(html is null ? null : LimitLength(html));
+        }
+        catch (Java.Lang.SecurityException)
+        {
+            return Task.FromResult<string?>(null);
+        }
+    }
+
     public override Task<bool> SetHtmlAsync(string html)
     {
         if (html is null) throw new ArgumentNullException(nameof(html));
@@ -295,19 +370,53 @@ public sealed class AndroidClipboard : Clipboard
             return Task.FromResult(false);
         }
     }
+
+    public override Task<bool> ClearAsync()
+    {
+        if (_manager is null) return Task.FromResult(false);
+        try
+        {
+            if (OperatingSystem.IsAndroidVersionAtLeast(28))
+            {
+                _manager.ClearPrimaryClip();
+                return Task.FromResult(true);
+            }
+            _manager.PrimaryClip = ClipData.NewPlainText("AwAUI", string.Empty);
+            return Task.FromResult(true);
+        }
+        catch (Java.Lang.SecurityException)
+        {
+            return Task.FromResult(false);
+        }
+    }
 }
 
-/// <summary>Android 平台系统设置（双击阈值等）。</summary>
+/// <summary>Android 平台系统设置（双击阈值、字体缩放、系统强调色与高对比度）。</summary>
 public sealed class AndroidPlatformSettings : PlatformSettings
 {
     readonly int _touchSlop;
+    readonly TimeSpan _doubleClickTime;
+    double _fontScale;
+    bool _highContrast;
+    Color? _accentColor;
 
     public AndroidPlatformSettings(Context context)
     {
         var vc = ViewConfiguration.Get(context);
         double density = AndroidInputMapping.NormalizeScale(context.Resources?.DisplayMetrics?.Density ?? 1.0);
         _touchSlop = vc is not null ? (int)Math.Ceiling(vc.ScaledTouchSlop / density) : 16;
+        int tapTimeout = ViewConfiguration.DoubleTapTimeout;
+        _doubleClickTime = TimeSpan.FromMilliseconds(tapTimeout > 0 ? tapTimeout : 300);
+        _fontScale = MobileScreenGeometry.NormalizeFontScale(context.Resources?.Configuration?.FontScale ?? 1.0);
+        _highContrast = QueryHighContrast(context);
+        _accentColor = QueryAccentColor(context);
     }
+
+    public override Color? AccentColor => _accentColor;
+
+    public override bool HighContrast => _highContrast;
+
+    public override TimeSpan DoubleClickTime => _doubleClickTime;
 
     public override double TouchDoubleClickDistance => Math.Max(16, _touchSlop);
 
@@ -315,7 +424,57 @@ public sealed class AndroidPlatformSettings : PlatformSettings
 
     public override PointerCapability AnyPointerCapability => PointerCapability.Coarse;
 
+    public override double FontScale => _fontScale;
+
+    internal void UpdateFromConfiguration(Context context, Configuration? config)
+    {
+        _fontScale = MobileScreenGeometry.NormalizeFontScale(config?.FontScale ?? context.Resources?.Configuration?.FontScale ?? 1.0);
+        _highContrast = QueryHighContrast(context);
+        _accentColor = QueryAccentColor(context);
+        OnChanged();
+    }
+
     internal void NotifyChanged() => OnChanged();
+
+    static bool QueryHighContrast(Context context)
+    {
+        try
+        {
+            var resolver = context.ContentResolver;
+            if (resolver is null) return false;
+            return Settings.Secure.GetInt(resolver, "high_text_contrast_enabled", 0) != 0;
+        }
+        catch (Java.Lang.SecurityException)
+        {
+            return false;
+        }
+    }
+
+    static Color? QueryAccentColor(Context context)
+    {
+        try
+        {
+            if (OperatingSystem.IsAndroidVersionAtLeast(31))
+            {
+                int argb = context.GetColor(global::Android.Resource.Color.SystemAccent1500);
+                return ColorFromArgb(argb);
+            }
+            using var tv = new TypedValue();
+            if (context.Theme is { } theme && theme.ResolveAttribute(global::Android.Resource.Attribute.ColorAccent, tv, true)
+                && tv.Type is >= DataType.FirstColorInt and <= DataType.LastColorInt)
+            {
+                return ColorFromArgb(tv.Data);
+            }
+        }
+        catch
+        {
+            // 部分精简主题未定义 ColorAccent，返回 null。
+        }
+        return null;
+    }
+
+    static Color ColorFromArgb(int argb) =>
+        new((byte)((argb >> 16) & 0xFF), (byte)((argb >> 8) & 0xFF), (byte)(argb & 0xFF), (byte)((argb >> 24) & 0xFF));
 }
 
 /// <summary>Android 深色模式偏好（<see cref="Configuration.UiMode"/>）。</summary>

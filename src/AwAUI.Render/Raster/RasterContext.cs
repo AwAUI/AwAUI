@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
 using AwAUI.Graphics;
@@ -1417,7 +1418,7 @@ internal sealed partial class RasterContext
         PixelRect rr;
         try
         {
-            result = _filters.Run(frame.Filter!, frame.Ctm, layer.Bitmap, layerRect, layerRect, frame.FilterLimit, _degraded, ref _filterWork, budget, out rr);
+            result = _filters.Run(frame.Filter!, frame.Ctm, layer.Bitmap, layerRect, layerRect, frame.FilterLimit, _degraded, ref _filterWork, budget, out rr, _state.Clip.Bounds);
         }
         finally
         {
@@ -1473,18 +1474,20 @@ internal sealed partial class RasterContext
             return;
         }
         long budget = _workBudget - (_rasterizer.Work + _fillSink.Pixels);
-        var result = _filters.Run(filter, ctm, _surface.Bitmap, surfaceRect, input, limit, _degraded, ref _filterWork, budget, out var rr);
+        var result = _filters.RunToRgbaBuffer(filter, ctm, _surface.Bitmap, surfaceRect, input, limit, _degraded, ref _filterWork, budget, out var rr, area);
         if (result is null) return;
+        int maskCount = area.Width * area.Height;
+        var mask = ArrayPool<float>.Shared.Rent(maskCount);
+        Array.Clear(mask, 0, maskCount);
         try
         {
             // 形状的覆盖率（不含裁剪，裁剪由 FillSink 施加）× 不透明度
-            var mask = new float[area.Width * area.Height];
             var maskSink = new MaskSink(mask, area, null);
             if (c.Shape.IsRect && ctm.IsScaleTranslate())
             {
                 var dev = shapeDev;
                 if (!aa) dev = Rect.FromLTRB(MathF.Round(dev.Left), MathF.Round(dev.Top), MathF.Round(dev.Right), MathF.Round(dev.Bottom));
-                var row = new float[area.Width];
+                var row = RowScratch(ref _rowA, area.Width);
                 for (int y = area.Y; y < area.Bottom; y++)
                 {
                     float vy = Overlap(y, y + 1, dev.Top, dev.Bottom);
@@ -1500,43 +1503,46 @@ internal sealed partial class RasterContext
                 _rasterizer.Fill(_poly, FillRule.NonZero, aa, area, _window, maskSink);
             }
             if (c.Opacity < 1)
-                for (int i = 0; i < mask.Length; i++) mask[i] *= c.Opacity;
+                for (int i = 0; i < maskCount; i++) mask[i] *= c.Opacity;
             // 结果之外（被 limit 截掉）的像素按透明写回：与 GPU 后端相同
-            _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, new FilteredBackdropShader(result, rr), BlendMode.Src);
-            var cov = new float[area.Width];
+            _backdropShader.Reset(result, rr);
+            _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, _backdropShader, BlendMode.Src);
             for (int y = area.Y; y < area.Bottom; y++)
-            {
-                Array.Copy(mask, (y - area.Y) * area.Width, cov, 0, area.Width);
-                _fillSink.Row(y, area.X, cov);
-            }
+                _fillSink.Row(y, area.X, mask.AsSpan((y - area.Y) * area.Width, area.Width));
         }
         finally
         {
-            result.Dispose();
+            _backdropShader.Clear();
+            ArrayPool<float>.Shared.Return(mask);
+            _filters.ReturnBuffer(result);
         }
     }
 
-    /// <summary>读取滤镜结果位图；范围外为透明黑。</summary>
+    readonly FilteredBackdropShader _backdropShader = new();
+
+    /// <summary>直接读取滤镜产出的 8 位预乘 RGBA 池化缓冲；范围外为透明黑（避免中间位图分配与通道重排）。</summary>
     sealed class FilteredBackdropShader : Shader
     {
-        readonly Bitmap _bitmap;
-        readonly PixelRect _rect;
+        byte[]? _rgba;
+        PixelRect _rect;
 
-        public FilteredBackdropShader(Bitmap bitmap, PixelRect rect)
+        public void Reset(byte[] rgba, PixelRect rect)
         {
-            _bitmap = bitmap;
+            _rgba = rgba;
             _rect = rect;
         }
 
+        public void Clear() => _rgba = null;
+
         public override void Shade(int x, int y, Span<Vector4> destination)
         {
-            if (y < _rect.Y || y >= _rect.Bottom)
+            var buf = _rgba;
+            if (buf is null || y < _rect.Y || y >= _rect.Bottom)
             {
                 destination.Clear();
                 return;
             }
-            var row = _bitmap.GetRow(y - _rect.Y);
-            bool bgra = _bitmap.Format == PixelFormat.Bgra8888;
+            int rowBase = (y - _rect.Y) * _rect.Width * 4;
             const float k = 1 / 255f;
             for (int i = 0; i < destination.Length; i++)
             {
@@ -1546,9 +1552,8 @@ internal sealed partial class RasterContext
                     destination[i] = default;
                     continue;
                 }
-                int o = px * 4;
-                float r = row[o] * k, g = row[o + 1] * k, b = row[o + 2] * k, a = row[o + 3] * k;
-                destination[i] = bgra ? new Vector4(b, g, r, a) : new Vector4(r, g, b, a);
+                int o = rowBase + px * 4;
+                destination[i] = new Vector4(buf[o] * k, buf[o + 1] * k, buf[o + 2] * k, buf[o + 3] * k);
             }
         }
     }

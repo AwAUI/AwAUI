@@ -779,7 +779,7 @@ internal sealed class ScrollManager
                 if (RenderPipeline.ScrollAxes(e) == 0 || e.Render is not { HasBox: true }) continue;
                 var sc = e.ScrollController;
                 if (!sc._hasMetrics) continue;
-                var t = TargetFor(sc, e, rect, ScrollAlignment.Nearest);
+                var t = TargetFor(sc, e, rect, ScrollAlignment.Nearest, respectSafeArea: true);
                 double ox = sc._appliedX, oy = sc._appliedY;
                 if (t.X == sc._x && t.Y == sc._y) continue;
                 sc.Stop();
@@ -791,10 +791,20 @@ internal sealed class ScrollManager
     }
 
     /// <summary>使 <paramref name="rect"/>（绝对坐标，按当前已施加的偏移）在容器视口中按对齐方式可见的目标偏移。</summary>
-    (double X, double Y) TargetFor(ScrollController c, Element scroller, Rect rect, ScrollAlignment alignment)
+    (double X, double Y) TargetFor(ScrollController c, Element scroller, Rect rect, ScrollAlignment alignment, bool respectSafeArea = false)
     {
         // scroll-padding：视口中用于对齐的区域内缩
         var vp = ScrollCss.WithScrollPadding(scroller, _p.ScrollViewportRect(scroller));
+        if (respectSafeArea)
+        {
+            double bottomInset = _p.SafeAreaInsets.Bottom;
+            if (bottomInset > 0)
+            {
+                float unobstructedBottom = Math.Max(vp.Top, (float)(_p.Viewport.Height - bottomInset));
+                if (unobstructedBottom < vp.Bottom)
+                    vp = new Rect(vp.X, vp.Y, vp.Width, unobstructedBottom - vp.Y);
+            }
+        }
         double x = c._appliedX + Delta(rect.Left, rect.Right, vp.Left, vp.Right, alignment);
         double y = c._appliedY + Delta(rect.Top, rect.Bottom, vp.Top, vp.Bottom, alignment);
         var axes = RenderPipeline.ScrollAxes(scroller);

@@ -60,6 +60,11 @@ public static class GalleryCatalog
             "Live Tailwind v4 utility compilation with TailwindRuntime.BindIncremental and AW2001 diagnostics.",
             "TailwindPlayground.awaui",
             _ => new TailwindPlayground()),
+
+        new("glass", "Effects", "Apple Glass & Transparency",
+            "Liquid Glass backdrop-filter vibrancy, RGBA translucency, opacity layers, and mix-blend-mode stress test.",
+            "GlassExample.awaui",
+            _ => new GlassExample()),
     ];
 
     static readonly ConcurrentDictionary<string, string> s_sourceCache = new(StringComparer.Ordinal);

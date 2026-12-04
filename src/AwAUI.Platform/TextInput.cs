@@ -48,6 +48,9 @@ public enum TextInputContentType : byte
     Url,
     Search,
     Phone,
+    OneTimeCode,
+    Username,
+    NewPassword,
 }
 
 /// <summary>软键盘回车键的样式（提示，桌面后端忽略）。与 HTML 的 <c>enterkeyhint</c> 对应。</summary>
@@ -101,7 +104,7 @@ public readonly struct TextInputOptions : IEquatable<TextInputOptions>
     {
         ContentType = contentType;
         Multiline = multiline;
-        AutoCorrect = autoCorrect && contentType != TextInputContentType.Password;
+        AutoCorrect = autoCorrect && contentType != TextInputContentType.Password && contentType != TextInputContentType.NewPassword;
     }
 
     public TextInputContentType ContentType { get; }
@@ -113,7 +116,7 @@ public readonly struct TextInputOptions : IEquatable<TextInputOptions>
     public bool AutoCorrect { get; }
 
     /// <summary>密码框：平台应关闭输入法组合（只接受直接输入的字符），不显示候选。</summary>
-    public bool IsPassword => ContentType == TextInputContentType.Password;
+    public bool IsPassword => ContentType is TextInputContentType.Password or TextInputContentType.NewPassword;
 
     /// <summary>软键盘布局（提示）；<see cref="TextInputMode.Default"/> 时平台按 <see cref="ContentType"/> 推导。</summary>
     public TextInputMode InputMode { get; init; }
@@ -130,13 +133,16 @@ public readonly struct TextInputOptions : IEquatable<TextInputOptions>
     /// <summary>是否显示拼写建议 / 候选（提示；密码框与 <see cref="IsSensitive"/> 时平台应关闭）。</summary>
     public bool ShowSuggestions { get; init; } = true;
 
+    /// <summary>只读输入框：用户仍可选中与复制文本，但平台应禁止弹出软键盘、剪切、粘贴与输入法修改。</summary>
+    public bool IsReadOnly { get; init; }
+
     /// <summary>输入语言的 BCP 47 标签，按偏好排序（提示；浏览器只使用首项作为代理文本框的 <c>lang</c>）。</summary>
     public IReadOnlyList<string>? LocaleHints { get; init; }
 
     public bool Equals(TextInputOptions o) =>
         ContentType == o.ContentType && Multiline == o.Multiline && AutoCorrect == o.AutoCorrect
         && InputMode == o.InputMode && ReturnKeyType == o.ReturnKeyType && AutoCapitalization == o.AutoCapitalization
-        && IsSensitive == o.IsSensitive && ShowSuggestions == o.ShowSuggestions
+        && IsSensitive == o.IsSensitive && ShowSuggestions == o.ShowSuggestions && IsReadOnly == o.IsReadOnly
         && LocaleHintsEqual(LocaleHints, o.LocaleHints);
 
     public override bool Equals(object? obj) => obj is TextInputOptions o && Equals(o);
@@ -146,7 +152,7 @@ public readonly struct TextInputOptions : IEquatable<TextInputOptions>
         int h = HashCodeCompat.Combine((int)ContentType, (int)ReturnKeyType);
         h = HashCodeCompat.Combine(h, (int)InputMode);
         h = HashCodeCompat.Combine(h, (int)AutoCapitalization);
-        h = HashCodeCompat.Combine(h, (Multiline ? 1 : 0) | (AutoCorrect ? 2 : 0) | (IsSensitive ? 4 : 0) | (ShowSuggestions ? 8 : 0));
+        h = HashCodeCompat.Combine(h, (Multiline ? 1 : 0) | (AutoCorrect ? 2 : 0) | (IsSensitive ? 4 : 0) | (ShowSuggestions ? 8 : 0) | (IsReadOnly ? 16 : 0));
         if (LocaleHints is { } hints)
         {
             h = HashCodeCompat.Combine(h, hints.Count);

@@ -16,6 +16,7 @@ public class MobileArchitectureDependencyTests
     [Theory]
     [InlineData("src/Mobile/AwAUI.Android/AwAUI.Android.csproj", "net10.0-android")]
     [InlineData("src/Mobile/AwAUI.iOS/AwAUI.iOS.csproj", "net10.0-ios")]
+    [InlineData("src/Mobile/AwAUI.HarmonyOS/AwAUI.HarmonyOS.csproj", "net10.0")]
     public void Mobile_projects_obey_layer_dependency_rules_and_target_expected_tfms(string relCsproj, string expectedTfm)
     {
         string root = FindRepoRoot();
@@ -50,11 +51,38 @@ public class MobileArchitectureDependencyTests
         Assert.True(typeof(IAndroidWindowSurface).IsInterface);
         Assert.NotNull(typeof(IAndroidWindowSurface).GetProperty(nameof(IAndroidWindowSurface.ANativeWindow)));
 
+        Assert.True(typeof(IOhosWindowSurface).IsInterface);
+        Assert.NotNull(typeof(IOhosWindowSurface).GetProperty(nameof(IOhosWindowSurface.OhNativeWindow)));
+
         Assert.True(typeof(IMetalLayerSurface).IsInterface);
         Assert.NotNull(typeof(IMetalLayerSurface).GetProperty(nameof(IMetalLayerSurface.MetalLayer)));
 
         Assert.True(typeof(IWindowMemoryPressureEvents).IsInterface);
         Assert.NotNull(typeof(IWindowMemoryPressureEvents).GetMethod(nameof(IWindowMemoryPressureEvents.OnMemoryPressure)));
+    }
+
+    [Fact]
+    public void HarmonyOS_assembly_obeys_runtime_dependency_and_extension_point_rules()
+    {
+        var asm = typeof(AwAUI.HarmonyOS.OhosPlatform).Assembly;
+        var awauiRefs = asm.GetReferencedAssemblies()
+            .Select(r => r.Name!)
+            .Where(n => n.StartsWith("AwAUI", StringComparison.Ordinal))
+            .ToArray();
+        var illegal = awauiRefs.Where(r => !AllowedMobileReferences.Contains(r)).ToArray();
+        Assert.Empty(illegal);
+
+        var thirdParty = asm.GetReferencedAssemblies()
+            .Select(r => r.Name!)
+            .Where(n => !n.StartsWith("AwAUI", StringComparison.Ordinal)
+                && !n.StartsWith("System", StringComparison.Ordinal)
+                && n != "netstandard" && n != "mscorlib")
+            .ToArray();
+        Assert.Empty(thirdParty);
+
+        // design/11：扩展点必须是抽象类而非公开接口
+        var publicInterfaces = asm.GetExportedTypes().Where(t => t.IsInterface).Select(t => t.FullName).ToArray();
+        Assert.Empty(publicInterfaces);
     }
 
     static string FindRepoRoot()

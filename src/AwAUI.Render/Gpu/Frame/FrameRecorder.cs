@@ -65,9 +65,29 @@ internal sealed partial class FrameRecorder
     readonly ShadowRasterizer _shadows;
     readonly Stack<State> _stack = new();
     readonly Stack<LayerFrame> _layers = new();
+    readonly Stack<LayerFrame> _freeLayerFrames = new();
+    readonly List<ClipInfo> _clipPool = new();
+    int _clipPoolUsed;
     readonly List<PixelRect> _dstRects = new();
     readonly List<FilterImage> _filterImages = new();
     readonly List<FilterPass> _filterPasses = new();
+    readonly List<FrameTarget?> _filterTargets = new();
+    readonly List<ShadowSlotEntry> _shadowSlots = new();
+    float[]? _outerClipScratch;
+
+    struct ShadowSlotEntry
+    {
+        public float[] Mask;
+        public AtlasSlot Slot;
+        public long LastUsed;
+    }
+
+    Filter? _cachedBackdropFilter;
+    float _cachedBackdropSx, _cachedBackdropSy;
+    PixelRect _cachedBackdropInput;
+    FrameTarget? _cachedBackdropTarget;
+    FusedLayerTail _cachedBackdropTail;
+    PixelRect _dirtySinceBackdrop;
 
     FrameGraph _graph = null!;
     FrameTarget _target = null!;
@@ -81,9 +101,15 @@ internal sealed partial class FrameRecorder
     long _workBudget;
     long _instancePixels;
     bool _budgetReported;
+    bool _targetStartedOpaque;
+    PixelRect _nonOpaqueBounds;
     DrawFrameOp? _dstOp;
 
-    public FrameRecorder(MaskAtlas atlas, GradientLuts luts, GlyphCache glyphCache, PathMaskCache pathCache, Action<string>? degraded)
+    readonly bool _supportsFramebufferFetch;
+    readonly bool _supportsFusedFilterLayer;
+    readonly bool _supportsSpecializedPipelines;
+
+    public FrameRecorder(MaskAtlas atlas, GradientLuts luts, GlyphCache glyphCache, PathMaskCache pathCache, Action<string>? degraded, GpuCapabilities? capabilities = null)
     {
         _atlas = atlas;
         _luts = luts;
@@ -94,6 +120,9 @@ internal sealed partial class FrameRecorder
         _degraded = degraded is null ? null : ReportOnce;
         _glyphRasterizer = new GlyphRasterizer(_rasterizer);
         _shadows = new ShadowRasterizer(_rasterizer);
+        _supportsFramebufferFetch = capabilities?.SupportsFramebufferFetch ?? false;
+        _supportsFusedFilterLayer = capabilities?.SupportsFusedFilterLayer ?? false;
+        _supportsSpecializedPipelines = capabilities?.SupportsSpecializedPipelines ?? false;
     }
 
     /// <summary>本帧新光栅化的路径掩码数（诊断）。</summary>
@@ -118,6 +147,8 @@ internal sealed partial class FrameRecorder
     /// </summary>
     sealed class ClipInfo
     {
+        public static readonly ClipInfo Empty = new(default);
+
         public ClipInfo(PixelRect bounds, float[]? mask = null, PixelRect maskRect = default)
         {
             Bounds = bounds;
@@ -125,26 +156,72 @@ internal sealed partial class FrameRecorder
             MaskRect = maskRect;
         }
 
-        public PixelRect Bounds { get; }
-        public float[]? Mask { get; }
-        public PixelRect MaskRect { get; }
+        public PixelRect Bounds { get; private set; }
+        public float[]? Mask { get; private set; }
+        public PixelRect MaskRect { get; private set; }
         public AtlasSlot Slot;
         public long SlotFrame = -1;
 
         /// <summary>解析裁剪形状在 <see cref="FrameGraph.ClipShapes"/> 中的下标；−1 表示没有。</summary>
         public int ShapeIndex = -1;
-        /// <summary>解析形状对应的路径与变换（需要转成蒙版时光栅化）。</summary>
-        public VectorPath? ShapePath;
+        /// <summary>解析形状几何（仅在需要嵌套非矩形裁剪、调用 <see cref="FrameRecorder.Materialize"/> 时才惰性构造成路径，避免热路径分配）。</summary>
+        public RoundRect ShapeRoundRect;
         public Matrix3x2 ShapeCtm;
         public bool ShapeAntiAlias;
 
         public bool IsEmpty => Bounds.IsEmpty;
 
-        public ClipInfo WithBounds(PixelRect bounds) => new(Bounds.Intersect(bounds), Mask, MaskRect)
+        public void Reset(PixelRect bounds, float[]? mask = null, PixelRect maskRect = default)
         {
-            Slot = Slot, SlotFrame = SlotFrame,
-            ShapeIndex = ShapeIndex, ShapePath = ShapePath, ShapeCtm = ShapeCtm, ShapeAntiAlias = ShapeAntiAlias,
-        };
+            Bounds = bounds;
+            Mask = mask;
+            MaskRect = maskRect;
+            Slot = default;
+            SlotFrame = -1;
+            ShapeIndex = -1;
+            ShapeRoundRect = default;
+            ShapeCtm = default;
+            ShapeAntiAlias = false;
+        }
+
+        public void ClearReferences()
+        {
+            Mask = null;
+            Slot = default;
+        }
+    }
+
+    ClipInfo RentClip(PixelRect bounds, float[]? mask = null, PixelRect maskRect = default)
+    {
+        if (bounds.IsEmpty) return ClipInfo.Empty;
+        ClipInfo c;
+        if (_clipPoolUsed < _clipPool.Count)
+        {
+            c = _clipPool[_clipPoolUsed++];
+            c.Reset(bounds, mask, maskRect);
+        }
+        else
+        {
+            c = new ClipInfo(bounds, mask, maskRect);
+            _clipPool.Add(c);
+            _clipPoolUsed++;
+        }
+        return c;
+    }
+
+    ClipInfo ClipWithBounds(ClipInfo clip, PixelRect bounds)
+    {
+        var inter = clip.Bounds.Intersect(bounds);
+        if (inter.IsEmpty) return ClipInfo.Empty;
+        if (inter.Equals(clip.Bounds)) return clip;
+        var next = RentClip(inter, clip.Mask, clip.MaskRect);
+        next.Slot = clip.Slot;
+        next.SlotFrame = clip.SlotFrame;
+        next.ShapeIndex = clip.ShapeIndex;
+        next.ShapeRoundRect = clip.ShapeRoundRect;
+        next.ShapeCtm = clip.ShapeCtm;
+        next.ShapeAntiAlias = clip.ShapeAntiAlias;
+        return next;
     }
 
     sealed class LayerFrame
@@ -159,19 +236,52 @@ internal sealed partial class FrameRecorder
         public Filter? Filter;
         public Matrix3x2 Ctm;
         public PixelRect FilterLimit;
+
+        public void Reset()
+        {
+            Parent = null!;
+            Layer = null;
+            Opacity = 0;
+            BlendMode = default;
+            Offscreen = false;
+            Filter = null;
+            Ctm = default;
+            FilterLimit = default;
+        }
+    }
+
+    LayerFrame RentLayerFrame(FrameTarget parent, float opacity, BlendMode blendMode)
+    {
+        var f = _freeLayerFrames.Count > 0 ? _freeLayerFrames.Pop() : new LayerFrame();
+        f.Parent = parent;
+        f.Opacity = opacity;
+        f.BlendMode = blendMode;
+        return f;
+    }
+
+    void ReturnLayerFrame(LayerFrame f)
+    {
+        f.Reset();
+        _freeLayerFrames.Push(f);
     }
 
     /// <summary>
     /// 录制一帧。<paramref name="area"/> 是要绘制的设备像素区域（整个目标或受损区域），<paramref name="clear"/> 非空时
     /// 先在区域内用 Replace 写入清屏色（局部重画；整帧时由渲染通道的清屏完成）。
     /// </summary>
-    public void Record(DisplayList list, FrameGraph graph, PixelRect target, PixelRect area, double scale, long frame, Color? clear)
+    public void Record(DisplayList list, FrameGraph graph, PixelRect target, PixelRect area, double scale, long frame, Color? clear, bool targetOpaque = false)
     {
         _graph = graph;
         _frame = frame;
         _window = target;
         graph.Reset(target);
         _target = graph.Main;
+        _targetStartedOpaque = targetOpaque || (clear is { A: >= 1f } && area.Equals(target));
+        _nonOpaqueBounds = default;
+        _cachedBackdropFilter = null;
+        _cachedBackdropTarget = null;
+        _cachedBackdropTail = default;
+        _dirtySinceBackdrop = default;
         _stack.Clear();
         _layers.Clear();
         _depth = 0;
@@ -185,7 +295,9 @@ internal sealed partial class FrameRecorder
         _dstOp = null;
         PathMasksRasterized = 0;
         GlyphsRasterized = 0;
-        _state = new State(Matrix3x2.CreateScale((float)scale), new ClipInfo(area));
+        for (int i = 0; i < _clipPoolUsed; i++) _clipPool[i].ClearReferences();
+        _clipPoolUsed = 0;
+        _state = new State(Matrix3x2.CreateScale((float)scale), RentClip(area));
 
         if (clear is { } c && !area.IsEmpty)
         {
@@ -197,10 +309,12 @@ internal sealed partial class FrameRecorder
                 Kinds = new QuadKinds { Shape = QuadShape.Rect },
             };
             int index = graph.Add(q);
-            _target.Ops.Add(new DrawFrameOp { First = index, Count = 1, Blend = GpuBlendState.Replace });
+            _target.Ops.Add(graph.RentDrawOp(index, 1, default, default, null, GpuBlendState.Replace));
         }
         if (!area.IsEmpty) Replay(list);
         while (_layers.Count > 0) PopLayer();
+        for (int i = 0; i < _clipPoolUsed; i++) _clipPool[i].ClearReferences();
+        _clipPoolUsed = 0;
         _graph = null!;
         _target = null!;
     }
@@ -399,76 +513,116 @@ internal sealed partial class FrameRecorder
             if (!aa || IsPixelAligned(dev))
             {
                 var px = PixelRect.FromLTRB(Round(dev.Left), Round(dev.Top), Round(dev.Right), Round(dev.Bottom));
-                _state = _state.With(_state.Clip.WithBounds(px));
+                _state = _state.With(ClipWithBounds(_state.Clip, px));
                 return;
             }
         }
         if (!TryClipShape(new RoundRect(rect, 0), aa)) ClipPath(VectorPath.FromRect(rect), aa);
     }
 
-    /// <summary>解析裁剪（圆角）矩形：正缩放 + 平移、外层只有矩形范围时可用。</summary>
+    /// <summary>
+    /// 解析裁剪（圆角）矩形：正缩放 + 平移、外层无蒙版时可用；外层已有解析形状时，若内外形状存在严格包含（外层在内层覆盖区恒为 1，
+    /// 或内层在外层覆盖区恒为 1）则直接保留更紧的解析形状，避免把外层大容器光栅化为整屏浮点蒙版。
+    /// </summary>
     bool TryClipShape(in RoundRect shape, bool aa)
     {
         var clip = _state.Clip;
         var ctm = _state.Ctm;
-        if (clip.Mask is not null || clip.ShapeIndex >= 0 || !IsPositiveScaleTranslate(ctm)) return false;
+        if (clip.Mask is not null || !IsPositiveScaleTranslate(ctm)) return false;
         if (clip.IsEmpty) return true;
         var dev = shape.Rect.TransformBounds(ctm);
         var bounds = PixelRect.RoundOut(dev).Intersect(clip.Bounds);
         if (bounds.IsEmpty)
         {
-            _state = _state.With(new ClipInfo(default));
+            _state = _state.With(ClipInfo.Empty);
             return true;
         }
         var q = new GpuQuadInstance();
         SetRadii(ref q, shape, ctm.M11, ctm.M22);
-        int index = _graph.AddClipShape(new GpuClipShape
+        var innerShape = new GpuClipShape
         {
             Rect = Box(dev), RadiiX = q.RadiiX, RadiiY = q.RadiiY, Flags = new Vector4(aa ? 0 : 1, 0, 0, 0),
-        });
-        _state = _state.With(new ClipInfo(bounds)
+        };
+        if (clip.ShapeIndex >= 0)
         {
-            ShapeIndex = index,
-            ShapePath = shape.IsRect ? VectorPath.FromRect(shape.Rect) : VectorPath.FromRoundRect(shape),
-            ShapeCtm = ctm,
-            ShapeAntiAlias = aa,
-        });
+            var outerShape = _graph.ClipShapes[clip.ShapeIndex];
+            if (!IsInsideClipShape(outerShape, dev))
+            {
+                var outerRect = Rect.FromLTRB(outerShape.Rect.X, outerShape.Rect.Y, outerShape.Rect.Z, outerShape.Rect.W);
+                if (IsInsideClipShape(innerShape, outerRect))
+                {
+                    _state = _state.With(ClipWithBounds(clip, bounds));
+                    return true;
+                }
+                return false;
+            }
+        }
+        int index = _graph.AddClipShape(innerShape);
+        var next = RentClip(bounds);
+        next.ShapeIndex = index;
+        next.ShapeRoundRect = shape;
+        next.ShapeCtm = ctm;
+        next.ShapeAntiAlias = aa;
+        _state = _state.With(next);
         return true;
     }
 
-    /// <summary>把解析裁剪转换为等价的浮点蒙版（在它之内再嵌套非矩形裁剪时需要）。</summary>
-    ClipInfo Materialize(ClipInfo clip)
+    /// <summary>
+    /// 判断 <paramref name="innerDev"/> 触及的全部设备像素（含 1 像素抗锯齿余量）是否严格落在 <paramref name="outer"/> 覆盖率恒为 1 的安全内部
+    /// （即完全在四边之内且不与任一圆角包围盒相交）。
+    /// </summary>
+    static bool IsInsideClipShape(in GpuClipShape outer, Rect innerDev)
     {
-        if (clip.ShapeIndex < 0 || clip.IsEmpty) return clip;
-        var rect = clip.Bounds;
-        _scratch.Clear();
-        Flattener.FlattenToPolygons(clip.ShapePath!, clip.ShapeCtm, Flattener.DefaultTolerance, _scratch, CullRect.FromPixels(rect, 1));
-        var mask = new float[rect.Width * rect.Height];
-        _rasterizer.Fill(_scratch, FillRule.NonZero, clip.ShapeAntiAlias, rect, new MaskSink(mask, rect, null));
-        return new ClipInfo(rect, mask, rect);
+        float bx0 = MathF.Floor(innerDev.Left), by0 = MathF.Floor(innerDev.Top);
+        float bx1 = MathF.Ceiling(innerDev.Right), by1 = MathF.Ceiling(innerDev.Bottom);
+        float oL = outer.Rect.X, oT = outer.Rect.Y, oR = outer.Rect.Z, oB = outer.Rect.W;
+        if (bx0 < oL + 1f || bx1 > oR - 1f || by0 < oT + 1f || by1 > oB - 1f) return false;
+        if (outer.RadiiX.X > 0f && outer.RadiiY.X > 0f && bx0 < oL + outer.RadiiX.X + 1f && by0 < oT + outer.RadiiY.X + 1f) return false;
+        if (outer.RadiiX.Y > 0f && outer.RadiiY.Y > 0f && bx1 > oR - outer.RadiiX.Y - 1f && by0 < oT + outer.RadiiY.Y + 1f) return false;
+        if (outer.RadiiX.Z > 0f && outer.RadiiY.Z > 0f && bx1 > oR - outer.RadiiX.Z - 1f && by1 > oB - outer.RadiiY.Z - 1f) return false;
+        if (outer.RadiiX.W > 0f && outer.RadiiY.W > 0f && bx0 < oL + outer.RadiiX.W + 1f && by1 > oB - outer.RadiiY.W - 1f) return false;
+        return true;
     }
 
     void ClipPath(VectorPath path, bool aa)
     {
-        var clip = Materialize(_state.Clip);
+        var clip = _state.Clip;
         if (clip.IsEmpty) return;
         _poly.Clear();
         Flattener.FlattenToPolygons(path, _state.Ctm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(clip.Bounds, 1));
         if (!_poly.TryGetBounds(out var l, out var t, out var r, out var b))
         {
-            _state = _state.With(new ClipInfo(default));
+            _state = _state.With(ClipInfo.Empty);
             return;
         }
         var rect = PixelRect.RoundOut(Rect.FromLTRB(l, t, r, b)).Intersect(clip.Bounds);
         if (rect.IsEmpty)
         {
-            _state = _state.With(new ClipInfo(default));
+            _state = _state.With(ClipInfo.Empty);
             return;
         }
+        ClipState? outer = null;
+        if (clip.Mask is not null)
+        {
+            outer = new ClipState(clip.Bounds, clip.Mask, clip.MaskRect);
+        }
+        else if (clip.ShapeIndex >= 0 && !IsInsideClipShape(_graph.ClipShapes[clip.ShapeIndex], new Rect(rect.X, rect.Y, rect.Width, rect.Height)))
+        {
+            // 仅在交集 rect 上把外层解析形状光栅化到可复用临时缓冲，避免按外层整容器尺寸分配数 MB 蒙版
+            int needed = rect.Width * rect.Height;
+            if (_outerClipScratch is null || _outerClipScratch.Length < needed)
+                _outerClipScratch = new float[needed];
+            else
+                Array.Clear(_outerClipScratch, 0, needed);
+            _scratch.Clear();
+            var shapePath = clip.ShapeRoundRect.IsRect ? VectorPath.FromRect(clip.ShapeRoundRect.Rect) : VectorPath.FromRoundRect(clip.ShapeRoundRect);
+            Flattener.FlattenToPolygons(shapePath, clip.ShapeCtm, Flattener.DefaultTolerance, _scratch, CullRect.FromPixels(rect, 1));
+            _rasterizer.Fill(_scratch, FillRule.NonZero, clip.ShapeAntiAlias, rect, new MaskSink(_outerClipScratch, rect, null));
+            outer = new ClipState(rect, _outerClipScratch, rect);
+        }
         var mask = new float[rect.Width * rect.Height];
-        var outer = clip.Mask is null ? null : new ClipState(clip.Bounds, clip.Mask, clip.MaskRect);
         _rasterizer.Fill(_poly, path.FillRule, aa, rect, new MaskSink(mask, rect, outer));
-        _state = _state.With(new ClipInfo(rect, mask, rect));
+        _state = _state.With(RentClip(rect, mask, rect));
     }
 
     static bool IsPixelAligned(Rect r) => IsInt(r.Left) && IsInt(r.Top) && IsInt(r.Right) && IsInt(r.Bottom);
@@ -640,11 +794,20 @@ internal sealed partial class FrameRecorder
         int index = _graph.Add(q);
         var last = ops.Count > 0 ? ops[ops.Count - 1] : null;
         var bounds = PixelRect.FromLTRB((int)q.Bounds.X, (int)q.Bounds.Y, (int)q.Bounds.Z, (int)q.Bounds.W);
+        if (readsDst && ReferenceEquals(_target, _graph.Main) && _targetStartedOpaque)
+            MarkNonOpaque(bounds);
+        if (ReferenceEquals(_target, _graph.Main) && _cachedBackdropTarget is not null)
+            _dirtySinceBackdrop = _dirtySinceBackdrop.IsEmpty ? bounds : _dirtySinceBackdrop.Union(bounds);
         _instancePixels += (long)bounds.Width * bounds.Height;
 
         if (!readsDst)
         {
+            var pipeline = _supportsSpecializedPipelines
+                && (q.Kinds.Shape is not (QuadShape.OuterShadow or QuadShape.InsetShadow)
+                    || (q.Kinds.Shape == QuadShape.InsetShadow && q.Extra.X < 0.3f))
+                ? GpuPipelineKind.QuadFast : GpuPipelineKind.Quad;
             if (last is DrawFrameOp { CopyOp: null, Blend: GpuBlendState.PremultipliedOver } drawLast
+                && drawLast.Pipeline == pipeline
                 && drawLast.First + drawLast.Count == index
                 && CoverageSource.Compatible(drawLast.Coverage, coverage) && LutSource.Compatible(drawLast.Lut, lut) && Compatible(drawLast.Clip, clipKey))
             {
@@ -654,11 +817,24 @@ internal sealed partial class FrameRecorder
                 drawLast.Clip ??= clipKey;
                 return;
             }
-            ops.Add(new DrawFrameOp
+            ops.Add(_graph.RentDrawOp(index, 1, coverage, lut, clipKey, GpuBlendState.PremultipliedOver, null, pipeline));
+            return;
+        }
+
+        // Apple Silicon 等支持片上帧缓冲直读 [[color(0)]] 的 GPU：不拷贝目标纹理、不打断渲染通道、支持任意重叠合批
+        if (_supportsFramebufferFetch)
+        {
+            if (last is DrawFrameOp { CopyOp: null, Blend: GpuBlendState.Replace, Pipeline: GpuPipelineKind.QuadFramebufferFetch } fbLast
+                && fbLast.First + fbLast.Count == index
+                && CoverageSource.Compatible(fbLast.Coverage, coverage) && LutSource.Compatible(fbLast.Lut, lut) && Compatible(fbLast.Clip, clipKey))
             {
-                First = index, Count = 1, Coverage = coverage, Lut = lut, Clip = clipKey,
-                Blend = GpuBlendState.PremultipliedOver,
-            });
+                fbLast.Count++;
+                if (fbLast.Coverage.IsEmpty) fbLast.Coverage = coverage;
+                if (fbLast.Lut.IsEmpty) fbLast.Lut = lut;
+                fbLast.Clip ??= clipKey;
+                return;
+            }
+            ops.Add(_graph.RentDrawOp(index, 1, coverage, lut, clipKey, GpuBlendState.Replace, null, GpuPipelineKind.QuadFramebufferFetch));
             return;
         }
 
@@ -674,13 +850,9 @@ internal sealed partial class FrameRecorder
             _dstRects.Add(bounds);
             return;
         }
-        var copy = new DstCopyFrameOp { CopyRect = bounds };
+        var copy = _graph.RentDstCopyOp(bounds);
         ops.Add(copy);
-        _dstOp = new DrawFrameOp
-        {
-            First = index, Count = 1, Coverage = coverage, Lut = lut, Clip = clipKey,
-            Blend = GpuBlendState.Replace, CopyOp = copy,
-        };
+        _dstOp = _graph.RentDrawOp(index, 1, coverage, lut, clipKey, GpuBlendState.Replace, copy, GpuPipelineKind.Quad);
         ops.Add(_dstOp);
         _dstRects.Clear();
         _dstRects.Add(bounds);
@@ -1035,6 +1207,9 @@ internal sealed partial class FrameRecorder
         }
         float sigma = ShadowRasterizer.Sigma(c, ctm, out bool clamped);
         if (clamped) Degrade(ShadowRasterizer.SigmaClampedMessage);
+        // 模糊外阴影优先走九宫格 A8 图集缓存：不同位置/同尺寸卡片共享同一小块掩码（1 次图集读替代 72 次 exp()/像素），并全程留在 QuadFast 单批次
+        if (_supportsFusedFilterLayer && c.Inset == 0 && sigma >= 0.3f && TryEmitNineSliceShadow(c, ctm, clip))
+            return;
         int margin = ShadowMargin(sigma);
         var offsetShape = new RoundRect(c.Shape.Rect.Offset(c.OffsetX, c.OffsetY),
             c.Shape.TopLeft, c.Shape.TopRight, c.Shape.BottomRight, c.Shape.BottomLeft);
@@ -1064,15 +1239,159 @@ internal sealed partial class FrameRecorder
             q.Kinds.Shape = QuadShape.InsetShadow;
         }
         if (outRect.IsEmpty) return;
-        q.Shape = Box(blurred.Rect.TransformBounds(ctm));
+        var blurredDev = blurred.Rect.TransformBounds(ctm);
+        q.Shape = Box(blurredDev);
         SetRadii(ref q, blurred, ctm.M11, ctm.M22);
-        if (c.Inset == 0 && TryEmitHollowStrips(ref q, outRect, box.Rect.TransformBounds(ctm), q.Paint1, q.Texture, default, BlendMode.SrcOver, clip))
-            return;
+        if (c.Inset == 0)
+        {
+            if (TryEmitHollowStrips(ref q, outRect, box.Rect.TransformBounds(ctm), q.Paint1, q.Texture, default, BlendMode.SrcOver, clip))
+                return;
+        }
+        else
+        {
+            // 内阴影在 blurred 内部安全区（退让模糊边距）处 shadowShape 恒为 1，覆盖率 (1 - shadowShape) * box == 0，可跳过内部核心
+            var core = sigma < 0.3f
+                ? blurredDev
+                : Rect.FromLTRB(blurredDev.Left + margin, blurredDev.Top + margin, blurredDev.Right - margin, blurredDev.Bottom - margin);
+            if (core.Width > 0 && core.Height > 0
+                && TryEmitHollowStrips(ref q, outRect, core, q.RadiiX, q.RadiiY, default, BlendMode.SrcOver, clip))
+                return;
+        }
         q.Bounds = Box(outRect);
         Emit(ref q, default, default, BlendMode.SrcOver, clip);
     }
 
     static PixelRect Inflate(PixelRect r, int d) => new(r.X - d, r.Y - d, r.Width + 2 * d, r.Height + 2 * d);
+
+    /// <summary>
+    /// 外阴影九宫格 A8 图集缓存：复用 <see cref="ShadowRasterizer.ComputePatch"/> 的折叠结果（相同几何跨帧/跨卡片共享同一 <see cref="AtlasSlot"/>），
+    /// 通过至多 8 条带（4 角 + 4 拉伸平直边带，跳过全零中心）以 <see cref="QuadShape.Mask"/> 渲染，零解析高斯开销且不打断 <see cref="GpuPipelineKind.QuadFast"/> 合批。
+    /// </summary>
+    bool TryEmitNineSliceShadow(in BoxShadowCmd c, in Matrix3x2 ctm, ClipInfo clip)
+    {
+        if (!_shadows.ComputePatch(c, ctm, clip.Bounds, _window, out var patch, _degraded))
+            return true; // 阴影不可见（与软件后端一致）
+        var mr = patch.MaskRect;
+        int maxDim = Math.Max(64, _atlas.PageSize - 64);
+        if (mr.Width <= 0 || mr.Height <= 0 || mr.Width > maxDim || mr.Height > maxDim || (long)mr.Width * mr.Height > 360_000)
+            return false;
+        if (!TryGetShadowSlot(patch.Mask, mr.Width, mr.Height, out var slot))
+            return false;
+
+        slot.Touch(_frame);
+        var color = GradientLuts.Premultiply(c.Color);
+        var outRect = patch.OutRect;
+        var q = new GpuQuadInstance { Color = color };
+        q.Kinds.Shape = QuadShape.Mask;
+        q.Kinds.Paint = QuadPaint.Solid;
+
+        if (!patch.IsNineSlice)
+        {
+            q.Bounds = Box(outRect);
+            q.Texture = new Vector4(slot.X - mr.X, slot.Y - mr.Y, 0, 0);
+            Emit(ref q, slot.Page, default, BlendMode.SrcOver, clip);
+            return true;
+        }
+
+        int sx0 = patch.StretchX0, shrinkX = patch.ShrinkX;
+        int sy0 = patch.StretchY0, shrinkY = patch.ShrinkY;
+        int x0 = outRect.X;
+        int x1 = shrinkX > 0 ? Math.Max(x0, Math.Min(outRect.Right, sx0)) : outRect.Right;
+        int x2 = shrinkX > 0 ? Math.Max(x1, Math.Min(outRect.Right, sx0 + shrinkX)) : outRect.Right;
+        int x3 = outRect.Right;
+        int y0 = outRect.Y;
+        int y1 = shrinkY > 0 ? Math.Max(y0, Math.Min(outRect.Bottom, sy0)) : outRect.Bottom;
+        int y2 = shrinkY > 0 ? Math.Max(y1, Math.Min(outRect.Bottom, sy0 + shrinkY)) : outRect.Bottom;
+        int y3 = outRect.Bottom;
+
+        int slotMinX = slot.X, slotMaxX = slot.X + mr.Width - 1;
+        int slotMinY = slot.Y, slotMaxY = slot.Y + mr.Height - 1;
+        int clampCol = Math.Max(slotMinX, Math.Min(slotMaxX, slot.X + (sx0 - mr.X)));
+        int clampRow = Math.Max(slotMinY, Math.Min(slotMaxY, slot.Y + (sy0 - mr.Y)));
+
+        void EmitSlice(int l, int t, int r, int b, int offX, int offY, bool clampX, bool clampY)
+        {
+            if (r <= l || b <= t) return;
+            q.Bounds = new Vector4(l, t, r, b);
+            if (clampX || clampY)
+            {
+                q.Texture = new Vector4(offX, offY, 1, 0);
+                q.Shape = new Vector4(
+                    clampX ? clampCol : slotMinX,
+                    clampY ? clampRow : slotMinY,
+                    clampX ? clampCol : slotMaxX,
+                    clampY ? clampRow : slotMaxY);
+            }
+            else
+            {
+                q.Texture = new Vector4(offX, offY, 0, 0);
+            }
+            Emit(ref q, slot.Page, default, BlendMode.SrcOver, clip);
+        }
+
+        int oxL = slot.X - mr.X;
+        int oxR = slot.X - mr.X - shrinkX;
+        int oyT = slot.Y - mr.Y;
+        int oyB = slot.Y - mr.Y - shrinkY;
+
+        // 顶行：左上角、上中拉伸带、右上角
+        EmitSlice(x0, y0, x1, y1, oxL, oyT, false, false);
+        EmitSlice(x1, y0, x2, y1, oxL, oyT, true, false);
+        EmitSlice(x2, y0, x3, y1, oxR, oyT, false, false);
+        // 中行：左中拉伸带、右中拉伸带（卡片内部中心已挖空为 0，非零时才画）
+        EmitSlice(x0, y1, x1, y2, oxL, oyT, false, true);
+        if (x2 > x1 && y2 > y1)
+        {
+            int ci = (sy0 - mr.Y) * mr.Width + (sx0 - mr.X);
+            if ((uint)ci < (uint)patch.Mask.Length && patch.Mask[ci] > 0f)
+                EmitSlice(x1, y1, x2, y2, oxL, oyT, true, true);
+        }
+        EmitSlice(x2, y1, x3, y2, oxR, oyT, false, true);
+        // 底行：左下角、下中拉伸带、右下角
+        EmitSlice(x0, y2, x1, y3, oxL, oyB, false, false);
+        EmitSlice(x1, y2, x2, y3, oxL, oyB, true, false);
+        EmitSlice(x2, y2, x3, y3, oxR, oyB, false, false);
+        return true;
+    }
+
+    bool TryGetShadowSlot(float[] mask, int w, int h, out AtlasSlot slot)
+    {
+        for (int i = 0; i < _shadowSlots.Count; i++)
+        {
+            var e = _shadowSlots[i];
+            if (ReferenceEquals(e.Mask, mask))
+            {
+                if (e.Slot.IsValid)
+                {
+                    e.LastUsed = _frame;
+                    _shadowSlots[i] = e;
+                    slot = e.Slot;
+                    return true;
+                }
+                _shadowSlots.RemoveAt(i);
+                break;
+            }
+        }
+        if (!_atlas.TryAllocate(w, h, out slot)) return false;
+        var data = slot.Page.Shadow;
+        int stride = slot.Page.Width;
+        for (int y = 0; y < h; y++)
+        {
+            int o = slot.Offset + y * stride;
+            int m = y * w;
+            for (int x = 0; x < w; x++) data[o + x] = ScalarKernels.ToByte(mask[m + x]);
+        }
+        slot.Commit();
+        if (_shadowSlots.Count >= 64)
+        {
+            int oldest = 0;
+            for (int i = 1; i < _shadowSlots.Count; i++)
+                if (_shadowSlots[i].LastUsed < _shadowSlots[oldest].LastUsed) oldest = i;
+            _shadowSlots.RemoveAt(oldest);
+        }
+        _shadowSlots.Add(new ShadowSlotEntry { Mask = mask, Slot = slot, LastUsed = _frame });
+        return true;
+    }
 
     /// <summary>旋转、错切或翻转下的盒阴影：用软件后端的同一实现（<see cref="ShadowRasterizer"/>）在 CPU 上生成覆盖率，再作为 A8 掩码绘制。</summary>
     void BoxShadowOnCpu(in BoxShadowCmd c)
@@ -1096,19 +1415,19 @@ internal sealed partial class FrameRecorder
     void PushLayer(in PushLayerCmd c, bool isolate, Filter? filter)
     {
         _stack.Push(_state);
-        var frame = new LayerFrame { Parent = _target, Opacity = c.Opacity, BlendMode = c.BlendMode };
+        var frame = RentLayerFrame(_target, c.Opacity, c.BlendMode);
         _layers.Push(frame);
         if (filter is not null && PushFilterLayer(c, frame, filter)) return;
 
         var clip = _state.Clip;
-        if (c.HasBounds != 0) clip = clip.WithBounds(PixelRect.RoundOut(c.Bounds.TransformBounds(_state.Ctm)));
+        if (c.HasBounds != 0) clip = ClipWithBounds(clip, PixelRect.RoundOut(c.Bounds.TransformBounds(_state.Ctm)));
         _state = _state.With(clip);
 
         // 不需要隔离的组（不透明度 1、SrcOver、组内全是 SrcOver）等价于直接绘制，不分配离屏
         if (!isolate) return;
         if (clip.IsEmpty || c.Opacity <= 0f && c.BlendMode == BlendMode.SrcOver)
         {
-            _state = _state.With(new ClipInfo(default));
+            _state = _state.With(ClipInfo.Empty);
             return;
         }
         if (_layerDepth >= MaxLayerDepth)
@@ -1118,7 +1437,7 @@ internal sealed partial class FrameRecorder
         }
         _layerDepth++;
         frame.Offscreen = true;
-        var layer = new FrameTarget(clip.Bounds, null);
+        var layer = _graph.RentTarget(clip.Bounds);
         _graph.Layers.Add(layer);
         frame.Layer = layer;
         _target = layer;
@@ -1129,32 +1448,39 @@ internal sealed partial class FrameRecorder
     {
         if (_layers.Count == 0) return;
         var frame = _layers.Pop();
-        var inner = _state;
-        _state = _stack.Count > 0 ? _stack.Pop() : _state;
-        if (frame.Offscreen) _layerDepth--;
-        if (frame.Layer is null) return;
-        if (frame.Filter is not null)
+        try
         {
-            PopFilterLayer(frame);
-            return;
-        }
+            var inner = _state;
+            _state = _stack.Count > 0 ? _stack.Pop() : _state;
+            if (frame.Offscreen) _layerDepth--;
+            if (frame.Layer is null) return;
+            if (frame.Filter is not null)
+            {
+                PopFilterLayer(frame);
+                return;
+            }
 
-        _target = frame.Parent;
-        _dstOp = null;
-        var layer = frame.Layer;
-        var mode = ResolveBlend(frame.BlendMode);
-        var bounds = layer.Rect.Intersect(inner.Clip.Bounds);
-        if (bounds.IsEmpty) return;
-        _target.Ops.Add(new RenderLayerFrameOp(layer));
-        var q = new GpuQuadInstance
+            _target = frame.Parent;
+            _dstOp = null;
+            var layer = frame.Layer;
+            var mode = ResolveBlend(frame.BlendMode);
+            var bounds = layer.Rect.Intersect(inner.Clip.Bounds);
+            if (bounds.IsEmpty) return;
+            _target.Ops.Add(_graph.RentRenderLayerOp(layer));
+            var q = new GpuQuadInstance
+            {
+                Bounds = Box(bounds),
+                Color = new Vector4(frame.Opacity, 0, 0, 0),
+                Texture = new Vector4(-layer.Rect.X, -layer.Rect.Y, 0, 0),
+                Kinds = new QuadKinds { Shape = QuadShape.Layer },
+            };
+            // 图层内部已经应用过裁剪，合成时只按矩形范围写回
+            Emit(ref q, layer, default, mode, RentClip(inner.Clip.Bounds));
+        }
+        finally
         {
-            Bounds = Box(bounds),
-            Color = new Vector4(frame.Opacity, 0, 0, 0),
-            Texture = new Vector4(-layer.Rect.X, -layer.Rect.Y, 0, 0),
-            Kinds = new QuadKinds { Shape = QuadShape.Layer },
-        };
-        // 图层内部已经应用过裁剪，合成时只按矩形范围写回
-        Emit(ref q, layer, default, mode, new ClipInfo(inner.Clip.Bounds));
+            ReturnLayerFrame(frame);
+        }
     }
 
     // ---------------------------------------------------------------- 滤镜（与软件后端相同的 FilterPlan）
@@ -1178,7 +1504,7 @@ internal sealed partial class FrameRecorder
         var reach = PixelRect.FromLTRB(rect.X - l, rect.Y - t, rect.Right + r, rect.Bottom + b);
         if (rect.IsEmpty || parentClip.IsEmpty || reach.Intersect(parentClip.Bounds).IsEmpty || c.Opacity <= 0f && c.BlendMode == BlendMode.SrcOver)
         {
-            _state = _state.With(new ClipInfo(default));
+            _state = _state.With(ClipInfo.Empty);
             return true;
         }
         if ((long)rect.Width * rect.Height > RasterContext.MaxFilterLayerPixels || !FitsTexture(limit))
@@ -1196,65 +1522,165 @@ internal sealed partial class FrameRecorder
         frame.Filter = filter;
         frame.Ctm = ctm;
         frame.FilterLimit = limit;
-        var layer = new FrameTarget(rect, null);
+        var layer = _graph.RentTarget(rect);
         _graph.Layers.Add(layer);
         frame.Layer = layer;
         _target = layer;
         _dstOp = null;
-        _state = _state.With(new ClipInfo(rect));
+        _state = _state.With(RentClip(rect));
         return true;
     }
 
     /// <summary>滤镜的所有中间图像都在 limit 之内：limit 的边长不超过纹理上限时它们都能放进一张纹理。</summary>
     static bool FitsTexture(PixelRect limit) => limit.Width <= MaxFilterTextureSize && limit.Height <= MaxFilterTextureSize;
 
+    struct FusedLayerTail
+    {
+        public PixelRect OutputRect;
+        public uint Mode;          // bit 0 = Upsample, bit 1 = ColorMatrix
+        public int UpsampleScale;
+        public float[]? Matrix;
+    }
+
+    static void ApplyFusedTail(ref GpuQuadInstance q, FrameTarget source, in FusedLayerTail tail)
+    {
+        q.Texture = new Vector4(-source.Rect.X, -source.Rect.Y, tail.UpsampleScale, 0);
+        q.Kinds.Reserved = tail.Mode;
+        if ((tail.Mode & 1u) != 0)
+            q.RadiiY = new Vector4(0, 0, source.Rect.Width, source.Rect.Height);
+        if ((tail.Mode & 2u) != 0 && tail.Matrix is { } m)
+        {
+            q.Paint0 = new Vector4(m[0], m[1], m[2], m[3]);
+            q.Paint1 = new Vector4(m[5], m[6], m[7], m[8]);
+            q.Shape = new Vector4(m[10], m[11], m[12], m[13]);
+            q.RadiiX = new Vector4(m[15], m[16], m[17], m[18]);
+            q.Extra = new Vector4(m[4], m[9], m[14], m[19]);
+        }
+    }
+
     void PopFilterLayer(LayerFrame frame)
     {
         _target = frame.Parent;
         _dstOp = null;
-        var result = RecordFilter(frame.Filter!, frame.Ctm, frame.Layer!, frame.FilterLimit);
+        var clip = _state.Clip;
+        var result = RecordFilter(frame.Filter!, frame.Ctm, frame.Layer!, frame.FilterLimit, clip.Bounds, out var tail);
         if (result is null) return;
         var mode = ResolveBlend(frame.BlendMode);
         // 滤镜的结果受外层的完整裁剪（含解析形状与蒙版）
-        var clip = _state.Clip;
-        var bounds = result.Rect.Intersect(clip.Bounds);
+        var bounds = tail.OutputRect.Intersect(clip.Bounds);
         if (bounds.IsEmpty) return;
-        _target.Ops.Add(new RenderLayerFrameOp(result));
+        _target.Ops.Add(_graph.RentRenderLayerOp(result));
         var q = new GpuQuadInstance
         {
             Bounds = Box(bounds),
             Color = new Vector4(frame.Opacity, 0, 0, 0),
-            Texture = new Vector4(-result.Rect.X, -result.Rect.Y, 0, 0),
             Kinds = new QuadKinds { Shape = QuadShape.Layer },
         };
+        ApplyFusedTail(ref q, result, in tail);
         Emit(ref q, result, default, mode, clip);
     }
 
     /// <summary>
     /// 把滤镜的执行计划录制成一串离屏目标：每一步一个目标，先渲染它读取的输入，再画一个 <see cref="QuadShape.Filter"/> 实例。
-    /// 返回最终图像的目标；结果为空（或超出预算）时返回 null。
+    /// 支持尾部融合时剥离末尾的 <c>Upsample</c> / <c>ColorMatrix</c>，由最终 <see cref="QuadShape.Layer"/> 在合成通道内一次完成。
+    /// 返回要读取的源目标；结果为空（或超出预算）时返回 null。
     /// </summary>
-    FrameTarget? RecordFilter(Filter filter, in Matrix3x2 ctm, FrameTarget source, PixelRect limit)
+    FrameTarget? RecordFilter(Filter filter, in Matrix3x2 ctm, FrameTarget source, PixelRect limit, PixelRect? outputDemand, out FusedLayerTail tail)
     {
-        int last = FilterPlan.Build(filter, ctm, source.Rect, limit, _filterImages, _filterPasses, _degraded);
+        int last = FilterPlan.Build(filter, ctm, source.Rect, limit, _filterImages, _filterPasses, _degraded, outputDemand);
         var images = _filterImages;
-        var targets = new FrameTarget?[images.Count];
-        targets[0] = source;
-        foreach (var p in _filterPasses)
+        var finalRect = images[last].Rect;
+        tail = new FusedLayerTail { OutputRect = finalRect };
+        if (finalRect.IsEmpty) return null;
+
+        int passCount = _filterPasses.Count;
+        int finalImage = last;
+        if (_supportsFusedFilterLayer && passCount > 0)
         {
+            if (_filterPasses[passCount - 1] is ColorMatrixPass cmTail && cmTail.Output == finalImage)
+            {
+                tail.Mode |= 2u;
+                tail.Matrix = cmTail.Matrix;
+                finalImage = cmTail.Input;
+                passCount--;
+            }
+            if (passCount > 0 && _filterPasses[passCount - 1] is UpsamplePass upTail && upTail.Output == finalImage)
+            {
+                tail.Mode |= 1u;
+                tail.UpsampleScale = upTail.Scale;
+                finalImage = upTail.Input;
+                passCount--;
+            }
+        }
+
+        var filterPipeline = _supportsSpecializedPipelines ? GpuPipelineKind.QuadFilter : GpuPipelineKind.Quad;
+        var targets = _filterTargets;
+        targets.Clear();
+        for (int i = 0; i < images.Count; i++) targets.Add(null);
+        targets[0] = source;
+        for (int pi = 0; pi < passCount; pi++)
+        {
+            var p = _filterPasses[pi];
             var outRect = images[p.Output].Rect;
             var inRect = images[p.Input].Rect;
-            if (outRect.IsEmpty || inRect.IsEmpty) return null;
+            if (outRect.IsEmpty || inRect.IsEmpty) { targets.Clear(); return null; }
             var input = targets[p.Input]!;
-            var t = new FrameTarget(outRect, null);
+
+            // 大倍率降采样（k >= 6）拆成可分离水平 + 垂直两步：单线程采样数从 k²（144/400）降至 2k 并打满全部 GPU 核心
+            if (_supportsFusedFilterLayer && p is DownsamplePass dsSep && dsSep.Scale >= 6)
+            {
+                int k = dsSep.Scale;
+                int midY0 = Math.Max(inRect.Y, outRect.Y * k);
+                int midY1 = Math.Min(inRect.Bottom, outRect.Bottom * k);
+                if (midY1 > midY0)
+                {
+                    var midRect = PixelRect.FromLTRB(outRect.X, midY0, outRect.Right, midY1);
+                    var midTarget = _graph.RentTarget(midRect);
+                    midTarget.FullCoverReplace = true;
+                    _graph.Layers.Add(midTarget);
+                    midTarget.Ops.Add(_graph.RentRenderLayerOp(input));
+                    var qx = new GpuQuadInstance
+                    {
+                        Bounds = Box(midRect),
+                        Texture = new Vector4(-inRect.X, -inRect.Y, 0, 0),
+                        RadiiY = new Vector4(0, 0, inRect.Width, inRect.Height),
+                        Extra = new Vector4(k, 0, 0, 0),
+                        Kinds = new QuadKinds { Shape = QuadShape.Filter, Reserved = QuadFilterOp.DownsampleX },
+                    };
+                    int ix = _graph.Add(qx);
+                    _instancePixels += (long)midRect.Width * midRect.Height * k;
+                    midTarget.Ops.Add(_graph.RentDrawOp(ix, 1, input, default, null, GpuBlendState.Replace, null, filterPipeline));
+
+                    var tSep = _graph.RentTarget(outRect);
+                    tSep.FullCoverReplace = true;
+                    _graph.Layers.Add(tSep);
+                    tSep.Ops.Add(_graph.RentRenderLayerOp(midTarget));
+                    var qy = new GpuQuadInstance
+                    {
+                        Bounds = Box(outRect),
+                        Texture = new Vector4(-midRect.X, -midRect.Y, 0, 0),
+                        RadiiY = new Vector4(0, 0, midRect.Width, midRect.Height),
+                        Extra = new Vector4(k, 0, 0, 0),
+                        Kinds = new QuadKinds { Shape = QuadShape.Filter, Reserved = QuadFilterOp.DownsampleY },
+                    };
+                    int iy = _graph.Add(qy);
+                    _instancePixels += (long)outRect.Width * outRect.Height * k;
+                    tSep.Ops.Add(_graph.RentDrawOp(iy, 1, midTarget, default, null, GpuBlendState.Replace, null, filterPipeline));
+                    targets[p.Output] = tSep;
+                    continue;
+                }
+            }
+
+            var t = _graph.RentTarget(outRect);
+            t.FullCoverReplace = true;
             _graph.Layers.Add(t);
-            t.Ops.Add(new RenderLayerFrameOp(input));
+            t.Ops.Add(_graph.RentRenderLayerOp(input));
             FrameTarget? second = null;
             if (p is DropShadowPass dsPass)
             {
                 second = targets[dsPass.Input2];
-                if (second is null || images[dsPass.Input2].Rect.IsEmpty) return null;
-                t.Ops.Add(new RenderLayerFrameOp(second));
+                if (second is null || images[dsPass.Input2].Rect.IsEmpty) { targets.Clear(); return null; }
+                t.Ops.Add(_graph.RentRenderLayerOp(second));
             }
             var q = new GpuQuadInstance
             {
@@ -1284,7 +1710,7 @@ internal sealed partial class FrameRecorder
                     break;
                 case BlurXPass bx:
                 {
-                    FilterPlan.Weights(bx.Sigma, bx.Radius, out float sum);
+                    float sum = FilterPlan.WeightSum(bx.Sigma, bx.Radius);
                     q.Kinds.Reserved = QuadFilterOp.BlurX;
                     q.Extra = new Vector4(1 / (2 * bx.Sigma * bx.Sigma), bx.Radius, 1 / sum, 0);
                     taps = 2L * bx.Radius + 1;
@@ -1292,7 +1718,7 @@ internal sealed partial class FrameRecorder
                 }
                 case BlurYPass by:
                 {
-                    FilterPlan.Weights(by.Sigma, by.Radius, out float sum);
+                    float sum = FilterPlan.WeightSum(by.Sigma, by.Radius);
                     q.Kinds.Reserved = QuadFilterOp.BlurY;
                     q.Extra = new Vector4(1 / (2 * by.Sigma * by.Sigma), by.Radius, 1 / sum, 0);
                     taps = 2L * by.Radius + 1;
@@ -1316,13 +1742,11 @@ internal sealed partial class FrameRecorder
             }
             int index = _graph.Add(q);
             _instancePixels += (long)outRect.Width * outRect.Height * taps;
-            t.Ops.Add(new DrawFrameOp
-            {
-                First = index, Count = 1, Coverage = input, Lut = second is not null ? (LutSource)second : default, Blend = GpuBlendState.Replace,
-            });
+            t.Ops.Add(_graph.RentDrawOp(index, 1, input, second is not null ? (LutSource)second : default, null, GpuBlendState.Replace, null, filterPipeline));
             targets[p.Output] = t;
         }
-        var result = targets[last];
+        var result = targets[finalImage];
+        targets.Clear();
         return result is null || result.Rect.IsEmpty ? null : result;
     }
 
@@ -1340,7 +1764,8 @@ internal sealed partial class FrameRecorder
         var area = shapePx.Intersect(clip.Bounds);
         if (area.IsEmpty) return;
         FilterPlan.DeviceOutset(filter, ctm, out int l, out int t, out int r, out int b);
-        var input = PixelRect.FromLTRB(shapePx.X - l, shapePx.Y - t, shapePx.Right + r, shapePx.Bottom + b).Intersect(_window);
+        var unclippedInput = PixelRect.FromLTRB(shapePx.X - l, shapePx.Y - t, shapePx.Right + r, shapePx.Bottom + b);
+        var input = unclippedInput.Intersect(_window);
         if ((long)input.Width * input.Height > RasterContext.MaxFilterLayerPixels || !FitsTexture(_window))
         {
             Degrade($"Backdrop filter larger than {RasterContext.MaxFilterLayerPixels} device pixels ignored.");
@@ -1348,13 +1773,45 @@ internal sealed partial class FrameRecorder
         }
         var copyRect = input.Intersect(_target.Rect);
         if (copyRect.IsEmpty) return;
-        var source = new FrameTarget(copyRect, null);
-        _graph.Layers.Add(source);
-        _target.Ops.Add(new CopyToLayerFrameOp(source, copyRect));
-        _dstOp = null;
-        var result = RecordFilter(filter, ctm, source, _window);
-        if (result is null) return;
-        _target.Ops.Add(new RenderLayerFrameOp(result));
+
+        // 精确背景滤镜复用：若当前主目标已有同滤镜且覆盖 copyRect 的已模糊背景、且其间无任何绘制落入 copyRect，则零拷贝零模糊直接复用
+        FrameTarget? result = null;
+        FusedLayerTail tail = default;
+        bool reusedBackdrop = ReferenceEquals(_target, _graph.Main)
+            && _cachedBackdropTarget is not null
+            && _cachedBackdropFilter is not null
+            && _cachedBackdropSx == ctm.M11 && _cachedBackdropSy == ctm.M22
+            && ContainsRect(_cachedBackdropInput, copyRect)
+            && ContainsRect(_cachedBackdropTail.OutputRect, area)
+            && (_dirtySinceBackdrop.IsEmpty || _dirtySinceBackdrop.Intersect(copyRect).IsEmpty)
+            && _cachedBackdropFilter.Equals(filter);
+        if (reusedBackdrop)
+        {
+            result = _cachedBackdropTarget;
+            tail = _cachedBackdropTail;
+            tail.OutputRect = tail.OutputRect.Intersect(area);
+        }
+        else
+        {
+            var source = _graph.RentTarget(copyRect);
+            _graph.Layers.Add(source);
+            _target.Ops.Add(_graph.RentCopyToLayerOp(source, copyRect));
+            _dstOp = null;
+            result = RecordFilter(filter, ctm, source, _window, area, out tail);
+            if (result is null) return;
+            _target.Ops.Add(_graph.RentRenderLayerOp(result));
+            if (ReferenceEquals(_target, _graph.Main))
+            {
+                _cachedBackdropFilter = filter;
+                _cachedBackdropSx = ctm.M11;
+                _cachedBackdropSy = ctm.M22;
+                _cachedBackdropInput = copyRect;
+                _cachedBackdropTarget = result;
+                _cachedBackdropTail = tail;
+                _dirtySinceBackdrop = default;
+            }
+        }
+        if (result is null || tail.OutputRect.IsEmpty) return;
 
         // 形状作为裁剪：解析的圆角矩形或蒙版（与软件后端的覆盖率相同的算法）
         var saved = _state;
@@ -1362,15 +1819,51 @@ internal sealed partial class FrameRecorder
         else if (!TryClipShape(c.Shape, aa)) ClipPath(VectorPath.FromRoundRect(c.Shape), aa);
         var shapeClip = _state.Clip;
         _state = saved;
-        var bounds = area.Intersect(shapeClip.Bounds).Intersect(result.Rect);
+        var bounds = area.Intersect(shapeClip.Bounds).Intersect(tail.OutputRect);
         if (bounds.IsEmpty) return;
         var q = new GpuQuadInstance
         {
             Bounds = Box(bounds),
             Color = new Vector4(c.Opacity, 0, 0, 0),
-            Texture = new Vector4(-result.Rect.X, -result.Rect.Y, 0, 0),
             Kinds = new QuadKinds { Shape = QuadShape.Layer },
         };
+        ApplyFusedTail(ref q, result, in tail);
+        // 主目标全不透明、滤镜支撑完整落在目标内且未触及先前可能降低 alpha 的区域、滤镜本身保不透明 alpha 时，
+        // result.a 恒为 1，SrcOver 与 Src 逐位等价，可省去 DstCopy
+        bool opaqueBackdrop = ReferenceEquals(_target, _graph.Main) && _targetStartedOpaque
+            && copyRect.Equals(unclippedInput)
+            && (_nonOpaqueBounds.IsEmpty || copyRect.Intersect(_nonOpaqueBounds).IsEmpty)
+            && FilterPlan.PreservesOpaqueAlpha(filter);
+        if (opaqueBackdrop)
+        {
+            Emit(ref q, result, default, BlendMode.SrcOver, shapeClip);
+            return;
+        }
+        // 使用 Src 写回时，仅在支撑触及裁剪边缘或已有非不透明区时记录可能降 alpha 的最小子区域，避免单个靠边卡片污染整帧
+        var prevNonOpaque = _nonOpaqueBounds;
         Emit(ref q, result, default, BlendMode.Src, shapeClip);
+        if (ReferenceEquals(_target, _graph.Main) && _targetStartedOpaque
+            && FilterPlan.PreservesOpaqueAlpha(filter)
+            && (prevNonOpaque.IsEmpty || copyRect.Intersect(prevNonOpaque).IsEmpty))
+        {
+            _nonOpaqueBounds = prevNonOpaque;
+            if (copyRect.X > unclippedInput.X)
+                MarkNonOpaque(bounds.Intersect(PixelRect.FromLTRB(bounds.X, bounds.Y, copyRect.X + l, bounds.Bottom)));
+            if (copyRect.Right < unclippedInput.Right)
+                MarkNonOpaque(bounds.Intersect(PixelRect.FromLTRB(copyRect.Right - r, bounds.Y, bounds.Right, bounds.Bottom)));
+            if (copyRect.Y > unclippedInput.Y)
+                MarkNonOpaque(bounds.Intersect(PixelRect.FromLTRB(bounds.X, bounds.Y, bounds.Right, copyRect.Y + t)));
+            if (copyRect.Bottom < unclippedInput.Bottom)
+                MarkNonOpaque(bounds.Intersect(PixelRect.FromLTRB(bounds.X, copyRect.Bottom - b, bounds.Right, bounds.Bottom)));
+        }
+    }
+
+    static bool ContainsRect(PixelRect outer, PixelRect inner) =>
+        inner.X >= outer.X && inner.Y >= outer.Y && inner.Right <= outer.Right && inner.Bottom <= outer.Bottom;
+
+    void MarkNonOpaque(PixelRect r)
+    {
+        if (r.IsEmpty) return;
+        _nonOpaqueBounds = _nonOpaqueBounds.IsEmpty ? r : _nonOpaqueBounds.Union(r);
     }
 }

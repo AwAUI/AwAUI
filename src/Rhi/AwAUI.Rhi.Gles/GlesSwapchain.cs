@@ -18,17 +18,23 @@ namespace AwAUI.Rhi.Gles;
 public sealed class GlesSwapchain : GpuSwapchain
 {
     readonly GlesDevice _device;
+    readonly NativeSurface _surface;
     readonly IntPtr _eglDisplay;
+    readonly IntPtr _config;
+    IntPtr _boundNativeWindow;
     IntPtr _eglSurface;
     PixelSize _size;
     GlesTexture? _texture;
     int _swapInterval = 1;
     int? _appliedSwapInterval;
 
-    GlesSwapchain(GlesDevice device, IntPtr eglSurface, PixelSize size)
+    GlesSwapchain(GlesDevice device, NativeSurface surface, IntPtr config, IntPtr boundNativeWindow, IntPtr eglSurface, PixelSize size)
     {
         _device = device;
+        _surface = surface;
         _eglDisplay = device.EglDisplay;
+        _config = config;
+        _boundNativeWindow = boundNativeWindow;
         _eglSurface = eglSurface;
         _size = size;
     }
@@ -65,6 +71,12 @@ public sealed class GlesSwapchain : GpuSwapchain
             alpha = true;
             configAttributes = EglConfigAttributes.BuildWindow(IntPtr.Zero, alpha);
         }
+        else if (surface.GetFeature<IOhosWindowSurface>() is { } ohos)
+        {
+            nativeWindow = ohos.OhNativeWindow;
+            alpha = true;
+            configAttributes = EglConfigAttributes.BuildWindow(IntPtr.Zero, alpha);
+        }
         else if (surface.GetFeature<IWin32WindowSurface>() is { } win32)
         {
             nativeWindow = win32.Hwnd;
@@ -74,13 +86,7 @@ public sealed class GlesSwapchain : GpuSwapchain
         else
         {
             throw new NotSupportedException(
-                "The GLES device requires a surface that provides IX11WindowSurface, IWlEglSurface, IAndroidWindowSurface or IWin32WindowSurface.");
-        }
-
-        if (nativeWindow == IntPtr.Zero)
-        {
-            // 平台窗口还在创建 / 已经销毁：交换链存在但暂时取不到图像
-            return new GlesSwapchain(device, IntPtr.Zero, surface.Size);
+                "The GLES device requires a surface that provides IX11WindowSurface, IWlEglSurface, IAndroidWindowSurface, IOhosWindowSurface or IWin32WindowSurface.");
         }
 
         // 上下文与窗口表面必须使用同一个 EGL config（否则呈现时 eglMakeCurrent 报 EGL_BAD_MATCH）。
@@ -105,6 +111,13 @@ public sealed class GlesSwapchain : GpuSwapchain
                 "Create a separate device with GlesDevice.CreateForSurface(surface) for windows that need a different visual.");
         }
 
+        if (nativeWindow == IntPtr.Zero)
+        {
+            // 平台窗口还在创建 / 已经销毁（例如 Android SurfaceView 尚未 SurfaceCreated）：
+            // 保存 config 与 surface，在 AcquireNextTexture 时按需延迟绑定 ANativeWindow。
+            return new GlesSwapchain(device, surface, config, IntPtr.Zero, IntPtr.Zero, surface.Size);
+        }
+
         var eglSurface = egl.CreateWindowSurface(display, config, nativeWindow, new[] { EglConstants.EGL_NONE });
         if (eglSurface == IntPtr.Zero)
         {
@@ -112,7 +125,7 @@ public sealed class GlesSwapchain : GpuSwapchain
             if (error == EglConstants.EGL_CONTEXT_LOST) device.MarkLost();
             throw new GpuException($"eglCreateWindowSurface failed (0x{error:X4}).");
         }
-        return new GlesSwapchain(device, eglSurface, surface.Size);
+        return new GlesSwapchain(device, surface, config, nativeWindow, eglSurface, surface.Size);
     }
 
     static void EnsureSameDisplay(GlesDevice device, IntPtr display, string platform)
@@ -227,6 +240,7 @@ public sealed class GlesSwapchain : GpuSwapchain
 
     public override GpuTexture? AcquireNextTexture()
     {
+        SyncNativeWindowSurface();
         if (_size.IsEmpty || _eglSurface == IntPtr.Zero) return null;
         if (_texture is null || _texture.Width != _size.Width || _texture.Height != _size.Height)
         {
@@ -235,6 +249,42 @@ public sealed class GlesSwapchain : GpuSwapchain
                 GpuTextureFormat.Rgba8Unorm, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled, "AwAUI swapchain"));
         }
         return _texture;
+    }
+
+    void SyncNativeWindowSurface()
+    {
+        if (_device.Disposed || _config == IntPtr.Zero) return;
+        IntPtr current = ResolveNativeWindow(_surface);
+        if (current == _boundNativeWindow) return;
+
+        if (_eglSurface != IntPtr.Zero)
+        {
+            _device.Egl.DestroySurface(_eglDisplay, _eglSurface);
+            _eglSurface = IntPtr.Zero;
+        }
+        _boundNativeWindow = current;
+        _appliedSwapInterval = null;
+        if (current == IntPtr.Zero) return;
+
+        var created = _device.Egl.CreateWindowSurface(_eglDisplay, _config, current, new[] { EglConstants.EGL_NONE });
+        if (created == IntPtr.Zero)
+        {
+            int error = _device.Egl.GetError();
+            if (error == EglConstants.EGL_CONTEXT_LOST) _device.MarkLost();
+            _boundNativeWindow = IntPtr.Zero;
+            return;
+        }
+        _eglSurface = created;
+    }
+
+    static IntPtr ResolveNativeWindow(NativeSurface surface)
+    {
+        if (surface.GetFeature<IAndroidWindowSurface>() is { } android) return android.ANativeWindow;
+        if (surface.GetFeature<IOhosWindowSurface>() is { } ohos) return ohos.OhNativeWindow;
+        if (surface.GetFeature<IWlEglSurface>() is { } wayland) return wayland.WlEglWindow;
+        if (surface.GetFeature<IX11WindowSurface>() is { } x11) return x11.Window;
+        if (surface.GetFeature<IWin32WindowSurface>() is { } win32) return win32.Hwnd;
+        return IntPtr.Zero;
     }
 
     /// <summary>呈现前设置交换间隔（需要窗口表面 current；由命令列表在 blit 前调用）。</summary>

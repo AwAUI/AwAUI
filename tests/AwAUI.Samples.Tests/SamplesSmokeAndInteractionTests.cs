@@ -121,6 +121,7 @@ public class SamplesSmokeAndInteractionTests
     [InlineData("data")]
     [InlineData("ai")]
     [InlineData("tailwind")]
+    [InlineData("glass")]
     public void ShadcnGallery_every_page_renders_and_exposes_embedded_source(string pageId)
     {
         using var app = new SampleHarness(new ShadcnGalleryApp(pageId));

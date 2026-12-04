@@ -1,7 +1,9 @@
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using AwAUI.Graphics;
 
 namespace AwAUI.Render.Raster;
@@ -16,6 +18,10 @@ internal sealed class FilterExecutor
     readonly List<FilterImage> _images = new();
     readonly List<FilterPass> _passes = new();
     byte[]?[] _buffers = new byte[]?[8];
+    int[] _lastUse = new int[8];
+    readonly List<byte[]> _freeBuffers = new();
+    long _freeBufferBytes;
+    const long MaxPooledBytes = 16L << 20;
 
     /// <summary>
     /// 执行 <paramref name="filter"/>：输入图像是设备矩形 <paramref name="input"/>（与 <paramref name="limit"/> 求交），像素取自
@@ -24,10 +30,29 @@ internal sealed class FilterExecutor
     /// 不执行并返回 null。结果为空时也返回 null（<paramref name="resultRect"/> 为空）。
     /// </summary>
     public Bitmap? Run(Filter filter, in Matrix3x2 ctm, Bitmap source, PixelRect sourceRect, PixelRect input, PixelRect limit,
-        Action<string>? degraded, ref long work, long budget, out PixelRect resultRect)
+        Action<string>? degraded, ref long work, long budget, out PixelRect resultRect, PixelRect? outputDemand = null)
+    {
+        var buf = RunToRgbaBuffer(filter, ctm, source, sourceRect, input, limit, degraded, ref work, budget, out resultRect, outputDemand);
+        if (buf is null) return null;
+        try
+        {
+            return Store(buf, resultRect, source.Format);
+        }
+        finally
+        {
+            ReturnBuffer(buf);
+        }
+    }
+
+    /// <summary>
+    /// 与 <see cref="Run"/> 相同，但直接返回借自内部复用池的 8 位预乘 RGBA 缓冲（避免中间位图分配与像素格式往返拷贝）；
+    /// 返回非 null 时调用方负责调用 <see cref="ReturnBuffer"/> 归还。
+    /// </summary>
+    public byte[]? RunToRgbaBuffer(Filter filter, in Matrix3x2 ctm, Bitmap source, PixelRect sourceRect, PixelRect input, PixelRect limit,
+        Action<string>? degraded, ref long work, long budget, out PixelRect resultRect, PixelRect? outputDemand = null)
     {
         resultRect = default;
-        int last = FilterPlan.Build(filter, ctm, input.Intersect(limit), limit, _images, _passes, degraded);
+        int last = FilterPlan.Build(filter, ctm, input.Intersect(limit), limit, _images, _passes, degraded, outputDemand);
         long cost = PlanCost();
         if (work + cost > budget)
         {
@@ -36,36 +61,54 @@ internal sealed class FilterExecutor
         }
         work += cost;
         if (_buffers.Length < _images.Count) Array.Resize(ref _buffers, _images.Count);
+        if (_lastUse.Length < _images.Count) Array.Resize(ref _lastUse, _images.Count);
+        Array.Clear(_lastUse, 0, _images.Count);
         try
         {
             var src = _images[0].Rect;
             _buffers[0] = Load(source, sourceRect, src);
             // 每张中间图像最后一次被读取的步骤：之后立即归还
-            var lastUse = new int[_images.Count];
             for (int i = 0; i < _passes.Count; i++)
             {
                 var p = _passes[i];
-                lastUse[p.Input] = i;
-                if (p is DropShadowPass ds) lastUse[ds.Input2] = i;
+                _lastUse[p.Input] = i;
+                if (p is DropShadowPass ds) _lastUse[ds.Input2] = i;
             }
             for (int i = 0; i < _passes.Count; i++)
             {
                 var p = _passes[i];
                 var outRect = _images[p.Output].Rect;
-                var buffer = Rent(outRect);
+                var buffer = RentRaw(outRect, clear: false);
                 if (!outRect.IsEmpty) Execute(p, buffer, outRect);
                 _buffers[p.Output] = buffer;
-                if (lastUse[p.Input] == i && p.Input != last) Return(p.Input);
-                if (p is DropShadowPass ds && lastUse[ds.Input2] == i && ds.Input2 != last) Return(ds.Input2);
+                if (_lastUse[p.Input] == i && p.Input != last) Return(p.Input);
+                if (p is DropShadowPass ds && _lastUse[ds.Input2] == i && ds.Input2 != last) Return(ds.Input2);
             }
             resultRect = _images[last].Rect;
             if (resultRect.IsEmpty) return null;
-            return Store(_buffers[last]!, resultRect, source.Format);
+            var finalBuf = _buffers[last];
+            _buffers[last] = null; // 移交给调用方归还
+            return finalBuf;
         }
         finally
         {
             for (int i = 0; i < _images.Count; i++) Return(i);
         }
+    }
+
+    public void ReturnBuffer(byte[] buffer)
+    {
+        if (buffer is null) return;
+        if (buffer.Length > MaxPooledBytes) return;
+        while (_freeBuffers.Count >= 6 || _freeBufferBytes + buffer.Length > MaxPooledBytes)
+        {
+            if (_freeBuffers.Count == 0) break;
+            int idx = _freeBuffers.Count - 1;
+            _freeBufferBytes -= _freeBuffers[idx].Length;
+            _freeBuffers.RemoveAt(idx);
+        }
+        _freeBuffers.Add(buffer);
+        _freeBufferBytes += buffer.Length;
     }
 
     long Area(int image) => (long)_images[image].Rect.Width * _images[image].Rect.Height;
@@ -94,11 +137,29 @@ internal sealed class FilterExecutor
         return cost;
     }
 
-    byte[] Rent(PixelRect r)
+    byte[] RentRaw(PixelRect r, bool clear)
     {
-        long n = (long)Math.Max(0, r.Width) * Math.Max(0, r.Height) * 4;
-        var b = ArrayPool<byte>.Shared.Rent((int)Math.Max(4, n));
-        Array.Clear(b, 0, (int)n);
+        int n = Math.Max(4, Math.Max(0, r.Width) * Math.Max(0, r.Height) * 4);
+        int best = -1;
+        for (int i = 0; i < _freeBuffers.Count; i++)
+        {
+            int len = _freeBuffers[i].Length;
+            if (len >= n && (best < 0 || len < _freeBuffers[best].Length)) best = i;
+        }
+        byte[] b;
+        if (best >= 0)
+        {
+            b = _freeBuffers[best];
+            _freeBuffers.RemoveAt(best);
+            _freeBufferBytes -= b.Length;
+        }
+        else
+        {
+            // 按 4 KB 向上取整，避免尺寸微调时反复扩容
+            int alloc = (n + 4095) & ~4095;
+            b = new byte[alloc];
+        }
+        if (clear) Array.Clear(b, 0, n);
         return b;
     }
 
@@ -108,31 +169,62 @@ internal sealed class FilterExecutor
         var b = _buffers[index];
         if (b is null) return;
         _buffers[index] = null;
-        ArrayPool<byte>.Shared.Return(b);
+        ReturnBuffer(b);
     }
 
     /// <summary>把表面位图中 <paramref name="rect"/> 的像素复制为 RGBA 顺序（源之外为 0）。</summary>
     byte[] Load(Bitmap source, PixelRect sourceRect, PixelRect rect)
     {
-        var buf = Rent(rect);
-        bool bgra = source.Format == PixelFormat.Bgra8888;
         var overlap = rect.Intersect(sourceRect);
-        for (int y = overlap.Y; y < overlap.Bottom; y++)
+        bool fullCover = overlap.Equals(rect);
+        var buf = RentRaw(rect, clear: !fullCover);
+        if (overlap.IsEmpty) return buf;
+        bool bgra = source.Format == PixelFormat.Bgra8888;
+        int ox = overlap.X - sourceRect.X;
+        int dx = overlap.X - rect.X;
+        int width = overlap.Width;
+        int rectW = rect.Width;
+        int y0 = overlap.Y;
+        int rows = overlap.Height;
+
+        void CopyRows(int rStart, int rEnd)
         {
-            var row = source.GetRow(y - sourceRect.Y);
-            int so = (overlap.X - sourceRect.X) * 4;
-            int d = ((y - rect.Y) * rect.Width + (overlap.X - rect.X)) * 4;
-            for (int x = 0; x < overlap.Width; x++, so += 4, d += 4)
+            for (int r = rStart; r < rEnd; r++)
             {
-                if (bgra)
+                int y = y0 + r;
+                var srcRow = source.GetRow(y - sourceRect.Y);
+                var dstSpan = buf.AsSpan(((y - rect.Y) * rectW + dx) * 4, width * 4);
+                var srcSpan = srcRow.Slice(ox * 4, width * 4);
+                if (!bgra)
                 {
-                    buf[d] = row[so + 2]; buf[d + 1] = row[so + 1]; buf[d + 2] = row[so]; buf[d + 3] = row[so + 3];
+                    srcSpan.CopyTo(dstSpan);
                 }
                 else
                 {
-                    buf[d] = row[so]; buf[d + 1] = row[so + 1]; buf[d + 2] = row[so + 2]; buf[d + 3] = row[so + 3];
+                    var s32 = MemoryMarshal.Cast<byte, uint>(srcSpan);
+                    var d32 = MemoryMarshal.Cast<byte, uint>(dstSpan);
+                    for (int x = 0; x < width; x++)
+                    {
+                        uint v = s32[x];
+                        d32[x] = (v & 0xFF00FF00u) | ((v & 0x00FF0000u) >> 16) | ((v & 0x000000FFu) << 16);
+                    }
                 }
             }
+        }
+
+        if ((long)width * rows >= 65536 && rows >= 8)
+        {
+            int stripes = Math.Min(Environment.ProcessorCount, rows / 4);
+            Parallel.For(0, stripes, s =>
+            {
+                int a = s * rows / stripes;
+                int b = (s + 1) * rows / stripes;
+                CopyRows(a, b);
+            });
+        }
+        else
+        {
+            CopyRows(0, rows);
         }
         return buf;
     }
@@ -184,7 +276,6 @@ internal sealed class FilterExecutor
 
     Vector4[] _rowA = new Vector4[256];
     Vector4[] _rowB = new Vector4[256];
-    Vector4[] _acc = new Vector4[256];
 
     static Vector4[] Ensure(ref Vector4[] row, int n)
     {
@@ -245,38 +336,137 @@ internal sealed class FilterExecutor
 
     void ColorMatrix(byte[] src, PixelRect inRect, byte[] dst, PixelRect outRect, float[] m)
     {
-        var row = Ensure(ref _rowA, outRect.Width);
-        for (int y = outRect.Y; y < outRect.Bottom; y++)
+        float m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4];
+        float m5 = m[5], m6 = m[6], m7 = m[7], m8 = m[8], m9 = m[9];
+        float m10 = m[10], m11 = m[11], m12 = m[12], m13 = m[13], m14 = m[14];
+        float m15 = m[15], m16 = m[16], m17 = m[17], m18 = m[18], m19 = m[19];
+        int outW = outRect.Width, outH = outRect.Height;
+        int outX = outRect.X, outY = outRect.Y;
+        int inX = inRect.X, inY = inRect.Y, inW = inRect.Width, inH = inRect.Height;
+        int inRight = inRect.Right;
+
+        void ProcessRows(int rStart, int rEnd)
         {
-            LoadRow(src, inRect, y, outRect.X, outRect.Width, row);
-            int o = (y - outRect.Y) * outRect.Width * 4;
-            for (int x = 0; x < outRect.Width; x++, o += 4) Write(dst, o, ApplyMatrix(row[x], m));
+            for (int rowIdx = rStart; rowIdx < rEnd; rowIdx++)
+            {
+                int y = outY + rowIdx;
+                int o = rowIdx * outW * 4;
+                if ((uint)(y - inY) >= (uint)inH)
+                {
+                    float nr0 = Clamp01(m4), ng0 = Clamp01(m9), nb0 = Clamp01(m14), na0 = Clamp01(m19);
+                    byte br = ScalarKernels.ToByte(nr0 * na0), bg = ScalarKernels.ToByte(ng0 * na0),
+                         bb = ScalarKernels.ToByte(nb0 * na0), ba = ScalarKernels.ToByte(na0);
+                    for (int x = 0; x < outW; x++, o += 4)
+                    {
+                        dst[o] = br; dst[o + 1] = bg; dst[o + 2] = bb; dst[o + 3] = ba;
+                    }
+                    continue;
+                }
+                int srcRowBase = (y - inY) * inW * 4;
+                for (int x = 0; x < outW; x++, o += 4)
+                {
+                    int gx = outX + x;
+                    float r = 0, g = 0, b = 0, a = 0;
+                    if (gx >= inX && gx < inRight)
+                    {
+                        int so = srcRowBase + (gx - inX) * 4;
+                        byte ba = src[so + 3];
+                        if (ba != 0)
+                        {
+                            a = ba * K;
+                            float invA = 1f / ba;
+                            r = src[so] * invA;
+                            g = src[so + 1] * invA;
+                            b = src[so + 2] * invA;
+                        }
+                    }
+                    float nr = Clamp01(m0 * r + m1 * g + m2 * b + m3 * a + m4);
+                    float ng = Clamp01(m5 * r + m6 * g + m7 * b + m8 * a + m9);
+                    float nb = Clamp01(m10 * r + m11 * g + m12 * b + m13 * a + m14);
+                    float na = Clamp01(m15 * r + m16 * g + m17 * b + m18 * a + m19);
+                    dst[o] = ScalarKernels.ToByte(nr * na);
+                    dst[o + 1] = ScalarKernels.ToByte(ng * na);
+                    dst[o + 2] = ScalarKernels.ToByte(nb * na);
+                    dst[o + 3] = ScalarKernels.ToByte(na);
+                }
+            }
+        }
+
+        if ((long)outW * outH >= 32768 && outH >= 8)
+        {
+            int stripes = Math.Min(Environment.ProcessorCount, outH / 4);
+            Parallel.For(0, stripes, s => ProcessRows(s * outH / stripes, (s + 1) * outH / stripes));
+        }
+        else
+        {
+            ProcessRows(0, outH);
         }
     }
 
     void Downsample(byte[] src, PixelRect inRect, byte[] dst, PixelRect outRect, int k)
     {
-        float inv = 1f / (k * k);
-        int span = outRect.Width * k;
-        var row = Ensure(ref _rowA, span);
-        var acc = Ensure(ref _acc, outRect.Width);
-        for (int j = outRect.Y; j < outRect.Bottom; j++)
+        // 纯整数精确 k×k 方块平均：(∑ byte + ⌊k²/2⌋) / k² 与浮点 (∑(byte/255) / k²) 再 ToByte 逐位等价，零浮点往返
+        int outW = outRect.Width, outH = outRect.Height;
+        int outX = outRect.X, outY = outRect.Y;
+        int inX = inRect.X, inY = inRect.Y, inW = inRect.Width, inH = inRect.Height, inRight = inRect.Right;
+        int kk = k * k;
+        int half = kk >> 1;
+
+        void ProcessRows(int rStart, int rEnd)
         {
-            Array.Clear(acc, 0, outRect.Width);
-            // 与逐纹素求和的顺序相同：先按行（b），再按列（a）
-            for (int b = 0; b < k; b++)
+            for (int r = rStart; r < rEnd; r++)
             {
-                LoadRow(src, inRect, j * k + b, outRect.X * k, span, row);
-                for (int i = 0; i < outRect.Width; i++)
+                int j = outY + r;
+                int sy0 = j * k;
+                int sy1 = sy0 + k;
+                int cy0 = Math.Max(sy0, inY);
+                int cy1 = Math.Min(sy1, inY + inH);
+                int o = r * outW * 4;
+                if (cy1 <= cy0)
                 {
-                    var sum = acc[i];
-                    int baseX = i * k;
-                    for (int a = 0; a < k; a++) sum += row[baseX + a];
-                    acc[i] = sum;
+                    Array.Clear(dst, o, outW * 4);
+                    continue;
+                }
+                for (int i = 0; i < outW; i++, o += 4)
+                {
+                    int sx0 = (outX + i) * k;
+                    int cx0 = Math.Max(sx0, inX);
+                    int cx1 = Math.Min(sx0 + k, inRight);
+                    if (cx1 <= cx0)
+                    {
+                        dst[o] = 0; dst[o + 1] = 0; dst[o + 2] = 0; dst[o + 3] = 0;
+                        continue;
+                    }
+                    int sr = 0, sg = 0, sb = 0, sa = 0;
+                    int xOff = (cx0 - inX) * 4;
+                    int xLen = cx1 - cx0;
+                    for (int sy = cy0; sy < cy1; sy++)
+                    {
+                        int p = (sy - inY) * inW * 4 + xOff;
+                        for (int x = 0; x < xLen; x++, p += 4)
+                        {
+                            sr += src[p];
+                            sg += src[p + 1];
+                            sb += src[p + 2];
+                            sa += src[p + 3];
+                        }
+                    }
+                    dst[o] = (byte)((sr + half) / kk);
+                    dst[o + 1] = (byte)((sg + half) / kk);
+                    dst[o + 2] = (byte)((sb + half) / kk);
+                    dst[o + 3] = (byte)((sa + half) / kk);
                 }
             }
-            int o = (j - outRect.Y) * outRect.Width * 4;
-            for (int i = 0; i < outRect.Width; i++, o += 4) Write(dst, o, acc[i] * inv);
+        }
+
+        if ((long)outW * outH * kk >= 65536 && outH >= 4)
+        {
+            int stripes = Math.Min(Environment.ProcessorCount, outH);
+            Parallel.For(0, stripes, s => ProcessRows(s * outH / stripes, (s + 1) * outH / stripes));
+        }
+        else
+        {
+            ProcessRows(0, outH);
         }
     }
 
@@ -335,54 +525,75 @@ internal sealed class FilterExecutor
     void Upsample(byte[] src, PixelRect inRect, byte[] dst, PixelRect outRect, int k)
     {
         float invK = 1f / k;
-        // 输出行覆盖的输入列：[i0(left), i0(right) + 1]
-        int lo = (int)MathF.Floor((outRect.X + 0.5f) * invK - 0.5f);
-        int hi = (int)MathF.Floor((outRect.Right - 0.5f) * invK - 0.5f) + 1;
-        int n = hi - lo + 1;
-        var r0 = Ensure(ref _rowA, n);
-        var r1 = Ensure(ref _rowB, n);
-        int loaded0 = int.MinValue, loaded1 = int.MinValue;
-        for (int y = outRect.Y; y < outRect.Bottom; y++)
+        int outW = outRect.Width, outH = outRect.Height;
+        int outX = outRect.X, outY = outRect.Y;
+        int inX = inRect.X, inY = inRect.Y, inW = inRect.Width, inH = inRect.Height;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector4 SampleByte(byte[] buf, int x, int y, int rx, int ry, int rw, int rh)
         {
-            float v = (y + 0.5f) * invK - 0.5f;
-            float fy = MathF.Floor(v);
-            int j0 = (int)fy;
-            float ty = v - fy;
-            if (loaded0 != j0)
+            int lx = x - rx, ly = y - ry;
+            if ((uint)lx >= (uint)rw || (uint)ly >= (uint)rh) return Vector4.Zero;
+            int p = (ly * rw + lx) * 4;
+            return new Vector4(buf[p], buf[p + 1], buf[p + 2], buf[p + 3]);
+        }
+
+        void ProcessRows(int rStart, int rEnd)
+        {
+            for (int r = rStart; r < rEnd; r++)
             {
-                if (loaded1 == j0)
+                int y = outY + r;
+                float v = (y + 0.5f) * invK - 0.5f;
+                float fy = MathF.Floor(v);
+                int j0 = (int)fy;
+                float ty = v - fy;
+                int o = r * outW * 4;
+                bool yIn = (uint)(j0 - inY) < (uint)inH && (uint)(j0 + 1 - inY) < (uint)inH;
+                int row0 = (j0 - inY) * inW * 4;
+                int row1 = (j0 + 1 - inY) * inW * 4;
+                for (int x = 0; x < outW; x++, o += 4)
                 {
-                    (r0, r1) = (r1, r0);
-                    (_rowA, _rowB) = (_rowB, _rowA);
-                    loaded0 = j0;
-                    loaded1 = int.MinValue;
+                    float u = (outX + x + 0.5f) * invK - 0.5f;
+                    float fx = MathF.Floor(u);
+                    int i0 = (int)fx;
+                    float tx = u - fx;
+                    Vector4 c00, c10, c01, c11;
+                    int lx = i0 - inX;
+                    if (yIn && (uint)lx < (uint)(inW - 1))
+                    {
+                        int p0 = row0 + lx * 4;
+                        int p1 = row1 + lx * 4;
+                        c00 = new Vector4(src[p0], src[p0 + 1], src[p0 + 2], src[p0 + 3]);
+                        c10 = new Vector4(src[p0 + 4], src[p0 + 5], src[p0 + 6], src[p0 + 7]);
+                        c01 = new Vector4(src[p1], src[p1 + 1], src[p1 + 2], src[p1 + 3]);
+                        c11 = new Vector4(src[p1 + 4], src[p1 + 5], src[p1 + 6], src[p1 + 7]);
+                    }
+                    else
+                    {
+                        c00 = SampleByte(src, i0, j0, inX, inY, inW, inH);
+                        c10 = SampleByte(src, i0 + 1, j0, inX, inY, inW, inH);
+                        c01 = SampleByte(src, i0, j0 + 1, inX, inY, inW, inH);
+                        c11 = SampleByte(src, i0 + 1, j0 + 1, inX, inY, inW, inH);
+                    }
+                    var top = c00 + (c10 - c00) * tx;
+                    var bottom = c01 + (c11 - c01) * tx;
+                    var res = top + (bottom - top) * ty;
+                    dst[o] = (byte)(res.X + 0.5f);
+                    dst[o + 1] = (byte)(res.Y + 0.5f);
+                    dst[o + 2] = (byte)(res.Z + 0.5f);
+                    dst[o + 3] = (byte)(res.W + 0.5f);
                 }
-                else
-                {
-                    LoadRow(src, inRect, j0, lo, n, r0);
-                    loaded0 = j0;
-                }
             }
-            if (loaded1 != j0 + 1)
-            {
-                LoadRow(src, inRect, j0 + 1, lo, n, r1);
-                loaded1 = j0 + 1;
-            }
-            int o = (y - outRect.Y) * outRect.Width * 4;
-            for (int x = outRect.X; x < outRect.Right; x++, o += 4)
-            {
-                float u = (x + 0.5f) * invK - 0.5f;
-                float fx = MathF.Floor(u);
-                int i0 = (int)fx - lo;
-                float tx = u - fx;
-                var c00 = r0[i0];
-                var c10 = r0[i0 + 1];
-                var c01 = r1[i0];
-                var c11 = r1[i0 + 1];
-                var top = c00 + (c10 - c00) * tx;
-                var bottom = c01 + (c11 - c01) * tx;
-                Write(dst, o, top + (bottom - top) * ty);
-            }
+        }
+
+        if ((long)outW * outH >= 32768 && outH >= 8)
+        {
+            int stripes = Math.Min(Environment.ProcessorCount, outH / 4);
+            Parallel.For(0, stripes, s => ProcessRows(s * outH / stripes, (s + 1) * outH / stripes));
+        }
+        else
+        {
+            ProcessRows(0, outH);
         }
     }
 

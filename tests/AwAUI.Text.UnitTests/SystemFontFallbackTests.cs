@@ -193,4 +193,22 @@ public class SystemFontFallbackTests
         }
         Assert.Throws<FileNotFoundException>(() => FontFileData.Open(Path.Combine(TestFonts.FontsDir, "missing.ttf"), out _));
     }
+
+    [Fact]
+    public void System_fonts_expose_android_and_ios_directories_and_default_families()
+    {
+        var androidDirs = SystemFonts.GetDefaultDirectories(isAndroid: true, isIos: false, isMacOs: false, isWindows: false);
+        Assert.Contains("/system/fonts", androidDirs);
+        Assert.Equal("Roboto", DirectorySystemFontProvider.GetDefaultFamilyName(isAndroid: true, isIos: false, isMacOs: false, isWindows: false));
+
+        var iosDirs = SystemFonts.GetDefaultDirectories(isAndroid: false, isIos: true, isMacOs: false, isWindows: false);
+        Assert.Contains("/System/Library/Fonts", iosDirs);
+        Assert.Contains("/System/Library/Fonts/Core", iosDirs);
+        Assert.Equal("Helvetica", DirectorySystemFontProvider.GetDefaultFamilyName(isAndroid: false, isIos: true, isMacOs: false, isWindows: false));
+
+        var ohosDirs = SystemFonts.GetDefaultDirectories(isAndroid: false, isIos: false, isMacOs: false, isWindows: false, isHarmonyOs: true);
+        Assert.Contains("/system/fonts", ohosDirs);
+        Assert.Contains("/system/etc/fonts", ohosDirs);
+        Assert.Equal("HarmonyOS Sans", DirectorySystemFontProvider.GetDefaultFamilyName(isAndroid: false, isIos: false, isMacOs: false, isWindows: false, isHarmonyOs: true));
+    }
 }

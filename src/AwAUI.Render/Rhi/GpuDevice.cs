@@ -50,10 +50,16 @@ public abstract class GpuDevice : IDisposable
 /// <summary>设备能力与限制。</summary>
 public sealed class GpuCapabilities
 {
-    public GpuCapabilities(int maxTextureSize, bool supportsGpuTimestamps)
+    public GpuCapabilities(int maxTextureSize, bool supportsGpuTimestamps,
+        bool supportsFramebufferFetch = false,
+        bool supportsFusedFilterLayer = false,
+        bool supportsSpecializedPipelines = false)
     {
         MaxTextureSize = maxTextureSize;
         SupportsGpuTimestamps = supportsGpuTimestamps;
+        SupportsFramebufferFetch = supportsFramebufferFetch;
+        SupportsFusedFilterLayer = supportsFusedFilterLayer;
+        SupportsSpecializedPipelines = supportsSpecializedPipelines;
     }
 
     /// <summary>二维纹理的最大边长（像素）。</summary>
@@ -61,4 +67,13 @@ public sealed class GpuCapabilities
 
     /// <summary><see cref="GpuSubmission.GpuTime"/> 是否可用。</summary>
     public bool SupportsGpuTimestamps { get; }
+
+    /// <summary>是否支持片上帧缓冲直读（如 Apple Silicon Metal <c>[[color(0)]]</c>）：支持时读目标混合无需 <c>DstCopy</c>。</summary>
+    public bool SupportsFramebufferFetch { get; }
+
+    /// <summary>是否支持将滤镜尾部的 <c>Upsample</c> / <c>ColorMatrix</c> 融合进 <see cref="QuadShape.Layer"/> 合成，以及可分离降采样。</summary>
+    public bool SupportsFusedFilterLayer { get; }
+
+    /// <summary>是否支持特化管线（<see cref="GpuPipelineKind.QuadFast"/> / <see cref="GpuPipelineKind.QuadFilter"/>）。</summary>
+    public bool SupportsSpecializedPipelines { get; }
 }

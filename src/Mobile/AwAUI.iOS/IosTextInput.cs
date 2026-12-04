@@ -6,6 +6,7 @@ using CoreGraphics;
 using Foundation;
 using ObjCRuntime;
 using UIKit;
+using PlatformTextInputMode = AwAUI.Platform.TextInputMode;
 
 namespace AwAUI.iOS;
 
@@ -42,18 +43,20 @@ internal sealed class AwAUITextRange : UITextRange, INSCopying
 internal sealed class AwAUITextSelectionRect : UITextSelectionRect
 {
     readonly CGRect _rect;
+    readonly NSWritingDirection _writingDirection;
 
-    public AwAUITextSelectionRect(CGRect rect, bool containsStart, bool containsEnd)
+    public AwAUITextSelectionRect(CGRect rect, bool containsStart, bool containsEnd, NSWritingDirection writingDirection = NSWritingDirection.LeftToRight)
     {
         _rect = rect;
         ContainsStartValue = containsStart;
         ContainsEndValue = containsEnd;
+        _writingDirection = writingDirection;
     }
 
     bool ContainsStartValue { get; }
     bool ContainsEndValue { get; }
     public override CGRect Rect => _rect;
-    public override NSWritingDirection WritingDirection => NSWritingDirection.LeftToRight;
+    public override NSWritingDirection WritingDirection => _writingDirection;
     public override bool ContainsStart => ContainsStartValue;
     public override bool ContainsEnd => ContainsEndValue;
     public override bool IsVertical => false;
@@ -68,11 +71,14 @@ internal sealed partial class AwAUIView : IUITextInput
     static readonly IntPtr SelectionDidChangeSelector = Selector.GetHandle("selectionDidChange:");
     static readonly IntPtr TextWillChangeSelector = Selector.GetHandle("textWillChange:");
     static readonly IntPtr TextDidChangeSelector = Selector.GetHandle("textDidChange:");
+    static readonly UIView EmptyInputView = new(CGRect.Empty);
 
     readonly NSString _textInputContextIdentifier = new(Guid.NewGuid().ToString());
     UITextInputStringTokenizer? _tokenizer;
     NSObject? _inputDelegate;
     NSDictionary? _markedTextStyle;
+    UIEditMenuInteraction? _editMenuInteraction;
+    UITextInteraction? _textInteraction;
     int _platformEditDepth;
 
     [DllImport("/usr/lib/libobjc.dylib", EntryPoint = "objc_msgSend")]
@@ -175,15 +181,36 @@ internal sealed partial class AwAUIView : IUITextInput
     }
 
     [Export("keyboardType")]
-    public UIKeyboardType KeyboardType => TextClient?.Options.ContentType switch
+    public UIKeyboardType KeyboardType
     {
-        TextInputContentType.Number => UIKeyboardType.DecimalPad,
-        TextInputContentType.Email => UIKeyboardType.EmailAddress,
-        TextInputContentType.Url => UIKeyboardType.Url,
-        TextInputContentType.Search => UIKeyboardType.WebSearch,
-        TextInputContentType.Phone => UIKeyboardType.PhonePad,
-        _ => UIKeyboardType.Default,
-    };
+        get
+        {
+            var options = TextClient?.Options ?? default;
+            if (options.InputMode != PlatformTextInputMode.Default)
+            {
+                return options.InputMode switch
+                {
+                    PlatformTextInputMode.Decimal => UIKeyboardType.DecimalPad,
+                    PlatformTextInputMode.Numeric => UIKeyboardType.NumberPad,
+                    PlatformTextInputMode.Tel => UIKeyboardType.PhonePad,
+                    PlatformTextInputMode.Email => UIKeyboardType.EmailAddress,
+                    PlatformTextInputMode.Url => UIKeyboardType.Url,
+                    PlatformTextInputMode.Search => UIKeyboardType.WebSearch,
+                    _ => UIKeyboardType.Default,
+                };
+            }
+            return options.ContentType switch
+            {
+                TextInputContentType.Number => UIKeyboardType.DecimalPad,
+                TextInputContentType.OneTimeCode => UIKeyboardType.NumberPad,
+                TextInputContentType.Email => UIKeyboardType.EmailAddress,
+                TextInputContentType.Url => UIKeyboardType.Url,
+                TextInputContentType.Search => UIKeyboardType.WebSearch,
+                TextInputContentType.Phone => UIKeyboardType.PhonePad,
+                _ => UIKeyboardType.Default,
+            };
+        }
+    }
 
     [Export("keyboardAppearance")]
     public UIKeyboardAppearance KeyboardAppearance => UIKeyboardAppearance.Default;
@@ -221,6 +248,9 @@ internal sealed partial class AwAUIView : IUITextInput
     public NSString TextContentType => TextClient?.Options.ContentType switch
     {
         TextInputContentType.Password => UITextContentType.Password,
+        TextInputContentType.NewPassword => UITextContentType.NewPassword,
+        TextInputContentType.Username => UITextContentType.Username,
+        TextInputContentType.OneTimeCode => UITextContentType.OneTimeCode,
         TextInputContentType.Email => UITextContentType.EmailAddress,
         TextInputContentType.Url => UITextContentType.Url,
         TextInputContentType.Phone => UITextContentType.TelephoneNumber,
@@ -241,6 +271,177 @@ internal sealed partial class AwAUIView : IUITextInput
 
     public override UIEditingInteractionConfiguration EditingInteractionConfiguration => UIEditingInteractionConfiguration.Default;
     public override NSString TextInputContextIdentifier => _textInputContextIdentifier;
+
+    public override UIView InputView =>
+        TextClient is { Options: { IsReadOnly: true } or { InputMode: PlatformTextInputMode.None } }
+            ? EmptyInputView
+            : base.InputView!;
+
+    [Export("textInputView")]
+    public UIView TextInputView => this;
+
+    internal void InitializeTextInteractions()
+    {
+        _textInteraction = UITextInteraction.Create(UITextInteractionMode.Editable);
+        _textInteraction.TextInput = this;
+        AddInteraction(_textInteraction);
+
+        if (OperatingSystem.IsIOSVersionAtLeast(16))
+        {
+            _editMenuInteraction = new UIEditMenuInteraction(null);
+            AddInteraction(_editMenuInteraction);
+        }
+    }
+
+    public override bool CanPerform(Selector action, NSObject? withSender)
+    {
+        if (action is null) return false;
+        var client = TextClient;
+        if (client is not null)
+        {
+            switch (action.Name)
+            {
+                case "cut:":
+                    return MobileTextInputEditing.CanCut(client);
+                case "copy:":
+                    return MobileTextInputEditing.CanCopy(client);
+                case "paste:":
+                    return MobileTextInputEditing.CanPaste(client, UIPasteboard.General.HasStrings);
+                case "selectAll:":
+                    return MobileTextInputEditing.CanSelectAll(client);
+                case "select:":
+                    return client.Length > 0
+                        && !client.Options.IsPassword
+                        && client.Selection.Clamp(client.Length).IsEmpty;
+            }
+        }
+        return base.CanPerform(action, withSender);
+    }
+
+    [Export("cut:")]
+    public void PerformCut(NSObject? sender)
+    {
+        if (TextClient is not { } client) return;
+        string cutText = string.Empty;
+        PerformTextInputEdit(() => MobileTextInputEditing.TryCutSelection(client, out cutText));
+        if (cutText.Length > 0)
+            UIPasteboard.General.String = Clipboard.LimitLength(cutText);
+        DismissTextEditMenu();
+    }
+
+    [Export("copy:")]
+    public void PerformCopy(NSObject? sender)
+    {
+        if (TextClient is not { } client) return;
+        if (MobileTextInputEditing.TryCopySelection(client, out string text))
+            UIPasteboard.General.String = Clipboard.LimitLength(text);
+        DismissTextEditMenu();
+    }
+
+    [Export("paste:")]
+    public void PerformPaste(NSObject? sender)
+    {
+        if (TextClient is not { } client) return;
+        string? text = UIPasteboard.General.String;
+        if (string.IsNullOrEmpty(text)) return;
+        PerformTextInputEdit(() => MobileTextInputEditing.PasteText(client, text));
+        DismissTextEditMenu();
+    }
+
+    [Export("selectAll:")]
+    public void PerformSelectAll(NSObject? sender)
+    {
+        if (TextClient is not { } client) return;
+        PerformTextInputEdit(() => MobileTextInputEditing.SelectAll(client));
+        PresentTextEditMenu();
+    }
+
+    [Export("select:")]
+    public void PerformSelectWord(NSObject? sender)
+    {
+        if (TextClient is not { } client || client.Options.IsPassword || client.Length == 0) return;
+        PerformTextInputEdit(() =>
+        {
+            string doc = DocumentText(client);
+            var sel = client.Selection.Clamp(doc.Length);
+            var word = MobileTextInputEditing.WordRangeAt(doc, sel.Start);
+            if (!word.IsEmpty)
+                client.Selection = word;
+        });
+        PresentTextEditMenu();
+    }
+
+    internal void HandleTextLongPress(UILongPressGestureRecognizer recognizer)
+    {
+        if (recognizer.State != UIGestureRecognizerState.Began) return;
+        if (TextClient is not { } client) return;
+
+        var pt = recognizer.LocationInView(this);
+        if (client.Length > 0 && !client.Options.IsPassword)
+        {
+            var sel = client.Selection.Clamp(client.Length);
+            if (sel.IsEmpty)
+            {
+                int index = MobileTextInputEditing.CharacterIndexAtPoint(client, new Point((float)pt.X, (float)pt.Y));
+                string doc = DocumentText(client);
+                var word = MobileTextInputEditing.WordRangeAt(doc, index);
+                if (!word.IsEmpty)
+                    PerformTextInputEdit(() => client.Selection = word);
+            }
+        }
+
+        if (!IsFirstResponder)
+            BecomeFirstResponder();
+        PresentTextEditMenu(pt);
+    }
+
+    internal void PresentTextEditMenu(CGPoint? explicitPoint = null)
+    {
+        if (TextClient is not { } client) return;
+        bool anyAction = MobileTextInputEditing.CanCut(client)
+            || MobileTextInputEditing.CanCopy(client)
+            || MobileTextInputEditing.CanPaste(client, UIPasteboard.General.HasStrings)
+            || MobileTextInputEditing.CanSelectAll(client);
+        if (!anyAction)
+        {
+            DismissTextEditMenu();
+            return;
+        }
+
+        var sel = client.Selection.Clamp(client.Length);
+        var bounds = ToCGRect(sel.IsEmpty ? client.GetCaretRect() : client.GetTextBounds(sel));
+        var anchor = explicitPoint ?? (bounds.IsEmpty
+            ? new CGPoint(Bounds.GetMidX(), Bounds.GetMidY())
+            : new CGPoint(bounds.GetMidX(), bounds.Top));
+
+        if (OperatingSystem.IsIOSVersionAtLeast(16) && _editMenuInteraction is not null)
+        {
+            var config = UIEditMenuConfiguration.Create(null, anchor);
+            _editMenuInteraction.PresentEditMenu(config);
+        }
+        else
+        {
+#pragma warning disable CA1422 // iOS 15 回退使用 UIMenuController
+            var targetRect = bounds.IsEmpty ? new CGRect(anchor.X, anchor.Y, 1, 1) : bounds;
+            var menu = UIMenuController.SharedMenuController;
+            menu.ShowMenu(this, targetRect);
+#pragma warning restore CA1422
+        }
+    }
+
+    internal void DismissTextEditMenu()
+    {
+        if (OperatingSystem.IsIOSVersionAtLeast(16) && _editMenuInteraction is not null)
+        {
+            _editMenuInteraction.DismissMenu();
+        }
+        else
+        {
+#pragma warning disable CA1422 // iOS 15 回退使用 UIMenuController
+            UIMenuController.SharedMenuController.HideMenu(this);
+#pragma warning restore CA1422
+        }
+    }
 
     // UITextInput：文本查询与替换。
     public string TextInRange(UITextRange range)
@@ -370,8 +571,14 @@ internal sealed partial class AwAUIView : IUITextInput
         return new AwAUITextRange(start, position);
     }
 
-    public NSWritingDirection GetBaseWritingDirection(UITextPosition forPosition, UITextStorageDirection direction) =>
-        NSWritingDirection.LeftToRight;
+    public NSWritingDirection GetBaseWritingDirection(UITextPosition forPosition, UITextStorageDirection direction)
+    {
+        if (TextClient is not { } client) return NSWritingDirection.LeftToRight;
+        string doc = DocumentText(client);
+        return MobileAccessibilityMapping.IsRightToLeftAt(doc, PositionIndex(forPosition))
+            ? NSWritingDirection.RightToLeft
+            : NSWritingDirection.LeftToRight;
+    }
 
     public void SetBaseWritingDirectionforRange(NSWritingDirection writingDirection, UITextRange range)
     {
@@ -423,12 +630,45 @@ internal sealed partial class AwAUIView : IUITextInput
     {
         if (TextClient is not { } client) return Array.Empty<UITextSelectionRect>();
         var r = RangeIndex(range, client.Length);
-        var rect = ToCGRect(client.GetTextBounds(r));
-        if (rect.IsEmpty) return Array.Empty<UITextSelectionRect>();
-        return new UITextSelectionRect[]
+        if (r.IsEmpty)
         {
-            new AwAUITextSelectionRect(rect, containsStart: true, containsEnd: true),
-        };
+            var caret = ToCGRect(client.GetTextBounds(r));
+            if (caret.IsEmpty) return Array.Empty<UITextSelectionRect>();
+            return new UITextSelectionRect[] { new AwAUITextSelectionRect(caret, containsStart: true, containsEnd: true) };
+        }
+
+        string selectedText = client.GetText(r);
+        if (selectedText.IndexOf('\n') < 0)
+        {
+            var rect = ToCGRect(client.GetTextBounds(r));
+            if (rect.IsEmpty) return Array.Empty<UITextSelectionRect>();
+            var dir = MobileAccessibilityMapping.IsRightToLeftAt(selectedText, 0)
+                ? NSWritingDirection.RightToLeft
+                : NSWritingDirection.LeftToRight;
+            return new UITextSelectionRect[] { new AwAUITextSelectionRect(rect, containsStart: true, containsEnd: true, dir) };
+        }
+
+        var rects = new System.Collections.Generic.List<UITextSelectionRect>();
+        int segStart = 0;
+        while (segStart <= selectedText.Length)
+        {
+            int nl = selectedText.IndexOf('\n', segStart);
+            int segEnd = nl >= 0 ? nl : selectedText.Length;
+            var segRange = new TextInputRange(r.Start + segStart, r.Start + segEnd);
+            var segRect = ToCGRect(client.GetTextBounds(segRange));
+            if (!segRect.IsEmpty)
+            {
+                bool isFirst = rects.Count == 0;
+                bool isLast = nl < 0;
+                var dir = MobileAccessibilityMapping.IsRightToLeftAt(selectedText, segStart)
+                    ? NSWritingDirection.RightToLeft
+                    : NSWritingDirection.LeftToRight;
+                rects.Add(new AwAUITextSelectionRect(segRect, containsStart: isFirst, containsEnd: isLast, dir));
+            }
+            if (nl < 0) break;
+            segStart = nl + 1;
+        }
+        return rects.ToArray();
     }
 
     [Export("shouldChangeTextInRange:replacementText:")]
@@ -442,5 +682,9 @@ internal sealed partial class IosTextInput
         if (_view is AwAUIView view) view.NotifyTextInputClientStateChanged();
     }
 
-    public override void ResetComposition() => _view.ReloadInputViews();
+    public override void ResetComposition()
+    {
+        if (_view is AwAUIView view) view.DismissTextEditMenu();
+        _view.ReloadInputViews();
+    }
 }

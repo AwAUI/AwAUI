@@ -50,6 +50,9 @@
   <Folder Name="/src/MacOS/">
     <Project Path="src/MacOS/AwAUI.MacOS/AwAUI.MacOS.csproj" />
   </Folder>
+  <Folder Name="/src/Mobile/">
+    <Project Path="src/Mobile/AwAUI.HarmonyOS/AwAUI.HarmonyOS.csproj" />
+  </Folder>
   <Folder Name="/src/Markup/">
     <Project Path="src/Markup/AwAUI.Markup.Compiler/AwAUI.Markup.Compiler.csproj" />
     <Project Path="src/Markup/AwAUI.Markup.Generator/AwAUI.Markup.Generator.csproj" />

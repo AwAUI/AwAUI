@@ -1,0 +1,172 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AwAUI.Platform;
+
+namespace AwAUI.HarmonyOS.Interop;
+
+/// <summary>
+/// NativeAOT C ABI 宿主注册表与导出函数：
+/// 允许鸿蒙 ArkTS / C++ NAPI 壳层（<c>awaui_ohos_napi.cpp</c>）直接通过纯 C 函数指针
+/// 将 <c>XComponent</c> 表面、触摸/键鼠、VSync、IME、安全区、生命周期与返回事件推送到 C# 引擎。
+/// </summary>
+public static class OhosNativeHost
+{
+    static readonly object s_gate = new();
+    static OhosPlatform? s_platform;
+
+    /// <summary>绑定当前进程活跃的 <see cref="OhosPlatform"/> 实例。</summary>
+    public static void Attach(OhosPlatform platform)
+    {
+        if (platform is null) throw new ArgumentNullException(nameof(platform));
+        lock (s_gate) s_platform = platform;
+    }
+
+    /// <summary>解绑当前活跃平台实例。</summary>
+    public static void Detach(OhosPlatform platform)
+    {
+        lock (s_gate)
+        {
+            if (ReferenceEquals(s_platform, platform)) s_platform = null;
+        }
+    }
+
+    internal static OhosPlatform? CurrentPlatform
+    {
+        get { lock (s_gate) return s_platform; }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_surface_created", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void SurfaceCreated(IntPtr ohNativeWindow, int pixelWidth, int pixelHeight, double density) =>
+        CurrentPlatform?.CurrentWindow?.NotifySurfaceCreated(ohNativeWindow, pixelWidth, pixelHeight, density);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_surface_changed", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void SurfaceChanged(int pixelWidth, int pixelHeight, double density) =>
+        CurrentPlatform?.CurrentWindow?.NotifySurfaceChanged(pixelWidth, pixelHeight, density);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_surface_destroyed", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void SurfaceDestroyed() =>
+        CurrentPlatform?.CurrentWindow?.NotifySurfaceDestroyed();
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_vsync", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void VSync(long timestampNanoseconds) =>
+        CurrentPlatform?.CurrentWindow?.NotifyVSync(timestampNanoseconds);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_drain_dispatcher", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static int DrainDispatcher() =>
+        CurrentPlatform?.DrainDispatcher() ?? 0;
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_touch", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void Touch(
+        int type,
+        int tool,
+        long pointerId,
+        float physicalX,
+        float physicalY,
+        float pressure,
+        long timestampNanoseconds,
+        byte isPredicted) =>
+        CurrentPlatform?.CurrentWindow?.NotifyTouch(
+            (OhosTouchEventType)type,
+            (OhosTouchSourceTool)tool,
+            pointerId,
+            physicalX,
+            physicalY,
+            pressure,
+            timestampNanoseconds,
+            isPredicted != 0);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_mouse", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void Mouse(
+        int action,
+        int changedButton,
+        int pressedButtons,
+        float physicalX,
+        float physicalY,
+        int modifiers,
+        long timestampNanoseconds) =>
+        CurrentPlatform?.CurrentWindow?.NotifyMouse(
+            (OhosMouseEventAction)action,
+            (OhosMouseEventButton)changedButton,
+            (OhosMouseEventButton)pressedButtons,
+            physicalX,
+            physicalY,
+            (OhosKeyModifierFlags)modifiers,
+            timestampNanoseconds);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_wheel", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void Wheel(
+        float physicalX,
+        float physicalY,
+        float deltaX,
+        float deltaY,
+        byte precise,
+        int phase,
+        int momentumPhase,
+        int pressedButtons,
+        int modifiers,
+        long timestampNanoseconds) =>
+        CurrentPlatform?.CurrentWindow?.NotifyWheel(
+            physicalX,
+            physicalY,
+            deltaX,
+            deltaY,
+            precise != 0,
+            (ScrollPhase)phase,
+            (ScrollPhase)momentumPhase,
+            (OhosMouseEventButton)pressedButtons,
+            (OhosKeyModifierFlags)modifiers,
+            timestampNanoseconds);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_key", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte Key(
+        int action,
+        int keyCode,
+        int modifiers,
+        byte isRepeat,
+        long timestampNanoseconds) =>
+        (CurrentPlatform?.CurrentWindow?.NotifyKey(
+            (OhosKeyAction)action,
+            keyCode,
+            (OhosKeyModifierFlags)modifiers,
+            isRepeat != 0,
+            timestampNanoseconds) ?? false) ? (byte)1 : (byte)0;
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_safe_area", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void SafeArea(double leftPx, double topPx, double rightPx, double bottomPx, double keyboardHeightPx) =>
+        CurrentPlatform?.CurrentWindow?.NotifySafeAreaChanged(leftPx, topPx, rightPx, bottomPx, keyboardHeightPx);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_lifecycle", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void Lifecycle(int state) =>
+        CurrentPlatform?.CurrentWindow?.NotifyLifecycle((AppLifecycle)state);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_memory_pressure", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void MemoryPressure(int level) =>
+        CurrentPlatform?.CurrentWindow?.NotifyMemoryPressure((OhosMemoryLevel)level);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_back_pressed", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte BackPressed() =>
+        (CurrentPlatform?.HandleBackPressed() ?? false) ? (byte)1 : (byte)0;
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_commit", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte ImeCommit(IntPtr utf8Ptr, int byteLength, int newCursorPosition)
+    {
+        var ime = CurrentPlatform?.CurrentWindow?.OhosTextInput;
+        if (ime is null || utf8Ptr == IntPtr.Zero || byteLength < 0) return 0;
+        string text = Marshal.PtrToStringUTF8(utf8Ptr, byteLength);
+        return ime.CommitText(text, newCursorPosition) ? (byte)1 : (byte)0;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_composing", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte ImeComposing(IntPtr utf8Ptr, int byteLength, int newCursorPosition)
+    {
+        var ime = CurrentPlatform?.CurrentWindow?.OhosTextInput;
+        if (ime is null || utf8Ptr == IntPtr.Zero || byteLength < 0) return 0;
+        string text = Marshal.PtrToStringUTF8(utf8Ptr, byteLength);
+        return ime.SetComposingText(text, newCursorPosition) ? (byte)1 : (byte)0;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_delete_backward", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte ImeDeleteBackward() =>
+        (CurrentPlatform?.CurrentWindow?.OhosTextInput.DeleteBackward() ?? false) ? (byte)1 : (byte)0;
+}

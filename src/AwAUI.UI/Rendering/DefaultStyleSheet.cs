@@ -28,7 +28,7 @@ public static class DefaultStyleSheet
           display: block;
           height: 100%;
           font-family: sans-serif;
-          font-size: 14px;
+          font-size: 0.875rem;
           color: #1f2328;
           background-color: #ffffff;
         }

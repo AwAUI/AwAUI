@@ -209,4 +209,100 @@ public static class IosInputMapping
             isPredicted: isPredicted);
         return true;
     }
+
+    // UIGestureRecognizerState
+    public const int GestureStatePossible = 0;
+    public const int GestureStateBegan = 1;
+    public const int GestureStateChanged = 2;
+    public const int GestureStateEnded = 3;
+    public const int GestureStateCancelled = 4;
+    public const int GestureStateFailed = 5;
+
+    /// <summary>把 <c>UIHoverGestureRecognizer</c> 状态与位置映射为鼠标 Enter/Move/Leave 事件。</summary>
+    public static bool TryCreateHoverEvent(
+        int gestureState,
+        double x,
+        double y,
+        long modifierFlags,
+        double timestampSeconds,
+        out RawPointerEvent pointerEvent)
+    {
+        RawPointerEventType eventType;
+        switch (gestureState)
+        {
+            case GestureStateBegan:
+                eventType = RawPointerEventType.Enter;
+                break;
+            case GestureStateChanged:
+                eventType = RawPointerEventType.Move;
+                break;
+            case GestureStateEnded:
+            case GestureStateCancelled:
+                eventType = RawPointerEventType.Leave;
+                break;
+            default:
+                pointerEvent = default;
+                return false;
+        }
+
+        var ts = TimeSpan.FromSeconds(double.IsNaN(timestampSeconds) || timestampSeconds < 0 ? 0 : timestampSeconds);
+        pointerEvent = new RawPointerEvent(
+            eventType,
+            PointerType.Mouse,
+            pointerId: 0,
+            new Point((float)x, (float)y),
+            PointerButtons.None,
+            PointerButtons.None,
+            MapModifiers(modifierFlags),
+            ts,
+            pressure: 0f);
+        return true;
+    }
+
+    /// <summary>把触控板滚动手势（<c>UIPanGestureRecognizer</c>）映射为精确滚轮事件。</summary>
+    public static bool TryCreateTrackpadScrollEvent(
+        int gestureState,
+        double x,
+        double y,
+        double deltaX,
+        double deltaY,
+        long modifierFlags,
+        double timestampSeconds,
+        out RawPointerEvent pointerEvent)
+    {
+        ScrollPhase phase;
+        switch (gestureState)
+        {
+            case GestureStateBegan:
+                phase = ScrollPhase.Began;
+                break;
+            case GestureStateChanged:
+                phase = ScrollPhase.Changed;
+                break;
+            case GestureStateEnded:
+                phase = ScrollPhase.Ended;
+                break;
+            case GestureStateCancelled:
+                phase = ScrollPhase.Cancelled;
+                break;
+            default:
+                pointerEvent = default;
+                return false;
+        }
+
+        var ts = TimeSpan.FromSeconds(double.IsNaN(timestampSeconds) || timestampSeconds < 0 ? 0 : timestampSeconds);
+        pointerEvent = RawPointerEvent.CreateWheel(
+            new Point((float)x, (float)y),
+            (float)Sanitize(deltaX),
+            (float)Sanitize(deltaY),
+            WheelDeltaMode.Pixel,
+            precise: true,
+            phase,
+            ScrollPhase.None,
+            PointerButtons.None,
+            MapModifiers(modifierFlags),
+            ts,
+            PointerType.Mouse);
+        return true;
+    }
 }

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>24</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <ApplicationId>com.awaui.mobilebench</ApplicationId>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+    <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/MobileBenchApp.cs" Link="Shared/MobileBenchApp.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/Mobile/AwAUI.Android/AwAUI.Android.csproj" />
+    <ProjectReference Include="../../../src/AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="../../../src/AwAUI.Render/AwAUI.Render.csproj" />
+    <ProjectReference Include="../../../src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" />
+    <ProjectReference Include="../../../src/AwAUI.Text/AwAUI.Text.csproj" />
+  </ItemGroup>
+</Project>

@@ -33,6 +33,7 @@ public sealed partial class StyleEngine
     const int LevelUserAgent = 0, LevelPresentationalHint = 1, LevelAuthor = 2, LevelInline = 3, LevelAuthorImportant = 5, LevelInlineImportant = 6,
         LevelUserAgentImportant = 7, LevelDevTools = 9, LevelDevToolsImportant = 10;
     internal const int LevelAnimation = 4, LevelTransition = 8;
+    static readonly FontSizeValue s_mediumFontSize = new(FontSizeValue.SizeKind.Absolute, 1.0, null);
 
     readonly List<CascadeStyleSheet> _sheets = new();
     readonly List<MediaGate> _gates = new();
@@ -933,6 +934,8 @@ public sealed partial class StyleEngine
         CustomPropertyMap? customMap = _vars.NeedsMap && !_vars.MapDependsOnFont ? BuildCustomMap(record) : null;
 
         // font-size 先于其他属性（em 的基准），line-height 其次（lh 的基准）
+        if (isRoot && Environment.DefaultFontSize != 16.0)
+            b.Apply(CssPropertyId.FontSize, s_mediumFontSize, _computer);
         ApplySlot(CssPropertyId.FontSize, ref _slots[(int)CssPropertyId.FontSize], parent);
         if (_early is { FontSize: { } animatedFontSize }) Animation.AnimationDispatch.SetValue(b, CssPropertyId.FontSize, animatedFontSize);
         c.FontSize = b.Font.FontSize;
@@ -1132,7 +1135,10 @@ public sealed partial class StyleEngine
             switch (wide.Keyword)
             {
                 case CssWideKeyword.Initial:
-                    b.CopyFrom(id, ComputedStyle.Initial);
+                    if (id == CssPropertyId.FontSize && Environment.DefaultFontSize != 16.0)
+                        b.Apply(id, s_mediumFontSize, _computer);
+                    else
+                        b.CopyFrom(id, ComputedStyle.Initial);
                     return;
                 case CssWideKeyword.Inherit:
                     b.CopyFrom(id, parent);
@@ -1140,7 +1146,10 @@ public sealed partial class StyleEngine
                     if (!CssProperties.Get(id).Inherited) _inheritsNonInherited = true;
                     return;
                 default:
-                    b.CopyFrom(id, CssProperties.Get(id).Inherited ? parent : ComputedStyle.Initial);
+                    if (id == CssPropertyId.FontSize && _computer.Parent is null && Environment.DefaultFontSize != 16.0)
+                        b.Apply(id, s_mediumFontSize, _computer);
+                    else
+                        b.CopyFrom(id, CssProperties.Get(id).Inherited ? parent : ComputedStyle.Initial);
                     return;
             }
         }

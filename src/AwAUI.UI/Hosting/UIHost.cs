@@ -197,6 +197,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     readonly RenderBackend _backend;
     bool? _partialRaster;
+    bool _hasExplicitRootFontScale;
 
     /// <summary>每帧光栅化前清屏的颜色（根元素背景会覆盖它）。</summary>
     public Color ClearColor { get; set; } = Color.White;
@@ -236,6 +237,18 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     /// <summary>叠加层内容变化：下一帧重新合成并呈现。</summary>
     internal void OnOverlayChanged() => RequestFrame();
+
+    /// <summary>当前根字体缩放倍数（<c>rem</c> 基准倍数，默认 1.0）。</summary>
+    public double RootFontScale => Pipeline.RootFontScale;
+
+    /// <summary>
+    /// 设置根字体缩放倍数（design/24 §1，供 iOS Dynamic Type / Android <c>fontScale</c> 或应用无障碍缩放使用）。
+    /// </summary>
+    public void SetRootFontScale(double scale)
+    {
+        _hasExplicitRootFontScale = true;
+        if (!_disposed && Pipeline.SetRootFontScale(scale)) RequestFrame();
+    }
 
     /// <summary>每帧结束（光栅化之后）触发。</summary>
     public event Action<UIHost>? FrameCompleted;
@@ -574,6 +587,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     void IWindowLifecycleEvents.OnSafeAreaChanged(Thickness insets)
     {
         Pipeline.SetSafeArea(insets);
+        if (insets.Bottom > 0 && Root.Input.TextInputTarget is { IsAttached: true } activeInput)
+            Root.Input.Scrolling?.RevealFocused(activeInput);
         SafeAreaChanged?.Invoke(insets);
         RequestFrame();
     }
@@ -598,12 +613,14 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     // ------------------------------------------------------------ 平台设置（design/04「平台偏好」）
 
-    /// <summary>把平台设置同步到媒体查询与 CSS：<c>forced-colors</c> / <c>prefers-contrast</c> 与系统强调色。</summary>
+    /// <summary>把平台设置同步到媒体查询与 CSS：<c>forced-colors</c> / <c>prefers-contrast</c>、系统强调色与根字体缩放。</summary>
     void ApplyPlatformSettings(PlatformSettings settings)
     {
         Pipeline.SetForcedColors(settings.HighContrast);
         Pipeline.SetPointerCapabilities(settings.PrimaryPointerCapability, settings.AnyPointerCapability);
         ApplyAccentColor(settings.AccentColor);
+        if (!_hasExplicitRootFontScale)
+            Pipeline.SetRootFontScale(settings.FontScale);
     }
 
     /// <summary>

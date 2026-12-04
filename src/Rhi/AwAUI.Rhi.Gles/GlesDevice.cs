@@ -178,7 +178,7 @@ public sealed unsafe class GlesDevice : GpuDevice
 
     /// <summary>
     /// 按表面的能力选择原生显示创建设备：Wayland → <c>wl_display</c>，X11 → <c>Display*</c>，
-    /// Android / Win32（ANGLE）→ <c>EGL_DEFAULT_DISPLAY</c>。
+    /// Android / HarmonyOS / Win32（ANGLE）→ <c>EGL_DEFAULT_DISPLAY</c>。
     /// </summary>
     public static GlesDevice CreateForSurface(NativeSurface surface)
     {
@@ -188,10 +188,12 @@ public sealed unsafe class GlesDevice : GpuDevice
         if (surface.GetFeature<IX11WindowSurface>() is { } x11)
             // 用与 GlesSwapchain 相同的属性选择配置（带 VisualID 时只按视觉约束）
             return CreateCore(x11.Display, GlesDisplayKind.X11, EglConfigAttributes.BuildWindow(x11.VisualId, x11.VisualId == IntPtr.Zero));
-        if (surface.GetFeature<IAndroidWindowSurface>() is not null || surface.GetFeature<IWin32WindowSurface>() is not null)
+        if (surface.GetFeature<IAndroidWindowSurface>() is not null
+            || surface.GetFeature<IOhosWindowSurface>() is not null
+            || surface.GetFeature<IWin32WindowSurface>() is not null)
             return CreateCore(IntPtr.Zero, GlesDisplayKind.Default, EglConfigAttributes.BuildWindow(IntPtr.Zero, alpha: true));
         throw new NotSupportedException(
-            "The GLES device needs a surface that provides IWlEglSurface, IX11WindowSurface, IAndroidWindowSurface or IWin32WindowSurface.");
+            "The GLES device needs a surface that provides IWlEglSurface, IX11WindowSurface, IAndroidWindowSurface, IOhosWindowSurface or IWin32WindowSurface.");
     }
 
     /// <summary>尝试创建设备；不支持时返回 null。</summary>

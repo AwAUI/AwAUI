@@ -29,9 +29,13 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     readonly AndroidFrameClock _frameClock;
     readonly AndroidTextInput _textInput;
     readonly AndroidAccessibilityBridge _accessibility;
+    readonly AndroidDragSource _dragSource;
+    readonly AndroidDragDropListener _dragListener;
+    readonly AndroidTextContextMenuController _textMenu;
     Size _clientSize;
     double _renderScale;
     Thickness _safeAreaInsets;
+    WindowState _windowState = WindowState.Normal;
     bool _isActive = true;
     bool _disposed;
 
@@ -51,9 +55,17 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         _textInput = new AndroidTextInput(this);
         _accessibility = new AndroidAccessibilityBridge();
         _view = new AwAUISurfaceView(activity, this);
+        _accessibility.AttachHost(_view);
+        _dragSource = new AndroidDragSource(this);
+        _dragListener = new AndroidDragDropListener(this, activity, _dragSource);
+        _view.SetOnDragListener(_dragListener);
+        _textMenu = new AndroidTextContextMenuController(this, _view);
 
         _platform.Appearance.PrefersDarkChanged += v => PrefersDarkChanged?.Invoke(v);
         _platform.ReducedMotion.PrefersReducedMotionChanged += v => PrefersReducedMotionChanged?.Invoke(v);
+
+        if (options.State == WindowState.FullScreen)
+            SetWindowState(WindowState.FullScreen);
     }
 
     public SurfaceView View => _view;
@@ -63,8 +75,11 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     public override TextInputMethod? TextInput => _textInput;
     public override Clipboard? Clipboard => _platform.Clipboard;
     public override Screens? Screens => _platform.Screens;
+    public override StorageProvider? StorageProvider => _platform.StorageProvider;
+    public override Launcher? Launcher => _platform.Launcher;
     public override AccessibilityBridge? Accessibility => _accessibility;
     public override Thickness SafeAreaInsets => _safeAreaInsets;
+    public override WindowState WindowState => _windowState;
     public override bool IsActive => _isActive;
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Overlay;
 
@@ -78,6 +93,12 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     {
         if (typeof(T) == typeof(IAppearancePreference)) return this as T;
         if (typeof(T) == typeof(IReducedMotionPreference)) return this as T;
+        if (typeof(T) == typeof(IBackButtonService)) return _platform.BackButtonService as T;
+        if (typeof(T) == typeof(IHapticsService)) return _platform.HapticsService as T;
+        if (typeof(T) == typeof(IShareService)) return _platform.ShareService as T;
+        if (typeof(T) == typeof(IAppActivationService)) return _platform.ActivationService as T;
+        if (typeof(T) == typeof(ISystemBarsService)) return _platform.SystemBarsService as T;
+        if (typeof(T) == typeof(DragSource)) return _dragSource as T;
         return base.GetFeature<T>();
     }
 
@@ -85,6 +106,9 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     {
         _activity.SetContentView(_view);
         _view.RequestFocus();
+        _platform.SystemBarsService.Apply();
+        if (_windowState == WindowState.FullScreen)
+            ApplyWindowState(_windowState);
     }
 
     public override void Close()
@@ -93,12 +117,90 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         _disposed = true;
         _frameClock.Cancel();
         Events?.OnClosed();
+        _textMenu.Dispose();
+        _view.SetOnDragListener(null);
+        _dragListener.Dispose();
         _surface.Dispose();
         _frameClock.Dispose();
         _view.Dispose();
     }
 
     public override void SetTitle(string title) => _activity.Title = title;
+
+    public override void SetWindowState(WindowState state)
+    {
+        WindowState target = state == WindowState.FullScreen ? WindowState.FullScreen : WindowState.Normal;
+        if (target == _windowState) return;
+        _windowState = target;
+        ApplyWindowState(target);
+        (Events as IWindowStateEvents)?.OnWindowStateChanged(_windowState);
+    }
+
+    void ApplyWindowState(WindowState state)
+    {
+        var window = _activity.Window;
+        var decor = window?.DecorView;
+        if (window is null || decor is null) return;
+        if (OperatingSystem.IsAndroidVersionAtLeast(30))
+        {
+            var controller = window.InsetsController;
+            if (controller is null) return;
+            if (state == WindowState.FullScreen)
+            {
+                controller.SystemBarsBehavior = (int)WindowInsetsControllerBehavior.ShowTransientBarsBySwipe;
+                controller.Hide(WindowInsets.Type.SystemBars());
+            }
+            else
+            {
+                controller.Show(WindowInsets.Type.SystemBars());
+            }
+        }
+        else
+        {
+#pragma warning disable CA1422 // API < 30 沉浸式全屏回退
+            if (state == WindowState.FullScreen)
+            {
+                decor.SystemUiFlags = SystemUiFlags.ImmersiveSticky
+                    | SystemUiFlags.LayoutStable
+                    | SystemUiFlags.LayoutHideNavigation
+                    | SystemUiFlags.LayoutFullscreen
+                    | SystemUiFlags.HideNavigation
+                    | SystemUiFlags.Fullscreen;
+            }
+            else
+            {
+                decor.SystemUiFlags = SystemUiFlags.LayoutStable
+                    | SystemUiFlags.LayoutHideNavigation
+                    | SystemUiFlags.LayoutFullscreen;
+            }
+#pragma warning restore CA1422
+        }
+    }
+
+    /// <summary>
+    /// 设置 Android 10+（API 29+）系统边缘手势排除区域（逻辑像素），避免边缘拖动控件与系统返回手势冲突。
+    /// </summary>
+    public void SetSystemGestureExclusionRects(System.Collections.Generic.IReadOnlyList<Rect> rects)
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(29)) return;
+        if (rects is null || rects.Count == 0)
+        {
+            _view.SystemGestureExclusionRects = new System.Collections.Generic.List<global::Android.Graphics.Rect>();
+            return;
+        }
+        double scale = _renderScale;
+        var native = new System.Collections.Generic.List<global::Android.Graphics.Rect>(rects.Count);
+        for (int i = 0; i < rects.Count; i++)
+        {
+            var r = rects[i];
+            native.Add(new global::Android.Graphics.Rect(
+                (int)Math.Floor(r.X * scale),
+                (int)Math.Floor(r.Y * scale),
+                (int)Math.Ceiling(r.Right * scale),
+                (int)Math.Ceiling(r.Bottom * scale)));
+        }
+        _view.SystemGestureExclusionRects = native;
+    }
 
     public override void RequestFrame()
     {
@@ -125,9 +227,14 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         Events?.OnFocusChanged(activated);
     }
 
-    /// <summary>处理系统返回键；若框架允许关闭则结束 Activity。</summary>
+    /// <summary>
+    /// 处理系统返回键：若已挂载 <see cref="IBackButtonService"/> 订阅者（例如 <c>NavigationHost</c>），
+    /// 优先交给导航层处理；否则触发 <see cref="IWindowEvents.OnCloseRequested"/>，允许关闭时结束 Activity。
+    /// </summary>
     public bool HandleBackPressed()
     {
+        if (_platform.BackButtonService.RaiseBackRequested())
+            return true;
         if (Events is not null && !Events.OnCloseRequested())
             return true;
         _platform.Exit();
@@ -164,8 +271,9 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         _surface.ReleaseNativeWindow();
     }
 
-    internal void UpdateSafeAreaInsets(Thickness next)
+    internal void UpdateSafeAreaInsets(Thickness next, Thickness systemBarsOnly)
     {
+        _platform.ScreensInternal.UpdateSystemBarInsets(systemBarsOnly);
         if (next == _safeAreaInsets) return;
         _safeAreaInsets = next;
         (Events as IWindowLifecycleEvents)?.OnSafeAreaChanged(next);
@@ -280,6 +388,45 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
 
     internal AndroidAccessibilityBridge AccessibilityBridge => _accessibility;
     internal AndroidTextInput TextInputMethod => _textInput;
+    internal AndroidTextContextMenuController TextContextMenu => _textMenu;
+
+    internal bool HasClipboardText()
+    {
+        if (_activity.GetSystemService(Context.ClipboardService) is not global::Android.Content.ClipboardManager mgr || !mgr.HasPrimaryClip)
+            return false;
+        try
+        {
+            var desc = mgr.PrimaryClipDescription;
+            if (desc is null) return false;
+            return desc.HasMimeType(ClipDescription.MimetypeTextPlain)
+                || desc.HasMimeType(ClipDescription.MimetypeTextHtml);
+        }
+        catch (Java.Lang.SecurityException)
+        {
+            return false;
+        }
+    }
+
+    internal string? ReadClipboardTextSync()
+    {
+        var task = _platform.Clipboard?.GetTextAsync();
+        return task is { IsCompletedSuccessfully: true } ? task.Result : null;
+    }
+
+    internal bool WriteClipboardTextSync(string text)
+    {
+        var task = _platform.Clipboard?.SetTextAsync(text);
+        return task is { IsCompletedSuccessfully: true } && task.Result;
+    }
+
+    internal void DispatchSyntheticEnterKey()
+    {
+        var events = Events;
+        if (events is null) return;
+        var ts = TimeSpan.FromMilliseconds(SystemClock.UptimeMillis());
+        events.OnKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Enter, KeyModifiers.None, isRepeat: false, nativeCode: (int)Keycode.Enter, ts, "Enter"));
+        events.OnKey(new RawKeyEvent(RawKeyEventType.Up, PhysicalKey.Enter, KeyModifiers.None, isRepeat: false, nativeCode: (int)Keycode.Enter, ts, "Enter"));
+    }
 }
 
 /// <summary>Android 原生表面：同时支持软件持久位图提交与 EGL <see cref="IAndroidWindowSurface"/>。</summary>
@@ -403,26 +550,49 @@ internal sealed class AwAUISurfaceView : SurfaceView, ISurfaceHolderCallback, Vi
         double density = _owner.RenderScale;
         if (OperatingSystem.IsAndroidVersionAtLeast(30))
         {
-            var i = insets.GetInsets(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout() | WindowInsets.Type.Ime());
-            if (i is not null)
-                _owner.UpdateSafeAreaInsets(AndroidInputMapping.InsetsFromPixels(i.Left, i.Top, i.Right, i.Bottom, density));
+            var all = insets.GetInsets(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout() | WindowInsets.Type.Ime());
+            var bars = insets.GetInsets(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout());
+            if (all is not null)
+            {
+                var safe = AndroidInputMapping.InsetsFromPixels(all.Left, all.Top, all.Right, all.Bottom, density);
+                var sys = bars is not null
+                    ? AndroidInputMapping.InsetsFromPixels(bars.Left, bars.Top, bars.Right, bars.Bottom, density)
+                    : safe;
+                _owner.UpdateSafeAreaInsets(safe, sys);
+            }
         }
         else
         {
 #pragma warning disable CA1422 // API < 30 回退
-            _owner.UpdateSafeAreaInsets(AndroidInputMapping.InsetsFromPixels(
+            var safe = AndroidInputMapping.InsetsFromPixels(
                 insets.SystemWindowInsetLeft,
                 insets.SystemWindowInsetTop,
                 insets.SystemWindowInsetRight,
                 insets.SystemWindowInsetBottom,
-                density));
+                density);
 #pragma warning restore CA1422
+            _owner.UpdateSafeAreaInsets(safe, safe);
         }
         return insets;
     }
 
-    public override bool OnTouchEvent(MotionEvent? e) =>
-        e is not null && AndroidInput.DispatchMotionEvent(_owner, e) || base.OnTouchEvent(e);
+    protected override bool DispatchHoverEvent(MotionEvent? e)
+    {
+        if (e is not null && _owner.AccessibilityBridge.DispatchExploreByTouchHover(e, _owner.RenderScale))
+            return true;
+        return base.DispatchHoverEvent(e);
+    }
+
+    public override bool OnTouchEvent(MotionEvent? e)
+    {
+        if (e is not null)
+        {
+            _owner.TextContextMenu.OnTouchEvent(e);
+            if (AndroidInput.DispatchMotionEvent(_owner, e))
+                return true;
+        }
+        return base.OnTouchEvent(e);
+    }
 
     public override bool OnGenericMotionEvent(MotionEvent? e) =>
         e is not null && AndroidInput.DispatchMotionEvent(_owner, e) || base.OnGenericMotionEvent(e);
@@ -485,14 +655,95 @@ internal sealed class AndroidTextInput : TextInputMethod
 
     protected override void OnClientChanged(ITextInputClient? oldClient, ITextInputClient? newClient)
     {
+        _owner.TextContextMenu.Dismiss();
         _owner.RestartInput();
-        if (newClient is not null) _owner.ShowSoftKeyboard();
-        else _owner.HideSoftKeyboard();
+        if (newClient is not null && !newClient.Options.IsReadOnly && newClient.Options.InputMode != TextInputMode.None)
+            _owner.ShowSoftKeyboard();
+        else
+            _owner.HideSoftKeyboard();
     }
 
-    public override void ResetComposition() => _owner.RestartInput();
-    public override void NotifyStateChanged() => _owner.NotifyTextInputStateChanged();
+    public override void ResetComposition()
+    {
+        _owner.TextContextMenu.Dismiss();
+        _owner.RestartInput();
+    }
+
+    public override void NotifyStateChanged()
+    {
+        _owner.NotifyTextInputStateChanged();
+        _owner.TextContextMenu.InvalidateRect();
+    }
+
     internal void NotifyEditorStateChanged(bool forceCursorAnchorInfo = false) => _owner.NotifyTextInputStateChanged(forceCursorAnchorInfo);
+
+    internal void DismissEditMenu() => _owner.TextContextMenu.Dismiss();
+
+    internal bool HasClipboardText() => _owner.HasClipboardText();
+
+    internal bool SelectAll()
+    {
+        if (Client is not { } client || !AwAUI.Mobile.MobileTextInputEditing.SelectAll(client))
+            return false;
+        NotifyEditorStateChanged(forceCursorAnchorInfo: true);
+        return true;
+    }
+
+    internal bool CopySelection()
+    {
+        if (Client is not { } client || !AwAUI.Mobile.MobileTextInputEditing.TryCopySelection(client, out string text))
+            return false;
+        return _owner.WriteClipboardTextSync(text);
+    }
+
+    internal bool CutSelection()
+    {
+        if (Client is not { } client || !AwAUI.Mobile.MobileTextInputEditing.TryCutSelection(client, out string text))
+            return false;
+        _owner.WriteClipboardTextSync(text);
+        NotifyEditorStateChanged(forceCursorAnchorInfo: true);
+        return true;
+    }
+
+    internal bool PasteFromClipboard()
+    {
+        if (Client is not { } client) return false;
+        string? text = _owner.ReadClipboardTextSync();
+        if (!AwAUI.Mobile.MobileTextInputEditing.PasteText(client, text))
+            return false;
+        NotifyEditorStateChanged(forceCursorAnchorInfo: true);
+        return true;
+    }
+
+    internal bool PerformEditorAction(ImeAction actionCode)
+    {
+        if (Client is null) return false;
+        switch (actionCode)
+        {
+            case ImeAction.Done:
+                _owner.DispatchSyntheticEnterKey();
+                if (!Client.Options.Multiline)
+                    _owner.HideSoftKeyboard();
+                return true;
+
+            case ImeAction.Go:
+            case ImeAction.Search:
+            case ImeAction.Send:
+            case ImeAction.Next:
+            case ImeAction.Previous:
+            case ImeAction.Unspecified:
+                _owner.DispatchSyntheticEnterKey();
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    internal void DispatchEnterKey() => _owner.DispatchSyntheticEnterKey();
+
+    internal bool DispatchNavigationKey(KeyEvent e, bool isDown) =>
+        AndroidInput.DispatchKeyEvent(_owner, e, isDown);
 
     internal bool CursorUpdatesRequested => (_cursorUpdateMode & (int)CursorUpdate.Monitor) != 0;
 
@@ -508,11 +759,12 @@ internal sealed class AndroidTextInput : TextInputMethod
         TextInputRange selection = client.Selection.Clamp(length);
         InputTypes inputType = options.ContentType switch
         {
-            TextInputContentType.Password => InputTypes.ClassText | InputTypes.TextVariationPassword,
-            TextInputContentType.Number => InputTypes.ClassNumber,
+            TextInputContentType.Password or TextInputContentType.NewPassword => InputTypes.ClassText | InputTypes.TextVariationPassword,
+            TextInputContentType.Number or TextInputContentType.OneTimeCode => InputTypes.ClassNumber,
             TextInputContentType.Email => InputTypes.ClassText | InputTypes.TextVariationEmailAddress,
             TextInputContentType.Url => InputTypes.ClassText | InputTypes.TextVariationUri,
             TextInputContentType.Phone => InputTypes.ClassPhone,
+            TextInputContentType.Username => InputTypes.ClassText | InputTypes.TextVariationVisiblePassword,
             _ => InputTypes.ClassText,
         };
         if (options.InputMode != TextInputMode.Default)

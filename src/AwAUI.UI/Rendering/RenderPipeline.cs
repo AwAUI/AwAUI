@@ -147,7 +147,15 @@ public sealed partial class RenderPipeline : FramePipeline
     public StyleEngine StyleEngine => _engine;
 
     /// <summary>视口（客户区）尺寸，逻辑像素。</summary>
+    /// <summary>当前视口尺寸（逻辑像素）。</summary>
     public Size Viewport => _viewport;
+
+    /// <summary>当前安全区边距（含移动端软键盘占位，逻辑像素）。</summary>
+    internal Thickness SafeAreaInsets => new(
+        _engine.Environment.SafeAreaInsetLeft,
+        _engine.Environment.SafeAreaInsetTop,
+        _engine.Environment.SafeAreaInsetRight,
+        _engine.Environment.SafeAreaInsetBottom);
 
     /// <summary>逻辑像素到设备像素的缩放（DPI）。布局结果按它对齐到设备像素。</summary>
     public float Scale => _scale;

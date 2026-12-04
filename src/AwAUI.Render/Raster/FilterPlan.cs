@@ -270,16 +270,94 @@ internal static class FilterPlan
     static int ClampInt(float v) => float.IsNaN(v) ? 0 : (int)Math.Max(-(1 << 24), Math.Min(1 << 24, Math.Round(v)));
 
     /// <summary>
+    /// 滤镜链是否保证「全不透明（a == 1）输入在有效支撑内输出仍为 a == 1」：
+    /// 满足时，不透明目标上的 <c>DrawBackdrop</c> 可用固定功能 <see cref="BlendMode.SrcOver"/> 替代 <see cref="BlendMode.Src"/>，
+    /// 省去目标纹理拷贝（DstCopy）与渲染通道打断。
+    /// </summary>
+    public static bool PreservesOpaqueAlpha(Filter filter)
+    {
+        var ops = filter.Operations;
+        int n = Math.Min(ops.Count, MaxOperations);
+        for (int i = 0; i < n; i++)
+        {
+            switch (ops[i])
+            {
+                case BlurFilterOperation:
+                case DropShadowFilterOperation:
+                    break;
+                case ColorMatrixFilterOperation cm:
+                {
+                    var m = cm.Matrix;
+                    if (m.Count < 20) return false;
+                    // alpha 行必须是 (0, 0, 0, 1, 0)，确保 a = 1 经矩阵后仍恒为 1
+                    if (m[15] != 0f || m[16] != 0f || m[17] != 0f || m[18] != 1f || m[19] != 0f) return false;
+                    break;
+                }
+                default:
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    [ThreadStatic]
+    static float[][]? s_matrixPool;
+
+    static float[] RentMatrix(ref int poolIdx)
+    {
+        var pool = s_matrixPool ??= new float[MaxOperations][];
+        int idx = poolIdx++;
+        if (idx < pool.Length)
+            return pool[idx] ??= new float[20];
+        return new float[20];
+    }
+
+    static bool IsIdentityMatrix(IReadOnlyList<float> m)
+    {
+        if (m.Count < 20) return false;
+        return m[0] == 1f && m[1] == 0f && m[2] == 0f && m[3] == 0f && m[4] == 0f
+            && m[5] == 0f && m[6] == 1f && m[7] == 0f && m[8] == 0f && m[9] == 0f
+            && m[10] == 0f && m[11] == 0f && m[12] == 1f && m[13] == 0f && m[14] == 0f
+            && m[15] == 0f && m[16] == 0f && m[17] == 0f && m[18] == 1f && m[19] == 0f;
+    }
+
+    /// <summary>
+    /// 若第二个颜色矩阵是各通道 ≥ 1 的纯对角缩放（如 <c>brightness(1.06)</c>）且偏移全 0，则对任意实数 x 有
+    /// <c>clamp(s · clamp(x, 0, 1), 0, 1) ≡ clamp(s · x, 0, 1)</c>，可无损合并到前一个 <see cref="ColorMatrixPass"/>。
+    /// </summary>
+    static bool TryFuseScaleColorMatrix(float[] prev, IReadOnlyList<float> next)
+    {
+        if (next.Count < 20) return false;
+        float sr = next[0], sg = next[6], sb = next[12], sa = next[18];
+        if (!(sr >= 1f) || !(sg >= 1f) || !(sb >= 1f) || !(sa >= 1f)) return false;
+        if (next[1] != 0f || next[2] != 0f || next[3] != 0f || next[4] != 0f
+            || next[5] != 0f || next[7] != 0f || next[8] != 0f || next[9] != 0f
+            || next[10] != 0f || next[11] != 0f || next[13] != 0f || next[14] != 0f
+            || next[15] != 0f || next[16] != 0f || next[17] != 0f || next[19] != 0f)
+            return false;
+        for (int c = 0; c < 5; c++)
+        {
+            prev[c] *= sr;
+            prev[5 + c] *= sg;
+            prev[10 + c] *= sb;
+            prev[15 + c] *= sa;
+        }
+        return true;
+    }
+
+    /// <summary>
     /// 生成计划。<paramref name="source"/> 是输入图像的设备矩形，<paramref name="limit"/> 限制所有图像的范围。
+    /// 指定 <paramref name="outputDemand"/> 时反向裁剪各中间图像的矩形，只保留对最终输出区域有贡献的像素（结果逐像素相同）。
     /// 返回最终图像的下标（没有任何步骤时为 0）。
     /// </summary>
     public static int Build(Filter filter, in Matrix3x2 ctm, PixelRect source, PixelRect limit,
-        List<FilterImage> images, List<FilterPass> passes, Action<string>? degraded)
+        List<FilterImage> images, List<FilterPass> passes, Action<string>? degraded, PixelRect? outputDemand = null)
     {
         images.Clear();
         passes.Clear();
         images.Add(new FilterImage(source, 1));
         int current = 0;
+        int matrixPoolIdx = 0;
         var ops = filter.Operations;
         if (ops.Count > MaxOperations) degraded?.Invoke($"Filter chains longer than {MaxOperations} operations are truncated.");
         int n = Math.Min(ops.Count, MaxOperations);
@@ -291,7 +369,12 @@ internal static class FilterPlan
             {
                 case ColorMatrixFilterOperation cm:
                 {
-                    var m = new float[20];
+                    if (IsIdentityMatrix(cm.Matrix)) break;
+                    if (passes.Count > 0 && passes[passes.Count - 1] is ColorMatrixPass prevCm
+                        && prevCm.Output == current && TryFuseScaleColorMatrix(prevCm.Matrix, cm.Matrix))
+                        break;
+                    var m = RentMatrix(ref matrixPoolIdx);
+                    Array.Clear(m, 0, 20);
                     for (int j = 0; j < 20 && j < cm.Matrix.Count; j++) m[j] = cm.Matrix[j];
                     int output = AddImage(images, images[current].Rect, 1);
                     passes.Add(new ColorMatrixPass(current, output, m));
@@ -324,7 +407,63 @@ internal static class FilterPlan
                 }
             }
         }
+        if (outputDemand is { } demandRect && passes.Count > 0)
+            PruneToDemand(images, passes, current, demandRect);
         return current;
+    }
+
+    static void PruneToDemand(List<FilterImage> images, List<FilterPass> passes, int finalIndex, PixelRect demandRect)
+    {
+        int count = images.Count;
+        Span<PixelRect> demand = count <= 256 ? stackalloc PixelRect[count] : new PixelRect[count];
+        demand[finalIndex] = images[finalIndex].Rect.Intersect(demandRect);
+        for (int i = passes.Count - 1; i >= 0; i--)
+        {
+            var p = passes[i];
+            var outNeed = demand[p.Output].Intersect(images[p.Output].Rect);
+            demand[p.Output] = outNeed;
+            if (outNeed.IsEmpty) continue;
+            switch (p)
+            {
+                case ColorMatrixPass:
+                    AccumulateDemand(demand, p.Input, outNeed);
+                    break;
+                case DownsamplePass d:
+                    AccumulateDemand(demand, p.Input, PixelRect.FromLTRB(
+                        outNeed.X * d.Scale, outNeed.Y * d.Scale, outNeed.Right * d.Scale, outNeed.Bottom * d.Scale));
+                    break;
+                case BlurXPass bx:
+                    AccumulateDemand(demand, p.Input, PixelRect.FromLTRB(
+                        outNeed.X - bx.Radius, outNeed.Y, outNeed.Right + bx.Radius, outNeed.Bottom));
+                    break;
+                case BlurYPass by:
+                    AccumulateDemand(demand, p.Input, PixelRect.FromLTRB(
+                        outNeed.X, outNeed.Y - by.Radius, outNeed.Right, outNeed.Bottom + by.Radius));
+                    break;
+                case UpsamplePass u:
+                    AccumulateDemand(demand, p.Input, PixelRect.FromLTRB(
+                        FloorDiv(outNeed.X, u.Scale) - 1, FloorDiv(outNeed.Y, u.Scale) - 1,
+                        CeilDiv(outNeed.Right, u.Scale) + 1, CeilDiv(outNeed.Bottom, u.Scale) + 1));
+                    break;
+                case DropShadowPass ds:
+                    AccumulateDemand(demand, p.Input, outNeed);
+                    AccumulateDemand(demand, ds.Input2, new PixelRect(outNeed.X - ds.Dx, outNeed.Y - ds.Dy, outNeed.Width, outNeed.Height));
+                    break;
+            }
+        }
+        for (int i = 1; i < count; i++)
+        {
+            var shrunk = images[i].Rect.Intersect(demand[i]);
+            // 最终输出为空时保留空矩形；中间图像仅在裁剪后非空时收紧，避免 DropShadow 偏移出视口时误触发空输入早退
+            if (!shrunk.IsEmpty || i == finalIndex)
+                images[i] = new FilterImage(shrunk, images[i].Scale);
+        }
+    }
+
+    static void AccumulateDemand(Span<PixelRect> demand, int index, PixelRect req)
+    {
+        if (req.IsEmpty) return;
+        demand[index] = demand[index].IsEmpty ? req : demand[index].Union(req);
     }
 
     static float Clamp01(float v) => float.IsNaN(v) ? 0 : v < 0 ? 0 : v > 1 ? 1 : v;
@@ -383,6 +522,15 @@ internal static class FilterPlan
 
     internal static int FloorDiv(int a, int b) => a >= 0 ? a / b : -((-a + b - 1) / b);
     internal static int CeilDiv(int a, int b) => a >= 0 ? (a + b - 1) / b : -((-a) / b);
+
+    /// <summary>高斯核权重总和（与 <see cref="Weights"/> 逐位一致，零数组分配，供 GPU 录制路径使用）。</summary>
+    public static float WeightSum(float sigma, int radius)
+    {
+        float inv = 1 / (2 * sigma * sigma);
+        float sum = 0;
+        for (int t = radius; t >= 1; t--) sum += 2 * MathF.Exp(-t * t * inv);
+        return sum + 1f;
+    }
 
     /// <summary>高斯核权重（未归一化的 exp(−t²/2σ²)，t = 0..r）与它们的总和（两侧对称），两个后端按同一顺序求和。</summary>
     public static float[] Weights(float sigma, int radius, out float sum)

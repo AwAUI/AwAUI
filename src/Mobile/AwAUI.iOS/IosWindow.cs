@@ -24,20 +24,33 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
     readonly IosFrameClock _frameClock;
     readonly IosTextInput _textInput;
     readonly IosAccessibilityBridge _accessibility;
+    readonly IosDragSource _dragSource;
     readonly NSObject _keyboardObserver;
     double _keyboardOverlapHeight;
     Thickness _safeAreaInsets;
     bool _isActive = true;
     bool _disposed;
 
-    internal IosWindow(IosPlatform platform, WindowOptions options)
+    internal IosWindow(IosPlatform platform, WindowOptions options, UIWindowScene? windowScene = null)
     {
         _platform = platform;
-#pragma warning disable CA1422 // 单场景初始化回退
-        var bounds = UIScreen.MainScreen.Bounds;
-        _uiWindow = new UIWindow(bounds);
+        CGRect bounds;
+        if (windowScene is not null)
+        {
+            _uiWindow = new UIWindow(windowScene);
+#pragma warning disable CA1422 // iOS 15-25 兼容读取 CoordinateSpace.Bounds
+            bounds = windowScene.CoordinateSpace.Bounds;
 #pragma warning restore CA1422
-        _view = new AwAUIView(bounds, this);
+        }
+        else
+        {
+#pragma warning disable CA1422 // 单场景初始化回退
+            bounds = UIScreen.MainScreen.Bounds;
+            _uiWindow = new UIWindow(bounds);
+#pragma warning restore CA1422
+        }
+        _dragSource = new IosDragSource();
+        _view = new AwAUIView(bounds, this, _dragSource);
         _viewController = new AwAUIViewController(this, _view);
         _uiWindow.RootViewController = _viewController;
 
@@ -79,6 +92,8 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
     public override TextInputMethod? TextInput => _textInput;
     public override Clipboard? Clipboard => _platform.Clipboard;
     public override Screens? Screens => _platform.Screens;
+    public override StorageProvider? StorageProvider => _platform.StorageProvider;
+    public override Launcher? Launcher => _platform.Launcher;
     public override AccessibilityBridge? Accessibility => _accessibility;
     public override Thickness SafeAreaInsets => _safeAreaInsets;
     public override bool IsActive => _isActive;
@@ -94,6 +109,11 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
     {
         if (typeof(T) == typeof(IAppearancePreference)) return this as T;
         if (typeof(T) == typeof(IReducedMotionPreference)) return this as T;
+        if (typeof(T) == typeof(IHapticsService)) return _platform.HapticsService as T;
+        if (typeof(T) == typeof(IShareService)) return _platform.ShareService as T;
+        if (typeof(T) == typeof(IAppActivationService)) return _platform.ActivationService as T;
+        if (typeof(T) == typeof(ISystemBarsService)) return _platform.SystemBarsService as T;
+        if (typeof(T) == typeof(DragSource)) return _dragSource as T;
         return base.GetFeature<T>();
     }
 
@@ -166,6 +186,14 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
     internal void UpdateSafeAreaInsets()
     {
         var insets = _view.SafeAreaInsets;
+        var baseSafeArea = IosInputMapping.MergeSafeAreaWithKeyboard(
+            (double)insets.Left,
+            (double)insets.Top,
+            (double)insets.Right,
+            (double)insets.Bottom,
+            keyboardOverlapHeight: 0);
+        _platform.ScreensInternal.UpdateSafeAreaInsets(baseSafeArea);
+
         var next = IosInputMapping.MergeSafeAreaWithKeyboard(
             (double)insets.Left,
             (double)insets.Top,
@@ -193,8 +221,15 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
     internal void DispatchFrame(double timestampSeconds) =>
         Events?.OnFrame(TimeSpan.FromSeconds(timestampSeconds));
 
-    internal void OnTraitCollectionChanged(UITraitCollection? traitCollection) =>
+    internal void UpdateStatusBarAppearance() => _viewController.SetNeedsStatusBarAppearanceUpdate();
+
+    internal UIStatusBarStyle PreferredStatusBarStyle => _platform.SystemBarsService.ToUIStatusBarStyle();
+
+    internal void OnTraitCollectionChanged(UITraitCollection? traitCollection)
+    {
         _platform.Appearance.UpdateFromTraitCollection(traitCollection);
+        _platform.SettingsInternal.Refresh();
+    }
 }
 
 /// <summary>iOS 原生表面：提供 <see cref="IMetalLayerSurface"/>（<see cref="CAMetalLayer"/>）与软件回退 <see cref="IFramebufferSurface"/>。</summary>
@@ -308,6 +343,8 @@ internal sealed class AwAUIViewController : UIViewController
 
     public override void LoadView() => View = _rootView;
 
+    public override UIStatusBarStyle PreferredStatusBarStyle() => _owner.PreferredStatusBarStyle;
+
     public override void ViewDidLayoutSubviews()
     {
         base.ViewDidLayoutSubviews();
@@ -325,8 +362,15 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
 {
     readonly IosWindow _owner;
     readonly IosTouchState _touchState = new();
+    readonly UIHoverGestureRecognizer _hoverRecognizer;
+    readonly UIPanGestureRecognizer _scrollRecognizer;
+    readonly UILongPressGestureRecognizer _longPressRecognizer;
+    readonly IosDragInteractionDelegate _dragDelegate;
+    readonly IosDropInteractionDelegate _dropDelegate;
+    readonly UIKeyCommand[] _keyCommands;
+    CGPoint _lastScrollTranslation;
 
-    public AwAUIView(CGRect frame, IosWindow owner) : base(frame)
+    public AwAUIView(CGRect frame, IosWindow owner, IosDragSource dragSource) : base(frame)
     {
         _owner = owner;
         MultipleTouchEnabled = true;
@@ -334,9 +378,131 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
 #pragma warning disable CA1422
         ContentScaleFactor = UIScreen.MainScreen.Scale;
 #pragma warning restore CA1422
+
+        _hoverRecognizer = new UIHoverGestureRecognizer(OnHoverGesture)
+        {
+            CancelsTouchesInView = false,
+        };
+        AddGestureRecognizer(_hoverRecognizer);
+
+        _scrollRecognizer = new UIPanGestureRecognizer(OnTrackpadScrollGesture)
+        {
+            AllowedScrollTypesMask = UIScrollTypeMask.All,
+            MaximumNumberOfTouches = 0,
+            CancelsTouchesInView = false,
+        };
+        AddGestureRecognizer(_scrollRecognizer);
+
+        _longPressRecognizer = new UILongPressGestureRecognizer(HandleTextLongPress)
+        {
+            CancelsTouchesInView = false,
+        };
+        AddGestureRecognizer(_longPressRecognizer);
+
+        InitializeTextInteractions();
+
+        _dragDelegate = new IosDragInteractionDelegate(dragSource);
+        AddInteraction(new UIDragInteraction(_dragDelegate));
+        _dropDelegate = new IosDropInteractionDelegate(owner, this);
+        AddInteraction(new UIDropInteraction(_dropDelegate));
+
+        _keyCommands = CreateStandardKeyCommands();
     }
 
     public override bool CanBecomeFirstResponder => true;
+
+    public override UIKeyCommand[] KeyCommands => _keyCommands;
+
+    static UIKeyCommand[] CreateStandardKeyCommands()
+    {
+        var selector = new Selector("awauiHandleKeyCommand:");
+        return new[]
+        {
+            UIKeyCommand.Create(new NSString("c"), UIKeyModifierFlags.Command, selector),
+            UIKeyCommand.Create(new NSString("v"), UIKeyModifierFlags.Command, selector),
+            UIKeyCommand.Create(new NSString("x"), UIKeyModifierFlags.Command, selector),
+            UIKeyCommand.Create(new NSString("a"), UIKeyModifierFlags.Command, selector),
+            UIKeyCommand.Create(new NSString("z"), UIKeyModifierFlags.Command, selector),
+            UIKeyCommand.Create(new NSString("z"), UIKeyModifierFlags.Command | UIKeyModifierFlags.Shift, selector),
+        };
+    }
+
+    [Export("awauiHandleKeyCommand:")]
+    void HandleKeyCommand(UIKeyCommand command)
+    {
+        var events = _owner.Events;
+        if (events is null || string.IsNullOrEmpty(command.Input)) return;
+        string input = command.Input!;
+        PhysicalKey key = input.ToLowerInvariant() switch
+        {
+            "a" => PhysicalKey.KeyA,
+            "c" => PhysicalKey.KeyC,
+            "v" => PhysicalKey.KeyV,
+            "x" => PhysicalKey.KeyX,
+            "z" => PhysicalKey.KeyZ,
+            _ => PhysicalKey.Unknown,
+        };
+        if (key == PhysicalKey.Unknown) return;
+        var mods = IosInputMapping.MapModifiers((long)command.ModifierFlags);
+        var ts = TimeSpan.FromSeconds(NSProcessInfo.ProcessInfo.SystemUptime);
+        events.OnKey(new RawKeyEvent(RawKeyEventType.Down, key, mods, isRepeat: false, nativeCode: 0, ts, input));
+        events.OnKey(new RawKeyEvent(RawKeyEventType.Up, key, mods, isRepeat: false, nativeCode: 0, ts, input));
+    }
+
+    void OnHoverGesture(UIHoverGestureRecognizer recognizer)
+    {
+        var events = _owner.Events;
+        if (events is null) return;
+        var pt = recognizer.LocationInView(this);
+        long mods = (long)recognizer.ModifierFlags;
+        if (IosInputMapping.TryCreateHoverEvent(
+            (int)recognizer.State,
+            (double)pt.X,
+            (double)pt.Y,
+            mods,
+            NSProcessInfo.ProcessInfo.SystemUptime,
+            out var pe))
+        {
+            events.OnPointer(pe);
+        }
+    }
+
+    void OnTrackpadScrollGesture(UIPanGestureRecognizer recognizer)
+    {
+        var events = _owner.Events;
+        if (events is null) return;
+        var translation = recognizer.TranslationInView(this);
+        double dx;
+        double dy;
+        if (recognizer.State == UIGestureRecognizerState.Began)
+        {
+            dx = (double)translation.X;
+            dy = (double)translation.Y;
+        }
+        else
+        {
+            dx = (double)(translation.X - _lastScrollTranslation.X);
+            dy = (double)(translation.Y - _lastScrollTranslation.Y);
+        }
+        _lastScrollTranslation = recognizer.State is UIGestureRecognizerState.Ended or UIGestureRecognizerState.Cancelled
+            ? CGPoint.Empty
+            : translation;
+
+        var pt = recognizer.LocationInView(this);
+        long mods = (long)recognizer.ModifierFlags;
+        if (IosInputMapping.TryCreateTrackpadScrollEvent(
+            (int)recognizer.State,
+            (double)pt.X,
+            (double)pt.Y,
+            dx,
+            dy,
+            mods,
+            NSProcessInfo.ProcessInfo.SystemUptime,
+            out var pe))
+        {
+            events.OnPointer(pe);
+        }
+    }
 
     public override void SafeAreaInsetsDidChange()
     {
@@ -363,10 +529,22 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
             base.PressesBegan(presses, evt);
     }
 
+    public override void PressesChanged(NSSet<UIPress> presses, UIPressesEvent evt)
+    {
+        if (!IosInput.DispatchPresses(_owner, presses, isDown: true))
+            base.PressesChanged(presses, evt);
+    }
+
     public override void PressesEnded(NSSet<UIPress> presses, UIPressesEvent evt)
     {
         if (!IosInput.DispatchPresses(_owner, presses, isDown: false))
             base.PressesEnded(presses, evt);
+    }
+
+    public override void PressesCancelled(NSSet<UIPress> presses, UIPressesEvent evt)
+    {
+        if (!IosInput.DispatchPresses(_owner, presses, isDown: false))
+            base.PressesCancelled(presses, evt);
     }
 
     // IUIKeyInput（软键盘基础文本输入）
@@ -375,15 +553,22 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
     public void InsertText(string text)
     {
         if (_owner.TextInput?.Client is { } client)
+        {
+            if (client.Options.IsReadOnly) return;
             PerformTextInputEdit(() => client.Commit(text));
+            DismissTextEditMenu();
+        }
         else if (!string.IsNullOrEmpty(text))
+        {
             _owner.Events?.OnTextInput(text);
+        }
     }
 
     public void DeleteBackward()
     {
         if (_owner.TextInput?.Client is { } client)
         {
+            if (client.Options.IsReadOnly) return;
             PerformTextInputEdit(() =>
             {
                 string document = client.GetText(new TextInputRange(0, client.Length));
@@ -391,6 +576,7 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
                 if (!range.IsEmpty)
                     client.ReplaceRange(range, string.Empty);
             });
+            DismissTextEditMenu();
         }
         else
         {
@@ -415,6 +601,15 @@ internal sealed class IosFrameClock : NSObject
         if (_displayLink is null)
         {
             _displayLink = CADisplayLink.Create(OnDisplayLink);
+            if (OperatingSystem.IsIOSVersionAtLeast(15))
+            {
+                _displayLink.PreferredFrameRateRange = new CAFrameRateRange
+                {
+                    Minimum = 60,
+                    Maximum = 120,
+                    Preferred = 120,
+                };
+            }
             _displayLink.AddToRunLoop(NSRunLoop.Main, NSRunLoopMode.Common);
         }
         _displayLink.Paused = false;
@@ -459,6 +654,7 @@ internal sealed partial class IosTextInput : TextInputMethod
 
     protected override void OnClientChanged(ITextInputClient? oldClient, ITextInputClient? newClient)
     {
+        if (_view is AwAUIView view) view.DismissTextEditMenu();
         if (newClient is not null) Show();
         else Hide();
         _view.ReloadInputViews();

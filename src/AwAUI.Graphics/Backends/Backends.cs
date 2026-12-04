@@ -129,6 +129,16 @@ public interface IAndroidWindowSurface
 }
 
 /// <summary>
+/// 提供 <c>OHNativeWindow*</c> 的 HarmonyOS / OpenHarmony 表面（ArkUI <c>XComponent</c> 的原生窗口；EGL 据此创建窗口表面）。
+/// 表面能力接口（design/02、design/24），平台层因此不必引用 GLES 实现。
+/// </summary>
+public interface IOhosWindowSurface
+{
+    /// <summary><c>OHNativeWindow*</c> 指针；表面销毁或尚未创建时为 <see cref="IntPtr.Zero"/>。</summary>
+    IntPtr OhNativeWindow { get; }
+}
+
+/// <summary>
 /// 提供 <c>wl_egl_window*</c> 的 Wayland 表面（EGL 据此创建窗口表面）。
 /// 表面能力接口（design/02、design/24），平台层因此不必引用 GLES 实现。
 /// </summary>

@@ -11,6 +11,12 @@ internal static class MetalShaders
 {
     public const string VertexFunction = "quad_vertex";
     public const string FragmentFunction = "quad_fragment";
+    public const string FragmentFastFunction = "quad_fragment_fast";
+    public const string FragmentFilterFunction = "quad_fragment_filter";
+    public const string FragmentFbFetchFunction = "quad_fragment_fbfetch";
+
+    public static string GetSource(bool supportsFramebufferFetch) =>
+        supportsFramebufferFetch ? Source + FbFetchExtension : Source;
 
     public const string Source = """
 #include <metal_stdlib>
@@ -404,39 +410,130 @@ static float4 filterRead(texture2d<float> t, int2 c, float4 valid)
     return t.read(uint2(c));
 }
 
+static float4 applyColorMatrix(QuadInstance q, float4 c)
+{
+    float a = c.w;
+    float4 u = a > 0.0 ? float4(c.xyz / a, a) : float4(0.0, 0.0, 0.0, a);
+    float nr = clamp(dot(q.paint0, u) + q.extra.x, 0.0, 1.0);
+    float ng = clamp(dot(q.paint1, u) + q.extra.y, 0.0, 1.0);
+    float nb = clamp(dot(q.shape, u) + q.extra.z, 0.0, 1.0);
+    float na = clamp(dot(q.radiiX, u) + q.extra.w, 0.0, 1.0);
+    return float4(nr * na, ng * na, nb * na, na);
+}
+
 static float4 filterPass(QuadInstance q, float2 p, int2 ip, texture2d<float> src, texture2d<float> src2)
 {
+    constexpr sampler linPix(coord::pixel, filter::linear, address::clamp_to_edge);
     uint op = q.kinds.z;
     int2 off = int2(q.tex.xy);
+    int4 v = int4(q.radiiY);
     if (op == 0u) {
-        float4 c = filterRead(src, ip + off, q.radiiY);
-        float a = c.w;
-        float4 u = a > 0.0 ? float4(c.xyz / a, a) : float4(0.0, 0.0, 0.0, a);
-        float nr = clamp(dot(q.paint0, u) + q.extra.x, 0.0, 1.0);
-        float ng = clamp(dot(q.paint1, u) + q.extra.y, 0.0, 1.0);
-        float nb = clamp(dot(q.shape, u) + q.extra.z, 0.0, 1.0);
-        float na = clamp(dot(q.radiiX, u) + q.extra.w, 0.0, 1.0);
-        return float4(nr * na, ng * na, nb * na, na);
+        return applyColorMatrix(q, filterRead(src, ip + off, q.radiiY));
     }
     if (op == 1u) {
         int k = int(q.extra.x);
+        int2 base = ip * k + off;
         float4 acc = float4(0.0);
-        for (int b = 0; b < k; b++)
-            for (int a = 0; a < k; a++)
-                acc += filterRead(src, ip * k + int2(a, b) + off, q.radiiY);
+        if (base.x >= v.x && base.y >= v.y && base.x + k <= v.z && base.y + k <= v.w) {
+            int b = 0;
+            for (; b + 1 < k; b += 2) {
+                float py = float(base.y + b + 1);
+                int a = 0;
+                for (; a + 1 < k; a += 2)
+                    acc += 4.0 * src.sample(linPix, float2(float(base.x + a + 1), py));
+                if (a < k)
+                    acc += 2.0 * src.sample(linPix, float2(float(base.x + a) + 0.5, py));
+            }
+            if (b < k) {
+                float py = float(base.y + b) + 0.5;
+                int a = 0;
+                for (; a + 1 < k; a += 2)
+                    acc += 2.0 * src.sample(linPix, float2(float(base.x + a + 1), py));
+                if (a < k)
+                    acc += src.read(uint2(base.x + a, base.y + b));
+            }
+        } else {
+            for (int b = 0; b < k; b++)
+                for (int a = 0; a < k; a++)
+                    acc += filterRead(src, base + int2(a, b), q.radiiY);
+        }
         return acc / float(k * k);
+    }
+    if (op == 6u) {
+        // 水平可分离降采样（1×k 硬件双线性加速）
+        int k = int(q.extra.x);
+        int bx = ip.x * k + off.x;
+        int by = ip.y + off.y;
+        float4 acc = float4(0.0);
+        if (by >= v.y && by < v.w && bx >= v.x && bx + k <= v.z) {
+            float py = float(by) + 0.5;
+            int a = 0;
+            for (; a + 1 < k; a += 2)
+                acc += 2.0 * src.sample(linPix, float2(float(bx + a + 1), py));
+            if (a < k)
+                acc += src.read(uint2(bx + a, by));
+        } else {
+            for (int a = 0; a < k; a++)
+                acc += filterRead(src, int2(bx + a, by), q.radiiY);
+        }
+        return acc / float(k);
+    }
+    if (op == 7u) {
+        // 垂直可分离降采样（k×1 硬件双线性加速）
+        int k = int(q.extra.x);
+        int bx = ip.x + off.x;
+        int by = ip.y * k + off.y;
+        float4 acc = float4(0.0);
+        if (bx >= v.x && bx < v.z && by >= v.y && by + k <= v.w) {
+            float px = float(bx) + 0.5;
+            int b = 0;
+            for (; b + 1 < k; b += 2)
+                acc += 2.0 * src.sample(linPix, float2(px, float(by + b + 1)));
+            if (b < k)
+                acc += src.read(uint2(bx, by + b));
+        } else {
+            for (int b = 0; b < k; b++)
+                acc += filterRead(src, int2(bx, by + b), q.radiiY);
+        }
+        return acc / float(k);
     }
     if (op == 2u || op == 3u) {
         float inv = q.extra.x;
         int r = int(q.extra.y);
         int2 axis = op == 2u ? int2(1, 0) : int2(0, 1);
         int2 c = ip + off;
-        float4 acc = float4(0.0);
-        for (int t = r; t >= 1; t--) {
-            float w = exp(-float(t * t) * inv);
+        float e1 = exp(-inv);
+        float e2 = e1 * e1;
+        float w = 1.0;
+        float step = e1;
+        int2 lo = c - axis * r;
+        int2 hi = c + axis * r;
+        if (lo.x >= v.x && lo.y >= v.y && hi.x < v.z && hi.y < v.w) {
+            float2 fc = float2(c) + 0.5;
+            float2 fa = float2(axis);
+            float4 acc = src.read(uint2(c));
+            int t = 1;
+            for (; t + 1 <= r; t += 2) {
+                w *= step; step *= e2;
+                float w1 = w;
+                w *= step; step *= e2;
+                float w2 = w;
+                float w12 = w1 + w2;
+                float d = float(t) + w2 / max(w12, 1e-20);
+                acc += w12 * (src.sample(linPix, fc - fa * d) + src.sample(linPix, fc + fa * d));
+            }
+            if (t <= r) {
+                w *= step;
+                acc += w * (src.read(uint2(c - axis * t)) + src.read(uint2(c + axis * t)));
+            }
+            return acc * q.extra.z;
+        }
+        float4 acc = filterRead(src, c, q.radiiY);
+        for (int t = 1; t <= r; t++) {
+            w *= step;
+            step *= e2;
             acc += w * (filterRead(src, c - axis * t, q.radiiY) + filterRead(src, c + axis * t, q.radiiY));
         }
-        acc += filterRead(src, c, q.radiiY);
         return acc * q.extra.z;
     }
     if (op == 4u) {
@@ -445,6 +542,8 @@ static float4 filterPass(QuadInstance q, float2 p, int2 ip, texture2d<float> src
         float2 f = floor(uv);
         float2 t = uv - f;
         int2 i0 = int2(f) + off;
+        if (i0.x >= v.x && i0.y >= v.y && i0.x + 1 < v.z && i0.y + 1 < v.w)
+            return src.sample(linPix, float2(i0) + t + 0.5);
         float4 c00 = filterRead(src, i0, q.radiiY);
         float4 c10 = filterRead(src, i0 + int2(1, 0), q.radiiY);
         float4 c01 = filterRead(src, i0 + int2(0, 1), q.radiiY);
@@ -458,7 +557,108 @@ static float4 filterPass(QuadInstance q, float2 p, int2 ip, texture2d<float> src
     return c + q.color * (s * (1.0 - c.w));
 }
 
-// ---------------------------------------------------------------- 片元
+static float4 sampleLayer(QuadInstance q, float2 p, int2 ip, texture2d<float> coverageTex)
+{
+    uint mode = q.kinds.z;
+    float4 src;
+    if ((mode & 1u) != 0u) {
+        float k = q.tex.z;
+        float2 uv = p / k - 0.5;
+        float2 f = floor(uv);
+        float2 t = uv - f;
+        int2 i0 = int2(f) + int2(q.tex.xy);
+        int4 v = int4(q.radiiY);
+        if (i0.x >= v.x && i0.y >= v.y && i0.x + 1 < v.z && i0.y + 1 < v.w) {
+            constexpr sampler linPix(coord::pixel, filter::linear, address::clamp_to_edge);
+            src = coverageTex.sample(linPix, float2(i0) + t + 0.5);
+        } else {
+            float4 c00 = filterRead(coverageTex, i0, q.radiiY);
+            float4 c10 = filterRead(coverageTex, i0 + int2(1, 0), q.radiiY);
+            float4 c01 = filterRead(coverageTex, i0 + int2(0, 1), q.radiiY);
+            float4 c11 = filterRead(coverageTex, i0 + int2(1, 1), q.radiiY);
+            float4 top = c00 + (c10 - c00) * t.x;
+            float4 bottom = c01 + (c11 - c01) * t.x;
+            src = top + (bottom - top) * t.y;
+        }
+    } else {
+        src = coverageTex.read(uint2(ip + int2(q.tex.xy)));
+    }
+    if ((mode & 2u) != 0u) src = applyColorMatrix(q, src);
+    return src;
+}
+
+static float applyClips(QuadInstance q, float2 p, int2 ip, float cov,
+                        const device ClipShape* clips, texture2d<float> clipTex)
+{
+    if (q.clip.z != 0.0) cov *= clipTex.read(uint2(ip + int2(q.clip.xy))).r;
+    if (q.clip.w != 0.0) {
+        ClipShape c = clips[uint(q.clip.w) - 1u];
+        float cc = roundRectCoverage(c.rect, c.radiiX, c.radiiY, p);
+        cov *= c.flags.x != 0.0 ? (cc >= 0.5 ? 1.0 : 0.0) : cc;
+    }
+    return cov;
+}
+
+// ---------------------------------------------------------------- 片元（通用 + 特化入口）
+
+// 纯滤镜通道专用入口（零阴影/混合/渐变分支，极低寄存器压力）
+fragment float4 quad_fragment_filter(VOut in [[stage_in]],
+                                     const device QuadInstance* instances [[buffer(0)]],
+                                     constant QuadUniforms& u [[buffer(1)]],
+                                     texture2d<float> coverageTex [[texture(0)]],
+                                     texture2d<float> lutTex [[texture(1)]])
+{
+    QuadInstance q = instances[in.instance];
+    float2 p = in.position.xy + u.target.xy;
+    int2 ip = int2(floor(p));
+    return filterPass(q, p, ip, coverageTex, lutTex);
+}
+
+// 轻量常规绘制入口（无解析阴影、无滤镜、无高级混合，提升 Apple Silicon SIMD 占用率）
+fragment float4 quad_fragment_fast(VOut in [[stage_in]],
+                                   const device QuadInstance* instances [[buffer(0)]],
+                                   constant QuadUniforms& u [[buffer(1)]],
+                                   const device ClipShape* clips [[buffer(2)]],
+                                   texture2d<float> coverageTex [[texture(0)]],
+                                   texture2d<float> lutTex [[texture(1)]],
+                                   texture2d<float> clipTex [[texture(2)]])
+{
+    QuadInstance q = instances[in.instance];
+    float2 p = in.position.xy + u.target.xy;
+    int2 ip = int2(floor(p));
+    uint shape = q.kinds.x;
+    uint paintBits = q.kinds.y;
+    float cov;
+    float4 src;
+    if (shape == 4u) {
+        src = sampleLayer(q, p, ip, coverageTex);
+        cov = q.color.x;
+    } else {
+        if (shape == 0u) cov = rectCoverage(q.shape, p);
+        else if (shape == 1u) cov = applyAliasing(roundRectCoverage(q.shape, q.radiiX, q.radiiY, p), paintBits);
+        else if (shape == 2u) {
+            float lw = q.tex.x - q.shape.x, lh = q.tex.y - q.shape.y;
+            float4 irx = max(q.radiiX - lw, 0.0), iry = max(q.radiiY - lh, 0.0);
+            float outer = roundRectCoverage(q.shape, q.radiiX, q.radiiY, p);
+            float inner = (q.tex.z > q.tex.x && q.tex.w > q.tex.y) ? roundRectCoverage(q.tex, irx, iry, p) : 0.0;
+            cov = applyAliasing(clamp(outer - inner, 0.0, 1.0), paintBits);
+        } else if (shape == 3u) {
+            int2 tc = ip + int2(q.tex.xy);
+            if (q.tex.z > 0.0) tc = clamp(tc, int2(q.shape.xy), int2(q.shape.zw));
+            cov = coverageTex.read(uint2(tc)).r;
+        } else {
+            // 清晰内阴影（sigma < 0.3，例如 Apple Glass 1px 高光边）：无需 blurredRoundRect 解析积分
+            float box = roundRectCoverage(q.paint0, q.paint1, q.tex, p);
+            cov = box <= 0.0 ? 0.0 : (1.0 - roundRectCoverage(q.shape, q.radiiX, q.radiiY, p)) * box;
+        }
+        uint paint = paintBits & 15u;
+        if (paint == 0u) src = q.color;
+        else if (paint == 5u) src = imageColor(q, p, (paintBits >> 4) & 15u, lutTex);
+        else src = gradientColor(q, p, paint, (paintBits >> 4) & 15u, lutTex);
+    }
+    cov = applyClips(q, p, ip, cov, clips, clipTex);
+    return src * cov;
+}
 
 fragment float4 quad_fragment(VOut in [[stage_in]],
                               const device QuadInstance* instances [[buffer(0)]],
@@ -481,7 +681,7 @@ fragment float4 quad_fragment(VOut in [[stage_in]],
         return filterPass(q, p, ip, coverageTex, lutTex);
     }
     if (shape == 4u) {
-        src = coverageTex.read(uint2(ip + int2(q.tex.xy)));
+        src = sampleLayer(q, p, ip, coverageTex);
         cov = q.color.x;
     } else {
         switch (shape) {
@@ -495,7 +695,12 @@ fragment float4 quad_fragment(VOut in [[stage_in]],
                 cov = applyAliasing(clamp(outer - inner, 0.0, 1.0), paintBits);
                 break;
             }
-            case 3u: cov = coverageTex.read(uint2(ip + int2(q.tex.xy))).r; break;
+            case 3u: {
+                int2 tc = ip + int2(q.tex.xy);
+                if (q.tex.z > 0.0) tc = clamp(tc, int2(q.shape.xy), int2(q.shape.zw));
+                cov = coverageTex.read(uint2(tc)).r;
+                break;
+            }
             case 5u: {
                 // 外阴影：被盒子完全盖住的像素不必求模糊
                 float box = roundRectCoverage(q.paint0, q.paint1, q.tex, p);
@@ -513,18 +718,79 @@ fragment float4 quad_fragment(VOut in [[stage_in]],
         else if (paint == 5u) src = imageColor(q, p, (paintBits >> 4) & 15u, lutTex);
         else src = gradientColor(q, p, paint, (paintBits >> 4) & 15u, lutTex);
     }
-    if (q.clip.z != 0.0) cov *= clipTex.read(uint2(ip + int2(q.clip.xy))).r;
-    if (q.clip.w != 0.0) {
-        ClipShape c = clips[uint(q.clip.w) - 1u];
-        float cc = roundRectCoverage(c.rect, c.radiiX, c.radiiY, p);
-        cov *= c.flags.x != 0.0 ? (cc >= 0.5 ? 1.0 : 0.0) : cc;
-    }
+    cov = applyClips(q, p, ip, cov, clips, clipTex);
 
     uint blend = q.kinds.w;
     if (blend == 0u) return src * cov;
     float4 d = dstTex.read(uint2(ip - int2(u.dst.xy)));
     float4 r = blendModes(src, d, blend - 1u);
     return d + (r - d) * cov;
+}
+""";
+
+    // Apple Silicon（MTLGPUFamilyApple4+）帧缓冲片上直读扩展：在 TBDR tile memory 内直接读 color(0)，零 DstCopy 与零 Pass 打断
+    const string FbFetchExtension = """
+
+fragment float4 quad_fragment_fbfetch(VOut in [[stage_in]],
+                                      float4 fbColor [[color(0)]],
+                                      const device QuadInstance* instances [[buffer(0)]],
+                                      constant QuadUniforms& u [[buffer(1)]],
+                                      const device ClipShape* clips [[buffer(2)]],
+                                      texture2d<float> coverageTex [[texture(0)]],
+                                      texture2d<float> lutTex [[texture(1)]],
+                                      texture2d<float> clipTex [[texture(2)]])
+{
+    QuadInstance q = instances[in.instance];
+    float2 p = in.position.xy + u.target.xy;
+    int2 ip = int2(floor(p));
+    uint shape = q.kinds.x;
+    uint paintBits = q.kinds.y;
+    float cov = 1.0;
+    float4 src;
+
+    if (shape == 4u) {
+        src = sampleLayer(q, p, ip, coverageTex);
+        cov = q.color.x;
+    } else {
+        switch (shape) {
+            case 0u: cov = rectCoverage(q.shape, p); break;
+            case 1u: cov = applyAliasing(roundRectCoverage(q.shape, q.radiiX, q.radiiY, p), paintBits); break;
+            case 2u: {
+                float lw = q.tex.x - q.shape.x, lh = q.tex.y - q.shape.y;
+                float4 irx = max(q.radiiX - lw, 0.0), iry = max(q.radiiY - lh, 0.0);
+                float outer = roundRectCoverage(q.shape, q.radiiX, q.radiiY, p);
+                float inner = (q.tex.z > q.tex.x && q.tex.w > q.tex.y) ? roundRectCoverage(q.tex, irx, iry, p) : 0.0;
+                cov = applyAliasing(clamp(outer - inner, 0.0, 1.0), paintBits);
+                break;
+            }
+            case 3u: {
+                int2 tc = ip + int2(q.tex.xy);
+                if (q.tex.z > 0.0) tc = clamp(tc, int2(q.shape.xy), int2(q.shape.zw));
+                cov = coverageTex.read(uint2(tc)).r;
+                break;
+            }
+            case 5u: {
+                float box = roundRectCoverage(q.paint0, q.paint1, q.tex, p);
+                cov = box >= 1.0 ? 0.0 : shadowShape(q, p) * (1.0 - box);
+                break;
+            }
+            default: {
+                float box = roundRectCoverage(q.paint0, q.paint1, q.tex, p);
+                cov = box <= 0.0 ? 0.0 : (1.0 - shadowShape(q, p)) * box;
+                break;
+            }
+        }
+        uint paint = paintBits & 15u;
+        if (paint == 0u) src = q.color;
+        else if (paint == 5u) src = imageColor(q, p, (paintBits >> 4) & 15u, lutTex);
+        else src = gradientColor(q, p, paint, (paintBits >> 4) & 15u, lutTex);
+    }
+    cov = applyClips(q, p, ip, cov, clips, clipTex);
+
+    uint blend = q.kinds.w;
+    if (blend == 0u) return src * cov + fbColor * (1.0 - src.w * cov);
+    float4 r = blendModes(src, fbColor, blend - 1u);
+    return fbColor + (r - fbColor) * cov;
 }
 """;
 }

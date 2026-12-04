@@ -23,17 +23,50 @@ public static class SystemFonts
     public static FontCollection CreateCollection() => new() { SystemFonts = Default };
 
     /// <summary>当前操作系统的字体目录（可能包含不存在或空的目录）。</summary>
-    public static IReadOnlyList<string> GetDefaultDirectories()
+    public static IReadOnlyList<string> GetDefaultDirectories() =>
+        GetDefaultDirectories(
+            IsAndroidPlatform(),
+            IsIosPlatform(),
+            IsMacOsPlatform(),
+            RuntimeInformation.IsOSPlatform(OSPlatform.Windows),
+            IsHarmonyOsPlatform());
+
+    /// <summary>按目标平台标识返回默认字体目录（供跨平台单元测试与移动端提供者复用）。</summary>
+    internal static IReadOnlyList<string> GetDefaultDirectories(
+        bool isAndroid, bool isIos, bool isMacOs, bool isWindows, bool isHarmonyOs = false)
     {
         var dirs = new List<string>();
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+        if (isHarmonyOs)
+        {
+            dirs.Add("/system/fonts");
+            dirs.Add("/system/etc/fonts");
+            dirs.Add("/data/service/el1/public/for-all-app/fonts");
+        }
+        else if (isAndroid)
+        {
+            dirs.Add("/system/fonts");
+            dirs.Add("/system/product/fonts");
+            dirs.Add("/product/fonts");
+            dirs.Add("/vendor/fonts");
+            dirs.Add("/data/fonts/files");
+        }
+        else if (isIos)
+        {
+            dirs.Add("/System/Library/Fonts");
+            dirs.Add("/System/Library/Fonts/Core");
+            dirs.Add("/System/Library/Fonts/CoreAddition");
+            dirs.Add("/System/Library/Fonts/CoreUI");
+            dirs.Add("/System/Library/Fonts/LanguageSupport");
+            dirs.Add("/Library/Fonts");
+        }
+        else if (isMacOs)
         {
             dirs.Add("/System/Library/Fonts");
             dirs.Add("/System/Library/Fonts/Supplemental");
             dirs.Add("/Library/Fonts");
             AddUserDir(dirs, "Library", "Fonts");
         }
-        else if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        else if (isWindows)
         {
             var windir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
             if (windir.Length > 0) dirs.Add(Path.Combine(windir, "Fonts"));
@@ -54,6 +87,46 @@ public static class SystemFonts
             var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             if (home.Length > 0) dirs.Add(Path.Combine(home, Path.Combine(parts)));
         }
+    }
+
+    internal static bool IsAndroidPlatform()
+    {
+#if NET8_0_OR_GREATER
+        return OperatingSystem.IsAndroid();
+#else
+        return RuntimeInformation.IsOSPlatform(OSPlatform.Create("ANDROID"));
+#endif
+    }
+
+    internal static bool IsIosPlatform()
+    {
+#if NET8_0_OR_GREATER
+        return OperatingSystem.IsIOS() || OperatingSystem.IsMacCatalyst();
+#else
+        return RuntimeInformation.IsOSPlatform(OSPlatform.Create("IOS"))
+            || RuntimeInformation.IsOSPlatform(OSPlatform.Create("MACCATALYST"));
+#endif
+    }
+
+    internal static bool IsMacOsPlatform()
+    {
+#if NET8_0_OR_GREATER
+        return OperatingSystem.IsMacOS();
+#else
+        return RuntimeInformation.IsOSPlatform(OSPlatform.OSX) && !IsIosPlatform();
+#endif
+    }
+
+    internal static bool IsHarmonyOsPlatform()
+    {
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Create("OHOS"))
+            || RuntimeInformation.IsOSPlatform(OSPlatform.Create("HARMONYOS")))
+            return true;
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            return false;
+        return File.Exists("/system/fonts/HarmonyOS_Sans.ttf")
+            || File.Exists("/system/fonts/HarmonyOS_Sans_SC.ttf")
+            || File.Exists("/system/etc/param/ohos.para");
     }
 }
 
@@ -82,15 +155,23 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
         }
     }
 
-    public override string? DefaultFamilyName
+    public override string? DefaultFamilyName =>
+        GetDefaultFamilyName(
+            SystemFonts.IsAndroidPlatform(),
+            SystemFonts.IsIosPlatform(),
+            SystemFonts.IsMacOsPlatform(),
+            RuntimeInformation.IsOSPlatform(OSPlatform.Windows),
+            SystemFonts.IsHarmonyOsPlatform());
+
+    internal static string GetDefaultFamilyName(
+        bool isAndroid, bool isIos, bool isMacOs, bool isWindows, bool isHarmonyOs = false)
     {
-        get
-        {
-            // 界面字体：macOS 的系统字体是 .AppleSystemUIFont（没有可枚举的族名），用 Helvetica 作后备
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) return "Helvetica";
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return "Segoe UI";
-            return "DejaVu Sans";
-        }
+        if (isHarmonyOs) return "HarmonyOS Sans";
+        if (isAndroid) return "Roboto";
+        // 界面字体：macOS / iOS 的系统字体是 .AppleSystemUIFont / .SFUI（没有常规族名），用 Helvetica 作后备
+        if (isIos || isMacOs) return "Helvetica";
+        if (isWindows) return "Segoe UI";
+        return "DejaVu Sans";
     }
 
     public override IReadOnlyList<string> GetFallbackFamilies(int codePoint, string? locale)
@@ -196,13 +277,13 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
         if (simplified)
             families.AddRange(new[]
             {
-                "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC",
-                "Microsoft YaHei", "SimHei", "SimSun", "WenQuanYi Micro Hei",
+                "HarmonyOS Sans SC", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC",
+                "Droid Sans Fallback", "Microsoft YaHei", "SimHei", "SimSun", "WenQuanYi Micro Hei",
             });
         if (traditional)
             families.AddRange(new[]
             {
-                "PingFang TC", "Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC", "Microsoft JhengHei", "Heiti TC",
+                "HarmonyOS Sans TC", "PingFang TC", "Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC", "Microsoft JhengHei", "Heiti TC",
             });
         if (japanese) families.AddRange(Japanese());
         if (korean) families.AddRange(KoreanFonts());
