@@ -33,6 +33,7 @@ internal sealed partial class HarmonyShowcaseRoot : Component
     readonly Func<string> _getBackendName;
     readonly int _fontCount;
     readonly ShowcaseWindowChromeController _chrome;
+    readonly ShowcaseEcosystemController _ecosystem;
     readonly OhosGlobalizationDiagnostics _icuDiagnostics = OhosGlobalization.CollectDiagnostics();
     UIHost? _host;
 
@@ -131,12 +132,14 @@ internal sealed partial class HarmonyShowcaseRoot : Component
         Func<string> getBackendName,
         int fontCount,
         ShowcaseWindowChromeController chrome,
+        ShowcaseEcosystemController ecosystem,
         bool startDesktopGlass)
     {
         _platform = platform;
         _getBackendName = getBackendName;
         _fontCount = fontCount;
         _chrome = chrome;
+        _ecosystem = ecosystem;
         _borderless = startDesktopGlass;
         _backdropMode = 0;
 
@@ -146,7 +149,15 @@ internal sealed partial class HarmonyShowcaseRoot : Component
         }
     }
 
-    public void AttachHost(UIHost host) => _host = host;
+    public void AttachHost(UIHost host)
+    {
+        _host = host;
+        _ecosystem.AttachUiHooks(
+            ShowToast,
+            Invalidate,
+            dark => ApplyTheme(dark),
+            tab => SetTabFromHost(tab));
+    }
 
     public void UpdateFrameMetrics(double frameMs)
     {
@@ -208,6 +219,7 @@ internal sealed partial class HarmonyShowcaseRoot : Component
             dark ? SystemBarStyle.LightContent : SystemBarStyle.DarkContent);
         _platform.GetService<ISystemBarsService>()?.SetNavigationBarStyle(
             dark ? SystemBarStyle.LightContent : SystemBarStyle.DarkContent);
+        _ecosystem.SyncDarkThemeChecked(dark);
         TriggerHaptic(HapticFeedbackKind.Selection);
         ShowToast(dark ? "已切换深色模式（同步浅色状态栏）" : "已切换浅色模式（同步深色状态栏）");
         Invalidate();
@@ -1187,6 +1199,62 @@ internal sealed partial class HarmonyShowcaseRoot : Component
         devCard.Children.Add(BuildInfoRow("中文拼音排序", icu.PinyinOrderCorrect ? "阿 < 北 < 长 < 中  ✓ 通过" : "未通过"));
         devCard.Children.Add(BuildInfoRow("返回手势拦截", $"已拦截 {_backPressCount} 次"));
         page.Children.Add(devCard);
+
+        // 原生生态实测（ArkWeb / AVPlayer / Vulkan / PC 菜单与托盘）
+        var ecoCard = new Div { Class = "card" };
+        ecoCard.Children.Add(new UIText("原生生态实测（ArkWeb / AVPlayer / Vulkan / PC 菜单与托盘）") { Class = "card-title" });
+        ecoCard.Children.Add(new UIText("已注册 AwAUI.WebView.HarmonyOS、AwAUI.Media.HarmonyOS、AwAUI.Rhi.Vulkan 探测与 PC 原生菜单/托盘桥接") { Class = "card-sub" });
+        ecoCard.Children.Add(BuildInfoRow("ArkWeb 状态", _ecosystem.WebViewStatus));
+        ecoCard.Children.Add(BuildInfoRow("ArkWeb 标题", _ecosystem.WebViewTitle));
+        ecoCard.Children.Add(BuildInfoRow("AVPlayer 状态", _ecosystem.MediaStatus));
+        ecoCard.Children.Add(BuildInfoRow("Vulkan 探测", _ecosystem.VulkanProbe.Summary));
+        ecoCard.Children.Add(BuildInfoRow("PC 菜单与托盘", _ecosystem.MenuAndTraySummary));
+        ecoCard.Children.Add(BuildInfoRow("最近菜单/托盘事件", _ecosystem.LastMenuOrTrayEvent));
+
+        var ecoRow1 = new Div { Class = "chip-wrap" };
+        ecoRow1.Children.Add(new UIButton(_ecosystem.IsWebViewOpen ? "关闭 ArkWeb 内嵌预览" : "开启 ArkWeb 内嵌预览")
+        {
+            Class = _ecosystem.IsWebViewOpen ? "chip chip-selected" : "primary-btn",
+            OnClick = _ => _ecosystem.ToggleEmbeddedWebView(),
+        });
+        if (_ecosystem.IsWebViewOpen)
+        {
+            ecoRow1.Children.Add(new UIButton("加载 OpenHarmony 官网")
+            {
+                Class = "chip",
+                OnClick = _ => _ecosystem.LoadWebViewUrl("https://www.openharmony.cn"),
+            });
+        }
+        ecoRow1.Children.Add(new UIButton(_ecosystem.IsVideoSlotOpen ? "关闭 AVPlayer 视频槽" : "挂载 AVPlayer 视频槽")
+        {
+            Class = _ecosystem.IsVideoSlotOpen ? "chip chip-selected" : "chip",
+            OnClick = _ => _ecosystem.ToggleVideoSurfacePlayer(),
+        });
+        ecoRow1.Children.Add(new UIButton("播放 AVPlayer 音频测试")
+        {
+            Class = "chip",
+            OnClick = _ => _ecosystem.TestAudioTone(),
+        });
+        ecoCard.Children.Add(ecoRow1);
+
+        var ecoRow2 = new Div { Class = "chip-wrap" };
+        ecoRow2.Children.Add(new UIButton("探测 Vulkan (VK_OHOS_surface)")
+        {
+            Class = "chip",
+            OnClick = _ => _ecosystem.ReprobeVulkan(),
+        });
+        ecoRow2.Children.Add(new UIButton(_ecosystem.IsPcOverlayVisible ? "隐藏 PC 菜单/托盘栏" : "显示 PC 原生菜单/托盘栏")
+        {
+            Class = _ecosystem.IsPcOverlayVisible ? "chip chip-selected" : "chip",
+            OnClick = _ => _ecosystem.TogglePcMenuOverlay(),
+        });
+        ecoRow2.Children.Add(new UIButton("自测 PC 菜单 & 托盘 C ABI 回调")
+        {
+            Class = "chip",
+            OnClick = _ => _ecosystem.TriggerSelfTestMenuAndTray(),
+        });
+        ecoCard.Children.Add(ecoRow2);
+        page.Children.Add(ecoCard);
 
         // LTPO 动态刷新率（libnative_display_soloist.so）
         var fpsCard = new Div { Class = "card" };

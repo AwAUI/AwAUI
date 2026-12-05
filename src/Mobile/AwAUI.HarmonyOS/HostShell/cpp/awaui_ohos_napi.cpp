@@ -119,6 +119,10 @@ struct OhosHostCallbacks {
     void (*FocusNativeView)(int64_t handle, const char* tagUtf8, int32_t tagLen);
     void (*BlurNativeView)(int64_t handle, const char* tagUtf8, int32_t tagLen);
     void (*DetachNativeView)(int64_t handle, const char* tagUtf8, int32_t tagLen);
+    void (*SetWindowMenuBar)(int32_t windowId, const char* menuJsonUtf8, int32_t menuJsonLen);
+    void (*ShowTrayIcon)(int32_t trayId, const char* tooltipUtf8, int32_t tooltipLen, const char* menuJsonUtf8, int32_t menuJsonLen);
+    void (*UpdateTrayIcon)(int32_t trayId, const char* tooltipUtf8, int32_t tooltipLen, uint8_t visible, const char* menuJsonUtf8, int32_t menuJsonLen);
+    void (*HideTrayIcon)(int32_t trayId);
 };
 
 struct OhosAccessibilityNativeNodeInfo {
@@ -200,6 +204,11 @@ int32_t awaui_ohos_drag_drop(
     const char* filesUtf8Newline, int32_t filesLen,
     int32_t allowedEffects, int32_t modifiers);
 void awaui_ohos_drag_ended(uint8_t accepted);
+
+// AwAUI.HarmonyOS PC / 2-in-1 原生菜单栏与系统托盘回调导出 (OhosMenuAndTrayExports.cs)
+uint8_t awaui_ohos_menu_item_clicked(int32_t windowId, int32_t itemId);
+uint8_t awaui_ohos_tray_clicked(int32_t trayId);
+uint8_t awaui_ohos_tray_menu_item_clicked(int32_t trayId, int32_t itemId);
 }
 
 namespace {
@@ -917,6 +926,44 @@ void HostCommitNativeViewLayouts(const OhosNativeViewSlotLayoutNative* items, in
     napi_close_handle_scope(g_mainEnv, scope);
 }
 
+void HostSetWindowMenuBar(int32_t windowId, const char* menuJsonUtf8, int32_t menuJsonLen) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[2];
+    napi_create_int32(g_mainEnv, windowId, &args[0]);
+    args[1] = CreateOptionalJsString(g_mainEnv, menuJsonUtf8, menuJsonLen);
+    CallJsHandler("setWindowMenuBar", 2, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostShowTrayIcon(int32_t trayId, const char* tooltipUtf8, int32_t tooltipLen, const char* menuJsonUtf8, int32_t menuJsonLen) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[3];
+    napi_create_int32(g_mainEnv, trayId, &args[0]);
+    args[1] = CreateOptionalJsString(g_mainEnv, tooltipUtf8, tooltipLen);
+    args[2] = CreateOptionalJsString(g_mainEnv, menuJsonUtf8, menuJsonLen);
+    CallJsHandler("showTrayIcon", 3, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostUpdateTrayIcon(int32_t trayId, const char* tooltipUtf8, int32_t tooltipLen, uint8_t visible, const char* menuJsonUtf8, int32_t menuJsonLen) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[4];
+    napi_create_int32(g_mainEnv, trayId, &args[0]);
+    args[1] = CreateOptionalJsString(g_mainEnv, tooltipUtf8, tooltipLen);
+    napi_get_boolean(g_mainEnv, visible != 0, &args[2]);
+    args[3] = CreateOptionalJsString(g_mainEnv, menuJsonUtf8, menuJsonLen);
+    CallJsHandler("updateTrayIcon", 4, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostHideTrayIcon(int32_t trayId) { CallJsInt1("hideTrayIcon", trayId); }
+
 OhosHostCallbacks g_callbacks = {
     .Wakeup = RequestMainLoopWakeup,
     .ShowSoftKeyboard = HostShowSoftKeyboard,
@@ -954,6 +1001,10 @@ OhosHostCallbacks g_callbacks = {
     .FocusNativeView = HostFocusNativeView,
     .BlurNativeView = HostBlurNativeView,
     .DetachNativeView = HostDetachNativeView,
+    .SetWindowMenuBar = HostSetWindowMenuBar,
+    .ShowTrayIcon = HostShowTrayIcon,
+    .UpdateTrayIcon = HostUpdateTrayIcon,
+    .HideTrayIcon = HostHideTrayIcon,
 };
 
 // ---------- XComponent 原生回调 ----------
@@ -1907,6 +1958,52 @@ napi_value NotifyDisplaysChanged(napi_env env, napi_callback_info info) {
     return nullptr;
 }
 
+napi_value OnMenuItemClicked(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t windowId = 0, itemId = 0;
+    uint8_t handled = 0;
+    if (argc >= 2 &&
+        napi_get_value_int32(env, args[0], &windowId) == napi_ok &&
+        napi_get_value_int32(env, args[1], &itemId) == napi_ok) {
+        handled = awaui_ohos_menu_item_clicked(windowId, itemId);
+    }
+    napi_value result = nullptr;
+    napi_get_boolean(env, handled != 0, &result);
+    return result;
+}
+
+napi_value OnTrayClicked(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t trayId = 0;
+    uint8_t handled = 0;
+    if (argc >= 1 && napi_get_value_int32(env, args[0], &trayId) == napi_ok) {
+        handled = awaui_ohos_tray_clicked(trayId);
+    }
+    napi_value result = nullptr;
+    napi_get_boolean(env, handled != 0, &result);
+    return result;
+}
+
+napi_value OnTrayMenuItemClicked(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t trayId = 0, itemId = 0;
+    uint8_t handled = 0;
+    if (argc >= 2 &&
+        napi_get_value_int32(env, args[0], &trayId) == napi_ok &&
+        napi_get_value_int32(env, args[1], &itemId) == napi_ok) {
+        handled = awaui_ohos_tray_menu_item_clicked(trayId, itemId);
+    }
+    napi_value result = nullptr;
+    napi_get_boolean(env, handled != 0, &result);
+    return result;
+}
+
 OH_NativeXComponent_Callback g_xcomponentCallback = {
     .OnSurfaceCreated = OnSurfaceCreatedCB,
     .OnSurfaceChanged = OnSurfaceChangedCB,
@@ -1974,6 +2071,9 @@ napi_value Init(napi_env env, napi_value exports) {
         { "notifyDragDrop", nullptr, NotifyDragDrop, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "notifyDragEnded", nullptr, NotifyDragEnded, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "notifyDisplaysChanged", nullptr, NotifyDisplaysChanged, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onMenuItemClicked", nullptr, OnMenuItemClicked, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onTrayClicked", nullptr, OnTrayClicked, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onTrayMenuItemClicked", nullptr, OnTrayMenuItemClicked, nullptr, nullptr, nullptr, napi_default, nullptr },
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

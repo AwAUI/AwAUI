@@ -956,6 +956,7 @@ public sealed partial class RenderPipeline
             {
                 if (b.HasBox) DamageBox(b);
                 b.HasBox = false;
+                b.MonotonicChildAxis = RenderBox.MonotonicNone;
                 b.Geometry = default;
             }
             x.BoundingRect = default;

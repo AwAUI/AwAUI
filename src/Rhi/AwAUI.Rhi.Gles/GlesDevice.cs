@@ -61,6 +61,7 @@ public sealed unsafe class GlesDevice : GpuDevice
     int _samplerNearest;
     int _samplerLinear;
     int _clipPlaceholderTexture;
+    GlesCommandList? _reusableCommandList;
     bool _disposed;
     bool _lost;
 
@@ -514,7 +515,17 @@ public sealed unsafe class GlesDevice : GpuDevice
                 "The GLES device must be used on the thread that created it (the EGL context is current only there).");
         Recycle(block: false);
         while (_inFlight.Count >= MaxFramesInFlight) Recycle(block: true);
-        return new GlesCommandList(this);
+        if (_reusableCommandList is null)
+        {
+            _reusableCommandList = new GlesCommandList(this, ownedByDevice: true);
+            return _reusableCommandList;
+        }
+        if (_reusableCommandList.IsDone)
+        {
+            _reusableCommandList.BeginFrame();
+            return _reusableCommandList;
+        }
+        return new GlesCommandList(this, ownedByDevice: false);
     }
 
     public override void WaitIdle()
@@ -635,6 +646,11 @@ public sealed unsafe class GlesDevice : GpuDevice
 
     void ReleaseGlObjects()
     {
+        if (_reusableCommandList is not null)
+        {
+            _reusableCommandList.ReleaseGlObjects();
+            _reusableCommandList = null;
+        }
         if (_program != 0) { _gl.DeleteProgram(_program); _program = 0; }
         if (_uniformBuffer != 0) { int b = _uniformBuffer; _gl.DeleteBuffers(1, ref b); _uniformBuffer = 0; }
         if (_samplerNearest != 0) { int s = _samplerNearest; _gl.DeleteSamplers(1, ref s); _samplerNearest = 0; }

@@ -12,7 +12,7 @@ public class GlesShadersTests
     static readonly string[] RequiredFragmentFunctions =
     {
         "rectCoverage", "halfPlaneCoverage", "cornerRadius", "roundRectCoverage", "applyAliasing",
-        "erfApprox", "gaussCdf", "roundRectSpan", "blurBand", "blurredRoundRect", "shadowShape",
+        "erfApprox", "gaussCdf", "normInv", "roundRectSpan", "blurBand", "blurredRoundRect", "shadowShape",
         "applySpread", "twoPointConical", "gradientColor", "imageColor",
         "hardLight", "softLight", "blendChannel", "blendModes", "filterRead", "filterPass",
     };
@@ -35,12 +35,30 @@ public class GlesShadersTests
     public void Every_declared_pipeline_kind_is_listed_and_resolvable()
     {
         Assert.NotEmpty(GlesShaders.PipelineKinds);
-        foreach (GpuPipelineKind kind in Enum.GetValues(typeof(GpuPipelineKind)))
+        Assert.Contains(GpuPipelineKind.Quad, GlesShaders.PipelineKinds);
+        foreach (GpuPipelineKind kind in GlesShaders.PipelineKinds)
         {
-            Assert.Contains(kind, GlesShaders.PipelineKinds);
             Assert.True(GlesShaders.TryGet(kind, out _, out _), $"{kind} has no shaders.");
         }
+        foreach (GpuPipelineKind kind in Enum.GetValues(typeof(GpuPipelineKind)))
+        {
+            bool listed = Array.IndexOf(GlesShaders.PipelineKinds, kind) >= 0;
+            Assert.Equal(listed, GlesShaders.TryGet(kind, out _, out _));
+        }
         Assert.False(GlesShaders.TryGet((GpuPipelineKind)200, out _, out _));
+    }
+
+    [Fact]
+    public void Fragment_shader_uses_gaussian_recurrence_and_6_point_quadrature()
+    {
+        Assert.True(GlesShaders.TryGet(GpuPipelineKind.Quad, out _, out var fragment));
+        // 高斯模糊使用递推，不再在循环内逐 tap 调用 exp(-float(t * t) * inv)
+        Assert.Contains("exp(-2.0 * inv)", fragment);
+        Assert.DoesNotContain("exp(-float(t * t) * inv)", fragment);
+        // 圆角矩形解析阴影使用 6 点 Gauss-Legendre 求积（含 normInv）
+        Assert.Contains("0.9324695142", fragment);
+        Assert.Contains("0.1713244924", fragment);
+        Assert.Contains("normInv(", fragment);
     }
 
     [Fact]

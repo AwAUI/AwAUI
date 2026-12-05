@@ -247,26 +247,42 @@ vec2 roundRectSpan(vec4 r, vec4 rx, vec4 ry, float y)
     return vec2(l, rr);
 }
 
-// [y0, y1] 上按 n 段分段常数积分：∑ 横向覆盖(y_k) · 纵向高斯权重
-float blurBand(vec4 r, vec4 rx, vec4 ry, float sigma, vec2 p, float y0, float y1, int n)
+// 标准正态分布分位数近似（Abramowitz–Stegun 26.2.23，最大误差 4.5e-4）
+float normInv(float u)
 {
-    if (y1 <= y0) return 0.0;
-    float step = (y1 - y0) / float(n);
-    float sum = 0.0;
-    float prev = gaussCdf(p.y - y0, sigma);
-    for (int i = 0; i < n; i++) {
-        float ya = y0 + step * float(i);
-        float yb = ya + step;
-        float next = gaussCdf(p.y - yb, sigma);
-        vec2 span = roundRectSpan(r, rx, ry, 0.5 * (ya + yb));
-        float h = gaussCdf(p.x - span.x, sigma) - gaussCdf(p.x - span.y, sigma);
-        sum += h * (prev - next);
-        prev = next;
-    }
-    return sum;
+    float p = clamp(u, 1e-6, 1.0 - 1e-6);
+    float q = p < 0.5 ? p : 1.0 - p;
+    float t = sqrt(-2.0 * log(q));
+    float num = 2.515517 + t * (0.802853 + t * 0.010328);
+    float den = 1.0 + t * (1.432788 + t * (0.189269 + t * 0.001308));
+    float z = t - num / den;
+    return p < 0.5 ? -z : z;
 }
 
-// 圆角矩形覆盖率与各向同性高斯核的卷积：直边部分在 y 方向精确积分，圆角带按分段常数积分
+// [y0, y1] 上按高斯 CDF 空间 u = Φ((y - p.y) / σ) 做 6 点 Gauss-Legendre 求积
+float blurBand(vec4 r, vec4 rx, vec4 ry, float sigma, vec2 p, float y0, float y1)
+{
+    if (y1 <= y0) return 0.0;
+    float u0 = gaussCdf(y0 - p.y, sigma);
+    float u1 = gaussCdf(y1 - p.y, sigma);
+    float du = u1 - u0;
+    if (du <= 1e-7) return 0.0;
+    float umid = 0.5 * (u0 + u1);
+    float uhalf = 0.5 * du;
+    float sum = 0.0;
+    for (int i = 0; i < 6; i++) {
+        float x = i < 3
+            ? (i == 0 ? -0.9324695142 : (i == 1 ? -0.6612093865 : -0.2386191861))
+            : (i == 3 ?  0.2386191861 : (i == 4 ?  0.6612093865 :  0.9324695142));
+        float w = (i == 0 || i == 5) ? 0.1713244924 : ((i == 1 || i == 4) ? 0.3607615730 : 0.4679139346);
+        float y = clamp(p.y + sigma * normInv(umid + uhalf * x), y0, y1);
+        vec2 span = roundRectSpan(r, rx, ry, y);
+        sum += w * (gaussCdf(p.x - span.x, sigma) - gaussCdf(p.x - span.y, sigma));
+    }
+    return sum * uhalf;
+}
+
+// 圆角矩形覆盖率与各向同性高斯核的卷积：直边部分在 y 方向精确积分，圆角带按 6 点 Gauss-Legendre 求积
 float blurredRoundRect(vec4 r, vec4 rx, vec4 ry, float sigma, vec2 p)
 {
     float reach = 4.0 * sigma;
@@ -279,14 +295,14 @@ float blurredRoundRect(vec4 r, vec4 rx, vec4 ry, float sigma, vec2 p)
     float m0 = min(r.y + max(ry.x, ry.y), r.w);
     float m1 = max(r.w - max(ry.z, ry.w), m0);
     float sum = 0.0;
-    sum += blurBand(r, rx, ry, sigma, p, y0, min(y1, m0), 12);
+    sum += blurBand(r, rx, ry, sigma, p, y0, min(y1, m0));
     float a = max(y0, m0);
     float b = min(y1, m1);
     if (b > a) {
         float h = gaussCdf(p.x - r.x, sigma) - gaussCdf(p.x - r.z, sigma);
         sum += h * (gaussCdf(p.y - a, sigma) - gaussCdf(p.y - b, sigma));
     }
-    sum += blurBand(r, rx, ry, sigma, p, max(y0, m1), y1, 12);
+    sum += blurBand(r, rx, ry, sigma, p, max(y0, m1), y1);
     return clamp(sum, 0.0, 1.0);
 }
 
@@ -503,6 +519,9 @@ vec4 filterPass(QuadInstance q, vec2 p, ivec2 ip, sampler2D src, sampler2D src2)
 {
     uint op = q.kinds.z;
     ivec2 off = ivec2(q.tex.xy);
+    ivec2 srcSize = textureSize(src, 0);
+    ivec2 vmin = max(ivec2(q.radiiY.xy), ivec2(0));
+    ivec2 vmax = min(ivec2(q.radiiY.zw), srcSize);
     if (op == 0u) {
         vec4 c = filterRead(src, ip + off, q.radiiY);
         float a = c.w;
@@ -515,23 +534,51 @@ vec4 filterPass(QuadInstance q, vec2 p, ivec2 ip, sampler2D src, sampler2D src2)
     }
     if (op == 1u) {
         int k = int(q.extra.x);
+        ivec2 base = ip * k + off;
+        int a0 = max(0, vmin.x - base.x);
+        int a1 = min(k, vmax.x - base.x);
+        int b0 = max(0, vmin.y - base.y);
+        int b1 = min(k, vmax.y - base.y);
         vec4 acc = vec4(0.0);
-        for (int b = 0; b < k; b++)
-            for (int a = 0; a < k; a++)
-                acc += filterRead(src, ip * k + ivec2(a, b) + off, q.radiiY);
+        for (int b = b0; b < b1; b++)
+            for (int a = a0; a < a1; a++)
+                acc += texelFetch(src, base + ivec2(a, b), 0);
         return acc / float(k * k);
     }
     if (op == 2u || op == 3u) {
         float inv = q.extra.x;
         int r = int(q.extra.y);
-        ivec2 axis = op == 2u ? ivec2(1, 0) : ivec2(0, 1);
-        ivec2 c = ip + off;
-        vec4 acc = vec4(0.0);
-        for (int t = r; t >= 1; t--) {
-            float w = exp(-float(t * t) * inv);
-            acc += w * (filterRead(src, c - axis * t, q.radiiY) + filterRead(src, c + axis * t, q.radiiY));
+        bool isX = (op == 2u);
+        ivec2 axis = isX ? ivec2(1, 0) : ivec2(0, 1);
+        ivec2 cp = ip + off;
+        float c = inv > 0.0 ? exp(-2.0 * inv) : 1.0;
+        float d = inv > 0.0 ? exp(-inv) : 1.0;
+        float g = d;
+        ivec2 lo = cp - axis * r;
+        ivec2 hi = cp + axis * r;
+        if (lo.x >= vmin.x && lo.y >= vmin.y && hi.x < vmax.x && hi.y < vmax.y) {
+            vec4 acc = texelFetch(src, cp, 0);
+            for (int t = 1; t <= r; t++) {
+                acc += g * (texelFetch(src, cp - axis * t, 0) + texelFetch(src, cp + axis * t, 0));
+                d *= c;
+                g *= d;
+            }
+            return acc * q.extra.z;
         }
-        acc += filterRead(src, c, q.radiiY);
+        int orth = isX ? cp.y : cp.x;
+        if (orth < (isX ? vmin.y : vmin.x) || orth >= (isX ? vmax.y : vmax.x)) return vec4(0.0);
+        int pos = isX ? cp.x : cp.y;
+        int pMin = isX ? vmin.x : vmin.y;
+        int pMax = isX ? vmax.x : vmax.y;
+        vec4 acc = (pos >= pMin && pos < pMax) ? texelFetch(src, cp, 0) : vec4(0.0);
+        for (int t = 1; t <= r; t++) {
+            vec4 s = vec4(0.0);
+            if (pos - t >= pMin && pos - t < pMax) s += texelFetch(src, cp - axis * t, 0);
+            if (pos + t >= pMin && pos + t < pMax) s += texelFetch(src, cp + axis * t, 0);
+            acc += g * s;
+            d *= c;
+            g *= d;
+        }
         return acc * q.extra.z;
     }
     if (op == 4u) {
@@ -540,10 +587,18 @@ vec4 filterPass(QuadInstance q, vec2 p, ivec2 ip, sampler2D src, sampler2D src2)
         vec2 f = floor(uv);
         vec2 t = uv - f;
         ivec2 i0 = ivec2(f) + off;
-        vec4 c00 = filterRead(src, i0, q.radiiY);
-        vec4 c10 = filterRead(src, i0 + ivec2(1, 0), q.radiiY);
-        vec4 c01 = filterRead(src, i0 + ivec2(0, 1), q.radiiY);
-        vec4 c11 = filterRead(src, i0 + ivec2(1, 1), q.radiiY);
+        vec4 c00, c10, c01, c11;
+        if (i0.x >= vmin.x && i0.y >= vmin.y && i0.x + 1 < vmax.x && i0.y + 1 < vmax.y) {
+            c00 = texelFetch(src, i0, 0);
+            c10 = texelFetch(src, i0 + ivec2(1, 0), 0);
+            c01 = texelFetch(src, i0 + ivec2(0, 1), 0);
+            c11 = texelFetch(src, i0 + ivec2(1, 1), 0);
+        } else {
+            c00 = filterRead(src, i0, q.radiiY);
+            c10 = filterRead(src, i0 + ivec2(1, 0), q.radiiY);
+            c01 = filterRead(src, i0 + ivec2(0, 1), q.radiiY);
+            c11 = filterRead(src, i0 + ivec2(1, 1), q.radiiY);
+        }
         vec4 topRow = c00 + (c10 - c00) * t.x;
         vec4 bottomRow = c01 + (c11 - c01) * t.x;
         return topRow + (bottomRow - topRow) * t.y;

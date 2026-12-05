@@ -43,7 +43,7 @@ public sealed class NewProjectCommand
     [
         with(StringComparer.OrdinalIgnoreCase),
         ".cs", ".csproj", ".awaui", ".css", ".html", ".js", ".json", ".md",
-        ".props", ".targets", ".txt", ".xml", ".razor", ".editorconfig",
+        ".props", ".targets", ".txt", ".xml", ".plist", ".razor", ".editorconfig",
         ".ets", ".ts", ".json5", ".cpp", ".c", ".h", ".hpp", ".sh", ".cmake",
     ];
 
@@ -118,13 +118,13 @@ public sealed class NewProjectCommand
         return names.Count == 0 ? "(无)" : string.Join(", ", names);
     }
 
-    static bool HasEntries(string directory)
+    internal static bool HasEntries(string directory)
     {
         using IEnumerator<string> entries = Directory.EnumerateFileSystemEntries(directory).GetEnumerator();
         return entries.MoveNext();
     }
 
-    static void CopyTemplate(ProjectTemplate template, string projectName, string destination)
+    internal static void CopyTemplate(ProjectTemplate template, string projectName, string destination)
     {
         string sourceRoot = Path.GetFullPath(template.DirectoryPath);
         string destinationRoot = Path.GetFullPath(destination);
@@ -168,7 +168,7 @@ public sealed class NewProjectCommand
         return Path.GetFileName(path).StartsWith(".", StringComparison.Ordinal);
     }
 
-    static bool IsValidProjectName(string name)
+    internal static bool IsValidProjectName(string name)
     {
         // 项目名同时是目录名、程序集名、根命名空间与前缀：必须是单个合法的 C# 标识符。
         // 用与 .awaui 组件类名相同的规则（字母 / 下划线开头，之后字母 / 数字 / 下划线，且不是关键字），

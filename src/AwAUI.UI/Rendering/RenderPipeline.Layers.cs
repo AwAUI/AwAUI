@@ -21,6 +21,10 @@ public sealed partial class RenderPipeline
 {
     readonly LayerTreeBuilder _layerTreeBuilder = new();
     readonly Stack<LayerFrame> _layerStack = new();
+    readonly Stack<LayerFrame> _layerFramePool = new();
+    readonly Stack<List<LayerDescription>> _layerChildrenPool = new();
+    readonly List<LayerItemSnapshot> _snapshotScratch = new();
+    const int MaxPooledLayerFrames = 64;
     int _suppressLayerPush;
 
     LayerDescription? _layerTree;
@@ -161,6 +165,33 @@ public sealed partial class RenderPipeline
 
     LayerFrame? CurrentLayer => _layerStack.Count > 0 ? _layerStack.Peek() : null;
 
+    LayerFrame RentLayerFrame() => _layerFramePool.Count > 0 ? _layerFramePool.Pop() : new LayerFrame();
+
+    void ReturnLayerFrame(LayerFrame frame)
+    {
+        frame.Items.Clear();
+        frame.WrapperClips.Clear();
+        frame.Filter = null;
+        frame.PrefixDc = null;
+        frame.PrefixList = null;
+        frame.ActiveDc = null;
+        frame.RunIndex = 0;
+        frame.PrefixStartByte = -1;
+        frame.PrefixEndByte = -1;
+        frame.SegmentStartByte = -1;
+        frame.IsClipWrapper = false;
+        if (_layerFramePool.Count < MaxPooledLayerFrames)
+            _layerFramePool.Push(frame);
+    }
+
+    List<LayerDescription> RentLayerChildren() => _layerChildrenPool.Count > 0 ? _layerChildrenPool.Pop() : new List<LayerDescription>();
+
+    void ReturnLayerChildren(List<LayerDescription> list)
+    {
+        list.Clear();
+        _layerChildrenPool.Push(list);
+    }
+
     LayerFrame PushLayerFrame(
         long elementId,
         LayerId id,
@@ -182,59 +213,36 @@ public sealed partial class RenderPipeline
         int prefixEndByte = -1,
         bool isClipWrapper = false)
     {
+        var frame = RentLayerFrame();
+        frame.ElementId = elementId;
+        frame.Id = id;
+        frame.Kind = kind;
+        frame.Bounds = bounds;
+        frame.Props = props;
+        frame.Clip = clip;
+        frame.Reasons = reasons;
+        frame.Filter = filter;
+        frame.BlendMode = blendMode;
+        frame.ContentSize = contentSize;
+        frame.PrefixDc = prefixDc;
+        frame.PrefixStartByte = prefixStartByte;
+        frame.PrefixEndByte = prefixEndByte;
+        frame.PrefixList = null;
+        frame.IsClipWrapper = isClipWrapper;
+        frame.RunIndex = 0;
+        frame.ActiveDc = dc;
+        frame.SegmentStartByte = dc is not null ? startByte : -1;
+        frame.IsLocalUnit = isLocalUnit;
+        frame.UnitOrigin = unitOrigin;
+
         if (attachToParent && _layerStack.Count > 0)
         {
             var parent = _layerStack.Peek();
             FlushLayerSegment(parent);
-            var child = new LayerFrame
-            {
-                ElementId = elementId,
-                Id = id,
-                Kind = kind,
-                Bounds = bounds,
-                Props = props,
-                Clip = clip,
-                Reasons = reasons,
-                Filter = filter,
-                BlendMode = blendMode,
-                ContentSize = contentSize,
-                PrefixDc = prefixDc,
-                PrefixStartByte = prefixStartByte,
-                PrefixEndByte = prefixEndByte,
-                IsClipWrapper = isClipWrapper,
-                ActiveDc = dc,
-                SegmentStartByte = dc is not null ? startByte : -1,
-                IsLocalUnit = isLocalUnit,
-                UnitOrigin = unitOrigin,
-            };
-            parent.Items.Add(child);
-            _layerStack.Push(child);
-            return child;
+            parent.Items.Add(frame);
         }
-
-        var root = new LayerFrame
-        {
-            ElementId = elementId,
-            Id = id,
-            Kind = kind,
-            Bounds = bounds,
-            Props = props,
-            Clip = clip,
-            Reasons = reasons,
-            Filter = filter,
-            BlendMode = blendMode,
-            ContentSize = contentSize,
-            PrefixDc = prefixDc,
-            PrefixStartByte = prefixStartByte,
-            PrefixEndByte = prefixEndByte,
-            IsClipWrapper = isClipWrapper,
-            ActiveDc = dc,
-            SegmentStartByte = dc is not null ? startByte : -1,
-            IsLocalUnit = isLocalUnit,
-            UnitOrigin = unitOrigin,
-        };
-        _layerStack.Push(root);
-        return root;
+        _layerStack.Push(frame);
+        return frame;
     }
 
     LayerFrame PopLayerFrame(bool resumeParent = true)
@@ -346,95 +354,121 @@ public sealed partial class RenderPipeline
 
     LayerDescription BuildLayerDescription(LayerFrame frame)
     {
-        bool hasChildLayers = false;
-        int nonEmptyLists = 0;
-        DisplayList? singleList = null;
-
-        for (int i = 0; i < frame.Items.Count; i++)
+        try
         {
-            switch (frame.Items[i])
-            {
-                case LayerFrame or LayerDescription:
-                    hasChildLayers = true;
-                    break;
-                case DisplayList { IsEmpty: false } list:
-                    nonEmptyLists++;
-                    singleList = list;
-                    break;
-            }
-        }
+            bool hasChildLayers = false;
+            int nonEmptyLists = 0;
+            DisplayList? singleList = null;
 
-        DisplayList? ownContent = frame.PrefixList;
-        if (frame.IsClipWrapper && frame.WrapperClips.Count > 0)
-        {
-            var childrenList = new List<LayerDescription>(frame.Items.Count);
             for (int i = 0; i < frame.Items.Count; i++)
             {
                 switch (frame.Items[i])
                 {
-                    case DisplayList { IsEmpty: false } l:
-                        childrenList.Add(LayerDescription.CreateContent(
-                            SyntheticId(frame.ElementId, SyntheticRun, ++frame.RunIndex),
-                            frame.Bounds, l, CompositorProps.Identity));
+                    case LayerFrame or LayerDescription:
+                        hasChildLayers = true;
                         break;
-                    case LayerFrame childFrame:
-                        childrenList.Add(BuildLayerDescription(childFrame));
-                        break;
-                    case LayerDescription builtLayer:
-                        childrenList.Add(builtLayer);
+                    case DisplayList { IsEmpty: false } list:
+                        nonEmptyLists++;
+                        singleList = list;
                         break;
                 }
             }
 
-            IReadOnlyList<LayerDescription> cur = childrenList;
-            for (int i = frame.WrapperClips.Count - 1; i >= 0; i--)
+            DisplayList? ownContent = frame.PrefixList;
+            if (frame.IsClipWrapper && frame.WrapperClips.Count > 0)
             {
-                var c = frame.WrapperClips[i];
-                var id = i == 0 ? frame.Id : SyntheticId(frame.ElementId, SyntheticClip, i);
-                var reasons = !c.IsRect ? LayerReasons.ClipWithRadius : LayerReasons.None;
-                cur = new[] { LayerDescription.CreateContent(id, frame.Bounds, content: null, CompositorProps.Identity, c, reasons, cur) };
-            }
-            return cur[0];
-        }
-        if (frame.Kind == LayerFrameKind.Content && !hasChildLayers && nonEmptyLists == 0)
-        {
-            return LayerDescription.CreateContent(frame.Id, frame.Bounds, ownContent ?? DisplayList.Empty,
-                frame.Props, frame.Clip, frame.Reasons);
-        }
-        else if (frame.Kind == LayerFrameKind.Content && !hasChildLayers && nonEmptyLists == 1 && ownContent is null)
-        {
-            return LayerDescription.CreateContent(frame.Id, frame.Bounds, singleList ?? DisplayList.Empty,
-                frame.Props, frame.Clip, frame.Reasons);
-        }
+                var childrenList = RentLayerChildren();
+                try
+                {
+                    for (int i = 0; i < frame.Items.Count; i++)
+                    {
+                        switch (frame.Items[i])
+                        {
+                            case DisplayList { IsEmpty: false } l:
+                                childrenList.Add(LayerDescription.CreateContent(
+                                    SyntheticId(frame.ElementId, SyntheticRun, ++frame.RunIndex),
+                                    frame.Bounds, l, CompositorProps.Identity));
+                                break;
+                            case LayerFrame childFrame:
+                                childrenList.Add(BuildLayerDescription(childFrame));
+                                break;
+                            case LayerDescription builtLayer:
+                                childrenList.Add(builtLayer);
+                                break;
+                        }
+                    }
 
-        var children = new List<LayerDescription>(frame.Items.Count);
-        for (int i = 0; i < frame.Items.Count; i++)
-        {
-            switch (frame.Items[i])
+                    LayerDescription wrapped = null!;
+                    for (int i = frame.WrapperClips.Count - 1; i >= 0; i--)
+                    {
+                        var c = frame.WrapperClips[i];
+                        var id = i == 0 ? frame.Id : SyntheticId(frame.ElementId, SyntheticClip, i);
+                        var reasons = !c.IsRect ? LayerReasons.ClipWithRadius : LayerReasons.None;
+                        wrapped = LayerDescription.CreateContent(id, frame.Bounds, content: null, CompositorProps.Identity, c, reasons, childrenList);
+                        if (i > 0)
+                        {
+                            childrenList.Clear();
+                            childrenList.Add(wrapped);
+                        }
+                    }
+                    return wrapped;
+                }
+                finally
+                {
+                    ReturnLayerChildren(childrenList);
+                }
+            }
+            if (frame.Kind == LayerFrameKind.Content && !hasChildLayers && nonEmptyLists == 0)
             {
-                case DisplayList { IsEmpty: false } list:
-                    children.Add(LayerDescription.CreateContent(
-                        SyntheticId(frame.ElementId, SyntheticRun, ++frame.RunIndex),
-                        frame.Bounds, list, CompositorProps.Identity));
-                    break;
-                case LayerFrame childFrame:
-                    children.Add(BuildLayerDescription(childFrame));
-                    break;
-                case LayerDescription builtLayer:
-                    children.Add(builtLayer);
-                    break;
+                return LayerDescription.CreateContent(frame.Id, frame.Bounds, ownContent ?? DisplayList.Empty,
+                    frame.Props, frame.Clip, frame.Reasons);
+            }
+            else if (frame.Kind == LayerFrameKind.Content && !hasChildLayers && nonEmptyLists == 1 && ownContent is null)
+            {
+                return LayerDescription.CreateContent(frame.Id, frame.Bounds, singleList ?? DisplayList.Empty,
+                    frame.Props, frame.Clip, frame.Reasons);
+            }
+
+            var children = RentLayerChildren();
+            try
+            {
+                for (int i = 0; i < frame.Items.Count; i++)
+                {
+                    switch (frame.Items[i])
+                    {
+                        case DisplayList { IsEmpty: false } list:
+                            children.Add(LayerDescription.CreateContent(
+                                SyntheticId(frame.ElementId, SyntheticRun, ++frame.RunIndex),
+                                frame.Bounds, list, CompositorProps.Identity));
+                            break;
+                        case LayerFrame childFrame:
+                            children.Add(BuildLayerDescription(childFrame));
+                            break;
+                        case LayerDescription builtLayer:
+                            children.Add(builtLayer);
+                            break;
+                    }
+                }
+
+                return frame.Kind switch
+                {
+                    LayerFrameKind.Scroll => LayerDescription.CreateScroll(
+                        frame.Id, frame.Bounds, frame.ContentSize, frame.Props, frame.Clip, frame.Reasons, children),
+                    LayerFrameKind.Effect => LayerDescription.CreateEffect(
+                        frame.Id, frame.Bounds, frame.Props, frame.Clip, frame.Reasons, children, frame.Filter, frame.BlendMode),
+                    _ => LayerDescription.CreateContent(
+                        frame.Id, frame.Bounds, ownContent, frame.Props, frame.Clip, frame.Reasons, children),
+                };
+            }
+            finally
+            {
+                ReturnLayerChildren(children);
             }
         }
-
-        return frame.Kind switch
+        finally
         {
-            LayerFrameKind.Scroll => LayerDescription.CreateScroll(
-                frame.Id, frame.Bounds, frame.ContentSize, frame.Props, frame.Clip, frame.Reasons, children),
-            LayerFrameKind.Effect => LayerDescription.CreateEffect(
-                frame.Id, frame.Bounds, frame.Props, frame.Clip, frame.Reasons, children, frame.Filter, frame.BlendMode),
-            _ => LayerDescription.CreateContent(
-                frame.Id, frame.Bounds, ownContent, frame.Props, frame.Clip, frame.Reasons, children),
-        };
+            ReturnLayerFrame(frame);
+        }
     }
 
     static bool HasChildLayerItems(List<LayerItem> items, int startIndex)
@@ -449,28 +483,35 @@ public sealed partial class RenderPipeline
 
     LayerItemSnapshot[] SnapshotUnitItems(LayerFrame frame, int startIndex)
     {
-        int count = frame.Items.Count - startIndex;
-        var result = new List<LayerItemSnapshot>(count);
-        for (int i = startIndex; i < frame.Items.Count; i++)
+        var result = _snapshotScratch;
+        result.Clear();
+        try
         {
-            switch (frame.Items[i])
+            for (int i = startIndex; i < frame.Items.Count; i++)
             {
-                case DisplayList { IsEmpty: false } list:
-                    result.Add(list);
-                    break;
-                case LayerFrame childFrame:
+                switch (frame.Items[i])
                 {
-                    var built = BuildLayerDescription(childFrame);
-                    frame.Items[i] = built;
-                    result.Add(built);
-                    break;
+                    case DisplayList { IsEmpty: false } list:
+                        result.Add(list);
+                        break;
+                    case LayerFrame childFrame:
+                    {
+                        var built = BuildLayerDescription(childFrame);
+                        frame.Items[i] = built;
+                        result.Add(built);
+                        break;
+                    }
+                    case LayerDescription builtLayer:
+                        result.Add(builtLayer);
+                        break;
                 }
-                case LayerDescription builtLayer:
-                    result.Add(builtLayer);
-                    break;
             }
+            return result.Count == 0 ? Array.Empty<LayerItemSnapshot>() : result.ToArray();
         }
-        return result.ToArray();
+        finally
+        {
+            result.Clear();
+        }
     }
 
     void ReplayUnitLayerCache(LayerFrame target, UnitLayerCache cache, RenderBox b)
@@ -515,31 +556,38 @@ public sealed partial class RenderPipeline
             props = props.WithTransform(t);
         }
 
-        LayerDescription[]? children = null;
+        List<LayerDescription>? children = null;
         if (layer.Children.Count > 0)
         {
-            children = new LayerDescription[layer.Children.Count];
-            for (int i = 0; i < children.Length; i++)
-                children[i] = OffsetLayerDescription(layer.Children[i], dx, dy);
+            children = RentLayerChildren();
+            for (int i = 0; i < layer.Children.Count; i++)
+                children.Add(OffsetLayerDescription(layer.Children[i], dx, dy));
         }
 
-        return layer switch
+        try
         {
-            ContentLayerDescription contentLayer => LayerDescription.CreateContent(
-                contentLayer.Id, bounds, OffsetDisplayList(contentLayer.Content, dx, dy), props, clip, contentLayer.Reasons, children),
-            ScrollLayerDescription scrollLayer => LayerDescription.CreateScroll(
-                scrollLayer.Id, bounds, scrollLayer.ContentSize, props, clip, scrollLayer.Reasons, children, scrollLayer.SnapPoints),
-            EffectLayerDescription effectLayer => LayerDescription.CreateEffect(
-                effectLayer.Id, bounds, props, clip, effectLayer.Reasons, children, effectLayer.Filter, effectLayer.BlendMode, effectLayer.Mask),
-            BackdropLayerDescription backdropLayer => LayerDescription.CreateBackdrop(
-                backdropLayer.Id, bounds,
-                new RoundRect(backdropLayer.Shape.Rect.Offset(dx, dy), backdropLayer.Shape.TopLeft, backdropLayer.Shape.TopRight, backdropLayer.Shape.BottomRight, backdropLayer.Shape.BottomLeft),
-                backdropLayer.Filter, props, clip, backdropLayer.Reasons, children),
-            SurfaceLayerDescription surfaceLayer => LayerDescription.CreateSurface(
-                surfaceLayer.Id, bounds, surfaceLayer.Surface,
-                surfaceLayer.Fallback is { } fb ? OffsetDisplayList(fb, dx, dy) : null,
-                props, clip, surfaceLayer.Reasons, children),
-        };
+            return layer switch
+            {
+                ContentLayerDescription contentLayer => LayerDescription.CreateContent(
+                    contentLayer.Id, bounds, OffsetDisplayList(contentLayer.Content, dx, dy), props, clip, contentLayer.Reasons, children),
+                ScrollLayerDescription scrollLayer => LayerDescription.CreateScroll(
+                    scrollLayer.Id, bounds, scrollLayer.ContentSize, props, clip, scrollLayer.Reasons, children, scrollLayer.SnapPoints),
+                EffectLayerDescription effectLayer => LayerDescription.CreateEffect(
+                    effectLayer.Id, bounds, props, clip, effectLayer.Reasons, children, effectLayer.Filter, effectLayer.BlendMode, effectLayer.Mask),
+                BackdropLayerDescription backdropLayer => LayerDescription.CreateBackdrop(
+                    backdropLayer.Id, bounds,
+                    new RoundRect(backdropLayer.Shape.Rect.Offset(dx, dy), backdropLayer.Shape.TopLeft, backdropLayer.Shape.TopRight, backdropLayer.Shape.BottomRight, backdropLayer.Shape.BottomLeft),
+                    backdropLayer.Filter, props, clip, backdropLayer.Reasons, children),
+                SurfaceLayerDescription surfaceLayer => LayerDescription.CreateSurface(
+                    surfaceLayer.Id, bounds, surfaceLayer.Surface,
+                    surfaceLayer.Fallback is { } fb ? OffsetDisplayList(fb, dx, dy) : null,
+                    props, clip, surfaceLayer.Reasons, children),
+            };
+        }
+        finally
+        {
+            if (children is not null) ReturnLayerChildren(children);
+        }
     }
 
     DisplayList OffsetDisplayList(DisplayList list, float dx, float dy)

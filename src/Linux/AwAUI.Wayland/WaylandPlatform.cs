@@ -33,6 +33,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     IntPtr _display;
     IntPtr _registry;
     IntPtr _compositor;
+    IntPtr _subcompositor;
     IntPtr _shm;
     IntPtr _xdgWmBase;
     IntPtr _seat;
@@ -55,6 +56,9 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     IntPtr* _dataDeviceListener;
 
     WaylandClipboard? _clipboard;
+    WaylandDragDropManager? _dragDrop;
+    WaylandDragSource? _activeDragSource;
+    WaylandTrayIconProvider? _trayProvider;
     WaylandWindow? _pointerFocus;
     WaylandWindow? _keyboardFocus;
     Point _pointerPos;
@@ -115,6 +119,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         _selfHandle = GCHandle.Alloc(this);
         _screens = new WaylandScreens();
         _preferences = new WaylandSettingsPreference();
+        _dragDrop = new WaylandDragDropManager(this);
 
         try
         {
@@ -162,6 +167,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
 
     internal IntPtr Display => _display;
     internal IntPtr Compositor => _compositor;
+    internal IntPtr Subcompositor => _subcompositor;
     internal IntPtr Shm => _shm;
     internal IntPtr XdgWmBase => _xdgWmBase;
     internal IntPtr Seat => _seat;
@@ -173,11 +179,29 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     internal IntPtr TextInputManager => _textInputManager;
     internal uint LastPointerPressSerial => _lastPointerPressSerial;
     internal uint LastInputSerial => _lastInputSerial;
+    internal KeyModifiers CurrentModifiers => _xkb.Modifiers;
+    internal DataTransfer? ActiveDragData => _activeDragSource?.ActiveDragData;
+
+    internal WaylandWindow? FindWindowBySurface(IntPtr surface) =>
+        surface != IntPtr.Zero && _windowsBySurface.TryGetValue(surface, out var win) ? win : null;
+
+    internal void SetActiveDragSource(WaylandDragSource source) => _activeDragSource = source;
+
+    internal void ClearActiveDragSource(WaylandDragSource source)
+    {
+        if (ReferenceEquals(_activeDragSource, source)) _activeDragSource = null;
+    }
 
     public override T? GetService<T>() where T : class
     {
         if (this is T self) return self;
         if (_preferences is T pref) return pref;
+        if (_trayProvider is T tray) return tray;
+        if (typeof(T) == typeof(TrayIconProvider))
+        {
+            _trayProvider ??= new WaylandTrayIconProvider(this);
+            return (T)(object)_trayProvider;
+        }
         return Clipboard as T ?? Screens as T;
     }
 
@@ -203,6 +227,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
             _touches.Remove(id);
             _touchPositions.Remove(id);
         }
+        _dragDrop?.OnWindowClosed(window);
         _windowsBySurface.Remove(window.WlSurface);
         _windows.Remove(window);
         if (_windows.Count == 0) Exit();
@@ -300,6 +325,10 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         _exit = true;
 
         foreach (var w in _windows.ToArray()) w.Close();
+        _trayProvider?.Dispose();
+        _trayProvider = null;
+        _dragDrop?.Dispose();
+        _dragDrop = null;
         _clipboard?.Dispose();
         _xkb.Dispose();
 
@@ -318,6 +347,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         if (_textInputManager != IntPtr.Zero) { MarshalDestroy(_textInputManager, ZWP_TEXT_INPUT_MANAGER_V3_DESTROY); _textInputManager = IntPtr.Zero; }
         if (_xdgWmBase != IntPtr.Zero) { MarshalDestroy(_xdgWmBase, XDG_WM_BASE_DESTROY); _xdgWmBase = IntPtr.Zero; }
         if (_shm != IntPtr.Zero) { wl_proxy_destroy(_shm); _shm = IntPtr.Zero; }
+        if (_subcompositor != IntPtr.Zero) { MarshalDestroy(_subcompositor, WL_SUBCOMPOSITOR_DESTROY); _subcompositor = IntPtr.Zero; }
         if (_compositor != IntPtr.Zero) { wl_proxy_destroy(_compositor); _compositor = IntPtr.Zero; }
         if (_registry != IntPtr.Zero) { wl_proxy_destroy(_registry); _registry = IntPtr.Zero; }
 
@@ -349,6 +379,9 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         {
             case "wl_compositor":
                 _compositor = RegistryBind(_registry, name, WlProtocols.WlCompositor, Math.Min(version, 6u));
+                break;
+            case "wl_subcompositor":
+                _subcompositor = RegistryBind(_registry, name, WlProtocols.WlSubcompositor, Math.Min(version, 1u));
                 break;
             case "wl_shm":
                 _shm = RegistryBind(_registry, name, WlProtocols.WlShm, Math.Min(version, 1u));
@@ -759,12 +792,24 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     static void TouchCancelImpl(IntPtr d, IntPtr t) => FromUserData(d)?.OnTouchCancel();
     static void TouchShapeImpl(IntPtr d, IntPtr t, int id, int major, int minor) { }
     static void TouchOrientationImpl(IntPtr d, IntPtr t, int id, int orientation) { }
-    static void DataDeviceOfferImpl(IntPtr d, IntPtr dd, IntPtr offer) => FromUserData(d)?._clipboard?.OnDataOffer(offer);
-    static void DataDeviceEnterImpl(IntPtr d, IntPtr dd, uint ser, IntPtr surf, int x, int y, IntPtr offer) { }
-    static void DataDeviceLeaveImpl(IntPtr d, IntPtr dd) { }
-    static void DataDeviceMotionImpl(IntPtr d, IntPtr dd, uint t, int x, int y) { }
-    static void DataDeviceDropImpl(IntPtr d, IntPtr dd) { }
-    static void DataDeviceSelectionImpl(IntPtr d, IntPtr dd, IntPtr offer) => FromUserData(d)?._clipboard?.OnSelection(offer);
+    void OnDataOffer(IntPtr offer)
+    {
+        _dragDrop?.OnDataOffer(offer);
+        _clipboard?.OnDataOffer(offer);
+    }
+
+    void OnDataSelection(IntPtr offer)
+    {
+        _dragDrop?.OnSelection(offer);
+        _clipboard?.OnSelection(offer);
+    }
+
+    static void DataDeviceOfferImpl(IntPtr d, IntPtr dd, IntPtr offer) => FromUserData(d)?.OnDataOffer(offer);
+    static void DataDeviceEnterImpl(IntPtr d, IntPtr dd, uint ser, IntPtr surf, int x, int y, IntPtr offer) => FromUserData(d)?._dragDrop?.OnEnter(ser, surf, x, y, offer);
+    static void DataDeviceLeaveImpl(IntPtr d, IntPtr dd) => FromUserData(d)?._dragDrop?.OnLeave();
+    static void DataDeviceMotionImpl(IntPtr d, IntPtr dd, uint t, int x, int y) => FromUserData(d)?._dragDrop?.OnMotion(t, x, y);
+    static void DataDeviceDropImpl(IntPtr d, IntPtr dd) => FromUserData(d)?._dragDrop?.OnDrop();
+    static void DataDeviceSelectionImpl(IntPtr d, IntPtr dd, IntPtr offer) => FromUserData(d)?.OnDataSelection(offer);
 
 #if NET8_0_OR_GREATER
     [UnmanagedCallersOnly] static void RegGlobalCb(IntPtr d, IntPtr r, uint n, byte* i, uint v) => RegistryGlobalImpl(d, r, n, i, v);
@@ -867,7 +912,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     static readonly PtrStrFn s_seatName = SeatNameImpl;
     static readonly PtrEnterFn s_ptrEnter = PointerEnterImpl;
     static readonly PtrLeaveFn s_ptrLeave = PointerLeaveImpl, s_kbdLeave = KeyboardLeaveImpl;
-    static readonly PtrMotionFn s_ptrMotion = PointerMotionImpl;
+    static readonly PtrMotionFn s_ptrMotion = PointerMotionImpl, s_ddMotion = DataDeviceMotionImpl;
     static readonly PtrBtnFn s_ptrBtn = PointerButtonImpl, s_kbdKey = KeyboardKeyImpl;
     static readonly PtrAxisFn s_ptrAxis = PointerAxisImpl;
     static readonly PtrFn s_ptrFrame = PointerFrameImpl, s_ddLeave = DataDeviceLeaveImpl, s_ddDrop = DataDeviceDropImpl;
@@ -911,7 +956,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     static IntPtr DataDeviceOfferEntry => Marshal.GetFunctionPointerForDelegate(s_ddOffer);
     static IntPtr DataDeviceEnterEntry => Marshal.GetFunctionPointerForDelegate(s_ddEnter);
     static IntPtr DataDeviceLeaveEntry => Marshal.GetFunctionPointerForDelegate(s_ddLeave);
-    static IntPtr DataDeviceMotionEntry => Marshal.GetFunctionPointerForDelegate(s_ptrMotion);
+    static IntPtr DataDeviceMotionEntry => Marshal.GetFunctionPointerForDelegate(s_ddMotion);
     static IntPtr DataDeviceDropEntry => Marshal.GetFunctionPointerForDelegate(s_ddDrop);
     static IntPtr DataDeviceSelectionEntry => Marshal.GetFunctionPointerForDelegate(s_ddSel);
     static IntPtr TouchDownEntry => Marshal.GetFunctionPointerForDelegate(s_touchDown);
@@ -1257,10 +1302,13 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
 
     static IntPtr* AllocSourceTable()
     {
-        var t = (IntPtr*)Marshal.AllocHGlobal(sizeof(IntPtr) * 3);
+        var t = (IntPtr*)Marshal.AllocHGlobal(sizeof(IntPtr) * 6);
         t[0] = TargetEntry;
         t[1] = SendEntry;
         t[2] = CancelledEntry;
+        t[3] = NoOpVoidEntry;
+        t[4] = NoOpVoidEntry;
+        t[5] = NoOpUintEntry;
         return t;
     }
 
@@ -1270,24 +1318,34 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
     static void TargetImpl(IntPtr d, IntPtr src, byte* mime) { }
     static void SendImpl(IntPtr d, IntPtr src, byte* mime, int fd) => FromData(d)?.OnSourceSend(fd);
     static void CancelledImpl(IntPtr d, IntPtr src) { }
+    static void NoOpVoidImpl(IntPtr d, IntPtr src) { }
+    static void NoOpUintImpl(IntPtr d, IntPtr src, uint action) { }
 
 #if NET8_0_OR_GREATER
     [UnmanagedCallersOnly] static void TargetCb(IntPtr d, IntPtr s, byte* m) => TargetImpl(d, s, m);
     [UnmanagedCallersOnly] static void SendCb(IntPtr d, IntPtr s, byte* m, int fd) => SendImpl(d, s, m, fd);
     [UnmanagedCallersOnly] static void CancelledCb(IntPtr d, IntPtr s) => CancelledImpl(d, s);
+    [UnmanagedCallersOnly] static void NoOpVoidCb(IntPtr d, IntPtr s) => NoOpVoidImpl(d, s);
+    [UnmanagedCallersOnly] static void NoOpUintCb(IntPtr d, IntPtr s, uint a) => NoOpUintImpl(d, s, a);
     static IntPtr TargetEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, byte*, void>)&TargetCb;
     static IntPtr SendEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, byte*, int, void>)&SendCb;
     static IntPtr CancelledEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, void>)&CancelledCb;
+    static IntPtr NoOpVoidEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, void>)&NoOpVoidCb;
+    static IntPtr NoOpUintEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, void>)&NoOpUintCb;
 #else
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void TargetFn(IntPtr d, IntPtr s, byte* m);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void SendFn(IntPtr d, IntPtr s, byte* m, int fd);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void CancelFn(IntPtr d, IntPtr s);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void UintFn(IntPtr d, IntPtr s, uint a);
     static readonly TargetFn s_target = TargetImpl;
     static readonly SendFn s_send = SendImpl;
-    static readonly CancelFn s_cancel = CancelledImpl;
+    static readonly CancelFn s_cancel = CancelledImpl, s_noopVoid = NoOpVoidImpl;
+    static readonly UintFn s_noopUint = NoOpUintImpl;
     static IntPtr TargetEntry => Marshal.GetFunctionPointerForDelegate(s_target);
     static IntPtr SendEntry => Marshal.GetFunctionPointerForDelegate(s_send);
     static IntPtr CancelledEntry => Marshal.GetFunctionPointerForDelegate(s_cancel);
+    static IntPtr NoOpVoidEntry => Marshal.GetFunctionPointerForDelegate(s_noopVoid);
+    static IntPtr NoOpUintEntry => Marshal.GetFunctionPointerForDelegate(s_noopUint);
 #endif
 }
 

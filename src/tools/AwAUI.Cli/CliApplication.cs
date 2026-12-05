@@ -81,6 +81,8 @@ public static class CliApplication
                 return RunDev(commandArgs, output, error);
             case "harmony":
                 return new HarmonyCommand().Execute(commandArgs, output, error);
+            case "mobile":
+                return new MobileCommand().Execute(commandArgs, output, error);
             default:
                 error.WriteLine("awaui: 未知命令 '" + args[0] + "'。");
                 error.Write(HelpText);
@@ -745,6 +747,7 @@ public static class CliApplication
         "  format    格式化 .awaui（--check 只检查）\n" +
         "  check     检查 .awaui 的诊断\n" +
         "  new       从模板创建新项目\n" +
+        "  mobile    iOS / Android 移动端脚手架、构建发布与环境诊断\n" +
         "  harmony   HarmonyOS NEXT 脚手架、HAP 签名、NativeAOT 构建与环境诊断\n" +
         "\n" +
         "全局选项:\n" +

@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    AwAUI Android 应用：基于 .NET Android (net10.0-android) + AwAUI.Android + OpenGL ES 渲染后端。
+    默认优先使用 OpenGL ES 3.0 GPU 渲染，并在不支持的模拟器/设备上自动回退到软件渲染。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <SupportedOSPlatformVersion>26.0</SupportedOSPlatformVersion>
+    <ApplicationId>com.example.awauiandroidapp</ApplicationId>
+    <ApplicationTitle>AwAUIAndroidApp</ApplicationTitle>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+    <RootNamespace>AwAUIAndroidApp</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 发布到 NuGet 的标准包引用 -->
+    <PackageReference Include="AwAUI" Version="0.1.0" />
+    <PackageReference Include="AwAUI.Android" Version="0.1.0" />
+    <PackageReference Include="AwAUI.Rhi.Gles" Version="0.1.0" />
+  </ItemGroup>
+
+  <!--
+    本地仓库源码开发替代方案（将上方 PackageReference 替换为以下 ProjectReference，按需调整相对路径）：
+    <ItemGroup>
+      <ProjectReference Include="../../src/AwAUI.Foundation/AwAUI.Foundation.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Graphics/AwAUI.Graphics.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Platform/AwAUI.Platform.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Css/AwAUI.Css.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Layout/AwAUI.Layout.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Text/AwAUI.Text.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
+      <ProjectReference Include="../../src/AwAUI.UI/AwAUI.UI.csproj" />
+      <ProjectReference Include="../../src/Mobile/AwAUI.Android/AwAUI.Android.csproj" />
+      <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" />
+    </ItemGroup>
+  -->
+</Project>

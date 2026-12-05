@@ -24,6 +24,8 @@ namespace AwAUI.Render.Gpu;
 /// </summary>
 public sealed class GpuRenderBackend : RenderBackend
 {
+    static readonly double StopwatchTickToTimeSpanTick = (double)TimeSpan.TicksPerSecond / Stopwatch.Frequency;
+
     readonly GpuDevice _device;
     readonly bool _ownsDevice;
     readonly MaskAtlas _atlas;
@@ -33,6 +35,7 @@ public sealed class GpuRenderBackend : RenderBackend
     readonly TexturePool _pool;
     readonly ImageTextures _images;
     readonly GpuLayerCache _layerCache = new();
+    readonly Dictionary<LayerId, GpuLayerCache.Entry> _resolvedLayers = new();
     readonly FrameGraph _graph = new();
     readonly FrameRecorder _recorder;
     readonly FrameEncoder _encoder;
@@ -97,6 +100,7 @@ public sealed class GpuRenderBackend : RenderBackend
         _glyphs.Clear();
         _images.Clear();
         _layerCache.Clear();
+        _resolvedLayers.Clear();
         _pool.Dispose();
         _encoder.Dispose();
     }
@@ -119,7 +123,7 @@ public sealed class GpuRenderBackend : RenderBackend
         ThrowIfDisposed();
         if (list is null) throw new ArgumentNullException(nameof(list));
         _frame++;
-        var sw = Stopwatch.StartNew();
+        long startTicks = Stopwatch.GetTimestamp();
         _atlas.BeginFrame(_frame);
         _luts.BeginFrame(_frame);
         _images.BeginFrame(_frame);
@@ -130,7 +134,7 @@ public sealed class GpuRenderBackend : RenderBackend
         try
         {
             _recorder.Record(list, _graph, full, area, scale, _frame, partial ? clear : null, targetOpaque: !partial && clear.A >= 1f);
-            record = sw.Elapsed;
+            record = ElapsedSince(startTicks);
             _encoder.Encode(commands, _graph, texture, partial ? GpuLoadAction.Load : GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images);
         }
         catch
@@ -147,7 +151,7 @@ public sealed class GpuRenderBackend : RenderBackend
         _atlas.EndFrame();
         _pool.ReturnAll();
         _pool.Trim(_frame, 120);
-        var total = sw.Elapsed;
+        var total = ElapsedSince(startTicks);
         return new GpuFrameStats
         {
             RecordTime = record,
@@ -173,7 +177,7 @@ public sealed class GpuRenderBackend : RenderBackend
             return RenderFrame(commands, frame.Flatten(), texture, frame.Scale, area, clear);
 
         _frame++;
-        var sw = Stopwatch.StartNew();
+        long startTicks = Stopwatch.GetTimestamp();
         _atlas.BeginFrame(_frame);
         _luts.BeginFrame(_frame);
         _images.BeginFrame(_frame);
@@ -182,7 +186,8 @@ public sealed class GpuRenderBackend : RenderBackend
         area = area.Intersect(full);
         bool partial = area != full;
 
-        var resolved = new Dictionary<LayerId, GpuLayerCache.Entry>();
+        var resolved = _resolvedLayers;
+        resolved.Clear();
         int pathMasks = 0, glyphs = 0;
         long uploadBytes = 0;
         int drawCalls = 0, renderPasses = 0, dstCopies = 0;
@@ -195,7 +200,7 @@ public sealed class GpuRenderBackend : RenderBackend
             _graph.Reset(full);
             var rootCtm = Matrix3x2.CreateScale((float)frame.Scale);
             CompositeLayerNode(frame.Root, rootCtm, area, null, 1f, resolved);
-            var record = sw.Elapsed;
+            var record = ElapsedSince(startTicks);
 
             _encoder.Encode(commands, _graph, texture, partial ? GpuLoadAction.Load : GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images);
             drawCalls += _encoder.DrawCalls;
@@ -208,13 +213,14 @@ public sealed class GpuRenderBackend : RenderBackend
             _pool.ReturnAll();
             _pool.Trim(_frame, 120);
 
-            var total = sw.Elapsed;
+            var total = ElapsedSince(startTicks);
+            int layerCount = resolved.Count;
             return new GpuFrameStats
             {
                 RecordTime = record,
                 EncodeTime = total - record,
                 Instances = _graph.InstanceCount,
-                Layers = resolved.Count,
+                Layers = layerCount,
                 DrawCalls = drawCalls,
                 RenderPasses = renderPasses,
                 DstCopies = dstCopies,
@@ -232,6 +238,10 @@ public sealed class GpuRenderBackend : RenderBackend
             _layerCache.Clear();
             _pool.ReturnAll();
             throw;
+        }
+        finally
+        {
+            resolved.Clear();
         }
     }
 
@@ -345,14 +355,9 @@ public sealed class GpuRenderBackend : RenderBackend
                     Clip = new Vector4(0, 0, 0, clipSlot),
                     Kinds = new QuadKinds { Shape = QuadShape.Layer },
                 });
-                var ft = new FrameTarget(layerRect, entry.Texture) { Retained = true };
-                _graph.Main.Ops.Add(new DrawFrameOp
-                {
-                    First = index,
-                    Count = 1,
-                    Coverage = ft,
-                    Blend = GpuBlendState.PremultipliedOver,
-                });
+                var ft = _graph.RentTarget(layerRect, entry.Texture);
+                ft.Retained = true;
+                _graph.Main.Ops.Add(_graph.RentDrawOp(index, 1, ft, default, null, GpuBlendState.PremultipliedOver, bounds: drawBounds));
             }
         }
 
@@ -446,6 +451,9 @@ public sealed class GpuRenderBackend : RenderBackend
     static bool IsIntegerRect(in Rect r) =>
         r.Left == Math.Floor(r.Left) && r.Top == Math.Floor(r.Top)
         && r.Right == Math.Floor(r.Right) && r.Bottom == Math.Floor(r.Bottom);
+
+    static TimeSpan ElapsedSince(long startTicks) =>
+        new((long)((Stopwatch.GetTimestamp() - startTicks) * StopwatchTickToTimeSpanTick));
 
     void ThrowIfDisposed()
     {

@@ -420,6 +420,18 @@ public abstract class OhosHostBridge
 
     /// <summary>发起跨应用系统拖放（ArkTS <c>dragController</c> / UDMF）；启动成功返回 true。</summary>
     public virtual bool StartDragDrop(OhosDragStartRequest request) => false;
+
+    /// <summary>设置指定窗口的原生菜单栏（JSON 序列化的菜单树，用于 HarmonyOS PC / 2-in-1）。</summary>
+    public virtual void SetWindowMenuBar(int windowId, string menuJson) { }
+
+    /// <summary>显示系统托盘 / 状态栏图标（HarmonyOS PC / 2-in-1）。</summary>
+    public virtual void ShowTrayIcon(int trayId, string tooltip, string? menuJson) { }
+
+    /// <summary>更新系统托盘图标提示文本、可见性与上下文菜单。</summary>
+    public virtual void UpdateTrayIcon(int trayId, string tooltip, bool visible, string? menuJson) { }
+
+    /// <summary>隐藏并移除系统托盘图标。</summary>
+    public virtual void HideTrayIcon(int trayId) { }
 }
 
 /// <summary>默认空操作宿主桥（提供内存剪贴板回退，适合纯 NDK 最小启动或离线测试）。</summary>

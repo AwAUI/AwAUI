@@ -514,18 +514,21 @@ internal static partial class BoxPainter
                     var last = LastColor(s, g);
                     return last is { } lc ? new SolidColorBrush(lc) : null;
                 }
-                var list = ResolveStopList(s, g, rx);
-                if (list is null) return null;
-                if (list.Count == 1) return new SolidColorBrush(list[0].Color);
+                int n = g.Stops.Count;
+                if (n == 0) return null;
+                Span<ResolvedStop> buf = n <= StackGradientStopLimit ? stackalloc ResolvedStop[n] : new ResolvedStop[n];
+                int count = ResolveStopList(s, g, rx, buf);
+                if (count == 0) return null;
+                if (count == 1) return new SolidColorBrush(buf[0].Color);
                 // 渐变空间：以圆心为原点的圆，y 方向按 ry/rx 拉伸得到椭圆。径向渐变的半径不能为负：
                 // 非重复时按 [0, max(rx, 末色标)] 归一化（负位置截到 0）；重复时周期为 [首色标, 末色标]，
                 // 首色标大于 0 时近似为从 0 开始的周期（相位差未补偿）
-                float firstPos = Math.Max(0, list[0].Pos), lastPos = list[list.Count - 1].Pos;
+                float firstPos = Math.Max(0, buf[0].Pos), lastPos = buf[count - 1].Pos;
                 float radius = g.Repeating ? lastPos - firstPos : Math.Max(rx, lastPos);
-                if (!(radius > 1e-4f)) return new SolidColorBrush(list[list.Count - 1].Color);
+                if (!(radius > 1e-4f)) return new SolidColorBrush(buf[count - 1].Color);
                 float origin = g.Repeating ? firstPos : 0;
-                var stops = new GradientStop[list.Count];
-                for (int i = 0; i < stops.Length; i++) stops[i] = new GradientStop(Math.Max(0, (list[i].Pos - origin) / radius), list[i].Color);
+                var stops = new GradientStop[count];
+                for (int i = 0; i < count; i++) stops[i] = new GradientStop(Math.Max(0, (buf[i].Pos - origin) / radius), buf[i].Color);
                 var transform = Matrix3x2.CreateScale(1, ry / rx) * Matrix3x2.CreateTranslation(cx, cy);
                 return new RadialGradientBrush(new Point(0, 0), radius, stops, g.Repeating ? SpreadMode.Repeat : SpreadMode.Pad, transform);
             }
@@ -601,6 +604,21 @@ internal static partial class BoxPainter
         }
     }
 
+    /// <summary>渐变色标栈上缓冲上限：不超过此数时完全免堆分配。</summary>
+    const int StackGradientStopLimit = 16;
+
+    readonly struct ResolvedStop
+    {
+        public ResolvedStop(float pos, Color color)
+        {
+            Pos = pos;
+            Color = color;
+        }
+
+        public readonly float Pos;
+        public readonly Color Color;
+    }
+
     /// <summary>
     /// 色标位置的 CSS 修正（css-images-4 §3.5.3）：首尾缺省为 0% / 100%，位置不小于之前的最大值，缺省的中间色标均匀分布；
     /// 插值提示近似为该位置上两侧颜色各半的色标。返回按 [lo, hi] 归一化的色标（lo/hi 为渐变线上的像素位置）。
@@ -608,11 +626,14 @@ internal static partial class BoxPainter
     static GradientStop[]? ResolveStops(ComputedStyle s, Gradient g, float length, out float lo, out float hi)
     {
         lo = hi = 0;
-        var list = ResolveStopList(s, g, length);
-        if (list is null) return null;
-        if (list.Count == 1) return new[] { new GradientStop(0, list[0].Color) };
+        int n = g.Stops.Count;
+        if (n == 0) return null;
+        Span<ResolvedStop> buf = n <= StackGradientStopLimit ? stackalloc ResolvedStop[n] : new ResolvedStop[n];
+        int count = ResolveStopList(s, g, length, buf);
+        if (count == 0) return null;
+        if (count == 1) return new[] { new GradientStop(0, buf[0].Color) };
 
-        float firstPos = list[0].Pos, lastPos = list[list.Count - 1].Pos;
+        float firstPos = buf[0].Pos, lastPos = buf[count - 1].Pos;
         if (g.Repeating)
         {
             lo = firstPos;
@@ -623,28 +644,30 @@ internal static partial class BoxPainter
             lo = Math.Min(0, firstPos);
             hi = Math.Max(length, lastPos);
         }
-        if (!(hi - lo > 1e-4f)) return new[] { new GradientStop(0, list[list.Count - 1].Color) };
-        var stops = new GradientStop[list.Count];
+        if (!(hi - lo > 1e-4f)) return new[] { new GradientStop(0, buf[count - 1].Color) };
+        var stops = new GradientStop[count];
         float span = hi - lo;
-        for (int i = 0; i < stops.Length; i++) stops[i] = new GradientStop((list[i].Pos - lo) / span, list[i].Color);
+        for (int i = 0; i < count; i++) stops[i] = new GradientStop((buf[i].Pos - lo) / span, buf[i].Color);
         return stops;
     }
 
-    /// <summary>色标修正后的（像素位置, 颜色）列表；没有颜色色标时为 null。</summary>
-    static List<(float Pos, Color Color)>? ResolveStopList(ComputedStyle s, Gradient g, float length)
+    /// <summary>色标修正后的（像素位置, 颜色）写入 <paramref name="dest"/>，返回写入条数（没有颜色色标时为 0）。</summary>
+    static int ResolveStopList(ComputedStyle s, Gradient g, float length, Span<ResolvedStop> dest)
     {
         var src = g.Stops;
         int n = src.Count;
-        if (n == 0) return null;
-        var pos = new float[n];
-        var known = new bool[n];
+        if (n == 0) return 0;
+        Span<float> pos = n <= StackGradientStopLimit ? stackalloc float[n] : new float[n];
+        Span<bool> known = n <= StackGradientStopLimit ? stackalloc bool[n] : new bool[n];
         for (int i = 0; i < n; i++)
         {
             if (src[i].Position is { } p)
             {
                 float v = p.Resolve(length);
-                if (IsFinite(v)) { pos[i] = v; known[i] = true; }
+                if (IsFinite(v)) { pos[i] = v; known[i] = true; continue; }
             }
+            pos[i] = 0;
+            known[i] = false;
         }
         // 首尾颜色色标
         int first = -1, last = -1;
@@ -654,7 +677,7 @@ internal static partial class BoxPainter
             if (first < 0) first = i;
             last = i;
         }
-        if (first < 0) return null;
+        if (first < 0) return 0;
         if (!known[first]) { pos[first] = 0; known[first] = true; }
         if (!known[last]) { pos[last] = length; known[last] = true; }
         // 单调不减
@@ -676,12 +699,12 @@ internal static partial class BoxPainter
             i = b;
         }
 
-        var list = new List<(float Pos, Color Color)>(n);
+        int written = 0;
         for (int i = first; i <= last; i++)
         {
             if (!src[i].IsHint)
             {
-                list.Add((pos[i], s.ResolveColor(src[i].Color)));
+                dest[written++] = new ResolvedStop(pos[i], s.ResolveColor(src[i].Color));
                 continue;
             }
             // 插值提示：找前后颜色色标，放一个各半颜色的色标
@@ -692,8 +715,8 @@ internal static partial class BoxPainter
             var c0 = s.ResolveColor(src[prev].Color);
             var c1 = s.ResolveColor(src[next].Color);
             float h = Math.Max(pos[prev], Math.Min(pos[next], pos[i]));
-            list.Add((h, Color.Lerp(c0, c1, 0.5f)));
+            dest[written++] = new ResolvedStop(h, Color.Lerp(c0, c1, 0.5f));
         }
-        return list.Count == 0 ? null : list;
+        return written;
     }
 }

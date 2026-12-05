@@ -261,11 +261,16 @@ internal sealed class GlesApi
     public GlFinishDelegate Finish { get; }
     public GlFlushDelegate Flush { get; }
 
-    GlesApi(Func<string, IntPtr> resolve)
+    GlesApi(Func<string, IntPtr>? resolvePtr, Func<string, Type, Delegate?>? resolveDelegate)
     {
         T Get<T>(string name) where T : Delegate
         {
-            var p = resolve(name);
+            if (resolveDelegate is not null)
+            {
+                return (resolveDelegate(name, typeof(T)) as T)
+                       ?? throw new MissingMemberException("GL function not found: " + name);
+            }
+            var p = resolvePtr!(name);
             return NativeLibraryLoader.TryGetDelegate<T>(p)
                    ?? throw new MissingMemberException("GL function not found: " + name);
         }
@@ -353,10 +358,13 @@ internal sealed class GlesApi
             return p;
         }
 
-        try { return new GlesApi(Resolve); }
+        try { return new GlesApi(Resolve, null); }
         catch (MissingMemberException) { return null; }
         catch (ArgumentException) { return null; }
     }
+
+    /// <summary>单元测试用工厂：由测试提供托管委托替代真实 GL 入口点。</summary>
+    internal static GlesApi CreateForTests(Func<string, Type, Delegate?> resolve) => new GlesApi(null, resolve);
 
     /// <summary>读 C 字符串（<c>glGetString</c> 的返回值）。失败时为 null。</summary>
     public string? GetStringValue(uint name)

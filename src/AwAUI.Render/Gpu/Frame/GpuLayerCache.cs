@@ -35,6 +35,7 @@ internal sealed class GpuLayerCache : IDisposable
 
     readonly Dictionary<LayerId, Entry> _entries = new();
     readonly List<(GpuTexture Texture, long RetiredFrame)> _retired = new();
+    readonly List<LayerId> _expired = new();
     long _totalBytes;
 
     public GpuLayerCache(long budgetBytes = DefaultBudgetBytes)
@@ -98,17 +99,15 @@ internal sealed class GpuLayerCache : IDisposable
             }
         }
 
-        List<LayerId>? expired = null;
+        _expired.Clear();
         foreach (var pair in _entries)
         {
             if (frame - pair.Value.LastUsedFrame > MaxAgeFrames)
-                (expired ??= new List<LayerId>()).Add(pair.Key);
+                _expired.Add(pair.Key);
         }
-        if (expired is not null)
-        {
-            for (int i = 0; i < expired.Count; i++)
-                Evict(expired[i], frame);
-        }
+        for (int i = 0; i < _expired.Count; i++)
+            Evict(_expired[i], frame);
+        _expired.Clear();
 
         while (_totalBytes > BudgetBytes && _entries.Count > 0)
         {

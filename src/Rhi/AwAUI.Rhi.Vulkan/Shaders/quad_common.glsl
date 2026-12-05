@@ -128,21 +128,37 @@ vec2 roundRectSpan(vec4 r, vec4 rx, vec4 ry, float y) {
     return vec2(l, rr);
 }
 
-float blurBand(vec4 r, vec4 rx, vec4 ry, float sigma, vec2 p, float y0, float y1, int n) {
+// Standard normal quantile approximation (Abramowitz-Stegun 26.2.23, max error 4.5e-4)
+float normInv(float u) {
+    float p = clamp(u, 1e-6, 1.0 - 1e-6);
+    float q = p < 0.5 ? p : 1.0 - p;
+    float t = sqrt(-2.0 * log(q));
+    float num = 2.515517 + t * (0.802853 + t * 0.010328);
+    float den = 1.0 + t * (1.432788 + t * (0.189269 + t * 0.001308));
+    float z = t - num / den;
+    return p < 0.5 ? -z : z;
+}
+
+// 6-point Gauss-Legendre quadrature in Gaussian CDF space u = Phi((y - p.y) / sigma)
+float blurBand(vec4 r, vec4 rx, vec4 ry, float sigma, vec2 p, float y0, float y1) {
     if (y1 <= y0) return 0.0;
-    float stepVal = (y1 - y0) / float(n);
+    float u0 = gaussCdf(y0 - p.y, sigma);
+    float u1 = gaussCdf(y1 - p.y, sigma);
+    float du = u1 - u0;
+    if (du <= 1e-7) return 0.0;
+    float umid = 0.5 * (u0 + u1);
+    float uhalf = 0.5 * du;
     float sum = 0.0;
-    float prev = gaussCdf(p.y - y0, sigma);
-    for (int i = 0; i < n; i++) {
-        float ya = y0 + stepVal * float(i);
-        float yb = ya + stepVal;
-        float next = gaussCdf(p.y - yb, sigma);
-        vec2 span = roundRectSpan(r, rx, ry, 0.5 * (ya + yb));
-        float h = gaussCdf(p.x - span.x, sigma) - gaussCdf(p.x - span.y, sigma);
-        sum += h * (prev - next);
-        prev = next;
+    for (int i = 0; i < 6; i++) {
+        float x = i < 3
+            ? (i == 0 ? -0.9324695142 : (i == 1 ? -0.6612093865 : -0.2386191861))
+            : (i == 3 ?  0.2386191861 : (i == 4 ?  0.6612093865 :  0.9324695142));
+        float w = (i == 0 || i == 5) ? 0.1713244924 : ((i == 1 || i == 4) ? 0.3607615730 : 0.4679139346);
+        float y = clamp(p.y + sigma * normInv(umid + uhalf * x), y0, y1);
+        vec2 span = roundRectSpan(r, rx, ry, y);
+        sum += w * (gaussCdf(p.x - span.x, sigma) - gaussCdf(p.x - span.y, sigma));
     }
-    return sum;
+    return sum * uhalf;
 }
 
 float blurredRoundRect(vec4 r, vec4 rx, vec4 ry, float sigma, vec2 p) {
@@ -154,13 +170,13 @@ float blurredRoundRect(vec4 r, vec4 rx, vec4 ry, float sigma, vec2 p) {
     float m0 = min(r.y + max(ry.x, ry.y), r.w);
     float m1 = max(r.w - max(ry.z, ry.w), m0);
     float sum = 0.0;
-    sum += blurBand(r, rx, ry, sigma, p, y0, min(y1, m0), 12);
+    sum += blurBand(r, rx, ry, sigma, p, y0, min(y1, m0));
     float a = max(y0, m0), b = min(y1, m1);
     if (b > a) {
         float h = gaussCdf(p.x - r.x, sigma) - gaussCdf(p.x - r.z, sigma);
         sum += h * (gaussCdf(p.y - a, sigma) - gaussCdf(p.y - b, sigma));
     }
-    sum += blurBand(r, rx, ry, sigma, p, max(y0, m1), y1, 12);
+    sum += blurBand(r, rx, ry, sigma, p, max(y0, m1), y1);
     return clamp(sum, 0.0, 1.0);
 }
 
@@ -373,8 +389,10 @@ vec4 applyColorMatrix(QuadInstance q, vec4 c) {
 vec4 filterPass(QuadInstance q, vec2 p, ivec2 ip) {
     uint op = q.kinds.z;
     ivec2 off = ivec2(q.tex.xy);
-    ivec4 v = ivec4(q.radiiY);
-    vec2 invSrc = 1.0 / vec2(textureSize(uCoverageTex, 0));
+    ivec2 srcSize = textureSize(uCoverageTex, 0);
+    vec2 invSrc = 1.0 / vec2(srcSize);
+    ivec2 vmin = max(ivec2(q.radiiY.xy), ivec2(0));
+    ivec2 vmax = min(ivec2(q.radiiY.zw), srcSize);
 
     if (op == 0u) {
         return applyColorMatrix(q, filterRead(uCoverageTex, ip + off, q.radiiY));
@@ -383,7 +401,7 @@ vec4 filterPass(QuadInstance q, vec2 p, ivec2 ip) {
         int k = int(q.extra.x);
         ivec2 base = ip * k + off;
         vec4 acc = vec4(0.0);
-        if (base.x >= v.x && base.y >= v.y && base.x + k <= v.z && base.y + k <= v.w) {
+        if (base.x >= vmin.x && base.y >= vmin.y && base.x + k <= vmax.x && base.y + k <= vmax.y) {
             int b = 0;
             for (; b + 1 < k; b += 2) {
                 float py = float(base.y + b + 1);
@@ -402,9 +420,13 @@ vec4 filterPass(QuadInstance q, vec2 p, ivec2 ip) {
                     acc += texelFetch(uCoverageTex, ivec2(base.x + a, base.y + b), 0);
             }
         } else {
-            for (int b = 0; b < k; b++)
-                for (int a = 0; a < k; a++)
-                    acc += filterRead(uCoverageTex, base + ivec2(a, b), q.radiiY);
+            int a0 = max(0, vmin.x - base.x);
+            int a1 = min(k, vmax.x - base.x);
+            int b0 = max(0, vmin.y - base.y);
+            int b1 = min(k, vmax.y - base.y);
+            for (int b = b0; b < b1; b++)
+                for (int a = a0; a < a1; a++)
+                    acc += texelFetch(uCoverageTex, base + ivec2(a, b), 0);
         }
         return acc / float(k * k);
     }
@@ -413,16 +435,20 @@ vec4 filterPass(QuadInstance q, vec2 p, ivec2 ip) {
         int bx = ip.x * k + off.x;
         int by = ip.y + off.y;
         vec4 acc = vec4(0.0);
-        if (by >= v.y && by < v.w && bx >= v.x && bx + k <= v.z) {
-            float py = float(by) + 0.5;
-            int a = 0;
-            for (; a + 1 < k; a += 2)
-                acc += 2.0 * sampleLinearPx(uCoverageTex, vec2(float(bx + a + 1), py), invSrc);
-            if (a < k)
-                acc += texelFetch(uCoverageTex, ivec2(bx + a, by), 0);
-        } else {
-            for (int a = 0; a < k; a++)
-                acc += filterRead(uCoverageTex, ivec2(bx + a, by), q.radiiY);
+        if (by >= vmin.y && by < vmax.y) {
+            if (bx >= vmin.x && bx + k <= vmax.x) {
+                float py = float(by) + 0.5;
+                int a = 0;
+                for (; a + 1 < k; a += 2)
+                    acc += 2.0 * sampleLinearPx(uCoverageTex, vec2(float(bx + a + 1), py), invSrc);
+                if (a < k)
+                    acc += texelFetch(uCoverageTex, ivec2(bx + a, by), 0);
+            } else {
+                int a0 = max(0, vmin.x - bx);
+                int a1 = min(k, vmax.x - bx);
+                for (int a = a0; a < a1; a++)
+                    acc += texelFetch(uCoverageTex, ivec2(bx + a, by), 0);
+            }
         }
         return acc / float(k);
     }
@@ -431,55 +457,64 @@ vec4 filterPass(QuadInstance q, vec2 p, ivec2 ip) {
         int bx = ip.x + off.x;
         int by = ip.y * k + off.y;
         vec4 acc = vec4(0.0);
-        if (bx >= v.x && bx < v.z && by >= v.y && by + k <= v.w) {
-            float px = float(bx) + 0.5;
-            int b = 0;
-            for (; b + 1 < k; b += 2)
-                acc += 2.0 * sampleLinearPx(uCoverageTex, vec2(px, float(by + b + 1)), invSrc);
-            if (b < k)
-                acc += texelFetch(uCoverageTex, ivec2(bx, by + b), 0);
-        } else {
-            for (int b = 0; b < k; b++)
-                acc += filterRead(uCoverageTex, ivec2(bx, by + b), q.radiiY);
+        if (bx >= vmin.x && bx < vmax.x) {
+            if (by >= vmin.y && by + k <= vmax.y) {
+                float px = float(bx) + 0.5;
+                int b = 0;
+                for (; b + 1 < k; b += 2)
+                    acc += 2.0 * sampleLinearPx(uCoverageTex, vec2(px, float(by + b + 1)), invSrc);
+                if (b < k)
+                    acc += texelFetch(uCoverageTex, ivec2(bx, by + b), 0);
+            } else {
+                int b0 = max(0, vmin.y - by);
+                int b1 = min(k, vmax.y - by);
+                for (int b = b0; b < b1; b++)
+                    acc += texelFetch(uCoverageTex, ivec2(bx, by + b), 0);
+            }
         }
         return acc / float(k);
     }
     if (op == 2u || op == 3u) {
         float inv = q.extra.x;
         int r = int(q.extra.y);
-        ivec2 axis = op == 2u ? ivec2(1, 0) : ivec2(0, 1);
-        ivec2 c = ip + off;
-        float e1 = exp(-inv);
-        float e2 = e1 * e1;
-        float w = 1.0;
-        float stepW = e1;
-        ivec2 lo = c - axis * r;
-        ivec2 hi = c + axis * r;
-        if (lo.x >= v.x && lo.y >= v.y && hi.x < v.z && hi.y < v.w) {
-            vec2 fc = vec2(c) + 0.5;
+        bool isX = (op == 2u);
+        ivec2 axis = isX ? ivec2(1, 0) : ivec2(0, 1);
+        ivec2 cp = ip + off;
+        float c = inv > 0.0 ? exp(-2.0 * inv) : 1.0;
+        float d = inv > 0.0 ? exp(-inv) : 1.0;
+        float g = d;
+        ivec2 lo = cp - axis * r;
+        ivec2 hi = cp + axis * r;
+        if (lo.x >= vmin.x && lo.y >= vmin.y && hi.x < vmax.x && hi.y < vmax.y) {
+            vec2 fc = vec2(cp) + 0.5;
             vec2 fa = vec2(axis);
-            vec4 acc = texelFetch(uCoverageTex, c, 0);
+            vec4 acc = texelFetch(uCoverageTex, cp, 0);
             int t = 1;
             for (; t + 1 <= r; t += 2) {
-                w *= stepW; stepW *= e2;
-                float w1 = w;
-                w *= stepW; stepW *= e2;
-                float w2 = w;
+                float w1 = g; d *= c; g *= d;
+                float w2 = g; d *= c; g *= d;
                 float w12 = w1 + w2;
-                float d = float(t) + w2 / max(w12, 1e-20);
-                acc += w12 * (sampleLinearPx(uCoverageTex, fc - fa * d, invSrc) + sampleLinearPx(uCoverageTex, fc + fa * d, invSrc));
+                float dist = float(t) + w2 / max(w12, 1e-20);
+                acc += w12 * (sampleLinearPx(uCoverageTex, fc - fa * dist, invSrc) + sampleLinearPx(uCoverageTex, fc + fa * dist, invSrc));
             }
             if (t <= r) {
-                w *= stepW;
-                acc += w * (texelFetch(uCoverageTex, c - axis * t, 0) + texelFetch(uCoverageTex, c + axis * t, 0));
+                acc += g * (texelFetch(uCoverageTex, cp - axis * t, 0) + texelFetch(uCoverageTex, cp + axis * t, 0));
             }
             return acc * q.extra.z;
         }
-        vec4 acc = filterRead(uCoverageTex, c, q.radiiY);
+        int orth = isX ? cp.y : cp.x;
+        if (orth < (isX ? vmin.y : vmin.x) || orth >= (isX ? vmax.y : vmax.x)) return vec4(0.0);
+        int pos = isX ? cp.x : cp.y;
+        int pMin = isX ? vmin.x : vmin.y;
+        int pMax = isX ? vmax.x : vmax.y;
+        vec4 acc = (pos >= pMin && pos < pMax) ? texelFetch(uCoverageTex, cp, 0) : vec4(0.0);
         for (int t = 1; t <= r; t++) {
-            w *= stepW;
-            stepW *= e2;
-            acc += w * (filterRead(uCoverageTex, c - axis * t, q.radiiY) + filterRead(uCoverageTex, c + axis * t, q.radiiY));
+            vec4 s = vec4(0.0);
+            if (pos - t >= pMin && pos - t < pMax) s += texelFetch(uCoverageTex, cp - axis * t, 0);
+            if (pos + t >= pMin && pos + t < pMax) s += texelFetch(uCoverageTex, cp + axis * t, 0);
+            acc += g * s;
+            d *= c;
+            g *= d;
         }
         return acc * q.extra.z;
     }
@@ -489,7 +524,7 @@ vec4 filterPass(QuadInstance q, vec2 p, ivec2 ip) {
         vec2 f = floor(uv);
         vec2 t = uv - f;
         ivec2 i0 = ivec2(f) + off;
-        if (i0.x >= v.x && i0.y >= v.y && i0.x + 1 < v.z && i0.y + 1 < v.w)
+        if (i0.x >= vmin.x && i0.y >= vmin.y && i0.x + 1 < vmax.x && i0.y + 1 < vmax.y)
             return sampleLinearPx(uCoverageTex, vec2(i0) + t + 0.5, invSrc);
         vec4 c00 = filterRead(uCoverageTex, i0, q.radiiY);
         vec4 c10 = filterRead(uCoverageTex, i0 + ivec2(1, 0), q.radiiY);

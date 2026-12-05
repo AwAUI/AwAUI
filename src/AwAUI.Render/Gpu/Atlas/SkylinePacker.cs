@@ -36,6 +36,13 @@ internal sealed class SkylinePacker
     /// <summary>天际线段数（测试与诊断用）。</summary>
     public int SegmentCount => _skyline.Count;
 
+    /// <summary>读取第 <paramref name="index"/> 段（测试校验用）。</summary>
+    internal (int X, int Y, int Width) GetSegment(int index)
+    {
+        var s = _skyline[index];
+        return (s.X, s.Y, s.Width);
+    }
+
     public void Reset()
     {
         _skyline.Clear();
@@ -50,17 +57,20 @@ internal sealed class SkylinePacker
         if (width <= 0 || height <= 0 || width > Width || height > Height) return false;
 
         int bestIndex = -1, bestTop = int.MaxValue, bestWidth = int.MaxValue, bestY = 0;
-        for (int i = 0; i < _skyline.Count; i++)
+        int maxX = Width - width;
+        int count = _skyline.Count;
+        for (int i = 0; i < count; i++)
         {
-            if (!Fits(i, width, height, out int top)) continue;
-            int segWidth = _skyline[i].Width;
-            if (top + height < bestTop || top + height == bestTop && segWidth < bestWidth)
-            {
-                bestIndex = i;
-                bestTop = top + height;
-                bestWidth = segWidth;
-                bestY = top;
-            }
+            var seg = _skyline[i];
+            if (seg.X > maxX) break;
+            int maxTop = bestTop < int.MaxValue ? (seg.Width < bestWidth ? bestTop : bestTop - 1) : Height;
+            int maxY = maxTop - height;
+            if (seg.Y > maxY) continue;
+            if (!Fits(i, width, maxY, out int top)) continue;
+            bestIndex = i;
+            bestTop = top + height;
+            bestWidth = seg.Width;
+            bestY = top;
         }
         if (bestIndex < 0) return false;
 
@@ -71,18 +81,16 @@ internal sealed class SkylinePacker
         return true;
     }
 
-    /// <summary>以第 <paramref name="index"/> 段的左端为起点放 width 宽时，矩形底边要落在的高度（跨越各段的最大值）。</summary>
-    bool Fits(int index, int width, int height, out int top)
+    /// <summary>以第 <paramref name="index"/> 段的左端为起点放 width 宽时，矩形底边要落在的高度（超过 <paramref name="maxY"/> 时立即早退）。</summary>
+    bool Fits(int index, int width, int maxY, out int top)
     {
-        int x = _skyline[index].X;
         top = 0;
-        if (x + width > Width) return false;
         int remaining = width;
         for (int i = index; remaining > 0; i++)
         {
             var s = _skyline[i];
+            if (s.Y > maxY) return false;
             if (s.Y > top) top = s.Y;
-            if (top + height > Height) return false;
             remaining -= s.Width;
         }
         return true;
@@ -90,32 +98,40 @@ internal sealed class SkylinePacker
 
     void Place(int index, int x, int y, int width)
     {
-        _skyline.Insert(index, new Segment(x, y, width));
         int end = x + width;
-        // 被新段覆盖的后续段：整段删除或左端截短
-        int i = index + 1;
-        while (i < _skyline.Count)
+        int j = index;
+        while (j < _skyline.Count && _skyline[j].X + _skyline[j].Width <= end)
+            j++;
+
+        if (j < _skyline.Count && _skyline[j].X < end)
         {
-            var s = _skyline[i];
-            if (s.X >= end) break;
-            int sEnd = s.X + s.Width;
-            if (sEnd <= end)
-            {
-                _skyline.RemoveAt(i);
-                continue;
-            }
-            _skyline[i] = new Segment(end, s.Y, sEnd - end);
-            break;
+            var partial = _skyline[j];
+            _skyline[j] = new Segment(end, partial.Y, partial.X + partial.Width - end);
         }
-        // 合并等高的相邻段
-        for (int k = 0; k + 1 < _skyline.Count;)
+
+        int covered = j - index;
+        var placed = new Segment(x, y, width);
+        if (covered == 0)
         {
-            if (_skyline[k].Y == _skyline[k + 1].Y)
-            {
-                _skyline[k] = new Segment(_skyline[k].X, _skyline[k].Y, _skyline[k].Width + _skyline[k + 1].Width);
-                _skyline.RemoveAt(k + 1);
-            }
-            else k++;
+            _skyline.Insert(index, placed);
+        }
+        else
+        {
+            _skyline[index] = placed;
+            if (covered > 1)
+                _skyline.RemoveRange(index + 1, covered - 1);
+        }
+
+        // 仅在插入段的左右两个边界做 O(1) 等高合并（其余相邻段在插入前已无等高对）
+        if (index + 1 < _skyline.Count && _skyline[index].Y == _skyline[index + 1].Y)
+        {
+            _skyline[index] = new Segment(_skyline[index].X, _skyline[index].Y, _skyline[index].Width + _skyline[index + 1].Width);
+            _skyline.RemoveAt(index + 1);
+        }
+        if (index > 0 && _skyline[index - 1].Y == _skyline[index].Y)
+        {
+            _skyline[index - 1] = new Segment(_skyline[index - 1].X, _skyline[index - 1].Y, _skyline[index - 1].Width + _skyline[index].Width);
+            _skyline.RemoveAt(index);
         }
     }
 }

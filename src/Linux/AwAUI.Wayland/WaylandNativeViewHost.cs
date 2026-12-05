@@ -1,0 +1,660 @@
+using System;
+using System.Collections.Generic;
+using AwAUI.Graphics;
+using AwAUI.Platform;
+using static AwAUI.Wayland.WaylandNative;
+
+namespace AwAUI.Wayland;
+
+/// <summary>
+/// Computed Wayland subsurface placement, viewport crop, pixel size, and stacking metadata.
+/// Pure value type with zero native dependencies for cross-platform unit testing.
+/// </summary>
+public readonly struct WaylandSubsurfaceGeometry : IEquatable<WaylandSubsurfaceGeometry>
+{
+    public WaylandSubsurfaceGeometry(
+        int x,
+        int y,
+        int width,
+        int height,
+        double sourceX,
+        double sourceY,
+        double sourceWidth,
+        double sourceHeight,
+        PixelSize pixelSize,
+        int zOrder,
+        bool isVisible,
+        bool isClipped,
+        bool hasCornerRadius)
+    {
+        X = x;
+        Y = y;
+        Width = width;
+        Height = height;
+        SourceX = sourceX;
+        SourceY = sourceY;
+        SourceWidth = sourceWidth;
+        SourceHeight = sourceHeight;
+        PixelSize = pixelSize;
+        ZOrder = zOrder;
+        IsVisible = isVisible;
+        IsClipped = isClipped;
+        HasCornerRadius = hasCornerRadius;
+    }
+
+    public int X { get; }
+    public int Y { get; }
+    public int Width { get; }
+    public int Height { get; }
+    public double SourceX { get; }
+    public double SourceY { get; }
+    public double SourceWidth { get; }
+    public double SourceHeight { get; }
+    public PixelSize PixelSize { get; }
+    public int ZOrder { get; }
+    public bool IsVisible { get; }
+    public bool IsClipped { get; }
+    public bool HasCornerRadius { get; }
+
+    public int SourceFixedX => DoubleToWlFixed(SourceX);
+    public int SourceFixedY => DoubleToWlFixed(SourceY);
+    public int SourceFixedWidth => DoubleToWlFixed(SourceWidth);
+    public int SourceFixedHeight => DoubleToWlFixed(SourceHeight);
+
+    public bool Equals(WaylandSubsurfaceGeometry other) =>
+        X == other.X && Y == other.Y && Width == other.Width && Height == other.Height
+        && SourceX.Equals(other.SourceX) && SourceY.Equals(other.SourceY)
+        && SourceWidth.Equals(other.SourceWidth) && SourceHeight.Equals(other.SourceHeight)
+        && PixelSize == other.PixelSize && ZOrder == other.ZOrder
+        && IsVisible == other.IsVisible && IsClipped == other.IsClipped
+        && HasCornerRadius == other.HasCornerRadius;
+
+    public override bool Equals(object? obj) => obj is WaylandSubsurfaceGeometry other && Equals(other);
+
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            int h = X;
+            h = (h * 397) ^ Y;
+            h = (h * 397) ^ Width;
+            h = (h * 397) ^ Height;
+            h = (h * 397) ^ ZOrder;
+            h = (h * 397) ^ (IsVisible ? 1 : 0);
+            return h;
+        }
+    }
+}
+
+/// <summary>Input record for computing <c>wl_subsurface.place_above</c> z-order stacking.</summary>
+internal readonly struct WaylandSubsurfaceStackItem
+{
+    public WaylandSubsurfaceStackItem(int slotId, IntPtr surface, IntPtr subsurface, int zOrder, int insertionOrder, bool isVisible)
+    {
+        SlotId = slotId;
+        Surface = surface;
+        Subsurface = subsurface;
+        ZOrder = zOrder;
+        InsertionOrder = insertionOrder;
+        IsVisible = isVisible;
+    }
+
+    public int SlotId { get; }
+    public IntPtr Surface { get; }
+    public IntPtr Subsurface { get; }
+    public int ZOrder { get; }
+    public int InsertionOrder { get; }
+    public bool IsVisible { get; }
+}
+
+/// <summary>Ordered <c>wl_subsurface.place_above</c> operation computed by <see cref="WaylandNativeViewLayoutMath"/>.</summary>
+internal readonly struct WaylandSubsurfaceStackCommand : IEquatable<WaylandSubsurfaceStackCommand>
+{
+    public WaylandSubsurfaceStackCommand(int slotId, IntPtr subsurface, IntPtr placeAboveSurface)
+    {
+        SlotId = slotId;
+        Subsurface = subsurface;
+        PlaceAboveSurface = placeAboveSurface;
+    }
+
+    public int SlotId { get; }
+    public IntPtr Subsurface { get; }
+    public IntPtr PlaceAboveSurface { get; }
+
+    public bool Equals(WaylandSubsurfaceStackCommand other) =>
+        SlotId == other.SlotId && Subsurface == other.Subsurface && PlaceAboveSurface == other.PlaceAboveSurface;
+
+    public override bool Equals(object? obj) => obj is WaylandSubsurfaceStackCommand other && Equals(other);
+
+    public override int GetHashCode() => unchecked((SlotId * 397) ^ PlaceAboveSurface.GetHashCode());
+}
+
+/// <summary>
+/// Pure cross-platform geometry, clipping, viewport source-crop, and z-order stacking calculations
+/// for Wayland <c>wl_subsurface</c> native view hosting.
+/// </summary>
+public static class WaylandNativeViewLayoutMath
+{
+    public static WaylandSubsurfaceGeometry Compute(in NativeViewLayout layout)
+    {
+        if (!layout.IsVisible || layout.Bounds.IsEmpty || layout.ClipRect.IsEmpty)
+        {
+            return new WaylandSubsurfaceGeometry(
+                0, 0, 0, 0, 0, 0, 0, 0,
+                default, layout.ZOrder, isVisible: false, isClipped: false,
+                hasCornerRadius: !layout.ClipRadius.IsZero);
+        }
+
+        float visLeft = Math.Max(layout.Bounds.Left, layout.ClipRect.Left);
+        float visTop = Math.Max(layout.Bounds.Top, layout.ClipRect.Top);
+        float visRight = Math.Min(layout.Bounds.Right, layout.ClipRect.Right);
+        float visBottom = Math.Min(layout.Bounds.Bottom, layout.ClipRect.Bottom);
+
+        if (visRight <= visLeft || visBottom <= visTop)
+        {
+            return new WaylandSubsurfaceGeometry(
+                0, 0, 0, 0, 0, 0, 0, 0,
+                default, layout.ZOrder, isVisible: false, isClipped: true,
+                hasCornerRadius: !layout.ClipRadius.IsZero);
+        }
+
+        int x = (int)Math.Round(visLeft);
+        int y = (int)Math.Round(visTop);
+        int width = Math.Max(0, (int)Math.Round(visRight) - x);
+        int height = Math.Max(0, (int)Math.Round(visBottom) - y);
+        if (width <= 0 || height <= 0)
+        {
+            return new WaylandSubsurfaceGeometry(
+                0, 0, 0, 0, 0, 0, 0, 0,
+                default, layout.ZOrder, isVisible: false, isClipped: true,
+                hasCornerRadius: !layout.ClipRadius.IsZero);
+        }
+
+        double srcX = Math.Max(0.0, visLeft - layout.Bounds.Left);
+        double srcY = Math.Max(0.0, visTop - layout.Bounds.Top);
+        double srcW = Math.Max(0.0, visRight - visLeft);
+        double srcH = Math.Max(0.0, visBottom - visTop);
+        bool clipped = srcX > 0.001 || srcY > 0.001
+            || srcW < layout.Bounds.Width - 0.001
+            || srcH < layout.Bounds.Height - 0.001;
+
+        double scale = layout.RenderScale > 0 && !double.IsNaN(layout.RenderScale) && !double.IsInfinity(layout.RenderScale)
+            ? layout.RenderScale
+            : 1.0;
+        PixelSize pixelSize = WaylandGeometry.LogicalToPixelSize(new Size(width, height), scale);
+
+        return new WaylandSubsurfaceGeometry(
+            x, y, width, height,
+            srcX, srcY, srcW, srcH,
+            pixelSize,
+            layout.ZOrder,
+            isVisible: true,
+            isClipped: clipped,
+            hasCornerRadius: !layout.ClipRadius.IsZero);
+    }
+
+    internal static IReadOnlyList<WaylandSubsurfaceStackCommand> ComputeStackingOrder(
+        IntPtr parentSurface,
+        IReadOnlyList<WaylandSubsurfaceStackItem> items)
+    {
+        if (items is null || items.Count == 0)
+            return Array.Empty<WaylandSubsurfaceStackCommand>();
+
+        var visible = new List<WaylandSubsurfaceStackItem>(items.Count);
+        for (int i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            if (item.IsVisible && item.Surface != IntPtr.Zero && item.Subsurface != IntPtr.Zero)
+                visible.Add(item);
+        }
+
+        if (visible.Count == 0)
+            return Array.Empty<WaylandSubsurfaceStackCommand>();
+
+        visible.Sort(static (a, b) =>
+        {
+            int cmp = a.ZOrder.CompareTo(b.ZOrder);
+            return cmp != 0 ? cmp : a.InsertionOrder.CompareTo(b.InsertionOrder);
+        });
+
+        var commands = new List<WaylandSubsurfaceStackCommand>(visible.Count);
+        IntPtr anchor = parentSurface;
+        for (int i = 0; i < visible.Count; i++)
+        {
+            var item = visible[i];
+            commands.Add(new WaylandSubsurfaceStackCommand(item.SlotId, item.Subsurface, anchor));
+            anchor = item.Surface;
+        }
+        return commands;
+    }
+}
+
+/// <summary>Internal subsurface protocol operations abstraction (live Wayland vs fallback/test mock).</summary>
+internal interface IWaylandSubsurfaceBackend
+{
+    bool IsSubcompositorAvailable { get; }
+    IntPtr CreateSubsurface(IntPtr childSurface, IntPtr parentSurface);
+    IntPtr CreateViewport(IntPtr childSurface);
+    void SetPosition(IntPtr subsurface, int x, int y);
+    void PlaceAbove(IntPtr subsurface, IntPtr siblingSurface);
+    void SetSync(IntPtr subsurface);
+    void SetDesync(IntPtr subsurface);
+    void SetViewport(IntPtr viewport, in WaylandSubsurfaceGeometry geometry);
+    void CommitSurface(IntPtr surface);
+    void DestroyViewport(IntPtr viewport);
+    void DestroySubsurface(IntPtr subsurface);
+    void Flush();
+}
+
+internal sealed unsafe class WaylandLiveSubsurfaceBackend : IWaylandSubsurfaceBackend
+{
+    readonly WaylandPlatform _platform;
+
+    public WaylandLiveSubsurfaceBackend(WaylandPlatform platform)
+    {
+        _platform = platform ?? throw new ArgumentNullException(nameof(platform));
+    }
+
+    public bool IsSubcompositorAvailable => _platform.Subcompositor != IntPtr.Zero;
+
+    public IntPtr CreateSubsurface(IntPtr childSurface, IntPtr parentSurface)
+    {
+        if (_platform.Subcompositor == IntPtr.Zero || childSurface == IntPtr.Zero || parentSurface == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        return MarshalConstructor(
+            _platform.Subcompositor,
+            WL_SUBCOMPOSITOR_GET_SUBSURFACE,
+            WlProtocols.WlSubsurface,
+            wl_proxy_get_version(_platform.Subcompositor),
+            default,
+            WlArgument.FromPointer(childSurface),
+            WlArgument.FromPointer(parentSurface));
+    }
+
+    public IntPtr CreateViewport(IntPtr childSurface)
+    {
+        if (_platform.Viewporter == IntPtr.Zero || childSurface == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        return MarshalConstructor(
+            _platform.Viewporter,
+            WP_VIEWPORTER_GET_VIEWPORT,
+            WlProtocols.WpViewport,
+            wl_proxy_get_version(_platform.Viewporter),
+            default,
+            WlArgument.FromPointer(childSurface));
+    }
+
+    public void SetPosition(IntPtr subsurface, int x, int y)
+    {
+        if (subsurface == IntPtr.Zero) return;
+        MarshalVoid(subsurface, WL_SUBSURFACE_SET_POSITION, WlArgument.FromInt(x), WlArgument.FromInt(y));
+    }
+
+    public void PlaceAbove(IntPtr subsurface, IntPtr siblingSurface)
+    {
+        if (subsurface == IntPtr.Zero || siblingSurface == IntPtr.Zero) return;
+        MarshalVoid(subsurface, WL_SUBSURFACE_PLACE_ABOVE, WlArgument.FromPointer(siblingSurface));
+    }
+
+    public void SetSync(IntPtr subsurface)
+    {
+        if (subsurface == IntPtr.Zero) return;
+        MarshalVoid(subsurface, WL_SUBSURFACE_SET_SYNC);
+    }
+
+    public void SetDesync(IntPtr subsurface)
+    {
+        if (subsurface == IntPtr.Zero) return;
+        MarshalVoid(subsurface, WL_SUBSURFACE_SET_DESYNC);
+    }
+
+    public void SetViewport(IntPtr viewport, in WaylandSubsurfaceGeometry geometry)
+    {
+        if (viewport == IntPtr.Zero) return;
+        if (geometry.IsVisible)
+        {
+            if (geometry.IsClipped)
+            {
+                MarshalVoid(viewport, WP_VIEWPORT_SET_SOURCE,
+                    WlArgument.FromFixed(geometry.SourceFixedX),
+                    WlArgument.FromFixed(geometry.SourceFixedY),
+                    WlArgument.FromFixed(geometry.SourceFixedWidth),
+                    WlArgument.FromFixed(geometry.SourceFixedHeight));
+            }
+            else
+            {
+                // Unset source crop (-1, -1, -1, -1 per wp_viewport spec).
+                int unset = DoubleToWlFixed(-1.0);
+                MarshalVoid(viewport, WP_VIEWPORT_SET_SOURCE,
+                    WlArgument.FromFixed(unset), WlArgument.FromFixed(unset),
+                    WlArgument.FromFixed(unset), WlArgument.FromFixed(unset));
+            }
+
+            MarshalVoid(viewport, WP_VIEWPORT_SET_DESTINATION,
+                WlArgument.FromInt(Math.Max(1, geometry.Width)),
+                WlArgument.FromInt(Math.Max(1, geometry.Height)));
+        }
+        else
+        {
+            // Collapse destination to minimal 1x1 when hidden; position is moved off-surface by slot.
+            MarshalVoid(viewport, WP_VIEWPORT_SET_DESTINATION, WlArgument.FromInt(1), WlArgument.FromInt(1));
+        }
+    }
+
+    public void CommitSurface(IntPtr surface)
+    {
+        if (surface == IntPtr.Zero) return;
+        MarshalVoid(surface, WL_SURFACE_COMMIT);
+    }
+
+    public void DestroyViewport(IntPtr viewport)
+    {
+        if (viewport != IntPtr.Zero) MarshalDestroy(viewport, WP_VIEWPORT_DESTROY);
+    }
+
+    public void DestroySubsurface(IntPtr subsurface)
+    {
+        if (subsurface != IntPtr.Zero) MarshalDestroy(subsurface, WL_SUBSURFACE_DESTROY);
+    }
+
+    public void Flush()
+    {
+        if (_platform.Display != IntPtr.Zero) wl_display_flush(_platform.Display);
+    }
+}
+
+internal sealed class WaylandFallbackSubsurfaceBackend : IWaylandSubsurfaceBackend
+{
+    public static readonly WaylandFallbackSubsurfaceBackend Instance = new();
+
+    public bool IsSubcompositorAvailable => false;
+    public IntPtr CreateSubsurface(IntPtr childSurface, IntPtr parentSurface) => IntPtr.Zero;
+    public IntPtr CreateViewport(IntPtr childSurface) => IntPtr.Zero;
+    public void SetPosition(IntPtr subsurface, int x, int y) { }
+    public void PlaceAbove(IntPtr subsurface, IntPtr siblingSurface) { }
+    public void SetSync(IntPtr subsurface) { }
+    public void SetDesync(IntPtr subsurface) { }
+    public void SetViewport(IntPtr viewport, in WaylandSubsurfaceGeometry geometry) { }
+    public void CommitSurface(IntPtr surface) { }
+    public void DestroyViewport(IntPtr viewport) { }
+    public void DestroySubsurface(IntPtr subsurface) { }
+    public void Flush() { }
+}
+
+/// <summary>
+/// Wayland window-level native view host manager backed by <c>wl_subcompositor</c>/<c>wl_subsurface</c>
+/// (with optional <c>wp_viewporter</c> clipping and safe fallback when the compositor does not advertise
+/// <c>wl_subcompositor</c>). Exposed via <c>WaylandWindow.GetFeature&lt;NativeViewHostManager&gt;()</c>.
+/// </summary>
+internal sealed class WaylandNativeViewHostManager : NativeViewHostManager
+{
+    readonly IWaylandSubsurfaceBackend _backend;
+    readonly Func<IntPtr> _parentSurfaceProvider;
+    readonly Func<bool> _isWindowClosed;
+    readonly List<WaylandNativeViewSlot> _slots = new();
+    int _nextSlotId = 1;
+    int _transactionDepth;
+    bool _dirtyInTransaction;
+
+    internal WaylandNativeViewHostManager(WaylandWindow window, WaylandPlatform platform)
+        : this(
+            platform.Subcompositor != IntPtr.Zero
+                ? (IWaylandSubsurfaceBackend)new WaylandLiveSubsurfaceBackend(platform)
+                : WaylandFallbackSubsurfaceBackend.Instance,
+            () => window.WlSurface,
+            () => window.IsClosed)
+    {
+    }
+
+    internal WaylandNativeViewHostManager(
+        IWaylandSubsurfaceBackend backend,
+        Func<IntPtr> parentSurfaceProvider,
+        Func<bool>? isWindowClosed = null)
+    {
+        _backend = backend ?? throw new ArgumentNullException(nameof(backend));
+        _parentSurfaceProvider = parentSurfaceProvider ?? throw new ArgumentNullException(nameof(parentSurfaceProvider));
+        _isWindowClosed = isWindowClosed ?? (static () => false);
+    }
+
+    public bool IsSubcompositorAvailable => _backend.IsSubcompositorAvailable;
+    internal int ActiveSlotCount => _slots.Count;
+    internal bool InTransaction => _transactionDepth > 0;
+    internal IWaylandSubsurfaceBackend Backend => _backend;
+
+    public override NativeViewSlot Attach(NativeViewHandle handle)
+    {
+        if (handle.IsEmpty)
+            throw new ArgumentException("Wayland NativeViewHandle must specify a wl_surface pointer or non-empty tag.", nameof(handle));
+
+        IntPtr parentSurface = _parentSurfaceProvider();
+        IntPtr subsurface = IntPtr.Zero;
+        IntPtr viewport = IntPtr.Zero;
+
+        if (!_isWindowClosed() && handle.Handle != IntPtr.Zero && parentSurface != IntPtr.Zero && _backend.IsSubcompositorAvailable)
+        {
+            subsurface = _backend.CreateSubsurface(handle.Handle, parentSurface);
+            if (subsurface != IntPtr.Zero)
+            {
+                _backend.SetSync(subsurface);
+                viewport = _backend.CreateViewport(handle.Handle);
+            }
+        }
+
+        int id = _nextSlotId++;
+        var slot = new WaylandNativeViewSlot(this, id, handle, subsurface, viewport);
+        _slots.Add(slot);
+
+        if (!_isWindowClosed() && subsurface != IntPtr.Zero)
+        {
+            if (_transactionDepth > 0)
+            {
+                _dirtyInTransaction = true;
+            }
+            else
+            {
+                ApplyStackingAndCommit();
+            }
+        }
+
+        return slot;
+    }
+
+    public override void BeginLayoutTransaction()
+    {
+        _transactionDepth++;
+        if (_transactionDepth == 1 && !_isWindowClosed())
+        {
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                if (_slots[i].Subsurface != IntPtr.Zero)
+                    _backend.SetSync(_slots[i].Subsurface);
+            }
+        }
+    }
+
+    public override void EndLayoutTransaction()
+    {
+        if (_transactionDepth == 0) return;
+        _transactionDepth--;
+        if (_transactionDepth == 0 && _dirtyInTransaction)
+        {
+            _dirtyInTransaction = false;
+            if (!_isWindowClosed()) ApplyStackingAndCommit();
+        }
+    }
+
+    internal void NotifySlotUpdated(WaylandNativeViewSlot slot)
+    {
+        if (_isWindowClosed()) return;
+        if (_transactionDepth > 0)
+        {
+            _dirtyInTransaction = true;
+            return;
+        }
+        ApplyStackingAndCommit();
+    }
+
+    internal void Remove(WaylandNativeViewSlot slot)
+    {
+        _slots.Remove(slot);
+        if (!_isWindowClosed())
+        {
+            if (_transactionDepth > 0) _dirtyInTransaction = true;
+            else CommitParentAndFlush();
+        }
+    }
+
+    internal void DisposeAll()
+    {
+        for (int i = _slots.Count - 1; i >= 0; i--)
+            _slots[i].Dispose();
+        _slots.Clear();
+    }
+
+    void ApplyStackingAndCommit()
+    {
+        IntPtr parentSurface = _parentSurfaceProvider();
+        if (parentSurface != IntPtr.Zero && _backend.IsSubcompositorAvailable)
+        {
+            var stackItems = new List<WaylandSubsurfaceStackItem>(_slots.Count);
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                var s = _slots[i];
+                stackItems.Add(new WaylandSubsurfaceStackItem(
+                    s.SlotId,
+                    s.Handle.Handle,
+                    s.Subsurface,
+                    s.CurrentGeometry.ZOrder,
+                    i,
+                    s.CurrentGeometry.IsVisible));
+            }
+
+            var commands = WaylandNativeViewLayoutMath.ComputeStackingOrder(parentSurface, stackItems);
+            for (int i = 0; i < commands.Count; i++)
+                _backend.PlaceAbove(commands[i].Subsurface, commands[i].PlaceAboveSurface);
+
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                var s = _slots[i];
+                if (s.Handle.Handle != IntPtr.Zero && s.Subsurface != IntPtr.Zero)
+                    _backend.CommitSurface(s.Handle.Handle);
+            }
+        }
+
+        CommitParentAndFlush();
+    }
+
+    void CommitParentAndFlush()
+    {
+        IntPtr parentSurface = _parentSurfaceProvider();
+        if (parentSurface != IntPtr.Zero) _backend.CommitSurface(parentSurface);
+        _backend.Flush();
+    }
+}
+
+/// <summary>Individual native child surface slot attached to a <see cref="WaylandNativeViewHostManager"/>.</summary>
+internal sealed class WaylandNativeViewSlot : NativeViewSlot
+{
+    const int HiddenOffscreenCoord = -100000;
+
+    readonly WaylandNativeViewHostManager _owner;
+    IntPtr _subsurface;
+    IntPtr _viewport;
+    WaylandSubsurfaceGeometry _geometry;
+    bool _hasLayout;
+    bool _focused;
+    bool _disposed;
+
+    internal WaylandNativeViewSlot(
+        WaylandNativeViewHostManager owner,
+        int slotId,
+        NativeViewHandle handle,
+        IntPtr subsurface,
+        IntPtr viewport)
+    {
+        _owner = owner;
+        SlotId = slotId;
+        Handle = handle;
+        _subsurface = subsurface;
+        _viewport = viewport;
+    }
+
+    internal int SlotId { get; }
+    internal IntPtr Subsurface => _subsurface;
+    internal IntPtr Viewport => _viewport;
+    internal WaylandSubsurfaceGeometry CurrentGeometry => _geometry;
+    internal bool IsFocused => _focused;
+    internal bool IsDisposed => _disposed;
+
+    public override NativeViewHandle Handle { get; }
+
+    public override void UpdateLayout(in NativeViewLayout layout)
+    {
+        if (_disposed) return;
+
+        WaylandSubsurfaceGeometry next = WaylandNativeViewLayoutMath.Compute(in layout);
+        if (_hasLayout && next.Equals(_geometry))
+            return;
+
+        _geometry = next;
+        _hasLayout = true;
+
+        if (_subsurface != IntPtr.Zero)
+        {
+            if (next.IsVisible)
+            {
+                _owner.Backend.SetPosition(_subsurface, next.X, next.Y);
+            }
+            else
+            {
+                _owner.Backend.SetPosition(_subsurface, HiddenOffscreenCoord, HiddenOffscreenCoord);
+            }
+
+            if (_viewport != IntPtr.Zero)
+                _owner.Backend.SetViewport(_viewport, in next);
+        }
+
+        _owner.NotifySlotUpdated(this);
+    }
+
+    public override void Focus()
+    {
+        if (_disposed || _focused) return;
+        _focused = true;
+        Events?.OnNativeFocused();
+    }
+
+    public override void Blur()
+    {
+        if (_disposed || !_focused) return;
+        _focused = false;
+        Events?.OnNativeBlurred();
+    }
+
+    public override void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        if (_focused)
+        {
+            _focused = false;
+            Events?.OnNativeBlurred();
+        }
+
+        if (_viewport != IntPtr.Zero)
+        {
+            _owner.Backend.DestroyViewport(_viewport);
+            _viewport = IntPtr.Zero;
+        }
+        if (_subsurface != IntPtr.Zero)
+        {
+            _owner.Backend.DestroySubsurface(_subsurface);
+            _subsurface = IntPtr.Zero;
+        }
+
+        _owner.Remove(this);
+    }
+}

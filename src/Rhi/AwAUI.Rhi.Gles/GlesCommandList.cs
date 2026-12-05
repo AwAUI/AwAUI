@@ -13,8 +13,14 @@ namespace AwAUI.Rhi.Gles;
 /// </summary>
 internal sealed unsafe class GlesCommandList : GpuCommandList
 {
-    readonly GlesDevice _device;
+    readonly GlesDevice? _device;
     readonly Interop.GlesApi _gl;
+    readonly int _program;
+    readonly int _uniformBuffer;
+    readonly int _samplerNearest;
+    readonly int _samplerLinear;
+    readonly int _clipPlaceholderTexture;
+    readonly bool _ownedByDevice;
     readonly GlesUploadBuffer _buffer = new();
     byte[] _staging = Array.Empty<byte>();
     int _staged;
@@ -29,10 +35,70 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
     GlesSwapchain? _present;
     bool _done;
 
-    public GlesCommandList(GlesDevice device)
+    // GL 状态镜像缓存（在 BeginFrame / PassEnded / ReleaseGlObjects 时失效）
+    int _lastAttribBuffer;
+    int _lastAttribOffset = -1;
+    bool _vaoBound;
+    int _boundProgram;
+    bool _hasBlendState;
+    GpuBlendState _boundBlendState;
+    int _boundClipTexture;
+    uint _activeTextureUnit;
+
+    public GlesCommandList(GlesDevice device, bool ownedByDevice = false)
     {
         _device = device;
         _gl = device.Gl;
+        _program = device.Program;
+        _uniformBuffer = device.UniformBuffer;
+        _samplerNearest = device.Sampler(GpuSamplerFilter.Nearest);
+        _samplerLinear = device.Sampler(GpuSamplerFilter.Linear);
+        _clipPlaceholderTexture = device.ClipPlaceholderTexture;
+        _ownedByDevice = ownedByDevice;
+    }
+
+    internal GlesCommandList(
+        Interop.GlesApi gl,
+        int program,
+        int uniformBuffer,
+        int samplerNearest,
+        int samplerLinear,
+        int clipPlaceholderTexture,
+        bool ownedByDevice = false)
+    {
+        _device = null;
+        _gl = gl;
+        _program = program;
+        _uniformBuffer = uniformBuffer;
+        _samplerNearest = samplerNearest;
+        _samplerLinear = samplerLinear;
+        _clipPlaceholderTexture = clipPlaceholderTexture;
+        _ownedByDevice = ownedByDevice;
+    }
+
+    internal bool IsDone => _done;
+
+    /// <summary>复用命令列表开始新一帧：重置上传游标与状态缓存，保留已创建的 VAO / VBO / 裁剪纹理与暂存区。</summary>
+    internal void BeginFrame()
+    {
+        _staged = 0;
+        _uploaded = 0;
+        _instanceRange = default;
+        _pass = null;
+        _present = null;
+        _done = false;
+        InvalidateStateCache();
+    }
+
+    void InvalidateStateCache()
+    {
+        _lastAttribBuffer = 0;
+        _lastAttribOffset = -1;
+        _vaoBound = false;
+        _boundProgram = 0;
+        _hasBlendState = false;
+        _boundClipTexture = 0;
+        _activeTextureUnit = 0;
     }
 
     public override GpuBufferRange Upload(ReadOnlySpan<byte> data, int alignment = 256)
@@ -71,9 +137,11 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         if (data.Length < needed) throw new ArgumentException("Not enough pixel data for the region.", nameof(data));
 
         var storage = GlesFormats.Storage(target.Format);
-        uint uploadFormat = GlesFormats.UploadFormat(target.Format, _device.SupportsBgraUpload);
-        bool swapBgra = GlesFormats.RequiresBgraToRgbaSwap(target.Format, _device.SupportsBgraUpload);
+        bool supportsBgra = _device?.SupportsBgraUpload ?? false;
+        uint uploadFormat = GlesFormats.UploadFormat(target.Format, supportsBgra);
+        bool swapBgra = GlesFormats.RequiresBgraToRgbaSwap(target.Format, supportsBgra);
 
+        SetActiveTexture(GL_TEXTURE0);
         _gl.BindTexture(GL_TEXTURE_2D, target.Handle);
         _gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
         try
@@ -136,11 +204,12 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         // 逻辑行号 == FBO 行号，源 / 目标矩形都直接使用（见 GlesCoordinates）。
         int framebuffer = src.EnsureFramebuffer();
         _gl.BindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+        SetActiveTexture(GL_TEXTURE0);
         _gl.BindTexture(GL_TEXTURE_2D, dst.Handle);
         _gl.CopyTexSubImage2D(GL_TEXTURE_2D, 0, destinationX, destinationY,
             sourceRect.X, sourceRect.Y, sourceRect.Width, sourceRect.Height);
         _gl.BindTexture(GL_TEXTURE_2D, 0);
-        _device.CheckGl("texture copy");
+        _device?.CheckGl("texture copy");
     }
 
     public override GpuReadback ReadTexture(GpuTexture texture, PixelRect rect)
@@ -169,7 +238,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
             uint error = _gl.GetError();
             if (error == GL_CONTEXT_LOST)
             {
-                _device.MarkLost();
+                _device?.MarkLost();
                 throw new GpuException("The OpenGL ES context was lost during texture readback.");
             }
             if (error != GL_NO_ERROR)
@@ -246,6 +315,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
     internal void PassEnded(GlesRenderPass pass)
     {
         if (ReferenceEquals(_pass, pass)) _pass = null;
+        InvalidateStateCache();
     }
 
     public override void Present(GpuSwapchain swapchain)
@@ -267,9 +337,12 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         _gl.Flush();
         IntPtr fence = _gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         _done = true;
-        ReleaseGlObjects();
+        if (_ownedByDevice)
+            InvalidateStateCache();
+        else
+            ReleaseGlObjects();
         var submission = new GlesSubmission(_device, _gl, fence);
-        _device.Track(submission);
+        _device?.Track(submission);
         return submission;
     }
 
@@ -279,7 +352,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         var texture = swapchain.CurrentTexture;
         if (texture is null || !swapchain.IsValid) return;
 
-        _device.MakeWindowCurrent(swapchain.EglSurface);
+        _device!.MakeWindowCurrent(swapchain.EglSurface);
         try
         {
             _gl.Disable(GL_SCISSOR_TEST);
@@ -296,11 +369,11 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
                 swapchain.SetCapture(ReadDefaultFramebuffer(texture.Width, texture.Height));
             _gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
             swapchain.ApplySwapInterval();
-            _device.SwapBuffers(swapchain.EglSurface);
+            _device!.SwapBuffers(swapchain.EglSurface);
         }
         finally
         {
-            _device.RestoreOffscreen();
+            _device!.RestoreOffscreen();
         }
     }
 
@@ -326,7 +399,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
             uint error = _gl.GetError();
             if (error == GL_CONTEXT_LOST)
             {
-                _device.MarkLost();
+                _device?.MarkLost();
                 throw new GpuException("The OpenGL ES context was lost during presented-frame readback.");
             }
             if (error != GL_NO_ERROR)
@@ -386,6 +459,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
     void UploadClipShapes(int offset, int count)
     {
         if (count <= 0) return;
+        SetActiveTexture(GL_TEXTURE0 + 4u);
         if (_clipTexture == 0)
         {
             _gl.GenTextures(1, out _clipTexture);
@@ -416,22 +490,32 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
             }
         }
         _gl.BindTexture(GL_TEXTURE_2D, 0);
-        _device.CheckGl("clip shape upload");
+        _boundClipTexture = 0;
+        _device?.CheckGl("clip shape upload");
     }
 
     void SyncStaging()
     {
         if (_staged <= _uploaded) return;
-        if (_glBuffer == 0 || _glCapacity < _staged)
+        if (_glBuffer == 0)
+            _gl.GenBuffers(1, out _glBuffer);
+        _gl.BindBuffer(GL_ARRAY_BUFFER, _glBuffer);
+        if (_glCapacity < _staged)
         {
             int capacity = Math.Max(_staged, 4096);
-            if (_glBuffer == 0) _gl.GenBuffers(1, out _glBuffer);
-            _gl.BindBuffer(GL_ARRAY_BUFFER, _glBuffer);
             _gl.BufferData(GL_ARRAY_BUFFER, (IntPtr)capacity, IntPtr.Zero, GL_STREAM_DRAW);
             _glCapacity = capacity;
             _uploaded = 0;
+            _lastAttribBuffer = 0;
+            _lastAttribOffset = -1;
         }
-        _gl.BindBuffer(GL_ARRAY_BUFFER, _glBuffer);
+        else if (_uploaded == 0)
+        {
+            // 新一帧首次上传：orphan 上一帧仍在 GPU 管线中的缓冲存储，避免驱动隐式同步停顿
+            _gl.BufferData(GL_ARRAY_BUFFER, (IntPtr)_glCapacity, IntPtr.Zero, GL_STREAM_DRAW);
+            _lastAttribBuffer = 0;
+            _lastAttribOffset = -1;
+        }
         fixed (byte* p = _staging)
             _gl.BufferSubData(GL_ARRAY_BUFFER, (IntPtr)_uploaded, (IntPtr)(_staged - _uploaded), (IntPtr)(p + _uploaded));
         _uploaded = _staged;
@@ -442,35 +526,55 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         if (_instanceRange.Buffer is null || _glBuffer == 0)
             throw new InvalidOperationException("Bind the instance buffer (slot 0) before drawing.");
         EnsureVertexArray();
-        _gl.BindVertexArray(_vertexArray);
-        _gl.BindBuffer(GL_ARRAY_BUFFER, _glBuffer);
-        int offset = GlesCoordinates.FirstInstanceByteOffset(_instanceRange.Offset, firstInstance);
-        int stride = GlesShaders.InstanceStride;
-        for (uint location = 0; location < 10; location++)
+        if (!_vaoBound)
         {
-            _gl.VertexAttribPointer(location, 4, GL_FLOAT, 0, stride, (IntPtr)(offset + (int)location * 16));
-            _gl.VertexAttribDivisor(location, 1);
-            _gl.EnableVertexAttribArray(location);
+            _gl.BindVertexArray(_vertexArray);
+            _vaoBound = true;
         }
-        // 第 11 个属性是 uint4 Kinds，必须用整型属性指针
-        _gl.VertexAttribIPointer(10u, 4, GL_UNSIGNED_INT, stride, (IntPtr)(offset + 160));
-        _gl.VertexAttribDivisor(10u, 1);
-        _gl.EnableVertexAttribArray(10u);
+        int offset = GlesCoordinates.FirstInstanceByteOffset(_instanceRange.Offset, firstInstance);
+        if (_lastAttribBuffer != _glBuffer || _lastAttribOffset != offset)
+        {
+            _gl.BindBuffer(GL_ARRAY_BUFFER, _glBuffer);
+            int stride = GlesShaders.InstanceStride;
+            for (uint location = 0; location < 10; location++)
+                _gl.VertexAttribPointer(location, 4, GL_FLOAT, 0, stride, (IntPtr)(offset + (int)location * 16));
+            // 第 11 个属性是 uint4 Kinds，必须用整型属性指针
+            _gl.VertexAttribIPointer(10u, 4, GL_UNSIGNED_INT, stride, (IntPtr)(offset + 160));
+            _lastAttribBuffer = _glBuffer;
+            _lastAttribOffset = offset;
+        }
     }
 
     void EnsureVertexArray()
     {
         if (_vertexArray != 0) return;
         _gl.GenVertexArrays(1, out _vertexArray);
+        _gl.BindVertexArray(_vertexArray);
+        _vaoBound = true;
+        for (uint location = 0; location < GlesShaders.InstanceAttributeCount; location++)
+        {
+            _gl.EnableVertexAttribArray(location);
+            _gl.VertexAttribDivisor(location, 1);
+        }
+        _lastAttribBuffer = 0;
+        _lastAttribOffset = -1;
+    }
+
+    internal void SetActiveTexture(uint unit)
+    {
+        if (_activeTextureUnit == unit) return;
+        _gl.ActiveTexture(unit);
+        _activeTextureUnit = unit;
     }
 
     internal void BindClipShapeTexture()
     {
-        uint unit = GL_TEXTURE0 + 4u;
-        _gl.ActiveTexture(unit);
-        _gl.BindTexture(GL_TEXTURE_2D, _clipTexture != 0 ? _clipTexture : _device.ClipPlaceholderTexture);
-        _gl.BindSampler(4, _device.Sampler(GpuSamplerFilter.Nearest));
-        _gl.ActiveTexture(GL_TEXTURE0);
+        int target = _clipTexture != 0 ? _clipTexture : _clipPlaceholderTexture;
+        if (_boundClipTexture == target) return;
+        SetActiveTexture(GL_TEXTURE0 + 4u);
+        _gl.BindTexture(GL_TEXTURE_2D, target);
+        _gl.BindSampler(4, _samplerNearest);
+        _boundClipTexture = target;
     }
 
     internal void Draw(int vertexCount, int instanceCount, int firstInstance)
@@ -483,32 +587,42 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
 
     internal void SetUniformBytes(ReadOnlySpan<byte> data)
     {
-        _gl.BindBuffer(GL_UNIFORM_BUFFER, _device.UniformBuffer);
+        _gl.BindBuffer(GL_UNIFORM_BUFFER, _uniformBuffer);
         fixed (byte* p = data)
             _gl.BufferSubData(GL_UNIFORM_BUFFER, IntPtr.Zero, (IntPtr)data.Length, (IntPtr)p);
     }
 
     internal void UsePipeline(GpuBlendState blend)
     {
-        var state = GlesFormats.Blend(blend);
-        _gl.UseProgram(_device.Program);
-        if (state.Enabled)
+        if (_boundProgram != _program)
         {
-            _gl.Enable(GL_BLEND);
-            _gl.BlendEquation(state.Equation);
-            _gl.BlendFuncSeparate(state.SourceRgb, state.DestinationRgb, state.SourceAlpha, state.DestinationAlpha);
+            _gl.UseProgram(_program);
+            _boundProgram = _program;
         }
-        else
+        if (!_hasBlendState || _boundBlendState != blend)
         {
-            _gl.Disable(GL_BLEND);
+            var state = GlesFormats.Blend(blend);
+            if (state.Enabled)
+            {
+                _gl.Enable(GL_BLEND);
+                _gl.BlendEquation(state.Equation);
+                _gl.BlendFuncSeparate(state.SourceRgb, state.DestinationRgb, state.SourceAlpha, state.DestinationAlpha);
+            }
+            else
+            {
+                _gl.Disable(GL_BLEND);
+            }
+            _hasBlendState = true;
+            _boundBlendState = blend;
         }
     }
 
     internal Interop.GlesApi Gl => _gl;
 
-    internal int DeviceSampler(GpuSamplerFilter filter) => _device.Sampler(filter);
+    internal int DeviceSampler(GpuSamplerFilter filter) =>
+        filter == GpuSamplerFilter.Linear ? _samplerLinear : _samplerNearest;
 
-    void ReleaseGlObjects()
+    internal void ReleaseGlObjects()
     {
         if (_vertexArray != 0)
         {
@@ -531,6 +645,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
             _clipTextureHeight = 0;
         }
         _uploaded = 0;
+        InvalidateStateCache();
     }
 
     void ThrowIfDone()
@@ -548,8 +663,11 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         if (_done) return;
         _done = true;
         _pass = null;
-        // 立即模式：已录制的 GL 命令无法撤回，只释放本列表自己的上传资源（GL 推迟到使用它的命令完成）
-        ReleaseGlObjects();
+        // 立即模式：已录制的 GL 命令无法撤回；非设备池化列表释放上传资源，池化列表保留待下一帧 orphan 复用
+        if (_ownedByDevice)
+            InvalidateStateCache();
+        else
+            ReleaseGlObjects();
     }
 }
 
@@ -593,8 +711,8 @@ internal sealed class GlesRenderPass : GpuRenderPass
         ThrowIfEnded();
         if (slot < 0 || slot >= 4) throw new ArgumentOutOfRangeException(nameof(slot), "The quad pipeline has texture slots 0..3.");
         if (texture is not GlesTexture gles) throw new ArgumentException("The texture belongs to a different device.", nameof(texture));
+        _owner.SetActiveTexture(GL_TEXTURE0 + (uint)slot);
         var gl = _owner.Gl;
-        gl.ActiveTexture(GL_TEXTURE0 + (uint)slot);
         gl.BindTexture(GL_TEXTURE_2D, gles.Handle);
         gl.BindSampler((uint)slot, _owner.DeviceSampler(filter));
     }
@@ -641,12 +759,12 @@ internal sealed class GlesRenderPass : GpuRenderPass
 /// <summary>一次提交的完成状态：GL fence（<c>glFenceSync</c> / <c>glClientWaitSync</c>）。GPU 计时不可用。</summary>
 internal sealed class GlesSubmission : GpuSubmission
 {
-    readonly GlesDevice _device;
+    readonly GlesDevice? _device;
     readonly Interop.GlesApi _gl;
     IntPtr _fence;
     bool _finished;
 
-    public GlesSubmission(GlesDevice device, Interop.GlesApi gl, IntPtr fence)
+    public GlesSubmission(GlesDevice? device, Interop.GlesApi gl, IntPtr fence)
     {
         _device = device;
         _gl = gl;
@@ -685,7 +803,7 @@ internal sealed class GlesSubmission : GpuSubmission
                 Complete();
                 return;
             }
-            if (_device.Disposed) { Complete(); return; }
+            if (_device is { Disposed: true }) { Complete(); return; }
         }
     }
 
@@ -698,7 +816,7 @@ internal sealed class GlesSubmission : GpuSubmission
         _finished = true;
         if (_fence != IntPtr.Zero)
         {
-            if (!_device.Disposed) _gl.DeleteSync(_fence);
+            if (_device is not { Disposed: true }) _gl.DeleteSync(_fence);
             _fence = IntPtr.Zero;
         }
     }

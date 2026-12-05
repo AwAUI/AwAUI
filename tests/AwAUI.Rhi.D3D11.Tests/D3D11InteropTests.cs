@@ -319,5 +319,17 @@ public class D3D11InteropTests
         Assert.Contains("kClipWords = 4u", D3D11Shaders.Source);
     }
 
+    [Fact]
+    public void Hlsl_shader_uses_gaussian_recurrence_and_6_point_quadrature()
+    {
+        string source = D3D11Shaders.Source;
+        Assert.Contains("exp(-2.0 * inv)", source);
+        Assert.DoesNotContain("exp(-(float)(t * t) * inv)", source);
+        Assert.Contains("GetDimensions(", source);
+        Assert.Contains("normInv(", source);
+        Assert.Contains("0.9324695142", source);
+        Assert.Contains("0.1713244924", source);
+    }
+
     static int SizeOf<T>() => System.Runtime.InteropServices.Marshal.SizeOf(typeof(T));
 }

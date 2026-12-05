@@ -55,6 +55,7 @@ internal sealed class FrameEncoder : IDisposable
         _frame = frame;
         long uploaded = 0;
         Placeholder();
+        graph.FinalizeOrder();
         graph.Main.Texture = mainTexture;
         PrepareDstTextures(graph, mainTexture.Format);
         CountUses(graph);

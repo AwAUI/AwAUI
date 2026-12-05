@@ -837,7 +837,7 @@ public sealed partial class RenderPipeline
             // 行内元素（开启行内格式化时）没有自己的盒：块中行内的块级后代的墨迹归入最近的有盒的祖先
             if (b is { Kind: BoxKind.Inline }) continue;
             if (b is null || !b.HasBox || b.Kind != BoxKind.Container) break;
-            FinishInk(b, UnionChildInk(x, OwnInk(b)));
+            FinishInk(b, UnionChildInk(x, b, OwnInk(b)));
         }
     }
 

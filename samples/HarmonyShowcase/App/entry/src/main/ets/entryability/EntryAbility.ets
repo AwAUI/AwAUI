@@ -57,6 +57,19 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('backdropMode', 0);
     AppStorage.setOrCreate('subBackdropMode', 2);
     AppStorage.setOrCreate('subWindowId', 1);
+    AppStorage.setOrCreate('webViewVisible', false);
+    AppStorage.setOrCreate('webViewTag', '');
+    AppStorage.setOrCreate('webViewUrl', 'about:blank');
+    AppStorage.setOrCreate('webViewHtml', '');
+    AppStorage.setOrCreate('webViewCmdSeq', 0);
+    AppStorage.setOrCreate('webViewCmd', '');
+    AppStorage.setOrCreate('mediaSlotTag', '');
+    AppStorage.setOrCreate('pcMenuJson', '{"items":[]}');
+    AppStorage.setOrCreate('pcTrayId', 0);
+    AppStorage.setOrCreate('pcTrayTooltip', 'AwAUI Studio');
+    AppStorage.setOrCreate('pcTrayVisible', false);
+    AppStorage.setOrCreate('pcTrayMenuJson', '');
+    AppStorage.setOrCreate('pcOverlayVisible', false);
 
     try {
       const defaultDisplay = display.getDefaultDisplaySync();
@@ -220,6 +233,69 @@ export default class EntryAbility extends UIAbility {
         } catch {
           awaui.onShareResult(requestId, false);
         }
+      },
+      createWebView: (webTag: string, initialUrl: string) => {
+        AppStorage.setOrCreate('webViewTag', webTag);
+        AppStorage.setOrCreate('webViewUrl', initialUrl && initialUrl.length > 0 ? initialUrl : 'about:blank');
+        AppStorage.setOrCreate('webViewHtml', '');
+        AppStorage.setOrCreate('webViewVisible', true);
+      },
+      destroyWebView: (_webTag: string) => {
+        AppStorage.setOrCreate('webViewVisible', false);
+        AppStorage.setOrCreate('webViewTag', '');
+      },
+      webViewLoadUrl: (_webTag: string, url: string) => {
+        AppStorage.setOrCreate('webViewUrl', url);
+        AppStorage.setOrCreate('webViewHtml', '');
+        const seq: number = (AppStorage.get<number>('webViewCmdSeq') ?? 0) + 1;
+        AppStorage.setOrCreate('webViewCmd', 'url');
+        AppStorage.setOrCreate('webViewCmdSeq', seq);
+      },
+      webViewLoadHtml: (_webTag: string, html: string) => {
+        AppStorage.setOrCreate('webViewHtml', html);
+        const seq: number = (AppStorage.get<number>('webViewCmdSeq') ?? 0) + 1;
+        AppStorage.setOrCreate('webViewCmd', 'html');
+        AppStorage.setOrCreate('webViewCmdSeq', seq);
+      },
+      webViewGoBack: (_webTag: string) => {
+        const seq: number = (AppStorage.get<number>('webViewCmdSeq') ?? 0) + 1;
+        AppStorage.setOrCreate('webViewCmd', 'back');
+        AppStorage.setOrCreate('webViewCmdSeq', seq);
+      },
+      webViewGoForward: (_webTag: string) => {
+        const seq: number = (AppStorage.get<number>('webViewCmdSeq') ?? 0) + 1;
+        AppStorage.setOrCreate('webViewCmd', 'forward');
+        AppStorage.setOrCreate('webViewCmdSeq', seq);
+      },
+      createVideoSurface: (mediaTag: string, _stretch: number) => {
+        AppStorage.setOrCreate('mediaSlotTag', mediaTag);
+      },
+      updateVideoStretch: (_mediaTag: string, _stretch: number) => {
+      },
+      destroyVideoSurface: (_mediaTag: string) => {
+        AppStorage.setOrCreate('mediaSlotTag', '');
+      },
+      setWindowMenuBar: (_windowId: number, menuJson: string) => {
+        AppStorage.setOrCreate('pcMenuJson', menuJson && menuJson.length > 0 ? menuJson : '{"items":[]}');
+      },
+      showTrayIcon: (trayId: number, tooltip: string, menuJson: string) => {
+        AppStorage.setOrCreate('pcTrayId', trayId);
+        AppStorage.setOrCreate('pcTrayTooltip', tooltip);
+        AppStorage.setOrCreate('pcTrayVisible', true);
+        AppStorage.setOrCreate('pcTrayMenuJson', menuJson ?? '');
+      },
+      updateTrayIcon: (trayId: number, tooltip: string, visible: boolean, menuJson: string) => {
+        AppStorage.setOrCreate('pcTrayId', trayId);
+        AppStorage.setOrCreate('pcTrayTooltip', tooltip);
+        AppStorage.setOrCreate('pcTrayVisible', visible);
+        AppStorage.setOrCreate('pcTrayMenuJson', menuJson ?? '');
+      },
+      hideTrayIcon: (_trayId: number) => {
+        AppStorage.setOrCreate('pcTrayVisible', false);
+        AppStorage.setOrCreate('pcTrayMenuJson', '');
+      },
+      setPcOverlayVisible: (visible: boolean) => {
+        AppStorage.setOrCreate('pcOverlayVisible', visible);
       }
     });
   }

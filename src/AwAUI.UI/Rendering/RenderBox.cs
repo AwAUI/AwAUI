@@ -166,6 +166,17 @@ internal sealed class RenderBox
     /// <summary>本帧是否生成了盒（祖先与自身都不是 display:none）。</summary>
     public bool HasBox;
 
+    /// <summary><see cref="MonotonicChildAxis"/> 的取值：0 无，1 纵向单调，2 横向单调。</summary>
+    internal const byte MonotonicNone = 0, MonotonicVertical = 1, MonotonicHorizontal = 2;
+
+    /// <summary>
+    /// 常规流子盒墨迹是否沿主轴单调不减（用于绘制与命中测试的 O(log N + K) 二分剔除）：
+    /// 0 = 无（退回线性扫描）；
+    /// 1 = 纵向单调（所有直接子盒均非层叠常规流且 Ink.Top 与 Ink.Bottom 单调不减）；
+    /// 2 = 横向单调（所有直接子盒均非层叠常规流且 Ink.Left 与 Ink.Right 单调不减）。
+    /// </summary>
+    public byte MonotonicChildAxis;
+
     /// <summary>
     /// 墨迹范围（绝对坐标）：自身边框盒连同阴影与轮廓的外扩、段落文本的溢出，以及全部后代的墨迹。
     /// 每次重绘前自底向上算出，与视口不相交的子树整体跳过录制。

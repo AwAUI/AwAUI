@@ -13,6 +13,9 @@ namespace AwAUI.Render.Gpu.Frame;
 internal sealed class FrameGraph
 {
     GpuQuadInstance[] _instances = new GpuQuadInstance[1024];
+    int[] _nextInstance = new int[1024];
+    GpuQuadInstance[] _reorderedInstances = Array.Empty<GpuQuadInstance>();
+    bool _needsReorder;
     GpuClipShape[] _clips = new GpuClipShape[16];
 
     // 帧内目标与操作对象池（按帧游标复用，Reset 时清空全部引用避免滞留纹理 / 图集页）
@@ -57,6 +60,7 @@ internal sealed class FrameGraph
     {
         InstanceCount = 0;
         ClipShapeCount = 0;
+        _needsReorder = false;
         Main.Reset(mainRect, null);
         Layers.Clear();
         for (int i = 0; i < _targetPoolUsed; i++) _targetPool[i].ClearReferences();
@@ -87,13 +91,15 @@ internal sealed class FrameGraph
         return target;
     }
 
-    public DrawFrameOp RentDrawOp(int first, int count, CoverageSource coverage, LutSource lut, Atlas.AtlasPage? clip, GpuBlendState blend, DstCopyFrameOp? copyOp = null, GpuPipelineKind pipeline = GpuPipelineKind.Quad)
+    public DrawFrameOp RentDrawOp(int first, int count, CoverageSource coverage, LutSource lut, Atlas.AtlasPage? clip, GpuBlendState blend, DstCopyFrameOp? copyOp = null, GpuPipelineKind pipeline = GpuPipelineKind.Quad, PixelRect bounds = default)
     {
         DrawFrameOp op;
         if (_drawOpUsed < _drawOpPool.Count) op = _drawOpPool[_drawOpUsed++];
         else { op = new DrawFrameOp(); _drawOpPool.Add(op); _drawOpUsed++; }
         op.First = first;
+        op.Last = first + count - 1;
         op.Count = count;
+        op.Bounds = bounds;
         op.Coverage = coverage;
         op.Lut = lut;
         op.Clip = clip;
@@ -148,9 +154,71 @@ internal sealed class FrameGraph
 
     public int Add(in GpuQuadInstance instance)
     {
-        if (InstanceCount == _instances.Length) Array.Resize(ref _instances, _instances.Length * 2);
-        _instances[InstanceCount] = instance;
-        return InstanceCount++;
+        if (InstanceCount == _instances.Length)
+        {
+            int newLength = _instances.Length * 2;
+            Array.Resize(ref _instances, newLength);
+            Array.Resize(ref _nextInstance, newLength);
+        }
+        int index = InstanceCount++;
+        _instances[index] = instance;
+        _nextInstance[index] = -1;
+        return index;
+    }
+
+    public void AppendToDrawOp(DrawFrameOp op, int index, PixelRect bounds, CoverageSource coverage, LutSource lut, Atlas.AtlasPage? clip)
+    {
+        if (op.Last + 1 != index) _needsReorder = true;
+        _nextInstance[op.Last] = index;
+        op.Last = index;
+        op.Count++;
+        op.Bounds = op.Bounds.Union(bounds);
+        if (op.Coverage.IsEmpty) op.Coverage = coverage;
+        if (op.Lut.IsEmpty) op.Lut = lut;
+        op.Clip ??= clip;
+    }
+
+    public bool NeedsReorder => _needsReorder;
+
+    /// <summary>
+    /// 当向前回看合批使批次内的实例不再连续时，按各目标的操作顺序沿侵入式链表把实例紧凑拷贝到连续缓冲并更新每个
+    /// <see cref="DrawFrameOp.First"/>；未发生乱序合并时零拷贝直接返回。
+    /// </summary>
+    public void FinalizeOrder()
+    {
+        if (!_needsReorder) return;
+        if (_reorderedInstances.Length < _instances.Length)
+            _reorderedInstances = new GpuQuadInstance[_instances.Length];
+        int cursor = 0;
+        ReorderTarget(Main, ref cursor);
+        for (int i = 0; i < Layers.Count; i++)
+            ReorderTarget(Layers[i], ref cursor);
+        (_instances, _reorderedInstances) = (_reorderedInstances, _instances);
+        System.Diagnostics.Debug.Assert(cursor == InstanceCount);
+        InstanceCount = cursor;
+        _needsReorder = false;
+    }
+
+    void ReorderTarget(FrameTarget target, ref int cursor)
+    {
+        var src = _instances;
+        var dst = _reorderedInstances;
+        var next = _nextInstance;
+        var ops = target.Ops;
+        for (int i = 0; i < ops.Count; i++)
+        {
+            if (ops[i] is not DrawFrameOp draw) continue;
+            int start = cursor;
+            int idx = draw.First;
+            int count = draw.Count;
+            for (int k = 0; k < count; k++)
+            {
+                dst[cursor++] = src[idx];
+                idx = next[idx];
+            }
+            draw.First = start;
+            draw.Last = cursor - 1;
+        }
     }
 
     public ref GpuQuadInstance At(int index) => ref _instances[index];
@@ -242,7 +310,10 @@ internal closed class FrameOp;
 internal sealed class DrawFrameOp : FrameOp
 {
     public int First;
+    public int Last;
     public int Count;
+    /// <summary>本批次所有实例边界的并集（用于向前回看合批时的精确重叠检测）。</summary>
+    public PixelRect Bounds;
     /// <summary>槽位 0 的纹理来源：<see cref="Atlas.AtlasPage"/>（掩码 / 字形）或 <see cref="FrameTarget"/>（图层）；空值时绑定占位纹理。</summary>
     public CoverageSource Coverage;
     /// <summary>槽位 1：<see cref="Atlas.GradientLuts.LutPage"/>、位图纹理（<see cref="Atlas.ImageTextures.Entry"/>）或滤镜的第二输入（<see cref="FrameTarget"/>）。</summary>

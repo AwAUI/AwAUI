@@ -33,6 +33,20 @@ struct OhosHostCallbacks {
     void (*SetWindowShadowRadius)(int32_t windowId, double radiusPx);
     void (*OpenFiles)(int32_t requestId);
     void (*ShareText)(int32_t requestId, const char* titleUtf8, int32_t titleLen, const char* textUtf8, int32_t textLen);
+    void (*CreateWebView)(const char* tagUtf8, int32_t tagLen, const char* urlUtf8, int32_t urlLen);
+    void (*DestroyWebView)(const char* tagUtf8, int32_t tagLen);
+    void (*WebViewLoadUrl)(const char* tagUtf8, int32_t tagLen, const char* urlUtf8, int32_t urlLen);
+    void (*WebViewLoadHtml)(const char* tagUtf8, int32_t tagLen, const char* htmlUtf8, int32_t htmlLen);
+    void (*WebViewGoBack)(const char* tagUtf8, int32_t tagLen);
+    void (*WebViewGoForward)(const char* tagUtf8, int32_t tagLen);
+    void (*CreateVideoSurface)(const char* tagUtf8, int32_t tagLen, int32_t stretch);
+    void (*UpdateVideoStretch)(const char* tagUtf8, int32_t tagLen, int32_t stretch);
+    void (*DestroyVideoSurface)(const char* tagUtf8, int32_t tagLen);
+    void (*SetWindowMenuBar)(int32_t windowId, const char* menuJsonUtf8, int32_t menuJsonLen);
+    void (*ShowTrayIcon)(int32_t trayId, const char* tooltipUtf8, int32_t tooltipLen, const char* menuJsonUtf8, int32_t menuJsonLen);
+    void (*UpdateTrayIcon)(int32_t trayId, const char* tooltipUtf8, int32_t tooltipLen, int32_t visible, const char* menuJsonUtf8, int32_t menuJsonLen);
+    void (*HideTrayIcon)(int32_t trayId);
+    void (*SetPcOverlayVisible)(int32_t visible);
 };
 
 int32_t awaui_ohos_showcase_init(int32_t width, int32_t height, double density, OhosHostCallbacks* callbacks);
@@ -58,6 +72,16 @@ void awaui_ohos_clipboard_result(const char* utf8, int32_t byteLength);
 void awaui_ohos_select_tab(int32_t tabIndex);
 void awaui_ohos_showcase_file_picker_result(int32_t requestId, const char* utf8Paths, int32_t byteLength);
 void awaui_ohos_showcase_share_result(int32_t requestId, uint8_t succeeded);
+void awaui_ohos_webview_attached(const char* tagUtf8, int32_t tagLen);
+void awaui_ohos_webview_title(const char* tagUtf8, int32_t tagLen, const char* titleUtf8, int32_t titleLen);
+void awaui_ohos_webview_nav_done(const char* tagUtf8, int32_t tagLen, const char* urlUtf8, int32_t urlLen, uint8_t isSuccess, uint8_t canGoBack, uint8_t canGoForward);
+void awaui_ohos_webview_message(const char* tagUtf8, int32_t tagLen, const char* msgUtf8, int32_t msgLen);
+void awaui_ohos_webview_closed_from_host();
+void awaui_ohos_media_surface_ready(const char* tagUtf8, int32_t tagLen, void* nativeWindow);
+void awaui_ohos_media_closed_from_host();
+uint8_t awaui_ohos_menu_item_clicked(int32_t windowId, int32_t itemId);
+uint8_t awaui_ohos_tray_clicked(int32_t trayId);
+uint8_t awaui_ohos_tray_menu_item_clicked(int32_t trayId, int32_t itemId);
 }
 
 namespace {
@@ -72,6 +96,22 @@ uv_async_t g_wakeupAsync{};
 bool g_wakeupReady = false;
 napi_env g_mainEnv = nullptr;
 napi_ref g_handlersRef = nullptr;
+
+bool TryGetMediaSlotTag(OH_NativeXComponent* component, std::string& outTag) {
+    if (!component) return false;
+    char idBuf[OH_XCOMPONENT_ID_LEN_MAX + 1] = {};
+    uint64_t idSize = OH_XCOMPONENT_ID_LEN_MAX;
+    if (OH_NativeXComponent_GetXComponentId(component, idBuf, &idSize) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS) {
+        return false;
+    }
+    const char* mediaPrefix = "awaui_media_";
+    const size_t mediaPrefixLen = 12;
+    if (std::strncmp(idBuf, mediaPrefix, mediaPrefixLen) == 0) {
+        outTag.assign(idBuf, std::strlen(idBuf));
+        return true;
+    }
+    return false;
+}
 
 int32_t ResolveWindowId(OH_NativeXComponent* component) {
     if (!component) return 0;
@@ -310,6 +350,154 @@ void HostShareText(int32_t requestId, const char* titleUtf8, int32_t titleLen, c
     napi_close_handle_scope(g_mainEnv, scope);
 }
 
+napi_value CreateOptUtf8(napi_env env, const char* utf8, int32_t len) {
+    napi_value v = nullptr;
+    if (utf8 && len > 0) napi_create_string_utf8(env, utf8, static_cast<size_t>(len), &v);
+    else napi_create_string_utf8(env, "", 0, &v);
+    return v;
+}
+
+void HostCreateWebView(const char* tagUtf8, int32_t tagLen, const char* urlUtf8, int32_t urlLen) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[2] = { CreateOptUtf8(g_mainEnv, tagUtf8, tagLen), CreateOptUtf8(g_mainEnv, urlUtf8, urlLen) };
+    CallJsHandler("createWebView", 2, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostDestroyWebView(const char* tagUtf8, int32_t tagLen) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[1] = { CreateOptUtf8(g_mainEnv, tagUtf8, tagLen) };
+    CallJsHandler("destroyWebView", 1, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostWebViewLoadUrl(const char* tagUtf8, int32_t tagLen, const char* urlUtf8, int32_t urlLen) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[2] = { CreateOptUtf8(g_mainEnv, tagUtf8, tagLen), CreateOptUtf8(g_mainEnv, urlUtf8, urlLen) };
+    CallJsHandler("webViewLoadUrl", 2, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostWebViewLoadHtml(const char* tagUtf8, int32_t tagLen, const char* htmlUtf8, int32_t htmlLen) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[2] = { CreateOptUtf8(g_mainEnv, tagUtf8, tagLen), CreateOptUtf8(g_mainEnv, htmlUtf8, htmlLen) };
+    CallJsHandler("webViewLoadHtml", 2, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostWebViewGoBack(const char* tagUtf8, int32_t tagLen) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[1] = { CreateOptUtf8(g_mainEnv, tagUtf8, tagLen) };
+    CallJsHandler("webViewGoBack", 1, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostWebViewGoForward(const char* tagUtf8, int32_t tagLen) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[1] = { CreateOptUtf8(g_mainEnv, tagUtf8, tagLen) };
+    CallJsHandler("webViewGoForward", 1, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostCreateVideoSurface(const char* tagUtf8, int32_t tagLen, int32_t stretch) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[2];
+    args[0] = CreateOptUtf8(g_mainEnv, tagUtf8, tagLen);
+    napi_create_int32(g_mainEnv, stretch, &args[1]);
+    CallJsHandler("createVideoSurface", 2, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostUpdateVideoStretch(const char* tagUtf8, int32_t tagLen, int32_t stretch) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[2];
+    args[0] = CreateOptUtf8(g_mainEnv, tagUtf8, tagLen);
+    napi_create_int32(g_mainEnv, stretch, &args[1]);
+    CallJsHandler("updateVideoStretch", 2, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostDestroyVideoSurface(const char* tagUtf8, int32_t tagLen) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[1] = { CreateOptUtf8(g_mainEnv, tagUtf8, tagLen) };
+    CallJsHandler("destroyVideoSurface", 1, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostSetWindowMenuBar(int32_t windowId, const char* menuJsonUtf8, int32_t menuJsonLen) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[2];
+    napi_create_int32(g_mainEnv, windowId, &args[0]);
+    args[1] = CreateOptUtf8(g_mainEnv, menuJsonUtf8, menuJsonLen);
+    CallJsHandler("setWindowMenuBar", 2, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostShowTrayIcon(int32_t trayId, const char* tooltipUtf8, int32_t tooltipLen, const char* menuJsonUtf8, int32_t menuJsonLen) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[3];
+    napi_create_int32(g_mainEnv, trayId, &args[0]);
+    args[1] = CreateOptUtf8(g_mainEnv, tooltipUtf8, tooltipLen);
+    args[2] = CreateOptUtf8(g_mainEnv, menuJsonUtf8, menuJsonLen);
+    CallJsHandler("showTrayIcon", 3, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostUpdateTrayIcon(int32_t trayId, const char* tooltipUtf8, int32_t tooltipLen, int32_t visible, const char* menuJsonUtf8, int32_t menuJsonLen) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[4];
+    napi_create_int32(g_mainEnv, trayId, &args[0]);
+    args[1] = CreateOptUtf8(g_mainEnv, tooltipUtf8, tooltipLen);
+    napi_get_boolean(g_mainEnv, visible != 0, &args[2]);
+    args[3] = CreateOptUtf8(g_mainEnv, menuJsonUtf8, menuJsonLen);
+    CallJsHandler("updateTrayIcon", 4, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostHideTrayIcon(int32_t trayId) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[1];
+    napi_create_int32(g_mainEnv, trayId, &args[0]);
+    CallJsHandler("hideTrayIcon", 1, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostSetPcOverlayVisible(int32_t visible) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[1];
+    napi_get_boolean(g_mainEnv, visible != 0, &args[0]);
+    CallJsHandler("setPcOverlayVisible", 1, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
 OhosHostCallbacks g_callbacks = {
     .Wakeup = RequestMainLoopWakeup,
     .ShowSoftKeyboard = HostShowSoftKeyboard,
@@ -334,9 +522,28 @@ OhosHostCallbacks g_callbacks = {
     .SetWindowShadowRadius = HostSetWindowShadowRadius,
     .OpenFiles = HostOpenFiles,
     .ShareText = HostShareText,
+    .CreateWebView = HostCreateWebView,
+    .DestroyWebView = HostDestroyWebView,
+    .WebViewLoadUrl = HostWebViewLoadUrl,
+    .WebViewLoadHtml = HostWebViewLoadHtml,
+    .WebViewGoBack = HostWebViewGoBack,
+    .WebViewGoForward = HostWebViewGoForward,
+    .CreateVideoSurface = HostCreateVideoSurface,
+    .UpdateVideoStretch = HostUpdateVideoStretch,
+    .DestroyVideoSurface = HostDestroyVideoSurface,
+    .SetWindowMenuBar = HostSetWindowMenuBar,
+    .ShowTrayIcon = HostShowTrayIcon,
+    .UpdateTrayIcon = HostUpdateTrayIcon,
+    .HideTrayIcon = HostHideTrayIcon,
+    .SetPcOverlayVisible = HostSetPcOverlayVisible,
 };
 
 void OnSurfaceCreatedCB(OH_NativeXComponent* component, void* window) {
+    std::string mediaTag;
+    if (TryGetMediaSlotTag(component, mediaTag)) {
+        awaui_ohos_media_surface_ready(mediaTag.c_str(), static_cast<int32_t>(mediaTag.size()), window);
+        return;
+    }
     int32_t windowId = ResolveWindowId(component);
     uint64_t width = 0;
     uint64_t height = 0;
@@ -353,6 +560,8 @@ void OnSurfaceCreatedCB(OH_NativeXComponent* component, void* window) {
 }
 
 void OnSurfaceChangedCB(OH_NativeXComponent* component, void* window) {
+    std::string mediaTag;
+    if (TryGetMediaSlotTag(component, mediaTag)) return;
     int32_t windowId = ResolveWindowId(component);
     uint64_t width = 0;
     uint64_t height = 0;
@@ -361,6 +570,8 @@ void OnSurfaceChangedCB(OH_NativeXComponent* component, void* window) {
 }
 
 void OnSurfaceDestroyedCB(OH_NativeXComponent* component, void*) {
+    std::string mediaTag;
+    if (TryGetMediaSlotTag(component, mediaTag)) return;
     int32_t windowId = ResolveWindowId(component);
     awaui_ohos_win_surface_destroyed(windowId);
 }
@@ -661,6 +872,116 @@ napi_value OnShareResult(napi_env env, napi_callback_info info) {
     return nullptr;
 }
 
+napi_value OnWebViewAttached(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc >= 1) {
+        std::string tag = ReadUtf8(env, args[0]);
+        awaui_ohos_webview_attached(tag.c_str(), static_cast<int32_t>(tag.size()));
+    }
+    return nullptr;
+}
+
+napi_value OnWebViewTitle(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc >= 2) {
+        std::string tag = ReadUtf8(env, args[0]);
+        std::string title = ReadUtf8(env, args[1]);
+        awaui_ohos_webview_title(tag.c_str(), static_cast<int32_t>(tag.size()), title.c_str(), static_cast<int32_t>(title.size()));
+    }
+    return nullptr;
+}
+
+napi_value OnWebViewNavDone(napi_env env, napi_callback_info info) {
+    size_t argc = 5;
+    napi_value args[5];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc >= 2) {
+        std::string tag = ReadUtf8(env, args[0]);
+        std::string url = ReadUtf8(env, args[1]);
+        bool ok = true, canBack = false, canForward = false;
+        if (argc >= 3) napi_get_value_bool(env, args[2], &ok);
+        if (argc >= 4) napi_get_value_bool(env, args[3], &canBack);
+        if (argc >= 5) napi_get_value_bool(env, args[4], &canForward);
+        awaui_ohos_webview_nav_done(
+            tag.c_str(), static_cast<int32_t>(tag.size()),
+            url.c_str(), static_cast<int32_t>(url.size()),
+            ok ? 1 : 0, canBack ? 1 : 0, canForward ? 1 : 0);
+    }
+    return nullptr;
+}
+
+napi_value OnWebViewMessage(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc >= 2) {
+        std::string tag = ReadUtf8(env, args[0]);
+        std::string msg = ReadUtf8(env, args[1]);
+        awaui_ohos_webview_message(tag.c_str(), static_cast<int32_t>(tag.size()), msg.c_str(), static_cast<int32_t>(msg.size()));
+    }
+    return nullptr;
+}
+
+napi_value OnWebViewClosedFromHost(napi_env, napi_callback_info) {
+    awaui_ohos_webview_closed_from_host();
+    return nullptr;
+}
+
+napi_value OnMediaClosedFromHost(napi_env, napi_callback_info) {
+    awaui_ohos_media_closed_from_host();
+    return nullptr;
+}
+
+napi_value OnMenuItemClicked(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t windowId = 0, itemId = 0;
+    uint8_t handled = 0;
+    if (argc >= 2 &&
+        napi_get_value_int32(env, args[0], &windowId) == napi_ok &&
+        napi_get_value_int32(env, args[1], &itemId) == napi_ok) {
+        handled = awaui_ohos_menu_item_clicked(windowId, itemId);
+    }
+    napi_value res = nullptr;
+    napi_get_boolean(env, handled != 0, &res);
+    return res;
+}
+
+napi_value OnTrayClicked(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t trayId = 0;
+    uint8_t handled = 0;
+    if (argc >= 1 && napi_get_value_int32(env, args[0], &trayId) == napi_ok) {
+        handled = awaui_ohos_tray_clicked(trayId);
+    }
+    napi_value res = nullptr;
+    napi_get_boolean(env, handled != 0, &res);
+    return res;
+}
+
+napi_value OnTrayMenuItemClicked(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t trayId = 0, itemId = 0;
+    uint8_t handled = 0;
+    if (argc >= 2 &&
+        napi_get_value_int32(env, args[0], &trayId) == napi_ok &&
+        napi_get_value_int32(env, args[1], &itemId) == napi_ok) {
+        handled = awaui_ohos_tray_menu_item_clicked(trayId, itemId);
+    }
+    napi_value res = nullptr;
+    napi_get_boolean(env, handled != 0, &res);
+    return res;
+}
+
 OH_NativeXComponent_Callback g_xcomponentCallback = {
     .OnSurfaceCreated = OnSurfaceCreatedCB,
     .OnSurfaceChanged = OnSurfaceChangedCB,
@@ -703,6 +1024,15 @@ napi_value Init(napi_env env, napi_value exports) {
         { "notifyWindowClosed", nullptr, NotifyWindowClosed, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "onFilePickerResult", nullptr, OnFilePickerResult, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "onShareResult", nullptr, OnShareResult, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onWebViewAttached", nullptr, OnWebViewAttached, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onWebViewTitle", nullptr, OnWebViewTitle, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onWebViewNavDone", nullptr, OnWebViewNavDone, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onWebViewMessage", nullptr, OnWebViewMessage, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onWebViewClosedFromHost", nullptr, OnWebViewClosedFromHost, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onMediaClosedFromHost", nullptr, OnMediaClosedFromHost, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onMenuItemClicked", nullptr, OnMenuItemClicked, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onTrayClicked", nullptr, OnTrayClicked, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onTrayMenuItemClicked", nullptr, OnTrayMenuItemClicked, nullptr, nullptr, nullptr, napi_default, nullptr },
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

@@ -22,6 +22,20 @@ export interface HostHandlers {
   beginWindowDragMoveFor: (windowId: number) => void;
   openFiles: (requestId: number) => void;
   shareText: (requestId: number, title: string, text: string) => void;
+  createWebView?: (webTag: string, initialUrl: string) => void;
+  destroyWebView?: (webTag: string) => void;
+  webViewLoadUrl?: (webTag: string, url: string) => void;
+  webViewLoadHtml?: (webTag: string, html: string) => void;
+  webViewGoBack?: (webTag: string) => void;
+  webViewGoForward?: (webTag: string) => void;
+  createVideoSurface?: (mediaTag: string, stretch: number) => void;
+  updateVideoStretch?: (mediaTag: string, stretch: number) => void;
+  destroyVideoSurface?: (mediaTag: string) => void;
+  setWindowMenuBar?: (windowId: number, menuJson: string) => void;
+  showTrayIcon?: (trayId: number, tooltip: string, menuJson: string) => void;
+  updateTrayIcon?: (trayId: number, tooltip: string, visible: boolean, menuJson: string) => void;
+  hideTrayIcon?: (trayId: number) => void;
+  setPcOverlayVisible?: (visible: boolean) => void;
 }
 
 export const setDensity: (density: number) => void;
@@ -39,3 +53,12 @@ export const notifyConfigChanged: (prefersDark: number, fontScale: number, reduc
 export const notifyWindowClosed: (windowId: number) => void;
 export const onFilePickerResult: (requestId: number, pathsNewline: string) => void;
 export const onShareResult: (requestId: number, succeeded: boolean) => void;
+export const onWebViewAttached: (webTag: string) => void;
+export const onWebViewTitle: (webTag: string, title: string) => void;
+export const onWebViewNavDone: (webTag: string, url: string, isSuccess: boolean, canGoBack: boolean, canGoForward: boolean) => void;
+export const onWebViewMessage: (webTag: string, message: string) => void;
+export const onWebViewClosedFromHost: () => void;
+export const onMediaClosedFromHost: () => void;
+export const onMenuItemClicked: (windowId: number, itemId: number) => boolean;
+export const onTrayClicked: (trayId: number) => boolean;
+export const onTrayMenuItemClicked: (trayId: number, itemId: number) => boolean;

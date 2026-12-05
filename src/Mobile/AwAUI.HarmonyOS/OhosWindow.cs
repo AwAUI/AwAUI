@@ -190,6 +190,7 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         if (typeof(T) == typeof(IAppActivationService)) return _platform.ActivationService as T;
         if (typeof(T) == typeof(ISystemBarsService)) return _platform.SystemBarsService as T;
         if (typeof(T) == typeof(DragSource)) return OhosDragSource as T;
+        if (typeof(T) == typeof(NativeMenuBar)) return OhosMenuBar as T;
         if (typeof(T) == typeof(NativeViewHostManager)) return _nativeViewHost as T;
         return base.GetFeature<T>();
     }
@@ -210,6 +211,7 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         _platform.ReducedMotion.PrefersReducedMotionChanged -= OnPrefersReducedMotionChanged;
         _frameClock.Dispose();
         _textInput.SetClient(null);
+        _menuBar?.Dispose();
         _nativeViewHost.DisposeAll();
         Events?.OnClosed();
         _surface.Dispose();
@@ -637,6 +639,15 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
     /// <summary>鸿蒙跨应用拖放源与入站拖放事件路由（供 NAPI / ArkTS 拖放回调驱动）。</summary>
     public OhosDragSource OhosDragSource =>
         _dragSource ?? Interlocked.CompareExchange(ref _dragSource, new OhosDragSource(this, _platform.HostBridge), null) ?? _dragSource;
+
+    // ---------- PC / 2-in-1 原生菜单栏挂接 ----------
+    OhosNativeMenuBar? _menuBar;
+
+    /// <summary>鸿蒙 PC / 2-in-1 窗口级原生菜单栏（延迟创建，经 <c>GetFeature&lt;NativeMenuBar&gt;()</c> 获取同一实例）。</summary>
+    public OhosNativeMenuBar OhosMenuBar =>
+        _menuBar ?? Interlocked.CompareExchange(ref _menuBar, new OhosNativeMenuBar(WindowId, _platform.HostBridge), null) ?? _menuBar;
+
+    internal OhosNativeMenuBar? ExistingMenuBar => Volatile.Read(ref _menuBar);
 }
 
 /// <summary>

@@ -164,26 +164,43 @@ static float2 roundRectSpan(float4 r, float4 rx, float4 ry, float y)
     return float2(l, rr);
 }
 
-// [y0, y1] 上按 n 段分段常数积分：∑ 横向覆盖(y_k) · 纵向高斯权重
-static float blurBand(float4 r, float4 rx, float4 ry, float sigma, float2 p, float y0, float y1, int n)
+// 标准正态分布分位数近似（Abramowitz–Stegun 26.2.23，最大误差 4.5e-4）
+static float normInv(float u)
 {
-    if (y1 <= y0) return 0.0;
-    float step = (y1 - y0) / float(n);
-    float sum = 0.0;
-    float prev = gaussCdf(p.y - y0, sigma);
-    for (int i = 0; i < n; i++) {
-        float ya = y0 + step * float(i);
-        float yb = ya + step;
-        float next = gaussCdf(p.y - yb, sigma);
-        float2 span = roundRectSpan(r, rx, ry, 0.5 * (ya + yb));
-        float h = gaussCdf(p.x - span.x, sigma) - gaussCdf(p.x - span.y, sigma);
-        sum += h * (prev - next);
-        prev = next;
-    }
-    return sum;
+    float p = clamp(u, 1e-6, 1.0 - 1e-6);
+    float q = p < 0.5 ? p : 1.0 - p;
+    float t = sqrt(-2.0 * log(q));
+    float num = 2.515517 + t * (0.802853 + t * 0.010328);
+    float den = 1.0 + t * (1.432788 + t * (0.189269 + t * 0.001308));
+    float z = t - num / den;
+    return p < 0.5 ? -z : z;
 }
 
-// 圆角矩形覆盖率与各向同性高斯核的卷积：直边部分在 y 方向精确积分，圆角带按分段常数积分
+// [y0, y1] 上按高斯 CDF 空间 u = Φ((y - p.y) / σ) 做 6 点 Gauss-Legendre 求积：
+// 纵向高斯核被解析吸收（小 σ 零走样，常宽矩形零误差），6 次采样精度高于 12 段中点法且 ALU 减半。
+static float blurBand(float4 r, float4 rx, float4 ry, float sigma, float2 p, float y0, float y1)
+{
+    if (y1 <= y0) return 0.0;
+    float u0 = gaussCdf(y0 - p.y, sigma);
+    float u1 = gaussCdf(y1 - p.y, sigma);
+    float du = u1 - u0;
+    if (du <= 1e-7) return 0.0;
+    float umid = 0.5 * (u0 + u1);
+    float uhalf = 0.5 * du;
+    float sum = 0.0;
+    for (int i = 0; i < 6; i++) {
+        float x = i < 3
+            ? (i == 0 ? -0.9324695142 : (i == 1 ? -0.6612093865 : -0.2386191861))
+            : (i == 3 ?  0.2386191861 : (i == 4 ?  0.6612093865 :  0.9324695142));
+        float w = (i == 0 || i == 5) ? 0.1713244924 : ((i == 1 || i == 4) ? 0.3607615730 : 0.4679139346);
+        float y = clamp(p.y + sigma * normInv(umid + uhalf * x), y0, y1);
+        float2 span = roundRectSpan(r, rx, ry, y);
+        sum += w * (gaussCdf(p.x - span.x, sigma) - gaussCdf(p.x - span.y, sigma));
+    }
+    return sum * uhalf;
+}
+
+// 圆角矩形覆盖率与各向同性高斯核的卷积：直边部分在 y 方向精确积分，圆角带按 6 点 Gauss-Legendre 求积
 static float blurredRoundRect(float4 r, float4 rx, float4 ry, float sigma, float2 p)
 {
     float reach = 4.0 * sigma;
@@ -195,13 +212,13 @@ static float blurredRoundRect(float4 r, float4 rx, float4 ry, float sigma, float
     float m0 = min(r.y + max(ry.x, ry.y), r.w);
     float m1 = max(r.w - max(ry.z, ry.w), m0);
     float sum = 0.0;
-    sum += blurBand(r, rx, ry, sigma, p, y0, min(y1, m0), 12);
+    sum += blurBand(r, rx, ry, sigma, p, y0, min(y1, m0));
     float a = max(y0, m0), b = min(y1, m1);
     if (b > a) {
         float h = gaussCdf(p.x - r.x, sigma) - gaussCdf(p.x - r.z, sigma);
         sum += h * (gaussCdf(p.y - a, sigma) - gaussCdf(p.y - b, sigma));
     }
-    sum += blurBand(r, rx, ry, sigma, p, max(y0, m1), y1, 12);
+    sum += blurBand(r, rx, ry, sigma, p, max(y0, m1), y1);
     return clamp(sum, 0.0, 1.0);
 }
 
@@ -426,7 +443,9 @@ static float4 filterPass(QuadInstance q, float2 p, int2 ip, texture2d<float> src
     constexpr sampler linPix(coord::pixel, filter::linear, address::clamp_to_edge);
     uint op = q.kinds.z;
     int2 off = int2(q.tex.xy);
-    int4 v = int4(q.radiiY);
+    int2 srcSize = int2(int(src.get_width()), int(src.get_height()));
+    int2 vmin = max(int2(q.radiiY.xy), int2(0));
+    int2 vmax = min(int2(q.radiiY.zw), srcSize);
     if (op == 0u) {
         return applyColorMatrix(q, filterRead(src, ip + off, q.radiiY));
     }
@@ -434,7 +453,7 @@ static float4 filterPass(QuadInstance q, float2 p, int2 ip, texture2d<float> src
         int k = int(q.extra.x);
         int2 base = ip * k + off;
         float4 acc = float4(0.0);
-        if (base.x >= v.x && base.y >= v.y && base.x + k <= v.z && base.y + k <= v.w) {
+        if (base.x >= vmin.x && base.y >= vmin.y && base.x + k <= vmax.x && base.y + k <= vmax.y) {
             int b = 0;
             for (; b + 1 < k; b += 2) {
                 float py = float(base.y + b + 1);
@@ -453,9 +472,13 @@ static float4 filterPass(QuadInstance q, float2 p, int2 ip, texture2d<float> src
                     acc += src.read(uint2(base.x + a, base.y + b));
             }
         } else {
-            for (int b = 0; b < k; b++)
-                for (int a = 0; a < k; a++)
-                    acc += filterRead(src, base + int2(a, b), q.radiiY);
+            int a0 = max(0, vmin.x - base.x);
+            int a1 = min(k, vmax.x - base.x);
+            int b0 = max(0, vmin.y - base.y);
+            int b1 = min(k, vmax.y - base.y);
+            for (int b = b0; b < b1; b++)
+                for (int a = a0; a < a1; a++)
+                    acc += src.read(uint2(base.x + a, base.y + b));
         }
         return acc / float(k * k);
     }
@@ -465,16 +488,20 @@ static float4 filterPass(QuadInstance q, float2 p, int2 ip, texture2d<float> src
         int bx = ip.x * k + off.x;
         int by = ip.y + off.y;
         float4 acc = float4(0.0);
-        if (by >= v.y && by < v.w && bx >= v.x && bx + k <= v.z) {
-            float py = float(by) + 0.5;
-            int a = 0;
-            for (; a + 1 < k; a += 2)
-                acc += 2.0 * src.sample(linPix, float2(float(bx + a + 1), py));
-            if (a < k)
-                acc += src.read(uint2(bx + a, by));
-        } else {
-            for (int a = 0; a < k; a++)
-                acc += filterRead(src, int2(bx + a, by), q.radiiY);
+        if (by >= vmin.y && by < vmax.y) {
+            if (bx >= vmin.x && bx + k <= vmax.x) {
+                float py = float(by) + 0.5;
+                int a = 0;
+                for (; a + 1 < k; a += 2)
+                    acc += 2.0 * src.sample(linPix, float2(float(bx + a + 1), py));
+                if (a < k)
+                    acc += src.read(uint2(bx + a, by));
+            } else {
+                int a0 = max(0, vmin.x - bx);
+                int a1 = min(k, vmax.x - bx);
+                for (int a = a0; a < a1; a++)
+                    acc += src.read(uint2(bx + a, by));
+            }
         }
         return acc / float(k);
     }
@@ -484,55 +511,64 @@ static float4 filterPass(QuadInstance q, float2 p, int2 ip, texture2d<float> src
         int bx = ip.x + off.x;
         int by = ip.y * k + off.y;
         float4 acc = float4(0.0);
-        if (bx >= v.x && bx < v.z && by >= v.y && by + k <= v.w) {
-            float px = float(bx) + 0.5;
-            int b = 0;
-            for (; b + 1 < k; b += 2)
-                acc += 2.0 * src.sample(linPix, float2(px, float(by + b + 1)));
-            if (b < k)
-                acc += src.read(uint2(bx, by + b));
-        } else {
-            for (int b = 0; b < k; b++)
-                acc += filterRead(src, int2(bx, by + b), q.radiiY);
+        if (bx >= vmin.x && bx < vmax.x) {
+            if (by >= vmin.y && by + k <= vmax.y) {
+                float px = float(bx) + 0.5;
+                int b = 0;
+                for (; b + 1 < k; b += 2)
+                    acc += 2.0 * src.sample(linPix, float2(px, float(by + b + 1)));
+                if (b < k)
+                    acc += src.read(uint2(bx, by + b));
+            } else {
+                int b0 = max(0, vmin.y - by);
+                int b1 = min(k, vmax.y - by);
+                for (int b = b0; b < b1; b++)
+                    acc += src.read(uint2(bx, by + b));
+            }
         }
         return acc / float(k);
     }
     if (op == 2u || op == 3u) {
         float inv = q.extra.x;
         int r = int(q.extra.y);
-        int2 axis = op == 2u ? int2(1, 0) : int2(0, 1);
-        int2 c = ip + off;
-        float e1 = exp(-inv);
-        float e2 = e1 * e1;
-        float w = 1.0;
-        float step = e1;
-        int2 lo = c - axis * r;
-        int2 hi = c + axis * r;
-        if (lo.x >= v.x && lo.y >= v.y && hi.x < v.z && hi.y < v.w) {
-            float2 fc = float2(c) + 0.5;
+        bool isX = (op == 2u);
+        int2 axis = isX ? int2(1, 0) : int2(0, 1);
+        int2 cp = ip + off;
+        float c = inv > 0.0 ? exp(-2.0 * inv) : 1.0;
+        float d = inv > 0.0 ? exp(-inv) : 1.0;
+        float g = d;
+        int2 lo = cp - axis * r;
+        int2 hi = cp + axis * r;
+        if (lo.x >= vmin.x && lo.y >= vmin.y && hi.x < vmax.x && hi.y < vmax.y) {
+            float2 fc = float2(cp) + 0.5;
             float2 fa = float2(axis);
-            float4 acc = src.read(uint2(c));
+            float4 acc = src.read(uint2(cp));
             int t = 1;
             for (; t + 1 <= r; t += 2) {
-                w *= step; step *= e2;
-                float w1 = w;
-                w *= step; step *= e2;
-                float w2 = w;
+                float w1 = g; d *= c; g *= d;
+                float w2 = g; d *= c; g *= d;
                 float w12 = w1 + w2;
-                float d = float(t) + w2 / max(w12, 1e-20);
-                acc += w12 * (src.sample(linPix, fc - fa * d) + src.sample(linPix, fc + fa * d));
+                float dist = float(t) + w2 / max(w12, 1e-20);
+                acc += w12 * (src.sample(linPix, fc - fa * dist) + src.sample(linPix, fc + fa * dist));
             }
             if (t <= r) {
-                w *= step;
-                acc += w * (src.read(uint2(c - axis * t)) + src.read(uint2(c + axis * t)));
+                acc += g * (src.read(uint2(cp - axis * t)) + src.read(uint2(cp + axis * t)));
             }
             return acc * q.extra.z;
         }
-        float4 acc = filterRead(src, c, q.radiiY);
+        int orth = isX ? cp.y : cp.x;
+        if (orth < (isX ? vmin.y : vmin.x) || orth >= (isX ? vmax.y : vmax.x)) return float4(0.0);
+        int pos = isX ? cp.x : cp.y;
+        int pMin = isX ? vmin.x : vmin.y;
+        int pMax = isX ? vmax.x : vmax.y;
+        float4 acc = (pos >= pMin && pos < pMax) ? src.read(uint2(cp)) : float4(0.0);
         for (int t = 1; t <= r; t++) {
-            w *= step;
-            step *= e2;
-            acc += w * (filterRead(src, c - axis * t, q.radiiY) + filterRead(src, c + axis * t, q.radiiY));
+            float4 s = float4(0.0);
+            if (pos - t >= pMin && pos - t < pMax) s += src.read(uint2(cp - axis * t));
+            if (pos + t >= pMin && pos + t < pMax) s += src.read(uint2(cp + axis * t));
+            acc += g * s;
+            d *= c;
+            g *= d;
         }
         return acc * q.extra.z;
     }
@@ -542,7 +578,7 @@ static float4 filterPass(QuadInstance q, float2 p, int2 ip, texture2d<float> src
         float2 f = floor(uv);
         float2 t = uv - f;
         int2 i0 = int2(f) + off;
-        if (i0.x >= v.x && i0.y >= v.y && i0.x + 1 < v.z && i0.y + 1 < v.w)
+        if (i0.x >= vmin.x && i0.y >= vmin.y && i0.x + 1 < vmax.x && i0.y + 1 < vmax.y)
             return src.sample(linPix, float2(i0) + t + 0.5);
         float4 c00 = filterRead(src, i0, q.radiiY);
         float4 c10 = filterRead(src, i0 + int2(1, 0), q.radiiY);

@@ -11,8 +11,8 @@
     <PackageId>AwAUI.Templates</PackageId>
     <PackageType>Template</PackageType>
     <IsPackable>true</IsPackable>
-    <Description>Project templates for AwAUI: desktop app, WebAssembly browser app, and HarmonyOS NEXT NativeAOT app.</Description>
-    <PackageTags>awaui;templates;dotnet-new;harmonyos</PackageTags>
+    <Description>Project templates for AwAUI: desktop app, WebAssembly browser app, iOS app, Android app, and HarmonyOS NEXT NativeAOT app.</Description>
+    <PackageTags>awaui;templates;dotnet-new;ios;android;mobile;harmonyos</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <!-- 模板目录里没有需要编译的代码 -->
     <EnableDefaultItems>false</EnableDefaultItems>
@@ -23,6 +23,8 @@
     <None Include="README.md" Pack="true" PackagePath="/" />
     <Content Include="awaui-app/**/*" PackagePath="content/awaui-app/%(RecursiveDir)%(Filename)%(Extension)" />
     <Content Include="awaui-browser-app/**/*" PackagePath="content/awaui-browser-app/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="awaui-ios-app/**/*" PackagePath="content/awaui-ios-app/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="awaui-android-app/**/*" PackagePath="content/awaui-android-app/%(RecursiveDir)%(Filename)%(Extension)" />
     <Content Include="awaui-harmony-app/**/*" PackagePath="content/awaui-harmony-app/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

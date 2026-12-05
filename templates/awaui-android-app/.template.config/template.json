@@ -1,0 +1,31 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "AwAUI",
+  "classifications": [ "AwAUI", "Android", "Mobile" ],
+  "identity": "AwAUI.AndroidApp.CSharp",
+  "name": "AwAUI Android App",
+  "description": "A minimal AwAUI Android application powered by AwAUI.Android and OpenGL ES.",
+  "shortName": [ "awaui-android-app", "awaui-android" ],
+  "sourceName": "AwAUIAndroidApp",
+  "preferNameDirectory": true,
+  "tags": {
+    "language": "C#",
+    "type": "project"
+  },
+  "symbols": {
+    "BundleId": {
+      "type": "parameter",
+      "datatype": "string",
+      "defaultValue": "com.example.awauiandroidapp",
+      "replaces": "com.example.awauiandroidapp",
+      "description": "Android application ID (ApplicationId / AndroidManifest package)."
+    },
+    "MinSdkVersion": {
+      "type": "parameter",
+      "datatype": "string",
+      "defaultValue": "26",
+      "replaces": "26",
+      "description": "Minimum supported Android API level (SupportedOSPlatformVersion)."
+    }
+  }
+}

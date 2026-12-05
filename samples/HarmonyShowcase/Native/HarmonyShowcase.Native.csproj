@@ -33,6 +33,11 @@
     <ProjectReference Include="../../../src/AwAUI.Themes.Fluent/AwAUI.Themes.Fluent.csproj" />
     <ProjectReference Include="../../../src/AwAUI.Charts/AwAUI.Charts.csproj" />
     <ProjectReference Include="../../../src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" />
+    <ProjectReference Include="../../../src/Rhi/AwAUI.Rhi.Vulkan/AwAUI.Rhi.Vulkan.csproj" />
+    <ProjectReference Include="../../../src/WebView/AwAUI.WebView/AwAUI.WebView.csproj" />
+    <ProjectReference Include="../../../src/WebView/AwAUI.WebView.HarmonyOS/AwAUI.WebView.HarmonyOS.csproj" />
+    <ProjectReference Include="../../../src/Media/AwAUI.Media/AwAUI.Media.csproj" />
+    <ProjectReference Include="../../../src/Media/AwAUI.Media.HarmonyOS/AwAUI.Media.HarmonyOS.csproj" />
     <ProjectReference Include="../../../src/Mobile/AwAUI.HarmonyOS/AwAUI.HarmonyOS.csproj" />
   </ItemGroup>
 </Project>

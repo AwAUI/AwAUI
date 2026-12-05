@@ -54,7 +54,59 @@ public sealed partial class RenderPipeline
     const int MaxEscapeSteps = 4_000_000;
 
     readonly List<HitEntry> _hits = new();
+    readonly List<HitMonotonicRange> _hitMonotonicRanges = new();
+    readonly List<HitMonotonicRun> _hitRuns = new();
+    readonly Stack<List<HitMonotonicRun>> _hitRunScratchPool = new();
     readonly List<Element> _clipChain = new();
+
+    /// <summary>启用单调轴二分剔除的最小子元素数量；更小的容器直接线性遍历，避免额外开销。</summary>
+    internal const int MinMonotonicChildren = 16;
+
+    /// <summary>单调轴二分剔除开关（默认开启；关闭用于差分对照测试）。</summary>
+    internal bool MonotonicCullingEnabled { get; set; } = true;
+
+    /// <summary>最近一次命中测试实际检查的 <see cref="HitEntry"/> 条目数（性能 / 回归测试用）。</summary>
+    internal int LastHitTestChecks { get; private set; }
+
+    /// <summary>命中测试表 <see cref="_hits"/> 中对应单调容器子项的连续区间（按后序排列，<see cref="HitEnd"/> 单调不减）。</summary>
+    internal readonly struct HitMonotonicRange
+    {
+        public HitMonotonicRange(int hitStart, int hitEnd, int runStart, int runEnd, byte axis)
+        {
+            HitStart = hitStart;
+            HitEnd = hitEnd;
+            RunStart = runStart;
+            RunEnd = runEnd;
+            Axis = axis;
+        }
+
+        public readonly int HitStart, HitEnd;
+        public readonly int RunStart, RunEnd;
+        public readonly byte Axis;
+    }
+
+    /// <summary>单调容器中单个可见子项写入 <see cref="_hits"/> 的区间与其主轴墨迹范围（Min / Max 均单调不减）。</summary>
+    internal readonly struct HitMonotonicRun
+    {
+        public HitMonotonicRun(int hitStart, int hitEnd, float min, float max)
+        {
+            HitStart = hitStart;
+            HitEnd = hitEnd;
+            Min = min;
+            Max = max;
+        }
+
+        public readonly int HitStart, HitEnd;
+        public readonly float Min, Max;
+    }
+
+    List<HitMonotonicRun> RentHitRunScratch() => _hitRunScratchPool.Count > 0 ? _hitRunScratchPool.Pop() : new List<HitMonotonicRun>();
+
+    void ReturnHitRunScratch(List<HitMonotonicRun> list)
+    {
+        list.Clear();
+        _hitRunScratchPool.Push(list);
+    }
     readonly List<Element> _escapePath = new();
     readonly List<RenderBox> _positionedScratch = new();
     readonly List<Element> _recordedElements = new();
@@ -87,7 +139,8 @@ public sealed partial class RenderPipeline
         /// 录制时只留下元数据、不复制命中表：单元第一次被复用时才把遍历产生的条目物化进来（见 <see cref="MaterializeHits"/>）。
         /// 每帧都重录的单元因此不再为永远不会重放的快照分配数组。
         /// </summary>
-        public void Set(DisplayList forList, HitEntry[]? entries, Rect startClip, RoundRect startClipShape, int nestedUnits, long layeringSerial)
+        public void Set(DisplayList forList, HitEntry[]? entries, Rect startClip, RoundRect startClipShape, int nestedUnits, long layeringSerial,
+            HitMonotonicRange[]? monotonicRanges = null, HitMonotonicRun[]? monotonicRuns = null)
         {
             ForList = forList;
             Entries = entries;
@@ -95,16 +148,25 @@ public sealed partial class RenderPipeline
             StartClipShape = startClipShape;
             NestedUnits = nestedUnits;
             LayeringSerial = layeringSerial;
+            MonotonicRanges = monotonicRanges;
+            MonotonicRuns = monotonicRuns;
         }
 
         /// <summary>丢弃已物化的条目（保留元数据）：下次复用时遍历一次，再按当时的坐标重新物化。</summary>
-        public void DropEntries() => Entries = null;
+        public void DropEntries()
+        {
+            Entries = null;
+            MonotonicRanges = null;
+            MonotonicRuns = null;
+        }
 
         /// <summary>快照所属的录制结果：只有 <see cref="RenderBox.Cache"/> 仍是这份列表时快照才有效。</summary>
         public DisplayList ForList { get; private set; } = null!;
 
         /// <summary>命中表条目的快照；null 表示尚未物化（第一次复用时填充）。</summary>
         public HitEntry[]? Entries { get; private set; }
+        public HitMonotonicRange[]? MonotonicRanges { get; private set; }
+        public HitMonotonicRun[]? MonotonicRuns { get; private set; }
         public Rect StartClip { get; private set; }
         public RoundRect StartClipShape { get; private set; }
 
@@ -240,6 +302,8 @@ public sealed partial class RenderPipeline
         var dc = RentDrawingContext(4096);
         _dc = dc;
         _hits.Clear();
+        _hitMonotonicRanges.Clear();
+        _hitRuns.Clear();
         _recordedElements.Clear();
         _hitClip = s_noClip;
         _hitClipShape = default;
@@ -363,6 +427,7 @@ public sealed partial class RenderPipeline
                 if (!b.HasBox || b.Kind == BoxKind.Inline)
                 {
                     b.Ink = b.ContentInkLocal = default;
+                    b.MonotonicChildAxis = RenderBox.MonotonicNone;
                     continue;
                 }
                 stack.Push((e, true));
@@ -385,22 +450,100 @@ public sealed partial class RenderPipeline
                 continue;
             }
             // 自身的效果：滤镜外扩、变换映射到父空间（见 RenderPipeline.Effects.cs）
-            var ink = b.Kind == BoxKind.Container ? UnionChildInk(e, OwnInk(b)) : OwnInk(b);
+            Rect ink;
+            if (b.Kind == BoxKind.Container)
+            {
+                ink = UnionChildInk(e, b, OwnInk(b));
+            }
+            else
+            {
+                b.MonotonicChildAxis = RenderBox.MonotonicNone;
+                ink = OwnInk(b);
+            }
             if (_markers.Count > 0 && b.Kind != BoxKind.Container && GetMarker(e)?.Render is { HasBox: true } mb) ink = Union(ink, mb.Ink);
             FinishInk(b, ink);
         }
     }
 
-    /// <summary>普通子节点和生成的盒都参与父盒的墨迹，并影响剔除、滤镜输入范围和损伤。</summary>
-    Rect UnionChildInk(Element e, Rect ink)
+    /// <summary>普通子节点和生成的盒都参与父盒的墨迹，并影响剔除、滤镜输入范围和损伤；同时检测直接子盒墨迹是否沿主轴单调不减。</summary>
+    Rect UnionChildInk(Element e, RenderBox box, Rect ink)
     {
         var ch = BoxChildrenOf(e);
-        for (int i = 0; i < ch.Count; i++)
-            if (ch[i].Render is { HasBox: true } cb) ink = Union(ink, cb.Ink);
+        int count = ch.Count;
         var (before, after) = GetGenerated(e);
+        var marker = _markers.Count > 0 ? GetMarker(e) : null;
+
+        bool checkMono = count >= MinMonotonicChildren && box.Flow is null
+                         && before is null && after is null
+                         && (marker is null || (!marker.Outside && marker.Host is not null));
+        bool monoV = checkMono, monoH = checkMono;
+        float firstTop = 0, firstBottom = 0, firstLeft = 0, firstRight = 0;
+        float prevTop = 0, prevBottom = 0, prevLeft = 0, prevRight = 0;
+
+        for (int i = 0; i < count; i++)
+        {
+            var cb = ch[i].Render;
+            if (cb is { HasBox: true })
+            {
+                var cink = cb.Ink;
+                ink = Union(ink, cink);
+                if (monoV || monoH)
+                {
+                    if (cb.Style is not { } cs
+                        || cb.Kind is not (BoxKind.Container or BoxKind.Paragraph or BoxKind.Replaced)
+                        || cs.Display is CssDisplay.None or CssDisplay.Contents
+                        || cs.Order != 0
+                        || cb.HasEffects
+                        || IsLayered(cb)
+                        || !cink.IsFinite)
+                    {
+                        monoV = monoH = false;
+                    }
+                    else
+                    {
+                        float t = cink.Top, bt = cink.Bottom, l = cink.Left, r = cink.Right;
+                        if (i == 0)
+                        {
+                            firstTop = prevTop = t;
+                            firstBottom = prevBottom = bt;
+                            firstLeft = prevLeft = l;
+                            firstRight = prevRight = r;
+                        }
+                        else
+                        {
+                            if (monoV)
+                            {
+                                if (t >= prevTop && bt >= prevBottom) { prevTop = t; prevBottom = bt; }
+                                else monoV = false;
+                            }
+                            if (monoH)
+                            {
+                                if (l >= prevLeft && r >= prevRight) { prevLeft = l; prevRight = r; }
+                                else monoH = false;
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                monoV = monoH = false;
+            }
+        }
+
         if (before?.Render is { HasBox: true } b) ink = Union(ink, b.Ink);
         if (after?.Render is { HasBox: true } a) ink = Union(ink, a.Ink);
-        if (_markers.Count > 0 && GetMarker(e)?.Render is { HasBox: true } m) ink = Union(ink, m.Ink);
+        if (marker?.Render is { HasBox: true } m) ink = Union(ink, m.Ink);
+
+        byte axis = RenderBox.MonotonicNone;
+        if (monoV || monoH)
+        {
+            float spanV = monoV ? (prevTop - firstTop) + (prevBottom - firstBottom) : 0;
+            float spanH = monoH ? (prevLeft - firstLeft) + (prevRight - firstRight) : 0;
+            if (spanV > 0 && (!monoH || spanV >= spanH)) axis = RenderBox.MonotonicVertical;
+            else if (spanH > 0) axis = RenderBox.MonotonicHorizontal;
+        }
+        box.MonotonicChildAxis = axis;
         return ink;
     }
 
@@ -991,6 +1134,7 @@ public sealed partial class RenderPipeline
             if (TryReplayHits(b)) return;
             // 首次复用：完整遍历一次，再按需把命中表物化进缓存（录制时只留下元数据，不复制数组）
             int reuseHitStart = _hits.Count;
+            int reuseRangeStart = _hitMonotonicRanges.Count;
             int reuseBackdropStart = _backdrops.Count;
             long reuseSideEffectStart = _paintSideEffectSerial;
             int reuseUnitsStart = _recordedUnits + _reusedUnits;
@@ -1006,7 +1150,7 @@ public sealed partial class RenderPipeline
             {
                 _dc = parent;
             }
-            MaterializeHits(b, reuseHitStart, reuseBackdropStart, reuseSideEffectStart, reuseUnitsStart,
+            MaterializeHits(b, reuseHitStart, reuseRangeStart, reuseBackdropStart, reuseSideEffectStart, reuseUnitsStart,
                 reuseStartClip, reuseStartClipShape, reuseStartSpaceNull);
             return;
         }
@@ -1113,7 +1257,7 @@ public sealed partial class RenderPipeline
     /// 只有遍历产生的条目与录制时处于同一坐标空间 / 裁剪上下文、且没有只有遍历才会触发的副作用时才物化；
     /// 之后该单元的复用就能直接重放，不再遍历子树。
     /// </summary>
-    void MaterializeHits(RenderBox b, int hitStart, int backdropStart, long sideEffectStart, int unitsStart,
+    void MaterializeHits(RenderBox b, int hitStart, int rangeStart, int backdropStart, long sideEffectStart, int unitsStart,
         Rect startClip, RoundRect startClipShape, bool startSpaceNull)
     {
         if (GetHitCache(b) is not { } cache || cache.Entries is not null) return;
@@ -1122,8 +1266,37 @@ public sealed partial class RenderPipeline
             || !HitsAreReusable(hitStart, hitEnd, startClip, startClipShape)) return;
         var entries = new HitEntry[hitEnd - hitStart];
         _hits.CopyTo(hitStart, entries, 0, entries.Length);
+
+        HitMonotonicRange[]? cachedRanges = null;
+        HitMonotonicRun[]? cachedRuns = null;
+        int rangeCount = _hitMonotonicRanges.Count - rangeStart;
+        if (rangeCount > 0)
+        {
+            int totalRuns = 0;
+            for (int i = 0; i < rangeCount; i++)
+            {
+                var r = _hitMonotonicRanges[rangeStart + i];
+                totalRuns += r.RunEnd - r.RunStart;
+            }
+            cachedRanges = new HitMonotonicRange[rangeCount];
+            cachedRuns = new HitMonotonicRun[totalRuns];
+            int runDst = 0;
+            for (int i = 0; i < rangeCount; i++)
+            {
+                var r = _hitMonotonicRanges[rangeStart + i];
+                int dstStart = runDst;
+                for (int k = r.RunStart; k < r.RunEnd; k++)
+                {
+                    var run = _hitRuns[k];
+                    cachedRuns[runDst++] = new HitMonotonicRun(run.HitStart - hitStart, run.HitEnd - hitStart, run.Min, run.Max);
+                }
+                cachedRanges[i] = new HitMonotonicRange(r.HitStart - hitStart, r.HitEnd - hitStart, dstStart, runDst, r.Axis);
+            }
+        }
+
         // 条目是本次遍历按当前层叠结构产生的：元数据以本次为准，下次即可直接重放。
-        cache.Set(cache.ForList, entries, startClip, startClipShape, _recordedUnits + _reusedUnits - unitsStart, _layeringSerial);
+        cache.Set(cache.ForList, entries, startClip, startClipShape, _recordedUnits + _reusedUnits - unitsStart, _layeringSerial,
+            cachedRanges, cachedRuns);
         // 条目按本次遍历时的绝对坐标记录：重放守卫比较的原点也要跟着更新，否则单元滚回录制时的位置时
         // 会重放后来这次遍历的旧坐标（局部原点的单元在两次遍历之间可能已经被滚动平移过）。
         b.CacheOrigin = new Point(b.Border.X, b.Border.Y);
@@ -1155,6 +1328,21 @@ public sealed partial class RenderPipeline
                     _shiftCandidateHitIndex = _hits.Count + i;
                     break;
                 }
+            }
+        }
+        int hitBase = _hits.Count;
+        if (cache.MonotonicRanges is { } cr && cache.MonotonicRuns is { } cRuns)
+        {
+            int runBase = _hitRuns.Count;
+            for (int i = 0; i < cRuns.Length; i++)
+            {
+                var run = cRuns[i];
+                _hitRuns.Add(new HitMonotonicRun(run.HitStart + hitBase, run.HitEnd + hitBase, run.Min, run.Max));
+            }
+            for (int i = 0; i < cr.Length; i++)
+            {
+                var r = cr[i];
+                _hitMonotonicRanges.Add(new HitMonotonicRange(r.HitStart + hitBase, r.HitEnd + hitBase, r.RunStart + runBase, r.RunEnd + runBase, r.Axis));
             }
         }
         for (int i = 0; i < replay.Length; i++) _hits.Add(replay[i]);
@@ -1888,40 +2076,48 @@ public sealed partial class RenderPipeline
         }
         else
         {
-            // flex / grid 容器的子元素按 order 修正后的文档顺序绘制（CSS Display 3 §3），与布局排列项目的顺序一致；
-            // 命中测试按绘制记录的逆序进行，所以随之一致
-            var scratch = RentOrderScratch();
-            var ch = LayoutMapper.PaintOrder(b.Element, scratch);
-            // 含原子行内盒的匿名段落：行内盒的 outline 画在其后的原子行内盒之后（design/27 §3.5）；图层组（第 3 期）画在 outline 之后，
-            // 组内的原子行内盒由组绘制（RenderPipeline.InlineEffects.cs）
-            RenderBox? pending = null;
-            int atomicCursor = 0;
-            for (int i = 0; i < ch.Count; i++)
+            byte monoAxis = MonotonicCullingEnabled ? b.MonotonicChildAxis : RenderBox.MonotonicNone;
+            if (monoAxis != RenderBox.MonotonicNone)
             {
-                var cb = ch[i].Render;
-                if (pending is not null && cb?.FlowRole != (byte)FlowRole.Atomic)
-                {
-                    FinishAtomicParagraph(pending);
-                    pending = null;
-                }
-                if (cb is null || !cb.HasBox || cb.Style is null) continue;
-                if (cb.Kind == BoxKind.AnonymousText)
-                {
-                    if (Culled(cb)) continue;
-                    PaintParagraph(cb, s);
-                    if (cb.Paragraph is { Atomics: not null } ap && (ap.Effects is not null || HasInlineOutlines(ap)))
-                    {
-                        pending = cb;
-                        atomicCursor = 0;
-                    }
-                    continue;
-                }
-                if (IsLayered(cb)) continue;
-                if (pending?.Paragraph is { Effects: not null } pp && AtomicLabelOf(pp, cb, ref atomicCursor) >= 0) continue;
-                PaintElement(cb);
+                PaintMonotonicChildren(b.Element.Children, monoAxis);
             }
-            if (pending is not null) FinishAtomicParagraph(pending);
-            ReturnOrderScratch(scratch);
+            else
+            {
+                // flex / grid 容器的子元素按 order 修正后的文档顺序绘制（CSS Display 3 §3），与布局排列项目的顺序一致；
+                // 命中测试按绘制记录的逆序进行，所以随之一致
+                var scratch = RentOrderScratch();
+                var ch = LayoutMapper.PaintOrder(b.Element, scratch);
+                // 含原子行内盒的匿名段落：行内盒的 outline 画在其后的原子行内盒之后（design/27 §3.5）；图层组（第 3 期）画在 outline 之后，
+                // 组内的原子行内盒由组绘制（RenderPipeline.InlineEffects.cs）
+                RenderBox? pending = null;
+                int atomicCursor = 0;
+                for (int i = 0; i < ch.Count; i++)
+                {
+                    var cb = ch[i].Render;
+                    if (pending is not null && cb?.FlowRole != (byte)FlowRole.Atomic)
+                    {
+                        FinishAtomicParagraph(pending);
+                        pending = null;
+                    }
+                    if (cb is null || !cb.HasBox || cb.Style is null) continue;
+                    if (cb.Kind == BoxKind.AnonymousText)
+                    {
+                        if (Culled(cb)) continue;
+                        PaintParagraph(cb, s);
+                        if (cb.Paragraph is { Atomics: not null } ap && (ap.Effects is not null || HasInlineOutlines(ap)))
+                        {
+                            pending = cb;
+                            atomicCursor = 0;
+                        }
+                        continue;
+                    }
+                    if (IsLayered(cb)) continue;
+                    if (pending?.Paragraph is { Effects: not null } pp && AtomicLabelOf(pp, cb, ref atomicCursor) >= 0) continue;
+                    PaintElement(cb);
+                }
+                if (pending is not null) FinishAtomicParagraph(pending);
+                ReturnOrderScratch(scratch);
+            }
         }
         if (clip)
         {
@@ -1935,6 +2131,91 @@ public sealed partial class RenderPipeline
         if (_tableLayout && b.Kind == BoxKind.Container) PaintCollapsedTableBorders(b);
         _hitClip = savedClip;
         _hitClipShape = savedShape;
+    }
+
+    /// <summary>
+    /// 单调容器常规流子元素的 O(log N + K) 二分剔除绘制：
+    /// 纵向（<see cref="RenderBox.MonotonicVertical"/>）所有子盒的 <c>Ink.Top</c> 与 <c>Ink.Bottom</c> 均单调不减，
+    /// 二分跳过所有 <c>Ink.Bottom &lt;= _cull.Top</c> 的前缀，遇到首个 <c>Ink.Top &gt;= _cull.Bottom</c> 即立即终止；
+    /// 横向（<see cref="RenderBox.MonotonicHorizontal"/>）同理。
+    /// 根空间中同步记录子项命中区间供 <see cref="HitTestCore"/> 二分加速。
+    /// </summary>
+    void PaintMonotonicChildren(IReadOnlyList<Element> ch, byte axis)
+    {
+        int count = ch.Count;
+        int start;
+        if (axis == RenderBox.MonotonicVertical)
+        {
+            float cullTop = _cull.Top;
+            int lo = 0, hi = count;
+            while (lo < hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                if (ch[mid].Render!.Ink.Bottom <= cullTop) lo = mid + 1;
+                else hi = mid;
+            }
+            start = lo;
+        }
+        else
+        {
+            float cullLeft = _cull.Left;
+            int lo = 0, hi = count;
+            while (lo < hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                if (ch[mid].Render!.Ink.Right <= cullLeft) lo = mid + 1;
+                else hi = mid;
+            }
+            start = lo;
+        }
+
+        if (start >= count) return;
+
+        bool recordHitRuns = _hitSpace is null;
+        int rangeHitStart = _hits.Count;
+        List<HitMonotonicRun>? localRuns = recordHitRuns ? RentHitRunScratch() : null;
+        try
+        {
+            if (axis == RenderBox.MonotonicVertical)
+            {
+                float cullBottom = _cull.Bottom;
+                for (int i = start; i < count; i++)
+                {
+                    var cb = ch[i].Render!;
+                    var ink = cb.Ink;
+                    if (ink.Top >= cullBottom) break;
+                    int childHitStart = _hits.Count;
+                    PaintElement(cb);
+                    if (localRuns is not null && _hits.Count > childHitStart)
+                        localRuns.Add(new HitMonotonicRun(childHitStart, _hits.Count, ink.Top, ink.Bottom));
+                }
+            }
+            else
+            {
+                float cullRight = _cull.Right;
+                for (int i = start; i < count; i++)
+                {
+                    var cb = ch[i].Render!;
+                    var ink = cb.Ink;
+                    if (ink.Left >= cullRight) break;
+                    int childHitStart = _hits.Count;
+                    PaintElement(cb);
+                    if (localRuns is not null && _hits.Count > childHitStart)
+                        localRuns.Add(new HitMonotonicRun(childHitStart, _hits.Count, ink.Left, ink.Right));
+                }
+            }
+
+            if (localRuns is not null && localRuns.Count >= MinMonotonicChildren && _hits.Count > rangeHitStart)
+            {
+                int runStart = _hitRuns.Count;
+                for (int i = 0; i < localRuns.Count; i++) _hitRuns.Add(localRuns[i]);
+                _hitMonotonicRanges.Add(new HitMonotonicRange(rangeHitStart, _hits.Count, runStart, _hitRuns.Count, axis));
+            }
+        }
+        finally
+        {
+            if (localRuns is not null) ReturnHitRunScratch(localRuns);
+        }
     }
 
     readonly List<Rect> _selectionRects = new();
@@ -2148,8 +2429,12 @@ public sealed partial class RenderPipeline
     Element? HitTestCore(Point p, bool ignorePointerEvents = false)
     {
         _hitQuery++;
+        LastHitTestChecks = 0;
+        if (MonotonicCullingEnabled && _hitMonotonicRanges.Count > 0)
+            return HitTestSpan(0, _hits.Count, _hitMonotonicRanges.Count - 1, p, ignorePointerEvents);
         for (int i = _hits.Count - 1; i >= 0; i--)
         {
+            LastHitTestChecks++;
             var h = _hits[i];
             if (h.PointerEventsNone && !ignorePointerEvents) continue;
             if (!HitsEntry(h, p)) continue;
@@ -2158,6 +2443,93 @@ public sealed partial class RenderPipeline
             return _inlineFormatting ? RefineInlineHit(h, p) : h.Element;
         }
         return null;
+    }
+
+    /// <summary>
+    /// 在 <see cref="_hits"/>[<paramref name="start"/>..<paramref name="end"/>) 中逆序命中测试：
+    /// 遇到单调容器区间时按主轴坐标二分定位包含点 <paramref name="p"/> 的窄区间（O(log K)），跳过所有不覆盖 <paramref name="p"/> 的兄弟项。
+    /// </summary>
+    Element? HitTestSpan(int start, int end, int maxRangeIdx, Point p, bool ignorePointerEvents)
+    {
+        var ranges = _hitMonotonicRanges;
+        var runs = _hitRuns;
+        int r = maxRangeIdx;
+        int i = end - 1;
+        while (i >= start)
+        {
+            while (r >= 0 && ranges[r].HitEnd > i + 1) r--;
+            if (r >= 0 && ranges[r].HitEnd - 1 == i && ranges[r].HitStart >= start)
+            {
+                var mr = ranges[r];
+                float coord = mr.Axis == RenderBox.MonotonicVertical ? p.Y : p.X;
+
+                // 二分查找最后一个 Min <= coord 的子项；其后所有子项满足 Min > coord，必不命中
+                int lo = mr.RunStart, hi = mr.RunEnd;
+                while (lo < hi)
+                {
+                    int mid = lo + ((hi - lo) >> 1);
+                    if (runs[mid].Min <= coord) lo = mid + 1;
+                    else hi = mid;
+                }
+                int last = lo - 1;
+
+                bool hasInner = r > 0 && ranges[r - 1].HitEnd > mr.HitStart;
+                for (int k = last; k >= mr.RunStart; k--)
+                {
+                    var run = runs[k];
+                    // Max 同样单调不减：一旦 run.Max <= coord，更前面的所有子项也满足 Max <= coord，必不命中
+                    if (run.Max <= coord) break;
+                    if (hasInner)
+                    {
+                        int innerR = FindRangeAtOrBefore(r - 1, run.HitEnd);
+                        if (innerR >= 0 && ranges[innerR].HitStart >= run.HitStart)
+                        {
+                            var nested = HitTestSpan(run.HitStart, run.HitEnd, innerR, p, ignorePointerEvents);
+                            if (nested is not null) return nested;
+                            continue;
+                        }
+                    }
+                    for (int j = run.HitEnd - 1; j >= run.HitStart; j--)
+                    {
+                        LastHitTestChecks++;
+                        var h = _hits[j];
+                        if (h.PointerEventsNone && !ignorePointerEvents) continue;
+                        if (!HitsEntry(h, p)) continue;
+                        if (!h.Element.IsAttached || !ReferenceEquals(h.Element.Root, _root)) continue;
+                        return _inlineFormatting ? RefineInlineHit(h, p) : h.Element;
+                    }
+                }
+
+                i = mr.HitStart - 1;
+                r = hasInner ? FindRangeAtOrBefore(r - 1, mr.HitStart) : r - 1;
+                continue;
+            }
+
+            LastHitTestChecks++;
+            var entry = _hits[i];
+            if ((!entry.PointerEventsNone || ignorePointerEvents)
+                && HitsEntry(entry, p)
+                && entry.Element.IsAttached
+                && ReferenceEquals(entry.Element.Root, _root))
+            {
+                return _inlineFormatting ? RefineInlineHit(entry, p) : entry.Element;
+            }
+            i--;
+        }
+        return null;
+    }
+
+    /// <summary>在 <see cref="_hitMonotonicRanges"/>[0..maxIdx] 中二分查找最后一个 <c>HitEnd &lt;= limit</c> 的下标（无则 -1）。</summary>
+    int FindRangeAtOrBefore(int maxIdx, int limit)
+    {
+        int lo = 0, hi = maxIdx + 1;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (_hitMonotonicRanges[mid].HitEnd <= limit) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo - 1;
     }
 
     /// <summary>

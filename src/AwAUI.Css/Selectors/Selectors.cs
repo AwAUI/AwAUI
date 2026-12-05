@@ -125,6 +125,8 @@ public sealed class ComplexSelector
     internal int MatchDepth { get; }
 
     int _containsHas = -1;
+    AncestorFilterHashes _ancestorHashes;
+    bool _ancestorHashesComputed;
 
     /// <summary>选择器中（任意嵌套深度，含 <c>&amp;</c> 引用的父选择器）是否含 <c>:has()</c>。</summary>
     public bool ContainsHas
@@ -133,6 +135,20 @@ public sealed class ComplexSelector
         {
             if (_containsHas < 0) _containsHas = SelectorFeatures.ContainsHas(this, 0) ? 1 : 0;
             return _containsHas == 1;
+        }
+    }
+
+    /// <summary>预计算的无条件祖先哈希（供 <see cref="AncestorBloomFilter"/> O(1) 快速拒绝）。</summary>
+    internal AncestorFilterHashes AncestorHashes
+    {
+        get
+        {
+            if (!_ancestorHashesComputed)
+            {
+                _ancestorHashes = AncestorFilterHashes.Extract(this);
+                _ancestorHashesComputed = true;
+            }
+            return _ancestorHashes;
         }
     }
 

@@ -176,11 +176,31 @@ internal static unsafe class WaylandNative
     [DllImport(LibC, ExactSpelling = true)]
     public static extern int dlclose(IntPtr handle);
 
+    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
+    public static extern int socket(int domain, int type, int protocol);
+
+    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
+    public static extern int connect(int sockfd, byte* addr, uint addrlen);
+
+    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
+    public static extern int shutdown(int sockfd, int how);
+
+    [DllImport(LibC, ExactSpelling = true)]
+    public static extern uint getuid();
+
     public const int O_NONBLOCK = 0x800;
     public const int O_CLOEXEC = 0x80000;
+    public const int AF_UNIX = 1;
+    public const int SOCK_STREAM = 1;
+    public const int SOCK_CLOEXEC = 0x80000;
+    public const int SHUT_RDWR = 2;
+    public const int EINTR = 4;
+    public const int EAGAIN = 11;
     public const short POLLIN = 0x1;
+    public const short POLLOUT = 0x4;
     public const short POLLERR = 0x8;
     public const short POLLHUP = 0x10;
+    public const short POLLNVAL = 0x20;
     public const int CLOCK_MONOTONIC = 1;
     public const uint MFD_CLOEXEC = 0x0001;
     public const int PROT_READ = 0x1;
@@ -249,6 +269,11 @@ internal static unsafe class WaylandNative
     public const uint ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE = 1;
     public const uint ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE = 2;
 
+    public const uint WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE = 0;
+    public const uint WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY = 1;
+    public const uint WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE = 2;
+    public const uint WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK = 4;
+
     // ---------------------------------------------------------------- Opcodes
 
     // wl_display
@@ -260,6 +285,24 @@ internal static unsafe class WaylandNative
 
     // wl_compositor
     public const uint WL_COMPOSITOR_CREATE_SURFACE = 0;
+    public const uint WL_COMPOSITOR_CREATE_REGION = 1;
+
+    // wl_region
+    public const uint WL_REGION_DESTROY = 0;
+    public const uint WL_REGION_ADD = 1;
+    public const uint WL_REGION_SUBTRACT = 2;
+
+    // wl_subcompositor
+    public const uint WL_SUBCOMPOSITOR_DESTROY = 0;
+    public const uint WL_SUBCOMPOSITOR_GET_SUBSURFACE = 1;
+
+    // wl_subsurface
+    public const uint WL_SUBSURFACE_DESTROY = 0;
+    public const uint WL_SUBSURFACE_SET_POSITION = 1;
+    public const uint WL_SUBSURFACE_PLACE_ABOVE = 2;
+    public const uint WL_SUBSURFACE_PLACE_BELOW = 3;
+    public const uint WL_SUBSURFACE_SET_SYNC = 4;
+    public const uint WL_SUBSURFACE_SET_DESYNC = 5;
 
     // wl_shm
     public const uint WL_SHM_CREATE_POOL = 0;
@@ -277,6 +320,8 @@ internal static unsafe class WaylandNative
     public const uint WL_SURFACE_ATTACH = 1;
     public const uint WL_SURFACE_DAMAGE = 2;
     public const uint WL_SURFACE_FRAME = 3;
+    public const uint WL_SURFACE_SET_OPAQUE_REGION = 4;
+    public const uint WL_SURFACE_SET_INPUT_REGION = 5;
     public const uint WL_SURFACE_COMMIT = 6;
     public const uint WL_SURFACE_SET_BUFFER_SCALE = 8;
     public const uint WL_SURFACE_DAMAGE_BUFFER = 9;
@@ -318,14 +363,19 @@ internal static unsafe class WaylandNative
     // wl_data_source
     public const uint WL_DATA_SOURCE_OFFER = 0;
     public const uint WL_DATA_SOURCE_DESTROY = 1;
+    public const uint WL_DATA_SOURCE_SET_ACTIONS = 2;
 
     // wl_data_offer
     public const uint WL_DATA_OFFER_ACCEPT = 0;
     public const uint WL_DATA_OFFER_RECEIVE = 1;
     public const uint WL_DATA_OFFER_DESTROY = 2;
+    public const uint WL_DATA_OFFER_FINISH = 3;
+    public const uint WL_DATA_OFFER_SET_ACTIONS = 4;
 
     // wl_data_device
+    public const uint WL_DATA_DEVICE_START_DRAG = 0;
     public const uint WL_DATA_DEVICE_SET_SELECTION = 1;
+    public const uint WL_DATA_DEVICE_RELEASE = 2;
 
     // xdg_wm_base
     public const uint XDG_WM_BASE_DESTROY = 0;
@@ -372,6 +422,7 @@ internal static unsafe class WaylandNative
 
     // wp_viewport
     public const uint WP_VIEWPORT_DESTROY = 0;
+    public const uint WP_VIEWPORT_SET_SOURCE = 1;
     public const uint WP_VIEWPORT_SET_DESTINATION = 2;
 
     // ---------------------------------------------------------------- Marshal helpers
@@ -510,6 +561,9 @@ internal static unsafe class WlProtocols
     public static readonly WlInterface* WlRegistry;
     public static readonly WlInterface* WlCallback;
     public static readonly WlInterface* WlCompositor;
+    public static readonly WlInterface* WlRegion;
+    public static readonly WlInterface* WlSubcompositor;
+    public static readonly WlInterface* WlSubsurface;
     public static readonly WlInterface* WlShmPool;
     public static readonly WlInterface* WlShm;
     public static readonly WlInterface* WlBuffer;
@@ -540,6 +594,9 @@ internal static unsafe class WlProtocols
         WlRegistry = AllocInterface("wl_registry", 1);
         WlCallback = AllocInterface("wl_callback", 1);
         WlCompositor = AllocInterface("wl_compositor", 6);
+        WlRegion = AllocInterface("wl_region", 1);
+        WlSubcompositor = AllocInterface("wl_subcompositor", 1);
+        WlSubsurface = AllocInterface("wl_subsurface", 1);
         WlShmPool = AllocInterface("wl_shm_pool", 1);
         WlShm = AllocInterface("wl_shm", 1);
         WlBuffer = AllocInterface("wl_buffer", 1);
@@ -571,7 +628,18 @@ internal static unsafe class WlProtocols
 
         SetEvents(WlCallback, ("done", "u", null));
 
-        SetMethods(WlCompositor, ("create_surface", "n", new[] { WlSurface }), ("create_region", "n", new[] { (WlInterface*)null }));
+        SetMethods(WlCompositor, ("create_surface", "n", new[] { WlSurface }), ("create_region", "n", new[] { WlRegion }));
+        SetMethods(WlRegion, ("destroy", "", null), ("add", "iiii", null), ("subtract", "iiii", null));
+        SetMethods(WlSubcompositor,
+            ("destroy", "", null),
+            ("get_subsurface", "noo", new[] { WlSubsurface, WlSurface, WlSurface }));
+        SetMethods(WlSubsurface,
+            ("destroy", "", null),
+            ("set_position", "ii", null),
+            ("place_above", "o", new[] { WlSurface }),
+            ("place_below", "o", new[] { WlSurface }),
+            ("set_sync", "", null),
+            ("set_desync", "", null));
 
         SetMethods(WlShm, ("create_pool", "nhi", new[] { WlShmPool, null, null }));
         SetEvents(WlShm, ("format", "u", null));
@@ -675,7 +743,9 @@ internal static unsafe class WlProtocols
         SetMethods(WlDataOffer,
             ("accept", "u?s", null),
             ("receive", "sh", null),
-            ("destroy", "", null));
+            ("destroy", "", null),
+            ("finish", "", null),
+            ("set_actions", "uu", null));
         SetEvents(WlDataOffer,
             ("offer", "s", null),
             ("source_actions", "u", null),
@@ -683,14 +753,18 @@ internal static unsafe class WlProtocols
 
         SetMethods(WlDataSource,
             ("offer", "s", null),
-            ("destroy", "", null));
+            ("destroy", "", null),
+            ("set_actions", "u", null));
         SetEvents(WlDataSource,
             ("target", "?s", null),
             ("send", "sh", null),
-            ("cancelled", "", null));
+            ("cancelled", "", null),
+            ("dnd_drop_performed", "", null),
+            ("dnd_finished", "", null),
+            ("action", "u", null));
 
         SetMethods(WlDataDevice,
-            ("start_drag", "?o?o?ou", null),
+            ("start_drag", "?o?o?ou", new[] { WlDataSource, WlSurface, WlSurface, null }),
             ("set_selection", "?ou", new[] { WlDataSource, null }),
             ("release", "", null));
         SetEvents(WlDataDevice,

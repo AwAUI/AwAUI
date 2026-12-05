@@ -62,7 +62,21 @@ public sealed partial class StyleEngine
 
     // :has() 的结果缓存：批次内共享，批次外每次解析前清空
     readonly HasMatchCache _hasCache = new();
+    // 祖先布隆过滤器：批次内按 LCA 增量维护，批次外按次构建并在解析末尾清空（不持有元素引用）
+    readonly AncestorBloomFilter _ancestorBloom = new();
     int _batchDepth;
+
+    /// <summary>测试用：关闭祖先布隆过滤器（对照）。</summary>
+    internal bool AncestorBloomEnabled { get; set; } = true;
+
+    /// <summary>祖先布隆过滤器检验次数（测试与诊断）。</summary>
+    internal long BloomChecks => _ancestorBloom.BloomChecks;
+
+    /// <summary>祖先布隆过滤器快速拒绝次数（测试与诊断）。</summary>
+    internal long BloomRejections => _ancestorBloom.BloomRejections;
+
+    /// <summary>重置祖先布隆过滤器诊断计数。</summary>
+    internal void ResetBloomStats() => _ancestorBloom.ResetStats();
     // 容器查询：一次解析内按门控缓存结果
     readonly Dictionary<ContainerGate, bool> _containerResults = new();
     readonly EngineContainerSource _containerSource;
@@ -149,6 +163,7 @@ public sealed partial class StyleEngine
         {
             _hasCache.Clear();
             ClearScopeRoots();
+            _ancestorBloom.Reset();
         }
         return new BatchScope(this);
     }
@@ -168,6 +183,7 @@ public sealed partial class StyleEngine
             {
                 e._hasCache.Clear();
                 e.ClearScopeRoots();
+                e._ancestorBloom.Reset();
             }
         }
     }
@@ -282,6 +298,7 @@ public sealed partial class StyleEngine
         _vars.ResetMapCache();   // 注册表可能变了：按父映射缓存的子映射与声明捷径作废
         _hasContainerRules = false;
         _hasCache.Clear();
+        _ancestorBloom.Reset();
         for (int i = 0; i < _layerRoots.Length; i++) _layerRoots[i] = new LayerNode(null, null);
         // 编译时就要知道 @media 是否成立：不成立的条件中的 @layer 不参与层排序（CSS Cascade 5 §6.4.3）
         _mediaGeneration++;
@@ -477,7 +494,22 @@ public sealed partial class StyleEngine
         EnsureCompiled();
         if (_startingIndex.Count == 0 && _startingScopedIndex.Count == 0) return false;
         var list = new List<SelectorIndex<CompiledRule>.Entry>();
-        _startingIndex.CollectMatches(element, list, pseudoElement, _batchDepth > 0 ? _hasCache : null, out _);
+        AncestorBloomFilter? bloom = null;
+        bool resetBloom = false;
+        if (AncestorBloomEnabled && _startingIndex.HasAncestorHashes)
+        {
+            bloom = _ancestorBloom;
+            if (_batchDepth > 0) bloom.SyncToParentOf(element);
+            else { bloom.BuildFromAncestors(element); resetBloom = true; }
+        }
+        try
+        {
+            _startingIndex.CollectMatches(element, list, pseudoElement, _batchDepth > 0 ? _hasCache : null, bloom, out _);
+        }
+        finally
+        {
+            if (resetBloom) _ancestorBloom.Reset();
+        }
         // 作用域中的 @starting-style 规则：只按索引判断可能匹配（保守）
         if (list.Count == 0 && _startingScopedIndex.Count > 0) _startingScopedIndex.CollectCandidates(element, list, pseudoElement);
         return list.Count > 0;
@@ -526,6 +558,7 @@ public sealed partial class StyleEngine
         {
             _previous = null;
             _containerSource.End();
+            if (_batchDepth == 0) _ancestorBloom.Reset();
             // 即使元素适配器抛出异常，也不能把半途的状态留给下一次解析
             ResetSlots();
         }
@@ -545,11 +578,19 @@ public sealed partial class StyleEngine
             ClearScopeRoots();
         }
         else _hasCache.ResetBudget();
-        _index.CollectMatches(element, _entries, pseudo, _hasCache, out _evaluatedHas);
+        AncestorBloomFilter? bloom = null;
+        if (AncestorBloomEnabled && (_index.HasAncestorHashes || _scopedIndex.HasAncestorHashes
+            || (startingStyle && (_startingIndex.HasAncestorHashes || _startingScopedIndex.HasAncestorHashes))))
+        {
+            bloom = _ancestorBloom;
+            if (_batchDepth > 0) bloom.SyncToParentOf(element);
+            else bloom.BuildFromAncestors(element);
+        }
+        _index.CollectMatches(element, _entries, pseudo, _hasCache, bloom, out _evaluatedHas);
         if (startingStyle && _startingIndex.Count > 0)
         {
             int before = _entries.Count;
-            _startingIndex.CollectMatches(element, _entries, pseudo, _hasCache, out bool h2);
+            _startingIndex.CollectMatches(element, _entries, pseudo, _hasCache, bloom, out bool h2);
             _evaluatedHas |= h2;
             // 两个索引的出现顺序是同一个全局计数：合并后按出现顺序排序（同一规则的项保持相邻）
             if (_entries.Count > before) _entries.Sort(static (a, b) => a.Value.Order != b.Value.Order ? a.Value.Order.CompareTo(b.Value.Order) : a.Order.CompareTo(b.Order));
@@ -584,7 +625,7 @@ public sealed partial class StyleEngine
             AddRuleBlocks(rule, e.Specificity, e.Selector, record is not null, int.MaxValue);
         }
         // @scope 中的规则（没有时不进入）
-        if (_scopedIndex.Count > 0 || (startingStyle && _startingScopedIndex.Count > 0)) CollectScopedBlocks(element, pseudo, record, startingStyle);
+        if (_scopedIndex.Count > 0 || (startingStyle && _startingScopedIndex.Count > 0)) CollectScopedBlocks(element, pseudo, record, startingStyle, bloom);
 
         // 表现提示：作者来源、特异性 0、出现在所有作者规则之前；其中的 !important 被忽略
         if (pseudo == PseudoElementKind.None && element.PresentationalHints is { } hints)

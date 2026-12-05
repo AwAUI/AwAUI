@@ -1,0 +1,31 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "AwAUI",
+  "classifications": [ "AwAUI", "iOS", "Mobile" ],
+  "identity": "AwAUI.IosApp.CSharp",
+  "name": "AwAUI iOS App",
+  "description": "A minimal AwAUI iOS / iPadOS application powered by AwAUI.iOS and Metal.",
+  "shortName": [ "awaui-ios-app", "awaui-ios" ],
+  "sourceName": "AwAUIIosApp",
+  "preferNameDirectory": true,
+  "tags": {
+    "language": "C#",
+    "type": "project"
+  },
+  "symbols": {
+    "BundleId": {
+      "type": "parameter",
+      "datatype": "string",
+      "defaultValue": "com.example.awauiiosapp",
+      "replaces": "com.example.awauiiosapp",
+      "description": "iOS application bundle identifier (CFBundleIdentifier / ApplicationId)."
+    },
+    "MinIosVersion": {
+      "type": "parameter",
+      "datatype": "string",
+      "defaultValue": "15.0",
+      "replaces": "15.0",
+      "description": "Minimum supported iOS version (SupportedOSPlatformVersion)."
+    }
+  }
+}

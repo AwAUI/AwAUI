@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    AwAUI iOS / iPadOS 应用：基于 .NET iOS (net10.0-ios) + AwAUI.iOS + Metal GPU 渲染后端。
+    默认启用 Metal GPU 渲染并在不支持或设备丢失时自动回退到软件渲染。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-ios</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
+    <ApplicationId>com.example.awauiiosapp</ApplicationId>
+    <ApplicationTitle>AwAUIIosApp</ApplicationTitle>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+    <RootNamespace>AwAUIIosApp</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 发布到 NuGet 的标准包引用 -->
+    <PackageReference Include="AwAUI" Version="0.1.0" />
+    <PackageReference Include="AwAUI.iOS" Version="0.1.0" />
+    <PackageReference Include="AwAUI.Rhi.Metal" Version="0.1.0" />
+  </ItemGroup>
+
+  <!--
+    本地仓库源码开发替代方案（将上方 PackageReference 替换为以下 ProjectReference，按需调整相对路径）：
+    <ItemGroup>
+      <ProjectReference Include="../../src/AwAUI.Foundation/AwAUI.Foundation.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Graphics/AwAUI.Graphics.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Platform/AwAUI.Platform.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Css/AwAUI.Css.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Layout/AwAUI.Layout.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Text/AwAUI.Text.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
+      <ProjectReference Include="../../src/AwAUI.UI/AwAUI.UI.csproj" />
+      <ProjectReference Include="../../src/Mobile/AwAUI.iOS/AwAUI.iOS.csproj" />
+      <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.Metal/AwAUI.Rhi.Metal.csproj" />
+    </ItemGroup>
+  -->
+</Project>

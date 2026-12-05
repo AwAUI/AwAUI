@@ -1,0 +1,61 @@
+# AwAUIAndroidApp
+
+由 AwAUI Android 模板生成的原生 Android 应用，基于 `.NET Android` (`net10.0-android`) + `AwAUI.Android` + `AwAUI.Rhi.Gles`。
+
+## 目录结构
+
+- `AwAUIAndroidApp.csproj`：.NET Android 应用工程（`net10.0-android`、`OutputType=Exe`）。
+- `AndroidManifest.xml`：Android 清单（`INTERNET` 权限、OpenGL ES 3.0 声明、`hardwareAccelerated`）。
+- `MainActivity.cs`：继承 `AwAUIAndroidActivity`，装配 `GlesRenderer`、`SystemFonts.Default` 与 `AwApp.CreateHost`。
+- `MainPage.cs`：响应式示例主页面（交互计数器、触觉反馈、深浅色主题切换与设备信息面板）。
+
+## 快速开始
+
+### 1. 检查本机 Android 开发环境
+
+```bash
+awaui mobile doctor
+```
+
+确保已安装 JDK、Android SDK（`ANDROID_HOME`）与 `.NET android` 工作负载（`dotnet workload install android`）。
+
+### 2. 构建并安装到设备或模拟器
+
+```bash
+# 使用 CLI 构建 android-arm64
+awaui mobile build --platform android -c Debug
+
+# 通过 adb 安装并启动（需已连接真机或启动模拟器）
+adb install -r bin/Debug/net10.0-android/android-arm64/com.example.awauiandroidapp-Signed.apk
+adb shell monkey -p com.example.awauiandroidapp -c android.intent.category.LAUNCHER 1
+```
+
+### 3. APK / AAB 发布签名
+
+生成发布密钥库（切勿将 `.keystore` 或明文密码提交到仓库）：
+
+```bash
+keytool -genkeypair -v -keystore release.keystore -alias release -keyalg RSA -keysize 2048 -validity 10000
+```
+
+使用 CLI 发布签名包（Google Play 推荐 `aab`，直接分发可选 `apk`）：
+
+```bash
+# 默认发布（android-arm64）
+awaui mobile build --platform android --publish -c Release
+
+# 生成签名 AAB
+dotnet publish -f net10.0-android -c Release -r android-arm64 \
+  -p:AndroidPackageFormat=aab \
+  -p:AndroidKeyStore=true \
+  -p:AndroidSigningKeyStore=release.keystore \
+  -p:AndroidSigningKeyAlias=release \
+  -p:AndroidSigningKeyPass="$ANDROID_KEY_PASSWORD" \
+  -p:AndroidSigningStorePass="$ANDROID_STORE_PASSWORD"
+```
+
+### 使用 `dotnet new` 创建同类项目
+
+```bash
+dotnet new awaui-android-app -n MyAndroidApp --BundleId com.example.myandroidapp --MinSdkVersion 28
+```

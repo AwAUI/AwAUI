@@ -372,6 +372,9 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     readonly WaylandSurface _surface;
     readonly GCHandle _selfHandle;
     WaylandTextInput? _textInput;
+    WaylandDragSource? _dragSource;
+    WaylandNativeViewHostManager? _nativeViewHost;
+    WaylandAccessibilityBridge? _accessibility;
 
     IntPtr _wlSurface;
     IntPtr _xdgSurface;
@@ -494,9 +497,12 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
 
         MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
         wl_display_flush(_platform.Display);
+
+        _accessibility = WaylandAccessibilityBridge.TryCreate(this, _platform.Dispatcher);
     }
 
     internal IntPtr WlSurface => _wlSurface;
+    internal bool IsClosed => _closed;
 
     public override NativeSurface Surface => _surface;
     public override Size ClientSize => _clientSize;
@@ -522,9 +528,16 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     public override Launcher? Launcher => _platform.Launcher;
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Classic;
     public override TextInputMethod TextInput => _textInput ??= new WaylandTextInput(this, _platform);
+    public override AccessibilityBridge? Accessibility => _accessibility;
 
-    public override T? GetFeature<T>() where T : class =>
-        this as T ?? _platform.GetService<T>();
+    public override T? GetFeature<T>() where T : class
+    {
+        if (typeof(T) == typeof(DragSource))
+            return (T)(object)(_dragSource ??= new WaylandDragSource(this, _platform));
+        if (typeof(T) == typeof(NativeViewHostManager))
+            return (T)(object)(_nativeViewHost ??= new WaylandNativeViewHostManager(this, _platform));
+        return this as T ?? _platform.GetService<T>();
+    }
 
     public override void Show()
     {
@@ -539,6 +552,12 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
         _closed = true;
         _textInput?.Dispose();
         _textInput = null;
+        _dragSource?.Dispose();
+        _dragSource = null;
+        _nativeViewHost?.DisposeAll();
+        _nativeViewHost = null;
+        _accessibility?.Dispose();
+        _accessibility = null;
 
         if (_frameCallback != IntPtr.Zero)
         {

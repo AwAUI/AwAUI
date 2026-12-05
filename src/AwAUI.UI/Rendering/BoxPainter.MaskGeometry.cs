@@ -305,24 +305,34 @@ internal static partial class BoxPainter
         static class Evaluator
         {
             public static double Evaluate(IReadOnlyList<CssComponentValue> values, float basis, in LengthContext context)
+                => EvaluateSlice(values, 0, values.Count, basis, context);
+
+            static double EvaluateSlice(IReadOnlyList<CssComponentValue> t, int start, int end, float basis, in LengthContext context)
             {
-                var tokens = new List<CssComponentValue>();
-                foreach (var v in values)
-                    if (v is not CssToken { Type: CssTokenType.Whitespace }) tokens.Add(v);
-                int i = 0;
-                double result = Expr(tokens, ref i, 0, basis, context);
-                return i == tokens.Count ? result : double.NaN;
+                int i = start;
+                SkipWhitespace(t, ref i, end);
+                double result = Expr(t, ref i, end, 0, basis, context);
+                SkipWhitespace(t, ref i, end);
+                return i == end ? result : double.NaN;
             }
 
-            static double Expr(IReadOnlyList<CssComponentValue> t, ref int i, int minPrec, float basis, in LengthContext context)
+            static void SkipWhitespace(IReadOnlyList<CssComponentValue> t, ref int i, int end)
             {
-                double left = Unary(t, ref i, basis, context);
-                while (i < t.Count && t[i] is CssToken { Type: CssTokenType.Delim } op)
+                while (i < end && t[i] is CssToken { Type: CssTokenType.Whitespace }) i++;
+            }
+
+            static double Expr(IReadOnlyList<CssComponentValue> t, ref int i, int end, int minPrec, float basis, in LengthContext context)
+            {
+                double left = Unary(t, ref i, end, basis, context);
+                while (true)
                 {
+                    SkipWhitespace(t, ref i, end);
+                    if (i >= end || t[i] is not CssToken { Type: CssTokenType.Delim } op) break;
                     int prec = op.Delim is '+' or '-' ? 1 : op.Delim is '*' or '/' ? 2 : 0;
                     if (prec < minPrec || prec == 0) break;
                     i++;
-                    double right = Expr(t, ref i, prec + 1, basis, context);
+                    SkipWhitespace(t, ref i, end);
+                    double right = Expr(t, ref i, end, prec + 1, basis, context);
                     left = op.Delim switch
                     {
                         '+' => left + right,
@@ -334,16 +344,17 @@ internal static partial class BoxPainter
                 return left;
             }
 
-            static double Unary(IReadOnlyList<CssComponentValue> t, ref int i, float basis, in LengthContext context)
+            static double Unary(IReadOnlyList<CssComponentValue> t, ref int i, int end, float basis, in LengthContext context)
             {
-                if (i < t.Count && t[i] is CssToken { Type: CssTokenType.Delim } d && d.Delim is '+' or '-')
+                SkipWhitespace(t, ref i, end);
+                if (i < end && t[i] is CssToken { Type: CssTokenType.Delim } d && d.Delim is '+' or '-')
                 {
                     char sign = d.Delim;
                     i++;
-                    double v = Unary(t, ref i, basis, context);
+                    double v = Unary(t, ref i, end, basis, context);
                     return sign == '-' ? -v : v;
                 }
-                if (i >= t.Count) return double.NaN;
+                if (i >= end) return double.NaN;
                 return Primary(t[i++], basis, context);
             }
 
@@ -358,7 +369,7 @@ internal static partial class BoxPainter
                     case CssToken { Type: CssTokenType.Dimension, Number: var number, Unit: var unit }:
                         return CssLength.TryParseUnit(unit, out var u) ? new CssLength(number, u).ToPx(context) : double.NaN;
                     case CssSimpleBlock { Open: '(' } block:
-                        return Evaluate(block.Values, basis, context);
+                        return EvaluateSlice(block.Values, 0, block.Values.Count, basis, context);
                     case CssFunction f:
                         return Function(f, basis, context);
                     default:
@@ -368,48 +379,50 @@ internal static partial class BoxPainter
 
             static double Function(CssFunction f, float basis, in LengthContext context)
             {
-                var name = CssSerializer.ToAsciiLower(f.Name);
-                var args = SplitArguments(f.Arguments);
-                switch (name)
+                var args = f.Arguments;
+                int count = args.Count;
+                if (string.Equals(f.Name, "calc", StringComparison.OrdinalIgnoreCase))
                 {
-                    case "calc":
-                        return args.Count == 1 ? Evaluate(args[0], basis, context) : double.NaN;
-                    case "min":
-                    case "max":
-                    {
-                        if (args.Count == 0) return double.NaN;
-                        double result = Evaluate(args[0], basis, context);
-                        for (int i = 1; i < args.Count; i++)
-                        {
-                            double v = Evaluate(args[i], basis, context);
-                            result = name == "min" ? Math.Min(result, v) : Math.Max(result, v);
-                        }
-                        return result;
-                    }
-                    case "clamp":
-                        if (args.Count != 3) return double.NaN;
-                        return Math.Max(Evaluate(args[0], basis, context), Math.Min(Evaluate(args[1], basis, context), Evaluate(args[2], basis, context)));
-                    default:
-                        return double.NaN;
+                    for (int k = 0; k < count; k++)
+                        if (args[k] is CssToken { Type: CssTokenType.Comma }) return double.NaN;
+                    return EvaluateSlice(args, 0, count, basis, context);
                 }
-            }
 
-            static List<List<CssComponentValue>> SplitArguments(IReadOnlyList<CssComponentValue> values)
-            {
-                var result = new List<List<CssComponentValue>>();
-                var current = new List<CssComponentValue>();
-                foreach (var v in values)
+                bool isMin = string.Equals(f.Name, "min", StringComparison.OrdinalIgnoreCase);
+                if (isMin || string.Equals(f.Name, "max", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (v is CssToken { Type: CssTokenType.Comma })
+                    int segStart = 0;
+                    bool hasResult = false;
+                    double result = double.NaN;
+                    for (int k = 0; k <= count; k++)
                     {
-                        result.Add(current);
-                        current = new List<CssComponentValue>();
-                        continue;
+                        if (k < count && args[k] is not CssToken { Type: CssTokenType.Comma }) continue;
+                        double v = EvaluateSlice(args, segStart, k, basis, context);
+                        result = !hasResult ? v : isMin ? Math.Min(result, v) : Math.Max(result, v);
+                        hasResult = true;
+                        segStart = k + 1;
                     }
-                    current.Add(v);
+                    return result;
                 }
-                result.Add(current);
-                return result;
+
+                if (string.Equals(f.Name, "clamp", StringComparison.OrdinalIgnoreCase))
+                {
+                    int c1 = -1, c2 = -1;
+                    for (int k = 0; k < count; k++)
+                    {
+                        if (args[k] is not CssToken { Type: CssTokenType.Comma }) continue;
+                        if (c1 < 0) c1 = k;
+                        else if (c2 < 0) c2 = k;
+                        else return double.NaN;
+                    }
+                    if (c1 < 0 || c2 < 0) return double.NaN;
+                    double minV = EvaluateSlice(args, 0, c1, basis, context);
+                    double prefV = EvaluateSlice(args, c1 + 1, c2, basis, context);
+                    double maxV = EvaluateSlice(args, c2 + 1, count, basis, context);
+                    return Math.Max(minV, Math.Min(prefV, maxV));
+                }
+
+                return double.NaN;
             }
         }
     }

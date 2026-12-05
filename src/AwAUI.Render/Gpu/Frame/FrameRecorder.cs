@@ -49,6 +49,9 @@ internal sealed partial class FrameRecorder
     /// <summary>一个读目标的组最多容纳的实例数（组内两两不重叠的检查是 O(n²)）。</summary>
     const int MaxDstGroup = 64;
 
+    /// <summary>向前回看合批扫描的连续 <see cref="DrawFrameOp"/> 窗口深度。</summary>
+    const int LookbackWindow = 16;
+
     readonly MaskAtlas _atlas;
     readonly GradientLuts _luts;
     readonly GlyphCache _glyphCache;
@@ -309,10 +312,11 @@ internal sealed partial class FrameRecorder
                 Kinds = new QuadKinds { Shape = QuadShape.Rect },
             };
             int index = graph.Add(q);
-            _target.Ops.Add(graph.RentDrawOp(index, 1, default, default, null, GpuBlendState.Replace));
+            _target.Ops.Add(graph.RentDrawOp(index, 1, default, default, null, GpuBlendState.Replace, bounds: area));
         }
         if (!area.IsEmpty) Replay(list);
         while (_layers.Count > 0) PopLayer();
+        _graph.FinalizeOrder();
         for (int i = 0; i < _clipPoolUsed; i++) _clipPool[i].ClearReferences();
         _clipPoolUsed = 0;
         _graph = null!;
@@ -806,57 +810,65 @@ internal sealed partial class FrameRecorder
                 && (q.Kinds.Shape is not (QuadShape.OuterShadow or QuadShape.InsetShadow)
                     || (q.Kinds.Shape == QuadShape.InsetShadow && q.Extra.X < 0.3f))
                 ? GpuPipelineKind.QuadFast : GpuPipelineKind.Quad;
-            if (last is DrawFrameOp { CopyOp: null, Blend: GpuBlendState.PremultipliedOver } drawLast
-                && drawLast.Pipeline == pipeline
-                && drawLast.First + drawLast.Count == index
-                && CoverageSource.Compatible(drawLast.Coverage, coverage) && LutSource.Compatible(drawLast.Lut, lut) && Compatible(drawLast.Clip, clipKey))
-            {
-                drawLast.Count++;
-                if (drawLast.Coverage.IsEmpty) drawLast.Coverage = coverage;
-                if (drawLast.Lut.IsEmpty) drawLast.Lut = lut;
-                drawLast.Clip ??= clipKey;
+            if (TryMergeLookback(ops, index, bounds, coverage, lut, clipKey, GpuBlendState.PremultipliedOver, pipeline))
                 return;
-            }
-            ops.Add(_graph.RentDrawOp(index, 1, coverage, lut, clipKey, GpuBlendState.PremultipliedOver, null, pipeline));
+            ops.Add(_graph.RentDrawOp(index, 1, coverage, lut, clipKey, GpuBlendState.PremultipliedOver, null, pipeline, bounds));
             return;
         }
 
         // Apple Silicon 等支持片上帧缓冲直读 [[color(0)]] 的 GPU：不拷贝目标纹理、不打断渲染通道、支持任意重叠合批
         if (_supportsFramebufferFetch)
         {
-            if (last is DrawFrameOp { CopyOp: null, Blend: GpuBlendState.Replace, Pipeline: GpuPipelineKind.QuadFramebufferFetch } fbLast
-                && fbLast.First + fbLast.Count == index
-                && CoverageSource.Compatible(fbLast.Coverage, coverage) && LutSource.Compatible(fbLast.Lut, lut) && Compatible(fbLast.Clip, clipKey))
-            {
-                fbLast.Count++;
-                if (fbLast.Coverage.IsEmpty) fbLast.Coverage = coverage;
-                if (fbLast.Lut.IsEmpty) fbLast.Lut = lut;
-                fbLast.Clip ??= clipKey;
+            if (TryMergeLookback(ops, index, bounds, coverage, lut, clipKey, GpuBlendState.Replace, GpuPipelineKind.QuadFramebufferFetch))
                 return;
-            }
-            ops.Add(_graph.RentDrawOp(index, 1, coverage, lut, clipKey, GpuBlendState.Replace, null, GpuPipelineKind.QuadFramebufferFetch));
+            ops.Add(_graph.RentDrawOp(index, 1, coverage, lut, clipKey, GpuBlendState.Replace, null, GpuPipelineKind.QuadFramebufferFetch, bounds));
             return;
         }
 
-        if (last is DrawFrameOp dstDraw && ReferenceEquals(dstDraw, _dstOp) && dstDraw.First + dstDraw.Count == index
+        if (last is DrawFrameOp dstDraw && ReferenceEquals(dstDraw, _dstOp)
             && CoverageSource.Compatible(dstDraw.Coverage, coverage) && LutSource.Compatible(dstDraw.Lut, lut) && Compatible(dstDraw.Clip, clipKey)
             && _dstRects.Count < MaxDstGroup && !OverlapsGroup(bounds))
         {
-            dstDraw.Count++;
-            if (dstDraw.Coverage.IsEmpty) dstDraw.Coverage = coverage;
-            if (dstDraw.Lut.IsEmpty) dstDraw.Lut = lut;
-            dstDraw.Clip ??= clipKey;
+            _graph.AppendToDrawOp(dstDraw, index, bounds, coverage, lut, clipKey);
             dstDraw.CopyOp!.CopyRect = dstDraw.CopyOp.CopyRect.Union(bounds);
             _dstRects.Add(bounds);
             return;
         }
         var copy = _graph.RentDstCopyOp(bounds);
         ops.Add(copy);
-        _dstOp = _graph.RentDrawOp(index, 1, coverage, lut, clipKey, GpuBlendState.Replace, copy, GpuPipelineKind.Quad);
+        _dstOp = _graph.RentDrawOp(index, 1, coverage, lut, clipKey, GpuBlendState.Replace, copy, GpuPipelineKind.Quad, bounds);
         ops.Add(_dstOp);
         _dstRects.Clear();
         _dstRects.Add(bounds);
     }
+
+    /// <summary>
+    /// 向前回看至多 <see cref="LookbackWindow"/> 个连续 <see cref="DrawFrameOp"/>，在不跨越任何屏障操作、且不越过任何与
+    /// <paramref name="bounds"/> 相交的前序批次的前提下，把实例链入兼容批次并保持精确的画家顺序。
+    /// </summary>
+    bool TryMergeLookback(List<FrameOp> ops, int index, PixelRect bounds, CoverageSource coverage, LutSource lut, AtlasPage? clipKey, GpuBlendState blend, GpuPipelineKind pipeline)
+    {
+        int min = Math.Max(0, ops.Count - LookbackWindow);
+        for (int i = ops.Count - 1; i >= min; i--)
+        {
+            if (ops[i] is not DrawFrameOp candidate) break;
+            if (candidate.CopyOp is null
+                && candidate.Pipeline == pipeline
+                && candidate.Blend == blend
+                && CoverageSource.Compatible(candidate.Coverage, coverage)
+                && LutSource.Compatible(candidate.Lut, lut)
+                && Compatible(candidate.Clip, clipKey))
+            {
+                _graph.AppendToDrawOp(candidate, index, bounds, coverage, lut, clipKey);
+                return true;
+            }
+            if (Intersects(bounds, candidate.Bounds)) break;
+        }
+        return false;
+    }
+
+    static bool Intersects(PixelRect a, PixelRect b) =>
+        !a.IsEmpty && !b.IsEmpty && a.X < b.Right && b.X < a.Right && a.Y < b.Bottom && b.Y < a.Bottom;
 
     /// <summary>不读裁剪槽位的实例（键为 null）与任何绑定兼容：合批后该槽位绑定另一方的纹理。</summary>
     static bool Compatible(AtlasPage? a, AtlasPage? b) => a is null || b is null || ReferenceEquals(a, b);
@@ -1649,7 +1661,7 @@ internal sealed partial class FrameRecorder
                     };
                     int ix = _graph.Add(qx);
                     _instancePixels += (long)midRect.Width * midRect.Height * k;
-                    midTarget.Ops.Add(_graph.RentDrawOp(ix, 1, input, default, null, GpuBlendState.Replace, null, filterPipeline));
+                    midTarget.Ops.Add(_graph.RentDrawOp(ix, 1, input, default, null, GpuBlendState.Replace, null, filterPipeline, midRect));
 
                     var tSep = _graph.RentTarget(outRect);
                     tSep.FullCoverReplace = true;
@@ -1665,7 +1677,7 @@ internal sealed partial class FrameRecorder
                     };
                     int iy = _graph.Add(qy);
                     _instancePixels += (long)outRect.Width * outRect.Height * k;
-                    tSep.Ops.Add(_graph.RentDrawOp(iy, 1, midTarget, default, null, GpuBlendState.Replace, null, filterPipeline));
+                    tSep.Ops.Add(_graph.RentDrawOp(iy, 1, midTarget, default, null, GpuBlendState.Replace, null, filterPipeline, outRect));
                     targets[p.Output] = tSep;
                     continue;
                 }
@@ -1742,7 +1754,7 @@ internal sealed partial class FrameRecorder
             }
             int index = _graph.Add(q);
             _instancePixels += (long)outRect.Width * outRect.Height * taps;
-            t.Ops.Add(_graph.RentDrawOp(index, 1, input, second is not null ? (LutSource)second : default, null, GpuBlendState.Replace, null, filterPipeline));
+            t.Ops.Add(_graph.RentDrawOp(index, 1, input, second is not null ? (LutSource)second : default, null, GpuBlendState.Replace, null, filterPipeline, outRect));
             targets[p.Output] = t;
         }
         var result = targets[finalImage];

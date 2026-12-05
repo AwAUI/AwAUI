@@ -19,6 +19,7 @@ public sealed class SelectorIndex<T>
             Selector = selector;
             Value = value;
             Order = order;
+            AncestorHashes = selector.AncestorHashes;
         }
 
         public ComplexSelector Selector { get; }
@@ -29,6 +30,9 @@ public sealed class SelectorIndex<T>
         public int Order { get; }
 
         public Specificity Specificity => Selector.Specificity;
+
+        /// <summary>内联缓存的无条件祖先哈希，匹配热路径避免再次解引用 <see cref="Selector"/>。</summary>
+        internal readonly AncestorFilterHashes AncestorHashes;
     }
 
     enum BucketKind { Id, Class, Tag, Part, Universal }
@@ -93,6 +97,9 @@ public sealed class SelectorIndex<T>
     /// <summary>索引中的选择器数。</summary>
     public int Count { get; private set; }
 
+    /// <summary>索引中是否存在带无条件祖先哈希的选择器（为 false 时可跳过祖先布隆过滤器维护）。</summary>
+    internal bool HasAncestorHashes { get; private set; }
+
     /// <summary>落入通配桶（每个元素都要检查）的选择器数，可用于诊断索引效率。</summary>
     public int UniversalCount => _normal.Universal.Count + _pseudo.Universal.Count;
 
@@ -101,6 +108,7 @@ public sealed class SelectorIndex<T>
     {
         if (selector is null) throw new ArgumentNullException(nameof(selector));
         var entry = new Entry(selector, value, Count++);
+        if (entry.AncestorHashes.H0 != 0) HasAncestorHashes = true;
         var (kind, key) = KeyOf(selector);
         (TargetsPseudoElement(selector) ? _pseudo : _normal).Add(kind, key, entry);
         return entry;
@@ -209,13 +217,20 @@ public sealed class SelectorIndex<T>
 
     /// <summary>收集与元素（或其伪元素）匹配的项，按出现顺序排列。</summary>
     public void CollectMatches(StyleElement element, List<Entry> result, PseudoElementKind pseudoElement = PseudoElementKind.None)
-        => CollectMatches(element, result, pseudoElement, null, out _);
+        => CollectMatches(element, result, pseudoElement, null, null, out _);
 
     /// <summary>
     /// 收集匹配项，<c>:has()</c> 的结果经 <paramref name="hasCache"/> 缓存；<paramref name="evaluatedHas"/> 报告是否有含 <c>:has()</c> 的候选被求值
     /// （元素的样式因此依赖其后代或兄弟）。
     /// </summary>
     public void CollectMatches(StyleElement element, List<Entry> result, PseudoElementKind pseudoElement, HasMatchCache? hasCache, out bool evaluatedHas)
+        => CollectMatches(element, result, pseudoElement, hasCache, null, out evaluatedHas);
+
+    /// <summary>
+    /// 收集匹配项，并可选地通过已同步到 <paramref name="element"/> 父元素的 <paramref name="ancestorBloom"/> 快速拒绝不可能匹配的后代/子选择器。
+    /// </summary>
+    internal void CollectMatches(StyleElement element, List<Entry> result, PseudoElementKind pseudoElement, HasMatchCache? hasCache,
+        AncestorBloomFilter? ancestorBloom, out bool evaluatedHas)
     {
         int start = result.Count;
         CollectCandidates(element, result, pseudoElement);
@@ -224,6 +239,8 @@ public sealed class SelectorIndex<T>
         for (int i = start; i < result.Count; i++)
         {
             var e = result[i];
+            if (ancestorBloom is not null && e.AncestorHashes.H0 != 0 && !ancestorBloom.MayContainAll(in e.AncestorHashes))
+                continue;
             bool matched;
             if (e.Selector.ContainsHas)
             {
