@@ -58,6 +58,37 @@
     </ItemGroup>
   </Target>
 
+  <!--
+    seccomp workaround (ohos_seccompfix.c): real HarmonyOS devices enforce the app seccomp whitelist with
+    SIGSYS kills — the stock linux-musl runtime dies at startup probing NUMA via get_mempolicy. Interposing
+    syscall() inside the final shared library emulates the blocked set as ENOSYS (the graceful-degradation
+    contract musl/.NET already implement). Without this every AwAUI hap flash-crashes on real hardware.
+  -->
+  <Target Name="_AwAUIHarmonyOSCompileSeccompFix"
+          BeforeTargets="LinkNative"
+          Condition="'$(_AwAUIHarmonyOSAutoLinkActive)' == 'true' And '$(AwAUIHarmonyOSSeccompFix)' != 'false'"
+          Inputs="$(MSBuildThisFileDirectory)ohos_seccompfix.c"
+          Outputs="$(IntermediateOutputPath)ohos_seccompfix.$(_AwAUIHarmonyOSIcuArch).o">
+    <PropertyGroup>
+      <_AwAUiSeccompTriple Condition="'$(_AwAUIHarmonyOSIcuArch)' == 'x64'">x86_64-linux-ohos</_AwAUiSeccompTriple>
+      <_AwAUiSeccompTriple Condition="'$(_AwAUiSeccompTriple)' == ''">aarch64-linux-ohos</_AwAUiSeccompTriple>
+      <_AwAUiSeccompObj>$(IntermediateOutputPath)ohos_seccompfix.$(_AwAUIHarmonyOSIcuArch).o</_AwAUiSeccompObj>
+    </PropertyGroup>
+    <Exec Command="&quot;$(_OhosNdkHome)/llvm/bin/clang&quot; --target=$(_AwAUiSeccompTriple) --sysroot=&quot;$(_OhosNdkHome)/sysroot&quot; -fPIC -O2 -fno-stack-protector -ffreestanding -c &quot;$(MSBuildThisFileDirectory)ohos_seccompfix.c&quot; -o &quot;$(_AwAUiSeccompObj)&quot;" />
+  </Target>
+
+  <Target Name="_AwAUIHarmonyOSLinkSeccompFix"
+          BeforeTargets="LinkNative"
+          DependsOnTargets="_AwAUIHarmonyOSCompileSeccompFix"
+          Condition="'$(_AwAUIHarmonyOSAutoLinkActive)' == 'true' And '$(AwAUIHarmonyOSSeccompFix)' != 'false'">
+    <PropertyGroup>
+      <_AwAUIAllSeccompLinkerArgs>;@(LinkerArg);</_AwAUIAllSeccompLinkerArgs>
+    </PropertyGroup>
+    <ItemGroup Condition="!$(_AwAUIAllSeccompLinkerArgs.Contains('ohos_seccompfix'))">
+      <LinkerArg Include="$(IntermediateOutputPath)ohos_seccompfix.$(_AwAUIHarmonyOSIcuArch).o" />
+    </ItemGroup>
+  </Target>
+
   <!-- System ICU Mode: compile unversioned-dlopen loader hook, link OpenHarmony libicu.so & emit shims -->
   <Target Name="_AwAUIHarmonyOSConfigureSystemIcuLinker"
           BeforeTargets="LinkNative"

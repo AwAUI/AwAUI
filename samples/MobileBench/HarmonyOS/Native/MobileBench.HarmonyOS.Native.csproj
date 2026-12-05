@@ -20,6 +20,11 @@
     <UnmanagedEntryPointsAssembly Include="AwAUI.HarmonyOS" />
   </ItemGroup>
 
+  <!-- ProjectReference does NOT import a referenced project's build/buildTransitive targets (that is a
+       NuGet PackageReference mechanism), so the OpenHarmony cross-link wiring (clang wrapper, lld flavor,
+       soname, ICU, seccomp fix) would never activate here without this explicit import. -->
+  <Import Project="../../../../src/Mobile/AwAUI.HarmonyOS/build/AwAUI.HarmonyOS.targets" />
+
   <!-- 覆盖 linux-musl-arm64 默认追加的 - -target=aarch64-linux-musl，使 OpenHarmony clang 正确定位 aarch64-linux-ohos sysroot 与 compiler-rt -->
   <ItemGroup>
     <LinkerArg Include="--target=aarch64-linux-ohos" />
