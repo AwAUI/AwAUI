@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    桌面端音视频聚合组合根（design/32 §4，对齐 AwAUI.Desktop / AwAUI.WebView.Desktop 的 RID 构建期单平台选择模式）：
+    按 AwAUIDesktopTargetOS 仅引用当前目标平台的媒体后端：
+      Windows → AwAUI.Media.Win32 (Media Foundation)
+      macOS   → AwAUI.Media.MacOS (AVFoundation)
+      Linux   → AwAUI.Media.Linux (GStreamer 1.0)
+    同时支持运行期 DesktopMedia.Register(...) 注册。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <Import Project="../../AwAUI.Desktop/buildTransitive/AwAUI.Desktop.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Media.Desktop</RootNamespace>
+    <Description>Desktop composition root for AwAUI.Media (automatically selects Windows Media Foundation, macOS AVFoundation, or Linux GStreamer).</Description>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AwAUIDesktopTargetOS)' == 'Windows'">
+    <DefineConstants>$(DefineConstants);AWAUI_MEDIA_WIN32</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'">
+    <DefineConstants>$(DefineConstants);AWAUI_MEDIA_MACOS</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'">
+    <DefineConstants>$(DefineConstants);AWAUI_MEDIA_LINUX</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="../../AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="../../AwAUI.Desktop/AwAUI.Desktop.csproj" />
+    <ProjectReference Include="../AwAUI.Media/AwAUI.Media.csproj" />
+    <ProjectReference Condition="'$(AwAUIDesktopTargetOS)' == 'Windows'" Include="../AwAUI.Media.Win32/AwAUI.Media.Win32.csproj" />
+    <ProjectReference Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'" Include="../AwAUI.Media.MacOS/AwAUI.Media.MacOS.csproj" />
+    <ProjectReference Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'" Include="../AwAUI.Media.Linux/AwAUI.Media.Linux.csproj" />
+  </ItemGroup>
+</Project>

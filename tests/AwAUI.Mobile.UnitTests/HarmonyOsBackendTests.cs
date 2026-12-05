@@ -28,12 +28,36 @@ public class HarmonyOsBackendTests
         public int AccessibilityTreeChangedCount { get; private set; }
         public string? ClipboardText { get; set; }
         public string? ClipboardHtml { get; set; }
+        public bool? LastDecorVisible { get; private set; }
+        public bool? LastTransparentBackground { get; private set; }
+        public OhosWindowBackdrop? LastBackdrop { get; private set; }
+        public int DragMoveCount { get; private set; }
+        public int MinimizeCount { get; private set; }
+        public int MaximizeCount { get; private set; }
+        public int RecoverCount { get; private set; }
+        public (double Width, double Height)? LastWindowSize { get; private set; }
+        public (double X, double Y)? LastWindowPosition { get; private set; }
+        public bool? LastTopmost { get; private set; }
+        public int ActivateCount { get; private set; }
+        public CursorShape? LastCursor { get; private set; }
 
         public override void RequestWakeup() => WakeupCount++;
         public override void RequestVSync() => VSyncRequestCount++;
         public override void ExitApplication() => ExitCalled = true;
         public override void SetWindowTitle(string title) => LastTitle = title;
         public override void SetFullScreen(bool fullScreen) => LastFullScreen = fullScreen;
+        public override void SetWindowDecorVisible(bool visible) => LastDecorVisible = visible;
+        public override void SetTransparentBackground(bool transparent) => LastTransparentBackground = transparent;
+        public override void SetWindowBackdrop(OhosWindowBackdrop backdrop) => LastBackdrop = backdrop;
+        public override void BeginWindowDragMove() => DragMoveCount++;
+        public override void MinimizeWindow() => MinimizeCount++;
+        public override void MaximizeWindow() => MaximizeCount++;
+        public override void RecoverWindow() => RecoverCount++;
+        public override void SetWindowSize(double widthDip, double heightDip) => LastWindowSize = (widthDip, heightDip);
+        public override void SetWindowPosition(double xDip, double yDip) => LastWindowPosition = (xDip, yDip);
+        public override void SetWindowTopmost(bool topmost) => LastTopmost = topmost;
+        public override void ActivateWindow() => ActivateCount++;
+        public override void SetCursor(CursorShape shape) => LastCursor = shape;
         public override void ApplySystemBars(OhosSystemBarsState state) => LastSystemBars = state;
         public override void ShowSoftKeyboard(OhosSoftKeyboardConfig config) => LastKeyboardConfig = config;
         public override void HideSoftKeyboard() => HideKeyboardCount++;
@@ -63,6 +87,7 @@ public class HarmonyOsBackendTests
         public List<AppLifecycle> Lifecycles { get; } = new();
         public List<Thickness> SafeAreas { get; } = new();
         public List<WindowState> WindowStates { get; } = new();
+        public List<bool> Activations { get; } = new();
         public int SurfaceRestoredCount { get; private set; }
         public int SurfaceLostCount { get; private set; }
         public int MemoryPressureCount { get; private set; }
@@ -80,7 +105,7 @@ public class HarmonyOsBackendTests
         public void OnSurfaceLost() => SurfaceLostCount++;
         public void OnSurfaceRestored() => SurfaceRestoredCount++;
         public void OnLifecycle(AppLifecycle state) => Lifecycles.Add(state);
-        public void OnActivated(bool activated) { }
+        public void OnActivated(bool activated) => Activations.Add(activated);
         public void OnSafeAreaChanged(Thickness insets) => SafeAreas.Add(insets);
         public void OnWindowStateChanged(WindowState state) => WindowStates.Add(state);
         public void OnPositionChanged(Point position) { }
@@ -484,6 +509,359 @@ public class HarmonyOsBackendTests
             Assert.Equal("鸿蒙", client.Text);
             Assert.Equal((byte)1, fnImeDeleteBackward());
             Assert.Equal("鸿", client.Text);
+        }
+        finally
+        {
+            OhosNativeHost.Detach(platform);
+        }
+    }
+
+    [Fact]
+    public void Window_chrome_borderless_transparency_backdrop_cursor_and_pc_controls()
+    {
+        var bridge = new MockHostBridge();
+        using var platform = new OhosPlatform(bridge, initialPixelWidth: 2560, initialPixelHeight: 1600, initialDensity: 2.0);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions
+        {
+            Title = "PC Window",
+            Decorations = WindowDecorations.None,
+            TransparentBackground = true,
+            Topmost = true,
+            Position = new Point(120, 80),
+        });
+        var events = new RecordingWindowEvents();
+        window.Events = events;
+
+        // Options applied on construction
+        Assert.Equal(WindowDecorations.None, window.Decorations);
+        Assert.True(window.TransparentBackground);
+        Assert.Equal(false, bridge.LastDecorVisible);
+        Assert.Equal(true, bridge.LastTransparentBackground);
+        Assert.Equal(true, bridge.LastTopmost);
+        Assert.True(window.Topmost);
+        Assert.Equal((120.0, 80.0), bridge.LastWindowPosition);
+        Assert.Equal(new Point(120, 80), window.Position);
+
+        // IWindowChrome feature
+        var chrome = window.GetFeature<IWindowChrome>();
+        Assert.NotNull(chrome);
+        Assert.False(chrome!.IsMaximized);
+
+        chrome.BeginDragMove();
+        Assert.Equal(1, bridge.DragMoveCount);
+
+        chrome.ToggleMaximize();
+        Assert.True(chrome.IsMaximized);
+        Assert.Equal(WindowState.Maximized, window.WindowState);
+        Assert.Equal(1, bridge.MaximizeCount);
+        Assert.Contains(WindowState.Maximized, events.WindowStates);
+
+        chrome.ToggleMaximize();
+        Assert.False(chrome.IsMaximized);
+        Assert.Equal(WindowState.Normal, window.WindowState);
+        Assert.Equal(1, bridge.RecoverCount);
+
+        chrome.Minimize();
+        Assert.Equal(WindowState.Minimized, window.WindowState);
+        Assert.Equal(1, bridge.MinimizeCount);
+
+        // FullScreen transition & recovery
+        window.SetWindowState(WindowState.FullScreen);
+        Assert.Equal(WindowState.FullScreen, window.WindowState);
+        Assert.Equal(true, bridge.LastFullScreen);
+
+        window.SetWindowState(WindowState.Normal);
+        Assert.Equal(WindowState.Normal, window.WindowState);
+        Assert.Equal(false, bridge.LastFullScreen);
+
+        // Backdrop glass
+        Assert.Equal(OhosWindowBackdrop.None, window.WindowBackdrop);
+        window.SetWindowBackdrop(OhosWindowBackdrop.RegularGlass);
+        Assert.Equal(OhosWindowBackdrop.RegularGlass, window.WindowBackdrop);
+        Assert.Equal(OhosWindowBackdrop.RegularGlass, bridge.LastBackdrop);
+
+        window.SetWindowBackdrop(OhosWindowBackdrop.ImmersiveGlass);
+        Assert.Equal(OhosWindowBackdrop.ImmersiveGlass, window.WindowBackdrop);
+        Assert.Equal(OhosWindowBackdrop.ImmersiveGlass, bridge.LastBackdrop);
+
+        // Cursor, resize, position, topmost, activate
+        window.SetCursor(CursorShape.Hand);
+        Assert.Equal(CursorShape.Hand, bridge.LastCursor);
+        window.SetCursor(CursorShape.ResizeHorizontal);
+        Assert.Equal(CursorShape.ResizeHorizontal, bridge.LastCursor);
+
+        window.SetClientSize(new Size(1024, 768));
+        Assert.Equal((1024.0, 768.0), bridge.LastWindowSize);
+
+        window.SetPosition(new Point(200, 150));
+        Assert.Equal((200.0, 150.0), bridge.LastWindowPosition);
+        Assert.Equal(new Point(200, 150), window.Position);
+
+        window.Topmost = false;
+        Assert.Equal(false, bridge.LastTopmost);
+        Assert.False(window.Topmost);
+
+        window.Activate();
+        Assert.Equal(1, bridge.ActivateCount);
+
+        // Host-driven state change, close interception & title button rect
+        window.NotifyWindowStateChanged(WindowState.Maximized);
+        Assert.True(chrome.IsMaximized);
+
+        events.CloseAllowed = false;
+        Assert.True(window.NotifyCloseRequested()); // cancelled = true
+        events.CloseAllowed = true;
+        Assert.False(window.NotifyCloseRequested()); // allowed -> cancelled = false
+
+        Rect? receivedRect = null;
+        window.TitleButtonRectChanged += r => receivedRect = r;
+        window.NotifyTitleButtonRectChanged(leftPx: 2200, topPx: 16, widthPx: 320, heightPx: 72);
+        Assert.Equal(new Rect(1100, 8, 160, 36), window.TitleButtonRect);
+        Assert.Equal(new Rect(1100, 8, 160, 36), receivedRect);
+    }
+
+    [Fact]
+    public void Device_type_switches_pointer_capability_and_scrollbar_style_for_two_in_one()
+    {
+        var bridge = new MockHostBridge();
+        using var platform = new OhosPlatform(bridge);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions());
+        var settings = platform.GetService<PlatformSettings>()!;
+
+        // Default Phone -> Coarse / Overlay
+        Assert.Equal(OhosDeviceType.Phone, platform.DeviceType);
+        Assert.Equal(PointerCapability.Coarse, settings.PrimaryPointerCapability);
+        Assert.Equal(ScrollbarStyle.Overlay, window.PreferredScrollbarStyle);
+
+        int settingsChanges = 0;
+        OhosDeviceType? notifiedDevice = null;
+        settings.Changed += () => settingsChanges++;
+        platform.DeviceTypeChanged += dt => notifiedDevice = dt;
+
+        // Tablet stays Coarse / Overlay
+        platform.NotifyDeviceTypeChanged(OhosDeviceType.Tablet);
+        Assert.Equal(OhosDeviceType.Tablet, platform.DeviceType);
+        Assert.Equal(OhosDeviceType.Tablet, notifiedDevice);
+        Assert.Equal(PointerCapability.Coarse, settings.PrimaryPointerCapability);
+        Assert.Equal(ScrollbarStyle.Overlay, window.PreferredScrollbarStyle);
+        Assert.Equal(0, settingsChanges);
+
+        // TwoInOne switches to Fine / Classic
+        platform.NotifyDeviceTypeChanged(OhosDeviceType.TwoInOne);
+        Assert.Equal(OhosDeviceType.TwoInOne, platform.DeviceType);
+        Assert.Equal(PointerCapability.Fine, settings.PrimaryPointerCapability);
+        Assert.Equal(ScrollbarStyle.Classic, window.PreferredScrollbarStyle);
+        Assert.Equal(1, settingsChanges);
+
+        // Switching back to Phone reverts to Coarse / Overlay
+        platform.NotifyDeviceTypeChanged(OhosDeviceType.Phone);
+        Assert.Equal(PointerCapability.Coarse, settings.PrimaryPointerCapability);
+        Assert.Equal(ScrollbarStyle.Overlay, window.PreferredScrollbarStyle);
+        Assert.Equal(2, settingsChanges);
+    }
+
+    [Fact]
+    public void Physical_keyboard_text_mapping_key_events_and_mouse_hover_leave()
+    {
+        // Letters with Shift / CapsLock
+        Assert.Equal("a", OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCodeA, OhosKeyModifierFlags.None, capsLock: false));
+        Assert.Equal("A", OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCodeA, OhosKeyModifierFlags.Shift, capsLock: false));
+        Assert.Equal("A", OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCodeA, OhosKeyModifierFlags.None, capsLock: true));
+        Assert.Equal("a", OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCodeA, OhosKeyModifierFlags.Shift, capsLock: true));
+        Assert.Equal("z", OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCodeZ, OhosKeyModifierFlags.None, capsLock: false));
+
+        // Digits & shifted symbols
+        Assert.Equal("1", OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCode0 + 1, OhosKeyModifierFlags.None, false));
+        Assert.Equal("!", OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCode0 + 1, OhosKeyModifierFlags.Shift, false));
+        Assert.Equal("@", OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCode0 + 2, OhosKeyModifierFlags.Shift, false));
+        Assert.Equal(")", OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCode0, OhosKeyModifierFlags.Shift, false));
+
+        // Punctuation, space & numpad
+        Assert.Equal(" ", OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCodeSpace, OhosKeyModifierFlags.None, false));
+        Assert.Equal("-", OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCodeMinus, OhosKeyModifierFlags.None, false));
+        Assert.Equal("_", OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCodeMinus, OhosKeyModifierFlags.Shift, false));
+        Assert.Equal("?", OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCodeSlash, OhosKeyModifierFlags.Shift, false));
+        Assert.Equal("5", OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCodeNumpad0 + 5, OhosKeyModifierFlags.None, false));
+        Assert.Equal("+", OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCodeNumpadAdd, OhosKeyModifierFlags.None, false));
+
+        // Command modifier suppression & non-printable keys
+        Assert.Null(OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCodeA + 2, OhosKeyModifierFlags.Ctrl, false)); // Ctrl+C
+        Assert.Null(OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCodeA, OhosKeyModifierFlags.Alt, false));
+        Assert.Null(OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCodeA, OhosKeyModifierFlags.Meta, false));
+        Assert.Null(OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCodeEnter, OhosKeyModifierFlags.None, false));
+        Assert.Null(OhosInputMapping.TryMapKeyToText(OhosInputMapping.KeyCodeEscape, OhosKeyModifierFlags.None, false));
+
+        var bridge = new MockHostBridge();
+        using var platform = new OhosPlatform(bridge, initialPixelWidth: 1000, initialPixelHeight: 800, initialDensity: 2.0);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions());
+        var events = new RecordingWindowEvents();
+        window.Events = events;
+
+        // Key down emits RawKeyEvent with LogicalKey + OnTextInput
+        Assert.True(window.NotifyKey(OhosKeyAction.Down, OhosInputMapping.KeyCodeA, OhosKeyModifierFlags.None, false, 1_000, capsLock: true));
+        Assert.Single(events.Keys);
+        Assert.Equal("A", events.Keys[0].LogicalKey);
+        Assert.Single(events.Texts);
+        Assert.Equal("A", events.Texts[0]);
+
+        // Key up does NOT emit OnTextInput
+        Assert.True(window.NotifyKey(OhosKeyAction.Up, OhosInputMapping.KeyCodeA, OhosKeyModifierFlags.None, false, 2_000, capsLock: true));
+        Assert.Single(events.Texts);
+
+        // Ctrl+C populates LogicalKey ("c") but suppresses OnTextInput
+        Assert.True(window.NotifyKey(OhosKeyAction.Down, OhosInputMapping.KeyCodeA + 2, OhosKeyModifierFlags.Ctrl, false, 3_000));
+        Assert.Equal("c", events.Keys[2].LogicalKey);
+        Assert.Single(events.Texts);
+
+        // Mouse hover enter & leave
+        window.NotifyMouseHover(entered: true, physicalX: 200f, physicalY: 100f, timestampNanoseconds: 4_000_000);
+        window.NotifyMouseHover(entered: false, physicalX: 200f, physicalY: 100f, timestampNanoseconds: 5_000_000);
+        Assert.Equal(2, events.Pointers.Count);
+        Assert.Equal(RawPointerEventType.Enter, events.Pointers[0].Type);
+        Assert.Equal(new Point(100, 50), events.Pointers[0].Position);
+        Assert.Equal(RawPointerEventType.Leave, events.Pointers[1].Type);
+        Assert.Equal(PointerType.Mouse, events.Pointers[1].Device);
+    }
+
+    [Fact]
+    public unsafe void Native_host_expanded_c_abi_exports_work_end_to_end()
+    {
+        var bridge = new MockHostBridge();
+        using var platform = new OhosPlatform(bridge, initialPixelWidth: 1200, initialPixelHeight: 2400, initialDensity: 2.0);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions());
+        var events = new RecordingWindowEvents();
+        window.Events = events;
+
+        var client = new FakeTextClient("ab", new TextInputOptions(TextInputContentType.Text));
+        client.Selection = TextInputRange.Caret(1); // between 'a' and 'b'
+        window.OhosTextInput.SetClient(client);
+
+        AccessibilityActionRequest? lastA11yAction = null;
+        window.OhosAccessibility.ActionRequested += req => lastA11yAction = req;
+        window.OhosAccessibility.Update(new AccessibilitySnapshot
+        {
+            Version = 1,
+            RootId = "root",
+            Nodes = new[]
+            {
+                new AccessibilityNodeSnapshot
+                {
+                    Id = "root",
+                    Role = "region",
+                    Bounds = new Rect(0, 0, 600, 1200),
+                    ChildIds = new[] { "btn" },
+                },
+                new AccessibilityNodeSnapshot
+                {
+                    Id = "btn",
+                    ParentId = "root",
+                    Role = "button",
+                    Name = "OK",
+                    Bounds = new Rect(50, 50, 100, 40),
+                    Actions = new[] { AccessibilityActionKind.Invoke },
+                },
+            },
+        });
+
+        OhosNativeHost.Attach(platform);
+        try
+        {
+            delegate* unmanaged[Cdecl]<byte, float, float, long, void> fnMouseHover = &OhosNativeHost.MouseHover;
+            delegate* unmanaged[Cdecl]<int, int, int, byte, byte, long, byte> fnKeyEx = &OhosNativeHost.KeyEx;
+            delegate* unmanaged[Cdecl]<byte> fnImeDeleteForward = &OhosNativeHost.ImeDeleteForward;
+            delegate* unmanaged[Cdecl]<IntPtr, int, int, byte> fnImeComposing = &OhosNativeHost.ImeComposing;
+            delegate* unmanaged[Cdecl]<byte> fnImeFinishComposing = &OhosNativeHost.ImeFinishComposing;
+            delegate* unmanaged[Cdecl]<int, byte> fnImeEditorAction = &OhosNativeHost.ImeEditorAction;
+            delegate* unmanaged[Cdecl]<int, byte> fnImeTextMenuAction = &OhosNativeHost.ImeTextMenuAction;
+            delegate* unmanaged[Cdecl]<byte, double, byte, byte, void> fnConfigChanged = &OhosNativeHost.ConfigChanged;
+            delegate* unmanaged[Cdecl]<int, void> fnDeviceType = &OhosNativeHost.DeviceType;
+            delegate* unmanaged[Cdecl]<int, void> fnWindowState = &OhosNativeHost.WindowStateChanged;
+            delegate* unmanaged[Cdecl]<byte, void> fnWindowActivated = &OhosNativeHost.WindowActivated;
+            delegate* unmanaged[Cdecl]<byte> fnCloseRequested = &OhosNativeHost.CloseRequested;
+            delegate* unmanaged[Cdecl]<IntPtr, int, void> fnActivationUri = &OhosNativeHost.ActivationUri;
+            delegate* unmanaged[Cdecl]<double, double, double, double, void> fnTitleButtonRect = &OhosNativeHost.TitleButtonRect;
+            delegate* unmanaged[Cdecl]<float, float, int> fnA11yHitTest = &OhosNativeHost.AccessibilityHitTest;
+            delegate* unmanaged[Cdecl]<int, int, byte> fnA11yPerformAction = &OhosNativeHost.AccessibilityPerformAction;
+
+            // Mouse hover leave
+            fnMouseHover(0, 100f, 80f, 1_000_000);
+            Assert.Single(events.Pointers);
+            Assert.Equal(RawPointerEventType.Leave, events.Pointers[0].Type);
+            Assert.Equal(new Point(50, 40), events.Pointers[0].Position);
+
+            // KeyEx with CapsLock=1
+            Assert.Equal((byte)1, fnKeyEx((int)OhosKeyAction.Down, OhosInputMapping.KeyCodeA, 0, 1, 0, 2_000_000));
+            Assert.Single(events.Keys);
+            Assert.Equal("A", events.Keys[0].LogicalKey);
+            Assert.Single(events.Texts, "A");
+
+            // IME delete forward, composing, finish composing, editor action, text menu action
+            Assert.Equal((byte)1, fnImeDeleteForward());
+            Assert.Equal("a", client.Text);
+
+            byte[] comp = Encoding.UTF8.GetBytes("hi");
+            fixed (byte* p = comp)
+            {
+                Assert.Equal((byte)1, fnImeComposing((IntPtr)p, comp.Length, 1));
+            }
+            Assert.NotNull(client.Composition);
+            Assert.Equal((byte)1, fnImeFinishComposing());
+            Assert.Null(client.Composition);
+            Assert.Equal("ahi", client.Text);
+
+            Assert.Equal((byte)1, fnImeEditorAction((int)OhosEnterKeyType.Done));
+            Assert.Contains(events.Keys, k => k.Key == PhysicalKey.Enter);
+
+            Assert.Equal((byte)1, fnImeTextMenuAction((int)OhosTextMenuAction.SelectAll));
+            Assert.Equal(new TextInputRange(0, 3), client.Selection);
+            Assert.Equal((byte)1, fnImeTextMenuAction((int)OhosTextMenuAction.Copy));
+            Assert.Equal("ahi", bridge.ClipboardText);
+
+            // Config changed
+            fnConfigChanged(1, 1.5, 1, 1);
+            Assert.True(platform.GetService<IAppearancePreference>()!.PrefersDark);
+            Assert.Equal(1.5, platform.GetService<PlatformSettings>()!.FontScale, precision: 3);
+            Assert.True(platform.GetService<IReducedMotionPreference>()!.PrefersReducedMotion);
+            Assert.True(platform.GetService<PlatformSettings>()!.HighContrast);
+
+            // Device type
+            fnDeviceType((int)OhosDeviceType.TwoInOne);
+            Assert.Equal(OhosDeviceType.TwoInOne, platform.DeviceType);
+            Assert.Equal(PointerCapability.Fine, platform.GetService<PlatformSettings>()!.PrimaryPointerCapability);
+            Assert.Equal(ScrollbarStyle.Classic, window.PreferredScrollbarStyle);
+
+            // Window state & activation
+            fnWindowState((int)WindowState.Maximized);
+            Assert.Equal(WindowState.Maximized, window.WindowState);
+
+            fnWindowActivated(0);
+            Assert.False(window.IsActive);
+            Assert.Single(events.Activations, false);
+
+            // Close interception
+            events.CloseAllowed = false;
+            Assert.Equal((byte)1, fnCloseRequested());
+            events.CloseAllowed = true;
+            Assert.Equal((byte)0, fnCloseRequested());
+
+            // Activation URI
+            byte[] uriBytes = Encoding.UTF8.GetBytes("awaui://open/doc?id=99");
+            fixed (byte* p = uriBytes)
+            {
+                fnActivationUri((IntPtr)p, uriBytes.Length);
+            }
+            Assert.Equal("awaui://open/doc?id=99", platform.GetService<IAppActivationService>()!.InitialActivation?.Uri?.ToString());
+
+            // Title button rect (physical px -> DIPs at scale 2.0)
+            fnTitleButtonRect(1000, 12, 180, 64);
+            Assert.Equal(new Rect(500, 6, 90, 32), window.TitleButtonRect);
+
+            // Accessibility hit test (physical px (160, 140) -> DIP (80, 70) hits "btn") & perform action
+            int hitId = fnA11yHitTest(160f, 140f);
+            Assert.True(hitId > 0);
+            Assert.Equal((byte)1, fnA11yPerformAction(hitId, (int)AccessibilityActionKind.Invoke));
+            Assert.Equal("btn", lastA11yAction?.NodeId);
+            Assert.Equal(AccessibilityActionKind.Invoke, lastA11yAction?.Action);
         }
         finally
         {

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$(RepoRoot)build/Tests.props" />
+  <ItemGroup>
+    <ProjectReference Include="../../src/Media/AwAUI.Media/AwAUI.Media.csproj" />
+    <ProjectReference Include="../../src/Media/AwAUI.Media.Win32/AwAUI.Media.Win32.csproj" />
+    <ProjectReference Include="../../src/Media/AwAUI.Media.MacOS/AwAUI.Media.MacOS.csproj" />
+    <ProjectReference Include="../../src/Media/AwAUI.Media.Linux/AwAUI.Media.Linux.csproj" />
+    <ProjectReference Include="../../src/Media/AwAUI.Media.Desktop/AwAUI.Media.Desktop.csproj" />
+    <ProjectReference Include="../../src/Mobile/AwAUI.HarmonyOS/AwAUI.HarmonyOS.csproj" />
+    <ProjectReference Include="../../src/Media/AwAUI.Media.HarmonyOS/AwAUI.Media.HarmonyOS.csproj" />
+    <ProjectReference Include="../../src/Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Text/AwAUI.Text.csproj" />
+  </ItemGroup>
+</Project>

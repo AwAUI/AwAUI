@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Android 系统 WebView 后端（design/31 §4.4）：net10.0-android，AOT/Trim 安全，零 @JavascriptInterface 反射 -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>24</SupportedOSPlatformVersion>
+    <RootNamespace>AwAUI.WebView.Android</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="../../Mobile/AwAUI.Android/AwAUI.Android.csproj" />
+    <ProjectReference Include="../AwAUI.WebView/AwAUI.WebView.csproj" />
+  </ItemGroup>
+</Project>

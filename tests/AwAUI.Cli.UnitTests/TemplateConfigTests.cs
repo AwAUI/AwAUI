@@ -12,6 +12,7 @@ public class TemplateConfigTests
     {
         new object[] { "awaui-app", "AwAUIApp", "awaui-app" },
         new object[] { "awaui-browser-app", "AwAUIBrowserApp", "awaui-browser-app" },
+        new object[] { "awaui-harmony-app", "AwAUIHarmonyApp", "awaui-harmony-app" },
     };
 
     [Theory]
@@ -28,7 +29,7 @@ public class TemplateConfigTests
         Assert.False(string.IsNullOrWhiteSpace(root.GetProperty("identity").GetString()));
         Assert.False(string.IsNullOrWhiteSpace(root.GetProperty("name").GetString()));
         Assert.Equal(sourceName, root.GetProperty("sourceName").GetString());
-        Assert.Equal(shortName, root.GetProperty("shortName").GetString());
+        Assert.Contains(shortName, ReadShortNames(root));
 
         JsonElement tags = root.GetProperty("tags");
         Assert.Equal(JsonValueKind.Object, tags.ValueKind);
@@ -63,13 +64,32 @@ public class TemplateConfigTests
 
             using JsonDocument document = JsonDocument.Parse(File.ReadAllText(config));
             JsonElement root = document.RootElement;
-            Assert.True(shortNames.Add(root.GetProperty("shortName").GetString()!), "duplicate shortName");
+            foreach (string shortName in ReadShortNames(root))
+                Assert.True(shortNames.Add(shortName), "duplicate shortName: " + shortName);
             Assert.True(identities.Add(root.GetProperty("identity").GetString()!), "duplicate identity");
         }
 
         Assert.True(foundAny, "templates/ 下没有找到模板");
         Assert.Contains("awaui-app", shortNames);
         Assert.Contains("awaui-browser-app", shortNames);
+        Assert.Contains("awaui-harmony-app", shortNames);
+        Assert.Contains("awaui-harmony", shortNames);
+    }
+
+    static List<string> ReadShortNames(JsonElement root)
+    {
+        var result = new List<string>();
+        JsonElement element = root.GetProperty("shortName");
+        if (element.ValueKind == JsonValueKind.String)
+        {
+            result.Add(element.GetString()!);
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement item in element.EnumerateArray())
+                result.Add(item.GetString()!);
+        }
+        return result;
     }
 
     [Fact]

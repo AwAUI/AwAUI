@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 全平台视频与音频可选组件库核心：契约、声明式 <Video>/<Audio>、控制器状态机、无界面 AudioPlayer 与无头后端（design/32，D58） -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Media</RootNamespace>
+    <Description>Optional cross-platform video and audio playback components (&lt;Video&gt;, &lt;Audio&gt;, MediaController, AudioPlayer) for AwAUI.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="../../AwAUI.UI/AwAUI.UI.csproj" />
+  </ItemGroup>
+</Project>

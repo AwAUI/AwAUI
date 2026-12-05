@@ -1,0 +1,518 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using AwAUI.Graphics;
+using AwAUI.HarmonyOS;
+using AwAUI.HarmonyOS.Interop;
+using AwAUI.Platform;
+
+namespace AwAUI.Mobile.UnitTests;
+
+public class HarmonyOsRenderingAndImeTests
+{
+    sealed class TestHostBridge : OhosHostBridge
+    {
+        public int VSyncRequestCount { get; private set; }
+        public string? ClipboardText { get; set; }
+
+        public override void RequestVSync() => VSyncRequestCount++;
+        public override Task<string?> GetClipboardTextAsync() => Task.FromResult(ClipboardText);
+        public override Task<bool> SetClipboardTextAsync(string text)
+        {
+            ClipboardText = text;
+            return Task.FromResult(true);
+        }
+    }
+
+    sealed class RecordingEvents : IWindowEvents
+    {
+        public List<TimeSpan> Frames { get; } = new();
+        public void OnFrame(TimeSpan timestamp) => Frames.Add(timestamp);
+        public void OnResized(Size clientSize, double scale) { }
+        public void OnPointer(in RawPointerEvent e) { }
+        public void OnKey(in RawKeyEvent e) { }
+        public void OnTextInput(string text) { }
+        public void OnFocusChanged(bool focused) { }
+        public bool OnCloseRequested() => true;
+        public void OnClosed() { }
+    }
+
+    sealed class TestTextClient : ITextInputClient
+    {
+        string _text;
+        TextInputRange _selection;
+        TextInputRange? _composition;
+
+        public TestTextClient(string initial = "", TextInputOptions options = default)
+        {
+            _text = initial;
+            Options = options;
+            _selection = TextInputRange.Caret(initial.Length);
+        }
+
+        public string Text => _text;
+        public TextInputOptions Options { get; }
+        public int Length => _text.Length;
+        public TextInputRange Selection { get => _selection; set => _selection = value.Clamp(_text.Length); }
+        public TextInputRange? Composition => _composition;
+
+        public string GetText(TextInputRange range)
+        {
+            var r = range.Clamp(_text.Length);
+            return _text.Substring(r.Start, r.Length);
+        }
+
+        public Rect GetCaretRect() => new(12, 24, 2, 20);
+        public Rect GetTextBounds(TextInputRange range) => new(12, 24, 2, 20);
+
+        public void SetComposition(string text, TextInputRange selection)
+        {
+            var target = (_composition ?? _selection).Clamp(_text.Length);
+            _text = _text.Remove(target.Start, target.Length).Insert(target.Start, text);
+            if (text.Length == 0)
+            {
+                _composition = null;
+                _selection = TextInputRange.Caret(target.Start);
+            }
+            else
+            {
+                _composition = new TextInputRange(target.Start, target.Start + text.Length);
+                var rel = selection.Clamp(text.Length);
+                _selection = new TextInputRange(target.Start + rel.Start, target.Start + rel.End);
+            }
+        }
+
+        public void Commit(string text)
+        {
+            var target = (_composition ?? _selection).Clamp(_text.Length);
+            _text = _text.Remove(target.Start, target.Length).Insert(target.Start, text);
+            _composition = null;
+            _selection = TextInputRange.Caret(target.Start + text.Length);
+        }
+
+        public void ReplaceRange(TextInputRange range, string text)
+        {
+            var r = range.Clamp(_text.Length);
+            _text = _text.Remove(r.Start, r.Length).Insert(r.Start, text);
+            _composition = null;
+            _selection = TextInputRange.Caret(r.Start + text.Length);
+        }
+    }
+
+    // ---------- 1. LTPO Frame Rate Range & DisplaySoloist Fallback ----------
+
+    [Fact]
+    public void FrameRateRange_presets_clamping_and_equality_work_correctly()
+    {
+        // Presets
+        Assert.Equal((30, 60, 30), (OhosFrameRateRange.Idle.Min, OhosFrameRateRange.Idle.Max, OhosFrameRateRange.Idle.Expected));
+        Assert.Equal((60, 60, 60), (OhosFrameRateRange.Standard.Min, OhosFrameRateRange.Standard.Max, OhosFrameRateRange.Standard.Expected));
+        Assert.Equal((30, 120, 90), (OhosFrameRateRange.Adaptive.Min, OhosFrameRateRange.Adaptive.Max, OhosFrameRateRange.Adaptive.Expected));
+        Assert.Equal((60, 120, 120), (OhosFrameRateRange.HighRefresh.Min, OhosFrameRateRange.HighRefresh.Max, OhosFrameRateRange.HighRefresh.Expected));
+
+        // Clamping to [0, 120] and enforcing Min <= Expected <= Max
+        var outOfBounds = new OhosFrameRateRange(-30, 240, 180);
+        Assert.Equal(0, outOfBounds.Min);
+        Assert.Equal(120, outOfBounds.Max);
+        Assert.Equal(120, outOfBounds.Expected);
+
+        var inverted = new OhosFrameRateRange(100, 40, 80);
+        Assert.Equal(40, inverted.Min);
+        Assert.Equal(100, inverted.Max);
+        Assert.Equal(80, inverted.Expected);
+
+        var expectedBelowMin = new OhosFrameRateRange(60, 120, 15);
+        Assert.Equal(60, expectedBelowMin.Min);
+        Assert.Equal(120, expectedBelowMin.Max);
+        Assert.Equal(60, expectedBelowMin.Expected);
+
+        var expectedAboveMax = new OhosFrameRateRange(30, 60, 90);
+        Assert.Equal(30, expectedAboveMax.Min);
+        Assert.Equal(60, expectedAboveMax.Max);
+        Assert.Equal(60, expectedAboveMax.Expected);
+
+        // Equality & operators
+        Assert.True(OhosFrameRateRange.HighRefresh == new OhosFrameRateRange(60, 120, 120));
+        Assert.True(OhosFrameRateRange.Idle != OhosFrameRateRange.Standard);
+        Assert.Equal(OhosFrameRateRange.Adaptive.GetHashCode(), new OhosFrameRateRange(30, 120, 90).GetHashCode());
+        Assert.Contains("120", OhosFrameRateRange.HighRefresh.ToString());
+    }
+
+    [Fact]
+    public unsafe void Window_frame_rate_range_and_c_abi_export_update_and_fallback_cleanly()
+    {
+        // On desktop macOS/Linux/Windows, libnative_display_soloist.so is absent and must not throw.
+        Assert.False(OhosDisplaySoloistNative.IsAvailable);
+
+        var bridge = new TestHostBridge();
+        using var platform = new OhosPlatform(bridge);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions());
+        var events = new RecordingEvents();
+        window.Events = events;
+
+        // Default is Adaptive (30..120, expected 90)
+        Assert.Equal(OhosFrameRateRange.Adaptive, window.ExpectedFrameRateRange);
+
+        // Direct API update
+        window.SetExpectedFrameRateRange(OhosFrameRateRange.HighRefresh);
+        Assert.Equal(OhosFrameRateRange.HighRefresh, window.ExpectedFrameRateRange);
+
+        // Frame clock safely falls back to HostBridge.RequestVSync when DisplaySoloist & NativeVSync are unavailable
+        window.RequestFrame();
+        Assert.Equal(1, bridge.VSyncRequestCount);
+        window.NotifyVSync(8_333_300);
+        Assert.Single(events.Frames);
+
+        // C ABI export awaui_ohos_frame_rate_range updates window state with clamping
+        OhosNativeHost.Attach(platform);
+        try
+        {
+            delegate* unmanaged[Cdecl]<int, int, int, void> fnSetRange = &OhosInputMethodExports.FrameRateRange;
+            fnSetRange(30, 60, 30);
+            Assert.Equal(OhosFrameRateRange.Idle, window.ExpectedFrameRateRange);
+
+            fnSetRange(10, 200, 150);
+            Assert.Equal(new OhosFrameRateRange(10, 120, 120), window.ExpectedFrameRateRange);
+        }
+        finally
+        {
+            OhosNativeHost.Detach(platform);
+        }
+    }
+
+    // ---------- 2. OhosSurface Shadow-Buffer Preservation ----------
+
+    [Fact]
+    public unsafe void Surface_preserves_shadow_buffer_pixels_across_partial_frames_and_resets_on_resize()
+    {
+        var bridge = new TestHostBridge();
+        using var platform = new OhosPlatform(bridge, initialPixelWidth: 16, initialPixelHeight: 16, initialDensity: 1.0);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions { Size = new Size(16, 16) });
+        var fbSurface = window.Surface.GetFeature<IFramebufferSurface>()!;
+        var ohosSurface = window.OhosSurfaceInternal;
+
+        // Attach a non-zero fake native window handle too (in unit tests libnative_window.so is unavailable,
+        // so Unlock must cleanly preserve _shadowPixels without attempting native P/Invoke).
+        window.NotifySurfaceCreated(new IntPtr(0xCAFEBABE), 16, 16, 1.0);
+
+        // Frame 1: draw sentinel BGRA pixel (0x11, 0x22, 0x33, 0xFF) into Region A = (2, 2)
+        using (var fb1 = fbSurface.Lock())
+        {
+            Assert.Equal(new PixelSize(16, 16), fb1.Size);
+            Assert.Equal(16 * 4, fb1.RowBytes);
+            Assert.Equal(PixelFormat.Bgra8888, fb1.Format);
+
+            byte* ptr = (byte*)fb1.Address;
+            int offsetA = 2 * fb1.RowBytes + 2 * 4;
+            ptr[offsetA + 0] = 0x11;
+            ptr[offsetA + 1] = 0x22;
+            ptr[offsetA + 2] = 0x33;
+            ptr[offsetA + 3] = 0xFF;
+        }
+
+        // Frame 2: partial rasterization — draw sentinel BGRA pixel (0xAA, 0xBB, 0xCC, 0xEE) ONLY into Region B = (12, 10)
+        using (var fb2 = fbSurface.Lock())
+        {
+            byte* ptr = (byte*)fb2.Address;
+            int offsetB = 10 * fb2.RowBytes + 12 * 4;
+            ptr[offsetB + 0] = 0xAA;
+            ptr[offsetB + 1] = 0xBB;
+            ptr[offsetB + 2] = 0xCC;
+            ptr[offsetB + 3] = 0xEE;
+        }
+
+        // Frame 3: verify BOTH Region A and Region B pixels are preserved, while untouched Region C = (0, 0) stays 0
+        using (var fb3 = fbSurface.Lock())
+        {
+            byte* ptr = (byte*)fb3.Address;
+            int offsetA = 2 * fb3.RowBytes + 2 * 4;
+            int offsetB = 10 * fb3.RowBytes + 12 * 4;
+            int offsetC = 0;
+
+            Assert.Equal((byte)0x11, ptr[offsetA + 0]);
+            Assert.Equal((byte)0x22, ptr[offsetA + 1]);
+            Assert.Equal((byte)0x33, ptr[offsetA + 2]);
+            Assert.Equal((byte)0xFF, ptr[offsetA + 3]);
+
+            Assert.Equal((byte)0xAA, ptr[offsetB + 0]);
+            Assert.Equal((byte)0xBB, ptr[offsetB + 1]);
+            Assert.Equal((byte)0xCC, ptr[offsetB + 2]);
+            Assert.Equal((byte)0xEE, ptr[offsetB + 3]);
+
+            Assert.Equal((byte)0x00, ptr[offsetC + 0]);
+            Assert.Equal((byte)0x00, ptr[offsetC + 3]);
+        }
+
+        // SnapshotShadowPixels reflects exact preserved state
+        byte[]? snapshot = ohosSurface.SnapshotShadowPixels();
+        Assert.NotNull(snapshot);
+        Assert.Equal(16 * 16 * 4, snapshot!.Length);
+        Assert.Equal((byte)0x11, snapshot[2 * 64 + 8]);
+        Assert.Equal((byte)0xAA, snapshot[10 * 64 + 48]);
+
+        // Resize to same dimensions preserves buffer
+        window.NotifySurfaceChanged(16, 16, 1.0);
+        byte[]? sameDimSnapshot = ohosSurface.SnapshotShadowPixels();
+        Assert.NotNull(sameDimSnapshot);
+        Assert.Equal((byte)0x11, sameDimSnapshot![2 * 64 + 8]);
+
+        // Resize to larger dimensions allocates a clean zeroed buffer of the new dimensions
+        window.NotifySurfaceChanged(24, 10, 1.0);
+        using (var fbResized = fbSurface.Lock())
+        {
+            Assert.Equal(new PixelSize(24, 10), fbResized.Size);
+            Assert.Equal(24 * 4, fbResized.RowBytes);
+        }
+        byte[]? resizedSnapshot = ohosSurface.SnapshotShadowPixels();
+        Assert.NotNull(resizedSnapshot);
+        Assert.Equal(24 * 10 * 4, resizedSnapshot!.Length);
+        Assert.All(resizedSnapshot, b => Assert.Equal((byte)0, b));
+
+        // Resize to smaller dimensions also allocates a clean exact-sized buffer
+        window.NotifySurfaceChanged(8, 8, 1.0);
+        using (var fbSmaller = fbSurface.Lock())
+        {
+            Assert.Equal(new PixelSize(8, 8), fbSmaller.Size);
+            Assert.Equal(8 * 4, fbSmaller.RowBytes);
+        }
+        byte[]? smallerSnapshot = ohosSurface.SnapshotShadowPixels();
+        Assert.NotNull(smallerSnapshot);
+        Assert.Equal(8 * 8 * 4, smallerSnapshot!.Length);
+        Assert.All(smallerSnapshot, b => Assert.Equal((byte)0, b));
+    }
+
+    // ---------- 3. OhosTextInput Enterprise IME Queries, Navigation & Actions ----------
+
+    [Fact]
+    public void TextInput_cursor_queries_navigation_selection_and_extend_actions_work()
+    {
+        var bridge = new TestHostBridge();
+        using var platform = new OhosPlatform(bridge);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions());
+        var ime = window.OhosTextInput;
+
+        // No active client
+        Assert.Equal(string.Empty, ime.GetLeftTextOfCursor(10));
+        Assert.Equal(string.Empty, ime.GetRightTextOfCursor(10));
+        Assert.Equal(-1, ime.GetTextIndexAtCursor());
+        Assert.False(ime.MoveCursor(3));
+        Assert.False(ime.HandleSetSelection(0, 1));
+        Assert.False(ime.HandleExtendAction(0));
+
+        // Multiline document with ASCII, CJK, and multi-codepoint emoji
+        var client = new TestTextClient("Hello世界\nLine2👨‍👩‍👧End\nLast");
+        ime.SetClient(client);
+
+        // Place caret between "Hello" and "世界" (index 5)
+        Assert.True(ime.HandleSetSelection(5, 5));
+        Assert.Equal(5, ime.GetTextIndexAtCursor());
+        Assert.Equal("Hello", ime.GetLeftTextOfCursor(10));
+        Assert.Equal("llo", ime.GetLeftTextOfCursor(3));
+        Assert.Equal(string.Empty, ime.GetLeftTextOfCursor(0));
+        Assert.Equal("世界\nLi", ime.GetRightTextOfCursor(5));
+        Assert.Equal(string.Empty, ime.GetRightTextOfCursor(-2));
+
+        // Selection [2, 5) ("llo") -> Left text is before Start ("He"), Right text is after End ("世界"), cursor index is End (5)
+        Assert.True(ime.HandleSetSelection(5, 2)); // reversed bounds normalized to [2, 5)
+        Assert.Equal(new TextInputRange(2, 5), client.Selection);
+        Assert.Equal("He", ime.GetLeftTextOfCursor(10));
+        Assert.Equal("世界", ime.GetRightTextOfCursor(2));
+        Assert.Equal(5, ime.GetTextIndexAtCursor());
+
+        // MoveCursor Left (3) from selection collapses to selection start (2)
+        Assert.True(ime.MoveCursor(3));
+        Assert.Equal(TextInputRange.Caret(2), client.Selection);
+
+        // MoveCursor Right (4) moves by one grapheme
+        Assert.True(ime.MoveCursor(4));
+        Assert.Equal(TextInputRange.Caret(3), client.Selection);
+
+        // MoveCursor Right/Left skips full emoji grapheme cluster ("👨‍👩‍👧")
+        int emojiStart = client.Text.IndexOf("👨‍👩‍👧", StringComparison.Ordinal);
+        int emojiEnd = emojiStart + "👨‍👩‍👧".Length;
+        Assert.True(ime.HandleSetSelection(emojiStart, emojiStart));
+        Assert.True(ime.MoveCursor(4)); // Right across whole emoji
+        Assert.Equal(TextInputRange.Caret(emojiEnd), client.Selection);
+        Assert.True(ime.MoveCursor(3)); // Left across whole emoji
+        Assert.Equal(TextInputRange.Caret(emojiStart), client.Selection);
+
+        // MoveCursor Down (2) & Up (1) across lines
+        // Line 1: "Hello世界" (indices 0..6, '\n' at 7)
+        // Line 2: "Line2👨‍👩‍👧End" (starts at 8)
+        // Line 3: "Last"
+        Assert.True(ime.HandleSetSelection(2, 2)); // "He|llo世界" (col 2)
+        Assert.True(ime.MoveCursor(2)); // Down -> line 2 col 2 ("Li|ne2...")
+        Assert.Equal(TextInputRange.Caret(10), client.Selection);
+        Assert.True(ime.MoveCursor(2)); // Down -> line 3 col 2 ("La|st")
+        int line3Start = client.Text.LastIndexOf('\n') + 1;
+        Assert.Equal(TextInputRange.Caret(line3Start + 2), client.Selection);
+        Assert.True(ime.MoveCursor(2)); // Down on last line -> end of doc (line 3 col 4)
+        Assert.Equal(TextInputRange.Caret(client.Length), client.Selection);
+        Assert.True(ime.MoveCursor(1)); // Up -> line 2 col 4 ("Line|2...")
+        Assert.Equal(TextInputRange.Caret(8 + 4), client.Selection);
+        // Move Down from end of longer line 2 (col 16) -> clamped to end of shorter line 3 ("Last|")
+        Assert.True(ime.HandleSetSelection(line3Start - 1, line3Start - 1));
+        Assert.True(ime.MoveCursor(2));
+        Assert.Equal(TextInputRange.Caret(client.Length), client.Selection);
+        Assert.True(ime.HandleSetSelection(1, 1));
+        Assert.True(ime.MoveCursor(1)); // Up on first line -> 0
+        Assert.Equal(TextInputRange.Caret(0), client.Selection);
+
+        // Invalid directions return false
+        Assert.False(ime.MoveCursor(0));
+        Assert.False(ime.MoveCursor(5));
+        Assert.False(ime.MoveCursor(-1));
+
+        // Extend actions (OpenHarmony InputMethod_ExtendAction: 0=SelectAll, 3=Cut, 4=Copy, 5=Paste)
+        var editClient = new TestTextClient("AlphaBeta");
+        ime.SetClient(editClient);
+
+        Assert.True(ime.HandleExtendAction(0)); // SelectAll
+        Assert.Equal(new TextInputRange(0, editClient.Length), editClient.Selection);
+
+        Assert.True(ime.HandleExtendAction(4)); // Copy
+        Assert.Equal("AlphaBeta", bridge.ClipboardText);
+
+        Assert.True(ime.HandleSetSelection(0, 5)); // select "Alpha"
+        Assert.True(ime.HandleExtendAction(3)); // Cut
+        Assert.Equal("Alpha", bridge.ClipboardText);
+        Assert.Equal("Beta", editClient.Text);
+
+        Assert.True(ime.HandleSetSelection(4, 4)); // caret at end of "Beta"
+        Assert.True(ime.HandleExtendAction(5)); // Paste
+        Assert.Equal("BetaAlpha", editClient.Text);
+
+        // Unsupported extend action codes return false
+        Assert.False(ime.HandleExtendAction(1));
+        Assert.False(ime.HandleExtendAction(2));
+        Assert.False(ime.HandleExtendAction(99));
+
+        // ReadOnly & Password guards still apply via HandleExtendAction
+        var roClient = new TestTextClient("SecretReadOnly", new TextInputOptions { IsReadOnly = true });
+        ime.SetClient(roClient);
+        Assert.True(ime.HandleExtendAction(0));  // SelectAll allowed
+        Assert.True(ime.HandleExtendAction(4));  // Copy allowed
+        Assert.Equal("SecretReadOnly", bridge.ClipboardText);
+        Assert.False(ime.HandleExtendAction(3)); // Cut blocked
+        Assert.False(ime.HandleExtendAction(5)); // Paste blocked
+
+        var pwClient = new TestTextClient("hunter2", new TextInputOptions(TextInputContentType.Password));
+        ime.SetClient(pwClient);
+        Assert.True(ime.HandleExtendAction(0));  // SelectAll allowed
+        Assert.False(ime.HandleExtendAction(4)); // Copy blocked
+        Assert.False(ime.HandleExtendAction(3)); // Cut blocked
+    }
+
+    // ---------- 4. NativeAOT C ABI Exports (awaui_ohos_ime_*) ----------
+
+    [Fact]
+    public unsafe void Ime_c_abi_exports_handle_cjk_utf8_truncation_navigation_selection_and_extend_actions()
+    {
+        var bridge = new TestHostBridge();
+        using var platform = new OhosPlatform(bridge);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions());
+
+        delegate* unmanaged[Cdecl]<int, byte*, int, int> fnGetLeft = &OhosInputMethodExports.ImeGetLeftText;
+        delegate* unmanaged[Cdecl]<int, byte*, int, int> fnGetRight = &OhosInputMethodExports.ImeGetRightText;
+        delegate* unmanaged[Cdecl]<int> fnGetCursor = &OhosInputMethodExports.ImeGetCursorIndex;
+        delegate* unmanaged[Cdecl]<int, byte> fnMoveCursor = &OhosInputMethodExports.ImeMoveCursor;
+        delegate* unmanaged[Cdecl]<int, int, byte> fnSetSelection = &OhosInputMethodExports.ImeSetSelection;
+        delegate* unmanaged[Cdecl]<int, byte> fnExtendAction = &OhosInputMethodExports.ImeExtendAction;
+
+        byte* buf = stackalloc byte[64];
+
+        // Detached platform -> -1 / 0
+        Assert.Equal(-1, fnGetLeft(10, buf, 64));
+        Assert.Equal(-1, fnGetRight(10, buf, 64));
+        Assert.Equal(-1, fnGetCursor());
+        Assert.Equal((byte)0, fnMoveCursor(3));
+        Assert.Equal((byte)0, fnSetSelection(0, 1));
+        Assert.Equal((byte)0, fnExtendAction(0));
+
+        OhosNativeHost.Attach(platform);
+        try
+        {
+            // Attached platform, but no active text client -> -1 / 0
+            Assert.Equal(-1, fnGetLeft(10, buf, 64));
+            Assert.Equal(-1, fnGetRight(10, buf, 64));
+            Assert.Equal(-1, fnGetCursor());
+
+            var client = new TestTextClient("你好世界😀👍鸿蒙");
+            window.OhosTextInput.SetClient(client);
+
+            // Set caret after "你好世界" (index 4)
+            Assert.Equal((byte)1, fnSetSelection(4, 4));
+            Assert.Equal(4, fnGetCursor());
+
+            // Full UTF-8 read of left text ("你好世界" = 4 * 3 = 12 bytes)
+            int leftBytes = fnGetLeft(10, buf, 64);
+            Assert.Equal(12, leftBytes);
+            Assert.Equal("你好世界", Encoding.UTF8.GetString(buf, leftBytes));
+            Assert.Equal((byte)0, buf[leftBytes]); // null-terminated when room remains
+
+            // Safe multi-byte CJK truncation:
+            // capacity = 5 bytes splits 2nd CJK char -> must back off cleanly to 3 bytes ("你")
+            int trunc5 = fnGetLeft(10, buf, 5);
+            Assert.Equal(3, trunc5);
+            Assert.Equal("你", Encoding.UTF8.GetString(buf, trunc5));
+
+            // capacity = 4 bytes -> 3 bytes ("你")
+            int trunc4 = fnGetLeft(10, buf, 4);
+            Assert.Equal(3, trunc4);
+            Assert.Equal("你", Encoding.UTF8.GetString(buf, trunc4));
+
+            // capacity = 2 bytes -> 0 bytes (cannot fit even one 3-byte CJK char)
+            int trunc2 = fnGetLeft(10, buf, 2);
+            Assert.Equal(0, trunc2);
+
+            // capacity = 7 bytes -> 6 bytes ("你好")
+            int trunc7 = fnGetLeft(10, buf, 7);
+            Assert.Equal(6, trunc7);
+            Assert.Equal("你好", Encoding.UTF8.GetString(buf, trunc7));
+
+            // Full UTF-8 read of right text ("😀👍鸿蒙" = 4 + 4 + 3 + 3 = 14 bytes)
+            int rightBytes = fnGetRight(10, buf, 64);
+            Assert.Equal(14, rightBytes);
+            Assert.Equal("😀👍鸿蒙", Encoding.UTF8.GetString(buf, rightBytes));
+
+            // Safe 4-byte emoji truncation:
+            // capacity = 3 bytes -> 0 bytes; capacity = 5 bytes -> 4 bytes ("😀"); capacity = 10 bytes -> 8 bytes ("😀👍")
+            Assert.Equal(0, fnGetRight(10, buf, 3));
+            int emoji5 = fnGetRight(10, buf, 5);
+            Assert.Equal(4, emoji5);
+            Assert.Equal("😀", Encoding.UTF8.GetString(buf, emoji5));
+            int emoji10 = fnGetRight(10, buf, 10);
+            Assert.Equal(8, emoji10);
+            Assert.Equal("😀👍", Encoding.UTF8.GetString(buf, emoji10));
+
+            // MoveCursor Right (4) skips "😀" (2 UTF-16 code units -> index 6)
+            Assert.Equal((byte)1, fnMoveCursor(4));
+            Assert.Equal(6, fnGetCursor());
+
+            // MoveCursor Left (3) back to index 4
+            Assert.Equal((byte)1, fnMoveCursor(3));
+            Assert.Equal(4, fnGetCursor());
+
+            // Extend actions via C ABI: SelectAll (0), Copy (4), Cut (3), Paste (5)
+            Assert.Equal((byte)1, fnExtendAction(0));
+            Assert.Equal(new TextInputRange(0, client.Length), client.Selection);
+
+            Assert.Equal((byte)1, fnExtendAction(4));
+            Assert.Equal("你好世界😀👍鸿蒙", bridge.ClipboardText);
+
+            Assert.Equal((byte)1, fnSetSelection(0, 2)); // "你好"
+            Assert.Equal((byte)1, fnExtendAction(3)); // Cut "你好"
+            Assert.Equal("你好", bridge.ClipboardText);
+            Assert.Equal("世界😀👍鸿蒙", client.Text);
+
+            Assert.Equal((byte)1, fnSetSelection(client.Length, client.Length));
+            Assert.Equal((byte)1, fnExtendAction(5)); // Paste "你好" at end
+            Assert.Equal("世界😀👍鸿蒙你好", client.Text);
+
+            Assert.Equal((byte)0, fnExtendAction(99));
+        }
+        finally
+        {
+            OhosNativeHost.Detach(platform);
+        }
+    }
+}

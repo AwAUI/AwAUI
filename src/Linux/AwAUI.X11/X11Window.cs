@@ -32,6 +32,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     readonly bool _ownsVisual;
     readonly X11DragDropTarget _dragDropTarget;
     X11DragSource? _dragSource;
+    X11NativeViewHostManager? _nativeViewHost;
     IntPtr _ic;
     IntPtr _icCallbacks;
     bool _onTheSpot;
@@ -210,8 +211,18 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     public override T? GetFeature<T>() where T : class
     {
         if (typeof(T) == typeof(DragSource)) return (T)(object)(_dragSource ??= new X11DragSource(this));
+        if (typeof(T) == typeof(NativeViewHostManager)) return (T)(object)(_nativeViewHost ??= new X11NativeViewHostManager(this));
         return base.GetFeature<T>() ?? _platform.AppearancePreference as T ?? _platform.ReducedMotionPreference as T;
     }
+
+    /// <summary>顶层 X11 Window ID（原生子视图嵌入宿主使用）。</summary>
+    public ulong WindowHandle => _window;
+
+    /// <summary>X11 Display 句柄（原生子视图嵌入宿主使用）。</summary>
+    public IntPtr DisplayHandle => _display;
+
+    /// <summary>所属 <see cref="X11Platform"/> 实例（供外部事件泵注册使用）。</summary>
+    public X11Platform HostPlatform => _platform;
 
     internal X11Platform Platform => _platform;
 
@@ -1223,6 +1234,8 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     void Destroy()
     {
         if (_closed) return;
+        // 先于 _closed = true 与 XDestroyWindow 摘除原生子视图，防止连带销毁 GTK3 reparent 的 XID 引发 BadWindow
+        _nativeViewHost?.DisposeAll();
         _closed = true;
         Events?.OnClosed();
         _dragSource?.Dispose();

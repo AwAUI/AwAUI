@@ -308,6 +308,74 @@ public static class OhosInputMapping
         };
     }
 
+    /// <summary>
+    /// 将 OpenHarmony 实体键码与修饰键/大写锁定状态映射为可打印字符（US 布局）。
+    /// 当按下 Ctrl / Alt / Meta（且非 AltGraph）组合键或为非打印功能键时返回 null。
+    /// </summary>
+    public static string? TryMapKeyToText(int ohosKeyCode, OhosKeyModifierFlags modifiers, bool capsLock = false)
+    {
+        bool hasCommandModifier = (modifiers & (OhosKeyModifierFlags.Ctrl | OhosKeyModifierFlags.Alt | OhosKeyModifierFlags.Meta)) != 0
+            && (modifiers & OhosKeyModifierFlags.AltGraph) == 0;
+        if (hasCommandModifier)
+            return null;
+
+        bool shift = (modifiers & OhosKeyModifierFlags.Shift) != 0;
+
+        if (ohosKeyCode is >= KeyCodeA and <= KeyCodeZ)
+        {
+            bool upper = shift ^ capsLock;
+            char ch = (char)((upper ? 'A' : 'a') + (ohosKeyCode - KeyCodeA));
+            return ch.ToString();
+        }
+
+        if (ohosKeyCode is >= KeyCode0 and <= KeyCode9)
+        {
+            int digit = ohosKeyCode - KeyCode0;
+            if (!shift)
+                return ((char)('0' + digit)).ToString();
+
+            return digit switch
+            {
+                0 => ")",
+                1 => "!",
+                2 => "@",
+                3 => "#",
+                4 => "$",
+                5 => "%",
+                6 => "^",
+                7 => "&",
+                8 => "*",
+                9 => "(",
+                _ => null,
+            };
+        }
+
+        if (ohosKeyCode is >= KeyCodeNumpad0 and <= KeyCodeNumpad9)
+            return ((char)('0' + (ohosKeyCode - KeyCodeNumpad0))).ToString();
+
+        return ohosKeyCode switch
+        {
+            KeyCodeSpace => " ",
+            KeyCodeGrave => shift ? "~" : "`",
+            KeyCodeMinus => shift ? "_" : "-",
+            KeyCodeEquals => shift ? "+" : "=",
+            KeyCodeLeftBracket => shift ? "{" : "[",
+            KeyCodeRightBracket => shift ? "}" : "]",
+            KeyCodeBackslash => shift ? "|" : "\\",
+            KeyCodeSemicolon => shift ? ":" : ";",
+            KeyCodeApostrophe => shift ? "\"" : "'",
+            KeyCodeComma => shift ? "<" : ",",
+            KeyCodePeriod => shift ? ">" : ".",
+            KeyCodeSlash => shift ? "?" : "/",
+            KeyCodeNumpadDivide => "/",
+            KeyCodeNumpadMultiply => "*",
+            KeyCodeNumpadSubtract => "-",
+            KeyCodeNumpadAdd => "+",
+            KeyCodeNumpadDot => ".",
+            _ => null,
+        };
+    }
+
     public static bool ShouldNotifyMemoryPressure(OhosMemoryLevel level) =>
         level is OhosMemoryLevel.Moderate or OhosMemoryLevel.Low or OhosMemoryLevel.Critical;
 

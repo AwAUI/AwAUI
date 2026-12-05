@@ -79,6 +79,8 @@ public static class CliApplication
             case "dev":
             case "watch":
                 return RunDev(commandArgs, output, error);
+            case "harmony":
+                return new HarmonyCommand().Execute(commandArgs, output, error);
             default:
                 error.WriteLine("awaui: 未知命令 '" + args[0] + "'。");
                 error.Write(HelpText);
@@ -743,6 +745,7 @@ public static class CliApplication
         "  format    格式化 .awaui（--check 只检查）\n" +
         "  check     检查 .awaui 的诊断\n" +
         "  new       从模板创建新项目\n" +
+        "  harmony   HarmonyOS NEXT 脚手架、HAP 签名、NativeAOT 构建与环境诊断\n" +
         "\n" +
         "全局选项:\n" +
         "  -h, --help       显示帮助\n" +

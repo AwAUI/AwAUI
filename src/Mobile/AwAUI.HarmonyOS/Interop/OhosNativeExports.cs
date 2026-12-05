@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using AwAUI.Platform;
 
 namespace AwAUI.HarmonyOS.Interop;
@@ -169,4 +170,243 @@ public static class OhosNativeHost
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_delete_backward", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static byte ImeDeleteBackward() =>
         (CurrentPlatform?.CurrentWindow?.OhosTextInput.DeleteBackward() ?? false) ? (byte)1 : (byte)0;
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_mouse_hover", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void MouseHover(byte isHover, float physicalX, float physicalY, long timestampNanoseconds) =>
+        CurrentPlatform?.CurrentWindow?.NotifyMouseHover(isHover != 0, physicalX, physicalY, timestampNanoseconds);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_key_ex", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte KeyEx(
+        int action,
+        int keyCode,
+        int modifiers,
+        byte capsLock,
+        byte isRepeat,
+        long timestampNanoseconds) =>
+        (CurrentPlatform?.CurrentWindow?.NotifyKey(
+            (OhosKeyAction)action,
+            keyCode,
+            (OhosKeyModifierFlags)modifiers,
+            isRepeat != 0,
+            timestampNanoseconds,
+            logicalKey: null,
+            capsLock: capsLock != 0) ?? false) ? (byte)1 : (byte)0;
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_delete_forward", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte ImeDeleteForward() =>
+        (CurrentPlatform?.CurrentWindow?.OhosTextInput.DeleteForward() ?? false) ? (byte)1 : (byte)0;
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_finish_composing", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte ImeFinishComposing() =>
+        (CurrentPlatform?.CurrentWindow?.OhosTextInput.FinishComposingText() ?? false) ? (byte)1 : (byte)0;
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_editor_action", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte ImeEditorAction(int action) =>
+        (CurrentPlatform?.CurrentWindow?.OhosTextInput.PerformEditorAction((OhosEnterKeyType)action) ?? false) ? (byte)1 : (byte)0;
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_text_menu_action", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte ImeTextMenuAction(int action)
+    {
+        var ime = CurrentPlatform?.CurrentWindow?.OhosTextInput;
+        if (ime is null) return 0;
+        var menuAction = (OhosTextMenuAction)action;
+        if (menuAction is < OhosTextMenuAction.Cut or > OhosTextMenuAction.SelectAll)
+            return 0;
+
+        Task<bool> task = ime.PerformContextMenuActionAsync(menuAction);
+        if (task.IsCompletedSuccessfully)
+            return task.Result ? (byte)1 : (byte)0;
+        if (task.IsFaulted || task.IsCanceled)
+            return 0;
+
+        _ = task.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+        return 1;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_config_changed", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void ConfigChanged(byte prefersDark, double fontScale, byte prefersReducedMotion, byte highContrast)
+    {
+        double? normalizedFontScale = fontScale > 0 && !double.IsNaN(fontScale) && !double.IsInfinity(fontScale)
+            ? fontScale
+            : null;
+        CurrentPlatform?.NotifyConfigurationChanged(
+            prefersDark: prefersDark != 0,
+            fontScale: normalizedFontScale,
+            prefersReducedMotion: prefersReducedMotion != 0,
+            highContrast: highContrast != 0);
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_device_type", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void DeviceType(int deviceType) =>
+        CurrentPlatform?.NotifyDeviceTypeChanged((OhosDeviceType)deviceType);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_window_state", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void WindowStateChanged(int state) =>
+        CurrentPlatform?.CurrentWindow?.NotifyWindowStateChanged((WindowState)state);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_window_activated", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void WindowActivated(byte activated) =>
+        CurrentPlatform?.CurrentWindow?.NotifyActivated(activated != 0);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_close_requested", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte CloseRequested() =>
+        (CurrentPlatform?.CurrentWindow?.NotifyCloseRequested() ?? false) ? (byte)1 : (byte)0;
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_activation_uri", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void ActivationUri(IntPtr utf8Ptr, int byteLength)
+    {
+        var platform = CurrentPlatform;
+        if (platform is null || utf8Ptr == IntPtr.Zero || byteLength <= 0) return;
+        string uri = Marshal.PtrToStringUTF8(utf8Ptr, byteLength);
+        platform.NotifyWantUri(uri);
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_title_button_rect", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void TitleButtonRect(double leftPx, double topPx, double widthPx, double heightPx) =>
+        CurrentPlatform?.CurrentWindow?.NotifyTitleButtonRectChanged(leftPx, topPx, widthPx, heightPx);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_accessibility_hit_test", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static int AccessibilityHitTest(float physicalX, float physicalY)
+    {
+        var window = CurrentPlatform?.CurrentWindow;
+        if (window is null) return -1;
+        var a11y = window.OhosAccessibility;
+        if (a11y.Snapshot is null && a11y.SnapshotFactory is null) return -1;
+        var pos = OhosInputMapping.PixelsToDip(physicalX, physicalY, window.RenderScale);
+        long elementId = a11y.HitTestElementId(pos.X, pos.Y);
+        return elementId >= 0 && elementId <= int.MaxValue ? (int)elementId : -1;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_accessibility_perform_action", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte AccessibilityPerformAction(int nodeId, int action)
+    {
+        var window = CurrentPlatform?.CurrentWindow;
+        if (window is null || nodeId < 0) return 0;
+        var actionKind = (AccessibilityActionKind)action;
+        if (actionKind is < AccessibilityActionKind.Invoke or > AccessibilityActionKind.Collapse)
+            return 0;
+        return window.OhosAccessibility.PerformAction(nodeId, actionKind) ? (byte)1 : (byte)0;
+    }
+
+    // ---- Multi-Window (SubWindow + Multi-XComponent) per-window routing exports ----
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_win_surface_created", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void WinSurfaceCreated(int windowId, IntPtr ohNativeWindow, int pixelWidth, int pixelHeight, double density) =>
+        CurrentPlatform?.FindWindow(windowId)?.NotifySurfaceCreated(ohNativeWindow, pixelWidth, pixelHeight, density);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_win_surface_changed", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void WinSurfaceChanged(int windowId, int pixelWidth, int pixelHeight, double density) =>
+        CurrentPlatform?.FindWindow(windowId)?.NotifySurfaceChanged(pixelWidth, pixelHeight, density);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_win_surface_destroyed", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void WinSurfaceDestroyed(int windowId) =>
+        CurrentPlatform?.FindWindow(windowId)?.NotifySurfaceDestroyed();
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_win_vsync", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void WinVSync(int windowId, long timestampNanoseconds) =>
+        CurrentPlatform?.FindWindow(windowId)?.NotifyVSync(timestampNanoseconds);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_win_touch", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void WinTouch(
+        int windowId,
+        int type,
+        int tool,
+        long pointerId,
+        float physicalX,
+        float physicalY,
+        float pressure,
+        long timestampNanoseconds,
+        byte isPredicted) =>
+        CurrentPlatform?.FindWindow(windowId)?.NotifyTouch(
+            (OhosTouchEventType)type,
+            (OhosTouchSourceTool)tool,
+            pointerId,
+            physicalX,
+            physicalY,
+            pressure,
+            timestampNanoseconds,
+            isPredicted != 0);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_win_mouse", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void WinMouse(
+        int windowId,
+        int action,
+        int changedButton,
+        int pressedButtons,
+        float physicalX,
+        float physicalY,
+        int modifiers,
+        long timestampNanoseconds) =>
+        CurrentPlatform?.FindWindow(windowId)?.NotifyMouse(
+            (OhosMouseEventAction)action,
+            (OhosMouseEventButton)changedButton,
+            (OhosMouseEventButton)pressedButtons,
+            physicalX,
+            physicalY,
+            (OhosKeyModifierFlags)modifiers,
+            timestampNanoseconds);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_win_mouse_hover", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void WinMouseHover(
+        int windowId,
+        byte isHover,
+        float physicalX,
+        float physicalY,
+        long timestampNanoseconds) =>
+        CurrentPlatform?.FindWindow(windowId)?.NotifyMouseHover(isHover != 0, physicalX, physicalY, timestampNanoseconds);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_win_wheel", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void WinWheel(
+        int windowId,
+        float physicalX,
+        float physicalY,
+        float deltaX,
+        float deltaY,
+        byte precise,
+        int phase,
+        int momentumPhase,
+        int pressedButtons,
+        int modifiers,
+        long timestampNanoseconds) =>
+        CurrentPlatform?.FindWindow(windowId)?.NotifyWheel(
+            physicalX,
+            physicalY,
+            deltaX,
+            deltaY,
+            precise != 0,
+            (ScrollPhase)phase,
+            (ScrollPhase)momentumPhase,
+            (OhosMouseEventButton)pressedButtons,
+            (OhosKeyModifierFlags)modifiers,
+            timestampNanoseconds);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_win_key_ex", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte WinKeyEx(
+        int windowId,
+        int action,
+        int keyCode,
+        int modifiers,
+        byte capsLock,
+        byte isRepeat,
+        long timestampNanoseconds) =>
+        (CurrentPlatform?.FindWindow(windowId)?.NotifyKey(
+            (OhosKeyAction)action,
+            keyCode,
+            (OhosKeyModifierFlags)modifiers,
+            isRepeat != 0,
+            timestampNanoseconds,
+            logicalKey: null,
+            capsLock: capsLock != 0) ?? false) ? (byte)1 : (byte)0;
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_win_activated", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void WinActivated(int windowId, byte activated) =>
+        CurrentPlatform?.FindWindow(windowId)?.NotifyActivated(activated != 0);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_win_close_requested", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte WinCloseRequested(int windowId) =>
+        (CurrentPlatform?.FindWindow(windowId)?.NotifyCloseRequested() ?? false) ? (byte)1 : (byte)0;
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_win_closed", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void WinClosed(int windowId) =>
+        CurrentPlatform?.FindWindow(windowId)?.Close();
 }

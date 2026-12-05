@@ -186,6 +186,7 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     readonly HeadlessSurface _surface;
     readonly HeadlessMenuBar _menuBar = new();
     readonly HeadlessDragSource _dragSource = new();
+    readonly HeadlessNativeViewHostManager _nativeViewHostManager = new();
     Size _size;
     double _scale;
     Point _position;
@@ -232,10 +233,14 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     /// <summary>窗口的拖动源；经 <c>GetFeature&lt;DragSource&gt;()</c> 取得同一实例。</summary>
     public HeadlessDragSource DragSource => _dragSource;
 
+    /// <summary>窗口的原生子视图宿主管理器；经 <c>GetFeature&lt;NativeViewHostManager&gt;()</c> 取得同一实例。</summary>
+    public HeadlessNativeViewHostManager NativeViewHostManager => _nativeViewHostManager;
+
     public override T? GetFeature<T>() where T : class =>
         base.GetFeature<T>()
         ?? _menuBar as T
         ?? _dragSource as T
+        ?? (_nativeViewHostManager.Enabled ? _nativeViewHostManager as T : null)
         ?? _platform.AppearancePreference as T
         ?? _platform.ReducedMotionPreference as T;
 

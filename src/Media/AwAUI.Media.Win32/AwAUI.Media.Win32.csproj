@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Windows 音视频后端（design/32，D60）：纯 C# COM 裸 vtable 直连系统 Media Foundation (mfplay.dll)，零第三方 NuGet -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Media.Win32</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Description>Windows Media Foundation video and audio backend for AwAUI.Media (zero third-party dependencies).</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="../../Windows/AwAUI.Win32/AwAUI.Win32.csproj" />
+    <ProjectReference Include="../AwAUI.Media/AwAUI.Media.csproj" />
+  </ItemGroup>
+</Project>

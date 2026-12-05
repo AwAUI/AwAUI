@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    AwAUI HarmonyOS NEXT NativeAOT 共享库：
+    输出 libAwAUIApp.so，供 App/entry/src/main/cpp/awaui_ohos_napi.cpp 链接并由 ArkTS XComponent 宿主加载。
+    AwAUI.HarmonyOS 内置 MSBuild targets 会在 PublishAot=true 且 AwAUIHarmonyOS=true 时自动完成
+    OpenHarmony NDK 交叉链接（支持 arm64-v8a 与 x86_64）。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <RootNamespace>AwAUIHarmonyApp</RootNamespace>
+    <AssemblyName>AwAUIApp</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot>true</PublishAot>
+    <NativeLib>Shared</NativeLib>
+    <SelfContained>true</SelfContained>
+    <StripSymbols>true</StripSymbols>
+    <IlcExportUnmanagedEntrypoints>true</IlcExportUnmanagedEntrypoints>
+    <!-- HarmonyOS 交叉编译与 ICU 模式（invariant | system | trimmed） -->
+    <AwAUIHarmonyOS>true</AwAUIHarmonyOS>
+    <AwAUIHarmonyOSIcuMode>invariant</AwAUIHarmonyOSIcuMode>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <UnmanagedEntryPointsAssembly Include="AwAUI.HarmonyOS" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 发布到 NuGet 的标准包引用 -->
+    <PackageReference Include="AwAUI" Version="0.1.0" />
+    <PackageReference Include="AwAUI.HarmonyOS" Version="0.1.0" />
+    <PackageReference Include="AwAUI.Rhi.Gles" Version="0.1.0" />
+  </ItemGroup>
+
+  <!--
+    本地仓库源码开发替代方案（将上方 PackageReference 替换为以下 ProjectReference，按需调整相对路径）：
+    <ItemGroup>
+      <ProjectReference Include="../../src/AwAUI.Foundation/AwAUI.Foundation.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Graphics/AwAUI.Graphics.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Platform/AwAUI.Platform.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Css/AwAUI.Css.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Layout/AwAUI.Layout.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Text/AwAUI.Text.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
+      <ProjectReference Include="../../src/AwAUI.UI/AwAUI.UI.csproj" />
+      <ProjectReference Include="../../src/Mobile/AwAUI.HarmonyOS/AwAUI.HarmonyOS.csproj" />
+      <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" />
+    </ItemGroup>
+  -->
+</Project>

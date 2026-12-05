@@ -44,6 +44,7 @@ public sealed class NewProjectCommand
         with(StringComparer.OrdinalIgnoreCase),
         ".cs", ".csproj", ".awaui", ".css", ".html", ".js", ".json", ".md",
         ".props", ".targets", ".txt", ".xml", ".razor", ".editorconfig",
+        ".ets", ".ts", ".json5", ".cpp", ".c", ".h", ".hpp", ".sh", ".cmake",
     ];
 
     public int Execute(NewProjectOptions options, TextWriter output, TextWriter error)

@@ -51,6 +51,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     // 无障碍桥：第一次读取 Accessibility 时创建；窗口关闭时释放（design/10）。
     MacAccessibilityBridge? _accessibility;
     bool _accessibilityCreated;
+    MacNativeViewHostManager? _nativeViewHost;
 
     Size _lastSize;
     /// <summary>交互式缩放开始时的客户区尺寸；结束时对比以判定用户是否真的调整了大小。</summary>
@@ -170,11 +171,12 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         var feature = base.GetFeature<T>();
         if (feature is not null) return feature;
         if (typeof(T) == typeof(DragSource)) return (_dragSource ??= new MacDragSource(this)) as T;
+        if (typeof(T) == typeof(NativeViewHostManager)) return (_nativeViewHost ??= new MacNativeViewHostManager(this)) as T;
         return _platform.ReducedMotionPreference as T ?? _platform.AppearancePreference as T;
     }
 
-    /// <summary>NSWindow 指针（同后端的窗口之间建立所有者关系时使用）。</summary>
-    internal IntPtr WindowHandle => _window;
+    /// <summary>NSWindow 指针（同后端的窗口之间建立所有者关系或原生子视图聚焦时使用）。</summary>
+    public IntPtr WindowHandle => _window;
 
     /// <summary>
     /// 跟随系统设置「显示滚动条」：[NSScroller preferredScrollerStyle] 为 NSScrollerStyleOverlay（1）时用覆盖式，Legacy（0，接有鼠标或设为「始终」）时用经典式。
@@ -505,6 +507,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     public override void Close()
     {
         if (_closed) return;
+        _nativeViewHost?.DisposeAll();
         Send(_window, Sel("close")); // 触发 windowWillClose:
     }
 

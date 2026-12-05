@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- macOS 裸 objc_msgSend WKWebView 后端（design/31 D56，延续 D13 零 workload、支持 NativeAOT） -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.WebView.MacOS</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="../../MacOS/AwAUI.MacOS/AwAUI.MacOS.csproj" />
+    <ProjectReference Include="../AwAUI.WebView/AwAUI.WebView.csproj" />
+  </ItemGroup>
+</Project>

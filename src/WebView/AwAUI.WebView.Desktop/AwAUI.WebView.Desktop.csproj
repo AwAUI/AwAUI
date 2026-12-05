@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    桌面端 WebView 聚合组合根（design/31 §5，对齐 AwAUI.Desktop 的 RID 构建期选择模式）：
+    按 AwAUIDesktopTargetOS 仅引用当前目标平台的 WebView 后端（Windows → WebView2，macOS → WKWebView；Wave 4 补齐 Linux），
+    同时支持运行期 DesktopWebView.Register(...) 注册以适配平台中立 NuGet 打包。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <Import Project="../../AwAUI.Desktop/buildTransitive/AwAUI.Desktop.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.WebView.Desktop</RootNamespace>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AwAUIDesktopTargetOS)' == 'Windows'">
+    <DefineConstants>$(DefineConstants);AWAUI_WEBVIEW_WIN32</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'">
+    <DefineConstants>$(DefineConstants);AWAUI_WEBVIEW_MACOS</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'">
+    <DefineConstants>$(DefineConstants);AWAUI_WEBVIEW_LINUX</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="../../AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="../../AwAUI.Desktop/AwAUI.Desktop.csproj" />
+    <ProjectReference Include="../AwAUI.WebView/AwAUI.WebView.csproj" />
+    <ProjectReference Condition="'$(AwAUIDesktopTargetOS)' == 'Windows'" Include="../AwAUI.WebView.Win32/AwAUI.WebView.Win32.csproj" />
+    <ProjectReference Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'" Include="../AwAUI.WebView.MacOS/AwAUI.WebView.MacOS.csproj" />
+    <ProjectReference Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'" Include="../../Linux/AwAUI.Linux.Gtk/AwAUI.Linux.Gtk.csproj" />
+    <ProjectReference Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'" Include="../AwAUI.WebView.Linux/AwAUI.WebView.Linux.csproj" />
+  </ItemGroup>
+</Project>

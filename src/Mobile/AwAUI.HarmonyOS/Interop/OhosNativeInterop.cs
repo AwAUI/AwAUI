@@ -170,3 +170,56 @@ internal static unsafe class OhosNativeInterop
         }
     }
 }
+
+/// <summary>
+/// OpenHarmony <c>DisplaySoloist_ExpectedRateRange</c>（<c>native_display_soloist/native_display_soloist.h</c>）。
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct OhosDisplaySoloistExpectedRateRange
+{
+    public int Min;
+    public int Max;
+    public int Expected;
+}
+
+/// <summary>
+/// OpenHarmony / HarmonyOS NEXT 120Hz LTPO 动态刷新率调度 NDK 绑定（<c>libnative_display_soloist.so</c>，API 12+）。
+/// 按需探测动态库并在非鸿蒙宿主安全降级，不抛出 <see cref="DllNotFoundException"/>。
+/// </summary>
+internal static unsafe class OhosDisplaySoloistNative
+{
+    public const string LibraryName = "libnative_display_soloist.so";
+
+    static int s_probeState;
+
+    public static bool IsAvailable
+    {
+        get
+        {
+            int current = System.Threading.Volatile.Read(ref s_probeState);
+            if (current != 0) return current > 0;
+            bool loaded = NativeLibrary.TryLoad(LibraryName, out IntPtr handle);
+            if (loaded && handle != IntPtr.Zero)
+                NativeLibrary.Free(handle);
+            System.Threading.Volatile.Write(ref s_probeState, loaded ? 1 : -1);
+            return loaded;
+        }
+    }
+
+    [DllImport(LibraryName, EntryPoint = "OH_DisplaySoloist_Create", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr OH_DisplaySoloist_Create(byte useExclusiveThread);
+
+    [DllImport(LibraryName, EntryPoint = "OH_DisplaySoloist_Destroy", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int OH_DisplaySoloist_Destroy(IntPtr displaySoloist);
+
+    [DllImport(LibraryName, EntryPoint = "OH_DisplaySoloist_Start", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int OH_DisplaySoloist_Start(IntPtr displaySoloist, IntPtr callback, IntPtr data);
+
+    [DllImport(LibraryName, EntryPoint = "OH_DisplaySoloist_Stop", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int OH_DisplaySoloist_Stop(IntPtr displaySoloist);
+
+    [DllImport(LibraryName, EntryPoint = "OH_DisplaySoloist_SetExpectedFrameRateRange", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int OH_DisplaySoloist_SetExpectedFrameRateRange(
+        IntPtr displaySoloist,
+        OhosDisplaySoloistExpectedRateRange* range);
+}

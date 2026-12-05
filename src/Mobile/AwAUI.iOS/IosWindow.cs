@@ -25,6 +25,7 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
     readonly IosTextInput _textInput;
     readonly IosAccessibilityBridge _accessibility;
     readonly IosDragSource _dragSource;
+    readonly IosNativeViewHostManager _nativeViewHost;
     readonly NSObject _keyboardObserver;
     double _keyboardOverlapHeight;
     Thickness _safeAreaInsets;
@@ -58,14 +59,18 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
         _frameClock = new IosFrameClock(this);
         _textInput = new IosTextInput(_view);
         _accessibility = new IosAccessibilityBridge(_view);
+        _nativeViewHost = new IosNativeViewHostManager(_view);
 
         _keyboardObserver = NSNotificationCenter.DefaultCenter.AddObserver(
             UIKeyboard.WillChangeFrameNotification,
             OnKeyboardFrameChanged);
 
-        _platform.Appearance.PrefersDarkChanged += v => PrefersDarkChanged?.Invoke(v);
-        _platform.ReducedMotion.PrefersReducedMotionChanged += v => PrefersReducedMotionChanged?.Invoke(v);
+        _platform.Appearance.PrefersDarkChanged += OnPrefersDarkChanged;
+        _platform.ReducedMotion.PrefersReducedMotionChanged += OnPrefersReducedMotionChanged;
     }
+
+    void OnPrefersDarkChanged(bool value) => PrefersDarkChanged?.Invoke(value);
+    void OnPrefersReducedMotionChanged(bool value) => PrefersReducedMotionChanged?.Invoke(value);
 
     public UIWindow NativeWindow => _uiWindow;
     public UIView View => _view;
@@ -114,6 +119,7 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
         if (typeof(T) == typeof(IAppActivationService)) return _platform.ActivationService as T;
         if (typeof(T) == typeof(ISystemBarsService)) return _platform.SystemBarsService as T;
         if (typeof(T) == typeof(DragSource)) return _dragSource as T;
+        if (typeof(T) == typeof(NativeViewHostManager)) return _nativeViewHost as T;
         return base.GetFeature<T>();
     }
 
@@ -123,7 +129,10 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
     {
         if (_disposed) return;
         _disposed = true;
+        _platform.Appearance.PrefersDarkChanged -= OnPrefersDarkChanged;
+        _platform.ReducedMotion.PrefersReducedMotionChanged -= OnPrefersReducedMotionChanged;
         _frameClock.Stop();
+        _nativeViewHost.DisposeAll();
         NSNotificationCenter.DefaultCenter.RemoveObserver(_keyboardObserver);
         Events?.OnClosed();
         _surface.Dispose();
@@ -282,7 +291,7 @@ internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLay
     internal unsafe void PresentSoftwareBitmap(Bitmap bitmap)
     {
         int byteCount = bitmap.RowBytes * bitmap.Size.Height;
-        var data = NSData.FromBytes(bitmap.Address, (nuint)byteCount);
+        using var data = NSData.FromBytes(bitmap.Address, (nuint)byteCount);
         using var provider = new CGDataProvider(data);
         using var colorSpace = CGColorSpace.CreateDeviceRGB();
         using var image = new CGImage(

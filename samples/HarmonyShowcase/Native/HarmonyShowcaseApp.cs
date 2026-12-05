@@ -32,10 +32,51 @@ internal sealed partial class HarmonyShowcaseRoot : Component
     readonly OhosPlatform _platform;
     readonly Func<string> _getBackendName;
     readonly int _fontCount;
+    readonly ShowcaseWindowChromeController _chrome;
+    readonly OhosGlobalizationDiagnostics _icuDiagnostics = OhosGlobalization.CollectDiagnostics();
     UIHost? _host;
+
+    static readonly string[] s_modeLabels =
+    {
+        "0 关闭透明子窗",
+        "1 PC 窗口玻璃",
+        "2 苹果薄玻璃",
+        "3 苹果磨砂 48px",
+        "4 鸿蒙7.0 液态玻璃",
+        "5 纯透明 Alpha=0",
+    };
+
+    static readonly (string Label, OhosFrameRateRange Range)[] s_fpsPresets =
+    {
+        ("30Hz 节能 (Idle)", OhosFrameRateRange.Idle),
+        ("60Hz 标准", OhosFrameRateRange.Standard),
+        ("90Hz 自适应 (LTPO)", OhosFrameRateRange.Adaptive),
+        ("120Hz 高刷 (HighRefresh)", OhosFrameRateRange.HighRefresh),
+    };
+
+    static readonly (string Label, HapticFeedbackKind Kind)[] s_hapticKinds =
+    {
+        ("Light 轻触", HapticFeedbackKind.Light),
+        ("Medium 中等", HapticFeedbackKind.Medium),
+        ("Heavy 重击", HapticFeedbackKind.Heavy),
+        ("Selection 刻度", HapticFeedbackKind.Selection),
+        ("Success 成功", HapticFeedbackKind.Success),
+    };
+
+    static readonly string[] s_allTags = { "OpenGL ES", "NativeAOT", "HarmonyOS", "ArkUI XComponent", "Flexbox", "Charts", "IME", "A11y" };
+
+    static readonly (string Q, string A)[] s_faqs =
+    {
+        ("为什么能在纯血鸿蒙直接运行 C#？", "AwAUI 通过 .NET NativeAOT + OpenHarmony NDK 直接编译为 musl arm64 原生共享库 libAwAUIApp.so，零虚拟机、零 Android 依赖。"),
+        ("图形渲染走哪条硬件通道？", "通过 ArkUI XComponent 暴露的 OHNativeWindow* 指针，直接交给 AwAUI.Rhi.Gles（EGL + OpenGL ES 3.0）零拷贝上屏，亦支持 OH_NativeWindow 软件回退。"),
+        ("如何与 ArkTS 原生能力互通？", "通过 NAPI 桥接 OhosHostBridge，主线程直接调用 @ohos.inputMethod、@ohos.pasteboard、@ohos.vibrator 与 window 系统栏接口。"),
+    };
 
     int _activeTab; // 0=Dashboard, 1=Controls, 2=Tasks, 3=NativeLab
     bool _darkTheme = true;
+    bool _borderless;
+    bool _isMaximized;
+    int _backdropMode; // 0=Opaque, 1=WindowEffect, 2=ThinGlass, 3=CustomFrost, 4=ImmersiveMaterial, 5=RawTransparent
     int _fontScalePreset = 1; // 0=0.9x, 1=1.0x, 2=1.15x
     int _chartRange; // 0=7天, 1=30天, 2=季度
     int _chartKind; // 0=折线面积, 1=分组柱状, 2=环形分布
@@ -73,6 +114,7 @@ internal sealed partial class HarmonyShowcaseRoot : Component
     string _toast = "欢迎体验 AwAUI HarmonyOS 综合展示";
     int _backPressCount;
     bool _isFullScreen;
+    int _fpsPreset = 2; // 0=Idle(30), 1=Standard(60), 2=Adaptive(90), 3=HighRefresh(120)
     double _lastFrameMs = 6.5;
 
     static readonly SvgDocument s_iconDashboard = SvgDocument.Parse(
@@ -84,11 +126,19 @@ internal sealed partial class HarmonyShowcaseRoot : Component
     static readonly SvgDocument s_iconLab = SvgDocument.Parse(
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M9 3h6'/><path d='M10 3v6.5L4.5 19a2 2 0 0 0 1.7 3h11.6a2 2 0 0 0 1.7-3L14 9.5V3'/><path d='M8.5 14h7'/></svg>");
 
-    public HarmonyShowcaseRoot(OhosPlatform platform, Func<string> getBackendName, int fontCount)
+    public HarmonyShowcaseRoot(
+        OhosPlatform platform,
+        Func<string> getBackendName,
+        int fontCount,
+        ShowcaseWindowChromeController chrome,
+        bool startDesktopGlass)
     {
         _platform = platform;
         _getBackendName = getBackendName;
         _fontCount = fontCount;
+        _chrome = chrome;
+        _borderless = startDesktopGlass;
+        _backdropMode = 0;
 
         if (platform.GetService<IBackButtonService>() is { } back)
         {
@@ -150,7 +200,9 @@ internal sealed partial class HarmonyShowcaseRoot : Component
         if (_host is not null)
         {
             FluentTheme.SetVariant(_host.Root, dark ? FluentThemeVariant.Dark : FluentThemeVariant.Light);
-            _host.ClearColor = dark ? new Color(11, 17, 32, 255) : new Color(241, 245, 249, 255);
+            _host.ClearColor = _backdropMode > 0
+                ? Color.Transparent
+                : (dark ? new Color(11, 17, 32, 255) : new Color(241, 245, 249, 255));
         }
         _platform.GetService<ISystemBarsService>()?.SetStatusBarStyle(
             dark ? SystemBarStyle.LightContent : SystemBarStyle.DarkContent);
@@ -158,6 +210,38 @@ internal sealed partial class HarmonyShowcaseRoot : Component
             dark ? SystemBarStyle.LightContent : SystemBarStyle.DarkContent);
         TriggerHaptic(HapticFeedbackKind.Selection);
         ShowToast(dark ? "已切换深色模式（同步浅色状态栏）" : "已切换浅色模式（同步深色状态栏）");
+        Invalidate();
+    }
+
+    void ApplyBorderless(bool borderless)
+    {
+        _borderless = borderless;
+        _chrome.SetWindowDecorVisible(!borderless);
+        ShowToast(borderless ? "已切换为无边框自绘标题栏" : "已恢复鸿蒙系统标题栏");
+        Invalidate();
+    }
+
+    void ApplyBackdropMode(int mode)
+    {
+        _backdropMode = Math.Clamp(mode, 0, 5);
+        if (_backdropMode == 0)
+        {
+            _chrome.CloseGlassSubWindow();
+            ShowToast("已关闭 C# AwAUI 透桌面子窗");
+        }
+        else
+        {
+            _chrome.OpenOrUpdateGlassSubWindow(_backdropMode);
+            string label = _backdropMode switch
+            {
+                1 => "C# AwAUI SubWindow · PC 窗口玻璃 (WINDOW_EFFECT)",
+                2 => "C# AwAUI SubWindow · 苹果薄玻璃 (BACKGROUND_THIN)",
+                3 => "C# AwAUI SubWindow · 苹果磨砂 48px",
+                4 => "C# AwAUI SubWindow · 鸿蒙 7.0 液态玻璃 (API 26)",
+                _ => "C# AwAUI SubWindow · 纯透明 Alpha=0（无底色、无阴影）",
+            };
+            ShowToast(label);
+        }
         Invalidate();
     }
 
@@ -187,6 +271,63 @@ internal sealed partial class HarmonyShowcaseRoot : Component
 
         if (isDesktop)
         {
+            // 自绘苹果风无边框标题栏（经官方 IWindowChrome 驱动拖拽 + 红黄绿三键）
+            if (_borderless)
+            {
+                var windowChrome = _platform.CurrentWindow?.GetFeature<IWindowChrome>();
+                var titlebar = new Div { Class = "custom-titlebar" };
+
+                var lights = new Div { Class = "traffic-lights" };
+                lights.Children.Add(new UIButton("")
+                {
+                    Class = "tl-btn tl-close",
+                    OnClick = _ => _platform.Exit(),
+                });
+                lights.Children.Add(new UIButton("")
+                {
+                    Class = "tl-btn tl-min",
+                    OnClick = _ => windowChrome?.Minimize(),
+                });
+                lights.Children.Add(new UIButton("")
+                {
+                    Class = "tl-btn tl-max",
+                    OnClick = _ =>
+                    {
+                        windowChrome?.ToggleMaximize();
+                        _isMaximized = windowChrome?.IsMaximized ?? !_isMaximized;
+                        Invalidate();
+                    },
+                });
+                titlebar.Children.Add(lights);
+
+                var dragZone = new Div
+                {
+                    Class = "titlebar-drag",
+                    OnPointerDown = _ => windowChrome?.BeginDragMove(),
+                };
+                dragZone.Children.Add(new UIText("AwAUI Studio  ·  无边框自绘标题栏 (IWindowChrome · 按住拖动)") { Class = "titlebar-title" });
+                titlebar.Children.Add(dragZone);
+
+                var rightControls = new Div { Class = "titlebar-actions" };
+                rightControls.Children.Add(new UIButton("透桌面玻璃子窗")
+                {
+                    Class = "pill-btn",
+                    OnClick = _ =>
+                    {
+                        _chrome.ToggleGlassSubWindow();
+                        ShowToast("已切换透桌面苹果玻璃悬浮子窗 (SubWindow)");
+                        Invalidate();
+                    },
+                });
+                rightControls.Children.Add(new UIButton("恢复系统边框")
+                {
+                    Class = "pill-btn",
+                    OnClick = _ => ApplyBorderless(false),
+                });
+                titlebar.Children.Add(rightControls);
+                root.Children.Add(titlebar);
+            }
+
             var desk = new Div { Class = "desktop-shell" };
 
             // 左侧导航栏（PC / 2-in-1 桌面布局）
@@ -655,8 +796,7 @@ internal sealed partial class HarmonyShowcaseRoot : Component
         optCard.Children.Add(BuildToggleRow("实时帧率监控", _optNotifications, v => { _optNotifications = v; TriggerHaptic(HapticFeedbackKind.Selection); Invalidate(); }));
 
         var chipWrap = new Div { Class = "chip-wrap" };
-        string[] allTags = { "OpenGL ES", "NativeAOT", "HarmonyOS", "ArkUI XComponent", "Flexbox", "Charts", "IME", "A11y" };
-        foreach (string tag in allTags)
+        foreach (string tag in s_allTags)
         {
             string t = tag;
             bool sel = _selectedTags.Contains(t);
@@ -677,24 +817,18 @@ internal sealed partial class HarmonyShowcaseRoot : Component
         // 手风琴折叠面板
         var faqCard = new Div { Class = "card" };
         faqCard.Children.Add(new UIText("架构说明 (手风琴折叠)") { Class = "card-title" });
-        (string Q, string A)[] faqs =
-        {
-            ("为什么能在纯血鸿蒙直接运行 C#？", "AwAUI 通过 .NET NativeAOT + OpenHarmony NDK 直接编译为 musl arm64 原生共享库 libAwAUIApp.so，零虚拟机、零 Android 依赖。"),
-            ("图形渲染走哪条硬件通道？", "通过 ArkUI XComponent 暴露的 OHNativeWindow* 指针，直接交给 AwAUI.Rhi.Gles（EGL + OpenGL ES 3.0）零拷贝上屏，亦支持 OH_NativeWindow 软件回退。"),
-            ("如何与 ArkTS 原生能力互通？", "通过 NAPI 桥接 OhosHostBridge，主线程直接调用 @ohos.inputMethod、@ohos.pasteboard、@ohos.vibrator 与 window 系统栏接口。"),
-        };
-        for (int i = 0; i < faqs.Length; i++)
+        for (int i = 0; i < s_faqs.Length; i++)
         {
             int idx = i;
             bool open = _expandedFaq == idx;
             var item = new Div { Class = "faq-item" };
-            item.Children.Add(new UIButton((open ? "▾ " : "▸ ") + faqs[i].Q)
+            item.Children.Add(new UIButton((open ? "▾ " : "▸ ") + s_faqs[i].Q)
             {
                 Class = "faq-btn",
                 OnClick = _ => { _expandedFaq = open ? -1 : idx; TriggerHaptic(HapticFeedbackKind.Light); Invalidate(); },
             });
             if (open)
-                item.Children.Add(new UIText(faqs[i].A) { Class = "faq-body" });
+                item.Children.Add(new UIText(s_faqs[i].A) { Class = "faq-body" });
             faqCard.Children.Add(item);
         }
         page.Children.Add(faqCard);
@@ -749,6 +883,7 @@ internal sealed partial class HarmonyShowcaseRoot : Component
             Increment = 15,
             Value = _fluentNumber,
             ValueChanged = v => { _fluentNumber = v; Invalidate(); },
+            Style = "width: 150px;",
         });
         card.Children.Add(row2);
 
@@ -758,7 +893,7 @@ internal sealed partial class HarmonyShowcaseRoot : Component
         {
             Header = "官方 Expander + Calendar 交互日历",
             DefaultIsExpanded = false,
-            Content = new Calendar(),
+            Content = new AwAUI.Controls.Calendar(),
         });
 
         var auditRows = new (string Lib, string Count, string Status)[]
@@ -972,6 +1107,71 @@ internal sealed partial class HarmonyShowcaseRoot : Component
         var insets = win?.SafeAreaInsets ?? Thickness.Zero;
         var screen = _platform.Screens?.Primary;
 
+        // 无边框 / 自定义标题栏 & 苹果玻璃透明实验室
+        var glassLab = new Div { Class = "card" };
+        glassLab.Children.Add(new UIText("无边框窗口 & 苹果玻璃 / 纯透明实验室") { Class = "card-title" });
+        glassLab.Children.Add(new UIText("鸿蒙 PC 主窗受系统 ContainerModal 保护（SET_WINDOW_TRANSPARENT 仅限系统应用）；下方透桌面玻璃与纯透明 Alpha=0 自动在免特权 SubWindow 中实时生效") { Class = "card-sub" });
+
+        var chromeRow = new Div { Class = "chip-wrap" };
+        var labChrome = _platform.CurrentWindow?.GetFeature<IWindowChrome>();
+        chromeRow.Children.Add(new UIButton(_borderless ? "✓ 无边框自绘标题栏" : "开启无边框自绘标题栏")
+        {
+            Class = _borderless ? "chip chip-active" : "chip",
+            OnClick = _ => ApplyBorderless(!_borderless),
+        });
+        chromeRow.Children.Add(new UIButton("弹出透桌面玻璃子窗 (SubWindow)")
+        {
+            Class = "chip chip-active",
+            OnClick = _ =>
+            {
+                _chrome.ToggleGlassSubWindow();
+                ShowToast("已切换透桌面苹果玻璃悬浮子窗 (SubWindow)");
+                Invalidate();
+            },
+        });
+        chromeRow.Children.Add(new UIButton("按住拖拽窗口")
+        {
+            Class = "chip",
+            OnPointerDown = _ => labChrome?.BeginDragMove(),
+        });
+        chromeRow.Children.Add(new UIButton("最小化")
+        {
+            Class = "chip",
+            OnClick = _ => labChrome?.Minimize(),
+        });
+        chromeRow.Children.Add(new UIButton(_isMaximized ? "还原窗口" : "最大化窗口")
+        {
+            Class = "chip",
+            OnClick = _ =>
+            {
+                labChrome?.ToggleMaximize();
+                _isMaximized = labChrome?.IsMaximized ?? !_isMaximized;
+                Invalidate();
+            },
+        });
+        glassLab.Children.Add(chromeRow);
+
+        var modeRow = new Div { Class = "chip-wrap" };
+        for (int i = 0; i < s_modeLabels.Length; i++)
+        {
+            int idx = i;
+            modeRow.Children.Add(new UIButton(s_modeLabels[i])
+            {
+                Class = _backdropMode == idx ? "chip chip-active" : "chip",
+                OnClick = _ => ApplyBackdropMode(idx),
+            });
+        }
+        glassLab.Children.Add(modeRow);
+
+        // 应用内 GPU backdrop-filter 液态玻璃卡片演示
+        var glassStage = new Div { Class = "glass-stage" };
+        var glassPane = new Div { Class = "apple-glass-card" };
+        glassPane.Children.Add(new UIText("Apple Liquid Glass · 应用内 GPU backdrop-filter") { Class = "glass-card-title" });
+        glassPane.Children.Add(new UIText("OpenGL ES 3.0 实时抓帧高斯模糊 (blur 20px + saturate 1.8) + 1px 菲涅尔高光描边，全平台一致") { Class = "glass-card-desc" });
+        glassStage.Children.Add(glassPane);
+        glassLab.Children.Add(glassStage);
+        page.Children.Add(glassLab);
+
         // 设备信息
         var devCard = new Div { Class = "card" };
         devCard.Children.Add(new UIText("设备与渲染表面诊断") { Class = "card-title" });
@@ -981,8 +1181,37 @@ internal sealed partial class HarmonyShowcaseRoot : Component
         devCard.Children.Add(BuildInfoRow("安全区 Insets", $"T:{insets.Top:F0} B:{insets.Bottom:F0} L:{insets.Left:F0} R:{insets.Right:F0}"));
         devCard.Children.Add(BuildInfoRow("工作区 WorkingArea", screen is null ? "-" : $"{screen.WorkingArea.Width:F0} × {screen.WorkingArea.Height:F0}"));
         devCard.Children.Add(BuildInfoRow("系统字体数", $"{_fontCount} 个 (HarmonyOS Sans)"));
+        var icu = _icuDiagnostics;
+        devCard.Children.Add(BuildInfoRow("ICU 本地化模式", icu.IsInvariantMode ? "Invariant（无 ICU）" : "System ICU (23KB shim → libicu.so)"));
+        devCard.Children.Add(BuildInfoRow("zh-CN 日期 / 货币", $"{icu.SampleZhDate}  ·  {icu.SampleZhCurrency}"));
+        devCard.Children.Add(BuildInfoRow("中文拼音排序", icu.PinyinOrderCorrect ? "阿 < 北 < 长 < 中  ✓ 通过" : "未通过"));
         devCard.Children.Add(BuildInfoRow("返回手势拦截", $"已拦截 {_backPressCount} 次"));
         page.Children.Add(devCard);
+
+        // LTPO 动态刷新率（libnative_display_soloist.so）
+        var fpsCard = new Div { Class = "card" };
+        fpsCard.Children.Add(new UIText("120Hz LTPO 动态刷新率 (OH_DisplaySoloist)") { Class = "card-title" });
+        var curRange = win?.ExpectedFrameRateRange ?? OhosFrameRateRange.Adaptive;
+        fpsCard.Children.Add(new UIText($"当前协商帧率区间：{curRange.Min} ~ {curRange.Max} Hz（期望 {curRange.Expected} Hz，不支持时自动回退 OH_NativeVSync）") { Class = "card-sub" });
+        var fpsRow = new Div { Class = "chip-wrap" };
+        for (int i = 0; i < s_fpsPresets.Length; i++)
+        {
+            int idx = i;
+            var preset = s_fpsPresets[i];
+            fpsRow.Children.Add(new UIButton(preset.Label)
+            {
+                Class = _fpsPreset == idx ? "chip chip-active" : "chip",
+                OnClick = _ =>
+                {
+                    _fpsPreset = idx;
+                    _platform.CurrentWindow?.SetExpectedFrameRateRange(preset.Range);
+                    ShowToast($"已协商 LTPO 刷新率：{preset.Range.Min}~{preset.Range.Max}Hz (目标 {preset.Range.Expected}Hz)");
+                    Invalidate();
+                },
+            });
+        }
+        fpsCard.Children.Add(fpsRow);
+        page.Children.Add(fpsCard);
 
         // 剪贴板实测
         var clipCard = new Div { Class = "card" };
@@ -1030,15 +1259,7 @@ internal sealed partial class HarmonyShowcaseRoot : Component
         var hapCard = new Div { Class = "card" };
         hapCard.Children.Add(new UIText("触觉反馈引擎 (@ohos.vibrator)") { Class = "card-title" });
         var hapRow = new Div { Class = "chip-wrap" };
-        (string Label, HapticFeedbackKind Kind)[] kinds =
-        {
-            ("Light 轻触", HapticFeedbackKind.Light),
-            ("Medium 中等", HapticFeedbackKind.Medium),
-            ("Heavy 重击", HapticFeedbackKind.Heavy),
-            ("Selection 刻度", HapticFeedbackKind.Selection),
-            ("Success 成功", HapticFeedbackKind.Success),
-        };
-        foreach (var (label, kind) in kinds)
+        foreach (var (label, kind) in s_hapticKinds)
         {
             var k = kind;
             var l = label;
@@ -1056,10 +1277,10 @@ internal sealed partial class HarmonyShowcaseRoot : Component
         hapCard.Children.Add(hapRow);
         page.Children.Add(hapCard);
 
-        // 系统栏 & 外链拉起
+        // 系统栏、文件选择、系统分享与外链拉起
         var sysCard = new Div { Class = "card" };
-        sysCard.Children.Add(new UIText("系统栏、沉浸式与外部链接") { Class = "card-title" });
-        var sysRow = new Div { Class = "btn-row" };
+        sysCard.Children.Add(new UIText("系统栏、文件选择器、系统分享与外部链接") { Class = "card-title" });
+        var sysRow = new Div { Class = "chip-wrap" };
         sysRow.Children.Add(new UIButton(_isFullScreen ? "退出沉浸全屏" : "开启沉浸全屏")
         {
             Class = "secondary-btn",
@@ -1071,9 +1292,56 @@ internal sealed partial class HarmonyShowcaseRoot : Component
                 Invalidate();
             },
         });
-        sysRow.Children.Add(new UIButton("打开 OpenHarmony 官网")
+        sysRow.Children.Add(new UIButton("选择系统文件 (DocumentViewPicker)")
         {
             Class = "primary-btn",
+            OnClick = ev =>
+            {
+                var task = _platform.StorageProvider?.OpenFilesAsync(new FilePickerOptions { Title = "选择文档" });
+                if (task is not null)
+                {
+                    _ = task.ContinueWith(t =>
+                    {
+                        _platform.Dispatcher.Post(() =>
+                        {
+                            var files = t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion ? t.Result : null;
+                            ShowToast(files is { Count: > 0 }
+                                ? $"DocumentViewPicker 已选择 {files.Count} 个文件：{files[0].Name}"
+                                : "已取消文件选择");
+                            Invalidate();
+                        });
+                    });
+                }
+            },
+        });
+        sysRow.Children.Add(new UIButton("系统分享 (systemShare)")
+        {
+            Class = "secondary-btn",
+            OnClick = ev =>
+            {
+                var task = _platform.GetService<IShareService>()?.ShareAsync(new ShareRequest
+                {
+                    Title = "AwAUI Studio for HarmonyOS",
+                    Text = "C# NativeAOT + OpenGL ES 3.0 原生运行于纯血鸿蒙 7.0！",
+                });
+                if (task is not null)
+                {
+                    _ = task.ContinueWith(t =>
+                    {
+                        _platform.Dispatcher.Post(() =>
+                        {
+                            ShowToast(t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && t.Result
+                                ? "已拉起鸿蒙原生系统分享面板"
+                                : "系统分享未完成或取消");
+                            Invalidate();
+                        });
+                    });
+                }
+            },
+        });
+        sysRow.Children.Add(new UIButton("打开 OpenHarmony 官网")
+        {
+            Class = "secondary-btn",
             OnClick = ev =>
             {
                 _ = _platform.Launcher?.LaunchUriAsync(new Uri("https://www.openharmony.cn"));
@@ -1146,6 +1414,9 @@ internal sealed partial class HarmonyShowcaseRoot : Component
     };
 
     public const string StyleSheetText = """
+        :root {
+            background-color: transparent;
+        }
         .app-shell {
             display: flex;
             flex-direction: column;
@@ -1161,6 +1432,128 @@ internal sealed partial class HarmonyShowcaseRoot : Component
             background-color: #f1f5f9;
             color: #0f172a;
         }
+        .glass-sidebar, .glass-full, .glass-raw {
+            background-color: transparent;
+        }
+
+        .custom-titlebar {
+            height: 40px;
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            padding: 0 14px;
+            gap: 12px;
+            background-color: rgba(15, 23, 42, 0.42);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+        }
+        .theme-light .custom-titlebar {
+            background-color: rgba(255, 255, 255, 0.48);
+            border-bottom: 1px solid rgba(15, 23, 42, 0.10);
+        }
+        .traffic-lights {
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            gap: 8px;
+        }
+        .tl-btn {
+            width: 13px;
+            height: 13px;
+            border-radius: 7px;
+            border: 1px solid rgba(0, 0, 0, 0.22);
+            padding: 0;
+        }
+        .tl-close { background-color: #ff5f57; }
+        .tl-min { background-color: #febc2e; }
+        .tl-max { background-color: #28c840; }
+        .titlebar-drag {
+            flex: 1;
+            height: 100%;
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            justify-content: center;
+        }
+        .titlebar-title {
+            font-size: 12px;
+            font-weight: 600;
+            color: #e2e8f0;
+        }
+        .theme-light .titlebar-title { color: #1e293b; }
+        .titlebar-actions {
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .glass-sidebar .sidebar {
+            background-color: rgba(15, 23, 42, 0.34);
+            border-right: 1px solid rgba(255, 255, 255, 0.14);
+        }
+        .theme-light.glass-sidebar .sidebar {
+            background-color: rgba(255, 255, 255, 0.38);
+            border-right: 1px solid rgba(15, 23, 42, 0.10);
+        }
+        .glass-sidebar .desktop-main {
+            background-color: rgba(11, 17, 32, 0.88);
+        }
+        .theme-light.glass-sidebar .desktop-main {
+            background-color: rgba(241, 245, 249, 0.90);
+        }
+
+        .glass-full .sidebar {
+            background-color: rgba(15, 23, 42, 0.24);
+            border-right: 1px solid rgba(255, 255, 255, 0.16);
+        }
+        .glass-full .desktop-main {
+            background-color: rgba(11, 17, 32, 0.34);
+        }
+        .theme-light.glass-full .sidebar {
+            background-color: rgba(255, 255, 255, 0.28);
+            border-right: 1px solid rgba(15, 23, 42, 0.10);
+        }
+        .theme-light.glass-full .desktop-main {
+            background-color: rgba(255, 255, 255, 0.36);
+        }
+        .glass-full .card {
+            background-color: rgba(15, 23, 42, 0.44);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+        }
+        .theme-light.glass-full .card {
+            background-color: rgba(255, 255, 255, 0.56);
+            border: 1px solid rgba(255, 255, 255, 0.72);
+        }
+
+        .glass-raw .sidebar {
+            background-color: rgba(15, 23, 42, 0.16);
+            border-right: 1px solid rgba(255, 255, 255, 0.20);
+        }
+        .glass-raw .desktop-main {
+            background-color: rgba(11, 17, 32, 0.12);
+        }
+        .glass-raw .card {
+            background-color: rgba(15, 23, 42, 0.38);
+            border: 1px solid rgba(255, 255, 255, 0.22);
+        }
+
+        .glass-stage {
+            border-radius: 14px;
+            padding: 18px;
+            background: linear-gradient(135deg, #0ea5e9 0%, #8b5cf6 48%, #ec4899 100%);
+        }
+        .apple-glass-card {
+            border-radius: 14px;
+            padding: 14px 16px;
+            background-color: rgba(255, 255, 255, 0.18);
+            border: 1px solid rgba(255, 255, 255, 0.42);
+            backdrop-filter: blur(20px) saturate(1.8);
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .glass-card-title { font-size: 14px; font-weight: 700; color: #ffffff; }
+        .glass-card-desc { font-size: 11px; color: rgba(255, 255, 255, 0.90); }
 
         .top-bar {
             display: flex;
@@ -1209,7 +1602,8 @@ internal sealed partial class HarmonyShowcaseRoot : Component
             display: flex;
             flex-direction: row;
             width: 100%;
-            height: 100%;
+            flex: 1;
+            min-height: 0;
         }
         .sidebar {
             width: 210px;

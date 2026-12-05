@@ -1,0 +1,156 @@
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using AwAUI;
+using AwAUI.Desktop;
+using AwAUI.MacOS;
+using AwAUI.Platform;
+using AwAUI.WebView.Desktop;
+using AwAUI.WebView.MacOS;
+using AwAUI.WebView.Win32;
+using AwAUI.WebView.Win32.Interop;
+using AwAUI.Win32;
+using Xunit;
+
+namespace AwAUI.WebView.UnitTests;
+
+[Collection("WebViewRegistry")]
+public sealed class DesktopWebViewTests
+{
+    [Fact]
+    public void Mac_native_view_layout_math_flips_y_and_computes_clip_child_offset()
+    {
+        var client = new Size(800, 600);
+
+        // 情形 1：顶部未被裁，底部被裁（bounds=[0,0,300,200], clip=[0,0,150,100]）
+        var layout1 = new NativeViewLayout(
+            bounds: new Rect(0, 0, 300, 200),
+            clipRect: new Rect(0, 0, 150, 100),
+            clipRadius: new NativeViewCornerRadius(8f),
+            zOrder: 0,
+            isVisible: true,
+            renderScale: 2.0);
+        var f1 = MacNativeViewLayoutMath.Compute(in layout1, client);
+        Assert.True(f1.IsVisible);
+        Assert.Equal(new Rect(0, 500, 150, 100), f1.ClipFrame);
+        Assert.Equal(new Rect(0, -100, 300, 200), f1.ChildFrame);
+        Assert.Equal(8f, f1.CornerRadius);
+
+        // 情形 2：顶部被滚出 50px（bounds=[20,50,300,200], clip=[20,100,300,150]）
+        var layout2 = new NativeViewLayout(
+            bounds: new Rect(20, 50, 300, 200),
+            clipRect: new Rect(20, 100, 300, 150),
+            clipRadius: NativeViewCornerRadius.Zero,
+            zOrder: 1,
+            isVisible: true,
+            renderScale: 2.0);
+        var f2 = MacNativeViewLayoutMath.Compute(in layout2, client);
+        Assert.True(f2.IsVisible);
+        Assert.Equal(new Rect(20, 350, 300, 150), f2.ClipFrame);
+        Assert.Equal(new Rect(0, 0, 300, 200), f2.ChildFrame);
+
+        // 情形 3：隐藏时返回不可见
+        var hidden = new NativeViewLayout(new Rect(0, 0, 100, 100), Rect.Empty, NativeViewCornerRadius.Zero, 0, isVisible: false, 2.0);
+        Assert.False(MacNativeViewLayoutMath.Compute(in hidden, client).IsVisible);
+    }
+
+    [Fact]
+    public void Win32_native_view_layout_math_scales_dpi_and_computes_clip_offset()
+    {
+        var layout = new NativeViewLayout(
+            bounds: new Rect(10, 20, 300, 200),
+            clipRect: new Rect(30, 50, 120, 80),
+            clipRadius: new NativeViewCornerRadius(10f),
+            zOrder: 0,
+            isVisible: true,
+            renderScale: 1.5);
+
+        var frames = Win32NativeViewLayoutMath.Compute(in layout);
+        Assert.True(frames.IsVisible);
+        Assert.Equal(new Win32NativeViewLayoutMath.PixelRect32(45, 75, 180, 120), frames.ClipContainer);
+        Assert.Equal(new Win32NativeViewLayoutMath.PixelRect32(-30, -45, 450, 300), frames.ChildInClip);
+        Assert.Equal(15, frames.CornerRadiusPx);
+    }
+
+    [Fact]
+    public void WebView2_runtime_locator_resolves_embedded_dll_paths_for_all_architectures()
+    {
+        Assert.Equal("x64", WebView2RuntimeLocator.GetArchFolder(Architecture.X64));
+        Assert.Equal("arm64", WebView2RuntimeLocator.GetArchFolder(Architecture.Arm64));
+        Assert.Equal("x86", WebView2RuntimeLocator.GetArchFolder(Architecture.X86));
+
+        string rootPath = WebView2RuntimeLocator.ResolveEmbeddedDllPath(@"C:\WebView2\130.0.0.1", Architecture.X64);
+        Assert.EndsWith(Path.Combine("EBWebView", "x64", "EmbeddedBrowserWebView.dll"), rootPath);
+
+        string archPath = WebView2RuntimeLocator.ResolveEmbeddedDllPath(@"C:\WebView2\130.0.0.1\EBWebView\arm64", Architecture.Arm64);
+        Assert.EndsWith(Path.Combine("arm64", "EmbeddedBrowserWebView.dll"), archPath);
+
+        string directPath = WebView2RuntimeLocator.ResolveEmbeddedDllPath("\"C:\\Custom\\EmbeddedBrowserWebView.dll\"", Architecture.X64);
+        Assert.Equal(@"C:\Custom\EmbeddedBrowserWebView.dll", directPath);
+    }
+
+    [Fact]
+    public void WebView2_com_vtable_slots_match_published_abi()
+    {
+        Assert.Equal(0, WebView2VtableSlots.IUnknown_QueryInterface);
+        Assert.Equal(1, WebView2VtableSlots.IUnknown_AddRef);
+        Assert.Equal(2, WebView2VtableSlots.IUnknown_Release);
+        Assert.Equal(3, WebView2VtableSlots.Env_CreateCoreWebView2Controller);
+        Assert.Equal(6, WebView2VtableSlots.Controller_put_Bounds);
+        Assert.Equal(12, WebView2VtableSlots.Controller_MoveFocus);
+        Assert.Equal(13, WebView2VtableSlots.Controller_add_MoveFocusRequested);
+        Assert.Equal(25, WebView2VtableSlots.Controller_get_CoreWebView2);
+        Assert.Equal(27, WebView2VtableSlots.Controller2_put_DefaultBackgroundColor);
+        Assert.Equal(5, WebView2VtableSlots.WebView_Navigate);
+        Assert.Equal(6, WebView2VtableSlots.WebView_NavigateToString);
+        Assert.Equal(27, WebView2VtableSlots.WebView_AddScriptToExecuteOnDocumentCreated);
+        Assert.Equal(29, WebView2VtableSlots.WebView_ExecuteScript);
+        Assert.Equal(33, WebView2VtableSlots.WebView_PostWebMessageAsString);
+        Assert.Equal(34, WebView2VtableSlots.WebView_add_WebMessageReceived);
+        Assert.Equal(43, WebView2VtableSlots.WebView_Stop);
+        Assert.Equal(44, WebView2VtableSlots.WebView_add_NewWindowRequested);
+        Assert.Equal(46, WebView2VtableSlots.WebView_add_DocumentTitleChanged);
+        Assert.Equal(48, WebView2VtableSlots.WebView_get_DocumentTitle);
+        Assert.Equal(51, WebView2VtableSlots.WebView_OpenDevToolsWindow);
+        Assert.Equal(6, WebView2VtableSlots.Settings_put_IsWebMessageEnabled);
+        Assert.Equal(8, WebView2VtableSlots.NewWindowArgs_get_IsUserInitiated);
+    }
+
+    [Fact]
+    public void Desktop_UseWebView_registers_backend_and_global_schemes()
+    {
+        WebViewRegistry.Reset();
+        try
+        {
+            var mockBackend = new HeadlessWebViewBackend();
+            var handler = new StaticFolderResourceHandler(Path.GetTempPath());
+            using var builder = AwAppBuilder.Create()
+                .UseWebView(o =>
+                {
+                    o.CustomBackend = mockBackend;
+                    o.RegisterCustomScheme("app", handler);
+                });
+
+            Assert.Same(mockBackend, WebViewRegistry.DefaultBackend);
+            Assert.Single(mockBackend.InitializedGlobalSchemes);
+            Assert.Equal("app", mockBackend.InitializedGlobalSchemes[0].Scheme);
+            Assert.True(WebViewRegistry.GlobalResourceHandlers.ContainsKey("app"));
+
+            // 同时校验桌面聚合后端在当前宿主 OS 上能解析出对应原生实现
+            if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+            {
+                Assert.Equal("macOS", DesktopWebView.TargetOS);
+                Assert.IsType<MacWebViewBackend>(DesktopWebView.CreateBackend());
+            }
+            else if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            {
+                Assert.Equal("Windows", DesktopWebView.TargetOS);
+                Assert.IsType<Win32WebViewBackend>(DesktopWebView.CreateBackend());
+            }
+        }
+        finally
+        {
+            WebViewRegistry.Reset();
+        }
+    }
+}

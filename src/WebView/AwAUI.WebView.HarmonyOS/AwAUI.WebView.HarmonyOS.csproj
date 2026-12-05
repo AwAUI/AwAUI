@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    HarmonyOS / OpenHarmony WebView 混合后端（design/31 §4.6，D57）：
+    ArkTS 容器层负责 Web 组件挂接与批量几何定位；
+    C# NativeAOT 直接 P/Invoke NDK API 12+ libohweb.so 处理自定义协议拦截、JS 执行、生命周期与 WebMessagePort 通信。
+    可直接以 net10.0 在任意开发机编译与单元测试。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>AwAUI.WebView.HarmonyOS</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="../../Mobile/AwAUI.HarmonyOS/AwAUI.HarmonyOS.csproj" />
+    <ProjectReference Include="../AwAUI.WebView/AwAUI.WebView.csproj" />
+  </ItemGroup>
+</Project>

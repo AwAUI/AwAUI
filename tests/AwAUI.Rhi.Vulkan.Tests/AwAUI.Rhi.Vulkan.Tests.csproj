@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$(RepoRoot)build/Tests.props" />
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.Vulkan/AwAUI.Rhi.Vulkan.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Imaging/AwAUI.Imaging.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Text/AwAUI.Text.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../AwAUI.RenderTests/Scenes.cs" Link="Linked/Scenes.cs" />
+    <Compile Include="../AwAUI.RenderTests/TextScenes.cs" Link="Linked/TextScenes.cs" />
+    <Compile Include="../AwAUI.RenderTests/ParagraphScenes.cs" Link="Linked/ParagraphScenes.cs" />
+    <Compile Include="../AwAUI.RenderTests/Golden.cs" Link="Linked/Golden.cs" />
+    <Compile Include="../AwAUI.RenderTests/ImageScenes.cs" Link="Linked/ImageScenes.cs" />
+    <Compile Include="../AwAUI.RenderTests/EffectScenes.cs" Link="Linked/EffectScenes.cs" />
+    <Compile Include="../AwAUI.RenderTests/TestImages.cs" Link="Linked/TestImages.cs" />
+    <Compile Include="../Shared/DemoScene.cs" Link="Linked/DemoScene.cs" />
+    <Compile Include="../AwAUI.Rhi.Metal.Tests/GpuScenes.cs" Link="Linked/GpuScenes.cs" />
+  </ItemGroup>
+</Project>

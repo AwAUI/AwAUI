@@ -11,7 +11,7 @@ using AwAUI.Threading;
 namespace AwAUI.HarmonyOS;
 
 /// <summary>
-/// HarmonyOS NEXT / OpenHarmony 平台后端（单 UIAbility 主窗口模型；亦可扩展折叠屏/平板尺寸变化）。
+/// HarmonyOS NEXT / OpenHarmony 平台后端（支持 UIAbility 主窗口、多 <c>SubWindow</c> 与多物理显示器）。
 /// <para>
 /// 主线程调度由鸿蒙主事件循环（ArkTS UI 线程 / libuv <c>uv_async</c>）驱动：后台线程 <see cref="IDispatcher.Post"/>
 /// 入队后经 <see cref="OhosHostBridge.RequestWakeup"/> 唤醒宿主，宿主在主线程调用 <see cref="DrainDispatcher"/> 执行。
@@ -33,7 +33,12 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
     readonly OhosPlatformSettings _settings;
     readonly OhosAppearancePreference _appearance;
     readonly OhosReducedMotionPreference _reducedMotion;
-    OhosWindow? _window;
+    readonly object _windowsLock = new();
+    readonly Dictionary<int, OhosWindow> _windowsById = new();
+    readonly List<OhosWindow> _windowsOrder = new();
+    OhosDeviceType _deviceType = OhosDeviceType.Phone;
+    OhosWindow? _mainWindow;
+    int _nextWindowId;
     bool _disposed;
 
     public OhosPlatform(OhosHostBridge? hostBridge = null, int initialPixelWidth = 1080, int initialPixelHeight = 2340, double initialDensity = 3.0)
@@ -57,8 +62,40 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
     /// <summary>宿主 ArkTS / NAPI 桥接实例。</summary>
     public OhosHostBridge HostBridge => _hostBridge;
 
-    /// <summary>当前创建的根窗口；未创建或已释放时为 null。</summary>
-    public OhosWindow? CurrentWindow => _window;
+    /// <summary>主窗口（<c>WindowId == 0</c>）；未创建或已关闭时为 null。</summary>
+    public OhosWindow? MainWindow
+    {
+        get { lock (_windowsLock) return _mainWindow; }
+    }
+
+    /// <summary>当前活跃根窗口：优先返回存活的 <see cref="MainWindow"/>，否则返回首个存活窗口，全部关闭时为 null。</summary>
+    public OhosWindow? CurrentWindow
+    {
+        get
+        {
+            lock (_windowsLock)
+                return _mainWindow ?? (_windowsOrder.Count > 0 ? _windowsOrder[0] : null);
+        }
+    }
+
+    /// <summary>当前存活的全部窗口快照（按创建顺序，含主窗口与子窗口）。</summary>
+    public IReadOnlyList<OhosWindow> Windows
+    {
+        get { lock (_windowsLock) return _windowsOrder.ToArray(); }
+    }
+
+    /// <summary>按 <see cref="OhosWindow.WindowId"/> 查找存活窗口；不存在时返回 null。</summary>
+    public OhosWindow? FindWindow(int windowId)
+    {
+        lock (_windowsLock)
+            return _windowsById.TryGetValue(windowId, out var window) ? window : null;
+    }
+
+    /// <summary>当前运行的鸿蒙设备形态（默认 <see cref="OhosDeviceType.Phone"/>）。</summary>
+    public OhosDeviceType DeviceType => _deviceType;
+
+    /// <summary>设备形态变化通知（通常由宿主在启动时根据 <c>deviceInfo.deviceType</c> 报告）。</summary>
+    public event Action<OhosDeviceType>? DeviceTypeChanged;
 
     public override string Name => "HarmonyOS";
     public override IDispatcher Dispatcher => _dispatcher;
@@ -86,11 +123,51 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
 
     public override WindowImpl CreateWindow(WindowOptions options)
     {
-        if (_disposed) throw new ObjectDisposedException(nameof(OhosPlatform));
-        if (_window is not null)
-            throw new InvalidOperationException("HarmonyOS backend supports a single root window per UIAbility.");
-        _window = new OhosWindow(this, options ?? new WindowOptions());
-        return _window;
+        var effectiveOptions = options ?? new WindowOptions();
+        OhosWindow window;
+        OhosWindow? ownerWindow;
+        int windowId;
+
+        lock (_windowsLock)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(OhosPlatform));
+            windowId = _nextWindowId++;
+            ownerWindow = windowId > 0
+                ? (effectiveOptions.Owner as OhosWindow) ?? _mainWindow
+                : null;
+            window = new OhosWindow(this, windowId, ownerWindow, effectiveOptions);
+            _windowsById[windowId] = window;
+            _windowsOrder.Add(window);
+            if (windowId == 0)
+                _mainWindow = window;
+        }
+
+        if (window.IsSubWindow)
+        {
+            var request = new OhosSubWindowRequest(
+                windowId: windowId,
+                name: $"awaui_subwin_{windowId}",
+                title: effectiveOptions.Title ?? string.Empty,
+                sizeDip: window.ClientSize,
+                positionDip: effectiveOptions.Position,
+                decorEnabled: effectiveOptions.Decorations != WindowDecorations.None,
+                transparentBackground: effectiveOptions.TransparentBackground,
+                isModal: effectiveOptions.IsModal,
+                topmost: effectiveOptions.Topmost,
+                backdrop: window.WindowBackdrop,
+                cornerRadiusDip: null,
+                shadowRadiusPx: null,
+                ownerWindowId: ownerWindow?.WindowId ?? -1);
+            _hostBridge.CreateSubWindow(request);
+            if (effectiveOptions.State != WindowState.Normal)
+                window.SetWindowState(effectiveOptions.State);
+        }
+        else
+        {
+            window.ApplyInitialMainWindowOptions(effectiveOptions);
+        }
+
+        return window;
     }
 
     /// <summary>鸿蒙主事件循环由系统 UIAbility / libuv 托管，此方法为空操作。</summary>
@@ -110,6 +187,15 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
 
     /// <summary>在鸿蒙主线程排空通过 <see cref="Dispatcher"/> 投递的全部待执行回调；返回实际执行数量。</summary>
     public int DrainDispatcher() => _dispatcher.Drain();
+
+    /// <summary>更新当前运行的鸿蒙设备形态（如手机、平板、2-in-1 桌面设备），并同步指针精确度偏好。</summary>
+    public void NotifyDeviceTypeChanged(OhosDeviceType deviceType)
+    {
+        if (_deviceType == deviceType) return;
+        _deviceType = deviceType;
+        _settings.UpdateDeviceType(deviceType);
+        DeviceTypeChanged?.Invoke(deviceType);
+    }
 
     /// <summary>更新系统配置（深色模式、字体缩放、减弱动效、高对比度、强调色、屏幕尺寸/DPI）。</summary>
     public void NotifyConfigurationChanged(
@@ -145,25 +231,55 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
         _activation.Notify(new AppActivationArgs(AppActivationKind.File, files: files));
     }
 
+    /// <summary>更新多物理显示器拓扑（如笔记本内置屏 + 外接 4K 显示器），同步 <see cref="Screens"/> 并触发 <see cref="Screens.Changed"/>。</summary>
+    public void NotifyDisplaysChanged(IReadOnlyList<OhosDisplayInfo> displays) =>
+        _screens.UpdateDisplays(displays);
+
     /// <summary>由宿主 <c>EntryAbility</c> / 页面 <c>onBackPress</c> 调用；返回 true 表示框架已消费。</summary>
     public bool HandleBackPressed()
     {
-        if (_window is not null)
-            return _window.HandleBackPressed();
+        var window = CurrentWindow;
+        if (window is not null)
+            return window.HandleBackPressed();
         return _backButton.DispatchBackPressed();
     }
 
     internal void DetachWindow(OhosWindow window)
     {
-        if (ReferenceEquals(_window, window)) _window = null;
+        bool removed;
+        lock (_windowsLock)
+        {
+            removed = _windowsById.Remove(window.WindowId);
+            if (removed)
+                _windowsOrder.Remove(window);
+            if (ReferenceEquals(_mainWindow, window))
+                _mainWindow = null;
+        }
+
+        if (removed && window.IsSubWindow)
+            _hostBridge.DestroySubWindow(window.WindowId);
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _window?.Dispose();
-        _window = null;
+        OhosWindow[] snapshot;
+        lock (_windowsLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            snapshot = _windowsOrder.ToArray();
+        }
+
+        for (int i = snapshot.Length - 1; i >= 0; i--)
+        {
+            if (snapshot[i].IsSubWindow)
+                snapshot[i].Dispose();
+        }
+        for (int i = snapshot.Length - 1; i >= 0; i--)
+        {
+            if (!snapshot[i].IsSubWindow)
+                snapshot[i].Dispose();
+        }
     }
 }
 
@@ -211,15 +327,17 @@ public sealed class OhosDispatcher : IDispatcher
     }
 }
 
-/// <summary>鸿蒙显示器信息：根据物理分辨率、密度与安全区动态计算 <see cref="Screen.WorkingArea"/>。</summary>
+/// <summary>鸿蒙显示器信息：根据物理分辨率、密度与安全区动态计算 <see cref="Screen.WorkingArea"/>，并支持多物理显示器拓扑。</summary>
 internal sealed class OhosScreens : Screens
 {
     Screen _primary;
     Screen[] _all;
+    int _primaryIndex;
     int _pixelWidth;
     int _pixelHeight;
     double _density;
     Thickness _safeArea;
+    bool _hasExplicitDisplays;
 
     public OhosScreens(int pixelWidth, int pixelHeight, double density)
     {
@@ -228,10 +346,17 @@ internal sealed class OhosScreens : Screens
         _density = OhosInputMapping.NormalizeScale(density);
         _primary = BuildPrimary();
         _all = new[] { _primary };
+        _primaryIndex = 0;
     }
 
     public override IReadOnlyList<Screen> All => _all;
     public override Screen Primary => _primary;
+
+    public void UpdateMetricsFromWindow(int pixelWidth, int pixelHeight, double density)
+    {
+        if (_hasExplicitDisplays) return;
+        UpdateMetrics(pixelWidth, pixelHeight, density);
+    }
 
     public void UpdateMetrics(int pixelWidth, int pixelHeight, double density)
     {
@@ -243,6 +368,17 @@ internal sealed class OhosScreens : Screens
         _pixelWidth = w;
         _pixelHeight = h;
         _density = s;
+        if (_hasExplicitDisplays)
+        {
+            var bounds = new Rect(_primary.Bounds.X, _primary.Bounds.Y, (float)(_pixelWidth / _density), (float)(_pixelHeight / _density));
+            var workingArea = OhosInputMapping.CalculateWorkingArea(bounds, _safeArea);
+            _primary = new Screen(_primary.Name, bounds, workingArea, _density, isPrimary: true);
+            var next = (Screen[])_all.Clone();
+            next[_primaryIndex] = _primary;
+            _all = next;
+            OnChanged();
+            return;
+        }
         Rebuild();
     }
 
@@ -250,13 +386,91 @@ internal sealed class OhosScreens : Screens
     {
         if (safeArea == _safeArea) return;
         _safeArea = safeArea;
+        if (_hasExplicitDisplays)
+        {
+            var workingArea = OhosInputMapping.CalculateWorkingArea(_primary.Bounds, _safeArea);
+            _primary = new Screen(_primary.Name, _primary.Bounds, workingArea, _primary.Scaling, isPrimary: true);
+            var next = (Screen[])_all.Clone();
+            next[_primaryIndex] = _primary;
+            _all = next;
+            OnChanged();
+            return;
+        }
         Rebuild();
+    }
+
+    public void UpdateDisplays(IReadOnlyList<OhosDisplayInfo> displays)
+    {
+        if (displays is null || displays.Count == 0) return;
+
+        int primaryIndex = -1;
+        for (int i = 0; i < displays.Count; i++)
+        {
+            if (displays[i].IsPrimary)
+            {
+                primaryIndex = i;
+                break;
+            }
+        }
+        if (primaryIndex < 0)
+            primaryIndex = 0;
+
+        var screens = new Screen[displays.Count];
+        for (int i = 0; i < displays.Count; i++)
+        {
+            var info = displays[i];
+            bool isPrimary = i == primaryIndex;
+            string name = string.IsNullOrWhiteSpace(info.Name)
+                ? $"HarmonyOS Display {info.DisplayId}"
+                : info.Name;
+            int pxW = Math.Max(1, info.PixelWidth);
+            int pxH = Math.Max(1, info.PixelHeight);
+            double density = OhosInputMapping.NormalizeScale(info.Density);
+            float widthDip = (float)(pxW / density);
+            float heightDip = (float)(pxH / density);
+
+            Rect bounds;
+            Rect workingArea;
+            if (info.WorkingAreaDip.Width > 0 && info.WorkingAreaDip.Height > 0)
+            {
+                float originX = (info.WorkingAreaDip.X < 0 || info.WorkingAreaDip.X + info.WorkingAreaDip.Width > widthDip + 1f)
+                    ? info.WorkingAreaDip.X
+                    : 0f;
+                float originY = (info.WorkingAreaDip.Y < 0 || info.WorkingAreaDip.Y + info.WorkingAreaDip.Height > heightDip + 1f)
+                    ? info.WorkingAreaDip.Y
+                    : 0f;
+                bounds = new Rect(originX, originY, widthDip, heightDip);
+                workingArea = info.WorkingAreaDip;
+            }
+            else
+            {
+                bounds = new Rect(0, 0, widthDip, heightDip);
+                workingArea = isPrimary
+                    ? OhosInputMapping.CalculateWorkingArea(bounds, _safeArea)
+                    : bounds;
+            }
+
+            screens[i] = new Screen(name, bounds, workingArea, density, isPrimary: isPrimary);
+            if (isPrimary)
+            {
+                _pixelWidth = pxW;
+                _pixelHeight = pxH;
+                _density = density;
+            }
+        }
+
+        _primaryIndex = primaryIndex;
+        _primary = screens[primaryIndex];
+        _all = screens;
+        _hasExplicitDisplays = true;
+        OnChanged();
     }
 
     void Rebuild()
     {
         _primary = BuildPrimary();
         _all = new[] { _primary };
+        _primaryIndex = 0;
         OnChanged();
     }
 
@@ -457,12 +671,24 @@ internal sealed class OhosPlatformSettings : PlatformSettings
     double _fontScale = 1.0;
     bool _highContrast;
     Color? _accentColor;
+    OhosDeviceType _deviceType = OhosDeviceType.Phone;
 
     public override double FontScale => _fontScale;
     public override bool HighContrast => _highContrast;
     public override Color? AccentColor => _accentColor;
-    public override PointerCapability PrimaryPointerCapability => PointerCapability.Coarse;
-    public override PointerCapability AnyPointerCapability => PointerCapability.Coarse;
+    public override PointerCapability PrimaryPointerCapability =>
+        _deviceType == OhosDeviceType.TwoInOne ? PointerCapability.Fine : PointerCapability.Coarse;
+    public override PointerCapability AnyPointerCapability =>
+        _deviceType == OhosDeviceType.TwoInOne ? PointerCapability.Fine : PointerCapability.Coarse;
+
+    public void UpdateDeviceType(OhosDeviceType deviceType)
+    {
+        if (_deviceType == deviceType) return;
+        var prevPrimary = PrimaryPointerCapability;
+        _deviceType = deviceType;
+        if (PrimaryPointerCapability != prevPrimary)
+            OnChanged();
+    }
 
     public void Update(double? fontScale, bool? highContrast, Color? accentColor)
     {

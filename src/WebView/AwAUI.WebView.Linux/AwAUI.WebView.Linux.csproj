@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Linux WebKitGTK 后端（design/31 §4.3，D56 方案 A）：
+    动态加载系统 libwebkitgtk-6.0.so.4（GTK4）或 libwebkit2gtk-4.1.so.0 / 4.0（GTK3）；
+    同时兼容 X11（XReparentWindow + GLib 循环泵）与 Wayland（AwAUI.Linux.Gtk 宿主壳直挂）。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.WebView.Linux</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="../../Linux/AwAUI.X11/AwAUI.X11.csproj" />
+    <ProjectReference Include="../../Linux/AwAUI.Linux.Gtk/AwAUI.Linux.Gtk.csproj" />
+    <ProjectReference Include="../AwAUI.WebView/AwAUI.WebView.csproj" />
+  </ItemGroup>
+</Project>

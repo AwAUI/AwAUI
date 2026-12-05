@@ -39,6 +39,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     X11Input2Devices? _input2Devices;
     readonly List<X11DragSource> _dragSources = new();
     readonly List<X11TrayIcon> _trayIcons = new();
+    readonly List<LoopPumpEntry> _loopPumps = new();
     ulong _lastRawTime;
     long _lastFrame;
     volatile bool _exit;
@@ -269,6 +270,45 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
 
     internal void UnregisterTrayIcon(X11TrayIcon icon) => _trayIcons.Remove(icon);
 
+    sealed class LoopPumpEntry : IDisposable
+    {
+        readonly X11Platform _owner;
+        public readonly Action Tick;
+        public readonly int IntervalMs;
+        bool _disposed;
+
+        public LoopPumpEntry(X11Platform owner, Action tick, int intervalMs)
+        {
+            _owner = owner;
+            Tick = tick;
+            IntervalMs = Math.Max(1, intervalMs);
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            lock (_owner._loopPumps) _owner._loopPumps.Remove(this);
+        }
+    }
+
+    /// <summary>
+    /// 向 X11 主循环注册外部事件泵（例如 WebKitGTK 的 <c>g_main_context_iteration(false)</c>，design/31 §4.3）。
+    /// 未注册任何泵时主循环依然完全阻塞在 <c>poll</c> 上，空闲零功耗。
+    /// </summary>
+    public IDisposable RegisterLoopPump(Action tick, int maxPollIntervalMs = 16)
+    {
+        if (tick is null) throw new ArgumentNullException(nameof(tick));
+        var entry = new LoopPumpEntry(this, tick, maxPollIntervalMs);
+        lock (_loopPumps) _loopPumps.Add(entry);
+        return entry;
+    }
+
+    LoopPumpEntry[] SnapshotLoopPumps()
+    {
+        lock (_loopPumps) return _loopPumps.Count == 0 ? Array.Empty<LoopPumpEntry>() : _loopPumps.ToArray();
+    }
+
     // ---------------------------------------------------------------- 消息循环
 
     public override void Run()
@@ -289,6 +329,9 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
                 foreach (var window in _windows.ToArray()) window.CheckDragDropTimeouts(loopNow);
                 for (int i = 0; i < _dragSources.Count; i++) _dragSources[i].CheckTimeout(loopNow);
                 _dispatcher.Drain();
+                if (_exit) break;
+                var pumps = SnapshotLoopPumps();
+                for (int i = 0; i < pumps.Length; i++) pumps[i].Tick();
                 if (_exit) break;
                 ProcessEvents();
                 if (_exit) break;
@@ -332,6 +375,12 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
                     if (source.NextDeadline is not long dragDeadline) continue;
                     long wait = dragDeadline - LibC.MonotonicTicks();
                     int ms = wait <= 0 ? 0 : (int)Math.Min(int.MaxValue, (wait + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond);
+                    timeout = timeout < 0 ? ms : Math.Min(timeout, ms);
+                }
+                var activePumps = SnapshotLoopPumps();
+                for (int i = 0; i < activePumps.Length; i++)
+                {
+                    int ms = activePumps[i].IntervalMs;
                     timeout = timeout < 0 ? ms : Math.Min(timeout, ms);
                 }
 

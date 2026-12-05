@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- macOS 音视频后端（design/32，D60）：延续 D13 裸 objc_msgSend 直连系统 AVFoundation / CoreMedia，零 net-macos workload、零第三方依赖 -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Media.MacOS</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Description>macOS AVFoundation video and audio backend for AwAUI.Media (bare objc_msgSend, zero third-party dependencies).</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="../../MacOS/AwAUI.MacOS/AwAUI.MacOS.csproj" />
+    <ProjectReference Include="../AwAUI.Media/AwAUI.Media.csproj" />
+  </ItemGroup>
+</Project>

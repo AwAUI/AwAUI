@@ -19,6 +19,7 @@ public class DependencyRulesTests
         ["AwAUI.MacOS"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
         ["AwAUI.Win32"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
         ["AwAUI.X11"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
+        ["AwAUI.Linux.Gtk"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
         ["AwAUI.Diagnostics"] = new[] { "AwAUI.Foundation" },
         ["AwAUI.Unicode"] = Array.Empty<string>(),
         ["AwAUI.Css"] = new[] { "AwAUI.Foundation" },
@@ -40,11 +41,29 @@ public class DependencyRulesTests
         ["AwAUI.Controls.DataGrid"] = new[] { "AwAUI.Foundation", "AwAUI.Platform", "AwAUI.Layout", "AwAUI.UI", "AwAUI.Controls" },
         // 可选 MVVM 适配层（design/23、24）：只桥接 UI 的 Node / State，不引用控件、渲染或平台实现
         ["AwAUI.Mvvm"] = new[] { "AwAUI.UI" },
+        // 可选 WebView 组件库核心（design/31，D54）：只建立在 Foundation / Graphics / Platform / UI 之上，不引用具体平台实现或渲染器
+        ["AwAUI.WebView"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.UI" },
+        // 桌面 WebView 平台实现与聚合组合根（design/31 §1，D56）：零第三方依赖，仅引用自身对应平台与 WebView 核心
+        ["AwAUI.WebView.Win32"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Win32", "AwAUI.WebView" },
+        ["AwAUI.WebView.MacOS"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.MacOS", "AwAUI.WebView" },
+        ["AwAUI.WebView.Linux"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.X11", "AwAUI.Linux.Gtk", "AwAUI.WebView" },
+        ["AwAUI.WebView.Desktop"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.UI", "AwAUI.Desktop", "AwAUI.Linux.Gtk", "AwAUI.WebView", "AwAUI.WebView.Win32", "AwAUI.WebView.MacOS", "AwAUI.WebView.Linux" },
+        // 鸿蒙平台后端与混合 WebView 后端（design/24、design/31 D57）
+        ["AwAUI.HarmonyOS"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
+        ["AwAUI.WebView.HarmonyOS"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.HarmonyOS", "AwAUI.WebView" },
+        // 可选音视频组件库核心与各平台实现（design/32，D58–D61）：零第三方依赖，仅引用自身对应平台与 Media 核心
+        ["AwAUI.Media"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.UI" },
+        ["AwAUI.Media.Win32"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Win32", "AwAUI.Media" },
+        ["AwAUI.Media.MacOS"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.MacOS", "AwAUI.Media" },
+        ["AwAUI.Media.Linux"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.X11", "AwAUI.Linux.Gtk", "AwAUI.Media" },
+        ["AwAUI.Media.Desktop"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.UI", "AwAUI.Desktop", "AwAUI.Media", "AwAUI.Media.Win32", "AwAUI.Media.MacOS", "AwAUI.Media.Linux" },
+        ["AwAUI.Media.HarmonyOS"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.HarmonyOS", "AwAUI.Media" },
         // design/15：RHI 抽象与 GPU 后端在 AwAUI.Render（Rhi/、Gpu/），各图形 API 的实现是 src/Rhi 下的独立程序集
         ["AwAUI.Rhi.Metal"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Render" },
         // D3D11（Windows）与 GLES3/EGL（X11 / Wayland / Android）：与 Metal 相同的依赖面。WebGL2 只有 net10.0-browser 目标，不在此加载。
         ["AwAUI.Rhi.D3D11"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Render" },
         ["AwAUI.Rhi.Gles"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Render" },
+        ["AwAUI.Rhi.Vulkan"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Render" },
         // 桌面组合根（design/01 规则 5、design/15）：按构建目标只引用一个平台后端（AwAUIDesktopTargetOS），
         // 允许列表列出全部可能项，实际依赖图里只有一个。
         ["AwAUI.Desktop"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Text", "AwAUI.Render", "AwAUI.UI", "AwAUI.MacOS", "AwAUI.Win32", "AwAUI.X11", "AwAUI.Rhi.Metal", "AwAUI.Rhi.D3D11", "AwAUI.Rhi.Gles" },
@@ -127,6 +146,11 @@ public class DependencyRulesTests
             // design/23、24：MVVM 绑定目标与值转换器是小而稳定的能力契约，与 WPF 的 IValueConverter 对应
             "AwAUI.Mvvm.IBindingTarget",
             "AwAUI.Mvvm.IValueConverter",
+            // design/31（D55）：原生子视图槽位与 WebView 后端回调框架的最小稳定接口，与 IWindowEvents 同类
+            "AwAUI.Platform.INativeViewSlotEvents",
+            "AwAUI.WebView.IWebViewEvents",
+            // design/32（D58）：音视频后端回调框架的最小稳定接口，与 IWindowEvents / IWebViewEvents 同类
+            "AwAUI.Media.IMediaPlayerEvents",
         };
         var asm = Assembly.Load(name);
         var unexpected = asm.GetExportedTypes()

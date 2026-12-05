@@ -11,6 +11,7 @@
     <ProjectReference Include="../../src/MacOS/AwAUI.MacOS/AwAUI.MacOS.csproj" />
     <ProjectReference Include="../../src/Windows/AwAUI.Win32/AwAUI.Win32.csproj" />
     <ProjectReference Include="../../src/Linux/AwAUI.X11/AwAUI.X11.csproj" />
+    <ProjectReference Include="../../src/Linux/AwAUI.Linux.Gtk/AwAUI.Linux.Gtk.csproj" />
     <ProjectReference Include="../../src/AwAUI.Diagnostics/AwAUI.Diagnostics.csproj" />
     <ProjectReference Include="../../src/AwAUI.Unicode/AwAUI.Unicode.csproj" />
     <ProjectReference Include="../../src/AwAUI.Css/AwAUI.Css.csproj" />
@@ -24,9 +25,23 @@
     <ProjectReference Include="../../src/AwAUI.Controls/AwAUI.Controls.csproj" />
     <ProjectReference Include="../../src/AwAUI.Controls.DataGrid/AwAUI.Controls.DataGrid.csproj" />
     <ProjectReference Include="../../src/AwAUI.Mvvm/AwAUI.Mvvm.csproj" />
+    <ProjectReference Include="../../src/WebView/AwAUI.WebView/AwAUI.WebView.csproj" />
+    <ProjectReference Include="../../src/WebView/AwAUI.WebView.Win32/AwAUI.WebView.Win32.csproj" />
+    <ProjectReference Include="../../src/WebView/AwAUI.WebView.MacOS/AwAUI.WebView.MacOS.csproj" />
+    <ProjectReference Include="../../src/WebView/AwAUI.WebView.Linux/AwAUI.WebView.Linux.csproj" />
+    <ProjectReference Include="../../src/WebView/AwAUI.WebView.Desktop/AwAUI.WebView.Desktop.csproj" />
+    <ProjectReference Include="../../src/Mobile/AwAUI.HarmonyOS/AwAUI.HarmonyOS.csproj" />
+    <ProjectReference Include="../../src/WebView/AwAUI.WebView.HarmonyOS/AwAUI.WebView.HarmonyOS.csproj" />
+    <ProjectReference Include="../../src/Media/AwAUI.Media/AwAUI.Media.csproj" />
+    <ProjectReference Include="../../src/Media/AwAUI.Media.Win32/AwAUI.Media.Win32.csproj" />
+    <ProjectReference Include="../../src/Media/AwAUI.Media.MacOS/AwAUI.Media.MacOS.csproj" />
+    <ProjectReference Include="../../src/Media/AwAUI.Media.Linux/AwAUI.Media.Linux.csproj" />
+    <ProjectReference Include="../../src/Media/AwAUI.Media.Desktop/AwAUI.Media.Desktop.csproj" />
+    <ProjectReference Include="../../src/Media/AwAUI.Media.HarmonyOS/AwAUI.Media.HarmonyOS.csproj" />
     <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.Metal/AwAUI.Rhi.Metal.csproj" />
     <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.D3D11/AwAUI.Rhi.D3D11.csproj" />
     <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" />
+    <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.Vulkan/AwAUI.Rhi.Vulkan.csproj" />
     <ProjectReference Include="../../src/Markup/AwAUI.Markup.Compiler/AwAUI.Markup.Compiler.csproj" />
   </ItemGroup>
 </Project>

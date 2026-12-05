@@ -50,6 +50,12 @@ internal static unsafe class User32
     [DllImport(Lib, ExactSpelling = true)] public static extern int SetForegroundWindow(IntPtr hwnd);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr GetActiveWindow();
     [DllImport(Lib, ExactSpelling = true)] public static extern int EnableWindow(IntPtr hwnd, int enable);
+    [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr SetParent(IntPtr child, IntPtr newParent);
+    [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr SetFocus(IntPtr hwnd);
+    [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr BeginDeferWindowPos(int numWindows);
+    [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr DeferWindowPos(IntPtr winPosInfo, IntPtr hwnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int EndDeferWindowPos(IntPtr winPosInfo);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int SetWindowRgn(IntPtr hwnd, IntPtr hrgn, int redraw);
     [DllImport(Lib, ExactSpelling = true)] public static extern uint GetDoubleClickTime();
     [DllImport(Lib, ExactSpelling = true)] public static extern int GetCursorPos(POINT* point);
 
@@ -140,6 +146,7 @@ internal static unsafe class Gdi32
     [DllImport(Lib, ExactSpelling = true)] public static extern int DeleteDC(IntPtr hdc);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
     [DllImport(Lib, ExactSpelling = true)] public static extern int DeleteObject(IntPtr obj);
+    [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int cx, int cy);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr GetStockObject(int index);
     [DllImport(Lib, ExactSpelling = true)]
     public static extern IntPtr CreateDIBSection(IntPtr hdc, BITMAPINFO* info, uint usage, void** bits, IntPtr section, uint offset);
@@ -250,6 +257,10 @@ internal static class Const
     // 窗口样式
     public const uint WS_OVERLAPPED = 0x00000000;
     public const uint WS_POPUP = 0x80000000;
+    public const uint WS_CHILD = 0x40000000;
+    public const uint WS_CLIPSIBLINGS = 0x04000000;
+    public const uint WS_CLIPCHILDREN = 0x02000000;
+    public const uint WS_VISIBLE = 0x10000000;
     public const uint WS_CAPTION = 0x00C00000;
     public const uint WS_EX_APPWINDOW = 0x00040000;
     public const uint WS_EX_TOOLWINDOW = 0x00000080;
@@ -278,6 +289,8 @@ internal static class Const
     public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_FRAMECHANGED = 0x0020;
+    public const uint SWP_SHOWWINDOW = 0x0040;
+    public const uint SWP_HIDEWINDOW = 0x0080;
 
     public static readonly IntPtr HWND_TOP = IntPtr.Zero;
     public static readonly IntPtr HWND_TOPMOST = new(-1);

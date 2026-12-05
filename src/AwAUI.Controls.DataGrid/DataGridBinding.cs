@@ -15,6 +15,12 @@ internal static class DataGridBinding
     static readonly Dictionary<Type, Dictionary<string, PropertyInfo[]?>> s_paths = new();
     static readonly object s_gate = new();
 
+#if NET8_0_OR_GREATER
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2070",
+        Justification = "Reflection-based string property paths are opt-in; AOT apps should use DataGridTemplateColumn or preserve row types.")]
+#endif
     static PropertyInfo[]? Resolve(Type type, string? path)
     {
         if (string.IsNullOrEmpty(path)) return null;
@@ -303,6 +309,12 @@ internal static class DataGridBinding
     }
 
     /// <summary>Public readable instance properties suitable for <see cref="DataGrid.AutoGenerateColumns"/>.</summary>
+#if NET8_0_OR_GREATER
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2070",
+        Justification = "AutoGenerateColumns uses runtime reflection; AOT apps should configure explicit DataGridTemplateColumn instances.")]
+#endif
     public static List<PropertyInfo> GetBindableProperties(Type type)
     {
         var result = new List<PropertyInfo>();

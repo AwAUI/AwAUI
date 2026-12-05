@@ -51,6 +51,19 @@ internal static unsafe class Xlib
     [DllImport(Lib, ExactSpelling = true)] public static extern int XResizeWindow(IntPtr display, ulong window, uint width, uint height);
     [DllImport(Lib, ExactSpelling = true)]
     public static extern int XMoveResizeWindow(IntPtr display, ulong window, int x, int y, uint width, uint height);
+
+    [DllImport(Lib, ExactSpelling = true)]
+    public static extern ulong XCreateSimpleWindow(IntPtr display, ulong parent, int x, int y, uint width, uint height,
+        uint borderWidth, ulong border, ulong background);
+
+    [DllImport(Lib, ExactSpelling = true)]
+    public static extern int XReparentWindow(IntPtr display, ulong window, ulong parent, int x, int y);
+
+    [DllImport(Lib, ExactSpelling = true)]
+    public static extern int XSetInputFocus(IntPtr display, ulong focus, int revertTo, ulong time);
+
+    [DllImport(Lib, ExactSpelling = true)]
+    public static extern int XRaiseWindow(IntPtr display, ulong window);
     [DllImport(Lib, ExactSpelling = true)] public static extern ulong XInternAtom(IntPtr display, byte* name, int onlyIfExists);
     [DllImport(Lib, ExactSpelling = true)] public static extern int XSetWMProtocols(IntPtr display, ulong window, ulong* protocols, int count);
     [DllImport(Lib, ExactSpelling = true)]

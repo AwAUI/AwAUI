@@ -44,6 +44,7 @@
     <Project Path="src/Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
   </Folder>
   <Folder Name="/src/Linux/">
+    <Project Path="src/Linux/AwAUI.Linux.Gtk/AwAUI.Linux.Gtk.csproj" />
     <Project Path="src/Linux/AwAUI.Wayland/AwAUI.Wayland.csproj" />
     <Project Path="src/Linux/AwAUI.X11/AwAUI.X11.csproj" />
   </Folder>
@@ -61,10 +62,27 @@
     <Project Path="src/Rhi/AwAUI.Rhi.D3D11/AwAUI.Rhi.D3D11.csproj" />
     <Project Path="src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" />
     <Project Path="src/Rhi/AwAUI.Rhi.Metal/AwAUI.Rhi.Metal.csproj" />
+    <Project Path="src/Rhi/AwAUI.Rhi.Vulkan/AwAUI.Rhi.Vulkan.csproj" />
     <Project Path="src/Rhi/AwAUI.Rhi.WebGL/AwAUI.Rhi.WebGL.csproj" />
   </Folder>
   <Folder Name="/src/Windows/">
     <Project Path="src/Windows/AwAUI.Win32/AwAUI.Win32.csproj" />
+  </Folder>
+  <Folder Name="/src/Media/">
+    <Project Path="src/Media/AwAUI.Media/AwAUI.Media.csproj" />
+    <Project Path="src/Media/AwAUI.Media.Desktop/AwAUI.Media.Desktop.csproj" />
+    <Project Path="src/Media/AwAUI.Media.HarmonyOS/AwAUI.Media.HarmonyOS.csproj" />
+    <Project Path="src/Media/AwAUI.Media.Linux/AwAUI.Media.Linux.csproj" />
+    <Project Path="src/Media/AwAUI.Media.MacOS/AwAUI.Media.MacOS.csproj" />
+    <Project Path="src/Media/AwAUI.Media.Win32/AwAUI.Media.Win32.csproj" />
+  </Folder>
+  <Folder Name="/src/WebView/">
+    <Project Path="src/WebView/AwAUI.WebView/AwAUI.WebView.csproj" />
+    <Project Path="src/WebView/AwAUI.WebView.Desktop/AwAUI.WebView.Desktop.csproj" />
+    <Project Path="src/WebView/AwAUI.WebView.HarmonyOS/AwAUI.WebView.HarmonyOS.csproj" />
+    <Project Path="src/WebView/AwAUI.WebView.Linux/AwAUI.WebView.Linux.csproj" />
+    <Project Path="src/WebView/AwAUI.WebView.MacOS/AwAUI.WebView.MacOS.csproj" />
+    <Project Path="src/WebView/AwAUI.WebView.Win32/AwAUI.WebView.Win32.csproj" />
   </Folder>
   <Folder Name="/src/tools/">
     <Project Path="src/tools/AwAUI.Cli/AwAUI.Cli.csproj" />
@@ -80,6 +98,7 @@
     <Project Path="samples/HelloWorld/HelloWorld.csproj" />
     <Project Path="samples/TodoApp/TodoApp.csproj" />
     <Project Path="samples/DrawingCanvas/DrawingCanvas.csproj" />
+    <Project Path="samples/WebViewDemo/WebViewDemo.csproj" />
     <Project Path="samples/ControlCatalog/ControlCatalog/ControlCatalog.csproj" />
     <Project Path="samples/ControlCatalog/ControlCatalog.Desktop/ControlCatalog.Desktop.csproj" />
     <Project Path="samples/ControlCatalog/ControlCatalog.Browser/ControlCatalog.Browser.csproj" />
@@ -111,13 +130,16 @@
     <Project Path="tests/AwAUI.Mobile.UnitTests/AwAUI.Mobile.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Markup.IntegrationTests/AwAUI.Markup.IntegrationTests.csproj" />
     <Project Path="tests/AwAUI.Markup.UnitTests/AwAUI.Markup.UnitTests.csproj" />
+    <Project Path="tests/AwAUI.Media.UnitTests/AwAUI.Media.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Platform.UnitTests/AwAUI.Platform.UnitTests.csproj" />
     <Project Path="tests/AwAUI.RenderTests/AwAUI.RenderTests.csproj" />
     <Project Path="tests/AwAUI.Scene.UnitTests/AwAUI.Scene.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Rhi.D3D11.Tests/AwAUI.Rhi.D3D11.Tests.csproj" />
     <Project Path="tests/AwAUI.Rhi.Gles.Tests/AwAUI.Rhi.Gles.Tests.csproj" />
     <Project Path="tests/AwAUI.Rhi.Metal.Tests/AwAUI.Rhi.Metal.Tests.csproj" />
+    <Project Path="tests/AwAUI.Rhi.Vulkan.Tests/AwAUI.Rhi.Vulkan.Tests.csproj" />
     <Project Path="tests/AwAUI.Win32.Smoke/AwAUI.Win32.Smoke.csproj" />
+    <Project Path="tests/AwAUI.WebView.UnitTests/AwAUI.WebView.UnitTests.csproj" />
     <Project Path="tests/AwAUI.X11.Smoke/AwAUI.X11.Smoke.csproj" />
     <Project Path="tests/AwAUI.Samples.Tests/AwAUI.Samples.Tests.csproj" />
     <Project Path="tests/AwAUI.Svg.UnitTests/AwAUI.Svg.UnitTests.csproj" />

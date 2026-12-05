@@ -25,6 +25,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Remove="build\**" />
+    <None Include="build\**" Pack="true" PackagePath="build\;buildTransitive\" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
     <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
     <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />

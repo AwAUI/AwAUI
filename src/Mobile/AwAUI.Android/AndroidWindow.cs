@@ -9,6 +9,7 @@ using Android.Text;
 using Android.Views;
 using Android.Views.Accessibility;
 using Android.Views.InputMethods;
+using Android.Widget;
 using AwAUI.Graphics;
 using AwAUI.Platform;
 using Bitmap = AwAUI.Graphics.Bitmap;
@@ -24,7 +25,10 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
 {
     readonly AndroidPlatform _platform;
     readonly Activity _activity;
+    readonly FrameLayout _rootContainer;
+    readonly FrameLayout _nativeOverlay;
     readonly AwAUISurfaceView _view;
+    readonly AndroidNativeViewHostManager _nativeViewHost;
     readonly AndroidSurface _surface;
     readonly AndroidFrameClock _frameClock;
     readonly AndroidTextInput _textInput;
@@ -55,20 +59,31 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         _textInput = new AndroidTextInput(this);
         _accessibility = new AndroidAccessibilityBridge();
         _view = new AwAUISurfaceView(activity, this);
+        _rootContainer = new FrameLayout(activity);
+        _nativeOverlay = new FrameLayout(activity);
+        _nativeOverlay.SetClipChildren(true);
+        _rootContainer.AddView(_view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+        _rootContainer.AddView(_nativeOverlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+        _nativeViewHost = new AndroidNativeViewHostManager(activity, _nativeOverlay, _view);
         _accessibility.AttachHost(_view);
         _dragSource = new AndroidDragSource(this);
         _dragListener = new AndroidDragDropListener(this, activity, _dragSource);
         _view.SetOnDragListener(_dragListener);
         _textMenu = new AndroidTextContextMenuController(this, _view);
 
-        _platform.Appearance.PrefersDarkChanged += v => PrefersDarkChanged?.Invoke(v);
-        _platform.ReducedMotion.PrefersReducedMotionChanged += v => PrefersReducedMotionChanged?.Invoke(v);
+        _platform.Appearance.PrefersDarkChanged += OnPrefersDarkChanged;
+        _platform.ReducedMotion.PrefersReducedMotionChanged += OnPrefersReducedMotionChanged;
 
         if (options.State == WindowState.FullScreen)
             SetWindowState(WindowState.FullScreen);
     }
 
+    void OnPrefersDarkChanged(bool value) => PrefersDarkChanged?.Invoke(value);
+    void OnPrefersReducedMotionChanged(bool value) => PrefersReducedMotionChanged?.Invoke(value);
+
+    public Activity Activity => _activity;
     public SurfaceView View => _view;
+    public FrameLayout RootContainer => _rootContainer;
     public override NativeSurface Surface => _surface;
     public override Size ClientSize => _clientSize;
     public override double RenderScale => _renderScale;
@@ -99,12 +114,13 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         if (typeof(T) == typeof(IAppActivationService)) return _platform.ActivationService as T;
         if (typeof(T) == typeof(ISystemBarsService)) return _platform.SystemBarsService as T;
         if (typeof(T) == typeof(DragSource)) return _dragSource as T;
+        if (typeof(T) == typeof(NativeViewHostManager)) return _nativeViewHost as T;
         return base.GetFeature<T>();
     }
 
     public override void Show()
     {
-        _activity.SetContentView(_view);
+        _activity.SetContentView(_rootContainer);
         _view.RequestFocus();
         _platform.SystemBarsService.Apply();
         if (_windowState == WindowState.FullScreen)
@@ -115,13 +131,19 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     {
         if (_disposed) return;
         _disposed = true;
+        _platform.Appearance.PrefersDarkChanged -= OnPrefersDarkChanged;
+        _platform.ReducedMotion.PrefersReducedMotionChanged -= OnPrefersReducedMotionChanged;
         _frameClock.Cancel();
+        _nativeViewHost.DisposeAll();
         Events?.OnClosed();
         _textMenu.Dispose();
         _view.SetOnDragListener(null);
         _dragListener.Dispose();
         _surface.Dispose();
         _frameClock.Dispose();
+        _rootContainer.RemoveAllViews();
+        _nativeOverlay.Dispose();
+        _rootContainer.Dispose();
         _view.Dispose();
     }
 

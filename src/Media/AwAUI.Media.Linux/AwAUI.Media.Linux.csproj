@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Linux 音视频后端（design/32，D60）：运行时 dlopen 系统 GStreamer 1.0 (playbin + GstVideoOverlay)，支持 X11 / GTK Wayland 视频及纯音频（无显示依赖） -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Media.Linux</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Description>Linux GStreamer 1.0 video and audio backend for AwAUI.Media (X11 / Wayland GTK / headless audio, zero third-party dependencies).</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="../../Linux/AwAUI.X11/AwAUI.X11.csproj" />
+    <ProjectReference Include="../../Linux/AwAUI.Linux.Gtk/AwAUI.Linux.Gtk.csproj" />
+    <ProjectReference Include="../AwAUI.Media/AwAUI.Media.csproj" />
+  </ItemGroup>
+</Project>

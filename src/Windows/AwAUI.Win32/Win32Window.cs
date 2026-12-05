@@ -71,6 +71,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     Win32DropTarget? _dropTarget;
     Win32DragSource? _dragSource;
     Win32NativeMenuBar? _menuBar;
+    Win32NativeViewHostManager? _nativeViewHost;
 
     internal Win32Window(Win32Platform platform, WindowOptions options)
     {
@@ -83,10 +84,12 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         _maxWidth = options.MaxWidth;
         _maxHeight = options.MaxHeight;
         // 无边框：WS_POPUP 没有非客户区，客户区铺满整个窗口；WS_EX_APPWINDOW 让它在任务栏出现。
+        // 开启 WS_CLIPCHILDREN 防止自绘 GDI / D3D11 刷新覆盖原生子窗口（design/31 §4.1）。
         bool borderless = options.Decorations == WindowDecorations.None;
-        _style = borderless
+        _style = (borderless
             ? WS_POPUP
-            : options.Resizable ? WS_OVERLAPPEDWINDOW : WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
+            : options.Resizable ? WS_OVERLAPPEDWINDOW : WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX))
+            | WS_CLIPCHILDREN;
         uint exStyle = borderless ? WS_EX_APPWINDOW : 0;
         if (!options.ShowInTaskbar)
         {
@@ -424,6 +427,11 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             var dragSource = _dragSource ??= new Win32DragSource(this);
             if (dragSource is T dragFeature) return dragFeature;
         }
+        if (typeof(T) == typeof(NativeViewHostManager))
+        {
+            var host = _nativeViewHost ??= new Win32NativeViewHostManager(this);
+            if (host is T hostFeature) return hostFeature;
+        }
         return _platform.AppearancePreference as T ?? _platform.ReducedMotionPreference as T;
     }
 
@@ -545,6 +553,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             _platform.Dispatcher.Post(Close);
             return;
         }
+        _nativeViewHost?.DisposeAll();
         User32.DestroyWindow(_hwnd); // 同步触发 WM_DESTROY / WM_NCDESTROY
     }
 

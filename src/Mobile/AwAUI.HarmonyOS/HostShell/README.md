@@ -1,41 +1,75 @@
 # AwAUI.HarmonyOS — ArkTS / NAPI 宿主壳与构建指南
 
-`AwAUI.HarmonyOS` 为 **HarmonyOS NEXT / OpenHarmony（API 12+）** 提供原生平台后端，遵守 AwAUI 严格的分层架构（仅引用 `AwAUI.Foundation`、`AwAUI.Graphics` 与 `AwAUI.Platform`）。
+`AwAUI.HarmonyOS` 为 **HarmonyOS NEXT / OpenHarmony（API 12+）** 提供原生平台后端（支持手机、平板与 2-in-1 / PC 自由多窗与多物理显示器设备），遵守 AwAUI 严格的分层架构（仅引用 `AwAUI.Foundation`、`AwAUI.Graphics` 与 `AwAUI.Platform`）。
 
 ## 架构概览
 
 ```
 ArkTS UIAbility (EntryAbility.ets + Index.ets XComponent)
-        │  生命周期 / 安全区 / 返回手势 / Want DeepLink / 软键盘 / 剪贴板 / Picker
+        │  生命周期 / 安全区 / 设备形态 / 深浅色与字体缩放 / 返回手势 / Want DeepLink
+        │  多物理显示器 (@ohos.display getAllDisplays + add/remove/change -> notifyDisplaysChanged)
+        │  NativeViewHost 槽位覆盖层 (AppStorage 'nativeViewSlots' 定位 + 裁剪 + 圆角 + zOrder)
+        │  窗口装饰(无边框/透明/毛玻璃/拖动/最小化/最大化/置顶) / 指针样式 / 浮动编辑菜单 / 剪贴板 / 震动
+        │  跨应用拖放 (UDMF + dragController) / 文件选择器 (DocumentViewPicker) / 系统分享 (systemShare)
         ▼
 C++ NAPI 胶水层 (cpp/awaui_ohos_napi.cpp)
-        │  OH_NativeXComponent_Callback (SurfaceCreated/Changed/Destroyed, Touch/Mouse/Key)
+        │  uv_async 主线程调度 + OH_NativeXComponent_Callback (Surface/Touch+HistoricalPoints/Mouse+Modifiers+Hover/AxisWheel/Key+CapsLock)
+        │  纯 C NDK libohinputmethod.so (OH_TextEditorProxy: 提交/预编辑/删除/光标周围文本/选区/扩展动作/光标矩形, UTF-16 <-> UTF-8)
+        │  真实 ArkUI_AccessibilityProvider 原生无障碍树查询 + 跨应用拖放 + 多显示器 + NativeViewHost 双向回调
         │  直接调用 C ABI 导出函数 awaui_ohos_*
         ▼
 C# NativeAOT 共享库 (libAwAUIApp.so: AwAUI.HarmonyOS + AwAUI.Rhi.Gles + App)
         │  OHNativeWindow* ──▶ AwAUI.Rhi.Gles (libEGL.so + libGLESv3.so, GPU 零拷贝)
         │                  └── OH_NativeWindow Software 回退 (libnative_window.so)
-        │  OH_NativeVSync  ──▶ 60/120Hz 帧钟 (libnative_vsync.so)
+        │  OH_DisplaySoloist ──▶ 120Hz LTPO 自适应帧钟 (libnative_display_soloist.so)
+        │  OH_NativeVSync   ──▶ 60/120Hz 帧钟回退 (libnative_vsync.so)
         ▼
 AwAUI.UI / AwAUI.Render / AwAUI.Text (自动扫描 /system/fonts 与 HarmonyOS Sans)
 ```
 
 ## 目录内容
 
-- `cpp/awaui_ohos_napi.cpp`：极薄 C++ NAPI + `OH_NativeXComponent` 胶水层，把表面、触摸、鼠标、按键、安全区与生命周期转发至 `OhosNativeHost` 的 `[UnmanagedCallersOnly]` 导出符号。
-- `cpp/CMakeLists.txt`：DevEco Studio `entry/src/main/cpp/CMakeLists.txt` 示例，链接 OpenHarmony NDK 图形/窗口库与 NativeAOT 生成的 `libAwAUIApp.so`。
-- `ets/EntryAbility.ets`：`UIAbility` 宿主示例（安全区避让监听、前后台生命周期、Want URI 唤起、低内存通知）。
-- `ets/Index.ets`：全屏 `XComponent` 托管页面与系统返回手势拦截示例。
+- `cpp/awaui_ohos_napi.cpp`：完整的 C++ NAPI + `OH_NativeXComponent` 胶水层：
+  - `uv_async` 跨线程主循环唤醒与 `awaui_ohos_drain_dispatcher`
+  - 纯 C NDK **`libohinputmethod.so`**（`OH_TextEditorProxy` + `OH_InputMethodController_Attach` / `Detach` / `OH_InputMethodProxy_NotifyCursorUpdate`），完整支持文本提交（`awaui_ohos_ime_commit`）、预编辑组合态（`awaui_ohos_ime_composing` / `finish_composing`）、前后删除（`delete_backward` / `delete_forward`）、回车动作（`editor_action`）、光标周围文本读取（`get_left_text` / `get_right_text` / `get_cursor_index`）、光标移动（`move_cursor`）、选区设置（`set_selection`）与剪切/复制/粘贴/全选扩展动作（`extend_action`），并在 C++ 侧无外部依赖完成 UTF-16 ↔ UTF-8 互转；若 NDK 不可用或附着失败则自动回退到 ArkTS `@ohos.inputMethod`
+  - 多显示器拓扑导出 `notifyDisplaysChanged(displaysArray)`，直接调用 C ABI `awaui_ohos_displays_changed(OhosNativeDisplayInfo*, int)`，并在引擎初始化前自动缓存回放
+  - `NativeViewHost` 宿主回调（`AttachNativeView` / `CommitNativeViewLayouts` / `FocusNativeView` / `BlurNativeView` / `DetachNativeView`），将单帧槽位布局批次一次性推送到 ArkTS `commitNativeViewLayouts`
+  - 鼠标合成触摸过滤（避免 2-in-1/PC 双触发）与 `OH_NativeXComponent_GetHistoricalPoints` 高采样率触摸轨迹
+  - 鼠标修饰键（`OH_NativeXComponent_GetMouseEventModifierKeyStates`）、悬停离开（`DispatchHoverEvent` → `awaui_ohos_mouse_hover`）与精确滚轮（`DispatchAxisEventCB` / `notifyWheel` → `awaui_ohos_wheel`）
+  - 实体键盘修饰键与 CapsLock（`awaui_ohos_key_ex`）
+  - 真实 `ArkUI_AccessibilityProvider` 回调实现（对接 `awaui_ohos_a11y_get_node_info` / `get_children` / `get_text` / `find_by_text` / `find_focused` / `find_next_focus` / `clear_focus`）
+  - 跨应用拖放 NAPI 导出（`notifyDragEnter` / `notifyDragOver` / `notifyDragLeave` / `notifyDragDrop` / `notifyDragEnded`）与 `StartDragDrop` 宿主回调
+- `cpp/CMakeLists.txt`：DevEco Studio `entry/src/main/cpp/CMakeLists.txt` 模板，链接 `libohinputmethod.so`、`libnative_display_soloist.so`、`libnative_vsync.so`、`libnative_window.so`、`libEGL.so`、`libGLESv3.so`、`libuv.so` 与 NativeAOT 生成的 `libAwAUIApp.so`。
+- `ets/EntryAbility.ets`：`UIAbility` 宿主模板：
+  - `@ohos.display` 多物理显示器同步（`display.getAllDisplays()` + `display.on('add' | 'remove' | 'change')` → `awaui.notifyDisplaysChanged`）
+  - `NativeViewHost` 槽位生命周期与布局批处理（`attachNativeView` / `commitNativeViewLayouts` / `focusNativeView` / `blurNativeView` / `detachNativeView` → `AppStorage.setOrCreate('nativeViewSlots', ...)`）
+  - 设备形态、系统配置、Deep Link、多窗事件、指针样式、IME 回退、浮动文本编辑菜单、`DocumentViewPicker`、`systemShare` 与 UDMF 跨应用拖放
+- `ets/Index.ets`：全屏 `XComponent` 托管页面，响应透明背景与毛玻璃材质、UDMF 拖放提取、`@StorageProp('nativeViewSlots')` 原生子视图定位裁剪覆盖容器以及 `@StorageProp('textEditMenu')` 浮动编辑菜单。
 
-## NativeAOT 交叉编译步骤（OpenHarmony NDK）
+## 零配置 NativeAOT 交叉编译（`AwAUI.HarmonyOS.targets`）
 
-1. 在应用项目中引用 `AwAUI.HarmonyOS` 与 `AwAUI.Rhi.Gles`，并导出一个应用启动入口（例如 `[UnmanagedCallersOnly(EntryPoint = "awaui_ohos_app_init")]`），内部创建 `OhosPlatform`、注册 `OhosNativeHost.Attach(platform)` 并启动 `UIHost` + `GlesRenderBackend`。
-2. 配置 OpenHarmony NDK 工具链（`OHOS_NDK_HOME`），以 NativeAOT 编译为原生共享库（`Shared`）：
-   ```bash
-   dotnet publish MyHarmonyApp.csproj -c Release -r linux-bionic-arm64 \
-     -p:PublishAot=true \
-     -p:NativeLib=Shared \
-     -p:CppCompilerAndLinker="$OHOS_NDK_HOME/native/llvm/bin/clang"
-   ```
-   > 若使用社区 `ohos-arm64` NativeAOT RID，可直接将 `-r` 替换为 `ohos-arm64`。
-3. 将产物 `libMyHarmonyApp.so` 重命名为 `libAwAUIApp.so` 放入 DevEco Studio 工程的 `entry/libs/arm64-v8a/` 目录，并拷贝本目录的 `cpp/` 与 `ets/` 文件即可在真机或 DevEco HarmonyOS 模拟器运行。
+`AwAUI.HarmonyOS` NuGet 包内置 `build/AwAUI.HarmonyOS.targets`（同时打包到 `build/` 与 `buildTransitive/`）和 `build/ohos-clang-link.sh`，支持 **arm64-v8a 真机** 与 **x86_64 鸿蒙模拟器** 零配置交叉链接：
+
+1. 自动探测 OpenHarmony NDK 路径（优先级：`OHOS_NDK_HOME` → `$DEVECO_SDK_HOME/default/openharmony/native` → macOS 默认 `/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native`）。
+2. 当 `PublishAot=true` 且满足以下任一条件时自动激活（普通 Linux musl 构建在无 OpenHarmony NDK 的机器上不受任何影响）：
+   - 显式设置 `-p:AwAUIHarmonyOS=true`；或
+   - `-r linux-musl-arm64` / `-r linux-musl-x64`、未设置 `-p:AwAUIHarmonyOSAutoLink=false`，且本机已安装 OpenHarmony NDK。
+3. 自动完成全部 NativeAOT 链接配置：
+   - 设置 `CppCompilerAndLinker` 为 `ohos-clang-link.sh`（自动将 `--target=aarch64-linux-musl` → `--target=aarch64-linux-ohos`、`--target=x86_64-linux-musl` → `--target=x86_64-linux-ohos`、`-fuse-ld=bfd` → `-fuse-ld=lld`，并注入 `--sysroot=$NDK/sysroot`）
+   - 自动设置 `ObjCopyName=$NDK/llvm/bin/llvm-objcopy`、`LinkerFlavor=lld`、`NativeLib=Shared`
+   - 自动导出 `<UnmanagedEntryPointsAssembly Include="AwAUI.HarmonyOS" />` 与 `-Wl,-soname,lib$(AssemblyName).so`
+
+### 一行命令编译 `arm64-v8a`（真机 / 平板 / 2-in-1）
+
+```bash
+dotnet publish MyHarmonyApp.csproj -c Release -r linux-musl-arm64 -p:PublishAot=true
+```
+
+### 一行命令编译 `x86_64`（DevEco Studio 模拟器）
+
+```bash
+dotnet publish MyHarmonyApp.csproj -c Release -r linux-musl-x64 -p:PublishAot=true
+```
+
+> 若要在装有 OpenHarmony NDK 的开发机上构建标准 Linux musl 产物，传入 `-p:AwAUIHarmonyOSAutoLink=false` 即可关闭自动重链接。
+> 将产物 `libAwAUIApp.so` 放入 DevEco Studio 工程的 `entry/libs/arm64-v8a/` 或 `entry/libs/x86_64/` 目录，并拷贝本目录的 `cpp/` 与 `ets/` 文件即可运行。

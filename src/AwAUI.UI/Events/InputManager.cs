@@ -749,6 +749,7 @@ public sealed partial class InputManager
     internal void OnFocusLeaving(Element element)
     {
         if (element is InputElement input) OnInputFocusLeaving(input);
+        else if (element is NativeViewHostElement nativeHost) nativeHost.OnElementBlurred();
         var pressed = _spacePressed;
         if (pressed is null || !ReferenceEquals(pressed, element)) return;
         _spacePressed = null;

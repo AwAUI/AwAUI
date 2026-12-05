@@ -1,0 +1,107 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!--
+    Zero-friction NativeAOT cross-linking & ICU localization targets for HarmonyOS NEXT / OpenHarmony (arm64-v8a & x86_64).
+    Activates automatically when PublishAot=true AND:
+      - AwAUIHarmonyOS=true (explicit opt-in), OR
+      - RuntimeIdentifier is linux-musl-arm64 / linux-musl-x64, AwAUIHarmonyOSAutoLink != false,
+        and an OpenHarmony NDK installation is discovered on disk.
+    Standard Linux musl builds on machines without OpenHarmony NDK are never affected.
+
+    ICU Modes (AwAUIHarmonyOSIcuMode):
+      - invariant : InvariantGlobalization=true (smallest footprint; default when InvariantGlobalization != false)
+      - system    : Zero-data-overhead system ICU shim (libicuuc.so + libicui18n.so -> OpenHarmony libicu.so)
+      - trimmed   : App-local trimmed ICU data + ICU4C filter JSON (trim-icu-data.py)
+  -->
+
+  <PropertyGroup>
+    <_OhosNdkHome Condition="'$(_OhosNdkHome)' == '' And '$(OHOS_NDK_HOME)' != '' And Exists('$(OHOS_NDK_HOME)/llvm/bin/clang')">$(OHOS_NDK_HOME)</_OhosNdkHome>
+    <_OhosNdkHome Condition="'$(_OhosNdkHome)' == '' And '$(OHOS_NDK_HOME)' != '' And Exists('$(OHOS_NDK_HOME)/native/llvm/bin/clang')">$(OHOS_NDK_HOME)/native</_OhosNdkHome>
+    <_OhosNdkHome Condition="'$(_OhosNdkHome)' == '' And '$(DEVECO_SDK_HOME)' != '' And Exists('$(DEVECO_SDK_HOME)/default/openharmony/native/llvm/bin/clang')">$(DEVECO_SDK_HOME)/default/openharmony/native</_OhosNdkHome>
+    <_OhosNdkHome Condition="'$(_OhosNdkHome)' == '' And Exists('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm/bin/clang')">/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native</_OhosNdkHome>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <_AwAUIHarmonyOSAutoLinkActive Condition="'$(PublishAot)' == 'true' And ('$(AwAUIHarmonyOS)' == 'true' Or ('$(AwAUIHarmonyOSAutoLink)' != 'false' And ('$(RuntimeIdentifier)' == 'linux-musl-arm64' Or '$(RuntimeIdentifier)' == 'linux-musl-x64') And '$(_OhosNdkHome)' != ''))">true</_AwAUIHarmonyOSAutoLinkActive>
+  </PropertyGroup>
+
+  <!-- ICU Mode Resolution -->
+  <PropertyGroup>
+    <AwAUIHarmonyOSIcuMode Condition="'$(AwAUIHarmonyOSIcuMode)' == '' And '$(InvariantGlobalization)' == 'false'">system</AwAUIHarmonyOSIcuMode>
+    <AwAUIHarmonyOSIcuMode Condition="'$(AwAUIHarmonyOSIcuMode)' == ''">invariant</AwAUIHarmonyOSIcuMode>
+    <InvariantGlobalization Condition="'$(AwAUIHarmonyOSIcuMode)' == 'system' Or '$(AwAUIHarmonyOSIcuMode)' == 'trimmed'">false</InvariantGlobalization>
+    <AwAUIHarmonyOSLocales Condition="'$(AwAUIHarmonyOSLocales)' == ''">zh-CN;en-US</AwAUIHarmonyOSLocales>
+    <_AwAUIHarmonyOSIcuArch Condition="'$(RuntimeIdentifier)' == 'linux-musl-x64'">x64</_AwAUIHarmonyOSIcuArch>
+    <_AwAUIHarmonyOSIcuArch Condition="'$(_AwAUIHarmonyOSIcuArch)' == ''">arm64</_AwAUIHarmonyOSIcuArch>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_AwAUIHarmonyOSAutoLinkActive)' == 'true'">
+    <CppCompilerAndLinker Condition="'$(CppCompilerAndLinker)' == ''">$(MSBuildThisFileDirectory)ohos-clang-link.sh</CppCompilerAndLinker>
+    <ObjCopyName Condition="'$(ObjCopyName)' == '' And '$(_OhosNdkHome)' != ''">$(_OhosNdkHome)/llvm/bin/llvm-objcopy</ObjCopyName>
+    <LinkerFlavor>lld</LinkerFlavor>
+    <NativeLib Condition="'$(NativeLib)' == ''">Shared</NativeLib>
+    <IlcExportUnmanagedEntrypoints Condition="'$(IlcExportUnmanagedEntrypoints)' == ''">true</IlcExportUnmanagedEntrypoints>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(_AwAUIHarmonyOSAutoLinkActive)' == 'true'">
+    <UnmanagedEntryPointsAssembly Remove="AwAUI.HarmonyOS" />
+    <UnmanagedEntryPointsAssembly Include="AwAUI.HarmonyOS" />
+  </ItemGroup>
+
+  <Target Name="_AwAUIHarmonyOSConfigureSoname"
+          BeforeTargets="LinkNative"
+          Condition="'$(_AwAUIHarmonyOSAutoLinkActive)' == 'true' And '$(AssemblyName)' != ''">
+    <PropertyGroup>
+      <_AwAUIAllLinkerArgs>;@(LinkerArg);</_AwAUIAllLinkerArgs>
+    </PropertyGroup>
+    <ItemGroup Condition="!$(_AwAUIAllLinkerArgs.Contains('-soname'))">
+      <LinkerArg Include="-Wl,-soname,lib$(AssemblyName).so" />
+    </ItemGroup>
+  </Target>
+
+  <!-- System ICU Mode: compile unversioned-dlopen loader hook, link OpenHarmony libicu.so & emit shims -->
+  <Target Name="_AwAUIHarmonyOSConfigureSystemIcuLinker"
+          BeforeTargets="LinkNative"
+          Condition="'$(_AwAUIHarmonyOSAutoLinkActive)' == 'true' And '$(AwAUIHarmonyOSIcuMode)' == 'system'">
+    <PropertyGroup>
+      <_AwAUIAllIcuLinkerArgs>;@(LinkerArg);</_AwAUIAllIcuLinkerArgs>
+      <_AwAUIIcuTargetTriple Condition="'$(_AwAUIHarmonyOSIcuArch)' == 'x64'">x86_64-linux-ohos</_AwAUIIcuTargetTriple>
+      <_AwAUIIcuTargetTriple Condition="'$(_AwAUIIcuTargetTriple)' == ''">aarch64-linux-ohos</_AwAUIIcuTargetTriple>
+      <_AwAUIIcuLoaderSrc>$(MSBuildThisFileDirectory)icu/ohos_icu_loader.c</_AwAUIIcuLoaderSrc>
+      <_AwAUIIcuLoaderObj>$(IntermediateOutputPath)ohos_icu_loader.$(_AwAUIHarmonyOSIcuArch).o</_AwAUIIcuLoaderObj>
+    </PropertyGroup>
+    <Exec Command="&quot;$(_OhosNdkHome)/llvm/bin/clang&quot; --target=$(_AwAUIIcuTargetTriple) --sysroot=&quot;$(_OhosNdkHome)/sysroot&quot; -fPIC -O2 -Wall -Wextra -Werror -c &quot;$(_AwAUIIcuLoaderSrc)&quot; -o &quot;$(_AwAUIIcuLoaderObj)&quot;" />
+    <ItemGroup Condition="!$(_AwAUIAllIcuLinkerArgs.Contains('GlobalizationNative_LoadICU'))">
+      <LinkerArg Include="$(_AwAUIIcuLoaderObj)" />
+      <LinkerArg Include="-Wl,--wrap=GlobalizationNative_LoadICU" />
+    </ItemGroup>
+    <ItemGroup Condition="!$(_AwAUIAllIcuLinkerArgs.Contains('-licu'))">
+      <LinkerArg Include="-Wl,--no-as-needed" />
+      <LinkerArg Include="-licu" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_AwAUIHarmonyOSBuildSystemIcuShim"
+          AfterTargets="Publish"
+          Condition="'$(_AwAUIHarmonyOSAutoLinkActive)' == 'true' And '$(AwAUIHarmonyOSIcuMode)' == 'system'">
+    <PropertyGroup>
+      <_AwAUIIcuShimScript>$(MSBuildThisFileDirectory)icu/build-ohos-icu-shim.sh</_AwAUIIcuShimScript>
+      <_AwAUIPublishDirNorm>$([MSBuild]::EnsureTrailingSlash('$(PublishDir)'))</_AwAUIPublishDirNorm>
+    </PropertyGroup>
+    <Message Importance="High" Text="[AwAUI HarmonyOS] Building zero-overhead system ICU shims (libicuuc.so, libicui18n.so) for $(_AwAUIHarmonyOSIcuArch) -> $(_AwAUIPublishDirNorm)" />
+    <Exec Command="bash &quot;$(_AwAUIIcuShimScript)&quot; &quot;$(_AwAUIHarmonyOSIcuArch)&quot; &quot;$(_AwAUIPublishDirNorm)&quot; &quot;$(_OhosNdkHome)&quot;" />
+  </Target>
+
+  <!-- Trimmed ICU Mode: generate ICU4C filter JSON and optionally trim app-local icudt*.dat -->
+  <Target Name="_AwAUIHarmonyOSTrimIcuData"
+          AfterTargets="Publish"
+          Condition="'$(_AwAUIHarmonyOSAutoLinkActive)' == 'true' And '$(AwAUIHarmonyOSIcuMode)' == 'trimmed'">
+    <PropertyGroup>
+      <_AwAUIIcuTrimScript>$(MSBuildThisFileDirectory)icu/trim-icu-data.py</_AwAUIIcuTrimScript>
+      <_AwAUIPublishDirNorm>$([MSBuild]::EnsureTrailingSlash('$(PublishDir)'))</_AwAUIPublishDirNorm>
+      <_AwAUIIcuFilterOut>$(_AwAUIPublishDirNorm)awaui-icu-filter.json</_AwAUIIcuFilterOut>
+      <_AwAUIIcuTrimDatArgs Condition="'$(AwAUIHarmonyOSIcuDataFile)' != '' And Exists('$(AwAUIHarmonyOSIcuDataFile)')"> --input-dat &quot;$(AwAUIHarmonyOSIcuDataFile)&quot; --output-dat &quot;$(_AwAUIPublishDirNorm)$([System.IO.Path]::GetFileName('$(AwAUIHarmonyOSIcuDataFile)'))&quot;</_AwAUIIcuTrimDatArgs>
+    </PropertyGroup>
+    <Message Importance="High" Text="[AwAUI HarmonyOS] Generating trimmed ICU filter for locales [$(AwAUIHarmonyOSLocales)] -> $(_AwAUIIcuFilterOut)" />
+    <Exec Command="python3 &quot;$(_AwAUIIcuTrimScript)&quot; --locales &quot;$(AwAUIHarmonyOSLocales)&quot; --out-filter &quot;$(_AwAUIIcuFilterOut)&quot;$(_AwAUIIcuTrimDatArgs)" />
+  </Target>
+</Project>

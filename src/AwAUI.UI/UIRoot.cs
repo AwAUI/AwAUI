@@ -114,6 +114,20 @@ public sealed class UIRoot
     bool _clockSet;
     ImageCache? _images;
     AccessibilityTree? _accessibility;
+    List<NativeViewHostElement>? _nativeViewHosts;
+
+    internal IReadOnlyList<NativeViewHostElement>? NativeViewHostsOrNull => _nativeViewHosts;
+
+    internal void RegisterNativeViewHost(NativeViewHostElement host)
+    {
+        var list = _nativeViewHosts ??= new List<NativeViewHostElement>();
+        if (!list.Contains(host)) list.Add(host);
+    }
+
+    internal void UnregisterNativeViewHost(NativeViewHostElement host)
+    {
+        _nativeViewHosts?.Remove(host);
+    }
 
     /// <summary>
     /// UI 线程的时间源与定时器（动画图片按帧时长推进）。默认：有调度器时为 <see cref="UIClock.CreateSystem"/>，否则为 null（动画停在第一帧）。

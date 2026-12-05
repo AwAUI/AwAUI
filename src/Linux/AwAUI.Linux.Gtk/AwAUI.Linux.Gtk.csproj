@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Linux Wayland/X11 轻量 GTK 宿主壳（design/31 §4.3，D56 方案 A）：
+    仅在 Linux Wayland 需要原生承载 WebKitGTK（或其他 GTK 原生控件）时按需启用；
+    纯 blittable dlopen 系统 libgtk-4.so.1（回退 libgtk-3.so.0），零第三方 NuGet、AOT/Trim 友好。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Linux.Gtk</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
+  </ItemGroup>
+</Project>

@@ -7,6 +7,21 @@ export interface HostHandlers {
   setClipboard: (text: string) => void;
   getClipboard: () => void;
   launchUri: (uri: string) => void;
+  setWindowDecorVisible: (visible: number) => void;
+  beginWindowDragMove: () => void;
+  minimizeWindow: () => void;
+  maximizeWindow: () => void;
+  recoverWindow: () => void;
+  closeWindow: () => void;
+  setWindowBackdrop: (windowId: number, mode: number) => void;
+  setCursor: (cursorShape: number) => void;
+  createSubWindow: (windowId: number, widthDip: number, heightDip: number, backdropMode: number, cornerRadiusDip: number, shadowRadiusPx: number) => void;
+  destroySubWindow: (windowId: number) => void;
+  setWindowCornerRadius: (windowId: number, radiusDip: number) => void;
+  setWindowShadowRadius: (windowId: number, radiusPx: number) => void;
+  beginWindowDragMoveFor: (windowId: number) => void;
+  openFiles: (requestId: number) => void;
+  shareText: (requestId: number, title: string, text: string) => void;
 }
 
 export const setDensity: (density: number) => void;
@@ -19,3 +34,8 @@ export const imeCommit: (text: string) => boolean;
 export const imeDeleteBackward: () => boolean;
 export const onClipboardResult: (text: string) => void;
 export const selectTab: (tabIndex: number) => void;
+export const setDeviceType: (deviceType: number) => void;
+export const notifyConfigChanged: (prefersDark: number, fontScale: number, reducedMotion: number, highContrast: number) => void;
+export const notifyWindowClosed: (windowId: number) => void;
+export const onFilePickerResult: (requestId: number, pathsNewline: string) => void;
+export const onShareResult: (requestId: number, succeeded: boolean) => void;

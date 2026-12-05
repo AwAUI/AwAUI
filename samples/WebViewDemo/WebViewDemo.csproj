@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 跨平台 WebView 交互示例：自定义协议、JS 双向消息、缩放、Airspace 自动快照防遮挡与实机冒烟校验。 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>WebViewDemo</RootNamespace>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+    <AwAUIUseDesktop>true</AwAUIUseDesktop>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RepoRoot)src/AwAUI/AwAUI.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/WebView/AwAUI.WebView.Desktop/AwAUI.WebView.Desktop.csproj"
+                      AdditionalProperties="AwAUIDesktopTargetOS=$(AwAUIDesktopTargetOS)" />
+  </ItemGroup>
+</Project>

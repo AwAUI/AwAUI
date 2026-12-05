@@ -33,8 +33,8 @@ public sealed partial class MacWindow
     /// <summary>视图的 NSTextInputContext（视图遵循 NSTextInputClient 时由 AppKit 提供）；没有时为 0。</summary>
     internal IntPtr InputContext => _closed ? IntPtr.Zero : Send(_view, Sel("inputContext"));
 
-    /// <summary>NSView*（测试探针用）。</summary>
-    internal IntPtr ViewHandle => _view;
+    /// <summary>根内容 NSView 指针（测试探针与原生子视图嵌入宿主使用）。</summary>
+    public IntPtr ViewHandle => _view;
 
     void HandleKeyEvent(IntPtr e, bool down, KeyModifiers mods, TimeSpan time)
     {

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Vulkan 1.0 的 RHI 实现（design/03、design/15：src/Rhi/AwAUI.Rhi.Vulkan，独立程序集），
+    实现 AwAUI.Render.Rhi 的抽象类。动态装载 libvulkan.so / libvulkan.so.1 / vulkan-1.dll /
+    libvulkan.1.dylib / libMoltenVK.dylib，经 vkGetInstanceProcAddr / vkGetDeviceProcAddr 解析全部函数指针，
+    预编译 SPIR-V 1.0 字节码直接内嵌（零运行时着色器编译、零第三方依赖、完全兼容 NativeAOT / Trimming）。
+    支持跨平台原生窗口表面：HarmonyOS (VK_OHOS_surface)、Android (VK_KHR_android_surface)、
+    Windows (VK_KHR_win32_surface)、Linux X11 (VK_KHR_xlib_surface)、Wayland (VK_KHR_wayland_surface)
+    与 macOS / MoltenVK (VK_EXT_metal_surface)。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Rhi.Vulkan</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.Render/AwAUI.Render.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AwAUI.Rhi.Vulkan.Tests" />
+  </ItemGroup>
+</Project>

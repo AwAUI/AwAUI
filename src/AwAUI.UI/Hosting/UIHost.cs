@@ -148,6 +148,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     public WindowImpl Window => _window;
 
+    /// <summary>UI 线程调度器；无窗口单线程构造时可能为 null。</summary>
+    public IDispatcher? Dispatcher => _dispatcher;
+
     /// <summary>系统外观与输入设置；平台不提供时为 null。</summary>
     public PlatformSettings? PlatformSettings => _settings;
 
@@ -156,6 +159,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     /// 平台不支持时为 null。
     /// </summary>
     public NativeMenuBar? MenuBar => _window.GetFeature<NativeMenuBar>();
+
+    /// <summary>窗口级原生子视图宿主管理器（design/31 §2.1）；平台不支持原生嵌入时为 null。</summary>
+    public NativeViewHostManager? NativeViewHostManager => _window.GetFeature<NativeViewHostManager>();
 
     /// <summary>
     /// 托管这个宿主的顶层窗口（<see cref="AwAUI.UI.Window"/>）；宿主由 <see cref="AwApp.CreateHost"/> 直接创建时为 null。
@@ -272,6 +278,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         var t = Pipeline.LastTimings;
         LastFrame = new HostFrameStatistics(Root.FrameNumber, Math.Max(0, total - t.StyleMs - t.LayoutMs - t.PaintMs), t, 0, total, false);
         MountStatistics = LastFrame;
+        SyncNativeViews();
         ApplySizeToContent();
         RequestFrame();
     }
@@ -294,6 +301,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         if (_disposed) return;
         long sw = Stopwatch.GetTimestamp();
         Root.RunFrame();
+        SyncNativeViews();
         double frameMs = FrameClock.ElapsedMs(sw);
         var timings = Pipeline.LastTimings;
         double buildMs = Math.Max(0, frameMs - timings.StyleMs - timings.LayoutMs - timings.PaintMs);
@@ -356,6 +364,177 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         Root.Input.AfterFrame();
         ApplySizeToContent();
         FrameCompleted?.Invoke(this);
+    }
+
+    List<NativeViewHostElement>? _nativeViewOrder;
+    List<NativeViewHostElement>? _nativeViewDirty;
+    List<(NativeViewHostElement Element, bool Occluded)>? _nativeViewOcclusionChanges;
+
+    /// <summary>
+    /// 每帧布局之后、呈现之前，将已挂接的 <see cref="NativeViewHostElement"/> 几何、裁剪与可见性
+    /// 以批量事务增量同步到平台原生覆盖层（design/31 §2.2），并检测更高层 <see cref="OverlayRoot"/> 浮层遮挡。
+    /// 没有原生视图且无变化时零原生调用。
+    /// </summary>
+    void SyncNativeViews()
+    {
+        var hosts = Root.NativeViewHostsOrNull;
+        if (hosts is null || hosts.Count == 0) return;
+        var manager = _window.GetFeature<NativeViewHostManager>();
+        if (manager is null) return;
+
+        var ordered = _nativeViewOrder ??= new List<NativeViewHostElement>(hosts.Count);
+        ordered.Clear();
+        for (int i = 0; i < hosts.Count; i++) ordered.Add(hosts[i]);
+        if (ordered.Count > 1)
+        {
+            ordered.Sort(static (a, b) =>
+            {
+                if (ReferenceEquals(a, b)) return 0;
+                return (a.CompareDocumentPosition(b) & DocumentPosition.Following) != 0 ? -1 : 1;
+            });
+        }
+
+        var viewport = new Rect(0, 0, (float)_window.ClientSize.Width, (float)_window.ClientSize.Height);
+        double scale = _window.RenderScale;
+        float scaleF = (float)Math.Max(0.01, scale);
+        bool hasOverlay = Root.Overlay.IsAttached;
+
+        var dirty = _nativeViewDirty ??= new List<NativeViewHostElement>(ordered.Count);
+        dirty.Clear();
+        _nativeViewOcclusionChanges?.Clear();
+
+        int zOrder = 0;
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            var el = ordered[i];
+            int currentZ = el.AttachedSlot is not null ? zOrder++ : zOrder;
+            var layout = ComputeNativeViewLayout(el, viewport, scale, scaleF, zOrder: currentZ, out var geometricClip);
+            if (el.AttachedSlot is not null && el.TryPrepareLayoutUpdate(in layout)) dirty.Add(el);
+
+            bool occluded = hasOverlay && !geometricClip.IsEmpty && IsOccludedByHigherOverlay(el, geometricClip);
+            if (el.IsOccludedByOverlay != occluded)
+            {
+                (_nativeViewOcclusionChanges ??= new List<(NativeViewHostElement, bool)>()).Add((el, occluded));
+            }
+        }
+
+        if (dirty.Count > 0)
+        {
+            manager.BeginLayoutTransaction();
+            try
+            {
+                for (int i = 0; i < dirty.Count; i++) dirty[i].CommitPreparedLayout();
+            }
+            finally
+            {
+                manager.EndLayoutTransaction();
+            }
+        }
+
+        if (_nativeViewOcclusionChanges is { Count: > 0 } changes)
+        {
+            for (int i = 0; i < changes.Count; i++)
+                changes[i].Element.SetOverlayOccluded(changes[i].Occluded);
+            changes.Clear();
+        }
+    }
+
+    bool IsOccludedByHigherOverlay(NativeViewHostElement el, Rect targetRect)
+    {
+        var overlay = Root.Overlay;
+        var layers = overlay.Layers;
+        if (layers.Count == 0) return false;
+        int elLayerIndex = overlay.IndexOfLayer(overlay.LayerOf(el));
+        for (int i = elLayerIndex + 1; i < layers.Count; i++)
+        {
+            if (SubtreeIntersectsOverlayTarget(layers[i], targetRect)) return true;
+        }
+        return false;
+    }
+
+    static bool SubtreeIntersectsOverlayTarget(Element element, Rect targetRect)
+    {
+        var box = element.Render;
+        var style = box?.Style;
+        if (style is not null && (style.Display == CssDisplay.None || style.Opacity <= 0f)) return false;
+
+        if (box is { HasBox: true } && style is not null
+            && style.Visibility == CssVisibility.Visible)
+        {
+            bool visuallyPainted = style.PointerEvents != CssPointerEvents.None
+                || style.ResolveColor(style.BackgroundColor).A > 0f
+                || element is ReplacedElement
+                || element.IsTextNode;
+            if (visuallyPainted)
+            {
+                var boxRect = element.GetBoundingClientRect();
+                if (!boxRect.IsEmpty && !boxRect.Intersect(targetRect).IsEmpty)
+                    return true;
+            }
+        }
+
+        var children = element.Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            if (SubtreeIntersectsOverlayTarget(children[i], targetRect)) return true;
+        }
+        return false;
+    }
+
+    NativeViewLayout ComputeNativeViewLayout(NativeViewHostElement el, Rect viewport, double scale, float scaleF, int zOrder, out Rect geometricClip)
+    {
+        var box = el.Render;
+        if (box is null || !box.HasBox || box.Style is not { } style || style.Display == CssDisplay.None || style.Opacity <= 0f)
+        {
+            geometricClip = Rect.Empty;
+            return new NativeViewLayout(Rect.Empty, Rect.Empty, NativeViewCornerRadius.Zero, zOrder, isVisible: false, scale);
+        }
+
+        var g = box.Geometry;
+        Rect rawContent = g.Valid
+            ? new Rect(
+                box.Border.X + g.ContentX,
+                box.Border.Y + g.ContentY,
+                Math.Max(0, g.ContentRight - g.ContentX),
+                Math.Max(0, g.ContentBottom - g.ContentY))
+            : box.Border;
+        Rect bounds = rawContent.TransformBounds(Pipeline.GetElementTransform(el));
+
+        bool ancestorVisible = style.Visibility == CssVisibility.Visible;
+        for (var ancestor = el.Parent; ancestor is not null && ancestorVisible; ancestor = ancestor.Parent)
+        {
+            var ab = ancestor.Render;
+            if (ab is null || !ab.HasBox || ab.Style is not { } aStyle) continue;
+            if (aStyle.Display == CssDisplay.None || aStyle.Opacity <= 0f)
+            {
+                ancestorVisible = false;
+                break;
+            }
+        }
+
+        // 沿包含块链取经过 CSS 变换的裁剪盒（fixed 仅受视口裁剪、absolute 跳过非定位祖先）
+        Rect clipRect = el.GetClippingRect();
+        Rect clip = bounds.Intersect(viewport).Intersect(clipRect);
+        geometricClip = ancestorVisible && !bounds.IsEmpty ? clip : Rect.Empty;
+
+        NativeViewCornerRadius radius = NativeViewCornerRadius.Zero;
+        if (ReplacedContent.ContentShape(bounds, style, el) is { } rr)
+        {
+            radius = new NativeViewCornerRadius(
+                Math.Min(rr.TopLeft.Width, rr.TopLeft.Height),
+                Math.Min(rr.TopRight.Width, rr.TopRight.Height),
+                Math.Min(rr.BottomRight.Width, rr.BottomRight.Height),
+                Math.Min(rr.BottomLeft.Width, rr.BottomLeft.Height));
+        }
+
+        bool isVisible = ancestorVisible
+            && !el.SuppressNativeView
+            && !el.AutoSuppressed
+            && el.Snapshot is null
+            && !bounds.IsEmpty
+            && !clip.IsEmpty;
+
+        return new NativeViewLayout(bounds, isVisible ? clip : Rect.Empty, radius, zOrder, isVisible, scale);
     }
 
     /// <summary>
@@ -670,6 +849,22 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             finally { Root.Pipeline = prevPipeline; }
         }
         if (ReferenceEquals(Root.Host, this)) Root.Host = null;
+        if (Root.NativeViewHostsOrNull is { Count: > 0 } remainingNativeHosts)
+        {
+            var toDetach = new NativeViewHostElement[remainingNativeHosts.Count];
+            for (int i = 0; i < toDetach.Length; i++) toDetach[i] = remainingNativeHosts[i];
+            if (_dispatcher is null || _dispatcher.CheckAccess())
+            {
+                for (int i = toDetach.Length - 1; i >= 0; i--) toDetach[i].DetachSlot();
+            }
+            else
+            {
+                _dispatcher.Post(() =>
+                {
+                    for (int i = toDetach.Length - 1; i >= 0; i--) toDetach[i].DetachSlot();
+                });
+            }
+        }
         if (_reducedMotion is { } preference) preference.PrefersReducedMotionChanged -= OnReducedMotionChanged;
         if (_appearance is { } appearance) appearance.PrefersDarkChanged -= OnAppearanceChanged;
         if (_settings is { } settings) settings.Changed -= OnPlatformSettingsChanged;

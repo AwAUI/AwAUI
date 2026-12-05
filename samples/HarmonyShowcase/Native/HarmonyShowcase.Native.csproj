@@ -8,20 +8,14 @@
     <NativeLib>Shared</NativeLib>
     <SelfContained>true</SelfContained>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <InvariantGlobalization>true</InvariantGlobalization>
     <StripSymbols>true</StripSymbols>
     <IlcExportUnmanagedEntrypoints>true</IlcExportUnmanagedEntrypoints>
     <AssemblyName>AwAUIApp</AssemblyName>
+    <AwAUIHarmonyOS>true</AwAUIHarmonyOS>
+    <AwAUIHarmonyOSIcuMode>system</AwAUIHarmonyOSIcuMode>
   </PropertyGroup>
 
-  <ItemGroup>
-    <UnmanagedEntryPointsAssembly Include="AwAUI.HarmonyOS" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <LinkerArg Include="--target=aarch64-linux-ohos" />
-    <LinkerArg Include="-Wl,-soname,libAwAUIApp.so" />
-  </ItemGroup>
+  <Import Project="../../../src/Mobile/AwAUI.HarmonyOS/build/AwAUI.HarmonyOS.targets" />
 
   <ItemGroup>
     <ProjectReference Include="../../../src/AwAUI.Foundation/AwAUI.Foundation.csproj" />

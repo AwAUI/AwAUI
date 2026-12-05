@@ -1,0 +1,567 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using AwAUI.Graphics;
+using AwAUI.Platform;
+using AwAUI.WebView.Win32.Interop;
+
+namespace AwAUI.WebView.Win32;
+
+/// <summary>
+/// Windows 平台 WebView2 后端（design/31 §4.1，D56）：
+/// 纯 C# COM 裸 vtable 直连系统 Edge WebView2 Runtime（<c>EmbeddedBrowserWebView.dll</c>），
+/// 零第三方 NuGet、零打包 <c>WebView2Loader.dll</c>、NativeAOT 友好。
+/// </summary>
+public sealed unsafe class Win32WebViewBackend : WebViewBackend
+{
+    static readonly object s_loadGate = new();
+    static IntPtr s_embeddedModule;
+    static IntPtr s_createEnvInternal;
+
+    public override string Name => "Windows WebView2 (COM vtable)";
+
+    public override WebViewCapabilities Capabilities =>
+        WebViewCapabilities.CustomSchemes
+        | WebViewCapabilities.PreloadScripts
+        | WebViewCapabilities.DevTools
+        | WebViewCapabilities.IncognitoProfile
+        | WebViewCapabilities.TransparentBackground
+        | WebViewCapabilities.ProcessCrashRecovery;
+
+    public override async Task<WebViewInstance> CreateInstanceAsync(
+        WindowImpl hostWindow,
+        WebViewCreationOptions options,
+        IWebViewEvents events,
+        CancellationToken ct)
+    {
+        if (hostWindow is null) throw new ArgumentNullException(nameof(hostWindow));
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        if (events is null) throw new ArgumentNullException(nameof(events));
+        ct.ThrowIfCancellationRequested();
+
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            throw new WebViewInitializationException(WebViewFailureReason.LibraryLoadFailed, "Win32WebViewBackend can only run on Windows.");
+
+        IntPtr createEnvFn = EnsureEmbeddedRuntimeLoaded();
+        var instance = new Win32WebViewInstance(options, events);
+        try
+        {
+            // 保持 STA 线程亲和：不加 ConfigureAwait(false)，确保 WebView2 回调在 UI STA 线程上直接延续
+            await instance.InitializeAsync(createEnvFn, ct);
+            return instance;
+        }
+        catch
+        {
+            instance.Dispose();
+            throw;
+        }
+    }
+
+    static IntPtr EnsureEmbeddedRuntimeLoaded()
+    {
+        if (s_createEnvInternal != IntPtr.Zero) return s_createEnvInternal;
+        lock (s_loadGate)
+        {
+            if (s_createEnvInternal != IntPtr.Zero) return s_createEnvInternal;
+            if (!WebView2RuntimeLocator.TryLocate(out string dllPath, out _))
+                throw new WebViewInitializationException(WebViewFailureReason.RuntimeNotFound,
+                    "Microsoft Edge WebView2 Runtime was not found on this machine.");
+
+            IntPtr module;
+            fixed (char* pPath = dllPath)
+                module = WebView2Com.LoadLibraryW(pPath);
+            if (module == IntPtr.Zero)
+                throw new WebViewInitializationException(WebViewFailureReason.LibraryLoadFailed,
+                    $"Failed to load WebView2 runtime library '{dllPath}' (Win32 error {Marshal.GetLastWin32Error()}).");
+
+            var procName = Encoding.ASCII.GetBytes("CreateWebViewEnvironmentWithOptionsInternal\0");
+            IntPtr proc;
+            fixed (byte* pName = procName)
+                proc = WebView2Com.GetProcAddress(module, pName);
+            if (proc == IntPtr.Zero)
+                throw new WebViewInitializationException(WebViewFailureReason.LibraryLoadFailed,
+                    "EmbeddedBrowserWebView.dll does not export CreateWebViewEnvironmentWithOptionsInternal.");
+
+            s_embeddedModule = module;
+            s_createEnvInternal = proc;
+            return proc;
+        }
+    }
+}
+
+/// <summary>单个 Win32 WebView2 实例（通过裸 COM vtable 驱动 <c>ICoreWebView2Controller / ICoreWebView2</c>）。</summary>
+internal sealed unsafe class Win32WebViewInstance : WebViewInstance
+{
+    const uint WS_CHILD = 0x40000000;
+    const uint WS_CLIPSIBLINGS = 0x04000000;
+    const uint WS_CLIPCHILDREN = 0x02000000;
+    const uint WM_SIZE = 0x0005;
+    const uint WM_SETFOCUS = 0x0007;
+    const uint WM_NCDESTROY = 0x0082;
+    static readonly IntPtr HWND_MESSAGE = new(-3);
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, Win32WebViewInstance> s_byHwnd = new();
+
+#if NET8_0_OR_GREATER
+    static readonly IntPtr s_wndProcPtr = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, IntPtr, IntPtr>)&HostWndProc;
+#else
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate IntPtr WndProcDelegate(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+    static readonly WndProcDelegate s_wndProc = HostWndProc;
+    static readonly IntPtr s_wndProcPtr = Marshal.GetFunctionPointerForDelegate(s_wndProc);
+#endif
+
+    readonly WebViewCreationOptions _options;
+    readonly IWebViewEvents _events;
+    readonly List<(IntPtr TargetCom, int RemoveSlot, EventRegistrationToken Token, WebView2ComCallback Handler)> _eventHandlers = new();
+    IntPtr _hostHwnd;
+    IntPtr _prevWndProc;
+    IntPtr _environment;
+    IntPtr _controller;
+    IntPtr _controller2;
+    IntPtr _webView;
+    bool _disposed;
+
+    internal Win32WebViewInstance(WebViewCreationOptions options, IWebViewEvents events)
+    {
+        _options = options;
+        _events = events;
+
+        IntPtr hInstance = WebView2Com.GetModuleHandleW(null);
+        fixed (char* cls = "STATIC")
+        fixed (char* empty = "")
+        {
+            _hostHwnd = WebView2Com.CreateWindowExW(
+                0, cls, empty, WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                0, 0, 1, 1, HWND_MESSAGE, IntPtr.Zero, hInstance, IntPtr.Zero);
+        }
+        if (_hostHwnd == IntPtr.Zero)
+            throw new WebViewInitializationException(WebViewFailureReason.InternalError,
+                $"Failed to create WebView2 host HWND (Win32 error {Marshal.GetLastWin32Error()}).");
+
+        s_byHwnd[_hostHwnd] = this;
+        _prevWndProc = WebView2Com.SetWndProc(_hostHwnd, s_wndProcPtr);
+        NativeHandle = new NativeViewHandle(_hostHwnd);
+    }
+
+    public override NativeViewHandle NativeHandle { get; }
+    public override string NativePostMessageExpression => "window.chrome.webview.postMessage";
+
+    internal async Task InitializeAsync(IntPtr createEnvFn, CancellationToken ct)
+    {
+        // 1. 创建 ICoreWebView2Environment（不使用 RunContinuationsAsynchronously / ConfigureAwait(false)，保留 UI STA 线程亲和）
+        var envTcs = new TaskCompletionSource<IntPtr>();
+        var envCb = WebView2ComCallback.CreateCompletedHandler(WebView2Guids.CreateEnvironmentCompletedHandler, (hr, envPtr) =>
+        {
+            if (hr < 0 || envPtr == IntPtr.Zero)
+            {
+                envTcs.TrySetException(new WebViewInitializationException(WebViewFailureReason.InternalError, $"CreateWebView2Environment failed: 0x{hr:X8}"));
+                return;
+            }
+            var addRef = (delegate* unmanaged[Stdcall]<IntPtr, uint>)WebView2Com.GetVtableSlot(envPtr, WebView2VtableSlots.IUnknown_AddRef);
+            addRef(envPtr);
+            if (_disposed || !envTcs.TrySetResult(envPtr))
+                WebView2Com.Release(envPtr);
+        });
+
+        int callHr;
+        var createEnv = (delegate* unmanaged[Stdcall]<int, int, char*, IntPtr, IntPtr, int>)createEnvFn;
+        fixed (char* userData = _options.ProfileDirectory)
+        {
+            callHr = createEnv(1, 0, _options.ProfileDirectory is null ? null : userData, IntPtr.Zero, envCb.ComPointer);
+        }
+        envCb.ReleaseManagedRef();
+        if (callHr < 0)
+            throw new WebViewInitializationException(WebViewFailureReason.InternalError, $"CreateWebViewEnvironmentWithOptionsInternal returned 0x{callHr:X8}.");
+
+        using (ct.Register(static s => ((TaskCompletionSource<IntPtr>)s!).TrySetCanceled(), envTcs))
+            _environment = await envTcs.Task;
+
+        // 2. 创建 ICoreWebView2Controller
+        var ctrlTcs = new TaskCompletionSource<IntPtr>();
+        var ctrlCb = WebView2ComCallback.CreateCompletedHandler(WebView2Guids.CreateControllerCompletedHandler, (hr, ctrlPtr) =>
+        {
+            if (hr < 0 || ctrlPtr == IntPtr.Zero)
+            {
+                ctrlTcs.TrySetException(new WebViewInitializationException(WebViewFailureReason.InternalError, $"CreateCoreWebView2Controller failed: 0x{hr:X8}"));
+                return;
+            }
+            var addRef = (delegate* unmanaged[Stdcall]<IntPtr, uint>)WebView2Com.GetVtableSlot(ctrlPtr, WebView2VtableSlots.IUnknown_AddRef);
+            addRef(ctrlPtr);
+            if (_disposed || !ctrlTcs.TrySetResult(ctrlPtr))
+            {
+                var closeFn = (delegate* unmanaged[Stdcall]<IntPtr, int>)WebView2Com.GetVtableSlot(ctrlPtr, WebView2VtableSlots.Controller_Close);
+                closeFn(ctrlPtr);
+                WebView2Com.Release(ctrlPtr);
+            }
+        });
+
+        var createCtrl = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, int>)
+            WebView2Com.GetVtableSlot(_environment, WebView2VtableSlots.Env_CreateCoreWebView2Controller);
+        int ctrlHr = createCtrl(_environment, _hostHwnd, ctrlCb.ComPointer);
+        ctrlCb.ReleaseManagedRef();
+        if (ctrlHr < 0)
+            throw new WebViewInitializationException(WebViewFailureReason.InternalError, $"CreateCoreWebView2Controller returned 0x{ctrlHr:X8}.");
+
+        using (ct.Register(static s => ((TaskCompletionSource<IntPtr>)s!).TrySetCanceled(), ctrlTcs))
+            _controller = await ctrlTcs.Task;
+
+        // 3. 获取 ICoreWebView2 与可选 ICoreWebView2Controller2
+        _webView = GetCoreWebView2(_controller);
+
+        if (WebView2Com.QueryInterface(_controller, WebView2Guids.ICoreWebView2Controller2, out IntPtr ctrl2) >= 0)
+            _controller2 = ctrl2;
+
+        ApplySettingsAndWireEvents();
+    }
+
+    static IntPtr GetCoreWebView2(IntPtr controller)
+    {
+        IntPtr wv = IntPtr.Zero;
+        var getWv = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)
+            WebView2Com.GetVtableSlot(controller, WebView2VtableSlots.Controller_get_CoreWebView2);
+        if (getWv(controller, &wv) < 0 || wv == IntPtr.Zero)
+            throw new WebViewInitializationException(WebViewFailureReason.InternalError, "get_CoreWebView2 failed.");
+        return wv;
+    }
+
+    void ApplySettingsAndWireEvents()
+    {
+        IntPtr settings = IntPtr.Zero;
+        var getSettings = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)
+            WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_get_Settings);
+        if (getSettings(_webView, &settings) >= 0 && settings != IntPtr.Zero)
+        {
+            try
+            {
+                var putScript = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)WebView2Com.GetVtableSlot(settings, WebView2VtableSlots.Settings_put_IsScriptEnabled);
+                putScript(settings, _options.AllowJavaScript ? 1 : 0);
+
+                var putWebMsg = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)WebView2Com.GetVtableSlot(settings, WebView2VtableSlots.Settings_put_IsWebMessageEnabled);
+                putWebMsg(settings, 1);
+
+                var putDevTools = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)WebView2Com.GetVtableSlot(settings, WebView2VtableSlots.Settings_put_AreDevToolsEnabled);
+                putDevTools(settings, _options.EnableDevTools ? 1 : 0);
+            }
+            finally
+            {
+                WebView2Com.Release(settings);
+            }
+        }
+
+        // 设为可见并同步宿主 HWND 客户区大小
+        var putVisible = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)WebView2Com.GetVtableSlot(_controller, WebView2VtableSlots.Controller_put_IsVisible);
+        putVisible(_controller, 1);
+        SyncControllerBounds();
+
+        // NavigationStarting
+        RegisterEvent(_webView, WebView2VtableSlots.WebView_add_NavigationStarting, WebView2Guids.NavigationStartingHandler, (_, argsPtr) =>
+        {
+            if (_disposed || argsPtr == IntPtr.Zero) return;
+            IntPtr uriPtr = IntPtr.Zero;
+            var getUri = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.NavStartingArgs_get_Uri);
+            if (getUri(argsPtr, &uriPtr) < 0) return;
+            string url = WebView2Com.TakeCoTaskMemString(uriPtr);
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return;
+
+            int isUser = 0, isRedirect = 0;
+            var getUser = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.NavStartingArgs_get_IsUserInitiated);
+            getUser(argsPtr, &isUser);
+            var getRedir = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.NavStartingArgs_get_IsRedirected);
+            getRedir(argsPtr, &isRedirect);
+
+            var e = new WebNavigationStartingEventArgs(uri, isMainFrame: true, isUserInitiated: isUser != 0, isRedirect: isRedirect != 0);
+            _events.OnNavigationStarting(e);
+            if (e.Cancel)
+            {
+                var putCancel = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.NavStartingArgs_put_Cancel);
+                putCancel(argsPtr, 1);
+            }
+        });
+
+        // NavigationCompleted
+        RegisterEvent(_webView, WebView2VtableSlots.WebView_add_NavigationCompleted, WebView2Guids.NavigationCompletedHandler, (_, argsPtr) =>
+        {
+            if (_disposed || argsPtr == IntPtr.Zero) return;
+            int success = 0;
+            var getOk = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.NavCompletedArgs_get_IsSuccess);
+            getOk(argsPtr, &success);
+
+            IntPtr srcPtr = IntPtr.Zero;
+            var getSource = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_get_Source);
+            getSource(_webView, &srcPtr);
+            string url = WebView2Com.TakeCoTaskMemString(srcPtr);
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) uri = new Uri("about:blank");
+
+            int canBack = 0, canFwd = 0;
+            var getBack = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_get_CanGoBack);
+            getBack(_webView, &canBack);
+            var getFwd = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_get_CanGoForward);
+            getFwd(_webView, &canFwd);
+            _events.OnHistoryStateChanged(canBack != 0, canFwd != 0);
+            _events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, success != 0, success != 0 ? 200 : 0));
+        });
+
+        // WebMessageReceived
+        RegisterEvent(_webView, WebView2VtableSlots.WebView_add_WebMessageReceived, WebView2Guids.WebMessageReceivedHandler, (_, argsPtr) =>
+        {
+            if (_disposed || argsPtr == IntPtr.Zero) return;
+            IntPtr msgPtr = IntPtr.Zero, srcPtr = IntPtr.Zero;
+            var tryGetMsg = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.WebMessageArgs_TryGetWebMessageAsString);
+            if (tryGetMsg(argsPtr, &msgPtr) < 0) return;
+            var getSrc = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.WebMessageArgs_get_Source);
+            getSrc(argsPtr, &srcPtr);
+            _events.OnWebMessageReceived(WebView2Com.TakeCoTaskMemString(msgPtr), WebView2Com.TakeCoTaskMemString(srcPtr));
+        });
+
+        // DocumentTitleChanged
+        RegisterEvent(_webView, WebView2VtableSlots.WebView_add_DocumentTitleChanged, WebView2Guids.DocumentTitleChangedHandler, (_, _) =>
+        {
+            if (_disposed) return;
+            IntPtr titlePtr = IntPtr.Zero;
+            var getTitle = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_get_DocumentTitle);
+            if (getTitle(_webView, &titlePtr) >= 0)
+                _events.OnTitleChanged(WebView2Com.TakeCoTaskMemString(titlePtr));
+        });
+
+        // NewWindowRequested
+        RegisterEvent(_webView, WebView2VtableSlots.WebView_add_NewWindowRequested, WebView2Guids.NewWindowRequestedHandler, (_, argsPtr) =>
+        {
+            if (_disposed || argsPtr == IntPtr.Zero) return;
+            IntPtr uriPtr = IntPtr.Zero;
+            var getUri = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.NewWindowArgs_get_Uri);
+            if (getUri(argsPtr, &uriPtr) < 0) return;
+            string url = WebView2Com.TakeCoTaskMemString(uriPtr);
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return;
+
+            int isUser = 0;
+            var getUser = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.NewWindowArgs_get_IsUserInitiated);
+            getUser(argsPtr, &isUser);
+
+            var e = new WebNewWindowRequestedEventArgs(uri, isUser != 0);
+            _events.OnNewWindowRequested(e);
+            if (e.Handled)
+            {
+                var putHandled = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.NewWindowArgs_put_Handled);
+                putHandled(argsPtr, 1);
+            }
+        });
+
+        // ProcessFailed
+        RegisterEvent(_webView, WebView2VtableSlots.WebView_add_ProcessFailed, WebView2Guids.ProcessFailedHandler, (_, argsPtr) =>
+        {
+            if (_disposed || argsPtr == IntPtr.Zero) return;
+            int kind = 0;
+            var getKind = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.ProcessFailedArgs_get_ProcessFailedKind);
+            getKind(argsPtr, &kind);
+            _events.OnProcessTerminated(kind == 0 || kind == 1 ? WebProcessTerminationKind.Crashed : WebProcessTerminationKind.Unknown);
+        });
+    }
+
+    void RegisterEvent(IntPtr targetCom, int addSlot, Guid handlerIid, Action<IntPtr, IntPtr> callback)
+    {
+        var handler = WebView2ComCallback.CreateEventHandler(handlerIid, callback);
+        EventRegistrationToken token = default;
+        var addFn = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, EventRegistrationToken*, int>)WebView2Com.GetVtableSlot(targetCom, addSlot);
+        int hr = addFn(targetCom, handler.ComPointer, &token);
+        if (hr >= 0)
+            _eventHandlers.Add((targetCom, addSlot + 1, token, handler));
+        else
+            handler.ReleaseManagedRef();
+    }
+
+#if NET8_0_OR_GREATER
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+#endif
+    static IntPtr HostWndProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        try
+        {
+            if (s_byHwnd.TryGetValue(hwnd, out var inst))
+            {
+                IntPtr prev = inst._prevWndProc;
+                if (msg == WM_NCDESTROY)
+                {
+                    s_byHwnd.TryRemove(hwnd, out _);
+                }
+                else if (!inst._disposed)
+                {
+                    if (msg == WM_SIZE)
+                    {
+                        inst.SyncControllerBounds();
+                    }
+                    else if (msg == WM_SETFOCUS && inst._controller != IntPtr.Zero)
+                    {
+                        var moveFocus = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)
+                            WebView2Com.GetVtableSlot(inst._controller, WebView2VtableSlots.Controller_MoveFocus);
+                        moveFocus(inst._controller, 0);
+                    }
+                }
+                if (prev != IntPtr.Zero)
+                    return WebView2Com.CallWindowProcW(prev, hwnd, msg, wParam, lParam);
+            }
+        }
+        catch { }
+        return WebView2Com.DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
+    void SyncControllerBounds()
+    {
+        if (_controller == IntPtr.Zero || _hostHwnd == IntPtr.Zero) return;
+        RECT rc;
+        if (WebView2Com.GetClientRect(_hostHwnd, &rc) != 0)
+        {
+            var putBounds = (delegate* unmanaged[Stdcall]<IntPtr, RECT, int>)
+                WebView2Com.GetVtableSlot(_controller, WebView2VtableSlots.Controller_put_Bounds);
+            putBounds(_controller, rc);
+        }
+    }
+
+    public override void Navigate(Uri uri)
+    {
+        if (_disposed || _webView == IntPtr.Zero) return;
+        SyncControllerBounds();
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, char*, int>)WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_Navigate);
+        fixed (char* p = uri.AbsoluteUri) fn(_webView, p);
+    }
+
+    public override void LoadHtml(string html, Uri? baseUri)
+    {
+        if (_disposed || _webView == IntPtr.Zero) return;
+        SyncControllerBounds();
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, char*, int>)WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_NavigateToString);
+        fixed (char* p = html) fn(_webView, p);
+    }
+
+    public override void GoBack()
+    {
+        if (_disposed || _webView == IntPtr.Zero) return;
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, int>)WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_GoBack);
+        fn(_webView);
+    }
+
+    public override void GoForward()
+    {
+        if (_disposed || _webView == IntPtr.Zero) return;
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, int>)WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_GoForward);
+        fn(_webView);
+    }
+
+    public override void Reload()
+    {
+        if (_disposed || _webView == IntPtr.Zero) return;
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, int>)WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_Reload);
+        fn(_webView);
+    }
+
+    public override void Stop()
+    {
+        if (_disposed || _webView == IntPtr.Zero) return;
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, int>)WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_Stop);
+        fn(_webView);
+    }
+
+    public override void SetZoomFactor(double zoom)
+    {
+        if (_disposed || _controller == IntPtr.Zero) return;
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, double, int>)WebView2Com.GetVtableSlot(_controller, WebView2VtableSlots.Controller_put_ZoomFactor);
+        fn(_controller, zoom);
+    }
+
+    public override void SetBackgroundColor(Color color)
+    {
+        if (_disposed || _controller2 == IntPtr.Zero) return;
+        static byte ToByte(float v) => (byte)Math.Round(Math.Max(0f, Math.Min(1f, v)) * 255f);
+        var c = new COREWEBVIEW2_COLOR { A = ToByte(color.A), R = ToByte(color.R), G = ToByte(color.G), B = ToByte(color.B) };
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, COREWEBVIEW2_COLOR, int>)WebView2Com.GetVtableSlot(_controller2, WebView2VtableSlots.Controller2_put_DefaultBackgroundColor);
+        fn(_controller2, c);
+    }
+
+    public override void AddPreloadScript(string script)
+    {
+        if (_disposed || _webView == IntPtr.Zero) return;
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, char*, IntPtr, int>)
+            WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_AddScriptToExecuteOnDocumentCreated);
+        fixed (char* p = script) fn(_webView, p, IntPtr.Zero);
+    }
+
+    public override Task<WebScriptResult> EvaluateScriptAsync(string script, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return Task.FromCanceled<WebScriptResult>(ct);
+        if (_disposed || _webView == IntPtr.Zero)
+            return Task.FromResult(WebScriptResult.Fail("WebView2 instance has been disposed."));
+
+        var tcs = new TaskCompletionSource<WebScriptResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cb = WebView2ComCallback.CreateCompletedHandler(WebView2Guids.ExecuteScriptCompletedHandler, (hr, resultPtr) =>
+        {
+            if (hr < 0) tcs.TrySetResult(WebScriptResult.Fail($"ExecuteScript failed: 0x{hr:X8}"));
+            else tcs.TrySetResult(WebScriptResult.Ok(resultPtr == IntPtr.Zero ? "null" : (Marshal.PtrToStringUni(resultPtr) ?? "null")));
+        });
+
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, char*, IntPtr, int>)
+            WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_ExecuteScript);
+        int callHr;
+        fixed (char* p = script) callHr = fn(_webView, p, cb.ComPointer);
+        cb.ReleaseManagedRef();
+        if (callHr < 0)
+            tcs.TrySetResult(WebScriptResult.Fail($"ExecuteScript invocation returned 0x{callHr:X8}."));
+
+        return tcs.Task;
+    }
+
+    public override void PostWebMessage(string message)
+    {
+        if (_disposed || _webView == IntPtr.Zero) return;
+        // 通过内置 __awaui_dispatch 投递，确保与全平台 window.awaui.addEventListener 语义一致
+        _ = EvaluateScriptAsync(WebViewBridgeProtocol.BuildDispatchCall(message), CancellationToken.None);
+    }
+
+    public override void OpenDevTools()
+    {
+        if (_disposed || _webView == IntPtr.Zero) return;
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, int>)WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_OpenDevToolsWindow);
+        fn(_webView);
+    }
+
+    public override void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        // 先调用 remove_* 摘除全部事件回调，再安全释放托管侧引用计数（绝不在 COM 仍持有引用时强制 free）
+        for (int i = 0; i < _eventHandlers.Count; i++)
+        {
+            var entry = _eventHandlers[i];
+            if (entry.TargetCom != IntPtr.Zero)
+            {
+                var removeFn = (delegate* unmanaged[Stdcall]<IntPtr, EventRegistrationToken, int>)
+                    WebView2Com.GetVtableSlot(entry.TargetCom, entry.RemoveSlot);
+                removeFn(entry.TargetCom, entry.Token);
+            }
+            entry.Handler.ReleaseManagedRef();
+        }
+        _eventHandlers.Clear();
+        if (_controller != IntPtr.Zero)
+        {
+            var closeFn = (delegate* unmanaged[Stdcall]<IntPtr, int>)WebView2Com.GetVtableSlot(_controller, WebView2VtableSlots.Controller_Close);
+            closeFn(_controller);
+        }
+        WebView2Com.Release(_controller2); _controller2 = IntPtr.Zero;
+        WebView2Com.Release(_webView); _webView = IntPtr.Zero;
+        WebView2Com.Release(_controller); _controller = IntPtr.Zero;
+        WebView2Com.Release(_environment); _environment = IntPtr.Zero;
+        if (_hostHwnd != IntPtr.Zero)
+        {
+            if (_prevWndProc != IntPtr.Zero)
+            {
+                WebView2Com.SetWndProc(_hostHwnd, _prevWndProc);
+                _prevWndProc = IntPtr.Zero;
+            }
+            s_byHwnd.TryRemove(_hostHwnd, out _);
+            WebView2Com.DestroyWindow(_hostHwnd);
+            _hostHwnd = IntPtr.Zero;
+        }
+    }
+}

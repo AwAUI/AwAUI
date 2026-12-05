@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$(RepoRoot)build/Tests.props" />
+  <ItemGroup>
+    <ProjectReference Include="../../src/WebView/AwAUI.WebView/AwAUI.WebView.csproj" />
+    <ProjectReference Include="../../src/WebView/AwAUI.WebView.Win32/AwAUI.WebView.Win32.csproj" />
+    <ProjectReference Include="../../src/WebView/AwAUI.WebView.MacOS/AwAUI.WebView.MacOS.csproj" />
+    <ProjectReference Include="../../src/WebView/AwAUI.WebView.Linux/AwAUI.WebView.Linux.csproj" />
+    <ProjectReference Include="../../src/WebView/AwAUI.WebView.Desktop/AwAUI.WebView.Desktop.csproj" />
+    <ProjectReference Include="../../src/Mobile/AwAUI.HarmonyOS/AwAUI.HarmonyOS.csproj" />
+    <ProjectReference Include="../../src/WebView/AwAUI.WebView.HarmonyOS/AwAUI.WebView.HarmonyOS.csproj" />
+    <ProjectReference Include="../../src/Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Text/AwAUI.Text.csproj" />
+  </ItemGroup>
+</Project>

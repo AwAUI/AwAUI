@@ -1,0 +1,86 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "AwAUI",
+  "classifications": [ "AwAUI", "HarmonyOS", "Mobile", "Desktop" ],
+  "identity": "AwAUI.HarmonyApp.CSharp",
+  "name": "AwAUI HarmonyOS NEXT App",
+  "description": "A minimal AwAUI HarmonyOS NEXT (Phone / Tablet / 2-in-1) application powered by .NET NativeAOT and ArkTS XComponent.",
+  "shortName": [ "awaui-harmony-app", "awaui-harmony" ],
+  "sourceName": "AwAUIHarmonyApp",
+  "preferNameDirectory": true,
+  "tags": {
+    "language": "C#",
+    "type": "project"
+  },
+  "symbols": {
+    "BundleId": {
+      "type": "parameter",
+      "datatype": "string",
+      "defaultValue": "com.example.awauiharmonyapp",
+      "replaces": "com.example.awauiharmonyapp",
+      "description": "HarmonyOS application bundleName in App/AppScope/app.json5."
+    },
+    "IcuMode": {
+      "type": "parameter",
+      "datatype": "choice",
+      "defaultValue": "invariant",
+      "description": "ICU globalization mode for HarmonyOS NativeAOT.",
+      "choices": [
+        {
+          "choice": "invariant",
+          "description": "Invariant globalization (smallest binary, no ICU data)."
+        },
+        {
+          "choice": "system",
+          "description": "Use HarmonyOS system libicu.so via NDK shim."
+        },
+        {
+          "choice": "trimmed",
+          "description": "Bundle trimmed ICU data table for selected locales."
+        }
+      ]
+    },
+    "IcuModeElement": {
+      "type": "generated",
+      "generator": "switch",
+      "replaces": "<AwAUIHarmonyOSIcuMode>invariant</AwAUIHarmonyOSIcuMode>",
+      "parameters": {
+        "evaluator": "C++",
+        "datatype": "string",
+        "cases": [
+          {
+            "condition": "(IcuMode == \"system\")",
+            "value": "<AwAUIHarmonyOSIcuMode>system</AwAUIHarmonyOSIcuMode>"
+          },
+          {
+            "condition": "(IcuMode == \"trimmed\")",
+            "value": "<AwAUIHarmonyOSIcuMode>trimmed</AwAUIHarmonyOSIcuMode>"
+          },
+          {
+            "condition": "true",
+            "value": "<AwAUIHarmonyOSIcuMode>invariant</AwAUIHarmonyOSIcuMode>"
+          }
+        ]
+      }
+    },
+    "InvariantGlobalizationElement": {
+      "type": "generated",
+      "generator": "switch",
+      "replaces": "<InvariantGlobalization>true</InvariantGlobalization>",
+      "parameters": {
+        "evaluator": "C++",
+        "datatype": "string",
+        "cases": [
+          {
+            "condition": "(IcuMode != \"invariant\")",
+            "value": "<InvariantGlobalization>false</InvariantGlobalization>"
+          },
+          {
+            "condition": "true",
+            "value": "<InvariantGlobalization>true</InvariantGlobalization>"
+          }
+        ]
+      }
+    }
+  }
+}

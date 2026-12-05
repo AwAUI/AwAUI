@@ -1,0 +1,550 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using AwAUI.Linux.Gtk;
+using AwAUI.Linux.Gtk.Interop;
+using AwAUI.Platform;
+using AwAUI.WebView.Linux.Interop;
+using AwAUI.X11;
+
+namespace AwAUI.WebView.Linux;
+
+/// <summary>
+/// Linux WebKitGTK 后端（design/31 §4.3，D56 方案 A）：
+/// 自动识别宿主窗口类型——
+/// <list type="bullet">
+/// <item><see cref="GtkWindow"/>（Wayland 轻量 GTK 宿主壳 / GTK 宿主）：直接交付 <c>WebKitWebView</c> widget 指针；</item>
+/// <item><see cref="X11Window"/>（纯 X11 宿主）：在 <c>X11Platform</c> 主循环注册 GLib 泵并通过 <c>XReparentWindow</c> 嵌入。</item>
+/// </list>
+/// </summary>
+public sealed class LinuxWebViewBackend : WebViewBackend
+{
+    public override string Name => WebKitGtkNative.LoadedLibraryName is { } lib
+        ? $"Linux WebKitGTK ({lib})"
+        : "Linux WebKitGTK";
+
+    public override WebViewCapabilities Capabilities =>
+        WebViewCapabilities.CustomSchemes
+        | WebViewCapabilities.PreloadScripts
+        | WebViewCapabilities.DevTools
+        | WebViewCapabilities.TransparentBackground
+        | WebViewCapabilities.ProcessCrashRecovery;
+
+    public override Task<WebViewInstance> CreateInstanceAsync(
+        WindowImpl hostWindow,
+        WebViewCreationOptions options,
+        IWebViewEvents events,
+        CancellationToken ct)
+    {
+        if (hostWindow is null) throw new ArgumentNullException(nameof(hostWindow));
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        if (events is null) throw new ArgumentNullException(nameof(events));
+        ct.ThrowIfCancellationRequested();
+
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            throw new WebViewInitializationException(WebViewFailureReason.LibraryLoadFailed, "LinuxWebViewBackend can only run on Linux.");
+
+        GtkApiVersion hostGtk = hostWindow switch
+        {
+            GtkWindow gw => gw.ApiVersion,
+            X11Window => GtkApiVersion.Gtk3,
+            _ => throw new WebViewInitializationException(WebViewFailureReason.NativeHostUnsupported,
+                $"LinuxWebViewBackend requires a GtkWindow (Wayland/GTK) or X11Window host, got '{hostWindow.GetType().Name}'."),
+        };
+
+        if (!WebKitGtkNative.EnsureLoaded(hostGtk))
+            throw new WebViewInitializationException(WebViewFailureReason.LibraryLoadFailed,
+                "Failed to load WebKitGTK (install libwebkitgtk-6.0-4 for GTK4/Wayland or libwebkit2gtk-4.1-0 for GTK3/X11).");
+
+        var instance = new LinuxWebViewInstance(hostWindow, options, events);
+        return Task.FromResult<WebViewInstance>(instance);
+    }
+}
+
+internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
+{
+    const int WEBKIT_LOAD_STARTED = 0;
+    const int WEBKIT_LOAD_FINISHED = 3;
+    const int WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES = 0;
+    const int WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START = 0;
+
+#if NET8_0_OR_GREATER
+    static readonly IntPtr s_onLoadChangedPtr = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, int, IntPtr, void>)&OnLoadChanged;
+    static readonly IntPtr s_onLoadFailedPtr = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, int, byte*, IntPtr, IntPtr, int>)&OnLoadFailed;
+    static readonly IntPtr s_onProcessTerminatedPtr = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, int, IntPtr, void>)&OnProcessTerminated;
+    static readonly IntPtr s_onTitleChangedPtr = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&OnTitleChanged;
+    static readonly IntPtr s_onScriptMessagePtr = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&OnScriptMessage;
+    static readonly IntPtr s_onEvalReadyPtr = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&OnEvalReady;
+#else
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate void LoadChangedCallback(IntPtr webView, int loadEvent, IntPtr userData);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate int LoadFailedCallback(IntPtr webView, int loadEvent, byte* failingUri, IntPtr error, IntPtr userData);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate void ProcessTerminatedCallback(IntPtr webView, int reason, IntPtr userData);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate void NotifyTitleCallback(IntPtr webView, IntPtr pspec, IntPtr userData);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate void ScriptMessageCallback(IntPtr ucm, IntPtr jsResultOrValue, IntPtr userData);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate void EvalReadyCallback(IntPtr sourceObject, IntPtr asyncResult, IntPtr userData);
+
+    static readonly LoadChangedCallback s_onLoadChanged = OnLoadChanged;
+    static readonly LoadFailedCallback s_onLoadFailed = OnLoadFailed;
+    static readonly ProcessTerminatedCallback s_onProcessTerminated = OnProcessTerminated;
+    static readonly NotifyTitleCallback s_onTitleChanged = OnTitleChanged;
+    static readonly ScriptMessageCallback s_onScriptMessage = OnScriptMessage;
+    static readonly EvalReadyCallback s_onEvalReady = OnEvalReady;
+
+    static readonly IntPtr s_onLoadChangedPtr = Marshal.GetFunctionPointerForDelegate(s_onLoadChanged);
+    static readonly IntPtr s_onLoadFailedPtr = Marshal.GetFunctionPointerForDelegate(s_onLoadFailed);
+    static readonly IntPtr s_onProcessTerminatedPtr = Marshal.GetFunctionPointerForDelegate(s_onProcessTerminated);
+    static readonly IntPtr s_onTitleChangedPtr = Marshal.GetFunctionPointerForDelegate(s_onTitleChanged);
+    static readonly IntPtr s_onScriptMessagePtr = Marshal.GetFunctionPointerForDelegate(s_onScriptMessage);
+    static readonly IntPtr s_onEvalReadyPtr = Marshal.GetFunctionPointerForDelegate(s_onEvalReady);
+#endif
+
+    static readonly ConcurrentDictionary<IntPtr, LinuxWebViewInstance> s_byWidget = new();
+    static readonly ConcurrentDictionary<IntPtr, LinuxWebViewInstance> s_byUcm = new();
+    static readonly ConcurrentDictionary<long, (TaskCompletionSource<WebScriptResult> Tcs, bool IsEvaluateApi)> s_evalCalls = new();
+    static long s_evalTokenSeq;
+
+    readonly IWebViewEvents _events;
+    readonly List<(IntPtr Target, ulong HandlerId)> _signalHandlers = new();
+    IDisposable? _x11GlibPump;
+    IntPtr _ucm; // transfer-none (owned by _webView)
+    IntPtr _webView;
+    IntPtr _x11ContainerWindow;
+    bool _lastLoadFailed;
+    bool _disposed;
+
+    internal LinuxWebViewInstance(WindowImpl hostWindow, WebViewCreationOptions options, IWebViewEvents events)
+    {
+        _events = events;
+        try
+        {
+            if (hostWindow is X11Window x11Window)
+            {
+                // XWayland 环境下强制 GTK3 使用 x11 后端，避免 gdk_x11_window_get_xid 返回 0
+                if (WebKitGtkNative.gdk_set_allowed_backends != null)
+                {
+                    fixed (byte* pX11 = Encoding.UTF8.GetBytes("x11\0"))
+                        WebKitGtkNative.gdk_set_allowed_backends(pX11);
+                }
+                if (WebKitGtkNative.gtk_init_check == null || WebKitGtkNative.gtk_init_check(null, null) == 0)
+                    throw new WebViewInitializationException(WebViewFailureReason.LibraryLoadFailed, "GTK3 initialization failed for X11 WebKitGTK embedding.");
+
+                IntPtr glibCtx = WebKitGtkNative.g_main_context_default();
+                _x11GlibPump = x11Window.HostPlatform.RegisterLoopPump(() =>
+                {
+                    for (int i = 0; i < 32 && WebKitGtkNative.g_main_context_iteration(glibCtx, 0) != 0; i++) { }
+                }, maxPollIntervalMs: 12);
+            }
+
+            _webView = WebKitGtkNative.webkit_web_view_new();
+            if (_webView == IntPtr.Zero)
+                throw new WebViewInitializationException(WebViewFailureReason.InternalError, "webkit_web_view_new returned null.");
+
+            // 持有强引用（sink floating ref），防止 GtkNativeViewSlot 摘除时 refcount 归零直接释放 _webView
+            if (WebKitGtkNative.g_object_ref_sink != null)
+                WebKitGtkNative.g_object_ref_sink(_webView);
+
+            // WebKit2GTK 4.x 与 WebKitGTK 6.0 均提供 webkit_web_view_get_user_content_manager（transfer-none）
+            _ucm = WebKitGtkNative.webkit_web_view_get_user_content_manager != null
+                ? WebKitGtkNative.webkit_web_view_get_user_content_manager(_webView)
+                : IntPtr.Zero;
+
+            s_byWidget[_webView] = this;
+            if (_ucm != IntPtr.Zero)
+            {
+                s_byUcm[_ucm] = this;
+                var channel = Encoding.UTF8.GetBytes("awaui\0");
+                fixed (byte* pCh = channel)
+                {
+                    if (WebKitGtkNative.IsWebKit6 && WebKitGtkNative.webkit_user_content_manager_register_script_message_handler_v6 != null)
+                        WebKitGtkNative.webkit_user_content_manager_register_script_message_handler_v6(_ucm, pCh, null);
+                    else if (WebKitGtkNative.webkit_user_content_manager_register_script_message_handler_v4 != null)
+                        WebKitGtkNative.webkit_user_content_manager_register_script_message_handler_v4(_ucm, pCh);
+                }
+            }
+
+            ConfigureSettings(options);
+            ConnectSignals();
+
+            if (hostWindow is X11Window)
+            {
+                // GTK_WINDOW_POPUP (1) 无边框容器窗口，取出底层 X11 XID 交给 X11NativeViewHostManager
+                _x11ContainerWindow = WebKitGtkNative.gtk_window_new(1);
+                WebKitGtkNative.gtk_container_add(_x11ContainerWindow, _webView);
+                WebKitGtkNative.gtk_widget_realize(_x11ContainerWindow);
+                WebKitGtkNative.gtk_widget_show_all(_x11ContainerWindow);
+                if (WebKitGtkNative.gdk_display_get_default != null && WebKitGtkNative.gdk_display_sync != null)
+                {
+                    IntPtr gdkDisplay = WebKitGtkNative.gdk_display_get_default();
+                    if (gdkDisplay != IntPtr.Zero) WebKitGtkNative.gdk_display_sync(gdkDisplay);
+                }
+                IntPtr gdkWin = WebKitGtkNative.gtk_widget_get_window(_x11ContainerWindow);
+                ulong xid = gdkWin != IntPtr.Zero && WebKitGtkNative.gdk_x11_window_get_xid != null
+                    ? WebKitGtkNative.gdk_x11_window_get_xid(gdkWin)
+                    : 0;
+                if (xid == 0)
+                    throw new WebViewInitializationException(WebViewFailureReason.InternalError, "Failed to obtain X11 Window ID from GTK container.");
+                NativeHandle = new NativeViewHandle(new IntPtr((long)xid), "x11_webkitgtk");
+            }
+            else
+            {
+                NativeHandle = new NativeViewHandle(_webView, "gtk_webkitgtk");
+            }
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    public override NativeViewHandle NativeHandle { get; }
+    public override string NativePostMessageExpression => "window.webkit.messageHandlers.awaui.postMessage";
+
+    void ConfigureSettings(WebViewCreationOptions options)
+    {
+        if (WebKitGtkNative.webkit_web_view_get_settings == null) return;
+        IntPtr settings = WebKitGtkNative.webkit_web_view_get_settings(_webView);
+        if (settings == IntPtr.Zero) return;
+
+        if (WebKitGtkNative.webkit_settings_set_enable_javascript != null)
+            WebKitGtkNative.webkit_settings_set_enable_javascript(settings, options.AllowJavaScript ? 1 : 0);
+        if (WebKitGtkNative.webkit_settings_set_enable_developer_extras != null)
+            WebKitGtkNative.webkit_settings_set_enable_developer_extras(settings, options.EnableDevTools ? 1 : 0);
+        if (!string.IsNullOrEmpty(options.UserAgent) && WebKitGtkNative.webkit_settings_set_user_agent != null)
+        {
+            fixed (byte* pUa = Encoding.UTF8.GetBytes(options.UserAgent + "\0"))
+                WebKitGtkNative.webkit_settings_set_user_agent(settings, pUa);
+        }
+    }
+
+    void ConnectSignals()
+    {
+        if (WebKitGtkNative.g_signal_connect_data == null) return;
+        ConnectSignal(_webView, "load-changed", s_onLoadChangedPtr);
+        ConnectSignal(_webView, "load-failed", s_onLoadFailedPtr);
+        ConnectSignal(_webView, "web-process-terminated", s_onProcessTerminatedPtr);
+        ConnectSignal(_webView, "notify::title", s_onTitleChangedPtr);
+        if (_ucm != IntPtr.Zero)
+            ConnectSignal(_ucm, "script-message-received::awaui", s_onScriptMessagePtr);
+    }
+
+    void ConnectSignal(IntPtr target, string signalName, IntPtr callbackPtr)
+    {
+        fixed (byte* sig = Encoding.UTF8.GetBytes(signalName + "\0"))
+        {
+            ulong id = WebKitGtkNative.g_signal_connect_data(target, sig, callbackPtr, IntPtr.Zero, IntPtr.Zero, 0);
+            if (id != 0) _signalHandlers.Add((target, id));
+        }
+    }
+
+    public override void Navigate(Uri uri)
+    {
+        if (_disposed || _webView == IntPtr.Zero) return;
+        fixed (byte* p = Encoding.UTF8.GetBytes(uri.AbsoluteUri + "\0"))
+            WebKitGtkNative.webkit_web_view_load_uri(_webView, p);
+    }
+
+    public override void LoadHtml(string html, Uri? baseUri)
+    {
+        if (_disposed || _webView == IntPtr.Zero) return;
+        var htmlBytes = Encoding.UTF8.GetBytes(html + "\0");
+        var baseBytes = baseUri is not null ? Encoding.UTF8.GetBytes(baseUri.AbsoluteUri + "\0") : null;
+        fixed (byte* pHtml = htmlBytes)
+        fixed (byte* pBase = baseBytes)
+            WebKitGtkNative.webkit_web_view_load_html(_webView, pHtml, pBase);
+    }
+
+    public override void GoBack() { if (!_disposed && _webView != IntPtr.Zero && WebKitGtkNative.webkit_web_view_go_back != null) WebKitGtkNative.webkit_web_view_go_back(_webView); }
+    public override void GoForward() { if (!_disposed && _webView != IntPtr.Zero && WebKitGtkNative.webkit_web_view_go_forward != null) WebKitGtkNative.webkit_web_view_go_forward(_webView); }
+    public override void Reload() { if (!_disposed && _webView != IntPtr.Zero && WebKitGtkNative.webkit_web_view_reload != null) WebKitGtkNative.webkit_web_view_reload(_webView); }
+    public override void Stop() { if (!_disposed && _webView != IntPtr.Zero && WebKitGtkNative.webkit_web_view_stop_loading != null) WebKitGtkNative.webkit_web_view_stop_loading(_webView); }
+
+    public override void SetZoomFactor(double zoom)
+    {
+        if (!_disposed && _webView != IntPtr.Zero && WebKitGtkNative.webkit_web_view_set_zoom_level != null)
+            WebKitGtkNative.webkit_web_view_set_zoom_level(_webView, zoom);
+    }
+
+    public override void SetBackgroundColor(Color color)
+    {
+        if (_disposed || _webView == IntPtr.Zero || WebKitGtkNative.webkit_web_view_set_background_color == null) return;
+        var rgba = new GdkRGBA { Red = color.R, Green = color.G, Blue = color.B, Alpha = color.A };
+        WebKitGtkNative.webkit_web_view_set_background_color(_webView, &rgba);
+    }
+
+    public override void AddPreloadScript(string script)
+    {
+        if (_disposed || _ucm == IntPtr.Zero || WebKitGtkNative.webkit_user_script_new == null) return;
+        fixed (byte* p = Encoding.UTF8.GetBytes(script + "\0"))
+        {
+            IntPtr s = WebKitGtkNative.webkit_user_script_new(p, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, IntPtr.Zero, IntPtr.Zero);
+            if (s != IntPtr.Zero)
+            {
+                WebKitGtkNative.webkit_user_content_manager_add_script(_ucm, s);
+                if (WebKitGtkNative.webkit_user_script_unref != null) WebKitGtkNative.webkit_user_script_unref(s);
+            }
+        }
+    }
+
+    public override Task<WebScriptResult> EvaluateScriptAsync(string script, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return Task.FromCanceled<WebScriptResult>(ct);
+        if (_disposed || _webView == IntPtr.Zero)
+            return Task.FromResult(WebScriptResult.Fail("WebKitGTK instance has been disposed."));
+
+        var tcs = new TaskCompletionSource<WebScriptResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        long token = Interlocked.Increment(ref s_evalTokenSeq);
+        bool useEvaluateApi = WebKitGtkNative.webkit_web_view_evaluate_javascript != null;
+        if (!useEvaluateApi && WebKitGtkNative.webkit_web_view_run_javascript == null)
+            return Task.FromResult(WebScriptResult.Fail("WebKitGTK JavaScript evaluation API is unavailable."));
+
+        s_evalCalls[token] = (tcs, useEvaluateApi);
+        if (ct.CanBeCanceled)
+        {
+            ct.Register(static state =>
+            {
+                long id = (long)state!;
+                if (s_evalCalls.TryRemove(id, out var entry))
+                    entry.Tcs.TrySetCanceled();
+            }, token);
+        }
+
+        var bytes = Encoding.UTF8.GetBytes(script + "\0");
+        fixed (byte* p = bytes)
+        {
+            if (useEvaluateApi)
+                WebKitGtkNative.webkit_web_view_evaluate_javascript(_webView, p, bytes.Length - 1, null, null, IntPtr.Zero, s_onEvalReadyPtr, new IntPtr(token));
+            else
+                WebKitGtkNative.webkit_web_view_run_javascript(_webView, p, IntPtr.Zero, s_onEvalReadyPtr, new IntPtr(token));
+        }
+        return tcs.Task;
+    }
+
+    public override void PostWebMessage(string message)
+    {
+        if (_disposed || _webView == IntPtr.Zero) return;
+        _ = EvaluateScriptAsync(WebViewBridgeProtocol.BuildDispatchCall(message), CancellationToken.None);
+    }
+
+    public override void OpenDevTools()
+    {
+        if (_disposed || _webView == IntPtr.Zero || WebKitGtkNative.webkit_web_view_get_inspector == null || WebKitGtkNative.webkit_web_inspector_show == null)
+            return;
+        IntPtr inspector = WebKitGtkNative.webkit_web_view_get_inspector(_webView);
+        if (inspector != IntPtr.Zero) WebKitGtkNative.webkit_web_inspector_show(inspector);
+    }
+
+    public override void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _x11GlibPump?.Dispose();
+        _x11GlibPump = null;
+
+        if (WebKitGtkNative.g_signal_handler_disconnect != null)
+        {
+            for (int i = 0; i < _signalHandlers.Count; i++)
+            {
+                var (target, id) = _signalHandlers[i];
+                if (target != IntPtr.Zero && id != 0)
+                    WebKitGtkNative.g_signal_handler_disconnect(target, id);
+            }
+        }
+        _signalHandlers.Clear();
+
+        if (_ucm != IntPtr.Zero)
+        {
+            s_byUcm.TryRemove(_ucm, out _);
+            _ucm = IntPtr.Zero; // transfer-none (owned by _webView)
+        }
+        if (_x11ContainerWindow != IntPtr.Zero && WebKitGtkNative.gtk_widget_destroy != null)
+        {
+            WebKitGtkNative.gtk_widget_destroy(_x11ContainerWindow);
+            _x11ContainerWindow = IntPtr.Zero;
+        }
+        if (_webView != IntPtr.Zero)
+        {
+            s_byWidget.TryRemove(_webView, out _);
+            if (WebKitGtkNative.g_object_unref != null)
+                WebKitGtkNative.g_object_unref(_webView);
+            _webView = IntPtr.Zero;
+        }
+    }
+
+#if NET8_0_OR_GREATER
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+#endif
+    static void OnLoadChanged(IntPtr webView, int loadEvent, IntPtr userData)
+    {
+        try
+        {
+            if (!s_byWidget.TryGetValue(webView, out var inst) || inst._disposed) return;
+            string url = WebKitGtkNative.webkit_web_view_get_uri != null
+                ? WebKitGtkNative.ReadUtf8(WebKitGtkNative.webkit_web_view_get_uri(webView))
+                : "about:blank";
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) uri = new Uri("about:blank");
+
+            if (loadEvent == WEBKIT_LOAD_STARTED)
+            {
+                inst._lastLoadFailed = false;
+                var args = new WebNavigationStartingEventArgs(uri, isMainFrame: true);
+                inst._events.OnNavigationStarting(args);
+                if (args.Cancel && WebKitGtkNative.webkit_web_view_stop_loading != null)
+                    WebKitGtkNative.webkit_web_view_stop_loading(webView);
+            }
+            else if (loadEvent == WEBKIT_LOAD_FINISHED)
+            {
+                bool canBack = WebKitGtkNative.webkit_web_view_can_go_back != null && WebKitGtkNative.webkit_web_view_can_go_back(webView) != 0;
+                bool canFwd = WebKitGtkNative.webkit_web_view_can_go_forward != null && WebKitGtkNative.webkit_web_view_can_go_forward(webView) != 0;
+                inst._events.OnHistoryStateChanged(canBack, canFwd);
+                if (!inst._lastLoadFailed)
+                    inst._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: true, 200));
+            }
+        }
+        catch { }
+    }
+
+#if NET8_0_OR_GREATER
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+#endif
+    static int OnLoadFailed(IntPtr webView, int loadEvent, byte* failingUri, IntPtr error, IntPtr userData)
+    {
+        try
+        {
+            if (!s_byWidget.TryGetValue(webView, out var inst) || inst._disposed) return 0;
+            inst._lastLoadFailed = true;
+            string url = WebKitGtkNative.ReadUtf8(failingUri);
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) uri = new Uri("about:blank");
+            inst._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: false, 0, "Navigation failed."));
+        }
+        catch { }
+        return 0;
+    }
+
+#if NET8_0_OR_GREATER
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+#endif
+    static void OnProcessTerminated(IntPtr webView, int reason, IntPtr userData)
+    {
+        try
+        {
+            if (!s_byWidget.TryGetValue(webView, out var inst) || inst._disposed) return;
+            var kind = reason == 1 ? WebProcessTerminationKind.OutOfMemory : WebProcessTerminationKind.Crashed;
+            inst._events.OnProcessTerminated(kind);
+        }
+        catch { }
+    }
+
+#if NET8_0_OR_GREATER
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+#endif
+    static void OnTitleChanged(IntPtr webView, IntPtr pspec, IntPtr userData)
+    {
+        try
+        {
+            if (!s_byWidget.TryGetValue(webView, out var inst) || inst._disposed) return;
+            string title = WebKitGtkNative.webkit_web_view_get_title != null
+                ? WebKitGtkNative.ReadUtf8(WebKitGtkNative.webkit_web_view_get_title(webView))
+                : string.Empty;
+            inst._events.OnTitleChanged(title);
+        }
+        catch { }
+    }
+
+#if NET8_0_OR_GREATER
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+#endif
+    static void OnScriptMessage(IntPtr ucm, IntPtr jsResultOrValue, IntPtr userData)
+    {
+        try
+        {
+            if (!s_byUcm.TryGetValue(ucm, out var inst) || inst._disposed) return;
+            IntPtr jscVal = WebKitGtkNative.IsWebKit6
+                ? jsResultOrValue
+                : (WebKitGtkNative.webkit_javascript_result_get_js_value != null && jsResultOrValue != IntPtr.Zero
+                    ? WebKitGtkNative.webkit_javascript_result_get_js_value(jsResultOrValue)
+                    : IntPtr.Zero);
+            string payload = ReadJscString(jscVal, asJson: false);
+            string url = WebKitGtkNative.webkit_web_view_get_uri != null && inst._webView != IntPtr.Zero
+                ? WebKitGtkNative.ReadUtf8(WebKitGtkNative.webkit_web_view_get_uri(inst._webView))
+                : string.Empty;
+            string origin = WebViewBridgeProtocol.NormalizeOrigin(url);
+            inst._events.OnWebMessageReceived(payload, origin);
+        }
+        catch { }
+    }
+
+#if NET8_0_OR_GREATER
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+#endif
+    static void OnEvalReady(IntPtr sourceObject, IntPtr asyncResult, IntPtr userData)
+    {
+        try
+        {
+            long token = userData.ToInt64();
+            if (!s_evalCalls.TryRemove(token, out var entry)) return;
+
+            IntPtr gError = IntPtr.Zero;
+            if (entry.IsEvaluateApi && WebKitGtkNative.webkit_web_view_evaluate_javascript_finish != null)
+            {
+                IntPtr jscVal = WebKitGtkNative.webkit_web_view_evaluate_javascript_finish(sourceObject, asyncResult, &gError);
+                if (gError != IntPtr.Zero || jscVal == IntPtr.Zero)
+                {
+                    entry.Tcs.TrySetResult(WebScriptResult.Fail("WebKitGTK evaluate_javascript failed."));
+                    return;
+                }
+                string json = ReadJscString(jscVal, asJson: true);
+                if (WebKitGtkNative.g_object_unref != null) WebKitGtkNative.g_object_unref(jscVal);
+                entry.Tcs.TrySetResult(WebScriptResult.Ok(string.IsNullOrEmpty(json) ? "null" : json));
+            }
+            else if (WebKitGtkNative.webkit_web_view_run_javascript_finish != null)
+            {
+                IntPtr jsRes = WebKitGtkNative.webkit_web_view_run_javascript_finish(sourceObject, asyncResult, &gError);
+                if (gError != IntPtr.Zero || jsRes == IntPtr.Zero)
+                {
+                    entry.Tcs.TrySetResult(WebScriptResult.Fail("WebKitGTK run_javascript failed."));
+                    return;
+                }
+                IntPtr jscVal = WebKitGtkNative.webkit_javascript_result_get_js_value != null
+                    ? WebKitGtkNative.webkit_javascript_result_get_js_value(jsRes)
+                    : IntPtr.Zero;
+                string json = ReadJscString(jscVal, asJson: true);
+                if (WebKitGtkNative.webkit_javascript_result_unref != null) WebKitGtkNative.webkit_javascript_result_unref(jsRes);
+                entry.Tcs.TrySetResult(WebScriptResult.Ok(string.IsNullOrEmpty(json) ? "null" : json));
+            }
+            else
+            {
+                entry.Tcs.TrySetResult(WebScriptResult.Ok("null"));
+            }
+        }
+        catch { }
+    }
+
+    static string ReadJscString(IntPtr jscVal, bool asJson)
+    {
+        if (jscVal == IntPtr.Zero) return string.Empty;
+        byte* strPtr = asJson && WebKitGtkNative.jsc_value_to_json != null
+            ? WebKitGtkNative.jsc_value_to_json(jscVal, 0)
+            : (WebKitGtkNative.jsc_value_to_string != null ? WebKitGtkNative.jsc_value_to_string(jscVal) : null);
+        if (strPtr is null) return string.Empty;
+        try
+        {
+            return WebKitGtkNative.ReadUtf8(strPtr);
+        }
+        finally
+        {
+            if (WebKitGtkNative.g_free != null) WebKitGtkNative.g_free((IntPtr)strPtr);
+        }
+    }
+}

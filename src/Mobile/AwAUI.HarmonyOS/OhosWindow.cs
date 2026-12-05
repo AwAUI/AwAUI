@@ -23,23 +23,34 @@ public enum OhosTextMenuAction
 /// HarmonyOS / OpenHarmony 平台窗口：包装 ArkUI <c>XComponent</c> 原生表面（<c>OHNativeWindow</c>）、
 /// <c>OH_NativeVSync</c> 帧钟、触摸/键鼠输入、IME 软键盘与编辑菜单、安全区与无障碍桥。
 /// </summary>
-public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMotionPreference
+public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMotionPreference, IWindowChrome
 {
     readonly OhosPlatform _platform;
     readonly OhosSurface _surface;
     readonly OhosFrameClock _frameClock;
     readonly OhosTextInput _textInput;
     readonly OhosAccessibilityBridge _accessibility;
+    readonly OhosNativeViewHostManager _nativeViewHost;
+    readonly WindowDecorations _decorations;
+    readonly bool _transparentBackground;
     Size _clientSize;
+    Point _position;
     double _renderScale;
     Thickness _safeAreaInsets;
+    Rect _titleButtonRect;
     WindowState _windowState = WindowState.Normal;
+    OhosWindowBackdrop _windowBackdrop = OhosWindowBackdrop.None;
+    bool _topmost;
     bool _isActive = true;
     bool _disposed;
 
-    internal OhosWindow(OhosPlatform platform, WindowOptions options)
+    internal OhosWindow(OhosPlatform platform, int windowId, OhosWindow? ownerWindow, WindowOptions options)
     {
         _platform = platform;
+        WindowId = windowId;
+        OwnerWindow = ownerWindow;
+        _decorations = options.Decorations;
+        _transparentBackground = options.TransparentBackground;
         _renderScale = OhosInputMapping.NormalizeScale(platform.ScreensInternal.Primary.Scaling);
         _clientSize = options.Size.Width > 0 && options.Size.Height > 0
             ? options.Size
@@ -49,18 +60,50 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         _frameClock = new OhosFrameClock(this, platform.HostBridge);
         _textInput = new OhosTextInput(this, platform.HostBridge);
         _accessibility = new OhosAccessibilityBridge(platform.HostBridge);
+        _nativeViewHost = new OhosNativeViewHostManager(platform.HostBridge);
 
         _platform.Appearance.PrefersDarkChanged += OnPrefersDarkChanged;
         _platform.ReducedMotion.PrefersReducedMotionChanged += OnPrefersReducedMotionChanged;
 
+        if (IsSubWindow)
+        {
+            if (options.Position.HasValue)
+                _position = options.Position.Value;
+            _topmost = options.Topmost;
+        }
+    }
+
+    internal void ApplyInitialMainWindowOptions(WindowOptions options)
+    {
         if (!string.IsNullOrEmpty(options.Title))
             SetTitle(options.Title);
-        if (options.State == WindowState.FullScreen)
-            SetWindowState(WindowState.FullScreen);
+        if (_decorations == WindowDecorations.None)
+            _platform.HostBridge.SetWindowDecorVisible(WindowId, false);
+        if (_transparentBackground)
+            _platform.HostBridge.SetTransparentBackground(WindowId, true);
+        if (options.Position.HasValue)
+            SetPosition(options.Position.Value);
+        if (options.Topmost)
+            Topmost = true;
+        if (options.State != WindowState.Normal)
+            SetWindowState(options.State);
     }
+
+    /// <summary>窗口在当前 <see cref="OhosPlatform"/> 内的唯一编号（0 为主窗口，&gt;0 为子窗口）。</summary>
+    public int WindowId { get; }
+
+    /// <summary>是否为 HarmonyOS <c>SubWindow</c>（<c>WindowId != 0</c>）。</summary>
+    public bool IsSubWindow => WindowId != 0;
+
+    /// <summary>子窗口所属的父窗口（主窗口为 null）。</summary>
+    public OhosWindow? OwnerWindow { get; }
+
+    /// <summary>所属鸿蒙平台的 ArkTS / NAPI 宿主桥。</summary>
+    public OhosHostBridge HostBridge => _platform.HostBridge;
 
     public override NativeSurface Surface => _surface;
     public override Size ClientSize => _clientSize;
+    public override Point Position => _position;
     public override double RenderScale => _renderScale;
     public override TextInputMethod? TextInput => _textInput;
     public override Clipboard? Clipboard => _platform.Clipboard;
@@ -71,13 +114,61 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
     public override Thickness SafeAreaInsets => _safeAreaInsets;
     public override WindowState WindowState => _windowState;
     public override bool IsActive => _isActive;
-    public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Overlay;
+    public override ScrollbarStyle PreferredScrollbarStyle =>
+        _platform.DeviceType == OhosDeviceType.TwoInOne ? ScrollbarStyle.Classic : ScrollbarStyle.Overlay;
+
+    public override bool Topmost
+    {
+        get => _topmost;
+        set
+        {
+            if (_disposed || _topmost == value) return;
+            _topmost = value;
+            _platform.HostBridge.SetWindowTopmost(WindowId, value);
+        }
+    }
+
+    /// <summary>窗口装饰模式（<see cref="WindowDecorations.None"/> 时隐藏系统标题栏）。</summary>
+    public WindowDecorations Decorations => _decorations;
+
+    /// <summary>是否启用了逐像素透明窗口背景。</summary>
+    public bool TransparentBackground => _transparentBackground;
+
+    /// <summary>当前窗口背景毛玻璃 / 系统材质模式。</summary>
+    public OhosWindowBackdrop WindowBackdrop => _windowBackdrop;
+
+    /// <summary>当前窗口圆角半径（逻辑像素）。</summary>
+    public double CornerRadius { get; private set; }
+
+    /// <summary>当前窗口阴影半径（物理像素，-1 表示使用系统默认阴影）。</summary>
+    public double ShadowRadius { get; private set; } = -1;
+
+    /// <summary>系统右上角三键（最小化/最大化/关闭）占用的逻辑像素矩形（供无边框自绘标题栏避让）。</summary>
+    public Rect TitleButtonRect => _titleButtonRect;
+
+    /// <summary>系统标题栏按钮避让矩形变化通知（逻辑像素）。</summary>
+    public event Action<Rect>? TitleButtonRectChanged;
+
+    /// <summary>是否处于最大化状态（<see cref="IWindowChrome.IsMaximized"/>）。</summary>
+    public bool IsMaximized => _windowState == WindowState.Maximized;
 
     /// <summary>鸿蒙输入法控制器（供 NAPI / ArkTS <c>@ohos.inputMethod</c> 回调直接驱动）。</summary>
     public OhosTextInput OhosTextInput => _textInput;
 
     /// <summary>鸿蒙无障碍桥（供 NDK <c>ArkUI_AccessibilityProvider</c> 回调查询与执行动作）。</summary>
     public OhosAccessibilityBridge OhosAccessibility => _accessibility;
+
+    /// <summary>当前窗口期望的 LTPO 动态刷新率范围（供 <c>OH_DisplaySoloist</c> 调度）。</summary>
+    public OhosFrameRateRange ExpectedFrameRateRange => _frameClock.ExpectedFrameRateRange;
+
+    /// <summary>设置期望的 LTPO 动态刷新率范围（30–120Hz，支持空闲降频与高刷切换）。</summary>
+    public void SetExpectedFrameRateRange(OhosFrameRateRange range)
+    {
+        if (_disposed) return;
+        _frameClock.SetExpectedFrameRateRange(range);
+    }
+
+    internal OhosSurface OhosSurfaceInternal => _surface;
 
     public bool PrefersDark => _platform.Appearance.PrefersDark;
     public event Action<bool>? PrefersDarkChanged;
@@ -90,6 +181,7 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
 
     public override T? GetFeature<T>() where T : class
     {
+        if (typeof(T) == typeof(IWindowChrome)) return this as T;
         if (typeof(T) == typeof(IAppearancePreference)) return this as T;
         if (typeof(T) == typeof(IReducedMotionPreference)) return this as T;
         if (typeof(T) == typeof(IBackButtonService)) return _platform.BackButtonService as T;
@@ -97,12 +189,14 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         if (typeof(T) == typeof(IShareService)) return _platform.ShareService as T;
         if (typeof(T) == typeof(IAppActivationService)) return _platform.ActivationService as T;
         if (typeof(T) == typeof(ISystemBarsService)) return _platform.SystemBarsService as T;
+        if (typeof(T) == typeof(DragSource)) return OhosDragSource as T;
+        if (typeof(T) == typeof(NativeViewHostManager)) return _nativeViewHost as T;
         return base.GetFeature<T>();
     }
 
     public override void Show()
     {
-        if (_disposed) return;
+        if (_disposed || IsSubWindow) return;
         _platform.SystemBarsService.Apply();
         if (_windowState == WindowState.FullScreen)
             _platform.HostBridge.SetFullScreen(true);
@@ -116,6 +210,7 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         _platform.ReducedMotion.PrefersReducedMotionChanged -= OnPrefersReducedMotionChanged;
         _frameClock.Dispose();
         _textInput.SetClient(null);
+        _nativeViewHost.DisposeAll();
         Events?.OnClosed();
         _surface.Dispose();
         _platform.DetachWindow(this);
@@ -123,17 +218,109 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
 
     public override void SetTitle(string title)
     {
-        if (title is not null)
-            _platform.HostBridge.SetWindowTitle(title);
+        if (!_disposed && title is not null)
+            _platform.HostBridge.SetWindowTitle(WindowId, title);
+    }
+
+    public override void SetCursor(CursorShape cursor)
+    {
+        if (_disposed) return;
+        _platform.HostBridge.SetCursor(WindowId, cursor);
+    }
+
+    public override void SetClientSize(Size size)
+    {
+        if (_disposed || size.Width <= 0 || size.Height <= 0) return;
+        _platform.HostBridge.SetWindowSize(WindowId, size.Width, size.Height);
+    }
+
+    public override void SetPosition(Point position)
+    {
+        if (_disposed) return;
+        _position = position;
+        _platform.HostBridge.SetWindowPosition(WindowId, position.X, position.Y);
+    }
+
+    public override void Activate()
+    {
+        if (_disposed) return;
+        _platform.HostBridge.ActivateWindow(WindowId);
+    }
+
+    /// <summary>设置窗口背景毛玻璃 / 系统材质效果。</summary>
+    public void SetWindowBackdrop(OhosWindowBackdrop backdrop)
+    {
+        if (_disposed || _windowBackdrop == backdrop) return;
+        _windowBackdrop = backdrop;
+        _platform.HostBridge.SetWindowBackdrop(WindowId, backdrop);
+    }
+
+    /// <summary>设置窗口圆角半径（逻辑像素，对应 <c>Window.setWindowCornerRadius</c>）。</summary>
+    public void SetCornerRadius(double radiusDip)
+    {
+        if (_disposed) return;
+        double clamped = double.IsNaN(radiusDip) || double.IsInfinity(radiusDip) ? 0.0 : Math.Max(0.0, radiusDip);
+        if (Math.Abs(clamped - CornerRadius) < 1e-6) return;
+        CornerRadius = clamped;
+        _platform.HostBridge.SetWindowCornerRadius(WindowId, clamped);
+    }
+
+    /// <summary>设置窗口阴影半径（物理像素，-1 表示系统默认，0 表示无阴影）。</summary>
+    public void SetShadowRadius(double radiusPx)
+    {
+        if (_disposed) return;
+        double normalized = double.IsNaN(radiusPx) || double.IsInfinity(radiusPx) ? -1.0 : Math.Max(-1.0, radiusPx);
+        if (Math.Abs(normalized - ShadowRadius) < 1e-6) return;
+        ShadowRadius = normalized;
+        _platform.HostBridge.SetWindowShadowRadius(WindowId, normalized);
+    }
+
+    public void BeginDragMove()
+    {
+        if (_disposed) return;
+        _platform.HostBridge.BeginWindowDragMove(WindowId);
+    }
+
+    public void Minimize() => SetWindowState(WindowState.Minimized);
+
+    public void ToggleMaximize()
+    {
+        if (_disposed) return;
+        SetWindowState(IsMaximized ? WindowState.Normal : WindowState.Maximized);
     }
 
     public override void SetWindowState(WindowState state)
     {
-        var normalized = state == WindowState.FullScreen ? WindowState.FullScreen : WindowState.Normal;
-        if (_windowState == normalized) return;
-        _windowState = normalized;
-        _platform.HostBridge.SetFullScreen(normalized == WindowState.FullScreen);
-        (Events as IWindowStateEvents)?.OnWindowStateChanged(normalized);
+        if (_disposed || _windowState == state) return;
+        var previous = _windowState;
+        _windowState = state;
+        switch (state)
+        {
+            case WindowState.FullScreen:
+                if (!IsSubWindow)
+                    _platform.HostBridge.SetFullScreen(true);
+                break;
+            case WindowState.Maximized:
+                if (previous == WindowState.FullScreen && !IsSubWindow)
+                    _platform.HostBridge.SetFullScreen(false);
+                _platform.HostBridge.MaximizeWindow(WindowId);
+                break;
+            case WindowState.Minimized:
+                _platform.HostBridge.MinimizeWindow(WindowId);
+                break;
+            case WindowState.Normal:
+                if (previous == WindowState.FullScreen)
+                {
+                    if (!IsSubWindow)
+                        _platform.HostBridge.SetFullScreen(false);
+                }
+                else
+                {
+                    _platform.HostBridge.RecoverWindow(WindowId);
+                }
+                break;
+        }
+        (Events as IWindowStateEvents)?.OnWindowStateChanged(state);
     }
 
     public override void RequestFrame()
@@ -228,6 +415,24 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         Events?.OnPointer(in ev);
     }
 
+    /// <summary>派发鼠标悬停进入/离开事件（对应 <c>OH_NativeXComponent_MouseEvent_Callback.DispatchHoverEvent</c>）。</summary>
+    public void NotifyMouseHover(bool entered, float physicalX, float physicalY, long timestampNanoseconds)
+    {
+        if (_disposed) return;
+        var pos = OhosInputMapping.PixelsToDip(physicalX, physicalY, _renderScale);
+        var ts = TimeSpan.FromTicks(timestampNanoseconds / 100L);
+        var ev = new RawPointerEvent(
+            entered ? RawPointerEventType.Enter : RawPointerEventType.Leave,
+            PointerType.Mouse,
+            0,
+            pos,
+            PointerButtons.None,
+            PointerButtons.None,
+            KeyModifiers.None,
+            ts);
+        Events?.OnPointer(in ev);
+    }
+
     /// <summary>派发滚轮/触控板滚动事件。</summary>
     public void NotifyWheel(
         float physicalX,
@@ -260,7 +465,18 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         OhosKeyModifierFlags modifiers,
         bool isRepeat,
         long timestampNanoseconds,
-        string? logicalKey = null)
+        string? logicalKey) =>
+        NotifyKey(action, ohosKeyCode, modifiers, isRepeat, timestampNanoseconds, logicalKey, capsLock: false);
+
+    /// <summary>派发实体键盘或系统返回键事件（支持 CapsLock 状态，自动填充逻辑字符并派发可打印文本输入）。</summary>
+    public bool NotifyKey(
+        OhosKeyAction action,
+        int ohosKeyCode,
+        OhosKeyModifierFlags modifiers,
+        bool isRepeat,
+        long timestampNanoseconds,
+        string? logicalKey = null,
+        bool capsLock = false)
     {
         if (_disposed) return false;
         if (ohosKeyCode == OhosInputMapping.KeyCodeBack)
@@ -274,8 +490,21 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         var key = OhosInputMapping.MapKeyCode(ohosKeyCode);
         var mods = OhosInputMapping.MapModifiers(modifiers);
         var ts = TimeSpan.FromTicks(timestampNanoseconds / 100L);
-        var ev = new RawKeyEvent(keyType, key, mods, isRepeat, ohosKeyCode, ts, logicalKey);
+        string? text = OhosInputMapping.TryMapKeyToText(ohosKeyCode, modifiers, capsLock);
+        string? resolvedLogicalKey = logicalKey
+            ?? text
+            ?? OhosInputMapping.TryMapKeyToText(ohosKeyCode, modifiers & OhosKeyModifierFlags.Shift, capsLock);
+        var ev = new RawKeyEvent(keyType, key, mods, isRepeat, ohosKeyCode, ts, resolvedLogicalKey);
         Events?.OnKey(in ev);
+
+        if (action == OhosKeyAction.Down && !string.IsNullOrEmpty(text))
+        {
+            bool hasCommandModifier = (modifiers & (OhosKeyModifierFlags.Ctrl | OhosKeyModifierFlags.Alt | OhosKeyModifierFlags.Meta)) != 0
+                && (modifiers & OhosKeyModifierFlags.AltGraph) == 0;
+            if (!hasCommandModifier)
+                Events?.OnTextInput(text);
+        }
+
         return key != PhysicalKey.Unknown;
     }
 
@@ -299,7 +528,8 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         var insets = OhosInputMapping.PixelsToDip(leftPx, topPx, rightPx, effectiveBottom, _renderScale);
         if (insets == _safeAreaInsets) return;
         _safeAreaInsets = insets;
-        _platform.ScreensInternal.UpdateSafeArea(insets);
+        if (!IsSubWindow)
+            _platform.ScreensInternal.UpdateSafeArea(insets);
         (Events as IWindowLifecycleEvents)?.OnSafeAreaChanged(insets);
     }
 
@@ -318,6 +548,36 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         if (_disposed || _isActive == activated) return;
         _isActive = activated;
         (Events as IWindowLifecycleEvents)?.OnActivated(activated);
+    }
+
+    /// <summary>由宿主同步系统窗口状态变化（如用户点击系统最大化/最小化/还原按钮）。</summary>
+    public void NotifyWindowStateChanged(WindowState state)
+    {
+        if (_disposed || _windowState == state) return;
+        _windowState = state;
+        (Events as IWindowStateEvents)?.OnWindowStateChanged(state);
+    }
+
+    /// <summary>窗口即将关闭时由宿主调用（对应 <c>onWindowWillClose</c>）；返回 true 表示应用取消关闭，false 表示允许关闭。</summary>
+    public bool NotifyCloseRequested()
+    {
+        if (_disposed || Events is null) return false;
+        return !Events.OnCloseRequested();
+    }
+
+    /// <summary>更新系统标题栏按钮避让矩形（物理像素，自动按 <see cref="RenderScale"/> 换算为逻辑像素）。</summary>
+    public void NotifyTitleButtonRectChanged(double leftPx, double topPx, double widthPx, double heightPx)
+    {
+        if (_disposed) return;
+        double scale = OhosInputMapping.NormalizeScale(_renderScale);
+        var rect = new Rect(
+            (float)(leftPx / scale),
+            (float)(topPx / scale),
+            (float)Math.Max(0, widthPx / scale),
+            (float)Math.Max(0, heightPx / scale));
+        if (rect == _titleButtonRect) return;
+        _titleButtonRect = rect;
+        TitleButtonRectChanged?.Invoke(rect);
     }
 
     /// <summary>更新窗口输入焦点。</summary>
@@ -362,15 +622,27 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         bool changed = Math.Abs(newScale - _renderScale) > 1e-6 || newSize != _clientSize;
         _renderScale = newScale;
         _clientSize = newSize;
-        _platform.ScreensInternal.UpdateMetrics(w, h, newScale);
+        if (!IsSubWindow)
+            _platform.ScreensInternal.UpdateMetricsFromWindow(w, h, newScale);
         if (changed && raiseResize)
             Events?.OnResized(_clientSize, _renderScale);
     }
+
+    // ---------- 跨应用拖放挂接 ----------
+    OhosDragSource? _dragSource;
+
+    /// <summary>鸿蒙跨应用拖放源（<see cref="AwAUI.Platform.DragSource"/>）。</summary>
+    public DragSource DragSource => OhosDragSource;
+
+    /// <summary>鸿蒙跨应用拖放源与入站拖放事件路由（供 NAPI / ArkTS 拖放回调驱动）。</summary>
+    public OhosDragSource OhosDragSource =>
+        _dragSource ?? Interlocked.CompareExchange(ref _dragSource, new OhosDragSource(this, _platform.HostBridge), null) ?? _dragSource;
 }
 
 /// <summary>
 /// HarmonyOS 图形表面：同时暴露 <see cref="IOhosWindowSurface"/>（供 <c>AwAUI.Rhi.Gles</c> 零拷贝 EGL 渲染）
-/// 与 <see cref="IFramebufferSurface"/>（支持 <c>OH_NativeWindow</c> 软件缓冲以及无原生窗口时的内存缓冲回退）。
+/// 与 <see cref="IFramebufferSurface"/>（始终维护持久化像素影子缓冲 <c>_shadowPixels</c>，保证跨帧局部光栅化像素完整保留，
+/// 解锁时按行拷贝并提交到 <c>OH_NativeWindow</c>）。
 /// </summary>
 internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWindowSurface, IDisposable
 {
@@ -378,9 +650,14 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
     readonly object _lock = new();
     IntPtr _nativeWindow;
     bool _ownsNativeReference;
+    IntPtr _configuredWindow;
+    int _configuredWidth;
+    int _configuredHeight;
     int _pixelWidth;
     int _pixelHeight;
-    byte[]? _fallbackPixels;
+    byte[]? _shadowPixels;
+    int _shadowWidth;
+    int _shadowHeight;
     bool _disposed;
 
     public OhosSurface(OhosWindow window)
@@ -410,8 +687,7 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
         {
             if (_disposed) return;
             ReleaseNativeWindowLocked();
-            _pixelWidth = Math.Max(1, pixelWidth);
-            _pixelHeight = Math.Max(1, pixelHeight);
+            UpdateDimensionsLocked(pixelWidth, pixelHeight);
             _nativeWindow = nativeWindow;
             if (nativeWindow != IntPtr.Zero && OhosNativeInterop.IsNativeWindowAvailable)
             {
@@ -426,8 +702,7 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
         lock (_lock)
         {
             if (_disposed) return;
-            _pixelWidth = Math.Max(1, pixelWidth);
-            _pixelHeight = Math.Max(1, pixelHeight);
+            UpdateDimensionsLocked(pixelWidth, pixelHeight);
         }
     }
 
@@ -443,33 +718,80 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
             if (_disposed) throw new ObjectDisposedException(nameof(OhosSurface));
             int w = Math.Max(1, _pixelWidth);
             int h = Math.Max(1, _pixelHeight);
+            int stride = checked(w * 4);
+            int bytes = checked(stride * h);
 
-            if (_nativeWindow != IntPtr.Zero && OhosNativeInterop.IsNativeWindowAvailable)
+            if (_shadowPixels is null || _shadowWidth != w || _shadowHeight != h || _shadowPixels.Length != bytes)
             {
-                if (TryLockNativeWindow(_nativeWindow, w, h, out var nativeFb))
-                    return nativeFb!;
+                _shadowPixels = new byte[bytes];
+                _shadowWidth = w;
+                _shadowHeight = h;
             }
 
-            int stride = w * 4;
-            int bytes = stride * h;
-            if (_fallbackPixels is null || _fallbackPixels.Length < bytes)
-                _fallbackPixels = new byte[bytes];
-            return new ManagedLockedFramebuffer(_fallbackPixels, w, h, stride, PixelFormat.Bgra8888);
+            return new ShadowLockedFramebuffer(this, _shadowPixels, w, h, stride, PixelFormat.Bgra8888);
         }
     }
 
-    static unsafe bool TryLockNativeWindow(IntPtr window, int width, int height, out ILockedFramebuffer? framebuffer)
+    /// <summary>返回当前影子缓冲区的字节快照副本（仅用于内部校验与单元测试）。</summary>
+    internal byte[]? SnapshotShadowPixels()
     {
-        framebuffer = null;
-        _ = OhosNativeInterop.NativeWindowHandleOptGeometry(window, OhosNativeInterop.SET_BUFFER_GEOMETRY, width, height);
-        _ = OhosNativeInterop.NativeWindowHandleOptInt(window, OhosNativeInterop.SET_FORMAT, OhosNativeInterop.NATIVEBUFFER_PIXEL_FMT_BGRA_8888);
-        _ = OhosNativeInterop.NativeWindowHandleOptUlong(
-            window,
-            OhosNativeInterop.SET_USAGE,
-            OhosNativeInterop.NATIVEBUFFER_USAGE_CPU_READ | OhosNativeInterop.NATIVEBUFFER_USAGE_CPU_WRITE | OhosNativeInterop.NATIVEBUFFER_USAGE_MEM_DMA);
+        lock (_lock)
+        {
+            if (_shadowPixels is null) return null;
+            var copy = new byte[_shadowPixels.Length];
+            Buffer.BlockCopy(_shadowPixels, 0, copy, 0, _shadowPixels.Length);
+            return copy;
+        }
+    }
 
+    void UpdateDimensionsLocked(int pixelWidth, int pixelHeight)
+    {
+        int newW = Math.Max(1, pixelWidth);
+        int newH = Math.Max(1, pixelHeight);
+        if (newW != _pixelWidth || newH != _pixelHeight)
+        {
+            _pixelWidth = newW;
+            _pixelHeight = newH;
+            _shadowPixels = null;
+            _shadowWidth = 0;
+            _shadowHeight = 0;
+        }
+    }
+
+    unsafe void CommitShadowBuffer(byte[] shadowBuffer, int width, int height, int shadowStride)
+    {
+        lock (_lock)
+        {
+            if (_disposed || _nativeWindow == IntPtr.Zero || !OhosNativeInterop.IsNativeWindowAvailable)
+                return;
+
+            bool needsConfigure = _configuredWindow != _nativeWindow || _configuredWidth != width || _configuredHeight != height;
+            if (needsConfigure)
+            {
+                _ = OhosNativeInterop.NativeWindowHandleOptGeometry(_nativeWindow, OhosNativeInterop.SET_BUFFER_GEOMETRY, width, height);
+                _ = OhosNativeInterop.NativeWindowHandleOptInt(_nativeWindow, OhosNativeInterop.SET_FORMAT, OhosNativeInterop.NATIVEBUFFER_PIXEL_FMT_BGRA_8888);
+                _ = OhosNativeInterop.NativeWindowHandleOptUlong(
+                    _nativeWindow,
+                    OhosNativeInterop.SET_USAGE,
+                    OhosNativeInterop.NATIVEBUFFER_USAGE_CPU_READ | OhosNativeInterop.NATIVEBUFFER_USAGE_CPU_WRITE | OhosNativeInterop.NATIVEBUFFER_USAGE_MEM_DMA);
+                _configuredWindow = _nativeWindow;
+                _configuredWidth = width;
+                _configuredHeight = height;
+            }
+
+            BlitShadowToNativeWindow(_nativeWindow, shadowBuffer, width, height, shadowStride);
+        }
+    }
+
+    static unsafe void BlitShadowToNativeWindow(
+        IntPtr window,
+        byte[] shadowBuffer,
+        int width,
+        int height,
+        int shadowStride)
+    {
         if (OhosNativeInterop.RequestBuffer(window, out IntPtr nativeBuffer, out int fenceFd) != 0 || nativeBuffer == IntPtr.Zero)
-            return false;
+            return;
 
         if (fenceFd >= 0)
             _ = OhosNativeInterop.CloseFd(fenceFd);
@@ -478,7 +800,7 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
         if (handle == null || handle->Width <= 0 || handle->Height <= 0 || handle->Stride <= 0)
         {
             _ = OhosNativeInterop.AbortBuffer(window, nativeBuffer);
-            return false;
+            return;
         }
 
         IntPtr mapped = handle->VirAddr;
@@ -496,7 +818,7 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
             if (mapped == IntPtr.Zero || mapped == new IntPtr(-1))
             {
                 _ = OhosNativeInterop.AbortBuffer(window, nativeBuffer);
-                return false;
+                return;
             }
             needsMunmap = true;
         }
@@ -504,16 +826,58 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
         if (mapped == IntPtr.Zero)
         {
             _ = OhosNativeInterop.AbortBuffer(window, nativeBuffer);
-            return false;
+            return;
         }
 
-        var format = handle->Format == OhosNativeInterop.NATIVEBUFFER_PIXEL_FMT_RGBA_8888
-            ? PixelFormat.Rgba8888
-            : PixelFormat.Bgra8888;
-        framebuffer = new NativeWindowLockedFramebuffer(
-            window, nativeBuffer, mapped, needsMunmap ? mapSize : 0,
-            handle->Width, handle->Height, handle->Stride, format);
-        return true;
+        try
+        {
+            int copyRows = Math.Min(height, handle->Height);
+            int copyRowBytes = Math.Min(shadowStride, Math.Min(handle->Stride, handle->Width * 4));
+            bool swizzleRgba = handle->Format == OhosNativeInterop.NATIVEBUFFER_PIXEL_FMT_RGBA_8888;
+            fixed (byte* srcBase = shadowBuffer)
+            {
+                byte* dstBase = (byte*)mapped;
+                for (int y = 0; y < copyRows; y++)
+                {
+                    byte* srcRow = srcBase + (nint)y * shadowStride;
+                    byte* dstRow = dstBase + (nint)y * handle->Stride;
+                    if (!swizzleRgba)
+                    {
+                        Buffer.MemoryCopy(srcRow, dstRow, handle->Stride, copyRowBytes);
+                    }
+                    else
+                    {
+                        uint* srcPx = (uint*)srcRow;
+                        uint* dstPx = (uint*)dstRow;
+                        int pixels = copyRowBytes >> 2;
+                        for (int x = 0; x < pixels; x++)
+                        {
+                            uint bgra = srcPx[x];
+                            dstPx[x] = (bgra & 0xFF00FF00u) | ((bgra & 0x00FF0000u) >> 16) | ((bgra & 0x000000FFu) << 16);
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (needsMunmap)
+                _ = OhosNativeInterop.Munmap(mapped, mapSize);
+        }
+
+        var rect = new OhosNativeInterop.OhRegionRect
+        {
+            X = 0,
+            Y = 0,
+            W = (uint)handle->Width,
+            H = (uint)handle->Height,
+        };
+        var region = new OhosNativeInterop.OhRegion
+        {
+            Rects = &rect,
+            RectNumber = 1,
+        };
+        _ = OhosNativeInterop.FlushBuffer(window, nativeBuffer, -1, region);
     }
 
     void ReleaseNativeWindowLocked()
@@ -522,6 +886,9 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
             _ = OhosNativeInterop.NativeObjectUnreference(_nativeWindow);
         _nativeWindow = IntPtr.Zero;
         _ownsNativeReference = false;
+        _configuredWindow = IntPtr.Zero;
+        _configuredWidth = 0;
+        _configuredHeight = 0;
     }
 
     public void Dispose()
@@ -531,17 +898,29 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
             if (_disposed) return;
             _disposed = true;
             ReleaseNativeWindowLocked();
-            _fallbackPixels = null;
+            _shadowPixels = null;
+            _shadowWidth = 0;
+            _shadowHeight = 0;
         }
     }
 
-    sealed class ManagedLockedFramebuffer : ILockedFramebuffer
+    sealed class ShadowLockedFramebuffer : ILockedFramebuffer
     {
+        readonly OhosSurface _surface;
+        readonly byte[] _buffer;
         GCHandle _pin;
         bool _disposed;
 
-        public ManagedLockedFramebuffer(byte[] buffer, int width, int height, int stride, PixelFormat format)
+        public ShadowLockedFramebuffer(
+            OhosSurface surface,
+            byte[] buffer,
+            int width,
+            int height,
+            int stride,
+            PixelFormat format)
         {
+            _surface = surface;
+            _buffer = buffer;
             _pin = GCHandle.Alloc(buffer, GCHandleType.Pinned);
             Address = _pin.AddrOfPinnedObject();
             Size = new PixelSize(width, height);
@@ -558,83 +937,61 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
         {
             if (_disposed) return;
             _disposed = true;
-            if (_pin.IsAllocated) _pin.Free();
-        }
-    }
-
-    sealed class NativeWindowLockedFramebuffer : ILockedFramebuffer
-    {
-        readonly IntPtr _window;
-        readonly IntPtr _nativeBuffer;
-        readonly nuint _mappedSize;
-        bool _disposed;
-
-        public NativeWindowLockedFramebuffer(
-            IntPtr window, IntPtr nativeBuffer, IntPtr address, nuint mappedSize,
-            int width, int height, int stride, PixelFormat format)
-        {
-            _window = window;
-            _nativeBuffer = nativeBuffer;
-            _mappedSize = mappedSize;
-            Address = address;
-            Size = new PixelSize(width, height);
-            RowBytes = stride;
-            Format = format;
-        }
-
-        public IntPtr Address { get; }
-        public PixelSize Size { get; }
-        public int RowBytes { get; }
-        public PixelFormat Format { get; }
-
-        public unsafe void Dispose()
-        {
-            if (_disposed) return;
-            _disposed = true;
-            if (_mappedSize > 0)
-                _ = OhosNativeInterop.Munmap(Address, _mappedSize);
-
-            var rect = new OhosNativeInterop.OhRegionRect
+            try
             {
-                X = 0,
-                Y = 0,
-                W = (uint)Size.Width,
-                H = (uint)Size.Height,
-            };
-            var region = new OhosNativeInterop.OhRegion
+                _surface.CommitShadowBuffer(_buffer, Size.Width, Size.Height, RowBytes);
+            }
+            finally
             {
-                Rects = &rect,
-                RectNumber = 1,
-            };
-            _ = OhosNativeInterop.FlushBuffer(_window, _nativeBuffer, -1, region);
+                if (_pin.IsAllocated) _pin.Free();
+            }
         }
     }
 }
 
-/// <summary>鸿蒙帧钟：优先使用 <c>OH_NativeVSync</c>，不可用时回退到 <see cref="OhosHostBridge.RequestVSync"/>。</summary>
+/// <summary>
+/// 鸿蒙帧钟：优先使用 API 12+ <c>OH_DisplaySoloist</c>（120Hz LTPO 动态刷新率，无帧请求时自动停止以保持 0% 空闲功耗），
+/// 不可用时无缝回退到 <c>OH_NativeVSync</c>，最后回退到 <see cref="OhosHostBridge.RequestVSync"/>。
+/// </summary>
 internal sealed unsafe class OhosFrameClock : IDisposable
 {
     static readonly byte[] s_vsyncName = System.Text.Encoding.UTF8.GetBytes("AwAUI_VSync\0");
 
     readonly OhosWindow _window;
     readonly OhosHostBridge _hostBridge;
+    readonly Action _deliverPendingFrameAction;
+    readonly object _gate = new();
+    OhosFrameRateRange _expectedFrameRateRange = OhosFrameRateRange.Adaptive;
+    IntPtr _displaySoloist;
+    bool _displaySoloistAttempted;
+    bool _displaySoloistRunning;
     IntPtr _nativeVSync;
+    bool _nativeVSyncAttempted;
     GCHandle _selfHandle;
     int _pending;
-    bool _disposed;
+    long _pendingFrameTimestampNs;
+    volatile bool _disposed;
 
     public OhosFrameClock(OhosWindow window, OhosHostBridge hostBridge)
     {
         _window = window;
         _hostBridge = hostBridge;
-        if (!hostBridge.PreferHostVSync && OhosNativeInterop.IsNativeVSyncAvailable)
+        _deliverPendingFrameAction = DeliverPendingFrame;
+    }
+
+    public OhosFrameRateRange ExpectedFrameRateRange
+    {
+        get { lock (_gate) return _expectedFrameRateRange; }
+    }
+
+    public void SetExpectedFrameRateRange(OhosFrameRateRange range)
+    {
+        lock (_gate)
         {
-            fixed (byte* pName = s_vsyncName)
-            {
-                _nativeVSync = OhosNativeInterop.NativeVSyncCreate(pName, (uint)(s_vsyncName.Length - 1));
-            }
-            if (_nativeVSync != IntPtr.Zero)
-                _selfHandle = GCHandle.Alloc(this);
+            if (_disposed) return;
+            _expectedFrameRateRange = range;
+            if (_displaySoloist != IntPtr.Zero)
+                ApplyExpectedFrameRateRangeLocked();
         }
     }
 
@@ -643,30 +1000,172 @@ internal sealed unsafe class OhosFrameClock : IDisposable
         if (_disposed) return;
         if (Interlocked.Exchange(ref _pending, 1) != 0) return;
 
-        if (_nativeVSync != IntPtr.Zero && _selfHandle.IsAllocated)
+        if (!_hostBridge.PreferHostVSync)
         {
-            int status = OhosNativeInterop.NativeVSyncRequestFrame(
-                _nativeVSync,
-                &OnNativeVSyncCallback,
-                GCHandle.ToIntPtr(_selfHandle));
-            if (status == 0) return;
+            if (TryStartDisplaySoloist())
+                return;
+
+            if (TryRequestNativeVSync())
+                return;
         }
 
         _hostBridge.RequestVSync();
     }
 
-    public void Cancel() => Interlocked.Exchange(ref _pending, 0);
+    public void Cancel()
+    {
+        Interlocked.Exchange(ref _pending, 0);
+        StopDisplaySoloistIfIdle();
+    }
 
     public void OnVSync(long timestampNanoseconds)
     {
-        if (_disposed) return;
-        if (Interlocked.Exchange(ref _pending, 0) == 0) return;
-        var ts = TimeSpan.FromTicks(timestampNanoseconds / 100L);
+        if (_disposed)
+        {
+            StopDisplaySoloistIfIdle();
+            return;
+        }
+        if (Interlocked.Exchange(ref _pending, 0) == 0)
+        {
+            StopDisplaySoloistIfIdle();
+            return;
+        }
+
         var dispatcher = _window.PlatformInternal.DispatcherInternal;
         if (dispatcher.CheckAccess())
-            _window.DispatchFrame(ts);
+        {
+            DeliverFrame(TimeSpan.FromTicks(timestampNanoseconds / 100L));
+        }
         else
-            dispatcher.Post(() => _window.DispatchFrame(ts));
+        {
+            Interlocked.Exchange(ref _pendingFrameTimestampNs, timestampNanoseconds);
+            dispatcher.Post(_deliverPendingFrameAction);
+        }
+    }
+
+    void DeliverPendingFrame()
+    {
+        long tsNs = Interlocked.Read(ref _pendingFrameTimestampNs);
+        DeliverFrame(TimeSpan.FromTicks(tsNs / 100L));
+    }
+
+    void DeliverFrame(TimeSpan timestamp)
+    {
+        try
+        {
+            _window.DispatchFrame(timestamp);
+        }
+        finally
+        {
+            StopDisplaySoloistIfIdle();
+        }
+    }
+
+    bool TryStartDisplaySoloist()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return false;
+            if (!_displaySoloistAttempted)
+            {
+                _displaySoloistAttempted = true;
+                if (OhosDisplaySoloistNative.IsAvailable)
+                {
+                    _displaySoloist = OhosDisplaySoloistNative.OH_DisplaySoloist_Create(0);
+                    if (_displaySoloist != IntPtr.Zero)
+                    {
+                        EnsureSelfHandleLocked();
+                        ApplyExpectedFrameRateRangeLocked();
+                    }
+                }
+            }
+
+            if (_displaySoloist == IntPtr.Zero || !_selfHandle.IsAllocated)
+                return false;
+
+            if (_displaySoloistRunning)
+                return true;
+
+            IntPtr callbackPtr = (IntPtr)(delegate* unmanaged[Cdecl]<long, long, IntPtr, void>)&OnDisplaySoloistFrame;
+            int status = OhosDisplaySoloistNative.OH_DisplaySoloist_Start(
+                _displaySoloist,
+                callbackPtr,
+                GCHandle.ToIntPtr(_selfHandle));
+            if (status == 0)
+            {
+                _displaySoloistRunning = true;
+                return true;
+            }
+            return false;
+        }
+    }
+
+    bool TryRequestNativeVSync()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return false;
+            if (!_nativeVSyncAttempted)
+            {
+                _nativeVSyncAttempted = true;
+                if (OhosNativeInterop.IsNativeVSyncAvailable)
+                {
+                    fixed (byte* pName = s_vsyncName)
+                    {
+                        _nativeVSync = OhosNativeInterop.NativeVSyncCreate(pName, (uint)(s_vsyncName.Length - 1));
+                    }
+                    if (_nativeVSync != IntPtr.Zero)
+                        EnsureSelfHandleLocked();
+                }
+            }
+
+            if (_nativeVSync == IntPtr.Zero || !_selfHandle.IsAllocated)
+                return false;
+
+            int status = OhosNativeInterop.NativeVSyncRequestFrame(
+                _nativeVSync,
+                &OnNativeVSyncCallback,
+                GCHandle.ToIntPtr(_selfHandle));
+            return status == 0;
+        }
+    }
+
+    void StopDisplaySoloistIfIdle()
+    {
+        lock (_gate)
+        {
+            if (_displaySoloist != IntPtr.Zero && _displaySoloistRunning && (_disposed || Volatile.Read(ref _pending) == 0))
+            {
+                _ = OhosDisplaySoloistNative.OH_DisplaySoloist_Stop(_displaySoloist);
+                _displaySoloistRunning = false;
+            }
+        }
+    }
+
+    void EnsureSelfHandleLocked()
+    {
+        if (!_selfHandle.IsAllocated)
+            _selfHandle = GCHandle.Alloc(this);
+    }
+
+    void ApplyExpectedFrameRateRangeLocked()
+    {
+        var nativeRange = new OhosDisplaySoloistExpectedRateRange
+        {
+            Min = _expectedFrameRateRange.Min,
+            Max = _expectedFrameRateRange.Max,
+            Expected = _expectedFrameRateRange.Expected,
+        };
+        _ = OhosDisplaySoloistNative.OH_DisplaySoloist_SetExpectedFrameRateRange(_displaySoloist, &nativeRange);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    static void OnDisplaySoloistFrame(long timestamp, long targetTimestamp, IntPtr data)
+    {
+        if (data == IntPtr.Zero) return;
+        var handle = GCHandle.FromIntPtr(data);
+        if (handle.Target is OhosFrameClock clock)
+            clock.OnVSync(timestamp);
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -680,16 +1179,29 @@ internal sealed unsafe class OhosFrameClock : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        Interlocked.Exchange(ref _pending, 0);
-        if (_nativeVSync != IntPtr.Zero)
+        lock (_gate)
         {
-            OhosNativeInterop.NativeVSyncDestroy(_nativeVSync);
-            _nativeVSync = IntPtr.Zero;
+            if (_disposed) return;
+            _disposed = true;
+            Interlocked.Exchange(ref _pending, 0);
+            if (_displaySoloist != IntPtr.Zero)
+            {
+                if (_displaySoloistRunning)
+                {
+                    _ = OhosDisplaySoloistNative.OH_DisplaySoloist_Stop(_displaySoloist);
+                    _displaySoloistRunning = false;
+                }
+                _ = OhosDisplaySoloistNative.OH_DisplaySoloist_Destroy(_displaySoloist);
+                _displaySoloist = IntPtr.Zero;
+            }
+            if (_nativeVSync != IntPtr.Zero)
+            {
+                OhosNativeInterop.NativeVSyncDestroy(_nativeVSync);
+                _nativeVSync = IntPtr.Zero;
+            }
+            if (_selfHandle.IsAllocated)
+                _selfHandle.Free();
         }
-        if (_selfHandle.IsAllocated)
-            _selfHandle.Free();
     }
 }
 
@@ -893,6 +1405,162 @@ public sealed class OhosTextInput : TextInputMethod
         client.Selection = new TextInputRange(start, end).Clamp(client.Length);
         NotifyStateChanged();
         return true;
+    }
+
+    /// <summary>查询光标左侧最多 <paramref name="maxLength"/> 个 UTF-16 字符（对应 <c>OH_TextEditorProxy</c> 左文本查询）。</summary>
+    public string GetLeftTextOfCursor(int maxLength)
+    {
+        var client = Client;
+        if (client is null || maxLength <= 0) return string.Empty;
+        return MobileTextInputEditing.GetTextBeforeCursor(client, maxLength);
+    }
+
+    /// <summary>查询光标右侧最多 <paramref name="maxLength"/> 个 UTF-16 字符（对应 <c>OH_TextEditorProxy</c> 右文本查询）。</summary>
+    public string GetRightTextOfCursor(int maxLength)
+    {
+        var client = Client;
+        if (client is null || maxLength <= 0) return string.Empty;
+        return MobileTextInputEditing.GetTextAfterCursor(client, maxLength);
+    }
+
+    /// <summary>查询当前光标在文档中的 UTF-16 索引；无活跃客户端时返回 -1。</summary>
+    public int GetTextIndexAtCursor()
+    {
+        var client = Client;
+        if (client is null) return -1;
+        return client.Selection.Clamp(client.Length).End;
+    }
+
+    /// <summary>
+    /// 移动光标（对应 OpenHarmony <c>InputMethod_Direction</c>：1=Up, 2=Down, 3=Left, 4=Right）。
+    /// 左右移动按完整字素簇步进，上下移动按行与列对齐并避免拆分代理对。
+    /// </summary>
+    public bool MoveCursor(int direction)
+    {
+        var client = Client;
+        if (client is null) return false;
+        if (direction is < 1 or > 4) return false;
+
+        int length = client.Length;
+        var sel = client.Selection.Clamp(length);
+        string doc = client.GetText(new TextInputRange(0, length));
+        int newCaret;
+
+        switch (direction)
+        {
+            case 3: // IME_DIRECTION_LEFT
+                newCaret = !sel.IsEmpty
+                    ? sel.Start
+                    : MobileTextInputEditing.PreviousGraphemeBoundary(doc, sel.Start);
+                break;
+
+            case 4: // IME_DIRECTION_RIGHT
+                newCaret = !sel.IsEmpty
+                    ? sel.End
+                    : MobileTextInputEditing.NextGraphemeBoundary(doc, sel.End);
+                break;
+
+            case 1: // IME_DIRECTION_UP
+                newCaret = MoveCursorVertical(doc, sel.Start, up: true);
+                break;
+
+            case 2: // IME_DIRECTION_DOWN
+                newCaret = MoveCursorVertical(doc, sel.End, up: false);
+                break;
+
+            default:
+                return false;
+        }
+
+        client.Selection = TextInputRange.Caret(Math.Clamp(newCaret, 0, length));
+        HideContextMenu();
+        NotifyStateChanged();
+        return true;
+    }
+
+    /// <summary>由输入法句柄设置选区范围（对应 <c>OH_TextEditorProxy_SetHandleSetSelectionFunc</c>）。</summary>
+    public bool HandleSetSelection(int start, int end) => SetSelection(start, end);
+
+    /// <summary>
+    /// 执行 OpenHarmony <c>InputMethod_ExtendAction</c> 扩展编辑动作
+    /// （0=SelectAll, 3=Cut, 4=Copy, 5=Paste，见 <c>inputmethod_types_capi.h</c>）。
+    /// </summary>
+    public bool HandleExtendAction(int action)
+    {
+        if (Client is null) return false;
+
+        OhosTextMenuAction menuAction;
+        switch (action)
+        {
+            case 0: // IME_EXTEND_ACTION_SELECT_ALL
+                menuAction = OhosTextMenuAction.SelectAll;
+                break;
+            case 3: // IME_EXTEND_ACTION_CUT
+                menuAction = OhosTextMenuAction.Cut;
+                break;
+            case 4: // IME_EXTEND_ACTION_COPY
+                menuAction = OhosTextMenuAction.Copy;
+                break;
+            case 5: // IME_EXTEND_ACTION_PASTE
+                menuAction = OhosTextMenuAction.Paste;
+                break;
+            default:
+                return false;
+        }
+
+        var task = PerformContextMenuActionAsync(menuAction);
+        if (task.IsCompletedSuccessfully)
+            return task.Result;
+        if (task.IsFaulted || task.IsCanceled)
+            return false;
+
+        _ = task.ContinueWith(
+            static t => _ = t.Exception,
+            System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
+        return true;
+    }
+
+    static int MoveCursorVertical(string doc, int caret, bool up)
+    {
+        int len = doc.Length;
+        int pos = Math.Clamp(caret, 0, len);
+        int lineStart = pos > 0 ? doc.LastIndexOf('\n', pos - 1) + 1 : 0;
+        int col = pos - lineStart;
+
+        if (up)
+        {
+            if (lineStart == 0)
+                return 0;
+
+            int prevLineEnd = lineStart - 1;
+            if (prevLineEnd > 0 && doc[prevLineEnd - 1] == '\r')
+                prevLineEnd--;
+            int prevLineStart = prevLineEnd > 0 ? doc.LastIndexOf('\n', prevLineEnd - 1) + 1 : 0;
+            int target = Math.Min(prevLineStart + col, prevLineEnd);
+            return SnapToGraphemeBoundary(doc, target);
+        }
+        else
+        {
+            int nextNewline = doc.IndexOf('\n', pos);
+            if (nextNewline < 0)
+                return len;
+
+            int nextLineStart = nextNewline + 1;
+            int nextLineEnd = doc.IndexOf('\n', nextLineStart);
+            if (nextLineEnd < 0) nextLineEnd = len;
+            if (nextLineEnd > nextLineStart && doc[nextLineEnd - 1] == '\r')
+                nextLineEnd--;
+            int target = Math.Min(nextLineStart + col, nextLineEnd);
+            return SnapToGraphemeBoundary(doc, target);
+        }
+    }
+
+    static int SnapToGraphemeBoundary(string doc, int index)
+    {
+        if (index <= 0) return 0;
+        if (index >= doc.Length) return doc.Length;
+        var range = MobileTextInputEditing.GraphemeRangeAt(doc, index);
+        return range.Start;
     }
 
     /// <summary>响应软键盘功能回车键（Done/Go/Search/Send/Next/Previous/Return）。</summary>

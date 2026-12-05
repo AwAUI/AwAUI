@@ -6,6 +6,28 @@ using AwAUI.Platform;
 
 namespace AwAUI.HarmonyOS;
 
+/// <summary>鸿蒙窗口背景材质 / 玻璃模糊效果（对应 ArkUI <c>useEffect</c> / <c>backgroundBlurStyle</c> / <c>ImmersiveMaterial</c>）。</summary>
+public enum OhosWindowBackdrop
+{
+    None = 0,
+    WindowEffect = 1,
+    ThinGlass = 2,
+    RegularGlass = 3,
+    ThickGlass = 4,
+    UltraThickGlass = 5,
+    ImmersiveGlass = 6,
+}
+
+/// <summary>鸿蒙设备形态（对应 <c>@ohos.deviceInfo</c> <c>deviceType</c>）。</summary>
+public enum OhosDeviceType
+{
+    Phone = 0,
+    Tablet = 1,
+    TwoInOne = 2,
+    Wearable = 3,
+    Tv = 4,
+}
+
 /// <summary>鸿蒙软键盘激活配置（通过宿主桥传递给 ArkTS <c>@ohos.inputMethod</c>）。</summary>
 public readonly struct OhosSoftKeyboardConfig
 {
@@ -44,6 +66,100 @@ public readonly struct OhosTextEditMenuRequest
     public bool CanCopy { get; }
     public bool CanPaste { get; }
     public bool CanSelectAll { get; }
+}
+
+/// <summary>鸿蒙单帧原生子视图槽位布局快照（经单次 NAPI 批量提交给 ArkUI Overlay 容器）。</summary>
+public readonly struct OhosNativeViewSlotLayout
+{
+    public OhosNativeViewSlotLayout(NativeViewHandle handle, NativeViewLayout layout)
+    {
+        Handle = handle;
+        Layout = layout;
+    }
+
+    public NativeViewHandle Handle { get; }
+    public NativeViewLayout Layout { get; }
+}
+
+/// <summary>鸿蒙子窗口创建请求（对应 ArkTS <c>WindowStage.createSubWindow</c> / <c>createSubWindowWithOptions</c>）。</summary>
+public readonly struct OhosSubWindowRequest
+{
+    public OhosSubWindowRequest(
+        int windowId,
+        string name,
+        string title,
+        Size sizeDip,
+        Point? positionDip = null,
+        bool decorEnabled = true,
+        bool transparentBackground = false,
+        bool isModal = false,
+        bool topmost = false,
+        OhosWindowBackdrop backdrop = OhosWindowBackdrop.None,
+        double? cornerRadiusDip = null,
+        double? shadowRadiusPx = null,
+        int ownerWindowId = -1)
+    {
+        WindowId = windowId;
+        Name = name ?? string.Empty;
+        Title = title ?? string.Empty;
+        SizeDip = sizeDip;
+        PositionDip = positionDip;
+        DecorEnabled = decorEnabled;
+        TransparentBackground = transparentBackground;
+        IsModal = isModal;
+        Topmost = topmost;
+        Backdrop = backdrop;
+        CornerRadiusDip = cornerRadiusDip;
+        ShadowRadiusPx = shadowRadiusPx;
+        OwnerWindowId = ownerWindowId;
+    }
+
+    public int WindowId { get; }
+    public string Name { get; }
+    public string Title { get; }
+    public Size SizeDip { get; }
+    public Point? PositionDip { get; }
+    public bool DecorEnabled { get; }
+    public bool TransparentBackground { get; }
+    public bool IsModal { get; }
+    public bool Topmost { get; }
+    public OhosWindowBackdrop Backdrop { get; }
+    public double? CornerRadiusDip { get; }
+    public double? ShadowRadiusPx { get; }
+    public int OwnerWindowId { get; }
+}
+
+/// <summary>鸿蒙物理显示器描述（对应 <c>@ohos.display</c> <c>Display</c>）。</summary>
+public readonly struct OhosDisplayInfo
+{
+    public OhosDisplayInfo(
+        int displayId,
+        string name,
+        bool isPrimary,
+        int pixelWidth,
+        int pixelHeight,
+        double density,
+        double refreshRate = 60.0,
+        Rect workingAreaDip = default)
+    {
+        DisplayId = displayId;
+        Name = name ?? string.Empty;
+        IsPrimary = isPrimary;
+        PixelWidth = pixelWidth;
+        PixelHeight = pixelHeight;
+        Density = density;
+        RefreshRate = refreshRate;
+        WorkingAreaDip = workingAreaDip;
+    }
+
+    public int DisplayId { get; }
+    public string Name { get; }
+    public bool IsPrimary { get; }
+    public int PixelWidth { get; }
+    public int PixelHeight { get; }
+    public double Density { get; }
+    public double RefreshRate { get; }
+    public Rect WorkingAreaDip { get; }
 }
 
 /// <summary>鸿蒙系统栏外观与可见性请求（通过宿主桥映射到 ArkTS <c>window.Window.setWindowSystemBarProperties</c>）。</summary>
@@ -94,6 +210,132 @@ public abstract class OhosHostBridge
 
     /// <summary>切换沉浸式全屏状态。</summary>
     public virtual void SetFullScreen(bool fullScreen) { }
+
+    /// <summary>控制窗口系统装饰栏（标题栏与默认窗口按钮）显隐（对应 <c>Window.setWindowDecorVisible</c>）。</summary>
+    public virtual void SetWindowDecorVisible(bool visible) { }
+
+    /// <summary>启用或关闭逐像素透明窗口背景（对应 <c>Window.setWindowBackgroundColor('#00000000')</c>）。</summary>
+    public virtual void SetTransparentBackground(bool transparent) { }
+
+    /// <summary>设置窗口背景毛玻璃 / 系统材质效果。</summary>
+    public virtual void SetWindowBackdrop(OhosWindowBackdrop backdrop) { }
+
+    /// <summary>启动窗口拖动（无边框自绘标题栏按下拖动，对应 <c>Window.startMoving()</c>）。</summary>
+    public virtual void BeginWindowDragMove() { }
+
+    /// <summary>最小化窗口（对应 <c>Window.minimize()</c>）。</summary>
+    public virtual void MinimizeWindow() { }
+
+    /// <summary>最大化窗口（对应 <c>Window.maximize()</c>）。</summary>
+    public virtual void MaximizeWindow() { }
+
+    /// <summary>从最大化/最小化/全屏还原窗口（对应 <c>Window.recover()</c>）。</summary>
+    public virtual void RecoverWindow() { }
+
+    /// <summary>调整自由窗口尺寸（逻辑像素，对应 <c>Window.resize</c>）。</summary>
+    public virtual void SetWindowSize(double widthDip, double heightDip) { }
+
+    /// <summary>移动自由窗口位置（屏幕逻辑像素，对应 <c>Window.moveWindowTo</c>）。</summary>
+    public virtual void SetWindowPosition(double xDip, double yDip) { }
+
+    /// <summary>设置窗口置顶状态（对应 <c>Window.setWindowTopmost</c>）。</summary>
+    public virtual void SetWindowTopmost(bool topmost) { }
+
+    /// <summary>激活窗口并置于前台获得焦点（对应 <c>Window.showWindow</c>）。</summary>
+    public virtual void ActivateWindow() { }
+
+    /// <summary>设置鼠标指针外观（对应 <c>@ohos.multimodalInput.pointer</c> <c>setPointerStyle</c>）。</summary>
+    public virtual void SetCursor(CursorShape shape) { }
+
+    /// <summary>请求宿主创建子窗口（对应 ArkTS <c>WindowStage.createSubWindow</c> / <c>createSubWindowWithOptions</c>）。</summary>
+    public virtual void CreateSubWindow(OhosSubWindowRequest request) { }
+
+    /// <summary>请求宿主销毁指定子窗口（对应 <c>SubWindow.destroyWindow()</c>）。</summary>
+    public virtual void DestroySubWindow(int windowId) { }
+
+    /// <summary>按窗口 ID 控制窗口系统装饰栏显隐（<c>windowId == 0</c> 时回退到主窗口重载）。</summary>
+    public virtual void SetWindowDecorVisible(int windowId, bool visible)
+    {
+        if (windowId == 0) SetWindowDecorVisible(visible);
+    }
+
+    /// <summary>按窗口 ID 启用或关闭逐像素透明窗口背景（<c>windowId == 0</c> 时回退到主窗口重载）。</summary>
+    public virtual void SetTransparentBackground(int windowId, bool transparent)
+    {
+        if (windowId == 0) SetTransparentBackground(transparent);
+    }
+
+    /// <summary>按窗口 ID 设置窗口背景毛玻璃 / 系统材质效果（<c>windowId == 0</c> 时回退到主窗口重载）。</summary>
+    public virtual void SetWindowBackdrop(int windowId, OhosWindowBackdrop backdrop)
+    {
+        if (windowId == 0) SetWindowBackdrop(backdrop);
+    }
+
+    /// <summary>按窗口 ID 设置窗口圆角半径（逻辑像素，对应 <c>Window.setWindowCornerRadius</c>）。</summary>
+    public virtual void SetWindowCornerRadius(int windowId, double radiusDip) { }
+
+    /// <summary>按窗口 ID 设置窗口阴影半径（物理像素，对应 <c>Window.setWindowShadowRadius</c>）。</summary>
+    public virtual void SetWindowShadowRadius(int windowId, double radiusPx) { }
+
+    /// <summary>按窗口 ID 启动无边框窗口拖动（<c>windowId == 0</c> 时回退到主窗口重载）。</summary>
+    public virtual void BeginWindowDragMove(int windowId)
+    {
+        if (windowId == 0) BeginWindowDragMove();
+    }
+
+    /// <summary>按窗口 ID 最小化窗口（<c>windowId == 0</c> 时回退到主窗口重载）。</summary>
+    public virtual void MinimizeWindow(int windowId)
+    {
+        if (windowId == 0) MinimizeWindow();
+    }
+
+    /// <summary>按窗口 ID 最大化窗口（<c>windowId == 0</c> 时回退到主窗口重载）。</summary>
+    public virtual void MaximizeWindow(int windowId)
+    {
+        if (windowId == 0) MaximizeWindow();
+    }
+
+    /// <summary>按窗口 ID 还原窗口（<c>windowId == 0</c> 时回退到主窗口重载）。</summary>
+    public virtual void RecoverWindow(int windowId)
+    {
+        if (windowId == 0) RecoverWindow();
+    }
+
+    /// <summary>按窗口 ID 设置窗口标题（<c>windowId == 0</c> 时回退到主窗口重载）。</summary>
+    public virtual void SetWindowTitle(int windowId, string title)
+    {
+        if (windowId == 0) SetWindowTitle(title);
+    }
+
+    /// <summary>按窗口 ID 调整窗口逻辑尺寸（<c>windowId == 0</c> 时回退到主窗口重载）。</summary>
+    public virtual void SetWindowSize(int windowId, double widthDip, double heightDip)
+    {
+        if (windowId == 0) SetWindowSize(widthDip, heightDip);
+    }
+
+    /// <summary>按窗口 ID 移动窗口位置（<c>windowId == 0</c> 时回退到主窗口重载）。</summary>
+    public virtual void SetWindowPosition(int windowId, double xDip, double yDip)
+    {
+        if (windowId == 0) SetWindowPosition(xDip, yDip);
+    }
+
+    /// <summary>按窗口 ID 设置窗口置顶状态（<c>windowId == 0</c> 时回退到主窗口重载）。</summary>
+    public virtual void SetWindowTopmost(int windowId, bool topmost)
+    {
+        if (windowId == 0) SetWindowTopmost(topmost);
+    }
+
+    /// <summary>按窗口 ID 激活窗口并置于前台（<c>windowId == 0</c> 时回退到主窗口重载）。</summary>
+    public virtual void ActivateWindow(int windowId)
+    {
+        if (windowId == 0) ActivateWindow();
+    }
+
+    /// <summary>按窗口 ID 设置鼠标指针外观（<c>windowId == 0</c> 时回退到主窗口重载）。</summary>
+    public virtual void SetCursor(int windowId, CursorShape shape)
+    {
+        if (windowId == 0) SetCursor(shape);
+    }
 
     /// <summary>应用状态栏/导航栏前景色与可见性。</summary>
     public virtual void ApplySystemBars(OhosSystemBarsState state) { }
@@ -160,6 +402,24 @@ public abstract class OhosHostBridge
 
     /// <summary>通知 ArkUI 无障碍树已更新。</summary>
     public virtual void NotifyAccessibilityTreeChanged() { }
+
+    /// <summary>将原生子视图槽位挂接到 ArkUI 覆盖容器（design/31 §4.6）。</summary>
+    public virtual void AttachNativeView(NativeViewHandle handle) { }
+
+    /// <summary>批量提交本帧发生变化的原生子视图布局/裁剪/圆角/可见性快照（单次 NAPI 调用）。</summary>
+    public virtual void CommitNativeViewLayouts(IReadOnlyList<OhosNativeViewSlotLayout> batch) { }
+
+    /// <summary>请求原生子视图获得焦点。</summary>
+    public virtual void FocusNativeView(NativeViewHandle handle) { }
+
+    /// <summary>请求原生子视图放弃焦点并将焦点交还 XComponent。</summary>
+    public virtual void BlurNativeView(NativeViewHandle handle) { }
+
+    /// <summary>从 ArkUI 覆盖容器摘除原生子视图槽位。</summary>
+    public virtual void DetachNativeView(NativeViewHandle handle) { }
+
+    /// <summary>发起跨应用系统拖放（ArkTS <c>dragController</c> / UDMF）；启动成功返回 true。</summary>
+    public virtual bool StartDragDrop(OhosDragStartRequest request) => false;
 }
 
 /// <summary>默认空操作宿主桥（提供内存剪贴板回退，适合纯 NDK 最小启动或离线测试）。</summary>

@@ -1228,6 +1228,9 @@ public class Element
 
     internal void InvalidateIndices() => _indicesValid = false;
 
+    /// <summary>元素挂接到根或从根摘离时由 <see cref="SetRootRecursive"/> 调用。</summary>
+    internal virtual void OnRootChanged(UIRoot? oldRoot, UIRoot? newRoot) { }
+
     /// <summary>把子树挂到 / 摘离根（显式栈）。</summary>
     internal static void SetRootRecursive(Element top, UIRoot? root)
     {
@@ -1237,7 +1240,10 @@ public class Element
         while (stack.Count > 0)
         {
             var e = stack.Pop();
+            var oldRoot = e._root;
+            if (ReferenceEquals(oldRoot, root)) continue;
             e._root = root;
+            e.OnRootChanged(oldRoot, root);
             var ch = e._children;
             for (int i = 0; i < ch.Count; i++)
                 if (!ReferenceEquals(ch[i]._root, root)) stack.Push(ch[i]);

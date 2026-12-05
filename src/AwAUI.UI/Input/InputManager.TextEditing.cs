@@ -67,6 +67,13 @@ public sealed partial class InputManager
     internal void OnFocusEntered(Element element)
     {
         RevealFocus(element);
+        if (element is NativeViewHostElement nativeHost)
+        {
+            // 原生子视图（如 WebView）接管输入法：确保 AwAUI 自身 IME 已断开，避免双输入法冲突（design/31 §2.2）
+            if (_activeClient is not null || _textInput?.Client is not null) DetachClient();
+            nativeHost.OnElementFocused();
+            return;
+        }
         if (element is not InputElement input) return;
         // 键盘 / 程序聚焦：插入点在末尾（保留已有的非空选区，例如程序先 SelectAll 再聚焦）
         if (input.SelectionStart == input.SelectionEnd) input.SetSelectionCore(input.Value.Length, input.Value.Length);

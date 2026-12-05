@@ -1,0 +1,405 @@
+using System;
+using System.Collections.Generic;
+
+namespace AwAUI.WebView;
+
+/// <summary>WebView 的呈现模式（design/31 §3.1）。</summary>
+public enum WebViewPresentationMode
+{
+    /// <summary>v1 主路径：原生子视图叠加在自绘表面之上。</summary>
+    NativeOverlay,
+
+    /// <summary>预留扩展：离屏渲染到外部纹理交由合成器绘制。</summary>
+    ExternalTexture,
+}
+
+/// <summary>WebView 后端能力位掩码。</summary>
+[Flags]
+public enum WebViewCapabilities
+{
+    None = 0,
+    CustomSchemes = 1 << 0,
+    PreloadScripts = 1 << 1,
+    DevTools = 1 << 2,
+    SnapshotCapture = 1 << 3,
+    IncognitoProfile = 1 << 4,
+    CookieManagement = 1 << 5,
+    TransparentBackground = 1 << 6,
+    ProcessCrashRecovery = 1 << 7,
+}
+
+/// <summary>WebView 生命周期状态机（design/31 §3.3）。</summary>
+public enum WebViewState
+{
+    Unattached,
+    Attaching,
+    Initializing,
+    Ready,
+    Detached,
+    Failed,
+    Disposed,
+}
+
+/// <summary>WebView 初始化失败的结构化原因。</summary>
+public enum WebViewFailureReason
+{
+    None,
+    BackendNotRegistered,
+    NativeHostUnsupported,
+    RuntimeNotFound,
+    LibraryLoadFailed,
+    InitializationTimeout,
+    Cancelled,
+    InternalError,
+}
+
+/// <summary>元素从视觉树卸载时的处理策略。</summary>
+public enum WebViewDetachPolicy
+{
+    /// <summary>卸载时立即销毁原生 WebView 实例以释放内存（默认）。</summary>
+    DisposeOnDetach,
+
+    /// <summary>卸载时仅摘除显示槽位但保留原生实例，再次挂载时恢复页面状态（适合 Tab 切换）。</summary>
+    KeepAlive,
+}
+
+/// <summary>媒体自动播放策略。</summary>
+public enum WebViewAutoplayPolicy
+{
+    UserGestureRequired,
+    AllowAll,
+    DenyAll,
+}
+
+/// <summary>底层浏览器渲染进程异常终止的原因。</summary>
+public enum WebProcessTerminationKind
+{
+    Unknown,
+    Crashed,
+    Killed,
+    OutOfMemory,
+}
+
+/// <summary>网页请求的敏感系统权限类型。</summary>
+public enum WebPermissionKind
+{
+    Unknown,
+    Camera,
+    Microphone,
+    Geolocation,
+    Notifications,
+    ClipboardRead,
+    ClipboardWrite,
+}
+
+/// <summary>对网页权限请求的决策。</summary>
+public enum WebPermissionDecision
+{
+    Default,
+    Allow,
+    Deny,
+}
+
+/// <summary>JavaScript 对话框类型。</summary>
+public enum WebScriptDialogKind
+{
+    Alert,
+    Confirm,
+    Prompt,
+    BeforeUnload,
+}
+
+/// <summary>清理浏览数据的范围。</summary>
+[Flags]
+public enum WebViewBrowsingDataKinds
+{
+    None = 0,
+    Cookies = 1 << 0,
+    Cache = 1 << 1,
+    LocalStorage = 1 << 2,
+    IndexedDb = 1 << 3,
+    All = Cookies | Cache | LocalStorage | IndexedDb,
+}
+
+/// <summary>自定义 URI 协议注册项（必须在引擎实例化前声明，如 <c>awaui-asset</c> / <c>app</c>）。</summary>
+public readonly struct CustomSchemeRegistration : IEquatable<CustomSchemeRegistration>
+{
+    public CustomSchemeRegistration(
+        string scheme,
+        bool isStandard = true,
+        bool isSecure = true,
+        bool allowCors = true,
+        bool allowFetch = true)
+    {
+        if (!IsValidScheme(scheme))
+            throw new ArgumentException($"Invalid custom URI scheme '{scheme}'.", nameof(scheme));
+        Scheme = scheme.ToLowerInvariant();
+        IsStandard = isStandard;
+        IsSecure = isSecure;
+        AllowCors = allowCors;
+        AllowFetch = allowFetch;
+    }
+
+    public string Scheme { get; }
+    public bool IsStandard { get; }
+    public bool IsSecure { get; }
+    public bool AllowCors { get; }
+    public bool AllowFetch { get; }
+
+    public static bool IsValidScheme(string? scheme)
+    {
+        if (string.IsNullOrEmpty(scheme) || scheme!.Length > 64) return false;
+        char first = scheme[0];
+        if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z'))) return false;
+        for (int i = 1; i < scheme.Length; i++)
+        {
+            char c = scheme[i];
+            bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                || c == '+' || c == '-' || c == '.';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    public bool Equals(CustomSchemeRegistration other) =>
+        string.Equals(Scheme, other.Scheme, StringComparison.Ordinal)
+        && IsStandard == other.IsStandard
+        && IsSecure == other.IsSecure
+        && AllowCors == other.AllowCors
+        && AllowFetch == other.AllowFetch;
+
+    public override bool Equals(object? obj) => obj is CustomSchemeRegistration other && Equals(other);
+
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            int h = StringComparer.Ordinal.GetHashCode(Scheme ?? string.Empty);
+            h = (h * 397) ^ (IsStandard ? 1 : 0);
+            h = (h * 397) ^ (IsSecure ? 1 : 0);
+            h = (h * 397) ^ (AllowCors ? 1 : 0);
+            h = (h * 397) ^ (AllowFetch ? 1 : 0);
+            return h;
+        }
+    }
+
+    public static bool operator ==(CustomSchemeRegistration left, CustomSchemeRegistration right) => left.Equals(right);
+    public static bool operator !=(CustomSchemeRegistration left, CustomSchemeRegistration right) => !left.Equals(right);
+}
+
+/// <summary>
+/// WebView 创建期配置（design/31 §3.2）：实例创建开始时复制冻结，之后对原对象的修改不影响已创建实例。
+/// </summary>
+public sealed class WebViewCreationOptions
+{
+    public string? ProfileDirectory { get; set; }
+    public bool IsIncognito { get; set; }
+    public string? UserAgent { get; set; }
+    public bool EnableDevTools { get; set; }
+    public bool AllowJavaScript { get; set; } = true;
+    public WebViewAutoplayPolicy AutoplayPolicy { get; set; } = WebViewAutoplayPolicy.UserGestureRequired;
+
+    /// <summary>默认底色；为 null 时自动跟随当前窗口浅色/深色偏好，避免加载瞬间白屏闪烁。</summary>
+    public Color? DefaultBackgroundColor { get; set; }
+
+    public WebViewDetachPolicy DetachPolicy { get; set; } = WebViewDetachPolicy.DisposeOnDetach;
+
+    public IList<CustomSchemeRegistration> CustomSchemes { get; } = new List<CustomSchemeRegistration>();
+
+    /// <summary>
+    /// JS Bridge 入站消息的 Origin 白名单（例如 <c>https://example.com</c> 或 <c>app://local</c>）。
+    /// 空列表表示允许全部来源；配置后仅白名单内的 Origin 允许送达 <see cref="WebViewController.WebMessageReceived"/>。
+    /// </summary>
+    public IList<string> AllowedMessageOrigins { get; } = new List<string>();
+
+    /// <summary>入站单条消息的最大 UTF-8 字节数（默认 4 MB，防止不可信页面内存放大攻击）。</summary>
+    public int MaxWebMessageBytes { get; set; } = 4 * 1024 * 1024;
+
+    /// <summary>是否自动在 DocumentStart 注入统一的 <c>window.awaui</c> 消息桥垫片（默认 true）。</summary>
+    public bool InjectBridgeScript { get; set; } = true;
+
+    public WebViewCreationOptions Clone()
+    {
+        var copy = new WebViewCreationOptions
+        {
+            ProfileDirectory = ProfileDirectory,
+            IsIncognito = IsIncognito,
+            UserAgent = UserAgent,
+            EnableDevTools = EnableDevTools,
+            AllowJavaScript = AllowJavaScript,
+            AutoplayPolicy = AutoplayPolicy,
+            DefaultBackgroundColor = DefaultBackgroundColor,
+            DetachPolicy = DetachPolicy,
+            MaxWebMessageBytes = MaxWebMessageBytes,
+            InjectBridgeScript = InjectBridgeScript,
+        };
+        for (int i = 0; i < CustomSchemes.Count; i++) copy.CustomSchemes.Add(CustomSchemes[i]);
+        for (int i = 0; i < AllowedMessageOrigins.Count; i++) copy.AllowedMessageOrigins.Add(AllowedMessageOrigins[i]);
+        return copy;
+    }
+}
+
+/// <summary>执行 JavaScript 的结果。</summary>
+public readonly struct WebScriptResult
+{
+    public WebScriptResult(bool succeeded, string? jsonResult, string? errorMessage = null)
+    {
+        Succeeded = succeeded;
+        JsonResult = jsonResult;
+        ErrorMessage = errorMessage;
+    }
+
+    public bool Succeeded { get; }
+    public string? JsonResult { get; }
+    public string? ErrorMessage { get; }
+
+    public static WebScriptResult Ok(string? jsonResult) => new(true, jsonResult);
+    public static WebScriptResult Fail(string errorMessage) => new(false, null, errorMessage);
+}
+
+public sealed class WebViewStateChangedEventArgs
+{
+    public WebViewStateChangedEventArgs(WebViewState previousState, WebViewState currentState)
+    {
+        PreviousState = previousState;
+        CurrentState = currentState;
+    }
+
+    public WebViewState PreviousState { get; }
+    public WebViewState CurrentState { get; }
+}
+
+public sealed class WebViewInitializationFailedEventArgs
+{
+    public WebViewInitializationFailedEventArgs(WebViewFailureReason reason, string message, Exception? exception = null)
+    {
+        Reason = reason;
+        Message = message;
+        Exception = exception;
+    }
+
+    public WebViewFailureReason Reason { get; }
+    public string Message { get; }
+    public Exception? Exception { get; }
+}
+
+public sealed class WebNavigationStartingEventArgs
+{
+    public WebNavigationStartingEventArgs(Uri uri, bool isMainFrame = true, bool isUserInitiated = true, bool isRedirect = false)
+    {
+        Uri = uri ?? throw new ArgumentNullException(nameof(uri));
+        IsMainFrame = isMainFrame;
+        IsUserInitiated = isUserInitiated;
+        IsRedirect = isRedirect;
+    }
+
+    public Uri Uri { get; }
+    public bool IsMainFrame { get; }
+    public bool IsUserInitiated { get; }
+    public bool IsRedirect { get; }
+    public bool Cancel { get; set; }
+}
+
+public sealed class WebNavigationCompletedEventArgs
+{
+    public WebNavigationCompletedEventArgs(Uri uri, bool isSuccess, int httpStatusCode = 200, string? errorMessage = null)
+    {
+        Uri = uri ?? throw new ArgumentNullException(nameof(uri));
+        IsSuccess = isSuccess;
+        HttpStatusCode = httpStatusCode;
+        ErrorMessage = errorMessage;
+    }
+
+    public Uri Uri { get; }
+    public bool IsSuccess { get; }
+    public int HttpStatusCode { get; }
+    public string? ErrorMessage { get; }
+}
+
+public sealed class WebMessageReceivedEventArgs
+{
+    public WebMessageReceivedEventArgs(string message, string sourceOrigin)
+    {
+        Message = message ?? string.Empty;
+        SourceOrigin = sourceOrigin ?? string.Empty;
+    }
+
+    public string Message { get; }
+    public string SourceOrigin { get; }
+}
+
+public sealed class WebNewWindowRequestedEventArgs
+{
+    public WebNewWindowRequestedEventArgs(Uri uri, bool isUserInitiated = true)
+    {
+        Uri = uri ?? throw new ArgumentNullException(nameof(uri));
+        IsUserInitiated = isUserInitiated;
+    }
+
+    public Uri Uri { get; }
+    public bool IsUserInitiated { get; }
+    public bool Handled { get; set; }
+}
+
+public sealed class WebPermissionRequestedEventArgs
+{
+    public WebPermissionRequestedEventArgs(string origin, WebPermissionKind kind)
+    {
+        Origin = origin ?? string.Empty;
+        Kind = kind;
+    }
+
+    public string Origin { get; }
+    public WebPermissionKind Kind { get; }
+    public WebPermissionDecision Decision { get; set; } = WebPermissionDecision.Default;
+}
+
+public sealed class WebScriptDialogRequestedEventArgs
+{
+    public WebScriptDialogRequestedEventArgs(WebScriptDialogKind kind, string origin, string message, string? defaultPromptText = null)
+    {
+        Kind = kind;
+        Origin = origin ?? string.Empty;
+        Message = message ?? string.Empty;
+        DefaultPromptText = defaultPromptText;
+    }
+
+    public WebScriptDialogKind Kind { get; }
+    public string Origin { get; }
+    public string Message { get; }
+    public string? DefaultPromptText { get; }
+    public bool Handled { get; set; }
+    public bool Accepted { get; set; }
+    public string? ResultText { get; set; }
+}
+
+public sealed class WebDownloadRequestedEventArgs
+{
+    public WebDownloadRequestedEventArgs(Uri uri, string suggestedFileName, string? mimeType = null, long? totalBytes = null)
+    {
+        Uri = uri ?? throw new ArgumentNullException(nameof(uri));
+        SuggestedFileName = suggestedFileName ?? string.Empty;
+        MimeType = mimeType;
+        TotalBytes = totalBytes;
+    }
+
+    public Uri Uri { get; }
+    public string SuggestedFileName { get; }
+    public string? MimeType { get; }
+    public long? TotalBytes { get; }
+    public bool Cancel { get; set; }
+    public string? TargetPath { get; set; }
+}
+
+public sealed class WebProcessTerminatedEventArgs
+{
+    public WebProcessTerminatedEventArgs(WebProcessTerminationKind kind)
+    {
+        Kind = kind;
+    }
+
+    public WebProcessTerminationKind Kind { get; }
+
+    /// <summary>处理器设为 true 时，控制器自动尝试重新加载当前页面。</summary>
+    public bool ShouldReload { get; set; }
+}

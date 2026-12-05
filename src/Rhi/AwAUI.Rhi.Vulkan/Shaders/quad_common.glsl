@@ -1,0 +1,544 @@
+// Shared Vulkan GLSL 450 functions for AwAUI fixed-function 2D pipelines.
+// Matches AwAUI.Rhi.Metal (MetalShaders.cs) & AwAUI.Render software rasterizer formulas.
+
+struct QuadInstance {
+    vec4 bounds;
+    vec4 shape;
+    vec4 radiiX;
+    vec4 radiiY;
+    vec4 color;
+    vec4 paint0;
+    vec4 paint1;
+    vec4 tex;
+    vec4 clip;
+    vec4 extra;
+    uvec4 kinds;
+};
+
+struct ClipShape {
+    vec4 rect;
+    vec4 radiiX;
+    vec4 radiiY;
+    vec4 flags;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer InstanceBuffer {
+    QuadInstance instances[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer ClipShapeBuffer {
+    ClipShape clips[];
+};
+
+layout(set = 0, binding = 2) uniform sampler2D uCoverageTex;
+layout(set = 0, binding = 3) uniform sampler2D uLutTex;
+layout(set = 0, binding = 4) uniform sampler2D uClipTex;
+layout(set = 0, binding = 5) uniform sampler2D uDstTex;
+
+layout(push_constant) uniform QuadUniforms {
+    vec4 target;
+    vec4 dst;
+} u;
+
+layout(location = 0) flat in uint inInstance;
+layout(location = 0) out vec4 outColor;
+
+// ---------------------------------------------------------------- Coverage
+
+float rectCoverage(vec4 r, vec2 p) {
+    vec2 lo = max(p - 0.5, r.xy);
+    vec2 hi = min(p + 0.5, r.zw);
+    vec2 o = max(hi - lo, vec2(0.0));
+    return o.x * o.y;
+}
+
+float halfPlaneCoverage(vec2 n, float s) {
+    float a = max(abs(n.x), abs(n.y));
+    float b = min(abs(n.x), abs(n.y));
+    float h = 0.5 * (a + b);
+    if (s >= h) return 1.0;
+    if (s <= -h) return 0.0;
+    float k = 0.5 * (a - b);
+    if (abs(s) <= k || b < 1e-6) return clamp(0.5 + s / max(a, 1e-6), 0.0, 1.0);
+    float t = h - abs(s);
+    float corner = t * t / (2.0 * a * b);
+    return s > 0.0 ? 1.0 - corner : corner;
+}
+
+vec2 cornerRadius(vec4 r, vec4 rx, vec4 ry, vec2 p, out bool left, out bool top) {
+    left = p.x < (r.x + r.z) * 0.5;
+    top = p.y < (r.y + r.w) * 0.5;
+    if (top) return left ? vec2(rx.x, ry.x) : vec2(rx.y, ry.y);
+    return left ? vec2(rx.w, ry.w) : vec2(rx.z, ry.z);
+}
+
+float roundRectCoverage(vec4 r, vec4 rx, vec4 ry, vec2 p) {
+    float base = rectCoverage(r, p);
+    if (base <= 0.0) return 0.0;
+    bool left;
+    bool top;
+    vec2 rad = cornerRadius(r, rx, ry, p, left, top);
+    if (rad.x <= 0.0 || rad.y <= 0.0) return base;
+    vec2 c = vec2(left ? r.x + rad.x : r.z - rad.x, top ? r.y + rad.y : r.w - rad.y);
+    vec2 o = p - c;
+    o = vec2(left ? -o.x : o.x, top ? -o.y : o.y);
+    if (o.x <= 0.0 || o.y <= 0.0) return base;
+    vec2 g = o / (rad * rad);
+    float k1 = length(o / rad);
+    float k2 = length(g);
+    if (k2 <= 0.0) return base;
+    float dist = k1 * (k1 - 1.0) / k2;
+    vec2 n = g / k2;
+    return min(base, halfPlaneCoverage(n, -dist));
+}
+
+float applyAliasing(float cov, uint paintBits) {
+    return (paintBits & 256u) != 0u ? (cov >= 0.5 ? 1.0 : 0.0) : cov;
+}
+
+// ---------------------------------------------------------------- Shadows (Analytic Gaussian)
+
+float erfApprox(float x) {
+    float a = abs(x);
+    float t = 1.0 / (1.0 + 0.3275911 * a);
+    float y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-a * a);
+    return x < 0.0 ? -y : y;
+}
+
+float gaussCdf(float x, float sigma) {
+    return 0.5 + 0.5 * erfApprox(x * (0.70710678 / sigma));
+}
+
+vec2 roundRectSpan(vec4 r, vec4 rx, vec4 ry, float y) {
+    float l = r.x, rr = r.z;
+    if (rx.x > 0.0 && ry.x > 0.0 && y < r.y + ry.x) {
+        float d = (r.y + ry.x - y) / ry.x;
+        l = r.x + rx.x * (1.0 - sqrt(max(0.0, 1.0 - d * d)));
+    } else if (rx.w > 0.0 && ry.w > 0.0 && y > r.w - ry.w) {
+        float d = (y - (r.w - ry.w)) / ry.w;
+        l = r.x + rx.w * (1.0 - sqrt(max(0.0, 1.0 - d * d)));
+    }
+    if (rx.y > 0.0 && ry.y > 0.0 && y < r.y + ry.y) {
+        float d = (r.y + ry.y - y) / ry.y;
+        rr = r.z - rx.y * (1.0 - sqrt(max(0.0, 1.0 - d * d)));
+    } else if (rx.z > 0.0 && ry.z > 0.0 && y > r.w - ry.z) {
+        float d = (y - (r.w - ry.z)) / ry.z;
+        rr = r.z - rx.z * (1.0 - sqrt(max(0.0, 1.0 - d * d)));
+    }
+    return vec2(l, rr);
+}
+
+float blurBand(vec4 r, vec4 rx, vec4 ry, float sigma, vec2 p, float y0, float y1, int n) {
+    if (y1 <= y0) return 0.0;
+    float stepVal = (y1 - y0) / float(n);
+    float sum = 0.0;
+    float prev = gaussCdf(p.y - y0, sigma);
+    for (int i = 0; i < n; i++) {
+        float ya = y0 + stepVal * float(i);
+        float yb = ya + stepVal;
+        float next = gaussCdf(p.y - yb, sigma);
+        vec2 span = roundRectSpan(r, rx, ry, 0.5 * (ya + yb));
+        float h = gaussCdf(p.x - span.x, sigma) - gaussCdf(p.x - span.y, sigma);
+        sum += h * (prev - next);
+        prev = next;
+    }
+    return sum;
+}
+
+float blurredRoundRect(vec4 r, vec4 rx, vec4 ry, float sigma, vec2 p) {
+    float reach = 4.0 * sigma;
+    float y0 = max(r.y, p.y - reach), y1 = min(r.w, p.y + reach);
+    if (y1 <= y0) return 0.0;
+    if (p.x - reach > r.x + max(rx.x, rx.w) && p.x + reach < r.z - max(rx.y, rx.z))
+        return clamp(gaussCdf(p.y - r.y, sigma) - gaussCdf(p.y - r.w, sigma), 0.0, 1.0);
+    float m0 = min(r.y + max(ry.x, ry.y), r.w);
+    float m1 = max(r.w - max(ry.z, ry.w), m0);
+    float sum = 0.0;
+    sum += blurBand(r, rx, ry, sigma, p, y0, min(y1, m0), 12);
+    float a = max(y0, m0), b = min(y1, m1);
+    if (b > a) {
+        float h = gaussCdf(p.x - r.x, sigma) - gaussCdf(p.x - r.z, sigma);
+        sum += h * (gaussCdf(p.y - a, sigma) - gaussCdf(p.y - b, sigma));
+    }
+    sum += blurBand(r, rx, ry, sigma, p, max(y0, m1), y1, 12);
+    return clamp(sum, 0.0, 1.0);
+}
+
+float shadowShape(QuadInstance q, vec2 p) {
+    float sigma = q.extra.x;
+    return sigma < 0.3 ? roundRectCoverage(q.shape, q.radiiX, q.radiiY, p)
+                       : blurredRoundRect(q.shape, q.radiiX, q.radiiY, sigma, p);
+}
+
+// ---------------------------------------------------------------- Paint (Gradients & Images)
+
+float applySpread(float t, uint spread) {
+    if (spread == 1u) return t - floor(t);
+    if (spread == 2u) {
+        float m = mod(t, 2.0);
+        return m > 1.0 ? 2.0 - m : m;
+    }
+    return clamp(t, 0.0, 1.0);
+}
+
+bool twoPointConical(vec2 q, vec4 e, float a, out float t) {
+    t = 0.0;
+    float b = dot(q, e.xy) + e.z * e.w;
+    float c = dot(q, q) - e.z * e.z;
+    if (abs(a) < 1e-5) {
+        if (b == 0.0) return false;
+        t = c / (2.0 * b);
+        return e.z + t * e.w >= 0.0;
+    }
+    float disc = b * b - a * c;
+    if (disc < 0.0) return false;
+    float sq = sqrt(disc);
+    float t1 = (b + sq) / a, t2 = (b - sq) / a;
+    float hi = max(t1, t2), lo = min(t1, t2);
+    if (e.z + hi * e.w >= 0.0) { t = hi; return true; }
+    if (e.z + lo * e.w >= 0.0) { t = lo; return true; }
+    return false;
+}
+
+vec4 gradientColor(QuadInstance q, vec2 p, uint kind, uint spread) {
+    vec3 hp = vec3(p, 1.0);
+    float qx = dot(q.paint0.xyz, hp);
+    float t;
+    if (kind == 1u) {
+        t = applySpread(qx, spread);
+    } else if (kind == 2u) {
+        float qy = dot(q.paint1.xyz, hp);
+        t = applySpread(sqrt(qx * qx + qy * qy), spread);
+    } else if (kind == 4u) {
+        float qy = dot(q.paint1.xyz, hp);
+        float tc = 0.0;
+        if (!twoPointConical(vec2(qx, qy), q.extra, q.paint1.w, tc)) return vec4(0.0);
+        t = applySpread(tc, spread);
+    } else {
+        float qy = dot(q.paint1.xyz, hp);
+        const float twoPi = 6.28318530718;
+        float angle = (qx == 0.0 && qy == 0.0) ? 0.0 : atan(qy, qx);
+        float a = mod(angle - q.paint1.w, twoPi);
+        t = applySpread((a / twoPi - q.extra.x) * q.extra.y, spread);
+    }
+    int row = int(uint(q.paint0.w));
+    float f = t * 255.0;
+    int k = int(f);
+    if (k >= 255) return texelFetch(uLutTex, ivec2(255, row), 0);
+    if (k < 0) return texelFetch(uLutTex, ivec2(0, row), 0);
+    vec4 c0 = texelFetch(uLutTex, ivec2(k, row), 0);
+    vec4 c1 = texelFetch(uLutTex, ivec2(k + 1, row), 0);
+    return c0 + (c1 - c0) * (f - float(k));
+}
+
+vec4 imageColor(QuadInstance q, vec2 p, uint mode) {
+    vec3 hp = vec3(p, 1.0);
+    vec2 uv = vec2(dot(q.paint0.xyz, hp), dot(q.paint1.xyz, hp));
+    vec2 lo = q.extra.xy, hi = q.extra.zw;
+    vec4 c;
+    if (mode == 0u) {
+        c = texelFetch(uLutTex, ivec2(clamp(floor(uv), lo, hi)), 0);
+    } else {
+        vec2 f = uv - 0.5;
+        vec2 i0 = floor(f);
+        vec2 t = clamp(f - i0, vec2(0.0), vec2(1.0));
+        ivec2 a = ivec2(clamp(i0, lo, hi));
+        ivec2 b = ivec2(clamp(i0 + 1.0, lo, hi));
+        vec4 c00 = texelFetch(uLutTex, ivec2(a.x, a.y), 0);
+        vec4 c10 = texelFetch(uLutTex, ivec2(b.x, a.y), 0);
+        vec4 c01 = texelFetch(uLutTex, ivec2(a.x, b.y), 0);
+        vec4 c11 = texelFetch(uLutTex, ivec2(b.x, b.y), 0);
+        vec4 top = c00 + (c10 - c00) * t.x;
+        vec4 bottom = c01 + (c11 - c01) * t.x;
+        c = top + (bottom - top) * t.y;
+    }
+    return c * q.paint1.w;
+}
+
+// ---------------------------------------------------------------- Blend Modes (W3C Compositing 1)
+
+float hardLight(float cs, float cb) {
+    return cs <= 0.5 ? cb * 2.0 * cs : cb + (2.0 * cs - 1.0) - cb * (2.0 * cs - 1.0);
+}
+
+float softLight(float cs, float cb) {
+    if (cs <= 0.5) return cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
+    float d = cb <= 0.25 ? ((16.0 * cb - 12.0) * cb + 4.0) * cb : sqrt(cb);
+    return cb + (2.0 * cs - 1.0) * (d - cb);
+}
+
+float luminosity(vec3 c) { return 0.3 * c.x + 0.59 * c.y + 0.11 * c.z; }
+float saturation(vec3 c) { return max(c.x, max(c.y, c.z)) - min(c.x, min(c.y, c.z)); }
+
+vec3 clipColor(vec3 c) {
+    float l = luminosity(c);
+    float n = min(c.x, min(c.y, c.z));
+    float x = max(c.x, max(c.y, c.z));
+    if (n < 0.0) c = vec3(l) + (c - vec3(l)) * (l / (l - n));
+    if (x > 1.0) c = vec3(l) + (c - vec3(l)) * ((1.0 - l) / (x - l));
+    return c;
+}
+
+vec3 setLuminosity(vec3 c, float l) {
+    return clipColor(c + vec3(l - luminosity(c)));
+}
+
+vec3 setSaturation(vec3 c, float s) {
+    float n = min(c.x, min(c.y, c.z));
+    float x = max(c.x, max(c.y, c.z));
+    if (!(x > n)) return vec3(0.0);
+    float k = s / (x - n);
+    return vec3(
+        c.x == n ? 0.0 : (c.x == x ? s : (c.x - n) * k),
+        c.y == n ? 0.0 : (c.y == x ? s : (c.y - n) * k),
+        c.z == n ? 0.0 : (c.z == x ? s : (c.z - n) * k)
+    );
+}
+
+vec3 nonSeparable(vec3 cs, vec3 cb, uint mode) {
+    if (mode == 17u) return setLuminosity(setSaturation(cs, saturation(cb)), luminosity(cb));
+    if (mode == 18u) return setLuminosity(setSaturation(cb, saturation(cs)), luminosity(cb));
+    if (mode == 19u) return setLuminosity(cs, luminosity(cb));
+    return setLuminosity(cb, luminosity(cs));
+}
+
+float blendChannel(float cs, float cb, float sa, float da, uint mode) {
+    float Cs = sa > 0.0 ? cs / sa : 0.0;
+    float Cb = da > 0.0 ? cb / da : 0.0;
+    float b;
+    switch (mode) {
+        case 6u:  b = Cs * Cb; break;
+        case 7u:  b = Cs + Cb - Cs * Cb; break;
+        case 8u:  b = hardLight(Cb, Cs); break;
+        case 9u:  b = min(Cs, Cb); break;
+        case 10u: b = max(Cs, Cb); break;
+        case 11u: b = Cb <= 0.0 ? 0.0 : (Cs >= 1.0 ? 1.0 : min(1.0, Cb / (1.0 - Cs))); break;
+        case 12u: b = Cb >= 1.0 ? 1.0 : (Cs <= 0.0 ? 0.0 : 1.0 - min(1.0, (1.0 - Cb) / Cs)); break;
+        case 13u: b = hardLight(Cs, Cb); break;
+        case 14u: b = softLight(Cs, Cb); break;
+        case 15u: b = abs(Cs - Cb); break;
+        case 16u: b = Cs + Cb - 2.0 * Cs * Cb; break;
+        default:  b = Cs; break;
+    }
+    return cs * (1.0 - da) + cb * (1.0 - sa) + sa * da * b;
+}
+
+vec4 blendModes(vec4 s, vec4 d, uint mode) {
+    switch (mode) {
+        case 0u: return s + d * (1.0 - s.w);
+        case 1u: return s;
+        case 2u: return vec4(0.0);
+        case 3u: return d * s.w;
+        case 4u: return d * (1.0 - s.w);
+        case 5u: return min(vec4(1.0), s + d);
+        default: break;
+    }
+    float sa = s.w, da = d.w;
+    if (mode >= 17u && mode <= 20u) {
+        vec3 Cs = vec3(sa > 0.0 ? s.x / sa : 0.0, sa > 0.0 ? s.y / sa : 0.0, sa > 0.0 ? s.z / sa : 0.0);
+        vec3 Cb = vec3(da > 0.0 ? d.x / da : 0.0, da > 0.0 ? d.y / da : 0.0, da > 0.0 ? d.z / da : 0.0);
+        vec3 b = nonSeparable(Cs, Cb, mode);
+        return vec4(s.xyz * (1.0 - da) + d.xyz * (1.0 - sa) + (sa * da) * b, sa + da - sa * da);
+    }
+    return vec4(
+        blendChannel(s.x, d.x, sa, da, mode),
+        blendChannel(s.y, d.y, sa, da, mode),
+        blendChannel(s.z, d.z, sa, da, mode),
+        sa + da - sa * da
+    );
+}
+
+// ---------------------------------------------------------------- Filters & Layers
+
+vec4 filterRead(sampler2D t, ivec2 c, vec4 valid) {
+    if (c.x < int(valid.x) || c.y < int(valid.y) || c.x >= int(valid.z) || c.y >= int(valid.w))
+        return vec4(0.0);
+    return texelFetch(t, c, 0);
+}
+
+vec4 sampleLinearPx(sampler2D t, vec2 px, vec2 invSize) {
+    return texture(t, px * invSize);
+}
+
+vec4 applyColorMatrix(QuadInstance q, vec4 c) {
+    float a = c.w;
+    vec4 un = a > 0.0 ? vec4(c.xyz / a, a) : vec4(0.0, 0.0, 0.0, a);
+    float nr = clamp(dot(q.paint0, un) + q.extra.x, 0.0, 1.0);
+    float ng = clamp(dot(q.paint1, un) + q.extra.y, 0.0, 1.0);
+    float nb = clamp(dot(q.shape,  un) + q.extra.z, 0.0, 1.0);
+    float na = clamp(dot(q.radiiX, un) + q.extra.w, 0.0, 1.0);
+    return vec4(nr * na, ng * na, nb * na, na);
+}
+
+vec4 filterPass(QuadInstance q, vec2 p, ivec2 ip) {
+    uint op = q.kinds.z;
+    ivec2 off = ivec2(q.tex.xy);
+    ivec4 v = ivec4(q.radiiY);
+    vec2 invSrc = 1.0 / vec2(textureSize(uCoverageTex, 0));
+
+    if (op == 0u) {
+        return applyColorMatrix(q, filterRead(uCoverageTex, ip + off, q.radiiY));
+    }
+    if (op == 1u) {
+        int k = int(q.extra.x);
+        ivec2 base = ip * k + off;
+        vec4 acc = vec4(0.0);
+        if (base.x >= v.x && base.y >= v.y && base.x + k <= v.z && base.y + k <= v.w) {
+            int b = 0;
+            for (; b + 1 < k; b += 2) {
+                float py = float(base.y + b + 1);
+                int a = 0;
+                for (; a + 1 < k; a += 2)
+                    acc += 4.0 * sampleLinearPx(uCoverageTex, vec2(float(base.x + a + 1), py), invSrc);
+                if (a < k)
+                    acc += 2.0 * sampleLinearPx(uCoverageTex, vec2(float(base.x + a) + 0.5, py), invSrc);
+            }
+            if (b < k) {
+                float py = float(base.y + b) + 0.5;
+                int a = 0;
+                for (; a + 1 < k; a += 2)
+                    acc += 2.0 * sampleLinearPx(uCoverageTex, vec2(float(base.x + a + 1), py), invSrc);
+                if (a < k)
+                    acc += texelFetch(uCoverageTex, ivec2(base.x + a, base.y + b), 0);
+            }
+        } else {
+            for (int b = 0; b < k; b++)
+                for (int a = 0; a < k; a++)
+                    acc += filterRead(uCoverageTex, base + ivec2(a, b), q.radiiY);
+        }
+        return acc / float(k * k);
+    }
+    if (op == 6u) {
+        int k = int(q.extra.x);
+        int bx = ip.x * k + off.x;
+        int by = ip.y + off.y;
+        vec4 acc = vec4(0.0);
+        if (by >= v.y && by < v.w && bx >= v.x && bx + k <= v.z) {
+            float py = float(by) + 0.5;
+            int a = 0;
+            for (; a + 1 < k; a += 2)
+                acc += 2.0 * sampleLinearPx(uCoverageTex, vec2(float(bx + a + 1), py), invSrc);
+            if (a < k)
+                acc += texelFetch(uCoverageTex, ivec2(bx + a, by), 0);
+        } else {
+            for (int a = 0; a < k; a++)
+                acc += filterRead(uCoverageTex, ivec2(bx + a, by), q.radiiY);
+        }
+        return acc / float(k);
+    }
+    if (op == 7u) {
+        int k = int(q.extra.x);
+        int bx = ip.x + off.x;
+        int by = ip.y * k + off.y;
+        vec4 acc = vec4(0.0);
+        if (bx >= v.x && bx < v.z && by >= v.y && by + k <= v.w) {
+            float px = float(bx) + 0.5;
+            int b = 0;
+            for (; b + 1 < k; b += 2)
+                acc += 2.0 * sampleLinearPx(uCoverageTex, vec2(px, float(by + b + 1)), invSrc);
+            if (b < k)
+                acc += texelFetch(uCoverageTex, ivec2(bx, by + b), 0);
+        } else {
+            for (int b = 0; b < k; b++)
+                acc += filterRead(uCoverageTex, ivec2(bx, by + b), q.radiiY);
+        }
+        return acc / float(k);
+    }
+    if (op == 2u || op == 3u) {
+        float inv = q.extra.x;
+        int r = int(q.extra.y);
+        ivec2 axis = op == 2u ? ivec2(1, 0) : ivec2(0, 1);
+        ivec2 c = ip + off;
+        float e1 = exp(-inv);
+        float e2 = e1 * e1;
+        float w = 1.0;
+        float stepW = e1;
+        ivec2 lo = c - axis * r;
+        ivec2 hi = c + axis * r;
+        if (lo.x >= v.x && lo.y >= v.y && hi.x < v.z && hi.y < v.w) {
+            vec2 fc = vec2(c) + 0.5;
+            vec2 fa = vec2(axis);
+            vec4 acc = texelFetch(uCoverageTex, c, 0);
+            int t = 1;
+            for (; t + 1 <= r; t += 2) {
+                w *= stepW; stepW *= e2;
+                float w1 = w;
+                w *= stepW; stepW *= e2;
+                float w2 = w;
+                float w12 = w1 + w2;
+                float d = float(t) + w2 / max(w12, 1e-20);
+                acc += w12 * (sampleLinearPx(uCoverageTex, fc - fa * d, invSrc) + sampleLinearPx(uCoverageTex, fc + fa * d, invSrc));
+            }
+            if (t <= r) {
+                w *= stepW;
+                acc += w * (texelFetch(uCoverageTex, c - axis * t, 0) + texelFetch(uCoverageTex, c + axis * t, 0));
+            }
+            return acc * q.extra.z;
+        }
+        vec4 acc = filterRead(uCoverageTex, c, q.radiiY);
+        for (int t = 1; t <= r; t++) {
+            w *= stepW;
+            stepW *= e2;
+            acc += w * (filterRead(uCoverageTex, c - axis * t, q.radiiY) + filterRead(uCoverageTex, c + axis * t, q.radiiY));
+        }
+        return acc * q.extra.z;
+    }
+    if (op == 4u) {
+        float k = q.extra.x;
+        vec2 uv = p / k - 0.5;
+        vec2 f = floor(uv);
+        vec2 t = uv - f;
+        ivec2 i0 = ivec2(f) + off;
+        if (i0.x >= v.x && i0.y >= v.y && i0.x + 1 < v.z && i0.y + 1 < v.w)
+            return sampleLinearPx(uCoverageTex, vec2(i0) + t + 0.5, invSrc);
+        vec4 c00 = filterRead(uCoverageTex, i0, q.radiiY);
+        vec4 c10 = filterRead(uCoverageTex, i0 + ivec2(1, 0), q.radiiY);
+        vec4 c01 = filterRead(uCoverageTex, i0 + ivec2(0, 1), q.radiiY);
+        vec4 c11 = filterRead(uCoverageTex, i0 + ivec2(1, 1), q.radiiY);
+        vec4 top = c00 + (c10 - c00) * t.x;
+        vec4 bottom = c01 + (c11 - c01) * t.x;
+        return top + (bottom - top) * t.y;
+    }
+    vec4 c = filterRead(uCoverageTex, ip + off, q.radiiY);
+    float s = filterRead(uLutTex, ip + ivec2(q.paint0.xy), q.radiiX).w;
+    return c + q.color * (s * (1.0 - c.w));
+}
+
+vec4 sampleLayer(QuadInstance q, vec2 p, ivec2 ip) {
+    uint mode = q.kinds.z;
+    vec4 src;
+    if ((mode & 1u) != 0u) {
+        float k = q.tex.z;
+        vec2 uv = p / k - 0.5;
+        vec2 f = floor(uv);
+        vec2 t = uv - f;
+        ivec2 i0 = ivec2(f) + ivec2(q.tex.xy);
+        ivec4 v = ivec4(q.radiiY);
+        if (i0.x >= v.x && i0.y >= v.y && i0.x + 1 < v.z && i0.y + 1 < v.w) {
+            vec2 invSrc = 1.0 / vec2(textureSize(uCoverageTex, 0));
+            src = sampleLinearPx(uCoverageTex, vec2(i0) + t + 0.5, invSrc);
+        } else {
+            vec4 c00 = filterRead(uCoverageTex, i0, q.radiiY);
+            vec4 c10 = filterRead(uCoverageTex, i0 + ivec2(1, 0), q.radiiY);
+            vec4 c01 = filterRead(uCoverageTex, i0 + ivec2(0, 1), q.radiiY);
+            vec4 c11 = filterRead(uCoverageTex, i0 + ivec2(1, 1), q.radiiY);
+            vec4 top = c00 + (c10 - c00) * t.x;
+            vec4 bottom = c01 + (c11 - c01) * t.x;
+            src = top + (bottom - top) * t.y;
+        }
+    } else {
+        src = texelFetch(uCoverageTex, ip + ivec2(q.tex.xy), 0);
+    }
+    if ((mode & 2u) != 0u) src = applyColorMatrix(q, src);
+    return src;
+}
+
+float applyClips(QuadInstance q, vec2 p, ivec2 ip, float cov) {
+    if (q.clip.z != 0.0) cov *= texelFetch(uClipTex, ip + ivec2(q.clip.xy), 0).r;
+    if (q.clip.w != 0.0) {
+        ClipShape c = clips[uint(q.clip.w) - 1u];
+        float cc = roundRectCoverage(c.rect, c.radiiX, c.radiiY, p);
+        cov *= c.flags.x != 0.0 ? (cc >= 0.5 ? 1.0 : 0.0) : cc;
+    }
+    return cov;
+}

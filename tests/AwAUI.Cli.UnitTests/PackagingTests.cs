@@ -65,6 +65,13 @@ public class PackagingTests
         Assert.Contains("content/awaui-browser-app/.template.config/template.json", entries);
         Assert.Contains("content/awaui-browser-app/AwAUIBrowserApp.csproj", entries);
         Assert.Contains("content/awaui-browser-app/wwwroot/index.html", entries);
+        Assert.Contains("content/awaui-harmony-app/.template.config/template.json", entries);
+        Assert.Contains("content/awaui-harmony-app/Native/AwAUIHarmonyApp.csproj", entries);
+        Assert.Contains("content/awaui-harmony-app/Native/AppEntry.cs", entries);
+        Assert.Contains("content/awaui-harmony-app/Native/MainPage.cs", entries);
+        Assert.Contains("content/awaui-harmony-app/App/AppScope/app.json5", entries);
+        Assert.Contains("content/awaui-harmony-app/App/entry/src/main/cpp/awaui_ohos_napi.cpp", entries);
+        Assert.Contains("content/awaui-harmony-app/App/entry/src/main/ets/pages/Index.ets", entries);
     }
 
     [Fact]

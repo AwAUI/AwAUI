@@ -14,8 +14,11 @@ target_link_libraries(awaui_ohos PUBLIC
     libace_ndk.z.so
     libnative_window.so
     libnative_vsync.so
+    libnative_display_soloist.so
+    libohinputmethod.so
     libhilog_ndk.z.so
     libEGL.so
     libGLESv3.so
+    libuv.so
     "${AWAUI_APP_LIB}"
 )
