@@ -63,9 +63,9 @@ public sealed partial class RenderPipeline
     CascadeStyleSheet? _tableSheet;
 
     /// <summary>
-    /// 是否启用 CSS 表格布局（design/27 §5，默认关闭）。开启时加入 <see cref="TableStyleSheet"/>，<c>display: table*</c> 按表格算法布局，
-    /// 并生成匿名表格对象；关闭时保持原来的近似（表格、行组、单元格按块，<c>table-row</c> 近似为横向 flex）。
-    /// 通常在第一帧之前设置（<c>AwAppBuilder.UseTableLayout()</c>）；运行中切换会全量重算样式与布局。
+    /// 是否启用 CSS 表格布局（默认开启；可通过环境变量 <c>AWAUI_NEW_LAYOUT=0</c> 或显式设为 <c>false</c> 回退）。开启时加入 <see cref="TableStyleSheet"/>，
+    /// <c>display: table*</c> 按表格算法布局，并生成匿名表格对象；关闭时保持原来的近似（表格、行组、单元格按块，<c>table-row</c> 近似为横向 flex）。
+    /// 通常在第一帧之前设置；运行中切换会全量重算样式与布局。
     /// </summary>
     public bool TableLayoutEnabled
     {

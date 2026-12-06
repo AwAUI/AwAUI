@@ -18,8 +18,12 @@ namespace AwAUI.TestSupport;
 /// </summary>
 static class LayoutModeParity
 {
-    /// <summary>环境变量 <c>AWAUI_NEW_LAYOUT=1</c>：管线默认开启两个开关（与 <c>RenderPipeline</c> 的读取方式相同）。</summary>
-    public static bool NewLayoutFromEnvironment => Environment.GetEnvironmentVariable("AWAUI_NEW_LAYOUT") == "1";
+    /// <summary>
+    /// 新布局的默认开关状态（与 <see cref="RenderPipeline"/> 的读取方式相同）：默认开启；设置环境变量 <c>AWAUI_NEW_LAYOUT=0</c>（或 <c>false</c>）时关闭。
+    /// </summary>
+    public static bool NewLayoutFromEnvironment =>
+        !string.Equals(Environment.GetEnvironmentVariable("AWAUI_NEW_LAYOUT"), "0", StringComparison.Ordinal)
+        && !string.Equals(Environment.GetEnvironmentVariable("AWAUI_NEW_LAYOUT"), "false", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>同时设置两个开关。</summary>
     public static void Apply(RenderPipeline pipeline, bool on)

@@ -190,8 +190,8 @@ public sealed class AwAppBuilder : IDisposable
     }
 
     /// <summary>
-    /// 启用 CSS 表格布局（design/27 §5，第 0 期，默认关闭）：<c>table / tr / td</c> 等按表格算法布局（列宽跨行对齐、colspan / rowspan、
-    /// border-spacing、单元格纵向对齐、标题），并生成匿名表格对象。关闭时保持原来的近似（表格按块、表格行近似为横向 flex）。
+    /// 显式启用 CSS 表格布局（默认已开启；即使设置了 <c>AWAUI_NEW_LAYOUT=0</c> 也会开启）：<c>table / tr / td</c> 等按表格算法布局
+    /// （列宽跨行对齐、colspan / rowspan、border-spacing、单元格纵向对齐、标题），并生成匿名表格对象。
     /// 每个窗口的 <see cref="RenderPipeline.TableLayoutEnabled"/> 在挂载内容之前设置。
     /// </summary>
     public AwAppBuilder UseTableLayout()
@@ -202,9 +202,8 @@ public sealed class AwAppBuilder : IDisposable
     }
 
     /// <summary>
-    /// 开启行内格式化上下文（design/27 第 0、1 期，见 <see cref="RenderPipeline.InlineFormattingEnabled"/>）：块容器中 <c>display: inline</c>
-    /// 的元素与文字同行排列、可以单独悬停与点击；行内块、图片、按钮等原子行内盒按基线与文字同行、随文字换行。默认关闭；开启会改变
-    /// 没有声明 <c>display</c> 的自定义标签等元素的外观。
+    /// 显式开启行内格式化上下文（默认已开启；即使设置了 <c>AWAUI_NEW_LAYOUT=0</c> 也会开启，见 <see cref="RenderPipeline.InlineFormattingEnabled"/>）：
+    /// 块容器中 <c>display: inline</c> 的元素与文字同行排列、可以单独悬停与点击；行内块、图片、按钮等原子行内盒按基线与文字同行、随文字换行。
     /// </summary>
     public AwAppBuilder UseInlineFormatting()
     {

@@ -484,7 +484,7 @@ public sealed partial class RenderPipeline
         var (before, after) = GetGenerated(e);
         var marker = _markers.Count > 0 ? GetMarker(e) : null;
 
-        bool checkMono = count >= MinMonotonicChildren && box.Flow is null
+        bool checkMono = count >= MinMonotonicChildren && box.Flow is not { HasInlineContent: true }
                          && before is null && after is null
                          && (marker is null || (!marker.Outside && marker.Host is not null));
         bool monoV = checkMono, monoH = checkMono;
@@ -1747,7 +1747,8 @@ public sealed partial class RenderPipeline
         if (ToBlendMode(s.MixBlendMode) != BlendMode.SrcOver) return false;
         if ((ReferenceEquals(ctx.EffectsStyle, s) ? ctx.Filter : null) is not null) return false;
         if (s.Isolation == CssIsolation.Isolate || !s.MaskImage.IsNone) return false;
-        if (s.Display == CssDisplay.Contents || s.Visibility != CssVisibility.Visible || _tableLayout) return false;
+        if (s.Display == CssDisplay.Contents || s.Visibility != CssVisibility.Visible) return false;
+        if (_tableLayout && (IsTablePartDisplay(s.Display) || ctx.Layout is { TableCellClipped: true } or { CollapsedBorders: not null })) return false;
         if (ctx.Kind != BoxKind.Container) return false;
         if (BoxChildrenOf(ctx.Element).Count != 0) return false;
         var (before, after) = GetGenerated(ctx.Element);

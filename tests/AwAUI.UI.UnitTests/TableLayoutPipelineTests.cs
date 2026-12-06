@@ -294,13 +294,13 @@ public class TableLayoutPipelineTests
     }
 
     [Fact]
-    public void Table_layout_is_off_by_default_and_keeps_the_previous_approximation()
+    public void Table_layout_follows_default_and_switch_off_keeps_the_previous_approximation()
     {
         Node Markup() => T("table", "t",
             T("tr", "r1", Td("a", "aaaa"), Td("b", "b")),
             T("tr", "r2", Td("c", "c"), Td("d", "dddddd")));
         Assert.Equal(RenderPipeline.NewLayoutFromEnvironment, new PipelineHarness(Markup(), Base).Pipeline.TableLayoutEnabled);
-        // 以下显式关闭两个开关（AWAUI_NEW_LAYOUT=1 的测试运行中默认开启；行内格式化开启时 inline 的 table / tr / td 会与文字同行）
+        // 以下显式关闭两个开关（默认已开启；行内格式化开启时 inline 的 table / tr / td 会与文字同行）
         var h = new PipelineHarness(Markup(), Base, inlineFormatting: false, tableLayout: false);
         // 没有表格的默认样式：table / tr / td 是 inline（收缩适应的盒、纵向堆叠）
         Assert.Equal(0, h.Box("a").Y);
