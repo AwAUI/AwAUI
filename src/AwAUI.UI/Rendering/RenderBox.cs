@@ -352,8 +352,18 @@ internal sealed class RenderBox
         set => _cacheFlags = (byte)(value ? _cacheFlags | CacheFlagAbsoluteContent : _cacheFlags & ~CacheFlagAbsoluteContent);
     }
 
-    // 两个缓存标志共用一个字节（不为第二个标志增加对象大小）
-    const byte CacheFlagAbsoluteOrigin = 1, CacheFlagAbsoluteContent = 2;
+    /// <summary>
+    /// 缓存的列表里含有 <c>background-attachment: fixed</c>（自身或子树内）：背景定位相对视口固定，
+    /// 盒原点或视口范围变化时不能平移复用，必须重录。
+    /// </summary>
+    public bool CacheFixedBackground
+    {
+        get => (_cacheFlags & CacheFlagFixedBackground) != 0;
+        set => _cacheFlags = (byte)(value ? _cacheFlags | CacheFlagFixedBackground : _cacheFlags & ~CacheFlagFixedBackground);
+    }
+
+    // 三个缓存标志共用一个字节（不增加对象大小）
+    const byte CacheFlagAbsoluteOrigin = 1, CacheFlagAbsoluteContent = 2, CacheFlagFixedBackground = 4;
     byte _cacheFlags;
 
     public override string ToString() => "RenderBox(" + Element + ", " + Kind + ")";

@@ -190,7 +190,6 @@ public sealed partial class RenderPipeline
             }
         }
 
-        var color = style.ResolveColor(style.Color);
         float line = 1f / _scale * Math.Max(1, (float)Math.Round(_scale));
         bool caretActive = focused && !input.ReadOnly && selStartDoc == selEndDoc;
         // 输入法组合期间插入点保持可见（组合自身的下划线与文节表明位置）；其余时间按周期闪烁
@@ -201,12 +200,13 @@ public sealed partial class RenderPipeline
             int ds = input.CompositionStart + input.CompositionSelectionStart, de = input.CompositionStart + input.CompositionSelectionEnd;
             _inputRects.Clear();
             tl.GetSelectionRects(new TextRange(ds, de), _inputRects);
-            foreach (var r in _inputRects) dc.FillRect(new Rect(r.X, r.Bottom - 2 * line, r.Width, 2 * line), color);
+            foreach (var r in _inputRects) dc.FillRect(new Rect(r.X, r.Bottom - 2 * line, r.Width, 2 * line), elementColor);
         }
-        // 段落原点已对齐设备像素：插入点在局部坐标中对齐即对齐到设备像素
+        // 段落原点已对齐设备像素：插入点在局部坐标中对齐即对齐到设备像素；caret-color: auto 沿用元素文字色
         float caretX = Snap(caretRect.X);
-        if (caretActive && input.CaretVisible)
-            dc.FillRect(new Rect(caretX, caretRect.Y, line, caretRect.Height), color);
+        var caretColor = style.CaretColor.IsAuto ? elementColor : style.ResolveColor(style.CaretColor.Color);
+        if (caretActive && input.CaretVisible && !caretColor.IsTransparent)
+            dc.FillRect(new Rect(caretX, caretRect.Y, line, caretRect.Height), caretColor);
         dc.Restore();
         if (clip) dc.Restore();
 
