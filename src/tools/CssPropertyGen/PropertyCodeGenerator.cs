@@ -30,6 +30,8 @@ internal static class PropertyCodeGenerator
         public List<string> Values = new();
         /// <summary>旧别名（ASCII 小写）→ 目标关键字，按别名排序。</summary>
         public SortedDictionary<string, string> Aliases = new(StringComparer.Ordinal);
+        /// <summary>是否为 Box Alignment 枚举：追加 <c>Safe = 0x40</c> 与 <c>Unsafe = 0x80</c> 溢出保护标志。</summary>
+        public bool Overflow;
     }
 
     sealed class Longhand
@@ -98,6 +100,7 @@ internal static class PropertyCodeGenerator
     static readonly Dictionary<string, TypeInfo> Types = new(StringComparer.Ordinal)
     {
         ["Keyword"] = new("{0}", "ValueParsers.Keyword(ref r, KeywordTables.{0})", "({0})c.Keyword(value)", "KeywordTables.{0}.NameOf((int)x)", Kind.Enum),
+        ["BoxAlignment"] = new("{0}", "AlignmentParsers.{0}(ref r)", "({0})c.Keyword(value)", "AlignmentParsers.Format((int)x, KeywordTables.{0})", Kind.Enum),
         ["Cursor"] = new("{0}", "ValueParsers.Cursor(ref r, KeywordTables.{0})", "({0})c.Keyword(value)", "KeywordTables.{0}.NameOf((int)x)", Kind.Enum),
         ["Size"] = new("SizeValue", "ValueParsers.Size(ref r, {1})", "c.ComputeSize(value)", "x.ToString()", false),
         ["LengthPercentage"] = new("LengthPercentage", "ValueParsers.LengthPercentage(ref r, {1})", "c.ComputeLengthPercentage(value, nonNegative: {2})", "x.ToString()", false),
@@ -265,8 +268,13 @@ internal static class PropertyCodeGenerator
         foreach (var o in List(root, "enums"))
         {
             var d = (Dictionary<string, object?>)o!;
-            var e = new EnumDef { Name = Str(d, "name") };
+            var e = new EnumDef
+            {
+                Name = Str(d, "name"),
+                Overflow = d.TryGetValue("overflow", out var ov) && ov is bool ovb && ovb,
+            };
             foreach (var v in List(d, "values")) e.Values.Add((string)v!);
+            if (e.Overflow && e.Values.Count > 64) throw new FormatException($"{e.Name}: 启用 overflow 标志的枚举最多 64 个基础关键字");
             if (d.TryGetValue("aliases", out var al) && al is Dictionary<string, object?> aliases)
             {
                 foreach (var kv in aliases)
@@ -311,7 +319,7 @@ internal static class PropertyCodeGenerator
                     l.Flags.Add((string)f!);
                 }
             if (!Types.ContainsKey(l.Type)) throw new FormatException($"{l.Name}: 未知类型 {l.Type}");
-            if ((l.Type is "Keyword" or "Cursor" or "KeywordList" or "ScrollbarGutter") && (l.Enum is null || !enumByName.ContainsKey(l.Enum)))
+            if ((l.Type is "Keyword" or "BoxAlignment" or "Cursor" or "KeywordList" or "ScrollbarGutter") && (l.Enum is null || !enumByName.ContainsKey(l.Enum)))
                 throw new FormatException($"{l.Name}: 缺少或未知的枚举 {l.Enum}");
             if (l.Type == "Raw" && string.IsNullOrEmpty(l.Enum))
                 throw new FormatException($"{l.Name}: Raw 类型需要以 enum 字段给出解析器名");
@@ -415,6 +423,11 @@ internal static class PropertyCodeGenerator
             w.Line($"public enum {e.Name} : byte");
             w.Open();
             foreach (var v in e.Values) w.Line($"/// <summary><c>{v}</c></summary>").Line($"{Pascal(v)},");
+            if (e.Overflow)
+            {
+                w.Line("/// <summary><c>safe</c> 溢出保护修饰符（与位置关键字按位或组合）。</summary>").Line("Safe = 0x40,");
+                w.Line("/// <summary><c>unsafe</c> 溢出修饰符（与位置关键字按位或组合）。</summary>").Line("Unsafe = 0x80,");
+            }
             w.Close();
         }
         w.Line();

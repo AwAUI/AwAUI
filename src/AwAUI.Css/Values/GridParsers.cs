@@ -130,12 +130,77 @@ internal static class GridParsers
 
     // ================= 轨道列表 =================
 
-    /// <summary><c>none | &lt;track-list&gt; | &lt;auto-track-list&gt;</c>（<c>grid-template-columns / rows</c>）。</summary>
+    /// <summary><c>none | &lt;track-list&gt; | &lt;auto-track-list&gt; | subgrid &lt;line-name-list&gt;?</c>（<c>grid-template-columns / rows</c>）。</summary>
     public static CssValue? TrackList(ref ValueReader r)
     {
         if (r.TryIdent("none")) return GridTrackListValue.None;
+        if (r.TryIdent("subgrid")) return ParseSubgrid(ref r);
         var list = ParseTrackList(ref r, allowRepeat: true);
         return list is null ? null : new GridTrackListValue(list);
+    }
+
+    /// <summary>CSS Grid 2 §2.1：<c>subgrid [ &lt;line-names&gt; | &lt;name-repeat&gt; ]*</c>（读到末尾或顶层 <c>/</c> 为止）。</summary>
+    static CssValue? ParseSubgrid(ref ValueReader r)
+    {
+        var items = new List<GridComponentSpec>();
+        bool autoRepeat = false;
+        while (!r.AtEnd)
+        {
+            var v = r.Peek();
+            if (v is CssToken t && t.IsDelim('/')) break;
+            r.Next();
+            if (v is CssSimpleBlock { Open: '[' } block)
+            {
+                var names = ParseNames(block);
+                if (names is null) return null;
+                items.Add(new GridComponentSpec { Kind = CssGridComponentKind.LineNames, Names = names });
+                continue;
+            }
+            if (v is CssFunction f && CssSerializer.EqualsIgnoreAsciiCase(f.Name, "repeat"))
+            {
+                var rep = ParseNameRepeat(f, out bool isAuto);
+                if (rep is null) return null;
+                if (isAuto)
+                {
+                    if (autoRepeat) return null;
+                    autoRepeat = true;
+                }
+                items.Add(rep);
+                continue;
+            }
+            return null;
+        }
+        return items.Count == 0 ? GridTrackListValue.Subgrid : new GridTrackListValue(items.ToArray(), isSubgrid: true);
+    }
+
+    /// <summary><c>&lt;name-repeat&gt; = repeat( [ &lt;integer [1,∞]&gt; | auto-fill ], &lt;line-names&gt;+ )</c>。</summary>
+    static GridComponentSpec? ParseNameRepeat(CssFunction f, out bool isAuto)
+    {
+        isAuto = false;
+        var r = new ValueReader(f.Arguments);
+        var kind = CssGridRepeatKind.Count;
+        int count = 1;
+        var first = r.Next();
+        if (first is CssToken { Type: CssTokenType.Ident } id)
+        {
+            if (!id.IsIdent("auto-fill")) return null;
+            kind = CssGridRepeatKind.AutoFill;
+            isAuto = true;
+        }
+        else if (first is CssToken { Type: CssTokenType.Number, NumberType: CssNumberType.Integer } n && n.Number >= 1)
+            count = (int)Math.Min(n.Number, MaxLine);
+        else return null;
+        if (!r.TryComma()) return null;
+        var items = new List<GridComponentSpec>();
+        while (!r.AtEnd)
+        {
+            if (r.Next() is not CssSimpleBlock { Open: '[' } block) return null;
+            var names = ParseNames(block);
+            if (names is null) return null;
+            items.Add(new GridComponentSpec { Kind = CssGridComponentKind.LineNames, Names = names });
+        }
+        if (items.Count == 0) return null;
+        return new GridComponentSpec { Kind = CssGridComponentKind.Repeat, RepeatKind = kind, Count = count, Items = items.ToArray() };
     }
 
     /// <summary><c>&lt;track-size&gt;+</c>（<c>grid-auto-columns / rows</c>）。</summary>
@@ -577,7 +642,7 @@ internal static partial class Shorthands
             }
             var other = new ValueReader(parts[1 - flowSide]);
             var tl = GridParsers.TrackList(ref other);
-            if (tl is null || !other.AtEnd) return false;
+            if (tl is null || tl is GridTrackListValue { IsSubgrid: true } || !other.AtEnd) return false;
             bool column = flowSide == 1;
             flow = KeywordValue.Of((column ? 1 : 0) + (dense ? 2 : 0));
             if (column)
@@ -601,27 +666,27 @@ internal static partial class Shorthands
     }
 
     /// <summary>
-    /// <c>place-items / place-self / place-content: &lt;align&gt; &lt;justify&gt;?</c>：省略第二个值时用同一个关键字解析 justify 一侧
-    /// （两侧的关键字枚举不同，所以按各自的长属性分别解析）。
+    /// <c>place-items / place-self / place-content: &lt;align&gt; &lt;justify&gt;?</c>：省略第二个值时用同一段记号解析 justify 一侧
+    /// （两侧的关键字枚举不同，且单个值可能是两个记号如 <c>safe center</c> / <c>last baseline</c>，所以按各自的长属性解析器消费）。
     /// </summary>
     public static bool PlacePair(IReadOnlyList<CssComponentValue> value, List<PropertyValue> output, CssPropertyId[] longhands)
     {
         var r = new ValueReader(value);
         int start = r.Position;
-        var a = Parse(longhands[0], ref r);
+        var a = AlignmentParsers.ParseProperty(longhands[0], ref r);
         if (a is null) return false;
         CssValue? b;
         if (r.AtEnd)
         {
             r.Position = start;
-            b = Parse(longhands[1], ref r);
+            b = AlignmentParsers.ParseProperty(longhands[1], ref r);
+            if (b is null || !r.AtEnd) return false;
         }
         else
         {
-            b = Parse(longhands[1], ref r);
-            if (!r.AtEnd) return false;
+            b = AlignmentParsers.ParseProperty(longhands[1], ref r);
+            if (b is null || !r.AtEnd) return false;
         }
-        if (b is null) return false;
         output.Add(new PropertyValue(longhands[0], a));
         output.Add(new PropertyValue(longhands[1], b));
         return true;

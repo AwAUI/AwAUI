@@ -164,6 +164,14 @@ public enum CssJustifyContent : byte
     SpaceEvenly,
     /// <summary><c>stretch</c></summary>
     Stretch,
+    /// <summary><c>baseline</c></summary>
+    Baseline,
+    /// <summary><c>last-baseline</c></summary>
+    LastBaseline,
+    /// <summary><c>safe</c> 溢出保护修饰符（与位置关键字按位或组合）。</summary>
+    Safe = 0x40,
+    /// <summary><c>unsafe</c> 溢出修饰符（与位置关键字按位或组合）。</summary>
+    Unsafe = 0x80,
 }
 
 /// <summary>关键字枚举（声明顺序即 CSS 关键字顺序）。</summary>
@@ -189,6 +197,12 @@ public enum CssAlignItems : byte
     SelfStart,
     /// <summary><c>self-end</c></summary>
     SelfEnd,
+    /// <summary><c>last-baseline</c></summary>
+    LastBaseline,
+    /// <summary><c>safe</c> 溢出保护修饰符（与位置关键字按位或组合）。</summary>
+    Safe = 0x40,
+    /// <summary><c>unsafe</c> 溢出修饰符（与位置关键字按位或组合）。</summary>
+    Unsafe = 0x80,
 }
 
 /// <summary>关键字枚举（声明顺序即 CSS 关键字顺序）。</summary>
@@ -216,6 +230,12 @@ public enum CssAlignSelf : byte
     SelfStart,
     /// <summary><c>self-end</c></summary>
     SelfEnd,
+    /// <summary><c>last-baseline</c></summary>
+    LastBaseline,
+    /// <summary><c>safe</c> 溢出保护修饰符（与位置关键字按位或组合）。</summary>
+    Safe = 0x40,
+    /// <summary><c>unsafe</c> 溢出修饰符（与位置关键字按位或组合）。</summary>
+    Unsafe = 0x80,
 }
 
 /// <summary>关键字枚举（声明顺序即 CSS 关键字顺序）。</summary>
@@ -241,6 +261,14 @@ public enum CssAlignContent : byte
     SpaceEvenly,
     /// <summary><c>stretch</c></summary>
     Stretch,
+    /// <summary><c>baseline</c></summary>
+    Baseline,
+    /// <summary><c>last-baseline</c></summary>
+    LastBaseline,
+    /// <summary><c>safe</c> 溢出保护修饰符（与位置关键字按位或组合）。</summary>
+    Safe = 0x40,
+    /// <summary><c>unsafe</c> 溢出修饰符（与位置关键字按位或组合）。</summary>
+    Unsafe = 0x80,
 }
 
 /// <summary>关键字枚举（声明顺序即 CSS 关键字顺序）。</summary>
@@ -493,6 +521,12 @@ public enum CssJustifyItems : byte
     SelfEnd,
     /// <summary><c>baseline</c></summary>
     Baseline,
+    /// <summary><c>last-baseline</c></summary>
+    LastBaseline,
+    /// <summary><c>safe</c> 溢出保护修饰符（与位置关键字按位或组合）。</summary>
+    Safe = 0x40,
+    /// <summary><c>unsafe</c> 溢出修饰符（与位置关键字按位或组合）。</summary>
+    Unsafe = 0x80,
 }
 
 /// <summary>关键字枚举（声明顺序即 CSS 关键字顺序）。</summary>
@@ -524,6 +558,12 @@ public enum CssJustifySelf : byte
     SelfEnd,
     /// <summary><c>baseline</c></summary>
     Baseline,
+    /// <summary><c>last-baseline</c></summary>
+    LastBaseline,
+    /// <summary><c>safe</c> 溢出保护修饰符（与位置关键字按位或组合）。</summary>
+    Safe = 0x40,
+    /// <summary><c>unsafe</c> 溢出修饰符（与位置关键字按位或组合）。</summary>
+    Unsafe = 0x80,
 }
 
 /// <summary>关键字枚举（声明顺序即 CSS 关键字顺序）。</summary>
@@ -1120,10 +1160,10 @@ internal static class KeywordTables
     public static readonly KeywordTable CssFlexDirection = new(new[] { "row", "row-reverse", "column", "column-reverse" });
     public static readonly KeywordTable CssDirection = new(new[] { "ltr", "rtl" });
     public static readonly KeywordTable CssFlexWrap = new(new[] { "nowrap", "wrap", "wrap-reverse" });
-    public static readonly KeywordTable CssJustifyContent = new(new[] { "normal", "flex-start", "flex-end", "start", "end", "center", "left", "right", "space-between", "space-around", "space-evenly", "stretch" });
-    public static readonly KeywordTable CssAlignItems = new(new[] { "normal", "stretch", "flex-start", "flex-end", "start", "end", "center", "baseline", "self-start", "self-end" });
-    public static readonly KeywordTable CssAlignSelf = new(new[] { "auto", "normal", "stretch", "flex-start", "flex-end", "start", "end", "center", "baseline", "self-start", "self-end" });
-    public static readonly KeywordTable CssAlignContent = new(new[] { "normal", "flex-start", "flex-end", "start", "end", "center", "space-between", "space-around", "space-evenly", "stretch" });
+    public static readonly KeywordTable CssJustifyContent = new(new[] { "normal", "flex-start", "flex-end", "start", "end", "center", "left", "right", "space-between", "space-around", "space-evenly", "stretch", "baseline", "last-baseline" });
+    public static readonly KeywordTable CssAlignItems = new(new[] { "normal", "stretch", "flex-start", "flex-end", "start", "end", "center", "baseline", "self-start", "self-end", "last-baseline" });
+    public static readonly KeywordTable CssAlignSelf = new(new[] { "auto", "normal", "stretch", "flex-start", "flex-end", "start", "end", "center", "baseline", "self-start", "self-end", "last-baseline" });
+    public static readonly KeywordTable CssAlignContent = new(new[] { "normal", "flex-start", "flex-end", "start", "end", "center", "space-between", "space-around", "space-evenly", "stretch", "baseline", "last-baseline" });
     public static readonly KeywordTable CssLineStyle = new(new[] { "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset" });
     public static readonly KeywordTable CssTextOverflow = new(new[] { "clip", "ellipsis" });
     public static readonly KeywordTable CssFontStyle = new(new[] { "normal", "italic", "oblique" });
@@ -1135,8 +1175,8 @@ internal static class KeywordTables
     public static readonly KeywordTable CssPointerEvents = new(new[] { "auto", "none" });
     public static readonly KeywordTable CssObjectFit = new(new[] { "fill", "contain", "cover", "none", "scale-down" });
     public static readonly KeywordTable CssImageRendering = new(new[] { "auto", "smooth", "high-quality", "pixelated", "crisp-edges" }, new[] { ("optimizequality", 1), ("optimizespeed", 4) });
-    public static readonly KeywordTable CssJustifyItems = new(new[] { "legacy", "normal", "stretch", "start", "end", "center", "left", "right", "flex-start", "flex-end", "self-start", "self-end", "baseline" });
-    public static readonly KeywordTable CssJustifySelf = new(new[] { "auto", "normal", "stretch", "start", "end", "center", "left", "right", "flex-start", "flex-end", "self-start", "self-end", "baseline" });
+    public static readonly KeywordTable CssJustifyItems = new(new[] { "legacy", "normal", "stretch", "start", "end", "center", "left", "right", "flex-start", "flex-end", "self-start", "self-end", "baseline", "last-baseline" });
+    public static readonly KeywordTable CssJustifySelf = new(new[] { "auto", "normal", "stretch", "start", "end", "center", "left", "right", "flex-start", "flex-end", "self-start", "self-end", "baseline", "last-baseline" });
     public static readonly KeywordTable CssFieldSizing = new(new[] { "fixed", "content" });
     public static readonly KeywordTable CssContainerType = new(new[] { "normal", "size", "inline-size" });
     public static readonly KeywordTable CssBoxOrient = new(new[] { "horizontal", "vertical", "inline-axis", "block-axis" });

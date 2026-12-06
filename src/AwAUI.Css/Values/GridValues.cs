@@ -199,29 +199,51 @@ public sealed class CssGridRepeat : IEquatable<CssGridRepeat>
 }
 
 /// <summary>
-/// <c>grid-template-columns / rows</c>（<c>none | &lt;track-list&gt; | &lt;auto-track-list&gt;</c>）与 <c>grid-auto-columns / rows</c>
-/// （<c>&lt;track-size&gt;+</c>，只含轨道）的计算值。按内容比较相等。
+/// <c>grid-template-columns / rows</c>（<c>none | &lt;track-list&gt; | &lt;auto-track-list&gt; | subgrid &lt;line-name-list&gt;?</c>）与
+/// <c>grid-auto-columns / rows</c>（<c>&lt;track-size&gt;+</c>，只含轨道）的计算值。按内容比较相等。
 /// </summary>
 public sealed class CssGridTrackList : IEquatable<CssGridTrackList>
 {
     /// <summary><c>none</c>。</summary>
     public static readonly CssGridTrackList None = new(Array.Empty<CssGridTrackComponent>());
 
+    /// <summary><c>subgrid</c>（不带附加线名）。</summary>
+    public static readonly CssGridTrackList Subgrid = new(Array.Empty<CssGridTrackComponent>(), isSubgrid: true);
+
     /// <summary><c>auto</c>（<c>grid-auto-*</c> 的初始值）。</summary>
     public static readonly CssGridTrackList Auto = new(new[] { new CssGridTrackComponent(CssGridComponentKind.Track, null, CssGridTrackSize.Auto, null) });
 
-    internal CssGridTrackList(CssGridTrackComponent[] components) => Components = components;
+    internal CssGridTrackList(CssGridTrackComponent[] components, bool isSubgrid = false)
+    {
+        Components = components;
+        IsSubgrid = isSubgrid;
+    }
 
-    public bool IsNone => Components.Count == 0;
+    public bool IsNone => !IsSubgrid && Components.Count == 0;
+
+    /// <summary>是否为 CSS Grid 2 <c>subgrid</c>（<see cref="Components"/> 仅含线名与线名 <c>repeat()</c>）。</summary>
+    public bool IsSubgrid { get; }
 
     public IReadOnlyList<CssGridTrackComponent> Components { get; }
 
-    public bool Equals(CssGridTrackList? o) => o is not null && (ReferenceEquals(this, o) || GridText.SequenceEqual(Components, o.Components));
+    public bool Equals(CssGridTrackList? o) =>
+        o is not null && (ReferenceEquals(this, o) || (IsSubgrid == o.IsSubgrid && GridText.SequenceEqual(Components, o.Components)));
     public override bool Equals(object? obj) => obj is CssGridTrackList l && Equals(l);
-    public override int GetHashCode() => Components.Count == 0 ? 0 : HashCodeCompat.Combine(Components.Count, Components[0].GetHashCode());
+    public override int GetHashCode()
+    {
+        int h = IsSubgrid ? 1 : 0;
+        return Components.Count == 0 ? h : HashCodeCompat.Combine(h, Components.Count, Components[0].GetHashCode());
+    }
 
     public override string ToString()
     {
+        if (IsSubgrid)
+        {
+            if (Components.Count == 0) return "subgrid";
+            var sbSub = new StringBuilder("subgrid ");
+            GridText.Write(sbSub, Components);
+            return sbSub.ToString();
+        }
         if (IsNone) return "none";
         var sb = new StringBuilder();
         GridText.Write(sb, Components);
@@ -494,14 +516,16 @@ internal sealed class GridTrackListValue : CssValue
     static readonly CssEnvironment s_env = new();
 
     public static readonly GridTrackListValue None = new(Array.Empty<GridComponentSpec>());
+    public static readonly GridTrackListValue Subgrid = new(Array.Empty<GridComponentSpec>(), isSubgrid: true);
     public static readonly GridTrackListValue AutoTracks = new(new[]
     {
         new GridComponentSpec { Kind = CssGridComponentKind.Track, Track = default },
     });
 
-    public GridTrackListValue(GridComponentSpec[] components)
+    public GridTrackListValue(GridComponentSpec[] components, bool isSubgrid = false)
     {
         Components = components;
+        IsSubgrid = isSubgrid;
         bool dep = false, vp = false;
         foreach (var c in components)
         {
@@ -514,12 +538,18 @@ internal sealed class GridTrackListValue : CssValue
 
     public GridComponentSpec[] Components { get; }
 
+    public bool IsSubgrid { get; }
+
     public CssGridTrackList? Computed { get; }
 
     public bool UsesViewport { get; }
 
-    public CssGridTrackList Compute(in LengthContext ctx) =>
-        Components.Length == 0 ? CssGridTrackList.None : new CssGridTrackList(GridComponentSpec.ComputeAll(Components, ctx));
+    public CssGridTrackList Compute(in LengthContext ctx)
+    {
+        if (IsSubgrid)
+            return Components.Length == 0 ? CssGridTrackList.Subgrid : new CssGridTrackList(GridComponentSpec.ComputeAll(Components, ctx), isSubgrid: true);
+        return Components.Length == 0 ? CssGridTrackList.None : new CssGridTrackList(GridComponentSpec.ComputeAll(Components, ctx));
+    }
 }
 
 internal sealed class GridLineSpecifiedValue : CssValue
