@@ -54,6 +54,8 @@ public sealed partial class RenderPipeline
     const int MaxEscapeSteps = 4_000_000;
 
     readonly List<HitEntry> _hits = new();
+    int _next3DContextId;
+    bool _has3DHits;
     readonly List<HitMonotonicRange> _hitMonotonicRanges = new();
     readonly List<HitMonotonicRun> _hitRuns = new();
     readonly Stack<List<HitMonotonicRun>> _hitRunScratchPool = new();
@@ -308,6 +310,8 @@ public sealed partial class RenderPipeline
         var dc = RentDrawingContext(4096);
         _dc = dc;
         _hits.Clear();
+        _next3DContextId = 0;
+        _has3DHits = false;
         _hitMonotonicRanges.Clear();
         _hitRuns.Clear();
         _recordedElements.Clear();
@@ -1012,6 +1016,7 @@ public sealed partial class RenderPipeline
     static bool AffectsLayering(ComputedStyle? a, ComputedStyle b) =>
         a is null ? MayBeLayered(b) : !a.ZIndex.Equals(b.ZIndex) || (a.Opacity < 1f) != (b.Opacity < 1f) || a.Position != b.Position || a.Display != b.Display
         || ClipsOverflow(a) != ClipsOverflow(b) || a.Order != b.Order
+        || a.TransformStyle != b.TransformStyle || FlattensPreserve3D(a) != FlattensPreserve3D(b)
         || CreatesEffectContext(a) != CreatesEffectContext(b) || HasGeometryEffects(a) != HasGeometryEffects(b);
 
     /// <summary>
@@ -1399,19 +1404,62 @@ public sealed partial class RenderPipeline
         var scope = default(EffectsScope);
         if (isRoot)
         {
+            if (UsedPreserve3D(ctx))
+            {
+                if (_dc is { } dc3d)
+                {
+                    _suppressLayerPush++;
+                    dc3d.Save();
+                    try { Paint3DRenderingContextBody(ctx, isRoot: true); }
+                    finally
+                    {
+                        dc3d.Restore();
+                        _suppressLayerPush--;
+                    }
+                }
+                else
+                {
+                    Paint3DRenderingContextBody(ctx, isRoot: true);
+                }
+                return;
+            }
             if (_dc is { } dc)
             {
                 PauseLayerSegment(CurrentLayer);
+                int rootBeforeSave = dc.CommandByteLength;
                 dc.Save();
                 if (EnterEffects(ctx, ref scope, out int fxStart, out int fxEnd))
                 {
                     var s = ctx.Style!;
                     var blend = ToBlendMode(s.MixBlendMode);
                     var filter = ReferenceEquals(ctx.EffectsStyle, s) ? ctx.Filter : null;
-                    bool hasRootEffects = ctx.HasTransform || fxEnd > fxStart || s.Opacity < 1f || filter is not null || blend != BlendMode.SrcOver || !s.MaskImage.IsNone;
+                    bool hasRootEffects = ctx.HasTransform || ctx.HasPerspectiveTransform || fxEnd > fxStart || s.Opacity < 1f || filter is not null || blend != BlendMode.SrcOver || !s.MaskImage.IsNone;
+                    if (ctx.HasPerspectiveTransform)
+                    {
+                        var rootLayer = CurrentLayer;
+                        if (rootLayer is not null)
+                        {
+                            rootLayer.ActiveDc = dc;
+                            rootLayer.SegmentStartByte = rootBeforeSave;
+                        }
+                        _suppressLayerPush++;
+                        bool layer = BeginGroup(ctx, scope.PerspectiveLayerPushed);
+                        try
+                        {
+                            PaintContextBody(ctx, isRoot: true, escape: false, group: false);
+                        }
+                        finally
+                        {
+                            EndGroup(ctx, layer);
+                            _suppressLayerPush--;
+                        }
+                        LeaveEffects(scope);
+                        dc.Restore();
+                        return;
+                    }
                     if (hasRootEffects)
                     {
-                        bool layer = BeginGroup(ctx);
+                        bool layer = BeginGroup(ctx, scope.PerspectiveLayerPushed);
                         LayerFrame? outerFxFrame = null;
                         LayerFrame? innerFrame = null;
                         if (s.Opacity > 0 && _suppressLayerPush == 0)
@@ -1549,6 +1597,78 @@ public sealed partial class RenderPipeline
         }
         var savedClip = _hitClip;
         var savedShape = _hitClipShape;
+        if (UsedPreserve3D(ctx))
+        {
+            if (_dc is { } pdc && _suppressLayerPush == 0)
+            {
+                var outerLayer = CurrentLayer;
+                bool outerLocal = outerLayer?.IsLocalUnit ?? false;
+                Point outerOrigin = outerLayer?.UnitOrigin ?? default;
+                PauseLayerSegment(outerLayer);
+                int beforeSaveByte = pdc.CommandByteLength;
+                pdc.Save();
+                int clipStart = pdc.CommandByteLength;
+                ApplyClipChain(ctx);
+                int clipEnd = pdc.CommandByteLength;
+                LayerFrame? clipWrapper = null;
+                if (clipEnd > clipStart)
+                {
+                    clipWrapper = PushLayerFrame(
+                        ctx.Element.UniqueId,
+                        SyntheticId(ctx.Element.UniqueId, SyntheticClip, 0),
+                        LayerFrameKind.Content,
+                        ctx.Border,
+                        CompositorProps.Identity,
+                        clip: null,
+                        LayerReasons.None,
+                        dc: null,
+                        startByte: -1,
+                        isLocalUnit: outerLocal,
+                        unitOrigin: outerOrigin,
+                        prefixDc: pdc,
+                        prefixStartByte: clipStart,
+                        prefixEndByte: clipEnd,
+                        isClipWrapper: true);
+                }
+                var targetLayer = clipWrapper ?? outerLayer;
+                if (targetLayer is not null)
+                {
+                    targetLayer.ActiveDc = pdc;
+                    targetLayer.IsLocalUnit = outerLocal;
+                    targetLayer.UnitOrigin = outerOrigin;
+                    targetLayer.SegmentStartByte = clipWrapper is not null ? clipEnd : beforeSaveByte;
+                }
+                _suppressLayerPush++;
+                try
+                {
+                    Paint3DRenderingContextBody(ctx, isRoot: false);
+                }
+                finally
+                {
+                    _suppressLayerPush--;
+                }
+                if (clipWrapper is not null)
+                {
+                    PopLayerFrame(resumeParent: false);
+                    pdc.Restore();
+                    ResumeLayerSegment(outerLayer, pdc, outerLocal, outerOrigin);
+                }
+                else
+                {
+                    pdc.Restore();
+                }
+            }
+            else
+            {
+                _dc?.Save();
+                ApplyClipChain(ctx);
+                Paint3DRenderingContextBody(ctx, isRoot: false);
+                _dc?.Restore();
+            }
+            _hitClip = savedClip;
+            _hitClipShape = savedShape;
+            return;
+        }
         if (_dc is { } ndc && _suppressLayerPush == 0)
         {
             var outerLayer = CurrentLayer;
@@ -1584,10 +1704,10 @@ public sealed partial class RenderPipeline
             bool inlineClipPath = false;
             if (EnterEffects(ctx, ref scope, out int fxStart, out int fxEnd))
             {
-                if (ctx.ClipPath is not null)
+                if (ctx.ClipPath is not null || ctx.HasPerspectiveTransform)
                 {
                     inlineClipPath = true;
-                    // clip-path 无法用 LayerDescription 表达：不提升为层（整棵子树留在当前层命令流中，由整帧路径施加裁剪）。
+                    // clip-path 与 3D 透视层无法用 2D LayerDescription 表达：不提升为层（整棵子树留在当前层命令流中，由整帧路径施加）。
                     var targetLayer = clipWrapper ?? outerLayer;
                     if (targetLayer is not null)
                     {
@@ -1597,7 +1717,7 @@ public sealed partial class RenderPipeline
                         targetLayer.SegmentStartByte = clipWrapper is not null ? clipEnd : beforeSaveByte;
                     }
                     _suppressLayerPush++;
-                    bool layer = BeginGroup(ctx);
+                    bool layer = BeginGroup(ctx, scope.PerspectiveLayerPushed);
                     try
                     {
                         if (CanBeUnit() && ctx.Style!.Opacity > 0) PaintUnit(ctx, isContext: true);
@@ -1611,7 +1731,7 @@ public sealed partial class RenderPipeline
                 }
                 else
                 {
-                    bool layer = BeginGroup(ctx);
+                    bool layer = BeginGroup(ctx, scope.PerspectiveLayerPushed);
                     LayerFrame? outerFxFrame = null;
                     LayerFrame? innerFrame = null;
                     if (ctx.Style!.Opacity > 0)
@@ -1698,10 +1818,18 @@ public sealed partial class RenderPipeline
                 }
             }
             LeaveEffects(scope);
-            if (clipWrapper is not null) PopLayerFrame();
-            ndc.Restore();
-            if (!inlineClipPath)
+            if (clipWrapper is not null)
+            {
+                PopLayerFrame(resumeParent: false);
+                ndc.Restore();
                 ResumeLayerSegment(outerLayer, ndc, outerLocal, outerOrigin);
+            }
+            else
+            {
+                ndc.Restore();
+                if (!inlineClipPath)
+                    ResumeLayerSegment(outerLayer, ndc, outerLocal, outerOrigin);
+            }
         }
         else
         {
@@ -1715,7 +1843,7 @@ public sealed partial class RenderPipeline
                 }
                 else
                 {
-                    bool layer = BeginGroup(ctx);
+                    bool layer = BeginGroup(ctx, scope.PerspectiveLayerPushed);
                     try
                     {
                         if (CanBeUnit() && ctx.Style!.Opacity > 0) PaintUnit(ctx, isContext: true);
@@ -1741,6 +1869,7 @@ public sealed partial class RenderPipeline
     /// </summary>
     bool TryPaintSimpleLeafWithFoldedOpacity(RenderBox ctx)
     {
+        if (ctx.HasPerspectiveTransform) return false;
         var s = ctx.Style!;
         float opacity = s.Opacity;
         if (!(opacity > 0f && opacity < 1f)) return false;
@@ -1804,7 +1933,7 @@ public sealed partial class RenderPipeline
     /// Compositing 1）。滤镜的输入范围是内容墨迹（滤镜图层不受外层裁剪限制，范围要有界）。opacity: 0 时不录制（只遍历）。
     /// 返回是否开启了图层（交给 <see cref="EndGroup"/>）。
     /// </summary>
-    bool BeginGroup(RenderBox ctx)
+    bool BeginGroup(RenderBox ctx, bool insidePerspectiveLayer = false)
     {
         var s = ctx.Style!;
         float opacity = s.Opacity;
@@ -1816,6 +1945,18 @@ public sealed partial class RenderPipeline
         var blend = ToBlendMode(s.MixBlendMode);
         var filter = ReferenceEquals(ctx.EffectsStyle, s) ? ctx.Filter : null;
         bool mask = !s.MaskImage.IsNone;
+        if (insidePerspectiveLayer)
+        {
+            // PushPerspectiveLayer 已自带隔离表面、opacity 与 mix-blend-mode：仅存在 filter 或 mask 时开启内层 PushLayer
+            if (filter is not null || mask)
+            {
+                if (_suppress == 0)
+                    _dc?.PushLayer(new LayerOptions(1f, BlendMode.SrcOver, ctx.ContentInk, filter));
+                _absoluteContentSerial++;
+                return true;
+            }
+            return false;
+        }
         if (opacity < 1 || filter is not null || blend != BlendMode.SrcOver || s.Isolation == CssIsolation.Isolate || mask)
         {
             // 非根元素的组墨迹完全由 ContentInk 界定（与 SceneFlattener 的 EffectLayer.Bounds 一致），
@@ -2540,10 +2681,52 @@ public sealed partial class RenderPipeline
             if (h.PointerEventsNone && !ignorePointerEvents) continue;
             if (!HitsEntry(h, p)) continue;
             if (!h.Element.IsAttached || !ReferenceEquals(h.Element.Root, _root)) continue;
+            if (_has3DHits && h.Space is { Context3DId: > 0 })
+                return ResolveHit3D(i, p, ignorePointerEvents);
             // 行内格式化：命中段落时细化到字符下方的行内元素（RenderPipeline.Inline.cs）
             return _inlineFormatting ? RefineInlineHit(h, p) : h.Element;
         }
         return null;
+    }
+
+    /// <summary>
+    /// 在 <c>preserve-3d</c> 3D 渲染上下文中按最近相机深度 <c>HitZ</c> 裁决命中（同深度保持后绘制者优先，确保子元素优先于父背景）。
+    /// </summary>
+    Element ResolveHit3D(int hitIndex, Point p, bool ignorePointerEvents)
+    {
+        var best = _hits[hitIndex];
+        int ctxId = best.Space!.Context3DId;
+        float bestZ = GetHitZForContext(best.Space!, ctxId);
+        for (int j = hitIndex - 1; j >= 0; j--)
+        {
+            var h = _hits[j];
+            if (h.Space is not { } sp || !BelongsTo3DContext(sp, ctxId)) break;
+            LastHitTestChecks++;
+            if (h.PointerEventsNone && !ignorePointerEvents) continue;
+            if (!HitsEntry(h, p)) continue;
+            if (!h.Element.IsAttached || !ReferenceEquals(h.Element.Root, _root)) continue;
+            float z = GetHitZForContext(sp, ctxId);
+            if (z > bestZ + 1e-4f)
+            {
+                bestZ = z;
+                best = h;
+            }
+        }
+        return _inlineFormatting ? RefineInlineHit(best, p) : best.Element;
+    }
+
+    static bool BelongsTo3DContext(HitSpace space, int ctxId)
+    {
+        for (var s = space; s is not null; s = s.Parent)
+            if (s.Context3DId == ctxId) return true;
+        return false;
+    }
+
+    static float GetHitZForContext(HitSpace space, int ctxId)
+    {
+        for (var s = space; s is not null; s = s.Parent)
+            if (s.Context3DId == ctxId && s.HasInverse3D) return s.HitZ;
+        return space.HitZ;
     }
 
     /// <summary>
@@ -2613,6 +2796,8 @@ public sealed partial class RenderPipeline
                 && entry.Element.IsAttached
                 && ReferenceEquals(entry.Element.Root, _root))
             {
+                if (_has3DHits && entry.Space is { Context3DId: > 0 })
+                    return ResolveHit3D(i, p, ignorePointerEvents);
                 return _inlineFormatting ? RefineInlineHit(entry, p) : entry.Element;
             }
             i--;
