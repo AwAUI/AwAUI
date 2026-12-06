@@ -99,7 +99,6 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         _sizeToContent = windowOptions?.SizeToContent ?? SizeToContent.Manual;
         Root = new UIRoot(dispatcher);
         Root.Host = this;
-        Root.GpuInterop = backend.GetFeature<GpuInteropFeature>();
         Pipeline = new RenderPipeline(textEngine);
         if (windowOptions is not null)
             Pipeline.ConfigureContentSizing(_sizeToContent, windowOptions.MinWidth, windowOptions.MinHeight, windowOptions.MaxWidth, windowOptions.MaxHeight);
@@ -110,6 +109,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         // 帧时钟：State 写入或脏标记出现时请求一帧（宿主调度，不在处理器里同步执行帧）
         Root.FrameRequested += _ => RequestFrame();
         _target = backend.CreateRenderTarget(window.Surface);
+        // 必须在 CreateRenderTarget 之后查询 GpuInteropFeature，以确保 Vulkan / GLES 等延迟初始化 GPU 设备的后端已完成设备创建。
+        Root.GpuInterop = backend.GetFeature<GpuInteropFeature>();
         Pipeline.SetViewport(window.ClientSize, (float)window.RenderScale);
         Pipeline.SetSafeArea(window.SafeAreaInsets);
         // 滚动条样式随平台（design/21「滚动条」）

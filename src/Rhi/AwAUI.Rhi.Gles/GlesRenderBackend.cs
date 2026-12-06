@@ -228,7 +228,8 @@ public sealed class GlesRenderBackend : RenderBackend
 
     public override void InvalidateDeviceResources() => _gpu?.InvalidateDeviceResources();
 
-    public override T? GetFeature<T>() where T : class => _gpu?.GetFeature<T>();
+    public override T? GetFeature<T>() where T : class =>
+        this as T ?? (!_disposed && _fallbackReason is null ? _gpu?.GetFeature<T>() : null);
 
     /// <summary>
     /// 记录一次窗口级回退并上报独立诊断（不影响后端整体的 GPU 状态）。

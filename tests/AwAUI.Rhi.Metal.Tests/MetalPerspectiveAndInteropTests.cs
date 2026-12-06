@@ -5,6 +5,8 @@ using System.Runtime.InteropServices;
 using System.Text;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Interop;
+using AwAUI.Render;
+using AwAUI.Render.Gpu;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.Metal.Interop;
 
@@ -471,6 +473,159 @@ public unsafe class MetalPerspectiveAndInteropTests
             Assert.Equal((Half)0.5f, BitConverter.ToHalf(px, 2));
             Assert.Equal((Half)0.0f, BitConverter.ToHalf(px, 4));
             Assert.Equal((Half)1.0f, BitConverter.ToHalf(px, 6));
+        }
+    }
+
+    [MetalFact]
+    public void PushPerspectiveLayer_Metal_GPU_matches_Software_end_to_end()
+    {
+        lock (MetalTestSupport.Lock)
+        {
+            const int W = 128, H = 96;
+            // CSS 风格 3D 透视旋转（绕卡片中心 rotateY(35deg) + perspective(400px)）
+            var center = Matrix4x4.CreateTranslation(64f, 48f, 0f);
+            var invCenter = Matrix4x4.CreateTranslation(-64f, -48f, 0f);
+            var persp = Matrix4x4.Identity;
+            persp.M34 = -1f / 400f;
+            var transform = invCenter * Matrix4x4.CreateRotationY(35f * MathF.PI / 180f) * persp * center;
+
+            var ctx = new DrawingContext();
+            ctx.FillRect(new Rect(0, 0, W, H), new Color(0.08f, 0.09f, 0.12f, 1f));
+            ctx.PushPerspectiveLayer(transform, new LayerOptions(1f, BlendMode.SrcOver, new Rect(24, 16, 80, 64)), backfaceHidden: true);
+            ctx.FillRect(new Rect(24, 16, 40, 32), new Color(0.95f, 0.25f, 0.2f, 1f));
+            ctx.FillRect(new Rect(64, 16, 40, 32), new Color(0.2f, 0.85f, 0.3f, 1f));
+            ctx.FillRect(new Rect(24, 48, 40, 32), new Color(0.2f, 0.45f, 0.95f, 1f));
+            ctx.FillRect(new Rect(64, 48, 40, 32), new Color(0.95f, 0.8f, 0.15f, 1f));
+            ctx.PopLayer();
+            var dl = ctx.Finish();
+
+            var full = new PixelRect(0, 0, W, H);
+            var swPixels = new byte[W * H * 4];
+            var gpuPixels = new byte[W * H * 4];
+
+            using var swBackend = new SoftwareRenderBackend();
+            using var swTarget = swBackend.CreateOffscreenTarget(new PixelSize(W, H), 1.0);
+            swTarget.Render(dl, new RenderOptions(Color.Transparent));
+            swTarget.ReadPixels(full, swPixels, PixelFormat.Rgba8888);
+
+            using var gpuTarget = MetalTestSupport.Backend.CreateOffscreenTarget(new PixelSize(W, H), 1.0);
+            gpuTarget.Render(dl, new RenderOptions(Color.Transparent));
+            gpuTarget.ReadPixels(full, gpuPixels, PixelFormat.Rgba8888);
+
+            int interiorChecked = 0;
+            int interiorMismatches = 0;
+            // 校验透视后内部四象限颜色与软件光栅化一致（排除边界抗锯齿过渡像素）
+            for (int y = 24; y < H - 24; y++)
+            {
+                for (int x = 36; x < W - 36; x++)
+                {
+                    int off = (y * W + x) * 4;
+                    int dr = Math.Abs(swPixels[off + 0] - gpuPixels[off + 0]);
+                    int dg = Math.Abs(swPixels[off + 1] - gpuPixels[off + 1]);
+                    int db = Math.Abs(swPixels[off + 2] - gpuPixels[off + 2]);
+                    int da = Math.Abs(swPixels[off + 3] - gpuPixels[off + 3]);
+                    interiorChecked++;
+                    if (Math.Max(Math.Max(dr, dg), Math.Max(db, da)) > 8)
+                        interiorMismatches++;
+                }
+            }
+            Assert.True(interiorChecked > 500);
+            Assert.True(interiorMismatches < interiorChecked * 0.05,
+                $"Metal PerspectiveQuad interior mismatch rate too high: {interiorMismatches}/{interiorChecked}");
+        }
+    }
+
+    [MetalFact]
+    public void MetalRenderBackend_GetFeature_and_DrawGpuSurface_zero_copy_end_to_end()
+    {
+        lock (MetalTestSupport.Lock)
+        {
+            using var metalBackend = MetalRenderer.TryCreate();
+            Assert.NotNull(metalBackend);
+            var interop = metalBackend.GetFeature<GpuInteropFeature>();
+            Assert.NotNull(interop);
+            Assert.True(interop.IsAvailable);
+            Assert.Equal("Metal", interop.BackendApi);
+            Assert.Contains(ExternalGpuHandleKind.IOSurface, interop.SupportedHandleKinds);
+            Assert.Contains(ExternalGpuSyncKind.MetalSharedEvent, interop.SupportedSyncKinds);
+
+            const int W = 16, H = 16;
+            IntPtr iosurface = MacIOSurface.CreateRgba8(W, H);
+            Assert.NotEqual(IntPtr.Zero, iosurface);
+            IntPtr sharedEvent = ObjC.Send(metalBackend.Device.Handle, ObjC.Sel("newSharedEvent"));
+            Assert.NotEqual(IntPtr.Zero, sharedEvent);
+            try
+            {
+                MacIOSurface.Lock(iosurface);
+                try
+                {
+                    byte* basePtr = (byte*)MacIOSurface.GetBaseAddress(iosurface);
+                    int stride = (int)MacIOSurface.GetBytesPerRow(iosurface);
+                    for (int y = 0; y < H; y++)
+                    {
+                        byte* row = basePtr + y * stride;
+                        for (int x = 0; x < W; x++)
+                        {
+                            // 非预乘纯亮紫（200, 50, 250, 128），期望着色器预乘后约 (100, 25, 125, 128)
+                            row[x * 4 + 0] = 200;
+                            row[x * 4 + 1] = 50;
+                            row[x * 4 + 2] = 250;
+                            row[x * 4 + 3] = 128;
+                        }
+                    }
+                }
+                finally
+                {
+                    MacIOSurface.Unlock(iosurface);
+                }
+
+                ObjC.SendVoid(sharedEvent, ObjC.Sel("setSignaledValue:"), 10UL);
+
+                using var imported = interop.ImportTexture(new ExternalGpuTextureDesc
+                {
+                    HandleKind = ExternalGpuHandleKind.IOSurface,
+                    Handle = iosurface,
+                    Width = W,
+                    Height = H,
+                    Format = ExternalGpuPixelFormat.Rgba8Unorm,
+                    TopLeftOrigin = true,
+                    IsPremultiplied = false,
+                    OwnsHandle = false,
+                });
+
+                using var surface = interop.CreateSurface();
+                bool consumed = false;
+                var sync = new ExternalGpuFrameSync
+                {
+                    Kind = ExternalGpuSyncKind.MetalSharedEvent,
+                    SyncHandle = sharedEvent,
+                    AcquireKey = 10,
+                    ReleaseKey = 11,
+                };
+                surface.Present(imported, sync, onConsumed: () => consumed = true);
+
+                var ctx = new DrawingContext();
+                ctx.DrawGpuSurface(surface, new Rect(0, 0, W, H), ImageSampling.Nearest, 1f);
+                var dl = ctx.Finish();
+
+                using var target = metalBackend.CreateOffscreenTarget(new PixelSize(W, H), 1.0);
+                target.Render(dl, new RenderOptions(Color.Transparent));
+                var pixels = new byte[W * H * 4];
+                target.ReadPixels(new PixelRect(0, 0, W, H), pixels, PixelFormat.Rgba8888);
+
+                Assert.True(consumed);
+                Assert.Equal(11UL, ObjC.SendULong(sharedEvent, ObjC.Sel("signaledValue")));
+                int off = ((H / 2) * W + (W / 2)) * 4;
+                Near(100, pixels[off + 0], 2);
+                Near(25, pixels[off + 1], 2);
+                Near(125, pixels[off + 2], 2);
+                Near(128, pixels[off + 3], 2);
+            }
+            finally
+            {
+                ObjC.Release(sharedEvent);
+                ObjC.CFRelease(iosurface);
+            }
         }
     }
 

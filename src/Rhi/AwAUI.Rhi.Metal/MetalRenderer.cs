@@ -236,7 +236,8 @@ public sealed class MetalRenderBackend : RenderBackend
 
     public override void InvalidateDeviceResources() => _gpu.InvalidateDeviceResources();
 
-    public override T? GetFeature<T>() where T : class => this as T ?? _gpu.GetFeature<T>();
+    public override T? GetFeature<T>() where T : class =>
+        this as T ?? (!_disposed && _fallbackReason is null ? _gpu.GetFeature<T>() : null);
 
     void ThrowIfDisposed()
     {

@@ -171,7 +171,8 @@ public sealed class VulkanRenderBackend : RenderBackend
     internal void Remove(VulkanFallbackRenderTarget target) => _targets.Remove(target);
 
     public override void InvalidateDeviceResources() => _gpu?.InvalidateDeviceResources();
-    public override T? GetFeature<T>() where T : class => _gpu?.GetFeature<T>();
+    public override T? GetFeature<T>() where T : class =>
+        this as T ?? (!_disposed && _fallbackReason is null ? _gpu?.GetFeature<T>() : null);
 
     void OnDeviceLost() => FallBack(DeviceLostCode, "the Vulkan device was lost.");
 
