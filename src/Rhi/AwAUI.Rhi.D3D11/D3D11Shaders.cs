@@ -16,16 +16,22 @@ internal static class D3D11Shaders
 {
     public const string VertexFunction = "quad_vertex";
     public const string FragmentFunction = "quad_fragment";
+    public const string PerspectiveVertexFunction = "perspective_quad_vertex";
+    public const string PerspectiveFragmentFunction = "perspective_quad_fragment";
     public const string VertexProfile = "vs_5_0";
     public const string FragmentProfile = "ps_5_0";
 
     /// <summary>一个 <see cref="GpuQuadInstance"/> 占 11 个 float4（176 字节）。</summary>
     public const int InstanceWords = 11;
 
+    /// <summary>一个 <see cref="GpuPerspectiveQuadInstance"/> 占 8 个 float4（128 字节）。</summary>
+    public const int PerspectiveInstanceWords = 8;
+
     /// <summary>一个 <see cref="GpuClipShape"/> 占 4 个 float4（64 字节）。</summary>
     public const int ClipShapeWords = 4;
 
     public const int InstanceSize = InstanceWords * 16;
+    public const int PerspectiveInstanceSize = PerspectiveInstanceWords * 16;
     public const int ClipShapeSize = ClipShapeWords * 16;
 
     public const string Source = """
@@ -340,7 +346,8 @@ float4 gradientColor(QuadInstance q, float2 p, uint kind, uint spread, Texture2D
 // 位图采样（QuadPaint.Image，与软件后端 ImageShader 相同）：(u, v) = (paint0·(p,1), paint1·(p,1)) 为纹素坐标；
 // extra = 纹素下标的钳制范围 (x0, y0, x1, y1)（含两端）；mode 0 = 最近，1 = 双线性；paint1.w = 不透明度。
 // 下标先在浮点域钳制再转整数（巨大或越界的坐标也只会读到钳制范围内的纹素）。
-float4 imageColor(QuadInstance q, float2 p, uint mode, Texture2D<float4> img) {
+float4 imageColor(QuadInstance q, float2 p, uint paintBits, Texture2D<float4> img) {
+    uint mode = (paintBits >> 4) & 15u;
     float3 hp = float3(p, 1.0);
     float2 uv = float2(dot(q.paint0.xyz, hp), dot(q.paint1.xyz, hp));
     float2 lo = q.extra.xy, hi = q.extra.zw;
@@ -361,6 +368,7 @@ float4 imageColor(QuadInstance q, float2 p, uint mode, Texture2D<float4> img) {
         float4 bottom = c01 + (c11 - c01) * t.x;
         c = top + (bottom - top) * t.y;
     }
+    if ((paintBits & 512u) != 0u) c.rgb *= c.a;
     return c * q.paint1.w;
 }
 
@@ -585,7 +593,7 @@ float4 quad_fragment(VOut input) : SV_Target {
         }
         uint paint = paintBits & 15u;
         if (paint == 0u) src = q.color;
-        else if (paint == 5u) src = imageColor(q, p, (paintBits >> 4) & 15u, lutTex);
+        else if (paint == 5u) src = imageColor(q, p, paintBits, lutTex);
         else src = gradientColor(q, p, paint, (paintBits >> 4) & 15u, lutTex);
     }
     if (q.clip.z != 0.0) cov *= clipTex.Load(int3(ip + (int2)q.clip.xy, 0)).r;
@@ -596,6 +604,124 @@ float4 quad_fragment(VOut input) : SV_Target {
     }
 
     uint blend = q.kinds.w;
+    if (blend == 0u) return src * cov;
+    float4 d = dstTex.Load(int3(ip - (int2)uDst.xy, 0));
+    float4 r = blendModes(src, d, blend - 1u);
+    return d + (r - d) * cov;
+}
+
+// ---------------------------------------------------------------- 透视四边形（GpuPipelineKind.PerspectiveQuad）
+
+struct PerspectiveQuadInstance {
+    float4 v0;
+    float4 v1;
+    float4 v2;
+    float4 v3;
+    float4 vCoord;
+    float4 texClamp;
+    float4 clip;
+    float4 params;
+};
+
+static const uint kPerspectiveInstanceWords = 8u;
+
+PerspectiveQuadInstance loadPerspectiveInstance(uint index) {
+    uint b = instanceBase + index * kPerspectiveInstanceWords;
+    PerspectiveQuadInstance q;
+    q.v0 = instanceWords[b + 0u];
+    q.v1 = instanceWords[b + 1u];
+    q.v2 = instanceWords[b + 2u];
+    q.v3 = instanceWords[b + 3u];
+    q.vCoord = instanceWords[b + 4u];
+    q.texClamp = instanceWords[b + 5u];
+    q.clip = instanceWords[b + 6u];
+    q.params = instanceWords[b + 7u];
+    return q;
+}
+
+struct PVOut {
+    float4 position : SV_Position;
+    float2 uv : TEXCOORD0;
+    nointerpolation uint instance : TEXCOORD1;
+};
+
+PVOut perspective_quad_vertex(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    PerspectiveQuadInstance q = loadPerspectiveInstance(iid);
+    float4 v;
+    float vy;
+    if (vid == 0u) { v = q.v0; vy = q.vCoord.x; }
+    else if (vid == 1u) { v = q.v1; vy = q.vCoord.y; }
+    else if (vid == 2u) { v = q.v2; vy = q.vCoord.z; }
+    else { v = q.v3; vy = q.vCoord.w; }
+    float w = v.w;
+    PVOut o;
+    o.position = float4((v.x - uTarget.x * w) * uTarget.z - w,
+                        w - (v.y - uTarget.y * w) * uTarget.w,
+                        0.0, w);
+    o.uv = float2(v.z, vy);
+    o.instance = iid;
+    return o;
+}
+
+float perspectiveEdgeHalfPlane(float2 p, float2 a, float2 b, float orient) {
+    float2 e = b - a;
+    float len = length(e);
+    if (len < 1e-5) return 1.0;
+    float2 n = float2(-e.y, e.x) * (orient / len);
+    float s = dot(p - a, n);
+    return halfPlaneCoverage(n, s);
+}
+
+float perspectiveQuadEdgeCoverage(PerspectiveQuadInstance q, float2 p) {
+    float2 p0 = q.v0.xy / q.v0.w;
+    float2 p1 = q.v1.xy / q.v1.w;
+    float2 p2 = q.v2.xy / q.v2.w;
+    float2 p3 = q.v3.xy / q.v3.w;
+    float2 d1 = p1 - p0, d2 = p3 - p0, d3 = p2 - p0;
+    float area = (d1.x * d2.y - d1.y * d2.x) + (d2.x * d3.y - d2.y * d3.x);
+    float orient = area >= 0.0 ? 1.0 : -1.0;
+    float cov = perspectiveEdgeHalfPlane(p, p0, p1, orient);
+    cov *= perspectiveEdgeHalfPlane(p, p1, p3, orient);
+    cov *= perspectiveEdgeHalfPlane(p, p3, p2, orient);
+    cov *= perspectiveEdgeHalfPlane(p, p2, p0, orient);
+    return cov;
+}
+
+float4 perspective_quad_fragment(PVOut input) : SV_Target {
+    PerspectiveQuadInstance q = loadPerspectiveInstance(input.instance);
+    float2 p = input.position.xy + uTarget.xy;
+    int2 ip = (int2)floor(p);
+    uint flags = (uint)q.params.z;
+    float2 lo = q.texClamp.xy, hi = q.texClamp.zw;
+    float4 src;
+    if ((flags & 1u) == 0u) {
+        src = coverageTex.Load(int3((int2)clamp(floor(input.uv), lo, hi), 0));
+    } else {
+        float2 f = input.uv - 0.5;
+        float2 i0 = floor(f);
+        float2 t = clamp(f - i0, 0.0, 1.0);
+        int2 a = (int2)clamp(i0, lo, hi);
+        int2 b = (int2)clamp(i0 + 1.0, lo, hi);
+        float4 c00 = coverageTex.Load(int3(a.x, a.y, 0));
+        float4 c10 = coverageTex.Load(int3(b.x, a.y, 0));
+        float4 c01 = coverageTex.Load(int3(a.x, b.y, 0));
+        float4 c11 = coverageTex.Load(int3(b.x, b.y, 0));
+        float4 top = c00 + (c10 - c00) * t.x;
+        float4 bottom = c01 + (c11 - c01) * t.x;
+        src = top + (bottom - top) * t.y;
+    }
+    if ((flags & 2u) != 0u) src.rgb *= src.a;
+
+    float cov = q.params.x;
+    if (q.params.w != 0.0) cov *= perspectiveQuadEdgeCoverage(q, p);
+    if (q.clip.z != 0.0) cov *= clipTex.Load(int3(ip + (int2)q.clip.xy, 0)).r;
+    if (q.clip.w != 0.0) {
+        ClipShape c = loadClip((uint)q.clip.w - 1u);
+        float cc = roundRectCoverage(c.rect, c.radiiX, c.radiiY, p);
+        cov *= c.flags.x != 0.0 ? (cc >= 0.5 ? 1.0 : 0.0) : cc;
+    }
+
+    uint blend = (uint)q.params.y;
     if (blend == 0u) return src * cov;
     float4 d = dstTex.Load(int3(ip - (int2)uDst.xy, 0));
     float4 r = blendModes(src, d, blend - 1u);

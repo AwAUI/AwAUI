@@ -182,6 +182,32 @@ internal static unsafe class Com
 #endif
     }
 
+    public static int OpenSharedResource(IntPtr device, IntPtr handle, ref Guid iid, out IntPtr result)
+    {
+        Guid local = iid;
+        IntPtr value = IntPtr.Zero;
+#if NET8_0_OR_GREATER
+        int hr = ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, Guid*, IntPtr*, int>)Slot(device, D3D11Vtables.Device.OpenSharedResource))(device, handle, &local, &value);
+#else
+        int hr = Get<OpenSharedResourceFn>(device, D3D11Vtables.Device.OpenSharedResource)(device, handle, &local, &value);
+#endif
+        result = value;
+        return hr;
+    }
+
+    public static int OpenSharedResource1(IntPtr device1, IntPtr handle, ref Guid iid, out IntPtr result)
+    {
+        Guid local = iid;
+        IntPtr value = IntPtr.Zero;
+#if NET8_0_OR_GREATER
+        int hr = ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, Guid*, IntPtr*, int>)Slot(device1, D3D11Vtables.Device1.OpenSharedResource1))(device1, handle, &local, &value);
+#else
+        int hr = Get<OpenSharedResourceFn>(device1, D3D11Vtables.Device1.OpenSharedResource1)(device1, handle, &local, &value);
+#endif
+        result = value;
+        return hr;
+    }
+
     // ---------------------------------------------------------------- ID3D11DeviceContext
 
     public static int Map(IntPtr context, IntPtr resource, uint subresource, int mapType, uint flags, D3D11MappedSubresource* mapped)
@@ -461,6 +487,24 @@ internal static unsafe class Com
         return hr;
     }
 
+    public static int KeyedMutexAcquireSync(IntPtr keyedMutex, ulong key, uint milliseconds)
+    {
+#if NET8_0_OR_GREATER
+        return ((delegate* unmanaged[Stdcall]<IntPtr, ulong, uint, int>)Slot(keyedMutex, D3D11Vtables.DxgiKeyedMutex.AcquireSync))(keyedMutex, key, milliseconds);
+#else
+        return Get<KeyedMutexAcquireSyncFn>(keyedMutex, D3D11Vtables.DxgiKeyedMutex.AcquireSync)(keyedMutex, key, milliseconds);
+#endif
+    }
+
+    public static int KeyedMutexReleaseSync(IntPtr keyedMutex, ulong key)
+    {
+#if NET8_0_OR_GREATER
+        return ((delegate* unmanaged[Stdcall]<IntPtr, ulong, int>)Slot(keyedMutex, D3D11Vtables.DxgiKeyedMutex.ReleaseSync))(keyedMutex, key);
+#else
+        return Get<KeyedMutexReleaseSyncFn>(keyedMutex, D3D11Vtables.DxgiKeyedMutex.ReleaseSync)(keyedMutex, key);
+#endif
+    }
+
     // ---------------------------------------------------------------- ID3DBlob
 
     public static IntPtr BlobGetBufferPointer(IntPtr blob)
@@ -511,6 +555,9 @@ internal static unsafe class Com
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int CreateSamplerStateFn(IntPtr self, D3D11SamplerDesc* desc, IntPtr* result);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int CreateQueryFn(IntPtr self, D3D11QueryDesc* desc, IntPtr* result);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int GetDeviceRemovedReasonFn(IntPtr self);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int OpenSharedResourceFn(IntPtr self, IntPtr handle, Guid* iid, IntPtr* result);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int KeyedMutexAcquireSyncFn(IntPtr self, ulong key, uint milliseconds);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int KeyedMutexReleaseSyncFn(IntPtr self, ulong key);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int MapFn(IntPtr self, IntPtr resource, uint subresource, int mapType, uint flags, D3D11MappedSubresource* mapped);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void UnmapFn(IntPtr self, IntPtr resource, uint subresource);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void UpdateSubresourceFn(IntPtr self, IntPtr resource, uint dstSubresource, D3D11Box* box, void* data, uint rowPitch, uint depthPitch);

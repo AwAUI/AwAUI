@@ -1,4 +1,7 @@
 using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.D3D11.Interop;
 
@@ -36,6 +39,18 @@ public class D3D11InteropTests
         Assert.Equal(27, D3D11Vtables.Device.CreateDeferredContext);
         Assert.Equal(39, D3D11Vtables.Device.GetDeviceRemovedReason);
         Assert.Equal(40, D3D11Vtables.Device.GetImmediateContext);
+        Assert.Equal(41, D3D11Vtables.Device.SetExceptionMode);
+        Assert.Equal(42, D3D11Vtables.Device.GetExceptionMode);
+
+        // ID3D11Device1（继承 ID3D11Device，d3d11_1.h）
+        Assert.Equal(43, D3D11Vtables.Device1.GetImmediateContext1);
+        Assert.Equal(48, D3D11Vtables.Device1.OpenSharedResource1);
+        Assert.Equal(49, D3D11Vtables.Device1.OpenSharedResourceByName);
+
+        // IDXGIKeyedMutex（继承 IDXGIDeviceSubObject，dxgi.h）
+        Assert.Equal(7, D3D11Vtables.DxgiKeyedMutex.GetDevice);
+        Assert.Equal(8, D3D11Vtables.DxgiKeyedMutex.AcquireSync);
+        Assert.Equal(9, D3D11Vtables.DxgiKeyedMutex.ReleaseSync);
 
         // ID3D11DeviceContext（ID3D11DeviceChild 带 3..6）
         Assert.Equal(3, D3D11Vtables.Context.GetDevice);
@@ -150,9 +165,14 @@ public class D3D11InteropTests
         Assert.Equal((byte)0x0F, D3D11Constants.ColorWriteEnableAll);
 
         Assert.Equal(28, D3D11Constants.DxgiFormatR8G8B8A8Unorm);
+        Assert.Equal(10, D3D11Constants.DxgiFormatR16G16B16A16Float);
         Assert.Equal(61, D3D11Constants.DxgiFormatR8Unorm);
         Assert.Equal(87, D3D11Constants.DxgiFormatB8G8R8A8Unorm);
         Assert.Equal(2, D3D11Constants.DxgiFormatR32G32B32A32Float);
+        Assert.Equal(0x00000102, D3D11Constants.WaitTimeout);
+        Assert.Equal(0x00000080, D3D11Constants.WaitAbandoned);
+        Assert.Equal(new Guid("a04bfb29-08ef-43d6-a49c-a9bdbdcbe686"), D3D11Iids.Id3D11Device1);
+        Assert.Equal(new Guid("9d8e1289-d7b3-465f-8126-250e349af85d"), D3D11Iids.IdxgiKeyedMutex);
         Assert.Equal(0x20u, D3D11Constants.DxgiUsageRenderTargetOutput);
         Assert.Equal(4, D3D11Constants.DxgiSwapEffectFlipDiscard);
         Assert.Equal(3, D3D11Constants.DxgiSwapEffectFlipSequential);
@@ -194,8 +214,23 @@ public class D3D11InteropTests
         Assert.Equal(D3D11Constants.DxgiFormatR8G8B8A8Unorm, D3D11Mappings.ToDxgiFormat(GpuTextureFormat.Rgba8Unorm));
         Assert.Equal(D3D11Constants.DxgiFormatB8G8R8A8Unorm, D3D11Mappings.ToDxgiFormat(GpuTextureFormat.Bgra8Unorm));
         Assert.Equal(D3D11Constants.DxgiFormatR8Unorm, D3D11Mappings.ToDxgiFormat(GpuTextureFormat.R8Unorm));
+        Assert.Equal(D3D11Constants.DxgiFormatR16G16B16A16Float, D3D11Mappings.ToDxgiFormat(GpuTextureFormat.Rgba16Float));
+        Assert.Equal(D3D11Constants.DxgiFormatR16G16B16A16Float, D3D11Mappings.ToPhysicalDxgiFormat(GpuTextureFormat.Rgba16Float));
         Assert.True(D3D11Mappings.IsSwapchainFormat(GpuTextureFormat.Bgra8Unorm));
         Assert.False(D3D11Mappings.IsSwapchainFormat(GpuTextureFormat.Rgba8Unorm));
+        Assert.False(D3D11Mappings.IsSwapchainFormat(GpuTextureFormat.Rgba16Float));
+    }
+
+    [Fact]
+    public void External_pixel_format_and_adapter_luid_mapping_match_interop_contract()
+    {
+        Assert.Equal(GpuTextureFormat.Rgba8Unorm, D3D11Mappings.ToGpuTextureFormat(ExternalGpuPixelFormat.Rgba8Unorm));
+        Assert.Equal(GpuTextureFormat.Bgra8Unorm, D3D11Mappings.ToGpuTextureFormat(ExternalGpuPixelFormat.Bgra8Unorm));
+        Assert.Equal(GpuTextureFormat.Rgba16Float, D3D11Mappings.ToGpuTextureFormat(ExternalGpuPixelFormat.Rgba16Float));
+        Assert.Throws<GpuInteropException>(() => D3D11Mappings.ToGpuTextureFormat((ExternalGpuPixelFormat)255));
+
+        byte[] luid = D3D11Mappings.EncodeAdapterLuid(0x11223344u, unchecked((int)0x55667788));
+        Assert.Equal(new byte[] { 0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55 }, luid);
     }
 
     [Fact]
@@ -309,14 +344,34 @@ public class D3D11InteropTests
     public void Hlsl_instance_layout_matches_rhi_structs()
     {
         Assert.Equal(GpuQuadInstance.SizeInBytes, D3D11Shaders.InstanceSize);
+        Assert.Equal(GpuPerspectiveQuadInstance.SizeInBytes, D3D11Shaders.PerspectiveInstanceSize);
         Assert.Equal(GpuClipShape.SizeInBytes, D3D11Shaders.ClipShapeSize);
         Assert.Equal(11, D3D11Shaders.InstanceWords);
+        Assert.Equal(8, D3D11Shaders.PerspectiveInstanceWords);
         Assert.Equal(4, D3D11Shaders.ClipShapeWords);
         Assert.Equal(176, D3D11Shaders.InstanceSize);
+        Assert.Equal(128, D3D11Shaders.PerspectiveInstanceSize);
         Assert.Equal(64, D3D11Shaders.ClipShapeSize);
-        // loadInstance / loadClip 的步长必须与结构大小一致
+        Assert.Equal(128, Unsafe.SizeOf<GpuPerspectiveQuadInstance>());
+        string[] perspectiveFields = { "V0", "V1", "V2", "V3", "VCoord", "TexClamp", "Clip", "Params" };
+        for (int i = 0; i < perspectiveFields.Length; i++)
+            Assert.Equal(i * 16, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(perspectiveFields[i]));
+        // loadInstance / loadPerspectiveInstance / loadClip 的步长必须与结构大小一致
         Assert.Contains("kInstanceWords = 11u", D3D11Shaders.Source);
+        Assert.Contains("kPerspectiveInstanceWords = 8u", D3D11Shaders.Source);
         Assert.Contains("kClipWords = 4u", D3D11Shaders.Source);
+    }
+
+    [Fact]
+    public void Hlsl_source_defines_perspective_quad_and_unpremultiplied_image()
+    {
+        string source = D3D11Shaders.Source;
+        Assert.Contains(D3D11Shaders.PerspectiveVertexFunction, source);
+        Assert.Contains(D3D11Shaders.PerspectiveFragmentFunction, source);
+        Assert.Contains("loadPerspectiveInstance(", source);
+        Assert.Contains("perspectiveQuadEdgeCoverage(", source);
+        Assert.Contains("paintBits & 512u", source);
+        Assert.Contains("flags & 2u", source);
     }
 
     [Fact]

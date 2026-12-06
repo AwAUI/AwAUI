@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.Metal.Interop;
 using static AwAUI.Rhi.Metal.Interop.ObjC;
@@ -28,6 +29,11 @@ public sealed unsafe class MetalDevice : GpuDevice
     /// </summary>
     internal const long MaxFreeUploadBytes = 4L << 20;
 
+    static readonly ExternalGpuHandleKind[] s_interopHandleKinds = { ExternalGpuHandleKind.IOSurface };
+    static readonly ExternalGpuSyncKind[] s_interopSyncKinds =
+        { ExternalGpuSyncKind.MetalSharedEvent, ExternalGpuSyncKind.ImplicitSameQueue };
+    static readonly object s_binaryArchiveLock = new();
+
     readonly IntPtr _device;
     readonly IntPtr _queue;
     readonly IntPtr _library;
@@ -36,6 +42,9 @@ public sealed unsafe class MetalDevice : GpuDevice
     readonly IntPtr _fragmentFastFunction;
     readonly IntPtr _fragmentFilterFunction;
     readonly IntPtr _fragmentFbFetchFunction;
+    readonly IntPtr _perspectiveVertexFunction;
+    readonly IntPtr _perspectiveFragmentFunction;
+    readonly bool _hasUnifiedMemory;
     readonly IntPtr _binaryArchive;
     readonly IntPtr _binaryArchiveArray;
     readonly string? _binaryArchivePath;
@@ -59,14 +68,18 @@ public sealed unsafe class MetalDevice : GpuDevice
         // Apple Silicon（MTLGPUFamilyApple4 = 1004 及以上）支持 TBDR 片上帧缓冲直读 [[color(0)]]
         bool hwFbFetch = SendByte(device, Sel("respondsToSelector:"), (ulong)Sel("supportsFamily:")) != 0
             && SendByte(device, Sel("supportsFamily:"), 1004UL) != 0;
+        _hasUnifiedMemory = SendByte(device, Sel("respondsToSelector:"), (ulong)Sel("hasUnifiedMemory")) != 0
+            && SendByte(device, Sel("hasUnifiedMemory")) != 0;
 
         using (AutoreleasePool.Push())
         {
-            if (TryLoadPrecompiledLibrary(device, metallibPath, out var precompiled, out var vf, out var ff))
+            if (TryLoadPrecompiledLibrary(device, metallibPath, out var precompiled, out var vf, out var ff, out var pvf, out var pff))
             {
                 _library = precompiled;
                 _vertexFunction = vf;
                 _fragmentFunction = ff;
+                _perspectiveVertexFunction = pvf;
+                _perspectiveFragmentFunction = pff;
                 UsedPrecompiledLibrary = true;
             }
             else
@@ -81,6 +94,8 @@ public sealed unsafe class MetalDevice : GpuDevice
                     throw new GpuException("Metal shader compilation failed: " + (ErrorDescription(error) ?? "unknown error"));
                 _vertexFunction = NewFunction(MetalShaders.VertexFunction);
                 _fragmentFunction = NewFunction(MetalShaders.FragmentFunction);
+                _perspectiveVertexFunction = NewFunction(MetalShaders.PerspectiveVertexFunction);
+                _perspectiveFragmentFunction = NewFunction(MetalShaders.PerspectiveFragmentFunction);
             }
             _fragmentFastFunction = TryNewFunction(MetalShaders.FragmentFastFunction);
             _fragmentFilterFunction = TryNewFunction(MetalShaders.FragmentFilterFunction);
@@ -91,22 +106,36 @@ public sealed unsafe class MetalDevice : GpuDevice
         _samplers[(int)GpuSamplerFilter.Nearest] = CreateSampler(Mtl.SamplerFilterNearest);
         _samplers[(int)GpuSamplerFilter.Linear] = CreateSampler(Mtl.SamplerFilterLinear);
         bool hasSpecialized = _fragmentFastFunction != IntPtr.Zero && _fragmentFilterFunction != IntPtr.Zero;
+        bool hasPerspective = _perspectiveVertexFunction != IntPtr.Zero && _perspectiveFragmentFunction != IntPtr.Zero;
         Capabilities = new GpuCapabilities(
             maxTextureSize: 16384,
             supportsGpuTimestamps: true,
             supportsFramebufferFetch: _fragmentFbFetchFunction != IntPtr.Zero,
             supportsFusedFilterLayer: hasSpecialized,
-            supportsSpecializedPipelines: hasSpecialized);
+            supportsSpecializedPipelines: hasSpecialized,
+            supportsPerspectiveQuad: hasPerspective);
+
+        if (hasPerspective)
+        {
+            // 预建 PerspectiveQuad 的 Replace / PremultipliedOver 管线状态（RGBA8 离屏与 BGRA8 交换链）
+            Pipeline(GpuPipelineKind.PerspectiveQuad, GpuBlendState.Replace, GpuTextureFormat.Rgba8Unorm);
+            Pipeline(GpuPipelineKind.PerspectiveQuad, GpuBlendState.PremultipliedOver, GpuTextureFormat.Rgba8Unorm);
+            Pipeline(GpuPipelineKind.PerspectiveQuad, GpuBlendState.Replace, GpuTextureFormat.Bgra8Unorm);
+            Pipeline(GpuPipelineKind.PerspectiveQuad, GpuBlendState.PremultipliedOver, GpuTextureFormat.Bgra8Unorm);
+        }
     }
 
     /// <summary>本设备是否直接加载了预编译的 <c>.metallib</c>（跳过启动期 MSL 源码编译）。</summary>
     public bool UsedPrecompiledLibrary { get; }
 
-    static bool TryLoadPrecompiledLibrary(IntPtr device, string? metallibPath, out IntPtr library, out IntPtr vertexFn, out IntPtr fragmentFn)
+    static bool TryLoadPrecompiledLibrary(IntPtr device, string? metallibPath,
+        out IntPtr library, out IntPtr vertexFn, out IntPtr fragmentFn, out IntPtr perspVertexFn, out IntPtr perspFragmentFn)
     {
         library = IntPtr.Zero;
         vertexFn = IntPtr.Zero;
         fragmentFn = IntPtr.Zero;
+        perspVertexFn = IntPtr.Zero;
+        perspFragmentFn = IntPtr.Zero;
 
         IntPtr candidate = IntPtr.Zero;
         if (!string.IsNullOrEmpty(metallibPath))
@@ -137,21 +166,31 @@ public sealed unsafe class MetalDevice : GpuDevice
 
         var vName = NewString(MetalShaders.VertexFunction);
         var fName = NewString(MetalShaders.FragmentFunction);
+        var pvName = NewString(MetalShaders.PerspectiveVertexFunction);
+        var pfName = NewString(MetalShaders.PerspectiveFragmentFunction);
         var vf = Send(candidate, Sel("newFunctionWithName:"), vName);
         var ff = Send(candidate, Sel("newFunctionWithName:"), fName);
+        var pvf = Send(candidate, Sel("newFunctionWithName:"), pvName);
+        var pff = Send(candidate, Sel("newFunctionWithName:"), pfName);
         Release(vName);
         Release(fName);
+        Release(pvName);
+        Release(pfName);
 
-        if (vf != IntPtr.Zero && ff != IntPtr.Zero)
+        if (vf != IntPtr.Zero && ff != IntPtr.Zero && pvf != IntPtr.Zero && pff != IntPtr.Zero)
         {
             library = candidate;
             vertexFn = vf;
             fragmentFn = ff;
+            perspVertexFn = pvf;
+            perspFragmentFn = pff;
             return true;
         }
 
         if (vf != IntPtr.Zero) Release(vf);
         if (ff != IntPtr.Zero) Release(ff);
+        if (pvf != IntPtr.Zero) Release(pvf);
+        if (pff != IntPtr.Zero) Release(pff);
         Release(candidate);
         return false;
     }
@@ -310,6 +349,52 @@ public sealed unsafe class MetalDevice : GpuDevice
     public IntPtr Handle => _device;
 
     internal IntPtr Queue => _queue;
+
+    public override GpuDeviceInteropInfo? GetInteropInfo()
+    {
+        if (_disposed) return null;
+        return new GpuDeviceInteropInfo(
+            supportedHandleKinds: s_interopHandleKinds,
+            supportedSyncKinds: s_interopSyncKinds,
+            nativeDeviceHandle: _device);
+    }
+
+    public override GpuTexture ImportExternalTexture(in ExternalGpuTextureDesc desc)
+    {
+        ThrowIfDisposed();
+        if (desc.HandleKind != ExternalGpuHandleKind.IOSurface)
+            throw new GpuInteropException($"Metal backend does not support external texture handle kind '{desc.HandleKind}'.");
+        if (desc.Handle == 0)
+            throw new GpuInteropException("External IOSurface handle must be non-zero.");
+        int max = Capabilities.MaxTextureSize;
+        if (desc.Width <= 0 || desc.Height <= 0 || desc.Width > max || desc.Height > max)
+            throw new GpuInteropException($"External texture size {desc.Width}x{desc.Height} is invalid or exceeds device limit {max}.");
+
+        GpuTextureFormat format = desc.Format switch
+        {
+            ExternalGpuPixelFormat.Rgba8Unorm => GpuTextureFormat.Rgba8Unorm,
+            ExternalGpuPixelFormat.Bgra8Unorm => GpuTextureFormat.Bgra8Unorm,
+            ExternalGpuPixelFormat.Rgba16Float => GpuTextureFormat.Rgba16Float,
+            _ => throw new GpuInteropException($"Unsupported external pixel format '{desc.Format}'."),
+        };
+
+        IntPtr texture;
+        using (AutoreleasePool.Push())
+        {
+            var d = Send(Class("MTLTextureDescriptor"), Sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"),
+                Mtl.PixelFormat(format), (ulong)desc.Width, (ulong)desc.Height, (byte)0);
+            SendVoid(d, Sel("setUsage:"), Mtl.TextureUsageShaderRead);
+            SendVoid(d, Sel("setStorageMode:"), _hasUnifiedMemory ? Mtl.StorageModeShared : Mtl.StorageModeManaged);
+            texture = Send(_device, Sel("newTextureWithDescriptor:iosurface:plane:"), d, (IntPtr)desc.Handle, 0UL);
+        }
+        if (texture == IntPtr.Zero)
+            throw new GpuInteropException($"Metal failed to import {desc.Width}x{desc.Height} {desc.Format} IOSurface.");
+
+        return new MetalTexture(
+            texture, desc.Width, desc.Height, format, GpuTextureUsage.Sampled,
+            owned: true,
+            ownedIoSurface: desc.OwnsHandle ? (IntPtr)desc.Handle : IntPtr.Zero);
+    }
 
     public override GpuTexture CreateTexture(in GpuTextureDesc desc)
     {
@@ -474,9 +559,11 @@ public sealed unsafe class MetalDevice : GpuDevice
         var desc = New("MTLRenderPipelineDescriptor");
         try
         {
-            SendVoid(desc, Sel("setVertexFunction:"), _vertexFunction);
+            bool isPerspective = kind == GpuPipelineKind.PerspectiveQuad;
+            SendVoid(desc, Sel("setVertexFunction:"), isPerspective ? _perspectiveVertexFunction : _vertexFunction);
             var frag = kind switch
             {
+                GpuPipelineKind.PerspectiveQuad => _perspectiveFragmentFunction,
                 GpuPipelineKind.QuadFast when _fragmentFastFunction != IntPtr.Zero => _fragmentFastFunction,
                 GpuPipelineKind.QuadFilter when _fragmentFilterFunction != IntPtr.Zero => _fragmentFilterFunction,
                 GpuPipelineKind.QuadFramebufferFetch when _fragmentFbFetchFunction != IntPtr.Zero => _fragmentFbFetchFunction,
@@ -525,29 +612,36 @@ public sealed unsafe class MetalDevice : GpuDevice
 
     void TryPersistPipelineToArchive(IntPtr desc)
     {
-        try
+        lock (s_binaryArchiveLock)
         {
-            SendVoid(desc, Sel("setBinaryArchives:"), IntPtr.Zero);
-            IntPtr err = IntPtr.Zero;
-            if (SendByte(_binaryArchive, Sel("addRenderPipelineFunctionsWithDescriptor:error:"), desc, (IntPtr)(&err)) == 0)
-                return;
-            string tmpPath = _binaryArchivePath! + "." + Environment.ProcessId + ".tmp";
-            var nsTmp = NewString(tmpPath);
-            var url = Send(Class("NSURL"), Sel("fileURLWithPath:"), nsTmp);
-            Release(nsTmp);
-            err = IntPtr.Zero;
-            if (url != IntPtr.Zero && SendByte(_binaryArchive, Sel("serializeToURL:error:"), url, (IntPtr)(&err)) != 0)
+            string? tmpPath = null;
+            try
             {
-                File.Move(tmpPath, _binaryArchivePath!, overwrite: true);
+                SendVoid(desc, Sel("setBinaryArchives:"), IntPtr.Zero);
+                IntPtr err = IntPtr.Zero;
+                if (SendByte(_binaryArchive, Sel("addRenderPipelineFunctionsWithDescriptor:error:"), desc, (IntPtr)(&err)) == 0)
+                    return;
+                tmpPath = _binaryArchivePath! + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                var nsTmp = NewString(tmpPath);
+                var url = Send(Class("NSURL"), Sel("fileURLWithPath:"), nsTmp);
+                Release(nsTmp);
+                err = IntPtr.Zero;
+                if (url != IntPtr.Zero && SendByte(_binaryArchive, Sel("serializeToURL:error:"), url, (IntPtr)(&err)) != 0)
+                {
+                    File.Move(tmpPath, _binaryArchivePath!, overwrite: true);
+                }
+                else if (File.Exists(tmpPath))
+                {
+                    File.Delete(tmpPath);
+                }
             }
-            else if (File.Exists(tmpPath))
+            catch
             {
-                File.Delete(tmpPath);
+                if (tmpPath is not null)
+                {
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                }
             }
-        }
-        catch
-        {
-            // 缓存落盘为最佳努力：只读文件系统或并发竞争时忽略
         }
     }
 
@@ -596,6 +690,8 @@ public sealed unsafe class MetalDevice : GpuDevice
         foreach (var s in _samplers) Release(s);
         Release(_vertexFunction);
         Release(_fragmentFunction);
+        if (_perspectiveVertexFunction != IntPtr.Zero) Release(_perspectiveVertexFunction);
+        if (_perspectiveFragmentFunction != IntPtr.Zero) Release(_perspectiveFragmentFunction);
         if (_fragmentFastFunction != IntPtr.Zero) Release(_fragmentFastFunction);
         if (_fragmentFilterFunction != IntPtr.Zero) Release(_fragmentFilterFunction);
         if (_fragmentFbFetchFunction != IntPtr.Zero) Release(_fragmentFbFetchFunction);
@@ -637,12 +733,14 @@ internal sealed class MetalBuffer : GpuBuffer
 internal sealed class MetalTexture : GpuTexture
 {
     readonly bool _owned;
+    readonly IntPtr _ownedIoSurface;
 
-    public MetalTexture(IntPtr handle, int width, int height, GpuTextureFormat format, GpuTextureUsage usage, bool owned)
+    public MetalTexture(IntPtr handle, int width, int height, GpuTextureFormat format, GpuTextureUsage usage, bool owned, IntPtr ownedIoSurface = default)
         : base(width, height, format, usage)
     {
         Handle = handle;
         _owned = owned;
+        _ownedIoSurface = ownedIoSurface;
     }
 
     public IntPtr Handle { get; }
@@ -650,5 +748,6 @@ internal sealed class MetalTexture : GpuTexture
     protected override void Release()
     {
         if (_owned) ObjC.Release(Handle);
+        if (_ownedIoSurface != IntPtr.Zero) ObjC.CFRelease(_ownedIoSurface);
     }
 }

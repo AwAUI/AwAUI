@@ -14,6 +14,8 @@ internal static class MetalShaders
     public const string FragmentFastFunction = "quad_fragment_fast";
     public const string FragmentFilterFunction = "quad_fragment_filter";
     public const string FragmentFbFetchFunction = "quad_fragment_fbfetch";
+    public const string PerspectiveVertexFunction = "perspective_quad_vertex";
+    public const string PerspectiveFragmentFunction = "perspective_quad_fragment";
 
     public static string GetSource(bool supportsFramebufferFetch) =>
         supportsFramebufferFetch ? Source + FbFetchExtension : Source;
@@ -298,8 +300,9 @@ static float4 gradientColor(QuadInstance q, float2 p, uint kind, uint spread, te
 // 位图采样（QuadPaint.Image，与软件后端 ImageShader 相同）：(u, v) = (paint0·(p,1), paint1·(p,1)) 为纹素坐标；
 // extra = 纹素下标的钳制范围 (x0, y0, x1, y1)（含两端）；mode 0 = 最近，1 = 双线性；paint1.w = 不透明度。
 // 下标先在浮点域钳制再转整数（巨大或越界的坐标也只会读到钳制范围内的纹素）。
-static float4 imageColor(QuadInstance q, float2 p, uint mode, texture2d<float> img)
+static float4 imageColor(QuadInstance q, float2 p, uint paintBits, texture2d<float> img)
 {
+    uint mode = (paintBits >> 4) & 15u;
     float3 hp = float3(p, 1.0);
     float2 uv = float2(dot(q.paint0.xyz, hp), dot(q.paint1.xyz, hp));
     float2 lo = q.extra.xy, hi = q.extra.zw;
@@ -320,6 +323,7 @@ static float4 imageColor(QuadInstance q, float2 p, uint mode, texture2d<float> i
         float4 bottom = c01 + (c11 - c01) * t.x;
         c = top + (bottom - top) * t.y;
     }
+    if ((paintBits & 512u) != 0u) c.rgb *= c.a;
     return c * q.paint1.w;
 }
 
@@ -689,7 +693,7 @@ fragment float4 quad_fragment_fast(VOut in [[stage_in]],
         }
         uint paint = paintBits & 15u;
         if (paint == 0u) src = q.color;
-        else if (paint == 5u) src = imageColor(q, p, (paintBits >> 4) & 15u, lutTex);
+        else if (paint == 5u) src = imageColor(q, p, paintBits, lutTex);
         else src = gradientColor(q, p, paint, (paintBits >> 4) & 15u, lutTex);
     }
     cov = applyClips(q, p, ip, cov, clips, clipTex);
@@ -751,12 +755,126 @@ fragment float4 quad_fragment(VOut in [[stage_in]],
         }
         uint paint = paintBits & 15u;
         if (paint == 0u) src = q.color;
-        else if (paint == 5u) src = imageColor(q, p, (paintBits >> 4) & 15u, lutTex);
+        else if (paint == 5u) src = imageColor(q, p, paintBits, lutTex);
         else src = gradientColor(q, p, paint, (paintBits >> 4) & 15u, lutTex);
     }
     cov = applyClips(q, p, ip, cov, clips, clipTex);
 
     uint blend = q.kinds.w;
+    if (blend == 0u) return src * cov;
+    float4 d = dstTex.read(uint2(ip - int2(u.dst.xy)));
+    float4 r = blendModes(src, d, blend - 1u);
+    return d + (r - d) * cov;
+}
+
+// ---------------------------------------------------------------- 透视四边形（GpuPipelineKind.PerspectiveQuad）
+
+struct PerspectiveQuadInstance {
+    float4 v0;
+    float4 v1;
+    float4 v2;
+    float4 v3;
+    float4 vCoord;
+    float4 texClamp;
+    float4 clip;
+    float4 params;
+};
+
+struct PerspectiveVOut {
+    float4 position [[position]];
+    float2 uv;
+    uint instance [[flat]];
+};
+
+vertex PerspectiveVOut perspective_quad_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                               const device PerspectiveQuadInstance* instances [[buffer(0)]],
+                                               constant QuadUniforms& u [[buffer(1)]])
+{
+    PerspectiveQuadInstance q = instances[iid];
+    float4 v;
+    float vy;
+    if (vid == 0u) { v = q.v0; vy = q.vCoord.x; }
+    else if (vid == 1u) { v = q.v1; vy = q.vCoord.y; }
+    else if (vid == 2u) { v = q.v2; vy = q.vCoord.z; }
+    else { v = q.v3; vy = q.vCoord.w; }
+    float w = v.w;
+    PerspectiveVOut o;
+    o.position = float4((v.x - u.target.x * w) * u.target.z - w,
+                        w - (v.y - u.target.y * w) * u.target.w,
+                        0.0, w);
+    o.uv = float2(v.z, vy);
+    o.instance = iid;
+    return o;
+}
+
+static float perspectiveEdgeHalfPlane(float2 p, float2 a, float2 b, float orient)
+{
+    float2 e = b - a;
+    float len = length(e);
+    if (len < 1e-5) return 1.0;
+    float2 n = float2(-e.y, e.x) * (orient / len);
+    float s = dot(p - a, n);
+    return halfPlaneCoverage(n, s);
+}
+
+static float perspectiveQuadEdgeCoverage(PerspectiveQuadInstance q, float2 p)
+{
+    float2 p0 = q.v0.xy / q.v0.w;
+    float2 p1 = q.v1.xy / q.v1.w;
+    float2 p2 = q.v2.xy / q.v2.w;
+    float2 p3 = q.v3.xy / q.v3.w;
+    float2 d1 = p1 - p0, d2 = p3 - p0, d3 = p2 - p0;
+    float area = (d1.x * d2.y - d1.y * d2.x) + (d2.x * d3.y - d2.y * d3.x);
+    float orient = area >= 0.0 ? 1.0 : -1.0;
+    float cov = perspectiveEdgeHalfPlane(p, p0, p1, orient);
+    cov *= perspectiveEdgeHalfPlane(p, p1, p3, orient);
+    cov *= perspectiveEdgeHalfPlane(p, p3, p2, orient);
+    cov *= perspectiveEdgeHalfPlane(p, p2, p0, orient);
+    return cov;
+}
+
+fragment float4 perspective_quad_fragment(PerspectiveVOut in [[stage_in]],
+                                          const device PerspectiveQuadInstance* instances [[buffer(0)]],
+                                          constant QuadUniforms& u [[buffer(1)]],
+                                          const device ClipShape* clips [[buffer(2)]],
+                                          texture2d<float> srcTex [[texture(0)]],
+                                          texture2d<float> clipTex [[texture(2)]],
+                                          texture2d<float> dstTex [[texture(3)]])
+{
+    PerspectiveQuadInstance q = instances[in.instance];
+    float2 p = in.position.xy + u.target.xy;
+    int2 ip = int2(floor(p));
+    uint flags = uint(q.params.z);
+    float2 lo = q.texClamp.xy, hi = q.texClamp.zw;
+    float4 src;
+    if ((flags & 1u) == 0u) {
+        src = srcTex.read(uint2(clamp(floor(in.uv), lo, hi)));
+    } else {
+        float2 f = in.uv - 0.5;
+        float2 i0 = floor(f);
+        float2 t = clamp(f - i0, 0.0, 1.0);
+        uint2 a = uint2(clamp(i0, lo, hi));
+        uint2 b = uint2(clamp(i0 + 1.0, lo, hi));
+        float4 c00 = srcTex.read(uint2(a.x, a.y));
+        float4 c10 = srcTex.read(uint2(b.x, a.y));
+        float4 c01 = srcTex.read(uint2(a.x, b.y));
+        float4 c11 = srcTex.read(uint2(b.x, b.y));
+        float4 top = c00 + (c10 - c00) * t.x;
+        float4 bottom = c01 + (c11 - c01) * t.x;
+        src = top + (bottom - top) * t.y;
+    }
+    if ((flags & 2u) != 0u) src.rgb *= src.a;
+
+    float cov = q.params.x;
+    if (q.params.w != 0.0) cov *= perspectiveQuadEdgeCoverage(q, p);
+    if (q.clip.z != 0.0) cov *= clipTex.read(uint2(ip + int2(q.clip.xy))).r;
+    if (q.clip.w != 0.0) {
+        ClipShape c = clips[uint(q.clip.w) - 1u];
+        float cc = roundRectCoverage(c.rect, c.radiiX, c.radiiY, p);
+        cov *= c.flags.x != 0.0 ? (cc >= 0.5 ? 1.0 : 0.0) : cc;
+    }
+
+    uint blend = uint(q.params.y);
     if (blend == 0u) return src * cov;
     float4 d = dstTex.read(uint2(ip - int2(u.dst.xy)));
     float4 r = blendModes(src, d, blend - 1u);
@@ -818,7 +936,7 @@ fragment float4 quad_fragment_fbfetch(VOut in [[stage_in]],
         }
         uint paint = paintBits & 15u;
         if (paint == 0u) src = q.color;
-        else if (paint == 5u) src = imageColor(q, p, (paintBits >> 4) & 15u, lutTex);
+        else if (paint == 5u) src = imageColor(q, p, paintBits, lutTex);
         else src = gradientColor(q, p, paint, (paintBits >> 4) & 15u, lutTex);
     }
     cov = applyClips(q, p, ip, cov, clips, clipTex);

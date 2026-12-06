@@ -80,6 +80,7 @@ internal static class D3D11Constants
 
     // DXGI
     public const int DxgiFormatR32G32B32A32Float = 2;
+    public const int DxgiFormatR16G16B16A16Float = 10;
     public const int DxgiFormatR8G8B8A8Unorm = 28;
     public const int DxgiFormatR8Unorm = 61;
     public const int DxgiFormatB8G8R8A8Unorm = 87;
@@ -93,6 +94,8 @@ internal static class D3D11Constants
 
     public const int S_OK = 0;
     public const int S_FALSE = 1;
+    public const int WaitAbandoned = 0x00000080;
+    public const int WaitTimeout = 0x00000102;
     public const int DxgiStatusOccluded = 0x087A0001;
     public const int DxgiErrorInvalidCall = unchecked((int)0x887A0001);
     public const int DxgiErrorDeviceRemoved = unchecked((int)0x887A0005);
@@ -109,6 +112,8 @@ internal static class D3D11Iids
 {
     public static readonly Guid IdxgiDevice = new Guid("54ec77fa-1377-44e6-8c32-88fd5f44c84c");
     public static readonly Guid IdxgiFactory2 = new Guid("50c83a1c-e072-4c48-87b0-3630fa36a6d0");
+    public static readonly Guid IdxgiKeyedMutex = new Guid("9d8e1289-d7b3-465f-8126-250e349af85d");
+    public static readonly Guid Id3D11Device1 = new Guid("a04bfb29-08ef-43d6-a49c-a9bdbdcbe686");
     public static readonly Guid Id3D11Texture2D = new Guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
 }
 
@@ -319,6 +324,10 @@ internal static unsafe class D3D11Native
 {
     public const string D3D11 = "d3d11.dll";
     public const string D3DCompiler = "d3dcompiler_47.dll";
+    public const string Kernel32 = "kernel32.dll";
+
+    [DllImport(Kernel32, ExactSpelling = true)]
+    public static extern int CloseHandle(IntPtr handle);
 
     [DllImport(D3D11, ExactSpelling = true)]
     public static extern int D3D11CreateDevice(

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.Metal.Interop;
 using static AwAUI.Rhi.Metal.Interop.ObjC;
@@ -14,6 +15,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
 {
     readonly MetalDevice _device;
     readonly List<UploadChunk> _chunks = new();
+    List<(IntPtr Event, ulong Value)>? _pendingSignalEvents;
     IntPtr _commandBuffer;
     IntPtr _blit;
     MetalRenderPass? _pass;
@@ -160,7 +162,62 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
 
     internal void PassEnded(MetalRenderPass pass)
     {
-        if (_pass == pass) _pass = null;
+        if (_pass == pass)
+        {
+            _pass = null;
+            FlushPendingSignalEvents();
+        }
+    }
+
+    public override bool AcquireExternalSync(GpuTexture texture, in ExternalGpuFrameSync sync)
+    {
+        ThrowIfDone();
+        if (sync.Kind == ExternalGpuSyncKind.None || sync.Kind == ExternalGpuSyncKind.ImplicitSameQueue)
+            return true;
+        if (sync.Kind != ExternalGpuSyncKind.MetalSharedEvent || sync.SyncHandle == 0)
+            return false;
+        if (_pass != null)
+            return false;
+        EndBlit();
+        SendVoid(_commandBuffer, Sel("encodeWaitForEvent:value:"), (IntPtr)sync.SyncHandle, sync.AcquireKey);
+        return true;
+    }
+
+    public override void ReleaseExternalSync(GpuTexture texture, in ExternalGpuFrameSync sync)
+    {
+        ThrowIfDone();
+        if (sync.Kind != ExternalGpuSyncKind.MetalSharedEvent || sync.SyncHandle == 0)
+            return;
+        if (_pass != null)
+        {
+            _pendingSignalEvents ??= new List<(IntPtr, ulong)>();
+            _pendingSignalEvents.Add((Retain((IntPtr)sync.SyncHandle), sync.ReleaseKey));
+            return;
+        }
+        EndBlit();
+        SendVoid(_commandBuffer, Sel("encodeSignalEvent:value:"), (IntPtr)sync.SyncHandle, sync.ReleaseKey);
+    }
+
+    void FlushPendingSignalEvents()
+    {
+        if (_pendingSignalEvents is null || _pendingSignalEvents.Count == 0) return;
+        EndBlit();
+        for (int i = 0; i < _pendingSignalEvents.Count; i++)
+        {
+            var (ev, val) = _pendingSignalEvents[i];
+            if (_commandBuffer != IntPtr.Zero)
+                SendVoid(_commandBuffer, Sel("encodeSignalEvent:value:"), ev, val);
+            Release(ev);
+        }
+        _pendingSignalEvents.Clear();
+    }
+
+    void DiscardPendingSignalEvents()
+    {
+        if (_pendingSignalEvents is null || _pendingSignalEvents.Count == 0) return;
+        for (int i = 0; i < _pendingSignalEvents.Count; i++)
+            Release(_pendingSignalEvents[i].Event);
+        _pendingSignalEvents.Clear();
     }
 
     public override void Present(GpuSwapchain swapchain)
@@ -176,6 +233,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         if (_present is { CapturePresentedFrames: true } capture && capture.CurrentTexture is { } presented)
             capture.SetCapture(ReadTexture(presented, new PixelRect(0, 0, presented.Width, presented.Height)));
         EndBlit();
+        FlushPendingSignalEvents();
         IntPtr drawable = _present?.TakeDrawable() ?? IntPtr.Zero;
         // presentsWithTransaction：提交并等待调度后在本线程呈现，新帧随当前 CA 事务上屏（见 MetalSwapchain 说明）
         bool withTransaction = drawable != IntPtr.Zero && _present!.PresentsWithTransaction;
@@ -229,6 +287,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         _done = true;
         _pass?.Abandon();
         _pass = null;
+        DiscardPendingSignalEvents();
         EndBlit();
         // 未提交的命令缓冲直接丢弃；上传块没有被 GPU 使用，立即归还
         Release(_commandBuffer);

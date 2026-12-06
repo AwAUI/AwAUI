@@ -56,6 +56,20 @@ internal static class D3D11Vtables
         public const int GetCreationFlags = 38;
         public const int GetDeviceRemovedReason = 39;
         public const int GetImmediateContext = 40;
+        public const int SetExceptionMode = 41;
+        public const int GetExceptionMode = 42;
+    }
+
+    /// <summary>ID3D11Device1（继承 ID3D11Device，d3d11_1.h）。</summary>
+    internal static class Device1
+    {
+        public const int GetImmediateContext1 = 43;
+        public const int CreateDeferredContext1 = 44;
+        public const int CreateBlendState1 = 45;
+        public const int CreateRasterizerState1 = 46;
+        public const int CreateDeviceContextState = 47;
+        public const int OpenSharedResource1 = 48;
+        public const int OpenSharedResourceByName = 49;
     }
 
     /// <summary>ID3D11DeviceContext（继承 ID3D11DeviceChild，后者带 GetDevice/私有数据 4 个方法）。</summary>
@@ -180,6 +194,14 @@ internal static class D3D11Vtables
         public const int RegisterOcclusionStatusEvent = 22;
         public const int UnregisterOcclusionStatus = 23;
         public const int CreateSwapChainForComposition = 24;
+    }
+
+    /// <summary>IDXGIKeyedMutex（继承 IDXGIDeviceSubObject，dxgi.h）。</summary>
+    internal static class DxgiKeyedMutex
+    {
+        public const int GetDevice = 7;
+        public const int AcquireSync = 8;
+        public const int ReleaseSync = 9;
     }
 
     /// <summary>ID3DBlob。</summary>
