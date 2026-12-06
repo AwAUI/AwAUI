@@ -338,7 +338,7 @@ public sealed partial class TextLayout
         {
             UnitStart = start,
             UnitEnd = end,
-            StartOffset = start < _units.Length ? _units[start].Start : _text.Length,
+            StartOffset = start < _units.Length ? _units[start].Start : _source.Length,
             EllipsisItem = -1,
             LastInParagraph = lastInParagraph,
         };

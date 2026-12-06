@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace AwAUI.UI;
 
@@ -16,34 +17,73 @@ internal enum FiberKind : byte
 }
 
 /// <summary>
+/// <see cref="Fiber"/> 按种类互斥持有的节点描述或存活组件实例（C# 15 纯引用联合：底层仅占单个 8B 引用，零装箱，相比独立字段每个节点节省 32B）。
+/// </summary>
+internal union FiberPayload(ElementNode, TextNode, Fragment, Portal, Component);
+
+/// <summary>
 /// 协调用的内部实例记录，镜像描述树的结构：元素、文本、组件、片段各一种。
 /// 组件与片段不产生元素，它们的元素放在最近的宿主（元素或根）下。
 /// </summary>
 internal sealed class Fiber
 {
     public FiberKind Kind;
+    public bool HadDuplicateKeys;
     public Type? Type;
     public object? Key;
     public Fiber? Parent;
     public List<Fiber>? Children;
 
-    /// <summary>元素 / 文本 / 根：对应的存活元素。</summary>
+    /// <summary>元素 / 文本 / 根 / 传送门：对应的存活元素。</summary>
     public Element? Element;
 
+    /// <summary>按 <see cref="Kind"/> 互斥存放的描述或存活组件实例。</summary>
+    public FiberPayload Payload;
+
     /// <summary>元素：上一次的描述（供 Diff 比较）。</summary>
-    public ElementNode? ElementNode;
+    public ElementNode? ElementNode
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Payload.Value as ElementNode;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (value is not null) Payload = value; else Payload = default; }
+    }
 
     /// <summary>文本：上一次的描述。</summary>
-    public TextNode? TextNode;
+    public TextNode? TextNode
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Payload.Value as TextNode;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (value is not null) Payload = value; else Payload = default; }
+    }
 
     /// <summary>片段：上一次的描述。</summary>
-    public Fragment? FragmentNode;
+    public Fragment? FragmentNode
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Payload.Value as Fragment;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (value is not null) Payload = value; else Payload = default; }
+    }
 
     /// <summary>传送门：上一次的描述。</summary>
-    public Portal? PortalNode;
+    public Portal? PortalNode
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Payload.Value as Portal;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (value is not null) Payload = value; else Payload = default; }
+    }
 
     /// <summary>组件：存活实例。</summary>
-    public Component? Component;
+    public Component? Component
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Payload.Value as Component;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (value is not null) Payload = value; else Payload = default; }
+    }
 
     /// <summary>匹配过程中的临时标记。</summary>
     public long Stamp;

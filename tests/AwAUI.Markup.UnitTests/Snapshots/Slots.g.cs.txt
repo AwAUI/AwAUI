@@ -21,12 +21,12 @@ namespace MyApp
             var __s2 = new global::AwAUI.UI.NodeList();
             var __n3 = new global::AwAUI.UI.Text();
             __n3.Class = "h";
-            var __c4 = new global::AwAUI.UI.NodeList();
+            var __c4 = new global::AwAUI.UI.NodeList(1);
             __c4.Add("标题");
             __n3.Children = __c4;
             __s2.Add(__n3);
             __n1.Header = __s2;
-            var __c5 = new global::AwAUI.UI.NodeList();
+            var __c5 = new global::AwAUI.UI.NodeList(1);
             __c5.Add("正文 & 内容");
             __n1.Children = __c5;
             __r0.Add(__n1);
@@ -34,14 +34,14 @@ namespace MyApp
             __n6.Items = rows;
             __n6.ItemTemplate = row =>
             {
-                var __t7 = new global::AwAUI.UI.NodeList();
+                var __t7 = new global::AwAUI.UI.NodeList(1);
                 var __n8 = new global::AwAUI.UI.Div();
                 __n8.Key = row.Id;
                 __n8.TabIndex = 0;
                 __n8.Attributes["hidden"] = "";
                 __n8.AriaLabel = "行";
                 __n8.Class = "row " + (row.Selected ? "sel" : "");
-                var __c9 = new global::AwAUI.UI.NodeList();
+                var __c9 = new global::AwAUI.UI.NodeList(1);
                 __c9.Add(global::AwAUI.UI.Node.From(row.Name));
                 __n8.Children = __c9;
                 __t7.Add(__n8);
@@ -58,7 +58,7 @@ namespace MyApp
             {
                 case 0:
                     var __n10 = new global::AwAUI.UI.Text();
-                    var __c11 = new global::AwAUI.UI.NodeList();
+                    var __c11 = new global::AwAUI.UI.NodeList(1);
                     __c11.Add("空");
                     __n10.Children = __c11;
                     __r0.Add(__n10);
@@ -66,9 +66,9 @@ namespace MyApp
         break;
     
                 default:
-                    var __f12 = new global::AwAUI.UI.NodeList();
+                    var __f12 = new global::AwAUI.UI.NodeList(1);
                     var __n13 = new global::AwAUI.UI.Span();
-                    var __c14 = new global::AwAUI.UI.NodeList();
+                    var __c14 = new global::AwAUI.UI.NodeList(1);
                     __c14.Add("多");
                     __n13.Children = __c14;
                     __f12.Add(__n13);

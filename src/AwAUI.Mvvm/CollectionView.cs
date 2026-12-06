@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Linq;
 
@@ -21,36 +22,92 @@ public enum ListSortDirection
 /// <summary>Describes one sort key of a <see cref="CollectionView{T}"/>.</summary>
 public sealed class SortDescription
 {
+    readonly Func<object?, object?> _keySelector;
+
     /// <summary>Creates an ascending sort description.</summary>
     /// <param name="propertyName">The property path used as the key.</param>
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public SortDescription(string propertyName) : this(propertyName, ListSortDirection.Ascending) { }
 
     /// <summary>Creates a sort description.</summary>
     /// <param name="propertyName">The property path used as the key.</param>
     /// <param name="direction">The sort direction.</param>
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public SortDescription(string propertyName, ListSortDirection direction)
+        : this(CreatePropertyPathSelector(propertyName), direction, propertyName) { }
+
+    SortDescription(Func<object?, object?> keySelector, ListSortDirection direction, string? propertyName)
     {
-        PropertyName = propertyName ?? throw new ArgumentNullException(nameof(propertyName));
+        _keySelector = keySelector ?? throw new ArgumentNullException(nameof(keySelector));
+        PropertyName = propertyName ?? string.Empty;
         Direction = direction;
     }
 
-    /// <summary>The property path used as the key.</summary>
+    /// <summary>Creates an AOT-safe sort description from a compiled key selector.</summary>
+    /// <typeparam name="T">The item type.</typeparam>
+    /// <param name="keySelector">Reads the sort key from an item.</param>
+    /// <param name="direction">The sort direction.</param>
+    /// <returns>The sort description.</returns>
+    public static SortDescription Create<T>(Func<T, object?> keySelector, ListSortDirection direction = ListSortDirection.Ascending)
+    {
+        if (keySelector is null) throw new ArgumentNullException(nameof(keySelector));
+        return new SortDescription(item => keySelector((T)item!), direction, null);
+    }
+
+    /// <summary>The property path used as the key, or an empty string for a delegate-based key.</summary>
     public string PropertyName { get; }
 
     /// <summary>The sort direction.</summary>
     public ListSortDirection Direction { get; }
+
+    internal object? GetKey(object? item) => _keySelector(item);
+
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
+    static Func<object?, object?> CreatePropertyPathSelector(string propertyName)
+    {
+        var path = PropertyPath.Parse(propertyName ?? throw new ArgumentNullException(nameof(propertyName)));
+        return item => path.TryGetValue(item, out object? value) ? value : null;
+    }
 }
 
 /// <summary>Describes one grouping level of a <see cref="CollectionView{T}"/>.</summary>
 public sealed class GroupDescription
 {
+    readonly Func<object?, object?> _keySelector;
+
     /// <summary>Creates a grouping description.</summary>
     /// <param name="propertyName">The property path used as the group key.</param>
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public GroupDescription(string propertyName)
-        => PropertyName = propertyName ?? throw new ArgumentNullException(nameof(propertyName));
+        : this(CreatePropertyPathSelector(propertyName), propertyName) { }
 
-    /// <summary>The property path used as the group key.</summary>
+    GroupDescription(Func<object?, object?> keySelector, string? propertyName)
+    {
+        _keySelector = keySelector ?? throw new ArgumentNullException(nameof(keySelector));
+        PropertyName = propertyName ?? string.Empty;
+    }
+
+    /// <summary>Creates an AOT-safe grouping description from a compiled key selector.</summary>
+    /// <typeparam name="T">The item type.</typeparam>
+    /// <param name="keySelector">Reads the group key from an item.</param>
+    /// <returns>The grouping description.</returns>
+    public static GroupDescription Create<T>(Func<T, object?> keySelector)
+    {
+        if (keySelector is null) throw new ArgumentNullException(nameof(keySelector));
+        return new GroupDescription(item => keySelector((T)item!), null);
+    }
+
+    /// <summary>The property path used as the group key, or an empty string for a delegate-based key.</summary>
     public string PropertyName { get; }
+
+    internal object? GetKey(object? item) => _keySelector(item);
+
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
+    static Func<object?, object?> CreatePropertyPathSelector(string propertyName)
+    {
+        var path = PropertyPath.Parse(propertyName ?? throw new ArgumentNullException(nameof(propertyName)));
+        return item => path.TryGetValue(item, out object? value) ? value : null;
+    }
 }
 
 /// <summary>A group produced by a <see cref="CollectionView{T}"/>.</summary>
@@ -275,8 +332,7 @@ public sealed class CollectionView<T> : IReadOnlyList<T>, INotifyCollectionChang
         var comparer = ObjectComparer.Instance;
         foreach (var description in SortDescriptions)
         {
-            var path = PropertyPath.Parse(description.PropertyName);
-            Func<T, object?> key = item => path.TryGetValue(item, out object? value) ? value : null;
+            Func<T, object?> key = item => description.GetKey(item);
             bool ascending = description.Direction == ListSortDirection.Ascending;
             ordered = ordered is null
                 ? ascending ? items.OrderBy(key, comparer) : items.OrderByDescending(key, comparer)
@@ -289,11 +345,11 @@ public sealed class CollectionView<T> : IReadOnlyList<T>, INotifyCollectionChang
     {
         if (depth >= GroupDescriptions.Count) return new List<CollectionViewGroup<T>>();
 
-        var path = PropertyPath.Parse(GroupDescriptions[depth].PropertyName);
+        var description = GroupDescriptions[depth];
         var buckets = new List<GroupBucket>();
         foreach (var item in items)
         {
-            object? key = path.TryGetValue(item, out object? value) ? value : null;
+            object? key = description.GetKey(item);
             GroupBucket? bucket = null;
             foreach (var candidate in buckets)
             {

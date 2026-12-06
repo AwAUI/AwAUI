@@ -74,6 +74,7 @@ internal static unsafe class ObjC
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern ulong SendULong(IntPtr self, IntPtr sel);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern double SendDouble(IntPtr self, IntPtr sel);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern byte SendByte(IntPtr self, IntPtr sel, ulong a);
+    [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern byte SendByte(IntPtr self, IntPtr sel, IntPtr a, IntPtr b);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern byte SendByte(IntPtr self, IntPtr sel);
 
     // copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:
@@ -125,16 +126,22 @@ internal static unsafe class ObjC
         public int GetHashCode(string obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
     }
 
-    public static IntPtr Class(string name)
+    public static IntPtr TryClass(string name)
     {
         lock (Classes)
         {
             if (Classes.TryGetValue(name, out var c)) return c;
             fixed (byte* p = Utf8(name)) c = objc_getClass(p);
-            if (c == IntPtr.Zero) throw new InvalidOperationException($"Objective-C class '{name}' not found.");
-            Classes[name] = c;
+            if (c != IntPtr.Zero) Classes[name] = c;
             return c;
         }
+    }
+
+    public static IntPtr Class(string name)
+    {
+        var c = TryClass(name);
+        if (c == IntPtr.Zero) throw new InvalidOperationException($"Objective-C class '{name}' not found.");
+        return c;
     }
 
     /// <summary>加载系统框架，使其中的 Objective-C 类对 objc_getClass 可见。失败时返回 false。</summary>

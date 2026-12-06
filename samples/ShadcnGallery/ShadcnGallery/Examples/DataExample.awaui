@@ -47,7 +47,7 @@
 
     static readonly IReadOnlyList<PackageItem> Packages =
     [
-        new("AwAUI", "Desktop / Web / netstandard2.0", "Stable"),
+        new("AwAUI", "Desktop / Web / .NET 10–11", "Stable"),
         new("AwAUI.Shadcn", "New York v4 Components", "Stable"),
         new("AwAUI.Tailwind", "Tailwind v4.3.5 Engine", "Stable"),
         new("AwAUI.Render", "CPU Raster + GPU RHI", "Stable"),

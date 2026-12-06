@@ -18,7 +18,7 @@ public class PropertyTests
 
 #if NET
     /// <summary>
-    /// 与运行时自带的 General_Category 对照（.NET Framework 的 Unicode 数据过旧，且没有按码位查询的重载，不参与）。运行时的 Unicode 版本较旧：只比较运行时认为已分配的码位，
+    /// 与运行时自带的 General_Category 对照。运行时的 Unicode 版本较旧：只比较运行时认为已分配的码位，
     /// 不一致的码位必须恰好是上面列出的、在新版本中改过类别的字符。
     /// </summary>
     [Fact]

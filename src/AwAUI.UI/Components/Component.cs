@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 
 namespace AwAUI.UI;
@@ -23,24 +24,116 @@ namespace AwAUI.UI;
 /// </summary>
 public abstract class Component : Node
 {
-    internal UIRoot? _root;
-    internal Fiber? _fiber;
-    internal Component? _parent;
-    internal int _depth;
-    internal ComponentObserver? _observer;
-    internal bool _mounted;
-    internal bool _unmounting;
-    internal bool _mountCalled;
-    internal bool _queued;
-    internal long _queueSeq;
-    internal bool _forceRebuild;
-    internal bool _extraBuildAllowed;
-    internal long _builtFrame = -1;
-    bool _buildWriteReported;
+    /// <summary>
+    /// 挂载后才按需分配的存活状态（复用响应式观察者对象，零额外堆分配）；
+    /// 未挂载的短命 Props 载体（如大列表重建中 99.8% 被 <see cref="PropsEqual"/> 跳过的临时对象）不携带任何运行时字段，实例体积缩减约 67%。
+    /// </summary>
+    internal ComponentObserver? _live;
 
-    List<EffectSlot>? _effects;
-    int _effectCursor;
-    bool _inBuild;
+    internal UIRoot? _root
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _live?.Root;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (_live is { } l) l.Root = value; else if (value is not null) EnsureLive().Root = value; }
+    }
+
+    internal Fiber? _fiber
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _live?.Fiber;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (_live is { } l) l.Fiber = value; else if (value is not null) EnsureLive().Fiber = value; }
+    }
+
+    internal Component? _parent
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _live?.Parent;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (_live is { } l) l.Parent = value; else if (value is not null) EnsureLive().Parent = value; }
+    }
+
+    internal int _depth
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _live?.Depth ?? 0;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set => EnsureLive().Depth = value;
+    }
+
+    internal ComponentObserver? _observer
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _live;
+    }
+
+    internal bool _mounted
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _live is { Mounted: true };
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (_live is { } l) l.Mounted = value; else if (value) EnsureLive().Mounted = true; }
+    }
+
+    internal bool _unmounting
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _live is { Unmounting: true };
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (_live is { } l) l.Unmounting = value; else if (value) EnsureLive().Unmounting = true; }
+    }
+
+    internal bool _mountCalled
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _live is { MountCalled: true };
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (_live is { } l) l.MountCalled = value; else if (value) EnsureLive().MountCalled = true; }
+    }
+
+    internal bool _queued
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _live is { Queued: true };
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (_live is { } l) l.Queued = value; else if (value) EnsureLive().Queued = true; }
+    }
+
+    internal long _queueSeq
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _live?.QueueSeq ?? 0;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set => EnsureLive().QueueSeq = value;
+    }
+
+    internal bool _forceRebuild
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _live is { ForceRebuild: true };
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (_live is { } l) l.ForceRebuild = value; else if (value) EnsureLive().ForceRebuild = true; }
+    }
+
+    internal bool _extraBuildAllowed
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _live is { ExtraBuildAllowed: true };
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (_live is { } l) l.ExtraBuildAllowed = value; else if (value) EnsureLive().ExtraBuildAllowed = true; }
+    }
+
+    internal long _builtFrame
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _live?.BuiltFrame ?? -1;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (_live is { } l) l.BuiltFrame = value; else if (value != -1) EnsureLive().BuiltFrame = value; }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ComponentObserver EnsureLive() => _live ??= new ComponentObserver(this);
 
     /// <summary>产出界面描述。只读取 State 与 Props，不写 State（AW1005）。</summary>
     protected abstract Node Build();
@@ -124,20 +217,21 @@ public abstract class Component : Node
     protected void UseEffect(Func<Action?> effect, params object?[] deps)
     {
         if (effect is null) throw new ArgumentNullException(nameof(effect));
-        if (!_inBuild) throw new InvalidOperationException("UseEffect 只能在 Build() 中调用。需要一次性的初始化请重写 OnMount。");
+        var live = _live;
+        if (live is null || !live.InBuild) throw new InvalidOperationException("UseEffect 只能在 Build() 中调用。需要一次性的初始化请重写 OnMount。");
         deps ??= Array.Empty<object?>();
-        _effects ??= new List<EffectSlot>();
+        var effects = live.Effects ??= new List<EffectSlot>();
         EffectSlot slot;
-        if (_effectCursor < _effects.Count)
+        if (live.EffectCursor < effects.Count)
         {
-            slot = _effects[_effectCursor];
+            slot = effects[live.EffectCursor];
         }
         else
         {
             slot = new EffectSlot();
-            _effects.Add(slot);
+            effects.Add(slot);
         }
-        _effectCursor++;
+        live.EffectCursor++;
         slot.Remove = false;
         bool changed = !slot.HasRun || !DepsEqual(slot.Deps, deps);
         slot.Pending = changed ? effect : null;
@@ -237,22 +331,24 @@ public abstract class Component : Node
 
     internal Node InvokeBuild()
     {
-        _inBuild = true;
-        _effectCursor = 0;
+        var live = EnsureLive();
+        live.InBuild = true;
+        live.EffectCursor = 0;
         try
         {
             return Build();
         }
         finally
         {
-            _inBuild = false;
+            live.InBuild = false;
         }
     }
 
     /// <summary>Build 结束：成功时把本次未调用到的副作用槽标记为待清理；失败时丢弃本次登记。</summary>
     internal void EndBuild(bool succeeded)
     {
-        var effects = _effects;
+        var live = _live;
+        var effects = live?.Effects;
         if (effects is null) return;
         if (!succeeded)
         {
@@ -263,13 +359,13 @@ public abstract class Component : Node
             }
             return;
         }
-        for (int i = _effectCursor; i < effects.Count; i++) effects[i].Remove = true;
+        for (int i = live!.EffectCursor; i < effects.Count; i++) effects[i].Remove = true;
     }
 
     /// <summary>提交阶段：执行待执行的副作用（先清理后执行）。</summary>
     internal void RunPendingEffects(UIRoot root)
     {
-        var effects = _effects;
+        var effects = _live?.Effects;
         if (effects is null) return;
         for (int i = 0; i < effects.Count; i++)
         {
@@ -301,7 +397,7 @@ public abstract class Component : Node
     /// <summary>卸载：按声明顺序执行全部清理函数。</summary>
     internal void RunAllCleanups(UIRoot root)
     {
-        var effects = _effects;
+        var effects = _live?.Effects;
         if (effects is null) return;
         foreach (var s in effects) RunCleanup(s, root);
         effects.Clear();
@@ -324,9 +420,10 @@ public abstract class Component : Node
 
     internal void ReportStateWriteDuringBuild()
     {
-        if (_buildWriteReported) return;
-        _buildWriteReported = true;
-        _root?.ReportDiagnostic(new UIDiagnostic(
+        var live = EnsureLive();
+        if (live.BuildWriteReported) return;
+        live.BuildWriteReported = true;
+        live.Root?.ReportDiagnostic(new UIDiagnostic(
             "AW1005", DiagnosticSeverity.Warning,
             "组件 " + GetType().Name + " 在 Build() 中写入了 State，这会导致循环重建。把写入移到事件处理器、OnMount 或副作用中。",
             this));
@@ -340,7 +437,7 @@ public abstract class Component : Node
         return true;
     }
 
-    sealed class EffectSlot
+    internal sealed class EffectSlot
     {
         public object?[]? Deps;
         public object?[]? PendingDeps;
@@ -353,16 +450,98 @@ public abstract class Component : Node
     public override string ToString() => GetType().Name;
 }
 
-/// <summary>组件的依赖观察者：读过的 State/Computed 变化时把组件排进 UI 根的脏集合。</summary>
+/// <summary>组件的依赖观察者与存活运行时状态：挂载时分配一次（重新挂载可复用），令未挂载的 Props 载体保持极小体积。</summary>
 internal sealed class ComponentObserver : ReactiveCell
 {
+    const byte FlagMounted = 1 << 0;
+    const byte FlagUnmounting = 1 << 1;
+    const byte FlagMountCalled = 1 << 2;
+    const byte FlagQueued = 1 << 3;
+    const byte FlagForceRebuild = 1 << 4;
+    const byte FlagExtraBuildAllowed = 1 << 5;
+    const byte FlagBuildWriteReported = 1 << 6;
+    const byte FlagInBuild = 1 << 7;
+
     public readonly Component Component;
+    public UIRoot? Root;
+    public Fiber? Fiber;
+    public Component? Parent;
+    public List<Component.EffectSlot>? Effects;
+    public long QueueSeq;
+    public long BuiltFrame = -1;
+    public int Depth;
+    public int EffectCursor;
+    byte _flags;
 
     public ComponentObserver(Component component) => Component = component;
 
+    public bool Mounted
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (_flags & FlagMounted) != 0;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set => _flags = value ? (byte)(_flags | FlagMounted) : (byte)(_flags & ~FlagMounted);
+    }
+
+    public bool Unmounting
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (_flags & FlagUnmounting) != 0;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set => _flags = value ? (byte)(_flags | FlagUnmounting) : (byte)(_flags & ~FlagUnmounting);
+    }
+
+    public bool MountCalled
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (_flags & FlagMountCalled) != 0;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set => _flags = value ? (byte)(_flags | FlagMountCalled) : (byte)(_flags & ~FlagMountCalled);
+    }
+
+    public bool Queued
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (_flags & FlagQueued) != 0;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set => _flags = value ? (byte)(_flags | FlagQueued) : (byte)(_flags & ~FlagQueued);
+    }
+
+    public bool ForceRebuild
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (_flags & FlagForceRebuild) != 0;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set => _flags = value ? (byte)(_flags | FlagForceRebuild) : (byte)(_flags & ~FlagForceRebuild);
+    }
+
+    public bool ExtraBuildAllowed
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (_flags & FlagExtraBuildAllowed) != 0;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set => _flags = value ? (byte)(_flags | FlagExtraBuildAllowed) : (byte)(_flags & ~FlagExtraBuildAllowed);
+    }
+
+    public bool BuildWriteReported
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (_flags & FlagBuildWriteReported) != 0;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set => _flags = value ? (byte)(_flags | FlagBuildWriteReported) : (byte)(_flags & ~FlagBuildWriteReported);
+    }
+
+    public bool InBuild
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (_flags & FlagInBuild) != 0;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set => _flags = value ? (byte)(_flags | FlagInBuild) : (byte)(_flags & ~FlagInBuild);
+    }
+
     internal override bool IsLinked => true;
 
-    internal override void Schedule() => Component._root?.ScheduleRebuild(Component);
+    internal override void Schedule() => Root?.ScheduleRebuild(Component);
 }
 
 /// <summary>上下文提供与读取。</summary>

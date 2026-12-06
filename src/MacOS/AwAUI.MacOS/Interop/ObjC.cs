@@ -25,7 +25,7 @@ internal struct NSRange { public ulong Location, Length; }
 
 /// <summary>
 /// Objective-C 运行时的裸互操作。所有签名只用 blittable 类型（design/11），
-/// 同一份代码可用于 .NET Framework 之外的所有运行时并且 NativeAOT 友好。
+/// 同一份代码可用于受支持的现代 .NET 运行时并且 NativeAOT 友好。
 /// objc_msgSend 按调用约定声明多个重载，入口点相同。
 /// </summary>
 internal static unsafe class ObjC

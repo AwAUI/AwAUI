@@ -202,27 +202,10 @@ readonly struct ShapeKey : IEquatable<ShapeKey>
         return true;
     }
 
-#if !NET
-    static readonly uint s_seed = (uint)Guid.NewGuid().GetHashCode() | 1;
-#endif
-
     /// <summary>
-    /// 词文本的哈希：按进程随机化（.NET 上为 Marvin，netstandard2.0 上为带随机种子的 FNV-1a）。
-    /// 文本可能来自不可信输入；确定性的哈希可被构造出大量碰撞的词，让缓存的每次查找退化为线性比较（哈希洪泛）。
+    /// 词文本的哈希：按进程随机化（Marvin），防止不可信文本触发哈希洪泛。
     /// </summary>
-    static int HashText(ReadOnlySpan<char> text)
-    {
-#if NET
-        return string.GetHashCode(text);
-#else
-        uint h = 2166136261 ^ s_seed;
-        foreach (var c in text) h = (h ^ c) * 16777619;
-        h ^= h >> 15;
-        h *= 0x2C1B3C6D;
-        h ^= h >> 12;
-        return (int)h;
-#endif
-    }
+    static int HashText(ReadOnlySpan<char> text) => string.GetHashCode(text);
 
     ShapeKey(in ShapeKey k, ReadOnlyMemory<char> text)
     {

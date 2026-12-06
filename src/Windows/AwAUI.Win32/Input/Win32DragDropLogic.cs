@@ -6,7 +6,7 @@ using AwAUI.Platform;
 
 namespace AwAUI.Win32;
 
-// 本目录（Input/）只含与 Win32 API 无关的纯逻辑：由测试以源码链接方式在任何系统上编译运行（含 net48），
+// 本目录（Input/）只含与 Win32 API 无关的纯逻辑：由测试以源码链接方式在任何系统上编译运行，
 // 只能使用 netstandard2.0 可用的 API，不能引用 Interop/ 中的 P/Invoke。
 
 /// <summary>OLE 拖放使用的常量与 HRESULT（winerror.h / oleidl.h / objidl.h），纯数值，便于跨平台测试。</summary>

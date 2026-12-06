@@ -1,5 +1,7 @@
 using System;
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using AwAUI.Graphics;
 
 namespace AwAUI.Render.Raster;
@@ -69,6 +71,7 @@ internal sealed class GradientShader : Shader
     // 跨帧行颜色缓存的键（色标 + 形状 + 逆变换的模板）：同一画刷的每一行只组合 y / x / count
     readonly StopsKey _rowStops;
     readonly GradientShape _rowShape;
+    readonly bool _allStopsOpaque;
 
     public GradientShader(GradientBrush brush, Matrix3x2 inverse, GradientLutCache? luts = null)
     {
@@ -85,6 +88,13 @@ internal sealed class GradientShader : Shader
             GradientLut.Build(brush.Stops, _lut);
             _rowStops = new StopsKey(brush.Stops).Freeze();
         }
+        bool opaqueStops = brush.Stops.Count > 0;
+        for (int si = 0; si < brush.Stops.Count; si++)
+        {
+            if (brush.Stops[si].Color.A < 255) { opaqueStops = false; break; }
+        }
+        _allStopsOpaque = opaqueStops;
+
         switch (brush)
         {
             case LinearGradientBrush lin:
@@ -238,6 +248,88 @@ internal sealed class GradientShader : Shader
         Sample(t, destination);
     }
 
+    /// <summary>
+    /// 融合快路径：不透明 Pad 线性渐变直接在寄存器内完成 Ramp → LUT 线性插值 → 8位打包写出，
+    /// 省去整行 float[] 与 Vector4[] 中间缓冲的读写往返；算术顺序与 Ramp + Sample + TryPackOpaque 逐位一致。
+    /// </summary>
+    internal unsafe bool TryShadeAndPackLinearOpaque(int x, int y, Span<byte> dst, bool bgra)
+    {
+        if (!_allStopsOpaque || _brush is not LinearGradientBrush || _spread != SpreadMode.Pad)
+            return false;
+        if (!Vector128.IsHardwareAccelerated || !BitConverter.IsLittleEndian || Kernels.ForcedTier is not null)
+            return false;
+
+        var p = Vector2.Transform(new Vector2(0.5f, y + 0.5f), _inverse);
+        var step = new Vector2(_inverse.M11, _inverse.M12);
+        float t0 = ((p.X - _start.X) * _axis.X + (p.Y - _start.Y) * _axis.Y) * _invAxisLenSq;
+        float dt = (step.X * _axis.X + step.Y * _axis.Y) * _invAxisLenSq;
+        if (!float.IsFinite(t0) || !float.IsFinite(dt))
+            return false;
+
+        int n = dst.Length / 4;
+        if (_lut.Length < LutSize + 1) return false;
+        fixed (Vector4* lut = _lut)
+        fixed (byte* pd = dst)
+        {
+            int i = 0;
+            var vt0 = Vector128.Create(t0);
+            var vdt = Vector128.Create(dt);
+            var index = Vector128.Create(0f, 1f, 2f, 3f) + Vector128.Create((float)x);
+            var stride = Vector128.Create(4f);
+            var zero = Vector128<float>.Zero;
+            var one = Vector128<float>.One;
+            var scaleLut = Vector128.Create((float)(LutSize - 1));
+            var c255 = Vector128.Create(255f);
+            var cHalf = Vector128.Create(0.5f);
+            var bgraMask = Vector128.Create((byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static Vector128<uint> ConvByte(Vector128<float> v, Vector128<float> c255, Vector128<float> cHalf, Vector128<float> zero)
+            {
+                v = v * c255 + cHalf;
+                v = Vector128.Min(Vector128.Max(v, zero), c255);
+                return Vector128.ConvertToInt32(v).AsUInt32();
+            }
+
+            // lut[256] == lut[255] 哨兵槽：t 已钳制在 [0, 1] 内，0 <= k <= 255 恒成立，k == 255 时 frac == 0，循环内零分支！
+            for (; i <= n - 4; i += 4, index += stride)
+            {
+                var t = Vector128.Min(Vector128.Max(vt0 + index * vdt, zero), one);
+                var vf = t * scaleLut;
+                var vk = Vector128.ConvertToInt32(vf);
+                var vfrac = vf - Vector128.ConvertToSingle(vk);
+
+                int k0 = vk.GetElement(0), k1 = vk.GetElement(1), k2 = vk.GetElement(2), k3 = vk.GetElement(3);
+                var a0 = lut[k0].AsVector128();
+                var a1 = lut[k1].AsVector128();
+                var a2 = lut[k2].AsVector128();
+                var a3 = lut[k3].AsVector128();
+                var q0 = a0 + (lut[k0 + 1].AsVector128() - a0) * Vector128.Create(vfrac.GetElement(0));
+                var q1 = a1 + (lut[k1 + 1].AsVector128() - a1) * Vector128.Create(vfrac.GetElement(1));
+                var q2 = a2 + (lut[k2 + 1].AsVector128() - a2) * Vector128.Create(vfrac.GetElement(2));
+                var q3 = a3 + (lut[k3 + 1].AsVector128() - a3) * Vector128.Create(vfrac.GetElement(3));
+
+                var packed = Vector128.Narrow(
+                    Vector128.Narrow(ConvByte(q0, c255, cHalf, zero), ConvByte(q1, c255, cHalf, zero)),
+                    Vector128.Narrow(ConvByte(q2, c255, cHalf, zero), ConvByte(q3, c255, cHalf, zero)));
+                if (bgra) packed = Vector128.Shuffle(packed, bgraMask);
+                packed.Store(pd + i * 4);
+            }
+            for (; i < n; i++)
+            {
+                float tv = ScalarKernels.Clamp01(t0 + (float)(x + i) * dt);
+                float f = tv * (LutSize - 1);
+                int k = (int)f;
+                Vector4 s = lut[k] + (lut[k + 1] - lut[k]) * (f - k);
+                pd[i * 4] = ScalarKernels.ToByte(bgra ? s.Z : s.X);
+                pd[i * 4 + 1] = ScalarKernels.ToByte(s.Y);
+                pd[i * 4 + 2] = ScalarKernels.ToByte(bgra ? s.X : s.Z);
+                pd[i * 4 + 3] = 255;
+            }
+        }
+        return true;
+    }
+
     unsafe void Sample(ReadOnlySpan<float> t, Span<Vector4> destination)
     {
         fixed (Vector4* lut = _lut)
@@ -293,17 +385,22 @@ internal sealed class BitmapRowShader : Shader
         _bitmap = bitmap; _offsetX = offsetX; _offsetY = offsetY;
     }
 
-    public override void Shade(int x, int y, Span<Vector4> destination)
+    public override unsafe void Shade(int x, int y, Span<Vector4> destination)
     {
         var row = _bitmap.GetRow(y - _offsetY);
         int start = (x - _offsetX) * 4;
         bool bgra = _bitmap.Format == PixelFormat.Bgra8888;
         const float k = 1 / 255f;
-        for (int i = 0; i < destination.Length; i++)
+        int n = destination.Length;
+        fixed (byte* pRow = row)
+        fixed (Vector4* pDst = destination)
         {
-            int o = start + i * 4;
-            float r = row[o] * k, g = row[o + 1] * k, b = row[o + 2] * k, a = row[o + 3] * k;
-            destination[i] = bgra ? new Vector4(b, g, r, a) : new Vector4(r, g, b, a);
+            byte* p = pRow + start;
+            for (int i = 0; i < n; i++, p += 4)
+            {
+                float r = p[0] * k, g = p[1] * k, b = p[2] * k, a = p[3] * k;
+                pDst[i] = bgra ? new Vector4(b, g, r, a) : new Vector4(r, g, b, a);
+            }
         }
     }
 }

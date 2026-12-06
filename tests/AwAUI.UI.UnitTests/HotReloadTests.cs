@@ -10,6 +10,10 @@ using AwAUI.UI.HotReload;
 
 namespace AwAUI.UI.UnitTests;
 
+[CollectionDefinition(nameof(HotReloadSerialCollection), DisableParallelization = true)]
+public sealed class HotReloadSerialCollection;
+
+[Collection(nameof(HotReloadSerialCollection))]
 public partial class HotReloadTests
 {
     static Color C(string hex) => Color.Parse(hex);

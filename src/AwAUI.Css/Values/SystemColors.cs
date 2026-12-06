@@ -140,7 +140,7 @@ public static class CssSystemColors
 }
 
 /// <summary>颜色中的系统颜色关键字：在计算值阶段按元素的 used color-scheme 与环境选定（与 <c>light-dark()</c> 同一时机）。每个关键字一个实例。</summary>
-internal sealed class CssSystemColorExpression : IEquatable<CssSystemColorExpression>
+internal sealed class CssSystemColorExpression : CssDeferredColor, IEquatable<CssSystemColorExpression>
 {
     static readonly CssSystemColorExpression[] s_instances = Create();
 

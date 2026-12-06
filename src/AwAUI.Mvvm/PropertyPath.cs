@@ -5,8 +5,8 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Reflection;
 
-// 绑定按属性名做反射查找（不发出 IL）。类型被裁剪时无法保证可用，但 AOT 下只要类型保留即可工作。
-#pragma warning disable IL2072
+// 字符串路径绑定按属性名做反射查找（不发出 IL）。该动态 API 标记为 trimming 不兼容；
+// NativeAOT 路径应使用 ObservableStateAdapter / CollectionView 的编译期委托重载。
 
 namespace AwAUI.Mvvm;
 
@@ -79,6 +79,7 @@ public sealed class PropertyPath : IEquatable<PropertyPath>
     /// <returns>The resolved value, which may be <c>null</c>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="root"/> is <c>null</c>.</exception>
     /// <exception cref="InvalidOperationException">A segment could not be resolved.</exception>
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public object? GetValue(object root)
     {
         if (root is null) throw new ArgumentNullException(nameof(root));
@@ -92,6 +93,7 @@ public sealed class PropertyPath : IEquatable<PropertyPath>
     /// <param name="root">The root object.</param>
     /// <param name="value">The resolved value, or <c>null</c> when resolution fails.</param>
     /// <returns><c>true</c> when the value was resolved.</returns>
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public bool TryGetValue(object? root, out object? value)
     {
         value = null;
@@ -118,6 +120,7 @@ public sealed class PropertyPath : IEquatable<PropertyPath>
     /// <param name="value">The value to write.</param>
     /// <exception cref="ArgumentNullException"><paramref name="root"/> is <c>null</c>.</exception>
     /// <exception cref="InvalidOperationException">A segment could not be resolved or written.</exception>
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public void SetValue(object root, object? value)
     {
         if (root is null) throw new ArgumentNullException(nameof(root));
@@ -141,6 +144,7 @@ public sealed class PropertyPath : IEquatable<PropertyPath>
     /// <param name="root">The root object.</param>
     /// <param name="value">The value to write.</param>
     /// <returns><c>true</c> when the value was written.</returns>
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public bool TrySetValue(object? root, object? value)
     {
         if (root is null) return false;
@@ -309,6 +313,7 @@ public sealed class PropertyPathSegment
         }
     }
 
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     internal bool TryGetValue(object instance, out object? value)
     {
         value = null;
@@ -337,6 +342,7 @@ public sealed class PropertyPathSegment
         return true;
     }
 
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     internal void SetValue(object instance, object? value)
     {
         object? current = instance;
@@ -380,6 +386,7 @@ public sealed class PropertyPathSegment
         return property;
     }
 
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     static bool TryGetIndex(object instance, object? index, out object? value)
     {
         value = null;
@@ -414,6 +421,7 @@ public sealed class PropertyPathSegment
         }
     }
 
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     static void SetIndex(object instance, object? index, object? value)
     {
         switch (instance)

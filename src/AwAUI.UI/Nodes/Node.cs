@@ -1,7 +1,9 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace AwAUI.UI;
 
@@ -16,8 +18,9 @@ public closed class Node
     /// <summary>同级之间的身份。带 Key 的节点按「类型 + Key」匹配，否则按「类型 + 同类型中的序号」匹配。</summary>
     public object? Key { get; set; }
 
-    /// <summary>字符串隐式成为文本节点。</summary>
-    public static implicit operator Node(string text) => new TextNode(text);
+    /// <summary>字符串隐式成为文本节点（null 保持为 null，供条件渲染忽略）。</summary>
+    [return: NotNullIfNotNull(nameof(text))]
+    public static implicit operator Node?(string? text) => text is null ? null : new TextNode(text);
 
     /// <summary>
     /// 把任意值转换为节点（<c>.awaui</c> 生成代码中的 <c>@expr</c> 使用）：null → null；<see cref="Node"/> 原样；
@@ -88,9 +91,26 @@ public sealed class NodeList : IReadOnlyList<Node>
         if (capacity > 0) _items = new Node[capacity];
     }
 
+    public NodeList(ReadOnlySpan<Node?> nodes)
+    {
+        int n = 0;
+        for (int i = 0; i < nodes.Length; i++)
+            if (nodes[i] is not null) n++;
+        if (n == 0) return;
+        var arr = new Node[n];
+        int k = 0;
+        for (int i = 0; i < nodes.Length; i++)
+            if (nodes[i] is { } node) arr[k++] = node;
+        _items = arr;
+        _count = n;
+    }
+
     public NodeList(IEnumerable<Node?>? nodes) => AddRange(nodes);
 
     public int Count => _count;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ReadOnlySpan<Node> AsSpan() => _items.AsSpan(0, _count);
 
     public Node this[int index]
     {

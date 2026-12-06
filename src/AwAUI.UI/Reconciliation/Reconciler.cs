@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 namespace AwAUI.UI;
 
@@ -19,6 +20,7 @@ internal sealed class Reconciler
 
     readonly UIRoot _root;
     long _stamp;
+    long _hostMutationSerial;
     readonly Stack<List<Element>> _elementLists = new();
     readonly Stack<List<Fiber>> _fiberLists = new();
     // 哈希匹配用的两个字典按层租借：MatchHashed 期间不递归，但 MatchHashed 之外仍可能重入，
@@ -38,20 +40,27 @@ internal sealed class Reconciler
         int oldCount = old?.Count ?? 0;
         if (count == 0 && oldCount == 0) return;
 
+        // 零分配原地对账快路径：新旧数量相同、无历史重复 Key，且逐项类型与 Key 一一匹配时，
+        // 省去 ArrayPool 租借、哈希表构建与查询、Fiber 列表搬移，且若子树无任何结构变更则连 SyncHost 的整树扫描也跳过。
+        if (oldCount == count && count > 0 && !parent.HadDuplicateKeys && TryReconcileInPlace(parent, old!, list, single, count, owner))
+            return;
+
+        parent.HadDuplicateKeys = false;
+        _hostMutationSerial++;
         var matches = ArrayPool<Fiber?>.Shared.Rent(Math.Max(count, 1));
         try
         {
             long stamp = ++_stamp;
             if (oldCount > 0 && count > 0)
             {
-                if (oldCount <= LinearMatchLimit && count <= LinearMatchLimit) MatchLinear(old!, list, single, count, matches, stamp, owner);
-                else MatchHashed(old!, list, single, count, matches, stamp, owner);
+                if (oldCount <= LinearMatchLimit && count <= LinearMatchLimit) MatchLinear(parent, old!, list, single, count, matches, stamp, owner);
+                else MatchHashed(parent, old!, list, single, count, matches, stamp, owner);
             }
             else
             {
                 Array.Clear(matches, 0, count);
                 // 首次挂载时同样报告重复 Key（之后的更新中后出现的那个会被重新挂载）
-                if (oldCount == 0 && list is not null && count > 1) ReportDuplicateKeysOnMount(list, count, owner);
+                if (oldCount == 0 && list is not null && count > 1) ReportDuplicateKeysOnMount(parent, list, count, owner);
             }
 
             // 未匹配的旧实例先卸载
@@ -101,7 +110,68 @@ internal sealed class Reconciler
         if (parent.IsHost) SyncHost(parent);
     }
 
-    void MatchLinear(List<Fiber> old, NodeList? list, Node? single, int count, Fiber?[] matches, long stamp, Component? owner)
+    bool TryReconcileInPlace(Fiber parent, List<Fiber> old, NodeList? list, Node? single, int count, Component? owner)
+    {
+        var oldSpan = CollectionsMarshal.AsSpan(old);
+        if (list is not null)
+        {
+            var nodes = list.AsSpan();
+            for (int i = 0; i < count; i++)
+            {
+                var f = oldSpan[i];
+                var node = nodes[i];
+                if (!ReferenceEquals(f.Type, node.MatchType)) return false;
+                var fk = f.Key;
+                var nk = node.Key;
+                if (fk is null) { if (nk is not null) return false; }
+                else if (nk is null || (!ReferenceEquals(fk, nk) && !fk.Equals(nk))) return false;
+                if (f.Kind == FiberKind.Component)
+                {
+                    var live = f.Component!;
+                    var carrier = (Component)node;
+                    if (!ReferenceEquals(live, carrier) && !live.InvokeCanAdoptProps(carrier)) return false;
+                }
+            }
+        }
+        else
+        {
+            var f = oldSpan[0];
+            var node = single!;
+            if (!ReferenceEquals(f.Type, node.MatchType)) return false;
+            var fk = f.Key;
+            var nk = node.Key;
+            if (fk is null) { if (nk is not null) return false; }
+            else if (nk is null || (!ReferenceEquals(fk, nk) && !fk.Equals(nk))) return false;
+            if (f.Kind == FiberKind.Component)
+            {
+                var live = f.Component!;
+                var carrier = (Component)node;
+                if (!ReferenceEquals(live, carrier) && !live.InvokeCanAdoptProps(carrier)) return false;
+            }
+        }
+
+        long serialBefore = _hostMutationSerial;
+        bool overlayBefore = parent.Kind == FiberKind.Root && _root.Overlay.IsAttached;
+        if (list is not null)
+        {
+            for (int i = 0; i < count; i++)
+                Update(old[i], list[i], owner);
+        }
+        else
+        {
+            Update(old[0], single!, owner);
+        }
+
+        if (parent.IsHost)
+        {
+            bool overlayAfter = parent.Kind == FiberKind.Root && _root.Overlay.IsAttached;
+            if (_hostMutationSerial != serialBefore || overlayBefore != overlayAfter)
+                SyncHost(parent);
+        }
+        return true;
+    }
+
+    void MatchLinear(Fiber parent, List<Fiber> old, NodeList? list, Node? single, int count, Fiber?[] matches, long stamp, Component? owner)
     {
         for (int i = 0; i < count; i++)
         {
@@ -115,7 +185,7 @@ internal sealed class Reconciler
                 {
                     if (ReferenceEquals(f.Type, type) && f.Key is not null && f.Key.Equals(key))
                     {
-                        if (f.Stamp == stamp) ReportDuplicateKey(type, key, owner);
+                        if (f.Stamp == stamp) { parent.HadDuplicateKeys = true; ReportDuplicateKey(type, key, owner); }
                         else found = f;
                         break;
                     }
@@ -146,7 +216,7 @@ internal sealed class Reconciler
         }
     }
 
-    void MatchHashed(List<Fiber> old, NodeList? list, Node? single, int count, Fiber?[] matches, long stamp, Component? owner)
+    void MatchHashed(Fiber parent, List<Fiber> old, NodeList? list, Node? single, int count, Fiber?[] matches, long stamp, Component? owner)
     {
         var keyed = RentKeyedMap();
         var ordinals = RentOrdinalMap();
@@ -186,7 +256,7 @@ internal sealed class Reconciler
                 Fiber? found = null;
                 if (keyed.TryGetValue(k, out var f))
                 {
-                    if (f.Stamp == stamp) ReportDuplicateKey(type, node.Key!, owner);
+                    if (f.Stamp == stamp) { parent.HadDuplicateKeys = true; ReportDuplicateKey(type, node.Key!, owner); }
                     else found = f;
                 }
                 matches[i] = Accept(found, node, stamp);
@@ -218,7 +288,7 @@ internal sealed class Reconciler
     }
 
     /// <summary>首次挂载的列表中查找重复的「类型 + Key」。O(n)。</summary>
-    void ReportDuplicateKeysOnMount(NodeList list, int count, Component? owner)
+    void ReportDuplicateKeysOnMount(Fiber parent, NodeList list, int count, Component? owner)
     {
         if (count <= LinearMatchLimit)
         {
@@ -232,6 +302,7 @@ internal sealed class Reconciler
                     var p = list[j];
                     if (p.Key is not null && ReferenceEquals(p.MatchType, type) && p.Key.Equals(n.Key))
                     {
+                        parent.HadDuplicateKeys = true;
                         ReportDuplicateKey(type, n.Key, owner);
                         break;
                     }
@@ -245,7 +316,11 @@ internal sealed class Reconciler
             var n = list[i];
             if (n.Key is null) continue;
             var type = n.MatchType;
-            if (!(seen ??= new HashSet<MatchKey>()).Add(new MatchKey(type, n.Key, -1))) ReportDuplicateKey(type, n.Key, owner);
+            if (!(seen ??= new HashSet<MatchKey>()).Add(new MatchKey(type, n.Key, -1)))
+            {
+                parent.HadDuplicateKeys = true;
+                ReportDuplicateKey(type, n.Key, owner);
+            }
         }
     }
 
@@ -410,12 +485,12 @@ internal sealed class Reconciler
                     return null;
                 }
                 var f = new Fiber { Kind = FiberKind.Component, Type = c.MatchType, Key = c.Key, Parent = parent, Component = c };
-                c._fiber = f;
-                c._root = _root;
-                c._parent = owner;
-                c._depth = owner is null ? 0 : owner._depth + 1;
-                c._observer = new ComponentObserver(c);
-                c._mounted = true;
+                var live = c.EnsureLive();
+                live.Fiber = f;
+                live.Root = _root;
+                live.Parent = owner;
+                live.Depth = owner is null ? 0 : owner._depth + 1;
+                live.Mounted = true;
                 _root.RegisterComponentStyles(c);
                 Render(c, firstMount: true);
                 return f;
@@ -499,6 +574,7 @@ internal sealed class Reconciler
     /// </summary>
     public void Unmount(Fiber f)
     {
+        _hostMutationSerial++;
         RunUnmountCallbacks(f);
         Detach(f);
     }

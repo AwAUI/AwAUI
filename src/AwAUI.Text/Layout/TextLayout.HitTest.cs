@@ -82,7 +82,7 @@ public sealed partial class TextLayout
         }
     }
 
-    int ClampOffset(int offset) => offset < 0 ? 0 : offset > _text.Length ? _text.Length : offset;
+    int ClampOffset(int offset) => offset < 0 ? 0 : offset > _source.Length ? _source.Length : offset;
 
     /// <summary>插入点所在的行：软换行处的上游位置属于上一行。</summary>
     int LineIndexOf(TextPosition position)
@@ -264,25 +264,25 @@ public sealed partial class TextLayout
     /// </summary>
     public TextRange GetGraphemeAt(int offset)
     {
-        if (_text.Length == 0) return default;
-        int o = Math.Min(ClampOffset(offset), _text.Length - 1);
-        ref readonly var u = ref _units[_unitOfChar[o]];
+        if (_source.Length == 0) return default;
+        int o = Math.Min(ClampOffset(offset), _source.Length - 1);
+        ref readonly var u = ref _units[UnitOfChar(o)];
         return new TextRange(u.Start, u.End);
     }
 
     /// <summary>offset 之后的下一个字素簇边界（与布局的簇一致）。</summary>
-    int NextGraphemeBoundary(int offset) => offset >= _text.Length ? _text.Length : _units[_unitOfChar[offset]].End;
+    int NextGraphemeBoundary(int offset) => offset >= _source.Length ? _source.Length : _units[UnitOfChar(offset)].End;
 
     /// <summary>offset 之前的上一个字素簇边界（与布局的簇一致）。</summary>
-    int PreviousGraphemeBoundary(int offset) => offset <= 0 ? 0 : _units[_unitOfChar[Math.Min(offset, _text.Length) - 1]].Start;
+    int PreviousGraphemeBoundary(int offset) => offset <= 0 ? 0 : _units[UnitOfChar(Math.Min(offset, _source.Length) - 1)].Start;
 
     /// <summary>包含 <paramref name="offset"/> 处字符的词段（UAX #29；空白与标点也各自成段）。</summary>
     public TextRange GetWordAt(int offset)
     {
-        if (_text.Length == 0) return default;
-        int o = Math.Min(ClampOffset(offset), _text.Length - 1);
+        if (_source.Length == 0) return default;
+        int o = Math.Min(ClampOffset(offset), _source.Length - 1);
         int p = ParagraphStartBefore(o);
-        var e = TextSegmenter.EnumerateWords(_text.AsSpan(p));
+        var e = TextSegmenter.EnumerateWords(TextSpanOf(_text).Slice(p));
         while (e.MoveNext())
         {
             var w = e.Current;
@@ -302,8 +302,9 @@ public sealed partial class TextLayout
     /// <summary>不晚于 <paramref name="offset"/> 的硬段落（强制换行之后）起点。</summary>
     int ParagraphStartBefore(int offset)
     {
+        var span = TextSpanOf(_text);
         int p = offset;
-        while (p > 0 && !IsHardBreakChar(_text[p - 1])) p--;
+        while (p > 0 && !IsHardBreakChar(span[p - 1])) p--;
         return p;
     }
 
@@ -316,7 +317,7 @@ public sealed partial class TextLayout
     public TextPosition Move(TextPosition from, CaretMove move)
     {
         EnsureLayout();
-        int len = _text.Length;
+        int len = _source.Length;
         int o = ClampOffset(from.Offset);
         switch (move)
         {
@@ -354,7 +355,7 @@ public sealed partial class TextLayout
             case CaretMove.WordStart:
             {
                 int result = 0;
-                var e = TextSegmenter.EnumerateWords(_text);
+                var e = TextSegmenter.EnumerateWords(TextSpanOf(_text));
                 while (e.MoveNext())
                 {
                     var w = e.Current;
@@ -365,7 +366,7 @@ public sealed partial class TextLayout
             }
             case CaretMove.WordEnd:
             {
-                var e = TextSegmenter.EnumerateWords(_text);
+                var e = TextSegmenter.EnumerateWords(TextSpanOf(_text));
                 while (e.MoveNext())
                 {
                     var w = e.Current;
@@ -385,8 +386,8 @@ public sealed partial class TextLayout
     /// <summary>offset 处的单元是否是零宽的折叠空白或控制字符（不含强制换行符）。</summary>
     bool IsCollapsed(int offset)
     {
-        if (offset < 0 || offset >= _text.Length) return false;
-        var f = _units[_unitOfChar[offset]].Flags;
+        if (offset < 0 || offset >= _source.Length) return false;
+        var f = _units[UnitOfChar(offset)].Flags;
         return (f & UnitFlags.Removed) != 0 && (f & UnitFlags.HardBreak) == 0;
     }
 

@@ -127,16 +127,16 @@ public class PackagingTests
     }
 
     [Fact]
-    public void Cli_test_project_does_not_target_net48_on_windows()
+    public void Cli_test_project_targets_modern_frameworks()
     {
-        // build/Tests.props 在 Windows 上追加 net48，但本测试项目引用只以 net10.0 构建的 AwAUI.Cli，
-        // 必须覆盖成 net10.0;net11.0，否则 Windows 上整个解决方案无法还原 / 编译。
+        // AwAUI.Cli 只以现代 .NET 构建；测试项目必须保持 net10.0/net11.0，避免重新引入不受支持的 TFM。
         DotnetResult result = DotnetProcess.Run(TestRepository.Root,
             "msbuild", TestRepository.CliTestProject,
             "--nologo", "-p:OS=Windows_NT", "-getProperty:TargetFrameworks");
 
         Assert.True(result.ExitCode == 0, result.Describe());
         Assert.DoesNotContain("net48", result.Output);
+        Assert.DoesNotContain("netstandard2.0", result.Output);
         Assert.Contains("net10.0", result.Output);
         Assert.Contains("net11.0", result.Output);
     }

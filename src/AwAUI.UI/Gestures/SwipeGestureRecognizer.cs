@@ -12,19 +12,49 @@ namespace AwAUI.UI;
 /// </summary>
 public sealed class SwipeGestureRecognizer : GestureRecognizer
 {
-    sealed class Tracking(Point start, PointerType pointerType)
-    {
-        public Point Start { get; } = start;
-        public PointerType PointerType { get; } = pointerType;
-    }
+    readonly record struct Tracking(Point Start, PointerType PointerType);
 
-    sealed class Accepted(Point start, PointerType pointerType)
-    {
-        public Point Start { get; } = start;
-        public PointerType PointerType { get; } = pointerType;
-    }
+    readonly record struct Accepted(Point Start, PointerType PointerType);
 
-    internal union PhaseState(Tracking, Accepted);
+    [System.Runtime.CompilerServices.Union]
+    readonly struct PhaseState
+    {
+        const byte TagTracking = 1;
+        const byte TagAccepted = 2;
+
+        readonly Point _start;
+        readonly byte _tag;
+        readonly PointerType _pointerType;
+
+        public PhaseState(Tracking t) { _tag = TagTracking; _start = t.Start; _pointerType = t.PointerType; }
+        public PhaseState(Accepted a) { _tag = TagAccepted; _start = a.Start; _pointerType = a.PointerType; }
+
+        public static implicit operator PhaseState(Tracking t) => new(t);
+        public static implicit operator PhaseState(Accepted a) => new(a);
+
+        public bool HasValue => _tag != 0;
+
+        public object? Value => _tag switch
+        {
+            TagTracking => new Tracking(_start, _pointerType),
+            TagAccepted => new Accepted(_start, _pointerType),
+            _ => null,
+        };
+
+        public bool TryGetValue(out Tracking value)
+        {
+            if (_tag == TagTracking) { value = new Tracking(_start, _pointerType); return true; }
+            value = default;
+            return false;
+        }
+
+        public bool TryGetValue(out Accepted value)
+        {
+            if (_tag == TagAccepted) { value = new Accepted(_start, _pointerType); return true; }
+            value = default;
+            return false;
+        }
+    }
 
     readonly VelocityTracker _tracker = new();
     PhaseState _phase;

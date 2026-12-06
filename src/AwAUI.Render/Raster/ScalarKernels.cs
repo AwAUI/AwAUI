@@ -66,6 +66,46 @@ internal static unsafe class ScalarKernels
         }
     }
 
+    public static void SrcOverSolidA8(Span<byte> dst, bool bgra, Vector4 color, ReadOnlySpan<byte> coverage, float[] lut)
+    {
+        float r = bgra ? color.Z : color.X, g = color.Y, b = bgra ? color.X : color.Z, a = color.W;
+        fixed (byte* pd = dst)
+        fixed (byte* pc = coverage)
+        fixed (float* plut = lut)
+        {
+            for (int i = 0; i < coverage.Length; i++)
+            {
+                byte m = pc[i];
+                if (m != 0) SrcOverPixel(pd + i * 4, r, g, b, a, plut[m]);
+            }
+        }
+    }
+
+    public static void SrcOverSolidConst(Span<byte> dst, bool bgra, Vector4 color, float coverage)
+    {
+        if (coverage <= 0f) return;
+        float r = bgra ? color.Z : color.X, g = color.Y, b = bgra ? color.X : color.Z, a = color.W;
+        int n = dst.Length / 4;
+        if (coverage >= 1f && a >= 1f)
+        {
+            FillPixels(dst, ToByte(r), ToByte(g), ToByte(b), 255);
+            return;
+        }
+        r *= coverage; g *= coverage; b *= coverage; a *= coverage;
+        float inv = 1f - a;
+        fixed (byte* pd = dst)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                byte* d = pd + i * 4;
+                d[0] = ToByte(r + d[0] * ToFloat * inv);
+                d[1] = ToByte(g + d[1] * ToFloat * inv);
+                d[2] = ToByte(b + d[2] * ToFloat * inv);
+                d[3] = ToByte(a + d[3] * ToFloat * inv);
+            }
+        }
+    }
+
     public static void FillPixels(Span<byte> row, byte c0, byte c1, byte c2, byte c3)
     {
         for (int i = 0; i + 3 < row.Length; i += 4) { row[i] = c0; row[i + 1] = c1; row[i + 2] = c2; row[i + 3] = c3; }

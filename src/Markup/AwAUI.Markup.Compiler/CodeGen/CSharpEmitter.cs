@@ -484,7 +484,8 @@ public static class CSharpEmitter
                 case FragmentSyntax f:
                 {
                     string list = Next("__f");
-                    Line($"var {list} = new {UI}NodeList();");
+                    int cap = StaticChildCapacity(f.Children);
+                    Line(cap > 0 ? $"var {list} = new {UI}NodeList({cap});" : $"var {list} = new {UI}NodeList();");
                     EmitNodes(f.Children, list);
                     Line($"{target}.Add(new {UI}Fragment({list}));");
                     break;
@@ -1063,10 +1064,11 @@ public static class CSharpEmitter
                         "模板的 Context 必须是一个 C# 标识符（lambda 参数名），如 Context=\"item\"");
             }
             string frag = Next("__t");
+            int fragCap = StaticChildCapacity(slotElement.Children);
             Line($"{owner}.{slot.Name} = {context} =>");
             Line("{");
             _indent++;
-            Line($"var {frag} = new {UI}NodeList();");
+            Line(fragCap > 0 ? $"var {frag} = new {UI}NodeList({fragCap});" : $"var {frag} = new {UI}NodeList();");
             EmitNodes(slotElement.Children, frag);
             Line($"return new {UI}Fragment({frag});");
             _indent--;
@@ -1078,11 +1080,33 @@ public static class CSharpEmitter
         {
             if (children.Count == 0) return;
             string list = Next("__c");
-            Line($"var {list} = new {UI}NodeList();");
+            int cap = StaticChildCapacity(children);
+            Line(cap > 0 ? $"var {list} = new {UI}NodeList({cap});" : $"var {list} = new {UI}NodeList();");
             EmitNodes(children, list);
             Map(e.NameSpan.Start);
             Line($"{v}.Children = {list};");
             Hidden();
+        }
+
+        static int StaticChildCapacity(IReadOnlyList<SyntaxNode> nodes)
+        {
+            int n = 0;
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                switch (nodes[i])
+                {
+                    case TextSyntax or ExpressionSyntax or ElementSyntax or FragmentSyntax or IfSyntax:
+                        n++;
+                        break;
+                    case LineTextSyntax lt:
+                        n += StaticChildCapacity(lt.Children);
+                        break;
+                    case LoopSyntax:
+                        n += 4;
+                        break;
+                }
+            }
+            return n;
         }
 
         // ------------------------------------------------------------ 指令属性

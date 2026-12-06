@@ -88,10 +88,10 @@
     {
         if (_vm is not null) return;
         _vm = new ProfileViewModel();
-        _vmName = ObservableStateAdapter.For<string>(_vm, nameof(ProfileViewModel.Name));
-        _vmVisits = ObservableStateAdapter.For<int>(_vm, nameof(ProfileViewModel.Visits));
+        _vmName = ObservableStateAdapter.For(_vm, nameof(ProfileViewModel.Name), x => x.Name, (x, v) => x.Name = v);
+        _vmVisits = ObservableStateAdapter.For(_vm, nameof(ProfileViewModel.Visits), x => x.Visits, (x, v) => x.Visits = v);
         _view = new CollectionView<PackageRow>(s_source);
-        _view.SortDescriptions.Add(new SortDescription(nameof(PackageRow.Name)));
+        _view.SortDescriptions.Add(SortDescription.Create<PackageRow>(row => row.Name));
         _view.Refresh();
     }
 
@@ -128,7 +128,7 @@
         _descending.Value = !_descending.Value;
         var view = View;
         view.SortDescriptions.Clear();
-        view.SortDescriptions.Add(new SortDescription(nameof(PackageRow.Name),
+        view.SortDescriptions.Add(SortDescription.Create<PackageRow>(row => row.Name,
             _descending.Value ? ListSortDirection.Descending : ListSortDirection.Ascending));
         view.Refresh();
     }

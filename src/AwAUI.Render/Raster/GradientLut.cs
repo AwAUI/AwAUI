@@ -175,8 +175,9 @@ internal sealed class GradientLutCache
                 Unlink(oldest);
                 _map.Remove(oldest.Key);
             }
-            var lut = new Vector4[GradientLut.Size];
-            GradientLut.Build(brush.Stops, lut);
+            var lut = new Vector4[GradientLut.Size + 1];
+            GradientLut.Build(brush.Stops, lut.AsSpan(0, GradientLut.Size));
+            lut[GradientLut.Size] = lut[GradientLut.Size - 1];
             Builds++;
             e = new Entry(probe.Freeze(), lut);
             _map[e.Key] = e;

@@ -3,7 +3,7 @@ using AwAUI.Platform;
 
 namespace AwAUI.Win32;
 
-// 本目录（Input/）只含与 Win32 API 无关的纯逻辑：由测试以源码链接方式在任何系统上编译运行（含 net48）。
+// 本目录（Input/）只含与 Win32 API 无关的纯逻辑：由测试以源码链接方式在任何系统上编译运行。
 
 /// <summary>
 /// WM_POINTER 系列消息中与 user32 无关的翻译：指针类型、按钮位、压感归一、兼容鼠标消息识别。

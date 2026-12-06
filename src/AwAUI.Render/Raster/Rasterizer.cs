@@ -1,5 +1,6 @@
 using System;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using AwAUI.Graphics;
 
 namespace AwAUI.Render.Raster;
@@ -29,7 +30,7 @@ internal abstract class CoverageSink
 /// （font-rs / tiny-skia 的思路）。结果与采样方式无关；支持非零与奇偶规则。
 /// 按水平条带处理，内存占用与形状高度无关。
 /// </summary>
-internal sealed class Rasterizer
+internal sealed unsafe class Rasterizer
 {
     const int BandHeight = 16;
 
@@ -84,39 +85,52 @@ internal sealed class Rasterizer
         if (_blocks.Length < _blockWords * BandHeight) _blocks = new ulong[_blockWords * BandHeight];
 
         bool nonZero = rule == FillRule.NonZero;
-        for (int bandTop = firstBand; bandTop < area.Bottom; bandTop += BandHeight)
+        fixed (float* accPtr = _acc, rowPtr = _row)
+        fixed (int* rowMinPtr = _rowMin, rowMaxPtr = _rowMax)
+        fixed (ulong* blocksPtr = _blocks)
         {
-            int bandBottom = Math.Min(bandTop + BandHeight, win.Bottom);
-            int rows = bandBottom - bandTop;
-            _bandTop = bandTop;
-            Array.Clear(_acc, 0, _stride * rows);
-            for (int i = 0; i < rows; i++) { _rowMin[i] = int.MaxValue; _rowMax[i] = int.MinValue; }
-            Array.Clear(_blocks, 0, _blockWords * rows);
-
-            // 只处理与本条带相交的边
-            for (int c = 0; c < poly.ContourCount; c++)
+            for (int bandTop = firstBand; bandTop < area.Bottom; bandTop += BandHeight)
             {
-                var contour = poly.Contour(c);
-                int n = contour.Length;
-                if (n < 2) continue;
-                for (int i = 0; i < n; i++)
+                int bandBottom = Math.Min(bandTop + BandHeight, win.Bottom);
+                int rows = bandBottom - bandTop;
+                _bandTop = bandTop;
+                new Span<float>(accPtr, _stride * rows).Clear();
+                for (int i = 0; i < rows; i++) { rowMinPtr[i] = int.MaxValue; rowMaxPtr[i] = int.MinValue; }
+                new Span<ulong>(blocksPtr, _blockWords * rows).Clear();
+
+                // 只处理与本条带相交的边
+                for (int c = 0; c < poly.ContourCount; c++)
                 {
-                    var p0 = contour[i];
-                    var p1 = contour[i + 1 == n ? 0 : i + 1];
-                    if (Math.Max(p0.Y, p1.Y) <= bandTop || Math.Min(p0.Y, p1.Y) >= bandBottom) continue;
-                    AddLine(p0.X - win.X, p0.Y, p1.X - win.X, p1.Y, bandTop, bandBottom);
+                    var contour = poly.Contour(c);
+                    int n = contour.Length;
+                    if (n < 2) continue;
+                    fixed (Vector2* pts = contour)
+                    {
+                        var prev = pts[n - 1];
+                        for (int i = 0; i < n; i++)
+                        {
+                            var curr = pts[i];
+                            // 保持与 contour[i] -> contour[i+1] 完全一致的起点/终点方向：
+                            var p0 = pts[i];
+                            var p1 = i + 1 == n ? pts[0] : pts[i + 1];
+                            if (Math.Max(p0.Y, p1.Y) > bandTop && Math.Min(p0.Y, p1.Y) < bandBottom)
+                                AddLine(p0.X - win.X, p0.Y, p1.X - win.X, p1.Y, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
+                        }
+                        _ = prev;
+                    }
                 }
-            }
 
-            int rowFrom = Math.Max(bandTop, area.Y), rowTo = Math.Min(bandBottom, area.Bottom);
-            for (int y = rowFrom; y < rowTo; y++)
-            {
-                int i = y - bandTop;
-                if (_rowMin[i] > _rowMax[i]) continue;
-                int from = Math.Max(0, _rowMin[i]);
-                int to = Math.Min(Math.Min(_width, _rowMax[i] + 1), outTo);   // 最后一个被写入的单元之后累积值回到 0
-                if (to <= outFrom || from >= to) continue;
-                EmitRow(y, i, i * _stride, from, to, outFrom, win.X, nonZero, antiAlias, sink);
+                int rowFrom = Math.Max(bandTop, area.Y), rowTo = Math.Min(bandBottom, area.Bottom);
+                for (int y = rowFrom; y < rowTo; y++)
+                {
+                    int i = y - bandTop;
+                    int rMin = rowMinPtr[i], rMax = rowMaxPtr[i];
+                    if (rMin > rMax) continue;
+                    int from = Math.Max(0, rMin);
+                    int to = Math.Min(Math.Min(_width, rMax + 1), outTo);   // 最后一个被写入的单元之后累积值回到 0
+                    if (to <= outFrom || from >= to) continue;
+                    EmitRow(y, i, i * _stride, from, to, outFrom, win.X, nonZero, antiAlias, sink, accPtr, rowPtr, blocksPtr);
+                }
             }
         }
     }
@@ -130,17 +144,18 @@ internal sealed class Rasterizer
     /// <see cref="CoverageSink.Run"/>：覆盖率为 0 的段（镂空形状的内部）直接跳过，内部的实心段由接收者整段处理。
     /// 累积按单元顺序逐个相加，与一次处理整行完全相同，所以逐位一致。
     /// </summary>
-    void EmitRow(int y, int row, int baseIdx, int from, int to, int outFrom, int originX, bool nonZero, bool antiAlias, CoverageSink sink)
+    void EmitRow(int y, int row, int baseIdx, int from, int to, int outFrom, int originX, bool nonZero, bool antiAlias, CoverageSink sink,
+        float* accPtr, float* rowPtr, ulong* blocksPtr)
     {
         float acc = 0;
         int x = from;
-        int baseWord = row * _blockWords;
+        ulong* rowBlocks = blocksPtr + row * _blockWords;
         while (x < to)
         {
-            bool dense = Touched(baseWord, x / SparseBlock);
-            // 延伸到第一个类别不同的块（块边界对齐到绝对单元下标）
-            int end = Math.Min((x / SparseBlock + 1) * SparseBlock, to);
-            while (end < to && Touched(baseWord, end / SparseBlock) == dense)
+            bool dense = Touched(rowBlocks, x >> 4);
+            // 延伸到第一个类别不同的块（块边界对齐到绝对单元下标，SparseBlock = 16）
+            int end = Math.Min(((x >> 4) + 1) << 4, to);
+            while (end < to && Touched(rowBlocks, end >> 4) == dense)
                 end = Math.Min(end + SparseBlock, to);
             if (!dense)
             {
@@ -151,10 +166,12 @@ internal sealed class Rasterizer
             }
             else
             {
-                var cells = new ReadOnlySpan<float>(_acc, baseIdx + x, end - x);
+                int len = end - x;
+                float* cellBase = accPtr + baseIdx + x;
                 if (end > outFrom)
                 {
-                    var buffer = new Span<float>(_row, 0, end - x);
+                    var cells = new ReadOnlySpan<float>(cellBase, len);
+                    var buffer = new Span<float>(rowPtr, len);
                     if (Kernels.AccumulateCoverage(cells, acc, buffer, nonZero, antiAlias))
                     {
                         int start = Math.Max(x, outFrom);
@@ -162,13 +179,14 @@ internal sealed class Rasterizer
                     }
                 }
                 // 段末的累积值（与内核相同的顺序逐个相加）接到下一段
-                for (int k = 0; k < cells.Length; k++) acc += cells[k];
+                for (int k = 0; k < len; k++) acc += cellBase[k];
             }
             x = end;
         }
     }
 
-    bool Touched(int baseWord, int block) => (_blocks[baseWord + (block >> 6)] & (1UL << (block & 63))) != 0;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static bool Touched(ulong* rowBlocks, int block) => (rowBlocks[block >> 6] & (1UL << (block & 63))) != 0;
 
     void EnsureBuffers(int accSize, int width)
     {
@@ -177,17 +195,22 @@ internal sealed class Rasterizer
     }
 
     /// <summary>在 x = 0 与 x = width 处切分，区域外的部分贴到边界上（对面积累积而言等价）。</summary>
-    void AddLine(float x0, float y0, float x1, float y1, int bandTop, int bandBottom)
+    void AddLine(float x0, float y0, float x1, float y1, int bandTop, int bandBottom,
+        float* accPtr, int* rowMinPtr, int* rowMaxPtr, ulong* blocksPtr)
     {
         if (y0 == y1) return;
         float w = _width;
-        Span<float> ts = stackalloc float[4];
+        float* ts = stackalloc float[4];
         int count = 0;
         ts[count++] = 0;
         if (x0 != x1)
         {
-            float tA = (0 - x0) / (x1 - x0);
-            float tB = (w - x0) / (x1 - x0);
+            float invDx = 1f / (x1 - x0);
+            float tA = (0 - x0) * invDx;
+            float tB = (w - x0) * invDx;
+            // 保持与除法相同的边界检查；用原式保证逐位一致
+            tA = (0 - x0) / (x1 - x0);
+            tB = (w - x0) / (x1 - x0);
             if (tA > 0 && tA < 1) ts[count++] = tA;
             if (tB > 0 && tB < 1) ts[count++] = tB;
         }
@@ -201,13 +224,15 @@ internal sealed class Rasterizer
             float bx = x0 + (x1 - x0) * tb, by = y0 + (y1 - y0) * tb;
             if (i == 0) { ax = x0; ay = y0; }
             if (i + 1 == count - 1) { bx = x1; by = y1; }
-            DrawLine(Clamp(ax, w), ay, Clamp(bx, w), by, bandTop, bandBottom);
+            DrawLine(Clamp(ax, w), ay, Clamp(bx, w), by, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static float Clamp(float v, float max) => v < 0 ? 0 : v > max ? max : v;
 
-    void DrawLine(float x0, float y0, float x1, float y1, int bandTop, int bandBottom)
+    void DrawLine(float x0, float y0, float x1, float y1, int bandTop, int bandBottom,
+        float* accPtr, int* rowMinPtr, int* rowMaxPtr, ulong* blocksPtr)
     {
         if (y0 == y1) return;
         float dir = 1;
@@ -223,11 +248,11 @@ internal sealed class Rasterizer
         float dxdy = (x1 - x0) / (y1 - y0);
         float x = x0 + (ys - y0) * dxdy;
         float maxX = _width;
-        // 钳制到 [0, 宽度]，NaN 也落到 0：几乎水平的边 dxdy 可以是无穷大，ys == y0 时 0·∞ = NaN；
-        // 正常输入的舍入也可能给出略小于 0 或略大于宽度的 x。两者都会让下面的单元下标越界。
         if (!(x >= 0)) x = 0; else if (x > maxX) x = maxX;
         int yStart = (int)MathF.Floor(ys);
         int yEnd = (int)MathF.Ceiling(ye);
+        int stride = _stride;
+        int blockWords = _blockWords;
 
         for (int y = yStart; y < yEnd; y++)
         {
@@ -239,7 +264,7 @@ internal sealed class Rasterizer
             if (!(xnext >= 0)) xnext = 0; else if (xnext > maxX) xnext = maxX;
             float d = dy * dir;
             int ri = y - _bandTop;
-            int line = ri * _stride;
+            float* linePtr = accPtr + ri * stride;
 
             float xa = Math.Min(x, xnext), xb = Math.Max(x, xnext);
             float xaFloor = MathF.Floor(xa);
@@ -250,9 +275,9 @@ internal sealed class Rasterizer
             {
                 // 整段落在一个像素列内：按梯形中点分配
                 float xmf = 0.5f * (x + xnext) - xaFloor;
-                _acc[line + xai] += d - d * xmf;
-                _acc[line + xai + 1] += d * xmf;
-                Touch(ri, xai, xai + 1);
+                linePtr[xai] += d - d * xmf;
+                linePtr[xai + 1] += d * xmf;
+                Touch(ri, xai, xai + 1, blockWords, rowMinPtr, rowMaxPtr, blocksPtr);
             }
             else
             {
@@ -261,30 +286,46 @@ internal sealed class Rasterizer
                 float a0 = 0.5f * s * (1 - xaf) * (1 - xaf);
                 float xbf = xb - xbi + 1;
                 float am = 0.5f * s * xbf * xbf;
-                _acc[line + xai] += d * a0;
+                linePtr[xai] += d * a0;
                 if (xbi == xai + 2)
-                    _acc[line + xai + 1] += d * (1 - a0 - am);
+                    linePtr[xai + 1] += d * (1 - a0 - am);
                 else
                 {
                     float a1 = s * (1.5f - xaf);
-                    _acc[line + xai + 1] += d * (a1 - a0);
-                    for (int xi = xai + 2; xi < xbi - 1; xi++) _acc[line + xi] += d * s;
+                    linePtr[xai + 1] += d * (a1 - a0);
+                    float ds = d * s;
+                    float* mid = linePtr + xai + 2;
+                    int midCount = xbi - 1 - (xai + 2);
+                    for (int k = 0; k < midCount; k++) mid[k] += ds;
                     float a2 = a1 + (xbi - xai - 3) * s;
-                    _acc[line + xbi - 1] += d * (1 - a2 - am);
+                    linePtr[xbi - 1] += d * (1 - a2 - am);
                 }
-                _acc[line + xbi] += d * am;
-                Touch(ri, xai, xbi);
+                linePtr[xbi] += d * am;
+                Touch(ri, xai, xbi, blockWords, rowMinPtr, rowMaxPtr, blocksPtr);
             }
             x = xnext;
         }
     }
 
-    void Touch(int row, int min, int max)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void Touch(int row, int min, int max, int blockWords, int* rowMinPtr, int* rowMaxPtr, ulong* blocksPtr)
     {
-        if (min < _rowMin[row]) _rowMin[row] = min;
-        if (max > _rowMax[row]) _rowMax[row] = max;
-        int baseWord = row * _blockWords;
-        for (int blk = min / SparseBlock, last = max / SparseBlock; blk <= last; blk++)
-            _blocks[baseWord + (blk >> 6)] |= 1UL << (blk & 63);
+        if (min < rowMinPtr[row]) rowMinPtr[row] = min;
+        if (max > rowMaxPtr[row]) rowMaxPtr[row] = max;
+        ulong* rowBlocks = blocksPtr + row * blockWords;
+        int firstBlk = min >> 4, lastBlk = max >> 4;
+        int w0 = firstBlk >> 6, w1 = lastBlk >> 6;
+        ulong startMask = ~0UL << (firstBlk & 63);
+        ulong endMask = ~0UL >> (63 - (lastBlk & 63));
+        if (w0 == w1)
+        {
+            rowBlocks[w0] |= startMask & endMask;
+        }
+        else
+        {
+            rowBlocks[w0] |= startMask;
+            for (int w = w0 + 1; w < w1; w++) rowBlocks[w] = ~0UL;
+            rowBlocks[w1] |= endMask;
+        }
     }
 }

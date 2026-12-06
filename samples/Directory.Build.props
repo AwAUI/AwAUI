@@ -9,8 +9,8 @@
 
   <PropertyGroup>
     <IsPackable>false</IsPackable>
-    <!-- 默认面向 net10.0；Browser 宿主在各自 csproj 中显式设为 net10.0-browser -->
-    <TargetFramework>net10.0</TargetFramework>
+    <!-- 默认面向 net11.0（启用 Runtime Async 与 C# 15 原生类型）；Browser 宿主在各自 csproj 中单独指定 -->
+    <TargetFramework>net11.0</TargetFramework>
     <!-- 声明式开关：由各示例 csproj 按需开启或关闭，在 Directory.Build.targets 中生效 -->
     <AwAUIUseMarkup>true</AwAUIUseMarkup>
     <AwAUIUseDesktop>false</AwAUIUseDesktop>
@@ -37,5 +37,14 @@
     <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <IlcFoldIdenticalMethodBodies>all</IlcFoldIdenticalMethodBodies>
     <IlcGenerateCompleteTypeMetadata>false</IlcGenerateCompleteTypeMetadata>
+    <EventSourceSupport>false</EventSourceSupport>
+    <MetricsSupport>false</MetricsSupport>
+    <StartupHookSupport>false</StartupHookSupport>
   </PropertyGroup>
+
+  <ItemGroup Condition="'$(NativeAot)' == 'true' and '$(SizeOptimized)' == 'true'">
+    <RuntimeHostConfigurationOption Include="AwAUI.Diagnostics.Enabled" Value="false" Trim="true" />
+    <RuntimeHostConfigurationOption Include="AwAUI.UI.HotReload.Enabled" Value="false" Trim="true" />
+    <RuntimeHostConfigurationOption Include="AwAUI.Render.AllowForcedSimdTier" Value="false" Trim="true" />
+  </ItemGroup>
 </Project>

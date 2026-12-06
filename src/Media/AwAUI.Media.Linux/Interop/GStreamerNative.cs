@@ -109,8 +109,6 @@ internal struct GstMiniObjectLayout
 /// <summary>基于 <c>dlopen</c> 动态加载系统 GStreamer 1.0（<c>libgstreamer-1.0.so.0</c> / <c>libgstvideo-1.0.so.0</c> / <c>libgobject-2.0.so.0</c>）的零依赖实现。</summary>
 internal sealed unsafe class NativeGstMediaApi : GstMediaApi
 {
-    const int RTLD_LAZY = 0x1;
-    const int RTLD_GLOBAL = 0x100;
 
     // GType fundamental constants (gtype.h)
     const nuint G_TYPE_BOOLEAN = 5 << 2;
@@ -154,34 +152,15 @@ internal sealed unsafe class NativeGstMediaApi : GstMediaApi
     delegate* unmanaged[Cdecl]<IntPtr, byte*, GValue*, void> _gObjectGetProperty;
     delegate* unmanaged[Cdecl]<IntPtr, void> _gObjectUnref;
 
-#if NETSTANDARD2_0
-    [DllImport("libdl.so.2", EntryPoint = "dlopen")] static extern IntPtr DlOpen2(byte* path, int flags);
-    [DllImport("libdl.so.2", EntryPoint = "dlsym")] static extern IntPtr DlSym2(IntPtr handle, byte* symbol);
-#endif
-
     static IntPtr TryDlOpen(string name)
     {
-#if NET8_0_OR_GREATER
         return NativeLibrary.TryLoad(name, out IntPtr handle) ? handle : IntPtr.Zero;
-#else
-        var bytes = Encoding.UTF8.GetBytes(name + "\0");
-        fixed (byte* p = bytes)
-        {
-            try { return DlOpen2(p, RTLD_LAZY | RTLD_GLOBAL); }
-            catch { return IntPtr.Zero; }
-        }
-#endif
     }
 
     static IntPtr Sym(IntPtr lib, string name)
     {
         if (lib == IntPtr.Zero) return IntPtr.Zero;
-#if NET8_0_OR_GREATER
         return NativeLibrary.TryGetExport(lib, name, out IntPtr sym) ? sym : IntPtr.Zero;
-#else
-        var bytes = Encoding.UTF8.GetBytes(name + "\0");
-        fixed (byte* p = bytes) return DlSym2(lib, p);
-#endif
     }
 
     public override bool EnsureInitialized(out string? error)

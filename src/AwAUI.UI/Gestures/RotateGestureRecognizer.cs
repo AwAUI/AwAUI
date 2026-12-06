@@ -11,19 +11,49 @@ namespace AwAUI.UI;
 /// </summary>
 public sealed class RotateGestureRecognizer : GestureRecognizer
 {
-    sealed class Tracking(float lastAngle)
-    {
-        public float LastAngle { get; set; } = lastAngle;
-        public float AccumulatedDegrees { get; set; }
-    }
+    readonly record struct Tracking(float LastAngle, float AccumulatedDegrees = 0f);
 
-    sealed class Active(float lastAngle, float accumulatedDegrees)
-    {
-        public float LastAngle { get; set; } = lastAngle;
-        public float AccumulatedDegrees { get; set; } = accumulatedDegrees;
-    }
+    readonly record struct Active(float LastAngle, float AccumulatedDegrees);
 
-    internal union PhaseState(Tracking, Active);
+    [System.Runtime.CompilerServices.Union]
+    readonly struct PhaseState
+    {
+        const byte TagTracking = 1;
+        const byte TagActive = 2;
+
+        readonly float _lastAngle;
+        readonly float _accumulatedDegrees;
+        readonly byte _tag;
+
+        public PhaseState(Tracking t) { _tag = TagTracking; _lastAngle = t.LastAngle; _accumulatedDegrees = t.AccumulatedDegrees; }
+        public PhaseState(Active a) { _tag = TagActive; _lastAngle = a.LastAngle; _accumulatedDegrees = a.AccumulatedDegrees; }
+
+        public static implicit operator PhaseState(Tracking t) => new(t);
+        public static implicit operator PhaseState(Active a) => new(a);
+
+        public bool HasValue => _tag != 0;
+
+        public object? Value => _tag switch
+        {
+            TagTracking => new Tracking(_lastAngle, _accumulatedDegrees),
+            TagActive => new Active(_lastAngle, _accumulatedDegrees),
+            _ => null,
+        };
+
+        public bool TryGetValue(out Tracking value)
+        {
+            if (_tag == TagTracking) { value = new Tracking(_lastAngle, _accumulatedDegrees); return true; }
+            value = default;
+            return false;
+        }
+
+        public bool TryGetValue(out Active value)
+        {
+            if (_tag == TagActive) { value = new Active(_lastAngle, _accumulatedDegrees); return true; }
+            value = default;
+            return false;
+        }
+    }
 
     PhaseState _phase;
 
@@ -49,7 +79,7 @@ public sealed class RotateGestureRecognizer : GestureRecognizer
         switch (e.Type)
         {
             case "pointerdown":
-                if (_phase.Value is not null) return; // 第三根手指：保持当前两指
+                if (_phase.HasValue) return; // 第三根手指：保持当前两指
                 _phase = new Tracking(Angle(e.First.Position, e.Second.Position));
                 State = GestureState.Possible;
                 break;
@@ -63,22 +93,25 @@ public sealed class RotateGestureRecognizer : GestureRecognizer
                     {
                         float angle = Angle(e.First.Position, e.Second.Position);
                         float delta = NormalizeDegrees((angle - t.LastAngle) * (180f / MathF.PI));
-                        t.LastAngle = angle;
-                        t.AccumulatedDegrees += delta;
-                        if (Math.Abs(t.AccumulatedDegrees) < Threshold()) return;
-                        _phase = new Active(angle, t.AccumulatedDegrees);
+                        float acc = t.AccumulatedDegrees + delta;
+                        if (Math.Abs(acc) < Threshold())
+                        {
+                            _phase = new Tracking(angle, acc);
+                            return;
+                        }
+                        _phase = new Active(angle, acc);
                         State = GestureState.Began;
-                        Dispatch(GesturePhase.Started, t.AccumulatedDegrees, t.AccumulatedDegrees, e.Focus, e.Changed.PointerType, e.Timestamp);
+                        Dispatch(GesturePhase.Started, acc, acc, e.Focus, e.Changed.PointerType, e.Timestamp);
                         return;
                     }
                     case Active a:
                     {
                         float angle = Angle(e.First.Position, e.Second.Position);
                         float delta = NormalizeDegrees((angle - a.LastAngle) * (180f / MathF.PI));
-                        a.LastAngle = angle;
-                        a.AccumulatedDegrees += delta;
+                        float acc = a.AccumulatedDegrees + delta;
+                        _phase = new Active(angle, acc);
                         State = GestureState.Changed;
-                        Dispatch(GesturePhase.Changed, a.AccumulatedDegrees, delta, e.Focus, e.Changed.PointerType, e.Timestamp);
+                        Dispatch(GesturePhase.Changed, acc, delta, e.Focus, e.Changed.PointerType, e.Timestamp);
                         return;
                     }
                 }

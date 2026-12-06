@@ -11,21 +11,50 @@ namespace AwAUI.UI;
 /// </summary>
 public sealed class EdgeSwipeGestureRecognizer : GestureRecognizer
 {
-    sealed class Tracking(Point start, PointerType pointerType, EdgeSwipeEdge edge)
-    {
-        public Point Start { get; } = start;
-        public PointerType PointerType { get; } = pointerType;
-        public EdgeSwipeEdge Edge { get; } = edge;
-    }
+    readonly record struct Tracking(Point Start, PointerType PointerType, EdgeSwipeEdge Edge);
 
-    sealed class Active(Point start, PointerType pointerType, EdgeSwipeEdge edge)
-    {
-        public Point Start { get; } = start;
-        public PointerType PointerType { get; } = pointerType;
-        public EdgeSwipeEdge Edge { get; } = edge;
-    }
+    readonly record struct Active(Point Start, PointerType PointerType, EdgeSwipeEdge Edge);
 
-    internal union PhaseState(Tracking, Active);
+    [System.Runtime.CompilerServices.Union]
+    readonly struct PhaseState
+    {
+        const byte TagTracking = 1;
+        const byte TagActive = 2;
+
+        readonly Point _start;
+        readonly byte _tag;
+        readonly PointerType _pointerType;
+        readonly EdgeSwipeEdge _edge;
+
+        public PhaseState(Tracking t) { _tag = TagTracking; _start = t.Start; _pointerType = t.PointerType; _edge = t.Edge; }
+        public PhaseState(Active a) { _tag = TagActive; _start = a.Start; _pointerType = a.PointerType; _edge = a.Edge; }
+
+        public static implicit operator PhaseState(Tracking t) => new(t);
+        public static implicit operator PhaseState(Active a) => new(a);
+
+        public bool HasValue => _tag != 0;
+
+        public object? Value => _tag switch
+        {
+            TagTracking => new Tracking(_start, _pointerType, _edge),
+            TagActive => new Active(_start, _pointerType, _edge),
+            _ => null,
+        };
+
+        public bool TryGetValue(out Tracking value)
+        {
+            if (_tag == TagTracking) { value = new Tracking(_start, _pointerType, _edge); return true; }
+            value = default;
+            return false;
+        }
+
+        public bool TryGetValue(out Active value)
+        {
+            if (_tag == TagActive) { value = new Active(_start, _pointerType, _edge); return true; }
+            value = default;
+            return false;
+        }
+    }
 
     readonly VelocityTracker _tracker = new();
     PhaseState _phase;

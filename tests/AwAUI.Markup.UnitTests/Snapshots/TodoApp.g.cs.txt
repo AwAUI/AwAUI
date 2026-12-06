@@ -17,11 +17,11 @@ namespace MyApp
             var __n0 = new global::AwAUI.UI.Div();
             __n0.Class = "todo-app";
             __n0.__Scope = __StyleScope;
-            var __c1 = new global::AwAUI.UI.NodeList();
+            var __c1 = new global::AwAUI.UI.NodeList(3);
             var __n2 = new global::AwAUI.UI.Text();
             __n2.Class = "title";
             __n2.__Scope = __StyleScope;
-            var __c3 = new global::AwAUI.UI.NodeList();
+            var __c3 = new global::AwAUI.UI.NodeList(3);
             __c3.Add("待办事项（");
             __c3.Add(global::AwAUI.UI.Node.From(todos.Value.Count));
             __c3.Add("）");
@@ -30,7 +30,7 @@ namespace MyApp
             var __n4 = new global::AwAUI.UI.Div();
             __n4.Class = "row";
             __n4.__Scope = __StyleScope;
-            var __c5 = new global::AwAUI.UI.NodeList();
+            var __c5 = new global::AwAUI.UI.NodeList(2);
             var __n6 = new global::AwAUI.UI.Input();
             __n6.Value = global::AwAUI.UI.Binding.Get(draft);
             __n6.OnInput = __e => global::AwAUI.UI.Binding.Set(draft, __e.Value);
@@ -41,7 +41,7 @@ namespace MyApp
             var __n7 = new global::AwAUI.Controls.Button();
             __n7.Class = "primary";
             __n7.OnClick = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PointerEvent>(ref __hs1, ref __hr1, Add);
-            var __c8 = new global::AwAUI.UI.NodeList();
+            var __c8 = new global::AwAUI.UI.NodeList(1);
             __c8.Add("添加");
             __n7.Children = __c8;
             __c5.Add(__n7);
@@ -52,7 +52,7 @@ namespace MyApp
                 var __n9 = new global::AwAUI.UI.Text();
                 __n9.Class = "empty";
                 __n9.__Scope = __StyleScope;
-                var __c10 = new global::AwAUI.UI.NodeList();
+                var __c10 = new global::AwAUI.UI.NodeList(1);
                 __c10.Add("暂无事项");
                 __n9.Children = __c10;
                 __c1.Add(__n9);
@@ -62,7 +62,7 @@ namespace MyApp
                 var __n11 = new global::AwAUI.UI.Div();
                 __n11.Class = "list";
                 __n11.__Scope = __StyleScope;
-                var __c12 = new global::AwAUI.UI.NodeList();
+                var __c12 = new global::AwAUI.UI.NodeList(4);
                 foreach (var t in todos.Value)
                 {
                     var __n13 = new global::MyApp.TodoRow();

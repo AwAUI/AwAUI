@@ -3,7 +3,7 @@
     目标框架由 build/Tests.props 提供（与 AwAUI.Rhi.Metal.Tests 相同的导入方式）：
     测试在任意系统的 net10/net11 上运行纯逻辑，GPU 与 COM 互操作在非 Windows 上
     以明确的原因跳过（见 D3D11DeviceTests）。不在此处硬编码 TargetFrameworks，
-    以免与共享的测试目标框架（Windows 上额外包含 net48）不一致。
+    以保持与共享的测试目标框架一致。
   -->
   <Import Project="$(RepoRoot)build/Tests.props" />
   <ItemGroup>

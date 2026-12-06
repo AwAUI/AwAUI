@@ -31,11 +31,7 @@ internal static class WaylandTextInputLogic
     {
         if (utf16Index <= 0) return 0;
         if (utf16Index > text.Length) utf16Index = text.Length;
-#if NETSTANDARD2_0
-        return Encoding.UTF8.GetByteCount(text.Substring(0, utf16Index));
-#else
         return Encoding.UTF8.GetByteCount(text.AsSpan(0, utf16Index));
-#endif
     }
 
     /// <summary>Converts a UTF-8 byte count inside a substring to a UTF-16 length, stopping at the first incomplete character.</summary>
@@ -59,11 +55,7 @@ internal static class WaylandTextInputLogic
 
     static int Utf8ByteCount(string text, int index, int utf16Length)
     {
-#if NETSTANDARD2_0
-        return Encoding.UTF8.GetByteCount(text.Substring(index, utf16Length));
-#else
         return Encoding.UTF8.GetByteCount(text.AsSpan(index, utf16Length));
-#endif
     }
 
     /// <summary>Returns the document range described by delete_surrounding_text around <paramref name="caretUtf16Index"/>.</summary>

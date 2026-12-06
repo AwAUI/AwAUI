@@ -6,7 +6,7 @@ namespace AwAUI.Rhi.Gles.Interop;
 /// <summary>
 /// 按名字列表安全地探测并装载原生库、解析导出符号。任何一步失败都返回 <see cref="IntPtr.Zero"/>，
 /// 绝不抛出（GEles 设备据此把 <c>IsSupported</c> 判为 false）。
-/// <para>net8+ 用 <c>NativeLibrary</c>；netstandard2.0 退回 LoadLibraryW（Windows）/ dlopen（Unix）。</para>
+/// <para>使用现代 .NET 的 <c>NativeLibrary</c> API，兼容裁剪与 NativeAOT。</para>
 /// </summary>
 internal static class NativeLibraryLoader
 {
@@ -41,61 +41,11 @@ internal static class NativeLibraryLoader
         if (address == IntPtr.Zero) return null;
         try
         {
-#if NET5_0_OR_GREATER
             return Marshal.GetDelegateForFunctionPointer<T>(address);
-#else
-            return (T)(object)Marshal.GetDelegateForFunctionPointer(address, typeof(T));
-#endif
         }
         catch (ArgumentException) { return null; }
     }
 
-#if NETSTANDARD2_0
-    static IntPtr TryLoadOne(string name)
-    {
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            return LoadLibraryW(name);
-
-        // Linux（glibc 2.34 起 dlopen 合并进 libc）/ Android（libdl / libc）/ macOS（libSystem）。
-        var handle = DlOpenLibDlSo2(name, RtldNow);
-        if (handle != IntPtr.Zero) return handle;
-        handle = DlOpenLibDlSo(name, RtldNow);
-        if (handle != IntPtr.Zero) return handle;
-        handle = DlOpenLibC(name, RtldNow);
-        if (handle != IntPtr.Zero) return handle;
-        return DlOpenLibSystem(name, RtldNow);
-    }
-
-    static IntPtr TryGetExportOne(IntPtr handle, string name)
-    {
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            return GetProcAddress(handle, name);
-        var p = DlSymLibDlSo2(handle, name);
-        if (p != IntPtr.Zero) return p;
-        p = DlSymLibDlSo(handle, name);
-        if (p != IntPtr.Zero) return p;
-        p = DlSymLibC(handle, name);
-        if (p != IntPtr.Zero) return p;
-        return DlSymLibSystem(handle, name);
-    }
-
-    const int RtldNow = 2; // RTLD_NOW
-
-    [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)]
-    static extern IntPtr LoadLibraryW([MarshalAs(UnmanagedType.LPWStr)] string fileName);
-
-    [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Ansi, ExactSpelling = true)]
-    static extern IntPtr GetProcAddress(IntPtr module, string procName);
-
-    [DllImport("libdl.so.2", EntryPoint = "dlopen")] static extern IntPtr DlOpenLibDlSo2(string file, int mode);
-    [DllImport("libdl.so.2", EntryPoint = "dlsym")] static extern IntPtr DlSymLibDlSo2(IntPtr handle, string symbol);
-    [DllImport("libdl.so", EntryPoint = "dlopen")] static extern IntPtr DlOpenLibDlSo(string file, int mode);
-    [DllImport("libdl.so", EntryPoint = "dlsym")] static extern IntPtr DlSymLibDlSo(IntPtr handle, string symbol);
-    [DllImport("libc", EntryPoint = "dlopen")] static extern IntPtr DlOpenLibC(string file, int mode);
-    [DllImport("libc", EntryPoint = "dlsym")] static extern IntPtr DlSymLibC(IntPtr handle, string symbol);
-    [DllImport("libSystem.B.dylib", EntryPoint = "dlopen")] static extern IntPtr DlOpenLibSystem(string file, int mode);
-    [DllImport("libSystem.B.dylib", EntryPoint = "dlsym")] static extern IntPtr DlSymLibSystem(IntPtr handle, string symbol);
-#else
     static IntPtr TryLoadOne(string name)
     {
         IntPtr handle;
@@ -104,5 +54,4 @@ internal static class NativeLibraryLoader
 
     static IntPtr TryGetExportOne(IntPtr handle, string name) =>
         NativeLibrary.TryGetExport(handle, name, out var address) ? address : IntPtr.Zero;
-#endif
 }

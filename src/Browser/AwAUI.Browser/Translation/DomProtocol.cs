@@ -3,7 +3,7 @@ using System;
 namespace AwAUI.Browser;
 
 // 本目录（Translation/）只含纯 C# 的翻译逻辑：不依赖 JS 互操作，由 tests/AwAUI.Browser.Tests 以源码链接方式
-// 在普通 .NET 上测试（含 net48），所以只能使用 netstandard2.0 可用的 API。
+// 在普通 .NET 上测试。
 
 /// <summary>
 /// JS 胶水（wwwroot/awaui-browser.js）与 C# 之间约定的数值编码。两边必须保持一致，改动时同时修改 JS 中的同名常量。
@@ -60,7 +60,7 @@ internal static class DomProtocol
 
     /// <summary>
     /// DOMHighResTimeStamp（毫秒，相对 performance.timeOrigin）→ TimeSpan。
-    /// 按 tick 精确换算（TimeSpan.FromMilliseconds 在 .NET Framework 上会舍入到整毫秒）；非法值取 0。
+    /// 按 tick 精确换算；非法值取 0。
     /// </summary>
     public static TimeSpan ToTimeSpan(double milliseconds)
     {

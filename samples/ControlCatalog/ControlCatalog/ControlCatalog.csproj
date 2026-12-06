@@ -4,6 +4,8 @@
     零 Tailwind、零 Shadcn 依赖，同时被 ControlCatalog.Desktop 与 ControlCatalog.Browser 挂载。
   -->
   <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <TargetFramework></TargetFramework>
     <RootNamespace>ControlCatalog</RootNamespace>
   </PropertyGroup>
   <ItemGroup>

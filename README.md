@@ -1,7 +1,7 @@
 # AwAUI
 
 纯 C# 实现的跨平台自绘 UI 引擎：声明式组件（`.awaui`）+ 标准 CSS + 自研渲染器 + 内建 F12 调试。
-目标平台：Windows、macOS、Linux、Android、iOS、WebAssembly；运行时：.NET Framework 4.7.2+、.NET 8–11。
+目标平台：Windows、macOS、Linux、Android、iOS、WebAssembly；运行时：.NET 10–11。
 
 组件库正在推进首批标准控件和 Shadcn 组件。
 
@@ -29,11 +29,6 @@ dotnet test AwAUI.slnx
 黄金图像在 `tests/TestFiles/Golden/`。比对失败时实际输出与差异图写入 `tests/TestFiles/Output/`；
 确认新输出正确后，用 `AWAUI_UPDATE_GOLDEN=1 dotnet test` 更新期望图片。
 
-在 macOS 上编译 .NET Framework 测试目标（只编译，运行需要 Windows）：
-
-```sh
-dotnet build AwAUI.slnx -p:IncludeNetFx=true
-```
 
 ## 发布 NuGet
 

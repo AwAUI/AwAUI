@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -13,10 +14,14 @@ public sealed class CssTokenizer
 {
     const char Eof = '\0'; // 预处理后文本中不存在 NUL，可用作 EOF 哨兵
 
+    static readonly SearchValues<char> s_asciiIdentChars =
+        SearchValues.Create("-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz");
+
     readonly CssSourceText _src;
     readonly string _s;
     readonly List<CssDiagnostic>? _diags;
-    readonly StringBuilder _sb = new();
+    StringBuilder? _sb;
+    StringBuilder Sb => _sb ??= new();
     // 名字缓存按线程共享：解析一条声明、一个选择器都会新建分词器，每个分词器自带 8 KB 的缓存
     // 会让启动期（UA 样式表、组件样式、内联样式）产生数 MB 的垃圾。缓存只存不超过 24 个字符的名字，至多 1024 条。
     [ThreadStatic] static string?[]? t_names;
@@ -203,10 +208,17 @@ public sealed class CssTokenizer
     string ConsumeIdentSequence()
     {
         int start = _pos;
+        int nonAsciiOrStop = _s.AsSpan(_pos).IndexOfAnyExcept(s_asciiIdentChars);
+        if (nonAsciiOrStop < 0)
+        {
+            _pos = _s.Length;
+            return Name(start, _pos - start);
+        }
+        _pos += nonAsciiOrStop;
         while (_pos < _s.Length && IsIdentCodePoint(_s[_pos])) _pos++;
         if (!IsValidEscape(_pos)) return Name(start, _pos - start);
 
-        var sb = _sb;
+        var sb = Sb;
         sb.Clear();
         sb.Append(_s, start, _pos - start);
         while (true)
@@ -305,7 +317,7 @@ public sealed class CssTokenizer
     CssToken ConsumeUrl(int start)
     {
         while (IsWhitespace(At(_pos))) _pos++;
-        var sb = _sb;
+        var sb = Sb;
         sb.Clear();
         while (true)
         {
@@ -366,22 +378,19 @@ public sealed class CssTokenizer
         int start = _pos;
         _pos++;
         int segStart = _pos;
-        // 快速路径：没有转义时直接截取子串
-        while (_pos < _s.Length)
+        // 快速路径：SIMD 一次跳过普通字符，无转义时直接截取子串
+        int hit = _s.AsSpan(_pos).IndexOfAny(quote, '\n', '\\');
+        if (hit >= 0 && _s[_pos + hit] == quote)
         {
-            char c = _s[_pos];
-            if (c == quote)
-            {
-                var t = Make2(CssTokenType.String, start, _pos + 1);
-                t.Value = _s.Substring(segStart, _pos - segStart);
-                _pos++;
-                return t;
-            }
-            if (c == '\n' || c == '\\') break;
-            _pos++;
+            int endQuote = _pos + hit;
+            var t = Make2(CssTokenType.String, start, endQuote + 1);
+            t.Value = _s.Substring(segStart, endQuote - segStart);
+            _pos = endQuote + 1;
+            return t;
         }
+        _pos = hit >= 0 ? _pos + hit : _s.Length;
 
-        var sb = _sb;
+        var sb = Sb;
         sb.Clear();
         sb.Append(_s, segStart, _pos - segStart);
         while (true)
@@ -486,20 +495,6 @@ public sealed class CssTokenizer
         return ParseDouble(start, _pos - start);
     }
 
-    double ParseDouble(int start, int length)
-    {
-        try
-        {
-#if NET8_0_OR_GREATER
-            return double.Parse(_s.AsSpan(start, length), NumberStyles.Float, CultureInfo.InvariantCulture);
-#else
-            return double.Parse(_s.Substring(start, length), NumberStyles.Float, CultureInfo.InvariantCulture);
-#endif
-        }
-        catch (OverflowException)
-        {
-            // .NET Framework 对超范围值抛异常；现代 .NET 返回无穷大。统一为无穷大，由值层钳制
-            return _s[start] == '-' ? double.NegativeInfinity : double.PositiveInfinity;
-        }
-    }
+    double ParseDouble(int start, int length) =>
+        double.Parse(_s.AsSpan(start, length), NumberStyles.Float, CultureInfo.InvariantCulture);
 }

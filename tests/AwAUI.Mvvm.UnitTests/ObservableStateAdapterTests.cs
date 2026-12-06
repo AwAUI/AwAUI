@@ -8,7 +8,7 @@ public sealed class ObservableStateAdapterTests
     public void AdapterMirrorsSourceAndWritesBack()
     {
         var person = new Person { Name = "Ann" };
-        using var adapter = ObservableStateAdapter.For<string>(person, "Name");
+        using var adapter = ObservableStateAdapter.For(person, nameof(Person.Name), x => x.Name, (x, v) => x.Name = v);
 
         Assert.Equal("Ann", adapter.State.Value);
 
@@ -24,7 +24,7 @@ public sealed class ObservableStateAdapterTests
     public void DisposeStopsMirroring()
     {
         var person = new Person { Name = "Ann" };
-        var adapter = ObservableStateAdapter.For<string>(person, "Name");
+        var adapter = ObservableStateAdapter.For(person, nameof(Person.Name), x => x.Name, (x, v) => x.Name = v);
 
         adapter.Dispose();
         person.Name = "Bob";
@@ -36,7 +36,7 @@ public sealed class ObservableStateAdapterTests
     public void ToStateMirrorsSourceChanges()
     {
         var person = new Person { Name = "Ann" };
-        var state = ObservableStateAdapter.ToState<string>(person, "Name");
+        var state = ObservableStateAdapter.ToState(person, nameof(Person.Name), x => x.Name);
 
         Assert.Equal("Ann", state.Value);
 
@@ -48,7 +48,7 @@ public sealed class ObservableStateAdapterTests
     public void ToComputedReevaluatesWhenSourceChanges()
     {
         var person = new Person { Age = 3 };
-        var computed = ObservableStateAdapter.ToComputed<int>(person, "Age");
+        var computed = ObservableStateAdapter.ToComputed(person, nameof(Person.Age), x => x.Age);
 
         Assert.Equal(3, computed.Value);
 

@@ -5,65 +5,122 @@ using AwAUI.Css.Syntax;
 
 namespace AwAUI.Css.Values;
 
+internal sealed record LinearLengthPayload(float Length, float Percentage)
+{
+    public float Resolve(float basis) => Length + Percentage / 100f * basis;
+}
+
 /// <summary>
-/// 计算后的 &lt;length-percentage&gt;：<c>Length px + Percentage%</c>，或一棵保留到布局时求值的 <see cref="CalcExpression"/>
-/// （含百分比的 <c>min()/max()/clamp()</c> 等非线性表达式）。em/rem/视口单位在计算值阶段已换算为 px（design/16）。
+/// 计算后的 &lt;length-percentage&gt;（16B 紧凑内联布局）：<c>Length px + Percentage%</c>，
+/// 或一棵保留到布局时求值的 <see cref="CalcExpression"/>（含百分比的 <c>min()/max()/clamp()</c> 等非线性表达式）。
+/// em/rem/视口单位在计算值阶段已换算为 px（design/16）。
 /// </summary>
 public readonly struct LengthPercentage : IEquatable<LengthPercentage>
 {
+    internal const byte TagPx = 0;
+    internal const byte TagPercent = 1;
+    internal const byte TagLinear = 2;
+    internal const byte TagCalc = 3;
+
+    internal readonly object? _obj;
+    internal readonly float _val;
+    internal readonly byte _tag;
+
     public LengthPercentage(float length, float percentage)
     {
-        Length = length;
-        Percentage = percentage;
-        HasPercentage = percentage != 0;
-        Calc = null;
+        if (percentage == 0f)
+        {
+            _tag = TagPx;
+            _val = length;
+            _obj = null;
+        }
+        else if (length == 0f)
+        {
+            _tag = TagPercent;
+            _val = percentage;
+            _obj = null;
+        }
+        else
+        {
+            _tag = TagLinear;
+            _val = 0f;
+            _obj = new LinearLengthPayload(length, percentage);
+        }
     }
 
-    LengthPercentage(float length, float percentage, bool hasPercentage, CalcExpression? calc)
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal LengthPercentage(object? obj, float val, byte tag)
     {
-        Length = length;
-        Percentage = percentage;
-        HasPercentage = hasPercentage;
-        Calc = calc;
+        _obj = obj;
+        _val = val;
+        _tag = tag;
     }
 
     public static LengthPercentage Zero => default;
 
-    public static LengthPercentage FromPx(float px) => new(px, 0, false, null);
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static LengthPercentage FromPx(float px) => new(null, px, TagPx);
 
     /// <summary>百分比，<paramref name="percent"/> 以百分数表示（50 表示 50%）。</summary>
-    public static LengthPercentage FromPercentage(float percent) => new(0, percent, true, null);
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static LengthPercentage FromPercentage(float percent) => new(null, percent, TagPercent);
 
     /// <summary>线性组合 <c>calc(px + pct%)</c>。</summary>
-    internal static LengthPercentage Linear(float px, float percent, bool hasPercentage) => new(px, percent, hasPercentage, null);
+    internal static LengthPercentage Linear(float px, float percent, bool hasPercentage)
+    {
+        if (!hasPercentage) return new(null, px, TagPx);
+        if (px == 0f) return new(null, percent, TagPercent);
+        return new(new LinearLengthPayload(px, percent), 0f, TagLinear);
+    }
 
     /// <summary>非线性表达式（布局时求值）。</summary>
     public static LengthPercentage FromCalc(CalcExpression calc)
-        => new(0, 0, true, calc ?? throw new ArgumentNullException(nameof(calc)));
+        => new(calc ?? throw new ArgumentNullException(nameof(calc)), 0f, TagCalc);
 
     /// <summary>绝对长度部分（px）。<see cref="Calc"/> 非空时无意义。</summary>
-    public float Length { get; }
+    public float Length => _tag switch
+    {
+        TagPx => _val,
+        TagLinear => ((LinearLengthPayload)_obj!).Length,
+        _ => 0f,
+    };
 
     /// <summary>百分比部分（百分数）。<see cref="Calc"/> 非空时无意义。</summary>
-    public float Percentage { get; }
+    public float Percentage => _tag switch
+    {
+        TagPercent => _val,
+        TagLinear => ((LinearLengthPayload)_obj!).Percentage,
+        _ => 0f,
+    };
 
     /// <summary>是否依赖百分比基准（布局时才能得到像素值）。</summary>
-    public bool HasPercentage { get; }
+    public bool HasPercentage => _tag != TagPx;
 
     /// <summary>非线性表达式树；线性值为 null。</summary>
-    public CalcExpression? Calc { get; }
+    public CalcExpression? Calc => _tag == TagCalc ? (CalcExpression)_obj! : null;
 
     /// <summary>是否为纯 px 值（不依赖百分比基准）。</summary>
-    public bool IsFixed => !HasPercentage && Calc is null;
+    public bool IsFixed => _tag == TagPx;
 
     /// <summary>按百分比基准（px）解析为像素。基准未知（如内容尺寸下的百分比高度）时调用方应自行处理。</summary>
-    public float Resolve(float percentageBasis)
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public float Resolve(float percentageBasis) => _tag switch
     {
-        if (Calc is not null) return Calc.Evaluate(percentageBasis);
-        return HasPercentage ? Length + Percentage / 100f * percentageBasis : Length;
+        TagPx => _val,
+        TagPercent => _val / 100f * percentageBasis,
+        TagLinear => ((LinearLengthPayload)_obj!).Resolve(percentageBasis),
+        _ => ((CalcExpression)_obj!).Evaluate(percentageBasis),
+    };
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public bool Equals(LengthPercentage other)
+    {
+        if (((_tag | other._tag) & ~1) == 0)
+            return _tag == other._tag && _val.Equals(other._val);
+        return EqualsSlow(other);
     }
 
-    public bool Equals(LengthPercentage other)
+    bool EqualsSlow(in LengthPercentage other)
         => Length.Equals(other.Length) && Percentage.Equals(other.Percentage) && HasPercentage == other.HasPercentage
            && (ReferenceEquals(Calc, other.Calc) || (Calc is not null && Calc.Equals(other.Calc)));
 
@@ -74,12 +131,14 @@ public readonly struct LengthPercentage : IEquatable<LengthPercentage>
 
     public override string ToString()
     {
-        if (Calc is not null) return Calc.ToString();
-        if (!HasPercentage) return ValueText.Px(Length);
-        if (Length == 0) return ValueText.Percent(Percentage);
-        return Length < 0
-            ? "calc(" + ValueText.Percent(Percentage) + " - " + ValueText.Px(-Length) + ")"
-            : "calc(" + ValueText.Percent(Percentage) + " + " + ValueText.Px(Length) + ")";
+        if (_tag == TagCalc) return ((CalcExpression)_obj!).ToString();
+        if (_tag == TagPx) return ValueText.Px(_val);
+        if (_tag == TagPercent) return ValueText.Percent(_val);
+        var lin = (LinearLengthPayload)_obj!;
+        if (lin.Length == 0) return ValueText.Percent(lin.Percentage);
+        return lin.Length < 0
+            ? "calc(" + ValueText.Percent(lin.Percentage) + " - " + ValueText.Px(-lin.Length) + ")"
+            : "calc(" + ValueText.Percent(lin.Percentage) + " + " + ValueText.Px(lin.Length) + ")";
     }
 }
 
@@ -101,36 +160,63 @@ public enum SizeKind : byte
 }
 
 /// <summary>
-/// 尺寸类计算值：<c>width/height/min-*/max-*</c>、<c>margin-*</c>、<c>top/right/bottom/left</c>、<c>flex-basis</c>、<c>gap</c>。
+/// 尺寸类计算值（16B 紧凑内联布局，较嵌套结构省 50% 内存）：<c>width/height/min-*/max-*</c>、<c>margin-*</c>、<c>top/right/bottom/left</c>、<c>flex-basis</c>、<c>gap</c>。
 /// </summary>
 public readonly struct SizeValue : IEquatable<SizeValue>
 {
+    readonly object? _obj;
+    readonly float _val;
+    readonly SizeKind _kind;
+    readonly byte _lpTag;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public SizeValue(SizeKind kind, LengthPercentage value)
     {
-        Kind = kind;
-        Value = kind == SizeKind.LengthPercentage ? value : default;
+        _kind = kind;
+        if (kind == SizeKind.LengthPercentage)
+        {
+            _obj = value._obj;
+            _val = value._val;
+            _lpTag = value._tag;
+        }
+        else
+        {
+            _obj = null;
+            _val = 0f;
+            _lpTag = 0;
+        }
     }
 
     public static SizeValue Auto => new(SizeKind.Auto, default);
     public static SizeValue None => new(SizeKind.None, default);
     public static SizeValue Normal => new(SizeKind.Normal, default);
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public static SizeValue FromPx(float px) => new(SizeKind.LengthPercentage, LengthPercentage.FromPx(px));
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public static SizeValue FromPercentage(float percent) => new(SizeKind.LengthPercentage, LengthPercentage.FromPercentage(percent));
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public static SizeValue From(LengthPercentage value) => new(SizeKind.LengthPercentage, value);
 
-    public SizeKind Kind { get; }
+    public SizeKind Kind => _kind;
 
     /// <summary><see cref="Kind"/> 为 <see cref="SizeKind.LengthPercentage"/> 时的值。</summary>
-    public LengthPercentage Value { get; }
+    public LengthPercentage Value => _kind == SizeKind.LengthPercentage ? new LengthPercentage(_obj, _val, _lpTag) : default;
 
-    public bool IsAuto => Kind == SizeKind.Auto;
+    public bool IsAuto => _kind == SizeKind.Auto;
 
-    public bool IsLengthPercentage => Kind == SizeKind.LengthPercentage;
+    public bool IsLengthPercentage => _kind == SizeKind.LengthPercentage;
 
-    public bool Equals(SizeValue other) => Kind == other.Kind && Value.Equals(other.Value);
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public bool Equals(SizeValue other)
+    {
+        if (_kind != other._kind) return false;
+        if (((_lpTag | other._lpTag) & ~1) == 0)
+            return _lpTag == other._lpTag && _val.Equals(other._val);
+        return Value.Equals(other.Value);
+    }
     public override bool Equals(object? obj) => obj is SizeValue s && Equals(s);
     public override int GetHashCode() => HashCodeCompat.Combine((int)Kind, Value.GetHashCode());
     public static bool operator ==(SizeValue a, SizeValue b) => a.Equals(b);

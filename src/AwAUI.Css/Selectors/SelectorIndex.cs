@@ -206,12 +206,7 @@ public sealed class SelectorIndex<T>
     {
         if (result.Count - start > 1)
         {
-#if NET5_0_OR_GREATER
-            // 按范围排序的 List.Sort(IComparer) 每次调用都会把 comparer.Compare 包装成新的委托；Span 排序直接用缓存的委托
             System.Runtime.InteropServices.CollectionsMarshal.AsSpan(result).Slice(start, result.Count - start).Sort(ByOrderComparison);
-#else
-            result.Sort(start, result.Count - start, ByOrder);
-#endif
         }
     }
 

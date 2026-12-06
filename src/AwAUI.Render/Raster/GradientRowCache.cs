@@ -202,11 +202,48 @@ internal sealed class GradientRowCache
     /// <summary>存入一行（<paramref name="packed"/> 为目标通道顺序的预乘字节，每个像素 4 字节）。</summary>
     public void Store(in GradientRowKey key, ReadOnlySpan<byte> packed)
     {
-        if (packed.Length != key.Count * 4)
+        int count = key.Count;
+        if (packed.Length != count * 4)
             throw new ArgumentException("Gradient row packed length does not match the key's pixel count.", nameof(packed));
-        // 先判断是否值得存入，不值得时不复制（否则每帧为装不下的行白复制一份）
-        if (!CanStore(key, key.Count)) return;
-        StoreOwned(key, packed.ToArray());
+        if (!CanStore(key, count)) return;
+
+        if (_map.TryGetValue(key, out var existing))
+        {
+            packed.CopyTo(existing.Packed);
+            MoveToFront(existing);
+            return;
+        }
+
+        // 预算已满时优先原地复用队尾同长度的 Entry 与 byte[] 缓冲，彻底消除动态渐变场景下每帧 MB 级的数组分配与 GC
+        Entry? recycled = null;
+        while ((_pixels + count > MaxPixels || _bytes + packed.Length > MaxBytes) && _tail is { } oldest)
+        {
+            if (oldest.Key.SameStreamExceptRow(key)) return;
+            Unlink(oldest);
+            _map.Remove(oldest.Key);
+            _pixels -= oldest.Packed.Length >> 2;
+            _bytes -= oldest.Packed.Length;
+            Evictions++;
+            if (recycled is null && oldest.Packed.Length == packed.Length)
+                recycled = oldest;
+        }
+
+        Entry entry;
+        if (recycled is not null)
+        {
+            packed.CopyTo(recycled.Packed);
+            recycled.Key = key;
+            entry = recycled;
+        }
+        else
+        {
+            entry = new Entry(key, packed.ToArray());
+        }
+
+        _map[entry.Key] = entry;
+        _pixels += count;
+        _bytes += entry.Packed.Length;
+        MoveToFront(entry);
     }
 
     /// <summary>
@@ -272,7 +309,7 @@ internal sealed class GradientRowCache
     sealed class Entry
     {
         public Entry(GradientRowKey key, byte[] packed) { Key = key; Packed = packed; }
-        public GradientRowKey Key { get; }
+        public GradientRowKey Key { get; set; }
         public byte[] Packed { get; }
         public Entry? Prev, Next;
     }

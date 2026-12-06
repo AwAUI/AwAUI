@@ -444,17 +444,7 @@ public ref struct JsonReader
         return true;
     }
 
-    /// <summary>解析已校验语法的 JSON 数字。超出范围时返回 ±∞（各运行时统一）。</summary>
-    internal static double ParseDouble(ReadOnlySpan<byte> s)
-    {
-#if NET8_0_OR_GREATER
-        return double.Parse(s, NumberStyles.Float, CultureInfo.InvariantCulture);
-#else
-        Span<char> chars = s.Length <= 128 ? stackalloc char[128] : new char[s.Length];
-        for (int i = 0; i < s.Length; i++) chars[i] = (char)s[i];
-        string str = chars.Slice(0, s.Length).ToString();
-        try { return double.Parse(str, NumberStyles.Float, CultureInfo.InvariantCulture); }
-        catch (OverflowException) { return s[0] == (byte)'-' ? double.NegativeInfinity : double.PositiveInfinity; }
-#endif
-    }
+    /// <summary>解析已校验语法的 JSON 数字。超出范围时返回 ±∞。</summary>
+    internal static double ParseDouble(ReadOnlySpan<byte> s) =>
+        double.Parse(s, NumberStyles.Float, CultureInfo.InvariantCulture);
 }

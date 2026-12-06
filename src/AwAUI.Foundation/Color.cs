@@ -17,22 +17,34 @@ public readonly struct Color : IEquatable<Color>
     public static Color FromRgba(byte r, byte g, byte b, byte a) => new(r / 255f, g / 255f, b / 255f, a / 255f);
 
     /// <summary>解析 #rgb、#rgba、#rrggbb、#rrggbbaa。</summary>
-    public static Color Parse(string hex)
+    public static Color Parse(ReadOnlySpan<char> hex)
     {
-        if (!TryParse(hex, out var c)) throw new FormatException($"Invalid color '{hex}'.");
+        if (!TryParse(hex, out var c)) throw new FormatException($"Invalid color '{hex.ToString()}'.");
         return c;
     }
 
-    public static bool TryParse(string? hex, out Color color)
+    public static Color Parse(string hex) => Parse(hex.AsSpan());
+
+    public static bool TryParse(string? hex, out Color color) => TryParse(hex is null ? default : hex.AsSpan(), out color);
+
+    public static bool TryParse(ReadOnlySpan<char> hex, out Color color)
     {
         color = default;
-        if (string.IsNullOrEmpty(hex) || hex![0] != '#') return false;
-        var s = hex.Substring(1);
+        if (hex.IsEmpty || hex[0] != '#') return false;
+        var s = hex.Slice(1);
         if (s.Length is 3 or 4)
         {
-            var e = new char[s.Length * 2];
-            for (int i = 0; i < s.Length; i++) { e[2 * i] = s[i]; e[2 * i + 1] = s[i]; }
-            s = new string(e);
+            Span<char> expanded = stackalloc char[8];
+            int len = s.Length * 2;
+            for (int i = 0; i < s.Length; i++)
+            {
+                expanded[2 * i] = s[i];
+                expanded[2 * i + 1] = s[i];
+            }
+            if (!uint.TryParse(expanded.Slice(0, len), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var sv)) return false;
+            if (len == 6) sv = (sv << 8) | 0xFF;
+            color = FromRgba((byte)(sv >> 24), (byte)(sv >> 16), (byte)(sv >> 8), (byte)sv);
+            return true;
         }
         if (s.Length is not (6 or 8)) return false;
         if (!uint.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var v)) return false;

@@ -5,6 +5,8 @@
     自定义标题栏（Desktop 自动启用，Browser 单视图自动退化）、多窗口协作、平台服务与完整业务交互。
   -->
   <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <TargetFramework></TargetFramework>
     <RootNamespace>WorkspaceApp</RootNamespace>
     <AwAUIMarkupBuiltInNamespaces>none</AwAUIMarkupBuiltInNamespaces>
   </PropertyGroup>

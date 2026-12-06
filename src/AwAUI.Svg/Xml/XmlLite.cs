@@ -7,8 +7,7 @@ namespace AwAUI.Svg.Xml;
 // 为什么不用 System.Xml：
 // 1. 体积与裁剪：System.Xml 在 NativeAOT / WASM 下会带进数百 KB 的代码（XmlReader 设置、DTD 处理、编码探测），
 //    而 SVG 只需要元素、属性、文本与 CDATA。
-// 2. 安全：XmlReader 的 DTD 处理（实体展开、外部实体）是 XXE 与 billion-laughs 的来源；不同目标框架
-//    （netstandard2.0 / .NET Framework）的默认值还不一样。这里根本不实现 DTD：DOCTYPE 整体跳过，
+// 2. 安全：XmlReader 的 DTD 处理（实体展开、外部实体）是 XXE 与 billion-laughs 的来源；不同运行时版本的默认值还不一样。这里根本不实现 DTD：DOCTYPE 整体跳过，
 //    只认 5 个预定义实体与数字字符引用，没有任何展开会放大输入。
 // 3. 可控的上限：深度、元素数、属性数在解析时就检查，超限立即以 SvgParseException 失败，且解析是迭代的，
 //    不会因深嵌套耗尽栈。

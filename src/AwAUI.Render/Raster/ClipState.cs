@@ -18,6 +18,22 @@ internal sealed class RoundRectMask
         TopMask = topMask;
         MidRow = midRow;
         BotMask = botMask;
+        if (midRow is not null && midRow.Length >= 16)
+        {
+            // 检测圆角描边环（StrokeRoundRect）中段的镂空全零内腔，发射时只混合左右两条窄边、O(1) 跳过内腔
+            int l = 0;
+            while (l < midRow.Length && midRow[l] > 0f) l++;
+            int r = midRow.Length;
+            while (r > l && midRow[r - 1] > 0f) r--;
+            bool allZero = r - l >= 8;
+            for (int i = l; allZero && i < r; i++)
+                if (midRow[i] != 0f) allZero = false;
+            if (allZero)
+            {
+                MidHollowStart = l;
+                MidHollowEnd = r;
+            }
+        }
     }
 
     public PixelRect Rect { get; }
@@ -26,6 +42,8 @@ internal sealed class RoundRectMask
     public float[]? TopMask { get; }
     public float[]? MidRow { get; }
     public float[]? BotMask { get; }
+    public int MidHollowStart { get; }
+    public int MidHollowEnd { get; }
     public int Floats => (TopMask?.Length ?? 0) + (MidRow?.Length ?? 0) + (BotMask?.Length ?? 0);
 
     public bool HasMaskAt(int y) =>

@@ -18,10 +18,9 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
-            8.0.x
             10.0.x
             11.0.x
-      # 编译全部目标：netstandard2.0 / net8.0 / net10.0（库）与 net10.0 / net11.0（测试；含 AwAUI.Wayland.UnitTests、AwAUI.LanguageServer.UnitTests、AwAUI.Charts.UnitTests、AwAUI.Mobile.UnitTests；Windows 上另含 net48）
+      # 编译全部目标：net10.0 / net11.0（库与测试；含 AwAUI.Wayland.UnitTests、AwAUI.LanguageServer.UnitTests、AwAUI.Charts.UnitTests、AwAUI.Mobile.UnitTests）
       - run: dotnet build AwAUI.slnx -c Release
       - run: dotnet test AwAUI.slnx -c Release --no-build --logger "console;verbosity=normal"
       - name: Setup Node.js for vscode-awaui tests

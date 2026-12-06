@@ -1103,7 +1103,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         _ => 0,
     };
 
-    // TimeSpan.FromSeconds 在 .NET Framework 上会舍入到毫秒，这里按 tick 精确换算
+    // 按 tick 精确换算，避免双精度秒到毫秒的中间舍入
     static TimeSpan Seconds(double s) => TimeSpan.FromTicks((long)(s * TimeSpan.TicksPerSecond));
 
     static bool IsPrintable(string text)

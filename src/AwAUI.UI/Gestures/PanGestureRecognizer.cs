@@ -29,18 +29,10 @@ public enum PanAxis : byte
 /// </summary>
 public sealed class PanGestureRecognizer : GestureRecognizer
 {
-    sealed class Pending(Point start)
-    {
-        public Point Start { get; } = start;
-    }
+    readonly record struct Pending(Point Start);
 
-    sealed class Active(Point start, Point last, bool lockX, bool lockY)
+    readonly record struct Active(Point Start, Point Last, bool LockX, bool LockY)
     {
-        public Point Start { get; } = start;
-        public Point Last { get; set; } = last;
-        public bool LockX { get; } = lockX;
-        public bool LockY { get; } = lockY;
-
         public Point LockedTotal(Point position)
         {
             var total = position - Start;
@@ -50,7 +42,47 @@ public sealed class PanGestureRecognizer : GestureRecognizer
         public Point LockedDelta(Point delta) => new(LockX ? 0 : delta.X, LockY ? 0 : delta.Y);
     }
 
-    internal union PhaseState(Pending, Active);
+    [System.Runtime.CompilerServices.Union]
+    readonly struct PhaseState
+    {
+        const byte TagPending = 1;
+        const byte TagActive = 2;
+
+        readonly Point _start;
+        readonly Point _last;
+        readonly byte _tag;
+        readonly bool _lockX;
+        readonly bool _lockY;
+
+        public PhaseState(Pending p) { _tag = TagPending; _start = p.Start; _last = default; _lockX = false; _lockY = false; }
+        public PhaseState(Active a) { _tag = TagActive; _start = a.Start; _last = a.Last; _lockX = a.LockX; _lockY = a.LockY; }
+
+        public static implicit operator PhaseState(Pending p) => new(p);
+        public static implicit operator PhaseState(Active a) => new(a);
+
+        public bool HasValue => _tag != 0;
+
+        public object? Value => _tag switch
+        {
+            TagPending => new Pending(_start),
+            TagActive => new Active(_start, _last, _lockX, _lockY),
+            _ => null,
+        };
+
+        public bool TryGetValue(out Pending value)
+        {
+            if (_tag == TagPending) { value = new Pending(_start); return true; }
+            value = default;
+            return false;
+        }
+
+        public bool TryGetValue(out Active value)
+        {
+            if (_tag == TagActive) { value = new Active(_start, _last, _lockX, _lockY); return true; }
+            value = default;
+            return false;
+        }
+    }
 
     readonly VelocityTracker _tracker = new();
     PhaseState _phase;
@@ -121,7 +153,7 @@ public sealed class PanGestureRecognizer : GestureRecognizer
 
                     case Active active:
                         var delta = e.Position - active.Last;
-                        active.Last = e.Position;
+                        _phase = active with { Last = e.Position };
                         State = GestureState.Changed;
                         Dispatch(GesturePhase.Changed, e, active.LockedDelta(delta),
                             active.LockedTotal(e.Position), _tracker.GetVelocity());

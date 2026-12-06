@@ -1,7 +1,6 @@
 // 组件胶水（Props 采纳与比较）的生成逻辑：纯 C#，不依赖 Roslyn。
 // 由 C# 源生成器（src/tools/AwAUI.Generators）链接使用；.awaui 标记编译器也将链接同一份文件，
 // 在生成组件类时直接产出相同的胶水（design/12「Props 与实例的关系」第 3 条，design/14「生成器之间互不可见」）。
-// 输出只使用 C# 7.3 语法，.NET Framework 项目不提升语言版本也能编译。
 #nullable enable
 using System;
 using System.Collections.Generic;

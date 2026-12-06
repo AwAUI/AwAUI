@@ -5,7 +5,7 @@ using System.Runtime.CompilerServices;
 namespace AwAUI.Render.Raster;
 
 /// <summary>
-/// <see cref="Vector{T}"/> 档内核（netstandard2.0 / .NET Framework 也可用）。只用 netstandard2.0 中已有的
+/// <see cref="Vector{T}"/> 档内核。只使用该抽象中已有的
 /// Vector API：没有移位与混洗，通道拆分靠按位与 + 2 的幂缩放（精确，见 <see cref="Channel1"/>）。
 /// 每个元素的浮点运算顺序与 <see cref="ScalarKernels"/> 相同，输出逐字节一致。
 /// </summary>
@@ -71,6 +71,53 @@ internal static unsafe class VectorKernels
             for (; i <= n - w; i += w) Store(u + i, v);
             for (; i < n; i++) u[i] = pixel;
         }
+    }
+
+    public static void SrcOverSolidConst(Span<byte> dst, bool bgra, Vector4 color, float coverage)
+    {
+        if (coverage <= 0f) return;
+        float r = bgra ? color.Z : color.X, g = color.Y, b = bgra ? color.X : color.Z, a = color.W;
+        if (coverage >= 1f && a >= 1f)
+        {
+            FillPixels(dst, ScalarKernels.Pack(ScalarKernels.ToByte(r), ScalarKernels.ToByte(g), ScalarKernels.ToByte(b), 255));
+            return;
+        }
+        int n = dst.Length / 4;
+        int w = Vector<float>.Count;
+        float rc = r * coverage, gc = g * coverage, bc = b * coverage, ac = a * coverage;
+        float inv = 1f - ac;
+        fixed (byte* pd = dst)
+        {
+            uint* pu = (uint*)pd;
+            int i = 0;
+            if (n >= w)
+            {
+                var vrc = new Vector<float>(rc);
+                var vgc = new Vector<float>(gc);
+                var vbc = new Vector<float>(bc);
+                var vac = new Vector<float>(ac);
+                var vinv = new Vector<float>(inv);
+                var k0 = new Vector<float>(K0);
+                var k1 = new Vector<float>(K1);
+                var k2 = new Vector<float>(K2);
+                var k3 = new Vector<float>(K3);
+                for (; i <= n - w; i += w)
+                {
+                    var u = Load(pu + i);
+                    var f0 = vrc + Channel0(u) * k0 * vinv;
+                    var f1 = vgc + Channel1(u) * k1 * vinv;
+                    var f2 = vbc + Channel2(u) * k2 * vinv;
+                    var f3 = vac + Channel3(u) * k3 * vinv;
+                    Store(pu + i, Pack(ToByte(f0), ToByte(f1), ToByte(f2), ToByte(f3)));
+                }
+            }
+            for (; i < n; i++) ScalarKernels.SrcOverPixel(pd + i * 4, r, g, b, a, coverage);
+        }
+    }
+
+    public static void SrcOverSolidA8(Span<byte> dst, bool bgra, Vector4 color, ReadOnlySpan<byte> coverage, float[] lut)
+    {
+        ScalarKernels.SrcOverSolidA8(dst, bgra, color, coverage, lut);
     }
 
     /// <summary>纯色 SrcOver。按 SoA 处理：一次 W 个像素，每个通道一个向量。</summary>

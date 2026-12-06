@@ -55,7 +55,7 @@ public class TokenizerTests
     public void Negative_zero_is_preserved()
     {
         var t = Single("-0");
-        Assert.True(BitConverter.DoubleToInt64Bits(t.Number) < 0); // 负零也算负数（double.IsNegative 在 .NET Framework 上不存在）
+        Assert.True(BitConverter.DoubleToInt64Bits(t.Number) < 0); // 负零也算负数
         Assert.Equal(0.0, t.Number);
     }
 

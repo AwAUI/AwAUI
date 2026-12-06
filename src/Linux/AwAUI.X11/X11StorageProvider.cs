@@ -121,17 +121,7 @@ internal sealed class X11StorageProvider : StorageProvider
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-#if NETSTANDARD2_0
-        var arguments = new System.Text.StringBuilder();
-        foreach (var argument in command.Arguments)
-        {
-            if (arguments.Length > 0) arguments.Append(' ');
-            arguments.Append(X11LaunchRules.QuotePosix(argument));
-        }
-        info.Arguments = arguments.ToString();
-#else
         foreach (var argument in command.Arguments) info.ArgumentList.Add(argument);
-#endif
         try
         {
             using var process = Process.Start(info);

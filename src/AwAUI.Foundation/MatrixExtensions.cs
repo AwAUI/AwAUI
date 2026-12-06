@@ -44,20 +44,6 @@ public static class MatrixExtensions
 
         public Vector2 TransformVector(Vector2 v) =>
             new(v.X * m.M11 + v.Y * m.M21, v.X * m.M12 + v.Y * m.M22);
-
-#if NETSTANDARD2_0 || NETFRAMEWORK
-        /// <summary>按行列下标读取矩阵元素（与 .NET 8+ 内建索引器语义一致）。</summary>
-        public float this[int row, int col] => (row, col) switch
-        {
-            (0, 0) => m.M11,
-            (0, 1) => m.M12,
-            (1, 0) => m.M21,
-            (1, 1) => m.M22,
-            (2, 0) => m.M31,
-            (2, 1) => m.M32,
-            _ => throw new ArgumentOutOfRangeException(),
-        };
-#endif
     }
 
     /// <summary>

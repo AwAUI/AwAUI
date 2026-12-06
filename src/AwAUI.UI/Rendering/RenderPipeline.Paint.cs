@@ -1691,15 +1691,22 @@ public sealed partial class RenderPipeline
             ApplyClipChain(ctx);
             if (EnterEffects(ctx, ref scope))
             {
-                bool layer = BeginGroup(ctx);
-                try
+                if (!_buildLayerTree && TryPaintSimpleLeafWithFoldedOpacity(ctx))
                 {
-                    if (CanBeUnit() && ctx.Style!.Opacity > 0) PaintUnit(ctx, isContext: true);
-                    else PaintContextBody(ctx, isRoot: false, escape: false, group: false);
+                    // 纯背景叶子节点已直接以折叠后的 alpha 绘制到父表面，省去离屏图层与子 DisplayList 分配
                 }
-                finally
+                else
                 {
-                    EndGroup(ctx, layer);
+                    bool layer = BeginGroup(ctx);
+                    try
+                    {
+                        if (CanBeUnit() && ctx.Style!.Opacity > 0) PaintUnit(ctx, isContext: true);
+                        else PaintContextBody(ctx, isRoot: false, escape: false, group: false);
+                    }
+                    finally
+                    {
+                        EndGroup(ctx, layer);
+                    }
                 }
             }
             LeaveEffects(scope);
@@ -1707,6 +1714,66 @@ public sealed partial class RenderPipeline
         }
         _hitClip = savedClip;
         _hitClipShape = savedShape;
+    }
+
+    /// <summary>
+    /// 非层树模式下（<c>!_buildLayerTree</c>），满足「无子盒、无伪元素、无边框/轮廓/阴影/背景图、SrcOver、无滤镜/遮罩/隔离」的纯色背景叶子节点：
+    /// 其组内只有单个不自交的背景形状，将 <c>opacity</c> 直接折算进背景色 alpha 与开启离屏图层合成在光学上等价，
+    /// 可消除数百个并发半透明元素逐帧分配离屏表面与切换 GPU 渲染通道的开销。
+    /// </summary>
+    bool TryPaintSimpleLeafWithFoldedOpacity(RenderBox ctx)
+    {
+        var s = ctx.Style!;
+        float opacity = s.Opacity;
+        if (!(opacity > 0f && opacity < 1f)) return false;
+        if (ToBlendMode(s.MixBlendMode) != BlendMode.SrcOver) return false;
+        if ((ReferenceEquals(ctx.EffectsStyle, s) ? ctx.Filter : null) is not null) return false;
+        if (s.Isolation == CssIsolation.Isolate || !s.MaskImage.IsNone) return false;
+        if (s.Display == CssDisplay.Contents || s.Visibility != CssVisibility.Visible || _tableLayout) return false;
+        if (ctx.Kind != BoxKind.Container) return false;
+        if (BoxChildrenOf(ctx.Element).Count != 0) return false;
+        var (before, after) = GetGenerated(ctx.Element);
+        if (before is not null || after is not null) return false;
+        if (!s.BoxShadow.IsNone || !s.BackgroundImage.IsNone) return false;
+        if (s.OutlineStyle is not (CssLineStyle.None or CssLineStyle.Hidden)) return false;
+        if (ScrollAxes(ctx.Element) != 0 && ctx.Element._scroll is not null) return false;
+        var widths = BoxPainter.GetBorderWidths(s, _scale);
+        if (!widths.IsZero) return false;
+        var clipKind = s.BackgroundClip.GetRepeated(0);
+        if (clipKind is not (CssBackgroundClip.BorderBox or CssBackgroundClip.PaddingBox)) return false;
+
+        var outer = BoxPainter.OuterShape(s, ctx.Border);
+        if (_suppress == 0 && _dc is { } dc && (ctx.Border.Width > 0 || ctx.Border.Height > 0))
+        {
+            var bg = s.ResolveColor(s.BackgroundColor);
+            if (!bg.IsTransparent)
+            {
+                float alpha = bg.A * ClampOpacity(opacity);
+                if (alpha > 0f)
+                {
+                    var folded = new Color(bg.R, bg.G, bg.B, alpha);
+                    if (ctx.Border.X == 0 && ctx.Border.Y == 0)
+                    {
+                        dc.FillRoundRect(outer, folded);
+                    }
+                    else
+                    {
+                        dc.Save();
+                        dc.Translate(ctx.Border.X, ctx.Border.Y);
+                        dc.FillRoundRect(BoxPainter.OuterShape(s, new Rect(0, 0, ctx.Border.Width, ctx.Border.Height)), folded);
+                        dc.Restore();
+                        _absoluteContentSerial++;
+                    }
+                }
+            }
+        }
+        _hits.Add(new HitEntry(ctx.Element, outer, _hitClip, _hitClipShape, s.PointerEvents == CssPointerEvents.None, _hitSpace));
+        if (_shiftCandidateHitIndex < 0 && _shiftCandidate is { } sc && ReferenceEquals(ctx.Element, sc.Element))
+        {
+            _shiftCandidateHitIndex = _hits.Count - 1;
+            _paintSideEffectSerial++;
+        }
+        return true;
     }
 
     /// <summary>
@@ -1732,10 +1799,15 @@ public sealed partial class RenderPipeline
         bool mask = !s.MaskImage.IsNone;
         if (opacity < 1 || filter is not null || blend != BlendMode.SrcOver || s.Isolation == CssIsolation.Isolate || mask)
         {
+            // 非根元素的组墨迹完全由 ContentInk 界定（与 SceneFlattener 的 EffectLayer.Bounds 一致），
+            // 避免 opacity < 1 或混合模式退化为分配整屏尺寸的离屏表面
+            Rect? bounds = filter is not null || mask || (ctx.Element.Parent is not null && (opacity < 1 || blend != BlendMode.SrcOver))
+                ? ctx.ContentInk
+                : null;
             if (_suppress == 0)
-                _dc?.PushLayer(new LayerOptions(Math.Min(1, opacity), blend, filter is not null || mask ? ctx.ContentInk : null, filter));
-            // 滤镜 / 遮罩图层的输入范围是绝对坐标的墨迹
-            if (filter is not null || mask) _absoluteContentSerial++;
+                _dc?.PushLayer(new LayerOptions(Math.Min(1, opacity), blend, bounds, filter));
+            // 带输入范围的图层以绝对坐标墨迹定界
+            if (bounds is not null) _absoluteContentSerial++;
             return true;
         }
         return false;

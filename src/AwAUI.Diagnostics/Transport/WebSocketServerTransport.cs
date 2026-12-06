@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 namespace AwAUI.Diagnostics.Transport;
 
 /// <summary>
-/// WebSocket 服务端传输（design/06 ③），基于 <see cref="TcpListener"/> 自实现 RFC 6455，全目标统一（含 .NET Framework）。
+/// WebSocket 服务端传输（design/06 ③），基于 <see cref="TcpListener"/> 自实现 RFC 6455，全目标统一。
 /// </summary>
 /// <remarks>
 /// <list type="bullet">

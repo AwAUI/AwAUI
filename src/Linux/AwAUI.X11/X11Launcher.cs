@@ -59,12 +59,7 @@ internal sealed class X11Launcher : Launcher
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-#if NETSTANDARD2_0
-        // netstandard2.0 没有 ArgumentList：用严格引用的单个 POSIX 参数（仍然不经过 shell）
-        info.Arguments = X11LaunchRules.QuotePosix(argument);
-#else
         info.ArgumentList.Add(argument);
-#endif
         try
         {
             using var process = Process.Start(info);

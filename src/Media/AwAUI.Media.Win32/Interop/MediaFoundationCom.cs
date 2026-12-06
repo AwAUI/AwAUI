@@ -391,7 +391,7 @@ internal static unsafe class MediaFoundationNative
 }
 
 /// <summary>
-/// 托管侧 <c>IMFPMediaPlayerCallback</c> 裸 COM 回调对象（零运行时反射，兼容 netstandard2.0 与 NativeAOT）。
+/// 托管侧 <c>IMFPMediaPlayerCallback</c> 裸 COM 回调对象（零运行时反射，兼容裁剪与 NativeAOT）。
 /// </summary>
 internal sealed unsafe class MfpCallbackComObject : IDisposable
 {
@@ -403,41 +403,16 @@ internal sealed unsafe class MfpCallbackComObject : IDisposable
         public IntPtr ManagedHandle;
     }
 
-#if NETSTANDARD2_0
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int QueryInterfaceDelegate(IntPtr self, Guid* riid, IntPtr* ppvObject);
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate uint AddRefDelegate(IntPtr self);
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate uint ReleaseDelegate(IntPtr self);
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate void OnMediaPlayerEventDelegate(IntPtr self, MfpEventHeader* header);
-
-    static readonly QueryInterfaceDelegate s_qi = OnQueryInterface;
-    static readonly AddRefDelegate s_addRef = OnAddRef;
-    static readonly ReleaseDelegate s_release = OnRelease;
-    static readonly OnMediaPlayerEventDelegate s_onEvent = OnEvent;
-#endif
     static readonly IntPtr s_vtbl;
 
     static MfpCallbackComObject()
     {
         s_vtbl = Marshal.AllocHGlobal(IntPtr.Size * 4);
         IntPtr* slots = (IntPtr*)s_vtbl;
-#if NET8_0_OR_GREATER
         slots[0] = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, Guid*, IntPtr*, int>)&OnQueryInterface;
         slots[1] = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint>)&OnAddRef;
         slots[2] = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint>)&OnRelease;
         slots[3] = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, MfpEventHeader*, void>)&OnEvent;
-#else
-        slots[0] = Marshal.GetFunctionPointerForDelegate(s_qi);
-        slots[1] = Marshal.GetFunctionPointerForDelegate(s_addRef);
-        slots[2] = Marshal.GetFunctionPointerForDelegate(s_release);
-        slots[3] = Marshal.GetFunctionPointerForDelegate(s_onEvent);
-#endif
     }
 
     readonly Action<IntPtr> _handler;
@@ -457,9 +432,7 @@ internal sealed unsafe class MfpCallbackComObject : IDisposable
 
     public IntPtr ComPointer => _nativePtr;
 
-#if NET8_0_OR_GREATER
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
-#endif
     static int OnQueryInterface(IntPtr self, Guid* riid, IntPtr* ppvObject)
     {
         if (ppvObject is null) return unchecked((int)0x80004003);
@@ -473,14 +446,10 @@ internal sealed unsafe class MfpCallbackComObject : IDisposable
         return unchecked((int)0x80004002); // E_NOINTERFACE
     }
 
-#if NET8_0_OR_GREATER
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
-#endif
     static uint OnAddRef(IntPtr self) => AddRefImpl(self);
 
-#if NET8_0_OR_GREATER
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
-#endif
     static uint OnRelease(IntPtr self) => ReleaseImpl(self);
 
     static uint AddRefImpl(IntPtr self)
@@ -507,9 +476,7 @@ internal sealed unsafe class MfpCallbackComObject : IDisposable
         return (uint)remaining;
     }
 
-#if NET8_0_OR_GREATER
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
-#endif
     static void OnEvent(IntPtr self, MfpEventHeader* header)
     {
         if (self == IntPtr.Zero || header is null) return;

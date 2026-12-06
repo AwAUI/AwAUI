@@ -16,7 +16,7 @@ public class SimdTierCollection { }
 [Collection(nameof(SimdTierCollection))]
 public class SimdTierTests
 {
-    static readonly SimdTier[] VectorTiers = { SimdTier.Vector, SimdTier.Vector128 };
+    static readonly SimdTier[] VectorTiers = { SimdTier.Vector, SimdTier.Vector128, SimdTier.Vector256 };
 
     static T WithTier<T>(SimdTier tier, Func<T> action)
     {
@@ -99,9 +99,8 @@ public class SimdTierTests
     {
         Assert.Equal(SimdTier.Scalar, WithTier(SimdTier.Scalar, () => Kernels.Active));
         Assert.Equal(SimdTier.Vector, WithTier(SimdTier.Vector, () => Kernels.Active));
-#if NET8_0_OR_GREATER
         Assert.Equal(SimdTier.Vector128, WithTier(SimdTier.Vector128, () => Kernels.Active));
-#endif
+        Assert.Equal(SimdTier.Vector256, WithTier(SimdTier.Vector256, () => Kernels.Active));
         Kernels.ForcedTier = null;
         Assert.Equal(Kernels.Best, Kernels.Active);
     }

@@ -3,7 +3,7 @@ using AwAUI.Platform;
 
 namespace AwAUI.X11;
 
-// 本目录（Input/）只含与 Xlib 无关的纯逻辑：由测试以源码链接方式在任何系统上编译运行（含 net48），
+// 本目录（Input/）只含与 Xlib 无关的纯逻辑：由测试以源码链接方式在任何系统上编译运行，
 // 只能使用 netstandard2.0 可用的 API，不能引用 Interop/ 中的 P/Invoke。
 
 /// <summary>X keysym → 逻辑键（W3C <c>KeyboardEvent.key</c>），与 Chromium / Firefox 在 X11 上的映射一致的常用子集。</summary>

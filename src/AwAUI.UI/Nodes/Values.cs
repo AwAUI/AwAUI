@@ -15,6 +15,8 @@ public readonly struct ClassValue : IEquatable<ClassValue>
 
     public ClassValue(string? text) => _text = Normalize(text);
 
+    ClassValue(string? normalized, bool _) => _text = normalized;
+
     /// <summary>规范化后的文本；没有 class 时为空串。</summary>
     public string Text => _text ?? "";
 
@@ -22,24 +24,90 @@ public readonly struct ClassValue : IEquatable<ClassValue>
 
     public static implicit operator ClassValue(string? text) => new(text);
 
-    /// <summary>条件类名：<c>Cx("tab", ("active", isActive), ("disabled", !enabled))</c>。</summary>
-    public static ClassValue Cx(string? baseClasses, params (string Name, bool On)[] conditional)
+    /// <summary>条件类名（零数组分配 Span 重载）：<c>Cx("tab", ("active", isActive), ("disabled", !enabled))</c>。</summary>
+    public static ClassValue Cx(string? baseClasses, params ReadOnlySpan<(string Name, bool On)> conditional)
     {
-        var sb = new StringBuilder(baseClasses ?? "");
-        if (conditional is not null)
+        int activeCount = 0;
+        string? singleActive = null;
+        for (int i = 0; i < conditional.Length; i++)
         {
-            foreach (var (name, on) in conditional)
-            {
-                if (!on || string.IsNullOrEmpty(name)) continue;
-                if (sb.Length > 0) sb.Append(' ');
-                sb.Append(name);
-            }
+            var (name, on) = conditional[i];
+            if (!on || string.IsNullOrEmpty(name)) continue;
+            if (activeCount == 0) singleActive = name;
+            activeCount++;
         }
-        return new ClassValue(sb.ToString());
+
+        if (activeCount == 0) return new ClassValue(baseClasses);
+
+        string? normBase = Normalize(baseClasses);
+        if (activeCount == 1)
+        {
+            string? normSingle = Normalize(singleActive);
+            if (normSingle is null) return new ClassValue(normBase, true);
+            if (normBase is null) return new ClassValue(normSingle, true);
+            return new ClassValue(string.Concat(normBase, " ", normSingle), true);
+        }
+
+        int totalLen = normBase?.Length ?? 0;
+        for (int i = 0; i < conditional.Length; i++)
+        {
+            var (name, on) = conditional[i];
+            if (on && !string.IsNullOrEmpty(name)) totalLen += 1 + name.Length;
+        }
+
+        Span<char> initial = stackalloc char[128];
+        char[]? rented = null;
+        Span<char> buf = totalLen <= initial.Length ? initial : (rented = System.Buffers.ArrayPool<char>.Shared.Rent(totalLen));
+        try
+        {
+            int pos = 0;
+            if (normBase is not null)
+            {
+                normBase.AsSpan().CopyTo(buf);
+                pos = normBase.Length;
+            }
+            for (int i = 0; i < conditional.Length; i++)
+            {
+                var (name, on) = conditional[i];
+                if (!on || string.IsNullOrEmpty(name)) continue;
+                AppendNormalized(buf, ref pos, name);
+            }
+            return new ClassValue(pos == 0 ? null : new string(buf.Slice(0, pos)), true);
+        }
+        finally
+        {
+            if (rented is not null) System.Buffers.ArrayPool<char>.Shared.Return(rented);
+        }
     }
 
+    static void AppendNormalized(Span<char> buf, ref int pos, string text)
+    {
+        bool pendingSpace = pos > 0;
+        foreach (char c in text)
+        {
+            if (IsWs(c))
+            {
+                pendingSpace = pos > 0;
+                continue;
+            }
+            if (pendingSpace)
+            {
+                buf[pos++] = ' ';
+                pendingSpace = false;
+            }
+            buf[pos++] = c;
+        }
+    }
+
+    /// <summary>条件类名：<c>Cx("tab", ("active", isActive), ("disabled", !enabled))</c>。</summary>
+    public static ClassValue Cx(string? baseClasses, params (string Name, bool On)[] conditional) =>
+        Cx(baseClasses, conditional.AsSpan());
+
+    /// <summary>只有条件类名的写法（零数组分配 Span 重载）：<c>Cx(("a", x), ("b", y))</c>。</summary>
+    public static ClassValue Cx(params ReadOnlySpan<(string Name, bool On)> conditional) => Cx(null, conditional);
+
     /// <summary>只有条件类名的写法：<c>Cx(("a", x), ("b", y))</c>。</summary>
-    public static ClassValue Cx(params (string Name, bool On)[] conditional) => Cx(null, conditional);
+    public static ClassValue Cx(params (string Name, bool On)[] conditional) => Cx(null, conditional.AsSpan());
 
     /// <summary>拆分为互不重复的类名（保持首次出现的顺序）。</summary>
     internal string[] Split()

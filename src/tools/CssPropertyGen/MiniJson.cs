@@ -7,7 +7,7 @@ namespace AwAUI.Tools.CssPropertyGen;
 
 /// <summary>
 /// 极简 JSON 读取器：对象 → <see cref="Dictionary{TKey,TValue}"/>（保持键序无关），数组 → <see cref="List{T}"/>，
-/// 字符串、double、bool、null。只用于读取仓库内的属性清单，不依赖 System.Text.Json，以便测试在 .NET Framework 上也能编译。
+/// 字符串、double、bool、null。只用于读取仓库内的属性清单，不依赖 System.Text.Json，并保持构建工具零第三方依赖。
 /// </summary>
 internal static class MiniJson
 {

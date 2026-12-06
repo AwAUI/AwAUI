@@ -216,16 +216,9 @@ public sealed class JsonWriter
 
     void WriteDoubleText(double value)
     {
-#if NET8_0_OR_GREATER
         var span = _out.GetSpan(32);
         if (!value.TryFormat(span, out int n, default, CultureInfo.InvariantCulture)) throw new InvalidOperationException();
         _out.Advance(n);
-#else
-        string s = value.ToString("R", CultureInfo.InvariantCulture);
-        var span = _out.GetSpan(s.Length);
-        for (int i = 0; i < s.Length; i++) span[i] = (byte)s[i];
-        _out.Advance(s.Length);
-#endif
     }
 
     static readonly byte[] s_hex = "0123456789ABCDEF"u8.ToArray();

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using AwAUI.Graphics;
 using AwAUI.Render.Rhi;
@@ -35,6 +36,10 @@ public sealed unsafe class MetalDevice : GpuDevice
     readonly IntPtr _fragmentFastFunction;
     readonly IntPtr _fragmentFilterFunction;
     readonly IntPtr _fragmentFbFetchFunction;
+    readonly IntPtr _binaryArchive;
+    readonly IntPtr _binaryArchiveArray;
+    readonly string? _binaryArchivePath;
+    bool _binaryArchiveLoadedFromDisk;
     readonly IntPtr[] _samplers = new IntPtr[2];
     readonly Dictionary<(GpuPipelineKind, GpuBlendState, GpuTextureFormat), IntPtr> _pipelines = new();
     readonly Queue<MetalSubmission> _inFlight = new();
@@ -80,6 +85,7 @@ public sealed unsafe class MetalDevice : GpuDevice
             _fragmentFastFunction = TryNewFunction(MetalShaders.FragmentFastFunction);
             _fragmentFilterFunction = TryNewFunction(MetalShaders.FragmentFilterFunction);
             _fragmentFbFetchFunction = hwFbFetch ? TryNewFunction(MetalShaders.FragmentFbFetchFunction) : IntPtr.Zero;
+            TryOpenBinaryArchive(device, _name, hwFbFetch, out _binaryArchive, out _binaryArchiveArray, out _binaryArchivePath, out _binaryArchiveLoadedFromDisk);
         }
 
         _samplers[(int)GpuSamplerFilter.Nearest] = CreateSampler(Mtl.SamplerFilterNearest);
@@ -105,19 +111,26 @@ public sealed unsafe class MetalDevice : GpuDevice
         IntPtr candidate = IntPtr.Zero;
         if (!string.IsNullOrEmpty(metallibPath))
         {
-            var nsPath = NewString(metallibPath!);
-            var url = Send(Class("NSURL"), Sel("fileURLWithPath:"), nsPath);
-            Release(nsPath);
-            if (url != IntPtr.Zero)
-            {
-                IntPtr error = IntPtr.Zero;
-                candidate = Send(device, Sel("newLibraryWithURL:error:"), url, (IntPtr)(&error));
-            }
+            candidate = TryOpenMetallibFile(device, metallibPath!);
         }
         else
         {
-            // iOS / macOS 应用包若随包提供含 AwAUI 着色器的 default.metallib，则直接零编译启动
+            // iOS / macOS 应用包若随包提供含 AwAUI 着色器的 default.metallib，或可执行文件同目录存在 AwAUI.metallib，则直接零编译启动
             candidate = Send(device, Sel("newDefaultLibrary"));
+            if (candidate == IntPtr.Zero)
+            {
+                string? baseDir = AppContext.BaseDirectory;
+                if (!string.IsNullOrEmpty(baseDir))
+                {
+                    string p1 = Path.Combine(baseDir, "AwAUI.metallib");
+                    if (File.Exists(p1)) candidate = TryOpenMetallibFile(device, p1);
+                    if (candidate == IntPtr.Zero)
+                    {
+                        string p2 = Path.Combine(baseDir, "default.metallib");
+                        if (File.Exists(p2)) candidate = TryOpenMetallibFile(device, p2);
+                    }
+                }
+            }
         }
 
         if (candidate == IntPtr.Zero) return false;
@@ -141,6 +154,82 @@ public sealed unsafe class MetalDevice : GpuDevice
         if (ff != IntPtr.Zero) Release(ff);
         Release(candidate);
         return false;
+    }
+
+    static IntPtr TryOpenMetallibFile(IntPtr device, string path)
+    {
+        var nsPath = NewString(path);
+        var url = Send(Class("NSURL"), Sel("fileURLWithPath:"), nsPath);
+        Release(nsPath);
+        if (url == IntPtr.Zero) return IntPtr.Zero;
+        IntPtr error = IntPtr.Zero;
+        return Send(device, Sel("newLibraryWithURL:error:"), url, (IntPtr)(&error));
+    }
+
+    static uint Fnv1a(string s, uint seed = 2166136261u)
+    {
+        uint h = seed;
+        for (int i = 0; i < s.Length; i++)
+        {
+            h ^= s[i];
+            h *= 16777619u;
+        }
+        return h;
+    }
+
+    static void TryOpenBinaryArchive(IntPtr device, string deviceName, bool hwFbFetch,
+        out IntPtr archive, out IntPtr archiveArray, out string? archivePath, out bool loadedFromDisk)
+    {
+        archive = IntPtr.Zero;
+        archiveArray = IntPtr.Zero;
+        archivePath = null;
+        loadedFromDisk = false;
+        try
+        {
+            var descCls = TryClass("MTLBinaryArchiveDescriptor");
+            if (descCls == IntPtr.Zero) return;
+            if (SendByte(device, Sel("respondsToSelector:"), (ulong)Sel("newBinaryArchiveWithDescriptor:error:")) == 0)
+                return;
+
+            uint hash = Fnv1a(MetalShaders.GetSource(hwFbFetch), Fnv1a(deviceName));
+            string cacheDir = Path.Combine(Path.GetTempPath(), "awaui-metal-cache");
+            Directory.CreateDirectory(cacheDir);
+            string path = Path.Combine(cacheDir, $"pso-{hash:x8}.bin");
+            archivePath = path;
+
+            if (File.Exists(path))
+            {
+                var desc = Send(Send(descCls, Sel("alloc")), Sel("init"));
+                var nsPath = NewString(path);
+                var url = Send(Class("NSURL"), Sel("fileURLWithPath:"), nsPath);
+                Release(nsPath);
+                SendVoid(desc, Sel("setUrl:"), url);
+                IntPtr err = IntPtr.Zero;
+                archive = Send(device, Sel("newBinaryArchiveWithDescriptor:error:"), desc, (IntPtr)(&err));
+                Release(desc);
+                if (archive != IntPtr.Zero) loadedFromDisk = true;
+            }
+
+            if (archive == IntPtr.Zero)
+            {
+                var desc = Send(Send(descCls, Sel("alloc")), Sel("init"));
+                IntPtr err = IntPtr.Zero;
+                archive = Send(device, Sel("newBinaryArchiveWithDescriptor:error:"), desc, (IntPtr)(&err));
+                Release(desc);
+            }
+
+            if (archive != IntPtr.Zero)
+            {
+                archiveArray = Retain(Send(Class("NSArray"), Sel("arrayWithObject:"), archive));
+            }
+        }
+        catch
+        {
+            if (archiveArray != IntPtr.Zero) { Release(archiveArray); archiveArray = IntPtr.Zero; }
+            if (archive != IntPtr.Zero) { Release(archive); archive = IntPtr.Zero; }
+            archivePath = null;
+            loadedFromDisk = false;
+        }
     }
 
     /// <summary>当前进程能否创建 Metal 设备（macOS / iOS 且有支持 Metal 的 GPU）。</summary>
@@ -408,9 +497,22 @@ public sealed unsafe class MetalDevice : GpuDevice
             IntPtr error = IntPtr.Zero;
             using (AutoreleasePool.Push())
             {
+                if (_binaryArchiveArray != IntPtr.Zero)
+                    SendVoid(desc, Sel("setBinaryArchives:"), _binaryArchiveArray);
                 p = Send(_device, Sel("newRenderPipelineStateWithDescriptor:error:"), desc, (IntPtr)(&error));
+                if (p == IntPtr.Zero && _binaryArchiveArray != IntPtr.Zero)
+                {
+                    // 归档与驱动版本不兼容时回退无归档编译
+                    SendVoid(desc, Sel("setBinaryArchives:"), IntPtr.Zero);
+                    error = IntPtr.Zero;
+                    p = Send(_device, Sel("newRenderPipelineStateWithDescriptor:error:"), desc, (IntPtr)(&error));
+                }
                 if (p == IntPtr.Zero)
                     throw new GpuException($"Could not create the {kind} pipeline: " + (ErrorDescription(error) ?? "unknown error"));
+                if (_binaryArchive != IntPtr.Zero && _binaryArchivePath is not null && !_binaryArchiveLoadedFromDisk)
+                {
+                    TryPersistPipelineToArchive(desc);
+                }
             }
         }
         finally
@@ -419,6 +521,34 @@ public sealed unsafe class MetalDevice : GpuDevice
         }
         _pipelines[(kind, blend, format)] = p;
         return p;
+    }
+
+    void TryPersistPipelineToArchive(IntPtr desc)
+    {
+        try
+        {
+            SendVoid(desc, Sel("setBinaryArchives:"), IntPtr.Zero);
+            IntPtr err = IntPtr.Zero;
+            if (SendByte(_binaryArchive, Sel("addRenderPipelineFunctionsWithDescriptor:error:"), desc, (IntPtr)(&err)) == 0)
+                return;
+            string tmpPath = _binaryArchivePath! + "." + Environment.ProcessId + ".tmp";
+            var nsTmp = NewString(tmpPath);
+            var url = Send(Class("NSURL"), Sel("fileURLWithPath:"), nsTmp);
+            Release(nsTmp);
+            err = IntPtr.Zero;
+            if (url != IntPtr.Zero && SendByte(_binaryArchive, Sel("serializeToURL:error:"), url, (IntPtr)(&err)) != 0)
+            {
+                File.Move(tmpPath, _binaryArchivePath!, overwrite: true);
+            }
+            else if (File.Exists(tmpPath))
+            {
+                File.Delete(tmpPath);
+            }
+        }
+        catch
+        {
+            // 缓存落盘为最佳努力：只读文件系统或并发竞争时忽略
+        }
     }
 
     IntPtr NewFunction(string name)
@@ -469,6 +599,8 @@ public sealed unsafe class MetalDevice : GpuDevice
         if (_fragmentFastFunction != IntPtr.Zero) Release(_fragmentFastFunction);
         if (_fragmentFilterFunction != IntPtr.Zero) Release(_fragmentFilterFunction);
         if (_fragmentFbFetchFunction != IntPtr.Zero) Release(_fragmentFbFetchFunction);
+        if (_binaryArchiveArray != IntPtr.Zero) Release(_binaryArchiveArray);
+        if (_binaryArchive != IntPtr.Zero) Release(_binaryArchive);
         Release(_library);
         Release(_queue);
         Release(_device);

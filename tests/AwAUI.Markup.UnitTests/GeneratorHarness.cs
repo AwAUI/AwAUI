@@ -43,7 +43,7 @@ sealed class GeneratorHarness
         }
         else
         {
-            // .NET Framework：引用已加载的程序集与 netstandard 门面
+            // 非 TPA 环境：引用已加载的程序集与 netstandard 门面
             foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
             {
                 if (!a.IsDynamic) Add(a.Location);

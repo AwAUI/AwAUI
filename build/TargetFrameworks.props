@@ -1,10 +1,11 @@
 <Project>
-  <!-- 通用 TFM：netstandard2.0 是功能基线（覆盖 .NET Framework 4.7.2+），net8.0+ 是性能与 AOT 的增强层，net11.0 是 C# 15 原生运行时目标。见 design/11 -->
+  <!-- 通用 TFM：net10.0（LTS）与 net11.0（C# 15 / Runtime Async 原生运行时目标），全线启用裁剪与 NativeAOT 兼容 -->
   <PropertyGroup>
-    <TargetFrameworks>netstandard2.0;net8.0;net10.0;net11.0</TargetFrameworks>
-  </PropertyGroup>
-  <PropertyGroup Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
+  </PropertyGroup>
+  <PropertyGroup Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net11.0'))">
+    <Features>$(Features);runtime-async=on</Features>
   </PropertyGroup>
 </Project>

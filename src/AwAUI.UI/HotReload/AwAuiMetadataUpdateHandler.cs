@@ -1,4 +1,3 @@
-#if NET8_0_OR_GREATER
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
@@ -21,6 +20,7 @@ public static class AwAuiMetadataUpdateHandler
 
     public static void UpdateApplication(Type[]? updatedTypes)
     {
+        if (!HotReloadFeature.IsEnabled) return;
         RefreshGeneratedStyleRegistrations(updatedTypes);
         HotReloadManager.NotifyMetadataUpdated(updatedTypes);
     }
@@ -59,4 +59,3 @@ public static class AwAuiMetadataUpdateHandler
         }
     }
 }
-#endif

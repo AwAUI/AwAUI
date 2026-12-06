@@ -3,7 +3,7 @@ using System.Text;
 
 namespace AwAUI.X11;
 
-// 本目录（Input/）只含与 Xlib 无关的纯逻辑：由测试以源码链接方式在任何系统上编译运行（含 net48）。
+// 本目录（Input/）只含与 Xlib 无关的纯逻辑：由测试以源码链接方式在任何系统上编译运行。
 
 /// <summary>
 /// XIM 预编辑文本的解码（纯逻辑，不依赖 Xlib）。

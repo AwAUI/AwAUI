@@ -1,14 +1,14 @@
 namespace AwAUI
 {
     /// <summary>
-    /// 与 System.HashCode 等价的最小实现（netstandard2.0 没有 HashCode）。
+    /// System.HashCode 的兼容包装（netstandard2.0 的 Roslyn 构建期组件没有 HashCode）。
     /// <para>
     /// 组合是非线性的：net8+ 直接用 <c>System.HashCode</c>（xxHash32，每进程随机种子）；其余目标框架每步把已有状态与新值混合后
     /// 再过一遍 murmur3 的 fmix32 雪崩（双射）。因此带种子的键（<c>KeyHash.Seed</c>、Text 的整形缓存）的碰撞依赖种子：
     /// 原来的「异或再乘」对最高位的差异是线性的，可以离线构造与种子无关的碰撞。
     /// </para>
     /// <para>
-    /// 确定性：netstandard2.0 / .NET Framework 上同一输入在任何进程中结果相同；net8+ 上只在同一进程内稳定（与 <c>string.GetHashCode</c> 相同），
+    /// 确定性：netstandard2.0 构建期组件上同一输入在任何进程中结果相同；运行时目标上只在同一进程内稳定（与 <c>string.GetHashCode</c> 相同），
     /// 所以哈希值不能持久化或用于决定输出顺序。相等的输入总是得到相等的哈希。
     /// </para>
     /// </summary>

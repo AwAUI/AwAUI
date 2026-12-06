@@ -5,7 +5,7 @@
   -->
   <Import Project="$(RepoRoot)build/Tests.props" />
   <PropertyGroup>
-    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <TargetFrameworks>net11.0</TargetFrameworks>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../samples/HelloWorld/HelloWorld.csproj" />

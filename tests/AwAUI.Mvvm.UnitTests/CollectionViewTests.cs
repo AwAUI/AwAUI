@@ -35,8 +35,8 @@ public sealed class CollectionViewTests
         };
 
         using var view = new CollectionView<Person>(people);
-        view.SortDescriptions.Add(new SortDescription("Age"));
-        view.SortDescriptions.Add(new SortDescription("Name", ListSortDirection.Descending));
+        view.SortDescriptions.Add(SortDescription.Create<Person>(person => person.Age));
+        view.SortDescriptions.Add(SortDescription.Create<Person>(person => person.Name, ListSortDirection.Descending));
         view.Refresh();
 
         Assert.Equal(new[] { "B", "A", "A" }, view.Select(person => person.Name));
@@ -69,7 +69,7 @@ public sealed class CollectionViewTests
         };
 
         using var view = new CollectionView<Person>(people);
-        view.GroupDescriptions.Add(new GroupDescription("Age"));
+        view.GroupDescriptions.Add(GroupDescription.Create<Person>(person => person.Age));
         view.Refresh();
 
         Assert.Equal(2, view.Groups.Count);
@@ -88,7 +88,7 @@ public sealed class CollectionViewTests
         };
 
         using var view = new CollectionView<Person>(people);
-        view.GroupDescriptions.Add(new GroupDescription("Age"));
+        view.GroupDescriptions.Add(GroupDescription.Create<Person>(person => person.Age));
         view.GroupDescriptions.Add(new GroupDescription("Address.City"));
         view.Refresh();
 

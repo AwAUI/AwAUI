@@ -124,16 +124,108 @@ public sealed partial class RenderPipeline
         Effect,
     }
 
-    sealed class RawSliceItem(DrawingContext dc, int startByte, int endByte, bool isLocalUnit, Point unitOrigin)
-    {
-        public DrawingContext Dc { get; } = dc;
-        public int StartByte { get; } = startByte;
-        public int EndByte { get; } = endByte;
-        public bool IsLocalUnit { get; } = isLocalUnit;
-        public Point UnitOrigin { get; } = unitOrigin;
-    }
+    readonly record struct RawSliceItem(DrawingContext Dc, int StartByte, int EndByte, bool IsLocalUnit, Point UnitOrigin);
 
-    internal union LayerItem(RawSliceItem, DisplayList, LayerFrame, LayerDescription);
+    [System.Runtime.CompilerServices.Union]
+    readonly struct LayerItem
+    {
+        const byte TagRaw = 1;
+        const byte TagList = 2;
+        const byte TagFrame = 3;
+        const byte TagLayer = 4;
+
+        readonly object? _obj;
+        readonly Point _unitOrigin;
+        readonly int _startByte;
+        readonly int _endByte;
+        readonly byte _tag;
+        readonly bool _isLocalUnit;
+
+        public LayerItem(RawSliceItem raw)
+        {
+            _tag = TagRaw;
+            _obj = raw.Dc;
+            _startByte = raw.StartByte;
+            _endByte = raw.EndByte;
+            _isLocalUnit = raw.IsLocalUnit;
+            _unitOrigin = raw.UnitOrigin;
+        }
+
+        public LayerItem(DisplayList list)
+        {
+            _tag = TagList;
+            _obj = list;
+            _startByte = 0;
+            _endByte = 0;
+            _isLocalUnit = false;
+            _unitOrigin = default;
+        }
+
+        public LayerItem(LayerFrame frame)
+        {
+            _tag = TagFrame;
+            _obj = frame;
+            _startByte = 0;
+            _endByte = 0;
+            _isLocalUnit = false;
+            _unitOrigin = default;
+        }
+
+        public LayerItem(LayerDescription layer)
+        {
+            _tag = TagLayer;
+            _obj = layer;
+            _startByte = 0;
+            _endByte = 0;
+            _isLocalUnit = false;
+            _unitOrigin = default;
+        }
+
+        public static implicit operator LayerItem(RawSliceItem v) => new(v);
+        public static implicit operator LayerItem(DisplayList v) => new(v);
+        public static implicit operator LayerItem(LayerFrame v) => new(v);
+        public static implicit operator LayerItem(LayerDescription v) => new(v);
+
+        public bool HasValue => _tag != 0;
+
+        public object? Value => _tag switch
+        {
+            TagRaw => new RawSliceItem((DrawingContext)_obj!, _startByte, _endByte, _isLocalUnit, _unitOrigin),
+            _ => _obj,
+        };
+
+        public bool TryGetValue(out RawSliceItem value)
+        {
+            if (_tag == TagRaw)
+            {
+                value = new RawSliceItem((DrawingContext)_obj!, _startByte, _endByte, _isLocalUnit, _unitOrigin);
+                return true;
+            }
+            value = default;
+            return false;
+        }
+
+        public bool TryGetValue(out DisplayList value)
+        {
+            if (_tag == TagList) { value = (DisplayList)_obj!; return true; }
+            value = null!;
+            return false;
+        }
+
+        public bool TryGetValue(out LayerFrame value)
+        {
+            if (_tag == TagFrame) { value = (LayerFrame)_obj!; return true; }
+            value = null!;
+            return false;
+        }
+
+        public bool TryGetValue(out LayerDescription value)
+        {
+            if (_tag == TagLayer) { value = (LayerDescription)_obj!; return true; }
+            value = null!;
+            return false;
+        }
+    }
 
     sealed class LayerFrame
     {
@@ -346,7 +438,7 @@ public sealed partial class RenderPipeline
         var intervals = count <= 16 ? stackalloc CommandInterval[count] : new CommandInterval[count];
         for (int k = 0; k < count; k++)
         {
-            var raw = (RawSliceItem)items[startIndex + k].Value!;
+            items[startIndex + k].TryGetValue(out RawSliceItem raw);
             intervals[k] = new CommandInterval(raw.StartByte, raw.EndByte);
         }
         return DisplayListSlicing.Slice(list, intervals);

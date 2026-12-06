@@ -101,7 +101,7 @@ public sealed class UIRoot
         Selection = new TextSelection(this);
         DragDrop = new DragDropManager(this);
         Overlay = new OverlayRoot(this);
-        HotReloadManager.Attach(this);
+        if (HotReloadFeature.IsEnabled) HotReloadManager.Attach(this);
     }
 
     /// <summary>构造时给定的 UI 线程调度器（异步图片解码据此回到 UI 线程）。</summary>

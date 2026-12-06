@@ -3,6 +3,7 @@
   <Import Project="$(RepoRoot)build/Polyfills.props" />
   <PropertyGroup>
     <RootNamespace>AwAUI.Text</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../AwAUI.Graphics/AwAUI.Graphics.csproj" />

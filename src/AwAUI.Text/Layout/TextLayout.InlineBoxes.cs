@@ -70,9 +70,9 @@ public sealed partial class TextLayout
     /// <summary>偏移 <paramref name="offset"/> 处的单元边界：第一个起点不早于它的单元（簇内的偏移归到该簇之后）。</summary>
     int UnitBoundary(int offset)
     {
-        if (offset >= _text.Length) return _units.Length;
+        if (offset >= _source.Length) return _units.Length;
         if (offset <= 0) return 0;
-        int u = _unitOfChar[offset];
+        int u = UnitOfChar(offset);
         return _units[u].Start == offset ? u : u + 1;
     }
 
@@ -246,7 +246,7 @@ public sealed partial class TextLayout
         for (int i = 0; i < _items.Length; i++)
         {
             int p = _items[i].Placeholder;
-            if (p >= 0) units[_unitOfChar[_items[i].Start]].Advance = placeholders[p].Style.Width;
+            if (p >= 0) units[UnitOfChar(_items[i].Start)].Advance = placeholders[p].Style.Width;
         }
         _units = units;
         _segments = BuildSegments();
@@ -322,8 +322,8 @@ public sealed partial class TextLayout
         int uLo = int.MaxValue, uHi = -1;
         if (min < max)
         {
-            uLo = _unitOfChar[min];
-            uHi = _unitOfChar[max - 1];
+            uLo = UnitOfChar(min);
+            uHi = UnitOfChar(max - 1);
         }
         if (_edgeMarks.Length > 0)
         {
@@ -370,7 +370,7 @@ public sealed partial class TextLayout
                         byte side = (byte)(fr.Edge - 1);
                         int g0 = FirstMark(fr.UnitStart, side), g1 = g0;
                         while (g1 < _edgeMarks.Length && _edgeMarks[g1].Unit == fr.UnitStart && _edgeMarks[g1].Side == side) g1++;
-                        int offset = fr.UnitStart >= _units.Length ? _text.Length
+                        int offset = fr.UnitStart >= _units.Length ? _source.Length
                             : side == SideBefore ? _units[fr.UnitStart].Start : _units[fr.UnitStart].End;
                         long key = (long)fr.UnitStart * 3 + (side == SideBefore ? 0 : 2);
                         for (int i = 0; i < g1 - g0; i++)

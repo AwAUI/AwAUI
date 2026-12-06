@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -17,64 +18,70 @@ namespace AwAUI.Css.Values;
 /// （与浏览器的实际渲染一致，见 <see cref="CssColorMath"/>），<see cref="Value"/> 是单精度的结果。
 /// </para>
 /// </summary>
+/// <summary>非具体 sRGB 颜色的延迟变体封闭基类（C# 15 <c>closed</c>：省去 <see cref="CssColor"/> 的独立判别字节与 8B 对齐填充，将结构体从 32B 压缩至 24B）。</summary>
+internal closed class CssDeferredColor
+{
+    internal static readonly CurrentColorSentinel Current = new();
+    internal sealed class CurrentColorSentinel : CssDeferredColor;
+}
+
 public readonly struct CssColor : IEquatable<CssColor>
 {
+    readonly CssDeferredColor? _expr;
     readonly Color _value;
-    readonly byte _kind; // 0 = 具体颜色，1 = currentColor，2 = 延迟求值的 color-mix，3 = light-dark()，4 = 系统颜色
-    readonly object? _expr; // 种类 2：CssColorMixExpression；种类 3：CssLightDarkExpression；种类 4：CssSystemColorExpression
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public CssColor(Color value)
     {
-        _value = value;
-        _kind = 0;
         _expr = null;
+        _value = value;
     }
 
-    CssColor(byte kind, object? expr)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    CssColor(CssDeferredColor expr)
     {
-        _value = default;
-        _kind = kind;
         _expr = expr;
+        _value = default;
     }
 
-    internal static CssColor Deferred(CssColorMixExpression mix) => new(2, mix);
+    internal static CssColor Deferred(CssColorMixExpression mix) => new(mix);
 
-    internal static CssColor Deferred(CssLightDarkExpression lightDark) => new(3, lightDark);
+    internal static CssColor Deferred(CssLightDarkExpression lightDark) => new(lightDark);
 
-    internal static CssColor Deferred(CssSystemColorExpression system) => new(4, system);
+    internal static CssColor Deferred(CssSystemColorExpression system) => new(system);
 
     /// <summary>系统颜色关键字（如 <c>Canvas</c>）：计算值阶段按 used color-scheme 与环境选定。</summary>
     public static CssColor System(CssSystemColor color) => Deferred(CssSystemColorExpression.Of(color));
 
     /// <summary>是否为（尚未选定的）系统颜色关键字本身。</summary>
-    public bool IsSystemColor => _kind == 4;
+    public bool IsSystemColor => _expr is CssSystemColorExpression;
 
-    /// <summary>延迟求值的 <c>color-mix()</c>（种类 2）；其余为 null。</summary>
+    /// <summary>延迟求值的 <c>color-mix()</c>；其余为 null。</summary>
     internal CssColorMixExpression? MixExpression => _expr as CssColorMixExpression;
 
     /// <summary>转为解析期的颜色表示（具体颜色按 sRGB）。</summary>
-    internal ParsedColor ToParsed() => _kind switch
+    internal ParsedColor ToParsed() => _expr switch
     {
-        0 => ParsedColor.Of(WideColor.FromSrgb(_value)),
-        1 => ParsedColor.Current,
-        2 => ParsedColor.Of((CssColorMixExpression)_expr!),
-        3 => ParsedColor.Of((CssLightDarkExpression)_expr!),
-        _ => ParsedColor.Of((CssSystemColorExpression)_expr!),
+        null => ParsedColor.Of(WideColor.FromSrgb(_value)),
+        CssDeferredColor.CurrentColorSentinel => ParsedColor.Current,
+        CssColorMixExpression mix => ParsedColor.Of(mix),
+        CssLightDarkExpression ld => ParsedColor.Of(ld),
+        CssSystemColorExpression sys => ParsedColor.Of(sys),
     };
 
     /// <summary>
     /// 是否含 <c>light-dark()</c> 或系统颜色：计算值取决于元素的 used color-scheme（<c>color-scheme</c> 属性与环境的
     /// <c>prefers-color-scheme</c>）与环境的系统调色板，由级联在计算值阶段经 <see cref="ResolveColorScheme(in ColorSchemeContext)"/> 选定。
     /// </summary>
-    internal bool DependsOnColorScheme => _kind switch
+    internal bool DependsOnColorScheme => _expr switch
     {
-        2 => ((CssColorMixExpression)_expr!).UsesColorScheme,
-        3 or 4 => true,
-        _ => false,
+        null or CssDeferredColor.CurrentColorSentinel => false,
+        CssColorMixExpression mix => mix.UsesColorScheme,
+        CssLightDarkExpression or CssSystemColorExpression => true,
     };
 
     /// <summary>是否含系统颜色（自身或嵌套在 <c>color-mix()</c> / <c>light-dark()</c> 中）：计算值依赖环境的系统调色板。</summary>
-    internal bool UsesSystemColor => _kind >= 2 && ToParsed().UsesSystemColor;
+    internal bool UsesSystemColor => _expr is not (null or CssDeferredColor.CurrentColorSentinel) && ToParsed().UsesSystemColor;
 
     /// <summary>
     /// 按 used color-scheme 选定 <c>light-dark()</c> 的分支（嵌套在 <c>color-mix()</c> 中的也一样）。结果不再依赖 color-scheme；
@@ -86,7 +93,7 @@ public readonly struct CssColor : IEquatable<CssColor>
     internal CssColor ResolveColorScheme(in ColorSchemeContext context) => DependsOnColorScheme ? ToParsed().ResolveColorScheme(context).ToCssColor() : this;
 
     /// <summary><c>currentColor</c>。</summary>
-    public static CssColor CurrentColor => new(1, null);
+    public static CssColor CurrentColor => new(CssDeferredColor.Current);
 
     public static CssColor Transparent => new(Color.Transparent);
 
@@ -94,41 +101,51 @@ public readonly struct CssColor : IEquatable<CssColor>
     public Color Value => _value;
 
     /// <summary>是否为 <c>currentColor</c> 关键字本身。</summary>
-    public bool IsCurrentColor => _kind == 1;
+    public bool IsCurrentColor => ReferenceEquals(_expr, CssDeferredColor.Current);
 
     /// <summary>
     /// 值是否依赖元素的 <c>color</c>（<c>currentColor</c>、含 <c>currentColor</c> 的 <c>color-mix()</c>，
     /// 或尚未按 color-scheme 选定的 <c>light-dark()</c>）。
     /// </summary>
-    public bool DependsOnCurrentColor => _kind != 0;
+    public bool DependsOnCurrentColor => _expr is not null;
 
     /// <summary>
     /// 得到使用值：<c>currentColor</c> 取 <paramref name="currentColor"/>；含 <c>currentColor</c> 的 <c>color-mix()</c> 在此时求值。
     /// 未经级联选定的 <c>light-dark()</c>（只在绕过级联直接使用指定值时出现）按浅色分支求值。
     /// </summary>
-    public Color Resolve(Color currentColor) => _kind switch
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public Color Resolve(Color currentColor) => _expr is null ? _value : ResolveDeferred(currentColor);
+
+    Color ResolveDeferred(Color currentColor) => _expr! switch
     {
-        0 => _value,
-        1 => currentColor,
-        2 => ((CssColorMixExpression)_expr!).Resolve(currentColor),
-        _ => CssColorMath.ToSrgb(ToParsed().ResolveWide(currentColor)),
+        CssDeferredColor.CurrentColorSentinel => currentColor,
+        CssColorMixExpression mix => mix.Resolve(currentColor),
+        CssLightDarkExpression or CssSystemColorExpression => CssColorMath.ToSrgb(ToParsed().ResolveWide(currentColor)),
     };
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Equals(CssColor other)
-        => _kind == other._kind && _value.Equals(other._value) && (_kind < 2 || _expr!.Equals(other._expr));
+    {
+        if (ReferenceEquals(_expr, other._expr))
+            return _expr is not null || _value.Equals(other._value);
+        return _expr is not null && other._expr is not null && _expr.Equals(other._expr);
+    }
 
     public override bool Equals(object? obj) => obj is CssColor c && Equals(c);
-    public override int GetHashCode() => _kind == 0 ? _value.GetHashCode() : _kind == 1 ? 1 : _expr!.GetHashCode();
+    public override int GetHashCode() => _expr is null ? _value.GetHashCode() : ReferenceEquals(_expr, CssDeferredColor.Current) ? 1 : _expr.GetHashCode();
     public static bool operator ==(CssColor a, CssColor b) => a.Equals(b);
     public static bool operator !=(CssColor a, CssColor b) => !a.Equals(b);
 
     /// <summary>按 CSSOM 的规则序列化：不透明为 <c>rgb(r, g, b)</c>，否则 <c>rgba(r, g, b, a)</c>；延迟的 <c>color-mix()</c> 按其源文本。</summary>
     public override string ToString()
     {
-        if (_kind == 1) return "currentcolor";
-        if (_kind == 2) return ((CssColorMixExpression)_expr!).Text;
-        if (_kind == 3) return ((CssLightDarkExpression)_expr!).Text;
-        if (_kind == 4) return ((CssSystemColorExpression)_expr!).Text;
+        switch (_expr)
+        {
+            case CssDeferredColor.CurrentColorSentinel: return "currentcolor";
+            case CssColorMixExpression mix: return mix.Text;
+            case CssLightDarkExpression ld: return ld.Text;
+            case CssSystemColorExpression sys: return sys.Text;
+        }
         var c = _value;
         int r = To8(c.R), g = To8(c.G), b = To8(c.B);
         if (c.A >= 1f) return string.Format(CultureInfo.InvariantCulture, "rgb({0}, {1}, {2})", r, g, b);
@@ -143,7 +160,7 @@ public readonly struct CssColor : IEquatable<CssColor>
 /// 引用了 <c>currentColor</c> 的 <c>color-mix()</c>：保留插值空间、两个操作数与权重，在使用值阶段求值。
 /// 不含 <c>currentColor</c> 的操作数保留为未裁剪的双精度颜色（嵌套的混合也一样），所以与浏览器一样只在最后一步裁剪。
 /// </summary>
-internal sealed class CssColorMixExpression : IEquatable<CssColorMixExpression>
+internal sealed class CssColorMixExpression : CssDeferredColor, IEquatable<CssColorMixExpression>
 {
     public CssColorMixExpression(CssColorSpace space, CssHueInterpolation hue, ParsedColor a, ParsedColor b, double t, double alphaMultiplier, string text)
     {
@@ -247,7 +264,7 @@ internal sealed class CssColorMixExpression : IEquatable<CssColorMixExpression>
 /// <c>light-dark(&lt;color&gt;, &lt;color&gt;)</c>（CSS Color 5 §6）：在计算值阶段按元素的 used color-scheme 取浅色或深色分支。
 /// 两个分支保留为未裁剪的解析结果（可以是 <c>currentColor</c>、<c>color-mix()</c> 或嵌套的 <c>light-dark()</c>）。
 /// </summary>
-internal sealed class CssLightDarkExpression : IEquatable<CssLightDarkExpression>
+internal sealed class CssLightDarkExpression : CssDeferredColor, IEquatable<CssLightDarkExpression>
 {
     public CssLightDarkExpression(ParsedColor light, ParsedColor dark, string text)
     {
@@ -1043,7 +1060,7 @@ public static class CssColorParser
         => CssColorMath.HslToSrgb(h, s * 100, l * 100, out r, out g, out b);
 
     /// <summary>CSS Color 4 的全部命名色（不含 transparent）。值为 0xRRGGBB。</summary>
-    internal static readonly Dictionary<string, int> NamedColors = new(StringComparer.Ordinal)
+    internal static readonly FrozenDictionary<string, int> NamedColors = new Dictionary<string, int>(StringComparer.Ordinal)
     {
         ["aliceblue"] = 0xF0F8FF, ["antiquewhite"] = 0xFAEBD7, ["aqua"] = 0x00FFFF, ["aquamarine"] = 0x7FFFD4,
         ["azure"] = 0xF0FFFF, ["beige"] = 0xF5F5DC, ["bisque"] = 0xFFE4C4, ["black"] = 0x000000,
@@ -1082,5 +1099,5 @@ public static class CssColorParser
         ["steelblue"] = 0x4682B4, ["tan"] = 0xD2B48C, ["teal"] = 0x008080, ["thistle"] = 0xD8BFD8,
         ["tomato"] = 0xFF6347, ["turquoise"] = 0x40E0D0, ["violet"] = 0xEE82EE, ["wheat"] = 0xF5DEB3,
         ["white"] = 0xFFFFFF, ["whitesmoke"] = 0xF5F5F5, ["yellow"] = 0xFFFF00, ["yellowgreen"] = 0x9ACD32,
-    };
+    }.ToFrozenDictionary(StringComparer.Ordinal);
 }

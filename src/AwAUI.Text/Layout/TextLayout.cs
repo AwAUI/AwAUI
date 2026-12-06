@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Text;
 using AwAUI.Unicode;
@@ -43,6 +44,10 @@ public sealed partial class TextLayout
         Placeholder = 16,
         /// <summary>东亚宽字符（两端对齐时字符之间也可扩展）。</summary>
         Cjk = 32,
+        /// <summary>单元结束处存在断行机会（可选或强制），直接内联在单元标志中以省去整段 byte[] _breaks 堆分配。</summary>
+        BreakAfter = 64,
+        /// <summary>单元结束处为强制断点（breaks == 2）。</summary>
+        MandatoryBreakAfter = 128,
     }
 
     sealed class StyleInfo
@@ -93,21 +98,34 @@ public sealed partial class TextLayout
     readonly TextEngine _engine;
     readonly ParagraphStyle _style;
     readonly string _source;
-    readonly char[] _text;          // 工作文本：大小写变换与空白折叠之后（长度与原文相同）
-    readonly char[] _shapeText;     // 整形文本：控制符 → ZWSP、制表符 → 空格、RTL 中的镜像字符
-    readonly byte[] _levels;
+    readonly object _text;                     // string 或 char[]：未发生大小写/空白改写时直接共享 _source 引用（零 char[] 分配，比 ReadOnlyMemory 省 8B）
+    readonly object _shapeText;                // string 或 char[]：无替换时直接共享 _text 同一对象引用
+    readonly byte[]? _levels;                  // 纯 LTR 段落保持 null（零分配，读取等价全 0）
     readonly int[] _paraStarts;
     readonly byte[] _paraLevels;
     readonly StyleInfo[] _styles;
     readonly StyleInfo _strutStyle;
     readonly float _strutAbove, _strutBelow, _strutXHeight;
     readonly PlaceholderRun[] _placeholders;
-    readonly byte[] _breaks;        // 每个位置之前：0 不可断，1 可断，2 强制
     readonly Item[] _items;
     readonly Piece[] _pieces;
     readonly Unit[] _units;
-    readonly int[] _unitOfChar;
+    readonly int[]? _unitOfChar;               // 单 UTF-16 码元成簇（ASCII / 拉丁 / CJK BMP）时保持 null，恒等映射 c => c
     readonly Segment[] _segments;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static ReadOnlySpan<char> TextSpanOf(object textOrChars) =>
+        textOrChars is string str ? str.AsSpan() : ((char[])textOrChars).AsSpan();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static ReadOnlyMemory<char> TextMemoryOf(object textOrChars) =>
+        textOrChars is string str ? str.AsMemory() : new ReadOnlyMemory<char>((char[])textOrChars);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    byte LevelAt(int index) => _levels is null ? (byte)0 : _levels[index];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    int UnitOfChar(int index) => _unitOfChar is null ? index : _unitOfChar[index];
 
     internal TextLayout(TextEngine engine, ParagraphStyle style, string text, StyleSpan[] spans, PlaceholderRun[] placeholders,
         InlineBoxRun[]? boxes = null)
@@ -119,7 +137,7 @@ public sealed partial class TextLayout
         _spanList = spans;
         _boxes = boxes ?? Array.Empty<InlineBoxRun>();
         int n = text.Length;
-        _text = text.ToCharArray();
+        char[]? mutableText = null;
 
         // 构造期间的临时缓冲（字符样式下标、字符标志、字素边界、分段与片段列表）借自线程内的复用实例，见 BuildScratch
         var scratch = BuildScratch.Rent();
@@ -139,7 +157,7 @@ public sealed partial class TextLayout
             {
                 _strutStyle = CreateStyleInfo(style.TextStyle);
                 var spanStyles = new int[spans.Length];
-                var styleIndex = new Dictionary<TextStyle, int>(spans.Length, ReferenceEqualityComparer<TextStyle>.Instance);
+                var styleIndex = new Dictionary<TextStyle, int>(spans.Length, ReferenceEqualityComparer.Instance);
                 var styles = new List<StyleInfo>(spans.Length);
                 for (int i = 0; i < spans.Length; i++)
                 {
@@ -162,17 +180,17 @@ public sealed partial class TextLayout
             var flags = BuildScratch.Take(ref scratch.Flags, n);
             foreach (var p in placeholders) flags[p.Offset] |= CharFlags.Placeholder;
 
-            ApplyTextTransform(charStyle, flags);
-            ProcessWhiteSpace(flags);
+            ApplyTextTransform(text, ref mutableText, charStyle, flags);
+            ProcessWhiteSpace(text, ref mutableText, flags);
+            _text = (object?)mutableText ?? text;
 
             var graphemes = ComputeGraphemes(scratch);
-            _breaks = ComputeBreaks(graphemes, flags, scratch);
-            _levels = new byte[n];
-            ResolveBidi(out _paraStarts, out _paraLevels);
+            var breaks = ComputeBreaks(graphemes, flags, scratch);
+            _levels = ResolveBidi(out _paraStarts, out _paraLevels);
             _shapeText = BuildShapeText(flags);
             _items = Itemize(graphemes, charStyle, flags, scratch.Items);
-            _unitOfChar = new int[n];
-            BuildPiecesAndUnits(graphemes, scratch.Pieces, out _pieces, out _units);
+            _unitOfChar = graphemes.Length == n + 1 ? null : new int[n];
+            BuildPiecesAndUnits(graphemes, breaks, scratch.Pieces, out _pieces, out _units);
             AnchorInlineBoxEdges(out _edgeMarks, out _edgeBefore, out _edgeAfter);
             _segments = BuildSegments();
         }
@@ -195,6 +213,7 @@ public sealed partial class TextLayout
         public CharFlags[] Flags = Array.Empty<CharFlags>();
         public int[] Graphemes = Array.Empty<int>();
         public byte[] RawBreaks = Array.Empty<byte>();
+        public byte[] Breaks = Array.Empty<byte>();
         public readonly List<Item> Items = new();
         public readonly List<Piece> Pieces = new();
 
@@ -213,6 +232,7 @@ public sealed partial class TextLayout
             s.Items.Clear();
             s.Pieces.Clear();
             if (s.CharStyle.Length > MaxRetainedLength || s.Graphemes.Length > MaxRetainedLength
+                || s.Breaks.Length > MaxRetainedLength
                 || s.Items.Capacity > MaxRetainedLength || s.Pieces.Capacity > MaxRetainedLength)
                 return;
             t_instance = s;
@@ -371,7 +391,7 @@ public sealed partial class TextLayout
 
     // ------------------------------------------------------------------ 大小写变换
 
-    void ApplyTextTransform(Span<int> charStyle, Span<CharFlags> flags)
+    void ApplyTextTransform(string source, ref char[]? mutableText, Span<int> charStyle, Span<CharFlags> flags)
     {
         bool any = false, capitalize = false;
         foreach (var s in _styles)
@@ -380,7 +400,7 @@ public sealed partial class TextLayout
             capitalize |= s.Style.TextTransform == TextTransform.Capitalize;
         }
         if (!any) return;
-        var t = _text;
+        var t = mutableText ??= source.ToCharArray();
         for (int i = 0; i < t.Length;)
         {
             int cp = CodePoint.Decode(t, i, out int len);
@@ -422,11 +442,34 @@ public sealed partial class TextLayout
 
     static bool IsSegmentBreak(char c) => c == '\n' || c == '\r';
 
-    void ProcessWhiteSpace(Span<CharFlags> flags)
+    unsafe void ProcessWhiteSpace(string source, ref char[]? mutableText, Span<CharFlags> flags)
     {
         if (!_style.CollapsesSpaces) return;
-        var t = _text;
-        int n = t.Length;
+        var srcSpan = mutableText is not null ? mutableText.AsSpan() : source.AsSpan();
+        int n = srcSpan.Length;
+        if (n == 0) return;
+
+        // 指针单趟快速扫描：无占位符且无控制符、制表符、换行、前导空格或连续空格时，空白折叠结果恒等，省去 char[] 分配与 5 轮遍历
+        if (_placeholders.Length == 0)
+        {
+            bool clean = true;
+            fixed (char* p = srcSpan)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    char c = p[i];
+                    if (c < ' ' || (c == ' ' && (i == 0 || p[i - 1] == ' '))
+                        || (c >= 0x85 && (c == 0x85 || c == 0x2028 || c == 0x2029)))
+                    {
+                        clean = false;
+                        break;
+                    }
+                }
+            }
+            if (clean) return;
+        }
+
+        var t = mutableText ??= source.ToCharArray();
         bool preserveNewlines = _style.PreservesNewlines;
         for (int i = 0; i < n; i++)
             if (t[i] == '\t') t[i] = ' ';
@@ -508,14 +551,35 @@ public sealed partial class TextLayout
     /// 字素簇边界（升序，首项 0，末项为文本长度；空文本只有 0）。
     /// 占位盒是原子行内盒：它的前后总是边界（否则前置字符 Prepend 或其后的组合标记会把 U+FFFC 并入文本簇，占位盒随之丢失）。
     /// </summary>
-    ReadOnlySpan<int> ComputeGraphemes(BuildScratch scratch)
+    unsafe ReadOnlySpan<int> ComputeGraphemes(BuildScratch scratch)
     {
+        var textSpan = TextSpanOf(_text);
+        int n = textSpan.Length;
         // 边界数不超过文本长度 + 1（与占位盒两侧归并去重之后仍严格递增、不超过文本长度）
-        var buffer = BuildScratch.Take(ref scratch.Graphemes, _text.Length + 1);
+        var buffer = BuildScratch.Take(ref scratch.Graphemes, n + 1);
+        if (_placeholders.Length == 0 && n > 0)
+        {
+            // 纯可打印 ASCII 快速路径（UAX #29：0x20..0x7E 全部为 Other，任意相邻字符之间必为字素边界）
+            fixed (char* pt = textSpan)
+            fixed (int* pb = buffer)
+            {
+                bool allAscii = true;
+                for (int idx = 0; idx < n; idx++)
+                {
+                    if ((uint)(pt[idx] - 0x20) >= (0x7F - 0x20)) { allAscii = false; break; }
+                    pb[idx] = idx;
+                }
+                if (allAscii)
+                {
+                    pb[n] = n;
+                    return buffer.Slice(0, n + 1);
+                }
+            }
+        }
         int count = 0;
-        var e = TextSegmenter.EnumerateGraphemes(_text);
+        var e = TextSegmenter.EnumerateGraphemes(textSpan);
         while (e.MoveNext()) buffer[count++] = e.Current.Start;
-        buffer[count++] = _text.Length;
+        buffer[count++] = n;
         if (_placeholders.Length == 0) return buffer.Slice(0, count);
 
         // 与占位盒两侧的边界（同样升序）归并去重
@@ -545,9 +609,9 @@ public sealed partial class TextLayout
     /// 每个位置之前的断行机会（0 不可断，1 可断，2 强制）。可选断点在去掉折叠字符（工作文本中的 ZWSP）的文本上计算再映射回原文：
     /// 否则 ZWSP（类别 ZW）会在原本不可断开处制造断点，例如东亚字符之间被移除的换行符后面紧跟避头标点「。」或 keep-all 的表意文字。
     /// </summary>
-    byte[] ComputeBreaks(ReadOnlySpan<int> graphemes, Span<CharFlags> flags, BuildScratch scratch)
+    Span<byte> ComputeBreaks(ReadOnlySpan<int> graphemes, Span<CharFlags> flags, BuildScratch scratch)
     {
-        var t = _text;
+        var t = TextSpanOf(_text);
         int n = t.Length;
         var raw = BuildScratch.Take(ref scratch.RawBreaks, n + 1);
         int removedCount = 0;
@@ -581,18 +645,27 @@ public sealed partial class TextLayout
             }
         }
 
-        var breaks = new byte[n + 1];
-        // 只保留字素簇边界上的机会（强制断点若落在簇内则推迟到簇尾）
-        int gi = 0;
-        byte pendingMandatory = 0;
-        for (int p = 1; p <= n; p++)
+        var breaks = BuildScratch.Take(ref scratch.Breaks, n + 1);
+        if (graphemes.Length == n + 1)
         {
-            while (gi < graphemes.Length && graphemes[gi] < p) gi++;
-            bool boundary = gi < graphemes.Length && graphemes[gi] == p;
-            if (raw[p] == 2) pendingMandatory = 2;
-            if (!boundary) continue;
-            breaks[p] = Math.Max(raw[p], pendingMandatory);
-            pendingMandatory = 0;
+            // 每个 UTF-16 位置都是字素簇边界：直接整块复制原始断点
+            raw.CopyTo(breaks);
+            breaks[0] = 0;
+        }
+        else
+        {
+            // 只保留字素簇边界上的机会（强制断点若落在簇内则推迟到簇尾）
+            int gi = 0;
+            byte pendingMandatory = 0;
+            for (int p = 1; p <= n; p++)
+            {
+                while (gi < graphemes.Length && graphemes[gi] < p) gi++;
+                bool boundary = gi < graphemes.Length && graphemes[gi] == p;
+                if (raw[p] == 2) pendingMandatory = 2;
+                if (!boundary) continue;
+                breaks[p] = Math.Max(raw[p], pendingMandatory);
+                pendingMandatory = 0;
+            }
         }
 
         var wb = _style.WordBreak;
@@ -628,9 +701,9 @@ public sealed partial class TextLayout
 
     // ------------------------------------------------------------------ 双向
 
-    void ResolveBidi(out int[] paraStarts, out byte[] paraLevels)
+    unsafe byte[]? ResolveBidi(out int[] paraStarts, out byte[] paraLevels)
     {
-        var t = _text;
+        var t = TextSpanOf(_text);
         int n = t.Length;
         var direction = _style.Direction switch
         {
@@ -638,6 +711,34 @@ public sealed partial class TextLayout
             ParagraphDirection.LeftToRight => BidiDirection.LeftToRight,
             _ => BidiDirection.Auto,
         };
+
+        // 单趟指针快速检测：非强制 RTL，且字符均位于 < 0x0590（拉丁 / 西里尔 / 希腊）或常规 CJK BMP 区间且不含段落分隔符时，
+        // 既无需分配 _levels 数组，也无需二次扫描硬段落边界
+        if (direction != BidiDirection.RightToLeft)
+        {
+            bool fastSingleLtr = true;
+            fixed (char* p = t)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    char c = p[i];
+                    if (c < 0x20 || c == 0x85) { fastSingleLtr = false; break; }
+                    if (c >= 0x0590 && !(c >= 0x2E80 && c <= 0x9FFF) && !(c >= 0xAC00 && c <= 0xD7AF)
+                        && !(c >= 0x3000 && c <= 0x30FF) && !(c >= 0xFF00 && c <= 0xFFEF) && c != Zwsp)
+                    {
+                        fastSingleLtr = false;
+                        break;
+                    }
+                }
+            }
+            if (fastSingleLtr)
+            {
+                paraStarts = s_singleParagraphStart;
+                paraLevels = s_singleParagraphLtr;
+                return null;
+            }
+        }
+
         bool needed = direction == BidiDirection.RightToLeft;
         for (int i = 0; i < n && !needed;)
         {
@@ -660,7 +761,12 @@ public sealed partial class TextLayout
                     break;
             }
         }
-        if (needed) BidiAlgorithm.ResolveLevels(t, direction, _levels);
+        byte[]? levels = null;
+        if (needed)
+        {
+            levels = new byte[n];
+            BidiAlgorithm.ResolveLevels(t, direction, levels);
+        }
 
         // 双向段落：以段落分隔符（B）结束。单段落（常见情况）不分配列表
         List<int>? starts = null;
@@ -685,10 +791,10 @@ public sealed partial class TextLayout
                 BidiDirection.RightToLeft => 1,
                 BidiDirection.LeftToRight => 0,
                 _ when !needed => 0,
-                _ => (byte)BidiAlgorithm.GetParagraphLevel(t.AsSpan(0, n), 0),
+                _ => (byte)BidiAlgorithm.GetParagraphLevel(t.Slice(0, n), 0),
             };
             paraLevels = level == 0 ? s_singleParagraphLtr : level == 1 ? s_singleParagraphRtl : new[] { level };
-            return;
+            return levels;
         }
         paraStarts = starts.ToArray();
         paraLevels = new byte[paraStarts.Length];
@@ -700,9 +806,10 @@ public sealed partial class TextLayout
                 BidiDirection.LeftToRight => 0,
                 _ when !needed => 0,
                 _ => (byte)BidiAlgorithm.GetParagraphLevel(
-                    t.AsSpan(paraStarts[p], (p + 1 < paraStarts.Length ? paraStarts[p + 1] : n) - paraStarts[p]), 0),
+                    t.Slice(paraStarts[p], (p + 1 < paraStarts.Length ? paraStarts[p + 1] : n) - paraStarts[p]), 0),
             };
         }
+        return levels;
     }
 
     static readonly int[] s_singleParagraphStart = { 0 };
@@ -720,20 +827,20 @@ public sealed partial class TextLayout
 
     // ------------------------------------------------------------------ 整形文本
 
-    /// <summary>整形文本。没有需要替换的字符（常见情况）时与工作文本共用同一个数组（两者构造之后都只读）。</summary>
-    char[] BuildShapeText(Span<CharFlags> flags)
+    /// <summary>整形文本。没有需要替换的字符（常见情况）时直接共享 <see cref="_text"/>（零分配）。</summary>
+    object BuildShapeText(Span<CharFlags> flags)
     {
-        var t = _text;
+        var t = TextSpanOf(_text);
         int i = 0;
         while (i < t.Length && !NeedsShapeReplacement(t[i], i, flags)) i++;
-        if (i == t.Length) return t;
-        var s = (char[])t.Clone();
+        if (i == t.Length) return _text;
+        var s = t.ToArray();
         for (; i < s.Length; i++)
         {
             char c = s[i];
             if (c == '\t') s[i] = ' ';
             else if (c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == '\u2028' || c == '\u2029') s[i] = Zwsp;
-            else if ((_levels[i] & 1) != 0 && (flags[i] & CharFlags.Placeholder) == 0 && !char.IsSurrogate(c) && UnicodeData.IsBidiMirrored(c))
+            else if ((LevelAt(i) & 1) != 0 && (flags[i] & CharFlags.Placeholder) == 0 && !char.IsSurrogate(c) && UnicodeData.IsBidiMirrored(c))
             {
                 // UAX #9 L4：从右到左的镜像字符
                 int m = UnicodeData.GetBidiMirroringGlyph(c);
@@ -747,7 +854,7 @@ public sealed partial class TextLayout
     bool NeedsShapeReplacement(char c, int i, Span<CharFlags> flags)
     {
         if (c == '\t' || c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == '\u2028' || c == '\u2029') return true;
-        if ((_levels[i] & 1) == 0 || (flags[i] & CharFlags.Placeholder) != 0 || char.IsSurrogate(c) || !UnicodeData.IsBidiMirrored(c)) return false;
+        if ((LevelAt(i) & 1) == 0 || (flags[i] & CharFlags.Placeholder) != 0 || char.IsSurrogate(c) || !UnicodeData.IsBidiMirrored(c)) return false;
         int m = UnicodeData.GetBidiMirroringGlyph(c);
         return m < 0x10000 && !char.IsSurrogate((char)m) && (char)m != c;
     }
@@ -756,7 +863,7 @@ public sealed partial class TextLayout
 
     Item[] Itemize(ReadOnlySpan<int> graphemes, Span<int> charStyle, Span<CharFlags> flags, List<Item> items)
     {
-        var t = _text;
+        var t = TextSpanOf(_text);
         int placeholderCursor = 0;
         Item cur = default;
         bool open = false;
@@ -769,7 +876,7 @@ public sealed partial class TextLayout
         {
             int s = graphemes[g], e = graphemes[g + 1];
             int style = charStyle[s];
-            byte level = _levels[s];
+            byte level = LevelAt(s);
             if ((flags[s] & CharFlags.Placeholder) != 0)
             {
                 while (placeholderCursor < _placeholders.Length && _placeholders[placeholderCursor].Offset < s) placeholderCursor++;
@@ -823,7 +930,7 @@ public sealed partial class TextLayout
     }
 
     /// <summary>簇的文字：第一个不是 Common / Inherited / Unknown 的码点的文字；没有时为 Common。</summary>
-    static Script ClusterScript(char[] t, int s, int e, out int firstReal)
+    static Script ClusterScript(ReadOnlySpan<char> t, int s, int e, out int firstReal)
     {
         for (int i = s; i < e;)
         {
@@ -844,7 +951,7 @@ public sealed partial class TextLayout
     /// 为一个字素簇选择字型：主字型 → 前一个簇的（回退）字型 → <see cref="FontManager.Fallback"/>；整个簇使用同一个字型。
     /// 没有需要字形的码点（零宽、控制字符）时沿用前一个簇的字型，避免无谓地切分 run。
     /// </summary>
-    FontFace ChooseFace(char[] t, int s, int e, int style, StyleInfo info, FontFace? prev, CoverageMemo memo, ref Dictionary<long, FontFace?>? fallbacks)
+    FontFace ChooseFace(ReadOnlySpan<char> t, int s, int e, int style, StyleInfo info, FontFace? prev, CoverageMemo memo, ref Dictionary<long, FontFace?>? fallbacks)
     {
         var primary = info.Primary;
         int first = -1;
@@ -858,7 +965,7 @@ public sealed partial class TextLayout
         return fallback ?? primary;
     }
 
-    static bool Covers(FontFace face, char[] t, int s, int e, ref int firstSignificant, CoverageMemo? memo = null)
+    static bool Covers(FontFace face, ReadOnlySpan<char> t, int s, int e, ref int firstSignificant, CoverageMemo? memo = null)
     {
         for (int i = s; i < e;)
         {
@@ -910,12 +1017,13 @@ public sealed partial class TextLayout
 
     // ------------------------------------------------------------------ 整形与字素单元
 
-    void BuildPiecesAndUnits(ReadOnlySpan<int> graphemes, List<Piece> pieces, out Piece[] piecesOut, out Unit[] unitsOut)
+    void BuildPiecesAndUnits(ReadOnlySpan<int> graphemes, ReadOnlySpan<byte> breaks, List<Piece> pieces, out Piece[] piecesOut, out Unit[] unitsOut)
     {
         var units = new Unit[Math.Max(0, graphemes.Length - 1)];
         int unitCount = 0;
         int gi = 0;
-        var shapeMemory = new ReadOnlyMemory<char>(_shapeText);
+        var shapeMemory = TextMemoryOf(_shapeText);
+        var unitOfChar = _unitOfChar;
         for (int ii = 0; ii < _items.Length; ii++)
         {
             ref readonly var item = ref _items[ii];
@@ -925,7 +1033,7 @@ public sealed partial class TextLayout
             {
                 int q = p + 1;
                 if (item.Placeholder < 0)
-                    while (q < item.End && _breaks[q] == 0) q++;
+                    while (q < item.End && breaks[q] == 0) q++;
                 else q = item.End;
                 var piece = new Piece { Start = p, End = q, Item = ii };
                 var info = _styles[item.Style];
@@ -946,13 +1054,25 @@ public sealed partial class TextLayout
 
                 // 字素单元
                 int firstUnit = unitCount;
-                while (gi + 1 < graphemes.Length && graphemes[gi] < q)
+                if (unitOfChar is null)
                 {
-                    int us = graphemes[gi], ue = graphemes[gi + 1];
-                    units[unitCount] = new Unit { Start = us, End = ue, Piece = pieceIndex };
-                    for (int c = us; c < ue; c++) _unitOfChar[c] = unitCount;
-                    unitCount++;
-                    gi++;
+                    while (unitCount < q)
+                    {
+                        units[unitCount] = new Unit { Start = unitCount, End = unitCount + 1, Piece = pieceIndex };
+                        unitCount++;
+                    }
+                    gi = unitCount;
+                }
+                else
+                {
+                    while (gi + 1 < graphemes.Length && graphemes[gi] < q)
+                    {
+                        int us = graphemes[gi], ue = graphemes[gi + 1];
+                        units[unitCount] = new Unit { Start = us, End = ue, Piece = pieceIndex };
+                        for (int c = us; c < ue; c++) unitOfChar[c] = unitCount;
+                        unitCount++;
+                        gi++;
+                    }
                 }
 
                 // 字形 → 单元。簇值在逻辑顺序中单调（OpenType 整形器按单调字素簇合并）；遇到不单调的簇值（重排）时
@@ -968,7 +1088,7 @@ public sealed partial class TextLayout
                         int c = p + clusters[j];
                         if (c < p) c = p;
                         else if (c >= q) c = q - 1;
-                        int ui = _unitOfChar[c];
+                        int ui = unitOfChar is null ? c : unitOfChar[c];
                         if (prevUnit >= 0 && (rtl ? ui > prevUnit : ui < prevUnit)) ui = prevUnit;
                         prevUnit = ui;
                         ref var u = ref units[ui];
@@ -979,7 +1099,13 @@ public sealed partial class TextLayout
                     DistributeLigatures(units, firstUnit, unitCount, rtl);
                 }
 
-                for (int k = firstUnit; k < unitCount; k++) FinishUnit(ref units[k], item, info);
+                for (int k = firstUnit; k < unitCount; k++)
+                {
+                    FinishUnit(ref units[k], item, info);
+                    byte brk = breaks[units[k].End];
+                    if (brk != 0)
+                        units[k].Flags |= brk == 2 ? (UnitFlags.BreakAfter | UnitFlags.MandatoryBreakAfter) : UnitFlags.BreakAfter;
+                }
                 if (pieceIndex > 0 && firstUnit > 0) KernAcrossPieces(pieces, pieceIndex, units, firstUnit, item, info);
                 p = q;
             }
@@ -994,14 +1120,14 @@ public sealed partial class TextLayout
     /// </summary>
     ReadOnlySpan<char> ContextBefore(int index)
     {
-        var t = _shapeText;
+        var t = TextSpanOf(_shapeText);
         int i = index;
-        for (int k = 0; k < Shaping.ArabicShaping.ContextLength && i > 0 && !IsReplacedChar(i - 1); k++)
+        for (int k = 0; k < Shaping.ArabicShaping.ContextLength && i > 0 && !IsReplacedChar(t, i - 1); k++)
         {
             CodePoint.DecodeBefore(t, i, out int len);
             i -= len;
         }
-        return new ReadOnlySpan<char>(t, i, index - i);
+        return t.Slice(i, index - i);
     }
 
     /// <summary>
@@ -1010,18 +1136,18 @@ public sealed partial class TextLayout
     /// </summary>
     ReadOnlySpan<char> ContextAfter(int index)
     {
-        var t = _shapeText;
-        if (index > 0 && IsReplacedChar(index - 1)) return default;
+        var t = TextSpanOf(_shapeText);
+        if (index > 0 && IsReplacedChar(t, index - 1)) return default;
         int i = index;
-        for (int k = 0; k < Shaping.ArabicShaping.ContextLength && i < t.Length && !IsReplacedChar(i); k++)
+        for (int k = 0; k < Shaping.ArabicShaping.ContextLength && i < t.Length && !IsReplacedChar(t, i); k++)
         {
             CodePoint.Decode(t, i, out int len);
             i += len;
         }
-        return new ReadOnlySpan<char>(t, index, i - index);
+        return t.Slice(index, i - index);
     }
 
-    bool IsReplacedChar(int i) => _shapeText[i] == Zwsp && _source[i] != Zwsp;
+    bool IsReplacedChar(ReadOnlySpan<char> shapeSpan, int i) => shapeSpan[i] == Zwsp && _source[i] != Zwsp;
 
     /// <summary>
     /// 一个字形覆盖多个字素单元（连字，如 "ffi"）时，把它的前进量平均分给这些单元，使连字内部也有光标位置与命中区域（与浏览器相同）。
@@ -1076,7 +1202,7 @@ public sealed partial class TextLayout
 
     void FinishUnit(ref Unit u, in Item item, StyleInfo info)
     {
-        var t = _text;
+        var t = TextSpanOf(_text);
         int cp = CodePoint.Decode(t, u.Start);
         int last = CodePoint.DecodeBefore(t, u.End, out _);
         UnitFlags f = 0;
@@ -1137,7 +1263,7 @@ public sealed partial class TextLayout
         // 先数出段数再填写（只分配结果数组）：断行段在单元上的划分只取决于断行机会
         int count = 0;
         for (int u = 0; u < _units.Length; u++)
-            if (_breaks[_units[u].End] != 0 || u + 1 == _units.Length) count++;
+            if ((_units[u].Flags & UnitFlags.BreakAfter) != 0 || u + 1 == _units.Length) count++;
         var result = count == 0 ? Array.Empty<Segment>() : new Segment[count];
         int start = 0, k = 0;
         float width = 0;
@@ -1145,8 +1271,8 @@ public sealed partial class TextLayout
         {
             // 行内盒的起止间距胶合在单元上：计入段宽，但不悬挂（悬挂宽度只算单元自身的前进量）
             width += Outer(u);
-            byte b = _breaks[_units[u].End];
-            if (b == 0 && u + 1 < _units.Length) continue;
+            var uf = _units[u].Flags;
+            if ((uf & UnitFlags.BreakAfter) == 0 && u + 1 < _units.Length) continue;
             int hangStart = u + 1;
             float hang = 0;
             while (hangStart > start && (_units[hangStart - 1].Flags & UnitFlags.Hang) != 0)
@@ -1154,7 +1280,7 @@ public sealed partial class TextLayout
                 hangStart--;
                 hang += _units[hangStart].Advance;
             }
-            result[k++] = new Segment { UnitStart = start, UnitEnd = u + 1, HangStart = hangStart, Width = width, Hang = hang, Mandatory = b == 2 || (_units[u].Flags & UnitFlags.HardBreak) != 0 };
+            result[k++] = new Segment { UnitStart = start, UnitEnd = u + 1, HangStart = hangStart, Width = width, Hang = hang, Mandatory = (uf & (UnitFlags.MandatoryBreakAfter | UnitFlags.HardBreak)) != 0 };
             start = u + 1;
             width = 0;
         }
@@ -1265,12 +1391,4 @@ public sealed partial class TextLayout
             return _maxIntrinsic;
         }
     }
-}
-
-/// <summary>按对象引用比较（netstandard2.0 没有 System.Collections.Generic.ReferenceEqualityComparer）。</summary>
-sealed class ReferenceEqualityComparer<T> : IEqualityComparer<T> where T : class
-{
-    public static readonly ReferenceEqualityComparer<T> Instance = new();
-    public bool Equals(T? x, T? y) => ReferenceEquals(x, y);
-    public int GetHashCode(T obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
 }

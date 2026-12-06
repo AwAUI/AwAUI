@@ -1,4 +1,3 @@
-#if NET8_0_OR_GREATER
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -39,13 +38,72 @@ internal static unsafe class Vector128Kernels
             uint* u = (uint*)p;
             var v = Vector128.Create(pixel);
             int i = 0;
-            for (; i <= n - 8; i += 8)
+            // 一次写入 16 像素（64 字节 = Apple Silicon 一整条缓存行），最大化顺序写带宽
+            for (; i <= n - 16; i += 16)
             {
                 v.Store(u + i);
                 v.Store(u + i + 4);
+                v.Store(u + i + 8);
+                v.Store(u + i + 12);
             }
             for (; i <= n - 4; i += 4) v.Store(u + i);
             for (; i < n; i++) u[i] = pixel;
+        }
+    }
+
+    /// <summary>常量覆盖率纯色 SrcOver：预乘与 (1 - a·cov) 提到循环外，循环内零覆盖率内存读取，2× 展开流水线。</summary>
+    public static void SrcOverSolidConst(Span<byte> dst, bool bgra, Vector4 color, float coverage)
+    {
+        if (coverage <= 0f) return;
+        float r = bgra ? color.Z : color.X, g = color.Y, b = bgra ? color.X : color.Z, a = color.W;
+        if (coverage >= 1f && a >= 1f)
+        {
+            FillPixels(dst, ScalarKernels.Pack(ScalarKernels.ToByte(r), ScalarKernels.ToByte(g), ScalarKernels.ToByte(b), 255));
+            return;
+        }
+        int n = dst.Length / 4;
+        float rc = r * coverage, gc = g * coverage, bc = b * coverage, ac = a * coverage;
+        float inv = 1f - ac;
+        fixed (byte* pd = dst)
+        {
+            uint* pu = (uint*)pd;
+            int i = 0;
+            if (n >= 4)
+            {
+                var vrc = Vector128.Create(rc);
+                var vgc = Vector128.Create(gc);
+                var vbc = Vector128.Create(bc);
+                var vac = Vector128.Create(ac);
+                var vinv = Vector128.Create(inv);
+                var k = Vector128.Create(ToFloat);
+                for (; i <= n - 8; i += 8)
+                {
+                    var u0 = Vector128.Load(pu + i);
+                    var u1 = Vector128.Load(pu + i + 4);
+                    var p0 = Pack(
+                        ToByte(vrc + Channel(u0, 0) * k * vinv),
+                        ToByte(vgc + Channel(u0, 8) * k * vinv),
+                        ToByte(vbc + Channel(u0, 16) * k * vinv),
+                        ToByte(vac + Channel(u0, 24) * k * vinv));
+                    var p1 = Pack(
+                        ToByte(vrc + Channel(u1, 0) * k * vinv),
+                        ToByte(vgc + Channel(u1, 8) * k * vinv),
+                        ToByte(vbc + Channel(u1, 16) * k * vinv),
+                        ToByte(vac + Channel(u1, 24) * k * vinv));
+                    p0.Store(pu + i);
+                    p1.Store(pu + i + 4);
+                }
+                for (; i <= n - 4; i += 4)
+                {
+                    var u = Vector128.Load(pu + i);
+                    Pack(
+                        ToByte(vrc + Channel(u, 0) * k * vinv),
+                        ToByte(vgc + Channel(u, 8) * k * vinv),
+                        ToByte(vbc + Channel(u, 16) * k * vinv),
+                        ToByte(vac + Channel(u, 24) * k * vinv)).Store(pu + i);
+                }
+            }
+            for (; i < n; i++) ScalarKernels.SrcOverPixel(pd + i * 4, r, g, b, a, coverage);
         }
     }
 
@@ -136,6 +194,67 @@ internal static unsafe class Vector128Kernels
                 }
             }
             for (; i < n; i++) ScalarKernels.SrcOverPixel(pd + i * 4, r, g, b, a, pc[i]);
+        }
+    }
+
+    /// <summary>A8 字形掩码纯色 SrcOver：跳过中间 float[] 覆盖率缓冲写入与二次零扫描，直接以指针读取字节掩码与 L1 查找表。</summary>
+    public static void SrcOverSolidA8(Span<byte> dst, bool bgra, Vector4 color, ReadOnlySpan<byte> coverage, float[] lut)
+    {
+        int n = coverage.Length;
+        float r = bgra ? color.Z : color.X, g = color.Y, b = bgra ? color.X : color.Z, a = color.W;
+        bool opaque = a >= 1f;
+        fixed (byte* pd = dst)
+        fixed (byte* pc = coverage)
+        fixed (float* plut = lut)
+        {
+            uint* pu = (uint*)pd;
+            int i = 0;
+            if (n >= 4)
+            {
+                var vr = Vector128.Create(r);
+                var vg = Vector128.Create(g);
+                var vb = Vector128.Create(b);
+                var va = Vector128.Create(a);
+                var one = Vector128<float>.One;
+                var zero = Vector128<float>.Zero;
+                var k = Vector128.Create(ToFloat);
+                var solid = Vector128.Create(opaque
+                    ? ScalarKernels.Pack(ScalarKernels.ToByte(r), ScalarKernels.ToByte(g), ScalarKernels.ToByte(b), 255)
+                    : 0u);
+                for (; i <= n - 4; i += 4)
+                {
+                    uint m = Unsafe.ReadUnaligned<uint>(pc + i);
+                    if (m == 0) continue;
+                    if (opaque && m == 0xFFFFFFFFu)
+                    {
+                        solid.Store(pu + i);
+                        continue;
+                    }
+                    var c = Vector128.Create(plut[pc[i]], plut[pc[i + 1]], plut[pc[i + 2]], plut[pc[i + 3]]);
+                    var u = Vector128.Load(pu + i);
+                    var inv = one - va * c;
+                    var f0 = vr * c + Channel(u, 0) * k * inv;
+                    var f1 = vg * c + Channel(u, 8) * k * inv;
+                    var f2 = vb * c + Channel(u, 16) * k * inv;
+                    var f3 = va * c + Channel(u, 24) * k * inv;
+                    if (opaque)
+                    {
+                        var full = Vector128.GreaterThanOrEqual(c, one);
+                        f0 = Vector128.ConditionalSelect(full, vr, f0);
+                        f1 = Vector128.ConditionalSelect(full, vg, f1);
+                        f2 = Vector128.ConditionalSelect(full, vb, f2);
+                        f3 = Vector128.ConditionalSelect(full, va, f3);
+                    }
+                    var p = Pack(ToByte(f0), ToByte(f1), ToByte(f2), ToByte(f3));
+                    var skip = Vector128.LessThanOrEqual(c, zero).AsUInt32();
+                    Vector128.ConditionalSelect(skip, u, p).Store(pu + i);
+                }
+            }
+            for (; i < n; i++)
+            {
+                byte m = pc[i];
+                if (m != 0) ScalarKernels.SrcOverPixel(pd + i * 4, r, g, b, a, plut[m]);
+            }
         }
     }
 
@@ -418,4 +537,3 @@ internal static unsafe class Vector128Kernels
         }
     }
 }
-#endif

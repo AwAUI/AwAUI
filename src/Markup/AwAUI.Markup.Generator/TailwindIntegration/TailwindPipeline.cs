@@ -113,7 +113,7 @@ internal static class TailwindPipeline
 
         context.RegisterSourceOutput(results.Combine(compilationInfo), static (spc, pair) => Produce(spc, pair.Left, pair.Right));
 
-        // 没有 ModuleInitializerAttribute 的目标（netstandard2.0、.NET Framework）：生成一份内部的同名特性（编译器按名称识别）
+        // 没有 ModuleInitializerAttribute 的目标：生成一份内部的同名特性（编译器按名称识别）
         context.RegisterSourceOutput(hasEntries.Combine(compilationInfo).Combine(settings), static (spc, pair) =>
         {
             var info = pair.Left.Right;

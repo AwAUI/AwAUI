@@ -72,7 +72,6 @@ public sealed partial class TextLayout
         _strutBelow = source._strutBelow;
         _strutXHeight = source._strutXHeight;
         _placeholders = source._placeholders;
-        _breaks = source._breaks;
         _items = source._items;
         _pieces = source._pieces;
         _units = source._units;

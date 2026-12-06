@@ -479,7 +479,7 @@ internal sealed partial class RasterContext
                 {
                     var c = reader.Read<FillRoundRectCmd>();
                     if (!_state.Clip.IsEmpty && IntersectsClip(c.Shape.Rect))
-                        FillPath(RoundRectPath(c.Shape), c.Paint, reader.GetBrush(c.Paint), aa);
+                        FillRoundRect(c.Shape, c.Paint, reader.GetBrush(c.Paint), aa);
                     break;
                 }
                 case DrawOp.StrokeRect:
@@ -629,6 +629,8 @@ internal sealed partial class RasterContext
                     Grow(shape.BottomRight, hw), Grow(shape.BottomLeft, hw));
                 var inner = new RoundRect(r.Inflate(-hw), Shrink(shape.TopLeft, hw), Shrink(shape.TopRight, hw),
                     Shrink(shape.BottomRight, hw), Shrink(shape.BottomLeft, hw));
+                if (TryEmitCachedRoundRect(outer, inner, hasInner: inner.Rect.Width > 0 && inner.Rect.Height > 0, stroke.Width, paint, brush, aa))
+                    return;
                 _pathScratch.Clear();
                 _pathScratch.FillRule = FillRule.EvenOdd;
                 _pathScratch.AddRoundRect(outer);
@@ -655,29 +657,35 @@ internal sealed partial class RasterContext
         ClipPath(RectPath(rect), aa);
     }
 
-    // 圆角裁剪蒙版的小型 LRU 缓存（每个上下文最多 16 项、总计 ≤ 1 MB）：同一容器内大量绝对定位子项
-    // 或跨帧重绘重复 ClipRoundRect 时零分配复用，且只保存上下圆角条带而非整幅矩形。
-    const int MaxRoundClipCacheEntries = 16;
+    // 圆角条带蒙版的小型 LRU 缓存（每个上下文最多 64 项、总计 ≤ 1 MB）：ClipRoundRect、FillRoundRect 与 StrokeRoundRect 共用，
+    // 同一容器内大量卡片/按钮或跨帧重绘时零分配复用上下圆角条带，平直中段直接走常量段填充或窄边跳腔。
+    const int MaxRoundClipCacheEntries = 64;
     const int MaxRoundClipCacheFloats = 1 << 18; // 256K floats = 1 MB
 
     readonly struct RoundClipKey : IEquatable<RoundClipKey>
     {
         readonly RoundRect _shape;
         readonly Matrix3x2 _ctm;
+        readonly float _strokeWidth;
+        readonly int _w;
+        readonly int _h;
         readonly bool _aa;
 
-        public RoundClipKey(in RoundRect shape, in Matrix3x2 ctm, bool aa)
+        public RoundClipKey(in RoundRect shape, in Matrix3x2 ctm, int w, int h, bool aa, float strokeWidth = 0f)
         {
             _shape = shape;
             _ctm = ctm;
+            _strokeWidth = strokeWidth;
+            _w = w;
+            _h = h;
             _aa = aa;
         }
 
         public bool Equals(RoundClipKey o) =>
-            _aa == o._aa && _shape.Equals(o._shape) && _ctm == o._ctm;
+            _aa == o._aa && _w == o._w && _h == o._h && _strokeWidth == o._strokeWidth && _shape.Equals(o._shape) && _ctm == o._ctm;
 
         public override bool Equals(object? obj) => obj is RoundClipKey o && Equals(o);
-        public override int GetHashCode() => _shape.GetHashCode() ^ _ctm.GetHashCode() ^ (_aa ? 1 : 0);
+        public override int GetHashCode() => _shape.GetHashCode() ^ _ctm.GetHashCode() ^ _strokeWidth.GetHashCode() ^ (_w * 397) ^ _h ^ (_aa ? 1 : 0);
     }
 
     sealed class RoundClipEntry
@@ -755,7 +763,7 @@ internal sealed partial class RasterContext
         int topEnd = absTopEnd - ty;
         int botStart = absBotStart - ty;
 
-        var key = new RoundClipKey(normShape, normCtm, aa);
+        var key = new RoundClipKey(normShape, normCtm, devBounds.Width, devBounds.Height, aa);
         RoundRectMask? cached = null;
         for (int i = 0; i < _roundClips.Count; i++)
         {
@@ -871,6 +879,203 @@ internal sealed partial class RasterContext
 
     // ---------------------------------------------------------------- 填充与描边
 
+    void FillRoundRect(in RoundRect shape, in PaintData paint, object? brush, bool aa)
+    {
+        if (shape.IsRect)
+        {
+            FillRect(shape.Rect, paint, brush, aa);
+            return;
+        }
+        if (TryEmitCachedRoundRect(shape, default, hasInner: false, strokeWidth: 0f, paint, brush, aa))
+            return;
+        FillPath(RoundRectPath(shape), paint, brush, aa);
+    }
+
+    bool TryEmitCachedRoundRect(in RoundRect outer, in RoundRect inner, bool hasInner, float strokeWidth,
+        in PaintData paint, object? brush, bool aa)
+    {
+        var ctm = _state.Ctm;
+        if (ctm.M12 != 0 || ctm.M21 != 0 || !(ctm.M11 > 0) || !(ctm.M22 > 0)
+            || !(outer.Rect.Width > 0) || !(outer.Rect.Height > 0))
+            return false;
+
+        var dev = outer.Rect.TransformBounds(ctm);
+        if (!dev.IsFinite) return false;
+
+        var devBounds = PixelRect.RoundOut(dev);
+        // 跨越渲染窗口边界时退回通用路径，确保与窗口边缘裁剪独立性严格一致
+        if (devBounds.X < _window.X || devBounds.Y < _window.Y || devBounds.Right > _window.Right || devBounds.Bottom > _window.Bottom)
+            return false;
+        if (devBounds.Width > 8192 || devBounds.Height > 8192 || MathF.Abs(ctm.M31) >= 1e7f || MathF.Abs(ctm.M32) >= 1e7f)
+            return false;
+
+        var area = devBounds.Intersect(_state.Clip.Bounds);
+        if (area.IsEmpty) return true;
+
+        float topRy = MathF.Max(outer.TopLeft.Height, outer.TopRight.Height);
+        float botRy = MathF.Max(outer.BottomLeft.Height, outer.BottomRight.Height);
+        if (hasInner)
+        {
+            float borderTop = (inner.Rect.Top - outer.Rect.Top) + MathF.Max(inner.TopLeft.Height, inner.TopRight.Height);
+            float borderBot = (outer.Rect.Bottom - inner.Rect.Bottom) + MathF.Max(inner.BottomLeft.Height, inner.BottomRight.Height);
+            topRy = MathF.Max(topRy, borderTop);
+            botRy = MathF.Max(botRy, borderBot);
+        }
+        float maxTopRy = topRy * ctm.M22;
+        float maxBotRy = botRy * ctm.M22;
+        if (!(maxTopRy >= 0) || float.IsInfinity(maxTopRy) || !(maxBotRy >= 0) || float.IsInfinity(maxBotRy))
+            return false;
+
+        int absTopEnd = Math.Min(devBounds.Bottom, Math.Max(devBounds.Y, (int)MathF.Ceiling(dev.Top + maxTopRy) + 1));
+        int absBotStart = Math.Max(absTopEnd, Math.Min(devBounds.Bottom, (int)MathF.Floor(dev.Bottom - maxBotRy) - 1));
+        int tx = devBounds.X, ty = devBounds.Y;
+        int topEnd = absTopEnd - ty;
+        int botStart = absBotStart - ty;
+        int stripRows = topEnd + (devBounds.Height - botStart);
+        if ((long)devBounds.Width * stripRows > MaxRoundClipCacheFloats)
+            return false;
+
+        var normOuter = new RoundRect(new Rect(0, 0, outer.Rect.Width, outer.Rect.Height),
+            outer.TopLeft, outer.TopRight, outer.BottomRight, outer.BottomLeft);
+        var normCtm = new Matrix3x2(ctm.M11, 0, 0, ctm.M22,
+            ctm.M31 + outer.Rect.X * ctm.M11 - tx, ctm.M32 + outer.Rect.Y * ctm.M22 - ty);
+        var key = new RoundClipKey(normOuter, normCtm, devBounds.Width, devBounds.Height, aa, strokeWidth);
+
+        RoundRectMask? cached = null;
+        for (int i = 0; i < _roundClips.Count; i++)
+        {
+            var e = _roundClips[i];
+            if (!e.Key.Equals(key)) continue;
+            e.LastUsed = ++_roundClipClock;
+            cached = e.Mask;
+            break;
+        }
+
+        if (cached is null)
+        {
+            var normBounds = new PixelRect(0, 0, devBounds.Width, devBounds.Height);
+            _pathScratch.Clear();
+            if (hasInner)
+            {
+                _pathScratch.FillRule = FillRule.EvenOdd;
+                _pathScratch.AddRoundRect(normOuter);
+                var normInner = new RoundRect(
+                    new Rect(inner.Rect.X - outer.Rect.X, inner.Rect.Y - outer.Rect.Y, inner.Rect.Width, inner.Rect.Height),
+                    inner.TopLeft, inner.TopRight, inner.BottomRight, inner.BottomLeft);
+                _pathScratch.AddRoundRect(normInner);
+            }
+            else
+            {
+                _pathScratch.FillRule = FillRule.NonZero;
+                _pathScratch.AddRoundRect(normOuter);
+            }
+            var path = _pathScratch.ToPathShared();
+            _poly.Clear();
+            Flattener.FlattenToPolygons(path, normCtm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(normBounds, 1));
+            if (!_poly.TryGetBounds(out _, out _, out _, out _))
+                return true;
+
+            float[]? topMask = null;
+            if (topEnd > 0)
+            {
+                var topRect = new PixelRect(0, 0, normBounds.Width, topEnd);
+                topMask = new float[topRect.Width * topRect.Height];
+                _rasterizer.Fill(_poly, path.FillRule, aa, topRect, normBounds, new MaskSink(topMask, topRect, null));
+            }
+
+            float[]? botMask = null;
+            if (botStart < normBounds.Bottom)
+            {
+                var botRect = new PixelRect(0, botStart, normBounds.Width, normBounds.Bottom - botStart);
+                botMask = new float[botRect.Width * botRect.Height];
+                _rasterizer.Fill(_poly, path.FillRule, aa, botRect, normBounds, new MaskSink(botMask, botRect, null));
+            }
+
+            float[]? midRow = null;
+            if (topEnd < botStart)
+            {
+                var midRect = new PixelRect(0, topEnd, normBounds.Width, 1);
+                var row = new float[normBounds.Width];
+                _rasterizer.Fill(_poly, path.FillRule, aa, midRect, normBounds, new MaskSink(row, midRect, null));
+                bool allOne = true;
+                for (int i = 0; i < row.Length; i++)
+                {
+                    if (row[i] != 1f) { allOne = false; break; }
+                }
+                if (!allOne) midRow = row;
+            }
+
+            cached = new RoundRectMask(normBounds, topEnd, botStart, topMask, midRow, botMask);
+            int floats = cached.Floats;
+            if (floats <= MaxRoundClipCacheFloats)
+            {
+                while (_roundClips.Count > 0 && (_roundClipFloats + floats > MaxRoundClipCacheFloats || _roundClips.Count >= MaxRoundClipCacheEntries))
+                {
+                    int oldest = 0;
+                    for (int i = 1; i < _roundClips.Count; i++)
+                        if (_roundClips[i].LastUsed < _roundClips[oldest].LastUsed) oldest = i;
+                    _roundClipFloats -= _roundClips[oldest].Mask.Floats;
+                    _roundClips.RemoveAt(oldest);
+                }
+                _roundClips.Add(new RoundClipEntry { Key = key, Mask = cached, LastUsed = ++_roundClipClock });
+                _roundClipFloats += floats;
+            }
+        }
+
+        var sink = PrepareSink(paint, brush);
+        if (sink is null) return true;
+
+        int w = cached.Rect.Width;
+        int colOff = area.X - tx;
+        int colLen = area.Width;
+        absTopEnd = ty + cached.TopEnd;
+        absBotStart = ty + cached.BotStart;
+        int topStop = Math.Min(area.Bottom, absTopEnd);
+        if (cached.TopMask is { } tm)
+        {
+            for (int y = area.Y; y < topStop; y++)
+                sink.Row(y, area.X, tm.AsSpan((y - ty) * w + colOff, colLen));
+        }
+
+        int midFrom = Math.Max(area.Y, absTopEnd);
+        int midStop = Math.Min(area.Bottom, absBotStart);
+        if (midFrom < midStop)
+        {
+            if (cached.MidRow is null)
+            {
+                for (int y = midFrom; y < midStop; y++)
+                    sink.Run(y, area.X, colLen, 1f);
+            }
+            else if (cached.MidHollowEnd - cached.MidHollowStart >= 8)
+            {
+                var mr = cached.MidRow;
+                int leftEnd = Math.Min(area.Right, tx + cached.MidHollowStart);
+                int leftW = leftEnd - area.X;
+                int rightStart = Math.Max(area.X, tx + cached.MidHollowEnd);
+                int rightW = area.Right - rightStart;
+                for (int y = midFrom; y < midStop; y++)
+                {
+                    if (leftW > 0) sink.Row(y, area.X, mr.AsSpan(colOff, leftW));
+                    if (rightW > 0) sink.Row(y, rightStart, mr.AsSpan(rightStart - tx, rightW));
+                }
+            }
+            else
+            {
+                var mr = cached.MidRow;
+                for (int y = midFrom; y < midStop; y++)
+                    sink.Row(y, area.X, mr.AsSpan(colOff, colLen));
+            }
+        }
+
+        if (cached.BotMask is { } bm)
+        {
+            int botFrom = Math.Max(area.Y, absBotStart);
+            for (int y = botFrom; y < area.Bottom; y++)
+                sink.Row(y, area.X, bm.AsSpan((y - absBotStart) * w + colOff, colLen));
+        }
+        return true;
+    }
+
     void FillRect(Rect rect, in PaintData paint, object? brush, bool aa)
     {
         if (!_state.Ctm.IsScaleTranslate())
@@ -900,6 +1105,21 @@ internal sealed partial class RasterContext
                 int offset = (area.X - _surface.OffsetX) * 4;
                 for (int y = area.Y; y < area.Bottom; y++)
                     Kernels.FillPixels(_surface.Bitmap.GetRow(y - _surface.OffsetY).Slice(offset, rowBytes), r, g, b, a);
+                _surface.MarkContent(area.X - _surface.OffsetX, area.Y - _surface.OffsetY, area.Width, area.Height);
+                return;
+            }
+            if (paint.BlendMode == BlendMode.SrcOver && p.W > 0f && IsExactPixelAligned(dev))
+            {
+                area = PixelRect.FromLTRB(Round(dev.Left), Round(dev.Top), Round(dev.Right), Round(dev.Bottom)).Intersect(_state.Clip.Bounds);
+                if (area.IsEmpty) return;
+                bool bgra = _surface.Bitmap.Format == PixelFormat.Bgra8888;
+                int rowBytes = area.Width * 4;
+                int offset = (area.X - _surface.OffsetX) * 4;
+                for (int y = area.Y; y < area.Bottom; y++)
+                    Kernels.SrcOverSolidConst(_surface.Bitmap.GetRow(y - _surface.OffsetY).Slice(offset, rowBytes), bgra, p, 1f);
+                long px = (long)area.Width * area.Height;
+                _fillSink.Pixels += px;
+                _fillSink.RasterPixels += px;
                 _surface.MarkContent(area.X - _surface.OffsetX, area.Y - _surface.OffsetY, area.Width, area.Height);
                 return;
             }
@@ -949,14 +1169,20 @@ internal sealed partial class RasterContext
                     pixels += width;
                     continue;
                 }
-                shader.Shade(area.X, y, colors);
-                if (!Kernels.TryPackOpaque(row, bgra, colors)) return false;
+                if (!shader.TryShadeAndPackLinearOpaque(area.X, y, row, bgra))
+                {
+                    shader.Shade(area.X, y, colors);
+                    if (!Kernels.TryPackOpaque(row, bgra, colors)) return false;
+                }
                 _gradientRows.Store(key, row);
                 pixels += width;
                 continue;
             }
-            shader.Shade(area.X, y, colors);
-            if (!Kernels.TryPackOpaque(row, bgra, colors)) return false;
+            if (!shader.TryShadeAndPackLinearOpaque(area.X, y, row, bgra))
+            {
+                shader.Shade(area.X, y, colors);
+                if (!Kernels.TryPackOpaque(row, bgra, colors)) return false;
+            }
             pixels += width;
         }
         // 与通用路径的工作量统计一致：RectCoverage + FillSink 对每个像素计入 Pixels 与 RasterPixels
@@ -1619,7 +1845,7 @@ internal sealed partial class RasterContext
         /// </summary>
         public override void Run(int y, int x, int length, float coverage)
         {
-            if (coverage >= 1f && _isSolid && _solid.W >= 1f && _mode == BlendMode.SrcOver && !_clip.HasMaskAt(y))
+            if (coverage > 0f && _isSolid && _mode == BlendMode.SrcOver && !_clip.HasMaskAt(y))
             {
                 var b = _clip.Bounds;
                 if (y < b.Y || y >= b.Bottom) return;
@@ -1630,8 +1856,15 @@ internal sealed partial class RasterContext
                 RasterPixels += n;
                 var dst = _target.GetRow(y - _oy).Slice((start - _ox) * 4, n * 4);
                 bool bgra = _target.Format == PixelFormat.Bgra8888;
-                float r = bgra ? _solid.Z : _solid.X, g = _solid.Y, bl = bgra ? _solid.X : _solid.Z;
-                Kernels.FillPixels(dst, ScalarKernels.ToByte(r), ScalarKernels.ToByte(g), ScalarKernels.ToByte(bl), 255);
+                if (coverage >= 1f && _solid.W >= 1f)
+                {
+                    float r = bgra ? _solid.Z : _solid.X, g = _solid.Y, bl = bgra ? _solid.X : _solid.Z;
+                    Kernels.FillPixels(dst, ScalarKernels.ToByte(r), ScalarKernels.ToByte(g), ScalarKernels.ToByte(bl), 255);
+                }
+                else
+                {
+                    Kernels.SrcOverSolidConst(dst, bgra, _solid, coverage);
+                }
                 _surface.MarkContent(start - _ox, y - _oy, n, 1);
                 return;
             }
@@ -1651,6 +1884,15 @@ internal sealed partial class RasterContext
             while (end > start && coverage[end - 1 - x] == 0) end--;
             if (end <= start) return;
             int n = end - start;
+            if (_isSolid && _mode == BlendMode.SrcOver && !_clip.HasMaskAt(y))
+            {
+                Pixels += n;
+                RasterPixels += n;
+                _surface.MarkContent(start - _ox, y - _oy, n, 1);
+                var dst = _target.GetRow(y - _oy).Slice((start - _ox) * 4, n * 4);
+                Kernels.SrcOverSolidA8(dst, _target.Format == PixelFormat.Bgra8888, _solid, coverage.Slice(start - x, n), lut);
+                return;
+            }
             if (_cov.Length < n) { _cov = new float[n]; _colors = new Vector4[n]; }
             var cov = new Span<float>(_cov, 0, n);
             var src = coverage.Slice(start - x, n);

@@ -14,9 +14,9 @@ namespace MyApp
         {
             var __n0 = new global::AwAUI.UI.Div();
             __n0.Class = "counter";
-            var __c1 = new global::AwAUI.UI.NodeList();
+            var __c1 = new global::AwAUI.UI.NodeList(2);
             var __n2 = new global::AwAUI.UI.Text();
-            var __c3 = new global::AwAUI.UI.NodeList();
+            var __c3 = new global::AwAUI.UI.NodeList(2);
             __c3.Add("计数：");
             __c3.Add(global::AwAUI.UI.Node.From(count.Value));
             __n2.Children = __c3;
@@ -25,7 +25,7 @@ namespace MyApp
             {
                 var __n4 = new Button();
                 __n4.OnClick = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PointerEvent>(ref __hs0, ref __hr0, Reset);
-                var __c5 = new global::AwAUI.UI.NodeList();
+                var __c5 = new global::AwAUI.UI.NodeList(1);
                 __c5.Add("重置");
                 __n4.Children = __c5;
                 __c1.Add(__n4);

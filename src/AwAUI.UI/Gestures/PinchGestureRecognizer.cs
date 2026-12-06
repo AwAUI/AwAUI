@@ -11,18 +11,49 @@ namespace AwAUI.UI;
 /// </summary>
 public sealed class PinchGestureRecognizer : GestureRecognizer
 {
-    sealed class Tracking(float startDistance)
-    {
-        public float StartDistance { get; set; } = startDistance;
-    }
+    readonly record struct Tracking(float StartDistance);
 
-    sealed class Active(float startDistance, float lastScale)
-    {
-        public float StartDistance { get; } = startDistance;
-        public float LastScale { get; set; } = lastScale;
-    }
+    readonly record struct Active(float StartDistance, float LastScale);
 
-    internal union PhaseState(Tracking, Active);
+    [System.Runtime.CompilerServices.Union]
+    readonly struct PhaseState
+    {
+        const byte TagTracking = 1;
+        const byte TagActive = 2;
+
+        readonly float _startDistance;
+        readonly float _lastScale;
+        readonly byte _tag;
+
+        public PhaseState(Tracking t) { _tag = TagTracking; _startDistance = t.StartDistance; _lastScale = 0f; }
+        public PhaseState(Active a) { _tag = TagActive; _startDistance = a.StartDistance; _lastScale = a.LastScale; }
+
+        public static implicit operator PhaseState(Tracking t) => new(t);
+        public static implicit operator PhaseState(Active a) => new(a);
+
+        public bool HasValue => _tag != 0;
+
+        public object? Value => _tag switch
+        {
+            TagTracking => new Tracking(_startDistance),
+            TagActive => new Active(_startDistance, _lastScale),
+            _ => null,
+        };
+
+        public bool TryGetValue(out Tracking value)
+        {
+            if (_tag == TagTracking) { value = new Tracking(_startDistance); return true; }
+            value = default;
+            return false;
+        }
+
+        public bool TryGetValue(out Active value)
+        {
+            if (_tag == TagActive) { value = new Active(_startDistance, _lastScale); return true; }
+            value = default;
+            return false;
+        }
+    }
 
     PhaseState _phase;
 
@@ -48,7 +79,7 @@ public sealed class PinchGestureRecognizer : GestureRecognizer
         switch (e.Type)
         {
             case "pointerdown":
-                if (_phase.Value is not null) return; // 第三根手指：保持当前两指
+                if (_phase.HasValue) return; // 第三根手指：保持当前两指
                 _phase = new Tracking(Distance(e.First.Position, e.Second.Position));
                 State = GestureState.Possible;
                 break;
@@ -64,7 +95,7 @@ public sealed class PinchGestureRecognizer : GestureRecognizer
                         if (t.StartDistance <= 1e-4f)
                         {
                             // 两指从同一点出发：以第一次分开的距离为基准
-                            t.StartDistance = distance;
+                            _phase = new Tracking(distance);
                             return;
                         }
                         float scale = distance / t.StartDistance;
@@ -78,7 +109,7 @@ public sealed class PinchGestureRecognizer : GestureRecognizer
                     {
                         float scale = Distance(e.First.Position, e.Second.Position) / a.StartDistance;
                         float delta = scale - a.LastScale;
-                        a.LastScale = scale;
+                        _phase = new Active(a.StartDistance, scale);
                         State = GestureState.Changed;
                         Dispatch(GesturePhase.Changed, scale, delta, e.Focus, e.Changed.PointerType, e.Timestamp);
                         return;

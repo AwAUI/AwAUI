@@ -62,49 +62,53 @@ internal sealed partial class RasterContext
         FillSink? sink = null;
         var bounds = clip.Bounds;
         var glyphs = run.Glyphs;
+        bool hasColorTables = colorTables.HasOpenTypeColorTables;
         for (int i = 0; i < run.Count; i++)
         {
             if (!GlyphRasterizer.TryPlace(plan, origin, i, out var key, out int ix, out int iy)) continue;
 
-            if (colorTables.TryGetColrLayers(glyphs[i], out var layers))
+            if (hasColorTables)
             {
-                if (!GlyphRasterizer.IsCulled(plan, ix, iy, bounds))
+                if (colorTables.TryGetColrLayers(glyphs[i], out var layers))
                 {
-                    foreach (var layer in layers)
+                    if (!GlyphRasterizer.IsCulled(plan, ix, iy, bounds))
                     {
-                        ColorGlyphTables.ResolveLayerPaint(layer, paint, brush, out var layerPaint, out var layerBrush);
-                        var layerKey = new GlyphKey(key.Face, key.Variation, layer.GlyphId, key.SizeBucket, key.SubpixelX, key.Style, key.BoldBucket);
-                        if (!_glyphCache.TryGet(layerKey, out var layerMask))
+                        foreach (var layer in layers)
                         {
-                            layerMask = _glyphRasterizer.Rasterize(layerKey);
-                            _glyphCache.Add(layerMask);
+                            ColorGlyphTables.ResolveLayerPaint(layer, paint, brush, out var layerPaint, out var layerBrush);
+                            var layerKey = new GlyphKey(key.Face, key.Variation, layer.GlyphId, key.SizeBucket, key.SubpixelX, key.Style, key.BoldBucket);
+                            if (!_glyphCache.TryGet(layerKey, out var layerMask))
+                            {
+                                layerMask = _glyphRasterizer.Rasterize(layerKey);
+                                _glyphCache.Add(layerMask);
+                            }
+                            if (layerMask.TooLarge)
+                            {
+                                DrawSingleGlyphAsPath(run, origin, i, layer.GlyphId, layerPaint, layerBrush, aa);
+                                continue;
+                            }
+                            if (layerMask.IsEmpty) continue;
+                            var layerSink = PrepareSink(layerPaint, layerBrush);
+                            if (layerSink != null) CompositeGlyphMask(layerMask, ix + layerMask.Left, iy + layerMask.Top, bounds, layerSink);
                         }
-                        if (layerMask.TooLarge)
-                        {
-                            DrawSingleGlyphAsPath(run, origin, i, layer.GlyphId, layerPaint, layerBrush, aa);
-                            continue;
-                        }
-                        if (layerMask.IsEmpty) continue;
-                        var layerSink = PrepareSink(layerPaint, layerBrush);
-                        if (layerSink != null) CompositeGlyphMask(layerMask, ix + layerMask.Left, iy + layerMask.Top, bounds, layerSink);
+                        sink = null;
                     }
-                    sink = null;
+                    continue;
                 }
-                continue;
-            }
 
-            if (colorTables.TryGetBitmapGlyph(run.Face, glyphs[i], run.Size, deviceSize, out var bmp, out var relDst) && bmp is not null)
-            {
-                float opacity = paint.IsSolid ? paint.Color.A : 1f;
-                if (opacity > 0f)
+                if (colorTables.TryGetBitmapGlyph(run.Face, glyphs[i], run.Size, deviceSize, out var bmp, out var relDst) && bmp is not null)
                 {
-                    var pos = run.Positions[i];
-                    var dst = new Rect(origin.X + pos.X + relDst.X, origin.Y + pos.Y + relDst.Y, relDst.Width, relDst.Height);
-                    var src = new Rect(0, 0, bmp.Width, bmp.Height);
-                    DrawImage(new DrawImageCmd(-1, src, dst, ImageSampling.Linear, opacity), bmp, aa);
-                    sink = null;
+                    float opacity = paint.IsSolid ? paint.Color.A : 1f;
+                    if (opacity > 0f)
+                    {
+                        var pos = run.Positions[i];
+                        var dst = new Rect(origin.X + pos.X + relDst.X, origin.Y + pos.Y + relDst.Y, relDst.Width, relDst.Height);
+                        var src = new Rect(0, 0, bmp.Width, bmp.Height);
+                        DrawImage(new DrawImageCmd(-1, src, dst, ImageSampling.Linear, opacity), bmp, aa);
+                        sink = null;
+                    }
+                    continue;
                 }
-                continue;
             }
 
             if (!_glyphCache.TryGet(key, out var mask))

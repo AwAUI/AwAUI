@@ -3,7 +3,7 @@
 Welcome to the **AwAUI** developer documentation. AwAUI is a pure C# cross-platform UI engine featuring declarative single-file components (`.awaui`), a standard CSS cascade and layout engine, a built-in software & GPU renderer, and integrated F12 DevTools.
 
 - **Target platforms**: Windows, macOS, Linux, Android, iOS, and WebAssembly (Browser)
-- **Target runtimes**: .NET 8–11 and .NET Framework 4.7.2+ (NativeAOT-ready on desktop and mobile)
+- **Target runtimes**: .NET 10–11 (NativeAOT-ready on desktop and mobile)
 
 ---
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using AwAUI.UI;
 
@@ -67,6 +68,7 @@ public sealed class Binding
     /// <param name="source">The source object.</param>
     /// <param name="target">The target adapter.</param>
     /// <returns>The active expression; dispose it to stop observing.</returns>
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public BindingExpression Attach(object source, IBindingTarget target) => new(this, source, target);
 
     /// <summary>Creates and starts a binding expression for an <see cref="INotifyPropertyChanged"/> target property.</summary>
@@ -74,6 +76,7 @@ public sealed class Binding
     /// <param name="target">The target object.</param>
     /// <param name="targetPath">The target property path.</param>
     /// <returns>The active expression; dispose it to stop observing.</returns>
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public BindingExpression AttachTo(object source, INotifyPropertyChanged target, string targetPath)
         => new(this, source, new PropertyBindingTarget(target, targetPath));
 
@@ -82,6 +85,7 @@ public sealed class Binding
     /// <param name="source">The source object.</param>
     /// <param name="target">The target state.</param>
     /// <returns>The active expression; dispose it to stop observing.</returns>
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public BindingExpression AttachTo<T>(object source, State<T> target)
         => new(this, source, new StateBindingTarget<T>(target));
 }
@@ -165,35 +169,42 @@ public sealed class PropertyBindingTarget : IBindingTarget, IDisposable
 {
     readonly INotifyPropertyChanged _target;
     readonly PropertyPath _path;
+    readonly Func<object?> _getValue;
+    readonly Action<object?> _setValue;
+    readonly Func<Action<object?>, PropertyPathObserver> _createObserver;
     PropertyPathObserver? _observer;
 
     /// <summary>Creates a target for a property path on an object.</summary>
     /// <param name="target">The target object.</param>
     /// <param name="propertyPath">The target property path.</param>
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public PropertyBindingTarget(INotifyPropertyChanged target, string propertyPath)
     {
         _target = target ?? throw new ArgumentNullException(nameof(target));
         _path = PropertyPath.Parse(propertyPath);
+        _getValue = () => _path.TryGetValue(_target, out object? value) ? value : null;
+        _setValue = value =>
+        {
+            if (!_path.TrySetValue(_target, value))
+                throw new InvalidOperationException($"Cannot write target property path \"{_path.Path}\".");
+        };
+        _createObserver = onChanged => new PropertyPathObserver(_target, _path, () => onChanged(GetValue()));
     }
 
     /// <inheritdoc />
     public Type? TargetType => null;
 
     /// <inheritdoc />
-    public object? GetValue() => _path.TryGetValue(_target, out object? value) ? value : null;
+    public object? GetValue() => _getValue();
 
     /// <inheritdoc />
-    public void SetValue(object? value)
-    {
-        if (!_path.TrySetValue(_target, value))
-            throw new InvalidOperationException($"Cannot write target property path \"{_path.Path}\".");
-    }
+    public void SetValue(object? value) => _setValue(value);
 
     /// <inheritdoc />
     public IDisposable? Subscribe(Action<object?> onChanged)
     {
         _observer?.Dispose();
-        _observer = new PropertyPathObserver(_target, _path, () => onChanged(GetValue()));
+        _observer = _createObserver(onChanged);
         return _observer;
     }
 
@@ -223,6 +234,7 @@ public sealed class BindingExpression : IDisposable
     /// <param name="binding">The binding description.</param>
     /// <param name="source">The source object.</param>
     /// <param name="target">The target adapter.</param>
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public BindingExpression(Binding binding, object source, IBindingTarget target)
     {
         Binding = binding ?? throw new ArgumentNullException(nameof(binding));
@@ -253,6 +265,7 @@ public sealed class BindingExpression : IDisposable
     public bool IsUpdating => _isUpdating;
 
     /// <summary>Re-evaluates the source and writes the result to the target.</summary>
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public void UpdateTarget()
     {
         if (_disposed) return;
@@ -281,6 +294,7 @@ public sealed class BindingExpression : IDisposable
     }
 
     /// <summary>Reads the target and, in <see cref="BindingMode.TwoWay"/>, writes it back to the source.</summary>
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public void UpdateSource()
     {
         if (_disposed || Binding.Mode != BindingMode.TwoWay) return;
@@ -304,6 +318,7 @@ public sealed class BindingExpression : IDisposable
         }
     }
 
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     void OnSourceChanged()
     {
         if (_disposed || _isUpdating || _isInitializing) return;
@@ -311,6 +326,7 @@ public sealed class BindingExpression : IDisposable
         UpdateTarget();
     }
 
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     void OnTargetChanged(object? value)
     {
         if (_disposed || _isUpdating || _isInitializing || Binding.Mode != BindingMode.TwoWay) return;
@@ -362,6 +378,7 @@ internal sealed class PropertyPathObserver : IDisposable
     bool _rewiring;
     bool _pending;
 
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public PropertyPathObserver(object root, PropertyPath path, Action onChanged)
     {
         _root = root;
@@ -370,6 +387,7 @@ internal sealed class PropertyPathObserver : IDisposable
         Rewire();
     }
 
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     void Rewire()
     {
         if (_disposed || _rewiring) return;
@@ -410,6 +428,7 @@ internal sealed class PropertyPathObserver : IDisposable
         }
     }
 
+    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     void OnChanged()
     {
         if (_disposed) return;
