@@ -6,7 +6,7 @@ using AwAUI.Text;
 namespace AwAUI.Samples.Browser;
 
 /// <summary>
-/// 浏览器示例头的轻量辅助：为 WASM 提供随附字体集合，并读取页面查询参数（例如 <c>?renderer=webgl</c>）。
+/// 浏览器示例头的轻量辅助：为 WASM 提供随附字体集合，并读取页面查询参数（例如 <c>?renderer=software</c>）。
 /// </summary>
 public static class BrowserSampleSupport
 {

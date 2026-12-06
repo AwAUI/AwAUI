@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk.WebAssembly">
-  <!-- ShadcnGallery 浏览器宿主头（WebAssembly；默认 2D Canvas，URL 加 ?renderer=webgl 启用 WebGL2）。 -->
+  <!-- ShadcnGallery 浏览器宿主头（WebAssembly；默认 WebGL2，URL 加 ?renderer=software 回退 2D Canvas）。 -->
   <PropertyGroup>
     <TargetFramework>net10.0-browser</TargetFramework>
     <OutputType>Exe</OutputType>
