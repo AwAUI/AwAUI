@@ -76,7 +76,11 @@ internal static class LayerIsolation
 
         void Mark()
         {
-            if (open.Count > 0) needs[open.Peek()] = true;
+            if (open.Count > 0)
+            {
+                int idx = open.Peek();
+                if (idx >= 0) needs[idx] = true;
+            }
             else topLevel = true;
         }
 
@@ -91,6 +95,14 @@ internal static class LayerIsolation
                     if (ReadsDestination(c.BlendMode)) Mark();
                     open.Push(needs.Count);
                     needs.Add(false);
+                    continue;
+                }
+                case DrawOp.PushPerspectiveLayer:
+                {
+                    var c = reader.Read<PushPerspectiveLayerCmd>();
+                    if (ReadsDestination(c.BlendMode)) Mark();
+                    // 透视图层本身总是离屏隔离，不参与 PushLayer 的 needs 索引，压入哨兵 -1 与 PopLayer 配对
+                    open.Push(-1);
                     continue;
                 }
                 case DrawOp.PopLayer:

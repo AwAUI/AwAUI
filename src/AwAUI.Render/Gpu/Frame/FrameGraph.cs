@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
 
 namespace AwAUI.Render.Gpu.Frame;
@@ -16,6 +17,7 @@ internal sealed class FrameGraph
     int[] _nextInstance = new int[1024];
     GpuQuadInstance[] _reorderedInstances = Array.Empty<GpuQuadInstance>();
     bool _needsReorder;
+    GpuPerspectiveQuadInstance[] _perspectiveInstances = new GpuPerspectiveQuadInstance[64];
     GpuClipShape[] _clips = new GpuClipShape[16];
 
     // 帧内目标与操作对象池（按帧游标复用，Reset 时清空全部引用避免滞留纹理 / 图集页）
@@ -29,6 +31,8 @@ internal sealed class FrameGraph
     int _renderLayerOpUsed;
     readonly List<CopyToLayerFrameOp> _copyToLayerOpPool = new();
     int _copyToLayerOpUsed;
+    readonly List<ExternalSurfaceRef> _externalRefPool = new();
+    int _externalRefPoolUsed;
 
     public FrameGraph()
     {
@@ -40,6 +44,10 @@ internal sealed class FrameGraph
     public int InstanceCount { get; private set; }
 
     public ReadOnlySpan<GpuQuadInstance> Instances => new(_instances, 0, InstanceCount);
+
+    public int PerspectiveInstanceCount { get; private set; }
+
+    public ReadOnlySpan<GpuPerspectiveQuadInstance> PerspectiveInstances => new(_perspectiveInstances, 0, PerspectiveInstanceCount);
 
     public int ClipShapeCount { get; private set; }
 
@@ -53,16 +61,59 @@ internal sealed class FrameGraph
         return ClipShapeCount++;
     }
 
+    public int AddPerspective(in GpuPerspectiveQuadInstance instance)
+    {
+        if (PerspectiveInstanceCount == _perspectiveInstances.Length)
+            Array.Resize(ref _perspectiveInstances, _perspectiveInstances.Length * 2);
+        int index = PerspectiveInstanceCount++;
+        _perspectiveInstances[index] = instance;
+        return index;
+    }
+
     /// <summary>本帧所有图层目标（诊断用）。</summary>
     public List<FrameTarget> Layers { get; } = new();
+
+    /// <summary>本帧引用的零拷贝外部 GPU 表面（编码前 Acquire、编码后 Release、提交后 NotifyConsumed）。</summary>
+    public List<ExternalSurfaceRef> ExternalSurfaces { get; } = new();
+
+    /// <summary>本帧经软件兜底位图路径绘制的外部 GPU 表面帧（提交后 NotifyConsumed）。</summary>
+    public List<GpuSurfaceFrame> FallbackConsumedFrames { get; } = new();
+
+    public ExternalSurfaceRef RegisterExternalSurface(GpuTexture texture, in ExternalGpuFrameSync sync, GpuSurfaceFrame frame)
+    {
+        for (int i = 0; i < ExternalSurfaces.Count; i++)
+        {
+            var existing = ExternalSurfaces[i];
+            if (ReferenceEquals(existing.Texture, texture) && ReferenceEquals(existing.Frame, frame))
+                return existing;
+        }
+        ExternalSurfaceRef entry;
+        if (_externalRefPoolUsed < _externalRefPool.Count)
+        {
+            entry = _externalRefPool[_externalRefPoolUsed++];
+            entry.Reset(texture, in sync, frame);
+        }
+        else
+        {
+            entry = new ExternalSurfaceRef();
+            entry.Reset(texture, in sync, frame);
+            _externalRefPool.Add(entry);
+            _externalRefPoolUsed++;
+        }
+        ExternalSurfaces.Add(entry);
+        return entry;
+    }
 
     public void Reset(PixelRect mainRect)
     {
         InstanceCount = 0;
+        PerspectiveInstanceCount = 0;
         ClipShapeCount = 0;
         _needsReorder = false;
         Main.Reset(mainRect, null);
         Layers.Clear();
+        ExternalSurfaces.Clear();
+        FallbackConsumedFrames.Clear();
         for (int i = 0; i < _targetPoolUsed; i++) _targetPool[i].ClearReferences();
         _targetPoolUsed = 0;
         for (int i = 0; i < _drawOpUsed; i++) _drawOpPool[i].ClearReferences();
@@ -72,6 +123,8 @@ internal sealed class FrameGraph
         _renderLayerOpUsed = 0;
         for (int i = 0; i < _copyToLayerOpUsed; i++) _copyToLayerOpPool[i].ClearReferences();
         _copyToLayerOpUsed = 0;
+        for (int i = 0; i < _externalRefPoolUsed; i++) _externalRefPool[i].ClearReferences();
+        _externalRefPoolUsed = 0;
     }
 
     public FrameTarget RentTarget(PixelRect rect, GpuTexture? texture = null)
@@ -207,7 +260,7 @@ internal sealed class FrameGraph
         var ops = target.Ops;
         for (int i = 0; i < ops.Count; i++)
         {
-            if (ops[i] is not DrawFrameOp draw) continue;
+            if (ops[i] is not DrawFrameOp draw || draw.Pipeline == GpuPipelineKind.PerspectiveQuad) continue;
             int start = cursor;
             int idx = draw.First;
             int count = draw.Count;
@@ -286,8 +339,33 @@ internal union CoverageSource(Atlas.AtlasPage, FrameTarget)
         a.Value is null || b.Value is null || ReferenceEquals(a.Value, b.Value);
 }
 
-/// <summary>槽位 1 的纹理来源：<see cref="Atlas.GradientLuts.LutPage"/>、<see cref="Atlas.ImageTextures.Entry"/> 或 <see cref="FrameTarget"/>；<c>default</c> 表示未绑定。</summary>
-internal union LutSource(Atlas.GradientLuts.LutPage, Atlas.ImageTextures.Entry, FrameTarget)
+/// <summary>一帧中登记的外部零拷贝 GPU 纹理及其跨 API 同步信息。</summary>
+internal sealed class ExternalSurfaceRef
+{
+    public GpuTexture Texture = null!;
+    public ExternalGpuFrameSync Sync;
+    public GpuSurfaceFrame Frame = null!;
+    public bool Acquired;
+
+    public void Reset(GpuTexture texture, in ExternalGpuFrameSync sync, GpuSurfaceFrame frame)
+    {
+        Texture = texture;
+        Sync = sync;
+        Frame = frame;
+        Acquired = false;
+    }
+
+    public void ClearReferences()
+    {
+        Texture = null!;
+        Sync = default;
+        Frame = null!;
+        Acquired = false;
+    }
+}
+
+/// <summary>槽位 1 的纹理来源：<see cref="Atlas.GradientLuts.LutPage"/>、<see cref="Atlas.ImageTextures.Entry"/>、<see cref="FrameTarget"/> 或 <see cref="ExternalSurfaceRef"/>；<c>default</c> 表示未绑定。</summary>
+internal union LutSource(Atlas.GradientLuts.LutPage, Atlas.ImageTextures.Entry, FrameTarget, ExternalSurfaceRef)
 {
     public bool IsEmpty => Value is null;
 
@@ -296,11 +374,17 @@ internal union LutSource(Atlas.GradientLuts.LutPage, Atlas.ImageTextures.Entry, 
         Atlas.GradientLuts.LutPage l => l.Texture,
         Atlas.ImageTextures.Entry i => i.Texture,
         FrameTarget t => t.Texture,
+        ExternalSurfaceRef e => e.Texture,
         null => null,
     };
 
-    public static bool Compatible(LutSource a, LutSource b) =>
-        a.Value is null || b.Value is null || ReferenceEquals(a.Value, b.Value);
+    public static bool Compatible(LutSource a, LutSource b)
+    {
+        // 外部纹理批次不与普通实例合批，以免 AcquireExternalSync 超时跳过外部纹理时误伤同批其他实例
+        if (a.Value is ExternalSurfaceRef || b.Value is ExternalSurfaceRef)
+            return ReferenceEquals(a.Value, b.Value);
+        return a.Value is null || b.Value is null || ReferenceEquals(a.Value, b.Value);
+    }
 }
 
 /// <summary>帧内的一个操作（C# 15 封闭继承层次）。</summary>

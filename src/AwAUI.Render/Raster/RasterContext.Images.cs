@@ -1,6 +1,7 @@
 using System;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Commands;
+using AwAUI.Graphics.Interop;
 
 namespace AwAUI.Render.Raster;
 
@@ -83,6 +84,18 @@ internal sealed partial class RasterContext
         _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, new ImageShader(plan, image, level, c.Opacity), BlendMode.SrcOver);
         if (scaleTranslate) RectCoverage(dev, area, _fillSink);
         else FillPath(RectPath(c.Dst), aa, _fillSink);
+    }
+
+    void DrawGpuSurface(in DrawGpuSurfaceCmd c, GpuSurface surface, bool aa)
+    {
+        var frame = surface.AcquireLatestFrame();
+        if (frame is null) return;
+        var fallback = frame.SoftwareFallback;
+        if (fallback is null || fallback.IsDisposed || fallback.Width <= 0 || fallback.Height <= 0)
+            return;
+        var imgCmd = new DrawImageCmd(-1, new Rect(0, 0, fallback.Width, fallback.Height), c.Dst, c.Sampling, c.Opacity);
+        DrawImage(imgCmd, fallback, aa);
+        frame.NotifyConsumed();
     }
 
     /// <summary>

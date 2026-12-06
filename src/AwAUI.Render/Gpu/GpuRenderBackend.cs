@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
+using System.Threading;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Gpu.Atlas;
 using AwAUI.Render.Gpu.Frame;
 using AwAUI.Render.Raster;
@@ -39,6 +41,9 @@ public sealed class GpuRenderBackend : RenderBackend
     readonly FrameGraph _graph = new();
     readonly FrameRecorder _recorder;
     readonly FrameEncoder _encoder;
+    readonly List<GpuSurfaceFrame> _pendingConsumedFrames = new();
+    BackendGpuInteropFeature? _interopFeature;
+    int _deviceGeneration;
     long _frame;
     long _retainedLayerHits;
     long _retainedLayerMisses;
@@ -58,9 +63,33 @@ public sealed class GpuRenderBackend : RenderBackend
         _luts = new GradientLuts(device);
         _pool = new TexturePool(device);
         _images = new ImageTextures(device);
-        _recorder = new FrameRecorder(_atlas, _luts, _glyphs, _paths, ReportDegradation, device.Capabilities) { Images = _images };
-        _encoder = new FrameEncoder(device, _pool);
+        _recorder = new FrameRecorder(_atlas, _luts, _glyphs, _paths, ReportDegradation, device.Capabilities)
+        {
+            Images = _images,
+            Backend = this,
+        };
+        _encoder = new FrameEncoder(device, _pool, ReportDegradation);
         device.DeviceLost += InvalidateDeviceResources;
+    }
+
+    internal bool IsDisposed => _disposed;
+    internal int DeviceGeneration => Volatile.Read(ref _deviceGeneration);
+    internal bool IsCurrentGeneration(int generation) => !_disposed && Volatile.Read(ref _deviceGeneration) == generation;
+
+    public override T? GetFeature<T>() where T : class
+    {
+        if (typeof(T) == typeof(GpuInteropFeature))
+        {
+            if (_disposed) return null;
+            if (_interopFeature is not null) return _interopFeature as T;
+            if (_device.GetInteropInfo() is { } info)
+            {
+                _interopFeature = new BackendGpuInteropFeature(this, info);
+                return _interopFeature as T;
+            }
+            return null;
+        }
+        return base.GetFeature<T>();
     }
 
     public override string Name => "GPU (" + _device.Api + ")";
@@ -94,6 +123,9 @@ public sealed class GpuRenderBackend : RenderBackend
     /// <summary>丢弃全部设备资源；图集条目、查找表与离屏纹理在下一帧按需重建。</summary>
     public override void InvalidateDeviceResources()
     {
+        Interlocked.Increment(ref _deviceGeneration);
+        _interopFeature?.NotifyContextLost();
+        _pendingConsumedFrames.Clear();
         _atlas.Clear();
         _luts.Clear();
         _paths.Clear();
@@ -117,11 +149,29 @@ public sealed class GpuRenderBackend : RenderBackend
         RetainedLayerMisses = _retainedLayerMisses,
     };
 
+    internal void NotifyPendingConsumedFrames()
+    {
+        if (_pendingConsumedFrames.Count == 0) return;
+        for (int i = 0; i < _pendingConsumedFrames.Count; i++)
+            _pendingConsumedFrames[i].NotifyConsumed();
+        _pendingConsumedFrames.Clear();
+    }
+
+    internal void ClearPendingConsumedFrames() => _pendingConsumedFrames.Clear();
+
+    void CollectConsumedFrames()
+    {
+        var consumed = _encoder.ConsumedFrames;
+        for (int i = 0; i < consumed.Count; i++)
+            _pendingConsumedFrames.Add(consumed[i]);
+    }
+
     /// <summary>录制并编码一帧到 <paramref name="texture"/>。<paramref name="area"/> 小于整个目标时只重画该区域（目标原有内容保留）。</summary>
     internal GpuFrameStats RenderFrame(GpuCommandList commands, DisplayList list, GpuTexture texture, double scale, PixelRect area, Color clear)
     {
         ThrowIfDisposed();
         if (list is null) throw new ArgumentNullException(nameof(list));
+        _pendingConsumedFrames.Clear();
         _frame++;
         long startTicks = Stopwatch.GetTimestamp();
         _atlas.BeginFrame(_frame);
@@ -136,11 +186,13 @@ public sealed class GpuRenderBackend : RenderBackend
             _recorder.Record(list, _graph, full, area, scale, _frame, partial ? clear : null, targetOpaque: !partial && clear.A >= 1f);
             record = ElapsedSince(startTicks);
             _encoder.Encode(commands, _graph, texture, partial ? GpuLoadAction.Load : GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images);
+            CollectConsumedFrames();
         }
         catch
         {
             // 编码中途失败（例如显存不足时创建图层纹理）：图集与查找表的脏区已经录进了调用方将要丢弃的命令列表，
             // CPU 端却认为它们已在 GPU 上。丢弃这些缓存的设备内容，下一帧重新光栅化并上传（字形掩码保留 CPU 字节，随页代数失效后重传）。
+            _pendingConsumedFrames.Clear();
             _atlas.Clear();
             _luts.Clear();
             _paths.Clear();
@@ -156,7 +208,7 @@ public sealed class GpuRenderBackend : RenderBackend
         {
             RecordTime = record,
             EncodeTime = total - record,
-            Instances = _graph.InstanceCount,
+            Instances = _graph.InstanceCount + _graph.PerspectiveInstanceCount,
             Layers = _graph.Layers.Count,
             DrawCalls = _encoder.DrawCalls,
             RenderPasses = _encoder.RenderPasses,
@@ -176,6 +228,7 @@ public sealed class GpuRenderBackend : RenderBackend
         if (NeedsSceneFallback(frame.Root, 1.0, frame.Scale, _device.Capabilities.MaxTextureSize, false))
             return RenderFrame(commands, frame.Flatten(), texture, frame.Scale, area, clear);
 
+        _pendingConsumedFrames.Clear();
         _frame++;
         long startTicks = Stopwatch.GetTimestamp();
         _atlas.BeginFrame(_frame);
@@ -203,6 +256,7 @@ public sealed class GpuRenderBackend : RenderBackend
             var record = ElapsedSince(startTicks);
 
             _encoder.Encode(commands, _graph, texture, partial ? GpuLoadAction.Load : GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images);
+            CollectConsumedFrames();
             drawCalls += _encoder.DrawCalls;
             renderPasses += _encoder.RenderPasses;
             dstCopies += _encoder.DstCopies;
@@ -231,6 +285,7 @@ public sealed class GpuRenderBackend : RenderBackend
         }
         catch
         {
+            _pendingConsumedFrames.Clear();
             _atlas.Clear();
             _luts.Clear();
             _paths.Clear();
@@ -282,6 +337,7 @@ public sealed class GpuRenderBackend : RenderBackend
                     var layerFull = new PixelRect(0, 0, pw, ph);
                     _recorder.Record(translated, _graph, layerFull, layerFull, deviceScale, _frame, null);
                     _encoder.Encode(commands, _graph, layerTex, GpuLoadAction.Clear, Color.Transparent, _atlas, _luts, _frame, _images);
+                    CollectConsumedFrames();
                     pathMasks += _recorder.PathMasksRasterized;
                     glyphs += _recorder.GlyphsRasterized;
                     uploadBytes += _encoder.UploadBytes;

@@ -2,6 +2,7 @@ using System;
 using System.Numerics;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Commands;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Gpu.Atlas;
 using AwAUI.Render.Raster;
 using AwAUI.Render.Rhi;
@@ -14,9 +15,13 @@ namespace AwAUI.Render.Gpu.Frame;
 internal sealed partial class FrameRecorder
 {
     ImageTextures? _images;
+    GpuRenderBackend? _backend;
 
     /// <summary>后端在构造后设置（测试可以不设置：没有纹理缓存时 DrawImage 被跳过并上报）。</summary>
     public ImageTextures? Images { get => _images; set => _images = value; }
+
+    /// <summary>所属 GPU 后端（用于校验外部导入纹理归属；未设置时不校验归属）。</summary>
+    public GpuRenderBackend? Backend { get => _backend; set => _backend = value; }
 
     bool LevelFits(PixelRect crop, int level)
     {
@@ -108,6 +113,88 @@ internal sealed partial class FrameRecorder
         else if (PathMask(path!, null, ctm, area, aa, out var slot))
         {
             EmitMask(q, slot, area.X, area.Y, area, texture, BlendMode.SrcOver);
+        }
+    }
+
+    void DrawGpuSurface(in DrawGpuSurfaceCmd c, GpuSurface surface, bool aa)
+    {
+        var clip = _state.Clip;
+        if (clip.IsEmpty) return;
+        if (!c.Dst.IsFinite || c.Dst.IsEmpty || !(c.Opacity > 0f)) return;
+
+        var frame = surface.AcquireLatestFrame();
+        if (frame is null) return;
+
+        if (frame.Texture is GpuImportedTexture imported && imported.IsValid
+            && (_backend is null || ReferenceEquals(imported.Backend, _backend)))
+        {
+            var tex = imported.Texture;
+            int w = tex.Width, h = tex.Height;
+            if (w <= 0 || h <= 0) return;
+
+            var ctm = _state.Ctm;
+            if (!Matrix3x2.Invert(ctm, out var inverse)) return;
+
+            float kx = w / c.Dst.Width;
+            float ky = h / c.Dst.Height;
+            // TopLeftOrigin == false（如 OpenGL FBO）时自动翻转 V 轴
+            var localToTexel = imported.TopLeftOrigin
+                ? new Matrix3x2(kx, 0f, 0f, ky, -c.Dst.X * kx, -c.Dst.Y * ky)
+                : new Matrix3x2(kx, 0f, 0f, -ky, -c.Dst.X * kx, h + c.Dst.Y * ky);
+            var m = inverse * localToTexel;
+            if (!float.IsFinite(m.M11) || !float.IsFinite(m.M12) || !float.IsFinite(m.M21) ||
+                !float.IsFinite(m.M22) || !float.IsFinite(m.M31) || !float.IsFinite(m.M32))
+                return;
+
+            bool scaleTranslate = ctm.IsScaleTranslate();
+            Rect dev = default;
+            PixelRect area;
+            VectorPath? path = null;
+            if (scaleTranslate)
+            {
+                dev = c.Dst.TransformBounds(ctm);
+                if (!aa) dev = Rect.FromLTRB(MathF.Round(dev.Left), MathF.Round(dev.Top), MathF.Round(dev.Right), MathF.Round(dev.Bottom));
+                area = PixelRect.RoundOut(dev).Intersect(clip.Bounds);
+            }
+            else
+            {
+                path = VectorPath.FromRect(c.Dst);
+                area = PixelRect.RoundOut(path.Bounds.TransformBounds(ctm)).Intersect(clip.Bounds);
+            }
+            if (area.IsEmpty) return;
+
+            var extRef = _graph.RegisterExternalSurface(tex, frame.Sync, frame);
+            float opacity = Math.Clamp(c.Opacity, 0f, 1f);
+            uint samplingBit = (c.Sampling == ImageSampling.Nearest ? 0u : 1u) << QuadPaint.SpreadShift;
+            uint unpremulBit = imported.IsPremultiplied ? 0u : QuadPaint.Unpremultiplied;
+            var q = new GpuQuadInstance
+            {
+                Paint0 = new Vector4(m.M11, m.M21, m.M31, 0f),
+                Paint1 = new Vector4(m.M12, m.M22, m.M32, opacity),
+                Extra = new Vector4(0f, 0f, w - 1, h - 1),
+            };
+            q.Kinds.Paint = QuadPaint.Image | samplingBit | unpremulBit;
+
+            if (scaleTranslate)
+            {
+                q.Bounds = Box(area);
+                q.Shape = Box(dev);
+                q.Kinds.Shape = QuadShape.Rect;
+                Emit(ref q, default, extRef, BlendMode.SrcOver, clip);
+            }
+            else if (PathMask(path!, null, ctm, area, aa, out var slot))
+            {
+                EmitMask(q, slot, area.X, area.Y, area, extRef, BlendMode.SrcOver);
+            }
+            return;
+        }
+
+        // 无有效零拷贝 GPU 纹理但提供软件兜底位图：走现有位图上传路径并在提交后通知消费
+        if (frame.SoftwareFallback is { IsDisposed: false, Width: > 0, Height: > 0 } fallback)
+        {
+            var imgCmd = new DrawImageCmd(-1, new Rect(0, 0, fallback.Width, fallback.Height), c.Dst, c.Sampling, c.Opacity);
+            DrawImage(imgCmd, fallback, aa);
+            _graph.FallbackConsumedFrames.Add(frame);
         }
     }
 }
