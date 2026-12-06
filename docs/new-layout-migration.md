@@ -1,6 +1,6 @@
 # 迁移说明：行内格式化与表格布局
 
-本文说明开启两个布局开关之后界面会有哪些变化、如何保持旧的写法，以及如何以开启模式运行测试。两个开关目前**默认关闭**，计划在组件库审查完成后默认开启（旧行为保留一个版本周期）。设计与实施记录见 `design/27-inline-formatting-and-tables.md`。
+本文说明开启两个布局开关之后界面会有哪些变化、如何保持旧的写法，以及如何按不同布局模式运行测试。两个开关现已**默认开启**（旧行为仍可通过 `AWAUI_NEW_LAYOUT=0` 或显式将属性设为 `false` 回退，用于排查与对比测试）。
 
 | 开关 | 宿主 | 管线 |
 |---|---|---|
@@ -89,15 +89,20 @@ pipeline.AddStyleSheet("div, section, p { display: block }");   // 或者加入 
 
 组件库（Controls、Shadcn、DataGrid、DevTools 面板）都已经用 flex / grid 与显式 `display` 写成，开启后无需修改（Shadcn `Table` 见上）。
 
-## 3. 以开启模式运行测试
+## 3. 兼容回退与测试
 
-环境变量 `AWAUI_NEW_LAYOUT=1` 让新建的 `RenderPipeline` 默认开启两个开关（显式设置的 `true / false` 仍然生效）：
+两个开关现在默认开启。若需排查差异或对比旧行为，可通过环境变量 `AWAUI_NEW_LAYOUT=0`（或 `false`）让新建的 `RenderPipeline` 默认关闭两个开关（单个实例上显式设置的 `true / false` 仍然生效）：
 
 ```sh
-AWAUI_NEW_LAYOUT=1 dotnet test tests/AwAUI.UI.UnitTests -f net10.0
-AWAUI_NEW_LAYOUT=1 dotnet test tests/AwAUI.Controls.UnitTests -f net10.0
+# 默认（新布局开启）
+dotnet test tests/AwAUI.UI.UnitTests -f net10.0
+dotnet test tests/AwAUI.Controls.UnitTests -f net10.0
+
+# 兼容回退（旧布局模式）
+AWAUI_NEW_LAYOUT=0 dotnet test tests/AwAUI.UI.UnitTests -f net10.0
+AWAUI_NEW_LAYOUT=0 dotnet test tests/AwAUI.Controls.UnitTests -f net10.0
 ```
 
-CI 在默认（关闭）模式之外另跑一遍开启模式。黄金图：开启模式下先找 `Golden/new-layout/名称.png`，没有就与关闭模式共用 `Golden/名称.png`；以 `AWAUI_NEW_LAYOUT=1 AWAUI_UPDATE_GOLDEN=1` 更新时，结果与关闭模式的图相同就不保存变体（并删除过时的变体），不会覆盖关闭模式的图。只验证某一种模式的用例在测试工具里显式传入开关（`PipelineHarness(..., inlineFormatting: true, tableLayout: true)`、`UIHarness(..., newLayout: true)`）。
+CI 在默认（开启）模式之外另跑一遍 `AWAUI_NEW_LAYOUT=0` 兼容模式。黄金图：开启模式下先找 `Golden/new-layout/名称.png`，没有就与关闭模式共用 `Golden/名称.png`；以 `AWAUI_UPDATE_GOLDEN=1` 更新时，结果与关闭模式的图相同就不保存变体（并删除过时的变体），不会覆盖关闭模式的图（如需更新关闭模式的基准图，使用 `AWAUI_NEW_LAYOUT=0 AWAUI_UPDATE_GOLDEN=1`）。只验证某一种模式的用例在测试工具里显式传入开关（`PipelineHarness(..., inlineFormatting: true, tableLayout: true)`、`UIHarness(..., newLayout: true)`）。
 
 开销对比：`AWAUI_LAYOUT_PERF=1 AWAUI_LAYOUT_PERF_OUT=结果文件 dotnet test tests/AwAUI.Controls.UnitTests -f net10.0 --filter Frame_cost_in_both_layout_modes` 输出两种模式下画廊的悬停帧、整树重排与全量重算样式的耗时与分配。

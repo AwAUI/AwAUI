@@ -28,7 +28,7 @@ sealed class UIHarness
     TimeSpan _time;
 
     /// <param name="newLayout">
-    /// 行内格式化与表格布局两个开关（design/27）：null 取管线默认值（关闭；环境变量 <c>AWAUI_NEW_LAYOUT=1</c> 时开启），true / false 显式指定。
+    /// 行内格式化与表格布局两个开关：null 取管线默认值（默认开启；环境变量 <c>AWAUI_NEW_LAYOUT=0</c> 时关闭），true / false 显式指定。
     /// </param>
     /// <param name="beforeMount">挂载之前对根的额外配置（例如加入主题样式表并设置根上的主题属性）。</param>
     public UIHarness(Func<Node> render, string? css = null, float width = 800, float height = 600, float scale = 1, TextEngine? text = null,

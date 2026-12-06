@@ -31,19 +31,15 @@ jobs:
       - name: vscode-awaui grammar & extension syntax test
         if: runner.os == 'Linux'
         run: node tooling/vscode-awaui/test/grammar.test.mjs
-      # 新布局预览（design/27：行内格式化 + 表格布局两个开关默认开启）：组件库、DataGrid、DevTools、标记、Tailwind 与 UI 管线的测试
-      # 以开启模式再跑一遍（关键画廊另有显式两种模式的用例，已在上一步覆盖）。UI 管线中两条已知的算法问题
-      # （NewLayoutKnownIssuesTests 中的 Skip 复现）在开启模式下排除，修复后去掉过滤。只在 Linux 上跑，控制总时长。
-      - name: Tests with the new layout enabled (AWAUI_NEW_LAYOUT=1)
+      # 兼容回退回归（AWAUI_NEW_LAYOUT=0）：新布局现已默认开启，额外以关闭模式验证核心测试套件的回退路径。只在 Linux 上跑，控制总时长。
+      - name: Tests with legacy layout fallback (AWAUI_NEW_LAYOUT=0)
         if: runner.os == 'Linux'
         env:
-          AWAUI_NEW_LAYOUT: "1"
+          AWAUI_NEW_LAYOUT: "0"
         run: |
-          for p in AwAUI.Controls.UnitTests AwAUI.Controls.DataGrid.UnitTests AwAUI.DevTools.Tests AwAUI.Markup.UnitTests AwAUI.Markup.IntegrationTests AwAUI.Tailwind.UnitTests; do
+          for p in AwAUI.Controls.UnitTests AwAUI.Controls.DataGrid.UnitTests AwAUI.DevTools.Tests AwAUI.Markup.UnitTests AwAUI.Markup.IntegrationTests AwAUI.Tailwind.UnitTests AwAUI.UI.UnitTests; do
             dotnet test tests/$p/$p.csproj -c Release --no-build -f net10.0 || exit 1
           done
-          dotnet test tests/AwAUI.UI.UnitTests/AwAUI.UI.UnitTests.csproj -c Release --no-build -f net10.0 \
-            --filter "FullyQualifiedName!=AwAUI.UI.UnitTests.TextSelectionTests.User_select_none_is_not_selected_or_copied&FullyQualifiedName!=AwAUI.UI.UnitTests.M1ReviewTests.Removed_subtrees_release_layout_nodes_hit_entries_and_hover"
       # X11 后端冒烟：窗口生命周期、MIT-SHM / XPutImage 呈现与像素读回、XTest 输入、
       # 剪贴板、所有者 / 模态窗口、托盘，以及 GLES 呈现（完整冒烟无条件运行 GlesPresentation）。
       # 因此这里装上与 gles-smoke 作业相同的 Mesa / EGL 包，并强制 llvmpipe 软件渲染。

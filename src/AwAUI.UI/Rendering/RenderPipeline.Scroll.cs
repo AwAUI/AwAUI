@@ -758,10 +758,10 @@ public sealed partial class RenderPipeline
     bool IsVisuallyEmptySubtree(Element e, ref int budget)
     {
         if (e.IsTextNode || --budget < 0) return false;
-        if (e.Render is not { HasBox: true, Kind: BoxKind.Container, Paragraph: null, Flow: null, HasEffects: false, Style: { } s }) return false;
+        if (e.Render is not { HasBox: true, Kind: BoxKind.Container, Paragraph: null, HasEffects: false, Style: { } s } b) return false;
+        if (b.Flow is { HasInlineContent: true }) return false;
         if (s.Opacity < 1f || s.MixBlendMode != CssBlendMode.Normal) return false;
-        if (s.Display is CssDisplay.Table or CssDisplay.InlineTable or CssDisplay.TableCell or CssDisplay.TableRow or CssDisplay.TableRowGroup
-            or CssDisplay.TableHeaderGroup or CssDisplay.TableFooterGroup or CssDisplay.TableColumn or CssDisplay.TableColumnGroup) return false;
+        if (IsTablePartDisplay(s.Display)) return false;
         if (!s.ResolveColor(s.BackgroundColor).IsTransparent) return false;
         if (!s.BackgroundImage.IsNone || !s.BoxShadow.IsNone) return false;
         if (BoxPainter.HasBorderImage(s) || !BoxPainter.GetBorderWidths(s, _scale).IsZero) return false;

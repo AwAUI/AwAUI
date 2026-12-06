@@ -123,8 +123,8 @@ public sealed partial class RenderPipeline : FramePipeline
         _includeDefaultStyleSheet = includeDefaultStyleSheet;
         _observer = new PipelineObserver(this);
         _hitTester = new GeneratedAwareHitTester(this);
-        // 预览新布局（design/27 §7 决策点 1，默认化之前的验证手段）：环境变量 AWAUI_NEW_LAYOUT=1 时两个开关默认开启，
-        // 整个测试套件与宿主（AwAppBuilder / UIHost）都以开启模式运行；之后显式赋值仍可覆盖
+        // 新布局（行内格式化上下文 + 表格布局）默认开启；环境变量 AWAUI_NEW_LAYOUT=0 可回退到旧行为，
+        // 单个管线实例仍可通过属性显式覆盖
         if (NewLayoutFromEnvironment)
         {
             TableLayoutEnabled = true;
@@ -135,10 +135,14 @@ public sealed partial class RenderPipeline : FramePipeline
     readonly bool _includeDefaultStyleSheet;
 
     /// <summary>
-    /// 环境变量 <c>AWAUI_NEW_LAYOUT=1</c>：新建的管线默认开启 <see cref="InlineFormattingEnabled"/> 与 <see cref="TableLayoutEnabled"/>
-    /// （进程启动时读取一次）。只用于在默认化之前以开启模式运行测试套件与示例。
+    /// 新布局（<see cref="InlineFormattingEnabled"/> 与 <see cref="TableLayoutEnabled"/>）的进程级默认值（进程启动时读取一次）：
+    /// 默认开启（<c>true</c>）；设置环境变量 <c>AWAUI_NEW_LAYOUT=0</c>（或 <c>false</c>）时关闭，用于排查与对比测试。
     /// </summary>
-    internal static readonly bool NewLayoutFromEnvironment = Environment.GetEnvironmentVariable("AWAUI_NEW_LAYOUT") == "1";
+    internal static readonly bool NewLayoutFromEnvironment = ParseNewLayoutDefault(Environment.GetEnvironmentVariable("AWAUI_NEW_LAYOUT"));
+
+    internal static bool ParseNewLayoutDefault(string? value) =>
+        !string.Equals(value, "0", StringComparison.Ordinal)
+        && !string.Equals(value, "false", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>文本引擎。</summary>
     public TextEngine TextEngine { get; }

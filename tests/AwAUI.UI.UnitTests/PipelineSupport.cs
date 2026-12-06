@@ -35,8 +35,8 @@ sealed class PipelineHarness
     /// 只有显式测试全局样式表的测试才传 <c>true</c>。
     /// </param>
     /// <param name="inlineFormatting">
-    /// 开启行内格式化上下文（<see cref="RenderPipeline.InlineFormattingEnabled"/>，design/27）。null 取管线的默认值（关闭；环境变量
-    /// <c>AWAUI_NEW_LAYOUT=1</c> 时与表格布局一起开启），显式的 true / false 总是生效。
+    /// 开启行内格式化上下文（<see cref="RenderPipeline.InlineFormattingEnabled"/>）。null 取管线的默认值（默认开启；环境变量
+    /// <c>AWAUI_NEW_LAYOUT=0</c> 时与表格布局一起关闭），显式的 true / false 总是生效。
     /// </param>
     /// <param name="tableLayout">表格布局（<see cref="RenderPipeline.TableLayoutEnabled"/>）：null 取管线的默认值（同上），显式的 true / false 总是生效。</param>
     public PipelineHarness(Node node, string? css = null, float width = 400, float height = 300, float scale = 1, bool defaultSheet = true, bool deferMount = false, TextEngine? engine = null,
@@ -122,7 +122,7 @@ static class Paragraphs
 }
 
 /// <summary>
-/// 黄金图的两种布局模式（design/27）：以 <c>AWAUI_NEW_LAYOUT=1</c> 运行时（两个开关默认开启）先找 <c>Golden/new-layout/名称.png</c>，
+/// 黄金图的两种布局模式：默认开启新布局（未设 <c>AWAUI_NEW_LAYOUT=0</c>）时先找 <c>Golden/new-layout/名称.png</c>，
 /// 没有就与关闭模式共用 <c>Golden/名称.png</c>；更新（<c>AWAUI_UPDATE_GOLDEN=1</c>）时与关闭模式的图在容差内相同就不保存变体（并删掉过时的变体），
 /// 不会覆盖关闭模式的图。
 /// </summary>

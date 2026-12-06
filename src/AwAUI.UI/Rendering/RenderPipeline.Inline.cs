@@ -81,6 +81,9 @@ internal sealed class InlineFlow
     /// <summary>盒树子节点：匿名段落与块级盒（含块中行内拆出的块级后代），按树序。</summary>
     public IReadOnlyList<Element> Boxes => OwnBoxes ?? Container.Children;
 
+    /// <summary>容器是否有不同于元素子节点的盒树子节点或匿名段落（只有块级 / 脱离常规流子元素的容器为 false）。</summary>
+    public bool HasInlineContent => OwnBoxes is not null || Anonymous.Count > 0;
+
     /// <summary>容器的匿名块，按树序（第 i 个片段复用第 i 个）。</summary>
     public List<AnonymousBlockElement> Anonymous { get; private set; } = s_noAnonymous;
 
@@ -168,11 +171,10 @@ public sealed partial class RenderPipeline
     /// （匿名块与匿名段落、块中行内拆分），行内元素可以单独被命中（悬停、点击、<c>cursor</c>、<c>:hover / :active</c>），
     /// 其 <see cref="Element.BoundingRect"/> 是文字区间的选区矩形之并。<c>span</c> 不再按标签特判。
     /// <para>
-    /// 默认关闭：关闭时行为与引入本特性之前完全相同（<c>display: inline</c> 的元素是收缩适应的盒、纵向堆叠）。
+    /// 默认开启（可通过环境变量 <c>AWAUI_NEW_LAYOUT=0</c> 或显式设为 <c>false</c> 回退到旧行为：<c>display: inline</c> 的元素是收缩适应的盒、纵向堆叠）。
     /// 第 1 期起原子行内盒（<c>inline-block / inline-flex / inline-grid / inline-table</c>、图片、<c>svg</c>、行内级的 <c>text / input</c>、按钮）
     /// 与文字同行排列、按 <c>vertical-align</c> 对齐、随文字换行。第 2 期起行内元素在行内方向的外边距 / 边框 / 内边距参与排版，
     /// 背景、边框、<c>box-shadow</c> 与 <c>outline</c> 按行片段绘制（<c>box-decoration-break: slice</c>），几何与命中计入内边距与边框。
-    /// 宿主经 <c>AwAppBuilder.UseInlineFormatting()</c> 开启。
     /// </para>
     /// </summary>
     public bool InlineFormattingEnabled

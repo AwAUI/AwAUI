@@ -1,10 +1,12 @@
+using AwAUI.Graphics;
 using AwAUI.Platform;
+using AwAUI.Text.Testing;
 
 namespace AwAUI.UI.UnitTests;
 
 /// <summary>
-/// 新布局（行内格式化 + 表格布局，design/27）默认化之前发现的算法层面问题的最小复现（组件库审查时发现，交给行内路径修复）。
-/// 修复后去掉 <c>Skip</c>；对应的既有用例（见各条注释）在 <c>AWAUI_NEW_LAYOUT=1</c> 的测试运行中同样失败。
+/// 新布局（行内格式化 + 表格布局）默认化回归用例：覆盖默认开关与环境变量回退、子树释放、选区排除、
+/// 空行内块容器零额外分配、块容器单调剔除以及非表格纯色叶子透明度折叠快路径。
 /// </summary>
 public class NewLayoutKnownIssuesTests
 {
@@ -94,5 +96,84 @@ public class NewLayoutKnownIssuesTests
 
         double off = PerFrame(false), on = PerFrame(true);
         Assert.True(on <= off * 1.02, $"relayout allocates {on:F0} B/frame with inline formatting vs {off:F0} B/frame without");
+    }
+
+    [Fact]
+    public void Default_pipeline_enables_inline_formatting_and_table_layout_with_env_fallback()
+    {
+        Assert.True(RenderPipeline.ParseNewLayoutDefault(null));
+        Assert.True(RenderPipeline.ParseNewLayoutDefault(""));
+        Assert.True(RenderPipeline.ParseNewLayoutDefault("1"));
+        Assert.False(RenderPipeline.ParseNewLayoutDefault("0"));
+        Assert.False(RenderPipeline.ParseNewLayoutDefault("false"));
+        Assert.False(RenderPipeline.ParseNewLayoutDefault("FALSE"));
+
+        var p = new RenderPipeline(new TestTextEngine());
+        Assert.Equal(RenderPipeline.NewLayoutFromEnvironment, p.InlineFormattingEnabled);
+        Assert.Equal(RenderPipeline.NewLayoutFromEnvironment, p.TableLayoutEnabled);
+
+        p.InlineFormattingEnabled = false;
+        p.TableLayoutEnabled = false;
+        Assert.False(p.InlineFormattingEnabled);
+        Assert.False(p.TableLayoutEnabled);
+    }
+
+    /// <summary>
+    /// 只有块级子元素的 <c>display: block</c> 滚动容器在开启行内格式化时虽有 <see cref="InlineFlow"/>，
+    /// 但 <see cref="InlineFlow.HasInlineContent"/> 为 false，仍应启用单调轴二分剔除。
+    /// </summary>
+    [Fact]
+    public void Block_only_scroller_uses_monotonic_culling_with_inline_formatting()
+    {
+        const string css = """
+            .scroller { width: 300px; height: 200px; overflow-y: auto; display: block; }
+            .row { height: 24px; background-color: #3b82f6; }
+            .row.alt { background-color: #10b981; }
+            """;
+        Node Build() => new Div
+        {
+            Id = "scroller", Class = "scroller",
+            Children = [.. Enumerable.Range(0, 200).Select(i => (Node)new Div { Id = "r" + i, Class = i % 2 == 0 ? "row" : "row alt" })],
+        };
+
+        var opt = new PipelineHarness(Build(), css, 320, 220, inlineFormatting: true, tableLayout: true);
+        var refH = new PipelineHarness(Build(), css, 320, 220, inlineFormatting: true, tableLayout: true);
+        opt.Pipeline.MonotonicCullingEnabled = true;
+        refH.Pipeline.MonotonicCullingEnabled = false;
+        opt.Frame();
+        refH.Frame();
+
+        Assert.Equal(RenderBox.MonotonicVertical, opt.El("scroller").Render!.MonotonicChildAxis);
+        opt.El("scroller").ScrollController.JumpTo(0, 1200);
+        refH.El("scroller").ScrollController.JumpTo(0, 1200);
+        opt.Frame();
+        refH.Frame();
+        Assert.Equal(RenderBox.MonotonicVertical, opt.El("scroller").Render!.MonotonicChildAxis);
+        Assert.Equal(refH.Pipeline.HitTest(new Point(50, 100))?.Id, opt.Pipeline.HitTest(new Point(50, 100))?.Id);
+    }
+
+    /// <summary>
+    /// 开启表格布局时，非层树模式（<see cref="RenderPipeline.BuildLayerTree"/> 为 false，与 <c>UIHost</c> 相同）下的非表格纯色叶子半透明节点
+    /// 仍应走透明度折叠快路径（不额外发 <see cref="DrawOp.PushLayer"/>），且渲染像素与离屏图层模式一致。
+    /// </summary>
+    [Fact]
+    public void Simple_opacity_leaf_folds_opacity_with_table_layout_enabled()
+    {
+        static Node Tree() => new Div
+        {
+            Id = "leaf",
+            Style = "width: 80px; height: 40px; background-color: #ef4444; opacity: 0.5;",
+        };
+        var folded = new PipelineHarness(Tree(), width: 120, height: 80, deferMount: true, inlineFormatting: true, tableLayout: true);
+        folded.Pipeline.BuildLayerTree = false;
+        folded.MountNow();
+        folded.Frame();
+        Assert.DoesNotContain(DrawOp.PushLayer, FrameWalker.Ops(folded.Pipeline.Frame));
+
+        var layered = new PipelineHarness(Tree(), width: 120, height: 80, inlineFormatting: true, tableLayout: true);
+        layered.Frame();
+        using var a = folded.Render();
+        using var b = layered.Render();
+        Assert.Equal(b.ToRgbaUnpremultiplied(), a.ToRgbaUnpremultiplied());
     }
 }

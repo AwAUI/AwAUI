@@ -27,6 +27,8 @@ public sealed partial class RenderPipeline
 
     static bool IsTableInternalDisplay(CssDisplay d) => d == CssDisplay.TableCell || IsTableTrackDisplay(d);
 
+    static bool IsTablePartDisplay(CssDisplay d) => d is CssDisplay.Table or CssDisplay.InlineTable || IsTableInternalDisplay(d);
+
     // ------------------------------------------------------------ 样式变化
 
     /// <summary>
@@ -36,8 +38,8 @@ public sealed partial class RenderPipeline
     void OnTablePartStyleChanged(Element e, RenderBox box, ComputedStyle old, ComputedStyle next)
     {
         var d = next.Display;
-        bool part = IsTableInternalDisplay(d) || d is CssDisplay.Table or CssDisplay.InlineTable;
-        bool oldPart = IsTableInternalDisplay(old.Display) || old.Display is CssDisplay.Table or CssDisplay.InlineTable;
+        bool part = IsTablePartDisplay(d);
+        bool oldPart = IsTablePartDisplay(old.Display);
         if (!part && !oldPart) return;
         if ((old.Visibility == CssVisibility.Collapse) != (next.Visibility == CssVisibility.Collapse) && (IsTableTrackDisplay(d) || IsTableTrackDisplay(old.Display)))
         {
