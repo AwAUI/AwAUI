@@ -534,7 +534,7 @@ public sealed partial class StyleEngine
 
         try
         {
-            CollectBlocks(element, pseudoElement, record, startingStyle);
+            CollectBlocks(element, parentStyle, pseudoElement, record, startingStyle);
             // 与元素当前的样式对齐（见 Compute 的末尾）。按内容比较，所以动画的基础样式解析（levels / early）同样适用；
             // 伪元素（当前样式属于原始元素）、起始样式（过渡起点，单独的实例）与 DevTools 记录不参与
             _previous = pseudoElement == PseudoElementKind.None && !startingStyle && record is null ? element.CurrentStyle : null;
@@ -566,7 +566,7 @@ public sealed partial class StyleEngine
 
     bool _evaluatedHas;
 
-    void CollectBlocks(StyleElement element, PseudoElementKind pseudo, StyleMatchRecord? record, bool startingStyle)
+    void CollectBlocks(StyleElement element, ComputedStyle? parentStyle, PseudoElementKind pseudo, StyleMatchRecord? record, bool startingStyle)
     {
         _entries.Clear();
         _blocks.Clear();
@@ -601,7 +601,7 @@ public sealed partial class StyleEngine
         {
             var rule = e.Value;
             if (rule.Media is { } gate && !gate.Evaluate(_mediaGeneration, Environment.Media)) continue;
-            if (rule.Container is { } cg && !EvaluateContainer(cg, element, pseudo)) continue;
+            if (rule.Container is { } cg && !EvaluateContainer(cg, element, pseudo, parentStyle)) continue;
             if (ReferenceEquals(rule, last))
             {
                 // 同一规则的多个选择器都命中：取特异性最高的那个（同一规则的项在索引中相邻）
@@ -625,7 +625,7 @@ public sealed partial class StyleEngine
             AddRuleBlocks(rule, e.Specificity, e.Selector, record is not null, int.MaxValue);
         }
         // @scope 中的规则（没有时不进入）
-        if (_scopedIndex.Count > 0 || (startingStyle && _startingScopedIndex.Count > 0)) CollectScopedBlocks(element, pseudo, record, startingStyle, bloom);
+        if (_scopedIndex.Count > 0 || (startingStyle && _startingScopedIndex.Count > 0)) CollectScopedBlocks(element, parentStyle, pseudo, record, startingStyle, bloom);
 
         // 表现提示：作者来源、特异性 0、出现在所有作者规则之前；其中的 !important 被忽略
         if (pseudo == PseudoElementKind.None && element.PresentationalHints is { } hints)
@@ -1099,14 +1099,14 @@ public sealed partial class StyleEngine
 
     // ================= 容器查询 =================
 
-    bool EvaluateContainer(ContainerGate gate, StyleElement element, PseudoElementKind pseudo)
+    bool EvaluateContainer(ContainerGate gate, StyleElement element, PseudoElementKind pseudo, ComputedStyle? parentStyle)
     {
         _usedContainer = true;
         for (var g = gate; g is not null; g = g.Parent)
         {
             if (!_containerResults.TryGetValue(g, out bool ok))
             {
-                ok = g.Evaluate(element, pseudo != PseudoElementKind.None, Environment);
+                ok = g.Evaluate(element, pseudo != PseudoElementKind.None, parentStyle, Environment, _registry);
                 _containerResults[g] = ok;
             }
             if (!ok) return false;
@@ -1141,7 +1141,8 @@ public sealed partial class StyleEngine
             if (!_searchedWidth)
             {
                 _searchedWidth = true;
-                _hasWidth = ContainerGate.TryFindContainer(_element, _includeSelf, null, needWidth: true, needHeight: false, out _, out var w, out _);
+                _hasWidth = ContainerGate.TryFindContainer(_element, _includeSelf, null, null, needWidth: true, needHeight: false, needSize: true, out _, out _, out var w, out _)
+                            && !double.IsNaN(w);
                 _width = w;
             }
             width = _width;
@@ -1154,7 +1155,8 @@ public sealed partial class StyleEngine
             if (!_searchedHeight)
             {
                 _searchedHeight = true;
-                _hasHeight = ContainerGate.TryFindContainer(_element, _includeSelf, null, needWidth: false, needHeight: true, out _, out _, out var h);
+                _hasHeight = ContainerGate.TryFindContainer(_element, _includeSelf, null, null, needWidth: false, needHeight: true, needSize: true, out _, out _, out _, out var h)
+                             && !double.IsNaN(h);
                 _height = h;
             }
             height = _height;

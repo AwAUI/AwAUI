@@ -203,6 +203,253 @@ public class ConditionalRuleTests
         Assert.Equal(CssDisplay.Grid, Restyle(engine, r2).Display);
     }
 
+    // ---------------- @container style(...) ----------------
+
+    [Fact]
+    public void Container_style_equality_queries_work_without_size_container_or_layout()
+    {
+        // 不需要 container-type: size/inline-size，也不需要布局尺寸；普通祖先即样式容器
+        var engine = CascadeTestHelper.Engine("""
+            .host { --theme: dark; --border: 1px  solid  red; --compact: 1; --case: Dark; }
+            .item { color: black; }
+            @container style(--theme: dark) { .item { color: red; } }
+            @container style(--border: 1px solid red) { .item { background-color: blue; } }
+            @container style(--compact: 1) { .item { padding-left: 8px; } }
+            @container style(--case: dark) { .item { opacity: 0.2; } }
+            """);
+        var item = new El("p", null, "item");
+        var host = new El("div", null, "host").Add(item);
+        var root = new El("body").Add(host);
+
+        // 单遍 ResolveTree 即可生效（无需预设 Style0 或 ContainerSize）
+        var map = CascadeTestHelper.ResolveTree(engine, root);
+        var s = map[item];
+        Assert.Equal("rgb(255, 0, 0)", s.GetPropertyValueText("color"));
+        Assert.Equal("rgb(0, 0, 255)", s.GetPropertyValueText("background-color"));
+        Assert.Equal("8px", s.GetPropertyValueText("padding-left"));
+        // 自定义属性值区分大小写：Dark != dark
+        Assert.Equal(1f, s.Opacity);
+        Assert.NotEqual(0, (int)(s.Flags & ComputedStyleFlags.DependsOnContainer));
+        // 规则不会匹配自身：host 自身声明了 --theme: dark，但其祖先 body 未声明
+        Assert.Equal("rgb(0, 0, 0)", map[host].GetPropertyValueText("color"));
+    }
+
+    [Fact]
+    public void Container_style_boolean_queries_and_registered_properties()
+    {
+        var engine = CascadeTestHelper.Engine("""
+            @property --accent { syntax: "<color>"; inherits: true; initial-value: red; }
+            @property --gap { syntax: "<length>"; inherits: true; initial-value: 0px; }
+            .default-box { font-size: 16px; }
+            .custom-box { font-size: 16px; --accent: #0000ff; --gap: 2em; --flag: 0; }
+            .reset-box { --flag: initial; }
+            @container style(--flag) { .item { color: red; } }
+            @container style(--accent) { .item { background-color: green; } }
+            @container style(--accent: red) { .item { border-top-color: yellow; } }
+            @container style(--accent: blue) { .item { border-bottom-color: purple; } }
+            @container style(--gap: 32px) { .item { padding-left: 10px; } }
+            @container style(--gap: 2em) { .item { padding-right: 12px; } }
+            @container style(--flag: initial) { .item { margin-left: 4px; } }
+            """);
+
+        var itemDef = new El("span", null, "item");
+        var itemCustom = new El("span", null, "item");
+        var itemReset = new El("span", null, "item");
+        var defBox = new El("div", null, "default-box").Add(itemDef);
+        var customBox = new El("div", null, "custom-box").Add(itemCustom);
+        var resetBox = new El("div", null, "reset-box").Add(itemReset);
+        var root = new El("body").Add(defBox, customBox, resetBox);
+
+        var map = CascadeTestHelper.ResolveTree(engine, root);
+
+        // default-box：--accent 处于初始值 red，--flag 未定义
+        Assert.Equal("rgb(0, 0, 0)", map[itemDef].GetPropertyValueText("color"));
+        Assert.Equal("rgba(0, 0, 0, 0)", map[itemDef].GetPropertyValueText("background-color"));
+        Assert.Equal("rgb(255, 255, 0)", map[itemDef].GetPropertyValueText("border-top-color"));
+        Assert.Equal("4px", map[itemDef].GetPropertyValueText("margin-left"));
+
+        // custom-box：--flag 为 0（非初始），--accent 为 #0000ff（匹配 blue），--gap 为 2em（32px）
+        Assert.Equal("rgb(255, 0, 0)", map[itemCustom].GetPropertyValueText("color"));
+        Assert.Equal("rgb(0, 128, 0)", map[itemCustom].GetPropertyValueText("background-color"));
+        Assert.Equal("rgb(128, 0, 128)", map[itemCustom].GetPropertyValueText("border-bottom-color"));
+        Assert.Equal("10px", map[itemCustom].GetPropertyValueText("padding-left"));
+        Assert.Equal("12px", map[itemCustom].GetPropertyValueText("padding-right"));
+        Assert.Equal("0px", map[itemCustom].GetPropertyValueText("margin-left"));
+
+        // reset-box：--flag: initial 回到初始值
+        Assert.Equal("rgb(0, 0, 0)", map[itemReset].GetPropertyValueText("color"));
+        Assert.Equal("4px", map[itemReset].GetPropertyValueText("margin-left"));
+    }
+
+    [Fact]
+    public void Container_style_named_containers_and_non_inherited_properties()
+    {
+        var engine = CascadeTestHelper.Engine("""
+            @property --variant { syntax: "*"; inherits: false; initial-value: solid; }
+            .card { container-name: card; --variant: outline; }
+            .inner { --variant: ghost; }
+            @container card style(--variant: outline) { .item { color: red; } }
+            @container style(--variant: outline) { .item { background-color: blue; } }
+            @container missing style(--variant: outline) { .item { opacity: 0.5; } }
+            """);
+
+        var item = new El("p", null, "item");
+        var inner = new El("div", null, "inner").Add(item);
+        var card = new El("div", null, "card").Add(inner);
+        var root = new El("body").Add(card);
+
+        var s = Restyle(engine, root);
+        // 命名容器 card（即便 container-type: normal）跨过 inner 命中 card 上的 --variant: outline
+        Assert.Equal("rgb(255, 0, 0)", s.GetPropertyValueText("color"));
+        // 未命名查询只看最近祖先 inner（--variant: ghost），不命中 outline
+        Assert.Equal("rgba(0, 0, 0, 0)", s.GetPropertyValueText("background-color"));
+        // 不存在的容器名不命中
+        Assert.Equal(1f, s.Opacity);
+    }
+
+    [Fact]
+    public void Container_style_logical_combinators_var_and_size_mix()
+    {
+        var engine = CascadeTestHelper.Engine("""
+            .sized { container-type: inline-size; container-name: card; --compact: 1; --theme: dark; --expected: dark; }
+            .plain { --compact: 0; }
+            @container (width > 400px) and style(--compact: 1) { .item { color: red; } }
+            @container card (width >= 300px) and style(--theme: var(--expected)) { .item { background-color: green; } }
+            @container not style(--compact: 1) { .item { padding-left: 6px; } }
+            @container style((--theme: dark) and (not (--compact: 1))) { .item { padding-right: 8px; } }
+            @container style((--theme: dark) and not (--compact: 1)) { .item { margin-left: 99px; } }
+            @container style((--compact: 99) or (--theme: dark)) { .item { margin-top: 10px; } }
+            @container (width > 400px) or style(--compact: 1) { .item { margin-bottom: 12px; } }
+            @container style(color: red) or style(--theme: dark) { .item { border-top-width: 2px; border-top-style: solid; } }
+            @container not style(color: red) { .item { opacity: 0.3; } }
+            """);
+
+        var item = new El("p", null, "item");
+        var plain = new El("div", null, "plain").Add(item);
+        var sized = new El("div", null, "sized") { ContainerSize = (500, 100) }.Add(plain);
+        var root = new El("body").Add(sized);
+
+        var s = Restyle(engine, root);
+        // 组合尺寸查询时跳过了普通祖先 plain，直接查尺寸容器 sized（width=500, --compact=1）
+        Assert.Equal("rgb(255, 0, 0)", s.GetPropertyValueText("color"));
+        // var() 在 style() 内按容器自定义属性替换
+        Assert.Equal("rgb(0, 128, 0)", s.GetPropertyValueText("background-color"));
+        // 纯样式查询看最近祖先 plain（--compact=0, 继承 --theme=dark）
+        Assert.Equal("6px", s.GetPropertyValueText("padding-left"));
+        Assert.Equal("8px", s.GetPropertyValueText("padding-right"));
+        // 缺少括号的 `and not (...)` 按规范无效（视为未知，不成立）
+        Assert.Equal("0px", s.GetPropertyValueText("margin-left"));
+        Assert.Equal("10px", s.GetPropertyValueText("margin-top"));
+        // 未知特性 color: red 为 Unknown：Unknown or True = True，not Unknown = Unknown（不成立）
+        Assert.Equal("2px", s.GetPropertyValueText("border-top-width"));
+        Assert.Equal(1f, s.Opacity);
+
+        // 容器尚未布局（ContainerSize = null）：(width > 400px) 为 Unknown
+        // Unknown and True = Unknown（不成立）；Unknown or True = True（成立）
+        sized.ContainerSize = null;
+        var unlaid = Restyle(engine, root);
+        Assert.Equal("rgb(0, 0, 0)", unlaid.GetPropertyValueText("color"));
+        Assert.Equal("12px", unlaid.GetPropertyValueText("margin-bottom"));
+    }
+
+    [Fact]
+    public void Container_style_nested_rules_and_pseudo_elements()
+    {
+        var engine = CascadeTestHelper.Engine("""
+            .outer { --theme: dark; }
+            .inner { --compact: 1; }
+            @container style(--theme: dark) {
+              @container style(--compact: 1) {
+                .item { color: red; }
+              }
+            }
+            .item {
+              --badge: on;
+              @container style(--theme: dark) {
+                font-size: 20px;
+              }
+            }
+            @container style(--badge: on) {
+              .item::before { content: "!"; color: blue; }
+            }
+            """);
+
+        var item = new El("div", null, "item");
+        var inner = new El("div", null, "inner").Add(item);
+        var outer = new El("div", null, "outer").Add(inner);
+        var root = new El("body").Add(outer);
+
+        var s = Restyle(engine, root);
+        Assert.Equal("rgb(255, 0, 0)", s.GetPropertyValueText("color"));
+        Assert.Equal("20px", s.GetPropertyValueText("font-size"));
+
+        // 伪元素以原始元素本身为查询容器
+        var before = engine.Resolve(item, s, PseudoElementKind.Before, null);
+        Assert.Equal("rgb(0, 0, 255)", before.GetPropertyValueText("color"));
+        Assert.NotEqual(0, (int)(before.Flags & ComputedStyleFlags.DependsOnContainer));
+    }
+
+    [Fact]
+    public void Container_style_dynamic_toggle_and_matched_cache_isolation()
+    {
+        var engine = CascadeTestHelper.Engine("""
+            .card { container-name: card; }
+            .card.outline { --variant: outline; }
+            .card.solid { --variant: solid; }
+            .wrap { --variant: initial; }
+            @container card style(--variant: outline) { .item { color: red; } }
+            """);
+
+        // 两个兄弟子树：card1(--variant: outline) 与 card2(--variant: solid)。
+        // 各自的 .wrap 都把 --variant 重置为 initial，因此 wrap1 与 wrap2 经 MatchedCache 共享完全相同的 ComputedStyle 引用；
+        // 但 item1 与 item2 的命名祖先 card 不同，MatchedCache 绝不能让 item2 误命中 item1 的结果。
+        var item1 = new El("p", null, "item");
+        var wrap1 = new El("div", null, "wrap").Add(item1);
+        var card1 = new El("div", null, "card outline").Add(wrap1);
+
+        var item2 = new El("p", null, "item");
+        var wrap2 = new El("div", null, "wrap").Add(item2);
+        var card2 = new El("div", null, "card solid").Add(wrap2);
+
+        var root = new El("body").Add(card1, card2);
+
+        void ResolveAll()
+        {
+            void Walk(El e, ComputedStyle? p)
+            {
+                var st = engine.Resolve(e, p);
+                e.Style0 = st;
+                foreach (var ch in e.Children) Walk(ch, st);
+            }
+            Walk(root, null);
+        }
+
+        ResolveAll();
+        Assert.Equal("rgb(255, 0, 0)", item1.Style0!.GetPropertyValueText("color"));
+        Assert.Equal("rgb(0, 0, 0)", item2.Style0!.GetPropertyValueText("color"));
+        Assert.NotEqual(0, (int)(item1.Style0!.Flags & ComputedStyleFlags.DependsOnContainer));
+        Assert.NotEqual(0, (int)(item2.Style0!.Flags & ComputedStyleFlags.DependsOnContainer));
+
+        // 即使 item1 与 item2 传入完全相同的 parentStyle 引用，MatchedCache 也绝不能让 item2 误命中 item1 的结果
+        long hitsBefore = engine.MatchedCacheHits;
+        var sharedParent = wrap1.Style0!;
+        Assert.Equal("rgb(255, 0, 0)", engine.Resolve(item1, sharedParent).GetPropertyValueText("color"));
+        Assert.Equal("rgb(0, 0, 0)", engine.Resolve(item2, sharedParent).GetPropertyValueText("color"));
+        Assert.Equal(hitsBefore, engine.MatchedCacheHits);
+
+        // 动态切换：card1 改为 solid，card2 改为 outline
+        card1.SetClasses("card solid");
+        card2.SetClasses("card outline");
+        ResolveAll();
+        Assert.Equal("rgb(0, 0, 0)", item1.Style0!.GetPropertyValueText("color"));
+        Assert.Equal("rgb(255, 0, 0)", item2.Style0!.GetPropertyValueText("color"));
+
+        // 通过内联样式动态切回
+        card1.Style("--variant: outline");
+        ResolveAll();
+        Assert.Equal("rgb(255, 0, 0)", item1.Style0!.GetPropertyValueText("color"));
+    }
+
     // ---------------- 媒体特性 ----------------
 
     [Theory]

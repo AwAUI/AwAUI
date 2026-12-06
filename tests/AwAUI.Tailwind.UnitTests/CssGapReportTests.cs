@@ -55,15 +55,18 @@ public class CssGapReportTests
             Add($"[{d.Code} {d.Severity}] {Classify(d, snippet)}", snippet);
         }
 
-        // 收集自定义属性（文本中首次出现的定义与 @property 初始值），用于代入 var()；不依赖 AwAUI.Css 是否接受了所在规则
+        // 收集自定义属性（@property 初始值优先，其余取文本中首次出现的定义），每条规则内再叠加该规则自身的自定义属性声明，
+        // 避免不同工具类的互斥变量（如 .mask-circle 与 .mask-radial-[100%_100%]）混用而产生非法值
         var custom = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (Match m in Regex.Matches(css, @"(?<![\w-])(--[\w-]+):\s*([^;{}]+);"))
+        foreach (Match m in Regex.Matches(css, @"@property (--[\w-]+) \{[^}]*?initial-value: ([^;]+);"))
         {
             if (!custom.ContainsKey(m.Groups[1].Value)) custom[m.Groups[1].Value] = m.Groups[2].Value.Trim();
         }
-        foreach (Match m in Regex.Matches(css, @"@property (--[\w-]+) \{[^}]*?initial-value: ([^;]+);"))
+        foreach (Match m in Regex.Matches(css, @"(?<![\w-])(--[\w-]+):\s*([^;{}]+);"))
         {
-            if (!custom.ContainsKey(m.Groups[1].Value)) custom[m.Groups[1].Value] = m.Groups[2].Value;
+            string val = m.Groups[2].Value.Trim();
+            if (val is "initial" or "inherit" or "unset" or "revert" or "revert-layer") continue;
+            if (!custom.ContainsKey(m.Groups[1].Value)) custom[m.Groups[1].Value] = val;
         }
 
         foreach (var rule in sheet.EnumerateRules())
@@ -84,11 +87,19 @@ public class CssGapReportTests
                 if (r.Status == DeclarationStatus.Unsupported) Add($"[property] {r.Source.Name}", r.Source.ToString());
                 else Add($"[value] {r.Source.Name}: {ValueShape(r.Source.ValueText)}", r.Source.ToString());
             }
+            Dictionary<string, string>? ruleCustom = null;
+            foreach (var decl in decls)
+            {
+                if (!decl.IsCustomProperty) continue;
+                ruleCustom ??= new Dictionary<string, string>(custom, StringComparer.Ordinal);
+                ruleCustom[decl.Name] = decl.ValueText.Trim();
+            }
+            var lookup = ruleCustom ?? custom;
             // var() 代入后再校验一次
             foreach (var decl in decls)
             {
                 if (decl.IsCustomProperty || !decl.ValueText.Contains("var(")) continue;
-                string substituted = Substitute(decl.ValueText, custom, 0);
+                string substituted = Substitute(decl.ValueText, lookup, 0);
                 if (substituted.Contains("var(") || substituted.Contains("initial")) continue;
                 var d2 = new List<CssDiagnostic>();
                 var parsed = StyleSheet.ParseDeclarations(decl.Name + ": " + substituted, d2);

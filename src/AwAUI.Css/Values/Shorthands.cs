@@ -272,4 +272,182 @@ internal static partial class Shorthands
 
     /// <summary><c>all</c> 只接受 CSS 全局关键字，由声明解析器在识别全局关键字时处理；走到这里说明值无效。</summary>
     public static bool All(IReadOnlyList<CssComponentValue> value, List<PropertyValue> output, CssPropertyId[] longhands) => false;
+
+    /// <summary>
+    /// <c>mask: &lt;mask-layer&gt;#</c>（CSS Masking 1 §7.11）：
+    /// <c>&lt;mask-layer&gt; = &lt;mask-reference&gt; || &lt;position&gt; [ / &lt;bg-size&gt; ]? || &lt;repeat-style&gt; || &lt;geometry-box&gt; || [ &lt;geometry-box&gt; | no-clip ] || &lt;compositing-operator&gt; || &lt;masking-mode&gt;</c>。
+    /// 长属性顺序：image、position、size、repeat、origin、clip、composite、mode。
+    /// 单个盒关键字同时设置 origin 与 clip（<c>no-clip</c> 只设置 clip，origin 取初始值 <c>border-box</c>）；
+    /// 两个盒关键字时：若其一为 <c>no-clip</c>，另一项设 origin、<c>no-clip</c> 设 clip（不能两个都是 <c>no-clip</c>），否则依次设 origin、clip。
+    /// 未指定的子属性按每层初始值重置。
+    /// </summary>
+    public static bool Mask(IReadOnlyList<CssComponentValue> value, List<PropertyValue> output, CssPropertyId[] longhands)
+    {
+        var r = new ValueReader(value);
+        var images = new List<SpecifiedImage?>();
+        var positions = new List<string>();
+        var sizes = new List<string>();
+        var repeats = new List<string>();
+        var origins = new List<CssMaskOrigin>();
+        var clips = new List<CssMaskClip>();
+        var composites = new List<CssMaskComposite>();
+        var modes = new List<CssMaskMode>();
+        bool dependent = false;
+
+        while (true)
+        {
+            SpecifiedImage? image = null;
+            bool imageSet = false, any = false;
+            string? position = null, size = null, repeat = null;
+            CssMaskClip? box1 = null, box2 = null;
+            CssMaskComposite? composite = null;
+            CssMaskMode? mode = null;
+
+            while (!r.AtEnd && r.Peek() is not CssToken { Type: CssTokenType.Comma })
+            {
+                var v = r.Peek()!;
+                if (!imageSet)
+                {
+                    if (v is CssToken n && n.IsIdent("none")) { r.Advance(); imageSet = any = true; continue; }
+                    var img = ValueParsers.Image(v);
+                    if (img is not null) { r.Advance(); image = img; imageSet = any = true; continue; }
+                }
+                var k = r.PeekIdentLower();
+                if (repeat is null)
+                {
+                    int repStart = r.Position;
+                    if (RawParsers.RepeatItem(ref r))
+                    {
+                        repeat = RawParsers.SliceNormalized(in r, repStart, r.Position);
+                        any = true;
+                        continue;
+                    }
+                    r.Position = repStart;
+                }
+                if (box2 is null && MaskBox(k) is { } box)
+                {
+                    r.Advance();
+                    if (box1 is null) box1 = box;
+                    else box2 = box;
+                    any = true;
+                    continue;
+                }
+                if (composite is null && MaskComposite(k) is { } comp) { r.Advance(); composite = comp; any = true; continue; }
+                if (mode is null && MaskMode(k) is { } md) { r.Advance(); mode = md; any = true; continue; }
+                if (position is null)
+                {
+                    int posStart = r.Position;
+                    if (RawParsers.PositionItem(ref r))
+                    {
+                        position = RawParsers.SliceNormalized(in r, posStart, r.Position);
+                        any = true;
+                        if (r.TryDelim('/'))
+                        {
+                            r.SkipWhitespace();
+                            int sizeStart = r.Position;
+                            if (!RawParsers.SizeItem(ref r)) return false;
+                            size = RawParsers.SliceNormalized(in r, sizeStart, r.Position);
+                        }
+                        continue;
+                    }
+                    r.Position = posStart;
+                }
+                return false;
+            }
+
+            if (!any || images.Count >= 1024) return false;
+
+            var origin = CssMaskOrigin.BorderBox;
+            var clip = CssMaskClip.BorderBox;
+            if (box1 is { } b1)
+            {
+                if (box2 is { } b2)
+                {
+                    if (b1 == CssMaskClip.NoClip && b2 == CssMaskClip.NoClip) return false;
+                    if (b1 == CssMaskClip.NoClip)
+                    {
+                        origin = (CssMaskOrigin)b2;
+                        clip = CssMaskClip.NoClip;
+                    }
+                    else if (b2 == CssMaskClip.NoClip)
+                    {
+                        origin = (CssMaskOrigin)b1;
+                        clip = CssMaskClip.NoClip;
+                    }
+                    else
+                    {
+                        origin = (CssMaskOrigin)b1;
+                        clip = b2;
+                    }
+                }
+                else
+                {
+                    if (b1 != CssMaskClip.NoClip) origin = (CssMaskOrigin)b1;
+                    clip = b1;
+                }
+            }
+
+            dependent |= image?.IsContextDependent ?? false;
+            images.Add(image);
+            positions.Add(position ?? "0% 0%");
+            sizes.Add(size ?? "auto");
+            repeats.Add(repeat ?? "repeat");
+            origins.Add(origin);
+            clips.Add(clip);
+            composites.Add(composite ?? CssMaskComposite.Add);
+            modes.Add(mode ?? CssMaskMode.MatchSource);
+
+            if (r.AtEnd) break;
+            if (!r.TryComma()) return false;
+        }
+
+        ImageList? computed = null;
+        if (!dependent)
+        {
+            var arr = new CssImage?[images.Count];
+            var ctx = BackgroundParsers.NeutralContext;
+            for (int i = 0; i < arr.Length; i++) arr[i] = images[i]?.Compute(ctx);
+            computed = arr.Length == 1 && arr[0] is null ? ImageList.None : new ImageList(arr);
+        }
+
+        output.Add(new PropertyValue(longhands[0], new ImageListValue(images.ToArray(), computed)));
+        output.Add(new PropertyValue(longhands[1], new PrecomputedValue<string>(string.Join(", ", positions))));
+        output.Add(new PropertyValue(longhands[2], new PrecomputedValue<string>(string.Join(", ", sizes))));
+        output.Add(new PropertyValue(longhands[3], new PrecomputedValue<string>(string.Join(", ", repeats))));
+        output.Add(new PropertyValue(longhands[4], new PrecomputedValue<CssList<CssMaskOrigin>>(new CssList<CssMaskOrigin>(origins.ToArray()))));
+        output.Add(new PropertyValue(longhands[5], new PrecomputedValue<CssList<CssMaskClip>>(new CssList<CssMaskClip>(clips.ToArray()))));
+        output.Add(new PropertyValue(longhands[6], new PrecomputedValue<CssList<CssMaskComposite>>(new CssList<CssMaskComposite>(composites.ToArray()))));
+        output.Add(new PropertyValue(longhands[7], new PrecomputedValue<CssList<CssMaskMode>>(new CssList<CssMaskMode>(modes.ToArray()))));
+        return true;
+
+        static CssMaskClip? MaskBox(string? k) => k switch
+        {
+            "border-box" => CssMaskClip.BorderBox,
+            "padding-box" => CssMaskClip.PaddingBox,
+            "content-box" => CssMaskClip.ContentBox,
+            "margin-box" => CssMaskClip.MarginBox,
+            "fill-box" => CssMaskClip.FillBox,
+            "stroke-box" => CssMaskClip.StrokeBox,
+            "view-box" => CssMaskClip.ViewBox,
+            "no-clip" => CssMaskClip.NoClip,
+            _ => null,
+        };
+
+        static CssMaskComposite? MaskComposite(string? k) => k switch
+        {
+            "add" => CssMaskComposite.Add,
+            "subtract" => CssMaskComposite.Subtract,
+            "intersect" => CssMaskComposite.Intersect,
+            "exclude" => CssMaskComposite.Exclude,
+            _ => null,
+        };
+
+        static CssMaskMode? MaskMode(string? k) => k switch
+        {
+            "match-source" => CssMaskMode.MatchSource,
+            "alpha" => CssMaskMode.Alpha,
+            "luminance" => CssMaskMode.Luminance,
+            _ => null,
+        };
+    }
 }

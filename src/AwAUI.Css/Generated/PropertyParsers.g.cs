@@ -356,6 +356,7 @@ internal static partial class PropertyParsers
             case CssPropertyId.BorderImage: return Shorthands.BorderImage(value, output, CssProperties.Get(id).LonghandIds);
             case CssPropertyId.WebkitBorderImage: return Shorthands.WebkitBorderImage(value, output, CssProperties.Get(id).LonghandIds);
             case CssPropertyId.WebkitBackgroundClip: return Shorthands.Alias(value, output, CssProperties.Get(id).LonghandIds);
+            case CssPropertyId.Mask: return Shorthands.Mask(value, output, CssProperties.Get(id).LonghandIds);
             default: return false;
         }
     }

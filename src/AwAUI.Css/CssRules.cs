@@ -176,8 +176,9 @@ public sealed class CssSupportsRule : CssRule
 }
 
 /// <summary>
-/// <c>@container [&lt;container-name&gt;]? &lt;container-condition&gt;</c>（CSS Containment 3 的尺寸查询）。条件按元素求值：
-/// 查询容器是最近的、<c>container-type</c> 支持所需轴且名称匹配的祖先，尺寸由宿主经 <see cref="Selectors.StyleElement.TryGetContainerSize"/> 提供。
+/// <c>@container [&lt;container-name&gt;]? &lt;container-condition&gt;</c>（CSS Containment 3 / Conditional 5 的尺寸与 <c>style()</c> 样式查询）。
+/// 条件按元素求值：尺寸查询查找最近的、<c>container-type</c> 支持所需轴且名称匹配的祖先（尺寸由宿主经 <see cref="Selectors.StyleElement.TryGetContainerSize"/> 提供）；
+/// 纯 <c>style()</c> 查询默认适用于所有祖先（或最近同名祖先）。
 /// </summary>
 public sealed class CssContainerRule : CssRule
 {

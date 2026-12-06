@@ -200,7 +200,7 @@ public sealed partial class StyleEngine
     /// 收集作用域规则中与元素匹配的项：对每个候选按作用域根由近到远尝试，第一个匹配的根给出近似度。
     /// 同一规则的多个选择器（或多个根）都命中时取（特异性高，其次近似度小）的那个。
     /// </summary>
-    void CollectScopedBlocks(StyleElement element, PseudoElementKind pseudo, StyleMatchRecord? record, bool startingStyle, AncestorBloomFilter? bloom)
+    void CollectScopedBlocks(StyleElement element, ComputedStyle? parentStyle, PseudoElementKind pseudo, StyleMatchRecord? record, bool startingStyle, AncestorBloomFilter? bloom)
     {
         var entries = _scopedEntries;
         entries.Clear();
@@ -220,7 +220,7 @@ public sealed partial class StyleEngine
             if (bloom is not null && e.AncestorHashes.H0 != 0 && !bloom.MayContainAll(in e.AncestorHashes)) continue;
             var rule = e.Value;
             if (rule.Media is { } gate && !gate.Evaluate(_mediaGeneration, Environment.Media)) continue;
-            if (rule.Container is { } cg && !EvaluateContainer(cg, element, pseudo)) continue;
+            if (rule.Container is { } cg && !EvaluateContainer(cg, element, pseudo, parentStyle)) continue;
             var scope = rule.Scope!;
             if (scope.ContainsHas) _evaluatedHas = true;
             var roots = GetScopeRoots(scope, element);

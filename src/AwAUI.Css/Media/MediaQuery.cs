@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using AwAUI.Css.Cascade;
 using AwAUI.Css.Syntax;
+using AwAUI.Css.Values;
 
 namespace AwAUI.Css.Media;
 
@@ -169,7 +171,7 @@ public sealed class MediaNotCondition : MediaCondition
     public override string ToString() => "not " + Paren(Operand);
 
     internal static string Paren(MediaCondition c)
-        => c is MediaFeature or MediaGeneralEnclosed ? c.ToString()! : "(" + c + ")";
+        => c is MediaFeature or MediaGeneralEnclosed or ContainerStyleQuery ? c.ToString()! : "(" + c + ")";
 }
 
 /// <summary><c>(…) and (…)</c> 或 <c>(…) or (…)</c>。</summary>
@@ -244,6 +246,200 @@ public sealed class MediaGeneralEnclosed : MediaCondition
     public string Text { get; }
 
     internal override MediaTri Evaluate(MediaEnvironment environment) => MediaTri.Unknown;
+
+    public override string ToString() => Text;
+}
+
+/// <summary>容器样式查询 <c>style(&lt;style-query&gt;)</c>（CSS Containment 3 / Conditional 5）。</summary>
+public sealed class ContainerStyleQuery : MediaCondition
+{
+    internal ContainerStyleQuery(MediaCondition condition) => Condition = condition;
+
+    /// <summary>内部的样式特性或逻辑组合。</summary>
+    public MediaCondition Condition { get; }
+
+    internal override MediaTri Evaluate(MediaEnvironment environment) => MediaTri.Unknown;
+
+    internal override MediaTri EvaluateContainer(in ContainerQueryInput input) => Condition.EvaluateContainer(input);
+
+    internal override ContainerAxes RequiredAxes => ContainerAxes.None;
+
+    public override string ToString() => "style(" + Condition + ")";
+}
+
+/// <summary>
+/// 容器样式特性：<c>--name: value</c>（等值查询）或 <c>--name</c>（布尔存在性 / 非初始值查询）。
+/// </summary>
+public sealed class ContainerStyleFeature : MediaCondition
+{
+    static readonly CssEnvironment s_defaultEnv = new();
+
+    internal ContainerStyleFeature(string name, IReadOnlyList<CssComponentValue>? value, string text)
+    {
+        Name = name;
+        Value = value;
+        Text = text;
+        HasReferences = value is not null && PropertyParsers.ContainsReferences(value, 0);
+    }
+
+    /// <summary>自定义属性名（含 <c>--</c>，区分大小写）。</summary>
+    public string Name { get; }
+
+    /// <summary>期望值的组件值列表；布尔查询（<c>style(--accent)</c>）时为 null。</summary>
+    public IReadOnlyList<CssComponentValue>? Value { get; }
+
+    /// <summary>是否为布尔查询（检查计算值是否非初始值）。</summary>
+    public bool IsBoolean => Value is null;
+
+    /// <summary>特性文本（不含外层括号）。</summary>
+    public string Text { get; }
+
+    internal bool HasReferences { get; }
+
+    internal override MediaTri Evaluate(MediaEnvironment environment) => MediaTri.Unknown;
+
+    internal override ContainerAxes RequiredAxes => ContainerAxes.None;
+
+    internal override MediaTri EvaluateContainer(in ContainerQueryInput input)
+    {
+        var map = input.CustomProperties;
+        if (map is null) return MediaTri.Unknown;
+
+        var registry = input.Registry;
+        RegisteredCustomProperty? reg = null;
+        bool isRegistered = registry is not null && registry.TryGet(Name, out reg);
+        bool hasActual = map.TryGetValue(Name, out var actual);
+        if (!hasActual && isRegistered && reg!.InitialValue is { } initFallback)
+        {
+            actual = initFallback;
+            hasActual = true;
+        }
+
+        bool IsAtInitial()
+        {
+            if (!isRegistered) return !hasActual;
+            if (reg!.InitialValue is null) return !hasActual;
+            return !hasActual || TokensEqual(actual.Tokens, reg.InitialValue.Tokens);
+        }
+
+        // 布尔查询：style(--accent) —— 计算值不是初始值即为真
+        if (Value is null)
+            return IsAtInitial() ? MediaTri.False : MediaTri.True;
+
+        // CSS 全局关键字（initial / inherit / unset）
+        if (Value.Count == 1 && Value[0] is CssToken { Type: CssTokenType.Ident } kw && CssWideKeywordValue.TryParse(kw.Value, out var wide))
+        {
+            if (wide == CssWideKeyword.Initial || (wide == CssWideKeyword.Unset && isRegistered && !reg!.Inherits))
+                return IsAtInitial() ? MediaTri.True : MediaTri.False;
+            if (wide is CssWideKeyword.Inherit or CssWideKeyword.Unset)
+            {
+                var parentMap = input.ParentCustomProperties;
+                CustomPropertyValue? parentVal = null;
+                bool hasParent = parentMap is not null && parentMap.TryGetValue(Name, out parentVal);
+                if (!hasParent && isRegistered && reg!.InitialValue is { } pInit)
+                {
+                    parentVal = pInit;
+                    hasParent = true;
+                }
+                if (!hasParent) return !hasActual ? MediaTri.True : MediaTri.False;
+                return hasActual && TokensEqual(actual.Tokens, parentVal!.Tokens) ? MediaTri.True : MediaTri.False;
+            }
+            return MediaTri.Unknown;
+        }
+
+        IReadOnlyList<CssComponentValue> expected = Value;
+        if (HasReferences)
+        {
+            var resolver = new VariableResolver();
+            resolver.Begin(map, input.Environment ?? s_defaultEnv, registry ?? CustomPropertyRegistry.Empty, computer: null, ownMap: true);
+            int budget = VariableResolver.MaxTokens;
+            var substituted = resolver.Substitute(expected, ref budget);
+            if (substituted is null) return MediaTri.False;
+            expected = substituted;
+        }
+
+        if (isRegistered && !reg!.Syntax.IsUniversal)
+        {
+            var ctx = new LengthContext(input.FontSize, input.RootFontSize, input.Environment ?? s_defaultEnv);
+            var computedExpected = reg.Syntax.Compute(expected, ctx);
+            if (computedExpected is null || !hasActual) return MediaTri.False;
+            if (SingleNonWs(actual.Tokens) is { } aTok && SingleNonWs(computedExpected) is { } eTok
+                && CssColorParser.TryParse(aTok, out var ac) && CssColorParser.TryParse(eTok, out var ec))
+            {
+                return ac.Equals(ec) ? MediaTri.True : MediaTri.False;
+            }
+            return TokensEqual(actual.Tokens, computedExpected) ? MediaTri.True : MediaTri.False;
+        }
+
+        if (!hasActual) return MediaTri.False;
+        return TokensEqual(actual.Tokens, expected) ? MediaTri.True : MediaTri.False;
+    }
+
+    static CssComponentValue? SingleNonWs(IReadOnlyList<CssComponentValue> list)
+    {
+        CssComponentValue? found = null;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list[i] is CssToken { Type: CssTokenType.Whitespace }) continue;
+            if (found is not null) return null;
+            found = list[i];
+        }
+        return found;
+    }
+
+    /// <summary>比较两个自定义属性组件值序列：忽略首尾空白、折叠连续空白，其余按组件值结构与大小写敏感比较。</summary>
+    internal static bool TokensEqual(IReadOnlyList<CssComponentValue> a, IReadOnlyList<CssComponentValue> b)
+    {
+        int ia = 0, ea = a.Count;
+        while (ia < ea && a[ia] is CssToken { Type: CssTokenType.Whitespace }) ia++;
+        while (ea > ia && a[ea - 1] is CssToken { Type: CssTokenType.Whitespace }) ea--;
+
+        int ib = 0, eb = b.Count;
+        while (ib < eb && b[ib] is CssToken { Type: CssTokenType.Whitespace }) ib++;
+        while (eb > ib && b[eb - 1] is CssToken { Type: CssTokenType.Whitespace }) eb--;
+
+        while (ia < ea && ib < eb)
+        {
+            bool wa = a[ia] is CssToken { Type: CssTokenType.Whitespace };
+            bool wb = b[ib] is CssToken { Type: CssTokenType.Whitespace };
+            if (wa || wb)
+            {
+                if (wa != wb) return false;
+                while (ia < ea && a[ia] is CssToken { Type: CssTokenType.Whitespace }) ia++;
+                while (ib < eb && b[ib] is CssToken { Type: CssTokenType.Whitespace }) ib++;
+                continue;
+            }
+            if (!ComponentEqual(a[ia++], b[ib++])) return false;
+        }
+        return ia == ea && ib == eb;
+    }
+
+    static bool ComponentEqual(CssComponentValue a, CssComponentValue b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        switch (a)
+        {
+            case CssToken x when b is CssToken y:
+                if (x.Type != y.Type) return false;
+                return x.Type switch
+                {
+                    CssTokenType.Whitespace => true,
+                    CssTokenType.Number => x.Number.Equals(y.Number),
+                    CssTokenType.Percentage => x.Number.Equals(y.Number),
+                    CssTokenType.Dimension => x.Number.Equals(y.Number) && string.Equals(x.Unit, y.Unit, StringComparison.Ordinal),
+                    CssTokenType.Delim => x.Delim == y.Delim,
+                    CssTokenType.Hash => x.HashType == y.HashType && string.Equals(x.Value, y.Value, StringComparison.Ordinal),
+                    _ => string.Equals(x.Value, y.Value, StringComparison.Ordinal),
+                };
+            case CssFunction x when b is CssFunction y:
+                return string.Equals(x.Name, y.Name, StringComparison.Ordinal) && x.IsClosed == y.IsClosed
+                    && TokensEqual(x.Arguments, y.Arguments);
+            case CssSimpleBlock x when b is CssSimpleBlock y:
+                return x.Open == y.Open && x.IsClosed == y.IsClosed && TokensEqual(x.Values, y.Values);
+            default:
+                return false;
+        }
+    }
 
     public override string ToString() => Text;
 }
@@ -573,16 +769,22 @@ internal enum ContainerAxes : byte
     Both = 3,
 }
 
-/// <summary>容器查询求值的输入：查询容器的内容盒尺寸（未知的轴为 NaN）与字体大小。</summary>
+/// <summary>容器查询求值的输入：查询容器的内容盒尺寸（未知的轴为 NaN）、字体大小与自定义属性映射。</summary>
 internal readonly struct ContainerQueryInput
 {
-    public ContainerQueryInput(double width, double height, double fontSize, double rootFontSize, MediaEnvironment media)
+    public ContainerQueryInput(double width, double height, double fontSize, double rootFontSize, MediaEnvironment media,
+        CustomPropertyMap? customProperties = null, CustomPropertyMap? parentCustomProperties = null,
+        CssEnvironment? environment = null, CustomPropertyRegistry? registry = null)
     {
         Width = width;
         Height = height;
         FontSize = fontSize;
         RootFontSize = rootFontSize;
         Media = media;
+        CustomProperties = customProperties;
+        ParentCustomProperties = parentCustomProperties;
+        Environment = environment;
+        Registry = registry;
     }
 
     public double Width { get; }
@@ -592,6 +794,10 @@ internal readonly struct ContainerQueryInput
     public double FontSize { get; }
     public double RootFontSize { get; }
     public MediaEnvironment Media { get; }
+    public CustomPropertyMap? CustomProperties { get; }
+    public CustomPropertyMap? ParentCustomProperties { get; }
+    public CssEnvironment? Environment { get; }
+    public CustomPropertyRegistry? Registry { get; }
 }
 
 /// <summary>prefers-contrast 的取值。</summary>
