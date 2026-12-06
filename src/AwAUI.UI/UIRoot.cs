@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.ExceptionServices;
+using AwAUI.Graphics.Interop;
 using AwAUI.Platform;
 using AwAUI.Threading;
 using AwAUI.UI.Accessibility;
@@ -110,11 +111,18 @@ public sealed class UIRoot
     /// <summary>承载这个根的 <see cref="UIHost"/>；无窗口渲染（测试、服务端）直接构造 <see cref="UIRoot"/> 时为 null。</summary>
     public UIHost? Host { get; internal set; }
 
+    /// <summary>
+    /// 渲染后端提供的零拷贝外部 GPU 纹理互操作能力（经 <see cref="UIHost"/> 从
+    /// <see cref="Graphics.RenderBackend.GetFeature{T}"/> 自动注入）；软件渲染后端或未配置时为 null。
+    /// </summary>
+    public GpuInteropFeature? GpuInterop { get; internal set; }
+
     UIClock? _clock;
     bool _clockSet;
     ImageCache? _images;
     AccessibilityTree? _accessibility;
     List<NativeViewHostElement>? _nativeViewHosts;
+    List<GpuViewportElement>? _gpuViewports;
 
     internal IReadOnlyList<NativeViewHostElement>? NativeViewHostsOrNull => _nativeViewHosts;
 
@@ -127,6 +135,31 @@ public sealed class UIRoot
     internal void UnregisterNativeViewHost(NativeViewHostElement host)
     {
         _nativeViewHosts?.Remove(host);
+    }
+
+    internal IReadOnlyList<GpuViewportElement>? GpuViewportsOrNull => _gpuViewports;
+
+    internal void RegisterGpuViewport(GpuViewportElement viewport)
+    {
+        var list = _gpuViewports ??= new List<GpuViewportElement>();
+        if (!list.Contains(viewport)) list.Add(viewport);
+    }
+
+    internal void UnregisterGpuViewport(GpuViewportElement viewport)
+    {
+        _gpuViewports?.Remove(viewport);
+    }
+
+    internal bool HasPendingGpuViewportFrames
+    {
+        get
+        {
+            var list = _gpuViewports;
+            if (list is null || list.Count == 0) return false;
+            for (int i = 0; i < list.Count; i++)
+                if (list[i].NeedsTick) return true;
+            return false;
+        }
     }
 
     /// <summary>
