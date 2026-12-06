@@ -1616,6 +1616,27 @@ internal sealed partial class RasterContext
                 Math.Min(bufRect.Height, MaxPerspectiveLayerDim));
         }
 
+        // 提前投影与裁剪（对背面隐藏、近平面外以及多线程条带光栅中与当前条带不相交的 3D 卡片，
+        // 直接跳过离屏位图分配与整棵子树重放）
+        var outerCtm = _state.Ctm;
+        Span<PerspectiveQuadRasterizer.ClipVertex> earlyClip = stackalloc PerspectiveQuadRasterizer.ClipVertex[6];
+        int earlyVerts = PerspectiveQuadRasterizer.ProjectAndClip(
+            localRect,
+            bufRect.X,
+            bufRect.Y,
+            layerScale,
+            in c.Transform,
+            in outerCtm,
+            frame.PerspectiveBackfaceHidden,
+            earlyClip,
+            out var earlyBounds,
+            out _);
+        if (earlyVerts < 3 || earlyBounds.Intersect(_state.Clip.Bounds).IsEmpty)
+        {
+            _state = new State(Matrix3x2.Identity, ClipState.Empty, true);
+            return;
+        }
+
         _layerDepth++;
         frame.Offscreen = true;
         frame.PerspectiveLocalRect = localRect;

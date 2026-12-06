@@ -123,6 +123,7 @@ public sealed class UIRoot
     AccessibilityTree? _accessibility;
     List<NativeViewHostElement>? _nativeViewHosts;
     List<GpuViewportElement>? _gpuViewports;
+    List<GpuViewportElement>? _dirtyGpuSurfacePresent;
 
     internal IReadOnlyList<NativeViewHostElement>? NativeViewHostsOrNull => _nativeViewHosts;
 
@@ -148,6 +149,48 @@ public sealed class UIRoot
     internal void UnregisterGpuViewport(GpuViewportElement viewport)
     {
         _gpuViewports?.Remove(viewport);
+        _dirtyGpuSurfacePresent?.Remove(viewport);
+    }
+
+    internal void MarkGpuSurfacePresentDirty(GpuViewportElement viewport)
+    {
+        var list = _dirtyGpuSurfacePresent ??= new List<GpuViewportElement>(2);
+        for (int i = 0; i < list.Count; i++)
+            if (ReferenceEquals(list[i], viewport)) return;
+        list.Add(viewport);
+    }
+
+    internal bool ConsumeGpuSurfacePresentDirty(RenderPipeline pipeline, out Rect damage)
+    {
+        var list = _dirtyGpuSurfacePresent;
+        if (list is null || list.Count == 0)
+        {
+            damage = default;
+            return false;
+        }
+        Rect union = default;
+        bool hasAny = false;
+        for (int i = 0; i < list.Count; i++)
+        {
+            var r = pipeline.GetTransformedBounds(list[i]);
+            if (r.Width <= 0 || r.Height <= 0) continue;
+            if (!hasAny)
+            {
+                union = r;
+                hasAny = true;
+            }
+            else
+            {
+                float x0 = MathF.Min(union.Left, r.Left);
+                float y0 = MathF.Min(union.Top, r.Top);
+                float x1 = MathF.Max(union.Right, r.Right);
+                float y1 = MathF.Max(union.Bottom, r.Bottom);
+                union = Rect.FromLTRB(x0, y0, x1, y1);
+            }
+        }
+        list.Clear();
+        damage = union;
+        return true;
     }
 
     internal bool HasPendingGpuViewportFrames

@@ -217,6 +217,7 @@ public sealed class GpuViewportElement : ReplacedElement
         if (sampling != ImageSampling.Nearest) sampling = ImageSampling.Linear;
         if (_content.Sampling == sampling) return;
         _content.Sampling = sampling;
+        _content.PaintedDrawOp = false;
         PropertyChanged("sampling", ElementDirtyFlags.Paint);
     }
 
@@ -345,6 +346,9 @@ public sealed class GpuViewportElement : ReplacedElement
         var active = _activeSurface;
         _activeSurface = null;
         _content.Surface = null;
+        _content.PaintedDrawOp = false;
+        _content.LastPaintedSurface = null;
+        _content.LastPaintedSize = default;
         if (active is not null)
             active.FramePresented -= OnSurfaceFramePresented;
         var owned = _ownedSurface;
@@ -360,8 +364,7 @@ public sealed class GpuViewportElement : ReplacedElement
         if (dispatcher is null || dispatcher.CheckAccess())
         {
             if (!ReferenceEquals(Root, root)) return;
-            MarkDirty(ElementDirtyFlags.Paint);
-            root.RequestFrame();
+            MarkSurfacePresentedOnUiThread(root);
             return;
         }
 
@@ -377,6 +380,29 @@ public sealed class GpuViewportElement : ReplacedElement
         Interlocked.Exchange(ref _crossThreadPaintQueued, 0);
         var root = Root;
         if (root is null) return;
+        MarkSurfacePresentedOnUiThread(root);
+    }
+
+    /// <summary>
+    /// 零重录快路径：当当前 <see cref="GpuSurface"/> 已在上一帧录制为 <c>DrawGpuSurface</c> 且像素尺寸未变时，
+    /// 外部 3D 引擎翻帧不改变任何 DisplayList 命令（后端在渲染期动态调用 <see cref="GpuSurface.AcquireLatestFrame"/>），
+    /// 只需通知 <see cref="UIHost"/> 跳过 UI 重录、仅重提交并局部刷新本视口区域即可。
+    /// </summary>
+    void MarkSurfacePresentedOnUiThread(UIRoot root)
+    {
+        var surface = _activeSurface;
+        if (root.Host is not null
+            && _content.PaintedDrawOp
+            && ReferenceEquals(_content.LastPaintedSurface, surface)
+            && surface is { IsDisposed: false }
+            && surface.AcquireLatestFrame() is not null
+            && surface.Size == _content.LastPaintedSize)
+        {
+            root.MarkGpuSurfacePresentDirty(this);
+            root.RequestFrame();
+            return;
+        }
+        _content.PaintedDrawOp = false;
         MarkDirty(ElementDirtyFlags.Paint);
         root.RequestFrame();
     }
@@ -471,14 +497,27 @@ public sealed class GpuViewportElement : ReplacedElement
         public GpuSurface? Surface;
         public ImageSampling Sampling = ImageSampling.Linear;
         public Size Size;
+        public GpuSurface? LastPaintedSurface;
+        public PixelSize LastPaintedSize;
+        public bool PaintedDrawOp;
 
         public override Size NaturalSize => Size;
 
         public override void Paint(DrawingContext dc, Rect contentBox, ComputedStyle style, float scale)
         {
             var surface = Surface;
-            if (surface is null || surface.IsDisposed || surface.AcquireLatestFrame() is null) return;
-            if (!(contentBox.Width > 0) || !(contentBox.Height > 0)) return;
+            if (surface is null || surface.IsDisposed || surface.AcquireLatestFrame() is null)
+            {
+                PaintedDrawOp = false;
+                LastPaintedSurface = null;
+                LastPaintedSize = default;
+                return;
+            }
+            if (!(contentBox.Width > 0) || !(contentBox.Height > 0))
+            {
+                PaintedDrawOp = false;
+                return;
+            }
 
             float safeScale = scale > 0 && !float.IsInfinity(scale) && !float.IsNaN(scale) ? scale : 1f;
             var pxSize = surface.Size;
@@ -487,13 +526,20 @@ public sealed class GpuViewportElement : ReplacedElement
                 : Size;
 
             var dst = ObjectFitting.Place(style.ObjectFit, style.ObjectPosition, natural, naturalRatio: null, contentBox);
-            if (!(dst.Width > 0) || !(dst.Height > 0)) return;
+            if (!(dst.Width > 0) || !(dst.Height > 0))
+            {
+                PaintedDrawOp = false;
+                return;
+            }
             dst = ObjectFitting.SnapToDevice(dst, safeScale);
 
             bool clipped = BeginContentClip(dc, contentBox, style, Owner, Overflows(dst, contentBox));
             try
             {
                 dc.DrawGpuSurface(surface, dst, Sampling, opacity: 1f);
+                LastPaintedSurface = surface;
+                LastPaintedSize = pxSize;
+                PaintedDrawOp = true;
             }
             finally
             {

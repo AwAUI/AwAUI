@@ -18,6 +18,8 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
     List<(IntPtr Event, ulong Value)>? _pendingSignalEvents;
     IntPtr _commandBuffer;
     IntPtr _blit;
+    IntPtr _renderPassDesc;
+    IntPtr _renderPassColor0;
     MetalRenderPass? _pass;
     MetalRenderPass? _reusablePass;
     MetalSwapchain? _present;
@@ -130,8 +132,12 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         IntPtr encoder;
         using (AutoreleasePool.Push())
         {
-            var rp = Send(Class("MTLRenderPassDescriptor"), Sel("renderPassDescriptor"));
-            var a0 = Send(Send(rp, Sel("colorAttachments")), Sel("objectAtIndexedSubscript:"), 0UL);
+            if (_renderPassDesc == IntPtr.Zero)
+            {
+                _renderPassDesc = Retain(Send(Class("MTLRenderPassDescriptor"), Sel("renderPassDescriptor")));
+                _renderPassColor0 = Send(Send(_renderPassDesc, Sel("colorAttachments")), Sel("objectAtIndexedSubscript:"), 0UL);
+            }
+            var a0 = _renderPassColor0;
             SendVoid(a0, Sel("setTexture:"), target.Handle);
             SendVoid(a0, Sel("setLoadAction:"), desc.Load switch
             {
@@ -149,7 +155,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
                     Red = Clamp01(c.R) * a, Green = Clamp01(c.G) * a, Blue = Clamp01(c.B) * a, Alpha = a,
                 });
             }
-            encoder = Retain(Send(_commandBuffer, Sel("renderCommandEncoderWithDescriptor:"), rp));
+            encoder = Retain(Send(_commandBuffer, Sel("renderCommandEncoderWithDescriptor:"), _renderPassDesc));
         }
         if (encoder == IntPtr.Zero) throw new GpuException("Could not create a Metal render command encoder.");
         var rpObj = _reusablePass ??= new MetalRenderPass(this, _device);
@@ -245,6 +251,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
             SendVoid(drawable, Sel("present"));
         }
         Release(drawable);
+        ReleaseRenderPassDesc();
         var submission = new MetalSubmission(_commandBuffer, _chunks.ToArray());
         _commandBuffer = IntPtr.Zero;
         _chunks.Clear();
@@ -271,6 +278,14 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         _blit = IntPtr.Zero;
     }
 
+    void ReleaseRenderPassDesc()
+    {
+        if (_renderPassDesc == IntPtr.Zero) return;
+        Release(_renderPassDesc);
+        _renderPassDesc = IntPtr.Zero;
+        _renderPassColor0 = IntPtr.Zero;
+    }
+
     void ThrowIfDone()
     {
         if (_done) throw new InvalidOperationException("The command list has already been submitted or disposed.");
@@ -289,6 +304,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         _pass = null;
         DiscardPendingSignalEvents();
         EndBlit();
+        ReleaseRenderPassDesc();
         // 未提交的命令缓冲直接丢弃；上传块没有被 GPU 使用，立即归还
         Release(_commandBuffer);
         _commandBuffer = IntPtr.Zero;

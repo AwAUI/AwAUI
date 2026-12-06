@@ -14,6 +14,14 @@ namespace AwAUI.UI;
 /// </summary>
 internal sealed class HitSpace
 {
+    sealed class Data3D
+    {
+        public Matrix4x4 Transform3D;
+        public Matrix4x4 Inverse3D;
+    }
+
+    Data3D? _data3D;
+
     public HitSpace(HitSpace? parent, in Matrix3x2 inverse, bool hasInverse, Rect parentClip, in RoundRect parentClipShape, VectorPath? clipPath)
     {
         Parent = parent;
@@ -28,40 +36,61 @@ internal sealed class HitSpace
     public HitSpace(HitSpace? parent, in Matrix4x4 transform3D, in Matrix4x4 inverse3D, int context3DId,
         Rect parentClip, in RoundRect parentClipShape, VectorPath? clipPath)
     {
+        _data3D = new Data3D { Transform3D = transform3D, Inverse3D = inverse3D };
         Parent = parent;
         Inverse = Matrix3x2.Identity;
         HasInverse = false;
-        Transform3D = transform3D;
-        Inverse3D = inverse3D;
         Context3DId = context3DId != 0 ? context3DId : (parent?.Context3DId ?? 0);
         ParentClip = parentClip;
         ParentClipShape = parentClipShape;
         ClipPath = clipPath;
     }
 
-    public HitSpace? Parent { get; }
+    internal void Reset3D(HitSpace? parent, in Matrix4x4 transform3D, in Matrix4x4 inverse3D, int context3DId,
+        Rect parentClip, in RoundRect parentClipShape, VectorPath? clipPath)
+    {
+        var d = _data3D ??= new Data3D();
+        d.Transform3D = transform3D;
+        d.Inverse3D = inverse3D;
+        Parent = parent;
+        Inverse = Matrix3x2.Identity;
+        HasInverse = false;
+        Context3DId = context3DId != 0 ? context3DId : (parent?.Context3DId ?? 0);
+        ParentClip = parentClip;
+        ParentClipShape = parentClipShape;
+        ClipPath = clipPath;
+        QueryId = 0;
+        LocalPoint = default;
+        Inside = false;
+        HitZ = 0f;
+    }
+
+    public HitSpace? Parent { get; private set; }
 
     /// <summary>父空间 → 本空间（2D 仿射快速路径）。</summary>
-    public Matrix3x2 Inverse { get; }
-    public bool HasInverse { get; }
+    public Matrix3x2 Inverse { get; private set; }
+    public bool HasInverse { get; private set; }
 
     /// <summary>本空间 → 父空间（3D 透视正变换，用于计算射线交点深度 zHit 与近平面检验）。</summary>
-    public Matrix4x4? Transform3D { get; }
+    public Matrix4x4? Transform3D => _data3D is { } d ? d.Transform3D : null;
 
     /// <summary>父空间 → 本空间 z = 0 局部平面的 3×3 逆单应性矩阵（存于 M11/M12/M14、M21/M22/M24、M41/M42/M44）。</summary>
-    public Matrix4x4? Inverse3D { get; }
+    public Matrix4x4? Inverse3D => _data3D is { } d ? d.Inverse3D : null;
 
-    public bool HasInverse3D => Inverse3D.HasValue;
+    internal ref readonly Matrix4x4 Transform3DRef => ref _data3D!.Transform3D;
+    internal ref readonly Matrix4x4 Inverse3DRef => ref _data3D!.Inverse3D;
+
+    public bool HasInverse3D => _data3D is not null;
 
     /// <summary>所属 <c>preserve-3d</c> 3D 渲染上下文的帧内编号（0 表示非 preserve-3d 平面）；同一编号内的命中按最近深度裁决。</summary>
-    public int Context3DId { get; }
+    public int Context3DId { get; private set; }
 
     /// <summary>进入本空间之前（父空间中）全部祖先裁剪的轴对齐交集与最内层的圆角裁剪。</summary>
-    public Rect ParentClip { get; }
-    public RoundRect ParentClipShape { get; }
+    public Rect ParentClip { get; private set; }
+    public RoundRect ParentClipShape { get; private set; }
 
     /// <summary>本空间中的 <c>clip-path</c>（没有时为 null）。</summary>
-    public VectorPath? ClipPath { get; }
+    public VectorPath? ClipPath { get; private set; }
 
     // 每次查询的缓存
     internal long QueryId;
@@ -214,6 +243,8 @@ public sealed partial class RenderPipeline
         b.EffectsParentBorder = parentBorder;
         b.HasTransform = false;
         b.Transform = b.InverseTransform = Matrix3x2.Identity;
+        b.HasLocalTransform3D = false;
+        b.LocalTransform3D = Matrix4x4.Identity;
         b.HasPerspectiveTransform = false;
         b.Transform3D = b.InverseHomography = Matrix4x4.Identity;
         b.EffectsInvisible = false;
@@ -226,6 +257,8 @@ public sealed partial class RenderPipeline
         if (HasTransformStyle(s))
         {
             var m4 = BoxTransform(b, s);
+            b.HasLocalTransform3D = true;
+            b.LocalTransform3D = m4;
             if (hasParentPersp && CssTransforms.GetChildPerspective(parentStyle!, parentBorder) is { } pm)
                 m4 *= pm;
 
@@ -955,7 +988,9 @@ public sealed partial class RenderPipeline
         if (ctx.ClipPath is { } clip) _dc?.ClipPath(clip);
         if (ctx.HasPerspectiveTransform)
         {
-            _hitSpace = new HitSpace(_hitSpace, ctx.Transform3D, ctx.InverseHomography, _hitSpace?.Context3DId ?? 0, _hitClip, _hitClipShape, ctx.ClipPath);
+            var t3d = ctx.Transform3D;
+            var inv3d = ctx.InverseHomography;
+            _hitSpace = ctx.Reuse3DHitSpace(_hitSpace, in t3d, in inv3d, _hitSpace?.Context3DId ?? 0, _hitClip, in _hitClipShape, ctx.ClipPath);
             _hitClip = s_noClip;
             _hitClipShape = default;
             scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: true, scope.Transformed, scope.PerspectiveLayerPushed);
@@ -1145,7 +1180,7 @@ public sealed partial class RenderPipeline
             {
                 if (inside)
                 {
-                    if (TryUnproject3D(s.Transform3D!.Value, s.Inverse3D!.Value, p, out lp, out float z))
+                    if (TryUnproject3D(in s.Transform3DRef, in s.Inverse3DRef, p, out lp, out float z))
                         hitZ = z;
                     else
                         inside = false;
@@ -1338,6 +1373,7 @@ public sealed partial class RenderPipeline
     }
 
     readonly Stack<List<Plane3D>> _plane3DPool = new();
+    Plane3D[] _sortedPlanes3D = Array.Empty<Plane3D>();
 
     List<Plane3D> RentPlane3DList() => _plane3DPool.Count > 0 ? _plane3DPool.Pop() : new List<Plane3D>();
 
@@ -1347,11 +1383,17 @@ public sealed partial class RenderPipeline
         _plane3DPool.Push(list);
     }
 
+    Matrix4x4 CachedBoxTransform(RenderBox b, ComputedStyle s)
+    {
+        EnsureEffects(b);
+        return b.HasLocalTransform3D ? b.LocalTransform3D : Matrix4x4.Identity;
+    }
+
     /// <summary>计算 3D 渲染上下文根的精确投影墨迹包围盒：沿 preserve-3d 树累积 4×4 矩阵并合并全部参与平面的投影包围盒。</summary>
     Rect Compute3DContextInk(RenderBox root)
     {
         var s = root.Style!;
-        var world = HasTransformStyle(s) ? BoxTransform(root, s) : Matrix4x4.Identity;
+        var world = HasTransformStyle(s) ? CachedBoxTransform(root, s) : Matrix4x4.Identity;
         if (TryGetParentPerspectiveStyle(root, out var pps, out var ppb) && CssTransforms.GetChildPerspective(pps!, ppb) is { } pm)
             world *= pm;
         if (!IsFinite(in world)) return default;
@@ -1388,7 +1430,8 @@ public sealed partial class RenderPipeline
     {
         var cb = e.Render;
         if (cb is null || !cb.HasBox || cb.Style is not { } cs || cb.Kind is BoxKind.Inline or BoxKind.AnonymousText) return;
-        var local = HasTransformStyle(cs) ? BoxTransform(cb, cs) : Matrix4x4.Identity;
+        EnsureEffects(cb);
+        var local = cb.HasLocalTransform3D ? cb.LocalTransform3D : Matrix4x4.Identity;
         var childWorld = local * parentWorld;
         if (!IsFinite(in childWorld)) return;
         if (UsedPreserve3D(cb))
@@ -1396,7 +1439,6 @@ public sealed partial class RenderPipeline
             Accumulate3DContextInk(cb, in childWorld, ref acc);
             return;
         }
-        EnsureEffects(cb);
         var geom = cb.ContentInk;
         if (geom.Width <= 0 && geom.Height <= 0) geom = cb.Border;
         if (cb.Filter is { } f) geom = InflateForFilter(f, geom);
@@ -1458,7 +1500,8 @@ public sealed partial class RenderPipeline
     void Collect3DChild(RenderBox child, in Matrix4x4 parentWorld, List<Plane3D> planes, ref int order)
     {
         var s = child.Style!;
-        var local = HasTransformStyle(s) ? BoxTransform(child, s) : Matrix4x4.Identity;
+        EnsureEffects(child);
+        var local = child.HasLocalTransform3D ? child.LocalTransform3D : Matrix4x4.Identity;
         var childWorld = local * parentWorld;
         if (!IsFinite(in childWorld)) return;
         if (UsedPreserve3D(child))
@@ -1466,7 +1509,6 @@ public sealed partial class RenderPipeline
             Collect3DPlanes(child, in childWorld, isRoot: false, planes, ref order);
             return;
         }
-        EnsureEffects(child);
         var geom = child.Border.Width > 0 && child.Border.Height > 0 ? child.Border : child.ContentInk;
         if (IsCompletelyBehindCamera(in childWorld, geom)) return;
         if (!TryInvertHomography(in childWorld, out var invH, out double detH)) return;
@@ -1674,9 +1716,10 @@ public sealed partial class RenderPipeline
     }
 
     /// <summary>
-    /// 按相机空间深度由远到近排序参与平面：先按 (CenterZ, PaintOrder) 稳定排序，再对屏幕相交平面执行前后测试与拓扑精排（遇环安全回退）。
+    /// 按相机空间深度由远到近排序参与平面：先按 (CenterZ, PaintOrder) 稳定排序，若深度区间互不重叠直接 O(n) 返回，
+    /// 否则对屏幕相交平面执行前后测试与零堆分配拓扑精排（遇环安全回退）。
     /// </summary>
-    static void Sort3DPlanes(List<Plane3D> planes)
+    void Sort3DPlanes(List<Plane3D> planes)
     {
         int n = planes.Count;
         if (n <= 1) return;
@@ -1690,27 +1733,47 @@ public sealed partial class RenderPipeline
 
         if (n > 128) return;
 
-        // 对中小型 3D 场景（翻转卡片、立方体、轮播等）按平面前后关系做拓扑排序，避免非传递比较破坏快排稳定性
-        var inDegree = new int[n];
-        var adjLo = new ulong[n];
-        var adjHi = new ulong[n];
+        // O(n) 快路径：若按 CenterZ 排好后各平面的 Z 区间互不重叠（每一项 MinZ >= 前序最大 MaxZ），
+        // 画家顺序已严格唯一，直接跳过 O(n²) 拓扑精排
+        const float ZEps = 1e-3f;
+        float runningMaxZ = planes[0].MaxZ;
+        bool anyZOverlap = false;
+        for (int i = 1; i < n; i++)
+        {
+            var pi = planes[i];
+            if (pi.MinZ < runningMaxZ - ZEps)
+            {
+                anyZOverlap = true;
+                break;
+            }
+            if (pi.MaxZ > runningMaxZ) runningMaxZ = pi.MaxZ;
+        }
+        if (!anyZOverlap) return;
+
+        // 对中小型 3D 场景（翻转卡片、立方体、轮播等）按平面前后关系做零堆分配拓扑排序，避免非传递比较破坏快排稳定性
+        Span<int> inDegree = stackalloc int[n];
+        Span<ulong> adjLo = stackalloc ulong[n];
+        Span<ulong> adjHi = stackalloc ulong[n];
+        inDegree.Clear();
+        adjLo.Clear();
+        adjHi.Clear();
         bool hasConstraint = false;
 
         for (int i = 0; i < n; i++)
         {
+            var pi = planes[i];
             for (int j = i + 1; j < n; j++)
             {
-                int rel = ComparePlaneOcclusion(planes[i], planes[j]);
+                var pj = planes[j];
+                int rel = ComparePlaneOcclusion(in pi, in pj);
                 if (rel < 0)
                 {
-                    // i 应在 j 之前绘制
                     if (j < 64) adjLo[i] |= 1UL << j; else adjHi[i] |= 1UL << (j - 64);
                     inDegree[j]++;
                     hasConstraint = true;
                 }
                 else if (rel > 0)
                 {
-                    // j 应在 i 之前绘制
                     if (i < 64) adjLo[j] |= 1UL << i; else adjHi[j] |= 1UL << (i - 64);
                     inDegree[i]++;
                     hasConstraint = true;
@@ -1719,8 +1782,12 @@ public sealed partial class RenderPipeline
         }
         if (!hasConstraint) return;
 
-        var used = new bool[n];
-        var sorted = new Plane3D[n];
+        Span<bool> used = stackalloc bool[n];
+        used.Clear();
+        if (_sortedPlanes3D.Length < n)
+            _sortedPlanes3D = new Plane3D[Math.Max(n, 32)];
+        var sorted = _sortedPlanes3D;
+
         for (int step = 0; step < n; step++)
         {
             int pick = -1;
@@ -1730,7 +1797,6 @@ public sealed partial class RenderPipeline
             }
             if (pick < 0)
             {
-                // 存在相互穿插环：按已排好的 (CenterZ, PaintOrder) 选最远未输出平面破环
                 for (int i = 0; i < n; i++)
                 {
                     if (!used[i]) { pick = i; break; }
@@ -1746,6 +1812,7 @@ public sealed partial class RenderPipeline
             }
         }
         for (int i = 0; i < n; i++) planes[i] = sorted[i];
+        Array.Clear(sorted, 0, n);
     }
 
     bool HasOwnVisuals(RenderBox b)
@@ -1782,7 +1849,7 @@ public sealed partial class RenderPipeline
         var savedScope = _clipScope;
 
         var s = root.Style!;
-        var rootWorld = HasTransformStyle(s) ? BoxTransform(root, s) : Matrix4x4.Identity;
+        var rootWorld = HasTransformStyle(s) ? CachedBoxTransform(root, s) : Matrix4x4.Identity;
         if (TryGetParentPerspectiveStyle(root, out var pps, out var ppb) && CssTransforms.GetChildPerspective(pps!, ppb) is { } pm)
             rootWorld *= pm;
 
@@ -1829,7 +1896,7 @@ public sealed partial class RenderPipeline
         var s = b.Style!;
         if (plane.IsOwnPlane)
         {
-            _hitSpace = new HitSpace(rootSpace, in plane.WorldTransform, in plane.InverseHomography, context3DId, rootHitClip, in rootHitClipShape, null);
+            _hitSpace = b.Reuse3DHitSpace(rootSpace, in plane.WorldTransform, in plane.InverseHomography, context3DId, rootHitClip, in rootHitClipShape, null);
             _hitClip = s_noClip;
             _hitClipShape = default;
             _cull = s_noClip;
@@ -1870,7 +1937,7 @@ public sealed partial class RenderPipeline
         bool hiddenOpacity = s.Opacity <= 0;
         bool pushedPerspective = false;
         bool pushedInnerGroup = false;
-        _hitSpace = new HitSpace(rootSpace, in plane.WorldTransform, in plane.InverseHomography, context3DId, rootHitClip, in rootHitClipShape, b.ClipPath);
+        _hitSpace = b.Reuse3DHitSpace(rootSpace, in plane.WorldTransform, in plane.InverseHomography, context3DId, rootHitClip, in rootHitClipShape, b.ClipPath);
         _hitClip = s_noClip;
         _hitClipShape = default;
         _cull = s_noClip;

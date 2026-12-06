@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using AwAUI.Graphics;
 using AwAUI.Render.Rhi;
 
@@ -358,8 +359,9 @@ internal static class PerspectiveQuadRasterizer
         }
 
         int maxSpan = area.Width;
-        var colors = ArrayPool<Vector4>.Shared.Rent(maxSpan);
-        var covs = ArrayPool<float>.Shared.Rent(maxSpan);
+        bool useFastSrcOver = blendMode == BlendMode.SrcOver;
+        Vector4[]? colors = null;
+        float[]? covs = null;
 
         byte* srcBase = (byte*)source.Address;
         int srcRowBytes = source.RowBytes;
@@ -367,8 +369,10 @@ internal static class PerspectiveQuadRasterizer
         int srcMaxY = source.Height - 1;
         bool srcBgra = source.Format == PixelFormat.Bgra8888;
         bool dstBgra = destination.Format == PixelFormat.Bgra8888;
+        bool swapRB = srcBgra != dstBgra;
         double edgeMargin = antiAlias ? 0.5 : 0.0;
         const float Inv255 = 1f / 255f;
+        uint opacity255 = (uint)(opacity * 255f + 0.5f);
 
         int minWrittenX = int.MaxValue, minWrittenY = int.MaxValue;
         int maxWrittenX = int.MinValue, maxWrittenY = int.MinValue;
@@ -381,26 +385,47 @@ internal static class PerspectiveQuadRasterizer
                 double py = y + 0.5;
                 double xLo = area.X;
                 double xHi = area.Right;
+                double xInnerLo = area.X;
+                double xInnerHi = area.Right;
+                bool hasInterior = true;
                 bool skipRow = false;
 
                 for (int e = 0; e < edgeCount; e++)
                 {
                     double nx = edgeNx[e];
-                    double val = edgeNy[e] * py + edgeC[e] + edgeMargin;
+                    double baseVal = edgeNy[e] * py + edgeC[e];
+                    double val = baseVal + edgeMargin;
                     if (nx > 1e-9)
                     {
                         double bound = -val / nx - 0.5;
                         if (bound > xLo) xLo = bound;
+                        if (antiAlias)
+                        {
+                            double innerBound = -(baseVal - 0.5) / nx - 0.5;
+                            if (innerBound > xInnerLo) xInnerLo = innerBound;
+                        }
+                        else if (bound > xInnerLo) xInnerLo = bound;
                     }
                     else if (nx < -1e-9)
                     {
                         double bound = -val / nx - 0.5;
                         if (bound < xHi) xHi = bound;
+                        if (antiAlias)
+                        {
+                            double innerBound = -(baseVal - 0.5) / nx - 0.5;
+                            if (innerBound < xInnerHi) xInnerHi = innerBound;
+                        }
+                        else if (bound < xInnerHi) xInnerHi = bound;
                     }
-                    else if (val < 0.0)
+                    else
                     {
-                        skipRow = true;
-                        break;
+                        if (val < 0.0)
+                        {
+                            skipRow = true;
+                            break;
+                        }
+                        if (antiAlias && baseVal < 0.5)
+                            hasInterior = false;
                     }
                 }
                 if (skipRow) continue;
@@ -409,41 +434,104 @@ internal static class PerspectiveQuadRasterizer
                 int xEnd = Math.Min(area.Right, (int)Math.Ceiling(xHi) + 1);
                 if (xEnd <= xStart) continue;
 
+                int innerStart = hasInterior ? Math.Clamp((int)Math.Ceiling(xInnerLo) + 1, xStart, xEnd) : xEnd;
+                int innerEnd = hasInterior ? Math.Clamp((int)Math.Floor(xInnerHi), innerStart, xEnd) : xEnd;
+
+                if (useFastSrcOver && !clip.HasMaskAt(y))
+                {
+                    int rowSpan = xEnd - xStart;
+                    var dstRow = destination.GetRow(y - dstOffsetY);
+                    fixed (byte* dstRowPtr = dstRow)
+                    {
+                        uint* dst = (uint*)dstRowPtr + (xStart - dstOffsetX);
+                        double px0 = xStart + 0.5;
+                        double curU = i11 * px0 + i12 * py + i13;
+                        double curV = i21 * px0 + i22 * py + i23;
+                        double curW = i31 * px0 + i32 * py + i33;
+
+                        int leftEnd = innerStart;
+                        if (leftEnd > xStart)
+                        {
+                            for (int e = 0; e < edgeCount; e++)
+                                edgeDists[e] = edgeNx[e] * px0 + edgeNy[e] * py + edgeC[e];
+                            RasterizeEdgeFastSrcOver(
+                                xStart, leftEnd, xStart, dst,
+                                ref curU, ref curV, ref curW, i11, i21, i31,
+                                edgeNx, edgeDists, edgeCount, antiAlias, opacity,
+                                srcBase, srcRowBytes, srcMaxX, srcMaxY, swapRB);
+                        }
+
+                        if (innerEnd > innerStart)
+                        {
+                            RasterizeInteriorFastSrcOver(
+                                innerStart - xStart, innerEnd - xStart, dst,
+                                ref curU, ref curV, ref curW, i11, i21, i31,
+                                opacity255, srcBase, srcRowBytes, srcMaxX, srcMaxY, swapRB);
+                        }
+
+                        if (xEnd > innerEnd)
+                        {
+                            double pxR = innerEnd + 0.5;
+                            for (int e = 0; e < edgeCount; e++)
+                                edgeDists[e] = edgeNx[e] * pxR + edgeNy[e] * py + edgeC[e];
+                            RasterizeEdgeFastSrcOver(
+                                innerEnd, xEnd, xStart, dst,
+                                ref curU, ref curV, ref curW, i11, i21, i31,
+                                edgeNx, edgeDists, edgeCount, antiAlias, opacity,
+                                srcBase, srcRowBytes, srcMaxX, srcMaxY, swapRB);
+                        }
+                    }
+
+                    workPixels += rowSpan;
+                    if (xStart < minWrittenX) minWrittenX = xStart;
+                    if (xEnd > maxWrittenX) maxWrittenX = xEnd;
+                    if (y < minWrittenY) minWrittenY = y;
+                    if (y + 1 > maxWrittenY) maxWrittenY = y + 1;
+                    continue;
+                }
+
+                colors ??= ArrayPool<Vector4>.Shared.Rent(maxSpan);
+                covs ??= ArrayPool<float>.Shared.Rent(maxSpan);
+
                 int spanLen = xEnd - xStart;
-                double px0 = xStart + 0.5;
-                double curU = i11 * px0 + i12 * py + i13;
-                double curV = i21 * px0 + i22 * py + i23;
-                double curW = i31 * px0 + i32 * py + i33;
+                double gpx0 = xStart + 0.5;
+                double gCurU = i11 * gpx0 + i12 * py + i13;
+                double gCurV = i21 * gpx0 + i22 * py + i23;
+                double gCurW = i31 * gpx0 + i32 * py + i33;
 
                 for (int e = 0; e < edgeCount; e++)
-                    edgeDists[e] = edgeNx[e] * px0 + edgeNy[e] * py + edgeC[e];
+                    edgeDists[e] = edgeNx[e] * gpx0 + edgeNy[e] * py + edgeC[e];
 
                 for (int i = 0; i < spanLen; i++)
                 {
+                    int gx = xStart + i;
                     float edgeCov = 1f;
-                    if (antiAlias)
+                    if (gx < innerStart || gx >= innerEnd)
                     {
-                        for (int e = 0; e < edgeCount; e++)
+                        if (antiAlias)
                         {
-                            double d = edgeDists[e] + 0.5;
-                            if (d <= 0.0) { edgeCov = 0f; break; }
-                            if (d < 1.0) edgeCov *= (float)d;
+                            for (int e = 0; e < edgeCount; e++)
+                            {
+                                double d = edgeDists[e] + 0.5;
+                                if (d <= 0.0) { edgeCov = 0f; break; }
+                                if (d < 1.0) edgeCov *= (float)d;
+                            }
                         }
-                    }
-                    else
-                    {
-                        for (int e = 0; e < edgeCount; e++)
+                        else
                         {
-                            if (edgeDists[e] < 0.0) { edgeCov = 0f; break; }
+                            for (int e = 0; e < edgeCount; e++)
+                            {
+                                if (edgeDists[e] < 0.0) { edgeCov = 0f; break; }
+                            }
                         }
                     }
 
                     float totalCov = edgeCov * opacity;
-                    if (totalCov > 0f && curW > 1e-12)
+                    if (totalCov > 0f && gCurW > 1e-12)
                     {
-                        double invW = 1.0 / curW;
-                        float u = (float)(curU * invW);
-                        float v = (float)(curV * invW);
+                        double invW = 1.0 / gCurW;
+                        float u = (float)(gCurU * invW);
+                        float v = (float)(gCurV * invW);
                         colors[i] = SampleBilinear(srcBase, srcRowBytes, srcMaxX, srcMaxY, srcBgra, u, v, Inv255);
                         covs[i] = totalCov;
                     }
@@ -453,9 +541,9 @@ internal static class PerspectiveQuadRasterizer
                         covs[i] = 0f;
                     }
 
-                    curU += i11;
-                    curV += i21;
-                    curW += i31;
+                    gCurU += i11;
+                    gCurV += i21;
+                    gCurW += i31;
                     for (int e = 0; e < edgeCount; e++) edgeDists[e] += edgeNx[e];
                 }
 
@@ -469,8 +557,8 @@ internal static class PerspectiveQuadRasterizer
 
                 int drawCount = last - first + 1;
                 int drawX = xStart + first;
-                var dstRow = destination.GetRow(y - dstOffsetY).Slice((drawX - dstOffsetX) * 4, drawCount * 4);
-                Blender.BlendRow(dstRow, dstBgra, colors.AsSpan(first, drawCount), covSpan.Slice(first, drawCount), blendMode);
+                var dstRowSlow = destination.GetRow(y - dstOffsetY).Slice((drawX - dstOffsetX) * 4, drawCount * 4);
+                Blender.BlendRow(dstRowSlow, dstBgra, colors.AsSpan(first, drawCount), covSpan.Slice(first, drawCount), blendMode);
 
                 workPixels += drawCount;
                 if (drawX < minWrittenX) minWrittenX = drawX;
@@ -481,13 +569,266 @@ internal static class PerspectiveQuadRasterizer
         }
         finally
         {
-            ArrayPool<Vector4>.Shared.Return(colors);
-            ArrayPool<float>.Shared.Return(covs);
+            if (colors is not null) ArrayPool<Vector4>.Shared.Return(colors);
+            if (covs is not null) ArrayPool<float>.Shared.Return(covs);
         }
 
         GC.KeepAlive(source);
         if (maxWrittenX > minWrittenX && maxWrittenY > minWrittenY)
             writtenBounds = PixelRect.FromLTRB(minWrittenX, minWrittenY, maxWrittenX, maxWrittenY);
+    }
+
+    static unsafe void RasterizeEdgeFastSrcOver(
+        int startX, int endX, int rowBaseX, uint* dstRow,
+        ref double curU, ref double curV, ref double curW,
+        double du, double dv, double dw,
+        ReadOnlySpan<double> edgeNx, Span<double> edgeDists, int edgeCount,
+        bool antiAlias, float opacity,
+        byte* srcBase, int srcRowBytes, int srcMaxX, int srcMaxY, bool swapRB)
+    {
+        for (int x = startX; x < endX; x++)
+        {
+            float edgeCov = 1f;
+            if (antiAlias)
+            {
+                for (int e = 0; e < edgeCount; e++)
+                {
+                    double d = edgeDists[e] + 0.5;
+                    if (d <= 0.0) { edgeCov = 0f; break; }
+                    if (d < 1.0) edgeCov *= (float)d;
+                }
+            }
+            else
+            {
+                for (int e = 0; e < edgeCount; e++)
+                {
+                    if (edgeDists[e] < 0.0) { edgeCov = 0f; break; }
+                }
+            }
+
+            if (edgeCov > 0f && curW > 1e-12)
+            {
+                uint cov255 = (uint)(edgeCov * opacity * 255f + 0.5f);
+                if (cov255 > 0)
+                {
+                    double invW = 1.0 / curW;
+                    uint px = SampleBilinearPacked(srcBase, srcRowBytes, srcMaxX, srcMaxY, srcMaxX, srcMaxY, (float)(curU * invW), (float)(curV * invW));
+                    if (px != 0)
+                    {
+                        if (swapRB) px = SwapRB(px);
+                        BlendSrcOverPacked(dstRow + (x - rowBaseX), px, cov255);
+                    }
+                }
+            }
+
+            curU += du;
+            curV += dv;
+            curW += dw;
+            for (int e = 0; e < edgeCount; e++) edgeDists[e] += edgeNx[e];
+        }
+    }
+
+    static unsafe void RasterizeInteriorFastSrcOver(
+        int startIdx, int endIdx, uint* dstRow,
+        ref double curURef, ref double curVRef, ref double curWRef,
+        double du, double dv, double dw,
+        uint opacity255,
+        byte* srcBase, int srcRowBytes, int srcMaxX, int srcMaxY, bool swapRB)
+    {
+        const int SubStep = 16;
+        double curU = curURef, curV = curVRef, curW = curWRef;
+        float maxXF = srcMaxX, maxYF = srcMaxY;
+        int idx = startIdx;
+        while (idx < endIdx)
+        {
+            int rem = endIdx - idx;
+            int step = rem >= SubStep ? SubStep : rem;
+            double endW = curW + dw * step;
+
+            // 自适应分段透视校正：跨段 w 变化平缓（<= 2%）时每 16 像素只做 1 次除法、段内线性步进（误差 < 0.04 纹素）；
+            // 极端透视/近平面附近回退逐像素精确除法，兼顾极速与精度。
+            if (step >= 4 && curW > 1e-12 && endW > 1e-12 && Math.Abs(endW - curW) <= 0.02 * Math.Min(curW, endW))
+            {
+                double invW0 = 1.0 / curW;
+                double invW1 = 1.0 / endW;
+                float u0 = (float)(curU * invW0);
+                float v0 = (float)(curV * invW0);
+                double nextU = curU + du * step;
+                double nextV = curV + dv * step;
+                float u1 = (float)(nextU * invW1);
+                float v1 = (float)(nextV * invW1);
+                float invStep = 1f / step;
+                float stepU = (u1 - u0) * invStep;
+                float stepV = (v1 - v0) * invStep;
+
+                uint* dst = dstRow + idx;
+                if (opacity255 == 255 && !swapRB)
+                {
+                    for (int k = 0; k < step; k++)
+                    {
+                        uint px = SampleBilinearPacked(srcBase, srcRowBytes, srcMaxX, srcMaxY, maxXF, maxYF, u0, v0);
+                        if (px != 0)
+                        {
+                            uint sa = px >> 24;
+                            if (sa == 255) dst[k] = px;
+                            else dst[k] = SrcOverOpaqueCov(dst[k], px, sa);
+                        }
+                        u0 += stepU;
+                        v0 += stepV;
+                    }
+                }
+                else
+                {
+                    for (int k = 0; k < step; k++)
+                    {
+                        uint px = SampleBilinearPacked(srcBase, srcRowBytes, srcMaxX, srcMaxY, maxXF, maxYF, u0, v0);
+                        if (px != 0)
+                        {
+                            if (swapRB) px = SwapRB(px);
+                            BlendSrcOverPacked(dst + k, px, opacity255);
+                        }
+                        u0 += stepU;
+                        v0 += stepV;
+                    }
+                }
+
+                curU = nextU;
+                curV = nextV;
+                curW = endW;
+                idx += step;
+            }
+            else
+            {
+                uint* dst = dstRow + idx;
+                for (int k = 0; k < step; k++)
+                {
+                    if (curW > 1e-12)
+                    {
+                        double invW = 1.0 / curW;
+                        uint px = SampleBilinearPacked(srcBase, srcRowBytes, srcMaxX, srcMaxY, maxXF, maxYF, (float)(curU * invW), (float)(curV * invW));
+                        if (px != 0)
+                        {
+                            if (swapRB) px = SwapRB(px);
+                            BlendSrcOverPacked(dst + k, px, opacity255);
+                        }
+                    }
+                    curU += du;
+                    curV += dv;
+                    curW += dw;
+                }
+                idx += step;
+            }
+        }
+        curURef = curU;
+        curVRef = curV;
+        curWRef = curW;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static unsafe uint SampleBilinearPacked(byte* basePtr, int rowBytes, int maxX, int maxY, float maxXF, float maxYF, float u, float v)
+    {
+        float fu = u - 0.5f;
+        float fv = v - 0.5f;
+
+        int xa, xb;
+        uint tu;
+        if (!(fu > 0f))
+        {
+            xa = xb = 0;
+            tu = 0;
+        }
+        else if (fu >= maxXF)
+        {
+            xa = xb = maxX;
+            tu = 0;
+        }
+        else
+        {
+            xa = (int)fu;
+            xb = xa + 1;
+            tu = (uint)((fu - xa) * 256f + 0.5f);
+        }
+
+        int ya, yb;
+        uint tv;
+        if (!(fv > 0f))
+        {
+            ya = yb = 0;
+            tv = 0;
+        }
+        else if (fv >= maxYF)
+        {
+            ya = yb = maxY;
+            tv = 0;
+        }
+        else
+        {
+            ya = (int)fv;
+            yb = ya + 1;
+            tv = (uint)((fv - ya) * 256f + 0.5f);
+        }
+
+        byte* rowA = basePtr + (long)ya * rowBytes;
+        byte* rowB = ya == yb ? rowA : basePtr + (long)yb * rowBytes;
+        uint c00 = *(uint*)(rowA + xa * 4);
+        uint c10 = *(uint*)(rowA + xb * 4);
+        uint c01 = *(uint*)(rowB + xa * 4);
+        uint c11 = *(uint*)(rowB + xb * 4);
+
+        // 全透明快速跳过 / 纯色区域零插值快路径（UI 卡片内部 >90% 命中）
+        if ((c00 | c10 | c01 | c11) == 0) return 0;
+        if (c00 == c10 && c00 == c01 && c00 == c11) return c00;
+
+        uint invTu = 256u - tu;
+        uint invTv = 256u - tv;
+
+        uint rb0 = (((c00 & 0x00FF00FFu) * invTu + (c10 & 0x00FF00FFu) * tu + 0x00800080u) >> 8) & 0x00FF00FFu;
+        uint ag0 = ((((c00 >> 8) & 0x00FF00FFu) * invTu + ((c10 >> 8) & 0x00FF00FFu) * tu + 0x00800080u) >> 8) & 0x00FF00FFu;
+        uint rb1 = (((c01 & 0x00FF00FFu) * invTu + (c11 & 0x00FF00FFu) * tu + 0x00800080u) >> 8) & 0x00FF00FFu;
+        uint ag1 = ((((c01 >> 8) & 0x00FF00FFu) * invTu + ((c11 >> 8) & 0x00FF00FFu) * tu + 0x00800080u) >> 8) & 0x00FF00FFu;
+
+        uint rb = ((rb0 * invTv + rb1 * tv + 0x00800080u) >> 8) & 0x00FF00FFu;
+        uint ag = ((ag0 * invTv + ag1 * tv + 0x00800080u) >> 8) & 0x00FF00FFu;
+        return rb | (ag << 8);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static uint SwapRB(uint px) => (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static uint Scale255(uint px, uint factor255)
+    {
+        uint rb = (px & 0x00FF00FFu) * factor255 + 0x00800080u;
+        rb = ((rb + ((rb >> 8) & 0x00FF00FFu)) >> 8) & 0x00FF00FFu;
+        uint ag = ((px >> 8) & 0x00FF00FFu) * factor255 + 0x00800080u;
+        ag = ((ag + ((ag >> 8) & 0x00FF00FFu)) >> 8) & 0x00FF00FFu;
+        return rb | (ag << 8);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static uint SrcOverOpaqueCov(uint dst, uint src, uint sa)
+    {
+        uint invA = 255u - sa;
+        return src + Scale255(dst, invA);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static unsafe void BlendSrcOverPacked(uint* dstPtr, uint src, uint cov255)
+    {
+        if (cov255 < 255) src = Scale255(src, cov255);
+        uint sa = src >> 24;
+        if (sa == 0)
+        {
+            if (src == 0) return;
+            *dstPtr = SrcOverOpaqueCov(*dstPtr, src, 0);
+            return;
+        }
+        if (sa == 255)
+        {
+            *dstPtr = src;
+            return;
+        }
+        *dstPtr = SrcOverOpaqueCov(*dstPtr, src, sa);
     }
 
     static unsafe Vector4 SampleBilinear(

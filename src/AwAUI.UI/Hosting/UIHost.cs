@@ -323,6 +323,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             _suppressFrameRequest = false;
         }
         Root.RunFrame();
+        bool surfacePresentDirty = Root.ConsumeGpuSurfacePresentDirty(Pipeline, out var surfaceDamage);
         SyncNativeViews();
         double frameMs = FrameClock.ElapsedMs(sw);
         var timings = Pipeline.LastTimings;
@@ -332,20 +333,24 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         var dt = _devTools;
         bool overlay = dt is not null && dt.HasOverlay;
         int overlayVersion = dt?.OverlayVersion ?? -1;
-        if (Pipeline.FrameVersion != _renderedVersion || _needsPresent || overlay != _overlayShown || (overlay && overlayVersion != _renderedOverlayVersion))
+        bool pipelineChanged = Pipeline.FrameVersion != _renderedVersion;
+        if (pipelineChanged || surfacePresentDirty || _needsPresent || overlay != _overlayShown || (overlay && overlayVersion != _renderedOverlayVersion))
         {
             long r = Stopwatch.GetTimestamp();
             // DevTools 的叠加层画在应用帧之上（独立于应用的 DisplayList，不参与命中测试），跟随最新布局
             var frame = overlay ? dt!.Compose(Pipeline.Frame) : Pipeline.Frame;
-            var damage = ComputeDamage(overlay);
+            bool surfaceOnlyPresent = !pipelineChanged && surfacePresentDirty;
+            var damage = surfaceOnlyPresent
+                ? ComputeSurfaceOnlyDamage(overlay, surfaceDamage)
+                : ComputeDamage(overlay);
             LastDamage = damage;
             bool submitted = damage is not { IsEmpty: true };
             // 纯滚动帧：把上一帧的像素按位移搬移，只重画新露出的条带（软件后端；GPU 交换链不保留像素，damage 为 null 时忽略）
-            var shift = damage is null ? null : Pipeline.LastScrollShift;
+            var shift = (damage is null || surfaceOnlyPresent) ? null : Pipeline.LastScrollShift;
             // 受损区域的精确分解：纯滚动帧用 LastScrollDamage（设备像素），其余局部光栅化用逻辑损伤矩形。
             // 不支持多矩形的后端忽略它，退回按 Damage 包围盒重画（结果相同）。
             IReadOnlyList<PixelRect>? damageRects = shift is null ? null : ExpandDamageRects(Pipeline.LastScrollDamage, _target.PixelSize);
-            if (damageRects is null && damage is { IsEmpty: false } && Pipeline.LastDamageRects is { Count: > 1 } logical)
+            if (!surfaceOnlyPresent && damageRects is null && damage is { IsEmpty: false } && Pipeline.LastDamageRects is { Count: > 1 } logical)
                 damageRects = ExpandDamageRects(logical, Pipeline.Scale, _target.PixelSize);
             if (submitted)
             {
@@ -616,6 +621,19 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     /// 本帧需要光栅化的设备像素区域：只有应用帧恰好前进一个版本、没有叠加层变化且后端保留像素时才局部光栅化，其余情况整帧。
     /// 逻辑像素的损伤矩形向外取整并多扩一个设备像素（抗锯齿边缘）。
     /// </summary>
+    PixelRect? ComputeSurfaceOnlyDamage(bool overlay, Rect d)
+    {
+        if (!PartialRaster || overlay || _overlayShown || _needsPresent || _renderedVersion < 0)
+            return null;
+        if (d.Width <= 0 || d.Height <= 0) return new PixelRect(0, 0, 0, 0);
+        double scale = Pipeline.Scale;
+        int x0 = (int)Math.Floor(d.Left * scale) - 1, y0 = (int)Math.Floor(d.Top * scale) - 1;
+        int x1 = (int)Math.Ceiling(d.Right * scale) + 1, y1 = (int)Math.Ceiling(d.Bottom * scale) + 1;
+        x0 = Math.Max(0, x0);
+        y0 = Math.Max(0, y0);
+        return new PixelRect(x0, y0, Math.Max(0, x1 - x0), Math.Max(0, y1 - y0));
+    }
+
     PixelRect? ComputeDamage(bool overlay)
     {
         if (!PartialRaster || overlay || _overlayShown || _needsPresent || _renderedVersion < 0

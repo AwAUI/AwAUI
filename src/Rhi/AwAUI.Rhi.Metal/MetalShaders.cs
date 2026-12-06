@@ -783,8 +783,18 @@ struct PerspectiveQuadInstance {
 struct PerspectiveVOut {
     float4 position [[position]];
     float2 uv;
+    float4 edgeDist [[center_noperspective]];
     uint instance [[flat]];
 };
+
+static float perspectiveEdgeDist(float2 p, float2 a, float2 b, float orient)
+{
+    float2 e = b - a;
+    float len = length(e);
+    if (len < 1e-5) return 100.0;
+    float2 n = float2(-e.y, e.x) * (orient / len);
+    return dot(p - a, n);
+}
 
 vertex PerspectiveVOut perspective_quad_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                                                const device PerspectiveQuadInstance* instances [[buffer(0)]],
@@ -803,34 +813,25 @@ vertex PerspectiveVOut perspective_quad_vertex(uint vid [[vertex_id]], uint iid 
                         w - (v.y - u.target.y * w) * u.target.w,
                         0.0, w);
     o.uv = float2(v.z, vy);
+    if (q.params.w != 0.0) {
+        float2 p0 = q.v0.xy / q.v0.w;
+        float2 p1 = q.v1.xy / q.v1.w;
+        float2 p2 = q.v2.xy / q.v2.w;
+        float2 p3 = q.v3.xy / q.v3.w;
+        float2 pv = v.xy / w;
+        float2 d1 = p1 - p0, d2 = p3 - p0, d3 = p2 - p0;
+        float area = (d1.x * d2.y - d1.y * d2.x) + (d2.x * d3.y - d2.y * d3.x);
+        float orient = area >= 0.0 ? 1.0 : -1.0;
+        o.edgeDist = float4(
+            perspectiveEdgeDist(pv, p0, p1, orient),
+            perspectiveEdgeDist(pv, p1, p3, orient),
+            perspectiveEdgeDist(pv, p3, p2, orient),
+            perspectiveEdgeDist(pv, p2, p0, orient));
+    } else {
+        o.edgeDist = float4(100.0);
+    }
     o.instance = iid;
     return o;
-}
-
-static float perspectiveEdgeHalfPlane(float2 p, float2 a, float2 b, float orient)
-{
-    float2 e = b - a;
-    float len = length(e);
-    if (len < 1e-5) return 1.0;
-    float2 n = float2(-e.y, e.x) * (orient / len);
-    float s = dot(p - a, n);
-    return halfPlaneCoverage(n, s);
-}
-
-static float perspectiveQuadEdgeCoverage(PerspectiveQuadInstance q, float2 p)
-{
-    float2 p0 = q.v0.xy / q.v0.w;
-    float2 p1 = q.v1.xy / q.v1.w;
-    float2 p2 = q.v2.xy / q.v2.w;
-    float2 p3 = q.v3.xy / q.v3.w;
-    float2 d1 = p1 - p0, d2 = p3 - p0, d3 = p2 - p0;
-    float area = (d1.x * d2.y - d1.y * d2.x) + (d2.x * d3.y - d2.y * d3.x);
-    float orient = area >= 0.0 ? 1.0 : -1.0;
-    float cov = perspectiveEdgeHalfPlane(p, p0, p1, orient);
-    cov *= perspectiveEdgeHalfPlane(p, p1, p3, orient);
-    cov *= perspectiveEdgeHalfPlane(p, p3, p2, orient);
-    cov *= perspectiveEdgeHalfPlane(p, p2, p0, orient);
-    return cov;
 }
 
 fragment float4 perspective_quad_fragment(PerspectiveVOut in [[stage_in]],
@@ -850,23 +851,16 @@ fragment float4 perspective_quad_fragment(PerspectiveVOut in [[stage_in]],
     if ((flags & 1u) == 0u) {
         src = srcTex.read(uint2(clamp(floor(in.uv), lo, hi)));
     } else {
-        float2 f = in.uv - 0.5;
-        float2 i0 = floor(f);
-        float2 t = clamp(f - i0, 0.0, 1.0);
-        uint2 a = uint2(clamp(i0, lo, hi));
-        uint2 b = uint2(clamp(i0 + 1.0, lo, hi));
-        float4 c00 = srcTex.read(uint2(a.x, a.y));
-        float4 c10 = srcTex.read(uint2(b.x, a.y));
-        float4 c01 = srcTex.read(uint2(a.x, b.y));
-        float4 c11 = srcTex.read(uint2(b.x, b.y));
-        float4 top = c00 + (c10 - c00) * t.x;
-        float4 bottom = c01 + (c11 - c01) * t.x;
-        src = top + (bottom - top) * t.y;
+        constexpr sampler linearPixelSampler(coord::pixel, filter::linear, address::clamp_to_edge);
+        src = srcTex.sample(linearPixelSampler, clamp(in.uv, lo + 0.5, hi + 0.5));
     }
     if ((flags & 2u) != 0u) src.rgb *= src.a;
 
     float cov = q.params.x;
-    if (q.params.w != 0.0) cov *= perspectiveQuadEdgeCoverage(q, p);
+    if (q.params.w != 0.0) {
+        float4 ec = clamp(in.edgeDist + 0.5, 0.0, 1.0);
+        cov *= (ec.x * ec.y) * (ec.z * ec.w);
+    }
     if (q.clip.z != 0.0) cov *= clipTex.read(uint2(ip + int2(q.clip.xy))).r;
     if (q.clip.w != 0.0) {
         ClipShape c = clips[uint(q.clip.w) - 1u];

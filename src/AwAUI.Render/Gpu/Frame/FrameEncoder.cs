@@ -228,19 +228,56 @@ internal sealed class FrameEncoder : IDisposable
         };
         var st = new TargetState { NextLoad = load, Clear = clear };
 
-        foreach (var op in target.Ops)
+        const long MaxHoistBytes = 16L << 20;
+        const int MaxHoistLayers = 16;
+
+        void HoistIndependentLayers(int startIndex)
         {
+            long hoistedBytes = 0;
+            int hoistedCount = 0;
+            var ops = target.Ops;
+            for (int j = startIndex; j < ops.Count; j++)
+            {
+                var nextOp = ops[j];
+                if (nextOp is CopyToLayerFrameOp or DstCopyFrameOp)
+                    break;
+                if (nextOp is not RenderLayerFrameOp rl)
+                    continue;
+                var layer = rl.Layer;
+                if (layer.Rendered) continue;
+                if (layer.Uses <= 0)
+                {
+                    layer.Rendered = true;
+                    continue;
+                }
+                long estBytes = (long)Math.Max(1, layer.Rect.Width) * Math.Max(1, layer.Rect.Height) * 4L;
+                if (hoistedCount > 0 && (hoistedCount >= MaxHoistLayers || hoistedBytes + estBytes > MaxHoistBytes))
+                    break;
+                layer.Rendered = true;
+                layer.Texture = _pool.Rent(layer.Rect.Width, layer.Rect.Height, GpuTextureFormat.Rgba8Unorm, _frame);
+                EncodeTarget(layer, layer.FullCoverReplace ? GpuLoadAction.DontCare : GpuLoadAction.Clear, default);
+                hoistedBytes += (long)layer.Texture.Width * layer.Texture.Height * 4L;
+                hoistedCount++;
+            }
+        }
+
+        // 在打开本目标的第一个渲染通道之前，批量前置编码全部不依赖本目标像素的离屏图层（如 preserve-3d 多面卡片），
+        // 避免交替渲染离屏层与主目标导致主帧缓冲 TBDR RenderPass 被反复打断（Load/Store 带宽倍增）
+        HoistIndependentLayers(0);
+
+        var opsList = target.Ops;
+        for (int opIdx = 0; opIdx < opsList.Count; opIdx++)
+        {
+            var op = opsList[opIdx];
             switch (op)
             {
                 case RenderLayerFrameOp renderLayer:
                 {
                     var layer = renderLayer.Layer;
-                    // 滤镜的中间图像可能被两个后续步骤引用：只渲染一次
+                    // 滤镜的中间图像或已前置编码的离屏图层：只渲染一次
                     if (layer.Rendered) continue;
                     EndPass(ref st);
-                    layer.Rendered = true;
-                    layer.Texture = _pool.Rent(layer.Rect.Width, layer.Rect.Height, GpuTextureFormat.Rgba8Unorm, _frame);
-                    EncodeTarget(layer, layer.FullCoverReplace ? GpuLoadAction.DontCare : GpuLoadAction.Clear, default);
+                    HoistIndependentLayers(opIdx);
                     continue;
                 }
                 case CopyToLayerFrameOp copyToLayer:
@@ -288,7 +325,8 @@ internal sealed class FrameEncoder : IDisposable
                         st.HasPipeline = true;
                     }
                     Bind(pass, GpuQuadUniforms.CoverageTextureSlot, draw.Coverage.Texture ?? placeholder, ref st.Coverage);
-                    Bind(pass, GpuQuadUniforms.GradientTextureSlot, draw.Lut.Texture ?? placeholder, ref st.Lut);
+                    if (draw.Pipeline != GpuPipelineKind.PerspectiveQuad)
+                        Bind(pass, GpuQuadUniforms.GradientTextureSlot, draw.Lut.Texture ?? placeholder, ref st.Lut);
                     Bind(pass, GpuQuadUniforms.ClipTextureSlot, draw.Clip?.Texture ?? placeholder, ref st.Clip);
                     Bind(pass, GpuQuadUniforms.DstTextureSlot, draw.CopyOp is not null ? dst! : placeholder, ref st.Dst);
                     var dstOrigin = draw.CopyOp is { } copy ? new Vector4(copy.CopyRect.X, copy.CopyRect.Y, 0, 0) : default;

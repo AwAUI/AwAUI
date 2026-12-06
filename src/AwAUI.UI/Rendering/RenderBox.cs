@@ -355,15 +355,43 @@ internal sealed class RenderBox
     /// <summary>盒的效果计算结果（见 <see cref="RenderBox"/> 中的同名属性）。</summary>
     sealed class BoxEffects
     {
-        public bool HasTransform, HasPerspectiveTransform, Invisible, HasEffects, HasParentPerspective;
+        public bool HasTransform, HasPerspectiveTransform, HasLocalTransform3D, Invisible, HasEffects, HasParentPerspective;
         public System.Numerics.Matrix3x2 Transform = System.Numerics.Matrix3x2.Identity;
         public System.Numerics.Matrix3x2 InverseTransform = System.Numerics.Matrix3x2.Identity;
+        public System.Numerics.Matrix4x4 LocalTransform3D = System.Numerics.Matrix4x4.Identity;
         public System.Numerics.Matrix4x4 Transform3D = System.Numerics.Matrix4x4.Identity;
         public System.Numerics.Matrix4x4 InverseHomography = System.Numerics.Matrix4x4.Identity;
         public ComputedStyle? ParentStyle;
         public Rect ParentBorder;
         public Graphics.Filter? Filter, BackdropFilter;
         public Graphics.VectorPath? ClipPath;
+        public HitSpace? Cached3DHitSpace;
+    }
+
+    internal bool HasLocalTransform3D
+    {
+        get => _effects is { } fx && fx.HasLocalTransform3D;
+        set { if (_effects is not null || value) Effects.HasLocalTransform3D = value; }
+    }
+
+    internal System.Numerics.Matrix4x4 LocalTransform3D
+    {
+        get => _effects is { } fx ? fx.LocalTransform3D : System.Numerics.Matrix4x4.Identity;
+        set { if (_effects is not null || value != System.Numerics.Matrix4x4.Identity) Effects.LocalTransform3D = value; }
+    }
+
+    internal HitSpace Reuse3DHitSpace(HitSpace? parent, in System.Numerics.Matrix4x4 transform3D, in System.Numerics.Matrix4x4 inverse3D,
+        int context3DId, Rect parentClip, in RoundRect parentClipShape, Graphics.VectorPath? clipPath)
+    {
+        var fx = Effects;
+        if (fx.Cached3DHitSpace is { } existing)
+        {
+            existing.Reset3D(parent, in transform3D, in inverse3D, context3DId, parentClip, in parentClipShape, clipPath);
+            return existing;
+        }
+        var created = new HitSpace(parent, in transform3D, in inverse3D, context3DId, parentClip, in parentClipShape, clipPath);
+        fx.Cached3DHitSpace = created;
+        return created;
     }
 
     /// <summary>

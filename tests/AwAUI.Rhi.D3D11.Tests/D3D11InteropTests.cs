@@ -369,7 +369,8 @@ public class D3D11InteropTests
         Assert.Contains(D3D11Shaders.PerspectiveVertexFunction, source);
         Assert.Contains(D3D11Shaders.PerspectiveFragmentFunction, source);
         Assert.Contains("loadPerspectiveInstance(", source);
-        Assert.Contains("perspectiveQuadEdgeCoverage(", source);
+        Assert.Contains("perspectiveEdgeDist(", source);
+        Assert.Contains("noperspective float4 edgeDist", source);
         Assert.Contains("paintBits & 512u", source);
         Assert.Contains("flags & 2u", source);
     }

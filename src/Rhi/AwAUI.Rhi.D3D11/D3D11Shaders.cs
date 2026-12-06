@@ -643,7 +643,16 @@ struct PVOut {
     float4 position : SV_Position;
     float2 uv : TEXCOORD0;
     nointerpolation uint instance : TEXCOORD1;
+    noperspective float4 edgeDist : TEXCOORD2;
 };
+
+float perspectiveEdgeDist(float2 p, float2 a, float2 b, float orient) {
+    float2 e = b - a;
+    float len = length(e);
+    if (len < 1e-5) return 100.0;
+    float2 n = float2(-e.y, e.x) * (orient / len);
+    return dot(p - a, n);
+}
 
 PVOut perspective_quad_vertex(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     PerspectiveQuadInstance q = loadPerspectiveInstance(iid);
@@ -660,31 +669,24 @@ PVOut perspective_quad_vertex(uint vid : SV_VertexID, uint iid : SV_InstanceID) 
                         0.0, w);
     o.uv = float2(v.z, vy);
     o.instance = iid;
+    if (q.params.w != 0.0) {
+        float2 p0 = q.v0.xy / q.v0.w;
+        float2 p1 = q.v1.xy / q.v1.w;
+        float2 p2 = q.v2.xy / q.v2.w;
+        float2 p3 = q.v3.xy / q.v3.w;
+        float2 pv = v.xy / w;
+        float2 d1 = p1 - p0, d2 = p3 - p0, d3 = p2 - p0;
+        float area = (d1.x * d2.y - d1.y * d2.x) + (d2.x * d3.y - d2.y * d3.x);
+        float orient = area >= 0.0 ? 1.0 : -1.0;
+        o.edgeDist = float4(
+            perspectiveEdgeDist(pv, p0, p1, orient),
+            perspectiveEdgeDist(pv, p1, p3, orient),
+            perspectiveEdgeDist(pv, p3, p2, orient),
+            perspectiveEdgeDist(pv, p2, p0, orient));
+    } else {
+        o.edgeDist = float4(100.0, 100.0, 100.0, 100.0);
+    }
     return o;
-}
-
-float perspectiveEdgeHalfPlane(float2 p, float2 a, float2 b, float orient) {
-    float2 e = b - a;
-    float len = length(e);
-    if (len < 1e-5) return 1.0;
-    float2 n = float2(-e.y, e.x) * (orient / len);
-    float s = dot(p - a, n);
-    return halfPlaneCoverage(n, s);
-}
-
-float perspectiveQuadEdgeCoverage(PerspectiveQuadInstance q, float2 p) {
-    float2 p0 = q.v0.xy / q.v0.w;
-    float2 p1 = q.v1.xy / q.v1.w;
-    float2 p2 = q.v2.xy / q.v2.w;
-    float2 p3 = q.v3.xy / q.v3.w;
-    float2 d1 = p1 - p0, d2 = p3 - p0, d3 = p2 - p0;
-    float area = (d1.x * d2.y - d1.y * d2.x) + (d2.x * d3.y - d2.y * d3.x);
-    float orient = area >= 0.0 ? 1.0 : -1.0;
-    float cov = perspectiveEdgeHalfPlane(p, p0, p1, orient);
-    cov *= perspectiveEdgeHalfPlane(p, p1, p3, orient);
-    cov *= perspectiveEdgeHalfPlane(p, p3, p2, orient);
-    cov *= perspectiveEdgeHalfPlane(p, p2, p0, orient);
-    return cov;
 }
 
 float4 perspective_quad_fragment(PVOut input) : SV_Target {
@@ -713,7 +715,10 @@ float4 perspective_quad_fragment(PVOut input) : SV_Target {
     if ((flags & 2u) != 0u) src.rgb *= src.a;
 
     float cov = q.params.x;
-    if (q.params.w != 0.0) cov *= perspectiveQuadEdgeCoverage(q, p);
+    if (q.params.w != 0.0) {
+        float4 ec = clamp(input.edgeDist + 0.5, 0.0, 1.0);
+        cov *= (ec.x * ec.y) * (ec.z * ec.w);
+    }
     if (q.clip.z != 0.0) cov *= clipTex.Load(int3(ip + (int2)q.clip.xy, 0)).r;
     if (q.clip.w != 0.0) {
         ClipShape c = loadClip((uint)q.clip.w - 1u);

@@ -253,6 +253,9 @@ internal sealed partial class FrameRecorder
         public bool PerspectiveBackfaceHidden;
         public bool PerspectiveAntiAlias;
         public PixelRect SavedWindow;
+        public PerspectiveQuadRasterizer.ClipVertex[]? PerspectiveClippedVerts;
+        public int PerspectiveVertCount;
+        public PixelRect PerspectiveScreenBounds;
 
         public void Reset()
         {
@@ -272,6 +275,8 @@ internal sealed partial class FrameRecorder
             PerspectiveBackfaceHidden = false;
             PerspectiveAntiAlias = false;
             SavedWindow = default;
+            PerspectiveVertCount = 0;
+            PerspectiveScreenBounds = default;
         }
     }
 
@@ -1572,10 +1577,33 @@ internal sealed partial class FrameRecorder
                 Math.Min(bufRect.Height, maxDim));
         }
 
+        // 提前投影与裁剪：背面隐藏、落在近平面之后或投影包围盒完全在当前裁剪区之外时，
+        // 跳过离屏纹理分配与整个子树绘制，避免无用离屏 RenderPass
+        var outerCtm = _state.Ctm;
+        var clippedBuf = frame.PerspectiveClippedVerts ??= new PerspectiveQuadRasterizer.ClipVertex[6];
+        int vertCount = PerspectiveQuadRasterizer.ProjectAndClip(
+            localRect,
+            bufRect.X,
+            bufRect.Y,
+            layerScale,
+            in c.Transform,
+            in outerCtm,
+            frame.PerspectiveBackfaceHidden,
+            clippedBuf,
+            out var screenBounds,
+            out _);
+        if (vertCount < 3 || screenBounds.Intersect(_state.Clip.Bounds).IsEmpty)
+        {
+            _state = new State(Matrix3x2.Identity, ClipInfo.Empty);
+            return;
+        }
+
         _layerDepth++;
         frame.Offscreen = true;
         frame.PerspectiveLocalRect = localRect;
         frame.PerspectiveScale = layerScale;
+        frame.PerspectiveVertCount = vertCount;
+        frame.PerspectiveScreenBounds = screenBounds;
         var layer = _graph.RentTarget(bufRect);
         _graph.Layers.Add(layer);
         frame.Layer = layer;
@@ -1593,19 +1621,10 @@ internal sealed partial class FrameRecorder
         var layer = frame.Layer!;
         if (layer.Ops.Count == 0 && frame.BlendMode == BlendMode.SrcOver) return;
 
-        Span<PerspectiveQuadRasterizer.ClipVertex> clipped = stackalloc PerspectiveQuadRasterizer.ClipVertex[6];
-        int vertCount = PerspectiveQuadRasterizer.ProjectAndClip(
-            frame.PerspectiveLocalRect,
-            layer.Rect.X,
-            layer.Rect.Y,
-            frame.PerspectiveScale,
-            in frame.PerspectiveTransform,
-            in frame.PerspectiveOuterCtm,
-            frame.PerspectiveBackfaceHidden,
-            clipped,
-            out var screenBounds,
-            out _);
-        if (vertCount < 3) return;
+        int vertCount = frame.PerspectiveVertCount;
+        if (vertCount < 3 || frame.PerspectiveClippedVerts is null) return;
+        var clipped = frame.PerspectiveClippedVerts.AsSpan(0, vertCount);
+        var screenBounds = frame.PerspectiveScreenBounds;
 
         var clip = _state.Clip;
         var drawBounds = screenBounds.Intersect(clip.Bounds);
