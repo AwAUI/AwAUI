@@ -262,7 +262,7 @@ public sealed partial class LayoutEngine
             ref var it = ref items[i];
             var crossDim = ctx.IsRow ? it.Node.Style.Height : it.Node.Style.Width;
             if (IsDef(it.SizeCross)) it.HypCross = Clamp(it.SizeCross, it.MinCross, it.MaxCross);
-            else if (it.Align == ItemStretch && crossDim.IsAuto && !ctx.Wrap && IsDef(ctx.InnerCross) && !it.AutoCrossStart && !it.AutoCrossEnd)
+            else if (it.Align == ItemStretch && BehavesAsAutoCross(crossDim) && !ctx.Wrap && IsDef(ctx.InnerCross) && !it.AutoCrossStart && !it.AutoCrossEnd)
             {
                 // 单行且交叉尺寸确定时，被拉伸项目的使用交叉尺寸就是行的交叉尺寸，假想值不会被用到，不必测量
                 it.HypCross = ItemMeasureCross(ref ctx, ref it);
@@ -342,7 +342,7 @@ public sealed partial class LayoutEngine
                 if (it.Align == ItemStretch && !IsDef(it.SizeCross) && !it.AutoCrossStart && !it.AutoCrossEnd)
                 {
                     float stretched = lines[l].Cross - it.MarginCrossStart - it.MarginCrossEnd;
-                    if (crossDim.IsAuto)
+                    if (BehavesAsAutoCross(crossDim))
                         it.TargetCross = Clamp(stretched, it.MinCross, it.MaxCross);
                     else if (crossDim.Kind == DimensionKind.CalcSize && crossDim.CalcSize!.Basis == CalcSizeBasis.Auto)
                     {
@@ -1187,6 +1187,9 @@ public sealed partial class LayoutEngine
         c._staticAlignX = ctx.IsRow ? mainPhys : crossPhys;
         c._staticAlignY = ctx.IsRow ? crossPhys : mainPhys;
     }
+
+    /// <summary>当交叉尺寸未解析为确定值（!IsDef(SizeCross)）时，auto 与无法解析的百分比/calc 按 CSS Flexbox 规范退化为 auto 并参与拉伸。</summary>
+    static bool BehavesAsAutoCross(Dimension d) => d.Kind is DimensionKind.Auto or DimensionKind.Percent or DimensionKind.Calc;
 
     static byte ToPhysical(byte logical, bool reversed) =>
         !reversed || logical == AlignCenter ? logical : logical == AlignStart ? AlignEnd : AlignStart;
