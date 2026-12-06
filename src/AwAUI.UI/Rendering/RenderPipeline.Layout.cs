@@ -887,6 +887,12 @@ public sealed partial class RenderPipeline
                     {
                         // 偏移与布局同帧变化：滑块移动，可见的滚动条计入损伤（内容的移动由子元素的几何变化计入）
                         if (EffectiveScrollbarStyle == ScrollbarStyle.Classic || c._scrollbarOpacity > 0) DamageScrollbarStrips(e);
+                        // background-attachment: local 的定位原点随容器自身滚动偏移变化，同帧变化时必须重录容器背景
+                        if (style is not null && BoxPainter.HasLocalAttachment(style))
+                        {
+                            InvalidateCache(box);
+                            DamageBox(box);
+                        }
                         c._appliedX = ax;
                         c._appliedY = ay;
                         LastFrameScrolled = true;

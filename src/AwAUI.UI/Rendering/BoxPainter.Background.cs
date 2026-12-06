@@ -12,7 +12,8 @@ namespace AwAUI.UI;
 /// </summary>
 internal readonly struct BackgroundContext
 {
-    public BackgroundContext(Rect content, BackgroundImageSet? images, Rect cull, Rect? canvas = null)
+    public BackgroundContext(Rect content, BackgroundImageSet? images, Rect cull, Rect? canvas = null,
+        Rect? viewport = null, Point scrollOffset = default, bool isScrollContainer = false)
     {
         Content = content;
         HasContent = true;
@@ -21,12 +22,16 @@ internal readonly struct BackgroundContext
         HasCull = true;
         Canvas = canvas ?? default;
         HasCanvas = canvas is not null;
+        Viewport = viewport ?? default;
+        HasViewport = viewport is not null;
+        ScrollOffset = scrollOffset;
+        IsScrollContainer = isScrollContainer;
         TextMask = null;
         TextMaskBox = null;
         TextMaskDx = TextMaskDy = 0;
     }
 
-    BackgroundContext(in BackgroundContext o, Rect content, Rect cull, Rect canvas, ITextMaskPainter? mask, RenderBox? maskBox, float maskDx, float maskDy)
+    BackgroundContext(in BackgroundContext o, Rect content, Rect cull, Rect canvas, Rect viewport, ITextMaskPainter? mask, RenderBox? maskBox, float maskDx, float maskDy)
     {
         Content = content;
         HasContent = o.HasContent;
@@ -35,6 +40,10 @@ internal readonly struct BackgroundContext
         HasCull = o.HasCull;
         Canvas = canvas;
         HasCanvas = o.HasCanvas;
+        Viewport = viewport;
+        HasViewport = o.HasViewport;
+        ScrollOffset = o.ScrollOffset;
+        IsScrollContainer = o.IsScrollContainer;
         TextMask = mask;
         TextMaskBox = maskBox;
         TextMaskDx = maskDx;
@@ -62,6 +71,17 @@ internal readonly struct BackgroundContext
 
     public bool HasCanvas { get; }
 
+    /// <summary>视口矩形（与边框盒同一坐标空间），供 <c>background-attachment: fixed</c> 作为定位区。</summary>
+    public Rect Viewport { get; }
+
+    public bool HasViewport { get; }
+
+    /// <summary>元素自身已施加的滚动偏移（逻辑像素），供 <c>background-attachment: local</c> 偏移定位原点。</summary>
+    public Point ScrollOffset { get; }
+
+    /// <summary>元素是否为非根滚动容器：<c>background-attachment: local</c> 的绘制裁剪在滚动裁剪区（内边距盒）内。</summary>
+    public bool IsScrollContainer { get; }
+
     /// <summary>
     /// <c>background-clip: text</c> 的文字遮罩：录制 <see cref="TextMaskBox"/> 及其在流后代的字形（不透明）。为 null 时 text 图层不画
     /// （行内盒的片段、层描述以外的调用方）。字形按绝对坐标录制，先平移 (<see cref="TextMaskDx"/>, <see cref="TextMaskDy"/>) 换到当前坐标空间。
@@ -77,15 +97,15 @@ internal readonly struct BackgroundContext
 
     /// <summary>附上文字遮罩（只有 <c>background-clip</c> 含 text 的元素才需要；平移为绝对坐标到传给盒绘制器的坐标空间）。</summary>
     public BackgroundContext WithTextMask(ITextMaskPainter painter, RenderBox box, float dx = 0, float dy = 0) =>
-        new(this, Content, Cull, Canvas, painter, box, dx, dy);
+        new(this, Content, Cull, Canvas, Viewport, painter, box, dx, dy);
 
-    /// <summary>按边框盒原点在 (<paramref name="x"/>, <paramref name="y"/>) 处绘制：内容盒换到边框盒所在的坐标空间（剔除矩形与画布本来就在其中）。</summary>
+    /// <summary>按边框盒原点在 (<paramref name="x"/>, <paramref name="y"/>) 处绘制：内容盒换到边框盒所在的坐标空间（剔除矩形、画布与视口本来就在其中）。</summary>
     public BackgroundContext At(float x, float y) =>
-        x == 0 && y == 0 ? this : new(this, Content.Offset(x, y), Cull, Canvas, TextMask, TextMaskBox, TextMaskDx, TextMaskDy);
+        x == 0 && y == 0 ? this : new(this, Content.Offset(x, y), Cull, Canvas, Viewport, TextMask, TextMaskBox, TextMaskDx, TextMaskDy);
 
-    /// <summary>换到以 (<paramref name="x"/>, <paramref name="y"/>) 为原点的盒局部坐标：剔除矩形、画布与文字遮罩的平移随之改变，内容盒本来就相对边框盒原点。</summary>
+    /// <summary>换到以 (<paramref name="x"/>, <paramref name="y"/>) 为原点的盒局部坐标：剔除矩形、画布、视口与文字遮罩的平移随之改变，内容盒本来就相对边框盒原点。</summary>
     public BackgroundContext LocalTo(float x, float y) =>
-        new(this, Content, Cull.Offset(-x, -y), Canvas.Offset(-x, -y), TextMask, TextMaskBox, TextMaskDx - x, TextMaskDy - y);
+        new(this, Content, Cull.Offset(-x, -y), Canvas.Offset(-x, -y), Viewport.Offset(-x, -y), TextMask, TextMaskBox, TextMaskDx - x, TextMaskDy - y);
 }
 
 /// <summary><c>background-clip: text</c> 的遮罩录制者（<see cref="RenderPipeline"/>）。</summary>
@@ -119,40 +139,73 @@ internal static partial class BoxPainter
         var clips = s.BackgroundClip;
         int n = Math.Max(1, images.Layers.Count);
         bool masked = ctx.TextMask is not null;
+        bool isolateBlend = HasBackgroundBlendMode(s);
+        if (isolateBlend)
+        {
+            // CSS Compositing 1 §5：背景层只在元素自身的背景隔离组内与下层背景混合，不与元素背后的外部画布混合
+            var bounds = ctx.HasCanvas ? ctx.Canvas : outer.Rect;
+            dc.PushLayer(new LayerOptions(1f, BlendMode.SrcOver, bounds));
+        }
         bool group = false;
         if (!skipBackgroundColor)
         {
             var bg = s.ResolveColor(s.BackgroundColor);
             if (!bg.IsTransparent)
             {
-                var clip = clips.GetRepeated(n - 1);
-                if (clip == CssBackgroundClip.BorderBox) dc.FillRoundRect(outer, bg);
-                else if (clip == CssBackgroundClip.Text)
+                if (ctx.HasCanvas)
                 {
-                    if (masked)
-                    {
-                        BeginTextClip(dc, outer, ref group);
-                        dc.FillRoundRect(outer, bg);
-                    }
+                    dc.FillRect(ctx.Canvas, bg);
                 }
-                else if (ClipShape(clip, outer, widths, ctx) is { } shape) dc.FillRoundRect(shape, bg);
+                else
+                {
+                    var clip = clips.GetRepeated(n - 1);
+                    if (clip == CssBackgroundClip.BorderBox) dc.FillRoundRect(outer, bg);
+                    else if (clip == CssBackgroundClip.Text)
+                    {
+                        if (masked)
+                        {
+                            BeginTextClip(dc, outer, ref group);
+                            dc.FillRoundRect(outer, bg);
+                        }
+                    }
+                    else if (ClipShape(clip, outer, widths, ctx) is { } shape) dc.FillRoundRect(shape, bg);
+                }
             }
         }
         if (images.IsNone)
         {
             EndTextClip(dc, outer, ctx, ref group);
+            if (isolateBlend) dc.PopLayer();
             return;
         }
+        var attachments = s.BackgroundAttachment;
+        var blendModes = s.BackgroundBlendMode;
         for (int i = images.Layers.Count - 1; i >= 0; i--)
         {
             var image = images.Layers[i];
             if (image is null) continue;
+            var attachment = attachments.Count > 0 ? attachments.GetRepeated(i) : CssBackgroundAttachment.Scroll;
+            var blend = isolateBlend && blendModes.Count > 0
+                ? RenderPipeline.ToBlendMode(blendModes.GetRepeated(i))
+                : BlendMode.SrcOver;
             var clipKind = clips.GetRepeated(i);
+            // CSS Backgrounds 3 §3.5：可滚动容器上的 local 背景绘制在滚动裁剪范围（内边距盒）内，不越界画到边框区
+            if (attachment == CssBackgroundAttachment.Local && ctx.IsScrollContainer && clipKind == CssBackgroundClip.BorderBox)
+                clipKind = CssBackgroundClip.PaddingBox;
             RoundRect clipShape;
+            bool blendTextLayer = false;
             if (clipKind == CssBackgroundClip.Text)
             {
                 if (!masked) continue;
-                BeginTextClip(dc, outer, ref group);
+                if (blend != BlendMode.SrcOver)
+                {
+                    EndTextClip(dc, outer, ctx, ref group);
+                    blendTextLayer = true;
+                }
+                else
+                {
+                    BeginTextClip(dc, outer, ref group);
+                }
                 clipShape = ctx.HasCanvas ? new RoundRect(ctx.Canvas, 0) : outer;
             }
             else
@@ -162,11 +215,77 @@ internal static partial class BoxPainter
                 else if (ClipShape(clipKind, outer, widths, ctx) is { } cs) clipShape = cs;
                 else continue;
             }
-            // background-attachment: fixed / local 按 scroll 处理（定位区总是元素自己的盒）
-            var area = BoxRect((CssBackgroundClip)s.BackgroundOrigin.GetRepeated(i), outer, widths, ctx);
-            PaintLayer(dc, s, image, i, clipShape, area, scale, ctx);
+            Rect area;
+            if (attachment == CssBackgroundAttachment.Fixed)
+            {
+                // CSS Backgrounds 3 §3.6：fixed 时定位区为视口（初始包含块），忽略 background-origin
+                area = ctx.HasViewport ? ctx.Viewport : (ctx.HasCanvas ? ctx.Canvas : outer.Rect);
+            }
+            else
+            {
+                area = BoxRect((CssBackgroundClip)s.BackgroundOrigin.GetRepeated(i), outer, widths, ctx);
+                if (attachment == CssBackgroundAttachment.Local && (ctx.ScrollOffset.X != 0 || ctx.ScrollOffset.Y != 0))
+                    area = area.Offset(-ctx.ScrollOffset.X, -ctx.ScrollOffset.Y);
+            }
+            if (blend != BlendMode.SrcOver)
+            {
+                var layerBounds = blendTextLayer ? outer.Rect : clipShape.Rect;
+                dc.PushLayer(new LayerOptions(1f, blend, layerBounds));
+                PaintLayer(dc, s, image, i, clipShape, area, scale, ctx);
+                if (blendTextLayer)
+                {
+                    dc.PushLayer(new LayerOptions(1f, BlendMode.DstIn, outer.Rect));
+                    ctx.TextMask!.PaintTextMask(dc, ctx.TextMaskBox!, ctx.TextMaskDx, ctx.TextMaskDy);
+                    dc.PopLayer();
+                }
+                dc.PopLayer();
+            }
+            else
+            {
+                PaintLayer(dc, s, image, i, clipShape, area, scale, ctx);
+            }
         }
         EndTextClip(dc, outer, ctx, ref group);
+        if (isolateBlend) dc.PopLayer();
+    }
+
+    /// <summary>是否有任意非空背景图像层设置了非 <c>normal</c> 的 <c>background-blend-mode</c>。</summary>
+    internal static bool HasBackgroundBlendMode(ComputedStyle s)
+    {
+        var images = s.BackgroundImage;
+        if (images.IsNone) return false;
+        var modes = s.BackgroundBlendMode;
+        if (modes.Count == 0) return false;
+        var layers = images.Layers;
+        for (int i = 0; i < layers.Count; i++)
+            if (layers[i] is not null && RenderPipeline.ToBlendMode(modes.GetRepeated(i)) != BlendMode.SrcOver) return true;
+        return false;
+    }
+
+    /// <summary>是否有任意非空背景图像层设置了 <c>background-attachment: fixed</c>。</summary>
+    internal static bool HasFixedAttachment(ComputedStyle s)
+    {
+        var images = s.BackgroundImage;
+        if (images.IsNone) return false;
+        var attachments = s.BackgroundAttachment;
+        if (attachments.Count == 0) return false;
+        var layers = images.Layers;
+        for (int i = 0; i < layers.Count; i++)
+            if (layers[i] is not null && attachments.GetRepeated(i) == CssBackgroundAttachment.Fixed) return true;
+        return false;
+    }
+
+    /// <summary>是否有任意非空背景图像层设置了 <c>background-attachment: local</c>。</summary>
+    internal static bool HasLocalAttachment(ComputedStyle s)
+    {
+        var images = s.BackgroundImage;
+        if (images.IsNone) return false;
+        var attachments = s.BackgroundAttachment;
+        if (attachments.Count == 0) return false;
+        var layers = images.Layers;
+        for (int i = 0; i < layers.Count; i++)
+            if (layers[i] is not null && attachments.GetRepeated(i) == CssBackgroundAttachment.Local) return true;
+        return false;
     }
 
     /// <summary>是否有任何背景图层（或背景色所依据的最底层）按 <c>background-clip: text</c> 裁剪。</summary>

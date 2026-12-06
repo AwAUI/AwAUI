@@ -649,7 +649,7 @@ public sealed partial class RenderPipeline
             var b = x.Render;
             if (b is null || !b.HasBox || b.Style is not { } s) continue;
             if (s.Position is CssPosition.Fixed or CssPosition.Sticky) return false;
-            if (b.ClipEscape) return false;
+            if (b.ClipEscape || b.CacheFixedBackground || BoxPainter.HasFixedAttachment(s)) return false;
             var gc = x.Children;
             for (int i = 0; i < gc.Count; i++) stack.Push(gc[i]);
             var (before, after) = GetGenerated(x);

@@ -544,7 +544,13 @@ public sealed partial class RenderPipeline
                 // 内容盒相对整条的原点（BackgroundContext 的约定）：只由整条的宽高与盒属性得到
                 var content = Rect.FromLTRB(bw.Left + m.PaddingLeft, bw.Top + m.PaddingTop,
                     strip.Width - bw.Right - m.PaddingRight, strip.Height - bw.Bottom - m.PaddingBottom);
-                var bg = new BackgroundContext(content, images, cull);
+                var viewport = new Rect(0, 0, _viewport.Width, _viewport.Height).Offset(-origin.X, -origin.Y);
+                var bg = new BackgroundContext(content, images, cull, viewport: viewport);
+                if (BoxPainter.HasFixedAttachment(s))
+                {
+                    _fixedBackgroundSerial++;
+                    _absoluteContentSerial++;
+                }
                 if (textClip) bg = bg.WithTextMask(this, eb);
                 bool clip = !(f.LeftClosed && f.RightClosed && strip == border);
                 if (clip)

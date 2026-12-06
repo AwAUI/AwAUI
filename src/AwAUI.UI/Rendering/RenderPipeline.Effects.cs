@@ -98,7 +98,7 @@ public sealed partial class RenderPipeline
     static bool HasGeometryEffects(ComputedStyle s) =>
         HasTransformStyle(s) || s.ClipPath.Kind != CssClipPathKind.None || !s.Filter.IsNone || !s.BackdropFilter.IsNone;
 
-    static BlendMode ToBlendMode(CssBlendMode m) => m switch
+    internal static BlendMode ToBlendMode(CssBlendMode m) => m switch
     {
         CssBlendMode.Multiply => BlendMode.Multiply,
         CssBlendMode.Screen => BlendMode.Screen,

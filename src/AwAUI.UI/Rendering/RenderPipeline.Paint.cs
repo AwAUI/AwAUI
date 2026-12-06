@@ -208,6 +208,12 @@ public sealed partial class RenderPipeline
     /// </summary>
     long _absoluteContentSerial;
 
+    /// <summary>
+    /// 绘制阶段的单调计数器：录制了 <c>background-attachment: fixed</c> 的元素（或其所属单元被复用）时加一。
+    /// 单元录制前后比较它得到 <see cref="RenderBox.CacheFixedBackground"/>：此类单元在原点或视口变化时不能平移复用。
+    /// </summary>
+    long _fixedBackgroundSerial;
+
     /// <summary>当前（下一次）绘制轮次。失效标记 <see cref="RenderBox.DirtySerial"/> 与缓存 <see cref="RenderBox.CacheSerial"/> 都以它计。</summary>
     long _paintSerial = 1;
 
@@ -347,9 +353,14 @@ public sealed partial class RenderPipeline
                         dc.CommandByteLength,
                         attachToParent: false);
                 }
-                // 根元素的背景铺满画布（CSS 的画布背景传播）
-                var bg = rs.ResolveColor(rs.BackgroundColor);
-                if (!bg.IsTransparent) dc.FillRect(new Rect(0, 0, _viewport.Width, _viewport.Height), bg);
+                // 根元素的背景铺满画布（CSS 的画布背景传播）；若根元素使用了 background-blend-mode，则由根的 PaintBackground 在隔离组内绘制画布背景色以便参与混合
+                bool rootBlendsCanvasBg = rs.Visibility == CssVisibility.Visible && rs.Display != CssDisplay.Contents
+                    && rs.Opacity > 0 && !rootBox.EffectsInvisible && BoxPainter.HasBackgroundBlendMode(rs);
+                if (!rootBlendsCanvasBg)
+                {
+                    var bg = rs.ResolveColor(rs.BackgroundColor);
+                    if (!bg.IsTransparent) dc.FillRect(new Rect(0, 0, _viewport.Width, _viewport.Height), bg);
+                }
                 PaintStackingContext(rootBox, isRoot: true);
             }
         }
@@ -1074,6 +1085,9 @@ public sealed partial class RenderPipeline
         // 按绝对坐标录制的单元（变换之内）只在原点不变时可用；局部原点的单元平移即可复用
         bool local = _transformDepth == 0;
         if (b.CacheLocalOrigin != local || !local && (b.CacheOrigin.X != b.Border.X || b.CacheOrigin.Y != b.Border.Y)) return false;
+        // 含有 background-attachment: fixed 的单元相对视口定位：元素移动或视口尺寸变化时不能平移复用
+        if (b.CacheFixedBackground && (b.CacheOrigin.X != b.Border.X || b.CacheOrigin.Y != b.Border.Y || !b.CacheCullLocal.Equals(LocalCull(b))))
+            return false;
         var e = b.Element;
         if (((e.DirtyFlags | e.DescendantDirtyFlags) & DirtyMasks.Repaint) != 0) return false;
         // 剔除：录制时已完整包含整个子树（没有裁剪掉任何后代）时，即便后续滚出视口边缘也可直接复用缓存，
@@ -1131,6 +1145,7 @@ public sealed partial class RenderPipeline
             }
             _reusedUnits++;
             if (!b.CacheLocalOrigin || b.CacheAbsoluteContent) _absoluteContentSerial++;
+            if (b.CacheFixedBackground) _fixedBackgroundSerial++;
             if (TryReplayHits(b)) return;
             // 首次复用：完整遍历一次，再按需把命中表物化进缓存（录制时只留下元数据，不复制数组）
             int reuseHitStart = _hits.Count;
@@ -1174,6 +1189,7 @@ public sealed partial class RenderPipeline
         int backdropStart = _backdrops.Count;
         long sideEffectStart = _paintSideEffectSerial;
         long absoluteStart = _absoluteContentSerial;
+        long fixedBgStart = _fixedBackgroundSerial;
         int unitsStart = _recordedUnits + _reusedUnits;
         Rect startClip = _hitClip;
         RoundRect startClipShape = _hitClipShape;
@@ -1203,6 +1219,8 @@ public sealed partial class RenderPipeline
         b.CacheLocalOrigin = local;
         b.CacheAbsoluteContent = absoluteStart != _absoluteContentSerial;
         if (!local || b.CacheAbsoluteContent) _absoluteContentSerial++;
+        b.CacheFixedBackground = fixedBgStart != _fixedBackgroundSerial;
+        if (b.CacheFixedBackground) _fixedBackgroundSerial++;
         b.CacheOrigin = new Point(b.Border.X, b.Border.Y);
         b.CacheIsContext = isContext;
         b.CacheSerial = _paintSerial;
@@ -2016,12 +2034,22 @@ public sealed partial class RenderPipeline
             if (images is not null && images.NotePainted()) _paintSideEffectSerial++;
             if (_dc is { } dc)
             {
-                var canvas = isRoot ? new Rect(0, 0, _viewport.Width, _viewport.Height) : (Rect?)null;
-                var bg = new BackgroundContext(LocalContentRect(b), images, _cull, canvas);
+                var viewport = new Rect(0, 0, _viewport.Width, _viewport.Height);
+                var canvas = isRoot ? viewport : (Rect?)null;
+                int scrollAxes = ScrollAxes(b.Element);
+                bool isScroll = !isRoot && scrollAxes != 0;
+                var scrollOffset = scrollAxes != 0 ? AppliedOf(b.Element) : default;
+                var bg = new BackgroundContext(LocalContentRect(b), images, _cull, canvas, viewport, scrollOffset, isScroll);
+                if (BoxPainter.HasFixedAttachment(s))
+                {
+                    _fixedBackgroundSerial++;
+                    _absoluteContentSerial++;
+                }
                 // background-clip: text 的文字遮罩（RenderPipeline.TextClip.cs）
                 if (BoxPainter.HasTextClip(s)) bg = bg.WithTextMask(this, b);
                 // 表格部件：折叠边框模型只画背景（格线由表格画）、行 / 列不画边框、empty-cells（RenderPipeline.TableCollapse.cs）
-                if (!_tableLayout || !PaintTablePartBox(dc, b, s, bg)) BoxPainter.PaintBox(dc, s, b.Border, _scale, skipBackgroundColor: isRoot, bg);
+                bool skipBgColor = isRoot && !BoxPainter.HasBackgroundBlendMode(s);
+                if (!_tableLayout || !PaintTablePartBox(dc, b, s, bg)) BoxPainter.PaintBox(dc, s, b.Border, _scale, skipBackgroundColor: skipBgColor, bg);
             }
         }
         if (visible)
