@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using static AwAUI.Layout.LayoutMath;
 
 namespace AwAUI.Layout;
@@ -41,16 +42,30 @@ public sealed partial class LayoutEngine
 
     struct GItem
     {
-        public LayoutNode Node;
+        public LayoutNode? Node;              // null = 子网格首尾 MBP 虚拟贡献项
         public int R0, R1, C0, C1;            // 轨道下标 [起, 止)（放置阶段为显式网格坐标）
         public bool RowDef, ColDef;
         public int RowSpan, ColSpan;
-        public byte JAlign, AAlign;           // ItemStretch / ItemStart / ItemEnd / ItemCenter（逻辑方向）
-        public float MinC, MaxC, Minimum;      // 当前轴的贡献（NaN = 未求）
+        public byte JAlign, AAlign;           // ItemStretch / ItemStart / ItemEnd / ItemCenter / ItemBaseline / ItemLastBaseline
+        public bool JSafe, ASafe;             // safe 溢出保护标志
+        public float MinC, MaxC, Minimum;     // 当前轴的贡献（NaN = 未求）
         public bool SpansAutoMin, CrossesFlex;
-        public float FixedMax;                 // 所跨轨道的最大尺寸函数都固定时：其和加中间的间距（§6.6 钳制自动最小尺寸），否则 +∞
-        public float AreaW, WidthFor, W;       // 行轴：所在区域的宽度与项目在其中的宽度
-        public float MT, MB;                   // 行轴贡献用的上下外边距（相对区域宽度）
+        public float FixedMax;                // 所跨轨道的最大尺寸函数都固定时：其和加中间的间距（§6.6 钳制自动最小尺寸），否则 +∞
+        public float AreaW, WidthFor, W;      // 行轴：所在区域的宽度与项目在其中的宽度
+        public float MT, MB;                  // 行轴贡献用的上下外边距（相对区域宽度）
+        public float BaseAscent, BaseDescent, BaseShim; // 行基线对齐（first / last baseline）
+        public float SubExtra;                // 祖先子网格累计的 MBP / 半间距差贡献
+        public SubgridAxisData? SubCol;       // 列子网格在父网格行尺寸阶段使用的已解析列轨道
+    }
+
+    /// <summary>父网格传给子网格的一个子网格轴上下文（CSS Grid 2 §2）。</summary>
+    sealed class SubgridAxisData
+    {
+        public GTrack[] Tracks = Array.Empty<GTrack>();
+        public int Count;
+        public GridAxis ParentAxis = null!;
+        public int ParentStart;
+        public float Gap;
     }
 
     /// <summary>一个轴的显式网格（展开后的轨道尺寸与线名）。</summary>
@@ -59,6 +74,7 @@ public sealed partial class LayoutEngine
         public readonly List<GridTrackSize> Sizes = new();
         public readonly List<bool> AutoFit = new();
         public int Explicit;
+        public bool IsSubgrid;
         public Dictionary<string, List<int>>? Names;
         public int NameCount;
         public GridAreas? Areas;
@@ -71,6 +87,7 @@ public sealed partial class LayoutEngine
             Sizes.Clear();
             AutoFit.Clear();
             Explicit = 0;
+            IsSubgrid = false;
             Names?.Clear();
             NameCount = 0;
             Areas = null;
@@ -81,9 +98,20 @@ public sealed partial class LayoutEngine
             if (NameCount >= MaxRecordedLineNames) return;
             Names ??= new Dictionary<string, List<int>>(StringComparer.Ordinal);
             if (!Names.TryGetValue(name, out var list)) Names[name] = list = new List<int>();
-            if (list.Count > 0 && list[list.Count - 1] == line) return;
-            list.Add(line);
-            NameCount++;
+            if (list.Count == 0 || list[list.Count - 1] < line)
+            {
+                list.Add(line);
+                NameCount++;
+            }
+            else if (list[list.Count - 1] != line)
+            {
+                int idx = list.BinarySearch(line);
+                if (idx < 0)
+                {
+                    list.Insert(~idx, line);
+                    NameCount++;
+                }
+            }
         }
 
         /// <summary>名为 <paramref name="name"/> 的显式网格线（升序）；包括区域隐式定义的 <c>x-start / x-end</c>。</summary>
@@ -294,9 +322,22 @@ public sealed partial class LayoutEngine
         _gOrd = new int[len];
     }
 
-    /// <summary>网格容器布局（CSS Grid 1 §11.1 网格尺寸算法）。</summary>
-    LayoutOutput ComputeGrid(LayoutNode node, in LayoutInput input)
+    /// <summary>网格容器布局（CSS Grid 1 §11.1 + CSS Grid 2 §2 子网格）。</summary>
+    LayoutOutput ComputeGrid(LayoutNode node, in LayoutInput input) =>
+        ComputeGridCore(node, input, subCol: null, subRow: null);
+
+    static bool IsGridContainer(LayoutNode n) =>
+        n.Measure is null && n.Style.Display is Display.Grid or Display.InlineGrid;
+
+    static bool IsSubgridCol(LayoutNode n) =>
+        IsGridContainer(n) && n.Style.GridTemplateColumns is { IsSubgrid: true };
+
+    static bool IsSubgridRow(LayoutNode n) =>
+        IsGridContainer(n) && n.Style.GridTemplateRows is { IsSubgrid: true };
+
+    LayoutOutput ComputeGridCore(LayoutNode node, in LayoutInput input, SubgridAxisData? subCol, SubgridAxisData? subRow)
     {
+        RuntimeHelpers.EnsureSufficientExecutionStack();
         var s = node.Style;
         var pad = ResolvePadding(s, input.ParentWidth);
         var bor = ResolveBorder(s);
@@ -307,12 +348,13 @@ public sealed partial class LayoutEngine
         if (inherent) ResolveSizes(node, input.ParentWidth, input.ParentHeight, pbW, pbH, out sz);
         else sz = StyleSizes.Unconstrained(pbW, pbH);
 
-        float w = Or(input.KnownWidth, sz.ClampedWidth);
-        float h = Or(input.KnownHeight, sz.ClampedHeight);
-        if (inherent) RatioAsMinHeight(s, ref w, ref h, pbW, pbH, ref sz, input.KnownHeight);
+        float w = subCol is not null ? input.KnownWidth : Or(input.KnownWidth, sz.ClampedWidth);
+        float h = subRow is not null ? input.KnownHeight : Or(input.KnownHeight, sz.ClampedHeight);
+        if (inherent && subCol is null && subRow is null) RatioAsMinHeight(s, ref w, ref h, pbW, pbH, ref sz, input.KnownHeight);
 
         bool perform = input.IsPerform;
-        if (!perform && IsDef(w) && (IsDef(h) || input.WidthOnly) && !input.RequestBaseline) return new LayoutOutput(w, h, float.NaN);
+        if (!perform && IsDef(w) && (IsDef(h) || input.WidthOnly) && !input.RequestBaseline && !input.RequestLastBaseline)
+            return new LayoutOutput(w, h, float.NaN);
 
         bool rtl = s.Direction == Direction.Rtl;
         var margin = ResolveMargin(s, input.ParentWidth, out _);
@@ -325,6 +367,7 @@ public sealed partial class LayoutEngine
             if (!children[i].Style.IsOutOfFlow) count++;
         var items = RentGItems(count);
         count = 0;
+        bool anySubCol = false, anySubRow = false;
         for (int i = 0; i < children.Count; i++)
         {
             var c = children[i];
@@ -332,7 +375,9 @@ public sealed partial class LayoutEngine
             ref var it = ref items[count++];
             it = default;
             it.Node = c;
-            ResolveItemAlignment(s, c, rtl, out it.JAlign, out it.AAlign);
+            ResolveItemAlignment(s, c, rtl, out it.JAlign, out it.AAlign, out it.JSafe, out it.ASafe);
+            if (IsSubgridCol(c)) anySubCol = true;
+            if (IsSubgridRow(c)) anySubRow = true;
         }
 
         float minInnerW = Math.Max(0, sz.MinWidth - pbW), maxInnerW = Math.Max(0, sz.MaxWidth - pbW);
@@ -345,34 +390,38 @@ public sealed partial class LayoutEngine
         var occ = _gOccPool.Count > 0 ? _gOccPool.Pop() : new GridOccupancy();
         GTrack[]? cols = null, rows = null;
         int nCols = 0, nRows = 0;
-        float baseline = float.NaN;
+        bool ownsCols = subCol is null, ownsRows = subRow is null;
+        float baseline = float.NaN, lastBaseline = float.NaN;
         try
         {
-            bool colStretch = s.JustifyContent is JustifyContent.Normal or JustifyContent.Stretch;
-            bool rowStretch = s.AlignContent is AlignContent.Normal or AlignContent.Stretch;
+            bool colStretch = (JustifyContent)((byte)s.JustifyContent & LayoutAlignment.ValueMask) is JustifyContent.Normal or JustifyContent.Stretch;
+            bool rowStretch = (AlignContent)((byte)s.AlignContent & LayoutAlignment.ValueMask) is AlignContent.Normal or AlignContent.Stretch;
 
-            if (!IsDef(w))
+            if (!IsDef(w) && subCol is null)
             {
                 // 固有宽度：网格在不确定的宽度下建立（auto-repeat 按 max/min-width），百分比列与百分比间距按 auto / 0
                 BuildGrid(s, items, count, innerW, innerH, minInnerW, maxInnerW, minInnerH, maxInnerH, colAx, rowAx, occ,
-                    out cols, out nCols, out rows, out nRows);
+                    subCol, subRow, out cols, out nCols, out rows, out nRows);
                 float gap0 = Math.Max(0, s.ColumnGap.ResolveOrZero(float.NaN));
+                GItem[] colItems = items;
+                int colItemCount = count;
+                if (anySubCol) BuildColSizingItems(items, count, colAx, rowAx, gap0, float.NaN, rtl, out colItems, out colItemCount);
                 var avail = input.AvailableWidth.Shrink(margin.Horizontal + pbW);
                 float content;
                 switch (avail.Kind)
                 {
                     case AvailableSpaceKind.MinContent:
-                        content = SizeAxis(cols, nCols, items, count, true, CMin, float.NaN, float.NaN, gap0, minInnerW, maxInnerW, float.NaN);
+                        content = SizeAxis(cols, nCols, colItems, colItemCount, true, CMin, float.NaN, float.NaN, gap0, minInnerW, maxInnerW, float.NaN);
                         break;
                     case AvailableSpaceKind.MaxContent:
-                        content = SizeAxis(cols, nCols, items, count, true, CMax, float.NaN, float.NaN, gap0, minInnerW, maxInnerW, float.NaN);
+                        content = SizeAxis(cols, nCols, colItems, colItemCount, true, CMax, float.NaN, float.NaN, gap0, minInnerW, maxInnerW, float.NaN);
                         break;
                     default:
-                        float maxC = SizeAxis(cols, nCols, items, count, true, CMax, float.NaN, float.NaN, gap0, minInnerW, maxInnerW, float.NaN);
+                        float maxC = SizeAxis(cols, nCols, colItems, colItemCount, true, CMax, float.NaN, float.NaN, gap0, minInnerW, maxInnerW, float.NaN);
                         if (maxC <= avail.Value) content = maxC;
                         else
                         {
-                            float minC = SizeAxis(cols, nCols, items, count, true, CMin, float.NaN, float.NaN, gap0, minInnerW, maxInnerW, float.NaN);
+                            float minC = SizeAxis(cols, nCols, colItems, colItemCount, true, CMin, float.NaN, float.NaN, gap0, minInnerW, maxInnerW, float.NaN);
                             content = Math.Min(maxC, Math.Max(minC, avail.Value));
                         }
                         break;
@@ -380,18 +429,30 @@ public sealed partial class LayoutEngine
                 w = Clamp(content + pbW, sz.MinWidth, sz.MaxWidth);
                 if (input.WidthOnly) return new LayoutOutput(w, float.NaN, float.NaN);
                 innerW = Math.Max(0, w - pbW);
-                ReturnGTracks(cols);
-                ReturnGTracks(rows);
+                if (ownsCols) ReturnGTracks(cols);
+                if (ownsRows) ReturnGTracks(rows);
                 cols = rows = null;
             }
 
             BuildGrid(s, items, count, innerW, innerH, minInnerW, maxInnerW, minInnerH, maxInnerH, colAx, rowAx, occ,
-                out cols, out nCols, out rows, out nRows);
+                subCol, subRow, out cols, out nCols, out rows, out nRows);
 
             // 列
-            float colGap = Math.Max(0, s.ColumnGap.ResolveOrZero(innerW));
-            SizeAxis(cols, nCols, items, count, true, CDef, innerW, innerW, colGap, minInnerW, maxInnerW, colStretch ? innerW : float.NaN);
-            PositionTracks(cols, nCols, innerW, colGap, MapJustify(s.JustifyContent, false));
+            float colGap;
+            if (subCol is not null)
+            {
+                colGap = subCol.Gap;
+            }
+            else
+            {
+                colGap = Math.Max(0, s.ColumnGap.ResolveOrZero(innerW));
+                GItem[] colItems = items;
+                int colItemCount = count;
+                if (anySubCol) BuildColSizingItems(items, count, colAx, rowAx, colGap, innerW, rtl, out colItems, out colItemCount);
+                SizeAxis(cols, nCols, colItems, colItemCount, true, CDef, innerW, innerW, colGap, minInnerW, maxInnerW, colStretch ? innerW : float.NaN);
+                byte colDist = MapJustify(s.JustifyContent, false, out bool colSafe);
+                PositionTracks(cols, nCols, innerW, colGap, colDist, colSafe);
+            }
 
             // 行：项目的行贡献按所在区域（含列的内容分布）的宽度求
             for (int i = 0; i < count; i++)
@@ -399,27 +460,55 @@ public sealed partial class LayoutEngine
                 ref var it = ref items[i];
                 it.AreaW = Math.Max(0, cols[it.C1 - 1].End - cols[it.C0].Pos);
                 it.WidthFor = float.NaN;
+                if (anySubCol && it.Node is { } cn && IsSubgridCol(cn))
+                    it.SubCol = CreateSubgridAxisData(cn, cols, it.C0, it.C1, colAx, colGap, it.AreaW, columns: true, rtl);
             }
-            float rowGap = Math.Max(0, s.RowGap.ResolveOrZero(innerH));
-            float rowStretchTarget = !rowStretch ? float.NaN : IsDef(innerH) ? innerH : minInnerH > 0 ? minInnerH : float.NaN;
-            float rowsTotal = SizeAxis(rows, nRows, items, count, false, IsDef(innerH) ? CDef : CMax, innerH, innerH, rowGap,
-                minInnerH, maxInnerH, rowStretchTarget);
-            if (!IsDef(h))
+
+            // 行基线共享组（first baseline / last baseline）
+            float[]? rowMaxFirstAbove = null;
+            float[]? rowMaxLastBelow = null;
+            ComputeRowBaselines(items, count, nRows, ref rowMaxFirstAbove, ref rowMaxLastBelow);
+
+            float rowGap;
+            if (subRow is not null)
             {
-                h = Clamp(rowsTotal + pbH, sz.MinHeight, sz.MaxHeight);
-                innerH = Math.Max(0, h - pbH);
+                rowGap = subRow.Gap;
             }
-            PositionTracks(rows, nRows, innerH, rowGap, MapAlignContent(s.AlignContent, false));
+            else
+            {
+                rowGap = Math.Max(0, s.RowGap.ResolveOrZero(innerH));
+                GItem[] rowItems = items;
+                int rowItemCount = count;
+                if (anySubRow) BuildRowSizingItems(items, count, cols, colAx, rowAx, colGap, rowGap, innerH, rtl, out rowItems, out rowItemCount);
+                float rowStretchTarget = !rowStretch ? float.NaN : IsDef(innerH) ? innerH : minInnerH > 0 ? minInnerH : float.NaN;
+                float rowsTotal = SizeAxis(rows, nRows, rowItems, rowItemCount, false, IsDef(innerH) ? CDef : CMax, innerH, innerH, rowGap,
+                    minInnerH, maxInnerH, rowStretchTarget);
+                if (!IsDef(h))
+                {
+                    h = Clamp(rowsTotal + pbH, sz.MinHeight, sz.MaxHeight);
+                    innerH = Math.Max(0, h - pbH);
+                }
+                byte rowDist = MapAlignContent(s.AlignContent, false, out bool rowSafe);
+                PositionTracks(rows, nRows, innerH, rowGap, rowDist, rowSafe);
+            }
             if (perform) RecordGridTracks(node, cols, nCols, rows, nRows, rtl, innerW);
 
-            // 网格容器的第一条基线：首行（有项目的最上一行）中网格顺序最前的项目（基线对齐未实现）
-            int baseItem = -1;
+            // 网格容器的第一条 / 最后一条基线
+            int baseItem = -1, lastBaseItem = -1;
             if (perform || input.RequestBaseline)
             {
                 for (int i = 0; i < count; i++)
                 {
                     ref var it = ref items[i];
                     if (baseItem < 0 || it.R0 < items[baseItem].R0 || (it.R0 == items[baseItem].R0 && it.C0 < items[baseItem].C0)) baseItem = i;
+                }
+            }
+            if (input.RequestLastBaseline)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    ref var it = ref items[i];
+                    if (lastBaseItem < 0 || it.R1 > items[lastBaseItem].R1 || (it.R1 == items[lastBaseItem].R1 && it.C0 >= items[lastBaseItem].C0)) lastBaseItem = i;
                 }
             }
 
@@ -429,8 +518,13 @@ public sealed partial class LayoutEngine
                 float extentR = 0, extentB = 0;
                 for (int i = 0; i < count; i++)
                 {
-                    var o = LayoutGridItem(ref items[i], cols, rows, innerW, contentLeft, contentTop, rtl, RunMode.PerformLayout, false);
-                    var c = items[i].Node;
+                    ref var it = ref items[i];
+                    SubgridAxisData? childSubRow = anySubRow && it.Node is { } rn && IsSubgridRow(rn)
+                        ? CreateSubgridAxisData(rn, rows, it.R0, it.R1, rowAx, rowGap, it.AreaW, columns: false, rtl)
+                        : null;
+                    var o = LayoutGridItem(ref it, cols, rows, innerW, contentLeft, contentTop, rtl, RunMode.PerformLayout, false, false,
+                        rowMaxFirstAbove, rowMaxLastBelow, it.SubCol, childSubRow);
+                    var c = it.Node!;
                     AccumulateExtent(c, ref extentR, ref extentB);
                     if (i == baseItem) baseline = c._y + (IsDef(o.Baseline) ? o.Baseline : o.Height);
                 }
@@ -449,18 +543,41 @@ public sealed partial class LayoutEngine
                 }
                 FinishContainer(node, w, h, baseline, pad, bor, extentR, extentB);
             }
-            else if (input.RequestBaseline && baseItem >= 0)
+            else
             {
-                ref var it = ref items[baseItem];
-                var o = LayoutGridItem(ref it, cols, rows, innerW, contentLeft, contentTop, rtl, RunMode.ComputeSize, true);
-                baseline = _gLastItemY + (IsDef(o.Baseline) ? o.Baseline : o.Height);
+                if (input.RequestBaseline && baseItem >= 0)
+                {
+                    ref var it = ref items[baseItem];
+                    SubgridAxisData? childSubRow = anySubRow && it.Node is { } rn && IsSubgridRow(rn)
+                        ? CreateSubgridAxisData(rn, rows, it.R0, it.R1, rowAx, rowGap, it.AreaW, columns: false, rtl)
+                        : null;
+                    var o = LayoutGridItem(ref it, cols, rows, innerW, contentLeft, contentTop, rtl, RunMode.ComputeSize, true, false,
+                        rowMaxFirstAbove, rowMaxLastBelow, it.SubCol, childSubRow);
+                    baseline = _gLastItemY + (IsDef(o.Baseline) ? o.Baseline : o.Height);
+                }
+                if (input.RequestLastBaseline && lastBaseItem >= 0)
+                {
+                    ref var it = ref items[lastBaseItem];
+                    SubgridAxisData? childSubRow = anySubRow && it.Node is { } rn && IsSubgridRow(rn)
+                        ? CreateSubgridAxisData(rn, rows, it.R0, it.R1, rowAx, rowGap, it.AreaW, columns: false, rtl)
+                        : null;
+                    var o = LayoutGridItem(ref it, cols, rows, innerW, contentLeft, contentTop, rtl, RunMode.ComputeSize, false, true,
+                        rowMaxFirstAbove, rowMaxLastBelow, it.SubCol, childSubRow);
+                    lastBaseline = _gLastItemY + (IsDef(o.Last) ? o.Last : o.Height);
+                }
             }
-            return new LayoutOutput(w, h, baseline);
+            var result = new LayoutOutput(w, h, baseline);
+            if (input.RequestLastBaseline)
+            {
+                result.LastBaseline = lastBaseline;
+                result.HasLastBaseline = true;
+            }
+            return result;
         }
         finally
         {
-            ReturnGTracks(cols);
-            ReturnGTracks(rows);
+            if (ownsCols) ReturnGTracks(cols);
+            if (ownsRows) ReturnGTracks(rows);
             _gAxisPool.Push(colAx);
             _gAxisPool.Push(rowAx);
             _gOccPool.Push(occ);
@@ -503,18 +620,19 @@ public sealed partial class LayoutEngine
     }
 
     /// <summary>
-    /// justify-self / align-self 解析为逻辑方向的对齐。<c>normal</c>（§6.2）：没有宽高比的非替换元素按 stretch；
-    /// 否则按块级元素的尺寸规则——行内轴上非替换元素撑满（stretch）、替换元素取固有宽度（start），块轴上高度为 auto（由宽高比推出，start）。
-    /// 替换元素由 <see cref="LayoutStyle.IsReplaced"/> 判断。
+    /// justify-self / align-self 解析为逻辑方向的对齐（含 <c>safe</c> 溢出保护标志与 first / last baseline）。
+    /// <c>normal</c>（§6.2）：没有宽高比的非替换元素按 stretch；否则行内轴非替换元素 stretch、替换元素 start，块轴 start。
     /// </summary>
-    static void ResolveItemAlignment(LayoutStyle container, LayoutNode item, bool rtl, out byte j, out byte a)
+    static void ResolveItemAlignment(LayoutStyle container, LayoutNode item, bool rtl, out byte j, out byte a, out bool jSafe, out bool aSafe)
     {
         var cs = item.Style;
         bool ratio = cs.IsReplaced || cs.AspectRatio is not null;
-        var js = cs.JustifySelf;
-        if (js == JustifySelf.Auto)
+        var jsRaw = cs.JustifySelf;
+        JustifySelf js;
+        if (((byte)jsRaw & LayoutAlignment.ValueMask) == (byte)JustifySelf.Auto)
         {
-            js = container.JustifyItems switch
+            byte jov = (byte)((byte)container.JustifyItems & LayoutAlignment.OverflowMask);
+            JustifySelf baseJ = (JustifyItems)((byte)container.JustifyItems & LayoutAlignment.ValueMask) switch
             {
                 JustifyItems.Stretch => JustifySelf.Stretch,
                 JustifyItems.Start => JustifySelf.Start,
@@ -527,57 +645,169 @@ public sealed partial class LayoutEngine
                 JustifyItems.SelfStart => JustifySelf.SelfStart,
                 JustifyItems.SelfEnd => JustifySelf.SelfEnd,
                 JustifyItems.Baseline => JustifySelf.Baseline,
+                JustifyItems.LastBaseline => JustifySelf.LastBaseline,
                 _ => JustifySelf.Normal,
             };
+            js = (JustifySelf)((byte)baseJ | jov);
         }
-        j = js switch
+        else js = jsRaw;
+        jSafe = ((byte)js & LayoutAlignment.OverflowMask) == LayoutAlignment.SafeFlag;
+        j = (JustifySelf)((byte)js & LayoutAlignment.ValueMask) switch
         {
             JustifySelf.Normal => cs.IsReplaced ? ItemStart : ItemStretch,
             JustifySelf.Stretch => ItemStretch,
-            JustifySelf.End or JustifySelf.FlexEnd or JustifySelf.SelfEnd => ItemEnd,
+            JustifySelf.End or JustifySelf.FlexEnd or JustifySelf.SelfEnd or JustifySelf.LastBaseline => ItemEnd,
             JustifySelf.Center => ItemCenter,
             JustifySelf.Left => rtl ? ItemEnd : ItemStart,
             JustifySelf.Right => rtl ? ItemStart : ItemEnd,
             _ => ItemStart,
         };
-        var al = cs.AlignSelf switch
+
+        var alRaw = cs.AlignSelf;
+        AlignItems al;
+        if (((byte)alRaw & LayoutAlignment.ValueMask) == (byte)AlignSelf.Auto)
+            al = container.AlignItems;
+        else
         {
-            AlignSelf.Auto => container.AlignItems,
-            AlignSelf.Normal => AlignItems.Normal,
-            AlignSelf.Stretch => AlignItems.Stretch,
-            AlignSelf.FlexStart => AlignItems.FlexStart,
-            AlignSelf.FlexEnd => AlignItems.FlexEnd,
-            AlignSelf.Start => AlignItems.Start,
-            AlignSelf.End => AlignItems.End,
-            AlignSelf.Center => AlignItems.Center,
-            _ => AlignItems.Baseline,
-        };
-        a = al switch
+            byte aov = (byte)((byte)alRaw & LayoutAlignment.OverflowMask);
+            AlignItems baseA = (AlignSelf)((byte)alRaw & LayoutAlignment.ValueMask) switch
+            {
+                AlignSelf.Normal => AlignItems.Normal,
+                AlignSelf.Stretch => AlignItems.Stretch,
+                AlignSelf.FlexStart => AlignItems.FlexStart,
+                AlignSelf.FlexEnd => AlignItems.FlexEnd,
+                AlignSelf.Start => AlignItems.Start,
+                AlignSelf.End => AlignItems.End,
+                AlignSelf.Center => AlignItems.Center,
+                AlignSelf.LastBaseline => AlignItems.LastBaseline,
+                _ => AlignItems.Baseline,
+            };
+            al = (AlignItems)((byte)baseA | aov);
+        }
+        aSafe = ((byte)al & LayoutAlignment.OverflowMask) == LayoutAlignment.SafeFlag;
+        a = (AlignItems)((byte)al & LayoutAlignment.ValueMask) switch
         {
             AlignItems.Normal => ratio ? ItemStart : ItemStretch,
             AlignItems.Stretch => ItemStretch,
             AlignItems.End or AlignItems.FlexEnd => ItemEnd,
             AlignItems.Center => ItemCenter,
+            AlignItems.Baseline => ItemBaseline,
+            AlignItems.LastBaseline => ItemLastBaseline,
             _ => ItemStart,
         };
     }
 
     // ======================================================================
-    // 显式网格与放置（§7、§8）
+    // 显式网格与放置（§7、§8、Grid 2 子网格）
     // ======================================================================
 
     void BuildGrid(LayoutStyle s, GItem[] items, int count, float innerW, float innerH, float minW, float maxW, float minH, float maxH,
-        GridAxis colAx, GridAxis rowAx, GridOccupancy occ, out GTrack[] cols, out int nCols, out GTrack[] rows, out int nRows)
+        GridAxis colAx, GridAxis rowAx, GridOccupancy occ, SubgridAxisData? subCol, SubgridAxisData? subRow,
+        out GTrack[] cols, out int nCols, out GTrack[] rows, out int nRows)
     {
         var areas = s.GridTemplateAreas;
-        ExpandAxis(colAx, s.GridTemplateColumns, s.GridAutoColumns, areas, false, innerW, minW, maxW, s.ColumnGap);
-        ExpandAxis(rowAx, s.GridTemplateRows, s.GridAutoRows, areas, true, innerH, minH, maxH, s.RowGap);
+        if (subCol is not null)
+            ExpandSubgridAxis(colAx, s.GridTemplateColumns!, areas, false, subCol.ParentAxis, subCol.ParentStart, subCol.Count);
+        else
+            ExpandAxis(colAx, s.GridTemplateColumns, s.GridAutoColumns, areas, false, innerW, minW, maxW, s.ColumnGap);
+
+        if (subRow is not null)
+            ExpandSubgridAxis(rowAx, s.GridTemplateRows!, areas, true, subRow.ParentAxis, subRow.ParentStart, subRow.Count);
+        else
+            ExpandAxis(rowAx, s.GridTemplateRows, s.GridAutoRows, areas, true, innerH, minH, maxH, s.RowGap);
+
         PlaceItems(s, items, count, colAx, rowAx, occ);
 
-        nCols = Math.Max(1, colAx.Max - colAx.Min);
-        nRows = Math.Max(1, rowAx.Max - rowAx.Min);
-        cols = BuildTracks(colAx, nCols, items, count, true);
-        rows = BuildTracks(rowAx, nRows, items, count, false);
+        if (subCol is not null)
+        {
+            nCols = subCol.Count;
+            cols = subCol.Tracks;
+        }
+        else
+        {
+            nCols = Math.Max(1, colAx.Max - colAx.Min);
+            cols = BuildTracks(colAx, nCols, items, count, true);
+        }
+
+        if (subRow is not null)
+        {
+            nRows = subRow.Count;
+            rows = subRow.Tracks;
+        }
+        else
+        {
+            nRows = Math.Max(1, rowAx.Max - rowAx.Min);
+            rows = BuildTracks(rowAx, nRows, items, count, false);
+        }
+    }
+
+    /// <summary>展开子网格轴（CSS Grid 2 §2.2）：继承父轴对应跨度内的线名，并与子网格自身的 <c>&lt;line-name-list&gt;</c> 合并。</summary>
+    static void ExpandSubgridAxis(GridAxis ax, GridTrackList template, GridAreas? areas, bool isRow,
+        GridAxis parentAx, int parentStart, int count)
+    {
+        ax.Reset();
+        ax.IsRow = isRow;
+        ax.IsSubgrid = true;
+        ax.Areas = areas;
+        ax.Auto = Array.Empty<GridTrackSize>();
+        ax.Explicit = count;
+
+        int parentEnd = parentStart + count;
+        if (parentAx.Names is not null)
+        {
+            foreach (var kv in parentAx.Names)
+            {
+                var list = kv.Value;
+                int idx = list.BinarySearch(parentStart);
+                if (idx < 0) idx = ~idx;
+                for (; idx < list.Count && list[idx] <= parentEnd; idx++)
+                    ax.AddName(kv.Key, list[idx] - parentStart);
+            }
+        }
+        if (parentAx.Areas is not null)
+        {
+            foreach (var a in parentAx.Areas.Areas)
+            {
+                int aStart = isRow ? a.RowStart : a.ColumnStart;
+                int aEnd = isRow ? a.RowEnd : a.ColumnEnd;
+                if (aStart >= parentStart && aStart <= parentEnd) ax.AddName(a.Name + "-start", aStart - parentStart);
+                if (aEnd >= parentStart && aEnd <= parentEnd) ax.AddName(a.Name + "-end", aEnd - parentStart);
+            }
+        }
+
+        var subNames = template.SubgridNameArray;
+        if (subNames.Length > 0)
+        {
+            int totalLines = count + 1;
+            int fixedLines = 0, repLines = 0;
+            bool seenAuto = false;
+            foreach (var seg in subNames)
+            {
+                if (seg.Kind == GridRepeatKind.AutoFill && !seenAuto)
+                {
+                    seenAuto = true;
+                    repLines = seg.Lines.Count;
+                }
+                else fixedLines += (int)Math.Min((long)seg.Count * seg.Lines.Count, GridLine.MaxLine);
+            }
+            int autoReps = repLines > 0 ? Math.Max(1, (totalLines - fixedLines) / repLines) : 1;
+            int line = 0;
+            bool autoUsed = false;
+            foreach (var seg in subNames)
+            {
+                int times = seg.Kind == GridRepeatKind.AutoFill && !autoUsed ? autoReps : seg.Count;
+                if (seg.Kind == GridRepeatKind.AutoFill) autoUsed = true;
+                var lineArr = seg.LineArray;
+                for (int k = 0; k < times && line <= count; k++)
+                {
+                    for (int j = 0; j < lineArr.Length && line <= count; j++)
+                    {
+                        foreach (var nm in lineArr[j]) ax.AddName(nm, line);
+                        line++;
+                    }
+                }
+            }
+        }
     }
 
     GTrack[] BuildTracks(GridAxis ax, int n, GItem[] items, int count, bool columns)
@@ -637,7 +867,7 @@ public sealed partial class LayoutEngine
         ax.IsRow = isRow;
         ax.Areas = areas;
         ax.Auto = FlattenAuto(auto);
-        if (template is not null)
+        if (template is not null && !template.IsSubgrid)
         {
             int reps = template.HasAutoRepeat ? AutoRepeatCount(template, size, min, max, gapStyle) : 1;
             bool autoUsed = false;
@@ -760,12 +990,27 @@ public sealed partial class LayoutEngine
         bool dense = (s.GridAutoFlow & GridAutoFlow.RowDense) != 0;
         int cMin = 0, cMax = colAx.Explicit, rMin = 0, rMax = rowAx.Explicit;
 
+        bool minorSub = colFlow ? rowAx.IsSubgrid : colAx.IsSubgrid;
+        bool majorSub = colFlow ? colAx.IsSubgrid : rowAx.IsSubgrid;
+        int minorSubLimit = colFlow ? rowAx.Explicit : colAx.Explicit;
+        int majorSubLimit = colFlow ? colAx.Explicit : rowAx.Explicit;
+
         for (int i = 0; i < count; i++)
         {
             ref var it = ref items[i];
-            var cs = it.Node.Style;
+            var cs = it.Node!.Style;
             it.ColDef = ResolveSpan(cs.GridColumnStart, cs.GridColumnEnd, colAx, out it.C0, out it.C1, out it.ColSpan);
             it.RowDef = ResolveSpan(cs.GridRowStart, cs.GridRowEnd, rowAx, out it.R0, out it.R1, out it.RowSpan);
+            if (colAx.IsSubgrid)
+            {
+                if (it.ColDef) { ClampSubgridSpan(ref it.C0, ref it.C1, colAx.Explicit); it.ColSpan = it.C1 - it.C0; }
+                else it.ColSpan = Math.Min(it.ColSpan, colAx.Explicit);
+            }
+            if (rowAx.IsSubgrid)
+            {
+                if (it.RowDef) { ClampSubgridSpan(ref it.R0, ref it.R1, rowAx.Explicit); it.RowSpan = it.R1 - it.R0; }
+                else it.RowSpan = Math.Min(it.RowSpan, rowAx.Explicit);
+            }
         }
 
         // 以「主轴」= 自动放置光标逐行（逐列）前进的轴来写：row 流向时主轴是行，次轴是列
@@ -806,11 +1051,12 @@ public sealed partial class LayoutEngine
                 rowCursors.TryGetValue(m0, out start);
             }
             int n0 = start;
+            int minorLim = minorSub ? minorSubLimit : GridLine.MaxLine;
             while (true)
             {
-                if (n0 + minorSpan > GridLine.MaxLine)
+                if (n0 + minorSpan > minorLim)
                 {
-                    n0 = GridLine.MaxLine - minorSpan;
+                    n0 = Math.Max(0, minorLim - minorSpan);
                     break;
                 }
                 int hit = occ.Collide(m0, m1, n0, n0 + minorSpan, out _);
@@ -820,21 +1066,28 @@ public sealed partial class LayoutEngine
             SetMinor(ref it, colFlow, n0, n0 + minorSpan);
             if (rowCursors is not null) rowCursors[m0] = n0 + minorSpan;
             occ.Add(m0, m1, n0, n0 + minorSpan);
-            minorMin = Math.Min(minorMin, n0);
-            minorMax = Math.Max(minorMax, n0 + minorSpan);
+            if (!minorSub)
+            {
+                minorMin = Math.Min(minorMin, n0);
+                minorMax = Math.Max(minorMax, n0 + minorSpan);
+            }
         }
 
         // 第 2 步：次轴的隐式网格要容纳最宽的自动项目
-        for (int i = 0; i < count; i++)
+        if (!minorSub)
         {
-            ref var it = ref items[i];
-            GetMajorMinor(ref it, colFlow, out _, out bool minDef, out _, out _, out _, out int minorSpan);
-            if (!minDef) minorMax = Math.Max(minorMax, Math.Min(minorMin + minorSpan, GridLine.MaxLine));
+            for (int i = 0; i < count; i++)
+            {
+                ref var it = ref items[i];
+                GetMajorMinor(ref it, colFlow, out _, out bool minDef, out _, out _, out _, out int minorSpan);
+                if (!minDef) minorMax = Math.Max(minorMax, Math.Min(minorMin + minorSpan, GridLine.MaxLine));
+            }
         }
 
         // 第 3 步：其余项目（dense 时从 denseFloor 起找：之前的主轴位置都已占满）
         int curMajor = majorMin, curMinor = minorMin;
         int denseFloor = majorMin;
+        int majorLim = majorSub ? majorSubLimit : GridLine.MaxLine;
         for (int i = 0; i < count; i++)
         {
             ref var it = ref items[i];
@@ -850,15 +1103,15 @@ public sealed partial class LayoutEngine
                 int maj = curMajor;
                 while (true)
                 {
-                    if (maj + majorSpan > GridLine.MaxLine)
+                    if (maj + majorSpan > majorLim)
                     {
-                        maj = GridLine.MaxLine - majorSpan;
+                        maj = Math.Max(0, majorLim - majorSpan);
                         break;
                     }
                     int hit = occ.Collide(maj, maj + majorSpan, n0, n1, out int nextMajor);
                     if (hit == int.MinValue) break;
                     // 冲突带之内的任何起点都会冲突：直接跳到冲突带的末端
-                    maj = Math.Max(maj + 1, Math.Min(nextMajor, GridLine.MaxLine));
+                    maj = Math.Max(maj + 1, Math.Min(nextMajor, majorLim));
                 }
                 curMajor = maj;
                 SetMajor(ref it, colFlow, maj, maj + majorSpan);
@@ -874,9 +1127,9 @@ public sealed partial class LayoutEngine
                 int maj = curMajor, n0 = curMinor;
                 while (true)
                 {
-                    if (maj + majorSpan > GridLine.MaxLine)
+                    if (maj + majorSpan > majorLim)
                     {
-                        maj = GridLine.MaxLine - majorSpan;
+                        maj = Math.Max(0, majorLim - majorSpan);
                         n0 = minorMin;
                         break;
                     }
@@ -896,8 +1149,11 @@ public sealed partial class LayoutEngine
                 SetMinor(ref it, colFlow, n0, n0 + minorSpan);
                 occ.Add(maj, maj + majorSpan, n0, n0 + minorSpan);
             }
-            majorMax = Math.Max(majorMax, (colFlow ? it.C1 : it.R1));
-            majorMin = Math.Min(majorMin, (colFlow ? it.C0 : it.R0));
+            if (!majorSub)
+            {
+                majorMax = Math.Max(majorMax, (colFlow ? it.C1 : it.R1));
+                majorMin = Math.Min(majorMin, (colFlow ? it.C0 : it.R0));
+            }
         }
 
         if (colFlow)
@@ -911,9 +1167,19 @@ public sealed partial class LayoutEngine
         for (int i = 0; i < count; i++)
         {
             ref var it = ref items[i];
-            colAx.Min = Math.Min(colAx.Min, it.C0); colAx.Max = Math.Max(colAx.Max, it.C1);
-            rowAx.Min = Math.Min(rowAx.Min, it.R0); rowAx.Max = Math.Max(rowAx.Max, it.R1);
+            if (colAx.IsSubgrid) ClampSubgridSpan(ref it.C0, ref it.C1, colAx.Explicit);
+            else { colAx.Min = Math.Min(colAx.Min, it.C0); colAx.Max = Math.Max(colAx.Max, it.C1); }
+            if (rowAx.IsSubgrid) ClampSubgridSpan(ref it.R0, ref it.R1, rowAx.Explicit);
+            else { rowAx.Min = Math.Min(rowAx.Min, it.R0); rowAx.Max = Math.Max(rowAx.Max, it.R1); }
         }
+        if (colAx.IsSubgrid) { colAx.Min = 0; colAx.Max = colAx.Explicit; }
+        if (rowAx.IsSubgrid) { rowAx.Min = 0; rowAx.Max = rowAx.Explicit; }
+    }
+
+    static void ClampSubgridSpan(ref int a, ref int b, int n)
+    {
+        a = Math.Max(0, Math.Min(a, n - 1));
+        b = Math.Max(a + 1, Math.Min(b, n));
     }
 
     static void GetMajorMinor(ref GItem it, bool colFlow, out bool majDef, out bool minDef, out int m0, out int m1, out int majorSpan, out int minorSpan)
@@ -1384,6 +1650,12 @@ public sealed partial class LayoutEngine
         if (kind == 1 && IsDef(it.MaxC)) return it.MaxC;
         if (kind == 2 && IsDef(it.Minimum)) return it.Minimum;
         var n = it.Node;
+        if (n is null)
+        {
+            float mbp = it.SubExtra > 0 && !float.IsInfinity(it.SubExtra) ? it.SubExtra : 0;
+            it.MinC = it.MaxC = it.Minimum = mbp;
+            return mbp;
+        }
         var cs = n.Style;
         float v;
         if (columns)
@@ -1393,16 +1665,22 @@ public sealed partial class LayoutEngine
             else
                 v = MeasureNode(n, float.NaN, float.NaN, float.NaN, float.NaN, kind == 0 ? AvailableSpace.MinContent : AvailableSpace.MaxContent,
                     AvailableSpace.MaxContent, SizingMode.Inherent, widthOnly: true).Width + m.Horizontal;
+            v += it.SubExtra;
         }
         else
         {
             EnsureItemWidth(ref it);
-            if (kind == 2) v = MinimumHeight(ref it, n, cs) + it.MT + it.MB;
+            if (kind == 2) v = MinimumHeight(ref it, n, cs) + it.MT + it.MB + it.BaseShim + it.SubExtra;
             else
             {
-                v = MeasureNode(n, it.W, float.NaN, it.AreaW, float.NaN, AvailableSpace.Definite(it.AreaW), AvailableSpace.MaxContent,
-                    SizingMode.Inherent).Height + it.MT + it.MB;
+                float h = it.SubCol is not null
+                    ? MeasureSubgridNode(n, it.W, float.NaN, it.AreaW, float.NaN, SizingMode.Inherent, it.SubCol, false, false).Height
+                    : MeasureNode(n, it.W, float.NaN, it.AreaW, float.NaN, AvailableSpace.Definite(it.AreaW), AvailableSpace.MaxContent,
+                        SizingMode.Inherent).Height;
+                v = h + it.MT + it.MB + it.BaseShim + it.SubExtra;
+                if (!(v >= 0) || float.IsInfinity(v)) v = 0;
                 it.MinC = it.MaxC = v;
+                return v;
             }
         }
         if (!(v >= 0) || float.IsInfinity(v)) v = 0;
@@ -1435,7 +1713,7 @@ public sealed partial class LayoutEngine
         // 只跨最大尺寸函数固定的轨道时，还钳制到这些轨道（与其间的间距）之和减去外边距（例如 minmax(auto, 100px) 不被长单词撑过 100px）
         if (IsDef(isz.Width)) content = isz.Width;
         content = Math.Min(content, isz.MaxWidth);
-        if (!float.IsPositiveInfinity(it.FixedMax)) content = Math.Min(content, it.FixedMax - ResolveMargin(cs, float.NaN, out _).Horizontal);
+        if (!float.IsPositiveInfinity(it.FixedMax)) content = Math.Min(content, it.FixedMax - ResolveMargin(cs, float.NaN, out _).Horizontal - it.SubExtra);
         return Math.Max(content, pbW);
     }
 
@@ -1452,12 +1730,14 @@ public sealed partial class LayoutEngine
         }
         int span = it.R1 - it.R0;
         if (cs.IsScrollContainer || !it.SpansAutoMin || (span > 1 && it.CrossesFlex)) return pbH;
-        float content = MeasureNode(n, it.W, float.NaN, it.AreaW, float.NaN, AvailableSpace.Definite(it.AreaW), AvailableSpace.MaxContent,
-            SizingMode.Content).Height;
+        float content = it.SubCol is not null
+            ? MeasureSubgridNode(n, it.W, float.NaN, it.AreaW, float.NaN, SizingMode.Content, it.SubCol, false, false).Height
+            : MeasureNode(n, it.W, float.NaN, it.AreaW, float.NaN, AvailableSpace.Definite(it.AreaW), AvailableSpace.MaxContent,
+                SizingMode.Content).Height;
         ResolveSizes(n, it.AreaW, float.NaN, pbW, pbH, out var isz);
         if (IsDef(isz.Height)) content = isz.Height;
         content = Math.Min(content, isz.MaxHeight);
-        if (!float.IsPositiveInfinity(it.FixedMax)) content = Math.Min(content, it.FixedMax - it.MT - it.MB);
+        if (!float.IsPositiveInfinity(it.FixedMax)) content = Math.Min(content, it.FixedMax - it.MT - it.MB - it.SubExtra);
         return Math.Max(content, pbH);
     }
 
@@ -1466,20 +1746,30 @@ public sealed partial class LayoutEngine
     {
         if (it.WidthFor == it.AreaW) return;
         float aw = it.AreaW;
-        var n = it.Node;
+        var n = it.Node!;
         var cs = n.Style;
         var cm = ResolveMargin(cs, aw, out int autos);
         var cp = ResolvePadding(cs, aw);
         var cb = ResolveBorder(cs);
-        ResolveSizes(n, aw, float.NaN, cp.Horizontal + cb.Horizontal, cp.Vertical + cb.Vertical, out var csz);
-        float cw = csz.ClampedWidth;
-        if (!IsDef(cw))
+        float pbW = cp.Horizontal + cb.Horizontal;
+        float cw;
+        if (it.SubCol is not null)
         {
-            if (it.JAlign == ItemStretch && cs.Width.IsAuto && (autos & (AutoLeft | AutoRight)) == 0)
-                cw = Clamp(aw - cm.Horizontal, csz.MinWidth, csz.MaxWidth);
-            else
-                cw = MeasureNode(n, float.NaN, float.NaN, aw, float.NaN, AvailableSpace.Definite(aw), AvailableSpace.MaxContent,
-                    SizingMode.Inherent, widthOnly: true).Width;
+            // 列子网格在列轴始终填满所跨父轨道减去外边距（auto 外边距按 0）
+            cw = Math.Max(pbW, aw - cm.Horizontal);
+        }
+        else
+        {
+            ResolveSizes(n, aw, float.NaN, pbW, cp.Vertical + cb.Vertical, out var csz);
+            cw = csz.ClampedWidth;
+            if (!IsDef(cw))
+            {
+                if (it.JAlign == ItemStretch && cs.Width.IsAuto && (autos & (AutoLeft | AutoRight)) == 0)
+                    cw = Clamp(aw - cm.Horizontal, csz.MinWidth, csz.MaxWidth);
+                else
+                    cw = MeasureNode(n, float.NaN, float.NaN, aw, float.NaN, AvailableSpace.Definite(aw), AvailableSpace.MaxContent,
+                        SizingMode.Inherent, widthOnly: true).Width;
+            }
         }
         it.W = cw;
         it.MT = cm.Top;
@@ -1705,13 +1995,13 @@ public sealed partial class LayoutEngine
     }
 
     /// <summary>按 content-distribution 求各轨道的起点（相对内容盒的逻辑起始边）。</summary>
-    static void PositionTracks(GTrack[] t, int n, float inner, float gap, byte dist)
+    static void PositionTracks(GTrack[] t, int n, float inner, float gap, byte dist, bool safe)
     {
         int visible = CountVisible(t, n);
         float total = gap * Math.Max(0, visible - 1);
         for (int i = 0; i < n; i++) total += t[i].Base;
         float lead = 0, between = 0;
-        if (IsDef(inner)) Distribute(dist, inner - total, visible, out lead, out between);
+        if (IsDef(inner)) Distribute(dist, inner - total, visible, safe, false, out lead, out between);
         float pos = lead;
         int seen = 0;
         for (int i = 0; i < n; i++)
@@ -1724,30 +2014,470 @@ public sealed partial class LayoutEngine
     }
 
     // ======================================================================
+    // 行基线共享组与子网格辅助（Box Alignment 3 + CSS Grid 2）
+    // ======================================================================
+
+    /// <summary>计算每行的 first baseline / last baseline 共享组极值，并为参与基线对齐的项目写入高度贡献垫片 <see cref="GItem.BaseShim"/>。</summary>
+    void ComputeRowBaselines(GItem[] items, int count, int nRows, ref float[]? rowMaxFirstAbove, ref float[]? rowMaxLastBelow)
+    {
+        bool anyFirst = false, anyLast = false;
+        for (int i = 0; i < count; i++)
+        {
+            if (items[i].AAlign == ItemBaseline) anyFirst = true;
+            else if (items[i].AAlign == ItemLastBaseline) anyLast = true;
+        }
+        if (!anyFirst && !anyLast) return;
+
+        if (anyFirst) rowMaxFirstAbove = new float[nRows];
+        if (anyLast) rowMaxLastBelow = new float[nRows];
+
+        for (int i = 0; i < count; i++)
+        {
+            ref var it = ref items[i];
+            if (it.AAlign is not (ItemBaseline or ItemLastBaseline) || it.Node is not { } node) continue;
+            var cs = node.Style;
+            if (cs.Margin.Top.IsAuto || cs.Margin.Bottom.IsAuto) continue;
+            EnsureItemWidth(ref it);
+            bool last = it.AAlign == ItemLastBaseline;
+            LayoutOutput o;
+            if (it.SubCol is not null)
+                o = MeasureSubgridNode(node, it.W, float.NaN, it.AreaW, float.NaN, SizingMode.Inherent, it.SubCol, !last, last);
+            else
+            {
+                var li = new LayoutInput
+                {
+                    KnownWidth = it.W,
+                    KnownHeight = float.NaN,
+                    ParentWidth = it.AreaW,
+                    ParentHeight = float.NaN,
+                    AvailableWidth = AvailableSpace.Definite(it.AreaW),
+                    AvailableHeight = AvailableSpace.MaxContent,
+                    Mode = RunMode.ComputeSize,
+                    Sizing = SizingMode.Inherent,
+                    RequestBaseline = !last,
+                    RequestLastBaseline = last,
+                };
+                o = ComputeNode(node, li);
+            }
+            float b = last ? (IsDef(o.Last) ? o.Last : o.Height) : (IsDef(o.Baseline) ? o.Baseline : o.Height);
+            it.BaseAscent = it.MT + b;
+            it.BaseDescent = (o.Height - b) + it.MB;
+            if (!last && it.R0 >= 0 && it.R0 < nRows)
+                rowMaxFirstAbove![it.R0] = Math.Max(rowMaxFirstAbove[it.R0], it.BaseAscent);
+            else if (last && it.R1 - 1 >= 0 && it.R1 - 1 < nRows)
+                rowMaxLastBelow![it.R1 - 1] = Math.Max(rowMaxLastBelow[it.R1 - 1], it.BaseDescent);
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            ref var it = ref items[i];
+            if (it.Node is null) continue;
+            var cs = it.Node.Style;
+            if (cs.Margin.Top.IsAuto || cs.Margin.Bottom.IsAuto) continue;
+            if (it.AAlign == ItemBaseline && rowMaxFirstAbove is not null && it.R0 >= 0 && it.R0 < nRows)
+                it.BaseShim = Math.Max(0, rowMaxFirstAbove[it.R0] - it.BaseAscent);
+            else if (it.AAlign == ItemLastBaseline && rowMaxLastBelow is not null && it.R1 - 1 >= 0 && it.R1 - 1 < nRows)
+                it.BaseShim = Math.Max(0, rowMaxLastBelow[it.R1 - 1] - it.BaseDescent);
+        }
+    }
+
+    LayoutOutput MeasureSubgridNode(LayoutNode node, float knownW, float knownH, float parentW, float parentH,
+        SizingMode sizing, SubgridAxisData? subCol, bool requestBaseline, bool requestLastBaseline)
+    {
+        var input = new LayoutInput
+        {
+            KnownWidth = knownW,
+            KnownHeight = knownH,
+            ParentWidth = parentW,
+            ParentHeight = parentH,
+            AvailableWidth = IsDef(parentW) ? AvailableSpace.Definite(parentW) : AvailableSpace.MaxContent,
+            AvailableHeight = AvailableSpace.MaxContent,
+            Mode = RunMode.ComputeSize,
+            Sizing = sizing,
+            RequestBaseline = requestBaseline,
+            RequestLastBaseline = requestLastBaseline,
+        };
+        return ComputeGridCore(node, input, subCol, subRow: null);
+    }
+
+    static void SubgridMbp(LayoutStyle s, bool columns, bool rtl, float pctW, out float mbpStart, out float mbpEnd)
+    {
+        var m = ResolveMargin(s, pctW, out _);
+        var p = ResolvePadding(s, pctW);
+        var b = ResolveBorder(s);
+        if (columns)
+        {
+            mbpStart = rtl ? (m.Right + b.Right + p.Right) : (m.Left + b.Left + p.Left);
+            mbpEnd = rtl ? (m.Left + b.Left + p.Left) : (m.Right + b.Right + p.Right);
+        }
+        else
+        {
+            mbpStart = m.Top + b.Top + p.Top;
+            mbpEnd = m.Bottom + b.Bottom + p.Bottom;
+        }
+    }
+
+    static float ResolveSubgridGap(LayoutStyle s, bool columns, float pctBasis, float parentGap)
+    {
+        bool explicitGap = columns ? s.HasExplicitColumnGap : s.HasExplicitRowGap;
+        if (!explicitGap) return parentGap;
+        var gapStyle = columns ? s.ColumnGap : s.RowGap;
+        return Math.Max(0, gapStyle.ResolveOrZero(pctBasis));
+    }
+
+    static GTrack[] DeriveSubgridTracks(GTrack[] parentTracks, int p0, int p1, float mbpStart, float mbpEnd, float parentGap, float subGap)
+    {
+        int n = p1 - p0;
+        var sub = new GTrack[n];
+        float halfDiff = (subGap - parentGap) * 0.5f;
+        float origin = parentTracks[p0].Pos + mbpStart;
+        for (int k = 0; k < n; k++)
+        {
+            ref readonly var pt = ref parentTracks[p0 + k];
+            float sPos = pt.Pos + (k == 0 ? mbpStart : halfDiff);
+            float ePos = pt.End - (k == n - 1 ? mbpEnd : halfDiff);
+            sub[k].Collapsed = pt.Collapsed;
+            sub[k].Pos = sPos - origin;
+            sub[k].Base = Math.Max(0, ePos - sPos);
+        }
+        return sub;
+    }
+
+    static SubgridAxisData CreateSubgridAxisData(LayoutNode subNode, GTrack[] parentTracks, int p0, int p1,
+        GridAxis parentAx, float parentGap, float pctW, bool columns, bool parentRtl)
+    {
+        var ss = subNode.Style;
+        SubgridMbp(ss, columns, parentRtl, pctW, out float mbpStart, out float mbpEnd);
+        float areaSpan = Math.Max(0, parentTracks[p1 - 1].End - parentTracks[p0].Pos);
+        float subInnerBasis = Math.Max(0, areaSpan - mbpStart - mbpEnd);
+        float subGap = ResolveSubgridGap(ss, columns, subInnerBasis, parentGap);
+        return new SubgridAxisData
+        {
+            Tracks = DeriveSubgridTracks(parentTracks, p0, p1, mbpStart, mbpEnd, parentGap, subGap),
+            Count = p1 - p0,
+            ParentAxis = parentAx,
+            ParentStart = p0 + parentAx.Min,
+            Gap = subGap,
+        };
+    }
+
+    /// <summary>收集列轨道尺寸算法使用的项目列表：非列子网格项原样保留，列子网格递归展开其后代并附加 MBP / 半间距差。</summary>
+    void BuildColSizingItems(GItem[] items, int count, GridAxis parentColAx, GridAxis parentRowAx,
+        float parentColGap, float parentInnerW, bool parentRtl, out GItem[] result, out int resultCount)
+    {
+        var list = new List<GItem>(count * 2);
+        for (int i = 0; i < count; i++)
+        {
+            ref var it = ref items[i];
+            if (it.Node is { } n && IsSubgridCol(n))
+            {
+                SubgridMbp(n.Style, true, parentRtl, float.NaN, out float mbpS, out float mbpE);
+                float subGap = ResolveSubgridGap(n.Style, true, float.NaN, parentColGap);
+                CollectSubgridColItems(n, it.C0, it.C1, it.R0, it.R1, parentColAx, parentRowAx,
+                    mbpS, mbpE, parentColGap, subGap, parentRtl, list);
+            }
+            else list.Add(it);
+        }
+        result = list.ToArray();
+        resultCount = result.Length;
+    }
+
+    void CollectSubgridColItems(LayoutNode subNode, int gC0, int gC1, int pR0, int pR1,
+        GridAxis parentColAx, GridAxis parentRowAx, float accMbpStart, float accMbpEnd,
+        float rootColGap, float subColGap, bool parentRtl, List<GItem> output)
+    {
+        RuntimeHelpers.EnsureSufficientExecutionStack();
+        var ss = subNode.Style;
+        int nCols = gC1 - gC0;
+        // 即使子网格为空，其自身首尾 MBP 也要贡献给首尾父轨道（CSS Grid 2 §2.4）
+        if (nCols == 1)
+        {
+            if (accMbpStart + accMbpEnd > 0)
+                output.Add(new GItem { C0 = gC0, C1 = gC1, SubExtra = accMbpStart + accMbpEnd });
+        }
+        else
+        {
+            if (accMbpStart > 0) output.Add(new GItem { C0 = gC0, C1 = gC0 + 1, SubExtra = accMbpStart });
+            if (accMbpEnd > 0) output.Add(new GItem { C0 = gC1 - 1, C1 = gC1, SubExtra = accMbpEnd });
+        }
+
+        var children = RentList();
+        var sColAx = RentAxis();
+        var sRowAx = RentAxis();
+        var occ = _gOccPool.Count > 0 ? _gOccPool.Pop() : new GridOccupancy();
+        GItem[]? sItems = null;
+        int sCount = 0;
+        try
+        {
+            CollectChildren(subNode, children, perform: false);
+            SortByOrder(children);
+            for (int i = 0; i < children.Count; i++)
+                if (!children[i].Style.IsOutOfFlow) sCount++;
+            if (sCount == 0) return;
+            sItems = RentGItems(sCount);
+            bool sRtl = ss.Direction == Direction.Rtl;
+            int k = 0;
+            for (int i = 0; i < children.Count; i++)
+            {
+                var c = children[i];
+                if (c.Style.IsOutOfFlow) continue;
+                ref var ci = ref sItems[k++];
+                ci = default;
+                ci.Node = c;
+                ResolveItemAlignment(ss, c, sRtl, out ci.JAlign, out ci.AAlign, out ci.JSafe, out ci.ASafe);
+            }
+
+            ExpandSubgridAxis(sColAx, ss.GridTemplateColumns!, ss.GridTemplateAreas, false,
+                parentColAx, gC0 + parentColAx.Min, nCols);
+            if (IsSubgridRow(subNode))
+                ExpandSubgridAxis(sRowAx, ss.GridTemplateRows!, ss.GridTemplateAreas, true,
+                    parentRowAx, pR0 + parentRowAx.Min, pR1 - pR0);
+            else
+                ExpandAxis(sRowAx, ss.GridTemplateRows, ss.GridAutoRows, ss.GridTemplateAreas, true,
+                    float.NaN, 0, float.PositiveInfinity, ss.RowGap);
+
+            PlaceItems(ss, sItems, sCount, sColAx, sRowAx, occ);
+            // 行轴如果是非子网格，把项目行坐标归零（仅用于嵌套行子网格传递）
+            if (!sRowAx.IsSubgrid)
+                for (int i = 0; i < sCount; i++) { sItems[i].R0 -= sRowAx.Min; sItems[i].R1 -= sRowAx.Min; }
+
+            float halfDiff = (subColGap - rootColGap) * 0.5f;
+            for (int i = 0; i < sCount; i++)
+            {
+                ref var ci = ref sItems[i];
+                float extraS = ci.C0 == 0 ? accMbpStart : halfDiff;
+                float extraE = ci.C1 == nCols ? accMbpEnd : halfDiff;
+                int childGC0 = gC0 + ci.C0, childGC1 = gC0 + ci.C1;
+                if (ci.Node is { } cn && IsSubgridCol(cn))
+                {
+                    SubgridMbp(cn.Style, true, sRtl, float.NaN, out float cMbpS, out float cMbpE);
+                    float cSubGap = ResolveSubgridGap(cn.Style, true, float.NaN, subColGap);
+                    CollectSubgridColItems(cn, childGC0, childGC1, ci.R0, ci.R1, sColAx, sRowAx,
+                        cMbpS + extraS, cMbpE + extraE, rootColGap, cSubGap, sRtl, output);
+                }
+                else
+                {
+                    output.Add(new GItem
+                    {
+                        Node = ci.Node,
+                        C0 = childGC0,
+                        C1 = childGC1,
+                        JAlign = ci.JAlign,
+                        AAlign = ci.AAlign,
+                        JSafe = ci.JSafe,
+                        ASafe = ci.ASafe,
+                        SubExtra = extraS + extraE,
+                    });
+                }
+            }
+        }
+        finally
+        {
+            if (sItems is not null)
+            {
+                Array.Clear(sItems, 0, sCount);
+                _gItemPool.Push(sItems);
+            }
+            _gAxisPool.Push(sColAx);
+            _gAxisPool.Push(sRowAx);
+            _gOccPool.Push(occ);
+            ReturnList(children);
+        }
+    }
+
+    /// <summary>收集行轨道尺寸算法使用的项目列表：非行子网格项原样保留，行子网格递归展开其后代并附加 MBP / 半间距差。</summary>
+    void BuildRowSizingItems(GItem[] items, int count, GTrack[] parentCols, GridAxis parentColAx, GridAxis parentRowAx,
+        float parentColGap, float parentRowGap, float parentInnerH, bool parentRtl, out GItem[] result, out int resultCount)
+    {
+        var list = new List<GItem>(count * 2);
+        for (int i = 0; i < count; i++)
+        {
+            ref var it = ref items[i];
+            if (it.Node is { } n && IsSubgridRow(n))
+            {
+                SubgridMbp(n.Style, false, parentRtl, it.AreaW, out float mbpS, out float mbpE);
+                float subRowGap = ResolveSubgridGap(n.Style, false, float.NaN, parentRowGap);
+                CollectSubgridRowItems(n, ref it, it.R0, it.R1, parentRowAx, mbpS, mbpE,
+                    parentRowGap, subRowGap, parentRtl, list);
+            }
+            else list.Add(it);
+        }
+        result = list.ToArray();
+        resultCount = result.Length;
+    }
+
+    void CollectSubgridRowItems(LayoutNode subNode, ref GItem subItem, int gR0, int gR1,
+        GridAxis parentRowAx, float accMbpStart, float accMbpEnd,
+        float rootRowGap, float subRowGap, bool parentRtl, List<GItem> output)
+    {
+        RuntimeHelpers.EnsureSufficientExecutionStack();
+        var ss = subNode.Style;
+        int nRows = gR1 - gR0;
+        if (nRows == 1)
+        {
+            if (accMbpStart + accMbpEnd > 0)
+                output.Add(new GItem { R0 = gR0, R1 = gR1, SubExtra = accMbpStart + accMbpEnd });
+        }
+        else
+        {
+            if (accMbpStart > 0) output.Add(new GItem { R0 = gR0, R1 = gR0 + 1, SubExtra = accMbpStart });
+            if (accMbpEnd > 0) output.Add(new GItem { R0 = gR1 - 1, R1 = gR1, SubExtra = accMbpEnd });
+        }
+
+        var children = RentList();
+        var sColAx = RentAxis();
+        var sRowAx = RentAxis();
+        var occ = _gOccPool.Count > 0 ? _gOccPool.Pop() : new GridOccupancy();
+        GItem[]? sItems = null;
+        GTrack[]? sCols = null;
+        bool ownsSCols = false;
+        int sCount = 0;
+        try
+        {
+            CollectChildren(subNode, children, perform: false);
+            SortByOrder(children);
+            for (int i = 0; i < children.Count; i++)
+                if (!children[i].Style.IsOutOfFlow) sCount++;
+            if (sCount == 0) return;
+            sItems = RentGItems(sCount);
+            bool sRtl = ss.Direction == Direction.Rtl;
+            bool childHasSubCol = false;
+            int k = 0;
+            for (int i = 0; i < children.Count; i++)
+            {
+                var c = children[i];
+                if (c.Style.IsOutOfFlow) continue;
+                ref var ci = ref sItems[k++];
+                ci = default;
+                ci.Node = c;
+                ResolveItemAlignment(ss, c, sRtl, out ci.JAlign, out ci.AAlign, out ci.JSafe, out ci.ASafe);
+                if (IsSubgridCol(c)) childHasSubCol = true;
+            }
+
+            ExpandSubgridAxis(sRowAx, ss.GridTemplateRows!, ss.GridTemplateAreas, true,
+                parentRowAx, gR0 + parentRowAx.Min, nRows);
+
+            float sColGap;
+            if (subItem.SubCol is { } sc)
+            {
+                // 双轴子网格：列轨道直接复用父网格已解析并派生好的列切片
+                ExpandSubgridAxis(sColAx, ss.GridTemplateColumns!, ss.GridTemplateAreas, false,
+                    sc.ParentAxis, sc.ParentStart, sc.Count);
+                PlaceItems(ss, sItems, sCount, sColAx, sRowAx, occ);
+                sCols = sc.Tracks;
+                sColGap = sc.Gap;
+            }
+            else
+            {
+                // 单轴行子网格：先按已确定的区域宽度解析自身列轨道，才能准确计算子项的换行高度
+                EnsureItemWidth(ref subItem);
+                var sp = ResolvePadding(ss, subItem.AreaW);
+                var sb = ResolveBorder(ss);
+                float sPbW = sp.Horizontal + sb.Horizontal;
+                float sInnerW = Math.Max(0, subItem.W - sPbW);
+                ResolveSizes(subNode, subItem.AreaW, float.NaN, sPbW, sp.Vertical + sb.Vertical, out var ssz);
+                float sMinW = Math.Max(0, ssz.MinWidth - sPbW), sMaxW = Math.Max(0, ssz.MaxWidth - sPbW);
+                ExpandAxis(sColAx, ss.GridTemplateColumns, ss.GridAutoColumns, ss.GridTemplateAreas, false,
+                    sInnerW, sMinW, sMaxW, ss.ColumnGap);
+                PlaceItems(ss, sItems, sCount, sColAx, sRowAx, occ);
+                int nSCols = Math.Max(1, sColAx.Max - sColAx.Min);
+                sCols = BuildTracks(sColAx, nSCols, sItems, sCount, true);
+                ownsSCols = true;
+                sColGap = Math.Max(0, ss.ColumnGap.ResolveOrZero(sInnerW));
+                GItem[] sColItems = sItems;
+                int sColItemCount = sCount;
+                if (childHasSubCol) BuildColSizingItems(sItems, sCount, sColAx, sRowAx, sColGap, sInnerW, sRtl, out sColItems, out sColItemCount);
+                bool sColStretch = (JustifyContent)((byte)ss.JustifyContent & LayoutAlignment.ValueMask) is JustifyContent.Normal or JustifyContent.Stretch;
+                SizeAxis(sCols, nSCols, sColItems, sColItemCount, true, CDef, sInnerW, sInnerW, sColGap, sMinW, sMaxW, sColStretch ? sInnerW : float.NaN);
+                byte sColDist = MapJustify(ss.JustifyContent, false, out bool sColSafe);
+                PositionTracks(sCols, nSCols, sInnerW, sColGap, sColDist, sColSafe);
+            }
+
+            float halfDiff = (subRowGap - rootRowGap) * 0.5f;
+            for (int i = 0; i < sCount; i++)
+            {
+                ref var ci = ref sItems[i];
+                ci.AreaW = Math.Max(0, sCols[ci.C1 - 1].End - sCols[ci.C0].Pos);
+                ci.WidthFor = float.NaN;
+                if (childHasSubCol && ci.Node is { } ccn && IsSubgridCol(ccn))
+                    ci.SubCol = CreateSubgridAxisData(ccn, sCols, ci.C0, ci.C1, sColAx, sColGap, ci.AreaW, columns: true, sRtl);
+
+                float extraS = ci.R0 == 0 ? accMbpStart : halfDiff;
+                float extraE = ci.R1 == nRows ? accMbpEnd : halfDiff;
+                int childGR0 = gR0 + ci.R0, childGR1 = gR0 + ci.R1;
+                if (ci.Node is { } cn && IsSubgridRow(cn))
+                {
+                    SubgridMbp(cn.Style, false, sRtl, ci.AreaW, out float cMbpS, out float cMbpE);
+                    float cSubGap = ResolveSubgridGap(cn.Style, false, float.NaN, subRowGap);
+                    CollectSubgridRowItems(cn, ref ci, childGR0, childGR1, sRowAx,
+                        cMbpS + extraS, cMbpE + extraE, rootRowGap, cSubGap, sRtl, output);
+                }
+                else
+                {
+                    output.Add(new GItem
+                    {
+                        Node = ci.Node,
+                        R0 = childGR0,
+                        R1 = childGR1,
+                        C0 = ci.C0,
+                        C1 = ci.C1,
+                        JAlign = ci.JAlign,
+                        AAlign = ci.AAlign,
+                        JSafe = ci.JSafe,
+                        ASafe = ci.ASafe,
+                        AreaW = ci.AreaW,
+                        WidthFor = float.NaN,
+                        SubExtra = extraS + extraE,
+                        SubCol = ci.SubCol,
+                    });
+                }
+            }
+        }
+        finally
+        {
+            if (ownsSCols) ReturnGTracks(sCols);
+            if (sItems is not null)
+            {
+                Array.Clear(sItems, 0, sCount);
+                _gItemPool.Push(sItems);
+            }
+            _gAxisPool.Push(sColAx);
+            _gAxisPool.Push(sRowAx);
+            _gOccPool.Push(occ);
+            ReturnList(children);
+        }
+    }
+
+    // ======================================================================
     // 项目在区域中的尺寸与位置
     // ======================================================================
 
     LayoutOutput LayoutGridItem(ref GItem it, GTrack[] cols, GTrack[] rows, float innerW, float contentLeft, float contentTop, bool rtl,
-        RunMode mode, bool baseline)
+        RunMode mode, bool baseline, bool lastBaseline, float[]? rowMaxFirstAbove, float[]? rowMaxLastBelow,
+        SubgridAxisData? subCol, SubgridAxisData? subRow)
     {
-        var n = it.Node;
+        var n = it.Node!;
         var cs = n.Style;
         float ax = cols[it.C0].Pos, aw = Math.Max(0, cols[it.C1 - 1].End - ax);
         float ay = rows[it.R0].Pos, ah = Math.Max(0, rows[it.R1 - 1].End - ay);
         var cm = ResolveMargin(cs, aw, out int autos);
         var cp = ResolvePadding(cs, aw);
         var cb = ResolveBorder(cs);
-        ResolveSizes(n, aw, ah, cp.Horizontal + cb.Horizontal, cp.Vertical + cb.Vertical, out var csz);
+        float pbW = cp.Horizontal + cb.Horizontal, pbH = cp.Vertical + cb.Vertical;
+        ResolveSizes(n, aw, ah, pbW, pbH, out var csz);
 
-        // 逻辑方向的外边距（rtl 时行内起始侧是物理右侧）
+        // 逻辑方向的外边距（rtl 时行内起始侧是物理右侧）；子网格轴上的 auto 外边距按 0
         float ms = rtl ? cm.Right : cm.Left, me = rtl ? cm.Left : cm.Right;
-        bool autoS = (autos & (rtl ? AutoRight : AutoLeft)) != 0, autoE = (autos & (rtl ? AutoLeft : AutoRight)) != 0;
-        bool autoT = (autos & AutoTop) != 0, autoB = (autos & AutoBottom) != 0;
+        bool autoS = subCol is null && (autos & (rtl ? AutoRight : AutoLeft)) != 0;
+        bool autoE = subCol is null && (autos & (rtl ? AutoLeft : AutoRight)) != 0;
+        bool autoT = subRow is null && (autos & AutoTop) != 0;
+        bool autoB = subRow is null && (autos & AutoBottom) != 0;
 
-        float cw = csz.ClampedWidth, ch = csz.ClampedHeight;
-        if (!IsDef(cw) && it.JAlign == ItemStretch && cs.Width.IsAuto && !autoS && !autoE)
+        float cw = subCol is not null ? Math.Max(pbW, aw - cm.Horizontal) : csz.ClampedWidth;
+        float ch = subRow is not null ? Math.Max(pbH, ah - cm.Vertical) : csz.ClampedHeight;
+        if (subCol is null && !IsDef(cw) && it.JAlign == ItemStretch && cs.Width.IsAuto && !autoS && !autoE)
             cw = Clamp(aw - cm.Horizontal, csz.MinWidth, csz.MaxWidth);
-        if (!IsDef(ch) && it.AAlign == ItemStretch && cs.Height.IsAuto && !autoT && !autoB)
+        if (subRow is null && !IsDef(ch) && it.AAlign == ItemStretch && cs.Height.IsAuto && !autoT && !autoB)
             ch = Clamp(ah - cm.Vertical, csz.MinHeight, csz.MaxHeight);
 
         var ci = new LayoutInput
@@ -1761,33 +2491,70 @@ public sealed partial class LayoutEngine
             Mode = mode,
             Sizing = SizingMode.Inherent,
             RequestBaseline = baseline,
+            RequestLastBaseline = lastBaseline,
         };
-        var o = ComputeNode(n, ci);
+        LayoutOutput o;
+        if (subCol is not null || subRow is not null)
+        {
+            o = ComputeGridCore(n, ci, subCol, subRow);
+            if (mode == RunMode.PerformLayout)
+            {
+                n._hasFinal = false;
+                n._isDirty = false;
+                n._hidden = false;
+                n._w = o.Width;
+                n._h = o.Height;
+                n._baseline = o.Baseline;
+            }
+        }
+        else o = ComputeNode(n, ci);
 
         float freeX = aw - o.Width - ms - me;
         float offX = 0;
-        if (autoS || autoE)
+        if (subCol is null)
         {
-            if (freeX > 0)
+            if (autoS || autoE)
             {
-                if (autoS && autoE) { ms += freeX / 2; me += freeX / 2; }
-                else if (autoS) ms += freeX;
-                else me += freeX;
+                if (freeX > 0)
+                {
+                    if (autoS && autoE) { ms += freeX / 2; me += freeX / 2; }
+                    else if (autoS) ms += freeX;
+                    else me += freeX;
+                }
+            }
+            else
+            {
+                byte jAlign = it.JSafe && freeX < 0 ? ItemStart : it.JAlign;
+                offX = jAlign switch { ItemEnd => freeX, ItemCenter => freeX / 2, _ => 0 };
             }
         }
-        else offX = it.JAlign switch { ItemEnd => freeX, ItemCenter => freeX / 2, _ => 0 };
         float freeY = ah - o.Height - cm.Top - cm.Bottom;
         float mt = cm.Top, mb = cm.Bottom, offY = 0;
-        if (autoT || autoB)
+        if (subRow is null)
         {
-            if (freeY > 0)
+            if (autoT || autoB)
             {
-                if (autoT && autoB) { mt += freeY / 2; mb += freeY / 2; }
-                else if (autoT) mt += freeY;
-                else mb += freeY;
+                if (freeY > 0)
+                {
+                    if (autoT && autoB) { mt += freeY / 2; mb += freeY / 2; }
+                    else if (autoT) mt += freeY;
+                    else mb += freeY;
+                }
+            }
+            else if (it.AAlign == ItemBaseline && rowMaxFirstAbove is not null)
+            {
+                offY = rowMaxFirstAbove[it.R0] - it.BaseAscent;
+            }
+            else if (it.AAlign == ItemLastBaseline && rowMaxLastBelow is not null)
+            {
+                offY = ah - rowMaxLastBelow[it.R1 - 1] - it.BaseAscent;
+            }
+            else
+            {
+                byte aAlign = it.ASafe && freeY < 0 ? ItemStart : it.AAlign;
+                offY = aAlign switch { ItemEnd => freeY, ItemCenter => freeY / 2, _ => 0 };
             }
         }
-        else offY = it.AAlign switch { ItemEnd => freeY, ItemCenter => freeY / 2, _ => 0 };
 
         float logicalX = ax + ms + offX;
         float x = rtl ? contentLeft + innerW - logicalX - o.Width : contentLeft + logicalX;

@@ -145,9 +145,9 @@ internal static class LayoutMapper
                 JustifyContent = MapJustify(s.JustifyContent),
                 AlignItems = MapAlignItems(s.AlignItems),
                 AlignContent = MapAlignContent(s.AlignContent),
-                RowGap = ToGap(s.RowGap),
-                ColumnGap = ToGap(s.ColumnGap),
             };
+            if (s.RowGap.Kind == SizeKind.LengthPercentage) style = style with { RowGap = ToLength(s.RowGap.Value) };
+            if (s.ColumnGap.Kind == SizeKind.LengthPercentage) style = style with { ColumnGap = ToLength(s.ColumnGap.Value) };
         }
         else if (display is Display.Grid or Display.InlineGrid)
         {
@@ -163,9 +163,9 @@ internal static class LayoutMapper
                 JustifyContent = MapJustify(s.JustifyContent),
                 AlignItems = MapAlignItems(s.AlignItems),
                 AlignContent = MapAlignContent(s.AlignContent),
-                RowGap = ToGap(s.RowGap),
-                ColumnGap = ToGap(s.ColumnGap),
             };
+            if (s.RowGap.Kind == SizeKind.LengthPercentage) style = style with { RowGap = ToLength(s.RowGap.Value) };
+            if (s.ColumnGap.Kind == SizeKind.LengthPercentage) style = style with { ColumnGap = ToLength(s.ColumnGap.Value) };
         }
         return style;
     }
@@ -379,78 +379,116 @@ internal static class LayoutMapper
         _ => Overflow.Visible,
     };
 
-    static JustifyContent MapJustify(CssJustifyContent j) => j switch
+    static byte MapOverflowFlags(int cssValue) => (cssValue & CssAlignment.OverflowMask) switch
     {
-        CssJustifyContent.FlexStart => JustifyContent.FlexStart,
-        CssJustifyContent.FlexEnd => JustifyContent.FlexEnd,
-        CssJustifyContent.Start or CssJustifyContent.Left => JustifyContent.Start,
-        CssJustifyContent.End or CssJustifyContent.Right => JustifyContent.End,
-        CssJustifyContent.Center => JustifyContent.Center,
-        CssJustifyContent.SpaceBetween => JustifyContent.SpaceBetween,
-        CssJustifyContent.SpaceAround => JustifyContent.SpaceAround,
-        CssJustifyContent.SpaceEvenly => JustifyContent.SpaceEvenly,
-        CssJustifyContent.Stretch => JustifyContent.Stretch,
-        _ => JustifyContent.Normal,
+        CssAlignment.SafeFlag => LayoutAlignment.SafeFlag,
+        CssAlignment.UnsafeFlag => LayoutAlignment.UnsafeFlag,
+        _ => 0,
     };
 
-    static AlignItems MapAlignItems(CssAlignItems a) => a switch
+    static JustifyContent MapJustify(CssJustifyContent j)
     {
-        CssAlignItems.Stretch => AlignItems.Stretch,
-        CssAlignItems.FlexStart => AlignItems.FlexStart,
-        CssAlignItems.FlexEnd => AlignItems.FlexEnd,
-        CssAlignItems.Start or CssAlignItems.SelfStart => AlignItems.Start,
-        CssAlignItems.End or CssAlignItems.SelfEnd => AlignItems.End,
-        CssAlignItems.Center => AlignItems.Center,
-        CssAlignItems.Baseline => AlignItems.Baseline,
-        _ => AlignItems.Normal,
-    };
+        byte ov = MapOverflowFlags((int)j);
+        var b = CssAlignment.Position(j) switch
+        {
+            CssJustifyContent.FlexStart => JustifyContent.FlexStart,
+            CssJustifyContent.FlexEnd => JustifyContent.FlexEnd,
+            CssJustifyContent.Start or CssJustifyContent.Left => JustifyContent.Start,
+            CssJustifyContent.End or CssJustifyContent.Right => JustifyContent.End,
+            CssJustifyContent.Center => JustifyContent.Center,
+            CssJustifyContent.SpaceBetween => JustifyContent.SpaceBetween,
+            CssJustifyContent.SpaceAround => JustifyContent.SpaceAround,
+            CssJustifyContent.SpaceEvenly => JustifyContent.SpaceEvenly,
+            CssJustifyContent.Stretch => JustifyContent.Stretch,
+            CssJustifyContent.Baseline => JustifyContent.Baseline,
+            CssJustifyContent.LastBaseline => JustifyContent.LastBaseline,
+            _ => JustifyContent.Normal,
+        };
+        return (JustifyContent)((byte)b | ov);
+    }
 
-    static AlignSelf MapAlignSelf(CssAlignSelf a) => a switch
+    static AlignItems MapAlignItems(CssAlignItems a)
     {
-        CssAlignSelf.Normal => AlignSelf.Normal,
-        CssAlignSelf.Stretch => AlignSelf.Stretch,
-        CssAlignSelf.FlexStart => AlignSelf.FlexStart,
-        CssAlignSelf.FlexEnd => AlignSelf.FlexEnd,
-        CssAlignSelf.Start or CssAlignSelf.SelfStart => AlignSelf.Start,
-        CssAlignSelf.End or CssAlignSelf.SelfEnd => AlignSelf.End,
-        CssAlignSelf.Center => AlignSelf.Center,
-        CssAlignSelf.Baseline => AlignSelf.Baseline,
-        _ => AlignSelf.Auto,
-    };
+        byte ov = MapOverflowFlags((int)a);
+        var b = CssAlignment.Position(a) switch
+        {
+            CssAlignItems.Stretch => AlignItems.Stretch,
+            CssAlignItems.FlexStart => AlignItems.FlexStart,
+            CssAlignItems.FlexEnd => AlignItems.FlexEnd,
+            CssAlignItems.Start or CssAlignItems.SelfStart => AlignItems.Start,
+            CssAlignItems.End or CssAlignItems.SelfEnd => AlignItems.End,
+            CssAlignItems.Center => AlignItems.Center,
+            CssAlignItems.Baseline => AlignItems.Baseline,
+            CssAlignItems.LastBaseline => AlignItems.LastBaseline,
+            _ => AlignItems.Normal,
+        };
+        return (AlignItems)((byte)b | ov);
+    }
 
-    static JustifyItems MapJustifyItems(CssJustifyItems j) => j switch
+    static AlignSelf MapAlignSelf(CssAlignSelf a)
     {
-        CssJustifyItems.Stretch => JustifyItems.Stretch,
-        CssJustifyItems.Start => JustifyItems.Start,
-        CssJustifyItems.End => JustifyItems.End,
-        CssJustifyItems.Center => JustifyItems.Center,
-        CssJustifyItems.Left => JustifyItems.Left,
-        CssJustifyItems.Right => JustifyItems.Right,
-        CssJustifyItems.FlexStart => JustifyItems.FlexStart,
-        CssJustifyItems.FlexEnd => JustifyItems.FlexEnd,
-        CssJustifyItems.SelfStart => JustifyItems.SelfStart,
-        CssJustifyItems.SelfEnd => JustifyItems.SelfEnd,
-        CssJustifyItems.Baseline => JustifyItems.Baseline,
-        // legacy（初始值）只对块容器有意义；网格中按 normal
-        _ => JustifyItems.Normal,
-    };
+        byte ov = MapOverflowFlags((int)a);
+        var b = CssAlignment.Position(a) switch
+        {
+            CssAlignSelf.Normal => AlignSelf.Normal,
+            CssAlignSelf.Stretch => AlignSelf.Stretch,
+            CssAlignSelf.FlexStart => AlignSelf.FlexStart,
+            CssAlignSelf.FlexEnd => AlignSelf.FlexEnd,
+            CssAlignSelf.Start or CssAlignSelf.SelfStart => AlignSelf.Start,
+            CssAlignSelf.End or CssAlignSelf.SelfEnd => AlignSelf.End,
+            CssAlignSelf.Center => AlignSelf.Center,
+            CssAlignSelf.Baseline => AlignSelf.Baseline,
+            CssAlignSelf.LastBaseline => AlignSelf.LastBaseline,
+            _ => AlignSelf.Auto,
+        };
+        return (AlignSelf)((byte)b | ov);
+    }
 
-    static JustifySelf MapJustifySelf(CssJustifySelf j) => j switch
+    static JustifyItems MapJustifyItems(CssJustifyItems j)
     {
-        CssJustifySelf.Normal => JustifySelf.Normal,
-        CssJustifySelf.Stretch => JustifySelf.Stretch,
-        CssJustifySelf.Start => JustifySelf.Start,
-        CssJustifySelf.End => JustifySelf.End,
-        CssJustifySelf.Center => JustifySelf.Center,
-        CssJustifySelf.Left => JustifySelf.Left,
-        CssJustifySelf.Right => JustifySelf.Right,
-        CssJustifySelf.FlexStart => JustifySelf.FlexStart,
-        CssJustifySelf.FlexEnd => JustifySelf.FlexEnd,
-        CssJustifySelf.SelfStart => JustifySelf.SelfStart,
-        CssJustifySelf.SelfEnd => JustifySelf.SelfEnd,
-        CssJustifySelf.Baseline => JustifySelf.Baseline,
-        _ => JustifySelf.Auto,
-    };
+        byte ov = MapOverflowFlags((int)j);
+        var b = CssAlignment.Position(j) switch
+        {
+            CssJustifyItems.Stretch => JustifyItems.Stretch,
+            CssJustifyItems.Start => JustifyItems.Start,
+            CssJustifyItems.End => JustifyItems.End,
+            CssJustifyItems.Center => JustifyItems.Center,
+            CssJustifyItems.Left => JustifyItems.Left,
+            CssJustifyItems.Right => JustifyItems.Right,
+            CssJustifyItems.FlexStart => JustifyItems.FlexStart,
+            CssJustifyItems.FlexEnd => JustifyItems.FlexEnd,
+            CssJustifyItems.SelfStart => JustifyItems.SelfStart,
+            CssJustifyItems.SelfEnd => JustifyItems.SelfEnd,
+            CssJustifyItems.Baseline => JustifyItems.Baseline,
+            CssJustifyItems.LastBaseline => JustifyItems.LastBaseline,
+            // legacy（初始值）只对块容器有意义；网格中按 normal
+            _ => JustifyItems.Normal,
+        };
+        return (JustifyItems)((byte)b | ov);
+    }
+
+    static JustifySelf MapJustifySelf(CssJustifySelf j)
+    {
+        byte ov = MapOverflowFlags((int)j);
+        var b = CssAlignment.Position(j) switch
+        {
+            CssJustifySelf.Normal => JustifySelf.Normal,
+            CssJustifySelf.Stretch => JustifySelf.Stretch,
+            CssJustifySelf.Start => JustifySelf.Start,
+            CssJustifySelf.End => JustifySelf.End,
+            CssJustifySelf.Center => JustifySelf.Center,
+            CssJustifySelf.Left => JustifySelf.Left,
+            CssJustifySelf.Right => JustifySelf.Right,
+            CssJustifySelf.FlexStart => JustifySelf.FlexStart,
+            CssJustifySelf.FlexEnd => JustifySelf.FlexEnd,
+            CssJustifySelf.SelfStart => JustifySelf.SelfStart,
+            CssJustifySelf.SelfEnd => JustifySelf.SelfEnd,
+            CssJustifySelf.Baseline => JustifySelf.Baseline,
+            CssJustifySelf.LastBaseline => JustifySelf.LastBaseline,
+            _ => JustifySelf.Auto,
+        };
+        return (JustifySelf)((byte)b | ov);
+    }
 
     // ---------------- 网格值的转换（按计算值实例缓存：同一条规则的计算值实例在元素间共享） ----------------
 
@@ -461,6 +499,7 @@ internal static class LayoutMapper
 
     static GridTrackList BuildTrackList(CssGridTrackList v)
     {
+        if (v.IsSubgrid) return BuildSubgridTrackList(v);
         var segments = new List<GridTrackRepeat>();
         var tracks = new List<GridTrackSize>();
         var names = new List<List<string>> { new() };
@@ -515,6 +554,42 @@ internal static class LayoutMapper
         return new GridTrackList(segments);
     }
 
+    static GridTrackList BuildSubgridTrackList(CssGridTrackList v)
+    {
+        if (v.Components.Count == 0) return GridTrackList.Subgrid;
+        var groups = new List<GridSubgridLineNames>();
+        var lines = new List<IReadOnlyList<string>>();
+
+        void Flush()
+        {
+            if (lines.Count > 0)
+            {
+                groups.Add(new GridSubgridLineNames(GridRepeatKind.Count, 1, lines.ToArray()));
+                lines.Clear();
+            }
+        }
+
+        foreach (var c in v.Components)
+        {
+            if (c.Kind == CssGridComponentKind.LineNames)
+                lines.Add(c.Names);
+            else if (c.Kind == CssGridComponentKind.Repeat && c.Repeat is { } rep)
+            {
+                Flush();
+                var rLines = new List<IReadOnlyList<string>>(rep.Components.Count);
+                foreach (var rc in rep.Components)
+                    if (rc.Kind == CssGridComponentKind.LineNames) rLines.Add(rc.Names);
+                if (rLines.Count > 0)
+                {
+                    var kind = rep.Kind == CssGridRepeatKind.AutoFill ? GridRepeatKind.AutoFill : GridRepeatKind.Count;
+                    groups.Add(new GridSubgridLineNames(kind, rep.Count, rLines));
+                }
+            }
+        }
+        Flush();
+        return GridTrackList.CreateSubgrid(groups);
+    }
+
     /// <summary><c>grid-auto-*</c>：只有一条 auto 轨道时为 null（引擎的默认值）。</summary>
     static GridTrackList? ToAutoTracks(CssGridTrackList v)
     {
@@ -559,19 +634,26 @@ internal static class LayoutMapper
         _ => GridLine.Auto,
     };
 
-    static AlignContent MapAlignContent(CssAlignContent a) => a switch
+    static AlignContent MapAlignContent(CssAlignContent a)
     {
-        CssAlignContent.FlexStart => AlignContent.FlexStart,
-        CssAlignContent.FlexEnd => AlignContent.FlexEnd,
-        CssAlignContent.Start => AlignContent.Start,
-        CssAlignContent.End => AlignContent.End,
-        CssAlignContent.Center => AlignContent.Center,
-        CssAlignContent.SpaceBetween => AlignContent.SpaceBetween,
-        CssAlignContent.SpaceAround => AlignContent.SpaceAround,
-        CssAlignContent.SpaceEvenly => AlignContent.SpaceEvenly,
-        CssAlignContent.Stretch => AlignContent.Stretch,
-        _ => AlignContent.Normal,
-    };
+        byte ov = MapOverflowFlags((int)a);
+        var b = CssAlignment.Position(a) switch
+        {
+            CssAlignContent.FlexStart => AlignContent.FlexStart,
+            CssAlignContent.FlexEnd => AlignContent.FlexEnd,
+            CssAlignContent.Start => AlignContent.Start,
+            CssAlignContent.End => AlignContent.End,
+            CssAlignContent.Center => AlignContent.Center,
+            CssAlignContent.SpaceBetween => AlignContent.SpaceBetween,
+            CssAlignContent.SpaceAround => AlignContent.SpaceAround,
+            CssAlignContent.SpaceEvenly => AlignContent.SpaceEvenly,
+            CssAlignContent.Stretch => AlignContent.Stretch,
+            CssAlignContent.Baseline => AlignContent.Baseline,
+            CssAlignContent.LastBaseline => AlignContent.LastBaseline,
+            _ => AlignContent.Normal,
+        };
+        return (AlignContent)((byte)b | ov);
+    }
 
     internal static LayoutLength ToLength(CssLength v)
     {
@@ -605,9 +687,6 @@ internal static class LayoutMapper
         if (lp.Calc is null && lp.Length == 0) return LengthPercentageAuto.Percent(lp.Percentage);
         return LengthPercentageAuto.Of(new CssLayoutCalc(lp));
     }
-
-    /// <summary><c>gap: normal</c> 在 flex 中为 0。</summary>
-    static LayoutLength ToGap(SizeValue v) => v.Kind == SizeKind.LengthPercentage ? ToLength(v.Value) : LayoutLength.Zero;
 
     /// <summary>
     /// 两个计算样式的布局映射是否相同：只看布局相关的分组（Box、Position、Flex、Border 的宽度）。

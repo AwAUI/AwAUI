@@ -196,7 +196,16 @@ public enum FlexWrap : byte
     WrapReverse,
 }
 
-/// <summary><c>justify-content</c>（flex 容器中 <c>normal</c> 与 <c>stretch</c> 等同 <c>flex-start</c>）。</summary>
+/// <summary>Box Alignment 溢出保护修饰符位掩码（与各对齐枚举按位或组合，低 6 位为对齐方式）。</summary>
+public static class LayoutAlignment
+{
+    public const byte ValueMask = 0x3F;
+    public const byte SafeFlag = 0x40;
+    public const byte UnsafeFlag = 0x80;
+    public const byte OverflowMask = SafeFlag | UnsafeFlag;
+}
+
+/// <summary><c>justify-content</c>（flex 容器中 <c>normal</c> 与 <c>stretch</c> 等同 <c>flex-start</c>；可与 <see cref="Safe"/> / <see cref="Unsafe"/> 按位或组合）。</summary>
 public enum JustifyContent : byte
 {
     Normal,
@@ -211,9 +220,15 @@ public enum JustifyContent : byte
     SpaceAround,
     SpaceEvenly,
     Stretch,
+    Baseline,
+    LastBaseline,
+    /// <summary><c>safe</c> 溢出保护：内容溢出容器时回退到书写方向起始侧（<c>start</c>）。</summary>
+    Safe = LayoutAlignment.SafeFlag,
+    /// <summary><c>unsafe</c> 溢出修饰符。</summary>
+    Unsafe = LayoutAlignment.UnsafeFlag,
 }
 
-/// <summary><c>align-content</c>（flex 容器中 <c>normal</c> 等同 <c>stretch</c>；单行容器上无效果）。</summary>
+/// <summary><c>align-content</c>（flex 容器中 <c>normal</c> 等同 <c>stretch</c>；单行容器上无效果；可与 <see cref="Safe"/> / <see cref="Unsafe"/> 按位或组合）。</summary>
 public enum AlignContent : byte
 {
     Normal,
@@ -226,9 +241,13 @@ public enum AlignContent : byte
     SpaceAround,
     SpaceEvenly,
     Stretch,
+    Baseline,
+    LastBaseline,
+    Safe = LayoutAlignment.SafeFlag,
+    Unsafe = LayoutAlignment.UnsafeFlag,
 }
 
-/// <summary><c>align-items</c>（flex 容器中 <c>normal</c> 等同 <c>stretch</c>）。</summary>
+/// <summary><c>align-items</c>（flex 容器中 <c>normal</c> 等同 <c>stretch</c>；可与 <see cref="Safe"/> / <see cref="Unsafe"/> 按位或组合）。</summary>
 public enum AlignItems : byte
 {
     Normal,
@@ -239,9 +258,12 @@ public enum AlignItems : byte
     End,
     Center,
     Baseline,
+    LastBaseline,
+    Safe = LayoutAlignment.SafeFlag,
+    Unsafe = LayoutAlignment.UnsafeFlag,
 }
 
-/// <summary><c>align-self</c>。<see cref="Auto"/> 取父容器的 <c>align-items</c>。</summary>
+/// <summary><c>align-self</c>。<see cref="Auto"/> 取父容器的 <c>align-items</c>；可与 <see cref="Safe"/> / <see cref="Unsafe"/> 按位或组合。</summary>
 public enum AlignSelf : byte
 {
     Auto,
@@ -253,4 +275,7 @@ public enum AlignSelf : byte
     End,
     Center,
     Baseline,
+    LastBaseline,
+    Safe = LayoutAlignment.SafeFlag,
+    Unsafe = LayoutAlignment.UnsafeFlag,
 }

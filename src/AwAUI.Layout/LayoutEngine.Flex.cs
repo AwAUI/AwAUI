@@ -7,7 +7,7 @@ namespace AwAUI.Layout;
 public sealed partial class LayoutEngine
 {
     // 项目的对齐（已解析为逻辑 flex 方向：起始 = cross-start）
-    const byte ItemStretch = 0, ItemStart = 1, ItemEnd = 2, ItemCenter = 3, ItemBaseline = 4;
+    const byte ItemStretch = 0, ItemStart = 1, ItemEnd = 2, ItemCenter = 3, ItemBaseline = 4, ItemLastBaseline = 5;
     // 分布方式（justify-content / align-content，已解析为逻辑方向）
     const byte DistStart = 0, DistEnd = 1, DistCenter = 2, DistBetween = 3, DistAround = 4, DistEvenly = 5;
 
@@ -22,6 +22,7 @@ public sealed partial class LayoutEngine
         public float SizeMain, SizeCross, MinMain, MaxMain, MinCross, MaxCross;
         public bool MinResolved;       // MinMain 已最终确定（自动最小尺寸按需计算）
         public byte Align;
+        public bool SafeCross;         // align-items / align-self 带 safe 修饰符
         public float Grow, Shrink;
         public float BaseSize, Hypothetical;
         public bool BaseFromMaxContent;
@@ -29,14 +30,14 @@ public sealed partial class LayoutEngine
         public float Violation;
         public bool Frozen;
         public float OffsetMain, OffsetCross;  // 边框盒起点：主轴相对内容盒起点，交叉轴相对所在行起点
-        public float Baseline;                 // 交叉起始外边距边到基线的距离（仅基线对齐的项目）
+        public float Baseline;                 // 交叉起始外边距边到第一/最后基线的距离（仅基线对齐的项目）
         public float ResMainStart, ResMainEnd, ResCrossStart, ResCrossEnd; // 含 auto 分配后的外边距
     }
 
     struct FlexLine
     {
         public int Start, Count;
-        public float Cross, Offset, MaxBaseline;
+        public float Cross, Offset, MaxBaseline, MaxLastBelow;
     }
 
     struct FlexCtx
@@ -91,7 +92,7 @@ public sealed partial class LayoutEngine
         }
 
         bool perform = input.IsPerform;
-        if (!perform && IsDef(w) && (IsDef(h) || input.WidthOnly) && !input.RequestBaseline) return new LayoutOutput(w, h, float.NaN);
+        if (!perform && IsDef(w) && (IsDef(h) || input.WidthOnly) && !input.RequestBaseline && !input.RequestLastBaseline) return new LayoutOutput(w, h, float.NaN);
 
         bool rtl = s.Direction == Direction.Rtl;
         var ctx = new FlexCtx
@@ -264,20 +265,27 @@ public sealed partial class LayoutEngine
             }
         }
 
-        // 基线（只有 row 方向的基线对齐需要）
+        // 基线（只有 row 方向的基线对齐需要；支持 first baseline 与 last baseline）
         for (int i = 0; i < count; i++)
         {
             ref var it = ref items[i];
-            if (it.Align != ItemBaseline) continue;
-            var o = MeasureItem(ref ctx, it.Node, it.Target, it.HypCross, SizingMode.Inherent, true);
-            it.Baseline = it.MarginCrossStart + (IsDef(o.Baseline) ? o.Baseline : it.HypCross);
+            if (it.Align == ItemBaseline)
+            {
+                var o = MeasureItem(ref ctx, it.Node, it.Target, it.HypCross, SizingMode.Inherent, true);
+                it.Baseline = it.MarginCrossStart + (IsDef(o.Baseline) ? o.Baseline : it.HypCross);
+            }
+            else if (it.Align == ItemLastBaseline)
+            {
+                var o = MeasureItem(ref ctx, it.Node, it.Target, it.HypCross, SizingMode.Inherent, false, true);
+                it.Baseline = it.MarginCrossStart + (IsDef(o.Last) ? o.Last : it.HypCross);
+            }
         }
 
         // 第 8 步：各行交叉尺寸
         for (int l = 0; l < lineCount; l++)
         {
             ref var line = ref lines[l];
-            float maxOuter = 0, maxAbove = 0, maxBelow = 0;
+            float maxOuter = 0, maxAbove = 0, maxBelow = 0, maxLastAbove = 0, maxLastBelow = 0;
             for (int i = line.Start, e = i + line.Count; i < e; i++)
             {
                 ref var it = ref items[i];
@@ -287,19 +295,25 @@ public sealed partial class LayoutEngine
                     maxAbove = Math.Max(maxAbove, it.Baseline);
                     maxBelow = Math.Max(maxBelow, outer - it.Baseline);
                 }
+                else if (it.Align == ItemLastBaseline)
+                {
+                    maxLastAbove = Math.Max(maxLastAbove, it.Baseline);
+                    maxLastBelow = Math.Max(maxLastBelow, outer - it.Baseline);
+                }
                 else maxOuter = Math.Max(maxOuter, outer);
             }
             line.MaxBaseline = maxAbove;
+            line.MaxLastBelow = maxLastBelow;
             if (!ctx.Wrap && IsDef(ctx.InnerCross)) line.Cross = ctx.InnerCross;
             else
             {
-                line.Cross = Math.Max(maxOuter, maxAbove + maxBelow);
+                line.Cross = Math.Max(maxOuter, Math.Max(maxAbove + maxBelow, maxLastAbove + maxLastBelow));
                 if (!ctx.Wrap) line.Cross = Clamp(line.Cross, minCrossInner, maxCrossInner);
             }
         }
 
         // 第 9 步：align-content: stretch（多行容器）
-        if (ctx.Wrap && s.AlignContent is AlignContent.Stretch or AlignContent.Normal)
+        if (ctx.Wrap && (AlignContent)((byte)s.AlignContent & LayoutAlignment.ValueMask) is AlignContent.Stretch or AlignContent.Normal)
         {
             float targetCross = IsDef(ctx.InnerCross) ? ctx.InnerCross : minCrossInner;
             float total = ctx.CrossGap * (lineCount - 1);
@@ -323,11 +337,13 @@ public sealed partial class LayoutEngine
         }
 
         // 第 12 步：主轴对齐（auto 外边距、justify-content）
-        byte justify = MapJustify(s.JustifyContent, ctx.MainReversed != (ctx.IsRow && rtl));
-        for (int l = 0; l < lineCount; l++) AlignMain(ref ctx, items, lines[l], justify);
+        bool mainStartIsFlexEnd = ctx.MainReversed != (ctx.IsRow && rtl);
+        byte justify = MapJustify(s.JustifyContent, mainStartIsFlexEnd, out bool justifySafe);
+        for (int l = 0; l < lineCount; l++) AlignMain(ref ctx, items, lines[l], justify, justifySafe, mainStartIsFlexEnd);
 
         // 第 13、14 步：交叉轴 auto 外边距与 align-self
-        for (int l = 0; l < lineCount; l++) AlignCross(items, lines[l]);
+        bool crossStartIsFlexEnd = ctx.CrossReversed != (!ctx.IsRow && rtl);
+        for (int l = 0; l < lineCount; l++) AlignCross(items, lines[l], crossStartIsFlexEnd);
 
         // 第 15 步：容器交叉尺寸
         float totalLines = ctx.CrossGap * (lineCount - 1);
@@ -342,8 +358,8 @@ public sealed partial class LayoutEngine
         // 第 16 步：align-content
         if (ctx.Wrap)
         {
-            byte dist = MapAlignContent(s.AlignContent, ctx.CrossReversed != (!ctx.IsRow && rtl));
-            Distribute(dist, ctx.InnerCross - totalLines, lineCount, out float lead, out float between);
+            byte dist = MapAlignContent(s.AlignContent, crossStartIsFlexEnd, out bool alignContentSafe);
+            Distribute(dist, ctx.InnerCross - totalLines, lineCount, alignContentSafe, crossStartIsFlexEnd, out float lead, out float between);
             float pos = lead;
             for (int l = 0; l < lineCount; l++)
             {
@@ -354,10 +370,16 @@ public sealed partial class LayoutEngine
         else lines[0].Offset = 0;
 
         float baseline = float.NaN;
+        float lastBaseline = float.NaN;
         // 首行有基线对齐的项目时由它们决定容器基线
         bool firstLineHasBaseline = false;
         for (int i = lines[0].Start, e = i + lines[0].Count; i < e; i++)
             if (items[i].Align == ItemBaseline) { firstLineHasBaseline = true; break; }
+        ref var lastLine = ref lines[lineCount - 1];
+        bool lastLineHasLastBaseline = false;
+        if (input.RequestLastBaseline)
+            for (int i = lastLine.Start, e = i + lastLine.Count; i < e; i++)
+                if (items[i].Align == ItemLastBaseline) { lastLineHasLastBaseline = true; break; }
 
         if (perform)
         {
@@ -402,24 +424,49 @@ public sealed partial class LayoutEngine
 
             FinishContainer(node, w, h, baseline, pad, bor, extentR, extentB);
         }
-        else if (input.RequestBaseline && count > 0)
+        else if ((input.RequestBaseline || input.RequestLastBaseline) && count > 0)
         {
-            for (int i = lines[0].Start, e = i + lines[0].Count; i < e && !IsDef(baseline); i++)
+            if (input.RequestBaseline)
             {
-                ref var it = ref items[i];
-                if (firstLineHasBaseline && it.Align != ItemBaseline) continue;
-                ItemPosition(ref ctx, in it, in lines[0], w, h, in pad, in bor, out _, out float y);
-                var o = firstLineHasBaseline
-                    ? default
-                    : MeasureItem(ref ctx, it.Node, it.Target, it.TargetCross, SizingMode.Inherent, true);
-                baseline = ContainerBaselineCandidate(firstLineHasBaseline, in it, y, o);
+                for (int i = lines[0].Start, e = i + lines[0].Count; i < e && !IsDef(baseline); i++)
+                {
+                    ref var it = ref items[i];
+                    if (firstLineHasBaseline && it.Align != ItemBaseline) continue;
+                    ItemPosition(ref ctx, in it, in lines[0], w, h, in pad, in bor, out _, out float y);
+                    var o = firstLineHasBaseline
+                        ? default
+                        : MeasureItem(ref ctx, it.Node, it.Target, it.TargetCross, SizingMode.Inherent, true);
+                    baseline = ContainerBaselineCandidate(firstLineHasBaseline, in it, y, o);
+                }
+            }
+            if (input.RequestLastBaseline)
+            {
+                for (int i = lastLine.Start + lastLine.Count - 1; i >= lastLine.Start && !IsDef(lastBaseline); i--)
+                {
+                    ref var it = ref items[i];
+                    if (lastLineHasLastBaseline && it.Align != ItemLastBaseline) continue;
+                    ItemPosition(ref ctx, in it, in lastLine, w, h, in pad, in bor, out _, out float y);
+                    if (lastLineHasLastBaseline)
+                        lastBaseline = y + (it.Baseline - it.MarginCrossStart);
+                    else
+                    {
+                        var o = MeasureItem(ref ctx, it.Node, it.Target, it.TargetCross, SizingMode.Inherent, false, true);
+                        lastBaseline = y + (IsDef(o.Last) ? o.Last : o.Height);
+                    }
+                }
             }
         }
 
         ReturnItems(items, count);
         _linePool.Push(lines);
         ReturnList(children);
-        return new LayoutOutput(w, h, baseline);
+        var result = new LayoutOutput(w, h, baseline);
+        if (input.RequestLastBaseline)
+        {
+            result.LastBaseline = lastBaseline;
+            result.HasLastBaseline = true;
+        }
+        return result;
     }
 
     /// <summary>
@@ -516,21 +563,30 @@ public sealed partial class LayoutEngine
         it.Shrink = cs.FlexShrink > 0 ? Math.Min(cs.FlexShrink, MaxFactor) : 0;
 
         var align = cs.AlignSelf;
-        AlignItems resolved = align switch
+        AlignItems resolved;
+        if (((byte)align & LayoutAlignment.ValueMask) == (byte)AlignSelf.Auto)
+            resolved = container.AlignItems;
+        else
         {
-            AlignSelf.Auto => container.AlignItems,
-            AlignSelf.Normal => AlignItems.Normal,
-            AlignSelf.Stretch => AlignItems.Stretch,
-            AlignSelf.FlexStart => AlignItems.FlexStart,
-            AlignSelf.FlexEnd => AlignItems.FlexEnd,
-            AlignSelf.Start => AlignItems.Start,
-            AlignSelf.End => AlignItems.End,
-            AlignSelf.Center => AlignItems.Center,
-            _ => AlignItems.Baseline,
-        };
+            byte ov = (byte)((byte)align & LayoutAlignment.OverflowMask);
+            AlignItems baseSelf = (AlignSelf)((byte)align & LayoutAlignment.ValueMask) switch
+            {
+                AlignSelf.Normal => AlignItems.Normal,
+                AlignSelf.Stretch => AlignItems.Stretch,
+                AlignSelf.FlexStart => AlignItems.FlexStart,
+                AlignSelf.FlexEnd => AlignItems.FlexEnd,
+                AlignSelf.Start => AlignItems.Start,
+                AlignSelf.End => AlignItems.End,
+                AlignSelf.Center => AlignItems.Center,
+                AlignSelf.LastBaseline => AlignItems.LastBaseline,
+                _ => AlignItems.Baseline,
+            };
+            resolved = (AlignItems)((byte)baseSelf | ov);
+        }
+        it.SafeCross = ((byte)resolved & LayoutAlignment.OverflowMask) == LayoutAlignment.SafeFlag;
         // start/end 按书写方向：交叉轴的书写方向只在 column + rtl 时反向
         bool startIsFlexEnd = ctx.CrossReversed != (!row && rtl);
-        it.Align = resolved switch
+        it.Align = (AlignItems)((byte)resolved & LayoutAlignment.ValueMask) switch
         {
             AlignItems.Normal or AlignItems.Stretch => ItemStretch,
             AlignItems.FlexStart => ItemStart,
@@ -538,7 +594,9 @@ public sealed partial class LayoutEngine
             AlignItems.Start => startIsFlexEnd ? ItemEnd : ItemStart,
             AlignItems.End => startIsFlexEnd ? ItemStart : ItemEnd,
             AlignItems.Center => ItemCenter,
-            // 基线对齐只用于 row 方向且交叉轴未反转；其余回退为 flex-start
+            // 基线对齐只用于 row 方向且交叉轴未反转；first baseline 回退为 flex-start，last baseline 回退为 end
+            AlignItems.LastBaseline => row && !ctx.CrossReversed && !it.AutoCrossStart && !it.AutoCrossEnd
+                ? ItemLastBaseline : (startIsFlexEnd ? ItemStart : ItemEnd),
             _ => row && !ctx.CrossReversed && !it.AutoCrossStart && !it.AutoCrossEnd ? ItemBaseline : ItemStart,
         };
     }
@@ -641,7 +699,7 @@ public sealed partial class LayoutEngine
         return it.MinMain;
     }
 
-    LayoutOutput MeasureItem(ref FlexCtx ctx, LayoutNode n, float knownMain, float knownCross, SizingMode sizing, bool baseline)
+    LayoutOutput MeasureItem(ref FlexCtx ctx, LayoutNode n, float knownMain, float knownCross, SizingMode sizing, bool baseline, bool lastBaseline = false)
     {
         var input = new LayoutInput
         {
@@ -654,6 +712,7 @@ public sealed partial class LayoutEngine
             Mode = RunMode.ComputeSize,
             Sizing = sizing,
             RequestBaseline = baseline,
+            RequestLastBaseline = lastBaseline,
         };
         return ComputeNode(n, input);
     }
@@ -804,34 +863,43 @@ public sealed partial class LayoutEngine
         }
     }
 
-    static byte MapJustify(JustifyContent j, bool startIsFlexEnd) => j switch
+    static byte MapJustify(JustifyContent j, bool startIsFlexEnd, out bool safe)
     {
-        JustifyContent.FlexEnd => DistEnd,
-        JustifyContent.Start => startIsFlexEnd ? DistEnd : DistStart,
-        JustifyContent.End => startIsFlexEnd ? DistStart : DistEnd,
-        JustifyContent.Center => DistCenter,
-        JustifyContent.SpaceBetween => DistBetween,
-        JustifyContent.SpaceAround => DistAround,
-        JustifyContent.SpaceEvenly => DistEvenly,
-        _ => DistStart,
-    };
+        safe = ((byte)j & LayoutAlignment.OverflowMask) == LayoutAlignment.SafeFlag;
+        return (JustifyContent)((byte)j & LayoutAlignment.ValueMask) switch
+        {
+            JustifyContent.FlexEnd => DistEnd,
+            JustifyContent.Start or JustifyContent.Baseline => startIsFlexEnd ? DistEnd : DistStart,
+            JustifyContent.End or JustifyContent.LastBaseline => startIsFlexEnd ? DistStart : DistEnd,
+            JustifyContent.Center => DistCenter,
+            JustifyContent.SpaceBetween => DistBetween,
+            JustifyContent.SpaceAround => DistAround,
+            JustifyContent.SpaceEvenly => DistEvenly,
+            _ => DistStart,
+        };
+    }
 
-    static byte MapAlignContent(AlignContent a, bool startIsFlexEnd) => a switch
+    static byte MapAlignContent(AlignContent a, bool startIsFlexEnd, out bool safe)
     {
-        AlignContent.FlexEnd => DistEnd,
-        AlignContent.Start => startIsFlexEnd ? DistEnd : DistStart,
-        AlignContent.End => startIsFlexEnd ? DistStart : DistEnd,
-        AlignContent.Center => DistCenter,
-        AlignContent.SpaceBetween => DistBetween,
-        AlignContent.SpaceAround => DistAround,
-        AlignContent.SpaceEvenly => DistEvenly,
-        _ => DistStart,
-    };
+        safe = ((byte)a & LayoutAlignment.OverflowMask) == LayoutAlignment.SafeFlag;
+        return (AlignContent)((byte)a & LayoutAlignment.ValueMask) switch
+        {
+            AlignContent.FlexEnd => DistEnd,
+            AlignContent.Start or AlignContent.Baseline => startIsFlexEnd ? DistEnd : DistStart,
+            AlignContent.End or AlignContent.LastBaseline => startIsFlexEnd ? DistStart : DistEnd,
+            AlignContent.Center => DistCenter,
+            AlignContent.SpaceBetween => DistBetween,
+            AlignContent.SpaceAround => DistAround,
+            AlignContent.SpaceEvenly => DistEvenly,
+            _ => DistStart,
+        };
+    }
 
-    /// <summary>按分布方式求首个元素前的偏移与相邻元素间的额外间距。自由空间为负时按规范回退。</summary>
-    static void Distribute(byte dist, float free, int n, out float lead, out float between)
+    /// <summary>按分布方式求首个元素前的偏移与相邻元素间的额外间距。自由空间为负时：<paramref name="safe"/> 回退到书写方向起始侧，其余按规范回退。</summary>
+    static void Distribute(byte dist, float free, int n, bool safe, bool startIsFlexEnd, out float lead, out float between)
     {
         lead = between = 0;
+        if (safe && free < 0) dist = startIsFlexEnd ? DistEnd : DistStart;
         switch (dist)
         {
             case DistEnd:
@@ -854,7 +922,7 @@ public sealed partial class LayoutEngine
         }
     }
 
-    static void AlignMain(ref FlexCtx ctx, FlexItem[] items, FlexLine line, byte justify)
+    static void AlignMain(ref FlexCtx ctx, FlexItem[] items, FlexLine line, byte justify, bool safe, bool startIsFlexEnd)
     {
         int s = line.Start, e = s + line.Count;
         float used = ctx.MainGap * Math.Max(0, line.Count - 1);
@@ -873,7 +941,7 @@ public sealed partial class LayoutEngine
             autoSize = free / autoCount;
             free = 0;
         }
-        Distribute(justify, free, line.Count, out float lead, out float between);
+        Distribute(justify, free, line.Count, safe, startIsFlexEnd, out float lead, out float between);
         float pos = lead;
         for (int i = s; i < e; i++)
         {
@@ -885,7 +953,7 @@ public sealed partial class LayoutEngine
         }
     }
 
-    static void AlignCross(FlexItem[] items, FlexLine line)
+    static void AlignCross(FlexItem[] items, FlexLine line, bool startIsFlexEnd)
     {
         for (int i = line.Start, e = i + line.Count; i < e; i++)
         {
@@ -905,11 +973,14 @@ public sealed partial class LayoutEngine
             }
             else
             {
-                float off = it.Align switch
+                byte align = it.Align;
+                if (it.SafeCross && free < 0) align = startIsFlexEnd ? ItemEnd : ItemStart;
+                float off = align switch
                 {
                     ItemEnd => free,
                     ItemCenter => free / 2,
                     ItemBaseline => line.MaxBaseline - it.Baseline,
+                    ItemLastBaseline => line.Cross - line.MaxLastBelow - it.Baseline,
                     _ => 0,
                 };
                 offset = off + mcs;
@@ -979,7 +1050,7 @@ public sealed partial class LayoutEngine
         c._staticH = Math.Max(0, h - bor.Vertical - pad.Vertical);
 
         // 主轴：justify-content（space-between → 起始，space-around/evenly → 居中）
-        byte dist = MapJustify(container.JustifyContent, ctx.MainReversed != (ctx.IsRow && rtl));
+        byte dist = MapJustify(container.JustifyContent, ctx.MainReversed != (ctx.IsRow && rtl), out _);
         byte mainLogical = dist switch
         {
             DistEnd => AlignEnd,
@@ -988,15 +1059,16 @@ public sealed partial class LayoutEngine
         };
         byte mainPhys = ToPhysical(mainLogical, ctx.MainReversed);
 
-        // 交叉轴：align-self（stretch/baseline 按 flex-start）
+        // 交叉轴：align-self（stretch/baseline 按 flex-start，last baseline 按 end）
         var cs = c.Style;
-        AlignItems a = cs.AlignSelf switch
+        AlignItems a = (AlignSelf)((byte)cs.AlignSelf & LayoutAlignment.ValueMask) switch
         {
-            AlignSelf.Auto => container.AlignItems,
+            AlignSelf.Auto => (AlignItems)((byte)container.AlignItems & LayoutAlignment.ValueMask),
             AlignSelf.FlexEnd => AlignItems.FlexEnd,
             AlignSelf.Center => AlignItems.Center,
             AlignSelf.Start => AlignItems.Start,
             AlignSelf.End => AlignItems.End,
+            AlignSelf.LastBaseline => AlignItems.LastBaseline,
             _ => AlignItems.FlexStart,
         };
         bool startIsFlexEnd = ctx.CrossReversed != (!ctx.IsRow && rtl);
@@ -1005,7 +1077,7 @@ public sealed partial class LayoutEngine
             AlignItems.FlexEnd => AlignEnd,
             AlignItems.Center => AlignCenter,
             AlignItems.Start => startIsFlexEnd ? AlignEnd : AlignStart,
-            AlignItems.End => startIsFlexEnd ? AlignStart : AlignEnd,
+            AlignItems.End or AlignItems.LastBaseline => startIsFlexEnd ? AlignStart : AlignEnd,
             _ => AlignStart,
         };
         byte crossPhys = ToPhysical(crossLogical, ctx.CrossReversed);

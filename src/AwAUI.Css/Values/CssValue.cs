@@ -177,7 +177,7 @@ internal sealed class KeywordValue : CssValue
 
     static KeywordValue[] CreateCache()
     {
-        var a = new KeywordValue[64];
+        var a = new KeywordValue[256];
         for (int i = 0; i < a.Length; i++) a[i] = new KeywordValue(i);
         return a;
     }

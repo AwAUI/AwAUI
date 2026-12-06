@@ -252,12 +252,98 @@ public sealed class GridTrackRepeat : IEquatable<GridTrackRepeat>
 }
 
 /// <summary>
-/// <c>grid-template-columns / rows</c> 的轨道列表（也用于 <c>grid-auto-columns / rows</c>，此时只有一段且没有线名）。
-/// 由若干 <see cref="GridTrackRepeat"/> 依次组成；至多一段是 auto-fill / auto-fit（多出的按重复 1 次处理）。
+/// 子网格（<c>subgrid &lt;line-name-list&gt;</c>，CSS Grid 2 §2.1）的一段线名列表：若干条线的线名（可重复指定次数或 <c>auto-fill</c>）。
+/// <see cref="Lines"/> 的每一项是一条网格线的线名列表（可以为空，即 <c>[]</c>）。不可变，按内容比较相等。
+/// </summary>
+public sealed class GridSubgridLineNames : IEquatable<GridSubgridLineNames>
+{
+    static readonly string[] s_noNames = Array.Empty<string>();
+
+    public GridSubgridLineNames(GridRepeatKind kind, int count, IReadOnlyList<IReadOnlyList<string>> lines)
+    {
+        if (kind == GridRepeatKind.AutoFit) throw new ArgumentException("subgrid 线名列表不支持 auto-fit。", nameof(kind));
+        if (lines is null) throw new ArgumentNullException(nameof(lines));
+        if (lines.Count == 0) throw new ArgumentException("线名列表段至少需要一条线。", nameof(lines));
+        Kind = kind;
+        Count = kind == GridRepeatKind.Count ? Math.Max(1, Math.Min(count, GridLine.MaxLine)) : 1;
+        var a = new string[lines.Count][];
+        for (int i = 0; i < a.Length; i++)
+        {
+            var src = lines[i];
+            if (src is null || src.Count == 0) a[i] = s_noNames;
+            else
+            {
+                var names = new string[src.Count];
+                for (int j = 0; j < names.Length; j++) names[j] = src[j] ?? throw new ArgumentException("线名不能为 null。", nameof(lines));
+                a[i] = names;
+                HasNames = true;
+            }
+        }
+        Lines = a;
+    }
+
+    public GridRepeatKind Kind { get; }
+    public int Count { get; }
+    public IReadOnlyList<IReadOnlyList<string>> Lines { get; }
+    public bool HasNames { get; }
+
+    internal string[][] LineArray => (string[][])Lines;
+
+    public bool Equals(GridSubgridLineNames? o)
+    {
+        if (ReferenceEquals(this, o)) return true;
+        if (o is null || Kind != o.Kind || Count != o.Count || Lines.Count != o.Lines.Count) return false;
+        var a = LineArray;
+        var b = o.LineArray;
+        for (int i = 0; i < a.Length; i++)
+        {
+            if (a[i].Length != b[i].Length) return false;
+            for (int j = 0; j < a[i].Length; j++)
+                if (!string.Equals(a[i][j], b[i][j], StringComparison.Ordinal)) return false;
+        }
+        return true;
+    }
+
+    public override bool Equals(object? obj) => obj is GridSubgridLineNames g && Equals(g);
+
+    public override int GetHashCode()
+    {
+        int h = HashCodeCompat.Combine((int)Kind, Count, Lines.Count);
+        var a = LineArray;
+        for (int i = 0; i < a.Length; i++) h = HashCodeCompat.Combine(h, a[i].Length);
+        return h;
+    }
+
+    public override string ToString()
+    {
+        var sb = new StringBuilder();
+        bool rep = Kind != GridRepeatKind.Count || Count != 1;
+        if (rep)
+            sb.Append("repeat(").Append(Kind == GridRepeatKind.AutoFill ? "auto-fill" : Count.ToString(CultureInfo.InvariantCulture)).Append(", ");
+        var a = LineArray;
+        for (int i = 0; i < a.Length; i++)
+        {
+            if (i > 0) sb.Append(' ');
+            sb.Append('[').Append(string.Join(" ", a[i])).Append(']');
+        }
+        if (rep) sb.Append(')');
+        return sb.ToString();
+    }
+}
+
+/// <summary>
+/// <c>grid-template-columns / rows</c> 的轨道列表（也用于 <c>grid-auto-columns / rows</c>，此时只有一段且没有线名），
+/// 以及 CSS Grid 2 的 <c>subgrid [ &lt;line-name-list&gt; ]?</c>。
+/// 普通列表由若干 <see cref="GridTrackRepeat"/> 依次组成；至多一段是 auto-fill / auto-fit（多出的按重复 1 次处理）。
 /// 不可变，按内容比较相等（<see cref="LayoutStyle"/> 的相等比较依赖这一点）。
 /// </summary>
 public sealed class GridTrackList : IEquatable<GridTrackList>
 {
+    static readonly GridSubgridLineNames[] s_noSubgridNames = Array.Empty<GridSubgridLineNames>();
+
+    /// <summary><c>subgrid</c>（不带附加线名）。</summary>
+    public static readonly GridTrackList Subgrid = new(s_noSubgridNames);
+
     public GridTrackList(IReadOnlyList<GridTrackRepeat> segments)
     {
         if (segments is null) throw new ArgumentNullException(nameof(segments));
@@ -269,13 +355,42 @@ public sealed class GridTrackList : IEquatable<GridTrackList>
             if (a[i].Kind != GridRepeatKind.Count) HasAutoRepeat = true;
         }
         Segments = a;
+        SubgridNames = s_noSubgridNames;
+    }
+
+    GridTrackList(GridSubgridLineNames[] subgridNames)
+    {
+        IsSubgrid = true;
+        Segments = Array.Empty<GridTrackRepeat>();
+        SubgridNames = subgridNames;
+        foreach (var s in subgridNames)
+        {
+            if (s.HasNames) HasNames = true;
+            if (s.Kind != GridRepeatKind.Count) HasAutoRepeat = true;
+        }
+    }
+
+    /// <summary>构造 <c>subgrid [ &lt;line-name-list&gt; ]?</c>。</summary>
+    public static GridTrackList CreateSubgrid(IReadOnlyList<GridSubgridLineNames>? lineNames = null)
+    {
+        if (lineNames is null || lineNames.Count == 0) return Subgrid;
+        var a = new GridSubgridLineNames[lineNames.Count];
+        for (int i = 0; i < a.Length; i++)
+            a[i] = lineNames[i] ?? throw new ArgumentException("线名段不能为 null。", nameof(lineNames));
+        return new GridTrackList(a);
     }
 
     /// <summary>不带线名的普通轨道列表（一段，重复 1 次）。</summary>
     public static GridTrackList Of(params GridTrackSize[] tracks) =>
         new(new[] { new GridTrackRepeat(GridRepeatKind.Count, 1, tracks) });
 
+    /// <summary>是否为 CSS Grid 2 <c>subgrid</c>。</summary>
+    public bool IsSubgrid { get; }
+
     public IReadOnlyList<GridTrackRepeat> Segments { get; }
+
+    /// <summary><see cref="IsSubgrid"/> 为 true 时的附加线名列表。</summary>
+    public IReadOnlyList<GridSubgridLineNames> SubgridNames { get; }
 
     /// <summary>是否有任何线名。</summary>
     public bool HasNames { get; }
@@ -284,11 +399,20 @@ public sealed class GridTrackList : IEquatable<GridTrackList>
     public bool HasAutoRepeat { get; }
 
     internal GridTrackRepeat[] SegmentArray => (GridTrackRepeat[])Segments;
+    internal GridSubgridLineNames[] SubgridNameArray => (GridSubgridLineNames[])SubgridNames;
 
     public bool Equals(GridTrackList? o)
     {
         if (ReferenceEquals(this, o)) return true;
-        if (o is null || Segments.Count != o.Segments.Count) return false;
+        if (o is null || IsSubgrid != o.IsSubgrid) return false;
+        if (IsSubgrid)
+        {
+            if (SubgridNames.Count != o.SubgridNames.Count) return false;
+            for (int i = 0; i < SubgridNames.Count; i++)
+                if (!SubgridNames[i].Equals(o.SubgridNames[i])) return false;
+            return true;
+        }
+        if (Segments.Count != o.Segments.Count) return false;
         for (int i = 0; i < Segments.Count; i++)
             if (!Segments[i].Equals(o.Segments[i])) return false;
         return true;
@@ -298,6 +422,12 @@ public sealed class GridTrackList : IEquatable<GridTrackList>
 
     public override int GetHashCode()
     {
+        if (IsSubgrid)
+        {
+            int hs = HashCodeCompat.Combine(1, SubgridNames.Count);
+            foreach (var s in SubgridNames) hs = HashCodeCompat.Combine(hs, s.GetHashCode());
+            return hs;
+        }
         int h = Segments.Count;
         foreach (var s in Segments) h = HashCodeCompat.Combine(h, s.GetHashCode());
         return h;
@@ -305,6 +435,13 @@ public sealed class GridTrackList : IEquatable<GridTrackList>
 
     public override string ToString()
     {
+        if (IsSubgrid)
+        {
+            if (SubgridNames.Count == 0) return "subgrid";
+            var sp = new string[SubgridNames.Count];
+            for (int i = 0; i < sp.Length; i++) sp[i] = SubgridNames[i].ToString();
+            return "subgrid " + string.Join(" ", sp);
+        }
         var parts = new string[Segments.Count];
         for (int i = 0; i < parts.Length; i++) parts[i] = Segments[i].ToString();
         return string.Join(" ", parts);
@@ -539,7 +676,7 @@ public enum GridAutoFlow : byte
     ColumnDense = 3,
 }
 
-/// <summary><c>justify-items</c>（网格容器中 <c>normal</c> 等同 <c>stretch</c>；有宽高比或替换元素的项目按 start）。</summary>
+/// <summary><c>justify-items</c>（网格容器中 <c>normal</c> 等同 <c>stretch</c>；有宽高比或替换元素的项目按 start；可与 <see cref="Safe"/> / <see cref="Unsafe"/> 按位或组合）。</summary>
 public enum JustifyItems : byte
 {
     Normal,
@@ -555,11 +692,15 @@ public enum JustifyItems : byte
     FlexEnd,
     SelfStart,
     SelfEnd,
-    /// <summary>基线对齐：网格布局目前不实现基线对齐，按 start 处理。</summary>
+    /// <summary>第一基线（行内轴回退为 start）。</summary>
     Baseline,
+    /// <summary>最后基线（行内轴回退为 end）。</summary>
+    LastBaseline,
+    Safe = LayoutAlignment.SafeFlag,
+    Unsafe = LayoutAlignment.UnsafeFlag,
 }
 
-/// <summary><c>justify-self</c>。<see cref="Auto"/> 取父容器的 <c>justify-items</c>。</summary>
+/// <summary><c>justify-self</c>。<see cref="Auto"/> 取父容器的 <c>justify-items</c>；可与 <see cref="Safe"/> / <see cref="Unsafe"/> 按位或组合。</summary>
 public enum JustifySelf : byte
 {
     Auto,
@@ -575,4 +716,7 @@ public enum JustifySelf : byte
     SelfStart,
     SelfEnd,
     Baseline,
+    LastBaseline,
+    Safe = LayoutAlignment.SafeFlag,
+    Unsafe = LayoutAlignment.UnsafeFlag,
 }
