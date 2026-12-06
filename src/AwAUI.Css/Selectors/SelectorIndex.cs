@@ -1,8 +1,23 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AwAUI.Css.Syntax;
 
 namespace AwAUI.Css.Selectors;
+
+/// <summary>零开销值类型候选过滤器（供 <see cref="SelectorIndex{T}"/> 在匹配选择器之前内联剪枝，如跳过不成立的 @media 规则）。</summary>
+internal interface IEntryFilter<in T>
+{
+    bool Accept(T value);
+}
+
+internal readonly struct AcceptAllFilter<T> : IEntryFilter<T>
+{
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Accept(T value) => true;
+}
 
 /// <summary>
 /// 规则索引：按主体复合选择器中最有区分度的键（ID &gt; class &gt; 类型 &gt; part 名）分桶，
@@ -14,12 +29,16 @@ public sealed class SelectorIndex<T>
     /// <summary>索引中的一项。</summary>
     public sealed class Entry
     {
-        internal Entry(ComplexSelector selector, T value, int order)
+        internal Entry(ComplexSelector selector, T value, int order, PseudoStates requiredStates, PseudoElementKind targetPseudo, bool exactBucketMatch)
         {
             Selector = selector;
             Value = value;
             Order = order;
             AncestorHashes = selector.AncestorHashes;
+            RequiredStates = requiredStates;
+            TargetPseudo = targetPseudo;
+            ExactBucketMatch = exactBucketMatch;
+            ContainsHas = selector.ContainsHas;
         }
 
         public ComplexSelector Selector { get; }
@@ -33,14 +52,28 @@ public sealed class SelectorIndex<T>
 
         /// <summary>内联缓存的无条件祖先哈希，匹配热路径避免再次解引用 <see cref="Selector"/>。</summary>
         internal readonly AncestorFilterHashes AncestorHashes;
+
+        /// <summary>主体复合选择器直接要求的元素状态位掩码（如 :hover / :focus / :disabled），匹配前单指令拒绝。</summary>
+        internal readonly PseudoStates RequiredStates;
+
+        /// <summary>选择器目标伪元素（::part() 映射为 None，与 <see cref="SelectorMatcher"/> 一致）。</summary>
+        internal readonly PseudoElementKind TargetPseudo;
+
+        /// <summary>
+        /// 为 true 时表示整个选择器仅由所在桶键本身 + <see cref="RequiredStates"/> + <see cref="TargetPseudo"/> 组成（无组合器及其他简单选择器），
+        /// 命中桶且状态与伪元素满足后可直接判定匹配，完全跳过 <see cref="SelectorMatcher.Matches"/>。
+        /// </summary>
+        internal readonly bool ExactBucketMatch;
+
+        /// <summary>内联缓存的 <see cref="ComplexSelector.ContainsHas"/>。</summary>
+        internal readonly bool ContainsHas;
     }
 
     enum BucketKind { Id, Class, Tag, Part, Universal }
 
     static readonly Comparison<Entry> ByOrderComparison = (a, b) => a.Order.CompareTo(b.Order);
-    static readonly IComparer<Entry> ByOrder = Comparer<Entry>.Create(ByOrderComparison);
 
-    /// <summary>一组桶。</summary>
+    /// <summary>一组桶（支持写入期动态构桶，以及 <see cref="Freeze"/> 后的只读 <see cref="FrozenDictionary{TKey, TValue}"/> 平铺数组快路径）。</summary>
     sealed class Buckets
     {
         public readonly Dictionary<string, List<Entry>> Ids = new(StringComparer.Ordinal);
@@ -49,8 +82,21 @@ public sealed class SelectorIndex<T>
         public readonly Dictionary<string, List<Entry>> Parts = new(StringComparer.Ordinal);
         public readonly List<Entry> Universal = new();
 
+        FrozenDictionary<string, Entry[]>? _frozenIds;
+        FrozenDictionary<string, Entry[]>? _frozenClasses;
+        FrozenDictionary<string, Entry[]>? _frozenTags;
+        FrozenDictionary<string, Entry[]>? _frozenParts;
+        Entry[]? _frozenUniversal;
+        bool _frozen;
+
         public void Add(BucketKind kind, string? key, Entry entry)
         {
+            if (_frozen)
+            {
+                _frozen = false;
+                _frozenIds = _frozenClasses = _frozenTags = _frozenParts = null;
+                _frozenUniversal = null;
+            }
             switch (kind)
             {
                 case BucketKind.Id: AddTo(Ids, key!, entry); break;
@@ -61,31 +107,209 @@ public sealed class SelectorIndex<T>
             }
         }
 
+        public void Freeze()
+        {
+            if (_frozen) return;
+            _frozenIds = Ids.Count > 0 ? FreezeMap(Ids, StringComparer.Ordinal) : null;
+            _frozenClasses = Classes.Count > 0 ? FreezeMap(Classes, StringComparer.Ordinal) : null;
+            _frozenTags = Tags.Count > 0 ? FreezeMap(Tags, AsciiCase.Comparer) : null;
+            _frozenParts = Parts.Count > 0 ? FreezeMap(Parts, StringComparer.Ordinal) : null;
+            _frozenUniversal = Universal.Count > 0 ? Universal.ToArray() : Array.Empty<Entry>();
+            _frozen = true;
+        }
+
+        static FrozenDictionary<string, Entry[]> FreezeMap(Dictionary<string, List<Entry>> map, IEqualityComparer<string> comparer)
+        {
+            var pairs = new KeyValuePair<string, Entry[]>[map.Count];
+            int i = 0;
+            foreach (var kv in map)
+                pairs[i++] = new KeyValuePair<string, Entry[]>(kv.Key, kv.Value.ToArray());
+            return pairs.ToFrozenDictionary(comparer);
+        }
+
         /// <summary>追加元素可能命中的候选（未排序）。</summary>
         public void Collect(StyleElement element, List<Entry> result)
         {
-            if (element.Id is { } id && Ids.TryGetValue(id, out var byId)) result.AddRange(byId);
-            var classes = element.Classes;
+            if (_frozen)
+            {
+                if (_frozenIds is not null && element.Id is { } id && _frozenIds.TryGetValue(id, out var byId))
+                    result.AddRange(byId);
+                if (_frozenClasses is not null)
+                {
+                    var classes = element.Classes;
+                    int clsCount = classes.Count;
+                    for (int i = 0; i < clsCount; i++)
+                    {
+                        var c = classes[i];
+                        if (_frozenClasses.TryGetValue(c, out var byClass) && (i == 0 || !IsDuplicate(classes, i)))
+                            result.AddRange(byClass);
+                    }
+                }
+                if (_frozenTags is not null && _frozenTags.TryGetValue(element.Tag, out var byTag))
+                    result.AddRange(byTag);
+                if (_frozenParts is not null)
+                {
+                    var parts = element.Parts;
+                    int partCount = parts.Count;
+                    for (int i = 0; i < partCount; i++)
+                    {
+                        if (_frozenParts.TryGetValue(parts[i], out var byPart) && (i == 0 || !IsDuplicate(parts, i)))
+                            result.AddRange(byPart);
+                    }
+                }
+                if (_frozenUniversal is { Length: > 0 } univ)
+                    result.AddRange(univ);
+                return;
+            }
+
+            if (Ids.Count > 0 && element.Id is { } id2 && Ids.TryGetValue(id2, out var byId2)) result.AddRange(byId2);
             if (Classes.Count > 0)
             {
-                for (int i = 0; i < classes.Count; i++)
+                var classes = element.Classes;
+                int clsCount = classes.Count;
+                for (int i = 0; i < clsCount; i++)
                 {
                     var c = classes[i];
-                    if (IsDuplicate(classes, i)) continue;
-                    if (Classes.TryGetValue(c, out var byClass)) result.AddRange(byClass);
+                    if (Classes.TryGetValue(c, out var byClass) && (i == 0 || !IsDuplicate(classes, i)))
+                        result.AddRange(byClass);
                 }
             }
-            if (Tags.TryGetValue(element.Tag, out var byTag)) result.AddRange(byTag);
+            if (Tags.Count > 0 && Tags.TryGetValue(element.Tag, out var byTag2)) result.AddRange(byTag2);
             if (Parts.Count > 0)
             {
                 var parts = element.Parts;
-                for (int i = 0; i < parts.Count; i++)
+                int partCount = parts.Count;
+                for (int i = 0; i < partCount; i++)
                 {
-                    if (IsDuplicate(parts, i)) continue;
-                    if (Parts.TryGetValue(parts[i], out var byPart)) result.AddRange(byPart);
+                    if (Parts.TryGetValue(parts[i], out var byPart) && (i == 0 || !IsDuplicate(parts, i)))
+                        result.AddRange(byPart);
                 }
             }
-            result.AddRange(Universal);
+            if (Universal.Count > 0) result.AddRange(Universal);
+        }
+
+        /// <summary>直接按桶遍历并即时过滤匹配项，跳过未匹配候选的复制与排序。</summary>
+        public void CollectMatches<TFilter>(StyleElement element, List<Entry> result, PseudoElementKind pseudoElement,
+            ref HasMatchCache? hasCache, AncestorBloomFilter? ancestorBloom, ref TFilter filter, out bool evaluatedHas)
+            where TFilter : struct, IEntryFilter<T>
+        {
+            evaluatedHas = false;
+            PseudoStates states = element.States;
+            if (_frozen)
+            {
+                if (_frozenIds is not null && element.Id is { } id && _frozenIds.TryGetValue(id, out var byId))
+                    MatchSpan(byId, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                if (_frozenClasses is not null)
+                {
+                    var classes = element.Classes;
+                    if (classes is List<string> clsList)
+                    {
+                        var span = CollectionsMarshal.AsSpan(clsList);
+                        for (int i = 0; i < span.Length; i++)
+                        {
+                            var c = span[i];
+                            if (_frozenClasses.TryGetValue(c, out var byClass) && (i == 0 || !IsDuplicateSpan(span, i)))
+                                MatchSpan(byClass, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        }
+                    }
+                    else if (classes is string[] clsArr)
+                    {
+                        ReadOnlySpan<string> span = clsArr;
+                        for (int i = 0; i < span.Length; i++)
+                        {
+                            var c = span[i];
+                            if (_frozenClasses.TryGetValue(c, out var byClass) && (i == 0 || !IsDuplicateSpan(span, i)))
+                                MatchSpan(byClass, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        }
+                    }
+                    else
+                    {
+                        int clsCount = classes.Count;
+                        for (int i = 0; i < clsCount; i++)
+                        {
+                            var c = classes[i];
+                            if (_frozenClasses.TryGetValue(c, out var byClass) && (i == 0 || !IsDuplicate(classes, i)))
+                                MatchSpan(byClass, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        }
+                    }
+                }
+                if (_frozenTags is not null && _frozenTags.TryGetValue(element.Tag, out var byTag))
+                    MatchSpan(byTag, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                if (_frozenParts is not null)
+                {
+                    var parts = element.Parts;
+                    int partCount = parts.Count;
+                    for (int i = 0; i < partCount; i++)
+                    {
+                        if (_frozenParts.TryGetValue(parts[i], out var byPart) && (i == 0 || !IsDuplicate(parts, i)))
+                            MatchSpan(byPart, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                    }
+                }
+                if (_frozenUniversal is { Length: > 0 } univ)
+                    MatchSpan(univ, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                return;
+            }
+
+            if (Ids.Count > 0 && element.Id is { } id2 && Ids.TryGetValue(id2, out var byId2))
+                MatchSpan(CollectionsMarshal.AsSpan(byId2), element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+            if (Classes.Count > 0)
+            {
+                var classes = element.Classes;
+                int clsCount = classes.Count;
+                for (int i = 0; i < clsCount; i++)
+                {
+                    var c = classes[i];
+                    if (Classes.TryGetValue(c, out var byClass) && (i == 0 || !IsDuplicate(classes, i)))
+                        MatchSpan(CollectionsMarshal.AsSpan(byClass), element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                }
+            }
+            if (Tags.Count > 0 && Tags.TryGetValue(element.Tag, out var byTag2))
+                MatchSpan(CollectionsMarshal.AsSpan(byTag2), element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+            if (Parts.Count > 0)
+            {
+                var parts = element.Parts;
+                int partCount = parts.Count;
+                for (int i = 0; i < partCount; i++)
+                {
+                    if (Parts.TryGetValue(parts[i], out var byPart) && (i == 0 || !IsDuplicate(parts, i)))
+                        MatchSpan(CollectionsMarshal.AsSpan(byPart), element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                }
+            }
+            if (Universal.Count > 0)
+                MatchSpan(CollectionsMarshal.AsSpan(Universal), element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void MatchSpan<TFilter>(ReadOnlySpan<Entry> entries, StyleElement element, PseudoStates states, PseudoElementKind pseudoElement,
+            List<Entry> result, ref HasMatchCache? hasCache, AncestorBloomFilter? ancestorBloom, ref TFilter filter, ref bool evaluatedHas)
+            where TFilter : struct, IEntryFilter<T>
+        {
+            for (int i = 0; i < entries.Length; i++)
+            {
+                var e = entries[i];
+                if (!filter.Accept(e.Value)) continue;
+                if ((states & e.RequiredStates) != e.RequiredStates) continue;
+                if (e.TargetPseudo != pseudoElement) continue;
+                if (e.ExactBucketMatch)
+                {
+                    result.Add(e);
+                    continue;
+                }
+                if (ancestorBloom is not null && e.AncestorHashes.H0 != 0 && !ancestorBloom.MayContainAll(in e.AncestorHashes))
+                    continue;
+                bool matched;
+                if (e.ContainsHas)
+                {
+                    hasCache ??= new HasMatchCache(); // 这次收集内的候选共享一个访问预算
+                    matched = SelectorMatcher.Matches(e.Selector, element, pseudoElement, hasCache, out bool hasEval);
+                    if (hasEval) evaluatedHas = true;
+                }
+                else
+                {
+                    matched = SelectorMatcher.Matches(e.Selector, element, pseudoElement, hasCache);
+                }
+                if (matched) result.Add(e);
+            }
         }
     }
 
@@ -103,13 +327,23 @@ public sealed class SelectorIndex<T>
     /// <summary>落入通配桶（每个元素都要检查）的选择器数，可用于诊断索引效率。</summary>
     public int UniversalCount => _normal.Universal.Count + _pseudo.Universal.Count;
 
+    /// <summary>冻结所有桶为只读 <see cref="FrozenDictionary{TKey, TValue}"/> 与平铺数组，加速后续大量查询。</summary>
+    internal void Freeze()
+    {
+        _normal.Freeze();
+        _pseudo.Freeze();
+    }
+
     /// <summary>加入一个选择器。</summary>
     public Entry Add(ComplexSelector selector, T value)
     {
         if (selector is null) throw new ArgumentNullException(nameof(selector));
-        var entry = new Entry(selector, value, Count++);
-        if (entry.AncestorHashes.H0 != 0) HasAncestorHashes = true;
         var (kind, key) = KeyOf(selector);
+        var pe = selector.PseudoElement?.PseudoElement ?? PseudoElementKind.None;
+        var targetPseudo = pe == PseudoElementKind.Part ? PseudoElementKind.None : pe;
+        ExtractSubjectFastPath(selector, kind, key, targetPseudo, out var requiredStates, out bool exactBucketMatch);
+        var entry = new Entry(selector, value, Count++, requiredStates, targetPseudo, exactBucketMatch);
+        if (entry.AncestorHashes.H0 != 0) HasAncestorHashes = true;
         (TargetsPseudoElement(selector) ? _pseudo : _normal).Add(kind, key, entry);
         return entry;
     }
@@ -125,6 +359,64 @@ public sealed class SelectorIndex<T>
     {
         if (!map.TryGetValue(key, out var list)) map[key] = list = new List<Entry>();
         list.Add(entry);
+    }
+
+    static PseudoStates ToStateBit(PseudoClass pc) => pc switch
+    {
+        PseudoClass.Hover => PseudoStates.Hover,
+        PseudoClass.Active => PseudoStates.Active,
+        PseudoClass.Focus => PseudoStates.Focus,
+        PseudoClass.FocusVisible => PseudoStates.FocusVisible,
+        PseudoClass.FocusWithin => PseudoStates.FocusWithin,
+        PseudoClass.Disabled => PseudoStates.Disabled,
+        PseudoClass.Checked => PseudoStates.Checked,
+        PseudoClass.PlaceholderShown => PseudoStates.PlaceholderShown,
+        _ => PseudoStates.None,
+    };
+
+    static void ExtractSubjectFastPath(ComplexSelector selector, BucketKind kind, string? key, PseudoElementKind targetPseudo,
+        out PseudoStates requiredStates, out bool exactBucketMatch)
+    {
+        requiredStates = PseudoStates.None;
+        var subject = selector.Subject;
+        bool canBeExact = selector.Compounds.Count == 1
+            && subject.PseudoElementStates.Count == 0
+            && subject.PseudoElement?.PseudoElement != PseudoElementKind.Part
+            && targetPseudo != PseudoElementKind.Vendor
+            && kind != BucketKind.Part;
+
+        var simples = subject.Selectors;
+        for (int i = 0; i < simples.Count; i++)
+        {
+            var s = simples[i];
+            if (s is PseudoClassSelector pcs)
+            {
+                var bit = ToStateBit(pcs.PseudoClass);
+                if (bit != PseudoStates.None)
+                {
+                    requiredStates |= bit;
+                    continue;
+                }
+                canBeExact = false;
+                continue;
+            }
+            if (!canBeExact) continue;
+            switch (s)
+            {
+                case UniversalSelector:
+                    break;
+                case ClassSelector cs when kind == BucketKind.Class && string.Equals(cs.Name, key, StringComparison.Ordinal):
+                    break;
+                case IdSelector ids when kind == BucketKind.Id && string.Equals(ids.Id, key, StringComparison.Ordinal):
+                    break;
+                case TypeSelector ts when kind == BucketKind.Tag && AsciiCase.EqualsIgnoreCase(ts.Name, key!):
+                    break;
+                default:
+                    canBeExact = false;
+                    break;
+            }
+        }
+        exactBucketMatch = canBeExact;
     }
 
     /// <summary>与 <see cref="SelectorMatcher.Matches(ComplexSelector, StyleElement, PseudoElementKind, HasMatchCache?)"/> 的伪元素判断一致。</summary>
@@ -204,10 +496,27 @@ public sealed class SelectorIndex<T>
 
     static void SortByOrder(List<Entry> result, int start)
     {
-        if (result.Count - start > 1)
+        int len = result.Count - start;
+        if (len <= 1) return;
+        var span = CollectionsMarshal.AsSpan(result).Slice(start, len);
+        if (len <= 24)
         {
-            System.Runtime.InteropServices.CollectionsMarshal.AsSpan(result).Slice(start, result.Count - start).Sort(ByOrderComparison);
+            for (int i = 1; i < len; i++)
+            {
+                var cur = span[i];
+                int curOrder = cur.Order;
+                int j = i - 1;
+                if (span[j].Order <= curOrder) continue;
+                while (j >= 0 && span[j].Order > curOrder)
+                {
+                    span[j + 1] = span[j];
+                    j--;
+                }
+                span[j + 1] = cur;
+            }
+            return;
         }
+        span.Sort(ByOrderComparison);
     }
 
     /// <summary>收集与元素（或其伪元素）匹配的项，按出现顺序排列。</summary>
@@ -227,29 +536,20 @@ public sealed class SelectorIndex<T>
     internal void CollectMatches(StyleElement element, List<Entry> result, PseudoElementKind pseudoElement, HasMatchCache? hasCache,
         AncestorBloomFilter? ancestorBloom, out bool evaluatedHas)
     {
+        var filter = default(AcceptAllFilter<T>);
+        CollectMatches(element, result, pseudoElement, hasCache, ancestorBloom, ref filter, out evaluatedHas);
+    }
+
+    /// <summary>带零开销值类型过滤器的匹配收集（在匹配选择器之前剪枝，例如过滤不成立的 @media 规则）。</summary>
+    internal void CollectMatches<TFilter>(StyleElement element, List<Entry> result, PseudoElementKind pseudoElement, HasMatchCache? hasCache,
+        AncestorBloomFilter? ancestorBloom, ref TFilter filter, out bool evaluatedHas)
+        where TFilter : struct, IEntryFilter<T>
+    {
+        if (element is null) throw new ArgumentNullException(nameof(element));
+        if (result is null) throw new ArgumentNullException(nameof(result));
         int start = result.Count;
-        CollectCandidates(element, result, pseudoElement);
-        int write = start;
-        evaluatedHas = false;
-        for (int i = start; i < result.Count; i++)
-        {
-            var e = result[i];
-            if (ancestorBloom is not null && e.AncestorHashes.H0 != 0 && !ancestorBloom.MayContainAll(in e.AncestorHashes))
-                continue;
-            bool matched;
-            if (e.Selector.ContainsHas)
-            {
-                hasCache ??= new HasMatchCache(); // 这次收集内的候选共享一个访问预算
-                matched = SelectorMatcher.Matches(e.Selector, element, pseudoElement, hasCache, out bool hasEval);
-                if (hasEval) evaluatedHas = true;
-            }
-            else
-            {
-                matched = SelectorMatcher.Matches(e.Selector, element, pseudoElement, hasCache);
-            }
-            if (matched) result[write++] = e;
-        }
-        result.RemoveRange(write, result.Count - write);
+        (TargetsPseudoElement(pseudoElement) ? _pseudo : _normal).CollectMatches(element, result, pseudoElement, ref hasCache, ancestorBloom, ref filter, out evaluatedHas);
+        SortByOrder(result, start);
     }
 
     static bool IsDuplicate(IReadOnlyList<string> list, int index)
@@ -257,6 +557,15 @@ public sealed class SelectorIndex<T>
         var v = list[index];
         for (int j = 0; j < index; j++)
             if (string.Equals(list[j], v, StringComparison.Ordinal)) return true;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static bool IsDuplicateSpan(ReadOnlySpan<string> span, int index)
+    {
+        var v = span[index];
+        for (int j = 0; j < index; j++)
+            if (string.Equals(span[j], v, StringComparison.Ordinal)) return true;
         return false;
     }
 }

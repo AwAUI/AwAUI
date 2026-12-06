@@ -26,7 +26,7 @@ namespace AwAUI.Css.Cascade;
 // 样式表重新编译时整体清空。
 public sealed partial class StyleEngine
 {
-    const int MatchedCacheSets = 256;    // 256 组 × 4 路组相联 LRU = 1024 槽，避免单路直接映射冲突引发整棵子树级联失配
+    const int MatchedCacheSets = 2048;   // 2048 组 × 4 路组相联 LRU = 8192 槽，消除大型 Tailwind 树碰撞抖动
     const int MatchedCacheWays = 4;
     const int MatchedCacheSize = MatchedCacheSets * MatchedCacheWays;
     const int RootMatchedCacheSize = 8;  // 根元素独立 8 槽 LRU，防止被任意后代元素碰撞驱逐
@@ -77,6 +77,7 @@ public sealed partial class StyleEngine
         public bool EvaluatedHas;
         public bool IsRoot;
         public byte DirHint;
+        public int BlockCount;
         public BlockKey[] Blocks = Array.Empty<BlockKey>();
         public ComputedStyle Result = null!;
         public CssPropertyId[] AboveAnimation = Array.Empty<CssPropertyId>();
@@ -87,6 +88,8 @@ public sealed partial class StyleEngine
 
     readonly MatchedEntry?[] _matchedCache = new MatchedEntry?[MatchedCacheSize];
     readonly MatchedEntry?[] _rootMatchedCache = new MatchedEntry?[RootMatchedCacheSize];
+    readonly List<CssPropertyId> _aboveAnimScratch = new();
+    readonly List<CssPropertyId> _aboveTransScratch = new();
     int _matchedCacheGeneration = -1;
     long _matchedCacheInputGeneration = -1;
 
@@ -110,11 +113,12 @@ public sealed partial class StyleEngine
     }
 
     /// <summary>当前匹配结果（<see cref="_blocks"/>）与 <paramref name="parent"/> 的缓存组起始槽位；不可缓存时返回 -1。</summary>
-    int MatchedCacheSlot(StyleElement element, ComputedStyle parent, bool isRoot, out byte dirHint)
+    int MatchedCacheSlot(StyleElement element, ComputedStyle parent, bool isRoot, out sbyte dirHint)
     {
-        dirHint = 0;
+        dirHint = -1;
         if (!MatchedCacheEnabled || _usedContainer || parent.IsAnimatedSample) return -1;
-        dirHint = DirHintOf(element);
+        byte dh = DirHintOf(element);
+        dirHint = (sbyte)dh;
         if (_matchedCacheGeneration != _compileGeneration || _matchedCacheInputGeneration != _inputGeneration)
         {
             Array.Clear(_matchedCache, 0, _matchedCache.Length);
@@ -123,18 +127,26 @@ public sealed partial class StyleEngine
             _matchedCacheInputGeneration = _inputGeneration;
         }
         if (isRoot) return RootMatchedSlotSentinel;
-        int flags = (_evaluatedHas ? 1 : 0) | (dirHint << 1);
-        int h = HashCodeCompat.Combine(RuntimeHelpers.GetHashCode(parent), flags);
-        foreach (var b in _blocks) h = HashCodeCompat.Combine(h, RuntimeHelpers.GetHashCode(b.Declarations), b.Order, b.Specificity.GetHashCode());
-        return (h & (MatchedCacheSets - 1)) * MatchedCacheWays;
+        uint h = unchecked((uint)RuntimeHelpers.GetHashCode(parent) * 2654435761u ^ (uint)((_evaluatedHas ? 1 : 0) | (dh << 1)));
+        var blocks = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_blocks);
+        for (int i = 0; i < blocks.Length; i++)
+        {
+            ref readonly var b = ref blocks[i];
+            h = unchecked((h ^ (uint)RuntimeHelpers.GetHashCode(b.Declarations)) * 16777619u ^ (uint)b.Order);
+            h = unchecked((h ^ (uint)b.Specificity.GetHashCode()) * 16777619u);
+        }
+        return (int)(h & (MatchedCacheSets - 1)) * MatchedCacheWays;
     }
 
     bool EntryMatches(MatchedEntry e, ComputedStyle parent, bool isRoot, byte dirHint)
     {
+        int count = _blocks.Count;
         if (!ReferenceEquals(e.Parent, parent) || e.IsRoot != isRoot || e.DirHint != dirHint
-            || e.EvaluatedHas != _evaluatedHas || e.Blocks.Length != _blocks.Count) return false;
-        for (int i = 0; i < e.Blocks.Length; i++)
-            if (!e.Blocks[i].Matches(_blocks[i])) return false;
+            || e.EvaluatedHas != _evaluatedHas || e.BlockCount != count) return false;
+        var blocks = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_blocks);
+        var keys = e.Blocks;
+        for (int i = 0; i < count; i++)
+            if (!keys[i].Matches(in blocks[i])) return false;
         return true;
     }
 
@@ -174,23 +186,6 @@ public sealed partial class StyleEngine
     void MatchedCacheStore(int slot, ComputedStyle parent, bool isRoot, byte dirHint, ComputedStyle result)
     {
         if (result.IsAnimatedSample || (result.Flags & UncacheableFlags) != 0 || _computer.UsedElement) return;
-        var keys = new BlockKey[_blocks.Count];
-        for (int i = 0; i < keys.Length; i++) keys[i] = new BlockKey(_blocks[i]);
-        // 层级信息（与 ReportLevels 相同；槽位在 ResetSlots 之前仍然有效）
-        List<CssPropertyId>? aboveAnimation = null, aboveTransition = null;
-        foreach (int id in _touched)
-        {
-            ref var s = ref _slots[id];
-            if (s.State != SlotState.Decided) continue;
-            if (s.Level > LevelAnimation) (aboveAnimation ??= new()).Add((CssPropertyId)id);
-            if (s.Level > LevelTransition) (aboveTransition ??= new()).Add((CssPropertyId)id);
-        }
-        var entry = new MatchedEntry
-        {
-            Parent = parent, EvaluatedHas = _evaluatedHas, IsRoot = isRoot, DirHint = dirHint, Blocks = keys, Result = result,
-            AboveAnimation = aboveAnimation?.ToArray() ?? Array.Empty<CssPropertyId>(),
-            AboveTransition = aboveTransition?.ToArray() ?? Array.Empty<CssPropertyId>(),
-        };
         MatchedEntry?[] table;
         int start, count;
         if (slot == RootMatchedSlotSentinel)
@@ -205,6 +200,38 @@ public sealed partial class StyleEngine
             start = slot;
             count = MatchedCacheWays;
         }
+        // 若组末将被驱逐，原地复用其 MatchedEntry 与 BlockKey[] 缓冲，避免缓存未命中时持续分配
+        var entry = table[start + count - 1];
+        if (entry is null) entry = new MatchedEntry();
+        else if (ReferenceEquals(entry, _lastHit)) entry = new MatchedEntry();
+
+        int blockCount = _blocks.Count;
+        var keys = entry.Blocks;
+        if (keys.Length < blockCount) keys = entry.Blocks = new BlockKey[blockCount];
+        var blocks = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_blocks);
+        for (int i = 0; i < blockCount; i++) keys[i] = new BlockKey(in blocks[i]);
+        entry.BlockCount = blockCount;
+
+        // 层级信息（与 ReportLevels 相同；槽位在 ResetSlots 之前仍然有效）
+        _aboveAnimScratch.Clear();
+        _aboveTransScratch.Clear();
+        var touched = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_touched);
+        for (int i = 0; i < touched.Length; i++)
+        {
+            int id = touched[i];
+            ref var s = ref _slots[id];
+            if (s.State != SlotState.Decided) continue;
+            if (s.Level > LevelAnimation) _aboveAnimScratch.Add((CssPropertyId)id);
+            if (s.Level > LevelTransition) _aboveTransScratch.Add((CssPropertyId)id);
+        }
+        entry.Parent = parent;
+        entry.EvaluatedHas = _evaluatedHas;
+        entry.IsRoot = isRoot;
+        entry.DirHint = dirHint;
+        entry.Result = result;
+        entry.AboveAnimation = _aboveAnimScratch.Count == 0 ? Array.Empty<CssPropertyId>() : _aboveAnimScratch.ToArray();
+        entry.AboveTransition = _aboveTransScratch.Count == 0 ? Array.Empty<CssPropertyId>() : _aboveTransScratch.ToArray();
+
         for (int i = count - 1; i > 0; i--) table[start + i] = table[start + i - 1];
         table[start] = entry;
     }

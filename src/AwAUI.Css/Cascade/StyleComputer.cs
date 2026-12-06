@@ -301,14 +301,17 @@ internal sealed class StyleComputer
     public ShadowList ComputeShadowList(CssValue v)
     {
         var list = (ShadowListValue)v;
-        if (list.Shadows.Length == 0) return ShadowList.None;
+        if (list.Computed is { } cached) return cached;
         var ctx = Context;
         var result = new Shadow[list.Shadows.Length];
         for (int i = 0; i < result.Length; i++)
         {
-            var s = list.Shadows[i];
-            float Px(CalcNode? n) => n is null ? 0 : CalcMath.Finite(Eval(n, ctx).Px);
-            result[i] = new Shadow(Px(s.X), Px(s.Y), Math.Max(0, Px(s.Blur)), Px(s.Spread), ResolveColorScheme(s.Color), s.Inset);
+            ref readonly var s = ref list.Shadows[i];
+            float x = CalcMath.Finite(Eval(s.X, ctx).Px);
+            float y = CalcMath.Finite(Eval(s.Y, ctx).Px);
+            float blur = s.Blur is null ? 0 : Math.Max(0, CalcMath.Finite(Eval(s.Blur, ctx).Px));
+            float spread = s.Spread is null ? 0 : CalcMath.Finite(Eval(s.Spread, ctx).Px);
+            result[i] = new Shadow(x, y, blur, spread, ResolveColorScheme(s.Color), s.Inset);
         }
         return new ShadowList(result);
     }

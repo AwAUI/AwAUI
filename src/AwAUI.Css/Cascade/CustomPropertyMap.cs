@@ -311,7 +311,7 @@ internal sealed class VariableResolver
     public bool NeedsMap => _entries.Count > 0 || (!_ownMap && _parent.NonInheritedNames is not null);
 
     /// <summary>解析全部声明并得到本元素的映射（无差异时与父映射为同一实例）。</summary>
-    public CustomPropertyMap BuildMap(Action<string>? onInvalid = null)
+    public CustomPropertyMap BuildMap(Action<string>? onInvalid = null, CustomPropertyMap? previous = null)
     {
         if (!NeedsMap) return _parent;
         var children = ChildrenOf(_parent);
@@ -319,7 +319,8 @@ internal sealed class VariableResolver
         // 解析还取决于 env()、字体度量（带类型的已注册属性）与动画求值，这些情况不走捷径（见 RememberDeclarations 的条件）；
         // 需要报告无效声明（DevTools 记录）时也完整解析。未解析的声明在后续 var() 查找时按需解析，结果相同。
         bool shortcut = !_ownMap && onInvalid is null && !MapDependsOnFont;
-        if (shortcut && children.FindByDeclarations(_entries) is { } known) return _built = known;
+        int declHash = shortcut ? ChildMaps.HashDeclarations(_entries) : 0;
+        if (shortcut && children.FindByDeclarations(_entries, declHash) is { } known) return _built = known;
         int reads = AttributeReads;
 
         // 差异先写进复用的字典：多数情况下会命中已有的映射（Create 会复制它）
@@ -364,18 +365,23 @@ internal sealed class VariableResolver
         }
         else
         {
-            // 同一个父映射上内容相同的映射只保留一个实例：重算时（悬停、环境或主题切换）元素得到与上次相同的映射，
-            // 兄弟元素声明相同的自定义属性时（Tailwind 在每个元素上声明 --tw-*）共用一个映射。映射引用不变，
-            // 样式的「没有变化」判断与按映射引用缓存的 var() 替换结果才能沿用到整棵子树。
-            map = children.Find(_parent, changes, nonInherited)!;
-            if (map is null)
+            // 优先复用元素上一次的映射（即使父映射下不同子映射数量超过缓存容量，也能 0 分配保引用身份，避免破坏后代缓存）。
+            if (previous is not null && previous.Matches(_parent, changes, nonInherited))
             {
-                map = CustomPropertyMap.Create(_parent, changes, nonInherited?.ToArray());
-                children.Add(map);
+                map = previous;
+            }
+            else
+            {
+                map = children.Find(_parent, changes, nonInherited)!;
+                if (map is null)
+                {
+                    map = CustomPropertyMap.Create(_parent, changes, nonInherited?.ToArray());
+                    children.Add(map, changes);
+                }
             }
         }
         // 用到 attr() 的声明集合因元素而异：不按声明实例记忆
-        if (shortcut && !UsedEnvironment && AttributeReads == reads) children.RememberDeclarations(_entries, map);
+        if (shortcut && !UsedEnvironment && AttributeReads == reads) children.RememberDeclarations(_entries, declHash, map);
         return _built = map;
     }
 
@@ -398,60 +404,116 @@ internal sealed class VariableResolver
     // 每个父映射最近构造的子映射（按父映射弱引用；父映射不再使用时随之回收）
     System.Runtime.CompilerServices.ConditionalWeakTable<CustomPropertyMap, ChildMaps> _childMaps = new();
 
-    /// <summary>一个父映射上最近构造的若干子映射（环形，至多 <see cref="Capacity"/> 个）。</summary>
+    /// <summary>一个父映射上最近构造的若干子映射（16 组 × 4 路组相联 = 64 槽，O(1) 定位，防止 Tailwind 等多 --tw-* 场景抖动）。</summary>
     sealed class ChildMaps
     {
-        const int Capacity = 8;
-        readonly CustomPropertyMap?[] _items = new CustomPropertyMap?[Capacity];
-        int _next;
+        const int Sets = 16;
+        const int Ways = 4;
+        const int Total = Sets * Ways;
+
+        readonly CustomPropertyMap?[] _items = new CustomPropertyMap?[Total];
+        readonly KeyValuePair<string, CssValue>[]?[] _declarations = new KeyValuePair<string, CssValue>[]?[Total];
+        readonly int[] _declHashes = new int[Total];
+        readonly CustomPropertyMap?[] _declared = new CustomPropertyMap?[Total];
+
+        public static int HashDeclarations(Dictionary<string, Entry> entries)
+        {
+            // 顺序无关的异或哈希：遍历 Dictionary 顺序不影响结果
+            int h = entries.Count * 16777619;
+            foreach (var kv in entries)
+                h ^= unchecked(kv.Key.GetHashCode(StringComparison.Ordinal) * 397 ^ System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(kv.Value.Declared));
+            return h;
+        }
+
+        static int HashChanges(Dictionary<string, CustomPropertyValue?> changes)
+        {
+            int h = changes.Count * 16777619;
+            foreach (var kv in changes)
+                h ^= kv.Key.GetHashCode(StringComparison.Ordinal);
+            return h;
+        }
 
         public CustomPropertyMap? Find(CustomPropertyMap parent, Dictionary<string, CustomPropertyValue?> changes, IReadOnlyList<string>? names)
         {
-            foreach (var m in _items)
-                if (m is not null && m.Matches(parent, changes, names)) return m;
+            int start = (HashChanges(changes) & (Sets - 1)) * Ways;
+            for (int i = 0; i < Ways; i++)
+            {
+                var m = _items[start + i];
+                if (m is null) return null;
+                if (!m.Matches(parent, changes, names)) continue;
+                if (i > 0)
+                {
+                    for (int j = i; j > 0; j--) _items[start + j] = _items[start + j - 1];
+                    _items[start] = m;
+                }
+                return m;
+            }
             return null;
         }
 
-        public void Add(CustomPropertyMap map)
+        public void Add(CustomPropertyMap map, Dictionary<string, CustomPropertyValue?> changes)
         {
-            _items[_next] = map;
-            _next = (_next + 1) % Capacity;
+            int start = (HashChanges(changes) & (Sets - 1)) * Ways;
+            for (int i = Ways - 1; i > 0; i--) _items[start + i] = _items[start + i - 1];
+            _items[start] = map;
         }
 
-        // 声明集合（名称 → 声明值实例）到结果映射（也是环形，至多 Capacity 个）
-        readonly KeyValuePair<string, CssValue>[]?[] _declarations = new KeyValuePair<string, CssValue>[]?[Capacity];
-        readonly CustomPropertyMap?[] _declared = new CustomPropertyMap?[Capacity];
-        int _nextDeclared;
-
-        public CustomPropertyMap? FindByDeclarations(Dictionary<string, Entry> entries)
+        public CustomPropertyMap? FindByDeclarations(Dictionary<string, Entry> entries, int hash)
         {
-            for (int i = 0; i < Capacity; i++)
+            int start = (hash & (Sets - 1)) * Ways;
+            for (int i = 0; i < Ways; i++)
             {
-                var d = _declarations[i];
-                if (d is null || d.Length != entries.Count) continue;
+                var d = _declarations[start + i];
+                if (d is null) return null;
+                if (_declHashes[start + i] != hash || d.Length != entries.Count) continue;
                 bool same = true;
-                foreach (var kv in d)
+                for (int k = 0; k < d.Length; k++)
                 {
-                    if (!entries.TryGetValue(kv.Key, out var e) || !ReferenceEquals(e.Declared, kv.Value))
+                    if (!entries.TryGetValue(d[k].Key, out var e) || !ReferenceEquals(e.Declared, d[k].Value))
                     {
                         same = false;
                         break;
                     }
                 }
-                if (same) return _declared[i];
+                if (!same) continue;
+                var hit = _declared[start + i];
+                if (i > 0)
+                {
+                    for (int j = i; j > 0; j--)
+                    {
+                        _declarations[start + j] = _declarations[start + j - 1];
+                        _declHashes[start + j] = _declHashes[start + j - 1];
+                        _declared[start + j] = _declared[start + j - 1];
+                    }
+                    _declarations[start] = d;
+                    _declHashes[start] = hash;
+                    _declared[start] = hit;
+                }
+                return hit;
             }
             return null;
         }
 
-        public void RememberDeclarations(Dictionary<string, Entry> entries, CustomPropertyMap map)
+        public void RememberDeclarations(Dictionary<string, Entry> entries, int hash, CustomPropertyMap map)
         {
-            if (FindByDeclarations(entries) is not null) return;
-            var d = new KeyValuePair<string, CssValue>[entries.Count];
+            if (FindByDeclarations(entries, hash) is not null) return;
+            int start = (hash & (Sets - 1)) * Ways;
+            // 若组末将被驱逐且长度恰好一致，原地复用数组，避免反复分配
+            var reused = _declarations[start + Ways - 1];
+            var d = reused is not null && reused.Length == entries.Count
+                ? reused
+                : new KeyValuePair<string, CssValue>[entries.Count];
             int k = 0;
             foreach (var kv in entries) d[k++] = new KeyValuePair<string, CssValue>(kv.Key, kv.Value.Declared);
-            _declarations[_nextDeclared] = d;
-            _declared[_nextDeclared] = map;
-            _nextDeclared = (_nextDeclared + 1) % Capacity;
+            for (int i = Ways - 1; i > 0; i--)
+            {
+                _declarations[start + i] = _declarations[start + i - 1];
+                _declHashes[start + i] = _declHashes[start + i - 1];
+                _declared[start + i] = _declared[start + i - 1];
+            }
+            _declarations[start] = d;
+            _declHashes[start] = hash;
+            _declared[start] = map;
         }
     }
 

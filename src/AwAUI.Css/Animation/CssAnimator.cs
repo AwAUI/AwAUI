@@ -544,16 +544,14 @@ public sealed class CssAnimator
         return v;
     }
 
+    readonly List<(double Offset, int Group, CssEasingFunction? Easing)> _customFrames = new();
+
     CustomPropertyValue? SampleCustom(RunningAnimation a, IReadOnlyList<KeyframeGroup> groups, string name, CustomPropertyValue? underlying, in Sample s)
     {
         _engine.Registry.TryGet(name, out var reg);
-        CustomPropertyValue? Value(int g)
-        {
-            if (g < 0 || a.FrameStyles?[g] is not { } style) return underlying;
-            return style.CustomProperties.TryGetValue(name, out var v) ? v : null;
-        }
         // 与长属性相同的区间选择（帧的值可能为 null：guaranteed-invalid）
-        var offsets = new List<(double Offset, int Group, CssEasingFunction? Easing)>();
+        var offsets = _customFrames;
+        offsets.Clear();
         for (int i = 0; i < groups.Count; i++)
             if (groups[i].Declares(name)) offsets.Add((groups[i].Offset, i, groups[i].Easing));
         if (offsets.Count == 0) return null;
@@ -564,14 +562,20 @@ public sealed class CssAnimator
         while (k < offsets.Count - 2 && q >= offsets[k + 1].Offset) k++;
         var start = offsets[k];
         var end = offsets[k + 1];
-        var sv = Value(start.Group);
-        var ev = Value(end.Group);
+        var sv = CustomFrameValue(a, start.Group, name, underlying);
+        var ev = CustomFrameValue(a, end.Group, name, underlying);
         double span = end.Offset - start.Offset;
         double local = span <= 0 ? 1 : (q - start.Offset) / span;
         double eased = (start.Easing ?? a.Easing).Evaluate(local, s.BeforeFlag);
         if (sv is null || ev is null) return eased < 0.5 ? sv : ev;
         CustomPropertyInterpolation.TryInterpolate(reg, sv, ev, eased, out var r);
         return r;
+    }
+
+    static CustomPropertyValue? CustomFrameValue(RunningAnimation a, int g, string name, CustomPropertyValue? underlying)
+    {
+        if (g < 0 || a.FrameStyles?[g] is not { } style) return underlying;
+        return style.CustomProperties.TryGetValue(name, out var v) ? v : null;
     }
 
     // ================================================================ 过渡

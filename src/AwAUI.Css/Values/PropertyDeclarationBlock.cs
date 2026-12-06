@@ -84,7 +84,31 @@ public sealed class PropertyDeclarationBlock
         Normal = normal;
         Important = important;
         Rejected = rejected;
+        NormalHasLogicalInline = ContainsLogicalInline(normal);
+        ImportantHasLogicalInline = ContainsLogicalInline(important);
     }
+
+    static bool ContainsLogicalInline(ParsedDeclaration[] decls)
+    {
+        for (int i = 0; i < decls.Length; i++)
+        {
+            ref readonly var d = ref decls[i];
+            if (!d.IsCustom && IsLogicalInlineProperty(d.Id)) return true;
+        }
+        return false;
+    }
+
+    internal static bool IsLogicalInlineProperty(CssPropertyId id) => id is
+        CssPropertyId.MarginInlineStart or CssPropertyId.MarginInlineEnd or
+        CssPropertyId.PaddingInlineStart or CssPropertyId.PaddingInlineEnd or
+        CssPropertyId.InsetInlineStart or CssPropertyId.InsetInlineEnd or
+        CssPropertyId.BorderInlineStartWidth or CssPropertyId.BorderInlineEndWidth or
+        CssPropertyId.BorderInlineStartStyle or CssPropertyId.BorderInlineEndStyle or
+        CssPropertyId.BorderInlineStartColor or CssPropertyId.BorderInlineEndColor or
+        CssPropertyId.ScrollMarginInlineStart or CssPropertyId.ScrollMarginInlineEnd or
+        CssPropertyId.ScrollPaddingInlineStart or CssPropertyId.ScrollPaddingInlineEnd or
+        CssPropertyId.BorderStartStartRadius or CssPropertyId.BorderStartEndRadius or
+        CssPropertyId.BorderEndStartRadius or CssPropertyId.BorderEndEndRadius;
 
     /// <summary>普通声明（源顺序）。</summary>
     public IReadOnlyList<ParsedDeclaration> NormalDeclarations => Normal;
@@ -100,6 +124,10 @@ public sealed class PropertyDeclarationBlock
     internal ParsedDeclaration[] Important { get; }
 
     internal RejectedDeclaration[] Rejected { get; }
+
+    internal bool NormalHasLogicalInline { get; }
+
+    internal bool ImportantHasLogicalInline { get; }
 
     public bool IsEmpty => Normal.Length == 0 && Important.Length == 0;
 

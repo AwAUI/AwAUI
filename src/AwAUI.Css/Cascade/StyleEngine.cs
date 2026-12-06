@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AwAUI.Css.Animation;
 using AwAUI.Css.Media;
 using AwAUI.Css.Selectors;
@@ -311,6 +313,10 @@ public sealed partial class StyleEngine
             CompileRules(sheet.Sheet.Rules, sheet, root, null, null, null, starting: false, registry, has, ref order);
         }
         foreach (var root in _layerRoots) root.AssignRanks();
+        _index.Freeze();
+        _startingIndex.Freeze();
+        _scopedIndex.Freeze();
+        _startingScopedIndex.Freeze();
         _counterStyles = _counterStyleRules is null ? CssCounterStyleRegistry.Predefined : CssCounterStyleRegistry.WithRules(_counterStyleRules);
         registry.Seal();
         _registry = registry;
@@ -438,7 +444,10 @@ public sealed partial class StyleEngine
         public static readonly BlockComparer Descending = new();
         public static readonly Comparison<Block> DescendingComparison = Descending.Compare;
 
-        public int Compare(Block a, Block b)
+        public int Compare(Block a, Block b) => CompareDesc(in a, in b);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int CompareDesc(in Block a, in Block b)
         {
             if (a.Level != b.Level) return b.Level.CompareTo(a.Level);
             if (a.LayerKey != b.LayerKey) return b.LayerKey.CompareTo(a.LayerKey);
@@ -448,6 +457,21 @@ public sealed partial class StyleEngine
             if (a.Proximity != b.Proximity) return a.Proximity.CompareTo(b.Proximity);
             return b.Order.CompareTo(a.Order);
         }
+    }
+
+    readonly struct MediaFilter : IEntryFilter<CompiledRule>
+    {
+        readonly int _generation;
+        readonly MediaEnvironment _media;
+
+        public MediaFilter(int generation, MediaEnvironment media)
+        {
+            _generation = generation;
+            _media = media;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Accept(CompiledRule rule) => rule.Media is null || rule.Media.Evaluate(_generation, _media);
     }
 
     enum SlotState : byte { Free, Decided, RevertingOrigin, RevertingLayer }
@@ -539,10 +563,10 @@ public sealed partial class StyleEngine
             // 伪元素（当前样式属于原始元素）、起始样式（过渡起点，单独的实例）与 DevTools 记录不参与
             _previous = pseudoElement == PseudoElementKind.None && !startingStyle && record is null ? element.CurrentStyle : null;
             // 匹配结果缓存（见 StyleEngine.MatchedCache）：普通解析才查（含根元素与 dir 提示，跳过过渡/动画中间帧）
-            byte dirHint = 0;
+            sbyte dirHint = -1;
             int slot = pseudoElement == PseudoElementKind.None && !startingStyle && record is null && early is null
                 ? MatchedCacheSlot(element, parent, isRoot, out dirHint) : -1;
-            if (slot >= 0 && MatchedCacheLookup(slot, parent, isRoot, dirHint) is { } cached)
+            if (slot >= 0 && MatchedCacheLookup(slot, parent, isRoot, (byte)dirHint) is { } cached)
             {
                 if (isRoot) SetRootFont(cached.FontFamily, cached.FontWeight, cached.FontStyle);
                 return MatchedCacheReuse(cached, parent, levels);
@@ -550,8 +574,8 @@ public sealed partial class StyleEngine
             RunCascade(record, parent, element, pseudoElement);
             if (levels is not null) ReportLevels(levels);
             _early = early;
-            var result = Compute(element, pseudoElement, parent, isRoot, record);
-            if (slot >= 0) MatchedCacheStore(slot, parent, isRoot, dirHint, result);
+            var result = Compute(element, pseudoElement, parent, isRoot, record, dirHint);
+            if (slot >= 0) MatchedCacheStore(slot, parent, isRoot, (byte)dirHint, result);
             return result;
         }
         finally
@@ -565,12 +589,14 @@ public sealed partial class StyleEngine
     }
 
     bool _evaluatedHas;
+    bool _blocksHaveLogicalInline;
 
     void CollectBlocks(StyleElement element, ComputedStyle? parentStyle, PseudoElementKind pseudo, StyleMatchRecord? record, bool startingStyle)
     {
         _entries.Clear();
         _blocks.Clear();
-        _containerResults.Clear();
+        _blocksHaveLogicalInline = false;
+        if (_containerResults.Count > 0) _containerResults.Clear();
         _usedContainer = false;
         if (_batchDepth == 0)
         {
@@ -586,36 +612,38 @@ public sealed partial class StyleEngine
             if (_batchDepth > 0) bloom.SyncToParentOf(element);
             else bloom.BuildFromAncestors(element);
         }
-        _index.CollectMatches(element, _entries, pseudo, _hasCache, bloom, out _evaluatedHas);
+        var mediaFilter = new MediaFilter(_mediaGeneration, Environment.Media);
+        _index.CollectMatches(element, _entries, pseudo, _hasCache, bloom, ref mediaFilter, out _evaluatedHas);
         if (startingStyle && _startingIndex.Count > 0)
         {
             int before = _entries.Count;
-            _startingIndex.CollectMatches(element, _entries, pseudo, _hasCache, bloom, out bool h2);
+            _startingIndex.CollectMatches(element, _entries, pseudo, _hasCache, bloom, ref mediaFilter, out bool h2);
             _evaluatedHas |= h2;
             // 两个索引的出现顺序是同一个全局计数：合并后按出现顺序排序（同一规则的项保持相邻）
             if (_entries.Count > before) _entries.Sort(static (a, b) => a.Value.Order != b.Value.Order ? a.Value.Order.CompareTo(b.Value.Order) : a.Order.CompareTo(b.Order));
         }
         CompiledRule? last = null;
         int lastFirstBlock = -1;
-        foreach (var e in _entries)
+        var entries = CollectionsMarshal.AsSpan(_entries);
+        for (int ei = 0; ei < entries.Length; ei++)
         {
+            var e = entries[ei];
             var rule = e.Value;
-            if (rule.Media is { } gate && !gate.Evaluate(_mediaGeneration, Environment.Media)) continue;
             if (rule.Container is { } cg && !EvaluateContainer(cg, element, pseudo, parentStyle)) continue;
             if (ReferenceEquals(rule, last))
             {
                 // 同一规则的多个选择器都命中：取特异性最高的那个（同一规则的项在索引中相邻）
                 MatchedRule? better = null;
-                for (int i = lastFirstBlock; i < _blocks.Count; i++)
+                var blocksSpan = CollectionsMarshal.AsSpan(_blocks);
+                for (int i = lastFirstBlock; i < blocksSpan.Length; i++)
                 {
-                    var b = _blocks[i];
+                    ref var b = ref blocksSpan[i];
                     if (e.Specificity > b.Specificity)
                     {
                         b.Specificity = e.Specificity;
                         b.Selector = e.Selector;
                         // 匹配记录也要反映实际参与级联的选择器与特异性
                         if (b.Record is not null) b.Record = better ??= CreateRecord(rule, e.Specificity, e.Selector);
-                        _blocks[i] = b;
                     }
                 }
                 continue;
@@ -635,7 +663,7 @@ public sealed partial class StyleEngine
             {
                 MatchedRule? rec = record is null ? null
                     : new MatchedRule(null, "presentational hints", null, default, CascadeOrigin.Author, isInline: false, null, Array.Empty<MediaQueryList>(), null, -1);
-                AddBlock(block.Normal, Array.Empty<RejectedDeclaration>(), LevelPresentationalHint, 0, default, int.MaxValue, -1, null, null, (byte)CascadeOrigin.Author, null, rec);
+                AddBlock(block.Normal, Array.Empty<RejectedDeclaration>(), LevelPresentationalHint, 0, default, int.MaxValue, -1, null, null, (byte)CascadeOrigin.Author, null, rec, block.NormalHasLogicalInline);
             }
         }
 
@@ -646,14 +674,13 @@ public sealed partial class StyleEngine
             {
                 MatchedRule? rec = record is null ? null
                     : new MatchedRule(null, string.Empty, null, default, CascadeOrigin.Author, isInline: true, null, Array.Empty<MediaQueryList>(), null, int.MaxValue);
-                AddBlock(block.Normal, block.Rejected, LevelInline, 0, default, int.MaxValue, int.MaxValue, null, null, 1, null, rec);
+                AddBlock(block.Normal, block.Rejected, LevelInline, 0, default, int.MaxValue, int.MaxValue, null, null, 1, null, rec, block.NormalHasLogicalInline);
                 if (block.Important.Length > 0)
-                    AddBlock(block.Important, Array.Empty<RejectedDeclaration>(), LevelInlineImportant, 0, default, int.MaxValue, int.MaxValue, null, null, 1, null, rec);
+                    AddBlock(block.Important, Array.Empty<RejectedDeclaration>(), LevelInlineImportant, 0, default, int.MaxValue, int.MaxValue, null, null, 1, null, rec, block.ImportantHasLogicalInline);
             }
         }
 
-        // 用缓存的委托排序：List.Sort(IComparer) 每次调用都会把 comparer.Compare 包装成新的委托
-        if (_blocks.Count > 1) _blocks.Sort(BlockComparer.DescendingComparison);
+        SortBlocksDescending();
 
         if (record is not null)
         {
@@ -664,6 +691,31 @@ public sealed partial class StyleEngine
                 if (b.Record is not null && _recordedRules.Add(b.Record)) record.Rules.Add(b.Record);
             }
         }
+    }
+
+    void SortBlocksDescending()
+    {
+        int n = _blocks.Count;
+        if (n <= 1) return;
+        if (n <= 16)
+        {
+            var span = CollectionsMarshal.AsSpan(_blocks);
+            for (int i = 1; i < n; i++)
+            {
+                if (BlockComparer.CompareDesc(in span[i - 1], in span[i]) <= 0) continue;
+                var cur = span[i];
+                int j = i - 1;
+                while (j >= 0 && BlockComparer.CompareDesc(in span[j], in cur) > 0)
+                {
+                    span[j + 1] = span[j];
+                    j--;
+                }
+                span[j + 1] = cur;
+            }
+            return;
+        }
+        // 用缓存的委托排序：List.Sort(IComparer) 每次调用都会把 comparer.Compare 包装成新的委托
+        _blocks.Sort(BlockComparer.DescendingComparison);
     }
 
     void AddRuleBlocks(CompiledRule rule, Specificity specificity, ComplexSelector selector, bool recording, int proximity)
@@ -681,9 +733,9 @@ public sealed partial class StyleEngine
         MatchedRule? rec = recording ? CreateRecord(rule, specificity, selector) : null;
         // 普通层：层按后序编号（未分层的根最大）；!important 层逆序（未分层最小）
         if (block.Normal.Length > 0 || (recording && block.Rejected.Length > 0))
-            AddBlock(block.Normal, block.Rejected, normalLevel, layer.Rank, specificity, proximity, rule.Order, rule, layer, originRank, selector, rec);
+            AddBlock(block.Normal, block.Rejected, normalLevel, layer.Rank, specificity, proximity, rule.Order, rule, layer, originRank, selector, rec, block.NormalHasLogicalInline);
         if (block.Important.Length > 0)
-            AddBlock(block.Important, Array.Empty<RejectedDeclaration>(), importantLevel, -layer.Rank, specificity, proximity, rule.Order, rule, layer, originRank, selector, rec);
+            AddBlock(block.Important, Array.Empty<RejectedDeclaration>(), importantLevel, -layer.Rank, specificity, proximity, rule.Order, rule, layer, originRank, selector, rec, block.ImportantHasLogicalInline);
     }
 
     /// <summary>为一次解析中命中的规则创建 DevTools 记录（只在记录模式下调用）。</summary>
@@ -702,8 +754,9 @@ public sealed partial class StyleEngine
     }
 
     void AddBlock(ParsedDeclaration[] decls, RejectedDeclaration[] rejected, int level, int layerKey, Specificity specificity, int proximity, int order,
-        CompiledRule? rule, LayerNode? layer, byte originRank, ComplexSelector? selector, MatchedRule? rec)
+        CompiledRule? rule, LayerNode? layer, byte originRank, ComplexSelector? selector, MatchedRule? rec, bool hasLogicalInline = false)
     {
+        if (hasLogicalInline) _blocksHaveLogicalInline = true;
         _blocks.Add(new Block
         {
             Declarations = decls,
@@ -729,11 +782,13 @@ public sealed partial class StyleEngine
     /// </summary>
     void RunCascade(StyleMatchRecord? record, ComputedStyle parent, StyleElement element, PseudoElementKind pseudo)
     {
-        _translateLogical = HasLogicalInlineDeclaration();
+        _translateLogical = _blocksHaveLogicalInline;
         _cascadeDirection = _translateLogical ? ResolveDirection(parent, element, pseudo) : CssDirection.Ltr;
 
-        foreach (var b in _blocks)
+        var blocks = CollectionsMarshal.AsSpan(_blocks);
+        for (int bi = 0; bi < blocks.Length; bi++)
         {
+            ref readonly var b = ref blocks[bi];
             var decls = b.Declarations;
             // 同一块内后出现的声明优先
             for (int i = decls.Length - 1; i >= 0; i--)
@@ -782,15 +837,6 @@ public sealed partial class StyleEngine
     CssDirection _cascadeDirection;
 
     /// <summary>是否存在行内起止方向的逻辑属性声明；没有时走单次级联（无需先求方向）。</summary>
-    bool HasLogicalInlineDeclaration()
-    {
-        foreach (var b in _blocks)
-            foreach (var d in b.Declarations)
-                if (!d.IsCustom && LogicalTarget(d.Id, CssDirection.Ltr) != d.Id)
-                    return true;
-        return false;
-    }
-
     /// <summary>
     /// 逻辑行内属性 → 物理长属性：<c>start</c> 在 LTR / RTL 下分别是左 / 右，<c>end</c> 相反。
     /// 不在这几族中的属性原样返回。
@@ -920,11 +966,12 @@ public sealed partial class StyleEngine
     void ResetSlots()
     {
         _early = null;
-        foreach (int id in _touched) _slots[id] = default;
+        var touched = CollectionsMarshal.AsSpan(_touched);
+        for (int i = 0; i < touched.Length; i++) _slots[touched[i]] = default;
         _touched.Clear();
-        _customSlots.Clear();
+        if (_customSlots.Count > 0) _customSlots.Clear();
         _pendingKey = null;
-        _pendingValues.Clear();
+        if (_pendingValues.Count > 0) _pendingValues.Clear();
     }
 
     // ================= 计算值 =================
@@ -932,7 +979,7 @@ public sealed partial class StyleEngine
     // 记录诊断的回调放在单独的方法里：lambda 捕获参数 record 时，C# 会在方法入口就分配闭包对象，
     // 即使 record 为 null（绝大多数调用）也一样
     CustomPropertyMap BuildCustomMap(StyleMatchRecord? record)
-        => record is null ? _vars.BuildMap() : _vars.BuildMap(InvalidVariableReporter(record));
+        => record is null ? _vars.BuildMap(null, _previous?.CustomProperties) : _vars.BuildMap(InvalidVariableReporter(record), _previous?.CustomProperties);
 
     static Action<string> InvalidVariableReporter(StyleMatchRecord record) => name =>
     {
@@ -944,7 +991,7 @@ public sealed partial class StyleEngine
         }
     };
 
-    ComputedStyle Compute(StyleElement element, PseudoElementKind pseudo, ComputedStyle parent, bool isRoot, StyleMatchRecord? record)
+    ComputedStyle Compute(StyleElement element, PseudoElementKind pseudo, ComputedStyle parent, bool isRoot, StyleMatchRecord? record, sbyte dirHint)
     {
         var c = _computer;
         c.Begin(isRoot ? null : parent, isRoot);
@@ -1013,13 +1060,11 @@ public sealed partial class StyleEngine
 
         // HTML 的 dir 属性是 direction 的表现提示（特异性 0）：作者或 UA 声明了 direction 时以声明为准，
         // 否则按元素自身的 dir 取值；没有 dir 时继续继承父元素。
-        if (_slots[(int)CssPropertyId.Direction].State != SlotState.Decided
-            && element.GetAttribute("dir") is { } dirAttribute)
+        if (_slots[(int)CssPropertyId.Direction].State != SlotState.Decided)
         {
-            if (string.Equals(dirAttribute, "rtl", StringComparison.OrdinalIgnoreCase))
-                b.MutableText().Direction = CssDirection.Rtl;
-            else if (string.Equals(dirAttribute, "ltr", StringComparison.OrdinalIgnoreCase))
-                b.MutableText().Direction = CssDirection.Ltr;
+            byte dh = dirHint >= 0 ? (byte)dirHint : DirHintOf(element);
+            if (dh == 2) b.MutableText().Direction = CssDirection.Rtl;
+            else if (dh == 1) b.MutableText().Direction = CssDirection.Ltr;
         }
 
         FixUp(b, parent, isRoot, _explicitBorderWidths);
@@ -1281,7 +1326,7 @@ public sealed partial class StyleEngine
         public readonly bool Valid;
     }
 
-    const int MaxSubstitutionEntries = 8192;
+    const int MaxSubstitutionEntries = 16384;
     readonly Dictionary<SubstitutionKey, SubstitutionResult> _substitutions = new();
     int _substitutionGeneration = -1;
 
@@ -1367,16 +1412,19 @@ public sealed partial class StyleEngine
     internal static void FixUpBorderWidths(StyleBuilder b, int explicitMask)
     {
         var border = b.Border;
-        Side(border.BorderTopStyle, border.BorderTopWidth, 1, (g, v) => g.BorderTopWidth = v);
-        Side(border.BorderRightStyle, border.BorderRightWidth, 2, (g, v) => g.BorderRightWidth = v);
-        Side(border.BorderBottomStyle, border.BorderBottomWidth, 4, (g, v) => g.BorderBottomWidth = v);
-        Side(border.BorderLeftStyle, border.BorderLeftWidth, 8, (g, v) => g.BorderLeftWidth = v);
+        if (explicitMask == 0 && ComputedStyle.Initial is { } init && ReferenceEquals(border, init.BorderGroup)) return;
 
-        void Side(CssLineStyle style, float width, int bit, Action<BorderStyleGroup, float> set)
-        {
-            float target = NoBorder(style) ? 0 : (explicitMask & bit) != 0 ? width : MediumBorderWidth;
-            if (target != width) set(b.MutableBorder(), target);
-        }
+        float target = NoBorder(border.BorderTopStyle) ? 0 : (explicitMask & 1) != 0 ? border.BorderTopWidth : MediumBorderWidth;
+        if (target != border.BorderTopWidth) { border = b.MutableBorder(); border.BorderTopWidth = target; }
+
+        target = NoBorder(border.BorderRightStyle) ? 0 : (explicitMask & 2) != 0 ? border.BorderRightWidth : MediumBorderWidth;
+        if (target != border.BorderRightWidth) { border = b.MutableBorder(); border.BorderRightWidth = target; }
+
+        target = NoBorder(border.BorderBottomStyle) ? 0 : (explicitMask & 4) != 0 ? border.BorderBottomWidth : MediumBorderWidth;
+        if (target != border.BorderBottomWidth) { border = b.MutableBorder(); border.BorderBottomWidth = target; }
+
+        target = NoBorder(border.BorderLeftStyle) ? 0 : (explicitMask & 8) != 0 ? border.BorderLeftWidth : MediumBorderWidth;
+        if (target != border.BorderLeftWidth) { border = b.MutableBorder(); border.BorderLeftWidth = target; }
     }
 
     const float MediumBorderWidth = 3;

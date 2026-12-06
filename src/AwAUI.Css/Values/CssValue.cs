@@ -541,9 +541,45 @@ internal readonly struct SpecifiedShadow
 
 internal sealed class ShadowListValue : CssValue
 {
+    static readonly CssEnvironment s_defaultEnv = new();
+
     public static readonly ShadowListValue None = new(Array.Empty<SpecifiedShadow>());
 
-    public ShadowListValue(SpecifiedShadow[] shadows) => Shadows = shadows;
+    public ShadowListValue(SpecifiedShadow[] shadows)
+    {
+        Shadows = shadows;
+        if (shadows.Length == 0)
+        {
+            Computed = ShadowList.None;
+            return;
+        }
+        for (int i = 0; i < shadows.Length; i++)
+        {
+            ref readonly var s = ref shadows[i];
+            if (s.X.IsContextDependent || s.Y.IsContextDependent
+                || (s.Blur is not null && s.Blur.IsContextDependent)
+                || (s.Spread is not null && s.Spread.IsContextDependent)
+                || s.Color.DependsOnColorScheme)
+                return;
+        }
+        var ctx = new LengthContext(16, 16, s_defaultEnv);
+        var result = new Shadow[shadows.Length];
+        for (int i = 0; i < shadows.Length; i++)
+        {
+            ref readonly var s = ref shadows[i];
+            result[i] = new Shadow(
+                CalcMath.Finite(s.X.Compute(ctx).Px),
+                CalcMath.Finite(s.Y.Compute(ctx).Px),
+                s.Blur is null ? 0 : Math.Max(0, CalcMath.Finite(s.Blur.Compute(ctx).Px)),
+                s.Spread is null ? 0 : CalcMath.Finite(s.Spread.Compute(ctx).Px),
+                s.Color,
+                s.Inset);
+        }
+        Computed = new ShadowList(result);
+    }
 
     public SpecifiedShadow[] Shadows { get; }
+
+    /// <summary>不依赖字体/视口/颜色方案时预先算好的阴影列表，避免每个元素重算与分配。</summary>
+    public ShadowList? Computed { get; }
 }

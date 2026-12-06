@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace AwAUI.Css.Selectors;
 
@@ -194,6 +195,8 @@ public sealed class AncestorBloomFilter
     readonly byte[] _counts = new byte[SlotCount];
     readonly ulong[] _bits = new ulong[WordCount];
     readonly List<StyleElement> _stack = new();
+    readonly List<int> _hashOffsets = new();
+    readonly List<uint> _pushedHashes = new();
     readonly List<StyleElement> _pending = new();
     bool _dirty;
     bool _hasSaturated;
@@ -217,14 +220,29 @@ public sealed class AncestorBloomFilter
     /// <summary>清空祖先栈与过滤器计数（不持有任何元素引用）。</summary>
     public void Reset()
     {
-        _stack.Clear();
+        int count = _stack.Count;
         if (_dirty)
         {
+            // 非批处理/浅层树快速归零：直接按已保存的哈希槽位逆向递减，完全免去二次字符串哈希与 1152 字节清零
+            if (!_hasSaturated && _pushedHashes.Count > 0 && _pushedHashes.Count <= 96)
+            {
+                var hashes = CollectionsMarshal.AsSpan(_pushedHashes);
+                for (int i = hashes.Length - 1; i >= 0; i--)
+                    RemoveHash(hashes[i]);
+                _pushedHashes.Clear();
+                _hashOffsets.Clear();
+                _stack.Clear();
+                _dirty = false;
+                return;
+            }
             Array.Clear(_counts, 0, SlotCount);
             Array.Clear(_bits, 0, WordCount);
             _dirty = false;
             _hasSaturated = false;
         }
+        if (count > 0) _stack.Clear();
+        if (_hashOffsets.Count > 0) _hashOffsets.Clear();
+        if (_pushedHashes.Count > 0) _pushedHashes.Clear();
     }
 
     /// <summary>将一个祖先元素压入过滤器（加入其 Tag、Id 与所有 Class）。</summary>
@@ -232,17 +250,22 @@ public sealed class AncestorBloomFilter
     {
         if (element is null) throw new ArgumentNullException(nameof(element));
         _stack.Add(element);
+        _hashOffsets.Add(_pushedHashes.Count);
         AddElement(element);
     }
 
-    /// <summary>弹出栈顶祖先元素并从过滤器中移除其计数。</summary>
+    /// <summary>弹出栈顶祖先元素并从过滤器中移除其计数（直接回放已保存哈希，不再重算字符串哈希）。</summary>
     public void Pop()
     {
         int last = _stack.Count - 1;
         if (last < 0) return;
-        var element = _stack[last];
         _stack.RemoveAt(last);
-        RemoveElement(element);
+        int start = _hashOffsets[last];
+        _hashOffsets.RemoveAt(last);
+        var hashes = CollectionsMarshal.AsSpan(_pushedHashes);
+        for (int i = hashes.Length - 1; i >= start; i--)
+            RemoveHash(hashes[i]);
+        _pushedHashes.RemoveRange(start, hashes.Length - start);
         if (last == 0 && _hasSaturated) ClearBuffers();
     }
 
@@ -252,7 +275,10 @@ public sealed class AncestorBloomFilter
         if (element is null) throw new ArgumentNullException(nameof(element));
         int last = _stack.Count - 1;
         if (last >= 0 && ReferenceEquals(_stack[last], element))
-            _stack.RemoveAt(last);
+        {
+            Pop();
+            return;
+        }
         RemoveElement(element);
         if (_stack.Count == 0 && _hasSaturated) ClearBuffers();
     }
@@ -463,9 +489,22 @@ public sealed class AncestorBloomFilter
         if (element.Tag is { Length: > 0 } tag) AddHash(HashTag(tag));
         if (element.Id is { Length: > 0 } id) AddHash(HashId(id));
         var classes = element.Classes;
-        for (int i = 0; i < classes.Count; i++)
+        if (classes is List<string> clsList)
         {
-            if (classes[i] is { Length: > 0 } c) AddHash(HashClass(c));
+            var span = CollectionsMarshal.AsSpan(clsList);
+            for (int i = 0; i < span.Length; i++)
+                if (span[i] is { Length: > 0 } c) AddHash(HashClass(c));
+        }
+        else if (classes is string[] clsArr)
+        {
+            for (int i = 0; i < clsArr.Length; i++)
+                if (clsArr[i] is { Length: > 0 } c) AddHash(HashClass(c));
+        }
+        else
+        {
+            int count = classes.Count;
+            for (int i = 0; i < count; i++)
+                if (classes[i] is { Length: > 0 } c) AddHash(HashClass(c));
         }
     }
 
@@ -474,7 +513,8 @@ public sealed class AncestorBloomFilter
         if (element.Tag is { Length: > 0 } tag) RemoveHash(HashTag(tag));
         if (element.Id is { Length: > 0 } id) RemoveHash(HashId(id));
         var classes = element.Classes;
-        for (int i = 0; i < classes.Count; i++)
+        int count = classes.Count;
+        for (int i = 0; i < count; i++)
         {
             if (classes[i] is { Length: > 0 } c) RemoveHash(HashClass(c));
         }
@@ -484,6 +524,7 @@ public sealed class AncestorBloomFilter
     void AddHash(uint hash)
     {
         _dirty = true;
+        _pushedHashes.Add(hash);
         IncrementSlot(hash & SlotMask);
         IncrementSlot((hash >> SlotBits) & SlotMask);
     }
