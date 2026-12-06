@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render;
 using AwAUI.Render.Gpu;
 using AwAUI.Render.Rhi;
@@ -41,6 +42,112 @@ public class VulkanDeviceTests
             Assert.True(Device.Capabilities.MaxTextureSize >= 2048);
             Assert.True(Device.Capabilities.SupportsFusedFilterLayer);
             Assert.True(Device.Capabilities.SupportsSpecializedPipelines);
+            Assert.True(Device.Capabilities.SupportsPerspectiveQuad);
+
+            var interop = Device.GetInteropInfo();
+            Assert.NotNull(interop);
+            Assert.NotEqual(0, interop!.NativeDeviceHandle);
+            Assert.Contains(ExternalGpuSyncKind.ImplicitSameQueue, interop.SupportedSyncKinds);
+        }
+    }
+
+    [VulkanFact]
+    public void Quad_image_unpremultiplied_and_perspective_quad_render_accurately()
+    {
+        lock (VulkanTestSupport.Lock)
+        {
+            // 1. 验证 QuadPaint.Image | QuadPaint.Unpremultiplied：直通 alpha (255, 0, 0, 128) 转预乘 (128, 0, 0, 128)
+            using var srcTex = Device.CreateTexture(new GpuTextureDesc(2, 2, GpuTextureFormat.Rgba8Unorm,
+                GpuTextureUsage.Sampled | GpuTextureUsage.RenderTarget));
+            using var dstTex = Device.CreateTexture(new GpuTextureDesc(8, 8, GpuTextureFormat.Rgba8Unorm,
+                GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled));
+            using var dummy = Device.CreateTexture(new GpuTextureDesc(1, 1, GpuTextureFormat.Rgba8Unorm,
+                GpuTextureUsage.Sampled));
+
+            byte[] straightRedHalfAlpha =
+            {
+                255, 0, 0, 128, 255, 0, 0, 128,
+                255, 0, 0, 128, 255, 0, 0, 128,
+            };
+
+            var imgInst = new GpuQuadInstance
+            {
+                Bounds = new(0, 0, 4, 4),
+                Shape = new(0, 0, 4, 4),
+                Paint0 = new(0.5f, 0, 0, 0),
+                Paint1 = new(0, 0.5f, 0, 1f),
+                Extra = new(0, 0, 1, 1),
+                Kinds = new QuadKinds { Shape = QuadShape.Rect, Paint = QuadPaint.Image | QuadPaint.Unpremultiplied },
+            };
+            var uniforms = new GpuQuadUniforms { Target = new(0, 0, 2f / 8, 2f / 8) };
+
+            using (var commands = Device.BeginCommands())
+            {
+                commands.UploadTexture(srcTex, new PixelRect(0, 0, 2, 2), straightRedHalfAlpha, 8);
+                var range = commands.Upload(MemoryMarshal.AsBytes(new[] { imgInst }.AsSpan()));
+                var pass = commands.BeginRenderPass(new GpuRenderPassDesc(dstTex, GpuLoadAction.Clear, new Color(0, 0, 0, 0)));
+                pass.SetPipeline(GpuPipelineKind.Quad, GpuBlendState.Replace);
+                pass.SetBuffer(GpuQuadUniforms.InstanceSlot, range);
+                pass.SetUniforms(GpuQuadUniforms.Slot, MemoryMarshal.AsBytes(new[] { uniforms }.AsSpan()));
+                pass.SetTexture(GpuQuadUniforms.CoverageTextureSlot, dummy);
+                pass.SetTexture(GpuQuadUniforms.GradientTextureSlot, srcTex);
+                pass.SetTexture(GpuQuadUniforms.ClipTextureSlot, dummy);
+                pass.SetTexture(GpuQuadUniforms.DstTextureSlot, dummy);
+                pass.DrawInstanced(GpuQuadUniforms.VertexCount, 1, 0);
+                pass.End();
+                commands.Submit().Wait();
+            }
+
+            var imgPixels = Read(dstTex, new PixelRect(1, 1, 1, 1));
+            Near(128, imgPixels[0]);
+            Assert.Equal(0, imgPixels[1]);
+            Assert.Equal(0, imgPixels[2]);
+            Near(128, imgPixels[3]);
+
+            // 2. 验证 GpuPipelineKind.PerspectiveQuad（开启 bit1 非预乘转预乘）
+            var perspInst = new GpuPerspectiveQuadInstance
+            {
+                V0 = new(2, 2, 0, 1),
+                V1 = new(6, 2, 2, 1),
+                V2 = new(2, 6, 0, 1),
+                V3 = new(6, 6, 2, 1),
+                VCoord = new(0, 0, 2, 2),
+                TexClamp = new(0, 0, 1, 1),
+                Params = new(1f, 0f, 3f, 0f), // bilinear | unpremultiplied
+            };
+            using (var commands = Device.BeginCommands())
+            {
+                var range = commands.Upload(MemoryMarshal.AsBytes(new[] { perspInst }.AsSpan()));
+                var pass = commands.BeginRenderPass(new GpuRenderPassDesc(dstTex, GpuLoadAction.Clear, new Color(0, 0, 0, 0)));
+                pass.SetPipeline(GpuPipelineKind.PerspectiveQuad, GpuBlendState.Replace);
+                pass.SetBuffer(GpuQuadUniforms.InstanceSlot, range);
+                pass.SetUniforms(GpuQuadUniforms.Slot, MemoryMarshal.AsBytes(new[] { uniforms }.AsSpan()));
+                pass.SetTexture(GpuQuadUniforms.CoverageTextureSlot, srcTex);
+                pass.SetTexture(GpuQuadUniforms.GradientTextureSlot, dummy);
+                pass.SetTexture(GpuQuadUniforms.ClipTextureSlot, dummy);
+                pass.SetTexture(GpuQuadUniforms.DstTextureSlot, dummy);
+                pass.DrawInstanced(GpuQuadUniforms.VertexCount, 1, 0);
+                pass.End();
+                commands.Submit().Wait();
+            }
+
+            var perspCenter = Read(dstTex, new PixelRect(4, 4, 1, 1));
+            Near(128, perspCenter[0]);
+            Assert.Equal(0, perspCenter[1]);
+            Assert.Equal(0, perspCenter[2]);
+            Near(128, perspCenter[3]);
+
+            var perspOutside = Read(dstTex, new PixelRect(0, 0, 1, 1));
+            Assert.Equal(0, perspOutside[3]);
+
+            // 3. 验证非法外部纹理导入在真实设备上抛出 GpuInteropException
+            Assert.Throws<GpuInteropException>(() => Device.ImportExternalTexture(new ExternalGpuTextureDesc
+            {
+                HandleKind = ExternalGpuHandleKind.IOSurface,
+                Handle = (nint)1,
+                Width = 8,
+                Height = 8,
+            }));
         }
     }
 

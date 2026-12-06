@@ -1,6 +1,7 @@
 // Shared Vulkan GLSL 450 functions for AwAUI fixed-function 2D pipelines.
 // Matches AwAUI.Rhi.Metal (MetalShaders.cs) & AwAUI.Render software rasterizer formulas.
 
+#ifndef PERSPECTIVE_QUAD
 struct QuadInstance {
     vec4 bounds;
     vec4 shape;
@@ -14,6 +15,7 @@ struct QuadInstance {
     vec4 extra;
     uvec4 kinds;
 };
+#endif
 
 struct ClipShape {
     vec4 rect;
@@ -22,9 +24,11 @@ struct ClipShape {
     vec4 flags;
 };
 
+#ifndef PERSPECTIVE_QUAD
 layout(std430, set = 0, binding = 0) readonly buffer InstanceBuffer {
     QuadInstance instances[];
 };
+#endif
 
 layout(std430, set = 0, binding = 1) readonly buffer ClipShapeBuffer {
     ClipShape clips[];
@@ -40,7 +44,9 @@ layout(push_constant) uniform QuadUniforms {
     vec4 dst;
 } u;
 
+#ifndef PERSPECTIVE_QUAD
 layout(location = 0) flat in uint inInstance;
+#endif
 layout(location = 0) out vec4 outColor;
 
 // ---------------------------------------------------------------- Coverage
@@ -180,6 +186,7 @@ float blurredRoundRect(vec4 r, vec4 rx, vec4 ry, float sigma, vec2 p) {
     return clamp(sum, 0.0, 1.0);
 }
 
+#ifndef PERSPECTIVE_QUAD
 float shadowShape(QuadInstance q, vec2 p) {
     float sigma = q.extra.x;
     return sigma < 0.3 ? roundRectCoverage(q.shape, q.radiiX, q.radiiY, p)
@@ -268,8 +275,10 @@ vec4 imageColor(QuadInstance q, vec2 p, uint mode) {
         vec4 bottom = c01 + (c11 - c01) * t.x;
         c = top + (bottom - top) * t.y;
     }
+    if ((q.kinds.y & 512u) != 0u) c.rgb *= c.a;
     return c * q.paint1.w;
 }
+#endif
 
 // ---------------------------------------------------------------- Blend Modes (W3C Compositing 1)
 
@@ -366,6 +375,7 @@ vec4 blendModes(vec4 s, vec4 d, uint mode) {
 
 // ---------------------------------------------------------------- Filters & Layers
 
+#ifndef PERSPECTIVE_QUAD
 vec4 filterRead(sampler2D t, ivec2 c, vec4 valid) {
     if (c.x < int(valid.x) || c.y < int(valid.y) || c.x >= int(valid.z) || c.y >= int(valid.w))
         return vec4(0.0);
@@ -567,13 +577,20 @@ vec4 sampleLayer(QuadInstance q, vec2 p, ivec2 ip) {
     if ((mode & 2u) != 0u) src = applyColorMatrix(q, src);
     return src;
 }
+#endif
 
-float applyClips(QuadInstance q, vec2 p, ivec2 ip, float cov) {
-    if (q.clip.z != 0.0) cov *= texelFetch(uClipTex, ip + ivec2(q.clip.xy), 0).r;
-    if (q.clip.w != 0.0) {
-        ClipShape c = clips[uint(q.clip.w) - 1u];
+float applyClipMask(vec4 clip, vec2 p, ivec2 ip, float cov) {
+    if (clip.z != 0.0) cov *= texelFetch(uClipTex, ip + ivec2(clip.xy), 0).r;
+    if (clip.w != 0.0) {
+        ClipShape c = clips[uint(clip.w) - 1u];
         float cc = roundRectCoverage(c.rect, c.radiiX, c.radiiY, p);
         cov *= c.flags.x != 0.0 ? (cc >= 0.5 ? 1.0 : 0.0) : cc;
     }
     return cov;
 }
+
+#ifndef PERSPECTIVE_QUAD
+float applyClips(QuadInstance q, vec2 p, ivec2 ip, float cov) {
+    return applyClipMask(q.clip, p, ip, cov);
+}
+#endif

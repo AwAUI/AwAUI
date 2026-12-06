@@ -7,7 +7,7 @@ SPIRV_VAL="${SPIRV_VAL:-/Users/token/Library/Android/sdk/ndk/29.0.14206865/shade
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-for name in quad.vert quad.frag quad_fast.frag quad_filter.frag; do
+for name in quad.vert quad.frag quad_fast.frag quad_filter.frag perspective_quad.vert perspective_quad.frag; do
   "$GLSLC" --target-env=vulkan1.0 -O -I "$SCRIPT_DIR" "$SCRIPT_DIR/$name" -o "$TMP_DIR/$name.spv"
   "$SPIRV_VAL" --target-env vulkan1.0 "$TMP_DIR/$name.spv"
 done
@@ -21,6 +21,8 @@ entries = [
     ("QuadFragmentSpv", "quad.frag.spv"),
     ("QuadFastFragmentSpv", "quad_fast.frag.spv"),
     ("QuadFilterFragmentSpv", "quad_filter.frag.spv"),
+    ("PerspectiveQuadVertexSpv", "perspective_quad.vert.spv"),
+    ("PerspectiveQuadFragmentSpv", "perspective_quad.frag.spv"),
 ]
 
 lines = [

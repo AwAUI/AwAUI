@@ -1,4 +1,7 @@
 using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
 
 namespace AwAUI.Rhi.Gles.Tests;
@@ -19,6 +22,7 @@ public class GlesShadersTests
 
     [Theory]
     [InlineData(GpuPipelineKind.Quad)]
+    [InlineData(GpuPipelineKind.PerspectiveQuad)]
     public void Every_pipeline_kind_has_versioned_shaders(GpuPipelineKind kind)
     {
         Assert.True(GlesShaders.TryGet(kind, out var vertex, out var fragment));
@@ -78,6 +82,164 @@ public class GlesShadersTests
         Assert.Contains("clipTex", fragment);
         Assert.Contains("layout(std140) uniform QuadUniforms", fragment);
         Assert.Contains("switch (mode)", fragment);
+        // QuadPaint.Unpremultiplied (512u)
+        Assert.Contains("512u", fragment);
+        Assert.Contains("c.rgb *= c.a;", fragment);
+    }
+
+    [Fact]
+    public void Perspective_quad_shaders_and_layout_match_rhi_contract()
+    {
+        Assert.Contains(GpuPipelineKind.PerspectiveQuad, GlesShaders.PipelineKinds);
+        Assert.True(GlesShaders.TryGet(GpuPipelineKind.PerspectiveQuad, out var vertex, out var fragment));
+
+        Assert.Equal(128, Unsafe.SizeOf<GpuPerspectiveQuadInstance>());
+        Assert.Equal(GpuPerspectiveQuadInstance.SizeInBytes, GlesShaders.PerspectiveInstanceStride);
+        Assert.Equal(8, GlesShaders.PerspectiveInstanceAttributeCount);
+        Assert.Equal(8 * 16, GlesShaders.PerspectiveInstanceStride);
+
+        Assert.Equal(0, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(nameof(GpuPerspectiveQuadInstance.V0)));
+        Assert.Equal(16, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(nameof(GpuPerspectiveQuadInstance.V1)));
+        Assert.Equal(32, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(nameof(GpuPerspectiveQuadInstance.V2)));
+        Assert.Equal(48, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(nameof(GpuPerspectiveQuadInstance.V3)));
+        Assert.Equal(64, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(nameof(GpuPerspectiveQuadInstance.VCoord)));
+        Assert.Equal(80, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(nameof(GpuPerspectiveQuadInstance.TexClamp)));
+        Assert.Equal(96, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(nameof(GpuPerspectiveQuadInstance.Clip)));
+        Assert.Equal(112, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(nameof(GpuPerspectiveQuadInstance.Params)));
+
+        Assert.Equal(8, Count(vertex, "layout(location ="));
+        Assert.Contains("gl_VertexID", vertex);
+        Assert.Contains("layout(std140) uniform QuadUniforms", vertex);
+        Assert.Contains("out vec2 vUv;", vertex);
+        Assert.Contains("out vec2 vEdge;", vertex);
+
+        Assert.Contains("in vec2 vUv;", fragment);
+        Assert.Contains("in vec2 vEdge;", fragment);
+        Assert.Contains("fwidth(", fragment);
+        Assert.Contains("texelFetch", fragment);
+        Assert.Contains("roundRectCoverage", fragment);
+        Assert.Contains("blendModes", fragment);
+        Assert.Contains("src.rgb *= src.a;", fragment);
+
+        foreach (var source in new[] { vertex, fragment })
+        {
+            Assert.DoesNotContain("texture2d<", source);
+            Assert.DoesNotContain("[[position]]", source);
+            Assert.DoesNotContain("[[stage_in]]", source);
+            Assert.DoesNotContain("float4", source);
+            Assert.DoesNotContain("#include", source);
+        }
+    }
+
+    [Fact]
+    public void Gles_interop_info_and_external_texture_validation_enforce_contract()
+    {
+        var info = GlesDevice.BuildInteropInfo((IntPtr)0x5678, supportsDmaBufImport: true, supportsHardwareBufferImport: true);
+        Assert.Equal((nint)0x5678, info.NativeDeviceHandle);
+        Assert.Contains(ExternalGpuHandleKind.DmaBufFd, info.SupportedHandleKinds);
+        Assert.Contains(ExternalGpuHandleKind.HardwareBuffer, info.SupportedHandleKinds);
+        Assert.Contains(ExternalGpuSyncKind.ImplicitSameQueue, info.SupportedSyncKinds);
+
+        GlesDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.DmaBufFd,
+            Handle = 7,
+            Width = 64,
+            Height = 64,
+            Format = ExternalGpuPixelFormat.Rgba8Unorm,
+            RowPitch = 256,
+        }, maxTextureSize: 4096);
+
+        GlesDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.HardwareBuffer,
+            Handle = (nint)0x2000,
+            Width = 32,
+            Height = 32,
+            Format = ExternalGpuPixelFormat.Rgba16Float,
+        }, maxTextureSize: 4096);
+
+        Assert.Throws<GpuInteropException>(() => GlesDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.None,
+            Handle = 7,
+            Width = 16,
+            Height = 16,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => GlesDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.DmaBufFd,
+            Handle = 0,
+            Width = 16,
+            Height = 16,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => GlesDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.DmaBufFd,
+            Handle = -3,
+            Width = 16,
+            Height = 16,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => GlesDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.HardwareBuffer,
+            Handle = 0,
+            Width = 16,
+            Height = 16,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => GlesDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.DxgiNtHandle,
+            Handle = (nint)1,
+            Width = 16,
+            Height = 16,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => GlesDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.IOSurface,
+            Handle = (nint)1,
+            Width = 16,
+            Height = 16,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => GlesDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.DmaBufFd,
+            Handle = 7,
+            Width = 0,
+            Height = 16,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => GlesDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.DmaBufFd,
+            Handle = 7,
+            Width = 4097,
+            Height = 16,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => GlesDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.DmaBufFd,
+            Handle = 7,
+            Width = 16,
+            Height = 16,
+            MemoryOffset = -1,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => GlesDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.DmaBufFd,
+            Handle = 7,
+            Width = 16,
+            Height = 16,
+            RowPitch = -8,
+        }, 4096));
     }
 
     [Fact]

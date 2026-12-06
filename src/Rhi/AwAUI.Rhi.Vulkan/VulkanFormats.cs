@@ -1,5 +1,6 @@
 using System;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.Vulkan.Interop;
 
@@ -13,7 +14,16 @@ internal static class VulkanFormats
         GpuTextureFormat.Rgba8Unorm => VkConstants.VK_FORMAT_R8G8B8A8_UNORM,
         GpuTextureFormat.Bgra8Unorm => VkConstants.VK_FORMAT_B8G8R8A8_UNORM,
         GpuTextureFormat.R8Unorm => VkConstants.VK_FORMAT_R8_UNORM,
+        GpuTextureFormat.Rgba16Float => VkConstants.VK_FORMAT_R16G16B16A16_SFLOAT,
         _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Unsupported Vulkan texture format."),
+    };
+
+    public static GpuTextureFormat ToGpuTextureFormat(ExternalGpuPixelFormat format) => format switch
+    {
+        ExternalGpuPixelFormat.Rgba8Unorm => GpuTextureFormat.Rgba8Unorm,
+        ExternalGpuPixelFormat.Bgra8Unorm => GpuTextureFormat.Bgra8Unorm,
+        ExternalGpuPixelFormat.Rgba16Float => GpuTextureFormat.Rgba16Float,
+        _ => throw new GpuInteropException($"Unsupported external pixel format '{format}'."),
     };
 
     public static bool TryFromVkFormat(uint vkFormat, out GpuTextureFormat format)
@@ -28,6 +38,9 @@ internal static class VulkanFormats
                 return true;
             case VkConstants.VK_FORMAT_R8_UNORM:
                 format = GpuTextureFormat.R8Unorm;
+                return true;
+            case VkConstants.VK_FORMAT_R16G16B16A16_SFLOAT:
+                format = GpuTextureFormat.Rgba16Float;
                 return true;
             default:
                 format = default;

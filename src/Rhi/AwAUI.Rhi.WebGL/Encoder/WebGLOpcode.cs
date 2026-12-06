@@ -46,4 +46,7 @@ internal static class WebGLOpcode
     public const byte ReadPixels = 13;
 
     public const byte Present = 14;
+
+    /// <summary>id:int, sourceCanvasHandle:int, width:int, height:int, format:u8, flipY:u8, premultiplyAlpha:u8。</summary>
+    public const byte ImportExternalTexture = 15;
 }

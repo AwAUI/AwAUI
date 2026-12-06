@@ -969,3 +969,92 @@ internal unsafe struct VkMetalSurfaceCreateInfoEXT
     public uint flags;
     public IntPtr pLayer;
 }
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct VkPhysicalDeviceProperties2
+{
+    public uint sType;
+    public void* pNext;
+    public VkPhysicalDeviceProperties properties;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct VkPhysicalDeviceIDProperties
+{
+    public uint sType;
+    public void* pNext;
+    public fixed byte deviceUUID[(int)VkConstants.VK_UUID_SIZE];
+    public fixed byte driverUUID[(int)VkConstants.VK_UUID_SIZE];
+    public fixed byte deviceLUID[(int)VkConstants.VK_LUID_SIZE];
+    public uint deviceNodeMask;
+    public uint deviceLUIDValid;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct VkExternalMemoryImageCreateInfo
+{
+    public uint sType;
+    public void* pNext;
+    public uint handleTypes;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct VkMemoryDedicatedAllocateInfo
+{
+    public uint sType;
+    public void* pNext;
+    public ulong image;
+    public ulong buffer;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct VkImportMemoryFdInfoKHR
+{
+    public uint sType;
+    public void* pNext;
+    public uint handleType;
+    public int fd;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct VkMemoryFdPropertiesKHR
+{
+    public uint sType;
+    public void* pNext;
+    public uint memoryTypeBits;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct VkImportMemoryWin32HandleInfoKHR
+{
+    public uint sType;
+    public void* pNext;
+    public uint handleType;
+    public IntPtr handle;
+    public void* name;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct VkMemoryWin32HandlePropertiesKHR
+{
+    public uint sType;
+    public void* pNext;
+    public uint memoryTypeBits;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct VkImportAndroidHardwareBufferInfoANDROID
+{
+    public uint sType;
+    public void* pNext;
+    public IntPtr buffer;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct VkAndroidHardwareBufferPropertiesANDROID
+{
+    public uint sType;
+    public void* pNext;
+    public ulong allocationSize;
+    public uint memoryTypeBits;
+}

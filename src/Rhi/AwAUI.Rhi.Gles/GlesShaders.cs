@@ -32,6 +32,11 @@ internal static class GlesShaders
 
     public const int InstanceAttributeCount = 11;
 
+    /// <summary><see cref="GpuPipelineKind.PerspectiveQuad"/> 实例数据的字节大小与顶点属性数量（8 × vec4 = 128 字节）。</summary>
+    public const int PerspectiveInstanceStride = GpuPerspectiveQuadInstance.SizeInBytes;
+
+    public const int PerspectiveInstanceAttributeCount = 8;
+
     /// <summary>每个 <see cref="GpuClipShape"/> 在裁剪形状纹理里占用的纹素列数（64 字节 = 4 个 RGBA32F 纹素）。</summary>
     public const int ClipShapeTexels = 4;
 
@@ -405,6 +410,7 @@ vec4 imageColor(QuadInstance q, vec2 p, uint mode, sampler2D img)
         vec4 bottomRow = c01 + (c11 - c01) * t.x;
         c = topRow + (bottomRow - topRow) * t.y;
     }
+    if ((q.kinds.y & 512u) != 0u) c.rgb *= c.a;
     return c * q.paint1.w;
 }
 
@@ -692,7 +698,308 @@ void main()
 }
 """;
 
-    /// <summary>取得管线种类的着色器源码。目前只有 <see cref="GpuPipelineKind.Quad"/>。</summary>
+    public const string PerspectiveVertexSource = """
+#version 300 es
+precision highp float;
+precision highp int;
+
+layout(std140) uniform QuadUniforms {
+    vec4 target;
+    vec4 dst;
+} u;
+
+layout(location = 0) in vec4 aV0;
+layout(location = 1) in vec4 aV1;
+layout(location = 2) in vec4 aV2;
+layout(location = 3) in vec4 aV3;
+layout(location = 4) in vec4 aVCoord;
+layout(location = 5) in vec4 aTexClamp;
+layout(location = 6) in vec4 aClip;
+layout(location = 7) in vec4 aParams;
+
+out vec2 vUv;
+out vec2 vEdge;
+flat out vec4 vTexClamp;
+flat out vec4 vClip;
+flat out vec4 vParams;
+
+void main()
+{
+    int vid = gl_VertexID & 3;
+    vec4 v;
+    float vv;
+    vec2 edge;
+    if (vid == 0) {
+        v = aV0;
+        vv = aVCoord.x;
+        edge = vec2(0.0, 0.0);
+    } else if (vid == 1) {
+        v = aV1;
+        vv = aVCoord.y;
+        edge = vec2(1.0, 0.0);
+    } else if (vid == 2) {
+        v = aV2;
+        vv = aVCoord.z;
+        edge = vec2(0.0, 1.0);
+    } else {
+        v = aV3;
+        vv = aVCoord.w;
+        edge = vec2(1.0, 1.0);
+    }
+    float w = max(v.w, 1e-6);
+    // GL 原点在左下；逻辑 y 向下增大，所以 NDC y 用 + 号（与 Quad 顶点着色器一致）
+    gl_Position = vec4(
+        (v.x - u.target.x * w) * u.target.z - w,
+        (v.y - u.target.y * w) * u.target.w - w,
+        0.0,
+        w);
+    vUv = vec2(v.z, vv);
+    vEdge = edge;
+    vTexClamp = aTexClamp;
+    vClip = aClip;
+    vParams = aParams;
+}
+""";
+
+    public const string PerspectiveFragmentSource = """
+#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+layout(std140) uniform QuadUniforms {
+    vec4 target;
+    vec4 dst;
+} u;
+
+uniform sampler2D coverageTex;
+uniform sampler2D clipTex;
+uniform sampler2D dstTex;
+uniform sampler2D clipShapesTex;
+
+in vec2 vUv;
+in vec2 vEdge;
+flat in vec4 vTexClamp;
+flat in vec4 vClip;
+flat in vec4 vParams;
+
+layout(location = 0) out vec4 fragColor;
+
+vec4 readTex(sampler2D t, ivec2 c)
+{
+    ivec2 size = textureSize(t, 0);
+    if (c.x < 0 || c.y < 0 || c.x >= size.x || c.y >= size.y) return vec4(0.0);
+    return texelFetch(t, c, 0);
+}
+
+vec4 readClipShape(int index, int column)
+{
+    ivec2 size = textureSize(clipShapesTex, 0);
+    if (index < 0 || index >= size.y || column < 0 || column >= size.x) return vec4(0.0);
+    return texelFetch(clipShapesTex, ivec2(column, index), 0);
+}
+
+float rectCoverage(vec4 r, vec2 p)
+{
+    vec2 lo = max(p - vec2(0.5), r.xy);
+    vec2 hi = min(p + vec2(0.5), r.zw);
+    vec2 o = max(hi - lo, vec2(0.0));
+    return o.x * o.y;
+}
+
+float halfPlaneCoverage(vec2 n, float s)
+{
+    float a = max(abs(n.x), abs(n.y));
+    float b = min(abs(n.x), abs(n.y));
+    float h = 0.5 * (a + b);
+    if (s >= h) return 1.0;
+    if (s <= -h) return 0.0;
+    float k = 0.5 * (a - b);
+    if (abs(s) <= k || b < 1e-6) return clamp(0.5 + s / max(a, 1e-6), 0.0, 1.0);
+    float t = h - abs(s);
+    float corner = t * t / (2.0 * a * b);
+    return s > 0.0 ? 1.0 - corner : corner;
+}
+
+vec2 cornerRadius(vec4 r, vec4 rx, vec4 ry, vec2 p, out bool left, out bool top)
+{
+    left = p.x < (r.x + r.z) * 0.5;
+    top = p.y < (r.y + r.w) * 0.5;
+    if (top) return left ? vec2(rx.x, ry.x) : vec2(rx.y, ry.y);
+    return left ? vec2(rx.w, ry.w) : vec2(rx.z, ry.z);
+}
+
+float roundRectCoverage(vec4 r, vec4 rx, vec4 ry, vec2 p)
+{
+    float baseCov = rectCoverage(r, p);
+    if (baseCov <= 0.0) return 0.0;
+    bool left;
+    bool top;
+    vec2 rad = cornerRadius(r, rx, ry, p, left, top);
+    if (rad.x <= 0.0 || rad.y <= 0.0) return baseCov;
+    vec2 c = vec2(left ? r.x + rad.x : r.z - rad.x, top ? r.y + rad.y : r.w - rad.y);
+    vec2 o = p - c;
+    o = vec2(left ? -o.x : o.x, top ? -o.y : o.y);
+    if (o.x <= 0.0 || o.y <= 0.0) return baseCov;
+    vec2 g = o / (rad * rad);
+    float k1 = length(o / rad);
+    float k2 = length(g);
+    if (k2 <= 0.0) return baseCov;
+    float dist = k1 * (k1 - 1.0) / k2;
+    vec2 n = g / k2;
+    return min(baseCov, halfPlaneCoverage(n, -dist));
+}
+
+float hardLight(float cs, float cb) { return cs <= 0.5 ? cb * 2.0 * cs : cb + (2.0 * cs - 1.0) - cb * (2.0 * cs - 1.0); }
+
+float softLight(float cs, float cb)
+{
+    if (cs <= 0.5) return cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
+    float d = cb <= 0.25 ? ((16.0 * cb - 12.0) * cb + 4.0) * cb : sqrt(cb);
+    return cb + (2.0 * cs - 1.0) * (d - cb);
+}
+
+float luminosity(vec3 c) { return 0.3 * c.x + 0.59 * c.y + 0.11 * c.z; }
+float saturation(vec3 c) { return max(c.x, max(c.y, c.z)) - min(c.x, min(c.y, c.z)); }
+
+vec3 clipColor(vec3 c)
+{
+    float l = luminosity(c);
+    float n = min(c.x, min(c.y, c.z));
+    float x = max(c.x, max(c.y, c.z));
+    if (n < 0.0) c = vec3(l) + (c - vec3(l)) * (l / (l - n));
+    if (x > 1.0) c = vec3(l) + (c - vec3(l)) * ((1.0 - l) / (x - l));
+    return c;
+}
+
+vec3 setLuminosity(vec3 c, float l) { return clipColor(c + vec3(l - luminosity(c))); }
+
+vec3 setSaturation(vec3 c, float s)
+{
+    float n = min(c.x, min(c.y, c.z));
+    float x = max(c.x, max(c.y, c.z));
+    if (!(x > n)) return vec3(0.0);
+    float k = s / (x - n);
+    return vec3(c.x == n ? 0.0 : (c.x == x ? s : (c.x - n) * k),
+                c.y == n ? 0.0 : (c.y == x ? s : (c.y - n) * k),
+                c.z == n ? 0.0 : (c.z == x ? s : (c.z - n) * k));
+}
+
+vec3 nonSeparable(vec3 cs, vec3 cb, uint mode)
+{
+    if (mode == 17u) return setLuminosity(setSaturation(cs, saturation(cb)), luminosity(cb));
+    if (mode == 18u) return setLuminosity(setSaturation(cb, saturation(cs)), luminosity(cb));
+    if (mode == 19u) return setLuminosity(cs, luminosity(cb));
+    return setLuminosity(cb, luminosity(cs));
+}
+
+float blendChannel(float cs, float cb, float sa, float da, uint mode)
+{
+    float Cs = sa > 0.0 ? cs / sa : 0.0;
+    float Cb = da > 0.0 ? cb / da : 0.0;
+    float b;
+    switch (mode) {
+        case 6u: b = Cs * Cb; break;
+        case 7u: b = Cs + Cb - Cs * Cb; break;
+        case 8u: b = hardLight(Cb, Cs); break;
+        case 9u: b = min(Cs, Cb); break;
+        case 10u: b = max(Cs, Cb); break;
+        case 11u: b = Cb <= 0.0 ? 0.0 : (Cs >= 1.0 ? 1.0 : min(1.0, Cb / (1.0 - Cs))); break;
+        case 12u: b = Cb >= 1.0 ? 1.0 : (Cs <= 0.0 ? 0.0 : 1.0 - min(1.0, (1.0 - Cb) / Cs)); break;
+        case 13u: b = hardLight(Cs, Cb); break;
+        case 14u: b = softLight(Cs, Cb); break;
+        case 15u: b = abs(Cs - Cb); break;
+        case 16u: b = Cs + Cb - 2.0 * Cs * Cb; break;
+        default: b = Cs; break;
+    }
+    return cs * (1.0 - da) + cb * (1.0 - sa) + sa * da * b;
+}
+
+vec4 blendModes(vec4 s, vec4 d, uint mode)
+{
+    switch (mode) {
+        case 0u: return s + d * (1.0 - s.w);
+        case 1u: return s;
+        case 2u: return vec4(0.0);
+        case 3u: return d * s.w;
+        case 4u: return d * (1.0 - s.w);
+        case 5u: return min(vec4(1.0), s + d);
+        default: break;
+    }
+    float sa = s.w;
+    float da = d.w;
+    if (mode >= 17u && mode <= 20u) {
+        vec3 Cs = vec3(sa > 0.0 ? s.x / sa : 0.0, sa > 0.0 ? s.y / sa : 0.0, sa > 0.0 ? s.z / sa : 0.0);
+        vec3 Cb = vec3(da > 0.0 ? d.x / da : 0.0, da > 0.0 ? d.y / da : 0.0, da > 0.0 ? d.z / da : 0.0);
+        vec3 b = nonSeparable(Cs, Cb, mode);
+        return vec4(s.xyz * (1.0 - da) + d.xyz * (1.0 - sa) + (sa * da) * b, sa + da - sa * da);
+    }
+    return vec4(blendChannel(s.x, d.x, sa, da, mode),
+                blendChannel(s.y, d.y, sa, da, mode),
+                blendChannel(s.z, d.z, sa, da, mode),
+                sa + da - sa * da);
+}
+
+void main()
+{
+    vec2 p = gl_FragCoord.xy + u.target.xy;
+    ivec2 ip = ivec2(floor(p));
+
+    vec2 lo = vTexClamp.xy;
+    vec2 hi = vTexClamp.zw;
+    uint flags = uint(vParams.z + 0.5);
+    vec4 src;
+    if ((flags & 1u) == 0u) {
+        src = readTex(coverageTex, ivec2(clamp(floor(vUv), lo, hi)));
+    } else {
+        vec2 f = vUv - vec2(0.5);
+        vec2 i0 = floor(f);
+        vec2 t = clamp(f - i0, 0.0, 1.0);
+        ivec2 a = ivec2(clamp(i0, lo, hi));
+        ivec2 b = ivec2(clamp(i0 + vec2(1.0), lo, hi));
+        vec4 c00 = readTex(coverageTex, ivec2(a.x, a.y));
+        vec4 c10 = readTex(coverageTex, ivec2(b.x, a.y));
+        vec4 c01 = readTex(coverageTex, ivec2(a.x, b.y));
+        vec4 c11 = readTex(coverageTex, ivec2(b.x, b.y));
+        vec4 topRow = c00 + (c10 - c00) * t.x;
+        vec4 bottomRow = c01 + (c11 - c01) * t.x;
+        src = topRow + (bottomRow - topRow) * t.y;
+    }
+    if ((flags & 2u) != 0u) {
+        src.rgb *= src.a;
+    }
+
+    float cov = vParams.x;
+    if (vParams.w != 0.0) {
+        vec2 edgeDist = min(vEdge, vec2(1.0) - vEdge);
+        vec2 fw = max(fwidth(vEdge), vec2(1e-6));
+        vec2 ea = clamp(edgeDist / fw + vec2(0.5), 0.0, 1.0);
+        cov *= ea.x * ea.y;
+    }
+
+    if (vClip.z != 0.0) cov *= readTex(clipTex, ip + ivec2(vClip.xy)).r;
+    if (vClip.w != 0.0) {
+        int clipIndex = int(vClip.w) - 1;
+        vec4 cRect = readClipShape(clipIndex, 0);
+        vec4 cRadiiX = readClipShape(clipIndex, 1);
+        vec4 cRadiiY = readClipShape(clipIndex, 2);
+        vec4 cFlags = readClipShape(clipIndex, 3);
+        float cc = roundRectCoverage(cRect, cRadiiX, cRadiiY, p);
+        cov *= cFlags.x != 0.0 ? (cc >= 0.5 ? 1.0 : 0.0) : cc;
+    }
+
+    uint blend = uint(vParams.y + 0.5);
+    if (blend == 0u) {
+        fragColor = src * cov;
+        return;
+    }
+    vec4 d = readTex(dstTex, ip - ivec2(u.dst.xy));
+    vec4 r = blendModes(src, d, blend - 1u);
+    fragColor = d + (r - d) * cov;
+}
+""";
+
+    /// <summary>取得管线种类的着色器源码。支持 <see cref="GpuPipelineKind.Quad"/> 与 <see cref="GpuPipelineKind.PerspectiveQuad"/>。</summary>
     public static bool TryGet(GpuPipelineKind kind, out string vertex, out string fragment)
     {
         if (kind == GpuPipelineKind.Quad)
@@ -701,13 +1008,19 @@ void main()
             fragment = FragmentSource;
             return true;
         }
+        if (kind == GpuPipelineKind.PerspectiveQuad)
+        {
+            vertex = PerspectiveVertexSource;
+            fragment = PerspectiveFragmentSource;
+            return true;
+        }
         vertex = string.Empty;
         fragment = string.Empty;
         return false;
     }
 
     /// <summary>当前支持的全部管线种类（测试据此检查完整性）。</summary>
-    public static GpuPipelineKind[] PipelineKinds => new[] { GpuPipelineKind.Quad };
+    public static GpuPipelineKind[] PipelineKinds => new[] { GpuPipelineKind.Quad, GpuPipelineKind.PerspectiveQuad };
 
     /// <summary>顶点属性个数（<see cref="InstanceAttributeCount"/> 是实例结构体的字段数，二者相同）。</summary>
     public static int AttributeCount => InstanceAttributeCount;

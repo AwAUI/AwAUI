@@ -156,6 +156,8 @@ internal sealed class WebGLRenderPass : GpuRenderPass
     public override void SetPipeline(GpuPipelineKind kind, GpuBlendState blend)
     {
         EnsureOpen();
+        if (kind != GpuPipelineKind.Quad && kind != GpuPipelineKind.PerspectiveQuad)
+            throw new NotSupportedException($"The WebGL2 backend does not implement the {kind} pipeline.");
         _encoder.SetPipeline(kind, blend);
     }
 

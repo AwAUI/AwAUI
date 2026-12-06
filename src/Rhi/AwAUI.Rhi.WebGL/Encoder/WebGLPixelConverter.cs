@@ -11,16 +11,18 @@ namespace AwAUI.Rhi.WebGL;
 /// </summary>
 internal static class WebGLPixelConverter
 {
-    /// <summary>0 = RGBA8, 1 = BGRA8（GL 存储仍为 RGBA8，上传 / 回读时换道）, 2 = R8。</summary>
+    /// <summary>0 = RGBA8, 1 = BGRA8（GL 存储仍为 RGBA8，上传 / 回读时换道）, 2 = R8, 3 = RGBA16F。</summary>
     public const byte FormatRgba = 0;
     public const byte FormatBgra = 1;
     public const byte FormatR8 = 2;
+    public const byte FormatRgba16F = 3;
 
     public static byte EncodeFormat(AwAUI.Render.Rhi.GpuTextureFormat format) => format switch
     {
         AwAUI.Render.Rhi.GpuTextureFormat.Rgba8Unorm => FormatRgba,
         AwAUI.Render.Rhi.GpuTextureFormat.Bgra8Unorm => FormatBgra,
         AwAUI.Render.Rhi.GpuTextureFormat.R8Unorm => FormatR8,
+        AwAUI.Render.Rhi.GpuTextureFormat.Rgba16Float => FormatRgba16F,
         _ => throw new ArgumentOutOfRangeException(nameof(format)),
     };
 

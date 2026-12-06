@@ -111,6 +111,9 @@ internal sealed unsafe class VulkanInstanceApi
     public readonly delegate* unmanaged[Stdcall]<IntPtr, VkWaylandSurfaceCreateInfoKHR*, void*, ulong*, int> CreateWaylandSurfaceKHR;
     public readonly delegate* unmanaged[Stdcall]<IntPtr, VkMetalSurfaceCreateInfoEXT*, void*, ulong*, int> CreateMetalSurfaceEXT;
 
+    // Optional physical device properties2 (for deviceUUID / deviceLUID)
+    public readonly delegate* unmanaged[Stdcall]<IntPtr, VkPhysicalDeviceProperties2*, void> GetPhysicalDeviceProperties2KHR;
+
     public VulkanInstanceApi(VulkanLoader loader, IntPtr instance)
     {
         Instance = instance;
@@ -143,6 +146,10 @@ internal sealed unsafe class VulkanInstanceApi
         CreateXlibSurfaceKHR = (delegate* unmanaged[Stdcall]<IntPtr, VkXlibSurfaceCreateInfoKHR*, void*, ulong*, int>)LoadOpt("vkCreateXlibSurfaceKHR");
         CreateWaylandSurfaceKHR = (delegate* unmanaged[Stdcall]<IntPtr, VkWaylandSurfaceCreateInfoKHR*, void*, ulong*, int>)LoadOpt("vkCreateWaylandSurfaceKHR");
         CreateMetalSurfaceEXT = (delegate* unmanaged[Stdcall]<IntPtr, VkMetalSurfaceCreateInfoEXT*, void*, ulong*, int>)LoadOpt("vkCreateMetalSurfaceEXT");
+
+        var props2Ptr = LoadOpt("vkGetPhysicalDeviceProperties2KHR");
+        if (props2Ptr == IntPtr.Zero) props2Ptr = LoadOpt("vkGetPhysicalDeviceProperties2");
+        GetPhysicalDeviceProperties2KHR = (delegate* unmanaged[Stdcall]<IntPtr, VkPhysicalDeviceProperties2*, void>)props2Ptr;
     }
 
     public HashSet<string> EnumerateDeviceExtensions(IntPtr physicalDevice)
@@ -261,6 +268,11 @@ internal sealed unsafe class VulkanDeviceApi
     public readonly delegate* unmanaged[Stdcall]<IntPtr, ulong, ulong, ulong, ulong, uint*, int> AcquireNextImageKHR;
     public readonly delegate* unmanaged[Stdcall]<IntPtr, VkPresentInfoKHR*, int> QueuePresentKHR;
 
+    // Optional External Memory entry points
+    public readonly delegate* unmanaged[Stdcall]<IntPtr, uint, int, VkMemoryFdPropertiesKHR*, int> GetMemoryFdPropertiesKHR;
+    public readonly delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, VkMemoryWin32HandlePropertiesKHR*, int> GetMemoryWin32HandlePropertiesKHR;
+    public readonly delegate* unmanaged[Stdcall]<IntPtr, IntPtr, VkAndroidHardwareBufferPropertiesANDROID*, int> GetAndroidHardwareBufferPropertiesANDROID;
+
     public VulkanDeviceApi(VulkanInstanceApi instanceApi, IntPtr device)
     {
         Device = device;
@@ -365,5 +377,9 @@ internal sealed unsafe class VulkanDeviceApi
         GetSwapchainImagesKHR = (delegate* unmanaged[Stdcall]<IntPtr, ulong, uint*, ulong*, int>)Opt("vkGetSwapchainImagesKHR");
         AcquireNextImageKHR = (delegate* unmanaged[Stdcall]<IntPtr, ulong, ulong, ulong, ulong, uint*, int>)Opt("vkAcquireNextImageKHR");
         QueuePresentKHR = (delegate* unmanaged[Stdcall]<IntPtr, VkPresentInfoKHR*, int>)Opt("vkQueuePresentKHR");
+
+        GetMemoryFdPropertiesKHR = (delegate* unmanaged[Stdcall]<IntPtr, uint, int, VkMemoryFdPropertiesKHR*, int>)Opt("vkGetMemoryFdPropertiesKHR");
+        GetMemoryWin32HandlePropertiesKHR = (delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, VkMemoryWin32HandlePropertiesKHR*, int>)Opt("vkGetMemoryWin32HandlePropertiesKHR");
+        GetAndroidHardwareBufferPropertiesANDROID = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, VkAndroidHardwareBufferPropertiesANDROID*, int>)Opt("vkGetAndroidHardwareBufferPropertiesANDROID");
     }
 }

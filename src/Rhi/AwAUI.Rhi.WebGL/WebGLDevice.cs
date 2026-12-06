@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices.JavaScript;
 using System.Threading.Tasks;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.WebGL.Interop;
 
@@ -34,7 +35,10 @@ public sealed class WebGLDevice : GpuDevice
     WebGLDevice(int canvasHandle, int maxTextureSize)
     {
         _canvasHandle = canvasHandle;
-        _capabilities = new GpuCapabilities(maxTextureSize > 0 ? maxTextureSize : 4096, supportsGpuTimestamps: false);
+        _capabilities = new GpuCapabilities(
+            maxTextureSize > 0 ? maxTextureSize : 4096,
+            supportsGpuTimestamps: false,
+            supportsPerspectiveQuad: true);
         WebGLCallbacks.Register(canvasHandle, this);
     }
 
@@ -55,13 +59,17 @@ public sealed class WebGLDevice : GpuDevice
             await WebGLInterop.Init().ConfigureAwait(true);
             device._imported = true;
             if (WebGLInterop.Create(canvasHandle, WebGLShaderSources.VertexSource, WebGLShaderSources.FragmentSource,
-                    alpha, antialias, preserveDrawingBuffer) == 0)
+                    alpha, antialias, preserveDrawingBuffer,
+                    WebGLShaderSources.PerspectiveVertexSource, WebGLShaderSources.PerspectiveFragmentSource) == 0)
             {
                 device.ReleaseWithoutContext();
                 return null;
             }
             int max = WebGLInterop.MaxTextureSize(canvasHandle);
-            device._capabilities = new GpuCapabilities(max > 0 ? max : 4096, supportsGpuTimestamps: false);
+            device._capabilities = new GpuCapabilities(
+                max > 0 ? max : 4096,
+                supportsGpuTimestamps: false,
+                supportsPerspectiveQuad: true);
             return device;
         }
         catch (Exception e) when (e is not OutOfMemoryException)
@@ -95,6 +103,54 @@ public sealed class WebGLDevice : GpuDevice
 
     /// <summary>上下文恢复后触发（设备资源已失效，调用方应丢弃并重建缓存的纹理）。</summary>
     public event Action? DeviceRestored;
+
+    public override GpuDeviceInteropInfo? GetInteropInfo()
+    {
+        ThrowIfDisposed();
+        return new GpuDeviceInteropInfo(
+            new[] { ExternalGpuHandleKind.WebCanvasHandle },
+            new[] { ExternalGpuSyncKind.ImplicitSameQueue },
+            nativeDeviceHandle: (nint)_canvasHandle);
+    }
+
+    internal static GpuTextureFormat ValidateExternalTextureDesc(in ExternalGpuTextureDesc desc, int maxTextureSize)
+    {
+        if (desc.HandleKind != ExternalGpuHandleKind.WebCanvasHandle)
+            throw new GpuInteropException($"WebGL2 backend only supports ExternalGpuHandleKind.WebCanvasHandle (got '{desc.HandleKind}').");
+        if (desc.Handle <= 0 || desc.Handle > int.MaxValue)
+            throw new GpuInteropException($"WebGL2 external canvas handle must be a positive 32-bit handle (got {desc.Handle}).");
+        if (desc.Width <= 0 || desc.Height <= 0)
+            throw new GpuInteropException($"External texture dimensions must be positive (got {desc.Width}x{desc.Height}).");
+        if (desc.Width > maxTextureSize || desc.Height > maxTextureSize)
+            throw new GpuInteropException($"External texture size {desc.Width}x{desc.Height} exceeds MaxTextureSize ({maxTextureSize}).");
+        return desc.Format switch
+        {
+            ExternalGpuPixelFormat.Rgba8Unorm => GpuTextureFormat.Rgba8Unorm,
+            ExternalGpuPixelFormat.Bgra8Unorm => GpuTextureFormat.Bgra8Unorm,
+            ExternalGpuPixelFormat.Rgba16Float => GpuTextureFormat.Rgba16Float,
+            _ => throw new GpuInteropException($"Unsupported external pixel format '{desc.Format}'."),
+        };
+    }
+
+    public override GpuTexture ImportExternalTexture(in ExternalGpuTextureDesc desc)
+    {
+        ThrowIfDisposed();
+        if (_lost) throw new GpuInteropException("The WebGL context was lost.");
+        GpuTextureFormat format = ValidateExternalTextureDesc(in desc, Capabilities.MaxTextureSize);
+        var texture = new WebGLTexture(
+            this,
+            _nextTextureId++,
+            desc.Width,
+            desc.Height,
+            format,
+            GpuTextureUsage.Sampled,
+            owned: true,
+            externalCanvasHandle: (int)desc.Handle,
+            externalFlipY: !desc.TopLeftOrigin,
+            externalPremultiplyAlpha: false);
+        _textures.Add(texture);
+        return texture;
+    }
 
     public override GpuTexture CreateTexture(in GpuTextureDesc desc)
     {
@@ -188,7 +244,22 @@ public sealed class WebGLDevice : GpuDevice
         var prologue = new WebGLEncoder();
         foreach (var texture in _textures)
         {
-            if (texture.IsDisposed || texture.GpuCreated) continue;
+            if (texture.IsDisposed) continue;
+            if (texture.IsExternal)
+            {
+                // 外部 Canvas 纹理每帧可能更新内容，在提交前导刷新/导入其最新像素
+                prologue.ImportExternalTexture(
+                    texture.Id,
+                    texture.ExternalCanvasHandle,
+                    texture.Width,
+                    texture.Height,
+                    texture.Format,
+                    texture.ExternalFlipY,
+                    texture.ExternalPremultiplyAlpha);
+                texture.GpuCreated = true;
+                continue;
+            }
+            if (texture.GpuCreated) continue;
             prologue.CreateTexture(texture.Id, texture.Width, texture.Height, texture.Format, texture.Usage);
             texture.GpuCreated = true;
         }

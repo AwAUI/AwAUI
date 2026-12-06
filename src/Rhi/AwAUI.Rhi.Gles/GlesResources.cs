@@ -1,20 +1,33 @@
+using System;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.Gles.Interop;
 using static AwAUI.Rhi.Gles.Interop.GlConstants;
 
 namespace AwAUI.Rhi.Gles;
 
-/// <summary>GLES 的纹理：GL 纹理对象 + 按需创建的 FBO（渲染目标 / 回读 / 拷贝的源）。</summary>
+/// <summary>GLES 的纹理：GL 纹理对象 + 按需创建的 FBO（渲染目标 / 回读 / 拷贝的源）+ 可选 EGLImage（外部导入纹理）。</summary>
 internal sealed class GlesTexture : GpuTexture
 {
     readonly GlesDevice _device;
     int _framebuffer;
+    IntPtr _eglImage;
+    int _ownedFd;
 
-    public GlesTexture(GlesDevice device, int handle, int width, int height, GpuTextureFormat format, GpuTextureUsage usage)
+    public GlesTexture(
+        GlesDevice device,
+        int handle,
+        int width,
+        int height,
+        GpuTextureFormat format,
+        GpuTextureUsage usage,
+        IntPtr eglImage = default,
+        int ownedFd = -1)
         : base(width, height, format, usage)
     {
         _device = device;
         Handle = handle;
+        _eglImage = eglImage;
+        _ownedFd = ownedFd;
     }
 
     /// <summary>GL 纹理名。</summary>
@@ -46,6 +59,16 @@ internal sealed class GlesTexture : GpuTexture
             _framebuffer = 0;
         }
         _device.DeleteTexture(Handle);
+        if (_eglImage != IntPtr.Zero)
+        {
+            _device.DestroyEglImage(_eglImage);
+            _eglImage = IntPtr.Zero;
+        }
+        if (_ownedFd >= 0)
+        {
+            GlesDevice.CloseOwnedFd(_ownedFd);
+            _ownedFd = -1;
+        }
     }
 }
 

@@ -9,12 +9,16 @@ internal sealed class WebGLTexture : GpuTexture
 {
     readonly WebGLDevice _device;
 
-    public WebGLTexture(WebGLDevice device, int id, int width, int height, GpuTextureFormat format, GpuTextureUsage usage, bool owned)
+    public WebGLTexture(WebGLDevice device, int id, int width, int height, GpuTextureFormat format, GpuTextureUsage usage, bool owned,
+        int externalCanvasHandle = 0, bool externalFlipY = false, bool externalPremultiplyAlpha = false)
         : base(width, height, format, usage)
     {
         _device = device;
         Id = id;
         Owned = owned;
+        ExternalCanvasHandle = externalCanvasHandle;
+        ExternalFlipY = externalFlipY;
+        ExternalPremultiplyAlpha = externalPremultiplyAlpha;
     }
 
     /// <summary>JS 纹理表编号；交换链的默认帧缓冲为 0。</summary>
@@ -25,6 +29,15 @@ internal sealed class WebGLTexture : GpuTexture
 
     /// <summary>交换链纹理不拥有 GL 对象，释放时什么也不做。</summary>
     public bool Owned { get; }
+
+    /// <summary>外部导入的同源 Canvas 句柄（非 0 表示由 <see cref="WebGLOpcode.ImportExternalTexture"/> 导入）。</summary>
+    public int ExternalCanvasHandle { get; }
+
+    public bool IsExternal => ExternalCanvasHandle > 0;
+
+    public bool ExternalFlipY { get; }
+
+    public bool ExternalPremultiplyAlpha { get; }
 
     protected override void Release()
     {

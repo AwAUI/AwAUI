@@ -54,10 +54,12 @@ internal static class GlConstants
     public const uint GL_BGRA_EXT = 0x80E1;
     public const uint GL_R8 = 0x8229;
     public const uint GL_RGBA8 = 0x8058;
+    public const uint GL_RGBA16F = 0x881A;
     public const uint GL_RGBA32F = 0x8814;
     public const uint GL_UNSIGNED_BYTE = 0x1401;
     public const uint GL_UNSIGNED_INT = 0x1405;
     public const uint GL_FLOAT = 0x1406;
+    public const uint GL_HALF_FLOAT = 0x140B;
 
     public const uint GL_VENDOR = 0x1F00;
     public const uint GL_RENDERER = 0x1F01;
@@ -182,6 +184,7 @@ internal static class GlConstants
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlDeleteSyncDelegate(IntPtr sync);
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlFinishDelegate();
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlFlushDelegate();
+[UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlEglImageTargetTexture2DOesDelegate(uint target, IntPtr image);
 
 /// <summary>动态装载的 GLES 3.0 入口点。所有入口点都在 GL 上下文 current 时调用才有效。</summary>
 internal sealed class GlesApi
@@ -260,6 +263,7 @@ internal sealed class GlesApi
     public GlDeleteSyncDelegate DeleteSync { get; }
     public GlFinishDelegate Finish { get; }
     public GlFlushDelegate Flush { get; }
+    public GlEglImageTargetTexture2DOesDelegate? EglImageTargetTexture2DOes { get; }
 
     GlesApi(Func<string, IntPtr>? resolvePtr, Func<string, Type, Delegate?>? resolveDelegate)
     {
@@ -273,6 +277,14 @@ internal sealed class GlesApi
             var p = resolvePtr!(name);
             return NativeLibraryLoader.TryGetDelegate<T>(p)
                    ?? throw new MissingMemberException("GL function not found: " + name);
+        }
+
+        T? GetOpt<T>(string name) where T : Delegate
+        {
+            if (resolveDelegate is not null)
+                return resolveDelegate(name, typeof(T)) as T;
+            var p = resolvePtr!(name);
+            return NativeLibraryLoader.TryGetDelegate<T>(p);
         }
 
         GetString = Get<GlGetStringDelegate>("glGetString");
@@ -343,6 +355,7 @@ internal sealed class GlesApi
         DeleteSync = Get<GlDeleteSyncDelegate>("glDeleteSync");
         Finish = Get<GlFinishDelegate>("glFinish");
         Flush = Get<GlFlushDelegate>("glFlush");
+        EglImageTargetTexture2DOes = GetOpt<GlEglImageTargetTexture2DOesDelegate>("glEGLImageTargetTexture2DOES");
     }
 
     /// <summary>

@@ -1,4 +1,5 @@
 using System;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.Gles.Interop;
 using static AwAUI.Rhi.Gles.Interop.GlConstants;
@@ -67,7 +68,24 @@ internal static class GlesFormats
         GpuTextureFormat.Rgba8Unorm => new GlTextureFormat((int)GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, 4),
         GpuTextureFormat.Bgra8Unorm => new GlTextureFormat((int)GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, 4),
         GpuTextureFormat.R8Unorm => new GlTextureFormat((int)GL_R8, GL_RED, GL_UNSIGNED_BYTE, 1),
+        GpuTextureFormat.Rgba16Float => new GlTextureFormat((int)GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, 8),
         _ => throw new ArgumentOutOfRangeException(nameof(format)),
+    };
+
+    public static GpuTextureFormat ToGpuTextureFormat(ExternalGpuPixelFormat format) => format switch
+    {
+        ExternalGpuPixelFormat.Rgba8Unorm => GpuTextureFormat.Rgba8Unorm,
+        ExternalGpuPixelFormat.Bgra8Unorm => GpuTextureFormat.Bgra8Unorm,
+        ExternalGpuPixelFormat.Rgba16Float => GpuTextureFormat.Rgba16Float,
+        _ => throw new GpuInteropException($"Unsupported external pixel format '{format}'."),
+    };
+
+    public static int ToDrmFourcc(ExternalGpuPixelFormat format) => format switch
+    {
+        ExternalGpuPixelFormat.Rgba8Unorm => EglConstants.DRM_FORMAT_ABGR8888,
+        ExternalGpuPixelFormat.Bgra8Unorm => EglConstants.DRM_FORMAT_ARGB8888,
+        ExternalGpuPixelFormat.Rgba16Float => EglConstants.DRM_FORMAT_ABGR16161616F,
+        _ => throw new GpuInteropException($"Unsupported external pixel format '{format}' for DMA-BUF."),
     };
 
     /// <summary>上传该格式像素时使用的外部格式。BGRA8 在支持扩展时用 <c>GL_BGRA_EXT</c>，否则先交换 R/B。</summary>
@@ -76,6 +94,7 @@ internal static class GlesFormats
         GpuTextureFormat.Rgba8Unorm => GL_RGBA,
         GpuTextureFormat.Bgra8Unorm => supportsBgra ? GL_BGRA_EXT : GL_RGBA,
         GpuTextureFormat.R8Unorm => GL_RED,
+        GpuTextureFormat.Rgba16Float => GL_RGBA,
         _ => throw new ArgumentOutOfRangeException(nameof(format)),
     };
 
@@ -131,6 +150,9 @@ internal static class GlesFormats
                 break;
             case GpuTextureFormat.R8Unorm:
                 for (int x = 0; x < width; x++) destination[x] = rgba[x * 4];
+                break;
+            case GpuTextureFormat.Rgba16Float:
+                rgba.Slice(0, width * 8).CopyTo(destination);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(format));

@@ -69,8 +69,26 @@ internal static class EglConstants
     public const uint EGL_PLATFORM_WAYLAND_KHR = 0x31D8;
     public const uint EGL_PLATFORM_ANGLE_ANGLE = 0x3202;
 
+    // 扩展查询与 EGLImage / DMA-BUF / Android HardwareBuffer 互操作常量
+    public const int EGL_EXTENSIONS = 0x3055;
+    public const int EGL_IMAGE_PRESERVED_KHR = 0x30D2;
+    public const uint EGL_NATIVE_BUFFER_ANDROID = 0x3140;
+    public const uint EGL_LINUX_DMA_BUF_EXT = 0x3270;
+    public const int EGL_LINUX_DRM_FOURCC_EXT = 0x3271;
+    public const int EGL_DMA_BUF_PLANE0_FD_EXT = 0x3272;
+    public const int EGL_DMA_BUF_PLANE0_OFFSET_EXT = 0x3273;
+    public const int EGL_DMA_BUF_PLANE0_PITCH_EXT = 0x3274;
+    public const int EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT = 0x3443;
+    public const int EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT = 0x3444;
+
+    // DRM FourCC（小端四字符码，与 drm_fourcc.h 一致）
+    public const int DRM_FORMAT_ABGR8888 = 0x34324241;       // 'A','B','2','4' -> 内存序 R,G,B,A
+    public const int DRM_FORMAT_ARGB8888 = 0x34325241;       // 'A','R','2','4' -> 内存序 B,G,R,A
+    public const int DRM_FORMAT_ABGR16161616F = 0x48344241;  // 'A','B','4','H' -> 内存序 R16F,G16F,B16F,A16F
+
     public static readonly IntPtr EGL_NO_CONTEXT = IntPtr.Zero;
     public static readonly IntPtr EGL_NO_SURFACE = IntPtr.Zero;
+    public static readonly IntPtr EGL_NO_IMAGE_KHR = IntPtr.Zero;
     public static readonly IntPtr EGL_DEFAULT_DISPLAY = IntPtr.Zero;
 }
 
@@ -146,6 +164,18 @@ internal delegate IntPtr EglGetCurrentSurfaceDelegate(int readDraw);
 [UnmanagedFunctionPointer(CallingConvention.Winapi)]
 internal delegate uint EglReleaseThreadDelegate();
 
+[UnmanagedFunctionPointer(CallingConvention.Winapi)]
+internal delegate IntPtr EglQueryStringDelegate(IntPtr display, int name);
+
+[UnmanagedFunctionPointer(CallingConvention.Winapi)]
+internal delegate IntPtr EglCreateImageKhrDelegate(IntPtr display, IntPtr context, uint target, IntPtr buffer, int[]? attribList);
+
+[UnmanagedFunctionPointer(CallingConvention.Winapi)]
+internal delegate uint EglDestroyImageKhrDelegate(IntPtr display, IntPtr image);
+
+[UnmanagedFunctionPointer(CallingConvention.Winapi)]
+internal delegate IntPtr EglGetNativeClientBufferAndroidDelegate(IntPtr aHardwareBuffer);
+
 /// <summary>
 /// 动态装载的 EGL 入口点。构造函数只在 <see cref="TryLoad"/> 中调用；必需入口点缺失时 <see cref="TryLoad"/> 返回 null。
 /// <para>入口点用 <c>dlsym</c> / <c>GetProcAddress</c> 从已装载的 EGL 库解析（不用 DllImport 绑定固定库名），
@@ -181,7 +211,11 @@ internal sealed class EglApi
         EglGetCurrentContextDelegate getCurrentContext,
         EglQuerySurfaceDelegate? querySurface,
         EglGetConfigAttribDelegate? getConfigAttrib,
-        EglReleaseThreadDelegate? releaseThread)
+        EglReleaseThreadDelegate? releaseThread,
+        EglQueryStringDelegate? queryString,
+        EglCreateImageKhrDelegate? createImageKhr,
+        EglDestroyImageKhrDelegate? destroyImageKhr,
+        EglGetNativeClientBufferAndroidDelegate? getNativeClientBufferAndroid)
     {
         _handle = handle;
         GetDisplay = getDisplay;
@@ -204,6 +238,10 @@ internal sealed class EglApi
         QuerySurface = querySurface;
         GetConfigAttrib = getConfigAttrib;
         ReleaseThread = releaseThread;
+        QueryString = queryString;
+        CreateImageKhr = createImageKhr;
+        DestroyImageKhr = destroyImageKhr;
+        GetNativeClientBufferAndroid = getNativeClientBufferAndroid;
     }
 
     public IntPtr Handle => _handle;
@@ -228,6 +266,17 @@ internal sealed class EglApi
     public EglQuerySurfaceDelegate? QuerySurface { get; }
     public EglGetConfigAttribDelegate? GetConfigAttrib { get; }
     public EglReleaseThreadDelegate? ReleaseThread { get; }
+    public EglQueryStringDelegate? QueryString { get; }
+    public EglCreateImageKhrDelegate? CreateImageKhr { get; }
+    public EglDestroyImageKhrDelegate? DestroyImageKhr { get; }
+    public EglGetNativeClientBufferAndroidDelegate? GetNativeClientBufferAndroid { get; }
+
+    public string QueryExtensions(IntPtr display)
+    {
+        if (QueryString is null) return string.Empty;
+        var ptr = QueryString(display, EglConstants.EGL_EXTENSIONS);
+        return ptr == IntPtr.Zero ? string.Empty : (Marshal.PtrToStringAnsi(ptr) ?? string.Empty);
+    }
 
     /// <summary>探测并解析 EGL；没有可用的 EGL 库或必需入口点时返回 null。</summary>
     public static EglApi? TryLoad()
@@ -270,12 +319,23 @@ internal sealed class EglApi
             || bindApi is null || getCurrentContext is null)
             return null;
 
+        T? GetExt<T>(string name) where T : Delegate
+        {
+            var p = getProcAddress(name);
+            if (p == IntPtr.Zero) p = NativeLibraryLoader.TryGetExport(handle, name);
+            return NativeLibraryLoader.TryGetDelegate<T>(p);
+        }
+
         return new EglApi(handle, getDisplay, getPlatformDisplay, initialize, terminate, getProcAddress,
             chooseConfig, createWindowSurface, createPbufferSurface, createContext, makeCurrent, swapBuffers,
             swapInterval, destroySurface, destroyContext, getError, bindApi, getCurrentContext,
             Get<EglQuerySurfaceDelegate>("eglQuerySurface"),
             Get<EglGetConfigAttribDelegate>("eglGetConfigAttrib"),
-            Get<EglReleaseThreadDelegate>("eglReleaseThread"));
+            Get<EglReleaseThreadDelegate>("eglReleaseThread"),
+            Get<EglQueryStringDelegate>("eglQueryString"),
+            GetExt<EglCreateImageKhrDelegate>("eglCreateImageKHR"),
+            GetExt<EglDestroyImageKhrDelegate>("eglDestroyImageKHR"),
+            GetExt<EglGetNativeClientBufferAndroidDelegate>("eglGetNativeClientBufferANDROID"));
     }
 
     /// <summary>取得原生显示对应的 EGLDisplay；失败时返回 0。优先用 EGL 1.5 的 <c>eglGetPlatformDisplay</c>。</summary>
