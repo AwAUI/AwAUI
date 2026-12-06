@@ -14,6 +14,7 @@ internal static class VkConstants
     public const ulong VK_WHOLE_SIZE = ~0UL;
     public const uint VK_MAX_PHYSICAL_DEVICE_NAME_SIZE = 256;
     public const uint VK_UUID_SIZE = 16;
+    public const uint VK_LUID_SIZE = 8;
     public const uint VK_MAX_EXTENSION_NAME_SIZE = 256;
     public const uint VK_MAX_MEMORY_TYPES = 32;
     public const uint VK_MAX_MEMORY_HEAPS = 16;
@@ -31,6 +32,7 @@ internal static class VkConstants
     public const int VK_ERROR_OUT_OF_DATE_KHR = -1000001004;
     public const int VK_ERROR_FRAGMENTED_POOL = -12;
     public const int VK_ERROR_OUT_OF_POOL_MEMORY = -1000069000;
+    public const int VK_ERROR_INVALID_EXTERNAL_HANDLE = -1000072003;
 
     // VkStructureType
     public const uint VK_STRUCTURE_TYPE_APPLICATION_INFO = 0;
@@ -78,6 +80,18 @@ internal static class VkConstants
     public const uint VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT = 1000217000;
     public const uint VK_STRUCTURE_TYPE_SURFACE_CREATE_INFO_OHOS = 1000685000;
 
+    // External memory / properties2 structure types
+    public const uint VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 = 1000059001;
+    public const uint VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES = 1000071004;
+    public const uint VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO = 1000072001;
+    public const uint VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR = 1000073000;
+    public const uint VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR = 1000073002;
+    public const uint VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR = 1000074000;
+    public const uint VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR = 1000074001;
+    public const uint VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO = 1000127001;
+    public const uint VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID = 1000129001;
+    public const uint VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID = 1000129003;
+
     // Instance / Device flags
     public const uint VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR = 0x00000001;
 
@@ -92,6 +106,32 @@ internal static class VkConstants
     public const string VK_KHR_XLIB_SURFACE_EXTENSION_NAME = "VK_KHR_xlib_surface";
     public const string VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME = "VK_KHR_wayland_surface";
     public const string VK_EXT_METAL_SURFACE_EXTENSION_NAME = "VK_EXT_metal_surface";
+    public const string VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME = "VK_KHR_get_physical_device_properties2";
+    public const string VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME = "VK_KHR_external_memory_capabilities";
+    public const string VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME = "VK_KHR_external_semaphore_capabilities";
+    public const string VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME = "VK_KHR_external_memory";
+    public const string VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME = "VK_KHR_external_memory_fd";
+    public const string VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME = "VK_EXT_external_memory_dma_buf";
+    public const string VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME = "VK_KHR_external_memory_win32";
+    public const string VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME = "VK_KHR_external_semaphore";
+    public const string VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME = "VK_KHR_external_semaphore_fd";
+    public const string VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME = "VK_KHR_external_semaphore_win32";
+    public const string VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME = "VK_KHR_get_memory_requirements2";
+    public const string VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME = "VK_KHR_dedicated_allocation";
+    public const string VK_KHR_MAINTENANCE1_EXTENSION_NAME = "VK_KHR_maintenance1";
+    public const string VK_KHR_BIND_MEMORY_2_EXTENSION_NAME = "VK_KHR_bind_memory2";
+    public const string VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME = "VK_KHR_sampler_ycbcr_conversion";
+    public const string VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME = "VK_EXT_queue_family_foreign";
+    public const string VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME = "VK_ANDROID_external_memory_android_hardware_buffer";
+
+    // VkExternalMemoryHandleTypeFlagBits
+    public const uint VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT = 0x00000001;
+    public const uint VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT = 0x00000002;
+    public const uint VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT = 0x00000004;
+    public const uint VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT = 0x00000008;
+    public const uint VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_KMT_BIT = 0x00000010;
+    public const uint VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT = 0x00000200;
+    public const uint VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID = 0x00000400;
 
     // VkPhysicalDeviceType
     public const uint VK_PHYSICAL_DEVICE_TYPE_OTHER = 0;
@@ -114,6 +154,7 @@ internal static class VkConstants
     public const uint VK_FORMAT_R8_UNORM = 9;
     public const uint VK_FORMAT_R8G8B8A8_UNORM = 37;
     public const uint VK_FORMAT_B8G8R8A8_UNORM = 44;
+    public const uint VK_FORMAT_R16G16B16A16_SFLOAT = 97;
 
     // VkColorSpaceKHR
     public const uint VK_COLOR_SPACE_SRGB_NONLINEAR_KHR = 0;

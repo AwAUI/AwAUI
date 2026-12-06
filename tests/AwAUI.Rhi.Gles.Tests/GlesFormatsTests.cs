@@ -1,5 +1,7 @@
 using System;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
+using AwAUI.Rhi.Gles.Interop;
 using static AwAUI.Rhi.Gles.Interop.GlConstants;
 
 namespace AwAUI.Rhi.Gles.Tests;
@@ -104,13 +106,40 @@ public class GlesFormatsTests
     }
 
     [Fact]
+    public void Rgba16Float_format_maps_to_gl_rgba16f_half_float_and_drm_fourcc()
+    {
+        var storage = GlesFormats.Storage(GpuTextureFormat.Rgba16Float);
+        Assert.Equal((int)GL_RGBA16F, storage.InternalFormat);
+        Assert.Equal(GL_RGBA, storage.Format);
+        Assert.Equal(GL_HALF_FLOAT, storage.Type);
+        Assert.Equal(8, storage.BytesPerPixel);
+        Assert.Equal(8, GlesFormats.BytesPerPixel(GpuTextureFormat.Rgba16Float));
+        Assert.Equal(GL_RGBA, GlesFormats.UploadFormat(GpuTextureFormat.Rgba16Float, supportsBgra: false));
+        Assert.False(GlesFormats.RequiresBgraToRgbaSwap(GpuTextureFormat.Rgba16Float, supportsBgra: false));
+
+        var src = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+        var dst = new byte[16];
+        GlesFormats.ConvertReadbackRow(src, dst, 2, GpuTextureFormat.Rgba16Float);
+        Assert.Equal(src, dst);
+
+        Assert.Equal(GpuTextureFormat.Rgba8Unorm, GlesFormats.ToGpuTextureFormat(ExternalGpuPixelFormat.Rgba8Unorm));
+        Assert.Equal(GpuTextureFormat.Bgra8Unorm, GlesFormats.ToGpuTextureFormat(ExternalGpuPixelFormat.Bgra8Unorm));
+        Assert.Equal(GpuTextureFormat.Rgba16Float, GlesFormats.ToGpuTextureFormat(ExternalGpuPixelFormat.Rgba16Float));
+        Assert.Throws<GpuInteropException>(() => GlesFormats.ToGpuTextureFormat((ExternalGpuPixelFormat)99));
+
+        Assert.Equal(EglConstants.DRM_FORMAT_ABGR8888, GlesFormats.ToDrmFourcc(ExternalGpuPixelFormat.Rgba8Unorm));
+        Assert.Equal(EglConstants.DRM_FORMAT_ARGB8888, GlesFormats.ToDrmFourcc(ExternalGpuPixelFormat.Bgra8Unorm));
+        Assert.Equal(EglConstants.DRM_FORMAT_ABGR16161616F, GlesFormats.ToDrmFourcc(ExternalGpuPixelFormat.Rgba16Float));
+    }
+
+    [Fact]
     public void Every_texture_format_has_a_mapping()
     {
         foreach (GpuTextureFormat format in Enum.GetValues(typeof(GpuTextureFormat)))
         {
             var storage = GlesFormats.Storage(format);
             Assert.True(storage.InternalFormat != 0);
-            Assert.True(storage.BytesPerPixel is 1 or 4);
+            Assert.True(storage.BytesPerPixel is 1 or 4 or 8);
         }
         foreach (GpuBlendState state in Enum.GetValues(typeof(GpuBlendState)))
             Assert.Equal(GL_FUNC_ADD, GlesFormats.Blend(state).Equation);

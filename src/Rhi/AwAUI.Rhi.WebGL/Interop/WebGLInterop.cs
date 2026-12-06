@@ -26,7 +26,8 @@ internal static partial class WebGLInterop
     /// </summary>
     [JSImport("create", ModuleName)]
     public static partial int Create(int canvasHandle, string vertexSource, string fragmentSource,
-        bool alpha, bool antialias, bool preserveDrawingBuffer);
+        bool alpha, bool antialias, bool preserveDrawingBuffer,
+        string perspectiveVertexSource, string perspectiveFragmentSource);
 
     /// <summary>GL_MAX_TEXTURE_SIZE；上下文不存在或已丢失时返回 0。</summary>
     [JSImport("maxTextureSize", ModuleName)]

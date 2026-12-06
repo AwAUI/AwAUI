@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.Vulkan.Interop;
 
@@ -27,6 +28,8 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
 
     List<VulkanReadback>? _readbacks;
     List<VulkanSwapchain>? _presents;
+    List<ulong>? _externalWaitSemaphores;
+    List<ulong>? _externalSignalSemaphores;
     Dictionary<VulkanTexture, uint>? _initialLayouts;
 
     // 同一纹理连续非重叠 UploadTexture 的快速路径（例如字形图集批量上传）
@@ -325,6 +328,27 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
         }
     }
 
+    public override bool AcquireExternalSync(GpuTexture texture, in ExternalGpuFrameSync sync)
+    {
+        EnsureOpen();
+        if (sync.Kind is ExternalGpuSyncKind.None or ExternalGpuSyncKind.ImplicitSameQueue)
+            return true;
+        if (sync.Kind == ExternalGpuSyncKind.ExternalSemaphore)
+        {
+            if (sync.SyncHandle != 0)
+                (_externalWaitSemaphores ??= new List<ulong>(2)).Add((ulong)sync.SyncHandle);
+            return true;
+        }
+        return false;
+    }
+
+    public override void ReleaseExternalSync(GpuTexture texture, in ExternalGpuFrameSync sync)
+    {
+        EnsureOpen();
+        if (sync.Kind == ExternalGpuSyncKind.ExternalSemaphore && sync.SyncHandle != 0)
+            (_externalSignalSemaphores ??= new List<ulong>(2)).Add((ulong)sync.SyncHandle);
+    }
+
     public override GpuSubmission Submit()
     {
         EnsureNoActivePass();
@@ -337,9 +361,14 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
         VulkanFormats.Check(_device.DeviceApi.ResetFences(_device.Handle, 1, &fence), "vkResetFences", _device);
 
         int presentCount = _presents?.Count ?? 0;
-        ulong* waitSemaphores = stackalloc ulong[Math.Max(1, presentCount)];
-        uint* waitStages = stackalloc uint[Math.Max(1, presentCount)];
-        ulong* signalSemaphores = stackalloc ulong[Math.Max(1, presentCount)];
+        int extWaitCount = _externalWaitSemaphores?.Count ?? 0;
+        int extSignalCount = _externalSignalSemaphores?.Count ?? 0;
+        int totalWaitCount = presentCount + extWaitCount;
+        int totalSignalCount = presentCount + extSignalCount;
+
+        ulong* waitSemaphores = stackalloc ulong[Math.Max(1, totalWaitCount)];
+        uint* waitStages = stackalloc uint[Math.Max(1, totalWaitCount)];
+        ulong* signalSemaphores = stackalloc ulong[Math.Max(1, totalSignalCount)];
 
         for (int i = 0; i < presentCount; i++)
         {
@@ -347,18 +376,27 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
             waitStages[i] = VkConstants.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
             signalSemaphores[i] = _presents[i].CurrentRenderFinishedSemaphore;
         }
+        for (int i = 0; i < extWaitCount; i++)
+        {
+            waitSemaphores[presentCount + i] = _externalWaitSemaphores![i];
+            waitStages[presentCount + i] = VkConstants.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        }
+        for (int i = 0; i < extSignalCount; i++)
+        {
+            signalSemaphores[presentCount + i] = _externalSignalSemaphores![i];
+        }
 
         IntPtr cb = _cmd;
         var submitInfo = new VkSubmitInfo
         {
             sType = VkConstants.VK_STRUCTURE_TYPE_SUBMIT_INFO,
-            waitSemaphoreCount = (uint)presentCount,
-            pWaitSemaphores = presentCount > 0 ? waitSemaphores : null,
-            pWaitDstStageMask = presentCount > 0 ? waitStages : null,
+            waitSemaphoreCount = (uint)totalWaitCount,
+            pWaitSemaphores = totalWaitCount > 0 ? waitSemaphores : null,
+            pWaitDstStageMask = totalWaitCount > 0 ? waitStages : null,
             commandBufferCount = 1,
             pCommandBuffers = &cb,
-            signalSemaphoreCount = (uint)presentCount,
-            pSignalSemaphores = presentCount > 0 ? signalSemaphores : null,
+            signalSemaphoreCount = (uint)totalSignalCount,
+            pSignalSemaphores = totalSignalCount > 0 ? signalSemaphores : null,
         };
         VulkanFormats.Check(_device.DeviceApi.QueueSubmit(_device.Queue, 1, &submitInfo, fence), "vkQueueSubmit", _device);
 

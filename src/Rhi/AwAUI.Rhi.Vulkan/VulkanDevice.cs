@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.Vulkan.Interop;
 
@@ -46,6 +47,15 @@ public sealed unsafe class VulkanDevice : GpuDevice
     readonly bool _supportsSwapchain;
     readonly int _minStorageBufferOffsetAlignment;
     readonly int _optimalBufferCopyOffsetAlignment;
+    readonly bool _hasExternalMemoryFd;
+    readonly bool _hasExternalMemoryDmaBuf;
+    readonly bool _hasExternalMemoryWin32;
+    readonly bool _hasExternalMemoryAhb;
+    readonly bool _hasExternalSemaphore;
+    readonly bool _hasDedicatedAllocation;
+    readonly byte[] _deviceUuid;
+    readonly byte[] _adapterLuid;
+    readonly GpuDeviceInteropInfo _interopInfo;
 
     // Shared immutable pipeline state
     readonly ulong _linearSampler;
@@ -56,6 +66,8 @@ public sealed unsafe class VulkanDevice : GpuDevice
     readonly ulong _fragShader;
     readonly ulong _fragFastShader;
     readonly ulong _fragFilterShader;
+    readonly ulong _perspectiveVertShader;
+    readonly ulong _perspectiveFragShader;
 
     // Dummy fallback resources for unbound descriptor slots
     readonly VulkanTexture _dummyTexture;
@@ -94,7 +106,15 @@ public sealed unsafe class VulkanDevice : GpuDevice
         float timestampPeriod,
         bool supportsSwapchain,
         int minStorageBufferOffsetAlignment,
-        int optimalBufferCopyOffsetAlignment)
+        int optimalBufferCopyOffsetAlignment,
+        bool hasExternalMemoryFd,
+        bool hasExternalMemoryDmaBuf,
+        bool hasExternalMemoryWin32,
+        bool hasExternalMemoryAhb,
+        bool hasExternalSemaphore,
+        bool hasDedicatedAllocation,
+        byte[] deviceUuid,
+        byte[] adapterLuid)
     {
         _loader = loader;
         _instanceApi = instanceApi;
@@ -111,6 +131,23 @@ public sealed unsafe class VulkanDevice : GpuDevice
         _supportsSwapchain = supportsSwapchain;
         _minStorageBufferOffsetAlignment = Math.Max(16, minStorageBufferOffsetAlignment);
         _optimalBufferCopyOffsetAlignment = Math.Max(4, optimalBufferCopyOffsetAlignment);
+        _hasExternalMemoryFd = hasExternalMemoryFd;
+        _hasExternalMemoryDmaBuf = hasExternalMemoryDmaBuf;
+        _hasExternalMemoryWin32 = hasExternalMemoryWin32;
+        _hasExternalMemoryAhb = hasExternalMemoryAhb;
+        _hasExternalSemaphore = hasExternalSemaphore;
+        _hasDedicatedAllocation = hasDedicatedAllocation;
+        _deviceUuid = deviceUuid;
+        _adapterLuid = adapterLuid;
+        _interopInfo = BuildInteropInfo(
+            device,
+            hasExternalMemoryFd,
+            hasExternalMemoryDmaBuf,
+            hasExternalMemoryWin32,
+            hasExternalMemoryAhb,
+            hasExternalSemaphore,
+            deviceUuid,
+            adapterLuid);
 
         try
         {
@@ -122,6 +159,8 @@ public sealed unsafe class VulkanDevice : GpuDevice
             _fragShader = CreateShaderModule(VulkanShaders.QuadFragmentSpv);
             _fragFastShader = CreateShaderModule(VulkanShaders.QuadFastFragmentSpv);
             _fragFilterShader = CreateShaderModule(VulkanShaders.QuadFilterFragmentSpv);
+            _perspectiveVertShader = CreateShaderModule(VulkanShaders.PerspectiveQuadVertexSpv);
+            _perspectiveFragShader = CreateShaderModule(VulkanShaders.PerspectiveQuadFragmentSpv);
 
             Slots = new FrameSlot[MaxFramesInFlight];
             for (int i = 0; i < MaxFramesInFlight; i++)
@@ -219,6 +258,15 @@ public sealed unsafe class VulkanDevice : GpuDevice
             enabledInstanceExts.Add(VkConstants.VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
             portabilityEnum = true;
         }
+        bool hasProps2 = availableInstanceExts.Contains(VkConstants.VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+        if (hasProps2)
+            enabledInstanceExts.Add(VkConstants.VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+        bool hasExtMemCaps = hasProps2 && availableInstanceExts.Contains(VkConstants.VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
+        if (hasExtMemCaps)
+            enabledInstanceExts.Add(VkConstants.VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
+        bool hasExtSemCaps = hasProps2 && availableInstanceExts.Contains(VkConstants.VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME);
+        if (hasExtSemCaps)
+            enabledInstanceExts.Add(VkConstants.VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME);
 
         IntPtr instance = CreateVkInstance(loader, enabledInstanceExts, portabilityEnum);
         VulkanInstanceApi instanceApi;
@@ -244,6 +292,14 @@ public sealed unsafe class VulkanDevice : GpuDevice
         bool supportsSwapchain;
         int minSsboAlign;
         int optCopyAlign;
+        bool hasExtMemFd = false;
+        bool hasExtMemDmaBuf = false;
+        bool hasExtMemWin32 = false;
+        bool hasExtMemAhb = false;
+        bool hasExtSemAny = false;
+        bool hasDedicatedAlloc = false;
+        byte[] deviceUuid = Array.Empty<byte>();
+        byte[] adapterLuid = Array.Empty<byte>();
 
         try
         {
@@ -262,12 +318,83 @@ public sealed unsafe class VulkanDevice : GpuDevice
                 throw new NotSupportedException("No suitable Vulkan graphics physical device was found.");
             }
 
-            var enabledDeviceExts = new List<string>(2);
+            if (hasProps2 && instanceApi.GetPhysicalDeviceProperties2KHR != null)
+            {
+                VkPhysicalDeviceIDProperties idProps = default;
+                idProps.sType = VkConstants.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+                VkPhysicalDeviceProperties2 props2 = default;
+                props2.sType = VkConstants.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+                props2.pNext = &idProps;
+                instanceApi.GetPhysicalDeviceProperties2KHR(physicalDevice, &props2);
+
+                deviceUuid = new byte[VkConstants.VK_UUID_SIZE];
+                for (int i = 0; i < deviceUuid.Length; i++)
+                    deviceUuid[i] = idProps.deviceUUID[i];
+
+                if (idProps.deviceLUIDValid != 0)
+                {
+                    adapterLuid = new byte[VkConstants.VK_LUID_SIZE];
+                    for (int i = 0; i < adapterLuid.Length; i++)
+                        adapterLuid[i] = idProps.deviceLUID[i];
+                }
+            }
+
+            var enabledDeviceExts = new List<string>(12);
             supportsSwapchain = deviceExts.Contains(VkConstants.VK_KHR_SWAPCHAIN_EXTENSION_NAME);
             if (supportsSwapchain)
                 enabledDeviceExts.Add(VkConstants.VK_KHR_SWAPCHAIN_EXTENSION_NAME);
             if (deviceExts.Contains(VkConstants.VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME))
                 enabledDeviceExts.Add(VkConstants.VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
+
+            bool hasGetMemReq2 = deviceExts.Contains(VkConstants.VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME);
+            if (hasGetMemReq2)
+                enabledDeviceExts.Add(VkConstants.VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME);
+            hasDedicatedAlloc = hasGetMemReq2 && deviceExts.Contains(VkConstants.VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME);
+            if (hasDedicatedAlloc)
+                enabledDeviceExts.Add(VkConstants.VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME);
+
+            bool hasExtMem = hasExtMemCaps && deviceExts.Contains(VkConstants.VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
+            if (hasExtMem)
+                enabledDeviceExts.Add(VkConstants.VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
+
+            hasExtMemFd = hasExtMem && deviceExts.Contains(VkConstants.VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+            if (hasExtMemFd)
+                enabledDeviceExts.Add(VkConstants.VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+
+            hasExtMemDmaBuf = hasExtMemFd && deviceExts.Contains(VkConstants.VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+            if (hasExtMemDmaBuf)
+                enabledDeviceExts.Add(VkConstants.VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+
+            hasExtMemWin32 = hasExtMem && deviceExts.Contains(VkConstants.VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
+            if (hasExtMemWin32)
+                enabledDeviceExts.Add(VkConstants.VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
+
+            hasExtMemAhb = hasExtMem
+                && hasDedicatedAlloc
+                && deviceExts.Contains(VkConstants.VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME)
+                && deviceExts.Contains(VkConstants.VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME)
+                && deviceExts.Contains(VkConstants.VK_KHR_MAINTENANCE1_EXTENSION_NAME)
+                && deviceExts.Contains(VkConstants.VK_KHR_BIND_MEMORY_2_EXTENSION_NAME)
+                && deviceExts.Contains(VkConstants.VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME);
+            if (hasExtMemAhb)
+            {
+                enabledDeviceExts.Add(VkConstants.VK_KHR_MAINTENANCE1_EXTENSION_NAME);
+                enabledDeviceExts.Add(VkConstants.VK_KHR_BIND_MEMORY_2_EXTENSION_NAME);
+                enabledDeviceExts.Add(VkConstants.VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME);
+                enabledDeviceExts.Add(VkConstants.VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME);
+                enabledDeviceExts.Add(VkConstants.VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME);
+            }
+
+            bool hasExtSem = hasExtSemCaps && deviceExts.Contains(VkConstants.VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME);
+            if (hasExtSem)
+                enabledDeviceExts.Add(VkConstants.VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME);
+            bool hasExtSemFd = hasExtSem && deviceExts.Contains(VkConstants.VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+            if (hasExtSemFd)
+                enabledDeviceExts.Add(VkConstants.VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+            bool hasExtSemWin32 = hasExtSem && deviceExts.Contains(VkConstants.VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME);
+            if (hasExtSemWin32)
+                enabledDeviceExts.Add(VkConstants.VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME);
+            hasExtSemAny = hasExtSemFd || hasExtSemWin32;
 
             device = CreateVkDevice(instanceApi, physicalDevice, queueFamilyIndex, enabledDeviceExts);
             deviceApi = new VulkanDeviceApi(instanceApi, device);
@@ -289,7 +416,8 @@ public sealed unsafe class VulkanDevice : GpuDevice
                 supportsGpuTimestamps: supportsTimestamps,
                 supportsFramebufferFetch: false,
                 supportsFusedFilterLayer: true,
-                supportsSpecializedPipelines: true);
+                supportsSpecializedPipelines: true,
+                supportsPerspectiveQuad: true);
 
             timestampPeriod = props.limits.timestampPeriod;
             minSsboAlign = NextPowerOfTwo((int)Math.Min(props.limits.minStorageBufferOffsetAlignment, 4096UL));
@@ -336,7 +464,15 @@ public sealed unsafe class VulkanDevice : GpuDevice
             timestampPeriod,
             supportsSwapchain,
             minSsboAlign,
-            optCopyAlign);
+            optCopyAlign,
+            hasExtMemFd,
+            hasExtMemDmaBuf,
+            hasExtMemWin32,
+            hasExtMemAhb,
+            hasExtSemAny,
+            hasDedicatedAlloc,
+            deviceUuid,
+            adapterLuid);
     }
 
     static IntPtr CreateVkInstance(VulkanLoader loader, List<string> extensions, bool portabilityEnum)
@@ -547,6 +683,309 @@ public sealed unsafe class VulkanDevice : GpuDevice
         _lost = true;
         OnDeviceLost();
     }
+
+    public override GpuDeviceInteropInfo? GetInteropInfo()
+    {
+        ThrowIfDisposed();
+        return _interopInfo;
+    }
+
+    internal static GpuDeviceInteropInfo BuildInteropInfo(
+        IntPtr nativeDeviceHandle,
+        bool hasExternalMemoryFd,
+        bool hasExternalMemoryDmaBuf,
+        bool hasExternalMemoryWin32,
+        bool hasExternalMemoryAhb,
+        bool hasExternalSemaphore,
+        byte[]? deviceUuid,
+        byte[]? adapterLuid)
+    {
+        var handles = new List<ExternalGpuHandleKind>(5);
+        if (hasExternalMemoryFd) handles.Add(ExternalGpuHandleKind.VulkanOpaqueFd);
+        if (hasExternalMemoryDmaBuf) handles.Add(ExternalGpuHandleKind.DmaBufFd);
+        if (hasExternalMemoryWin32)
+        {
+            handles.Add(ExternalGpuHandleKind.DxgiNtHandle);
+            handles.Add(ExternalGpuHandleKind.DxgiGlobalHandle);
+        }
+        if (hasExternalMemoryAhb) handles.Add(ExternalGpuHandleKind.HardwareBuffer);
+
+        var syncs = new List<ExternalGpuSyncKind>(2);
+        if (hasExternalSemaphore) syncs.Add(ExternalGpuSyncKind.ExternalSemaphore);
+        syncs.Add(ExternalGpuSyncKind.ImplicitSameQueue);
+
+        return new GpuDeviceInteropInfo(
+            handles,
+            syncs,
+            adapterLuid is { Length: > 0 } ? adapterLuid : default,
+            deviceUuid is { Length: > 0 } ? deviceUuid : default,
+            nativeDeviceHandle);
+    }
+
+    internal static void ValidateExternalTextureDesc(in ExternalGpuTextureDesc desc, int maxTextureSize)
+    {
+        if (desc.HandleKind == ExternalGpuHandleKind.None)
+            throw new GpuInteropException("External texture HandleKind cannot be None.");
+        if (desc.Width <= 0 || desc.Height <= 0)
+            throw new GpuInteropException($"External texture dimensions must be positive (got {desc.Width}x{desc.Height}).");
+        if (desc.Width > maxTextureSize || desc.Height > maxTextureSize)
+            throw new GpuInteropException($"External texture size {desc.Width}x{desc.Height} exceeds MaxTextureSize ({maxTextureSize}).");
+        if (desc.MemoryOffset < 0)
+            throw new GpuInteropException($"External texture MemoryOffset cannot be negative (got {desc.MemoryOffset}).");
+        if (desc.MemorySize < 0)
+            throw new GpuInteropException($"External texture MemorySize cannot be negative (got {desc.MemorySize}).");
+        if (desc.RowPitch < 0)
+            throw new GpuInteropException($"External texture RowPitch cannot be negative (got {desc.RowPitch}).");
+
+        _ = VulkanFormats.ToGpuTextureFormat(desc.Format);
+
+        switch (desc.HandleKind)
+        {
+            case ExternalGpuHandleKind.VulkanOpaqueFd:
+            case ExternalGpuHandleKind.DmaBufFd:
+                if (desc.Handle <= 0)
+                    throw new GpuInteropException($"External texture handle for '{desc.HandleKind}' must be a valid positive file descriptor.");
+                break;
+            case ExternalGpuHandleKind.DxgiNtHandle:
+            case ExternalGpuHandleKind.DxgiGlobalHandle:
+            case ExternalGpuHandleKind.HardwareBuffer:
+                if (desc.Handle == 0)
+                    throw new GpuInteropException($"External texture handle for '{desc.HandleKind}' cannot be zero.");
+                break;
+            default:
+                throw new GpuInteropException($"Vulkan backend does not support importing external texture handle kind '{desc.HandleKind}'.");
+        }
+    }
+
+    public override GpuTexture ImportExternalTexture(in ExternalGpuTextureDesc desc)
+    {
+        ThrowIfDisposed();
+        if (_lost) throw new GpuInteropException("Vulkan device has been lost.");
+        ValidateExternalTextureDesc(in desc, _capabilities.MaxTextureSize);
+
+        uint vkHandleType = desc.HandleKind switch
+        {
+            ExternalGpuHandleKind.VulkanOpaqueFd => _hasExternalMemoryFd
+                ? VkConstants.VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT
+                : throw new GpuInteropException("Vulkan device does not have VK_KHR_external_memory_fd enabled for VulkanOpaqueFd import."),
+            ExternalGpuHandleKind.DmaBufFd => _hasExternalMemoryDmaBuf
+                ? VkConstants.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
+                : throw new GpuInteropException("Vulkan device does not have VK_EXT_external_memory_dma_buf enabled for DmaBufFd import."),
+            ExternalGpuHandleKind.DxgiNtHandle => _hasExternalMemoryWin32
+                ? VkConstants.VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT
+                : throw new GpuInteropException("Vulkan device does not have VK_KHR_external_memory_win32 enabled for DxgiNtHandle import."),
+            ExternalGpuHandleKind.DxgiGlobalHandle => _hasExternalMemoryWin32
+                ? VkConstants.VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_KMT_BIT
+                : throw new GpuInteropException("Vulkan device does not have VK_KHR_external_memory_win32 enabled for DxgiGlobalHandle import."),
+            ExternalGpuHandleKind.HardwareBuffer => _hasExternalMemoryAhb
+                ? VkConstants.VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID
+                : throw new GpuInteropException("Vulkan device does not have VK_ANDROID_external_memory_android_hardware_buffer enabled for HardwareBuffer import."),
+            _ => throw new GpuInteropException($"Vulkan backend does not support importing external texture handle kind '{desc.HandleKind}'."),
+        };
+
+        GpuTextureFormat gpuFormat = VulkanFormats.ToGpuTextureFormat(desc.Format);
+        uint vkFormat = VulkanFormats.ToVkFormat(gpuFormat);
+        var texDesc = new GpuTextureDesc(desc.Width, desc.Height, gpuFormat, GpuTextureUsage.Sampled);
+
+        var extImageInfo = new VkExternalMemoryImageCreateInfo
+        {
+            sType = VkConstants.VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+            handleTypes = vkHandleType,
+        };
+        var imgInfo = new VkImageCreateInfo
+        {
+            sType = VkConstants.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            pNext = &extImageInfo,
+            imageType = VkConstants.VK_IMAGE_TYPE_2D,
+            format = vkFormat,
+            extent = new VkExtent3D { width = (uint)desc.Width, height = (uint)desc.Height, depth = 1 },
+            mipLevels = 1,
+            arrayLayers = 1,
+            samples = VkConstants.VK_SAMPLE_COUNT_1_BIT,
+            tiling = VkConstants.VK_IMAGE_TILING_OPTIMAL,
+            usage = VkConstants.VK_IMAGE_USAGE_SAMPLED_BIT | VkConstants.VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            sharingMode = VkConstants.VK_SHARING_MODE_EXCLUSIVE,
+            initialLayout = VkConstants.VK_IMAGE_LAYOUT_UNDEFINED,
+        };
+
+        ulong image = 0;
+        ulong memory = 0;
+        ulong view = 0;
+        int duplicatedFd = -1;
+        bool fdConsumedByVulkan = false;
+
+        try
+        {
+            int res = _api.CreateImage(_device, &imgInfo, null, &image);
+            if (res != VkConstants.VK_SUCCESS || image == 0)
+                throw new GpuInteropException($"vkCreateImage(external {desc.HandleKind}) failed (VkResult={res}).");
+
+            VkMemoryRequirements req;
+            _api.GetImageMemoryRequirements(_device, image, &req);
+
+            uint memTypeBits = req.memoryTypeBits;
+            ulong allocSize = desc.MemorySize > 0 ? (ulong)desc.MemorySize : req.size;
+
+            var dedicated = new VkMemoryDedicatedAllocateInfo
+            {
+                sType = VkConstants.VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+                image = image,
+            };
+
+            if (desc.HandleKind is ExternalGpuHandleKind.VulkanOpaqueFd or ExternalGpuHandleKind.DmaBufFd)
+            {
+                int srcFd = checked((int)desc.Handle);
+                if (desc.HandleKind == ExternalGpuHandleKind.DmaBufFd && _api.GetMemoryFdPropertiesKHR != null)
+                {
+                    var fdProps = new VkMemoryFdPropertiesKHR
+                    {
+                        sType = VkConstants.VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR,
+                    };
+                    int propRes = _api.GetMemoryFdPropertiesKHR(_device, vkHandleType, srcFd, &fdProps);
+                    if (propRes != VkConstants.VK_SUCCESS)
+                        throw new GpuInteropException($"vkGetMemoryFdPropertiesKHR failed for {desc.HandleKind} (VkResult={propRes}).");
+                    memTypeBits &= fdProps.memoryTypeBits;
+                }
+
+                uint memType = FindExternalMemoryType(memTypeBits, desc.HandleKind);
+                int importFd = srcFd;
+                if (!desc.OwnsHandle)
+                {
+                    duplicatedFd = PosixDup(srcFd);
+                    if (duplicatedFd < 0)
+                        throw new GpuInteropException($"Failed to duplicate external file descriptor {srcFd} for {desc.HandleKind}.");
+                    importFd = duplicatedFd;
+                }
+
+                var importFdInfo = new VkImportMemoryFdInfoKHR
+                {
+                    sType = VkConstants.VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
+                    pNext = _hasDedicatedAllocation ? &dedicated : null,
+                    handleType = vkHandleType,
+                    fd = importFd,
+                };
+                var alloc = new VkMemoryAllocateInfo
+                {
+                    sType = VkConstants.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                    pNext = &importFdInfo,
+                    allocationSize = allocSize,
+                    memoryTypeIndex = memType,
+                };
+                res = _api.AllocateMemory(_device, &alloc, null, &memory);
+                if (res != VkConstants.VK_SUCCESS || memory == 0)
+                    throw new GpuInteropException($"vkAllocateMemory(external {desc.HandleKind}) failed (VkResult={res}).");
+                fdConsumedByVulkan = true;
+            }
+            else if (desc.HandleKind is ExternalGpuHandleKind.DxgiNtHandle or ExternalGpuHandleKind.DxgiGlobalHandle)
+            {
+                if (_api.GetMemoryWin32HandlePropertiesKHR != null)
+                {
+                    var winProps = new VkMemoryWin32HandlePropertiesKHR
+                    {
+                        sType = VkConstants.VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR,
+                    };
+                    int propRes = _api.GetMemoryWin32HandlePropertiesKHR(_device, vkHandleType, desc.Handle, &winProps);
+                    if (propRes != VkConstants.VK_SUCCESS)
+                        throw new GpuInteropException($"vkGetMemoryWin32HandlePropertiesKHR failed for {desc.HandleKind} (VkResult={propRes}).");
+                    memTypeBits &= winProps.memoryTypeBits;
+                }
+
+                uint memType = FindExternalMemoryType(memTypeBits, desc.HandleKind);
+                var importWinInfo = new VkImportMemoryWin32HandleInfoKHR
+                {
+                    sType = VkConstants.VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR,
+                    pNext = _hasDedicatedAllocation ? &dedicated : null,
+                    handleType = vkHandleType,
+                    handle = desc.Handle,
+                    name = null,
+                };
+                var alloc = new VkMemoryAllocateInfo
+                {
+                    sType = VkConstants.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                    pNext = &importWinInfo,
+                    allocationSize = allocSize,
+                    memoryTypeIndex = memType,
+                };
+                res = _api.AllocateMemory(_device, &alloc, null, &memory);
+                if (res != VkConstants.VK_SUCCESS || memory == 0)
+                    throw new GpuInteropException($"vkAllocateMemory(external {desc.HandleKind}) failed (VkResult={res}).");
+            }
+            else
+            {
+                if (_api.GetAndroidHardwareBufferPropertiesANDROID != null)
+                {
+                    var ahbProps = new VkAndroidHardwareBufferPropertiesANDROID
+                    {
+                        sType = VkConstants.VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
+                    };
+                    int propRes = _api.GetAndroidHardwareBufferPropertiesANDROID(_device, desc.Handle, &ahbProps);
+                    if (propRes != VkConstants.VK_SUCCESS)
+                        throw new GpuInteropException($"vkGetAndroidHardwareBufferPropertiesANDROID failed (VkResult={propRes}).");
+                    memTypeBits &= ahbProps.memoryTypeBits;
+                    if (desc.MemorySize == 0 && ahbProps.allocationSize > 0)
+                        allocSize = ahbProps.allocationSize;
+                }
+
+                uint memType = FindExternalMemoryType(memTypeBits, desc.HandleKind);
+                var importAhbInfo = new VkImportAndroidHardwareBufferInfoANDROID
+                {
+                    sType = VkConstants.VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID,
+                    pNext = _hasDedicatedAllocation ? &dedicated : null,
+                    buffer = desc.Handle,
+                };
+                var alloc = new VkMemoryAllocateInfo
+                {
+                    sType = VkConstants.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                    pNext = &importAhbInfo,
+                    allocationSize = allocSize,
+                    memoryTypeIndex = memType,
+                };
+                res = _api.AllocateMemory(_device, &alloc, null, &memory);
+                if (res != VkConstants.VK_SUCCESS || memory == 0)
+                    throw new GpuInteropException($"vkAllocateMemory(external {desc.HandleKind}) failed (VkResult={res}).");
+            }
+
+            res = _api.BindImageMemory(_device, image, memory, (ulong)desc.MemoryOffset);
+            if (res != VkConstants.VK_SUCCESS)
+                throw new GpuInteropException($"vkBindImageMemory(external {desc.HandleKind}) failed (VkResult={res}).");
+
+            view = CreateImageView(image, vkFormat);
+            var tex = new VulkanTexture(this, texDesc, image, memory, view, ownsImage: true, VkConstants.VK_IMAGE_LAYOUT_GENERAL);
+            MarkTextureDirtyForShaderRead(tex);
+            return tex;
+        }
+        catch (GpuInteropException)
+        {
+            if (!fdConsumedByVulkan && duplicatedFd >= 0) PosixClose(duplicatedFd);
+            if (view != 0) _api.DestroyImageView(_device, view, null);
+            if (memory != 0) _api.FreeMemory(_device, memory, null);
+            if (image != 0) _api.DestroyImage(_device, image, null);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            if (!fdConsumedByVulkan && duplicatedFd >= 0) PosixClose(duplicatedFd);
+            if (view != 0) _api.DestroyImageView(_device, view, null);
+            if (memory != 0) _api.FreeMemory(_device, memory, null);
+            if (image != 0) _api.DestroyImage(_device, image, null);
+            throw new GpuInteropException($"Failed to import external Vulkan texture ({desc.HandleKind}): {ex.Message}", ex);
+        }
+    }
+
+    uint FindExternalMemoryType(uint memoryTypeBits, ExternalGpuHandleKind kind)
+    {
+        if (TryFindMemoryType(memoryTypeBits, VkConstants.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, out uint idx))
+            return idx;
+        if (TryFindMemoryType(memoryTypeBits, 0, out idx))
+            return idx;
+        throw new GpuInteropException($"No compatible Vulkan memory type found for external handle kind '{kind}' (bits=0x{memoryTypeBits:X}).");
+    }
+
+    [DllImport("libc", EntryPoint = "dup", SetLastError = true)]
+    static extern int PosixDup(int fd);
+
+    [DllImport("libc", EntryPoint = "close")]
+    static extern int PosixClose(int fd);
 
     public override GpuTexture CreateTexture(in GpuTextureDesc desc)
     {
@@ -1013,11 +1452,13 @@ public sealed unsafe class VulkanDevice : GpuDevice
         var key = (kind, blend, format);
         if (_pipelines.TryGetValue(key, out ulong existing)) return existing;
 
+        ulong vertModule = kind == GpuPipelineKind.PerspectiveQuad ? _perspectiveVertShader : _vertShader;
         ulong fragModule = kind switch
         {
             GpuPipelineKind.Quad => _fragShader,
             GpuPipelineKind.QuadFast => _fragFastShader,
             GpuPipelineKind.QuadFilter => _fragFilterShader,
+            GpuPipelineKind.PerspectiveQuad => _perspectiveFragShader,
             _ => _fragShader,
         };
 
@@ -1028,7 +1469,7 @@ public sealed unsafe class VulkanDevice : GpuDevice
             {
                 sType = VkConstants.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                 stage = VkConstants.VK_SHADER_STAGE_VERTEX_BIT,
-                module = _vertShader,
+                module = vertModule,
                 pName = pMain,
             };
             stages[1] = new VkPipelineShaderStageCreateInfo
@@ -1427,6 +1868,8 @@ public sealed unsafe class VulkanDevice : GpuDevice
         if (_fragShader != 0) _api.DestroyShaderModule(_device, _fragShader, null);
         if (_fragFastShader != 0) _api.DestroyShaderModule(_device, _fragFastShader, null);
         if (_fragFilterShader != 0) _api.DestroyShaderModule(_device, _fragFilterShader, null);
+        if (_perspectiveVertShader != 0) _api.DestroyShaderModule(_device, _perspectiveVertShader, null);
+        if (_perspectiveFragShader != 0) _api.DestroyShaderModule(_device, _perspectiveFragShader, null);
         if (_linearSampler != 0) _api.DestroySampler(_device, _linearSampler, null);
         if (_pipelineLayout != 0) _api.DestroyPipelineLayout(_device, _pipelineLayout, null);
         if (_descriptorSetLayout != 0) _api.DestroyDescriptorSetLayout(_device, _descriptorSetLayout, null);

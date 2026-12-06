@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.Gles.Interop;
 using static AwAUI.Rhi.Gles.Interop.GlConstants;
@@ -56,7 +57,12 @@ public sealed unsafe class GlesDevice : GpuDevice
     readonly IntPtr _offscreenSurface;
     readonly Queue<GlesSubmission> _inFlight = new();
     readonly string _name;
+    readonly bool _supportsDmaBufImport;
+    readonly bool _supportsDmaBufModifiers;
+    readonly bool _supportsHardwareBufferImport;
+    readonly GpuDeviceInteropInfo _interopInfo;
     int _program;
+    int _perspectiveProgram;
     int _uniformBuffer;
     int _samplerNearest;
     int _samplerLinear;
@@ -74,8 +80,22 @@ public sealed unsafe class GlesDevice : GpuDevice
         _context = context;
         _offscreenSurface = offscreenSurface;
         _name = gl.GetStringValue(GL_RENDERER) ?? "OpenGL ES";
-        Capabilities = new GpuCapabilities(QueryMaxTextureSize(), supportsGpuTimestamps: false);
-        SupportsBgraUpload = DetectBgraUpload();
+        Capabilities = new GpuCapabilities(
+            QueryMaxTextureSize(),
+            supportsGpuTimestamps: false,
+            supportsPerspectiveQuad: true);
+        string glExtensions = gl.GetStringValue(GL_EXTENSIONS) ?? string.Empty;
+        string eglExtensions = egl.QueryExtensions(display);
+        SupportsBgraUpload = glExtensions.Contains("GL_EXT_texture_format_BGRA8888")
+                             || glExtensions.Contains("GL_NV_texture_format_BGRA8888");
+        bool hasEglImageTarget = gl.EglImageTargetTexture2DOes is not null
+                                 && (glExtensions.Contains("GL_OES_EGL_image") || glExtensions.Contains("GL_OES_EGL_image_external"));
+        bool hasEglImageBase = egl.CreateImageKhr is not null
+                               && (eglExtensions.Contains("EGL_KHR_image_base") || eglExtensions.Contains("EGL_KHR_image"));
+        _supportsDmaBufImport = hasEglImageTarget && hasEglImageBase && eglExtensions.Contains("EGL_EXT_image_dma_buf_import");
+        _supportsDmaBufModifiers = _supportsDmaBufImport && eglExtensions.Contains("EGL_EXT_image_dma_buf_import_modifiers");
+        _supportsHardwareBufferImport = hasEglImageTarget && hasEglImageBase && eglExtensions.Contains("EGL_ANDROID_image_native_buffer");
+        _interopInfo = BuildInteropInfo(context, _supportsDmaBufImport, _supportsHardwareBufferImport);
         try
         {
             InitializeGl();
@@ -302,42 +322,24 @@ public sealed unsafe class GlesDevice : GpuDevice
         if (major != 0 && major < 3)
             throw new PlatformNotSupportedException($"OpenGL ES {major}.x is not supported; AwAUI requires OpenGL ES 3.0.");
 
-        int vertex = CompileShader(GL_VERTEX_SHADER, GlesShaders.VertexSource);
-        int fragment = -1;
-        try
-        {
-            fragment = CompileShader(GL_FRAGMENT_SHADER, GlesShaders.FragmentSource);
-            _program = _gl.CreateProgram();
-            if (_program == 0) throw new GpuException("glCreateProgram failed.");
-            _gl.AttachShader(_program, vertex);
-            _gl.AttachShader(_program, fragment);
-            _gl.LinkProgram(_program);
-            _gl.GetProgramiv(_program, GL_LINK_STATUS, out int linked);
-            if (linked == 0)
-                throw new GpuException("GLSL link failed: " + ProgramLog(_program));
-        }
-        finally
-        {
-            _gl.DeleteShader(vertex);
-            if (fragment != -1) _gl.DeleteShader(fragment);
-        }
-
+        _program = LinkProgram(GlesShaders.VertexSource, GlesShaders.FragmentSource);
         _gl.UseProgram(_program);
         // 采样器单元：0..3 与 Metal 的纹理槽位一一对应，4 是裁剪形状数组。
-        SetSamplerUniform("coverageTex", GpuQuadUniforms.CoverageTextureSlot);
-        SetSamplerUniform("lutTex", GpuQuadUniforms.GradientTextureSlot);
-        SetSamplerUniform("clipTex", GpuQuadUniforms.ClipTextureSlot);
-        SetSamplerUniform("dstTex", GpuQuadUniforms.DstTextureSlot);
-        SetSamplerUniform("clipShapesTex", 4);
-        uint block = _gl.GetUniformBlockIndex(_program, "QuadUniforms");
-        if (block != GlInvalidIndex)
-        {
-            _gl.UniformBlockBinding(_program, block, 0);
-        }
-        else
-        {
-            // 顶点与片元都声明了同一个块；没有块说明着色器没编译成功（上面已抛）或块被优化掉
-        }
+        SetSamplerUniform(_program, "coverageTex", GpuQuadUniforms.CoverageTextureSlot);
+        SetSamplerUniform(_program, "lutTex", GpuQuadUniforms.GradientTextureSlot);
+        SetSamplerUniform(_program, "clipTex", GpuQuadUniforms.ClipTextureSlot);
+        SetSamplerUniform(_program, "dstTex", GpuQuadUniforms.DstTextureSlot);
+        SetSamplerUniform(_program, "clipShapesTex", 4);
+        BindQuadUniformsBlock(_program);
+
+        _perspectiveProgram = LinkProgram(GlesShaders.PerspectiveVertexSource, GlesShaders.PerspectiveFragmentSource);
+        _gl.UseProgram(_perspectiveProgram);
+        SetSamplerUniform(_perspectiveProgram, "coverageTex", GpuQuadUniforms.CoverageTextureSlot);
+        SetSamplerUniform(_perspectiveProgram, "clipTex", GpuQuadUniforms.ClipTextureSlot);
+        SetSamplerUniform(_perspectiveProgram, "dstTex", GpuQuadUniforms.DstTextureSlot);
+        SetSamplerUniform(_perspectiveProgram, "clipShapesTex", 4);
+        BindQuadUniformsBlock(_perspectiveProgram);
+        _gl.UseProgram(_program);
 
         _gl.GenBuffers(1, out _uniformBuffer);
         _gl.BindBuffer(GL_UNIFORM_BUFFER, _uniformBuffer);
@@ -350,9 +352,45 @@ public sealed unsafe class GlesDevice : GpuDevice
         CheckGl("device initialization");
     }
 
-    void SetSamplerUniform(string name, int unit)
+    int LinkProgram(string vertexSource, string fragmentSource)
     {
-        int location = _gl.GetUniformLocation(_program, name);
+        int vertex = CompileShader(GL_VERTEX_SHADER, vertexSource);
+        int fragment = -1;
+        int program = 0;
+        try
+        {
+            fragment = CompileShader(GL_FRAGMENT_SHADER, fragmentSource);
+            program = _gl.CreateProgram();
+            if (program == 0) throw new GpuException("glCreateProgram failed.");
+            _gl.AttachShader(program, vertex);
+            _gl.AttachShader(program, fragment);
+            _gl.LinkProgram(program);
+            _gl.GetProgramiv(program, GL_LINK_STATUS, out int linked);
+            if (linked == 0)
+            {
+                string log = ProgramLog(program);
+                _gl.DeleteProgram(program);
+                throw new GpuException("GLSL link failed: " + log);
+            }
+            return program;
+        }
+        finally
+        {
+            _gl.DeleteShader(vertex);
+            if (fragment != -1) _gl.DeleteShader(fragment);
+        }
+    }
+
+    void BindQuadUniformsBlock(int program)
+    {
+        uint block = _gl.GetUniformBlockIndex(program, "QuadUniforms");
+        if (block != GlInvalidIndex)
+            _gl.UniformBlockBinding(program, block, 0);
+    }
+
+    void SetSamplerUniform(int program, string name, int unit)
+    {
+        int location = _gl.GetUniformLocation(program, name);
         if (location >= 0) _gl.Uniform1i(location, unit);
     }
 
@@ -443,13 +481,6 @@ public sealed unsafe class GlesDevice : GpuDevice
         return max > 0 ? max : 2048;
     }
 
-    bool DetectBgraUpload()
-    {
-        var extensions = _gl.GetStringValue(GL_EXTENSIONS) ?? string.Empty;
-        return extensions.Contains("GL_EXT_texture_format_BGRA8888")
-               || extensions.Contains("GL_NV_texture_format_BGRA8888");
-    }
-
     // ------------------------------------------------------------------ GpuDevice
 
     public override string Name => _name;
@@ -472,11 +503,174 @@ public sealed unsafe class GlesDevice : GpuDevice
     internal IntPtr Config => _config;
     internal IntPtr Context => _context;
     internal int Program => _program;
+    internal int PerspectiveProgram => _perspectiveProgram;
     internal int UniformBuffer => _uniformBuffer;
     internal int ClipPlaceholderTexture => _clipPlaceholderTexture;
     internal bool Disposed => _disposed;
     internal int Sampler(GpuSamplerFilter filter) =>
         filter == GpuSamplerFilter.Linear ? _samplerLinear : _samplerNearest;
+
+    public override GpuDeviceInteropInfo? GetInteropInfo()
+    {
+        ThrowIfDisposed();
+        return _interopInfo;
+    }
+
+    internal static GpuDeviceInteropInfo BuildInteropInfo(
+        IntPtr nativeContextHandle,
+        bool supportsDmaBufImport,
+        bool supportsHardwareBufferImport)
+    {
+        var handles = new List<ExternalGpuHandleKind>(2);
+        if (supportsDmaBufImport) handles.Add(ExternalGpuHandleKind.DmaBufFd);
+        if (supportsHardwareBufferImport) handles.Add(ExternalGpuHandleKind.HardwareBuffer);
+
+        return new GpuDeviceInteropInfo(
+            handles,
+            new[] { ExternalGpuSyncKind.ImplicitSameQueue },
+            nativeDeviceHandle: nativeContextHandle);
+    }
+
+    internal static void ValidateExternalTextureDesc(in ExternalGpuTextureDesc desc, int maxTextureSize)
+    {
+        if (desc.HandleKind == ExternalGpuHandleKind.None)
+            throw new GpuInteropException("External texture HandleKind cannot be None.");
+        if (desc.Width <= 0 || desc.Height <= 0)
+            throw new GpuInteropException($"External texture dimensions must be positive (got {desc.Width}x{desc.Height}).");
+        if (desc.Width > maxTextureSize || desc.Height > maxTextureSize)
+            throw new GpuInteropException($"External texture size {desc.Width}x{desc.Height} exceeds MaxTextureSize ({maxTextureSize}).");
+        if (desc.MemoryOffset < 0)
+            throw new GpuInteropException($"External texture MemoryOffset cannot be negative (got {desc.MemoryOffset}).");
+        if (desc.RowPitch < 0)
+            throw new GpuInteropException($"External texture RowPitch cannot be negative (got {desc.RowPitch}).");
+
+        _ = GlesFormats.ToGpuTextureFormat(desc.Format);
+
+        switch (desc.HandleKind)
+        {
+            case ExternalGpuHandleKind.DmaBufFd:
+                if (desc.Handle <= 0)
+                    throw new GpuInteropException("External texture handle for DmaBufFd must be a valid positive file descriptor.");
+                break;
+            case ExternalGpuHandleKind.HardwareBuffer:
+                if (desc.Handle == 0)
+                    throw new GpuInteropException("External texture handle for HardwareBuffer cannot be zero.");
+                break;
+            default:
+                throw new GpuInteropException($"OpenGL ES / EGL backend does not support importing external texture handle kind '{desc.HandleKind}'.");
+        }
+    }
+
+    public override GpuTexture ImportExternalTexture(in ExternalGpuTextureDesc desc)
+    {
+        ThrowIfDisposed();
+        if (_lost) throw new GpuInteropException("The OpenGL ES context was lost.");
+        ValidateExternalTextureDesc(in desc, Capabilities.MaxTextureSize);
+
+        GpuTextureFormat gpuFormat = GlesFormats.ToGpuTextureFormat(desc.Format);
+        IntPtr eglImage;
+        int ownedFd = -1;
+
+        if (desc.HandleKind == ExternalGpuHandleKind.DmaBufFd)
+        {
+            if (!_supportsDmaBufImport || _egl.CreateImageKhr is null || _gl.EglImageTargetTexture2DOes is null)
+                throw new GpuInteropException("EGL_EXT_image_dma_buf_import / GL_OES_EGL_image is not available on this OpenGL ES device.");
+
+            int fourcc = GlesFormats.ToDrmFourcc(desc.Format);
+            int fd = checked((int)desc.Handle);
+            int pitch = desc.RowPitch > 0 ? desc.RowPitch : checked(desc.Width * GpuTexture.BytesPerPixel(gpuFormat));
+            int offset = checked((int)desc.MemoryOffset);
+
+            var attribs = new List<int>(18)
+            {
+                EglConstants.EGL_WIDTH, desc.Width,
+                EglConstants.EGL_HEIGHT, desc.Height,
+                EglConstants.EGL_LINUX_DRM_FOURCC_EXT, fourcc,
+                EglConstants.EGL_DMA_BUF_PLANE0_FD_EXT, fd,
+                EglConstants.EGL_DMA_BUF_PLANE0_OFFSET_EXT, offset,
+                EglConstants.EGL_DMA_BUF_PLANE0_PITCH_EXT, pitch,
+            };
+            if (desc.DrmFormatModifier != 0 && _supportsDmaBufModifiers)
+            {
+                attribs.Add(EglConstants.EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT);
+                attribs.Add(unchecked((int)(desc.DrmFormatModifier & 0xFFFFFFFFUL)));
+                attribs.Add(EglConstants.EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT);
+                attribs.Add(unchecked((int)(desc.DrmFormatModifier >> 32)));
+            }
+            attribs.Add(EglConstants.EGL_NONE);
+
+            eglImage = _egl.CreateImageKhr(_display, EglConstants.EGL_NO_CONTEXT, EglConstants.EGL_LINUX_DMA_BUF_EXT, IntPtr.Zero, attribs.ToArray());
+            if (eglImage == EglConstants.EGL_NO_IMAGE_KHR)
+            {
+                int err = _egl.GetError();
+                throw new GpuInteropException($"eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT) failed (0x{err:X4}).");
+            }
+            if (desc.OwnsHandle) ownedFd = fd;
+        }
+        else
+        {
+            if (!_supportsHardwareBufferImport || _egl.CreateImageKhr is null || _gl.EglImageTargetTexture2DOes is null)
+                throw new GpuInteropException("EGL_ANDROID_image_native_buffer / GL_OES_EGL_image is not available on this OpenGL ES device.");
+
+            IntPtr clientBuffer = _egl.GetNativeClientBufferAndroid is not null
+                ? _egl.GetNativeClientBufferAndroid(desc.Handle)
+                : desc.Handle;
+            if (clientBuffer == IntPtr.Zero)
+                throw new GpuInteropException("eglGetNativeClientBufferANDROID returned null for the HardwareBuffer handle.");
+
+            int[] attribs = { EglConstants.EGL_IMAGE_PRESERVED_KHR, EglConstants.EGL_TRUE, EglConstants.EGL_NONE };
+            eglImage = _egl.CreateImageKhr(_display, EglConstants.EGL_NO_CONTEXT, EglConstants.EGL_NATIVE_BUFFER_ANDROID, clientBuffer, attribs);
+            if (eglImage == EglConstants.EGL_NO_IMAGE_KHR)
+            {
+                int err = _egl.GetError();
+                throw new GpuInteropException($"eglCreateImageKHR(EGL_NATIVE_BUFFER_ANDROID) failed (0x{err:X4}).");
+            }
+        }
+
+        int handle = 0;
+        try
+        {
+            _gl.GetError();
+            _gl.GenTextures(1, out handle);
+            if (handle == 0)
+                throw new GpuInteropException("glGenTextures failed for external texture import.");
+            _gl.BindTexture(GL_TEXTURE_2D, handle);
+            _gl.EglImageTargetTexture2DOes!(GL_TEXTURE_2D, eglImage);
+            _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
+            _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
+            _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (int)GL_CLAMP_TO_EDGE);
+            _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (int)GL_CLAMP_TO_EDGE);
+            _gl.BindTexture(GL_TEXTURE_2D, 0);
+
+            uint glErr = _gl.GetError();
+            if (glErr != GL_NO_ERROR)
+                throw new GpuInteropException($"glEGLImageTargetTexture2DOES failed (GL error 0x{glErr:X4}).");
+
+            return new GlesTexture(this, handle, desc.Width, desc.Height, gpuFormat, GpuTextureUsage.Sampled, eglImage, ownedFd);
+        }
+        catch
+        {
+            if (handle != 0) _gl.DeleteTextures(1, ref handle);
+            DestroyEglImage(eglImage);
+            throw;
+        }
+    }
+
+    internal void DestroyEglImage(IntPtr eglImage)
+    {
+        if (_disposed || eglImage == IntPtr.Zero) return;
+        _egl.DestroyImageKhr?.Invoke(_display, eglImage);
+    }
+
+    internal static void CloseOwnedFd(int fd)
+    {
+        if (fd < 0) return;
+        try { PosixClose(fd); }
+        catch { /* ignore on non-POSIX hosts */ }
+    }
+
+    [DllImport("libc", EntryPoint = "close")]
+    static extern int PosixClose(int fd);
 
     public override GpuTexture CreateTexture(in GpuTextureDesc desc)
     {
@@ -652,6 +846,7 @@ public sealed unsafe class GlesDevice : GpuDevice
             _reusableCommandList = null;
         }
         if (_program != 0) { _gl.DeleteProgram(_program); _program = 0; }
+        if (_perspectiveProgram != 0) { _gl.DeleteProgram(_perspectiveProgram); _perspectiveProgram = 0; }
         if (_uniformBuffer != 0) { int b = _uniformBuffer; _gl.DeleteBuffers(1, ref b); _uniformBuffer = 0; }
         if (_samplerNearest != 0) { int s = _samplerNearest; _gl.DeleteSamplers(1, ref s); _samplerNearest = 0; }
         if (_samplerLinear != 0) { int s = _samplerLinear; _gl.DeleteSamplers(1, ref s); _samplerLinear = 0; }

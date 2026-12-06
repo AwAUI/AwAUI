@@ -17,18 +17,22 @@
 //   Draw           12  vertexCount, instanceCount, firstInstance
 //   ReadPixels     13  textureId, x, y, w, h, destinationAddress
 //   Present        14
+//   ImportExternal 15  id, sourceCanvasHandle, w, h, format(u8), flipY(u8), premultiplyAlpha(u8)
 //
 // canvas 通过 globalThis.__awauiCanvases（handle → HTMLCanvasElement，由 awaui-browser.js 在 attachCanvas 时填充）解析。
 // 纹理坐标一律是左上原点；GL 的原点在左下，因此 scissor / readPixels / 拷贝都做 y 翻转。
 
 const OP_CREATE_TEXTURE = 1, OP_DESTROY_TEXTURE = 2, OP_UPLOAD_TEXTURE = 3, OP_COPY_TEXTURE = 4,
     OP_BEGIN_PASS = 5, OP_END_PASS = 6, OP_SET_PIPELINE = 7, OP_SET_SCISSOR = 8, OP_SET_TEXTURE = 9,
-    OP_SET_BUFFER = 10, OP_SET_UNIFORMS = 11, OP_DRAW = 12, OP_READ_PIXELS = 13, OP_PRESENT = 14;
+    OP_SET_BUFFER = 10, OP_SET_UNIFORMS = 11, OP_DRAW = 12, OP_READ_PIXELS = 13, OP_PRESENT = 14,
+    OP_IMPORT_EXTERNAL_TEXTURE = 15;
 
-const FORMAT_RGBA = 0, FORMAT_BGRA = 1, FORMAT_R8 = 2;
+const FORMAT_RGBA = 0, FORMAT_BGRA = 1, FORMAT_R8 = 2, FORMAT_RGBA16F = 3;
 const FILTER_NEAREST = 0, FILTER_LINEAR = 1;
-const INSTANCE_STRIDE = 176;      // GpuQuadInstance.SizeInBytes
-const CLIP_SHAPE_BYTES = 64;      // GpuClipShape.SizeInBytes
+const PIPELINE_QUAD = 0, PIPELINE_PERSPECTIVE_QUAD = 4;
+const INSTANCE_STRIDE = 176;              // GpuQuadInstance.SizeInBytes
+const PERSPECTIVE_INSTANCE_STRIDE = 128;  // GpuPerspectiveQuadInstance.SizeInBytes
+const CLIP_SHAPE_BYTES = 64;              // GpuClipShape.SizeInBytes
 const CONTEXT_LOST_WEBGL = 0x9242;
 
 let runtime = null;
@@ -65,7 +69,8 @@ function resolveCanvas(handle) {
 
 // ------------------------------------------------------------------ 上下文与固定管线
 
-export function create(canvasHandle, vertexSource, fragmentSource, alpha, antialias, preserveDrawingBuffer) {
+export function create(canvasHandle, vertexSource, fragmentSource, alpha, antialias, preserveDrawingBuffer,
+    perspectiveVertexSource = null, perspectiveFragmentSource = null) {
     const existing = contexts.get(canvasHandle);
     if (existing) return existing.lost ? 0 : 1;
     const canvas = resolveCanvas(canvasHandle);
@@ -89,11 +94,14 @@ export function create(canvasHandle, vertexSource, fragmentSource, alpha, antial
     const state = {
         handle: canvasHandle, canvas, gl, abort, lost: false,
         program: null, vao: null, loc: null,
+        perspectiveProgram: null, perspectiveVao: null, perspectiveLoc: null,
+        activePipeline: PIPELINE_QUAD,
+        lastUniformTarget: null, lastUniformDst: null,
         textures: new Map(), buffers: new Map(), instance: null,
         clipTexture: null, emptyClip: null, passHeight: 0, passTarget: 0,
         targetWidth: 0, targetHeight: 0,
     };
-    if (!initProgram(state, vertexSource, fragmentSource)) return 0;
+    if (!initPrograms(state, vertexSource, fragmentSource, perspectiveVertexSource, perspectiveFragmentSource)) return 0;
     installLossListeners(state);
     contexts.set(canvasHandle, state);
     return 1;
@@ -117,6 +125,8 @@ export function dispose(canvasHandle) {
     if (s.emptyClip) { s.gl.deleteTexture(s.emptyClip); s.emptyClip = null; }
     if (s.program) { s.gl.deleteProgram(s.program); s.program = null; }
     if (s.vao) { s.gl.deleteVertexArray(s.vao); s.vao = null; }
+    if (s.perspectiveProgram) { s.gl.deleteProgram(s.perspectiveProgram); s.perspectiveProgram = null; }
+    if (s.perspectiveVao) { s.gl.deleteVertexArray(s.perspectiveVao); s.perspectiveVao = null; }
 }
 
 function installLossListeners(s) {
@@ -141,6 +151,9 @@ function markLost(s) {
     s.program = null;
     s.vao = null;
     s.loc = null;
+    s.perspectiveProgram = null;
+    s.perspectiveVao = null;
+    s.perspectiveLoc = null;
     try { cb?.OnContextLost(s.handle); } catch { /* ignore */ }
 }
 
@@ -152,8 +165,10 @@ function restore(s) {
     s.textures.clear();
     s.program = null;
     s.vao = null;
+    s.perspectiveProgram = null;
+    s.perspectiveVao = null;
     // 着色器源码只保留在 C# 侧；恢复时从设备缓存里取
-    if (s.sources && !initProgram(s, s.sources.vertex, s.sources.fragment)) {
+    if (s.sources && !initPrograms(s, s.sources.vertex, s.sources.fragment, s.sources.pVertex, s.sources.pFragment)) {
         s.lost = true;
         return;
     }
@@ -172,12 +187,10 @@ function compile(gl, type, source) {
     return shader;
 }
 
-function initProgram(s, vertexSource, fragmentSource) {
-    if (!s.sources) s.sources = { vertex: vertexSource, fragment: fragmentSource };
-    const gl = s.gl;
+function linkProgram(gl, vertexSource, fragmentSource) {
     const vs = compile(gl, gl.VERTEX_SHADER, vertexSource);
     const fs = compile(gl, gl.FRAGMENT_SHADER, fragmentSource);
-    if (!vs || !fs) { if (vs) gl.deleteShader(vs); if (fs) gl.deleteShader(fs); return false; }
+    if (!vs || !fs) { if (vs) gl.deleteShader(vs); if (fs) gl.deleteShader(fs); return null; }
     const program = gl.createProgram();
     gl.attachShader(program, vs);
     gl.attachShader(program, fs);
@@ -187,8 +200,23 @@ function initProgram(s, vertexSource, fragmentSource) {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
         console.error('AwAUI WebGL program link failed: ' + gl.getProgramInfoLog(program));
         gl.deleteProgram(program);
-        return false;
+        return null;
     }
+    return program;
+}
+
+function initPrograms(s, vertexSource, fragmentSource, perspectiveVertexSource, perspectiveFragmentSource) {
+    if (!s.sources) {
+        s.sources = {
+            vertex: vertexSource,
+            fragment: fragmentSource,
+            pVertex: perspectiveVertexSource,
+            pFragment: perspectiveFragmentSource,
+        };
+    }
+    const gl = s.gl;
+    const program = linkProgram(gl, vertexSource, fragmentSource);
+    if (!program) return false;
     s.program = program;
     s.vao = gl.createVertexArray();
     gl.bindVertexArray(s.vao);
@@ -205,6 +233,26 @@ function initProgram(s, vertexSource, fragmentSource) {
     gl.uniform1i(gl.getUniformLocation(program, 'u_clip'), 2);
     gl.uniform1i(gl.getUniformLocation(program, 'u_dstTex'), 3);
     gl.uniform1i(gl.getUniformLocation(program, 'u_clips'), 4);
+
+    if (perspectiveVertexSource && perspectiveFragmentSource) {
+        const pProg = linkProgram(gl, perspectiveVertexSource, perspectiveFragmentSource);
+        if (!pProg) return false;
+        s.perspectiveProgram = pProg;
+        s.perspectiveVao = gl.createVertexArray();
+        gl.useProgram(pProg);
+        s.perspectiveLoc = {
+            target: gl.getUniformLocation(pProg, 'u_target'),
+            dst: gl.getUniformLocation(pProg, 'u_dst'),
+            targetSize: gl.getUniformLocation(pProg, 'u_targetSize'),
+            flipY: gl.getUniformLocation(pProg, 'u_flipY'),
+        };
+        gl.uniform1i(gl.getUniformLocation(pProg, 'u_coverage'), 0);
+        gl.uniform1i(gl.getUniformLocation(pProg, 'u_clip'), 2);
+        gl.uniform1i(gl.getUniformLocation(pProg, 'u_dstTex'), 3);
+        gl.uniform1i(gl.getUniformLocation(pProg, 'u_clips'), 4);
+        gl.useProgram(program);
+    }
+
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
     gl.disable(gl.SCISSOR_TEST);
@@ -230,7 +278,9 @@ function createTexture(s, id, w, h, format, usage, hasFbo) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, format === FORMAT_R8 ? gl.R8 : gl.RGBA8, w, h);
+    const internalFmt = format === FORMAT_R8 ? gl.R8
+        : (format === FORMAT_RGBA16F && gl.RGBA16F ? gl.RGBA16F : gl.RGBA8);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, internalFmt, w, h);
     const record = { tex, fbo: null, readFbo: null, drawFbo: null, w, h, format, usage };
     if (hasFbo) {
         const fbo = gl.createFramebuffer();
@@ -331,9 +381,45 @@ function uploadClipShapes(s, mem, dataOffset, dataLength) {
 
 // ------------------------------------------------------------------ 顶点属性
 
+function importExternalTexture(s, id, sourceCanvasHandle, w, h, format, flipY, premultiplyAlpha) {
+    const gl = s.gl;
+    const source = resolveCanvas(sourceCanvasHandle);
+    let record = s.textures.get(id);
+    if (!record) {
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        record = { tex, fbo: null, readFbo: null, drawFbo: null, w, h, format, usage: 1 };
+        s.textures.set(id, record);
+    } else {
+        gl.bindTexture(gl.TEXTURE_2D, record.tex);
+        record.w = w;
+        record.h = h;
+    }
+    if (!source) return;
+    if (gl.UNPACK_FLIP_Y_WEBGL !== undefined) gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, flipY ? 1 : 0);
+    if (gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL !== undefined) gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, premultiplyAlpha ? 1 : 0);
+    const internalFmt = (format === FORMAT_RGBA16F && gl.RGBA16F) ? gl.RGBA16F : gl.RGBA8;
+    const srcType = (format === FORMAT_RGBA16F && gl.HALF_FLOAT) ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+    gl.texImage2D(gl.TEXTURE_2D, 0, internalFmt, gl.RGBA, srcType, source);
+    if (gl.UNPACK_FLIP_Y_WEBGL !== undefined) gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    if (gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL !== undefined) gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+}
+
 function bindInstanceAttributes(s, buffer, baseOffset) {
     const gl = s.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    if (s.activePipeline === PIPELINE_PERSPECTIVE_QUAD) {
+        for (let location = 0; location < 8; location++) {
+            gl.enableVertexAttribArray(location);
+            gl.vertexAttribPointer(location, 4, gl.FLOAT, false, PERSPECTIVE_INSTANCE_STRIDE, baseOffset + location * 16);
+            gl.vertexAttribDivisor(location, 1);
+        }
+        return;
+    }
     for (let location = 0; location < 10; location++) {
         gl.enableVertexAttribArray(location);
         gl.vertexAttribPointer(location, 4, gl.FLOAT, false, INSTANCE_STRIDE, baseOffset + location * 16);
@@ -429,6 +515,9 @@ function interpret(s, view, mem, dataBase) {
                 }
                 s.targetWidth = width;
                 s.targetHeight = height;
+                s.activePipeline = PIPELINE_QUAD;
+                s.lastUniformTarget = null;
+                s.lastUniformDst = null;
                 gl.viewport(0, 0, width, height);
                 gl.disable(gl.SCISSOR_TEST);
                 gl.useProgram(s.program);
@@ -449,7 +538,30 @@ function interpret(s, view, mem, dataBase) {
                 break;
             case OP_SET_PIPELINE: {
                 const kind = readByte(), blend = readByte();
-                if (kind !== 0) throw new Error('Unknown pipeline kind ' + kind + '.');
+                if (kind === PIPELINE_QUAD) {
+                    if (s.activePipeline !== PIPELINE_QUAD) {
+                        s.activePipeline = PIPELINE_QUAD;
+                        gl.useProgram(s.program);
+                        gl.bindVertexArray(s.vao);
+                        if (s.loc.targetSize) gl.uniform2f(s.loc.targetSize, s.targetWidth, s.targetHeight);
+                        if (s.loc.flipY) gl.uniform1f(s.loc.flipY, s.passTarget === 0 ? 1 : 0);
+                        if (s.lastUniformTarget && s.loc.target) gl.uniform4f(s.loc.target, s.lastUniformTarget[0], s.lastUniformTarget[1], s.lastUniformTarget[2], s.lastUniformTarget[3]);
+                        if (s.lastUniformDst && s.loc.dst) gl.uniform4f(s.loc.dst, s.lastUniformDst[0], s.lastUniformDst[1], s.lastUniformDst[2], s.lastUniformDst[3]);
+                    }
+                } else if (kind === PIPELINE_PERSPECTIVE_QUAD) {
+                    if (!s.perspectiveProgram) throw new Error('PerspectiveQuad pipeline is not initialized.');
+                    if (s.activePipeline !== PIPELINE_PERSPECTIVE_QUAD) {
+                        s.activePipeline = PIPELINE_PERSPECTIVE_QUAD;
+                        gl.useProgram(s.perspectiveProgram);
+                        gl.bindVertexArray(s.perspectiveVao);
+                        if (s.perspectiveLoc.targetSize) gl.uniform2f(s.perspectiveLoc.targetSize, s.targetWidth, s.targetHeight);
+                        if (s.perspectiveLoc.flipY) gl.uniform1f(s.perspectiveLoc.flipY, s.passTarget === 0 ? 1 : 0);
+                        if (s.lastUniformTarget && s.perspectiveLoc.target) gl.uniform4f(s.perspectiveLoc.target, s.lastUniformTarget[0], s.lastUniformTarget[1], s.lastUniformTarget[2], s.lastUniformTarget[3]);
+                        if (s.lastUniformDst && s.perspectiveLoc.dst) gl.uniform4f(s.perspectiveLoc.dst, s.lastUniformDst[0], s.lastUniformDst[1], s.lastUniformDst[2], s.lastUniformDst[3]);
+                    }
+                } else {
+                    throw new Error('Unknown pipeline kind ' + kind + '.');
+                }
                 if (blend === 0) {
                     gl.disable(gl.BLEND);
                 } else {
@@ -496,16 +608,24 @@ function interpret(s, view, mem, dataBase) {
             }
             case OP_SET_UNIFORMS: {
                 const slot = readByte(), offset = readInt(), length = readInt();
-                if (slot !== 1 || !s.loc) break;
+                const loc = s.activePipeline === PIPELINE_PERSPECTIVE_QUAD ? s.perspectiveLoc : s.loc;
+                if (slot !== 1 || !loc) break;
                 const floats = new Float32Array(mem.buffer, mem.byteOffset + dataBase + offset, length >> 2);
-                if (s.loc.target && floats.length >= 4) gl.uniform4f(s.loc.target, floats[0], floats[1], floats[2], floats[3]);
-                if (s.loc.dst && floats.length >= 8) gl.uniform4f(s.loc.dst, floats[4], floats[5], floats[6], floats[7]);
+                if (floats.length >= 4) {
+                    s.lastUniformTarget = [floats[0], floats[1], floats[2], floats[3]];
+                    if (loc.target) gl.uniform4f(loc.target, floats[0], floats[1], floats[2], floats[3]);
+                }
+                if (floats.length >= 8) {
+                    s.lastUniformDst = [floats[4], floats[5], floats[6], floats[7]];
+                    if (loc.dst) gl.uniform4f(loc.dst, floats[4], floats[5], floats[6], floats[7]);
+                }
                 break;
             }
             case OP_DRAW: {
                 const vertexCount = readInt(), instanceCount = readInt(), firstInstance = readInt();
                 if (!s.instance || vertexCount <= 0 || instanceCount <= 0) break;
-                bindInstanceAttributes(s, s.instance.buffer, s.instance.rangeOffset + firstInstance * INSTANCE_STRIDE);
+                const stride = s.activePipeline === PIPELINE_PERSPECTIVE_QUAD ? PERSPECTIVE_INSTANCE_STRIDE : INSTANCE_STRIDE;
+                bindInstanceAttributes(s, s.instance.buffer, s.instance.rangeOffset + firstInstance * stride);
                 gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, vertexCount, instanceCount);
                 break;
             }
@@ -518,6 +638,12 @@ function interpret(s, view, mem, dataBase) {
             case OP_PRESENT:
                 gl.flush();
                 break;
+            case OP_IMPORT_EXTERNAL_TEXTURE: {
+                const id = readInt(), sourceCanvasHandle = readInt(), w = readInt(), h = readInt();
+                const format = readByte(), flipY = readByte(), premul = readByte();
+                importExternalTexture(s, id, sourceCanvasHandle, w, h, format, flipY !== 0, premul !== 0);
+                break;
+            }
             default:
                 throw new Error('Unknown WebGL command opcode ' + op + '.');
         }

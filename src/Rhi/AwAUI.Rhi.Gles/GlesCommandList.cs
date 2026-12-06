@@ -16,6 +16,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
     readonly GlesDevice? _device;
     readonly Interop.GlesApi _gl;
     readonly int _program;
+    readonly int _perspectiveProgram;
     readonly int _uniformBuffer;
     readonly int _samplerNearest;
     readonly int _samplerLinear;
@@ -28,6 +29,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
     int _glBuffer;
     int _glCapacity;
     int _vertexArray;
+    int _perspectiveVertexArray;
     int _clipTexture;
     int _clipTextureHeight;
     GpuBufferRange _instanceRange;
@@ -38,8 +40,11 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
     // GL 状态镜像缓存（在 BeginFrame / PassEnded / ReleaseGlObjects 时失效）
     int _lastAttribBuffer;
     int _lastAttribOffset = -1;
-    bool _vaoBound;
+    int _lastPerspectiveAttribBuffer;
+    int _lastPerspectiveAttribOffset = -1;
+    int _boundVao;
     int _boundProgram;
+    GpuPipelineKind _boundPipelineKind;
     bool _hasBlendState;
     GpuBlendState _boundBlendState;
     int _boundClipTexture;
@@ -50,6 +55,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         _device = device;
         _gl = device.Gl;
         _program = device.Program;
+        _perspectiveProgram = device.PerspectiveProgram;
         _uniformBuffer = device.UniformBuffer;
         _samplerNearest = device.Sampler(GpuSamplerFilter.Nearest);
         _samplerLinear = device.Sampler(GpuSamplerFilter.Linear);
@@ -64,11 +70,13 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         int samplerNearest,
         int samplerLinear,
         int clipPlaceholderTexture,
-        bool ownedByDevice = false)
+        bool ownedByDevice = false,
+        int perspectiveProgram = 0)
     {
         _device = null;
         _gl = gl;
         _program = program;
+        _perspectiveProgram = perspectiveProgram != 0 ? perspectiveProgram : program;
         _uniformBuffer = uniformBuffer;
         _samplerNearest = samplerNearest;
         _samplerLinear = samplerLinear;
@@ -94,8 +102,11 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
     {
         _lastAttribBuffer = 0;
         _lastAttribOffset = -1;
-        _vaoBound = false;
+        _lastPerspectiveAttribBuffer = 0;
+        _lastPerspectiveAttribOffset = -1;
+        _boundVao = 0;
         _boundProgram = 0;
+        _boundPipelineKind = GpuPipelineKind.Quad;
         _hasBlendState = false;
         _boundClipTexture = 0;
         _activeTextureUnit = 0;
@@ -223,7 +234,8 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         int bpp = GpuTexture.BytesPerPixel(target.Format);
         int rowBytes = rect.Width * bpp;
         var data = new byte[rowBytes * rect.Height];
-        var rgba = new byte[rect.Width * rect.Height * 4];
+        bool isHalfFloat = target.Format == GpuTextureFormat.Rgba16Float;
+        var rgba = isHalfFloat ? data : new byte[rect.Width * rect.Height * 4];
 
         _gl.GetError(); // 清掉与本次读取无关的陈旧错误
         int framebuffer = target.EnsureFramebuffer();
@@ -232,8 +244,9 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         _gl.PixelStorei(GL_PACK_ROW_LENGTH, 0);
         try
         {
+            uint readType = isHalfFloat ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE;
             fixed (byte* p = rgba)
-                _gl.ReadPixels(rect.X, rect.Y, rect.Width, rect.Height, GL_RGBA, GL_UNSIGNED_BYTE, (IntPtr)p);
+                _gl.ReadPixels(rect.X, rect.Y, rect.Width, rect.Height, GL_RGBA, readType, (IntPtr)p);
 
             uint error = _gl.GetError();
             if (error == GL_CONTEXT_LOST)
@@ -245,7 +258,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
             {
                 // 有的实现只接受 GL_IMPLEMENTATION_COLOR_READ_FORMAT。BGRA 时重读一次并交换 R/B。
                 _gl.GetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, out int implementationFormat);
-                if (implementationFormat == (int)GL_BGRA_EXT)
+                if (!isHalfFloat && implementationFormat == (int)GL_BGRA_EXT)
                 {
                     fixed (byte* p = rgba)
                         _gl.ReadPixels(rect.X, rect.Y, rect.Width, rect.Height, GL_BGRA_EXT, GL_UNSIGNED_BYTE, (IntPtr)p);
@@ -260,12 +273,15 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
                 }
             }
 
-            for (int y = 0; y < rect.Height; y++)
+            if (!isHalfFloat)
             {
-                GlesFormats.ConvertReadbackRow(
-                    new ReadOnlySpan<byte>(rgba, y * rect.Width * 4, rect.Width * 4),
-                    new Span<byte>(data, y * rowBytes, rowBytes),
-                    rect.Width, target.Format);
+                for (int y = 0; y < rect.Height; y++)
+                {
+                    GlesFormats.ConvertReadbackRow(
+                        new ReadOnlySpan<byte>(rgba, y * rect.Width * 4, rect.Width * 4),
+                        new Span<byte>(data, y * rowBytes, rowBytes),
+                        rect.Width, target.Format);
+                }
             }
         }
         finally
@@ -508,6 +524,8 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
             _uploaded = 0;
             _lastAttribBuffer = 0;
             _lastAttribOffset = -1;
+            _lastPerspectiveAttribBuffer = 0;
+            _lastPerspectiveAttribOffset = -1;
         }
         else if (_uploaded == 0)
         {
@@ -515,6 +533,8 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
             _gl.BufferData(GL_ARRAY_BUFFER, (IntPtr)_glCapacity, IntPtr.Zero, GL_STREAM_DRAW);
             _lastAttribBuffer = 0;
             _lastAttribOffset = -1;
+            _lastPerspectiveAttribBuffer = 0;
+            _lastPerspectiveAttribOffset = -1;
         }
         fixed (byte* p = _staging)
             _gl.BufferSubData(GL_ARRAY_BUFFER, (IntPtr)_uploaded, (IntPtr)(_staged - _uploaded), (IntPtr)(p + _uploaded));
@@ -525,11 +545,31 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
     {
         if (_instanceRange.Buffer is null || _glBuffer == 0)
             throw new InvalidOperationException("Bind the instance buffer (slot 0) before drawing.");
+        if (_boundPipelineKind == GpuPipelineKind.PerspectiveQuad)
+        {
+            EnsurePerspectiveVertexArray();
+            if (_boundVao != _perspectiveVertexArray)
+            {
+                _gl.BindVertexArray(_perspectiveVertexArray);
+                _boundVao = _perspectiveVertexArray;
+            }
+            int pOffset = GlesCoordinates.FirstInstanceByteOffset(_instanceRange.Offset, firstInstance, GlesShaders.PerspectiveInstanceStride);
+            if (_lastPerspectiveAttribBuffer != _glBuffer || _lastPerspectiveAttribOffset != pOffset)
+            {
+                _gl.BindBuffer(GL_ARRAY_BUFFER, _glBuffer);
+                int stride = GlesShaders.PerspectiveInstanceStride;
+                for (uint location = 0; location < GlesShaders.PerspectiveInstanceAttributeCount; location++)
+                    _gl.VertexAttribPointer(location, 4, GL_FLOAT, 0, stride, (IntPtr)(pOffset + (int)location * 16));
+                _lastPerspectiveAttribBuffer = _glBuffer;
+                _lastPerspectiveAttribOffset = pOffset;
+            }
+            return;
+        }
         EnsureVertexArray();
-        if (!_vaoBound)
+        if (_boundVao != _vertexArray)
         {
             _gl.BindVertexArray(_vertexArray);
-            _vaoBound = true;
+            _boundVao = _vertexArray;
         }
         int offset = GlesCoordinates.FirstInstanceByteOffset(_instanceRange.Offset, firstInstance);
         if (_lastAttribBuffer != _glBuffer || _lastAttribOffset != offset)
@@ -550,7 +590,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         if (_vertexArray != 0) return;
         _gl.GenVertexArrays(1, out _vertexArray);
         _gl.BindVertexArray(_vertexArray);
-        _vaoBound = true;
+        _boundVao = _vertexArray;
         for (uint location = 0; location < GlesShaders.InstanceAttributeCount; location++)
         {
             _gl.EnableVertexAttribArray(location);
@@ -558,6 +598,21 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         }
         _lastAttribBuffer = 0;
         _lastAttribOffset = -1;
+    }
+
+    void EnsurePerspectiveVertexArray()
+    {
+        if (_perspectiveVertexArray != 0) return;
+        _gl.GenVertexArrays(1, out _perspectiveVertexArray);
+        _gl.BindVertexArray(_perspectiveVertexArray);
+        _boundVao = _perspectiveVertexArray;
+        for (uint location = 0; location < GlesShaders.PerspectiveInstanceAttributeCount; location++)
+        {
+            _gl.EnableVertexAttribArray(location);
+            _gl.VertexAttribDivisor(location, 1);
+        }
+        _lastPerspectiveAttribBuffer = 0;
+        _lastPerspectiveAttribOffset = -1;
     }
 
     internal void SetActiveTexture(uint unit)
@@ -592,12 +647,16 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
             _gl.BufferSubData(GL_UNIFORM_BUFFER, IntPtr.Zero, (IntPtr)data.Length, (IntPtr)p);
     }
 
-    internal void UsePipeline(GpuBlendState blend)
+    internal void UsePipeline(GpuBlendState blend) => UsePipeline(GpuPipelineKind.Quad, blend);
+
+    internal void UsePipeline(GpuPipelineKind kind, GpuBlendState blend)
     {
-        if (_boundProgram != _program)
+        int program = kind == GpuPipelineKind.PerspectiveQuad ? _perspectiveProgram : _program;
+        _boundPipelineKind = kind;
+        if (_boundProgram != program)
         {
-            _gl.UseProgram(_program);
-            _boundProgram = _program;
+            _gl.UseProgram(program);
+            _boundProgram = program;
         }
         if (!_hasBlendState || _boundBlendState != blend)
         {
@@ -629,6 +688,12 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
             int vao = _vertexArray;
             _gl.DeleteVertexArrays(1, ref vao);
             _vertexArray = 0;
+        }
+        if (_perspectiveVertexArray != 0)
+        {
+            int vao = _perspectiveVertexArray;
+            _gl.DeleteVertexArrays(1, ref vao);
+            _perspectiveVertexArray = 0;
         }
         if (_glBuffer != 0)
         {
@@ -694,9 +759,9 @@ internal sealed class GlesRenderPass : GpuRenderPass
     public override void SetPipeline(GpuPipelineKind kind, GpuBlendState blend)
     {
         ThrowIfEnded();
-        if (kind != GpuPipelineKind.Quad)
+        if (kind != GpuPipelineKind.Quad && kind != GpuPipelineKind.PerspectiveQuad)
             throw new NotSupportedException($"The GLES backend does not implement the {kind} pipeline.");
-        _owner.UsePipeline(blend);
+        _owner.UsePipeline(kind, blend);
     }
 
     public override void SetScissor(PixelRect rect)

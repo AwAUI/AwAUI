@@ -296,4 +296,42 @@ public class GlesCommandListTests
 
         cmd.ReleaseGlObjects();
     }
+
+    [Fact]
+    public void PerspectiveQuad_uses_dedicated_program_and_128_byte_stride_vao()
+    {
+        var gl = new FakeGl();
+        using var cmd = new GlesCommandList(
+            gl.CreateApi(),
+            program: 10,
+            uniformBuffer: 20,
+            samplerNearest: 30,
+            samplerLinear: 31,
+            clipPlaceholderTexture: 40,
+            ownedByDevice: false,
+            perspectiveProgram: 11);
+
+        var quadRange = cmd.Upload(new byte[GpuQuadInstance.SizeInBytes], alignment: 16);
+        var perspRange = cmd.Upload(new byte[GpuPerspectiveQuadInstance.SizeInBytes * 2], alignment: 16);
+
+        cmd.UsePipeline(GpuPipelineKind.Quad, GpuBlendState.PremultipliedOver);
+        cmd.OnInstanceBuffer(quadRange);
+        cmd.Draw(4, 1, 0);
+
+        cmd.UsePipeline(GpuPipelineKind.PerspectiveQuad, GpuBlendState.PremultipliedOver);
+        cmd.OnInstanceBuffer(perspRange);
+        cmd.Draw(4, 1, 1);
+
+        Assert.Equal(new[] { 10, 11 }, gl.UseProgramCalls);
+        Assert.Equal(2, gl.GenVertexArraysCalls); // 1 for Quad (11 attribs) + 1 for PerspectiveQuad (8 attribs)
+        Assert.Equal(11 + 8, gl.EnabledAttribs.Count);
+        Assert.Equal(10 + 8, gl.AttribPointers.Count);
+        Assert.Single(gl.AttribIPointers); // Only Quad uses uint4 aKinds at location 10
+        int expectedBase = perspRange.Offset + GpuPerspectiveQuadInstance.SizeInBytes;
+        Assert.Equal((0u, expectedBase), gl.AttribPointers[10]);
+        Assert.Equal((7u, expectedBase + 112), gl.AttribPointers[17]);
+        Assert.Equal(2, gl.DrawCalls);
+
+        cmd.ReleaseGlObjects();
+    }
 }

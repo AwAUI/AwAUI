@@ -166,4 +166,18 @@ internal sealed class WebGLEncoder
     }
 
     public void Present() => Op(WebGLOpcode.Present);
+
+    /// <summary>编码同源外部 Canvas 纹理导入命令（由 JS 侧经 <c>texImage2D(..., sourceCanvas)</c> 导入）。</summary>
+    public void ImportExternalTexture(int textureId, int sourceCanvasHandle, int width, int height,
+        GpuTextureFormat format, bool flipY, bool premultiplyAlpha)
+    {
+        Op(WebGLOpcode.ImportExternalTexture);
+        _commands.WriteInt32(textureId);
+        _commands.WriteInt32(sourceCanvasHandle);
+        _commands.WriteInt32(width);
+        _commands.WriteInt32(height);
+        _commands.WriteByte(WebGLPixelConverter.EncodeFormat(format));
+        _commands.WriteByte(flipY ? (byte)1 : (byte)0);
+        _commands.WriteByte(premultiplyAlpha ? (byte)1 : (byte)0);
+    }
 }

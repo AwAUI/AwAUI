@@ -2,6 +2,7 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.Vulkan;
@@ -21,6 +22,8 @@ public class VulkanUnitTests
             VulkanShaders.QuadFragmentSpv,
             VulkanShaders.QuadFastFragmentSpv,
             VulkanShaders.QuadFilterFragmentSpv,
+            VulkanShaders.PerspectiveQuadVertexSpv,
+            VulkanShaders.PerspectiveQuadFragmentSpv,
         };
 
         foreach (var words in modules)
@@ -38,9 +41,35 @@ public class VulkanUnitTests
     public unsafe void Rhi_and_platform_surface_structs_match_abi_sizes()
     {
         Assert.Equal(176, Unsafe.SizeOf<GpuQuadInstance>());
+        Assert.Equal(128, Unsafe.SizeOf<GpuPerspectiveQuadInstance>());
+        Assert.Equal(128, GpuPerspectiveQuadInstance.SizeInBytes);
         Assert.Equal(64, Unsafe.SizeOf<GpuClipShape>());
         Assert.Equal(32, Unsafe.SizeOf<GpuQuadUniforms>());
         Assert.Equal(32u, VulkanDevice.PushConstantSize);
+        Assert.Equal(512u, QuadPaint.Unpremultiplied);
+
+        // 验证 GpuPerspectiveQuadInstance 精确字段偏移（8 × 16 字节对齐，与 perspective_quad.vert/frag std430 对齐）
+        Assert.Equal(0, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(nameof(GpuPerspectiveQuadInstance.V0)));
+        Assert.Equal(16, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(nameof(GpuPerspectiveQuadInstance.V1)));
+        Assert.Equal(32, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(nameof(GpuPerspectiveQuadInstance.V2)));
+        Assert.Equal(48, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(nameof(GpuPerspectiveQuadInstance.V3)));
+        Assert.Equal(64, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(nameof(GpuPerspectiveQuadInstance.VCoord)));
+        Assert.Equal(80, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(nameof(GpuPerspectiveQuadInstance.TexClamp)));
+        Assert.Equal(96, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(nameof(GpuPerspectiveQuadInstance.Clip)));
+        Assert.Equal(112, (int)Marshal.OffsetOf<GpuPerspectiveQuadInstance>(nameof(GpuPerspectiveQuadInstance.Params)));
+
+        // 验证外部内存与物理设备 ID 结构体常数与布局
+        Assert.Equal(1000059001u, VkConstants.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2);
+        Assert.Equal(1000071004u, VkConstants.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES);
+        Assert.Equal(1000072001u, VkConstants.VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO);
+        Assert.Equal(1000073000u, VkConstants.VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR);
+        Assert.Equal(1000074000u, VkConstants.VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR);
+        Assert.Equal(1000127001u, VkConstants.VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO);
+        Assert.Equal(1000129003u, VkConstants.VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID);
+        Assert.True(sizeof(VkExternalMemoryImageCreateInfo) >= 24);
+        Assert.True(sizeof(VkImportMemoryFdInfoKHR) >= 24);
+        Assert.True(sizeof(VkImportMemoryWin32HandleInfoKHR) >= 32);
+        Assert.True(sizeof(VkImportAndroidHardwareBufferInfoANDROID) >= 24);
 
         // 验证六大平台表面 CreateInfo 结构体在当前架构的对齐与非零尺寸
         Assert.True(sizeof(VkSurfaceCreateInfoOHOS) >= 24);
@@ -64,10 +93,19 @@ public class VulkanUnitTests
         Assert.Equal(VkConstants.VK_FORMAT_R8G8B8A8_UNORM, VulkanFormats.ToVkFormat(GpuTextureFormat.Rgba8Unorm));
         Assert.Equal(VkConstants.VK_FORMAT_B8G8R8A8_UNORM, VulkanFormats.ToVkFormat(GpuTextureFormat.Bgra8Unorm));
         Assert.Equal(VkConstants.VK_FORMAT_R8_UNORM, VulkanFormats.ToVkFormat(GpuTextureFormat.R8Unorm));
+        Assert.Equal(97u, VkConstants.VK_FORMAT_R16G16B16A16_SFLOAT);
+        Assert.Equal(VkConstants.VK_FORMAT_R16G16B16A16_SFLOAT, VulkanFormats.ToVkFormat(GpuTextureFormat.Rgba16Float));
 
         Assert.True(VulkanFormats.TryFromVkFormat(VkConstants.VK_FORMAT_B8G8R8A8_UNORM, out var bgra));
         Assert.Equal(GpuTextureFormat.Bgra8Unorm, bgra);
+        Assert.True(VulkanFormats.TryFromVkFormat(VkConstants.VK_FORMAT_R16G16B16A16_SFLOAT, out var f16));
+        Assert.Equal(GpuTextureFormat.Rgba16Float, f16);
         Assert.False(VulkanFormats.TryFromVkFormat(9999u, out _));
+
+        Assert.Equal(GpuTextureFormat.Rgba8Unorm, VulkanFormats.ToGpuTextureFormat(ExternalGpuPixelFormat.Rgba8Unorm));
+        Assert.Equal(GpuTextureFormat.Bgra8Unorm, VulkanFormats.ToGpuTextureFormat(ExternalGpuPixelFormat.Bgra8Unorm));
+        Assert.Equal(GpuTextureFormat.Rgba16Float, VulkanFormats.ToGpuTextureFormat(ExternalGpuPixelFormat.Rgba16Float));
+        Assert.Throws<GpuInteropException>(() => VulkanFormats.ToGpuTextureFormat((ExternalGpuPixelFormat)99));
 
         var replace = VulkanFormats.ToBlendAttachment(GpuBlendState.Replace);
         Assert.Equal(VkConstants.VK_FALSE, replace.blendEnable);
@@ -116,6 +154,137 @@ public class VulkanUnitTests
 
         using var sw2 = VulkanRenderer.CreateDeferred(preferGpu: false);
         Assert.IsType<SoftwareRenderBackend>(sw2);
+    }
+
+    [Fact]
+    public void Interop_info_and_external_texture_validation_enforce_contract()
+    {
+        var uuid = new byte[16];
+        for (int i = 0; i < 16; i++) uuid[i] = (byte)(i + 1);
+        var luid = new byte[8] { 1, 2, 3, 4, 5, 6, 7, 8 };
+
+        var info = VulkanDevice.BuildInteropInfo(
+            nativeDeviceHandle: (IntPtr)0x1234,
+            hasExternalMemoryFd: true,
+            hasExternalMemoryDmaBuf: true,
+            hasExternalMemoryWin32: true,
+            hasExternalMemoryAhb: true,
+            hasExternalSemaphore: true,
+            deviceUuid: uuid,
+            adapterLuid: luid);
+
+        Assert.Equal((nint)0x1234, info.NativeDeviceHandle);
+        Assert.Equal(uuid, info.DeviceUuid.ToArray());
+        Assert.Equal(luid, info.AdapterLuid.ToArray());
+        Assert.Contains(ExternalGpuHandleKind.VulkanOpaqueFd, info.SupportedHandleKinds);
+        Assert.Contains(ExternalGpuHandleKind.DmaBufFd, info.SupportedHandleKinds);
+        Assert.Contains(ExternalGpuHandleKind.DxgiNtHandle, info.SupportedHandleKinds);
+        Assert.Contains(ExternalGpuHandleKind.HardwareBuffer, info.SupportedHandleKinds);
+        Assert.Contains(ExternalGpuSyncKind.ExternalSemaphore, info.SupportedSyncKinds);
+        Assert.Contains(ExternalGpuSyncKind.ImplicitSameQueue, info.SupportedSyncKinds);
+
+        // 合法描述不应抛出校验异常
+        VulkanDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.VulkanOpaqueFd,
+            Handle = 5,
+            Width = 64,
+            Height = 64,
+            Format = ExternalGpuPixelFormat.Rgba8Unorm,
+            MemorySize = 64 * 64 * 4,
+        }, maxTextureSize: 4096);
+
+        VulkanDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.DxgiNtHandle,
+            Handle = (nint)0x42,
+            Width = 128,
+            Height = 128,
+            Format = ExternalGpuPixelFormat.Rgba16Float,
+        }, maxTextureSize: 4096);
+
+        // 参数非法或不支持的句柄类型必须抛出 GpuInteropException
+        Assert.Throws<GpuInteropException>(() => VulkanDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.None,
+            Handle = 5,
+            Width = 16,
+            Height = 16,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => VulkanDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.VulkanOpaqueFd,
+            Handle = 0,
+            Width = 16,
+            Height = 16,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => VulkanDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.DmaBufFd,
+            Handle = -1,
+            Width = 16,
+            Height = 16,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => VulkanDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.DxgiNtHandle,
+            Handle = 0,
+            Width = 16,
+            Height = 16,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => VulkanDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.IOSurface,
+            Handle = (nint)0x100,
+            Width = 16,
+            Height = 16,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => VulkanDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.WebCanvasHandle,
+            Handle = 1,
+            Width = 16,
+            Height = 16,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => VulkanDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.DmaBufFd,
+            Handle = 4,
+            Width = 0,
+            Height = 16,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => VulkanDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.DmaBufFd,
+            Handle = 4,
+            Width = 8192,
+            Height = 16,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => VulkanDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.VulkanOpaqueFd,
+            Handle = 4,
+            Width = 16,
+            Height = 16,
+            MemoryOffset = -1,
+        }, 4096));
+
+        Assert.Throws<GpuInteropException>(() => VulkanDevice.ValidateExternalTextureDesc(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.VulkanOpaqueFd,
+            Handle = 4,
+            Width = 16,
+            Height = 16,
+            MemorySize = -4,
+        }, 4096));
     }
 
     [Fact]
