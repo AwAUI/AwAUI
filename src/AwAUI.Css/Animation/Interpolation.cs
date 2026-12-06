@@ -24,13 +24,60 @@ public static class CssInterpolation
     /// <c>display</c> 等有特殊规则）。返回值表示是否按计算值平滑插值。
     /// </summary>
     public static bool Interpolate(CssPropertyId id, object from, object to, double progress, out object result)
+        => Interpolate(id, from, to, progress, CssInterpolateSize.NumericOnly, out result);
+
+    /// <summary>
+    /// 按属性 <paramref name="id"/> 的计算值类型插值，并遵循元素的 <paramref name="interpolateSize"/>（CSS Values 5）：
+    /// 为 <see cref="CssInterpolateSize.AllowKeywords"/> 时，固有尺寸属性（width/height/min-*/max-*/flex-basis）允许在
+    /// 长度百分比与固有尺寸关键字（auto/min-content/max-content/fit-content/content）之间生成基于 <c>calc-size()</c> 的平滑插值。
+    /// </summary>
+    public static bool Interpolate(CssPropertyId id, object from, object to, double progress, CssInterpolateSize interpolateSize, out object result)
     {
         if (from is null) throw new ArgumentNullException(nameof(from));
         if (to is null) throw new ArgumentNullException(nameof(to));
         if ((int)id >= CssProperties.LonghandCount) throw new ArgumentOutOfRangeException(nameof(id));
-        if (AnimationDispatch.TryInterpolate(id, from, to, progress, out result)) return true;
+        if (TryInterpolateCore(id, from, to, progress, interpolateSize, out result)) return true;
         result = Discrete(id, from, to, progress);
         return false;
+    }
+
+    /// <summary>支持 <c>interpolate-size: allow-keywords</c> 与 <c>calc-size()</c> 的固有尺寸属性（CSS Values 5）。</summary>
+    internal static bool SupportsIntrinsicSizeInterpolation(CssPropertyId id) => id is
+        CssPropertyId.Width or CssPropertyId.Height or
+        CssPropertyId.MinWidth or CssPropertyId.MinHeight or
+        CssPropertyId.MaxWidth or CssPropertyId.MaxHeight or
+        CssPropertyId.FlexBasis;
+
+    internal static bool TryInterpolateCore(CssPropertyId id, object from, object to, double progress, CssInterpolateSize interpolateSize, out object result)
+    {
+        if (interpolateSize == CssInterpolateSize.AllowKeywords && SupportsIntrinsicSizeInterpolation(id)
+            && from is SizeValue sa && to is SizeValue sb)
+        {
+            if (Size(sa, sb, progress, nonNegative: true, allowKeywords: true, out var r))
+            {
+                result = r;
+                return true;
+            }
+            result = from;
+            return false;
+        }
+        return AnimationDispatch.TryInterpolate(id, from, to, progress, out result);
+    }
+
+    internal static bool TryAddCore(CssPropertyId id, object from, object to, bool accumulate, CssInterpolateSize interpolateSize, out object result)
+    {
+        if (interpolateSize == CssInterpolateSize.AllowKeywords && SupportsIntrinsicSizeInterpolation(id)
+            && from is SizeValue sa && to is SizeValue sb)
+        {
+            if (SizeAdd(sa, sb, accumulate, nonNegative: true, allowKeywords: true, out var r))
+            {
+                result = r;
+                return true;
+            }
+            result = to;
+            return false;
+        }
+        return AnimationDispatch.TryAdd(id, from, to, accumulate, out result);
     }
 
     /// <summary>属性的值能否按计算值插值（<c>animatable: by-computed-value</c>）；否则只能离散动画。</summary>
@@ -264,26 +311,134 @@ public static class CssInterpolation
     }
 
     internal static bool Size(SizeValue a, SizeValue b, double p, bool nonNegative, out SizeValue result)
+        => Size(a, b, p, nonNegative, allowKeywords: false, out result);
+
+    internal static bool Size(SizeValue a, SizeValue b, double p, bool nonNegative, bool allowKeywords, out SizeValue result)
     {
-        if (!a.IsLengthPercentage || !b.IsLengthPercentage)
+        if (a.IsLengthPercentage && b.IsLengthPercentage)
+        {
+            result = SizeValue.From(LerpLength(a.Value, b.Value, p, nonNegative));
+            return true;
+        }
+        bool hasCalcSize = a.IsCalcSize || b.IsCalcSize;
+        if (!hasCalcSize && !allowKeywords)
         {
             result = a;
             return false;
         }
-        result = SizeValue.From(LerpLength(a.Value, b.Value, p, nonNegative));
+        if (!TryAsCalcSize(a, out var ba, out var ea) || !TryAsCalcSize(b, out var bb, out var eb) || !TryMergeBasis(ba, bb, out var basis))
+        {
+            result = a;
+            return false;
+        }
+        if (a.Equals(b) || p == 0)
+        {
+            result = a;
+            return true;
+        }
+        if (p == 1)
+        {
+            result = b;
+            return true;
+        }
+        var expr = CalcSizeValue.CombineExpressions(ea, 1 - p, eb, p);
+        if (nonNegative && (p < 0 || p > 1)) expr = ClampCalcSizeNonNegative(expr);
+        result = SizeValue.FromCalcSize(new CalcSizeValue(basis, default, expr));
         return true;
     }
 
     internal static bool SizeAdd(SizeValue a, SizeValue b, bool accumulate, bool nonNegative, out SizeValue result)
+        => SizeAdd(a, b, accumulate, nonNegative, allowKeywords: false, out result);
+
+    internal static bool SizeAdd(SizeValue a, SizeValue b, bool accumulate, bool nonNegative, bool allowKeywords, out SizeValue result)
     {
-        if (!a.IsLengthPercentage || !b.IsLengthPercentage)
+        if (a.IsLengthPercentage && b.IsLengthPercentage)
+        {
+            LengthPercentageAdd(a.Value, b.Value, accumulate, nonNegative, out var lp);
+            result = SizeValue.From(lp);
+            return true;
+        }
+        bool hasCalcSize = a.IsCalcSize || b.IsCalcSize;
+        if (!hasCalcSize && !allowKeywords)
         {
             result = b;
             return false;
         }
-        LengthPercentageAdd(a.Value, b.Value, accumulate, nonNegative, out var lp);
-        result = SizeValue.From(lp);
+        if (!TryAsCalcSize(a, out var ba, out var ea) || !TryAsCalcSize(b, out var bb, out var eb) || !TryMergeBasis(ba, bb, out var basis))
+        {
+            result = b;
+            return false;
+        }
+        var expr = CalcSizeValue.CombineExpressions(ea, 1, eb, 1);
+        if (nonNegative) expr = ClampCalcSizeNonNegative(expr);
+        result = SizeValue.FromCalcSize(new CalcSizeValue(basis, default, expr));
         return true;
+    }
+
+    static bool TryAsCalcSize(SizeValue v, out CalcSizeBasisKind basis, out CalcExpression expr)
+    {
+        switch (v.Kind)
+        {
+            case SizeKind.LengthPercentage:
+                basis = CalcSizeBasisKind.Any;
+                expr = ToExpression(v.Value);
+                return true;
+            case SizeKind.Auto:
+                basis = CalcSizeBasisKind.Auto;
+                expr = CalcExpression.SizeKeyword.Instance;
+                return true;
+            case SizeKind.MinContent:
+                basis = CalcSizeBasisKind.MinContent;
+                expr = CalcExpression.SizeKeyword.Instance;
+                return true;
+            case SizeKind.MaxContent:
+                basis = CalcSizeBasisKind.MaxContent;
+                expr = CalcExpression.SizeKeyword.Instance;
+                return true;
+            case SizeKind.FitContent:
+                basis = CalcSizeBasisKind.FitContent;
+                expr = CalcExpression.SizeKeyword.Instance;
+                return true;
+            case SizeKind.Content:
+                basis = CalcSizeBasisKind.Content;
+                expr = CalcExpression.SizeKeyword.Instance;
+                return true;
+            case SizeKind.CalcSize:
+                var cs = v.CalcSize!;
+                if (cs.BasisKind == CalcSizeBasisKind.LengthPercentage)
+                {
+                    basis = CalcSizeBasisKind.Any;
+                    expr = CalcSizeValue.SubstituteSize(cs.Expression, ToExpression(cs.BasisLength));
+                }
+                else
+                {
+                    basis = cs.BasisKind;
+                    expr = cs.Expression;
+                }
+                return true;
+            default:
+                basis = default;
+                expr = null!;
+                return false;
+        }
+    }
+
+    static bool TryMergeBasis(CalcSizeBasisKind a, CalcSizeBasisKind b, out CalcSizeBasisKind merged)
+    {
+        if (a == b) { merged = a; return true; }
+        if (a == CalcSizeBasisKind.Any) { merged = b; return true; }
+        if (b == CalcSizeBasisKind.Any) { merged = a; return true; }
+        merged = default;
+        return false;
+    }
+
+    static CalcExpression ClampCalcSizeNonNegative(CalcExpression expr)
+    {
+        if (!expr.HasSize && !expr.HasPercentage)
+            return expr.EvaluateCore(0, 0) < 0 ? new CalcExpression.Leaf(0, 0) : expr;
+        if (expr is CalcExpression.MinMax { IsMin: false } m && m.Arguments.Count == 2 && m.Arguments[1] is CalcExpression.Leaf { Px: 0, Percent: 0 })
+            return expr;
+        return new CalcExpression.MinMax(false, new[] { expr, new CalcExpression.Leaf(0, 0) });
     }
 
     internal static bool Radius(CornerRadius a, CornerRadius b, double p, bool nonNegative, out CornerRadius result)

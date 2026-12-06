@@ -60,7 +60,8 @@ public sealed partial class LayoutEngine
             var margin = ResolveMargin(s, cbW, out _);
             var pad = ResolvePadding(s, cbW);
             var bor = ResolveBorder(s);
-            ResolveSizes(root, cbW, cbH, pad.Horizontal + bor.Horizontal, pad.Vertical + bor.Vertical, out var sz);
+            float autoW = !s.IsShrinkToFit && width.IsDefinite ? width.Value - margin.Horizontal : float.NaN;
+            ResolveSizes(root, cbW, cbH, pad.Horizontal + bor.Horizontal, pad.Vertical + bor.Vertical, out var sz, autoWidth: autoW);
             float knownW = sz.ClampedWidth;
             if (float.IsNaN(knownW) && s.Width.IsAuto && !s.IsShrinkToFit && width.IsDefinite)
                 knownW = Clamp(width.Value - margin.Horizontal, sz.MinWidth, sz.MaxWidth);
@@ -273,7 +274,7 @@ public sealed partial class LayoutEngine
                         : MeasureLeaf(node, new MeasureConstraints(AvailableSpace.Definite(w - pbW), ch));
             }
         }
-        if (!IsDef(h)) h = Clamp(measured.Height + pbH, sz.MinHeight, sz.MaxHeight);
+        if (!IsDef(h)) h = inherent ? ResolveIntrinsicHeight(s, in sz, measured.Height + pbH, input.ParentHeight, pbH) : Clamp(measured.Height + pbH, sz.MinHeight, sz.MaxHeight);
         else if (ratioMin && !LooksNatural(s, measured))
             h = Math.Max(h, Math.Min(measured.Height + pbH, sz.MaxHeight));
 
@@ -376,25 +377,36 @@ public sealed partial class LayoutEngine
 
     /// <summary>
     /// 解析节点的 width/height/min/max（边框盒尺度，已按 box-sizing 换算并应用 aspect-ratio）。
-    /// 固有尺寸关键字通过以 Content 模式计算节点自身求得。
+    /// 固有尺寸关键字与 <c>calc-size()</c> 通过以 Content 模式计算节点自身或上下文自动尺寸求得。
     /// </summary>
-    void ResolveSizes(LayoutNode node, float cbW, float cbH, float pbW, float pbH, out StyleSizes r)
+    void ResolveSizes(LayoutNode node, float cbW, float cbH, float pbW, float pbH, out StyleSizes r,
+        float autoWidth = float.NaN, float autoHeight = float.NaN)
     {
         var s = node.Style;
         bool contentBox = s.BoxSizing == BoxSizing.ContentBox;
         float adjW = contentBox ? pbW : 0, adjH = contentBox ? pbH : 0;
 
         r.HeightFromRatio = false;
-        r.Width = SizeValue(node, s.Width, cbW, cbW, cbH, adjW, true);
-        r.Height = SizeValue(node, s.Height, cbH, cbW, cbH, adjH, false);
-        float minW = SizeValue(node, s.MinWidth, cbW, cbW, cbH, adjW, true);
-        float minH = SizeValue(node, s.MinHeight, cbH, cbW, cbH, adjH, false);
-        float maxW = SizeValue(node, s.MaxWidth, cbW, cbW, cbH, adjW, true);
-        float maxH = SizeValue(node, s.MaxHeight, cbH, cbW, cbH, adjH, false);
+        r.Width = SizeValue(node, s.Width, cbW, cbW, cbH, adjW, true, autoWidth, isMin: false);
+        r.Height = SizeValue(node, s.Height, cbH, cbW, cbH, adjH, false, autoHeight, isMin: false);
+        float minW = SizeValue(node, s.MinWidth, cbW, cbW, cbH, adjW, true, float.NaN, isMin: true);
+        float minH = SizeValue(node, s.MinHeight, cbH, cbW, cbH, adjH, false, float.NaN, isMin: true);
+        float maxW = SizeValue(node, s.MaxWidth, cbW, cbW, cbH, adjW, true, float.NaN, isMin: false);
+        float maxH = SizeValue(node, s.MaxHeight, cbH, cbW, cbH, adjH, false, float.NaN, isMin: false);
         r.MinWidth = IsDef(minW) ? Math.Max(minW, pbW) : pbW;
         r.MinHeight = IsDef(minH) ? Math.Max(minH, pbH) : pbH;
         r.MaxWidth = IsDef(maxW) ? maxW : float.PositiveInfinity;
         r.MaxHeight = IsDef(maxH) ? maxH : float.PositiveInfinity;
+
+        if (IsDef(r.Height) && (NeedsIntrinsicHeight(s.MinHeight, isMin: true) || NeedsIntrinsicHeight(s.MaxHeight, isMin: false)))
+        {
+            float knownW = IsDef(r.Width) ? Clamp(r.Width, r.MinWidth, r.MaxWidth) : (IsDef(autoWidth) ? Clamp(autoWidth, r.MinWidth, r.MaxWidth) : float.NaN);
+            float contentH = IntrinsicHeight(node, knownW, cbW, cbH);
+            if (NeedsIntrinsicHeight(s.MinHeight, isMin: true))
+                r.MinHeight = Math.Max(EvaluateCalcSizeHeight(s, s.MinHeight, contentH, cbH, pbH, pbH), pbH);
+            if (NeedsIntrinsicHeight(s.MaxHeight, isMin: false))
+                r.MaxHeight = EvaluateCalcSizeHeight(s, s.MaxHeight, contentH, cbH, pbH, float.PositiveInfinity);
+        }
 
         if (s.AspectRatio is float ratio && ratio > 0 && !float.IsInfinity(ratio))
         {
@@ -412,7 +424,8 @@ public sealed partial class LayoutEngine
         if (IsDef(r.Height)) r.Height = Math.Max(r.Height, pbH);
     }
 
-    float SizeValue(LayoutNode node, Dimension d, float basis, float cbW, float cbH, float adj, bool horizontal)
+    float SizeValue(LayoutNode node, Dimension d, float basis, float cbW, float cbH, float adj, bool horizontal,
+        float autoSize = float.NaN, bool isMin = false)
     {
         switch (d.Kind)
         {
@@ -421,6 +434,8 @@ public sealed partial class LayoutEngine
             case DimensionKind.Calc:
                 float v = d.Resolve(basis);
                 return IsDef(v) && !float.IsInfinity(v) ? Math.Max(0, v) + adj : float.NaN;
+            case DimensionKind.CalcSize:
+                return ResolveCalcSizeDimension(node, d.CalcSize!, basis, cbW, cbH, adj, horizontal, autoSize, isMin);
             case DimensionKind.MinContent:
             case DimensionKind.MaxContent:
             case DimensionKind.FitContent:
@@ -428,6 +443,114 @@ public sealed partial class LayoutEngine
             default:
                 return float.NaN;
         }
+    }
+
+    /// <summary>解析 <c>calc-size(&lt;basis&gt;, &lt;expression&gt;)</c> 维度；高度上的固有基准留待内容布局后由 <see cref="ResolveIntrinsicHeight"/> 一次完成。</summary>
+    float ResolveCalcSizeDimension(LayoutNode node, LayoutCalcSize cs, float basis, float cbW, float cbH, float adj,
+        bool horizontal, float autoSize, bool isMin)
+    {
+        if (float.IsNaN(basis) && cs.HasPercentage) return float.NaN;
+        float sizeBasis;
+        switch (cs.Basis)
+        {
+            case CalcSizeBasis.Any:
+                sizeBasis = float.NaN;
+                break;
+            case CalcSizeBasis.Length:
+                sizeBasis = Math.Max(0, Lim(cs.BasisValue));
+                break;
+            case CalcSizeBasis.Percent:
+                if (float.IsNaN(basis)) return float.NaN;
+                sizeBasis = Math.Max(0, Lim(cs.BasisValue * 0.01f * basis));
+                break;
+            case CalcSizeBasis.Calc:
+            {
+                var bc = cs.BasisCalc!;
+                if (float.IsNaN(basis) && bc.HasPercentage) return float.NaN;
+                float bv = bc.Resolve(basis);
+                if (float.IsNaN(bv) || float.IsInfinity(bv)) return float.NaN;
+                sizeBasis = Math.Max(0, Lim(bv));
+                break;
+            }
+            default:
+            {
+                if (!cs.UsesSize)
+                {
+                    sizeBasis = float.NaN;
+                    break;
+                }
+                if (isMin && cs.Basis == CalcSizeBasis.Auto)
+                {
+                    sizeBasis = 0;
+                    break;
+                }
+                if (horizontal)
+                {
+                    float borderBoxBasis = cs.Basis switch
+                    {
+                        CalcSizeBasis.Auto => IsDef(autoSize) ? Math.Max(0, autoSize) : IntrinsicWidth(node, DimensionKind.FitContent, cbW, cbH),
+                        CalcSizeBasis.MinContent => IntrinsicWidth(node, DimensionKind.MinContent, cbW, cbH),
+                        CalcSizeBasis.MaxContent or CalcSizeBasis.Content => IntrinsicWidth(node, DimensionKind.MaxContent, cbW, cbH),
+                        _ => IntrinsicWidth(node, DimensionKind.FitContent, cbW, cbH),
+                    };
+                    sizeBasis = Math.Max(0, borderBoxBasis - adj);
+                    break;
+                }
+                if (cs.Basis == CalcSizeBasis.Auto && IsDef(autoSize))
+                {
+                    sizeBasis = Math.Max(0, autoSize - adj);
+                    break;
+                }
+                // 高度上的固有基准（auto / min-content / max-content / fit-content）：推迟到内容布局后按实际内容高度求值
+                return float.NaN;
+            }
+        }
+        float v = cs.Resolve(basis, sizeBasis);
+        return IsDef(v) && !float.IsInfinity(v) ? Math.Max(0, Lim(v)) + adj : float.NaN;
+    }
+
+    static bool NeedsIntrinsicHeight(Dimension d, bool isMin)
+    {
+        if (d.Kind != DimensionKind.CalcSize) return false;
+        var cs = d.CalcSize!;
+        if (!cs.UsesSize) return false;
+        return cs.Basis switch
+        {
+            CalcSizeBasis.Auto => !isMin,
+            CalcSizeBasis.MinContent or CalcSizeBasis.MaxContent or CalcSizeBasis.FitContent or CalcSizeBasis.Content => true,
+            _ => false,
+        };
+    }
+
+    static float EvaluateCalcSizeHeight(LayoutStyle s, Dimension d, float contentBorderBoxH, float parentH, float pbH, float fallback)
+    {
+        var cs = d.CalcSize!;
+        if (float.IsNaN(parentH) && cs.HasPercentage) return fallback;
+        float adjH = s.BoxSizing == BoxSizing.ContentBox ? pbH : 0;
+        float sb = Math.Max(0, contentBorderBoxH - adjH);
+        float v = cs.Resolve(parentH, sb);
+        return IsDef(v) && !float.IsInfinity(v) ? Math.Max(0, Lim(v)) + adjH : fallback;
+    }
+
+    static float ResolveIntrinsicHeight(LayoutStyle s, in StyleSizes sz, float contentBorderBoxH, float parentH, float pbH)
+    {
+        float minH = sz.MinHeight;
+        if (NeedsIntrinsicHeight(s.MinHeight, isMin: true))
+            minH = Math.Max(EvaluateCalcSizeHeight(s, s.MinHeight, contentBorderBoxH, parentH, pbH, pbH), pbH);
+        float maxH = sz.MaxHeight;
+        if (NeedsIntrinsicHeight(s.MaxHeight, isMin: false))
+            maxH = EvaluateCalcSizeHeight(s, s.MaxHeight, contentBorderBoxH, parentH, pbH, float.PositiveInfinity);
+        float rawH = contentBorderBoxH;
+        if (NeedsIntrinsicHeight(s.Height, isMin: false))
+            rawH = Math.Max(EvaluateCalcSizeHeight(s, s.Height, contentBorderBoxH, parentH, pbH, contentBorderBoxH), pbH);
+        return Clamp(rawH, minH, maxH);
+    }
+
+    /// <summary>节点自身内容决定的边框盒高度（已知宽度时按该宽度断行/布局）。</summary>
+    float IntrinsicHeight(LayoutNode node, float knownW, float cbW, float cbH)
+    {
+        var availW = IsDef(knownW) ? AvailableSpace.Definite(knownW) : (IsDef(cbW) ? AvailableSpace.Definite(cbW) : AvailableSpace.MaxContent);
+        return MeasureNode(node, knownW, float.NaN, cbW, cbH, availW, AvailableSpace.MaxContent, SizingMode.Content).Height;
     }
 
     /// <summary>节点自身内容决定的边框盒宽度（min-content / max-content / fit-content 关键字）。</summary>

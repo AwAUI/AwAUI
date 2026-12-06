@@ -200,11 +200,19 @@ public sealed partial class LayoutEngine
                     content = Math.Max(content, sum);
                 }
             }
-            ctx.InnerMain = Math.Max(0, Clamp(content, minMainInner, maxMainInner));
+            if (!ctx.IsRow && input.Sizing == SizingMode.Inherent)
+            {
+                h = ResolveIntrinsicHeight(s, in sz, content + pbH, input.ParentHeight, pbH);
+                ctx.InnerMain = Math.Max(0, h - pbH);
+            }
+            else
+            {
+                ctx.InnerMain = Math.Max(0, Clamp(content, minMainInner, maxMainInner));
+                if (ctx.IsRow) w = ctx.InnerMain + pbW;
+                else h = ctx.InnerMain + pbH;
+            }
             ctx.AvailMain = AvailableSpace.Definite(ctx.InnerMain);
             ctx.MainGap = Math.Max(0, mainGapStyle.ResolveOrZero(ctx.InnerMain));
-            if (ctx.IsRow) w = ctx.InnerMain + pbW;
-            else h = ctx.InnerMain + pbH;
         }
 
         if (input.WidthOnly)
@@ -227,7 +235,7 @@ public sealed partial class LayoutEngine
             {
                 var c = items[i].Node;
                 anyPercent = (c._basisFlags & LayoutNode.UsesParentWidth) != 0 ||
-                             c.Style.FlexBasis.Kind is DimensionKind.Percent or DimensionKind.Calc;
+                             c.Style.FlexBasis.Kind is DimensionKind.Percent or DimensionKind.Calc or DimensionKind.CalcSize;
             }
             if (anyPercent)
             {
@@ -251,8 +259,9 @@ public sealed partial class LayoutEngine
         for (int i = 0; i < count; i++)
         {
             ref var it = ref items[i];
+            var crossDim = ctx.IsRow ? it.Node.Style.Height : it.Node.Style.Width;
             if (IsDef(it.SizeCross)) it.HypCross = Clamp(it.SizeCross, it.MinCross, it.MaxCross);
-            else if (it.Align == ItemStretch && !ctx.Wrap && IsDef(ctx.InnerCross) && !it.AutoCrossStart && !it.AutoCrossEnd)
+            else if (it.Align == ItemStretch && crossDim.IsAuto && !ctx.Wrap && IsDef(ctx.InnerCross) && !it.AutoCrossStart && !it.AutoCrossEnd)
             {
                 // 单行且交叉尺寸确定时，被拉伸项目的使用交叉尺寸就是行的交叉尺寸，假想值不会被用到，不必测量
                 it.HypCross = ItemMeasureCross(ref ctx, ref it);
@@ -315,8 +324,21 @@ public sealed partial class LayoutEngine
             for (int i = lines[l].Start, e = i + lines[l].Count; i < e; i++)
             {
                 ref var it = ref items[i];
+                var crossDim = ctx.IsRow ? it.Node.Style.Height : it.Node.Style.Width;
                 if (it.Align == ItemStretch && !IsDef(it.SizeCross) && !it.AutoCrossStart && !it.AutoCrossEnd)
-                    it.TargetCross = Clamp(lines[l].Cross - it.MarginCrossStart - it.MarginCrossEnd, it.MinCross, it.MaxCross);
+                {
+                    float stretched = lines[l].Cross - it.MarginCrossStart - it.MarginCrossEnd;
+                    if (crossDim.IsAuto)
+                        it.TargetCross = Clamp(stretched, it.MinCross, it.MaxCross);
+                    else if (crossDim.Kind == DimensionKind.CalcSize && crossDim.CalcSize!.Basis == CalcSizeBasis.Auto)
+                    {
+                        float pctBasis = ctx.IsRow ? ctx.PctH : ctx.PctW;
+                        float evaluated = EvaluateCalcSizeHeight(it.Node.Style, crossDim, Math.Max(0, stretched), pctBasis, it.PbCross, it.HypCross);
+                        it.TargetCross = Clamp(evaluated, it.MinCross, it.MaxCross);
+                    }
+                    else
+                        it.TargetCross = it.HypCross;
+                }
                 else
                     it.TargetCross = it.HypCross;
             }
@@ -334,9 +356,17 @@ public sealed partial class LayoutEngine
         for (int l = 0; l < lineCount; l++) totalLines += lines[l].Cross;
         if (!IsDef(ctx.InnerCross))
         {
-            ctx.InnerCross = Math.Max(0, Clamp(totalLines, minCrossInner, maxCrossInner));
-            if (ctx.IsRow) h = ctx.InnerCross + pbH;
-            else w = ctx.InnerCross + pbW;
+            if (ctx.IsRow && input.Sizing == SizingMode.Inherent)
+            {
+                h = ResolveIntrinsicHeight(s, in sz, totalLines + pbH, input.ParentHeight, pbH);
+                ctx.InnerCross = Math.Max(0, h - pbH);
+            }
+            else
+            {
+                ctx.InnerCross = Math.Max(0, Clamp(totalLines, minCrossInner, maxCrossInner));
+                if (ctx.IsRow) h = ctx.InnerCross + pbH;
+                else w = ctx.InnerCross + pbW;
+            }
         }
 
         // 第 16 步：align-content
@@ -561,6 +591,10 @@ public sealed partial class LayoutEngine
                 definiteBasis = true;
             }
         }
+        else if (basis.Kind == DimensionKind.CalcSize)
+        {
+            b = ResolveFlexBasisCalcSize(ref ctx, ref it, basis.CalcSize!, out definiteBasis);
+        }
         else if (basis.Kind == DimensionKind.Auto && IsDef(it.SizeMain))
         {
             b = it.SizeMain;
@@ -590,6 +624,74 @@ public sealed partial class LayoutEngine
         // 内容决定的基准尺寸不小于基于内容的最小尺寸，只有确定的 flex-basis 才需要立即求自动最小尺寸
         float min2 = it.MinResolved ? it.MinMain : definiteBasis ? AutoMinMain(ref ctx, ref it) : it.PbMain;
         it.Hypothetical = Clamp(it.BaseSize, min2, it.MaxMain);
+    }
+
+    float ResolveFlexBasisCalcSize(ref FlexCtx ctx, ref FlexItem it, LayoutCalcSize cs, out bool definiteBasis)
+    {
+        definiteBasis = false;
+        if (float.IsNaN(ctx.InnerMain) && cs.HasPercentage) return float.NaN;
+        var st = it.Node.Style;
+        float adjMain = st.BoxSizing == BoxSizing.ContentBox ? it.PbMain : 0;
+        float sizeBasis;
+        switch (cs.Basis)
+        {
+            case CalcSizeBasis.Any:
+                sizeBasis = float.NaN;
+                definiteBasis = true;
+                break;
+            case CalcSizeBasis.Length:
+                sizeBasis = Math.Max(0, Lim(cs.BasisValue));
+                definiteBasis = true;
+                break;
+            case CalcSizeBasis.Percent:
+                if (float.IsNaN(ctx.InnerMain)) return float.NaN;
+                sizeBasis = Math.Max(0, Lim(cs.BasisValue * 0.01f * ctx.InnerMain));
+                definiteBasis = true;
+                break;
+            case CalcSizeBasis.Calc:
+            {
+                var bc = cs.BasisCalc!;
+                if (float.IsNaN(ctx.InnerMain) && bc.HasPercentage) return float.NaN;
+                float bv = bc.Resolve(ctx.InnerMain);
+                if (float.IsNaN(bv) || float.IsInfinity(bv)) return float.NaN;
+                sizeBasis = Math.Max(0, Lim(bv));
+                definiteBasis = true;
+                break;
+            }
+            default:
+            {
+                if (!cs.UsesSize)
+                {
+                    sizeBasis = float.NaN;
+                    definiteBasis = true;
+                    break;
+                }
+                float borderBoxBasis;
+                if (cs.Basis == CalcSizeBasis.Auto && IsDef(it.SizeMain))
+                {
+                    borderBoxBasis = it.SizeMain;
+                }
+                else if (cs.Basis == CalcSizeBasis.Auto && st.AspectRatio is float ratio && ratio > 0 && !float.IsInfinity(ratio) && IsDef(it.SizeCross))
+                {
+                    float adjCross = st.BoxSizing == BoxSizing.ContentBox ? it.PbCross : 0;
+                    float cross = Clamp(it.SizeCross, it.MinCross, it.MaxCross) - adjCross;
+                    borderBoxBasis = Lim((ctx.IsRow ? cross * ratio : cross / ratio) + adjMain);
+                }
+                else if (cs.Basis == CalcSizeBasis.FitContent && ctx.IsRow)
+                {
+                    borderBoxBasis = IntrinsicWidth(it.Node, DimensionKind.FitContent, ctx.PctW, ctx.PctH);
+                }
+                else
+                {
+                    bool min = cs.Basis == CalcSizeBasis.MinContent || (cs.Basis == CalcSizeBasis.Auto && ctx.AvailMain.Kind == AvailableSpaceKind.MinContent);
+                    borderBoxBasis = MeasureContentMain(ref ctx, ref it, min ? AvailableSpaceKind.MinContent : AvailableSpaceKind.MaxContent);
+                }
+                sizeBasis = Math.Max(0, borderBoxBasis - adjMain);
+                break;
+            }
+        }
+        float v = cs.Resolve(ctx.InnerMain, sizeBasis);
+        return IsDef(v) && !float.IsInfinity(v) ? Math.Max(0, Lim(v)) + adjMain : float.NaN;
     }
 
     /// <summary>项目的内容主尺寸（忽略项目自身的尺寸属性）。交叉尺寸确定或会被拉伸时作为已知值传入。</summary>

@@ -36,7 +36,7 @@ public sealed class LayoutNode
     internal const byte UsesParentWidth = 1, UsesParentHeight = 2;
     internal byte _basisFlags;
 
-    static bool Pct(DimensionKind k) => k is DimensionKind.Percent or DimensionKind.Calc;
+    static bool Pct(DimensionKind k) => k is DimensionKind.Percent or DimensionKind.Calc or DimensionKind.CalcSize;
 
     static byte ComputeBasisFlags(LayoutStyle s)
     {

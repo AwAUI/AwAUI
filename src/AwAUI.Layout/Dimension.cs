@@ -22,6 +22,22 @@ public enum DimensionKind : byte
     FitContent,
     /// <summary><c>content</c>，只对 <c>flex-basis</c> 有意义：按内容决定基准尺寸。</summary>
     Content,
+    /// <summary><c>calc-size(&lt;basis&gt;, &lt;expression&gt;)</c>（CSS Values 5）：先按基准求尺寸再代入表达式求值。</summary>
+    CalcSize,
+}
+
+/// <summary><see cref="LayoutCalcSize"/> 的基准种类（CSS Values 5）。</summary>
+public enum CalcSizeBasis : byte
+{
+    Any,
+    Auto,
+    MinContent,
+    MaxContent,
+    FitContent,
+    Content,
+    Length,
+    Percent,
+    Calc,
 }
 
 /// <summary>
@@ -40,6 +56,81 @@ public abstract class LayoutCalc
 
     /// <summary>表达式是否引用百分比。为 false 时即使百分比基准不确定也能求值。</summary>
     public virtual bool HasPercentage => true;
+}
+
+/// <summary>
+/// <c>calc-size(&lt;basis&gt;, &lt;expression&gt;)</c> 在布局层的表示（CSS Values 5）：先按 <see cref="Basis"/>
+/// 求出固有或确定基准尺寸（按 <c>box-sizing</c> 对应盒尺度），再代入 <see cref="Resolve(float, float)"/> 求值。
+/// </summary>
+public abstract class LayoutCalcSize : LayoutCalc
+{
+    /// <summary>基准的种类。</summary>
+    public abstract CalcSizeBasis Basis { get; }
+
+    /// <summary>基准为 <see cref="CalcSizeBasis.Length"/>（px）或 <see cref="CalcSizeBasis.Percent"/>（0–100）时的数值。</summary>
+    public virtual float BasisValue => 0f;
+
+    /// <summary>基准为 <see cref="CalcSizeBasis.Calc"/> 时的计算表达式。</summary>
+    public virtual LayoutCalc? BasisCalc => null;
+
+    /// <summary>表达式是否引用了 <c>size</c> 关键字。</summary>
+    public virtual bool UsesSize => true;
+
+    /// <summary>以百分比基准 <paramref name="percentBasis"/> 与固有基准 <paramref name="sizeBasis"/>（逻辑像素）求值。</summary>
+    public abstract float Resolve(float percentBasis, float sizeBasis);
+
+    public override float Resolve(float percentBasis) => Resolve(percentBasis, float.NaN);
+}
+
+/// <summary>线性 <c>calc-size</c> 表达式：<c>size * Scale + OffsetPx + Percent%</c>（便于直接构造布局节点与测试）。</summary>
+public sealed class LinearCalcSize : LayoutCalcSize, IEquatable<LinearCalcSize>
+{
+    public LinearCalcSize(CalcSizeBasis basis, float scale = 1f, float offsetPx = 0f, float percent = 0f,
+        float basisValue = 0f, LayoutCalc? basisCalc = null)
+    {
+        Basis = basis;
+        Scale = basis == CalcSizeBasis.Any ? 0f : scale;
+        OffsetPx = offsetPx;
+        Percent = percent;
+        BasisValue = basisValue;
+        BasisCalc = basisCalc;
+    }
+
+    public override CalcSizeBasis Basis { get; }
+    public float Scale { get; }
+    public float OffsetPx { get; }
+    public float Percent { get; }
+    public override float BasisValue { get; }
+    public override LayoutCalc? BasisCalc { get; }
+    public override bool HasPercentage => Percent != 0f || Basis == CalcSizeBasis.Percent || (Basis == CalcSizeBasis.Calc && (BasisCalc?.HasPercentage ?? true));
+    public override bool UsesSize => Scale != 0f && Basis != CalcSizeBasis.Any;
+
+    public override float Resolve(float percentBasis, float sizeBasis)
+    {
+        float v = OffsetPx;
+        if (Scale != 0f)
+        {
+            if (float.IsNaN(sizeBasis)) return float.NaN;
+            v += sizeBasis * Scale;
+        }
+        if (Percent != 0f)
+        {
+            if (float.IsNaN(percentBasis)) return float.NaN;
+            v += percentBasis * (Percent * 0.01f);
+        }
+        return v;
+    }
+
+    public bool Equals(LinearCalcSize? other) =>
+        other is not null && Basis == other.Basis && Scale.Equals(other.Scale) && OffsetPx.Equals(other.OffsetPx)
+        && Percent.Equals(other.Percent) && BasisValue.Equals(other.BasisValue) && Equals(BasisCalc, other.BasisCalc);
+
+    public override bool Equals(object? obj) => obj is LinearCalcSize o && Equals(o);
+
+    public override int GetHashCode() =>
+        HashCodeCompat.Combine(
+            HashCodeCompat.Combine((int)Basis, Scale.GetHashCode(), OffsetPx.GetHashCode()),
+            HashCodeCompat.Combine(Percent.GetHashCode(), BasisValue.GetHashCode(), BasisCalc?.GetHashCode() ?? 0));
 }
 
 /// <summary>
@@ -66,6 +157,9 @@ public readonly struct Dimension : IEquatable<Dimension>
     /// <summary><see cref="DimensionKind.Calc"/> 的表达式。</summary>
     public LayoutCalc? Calc => _calc;
 
+    /// <summary><see cref="DimensionKind.CalcSize"/> 的表达式。</summary>
+    public LayoutCalcSize? CalcSize => Kind == DimensionKind.CalcSize ? (LayoutCalcSize)_calc! : null;
+
     public static Dimension Auto => default;
     /// <summary><c>max-*</c> 的 <c>none</c>，与 <see cref="Auto"/> 相同。</summary>
     public static Dimension None => default;
@@ -78,6 +172,11 @@ public readonly struct Dimension : IEquatable<Dimension>
     public static Dimension Percent(float percent) => new(DimensionKind.Percent, percent, null);
     public static Dimension Of(LayoutCalc calc) =>
         new(DimensionKind.Calc, 0, calc ?? throw new ArgumentNullException(nameof(calc)));
+    public static Dimension OfCalcSize(LayoutCalcSize calcSize) =>
+        new(DimensionKind.CalcSize, 0, calcSize ?? throw new ArgumentNullException(nameof(calcSize)));
+    public static Dimension OfCalcSize(CalcSizeBasis basis, float scale = 1f, float offsetPx = 0f, float percent = 0f,
+        float basisValue = 0f, LayoutCalc? basisCalc = null) =>
+        new(DimensionKind.CalcSize, 0, new LinearCalcSize(basis, scale, offsetPx, percent, basisValue, basisCalc));
 
     public bool IsAuto => Kind == DimensionKind.Auto;
 
@@ -227,6 +326,7 @@ static class LengthMath
         DimensionKind.Length => value.ToString(CultureInfo.InvariantCulture) + "px",
         DimensionKind.Percent => value.ToString(CultureInfo.InvariantCulture) + "%",
         DimensionKind.Calc => "calc(...)",
+        DimensionKind.CalcSize => "calc-size(...)",
         DimensionKind.MinContent => "min-content",
         DimensionKind.MaxContent => "max-content",
         DimensionKind.FitContent => "fit-content",

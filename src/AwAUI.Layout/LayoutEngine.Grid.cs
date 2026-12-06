@@ -406,7 +406,9 @@ public sealed partial class LayoutEngine
                 minInnerH, maxInnerH, rowStretchTarget);
             if (!IsDef(h))
             {
-                h = Clamp(rowsTotal + pbH, sz.MinHeight, sz.MaxHeight);
+                h = inherent
+                    ? ResolveIntrinsicHeight(s, in sz, rowsTotal + pbH, input.ParentHeight, pbH)
+                    : Clamp(rowsTotal + pbH, sz.MinHeight, sz.MaxHeight);
                 innerH = Math.Max(0, h - pbH);
             }
             PositionTracks(rows, nRows, innerH, rowGap, MapAlignContent(s.AlignContent, false));
@@ -1471,7 +1473,8 @@ public sealed partial class LayoutEngine
         var cm = ResolveMargin(cs, aw, out int autos);
         var cp = ResolvePadding(cs, aw);
         var cb = ResolveBorder(cs);
-        ResolveSizes(n, aw, float.NaN, cp.Horizontal + cb.Horizontal, cp.Vertical + cb.Vertical, out var csz);
+        float autoW = it.JAlign == ItemStretch && (autos & (AutoLeft | AutoRight)) == 0 ? aw - cm.Horizontal : float.NaN;
+        ResolveSizes(n, aw, float.NaN, cp.Horizontal + cb.Horizontal, cp.Vertical + cb.Vertical, out var csz, autoWidth: autoW);
         float cw = csz.ClampedWidth;
         if (!IsDef(cw))
         {
@@ -1737,12 +1740,14 @@ public sealed partial class LayoutEngine
         var cm = ResolveMargin(cs, aw, out int autos);
         var cp = ResolvePadding(cs, aw);
         var cb = ResolveBorder(cs);
-        ResolveSizes(n, aw, ah, cp.Horizontal + cb.Horizontal, cp.Vertical + cb.Vertical, out var csz);
-
         // 逻辑方向的外边距（rtl 时行内起始侧是物理右侧）
         float ms = rtl ? cm.Right : cm.Left, me = rtl ? cm.Left : cm.Right;
         bool autoS = (autos & (rtl ? AutoRight : AutoLeft)) != 0, autoE = (autos & (rtl ? AutoLeft : AutoRight)) != 0;
         bool autoT = (autos & AutoTop) != 0, autoB = (autos & AutoBottom) != 0;
+
+        float autoW = it.JAlign == ItemStretch && !autoS && !autoE ? aw - cm.Horizontal : float.NaN;
+        float autoH = it.AAlign == ItemStretch && !autoT && !autoB ? ah - cm.Vertical : float.NaN;
+        ResolveSizes(n, aw, ah, cp.Horizontal + cb.Horizontal, cp.Vertical + cb.Vertical, out var csz, autoWidth: autoW, autoHeight: autoH);
 
         float cw = csz.ClampedWidth, ch = csz.ClampedHeight;
         if (!IsDef(cw) && it.JAlign == ItemStretch && cs.Width.IsAuto && !autoS && !autoE)

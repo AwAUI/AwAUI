@@ -235,6 +235,12 @@ internal sealed class StyleComputer
     public SizeValue ComputeSize(CssValue v)
     {
         var s = (SizeSpecifiedValue)v;
+        if (s.Kind == SizeKind.CalcSize)
+        {
+            var cs = s.CalcSize!;
+            if (cs.UsesViewport) Flags |= ComputedStyleFlags.DependsOnViewport;
+            return SizeValue.FromCalcSize(cs.Compute(Context));
+        }
         if (s.Kind != SizeKind.LengthPercentage) return new SizeValue(s.Kind, default);
         return SizeValue.From(LengthPercentage(s.Node!, s.NonNegative));
     }

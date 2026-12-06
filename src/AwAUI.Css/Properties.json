@@ -84,7 +84,8 @@
     { "name": "CssMaskOrigin", "values": ["border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"] },
     { "name": "CssBackgroundAttachment", "values": ["scroll", "fixed", "local"] },
     { "name": "CssBackgroundOrigin", "values": ["border-box", "padding-box", "content-box"] },
-    { "name": "CssBackgroundClip", "values": ["border-box", "padding-box", "content-box", "text"] }
+    { "name": "CssBackgroundClip", "values": ["border-box", "padding-box", "content-box", "text"] },
+    { "name": "CssInterpolateSize", "values": ["numeric-only", "allow-keywords"] }
   ],
   "longhands": [
     { "name": "display", "type": "Keyword", "enum": "CssDisplay", "initial": "inline", "inherited": false, "animatable": "discrete", "affects": "structure", "group": "Box", "phase": 1 },
@@ -329,6 +330,7 @@
 
     { "name": "cursor", "type": "Cursor", "enum": "CssCursor", "initial": "auto", "inherited": true, "animatable": "discrete", "affects": "none", "group": "Interaction", "phase": 1 },
     { "name": "pointer-events", "type": "Keyword", "enum": "CssPointerEvents", "initial": "auto", "inherited": true, "animatable": "discrete", "affects": "none", "group": "Interaction", "phase": 1 },
+    { "name": "interpolate-size", "type": "Keyword", "enum": "CssInterpolateSize", "initial": "numeric-only", "inherited": true, "animatable": "no", "affects": "none", "group": "Interaction", "phase": 4 },
     { "name": "border-image-source", "type": "Image", "initial": "none", "inherited": false, "animatable": "discrete", "affects": "paint", "group": "Border", "phase": 4 },
     { "name": "border-image-slice", "type": "BorderImageSlice", "initial": "100%", "inherited": false, "animatable": "discrete", "affects": "paint", "group": "Border", "phase": 4 },
     { "name": "border-image-width", "type": "BorderImageWidth", "initial": "1", "inherited": false, "animatable": "discrete", "affects": "paint", "group": "Border", "phase": 4 },
