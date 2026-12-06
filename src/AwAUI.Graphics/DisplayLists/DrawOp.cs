@@ -34,12 +34,14 @@ public enum DrawOp : byte
     DrawGlyphRun = 36,          // DrawGlyphRunCmd，GlyphRun 在资源表中
     DrawTextDecoration = 37,    // 保留
     DrawBackdrop = 38,          // DrawBackdropCmd，Filter 在资源表中（FormatVersion 2）
+    DrawGpuSurface = 39,        // DrawGpuSurfaceCmd，GpuSurface 在资源表中（design/33 D64）
 
     // 分组
     PushLayer = 48,
     PopLayer = 49,
     DrawDisplayList = 50,
     DrawCustom = 51,            // 保留
+    PushPerspectiveLayer = 52,  // PushPerspectiveLayerCmd，带 4×4 透视投影矩阵的隔离层（design/33 D63）
 
     // 元数据
     Annotation = 64,

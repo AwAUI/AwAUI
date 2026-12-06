@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 
 namespace AwAUI.Render.Rhi;
 
@@ -44,7 +46,42 @@ public abstract class GpuDevice : IDisposable
 
     protected void OnDeviceLost() => DeviceLost?.Invoke();
 
+    /// <summary>
+    /// 查询本 GPU 设备的外部纹理零拷贝互操作能力（design/33 D64–D65）。不支持互操作时返回 null。
+    /// </summary>
+    public virtual GpuDeviceInteropInfo? GetInteropInfo() => null;
+
+    /// <summary>
+    /// 将外部 GPU 纹理句柄零拷贝导入为可采样 <see cref="GpuTexture"/>。不支持的句柄类型或参数非法时抛出 <see cref="GpuInteropException"/>。
+    /// </summary>
+    public virtual GpuTexture ImportExternalTexture(in ExternalGpuTextureDesc desc)
+        => throw new GpuInteropException($"GPU backend '{Api}' does not support importing external texture handle kind '{desc.HandleKind}'.");
+
     public abstract void Dispose();
+}
+
+/// <summary>GPU 设备的外部纹理互操作元数据（适配器标识与支持的句柄/同步集合）。</summary>
+public sealed class GpuDeviceInteropInfo
+{
+    public GpuDeviceInteropInfo(
+        IReadOnlyList<ExternalGpuHandleKind> supportedHandleKinds,
+        IReadOnlyList<ExternalGpuSyncKind> supportedSyncKinds,
+        ReadOnlyMemory<byte> adapterLuid = default,
+        ReadOnlyMemory<byte> deviceUuid = default,
+        nint nativeDeviceHandle = 0)
+    {
+        SupportedHandleKinds = supportedHandleKinds ?? Array.Empty<ExternalGpuHandleKind>();
+        SupportedSyncKinds = supportedSyncKinds ?? Array.Empty<ExternalGpuSyncKind>();
+        AdapterLuid = adapterLuid;
+        DeviceUuid = deviceUuid;
+        NativeDeviceHandle = nativeDeviceHandle;
+    }
+
+    public IReadOnlyList<ExternalGpuHandleKind> SupportedHandleKinds { get; }
+    public IReadOnlyList<ExternalGpuSyncKind> SupportedSyncKinds { get; }
+    public ReadOnlyMemory<byte> AdapterLuid { get; }
+    public ReadOnlyMemory<byte> DeviceUuid { get; }
+    public nint NativeDeviceHandle { get; }
 }
 
 /// <summary>设备能力与限制。</summary>
@@ -53,13 +90,15 @@ public sealed class GpuCapabilities
     public GpuCapabilities(int maxTextureSize, bool supportsGpuTimestamps,
         bool supportsFramebufferFetch = false,
         bool supportsFusedFilterLayer = false,
-        bool supportsSpecializedPipelines = false)
+        bool supportsSpecializedPipelines = false,
+        bool supportsPerspectiveQuad = false)
     {
         MaxTextureSize = maxTextureSize;
         SupportsGpuTimestamps = supportsGpuTimestamps;
         SupportsFramebufferFetch = supportsFramebufferFetch;
         SupportsFusedFilterLayer = supportsFusedFilterLayer;
         SupportsSpecializedPipelines = supportsSpecializedPipelines;
+        SupportsPerspectiveQuad = supportsPerspectiveQuad;
     }
 
     /// <summary>二维纹理的最大边长（像素）。</summary>
@@ -76,4 +115,7 @@ public sealed class GpuCapabilities
 
     /// <summary>是否支持特化管线（<see cref="GpuPipelineKind.QuadFast"/> / <see cref="GpuPipelineKind.QuadFilter"/>）。</summary>
     public bool SupportsSpecializedPipelines { get; }
+
+    /// <summary>是否支持 <see cref="GpuPipelineKind.PerspectiveQuad"/> 透视投影四边形管线（design/33 D63）。</summary>
+    public bool SupportsPerspectiveQuad { get; }
 }

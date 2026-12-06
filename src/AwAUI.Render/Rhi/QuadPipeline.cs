@@ -177,6 +177,9 @@ public static class QuadPaint
 
     /// <summary>不抗锯齿标志：覆盖率按 0.5 取阈值。</summary>
     public const uint Aliased = 1u << 8;
+
+    /// <summary>外部纹理为非预乘 Alpha（<see cref="Image"/> 时片元着色器将 rgb 乘以 a）。</summary>
+    public const uint Unpremultiplied = 1u << 9;
 }
 
 /// <summary><see cref="GpuPipelineKind.Quad"/> 管线的常量（32 字节），绑定在 <see cref="Slot"/>。</summary>
@@ -222,4 +225,45 @@ public struct GpuClipShape
     public Vector4 Flags;
 
     public const int SizeInBytes = 64;
+}
+
+/// <summary>
+/// <see cref="GpuPipelineKind.PerspectiveQuad"/> 管线的实例数据（128 字节 = 8 个 16 字节四元组，design/33 D63）。
+/// 与 <see cref="GpuQuadUniforms"/> 共用常量槽、裁剪形状槽与纹理槽（源离屏图层纹理绑定在槽 0）。
+/// 四个顶点按三角形带顺序（0 = 左上、1 = 右上、2 = 左下、3 = 右下）给出未经透视除法的齐次设备坐标 <c>(px, py, u, w)</c>（要求 <c>w &gt; 0</c>，
+/// 跨越近平面的四边形由调用方在 CPU 端裁剪后拆分为凸四边形/退化四边形提交）。
+/// 顶点着色器按 <c>clip = ((px - Target.x·w)·Target.z - w, w - (py - Target.y·w)·Target.w, 0, w)</c> 输出齐次裁剪坐标，
+/// 由 GPU 硬件完成 <c>1/w</c> 透视校正插值。
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct GpuPerspectiveQuadInstance
+{
+    /// <summary>顶点 0（左上）：(px, py, uTexel, w)。</summary>
+    public Vector4 V0;
+
+    /// <summary>顶点 1（右上）：(px, py, uTexel, w)。</summary>
+    public Vector4 V1;
+
+    /// <summary>顶点 2（左下）：(px, py, uTexel, w)。</summary>
+    public Vector4 V2;
+
+    /// <summary>顶点 3（右下）：(px, py, uTexel, w)。</summary>
+    public Vector4 V3;
+
+    /// <summary>四个顶点对应的纹素 V 坐标：(v0, v1, v2, v3)。</summary>
+    public Vector4 VCoord;
+
+    /// <summary>源纹理有效纹素下标钳制范围：(x0, y0, x1, y1)。</summary>
+    public Vector4 TexClamp;
+
+    /// <summary>裁剪参数（与 <see cref="GpuQuadInstance.Clip"/> 语义一致）：xy = 蒙版偏移，z ≠ 0 启用蒙版，w ≠ 0 为解析裁剪形状索引。</summary>
+    public Vector4 Clip;
+
+    /// <summary>
+    /// 绘制参数：x = 不透明度（0..1）；y = 0 表示固定功能 SrcOver，否则为 (int)BlendMode + 1（读目标混合）；
+    /// z = 采样与格式标志（bit0: 1=双线性/0=最近邻；bit1: 1=非预乘转预乘）；w = 边缘抗锯齿开关（0/1）。
+    /// </summary>
+    public Vector4 Params;
+
+    public const int SizeInBytes = 128;
 }

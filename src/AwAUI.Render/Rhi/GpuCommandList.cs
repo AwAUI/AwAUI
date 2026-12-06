@@ -1,4 +1,5 @@
 using System;
+using AwAUI.Graphics.Interop;
 
 namespace AwAUI.Render.Rhi;
 
@@ -34,6 +35,18 @@ public abstract class GpuCommandList : IDisposable
 
     /// <summary>在本命令列表执行完毕后呈现交换链最近一次取得的图像。</summary>
     public abstract void Present(GpuSwapchain swapchain);
+
+    /// <summary>
+    /// 在采样外部导入纹理前获取同步所有权（如 <c>IDXGIKeyedMutex::AcquireSync</c>、<c>MTLSharedEvent</c> wait、Vulkan 信号量等待）。
+    /// 返回 false 表示超时或同步失败，调用方应跳过本次采样避免死锁。默认实现直接返回 true。
+    /// </summary>
+    public virtual bool AcquireExternalSync(GpuTexture texture, in ExternalGpuFrameSync sync) => true;
+
+    /// <summary>
+    /// 在采样外部导入纹理结束后释放同步所有权（如 <c>IDXGIKeyedMutex::ReleaseSync</c>、<c>MTLSharedEvent</c> signal）。
+    /// 默认实现为空操作。
+    /// </summary>
+    public virtual void ReleaseExternalSync(GpuTexture texture, in ExternalGpuFrameSync sync) { }
 
     /// <summary>提交执行。之后本对象不可再用。</summary>
     public abstract GpuSubmission Submit();

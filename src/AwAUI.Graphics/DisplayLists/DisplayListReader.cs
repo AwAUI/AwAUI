@@ -71,5 +71,8 @@ public ref struct DisplayListReader
     /// <summary>读取 <see cref="DrawOp.DrawImage"/> 命令引用的位图。</summary>
     public Bitmap GetImage(in DrawImageCmd command) => (Bitmap)_resources[command.ImageRef];
 
+    /// <summary>读取 <see cref="DrawOp.DrawGpuSurface"/> 命令引用的外部 GPU 表面。</summary>
+    public Interop.GpuSurface GetGpuSurface(in DrawGpuSurfaceCmd command) => (Interop.GpuSurface)_resources[command.SurfaceRef];
+
     public object? GetBrush(in PaintData paint) => paint.BrushRef >= 0 ? _resources[paint.BrushRef] : null;
 }

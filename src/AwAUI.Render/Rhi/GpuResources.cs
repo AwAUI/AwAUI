@@ -11,6 +11,8 @@ public enum GpuTextureFormat : byte
     Bgra8Unorm,
     /// <summary>单通道 8 位（覆盖率掩码、字形图集）。着色器读到的是 (r, 0, 0, 1)。</summary>
     R8Unorm,
+    /// <summary>半精度浮点 RGBA（外部 HDR / 线性 3D 表面互操作，每像素 8 字节）。</summary>
+    Rgba16Float,
 }
 
 [Flags]
@@ -66,6 +68,8 @@ public enum GpuPipelineKind : byte
     QuadFilter,
     /// <summary>片上帧缓冲直读混合管线（仅在 <see cref="GpuCapabilities.SupportsFramebufferFetch"/> 为真时使用，零 DstCopy）。</summary>
     QuadFramebufferFetch,
+    /// <summary>4 顶点齐次透视投影纹理四边形管线（CSS 3D 透视图层，design/33 D63；实例格式见 <see cref="GpuPerspectiveQuadInstance"/>）。</summary>
+    PerspectiveQuad,
 }
 
 /// <summary>固定功能混合状态。片元着色器输出预乘颜色。</summary>
@@ -120,7 +124,12 @@ public abstract class GpuTexture : GpuResource
     public GpuTextureFormat Format { get; }
     public GpuTextureUsage Usage { get; }
 
-    public static int BytesPerPixel(GpuTextureFormat format) => format == GpuTextureFormat.R8Unorm ? 1 : 4;
+    public static int BytesPerPixel(GpuTextureFormat format) => format switch
+    {
+        GpuTextureFormat.R8Unorm => 1,
+        GpuTextureFormat.Rgba16Float => 8,
+        _ => 4,
+    };
 }
 
 /// <summary>GPU 缓冲（目前只由设备的上传环创建）。</summary>

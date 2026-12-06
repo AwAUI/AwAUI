@@ -30,9 +30,9 @@ public sealed class DrawingContext : IDisposable
 
     readonly struct State
     {
-        public State(Matrix3x2 ctm, Rect? clip, bool isLayer, Filter? filter = null, Rect outerBounds = default, Rect? outerClip = null)
+        public State(Matrix3x2 ctm, Rect? clip, bool isLayer, Filter? filter = null, Rect outerBounds = default, Rect? outerClip = null, Matrix4x4? perspective = null)
         {
-            Ctm = ctm; Clip = clip; IsLayer = isLayer; Filter = filter; OuterBounds = outerBounds; OuterClip = outerClip;
+            Ctm = ctm; Clip = clip; IsLayer = isLayer; Filter = filter; OuterBounds = outerBounds; OuterClip = outerClip; Perspective = perspective;
         }
         public Matrix3x2 Ctm { get; }
         public Rect? Clip { get; }       // 根坐标系下的裁剪包围盒
@@ -42,6 +42,8 @@ public sealed class DrawingContext : IDisposable
         public Filter? Filter { get; }
         public Rect OuterBounds { get; }
         public Rect? OuterClip { get; }
+        /// <summary>透视图层（<see cref="DrawOp.PushPerspectiveLayer"/>）的 4×4 局部投影变换。</summary>
+        public Matrix4x4? Perspective { get; }
     }
 
     public DrawingContext(int initialCapacity = 256)
@@ -315,6 +317,21 @@ public sealed class DrawingContext : IDisposable
         DrawImage(image, new Rect(0, 0, image.Width, image.Height), destination, sampling, opacity);
     }
 
+    /// <summary>
+    /// 绘制零拷贝外部 GPU 表面（design/33 操作码 39）：将 <paramref name="surface"/> 最新提交的 GPU 纹理（或软件降级位图）
+    /// 映射到 <paramref name="destination"/>（局部坐标），并接受当前变换、裁剪、不透明度与混合状态。
+    /// </summary>
+    public void DrawGpuSurface(Interop.GpuSurface surface, Rect destination, ImageSampling sampling = ImageSampling.Linear, float opacity = 1)
+    {
+        if (surface is null) throw new ArgumentNullException(nameof(surface));
+        if (destination.IsEmpty || !destination.IsFinite) return;
+        if (!(opacity > 0)) return;
+        if (opacity > 1) opacity = 1;
+        Include(destination);
+        Write(DrawOp.DrawGpuSurface, DrawFlags.AntiAlias,
+            new DrawGpuSurfaceCmd(AddResource(surface), destination, sampling, opacity));
+    }
+
     /// <summary>CSS box-shadow。外阴影只画在形状之外，内阴影只画在形状之内。</summary>
     public void DrawBoxShadow(in RoundRect shape, in BoxShadow shadow)
     {
@@ -369,12 +386,46 @@ public sealed class DrawingContext : IDisposable
         });
     }
 
+    /// <summary>
+    /// 开启带 4×4 透视投影的隔离图层（design/33 操作码 52）：组内容按局部坐标绘制到离屏平面，
+    /// <see cref="PopLayer"/> 时经 <paramref name="transform"/> 投影到父坐标空间并以不透明度与混合模式合成。
+    /// </summary>
+    public void PushPerspectiveLayer(in Matrix4x4 transform, in LayerOptions options, bool backfaceHidden = false)
+    {
+        _stack.Push(_state);
+        Rect? bounds = options.Bounds is { } ob && ob.IsFinite ? ob : null;
+        // 组内容在局部 2D 坐标中独立累计包围盒，PopLayer 时再经 4×4 投影并入外层包围盒
+        _state = new State(Matrix3x2.Identity, bounds, isLayer: true, filter: null, outerBounds: _bounds, outerClip: _state.Clip, perspective: transform);
+        _bounds = Rect.Empty;
+        Write(DrawOp.PushPerspectiveLayer, DrawFlags.AntiAlias, new PushPerspectiveLayerCmd
+        {
+            Transform = transform,
+            Bounds = bounds ?? Rect.Empty,
+            HasBounds = bounds.HasValue ? (byte)1 : (byte)0,
+            Opacity = Clamp01(options.Opacity),
+            BlendMode = options.BlendMode,
+            BackfaceHidden = backfaceHidden ? (byte)1 : (byte)0,
+        });
+    }
+
     public void PopLayer()
     {
         if (!_state.IsLayer) throw new InvalidOperationException("PopLayer without matching PushLayer.");
         var inner = _state;
         _state = _stack.Pop();
-        if (inner.Filter is { } filter)
+        if (inner.Perspective is { } m4)
+        {
+            var content = _bounds;
+            var merged = inner.OuterBounds;
+            if (content.Width > 0 || content.Height > 0)
+            {
+                var proj = ProjectBounds4x4(content, in m4, _state.Ctm);
+                if (inner.OuterClip is { } oc) proj = proj.Intersect(oc);
+                if (proj.IsFinite && !proj.IsEmpty) merged = merged.Union(proj);
+            }
+            _bounds = merged;
+        }
+        else if (inner.Filter is { } filter)
         {
             // 组内容（设备坐标）按滤镜外扩（局部外扩量按当前变换的最大缩放换算），再受外层裁剪
             var content = _bounds;
@@ -390,6 +441,36 @@ public sealed class DrawingContext : IDisposable
             _bounds = merged;
         }
         WriteEmpty(DrawOp.PopLayer);
+    }
+
+    static Rect ProjectBounds4x4(Rect r, in Matrix4x4 m4, in Matrix3x2 ctm)
+    {
+        float minX = float.PositiveInfinity, minY = float.PositiveInfinity;
+        float maxX = float.NegativeInfinity, maxY = float.NegativeInfinity;
+        bool any = false;
+        ProjectCorner(r.Left, r.Top, in m4, in ctm, ref minX, ref minY, ref maxX, ref maxY, ref any);
+        ProjectCorner(r.Right, r.Top, in m4, in ctm, ref minX, ref minY, ref maxX, ref maxY, ref any);
+        ProjectCorner(r.Right, r.Bottom, in m4, in ctm, ref minX, ref minY, ref maxX, ref maxY, ref any);
+        ProjectCorner(r.Left, r.Bottom, in m4, in ctm, ref minX, ref minY, ref maxX, ref maxY, ref any);
+        return any ? Rect.FromLTRB(minX, minY, maxX, maxY) : Rect.Empty;
+    }
+
+    static void ProjectCorner(float x, float y, in Matrix4x4 m, in Matrix3x2 ctm,
+        ref float minX, ref float minY, ref float maxX, ref float maxY, ref bool any)
+    {
+        float px = x * m.M11 + y * m.M21 + m.M41;
+        float py = x * m.M12 + y * m.M22 + m.M42;
+        float pw = x * m.M14 + y * m.M24 + m.M44;
+        if (pw <= 1e-4f) pw = 1e-4f;
+        float lx = px / pw, ly = py / pw;
+        float dx = lx * ctm.M11 + ly * ctm.M21 + ctm.M31;
+        float dy = lx * ctm.M12 + ly * ctm.M22 + ctm.M32;
+        if (!float.IsFinite(dx) || !float.IsFinite(dy)) return;
+        any = true;
+        if (dx < minX) minX = dx;
+        if (dy < minY) minY = dy;
+        if (dx > maxX) maxX = dx;
+        if (dy > maxY) maxY = dy;
     }
 
     /// <summary>
@@ -491,10 +572,10 @@ public sealed class DrawingContext : IDisposable
 
     // ---------------------------------------------------------------- 内部
 
-    void SetCtm(Matrix3x2 ctm) => _state = new State(ctm, _state.Clip, _state.IsLayer, _state.Filter, _state.OuterBounds, _state.OuterClip);
+    void SetCtm(Matrix3x2 ctm) => _state = new State(ctm, _state.Clip, _state.IsLayer, _state.Filter, _state.OuterBounds, _state.OuterClip, _state.Perspective);
 
     void IntersectClip(Rect deviceRect) =>
-        _state = new State(_state.Ctm, _state.Clip is { } c ? c.Intersect(deviceRect) : deviceRect, _state.IsLayer, _state.Filter, _state.OuterBounds, _state.OuterClip);
+        _state = new State(_state.Ctm, _state.Clip is { } c ? c.Intersect(deviceRect) : deviceRect, _state.IsLayer, _state.Filter, _state.OuterBounds, _state.OuterClip, _state.Perspective);
 
     void Include(Rect local)
     {

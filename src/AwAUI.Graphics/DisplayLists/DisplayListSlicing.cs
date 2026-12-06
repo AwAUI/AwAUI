@@ -37,6 +37,7 @@ public static class DisplayListSlicing
             {
                 case DrawOp.Save:
                 case DrawOp.PushLayer:
+                case DrawOp.PushPerspectiveLayer:
                     depth++;
                     break;
                 case DrawOp.Restore:

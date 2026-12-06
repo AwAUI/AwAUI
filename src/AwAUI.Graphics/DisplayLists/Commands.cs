@@ -133,6 +133,42 @@ public struct DrawBackdropCmd
     public float Opacity;
 }
 
+/// <summary>绘制外部零拷贝 GPU 表面（操作码 39，design/33 D64）。<see cref="SurfaceRef"/> 指向资源表中的 <see cref="Interop.GpuSurface"/>。</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DrawGpuSurfaceCmd
+{
+    public int SurfaceRef;
+    public Rect Dst;
+    public float Opacity;
+    public ImageSampling Sampling;
+    private byte _pad0, _pad1, _pad2;
+
+    public DrawGpuSurfaceCmd(int surfaceRef, Rect dst, ImageSampling sampling, float opacity)
+    {
+        SurfaceRef = surfaceRef;
+        Dst = dst;
+        Opacity = opacity;
+        Sampling = sampling;
+        _pad0 = _pad1 = _pad2 = 0;
+    }
+}
+
+/// <summary>
+/// 带 4×4 透视投影变换的隔离图层（操作码 52，design/33 D63）：组内容在局部 2D 表面光栅化，
+/// <see cref="DrawOp.PopLayer"/> 时以 <see cref="Transform"/> 投影为齐次透视四边形合成回父表面。
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct PushPerspectiveLayerCmd
+{
+    public Matrix4x4 Transform;
+    public Rect Bounds;         // 局部坐标；HasBounds = 0 时忽略
+    public float Opacity;
+    public BlendMode BlendMode;
+    public byte HasBounds;
+    public byte BackfaceHidden;
+    private byte _pad;
+}
+
 [StructLayout(LayoutKind.Sequential)]
 public struct DrawDisplayListCmd { public int DisplayListRef; }
 
