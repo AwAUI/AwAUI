@@ -115,7 +115,7 @@ internal readonly struct CalcResult
         Number = 0;
         Px = 0;
         Pct = 0;
-        HasPct = true;
+        HasPct = tree.HasPercentage;
         Tree = tree;
     }
 
@@ -137,13 +137,17 @@ internal readonly struct CalcResult
 /// <summary>叶子：数、百分比、长度、角度或时间。</summary>
 internal sealed class CalcLeaf : CalcNode
 {
-    CalcLeaf(CalcCategory category, double value, CssLengthUnit unit, string? unitText)
+    CalcLeaf(CalcCategory category, double value, CssLengthUnit unit, string? unitText, bool isSize = false)
     {
         Category = category;
         Value = value;
         Unit = unit;
         UnitText = unitText;
+        IsSize = isSize;
     }
+
+    /// <summary><c>calc-size()</c> 表达式中的 <c>size</c> 关键字。</summary>
+    public static readonly CalcLeaf Size = new(CalcCategory.LengthPercent, 0, CssLengthUnit.Px, null, isSize: true);
 
     public static CalcLeaf Number(double v) => new(CalcCategory.Number, v, CssLengthUnit.Px, null);
     public static CalcLeaf Percent(double v) => new(CalcCategory.Percent, v, CssLengthUnit.Percent, null);
@@ -160,6 +164,9 @@ internal sealed class CalcLeaf : CalcNode
     /// <summary>角度/时间的原始单位（序列化用）。</summary>
     public string? UnitText { get; }
 
+    /// <summary>是否为 <c>calc-size()</c> 的 <c>size</c> 关键字。</summary>
+    public bool IsSize { get; }
+
     public override bool IsLeaf => true;
 
     public override bool IsContextDependent => Category == CalcCategory.Length && !new CssLength(Value, Unit).IsAbsolute;
@@ -170,6 +177,7 @@ internal sealed class CalcLeaf : CalcNode
 
     public override CalcResult Compute(in LengthContext context)
     {
+        if (IsSize) return new CalcResult(CalcExpression.SizeKeyword.Instance);
         switch (Category)
         {
             case CalcCategory.Length: return new CalcResult(new CssLength(Value, Unit).ToPx(context), 0, false);
@@ -180,6 +188,7 @@ internal sealed class CalcLeaf : CalcNode
 
     public override void Write(StringBuilder sb)
     {
+        if (IsSize) { sb.Append("size"); return; }
         switch (Category)
         {
             case CalcCategory.Length:
@@ -299,9 +308,12 @@ internal sealed class CalcOperation : CalcNode
             case Op.Max:
             {
                 bool isMin = Operator == Op.Min;
-                bool linear = true;
-                foreach (var r in results)
-                    if (r.HasPct) linear = false;
+                bool linear = !tree;
+                if (linear)
+                {
+                    foreach (var r in results)
+                        if (r.HasPct) linear = false;
+                }
                 if (numeric)
                 {
                     double v = results[0].Number;
@@ -324,7 +336,7 @@ internal sealed class CalcOperation : CalcNode
                 var b = results[1];
                 var c = results[2];
                 if (numeric) return new CalcResult(Math.Max(a.Number, Math.Min(b.Number, c.Number)));
-                if (!a.HasPct && !b.HasPct && !c.HasPct) return new CalcResult(Math.Max(a.Px, Math.Min(b.Px, c.Px)), 0, false);
+                if (!tree && !a.HasPct && !b.HasPct && !c.HasPct) return new CalcResult(Math.Max(a.Px, Math.Min(b.Px, c.Px)), 0, false);
                 return new CalcResult(new CalcExpression.Clamp(a.ToExpression(), b.ToExpression(), c.ToExpression()));
             }
             default:
@@ -723,7 +735,14 @@ internal static class CalcParser
         }
     }
 
-    static CalcNode? ParseFunction(CssFunction f, PercentMode percent, int depth, ref int nodes)
+    /// <summary>解析 <c>calc-size()</c> 内的 &lt;calc-sum&gt;（基准或计算表达式）。</summary>
+    public static CalcNode? ParseCalcSizeSum(IReadOnlyList<CssComponentValue> list, bool allowSize, int depth, ref int nodes)
+    {
+        if (depth >= MaxDepth) return null;
+        return ParseSum(list, PercentMode.Length, depth, ref nodes, allowSize);
+    }
+
+    static CalcNode? ParseFunction(CssFunction f, PercentMode percent, int depth, ref int nodes, bool allowSize = false)
     {
         if (depth >= MaxDepth) return null;
         var name = CssSerializer.ToAsciiLower(f.Name);
@@ -734,7 +753,7 @@ internal static class CalcParser
             case "-webkit-calc":
             {
                 if (args.Count != 1) return null;
-                var inner = ParseSum(args[0], percent, depth + 1, ref nodes);
+                var inner = ParseSum(args[0], percent, depth + 1, ref nodes, allowSize);
                 return inner is null ? null : new CalcOperation(CalcOperation.Op.Calc, inner.Category, new[] { inner });
             }
             case "min":
@@ -744,7 +763,7 @@ internal static class CalcParser
                 var ops = new CalcNode[args.Count];
                 for (int i = 0; i < args.Count; i++)
                 {
-                    var n = ParseSum(args[i], percent, depth + 1, ref nodes);
+                    var n = ParseSum(args[i], percent, depth + 1, ref nodes, allowSize);
                     if (n is null) return null;
                     ops[i] = n;
                 }
@@ -757,7 +776,7 @@ internal static class CalcParser
                 var ops = new CalcNode[3];
                 for (int i = 0; i < 3; i++)
                 {
-                    var n = ParseSum(args[i], percent, depth + 1, ref nodes);
+                    var n = ParseSum(args[i], percent, depth + 1, ref nodes, allowSize);
                     if (n is null) return null;
                     ops[i] = n;
                 }
@@ -765,13 +784,13 @@ internal static class CalcParser
                 return cat is null ? null : new CalcOperation(CalcOperation.Op.Clamp, cat.Value, ops);
             }
             case "round":
-                return ParseRound(args, percent, depth, ref nodes);
+                return ParseRound(args, percent, depth, ref nodes, allowSize);
             case "mod":
             case "rem":
             case "atan2":
             {
                 // 两个参数类型一致；mod/rem 的结果与参数同类型，atan2 返回角度
-                if (args.Count != 2 || !TryParseArgs(args, 0, percent, depth, ref nodes, out var ops)) return null;
+                if (args.Count != 2 || !TryParseArgs(args, 0, percent, depth, ref nodes, allowSize, out var ops)) return null;
                 var cat = Combine(ops);
                 if (cat is null) return null;
                 var kind = name == "mod" ? CalcFunctionKind.Mod : name == "rem" ? CalcFunctionKind.Rem : CalcFunctionKind.Atan2;
@@ -780,14 +799,14 @@ internal static class CalcParser
             case "hypot":
             {
                 // 任意个同类型参数，结果同类型
-                if (!TryParseArgs(args, 0, percent, depth, ref nodes, out var ops)) return null;
+                if (!TryParseArgs(args, 0, percent, depth, ref nodes, allowSize, out var ops)) return null;
                 var cat = Combine(ops);
                 return cat is null ? null : Function(CalcFunctionKind.Hypot, cat.Value, ops, ref nodes);
             }
             case "abs":
             case "sign":
             {
-                if (args.Count != 1 || !TryParseArgs(args, 0, percent, depth, ref nodes, out var ops)) return null;
+                if (args.Count != 1 || !TryParseArgs(args, 0, percent, depth, ref nodes, allowSize, out var ops)) return null;
                 return name == "abs"
                     ? Function(CalcFunctionKind.Abs, ops[0].Category, ops, ref nodes)
                     : Function(CalcFunctionKind.Sign, CalcCategory.Number, ops, ref nodes);
@@ -797,7 +816,7 @@ internal static class CalcParser
             case "tan":
             {
                 // <number>（弧度）或 <angle> → <number>
-                if (args.Count != 1 || !TryParseArgs(args, 0, percent, depth, ref nodes, out var ops)) return null;
+                if (args.Count != 1 || !TryParseArgs(args, 0, percent, depth, ref nodes, allowSize, out var ops)) return null;
                 if (ops[0].Category is not (CalcCategory.Number or CalcCategory.Angle)) return null;
                 var kind = name == "sin" ? CalcFunctionKind.Sin : name == "cos" ? CalcFunctionKind.Cos : CalcFunctionKind.Tan;
                 return Function(kind, CalcCategory.Number, ops, ref nodes);
@@ -807,7 +826,7 @@ internal static class CalcParser
             case "atan":
             {
                 // <number> → <angle>
-                if (args.Count != 1 || !TryParseArgs(args, 0, percent, depth, ref nodes, out var ops) || ops[0].Category != CalcCategory.Number) return null;
+                if (args.Count != 1 || !TryParseArgs(args, 0, percent, depth, ref nodes, allowSize, out var ops) || ops[0].Category != CalcCategory.Number) return null;
                 var kind = name == "asin" ? CalcFunctionKind.Asin : name == "acos" ? CalcFunctionKind.Acos : CalcFunctionKind.Atan;
                 return Function(kind, CalcCategory.Angle, ops, ref nodes);
             }
@@ -818,7 +837,7 @@ internal static class CalcParser
             {
                 // 只接受 <number>：pow(A, B)、sqrt(A)、exp(A)、log(A, B?)
                 int min = name == "pow" ? 2 : 1, max = name is "pow" or "log" ? 2 : 1;
-                if (args.Count < min || args.Count > max || !TryParseArgs(args, 0, percent, depth, ref nodes, out var ops)) return null;
+                if (args.Count < min || args.Count > max || !TryParseArgs(args, 0, percent, depth, ref nodes, allowSize, out var ops)) return null;
                 foreach (var o in ops)
                     if (o.Category != CalcCategory.Number) return null;
                 var kind = name switch
@@ -842,12 +861,12 @@ internal static class CalcParser
     }
 
     /// <summary>把 <paramref name="args"/>[<paramref name="start"/>..] 逐个按 &lt;calc-sum&gt; 解析。</summary>
-    static bool TryParseArgs(List<List<CssComponentValue>> args, int start, PercentMode percent, int depth, ref int nodes, out CalcNode[] ops)
+    static bool TryParseArgs(List<List<CssComponentValue>> args, int start, PercentMode percent, int depth, ref int nodes, bool allowSize, out CalcNode[] ops)
     {
         ops = new CalcNode[args.Count - start];
         for (int i = start; i < args.Count; i++)
         {
-            var n = ParseSum(args[i], percent, depth + 1, ref nodes);
+            var n = ParseSum(args[i], percent, depth + 1, ref nodes, allowSize);
             if (n is null) return false;
             ops[i - start] = n;
         }
@@ -858,7 +877,7 @@ internal static class CalcParser
     /// <c>round( &lt;rounding-strategy&gt;?, A, B? )</c>，策略为 nearest（默认）/ up / down / to-zero。
     /// A 与 B 类型一致；只有 A 为 &lt;number&gt; 时可省略 B（步长为 1）。
     /// </summary>
-    static CalcNode? ParseRound(List<List<CssComponentValue>> args, PercentMode percent, int depth, ref int nodes)
+    static CalcNode? ParseRound(List<List<CssComponentValue>> args, PercentMode percent, int depth, ref int nodes, bool allowSize)
     {
         var kind = CalcFunctionKind.RoundNearest;
         int start = 0;
@@ -873,13 +892,13 @@ internal static class CalcParser
             }
         }
         int count = args.Count - start;
-        if (count is < 1 or > 2 || !TryParseArgs(args, start, percent, depth, ref nodes, out var ops)) return null;
+        if (count is < 1 or > 2 || !TryParseArgs(args, start, percent, depth, ref nodes, allowSize, out var ops)) return null;
         CalcCategory? cat = count == 1 ? (ops[0].Category == CalcCategory.Number ? CalcCategory.Number : null) : Combine(ops);
         return cat is null ? null : Function(kind, cat.Value, ops, ref nodes);
     }
 
     /// <summary>参数恰为单个标识符（两侧可有空白）时返回其小写形式。</summary>
-    static string? SingleIdent(List<CssComponentValue> list)
+    internal static string? SingleIdent(List<CssComponentValue> list)
     {
         string? ident = null;
         foreach (var v in list)
@@ -891,7 +910,7 @@ internal static class CalcParser
         return ident;
     }
 
-    static List<List<CssComponentValue>> SplitCommas(IReadOnlyList<CssComponentValue> args)
+    internal static List<List<CssComponentValue>> SplitCommas(IReadOnlyList<CssComponentValue> args)
     {
         var result = new List<List<CssComponentValue>>();
         var current = new List<CssComponentValue>();
@@ -910,11 +929,11 @@ internal static class CalcParser
     }
 
     /// <summary>&lt;calc-sum&gt; = &lt;calc-product&gt; [ [ '+' | '-' ] &lt;calc-product&gt; ]*，运算符两侧必须有空白。</summary>
-    static CalcNode? ParseSum(IReadOnlyList<CssComponentValue> list, PercentMode percent, int depth, ref int nodes)
+    static CalcNode? ParseSum(IReadOnlyList<CssComponentValue> list, PercentMode percent, int depth, ref int nodes, bool allowSize = false)
     {
         int i = 0;
         SkipWs(list, ref i);
-        var first = ParseProduct(list, ref i, percent, depth, ref nodes);
+        var first = ParseProduct(list, ref i, percent, depth, ref nodes, allowSize);
         if (first is null) return null;
         List<CalcNode>? terms = null;
         while (true)
@@ -925,7 +944,7 @@ internal static class CalcParser
             if (!ws || list[i] is not CssToken op || !(op.IsDelim('+') || op.IsDelim('-'))) { i = save; return null; }
             i++;
             if (!SkipWs(list, ref i)) return null;
-            var next = ParseProduct(list, ref i, percent, depth, ref nodes);
+            var next = ParseProduct(list, ref i, percent, depth, ref nodes, allowSize);
             if (next is null) return null;
             if (op.IsDelim('-'))
             {
@@ -943,9 +962,9 @@ internal static class CalcParser
     }
 
     /// <summary>&lt;calc-product&gt; = &lt;calc-value&gt; [ [ '*' | '/' ] &lt;calc-value&gt; ]*。</summary>
-    static CalcNode? ParseProduct(IReadOnlyList<CssComponentValue> list, ref int i, PercentMode percent, int depth, ref int nodes)
+    static CalcNode? ParseProduct(IReadOnlyList<CssComponentValue> list, ref int i, PercentMode percent, int depth, ref int nodes, bool allowSize)
     {
-        var first = ParseValue(list, ref i, percent, depth, ref nodes);
+        var first = ParseValue(list, ref i, percent, depth, ref nodes, allowSize);
         if (first is null) return null;
         List<CalcNode>? factors = null;
         while (true)
@@ -955,7 +974,7 @@ internal static class CalcParser
             if (i >= list.Count || list[i] is not CssToken op || !(op.IsDelim('*') || op.IsDelim('/'))) { i = save; break; }
             i++;
             SkipWs(list, ref i);
-            var next = ParseValue(list, ref i, percent, depth, ref nodes);
+            var next = ParseValue(list, ref i, percent, depth, ref nodes, allowSize);
             if (next is null) return null;
             if (op.IsDelim('/'))
             {
@@ -980,7 +999,7 @@ internal static class CalcParser
         return new CalcOperation(CalcOperation.Op.Product, category, factors.ToArray());
     }
 
-    static CalcNode? ParseValue(IReadOnlyList<CssComponentValue> list, ref int i, PercentMode percent, int depth, ref int nodes)
+    static CalcNode? ParseValue(IReadOnlyList<CssComponentValue> list, ref int i, PercentMode percent, int depth, ref int nodes, bool allowSize)
     {
         if (i >= list.Count || ++nodes > MaxNodes) return null;
         var v = list[i++];
@@ -994,6 +1013,7 @@ internal static class CalcParser
                     case "infinity": return CalcLeaf.Number(double.PositiveInfinity);
                     case "-infinity": return CalcLeaf.Number(double.NegativeInfinity);
                     case "nan": return CalcLeaf.Number(double.NaN);
+                    case "size" when allowSize: return CalcLeaf.Size;
                     default: return null;
                 }
             case CssToken t:
@@ -1002,11 +1022,11 @@ internal static class CalcParser
             case CssSimpleBlock { Open: '(' } block:
             {
                 if (depth + 1 >= MaxDepth) return null;
-                var inner = ParseSum(block.Values, percent, depth + 1, ref nodes);
+                var inner = ParseSum(block.Values, percent, depth + 1, ref nodes, allowSize);
                 return inner;
             }
             case CssFunction f when IsMathFunction(f.Name):
-                return ParseFunction(f, percent, depth + 1, ref nodes);
+                return ParseFunction(f, percent, depth + 1, ref nodes, allowSize);
             default:
                 return null;
         }

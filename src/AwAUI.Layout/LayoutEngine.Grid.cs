@@ -485,7 +485,9 @@ public sealed partial class LayoutEngine
                     minInnerH, maxInnerH, rowStretchTarget);
                 if (!IsDef(h))
                 {
-                    h = Clamp(rowsTotal + pbH, sz.MinHeight, sz.MaxHeight);
+                    h = inherent
+                        ? ResolveIntrinsicHeight(s, in sz, rowsTotal + pbH, input.ParentHeight, pbH)
+                        : Clamp(rowsTotal + pbH, sz.MinHeight, sz.MaxHeight);
                     innerH = Math.Max(0, h - pbH);
                 }
                 byte rowDist = MapAlignContent(s.AlignContent, false, out bool rowSafe);
@@ -1760,7 +1762,8 @@ public sealed partial class LayoutEngine
         }
         else
         {
-            ResolveSizes(n, aw, float.NaN, pbW, cp.Vertical + cb.Vertical, out var csz);
+            float autoW = it.JAlign == ItemStretch && (autos & (AutoLeft | AutoRight)) == 0 ? aw - cm.Horizontal : float.NaN;
+            ResolveSizes(n, aw, float.NaN, pbW, cp.Vertical + cb.Vertical, out var csz, autoWidth: autoW);
             cw = csz.ClampedWidth;
             if (!IsDef(cw))
             {
@@ -2464,7 +2467,6 @@ public sealed partial class LayoutEngine
         var cp = ResolvePadding(cs, aw);
         var cb = ResolveBorder(cs);
         float pbW = cp.Horizontal + cb.Horizontal, pbH = cp.Vertical + cb.Vertical;
-        ResolveSizes(n, aw, ah, pbW, pbH, out var csz);
 
         // 逻辑方向的外边距（rtl 时行内起始侧是物理右侧）；子网格轴上的 auto 外边距按 0
         float ms = rtl ? cm.Right : cm.Left, me = rtl ? cm.Left : cm.Right;
@@ -2472,6 +2474,10 @@ public sealed partial class LayoutEngine
         bool autoE = subCol is null && (autos & (rtl ? AutoLeft : AutoRight)) != 0;
         bool autoT = subRow is null && (autos & AutoTop) != 0;
         bool autoB = subRow is null && (autos & AutoBottom) != 0;
+
+        float autoW = subCol is null && it.JAlign == ItemStretch && !autoS && !autoE ? aw - cm.Horizontal : float.NaN;
+        float autoH = subRow is null && it.AAlign == ItemStretch && !autoT && !autoB ? ah - cm.Vertical : float.NaN;
+        ResolveSizes(n, aw, ah, pbW, pbH, out var csz, autoWidth: autoW, autoHeight: autoH);
 
         float cw = subCol is not null ? Math.Max(pbW, aw - cm.Horizontal) : csz.ClampedWidth;
         float ch = subRow is not null ? Math.Max(pbH, ah - cm.Vertical) : csz.ClampedHeight;

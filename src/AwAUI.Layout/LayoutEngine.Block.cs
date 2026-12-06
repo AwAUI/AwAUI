@@ -79,7 +79,8 @@ public sealed partial class LayoutEngine
             var cm = ResolveMargin(cs, innerW, out int autos);
             var cpad = ResolvePadding(cs, innerW);
             var cbor = ResolveBorder(cs);
-            ResolveSizes(c, innerW, innerH, cpad.Horizontal + cbor.Horizontal, cpad.Vertical + cbor.Vertical, out var csz);
+            float autoW = !cs.IsShrinkToFit && IsDef(innerW) ? innerW - cm.Horizontal : float.NaN;
+            ResolveSizes(c, innerW, innerH, cpad.Horizontal + cbor.Horizontal, cpad.Vertical + cbor.Vertical, out var csz, autoWidth: autoW);
 
             float cw = csz.ClampedWidth;
             if (!IsDef(cw) && cs.Width.IsAuto && !cs.IsShrinkToFit)
@@ -129,7 +130,10 @@ public sealed partial class LayoutEngine
             y += o.Height + cm.Bottom;
         }
 
-        if (!IsDef(h)) h = Clamp(y - contentTop + pbH, sz.MinHeight, sz.MaxHeight);
+        if (!IsDef(h))
+            h = input.Sizing == SizingMode.Inherent
+                ? ResolveIntrinsicHeight(s, in sz, y - contentTop + pbH, input.ParentHeight, pbH)
+                : Clamp(y - contentTop + pbH, sz.MinHeight, sz.MaxHeight);
         else if (ratioMin) h = Math.Max(h, Math.Min(y - contentTop + pbH, sz.MaxHeight));
 
         if (perform) FinishContainer(node, w, h, baseline, pad, bor, extentR, extentB);

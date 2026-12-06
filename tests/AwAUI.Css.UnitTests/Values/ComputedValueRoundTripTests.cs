@@ -158,6 +158,17 @@ public class ComputedValueRoundTripTests
     [InlineData("width", "10cqw")]
     [InlineData("height", "calc(50cqh - 1lh)")]
     [InlineData("margin-top", "2rlh")]
+    [InlineData("interpolate-size", "allow-keywords")]
+    [InlineData("width", "calc-size(auto, size)")]
+    [InlineData("height", "calc-size(auto, size + 10px)")]
+    [InlineData("height", "calc-size(auto, size * 0.5)")]
+    [InlineData("width", "calc-size(min-content, size * 2)")]
+    [InlineData("max-width", "calc-size(max-content, size - 20px)")]
+    [InlineData("min-height", "calc-size(fit-content, min(size, 200px))")]
+    [InlineData("flex-basis", "calc-size(content, size + 16px)")]
+    [InlineData("width", "calc-size(any, 100px)")]
+    [InlineData("width", "calc-size(100px, size + 20px)")]
+    [InlineData("height", "calc-size(auto, size * 0.5 + 25% + 10px)")]
     public void Computed_text_reparses_to_itself(string property, string value)
     {
         string first = Compute(property, value);

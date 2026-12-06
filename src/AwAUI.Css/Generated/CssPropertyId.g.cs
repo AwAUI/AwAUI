@@ -468,6 +468,8 @@ public enum CssPropertyId : ushort
     Cursor,
     /// <summary><c>pointer-events</c></summary>
     PointerEvents,
+    /// <summary><c>interpolate-size</c></summary>
+    InterpolateSize,
     /// <summary><c>border-image-source</c></summary>
     BorderImageSource,
     /// <summary><c>border-image-slice</c></summary>
@@ -704,8 +706,8 @@ public enum CssPropertyGroup : byte
 public static partial class CssProperties
 {
     /// <summary>长属性个数（ID 0 .. LonghandCount-1）。</summary>
-    public const int LonghandCount = 236;
+    public const int LonghandCount = 237;
 
     /// <summary>属性总数（含简写）。</summary>
-    public const int Count = 332;
+    public const int Count = 333;
 }

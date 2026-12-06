@@ -106,8 +106,87 @@ internal static class ValueParsers
             }
         }
         bool nonNegative = (flags & ValueFlags.NonNegative) != 0;
+        if ((flags & ValueFlags.AllowIntrinsic) != 0 && v is CssFunction fn && CssSerializer.EqualsIgnoreAsciiCase(fn.Name, "calc-size"))
+        {
+            int nodes = 0;
+            var cs = ParseCalcSize(fn, flags, depth: 0, ref nodes);
+            return cs is null ? null : SizeSpecifiedValue.FromCalcSize(cs, nonNegative);
+        }
         var node = LengthPercentageNode(v, nonNegative);
         return node is null ? null : SizeSpecifiedValue.Length(node, nonNegative);
+    }
+
+    /// <summary>
+    /// 解析 <c>calc-size(&lt;calc-size-basis&gt;, &lt;calc-size-calculation&gt;)</c>（亦支持单参数 <c>calc-size(&lt;calc-size-basis&gt;)</c>，
+    /// 等价于 <c>calc-size(&lt;basis&gt;, size)</c>，但 <c>any</c> 不允许省略第二参数或在表达式中引用 <c>size</c>）。
+    /// </summary>
+    static CalcSizeNode? ParseCalcSize(CssFunction fn, ValueFlags flags, int depth, ref int nodes)
+    {
+        if (depth >= CalcParser.MaxDepth || ++nodes > CalcParser.MaxNodes) return null;
+        var args = CalcParser.SplitCommas(fn.Arguments);
+        if (args.Count is < 1 or > 2) return null;
+
+        var basisArg = args[0];
+        CalcSizeBasisKind basisKind;
+        CalcNode? basisNode = null;
+        CalcSizeNode? nestedBasis = null;
+
+        if (CalcParser.SingleIdent(basisArg) is { } ident)
+        {
+            switch (ident)
+            {
+                case "any": basisKind = CalcSizeBasisKind.Any; break;
+                case "auto" when (flags & ValueFlags.AllowAuto) != 0: basisKind = CalcSizeBasisKind.Auto; break;
+                case "content" when (flags & ValueFlags.AllowContent) != 0: basisKind = CalcSizeBasisKind.Content; break;
+                case "min-content": basisKind = CalcSizeBasisKind.MinContent; break;
+                case "max-content": basisKind = CalcSizeBasisKind.MaxContent; break;
+                case "fit-content": basisKind = CalcSizeBasisKind.FitContent; break;
+                default: return null;
+            }
+        }
+        else if (SingleCalcSizeFunction(basisArg) is { } nestedFn)
+        {
+            nestedBasis = ParseCalcSize(nestedFn, flags, depth + 1, ref nodes);
+            if (nestedBasis is null) return null;
+            basisKind = nestedBasis.BasisKind;
+        }
+        else
+        {
+            basisNode = CalcParser.ParseCalcSizeSum(basisArg, allowSize: false, depth + 1, ref nodes);
+            if (basisNode is null || basisNode.Category is not (CalcCategory.Length or CalcCategory.Percent or CalcCategory.LengthPercent))
+                return null;
+            basisKind = CalcSizeBasisKind.LengthPercentage;
+        }
+
+        CalcNode expr;
+        if (args.Count == 1)
+        {
+            // calc-size(any) 无意义：any 不能与隐式 size 搭配
+            if (nestedBasis is null && basisKind == CalcSizeBasisKind.Any) return null;
+            expr = CalcLeaf.Size;
+        }
+        else
+        {
+            bool allowSize = nestedBasis is not null || basisKind != CalcSizeBasisKind.Any;
+            var parsed = CalcParser.ParseCalcSizeSum(args[1], allowSize, depth + 1, ref nodes);
+            if (parsed is null || parsed.Category is not (CalcCategory.Length or CalcCategory.Percent or CalcCategory.LengthPercent))
+                return null;
+            expr = parsed;
+        }
+
+        return new CalcSizeNode(basisKind, basisNode, nestedBasis, expr);
+    }
+
+    static CssFunction? SingleCalcSizeFunction(List<CssComponentValue> list)
+    {
+        CssFunction? fn = null;
+        foreach (var v in list)
+        {
+            if (v is CssToken { Type: CssTokenType.Whitespace }) continue;
+            if (fn is not null || v is not CssFunction f || !CssSerializer.EqualsIgnoreAsciiCase(f.Name, "calc-size")) return null;
+            fn = f;
+        }
+        return fn;
     }
 
     /// <summary>&lt;length&gt;（可为负，不接受百分比），如 <c>scroll-margin</c>。</summary>

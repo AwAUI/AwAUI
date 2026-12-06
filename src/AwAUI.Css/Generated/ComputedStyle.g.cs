@@ -1586,6 +1586,9 @@ public sealed partial class InteractionStyleGroup : IEquatable<InteractionStyleG
     /// <summary><c>pointer-events</c></summary>
     public CssPointerEvents PointerEvents { get; internal set; }
 
+    /// <summary><c>interpolate-size</c></summary>
+    public CssInterpolateSize InterpolateSize { get; internal set; }
+
     internal InteractionStyleGroup Clone() => (InteractionStyleGroup)MemberwiseClone();
 
     /// <summary>复制全部属性（StyleBuilder 复用未发布的实例，见 ShareEqualGroups）。</summary>
@@ -1593,6 +1596,7 @@ public sealed partial class InteractionStyleGroup : IEquatable<InteractionStyleG
     {
         Cursor = other.Cursor;
         PointerEvents = other.PointerEvents;
+        InterpolateSize = other.InterpolateSize;
     }
 
     public bool Equals(InteractionStyleGroup? other)
@@ -1601,6 +1605,7 @@ public sealed partial class InteractionStyleGroup : IEquatable<InteractionStyleG
         if (other is null) return false;
         if (Cursor != other.Cursor) return false;
         if (PointerEvents != other.PointerEvents) return false;
+        if (InterpolateSize != other.InterpolateSize) return false;
         return true;
     }
 
@@ -1611,6 +1616,7 @@ public sealed partial class InteractionStyleGroup : IEquatable<InteractionStyleG
         int h = 0;
         h = HashCodeCompat.Combine(h, (int)Cursor);
         h = HashCodeCompat.Combine(h, (int)PointerEvents);
+        h = HashCodeCompat.Combine(h, (int)InterpolateSize);
         return h;
     }
 }
@@ -2366,6 +2372,9 @@ public sealed partial class ComputedStyle
     /// <summary><c>pointer-events</c></summary>
     public CssPointerEvents PointerEvents => InteractionGroup.PointerEvents;
 
+    /// <summary><c>interpolate-size</c></summary>
+    public CssInterpolateSize InterpolateSize => InteractionGroup.InterpolateSize;
+
     /// <summary><c>border-image-source</c></summary>
     public ImageList BorderImageSource => BorderGroup.BorderImageSource;
 
@@ -2660,6 +2669,7 @@ public sealed partial class ComputedStyle
             var y = b.InteractionGroup;
             if (x.Cursor != y.Cursor) d |= StyleDifference.Behavior;
             if (x.PointerEvents != y.PointerEvents) d |= StyleDifference.Behavior;
+            if (x.InterpolateSize != y.InterpolateSize) d |= StyleDifference.Behavior;
         }
         return d;
     }
@@ -2900,6 +2910,7 @@ public sealed partial class ComputedStyle
             case CssPropertyId.ForcedColorAdjust: { var x = TextGroup.ForcedColorAdjust; return KeywordTables.CssForcedColorAdjust.NameOf((int)x); }
             case CssPropertyId.Cursor: { var x = InteractionGroup.Cursor; return KeywordTables.CssCursor.NameOf((int)x); }
             case CssPropertyId.PointerEvents: { var x = InteractionGroup.PointerEvents; return KeywordTables.CssPointerEvents.NameOf((int)x); }
+            case CssPropertyId.InterpolateSize: { var x = InteractionGroup.InterpolateSize; return KeywordTables.CssInterpolateSize.NameOf((int)x); }
             case CssPropertyId.BorderImageSource: { var x = BorderGroup.BorderImageSource; return x.ToString(); }
             case CssPropertyId.BorderImageSlice: { var x = BorderGroup.BorderImageSlice; return x.ToString(); }
             case CssPropertyId.BorderImageWidth: { var x = BorderGroup.BorderImageWidth; return x.ToString(); }
@@ -3482,6 +3493,7 @@ internal sealed partial class StyleBuilder
             case CssPropertyId.ForcedColorAdjust: { var x = source.TextGroup.ForcedColorAdjust; if (Text.ForcedColorAdjust != x) MutableText().ForcedColorAdjust = x; return; }
             case CssPropertyId.Cursor: { var x = source.InteractionGroup.Cursor; if (Interaction.Cursor != x) MutableInteraction().Cursor = x; return; }
             case CssPropertyId.PointerEvents: { var x = source.InteractionGroup.PointerEvents; if (Interaction.PointerEvents != x) MutableInteraction().PointerEvents = x; return; }
+            case CssPropertyId.InterpolateSize: { var x = source.InteractionGroup.InterpolateSize; if (Interaction.InterpolateSize != x) MutableInteraction().InterpolateSize = x; return; }
             case CssPropertyId.BorderImageSource: { var x = source.BorderGroup.BorderImageSource; if (!object.Equals(Border.BorderImageSource, x)) MutableBorder().BorderImageSource = x; return; }
             case CssPropertyId.BorderImageSlice: { var x = source.BorderGroup.BorderImageSlice; if (!Border.BorderImageSlice.Equals(x)) MutableBorder().BorderImageSlice = x; return; }
             case CssPropertyId.BorderImageWidth: { var x = source.BorderGroup.BorderImageWidth; if (!Border.BorderImageWidth.Equals(x)) MutableBorder().BorderImageWidth = x; return; }
@@ -3706,6 +3718,7 @@ internal sealed partial class StyleBuilder
             case CssPropertyId.ForcedColorAdjust: { var x = (CssForcedColorAdjust)c.Keyword(value); if (Text.ForcedColorAdjust != x) MutableText().ForcedColorAdjust = x; return; }
             case CssPropertyId.Cursor: { var x = (CssCursor)c.Keyword(value); if (Interaction.Cursor != x) MutableInteraction().Cursor = x; return; }
             case CssPropertyId.PointerEvents: { var x = (CssPointerEvents)c.Keyword(value); if (Interaction.PointerEvents != x) MutableInteraction().PointerEvents = x; return; }
+            case CssPropertyId.InterpolateSize: { var x = (CssInterpolateSize)c.Keyword(value); if (Interaction.InterpolateSize != x) MutableInteraction().InterpolateSize = x; return; }
             case CssPropertyId.BorderImageSource: { var x = c.ComputeImageList(value); if (!object.Equals(Border.BorderImageSource, x)) MutableBorder().BorderImageSource = x; return; }
             case CssPropertyId.BorderImageSlice: { var x = c.Pre<CssBorderImageSlice>(value); if (!Border.BorderImageSlice.Equals(x)) MutableBorder().BorderImageSlice = x; return; }
             case CssPropertyId.BorderImageWidth: { var x = c.ComputeBorderImageSides(value); if (!Border.BorderImageWidth.Equals(x)) MutableBorder().BorderImageWidth = x; return; }

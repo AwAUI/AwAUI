@@ -1,5 +1,5 @@
-import { dotnet } from './_framework/dotnet.js';
+import { createAwAuiRuntime } from './_content/AwAUI.Browser/awaui-boot.js';
 
-const runtime = await dotnet.create();
+const runtime = await createAwAuiRuntime();
 const config = runtime.getConfig();
 await runtime.runMain(config.mainAssemblyName, []);

@@ -192,5 +192,8 @@ internal sealed class RunningTransition
     /// <summary>按离散方式过渡（<c>transition-behavior: allow-discrete</c> 下的不可插值值）。</summary>
     public bool Discrete;
 
+    /// <summary>过渡开始时元素的 <c>interpolate-size</c> 模式（CSS Values 5）。</summary>
+    public CssInterpolateSize InterpolateSize;
+
     public AnimationPhase LastPhase;
 }

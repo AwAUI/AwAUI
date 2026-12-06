@@ -1149,6 +1149,15 @@ public enum CssBackgroundClip : byte
     Text,
 }
 
+/// <summary>关键字枚举（声明顺序即 CSS 关键字顺序）。</summary>
+public enum CssInterpolateSize : byte
+{
+    /// <summary><c>numeric-only</c></summary>
+    NumericOnly,
+    /// <summary><c>allow-keywords</c></summary>
+    AllowKeywords,
+}
+
 /// <summary>各关键字枚举的名称表（ASCII 小写），下标即枚举值。</summary>
 internal static class KeywordTables
 {
@@ -1222,4 +1231,5 @@ internal static class KeywordTables
     public static readonly KeywordTable CssBackgroundAttachment = new(new[] { "scroll", "fixed", "local" });
     public static readonly KeywordTable CssBackgroundOrigin = new(new[] { "border-box", "padding-box", "content-box" });
     public static readonly KeywordTable CssBackgroundClip = new(new[] { "border-box", "padding-box", "content-box", "text" });
+    public static readonly KeywordTable CssInterpolateSize = new(new[] { "numeric-only", "allow-keywords" });
 }

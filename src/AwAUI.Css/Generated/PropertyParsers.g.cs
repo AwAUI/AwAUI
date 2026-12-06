@@ -246,6 +246,7 @@ internal static partial class PropertyParsers
             case CssPropertyId.ForcedColorAdjust: v = ValueParsers.Keyword(ref r, KeywordTables.CssForcedColorAdjust); break;
             case CssPropertyId.Cursor: v = ValueParsers.Cursor(ref r, KeywordTables.CssCursor); break;
             case CssPropertyId.PointerEvents: v = ValueParsers.Keyword(ref r, KeywordTables.CssPointerEvents); break;
+            case CssPropertyId.InterpolateSize: v = ValueParsers.Keyword(ref r, KeywordTables.CssInterpolateSize); break;
             case CssPropertyId.BorderImageSource: v = BorderImageParsers.SingleImage(ref r); break;
             case CssPropertyId.BorderImageSlice: v = BorderImageParsers.Slice(ref r); break;
             case CssPropertyId.BorderImageWidth: v = BorderImageParsers.Width(ref r); break;

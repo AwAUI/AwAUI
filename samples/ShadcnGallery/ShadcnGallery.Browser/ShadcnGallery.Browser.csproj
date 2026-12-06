@@ -6,6 +6,7 @@
     <RootNamespace>ShadcnGallery.Browser</RootNamespace>
     <AwAUIUseMarkup>false</AwAUIUseMarkup>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <RunAOTCompilation Condition="'$(Configuration)' == 'Release'">true</RunAOTCompilation>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../ShadcnGallery/ShadcnGallery.csproj" />

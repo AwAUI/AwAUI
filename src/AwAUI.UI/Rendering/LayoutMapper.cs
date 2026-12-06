@@ -36,6 +36,60 @@ internal sealed class CssLayoutCalc : LayoutCalc
 }
 
 /// <summary>
+/// <c>calc-size()</c> 计算值在布局层的表示（CSS Values 5）：按 <see cref="CalcSizeValue"/> 做值相等比较，
+/// 避免每次样式重算或动画采样无变化时误触重排。
+/// </summary>
+internal sealed class CssLayoutCalcSize : LayoutCalcSize
+{
+    readonly CalcSizeValue _value;
+    readonly LayoutCalc? _basisCalc;
+
+    public CssLayoutCalcSize(CalcSizeValue value)
+    {
+        _value = value;
+        if (value.BasisKind == CalcSizeBasisKind.LengthPercentage && !value.BasisLength.IsFixed && (value.BasisLength.Calc is not null || value.BasisLength.Length != 0))
+            _basisCalc = new CssLayoutCalc(value.BasisLength);
+    }
+
+    public override CalcSizeBasis Basis => _value.BasisKind switch
+    {
+        CalcSizeBasisKind.Any => CalcSizeBasis.Any,
+        CalcSizeBasisKind.Auto => CalcSizeBasis.Auto,
+        CalcSizeBasisKind.MinContent => CalcSizeBasis.MinContent,
+        CalcSizeBasisKind.MaxContent => CalcSizeBasis.MaxContent,
+        CalcSizeBasisKind.FitContent => CalcSizeBasis.FitContent,
+        CalcSizeBasisKind.Content => CalcSizeBasis.Content,
+        _ => _value.BasisLength.IsFixed ? CalcSizeBasis.Length
+            : _basisCalc is not null ? CalcSizeBasis.Calc
+            : CalcSizeBasis.Percent,
+    };
+
+    public override float BasisValue => _value.BasisKind != CalcSizeBasisKind.LengthPercentage ? 0f
+        : _value.BasisLength.IsFixed ? _value.BasisLength.Length
+        : _basisCalc is null ? _value.BasisLength.Percentage
+        : 0f;
+
+    public override LayoutCalc? BasisCalc => _basisCalc;
+
+    public override bool HasPercentage => _value.HasPercentage;
+
+    public override bool UsesSize => _value.UsesSize;
+
+    public override float Resolve(float percentBasis, float sizeBasis)
+    {
+        if (float.IsNaN(percentBasis) && _value.Expression.HasPercentage) return float.NaN;
+        if (float.IsNaN(sizeBasis) && _value.UsesSize) return float.NaN;
+        return _value.Evaluate(percentBasis, sizeBasis);
+    }
+
+    public override bool Equals(object? obj) => obj is CssLayoutCalcSize c && c._value.Equals(_value);
+
+    public override int GetHashCode() => _value.GetHashCode();
+
+    public override string ToString() => _value.ToString();
+}
+
+/// <summary>
 /// 计算样式 → 布局输入（design/07「ComputedStyle → LayoutStyle 映射」）。只在布局类分组变化时调用（结果按计算样式缓存在
 /// <see cref="RenderBox.MappedStyle"/>），映射结果相等时 <see cref="LayoutNode.Style"/> 不会标脏。
 /// <list type="bullet">
@@ -672,6 +726,7 @@ internal static class LayoutMapper
     internal static Dimension ToDimension(SizeValue v) => v.Kind switch
     {
         SizeKind.LengthPercentage => ToDimension(v.Value),
+        SizeKind.CalcSize => Dimension.OfCalcSize(new CssLayoutCalcSize(v.CalcSize!)),
         SizeKind.MinContent => Dimension.MinContent,
         SizeKind.MaxContent => Dimension.MaxContent,
         SizeKind.FitContent => Dimension.FitContent,

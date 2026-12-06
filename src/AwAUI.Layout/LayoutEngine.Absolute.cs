@@ -129,11 +129,13 @@ public sealed partial class LayoutEngine
         var pad = ResolvePadding(s, cbW);
         var bor = ResolveBorder(s);
         float pbW = pad.Horizontal + bor.Horizontal, pbH = pad.Vertical + bor.Vertical;
-        ResolveSizes(a, cbW, cbH, pbW, pbH, out var sz);
-
         var inset = s.Inset;
         float l = inset.Left.Resolve(cbW), r = inset.Right.Resolve(cbW);
         float t = inset.Top.Resolve(cbH), b = inset.Bottom.Resolve(cbH);
+
+        float autoW = !s.IsReplaced && IsDef(l) && IsDef(r) ? cbW - l - r - m.Horizontal : float.NaN;
+        float autoH = !s.IsReplaced && IsDef(t) && IsDef(b) ? cbH - t - b - m.Vertical : float.NaN;
+        ResolveSizes(a, cbW, cbH, pbW, pbH, out var sz, autoWidth: autoW, autoHeight: autoH);
 
         float w = sz.ClampedWidth, h = sz.ClampedHeight;
         // 两侧 inset 都确定且尺寸为 auto：拉伸填满（替换元素除外：auto 尺寸取固有尺寸，CSS 2.1 §10.3.8、§10.6.5）

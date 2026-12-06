@@ -27,9 +27,9 @@ public static class BrowserSampleSupport
         return new DefaultTextEngine(fonts);
     }
 
-    /// <summary>检查当前页面查询参数是否请求启用 WebGL2 渲染器（<c>?renderer=webgl</c>）。</summary>
+    /// <summary>检查当前页面是否应使用 WebGL2 渲染器；默认启用，可用 <c>?renderer=software</c> 回退软件渲染。</summary>
     public static bool WantsWebGL() =>
-        HasQueryToken("renderer=webgl");
+        !HasQueryToken("renderer=software") && !HasQueryToken("renderer=canvas");
 
     /// <summary>检查查询参数是否包含暗色开关（<c>?dark=1</c> 或 <c>?theme=dark</c>）。</summary>
     public static bool WantsDarkTheme() =>

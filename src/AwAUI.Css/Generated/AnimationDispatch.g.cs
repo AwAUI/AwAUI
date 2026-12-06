@@ -224,6 +224,7 @@ internal static class AnimationDispatch
             case CssPropertyId.ForcedColorAdjust: return s.TextGroup.ForcedColorAdjust;
             case CssPropertyId.Cursor: return s.InteractionGroup.Cursor;
             case CssPropertyId.PointerEvents: return s.InteractionGroup.PointerEvents;
+            case CssPropertyId.InterpolateSize: return s.InteractionGroup.InterpolateSize;
             case CssPropertyId.BorderImageSource: return s.BorderGroup.BorderImageSource;
             case CssPropertyId.BorderImageSlice: return s.BorderGroup.BorderImageSlice;
             case CssPropertyId.BorderImageWidth: return s.BorderGroup.BorderImageWidth;
@@ -470,6 +471,7 @@ internal static class AnimationDispatch
             case CssPropertyId.ForcedColorAdjust: { var x = (CssForcedColorAdjust)value; if (b.Text.ForcedColorAdjust != x) b.MutableText().ForcedColorAdjust = x; return; }
             case CssPropertyId.Cursor: { var x = (CssCursor)value; if (b.Interaction.Cursor != x) b.MutableInteraction().Cursor = x; return; }
             case CssPropertyId.PointerEvents: { var x = (CssPointerEvents)value; if (b.Interaction.PointerEvents != x) b.MutableInteraction().PointerEvents = x; return; }
+            case CssPropertyId.InterpolateSize: { var x = (CssInterpolateSize)value; if (b.Interaction.InterpolateSize != x) b.MutableInteraction().InterpolateSize = x; return; }
             case CssPropertyId.BorderImageSource: { var x = (ImageList)value; if (!object.Equals(b.Border.BorderImageSource, x)) b.MutableBorder().BorderImageSource = x; return; }
             case CssPropertyId.BorderImageSlice: { var x = (CssBorderImageSlice)value; if (!b.Border.BorderImageSlice.Equals(x)) b.MutableBorder().BorderImageSlice = x; return; }
             case CssPropertyId.BorderImageWidth: { var x = (CssBorderImageSides)value; if (!b.Border.BorderImageWidth.Equals(x)) b.MutableBorder().BorderImageWidth = x; return; }

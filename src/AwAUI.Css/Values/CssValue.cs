@@ -195,29 +195,71 @@ internal sealed class NumericValue : CssValue
     public override string ToString() => Node.ToString();
 }
 
-/// <summary>尺寸类：关键字或长度百分比。</summary>
+/// <summary><c>calc-size()</c> 的指定值节点（支持嵌套 <c>calc-size()</c> 作为基准）。</summary>
+internal sealed class CalcSizeNode
+{
+    public CalcSizeNode(CalcSizeBasisKind basisKind, CalcNode? basisNode, CalcSizeNode? nestedBasis, CalcNode expression)
+    {
+        BasisKind = basisKind;
+        BasisNode = basisNode;
+        NestedBasis = nestedBasis;
+        Expression = expression;
+    }
+
+    public CalcSizeBasisKind BasisKind { get; }
+    public CalcNode? BasisNode { get; }
+    public CalcSizeNode? NestedBasis { get; }
+    public CalcNode Expression { get; }
+
+    public bool UsesViewport =>
+        Expression.UsesViewport || (BasisNode?.UsesViewport ?? false) || (NestedBasis?.UsesViewport ?? false);
+
+    public CalcSizeValue Compute(in LengthContext context)
+    {
+        var expr = Expression.Compute(context).ToExpression();
+        if (NestedBasis is not null)
+        {
+            var inner = NestedBasis.Compute(context);
+            var combined = CalcSizeValue.SubstituteSize(expr, inner.Expression);
+            return new CalcSizeValue(inner.BasisKind, inner.BasisLength, combined);
+        }
+        if (BasisKind == CalcSizeBasisKind.LengthPercentage)
+        {
+            var basisLp = BasisNode!.Compute(context).ToLengthPercentage();
+            return new CalcSizeValue(CalcSizeBasisKind.LengthPercentage, basisLp, expr);
+        }
+        return new CalcSizeValue(BasisKind, default, expr);
+    }
+}
+
+/// <summary>尺寸类：关键字、长度百分比或 <c>calc-size()</c>。</summary>
 internal sealed class SizeSpecifiedValue : CssValue
 {
     static readonly SizeSpecifiedValue[] s_keywords =
     {
-        new(SizeKind.LengthPercentage, null), new(SizeKind.Auto, null), new(SizeKind.None, null), new(SizeKind.Normal, null),
-        new(SizeKind.MinContent, null), new(SizeKind.MaxContent, null), new(SizeKind.FitContent, null), new(SizeKind.Content, null),
+        new(SizeKind.LengthPercentage, null, null), new(SizeKind.Auto, null, null), new(SizeKind.None, null, null), new(SizeKind.Normal, null, null),
+        new(SizeKind.MinContent, null, null), new(SizeKind.MaxContent, null, null), new(SizeKind.FitContent, null, null), new(SizeKind.Content, null, null),
     };
 
-    SizeSpecifiedValue(SizeKind kind, CalcNode? node, bool nonNegative = false)
+    SizeSpecifiedValue(SizeKind kind, CalcNode? node, CalcSizeNode? calcSize, bool nonNegative = false)
     {
         Kind = kind;
         Node = node;
+        CalcSize = calcSize;
         NonNegative = nonNegative;
     }
 
     public static SizeSpecifiedValue Keyword(SizeKind kind) => s_keywords[(int)kind];
 
-    public static SizeSpecifiedValue Length(CalcNode node, bool nonNegative = false) => new(SizeKind.LengthPercentage, node, nonNegative);
+    public static SizeSpecifiedValue Length(CalcNode node, bool nonNegative = false) => new(SizeKind.LengthPercentage, node, null, nonNegative);
+
+    public static SizeSpecifiedValue FromCalcSize(CalcSizeNode calcSize, bool nonNegative = false) => new(SizeKind.CalcSize, null, calcSize, nonNegative);
 
     public SizeKind Kind { get; }
 
     public CalcNode? Node { get; }
+
+    public CalcSizeNode? CalcSize { get; }
 
     /// <summary>属性只允许非负值（calc 结果为负时钳制为 0）。</summary>
     public bool NonNegative { get; }

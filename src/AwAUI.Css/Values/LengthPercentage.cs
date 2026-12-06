@@ -157,6 +157,210 @@ public enum SizeKind : byte
     FitContent,
     /// <summary><c>content</c>（<c>flex-basis</c>）。</summary>
     Content,
+    /// <summary><c>calc-size(&lt;basis&gt;, &lt;expression&gt;)</c>（CSS Values 5）。</summary>
+    CalcSize,
+}
+
+/// <summary><see cref="CalcSizeValue"/> 的基准种类（CSS Values 5）。</summary>
+public enum CalcSizeBasisKind : byte
+{
+    Any,
+    Auto,
+    MinContent,
+    MaxContent,
+    FitContent,
+    Content,
+    LengthPercentage,
+}
+
+/// <summary>
+/// 计算后的 <c>calc-size(&lt;calc-size-basis&gt;, &lt;calc-size-calculation&gt;)</c> 值（CSS Values 5）。
+/// 相对单位（em / rem / vw / cqw 等）在计算值阶段已换算为 px；基准与含 <c>size</c> / 百分比的表达式保留到布局阶段求值。
+/// </summary>
+public sealed class CalcSizeValue : IEquatable<CalcSizeValue>
+{
+    public CalcSizeValue(CalcSizeBasisKind basisKind, LengthPercentage basisLength, CalcExpression expression)
+    {
+        BasisKind = basisKind;
+        BasisLength = basisKind == CalcSizeBasisKind.LengthPercentage ? basisLength : default;
+        Expression = Simplify(expression ?? throw new ArgumentNullException(nameof(expression)));
+    }
+
+    /// <summary>基准种类。</summary>
+    public CalcSizeBasisKind BasisKind { get; }
+
+    /// <summary><see cref="BasisKind"/> 为 <see cref="CalcSizeBasisKind.LengthPercentage"/> 时的基准长度百分比。</summary>
+    public LengthPercentage BasisLength { get; }
+
+    /// <summary>规范化后的计算表达式（可引用 <see cref="CalcExpression.SizeKeyword"/> 与百分比）。</summary>
+    public CalcExpression Expression { get; }
+
+    /// <summary>表达式或长度基准是否依赖百分比基准。</summary>
+    public bool HasPercentage => Expression.HasPercentage || (BasisKind == CalcSizeBasisKind.LengthPercentage && BasisLength.HasPercentage);
+
+    /// <summary>表达式是否引用了 <c>size</c> 关键字。</summary>
+    public bool UsesSize => Expression.HasSize;
+
+    /// <summary>代入百分比基准与固有基准（均按属性对应的盒尺度，逻辑像素）求值。</summary>
+    public float Evaluate(float percentageBasis, float sizeBasis)
+        => CalcMath.Finite(Expression.EvaluateCore(percentageBasis, sizeBasis));
+
+    /// <summary>把表达式中的 <c>size</c> 关键字替换为 <paramref name="replacement"/> 并化简（嵌套 calc-size 与插值规范化用）。</summary>
+    public static CalcExpression SubstituteSize(CalcExpression expr, CalcExpression replacement)
+    {
+        if (!expr.HasSize) return expr;
+        return Simplify(SubstituteCore(expr, replacement));
+    }
+
+    static CalcExpression SubstituteCore(CalcExpression expr, CalcExpression replacement) => expr switch
+    {
+        CalcExpression.SizeKeyword => replacement,
+        CalcExpression.Sum s => new CalcExpression.Sum(MapList(s.Terms, replacement)),
+        CalcExpression.Product p => new CalcExpression.Product(SubstituteCore(p.Operand, replacement), p.Factor),
+        CalcExpression.MinMax m => new CalcExpression.MinMax(m.IsMin, MapList(m.Arguments, replacement)),
+        CalcExpression.Clamp c => new CalcExpression.Clamp(
+            SubstituteCore(c.Min, replacement),
+            SubstituteCore(c.Value, replacement),
+            SubstituteCore(c.Max, replacement)),
+        CalcExpression.Function f => new CalcExpression.Function(f.Kind, MapList(f.Arguments, replacement), f.DegreesArgument),
+        _ => expr,
+    };
+
+    static CalcExpression[] MapList(IReadOnlyList<CalcExpression> list, CalcExpression replacement)
+    {
+        var arr = new CalcExpression[list.Count];
+        for (int i = 0; i < arr.Length; i++) arr[i] = SubstituteCore(list[i], replacement);
+        return arr;
+    }
+
+    /// <summary>把 <c>calc-size()</c> 内部表达式化简为规范线性形式（展平 Sum / Product、合并同类项与 size 系数），避免插值反转时树加深。</summary>
+    public static CalcExpression Simplify(CalcExpression expr)
+    {
+        var acc = new ExprSimplifier();
+        acc.Add(expr, 1, 0);
+        return acc.Build();
+    }
+
+    /// <summary>两个 <c>calc-size</c> 表达式的线性组合 <c>a·wa + b·wb</c>（化简为规范形式）。</summary>
+    internal static CalcExpression CombineExpressions(CalcExpression a, double wa, CalcExpression b, double wb)
+    {
+        var acc = new ExprSimplifier();
+        acc.Add(a, wa, 0);
+        acc.Add(b, wb, 0);
+        return acc.Build();
+    }
+
+    struct ExprSimplifier
+    {
+        double _px, _pct, _size;
+        List<(CalcExpression Expr, double Coef)>? _terms;
+
+        public void Add(CalcExpression e, double w, int depth)
+        {
+            if (w == 0) return;
+            switch (e)
+            {
+                case CalcExpression.Leaf leaf:
+                    _px += leaf.Px * w;
+                    _pct += leaf.Percent * w;
+                    return;
+                case CalcExpression.SizeKeyword:
+                    _size += w;
+                    return;
+                case CalcExpression.Sum sum when depth < 64:
+                    for (int i = 0; i < sum.Terms.Count; i++) Add(sum.Terms[i], w, depth + 1);
+                    return;
+                case CalcExpression.Product prod when depth < 64:
+                    Add(prod.Operand, w * prod.Factor, depth + 1);
+                    return;
+                case CalcExpression.MinMax m when depth < 64:
+                {
+                    var args = new CalcExpression[m.Arguments.Count];
+                    for (int i = 0; i < args.Length; i++) args[i] = Simplify(m.Arguments[i]);
+                    e = new CalcExpression.MinMax(m.IsMin, args);
+                    break;
+                }
+                case CalcExpression.Clamp c when depth < 64:
+                    e = new CalcExpression.Clamp(Simplify(c.Min), Simplify(c.Value), Simplify(c.Max));
+                    break;
+                case CalcExpression.Function f when depth < 64:
+                {
+                    var args = new CalcExpression[f.Arguments.Count];
+                    for (int i = 0; i < args.Length; i++) args[i] = Simplify(f.Arguments[i]);
+                    e = new CalcExpression.Function(f.Kind, args, f.DegreesArgument);
+                    break;
+                }
+            }
+            _terms ??= new List<(CalcExpression, double)>();
+            for (int i = 0; i < _terms.Count; i++)
+            {
+                if (!_terms[i].Expr.Equals(e)) continue;
+                _terms[i] = (e, _terms[i].Coef + w);
+                return;
+            }
+            _terms.Add((e, w));
+        }
+
+        public CalcExpression Build()
+        {
+            var list = new List<CalcExpression>(4);
+            double s = CalcMath.FiniteDouble(_size);
+            if (s != 0)
+                list.Add(s == 1 ? CalcExpression.SizeKeyword.Instance : new CalcExpression.Product(CalcExpression.SizeKeyword.Instance, s));
+            if (_terms is not null)
+            {
+                for (int i = 0; i < _terms.Count; i++)
+                {
+                    var (expr, coef) = _terms[i];
+                    double c = CalcMath.FiniteDouble(coef);
+                    if (c == 0) continue;
+                    list.Add(c == 1 ? expr : new CalcExpression.Product(expr, c));
+                }
+            }
+            double pct = CalcMath.FiniteDouble(_pct);
+            double px = CalcMath.FiniteDouble(_px);
+            if (pct != 0) list.Add(new CalcExpression.Leaf(0, pct));
+            if (px != 0) list.Add(new CalcExpression.Leaf(px, 0));
+            if (list.Count == 0) return new CalcExpression.Leaf(0, 0);
+            return list.Count == 1 ? list[0] : new CalcExpression.Sum(list);
+        }
+    }
+
+    public bool Equals(CalcSizeValue? other)
+    {
+        if (ReferenceEquals(this, other)) return true;
+        if (other is null) return false;
+        return BasisKind == other.BasisKind
+               && (BasisKind != CalcSizeBasisKind.LengthPercentage || BasisLength.Equals(other.BasisLength))
+               && Expression.Equals(other.Expression);
+    }
+
+    public override bool Equals(object? obj) => obj is CalcSizeValue v && Equals(v);
+
+    public override int GetHashCode() => HashCodeCompat.Combine(
+        (int)BasisKind,
+        BasisKind == CalcSizeBasisKind.LengthPercentage ? BasisLength.GetHashCode() : 0,
+        Expression.GetHashCode());
+
+    public override string ToString()
+    {
+        var sb = new StringBuilder();
+        sb.Append("calc-size(");
+        switch (BasisKind)
+        {
+            case CalcSizeBasisKind.Any: sb.Append("any"); break;
+            case CalcSizeBasisKind.Auto: sb.Append("auto"); break;
+            case CalcSizeBasisKind.MinContent: sb.Append("min-content"); break;
+            case CalcSizeBasisKind.MaxContent: sb.Append("max-content"); break;
+            case CalcSizeBasisKind.FitContent: sb.Append("fit-content"); break;
+            case CalcSizeBasisKind.Content: sb.Append("content"); break;
+            case CalcSizeBasisKind.LengthPercentage: sb.Append(BasisLength.ToString()); break;
+        }
+        sb.Append(", ");
+        Expression.Write(sb, CalcWriteMode.BareTop);
+        sb.Append(')');
+        return sb.ToString();
+    }
 }
 
 /// <summary>
@@ -187,6 +391,14 @@ public readonly struct SizeValue : IEquatable<SizeValue>
         }
     }
 
+    SizeValue(CalcSizeValue calcSize)
+    {
+        _kind = SizeKind.CalcSize;
+        _obj = calcSize ?? throw new ArgumentNullException(nameof(calcSize));
+        _val = 0f;
+        _lpTag = 0;
+    }
+
     public static SizeValue Auto => new(SizeKind.Auto, default);
     public static SizeValue None => new(SizeKind.None, default);
     public static SizeValue Normal => new(SizeKind.Normal, default);
@@ -200,31 +412,42 @@ public readonly struct SizeValue : IEquatable<SizeValue>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public static SizeValue From(LengthPercentage value) => new(SizeKind.LengthPercentage, value);
 
+    public static SizeValue FromCalcSize(CalcSizeValue calcSize) => new(calcSize);
+
     public SizeKind Kind => _kind;
 
     /// <summary><see cref="Kind"/> 为 <see cref="SizeKind.LengthPercentage"/> 时的值。</summary>
     public LengthPercentage Value => _kind == SizeKind.LengthPercentage ? new LengthPercentage(_obj, _val, _lpTag) : default;
 
+    /// <summary><see cref="Kind"/> 为 <see cref="SizeKind.CalcSize"/> 时的值。</summary>
+    public CalcSizeValue? CalcSize => _kind == SizeKind.CalcSize ? (CalcSizeValue)_obj! : null;
+
     public bool IsAuto => _kind == SizeKind.Auto;
 
     public bool IsLengthPercentage => _kind == SizeKind.LengthPercentage;
+
+    public bool IsCalcSize => _kind == SizeKind.CalcSize;
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public bool Equals(SizeValue other)
     {
         if (_kind != other._kind) return false;
+        if (_kind == SizeKind.CalcSize) return ((CalcSizeValue)_obj!).Equals((CalcSizeValue)other._obj!);
         if (((_lpTag | other._lpTag) & ~1) == 0)
             return _lpTag == other._lpTag && _val.Equals(other._val);
         return Value.Equals(other.Value);
     }
     public override bool Equals(object? obj) => obj is SizeValue s && Equals(s);
-    public override int GetHashCode() => HashCodeCompat.Combine((int)Kind, Value.GetHashCode());
+    public override int GetHashCode() => _kind == SizeKind.CalcSize
+        ? HashCodeCompat.Combine((int)_kind, _obj!.GetHashCode())
+        : HashCodeCompat.Combine((int)Kind, Value.GetHashCode());
     public static bool operator ==(SizeValue a, SizeValue b) => a.Equals(b);
     public static bool operator !=(SizeValue a, SizeValue b) => !a.Equals(b);
 
     public override string ToString() => Kind switch
     {
         SizeKind.LengthPercentage => Value.ToString(),
+        SizeKind.CalcSize => ((CalcSizeValue)_obj!).ToString(),
         SizeKind.Auto => "auto",
         SizeKind.None => "none",
         SizeKind.Normal => "normal",
@@ -291,19 +514,31 @@ public readonly struct IntegerOrAuto : IEquatable<IntegerOrAuto>
     public override string ToString() => IsAuto ? "auto" : Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
 }
 
+internal enum CalcWriteMode : byte { CalcTop, Nested, BareTop }
+
 /// <summary>
-/// 计算后的非线性 calc 表达式树：叶子只含 px 与百分比，求值时代入百分比基准。由 <c>min()/max()/clamp()</c> 与百分比混用产生。
+/// 计算后的非线性 calc 表达式树：叶子含 px、百分比或 <c>size</c> 关键字，求值时代入百分比基准与固有尺寸基准。
+/// 由 <c>min()/max()/clamp()</c> 与百分比混用或 <c>calc-size()</c> 产生。
 /// </summary>
 public closed class CalcExpression : IEquatable<CalcExpression>
 {
     protected CalcExpression() { }
 
     /// <summary>代入百分比基准（px）求值。结果钳制在有限范围内。</summary>
-    public float Evaluate(float percentageBasis) => CalcMath.Finite(EvaluateCore(percentageBasis));
+    public float Evaluate(float percentageBasis) => CalcMath.Finite(EvaluateCore(percentageBasis, double.NaN));
 
-    internal abstract double EvaluateCore(double basis);
+    /// <summary>代入百分比基准与 <c>calc-size()</c> 的固有尺寸基准（px）求值。结果钳制在有限范围内。</summary>
+    public float Evaluate(float percentageBasis, float sizeBasis) => CalcMath.Finite(EvaluateCore(percentageBasis, sizeBasis));
 
-    internal abstract void Write(StringBuilder sb, bool top);
+    /// <summary>表达式是否引用了百分比。</summary>
+    public abstract bool HasPercentage { get; }
+
+    /// <summary>表达式是否引用了 <c>calc-size()</c> 的 <c>size</c> 关键字。</summary>
+    public abstract bool HasSize { get; }
+
+    internal abstract double EvaluateCore(double basis, double sizeBasis);
+
+    internal abstract void Write(StringBuilder sb, CalcWriteMode mode);
 
     public abstract bool Equals(CalcExpression? other);
 
@@ -314,8 +549,26 @@ public closed class CalcExpression : IEquatable<CalcExpression>
     public override string ToString()
     {
         var sb = new StringBuilder();
-        Write(sb, top: true);
+        Write(sb, CalcWriteMode.CalcTop);
         return sb.ToString();
+    }
+
+    /// <summary><c>calc-size()</c> 内部的 <c>size</c> 关键字叶子：布局时代入基准尺寸求值。</summary>
+    public sealed class SizeKeyword : CalcExpression
+    {
+        public static readonly SizeKeyword Instance = new();
+
+        SizeKeyword() { }
+
+        public override bool HasPercentage => false;
+        public override bool HasSize => true;
+
+        internal override double EvaluateCore(double basis, double sizeBasis) => sizeBasis;
+
+        internal override void Write(StringBuilder sb, CalcWriteMode mode) => sb.Append("size");
+
+        public override bool Equals(CalcExpression? other) => other is SizeKeyword;
+        public override int GetHashCode() => 0x517E;
     }
 
     /// <summary>叶子：<c>px + pct%</c>。</summary>
@@ -331,15 +584,18 @@ public closed class CalcExpression : IEquatable<CalcExpression>
 
         public double Percent { get; }
 
-        internal override double EvaluateCore(double basis) => Px + Percent / 100 * basis;
+        public override bool HasPercentage => Percent != 0;
+        public override bool HasSize => false;
 
-        internal override void Write(StringBuilder sb, bool top)
+        internal override double EvaluateCore(double basis, double sizeBasis) => Px + (Percent == 0 ? 0 : Percent / 100 * basis);
+
+        internal override void Write(StringBuilder sb, CalcWriteMode mode)
         {
             if (Percent == 0) { sb.Append(Num(Px)).Append("px"); return; }
             if (Px == 0) { sb.Append(Num(Percent)).Append('%'); return; }
-            if (top) sb.Append("calc(");
+            if (mode == CalcWriteMode.CalcTop) sb.Append("calc(");
             sb.Append(Num(Percent)).Append("% ").Append(Px < 0 ? "- " : "+ ").Append(Num(Math.Abs(Px))).Append("px");
-            if (top) sb.Append(')');
+            if (mode == CalcWriteMode.CalcTop) sb.Append(')');
         }
 
         public override bool Equals(CalcExpression? other) => other is Leaf l && l.Px.Equals(Px) && l.Percent.Equals(Percent);
@@ -349,24 +605,61 @@ public closed class CalcExpression : IEquatable<CalcExpression>
     /// <summary>求和。</summary>
     public sealed class Sum : CalcExpression
     {
-        public Sum(IReadOnlyList<CalcExpression> terms) => Terms = terms;
+        readonly bool _hasPct;
+        readonly bool _hasSize;
+
+        public Sum(IReadOnlyList<CalcExpression> terms)
+        {
+            Terms = terms;
+            for (int i = 0; i < terms.Count; i++)
+            {
+                if (terms[i].HasPercentage) _hasPct = true;
+                if (terms[i].HasSize) _hasSize = true;
+            }
+        }
 
         public IReadOnlyList<CalcExpression> Terms { get; }
 
-        internal override double EvaluateCore(double basis)
+        public override bool HasPercentage => _hasPct;
+        public override bool HasSize => _hasSize;
+
+        internal override double EvaluateCore(double basis, double sizeBasis)
         {
             double s = 0;
-            for (int i = 0; i < Terms.Count; i++) s += Terms[i].EvaluateCore(basis);
+            for (int i = 0; i < Terms.Count; i++) s += Terms[i].EvaluateCore(basis, sizeBasis);
             return s;
         }
 
-        internal override void Write(StringBuilder sb, bool top)
+        internal override void Write(StringBuilder sb, CalcWriteMode mode)
         {
-            sb.Append(top ? "calc(" : "(");
+            if (mode == CalcWriteMode.BareTop)
+            {
+                for (int i = 0; i < Terms.Count; i++)
+                {
+                    var term = Terms[i];
+                    if (i > 0)
+                    {
+                        if (term is Leaf { Percent: 0, Px: < 0 } negPx)
+                        {
+                            sb.Append(" - ").Append(Num(-negPx.Px)).Append("px");
+                            continue;
+                        }
+                        if (term is Leaf { Px: 0, Percent: < 0 } negPct)
+                        {
+                            sb.Append(" - ").Append(Num(-negPct.Percent)).Append('%');
+                            continue;
+                        }
+                        sb.Append(" + ");
+                    }
+                    term.Write(sb, term is Product ? CalcWriteMode.BareTop : CalcWriteMode.Nested);
+                }
+                return;
+            }
+            sb.Append(mode == CalcWriteMode.CalcTop ? "calc(" : "(");
             for (int i = 0; i < Terms.Count; i++)
             {
                 if (i > 0) sb.Append(" + ");
-                Terms[i].Write(sb, false);
+                Terms[i].Write(sb, CalcWriteMode.Nested);
             }
             sb.Append(')');
         }
@@ -388,12 +681,21 @@ public closed class CalcExpression : IEquatable<CalcExpression>
 
         public double Factor { get; }
 
-        internal override double EvaluateCore(double basis) => Operand.EvaluateCore(basis) * Factor;
+        public override bool HasPercentage => Operand.HasPercentage;
+        public override bool HasSize => Operand.HasSize;
 
-        internal override void Write(StringBuilder sb, bool top)
+        internal override double EvaluateCore(double basis, double sizeBasis) => Operand.EvaluateCore(basis, sizeBasis) * Factor;
+
+        internal override void Write(StringBuilder sb, CalcWriteMode mode)
         {
-            sb.Append(top ? "calc(" : "(");
-            Operand.Write(sb, false);
+            if (mode == CalcWriteMode.BareTop)
+            {
+                Operand.Write(sb, CalcWriteMode.Nested);
+                sb.Append(" * ").Append(Num(Factor));
+                return;
+            }
+            sb.Append(mode == CalcWriteMode.CalcTop ? "calc(" : "(");
+            Operand.Write(sb, CalcWriteMode.Nested);
             sb.Append(" * ").Append(Num(Factor)).Append(')');
         }
 
@@ -404,34 +706,45 @@ public closed class CalcExpression : IEquatable<CalcExpression>
     /// <summary><c>min()</c> 或 <c>max()</c>。</summary>
     public sealed class MinMax : CalcExpression
     {
+        readonly bool _hasPct;
+        readonly bool _hasSize;
+
         public MinMax(bool isMin, IReadOnlyList<CalcExpression> arguments)
         {
             IsMin = isMin;
             Arguments = arguments;
+            for (int i = 0; i < arguments.Count; i++)
+            {
+                if (arguments[i].HasPercentage) _hasPct = true;
+                if (arguments[i].HasSize) _hasSize = true;
+            }
         }
 
         public bool IsMin { get; }
 
         public IReadOnlyList<CalcExpression> Arguments { get; }
 
-        internal override double EvaluateCore(double basis)
+        public override bool HasPercentage => _hasPct;
+        public override bool HasSize => _hasSize;
+
+        internal override double EvaluateCore(double basis, double sizeBasis)
         {
-            double r = Arguments[0].EvaluateCore(basis);
+            double r = Arguments[0].EvaluateCore(basis, sizeBasis);
             for (int i = 1; i < Arguments.Count; i++)
             {
-                var v = Arguments[i].EvaluateCore(basis);
+                var v = Arguments[i].EvaluateCore(basis, sizeBasis);
                 r = IsMin ? Math.Min(r, v) : Math.Max(r, v);
             }
             return r;
         }
 
-        internal override void Write(StringBuilder sb, bool top)
+        internal override void Write(StringBuilder sb, CalcWriteMode mode)
         {
             sb.Append(IsMin ? "min(" : "max(");
             for (int i = 0; i < Arguments.Count; i++)
             {
                 if (i > 0) sb.Append(", ");
-                Arguments[i].Write(sb, true);
+                Arguments[i].Write(sb, CalcWriteMode.CalcTop);
             }
             sb.Append(')');
         }
@@ -454,17 +767,20 @@ public closed class CalcExpression : IEquatable<CalcExpression>
         public CalcExpression Value { get; }
         public CalcExpression Max { get; }
 
-        internal override double EvaluateCore(double basis)
-            => Math.Max(Min.EvaluateCore(basis), Math.Min(Value.EvaluateCore(basis), Max.EvaluateCore(basis)));
+        public override bool HasPercentage => Min.HasPercentage || Value.HasPercentage || Max.HasPercentage;
+        public override bool HasSize => Min.HasSize || Value.HasSize || Max.HasSize;
 
-        internal override void Write(StringBuilder sb, bool top)
+        internal override double EvaluateCore(double basis, double sizeBasis)
+            => Math.Max(Min.EvaluateCore(basis, sizeBasis), Math.Min(Value.EvaluateCore(basis, sizeBasis), Max.EvaluateCore(basis, sizeBasis)));
+
+        internal override void Write(StringBuilder sb, CalcWriteMode mode)
         {
             sb.Append("clamp(");
-            Min.Write(sb, true);
+            Min.Write(sb, CalcWriteMode.CalcTop);
             sb.Append(", ");
-            Value.Write(sb, true);
+            Value.Write(sb, CalcWriteMode.CalcTop);
             sb.Append(", ");
-            Max.Write(sb, true);
+            Max.Write(sb, CalcWriteMode.CalcTop);
             sb.Append(')');
         }
 
@@ -491,9 +807,12 @@ public closed class CalcExpression : IEquatable<CalcExpression>
         /// <summary>序列化用的单位：空（数）、<c>deg</c> 或 <c>ms</c>。</summary>
         public string Unit { get; }
 
-        internal override double EvaluateCore(double basis) => Value;
+        public override bool HasPercentage => false;
+        public override bool HasSize => false;
 
-        internal override void Write(StringBuilder sb, bool top)
+        internal override double EvaluateCore(double basis, double sizeBasis) => Value;
+
+        internal override void Write(StringBuilder sb, CalcWriteMode mode)
         {
             if (double.IsNaN(Value)) { sb.Append(Unit.Length == 0 ? "NaN" : "(NaN * 1" + Unit + ")"); return; }
             if (double.IsInfinity(Value))
@@ -515,11 +834,19 @@ public closed class CalcExpression : IEquatable<CalcExpression>
     /// </summary>
     public sealed class Function : CalcExpression
     {
+        readonly bool _hasPct;
+        readonly bool _hasSize;
+
         public Function(CalcFunctionKind kind, IReadOnlyList<CalcExpression> arguments, bool degreesArgument = false)
         {
             Kind = kind;
             Arguments = arguments ?? throw new ArgumentNullException(nameof(arguments));
             DegreesArgument = degreesArgument;
+            for (int i = 0; i < arguments.Count; i++)
+            {
+                if (arguments[i].HasPercentage) _hasPct = true;
+                if (arguments[i].HasSize) _hasSize = true;
+            }
         }
 
         public CalcFunctionKind Kind { get; }
@@ -529,32 +856,35 @@ public closed class CalcExpression : IEquatable<CalcExpression>
         /// <summary>sin/cos/tan 的参数是角度（度）而不是弧度。</summary>
         public bool DegreesArgument { get; }
 
-        internal override double EvaluateCore(double basis)
+        public override bool HasPercentage => _hasPct;
+        public override bool HasSize => _hasSize;
+
+        internal override double EvaluateCore(double basis, double sizeBasis)
         {
             var args = new double[Arguments.Count];
-            for (int i = 0; i < args.Length; i++) args[i] = Arguments[i].EvaluateCore(basis);
+            for (int i = 0; i < args.Length; i++) args[i] = Arguments[i].EvaluateCore(basis, sizeBasis);
             return CalcFunctions.Evaluate(Kind, DegreesArgument, args);
         }
 
-        internal override void Write(StringBuilder sb, bool top)
+        internal override void Write(StringBuilder sb, CalcWriteMode mode)
         {
             if (Kind is CalcFunctionKind.Multiply or CalcFunctionKind.Invert)
             {
-                sb.Append(top ? "calc(" : "(");
+                if (mode != CalcWriteMode.BareTop) sb.Append(mode == CalcWriteMode.CalcTop ? "calc(" : "(");
                 if (Kind == CalcFunctionKind.Invert) sb.Append("1 / ");
                 for (int i = 0; i < Arguments.Count; i++)
                 {
                     if (i > 0) sb.Append(" * ");
-                    Arguments[i].Write(sb, false);
+                    Arguments[i].Write(sb, CalcWriteMode.Nested);
                 }
-                sb.Append(')');
+                if (mode != CalcWriteMode.BareTop) sb.Append(')');
                 return;
             }
             CalcFunctions.WriteOpening(sb, Kind);
             for (int i = 0; i < Arguments.Count; i++)
             {
                 if (i > 0) sb.Append(", ");
-                Arguments[i].Write(sb, true);
+                Arguments[i].Write(sb, CalcWriteMode.CalcTop);
             }
             sb.Append(')');
         }
