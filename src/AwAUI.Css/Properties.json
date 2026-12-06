@@ -430,10 +430,10 @@
     { "name": "all", "parser": "All", "longhands": [], "phase": 1 },
     { "name": "border-image", "parser": "BorderImage", "longhands": ["border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat"], "phase": 4 },
     { "name": "-webkit-border-image", "parser": "WebkitBorderImage", "longhands": ["border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat"], "phase": 4 },
-    { "name": "-webkit-background-clip", "parser": "Alias", "longhands": ["background-clip"], "phase": 2 }
+    { "name": "-webkit-background-clip", "parser": "Alias", "longhands": ["background-clip"], "phase": 2 },
+    { "name": "mask", "parser": "Mask", "longhands": ["mask-image", "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip", "mask-composite", "mask-mode"], "phase": 4 }
   ],
   "planned": [
-    { "name": "mask", "phase": 4 },
     { "name": "unicode-bidi", "phase": 4 },
     { "name": "writing-mode", "phase": 4 },
     { "name": "text-orientation", "phase": 4 },

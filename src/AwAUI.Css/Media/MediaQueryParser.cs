@@ -245,13 +245,166 @@ internal static class MediaQueryParser
         if (v is CssFunction f)
         {
             c.Next();
+            if (container && CssSerializer.EqualsIgnoreAsciiCase(f.Name, "style"))
+                return ParseStyleQuery(f, diagnostics);
             diagnostics.Add(new CssDiagnostic(CssDiagnosticCodes.InvalidMediaQuery, CssDiagnosticSeverity.Warning,
                 container
-                    ? $"暂不支持的容器查询 '{f.ToCss()}'（style()、scroll-state() 后置），按规范视为未知（不成立）。"
+                    ? $"暂不支持的容器查询 '{f.ToCss()}'（scroll-state() 等后置），按规范视为未知（不成立）。"
                     : $"无法识别的媒体条件 '{f.ToCss()}'，按规范视为未知（不成立）。", f.Range));
             return new MediaGeneralEnclosed(f.ToCss());
         }
         return null;
+    }
+
+    /// <summary>
+    /// 解析 <c>style(&lt;style-query&gt;)</c>（CSS Containment 3 / Conditional 5）：
+    /// 支持单个自定义属性特性（<c>style(--theme: dark)</c>、<c>style(--accent)</c>）或内部 <c>not</c>/<c>and</c>/<c>or</c> 逻辑组合。
+    /// 无法识别或不支持的特性按规范视为 <c>&lt;general-enclosed&gt;</c>（求值未知）。
+    /// </summary>
+    static MediaCondition ParseStyleQuery(CssFunction f, List<CssDiagnostic> diagnostics)
+    {
+        var inner = new Cursor(f.Arguments, 0, f.Arguments.Count);
+        if (inner.AtEnd)
+        {
+            diagnostics.Add(new CssDiagnostic(CssDiagnosticCodes.InvalidMediaQuery, CssDiagnosticSeverity.Warning,
+                $"空的容器样式查询 '{f.ToCss()}'，按规范视为未知（不成立）。", f.Range));
+            return new MediaGeneralEnclosed(f.ToCss());
+        }
+        if (inner.Peek is CssSimpleBlock { Open: '(' } || inner.PeekIdent("not"))
+        {
+            var probe = new List<CssDiagnostic>();
+            var cond = ParseStyleCondition(ref inner, allowOr: true, probe);
+            if (cond is not null && inner.AtEnd)
+            {
+                diagnostics.AddRange(probe);
+                return new ContainerStyleQuery(cond);
+            }
+            diagnostics.Add(new CssDiagnostic(CssDiagnosticCodes.InvalidMediaQuery, CssDiagnosticSeverity.Warning,
+                $"无效的容器样式查询 '{f.ToCss()}'，按规范视为未知（不成立）。", f.Range));
+            return new MediaGeneralEnclosed(f.ToCss());
+        }
+        var feature = ParseStyleFeature(f.Arguments, f.Range, f.ToCss(), diagnostics);
+        return feature is ContainerStyleFeature ? new ContainerStyleQuery(feature) : new MediaGeneralEnclosed(f.ToCss());
+    }
+
+    static MediaCondition? ParseStyleCondition(ref Cursor c, bool allowOr, List<CssDiagnostic> diagnostics)
+    {
+        if (c.PeekIdent("not"))
+        {
+            c.Next();
+            var operand = ParseStyleInParens(ref c, diagnostics);
+            return operand is null ? null : new MediaNotCondition(operand);
+        }
+        var first = ParseStyleInParens(ref c, diagnostics);
+        if (first is null) return null;
+        bool isAnd;
+        if (c.PeekIdent("and")) isAnd = true;
+        else if (c.PeekIdent("or")) { if (!allowOr) return null; isAnd = false; }
+        else return first;
+
+        var list = new List<MediaCondition> { first };
+        string op = isAnd ? "and" : "or";
+        while (c.PeekIdent(op))
+        {
+            c.Next();
+            var next = ParseStyleInParens(ref c, diagnostics);
+            if (next is null) return null;
+            list.Add(next);
+        }
+        if (c.PeekIdent(isAnd ? "or" : "and")) return null;
+        return new MediaCombinedCondition(isAnd, list);
+    }
+
+    static MediaCondition? ParseStyleInParens(ref Cursor c, List<CssDiagnostic> diagnostics)
+    {
+        var v = c.Peek;
+        if (v is CssSimpleBlock { Open: '(' } block)
+        {
+            c.Next();
+            var inner = new Cursor(block.Values, 0, block.Values.Count);
+            if (!inner.AtEnd && (inner.Peek is CssSimpleBlock { Open: '(' } || inner.PeekIdent("not")))
+            {
+                var probe = new List<CssDiagnostic>();
+                var cond = ParseStyleCondition(ref inner, allowOr: true, probe);
+                if (cond is not null && inner.AtEnd)
+                {
+                    diagnostics.AddRange(probe);
+                    return cond;
+                }
+            }
+            return ParseStyleFeature(block.Values, block.Range, block.ToCss(), diagnostics);
+        }
+        if (v is CssFunction fn)
+        {
+            c.Next();
+            diagnostics.Add(new CssDiagnostic(CssDiagnosticCodes.InvalidMediaQuery, CssDiagnosticSeverity.Warning,
+                $"无法识别的容器样式条件 '{fn.ToCss()}'，按规范视为未知（不成立）。", fn.Range));
+            return new MediaGeneralEnclosed(fn.ToCss());
+        }
+        return null;
+    }
+
+    static MediaCondition ParseStyleFeature(IReadOnlyList<CssComponentValue> values, SourceRange range, string originalText, List<CssDiagnostic> diagnostics)
+    {
+        int start = 0, end = values.Count;
+        while (start < end && values[start] is CssToken { Type: CssTokenType.Whitespace }) start++;
+        while (end > start && values[end - 1] is CssToken { Type: CssTokenType.Whitespace }) end--;
+        if (start >= end || values[start] is not CssToken { Type: CssTokenType.Ident } nameTok)
+        {
+            diagnostics.Add(new CssDiagnostic(CssDiagnosticCodes.InvalidMediaQuery, CssDiagnosticSeverity.Warning,
+                $"无效的容器样式特性 '{originalText}'，按规范视为未知（不成立）。", range));
+            return new MediaGeneralEnclosed(originalText);
+        }
+        string name = nameTok.Value;
+        if (!name.StartsWith("--", StringComparison.Ordinal) || name.Length <= 2)
+        {
+            diagnostics.Add(new CssDiagnostic(CssDiagnosticCodes.InvalidMediaQuery, CssDiagnosticSeverity.Warning,
+                $"容器样式查询目前仅支持自定义属性（--*），'{originalText}' 按规范视为未知（不成立）。", range));
+            return new MediaGeneralEnclosed(originalText);
+        }
+
+        int i = start + 1;
+        while (i < end && values[i] is CssToken { Type: CssTokenType.Whitespace }) i++;
+        if (i >= end)
+            return new ContainerStyleFeature(name, null, name);
+
+        if (values[i] is not CssToken { Type: CssTokenType.Colon })
+        {
+            diagnostics.Add(new CssDiagnostic(CssDiagnosticCodes.InvalidMediaQuery, CssDiagnosticSeverity.Warning,
+                $"无效的容器样式特性 '{originalText}'（缺少 ':'），按规范视为未知（不成立）。", range));
+            return new MediaGeneralEnclosed(originalText);
+        }
+        i++;
+        while (i < end && values[i] is CssToken { Type: CssTokenType.Whitespace }) i++;
+
+        // style() 特性中不允许 !important
+        int last = end - 1;
+        if (last >= i && values[last] is CssToken imp && imp.IsIdent("important"))
+        {
+            int bang = last - 1;
+            while (bang >= i && values[bang] is CssToken { Type: CssTokenType.Whitespace }) bang--;
+            if (bang >= i && values[bang] is CssToken b && b.IsDelim('!'))
+            {
+                diagnostics.Add(new CssDiagnostic(CssDiagnosticCodes.InvalidMediaQuery, CssDiagnosticSeverity.Warning,
+                    $"容器样式查询不允许 !important：'{originalText}'，按规范视为未知（不成立）。", range));
+                return new MediaGeneralEnclosed(originalText);
+            }
+        }
+
+        var valList = new CssComponentValue[end - i];
+        for (int k = i; k < end; k++) valList[k - i] = values[k];
+
+        if (valList.Length == 1 && valList[0] is CssToken { Type: CssTokenType.Ident } kw
+            && Values.CssWideKeywordValue.TryParse(kw.Value, out var wide)
+            && wide is Values.CssWideKeyword.Revert or Values.CssWideKeyword.RevertLayer)
+        {
+            diagnostics.Add(new CssDiagnostic(CssDiagnosticCodes.InvalidMediaQuery, CssDiagnosticSeverity.Warning,
+                $"容器样式查询不支持 '{kw.Value}'：'{originalText}'，按规范视为未知（不成立）。", range));
+            return new MediaGeneralEnclosed(originalText);
+        }
+
+        string text = valList.Length == 0 ? name + ":" : name + ": " + CssComponentValue.ToCss(valList);
+        return new ContainerStyleFeature(name, valList, text);
     }
 
     /// <summary>解析 <c>( &lt;media-feature&gt; )</c>；语法不是特性时作为 general-enclosed（未知）。</summary>

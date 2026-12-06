@@ -668,6 +668,8 @@ public enum CssPropertyId : ushort
     WebkitBorderImage,
     /// <summary><c>-webkit-background-clip</c>（简写）</summary>
     WebkitBackgroundClip,
+    /// <summary><c>mask</c>（简写）</summary>
+    Mask,
 }
 
 /// <summary>属性所属的 <see cref="ComputedStyle"/> 分组（design/16「ComputedStyle 的存储」）。</summary>
@@ -705,5 +707,5 @@ public static partial class CssProperties
     public const int LonghandCount = 236;
 
     /// <summary>属性总数（含简写）。</summary>
-    public const int Count = 331;
+    public const int Count = 332;
 }

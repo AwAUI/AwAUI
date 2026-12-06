@@ -234,39 +234,61 @@ internal sealed class ContainerGate
     public ContainerAxes Axes { get; }
 
     /// <summary>
-    /// 找到元素的查询容器并求值条件。查询容器：最近的祖先（伪元素从原始元素开始）中 <c>container-type</c> 支持所需轴、且
-    /// <c>container-name</c> 含所需名称的那个。找不到、或容器尚未布局（尺寸未知）时条件不成立。
+    /// 找到元素的查询容器并求值条件。
+    /// 含尺寸特性时：查询容器为最近的、<c>container-type</c> 支持所需轴且名称匹配的祖先（伪元素从原始元素开始）；
+    /// 纯样式查询（<c>style()</c>）时：默认所有祖先均为样式容器（不要求 <c>container-type: size/inline-size</c>），若指定了容器名则找最近同名祖先。
     /// </summary>
-    public bool Evaluate(StyleElement element, bool includeSelf, CssEnvironment environment)
+    public bool Evaluate(StyleElement element, bool includeSelf, ComputedStyle? parentStyle, CssEnvironment environment, CustomPropertyRegistry registry)
     {
         bool needWidth = (Axes & ContainerAxes.Inline) != 0, needHeight = (Axes & ContainerAxes.Block) != 0;
-        if (!TryFindContainer(element, includeSelf, Rule.Name, needWidth, needHeight, out var style, out var w, out var h)) return false;
-        var input = new ContainerQueryInput(w, h, style!.FontSize, style.RootFontSize, environment.Media);
+        bool needSize = needWidth || needHeight;
+        if (!TryFindContainer(element, includeSelf, parentStyle, Rule.Name, needWidth, needHeight, needSize,
+                out var containerElement, out var style, out var w, out var h))
+            return false;
+        var parentCustom = containerElement?.Parent?.CurrentStyle?.CustomProperties;
+        var input = new ContainerQueryInput(w, h, style!.FontSize, style.RootFontSize, environment.Media,
+            style.CustomProperties, parentCustom, environment, registry);
         return Rule.Condition.EvaluateContainer(input) == MediaTri.True;
     }
 
     /// <summary>
-    /// 查找查询容器（深度至多 4096 层）。返回 false 表示没有合适的容器，或容器尚未布局。只支持行内轴的容器（inline-size）的高度为 NaN。
+    /// 查找查询容器（深度至多 4096 层）。返回 false 表示没有合适的容器。
+    /// 当 <paramref name="needSize"/> 为真时要求祖先声明匹配的 <c>container-type</c>（容器尚未布局时宽/高保留为 NaN，由 Kleene 三值逻辑处理）；
+    /// 为假时（纯 <c>style()</c> 查询）任意有样式的祖先均可作为容器，除非指定了 <paramref name="name"/>。
+    /// 只支持行内轴的容器（inline-size）的高度为 NaN。
     /// </summary>
-    public static bool TryFindContainer(StyleElement? element, bool includeSelf, string? name, bool needWidth, bool needHeight,
-        out ComputedStyle? style, out double width, out double height)
+    public static bool TryFindContainer(StyleElement? element, bool includeSelf, ComputedStyle? parentStyle, string? name,
+        bool needWidth, bool needHeight, bool needSize,
+        out StyleElement? containerElement, out ComputedStyle? style, out double width, out double height)
     {
+        containerElement = null;
         style = null;
         width = height = double.NaN;
+        var start = includeSelf ? element : element?.Parent;
         int guard = 0;
-        for (var e = includeSelf ? element : element?.Parent; e is not null && guard++ < 4096; e = e.Parent)
+        for (var e = start; e is not null && guard++ < 4096; e = e.Parent)
         {
-            var s = e.CurrentStyle;
+            var s = ReferenceEquals(e, start) && parentStyle is not null ? parentStyle : e.CurrentStyle;
             if (s is null) continue;
-            var type = s.ContainerType;
-            if (type == CssContainerType.Normal) continue;
-            bool hasHeight = type == CssContainerType.Size;
-            if (needHeight && !hasHeight) continue;
+            if (needSize)
+            {
+                var type = s.ContainerType;
+                if (type == CssContainerType.Normal) continue;
+                bool hasHeight = type == CssContainerType.Size;
+                if (needHeight && !hasHeight) continue;
+                if (name is not null && !Contains(s.ContainerName, name)) continue;
+                containerElement = e;
+                style = s;
+                if (e.TryGetContainerSize(out var w, out var h))
+                {
+                    width = w;
+                    height = hasHeight ? h : double.NaN;
+                }
+                return true;
+            }
             if (name is not null && !Contains(s.ContainerName, name)) continue;
-            if (!e.TryGetContainerSize(out var w, out var h)) return false;
+            containerElement = e;
             style = s;
-            width = w;
-            height = hasHeight ? h : double.NaN;
             return true;
         }
         return false;

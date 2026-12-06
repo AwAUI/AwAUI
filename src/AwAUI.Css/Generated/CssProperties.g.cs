@@ -859,6 +859,18 @@ public static partial class CssProperties
         CssPropertyId.BackgroundClip,
     };
 
+    static readonly CssPropertyId[] s_longhandsMask =
+    {
+        CssPropertyId.MaskImage,
+        CssPropertyId.MaskPosition,
+        CssPropertyId.MaskSize,
+        CssPropertyId.MaskRepeat,
+        CssPropertyId.MaskOrigin,
+        CssPropertyId.MaskClip,
+        CssPropertyId.MaskComposite,
+        CssPropertyId.MaskMode,
+    };
+
     static readonly CssProperty[] s_all =
     {
         new(CssPropertyId.Display, "display", inherited: false, CssAnimatable.Discrete, StyleDifference.Structure, CssPropertyGroup.Box, phase: 1, initial: "inline", System.Array.Empty<CssPropertyId>()),
@@ -1192,12 +1204,12 @@ public static partial class CssProperties
         new(CssPropertyId.BorderImage, "border-image", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 4, initial: null, s_longhandsBorderImage),
         new(CssPropertyId.WebkitBorderImage, "-webkit-border-image", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 4, initial: null, s_longhandsWebkitBorderImage),
         new(CssPropertyId.WebkitBackgroundClip, "-webkit-background-clip", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 2, initial: null, s_longhandsWebkitBackgroundClip),
+        new(CssPropertyId.Mask, "mask", inherited: false, CssAnimatable.No, StyleDifference.None, null, phase: 4, initial: null, s_longhandsMask),
     };
 
     /// <summary>清单中计划在后续阶段支持的属性：名称 → 期。</summary>
     static readonly (string Name, int Phase)[] s_planned =
     {
-        ("mask", 4),
         ("unicode-bidi", 4),
         ("writing-mode", 4),
         ("text-orientation", 4),
