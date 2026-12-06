@@ -4,6 +4,7 @@ using System.Diagnostics;
 using AwAUI.Css;
 using AwAUI.Css.Values;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 using AwAUI.Platform;
 using AwAUI.Text;
 using AwAUI.Threading;
@@ -70,7 +71,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     Point _lastPointer;
     CursorShape _cursor = CursorShape.Arrow;
     bool _disposed;
+    bool _suppressFrameRequest;
     readonly IDispatcher? _dispatcher;
+    readonly long _startTimestamp = Stopwatch.GetTimestamp();
     UIDevTools? _devTools;
     int _renderedOverlayVersion = -1;
     bool _overlayShown;
@@ -96,6 +99,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         _sizeToContent = windowOptions?.SizeToContent ?? SizeToContent.Manual;
         Root = new UIRoot(dispatcher);
         Root.Host = this;
+        Root.GpuInterop = backend.GetFeature<GpuInteropFeature>();
         Pipeline = new RenderPipeline(textEngine);
         if (windowOptions is not null)
             Pipeline.ConfigureContentSizing(_sizeToContent, windowOptions.MinWidth, windowOptions.MinHeight, windowOptions.MaxWidth, windowOptions.MaxHeight);
@@ -289,17 +293,34 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     /// <summary>请求在下一个垂直同步时执行一帧。</summary>
     public void RequestFrame()
     {
-        if (!_disposed) _window.RequestFrame();
+        if (!_disposed && !_suppressFrameRequest) _window.RequestFrame();
     }
 
     /// <summary>
     /// 立即执行一帧：Build → Style → Layout → Paint，若有新内容则光栅化到窗口。平台帧时钟经 <see cref="IWindowEvents.OnFrame"/> 调用它；
     /// 测试与无窗口渲染也可以直接调用。
     /// </summary>
-    public void RunFrame()
+    public void RunFrame() => RunFrameCore(CurrentTimestamp());
+
+    TimeSpan CurrentTimestamp()
+    {
+        double elapsedSeconds = (Stopwatch.GetTimestamp() - _startTimestamp) / (double)Stopwatch.Frequency;
+        return elapsedSeconds > 0 ? TimeSpan.FromSeconds(elapsedSeconds) : TimeSpan.Zero;
+    }
+
+    void RunFrameCore(TimeSpan timestamp)
     {
         if (_disposed) return;
         long sw = Stopwatch.GetTimestamp();
+        _suppressFrameRequest = true;
+        try
+        {
+            TickGpuViewports(timestamp);
+        }
+        finally
+        {
+            _suppressFrameRequest = false;
+        }
         Root.RunFrame();
         SyncNativeViews();
         double frameMs = FrameClock.ElapsedMs(sw);
@@ -358,12 +379,40 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             // DevTools 的 Perf 采样需要本帧统计；FlushFrame 仍在 FrameCompleted 之前执行
             dt?.AfterFrame();
         }
-        // 滚动动画、惯性与覆盖式滚动条淡出需要后续的帧
-        if (Pipeline.NeedsAnimationFrame) RequestFrame();
+        // 滚动动画、惯性、覆盖式滚动条淡出与连续渲染 GPU 视口需要后续的帧
+        if (Pipeline.NeedsAnimationFrame || Root.HasPendingGpuViewportFrames) RequestFrame();
         // 布局之后：输入框的插入点矩形可能变了，通知输入法（候选窗跟随）
         Root.Input.AfterFrame();
         ApplySizeToContent();
         FrameCompleted?.Invoke(this);
+    }
+
+    List<GpuViewportElement>? _gpuViewportOrder;
+
+    /// <summary>
+    /// 驱动已注册且处于连续渲染（或手动请求重绘）状态的 <see cref="GpuViewportElement"/> 触发 <see cref="GpuViewport.OnRenderTick"/>；
+    /// 没有活跃视口时零开销且不请求下一帧。
+    /// </summary>
+    void TickGpuViewports(TimeSpan timestamp)
+    {
+        var viewports = Root.GpuViewportsOrNull;
+        if (viewports is null || viewports.Count == 0) return;
+
+        var snapshot = _gpuViewportOrder ??= new List<GpuViewportElement>(viewports.Count);
+        snapshot.Clear();
+        for (int i = 0; i < viewports.Count; i++)
+        {
+            var vp = viewports[i];
+            if (vp.NeedsTick) snapshot.Add(vp);
+        }
+        if (snapshot.Count == 0) return;
+
+        for (int i = 0; i < snapshot.Count; i++)
+        {
+            if (_disposed) break;
+            snapshot[i].TickRender(timestamp);
+        }
+        snapshot.Clear();
     }
 
     List<NativeViewHostElement>? _nativeViewOrder;
@@ -662,7 +711,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     // ------------------------------------------------------------ IWindowEvents
 
-    void IWindowEvents.OnFrame(TimeSpan timestamp) => RunFrame();
+    void IWindowEvents.OnFrame(TimeSpan timestamp) => RunFrameCore(timestamp);
 
     void IWindowEvents.OnResized(Size clientSize, double scale)
     {
@@ -862,6 +911,22 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
                 _dispatcher.Post(() =>
                 {
                     for (int i = toDetach.Length - 1; i >= 0; i--) toDetach[i].DetachSlot();
+                });
+            }
+        }
+        if (Root.GpuViewportsOrNull is { Count: > 0 } remainingGpuViewports)
+        {
+            var toDetach = new GpuViewportElement[remainingGpuViewports.Count];
+            for (int i = 0; i < toDetach.Length; i++) toDetach[i] = remainingGpuViewports[i];
+            if (_dispatcher is null || _dispatcher.CheckAccess())
+            {
+                for (int i = toDetach.Length - 1; i >= 0; i--) toDetach[i].ReleaseContent();
+            }
+            else
+            {
+                _dispatcher.Post(() =>
+                {
+                    for (int i = toDetach.Length - 1; i >= 0; i--) toDetach[i].ReleaseContent();
                 });
             }
         }
