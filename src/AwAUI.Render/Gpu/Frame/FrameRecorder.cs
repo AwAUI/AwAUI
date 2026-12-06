@@ -111,6 +111,8 @@ internal sealed partial class FrameRecorder
     readonly bool _supportsFramebufferFetch;
     readonly bool _supportsFusedFilterLayer;
     readonly bool _supportsSpecializedPipelines;
+    readonly bool _supportsPerspectiveQuad;
+    readonly int _maxTextureSize;
 
     public FrameRecorder(MaskAtlas atlas, GradientLuts luts, GlyphCache glyphCache, PathMaskCache pathCache, Action<string>? degraded, GpuCapabilities? capabilities = null)
     {
@@ -126,6 +128,8 @@ internal sealed partial class FrameRecorder
         _supportsFramebufferFetch = capabilities?.SupportsFramebufferFetch ?? false;
         _supportsFusedFilterLayer = capabilities?.SupportsFusedFilterLayer ?? false;
         _supportsSpecializedPipelines = capabilities?.SupportsSpecializedPipelines ?? false;
+        _supportsPerspectiveQuad = capabilities?.SupportsPerspectiveQuad ?? false;
+        _maxTextureSize = capabilities?.MaxTextureSize > 0 ? capabilities.MaxTextureSize : 8192;
     }
 
     /// <summary>本帧新光栅化的路径掩码数（诊断）。</summary>
@@ -240,6 +244,16 @@ internal sealed partial class FrameRecorder
         public Matrix3x2 Ctm;
         public PixelRect FilterLimit;
 
+        /// <summary>透视图层（<see cref="DrawOp.PushPerspectiveLayer"/>）参数。</summary>
+        public bool IsPerspective;
+        public Matrix4x4 PerspectiveTransform;
+        public Matrix3x2 PerspectiveOuterCtm;
+        public Rect PerspectiveLocalRect;
+        public float PerspectiveScale;
+        public bool PerspectiveBackfaceHidden;
+        public bool PerspectiveAntiAlias;
+        public PixelRect SavedWindow;
+
         public void Reset()
         {
             Parent = null!;
@@ -250,6 +264,14 @@ internal sealed partial class FrameRecorder
             Filter = null;
             Ctm = default;
             FilterLimit = default;
+            IsPerspective = false;
+            PerspectiveTransform = default;
+            PerspectiveOuterCtm = default;
+            PerspectiveLocalRect = default;
+            PerspectiveScale = 0;
+            PerspectiveBackfaceHidden = false;
+            PerspectiveAntiAlias = false;
+            SavedWindow = default;
         }
     }
 
@@ -343,7 +365,7 @@ internal sealed partial class FrameRecorder
     {
         reason = _rasterizer.Work > _workBudget ? $"Frame exceeded the work limit of {_workBudget} rasterized pixel operations"
             : _instancePixels > (RasterContext.WorkBudgetOverride is { } o ? o << 4 : MaxInstancePixelsPerFrame) ? "Frame exceeded the work limit for GPU fill"
-            : _graph.InstanceCount >= MaxInstancesPerFrame ? $"Frame exceeded the work limit of {MaxInstancesPerFrame} instances"
+            : (_graph.InstanceCount + _graph.PerspectiveInstanceCount) >= MaxInstancesPerFrame ? $"Frame exceeded the work limit of {MaxInstancesPerFrame} instances"
             : "";
         return reason.Length > 0;
     }
@@ -458,6 +480,12 @@ internal sealed partial class FrameRecorder
                     DrawImage(c, reader.GetImage(c), aa);
                     break;
                 }
+                case DrawOp.DrawGpuSurface:
+                {
+                    var c = reader.Read<DrawGpuSurfaceCmd>();
+                    DrawGpuSurface(c, reader.GetGpuSurface(c), aa);
+                    break;
+                }
                 case DrawOp.PushLayer:
                 {
                     var c = reader.Read<PushLayerCmd>();
@@ -467,6 +495,12 @@ internal sealed partial class FrameRecorder
                     bool isolate = filter is not null || c.Opacity < 1f || c.BlendMode != BlendMode.SrcOver
                         || (isolation ??= LayerIsolation.Analyze(list)).Needs(index);
                     PushLayer(c, isolate, filter);
+                    break;
+                }
+                case DrawOp.PushPerspectiveLayer:
+                {
+                    var c = reader.Read<PushPerspectiveLayerCmd>();
+                    PushPerspectiveLayer(c, aa);
                     break;
                 }
                 case DrawOp.PopLayer:
@@ -1456,6 +1490,203 @@ internal sealed partial class FrameRecorder
         _dstOp = null;
     }
 
+    void PushPerspectiveLayer(in PushPerspectiveLayerCmd c, bool aa)
+    {
+        _stack.Push(_state);
+        var frame = RentLayerFrame(_target, c.Opacity, c.BlendMode);
+        frame.IsPerspective = true;
+        frame.PerspectiveTransform = c.Transform;
+        frame.PerspectiveOuterCtm = _state.Ctm;
+        frame.PerspectiveBackfaceHidden = c.BackfaceHidden != 0;
+        frame.PerspectiveAntiAlias = aa;
+        frame.SavedWindow = _window;
+        _layers.Push(frame);
+
+        if (_state.Clip.IsEmpty || (c.Opacity <= 0f && c.BlendMode == BlendMode.SrcOver))
+        {
+            _state = new State(Matrix3x2.Identity, ClipInfo.Empty);
+            return;
+        }
+        if (!PerspectiveQuadRasterizer.IsFinite(in c.Transform))
+        {
+            Degrade("Perspective layer with non-finite transform ignored.");
+            _state = new State(Matrix3x2.Identity, ClipInfo.Empty);
+            return;
+        }
+        if (_layerDepth >= MaxLayerDepth)
+        {
+            Degrade($"Layers nested deeper than {MaxLayerDepth} are drawn without an offscreen group (perspective, opacity and blend mode ignored).");
+            return;
+        }
+
+        Rect localRect;
+        if (c.HasBounds != 0)
+        {
+            localRect = c.Bounds;
+        }
+        else if (Matrix3x2.Invert(_state.Ctm, out var inv))
+        {
+            localRect = new Rect(_window.X, _window.Y, _window.Width, _window.Height).TransformBounds(inv);
+        }
+        else
+        {
+            localRect = new Rect(0, 0, _window.Width, _window.Height);
+        }
+
+        if (!localRect.IsFinite || localRect.IsEmpty)
+        {
+            _state = new State(Matrix3x2.Identity, ClipInfo.Empty);
+            return;
+        }
+
+        int maxDim = Math.Min(_maxTextureSize, MaxFilterTextureSize);
+        float layerScale = MathF.Max(_state.Ctm.MaxScale(), 1f);
+        float maxDimScale = MathF.Min(
+            maxDim / MathF.Max(localRect.Width, 1e-3f),
+            maxDim / MathF.Max(localRect.Height, 1e-3f));
+        if (layerScale > maxDimScale) layerScale = maxDimScale;
+        double areaAtScale = (double)localRect.Width * localRect.Height * layerScale * layerScale;
+        if (areaAtScale > RasterContext.MaxFilterLayerPixels)
+            layerScale *= (float)Math.Sqrt(RasterContext.MaxFilterLayerPixels / areaAtScale);
+        if (!(layerScale > 0f) || !float.IsFinite(layerScale))
+        {
+            _state = new State(Matrix3x2.Identity, ClipInfo.Empty);
+            return;
+        }
+
+        var scaledRect = new Rect(
+            localRect.Left * layerScale,
+            localRect.Top * layerScale,
+            localRect.Width * layerScale,
+            localRect.Height * layerScale);
+        var bufRect = PixelRect.RoundOut(scaledRect);
+        if (bufRect.IsEmpty)
+        {
+            _state = new State(Matrix3x2.Identity, ClipInfo.Empty);
+            return;
+        }
+        if (bufRect.Width > maxDim || bufRect.Height > maxDim)
+        {
+            bufRect = new PixelRect(bufRect.X, bufRect.Y,
+                Math.Min(bufRect.Width, maxDim),
+                Math.Min(bufRect.Height, maxDim));
+        }
+
+        _layerDepth++;
+        frame.Offscreen = true;
+        frame.PerspectiveLocalRect = localRect;
+        frame.PerspectiveScale = layerScale;
+        var layer = _graph.RentTarget(bufRect);
+        _graph.Layers.Add(layer);
+        frame.Layer = layer;
+        _target = layer;
+        _dstOp = null;
+        _window = bufRect;
+        _state = new State(Matrix3x2.CreateScale(layerScale), RentClip(bufRect));
+    }
+
+    void PopPerspectiveLayer(LayerFrame frame)
+    {
+        _target = frame.Parent;
+        _dstOp = null;
+        _window = frame.SavedWindow;
+        var layer = frame.Layer!;
+        if (layer.Ops.Count == 0 && frame.BlendMode == BlendMode.SrcOver) return;
+
+        Span<PerspectiveQuadRasterizer.ClipVertex> clipped = stackalloc PerspectiveQuadRasterizer.ClipVertex[6];
+        int vertCount = PerspectiveQuadRasterizer.ProjectAndClip(
+            frame.PerspectiveLocalRect,
+            layer.Rect.X,
+            layer.Rect.Y,
+            frame.PerspectiveScale,
+            in frame.PerspectiveTransform,
+            in frame.PerspectiveOuterCtm,
+            frame.PerspectiveBackfaceHidden,
+            clipped,
+            out var screenBounds,
+            out _);
+        if (vertCount < 3) return;
+
+        var clip = _state.Clip;
+        var drawBounds = screenBounds.Intersect(clip.Bounds);
+        if (drawBounds.IsEmpty) return;
+
+        var mode = ResolveBlend(frame.BlendMode);
+
+        if (!_supportsPerspectiveQuad)
+        {
+            // 设备不支持 PerspectiveQuad 管线时上报降级并安全回退为投影包围盒 2D 合成，绝不崩溃
+            Degrade("GPU device does not support PerspectiveQuad pipeline; falling back to 2D projected quad composite.");
+            _target.Ops.Add(_graph.RentRenderLayerOp(layer));
+            float kx = layer.Rect.Width / (float)Math.Max(1, screenBounds.Width);
+            float ky = layer.Rect.Height / (float)Math.Max(1, screenBounds.Height);
+            var fallbackQuad = new GpuQuadInstance
+            {
+                Bounds = Box(drawBounds),
+                Shape = Box(drawBounds),
+                Paint0 = new Vector4(kx, 0f, -screenBounds.X * kx, 0f),
+                Paint1 = new Vector4(0f, ky, -screenBounds.Y * ky, Math.Clamp(frame.Opacity, 0f, 1f)),
+                Extra = new Vector4(0f, 0f, layer.Rect.Width - 1, layer.Rect.Height - 1),
+                Kinds = new QuadKinds
+                {
+                    Shape = QuadShape.Rect,
+                    Paint = QuadPaint.Image | (1u << QuadPaint.SpreadShift),
+                },
+            };
+            Emit(ref fallbackQuad, default, layer, mode, clip);
+            return;
+        }
+
+        Vector4 clipVec = default;
+        AtlasPage? clipKey = null;
+        if (clip.Mask is not null)
+        {
+            if (!ClipSlot(clip, out var slot)) return;
+            clipVec = new Vector4(slot.X - clip.MaskRect.X, slot.Y - clip.MaskRect.Y, 1f, 0f);
+            clipKey = slot.Page;
+        }
+        if (clip.ShapeIndex >= 0) clipVec.W = clip.ShapeIndex + 1;
+
+        bool readsDst = mode != BlendMode.SrcOver;
+        var texClamp = new Vector4(0f, 0f, layer.Rect.Width - 1, layer.Rect.Height - 1);
+        var drawParams = new Vector4(
+            Math.Clamp(frame.Opacity, 0f, 1f),
+            readsDst ? (uint)mode + 1 : 0f,
+            1f, // bit0 = 双线性采样
+            frame.PerspectiveAntiAlias ? 1f : 0f);
+
+        Span<GpuPerspectiveQuadInstance> quads = stackalloc GpuPerspectiveQuadInstance[4];
+        int quadCount = PerspectiveQuadRasterizer.DecomposeToQuadInstances(
+            clipped.Slice(0, vertCount), texClamp, clipVec, drawParams, quads);
+        if (quadCount == 0) return;
+
+        int firstIdx = _graph.PerspectiveInstanceCount;
+        for (int i = 0; i < quadCount; i++)
+            _graph.AddPerspective(in quads[i]);
+
+        _instancePixels += (long)drawBounds.Width * drawBounds.Height;
+        if (readsDst && ReferenceEquals(_target, _graph.Main) && _targetStartedOpaque)
+            MarkNonOpaque(drawBounds);
+        if (ReferenceEquals(_target, _graph.Main) && _cachedBackdropTarget is not null)
+            _dirtySinceBackdrop = _dirtySinceBackdrop.IsEmpty ? drawBounds : _dirtySinceBackdrop.Union(drawBounds);
+
+        _target.Ops.Add(_graph.RentRenderLayerOp(layer));
+        if (!readsDst)
+        {
+            _target.Ops.Add(_graph.RentDrawOp(
+                firstIdx, quadCount, layer, default, clipKey,
+                GpuBlendState.PremultipliedOver, null, GpuPipelineKind.PerspectiveQuad, drawBounds));
+        }
+        else
+        {
+            var copy = _graph.RentDstCopyOp(drawBounds);
+            _target.Ops.Add(copy);
+            _target.Ops.Add(_graph.RentDrawOp(
+                firstIdx, quadCount, layer, default, clipKey,
+                GpuBlendState.Replace, copy, GpuPipelineKind.PerspectiveQuad, drawBounds));
+        }
+    }
+
     void PopLayer()
     {
         if (_layers.Count == 0) return;
@@ -1465,7 +1696,16 @@ internal sealed partial class FrameRecorder
             var inner = _state;
             _state = _stack.Count > 0 ? _stack.Pop() : _state;
             if (frame.Offscreen) _layerDepth--;
-            if (frame.Layer is null) return;
+            if (frame.Layer is null)
+            {
+                if (frame.IsPerspective) _window = frame.SavedWindow;
+                return;
+            }
+            if (frame.IsPerspective)
+            {
+                PopPerspectiveLayer(frame);
+                return;
+            }
             if (frame.Filter is not null)
             {
                 PopFilterLayer(frame);

@@ -41,8 +41,17 @@ public closed class GpuRenderTarget : RenderTarget
 
     private protected void Submit(GpuCommandList commands, GpuFrameStats stats)
     {
-        LastSubmission = commands.Submit();
-        LastFrameStats = stats;
+        try
+        {
+            LastSubmission = commands.Submit();
+            LastFrameStats = stats;
+        }
+        catch
+        {
+            Backend.ClearPendingConsumedFrames();
+            throw;
+        }
+        Backend.NotifyPendingConsumedFrames();
     }
 
     private protected static void ReadBack(GpuDevice device, GpuTexture texture, PixelRect rect, Span<byte> destination, PixelFormat format)

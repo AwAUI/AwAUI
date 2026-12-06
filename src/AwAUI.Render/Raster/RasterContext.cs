@@ -187,6 +187,16 @@ internal sealed partial class RasterContext
         public Matrix3x2 Ctm;
         public PixelRect FilterLimit;
 
+        /// <summary>透视图层（<see cref="DrawOp.PushPerspectiveLayer"/>）参数。</summary>
+        public bool IsPerspective;
+        public Matrix4x4 PerspectiveTransform;
+        public Matrix3x2 PerspectiveOuterCtm;
+        public Rect PerspectiveLocalRect;
+        public float PerspectiveScale;
+        public bool PerspectiveBackfaceHidden;
+        public bool PerspectiveAntiAlias;
+        public PixelRect SavedWindow;
+
         /// <summary>归还到复用池之前清空所有字段（不留下位图与父表面的引用）。</summary>
         public void Reset()
         {
@@ -198,6 +208,14 @@ internal sealed partial class RasterContext
             Filter = null;
             Ctm = default;
             FilterLimit = default;
+            IsPerspective = false;
+            PerspectiveTransform = default;
+            PerspectiveOuterCtm = default;
+            PerspectiveLocalRect = default;
+            PerspectiveScale = 0;
+            PerspectiveBackfaceHidden = false;
+            PerspectiveAntiAlias = false;
+            SavedWindow = default;
         }
     }
 
@@ -540,6 +558,12 @@ internal sealed partial class RasterContext
                     DrawImage(c, reader.GetImage(c), aa);
                     break;
                 }
+                case DrawOp.DrawGpuSurface:
+                {
+                    var c = reader.Read<DrawGpuSurfaceCmd>();
+                    DrawGpuSurface(c, reader.GetGpuSurface(c), aa);
+                    break;
+                }
                 case DrawOp.PushLayer:
                 {
                     var c = reader.Read<PushLayerCmd>();
@@ -549,6 +573,12 @@ internal sealed partial class RasterContext
                     bool isolate = filter is not null || c.Opacity < 1f || c.BlendMode != BlendMode.SrcOver
                         || (isolation ??= LayerIsolation.Analyze(list)).Needs(index);
                     PushLayer(c, isolate, filter);
+                    break;
+                }
+                case DrawOp.PushPerspectiveLayer:
+                {
+                    var c = reader.Read<PushPerspectiveLayerCmd>();
+                    PushPerspectiveLayer(c, aa);
                     break;
                 }
                 case DrawOp.PopLayer:
@@ -1499,6 +1529,104 @@ internal sealed partial class RasterContext
         return true;
     }
 
+    const int MaxPerspectiveLayerDim = 4096;
+
+    void PushPerspectiveLayer(in PushPerspectiveLayerCmd c, bool aa)
+    {
+        _stack.Push(_state);
+        var frame = _freeFrames.Count > 0 ? _freeFrames.Pop() : new LayerFrame();
+        frame.Parent = _surface;
+        frame.Opacity = c.Opacity;
+        frame.BlendMode = c.BlendMode;
+        frame.IsPerspective = true;
+        frame.PerspectiveTransform = c.Transform;
+        frame.PerspectiveOuterCtm = _state.Ctm;
+        frame.PerspectiveBackfaceHidden = c.BackfaceHidden != 0;
+        frame.PerspectiveAntiAlias = aa;
+        frame.SavedWindow = _window;
+        _layers.Push(frame);
+
+        if (_state.Clip.IsEmpty || (c.Opacity <= 0f && c.BlendMode == BlendMode.SrcOver))
+        {
+            _state = new State(Matrix3x2.Identity, ClipState.Empty, true);
+            return;
+        }
+        if (!PerspectiveQuadRasterizer.IsFinite(in c.Transform))
+        {
+            _degraded?.Invoke("Perspective layer with non-finite transform ignored.");
+            _state = new State(Matrix3x2.Identity, ClipState.Empty, true);
+            return;
+        }
+        if (_layerDepth >= MaxLayerDepth)
+        {
+            _degraded?.Invoke($"Layers nested deeper than {MaxLayerDepth} are drawn without an offscreen group (perspective, opacity and blend mode ignored).");
+            _state = new State(_state.Ctm, _state.Clip, true);
+            return;
+        }
+
+        Rect localRect;
+        if (c.HasBounds != 0)
+        {
+            localRect = c.Bounds;
+        }
+        else if (Matrix3x2.Invert(_state.Ctm, out var inv))
+        {
+            localRect = new Rect(_window.X, _window.Y, _window.Width, _window.Height).TransformBounds(inv);
+        }
+        else
+        {
+            localRect = new Rect(0, 0, _window.Width, _window.Height);
+        }
+
+        if (!localRect.IsFinite || localRect.IsEmpty)
+        {
+            _state = new State(Matrix3x2.Identity, ClipState.Empty, true);
+            return;
+        }
+
+        float layerScale = MathF.Max(_state.Ctm.MaxScale(), 1f);
+        float maxDimScale = MathF.Min(
+            MaxPerspectiveLayerDim / MathF.Max(localRect.Width, 1e-3f),
+            MaxPerspectiveLayerDim / MathF.Max(localRect.Height, 1e-3f));
+        if (layerScale > maxDimScale) layerScale = maxDimScale;
+        double areaAtScale = (double)localRect.Width * localRect.Height * layerScale * layerScale;
+        if (areaAtScale > MaxFilterLayerPixels)
+            layerScale *= (float)Math.Sqrt(MaxFilterLayerPixels / areaAtScale);
+        if (!(layerScale > 0f) || !float.IsFinite(layerScale))
+        {
+            _state = new State(Matrix3x2.Identity, ClipState.Empty, true);
+            return;
+        }
+
+        var scaledRect = new Rect(
+            localRect.Left * layerScale,
+            localRect.Top * layerScale,
+            localRect.Width * layerScale,
+            localRect.Height * layerScale);
+        var bufRect = PixelRect.RoundOut(scaledRect);
+        if (bufRect.IsEmpty)
+        {
+            _state = new State(Matrix3x2.Identity, ClipState.Empty, true);
+            return;
+        }
+        if (bufRect.Width > MaxPerspectiveLayerDim || bufRect.Height > MaxPerspectiveLayerDim)
+        {
+            bufRect = new PixelRect(bufRect.X, bufRect.Y,
+                Math.Min(bufRect.Width, MaxPerspectiveLayerDim),
+                Math.Min(bufRect.Height, MaxPerspectiveLayerDim));
+        }
+
+        _layerDepth++;
+        frame.Offscreen = true;
+        frame.PerspectiveLocalRect = localRect;
+        frame.PerspectiveScale = layerScale;
+        var bitmap = RentLayerBitmap(bufRect.Size, _surface.Bitmap.Format);
+        frame.Layer = new Surface(bitmap, bufRect.X, bufRect.Y);
+        _surface = frame.Layer;
+        _window = bufRect;
+        _state = new State(Matrix3x2.CreateScale(layerScale), new ClipState(bufRect), true);
+    }
+
     void PopLayer()
     {
         if (_layers.Count == 0) return;
@@ -1508,6 +1636,13 @@ internal sealed partial class RasterContext
         if (frame.Offscreen) _layerDepth--;
         if (frame.Layer == null)
         {
+            if (frame.IsPerspective) _window = frame.SavedWindow;
+            ReleaseFrame(frame);
+            return;
+        }
+        if (frame.IsPerspective)
+        {
+            PopPerspectiveLayer(frame);
             ReleaseFrame(frame);
             return;
         }
@@ -1632,6 +1767,52 @@ internal sealed partial class RasterContext
     {
         frame.Reset();
         _freeFrames.Push(frame);
+    }
+
+    void PopPerspectiveLayer(LayerFrame frame)
+    {
+        _surface = frame.Parent!;
+        _window = frame.SavedWindow;
+        var layer = frame.Layer!;
+        try
+        {
+            var mode = frame.BlendMode;
+            if (!Blender.IsSupported(mode))
+            {
+                _degraded?.Invoke($"Blend mode {mode} is not supported by the software renderer; using SrcOver.");
+                mode = BlendMode.SrcOver;
+            }
+            if (layer.ContentBounds.IsEmpty && TransparentSourceIsIdentity(mode)) return;
+
+            PerspectiveQuadRasterizer.Rasterize(
+                layer.Bitmap,
+                layer.OffsetX,
+                layer.OffsetY,
+                frame.PerspectiveLocalRect,
+                frame.PerspectiveScale,
+                in frame.PerspectiveTransform,
+                in frame.PerspectiveOuterCtm,
+                frame.PerspectiveBackfaceHidden,
+                frame.PerspectiveAntiAlias,
+                frame.Opacity,
+                mode,
+                _surface.Bitmap,
+                _surface.OffsetX,
+                _surface.OffsetY,
+                _state.Clip,
+                out var writtenBounds,
+                out long workPixels);
+
+            if (!writtenBounds.IsEmpty)
+                _surface.MarkContent(writtenBounds.X - _surface.OffsetX, writtenBounds.Y - _surface.OffsetY,
+                    writtenBounds.Width, writtenBounds.Height);
+            _fillSink.Pixels += workPixels;
+            _fillSink.RasterPixels += workPixels;
+        }
+        finally
+        {
+            ReturnLayerBitmap(layer.Bitmap);
+        }
     }
 
     void PopFilterLayer(LayerFrame frame)

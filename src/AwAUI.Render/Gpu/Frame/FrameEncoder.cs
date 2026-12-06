@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Gpu.Atlas;
 using AwAUI.Render.Rhi;
 
@@ -16,24 +18,31 @@ internal sealed class FrameEncoder : IDisposable
 {
     readonly GpuDevice _device;
     readonly TexturePool _pool;
+    readonly Action<string>? _degraded;
+    readonly List<GpuSurfaceFrame> _consumedFrames = new();
     GpuTexture? _placeholder;
     GpuTexture? _dstRgba, _dstBgra;
     long _dstRgbaLastUsed, _dstBgraLastUsed;
     GpuCommandList _commands = null!;
     GpuBufferRange _instances;
+    GpuBufferRange _perspectiveInstances;
     GpuBufferRange _clipShapes;
     long _frame;
 
-    public FrameEncoder(GpuDevice device, TexturePool pool)
+    public FrameEncoder(GpuDevice device, TexturePool pool, Action<string>? degraded = null)
     {
         _device = device;
         _pool = pool;
+        _degraded = degraded;
     }
 
     public int DrawCalls { get; private set; }
     public int RenderPasses { get; private set; }
     public int DstCopies { get; private set; }
     public long UploadBytes { get; private set; }
+
+    /// <summary>最近一次成功编码消费的外部 GPU 表面帧（供后端在命令提交后触发 <see cref="GpuSurfaceFrame.NotifyConsumed"/>）。</summary>
+    public IReadOnlyList<GpuSurfaceFrame> ConsumedFrames => _consumedFrames;
 
     /// <summary>1×1 透明纹理：管线读取的槽位都必须绑定。</summary>
     GpuTexture Placeholder()
@@ -50,6 +59,7 @@ internal sealed class FrameEncoder : IDisposable
         MaskAtlas atlas, GradientLuts luts, long frame, ImageTextures? images = null)
     {
         DrawCalls = RenderPasses = DstCopies = 0;
+        _consumedFrames.Clear();
         _commands = commands;
         _mainTexture = mainTexture;
         _frame = frame;
@@ -66,20 +76,49 @@ internal sealed class FrameEncoder : IDisposable
         var instances = MemoryMarshal.AsBytes(graph.Instances);
         _instances = instances.Length > 0 ? commands.Upload(instances) : default;
         uploaded += instances.Length;
+        var perspectiveInstances = MemoryMarshal.AsBytes(graph.PerspectiveInstances);
+        _perspectiveInstances = perspectiveInstances.Length > 0 ? commands.Upload(perspectiveInstances) : default;
+        uploaded += perspectiveInstances.Length;
         // 着色器只在实例引用时读裁剪形状数组，但槽位必须绑定：没有形状时绑定实例缓冲
         var clips = MemoryMarshal.AsBytes(graph.ClipShapes);
-        _clipShapes = clips.Length > 0 ? commands.Upload(clips) : _instances;
+        var fallbackBuffer = _instances.Buffer is not null ? _instances : _perspectiveInstances;
+        _clipShapes = clips.Length > 0 ? commands.Upload(clips) : fallbackBuffer;
         uploaded += clips.Length;
         UploadBytes = uploaded;
 
+        var externals = graph.ExternalSurfaces;
+        for (int i = 0; i < externals.Count; i++)
+        {
+            var ext = externals[i];
+            ext.Acquired = commands.AcquireExternalSync(ext.Texture, in ext.Sync);
+            if (!ext.Acquired)
+                _degraded?.Invoke("External GPU surface sync acquisition timed out or failed; surface skipped.");
+        }
+
+        bool completed = false;
         try
         {
             EncodeTarget(graph.Main, mainLoad, clear);
+            completed = true;
         }
         finally
         {
+            for (int i = 0; i < externals.Count; i++)
+            {
+                var ext = externals[i];
+                if (ext.Acquired)
+                {
+                    commands.ReleaseExternalSync(ext.Texture, in ext.Sync);
+                    if (completed) _consumedFrames.Add(ext.Frame);
+                }
+            }
+            if (completed)
+            {
+                for (int i = 0; i < graph.FallbackConsumedFrames.Count; i++)
+                    _consumedFrames.Add(graph.FallbackConsumedFrames[i]);
+            }
             _commands = null!;
-            _instances = _clipShapes = default;
+            _instances = _perspectiveInstances = _clipShapes = default;
         }
     }
 
@@ -173,6 +212,7 @@ internal sealed class FrameEncoder : IDisposable
         public bool HasPipeline, HasUniforms;
         public GpuPipelineKind Pipeline;
         public GpuBlendState Blend;
+        public int BoundInstanceKind; // 0 = 未绑定，1 = Quad 实例，2 = PerspectiveQuad 实例
         public GpuTexture? Coverage, Lut, Clip, Dst;
         public Vector4 DstOrigin;
     }
@@ -231,7 +271,15 @@ internal sealed class FrameEncoder : IDisposable
                 }
                 case DrawFrameOp draw:
                 {
+                    if (draw.Lut is ExternalSurfaceRef ext && !ext.Acquired) continue;
                     var pass = st.Pass ??= BeginPass(texture, ref st);
+                    int wantBuffer = draw.Pipeline == GpuPipelineKind.PerspectiveQuad ? 2 : 1;
+                    if (st.BoundInstanceKind != wantBuffer)
+                    {
+                        var range = wantBuffer == 2 ? _perspectiveInstances : _instances;
+                        if (range.Buffer is not null) pass.SetBuffer(GpuQuadUniforms.InstanceSlot, range);
+                        st.BoundInstanceKind = wantBuffer;
+                    }
                     if (st.Pipeline != draw.Pipeline || st.Blend != draw.Blend || !st.HasPipeline)
                     {
                         pass.SetPipeline(draw.Pipeline, draw.Blend);
@@ -278,7 +326,20 @@ internal sealed class FrameEncoder : IDisposable
     {
         var pass = _commands.BeginRenderPass(new GpuRenderPassDesc(texture, st.NextLoad, st.Clear));
         RenderPasses++;
-        if (_instances.Buffer is not null) pass.SetBuffer(GpuQuadUniforms.InstanceSlot, _instances);
+        if (_instances.Buffer is not null)
+        {
+            pass.SetBuffer(GpuQuadUniforms.InstanceSlot, _instances);
+            st.BoundInstanceKind = 1;
+        }
+        else if (_perspectiveInstances.Buffer is not null)
+        {
+            pass.SetBuffer(GpuQuadUniforms.InstanceSlot, _perspectiveInstances);
+            st.BoundInstanceKind = 2;
+        }
+        else
+        {
+            st.BoundInstanceKind = 0;
+        }
         if (_clipShapes.Buffer is not null) pass.SetBuffer(GpuQuadUniforms.ClipShapeSlot, _clipShapes);
         st.NextLoad = GpuLoadAction.Load;
         st.HasPipeline = st.HasUniforms = false;
