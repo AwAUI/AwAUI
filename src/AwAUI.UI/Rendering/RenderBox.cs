@@ -277,6 +277,46 @@ internal sealed class RenderBox
         set { if (_effects is not null || !value.IsIdentity) Effects.InverseTransform = value; }
     }
 
+    /// <summary>是否为真实 3D / 透视变换（需通过 <see cref="Graphics.DrawingContext.PushPerspectiveLayer"/> 录制）。</summary>
+    public bool HasPerspectiveTransform
+    {
+        get => _effects is { } fx && fx.HasPerspectiveTransform;
+        set { if (_effects is not null || value) Effects.HasPerspectiveTransform = value; }
+    }
+
+    /// <summary>元素的完整 4×4 透视变换矩阵（含自身变换与父元素的 <c>perspective</c>）。</summary>
+    public System.Numerics.Matrix4x4 Transform3D
+    {
+        get => _effects is { } fx ? fx.Transform3D : System.Numerics.Matrix4x4.Identity;
+        set { if (_effects is not null || value != System.Numerics.Matrix4x4.Identity) Effects.Transform3D = value; }
+    }
+
+    /// <summary><see cref="Transform3D"/> 在局部平面 z = 0 上的 3×3 逆单应性矩阵（存于 M11/M12/M14、M21/M22/M24、M41/M42/M44）。</summary>
+    public System.Numerics.Matrix4x4 InverseHomography
+    {
+        get => _effects is { } fx ? fx.InverseHomography : System.Numerics.Matrix4x4.Identity;
+        set { if (_effects is not null || value != System.Numerics.Matrix4x4.Identity) Effects.InverseHomography = value; }
+    }
+
+    /// <summary>上次计算效果缓存时父元素是否带有 <c>perspective</c>（用于缓存失效判定）。</summary>
+    public bool HasParentPerspective
+    {
+        get => _effects is { } fx && fx.HasParentPerspective;
+        set { if (_effects is not null || value) Effects.HasParentPerspective = value; }
+    }
+
+    public ComputedStyle? EffectsParentStyle
+    {
+        get => _effects?.ParentStyle;
+        set { if (_effects is not null || value is not null) Effects.ParentStyle = value; }
+    }
+
+    public Rect EffectsParentBorder
+    {
+        get => _effects is { } fx ? fx.ParentBorder : default;
+        set { if (_effects is not null || !value.Equals(default(Rect))) Effects.ParentBorder = value; }
+    }
+
     /// <summary>变换不可逆（缩放为 0 等）或背面朝前且 <c>backface-visibility: hidden</c>：元素及其后代不绘制、不可命中。</summary>
     public bool EffectsInvisible
     {
@@ -315,9 +355,13 @@ internal sealed class RenderBox
     /// <summary>盒的效果计算结果（见 <see cref="RenderBox"/> 中的同名属性）。</summary>
     sealed class BoxEffects
     {
-        public bool HasTransform, Invisible, HasEffects;
+        public bool HasTransform, HasPerspectiveTransform, Invisible, HasEffects, HasParentPerspective;
         public System.Numerics.Matrix3x2 Transform = System.Numerics.Matrix3x2.Identity;
         public System.Numerics.Matrix3x2 InverseTransform = System.Numerics.Matrix3x2.Identity;
+        public System.Numerics.Matrix4x4 Transform3D = System.Numerics.Matrix4x4.Identity;
+        public System.Numerics.Matrix4x4 InverseHomography = System.Numerics.Matrix4x4.Identity;
+        public ComputedStyle? ParentStyle;
+        public Rect ParentBorder;
         public Graphics.Filter? Filter, BackdropFilter;
         public Graphics.VectorPath? ClipPath;
     }
