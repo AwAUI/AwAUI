@@ -43,12 +43,14 @@ internal static unsafe class ObjC
     public const string MetalFramework = "/System/Library/Frameworks/Metal.framework/Metal";
     public const string CoreGraphicsFramework = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
     public const string QuartzCoreFramework = "/System/Library/Frameworks/QuartzCore.framework/QuartzCore";
+    public const string CoreFoundationFramework = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
 
     [DllImport(Lib)] static extern IntPtr objc_getClass(byte* name);
     [DllImport(Lib)] static extern IntPtr sel_registerName(byte* name);
     [DllImport(Lib)] public static extern IntPtr objc_autoreleasePoolPush();
     [DllImport(Lib)] public static extern void objc_autoreleasePoolPop(IntPtr pool);
     [DllImport(LibSystem)] static extern IntPtr dlopen(byte* path, int mode);
+    [DllImport(CoreFoundationFramework)] public static extern void CFRelease(IntPtr cf);
 
     [DllImport(MetalFramework)] public static extern IntPtr MTLCreateSystemDefaultDevice();
 
@@ -56,6 +58,7 @@ internal static unsafe class ObjC
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, IntPtr a);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, IntPtr a, IntPtr b);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, IntPtr a, IntPtr b, IntPtr c);
+    [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, IntPtr a, IntPtr b, ulong c);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, ulong a);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, ulong a, ulong b);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, ulong a, ulong b, ulong c, byte d);
@@ -212,11 +215,13 @@ internal static class Mtl
     public const ulong PixelFormatR8Unorm = 10;
     public const ulong PixelFormatRgba8Unorm = 70;
     public const ulong PixelFormatBgra8Unorm = 80;
+    public const ulong PixelFormatRgba16Float = 115;
 
     public const ulong TextureUsageShaderRead = 1;
     public const ulong TextureUsageRenderTarget = 4;
 
     public const ulong StorageModeShared = 0;
+    public const ulong StorageModeManaged = 1;
     public const ulong StorageModePrivate = 2;
 
     /// <summary>MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined。</summary>
@@ -240,6 +245,7 @@ internal static class Mtl
     {
         GpuTextureFormat.Rgba8Unorm => PixelFormatRgba8Unorm,
         GpuTextureFormat.Bgra8Unorm => PixelFormatBgra8Unorm,
+        GpuTextureFormat.Rgba16Float => PixelFormatRgba16Float,
         _ => PixelFormatR8Unorm,
     };
 }

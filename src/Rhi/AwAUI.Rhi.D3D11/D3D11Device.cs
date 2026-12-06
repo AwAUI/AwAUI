@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.D3D11.Interop;
 
@@ -28,11 +29,18 @@ public sealed unsafe class D3D11Device : GpuDevice
     /// <summary>复用池中空闲上传块的总字节数上限；超出时释放最大的空闲块。</summary>
     internal const long MaxFreeUploadBytes = 4L << 20;
 
+    static readonly ExternalGpuHandleKind[] s_interopHandleKinds =
+        { ExternalGpuHandleKind.DxgiNtHandle, ExternalGpuHandleKind.DxgiGlobalHandle };
+    static readonly ExternalGpuSyncKind[] s_interopSyncKinds =
+        { ExternalGpuSyncKind.DxgiKeyedMutex, ExternalGpuSyncKind.ImplicitSameQueue };
+
     readonly IntPtr _device;
     readonly IntPtr _context;
     readonly IntPtr _factory;
     readonly IntPtr _vertexShader;
     readonly IntPtr _pixelShader;
+    readonly IntPtr _perspectiveVertexShader;
+    readonly IntPtr _perspectivePixelShader;
     readonly IntPtr _rasterizerState;
     readonly IntPtr[] _blendStates = new IntPtr[2];
     readonly IntPtr[] _samplers = new IntPtr[2];
@@ -42,20 +50,24 @@ public sealed unsafe class D3D11Device : GpuDevice
     readonly List<UploadChunk> _freeChunks = new List<UploadChunk>();
     long _freeChunkBytes;
     readonly string _name;
+    readonly byte[] _adapterLuid;
     readonly GpuCapabilities _capabilities;
     bool _disposed;
     bool _lostNotified;
 
-    D3D11Device(IntPtr device, IntPtr context, IntPtr factory, string name)
+    D3D11Device(IntPtr device, IntPtr context, IntPtr factory, string name, byte[] adapterLuid)
     {
         _device = device;
         _context = context;
         _factory = factory;
         _name = name;
+        _adapterLuid = adapterLuid;
         try
         {
-            _vertexShader = CompileShader(device, D3D11Shaders.VertexProfile, vertex: true);
-            _pixelShader = CompileShader(device, D3D11Shaders.FragmentProfile, vertex: false);
+            _vertexShader = CompileShader(device, D3D11Shaders.VertexFunction, D3D11Shaders.VertexProfile, vertex: true);
+            _pixelShader = CompileShader(device, D3D11Shaders.FragmentFunction, D3D11Shaders.FragmentProfile, vertex: false);
+            _perspectiveVertexShader = CompileShader(device, D3D11Shaders.PerspectiveVertexFunction, D3D11Shaders.VertexProfile, vertex: true);
+            _perspectivePixelShader = CompileShader(device, D3D11Shaders.PerspectiveFragmentFunction, D3D11Shaders.FragmentProfile, vertex: false);
 
             var blendReplace = D3D11Mappings.CreateBlendDesc(GpuBlendState.Replace);
             var blendOver = D3D11Mappings.CreateBlendDesc(GpuBlendState.PremultipliedOver);
@@ -73,7 +85,10 @@ public sealed unsafe class D3D11Device : GpuDevice
 
             _uniformBuffer = CreateDynamicConstantBuffer(4096);
             _bufferBasesBuffer = CreateDynamicConstantBuffer(16);
-            _capabilities = new GpuCapabilities(maxTextureSize: 16384, supportsGpuTimestamps: true);
+            _capabilities = new GpuCapabilities(
+                maxTextureSize: 16384,
+                supportsGpuTimestamps: true,
+                supportsPerspectiveQuad: true);
         }
         catch
         {
@@ -129,8 +144,8 @@ public sealed unsafe class D3D11Device : GpuDevice
         IntPtr factory = IntPtr.Zero;
         try
         {
-            string name = GetAdapterName(ref factory, created.Device, warp);
-            return new D3D11Device(created.Device, created.Context, factory, name);
+            string name = GetAdapterInfo(ref factory, created.Device, warp, out byte[] adapterLuid);
+            return new D3D11Device(created.Device, created.Context, factory, name, adapterLuid);
         }
         catch
         {
@@ -188,10 +203,11 @@ public sealed unsafe class D3D11Device : GpuDevice
 
     /// <summary>
     /// 通过 IDXGIDevice → IDXGIAdapter → GetParent 取得 IDXGIFactory2（交换链创建需要工厂），
-    /// 顺便读取适配器描述作为设备名（诊断）。
+    /// 顺便读取适配器描述与 8 字节 LUID（诊断与外部 GPU 互操作）。
     /// </summary>
-    static string GetAdapterName(ref IntPtr factory, IntPtr device, bool warp)
+    static string GetAdapterInfo(ref IntPtr factory, IntPtr device, bool warp, out byte[] adapterLuid)
     {
+        adapterLuid = Array.Empty<byte>();
         Guid iidDevice = D3D11Iids.IdxgiDevice;
         if (Com.QueryInterface(device, ref iidDevice, out IntPtr dxgiDevice) < 0 || dxgiDevice == IntPtr.Zero)
             throw new GpuException("The D3D11 device does not expose IDXGIDevice; a DXGI swapchain cannot be created.");
@@ -209,6 +225,7 @@ public sealed unsafe class D3D11Device : GpuDevice
                         char* descriptionPtr = desc.Description;
                         string description = new string(descriptionPtr);
                         if (!string.IsNullOrEmpty(description)) name = description;
+                        adapterLuid = D3D11Mappings.EncodeAdapterLuid(desc.AdapterLuidLow, desc.AdapterLuidHigh);
                     }
 
                     Guid iidFactory = D3D11Iids.IdxgiFactory2;
@@ -243,6 +260,8 @@ public sealed unsafe class D3D11Device : GpuDevice
     internal IntPtr Factory => _factory;
     internal IntPtr VertexShader => _vertexShader;
     internal IntPtr PixelShader => _pixelShader;
+    internal IntPtr PerspectiveVertexShader => _perspectiveVertexShader;
+    internal IntPtr PerspectivePixelShader => _perspectivePixelShader;
     internal IntPtr RasterizerState => _rasterizerState;
     internal IntPtr UniformBuffer => _uniformBuffer;
     internal IntPtr BufferBasesBuffer => _bufferBasesBuffer;
@@ -259,6 +278,87 @@ public sealed unsafe class D3D11Device : GpuDevice
         int index = (int)filter;
         if ((uint)index >= (uint)_samplers.Length) throw new ArgumentOutOfRangeException(nameof(filter));
         return _samplers[index];
+    }
+
+    public override GpuDeviceInteropInfo? GetInteropInfo()
+    {
+        if (_disposed) return null;
+        return new GpuDeviceInteropInfo(
+            supportedHandleKinds: s_interopHandleKinds,
+            supportedSyncKinds: s_interopSyncKinds,
+            adapterLuid: _adapterLuid,
+            nativeDeviceHandle: _device);
+    }
+
+    public override GpuTexture ImportExternalTexture(in ExternalGpuTextureDesc desc)
+    {
+        ThrowIfDisposed();
+        if (desc.HandleKind != ExternalGpuHandleKind.DxgiNtHandle
+            && desc.HandleKind != ExternalGpuHandleKind.DxgiGlobalHandle)
+        {
+            throw new GpuInteropException($"Direct3D 11 backend does not support external texture handle kind '{desc.HandleKind}'.");
+        }
+        if (desc.Handle == 0)
+            throw new GpuInteropException("External DXGI shared handle must be non-zero.");
+        int max = _capabilities.MaxTextureSize;
+        if (desc.Width <= 0 || desc.Height <= 0 || desc.Width > max || desc.Height > max)
+            throw new GpuInteropException($"External texture size {desc.Width}x{desc.Height} is invalid or exceeds device limit {max}.");
+
+        GpuTextureFormat format = D3D11Mappings.ToGpuTextureFormat(desc.Format);
+        Guid iidTex2D = D3D11Iids.Id3D11Texture2D;
+        IntPtr texture;
+
+        if (desc.HandleKind == ExternalGpuHandleKind.DxgiNtHandle)
+        {
+            Guid iidDevice1 = D3D11Iids.Id3D11Device1;
+            int qiHr = Com.QueryInterface(_device, ref iidDevice1, out IntPtr device1);
+            if (qiHr < 0 || device1 == IntPtr.Zero)
+                throw new GpuInteropException($"The D3D11 device does not expose ID3D11Device1 for OpenSharedResource1 (HRESULT 0x{qiHr:X8}).");
+            try
+            {
+                int openHr = Com.OpenSharedResource1(device1, (IntPtr)desc.Handle, ref iidTex2D, out texture);
+                if (openHr < 0 || texture == IntPtr.Zero)
+                    throw new GpuInteropException($"ID3D11Device1::OpenSharedResource1 failed (HRESULT 0x{openHr:X8}).");
+            }
+            finally
+            {
+                Com.Release(device1);
+            }
+        }
+        else
+        {
+            int openHr = Com.OpenSharedResource(_device, (IntPtr)desc.Handle, ref iidTex2D, out texture);
+            if (openHr < 0 || texture == IntPtr.Zero)
+                throw new GpuInteropException($"ID3D11Device::OpenSharedResource failed (HRESULT 0x{openHr:X8}).");
+        }
+
+        IntPtr srv = IntPtr.Zero;
+        IntPtr keyedMutex = IntPtr.Zero;
+        try
+        {
+            int srvHr = Com.CreateShaderResourceView(_device, texture, null, out srv);
+            if (srvHr < 0 || srv == IntPtr.Zero)
+                throw new GpuInteropException($"Could not create a shader resource view for the imported shared texture (HRESULT 0x{srvHr:X8}).");
+
+            Guid iidKeyedMutex = D3D11Iids.IdxgiKeyedMutex;
+            if (Com.QueryInterface(texture, ref iidKeyedMutex, out IntPtr km) >= 0)
+                keyedMutex = km;
+        }
+        catch
+        {
+            Com.Release(keyedMutex);
+            Com.Release(srv);
+            Com.Release(texture);
+            throw;
+        }
+
+        IntPtr ownedNtHandle = desc.OwnsHandle && desc.HandleKind == ExternalGpuHandleKind.DxgiNtHandle
+            ? (IntPtr)desc.Handle
+            : IntPtr.Zero;
+        return new D3D11Texture(
+            texture, srv, IntPtr.Zero, desc.Width, desc.Height, format,
+            D3D11Mappings.ToPhysicalDxgiFormat(format), GpuTextureUsage.Sampled,
+            keyedMutex, ownedNtHandle);
     }
 
     public override GpuTexture CreateTexture(in GpuTextureDesc desc)
@@ -526,10 +626,10 @@ public sealed unsafe class D3D11Device : GpuDevice
         return state;
     }
 
-    static IntPtr CompileShader(IntPtr device, string profile, bool vertex)
+    static IntPtr CompileShader(IntPtr device, string entryName, string profile, bool vertex)
     {
         byte[] source = Encoding.UTF8.GetBytes(D3D11Shaders.Source);
-        IntPtr entry = Marshal.StringToHGlobalAnsi(vertex ? D3D11Shaders.VertexFunction : D3D11Shaders.FragmentFunction);
+        IntPtr entry = Marshal.StringToHGlobalAnsi(entryName);
         IntPtr target = Marshal.StringToHGlobalAnsi(profile);
         IntPtr code = IntPtr.Zero, errors = IntPtr.Zero;
         try
@@ -594,6 +694,8 @@ public sealed unsafe class D3D11Device : GpuDevice
         Com.Release(_rasterizerState);
         Com.Release(_uniformBuffer);
         Com.Release(_bufferBasesBuffer);
+        Com.Release(_perspectivePixelShader);
+        Com.Release(_perspectiveVertexShader);
         Com.Release(_pixelShader);
         Com.Release(_vertexShader);
     }
@@ -648,27 +750,35 @@ internal sealed class D3D11Buffer : GpuBuffer
 
 internal sealed class D3D11Texture : GpuTexture
 {
+    readonly IntPtr _ownedNtHandle;
+
     public D3D11Texture(IntPtr handle, IntPtr srv, IntPtr rtv, int width, int height,
-        GpuTextureFormat format, int physicalFormat, GpuTextureUsage usage)
+        GpuTextureFormat format, int physicalFormat, GpuTextureUsage usage,
+        IntPtr keyedMutex = default, IntPtr ownedNtHandle = default)
         : base(width, height, format, usage)
     {
         Handle = handle;
         Srv = srv;
         Rtv = rtv;
         PhysicalFormat = physicalFormat;
+        KeyedMutex = keyedMutex;
+        _ownedNtHandle = ownedNtHandle;
     }
 
     public IntPtr Handle { get; }
     public IntPtr Srv { get; }
     public IntPtr Rtv { get; }
+    public IntPtr KeyedMutex { get; }
 
     /// <summary>实际 DXGI 格式（逻辑 R8 掩码存为 RGBA8，见 <see cref="D3D11Mappings.ToPhysicalDxgiFormat"/>）。</summary>
     public int PhysicalFormat { get; }
 
     protected override void Release()
     {
+        Com.Release(KeyedMutex);
         Com.Release(Rtv);
         Com.Release(Srv);
         Com.Release(Handle);
+        if (_ownedNtHandle != IntPtr.Zero) D3D11Native.CloseHandle(_ownedNtHandle);
     }
 }

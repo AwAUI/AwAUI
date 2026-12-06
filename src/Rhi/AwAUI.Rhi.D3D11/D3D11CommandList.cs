@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.D3D11.Interop;
 
@@ -264,6 +265,29 @@ internal sealed unsafe class D3D11CommandList : GpuCommandList
         _present = (D3D11Swapchain)swapchain;
     }
 
+    public override bool AcquireExternalSync(GpuTexture texture, in ExternalGpuFrameSync sync)
+    {
+        ThrowIfDone();
+        if (sync.Kind == ExternalGpuSyncKind.None || sync.Kind == ExternalGpuSyncKind.ImplicitSameQueue)
+            return true;
+        if (sync.Kind != ExternalGpuSyncKind.DxgiKeyedMutex)
+            return false;
+        if (texture is not D3D11Texture d3dTex || d3dTex.KeyedMutex == IntPtr.Zero)
+            return false;
+        int hr = Com.KeyedMutexAcquireSync(d3dTex.KeyedMutex, sync.AcquireKey, sync.EffectiveTimeoutMs);
+        return hr == D3D11Constants.S_OK;
+    }
+
+    public override void ReleaseExternalSync(GpuTexture texture, in ExternalGpuFrameSync sync)
+    {
+        ThrowIfDone();
+        if (sync.Kind != ExternalGpuSyncKind.DxgiKeyedMutex)
+            return;
+        if (texture is not D3D11Texture d3dTex || d3dTex.KeyedMutex == IntPtr.Zero)
+            return;
+        Com.KeyedMutexReleaseSync(d3dTex.KeyedMutex, sync.ReleaseKey);
+    }
+
     public override GpuSubmission Submit()
     {
         ThrowIfDone();
@@ -355,8 +379,9 @@ internal sealed unsafe class D3D11RenderPass : GpuRenderPass
     uint _instanceBase;
     uint _clipBase;
     // 已写进 b1 的实例基址（绝对值）。D3D11 的 SV_InstanceID 从 0 开始、不含 StartInstanceLocation，
-    // 因此每次绘制的实例基址 = 缓冲范围基址 + firstInstance × 11（见 DrawInstanced）。
+    // 因此每次绘制的实例基址 = 缓冲范围基址 + firstInstance × _instanceWords（见 DrawInstanced）。
     uint _publishedInstanceBase;
+    uint _instanceWords = D3D11Shaders.InstanceWords;
     bool _basesDirty;
 
     public D3D11RenderPass(D3D11CommandList owner, D3D11Device device, D3D11Texture target)
@@ -373,10 +398,23 @@ internal sealed unsafe class D3D11RenderPass : GpuRenderPass
 
     public override void SetPipeline(GpuPipelineKind kind, GpuBlendState blend)
     {
-        if (kind != GpuPipelineKind.Quad) throw new ArgumentOutOfRangeException(nameof(kind));
         var context = Context;
-        Com.VSSetShader(context, _device.VertexShader);
-        Com.PSSetShader(context, _device.PixelShader);
+        if (kind == GpuPipelineKind.Quad)
+        {
+            Com.VSSetShader(context, _device.VertexShader);
+            Com.PSSetShader(context, _device.PixelShader);
+            _instanceWords = D3D11Shaders.InstanceWords;
+        }
+        else if (kind == GpuPipelineKind.PerspectiveQuad)
+        {
+            Com.VSSetShader(context, _device.PerspectiveVertexShader);
+            Com.PSSetShader(context, _device.PerspectivePixelShader);
+            _instanceWords = D3D11Shaders.PerspectiveInstanceWords;
+        }
+        else
+        {
+            throw new ArgumentOutOfRangeException(nameof(kind));
+        }
         Com.IASetPrimitiveTopology(context, D3D11Constants.PrimitiveTopologyTriangleStrip);
         Com.RSSetState(context, _device.RasterizerState);
         Com.OMSetBlendState(context, _device.BlendState(blend), null, 0xFFFFFFFF);
@@ -487,7 +525,7 @@ internal sealed unsafe class D3D11RenderPass : GpuRenderPass
     {
         if (vertexCount <= 0 || instanceCount <= 0) return;
         // SV_InstanceID 从 0 开始（不含 StartInstanceLocation）：把 firstInstance 折算进常量缓冲里的实例基址。
-        PublishBases(_instanceBase + (uint)firstInstance * (uint)D3D11Shaders.InstanceWords);
+        PublishBases(_instanceBase + (uint)firstInstance * _instanceWords);
         Com.DrawInstanced(Context, (uint)vertexCount, (uint)instanceCount, 0, 0);
     }
 

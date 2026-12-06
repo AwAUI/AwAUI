@@ -1,4 +1,6 @@
 using System;
+using System.Buffers.Binary;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.D3D11.Interop;
 
@@ -19,8 +21,30 @@ internal static class D3D11Mappings
             case GpuTextureFormat.Rgba8Unorm: return D3D11Constants.DxgiFormatR8G8B8A8Unorm;
             case GpuTextureFormat.Bgra8Unorm: return D3D11Constants.DxgiFormatB8G8R8A8Unorm;
             case GpuTextureFormat.R8Unorm: return D3D11Constants.DxgiFormatR8Unorm;
+            case GpuTextureFormat.Rgba16Float: return D3D11Constants.DxgiFormatR16G16B16A16Float;
             default: throw new System.ArgumentOutOfRangeException(nameof(format));
         }
+    }
+
+    /// <summary>外部 GPU 像素格式到 RHI 纹理格式的映射。</summary>
+    public static GpuTextureFormat ToGpuTextureFormat(ExternalGpuPixelFormat format)
+    {
+        switch (format)
+        {
+            case ExternalGpuPixelFormat.Rgba8Unorm: return GpuTextureFormat.Rgba8Unorm;
+            case ExternalGpuPixelFormat.Bgra8Unorm: return GpuTextureFormat.Bgra8Unorm;
+            case ExternalGpuPixelFormat.Rgba16Float: return GpuTextureFormat.Rgba16Float;
+            default: throw new GpuInteropException($"Unsupported external pixel format '{format}'.");
+        }
+    }
+
+    /// <summary>将 DXGI 适配器 LUID（LowPart/HighPart）序列化为 8 字节小端字节数组。</summary>
+    public static byte[] EncodeAdapterLuid(uint lowPart, int highPart)
+    {
+        var bytes = new byte[8];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0, 4), lowPart);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(4, 4), highPart);
+        return bytes;
     }
 
     /// <summary>渲染目标格式是否可以用作 DXGI 翻转模型交换链的后备缓冲（只支持 BGRA8）。</summary>
