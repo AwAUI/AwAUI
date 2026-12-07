@@ -225,6 +225,31 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     /// <summary>最近一次交给渲染后端的 DisplayList（应用帧；启用 DevTools 且有高亮时含叠加层）。</summary>
     public DisplayList PresentedFrame { get; private set; } = DisplayList.Empty;
 
+    /// <summary>
+    /// 捕获当前窗口已呈现帧的位图快照（例如用于跨主题裁剪转场）。调用方负责释放返回的 <see cref="Bitmap"/>；
+    /// 视口为空或尚未渲染时返回 null。
+    /// </summary>
+    public Bitmap? CaptureSnapshot(float? scale = null)
+    {
+        if (_disposed) return null;
+        var list = Pipeline.Frame;
+        if (list.IsEmpty) list = PresentedFrame;
+        if (list.IsEmpty) return null;
+        var viewport = Pipeline.Viewport;
+        if (!(viewport.Width > 0) || !(viewport.Height > 0)) return null;
+        double s = scale ?? Pipeline.Scale;
+        if (!(s > 0)) s = 1;
+        if (s > 8) s = 8;
+        var full = PixelSize.FromSize(viewport, s);
+        if (full.IsEmpty) return null;
+        using var target = _backend.CreateOffscreenTarget(full, s);
+        target.Render(list, new RenderOptions(ClearColor));
+        var fullRect = new PixelRect(0, 0, full.Width, full.Height);
+        var rgba = new byte[checked(full.Width * full.Height * 4)];
+        target.ReadPixels(fullRect, rgba, PixelFormat.Rgba8888);
+        return Bitmap.FromRgbaUnpremultiplied(rgba, full);
+    }
+
     // ------------------------------------------------------------ DevTools
 
     /// <summary>本窗口的 DevTools 接入；没有启用时为 null。</summary>

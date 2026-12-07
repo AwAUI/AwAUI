@@ -111,6 +111,13 @@ public sealed class UIRoot
     /// <summary>承载这个根的 <see cref="UIHost"/>；无窗口渲染（测试、服务端）直接构造 <see cref="UIRoot"/> 时为 null。</summary>
     public UIHost? Host { get; internal set; }
 
+    /// <summary>无窗口宿主时的自定义帧快照回调（供无头测试或自定义渲染集成注入）。</summary>
+    public Func<float?, Graphics.Bitmap?>? SnapshotProvider { get; set; }
+
+    /// <summary>捕获当前已呈现帧的位图快照；调用方负责释放返回的 <see cref="Graphics.Bitmap"/>。</summary>
+    public Graphics.Bitmap? CaptureSnapshot(float? scale = null)
+        => Host is { } host ? host.CaptureSnapshot(scale) : SnapshotProvider?.Invoke(scale);
+
     /// <summary>
     /// 渲染后端提供的零拷贝外部 GPU 纹理互操作能力（经 <see cref="UIHost"/> 从
     /// <see cref="Graphics.RenderBackend.GetFeature{T}"/> 自动注入）；软件渲染后端或未配置时为 null。
