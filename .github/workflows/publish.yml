@@ -85,10 +85,13 @@ jobs:
           PACKAGE_VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
+          # 解决方案包含不可打包的浏览器示例；示例 Release AOT 需要 wasm-tools workload，
+          # 但 NuGet 打包不需要执行应用 AOT，因此这里显式关闭，避免发布 runner 安装无关 workload。
           dotnet pack AwAUI.slnx \
             -c Release \
             -p:Version="$PACKAGE_VERSION" \
             -p:ContinuousIntegrationBuild=true \
+            -p:RunAOTCompilation=false \
             -p:RepositoryCommit="${{ github.sha }}"
 
       - name: List packages
