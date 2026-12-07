@@ -1,0 +1,164 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 610" width="800" height="610" role="img" aria-label="AwAUI 三道解耦接缝、帧管线与 CPU/GPU 混合渲染架构图">
+  <defs>
+    <linearGradient id="bg5" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#eef2ff"/>
+    </linearGradient>
+    <linearGradient id="pipeGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#7c3aed"/>
+    </linearGradient>
+    <linearGradient id="seamGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <filter id="sh5" x="-4%" y="-6%" width="108%" height="118%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <style>
+    .font { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+  </style>
+
+  <rect x="0" y="0" width="800" height="610" rx="18" fill="url(#bg5)"/>
+  <rect x="0.75" y="0.75" width="798.5" height="608.5" rx="17.5" fill="none" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="400" y="38" text-anchor="middle" class="font" font-size="22" font-weight="700" fill="#0f172a">帧管线、三道解耦接缝与混合渲染架构</text>
+  <text x="400" y="60" text-anchor="middle" class="font" font-size="13" fill="#64748b">增量脏区驱动 · UI 层永不接触渲染后端 · CPU 解析式 SIMD 光栅与 GPU SDF 超级着色器协同</text>
+
+  <!-- Part 1: 10-stage Frame Pipeline -->
+  <g filter="url(#sh5)">
+    <rect x="28" y="78" width="744" height="148" rx="12" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.5"/>
+  </g>
+  <text x="46" y="102" class="font" font-size="13.5" font-weight="700" fill="#1e1b4b">一、10 阶段增量帧管线（空闲零功耗 · 每条 CSS 属性声明最小失效阶段）</text>
+
+  <!-- Row 1: UI Thread stages 1-7 -->
+  <rect x="46" y="114" width="84" height="44" rx="7" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="88" y="133" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#312e81">① Input</text>
+  <text x="88" y="149" text-anchor="middle" class="font" font-size="10" fill="#6366f1">命中 / 路由</text>
+
+  <text x="139" y="140" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#94a3b8">→</text>
+
+  <rect x="148" y="114" width="84" height="44" rx="7" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="190" y="133" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#312e81">② Animate</text>
+  <text x="190" y="149" text-anchor="middle" class="font" font-size="10" fill="#6366f1">时钟 / 动画</text>
+
+  <text x="241" y="140" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#94a3b8">→</text>
+
+  <rect x="250" y="114" width="84" height="44" rx="7" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="292" y="133" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#312e81">③ Build</text>
+  <text x="292" y="149" text-anchor="middle" class="font" font-size="10" fill="#6366f1">协调 / Memo</text>
+
+  <text x="343" y="140" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#94a3b8">→</text>
+
+  <rect x="352" y="114" width="84" height="44" rx="7" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="394" y="133" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#312e81">④ Style</text>
+  <text x="394" y="149" text-anchor="middle" class="font" font-size="10" fill="#6366f1">级联 / 缓存</text>
+
+  <text x="445" y="140" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#94a3b8">→</text>
+
+  <rect x="454" y="114" width="84" height="44" rx="7" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="496" y="133" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#312e81">⑤ Layout</text>
+  <text x="496" y="149" text-anchor="middle" class="font" font-size="10" fill="#6366f1">Flex / Grid</text>
+
+  <text x="547" y="140" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#94a3b8">→</text>
+
+  <rect x="556" y="114" width="84" height="44" rx="7" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="598" y="133" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#312e81">⑥ Paint</text>
+  <text x="598" y="149" text-anchor="middle" class="font" font-size="10" fill="#6366f1">增量录制</text>
+
+  <text x="649" y="140" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#94a3b8">→</text>
+
+  <rect x="658" y="114" width="96" height="44" rx="7" fill="url(#pipeGrad)"/>
+  <text x="706" y="133" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#ffffff">⑦ Commit</text>
+  <text x="706" y="149" text-anchor="middle" class="font" font-size="10" fill="#e0e7ff">SceneFrame</text>
+
+  <!-- Row 2: Thread boundary + Render stages 8-10 -->
+  <rect x="46" y="172" width="232" height="38" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="4 3"/>
+  <text x="162" y="189" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#334155">不可变快照交接（单/双线程兼容）</text>
+  <text x="162" y="203" text-anchor="middle" class="font" font-size="10" fill="#64748b">WASM 单线程直通 · 桌面/移动可独立渲染线程</text>
+
+  <text x="292" y="196" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#6366f1">→</text>
+
+  <rect x="306" y="172" width="136" height="38" rx="8" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="374" y="189" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#065f46">⑧ Composite</text>
+  <text x="374" y="203" text-anchor="middle" class="font" font-size="10" fill="#047857">层树 / 合成器动画</text>
+
+  <text x="456" y="196" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#6366f1">→</text>
+
+  <rect x="470" y="172" width="136" height="38" rx="8" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="538" y="189" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#065f46">⑨ Raster</text>
+  <text x="538" y="203" text-anchor="middle" class="font" font-size="10" fill="#047857">GPU 合批 / SIMD 光栅</text>
+
+  <text x="620" y="196" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#6366f1">→</text>
+
+  <rect x="634" y="172" width="120" height="38" rx="8" fill="#059669"/>
+  <text x="694" y="189" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#ffffff">⑩ Present</text>
+  <text x="694" y="203" text-anchor="middle" class="font" font-size="10" fill="#d1fae5">交换链呈现 / 丢帧上报</text>
+
+  <!-- Part 2: Three Decoupling Seams -->
+  <g filter="url(#sh5)">
+    <rect x="28" y="242" width="744" height="106" rx="12" fill="#ffffff" stroke="#bae6fd" stroke-width="1.5"/>
+  </g>
+  <text x="46" y="266" class="font" font-size="13.5" font-weight="700" fill="#0c4a6e">二、三道架构解耦接缝（CI 架构测试强制守护，每层可独立替换）</text>
+
+  <rect x="46" y="278" width="218" height="56" rx="8" fill="#f0f9ff" stroke="#7dd3fc"/>
+  <text x="155" y="297" text-anchor="middle" class="font" font-size="12.5" font-weight="700" fill="#0369a1">接缝 ① · DrawingContext</text>
+  <text x="155" y="313" text-anchor="middle" class="font" font-size="10.5" fill="#334155">UI 层与文本排版只录逻辑命令</text>
+  <text x="155" y="327" text-anchor="middle" class="font" font-size="10" fill="#64748b">AwAUI.UI 严禁引用 AwAUI.Render</text>
+
+  <text x="278" y="310" text-anchor="middle" class="font" font-size="15" font-weight="700" fill="#0284c7">→</text>
+
+  <rect x="291" y="278" width="218" height="56" rx="8" fill="#eef2ff" stroke="#818cf8"/>
+  <text x="400" y="297" text-anchor="middle" class="font" font-size="12.5" font-weight="700" fill="#4338ca">接缝 ② · 二进制 DisplayList</text>
+  <text x="400" y="313" text-anchor="middle" class="font" font-size="10.5" fill="#334155">纯色内联零分配 · 跨 DPI 重放</text>
+  <text x="400" y="327" text-anchor="middle" class="font" font-size="10" fill="#64748b">圆角 / 阴影 / 字形独立成码</text>
+
+  <text x="523" y="310" text-anchor="middle" class="font" font-size="15" font-weight="700" fill="#4f46e5">→</text>
+
+  <rect x="536" y="278" width="218" height="56" rx="8" fill="#ecfdf5" stroke="#6ee7b7"/>
+  <text x="645" y="297" text-anchor="middle" class="font" font-size="12.5" font-weight="700" fill="#047857">接缝 ③ · 极简 RHI 设备</text>
+  <text x="645" y="313" text-anchor="middle" class="font" font-size="10.5" fill="#334155">固定管线枚举 + 每帧上传环</text>
+  <text x="645" y="327" text-anchor="middle" class="font" font-size="10" fill="#64748b">只用 NativeSurface，不依赖平台包</text>
+
+  <!-- Part 3: Hybrid Rendering (CPU SIMD + GPU SDF) -->
+  <g filter="url(#sh5)">
+    <!-- Left Box: Pure C# CPU Rasterizer -->
+    <rect x="28" y="364" width="362" height="208" rx="12" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.5"/>
+    <rect x="28" y="364" width="362" height="34" rx="12" fill="#eef2ff"/>
+    <text x="46" y="386" class="font" font-size="13.5" font-weight="700" fill="#312e81">纯 C# CPU 光栅器（一码三用）</text>
+
+    <text x="46" y="418" class="font" font-size="12" font-weight="700" fill="#1e293b">• 解析式有符号面积抗锯齿</text>
+    <text x="58" y="435" class="font" font-size="11" fill="#475569">无需超采样，同时服务软件后端 / GPU 路径掩码 / 字形</text>
+
+    <text x="46" y="458" class="font" font-size="12" font-weight="700" fill="#1e293b">• 三档 SIMD + 多核条带并行</text>
+    <text x="58" y="475" class="font" font-size="11" fill="#475569">Vector128/256 命中 SSE/AVX/NEON/WASM SIMD</text>
+    <text x="58" y="491" class="font" font-size="11" fill="#475569">与裁剪无关坐标系：局部重绘 &amp; 4 线程并行 0 容差一致</text>
+
+    <text x="46" y="514" class="font" font-size="12" font-weight="700" fill="#1e293b">• 渐变 LUT + 行缓存 + 防 DoS 上限</text>
+    <text x="58" y="531" class="font" font-size="11" fill="#475569">256 项查找表 + 16 MiB 渐变行 LRU 缓存（提速 10.7×）</text>
+    <text x="58" y="547" class="font" font-size="11" fill="#475569">MaxWorkPerFrame / NaN 安全键 + 随机种子防碰撞</text>
+
+    <!-- Right Box: GPU Hybrid Pipeline -->
+    <rect x="410" y="364" width="362" height="208" rx="12" fill="#ffffff" stroke="#a7f3d0" stroke-width="1.5"/>
+    <rect x="410" y="364" width="362" height="34" rx="12" fill="#ecfdf5"/>
+    <text x="428" y="386" class="font" font-size="13.5" font-weight="700" fill="#065f46">GPU 混合渲染管线（仅需 GLES 3 / WebGL 2）</text>
+
+    <text x="428" y="418" class="font" font-size="12" font-weight="700" fill="#1e293b">• 单一 Quad 超级着色器（零顶点缓冲）</text>
+    <text x="440" y="435" class="font" font-size="11" fill="#475569">vertex_id 生成四边形，95%+ UI 图元直接 SDF 解析绘制</text>
+
+    <text x="428" y="458" class="font" font-size="12" font-weight="700" fill="#1e293b">• 解析盒阴影与极少 Draw Call 合批</text>
+    <text x="440" y="475" class="font" font-size="11" fill="#475569">盒阴影直边 erf 精确积分 + 角带 12 段积分，免离屏模糊</text>
+    <text x="440" y="491" class="font" font-size="11" fill="#475569">掩码/字形/渐变/形状跨实例合批，静态帧仅 1~3 次 draw</text>
+
+    <text x="428" y="514" class="font" font-size="12" font-weight="700" fill="#1e293b">• Skyline 图集 + 零拷贝 3D 互操作</text>
+    <text x="440" y="531" class="font" font-size="11" fill="#475569">2048×2048 A8 掩码/字形图集页 + 按需 LRU 淘汰</text>
+    <text x="440" y="547" class="font" font-size="11" fill="#475569">DXGI NT Handle / IOSurface / dmabuf 零拷贝接入外部 3D</text>
+  </g>
+
+  <!-- Footer -->
+  <text x="400" y="594" text-anchor="middle" class="font" font-size="11" fill="#64748b">设计原则：排版归框架，光栅归后端；换任意渲染后端或目标平台，布局结果与视觉行为保持严格一致</text>
+</svg>

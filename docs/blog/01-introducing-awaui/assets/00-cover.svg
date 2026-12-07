@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 383" width="900" height="383" role="img" aria-label="AwAUI 微信公众号封面图">
+  <defs>
+    <linearGradient id="covBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="52%" stop-color="#1e1b4b"/>
+      <stop offset="100%" stop-color="#312e81"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="78%" cy="22%" r="48%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="20%" cy="88%" r="42%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="titleAcc" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#818cf8"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+  </defs>
+
+  <style>
+    .font { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+  </style>
+
+  <!-- Background -->
+  <rect x="0" y="0" width="900" height="383" fill="url(#covBg)"/>
+  <rect x="0" y="0" width="900" height="383" fill="url(#glow1)"/>
+  <rect x="0" y="0" width="900" height="383" fill="url(#glow2)"/>
+
+  <!-- Subtle Grid Lines -->
+  <g stroke="#ffffff" stroke-opacity="0.045" stroke-width="1">
+    <line x1="0" y1="64" x2="900" y2="64"/>
+    <line x1="0" y1="128" x2="900" y2="128"/>
+    <line x1="0" y1="192" x2="900" y2="192"/>
+    <line x1="0" y1="256" x2="900" y2="256"/>
+    <line x1="0" y1="320" x2="900" y2="320"/>
+    <line x1="150" y1="0" x2="150" y2="383"/>
+    <line x1="300" y1="0" x2="300" y2="383"/>
+    <line x1="450" y1="0" x2="450" y2="383"/>
+    <line x1="600" y1="0" x2="600" y2="383"/>
+    <line x1="750" y1="0" x2="750" y2="383"/>
+  </g>
+
+  <!-- Top Eyebrow Pill -->
+  <rect x="52" y="42" width="248" height="30" rx="15" fill="#4f46e5" fill-opacity="0.35" stroke="#818cf8" stroke-opacity="0.6"/>
+  <circle cx="70" cy="57" r="4.5" fill="#34d399"/>
+  <text x="84" y="62" class="font" font-size="13.5" font-weight="600" fill="#e0e7ff">100% 纯 C# 跨平台自绘 UI 引擎</text>
+
+  <!-- Main Brand Title -->
+  <text x="52" y="148" class="font" font-size="68" font-weight="800" fill="#ffffff" letter-spacing="-1">AwAUI</text>
+  <rect x="292" y="102" width="136" height="34" rx="17" fill="url(#titleAcc)"/>
+  <text x="360" y="124" text-anchor="middle" class="font" font-size="15" font-weight="800" fill="#0f172a">首次正式亮相</text>
+
+  <!-- Subtitle -->
+  <text x="52" y="196" class="font" font-size="22" font-weight="600" fill="#cbd5e1">零 Skia · 零 HarfBuzz · 零 XAML · 原生 .NET 10 / 11</text>
+
+  <!-- 3 Feature Pills Bottom Left -->
+  <rect x="52" y="230" width="166" height="44" rx="10" fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.16"/>
+  <text x="135" y="257" text-anchor="middle" class="font" font-size="15" font-weight="700" fill="#38bdf8">7+1 全平台含鸿蒙</text>
+
+  <rect x="230" y="230" width="184" height="44" rx="10" fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.16"/>
+  <text x="322" y="257" text-anchor="middle" class="font" font-size="15" font-weight="700" fill="#a5b4fc">标准 CSS + Tailwind v4</text>
+
+  <rect x="426" y="230" width="168" height="44" rx="10" fill="#10b981" fill-opacity="0.18" stroke="#34d399" stroke-opacity="0.55"/>
+  <text x="510" y="257" text-anchor="middle" class="font" font-size="15" font-weight="700" fill="#6ee7b7">AOT 仅 7.12 MiB</text>
+
+  <!-- Bottom Strip -->
+  <text x="52" y="328" class="font" font-size="14" fill="#94a3b8">Windows · macOS · Linux (Wayland/X11) · Android · iOS · HarmonyOS · WebAssembly</text>
+
+  <!-- Right Side Metric Cards -->
+  <g>
+    <rect x="630" y="48" width="222" height="84" rx="14" fill="#ffffff" fill-opacity="0.07" stroke="#818cf8" stroke-opacity="0.4"/>
+    <text x="650" y="76" class="font" font-size="13" fill="#c7d2fe">NativeAOT 单文件体积</text>
+    <text x="650" y="114" class="font" font-size="32" font-weight="800" fill="#34d399">-78%</text>
+    <text x="748" y="112" class="font" font-size="13" fill="#cbd5e1">7.12 MiB</text>
+
+    <rect x="630" y="148" width="222" height="84" rx="14" fill="#ffffff" fill-opacity="0.07" stroke="#38bdf8" stroke-opacity="0.4"/>
+    <text x="650" y="176" class="font" font-size="13" fill="#bae6fd">纯 C# SIMD / Metal 光栅</text>
+    <text x="650" y="214" class="font" font-size="32" font-weight="800" fill="#38bdf8">15.2×</text>
+    <text x="752" y="212" class="font" font-size="13" fill="#cbd5e1">实测最高加速</text>
+
+    <rect x="630" y="248" width="222" height="84" rx="14" fill="#ffffff" fill-opacity="0.07" stroke="#a78bfa" stroke-opacity="0.4"/>
+    <text x="650" y="276" class="font" font-size="13" fill="#ddd6fe">纯 C# W3C 标准 CSS</text>
+    <text x="650" y="314" class="font" font-size="32" font-weight="800" fill="#a5b4fc">333</text>
+    <text x="722" y="312" class="font" font-size="13" fill="#cbd5e1">属性 + Shadcn</text>
+  </g>
+</svg>

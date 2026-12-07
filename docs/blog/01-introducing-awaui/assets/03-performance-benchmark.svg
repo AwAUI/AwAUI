@@ -1,0 +1,171 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 680" width="800" height="680" role="img" aria-label="AwAUI 与 Avalonia 12.2.1 实测性能对比图">
+  <defs>
+    <linearGradient id="bg3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f8fafc"/>
+    </linearGradient>
+    <linearGradient id="awaBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <linearGradient id="gpuBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <filter id="sh3" x="-4%" y="-6%" width="108%" height="118%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.05"/>
+    </filter>
+  </defs>
+
+  <style>
+    .font { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+  </style>
+
+  <rect x="0" y="0" width="800" height="680" rx="18" fill="url(#bg3)"/>
+  <rect x="0.75" y="0.75" width="798.5" height="678.5" rx="17.5" fill="none" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="400" y="38" text-anchor="middle" class="font" font-size="22" font-weight="700" fill="#0f172a">实测性能对比：AwAUI vs Avalonia 12.2.1</text>
+  <text x="400" y="59" text-anchor="middle" class="font" font-size="12.5" fill="#64748b">Apple M5 · .NET 11 · 5 轮同机交错中位数（耗时越短越好，右侧为 AwAUI 相对加速倍数）</text>
+
+  <!-- Legend -->
+  <rect x="148" y="72" width="14" height="10" rx="3" fill="url(#awaBar)"/>
+  <text x="168" y="81" class="font" font-size="12" font-weight="600" fill="#312e81">AwAUI (纯 C# SIMD)</text>
+
+  <rect x="316" y="72" width="14" height="10" rx="3" fill="url(#gpuBar)"/>
+  <text x="336" y="81" class="font" font-size="12" font-weight="600" fill="#047857">AwAUI (Metal GPU)</text>
+
+  <rect x="478" y="72" width="14" height="10" rx="3" fill="#cbd5e1"/>
+  <text x="498" y="81" class="font" font-size="12" font-weight="600" fill="#475569">Avalonia 12.2.1 (Skia + HarfBuzz)</text>
+
+  <!-- Section 1: Interactive & Virtualization -->
+  <g filter="url(#sh3)">
+    <rect x="28" y="96" width="744" height="218" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+  </g>
+  <text x="46" y="120" class="font" font-size="14" font-weight="700" fill="#1e293b">一、交互响应、焦点与 10 万行虚拟滚动（每条按同项最大值归一化展示）</text>
+
+  <!-- Row 1: Counter hover (0.22 vs 1.55 -> 14% vs 100%, max bar width 360) -->
+  <text x="46" y="149" class="font" font-size="12.5" font-weight="600" fill="#334155">Counter 悬停切换</text>
+  <rect x="205" y="135" width="51" height="12" rx="4" fill="url(#awaBar)"/>
+  <text x="262" y="145" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">0.22 ms</text>
+  <rect x="205" y="150" width="360" height="12" rx="4" fill="#cbd5e1"/>
+  <text x="572" y="160" class="font" font-size="11.5" fill="#64748b">1.55 ms</text>
+  <rect x="668" y="138" width="84" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="153" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#047857">快 7.1×</text>
+
+  <!-- Row 2: Counter click (0.48 vs 1.25 -> 38.4% vs 100%) -->
+  <text x="46" y="185" class="font" font-size="12.5" font-weight="600" fill="#334155">Counter 点击 +1</text>
+  <rect x="205" y="171" width="138" height="12" rx="4" fill="url(#awaBar)"/>
+  <text x="349" y="181" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">0.48 ms</text>
+  <rect x="205" y="186" width="360" height="12" rx="4" fill="#cbd5e1"/>
+  <text x="572" y="196" class="font" font-size="11.5" fill="#64748b">1.25 ms</text>
+  <rect x="668" y="174" width="84" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="189" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#047857">快 2.6×</text>
+
+  <!-- Row 3: 1000 rows edit text (0.36 vs 1.09 -> 33% vs 100%) -->
+  <text x="46" y="221" class="font" font-size="12.5" font-weight="600" fill="#334155">千行列表改一行文本</text>
+  <rect x="205" y="207" width="120" height="12" rx="4" fill="url(#awaBar)"/>
+  <text x="331" y="217" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">0.36 ms (Memo)</text>
+  <rect x="205" y="222" width="360" height="12" rx="4" fill="#cbd5e1"/>
+  <text x="572" y="232" class="font" font-size="11.5" fill="#64748b">1.09 ms</text>
+  <rect x="668" y="210" width="84" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="225" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#047857">快 3.0×</text>
+
+  <!-- Row 4: 100K virtual scroll step (0.41 vs 1.60 -> 25.3% vs 100%) -->
+  <text x="46" y="257" class="font" font-size="12.5" font-weight="600" fill="#334155">10 万行虚拟列表滚动</text>
+  <rect x="205" y="243" width="91" height="12" rx="4" fill="url(#awaBar)"/>
+  <text x="302" y="253" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">0.41 ms</text>
+  <rect x="205" y="258" width="360" height="12" rx="4" fill="#cbd5e1"/>
+  <text x="572" y="268" class="font" font-size="11.5" fill="#64748b">1.60 ms</text>
+  <rect x="668" y="246" width="84" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="261" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#047857">快 4.0×</text>
+
+  <!-- Row 5: Tab focus 50 (2.49 vs 34.20 -> 7.3% vs 100%) -->
+  <text x="46" y="293" class="font" font-size="12.5" font-weight="600" fill="#334155">50 次 Tab 焦点切换</text>
+  <rect x="205" y="279" width="26" height="12" rx="4" fill="url(#awaBar)"/>
+  <text x="237" y="289" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">2.49 ms</text>
+  <rect x="205" y="294" width="360" height="12" rx="4" fill="#cbd5e1"/>
+  <text x="572" y="304" class="font" font-size="11.5" fill="#64748b">34.20 ms</text>
+  <rect x="668" y="282" width="84" height="22" rx="11" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="710" y="297" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#4338ca">快 13.7×</text>
+
+  <!-- Section 2: Raster, GPU & Scaling -->
+  <g filter="url(#sh3)">
+    <rect x="28" y="326" width="744" height="186" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+  </g>
+  <text x="46" y="350" class="font" font-size="14" font-weight="700" fill="#1e293b">二、纯 C# SIMD / Metal GPU 光栅与大规模挂载</text>
+
+  <!-- Row 6: 200 rounded rects (0.23 vs 2.00 -> 11.3% vs 100%) -->
+  <text x="46" y="379" class="font" font-size="12.5" font-weight="600" fill="#334155">200 个圆角矩形绘制</text>
+  <rect x="205" y="365" width="41" height="12" rx="4" fill="url(#awaBar)"/>
+  <text x="252" y="375" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">0.23 ms</text>
+  <rect x="205" y="380" width="360" height="12" rx="4" fill="#cbd5e1"/>
+  <text x="572" y="390" class="font" font-size="11.5" fill="#64748b">2.00 ms</text>
+  <rect x="668" y="368" width="84" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="383" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#047857">快 8.9×</text>
+
+  <!-- Row 7: Linear gradient (0.17 vs 2.52 -> 6.6% vs 100%) -->
+  <text x="46" y="415" class="font" font-size="12.5" font-weight="600" fill="#334155">整屏线性渐变填充</text>
+  <rect x="205" y="401" width="24" height="12" rx="4" fill="url(#awaBar)"/>
+  <text x="235" y="411" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">0.17 ms</text>
+  <rect x="205" y="416" width="360" height="12" rx="4" fill="#cbd5e1"/>
+  <text x="572" y="426" class="font" font-size="11.5" fill="#64748b">2.52 ms</text>
+  <rect x="668" y="404" width="84" height="22" rx="11" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="710" y="419" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#4338ca">快 15.2×</text>
+
+  <!-- Row 8: 50 box shadows (0.49 Metal / 0.91 SIMD vs 5.85 -> 8.4% / 15.6% vs 100%) -->
+  <text x="46" y="452" class="font" font-size="12.5" font-weight="600" fill="#334155">50 个盒阴影绘制</text>
+  <rect x="205" y="435" width="30" height="10" rx="3" fill="url(#gpuBar)"/>
+  <text x="241" y="444" class="font" font-size="11" font-weight="700" fill="#047857">0.49 ms (Metal)</text>
+  <rect x="205" y="447" width="56" height="10" rx="3" fill="url(#awaBar)"/>
+  <text x="267" y="456" class="font" font-size="11" font-weight="700" fill="#4f46e5">0.91 ms (SIMD)</text>
+  <rect x="205" y="459" width="360" height="10" rx="3" fill="#cbd5e1"/>
+  <text x="572" y="468" class="font" font-size="11" fill="#64748b">5.85 ms</text>
+  <rect x="668" y="441" width="84" height="22" rx="11" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="710" y="456" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#4338ca">快 6.4~11.8×</text>
+
+  <!-- Row 9: 5000 nodes mount (166.2 vs 605.3 -> 27.5% vs 100%) -->
+  <text x="46" y="494" class="font" font-size="12.5" font-weight="600" fill="#334155">5000 节点首次挂载</text>
+  <rect x="205" y="479" width="99" height="12" rx="4" fill="url(#awaBar)"/>
+  <text x="310" y="489" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">166.2 ms</text>
+  <rect x="205" y="494" width="360" height="12" rx="4" fill="#cbd5e1"/>
+  <text x="572" y="504" class="font" font-size="11.5" fill="#64748b">605.3 ms</text>
+  <rect x="668" y="482" width="84" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="497" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#047857">快 3.6×</text>
+
+  <!-- Section 3: Pure C# OpenType Text Shaping -->
+  <g filter="url(#sh3)">
+    <rect x="28" y="524" width="744" height="126" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+  </g>
+  <text x="46" y="547" class="font" font-size="14" font-weight="700" fill="#1e293b">三、纯 C# OpenType 文本整形 vs HarfBuzzSharp</text>
+
+  <!-- Row 10: Cold Latin 100 (0.68 vs 2.25 -> 30% vs 100%) -->
+  <text x="46" y="575" class="font" font-size="12.5" font-weight="600" fill="#334155">100 段拉丁文冷整形</text>
+  <rect x="205" y="562" width="109" height="10" rx="3" fill="url(#awaBar)"/>
+  <text x="320" y="571" class="font" font-size="11" font-weight="700" fill="#4f46e5">0.68 ms</text>
+  <rect x="205" y="574" width="360" height="10" rx="3" fill="#cbd5e1"/>
+  <text x="572" y="583" class="font" font-size="11" fill="#64748b">2.25 ms</text>
+  <rect x="668" y="564" width="84" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="578" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#047857">快 3.3×</text>
+
+  <!-- Row 11: Cold CJK 100 (1.20 vs 4.51 -> 26.6% vs 100%) -->
+  <text x="46" y="605" class="font" font-size="12.5" font-weight="600" fill="#334155">100 段中日韩 CJK</text>
+  <rect x="205" y="592" width="96" height="10" rx="3" fill="url(#awaBar)"/>
+  <text x="307" y="601" class="font" font-size="11" font-weight="700" fill="#4f46e5">1.20 ms</text>
+  <rect x="205" y="604" width="360" height="10" rx="3" fill="#cbd5e1"/>
+  <text x="572" y="613" class="font" font-size="11" fill="#64748b">4.51 ms</text>
+  <rect x="668" y="594" width="84" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="608" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#047857">快 3.8×</text>
+
+  <!-- Row 12: Cold Bidi + Emoji 50 (0.85 vs 1.99 -> 42.8% vs 100%) -->
+  <text x="46" y="635" class="font" font-size="12.5" font-weight="600" fill="#334155">50 段双向文本+Emoji</text>
+  <rect x="205" y="622" width="154" height="10" rx="3" fill="url(#awaBar)"/>
+  <text x="365" y="631" class="font" font-size="11" font-weight="700" fill="#4f46e5">0.85 ms</text>
+  <rect x="205" y="634" width="360" height="10" rx="3" fill="#cbd5e1"/>
+  <text x="572" y="643" class="font" font-size="11" fill="#64748b">1.99 ms</text>
+  <rect x="668" y="624" width="84" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="638" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#047857">快 2.3×</text>
+
+  <!-- Footnote -->
+  <text x="400" y="668" text-anchor="middle" class="font" font-size="11" fill="#94a3b8">实测环境：Apple M5 (10 核 / 32 GB) · macOS · .NET 11.0 (TieredPGO) · 基准代码见 AwAUI 仓库基准套件</text>
+</svg>

@@ -1,0 +1,1007 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AwAUI 微信公众号首发稿预览（深度技术版）</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: #eef2f6;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    color: #1e293b;
+  }
+  .toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    background: rgba(15, 23, 42, 0.94);
+    backdrop-filter: blur(10px);
+    color: #f8fafc;
+    padding: 12px 20px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    box-shadow: 0 4px 16px rgba(15,23,42,0.18);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 600; }
+  .toolbar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .btn {
+    border: none; border-radius: 8px; padding: 7px 14px;
+    font-size: 13px; font-weight: 600; cursor: pointer; transition: all .15s ease;
+  }
+  .btn-primary { background: #6366f1; color: #fff; }
+  .btn-primary:hover { background: #4f46e5; }
+  .btn-emerald { background: #10b981; color: #fff; }
+  .btn-emerald:hover { background: #059669; }
+  .btn-ghost { background: rgba(255,255,255,0.12); color: #e2e8f0; }
+  .btn-ghost:hover { background: rgba(255,255,255,0.22); }
+  .shell {
+    max-width: 720px;
+    margin: 28px auto 64px;
+    background: #ffffff;
+    border-radius: 16px;
+    box-shadow: 0 12px 40px rgba(15, 23, 42, 0.08);
+    padding: 36px 28px 48px;
+    transition: max-width .2s ease;
+  }
+  .shell.mobile {
+    max-width: 420px;
+    padding: 24px 18px 40px;
+  }
+  .toast {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    background: #0f172a; color: #fff; padding: 10px 18px; border-radius: 999px;
+    font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .2s ease;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <div class="toolbar-title">AwAUI 微信公众号首发稿预览（深度技术版 · 含 5 张 SVG）</div>
+    <div class="toolbar-actions">
+      <button class="btn btn-ghost" onclick="toggleWidth()">切换 手机 / 桌面 视图</button>
+      <button class="btn btn-emerald" onclick="exportAllPngs()">导出 5 张 2x 高清 PNG</button>
+      <button class="btn btn-primary" onclick="copyWechatHtml()">一键复制公众号富文本</button>
+    </div>
+  </div>
+
+  <div id="preview-shell" class="shell">
+    <section id="wechat-article" style="font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;font-size:15px;line-height:1.85;color:#1e293b;letter-spacing:0.25px;">
+<h1 style="font-size:22px;line-height:1.4;font-weight:700;color:#0f172a;margin:0 0 12px 0;">纯 C# 自绘 UI 新物种！AwAUI 首次亮相：7.12 MB 单文件覆盖 7 大平台，原生支持标准 CSS 与 Tailwind v4</h1>
+<p style="font-size:13px;color:#64748b;margin:0 0 22px 0;">原创 · AwAUI 团队 · 100% 纯 C# 跨平台自绘 UI 引擎</p>
+<p style="margin:0 0 14px 0;">如果你用 .NET 做过跨平台桌面或移动客户端，大概率踩过这些经典的坑：</p>
+<ul style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;">只是写一个 <strong style="color:#0f172a;font-weight:700;">Hello World</strong>，发布出来却动辄 <strong style="color:#0f172a;font-weight:700;">30 MB 起步</strong>——光 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">libSkiaSharp</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">libHarfBuzzSharp</code> 等 C++ 原生动态库就先吃掉了将近 <strong style="color:#0f172a;font-weight:700;">20 MB</strong>，还伴随跨平台 ABI、符号冲突与 NativeAOT 裁剪难题；</li><li style="margin-bottom:8px;">面对冗长的 XAML、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">&lt;Style&gt;</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">&lt;Setter&gt;</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">ControlTheme</code>，不但手写心累，连大语言模型（LLM）写出来的界面也经常因为命名空间和绑定语法报错；</li><li style="margin-bottom:8px;">想把一套代码同时交付给桌面端、移动端、浏览器（WASM），甚至原生登陆<strong style="color:#0f172a;font-weight:700;">鸿蒙（HarmonyOS）</strong>，不同平台间的 workload、渲染后端与原生互操作链路割裂严重。</li></ul>
+<p style="margin:0 0 14px 0;">在 <strong style="color:#0f172a;font-weight:700;">.NET 10 / 11</strong> 已经具备成熟 NativeAOT、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Vector128/256</code> 硬件 SIMD 内建、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Span&lt;T&gt;</code> 连续内存与增量源生成器的今天，我们问了自己一个问题：</p>
+<p style="margin:0 0 14px 0;"><strong style="color:#0f172a;font-weight:700;">能不能彻底抛弃 Skia、HarfBuzz、FreeType 与 XAML，用 100% 纯 C# 从零构建一套更轻、更快、覆盖全平台的现代自绘 UI 引擎？</strong></p>
+<p style="margin:0 0 14px 0;">今天，<strong style="color:#0f172a;font-weight:700;">AwAUI</strong> 正式和大家见面。</p>
+<blockquote style="margin:0 0 18px 0;padding:14px 16px;background:#eef2ff;border-left:4px solid #4f46e5;border-radius:0 10px 10px 0;color:#1e1b4b;font-size:14px;line-height:1.75;"><strong style="color:#0f172a;font-weight:700;">一句话定位 AwAUI</strong>：<br/>一个 <strong style="color:#0f172a;font-weight:700;">100% 纯 C# 实现</strong> 的跨平台自绘 UI 引擎 —— <strong style="color:#0f172a;font-weight:700;">声明式单文件组件（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">.awaui</code>） + 标准 CSS / Tailwind v4 + 纯 C# 光栅与 GPU 混合渲染器 + 纯 C# OpenType 文本栈 + 内建 F12 DevTools</strong>。</blockquote>
+<p style="margin:0 0 14px 0;">这不是一个只停留在概念 PPT 的玩具，而是一套经过严格架构分层、CI 架构规则守护与真机基准验证的完整工程体系。下面，我们从<strong style="color:#0f172a;font-weight:700;">全平台零依赖互操作、内核架构与帧管线、标准 CSS 与 Tailwind v4 引擎、纯 C# 渲染与 OpenType 文本栈性能、以及极致轻量化设计</strong>五个硬核维度，一次讲透 AwAUI。</p>
+<hr style="border:none;border-top:1px solid #e2e8f0;margin:26px 0;" />
+<h2 style="font-size:18px;font-weight:700;color:#0f172a;margin:32px 0 14px 0;padding-left:12px;border-left:4px solid #4f46e5;line-height:1.4;">01｜全平台矩阵与底层“零第三方依赖”互操作</h2>
+<p style="margin:0 0 14px 0;">跨平台框架最容易流于表面：桌面端靠第三方壳子、移动端体验将就、鸿蒙与 Web 缺席。AwAUI 从立项第一天起就确定了<strong style="color:#0f172a;font-weight:700;">「纯 C#」的硬边界</strong>：</p>
+<ul style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">允许</strong>：直接 P/Invoke 操作系统<strong style="color:#0f172a;font-weight:700;">原生自带</strong>的底层库（如 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">user32</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">d3d11</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Metal.framework</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">libwayland-client</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">libX11</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">libEGL</code> 等），以及 Web 侧极简 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">JSImport/JSExport</code> 胶水；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">禁止</strong>：随框架分发任何自己编译的第三方 C/C++ 原生动态库，禁止运行时依赖外部着色器编译工具链。</li></ul>
+<div class="svg-wrap" data-filename="01-platform-matrix.png" style="margin:22px 0;"><svg style="width:100%;height:auto;display:block;border-radius:12px;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 620" width="800" height="620" role="img" aria-label="AwAUI 全平台与渲染后端架构全景图">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#eef2ff"/>
+    </linearGradient>
+    <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#7c3aed"/>
+    </linearGradient>
+    <linearGradient id="harmonyGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ecfdf5"/>
+      <stop offset="100%" stop-color="#d1fae5"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-4%" y="-6%" width="108%" height="118%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <style>
+    .font { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+  </style>
+
+  <!-- Outer Canvas -->
+  <rect x="0" y="0" width="800" height="620" rx="18" fill="url(#bgGrad)"/>
+  <rect x="0.75" y="0.75" width="798.5" height="618.5" rx="17.5" fill="none" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="400" y="38" text-anchor="middle" class="font" font-size="22" font-weight="700" fill="#0f172a">AwAUI 全平台与渲染后端架构全景</text>
+  <text x="400" y="60" text-anchor="middle" class="font" font-size="13" fill="#64748b">一套 .awaui + 标准 CSS 代码 · 100% 纯 C# 核心引擎 · 覆盖 7 大终端平台 + Headless</text>
+
+  <!-- Layer 1: Unified App Layer -->
+  <g filter="url(#cardShadow)">
+    <rect x="32" y="78" width="736" height="64" rx="12" fill="url(#brandGrad)"/>
+  </g>
+  <text x="52" y="102" class="font" font-size="12" font-weight="600" fill="#c7d2fe" letter-spacing="1">应用与 UI 层（单一代码源）</text>
+  <rect x="52" y="110" width="196" height="24" rx="12" fill="#ffffff" fill-opacity="0.18"/>
+  <text x="150" y="126" text-anchor="middle" class="font" font-size="12.5" font-weight="600" fill="#ffffff">.awaui 声明式单文件组件</text>
+  <rect x="262" y="110" width="210" height="24" rx="12" fill="#ffffff" fill-opacity="0.18"/>
+  <text x="367" y="126" text-anchor="middle" class="font" font-size="12.5" font-weight="600" fill="#ffffff">标准 CSS &amp; Tailwind v4</text>
+  <rect x="486" y="110" width="262" height="24" rx="12" fill="#ffffff" fill-opacity="0.18"/>
+  <text x="617" y="126" text-anchor="middle" class="font" font-size="12.5" font-weight="600" fill="#ffffff">Fluent / Shadcn 双轨组件库 · MVVM</text>
+
+  <!-- Connector 1 -->
+  <path d="M400 144 L400 166 M394 160 L400 167 L406 160" stroke="#6366f1" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Layer 2: Pure C# Core Engine -->
+  <g filter="url(#cardShadow)">
+    <rect x="32" y="172" width="736" height="102" rx="12" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.5"/>
+  </g>
+  <text x="52" y="196" class="font" font-size="13" font-weight="700" fill="#312e81">AwAUI 纯 C# 核心引擎</text>
+  <rect x="200" y="182" width="176" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/>
+  <text x="288" y="196" text-anchor="middle" class="font" font-size="11" font-weight="600" fill="#047857">0 字节第三方原生库依赖</text>
+
+  <!-- 4 Core Boxes -->
+  <rect x="48" y="210" width="166" height="50" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="131" y="232" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#1e293b">CSS &amp; 布局引擎</text>
+  <text x="131" y="250" text-anchor="middle" class="font" font-size="11" fill="#64748b">333 属性 · Flex / Grid</text>
+
+  <rect x="226" y="210" width="166" height="50" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="309" y="232" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#1e293b">DisplayList 录制</text>
+  <text x="309" y="250" text-anchor="middle" class="font" font-size="11" fill="#64748b">增量脏区 · 三道解耦接缝</text>
+
+  <rect x="404" y="210" width="166" height="50" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="487" y="232" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#1e293b">纯 C# OpenType</text>
+  <text x="487" y="250" text-anchor="middle" class="font" font-size="11" fill="#64748b">全语种整形 · Bidi / Emoji</text>
+
+  <rect x="582" y="210" width="170" height="50" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="667" y="232" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#1e293b">内建 F12 DevTools</text>
+  <text x="667" y="250" text-anchor="middle" class="font" font-size="11" fill="#64748b">元素树 · CSS 溯源 · 远程</text>
+
+  <!-- Connector 2 -->
+  <path d="M400 276 L400 298 M394 292 L400 299 L406 292" stroke="#6366f1" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Layer 3: RHI & 6 Render Backends -->
+  <g filter="url(#cardShadow)">
+    <rect x="32" y="304" width="736" height="72" rx="12" fill="#ffffff" stroke="#bae6fd" stroke-width="1.5"/>
+  </g>
+  <text x="52" y="326" class="font" font-size="12.5" font-weight="700" fill="#0369a1">统一 RHI 图形抽象 &amp; 6 大自研渲染后端（SDF GPU 快速路径 + SIMD 软件兜底）</text>
+
+  <rect x="48" y="336" width="110" height="28" rx="6" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+  <text x="103" y="355" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#1d4ed8">Direct3D 11</text>
+
+  <rect x="166" y="336" width="110" height="28" rx="6" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+  <text x="221" y="355" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#1d4ed8">Metal</text>
+
+  <rect x="284" y="336" width="110" height="28" rx="6" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+  <text x="339" y="355" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#1d4ed8">Vulkan</text>
+
+  <rect x="402" y="336" width="110" height="28" rx="6" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+  <text x="457" y="355" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#1d4ed8">OpenGL ES 3</text>
+
+  <rect x="520" y="336" width="110" height="28" rx="6" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+  <text x="575" y="355" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#1d4ed8">WebGL 2</text>
+
+  <rect x="638" y="336" width="114" height="28" rx="6" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/>
+  <text x="695" y="355" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#047857">SIMD 软光栅</text>
+
+  <!-- Connector 3 -->
+  <path d="M400 378 L400 398 M394 392 L400 399 L406 392" stroke="#6366f1" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Layer 4: 7+1 Platform Grid -->
+  <!-- Row 1 (Desktop + Web) -->
+  <g filter="url(#cardShadow)">
+    <rect x="32" y="404" width="175" height="76" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <rect x="32" y="404" width="175" height="5" rx="2.5" fill="#2563eb"/>
+    <text x="46" y="431" class="font" font-size="15" font-weight="700" fill="#0f172a">Windows</text>
+    <text x="46" y="450" class="font" font-size="11.5" fill="#475569">Win32 · D3D11 / Vulkan</text>
+    <text x="46" y="467" class="font" font-size="11" fill="#64748b">零外部依赖 COM 互操作</text>
+
+    <rect x="219" y="404" width="175" height="76" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <rect x="219" y="404" width="175" height="5" rx="2.5" fill="#4f46e5"/>
+    <text x="233" y="431" class="font" font-size="15" font-weight="700" fill="#0f172a">macOS</text>
+    <text x="233" y="450" class="font" font-size="11.5" fill="#475569">AppKit · Metal 硬件加速</text>
+    <text x="233" y="467" class="font" font-size="11" fill="#64748b">裸 ObjC · 无 Workload AOT</text>
+
+    <rect x="406" y="404" width="175" height="76" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <rect x="406" y="404" width="175" height="5" rx="2.5" fill="#d97706"/>
+    <text x="420" y="431" class="font" font-size="15" font-weight="700" fill="#0f172a">Linux</text>
+    <text x="420" y="450" class="font" font-size="11.5" fill="#475569">Wayland &amp; X11 自动回退</text>
+    <text x="420" y="467" class="font" font-size="11" fill="#64748b">Vulkan / GLES3 / 软件渲染</text>
+
+    <rect x="593" y="404" width="175" height="76" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <rect x="593" y="404" width="175" height="5" rx="2.5" fill="#7c3aed"/>
+    <text x="607" y="431" class="font" font-size="15" font-weight="700" fill="#0f172a">WebAssembly</text>
+    <text x="607" y="450" class="font" font-size="11.5" fill="#475569">Browser · WebGL 2</text>
+    <text x="607" y="467" class="font" font-size="11" fill="#64748b">单线程运行 · 纯前端交付</text>
+  </g>
+
+  <!-- Row 2 (Mobile + HarmonyOS + Headless) -->
+  <g filter="url(#cardShadow)">
+    <rect x="32" y="492" width="175" height="76" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <rect x="32" y="492" width="175" height="5" rx="2.5" fill="#16a34a"/>
+    <text x="46" y="519" class="font" font-size="15" font-weight="700" fill="#0f172a">Android</text>
+    <text x="46" y="538" class="font" font-size="11.5" fill="#475569">SurfaceView · GLES3 / VK</text>
+    <text x="46" y="555" class="font" font-size="11" fill="#64748b">触摸手势 · IME · 无障碍</text>
+
+    <rect x="219" y="492" width="175" height="76" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <rect x="219" y="492" width="175" height="5" rx="2.5" fill="#0ea5e9"/>
+    <text x="233" y="519" class="font" font-size="15" font-weight="700" fill="#0f172a">iOS</text>
+    <text x="233" y="538" class="font" font-size="11.5" fill="#475569">UIView · CAMetalLayer</text>
+    <text x="233" y="555" class="font" font-size="11" fill="#64748b">原生 AOT 优先 · 惯性滚动</text>
+
+    <rect x="406" y="492" width="175" height="76" rx="10" fill="url(#harmonyGrad)" stroke="#34d399" stroke-width="1.5"/>
+    <rect x="406" y="492" width="175" height="5" rx="2.5" fill="#059669"/>
+    <text x="420" y="519" class="font" font-size="15" font-weight="700" fill="#064e3b">HarmonyOS 鸿蒙</text>
+    <text x="420" y="538" class="font" font-size="11.5" fill="#065f46">NativeAOT + NDK 直连</text>
+    <text x="420" y="555" class="font" font-size="11" fill="#047857">XComponent · Web/音视频</text>
+
+    <rect x="593" y="492" width="175" height="76" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2" stroke-dasharray="4 3"/>
+    <rect x="593" y="492" width="175" height="5" rx="2.5" fill="#64748b"/>
+    <text x="607" y="519" class="font" font-size="15" font-weight="700" fill="#334155">Headless 无头</text>
+    <text x="607" y="538" class="font" font-size="11.5" fill="#475569">无窗口离屏渲染平台</text>
+    <text x="607" y="555" class="font" font-size="11" fill="#64748b">CI 自动化测试 · 黄金图比对</text>
+  </g>
+
+  <!-- Bottom Optional Extension Strip -->
+  <rect x="32" y="582" width="736" height="26" rx="8" fill="#e2e8f0" fill-opacity="0.55"/>
+  <text x="400" y="599" text-anchor="middle" class="font" font-size="11.5" fill="#475569">按需引用可选扩展（NativeAOT 零残留裁剪）：WebView 全平台承载 · 原生音视频 Media · Charts 图表 · 零拷贝 3D GpuViewport</text>
+</svg>
+<div style="text-align:center;font-size:12px;color:#94a3b8;margin-top:8px;">▲ 图 1：AwAUI 全平台与渲染后端架构全景图</div></div>
+<p style="margin:0 0 14px 0;">基于这一原则，AwAUI 构建了覆盖 <strong style="color:#0f172a;font-weight:700;">7 大终端平台 + 1 个无头测试平台</strong> 的完整矩阵，且每个平台都做了深度的零冗余底层互操作：</p>
+<div style="overflow-x:auto;margin:0 0 20px 0;border:1px solid #e2e8f0;border-radius:10px;"><table style="width:100%;border-collapse:collapse;font-size:13px;line-height:1.55;"><thead><tr><th style="padding:8px 10px;text-align:left;background:#f1f5f9;color:#0f172a;font-weight:700;border-bottom:2px solid #cbd5e1;white-space:nowrap;">平台</th><th style="padding:8px 10px;text-align:left;background:#f1f5f9;color:#0f172a;font-weight:700;border-bottom:2px solid #cbd5e1;white-space:nowrap;">窗口与系统互操作</th><th style="padding:8px 10px;text-align:left;background:#f1f5f9;color:#0f172a;font-weight:700;border-bottom:2px solid #cbd5e1;white-space:nowrap;">渲染后端</th><th style="padding:8px 10px;text-align:left;background:#f1f5f9;color:#0f172a;font-weight:700;border-bottom:2px solid #cbd5e1;white-space:nowrap;">工程亮点</th></tr></thead><tbody><tr style="background:#ffffff;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">Windows</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Win32</code>（原生 Win32）</td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">Direct3D 11 / Vulkan / SIMD 软光栅</td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">纯 C# <strong style="color:#0f172a;font-weight:700;">COM 裸 vtable</strong> 直连系统 D3D11、WebView2 Runtime（<strong style="color:#0f172a;font-weight:700;">不打包 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">WebView2Loader.dll</code></strong>）与 Media Foundation（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">mfplay.dll</code>）</td></tr><tr style="background:#f8fafc;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">macOS</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.MacOS</code>（裸 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">objc_msgSend</code>）</td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">Metal / SIMD 软光栅</td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">直接用纯 C# 裸调 AppKit / Metal / WKWebView / AVFoundation，<strong style="color:#0f172a;font-weight:700;">无需安装 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">net-macos</code> workload</strong>，通用 TFM 直接打出 NativeAOT 单文件</td></tr><tr style="background:#ffffff;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">Linux</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Wayland</code> + <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.X11</code></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">Vulkan / OpenGL ES 3 / SIMD 软光栅</td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">内置 <strong style="color:#0f172a;font-weight:700;">Wayland 协议代码生成器</strong>直连 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">libwayland-client</code> + <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">wl_shm/EGL</code>，桌面运行时自动在 Wayland 与 X11 间回退；音视频运行时 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">dlopen</code> 系统 GStreamer 1.0</td></tr><tr style="background:#f8fafc;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">Android</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Android</code>（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">net10.0-android36.0</code>）</td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">OpenGL ES 3 / Vulkan / SIMD 软光栅</td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">基于 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">SurfaceView</code> / EGL，原生打通触摸手势竞技场、惯性滚动、软键盘 IME、拖放与无障碍语义树</td></tr><tr style="background:#ffffff;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">iOS</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.iOS</code>（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">net10.0-ios18.0</code>）</td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">Metal（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">CAMetalLayer</code>）/ SIMD 软光栅</td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">全链路零反射、AOT 优先，深度适配 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">UIView</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AVPlayerLayer</code> 与 iOS 文本输入法</td></tr><tr style="background:#f8fafc;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">HarmonyOS（鸿蒙）</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.HarmonyOS</code>（NativeAOT + NDK）</td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">OpenGL ES 3 / SIMD 软光栅</td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">面向纯血鸿蒙深度适配：ArkTS <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Stack { XComponent + Overlay }</code> 宿主与 <strong style="color:#0f172a;font-weight:700;">C# NativeAOT 直连 NDK</strong>（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">libohweb.so</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">libavplayer.so</code>）混合架构，纯音频零 NAPI 往返</td></tr><tr style="background:#ffffff;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">WebAssembly</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Browser</code>（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">net10.0-browser</code>）</td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">WebGL 2 / SIMD 软光栅</td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">全引擎原生支持<strong style="color:#0f172a;font-weight:700;">单线程完整运行</strong>（无阻塞同步点），缺字时通过 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">FontManager.MissingGlyphs</code> 按需拉取 Web 字体</td></tr><tr style="background:#f8fafc;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">Headless（无头）</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Headless</code></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">SIMD 软光栅 / 离屏目标</td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">无需窗口系统即可驱动完整帧管线与像素级黄金图比对，CI 自动化回归测试开箱即用</td></tr></tbody></table></div>
+<h3 style="font-size:16px;font-weight:700;color:#1e1b4b;margin:22px 0 10px 0;line-height:1.45;">按需裁剪的商业级扩展底座（WebView / 音视频 / 零拷贝 3D）</h3>
+<p style="margin:0 0 14px 0;">针对真实生产应用的高频刚需，AwAUI 没有把重功能硬塞进核心包，而是在平台层建立了统一的 <strong style="color:#0f172a;font-weight:700;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">NativeViewHost</code></strong> 承载底座，以<strong style="color:#0f172a;font-weight:700;">独立可选包</strong>的形式提供三大扩展（未引用时 NativeAOT 零残留）：</p>
+<ul style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;">**全平台 WebView（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.WebView.*</code>）**：覆盖 Win / macOS / Linux / Android / iOS / 鸿蒙，统一自定义协议拦截、JS 桥接与双工消息；</li><li style="margin-bottom:8px;">**全平台原生音视频（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Media.*</code>）**：提供 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">&lt;Video&gt;</code> / <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">&lt;Audio&gt;</code> 声明式组件与无界面 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AudioPlayer</code>，内置防 Airspace 遮挡的底部停靠自绘控制条；</li><li style="margin-bottom:8px;">**CSS 3D 透视 &amp; 零拷贝外部 GPU 互操作（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">&lt;GpuViewport&gt;</code> / <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.GpuInterop.*</code>）<strong style="color:#0f172a;font-weight:700;">：通过 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">DisplayList</code> 透视投影图层与跨 API 零拷贝外部表面契约——Windows 走 </strong>DXGI NT Handle + <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">IDXGIKeyedMutex</code><strong style="color:#0f172a;font-weight:700;">（同时零拷贝接入外部 D3D11 / D3D12 / Vulkan 引擎）、macOS/iOS 走 </strong><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">IOSurfaceRef</code><strong style="color:#0f172a;font-weight:700;">、Linux/Android/鸿蒙走 </strong><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">dmabuf</code> / <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AHardwareBuffer</code>**、Web 走同源 Canvas/WebGL 共享，轻松将现有 3D 引擎或游戏视口无缝嵌进 AwAUI 界面。</li></ul>
+<hr style="border:none;border-top:1px solid #e2e8f0;margin:26px 0;" />
+<h2 style="font-size:18px;font-weight:700;color:#0f172a;margin:32px 0 14px 0;padding-left:12px;border-left:4px solid #4f46e5;line-height:1.4;">02｜架构内核：三道解耦接缝、10 阶段帧管线与 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">.awaui</code> 编译器</h2>
+<p style="margin:0 0 14px 0;">把一套 UI 引擎写大很容易，难的是<strong style="color:#0f172a;font-weight:700;">让它既解耦可替换，又在热路径上保持零冗余开销</strong>。AwAUI 在核心架构中设置了<strong style="color:#0f172a;font-weight:700;">三道由 CI 架构测试强制守护的硬接缝</strong>：</p>
+<div class="svg-wrap" data-filename="05-frame-and-render-pipeline.png" style="margin:22px 0;"><svg style="width:100%;height:auto;display:block;border-radius:12px;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 610" width="800" height="610" role="img" aria-label="AwAUI 三道解耦接缝、帧管线与 CPU/GPU 混合渲染架构图">
+  <defs>
+    <linearGradient id="bg5" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#eef2ff"/>
+    </linearGradient>
+    <linearGradient id="pipeGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#7c3aed"/>
+    </linearGradient>
+    <linearGradient id="seamGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <filter id="sh5" x="-4%" y="-6%" width="108%" height="118%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <style>
+    .font { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+  </style>
+
+  <rect x="0" y="0" width="800" height="610" rx="18" fill="url(#bg5)"/>
+  <rect x="0.75" y="0.75" width="798.5" height="608.5" rx="17.5" fill="none" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="400" y="38" text-anchor="middle" class="font" font-size="22" font-weight="700" fill="#0f172a">帧管线、三道解耦接缝与混合渲染架构</text>
+  <text x="400" y="60" text-anchor="middle" class="font" font-size="13" fill="#64748b">增量脏区驱动 · UI 层永不接触渲染后端 · CPU 解析式 SIMD 光栅与 GPU SDF 超级着色器协同</text>
+
+  <!-- Part 1: 10-stage Frame Pipeline -->
+  <g filter="url(#sh5)">
+    <rect x="28" y="78" width="744" height="148" rx="12" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.5"/>
+  </g>
+  <text x="46" y="102" class="font" font-size="13.5" font-weight="700" fill="#1e1b4b">一、10 阶段增量帧管线（空闲零功耗 · 每条 CSS 属性声明最小失效阶段）</text>
+
+  <!-- Row 1: UI Thread stages 1-7 -->
+  <rect x="46" y="114" width="84" height="44" rx="7" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="88" y="133" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#312e81">① Input</text>
+  <text x="88" y="149" text-anchor="middle" class="font" font-size="10" fill="#6366f1">命中 / 路由</text>
+
+  <text x="139" y="140" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#94a3b8">→</text>
+
+  <rect x="148" y="114" width="84" height="44" rx="7" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="190" y="133" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#312e81">② Animate</text>
+  <text x="190" y="149" text-anchor="middle" class="font" font-size="10" fill="#6366f1">时钟 / 动画</text>
+
+  <text x="241" y="140" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#94a3b8">→</text>
+
+  <rect x="250" y="114" width="84" height="44" rx="7" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="292" y="133" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#312e81">③ Build</text>
+  <text x="292" y="149" text-anchor="middle" class="font" font-size="10" fill="#6366f1">协调 / Memo</text>
+
+  <text x="343" y="140" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#94a3b8">→</text>
+
+  <rect x="352" y="114" width="84" height="44" rx="7" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="394" y="133" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#312e81">④ Style</text>
+  <text x="394" y="149" text-anchor="middle" class="font" font-size="10" fill="#6366f1">级联 / 缓存</text>
+
+  <text x="445" y="140" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#94a3b8">→</text>
+
+  <rect x="454" y="114" width="84" height="44" rx="7" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="496" y="133" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#312e81">⑤ Layout</text>
+  <text x="496" y="149" text-anchor="middle" class="font" font-size="10" fill="#6366f1">Flex / Grid</text>
+
+  <text x="547" y="140" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#94a3b8">→</text>
+
+  <rect x="556" y="114" width="84" height="44" rx="7" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="598" y="133" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#312e81">⑥ Paint</text>
+  <text x="598" y="149" text-anchor="middle" class="font" font-size="10" fill="#6366f1">增量录制</text>
+
+  <text x="649" y="140" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#94a3b8">→</text>
+
+  <rect x="658" y="114" width="96" height="44" rx="7" fill="url(#pipeGrad)"/>
+  <text x="706" y="133" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#ffffff">⑦ Commit</text>
+  <text x="706" y="149" text-anchor="middle" class="font" font-size="10" fill="#e0e7ff">SceneFrame</text>
+
+  <!-- Row 2: Thread boundary + Render stages 8-10 -->
+  <rect x="46" y="172" width="232" height="38" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="4 3"/>
+  <text x="162" y="189" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#334155">不可变快照交接（单/双线程兼容）</text>
+  <text x="162" y="203" text-anchor="middle" class="font" font-size="10" fill="#64748b">WASM 单线程直通 · 桌面/移动可独立渲染线程</text>
+
+  <text x="292" y="196" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#6366f1">→</text>
+
+  <rect x="306" y="172" width="136" height="38" rx="8" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="374" y="189" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#065f46">⑧ Composite</text>
+  <text x="374" y="203" text-anchor="middle" class="font" font-size="10" fill="#047857">层树 / 合成器动画</text>
+
+  <text x="456" y="196" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#6366f1">→</text>
+
+  <rect x="470" y="172" width="136" height="38" rx="8" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="538" y="189" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#065f46">⑨ Raster</text>
+  <text x="538" y="203" text-anchor="middle" class="font" font-size="10" fill="#047857">GPU 合批 / SIMD 光栅</text>
+
+  <text x="620" y="196" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#6366f1">→</text>
+
+  <rect x="634" y="172" width="120" height="38" rx="8" fill="#059669"/>
+  <text x="694" y="189" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#ffffff">⑩ Present</text>
+  <text x="694" y="203" text-anchor="middle" class="font" font-size="10" fill="#d1fae5">交换链呈现 / 丢帧上报</text>
+
+  <!-- Part 2: Three Decoupling Seams -->
+  <g filter="url(#sh5)">
+    <rect x="28" y="242" width="744" height="106" rx="12" fill="#ffffff" stroke="#bae6fd" stroke-width="1.5"/>
+  </g>
+  <text x="46" y="266" class="font" font-size="13.5" font-weight="700" fill="#0c4a6e">二、三道架构解耦接缝（CI 架构测试强制守护，每层可独立替换）</text>
+
+  <rect x="46" y="278" width="218" height="56" rx="8" fill="#f0f9ff" stroke="#7dd3fc"/>
+  <text x="155" y="297" text-anchor="middle" class="font" font-size="12.5" font-weight="700" fill="#0369a1">接缝 ① · DrawingContext</text>
+  <text x="155" y="313" text-anchor="middle" class="font" font-size="10.5" fill="#334155">UI 层与文本排版只录逻辑命令</text>
+  <text x="155" y="327" text-anchor="middle" class="font" font-size="10" fill="#64748b">AwAUI.UI 严禁引用 AwAUI.Render</text>
+
+  <text x="278" y="310" text-anchor="middle" class="font" font-size="15" font-weight="700" fill="#0284c7">→</text>
+
+  <rect x="291" y="278" width="218" height="56" rx="8" fill="#eef2ff" stroke="#818cf8"/>
+  <text x="400" y="297" text-anchor="middle" class="font" font-size="12.5" font-weight="700" fill="#4338ca">接缝 ② · 二进制 DisplayList</text>
+  <text x="400" y="313" text-anchor="middle" class="font" font-size="10.5" fill="#334155">纯色内联零分配 · 跨 DPI 重放</text>
+  <text x="400" y="327" text-anchor="middle" class="font" font-size="10" fill="#64748b">圆角 / 阴影 / 字形独立成码</text>
+
+  <text x="523" y="310" text-anchor="middle" class="font" font-size="15" font-weight="700" fill="#4f46e5">→</text>
+
+  <rect x="536" y="278" width="218" height="56" rx="8" fill="#ecfdf5" stroke="#6ee7b7"/>
+  <text x="645" y="297" text-anchor="middle" class="font" font-size="12.5" font-weight="700" fill="#047857">接缝 ③ · 极简 RHI 设备</text>
+  <text x="645" y="313" text-anchor="middle" class="font" font-size="10.5" fill="#334155">固定管线枚举 + 每帧上传环</text>
+  <text x="645" y="327" text-anchor="middle" class="font" font-size="10" fill="#64748b">只用 NativeSurface，不依赖平台包</text>
+
+  <!-- Part 3: Hybrid Rendering (CPU SIMD + GPU SDF) -->
+  <g filter="url(#sh5)">
+    <!-- Left Box: Pure C# CPU Rasterizer -->
+    <rect x="28" y="364" width="362" height="208" rx="12" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.5"/>
+    <rect x="28" y="364" width="362" height="34" rx="12" fill="#eef2ff"/>
+    <text x="46" y="386" class="font" font-size="13.5" font-weight="700" fill="#312e81">纯 C# CPU 光栅器（一码三用）</text>
+
+    <text x="46" y="418" class="font" font-size="12" font-weight="700" fill="#1e293b">• 解析式有符号面积抗锯齿</text>
+    <text x="58" y="435" class="font" font-size="11" fill="#475569">无需超采样，同时服务软件后端 / GPU 路径掩码 / 字形</text>
+
+    <text x="46" y="458" class="font" font-size="12" font-weight="700" fill="#1e293b">• 三档 SIMD + 多核条带并行</text>
+    <text x="58" y="475" class="font" font-size="11" fill="#475569">Vector128/256 命中 SSE/AVX/NEON/WASM SIMD</text>
+    <text x="58" y="491" class="font" font-size="11" fill="#475569">与裁剪无关坐标系：局部重绘 &amp; 4 线程并行 0 容差一致</text>
+
+    <text x="46" y="514" class="font" font-size="12" font-weight="700" fill="#1e293b">• 渐变 LUT + 行缓存 + 防 DoS 上限</text>
+    <text x="58" y="531" class="font" font-size="11" fill="#475569">256 项查找表 + 16 MiB 渐变行 LRU 缓存（提速 10.7×）</text>
+    <text x="58" y="547" class="font" font-size="11" fill="#475569">MaxWorkPerFrame / NaN 安全键 + 随机种子防碰撞</text>
+
+    <!-- Right Box: GPU Hybrid Pipeline -->
+    <rect x="410" y="364" width="362" height="208" rx="12" fill="#ffffff" stroke="#a7f3d0" stroke-width="1.5"/>
+    <rect x="410" y="364" width="362" height="34" rx="12" fill="#ecfdf5"/>
+    <text x="428" y="386" class="font" font-size="13.5" font-weight="700" fill="#065f46">GPU 混合渲染管线（仅需 GLES 3 / WebGL 2）</text>
+
+    <text x="428" y="418" class="font" font-size="12" font-weight="700" fill="#1e293b">• 单一 Quad 超级着色器（零顶点缓冲）</text>
+    <text x="440" y="435" class="font" font-size="11" fill="#475569">vertex_id 生成四边形，95%+ UI 图元直接 SDF 解析绘制</text>
+
+    <text x="428" y="458" class="font" font-size="12" font-weight="700" fill="#1e293b">• 解析盒阴影与极少 Draw Call 合批</text>
+    <text x="440" y="475" class="font" font-size="11" fill="#475569">盒阴影直边 erf 精确积分 + 角带 12 段积分，免离屏模糊</text>
+    <text x="440" y="491" class="font" font-size="11" fill="#475569">掩码/字形/渐变/形状跨实例合批，静态帧仅 1~3 次 draw</text>
+
+    <text x="428" y="514" class="font" font-size="12" font-weight="700" fill="#1e293b">• Skyline 图集 + 零拷贝 3D 互操作</text>
+    <text x="440" y="531" class="font" font-size="11" fill="#475569">2048×2048 A8 掩码/字形图集页 + 按需 LRU 淘汰</text>
+    <text x="440" y="547" class="font" font-size="11" fill="#475569">DXGI NT Handle / IOSurface / dmabuf 零拷贝接入外部 3D</text>
+  </g>
+
+  <!-- Footer -->
+  <text x="400" y="594" text-anchor="middle" class="font" font-size="11" fill="#64748b">设计原则：排版归框架，光栅归后端；换任意渲染后端或目标平台，布局结果与视觉行为保持严格一致</text>
+</svg>
+<div style="text-align:center;font-size:12px;color:#94a3b8;margin-top:8px;">▲ 图 2：AwAUI 三道解耦接缝、帧管线与 CPU/GPU 混合渲染架构图</div></div>
+<h3 style="font-size:16px;font-weight:700;color:#1e1b4b;margin:22px 0 10px 0;line-height:1.45;">1. 三道解耦接缝（UI 层永不接触渲染后端）</h3>
+<ol style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">接缝 ① 录制抽象（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Graphics</code>）</strong>：<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.UI</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Css</code> 及以上程序集<strong style="color:#0f172a;font-weight:700;">严禁引用 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Render</code></strong>（CI 架构测试直接拦截），UI 层和排版引擎只向 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">DrawingContext</code> 录制与后端无关的逻辑命令；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">接缝 ② 二进制 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">DisplayList</code></strong>：这是 UI 与渲染后端之间唯一的序列化契约。它采用紧凑的二进制流格式（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Header · CommandStream · DataBlob · ResourceTable</code>），<strong style="color:#0f172a;font-weight:700;">高频 UI 图元</strong>（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">FillRoundRect</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">DrawBorder</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">DrawBoxShadow</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">DrawGlyphRun</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">DrawImage</code>）<strong style="color:#0f172a;font-weight:700;">全部独立成码</strong>，后端无需从通用矢量路径里“猜测”这是不是一个圆角矩形即可直接走 GPU SDF 快路径；最常见的纯色画刷直接内联在命令载荷中，零资源表开销；且 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">DisplayList</code> 不编码 DPI 缩放比例，同一份列表可在不同缩放比下无损重放；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">接缝 ③ 极简 RHI（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Render.Rhi</code>）</strong>：刻意做小的 2D 专用图形设备抽象——甚至<strong style="color:#0f172a;font-weight:700;">不暴露通用 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">CreatePipeline</code> 和 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">CreateBuffer</code></strong>，管线直接用强类型枚举 + 混合状态表达，实例数据布局作为契约固化，每帧数据统一写入上传环（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Upload(ReadOnlySpan&lt;byte&gt;)</code>），与平台层仅通过不透明的 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">NativeSurface</code> 衔接。</li></ol>
+<h3 style="font-size:16px;font-weight:700;color:#1e1b4b;margin:22px 0 10px 0;line-height:1.45;">2. 10 阶段增量帧管线 &amp; 空闲零功耗</h3>
+<p style="margin:0 0 14px 0;">每一帧由平台 vsync / <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">CADisplayLink</code> / <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Choreographer</code> / <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">requestAnimationFrame</code> 驱动，顺序流过 10 个阶段：</p>
+<pre style="margin:0 0 18px 0;padding:14px 16px;background:#0f172a;color:#e2e8f0;border-radius:10px;font-size:12.5px;line-height:1.65;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">UI 线程：  ① Input → ② Animate → ③ Build → ④ Style → ⑤ Layout → ⑥ Paint → ⑦ Commit(不可变 SceneFrame)
+────────────────────────────────────────── 线程交接边界（WASM 单线程直通） ──────────────────────────────────────────
+渲染线程： ⑧ Composite（合成器动画/剔除）→ ⑨ Raster（GPU 合批 / SIMD 光栅）→ ⑩ Present（交换链呈现）</pre>
+<p style="margin:0 0 14px 0;">每个 CSS 属性都在元数据中显式标注了自己的影响域（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">structure / layout / paint / composite / none</code>）：改一个 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">background-color</code> 不会触发 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Layout</code>，只滚动列表的帧不会触发布局重算；画面静止且无活动动画时，引擎<strong style="color:#0f172a;font-weight:700;">完全不请求下一帧，做到空闲 0.00 ms 零功耗</strong>。</p>
+<h3 style="font-size:16px;font-weight:700;color:#1e1b4b;margin:22px 0 10px 0;line-height:1.45;">3. <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">.awaui</code> 单文件组件：独立编译器 + 增量 Roslyn 源生成器</h3>
+<p style="margin:0 0 14px 0;">AwAUI 默认采用类 Razor 风格的 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">.awaui</code> 单文件组件（标记 + <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">@code</code> C# 逻辑 + <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">&lt;style scoped&gt;</code> 作用域 CSS），同时也支持 100% 纯 C# 对象初始化器 API，二者产出完全一致的 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Component</code> 类型，可自由混用：</p>
+<ul style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">构建期彻底编译为强类型 C#</strong>：独立的 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Markup.Compiler</code> 搭配增量 Roslyn 源生成器（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Markup.Generator</code>），在编译期直接生成 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">partial class</code>、作用域 CSS 选择器改写（类似 CSS Modules，支持 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">::deep</code> 穿透）以及组件级的 <strong style="color:#0f172a;font-weight:700;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">PropsEqual</code> 记忆化比对代码</strong>；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">声明式写法，保留树实现</strong>：组件基于 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">State&lt;T&gt;</code> / <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Computed&lt;T&gt;</code>（也提供 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Mvvm</code> 兼容常规 MVVM）产出轻量描述，由协调器（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Reconciler</code>，支持 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">@key</code> 稳定复原与查找字典按深度池化复用）增量同步到持久元素树上——调试、过渡动画、焦点管理与无障碍语义全部稳固建立在保留元素树之上；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">编译期诊断守护</strong>：未知 CSS 属性、非法值、未定义类名均带精准行列号在构建期报错，对人类和 AI 自我纠错都极为友好。</li></ul>
+<hr style="border:none;border-top:1px solid #e2e8f0;margin:26px 0;" />
+<h2 style="font-size:18px;font-weight:700;color:#0f172a;margin:32px 0 14px 0;padding-left:12px;border-left:4px solid #4f46e5;line-height:1.4;">03｜真·标准 CSS 兼容内核 + 纯 C# Tailwind v4 编译器</h2>
+<p style="margin:0 0 14px 0;">为什么 AwAUI 宁愿从头写一套纯 C# CSS 引擎，也不做 XAML 或“类 CSS 魔改语法”？</p>
+<p style="margin:0 0 14px 0;">因为 <strong style="color:#0f172a;font-weight:700;">W3C 标准 CSS 是全行业开发者和所有大模型最精通的布局与样式语言</strong>。沿用 CSS 样式、ARIA 无障碍语义和 Pointer Events 输入模型，意味着零额外心智负担，以及极高的 AI 代码一次生成通过率。</p>
+<div class="svg-wrap" data-filename="02-css-architecture.png" style="margin:22px 0;"><svg style="width:100%;height:auto;display:block;border-radius:12px;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 548" width="800" height="548" role="img" aria-label="AwAUI 标准 CSS 引擎与现代双轨组件生态图">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f5f3ff"/>
+    </linearGradient>
+    <linearGradient id="accent2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#7c3aed"/>
+    </linearGradient>
+    <filter id="sh2" x="-4%" y="-6%" width="108%" height="118%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <style>
+    .font { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+  </style>
+
+  <rect x="0" y="0" width="800" height="548" rx="18" fill="url(#bg2)"/>
+  <rect x="0.75" y="0.75" width="798.5" height="546.5" rx="17.5" fill="none" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="400" y="38" text-anchor="middle" class="font" font-size="22" font-weight="700" fill="#0f172a">标准 CSS 引擎与现代双轨 UI 生态</text>
+  <text x="400" y="60" text-anchor="middle" class="font" font-size="13" fill="#64748b">告别 XAML 繁琐样式样板 · 沿用 Web 与 AI 通用语 · 纯 C# 落地标准 CSS &amp; Tailwind v4</text>
+
+  <!-- Top Comparison: XAML vs AwAUI CSS -->
+  <g filter="url(#sh2)">
+    <rect x="32" y="78" width="346" height="84" rx="11" fill="#ffffff" stroke="#fecaca" stroke-width="1.5"/>
+    <rect x="46" y="90" width="96" height="20" rx="10" fill="#fef2f2"/>
+    <text x="94" y="104" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#dc2626">传统 XAML 体系</text>
+    <text x="46" y="128" class="mono" font-size="11.5" fill="#64748b">&lt;Style Selector="Button.danger:pointerover"&gt;</text>
+    <text x="46" y="147" class="font" font-size="11.5" fill="#64748b">Setter / ControlTheme 冗长 · 与前端割裂 · AI 易出错</text>
+
+    <rect x="422" y="78" width="346" height="84" rx="11" fill="#ffffff" stroke="#818cf8" stroke-width="1.8"/>
+    <rect x="436" y="90" width="112" height="20" rx="10" fill="#eef2ff"/>
+    <text x="492" y="104" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#4f46e5">AwAUI 标准 CSS</text>
+    <text x="436" y="128" class="mono" font-size="11.5" fill="#312e81">.danger:hover { background: #b91c1c; }</text>
+    <text x="436" y="147" class="font" font-size="11.5" fill="#4338ca">作用域 &lt;style scoped&gt; · Tailwind v4 · 编译期诊断</text>
+  </g>
+
+  <!-- VS Badge -->
+  <circle cx="400" cy="120" r="17" fill="url(#accent2)"/>
+  <text x="400" y="125" text-anchor="middle" class="font" font-size="11" font-weight="800" fill="#ffffff">VS</text>
+
+  <!-- Middle Core Engine -->
+  <g filter="url(#sh2)">
+    <rect x="32" y="180" width="736" height="174" rx="12" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.5"/>
+  </g>
+  <text x="52" y="205" class="font" font-size="14" font-weight="700" fill="#1e1b4b">纯 C# 样式与布局内核（强类型 ComputedStyle，布局绘制零字符串）</text>
+
+  <!-- Card 1: CSS Engine -->
+  <rect x="48" y="220" width="224" height="118" rx="9" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="48" y="220" width="224" height="28" rx="9" fill="#eef2ff"/>
+  <text x="62" y="239" class="font" font-size="12.5" font-weight="700" fill="#4338ca">333 个标准 CSS 属性</text>
+  <text x="62" y="266" class="font" font-size="11.5" fill="#334155">• 237 长属性 + 96 简写（12 组）</text>
+  <text x="62" y="285" class="font" font-size="11.5" fill="#334155">• CSS Cascade 5 / @layer / !important</text>
+  <text x="62" y="304" class="font" font-size="11.5" fill="#334155">• var() / @media / @keyframes / &amp;</text>
+  <text x="62" y="323" class="font" font-size="11.5" fill="#334155">• oklch / color-mix() / clamp()</text>
+
+  <!-- Card 2: Layout Engine -->
+  <rect x="288" y="220" width="224" height="118" rx="9" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="288" y="220" width="224" height="28" rx="9" fill="#ecfeff"/>
+  <text x="302" y="239" class="font" font-size="12.5" font-weight="700" fill="#0e7490">现代 CSS 布局引擎</text>
+  <text x="302" y="266" class="font" font-size="11.5" fill="#334155">• Flexbox 弹性盒子完整实现</text>
+  <text x="302" y="285" class="font" font-size="11.5" fill="#334155">• CSS Grid（fr / minmax / gap）</text>
+  <text x="302" y="304" class="font" font-size="11.5" fill="#334155">• Block / Inline / Table 排版</text>
+  <text x="302" y="323" class="font" font-size="11.5" fill="#334155">• absolute / fixed / sticky 定位</text>
+
+  <!-- Card 3: Tailwind v4 -->
+  <rect x="528" y="220" width="224" height="118" rx="9" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="528" y="220" width="224" height="28" rx="9" fill="#ecfdf5"/>
+  <text x="542" y="239" class="font" font-size="12.5" font-weight="700" fill="#047857">纯 C# Tailwind v4 编译器</text>
+  <text x="542" y="266" class="font" font-size="11.5" fill="#334155">• 对齐 Tailwind v4.3.5 输出语义</text>
+  <text x="542" y="285" class="font" font-size="11.5" fill="#334155">• @theme / @utility / @apply</text>
+  <text x="542" y="304" class="font" font-size="11.5" fill="#334155">• 构建期预编译 + 运行时补全</text>
+  <text x="542" y="323" class="font" font-size="11.5" fill="#334155">• 内建 Cn 冲突消解与 Cva 变体</text>
+
+  <!-- Connector -->
+  <path d="M400 356 L400 374 M394 368 L400 375 L406 368" stroke="#6366f1" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Shared Primitives Bar -->
+  <rect x="32" y="378" width="736" height="36" rx="9" fill="#312e81"/>
+  <text x="400" y="401" text-anchor="middle" class="font" font-size="12.5" font-weight="600" fill="#ffffff">共享无样式行为原语（AwAUI.Controls.Primitives）：焦点管理 · Popper 浮层定位 · 虚拟化 · ARIA 语义</text>
+
+  <!-- Dual Stack Cards -->
+  <g filter="url(#sh2)">
+    <!-- Stack A -->
+    <rect x="32" y="428" width="356" height="96" rx="11" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.5"/>
+    <rect x="46" y="440" width="110" height="20" rx="10" fill="#dbeafe"/>
+    <text x="101" y="454" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#1d4ed8">Stack A · 经典桌面</text>
+    <text x="166" y="455" class="font" font-size="13.5" font-weight="700" fill="#0f172a">Fluent 标准控件栈</text>
+    <text x="46" y="481" class="font" font-size="12" fill="#475569">AwAUI.Controls + AwAUI.Themes.Fluent + DataGrid</text>
+    <text x="46" y="502" class="font" font-size="11.5" fill="#64748b">保留 Content / ItemsSource / ICommand 习惯，平滑迁移</text>
+
+    <!-- Stack B -->
+    <rect x="412" y="428" width="356" height="96" rx="11" fill="#ffffff" stroke="#a78bfa" stroke-width="1.8"/>
+    <rect x="426" y="440" width="126" height="20" rx="10" fill="#ede9fe"/>
+    <text x="489" y="454" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#6d28d9">Stack B · 官方推荐</text>
+    <text x="562" y="455" class="font" font-size="13.5" font-weight="700" fill="#0f172a">Shadcn + Tailwind 栈</text>
+    <text x="426" y="481" class="font" font-size="12" fill="#475569">AwAUI.Shadcn（New York v4）+ AwAUI.Tailwind</text>
+    <text x="426" y="502" class="font" font-size="11.5" fill="#64748b">Dialog / Command / Calendar / Sonner · 支持 awaui add</text>
+  </g>
+</svg>
+<div style="text-align:center;font-size:12px;color:#94a3b8;margin-top:8px;">▲ 图 3：AwAUI 标准 CSS 引擎与现代双轨组件生态图</div></div>
+<h3 style="font-size:16px;font-weight:700;color:#1e1b4b;margin:22px 0 10px 0;line-height:1.45;">不是“玩具子集”，而是工程化的纯 C# CSS 引擎（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Css</code> + <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Layout</code>）</h3>
+<ul style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">333 个标准 CSS 属性，唯一事实来源代码生成</strong>：所有属性集中定义在 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Properties.json</code>（<strong style="color:#0f172a;font-weight:700;">12 大属性组、71 个枚举、237 个长属性 + 96 个简写属性</strong>），构建期自动生成强类型解析器与计算值结构。<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">ComputedStyle</code> 内部按属性组做<strong style="color:#0f172a;font-weight:700;">写时复制（Copy-on-Write）共享</strong>，布局与绘制阶段全程操作强类型结构体，<strong style="color:#0f172a;font-weight:700;">彻底零字符串访问</strong>。</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">完整 CSS Cascade 5 级联语义</strong>：严格实现 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">UA 普通 &lt; 作者普通 &lt; 内联 &lt; [动画槽] &lt; 作者 !important &lt; 内联 !important &lt; UA !important &lt; [过渡槽] &lt; DevTools 覆盖</code> 的完整优先级链；跨样式表支持匿名/嵌套 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">@layer</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">revert / revert-layer</code>、带循环依赖检测的 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">var(--token, fallback)</code> 与 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">env()</code>，以及 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">:not() / :is() / :where()</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">&amp;</code> CSS 嵌套和 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">::before / ::after / ::marker / ::part()</code> 伪元素。</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">现代颜色空间与数学函数</strong>：除 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">calc / min / max / clamp</code> 外，已原生支持 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">round / mod / rem / abs / sign</code>、三角与反三角函数、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">pow / sqrt / log / exp</code>，以及 <strong style="color:#0f172a;font-weight:700;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">oklch / oklab / lab / lch / hwb / color() / color-mix() / light-dark()</code></strong> 等现代色彩函数与 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">image-set()</code> 多倍图选择。</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">四重级联性能优化</strong>：</li><li style="margin-bottom:6px;margin-left:18px;list-style-type:circle;">1. <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">SelectorIndex</code> 按最右侧选择器的 class / id / tag 分桶索引，避免全表扫描；</li><li style="margin-bottom:6px;margin-left:18px;list-style-type:circle;">2. 祖先布隆过滤器（Bloom Filter）快速剪枝后代选择器；</li><li style="margin-bottom:6px;margin-left:18px;list-style-type:circle;">3. <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">MatchedCache</code> 让命中相同规则且父样式一致的元素直接共享同一份 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">ComputedStyle</code>；</li><li style="margin-bottom:6px;margin-left:18px;list-style-type:circle;">4. <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">InputGeneration</code> 全局输入代际号——只要样式表集合与 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">@media</code> 环境未变，全量失效重绘时直接跳过全树级联（Style 耗时降至 <strong style="color:#0f172a;font-weight:700;">0.00 ms</strong>）。</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">独立布局引擎（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Layout</code>）</strong>：只依赖 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Foundation</code>，原生支持 <strong style="color:#0f172a;font-weight:700;">Flexbox</strong>、<strong style="color:#0f172a;font-weight:700;">CSS Grid</strong>（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">fr</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">auto</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">minmax()</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">repeat()</code>、显式/隐式轨道，且内置线号 ±10000 与轨道上限防恶意输入爆炸）、<strong style="color:#0f172a;font-weight:700;">Block / Inline / Table</strong> 与 <strong style="color:#0f172a;font-weight:700;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">absolute / fixed / sticky</code></strong> 定位；同时在控件层提供 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">StackPanel</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Grid</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">DockPanel</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Canvas</code> 轻量包装，照顾老桌面开发者习惯。</li></ul>
+<h3 style="font-size:16px;font-weight:700;color:#1e1b4b;margin:22px 0 10px 0;line-height:1.45;">纯 C# 内置 Tailwind v4 编译器 + 双轨组件生态</h3>
+<p style="margin:0 0 14px 0;">更进一步，AwAUI 直接用纯 C# 逐函数移植了 <strong style="color:#0f172a;font-weight:700;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Tailwind</code></strong>（对标 <strong style="color:#0f172a;font-weight:700;">Tailwind v4.3.5</strong> 输出逐字节一致，且不依赖任何 AwAUI 运行时程序集）：</p>
+<ul style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;">原生支持 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">@theme</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">@utility</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">@custom-variant</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">@apply</code> 与任意值语法；</li><li style="margin-bottom:8px;">构建期静态扫描 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">.awaui</code> / <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">.cs</code> 预编译样式表，Debug 模式可选开启运行时按规则实时补全（官方 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">ShadcnGallery</code> 已内置 Tailwind v4 运行时 Playground）；</li><li style="margin-bottom:8px;">内建 <strong style="color:#0f172a;font-weight:700;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Cn</code></strong>（含 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">tailwind-merge</code> 类名冲突消解）与 <strong style="color:#0f172a;font-weight:700;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Cva</code></strong>（组件变体工厂）。</li></ul>
+<p style="margin:0 0 14px 0;">在此之上，AwAUI 坚持 <strong style="color:#0f172a;font-weight:700;">「行为原语只写一次」</strong> 的三层架构：底层无样式原语 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Controls.Primitives</code>（定位算法 Popper 以 <strong style="color:#0f172a;font-weight:700;">Floating UI 1.7</strong> 为语义基准并做差分测试，内置关闭层栈、焦点作用域、虚拟化与 ARIA 语义），向上衍生出两套干净解耦的成品 UI 栈：</p>
+<ul style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">Stack A · 经典桌面栈</strong>：<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Controls</code> + <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Themes.Fluent</code>（明/暗/高对比 + 强调色令牌）+ <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">DataGrid</code>，沿用 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Content / ItemsSource / SelectedItem / ICommand</code> 习惯，Avalonia / WPF 团队可平滑迁移；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">Stack B · 现代 Web 栈（官方推荐）</strong>：<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Shadcn</code>（New York v4，现已覆盖 Dialog、Sheet、Drawer、Command、Combobox、Calendar、Carousel、DataTable、Sonner 等 100+ 源码文件）+ <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Tailwind</code>，<strong style="color:#0f172a;font-weight:700;">NuGet 包引用与 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">awaui add</code> 源码复制并存</strong>。</li></ul>
+<p style="margin:0 0 14px 0;">感受一下 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">.awaui</code> 单文件组件与 Shadcn + Tailwind v4 的开发手感：</p>
+<pre style="margin:0 0 18px 0;padding:14px 16px;background:#0f172a;color:#e2e8f0;border-radius:10px;font-size:12.5px;line-height:1.65;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">@* 1. 声明式 .awaui + 作用域 CSS（编译期强类型校验） *@
+&lt;div class=&quot;card&quot;&gt;
+    &lt;text class=&quot;title&quot;&gt;当前计数：@_count.Value&lt;/text&gt;
+    &lt;Button IsAccent=&quot;true&quot; @onclick=&quot;() =&gt; _count.Value++&quot;&gt;点我 +1&lt;/Button&gt;
+&lt;/div&gt;
+
+@code {
+    readonly State&lt;int&gt; _count = new(0);
+}
+
+&lt;style scoped&gt;
+    .card { display: flex; flex-direction: column; gap: 12px; padding: 20px; border-radius: 12px; }
+    .title { font-size: 20px; font-weight: 600; }
+&lt;/style&gt;</pre>
+<pre style="margin:0 0 18px 0;padding:14px 16px;background:#0f172a;color:#e2e8f0;border-radius:10px;font-size:12.5px;line-height:1.65;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">@* 2. Shadcn + Tailwind v4 现代表单（与前端和 AI 无缝同频） *@
+@using AwAUI.Shadcn
+
+&lt;div class=&quot;flex flex-col gap-4 p-6 rounded-xl border bg-card text-card-foreground&quot;&gt;
+    &lt;Label For=&quot;workspace&quot;&gt;工作区名称&lt;/Label&gt;
+    &lt;Input Id=&quot;workspace&quot; @bind-Value=&quot;_name&quot; /&gt;
+    &lt;Button Variant=&quot;ButtonVariant.Outline&quot; Class=&quot;self-end&quot;&gt;保存设置&lt;/Button&gt;
+&lt;/div&gt;</pre>
+<hr style="border:none;border-top:1px solid #e2e8f0;margin:26px 0;" />
+<h2 style="font-size:18px;font-weight:700;color:#0f172a;margin:32px 0 14px 0;padding-left:12px;border-left:4px solid #4f46e5;line-height:1.4;">04｜纯 C# 自研渲染器与 OpenType 文本栈：凭什么跑赢 Skia + HarfBuzz？</h2>
+<p style="margin:0 0 14px 0;">这是技术社区最关心、也最常质疑的问题：<strong style="color:#0f172a;font-weight:700;">全套光栅化、GPU 管线与 OpenType 复杂文字整形都用纯 C# 写，真能打得过深耕多年的 C++ Skia 和 HarfBuzz 吗？</strong></p>
+<p style="margin:0 0 14px 0;">我们先揭秘底层算法与工程实现，再亮出同机实测成绩单。</p>
+<h3 style="font-size:16px;font-weight:700;color:#1e1b4b;margin:22px 0 10px 0;line-height:1.45;">1. 纯 C# CPU 光栅器：解析抗锯齿、三档 SIMD 与 0 容差并行条带</h3>
+<ul style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">一码三用，像素级一致</strong>：采用类似 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">font-rs / tiny-skia</code> 的<strong style="color:#0f172a;font-weight:700;">有符号面积累积解析抗锯齿</strong>（无需超采样，支持 non-zero / even-odd），同一份 CPU 光栅代码同时服务于<strong style="color:#0f172a;font-weight:700;">纯软件后端、GPU 路径掩码生成、以及字形光栅化</strong>；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">三档 SIMD 向量化内核</strong>：标量基线 → <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">System.Numerics.Vector&lt;T&gt;</code> → <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Vector128 / Vector256</code> 硬件内建（自动命中 x86 SSE/AVX、ARM NEON 与 WASM SIMD），且单元测试强制校验各档输出逐像素一致；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">不透明渐变快路径 + 16 MiB 行 LRU 缓存</strong>：像素对齐、无遮罩的线性渐变跳过通用混合与面积累加器直接装箱写入，并按色标+逆变换做行级 LRU 缓存——整屏线性渐变填充直接提速 <strong style="color:#0f172a;font-weight:700;">10.7×</strong>（3.78 ms → <strong style="color:#0f172a;font-weight:700;">0.35 ms</strong>）；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">与裁剪无关的光栅坐标系 + 多核条带并行</strong>：光栅累积原点、渐变列下标、盒阴影降采样网格均严格锚定根渲染目标绝对坐标，实现<strong style="color:#0f172a;font-weight:700;">局部损伤重绘与整帧重绘逐字节 0 容差一致</strong>。基于这一性质，大面积重绘自动按 16 行对齐切成水平条带，由多核线程池并行光栅——1440×920 整帧渲染从串行 0.65 ms 进一步压到 <strong style="color:#0f172a;font-weight:700;">0.26 ms</strong>，结果与串行逐字节相同！</li></ul>
+<h3 style="font-size:16px;font-weight:700;color:#1e1b4b;margin:22px 0 10px 0;line-height:1.45;">2. GPU 混合渲染管线：单一 Quad 超级着色器 + 解析 SDF，静态帧仅 1~3 次 Draw Call</h3>
+<p style="margin:0 0 14px 0;">AwAUI 没有盲目追求依赖 Compute Shader 的全 GPU 路径（那会直接放弃 WebGL 2 与 GLES 3.0 平台），而是针对 UI 场景 95% 以上都是矩形/圆角/边框/阴影/图片/文字的统计特征，打造了极致的<strong style="color:#0f172a;font-weight:700;">混合渲染管线</strong>：</p>
+<ul style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">零顶点缓冲的超级着色器</strong>：四边形直接在顶点着色器里通过 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">vertex_id</code> 生成，一套 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Quad</code> 管线通过逐实例参数覆盖矩形、圆角矩形、描边环、外阴影、内阴影、A8 掩码、图片与四种渐变（纯色/线性/径向/双点锥形）；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">解析 SDF 抗锯齿与 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">erf</code> 精确盒阴影</strong>：圆角矩形与边框在片元着色器中解析求值；盒阴影直边用 <strong style="color:#0f172a;font-weight:700;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">erf</code> 高斯误差函数精确积分</strong>、角带分 12 段积分，<strong style="color:#0f172a;font-weight:700;">无需任何离屏模糊 Pass</strong>！</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">2048×2048 Skyline 图集 + 极限合批</strong>：任意矢量路径（按内容哈希跨帧缓存）与字形复用 CPU 光栅器生成掩码，装入 2048×2048 A8 Skyline 图集页；只有绑定纹理切换时才断批，<strong style="color:#0f172a;font-weight:700;">静态应用帧仅需 1~3 次 Draw Call</strong>！</li></ul>
+<h3 style="font-size:16px;font-weight:700;color:#1e1b4b;margin:22px 0 10px 0;line-height:1.45;">3. 纯 C# OpenType + Unicode 18 文本栈：零 HarfBuzz，按页内存映射</h3>
+<ul style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">完整 Unicode 18 基础库（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Unicode</code>）</strong>：构建期由 UCD 生成紧凑属性表，内置 <strong style="color:#0f172a;font-weight:700;">UAX #29</strong>（字素簇/单词分段）、<strong style="color:#0f172a;font-weight:700;">UAX #14</strong>（断行）与 <strong style="color:#0f172a;font-weight:700;">UAX #9</strong>（双向文本 Bidi），文本排版、CSS 与输入编辑共用；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">全格式字体解析 + 只读 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">MemoryMappedFile</code></strong>：<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">OpenTypeFace</code> 原生解析 TrueType <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">glyf</code>、PostScript <strong style="color:#0f172a;font-weight:700;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">CFF</code></strong>（含中日韩 CID 字体的 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">FDArray / FDSelect</code>）以及 <strong style="color:#0f172a;font-weight:700;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">CFF2</code></strong> 轮廓；系统字体通过 <strong style="color:#0f172a;font-weight:700;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">MemoryMappedFile</code> 只读内存映射</strong> 打开，索引阶段只读 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">sfnt</code> 头与 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">name</code> 表，<strong style="color:#0f172a;font-weight:700;">只有真正用到的字形所在内存页才会驻留物理内存</strong>；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">纯 C# <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">OpenTypeShaper</code></strong>：参照 HarfBuzz 的 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">hb-ot</code> 模型实现完整 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">GSUB / GPOS / GDEF</code> 查找执行（覆盖阿拉伯文联接上下文、希伯来文、变音标记重排），叠加<strong style="color:#0f172a;font-weight:700;">逐词整形缓存 + 词边界字距补偿（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">GetBoundaryKerning</code>）</strong>。</li></ul>
+<h3 style="font-size:16px;font-weight:700;color:#1e1b4b;margin:22px 0 10px 0;line-height:1.45;">4. 安全与抗 DoS 工程加固</h3>
+<p style="margin:0 0 14px 0;">渲染器同时对不可信输入建立了完整的硬预算（超出不抛异常，统一经 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">RenderBackend.Degraded</code> 按帧去重降级上报）：限制 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">DisplayList</code> 嵌套深度（256）、单帧重放命令数（2²²）、单帧像素工作量（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">MaxWorkPerFrame = 2³⁰</code>）、离屏图层深度（32）、阴影 σ 上限（4096 px，超大模糊自动 1/k 降采样），且所有缓存键采用 <strong style="color:#0f172a;font-weight:700;">NaN 自等比较 + 每进程随机种子非线性哈希（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">KeyHash.Seed</code>）</strong>，杜绝离线构造哈希碰撞攻击。</p>
+<hr style="border:none;border-top:1px solid #e2e8f0;margin:26px 0;" />
+<h3 style="font-size:16px;font-weight:700;color:#1e1b4b;margin:22px 0 10px 0;line-height:1.45;">5. 同机真机实测：AwAUI vs Avalonia 12.2.1（SkiaSharp + HarfBuzzSharp）</h3>
+<p style="margin:0 0 14px 0;">测试环境：<strong style="color:#0f172a;font-weight:700;">Apple M5（10 核 / 32 GB）/ macOS / .NET 11.0（TieredPGO）/ Release</strong>，5 轮同机交错运行取中位数：</p>
+<div class="svg-wrap" data-filename="03-performance-benchmark.png" style="margin:22px 0;"><svg style="width:100%;height:auto;display:block;border-radius:12px;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 680" width="800" height="680" role="img" aria-label="AwAUI 与 Avalonia 12.2.1 实测性能对比图">
+  <defs>
+    <linearGradient id="bg3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f8fafc"/>
+    </linearGradient>
+    <linearGradient id="awaBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <linearGradient id="gpuBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <filter id="sh3" x="-4%" y="-6%" width="108%" height="118%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.05"/>
+    </filter>
+  </defs>
+
+  <style>
+    .font { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+  </style>
+
+  <rect x="0" y="0" width="800" height="680" rx="18" fill="url(#bg3)"/>
+  <rect x="0.75" y="0.75" width="798.5" height="678.5" rx="17.5" fill="none" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="400" y="38" text-anchor="middle" class="font" font-size="22" font-weight="700" fill="#0f172a">实测性能对比：AwAUI vs Avalonia 12.2.1</text>
+  <text x="400" y="59" text-anchor="middle" class="font" font-size="12.5" fill="#64748b">Apple M5 · .NET 11 · 5 轮同机交错中位数（耗时越短越好，右侧为 AwAUI 相对加速倍数）</text>
+
+  <!-- Legend -->
+  <rect x="148" y="72" width="14" height="10" rx="3" fill="url(#awaBar)"/>
+  <text x="168" y="81" class="font" font-size="12" font-weight="600" fill="#312e81">AwAUI (纯 C# SIMD)</text>
+
+  <rect x="316" y="72" width="14" height="10" rx="3" fill="url(#gpuBar)"/>
+  <text x="336" y="81" class="font" font-size="12" font-weight="600" fill="#047857">AwAUI (Metal GPU)</text>
+
+  <rect x="478" y="72" width="14" height="10" rx="3" fill="#cbd5e1"/>
+  <text x="498" y="81" class="font" font-size="12" font-weight="600" fill="#475569">Avalonia 12.2.1 (Skia + HarfBuzz)</text>
+
+  <!-- Section 1: Interactive & Virtualization -->
+  <g filter="url(#sh3)">
+    <rect x="28" y="96" width="744" height="218" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+  </g>
+  <text x="46" y="120" class="font" font-size="14" font-weight="700" fill="#1e293b">一、交互响应、焦点与 10 万行虚拟滚动（每条按同项最大值归一化展示）</text>
+
+  <!-- Row 1: Counter hover (0.22 vs 1.55 -> 14% vs 100%, max bar width 360) -->
+  <text x="46" y="149" class="font" font-size="12.5" font-weight="600" fill="#334155">Counter 悬停切换</text>
+  <rect x="205" y="135" width="51" height="12" rx="4" fill="url(#awaBar)"/>
+  <text x="262" y="145" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">0.22 ms</text>
+  <rect x="205" y="150" width="360" height="12" rx="4" fill="#cbd5e1"/>
+  <text x="572" y="160" class="font" font-size="11.5" fill="#64748b">1.55 ms</text>
+  <rect x="668" y="138" width="84" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="153" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#047857">快 7.1×</text>
+
+  <!-- Row 2: Counter click (0.48 vs 1.25 -> 38.4% vs 100%) -->
+  <text x="46" y="185" class="font" font-size="12.5" font-weight="600" fill="#334155">Counter 点击 +1</text>
+  <rect x="205" y="171" width="138" height="12" rx="4" fill="url(#awaBar)"/>
+  <text x="349" y="181" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">0.48 ms</text>
+  <rect x="205" y="186" width="360" height="12" rx="4" fill="#cbd5e1"/>
+  <text x="572" y="196" class="font" font-size="11.5" fill="#64748b">1.25 ms</text>
+  <rect x="668" y="174" width="84" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="189" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#047857">快 2.6×</text>
+
+  <!-- Row 3: 1000 rows edit text (0.36 vs 1.09 -> 33% vs 100%) -->
+  <text x="46" y="221" class="font" font-size="12.5" font-weight="600" fill="#334155">千行列表改一行文本</text>
+  <rect x="205" y="207" width="120" height="12" rx="4" fill="url(#awaBar)"/>
+  <text x="331" y="217" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">0.36 ms (Memo)</text>
+  <rect x="205" y="222" width="360" height="12" rx="4" fill="#cbd5e1"/>
+  <text x="572" y="232" class="font" font-size="11.5" fill="#64748b">1.09 ms</text>
+  <rect x="668" y="210" width="84" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="225" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#047857">快 3.0×</text>
+
+  <!-- Row 4: 100K virtual scroll step (0.41 vs 1.60 -> 25.3% vs 100%) -->
+  <text x="46" y="257" class="font" font-size="12.5" font-weight="600" fill="#334155">10 万行虚拟列表滚动</text>
+  <rect x="205" y="243" width="91" height="12" rx="4" fill="url(#awaBar)"/>
+  <text x="302" y="253" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">0.41 ms</text>
+  <rect x="205" y="258" width="360" height="12" rx="4" fill="#cbd5e1"/>
+  <text x="572" y="268" class="font" font-size="11.5" fill="#64748b">1.60 ms</text>
+  <rect x="668" y="246" width="84" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="261" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#047857">快 4.0×</text>
+
+  <!-- Row 5: Tab focus 50 (2.49 vs 34.20 -> 7.3% vs 100%) -->
+  <text x="46" y="293" class="font" font-size="12.5" font-weight="600" fill="#334155">50 次 Tab 焦点切换</text>
+  <rect x="205" y="279" width="26" height="12" rx="4" fill="url(#awaBar)"/>
+  <text x="237" y="289" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">2.49 ms</text>
+  <rect x="205" y="294" width="360" height="12" rx="4" fill="#cbd5e1"/>
+  <text x="572" y="304" class="font" font-size="11.5" fill="#64748b">34.20 ms</text>
+  <rect x="668" y="282" width="84" height="22" rx="11" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="710" y="297" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#4338ca">快 13.7×</text>
+
+  <!-- Section 2: Raster, GPU & Scaling -->
+  <g filter="url(#sh3)">
+    <rect x="28" y="326" width="744" height="186" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+  </g>
+  <text x="46" y="350" class="font" font-size="14" font-weight="700" fill="#1e293b">二、纯 C# SIMD / Metal GPU 光栅与大规模挂载</text>
+
+  <!-- Row 6: 200 rounded rects (0.23 vs 2.00 -> 11.3% vs 100%) -->
+  <text x="46" y="379" class="font" font-size="12.5" font-weight="600" fill="#334155">200 个圆角矩形绘制</text>
+  <rect x="205" y="365" width="41" height="12" rx="4" fill="url(#awaBar)"/>
+  <text x="252" y="375" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">0.23 ms</text>
+  <rect x="205" y="380" width="360" height="12" rx="4" fill="#cbd5e1"/>
+  <text x="572" y="390" class="font" font-size="11.5" fill="#64748b">2.00 ms</text>
+  <rect x="668" y="368" width="84" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="383" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#047857">快 8.9×</text>
+
+  <!-- Row 7: Linear gradient (0.17 vs 2.52 -> 6.6% vs 100%) -->
+  <text x="46" y="415" class="font" font-size="12.5" font-weight="600" fill="#334155">整屏线性渐变填充</text>
+  <rect x="205" y="401" width="24" height="12" rx="4" fill="url(#awaBar)"/>
+  <text x="235" y="411" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">0.17 ms</text>
+  <rect x="205" y="416" width="360" height="12" rx="4" fill="#cbd5e1"/>
+  <text x="572" y="426" class="font" font-size="11.5" fill="#64748b">2.52 ms</text>
+  <rect x="668" y="404" width="84" height="22" rx="11" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="710" y="419" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#4338ca">快 15.2×</text>
+
+  <!-- Row 8: 50 box shadows (0.49 Metal / 0.91 SIMD vs 5.85 -> 8.4% / 15.6% vs 100%) -->
+  <text x="46" y="452" class="font" font-size="12.5" font-weight="600" fill="#334155">50 个盒阴影绘制</text>
+  <rect x="205" y="435" width="30" height="10" rx="3" fill="url(#gpuBar)"/>
+  <text x="241" y="444" class="font" font-size="11" font-weight="700" fill="#047857">0.49 ms (Metal)</text>
+  <rect x="205" y="447" width="56" height="10" rx="3" fill="url(#awaBar)"/>
+  <text x="267" y="456" class="font" font-size="11" font-weight="700" fill="#4f46e5">0.91 ms (SIMD)</text>
+  <rect x="205" y="459" width="360" height="10" rx="3" fill="#cbd5e1"/>
+  <text x="572" y="468" class="font" font-size="11" fill="#64748b">5.85 ms</text>
+  <rect x="668" y="441" width="84" height="22" rx="11" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="710" y="456" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#4338ca">快 6.4~11.8×</text>
+
+  <!-- Row 9: 5000 nodes mount (166.2 vs 605.3 -> 27.5% vs 100%) -->
+  <text x="46" y="494" class="font" font-size="12.5" font-weight="600" fill="#334155">5000 节点首次挂载</text>
+  <rect x="205" y="479" width="99" height="12" rx="4" fill="url(#awaBar)"/>
+  <text x="310" y="489" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">166.2 ms</text>
+  <rect x="205" y="494" width="360" height="12" rx="4" fill="#cbd5e1"/>
+  <text x="572" y="504" class="font" font-size="11.5" fill="#64748b">605.3 ms</text>
+  <rect x="668" y="482" width="84" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="497" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#047857">快 3.6×</text>
+
+  <!-- Section 3: Pure C# OpenType Text Shaping -->
+  <g filter="url(#sh3)">
+    <rect x="28" y="524" width="744" height="126" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+  </g>
+  <text x="46" y="547" class="font" font-size="14" font-weight="700" fill="#1e293b">三、纯 C# OpenType 文本整形 vs HarfBuzzSharp</text>
+
+  <!-- Row 10: Cold Latin 100 (0.68 vs 2.25 -> 30% vs 100%) -->
+  <text x="46" y="575" class="font" font-size="12.5" font-weight="600" fill="#334155">100 段拉丁文冷整形</text>
+  <rect x="205" y="562" width="109" height="10" rx="3" fill="url(#awaBar)"/>
+  <text x="320" y="571" class="font" font-size="11" font-weight="700" fill="#4f46e5">0.68 ms</text>
+  <rect x="205" y="574" width="360" height="10" rx="3" fill="#cbd5e1"/>
+  <text x="572" y="583" class="font" font-size="11" fill="#64748b">2.25 ms</text>
+  <rect x="668" y="564" width="84" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="578" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#047857">快 3.3×</text>
+
+  <!-- Row 11: Cold CJK 100 (1.20 vs 4.51 -> 26.6% vs 100%) -->
+  <text x="46" y="605" class="font" font-size="12.5" font-weight="600" fill="#334155">100 段中日韩 CJK</text>
+  <rect x="205" y="592" width="96" height="10" rx="3" fill="url(#awaBar)"/>
+  <text x="307" y="601" class="font" font-size="11" font-weight="700" fill="#4f46e5">1.20 ms</text>
+  <rect x="205" y="604" width="360" height="10" rx="3" fill="#cbd5e1"/>
+  <text x="572" y="613" class="font" font-size="11" fill="#64748b">4.51 ms</text>
+  <rect x="668" y="594" width="84" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="608" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#047857">快 3.8×</text>
+
+  <!-- Row 12: Cold Bidi + Emoji 50 (0.85 vs 1.99 -> 42.8% vs 100%) -->
+  <text x="46" y="635" class="font" font-size="12.5" font-weight="600" fill="#334155">50 段双向文本+Emoji</text>
+  <rect x="205" y="622" width="154" height="10" rx="3" fill="url(#awaBar)"/>
+  <text x="365" y="631" class="font" font-size="11" font-weight="700" fill="#4f46e5">0.85 ms</text>
+  <rect x="205" y="634" width="360" height="10" rx="3" fill="#cbd5e1"/>
+  <text x="572" y="643" class="font" font-size="11" fill="#64748b">1.99 ms</text>
+  <rect x="668" y="624" width="84" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="710" y="638" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#047857">快 2.3×</text>
+
+  <!-- Footnote -->
+  <text x="400" y="668" text-anchor="middle" class="font" font-size="11" fill="#94a3b8">实测环境：Apple M5 (10 核 / 32 GB) · macOS · .NET 11.0 (TieredPGO) · 基准代码见 AwAUI 仓库基准套件</text>
+</svg>
+<div style="text-align:center;font-size:12px;color:#94a3b8;margin-top:8px;">▲ 图 4：AwAUI 与 Avalonia 12.2.1 实测性能对比图</div></div>
+<div style="overflow-x:auto;margin:0 0 20px 0;border:1px solid #e2e8f0;border-radius:10px;"><table style="width:100%;border-collapse:collapse;font-size:13px;line-height:1.55;"><thead><tr><th style="padding:8px 10px;text-align:left;background:#f1f5f9;color:#0f172a;font-weight:700;border-bottom:2px solid #cbd5e1;white-space:nowrap;">测试维度</th><th style="padding:8px 10px;text-align:left;background:#f1f5f9;color:#0f172a;font-weight:700;border-bottom:2px solid #cbd5e1;white-space:nowrap;">基准场景</th><th style="padding:8px 10px;text-align:right;background:#f1f5f9;color:#0f172a;font-weight:700;border-bottom:2px solid #cbd5e1;white-space:nowrap;">AwAUI</th><th style="padding:8px 10px;text-align:right;background:#f1f5f9;color:#0f172a;font-weight:700;border-bottom:2px solid #cbd5e1;white-space:nowrap;">Avalonia 12.2.1</th><th style="padding:8px 10px;text-align:right;background:#f1f5f9;color:#0f172a;font-weight:700;border-bottom:2px solid #cbd5e1;white-space:nowrap;">对比结果</th></tr></thead><tbody><tr style="background:#ffffff;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">交互响应</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">Counter 悬停切换</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">0.22 ms</strong></td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">1.55 ms</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">快 7.1×</strong></td></tr><tr style="background:#f8fafc;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">交互响应</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">Counter 点击 +1</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">0.48 ms</strong></td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">1.25 ms</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">快 2.6×</strong></td></tr><tr style="background:#ffffff;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">千行列表</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">编辑单行文本（Memo）</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">0.36 ms</strong></td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">1.09 ms</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">快 3.0×</strong></td></tr><tr style="background:#f8fafc;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">千行列表</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">清空并全量重建 1000 行</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">21.22 ms</strong></td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">107.78 ms</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">快 5.1×</strong></td></tr><tr style="background:#ffffff;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">超大列表</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">10 万行虚拟列表首次挂载</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">1.66 ms</strong></td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">3.31 ms</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">快 2.0×</strong></td></tr><tr style="background:#f8fafc;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">超大列表</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">10 万行虚拟列表单步滚动</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">0.41 ms</strong></td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">1.60 ms</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">快 4.0×</strong></td></tr><tr style="background:#ffffff;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">键盘导航</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">50 次 Tab 焦点切换</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">2.49 ms</strong></td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">34.20 ms</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">快 13.7×</strong></td></tr><tr style="background:#f8fafc;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">主题切换</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">250 控件明暗主题切换</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">3.77 ms</strong></td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">7.73 ms</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">快 2.1×</strong></td></tr><tr style="background:#ffffff;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">图形光栅</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">200 个圆角矩形</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">0.23 ms</strong>（SIMD）</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">2.00 ms（Skia）</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">快 8.9×</strong></td></tr><tr style="background:#f8fafc;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">图形光栅</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">整屏线性渐变填充</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">0.17 ms</strong>（SIMD）</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">2.52 ms（Skia）</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">快 15.2×</strong></td></tr><tr style="background:#ffffff;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">图形光栅</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">50 个盒阴影</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">0.49 ms</strong>（Metal）/ <strong style="color:#0f172a;font-weight:700;">0.91 ms</strong>（SIMD）</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">5.85 ms（Skia）</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">快 6.4× ~ 11.8×</strong></td></tr><tr style="background:#f8fafc;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">并发动画</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">500 个并发 CSS <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">@keyframes</code></td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">1.52 ms</strong>（Metal）/ <strong style="color:#0f172a;font-weight:700;">2.73 ms</strong>（SIMD）</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">2.64 ms（Skia）</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">Metal 快 1.7×</strong></td></tr><tr style="background:#ffffff;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">文本整形</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">100 段中日韩 CJK 冷整形</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">1.20 ms</strong>（纯 C# OT）</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">4.51 ms（HarfBuzz）</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">快 3.8×</strong></td></tr><tr style="background:#f8fafc;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">文本整形</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">100 段拉丁文冷整形</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">0.68 ms</strong>（纯 C# OT）</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">2.25 ms（HarfBuzz）</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">快 3.3×</strong></td></tr><tr style="background:#ffffff;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">文本整形</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">50 段双向文本 + Emoji</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">0.85 ms</strong>（纯 C# OT）</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">1.99 ms（HarfBuzz）</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">快 2.3×</strong></td></tr><tr style="background:#f8fafc;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">大规模挂载</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">5000 节点首次挂载</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">166.2 ms</strong></td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">605.3 ms</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">快 3.6×</strong></td></tr><tr style="background:#ffffff;"><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">MVVM 绑定</strong></td><td style="padding:8px 10px;text-align:left;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">1000 次属性变更通知</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">0.33 ms</strong></td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;">0.65 ms</td><td style="padding:8px 10px;text-align:right;border-bottom:1px solid #e2e8f0;color:#334155;vertical-align:top;"><strong style="color:#0f172a;font-weight:700;">快 2.0×</strong></td></tr></tbody></table></div>
+<p style="margin:0 0 14px 0;"><strong style="color:#0f172a;font-weight:700;">为什么纯 C# 能在这么多项目里反超原生 C++ 库绑定？</strong><br/>本质上，传统托管包装库在 UI 高频小对象操作（画单个圆角、查单个字形、整形短文本、设置裁剪）时，要承受<strong style="color:#0f172a;font-weight:700;">密集的 P/Invoke 跨边界封送、GC Pin 与 C++ 对象生命周期同步开销</strong>；而 AwAUI 在连续的托管 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Span&lt;T&gt;</code> 内存里端到端跑通布局、整形、合批与 SIMD 光栅，配合现代 .NET 11 的 TieredPGO 跨层内联与专用 UI 快路径，把硬件算力真正吃在了刀刃上。</p>
+<blockquote style="margin:0 0 18px 0;padding:14px 16px;background:#eef2ff;border-left:4px solid #4f46e5;border-radius:0 10px 10px 0;color:#1e1b4b;font-size:14px;line-height:1.75;"><em style="color:#64748b;font-style:italic;">坦诚说明当前边界：在极简冷启动首个 GPU 上下文初始化（Metal 254 ms vs 软光栅 204 ms）以及未开启组件级 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Memo</code> 时的全树声明式重建分配上，我们仍有明确优化空间（独立合成器线程与结构体化 Node 池化正在推进中）。完整基准代码与原始 JSON 均可在仓库复现。</em></blockquote>
+<hr style="border:none;border-top:1px solid #e2e8f0;margin:26px 0;" />
+<h2 style="font-size:18px;font-weight:700;color:#0f172a;margin:32px 0 14px 0;padding-left:12px;border-left:4px solid #4f46e5;line-height:1.4;">05｜极致轻量的框架：0 字节原生动态库、全链路 AOT 裁剪与低内存占用</h2>
+<p style="margin:0 0 14px 0;">跨平台客户端除了快，更要<strong style="color:#0f172a;font-weight:700;">轻</strong>——轻到能发一个 7 MB 的绿色单文件，轻到移动端、鸿蒙与 WebAssembly 不为框架本体买单。</p>
+<div class="svg-wrap" data-filename="04-lightweight-footprint.png" style="margin:22px 0;"><svg style="width:100%;height:auto;display:block;border-radius:12px;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500" role="img" aria-label="AwAUI 与 Avalonia 发布体积及运行时内存占用对比图">
+  <defs>
+    <linearGradient id="bg4" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#ecfdf5"/>
+    </linearGradient>
+    <linearGradient id="awaFill" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#7c3aed"/>
+    </linearGradient>
+    <linearGradient id="nativeFill" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ef4444"/>
+    </linearGradient>
+    <filter id="sh4" x="-4%" y="-6%" width="108%" height="118%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <style>
+    .font { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+  </style>
+
+  <rect x="0" y="0" width="800" height="500" rx="18" fill="url(#bg4)"/>
+  <rect x="0.75" y="0.75" width="798.5" height="498.5" rx="17.5" fill="none" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="400" y="38" text-anchor="middle" class="font" font-size="22" font-weight="700" fill="#0f172a">极致轻量的框架：发布体积 &amp; 内存占用对比</text>
+  <text x="400" y="60" text-anchor="middle" class="font" font-size="13" fill="#64748b">零第三方原生动态库 · NativeAOT 体积直降 78% · 1000 行场景内存省 44%</text>
+
+  <!-- Left Card: Publish Size -->
+  <g filter="url(#sh4)">
+    <rect x="28" y="80" width="424" height="378" rx="13" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+  </g>
+  <text x="48" y="108" class="font" font-size="15" font-weight="700" fill="#0f172a">一、发布产物总大小（MiB，越轻越好）</text>
+
+  <!-- Legend Left -->
+  <rect x="48" y="120" width="12" height="10" rx="3" fill="url(#awaFill)"/>
+  <text x="65" y="129" class="font" font-size="11" fill="#475569">AwAUI (0 原生库)</text>
+  <rect x="172" y="120" width="12" height="10" rx="3" fill="#94a3b8"/>
+  <text x="189" y="129" class="font" font-size="11" fill="#475569">Avalonia 托管/AOT</text>
+  <rect x="304" y="120" width="12" height="10" rx="3" fill="url(#nativeFill)"/>
+  <text x="321" y="129" class="font" font-size="11" fill="#b91c1c">第三方原生动态库</text>
+
+  <!-- Scale: max 35 MiB = 300px => 8.57 px / MiB -->
+  <!-- Item 1: NativeAOT SizeOptimized -->
+  <text x="48" y="158" class="font" font-size="12.5" font-weight="700" fill="#1e293b">NativeAOT 体积优化（HelloWorld）</text>
+  <rect x="366" y="143" width="66" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="399" y="157" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#047857">-78%</text>
+
+  <rect x="48" y="168" width="61" height="16" rx="4" fill="url(#awaFill)"/>
+  <text x="116" y="180" class="font" font-size="12" font-weight="700" fill="#4f46e5">7.12 MiB（纯单一可执行文件）</text>
+
+  <rect x="48" y="190" width="111" height="16" rx="4" fill="#94a3b8"/>
+  <rect x="159" y="190" width="165" height="16" rx="4" fill="url(#nativeFill)"/>
+  <text x="331" y="202" class="font" font-size="12" font-weight="600" fill="#475569">32.28 MiB</text>
+  <text x="241" y="202" text-anchor="middle" class="font" font-size="10" font-weight="700" fill="#ffffff">19.28 MiB dylibs</text>
+
+  <!-- Item 2: NativeAOT Default -->
+  <text x="48" y="236" class="font" font-size="12.5" font-weight="700" fill="#1e293b">NativeAOT 默认发布（HelloWorld）</text>
+  <rect x="366" y="221" width="66" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="399" y="235" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#047857">-76%</text>
+
+  <rect x="48" y="246" width="70" height="16" rx="4" fill="url(#awaFill)"/>
+  <text x="125" y="258" class="font" font-size="12" font-weight="700" fill="#4f46e5">8.12 MiB</text>
+
+  <rect x="48" y="268" width="124" height="16" rx="4" fill="#94a3b8"/>
+  <rect x="172" y="268" width="165" height="16" rx="4" fill="url(#nativeFill)"/>
+  <text x="344" y="280" class="font" font-size="12" font-weight="600" fill="#475569">33.78 MiB</text>
+  <text x="254" y="280" text-anchor="middle" class="font" font-size="10" font-weight="700" fill="#ffffff">19.28 MiB dylibs</text>
+
+  <!-- Item 3: FDD -->
+  <text x="48" y="314" class="font" font-size="12.5" font-weight="700" fill="#1e293b">框架依赖部署 FDD（HelloWorld）</text>
+  <rect x="366" y="299" width="66" height="20" rx="10" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="399" y="313" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#4338ca">-84%</text>
+
+  <rect x="48" y="324" width="38" height="16" rx="4" fill="url(#awaFill)"/>
+  <text x="93" y="336" class="font" font-size="12" font-weight="700" fill="#4f46e5">4.43 MiB</text>
+
+  <rect x="48" y="346" width="78" height="16" rx="4" fill="#94a3b8"/>
+  <rect x="126" y="346" width="165" height="16" rx="4" fill="url(#nativeFill)"/>
+  <text x="298" y="358" class="font" font-size="12" font-weight="600" fill="#475569">28.43 MiB</text>
+  <text x="208" y="358" text-anchor="middle" class="font" font-size="10" font-weight="700" fill="#ffffff">19.28 MiB dylibs</text>
+
+  <!-- Callout Box Left -->
+  <rect x="48" y="382" width="384" height="58" rx="9" fill="#fef3c7" stroke="#fde68a"/>
+  <text x="62" y="403" class="font" font-size="12" font-weight="700" fill="#92400e">为什么直接轻了 19.28 MiB？</text>
+  <text x="62" y="421" class="font" font-size="11" fill="#78350f">传统方案需打包 Skia(14.5M) + HarfBuzz(2.8M) + Native(2.0M)</text>
+  <text x="62" y="435" class="font" font-size="11" fill="#78350f">AwAUI 100% 纯 C# 自研实现，原生动态库直接归零！</text>
+
+  <!-- Right Card: Memory Footprint -->
+  <g filter="url(#sh4)">
+    <rect x="470" y="80" width="302" height="378" rx="13" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+  </g>
+  <text x="490" y="108" class="font" font-size="15" font-weight="700" fill="#0f172a">二、运行时内存占用（S3 千行）</text>
+  <text x="490" y="128" class="font" font-size="11.5" fill="#64748b">1000 行复杂列表稳态对比（越低越省）</text>
+
+  <!-- Vertical Bar Chart Area (baseline y=316, max height 140px) -->
+  <line x1="490" y1="316" x2="752" y2="316" stroke="#cbd5e1" stroke-width="1.2"/>
+
+  <!-- Group A: Working Set (105.3 vs 187.8 -> scale max 200 MB = 140px => 0.7 px/MB) -->
+  <rect x="526" y="148" width="70" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="561" y="162" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#047857">省 44%</text>
+
+  <!-- AwAUI 105.3 MB -> h=74, y=242 -->
+  <rect x="512" y="242" width="42" height="74" rx="5" fill="url(#awaFill)"/>
+  <text x="533" y="235" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">105.3</text>
+  <!-- Avalonia 187.8 MB -> h=131, y=185 -->
+  <rect x="566" y="185" width="42" height="131" rx="5" fill="#cbd5e1"/>
+  <text x="587" y="178" text-anchor="middle" class="font" font-size="11.5" font-weight="600" fill="#64748b">187.8</text>
+  <text x="560" y="336" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#334155">工作集 (MB)</text>
+  <text x="560" y="352" text-anchor="middle" class="font" font-size="10.5" fill="#64748b">Working Set</text>
+
+  <!-- Group B: Retained Heap (16.7 vs 45.8 -> scale max 50 MB = 140px => 2.8 px/MB) -->
+  <rect x="656" y="148" width="70" height="20" rx="10" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="691" y="162" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#4338ca">省 63%</text>
+
+  <!-- AwAUI 16.7 MB -> h=47, y=269 -->
+  <rect x="642" y="269" width="42" height="47" rx="5" fill="url(#awaFill)"/>
+  <text x="663" y="262" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#4f46e5">16.7</text>
+  <!-- Avalonia 45.8 MB -> h=128, y=188 -->
+  <rect x="696" y="188" width="42" height="128" rx="5" fill="#cbd5e1"/>
+  <text x="717" y="181" text-anchor="middle" class="font" font-size="11.5" font-weight="600" fill="#64748b">45.8</text>
+  <text x="690" y="336" text-anchor="middle" class="font" font-size="12" font-weight="700" fill="#334155">托管堆 (MB)</text>
+  <text x="690" y="352" text-anchor="middle" class="font" font-size="10.5" fill="#64748b">Retained Heap</text>
+
+  <!-- Callout Box Right -->
+  <rect x="490" y="382" width="262" height="58" rx="9" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="504" y="403" class="font" font-size="12" font-weight="700" fill="#312e81">真实全量控件目录有多轻？</text>
+  <text x="504" y="421" class="font" font-size="11" fill="#4338ca">含 Fluent 全套控件 + DataGrid + Charts</text>
+  <text x="504" y="435" class="font" font-size="11" font-weight="700" fill="#4f46e5">ControlCatalog 单文件 AOT 仅 9.0 MiB</text>
+
+  <!-- Footer -->
+  <text x="400" y="482" text-anchor="middle" class="font" font-size="11" fill="#94a3b8">实测平台：osx-arm64 · .NET 11.0 · AwAUI vs Avalonia 12.2.1（数据来自 2026-12-06 基准采集）</text>
+</svg>
+<div style="text-align:center;font-size:12px;color:#94a3b8;margin-top:8px;">▲ 图 5：AwAUI 与 Avalonia 发布体积及运行时内存占用对比图</div></div>
+<p style="margin:0 0 14px 0;">AwAUI 的“轻”不是靠后期压缩壳，而是从每一行依赖设计抠出来的：</p>
+<ol style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">第三方原生动态库直接归零（省下 19.28 MiB）</strong>：不再捆绑 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">libSkiaSharp</code>（14.5 MiB）、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">libHarfBuzzSharp</code>（2.8 MiB）与 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">libAvaloniaNative</code>（2.0 MiB），全部逻辑归入可被 ILC 深度静态裁剪的纯 C# 程序集；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">核心零第三方 NuGet 依赖，连 XML 和 WebSocket 都精简自研</strong>：</li></ol>
+<ul style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Svg</code> <strong style="color:#0f172a;font-weight:700;">自写安全 XML 子集解析器而不引入 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">System.Xml</code></strong>（既避免 XXE/实体膨胀漏洞，又砍掉大块 BCL 裁剪体积）；</li><li style="margin-bottom:8px;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Diagnostics</code> 自带轻量 JSON 与 WebSocket 实现，不拉入重型序列化框架；</li><li style="margin-bottom:8px;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Desktop</code> 在<strong style="color:#0f172a;font-weight:700;">构建期按 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">RuntimeIdentifier</code> 只引用当前目标平台程序集</strong>，Windows 构建产物里压根不会出现 macOS 或 Linux 代码；</li></ul>
+<ol style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">CI 强制 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">IsAotCompatible=true</code> &amp; <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">IsTrimmable=true</code></strong>：所有核心程序集零运行时反射，Trim / AOT 警告在 CI 中直接当错误处理；运行时 CSS 解析器与 DevTools 诊断层均受特性开关控制，发布包可一键整块裁掉。</li></ol>
+<p style="margin:0 0 14px 0;">最终落地到实测数据（<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">osx-arm64</code>，.NET 11.0）：</p>
+<ul style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">NativeAOT 体积优化（HelloWorld）</strong>：AwAUI 仅 <strong style="color:#0f172a;font-weight:700;">7.12 MiB</strong>（单一可执行文件，0 外部 dylib）vs Avalonia <strong style="color:#0f172a;font-weight:700;">32.28 MiB</strong> —— <strong style="color:#0f172a;font-weight:700;">体积缩小 78%</strong>；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">NativeAOT 默认发布（HelloWorld）</strong>：AwAUI <strong style="color:#0f172a;font-weight:700;">8.12 MiB</strong> vs Avalonia <strong style="color:#0f172a;font-weight:700;">33.78 MiB</strong> —— <strong style="color:#0f172a;font-weight:700;">缩小 76%</strong>；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">框架依赖部署 FDD（HelloWorld）</strong>：AwAUI <strong style="color:#0f172a;font-weight:700;">4.43 MiB</strong> vs Avalonia <strong style="color:#0f172a;font-weight:700;">28.43 MiB</strong> —— <strong style="color:#0f172a;font-weight:700;">缩小 84%</strong>（不到 1/6）；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">完整控件总览（ControlCatalog）</strong>：哪怕打包全套 Fluent 控件、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">DataGrid</code>、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">Charts</code> 和 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">MVVM</code>，NativeAOT 单文件依然只有 <strong style="color:#0f172a;font-weight:700;">9.0 MiB</strong>；</li><li style="margin-bottom:8px;"><strong style="color:#0f172a;font-weight:700;">千行列表稳态内存（S3）</strong>：工作集（Working Set）<strong style="color:#0f172a;font-weight:700;">105.3 MB</strong> vs Avalonia <strong style="color:#0f172a;font-weight:700;">187.8 MB</strong>（<strong style="color:#0f172a;font-weight:700;">省 44%</strong>）；托管常驻堆（Retained Heap）<strong style="color:#0f172a;font-weight:700;">16.7 MB</strong> vs <strong style="color:#0f172a;font-weight:700;">45.8 MB</strong>（<strong style="color:#0f172a;font-weight:700;">省 63%</strong>）。</li></ul>
+<hr style="border:none;border-top:1px solid #e2e8f0;margin:26px 0;" />
+<h2 style="font-size:18px;font-weight:700;color:#0f172a;margin:32px 0 14px 0;padding-left:12px;border-left:4px solid #4f46e5;line-height:1.4;">06｜内建 F12 DevTools：诊断即数据，本地与远程一套通吃</h2>
+<p style="margin:0 0 14px 0;">在传统桌面 UI 框架里，排查“为什么这个按钮歪了 2 像素”或“哪个样式把颜色覆盖了”往往非常痛苦。AwAUI 在设计第一天就把 <strong style="color:#0f172a;font-weight:700;">「诊断即数据」</strong> 写进了内核：</p>
+<ul style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Diagnostics</code> 只依赖 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.Foundation</code>，定义了 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">InspectableTree / StyleInspector / OverlayHost</code> 抽象接缝；</li><li style="margin-bottom:8px;">CSS 引擎按需产出结构化的 <strong style="color:#0f172a;font-weight:700;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">StyleMatchRecord</code></strong>，精确记录每个元素命中的所有规则（来源、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">@layer</code> 层名、特异性、命中选择器、<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">@media</code> 链、样式表与源码行列号）以及每条属性是<strong style="color:#0f172a;font-weight:700;">生效、被覆盖、无效还是不支持</strong>；</li><li style="margin-bottom:8px;">调试前端 <strong style="color:#0f172a;font-weight:700;"><code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">AwAUI.DevTools</code> 完全用 AwAUI 自己编写</strong>，且只通过 <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">DevToolsClient</code>（进程内通道或自带 WebSocket JSON-RPC 协议）与被调试应用通信——意味着<strong style="color:#0f172a;font-weight:700;">同一套 F12 面板，既能在桌面端弹出独立窗口实时改 CSS、拾取高亮元素，也能跨网络远程调试真机 Android / iOS / 鸿蒙或浏览器里的应用</strong>！</li></ul>
+<h3 style="font-size:16px;font-weight:700;color:#1e1b4b;margin:22px 0 10px 0;line-height:1.45;">3 行命令亲自体验 AwAUI</h3>
+<p style="margin:0 0 14px 0;">安装 .NET 11 SDK 后，拉取代码即可在本地体验所有示例与 NativeAOT 单文件打包：</p>
+<pre style="margin:0 0 18px 0;padding:14px 16px;background:#0f172a;color:#e2e8f0;border-radius:10px;font-size:12.5px;line-height:1.65;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;"># 1. 运行最小桌面示例（HelloWorld）
+dotnet run --project samples/HelloWorld
+
+# 2. 开启 GPU 加速，体验 Shadcn + Tailwind v4 组件总览与实时 Playground
+dotnet run --project samples/ShadcnGallery/ShadcnGallery.Desktop -- --gpu
+
+# 3. 打包 7 MB 级 NativeAOT 体积优化单文件（以 macOS arm64 为例）
+dotnet publish samples/HelloWorld -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true -o artifacts/hello-aot</pre>
+<hr style="border:none;border-top:1px solid #e2e8f0;margin:26px 0;" />
+<h2 style="font-size:18px;font-weight:700;color:#0f172a;margin:32px 0 14px 0;padding-left:12px;border-left:4px solid #4f46e5;line-height:1.4;">写在最后</h2>
+<p style="margin:0 0 14px 0;">用 100% 纯 C# 从零打通 <strong style="color:#0f172a;font-weight:700;">7+1 全平台（含鸿蒙）、333 项标准 CSS 与 Tailwind v4、自研 CPU SIMD + GPU SDF 混合渲染器、纯 C# OpenType + Unicode 18 文本栈、以及全平台 WebView / 音视频 / 零拷贝 3D 互操作</strong>，是一条极具挑战但也极具长期价值的硬核路线。</p>
+<p style="margin:0 0 14px 0;">AwAUI 目前已跑通核心全链路并进入持续打磨组件库、多端真机验证与工具链完善的快车道。</p>
+<p style="margin:0 0 14px 0;"><strong style="color:#0f172a;font-weight:700;">接下来的硬核技术连载预告，本公众号将逐篇拆解源码细节：</strong></p>
+<ol style="margin:0 0 18px 0;padding-left:20px;color:#334155;"><li style="margin-bottom:8px;">《零 Skia 的底气：纯 C# 解析抗锯齿、三档 SIMD 与 0 容差并行条带光栅揭秘》</li><li style="margin-bottom:8px;">《单 Quad 超级着色器 + <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">erf</code> 精确阴影：AwAUI 如何做到静态帧 1~3 次 Draw Call？》</li><li style="margin-bottom:8px;">《用纯 C# 写完 OpenType <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">GSUB/GPOS</code> + <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">CFF2</code>：我们如何跑赢 HarfBuzz？》</li><li style="margin-bottom:8px;">《当 .NET 遇上纯血鸿蒙：NativeAOT + NDK + <code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">XComponent</code> 混合架构实践》</li><li style="margin-bottom:8px;">《告别 XAML：如何在 C# 里实现 CSS Cascade 5 与 Tailwind v4 编译器？》</li></ol>
+<p style="margin:0 0 14px 0;">如果你也是 .NET 跨平台开发者、对图形渲染与 UI 引擎底层感兴趣，或者正在寻找更轻、更快、对 AI 友好的客户端方案——</p>
+<p style="margin:0 0 14px 0;"><strong style="color:#0f172a;font-weight:700;">欢迎点个「赞」和「在看」，转发给身边的 .NET 与图形学伙伴！</strong><br/>你最想先看哪一篇底层源码拆解？或者最关心哪个平台的落地进度？<strong style="color:#0f172a;font-weight:700;">欢迎在评论区留言告诉我们！</strong></p>
+<hr style="border:none;border-top:1px solid #e2e8f0;margin:26px 0;" />
+<h3 style="font-size:16px;font-weight:700;color:#1e1b4b;margin:22px 0 10px 0;line-height:1.45;">加入技术交流群</h3>
+<p style="margin:0 0 14px 0;">欢迎扫码加入 <strong style="color:#0f172a;font-weight:700;">QQ 交流群（群号：<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:13px;color:#4f46e5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">922379598</code>）</strong>，与 AwAUI 作者及更多 .NET 跨平台 UI 开发者一起交流架构设计、试用反馈与生态共建：</p>
+<div style="margin:20px 0;text-align:center;"><img src="./assets/qq-group-qr.jpg" alt="加入技术交流群（群号 922379598）" style="max-width:300px;width:100%;height:auto;border-radius:14px;box-shadow:0 8px 24px rgba(15,23,42,0.12);" /><div style="text-align:center;font-size:12px;color:#94a3b8;margin-top:8px;">加入技术交流群（群号 922379598）</div></div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      setTimeout(() => el.classList.remove('show'), 2600);
+    }
+    function toggleWidth() {
+      document.getElementById('preview-shell').classList.toggle('mobile');
+    }
+    async function copyWechatHtml() {
+      const el = document.getElementById('wechat-article');
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      try {
+        document.execCommand('copy');
+        showToast('已复制公众号富文本！可直接粘贴到微信公众平台编辑器');
+      } catch (e) {
+        showToast('复制失败，请手动全选正文复制');
+      }
+      sel.removeAllRanges();
+    }
+    function svgToPng(svgEl, filename, scale = 2) {
+      return new Promise((resolve, reject) => {
+        const vb = svgEl.viewBox.baseVal;
+        const w = vb.width || 800;
+        const h = vb.height || 600;
+        const clone = svgEl.cloneNode(true);
+        clone.setAttribute('width', w);
+        clone.setAttribute('height', h);
+        const xml = new XMLSerializer().serializeToString(clone);
+        const blob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = w * scale;
+          canvas.height = h * scale;
+          const ctx = canvas.getContext('2d');
+          ctx.scale(scale, scale);
+          ctx.drawImage(img, 0, 0, w, h);
+          URL.revokeObjectURL(url);
+          const a = document.createElement('a');
+          a.download = filename;
+          a.href = canvas.toDataURL('image/png');
+          a.click();
+          resolve();
+        };
+        img.onerror = reject;
+        img.src = url;
+      });
+    }
+    async function exportAllPngs() {
+      const wraps = document.querySelectorAll('.svg-wrap');
+      for (const wrap of wraps) {
+        const svg = wrap.querySelector('svg');
+        const name = wrap.dataset.filename || 'chart.png';
+        await svgToPng(svg, name, 2);
+        await new Promise(r => setTimeout(r, 250));
+      }
+      showToast('已触发 ' + wraps.length + ' 张 2x 高清 PNG 下载，可直接上传至公众号素材库');
+    }
+  </script>
+</body>
+</html>

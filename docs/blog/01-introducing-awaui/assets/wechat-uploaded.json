@@ -1,0 +1,44 @@
+{
+  "00-cover.png": {
+    "fileid": "100005214",
+    "cdn_url": "https://mmbiz.qpic.cn/sz_mmbiz_png/zSenD5SGJuxtkqsbwNgHrIoJibOnDMTRHL8JJR5kUklM9iaUVnnFbn5jEIpA9Bp0uiaDHT54TCIEtyoadJyjjV11rAR8Wooq0VzglZL2slz8kI/0?wx_fmt=png&from=appmsg",
+    "ret": 0,
+    "err": "ok"
+  },
+  "01-platform-matrix.png": {
+    "fileid": "100005215",
+    "cdn_url": "https://mmbiz.qpic.cn/mmbiz_png/zSenD5SGJuznreV0KibYe2tRreQfw211L5p32BweccSHJTQ78XVZVodtXZ6IUnd4VUxLcwwVGNgNs178mrnkZT9Zpoeg174Dpj3xbibRuFelU/0?wx_fmt=png&from=appmsg",
+    "ret": 0,
+    "err": "ok"
+  },
+  "02-css-architecture.png": {
+    "fileid": "100005216",
+    "cdn_url": "https://mmbiz.qpic.cn/mmbiz_png/zSenD5SGJuymIWxickAZCv3Xb8Bqpp5hmGzXVMetPSRtEHww4dEibFYg9r6vvEfdURsyT2FfJxDB1fib6e8ib2ZfgbJmlQf7aBjuxKQqEZL7FiaE/0?wx_fmt=png&from=appmsg",
+    "ret": 0,
+    "err": "ok"
+  },
+  "03-performance-benchmark.png": {
+    "fileid": "100005217",
+    "cdn_url": "https://mmbiz.qpic.cn/mmbiz_png/zSenD5SGJuxtB0WqC4gvdygN0R0ue858y3x3bEHPhefo4fjhDvRwBP6NvE8sFxB9AN1v7f5wibKUUR5MiaCzjpgYL7FIaAOibgVMcnSx0sVPicM/0?wx_fmt=png&from=appmsg",
+    "ret": 0,
+    "err": "ok"
+  },
+  "04-lightweight-footprint.png": {
+    "fileid": "100005218",
+    "cdn_url": "https://mmbiz.qpic.cn/mmbiz_png/zSenD5SGJuxjQFhMf4XJf2SdVp3sGaa28HzTPJGwMw980gcoGh3KpJ9U7fd53lVtCpqw8iaNYaT0eP8BL7dSzqQXaTldXsKAcKqj809wRL24/0?wx_fmt=png&from=appmsg",
+    "ret": 0,
+    "err": "ok"
+  },
+  "05-frame-and-render-pipeline.png": {
+    "fileid": "100005219",
+    "cdn_url": "https://mmbiz.qpic.cn/sz_mmbiz_png/zSenD5SGJuzL0Gk8zj4uGFRJXQmV7giaeerSpODneiaDmehnlVQ8FHKBsmmkNtUKKW6Xyzia8z5z3vaTrVo2ykGiabuUNIIumkXoPP7kHORNbyc/0?wx_fmt=png&from=appmsg",
+    "ret": 0,
+    "err": "ok"
+  },
+  "qq-group-qr.jpg": {
+    "fileid": "100005220",
+    "cdn_url": "https://mmbiz.qpic.cn/mmbiz_jpg/zSenD5SGJuxDef1GibCZd3JdZPQhebt4UNjgrfPP3fwkMMDnsJRUq8BkQTcWM5iagUena0f7Y6ibyqKXVYWAuh8xicdLhaKHpn1ia4f1rfkddwDg/0?wx_fmt=jpeg&from=appmsg",
+    "ret": 0,
+    "err": "ok"
+  }
+}

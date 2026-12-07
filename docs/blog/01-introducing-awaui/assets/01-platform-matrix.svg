@@ -1,0 +1,160 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 620" width="800" height="620" role="img" aria-label="AwAUI 全平台与渲染后端架构全景图">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#eef2ff"/>
+    </linearGradient>
+    <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#7c3aed"/>
+    </linearGradient>
+    <linearGradient id="harmonyGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ecfdf5"/>
+      <stop offset="100%" stop-color="#d1fae5"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-4%" y="-6%" width="108%" height="118%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <style>
+    .font { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+  </style>
+
+  <!-- Outer Canvas -->
+  <rect x="0" y="0" width="800" height="620" rx="18" fill="url(#bgGrad)"/>
+  <rect x="0.75" y="0.75" width="798.5" height="618.5" rx="17.5" fill="none" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="400" y="38" text-anchor="middle" class="font" font-size="22" font-weight="700" fill="#0f172a">AwAUI 全平台与渲染后端架构全景</text>
+  <text x="400" y="60" text-anchor="middle" class="font" font-size="13" fill="#64748b">一套 .awaui + 标准 CSS 代码 · 100% 纯 C# 核心引擎 · 覆盖 7 大终端平台 + Headless</text>
+
+  <!-- Layer 1: Unified App Layer -->
+  <g filter="url(#cardShadow)">
+    <rect x="32" y="78" width="736" height="64" rx="12" fill="url(#brandGrad)"/>
+  </g>
+  <text x="52" y="102" class="font" font-size="12" font-weight="600" fill="#c7d2fe" letter-spacing="1">应用与 UI 层（单一代码源）</text>
+  <rect x="52" y="110" width="196" height="24" rx="12" fill="#ffffff" fill-opacity="0.18"/>
+  <text x="150" y="126" text-anchor="middle" class="font" font-size="12.5" font-weight="600" fill="#ffffff">.awaui 声明式单文件组件</text>
+  <rect x="262" y="110" width="210" height="24" rx="12" fill="#ffffff" fill-opacity="0.18"/>
+  <text x="367" y="126" text-anchor="middle" class="font" font-size="12.5" font-weight="600" fill="#ffffff">标准 CSS &amp; Tailwind v4</text>
+  <rect x="486" y="110" width="262" height="24" rx="12" fill="#ffffff" fill-opacity="0.18"/>
+  <text x="617" y="126" text-anchor="middle" class="font" font-size="12.5" font-weight="600" fill="#ffffff">Fluent / Shadcn 双轨组件库 · MVVM</text>
+
+  <!-- Connector 1 -->
+  <path d="M400 144 L400 166 M394 160 L400 167 L406 160" stroke="#6366f1" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Layer 2: Pure C# Core Engine -->
+  <g filter="url(#cardShadow)">
+    <rect x="32" y="172" width="736" height="102" rx="12" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.5"/>
+  </g>
+  <text x="52" y="196" class="font" font-size="13" font-weight="700" fill="#312e81">AwAUI 纯 C# 核心引擎</text>
+  <rect x="200" y="182" width="176" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/>
+  <text x="288" y="196" text-anchor="middle" class="font" font-size="11" font-weight="600" fill="#047857">0 字节第三方原生库依赖</text>
+
+  <!-- 4 Core Boxes -->
+  <rect x="48" y="210" width="166" height="50" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="131" y="232" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#1e293b">CSS &amp; 布局引擎</text>
+  <text x="131" y="250" text-anchor="middle" class="font" font-size="11" fill="#64748b">333 属性 · Flex / Grid</text>
+
+  <rect x="226" y="210" width="166" height="50" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="309" y="232" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#1e293b">DisplayList 录制</text>
+  <text x="309" y="250" text-anchor="middle" class="font" font-size="11" fill="#64748b">增量脏区 · 三道解耦接缝</text>
+
+  <rect x="404" y="210" width="166" height="50" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="487" y="232" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#1e293b">纯 C# OpenType</text>
+  <text x="487" y="250" text-anchor="middle" class="font" font-size="11" fill="#64748b">全语种整形 · Bidi / Emoji</text>
+
+  <rect x="582" y="210" width="170" height="50" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="667" y="232" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#1e293b">内建 F12 DevTools</text>
+  <text x="667" y="250" text-anchor="middle" class="font" font-size="11" fill="#64748b">元素树 · CSS 溯源 · 远程</text>
+
+  <!-- Connector 2 -->
+  <path d="M400 276 L400 298 M394 292 L400 299 L406 292" stroke="#6366f1" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Layer 3: RHI & 6 Render Backends -->
+  <g filter="url(#cardShadow)">
+    <rect x="32" y="304" width="736" height="72" rx="12" fill="#ffffff" stroke="#bae6fd" stroke-width="1.5"/>
+  </g>
+  <text x="52" y="326" class="font" font-size="12.5" font-weight="700" fill="#0369a1">统一 RHI 图形抽象 &amp; 6 大自研渲染后端（SDF GPU 快速路径 + SIMD 软件兜底）</text>
+
+  <rect x="48" y="336" width="110" height="28" rx="6" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+  <text x="103" y="355" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#1d4ed8">Direct3D 11</text>
+
+  <rect x="166" y="336" width="110" height="28" rx="6" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+  <text x="221" y="355" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#1d4ed8">Metal</text>
+
+  <rect x="284" y="336" width="110" height="28" rx="6" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+  <text x="339" y="355" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#1d4ed8">Vulkan</text>
+
+  <rect x="402" y="336" width="110" height="28" rx="6" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+  <text x="457" y="355" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#1d4ed8">OpenGL ES 3</text>
+
+  <rect x="520" y="336" width="110" height="28" rx="6" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+  <text x="575" y="355" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#1d4ed8">WebGL 2</text>
+
+  <rect x="638" y="336" width="114" height="28" rx="6" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/>
+  <text x="695" y="355" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#047857">SIMD 软光栅</text>
+
+  <!-- Connector 3 -->
+  <path d="M400 378 L400 398 M394 392 L400 399 L406 392" stroke="#6366f1" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Layer 4: 7+1 Platform Grid -->
+  <!-- Row 1 (Desktop + Web) -->
+  <g filter="url(#cardShadow)">
+    <rect x="32" y="404" width="175" height="76" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <rect x="32" y="404" width="175" height="5" rx="2.5" fill="#2563eb"/>
+    <text x="46" y="431" class="font" font-size="15" font-weight="700" fill="#0f172a">Windows</text>
+    <text x="46" y="450" class="font" font-size="11.5" fill="#475569">Win32 · D3D11 / Vulkan</text>
+    <text x="46" y="467" class="font" font-size="11" fill="#64748b">零外部依赖 COM 互操作</text>
+
+    <rect x="219" y="404" width="175" height="76" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <rect x="219" y="404" width="175" height="5" rx="2.5" fill="#4f46e5"/>
+    <text x="233" y="431" class="font" font-size="15" font-weight="700" fill="#0f172a">macOS</text>
+    <text x="233" y="450" class="font" font-size="11.5" fill="#475569">AppKit · Metal 硬件加速</text>
+    <text x="233" y="467" class="font" font-size="11" fill="#64748b">裸 ObjC · 无 Workload AOT</text>
+
+    <rect x="406" y="404" width="175" height="76" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <rect x="406" y="404" width="175" height="5" rx="2.5" fill="#d97706"/>
+    <text x="420" y="431" class="font" font-size="15" font-weight="700" fill="#0f172a">Linux</text>
+    <text x="420" y="450" class="font" font-size="11.5" fill="#475569">Wayland &amp; X11 自动回退</text>
+    <text x="420" y="467" class="font" font-size="11" fill="#64748b">Vulkan / GLES3 / 软件渲染</text>
+
+    <rect x="593" y="404" width="175" height="76" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <rect x="593" y="404" width="175" height="5" rx="2.5" fill="#7c3aed"/>
+    <text x="607" y="431" class="font" font-size="15" font-weight="700" fill="#0f172a">WebAssembly</text>
+    <text x="607" y="450" class="font" font-size="11.5" fill="#475569">Browser · WebGL 2</text>
+    <text x="607" y="467" class="font" font-size="11" fill="#64748b">单线程运行 · 纯前端交付</text>
+  </g>
+
+  <!-- Row 2 (Mobile + HarmonyOS + Headless) -->
+  <g filter="url(#cardShadow)">
+    <rect x="32" y="492" width="175" height="76" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <rect x="32" y="492" width="175" height="5" rx="2.5" fill="#16a34a"/>
+    <text x="46" y="519" class="font" font-size="15" font-weight="700" fill="#0f172a">Android</text>
+    <text x="46" y="538" class="font" font-size="11.5" fill="#475569">SurfaceView · GLES3 / VK</text>
+    <text x="46" y="555" class="font" font-size="11" fill="#64748b">触摸手势 · IME · 无障碍</text>
+
+    <rect x="219" y="492" width="175" height="76" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <rect x="219" y="492" width="175" height="5" rx="2.5" fill="#0ea5e9"/>
+    <text x="233" y="519" class="font" font-size="15" font-weight="700" fill="#0f172a">iOS</text>
+    <text x="233" y="538" class="font" font-size="11.5" fill="#475569">UIView · CAMetalLayer</text>
+    <text x="233" y="555" class="font" font-size="11" fill="#64748b">原生 AOT 优先 · 惯性滚动</text>
+
+    <rect x="406" y="492" width="175" height="76" rx="10" fill="url(#harmonyGrad)" stroke="#34d399" stroke-width="1.5"/>
+    <rect x="406" y="492" width="175" height="5" rx="2.5" fill="#059669"/>
+    <text x="420" y="519" class="font" font-size="15" font-weight="700" fill="#064e3b">HarmonyOS 鸿蒙</text>
+    <text x="420" y="538" class="font" font-size="11.5" fill="#065f46">NativeAOT + NDK 直连</text>
+    <text x="420" y="555" class="font" font-size="11" fill="#047857">XComponent · Web/音视频</text>
+
+    <rect x="593" y="492" width="175" height="76" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2" stroke-dasharray="4 3"/>
+    <rect x="593" y="492" width="175" height="5" rx="2.5" fill="#64748b"/>
+    <text x="607" y="519" class="font" font-size="15" font-weight="700" fill="#334155">Headless 无头</text>
+    <text x="607" y="538" class="font" font-size="11.5" fill="#475569">无窗口离屏渲染平台</text>
+    <text x="607" y="555" class="font" font-size="11" fill="#64748b">CI 自动化测试 · 黄金图比对</text>
+  </g>
+
+  <!-- Bottom Optional Extension Strip -->
+  <rect x="32" y="582" width="736" height="26" rx="8" fill="#e2e8f0" fill-opacity="0.55"/>
+  <text x="400" y="599" text-anchor="middle" class="font" font-size="11.5" fill="#475569">按需引用可选扩展（NativeAOT 零残留裁剪）：WebView 全平台承载 · 原生音视频 Media · Charts 图表 · 零拷贝 3D GpuViewport</text>
+</svg>

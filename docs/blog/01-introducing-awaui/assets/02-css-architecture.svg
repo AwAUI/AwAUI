@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 548" width="800" height="548" role="img" aria-label="AwAUI 标准 CSS 引擎与现代双轨组件生态图">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f5f3ff"/>
+    </linearGradient>
+    <linearGradient id="accent2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#7c3aed"/>
+    </linearGradient>
+    <filter id="sh2" x="-4%" y="-6%" width="108%" height="118%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <style>
+    .font { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+  </style>
+
+  <rect x="0" y="0" width="800" height="548" rx="18" fill="url(#bg2)"/>
+  <rect x="0.75" y="0.75" width="798.5" height="546.5" rx="17.5" fill="none" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="400" y="38" text-anchor="middle" class="font" font-size="22" font-weight="700" fill="#0f172a">标准 CSS 引擎与现代双轨 UI 生态</text>
+  <text x="400" y="60" text-anchor="middle" class="font" font-size="13" fill="#64748b">告别 XAML 繁琐样式样板 · 沿用 Web 与 AI 通用语 · 纯 C# 落地标准 CSS &amp; Tailwind v4</text>
+
+  <!-- Top Comparison: XAML vs AwAUI CSS -->
+  <g filter="url(#sh2)">
+    <rect x="32" y="78" width="346" height="84" rx="11" fill="#ffffff" stroke="#fecaca" stroke-width="1.5"/>
+    <rect x="46" y="90" width="96" height="20" rx="10" fill="#fef2f2"/>
+    <text x="94" y="104" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#dc2626">传统 XAML 体系</text>
+    <text x="46" y="128" class="mono" font-size="11.5" fill="#64748b">&lt;Style Selector="Button.danger:pointerover"&gt;</text>
+    <text x="46" y="147" class="font" font-size="11.5" fill="#64748b">Setter / ControlTheme 冗长 · 与前端割裂 · AI 易出错</text>
+
+    <rect x="422" y="78" width="346" height="84" rx="11" fill="#ffffff" stroke="#818cf8" stroke-width="1.8"/>
+    <rect x="436" y="90" width="112" height="20" rx="10" fill="#eef2ff"/>
+    <text x="492" y="104" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#4f46e5">AwAUI 标准 CSS</text>
+    <text x="436" y="128" class="mono" font-size="11.5" fill="#312e81">.danger:hover { background: #b91c1c; }</text>
+    <text x="436" y="147" class="font" font-size="11.5" fill="#4338ca">作用域 &lt;style scoped&gt; · Tailwind v4 · 编译期诊断</text>
+  </g>
+
+  <!-- VS Badge -->
+  <circle cx="400" cy="120" r="17" fill="url(#accent2)"/>
+  <text x="400" y="125" text-anchor="middle" class="font" font-size="11" font-weight="800" fill="#ffffff">VS</text>
+
+  <!-- Middle Core Engine -->
+  <g filter="url(#sh2)">
+    <rect x="32" y="180" width="736" height="174" rx="12" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.5"/>
+  </g>
+  <text x="52" y="205" class="font" font-size="14" font-weight="700" fill="#1e1b4b">纯 C# 样式与布局内核（强类型 ComputedStyle，布局绘制零字符串）</text>
+
+  <!-- Card 1: CSS Engine -->
+  <rect x="48" y="220" width="224" height="118" rx="9" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="48" y="220" width="224" height="28" rx="9" fill="#eef2ff"/>
+  <text x="62" y="239" class="font" font-size="12.5" font-weight="700" fill="#4338ca">333 个标准 CSS 属性</text>
+  <text x="62" y="266" class="font" font-size="11.5" fill="#334155">• 237 长属性 + 96 简写（12 组）</text>
+  <text x="62" y="285" class="font" font-size="11.5" fill="#334155">• CSS Cascade 5 / @layer / !important</text>
+  <text x="62" y="304" class="font" font-size="11.5" fill="#334155">• var() / @media / @keyframes / &amp;</text>
+  <text x="62" y="323" class="font" font-size="11.5" fill="#334155">• oklch / color-mix() / clamp()</text>
+
+  <!-- Card 2: Layout Engine -->
+  <rect x="288" y="220" width="224" height="118" rx="9" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="288" y="220" width="224" height="28" rx="9" fill="#ecfeff"/>
+  <text x="302" y="239" class="font" font-size="12.5" font-weight="700" fill="#0e7490">现代 CSS 布局引擎</text>
+  <text x="302" y="266" class="font" font-size="11.5" fill="#334155">• Flexbox 弹性盒子完整实现</text>
+  <text x="302" y="285" class="font" font-size="11.5" fill="#334155">• CSS Grid（fr / minmax / gap）</text>
+  <text x="302" y="304" class="font" font-size="11.5" fill="#334155">• Block / Inline / Table 排版</text>
+  <text x="302" y="323" class="font" font-size="11.5" fill="#334155">• absolute / fixed / sticky 定位</text>
+
+  <!-- Card 3: Tailwind v4 -->
+  <rect x="528" y="220" width="224" height="118" rx="9" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="528" y="220" width="224" height="28" rx="9" fill="#ecfdf5"/>
+  <text x="542" y="239" class="font" font-size="12.5" font-weight="700" fill="#047857">纯 C# Tailwind v4 编译器</text>
+  <text x="542" y="266" class="font" font-size="11.5" fill="#334155">• 对齐 Tailwind v4.3.5 输出语义</text>
+  <text x="542" y="285" class="font" font-size="11.5" fill="#334155">• @theme / @utility / @apply</text>
+  <text x="542" y="304" class="font" font-size="11.5" fill="#334155">• 构建期预编译 + 运行时补全</text>
+  <text x="542" y="323" class="font" font-size="11.5" fill="#334155">• 内建 Cn 冲突消解与 Cva 变体</text>
+
+  <!-- Connector -->
+  <path d="M400 356 L400 374 M394 368 L400 375 L406 368" stroke="#6366f1" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Shared Primitives Bar -->
+  <rect x="32" y="378" width="736" height="36" rx="9" fill="#312e81"/>
+  <text x="400" y="401" text-anchor="middle" class="font" font-size="12.5" font-weight="600" fill="#ffffff">共享无样式行为原语（AwAUI.Controls.Primitives）：焦点管理 · Popper 浮层定位 · 虚拟化 · ARIA 语义</text>
+
+  <!-- Dual Stack Cards -->
+  <g filter="url(#sh2)">
+    <!-- Stack A -->
+    <rect x="32" y="428" width="356" height="96" rx="11" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.5"/>
+    <rect x="46" y="440" width="110" height="20" rx="10" fill="#dbeafe"/>
+    <text x="101" y="454" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#1d4ed8">Stack A · 经典桌面</text>
+    <text x="166" y="455" class="font" font-size="13.5" font-weight="700" fill="#0f172a">Fluent 标准控件栈</text>
+    <text x="46" y="481" class="font" font-size="12" fill="#475569">AwAUI.Controls + AwAUI.Themes.Fluent + DataGrid</text>
+    <text x="46" y="502" class="font" font-size="11.5" fill="#64748b">保留 Content / ItemsSource / ICommand 习惯，平滑迁移</text>
+
+    <!-- Stack B -->
+    <rect x="412" y="428" width="356" height="96" rx="11" fill="#ffffff" stroke="#a78bfa" stroke-width="1.8"/>
+    <rect x="426" y="440" width="126" height="20" rx="10" fill="#ede9fe"/>
+    <text x="489" y="454" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#6d28d9">Stack B · 官方推荐</text>
+    <text x="562" y="455" class="font" font-size="13.5" font-weight="700" fill="#0f172a">Shadcn + Tailwind 栈</text>
+    <text x="426" y="481" class="font" font-size="12" fill="#475569">AwAUI.Shadcn（New York v4）+ AwAUI.Tailwind</text>
+    <text x="426" y="502" class="font" font-size="11.5" fill="#64748b">Dialog / Command / Calendar / Sonner · 支持 awaui add</text>
+  </g>
+</svg>
