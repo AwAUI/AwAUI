@@ -9,6 +9,8 @@
     <RootNamespace>AwAUI</RootNamespace>
     <!-- 元包没有自己的程序集 -->
     <IncludeBuildOutput>false</IncludeBuildOutput>
+    <!-- 没有程序集也就没有 .pdb；继承的 IncludeSymbols=true 会产生被 nuget.org 拒绝的空符号包 -->
+    <IncludeSymbols>false</IncludeSymbols>
     <Description>AwAUI metapackage: core runtime, default software renderer, text stack, standard controls, and the Fluent theme.</Description>
     <!--
       只有依赖、没有 lib/ref 程序集的元包会触发 NU5128（依赖组没有对应的 lib/ref 目标框架）。
