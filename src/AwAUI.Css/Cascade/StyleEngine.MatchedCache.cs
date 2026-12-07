@@ -26,49 +26,38 @@ namespace AwAUI.Css.Cascade;
 // 样式表重新编译时整体清空。
 public sealed partial class StyleEngine
 {
-    const int InitialMatchedCacheSets = 64;   // 初始 64 组 × 4 路 = 256 槽（~2 KB），小树不浪费 64 KB
-    const int MaxMatchedCacheSets = 2048;     // 上限 2048 组 × 4 路组相联 LRU = 8192 槽，消除大型 Tailwind 树碰撞抖动
+    const int InitialMatchedCacheSets = 64;   // 初始 64 组 × 4 路 = 256 槽（~2 KB），小树不浪费
+    const int MaxMatchedCacheSets = 1024;     // 上限 1024 组 × 4 路组相联 LRU = 4096 槽，兼顾明暗主题双态命中与低常驻堆占用
     const int MatchedCacheWays = 4;
     const int RootMatchedCacheSize = 8;  // 根元素独立 8 槽 LRU，防止被任意后代元素碰撞驱逐
     const int RootMatchedSlotSentinel = int.MaxValue;
 
-    /// <summary>参与级联的声明块的标识（不含匹配记录与选择器：它们只影响诊断）。</summary>
+    /// <summary>
+    /// 已按级联降序排好的声明块标识（24 B，原 64 B）：排序后真正影响级联与 <c>revert / revert-layer</c> 结果的只有声明数组、所在层、层级与来源。
+    /// </summary>
     readonly struct BlockKey : IEquatable<BlockKey>
     {
         public BlockKey(in Block b)
         {
             Declarations = b.Declarations;
-            Rule = b.Rule;
             Layer = b.Layer;
-            Level = b.Level;
-            LayerKey = b.LayerKey;
-            Specificity = b.Specificity;
-            Proximity = b.Proximity;
-            Order = b.Order;
-            OriginRank = b.OriginRank;
+            LevelAndOrigin = (b.Level << 8) | b.OriginRank;
         }
 
         public readonly ParsedDeclaration[] Declarations;
-        public readonly CompiledRule? Rule;
         public readonly LayerNode? Layer;
-        public readonly int Level;
-        public readonly int LayerKey;
-        public readonly Specificity Specificity;
-        public readonly int Proximity;
-        public readonly int Order;
-        public readonly byte OriginRank;
+        public readonly int LevelAndOrigin;
 
-        public bool Equals(BlockKey o) => Matches(o.Declarations, o.Rule, o.Layer, o.Level, o.LayerKey, o.Specificity, o.Proximity, o.Order, o.OriginRank);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(BlockKey o)
+            => ReferenceEquals(Declarations, o.Declarations) && ReferenceEquals(Layer, o.Layer) && LevelAndOrigin == o.LevelAndOrigin;
 
-        public bool Matches(in Block b) => Matches(b.Declarations, b.Rule, b.Layer, b.Level, b.LayerKey, b.Specificity, b.Proximity, b.Order, b.OriginRank);
-
-        bool Matches(ParsedDeclaration[] declarations, CompiledRule? rule, LayerNode? layer, int level, int layerKey, Specificity specificity, int proximity,
-            int order, byte originRank)
-            => ReferenceEquals(Declarations, declarations) && ReferenceEquals(Rule, rule) && ReferenceEquals(Layer, layer)
-               && Level == level && LayerKey == layerKey && Specificity.Equals(specificity) && Proximity == proximity && Order == order && OriginRank == originRank;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Matches(in Block b)
+            => ReferenceEquals(Declarations, b.Declarations) && ReferenceEquals(Layer, b.Layer) && LevelAndOrigin == ((b.Level << 8) | b.OriginRank);
 
         public override bool Equals(object? obj) => obj is BlockKey k && Equals(k);
-        public override int GetHashCode() => HashCodeCompat.Combine(RuntimeHelpers.GetHashCode(Declarations), Level, Order);
+        public override int GetHashCode() => HashCodeCompat.Combine(RuntimeHelpers.GetHashCode(Declarations), LevelAndOrigin);
     }
 
     sealed class MatchedEntry
@@ -137,8 +126,7 @@ public sealed partial class StyleEngine
         for (int i = 0; i < blocks.Length; i++)
         {
             ref readonly var b = ref blocks[i];
-            h = unchecked((h ^ (uint)RuntimeHelpers.GetHashCode(b.Declarations)) * 16777619u ^ (uint)b.Order);
-            h = unchecked((h ^ (uint)b.Specificity.GetHashCode()) * 16777619u);
+            h = unchecked((h ^ (uint)RuntimeHelpers.GetHashCode(b.Declarations)) * 16777619u ^ (uint)((b.Level << 8) | b.OriginRank));
         }
         _lastMatchedHash = h;
         return (int)(h & (uint)(_matchedCacheSets - 1)) * MatchedCacheWays;
@@ -203,7 +191,7 @@ public sealed partial class StyleEngine
         }
         else
         {
-            // 按需扩容（64 → 256 → 1024 → 2048 组）：小型界面常驻仅 2 KB，大型树自动扩至 8192 槽
+            // 按需扩容（64 → 256 → 1024 组）：小型界面常驻仅 2 KB，大型树封顶 4096 槽
             if (_matchedCachePopulated >= _matchedCacheSets * 2 && _matchedCacheSets < MaxMatchedCacheSets)
             {
                 _matchedCacheSets = Math.Min(_matchedCacheSets * 4, MaxMatchedCacheSets);
@@ -226,7 +214,8 @@ public sealed partial class StyleEngine
 
         int blockCount = _blocks.Count;
         var keys = entry.Blocks;
-        if (keys.Length < blockCount) keys = entry.Blocks = new BlockKey[blockCount];
+        if (keys.Length < blockCount || keys.Length > blockCount * 2 + 16)
+            keys = entry.Blocks = blockCount == 0 ? Array.Empty<BlockKey>() : new BlockKey[blockCount];
         var blocks = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_blocks);
         for (int i = 0; i < blockCount; i++) keys[i] = new BlockKey(in blocks[i]);
         entry.BlockCount = blockCount;

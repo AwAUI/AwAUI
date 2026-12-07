@@ -981,6 +981,57 @@ public class Element
         _root?.NotifyInlineStyleChanged(this);
     }
 
+    /// <summary>
+    /// 批量设置运行时样式覆盖（如主题一次性写入数十个 CSS 自定义属性）：仅在全部更新完成后拼接一次 <c>EffectiveStyle</c> 并通知管线，
+    /// 避免逐项调用 <see cref="SetStyleOverride"/> 时反复拼接内联样式字符串与重复触发失效。
+    /// </summary>
+    public void SetStyleOverrides(ReadOnlySpan<KeyValuePair<string, string>> overrides)
+    {
+        if (overrides.IsEmpty) return;
+        bool changed = false;
+        var list = _rare?.StyleOverrides;
+        for (int k = 0; k < overrides.Length; k++)
+        {
+            var property = overrides[k].Key;
+            var value = overrides[k].Value;
+            ValidateOverrideName(property, nameof(overrides));
+            if (value is not null && value.Trim().Length == 0) value = null;
+            if (value is not null)
+            {
+                if (value.Length > MaxOverrideValueLength) throw new ArgumentException("样式值过长。", nameof(overrides));
+                if (value.IndexOfAny(s_forbiddenStyleChars) >= 0) throw new ArgumentException("样式值不能包含 ; { }。", nameof(overrides));
+                if (!IsSelfContainedValue(value)) throw new ArgumentException("样式值的引号或括号不配对，或含有注释。", nameof(overrides));
+            }
+            int index = -1;
+            if (list is not null)
+            {
+                for (int i = 0; i < list.Count; i++)
+                    if (string.Equals(list[i].Key, property, StringComparison.Ordinal)) { index = i; break; }
+            }
+            if (value is null)
+            {
+                if (index < 0) continue;
+                list!.RemoveAt(index);
+                if (list.Count == 0) { _rare!.StyleOverrides = null; list = null; }
+                changed = true;
+            }
+            else
+            {
+                if (index >= 0 && string.Equals(list![index].Value, value, StringComparison.Ordinal)) continue;
+                list ??= Rare.StyleOverrides = new List<KeyValuePair<string, string>>(overrides.Length);
+                if (list.Count >= MaxOverrides && index < 0) throw new InvalidOperationException("运行时样式覆盖过多。");
+                var kv = new KeyValuePair<string, string>(property, value);
+                if (index >= 0) list[index] = kv;
+                else list.Add(kv);
+                changed = true;
+            }
+        }
+        if (!changed) return;
+        Rare.EffectiveStyle = _rare!.StyleOverrides is null ? null : ComposeStyle();
+        MarkDirty(ElementDirtyFlags.Style, "style");
+        _root?.NotifyInlineStyleChanged(this);
+    }
+
     /// <summary>读取 <see cref="SetStyleOverride"/> 设置的值；没有时返回 null。</summary>
     public string? GetStyleOverride(string property)
     {

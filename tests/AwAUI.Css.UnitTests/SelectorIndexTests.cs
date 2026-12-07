@@ -22,7 +22,7 @@ public class SelectorIndexTests
         var index = new SelectorIndex<CssStyleRule>();
         foreach (var r in sheet.EnumerateRules().OfType<CssStyleRule>()) index.Add(r.Selectors, r);
         Assert.Equal(11, index.Count);
-        Assert.Equal(2, index.UniversalCount); // '*' 与 '.list > :hover'；'&:hover' 借用了父规则的 .btn
+        Assert.Equal(1, index.UniversalCount); // '*'；'.list > :hover' 归入父级类桶 .list，'&:hover' 借用了父规则的 .btn
 
         var item = new El("Item", classes: "item special");
         new El("Div", id: "main").Add(new El("Div", classes: "list").Add(item));

@@ -124,7 +124,8 @@ internal sealed partial class FrameRecorder
         // 同一帧内相同的降级信息只上报一次（与软件后端相同）
         _degraded = degraded is null ? null : ReportOnce;
         _glyphRasterizer = new GlyphRasterizer(_rasterizer);
-        _shadows = new ShadowRasterizer(_rasterizer);
+        // GPU 后端九宫格阴影上传后驻留于 MaskAtlas，CPU 浮点缓存收紧到 4 MB（1 << 20 floats）避免长期滞留 LOH
+        _shadows = new ShadowRasterizer(_rasterizer, new ShadowRasterizer.MaskCache(1 << 20));
         _supportsFramebufferFetch = capabilities?.SupportsFramebufferFetch ?? false;
         _supportsFusedFilterLayer = capabilities?.SupportsFusedFilterLayer ?? false;
         _supportsSpecializedPipelines = capabilities?.SupportsSpecializedPipelines ?? false;
@@ -1458,7 +1459,11 @@ internal sealed partial class FrameRecorder
         }
     }
 
-    internal void ClearShadowSlots() => _shadowSlots.Clear();
+    internal void ClearShadowSlots()
+    {
+        _shadowSlots.Clear();
+        _shadows.ClearCache();
+    }
 
     /// <summary>旋转、错切或翻转下的盒阴影：用软件后端的同一实现（<see cref="ShadowRasterizer"/>）在 CPU 上生成覆盖率，再作为 A8 掩码绘制。</summary>
     void BoxShadowOnCpu(in BoxShadowCmd c)

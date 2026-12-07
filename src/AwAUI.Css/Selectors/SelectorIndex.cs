@@ -29,7 +29,8 @@ public sealed class SelectorIndex<T>
     /// <summary>索引中的一项。</summary>
     public sealed class Entry
     {
-        internal Entry(ComplexSelector selector, T value, int order, PseudoStates requiredStates, PseudoElementKind targetPseudo, bool exactBucketMatch)
+        internal Entry(ComplexSelector selector, T value, int order, PseudoStates requiredStates, PseudoElementKind targetPseudo,
+            bool exactBucketMatch, bool requiresRoot, bool requiresNonClassAttr)
         {
             Selector = selector;
             Value = value;
@@ -38,6 +39,8 @@ public sealed class SelectorIndex<T>
             RequiredStates = requiredStates;
             TargetPseudo = targetPseudo;
             ExactBucketMatch = exactBucketMatch;
+            RequiresRoot = requiresRoot;
+            RequiresNonClassAttr = requiresNonClassAttr;
             ContainsHas = selector.ContainsHas;
         }
 
@@ -67,9 +70,15 @@ public sealed class SelectorIndex<T>
 
         /// <summary>内联缓存的 <see cref="ComplexSelector.ContainsHas"/>。</summary>
         internal readonly bool ContainsHas;
+
+        /// <summary>主体要求 <c>:root</c>：非根元素单指令拒绝。</summary>
+        internal readonly bool RequiresRoot;
+
+        /// <summary>主体要求非 <c>class</c> 的属性选择器（如 <c>[hidden]</c>、<c>[data-*]</c>）：普通无属性元素单指令拒绝。</summary>
+        internal readonly bool RequiresNonClassAttr;
     }
 
-    enum BucketKind { Id, Class, Tag, Part, Universal }
+    enum BucketKind { Id, Class, Tag, Part, ParentClass, Universal }
 
     static readonly Comparison<Entry> ByOrderComparison = (a, b) => a.Order.CompareTo(b.Order);
 
@@ -80,19 +89,23 @@ public sealed class SelectorIndex<T>
         public readonly Dictionary<string, List<Entry>> Classes = new(StringComparer.Ordinal);
         public readonly Dictionary<string, List<Entry>> Tags = new(AsciiCase.Comparer);
         public readonly Dictionary<string, List<Entry>> Parts = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, List<Entry>> ParentClasses = new(StringComparer.Ordinal);
         public readonly List<Entry> Universal = new();
 
         // 预匹配样式共享安全性元数据（按桶记录含兄弟组合器 / 结构伪类 / :has() / 非状态伪类的规则）
         HashSet<string>? _classBreakers;
         HashSet<string>? _tagBreakers;
+        HashSet<string>? _parentClassBreakers;
         FrozenSet<string>? _frozenClassBreakers;
         FrozenSet<string>? _frozenTagBreakers;
+        FrozenSet<string>? _frozenParentClassBreakers;
         bool _universalBreaker;
 
         FrozenDictionary<string, Entry[]>? _frozenIds;
         FrozenDictionary<string, Entry[]>? _frozenClasses;
         FrozenDictionary<string, Entry[]>? _frozenTags;
         FrozenDictionary<string, Entry[]>? _frozenParts;
+        FrozenDictionary<string, Entry[]>? _frozenParentClasses;
         Entry[]? _frozenUniversal;
         bool _frozen;
 
@@ -101,9 +114,9 @@ public sealed class SelectorIndex<T>
             if (_frozen)
             {
                 _frozen = false;
-                _frozenIds = _frozenClasses = _frozenTags = _frozenParts = null;
+                _frozenIds = _frozenClasses = _frozenTags = _frozenParts = _frozenParentClasses = null;
                 _frozenUniversal = null;
-                _frozenClassBreakers = _frozenTagBreakers = null;
+                _frozenClassBreakers = _frozenTagBreakers = _frozenParentClassBreakers = null;
             }
             switch (kind)
             {
@@ -117,6 +130,10 @@ public sealed class SelectorIndex<T>
                     if (isSharingBreaker) (_tagBreakers ??= new HashSet<string>(AsciiCase.Comparer)).Add(key!);
                     break;
                 case BucketKind.Part: AddTo(Parts, key!, entry); break;
+                case BucketKind.ParentClass:
+                    AddTo(ParentClasses, key!, entry);
+                    if (isSharingBreaker) (_parentClassBreakers ??= new HashSet<string>(StringComparer.Ordinal)).Add(key!);
+                    break;
                 default:
                     Universal.Add(entry);
                     if (isSharingBreaker) _universalBreaker = true;
@@ -131,9 +148,11 @@ public sealed class SelectorIndex<T>
             _frozenClasses = Classes.Count > 0 ? FreezeMap(Classes, StringComparer.Ordinal) : null;
             _frozenTags = Tags.Count > 0 ? FreezeMap(Tags, AsciiCase.Comparer) : null;
             _frozenParts = Parts.Count > 0 ? FreezeMap(Parts, StringComparer.Ordinal) : null;
+            _frozenParentClasses = ParentClasses.Count > 0 ? FreezeMap(ParentClasses, StringComparer.Ordinal) : null;
             _frozenUniversal = Universal.Count > 0 ? Universal.ToArray() : Array.Empty<Entry>();
             _frozenClassBreakers = _classBreakers is { Count: > 0 } cb ? cb.ToFrozenSet(StringComparer.Ordinal) : null;
             _frozenTagBreakers = _tagBreakers is { Count: > 0 } tb ? tb.ToFrozenSet(AsciiCase.Comparer) : null;
+            _frozenParentClassBreakers = _parentClassBreakers is { Count: > 0 } pcb ? pcb.ToFrozenSet(StringComparer.Ordinal) : null;
             _frozen = true;
         }
 
@@ -144,30 +163,44 @@ public sealed class SelectorIndex<T>
             if (_frozen)
             {
                 if (_frozenTagBreakers is not null && _frozenTagBreakers.Contains(element.Tag)) return false;
-                if (_frozenClassBreakers is not null)
-                {
-                    var classes = element.Classes;
-                    if (classes is string[] arr)
-                    {
-                        for (int i = 0; i < arr.Length; i++)
-                            if (_frozenClassBreakers.Contains(arr[i])) return false;
-                    }
-                    else
-                    {
-                        for (int i = 0; i < classes.Count; i++)
-                            if (_frozenClassBreakers.Contains(classes[i])) return false;
-                    }
-                }
+                if (_frozenClassBreakers is not null && HasAnyBreaker(_frozenClassBreakers, element.Classes)) return false;
+                if (_frozenParentClassBreakers is not null && element.Parent is { } parent && HasAnyBreaker(_frozenParentClassBreakers, parent.Classes)) return false;
                 return true;
             }
             if (_tagBreakers is not null && _tagBreakers.Contains(element.Tag)) return false;
-            if (_classBreakers is not null)
-            {
-                var classes = element.Classes;
-                for (int i = 0; i < classes.Count; i++)
-                    if (_classBreakers.Contains(classes[i])) return false;
-            }
+            if (_classBreakers is not null && HasAnyBreaker(_classBreakers, element.Classes)) return false;
+            if (_parentClassBreakers is not null && element.Parent is { } parent2 && HasAnyBreaker(_parentClassBreakers, parent2.Classes)) return false;
             return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool HasAnyBreaker(FrozenSet<string> breakers, IReadOnlyList<string> classes)
+        {
+            if (classes is string[] arr)
+            {
+                for (int i = 0; i < arr.Length; i++)
+                    if (breakers.Contains(arr[i])) return true;
+                return false;
+            }
+            int count = classes.Count;
+            for (int i = 0; i < count; i++)
+                if (breakers.Contains(classes[i])) return true;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool HasAnyBreaker(HashSet<string> breakers, IReadOnlyList<string> classes)
+        {
+            if (classes is string[] arr)
+            {
+                for (int i = 0; i < arr.Length; i++)
+                    if (breakers.Contains(arr[i])) return true;
+                return false;
+            }
+            int count = classes.Count;
+            for (int i = 0; i < count; i++)
+                if (breakers.Contains(classes[i])) return true;
+            return false;
         }
 
         static FrozenDictionary<string, Entry[]> FreezeMap(Dictionary<string, List<Entry>> map, IEqualityComparer<string> comparer)
@@ -209,6 +242,16 @@ public sealed class SelectorIndex<T>
                             result.AddRange(byPart);
                     }
                 }
+                if (_frozenParentClasses is not null && element.Parent is { } parentEl)
+                {
+                    var pClasses = parentEl.Classes;
+                    int pCount = pClasses.Count;
+                    for (int i = 0; i < pCount; i++)
+                    {
+                        if (_frozenParentClasses.TryGetValue(pClasses[i], out var byParent) && (i == 0 || !IsDuplicate(pClasses, i)))
+                            result.AddRange(byParent);
+                    }
+                }
                 if (_frozenUniversal is { Length: > 0 } univ)
                     result.AddRange(univ);
                 return;
@@ -235,6 +278,16 @@ public sealed class SelectorIndex<T>
                 {
                     if (Parts.TryGetValue(parts[i], out var byPart) && (i == 0 || !IsDuplicate(parts, i)))
                         result.AddRange(byPart);
+                }
+            }
+            if (ParentClasses.Count > 0 && element.Parent is { } parentEl2)
+            {
+                var pClasses = parentEl2.Classes;
+                int pCount = pClasses.Count;
+                for (int i = 0; i < pCount; i++)
+                {
+                    if (ParentClasses.TryGetValue(pClasses[i], out var byParent) && (i == 0 || !IsDuplicate(pClasses, i)))
+                        result.AddRange(byParent);
                 }
             }
             if (Universal.Count > 0) result.AddRange(Universal);
@@ -297,6 +350,28 @@ public sealed class SelectorIndex<T>
                             MatchSpan(byPart, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                     }
                 }
+                if (_frozenParentClasses is not null && element.Parent is { } parentEl)
+                {
+                    var pClasses = parentEl.Classes;
+                    if (pClasses is string[] pArr)
+                    {
+                        ReadOnlySpan<string> span = pArr;
+                        for (int i = 0; i < span.Length; i++)
+                        {
+                            if (_frozenParentClasses.TryGetValue(span[i], out var byParent) && (i == 0 || !IsDuplicateSpan(span, i)))
+                                MatchSpan(byParent, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        }
+                    }
+                    else
+                    {
+                        int pCount = pClasses.Count;
+                        for (int i = 0; i < pCount; i++)
+                        {
+                            if (_frozenParentClasses.TryGetValue(pClasses[i], out var byParent) && (i == 0 || !IsDuplicate(pClasses, i)))
+                                MatchSpan(byParent, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        }
+                    }
+                }
                 if (_frozenUniversal is { Length: > 0 } univ)
                     MatchSpan(univ, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 return;
@@ -327,6 +402,16 @@ public sealed class SelectorIndex<T>
                         MatchSpan(CollectionsMarshal.AsSpan(byPart), element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 }
             }
+            if (ParentClasses.Count > 0 && element.Parent is { } parentEl2)
+            {
+                var pClasses = parentEl2.Classes;
+                int pCount = pClasses.Count;
+                for (int i = 0; i < pCount; i++)
+                {
+                    if (ParentClasses.TryGetValue(pClasses[i], out var byParent) && (i == 0 || !IsDuplicate(pClasses, i)))
+                        MatchSpan(CollectionsMarshal.AsSpan(byParent), element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                }
+            }
             if (Universal.Count > 0)
                 MatchSpan(CollectionsMarshal.AsSpan(Universal), element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
         }
@@ -336,12 +421,16 @@ public sealed class SelectorIndex<T>
             List<Entry> result, ref HasMatchCache? hasCache, AncestorBloomFilter? ancestorBloom, ref TFilter filter, ref bool evaluatedHas)
             where TFilter : struct, IEntryFilter<T>
         {
+            bool isRoot = element.IsRoot;
+            bool isPlain = element.IsPlainForStyleSharing;
             for (int i = 0; i < entries.Length; i++)
             {
                 var e = entries[i];
                 if (!filter.Accept(e.Value)) continue;
                 if ((states & e.RequiredStates) != e.RequiredStates) continue;
                 if (e.TargetPseudo != pseudoElement) continue;
+                if (e.RequiresRoot && !isRoot) continue;
+                if (e.RequiresNonClassAttr && isPlain) continue;
                 if (e.ExactBucketMatch)
                 {
                     result.Add(e);
@@ -397,8 +486,8 @@ public sealed class SelectorIndex<T>
         var (kind, key) = KeyOf(selector);
         var pe = selector.PseudoElement?.PseudoElement ?? PseudoElementKind.None;
         var targetPseudo = pe == PseudoElementKind.Part ? PseudoElementKind.None : pe;
-        ExtractSubjectFastPath(selector, kind, key, targetPseudo, out var requiredStates, out bool exactBucketMatch);
-        var entry = new Entry(selector, value, Count++, requiredStates, targetPseudo, exactBucketMatch);
+        ExtractSubjectFastPath(selector, kind, key, targetPseudo, out var requiredStates, out bool exactBucketMatch, out bool requiresRoot, out bool requiresNonClassAttr);
+        var entry = new Entry(selector, value, Count++, requiredStates, targetPseudo, exactBucketMatch, requiresRoot, requiresNonClassAttr);
         if (entry.AncestorHashes.H0 != 0) HasAncestorHashes = true;
         bool targetsPseudo = TargetsPseudoElement(selector);
         bool breaker = !targetsPseudo && IsSharingBreaker(selector);
@@ -508,15 +597,18 @@ public sealed class SelectorIndex<T>
     };
 
     static void ExtractSubjectFastPath(ComplexSelector selector, BucketKind kind, string? key, PseudoElementKind targetPseudo,
-        out PseudoStates requiredStates, out bool exactBucketMatch)
+        out PseudoStates requiredStates, out bool exactBucketMatch, out bool requiresRoot, out bool requiresNonClassAttr)
     {
         requiredStates = PseudoStates.None;
+        requiresRoot = false;
+        requiresNonClassAttr = false;
         var subject = selector.Subject;
         bool canBeExact = selector.Compounds.Count == 1
             && subject.PseudoElementStates.Count == 0
             && subject.PseudoElement?.PseudoElement != PseudoElementKind.Part
             && targetPseudo != PseudoElementKind.Vendor
-            && kind != BucketKind.Part;
+            && kind != BucketKind.Part
+            && kind != BucketKind.ParentClass;
 
         var simples = subject.Selectors;
         for (int i = 0; i < simples.Count; i++)
@@ -524,12 +616,24 @@ public sealed class SelectorIndex<T>
             var s = simples[i];
             if (s is PseudoClassSelector pcs)
             {
+                if (pcs.PseudoClass == PseudoClass.Root)
+                {
+                    requiresRoot = true;
+                    canBeExact = false;
+                    continue;
+                }
                 var bit = ToStateBit(pcs.PseudoClass);
                 if (bit != PseudoStates.None)
                 {
                     requiredStates |= bit;
                     continue;
                 }
+                canBeExact = false;
+                continue;
+            }
+            if (s is AttributeSelector attr && !AsciiCase.EqualsIgnoreCase(attr.Name, "class"))
+            {
+                requiresNonClassAttr = true;
                 canBeExact = false;
                 continue;
             }
@@ -563,7 +667,42 @@ public sealed class SelectorIndex<T>
         var subject = selector.Subject;
         if (subject.PseudoElement is { PseudoElement: PseudoElementKind.Part } part && part.PartNames.Count > 0)
             return (BucketKind.Part, part.PartNames[0]);
-        return KeyOfCompound(subject, depth: 0);
+        var key = KeyOfCompound(subject, depth: 0);
+        if (key.Item1 != BucketKind.Universal) return key;
+        if (ExtractDirectParentClass(selector, depth: 0) is { } parentClass)
+            return (BucketKind.ParentClass, parentClass);
+        return key;
+    }
+
+    /// <summary>
+    /// 通配主体但带有明确直系父级类约束的选择器（如 Tailwind 的 <c>:where(.-space-x-2 &gt; :not(:last-child))</c>、
+    /// <c>.[&amp;&gt;*]:relative &gt; *</c>）：归入父级类桶，既免除全树通配扫描，又避免单个父级结构规则触发全局 <c>_universalBreaker</c>。
+    /// </summary>
+    static string? ExtractDirectParentClass(ComplexSelector selector, int depth)
+    {
+        if (depth > 8) return null;
+        int n = selector.Compounds.Count;
+        if (n >= 2 && selector.Combinators[n - 2] == Combinator.Child)
+        {
+            var parentCompound = selector.Compounds[n - 2];
+            var simples = parentCompound.Selectors;
+            for (int i = 0; i < simples.Count; i++)
+                if (simples[i] is ClassSelector cs) return cs.Name;
+        }
+        if (n == 1)
+        {
+            var simples = selector.Subject.Selectors;
+            for (int i = 0; i < simples.Count; i++)
+            {
+                if (simples[i] is LogicalSelector { LogicalKind: LogicalKind.Is or LogicalKind.Where, Arguments.Selectors.Count: 1 } logical)
+                {
+                    var inner = logical.Arguments.Selectors[0];
+                    if (inner.PseudoElement is null && ExtractDirectParentClass(inner, depth + 1) is { } pc)
+                        return pc;
+                }
+            }
+        }
+        return null;
     }
 
     static (BucketKind, string?) KeyOfCompound(CompoundSelector compound, int depth)
@@ -577,15 +716,25 @@ public sealed class SelectorIndex<T>
                 case ClassSelector c: cls ??= c.Name; break;
                 case TypeSelector t: tag ??= t.Name; break;
                 // :is(A B) / :where(A B) 只有一个参数时，匹配的元素必须匹配参数的主体 B：借用 B 的键
-                // （Tailwind 的 group-* / peer-* 变体都是这种形式）。多个参数时各自的键不同，不能只取其一。
-                case LogicalSelector { LogicalKind: LogicalKind.Is or LogicalKind.Where, Arguments.Selectors.Count: 1 } logical when depth < 8:
+                // （Tailwind 的 group-* / peer-* 变体都是这种形式）。多个参数时若全部分支共享同一类或标签，同样可安全借用。
+                case LogicalSelector { LogicalKind: LogicalKind.Is or LogicalKind.Where } logical when depth < 8 && logical.Arguments.Selectors.Count > 0:
                 {
-                    var inner = logical.Arguments.Selectors[0];
-                    if (inner.PseudoElement is not null) break;
-                    var (k, v) = KeyOfCompound(inner.Subject, depth + 1);
-                    if (k == BucketKind.Id) return (k, v);
-                    if (k == BucketKind.Class) cls ??= v;
-                    else if (k == BucketKind.Tag) tag ??= v;
+                    var branches = logical.Arguments.Selectors;
+                    if (branches.Count == 1)
+                    {
+                        var inner = branches[0];
+                        if (inner.PseudoElement is not null) break;
+                        var (k, v) = KeyOfCompound(inner.Subject, depth + 1);
+                        if (k == BucketKind.Id) return (k, v);
+                        if (k == BucketKind.Class) cls ??= v;
+                        else if (k == BucketKind.Tag) tag ??= v;
+                    }
+                    else
+                    {
+                        var common = CommonBranchKey(branches, depth + 1);
+                        if (common.Item1 == BucketKind.Class) cls ??= common.Item2;
+                        else if (common.Item1 == BucketKind.Tag) tag ??= common.Item2;
+                    }
                     break;
                 }
             }
@@ -606,6 +755,29 @@ public sealed class SelectorIndex<T>
             }
         }
         return (BucketKind.Universal, null);
+    }
+
+    static (BucketKind, string?) CommonBranchKey(IReadOnlyList<ComplexSelector> branches, int depth)
+    {
+        BucketKind kind = BucketKind.Universal;
+        string? value = null;
+        for (int i = 0; i < branches.Count; i++)
+        {
+            var inner = branches[i];
+            if (inner.PseudoElement is not null) return (BucketKind.Universal, null);
+            var (k, v) = KeyOfCompound(inner.Subject, depth);
+            if (k is not (BucketKind.Class or BucketKind.Tag) || v is null) return (BucketKind.Universal, null);
+            if (i == 0)
+            {
+                kind = k;
+                value = v;
+            }
+            else if (k != kind || !(kind == BucketKind.Tag ? AsciiCase.EqualsIgnoreCase(value!, v) : string.Equals(value, v, StringComparison.Ordinal)))
+            {
+                return (BucketKind.Universal, null);
+            }
+        }
+        return (kind, value);
     }
 
     /// <summary>收集元素的候选项（未精确匹配），按出现顺序排列。</summary>

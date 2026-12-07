@@ -36,6 +36,8 @@ internal sealed class ShadowRasterizer
         _cache = cache ?? new MaskCache();
     }
 
+    public void ClearCache() => _cache.Clear();
+
     // ---------------------------------------------------------------- 结果缓存
 
     /// <summary>
@@ -94,8 +96,11 @@ internal sealed class ShadowRasterizer
 
         readonly System.Collections.Generic.List<Entry> _entries = new();
         readonly System.Collections.Generic.HashSet<CacheKey> _inFlight = new();
+        readonly int _maxFloats;
         long _clock;
         int _floats;
+
+        public MaskCache(int maxFloats = MaxCachedFloats) => _maxFloats = Math.Max(0, maxFloats);
 
         /// <summary>当前缓存的蒙版总量（浮点数个数）。</summary>
         public int CachedFloats
@@ -148,9 +153,9 @@ internal sealed class ShadowRasterizer
                 // 同一个阴影的旧结果（输出区较小，例如上次只重画了一部分）被新结果取代
                 for (int i = _entries.Count - 1; i >= 0; i--)
                     if (_entries[i].Key.Equals(key)) Evict(i);
-                if (mask.Length <= MaxCachedFloats)
+                if (mask.Length <= _maxFloats)
                 {
-                    while (_entries.Count > 0 && (_floats + mask.Length > MaxCachedFloats || _entries.Count >= MaxCacheEntries))
+                    while (_entries.Count > 0 && (_floats + mask.Length > _maxFloats || _entries.Count >= MaxCacheEntries))
                     {
                         int oldest = 0;
                         for (int i = 1; i < _entries.Count; i++)
