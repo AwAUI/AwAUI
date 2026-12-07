@@ -6,8 +6,41 @@
     <RootNamespace>ShadcnGallery.Browser</RootNamespace>
     <AwAUIUseMarkup>false</AwAUIUseMarkup>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <InvariantTimezone>true</InvariantTimezone>
     <RunAOTCompilation Condition="'$(Configuration)' == 'Release'">true</RunAOTCompilation>
+    <WasmNativeDebugSymbols>false</WasmNativeDebugSymbols>
+    <WasmBitcodeCompileOptimizationFlag>-Oz</WasmBitcodeCompileOptimizationFlag>
+    <EmccLinkOptimizationFlag>-Oz</EmccLinkOptimizationFlag>
+    <WasmDedup>true</WasmDedup>
+    <WasmStripILAfterAOT>true</WasmStripILAfterAOT>
   </PropertyGroup>
+  <!-- 选择性 AOT 裁剪：保留 CoreLib + 渲染/排版/文本/图形/场景/WebGL 热路径 AOT，冷路径交由 Interpreter + Jiterpreter 执行 -->
+  <ItemGroup Condition="'$(Configuration)' == 'Release'">
+    <_AOT_InternalForceInterpretAssemblies Include="System.Text.RegularExpressions.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="System.Collections.Immutable.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="System.Collections.Concurrent.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="System.Collections.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="System.Linq.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="System.Private.Uri.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="System.Runtime.InteropServices.JavaScript.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="System.Runtime.Numerics.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="System.IO.Compression.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="System.IO.MemoryMappedFiles.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="System.Threading.Tasks.Parallel.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="AwAUI.Css.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="AwAUI.UI.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="AwAUI.Tailwind.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="AwAUI.Shadcn.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="AwAUI.Controls.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="AwAUI.Browser.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="AwAUI.Svg.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="AwAUI.Imaging.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="AwAUI.Platform.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="AwAUI.Icons.Lucide.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="AwAUI.Samples.Browser.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="ShadcnGallery.dll" />
+    <_AOT_InternalForceInterpretAssemblies Include="ShadcnGallery.Browser.dll" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../ShadcnGallery/ShadcnGallery.csproj" />
     <ProjectReference Include="../../_shared/AwAUI.Samples.Browser/AwAUI.Samples.Browser.csproj" />

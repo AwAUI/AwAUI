@@ -1,103 +1,277 @@
 <div class="sg-shell">
-    <div class="sg-sidebar" role="navigation" aria-label="Component gallery">
-        <div class="sg-brand">
-            <div class="sg-brand-row">
-                <text class="sg-brand-title">AwAUI Shadcn</text>
-                <Badge Variant="BadgeVariant.Secondary">new-york-v4</Badge>
-            </div>
-            <text class="sg-brand-sub">Declarative .awaui + Tailwind v4</text>
-        </div>
-
-        <Input id="gallery-search"
-               Placeholder="Filter pages..."
-               Value="@_query.Value"
-               ValueChanged="v => _query.Value = v ?? string.Empty"
-               aria-label="Filter pages" />
-
-        <div class="sg-nav">
-            @foreach (var page in FilteredPages)
-            {
-                <Button @key="page.Id"
-                        id="@("sg-nav-" + page.Id)"
-                        Variant="@(ActivePageId == page.Id ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
-                        Size="ButtonSize.Sm"
-                        Class="sg-nav-btn"
-                        @onclick="() => SelectPage(page.Id)">
-                    <text class="sg-nav-cat">@page.Category</text>
-                    <text class="sg-nav-title">@page.Title</text>
+    <div class="sg-topbar" aria-label="Site header">
+        <div class="sg-topbar-inner">
+            <div class="sg-topbar-left">
+                <Button Variant="ButtonVariant.Ghost"
+                        Size="ButtonSize.IconSm"
+                        Class="sg-mobile-btn"
+                        @onclick="() => _mobileOpen.Value = true"
+                        aria-label="Open navigation">
+                    <Svg Document="@LucideIcons.PanelLeft" Class="sg-icon" />
                 </Button>
-            }
+
+                <div class="sg-top-nav" role="navigation" aria-label="Primary">
+                    <Button Variant="ButtonVariant.Ghost"
+                            Size="ButtonSize.Sm"
+                            Class="sg-top-link"
+                            @onclick="() => SelectPage(PageIntroduction)">Home</Button>
+                    <Button Variant="ButtonVariant.Ghost"
+                            Size="ButtonSize.Sm"
+                            Class="sg-top-link"
+                            @onclick="() => SelectPage(PageInstallation)">Docs</Button>
+                    <Button Variant="ButtonVariant.Ghost"
+                            Size="ButtonSize.Sm"
+                            Class="sg-top-link"
+                            @onclick="() => SelectPage(PageComponents)">Components</Button>
+                    <Button Variant="ButtonVariant.Ghost"
+                            Size="ButtonSize.Sm"
+                            Class="sg-top-link"
+                            @onclick="() => SelectPage(PageAi)">AI Elements</Button>
+                    <Button Variant="ButtonVariant.Ghost"
+                            Size="ButtonSize.Sm"
+                            Class="sg-top-link"
+                            @onclick="() => SelectPage(PageData)">Charts</Button>
+                    <Button Variant="ButtonVariant.Ghost"
+                            Size="ButtonSize.Sm"
+                            Class="sg-top-link"
+                            @onclick="() => SelectPage(PageTypography)">Typeset</Button>
+                    <Button Variant="ButtonVariant.Ghost"
+                            Size="ButtonSize.Sm"
+                            Class="sg-top-link"
+                            @onclick="() => SelectPage(PageTailwind)">Create</Button>
+                </div>
+            </div>
+
+            <div class="sg-topbar-right">
+                <Button id="sg-search-trigger"
+                        Variant="ButtonVariant.Ghost"
+                        Size="ButtonSize.Sm"
+                        Class="sg-search-trigger"
+                        @onclick="() => _searchOpen.Value = true">
+                    <text class="sg-search-placeholder">Search documentation...</text>
+                </Button>
+
+                <Separator Orientation="SeparatorOrientation.Vertical" Class="sg-vsep" />
+
+                <Button id="sg-code-toggle"
+                        Variant="ButtonVariant.Ghost"
+                        Size="ButtonSize.Sm"
+                        Class="sg-top-action"
+                        @onclick="() => _showCode.Value = !_showCode.Value">
+                    @(_showCode.Value ? "Hide .awaui" : "Source")
+                </Button>
+
+                <Separator Orientation="SeparatorOrientation.Vertical" Class="sg-vsep" />
+
+                <Button id="sg-rtl-toggle"
+                        Variant="ButtonVariant.Ghost"
+                        Size="ButtonSize.Sm"
+                        Class="sg-top-action"
+                        @onclick="ToggleRtl">
+                    @(IsRtl ? "RTL" : "LTR")
+                </Button>
+
+                <Separator Orientation="SeparatorOrientation.Vertical" Class="sg-vsep" />
+
+                <Button id="sg-theme-toggle"
+                        Variant="ButtonVariant.Ghost"
+                        Size="ButtonSize.IconSm"
+                        @onclick="ToggleTheme"
+                        aria-label="Toggle theme">
+                    <Svg Document="@(IsDark ? LucideIcons.Sun : LucideIcons.Moon)" Class="sg-icon" />
+                </Button>
+
+                <Separator Orientation="SeparatorOrientation.Vertical" Class="sg-vsep sg-hide-sm" />
+
+                <Button Variant="ButtonVariant.Default"
+                        Size="ButtonSize.Sm"
+                        Class="sg-new-btn sg-hide-sm"
+                        @onclick="() => SelectPage(PageTailwind)">
+                    <Svg Document="@LucideIcons.Plus" Class="sg-icon-xs" />
+                    New
+                </Button>
+            </div>
         </div>
     </div>
 
-    <div class="sg-main">
-        <div class="sg-header">
-            <div class="sg-header-left">
-                <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconSm" Class="sg-mobile-btn" @onclick="() => _mobileOpen.Value = true" aria-label="Open navigation">
-                    <Svg Document="@LucideIcons.PanelLeft" Class="sg-icon" />
-                </Button>
-                <Breadcrumb>
-                    <BreadcrumbList>
-                        <BreadcrumbItem><BreadcrumbLink OnClick="_ => SelectPage(GalleryCatalog.Pages[0].Id)">Gallery</BreadcrumbLink></BreadcrumbItem>
-                        <BreadcrumbSeparator />
-                        <BreadcrumbItem><BreadcrumbPage>@CurrentPage.Title</BreadcrumbPage></BreadcrumbItem>
-                    </BreadcrumbList>
-                </Breadcrumb>
+    <div class="sg-docs-frame">
+        <div class="sg-sidebar" role="navigation" aria-label="Documentation sidebar">
+            <div class="sg-sidebar-scroll">
+                @foreach (var group in GalleryCatalog.SidebarGroups)
+                {
+                    <div @key="group.Name" class="sg-sidebar-group">
+                        <text class="sg-group-label">@group.Name</text>
+                        <div class="sg-group-items">
+                            @foreach (var item in group.Items)
+                            {
+                                <Button @key="item.Key"
+                                        id="@("sg-nav-" + item.Key.Replace(':', '-'))"
+                                        Variant="ButtonVariant.Ghost"
+                                        Size="ButtonSize.Sm"
+                                        Class="@SidebarItemClass(item)"
+                                        @onclick="() => SelectSidebarItem(item)">
+                                    <text class="sg-nav-title">@item.Label</text>
+                                </Button>
+                            }
+                        </div>
+                    </div>
+                }
             </div>
-            <div class="sg-header-actions">
-                <Button id="sg-code-toggle"
-                        Variant="@(_showCode.Value ? ButtonVariant.Secondary : ButtonVariant.Outline)"
-                        Size="ButtonSize.Sm"
-                        @onclick="() => _showCode.Value = !_showCode.Value">
-                    @(_showCode.Value ? "Hide .awaui Source" : "View .awaui Source")
-                </Button>
-                <Button id="sg-rtl-toggle" Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="ToggleRtl">
-                    @(IsRtl ? "RTL" : "LTR")
-                </Button>
-                <Button id="sg-theme-toggle" Variant="ButtonVariant.Outline" Size="ButtonSize.IconSm" @onclick="ToggleTheme" aria-label="Toggle theme">
-                    <Svg Document="@(IsDark ? LucideIcons.Sun : LucideIcons.Moon)" Class="sg-icon" />
-                </Button>
-            </div>
+            <div class="sg-sidebar-divider"></div>
         </div>
 
         <div class="sg-body" id="sg-body">
-            <div class="sg-page-head">
-                <text class="sg-page-title" id="sg-page-title">@CurrentPage.Title</text>
-                <text class="sg-page-desc">@CurrentPage.Description</text>
-            </div>
-
-            <div class="sg-stage">
-                @(CurrentPage.Build(_toasts))
-            </div>
-
-            @if (_showCode.Value)
-            {
-                <div class="sg-source" id="sg-source-panel">
-                    <CodeBlock FileName="@CurrentPage.SourceFile"
-                               Language="awaui"
-                               Code="@GalleryCatalog.ReadSource(CurrentPage.SourceFile)" />
+            <div class="sg-article">
+                <div class="sg-page-head">
+                    <div class="sg-page-title-row">
+                        <text class="sg-page-title" id="sg-page-title">@CurrentPage.Title</text>
+                        <div class="sg-page-actions">
+                            <Button Variant="ButtonVariant.Secondary"
+                                    Size="ButtonSize.Sm"
+                                    Class="sg-copy-btn"
+                                    @onclick="() => _showCode.Value = !_showCode.Value">
+                                <Svg Document="@LucideIcons.Copy" Class="sg-icon-xs" />
+                                @(_showCode.Value ? "Hide Page" : "Copy Page")
+                            </Button>
+                            <Button Variant="ButtonVariant.Secondary"
+                                    Size="ButtonSize.IconSm"
+                                    Class="sg-pager-icon"
+                                    Disabled="@(PreviousPage is null)"
+                                    aria-label="Previous page"
+                                    @onclick="GoPrevious">
+                                <Svg Document="@LucideIcons.ArrowLeft" Class="sg-icon-xs" />
+                            </Button>
+                            <Button Variant="ButtonVariant.Secondary"
+                                    Size="ButtonSize.IconSm"
+                                    Class="sg-pager-icon"
+                                    Disabled="@(NextPage is null)"
+                                    aria-label="Next page"
+                                    @onclick="GoNext">
+                                <Svg Document="@LucideIcons.ArrowRight" Class="sg-icon-xs" />
+                            </Button>
+                        </div>
+                    </div>
+                    <text class="sg-page-desc">@CurrentPage.Description</text>
                 </div>
-            }
+
+                <div class="sg-stage">
+                    @(CurrentPage.Build(_toasts, SelectPage))
+                </div>
+
+                @if (_showCode.Value)
+                {
+                    <div class="sg-source" id="sg-source-panel">
+                        <CodeBlock FileName="@CurrentPage.SourceFile"
+                                   Language="awaui"
+                                   Code="@GalleryCatalog.ReadSource(CurrentPage.SourceFile)" />
+                    </div>
+                }
+
+                <div class="sg-page-footer">
+                    @if (PreviousPage is { } prev)
+                    {
+                        <Button Variant="ButtonVariant.Secondary"
+                                Size="ButtonSize.Sm"
+                                Class="sg-footer-btn"
+                                @onclick="() => SelectPage(prev.Id)">
+                            <Svg Document="@LucideIcons.ArrowLeft" Class="sg-icon-xs" />
+                            @prev.Title
+                        </Button>
+                    }
+                    else
+                    {
+                        <div></div>
+                    }
+
+                    @if (NextPage is { } next)
+                    {
+                        <Button Variant="ButtonVariant.Secondary"
+                                Size="ButtonSize.Sm"
+                                Class="sg-footer-btn"
+                                @onclick="() => SelectPage(next.Id)">
+                            @next.Title
+                            <Svg Document="@LucideIcons.ArrowRight" Class="sg-icon-xs" />
+                        </Button>
+                    }
+                </div>
+            </div>
+        </div>
+
+        <div class="sg-toc" role="navigation" aria-label="On this page">
+            <div class="sg-toc-section">
+                <text class="sg-toc-title">On This Page</text>
+                <div class="sg-toc-links">
+                    @foreach (var heading in CurrentPage.Sections)
+                    {
+                        <text @key="heading" class="sg-toc-item">@heading</text>
+                    }
+                </div>
+            </div>
+
+            <div class="sg-toc-card">
+                <text class="sg-toc-card-title">Build native apps with AwAUI Shadcn</text>
+                <text class="sg-toc-card-desc">66/66 core shadcn/ui components and 21 AI Elements in pure C# &amp; .awaui.</text>
+                <text class="sg-toc-card-desc">Runs natively on Desktop and WebAssembly with zero Fluent dependency.</text>
+                <Button Variant="ButtonVariant.Outline"
+                        Size="ButtonSize.Sm"
+                        Class="sg-toc-card-btn"
+                        @onclick="() => SelectPage(PageComponents)">
+                    Browse Components
+                </Button>
+            </div>
         </div>
     </div>
 </div>
 
+<CommandDialog Open="@_searchOpen.Value"
+               OnOpenChange="v => _searchOpen.Value = v"
+               Title="Search documentation"
+               Description="Jump to any docs page or component.">
+    <Command>
+        <CommandInput Placeholder="Search components or pages..." />
+        <CommandList>
+            <CommandEmpty>No documentation page found.</CommandEmpty>
+            @foreach (var group in GalleryCatalog.SidebarGroups)
+            {
+                <CommandGroup @key="group.Name" Heading="@group.Name">
+                    @foreach (var item in group.Items)
+                    {
+                        <CommandItem @key="item.Key"
+                                     Value="@(item.Label + " " + group.Name + " " + item.PageId)"
+                                     OnSelect="_ => JumpFromSearch(item)">
+                            @item.Label
+                        </CommandItem>
+                    }
+                </CommandGroup>
+            }
+        </CommandList>
+    </Command>
+</CommandDialog>
+
 <Sheet Open="@_mobileOpen.Value" OnOpenChange="v => _mobileOpen.Value = v">
     <SheetContent Side="Side.Left">
         <SheetHeader>
-            <SheetTitle>AwAUI Shadcn</SheetTitle>
-            <SheetDescription>Browse declarative component examples</SheetDescription>
+            <SheetTitle>AwAUI / shadcn</SheetTitle>
+            <SheetDescription>New York v4 docs &amp; component gallery</SheetDescription>
         </SheetHeader>
         <div class="sg-sheet-nav">
-            @foreach (var page in GalleryCatalog.Pages)
+            @foreach (var group in GalleryCatalog.SidebarGroups)
             {
-                <Button @key="page.Id"
-                        Variant="@(ActivePageId == page.Id ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
-                        Size="ButtonSize.Sm"
-                        Class="sg-nav-btn"
-                        @onclick="() => SelectPage(page.Id)">
-                    @page.Title
-                </Button>
+                <div @key="group.Name" class="sg-sidebar-group">
+                    <text class="sg-group-label">@group.Name</text>
+                    <div class="sg-group-items">
+                        @foreach (var item in group.Items)
+                        {
+                            <Button @key="item.Key"
+                                    Variant="ButtonVariant.Ghost"
+                                    Size="ButtonSize.Sm"
+                                    Class="@SidebarItemClass(item)"
+                                    @onclick="() => SelectSidebarItem(item)">
+                                <text class="sg-nav-title">@item.Label</text>
+                            </Button>
+                        }
+                    </div>
+                </div>
             }
         </div>
     </SheetContent>

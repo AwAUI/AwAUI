@@ -2,91 +2,40 @@
     width: 100%;
     height: 100%;
     display: flex;
+    flex-direction: column;
     background-color: var(--background);
     color: var(--foreground);
 }
 
-.sg-sidebar {
-    width: 264px;
+/* Borderless sticky top header modeled closely on ui.shadcn.com/docs/installation */
+.sg-topbar {
+    height: 60px;
     flex-shrink: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding: 16px;
-    border-right: 1px solid var(--border);
-    background-color: var(--card);
+    width: 100%;
+    background-color: var(--background);
 }
 
-.sg-brand {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-}
-
-.sg-brand-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-}
-
-.sg-brand-title {
-    font-size: 16px;
-    font-weight: 700;
-}
-
-.sg-brand-sub {
-    font-size: 12px;
-    color: var(--muted-foreground);
-}
-
-.sg-nav {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-}
-
-.sg-nav-cat {
-    font-size: 10px;
-    color: var(--muted-foreground);
-    width: 66px;
-    flex-shrink: 0;
-    text-align: left;
-}
-
-.sg-nav-title {
-    flex: 1;
-    text-align: left;
-}
-
-.sg-main {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-}
-
-.sg-header {
+.sg-topbar-inner {
+    height: 100%;
+    max-width: 1440px;
+    margin: 0 auto;
+    padding: 0 24px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 12px 24px;
-    border-bottom: 1px solid var(--border);
-    background-color: var(--card);
 }
 
-.sg-header-left, .sg-header-actions {
+.sg-topbar-left,
+.sg-topbar-right,
+.sg-top-nav {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 4px;
 }
 
-.sg-mobile-btn {
-    display: none;
+.sg-topbar-right {
+    gap: 8px;
 }
 
 .sg-icon {
@@ -94,46 +43,223 @@
     height: 16px;
 }
 
-.sg-body {
+.sg-icon-xs {
+    width: 14px;
+    height: 14px;
+}
+
+.sg-search-placeholder {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--foreground);
+    flex: 1;
+    text-align: left;
+}
+
+/* 3-column documentation workspace */
+.sg-docs-frame {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    max-width: 1440px;
+    margin: 0 auto;
+    display: flex;
+}
+
+/* Left docs sidebar: borderless transparent column with subtle vertical fade divider */
+.sg-sidebar {
+    position: relative;
+    width: 248px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 20px 16px 32px 20px;
+    background-color: var(--background);
+}
+
+.sg-sidebar-divider {
+    position: absolute;
+    top: 28px;
+    right: 6px;
+    bottom: 24px;
+    width: 1px;
+    background: linear-gradient(to bottom, transparent 0%, var(--border) 10%, var(--border) 90%, transparent 100%);
+}
+
+.sg-sidebar-scroll {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 24px;
-    background-color: var(--background);
     display: flex;
     flex-direction: column;
-    gap: 20px;
+    gap: 22px;
+}
+
+.sg-sidebar-group {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.sg-group-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+    padding: 4px 10px 6px;
+}
+
+.sg-group-items {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+}
+
+.sg-nav-title {
+    text-align: left;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+/* Center scrollable article column: matches ui.shadcn.com max-w-160 (640px) proportions */
+.sg-body {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 20px 32px 56px;
+    background-color: var(--background);
+}
+
+.sg-article {
+    max-width: 660px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
 }
 
 .sg-page-head {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    max-width: 960px;
+    gap: 8px;
+}
+
+.sg-page-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
 }
 
 .sg-page-title {
-    font-size: 24px;
-    font-weight: 700;
+    font-size: 30px;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    line-height: 1.2;
+}
+
+.sg-page-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
 }
 
 .sg-page-desc {
-    font-size: 13px;
+    font-size: 15px;
+    line-height: 1.55;
     color: var(--muted-foreground);
 }
 
-.sg-stage, .sg-source {
-    max-width: 960px;
+.sg-stage,
+.sg-source {
+    width: 100%;
+}
+
+.sg-page-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-top: 28px;
+    margin-top: 8px;
+}
+
+/* Right "On This Page" TOC + borderless soft surface card */
+.sg-toc {
+    width: 264px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+    padding: 20px 24px 32px 12px;
+    overflow-y: auto;
+}
+
+.sg-toc-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 0 8px;
+}
+
+.sg-toc-title {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+}
+
+.sg-toc-links {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.sg-toc-item {
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--muted-foreground);
+}
+
+.sg-toc-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 22px;
+    border-radius: 16px;
+    background-color: var(--muted);
+}
+
+.sg-toc-card-title {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--foreground);
+}
+
+.sg-toc-card-desc {
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--muted-foreground);
 }
 
 .sg-sheet-nav {
     margin-top: 16px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 16px;
+    overflow-y: auto;
+}
+
+@media (max-width: 1120px) {
+    .sg-toc { display: none; }
 }
 
 @media (max-width: 860px) {
     .sg-sidebar { display: none; }
-    .sg-mobile-btn { display: inline-flex; }
+    .sg-top-nav { display: none; }
+    .sg-hide-sm { display: none; }
+    .sg-body { padding: 16px 18px 36px; }
+    .sg-page-title-row { flex-direction: column; align-items: flex-start; }
 }

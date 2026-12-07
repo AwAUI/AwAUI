@@ -27,8 +27,33 @@
 
     <Card>
         <CardHeader>
-            <CardTitle>Badges, Toggle &amp; Keyboard Shortcuts</CardTitle>
-            <CardDescription>Inline indicators, stateful toggles, and Kbd keycaps.</CardDescription>
+            <CardTitle>Button Group</CardTitle>
+            <CardDescription>Grouped action buttons with shared borders and separators.</CardDescription>
+        </CardHeader>
+        <CardContent Class="ex-row">
+            <ButtonGroup>
+                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Notify(ActionBack)">Archive</Button>
+                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Notify(ActionReport)">Report</Button>
+                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Notify(ActionSnooze)">Snooze</Button>
+            </ButtonGroup>
+
+            <ButtonGroup>
+                <ButtonGroupText>Zoom</ButtonGroupText>
+                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.IconSm" aria-label="Zoom out">
+                    <Svg Document="@LucideIcons.Minus" Class="btn-icon" />
+                </Button>
+                <ButtonGroupSeparator />
+                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.IconSm" aria-label="Zoom in">
+                    <Svg Document="@LucideIcons.Plus" Class="btn-icon" />
+                </Button>
+            </ButtonGroup>
+        </CardContent>
+    </Card>
+
+    <Card>
+        <CardHeader>
+            <CardTitle>Badges, Toggle, Toggle Group &amp; Kbd</CardTitle>
+            <CardDescription>Inline indicators, stateful toggles, grouped selection, and keyboard keycaps.</CardDescription>
         </CardHeader>
         <CardContent Class="ex-stack">
             <div class="ex-row">
@@ -44,6 +69,16 @@
                 <Toggle Pressed="@_italic.Value" PressedChanged="v => _italic.Value = v" Variant="ToggleVariant.Outline" aria-label="Toggle italic">
                     @(_italic.Value ? "Italic: On" : "Italic: Off")
                 </Toggle>
+
+                <ToggleGroup Variant="ToggleVariant.Outline"
+                             Size="ToggleSize.Sm"
+                             Value="@_align.Value"
+                             ValueChanged="v => _align.Value = v">
+                    <ToggleGroupItem Value="left">Left</ToggleGroupItem>
+                    <ToggleGroupItem Value="center">Center</ToggleGroupItem>
+                    <ToggleGroupItem Value="right">Right</ToggleGroupItem>
+                </ToggleGroup>
+
                 <KbdGroup>
                     <Kbd>Cmd</Kbd>
                     <Kbd>K</Kbd>
@@ -60,14 +95,18 @@
     const string VariantGhost = "Ghost";
     const string VariantDestructive = "Destructive";
     const string VariantLink = "Link";
+    const string ActionBack = "Archive";
+    const string ActionReport = "Report";
+    const string ActionSnooze = "Snooze";
 
     public ToastStore? Toasts { get; set; }
 
     readonly State<bool> _bold = new(true);
     readonly State<bool> _italic = new(false);
+    readonly State<string> _align = new("center");
 
     void Notify(string variant) =>
-        Toasts?.Show(new ToastOptions { Title = $"{variant} button clicked", Description = "Triggered from ButtonsExample.awaui" });
+        Toasts?.Show(new ToastOptions { Title = $"{variant} clicked", Description = "Triggered from ButtonsExample.awaui" });
 }
 
 <style>

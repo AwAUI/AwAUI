@@ -3,13 +3,19 @@
         <Card>
             <CardHeader>
                 <CardTitle>Workspace Deployment</CardTitle>
-                <CardDescription>Pure C# UI compiled for Desktop and WebAssembly.</CardDescription>
+                <CardDescription>Card, AvatarGroup, Progress, Separator, and Spinner.</CardDescription>
             </CardHeader>
             <CardContent Class="ex-col">
                 <div class="ex-row">
-                    <Avatar Size="AvatarSize.Sm"><AvatarFallback>AL</AvatarFallback></Avatar>
-                    <Avatar Size="AvatarSize.Default"><AvatarFallback>AW</AvatarFallback></Avatar>
-                    <Avatar Size="AvatarSize.Lg"><AvatarFallback>UI</AvatarFallback></Avatar>
+                    <AvatarGroup>
+                        <Avatar Size="AvatarSize.Default">
+                            <AvatarFallback>AL</AvatarFallback>
+                            <AvatarBadge />
+                        </Avatar>
+                        <Avatar Size="AvatarSize.Default"><AvatarFallback>AW</AvatarFallback></Avatar>
+                        <Avatar Size="AvatarSize.Default"><AvatarFallback>UI</AvatarFallback></Avatar>
+                        <AvatarGroupCount>+3</AvatarGroupCount>
+                    </AvatarGroup>
                 </div>
                 <Separator />
                 <div class="ex-col">
@@ -48,8 +54,99 @@
             </CardContent>
         </Card>
     </div>
+
+    <div class="ex-grid-2">
+        <Card>
+            <CardHeader>
+                <CardTitle>Item List</CardTitle>
+                <CardDescription>Versatile flex list rows with media, titles, descriptions, and actions.</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <ItemGroup>
+                    <Item Variant="ItemVariant.Outline" Size="ItemSize.Sm">
+                        <ItemMedia Variant="ItemMediaVariant.Icon">
+                            <Svg Document="@LucideIcons.LayoutDashboard" Class="card-icon" />
+                        </ItemMedia>
+                        <ItemContent>
+                            <ItemTitle>Desktop Host</ItemTitle>
+                            <ItemDescription>Metal / D3D11 / X11 native windowing</ItemDescription>
+                        </ItemContent>
+                        <ItemActions>
+                            <Badge Variant="BadgeVariant.Secondary">Ready</Badge>
+                        </ItemActions>
+                    </Item>
+                    <ItemSeparator />
+                    <Item Variant="ItemVariant.Outline" Size="ItemSize.Sm">
+                        <ItemMedia Variant="ItemMediaVariant.Icon">
+                            <Svg Document="@LucideIcons.Folder" Class="card-icon" />
+                        </ItemMedia>
+                        <ItemContent>
+                            <ItemTitle>Browser WASM</ItemTitle>
+                            <ItemDescription>WebGL2 and 2D Canvas single-view host</ItemDescription>
+                        </ItemContent>
+                        <ItemActions>
+                            <Badge Variant="BadgeVariant.Outline">Preview</Badge>
+                        </ItemActions>
+                    </Item>
+                </ItemGroup>
+            </CardContent>
+        </Card>
+
+        <Card>
+            <CardHeader>
+                <CardTitle>Aspect Ratio</CardTitle>
+                <CardDescription>Maintains a fixed 16:9 media frame regardless of viewport width.</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <AspectRatio Ratio="1.7777">
+                    <div class="card-ratio-demo">
+                        <TypographySmall>16 : 9 Viewport</TypographySmall>
+                        <text class="ex-muted">Responsive AspectRatio container</text>
+                    </div>
+                </AspectRatio>
+            </CardContent>
+        </Card>
+    </div>
+
+    <Card>
+        <CardHeader>
+            <CardTitle>Empty State</CardTitle>
+            <CardDescription>Structured empty placeholder with icon media, title, description, and CTA.</CardDescription>
+        </CardHeader>
+        <CardContent>
+            <Empty Class="border border-border">
+                <EmptyHeader>
+                    <EmptyMedia Variant="EmptyMediaVariant.Icon">
+                        <Svg Document="@LucideIcons.Folder" Class="card-icon-lg" />
+                    </EmptyMedia>
+                    <EmptyTitle>No projects yet</EmptyTitle>
+                    <EmptyDescription>Create your first AwAUI workspace to start composing shadcn components.</EmptyDescription>
+                </EmptyHeader>
+                <EmptyContent>
+                    <Button Size="ButtonSize.Sm" @onclick="() => _progress.Value = 100">Create Project</Button>
+                </EmptyContent>
+            </Empty>
+        </CardContent>
+    </Card>
 </div>
 
 @code {
     readonly State<double> _progress = new(72);
 }
+
+<style>
+    .card-icon { width: 16px; height: 16px; }
+    .card-icon-lg { width: 20px; height: 20px; }
+    .card-ratio-demo {
+        width: 100%;
+        height: 100%;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background-color: var(--muted);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+    }
+</style>

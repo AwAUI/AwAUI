@@ -1,5 +1,19 @@
 import { dotnet } from '../../_framework/dotnet.js';
 
+function serverSupportsNativeCompression() {
+    if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
+        return false;
+    }
+    const entries = performance.getEntriesByType('resource');
+    for (let i = entries.length - 1; i >= 0; i--) {
+        const entry = entries[i];
+        if (entry.name && entry.name.endsWith('/_framework/dotnet.js')) {
+            return entry.decodedBodySize > 0 && entry.encodedBodySize > 0 && entry.encodedBodySize < entry.decodedBodySize * 0.8;
+        }
+    }
+    return false;
+}
+
 function loadCompressedWasm(type, name, url, hash) {
     if (!url.endsWith('.wasm') || typeof DecompressionStream !== 'function') return url;
     return loadCompressedWasmCore(url, hash);
@@ -8,7 +22,8 @@ function loadCompressedWasm(type, name, url, hash) {
 async function loadCompressedWasmCore(url, hash) {
     try {
         const compressed = await fetch(url + '.gz', { cache: 'force-cache' });
-        if (compressed.ok) {
+        const contentType = (compressed.headers.get('content-type') || '').toLowerCase();
+        if (compressed.ok && !contentType.includes('text/html')) {
             const body = (compressed.headers.get('content-encoding') || '').includes('gzip')
                 ? compressed.body
                 : compressed.body.pipeThrough(new DecompressionStream('gzip'));
@@ -27,7 +42,12 @@ async function loadCompressedWasmCore(url, hash) {
     return fetch(url, init);
 }
 
-export async function createAwAuiRuntime() {
+export async function createAwAuiRuntime(options = {}) {
+    const mode = options.compressedWasmFallback ?? 'auto';
+    const useGzipFallback = mode === 'gzip' || (mode === 'auto' && !serverSupportsNativeCompression());
+    if (!useGzipFallback) {
+        return dotnet.create();
+    }
     return dotnet
         .withResourceLoader((type, name, url, hash) => loadCompressedWasm(type, name, url, hash))
         .create();

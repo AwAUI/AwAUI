@@ -40,4 +40,183 @@
             </Accordion>
         </CardContent>
     </Card>
+
+    <Card>
+        <CardHeader>
+            <CardTitle>Menubar &amp; Navigation Menu</CardTitle>
+            <CardDescription>Persistent desktop Menubar and rich dropdown NavigationMenu.</CardDescription>
+        </CardHeader>
+        <CardContent Class="ex-stack">
+            <Menubar>
+                <MenubarMenu>
+                    <MenubarTrigger>File</MenubarTrigger>
+                    <MenubarContent>
+                        <MenubarItem OnSelect="_ => Notify(MenuNewTab)">New Tab <MenubarShortcut>Cmd+T</MenubarShortcut></MenubarItem>
+                        <MenubarItem OnSelect="_ => Notify(MenuSave)">Save <MenubarShortcut>Cmd+S</MenubarShortcut></MenubarItem>
+                    </MenubarContent>
+                </MenubarMenu>
+                <MenubarMenu>
+                    <MenubarTrigger>Edit</MenubarTrigger>
+                    <MenubarContent>
+                        <MenubarItem OnSelect="_ => Notify(MenuUndo)">Undo <MenubarShortcut>Cmd+Z</MenubarShortcut></MenubarItem>
+                        <MenubarItem OnSelect="_ => Notify(MenuRedo)">Redo <MenubarShortcut>Shift+Cmd+Z</MenubarShortcut></MenubarItem>
+                    </MenubarContent>
+                </MenubarMenu>
+                <MenubarMenu>
+                    <MenubarTrigger>View</MenubarTrigger>
+                    <MenubarContent>
+                        <MenubarItem OnSelect="_ => Notify(MenuDevTools)">Toggle DevTools <MenubarShortcut>F12</MenubarShortcut></MenubarItem>
+                    </MenubarContent>
+                </MenubarMenu>
+            </Menubar>
+
+            <NavigationMenu>
+                <NavigationMenuList>
+                    <NavigationMenuItem Value="getting-started">
+                        <NavigationMenuTrigger>Getting Started</NavigationMenuTrigger>
+                        <NavigationMenuContent>
+                            <div class="nav-menu-pane">
+                                <NavigationMenuLink Active="true" OnClick="_ => Notify(NavIntro)">Introduction · New York v4 overview</NavigationMenuLink>
+                                <NavigationMenuLink OnClick="_ => Notify(NavInstall)">Installation · Project &amp; theme setup</NavigationMenuLink>
+                            </div>
+                        </NavigationMenuContent>
+                    </NavigationMenuItem>
+                    <NavigationMenuItem Value="docs">
+                        <NavigationMenuLink OnClick="_ => Notify(NavDocs)">Documentation</NavigationMenuLink>
+                    </NavigationMenuItem>
+                </NavigationMenuList>
+            </NavigationMenu>
+        </CardContent>
+    </Card>
+
+    <div class="ex-grid-2">
+        <Card>
+            <CardHeader>
+                <CardTitle>Breadcrumb &amp; Pagination</CardTitle>
+                <CardDescription>Hierarchy trail and interactive page selector (page @_page.Value of 5).</CardDescription>
+            </CardHeader>
+            <CardContent Class="ex-stack">
+                <Breadcrumb>
+                    <BreadcrumbList>
+                        <BreadcrumbItem><BreadcrumbLink OnClick="_ => Notify(NavDocs)">Docs</BreadcrumbLink></BreadcrumbItem>
+                        <BreadcrumbSeparator />
+                        <BreadcrumbItem><BreadcrumbLink OnClick="_ => Notify(NavIntro)">Components</BreadcrumbLink></BreadcrumbItem>
+                        <BreadcrumbSeparator />
+                        <BreadcrumbItem><BreadcrumbPage>Breadcrumb</BreadcrumbPage></BreadcrumbItem>
+                    </BreadcrumbList>
+                </Breadcrumb>
+
+                <Pagination>
+                    <PaginationContent>
+                        <PaginationItem>
+                            <PaginationPrevious Disabled="@(_page.Value <= 1)" OnClick="_ => _page.Value = Math.Max(1, _page.Value - 1)" />
+                        </PaginationItem>
+                        <PaginationItem>
+                            <PaginationLink IsActive="@(_page.Value == 1)" OnClick="_ => _page.Value = 1">1</PaginationLink>
+                        </PaginationItem>
+                        <PaginationItem>
+                            <PaginationLink IsActive="@(_page.Value == 2)" OnClick="_ => _page.Value = 2">2</PaginationLink>
+                        </PaginationItem>
+                        <PaginationItem>
+                            <PaginationLink IsActive="@(_page.Value == 3)" OnClick="_ => _page.Value = 3">3</PaginationLink>
+                        </PaginationItem>
+                        <PaginationItem><PaginationEllipsis /></PaginationItem>
+                        <PaginationItem>
+                            <PaginationNext Disabled="@(_page.Value >= 5)" OnClick="_ => _page.Value = Math.Min(5, _page.Value + 1)" />
+                        </PaginationItem>
+                    </PaginationContent>
+                </Pagination>
+            </CardContent>
+        </Card>
+
+        <Card>
+            <CardHeader>
+                <CardTitle>Collapsible &amp; Scroll Area</CardTitle>
+                <CardDescription>Expandable section and custom-styled scrollable viewport.</CardDescription>
+            </CardHeader>
+            <CardContent Class="ex-stack">
+                <Collapsible Open="@_collapsibleOpen.Value" OpenChanged="v => _collapsibleOpen.Value = v">
+                    <div class="ex-row">
+                        <TypographySmall>@@awaui/packages (3 repositories)</TypographySmall>
+                        <CollapsibleTrigger AsChild>
+                            <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Sm">
+                                @(_collapsibleOpen.Value ? "Collapse" : "Expand")
+                            </Button>
+                        </CollapsibleTrigger>
+                    </div>
+                    <CollapsibleContent Class="ex-col mt-2">
+                        <div class="nav-chip">AwAUI.Shadcn</div>
+                        <div class="nav-chip">AwAUI.Tailwind</div>
+                        <div class="nav-chip">AwAUI.Icons.Lucide</div>
+                    </CollapsibleContent>
+                </Collapsible>
+
+                <ScrollArea Class="nav-scroll">
+                    <div class="ex-col">
+                        @foreach (var tag in VersionTags)
+                        {
+                            <div @key="tag" class="nav-scroll-row">
+                                <text class="ex-muted">@tag</text>
+                            </div>
+                        }
+                    </div>
+                </ScrollArea>
+            </CardContent>
+        </Card>
+    </div>
 </div>
+
+@code {
+    const string MenuNewTab = "Menubar: New Tab";
+    const string MenuSave = "Menubar: Save";
+    const string MenuUndo = "Menubar: Undo";
+    const string MenuRedo = "Menubar: Redo";
+    const string MenuDevTools = "Menubar: Toggle DevTools";
+    const string NavIntro = "Navigation: Introduction";
+    const string NavInstall = "Navigation: Installation";
+    const string NavDocs = "Navigation: Documentation";
+
+    static readonly string[] VersionTags =
+    [
+        "v0.1.1-shadcn-docs", "v0.1.1-typography", "v0.1.1-ai-elements",
+        "v0.1.1-s3-components", "v0.1.1-s2-components", "v0.1.1-s1-components",
+    ];
+
+    public ToastStore? Toasts { get; set; }
+
+    readonly State<int> _page = new(2);
+    readonly State<bool> _collapsibleOpen = new(true);
+
+    void Notify(string title) =>
+        Toasts?.Show(new ToastOptions { Title = title, Variant = ToastVariant.Info });
+}
+
+<style>
+    .nav-menu-pane {
+        width: 260px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px;
+    }
+
+    .nav-chip {
+        padding: 6px 10px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        font-size: 12px;
+        font-family: monospace;
+    }
+
+    .nav-scroll {
+        height: 112px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 8px;
+    }
+
+    .nav-scroll-row {
+        padding: 4px 0;
+        border-bottom: 1px solid var(--border);
+    }
+</style>

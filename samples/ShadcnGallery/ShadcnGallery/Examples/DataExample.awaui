@@ -33,10 +33,104 @@
             @(BuildPackageTable())
         </CardContent>
     </Card>
+
+    <div class="ex-grid-2">
+        <Card>
+            <CardHeader>
+                <CardTitle>Semantic Table</CardTitle>
+                <CardDescription>Lightweight Table primitives for invoices and metrics.</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <Table>
+                    <TableCaption>Recent benchmark runs.</TableCaption>
+                    <TableHeader>
+                        <TableRow>
+                            <TableHead>Target</TableHead>
+                            <TableHead>Status</TableHead>
+                            <TableHead>Time</TableHead>
+                        </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                        <TableRow>
+                            <TableCell>Metal RHI</TableCell>
+                            <TableCell>Pass</TableCell>
+                            <TableCell>0.8 ms</TableCell>
+                        </TableRow>
+                        <TableRow>
+                            <TableCell>CPU SIMD</TableCell>
+                            <TableCell>Pass</TableCell>
+                            <TableCell>2.4 ms</TableCell>
+                        </TableRow>
+                        <TableRow>
+                            <TableCell>WebGL2</TableCell>
+                            <TableCell>Pass</TableCell>
+                            <TableCell>1.8 ms</TableCell>
+                        </TableRow>
+                    </TableBody>
+                </Table>
+            </CardContent>
+        </Card>
+
+        <Card>
+            <CardHeader>
+                <CardTitle>Carousel</CardTitle>
+                <CardDescription>Scroll-snap slide deck with previous/next controls and dots.</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <Carousel DefaultIndex="0" Loop="true">
+                    <CarouselContent>
+                        <CarouselItem>
+                            <div class="data-slide">
+                                <TypographyLarge>Slide 1 · New York v4</TypographyLarge>
+                                <text class="ex-muted">OKLCH design tokens with dark mode</text>
+                            </div>
+                        </CarouselItem>
+                        <CarouselItem>
+                            <div class="data-slide">
+                                <TypographyLarge>Slide 2 · Tailwind v4</TypographyLarge>
+                                <text class="ex-muted">Build-time + runtime CSS compilation</text>
+                            </div>
+                        </CarouselItem>
+                        <CarouselItem>
+                            <div class="data-slide">
+                                <TypographyLarge>Slide 3 · NativeAOT</TypographyLarge>
+                                <text class="ex-muted">Zero reflection across Desktop &amp; WASM</text>
+                            </div>
+                        </CarouselItem>
+                    </CarouselContent>
+                    <div class="ex-row mt-3">
+                        <CarouselPrevious />
+                        <CarouselDots />
+                        <CarouselNext />
+                    </div>
+                </Carousel>
+            </CardContent>
+        </Card>
+    </div>
+
+    <Card>
+        <CardHeader>
+            <CardTitle>Code Block</CardTitle>
+            <CardDescription>Formatted source display with filename bar, line numbers, and copy action.</CardDescription>
+        </CardHeader>
+        <CardContent>
+            <CodeBlock FileName="ChartExample.awaui"
+                       Language="awaui"
+                       ShowLineNumbers="true"
+                       Code="@SampleCode" />
+        </CardContent>
+    </Card>
 </div>
 
 @code {
     public sealed record PackageItem(string Name, string Target, string Status);
+
+    const string SampleCode = """
+        <Chart Kind="ChartKind.Bar"
+               Labels="@ChartLabels"
+               Series="@ChartData"
+               Height="210" />
+        """;
 
     static readonly string[] ChartLabels = ["Software", "Metal", "D3D11", "GLES", "WebGL2"];
     static readonly IReadOnlyList<ChartSeries> ChartData =
@@ -73,3 +167,18 @@
         FilterPlaceholder = "Filter packages...",
     };
 }
+
+<style>
+    .data-slide {
+        height: 120px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background-color: var(--muted);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        padding: 12px;
+    }
+</style>

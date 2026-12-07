@@ -1,0 +1,161 @@
+<div class="ex-stack">
+    <Card>
+        <CardHeader>
+            <CardTitle>Chain of Thought &amp; Tool Invocation</CardTitle>
+            <CardDescription>Multi-step agent reasoning trace paired with structured Tool parameters and outputs.</CardDescription>
+        </CardHeader>
+        <CardContent Class="ex-stack">
+            <ChainOfThought DefaultOpen="true">
+                <ChainOfThoughtHeader>Chain of Thought (3 steps)</ChainOfThoughtHeader>
+                <ChainOfThoughtContent>
+                    <ChainOfThoughtStep Label="Inspect workspace structure" Description="Scanned samples/ShadcnGallery and src/AwAUI.Shadcn." Status="TraceStatusKind.Complete" />
+                    <ChainOfThoughtStep Label="Compare official shadcn/ui catalog" Description="Found Typography and AI Elements to supplement." Status="TraceStatusKind.Complete" />
+                    <ChainOfThoughtStep Label="Verify headless renders" Description="Checking light, dark, and RTL outputs." Status="TraceStatusKind.Running" />
+                </ChainOfThoughtContent>
+            </ChainOfThought>
+
+            <Tool DefaultOpen="true">
+                <ToolHeader Name="dotnet_test" State="ToolState.OutputAvailable" />
+                <ToolContent>
+                    <ToolInput Payload="{ &quot;project&quot;: &quot;tests/AwAUI.Samples.Tests&quot;, &quot;filter&quot;: &quot;ShadcnGallery&quot; }" />
+                    <ToolOutput Output="Passed! - Failed: 0, Passed: 16, Skipped: 0, Duration: 2.1s" />
+                </ToolContent>
+            </Tool>
+        </CardContent>
+    </Card>
+
+    <div class="ex-grid-2">
+        <Plan DefaultOpen="true">
+            <PlanHeader>
+                <div>
+                    <PlanTitle>Execution Plan</PlanTitle>
+                    <PlanDescription>Align layout with ui.shadcn.com and fill component gaps.</PlanDescription>
+                </div>
+                <Badge Variant="BadgeVariant.Secondary">3 / 3</Badge>
+            </PlanHeader>
+            <PlanContent>
+                <AiTask DefaultOpen="true">
+                    <AiTaskTrigger Title="Updated gallery &amp; components" />
+                    <AiTaskContent>
+                        <AiTaskItem>Added <AiTaskItemFile>Typography.cs</AiTaskItemFile></AiTaskItem>
+                        <AiTaskItem>Added <AiTaskItemFile>AiElements.cs</AiTaskItemFile></AiTaskItem>
+                        <AiTaskItem>Redesigned <AiTaskItemFile>GalleryShell.awaui</AiTaskItemFile></AiTaskItem>
+                    </AiTaskContent>
+                </AiTask>
+            </PlanContent>
+            <PlanFooter>
+                <Checkpoint>
+                    <CheckpointTrigger Label="Restore snapshot" OnClick="_ => Notify(MsgCheckpoint)" />
+                </Checkpoint>
+            </PlanFooter>
+        </Plan>
+
+        <div class="ex-stack">
+            <Confirmation State="@_confirmState.Value">
+                <ConfirmationTitle>Allow running package publish script?</ConfirmationTitle>
+                <text class="ex-muted">Status: @_confirmState.Value</text>
+                <ConfirmationActions>
+                    <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" @onclick="() => SetConfirm(ConfirmationState.Rejected)">Reject</Button>
+                    <Button Size="ButtonSize.Sm" @onclick="() => SetConfirm(ConfirmationState.Approved)">Approve</Button>
+                </ConfirmationActions>
+            </Confirmation>
+
+            <Queue>
+                <QueueSectionLabel>Queued Follow-ups</QueueSectionLabel>
+                <QueueItem Completed="true">Implement Typography &amp; AI Elements</QueueItem>
+                <QueueItem Completed="false">Capture dark mode screenshot</QueueItem>
+            </Queue>
+
+            <AiContext UsedTokens="42800" MaxTokens="128000">
+                <AiContextRow Label="Input tokens" Value="31,200" />
+                <AiContextRow Label="Output tokens" Value="11,600" />
+            </AiContext>
+        </div>
+    </div>
+
+    <div class="ex-grid-2">
+        <FileTree>
+            <FileTreeFolder Name="src/AwAUI.Shadcn" DefaultOpen="true">
+                <FileTreeFile Name="Typography.cs" Selected="@(_selectedFile.Value == FileTypography)" OnClick="_ => _selectedFile.Value = FileTypography" />
+                <FileTreeFile Name="AiElements.cs" Selected="@(_selectedFile.Value == FileAiElements)" OnClick="_ => _selectedFile.Value = FileAiElements" />
+                <FileTreeFile Name="ShadcnTheme.cs" Selected="@(_selectedFile.Value == FileTheme)" OnClick="_ => _selectedFile.Value = FileTheme" />
+            </FileTreeFolder>
+        </FileTree>
+
+        <Terminal Title="dotnet test · zsh" Output="$ dotnet test tests/AwAUI.Samples.Tests&#10;Passed! Failed: 0, Passed: 16, Total: 16" />
+    </div>
+
+    <div class="ex-grid-2">
+        <TestResults Passed="15" Failed="0" Skipped="1" Duration="1.8s">
+            <TestCase Name="ShadcnGallery_every_page_renders" Status="TestCaseStatus.Passed" Duration="420ms" />
+            <TestCase Name="Typography_renders_semantic_slots" Status="TestCaseStatus.Passed" Duration="18ms" />
+            <TestCase Name="BrowserWasm_smoke_test" Status="TestCaseStatus.Skipped" Duration="0ms" />
+        </TestResults>
+
+        <div class="ex-stack">
+            <Subagent Name="ui-verifier" Role="Visual QA" State="SubagentState.Completed">
+                Rendered 1280x860 light and dark screenshots with zero error diagnostics.
+            </Subagent>
+            <StackTrace ErrorType="InvalidOperationException"
+                        Message="Sample stack trace preview"
+                        Frames="@SampleFrames"
+                        DefaultOpen="false" />
+        </div>
+    </div>
+
+    <Card>
+        <CardHeader>
+            <CardTitle>Interactive Questionnaire</CardTitle>
+            <CardDescription>Multi-step agent clarification prompt built into AwAUI.Shadcn.</CardDescription>
+        </CardHeader>
+        <CardContent>
+            <Questionnaire Questions="@SampleQuestions"
+                           Submitted="_ => Notify(MsgSurveyDone)" />
+        </CardContent>
+    </Card>
+</div>
+
+@code {
+    const string FileTypography = "Typography.cs";
+    const string FileAiElements = "AiElements.cs";
+    const string FileTheme = "ShadcnTheme.cs";
+    const string MsgCheckpoint = "Checkpoint restored";
+    const string MsgSurveyDone = "Questionnaire submitted";
+
+    static readonly IReadOnlyList<string> SampleFrames =
+    [
+        "at AwAUI.Shadcn.Button.Build() in src/AwAUI.Shadcn/Button.awaui:line 24",
+        "at ShadcnGallery.GalleryShell.Build() in samples/ShadcnGallery/GalleryShell.awaui:line 12",
+    ];
+
+    static readonly IReadOnlyList<QuestionnaireQuestion> SampleQuestions =
+    [
+        new()
+        {
+            Id = "renderer",
+            Prompt = "Which rendering backend do you target first?",
+            Description = "Select your primary deployment profile.",
+            Kind = QuestionnaireQuestionKind.SingleChoice,
+            Options =
+            [
+                new() { Value = "gpu", Label = "GPU RHI (Metal / D3D11 / Vulkan)" },
+                new() { Value = "software", Label = "CPU SIMD Software Rasterizer" },
+                new() { Value = "wasm", Label = "Browser WebAssembly (WebGL2)" },
+            ],
+        },
+    ];
+
+    public ToastStore? Toasts { get; set; }
+
+    readonly State<ConfirmationState> _confirmState = new(ConfirmationState.ApprovalRequested);
+    readonly State<string> _selectedFile = new(FileTypography);
+
+    void SetConfirm(ConfirmationState state)
+    {
+        _confirmState.Value = state;
+        Notify($"Confirmation: {state}");
+    }
+
+    void Notify(string title) =>
+        Toasts?.Show(new ToastOptions { Title = title, Variant = ToastVariant.Info });
+}

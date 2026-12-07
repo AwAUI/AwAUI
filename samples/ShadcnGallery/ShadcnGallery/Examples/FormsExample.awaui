@@ -70,11 +70,108 @@
             <text class="ex-muted">Layer: @_layer.Value · Terms: @(_terms.Value ? "Yes" : "No")</text>
         </CardFooter>
     </Card>
+
+    <div class="ex-grid-2">
+        <Card>
+            <CardHeader>
+                <CardTitle>Input Group &amp; Native Select</CardTitle>
+                <CardDescription>Inline prefixes, suffix buttons, and compact native select.</CardDescription>
+            </CardHeader>
+            <CardContent Class="ex-stack">
+                <div class="ex-col">
+                    <Label For="sg-domain">Workspace URL (InputGroup)</Label>
+                    <InputGroup>
+                        <InputGroupAddon Align="InputGroupAlign.InlineStart">
+                            <InputGroupText>https://</InputGroupText>
+                        </InputGroupAddon>
+                        <InputGroupInput Id="sg-domain" Value="@_domain.Value" ValueChanged="v => _domain.Value = v ?? string.Empty" Placeholder="awaui.dev" />
+                        <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+                            <InputGroupButton Size="InputGroupButtonSize.Xs" OnClick="_ => Save()">Verify</InputGroupButton>
+                        </InputGroupAddon>
+                    </InputGroup>
+                </div>
+
+                <div class="ex-col">
+                    <Label>Region (NativeSelect)</Label>
+                    <NativeSelect Value="@_region.Value" ValueChanged="v => _region.Value = v">
+                        <NativeSelectOption Value="us-west">US West (Oregon)</NativeSelectOption>
+                        <NativeSelectOption Value="eu-central">EU Central (Frankfurt)</NativeSelectOption>
+                        <NativeSelectOption Value="ap-east">Asia Pacific (Tokyo)</NativeSelectOption>
+                    </NativeSelect>
+                </div>
+            </CardContent>
+        </Card>
+
+        <Card>
+            <CardHeader>
+                <CardTitle>Combobox &amp; Date Picker</CardTitle>
+                <CardDescription>Searchable autocomplete combobox and popover calendar date picker.</CardDescription>
+            </CardHeader>
+            <CardContent Class="ex-stack">
+                <div class="ex-col">
+                    <Label>Renderer target (Combobox)</Label>
+                    <Combobox Value="@_backend.Value"
+                              ValueChanged="v => _backend.Value = v"
+                              Placeholder="Select backend...">
+                        <ComboboxEmpty Text="No backend matched." />
+                        <ComboboxGroup Label="Backends">
+                            <ComboboxItem Value="metal">Metal (macOS)</ComboboxItem>
+                            <ComboboxItem Value="d3d11">Direct3D 11 (Windows)</ComboboxItem>
+                            <ComboboxItem Value="vulkan">Vulkan (Linux)</ComboboxItem>
+                            <ComboboxItem Value="webgl2">WebGL2 (Browser)</ComboboxItem>
+                        </ComboboxGroup>
+                    </Combobox>
+                </div>
+
+                <div class="ex-col">
+                    <Label>Release date (DatePicker)</Label>
+                    <DatePicker SelectedDate="@_releaseDate.Value"
+                                SelectedDateChanged="d => _releaseDate.Value = d"
+                                Placeholder="Pick a release date" />
+                </div>
+            </CardContent>
+        </Card>
+    </div>
+
+    <Card>
+        <CardHeader>
+            <CardTitle>Field &amp; Validated Form</CardTitle>
+            <CardDescription>Structured FieldSet / Field rows wired to Form validation and submission.</CardDescription>
+        </CardHeader>
+        <CardContent>
+            <Form Controller="@_formController" OnValid="_ => NotifyFormValid()">
+                <FieldSet>
+                    <FieldLegend Variant="FieldLegendVariant.Label">Notification channel</FieldLegend>
+                    <FieldGroup>
+                        <FormField Name="email" DefaultValue="team@awaui.dev">
+                            <FormItem>
+                                <FormLabel>Contact email</FormLabel>
+                                <FormControl>
+                                    <Input Value="@_email.Value" ValueChanged="v => _email.Value = v ?? string.Empty" Placeholder="you@example.com" />
+                                </FormControl>
+                                <FormDescription>Used for build status alerts and release digests.</FormDescription>
+                                <FormMessage />
+                            </FormItem>
+                        </FormField>
+                        <Field>
+                            <FieldLabel For="sg-slack">Webhook tag</FieldLabel>
+                            <Input Id="sg-slack" Value="@_webhookTag.Value" ValueChanged="v => _webhookTag.Value = v ?? string.Empty" />
+                            <FieldDescription>Optional channel identifier for CI deployments.</FieldDescription>
+                        </Field>
+                    </FieldGroup>
+                </FieldSet>
+                <div class="ex-row mt-4">
+                    <Button Size="ButtonSize.Sm" @onclick="() => _formController.Submit()">Validate &amp; Submit Form</Button>
+                </div>
+            </Form>
+        </CardContent>
+    </Card>
 </div>
 
 @code {
     public ToastStore? Toasts { get; set; }
 
+    readonly FormController _formController = new();
     readonly State<string> _name = new("Alex Rivera");
     readonly State<string> _bio = new("Building cross-platform desktop and WebAssembly interfaces in pure C#.");
     readonly State<string> _layer = new("shadcn");
@@ -83,12 +180,26 @@
     readonly State<string> _density = new("comfortable");
     readonly State<double> _slider = new(80);
     readonly State<string> _otp = new("420815");
+    readonly State<string> _domain = new("studio.awaui.dev");
+    readonly State<string> _region = new("us-west");
+    readonly State<string?> _backend = new("metal");
+    readonly State<DateTime?> _releaseDate = new(new DateTime(2026, 12, 15));
+    readonly State<string> _email = new("team@awaui.dev");
+    readonly State<string> _webhookTag = new("#awaui-releases");
 
     void Save() =>
         Toasts?.Show(new ToastOptions
         {
             Title = "Preferences saved",
             Description = $"{_name.Value} · {_layer.Value} · {_density.Value}",
+            Variant = ToastVariant.Success,
+        });
+
+    void NotifyFormValid() =>
+        Toasts?.Show(new ToastOptions
+        {
+            Title = "Form validated",
+            Description = $"Channel {_email.Value} ({_webhookTag.Value})",
             Variant = ToastVariant.Success,
         });
 }

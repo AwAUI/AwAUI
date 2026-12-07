@@ -1,0 +1,89 @@
+<div class="ex-stack">
+    <div class="ex-callout-emerald">
+        <text class="ex-callout-text">Recommended for new projects: Use AwAUI.Shadcn with Tailwind CSS v4 to build native Desktop and WebAssembly apps with 66 core components and 21 AI Elements.</text>
+    </div>
+
+    <text class="ex-doc-body">Choose the setup that matches your starting point.</text>
+
+    <div class="ex-grid-3">
+        <div class="ex-surface-card" @onclick="() => Go(PageComponents)">
+            <text class="ex-surface-card-title">Browse Components</text>
+            <text class="ex-surface-card-desc">Explore all 66 core shadcn/ui components and interactive examples.</text>
+        </div>
+        <div class="ex-surface-card" @onclick="() => Go(PageAi)">
+            <text class="ex-surface-card-title">AI Elements</text>
+            <text class="ex-surface-card-desc">Chat, reasoning, tool calls, plans, traces, and terminals out of the box.</text>
+        </div>
+        <div class="ex-surface-card" @onclick="() => Go(PageTailwind)">
+            <text class="ex-surface-card-title">Tailwind Playground</text>
+            <text class="ex-surface-card-desc">Compile Tailwind v4 utilities live with incremental runtime CSS.</text>
+        </div>
+    </div>
+
+    <div class="ex-doc-step">
+        <text class="ex-section-title">Quick Start</text>
+        <text class="ex-doc-body">Compose declarative .awaui components with standard Tailwind CSS v4 utilities, OKLCH light/dark tokens, and built-in RTL support.</text>
+        <Button Class="ex-cta-btn" @onclick="() => Go(PageComponents)">Open Components</Button>
+        <text class="ex-muted">Available for macOS, Windows, Linux, and .NET WebAssembly.</text>
+    </div>
+
+    <div class="ex-doc-step">
+        <text class="ex-section-title">Add Package Reference</text>
+        <text class="ex-doc-body">Add AwAUI.Shadcn and AwAUI.Icons.Lucide to your cross-platform .awaui library project.</text>
+        <CodeBlock FileName="MyApp.csproj"
+                   Language="xml"
+                   Code="@CsprojSnippet" />
+    </div>
+
+    <div class="ex-doc-step">
+        <text class="ex-section-title">Register Theme</text>
+        <text class="ex-doc-body">Call ShadcnTheme.Register() inside Application.Initialize() to load New York v4 neutral design tokens.</text>
+        <CodeBlock FileName="App.cs"
+                   Language="csharp"
+                   Code="@AppInitSnippet" />
+    </div>
+
+    <div class="ex-doc-step">
+        <text class="ex-section-title">Start Building</text>
+        <text class="ex-doc-body">Write declarative .awaui views that compile cleanly to Desktop and Browser WASM.</text>
+        <CodeBlock FileName="MainView.awaui"
+                   Language="awaui"
+                   Code="@MarkupSnippet" />
+    </div>
+</div>
+
+@code {
+    const string PageComponents = "components";
+    const string PageAi = "ai";
+    const string PageTailwind = "tailwind";
+
+    const string CsprojSnippet = """
+        <ItemGroup>
+          <PackageReference Include="AwAUI.Shadcn" Version="0.1.1" />
+          <PackageReference Include="AwAUI.Icons.Lucide" Version="0.1.1" />
+        </ItemGroup>
+        """;
+
+    const string AppInitSnippet = """
+        public override void Initialize()
+        {
+            ShadcnTheme.Register();
+        }
+        """;
+
+    const string MarkupSnippet = """
+        <Card>
+            <CardHeader>
+                <CardTitle>Deploy project</CardTitle>
+                <CardDescription>New York v4 components in pure C#.</CardDescription>
+            </CardHeader>
+            <CardFooter>
+                <Button>Deploy</Button>
+            </CardFooter>
+        </Card>
+        """;
+
+    public Action<string>? Navigate { get; set; }
+
+    void Go(string id) => Navigate?.Invoke(id);
+}

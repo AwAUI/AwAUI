@@ -1,0 +1,67 @@
+<div class="ex-stack">
+    <Typography>
+        <TypographyLead>
+            AwAUI.Shadcn brings the complete shadcn/ui New York v4 design system to native .NET desktop and WebAssembly applications.
+        </TypographyLead>
+
+        <TypographyH2 Class="mt-6">Design Principles</TypographyH2>
+        <TypographyP>
+            Components preserve exact shadcn/ui composition, data-slot attributes, Tailwind CSS v4 utility strings, and Radix-inspired keyboard and focus primitives.
+        </TypographyP>
+        <TypographyList>
+            <TypographyListItem>Composable parts: DialogTrigger, DialogContent, CardHeader, FieldLabel, SidebarMenuButton.</TypographyListItem>
+            <TypographyListItem>Zero reflection and NativeAOT safe across macOS, Windows, Linux, and Browser WASM.</TypographyListItem>
+            <TypographyListItem>Built-in light/dark OKLCH tokens, logical RTL properties, and reduced-motion support.</TypographyListItem>
+        </TypographyList>
+
+        <TypographyH2 Class="mt-6">Coverage Matrix</TypographyH2>
+        <TypographyP>
+            All 66 core shadcn/ui components and 21 AI Elements are implemented in AwAUI.Shadcn and demonstrated live in this documentation gallery.
+        </TypographyP>
+    </Typography>
+
+    <div class="ex-grid-3">
+        <Card>
+            <CardHeader>
+                <CardTitle>66 / 66</CardTitle>
+                <CardDescription>Core shadcn/ui components including S1, S2, S3, and Typography.</CardDescription>
+            </CardHeader>
+            <CardFooter>
+                <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" @onclick="() => Go(PageComponents)">Browse All</Button>
+            </CardFooter>
+        </Card>
+        <Card>
+            <CardHeader>
+                <CardTitle>21 / 21</CardTitle>
+                <CardDescription>AI Elements for chat, reasoning, tools, plans, traces, and terminals.</CardDescription>
+            </CardHeader>
+            <CardFooter>
+                <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" @onclick="() => Go(PageAi)">Open AI Elements</Button>
+            </CardFooter>
+        </Card>
+        <Card>
+            <CardHeader>
+                <CardTitle>Tailwind v4</CardTitle>
+                <CardDescription>Build-time CSS generation plus optional live runtime utility compilation.</CardDescription>
+            </CardHeader>
+            <CardFooter>
+                <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" @onclick="() => Go(PageTailwind)">Try Playground</Button>
+            </CardFooter>
+        </Card>
+    </div>
+
+    <Alert>
+        <AlertTitle>Theme Tokens</AlertTitle>
+        <AlertDescription>Toggle light/dark mode and LTR/RTL in the top navigation bar to verify every component live.</AlertDescription>
+    </Alert>
+</div>
+
+@code {
+    const string PageComponents = "components";
+    const string PageAi = "ai";
+    const string PageTailwind = "tailwind";
+
+    public Action<string>? Navigate { get; set; }
+
+    void Go(string id) => Navigate?.Invoke(id);
+}

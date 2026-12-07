@@ -1,0 +1,147 @@
+<div class="ex-stack">
+    <div class="ex-doc-step">
+        <div class="ex-row">
+            <text class="ex-section-title">Core Components (66)</text>
+            <Badge Variant="BadgeVariant.Secondary">100% implemented</Badge>
+        </div>
+        <text class="ex-muted">Click any component below to jump directly to its interactive showcase page.</text>
+        <div class="ex-grid-3">
+            @foreach (var item in CoreComponents)
+            {
+                <Button @key="item.Name"
+                        Variant="ButtonVariant.Ghost"
+                        Size="ButtonSize.Sm"
+                        Class="comp-index-btn"
+                        @onclick="() => Go(item.PageId)">
+                    <text>@item.Name</text>
+                </Button>
+            }
+        </div>
+    </div>
+
+    <Separator />
+
+    <div class="ex-doc-step">
+        <div class="ex-row">
+            <text class="ex-section-title">AI Elements (21)</text>
+            <Badge Variant="BadgeVariant.Secondary">100% implemented</Badge>
+        </div>
+        <text class="ex-muted">Specialized primitives for AI conversations, tool invocations, agent workflows, and evaluation traces.</text>
+        <div class="ex-grid-3">
+            @foreach (var item in AiComponents)
+            {
+                <Button @key="item.Name"
+                        Variant="ButtonVariant.Ghost"
+                        Size="ButtonSize.Sm"
+                        Class="comp-index-btn"
+                        @onclick="() => Go(item.PageId)">
+                    <text>@item.Name</text>
+                </Button>
+            }
+        </div>
+    </div>
+</div>
+
+@code {
+    public sealed record ComponentLink(string Name, string PageId);
+
+    public Action<string>? Navigate { get; set; }
+
+    static readonly IReadOnlyList<ComponentLink> CoreComponents =
+    [
+        new("Accordion", "navigation"),
+        new("Alert", "cards"),
+        new("Alert Dialog", "overlays"),
+        new("Aspect Ratio", "cards"),
+        new("Attachment", "ai"),
+        new("Avatar", "cards"),
+        new("Badge", "buttons"),
+        new("Breadcrumb", "navigation"),
+        new("Bubble", "ai"),
+        new("Button", "buttons"),
+        new("Button Group", "buttons"),
+        new("Calendar", "data"),
+        new("Card", "cards"),
+        new("Carousel", "data"),
+        new("Chart", "data"),
+        new("Checkbox", "forms"),
+        new("Code Block", "data"),
+        new("Collapsible", "navigation"),
+        new("Combobox", "forms"),
+        new("Command", "overlays"),
+        new("Context Menu", "overlays"),
+        new("Data Table", "data"),
+        new("Date Picker", "forms"),
+        new("Dialog", "overlays"),
+        new("Direction", "layout-panels"),
+        new("Drawer", "overlays"),
+        new("Dropdown Menu", "overlays"),
+        new("Empty", "cards"),
+        new("Field", "forms"),
+        new("Form", "forms"),
+        new("Hover Card", "overlays"),
+        new("Input", "forms"),
+        new("Input Group", "forms"),
+        new("Input OTP", "forms"),
+        new("Item", "cards"),
+        new("Kbd", "buttons"),
+        new("Label", "forms"),
+        new("Marker", "ai"),
+        new("Menubar", "navigation"),
+        new("Message", "ai"),
+        new("Message Scroller", "ai"),
+        new("Native Select", "forms"),
+        new("Navigation Menu", "navigation"),
+        new("Pagination", "navigation"),
+        new("Popover", "overlays"),
+        new("Progress", "cards"),
+        new("Questionnaire", "ai-workflows"),
+        new("Radio Group", "forms"),
+        new("Resizable", "layout-panels"),
+        new("Scroll Area", "navigation"),
+        new("Select", "forms"),
+        new("Separator", "cards"),
+        new("Sheet", "overlays"),
+        new("Sidebar", "layout-panels"),
+        new("Skeleton", "cards"),
+        new("Slider", "forms"),
+        new("Spinner", "cards"),
+        new("Switch", "forms"),
+        new("Table", "data"),
+        new("Tabs", "navigation"),
+        new("Textarea", "forms"),
+        new("Toast (Sonner)", "overlays"),
+        new("Toggle", "buttons"),
+        new("Toggle Group", "buttons"),
+        new("Tooltip", "overlays"),
+        new("Trace", "ai"),
+        new("Typography", "typography"),
+    ];
+
+    static readonly IReadOnlyList<ComponentLink> AiComponents =
+    [
+        new("Chain of Thought", "ai-workflows"),
+        new("Chat", "ai"),
+        new("Checkpoint", "ai-workflows"),
+        new("Confirmation", "ai-workflows"),
+        new("Context (AiContext)", "ai-workflows"),
+        new("File Tree", "ai-workflows"),
+        new("Inline Citation", "ai"),
+        new("Message", "ai"),
+        new("Model Selector", "ai"),
+        new("Plan", "ai-workflows"),
+        new("Prompt Input", "ai"),
+        new("Queue", "ai-workflows"),
+        new("Reasoning", "ai"),
+        new("Sources", "ai"),
+        new("Stack Trace", "ai-workflows"),
+        new("Subagent", "ai-workflows"),
+        new("Suggestion", "ai"),
+        new("Task (AiTask)", "ai-workflows"),
+        new("Terminal", "ai-workflows"),
+        new("Test Results", "ai-workflows"),
+        new("Tool", "ai-workflows"),
+    ];
+
+    void Go(string id) => Navigate?.Invoke(id);
+}

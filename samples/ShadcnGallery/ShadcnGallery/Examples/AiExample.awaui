@@ -1,32 +1,112 @@
 <div class="ex-stack">
+    <Chat>
+        <ChatHeader>
+            <div class="ex-row">
+                <TypographySmall>AwAUI Assistant</TypographySmall>
+                <Badge Variant="BadgeVariant.Secondary">AI Elements</Badge>
+            </div>
+            <ModelSelector Models="@AvailableModels"
+                           Value="@_model.Value"
+                           ValueChanged="v => _model.Value = v" />
+        </ChatHeader>
+
+        <ChatMessages>
+            <div class="ai-scroller-wrap">
+                <MessageScrollerProvider AutoFollow="true">
+                    <MessageScroller>
+                    <MessageScrollerViewport>
+                        <MessageScrollerContent Class="ex-col">
+                            <Marker Variant="MarkerVariant.Separator">
+                                <MarkerContent>Today</MarkerContent>
+                            </Marker>
+
+                            <MessageGroup>
+                                <Message Align="MessageAlign.End">
+                                    <MessageContent>
+                                        <Bubble Variant="BubbleVariant.Default" Align="BubbleAlign.End">
+                                            <BubbleContent>Redesign ShadcnGallery to match ui.shadcn.com/docs/installation and fill any missing components.</BubbleContent>
+                                        </Bubble>
+                                        <AttachmentGroup Class="mt-2">
+                                            <Attachment Size="AttachmentSize.Sm">
+                                                <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
+                                                    <Svg Document="@LucideIcons.Folder" Class="ai-icon" />
+                                                </AttachmentMedia>
+                                                <AttachmentContent>
+                                                    <AttachmentTitle>GalleryShell.awaui</AttachmentTitle>
+                                                    <AttachmentDescription>3.4 KB · markup</AttachmentDescription>
+                                                </AttachmentContent>
+                                            </Attachment>
+                                        </AttachmentGroup>
+                                    </MessageContent>
+                                </Message>
+
+                                <Message Align="MessageAlign.Start">
+                                    <MessageAvatar>
+                                        <Avatar Size="AvatarSize.Sm"><AvatarFallback>AI</AvatarFallback></Avatar>
+                                    </MessageAvatar>
+                                    <MessageContent Class="ex-col">
+                                        <Reasoning DefaultOpen="false">
+                                            <ReasoningTrigger DurationSeconds="4" />
+                                            <ReasoningContent>
+                                                Audited all 66 core components and 21 AI Elements against ui.shadcn.com. Added Typography.cs and AiElements.cs and updated the 3-column docs shell.
+                                            </ReasoningContent>
+                                        </Reasoning>
+
+                                        <Bubble Variant="BubbleVariant.Secondary" Align="BubbleAlign.Start">
+                                            <BubbleContent>
+                                                <InlineCitation>
+                                                    <text>Done — all 66 core components and 21 AI Elements now compile cleanly in AwAUI.Shadcn.</text>
+                                                    <InlineCitationBadge Label="1" />
+                                                </InlineCitation>
+                                            </BubbleContent>
+                                        </Bubble>
+
+                                        <Sources DefaultOpen="false">
+                                            <SourcesTrigger Count="2" />
+                                            <SourcesContent>
+                                                <Source Title="src/AwAUI.Shadcn/Typography.cs" Href="Typography" />
+                                                <Source Title="src/AwAUI.Shadcn/AiElements.cs" Href="AI Elements" />
+                                            </SourcesContent>
+                                        </Sources>
+                                    </MessageContent>
+                                </Message>
+                            </MessageGroup>
+                        </MessageScrollerContent>
+                    </MessageScrollerViewport>
+                    </MessageScroller>
+                </MessageScrollerProvider>
+            </div>
+        </ChatMessages>
+
+        <ChatFooter Class="ex-col">
+            <Suggestions>
+                <Suggestion Text="Show all 66 components" OnSelect="s => _prompt.Value = s" />
+                <Suggestion Text="Toggle dark mode tokens" OnSelect="s => _prompt.Value = s" />
+                <Suggestion Text="Run headless verification" OnSelect="s => _prompt.Value = s" />
+            </Suggestions>
+
+            <PromptInput>
+                <PromptInputBody>
+                    <Textarea Value="@_prompt.Value"
+                              ValueChanged="v => _prompt.Value = v ?? string.Empty"
+                              Placeholder="Ask AwAUI Assistant anything..." />
+                </PromptInputBody>
+                <PromptInputFooter>
+                    <PromptInputTools>
+                        <Badge Variant="BadgeVariant.Outline">@_model.Value</Badge>
+                    </PromptInputTools>
+                    <PromptInputSubmit OnClick="_ => SendPrompt()" />
+                </PromptInputFooter>
+            </PromptInput>
+        </ChatFooter>
+    </Chat>
+
     <Card>
         <CardHeader>
-            <CardTitle>AI Elements: Conversation &amp; Execution Trace</CardTitle>
-            <CardDescription>First-class Bubble, Message, and Trace primitives built into AwAUI.Shadcn.</CardDescription>
+            <CardTitle>Execution Trace</CardTitle>
+            <CardDescription>Live Trace pipeline showing step statuses and durations.</CardDescription>
         </CardHeader>
-        <CardContent Class="ex-stack">
-            <MessageGroup>
-                <Message Align="MessageAlign.End">
-                    <MessageContent>
-                        <Bubble Variant="BubbleVariant.Default" Align="BubbleAlign.End">
-                            <BubbleContent>Redesign samples/ with a shared multi-head Desktop + Browser architecture.</BubbleContent>
-                        </Bubble>
-                    </MessageContent>
-                </Message>
-                <Message Align="MessageAlign.Start">
-                    <MessageAvatar>
-                        <Avatar Size="AvatarSize.Sm"><AvatarFallback>AI</AvatarFallback></Avatar>
-                    </MessageAvatar>
-                    <MessageContent>
-                        <Bubble Variant="BubbleVariant.Secondary" Align="BubbleAlign.Start">
-                            <BubbleContent>Done — ControlCatalog, ShadcnGallery, and WorkspaceApp now share platform-independent .awaui libraries across Desktop and WebAssembly.</BubbleContent>
-                        </Bubble>
-                    </MessageContent>
-                </Message>
-            </MessageGroup>
-
-            <Separator />
-
+        <CardContent>
             <Trace>
                 <TraceLine Status="TraceStatusKind.Complete">
                     <TraceStatus Status="TraceStatusKind.Complete" />
@@ -35,8 +115,8 @@
                 </TraceLine>
                 <TraceLine Status="TraceStatusKind.Complete">
                     <TraceStatus Status="TraceStatusKind.Complete" />
-                    <TraceTitle>Compile ControlCatalog.Browser (net10.0-browser)</TraceTitle>
-                    <TraceDuration Duration="3.9 s" />
+                    <TraceTitle>Compile AwAUI.Shadcn (net10.0 + net11.0)</TraceTitle>
+                    <TraceDuration Duration="2.9 s" />
                 </TraceLine>
                 <TraceLine Status="TraceStatusKind.Running">
                     <TraceStatus Status="TraceStatusKind.Running" />
@@ -47,3 +127,29 @@
         </CardContent>
     </Card>
 </div>
+
+@code {
+    static readonly IReadOnlyList<ModelOption> AvailableModels =
+    [
+        new("gemini-pro", "Gemini Pro", "Google", "Fast"),
+        new("claude-sonnet", "Claude Sonnet", "Anthropic", "Balanced"),
+        new("gpt-5", "GPT-5", "OpenAI", "Reasoning"),
+    ];
+
+    public ToastStore? Toasts { get; set; }
+
+    readonly State<string> _model = new("gemini-pro");
+    readonly State<string> _prompt = new("");
+
+    void SendPrompt()
+    {
+        string text = string.IsNullOrWhiteSpace(_prompt.Value) ? "Empty prompt" : _prompt.Value.Trim();
+        Toasts?.Show(new ToastOptions { Title = $"Sent to {_model.Value}", Description = text, Variant = ToastVariant.Info });
+        _prompt.Value = string.Empty;
+    }
+}
+
+<style>
+    .ai-scroller-wrap { height: 290px; flex-shrink: 0; display: flex; flex-direction: column; }
+    .ai-icon { width: 14px; height: 14px; }
+</style>

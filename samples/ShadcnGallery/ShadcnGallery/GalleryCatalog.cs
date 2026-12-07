@@ -2,69 +2,239 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using AwAUI.Shadcn;
 using AwAUI.UI;
 using ShadcnGallery.Examples;
 
 namespace ShadcnGallery;
 
-/// <summary>AOT 友好的静态页面元数据：同时绑定真实组件工厂与同源 .awaui 嵌入资源名。</summary>
+/// <summary>AOT-friendly static page metadata binding each live component factory to its embedded .awaui source.</summary>
 public sealed record GalleryPage(
     string Id,
+    string Group,
     string Category,
     string Title,
     string Description,
     string SourceFile,
-    Func<ToastStore, Node> Build);
+    IReadOnlyList<string> Sections,
+    Func<ToastStore, Action<string>, Node> Build);
+
+public sealed record GalleryPageGroup(string Name, IReadOnlyList<GalleryPage> Pages);
+
+public sealed record SidebarEntry(string Key, string Label, string PageId);
+
+public sealed record SidebarGroup(string Name, IReadOnlyList<SidebarEntry> Items);
 
 public static class GalleryCatalog
 {
     public static readonly IReadOnlyList<GalleryPage> Pages =
     [
-        new("buttons", "Basics", "Buttons & Badges",
-            "Button variants & sizes, Badge, Toggle, ToggleGroup, and keyboard hints (Kbd).",
+        // Get Started
+        new("installation", "Get Started", "Docs", "Installation",
+            "How to install dependencies and structure your app.",
+            "InstallationDoc.awaui",
+            ["Quick Start", "Add Package Reference", "Register Theme", "Start Building"],
+            (_, navigate) => new InstallationDoc { Navigate = navigate }),
+
+        new("introduction", "Get Started", "Docs", "Introduction",
+            "New York v4 shadcn/ui components built natively for AwAUI with Tailwind CSS v4.",
+            "IntroductionDoc.awaui",
+            ["Design Principles", "Coverage Matrix", "Theme Tokens"],
+            (_, navigate) => new IntroductionDoc { Navigate = navigate }),
+
+        new("components", "Get Started", "Docs", "Components",
+            "Complete directory of all 66 core shadcn/ui components and 21 AI Elements in AwAUI.Shadcn.",
+            "ComponentsIndexDoc.awaui",
+            ["Core Components (66)", "AI Elements (21)"],
+            (_, navigate) => new ComponentsIndexDoc { Navigate = navigate }),
+
+        // Components
+        new("buttons", "Components", "Basics", "Buttons & Badges",
+            "Button variants & sizes, ButtonGroup, Badge, Toggle, ToggleGroup, and keyboard hints (Kbd).",
             "ButtonsExample.awaui",
-            toasts => new ButtonsExample { Toasts = toasts }),
+            ["Button Variants & Sizes", "Button Group", "Badges & Kbd", "Toggle & Toggle Group"],
+            (toasts, _) => new ButtonsExample { Toasts = toasts }),
 
-        new("cards", "Display", "Cards, Alerts & Status",
-            "Card composition, Alert variants, Avatar, Separator, Progress, Skeleton, Spinner, and Empty state.",
+        new("cards", "Components", "Display", "Cards, Alerts & Status",
+            "Card composition, Alert, Avatar, AspectRatio, Item, Empty state, Separator, Progress, Skeleton, and Spinner.",
             "CardsExample.awaui",
-            _ => new CardsExample()),
+            ["Card & Avatar", "Alerts & Skeleton", "Item List & Aspect Ratio", "Empty State"],
+            (_, _) => new CardsExample()),
 
-        new("forms", "Forms", "Forms & Inputs",
-            "Input, Label, Textarea, Checkbox, Switch, RadioGroup, Slider, Select, and InputOTP.",
+        new("forms", "Components", "Forms", "Forms & Inputs",
+            "Input, InputGroup, Label, Textarea, Checkbox, Switch, RadioGroup, Slider, Select, NativeSelect, Combobox, DatePicker, InputOTP, Field, and Form.",
             "FormsExample.awaui",
-            toasts => new FormsExample { Toasts = toasts }),
+            ["Inputs & Selection", "Input Group & Native Select", "Combobox & Date Picker", "Validated Form & Field"],
+            (toasts, _) => new FormsExample { Toasts = toasts }),
 
-        new("overlays", "Overlays", "Dialogs, Sheets & Menus",
-            "Modal Dialog, AlertDialog, slide-out Sheet, Popover, Tooltip, DropdownMenu, and Sonner toasts.",
+        new("overlays", "Components", "Overlays", "Dialogs, Sheets & Menus",
+            "Dialog, AlertDialog, Sheet, Drawer, Popover, HoverCard, Tooltip, DropdownMenu, ContextMenu, Command, and Sonner toasts.",
             "OverlaysExample.awaui",
-            toasts => new OverlaysExample { Toasts = toasts }),
+            ["Dialogs & Alert Dialog", "Sheet & Drawer", "Menus & Hover Card", "Command & Sonner"],
+            (toasts, _) => new OverlaysExample { Toasts = toasts }),
 
-        new("navigation", "Layout", "Tabs, Accordion & Navigation",
-            "Tabs, Accordion, Collapsible, Breadcrumb, and ScrollArea.",
+        new("navigation", "Components", "Navigation", "Tabs, Accordion & Menus",
+            "Tabs, Accordion, Collapsible, Breadcrumb, Menubar, NavigationMenu, Pagination, and ScrollArea.",
             "NavigationExample.awaui",
-            _ => new NavigationExample()),
+            ["Tabs & Accordion", "Menubar & Navigation Menu", "Breadcrumb & Pagination", "Collapsible & Scroll Area"],
+            (toasts, _) => new NavigationExample { Toasts = toasts }),
 
-        new("data", "Data", "DataTable, Charts & Calendar",
-            "Sortable/filterable DataTable, SVG Charts (Bar / Line), Calendar, and CodeBlock.",
+        new("data", "Components", "Data", "DataTable, Charts & Calendar",
+            "Sortable DataTable, semantic Table, SVG Charts, Calendar, Carousel, and syntax-ready CodeBlock.",
             "DataExample.awaui",
-            _ => new DataExample()),
+            ["Chart & Calendar", "Data Table", "Table & Carousel", "Code Block"],
+            (_, _) => new DataExample()),
 
-        new("ai", "AI Elements", "AI Conversation & Trace",
-            "Bubble, Message, Attachment, and execution Trace components for AI interfaces.",
+        new("layout-panels", "Components", "Layout", "Sidebar, Resizable & Direction",
+            "Collapsible Sidebar layout, draggable Resizable panels, and scoped DirectionProvider (LTR / RTL).",
+            "LayoutPanelsExample.awaui",
+            ["Resizable Panels", "Sidebar Preview", "Direction Provider"],
+            (_, _) => new LayoutPanelsExample()),
+
+        new("typography", "Components", "Typography", "Typography",
+            "Styles for headings, paragraphs, blockquotes, lists, inline code, and supporting text scales.",
+            "TypographyExample.awaui",
+            ["Headings & Lead", "Body, Blockquote & Code", "Lists & Text Scale"],
+            (_, _) => new TypographyExample()),
+
+        // AI Elements
+        new("ai", "AI Elements", "AI Conversation", "AI Conversation & Elements",
+            "Chat, Bubble, Message, MessageScroller, Attachment, Marker, PromptInput, Suggestions, ModelSelector, Reasoning, Sources, InlineCitation, and Trace.",
             "AiExample.awaui",
-            _ => new AiExample()),
+            ["Chat & Messages", "Prompt Input & Suggestions", "Reasoning & Sources", "Execution Trace"],
+            (toasts, _) => new AiExample { Toasts = toasts }),
 
-        new("tailwind", "Tailwind v4", "Tailwind Runtime Playground",
+        new("ai-workflows", "AI Elements", "AI Agents", "AI Workflows & Tools",
+            "ChainOfThought, Tool, Plan, Confirmation, Checkpoint, AiContext, AiTask, Queue, FileTree, Terminal, StackTrace, TestResults, Subagent, and Questionnaire.",
+            "AiWorkflowsExample.awaui",
+            ["Chain of Thought & Tool", "Plan, Confirmation & Queue", "File Tree & Terminal", "Diagnostics & Questionnaire"],
+            (toasts, _) => new AiWorkflowsExample { Toasts = toasts }),
+
+        // Extras
+        new("tailwind", "Extras", "Tailwind v4", "Tailwind Playground",
             "Live Tailwind v4 utility compilation with TailwindRuntime.BindIncremental and AW2001 diagnostics.",
             "TailwindPlayground.awaui",
-            _ => new TailwindPlayground()),
+            ["Utility Editor", "Live Preview", "Diagnostics"],
+            (_, _) => new TailwindPlayground()),
 
-        new("glass", "Effects", "Apple Glass & Transparency",
+        new("glass", "Extras", "Effects", "Apple Glass & Transparency",
             "Liquid Glass backdrop-filter vibrancy, RGBA translucency, opacity layers, and mix-blend-mode stress test.",
             "GlassExample.awaui",
-            _ => new GlassExample()),
+            ["Liquid Glass", "Opacity Layers", "Mix Blend Modes"],
+            (_, _) => new GlassExample()),
+    ];
+
+    public static readonly IReadOnlyList<GalleryPageGroup> GroupedPages = BuildGroups(Pages);
+
+    /// <summary>Official shadcn/ui documentation sidebar hierarchy (Sections, 66 Components, 21 AI Elements).</summary>
+    public static readonly IReadOnlyList<SidebarGroup> SidebarGroups =
+    [
+        new("Sections",
+        [
+            new("sec:introduction", "Introduction", "introduction"),
+            new("sec:components", "Components", "components"),
+            new("sec:ai", "AI Elements", "ai"),
+            new("sec:installation", "Installation", "installation"),
+            new("sec:typography", "Typography", "typography"),
+            new("sec:tailwind", "Tailwind Playground", "tailwind"),
+            new("sec:glass", "Glass Effects", "glass"),
+        ]),
+        new("Components",
+        [
+            new("comp:accordion", "Accordion", "navigation"),
+            new("comp:alert", "Alert", "cards"),
+            new("comp:alert-dialog", "Alert Dialog", "overlays"),
+            new("comp:aspect-ratio", "Aspect Ratio", "cards"),
+            new("comp:attachment", "Attachment", "ai"),
+            new("comp:avatar", "Avatar", "cards"),
+            new("comp:badge", "Badge", "buttons"),
+            new("comp:breadcrumb", "Breadcrumb", "navigation"),
+            new("comp:bubble", "Bubble", "ai"),
+            new("comp:button", "Button", "buttons"),
+            new("comp:button-group", "Button Group", "buttons"),
+            new("comp:calendar", "Calendar", "data"),
+            new("comp:card", "Card", "cards"),
+            new("comp:carousel", "Carousel", "data"),
+            new("comp:chart", "Chart", "data"),
+            new("comp:checkbox", "Checkbox", "forms"),
+            new("comp:code-block", "Code Block", "data"),
+            new("comp:collapsible", "Collapsible", "navigation"),
+            new("comp:combobox", "Combobox", "forms"),
+            new("comp:command", "Command", "overlays"),
+            new("comp:context-menu", "Context Menu", "overlays"),
+            new("comp:data-table", "Data Table", "data"),
+            new("comp:date-picker", "Date Picker", "forms"),
+            new("comp:dialog", "Dialog", "overlays"),
+            new("comp:direction", "Direction", "layout-panels"),
+            new("comp:drawer", "Drawer", "overlays"),
+            new("comp:dropdown-menu", "Dropdown Menu", "overlays"),
+            new("comp:empty", "Empty", "cards"),
+            new("comp:field", "Field", "forms"),
+            new("comp:form", "Form", "forms"),
+            new("comp:hover-card", "Hover Card", "overlays"),
+            new("comp:input", "Input", "forms"),
+            new("comp:input-group", "Input Group", "forms"),
+            new("comp:input-otp", "Input OTP", "forms"),
+            new("comp:item", "Item", "cards"),
+            new("comp:kbd", "Kbd", "buttons"),
+            new("comp:label", "Label", "forms"),
+            new("comp:marker", "Marker", "ai"),
+            new("comp:menubar", "Menubar", "navigation"),
+            new("comp:message", "Message", "ai"),
+            new("comp:message-scroller", "Message Scroller", "ai"),
+            new("comp:native-select", "Native Select", "forms"),
+            new("comp:navigation-menu", "Navigation Menu", "navigation"),
+            new("comp:pagination", "Pagination", "navigation"),
+            new("comp:popover", "Popover", "overlays"),
+            new("comp:progress", "Progress", "cards"),
+            new("comp:questionnaire", "Questionnaire", "ai-workflows"),
+            new("comp:radio-group", "Radio Group", "forms"),
+            new("comp:resizable", "Resizable", "layout-panels"),
+            new("comp:scroll-area", "Scroll Area", "navigation"),
+            new("comp:select", "Select", "forms"),
+            new("comp:separator", "Separator", "cards"),
+            new("comp:sheet", "Sheet", "overlays"),
+            new("comp:sidebar", "Sidebar", "layout-panels"),
+            new("comp:skeleton", "Skeleton", "cards"),
+            new("comp:slider", "Slider", "forms"),
+            new("comp:spinner", "Spinner", "cards"),
+            new("comp:switch", "Switch", "forms"),
+            new("comp:table", "Table", "data"),
+            new("comp:tabs", "Tabs", "navigation"),
+            new("comp:textarea", "Textarea", "forms"),
+            new("comp:toast", "Toast", "overlays"),
+            new("comp:toggle", "Toggle", "buttons"),
+            new("comp:toggle-group", "Toggle Group", "buttons"),
+            new("comp:tooltip", "Tooltip", "overlays"),
+            new("comp:trace", "Trace", "ai"),
+            new("comp:typography", "Typography", "typography"),
+        ]),
+        new("AI Elements",
+        [
+            new("ai:intro", "Introduction", "ai"),
+            new("ai:chain-of-thought", "Chain of Thought", "ai-workflows"),
+            new("ai:chat", "Chat", "ai"),
+            new("ai:checkpoint", "Checkpoint", "ai-workflows"),
+            new("ai:confirmation", "Confirmation", "ai-workflows"),
+            new("ai:context", "Context", "ai-workflows"),
+            new("ai:file-tree", "File Tree", "ai-workflows"),
+            new("ai:inline-citation", "Inline Citation", "ai"),
+            new("ai:message", "Message", "ai"),
+            new("ai:model-selector", "Model Selector", "ai"),
+            new("ai:plan", "Plan", "ai-workflows"),
+            new("ai:prompt-input", "Prompt Input", "ai"),
+            new("ai:queue", "Queue", "ai-workflows"),
+            new("ai:reasoning", "Reasoning", "ai"),
+            new("ai:sources", "Sources", "ai"),
+            new("ai:stack-trace", "Stack Trace", "ai-workflows"),
+            new("ai:subagent", "Subagent", "ai-workflows"),
+            new("ai:suggestion", "Suggestion", "ai"),
+            new("ai:task", "Task", "ai-workflows"),
+            new("ai:terminal", "Terminal", "ai-workflows"),
+            new("ai:test-results", "Test Results", "ai-workflows"),
+            new("ai:tool", "Tool", "ai-workflows"),
+        ]),
     ];
 
     static readonly ConcurrentDictionary<string, string> s_sourceCache = new(StringComparer.Ordinal);
@@ -78,4 +248,21 @@ public static class GalleryCatalog
             using var reader = new StreamReader(stream);
             return reader.ReadToEnd().TrimEnd();
         });
+
+    static IReadOnlyList<GalleryPageGroup> BuildGroups(IReadOnlyList<GalleryPage> pages)
+    {
+        var order = new List<string>();
+        var map = new Dictionary<string, List<GalleryPage>>(StringComparer.Ordinal);
+        foreach (var page in pages)
+        {
+            if (!map.TryGetValue(page.Group, out var list))
+            {
+                list = [];
+                map[page.Group] = list;
+                order.Add(page.Group);
+            }
+            list.Add(page);
+        }
+        return order.Select(name => new GalleryPageGroup(name, map[name])).ToArray();
+    }
 }

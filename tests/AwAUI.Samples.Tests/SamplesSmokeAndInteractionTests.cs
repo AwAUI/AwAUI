@@ -113,13 +113,19 @@ public class SamplesSmokeAndInteractionTests
     }
 
     [Theory]
+    [InlineData("installation")]
+    [InlineData("introduction")]
+    [InlineData("components")]
     [InlineData("buttons")]
     [InlineData("cards")]
     [InlineData("forms")]
     [InlineData("overlays")]
     [InlineData("navigation")]
     [InlineData("data")]
+    [InlineData("layout-panels")]
+    [InlineData("typography")]
     [InlineData("ai")]
+    [InlineData("ai-workflows")]
     [InlineData("tailwind")]
     [InlineData("glass")]
     public void ShadcnGallery_every_page_renders_and_exposes_embedded_source(string pageId)

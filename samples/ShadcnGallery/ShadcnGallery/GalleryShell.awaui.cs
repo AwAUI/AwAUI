@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using AwAUI.Shadcn;
 using AwAUI.UI;
 
@@ -8,12 +6,21 @@ namespace ShadcnGallery;
 
 public partial class GalleryShell
 {
+    const string PageInstallation = "installation";
+    const string PageIntroduction = "introduction";
+    const string PageComponents = "components";
+    const string PageAi = "ai";
+    const string PageData = "data";
+    const string PageTypography = "typography";
+    const string PageTailwind = "tailwind";
+
     readonly State<string?> _pageId = new((string?)null);
-    readonly State<string> _query = new("");
+    readonly State<string?> _selectedSidebarKey = new((string?)null);
     readonly State<bool?> _dark = new((bool?)null);
     readonly State<bool?> _rtl = new((bool?)null);
     readonly State<bool> _showCode = new(false);
     readonly State<bool> _mobileOpen = new(false);
+    readonly State<bool> _searchOpen = new(false);
     readonly ToastStore _toasts = new();
 
     public string? InitialPage { get; set; }
@@ -32,40 +39,103 @@ public partial class GalleryShell
             for (int i = 0; i < pages.Count; i++)
                 if (pages[i].Id == InitialPage) return InitialPage!;
         }
-        return "buttons";
+        return PageInstallation;
     }
 
     protected override void OnMount() => ApplyRootPreferences();
 
-    GalleryPage CurrentPage
+    int CurrentPageIndex
     {
         get
         {
             string id = ActivePageId;
             var pages = GalleryCatalog.Pages;
             for (int i = 0; i < pages.Count; i++)
-                if (pages[i].Id == id) return pages[i];
-            return pages[0];
+                if (pages[i].Id == id) return i;
+            return 0;
         }
     }
 
-    IEnumerable<GalleryPage> FilteredPages
+    GalleryPage CurrentPage => GalleryCatalog.Pages[CurrentPageIndex];
+
+    GalleryPage? PreviousPage
     {
         get
         {
-            string q = _query.Value.Trim();
-            if (q.Length == 0) return GalleryCatalog.Pages;
-            return GalleryCatalog.Pages.Where(p =>
-                p.Title.Contains(q, StringComparison.OrdinalIgnoreCase)
-                || p.Category.Contains(q, StringComparison.OrdinalIgnoreCase)
-                || p.Description.Contains(q, StringComparison.OrdinalIgnoreCase));
+            int idx = CurrentPageIndex;
+            return idx > 0 ? GalleryCatalog.Pages[idx - 1] : null;
         }
     }
+
+    GalleryPage? NextPage
+    {
+        get
+        {
+            int idx = CurrentPageIndex;
+            return idx + 1 < GalleryCatalog.Pages.Count ? GalleryCatalog.Pages[idx + 1] : null;
+        }
+    }
+
+    string ActiveSidebarKey
+    {
+        get
+        {
+            if (_selectedSidebarKey.Value is { } explicitKey) return explicitKey;
+            return ActivePageId switch
+            {
+                "installation" => "sec:installation",
+                "introduction" => "sec:introduction",
+                "components" => "sec:components",
+                "typography" => "sec:typography",
+                "tailwind" => "sec:tailwind",
+                "glass" => "sec:glass",
+                "ai" => "sec:ai",
+                "ai-workflows" => "ai:chain-of-thought",
+                "buttons" => "comp:button",
+                "cards" => "comp:card",
+                "forms" => "comp:input",
+                "overlays" => "comp:dialog",
+                "navigation" => "comp:tabs",
+                "data" => "comp:data-table",
+                "layout-panels" => "comp:sidebar",
+                _ => "sec:installation",
+            };
+        }
+    }
+
+    string SidebarItemClass(SidebarEntry item) =>
+        ActiveSidebarKey == item.Key ? "sg-nav-btn sg-nav-btn-active" : "sg-nav-btn";
 
     void SelectPage(string id)
     {
         _pageId.Value = id;
+        _selectedSidebarKey.Value = null;
         _mobileOpen.Value = false;
+    }
+
+    void SelectSidebarItem(SidebarEntry item)
+    {
+        _pageId.Value = item.PageId;
+        _selectedSidebarKey.Value = item.Key;
+        _mobileOpen.Value = false;
+    }
+
+    void JumpFromSearch(SidebarEntry item)
+    {
+        _pageId.Value = item.PageId;
+        _selectedSidebarKey.Value = item.Key;
+        _searchOpen.Value = false;
+        _mobileOpen.Value = false;
+    }
+
+    void GoPrevious()
+    {
+        if (PreviousPage is { } prev) SelectPage(prev.Id);
+    }
+
+    void GoNext()
+    {
+        if (NextPage is { } next) SelectPage(next.Id);
     }
 
     void ToggleTheme()
