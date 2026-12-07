@@ -91,7 +91,17 @@ public sealed class CssKeyframes
         var customList = new List<string>(custom);
         customList.Sort(StringComparer.Ordinal);
         CustomProperties = customList;
+
+        bool fast = customList.Count == 0 && idList.Count > 0;
+        for (int i = 0; fast && i < idList.Count; i++)
+            if (idList[i] is not (CssPropertyId.Opacity or CssPropertyId.Transform)) fast = false;
+        for (int i = 0; fast && i < sorted.Count; i++)
+            if (sorted[i].Composite is { } comp && comp != CssCompositeOperation.Replace) fast = false;
+        IsFastComposited = fast;
     }
+
+    /// <summary>仅含 <c>opacity</c> / <c>transform</c> 且无自定义属性与非 Replace 合成，可走零装箱合成快路径。</summary>
+    internal bool IsFastComposited { get; }
 
     /// <summary>源规则。</summary>
     public CssKeyframesRule Rule { get; }

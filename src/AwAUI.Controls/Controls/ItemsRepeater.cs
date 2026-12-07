@@ -19,6 +19,23 @@ namespace AwAUI.Controls;
 public sealed partial class ItemsRepeater : Control
 {
     VirtualizerHost? _host;
+    // 跨滚动帧复用不可变选项与高频字符串，避免每次 Build 重复分配
+    double? _optItemSize;
+    double _optEstimate;
+    int _optOverscan;
+    int _optLanes;
+    double _optGap;
+    bool _optHorizontal;
+    bool _optInitialized;
+    int _cachedCount = -1;
+    string _cachedSetSize = "0";
+    double _cachedTotalSize = double.NaN;
+    bool _cachedTotalHorizontal;
+    string? _cachedExtentStyle;
+    bool _cachedItemHorizontal;
+    bool _cachedItemFixedSize;
+    double _cachedItemSize;
+    string? _cachedItemPrefix;
 
     /// <summary>Assign a new source or raise collection change notifications on the UI thread to refresh the list.</summary>
     public IList? ItemsSource { get; set; }
@@ -90,16 +107,29 @@ public sealed partial class ItemsRepeater : Control
         var host = Host;
         host.Mount(Root);
         host.UseController(ScrollController);
-        // 定长、变长与列数都是主轴的项结构：SetOptions 在结构变化时丢弃测量
-        host.SetOptions(new VirtualizerOptions
+        // 定长、变长与列数都是主轴的项结构：选项未变化时跳过 VirtualizerOptions 分配
+        int overscan = Math.Max(0, Overscan);
+        double? optItemSize = fixedSize ? size : null;
+        if (!_optInitialized || _optItemSize != optItemSize || _optEstimate != estimate
+            || _optOverscan != overscan || _optLanes != lanes || _optGap != gap || _optHorizontal != horizontal)
         {
-            ItemSize = fixedSize ? size : null,
-            EstimatedItemSize = estimate,
-            Overscan = Math.Max(0, Overscan),
-            Lanes = lanes,
-            Gap = gap,
-            Horizontal = horizontal,
-        });
+            _optInitialized = true;
+            _optItemSize = optItemSize;
+            _optEstimate = estimate;
+            _optOverscan = overscan;
+            _optLanes = lanes;
+            _optGap = gap;
+            _optHorizontal = horizontal;
+            host.SetOptions(new VirtualizerOptions
+            {
+                ItemSize = optItemSize,
+                EstimatedItemSize = estimate,
+                Overscan = overscan,
+                Lanes = lanes,
+                Gap = gap,
+                Horizontal = horizontal,
+            });
+        }
         int count = source?.Count ?? 0;
         var items = host.Begin(count);
 
@@ -111,34 +141,62 @@ public sealed partial class ItemsRepeater : Control
             return () => observable.CollectionChanged -= handler;
         }, source);
 
+        double totalSize = host.Virtualizer.TotalSize;
+        if (_cachedExtentStyle is null || _cachedTotalHorizontal != horizontal || !_cachedTotalSize.Equals(totalSize))
+        {
+            _cachedTotalHorizontal = horizontal;
+            _cachedTotalSize = totalSize;
+            _cachedExtentStyle = horizontal
+                ? "position:relative;width:" + Pixels(totalSize) + ";height:100%"
+                : "position:relative;height:" + Pixels(totalSize);
+        }
         var rows = new Div
         {
-            Style = horizontal
-                ? "position:relative;width:" + Pixels(host.Virtualizer.TotalSize) + ";height:100%"
-                : "position:relative;height:" + Pixels(host.Virtualizer.TotalSize),
+            Style = _cachedExtentStyle,
+            Children = source is not null && items.Count > 0 ? new NodeList(items.Count) : new NodeList(),
         };
         rows.Attributes["part"] = "extent";
         if (source is not null)
         {
-            string setSize = count.ToString(CultureInfo.InvariantCulture);
-            // 变长项不写固定尺寸：布局后按内容尺寸测量，再把尺寸写回虚拟化器
-            string itemStyle = "position:absolute;box-sizing:border-box;overflow:clip;"
-                + (fixedSize ? (horizontal ? "width:" : "height:") + Pixels(size) + ";" : "");
-            foreach (var item in items)
+            if (_cachedCount != count)
             {
+                _cachedCount = count;
+                _cachedSetSize = count.ToString(CultureInfo.InvariantCulture);
+            }
+            string setSize = _cachedSetSize;
+            // 变长项不写固定尺寸：布局后按内容尺寸测量，再把尺寸写回虚拟化器
+            if (_cachedItemPrefix is null || _cachedItemHorizontal != horizontal || _cachedItemFixedSize != fixedSize || !_cachedItemSize.Equals(size))
+            {
+                _cachedItemHorizontal = horizontal;
+                _cachedItemFixedSize = fixedSize;
+                _cachedItemSize = size;
+                _cachedItemPrefix = "position:absolute;box-sizing:border-box;overflow:clip;"
+                    + (fixedSize ? (horizontal ? "width:" : "height:") + Pixels(size) + ";" : "")
+                    + (horizontal ? "inset-inline-start:" : "top:");
+            }
+            string itemPrefix = _cachedItemPrefix;
+            string? singleLaneSuffix = lanes == 1 ? (horizontal ? ";inset-block:0;" : ";inset-inline:0;") : null;
+            var itemKey = ItemKey;
+            var itemTemplate = ItemTemplate;
+            for (int i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
                 var value = source[item.Index];
-                var reference = new Ref<Element>();
-                host.Track(item.Index, reference);
+                Ref<Element>? reference = null;
+                // 定高模式无需布局后回读高度：跳过每行 Ref<Element> 分配与跟踪
+                if (!fixedSize)
+                {
+                    reference = new Ref<Element>();
+                    host.Track(item.Index, reference);
+                }
+                string suffix = singleLaneSuffix ?? (";" + (horizontal ? LaneStyleHorizontal(item.Lane, lanes) : LaneStyle(item.Lane, lanes)));
                 var row = new Div
                 {
                     Ref = reference,
-                    Key = ItemKey?.Invoke(value) ?? item.Index,
+                    Key = itemKey is not null ? itemKey(value) : item.Index,
                     Role = Role.ListItem,
-                    Style = itemStyle
-                        + (horizontal
-                            ? "inset-inline-start:" + Pixels(item.Start) + ";" + LaneStyleHorizontal(item.Lane, lanes)
-                            : "top:" + Pixels(item.Start) + ";" + LaneStyle(item.Lane, lanes)),
-                    Children = [ItemTemplate?.Invoke(value) ?? Node.From(value)],
+                    Style = string.Concat(itemPrefix, Pixels(item.Start), suffix),
+                    Children = [itemTemplate is not null ? itemTemplate(value) : Node.From(value)],
                 };
                 row.Attributes["part"] = "item";
                 row.Attributes["aria-posinset"] = (item.Index + 1).ToString(CultureInfo.InvariantCulture);

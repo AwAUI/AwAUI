@@ -70,9 +70,9 @@ internal sealed partial class RasterContext
         public BandWorker(RasterContext owner)
         {
             _owner = owner;
-            // 辅助条带工作上下文限制字形缓存为 2 MB（2048 项），避免 4 个线程各自复制 8 MB 字形缓存抬高常驻内存。
+            // 辅助条带工作上下文限制字形缓存为 2 MB（2048 项），并共享阴影与圆角蒙版缓存，避免多线程重复光栅与 4× 内存驻留。
             Context = new RasterContext(owner._degradedSink is null ? null : Messages.Add,
-                new GlyphCache(maxEntries: 2048, maxBytes: 2L << 20), owner._shadows.Cache);
+                new GlyphCache(maxEntries: 2048, maxBytes: 2L << 20), owner._shadows.Cache, owner._roundClips);
         }
 
         public BandJob Start(long workBudget)
@@ -94,8 +94,8 @@ internal sealed partial class RasterContext
             _owner.DrainBands(Context);
         }
 
-        /// <summary>条带结束：清掉对目标的引用。</summary>
-        public void End() => Context._surface = null!;
+        /// <summary>条带结束：清掉对目标与帧内裁剪池的引用。</summary>
+        public void End() => Context.EndFrame();
     }
 
     /// <summary>

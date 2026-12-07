@@ -119,6 +119,12 @@ public abstract class StyleElement
         return false;
     }
 
+    /// <summary>
+    /// 元素是否不含任何 ID、内联样式、表现提示、部件、自定义属性（除 class 外的所有 <see cref="GetAttribute"/> 均返回 null）及特殊子类状态。
+    /// 默认 false（保守）；适配器可重写为 O(1) 检查以启用批处理内的预匹配样式共享（Blink / Servo Stylo）。
+    /// </summary>
+    public virtual bool IsPlainForStyleSharing => false;
+
     /// <summary>在元素兄弟中的 1 基位置。默认沿兄弟链计数，可重写为 O(1)。</summary>
     public virtual int GetChildIndex()
     {

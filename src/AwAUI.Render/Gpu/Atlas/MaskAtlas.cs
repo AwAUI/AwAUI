@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using AwAUI.Render.Rhi;
 
@@ -207,9 +208,14 @@ internal sealed class MaskAtlas : IDisposable
 /// <summary>图集中的一页。</summary>
 internal sealed class AtlasPage : IDisposable
 {
+    /// <summary>常规图集页（≤ 1 MiB）影子副本的有界缓冲池：临时溢出页与专用页销毁时立即归还复用，避免频繁分配与淘汰 1 MiB LOH 数组造成堆碎片。</summary>
+    const int MaxPooledShadowBytes = 1 << 20;
+    static readonly ArrayPool<byte> s_shadowPool = ArrayPool<byte>.Create(maxArrayLength: MaxPooledShadowBytes, maxArraysPerBucket: 2);
+
     readonly GpuDevice? _device;
     GpuTexture? _texture;
     PixelRect _dirty;
+    bool _shadowPooled;
 
     public AtlasPage(GpuDevice? device, int width, int height, int index, bool transient)
     {
@@ -218,7 +224,16 @@ internal sealed class AtlasPage : IDisposable
         Height = height;
         Index = index;
         IsTransient = transient;
-        Shadow = new byte[width * height];
+        int byteCount = width * height;
+        if (byteCount <= MaxPooledShadowBytes)
+        {
+            Shadow = s_shadowPool.Rent(byteCount);
+            _shadowPooled = true;
+        }
+        else
+        {
+            Shadow = new byte[byteCount];
+        }
         Packer = new SkylinePacker(width, height);
     }
 
@@ -227,8 +242,8 @@ internal sealed class AtlasPage : IDisposable
     public int Index { get; }
     public bool IsTransient { get; }
 
-    /// <summary>CPU 端的完整副本（行距 = <see cref="Width"/>）。</summary>
-    public byte[] Shadow { get; }
+    /// <summary>CPU 端的完整副本（行距 = <see cref="Width"/>）；页销毁后置空以释放大数组。</summary>
+    public byte[] Shadow { get; private set; }
 
     public SkylinePacker Packer { get; }
 
@@ -269,7 +284,7 @@ internal sealed class AtlasPage : IDisposable
 
     public void Upload(GpuCommandList commands, ref long uploadedBytes)
     {
-        if (_dirty.IsEmpty) return;
+        if (_dirty.IsEmpty || Shadow.Length == 0) return;
         var d = _dirty;
         _dirty = default;
         commands.UploadTexture(Texture, d, new ReadOnlySpan<byte>(Shadow, d.Y * Width + d.X, (d.Height - 1) * Width + d.Width), Width);
@@ -280,6 +295,18 @@ internal sealed class AtlasPage : IDisposable
     {
         _texture?.Dispose();
         _texture = null;
+        _dirty = default;
+        var shadow = Shadow;
+        if (shadow.Length > 0)
+        {
+            Shadow = Array.Empty<byte>();
+            if (_shadowPooled)
+            {
+                _shadowPooled = false;
+                s_shadowPool.Return(shadow);
+            }
+        }
+        Packer.Clear();
     }
 }
 

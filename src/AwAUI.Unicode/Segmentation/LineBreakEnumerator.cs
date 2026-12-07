@@ -118,6 +118,16 @@ public ref struct LineBreakEnumerator
         return unit;
     }
 
+    // 128 项 ASCII 断行单元查表：ASCII 不含 CJ，查表结果与 Classify(cp, _cjClass) 逐位一致，免除每字符 Trie 查找与位解析
+    static readonly int[] s_asciiUnit = BuildAsciiUnitTable();
+
+    static int[] BuildAsciiUnitTable()
+    {
+        var table = new int[128];
+        for (int i = 0; i < 128; i++) table[i] = Classify(i, NS);
+        return table;
+    }
+
     /// <summary>前进到下一个断行机会。</summary>
     public bool MoveNext()
     {
@@ -133,11 +143,22 @@ public ref struct LineBreakEnumerator
             }
             return false;
         }
+        var ascii = s_asciiUnit;
         while (_pos < text.Length)
         {
             int p = _pos;
-            int cp = CodePoint.Decode(text, p, out int len);
-            int raw = Classify(cp, _cjClass);
+            char c0 = text[p];
+            int raw, len;
+            if (c0 < 0x80)
+            {
+                raw = ascii[c0];
+                len = 1;
+            }
+            else
+            {
+                int cp = CodePoint.Decode(text, p, out len);
+                raw = Classify(cp, _cjClass);
+            }
             int rawCls = raw & ClassMask;
             int decision = p == 0 ? NoBreak : Decide(text, p + len, raw);   // LB2：开头不断开
             // 并入状态
@@ -186,6 +207,16 @@ public ref struct LineBreakEnumerator
         int rawCls = raw & ClassMask;
         int P = _prevUnit;
         int pc = P & ClassMask;
+
+        // 高频对的 O(1) 精确短路（与完整 LB4–LB31 逐位等价）：
+        // 1. 拉丁/数字词内 (AL|NU) × (AL|NU)：LB8a/LB23/LB25/LB28 恒为 NoBreak（pc 非 SP，故 _lastNonSp == P，排除 ZW）
+        if ((pc == AL || pc == NU) && (rawCls == AL || rawCls == NU)) return NoBreak;
+        // 2. 中日韩表意字间 ID ÷ ID（只要上一原始码位非 ZWJ）：pc == ID != SP，排除全部前向禁断规则，直达 LB31 Allowed
+        if (pc == ID && rawCls == ID && !_prevRawZwj) return Allowed;
+        // 3. 空格后接常规词首/表意字 SP ÷ (AL|NU|ID)（非 ZW/OP/QU 引导且非 ZWJ）：直达 LB18 Allowed
+        if (pc == SP && (rawCls == AL || rawCls == NU || rawCls == ID) && !_prevRawZwj
+            && !In(_lastNonSp & ClassMask, Set(OP, QU, ZW)))
+            return Allowed;
 
         // 不可定制部分
         if (pc == BK) return Mandatory;                                         // LB4

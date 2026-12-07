@@ -111,7 +111,7 @@ public static class SelectorParser
                 }
                 segStart = i + 1;
             }
-            return new SelectorList(result);
+            return new SelectorList(result.Count == 0 ? Array.Empty<ComplexSelector>() : result.ToArray());
         }
 
         // ---------- 复杂选择器 ----------
@@ -191,7 +191,10 @@ public static class SelectorParser
                 combinators.Insert(0, leading ?? Combinator.Descendant);
                 implicitNesting = true;
             }
-            return new ComplexSelector(compounds, combinators, implicitNesting, leading is not null, range);
+            return new ComplexSelector(
+                compounds.Count == 0 ? Array.Empty<CompoundSelector>() : compounds.ToArray(),
+                combinators.Count == 0 ? Array.Empty<Combinator>() : combinators.ToArray(),
+                implicitNesting, leading is not null, range);
         }
 
         static bool TryCombinator(IReadOnlyList<CssComponentValue> v, int pos, out Combinator combinator)
@@ -315,7 +318,11 @@ public static class SelectorParser
             }
 
             if (pos == start) return Fail<CompoundSelector>("期望选择器", pos < v.Count ? v[pos].Range : default);
-            return new CompoundSelector(simples, pseudoElement, (IReadOnlyList<SimpleSelector>?)after ?? CompoundSelector.NoSelectors, isImplicit: false);
+            return new CompoundSelector(
+                simples.Count == 0 ? CompoundSelector.NoSelectors : simples.ToArray(),
+                pseudoElement,
+                after is null ? CompoundSelector.NoSelectors : after.ToArray(),
+                isImplicit: false);
         }
 
         CompoundSelector? AfterPseudoElement(PseudoElementSelector pe, CssComponentValue c)

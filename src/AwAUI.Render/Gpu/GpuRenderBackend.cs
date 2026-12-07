@@ -45,6 +45,7 @@ public sealed class GpuRenderBackend : RenderBackend
     BackendGpuInteropFeature? _interopFeature;
     int _deviceGeneration;
     long _frame;
+    long _lastAtlasEvictions;
     long _retainedLayerHits;
     long _retainedLayerMisses;
     bool _disposed;
@@ -130,9 +131,11 @@ public sealed class GpuRenderBackend : RenderBackend
         _luts.Clear();
         _paths.Clear();
         _glyphs.Clear();
+        _recorder.ClearShadowSlots();
         _images.Clear();
         _layerCache.Clear();
         _resolvedLayers.Clear();
+        _lastAtlasEvictions = _atlas.Evictions;
         _pool.Dispose();
         _encoder.Dispose();
     }
@@ -166,6 +169,16 @@ public sealed class GpuRenderBackend : RenderBackend
             _pendingConsumedFrames.Add(consumed[i]);
     }
 
+    void SyncAtlasEvictions()
+    {
+        long evictions = _atlas.Evictions;
+        if (evictions == _lastAtlasEvictions) return;
+        _lastAtlasEvictions = evictions;
+        _paths.PruneInvalid();
+        _glyphs.ClearInvalidSlots();
+        _recorder.PruneShadowSlots(_frame);
+    }
+
     /// <summary>录制并编码一帧到 <paramref name="texture"/>。<paramref name="area"/> 小于整个目标时只重画该区域（目标原有内容保留）。</summary>
     internal GpuFrameStats RenderFrame(GpuCommandList commands, DisplayList list, GpuTexture texture, double scale, PixelRect area, Color clear)
     {
@@ -175,6 +188,7 @@ public sealed class GpuRenderBackend : RenderBackend
         _frame++;
         long startTicks = Stopwatch.GetTimestamp();
         _atlas.BeginFrame(_frame);
+        SyncAtlasEvictions();
         _luts.BeginFrame(_frame);
         _images.BeginFrame(_frame);
         var full = new PixelRect(0, 0, texture.Width, texture.Height);
@@ -196,11 +210,16 @@ public sealed class GpuRenderBackend : RenderBackend
             _atlas.Clear();
             _luts.Clear();
             _paths.Clear();
+            _glyphs.ClearInvalidSlots();
+            _recorder.ClearShadowSlots();
             _images.Clear();
+            _lastAtlasEvictions = _atlas.Evictions;
             _pool.ReturnAll();
             throw;
         }
         _atlas.EndFrame();
+        SyncAtlasEvictions();
+        _recorder.PruneShadowSlots(_frame, 120);
         _pool.ReturnAll();
         _pool.Trim(_frame, 120);
         var total = ElapsedSince(startTicks);
@@ -232,6 +251,7 @@ public sealed class GpuRenderBackend : RenderBackend
         _frame++;
         long startTicks = Stopwatch.GetTimestamp();
         _atlas.BeginFrame(_frame);
+        SyncAtlasEvictions();
         _luts.BeginFrame(_frame);
         _images.BeginFrame(_frame);
 
@@ -263,6 +283,8 @@ public sealed class GpuRenderBackend : RenderBackend
             uploadBytes += _encoder.UploadBytes;
 
             _atlas.EndFrame();
+            SyncAtlasEvictions();
+            _recorder.PruneShadowSlots(_frame, 120);
             _layerCache.EndFrame(_frame);
             _pool.ReturnAll();
             _pool.Trim(_frame, 120);
@@ -289,8 +311,11 @@ public sealed class GpuRenderBackend : RenderBackend
             _atlas.Clear();
             _luts.Clear();
             _paths.Clear();
+            _glyphs.ClearInvalidSlots();
+            _recorder.ClearShadowSlots();
             _images.Clear();
             _layerCache.Clear();
+            _lastAtlasEvictions = _atlas.Evictions;
             _pool.ReturnAll();
             throw;
         }

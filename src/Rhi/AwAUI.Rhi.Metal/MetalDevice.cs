@@ -460,7 +460,7 @@ public sealed unsafe class MetalDevice : GpuDevice
                 block = false;
             }
             _inFlight.Dequeue();
-            foreach (var chunk in s.TakeChunks()) ReturnChunk(chunk);
+            s.ReturnChunksTo(this);
             if (s.Failed) OnDeviceLostIfNeeded(s);
         }
     }
@@ -511,7 +511,7 @@ public sealed unsafe class MetalDevice : GpuDevice
     internal void ReturnChunkIfUnused(UploadChunk chunk) => ReturnChunk(chunk);
 
     /// <summary>把 GPU 已不再使用的上传块放回复用池；池中空闲字节超过 <see cref="MaxFreeUploadBytes"/> 时释放最大的块。</summary>
-    void ReturnChunk(UploadChunk chunk)
+    internal void ReturnChunk(UploadChunk chunk)
     {
         chunk.Used = 0;
         _freeChunks.Add(chunk);

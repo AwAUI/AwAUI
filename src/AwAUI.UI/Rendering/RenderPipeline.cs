@@ -91,7 +91,7 @@ public readonly struct FrameTimings
 public sealed partial class RenderPipeline : FramePipeline
 {
     readonly StyleEngine _engine;
-    readonly LayoutEngine _layoutEngine = new();
+    readonly LayoutEngine _layoutEngine = new() { RecordUsedTracks = false };
     readonly StyleInvalidation _invalidation = new();
     readonly TextStyleMapper _textStyles = new();
     readonly Dictionary<string, CssInlineStyle> _inlineStyles = new(StringComparer.Ordinal);
@@ -149,6 +149,25 @@ public sealed partial class RenderPipeline : FramePipeline
 
     /// <summary>CSS 级联引擎（只读访问；增删样式表请用 <see cref="AddStyleSheet(StyleSheet, CascadeOrigin)"/>，以便重算样式）。</summary>
     public StyleEngine StyleEngine => _engine;
+
+    /// <summary>DevTools 挂载时开启 flex / grid 轨道记录，并对已存在树补标一次布局以产出轨道信息。</summary>
+    internal void EnableUsedTracks(UIRoot root)
+    {
+        if (_layoutEngine.RecordUsedTracks) return;
+        _layoutEngine.RecordUsedTracks = true;
+        if (root.RootElement.Render?.Layout is not null)
+        {
+            MarkLayoutSubtreeDirty(root.RootElement);
+            root.RootElement.MarkDirty(ElementDirtyFlags.Layout);
+        }
+
+        static void MarkLayoutSubtreeDirty(Element e)
+        {
+            e.Render?.Layout?.MarkDirty();
+            var ch = e._children;
+            for (int i = 0; i < ch.Count; i++) MarkLayoutSubtreeDirty(ch[i]);
+        }
+    }
 
     /// <summary>视口（客户区）尺寸，逻辑像素。</summary>
     /// <summary>当前视口尺寸（逻辑像素）。</summary>

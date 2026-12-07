@@ -1231,7 +1231,7 @@ internal sealed partial class FrameRecorder
             _byteSink.Reset(slot.Page.Shadow, slot.Offset, slot.Page.Width, normArea));
         slot.Commit();
         PathMasksRasterized++;
-        if (cacheable) _pathCache.Add(key, slot, _frame);
+        if (cacheable && !slot.Page.IsTransient) _pathCache.Add(key, slot, _frame);
         return true;
     }
 
@@ -1433,16 +1433,32 @@ internal sealed partial class FrameRecorder
             for (int x = 0; x < w; x++) data[o + x] = ScalarKernels.ToByte(mask[m + x]);
         }
         slot.Commit();
-        if (_shadowSlots.Count >= 64)
+        if (!slot.Page.IsTransient)
         {
-            int oldest = 0;
-            for (int i = 1; i < _shadowSlots.Count; i++)
-                if (_shadowSlots[i].LastUsed < _shadowSlots[oldest].LastUsed) oldest = i;
-            _shadowSlots.RemoveAt(oldest);
+            if (_shadowSlots.Count >= 64)
+            {
+                int oldest = 0;
+                for (int i = 1; i < _shadowSlots.Count; i++)
+                    if (_shadowSlots[i].LastUsed < _shadowSlots[oldest].LastUsed) oldest = i;
+                _shadowSlots.RemoveAt(oldest);
+            }
+            _shadowSlots.Add(new ShadowSlotEntry { Mask = mask, Slot = slot, LastUsed = _frame });
         }
-        _shadowSlots.Add(new ShadowSlotEntry { Mask = mask, Slot = slot, LastUsed = _frame });
         return true;
     }
+
+    /// <summary>清除已失效或长期未用的阴影图集槽位，避免在图集淘汰或阴影缓存驱逐后继续保活旧 <see cref="AtlasPage"/> 与 <c>float[]</c>。</summary>
+    internal void PruneShadowSlots(long currentFrame, long maxIdleFrames = 120)
+    {
+        for (int i = _shadowSlots.Count - 1; i >= 0; i--)
+        {
+            var e = _shadowSlots[i];
+            if (!e.Slot.IsValid || currentFrame - e.LastUsed > maxIdleFrames)
+                _shadowSlots.RemoveAt(i);
+        }
+    }
+
+    internal void ClearShadowSlots() => _shadowSlots.Clear();
 
     /// <summary>旋转、错切或翻转下的盒阴影：用软件后端的同一实现（<see cref="ShadowRasterizer"/>）在 CPU 上生成覆盖率，再作为 A8 掩码绘制。</summary>
     void BoxShadowOnCpu(in BoxShadowCmd c)

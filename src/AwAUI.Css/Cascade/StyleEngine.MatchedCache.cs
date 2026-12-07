@@ -26,9 +26,9 @@ namespace AwAUI.Css.Cascade;
 // 样式表重新编译时整体清空。
 public sealed partial class StyleEngine
 {
-    const int MatchedCacheSets = 2048;   // 2048 组 × 4 路组相联 LRU = 8192 槽，消除大型 Tailwind 树碰撞抖动
+    const int InitialMatchedCacheSets = 64;   // 初始 64 组 × 4 路 = 256 槽（~2 KB），小树不浪费 64 KB
+    const int MaxMatchedCacheSets = 2048;     // 上限 2048 组 × 4 路组相联 LRU = 8192 槽，消除大型 Tailwind 树碰撞抖动
     const int MatchedCacheWays = 4;
-    const int MatchedCacheSize = MatchedCacheSets * MatchedCacheWays;
     const int RootMatchedCacheSize = 8;  // 根元素独立 8 槽 LRU，防止被任意后代元素碰撞驱逐
     const int RootMatchedSlotSentinel = int.MaxValue;
 
@@ -85,13 +85,17 @@ public sealed partial class StyleEngine
     }
 
     MatchedEntry? _lastHit;
+    MatchedEntry? _lastStoredEntry;
 
-    readonly MatchedEntry?[] _matchedCache = new MatchedEntry?[MatchedCacheSize];
+    MatchedEntry?[] _matchedCache = new MatchedEntry?[InitialMatchedCacheSets * MatchedCacheWays];
+    int _matchedCacheSets = InitialMatchedCacheSets;
+    int _matchedCachePopulated;
     readonly MatchedEntry?[] _rootMatchedCache = new MatchedEntry?[RootMatchedCacheSize];
     readonly List<CssPropertyId> _aboveAnimScratch = new();
     readonly List<CssPropertyId> _aboveTransScratch = new();
     int _matchedCacheGeneration = -1;
     long _matchedCacheInputGeneration = -1;
+    uint _lastMatchedHash;
 
     /// <summary>缓存命中次数（测试与诊断）。</summary>
     internal long MatchedCacheHits { get; private set; }
@@ -123,6 +127,7 @@ public sealed partial class StyleEngine
         {
             Array.Clear(_matchedCache, 0, _matchedCache.Length);
             Array.Clear(_rootMatchedCache, 0, _rootMatchedCache.Length);
+            _matchedCachePopulated = 0;
             _matchedCacheGeneration = _compileGeneration;
             _matchedCacheInputGeneration = _inputGeneration;
         }
@@ -135,7 +140,8 @@ public sealed partial class StyleEngine
             h = unchecked((h ^ (uint)RuntimeHelpers.GetHashCode(b.Declarations)) * 16777619u ^ (uint)b.Order);
             h = unchecked((h ^ (uint)b.Specificity.GetHashCode()) * 16777619u);
         }
-        return (int)(h & (MatchedCacheSets - 1)) * MatchedCacheWays;
+        _lastMatchedHash = h;
+        return (int)(h & (uint)(_matchedCacheSets - 1)) * MatchedCacheWays;
     }
 
     bool EntryMatches(MatchedEntry e, ComputedStyle parent, bool isRoot, byte dirHint)
@@ -185,6 +191,7 @@ public sealed partial class StyleEngine
 
     void MatchedCacheStore(int slot, ComputedStyle parent, bool isRoot, byte dirHint, ComputedStyle result)
     {
+        _lastStoredEntry = null;
         if (result.IsAnimatedSample || (result.Flags & UncacheableFlags) != 0 || _computer.UsedElement) return;
         MatchedEntry?[] table;
         int start, count;
@@ -196,13 +203,25 @@ public sealed partial class StyleEngine
         }
         else
         {
+            // 按需扩容（64 → 256 → 1024 → 2048 组）：小型界面常驻仅 2 KB，大型树自动扩至 8192 槽
+            if (_matchedCachePopulated >= _matchedCacheSets * 2 && _matchedCacheSets < MaxMatchedCacheSets)
+            {
+                _matchedCacheSets = Math.Min(_matchedCacheSets * 4, MaxMatchedCacheSets);
+                _matchedCache = new MatchedEntry?[_matchedCacheSets * MatchedCacheWays];
+                _matchedCachePopulated = 0;
+                slot = (int)(_lastMatchedHash & (uint)(_matchedCacheSets - 1)) * MatchedCacheWays;
+            }
             table = _matchedCache;
             start = slot;
             count = MatchedCacheWays;
         }
         // 若组末将被驱逐，原地复用其 MatchedEntry 与 BlockKey[] 缓冲，避免缓存未命中时持续分配
         var entry = table[start + count - 1];
-        if (entry is null) entry = new MatchedEntry();
+        if (entry is null)
+        {
+            entry = new MatchedEntry();
+            if (slot != RootMatchedSlotSentinel) _matchedCachePopulated++;
+        }
         else if (ReferenceEquals(entry, _lastHit)) entry = new MatchedEntry();
 
         int blockCount = _blocks.Count;
@@ -234,6 +253,7 @@ public sealed partial class StyleEngine
 
         for (int i = count - 1; i > 0; i--) table[start + i] = table[start + i - 1];
         table[start] = entry;
+        _lastStoredEntry = entry;
     }
 
     /// <summary>

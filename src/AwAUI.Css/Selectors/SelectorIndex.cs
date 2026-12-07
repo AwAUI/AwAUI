@@ -82,6 +82,13 @@ public sealed class SelectorIndex<T>
         public readonly Dictionary<string, List<Entry>> Parts = new(StringComparer.Ordinal);
         public readonly List<Entry> Universal = new();
 
+        // 预匹配样式共享安全性元数据（按桶记录含兄弟组合器 / 结构伪类 / :has() / 非状态伪类的规则）
+        HashSet<string>? _classBreakers;
+        HashSet<string>? _tagBreakers;
+        FrozenSet<string>? _frozenClassBreakers;
+        FrozenSet<string>? _frozenTagBreakers;
+        bool _universalBreaker;
+
         FrozenDictionary<string, Entry[]>? _frozenIds;
         FrozenDictionary<string, Entry[]>? _frozenClasses;
         FrozenDictionary<string, Entry[]>? _frozenTags;
@@ -89,21 +96,31 @@ public sealed class SelectorIndex<T>
         Entry[]? _frozenUniversal;
         bool _frozen;
 
-        public void Add(BucketKind kind, string? key, Entry entry)
+        public void Add(BucketKind kind, string? key, Entry entry, bool isSharingBreaker)
         {
             if (_frozen)
             {
                 _frozen = false;
                 _frozenIds = _frozenClasses = _frozenTags = _frozenParts = null;
                 _frozenUniversal = null;
+                _frozenClassBreakers = _frozenTagBreakers = null;
             }
             switch (kind)
             {
                 case BucketKind.Id: AddTo(Ids, key!, entry); break;
-                case BucketKind.Class: AddTo(Classes, key!, entry); break;
-                case BucketKind.Tag: AddTo(Tags, key!, entry); break;
+                case BucketKind.Class:
+                    AddTo(Classes, key!, entry);
+                    if (isSharingBreaker) (_classBreakers ??= new HashSet<string>(StringComparer.Ordinal)).Add(key!);
+                    break;
+                case BucketKind.Tag:
+                    AddTo(Tags, key!, entry);
+                    if (isSharingBreaker) (_tagBreakers ??= new HashSet<string>(AsciiCase.Comparer)).Add(key!);
+                    break;
                 case BucketKind.Part: AddTo(Parts, key!, entry); break;
-                default: Universal.Add(entry); break;
+                default:
+                    Universal.Add(entry);
+                    if (isSharingBreaker) _universalBreaker = true;
+                    break;
             }
         }
 
@@ -115,7 +132,42 @@ public sealed class SelectorIndex<T>
             _frozenTags = Tags.Count > 0 ? FreezeMap(Tags, AsciiCase.Comparer) : null;
             _frozenParts = Parts.Count > 0 ? FreezeMap(Parts, StringComparer.Ordinal) : null;
             _frozenUniversal = Universal.Count > 0 ? Universal.ToArray() : Array.Empty<Entry>();
+            _frozenClassBreakers = _classBreakers is { Count: > 0 } cb ? cb.ToFrozenSet(StringComparer.Ordinal) : null;
+            _frozenTagBreakers = _tagBreakers is { Count: > 0 } tb ? tb.ToFrozenSet(AsciiCase.Comparer) : null;
             _frozen = true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool CanShareStyle(StyleElement element)
+        {
+            if (_universalBreaker) return false;
+            if (_frozen)
+            {
+                if (_frozenTagBreakers is not null && _frozenTagBreakers.Contains(element.Tag)) return false;
+                if (_frozenClassBreakers is not null)
+                {
+                    var classes = element.Classes;
+                    if (classes is string[] arr)
+                    {
+                        for (int i = 0; i < arr.Length; i++)
+                            if (_frozenClassBreakers.Contains(arr[i])) return false;
+                    }
+                    else
+                    {
+                        for (int i = 0; i < classes.Count; i++)
+                            if (_frozenClassBreakers.Contains(classes[i])) return false;
+                    }
+                }
+                return true;
+            }
+            if (_tagBreakers is not null && _tagBreakers.Contains(element.Tag)) return false;
+            if (_classBreakers is not null)
+            {
+                var classes = element.Classes;
+                for (int i = 0; i < classes.Count; i++)
+                    if (_classBreakers.Contains(classes[i])) return false;
+            }
+            return true;
         }
 
         static FrozenDictionary<string, Entry[]> FreezeMap(Dictionary<string, List<Entry>> map, IEqualityComparer<string> comparer)
@@ -334,6 +386,10 @@ public sealed class SelectorIndex<T>
         _pseudo.Freeze();
     }
 
+    /// <summary>检查普通元素（无 ID / 属性 / 部件 / 非根）所在候选桶是否不含破坏预匹配样式共享的规则。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool CanShareStyle(StyleElement element) => _normal.CanShareStyle(element);
+
     /// <summary>加入一个选择器。</summary>
     public Entry Add(ComplexSelector selector, T value)
     {
@@ -344,8 +400,85 @@ public sealed class SelectorIndex<T>
         ExtractSubjectFastPath(selector, kind, key, targetPseudo, out var requiredStates, out bool exactBucketMatch);
         var entry = new Entry(selector, value, Count++, requiredStates, targetPseudo, exactBucketMatch);
         if (entry.AncestorHashes.H0 != 0) HasAncestorHashes = true;
-        (TargetsPseudoElement(selector) ? _pseudo : _normal).Add(kind, key, entry);
+        bool targetsPseudo = TargetsPseudoElement(selector);
+        bool breaker = !targetsPseudo && IsSharingBreaker(selector);
+        (targetsPseudo ? _pseudo : _normal).Add(kind, key, entry, breaker);
         return entry;
+    }
+
+    static bool SubjectImpossibleForPlainElement(CompoundSelector subject)
+    {
+        if (subject.PseudoElement?.PseudoElement == PseudoElementKind.Part) return true;
+        var simples = subject.Selectors;
+        for (int i = 0; i < simples.Count; i++)
+        {
+            switch (simples[i])
+            {
+                case IdSelector:
+                case PseudoClassSelector { PseudoClass: PseudoClass.Root }:
+                    return true;
+                case AttributeSelector attr when !AsciiCase.EqualsIgnoreCase(attr.Name, "class"):
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    static bool IsSharingBreaker(ComplexSelector selector)
+    {
+        if (SubjectImpossibleForPlainElement(selector.Subject)) return false;
+        return IsSharingBreakerInner(selector, 0);
+    }
+
+    static bool IsSharingBreakerInner(ComplexSelector selector, int depth)
+    {
+        if (depth > 8) return true;
+        var combinators = selector.Combinators;
+        for (int i = 0; i < combinators.Count; i++)
+            if (combinators[i] is Combinator.NextSibling or Combinator.SubsequentSibling) return true;
+        var compounds = selector.Compounds;
+        for (int i = 0; i < compounds.Count; i++)
+            if (CompoundHasSharingBreaker(compounds[i], depth)) return true;
+        return false;
+    }
+
+    static bool CompoundHasSharingBreaker(CompoundSelector compound, int depth)
+    {
+        if (compound.PseudoElement is not null && compound.PseudoElement.PseudoElement != PseudoElementKind.None) return true;
+        var simples = compound.Selectors;
+        for (int i = 0; i < simples.Count; i++)
+        {
+            switch (simples[i])
+            {
+                case TypeSelector:
+                case UniversalSelector:
+                case IdSelector:
+                case ClassSelector:
+                    break;
+                case AttributeSelector attr:
+                    if (AsciiCase.EqualsIgnoreCase(attr.Name, "class")) return true;
+                    break;
+                case PseudoClassSelector pcs:
+                    if (pcs.PseudoClass is not (PseudoClass.Hover or PseudoClass.Active or PseudoClass.Focus
+                        or PseudoClass.FocusVisible or PseudoClass.FocusWithin or PseudoClass.Disabled
+                        or PseudoClass.Checked or PseudoClass.PlaceholderShown or PseudoClass.Enabled
+                        or PseudoClass.Root))
+                        return true;
+                    break;
+                case LogicalSelector ls:
+                    foreach (var inner in ls.Arguments.Selectors)
+                        if (IsSharingBreakerInner(inner, depth + 1)) return true;
+                    break;
+                case NestingSelector ns:
+                    if (ns.Parent is null) return true;
+                    foreach (var inner in ns.Parent.Selectors)
+                        if (IsSharingBreakerInner(inner, depth + 1)) return true;
+                    break;
+                default:
+                    return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>把列表中的每个选择器分别加入（同一规则的多个选择器各自匹配、各自带特异性）。</summary>

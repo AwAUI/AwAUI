@@ -35,9 +35,18 @@ internal sealed class CssParser
     readonly CssSourceText _src;
     readonly List<CssDiagnostic> _d;
     readonly List<CssToken> _t;
+    readonly List<CssComponentValue> _cvScratch = new(32);
     int _i;
     int _componentDepth;
     int _ruleDepth;
+
+    static CssComponentValue[] CopyScratch(List<CssComponentValue> scratch, int mark, int count)
+    {
+        if (count <= 0) return Array.Empty<CssComponentValue>();
+        var arr = new CssComponentValue[count];
+        scratch.CopyTo(mark, arr, 0, count);
+        return arr;
+    }
 
     public CssParser(CssSourceText source, List<CssDiagnostic> diagnostics)
     {
@@ -189,16 +198,20 @@ internal sealed class CssParser
     CssSimpleBlock ConsumeSimpleBlock(CssToken open)
     {
         var close = Mirror(open.Type);
-        var values = new List<CssComponentValue>();
-        bool closed = ConsumeUntilClose(close, values, out var end);
+        int mark = _cvScratch.Count;
+        bool closed = ConsumeUntilClose(close, _cvScratch, out var end);
+        var values = CopyScratch(_cvScratch, mark, _cvScratch.Count - mark);
+        _cvScratch.RemoveRange(mark, _cvScratch.Count - mark);
         return new CssSimpleBlock(OpenChar(open.Type), values, new SourceRange(open.Range.Start, end), closed);
     }
 
     /// <summary>§5.5.9「消费函数」（函数记号已被消费）。</summary>
     CssFunction ConsumeFunction(CssToken fn)
     {
-        var values = new List<CssComponentValue>();
-        bool closed = ConsumeUntilClose(CssTokenType.RightParen, values, out var end);
+        int mark = _cvScratch.Count;
+        bool closed = ConsumeUntilClose(CssTokenType.RightParen, _cvScratch, out var end);
+        var values = CopyScratch(_cvScratch, mark, _cvScratch.Count - mark);
+        _cvScratch.RemoveRange(mark, _cvScratch.Count - mark);
         return new CssFunction(fn.Value, values, new SourceRange(fn.Range.Start, end), closed);
     }
 
@@ -375,11 +388,16 @@ internal sealed class CssParser
             invalid = true;
             return null;
         }
-        var rule = new CssStyleRule(prelude, _src.Slice(preludeRange.Start, preludeRange.End), selectors, parentStyle, preludeRange,
+        var preludeArr = prelude.Count == 0 ? Array.Empty<CssComponentValue>() : prelude.ToArray();
+        var rule = new CssStyleRule(preludeArr, _src.Slice(preludeRange.Start, preludeRange.End), selectors, parentStyle, preludeRange,
             new SourceRange(preludeRange.Start, brace.Range.End));
-        var end = ConsumeBlockContents(BlockContext.StyleRule, rule, rule.DeclarationList, rule.ChildList, topLevelList: false);
+        var decls = new List<CssDeclaration>();
+        var children = new List<CssRule>();
+        var end = ConsumeBlockContents(BlockContext.StyleRule, rule, decls, children, topLevelList: false);
+        rule._declarations = decls.Count == 0 ? CssRule.NoDeclarations : decls.ToArray();
+        rule._children = children.Count == 0 ? CssRule.NoRules : children.ToArray();
         rule.Range = new SourceRange(preludeRange.Start, end);
-        foreach (var child in rule.ChildList) child.Parent = rule;
+        for (int c = 0; c < children.Count; c++) children[c].Parent = rule;
         return rule;
     }
 
@@ -571,56 +589,65 @@ internal sealed class CssParser
         SkipWhitespace();
 
         bool custom = nameTok.Value.StartsWith("--", StringComparison.Ordinal);
-        var values = new List<CssComponentValue>();
+        int mark = _cvScratch.Count;
         bool sawNonWs = false;
-        while (true)
+        try
         {
-            var t = Peek;
-            if (t.Type is CssTokenType.Semicolon or CssTokenType.RightBrace or CssTokenType.EndOfFile) break;
-            if (!custom && t.Type == CssTokenType.LeftBrace && sawNonWs) return null;
-            var v = ConsumeComponentValue();
-            if (v is not CssToken { Type: CssTokenType.Whitespace }) sawNonWs = true;
-            values.Add(v);
-        }
-
-        // 去掉尾部空白，检测 !important
-        int last = values.Count - 1;
-        while (last >= 0 && values[last] is CssToken { Type: CssTokenType.Whitespace }) last--;
-        var declEnd = last >= 0 ? values[last].Range.End : colon.Range.End;
-        bool important = false;
-        if (last >= 0 && values[last] is CssToken imp && imp.IsIdent("important"))
-        {
-            int bang = last - 1;
-            while (bang >= 0 && values[bang] is CssToken { Type: CssTokenType.Whitespace }) bang--;
-            if (bang >= 0 && values[bang] is CssToken b && b.IsDelim('!'))
+            while (true)
             {
-                important = true;
-                last = bang - 1;
-                while (last >= 0 && values[last] is CssToken { Type: CssTokenType.Whitespace }) last--;
+                var t = Peek;
+                if (t.Type is CssTokenType.Semicolon or CssTokenType.RightBrace or CssTokenType.EndOfFile) break;
+                if (!custom && t.Type == CssTokenType.LeftBrace && sawNonWs) return null;
+                var v = ConsumeComponentValue();
+                if (v is not CssToken { Type: CssTokenType.Whitespace }) sawNonWs = true;
+                _cvScratch.Add(v);
             }
-        }
-        if (last + 1 < values.Count) values.RemoveRange(last + 1, values.Count - last - 1);
 
-        if (!custom)
-        {
-            // 顶层 {} 块只能作为非自定义属性的完整值
-            bool hasBrace = false;
-            int nonWs = 0;
-            foreach (var v in values)
+            // 去掉尾部空白，检测 !important
+            int last = _cvScratch.Count - 1;
+            while (last >= mark && _cvScratch[last] is CssToken { Type: CssTokenType.Whitespace }) last--;
+            var declEnd = last >= mark ? _cvScratch[last].Range.End : colon.Range.End;
+            bool important = false;
+            if (last >= mark && _cvScratch[last] is CssToken imp && imp.IsIdent("important"))
             {
-                if (v is CssToken { Type: CssTokenType.Whitespace }) continue;
-                nonWs++;
-                if (v is CssSimpleBlock { Open: '{' }) hasBrace = true;
+                int bang = last - 1;
+                while (bang >= mark && _cvScratch[bang] is CssToken { Type: CssTokenType.Whitespace }) bang--;
+                if (bang >= mark && _cvScratch[bang] is CssToken b && b.IsDelim('!'))
+                {
+                    important = true;
+                    last = bang - 1;
+                    while (last >= mark && _cvScratch[last] is CssToken { Type: CssTokenType.Whitespace }) last--;
+                }
             }
-            if (hasBrace && nonWs > 1) return null;
-        }
+            int count = last - mark + 1;
 
-        var valueRange = values.Count > 0
-            ? new SourceRange(values[0].Range.Start, values[values.Count - 1].Range.End)
-            : new SourceRange(colon.Range.End, colon.Range.End);
-        string name = custom ? nameTok.Value : CssSerializer.ToAsciiLower(nameTok.Value);
-        return new CssDeclaration(name, values, important, _src.Slice(valueRange.Start, valueRange.End),
-            new SourceRange(nameTok.Range.Start, declEnd), nameTok.Range, valueRange);
+            if (!custom)
+            {
+                // 顶层 {} 块只能作为非自定义属性的完整值
+                bool hasBrace = false;
+                int nonWs = 0;
+                for (int idx = 0; idx < count; idx++)
+                {
+                    var v = _cvScratch[mark + idx];
+                    if (v is CssToken { Type: CssTokenType.Whitespace }) continue;
+                    nonWs++;
+                    if (v is CssSimpleBlock { Open: '{' }) hasBrace = true;
+                }
+                if (hasBrace && nonWs > 1) return null;
+            }
+
+            var valueRange = count > 0
+                ? new SourceRange(_cvScratch[mark].Range.Start, _cvScratch[mark + count - 1].Range.End)
+                : new SourceRange(colon.Range.End, colon.Range.End);
+            string name = custom ? nameTok.Value : CssSerializer.ToAsciiLower(nameTok.Value);
+            var valArr = CopyScratch(_cvScratch, mark, count);
+            return new CssDeclaration(name, valArr, important, _src.Slice(valueRange.Start, valueRange.End),
+                new SourceRange(nameTok.Range.Start, declEnd), nameTok.Range, valueRange);
+        }
+        finally
+        {
+            _cvScratch.RemoveRange(mark, _cvScratch.Count - mark);
+        }
     }
 
     /// <summary>§5.5.? 「消费坏声明的剩余部分」（nested = true）。</summary>

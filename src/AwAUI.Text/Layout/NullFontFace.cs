@@ -50,24 +50,34 @@ sealed class NullFontFace : FontFace
 }
 
 /// <summary>
-/// 可按引用访问元素的增长数组（避免 List 的结构体副本）。按需分配：从 1 项起倍增（段落多数只有一行、一个行片段，
-/// 原来固定预分配 8 项，一行的段落白占 7 项）。
+/// 可按引用访问元素的增长数组结构体（内联于宿主对象，免除每个段落 2 个额外 32 B 堆对象与指针跳转）。
+/// 按需分配：从 1 项起倍增（段落多数只有一行、一个行片段）。
 /// </summary>
-sealed class ValueList<T>
+struct ValueList<T>
 {
-    T[] _items = Array.Empty<T>();
+    T[]? _items;
+    int _count;
 
-    public int Count { get; private set; }
+    public readonly int Count => _count;
 
     /// <summary>已分配的容量。</summary>
-    public int Capacity => _items.Length;
+    public readonly int Capacity => _items?.Length ?? 0;
 
-    public ref T this[int index] => ref _items[index];
+    public readonly ref T this[int index] => ref _items![index];
 
     public void Add(in T item)
     {
-        if (Count == _items.Length) Array.Resize(ref _items, _items.Length == 0 ? 1 : _items.Length * 2);
-        _items[Count++] = item;
+        var items = _items;
+        if (items is null)
+        {
+            items = _items = new T[1];
+        }
+        else if (_count == items.Length)
+        {
+            Array.Resize(ref items, items.Length * 2);
+            _items = items;
+        }
+        items[_count++] = item;
     }
 
     /// <summary>
@@ -76,17 +86,20 @@ sealed class ValueList<T>
     /// </summary>
     public void Reset(int expected)
     {
-        Count = 0;
-        if (_items.Length < expected || _items.Length > 2 * Math.Max(1, expected)) _items = expected == 0 ? Array.Empty<T>() : new T[expected];
+        _count = 0;
+        int len = _items?.Length ?? 0;
+        if (len < expected || len > 2 * Math.Max(1, expected))
+            _items = expected == 0 ? Array.Empty<T>() : new T[expected];
     }
 
     /// <summary>容量超过元素数的两倍时缩小到恰好（列表常驻、内容不再增长时调用）。</summary>
     public void TrimExcess()
     {
-        if (_items.Length > 1 && Count * 2 < _items.Length) Array.Resize(ref _items, Count);
+        if (_items is { Length: > 1 } && _count * 2 < _items.Length)
+            Array.Resize(ref _items, _count);
     }
 
-    public void Clear() => Count = 0;
+    public void Clear() => _count = 0;
 
-    public Span<T> AsSpan(int start, int length) => _items.AsSpan(start, length);
+    public readonly Span<T> AsSpan(int start, int length) => (_items ?? Array.Empty<T>()).AsSpan(start, length);
 }

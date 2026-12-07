@@ -50,6 +50,13 @@ internal sealed class SkylinePacker
         UsedArea = 0;
     }
 
+    internal void Clear()
+    {
+        _skyline.Clear();
+        _skyline.TrimExcess();
+        UsedArea = 0;
+    }
+
     /// <summary>放入 <paramref name="width"/> × <paramref name="height"/> 的矩形；放不下时返回 false。</summary>
     public bool TryPack(int width, int height, out int x, out int y)
     {

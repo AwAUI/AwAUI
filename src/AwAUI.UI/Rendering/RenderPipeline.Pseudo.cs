@@ -130,12 +130,13 @@ public sealed partial class RenderPipeline
         if (!may && _generated.Count == 0) return;
         var view = box.GetView(this);
         if (!may && view.Before is null && view.After is null) return;
-        UpdateGenerated(e, box, view, ref view.Before, PseudoElementKind.Before, may);
-        UpdateGenerated(e, box, view, ref view.After, PseudoElementKind.After, may);
+        UpdateGenerated(e, box, view, PseudoElementKind.Before, may);
+        UpdateGenerated(e, box, view, PseudoElementKind.After, may);
     }
 
-    void UpdateGenerated(Element e, RenderBox box, ElementStyleView view, ref GeneratedContentElement? slot, PseudoElementKind kind, bool may)
+    void UpdateGenerated(Element e, RenderBox box, RenderBox view, PseudoElementKind kind, bool may)
     {
+        var slot = kind == PseudoElementKind.Before ? view.Before : view.After;
         ComputedStyle? ps = null;
         string? text = null;
         CssAnimationState? state = null;
@@ -174,14 +175,17 @@ public sealed partial class RenderPipeline
             {
                 CancelGeneratedAnimation(slot, e);
                 RemoveGenerated(e, slot);
-                slot = null;
+                if (kind == PseudoElementKind.Before) view.Before = null;
+                else view.After = null;
             }
             return;
         }
         var g = slot;
         if (g is null)
         {
-            g = slot = new GeneratedContentElement(e, kind);
+            g = new GeneratedContentElement(e, kind);
+            if (kind == PseudoElementKind.Before) view.Before = g;
+            else view.After = g;
             _generated.Add(g);
             LayeringChanged();
         }
@@ -351,7 +355,7 @@ public sealed partial class RenderPipeline
         }
     }
 
-    ComputedStyle? ResolvePseudo(ElementStyleView view, ComputedStyle parent, PseudoElementKind kind)
+    ComputedStyle? ResolvePseudo(RenderBox view, ComputedStyle parent, PseudoElementKind kind)
     {
         try
         {

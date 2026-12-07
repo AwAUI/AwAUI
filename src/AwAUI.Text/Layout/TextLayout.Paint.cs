@@ -120,12 +120,13 @@ public sealed partial class TextLayout
         if (breaks is null) throw new ArgumentNullException(nameof(breaks));
         if (labels.Length < breaks.Length + 1) throw new ArgumentException("Expected one label per segment.", nameof(labels));
         EnsureLayout();
-        if (!ReferenceEquals(_segmentBreaks, breaks) || _segmentPaintData is null)
+        var ex = Extras;
+        if (!ReferenceEquals(ex.SegmentBreaks, breaks) || ex.SegmentPaintData is null)
         {
-            _segmentPaintData = BuildPaintData(breaks);
-            _segmentBreaks = breaks;
+            ex.SegmentPaintData = BuildPaintData(breaks);
+            ex.SegmentBreaks = breaks;
         }
-        PaintOps(dc, origin, _segmentPaintData, labels, label, colorOverride);
+        PaintOps(dc, origin, ex.SegmentPaintData, labels, label, colorOverride);
     }
 
     /// <summary>偏移 <paramref name="offset"/> 所在的绘制段：不大于它的断点个数。</summary>
@@ -212,12 +213,13 @@ public sealed partial class TextLayout
             return;
         }
         EnsureLayout();
-        if (_rangeMaskData is null || _rangeMaskBreaks![0] != start || _rangeMaskBreaks[1] != end)
+        var ex = Extras;
+        if (ex.RangeMaskData is null || ex.RangeMaskBreaks![0] != start || ex.RangeMaskBreaks[1] != end)
         {
-            _rangeMaskBreaks = new[] { start, end };
-            _rangeMaskData = BuildPaintData(_rangeMaskBreaks);
+            ex.RangeMaskBreaks = new[] { start, end };
+            ex.RangeMaskData = BuildPaintData(ex.RangeMaskBreaks);
         }
-        var data = _rangeMaskData;
+        var data = ex.RangeMaskData;
         if (data.Runs.Length == 0) return;
         bool translate = origin.X != 0 || origin.Y != 0;
         if (translate)
@@ -263,7 +265,12 @@ public sealed partial class TextLayout
                 int item = _frags[f].Item;
                 int g = f + 1;
                 while (g < end && _frags[g].Item == item) g++;
-                int styleItem = item >= 0 ? item : line.EllipsisItem;
+                ShapedRun? ellipsisRun = null;
+                int styleItem = item;
+                if (item < 0 && item != TrailingEdgeItem)
+                {
+                    (ellipsisRun, styleItem) = GetEllipsis(li);
+                }
                 if (item == TrailingEdgeItem || (item >= 0 && _items[item].Placeholder >= 0))
                 {
                     f = g;
@@ -284,7 +291,7 @@ public sealed partial class TextLayout
                 }
                 else
                 {
-                    var run = line.Ellipsis!;
+                    var run = ellipsisRun!;
                     face = run.Face;
                     info = styleItem >= 0 ? _styles[_items[styleItem].Style] : _strutStyle;
                     size = run.Size;
@@ -304,7 +311,7 @@ public sealed partial class TextLayout
                         // 省略号：归入它之前的命令所在的段（没有时按行尾）
                         if (group.Seg < 0) group.Seg = SegmentOf(breaks, Math.Max(line.StartOffset, line.EndOffset - 1));
                         if (!fr.Hang) group.ExtendDecoration(fr.X, fr.X + fr.Width);
-                        AppendGlyphs(line.Ellipsis!, 0, line.Ellipsis!.Count, x, glyphs, positions);
+                        AppendGlyphs(ellipsisRun!, 0, ellipsisRun!.Count, x, glyphs, positions);
                         continue;
                     }
                     bool rtl = (fr.Level & 1) != 0;

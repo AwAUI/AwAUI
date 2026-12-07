@@ -14,6 +14,7 @@ internal sealed class CmapTable
 
     readonly Subtable _subtable;
     readonly Mode _mode;
+    ushort[]? _asciiMap;
 
     CmapTable(Subtable subtable, Mode mode, int platform, int encoding)
     {
@@ -28,7 +29,23 @@ internal sealed class CmapTable
     public int EncodingId { get; }
     public int Format => _subtable.Format;
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public ushort Map(int codePoint)
+    {
+        if ((uint)codePoint < 128u)
+            return (_asciiMap ?? BuildAsciiMap())[codePoint];
+        return MapSlow(codePoint);
+    }
+
+    ushort[] BuildAsciiMap()
+    {
+        var map = new ushort[128];
+        for (int i = 0; i < 128; i++) map[i] = MapSlow(i);
+        _asciiMap = map;
+        return map;
+    }
+
+    ushort MapSlow(int codePoint)
     {
         switch (_mode)
         {

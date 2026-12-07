@@ -86,40 +86,36 @@ public class Element
     static long s_nextId;
 
     static readonly List<Element> s_noChildren = new(0);
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string[]> s_classSplitCache = new(StringComparer.Ordinal);
+    const int MaxClassSplitCacheEntries = 2048;
 
     readonly string _tag;
-    string? _id;
     string[] _classes = Array.Empty<string>();
     string _classText = "";
-    AttributeMap? _attributes;
-    string[]? _parts;
-    string? _inlineStyle;
-    string? _scope;
-
-    // 运行时覆盖（SetStyleOverride / SetAttributeOverride）：叠加在节点给出的值之上，协调器的写入不会冲掉它们
-    List<KeyValuePair<string, string>>? _styleOverrides;
-    string? _effectiveStyle;
-    AttributeMap? _attributeOverrides;
 
     internal Element? _parent;
     internal List<Element> _children = s_noChildren;
     internal int _index;
     internal int _elementIndex;
-    List<Element>? _elementChildren;
-    bool _indicesValid = true;
 
     PseudoStates _states;
-    PseudoStates _forcedStates;
     ElementDirtyFlags _dirty = ElementDirtyFlags.All;
     ElementDirtyFlags _descendantDirty;
-    Element? _invalidatedBy;
-    string? _invalidatedByProperty;
+    // bit 0: IndicesValid, bit 1: IsTextNode, bit 2: HasTextChildren
+    byte _elemFlags = ElemFlagIndicesValid;
+    const byte ElemFlagIndicesValid = 1, ElemFlagIsTextNode = 2, ElemFlagHasTextChildren = 4;
 
-    Role _role;
-    string? _ariaLabel;
-    int? _tabIndex;
-    internal Delegate?[]? _handlers;
-    List<GestureRecognizer>? _gestureRecognizers;
+    bool _indicesValid
+    {
+        get => (_elemFlags & ElemFlagIndicesValid) != 0;
+        set => _elemFlags = value ? (byte)(_elemFlags | ElemFlagIndicesValid) : (byte)(_elemFlags & ~ElemFlagIndicesValid);
+    }
+
+    bool _hasTextChildren
+    {
+        get => (_elemFlags & ElemFlagHasTextChildren) != 0;
+        set => _elemFlags = value ? (byte)(_elemFlags | ElemFlagHasTextChildren) : (byte)(_elemFlags & ~ElemFlagHasTextChildren);
+    }
 
     internal UIRoot? _root;
     internal Component? _owner;
@@ -128,14 +124,53 @@ public class Element
     /// <summary>帧管线（样式 → 布局 → 绘制）为本元素保存的数据：样式视图、计算样式、布局节点、段落、绘制结果。</summary>
     internal RenderBox? Render;
 
+    // 低频状态按需分配：绝大多数元素（文本、普通容器行）无 id、内联样式、属性、事件处理器、滚动控制器、手势或无障碍覆盖，
+    // 移入附加对象后每个 Element 从 272 B 缩减至 ~136 B。
+    ElementRare? _rare;
+    ElementRare Rare => _rare ??= new ElementRare();
+
+    sealed class ElementRare
+    {
+        public string? Id;
+        public AttributeMap? Attributes;
+        public string[]? Parts;
+        public string? InlineStyle;
+        public string? Scope;
+        public List<KeyValuePair<string, string>>? StyleOverrides;
+        public string? EffectiveStyle;
+        public AttributeMap? AttributeOverrides;
+        public List<Element>? ElementChildren;
+        public PseudoStates ForcedStates;
+        public Element? InvalidatedBy;
+        public string? InvalidatedByProperty;
+        public Role Role;
+        public string? AriaLabel;
+        public int? TabIndex;
+        public Delegate?[]? Handlers;
+        public List<GestureRecognizer>? GestureRecognizers;
+        public BackgroundImageSet? BackgroundImages;
+        public ScrollController? Scroll;
+        public bool ScrollFromNode;
+    }
+
+    internal Delegate?[]? _handlers
+    {
+        get => _rare?.Handlers;
+        set { if (_rare is not null || value is not null) Rare.Handlers = value; }
+    }
+
     /// <summary><c>background-image</c> 中 <c>url()</c> 图层在图片缓存中的登记（绘制时按需创建，移出树时释放）。</summary>
-    internal BackgroundImageSet? BackgroundImages;
+    internal BackgroundImageSet? BackgroundImages
+    {
+        get => _rare?.BackgroundImages;
+        set { if (_rare is not null || value is not null) Rare.BackgroundImages = value; }
+    }
 
     public Element(string tag)
     {
         _tag = tag ?? throw new ArgumentNullException(nameof(tag));
         UniqueId = Interlocked.Increment(ref s_nextId);
-        _isTextNode = this is TextNodeElement;
+        if (this is TextNodeElement) _elemFlags |= ElemFlagIsTextNode;
     }
 
     // ------------------------------------------------------------ 身份
@@ -146,7 +181,7 @@ public class Element
     /// <summary>进程内唯一、稳定的数字标识，供 DevTools 引用元素。</summary>
     public long UniqueId { get; }
 
-    public string? Id => _id;
+    public string? Id => _rare?.Id;
 
     /// <summary>class 列表（无重复，保持书写顺序）。</summary>
     public IReadOnlyList<string> Classes => _classes;
@@ -165,21 +200,22 @@ public class Element
     /// <summary>
     /// 内联样式的声明文本：节点的 <c>Style</c> 文本，其后接上 <see cref="SetStyleOverride"/> 设置的运行时覆盖（因此覆盖在级联中胜出）。
     /// </summary>
-    public string? InlineStyle => _styleOverrides is null ? _inlineStyle : _effectiveStyle;
+    public string? InlineStyle => _rare is { } r ? (r.StyleOverrides is null ? r.InlineStyle : r.EffectiveStyle) : null;
 
     /// <summary>作用域样式标记；作为一个值为空串的属性对 CSS 可见。</summary>
-    public string? Scope => _scope;
+    public string? Scope => _rare?.Scope;
 
     /// <summary>自定义属性（不含反射到属性的内建字段）。</summary>
     public IReadOnlyList<KeyValuePair<string, string>> Attributes
     {
         get
         {
-            if (_attributeOverrides is null)
-                return (IReadOnlyList<KeyValuePair<string, string>>?)_attributes ?? Array.Empty<KeyValuePair<string, string>>();
+            if (_rare is not { } r) return Array.Empty<KeyValuePair<string, string>>();
+            if (r.AttributeOverrides is null)
+                return (IReadOnlyList<KeyValuePair<string, string>>?)r.Attributes ?? Array.Empty<KeyValuePair<string, string>>();
             // 有运行时覆盖：节点属性按位置替换为覆盖值，其余覆盖接在后面
-            var merged = new AttributeMap(_attributes);
-            foreach (var kv in _attributeOverrides) merged[kv.Key] = kv.Value;
+            var merged = new AttributeMap(r.Attributes);
+            foreach (var kv in r.AttributeOverrides) merged[kv.Key] = kv.Value;
             return merged;
         }
     }
@@ -190,9 +226,12 @@ public class Element
     /// </summary>
     public string? GetAttribute(string name)
     {
-        var v = _attributeOverrides?[name] ?? _attributes?[name];
-        if (v is not null) return v;
-        if (_scope is not null && string.Equals(name, _scope, StringComparison.Ordinal)) return "";
+        if (_rare is { } r)
+        {
+            var v = r.AttributeOverrides?[name] ?? r.Attributes?[name];
+            if (v is not null) return v;
+            if (r.Scope is not null && string.Equals(name, r.Scope, StringComparison.Ordinal)) return "";
+        }
         return GetReflectedAttribute(ToLowerAscii(name));
     }
 
@@ -212,27 +251,31 @@ public class Element
     {
         switch (name)
         {
-            case "id": return _id;
+            case "id": return _rare?.Id;
             case "class": return _classes.Length == 0 ? null : _classText;
-            case "style": return _inlineStyle;
-            case "role": return _role == Role.None ? null : RoleNames.Get(_role);
-            case "aria-label": return _ariaLabel;
-            case "tabindex": return _tabIndex?.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            case "style": return _rare?.InlineStyle;
+            case "role": return _rare is { Role: not Role.None } rr ? RoleNames.Get(rr.Role) : null;
+            case "aria-label": return _rare?.AriaLabel;
+            case "tabindex": return _rare?.TabIndex?.ToString(System.Globalization.CultureInfo.InvariantCulture);
             default: return null;
         }
     }
+
+    /// <summary>普通元素、文本元素或未禁用按钮且无任何低频附加数据（ID / 属性 / 内联样式 / 部件 / 覆盖等）：可参与 CSS 预匹配样式共享。</summary>
+    internal bool IsPlainForStyleSharing => _rare is null && (GetType() == typeof(Element) || GetType() == typeof(TextElement) || (this is ButtonElement && !IsDisabled));
 
     /// <summary>作为组件部件暴露的名称（<c>part</c> 属性，空白分隔），供 <c>::part()</c> 使用。</summary>
     public IReadOnlyList<string> Parts
     {
         get
         {
-            if (_parts is not null) return _parts;
-            var text = _attributes?["part"];
-            _parts = string.IsNullOrWhiteSpace(text)
+            if (_rare is not { } r) return Array.Empty<string>();
+            if (r.Parts is not null) return r.Parts;
+            var text = r.Attributes?["part"];
+            r.Parts = string.IsNullOrWhiteSpace(text)
                 ? Array.Empty<string>()
                 : new ClassValue(text).Split();
-            return _parts;
+            return r.Parts;
         }
     }
 
@@ -244,10 +287,8 @@ public class Element
 
     public bool IsAttached => _root is not null;
 
-    readonly bool _isTextNode;
-
     /// <summary>是否为纯文本节点（<see cref="TextNodeElement"/>）。构造时确定，帧管线的每个遍历都会读它，所以不用虚属性。</summary>
-    public bool IsTextNode => _isTextNode;
+    public bool IsTextNode => (_elemFlags & ElemFlagIsTextNode) != 0;
 
     // ------------------------------------------------------------ 树结构
 
@@ -304,7 +345,8 @@ public class Element
             if (p is null) return null;
             p.EnsureIndices();
             if (_elementIndex < 0) return ScanElementSibling(-1);
-            return _elementIndex > 0 ? p._elementChildren![_elementIndex - 1] : null;
+            var list = p.ElementChildrenList;
+            return _elementIndex > 0 ? list[_elementIndex - 1] : null;
         }
     }
 
@@ -317,7 +359,7 @@ public class Element
             if (p is null) return null;
             p.EnsureIndices();
             if (_elementIndex < 0) return ScanElementSibling(1);
-            var list = p._elementChildren!;
+            var list = p.ElementChildrenList;
             return _elementIndex + 1 < list.Count ? list[_elementIndex + 1] : null;
         }
     }
@@ -345,8 +387,10 @@ public class Element
         var p = _parent;
         if (p is null || IsTextNode) return 0;
         p.EnsureIndices();
-        return p._elementChildren!.Count - _elementIndex;
+        return p.ElementChildrenList.Count - _elementIndex;
     }
+
+    List<Element> ElementChildrenList => _hasTextChildren ? _rare!.ElementChildren! : _children;
 
     /// <summary>元素子节点（不含文本节点）。</summary>
     public IReadOnlyList<Element> ElementChildren
@@ -354,7 +398,7 @@ public class Element
         get
         {
             EnsureIndices();
-            return _elementChildren ?? s_noChildren;
+            return ElementChildrenList;
         }
     }
 
@@ -362,21 +406,43 @@ public class Element
     {
         if (_indicesValid) return;
         var children = _children;
-        var elems = _elementChildren;
-        if (elems is null) _elementChildren = elems = new List<Element>(children.Count);
-        else elems.Clear();
+        bool hasText = false;
         for (int i = 0; i < children.Count; i++)
         {
             var c = children[i];
             c._index = i;
             if (c.IsTextNode)
             {
+                hasText = true;
                 c._elementIndex = -1;
             }
             else
             {
-                c._elementIndex = elems.Count;
-                elems.Add(c);
+                c._elementIndex = i;
+            }
+        }
+        if (hasText)
+        {
+            var elems = Rare.ElementChildren;
+            if (elems is null) Rare.ElementChildren = elems = new List<Element>(children.Count);
+            else elems.Clear();
+            for (int i = 0; i < children.Count; i++)
+            {
+                var c = children[i];
+                if (!c.IsTextNode)
+                {
+                    c._elementIndex = elems.Count;
+                    elems.Add(c);
+                }
+            }
+            _hasTextChildren = true;
+        }
+        else
+        {
+            if (_hasTextChildren)
+            {
+                _rare?.ElementChildren?.Clear();
+                _hasTextChildren = false;
             }
         }
         _indicesValid = true;
@@ -443,17 +509,18 @@ public class Element
     // ------------------------------------------------------------ 状态
 
     /// <summary>当前伪状态（含 DevTools 强制的状态）。</summary>
-    public PseudoStates States => _states | _forcedStates;
+    public PseudoStates States => _rare is { } r ? _states | r.ForcedStates : _states;
 
     /// <summary>DevTools 强制的伪状态（<c>:hover</c> 等），与真实状态合并。</summary>
     public PseudoStates ForcedStates
     {
-        get => _forcedStates;
+        get => _rare is { } r ? r.ForcedStates : PseudoStates.None;
         set
         {
-            if (_forcedStates == value) return;
+            var cur = ForcedStates;
+            if (cur == value) return;
             var old = States;
-            _forcedStates = value;
+            Rare.ForcedStates = value;
             OnStatesChanged(old);
         }
     }
@@ -504,11 +571,11 @@ public class Element
 
     // ------------------------------------------------------------ 无障碍与焦点
 
-    public Role Role => _role;
+    public Role Role => _rare is { } r ? r.Role : Role.None;
 
-    public string? AriaLabel => _ariaLabel;
+    public string? AriaLabel => _rare?.AriaLabel;
 
-    public int? TabIndex => _tabIndex;
+    public int? TabIndex => _rare?.TabIndex;
 
     /// <summary>未指定 TabIndex 时是否默认可聚焦（按钮、输入框）。</summary>
     public virtual bool IsFocusableByDefault => false;
@@ -528,10 +595,10 @@ public class Element
     }
 
     /// <summary>当前能否获得焦点：已挂载、未禁用、且有 TabIndex 或默认可聚焦。</summary>
-    public bool IsFocusable => _root is not null && !IsDisabled && !IsTextNode && !IsInert && (_tabIndex.HasValue || IsFocusableByDefault);
+    public bool IsFocusable => _root is not null && !IsDisabled && !IsTextNode && !IsInert && (TabIndex.HasValue || IsFocusableByDefault);
 
     /// <summary>是否参与 Tab 顺序（可聚焦且 TabIndex 不为负）。</summary>
-    public bool IsTabStop => IsFocusable && (_tabIndex ?? 0) >= 0;
+    public bool IsTabStop => IsFocusable && (TabIndex ?? 0) >= 0;
 
     public bool IsFocused => _root is not null && ReferenceEquals(_root.FocusManager.FocusedElement, this);
 
@@ -596,7 +663,7 @@ public class Element
 
     /// <summary>挂在本元素上的手势识别器（按添加顺序；一次按下时沿途收集，内层优先入场）。</summary>
     public IReadOnlyList<GestureRecognizer> GestureRecognizers =>
-        (IReadOnlyList<GestureRecognizer>?)_gestureRecognizers ?? Array.Empty<GestureRecognizer>();
+        (IReadOnlyList<GestureRecognizer>?)_rare?.GestureRecognizers ?? Array.Empty<GestureRecognizer>();
 
     /// <summary>挂上一个手势识别器。识别器只能属于一个元素；重复挂到同一元素被忽略。</summary>
     public void AddGestureRecognizer(GestureRecognizer recognizer)
@@ -604,17 +671,18 @@ public class Element
         if (recognizer is null) throw new ArgumentNullException(nameof(recognizer));
         if (recognizer.Target is { } existing && !ReferenceEquals(existing, this))
             throw new InvalidOperationException("识别器已属于另一个元素。");
-        _gestureRecognizers ??= new List<GestureRecognizer>();
-        if (_gestureRecognizers.Contains(recognizer)) return;
+        var list = Rare.GestureRecognizers ??= new List<GestureRecognizer>();
+        if (list.Contains(recognizer)) return;
         recognizer.Target = this;
-        _gestureRecognizers.Add(recognizer);
+        list.Add(recognizer);
     }
 
     /// <summary>移除手势识别器；返回是否确实移除了。已入场（进行中）的识别器不受影响，下一次按下起不再入场。</summary>
     public bool RemoveGestureRecognizer(GestureRecognizer recognizer)
     {
         if (recognizer is null) throw new ArgumentNullException(nameof(recognizer));
-        if (_gestureRecognizers is null || !_gestureRecognizers.Remove(recognizer)) return false;
+        var list = _rare?.GestureRecognizers;
+        if (list is null || !list.Remove(recognizer)) return false;
         if (ReferenceEquals(recognizer.Target, this)) recognizer.Target = null;
         return true;
     }
@@ -622,10 +690,11 @@ public class Element
     /// <summary>移除全部手势识别器。</summary>
     public void ClearGestureRecognizers()
     {
-        if (_gestureRecognizers is null) return;
-        for (int i = 0; i < _gestureRecognizers.Count; i++)
-            if (ReferenceEquals(_gestureRecognizers[i].Target, this)) _gestureRecognizers[i].Target = null;
-        _gestureRecognizers.Clear();
+        var list = _rare?.GestureRecognizers;
+        if (list is null) return;
+        for (int i = 0; i < list.Count; i++)
+            if (ReferenceEquals(list[i].Target, this)) list[i].Target = null;
+        list.Clear();
     }
 
     // ------------------------------------------------------------ 样式与布局结果（由帧管线写入）
@@ -739,8 +808,17 @@ public class Element
 
     // ------------------------------------------------------------ 滚动
 
-    internal ScrollController? _scroll;
-    bool _scrollFromNode;
+    internal ScrollController? _scroll
+    {
+        get => _rare?.Scroll;
+        set { if (_rare is not null || value is not null) Rare.Scroll = value; }
+    }
+
+    bool _scrollFromNode
+    {
+        get => _rare is { } r && r.ScrollFromNode;
+        set { if (_rare is not null || value) Rare.ScrollFromNode = value; }
+    }
 
     /// <summary>
     /// 本元素作为滚动容器的控制器（design/21）：节点上指定了 <c>ScrollController</c> 时是它，否则按需创建。
@@ -876,7 +954,7 @@ public class Element
             if (value.IndexOfAny(s_forbiddenStyleChars) >= 0) throw new ArgumentException("样式值不能包含 ; { }。", nameof(value));
             if (!IsSelfContainedValue(value)) throw new ArgumentException("样式值的引号或括号不配对，或含有注释。", nameof(value));
         }
-        var list = _styleOverrides;
+        var list = _rare?.StyleOverrides;
         int index = -1;
         if (list is not null)
         {
@@ -887,18 +965,18 @@ public class Element
         {
             if (index < 0) return;
             list!.RemoveAt(index);
-            if (list.Count == 0) _styleOverrides = null;
+            if (list.Count == 0) _rare!.StyleOverrides = null;
         }
         else
         {
             if (index >= 0 && string.Equals(list![index].Value, value, StringComparison.Ordinal)) return;
-            list ??= _styleOverrides = new List<KeyValuePair<string, string>>();
+            list ??= Rare.StyleOverrides = new List<KeyValuePair<string, string>>();
             if (list.Count >= MaxOverrides && index < 0) throw new InvalidOperationException("运行时样式覆盖过多。");
             var kv = new KeyValuePair<string, string>(property, value);
             if (index >= 0) list[index] = kv;
             else list.Add(kv);
         }
-        _effectiveStyle = _styleOverrides is null ? null : ComposeStyle();
+        Rare.EffectiveStyle = _rare!.StyleOverrides is null ? null : ComposeStyle();
         MarkDirty(ElementDirtyFlags.Style, "style");
         _root?.NotifyInlineStyleChanged(this);
     }
@@ -906,7 +984,7 @@ public class Element
     /// <summary>读取 <see cref="SetStyleOverride"/> 设置的值；没有时返回 null。</summary>
     public string? GetStyleOverride(string property)
     {
-        var list = _styleOverrides;
+        var list = _rare?.StyleOverrides;
         if (list is null || property is null) return null;
         foreach (var kv in list)
             if (string.Equals(kv.Key, property, StringComparison.Ordinal)) return kv.Value;
@@ -916,9 +994,9 @@ public class Element
     /// <summary>移除全部运行时样式覆盖。</summary>
     public void ClearStyleOverrides()
     {
-        if (_styleOverrides is null) return;
-        _styleOverrides = null;
-        _effectiveStyle = null;
+        if (_rare?.StyleOverrides is null) return;
+        _rare.StyleOverrides = null;
+        _rare.EffectiveStyle = null;
         MarkDirty(ElementDirtyFlags.Style, "style");
         _root?.NotifyInlineStyleChanged(this);
     }
@@ -932,17 +1010,17 @@ public class Element
         ValidateOverrideName(name, nameof(name));
         if (value is not null && value.Length > MaxOverrideValueLength) throw new ArgumentException("属性值过长。", nameof(value));
         var old = GetAttribute(name);
-        var map = _attributeOverrides;
+        var map = _rare?.AttributeOverrides;
         if (value is null)
         {
             if (map is null || !map.Contains(name)) return;
             map[name] = null;
-            if (map.Count == 0) _attributeOverrides = null;
+            if (map.Count == 0) _rare!.AttributeOverrides = null;
         }
         else
         {
             if (map is not null && string.Equals(map[name], value, StringComparison.Ordinal)) return;
-            map ??= _attributeOverrides = new AttributeMap();
+            map ??= Rare.AttributeOverrides = new AttributeMap();
             if (map.Count >= MaxOverrides && !map.Contains(name)) throw new InvalidOperationException("运行时属性覆盖过多。");
             map[name] = value;
         }
@@ -950,7 +1028,7 @@ public class Element
     }
 
     /// <summary>读取 <see cref="SetAttributeOverride"/> 设置的值；没有时返回 null。</summary>
-    public string? GetAttributeOverride(string name) => name is null ? null : _attributeOverrides?[name];
+    public string? GetAttributeOverride(string name) => name is null ? null : _rare?.AttributeOverrides?[name];
 
     const int MaxOverrides = 256;
     const int MaxOverrideValueLength = 4096;
@@ -1015,13 +1093,14 @@ public class Element
     string ComposeStyle()
     {
         var sb = new StringBuilder();
-        var node = _inlineStyle;
+        var r = _rare!;
+        var node = r.InlineStyle;
         if (!string.IsNullOrWhiteSpace(node))
         {
             sb.Append(node!.TrimEnd());
             if (sb[sb.Length - 1] != ';') sb.Append(';');
         }
-        foreach (var kv in _styleOverrides!)
+        foreach (var kv in r.StyleOverrides!)
         {
             if (sb.Length > 0) sb.Append(' ');
             sb.Append(kv.Key).Append(": ").Append(kv.Value).Append(';');
@@ -1037,13 +1116,12 @@ public class Element
     public ElementDirtyFlags DescendantDirtyFlags => _descendantDirty;
 
     /// <summary>
-    /// 最近一次把本元素（或其后代）标脏的来源元素；没有记录时为 null。这是 UI 侧的近似：只跟踪经
-    /// <see cref="MarkDirty(ElementDirtyFlags)"/> 传播的最近来源，不是布局引擎内部的失效原因。
+    /// 最近一次把本元素（或其后代）标脏的来源元素；没有记录时为 null。
     /// </summary>
-    internal Element? InvalidatedBy => _invalidatedBy;
+    internal Element? InvalidatedBy => _rare?.InvalidatedBy;
 
-    /// <summary>最近一次标脏来源上的属性名（<c>id</c>、<c>class</c>、<c>style</c>、自定义属性名等）；未知时为 null。含义见 <see cref="InvalidatedBy"/>。</summary>
-    internal string? InvalidatedByProperty => _invalidatedByProperty;
+    /// <summary>最近一次标脏来源上的属性名（<c>id</c>、<c>class</c>、<c>style</c>、自定义属性名等）；未知时为 null。</summary>
+    internal string? InvalidatedByProperty => _rare?.InvalidatedByProperty;
 
     /// <summary>打脏标记并向祖先传播「后代脏」，同时请求一帧。</summary>
     public void MarkDirty(ElementDirtyFlags flags) => MarkDirty(flags, this, null);
@@ -1055,17 +1133,26 @@ public class Element
     {
         if (flags == ElementDirtyFlags.None) return;
         _dirty |= flags;
-        // 不分配对象：只保存来源引用与属性名字符串（内建属性名是常量，自定义属性名由调用方持有）。
-        _invalidatedBy = source;
-        _invalidatedByProperty = property;
-        for (var p = _parent; p is not null; p = p._parent)
+        if (_root is { TrackInvalidation: true })
         {
-            // 「最近一次」语义：即使祖先已经有这些标记，也要把来源更新为本次的来源。
-            // 脏标记本身只需传播到第一个已经全量标记的祖先（它的祖先必然也已标记），
-            // 但来源要继续更新到根，否则同一帧内第二次失效时上层祖先会保留较旧的来源。
-            p._invalidatedBy = source;
-            p._invalidatedByProperty = property;
-            p._descendantDirty |= flags;
+            var r = Rare;
+            r.InvalidatedBy = source;
+            r.InvalidatedByProperty = property;
+            for (var p = _parent; p is not null; p = p._parent)
+            {
+                var pr = p.Rare;
+                pr.InvalidatedBy = source;
+                pr.InvalidatedByProperty = property;
+                p._descendantDirty |= flags;
+            }
+        }
+        else
+        {
+            for (var p = _parent; p is not null; p = p._parent)
+            {
+                if ((p._descendantDirty & flags) == flags) break;
+                p._descendantDirty |= flags;
+            }
         }
         _root?.OnElementDirty();
     }
@@ -1078,7 +1165,11 @@ public class Element
     {
         if (flags == ElementDirtyFlags.None) return;
         _dirty |= flags;
-        for (var p = _parent; p is not null; p = p._parent) p._descendantDirty |= flags;
+        for (var p = _parent; p is not null; p = p._parent)
+        {
+            if ((p._descendantDirty & flags) == flags) break;
+            p._descendantDirty |= flags;
+        }
     }
 
     /// <summary>帧管线处理完某一阶段后清除标记（本元素与后代标记分别清除）。</summary>
@@ -1086,13 +1177,12 @@ public class Element
     {
         _dirty &= ~flags;
         if (includeDescendantFlags) _descendantDirty &= ~flags;
-        if ((flags & (ElementDirtyFlags.Style | ElementDirtyFlags.Layout)) != 0
+        if (_rare is { InvalidatedBy: not null } r
+            && (flags & (ElementDirtyFlags.Style | ElementDirtyFlags.Layout)) != 0
             && ((_dirty | _descendantDirty) & (ElementDirtyFlags.Style | ElementDirtyFlags.Layout)) == 0)
         {
-            // invalidatedBy 报告到本帧的样式与布局阶段都处理掉该失效为止（帧末的 ClearAllFlags 也会清除）；
-            // 只清掉样式、布局仍待处理时保留来源，之后没有可报告的失效来源，直到下一次 MarkDirty。
-            _invalidatedBy = null;
-            _invalidatedByProperty = null;
+            r.InvalidatedBy = null;
+            r.InvalidatedByProperty = null;
         }
     }
 
@@ -1100,9 +1190,9 @@ public class Element
 
     internal void SetId(string? id)
     {
-        if (string.Equals(_id, id, StringComparison.Ordinal)) return;
-        var old = _id;
-        _id = id;
+        var old = _rare?.Id;
+        if (string.Equals(old, id, StringComparison.Ordinal)) return;
+        Rare.Id = id;
         MarkDirty(ElementDirtyFlags.Style, "id");
         _root?.NotifyIdChanged(this, old);
     }
@@ -1112,45 +1202,66 @@ public class Element
         string text = value.Text;
         if (string.Equals(_classText, text, StringComparison.Ordinal)) return;
         _classText = text;
-        _classes = value.Split();
+        if (text.Length == 0)
+        {
+            _classes = Array.Empty<string>();
+        }
+        else if (s_classSplitCache.TryGetValue(text, out var cached))
+        {
+            _classes = cached;
+        }
+        else
+        {
+            var split = value.Split();
+            if (s_classSplitCache.Count < MaxClassSplitCacheEntries) s_classSplitCache.TryAdd(text, split);
+            _classes = split;
+        }
         MarkDirty(ElementDirtyFlags.Style, "class");
         _root?.NotifyClassesChanged(this);
     }
 
     internal void SetInlineStyle(string? text)
     {
-        if (string.Equals(_inlineStyle, text, StringComparison.Ordinal)) return;
-        _inlineStyle = text;
-        if (_styleOverrides is not null) _effectiveStyle = ComposeStyle();
+        if (string.Equals(_rare?.InlineStyle, text, StringComparison.Ordinal)) return;
+        var r = Rare;
+        r.InlineStyle = text;
+        if (r.StyleOverrides is not null) r.EffectiveStyle = ComposeStyle();
         MarkDirty(ElementDirtyFlags.Style, "style");
         _root?.NotifyInlineStyleChanged(this);
     }
 
     internal void SetScope(string? scope)
     {
-        if (string.Equals(_scope, scope, StringComparison.Ordinal)) return;
-        _scope = scope;
+        if (string.Equals(_rare?.Scope, scope, StringComparison.Ordinal)) return;
+        Rare.Scope = scope;
         MarkDirty(ElementDirtyFlags.Style, "scope");
     }
 
     internal void SetRole(Role role)
     {
-        if (_role == role) return;
-        _role = role;
+        if (Role == role) return;
+        Rare.Role = role;
         PropertyChanged("role", ElementDirtyFlags.Style | ElementDirtyFlags.Semantics);
     }
 
     internal void SetAriaLabel(string? label)
     {
-        if (string.Equals(_ariaLabel, label, StringComparison.Ordinal)) return;
-        _ariaLabel = label;
+        if (string.Equals(_rare?.AriaLabel, label, StringComparison.Ordinal)) return;
+        Rare.AriaLabel = label;
         PropertyChanged("aria-label", ElementDirtyFlags.Style | ElementDirtyFlags.Semantics);
     }
 
     internal void SetTabIndex(int? tabIndex)
     {
-        if (_tabIndex == tabIndex) return;
-        _tabIndex = tabIndex;
+        int? old = _rare?.TabIndex;
+        if (old == tabIndex) return;
+        Rare.TabIndex = tabIndex;
+        if (_root is { } root)
+        {
+            bool wasPos = old > 0;
+            bool isPos = tabIndex > 0;
+            if (wasPos != isPos) root.PositiveTabIndexCount += isPos ? 1 : -1;
+        }
         PropertyChanged("tabindex", ElementDirtyFlags.Style | ElementDirtyFlags.Semantics);
     }
 
@@ -1164,9 +1275,9 @@ public class Element
     /// <summary>整体替换自定义属性（复制一份，描述对象之后被修改也不影响元素），逐项报告变化。O(属性数)。</summary>
     internal void SetAttributes(AttributeMap? map)
     {
-        var old = _attributes;
+        var old = _rare?.Attributes;
         if (AttributeMap.ContentEquals(old, map)) return;
-        _attributes = map is null || map.Count == 0 ? null : new AttributeMap(map);
+        Rare.Attributes = map is null || map.Count == 0 ? null : new AttributeMap(map);
         if (old is not null)
         {
             foreach (var kv in old)
@@ -1184,33 +1295,32 @@ public class Element
 
     void AttributeChanged(string name, string? oldValue)
     {
-        if (string.Equals(name, "part", StringComparison.OrdinalIgnoreCase)) _parts = null;
+        if (_rare is not null && string.Equals(name, "part", StringComparison.OrdinalIgnoreCase)) _rare.Parts = null;
         MarkDirty(ElementDirtyFlags.Style, name);
         _root?.NotifyAttributeChanged(this, name, oldValue);
     }
 
     internal void SetHandlers(Delegate?[]? handlers)
     {
+        var existing = _rare?.Handlers;
         if (handlers is null || handlers.Length == 0)
         {
-            if (_handlers is not null) Array.Clear(_handlers, 0, _handlers.Length);
+            if (existing is not null) Array.Clear(existing, 0, existing.Length);
             return;
         }
-        // 描述侧的数组按实际用到的最大种类分配，长度可能比元素当前的数组短：
-        // 只复制新数组的前缀，元素数组多出来的尾部槽位清零（那些处理器已不再设置）。
-        // 元素侧只增长不收缩，避免处理器集合来回变化时反复分配。
-        if (_handlers is null)
-            _handlers = new Delegate?[handlers.Length];
-        else if (_handlers.Length < handlers.Length)
-            Array.Resize(ref _handlers, handlers.Length);
-        Array.Copy(handlers, _handlers, handlers.Length);
-        if (_handlers.Length > handlers.Length)
-            Array.Clear(_handlers, handlers.Length, _handlers.Length - handlers.Length);
+        if (existing is null)
+            existing = Rare.Handlers = new Delegate?[handlers.Length];
+        else if (existing.Length < handlers.Length)
+            Array.Resize(ref Rare.Handlers, handlers.Length);
+        existing = _rare!.Handlers!;
+        Array.Copy(handlers, existing, handlers.Length);
+        if (existing.Length > handlers.Length)
+            Array.Clear(existing, handlers.Length, existing.Length - handlers.Length);
     }
 
     internal Delegate? GetHandler(EventKind kind)
     {
-        var handlers = _handlers;
+        var handlers = _rare?.Handlers;
         int index = (int)kind;
         return handlers is not null && (uint)index < (uint)handlers.Length ? handlers[index] : null;
     }
@@ -1231,10 +1341,22 @@ public class Element
     /// <summary>元素挂接到根或从根摘离时由 <see cref="SetRootRecursive"/> 调用。</summary>
     internal virtual void OnRootChanged(UIRoot? oldRoot, UIRoot? newRoot) { }
 
-    /// <summary>把子树挂到 / 摘离根（显式栈）。</summary>
+    /// <summary>把子树挂到 / 摘离根（叶子零分配直写，子树显式栈）。</summary>
     internal static void SetRootRecursive(Element top, UIRoot? root)
     {
-        if (ReferenceEquals(top._root, root)) return;
+        var topOld = top._root;
+        if (ReferenceEquals(topOld, root)) return;
+        if (top._children.Count == 0)
+        {
+            top._root = root;
+            if (top._rare?.TabIndex > 0)
+            {
+                if (topOld is not null) topOld.PositiveTabIndexCount--;
+                if (root is not null) root.PositiveTabIndexCount++;
+            }
+            top.OnRootChanged(topOld, root);
+            return;
+        }
         var stack = new Stack<Element>();
         stack.Push(top);
         while (stack.Count > 0)
@@ -1243,6 +1365,11 @@ public class Element
             var oldRoot = e._root;
             if (ReferenceEquals(oldRoot, root)) continue;
             e._root = root;
+            if (e._rare?.TabIndex > 0)
+            {
+                if (oldRoot is not null) oldRoot.PositiveTabIndexCount--;
+                if (root is not null) root.PositiveTabIndexCount++;
+            }
             e.OnRootChanged(oldRoot, root);
             var ch = e._children;
             for (int i = 0; i < ch.Count; i++)
@@ -1296,7 +1423,7 @@ public class Element
     public override string ToString()
     {
         var sb = new StringBuilder(_tag);
-        if (_id is not null) sb.Append('#').Append(_id);
+        if (Id is { } id) sb.Append('#').Append(id);
         foreach (var c in _classes) sb.Append('.').Append(c);
         return sb.ToString();
     }

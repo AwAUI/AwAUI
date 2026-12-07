@@ -20,7 +20,8 @@ public sealed partial class TextLayout
         if (!ReferenceEquals(previous._engine, engine)) return null;
         if (!text.SequenceEqual(previous._source.AsSpan())) return null;
         if (!ParagraphEquivalent(previous._style, style)) return null;
-        if (placeholders.Count != previous._placeholders.Length || spans.Count != previous._spanList.Length) return null;
+        int prevSpanCount = previous._spanList.Length == 0 && previous._source.Length > 0 ? 1 : previous._spanList.Length;
+        if (placeholders.Count != previous._placeholders.Length || spans.Count != prevSpanCount) return null;
         if (boxes.Length != previous._boxes.Length) return null;
         bool placeholdersChanged = false;
         for (int i = 0; i < placeholders.Count; i++)
@@ -39,7 +40,9 @@ public sealed partial class TextLayout
         var styles = new StyleInfo[previous._styles.Length];
         for (int i = 0; i < spans.Count; i++)
         {
-            var oldSpan = previous._spanList[i];
+            var oldSpan = previous._spanList.Length == 0
+                ? new StyleSpan(0, previous._source.Length, previous._style.TextStyle)
+                : previous._spanList[i];
             var newSpan = spans[i];
             if (oldSpan.Start != newSpan.Start || oldSpan.End != newSpan.End || !LayoutEquivalent(oldSpan.Style, newSpan.Style)) return null;
             int k = previous.StyleIndexOf(oldSpan.Style);
@@ -51,7 +54,11 @@ public sealed partial class TextLayout
         }
         for (int k = 0; k < styles.Length; k++)
             styles[k] ??= ReferenceEquals(previous._styles[k], previous._strutStyle) ? strut : previous._styles[k];
-        var recolored = new TextLayout(previous, style, spans.ToArray(), styles, strut, boxes);
+        var nextSpans = spans.Count == 0
+            || (spans.Count == 1 && spans[0].Start == 0 && spans[0].End == text.Length && ReferenceEquals(spans[0].Style, style.TextStyle))
+            ? Array.Empty<StyleSpan>()
+            : spans.ToArray();
+        var recolored = new TextLayout(previous, style, nextSpans, styles, strut, boxes);
         return placeholdersChanged ? new TextLayout(recolored, placeholders.ToArray()) : recolored;
     }
 
@@ -64,29 +71,40 @@ public sealed partial class TextLayout
         _text = source._text;
         _shapeText = source._shapeText;
         _levels = source._levels;
-        _paraStarts = source._paraStarts;
-        _paraLevels = source._paraLevels;
+        _singleParaLevel = source._singleParaLevel;
         _styles = styles;
         _strutStyle = strut;
         _strutAbove = source._strutAbove;
         _strutBelow = source._strutBelow;
         _strutXHeight = source._strutXHeight;
-        _placeholders = source._placeholders;
         _items = source._items;
         _pieces = source._pieces;
         _units = source._units;
         _unitOfChar = source._unitOfChar;
         _segments = source._segments;
-        _spanList = spans;
-        // 行内盒：范围与间距相同（样式只有绘制属性不同），间距的锚定沿用
-        _boxes = boxes;
-        _edgeMarks = source._edgeMarks;
-        _boxMarks = source._boxMarks;
-        _edgeBefore = source._edgeBefore;
-        _edgeAfter = source._edgeAfter;
+        // 富文本状态：与 source 的 spans / boxes 引用相同时直接共享 RichData（零分配）
+        if (ReferenceEquals(spans, source._spanList) && ReferenceEquals(boxes, source._boxes))
+        {
+            _rich = source._rich;
+        }
+        else if (source._rich is { } sr)
+        {
+            var r = sr.Clone();
+            r.Spans = spans;
+            r.Boxes = boxes;
+            _rich = r;
+        }
+        else if (spans.Length > 0 || boxes.Length > 0)
+        {
+            _rich = new RichData { Spans = spans, Boxes = boxes };
+        }
         // 只取决于整形结果的惰性数据
-        _prefix = source._prefix;
-        _glyphPrefix = source._glyphPrefix;
+        if (source._layoutExtras is { } sex && (sex.Prefix is not null || sex.GlyphPrefix is not null))
+        {
+            var ex = Extras;
+            ex.Prefix = sex.Prefix;
+            ex.GlyphPrefix = sex.GlyphPrefix;
+        }
         _minIntrinsic = source._minIntrinsic;
         _maxIntrinsic = source._maxIntrinsic;
     }

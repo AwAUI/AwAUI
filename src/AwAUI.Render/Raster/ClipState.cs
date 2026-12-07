@@ -5,68 +5,184 @@ using AwAUI.Graphics;
 namespace AwAUI.Render.Raster;
 
 /// <summary>
-/// 轴对齐圆角矩形裁剪的紧凑蒙版：只保存顶部与底部圆角条带（以及左右边未对齐整像素时的单行中间覆盖率），
-/// 中间纯矩形行不再分配整幅 <c>float[W×H]</c> 数组；可跨同帧多次裁剪与跨帧只读复用。
+/// 水平方向行程压缩的圆角条带：保存左右圆角覆盖率，平直中段每行只记单个常量值 <see cref="Mid"/>；
+/// 中段宽度不足 16 像素时（小按钮、圆形）直接存整行 <see cref="Full"/>。
+/// 宽卡片（如 1344×21）可从 ~113 KB 压缩到 ~4 KB，且与未压缩数组逐位等价。
+/// </summary>
+internal sealed class RoundStrip
+{
+    public readonly int Width;
+    public readonly int Rows;
+    public readonly float[]? Full;
+    public readonly float[]? Left;
+    public readonly float[]? Right;
+    public readonly float[]? Mid;
+    public readonly int LeftW;
+    public readonly int RightX;
+    public readonly int RightW;
+
+    RoundStrip(int width, int rows, float[]? full, float[]? left, float[]? right, float[]? mid, int leftW, int rightX)
+    {
+        Width = width;
+        Rows = rows;
+        Full = full;
+        Left = left;
+        Right = right;
+        Mid = mid;
+        LeftW = leftW;
+        RightX = rightX;
+        RightW = width - rightX;
+    }
+
+    public int Floats => (Full?.Length ?? 0) + (Left?.Length ?? 0) + (Right?.Length ?? 0) + (Mid?.Length ?? 0);
+
+    public static RoundStrip Compress(ReadOnlySpan<float> data, int width, int rows)
+    {
+        int leftW = 0, rightX = width;
+        if (width >= 16)
+        {
+            int midCol = width >> 1;
+            for (int r = 0; r < rows; r++)
+            {
+                var row = data.Slice(r * width, width);
+                float mv = row[midCol];
+                int l = midCol;
+                while (l > leftW && row[l - 1] == mv) l--;
+                if (l > leftW) leftW = l;
+                int ri = midCol + 1;
+                while (ri < rightX && row[ri] == mv) ri++;
+                if (ri < rightX) rightX = ri;
+                if (rightX - leftW < 16) break;
+            }
+        }
+
+        if (rightX - leftW >= 16)
+        {
+            int rightW = width - rightX;
+            var left = leftW > 0 ? new float[leftW * rows] : null;
+            var right = rightW > 0 ? new float[rightW * rows] : null;
+            var mid = new float[rows];
+            for (int r = 0; r < rows; r++)
+            {
+                var row = data.Slice(r * width, width);
+                if (left is not null) row.Slice(0, leftW).CopyTo(left.AsSpan(r * leftW, leftW));
+                mid[r] = row[leftW];
+                if (right is not null) row.Slice(rightX, rightW).CopyTo(right.AsSpan(r * rightW, rightW));
+            }
+            return new RoundStrip(width, rows, null, left, right, mid, leftW, rightX);
+        }
+
+        return new RoundStrip(width, rows, data.Slice(0, width * rows).ToArray(), null, null, null, 0, width);
+    }
+
+    public void ApplyRow(int r, int dx, Span<float> coverage)
+    {
+        if (Full is { } full)
+        {
+            Kernels.Multiply(coverage, new ReadOnlySpan<float>(full, r * Width + dx, coverage.Length));
+            return;
+        }
+        int end = dx + coverage.Length;
+        if (dx < LeftW)
+        {
+            int lEnd = Math.Min(end, LeftW);
+            int lLen = lEnd - dx;
+            Kernels.Multiply(coverage.Slice(0, lLen), new ReadOnlySpan<float>(Left!, r * LeftW + dx, lLen));
+        }
+        int mStart = Math.Max(dx, LeftW);
+        int mEnd = Math.Min(end, RightX);
+        if (mStart < mEnd)
+        {
+            float mv = Mid![r];
+            if (mv == 0f)
+            {
+                coverage.Slice(mStart - dx, mEnd - mStart).Clear();
+            }
+            else if (mv != 1f)
+            {
+                var s = coverage.Slice(mStart - dx, mEnd - mStart);
+                for (int i = 0; i < s.Length; i++) s[i] *= mv;
+            }
+        }
+        if (end > RightX)
+        {
+            int rStart = Math.Max(dx, RightX);
+            int rLen = end - rStart;
+            Kernels.Multiply(coverage.Slice(rStart - dx, rLen), new ReadOnlySpan<float>(Right!, r * RightW + (rStart - RightX), rLen));
+        }
+    }
+
+    public void EmitRow(int r, int y, int tx, int colOff, int colLen, CoverageSink sink)
+    {
+        if (Full is { } full)
+        {
+            sink.Row(y, tx + colOff, full.AsSpan(r * Width + colOff, colLen));
+            return;
+        }
+        int colEnd = colOff + colLen;
+        if (colOff < LeftW)
+        {
+            int lEnd = Math.Min(colEnd, LeftW);
+            sink.Row(y, tx + colOff, Left!.AsSpan(r * LeftW + colOff, lEnd - colOff));
+        }
+        int mStart = Math.Max(colOff, LeftW);
+        int mEnd = Math.Min(colEnd, RightX);
+        if (mStart < mEnd)
+        {
+            float mv = Mid![r];
+            if (mv > 0f) sink.Run(y, tx + mStart, mEnd - mStart, mv);
+        }
+        if (colEnd > RightX)
+        {
+            int rStart = Math.Max(colOff, RightX);
+            sink.Row(y, tx + rStart, Right!.AsSpan(r * RightW + (rStart - RightX), colEnd - rStart));
+        }
+    }
+}
+
+/// <summary>
+/// 轴对齐圆角矩形裁剪的紧凑蒙版：只保存顶部与底部圆角条带（水平行程压缩）以及左右边未对齐整像素时的单行中间覆盖率，
+/// 中间纯矩形行不再分配整幅 <c>float[W×H]</c> 数组；可跨同帧多次裁剪、多线程条带与跨帧只读复用。
 /// </summary>
 internal sealed class RoundRectMask
 {
-    public RoundRectMask(PixelRect rect, int topEnd, int botStart, float[]? topMask, float[]? midRow, float[]? botMask)
+    public RoundRectMask(PixelRect rect, int topEnd, int botStart, RoundStrip? topStrip, RoundStrip? midStrip, RoundStrip? botStrip)
     {
         Rect = rect;
         TopEnd = topEnd;
         BotStart = botStart;
-        TopMask = topMask;
-        MidRow = midRow;
-        BotMask = botMask;
-        if (midRow is not null && midRow.Length >= 16)
-        {
-            // 检测圆角描边环（StrokeRoundRect）中段的镂空全零内腔，发射时只混合左右两条窄边、O(1) 跳过内腔
-            int l = 0;
-            while (l < midRow.Length && midRow[l] > 0f) l++;
-            int r = midRow.Length;
-            while (r > l && midRow[r - 1] > 0f) r--;
-            bool allZero = r - l >= 8;
-            for (int i = l; allZero && i < r; i++)
-                if (midRow[i] != 0f) allZero = false;
-            if (allZero)
-            {
-                MidHollowStart = l;
-                MidHollowEnd = r;
-            }
-        }
+        TopStrip = topStrip;
+        MidStrip = midStrip;
+        BotStrip = botStrip;
     }
 
     public PixelRect Rect { get; }
     public int TopEnd { get; }
     public int BotStart { get; }
-    public float[]? TopMask { get; }
-    public float[]? MidRow { get; }
-    public float[]? BotMask { get; }
-    public int MidHollowStart { get; }
-    public int MidHollowEnd { get; }
-    public int Floats => (TopMask?.Length ?? 0) + (MidRow?.Length ?? 0) + (BotMask?.Length ?? 0);
+    public RoundStrip? TopStrip { get; }
+    public RoundStrip? MidStrip { get; }
+    public RoundStrip? BotStrip { get; }
+    public int Floats => (TopStrip?.Floats ?? 0) + (MidStrip?.Floats ?? 0) + (BotStrip?.Floats ?? 0);
 
     public bool HasMaskAt(int y) =>
-        y < TopEnd ? TopMask is not null
-        : y >= BotStart ? BotMask is not null
-        : MidRow is not null;
+        y < TopEnd ? TopStrip is not null
+        : y >= BotStart ? BotStrip is not null
+        : MidStrip is not null;
 
     public void Apply(int y, int x, Span<float> coverage)
     {
         int dx = x - Rect.X;
         if (y < TopEnd)
         {
-            if (TopMask is { } top)
-                Kernels.Multiply(coverage, new ReadOnlySpan<float>(top, (y - Rect.Y) * Rect.Width + dx, coverage.Length));
+            TopStrip?.ApplyRow(y - Rect.Y, dx, coverage);
         }
         else if (y >= BotStart)
         {
-            if (BotMask is { } bot)
-                Kernels.Multiply(coverage, new ReadOnlySpan<float>(bot, (y - BotStart) * Rect.Width + dx, coverage.Length));
+            BotStrip?.ApplyRow(y - BotStart, dx, coverage);
         }
-        else if (MidRow is { } mid)
+        else
         {
-            Kernels.Multiply(coverage, new ReadOnlySpan<float>(mid, dx, coverage.Length));
+            MidStrip?.ApplyRow(0, dx, coverage);
         }
     }
 }
@@ -96,14 +212,43 @@ internal sealed class ClipState
         _roundOffsetY = roundOffsetY;
     }
 
-    readonly int _roundOffsetX;
-    readonly int _roundOffsetY;
+    int _roundOffsetX;
+    int _roundOffsetY;
 
-    public PixelRect Bounds { get; }
-    public float[]? Mask { get; }
-    public PixelRect MaskRect { get; }
-    public RoundRectMask? RoundMask { get; }
-    public ClipState? Parent { get; }
+    public PixelRect Bounds { get; private set; }
+    public float[]? Mask { get; private set; }
+    public PixelRect MaskRect { get; private set; }
+    public RoundRectMask? RoundMask { get; private set; }
+    public ClipState? Parent { get; private set; }
+
+    public void Reset(PixelRect bounds, float[]? mask = null, PixelRect maskRect = default)
+    {
+        Bounds = bounds;
+        Mask = mask;
+        MaskRect = maskRect;
+        RoundMask = null;
+        Parent = null;
+        _roundOffsetX = 0;
+        _roundOffsetY = 0;
+    }
+
+    public void Reset(PixelRect bounds, RoundRectMask roundMask, ClipState? parent, int roundOffsetX = 0, int roundOffsetY = 0)
+    {
+        Bounds = bounds;
+        Mask = null;
+        MaskRect = default;
+        RoundMask = roundMask;
+        Parent = parent;
+        _roundOffsetX = roundOffsetX;
+        _roundOffsetY = roundOffsetY;
+    }
+
+    public void ClearReferences()
+    {
+        Mask = null;
+        RoundMask = null;
+        Parent = null;
+    }
 
     public bool IsEmpty => Bounds.IsEmpty;
 
@@ -132,7 +277,7 @@ internal sealed class ClipState
 
     /// <summary>
     /// 收缩裁剪矩形。新的裁剪覆盖当前裁剪（交集不变）时直接返回当前实例：局部重绘时损伤矩形通常远小于各元素的裁剪，
-    /// 每条 ClipRect 都不必分配。ClipState 不可变，共享是安全的。
+    /// 每条 ClipRect 都不必分配。
     /// </summary>
     public ClipState WithBounds(PixelRect bounds)
     {
@@ -141,6 +286,16 @@ internal sealed class ClipState
         return RoundMask is not null
             ? new ClipState(intersection, RoundMask, Parent, _roundOffsetX, _roundOffsetY)
             : new ClipState(intersection, Mask, MaskRect);
+    }
+
+    /// <summary>配合外部帧内对象池收缩裁剪矩形，零堆分配。</summary>
+    public ClipState WithBoundsPooled(PixelRect bounds, ClipState pooled)
+    {
+        var intersection = Bounds.Intersect(bounds);
+        if (intersection.Equals(Bounds)) return this;
+        if (RoundMask is not null) pooled.Reset(intersection, RoundMask, Parent, _roundOffsetX, _roundOffsetY);
+        else pooled.Reset(intersection, Mask, MaskRect);
+        return pooled;
     }
 }
 

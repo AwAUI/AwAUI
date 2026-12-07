@@ -410,10 +410,57 @@ public sealed class CssAnimator
 
     // ================================================================ 合成
 
+    struct TransformSampleEntry
+    {
+        public CssTransformList? From;
+        public CssTransformList? To;
+        public double Progress;
+        public CssTransformList? Result;
+    }
+
+    TransformSampleEntry[]? _transformCache;
+    bool _transformCacheUsed;
+
+    /// <summary>清空本帧用于同值兄弟共享的临时插值缓存，避免动画结束后保留任何样式引用。</summary>
+    public void ClearFrameCaches()
+    {
+        if (_transformCacheUsed && _transformCache is not null)
+        {
+            Array.Clear(_transformCache, 0, _transformCache.Length);
+            _transformCacheUsed = false;
+        }
+        _engine.ClearAnimationFrameCaches();
+    }
+
+    CssTransformList InterpolateTransformCached(CssTransformList from, CssTransformList to, double eased)
+    {
+        var cache = _transformCache ??= new TransformSampleEntry[64];
+        _transformCacheUsed = true;
+        int slot = (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(from)
+            ^ (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(to) * 397)
+            ^ BitConverter.DoubleToInt64Bits(eased).GetHashCode()) & 63;
+        ref var entry = ref cache[slot];
+        if (ReferenceEquals(entry.From, from) && ReferenceEquals(entry.To, to) && entry.Progress.Equals(eased) && entry.Result is not null)
+            return entry.Result;
+        var res = TransformInterpolation.Interpolate(from, to, eased);
+        entry.From = from;
+        entry.To = to;
+        entry.Progress = eased;
+        entry.Result = res;
+        return res;
+    }
+
     /// <summary>按当前时间采样动画（与过渡），得到叠加后的样式。</summary>
     ComputedStyle ComputeAnimated(CssAnimationState st, ComputedStyle baseStyle, double now, List<CssAnimationEvent>? animationEvents,
         List<CssAnimationEvent>? transitionEvents, bool includeTransitions)
     {
+        if (st.Animations.Count == 1 && (!includeTransitions || st.Transitions.Count == 0))
+        {
+            var a0 = st.Animations[0];
+            if (a0.Composite == CssCompositeOperation.Replace && a0.Keyframes is { IsFastComposited: true } kf0)
+                return ComputeFastComposited(st, a0, kf0, baseStyle, now, animationEvents);
+        }
+
         _current.Clear();
         _currentCustom.Clear();
         st.AnimatedProperties.Clear();
@@ -440,6 +487,76 @@ public sealed class CssAnimator
         if (early is not null && st.Element is { } element)
             s0 = _engine.ResolveForAnimation(element, st.Parent, st.Pseudo, false, null, early);
         return _engine.ApplyComputedValues(s0, _values);
+    }
+
+    ComputedStyle ComputeFastComposited(CssAnimationState st, RunningAnimation a, CssKeyframes kf, ComputedStyle baseStyle, double now,
+        List<CssAnimationEvent>? events)
+    {
+        st.AnimatedProperties.Clear();
+        st.AnimatedCustom.Clear();
+        var t = Timing(a);
+        double local = LocalTime(a, t, now);
+        var s = SampleAt(a, t, local);
+        if (events is not null) AnimationEvents(st, a, t, s, events);
+        if (!s.HasEffect) return baseStyle;
+        EnsureFrameStyles(st, a, kf, baseStyle);
+        var groups = kf.Groups;
+        bool hasOpacity = false, hasTransform = false;
+        float opacity = 1f;
+        CssTransformList? transform = null;
+        var props = kf.Properties;
+        for (int i = 0; i < props.Count; i++)
+        {
+            var id = props[i];
+            if (st.AboveAnimation.Contains(id)) continue;
+            st.AnimatedProperties.Add(id);
+            if (id == CssPropertyId.Opacity)
+            {
+                if (TrySampleInterval(a, groups, id, s, out var start, out var end, out double eased))
+                {
+                    float sv = start.Group < 0 || a.FrameStyles?[start.Group] is not { } ss ? baseStyle.EffectsGroup.Opacity : ss.EffectsGroup.Opacity;
+                    float ev = end.Group < 0 || a.FrameStyles?[end.Group] is not { } es ? baseStyle.EffectsGroup.Opacity : es.EffectsGroup.Opacity;
+                    opacity = eased == 0 ? sv : eased == 1 ? ev : (CssInterpolation.Alpha(sv, ev, eased, false, out var r) ? r : (eased < 0.5 ? sv : ev));
+                    hasOpacity = true;
+                }
+            }
+            else if (id == CssPropertyId.Transform)
+            {
+                if (TrySampleInterval(a, groups, id, s, out var start, out var end, out double eased))
+                {
+                    var sv = start.Group < 0 || a.FrameStyles?[start.Group] is not { } ss ? baseStyle.TransformGroup.Transform : ss.TransformGroup.Transform;
+                    var ev = end.Group < 0 || a.FrameStyles?[end.Group] is not { } es ? baseStyle.TransformGroup.Transform : es.TransformGroup.Transform;
+                    transform = eased == 0 ? sv : eased == 1 ? ev : InterpolateTransformCached(sv, ev, eased);
+                    hasTransform = true;
+                }
+            }
+        }
+        return _engine.ApplyCompositedValues(baseStyle, hasOpacity, opacity, hasTransform, transform);
+    }
+
+    bool TrySampleInterval(RunningAnimation a, IReadOnlyList<KeyframeGroup> groups, CssPropertyId id, in Sample s,
+        out Frame start, out Frame end, out double eased)
+    {
+        var frames = _frames;
+        frames.Clear();
+        for (int i = 0; i < groups.Count; i++)
+            if (groups[i].Declares(id)) frames.Add(new Frame(groups[i].Offset, i, groups[i].Easing, groups[i].Composite));
+        if (frames.Count == 0)
+        {
+            start = default; end = default; eased = 0;
+            return false;
+        }
+        if (frames[0].Offset != 0) frames.Insert(0, new Frame(0, -1, null, null));
+        if (frames[frames.Count - 1].Offset != 1) frames.Add(new Frame(1, -1, null, null));
+        double q = s.Progress;
+        int k = 0;
+        while (k < frames.Count - 2 && q >= frames[k + 1].Offset) k++;
+        start = frames[k];
+        end = frames[k + 1];
+        double span = end.Offset - start.Offset;
+        double local = span <= 0 ? 1 : (q - start.Offset) / span;
+        eased = (start.Easing ?? a.Easing).Evaluate(local, s.BeforeFlag);
+        return true;
     }
 
     void ApplyAnimation(CssAnimationState st, RunningAnimation a, ComputedStyle baseStyle, double now, List<CssAnimationEvent>? events)

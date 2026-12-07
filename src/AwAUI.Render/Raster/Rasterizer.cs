@@ -45,6 +45,19 @@ internal sealed unsafe class Rasterizer
     ulong[] _blocks = Array.Empty<ulong>();
     int _blockWords;
 
+    // 多条带大路径的按条带分桶边缓存（按需增长并跨帧复用，将 O(E×B) 降为 O(E + B + Σ边跨条带数) 且保持严格轮廓序逐位一致）
+    struct BandEdge
+    {
+        public float X0, Y0, X1, Y1;
+        public int FirstBand, LastBand;
+    }
+
+    BandEdge[] _bandEdgeBuf = Array.Empty<BandEdge>();
+    int[] _bandCounts = Array.Empty<int>();
+    int[] _bandStarts = Array.Empty<int>();
+    int[] _bandCursors = Array.Empty<int>();
+    int[] _bandIndices = Array.Empty<int>();
+
     /// <summary>
     /// 累计的工作量：每次填充加上 区域面积 + 点数 × 条带数（按条带扫描全部边、逐行累加）。调用方按帧清零，
     /// 用于每帧的工作量上限（见 <see cref="RasterContext.MaxWorkPerFrame"/>）。
@@ -85,6 +98,133 @@ internal sealed unsafe class Rasterizer
         if (_blocks.Length < _blockWords * BandHeight) _blocks = new ulong[_blockWords * BandHeight];
 
         bool nonZero = rule == FillRule.NonZero;
+        // 跨 ≥ 6 个条带（≥ 192 设备像素）且点数 ≥ 32 时按条带分桶（O(E + B) 两遍计数排序），
+        // 保证每条带内边按原始轮廓序访问（与逐条带全扫逐位一致）；小形状直接顺序扫描避免分桶缓冲写入。
+        bool useBinning = bands >= 6 && poly.PointCount >= 32;
+        if (useBinning)
+        {
+            int edgeCap = poly.PointCount;
+            if (_bandEdgeBuf.Length < edgeCap) _bandEdgeBuf = new BandEdge[Math.Max(edgeCap, 64)];
+            if (_bandCounts.Length < bands)
+            {
+                int bCap = Math.Max(bands, 32);
+                _bandCounts = new int[bCap];
+                _bandStarts = new int[bCap + 1];
+                _bandCursors = new int[bCap];
+            }
+            new Span<int>(_bandCounts, 0, bands).Clear();
+
+            int edgeCount = 0;
+            int totalSpans = 0;
+            float areaBottomF = area.Bottom;
+            float firstBandF = firstBand;
+            float winXF = win.X;
+            int lastBandIdx = bands - 1;
+
+            for (int c = 0; c < poly.ContourCount; c++)
+            {
+                var contour = poly.Contour(c);
+                int n = contour.Length;
+                if (n < 2) continue;
+                fixed (Vector2* pts = contour)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        var p0 = pts[i];
+                        var p1 = i + 1 < n ? pts[i + 1] : pts[0];
+                        if (p0.Y == p1.Y) continue;
+                        float minY = p0.Y < p1.Y ? p0.Y : p1.Y;
+                        float maxY = p0.Y < p1.Y ? p1.Y : p0.Y;
+                        if (!(maxY > firstBandF && minY < areaBottomF)) continue;
+                        int b0 = minY <= firstBandF ? 0 : (int)((minY - firstBandF) * (1f / BandHeight));
+                        if (b0 > lastBandIdx) continue;
+                        // 严格复现 maxY > bandTop && minY < bandBottom 的边界判定（处理恰好落在条带边界上的浮点坐标）
+                        int b1 = maxY >= areaBottomF ? lastBandIdx : (int)((maxY - firstBandF) * (1f / BandHeight));
+                        if (b1 > lastBandIdx) b1 = lastBandIdx;
+                        while (b0 > 0 && minY < firstBand + b0 * BandHeight) b0--;
+                        while (b0 <= b1 && !(maxY > firstBand + b0 * BandHeight && minY < Math.Min(firstBand + (b0 + 1) * BandHeight, win.Bottom))) b0++;
+                        while (b1 >= b0 && !(maxY > firstBand + b1 * BandHeight && minY < Math.Min(firstBand + (b1 + 1) * BandHeight, win.Bottom))) b1--;
+                        if (b0 > b1) continue;
+
+                        _bandEdgeBuf[edgeCount++] = new BandEdge
+                        {
+                            X0 = p0.X - winXF,
+                            Y0 = p0.Y,
+                            X1 = p1.X - winXF,
+                            Y1 = p1.Y,
+                            FirstBand = b0,
+                            LastBand = b1,
+                        };
+                        for (int bIdx = b0; bIdx <= b1; bIdx++) _bandCounts[bIdx]++;
+                        totalSpans += b1 - b0 + 1;
+                    }
+                }
+            }
+
+            if (edgeCount == 0) return;
+
+            int offset = 0;
+            for (int bIdx = 0; bIdx < bands; bIdx++)
+            {
+                _bandStarts[bIdx] = offset;
+                _bandCursors[bIdx] = offset;
+                offset += _bandCounts[bIdx];
+            }
+            _bandStarts[bands] = offset;
+
+            if (_bandIndices.Length < totalSpans) _bandIndices = new int[Math.Max(totalSpans, 128)];
+            fixed (BandEdge* edgePtr = _bandEdgeBuf)
+            fixed (int* cursorsPtr = _bandCursors)
+            fixed (int* indicesPtr = _bandIndices)
+            {
+                for (int e = 0; e < edgeCount; e++)
+                {
+                    int b0 = edgePtr[e].FirstBand, b1 = edgePtr[e].LastBand;
+                    for (int bIdx = b0; bIdx <= b1; bIdx++)
+                        indicesPtr[cursorsPtr[bIdx]++] = e;
+                }
+            }
+
+            fixed (float* accPtr = _acc, rowPtr = _row)
+            fixed (int* rowMinPtr = _rowMin, rowMaxPtr = _rowMax)
+            fixed (ulong* blocksPtr = _blocks)
+            fixed (BandEdge* edgePtr = _bandEdgeBuf)
+            fixed (int* indicesPtr = _bandIndices)
+            {
+                for (int bIdx = 0; bIdx < bands; bIdx++)
+                {
+                    int eStart = _bandStarts[bIdx], eEnd = _bandStarts[bIdx + 1];
+                    if (eStart == eEnd) continue;
+                    int bandTop = firstBand + bIdx * BandHeight;
+                    int bandBottom = Math.Min(bandTop + BandHeight, win.Bottom);
+                    int rows = bandBottom - bandTop;
+                    _bandTop = bandTop;
+                    new Span<float>(accPtr, _stride * rows).Clear();
+                    for (int i = 0; i < rows; i++) { rowMinPtr[i] = int.MaxValue; rowMaxPtr[i] = int.MinValue; }
+                    new Span<ulong>(blocksPtr, _blockWords * rows).Clear();
+
+                    for (int k = eStart; k < eEnd; k++)
+                    {
+                        BandEdge* e = edgePtr + indicesPtr[k];
+                        AddLine(e->X0, e->Y0, e->X1, e->Y1, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
+                    }
+
+                    int rowFrom = Math.Max(bandTop, area.Y), rowTo = Math.Min(bandBottom, area.Bottom);
+                    for (int y = rowFrom; y < rowTo; y++)
+                    {
+                        int i = y - bandTop;
+                        int rMin = rowMinPtr[i], rMax = rowMaxPtr[i];
+                        if (rMin > rMax) continue;
+                        int from = Math.Max(0, rMin);
+                        int to = Math.Min(Math.Min(_width, rMax + 1), outTo);
+                        if (to <= outFrom || from >= to) continue;
+                        EmitRow(y, i, i * _stride, from, to, outFrom, win.X, nonZero, antiAlias, sink, accPtr, rowPtr, blocksPtr);
+                    }
+                }
+            }
+            return;
+        }
+
         fixed (float* accPtr = _acc, rowPtr = _row)
         fixed (int* rowMinPtr = _rowMin, rowMaxPtr = _rowMax)
         fixed (ulong* blocksPtr = _blocks)
@@ -106,17 +246,13 @@ internal sealed unsafe class Rasterizer
                     if (n < 2) continue;
                     fixed (Vector2* pts = contour)
                     {
-                        var prev = pts[n - 1];
                         for (int i = 0; i < n; i++)
                         {
-                            var curr = pts[i];
-                            // 保持与 contour[i] -> contour[i+1] 完全一致的起点/终点方向：
                             var p0 = pts[i];
-                            var p1 = i + 1 == n ? pts[0] : pts[i + 1];
+                            var p1 = i + 1 < n ? pts[i + 1] : pts[0];
                             if (Math.Max(p0.Y, p1.Y) > bandTop && Math.Min(p0.Y, p1.Y) < bandBottom)
                                 AddLine(p0.X - win.X, p0.Y, p1.X - win.X, p1.Y, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
                         }
-                        _ = prev;
                     }
                 }
 

@@ -20,6 +20,7 @@ public sealed class FocusManager
     readonly UIRoot _root;
     Element? _focused;
     Element? _removedFocus;
+    Stack<Element>? _tabStack;
 
     internal FocusManager(UIRoot root) => _root = root;
 
@@ -133,7 +134,11 @@ public sealed class FocusManager
         var handler = FocusChanged;
         if (handler is null) return;
         var args = new FocusChangedEventArgs(old, next, origin, removed);
+#if NET9_0_OR_GREATER
+        foreach (var h in Delegate.EnumerateInvocationList(handler))
+#else
         foreach (Action<FocusChangedEventArgs> h in handler.GetInvocationList())
+#endif
         {
             try
             {
@@ -206,6 +211,11 @@ public sealed class FocusManager
     /// <summary>按 Tab 顺序移到下一个（<paramref name="forward"/> 为 false 时上一个）可聚焦元素。没有可聚焦元素时返回 false。</summary>
     public bool MoveFocus(bool forward = true)
     {
+        if (_root.PositiveTabIndexCount == 0)
+        {
+            var target = FindNextTabStopTreeOrder(forward);
+            return target is not null && Focus(target, FocusOrigin.Keyboard);
+        }
         var order = CollectTabOrder(out int insertion);
         if (order.Count == 0) return false;
         int idx = _focused is null ? -1 : order.IndexOf(_focused);
@@ -224,6 +234,127 @@ public sealed class FocusManager
             next = forward ? order[0] : order[order.Count - 1];
         }
         return Focus(next, FocusOrigin.Keyboard);
+    }
+
+    /// <summary>
+    /// 树中无正 TabIndex 时的零分配前序增量步进（均摊 O(距离下一个可聚焦元素)，完全跳过整树收集与 List/Stack 分配）。
+    /// 语义与 <see cref="CollectTabOrder(out int)"/> 严格一致（跳过 display: none 子树与 visibility != visible 元素，支持 TabIndex &lt; 0 当前焦点与首尾回绕）。
+    /// </summary>
+    Element? FindNextTabStopTreeOrder(bool forward)
+    {
+        var root = _root.RootElement;
+        if (SkipSubtree(root)) return null;
+
+        var start = _focused;
+        // 与 CollectTabOrder 对齐：当前焦点未挂载、位于 display: none 子树中、或本身是 TabStop 但不可见（visibility != visible）时，
+        // 不按树中位置续接，直接取整树首/尾 TabStop。
+        if (start is not null
+            && (!ReferenceEquals(start.Root, _root)
+                || IsInSkippedSubtree(start)
+                || (start.IsTabStop && Invisible(start))))
+        {
+            start = null;
+        }
+
+        if (forward)
+        {
+            if (start is null)
+            {
+                for (var cur = root; cur is not null;)
+                {
+                    if (SkipSubtree(cur)) { cur = NextPreOrder(cur, enterChildren: false); continue; }
+                    if (cur.IsTabStop && !Invisible(cur)) return cur;
+                    cur = NextPreOrder(cur, enterChildren: true);
+                }
+                return null;
+            }
+            for (var cur = NextPreOrder(start, enterChildren: true); cur is not null;)
+            {
+                if (SkipSubtree(cur)) { cur = NextPreOrder(cur, enterChildren: false); continue; }
+                if (cur.IsTabStop && !Invisible(cur)) return cur;
+                cur = NextPreOrder(cur, enterChildren: true);
+            }
+            // 回绕到树首直至 start（含 start 自身，单 TabStop 场景返回 start）
+            for (var cur = root; cur is not null;)
+            {
+                if (SkipSubtree(cur)) { cur = NextPreOrder(cur, enterChildren: false); continue; }
+                if (cur.IsTabStop && !Invisible(cur)) return cur;
+                if (ReferenceEquals(cur, start)) return null;
+                cur = NextPreOrder(cur, enterChildren: true);
+            }
+            return null;
+        }
+        else
+        {
+            if (start is null)
+            {
+                for (var cur = LastVisibleDescendantOrSelf(root); cur is not null; cur = PrevPreOrder(cur))
+                    if (cur.IsTabStop && !Invisible(cur)) return cur;
+                return null;
+            }
+            for (var cur = PrevPreOrder(start); cur is not null; cur = PrevPreOrder(cur))
+                if (cur.IsTabStop && !Invisible(cur)) return cur;
+            // 回绕到树尾直至 start（含 start 自身）
+            for (var cur = LastVisibleDescendantOrSelf(root); cur is not null; cur = PrevPreOrder(cur))
+            {
+                if (cur.IsTabStop && !Invisible(cur)) return cur;
+                if (ReferenceEquals(cur, start)) return null;
+            }
+            return null;
+        }
+    }
+
+    static bool IsInSkippedSubtree(Element e)
+    {
+        for (var a = e; a is not null; a = a.Parent)
+            if (SkipSubtree(a)) return true;
+        return false;
+    }
+
+    static Element? NextPreOrder(Element cur, bool enterChildren)
+    {
+        if (enterChildren)
+        {
+            var ch = cur.MutableChildren;
+            if (ch.Count > 0) return ch[0];
+        }
+        for (var e = cur; e is not null; e = e.Parent)
+        {
+            var next = e.NextSibling;
+            if (next is not null) return next;
+        }
+        return null;
+    }
+
+    static Element LastVisibleDescendantOrSelf(Element node)
+    {
+        var cur = node;
+        while (true)
+        {
+            var ch = cur.MutableChildren;
+            Element? lastChild = null;
+            for (int i = ch.Count - 1; i >= 0; i--)
+            {
+                if (!SkipSubtree(ch[i]))
+                {
+                    lastChild = ch[i];
+                    break;
+                }
+            }
+            if (lastChild is null) return cur;
+            cur = lastChild;
+        }
+    }
+
+    static Element? PrevPreOrder(Element cur)
+    {
+        var prev = cur.PreviousSibling;
+        while (prev is not null)
+        {
+            if (!SkipSubtree(prev)) return LastVisibleDescendantOrSelf(prev);
+            prev = prev.PreviousSibling;
+        }
+        return cur.Parent;
     }
 
     /// <summary>当前的 Tab 顺序（整棵树；跳过 <c>display: none</c> 的子树与 <c>visibility</c> 不为 visible 的元素）。</summary>
@@ -255,26 +386,34 @@ public sealed class FocusManager
         insertion = -1;
         var positive = new List<Element>();
         var zero = new List<Element>();
-        var stack = new Stack<Element>();
-        if (includeScope) stack.Push(top);
-        else
+        var stack = _tabStack ??= new Stack<Element>(32);
+        stack.Clear();
+        try
         {
-            if (SkipSubtree(top)) return positive;
-            var ch0 = top.Children;
-            for (int i = ch0.Count - 1; i >= 0; i--) stack.Push(ch0[i]);
-        }
-        while (stack.Count > 0)
-        {
-            var e = stack.Pop();
-            if (SkipSubtree(e)) continue;
-            if (ReferenceEquals(e, _focused) && !e.IsTabStop) insertion = zero.Count;
-            if (e.IsTabStop && !Invisible(e))
+            if (includeScope) stack.Push(top);
+            else
             {
-                if ((e.TabIndex ?? 0) > 0) positive.Add(e);
-                else zero.Add(e);
+                if (SkipSubtree(top)) return positive;
+                var ch0 = top.MutableChildren;
+                for (int i = ch0.Count - 1; i >= 0; i--) stack.Push(ch0[i]);
             }
-            var ch = e.Children;
-            for (int i = ch.Count - 1; i >= 0; i--) stack.Push(ch[i]);
+            while (stack.Count > 0)
+            {
+                var e = stack.Pop();
+                if (SkipSubtree(e)) continue;
+                if (ReferenceEquals(e, _focused) && !e.IsTabStop) insertion = zero.Count;
+                if (e.IsTabStop && !Invisible(e))
+                {
+                    if ((e.TabIndex ?? 0) > 0) positive.Add(e);
+                    else zero.Add(e);
+                }
+                var ch = e.MutableChildren;
+                for (int i = ch.Count - 1; i >= 0; i--) stack.Push(ch[i]);
+            }
+        }
+        finally
+        {
+            stack.Clear();
         }
         // 稳定排序（按 TabIndex 升序，同值保持树序）
         if (positive.Count > 1)

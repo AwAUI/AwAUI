@@ -23,19 +23,46 @@ public enum GlyphFlags : byte
 /// </summary>
 public sealed class ShapedRun
 {
+    static readonly Vector2[] s_zeroOffsets = new Vector2[256];
+    static readonly GlyphFlags[] s_zeroFlags = new GlyphFlags[256];
+
     readonly ushort[] _glyphs;
     readonly int[] _clusters;
     readonly Vector2[] _advances;
-    readonly Vector2[] _offsets;
-    readonly GlyphFlags[] _flags;
+    readonly Vector2[]? _offsets;
+    readonly GlyphFlags[]? _flags;
 
     /// <summary>创建整形结果。各数组会被复制，之后修改传入的数组不影响本对象。</summary>
     public ShapedRun(FontFace face, float size, TextRange range, bool rightToLeft,
         ReadOnlySpan<ushort> glyphs, ReadOnlySpan<int> clusters, ReadOnlySpan<Vector2> advances,
         ReadOnlySpan<Vector2> offsets, ReadOnlySpan<GlyphFlags> flags)
         : this(face, size, range, rightToLeft, Validate(glyphs, clusters, advances, offsets, flags),
-            clusters.ToArray(), advances.ToArray(), offsets.ToArray(), flags.ToArray(), owned: true)
+            clusters.ToArray(), advances.ToArray(), CopyOffsets(offsets), CopyFlags(flags), owned: true)
     {
+    }
+
+    static Vector2[]? CopyOffsets(ReadOnlySpan<Vector2> offsets)
+    {
+        if (offsets.Length <= s_zeroOffsets.Length)
+        {
+            bool allZero = true;
+            for (int i = 0; i < offsets.Length; i++)
+                if (offsets[i] != Vector2.Zero) { allZero = false; break; }
+            if (allZero) return null;
+        }
+        return offsets.ToArray();
+    }
+
+    static GlyphFlags[]? CopyFlags(ReadOnlySpan<GlyphFlags> flags)
+    {
+        if (flags.Length <= s_zeroFlags.Length)
+        {
+            bool allNone = true;
+            for (int i = 0; i < flags.Length; i++)
+                if (flags[i] != GlyphFlags.None) { allNone = false; break; }
+            if (allNone) return null;
+        }
+        return flags.ToArray();
     }
 
     static ushort[] Validate(ReadOnlySpan<ushort> glyphs, ReadOnlySpan<int> clusters, ReadOnlySpan<Vector2> advances,
@@ -51,13 +78,17 @@ public sealed class ShapedRun
 
     /// <summary>接管数组所有权、不复制的构造（供本程序集内的整形器使用，调用方之后不得再修改这些数组）。</summary>
     internal ShapedRun(FontFace face, float size, TextRange range, bool rightToLeft,
-        ushort[] glyphs, int[] clusters, Vector2[] advances, Vector2[] offsets, GlyphFlags[] flags, bool owned)
+        ushort[] glyphs, int[] clusters, Vector2[] advances, Vector2[]? offsets, GlyphFlags[]? flags, bool owned)
     {
         _ = owned;
         Face = face ?? throw new ArgumentNullException(nameof(face));
         int n = glyphs.Length;
-        if (clusters.Length != n || advances.Length != n || offsets.Length != n || flags.Length != n)
+        if (clusters.Length != n || advances.Length != n
+            || (offsets is not null && offsets.Length != n)
+            || (flags is not null && flags.Length != n))
             throw new ArgumentException("Glyph arrays must have equal length.");
+        if (offsets is null && n > s_zeroOffsets.Length) offsets = new Vector2[n];
+        if (flags is null && n > s_zeroFlags.Length) flags = new GlyphFlags[n];
         Size = size;
         Range = range;
         RightToLeft = rightToLeft;
@@ -80,8 +111,8 @@ public sealed class ShapedRun
     public ReadOnlySpan<ushort> Glyphs => _glyphs;
     public ReadOnlySpan<int> Clusters => _clusters;
     public ReadOnlySpan<Vector2> Advances => _advances;
-    public ReadOnlySpan<Vector2> Offsets => _offsets;
-    public ReadOnlySpan<GlyphFlags> Flags => _flags;
+    public ReadOnlySpan<Vector2> Offsets => _offsets is null ? s_zeroOffsets.AsSpan(0, _glyphs.Length) : _offsets;
+    public ReadOnlySpan<GlyphFlags> Flags => _flags is null ? s_zeroFlags.AsSpan(0, _glyphs.Length) : _flags;
 
     /// <summary>全部字形前进量之和（水平文本的宽度在 X 中）。</summary>
     public Vector2 Advance { get; }
@@ -97,19 +128,28 @@ public sealed class ShapedRun
     /// <param name="variation">可变字体的轴取值（应与整形时相同）。</param>
     public GlyphRun ToGlyphRun(GlyphRunFlags flags = GlyphRunFlags.None, FontVariation variation = default)
     {
+        var flagSpan = Flags;
+        var offsetSpan = Offsets;
         int visible = 0;
-        foreach (var f in _flags)
-            if ((f & GlyphFlags.Hidden) == 0) visible++;
+        if (_flags is null)
+        {
+            visible = _glyphs.Length;
+        }
+        else
+        {
+            foreach (var f in _flags)
+                if ((f & GlyphFlags.Hidden) == 0) visible++;
+        }
         var glyphs = new ushort[visible];
         var positions = new Point[visible];
         float x = 0, y = 0;
         int n = 0;
         for (int i = 0; i < _glyphs.Length; i++)
         {
-            if ((_flags[i] & GlyphFlags.Hidden) == 0)
+            if ((flagSpan[i] & GlyphFlags.Hidden) == 0)
             {
                 glyphs[n] = _glyphs[i];
-                positions[n] = new Point(x + _offsets[i].X, y + _offsets[i].Y);
+                positions[n] = new Point(x + offsetSpan[i].X, y + offsetSpan[i].Y);
                 n++;
             }
             x += _advances[i].X;
@@ -131,12 +171,14 @@ public sealed class ShapedRun
         float scale = Face.Metrics.GetScale(Size);
         var scaleMatrix = Matrix3x2.CreateScale(scale);
         float x = origin.X, y = origin.Y;
+        var flagSpan = Flags;
+        var offsetSpan = Offsets;
         int failed = 0;
         for (int i = 0; i < _glyphs.Length; i++)
         {
-            if ((_flags[i] & GlyphFlags.Hidden) == 0)
+            if ((flagSpan[i] & GlyphFlags.Hidden) == 0)
             {
-                var m = scaleMatrix * Matrix3x2.CreateTranslation(x + _offsets[i].X, y + _offsets[i].Y);
+                var m = scaleMatrix * Matrix3x2.CreateTranslation(x + offsetSpan[i].X, y + offsetSpan[i].Y);
                 if (!Face.GetOutline(_glyphs[i], default, sink, m)) failed++;
             }
             x += _advances[i].X;

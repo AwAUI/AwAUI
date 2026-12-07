@@ -24,6 +24,12 @@ public sealed partial class LayoutEngine
     /// <summary>诊断：布局算法实际执行（未命中缓存）的累计次数。</summary>
     internal long AlgorithmRuns;
 
+    /// <summary>
+    /// 是否在完整布局时为 flex / grid 容器记录已用轨道尺寸与起点（供 DevTools 布局叠加层使用）。
+    /// 默认开启以兼容独立使用与测试；<c>RenderPipeline</c> 在未附加 DevTools 时关闭，避免为每个 flex 行分配附加对象与轨道数组。
+    /// </summary>
+    public bool RecordUsedTracks { get; set; } = true;
+
     /// <summary>以给定视口尺寸布局整棵树。无穷大或 NaN 的轴按 max-content 处理。</summary>
     public void Compute(LayoutNode root, Size availableSpace) =>
         Compute(root, AvailableSpace.Definite(availableSpace.Width), AvailableSpace.Definite(availableSpace.Height));

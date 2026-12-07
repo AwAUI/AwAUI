@@ -105,6 +105,12 @@ public sealed class UIRoot
         if (HotReloadFeature.IsEnabled) HotReloadManager.Attach(this);
     }
 
+    /// <summary>DevTools 挂载时启用失效来源（<c>InvalidatedBy</c>）跟踪；未挂载时跳过来源记录并允许脏传播提前终止。</summary>
+    internal bool TrackInvalidation;
+
+    /// <summary>树中带有正 TabIndex（&gt; 0）的已挂载元素计数；为 0 时 <see cref="FocusManager.MoveFocus"/> 走零分配前序增量步进。</summary>
+    internal int PositiveTabIndexCount;
+
     /// <summary>构造时给定的 UI 线程调度器（异步图片解码据此回到 UI 线程）。</summary>
     internal IDispatcher? Dispatcher => _dispatcher;
 

@@ -25,36 +25,99 @@ internal struct LayoutInput
     public float KnownWidth, KnownHeight;
     /// <summary>包含块尺寸（百分比基准）。</summary>
     public float ParentWidth, ParentHeight;
-    public AvailableSpace AvailableWidth, AvailableHeight;
-    public RunMode Mode;
-    public SizingMode Sizing;
-    public bool RequestBaseline;
+    float _availW, _availH;
+    // bits 0-1: AvailableWidth.Kind, bits 2-3: AvailableHeight.Kind,
+    // bit 4: Mode (PerformLayout), bit 5: Sizing (Content),
+    // bit 6: RequestBaseline, bit 7: RequestLastBaseline, bit 8: WidthOnly
+    ushort _flags;
+
+    const ushort ModeMask = 1 << 4;
+    const ushort SizingMask = 1 << 5;
+    const ushort ReqBaselineMask = 1 << 6;
+    const ushort ReqLastBaselineMask = 1 << 7;
+    const ushort WidthOnlyMask = 1 << 8;
+    internal const ushort OutputHasLastBaselineMask = 1 << 9;
+
+    internal bool OutputHasLastBaseline
+    {
+        readonly get => (_flags & OutputHasLastBaselineMask) != 0;
+        set => _flags = value ? (ushort)(_flags | OutputHasLastBaselineMask) : (ushort)(_flags & ~OutputHasLastBaselineMask);
+    }
+
+    public AvailableSpace AvailableWidth
+    {
+        readonly get => FromParts((AvailableSpaceKind)(_flags & 3), _availW);
+        set { _availW = value.Value; _flags = (ushort)((_flags & ~3) | ((int)value.Kind & 3)); }
+    }
+
+    public AvailableSpace AvailableHeight
+    {
+        readonly get => FromParts((AvailableSpaceKind)((_flags >> 2) & 3), _availH);
+        set { _availH = value.Value; _flags = (ushort)((_flags & ~(3 << 2)) | (((int)value.Kind & 3) << 2)); }
+    }
+
+    static AvailableSpace FromParts(AvailableSpaceKind kind, float value) => kind switch
+    {
+        AvailableSpaceKind.Definite => AvailableSpace.Definite(value),
+        AvailableSpaceKind.MinContent => AvailableSpace.MinContent,
+        _ => AvailableSpace.MaxContent,
+    };
+
+    public RunMode Mode
+    {
+        readonly get => (_flags & ModeMask) != 0 ? RunMode.PerformLayout : RunMode.ComputeSize;
+        set => _flags = value == RunMode.PerformLayout ? (ushort)(_flags | ModeMask) : (ushort)(_flags & ~ModeMask);
+    }
+
+    public SizingMode Sizing
+    {
+        readonly get => (_flags & SizingMask) != 0 ? SizingMode.Content : SizingMode.Inherent;
+        set => _flags = value == SizingMode.Content ? (ushort)(_flags | SizingMask) : (ushort)(_flags & ~SizingMask);
+    }
+
+    public bool RequestBaseline
+    {
+        readonly get => (_flags & ReqBaselineMask) != 0;
+        set => _flags = value ? (ushort)(_flags | ReqBaselineMask) : (ushort)(_flags & ~ReqBaselineMask);
+    }
+
     /// <summary>
     /// 调用方需要最后一条基线（<see cref="LayoutOutput.LastBaseline"/>，行内块在行内排版中的基线，design/27 §3.4）。
     /// 只在求尺寸时有意义；块布局据此向所有在流子节点询问最后基线，叶子调用 <see cref="LayoutMeasure.GetLastBaseline"/>。
     /// </summary>
-    public bool RequestLastBaseline;
+    public bool RequestLastBaseline
+    {
+        readonly get => (_flags & ReqLastBaselineMask) != 0;
+        set => _flags = value ? (ushort)(_flags | ReqLastBaselineMask) : (ushort)(_flags & ~ReqLastBaselineMask);
+    }
+
     /// <summary>
     /// 调用方只需要宽度（固有宽度查询：min/max-content 贡献、flex 基准尺寸等）。算法在宽度确定后立即返回，
     /// 输出的高度无意义（NaN）。这样固有宽度查询不会触发子孙的「按某个宽度求高度」布局，
     /// 否则每一层的内容尺寸上下文都会派生出一批新的已知宽度，缓存键随深度增长而失效，计算量呈指数增长。
     /// </summary>
-    public bool WidthOnly;
+    public bool WidthOnly
+    {
+        readonly get => (_flags & WidthOnlyMask) != 0;
+        set => _flags = value ? (ushort)(_flags | WidthOnlyMask) : (ushort)(_flags & ~WidthOnlyMask);
+    }
 
-    public bool IsPerform => Mode == RunMode.PerformLayout;
+    public readonly bool IsPerform => (_flags & ModeMask) != 0;
 
     static bool Same(float a, float b) => a == b || (float.IsNaN(a) && float.IsNaN(b));
 
     /// <summary>除运行模式外完全相同（PerformLayout 的结果可以回答同键的 ComputeSize）。</summary>
-    public bool SameKey(in LayoutInput o) =>
+    public readonly bool SameKey(in LayoutInput o) =>
         Same(KnownWidth, o.KnownWidth) && Same(KnownHeight, o.KnownHeight) &&
         Same(ParentWidth, o.ParentWidth) && Same(ParentHeight, o.ParentHeight) &&
-        AvailableWidth.Equals(o.AvailableWidth) && AvailableHeight.Equals(o.AvailableHeight) &&
-        Sizing == o.Sizing && (RequestBaseline == o.RequestBaseline || !o.RequestBaseline) &&
+        (_flags & 0x2F) == (o._flags & 0x2F) &&
+        ((_flags & 3) != (int)AvailableSpaceKind.Definite || Same(_availW, o._availW)) &&
+        (((_flags >> 2) & 3) != (int)AvailableSpaceKind.Definite || Same(_availH, o._availH)) &&
+        (RequestBaseline == o.RequestBaseline || !o.RequestBaseline) &&
         (RequestLastBaseline == o.RequestLastBaseline || !o.RequestLastBaseline) &&
         (!WidthOnly || o.WidthOnly); // 完整结果可以回答只求宽度的查询，反之不行
 
-    public bool SameAs(in LayoutInput o) => Mode == o.Mode && SameKey(o) && RequestBaseline == o.RequestBaseline
+    public readonly bool SameAs(in LayoutInput o) => Mode == o.Mode && SameKey(o) && RequestBaseline == o.RequestBaseline
         && RequestLastBaseline == o.RequestLastBaseline;
 }
 
@@ -87,7 +150,26 @@ internal struct LayoutOutput
 internal struct CacheEntry
 {
     public LayoutInput Input;
-    public LayoutOutput Output;
+    public float Width, Height, Baseline, LastBaseline;
+
+    public CacheEntry(in LayoutInput input, in LayoutOutput output)
+    {
+        Input = input;
+        Input.OutputHasLastBaseline = output.HasLastBaseline;
+        Width = output.Width;
+        Height = output.Height;
+        Baseline = output.Baseline;
+        LastBaseline = output.LastBaseline;
+    }
+
+    public readonly LayoutOutput Output => new()
+    {
+        Width = Width,
+        Height = Height,
+        Baseline = Baseline,
+        LastBaseline = LastBaseline,
+        HasLastBaseline = Input.OutputHasLastBaseline,
+    };
 }
 
 /// <summary>节点样式尺寸解析结果（边框盒尺度）。</summary>

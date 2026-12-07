@@ -230,4 +230,49 @@ public class AtlasTests
         Assert.True(cache.TryGet(b, 2, out _));
         Assert.Equal(1, cache.Count);
     }
+
+    [Fact]
+    public void Disposed_atlas_pages_release_shadow_buffers_and_caches_prune_invalid_slots()
+    {
+        var atlas = new MaskAtlas(null, pageSize: 64, maxPages: 1, frameOverflowBudget: 256 * 256);
+        var pathCache = new PathMaskCache(16);
+        var glyphCache = new AwAUI.Render.Raster.GlyphCache();
+
+        atlas.BeginFrame(1);
+        Assert.True(atlas.TryAllocate(64, 64, out var s1));
+        Assert.True(atlas.TryAllocate(64, 64, out var s2)); // 本帧临时溢出页
+        Assert.True(atlas.TryAllocate(80, 20, out var transient)); // 超尺寸专用页
+        Assert.True(transient.Page.IsTransient);
+
+        var path = new PathBuilder().MoveTo(0, 0).LineTo(10, 0).LineTo(10, 10).Close().ToPath();
+        var k1 = new PathMaskKey(path, null, System.Numerics.Matrix3x2.Identity, new PixelRect(0, 0, 10, 10), true);
+        var k2 = new PathMaskKey(path, null, System.Numerics.Matrix3x2.Identity, new PixelRect(1, 0, 10, 10), true);
+        var k3 = new PathMaskKey(path, null, System.Numerics.Matrix3x2.Identity, new PixelRect(2, 0, 10, 10), true);
+        pathCache.Add(k1, s1, 1);
+        pathCache.Add(k2, s2, 1);
+        pathCache.Add(k3, transient, 1);
+        Assert.Equal(2, pathCache.Count); // 专用页不进入跨帧缓存
+
+        var glyph = new AwAUI.Render.Raster.GlyphMask(default, new byte[4], 0, 0, 2, 2) { Slot = s2 };
+        glyphCache.Add(glyph);
+
+        atlas.EndFrame();
+        Assert.Empty(transient.Page.Shadow);
+
+        // 下一帧回收溢出页：被销毁页的 Shadow 必须置空，且缓存清理后不再持有旧页引用
+        atlas.BeginFrame(2);
+        Assert.Single(atlas.Pages);
+        var disposedPage = s1.IsValid ? s2.Page : s1.Page;
+        Assert.Empty(disposedPage.Shadow);
+
+        pathCache.PruneInvalid();
+        Assert.Equal(1, pathCache.Count);
+
+        glyphCache.ClearInvalidSlots();
+        if (!s2.IsValid) Assert.Null(glyph.Slot.Page);
+
+        atlas.Dispose();
+        Assert.Empty(s1.Page.Shadow);
+        Assert.Empty(s2.Page.Shadow);
+    }
 }

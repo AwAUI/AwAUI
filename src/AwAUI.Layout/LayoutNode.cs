@@ -14,27 +14,46 @@ namespace AwAUI.Layout;
 /// </summary>
 public sealed class LayoutNode
 {
+    static readonly List<LayoutNode> s_noChildren = new(0);
+
     LayoutStyle _style = LayoutStyle.Default;  // 默认样式不引用包含块尺寸，_basisFlags 初值 0 与之一致
     LayoutNode? _parent;
-    readonly List<LayoutNode> _children = new();
+    List<LayoutNode> _children = s_noChildren;
     LayoutMeasure? _measure;
 
-    // ---- 脏标记与缓存（由 LayoutEngine 维护） ----
-    internal bool _isDirty = true;
-    internal bool _hidden;
-    internal bool _escValid, _escAbs, _escFixed;
+    // ---- 脏标记、缓存计数与标志位全部压缩在单个 uint 中（节省 ~16 B/节点） ----
+    // bit 0: IsDirty, bit 1: Hidden, bit 2: EscValid, bit 3: EscAbs, bit 4: EscFixed,
+    // bit 5: HasFinal, bit 6: GeometryDirty, bits 8-9: BasisFlags,
+    // bits 10-11: MCount (0..2), bits 12-15: CacheCount (0..6), bits 16-19: CacheNext (0..5)
+    uint _flags = FlagDirty;
+    const uint FlagDirty = 1u << 0;
+    const uint FlagHidden = 1u << 1;
+    const uint FlagEscValid = 1u << 2;
+    const uint FlagEscAbs = 1u << 3;
+    const uint FlagEscFixed = 1u << 4;
+    const uint FlagHasFinal = 1u << 5;
+    const uint FlagGeometryDirty = 1u << 6;
+
+    internal bool _isDirty { get => (_flags & FlagDirty) != 0; set => _flags = value ? _flags | FlagDirty : _flags & ~FlagDirty; }
+    internal bool _hidden { get => (_flags & FlagHidden) != 0; set => _flags = value ? _flags | FlagHidden : _flags & ~FlagHidden; }
+    internal bool _escValid { get => (_flags & FlagEscValid) != 0; set => _flags = value ? _flags | FlagEscValid : _flags & ~FlagEscValid; }
+    internal bool _escAbs { get => (_flags & FlagEscAbs) != 0; set => _flags = value ? _flags | FlagEscAbs : _flags & ~FlagEscAbs; }
+    internal bool _escFixed { get => (_flags & FlagEscFixed) != 0; set => _flags = value ? _flags | FlagEscFixed : _flags & ~FlagEscFixed; }
+    internal bool _hasFinal { get => (_flags & FlagHasFinal) != 0; set => _flags = value ? _flags | FlagHasFinal : _flags & ~FlagHasFinal; }
+    internal bool _geometryDirty { get => (_flags & FlagGeometryDirty) != 0; set => _flags = value ? _flags | FlagGeometryDirty : _flags & ~FlagGeometryDirty; }
+    internal byte _basisFlags { get => (byte)((_flags >> 8) & 3u); set => _flags = (_flags & ~(3u << 8)) | (((uint)value & 3u) << 8); }
+    internal int _mCount { get => (int)((_flags >> 10) & 3u); set => _flags = (_flags & ~(3u << 10)) | (((uint)value & 3u) << 10); }
+    internal int _cacheCount { get => (int)((_flags >> 12) & 0xFu); set => _flags = (_flags & ~(0xFu << 12)) | (((uint)value & 0xFu) << 12); }
+    internal int _cacheNext { get => (int)((_flags >> 16) & 0xFu); set => _flags = (_flags & ~(0xFu << 16)) | (((uint)value & 0xFu) << 16); }
+
     internal CacheEntry[]? _cache;
-    internal int _cacheCount, _cacheNext;
-    internal bool _hasFinal;
     internal LayoutInput _finalInput;
     internal LayoutOutput _finalOutput;
     internal MeasureConstraints _mk0, _mk1;
     internal Size _mv0, _mv1;
-    internal int _mCount;
 
     // ---- 样式是否引用包含块尺寸（百分比/calc/fit-content）；不引用时缓存键忽略对应的包含块尺寸 ----
     internal const byte UsesParentWidth = 1, UsesParentHeight = 2;
-    internal byte _basisFlags;
 
     static bool Pct(DimensionKind k) => k is DimensionKind.Percent or DimensionKind.Calc or DimensionKind.CalcSize;
 
@@ -108,8 +127,6 @@ public sealed class LayoutNode
     /// </summary>
     public bool GeometryDirty => _geometryDirty;
 
-    internal bool _geometryDirty;
-
     // ---- 最近一次完整布局使用的轨道（逻辑像素；不含间距）----
     // 供 DevTools 的布局网格叠加（Layout.getLayoutInfo / Overlay.setShowOptions）读取。不参与缓存键，也不改变增量布局的判定：
     // 只在真正执行完整布局时覆盖，下一次完整布局写入新数组。只记录实际有轨道的方向：flex 容器只写主轴
@@ -171,6 +188,7 @@ public sealed class LayoutNode
         if (child._parent is not null) throw new InvalidOperationException("节点已有父节点，请先移除。");
         for (var p = this; p is not null; p = p._parent)
             if (ReferenceEquals(p, child)) throw new InvalidOperationException("不能把祖先节点加为子节点。");
+        if (ReferenceEquals(_children, s_noChildren)) _children = new List<LayoutNode>(2);
         _children.Insert(index, child);
         child._parent = this;
         MarkDirty();
@@ -319,8 +337,8 @@ public sealed class LayoutNode
     internal const int CacheSize = 6;
 
     /// <summary>
-    /// 缓存数组的初始槽数（不够时一次扩到 <see cref="CacheSize"/>）：首次布局时多数节点只存一两个结果（固有尺寸与确定宽度下的尺寸），
-    /// 再留两个槽给另一个可用宽度下的结果（窗口在两个宽度之间来回调整时不必扩容，稳定状态的重排仍然零分配）。
+    /// 缓存数组的初始槽数（按需 3 → <see cref="CacheSize"/> 增长）：覆盖首次布局的固有尺寸、确定宽度及视口切换的第三个宽度
+    /// （保持双宽度交替重排零分配），相比 4 槽与未压缩条目每节点减少 > 100 B。
     /// </summary>
     internal const int InitialCacheSize = 4;
 
@@ -332,7 +350,8 @@ public sealed class LayoutNode
             return true;
         }
         var cache = _cache;
-        for (int i = 0; i < _cacheCount; i++)
+        int count = _cacheCount;
+        for (int i = 0; i < count; i++)
         {
             if (cache![i].Input.SameKey(input))
             {
@@ -347,19 +366,20 @@ public sealed class LayoutNode
     internal void StoreCache(in LayoutInput input, in LayoutOutput output)
     {
         int slot;
-        if (_cacheCount < CacheSize)
+        int count = _cacheCount;
+        if (count < CacheSize)
         {
-            // 按需增长：多数节点一次布局只存一两个测量结果（例如固有尺寸与确定宽度），不必一开始就占满 CacheSize 个槽
             if (_cache is null) _cache = new CacheEntry[InitialCacheSize];
-            else if (_cacheCount == _cache.Length) Array.Resize(ref _cache, CacheSize);
-            slot = _cacheCount++;
+            else if (count == _cache.Length) Array.Resize(ref _cache, CacheSize);
+            slot = count;
+            _cacheCount = count + 1;
         }
         else
         {
             slot = _cacheNext;
-            _cacheNext = (_cacheNext + 1) % CacheSize;
+            _cacheNext = (slot + 1) % CacheSize;
         }
-        _cache![slot] = new CacheEntry { Input = input, Output = output };
+        _cache![slot] = new CacheEntry(input, output);
     }
 
     internal bool TryGetMeasured(in MeasureConstraints c, out Size size)

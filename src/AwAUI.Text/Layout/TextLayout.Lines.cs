@@ -16,9 +16,7 @@ public sealed partial class TextLayout
         public float Indent;
         public int FragStart, FragCount;
         public byte ParaLevel;
-        public bool HardBreak, LastInParagraph;
-        public ShapedRun? Ellipsis;
-        public int EllipsisItem;
+        public bool HardBreak, LastInParagraph, HasEllipsis;
     }
 
     struct Frag
@@ -32,28 +30,45 @@ public sealed partial class TextLayout
         public float X, Width;
     }
 
-    readonly ValueList<LineInfo> _lines = new();
-    readonly ValueList<Frag> _frags = new();
-    /// <summary>
-    /// 断行区间：只在 <see cref="Layout"/> 期间使用，借用线程内的缓冲（原来每个段落常驻一个列表对象与 8 项的数组）。
-    /// </summary>
-    ValueList<(int Start, int End)> _ranges = null!;
+    ValueList<LineInfo> _lines;
+    ValueList<Frag> _frags;
 
-    [ThreadStatic] static ValueList<(int Start, int End)>? t_ranges;
+    [ThreadStatic] static System.Collections.Generic.List<(int Start, int End)>? t_ranges;
     float _maxWidth = float.NaN;
     bool _laidOut;
     bool _exceeded;
     float _width, _height;
-    Rect[]? _placeholderRects;
     PaintData? _paintData;
 
-    /// <summary>按断点切开的绘制数据（<see cref="Paint(DrawingContext, Point, int[], ReadOnlySpan{int}, int, Paint?)"/>）及其断点数组。</summary>
-    PaintData? _segmentPaintData;
-    int[]? _segmentBreaks;
+    /// <summary>低频绘制、占位、省略号与前缀和状态按需分配：绝大多数普通段落保持 null（每段省 56 B+）。</summary>
+    sealed class LayoutExtras
+    {
+        public Rect[]? PlaceholderRects;
+        public PaintData? SegmentPaintData;
+        public int[]? SegmentBreaks;
+        public PaintData? RangeMaskData;
+        public int[]? RangeMaskBreaks;
+        public double[]? Prefix;
+        public double[]? GlyphPrefix;
+        public System.Collections.Generic.List<(int Line, ShapedRun Run, int Item)>? Ellipses;
+    }
 
-    /// <summary>按区间切开的遮罩绘制数据（<see cref="PaintGlyphMask(DrawingContext, Point, Paint, TextRange)"/>）及其断点 <c>[起点, 终点]</c>。</summary>
-    PaintData? _rangeMaskData;
-    int[]? _rangeMaskBreaks;
+    LayoutExtras? _layoutExtras;
+    LayoutExtras Extras => _layoutExtras ??= new LayoutExtras();
+
+    void RecordEllipsis(int lineIndex, ShapedRun run, int item)
+    {
+        var list = Extras.Ellipses ??= new System.Collections.Generic.List<(int, ShapedRun, int)>(1);
+        list.Add((lineIndex, run, item));
+    }
+
+    (ShapedRun Run, int Item) GetEllipsis(int lineIndex)
+    {
+        var list = _layoutExtras!.Ellipses!;
+        for (int i = 0; i < list.Count; i++)
+            if (list[i].Line == lineIndex) return (list[i].Run, list[i].Item);
+        throw new InvalidOperationException("Missing ellipsis record.");
+    }
 
     /// <summary>
     /// 按可用宽度 <paramref name="maxWidth"/> 断行、重排与对齐。可用不同宽度反复调用：整形结果复用，只重新断行（相同宽度直接返回）。
@@ -69,96 +84,99 @@ public sealed partial class TextLayout
         _laidOut = true;
         _lines.Clear();
         _frags.Clear();
-        _ranges = t_ranges ?? new ValueList<(int Start, int End)>();
+        var ranges = t_ranges ?? new System.Collections.Generic.List<(int Start, int End)>(4);
         t_ranges = null;
         try
         {
-            LayoutLines(maxWidth);
+            LayoutLines(maxWidth, ranges);
         }
         finally
         {
-            _ranges.Clear();
-            if (_ranges.Capacity <= 1024) t_ranges = _ranges;
-            _ranges = null!;
+            ranges.Clear();
+            if (ranges.Capacity <= 1024) t_ranges = ranges;
         }
         // 行片段常驻在段落上：增长之后容量远大于片段数时缩小到恰好
         _frags.TrimExcess();
     }
 
-    void LayoutLines(float maxWidth)
+    void LayoutLines(float maxWidth, System.Collections.Generic.List<(int Start, int End)> ranges)
     {
         _paintData = null;
-        _segmentPaintData = null;
-        _segmentBreaks = null;
-        _rangeMaskData = null;
-        _rangeMaskBreaks = null;
+        if (_layoutExtras is { } ex)
+        {
+            ex.SegmentPaintData = null;
+            ex.SegmentBreaks = null;
+            ex.RangeMaskData = null;
+            ex.RangeMaskBreaks = null;
+            ex.Ellipses?.Clear();
+        }
 
         bool wrap = _style.Wraps && !float.IsPositiveInfinity(maxWidth);
         bool emergency = _style.OverflowWrap != OverflowWrap.Normal;
         int maxLines = _style.MaxLines > 0 ? _style.MaxLines : int.MaxValue;
         float indent = ResolveIndent(maxWidth);
 
-        int u = BreakLines(maxWidth, maxLines, wrap, emergency, indent);
+        int u = BreakLines(ranges, maxWidth, maxLines, wrap, emergency, indent);
         // text-wrap: balance：保持行数不变、尽量缩小断行宽度（二分查找，次数固定），各行长度因此接近；对齐仍按原可用宽度
-        if (_style.TextWrapStyle == TextWrapStyle.Balance && wrap && u >= _units.Length && _ranges.Count >= 2
-            && _ranges.Count <= ParagraphStyle.MaxBalancedLines)
+        if (_style.TextWrapStyle == TextWrapStyle.Balance && wrap && u >= _units.Length && ranges.Count >= 2
+            && ranges.Count <= ParagraphStyle.MaxBalancedLines)
         {
-            int lines = _ranges.Count;
+            int lines = ranges.Count;
             float lo = 0, hi = maxWidth;
             for (int iter = 0; iter < 16 && hi - lo > 0.5f; iter++)
             {
                 float mid = (lo + hi) / 2;
-                int end = BreakLines(mid, lines + 1, wrap, emergency, indent);
-                if (end >= _units.Length && _ranges.Count <= lines) hi = mid;
+                int end = BreakLines(ranges, mid, lines + 1, wrap, emergency, indent);
+                if (end >= _units.Length && ranges.Count <= lines) hi = mid;
                 else lo = mid;
             }
-            u = BreakLines(hi, maxLines, wrap, emergency, indent);
+            u = BreakLines(ranges, hi, maxLines, wrap, emergency, indent);
         }
         _exceeded = u < _units.Length;
         // 文本为空或以强制换行结束：末尾还有一个空行（插入点可以停在那里）
-        if (!_exceeded && _ranges.Count < maxLines && (_units.Length == 0 || (_units[_units.Length - 1].Flags & UnitFlags.HardBreak) != 0))
-            _ranges.Add((_units.Length, _units.Length));
+        if (!_exceeded && ranges.Count < maxLines && (_units.Length == 0 || (_units[_units.Length - 1].Flags & UnitFlags.HardBreak) != 0))
+            ranges.Add((_units.Length, _units.Length));
 
         // 行数此时已知：行数组按恰好的大小准备；行片段通常每行一个，按行数预留、不够时再增长
-        _lines.Reset(_ranges.Count);
-        _frags.Reset(_ranges.Count);
+        _lines.Reset(ranges.Count);
+        _frags.Reset(ranges.Count);
         bool hasEllipsis = !string.IsNullOrEmpty(_style.Ellipsis);
-        for (int i = 0; i < _ranges.Count; i++)
+        for (int i = 0; i < ranges.Count; i++)
         {
-            var (s, e) = _ranges[i];
+            var (s, e) = ranges[i];
             bool last = e == s || (_units[e - 1].Flags & UnitFlags.HardBreak) != 0 || e == _units.Length;
-            float ind = LineIndent(i, indent);
-            FinishLine(s, e, last, hasEllipsis && _exceeded && i == _ranges.Count - 1, maxWidth - ind);
+            float ind = LineIndent(ranges, i, indent);
+            FinishLine(i, s, e, last, hasEllipsis && _exceeded && i == ranges.Count - 1, maxWidth - ind);
             _lines[_lines.Count - 1].Indent = ind;
         }
         PositionLines(maxWidth);
     }
 
-    /// <summary>贪心断行，结果写入 <see cref="_ranges"/>（最多 <paramref name="maxLines"/> 行）；返回第一个没有放进任何行的单元。</summary>
-    int BreakLines(float width, int maxLines, bool wrap, bool emergency, float indent)
+    /// <summary>贪心断行，结果写入 <paramref name="ranges"/>（最多 <paramref name="maxLines"/> 行）；返回第一个没有放进任何行的单元。</summary>
+    int BreakLines(System.Collections.Generic.List<(int Start, int End)> ranges, float width, int maxLines, bool wrap, bool emergency, float indent)
     {
-        _ranges.Clear();
+        ranges.Clear();
         int u = 0, seg = 0;
-        while (u < _units.Length && _ranges.Count < maxLines)
+        while (u < _units.Length && ranges.Count < maxLines)
         {
-            int end = FindLineEnd(u, ref seg, width - LineIndent(_ranges.Count, indent), wrap, emergency);
-            _ranges.Add((u, end));
+            int end = FindLineEnd(u, ref seg, width - LineIndent(ranges, ranges.Count, indent), wrap, emergency);
+            ranges.Add((u, end));
             u = end;
         }
         return u;
     }
 
     /// <summary>
-    /// <c>text-indent</c>：第 <paramref name="index"/> 行（<see cref="_ranges"/> 中已有前面各行）的缩进。首行缩进；<c>each-line</c> 时
+    /// <c>text-indent</c>：第 <paramref name="index"/> 行（<paramref name="ranges"/> 中已有前面各行）的缩进。首行缩进；<c>each-line</c> 时
     /// 强制换行之后的行也缩进；<c>hanging</c> 反转（其余各行缩进）。
     /// </summary>
-    float LineIndent(int index, float indent)
+    float LineIndent(System.Collections.Generic.List<(int Start, int End)> ranges, int index, float indent)
     {
         if (indent == 0) return 0;
         bool first = index == 0;
         if (!first && _style.IndentEachLine)
         {
-            var (s, e) = _ranges[index - 1];
+            var (s, e) = ranges[index - 1];
             first = e > s && (_units[e - 1].Flags & UnitFlags.HardBreak) != 0;
         }
         return first != _style.HangingIndent ? indent : 0;
@@ -263,7 +281,7 @@ public sealed partial class TextLayout
     {
         EnsureLayout();
         if ((uint)index >= (uint)_placeholders.Length) throw new ArgumentOutOfRangeException(nameof(index));
-        return _placeholderRects![index];
+        return _layoutExtras!.PlaceholderRects![index];
     }
 
     /// <summary>第 <paramref name="index"/> 个占位盒的样式（尺寸、对齐方式、基线与基线偏移）。</summary>
@@ -332,16 +350,16 @@ public sealed partial class TextLayout
         return committed;
     }
 
-    void FinishLine(int start, int end, bool lastInParagraph, bool forceEllipsis, float maxWidth)
+    void FinishLine(int lineIndex, int start, int end, bool lastInParagraph, bool forceEllipsis, float maxWidth)
     {
         var line = new LineInfo
         {
             UnitStart = start,
             UnitEnd = end,
             StartOffset = start < _units.Length ? _units[start].Start : _source.Length,
-            EllipsisItem = -1,
             LastInParagraph = lastInParagraph,
         };
+        int ellipsisItem = -1;
         line.EndOffset = end > start ? _units[end - 1].End : line.StartOffset;
         line.HardBreak = end > start && (_units[end - 1].Flags & UnitFlags.HardBreak) != 0;
         line.EndNoBreak = line.HardBreak ? _units[end - 1].Start : line.EndOffset;
@@ -375,8 +393,9 @@ public sealed partial class TextLayout
             contentEnd = hangStart = k;
             width = SumOuter(start, k) + ellipsisWidth;
             hangWidth = 0;
-            line.Ellipsis = run;
-            line.EllipsisItem = item;
+            line.HasEllipsis = true;
+            ellipsisItem = item;
+            RecordEllipsis(lineIndex, run, item);
         }
         line.ContentEnd = contentEnd;
         line.HangStart = hangStart;
@@ -407,12 +426,12 @@ public sealed partial class TextLayout
             u = v;
         }
         if (edges && start == _units.Length) AddEdgeFrag(start, SideBefore, start, contentEnd, hangStart, line.ParaLevel);
-        if (line.Ellipsis != null)
+        if (line.HasEllipsis)
             _frags.Add(new Frag { Item = -1, UnitStart = contentEnd, UnitEnd = contentEnd, Level = line.ParaLevel, Width = ellipsisWidth });
         line.FragCount = _frags.Count - line.FragStart;
 
         // 两端对齐：把剩余空间平均分配到扩展点（词分隔符；东亚宽字符之间）
-        if (_style.TextAlign == TextAlign.Justify && !lastInParagraph && line.Ellipsis == null && !float.IsInfinity(maxWidth) && width < maxWidth)
+        if (_style.TextAlign == TextAlign.Justify && !lastInParagraph && !line.HasEllipsis && !float.IsInfinity(maxWidth) && width < maxWidth)
         {
             int count = 0;
             for (int u = start; u < hangStart; u++)
@@ -446,7 +465,7 @@ public sealed partial class TextLayout
             int item = _frags[f].Item;
             if (item < 0)
             {
-                item = line.EllipsisItem;
+                item = ellipsisItem;
                 if (item < 0) continue;
             }
             ref readonly var it = ref _items[item];
@@ -585,9 +604,10 @@ public sealed partial class TextLayout
         }
         _height = y;
 
-        // 占位盒
-        _placeholderRects ??= new Rect[_placeholders.Length];
-        Array.Clear(_placeholderRects, 0, _placeholderRects.Length);
+        // 占位盒（绝大多数段落不含占位符，跳过零长度数组分配与双层遍历）
+        if (_placeholders.Length == 0) return;
+        var phRects = Extras.PlaceholderRects ??= new Rect[_placeholders.Length];
+        Array.Clear(phRects, 0, phRects.Length);
         for (int i = 0; i < _lines.Count; i++)
         {
             ref readonly var l = ref _lines[i];
@@ -602,7 +622,7 @@ public sealed partial class TextLayout
                     PlaceholderAlignment.Bottom => l.Top + l.Height - p.Height,
                     _ => l.Baseline - p.BaselineShift - PlaceholderRise(fr.Item, p),
                 };
-                _placeholderRects[_items[fr.Item].Placeholder] = new Rect(l.X + fr.X, top, p.Width, p.Height);
+                phRects[_items[fr.Item].Placeholder] = new Rect(l.X + fr.X, top, p.Width, p.Height);
             }
         }
     }

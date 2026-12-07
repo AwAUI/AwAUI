@@ -493,7 +493,7 @@ public sealed partial class LayoutEngine
                 byte rowDist = MapAlignContent(s.AlignContent, false, out bool rowSafe);
                 PositionTracks(rows, nRows, innerH, rowGap, rowDist, rowSafe);
             }
-            if (perform) RecordGridTracks(node, cols, nCols, rows, nRows, rtl, innerW);
+            if (perform && RecordUsedTracks) RecordGridTracks(node, cols, nCols, rows, nRows, rtl, innerW);
 
             // 网格容器的第一条 / 最后一条基线
             int baseItem = -1, lastBaseItem = -1;

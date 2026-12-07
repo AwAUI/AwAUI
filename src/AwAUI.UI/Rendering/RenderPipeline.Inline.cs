@@ -888,9 +888,9 @@ public sealed partial class RenderPipeline
         if (!dirty) return;
         _flowParagraphs++;
         var previous = _flowForce ? null : ab.Paragraph?.PlainLayout;
-        var tl = builder.Build(previous);
+        var tl = builder.Build(previous, out bool recolored);
         // 复用了整形结果（原文与片段的排版属性都相同，只换了颜色、占位样式等）：度量不变，布局缓存仍然有效
-        bool layoutChange = previous is null || !ReferenceEquals(tl.Text, previous.Text);
+        bool layoutChange = !recolored;
         var para = ab.Paragraph;
         if (para is null) para = ab.Paragraph = new TextParagraph(tl, false);
         else para.IsEmpty = false;
@@ -952,19 +952,28 @@ public sealed partial class RenderPipeline
     {
         var para = b.Paragraph!;
         var old = para.Ranges;
-        bool same = old is not null && old.Length == _segRanges.Count;
-        for (int i = 0; same && i < old!.Length; i++)
+        bool same;
+        if (_segRanges.Count == 0)
         {
-            var x = old[i];
-            var y = _segRanges[i];
-            same = ReferenceEquals(x.Element, y.Element) && x.Start == y.Start && x.End == y.End && x.Depth == y.Depth && x.Split == y.Split && x.Deco == y.Deco;
+            same = old is null || old.Length == 0;
+            if (!same) para.Ranges = null;
         }
-        if (!same) para.Ranges = _segRanges.ToArray();
+        else
+        {
+            same = old is not null && old.Length == _segRanges.Count;
+            for (int i = 0; same && i < old!.Length; i++)
+            {
+                var x = old[i];
+                var y = _segRanges[i];
+                same = ReferenceEquals(x.Element, y.Element) && x.Start == y.Start && x.End == y.End && x.Depth == y.Depth && x.Split == y.Split && x.Deco == y.Deco;
+            }
+            if (!same) para.Ranges = _segRanges.ToArray();
+        }
         // 装饰表（第 2 期）：纵向内边距 / 边框只影响片段几何，排版不变时也要重算边界
         if (UpdateDecorations(b)) same = false;
         // 图层组（第 3 期）：只影响绘制
         UpdateEffects(b);
-        if ((layoutChange || !same) && !b.InlineBoundsStale)
+        if ((para.Ranges is { Length: > 0 } || !same) && (layoutChange || !same) && !b.InlineBoundsStale)
         {
             b.InlineBoundsStale = true;
             _inlineBoundsPending.Add(b);

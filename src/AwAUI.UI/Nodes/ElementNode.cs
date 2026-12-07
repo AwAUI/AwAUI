@@ -13,12 +13,31 @@ namespace AwAUI.UI;
 public abstract class ElementNode : Node
 {
     NodeList? _children;
-    AttributeMap? _attributes;
     // 按 EventKind 下标存放，但长度只到「实际用到的最大种类 + 1」：常见节点只设一两个事件，
     // 不必为全部 EventKind.Count 个槽位分配数组。未设置的下标读取时为 null（见 Get）。
     internal Delegate?[]? _handlers;
+    // 低频属性按需分配：绝大多数描述节点（文本、普通容器）只有 Class / Children，
+    // 移入附加对象后 Div / Text 描述节点从 120-128 B 缩减至 56-64 B（大幅降低常驻与每帧重建分配）。
+    NodeExtras? _extras;
+    NodeExtras Extras => _extras ??= new NodeExtras();
 
-    public string? Id { get; set; }
+    sealed class NodeExtras
+    {
+        public string? Id;
+        public AttributeMap? Attributes;
+        public Ref<Element>? Ref;
+        public Role Role;
+        public string? AriaLabel;
+        public int? TabIndex;
+        public string? Scope;
+        public ScrollController? ScrollController;
+    }
+
+    public string? Id
+    {
+        get => _extras?.Id;
+        set { if (_extras is not null || value is not null) Extras.Id = value; }
+    }
 
     /// <summary>class 列表；可由字符串隐式转换，条件类名用 <see cref="ClassValue.Cx(string?, (string Name, bool On)[])"/>。</summary>
     public ClassValue Class { get; set; }
@@ -36,25 +55,45 @@ public abstract class ElementNode : Node
     internal NodeList? ChildrenOrNull => _children;
 
     /// <summary>挂载后指向存活元素，卸载时清空。</summary>
-    public Ref<Element>? Ref { get; set; }
+    public Ref<Element>? Ref
+    {
+        get => _extras?.Ref;
+        set { if (_extras is not null || value is not null) Extras.Ref = value; }
+    }
 
     // ---- 无障碍
 
-    public Role Role { get; set; }
+    public Role Role
+    {
+        get => _extras is { } e ? e.Role : Role.None;
+        set { if (_extras is not null || value != Role.None) Extras.Role = value; }
+    }
 
-    public string? AriaLabel { get; set; }
+    public string? AriaLabel
+    {
+        get => _extras?.AriaLabel;
+        set { if (_extras is not null || value is not null) Extras.AriaLabel = value; }
+    }
 
     /// <summary>Tab 顺序：null 为元素默认（按钮、输入框可聚焦，其余不可）；0 按树序参与；正数优先且升序；负数只能程序聚焦。</summary>
-    public int? TabIndex { get; set; }
+    public int? TabIndex
+    {
+        get => _extras?.TabIndex;
+        set { if (_extras is not null || value.HasValue) Extras.TabIndex = value; }
+    }
 
     /// <summary>自定义属性（<c>data-*</c>、<c>aria-*</c> ...），供 CSS 属性选择器使用。</summary>
-    public AttributeMap Attributes => _attributes ??= new AttributeMap();
+    public AttributeMap Attributes => Extras.Attributes ??= new AttributeMap();
 
-    internal AttributeMap? AttributesOrNull => _attributes;
+    internal AttributeMap? AttributesOrNull => _extras?.Attributes;
 
     /// <summary>作用域样式标记（由 <c>.awaui</c> 编译器 / 作用域 CSS 生成器写入）。</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
-    public string? __Scope { get; set; }
+    public string? __Scope
+    {
+        get => _extras?.Scope;
+        set { if (_extras is not null || value is not null) Extras.Scope = value; }
+    }
 
     // ---- 事件（冒泡阶段）
 
@@ -162,7 +201,11 @@ public abstract class ElementNode : Node
     /// 滚动容器的控制器（design/21）：在组件中持有它以读取偏移或命令式滚动。不指定时元素自己创建（<see cref="Element.ScrollController"/>）。
     /// 换成一个还没用过的新控制器时，它接过当前的滚动位置。
     /// </summary>
-    public ScrollController? ScrollController { get; set; }
+    public ScrollController? ScrollController
+    {
+        get => _extras?.ScrollController;
+        set { if (_extras is not null || value is not null) Extras.ScrollController = value; }
+    }
 
     // ---- 事件（捕获阶段）
 
@@ -389,22 +432,31 @@ public abstract class ElementNode : Node
     /// </summary>
     protected internal virtual void Diff(ElementNode? oldNode, Element element)
     {
-        if (oldNode is null || !string.Equals(oldNode.Id, Id, StringComparison.Ordinal)) element.SetId(Id);
         if (oldNode is null || oldNode.Class != Class) element.SetClasses(Class);
         if (oldNode is null || oldNode.Style != Style) element.SetInlineStyle(Style.Text);
-        if (oldNode is null || !string.Equals(oldNode.__Scope, __Scope, StringComparison.Ordinal)) element.SetScope(__Scope);
-        if (oldNode is null || oldNode.Role != Role) element.SetRole(Role);
-        if (oldNode is null || !string.Equals(oldNode.AriaLabel, AriaLabel, StringComparison.Ordinal)) element.SetAriaLabel(AriaLabel);
-        if (oldNode is null || oldNode.TabIndex != TabIndex) element.SetTabIndex(TabIndex);
-        if (oldNode is null || !AttributeMap.ContentEquals(oldNode._attributes, _attributes)) element.SetAttributes(_attributes);
-        if (oldNode is null || !ReferenceEquals(oldNode.ScrollController, ScrollController)) element.SetScrollController(ScrollController);
-        // 事件处理器每次重建都是新委托：只更新引用，不打任何脏标记
-        element.SetHandlers(_handlers);
-        var oldRef = oldNode?.Ref;
-        if (!ReferenceEquals(oldRef, Ref))
+        var ox = oldNode?._extras;
+        var nx = _extras;
+        if (ox is not null || nx is not null)
         {
-            if (oldRef is not null && ReferenceEquals(oldRef.Current, element)) oldRef.Current = null;
-            if (Ref is not null) Ref.Current = element;
+            if (oldNode is null || !string.Equals(ox?.Id, nx?.Id, StringComparison.Ordinal)) element.SetId(nx?.Id);
+            if (oldNode is null || !string.Equals(ox?.Scope, nx?.Scope, StringComparison.Ordinal)) element.SetScope(nx?.Scope);
+            var oldRole = ox?.Role ?? Role.None;
+            var newRole = nx?.Role ?? Role.None;
+            if (oldNode is null || oldRole != newRole) element.SetRole(newRole);
+            if (oldNode is null || !string.Equals(ox?.AriaLabel, nx?.AriaLabel, StringComparison.Ordinal)) element.SetAriaLabel(nx?.AriaLabel);
+            if (oldNode is null || ox?.TabIndex != nx?.TabIndex) element.SetTabIndex(nx?.TabIndex);
+            if (oldNode is null || !AttributeMap.ContentEquals(ox?.Attributes, nx?.Attributes)) element.SetAttributes(nx?.Attributes);
+            if (oldNode is null || !ReferenceEquals(ox?.ScrollController, nx?.ScrollController)) element.SetScrollController(nx?.ScrollController);
+            var oldRef = ox?.Ref;
+            var newRef = nx?.Ref;
+            if (!ReferenceEquals(oldRef, newRef))
+            {
+                if (oldRef is not null && ReferenceEquals(oldRef.Current, element)) oldRef.Current = null;
+                if (newRef is not null) newRef.Current = element;
+            }
         }
+        // 事件处理器每次重建都是新委托：只更新引用，不打任何脏标记
+        if (_handlers is not null || oldNode?._handlers is not null)
+            element.SetHandlers(_handlers);
     }
 }

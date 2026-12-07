@@ -55,6 +55,7 @@ internal sealed class PathMaskCache
     /// </summary>
     public void Add(in PathMaskKey key, AtlasSlot slot, long frame)
     {
+        if (slot.Page is null || slot.Page.IsTransient) return;
         if (_map.Count >= MaxEntries && _lastTrimFrame != frame)
         {
             _lastTrimFrame = frame;
@@ -62,6 +63,17 @@ internal sealed class PathMaskCache
         }
         if (_map.Count >= MaxEntries) return;
         _map[key] = new Entry { Slot = slot, LastUsed = frame };
+    }
+
+    /// <summary>清除所在图集页已淘汰/销毁的失效条目，释放对旧 <see cref="AtlasPage"/> 与路径键的强引用。</summary>
+    public void PruneInvalid()
+    {
+        if (_map.Count == 0) return;
+        List<PathMaskKey>? remove = null;
+        foreach (var kv in _map)
+            if (!kv.Value.Slot.IsValid) (remove ??= new()).Add(kv.Key);
+        if (remove is null) return;
+        foreach (var k in remove) _map.Remove(k);
     }
 
     void Trim(long frame)

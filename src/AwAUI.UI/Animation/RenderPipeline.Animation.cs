@@ -189,6 +189,7 @@ public sealed partial class RenderPipeline
             if (entry.State.IsEmpty) _cssAnimations.Remove(e);
         }
         _ticked.Clear();
+        animator.ClearFrameCaches();
     }
 
     static bool AncestorOrSelfNeedsRestyle(Element e)

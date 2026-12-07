@@ -252,7 +252,12 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         }
         Release(drawable);
         ReleaseRenderPassDesc();
-        var submission = new MetalSubmission(_commandBuffer, _chunks.ToArray());
+        MetalSubmission submission = _chunks.Count switch
+        {
+            0 => new MetalSubmission(_commandBuffer, null, null),
+            1 => new MetalSubmission(_commandBuffer, _chunks[0], null),
+            _ => new MetalSubmission(_commandBuffer, null, _chunks.ToArray()),
+        };
         _commandBuffer = IntPtr.Zero;
         _chunks.Clear();
         _done = true;
@@ -396,13 +401,15 @@ internal sealed unsafe class MetalRenderPass : GpuRenderPass
 internal sealed class MetalSubmission : GpuSubmission
 {
     IntPtr _commandBuffer;
-    UploadChunk[] _chunks;
+    UploadChunk? _singleChunk;
+    UploadChunk[]? _extraChunks;
     TimeSpan? _gpuTime;
 
-    public MetalSubmission(IntPtr commandBuffer, UploadChunk[] chunks)
+    public MetalSubmission(IntPtr commandBuffer, UploadChunk? singleChunk, UploadChunk[]? extraChunks)
     {
         _commandBuffer = commandBuffer;
-        _chunks = chunks;
+        _singleChunk = singleChunk;
+        _extraChunks = extraChunks;
     }
 
     public string? ErrorMessage { get; private set; }
@@ -453,12 +460,24 @@ internal sealed class MetalSubmission : GpuSubmission
         _commandBuffer = IntPtr.Zero;
     }
 
-    internal UploadChunk[] TakeChunks()
+    internal void ReturnChunksTo(MetalDevice device)
     {
-        var c = _chunks;
-        _chunks = Array.Empty<UploadChunk>();
-        foreach (var chunk in c) chunk.Used = 0;
-        return c;
+        if (_singleChunk is { } single)
+        {
+            _singleChunk = null;
+            single.Used = 0;
+            device.ReturnChunk(single);
+            return;
+        }
+        if (_extraChunks is { } chunks)
+        {
+            _extraChunks = null;
+            for (int i = 0; i < chunks.Length; i++)
+            {
+                chunks[i].Used = 0;
+                device.ReturnChunk(chunks[i]);
+            }
+        }
     }
 }
 

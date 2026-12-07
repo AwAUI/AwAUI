@@ -65,10 +65,10 @@ public sealed class BasicTextShaper : TextShaper
             Array.Reverse(ignorable, 0, n);
         }
 
-        var flags = new GlyphFlags[n];
+        GlyphFlags[]? flags = null;
         // 默认可忽略字符不可见：即使字体没有空格字形（此时映射为 .notdef）也不会被绘制出来
         for (int j = 0; j < n; j++)
-            if (ignorable[j]) flags[j] = GlyphFlags.Hidden;
+            if (ignorable[j]) (flags ??= new GlyphFlags[n])[j] = GlyphFlags.Hidden;
         // 成对字距：'kern' 表按视觉顺序定义（左, 右），值加在左侧字形的前进量上；跳过默认可忽略字符
         var kernOff = KerningDisabled(request.Features, start, text.Length);
         int prev = -1;
@@ -82,7 +82,7 @@ public sealed class BasicTextShaper : TextShaper
                 {
                     advances[prev] += k;
                     // 在逻辑顺序中靠后的那个字形之前断开需要重新整形
-                    flags[rtl ? prev : j] |= GlyphFlags.UnsafeToBreak;
+                    (flags ??= new GlyphFlags[n])[rtl ? prev : j] |= GlyphFlags.UnsafeToBreak;
                 }
             }
             prev = j;
@@ -95,7 +95,7 @@ public sealed class BasicTextShaper : TextShaper
         Array.Copy(glyphs, outGlyphs, n);
         Array.Copy(clusters, outClusters, n);
         for (int j = 0; j < n; j++) outAdvances[j] = new Vector2(advances[j] * scale, 0);
-        return new ShapedRun(face, request.Size, request.Range, rtl, outGlyphs, outClusters, outAdvances, new Vector2[n], flags, owned: true);
+        return new ShapedRun(face, request.Size, request.Range, rtl, outGlyphs, outClusters, outAdvances, null, flags, owned: true);
     }
 
     /// <summary>词边界的字距：'kern' 表中的成对值（只处理从左到右；从右到左返回 0）。全局关闭 'kern' 时为 0。</summary>

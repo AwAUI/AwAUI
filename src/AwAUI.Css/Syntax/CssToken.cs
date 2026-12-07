@@ -151,11 +151,12 @@ public closed class CssComponentValue
 /// <summary>一个 CSS 记号。作为组件值时即「保留记号」。</summary>
 public sealed class CssToken : CssComponentValue
 {
+    string _text;
+
     internal CssToken(CssTokenType type, SourceRange range) : base(range)
     {
         Type = type;
-        Value = string.Empty;
-        Unit = string.Empty;
+        _text = string.Empty;
     }
 
     /// <summary>构造一个不对应源文本的 dimension 记号（<c>env()</c> 替换等）。</summary>
@@ -187,9 +188,13 @@ public sealed class CssToken : CssComponentValue
 
     /// <summary>
     /// ident、function（不含括号）、at-keyword（不含 @）、hash（不含 #）、string、url 记号的值（已处理转义）。
-    /// 其他记号为空串。
+    /// 其他记号为空串。与 <see cref="Unit"/> 互斥，共用单个字符串字段以节省内存。
     /// </summary>
-    public string Value { get; internal set; }
+    public string Value
+    {
+        get => Type == CssTokenType.Dimension ? string.Empty : _text;
+        internal set => _text = value;
+    }
 
     /// <summary>delim 记号的字符。</summary>
     public char Delim { get; internal set; }
@@ -204,7 +209,11 @@ public sealed class CssToken : CssComponentValue
     public bool HasSign { get; internal set; }
 
     /// <summary>dimension 记号的单位（已处理转义，保留原始大小写）。</summary>
-    public string Unit { get; internal set; }
+    public string Unit
+    {
+        get => Type == CssTokenType.Dimension ? _text : string.Empty;
+        internal set => _text = value;
+    }
 
     /// <summary>hash 记号的类型标志。</summary>
     public CssHashType HashType { get; internal set; }

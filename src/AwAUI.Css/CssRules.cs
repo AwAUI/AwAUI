@@ -66,8 +66,8 @@ public sealed class CssDeclaration
 /// <summary>样式规则：选择器 + 声明，可含嵌套规则（CSS Nesting）。</summary>
 public sealed class CssStyleRule : CssRule
 {
-    internal List<CssDeclaration> DeclarationList = new();
-    internal List<CssRule> ChildList = new();
+    internal IReadOnlyList<CssDeclaration> _declarations = NoDeclarations;
+    internal IReadOnlyList<CssRule> _children = NoRules;
 
     internal CssStyleRule(IReadOnlyList<CssComponentValue> prelude, string selectorText, SelectorList selectors,
         CssStyleRule? parentStyleRule, SourceRange preludeRange, SourceRange range) : base(range)
@@ -97,10 +97,10 @@ public sealed class CssStyleRule : CssRule
     public SourceRange PreludeRange { get; }
 
     /// <summary>出现在任何嵌套规则之前的声明。</summary>
-    public IReadOnlyList<CssDeclaration> Declarations => DeclarationList;
+    public IReadOnlyList<CssDeclaration> Declarations => _declarations;
 
     /// <summary>嵌套的规则；嵌套规则之后出现的声明以 <see cref="CssNestedDeclarationsRule"/> 表示。</summary>
-    public override IReadOnlyList<CssRule> ChildRules => ChildList;
+    public override IReadOnlyList<CssRule> ChildRules => _children;
 }
 
 /// <summary>

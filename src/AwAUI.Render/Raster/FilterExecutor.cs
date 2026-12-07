@@ -274,12 +274,12 @@ internal sealed class FilterExecutor
 
     const float K = 1 / 255f;
 
-    Vector4[] _rowA = new Vector4[256];
-    Vector4[] _rowB = new Vector4[256];
+    Vector4[] _rowA = Array.Empty<Vector4>();
+    Vector4[] _rowB = Array.Empty<Vector4>();
 
     static Vector4[] Ensure(ref Vector4[] row, int n)
     {
-        if (row.Length < n) row = new Vector4[Math.Max(n, row.Length * 2)];
+        if (row.Length < n) row = new Vector4[Math.Max(n, Math.Max(256, row.Length * 2))];
         return row;
     }
 

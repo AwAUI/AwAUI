@@ -22,6 +22,7 @@ public sealed class ParagraphBuilder
     readonly List<StyleSpan> _spans = new();
     readonly List<PlaceholderRun> _placeholders = new();
     char[] _buffer = new char[64];
+    string? _singleString;
     int _length;
 
     public ParagraphBuilder(ParagraphStyle style, TextEngine engine)
@@ -44,6 +45,7 @@ public sealed class ParagraphBuilder
         _boxSeq = 0;
         _spans.Clear();
         _placeholders.Clear();
+        _singleString = null;
         _length = 0;
         // 偶尔出现的超长段落不让缓冲长期占用内存
         if (_buffer.Length > MaxRetainedBuffer) _buffer = new char[64];
@@ -109,21 +111,48 @@ public sealed class ParagraphBuilder
         if (box >= 0) _boxes[box] = _boxes[box].Close(_length, _boxes.Count - 1, _boxSeq++);
     }
 
-    public void AddText(string text) => AddText((text ?? throw new ArgumentNullException(nameof(text))).AsSpan());
+    public void AddText(string text)
+    {
+        if (text is null) throw new ArgumentNullException(nameof(text));
+        if (text.Length == 0) return;
+        if (_length == 0 && _singleString is null)
+        {
+            _singleString = text;
+            _length = text.Length;
+            RecordSpan(0, _length);
+            return;
+        }
+        FlushSingleString();
+        Append(text.AsSpan());
+    }
 
     public void AddText(ReadOnlySpan<char> text)
     {
         if (text.IsEmpty) return;
+        FlushSingleString();
         Append(text);
     }
 
     /// <summary>追加一个行内占位盒（图片、行内组件）。它在文本中占一个 U+FFFC 字符，序号即 <see cref="TextLayout.GetPlaceholderRect"/> 的参数。</summary>
     public void AddPlaceholder(in PlaceholderStyle placeholder)
     {
+        FlushSingleString();
         _placeholders.Add(new PlaceholderRun(_length, placeholder));
         Span<char> c = stackalloc char[1];
         c[0] = PlaceholderChar;
         Append(c);
+    }
+
+    void FlushSingleString()
+    {
+        if (_singleString is not { } s) return;
+        _singleString = null;
+        if (s.Length > _buffer.Length)
+        {
+            int cap = (int)Math.Min(int.MaxValue - 64, Math.Max((long)_buffer.Length * 2, s.Length));
+            _buffer = new char[cap];
+        }
+        s.AsSpan().CopyTo(_buffer);
     }
 
     void Append(ReadOnlySpan<char> text)
@@ -137,12 +166,16 @@ public sealed class ParagraphBuilder
         }
         text.CopyTo(_buffer.AsSpan(_length));
         _length += text.Length;
+        RecordSpan(start, _length);
+    }
 
+    void RecordSpan(int start, int end)
+    {
         var style = CurrentStyle;
         if (_spans.Count > 0 && ReferenceEquals(_spans[_spans.Count - 1].Style, style) && _spans[_spans.Count - 1].End == start)
-            _spans[_spans.Count - 1] = new StyleSpan(_spans[_spans.Count - 1].Start, _length, style);
+            _spans[_spans.Count - 1] = new StyleSpan(_spans[_spans.Count - 1].Start, end, style);
         else
-            _spans.Add(new StyleSpan(start, _length, style));
+            _spans.Add(new StyleSpan(start, end, style));
     }
 
     /// <summary>完成构建：分段、双向分析、字体回退与整形在此完成；断行在 <see cref="TextLayout.Layout"/> 中进行。</summary>
@@ -154,14 +187,26 @@ public sealed class ParagraphBuilder
     /// （返回新实例，<paramref name="previous"/> 不变）。
     /// 字体集合发生变化（注册字体、回退变化）后不要传入旧布局：字体匹配结果不会重新计算。
     /// </summary>
-    public TextLayout Build(TextLayout? previous)
+    public TextLayout Build(TextLayout? previous) => Build(previous, out _);
+
+    /// <summary>同 <see cref="Build(TextLayout?)"/>，并通过 <paramref name="recolored"/> 显式报告是否复用了 <paramref name="previous"/> 的整形结果。</summary>
+    public TextLayout Build(TextLayout? previous, out bool recolored)
     {
         var boxes = SnapshotBoxes();
+        var span = _singleString is not null ? _singleString.AsSpan() : new ReadOnlySpan<char>(_buffer, 0, _length);
         if (previous is not null
-            && TextLayout.TryRecolor(previous, _engine, _style, new ReadOnlySpan<char>(_buffer, 0, _length), _spans, _placeholders, boxes) is { } recolored)
-            return recolored;
-        var text = new string(_buffer, 0, _length);
-        return new TextLayout(_engine, _style, text, _spans.ToArray(), _placeholders.ToArray(), boxes);
+            && TextLayout.TryRecolor(previous, _engine, _style, span, _spans, _placeholders, boxes) is { } reused)
+        {
+            recolored = true;
+            return reused;
+        }
+        recolored = false;
+        var text = _singleString ?? (_length == 0 ? string.Empty : new string(_buffer, 0, _length));
+        var spans = _spans.Count == 0
+            || (_spans.Count == 1 && _spans[0].Start == 0 && _spans[0].End == _length && ReferenceEquals(_spans[0].Style, _style.TextStyle))
+            ? Array.Empty<StyleSpan>()
+            : _spans.ToArray();
+        return new TextLayout(_engine, _style, text, spans, _placeholders.Count == 0 ? Array.Empty<PlaceholderRun>() : _placeholders.ToArray(), boxes);
     }
 
     /// <summary>行内盒的快照：尚未弹出的盒按从内到外的顺序在当前末尾结束（不改变构建器的状态，之后仍可继续追加）。</summary>

@@ -127,7 +127,7 @@ internal sealed partial class FrameRecorder
         for (int y = 0; y < mask.Height; y++)
             Buffer.BlockCopy(src, y * mask.Width, dst, slot.Offset + y * slot.Page.Width, mask.Width);
         slot.Commit();
-        mask.Slot = slot;
+        if (!slot.Page.IsTransient) mask.Slot = slot;
         return true;
     }
 

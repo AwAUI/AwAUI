@@ -222,7 +222,14 @@ readonly struct ShapeKey : IEquatable<ShapeKey>
     public FontVariation Variation { get; }
     public int Hash { get; }
 
-    public ShapeKey Detach() => new(this, Text.ToArray());
+    public ShapeKey Detach()
+    {
+        // 若底层已是整段不可变 string（无子串切片），直接复用，避免无意义的 char[] 拷贝
+        if (System.Runtime.InteropServices.MemoryMarshal.TryGetString(Text, out var s, out int start, out int len)
+            && start == 0 && len == s.Length)
+            return this;
+        return new(this, new string(Text.Span).AsMemory());
+    }
 
     public bool Equals(ShapeKey o) =>
         Hash == o.Hash && ReferenceEquals(Face, o.Face) && Size.Equals(o.Size) && Rtl == o.Rtl && Script == o.Script
@@ -233,7 +240,11 @@ readonly struct ShapeKey : IEquatable<ShapeKey>
     public override int GetHashCode() => Hash;
 }
 
-/// <summary>全局的词级整形缓存（LRU，按条目数与字符总数限界）。线程安全。</summary>
+/// <summary>
+/// 全局的词级整形缓存（LRU，按条目数与字符总数限界）。线程安全。
+/// 使用侵入式链式哈希桶替代 <c>Dictionary&lt;ShapeKey, Node&gt;</c>：避免在字典桶数组中重复存放 72 B 的 <see cref="ShapeKey"/>
+/// （4096 槽表从 ~324 KB 降至 32 KB）。
+/// </summary>
 sealed class ShapeCache
 {
     public const int DefaultMaxEntries = 16384;
@@ -246,10 +257,12 @@ sealed class ShapeCache
         public ShapeKey Key;
         public ShapedRun Value = null!;
         public Node? Prev, Next;
+        public Node? HashNext;
     }
 
     readonly object _lock = new();
-    readonly Dictionary<ShapeKey, Node> _map = new();
+    Node?[] _buckets = Array.Empty<Node?>();
+    int _count;
     readonly int _maxEntries;
     readonly long _maxChars;
     Node? _head, _tail;   // head = 最近使用
@@ -261,11 +274,70 @@ sealed class ShapeCache
         _maxChars = maxChars;
     }
 
+    Node? FindNode(in ShapeKey key)
+    {
+        var buckets = _buckets;
+        if (buckets.Length == 0) return null;
+        int idx = key.Hash & (buckets.Length - 1);
+        for (var n = buckets[idx]; n is not null; n = n.HashNext)
+            if (n.Key.Equals(key)) return n;
+        return null;
+    }
+
+    void InsertBucket(Node node)
+    {
+        if (_buckets.Length == 0)
+            _buckets = new Node?[64];
+        else if (_count >= (_buckets.Length * 3) >> 2)
+            ResizeBuckets(_buckets.Length * 2);
+        int idx = node.Key.Hash & (_buckets.Length - 1);
+        node.HashNext = _buckets[idx];
+        _buckets[idx] = node;
+        _count++;
+    }
+
+    void RemoveBucket(Node victim)
+    {
+        int idx = victim.Key.Hash & (_buckets.Length - 1);
+        Node? prev = null;
+        for (var n = _buckets[idx]; n is not null; prev = n, n = n.HashNext)
+        {
+            if (ReferenceEquals(n, victim))
+            {
+                if (prev is null) _buckets[idx] = n.HashNext;
+                else prev.HashNext = n.HashNext;
+                victim.HashNext = null;
+                _count--;
+                return;
+            }
+        }
+    }
+
+    void ResizeBuckets(int newSize)
+    {
+        var next = new Node?[newSize];
+        int mask = newSize - 1;
+        var old = _buckets;
+        for (int i = 0; i < old.Length; i++)
+        {
+            var n = old[i];
+            while (n is not null)
+            {
+                var hn = n.HashNext;
+                int idx = n.Key.Hash & mask;
+                n.HashNext = next[idx];
+                next[idx] = n;
+                n = hn;
+            }
+        }
+        _buckets = next;
+    }
+
     public bool TryGet(in ShapeKey key, out ShapedRun run)
     {
         lock (_lock)
         {
-            if (_map.TryGetValue(key, out var node))
+            if (FindNode(in key) is { } node)
             {
                 _hits++;
                 MoveToFront(node);
@@ -283,24 +355,24 @@ sealed class ShapeCache
         if (_maxEntries == 0) return;
         lock (_lock)
         {
-            if (_map.TryGetValue(key, out var existing))
+            if (FindNode(in key) is { } existing)
             {
                 existing.Value = run;
                 MoveToFront(existing);
                 return;
             }
             var node = new Node { Key = key, Value = run };
-            _map.Add(key, node);
+            InsertBucket(node);
             _chars += key.Text.Length;
             node.Next = _head;
             if (_head != null) _head.Prev = node;
             _head = node;
             _tail ??= node;
-            while ((_map.Count > _maxEntries || _chars > _maxChars) && _tail != null && _tail != node)
+            while ((_count > _maxEntries || _chars > _maxChars) && _tail != null && _tail != node)
             {
                 var victim = _tail;
                 Unlink(victim);
-                _map.Remove(victim.Key);
+                RemoveBucket(victim);
                 _chars -= victim.Key.Text.Length;
             }
         }
@@ -310,7 +382,8 @@ sealed class ShapeCache
     {
         lock (_lock)
         {
-            _map.Clear();
+            Array.Clear(_buckets, 0, _buckets.Length);
+            _count = 0;
             _head = _tail = null;
             _chars = 0;
         }
@@ -318,7 +391,7 @@ sealed class ShapeCache
 
     public ShapeCacheStatistics GetStatistics()
     {
-        lock (_lock) return new ShapeCacheStatistics(_hits, _misses, _map.Count, _chars);
+        lock (_lock) return new ShapeCacheStatistics(_hits, _misses, _count, _chars);
     }
 
     void MoveToFront(Node node)

@@ -444,7 +444,8 @@ public sealed partial class LayoutEngine
             }
 
             // 绝对定位子节点的静态位置：视作容器中唯一的 flex 项目（§4.1）
-            RecordFlexTracks(node, items, count, ctx.IsRow, bor.Left + pad.Left, bor.Top + pad.Top);
+            if (RecordUsedTracks)
+                RecordFlexTracks(node, items, count, ctx.IsRow, bor.Left + pad.Left, bor.Top + pad.Top);
             for (int i = 0; i < children.Count; i++)
             {
                 var c = children[i];

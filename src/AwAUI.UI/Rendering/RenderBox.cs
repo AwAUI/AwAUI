@@ -72,9 +72,10 @@ internal readonly struct PaintGeometry : System.IEquatable<PaintGeometry>
 
 /// <summary>
 /// 帧管线为一个元素保存的全部数据（design/05 元素表中的「ComputedStyle / 布局结果 / 绘制缓存」）：
-/// 样式视图、计算样式、失效标志、布局节点、段落与绘制阶段算出的绝对位置。只在 UI 线程上访问。
+/// 直接继承 <see cref="AwAUI.Css.Selectors.StyleElement"/> 省去每个元素的独立适配器对象，
+/// 并将低频的伪元素 / 容器查询 / 滚动槽 / 层叠列表 / 替换内容 / DisplayList 缓存拆入按需分配的附加对象。只在 UI 线程上访问。
 /// </summary>
-internal sealed class RenderBox
+internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
 {
     RenderBox(Element element) => Element = element;
 
@@ -82,19 +83,27 @@ internal sealed class RenderBox
 
     public readonly Element Element;
 
-    ElementStyleView? _view;
+    RenderPipeline? _pipeline;
 
-    public ElementStyleView GetView(RenderPipeline pipeline)
+    public RenderBox GetView(RenderPipeline pipeline)
     {
-        if (_view is null || !ReferenceEquals(_viewPipeline, pipeline))
-        {
-            _view = new ElementStyleView(Element, pipeline);
-            _viewPipeline = pipeline;
-        }
-        return _view;
+        _pipeline = pipeline;
+        return this;
     }
 
-    RenderPipeline? _viewPipeline;
+    // ---------------- 标志位压缩（所有 bool / byte 枚举共占单个 uint，节省 ~12 B/盒）
+    // bit 0: RestyleSubtree, bit 1: RestyleChildren, bit 2: RestyleChildSubtrees, bit 3: LayoutStyleDirty,
+    // bit 4: InlineBoundsStale, bit 5: HasBox, bit 6: ClipEscape, bit 7: MarkerStale,
+    // bits 8-10: Kind (BoxKind 0..4), bits 11-13: FlowRole (0..4), bits 14-15: MonotonicChildAxis (0..2)
+    uint _flags = FlagLayoutStyleDirty;
+    const uint FlagRestyleSubtree = 1u << 0;
+    const uint FlagRestyleChildren = 1u << 1;
+    const uint FlagRestyleChildSubtrees = 1u << 2;
+    const uint FlagLayoutStyleDirty = 1u << 3;
+    const uint FlagInlineBoundsStale = 1u << 4;
+    const uint FlagHasBox = 1u << 5;
+    const uint FlagClipEscape = 1u << 6;
+    const uint FlagMarkerStale = 1u << 7;
 
     // ---------------- 样式
 
@@ -105,22 +114,23 @@ internal sealed class RenderBox
     public System.Collections.Generic.IReadOnlyList<string>? StyledClasses;
 
     /// <summary>选择器输入的变化可能影响后代的匹配（祖先组合器中用到了它）：整棵子树重算样式。</summary>
-    public bool RestyleSubtree;
+    public bool RestyleSubtree { get => (_flags & FlagRestyleSubtree) != 0; set => _flags = value ? _flags | FlagRestyleSubtree : _flags & ~FlagRestyleSubtree; }
 
     /// <summary>子节点结构变化而样式表用到了兄弟 / 结构伪类：所有直接子元素重算样式（<see cref="RestyleChildSubtrees"/> 时含其子树）。</summary>
-    public bool RestyleChildren;
+    public bool RestyleChildren { get => (_flags & FlagRestyleChildren) != 0; set => _flags = value ? _flags | FlagRestyleChildren : _flags & ~FlagRestyleChildren; }
 
-    public bool RestyleChildSubtrees;
-
-    /// <summary>DevTools 对内联样式的修改（替代元素自身的 <see cref="Element.InlineStyle"/>，组件重建不会冲掉；为 null 表示没有修改）。</summary>
-    public string? InlineOverride;
+    public bool RestyleChildSubtrees { get => (_flags & FlagRestyleChildSubtrees) != 0; set => _flags = value ? _flags | FlagRestyleChildSubtrees : _flags & ~FlagRestyleChildSubtrees; }
 
     /// <summary>本帧样式差异中含布局类变化，需要重新映射 <see cref="LayoutStyle"/>。</summary>
-    public bool LayoutStyleDirty = true;
+    public bool LayoutStyleDirty { get => (_flags & FlagLayoutStyleDirty) != 0; set => _flags = value ? _flags | FlagLayoutStyleDirty : _flags & ~FlagLayoutStyleDirty; }
 
     // ---------------- 布局
 
-    public BoxKind Kind;
+    public BoxKind Kind
+    {
+        get => (BoxKind)((_flags >> 8) & 7u);
+        set => _flags = (_flags & ~(7u << 8)) | (((uint)value & 7u) << 8);
+    }
 
     public LayoutNode? Layout;
 
@@ -133,27 +143,15 @@ internal sealed class RenderBox
     /// <summary>段落叶子的文本与测量。</summary>
     public TextParagraph? Paragraph;
 
-    /// <summary>
-    /// 开启行内格式化时，块容器（行内格式化上下文的根）的盒树子节点：匿名段落与块级盒按树序排列（RenderPipeline.Inline.cs）。
-    /// 为 null 时盒树子节点就是 <see cref="Element.Children"/>。
-    /// </summary>
-    public InlineFlow? Flow;
-
     /// <summary>段落的元素区间表变了（重建或重排）：几何遍历要重新计算其中行内元素的 <see cref="Element.BoundingRect"/>。</summary>
-    public bool InlineBoundsStale;
+    public bool InlineBoundsStale { get => (_flags & FlagInlineBoundsStale) != 0; set => _flags = value ? _flags | FlagInlineBoundsStale : _flags & ~FlagInlineBoundsStale; }
 
     /// <summary>上次同步时在父元素的行内格式化上下文中的角色（<see cref="RenderPipeline.FlowRole"/>；0 为未知或不在行内格式化上下文中）。</summary>
-    public byte FlowRole;
-
-    /// <summary>
-    /// 原子行内盒（<see cref="RenderPipeline.FlowRole"/> 为 Atomic，design/27 P1）在匿名段落中的占位：对齐方式（<see cref="AwAUI.Text.PlaceholderAlignment"/>）
-    /// 与自身 <c>vertical-align</c> 换算的基线偏移（不含外层行内元素的偏移）。变化时所在段落重建（只换占位样式，复用整形结果）。
-    /// </summary>
-    public byte AtomicAlign;
-    public float AtomicShift;
-
-    /// <summary>原子行内盒最近一次排版的占位尺寸（外边距盒与基线）：重建段落时沿用，内容不变时得到与上次相同的布局。</summary>
-    public AwAUI.Text.PlaceholderSize AtomicSize;
+    public byte FlowRole
+    {
+        get => (byte)((_flags >> 11) & 7u);
+        set => _flags = (_flags & ~(7u << 11)) | (((uint)value & 7u) << 11);
+    }
 
     // ---------------- 绘制（本帧的绝对几何，逻辑像素，已对齐设备像素）
 
@@ -164,7 +162,7 @@ internal sealed class RenderBox
     public float ContentX, ContentY, ContentWidth, ContentHeight;
 
     /// <summary>本帧是否生成了盒（祖先与自身都不是 display:none）。</summary>
-    public bool HasBox;
+    public bool HasBox { get => (_flags & FlagHasBox) != 0; set => _flags = value ? _flags | FlagHasBox : _flags & ~FlagHasBox; }
 
     /// <summary><see cref="MonotonicChildAxis"/> 的取值：0 无，1 纵向单调，2 横向单调。</summary>
     internal const byte MonotonicNone = 0, MonotonicVertical = 1, MonotonicHorizontal = 2;
@@ -175,7 +173,11 @@ internal sealed class RenderBox
     /// 1 = 纵向单调（所有直接子盒均非层叠常规流且 Ink.Top 与 Ink.Bottom 单调不减）；
     /// 2 = 横向单调（所有直接子盒均非层叠常规流且 Ink.Left 与 Ink.Right 单调不减）。
     /// </summary>
-    public byte MonotonicChildAxis;
+    public byte MonotonicChildAxis
+    {
+        get => (byte)((_flags >> 14) & 3u);
+        set => _flags = (_flags & ~(3u << 14)) | (((uint)value & 3u) << 14);
+    }
 
     /// <summary>
     /// 墨迹范围（绝对坐标）：自身边框盒连同阴影与轮廓的外扩、段落文本的溢出，以及全部后代的墨迹。
@@ -183,36 +185,11 @@ internal sealed class RenderBox
     /// </summary>
     public Rect Ink;
 
-    // ---------------- 增量绘制（元素级 DisplayList 缓存，design/18「不提升为层的元素通过 DrawDisplayList 嵌入」）
-
     /// <summary>上次布局后的局部几何；变化时本元素（及包含它的录制单元）需要重录。</summary>
     public PaintGeometry Geometry;
 
     /// <summary>边框盒相对父元素边框盒的偏移；变化时父元素需要重录（本元素只在合成时平移）。</summary>
     public float OffsetX, OffsetY;
-
-    /// <summary>
-    /// 本元素作为录制单元的 DisplayList（局部坐标：录制时先平移到自身边框盒原点）。为 null 表示没有缓存。
-    /// 普通元素缓存「背景边框 → 内容 → 轮廓」；层叠上下文缓存其内部（不含外部裁剪链）。
-    /// </summary>
-    public Graphics.DisplayList? Cache;
-
-    /// <summary>录制单元的命中表快照（见 <see cref="RenderPipeline.UnitHitCache"/>）；只在其所属列表仍是 <see cref="Cache"/> 时有效。</summary>
-    internal RenderPipeline.UnitHitCache? HitCache;
-
-    /// <summary>录制单元的层边界缓存（见 <see cref="RenderPipeline.UnitLayerCache"/>）；只在其所属列表仍是 <see cref="Cache"/> 时有效。</summary>
-    internal RenderPipeline.UnitLayerCache? LayerCache;
-
-    /// <summary>缓存是作为层叠上下文录制的（否则是普通元素）。</summary>
-    public bool CacheIsContext;
-
-    /// <summary>录制缓存时所在的绘制轮次、缓存世代与边框盒原点。</summary>
-    public long CacheSerial;
-    public int CacheEpoch;
-
-    /// <summary>录制时的剔除矩形（相对边框盒原点）；<see cref="CacheComplete"/> 表示录制时整个墨迹都在视口内（没有剔除任何内容）。</summary>
-    public Rect CacheCullLocal;
-    public bool CacheComplete;
 
     /// <summary>最近一次被判定失效的绘制轮次（几何变化、层叠列表变化）；大于 <see cref="CacheSerial"/> 时缓存无效。</summary>
     public long DirtySerial;
@@ -220,45 +197,300 @@ internal sealed class RenderBox
     /// <summary>本轮已计入损伤区域（避免重复）。</summary>
     public long DamageSerial;
 
-    /// <summary>层叠上下文的层叠项（负 z、0 / auto、正 z），按 <see cref="LayerSerial"/> 缓存。</summary>
-    public System.Collections.Generic.List<(RenderBox Box, int Z, int Order)>? Negative, Positive;
-    public System.Collections.Generic.List<RenderBox>? Zero;
-    public long LayerSerial = -1;
-
     /// <summary>
-    /// 层叠上下文内有绝对 / 固定定位的后代，其包含块链跳过了本上下文外部裁剪链中的某个溢出裁剪祖先：
-    /// 本上下文不能把外部裁剪链整体施加于自己（否则会错误地裁掉那个后代），改为逐块施加，且不作为独立的录制单元。
+    /// 层叠上下文内有绝对 / 固定定位的后代，其包含块链跳过了本上下文外部裁剪链中的某个溢出裁剪祖先。
     /// </summary>
-    public bool ClipEscape;
-
-    // ---------------- 计数器与列表标记（RenderPipeline.Counters.cs / RenderPipeline.Markers.cs）
-
-    /// <summary>计数器阶段的标记世代：等于当前世代表示本元素或其后代用到了计数器（遍历只进入这样的子树）。</summary>
-    public int CounterMark;
+    public bool ClipEscape { get => (_flags & FlagClipEscape) != 0; set => _flags = value ? _flags | FlagClipEscape : _flags & ~FlagClipEscape; }
 
     /// <summary>本元素的 outside 标记需要按本元素的几何重新放置。</summary>
-    public bool MarkerStale;
+    public bool MarkerStale { get => (_flags & FlagMarkerStale) != 0; set => _flags = value ? _flags | FlagMarkerStale : _flags & ~FlagMarkerStale; }
 
-    /// <summary>替换元素的内容（图片、SVG）；其他元素为 null。</summary>
-    public ReplacedContent? Replaced;
+    // ---------------- 按需分配的录制单元缓存（仅实际作为录制单元的元素分配；叶子文本与屏外元素为零开销）
+
+    BoxCache? _cache;
+    BoxCache CacheData => _cache ??= new BoxCache();
+
+    sealed class BoxCache
+    {
+        public Graphics.DisplayList? List;
+        public RenderPipeline.UnitHitCache? HitCache;
+        public RenderPipeline.UnitLayerCache? LayerCache;
+        public long Serial;
+        public int Epoch;
+        public Rect CullLocal;
+        public Point Origin;
+        public byte Flags; // bit 0: AbsoluteOrigin, bit 1: AbsoluteContent, bit 2: FixedBackground, bit 3: IsContext, bit 4: Complete
+    }
+
+    const byte CacheFlagAbsoluteOrigin = 1, CacheFlagAbsoluteContent = 2, CacheFlagFixedBackground = 4, CacheFlagIsContext = 8, CacheFlagComplete = 16;
+
+    public Graphics.DisplayList? Cache
+    {
+        get => _cache?.List;
+        set { if (_cache is not null || value is not null) CacheData.List = value; }
+    }
+
+    internal RenderPipeline.UnitHitCache? HitCache
+    {
+        get => _cache?.HitCache;
+        set { if (_cache is not null || value is not null) CacheData.HitCache = value; }
+    }
+
+    internal RenderPipeline.UnitLayerCache? LayerCache
+    {
+        get => _cache?.LayerCache;
+        set { if (_cache is not null || value is not null) CacheData.LayerCache = value; }
+    }
+
+    public bool CacheIsContext
+    {
+        get => _cache is { } c && (c.Flags & CacheFlagIsContext) != 0;
+        set { if (_cache is not null || value) { var c = CacheData; c.Flags = (byte)(value ? c.Flags | CacheFlagIsContext : c.Flags & ~CacheFlagIsContext); } }
+    }
+
+    public long CacheSerial
+    {
+        get => _cache is { } c ? c.Serial : 0;
+        set { if (_cache is not null || value != 0) CacheData.Serial = value; }
+    }
+
+    public int CacheEpoch
+    {
+        get => _cache is { } c ? c.Epoch : 0;
+        set { if (_cache is not null || value != 0) CacheData.Epoch = value; }
+    }
+
+    public Rect CacheCullLocal
+    {
+        get => _cache is { } c ? c.CullLocal : default;
+        set { if (_cache is not null || !value.Equals(default(Rect))) CacheData.CullLocal = value; }
+    }
+
+    public bool CacheComplete
+    {
+        get => _cache is { } c && (c.Flags & CacheFlagComplete) != 0;
+        set { if (_cache is not null || value) { var c = CacheData; c.Flags = (byte)(value ? c.Flags | CacheFlagComplete : c.Flags & ~CacheFlagComplete); } }
+    }
+
+    public bool CacheLocalOrigin
+    {
+        get => _cache is null || (_cache.Flags & CacheFlagAbsoluteOrigin) == 0;
+        set { if (_cache is not null || !value) { var c = CacheData; c.Flags = (byte)(value ? c.Flags & ~CacheFlagAbsoluteOrigin : c.Flags | CacheFlagAbsoluteOrigin); } }
+    }
+
+    public Point CacheOrigin
+    {
+        get => _cache is { } c ? c.Origin : default;
+        set { if (_cache is not null || !value.Equals(default(Point))) CacheData.Origin = value; }
+    }
+
+    public bool CacheAbsoluteContent
+    {
+        get => _cache is { } c && (c.Flags & CacheFlagAbsoluteContent) != 0;
+        set { if (_cache is not null || value) { var c = CacheData; c.Flags = (byte)(value ? c.Flags | CacheFlagAbsoluteContent : c.Flags & ~CacheFlagAbsoluteContent); } }
+    }
+
+    public bool CacheFixedBackground
+    {
+        get => _cache is { } c && (c.Flags & CacheFlagFixedBackground) != 0;
+        set { if (_cache is not null || value) { var c = CacheData; c.Flags = (byte)(value ? c.Flags | CacheFlagFixedBackground : c.Flags & ~CacheFlagFixedBackground); } }
+    }
+
+    // ---------------- 按需分配的低频盒状态（伪元素、容器查询、滚动槽、层叠列表、行内流、替换内容、DevTools 覆盖）
+
+    BoxRare? _rare;
+    BoxRare Rare => _rare ??= new BoxRare();
+
+    sealed class BoxRare
+    {
+        public string? InlineOverride;
+        public InlineFlow? Flow;
+        public byte AtomicAlign;
+        public float AtomicShift;
+        public AwAUI.Text.PlaceholderSize AtomicSize;
+        public System.Collections.Generic.List<(RenderBox Box, int Z, int Order)>? Negative, Positive;
+        public System.Collections.Generic.List<RenderBox>? Zero;
+        public long LayerSerial = -1;
+        public int CounterMark;
+        public ReplacedContent? Replaced;
+        // 原 ElementStyleView 的低频状态
+        public GeneratedContentElement? Before, After, Marker;
+        public ComputedStyle? PlaceholderStyle, SelectionStyle, QueryStyle;
+        public float QueryWidth = float.NaN, QueryHeight = float.NaN;
+        public float GutterRight, GutterBottom, GutterLeft;
+        public bool AutoGutterX, AutoGutterY;
+    }
+
+    public string? InlineOverride
+    {
+        get => _rare?.InlineOverride;
+        set { if (_rare is not null || value is not null) Rare.InlineOverride = value; }
+    }
+
+    public InlineFlow? Flow
+    {
+        get => _rare?.Flow;
+        set { if (_rare is not null || value is not null) Rare.Flow = value; }
+    }
+
+    public byte AtomicAlign
+    {
+        get => _rare is { } r ? r.AtomicAlign : (byte)0;
+        set { if (_rare is not null || value != 0) Rare.AtomicAlign = value; }
+    }
+
+    public float AtomicShift
+    {
+        get => _rare is { } r ? r.AtomicShift : 0f;
+        set { if (_rare is not null || value != 0f) Rare.AtomicShift = value; }
+    }
+
+    public AwAUI.Text.PlaceholderSize AtomicSize
+    {
+        get => _rare is { } r ? r.AtomicSize : default;
+        set { if (_rare is not null || !value.Equals(default(AwAUI.Text.PlaceholderSize))) Rare.AtomicSize = value; }
+    }
+
+    public System.Collections.Generic.List<(RenderBox Box, int Z, int Order)>? Negative
+    {
+        get => _rare?.Negative;
+        set { if (_rare is not null || value is not null) Rare.Negative = value; }
+    }
+
+    public System.Collections.Generic.List<(RenderBox Box, int Z, int Order)>? Positive
+    {
+        get => _rare?.Positive;
+        set { if (_rare is not null || value is not null) Rare.Positive = value; }
+    }
+
+    public System.Collections.Generic.List<RenderBox>? Zero
+    {
+        get => _rare?.Zero;
+        set { if (_rare is not null || value is not null) Rare.Zero = value; }
+    }
+
+    public long LayerSerial
+    {
+        get => _rare is { } r ? r.LayerSerial : -1;
+        set { if (_rare is not null || value != -1) Rare.LayerSerial = value; }
+    }
+
+    public int CounterMark
+    {
+        get => _rare is { } r ? r.CounterMark : 0;
+        set { if (_rare is not null || value != 0) Rare.CounterMark = value; }
+    }
+
+    public ReplacedContent? Replaced
+    {
+        get => _rare?.Replaced;
+        set { if (_rare is not null || value is not null) Rare.Replaced = value; }
+    }
+
+    internal GeneratedContentElement? Before
+    {
+        get => _rare?.Before;
+        set { if (_rare is not null || value is not null) Rare.Before = value; }
+    }
+
+    internal GeneratedContentElement? After
+    {
+        get => _rare?.After;
+        set { if (_rare is not null || value is not null) Rare.After = value; }
+    }
+
+    internal GeneratedContentElement? Marker
+    {
+        get => _rare?.Marker;
+        set { if (_rare is not null || value is not null) Rare.Marker = value; }
+    }
+
+    internal ComputedStyle? PlaceholderStyle
+    {
+        get => _rare?.PlaceholderStyle;
+        set { if (_rare is not null || value is not null) Rare.PlaceholderStyle = value; }
+    }
+
+    internal ComputedStyle? SelectionStyle
+    {
+        get => _rare?.SelectionStyle;
+        set { if (_rare is not null || value is not null) Rare.SelectionStyle = value; }
+    }
+
+    internal float QueryWidth
+    {
+        get => _rare is { } r ? r.QueryWidth : float.NaN;
+        set { if (_rare is not null || !float.IsNaN(value)) Rare.QueryWidth = value; }
+    }
+
+    internal float QueryHeight
+    {
+        get => _rare is { } r ? r.QueryHeight : float.NaN;
+        set { if (_rare is not null || !float.IsNaN(value)) Rare.QueryHeight = value; }
+    }
+
+    internal ComputedStyle? QueryStyle
+    {
+        get => _rare?.QueryStyle;
+        set { if (_rare is not null || value is not null) Rare.QueryStyle = value; }
+    }
+
+    internal float GutterRight
+    {
+        get => _rare is { } r ? r.GutterRight : 0f;
+        set { if (_rare is not null || value != 0f) Rare.GutterRight = value; }
+    }
+
+    internal float GutterBottom
+    {
+        get => _rare is { } r ? r.GutterBottom : 0f;
+        set { if (_rare is not null || value != 0f) Rare.GutterBottom = value; }
+    }
+
+    internal float GutterLeft
+    {
+        get => _rare is { } r ? r.GutterLeft : 0f;
+        set { if (_rare is not null || value != 0f) Rare.GutterLeft = value; }
+    }
+
+    internal bool AutoGutterX
+    {
+        get => _rare is { } r && r.AutoGutterX;
+        set { if (_rare is not null || value) Rare.AutoGutterX = value; }
+    }
+
+    internal bool AutoGutterY
+    {
+        get => _rare is { } r && r.AutoGutterY;
+        set { if (_rare is not null || value) Rare.AutoGutterY = value; }
+    }
 
     // ---------------- 几何与视觉效果（transform、filter、backdrop-filter、clip-path，见 RenderPipeline.Effects.cs）
 
-    /// <summary>效果缓存所依据的计算样式与边框盒；与当前不同时重新计算（<see cref="RenderPipeline.EnsureEffects"/>）。</summary>
-    public ComputedStyle? EffectsStyle;
-    public Rect EffectsBorder;
-    public float EffectsScale;
-
-    // 效果的计算结果放在按需分配的附加对象里：绝大多数盒没有变换、滤镜与裁剪路径，原来每个盒都常驻两个矩阵与几个引用（约 80 字节）。
-    // 下面的属性保持原来的字段名与读写方式：没有附加对象时读到默认值（单位矩阵、false、null），写入默认值不分配。
     BoxEffects? _effects;
 
     BoxEffects Effects => _effects ??= new BoxEffects();
 
-    /// <summary>
-    /// 元素的变换（绝对坐标：把未变换的布局坐标映射到父元素的坐标空间，已含 transform-origin 与参考盒的位置）。
-    /// <see cref="HasTransform"/> 为 false 时是单位矩阵。
-    /// </summary>
+    internal void ClearEffects() => _effects = null;
+
+    public ComputedStyle? EffectsStyle
+    {
+        get => _effects?.Style;
+        set { if (_effects is not null || value is not null) Effects.Style = value; }
+    }
+
+    public Rect EffectsBorder
+    {
+        get => _effects is { } fx ? fx.Border : default;
+        set { if (_effects is not null || !value.Equals(default(Rect))) Effects.Border = value; }
+    }
+
+    public float EffectsScale
+    {
+        get => _effects is { } fx ? fx.Scale : 0f;
+        set { if (_effects is not null || value != 0f) Effects.Scale = value; }
+    }
+
     public bool HasTransform
     {
         get => _effects is { } fx && fx.HasTransform;
@@ -277,28 +509,24 @@ internal sealed class RenderBox
         set { if (_effects is not null || !value.IsIdentity) Effects.InverseTransform = value; }
     }
 
-    /// <summary>是否为真实 3D / 透视变换（需通过 <see cref="Graphics.DrawingContext.PushPerspectiveLayer"/> 录制）。</summary>
     public bool HasPerspectiveTransform
     {
         get => _effects is { } fx && fx.HasPerspectiveTransform;
         set { if (_effects is not null || value) Effects.HasPerspectiveTransform = value; }
     }
 
-    /// <summary>元素的完整 4×4 透视变换矩阵（含自身变换与父元素的 <c>perspective</c>）。</summary>
     public System.Numerics.Matrix4x4 Transform3D
     {
         get => _effects is { } fx ? fx.Transform3D : System.Numerics.Matrix4x4.Identity;
         set { if (_effects is not null || value != System.Numerics.Matrix4x4.Identity) Effects.Transform3D = value; }
     }
 
-    /// <summary><see cref="Transform3D"/> 在局部平面 z = 0 上的 3×3 逆单应性矩阵（存于 M11/M12/M14、M21/M22/M24、M41/M42/M44）。</summary>
     public System.Numerics.Matrix4x4 InverseHomography
     {
         get => _effects is { } fx ? fx.InverseHomography : System.Numerics.Matrix4x4.Identity;
         set { if (_effects is not null || value != System.Numerics.Matrix4x4.Identity) Effects.InverseHomography = value; }
     }
 
-    /// <summary>上次计算效果缓存时父元素是否带有 <c>perspective</c>（用于缓存失效判定）。</summary>
     public bool HasParentPerspective
     {
         get => _effects is { } fx && fx.HasParentPerspective;
@@ -317,44 +545,41 @@ internal sealed class RenderBox
         set { if (_effects is not null || !value.Equals(default(Rect))) Effects.ParentBorder = value; }
     }
 
-    /// <summary>变换不可逆（缩放为 0 等）或背面朝前且 <c>backface-visibility: hidden</c>：元素及其后代不绘制、不可命中。</summary>
     public bool EffectsInvisible
     {
         get => _effects is { } fx && fx.Invisible;
         set { if (_effects is not null || value) Effects.Invisible = value; }
     }
 
-    /// <summary><c>filter</c> 换算成的滤镜链（none 或含 url() 时为 null）。</summary>
     public Graphics.Filter? Filter
     {
         get => _effects?.Filter;
         set { if (_effects is not null || value is not null) Effects.Filter = value; }
     }
 
-    /// <summary><c>backdrop-filter</c> 换算成的滤镜链（none 或含 url() 时为 null）。</summary>
     public Graphics.Filter? BackdropFilter
     {
         get => _effects?.BackdropFilter;
         set { if (_effects is not null || value is not null) Effects.BackdropFilter = value; }
     }
 
-    /// <summary><c>clip-path</c> 的形状（绝对坐标，未变换的布局空间）；none 或 url() 时为 null。</summary>
     public Graphics.VectorPath? ClipPath
     {
         get => _effects?.ClipPath;
         set { if (_effects is not null || value is not null) Effects.ClipPath = value; }
     }
 
-    /// <summary>元素是否有任何几何 / 视觉效果（变换、滤镜、背景滤镜、裁剪路径）。</summary>
     public bool HasEffects
     {
         get => _effects is { } fx && fx.HasEffects;
         set { if (_effects is not null || value) Effects.HasEffects = value; }
     }
 
-    /// <summary>盒的效果计算结果（见 <see cref="RenderBox"/> 中的同名属性）。</summary>
     sealed class BoxEffects
     {
+        public ComputedStyle? Style;
+        public Rect Border;
+        public float Scale;
         public bool HasTransform, HasPerspectiveTransform, HasLocalTransform3D, Invisible, HasEffects, HasParentPerspective;
         public System.Numerics.Matrix3x2 Transform = System.Numerics.Matrix3x2.Identity;
         public System.Numerics.Matrix3x2 InverseTransform = System.Numerics.Matrix3x2.Identity;
@@ -395,48 +620,12 @@ internal sealed class RenderBox
     }
 
     /// <summary>
-    /// 内容墨迹：自身与全部后代的墨迹之并，位于元素自己（未变换）的坐标空间，未计入滤镜外扩，<b>相对边框盒原点</b>保存
-    /// （滚动只平移几何、不重算墨迹，相对值随边框盒一起移动）。<see cref="Ink"/> 是它经滤镜外扩、变换后的结果。
-    /// 滤镜图层以它为输入范围。
+    /// 内容墨迹：自身与全部后代的墨迹之并，位于元素自己（未变换）的坐标空间，未计入滤镜外扩，<b>相对边框盒原点</b>保存。
     /// </summary>
     public Rect ContentInkLocal;
 
     /// <summary><see cref="ContentInkLocal"/> 的绝对坐标。</summary>
     public Rect ContentInk => ContentInkLocal.Width <= 0 && ContentInkLocal.Height <= 0 ? default : ContentInkLocal.Offset(Border.X, Border.Y);
-
-    /// <summary>录制缓存时是否以边框盒原点为局部原点（否则按绝对坐标录制，见 RenderPipeline.PaintUnit）与当时的原点。</summary>
-    public bool CacheLocalOrigin
-    {
-        get => (_cacheFlags & CacheFlagAbsoluteOrigin) == 0;
-        set => _cacheFlags = (byte)(value ? _cacheFlags & ~CacheFlagAbsoluteOrigin : _cacheFlags | CacheFlagAbsoluteOrigin);
-    }
-
-    public Point CacheOrigin;
-
-    /// <summary>
-    /// 缓存的列表里有按绝对坐标录制、平移后不能与整树重建逐位相同的内容：变换、clip-path、背景滤镜、带输入范围的滤镜图层，
-    /// 或合成了按绝对坐标录制（变换之内）的单元（见 RenderPipeline.PaintUnit 的 _absoluteContentSerial）。
-    /// 子盒偏移只有末位噪声时，这样的单元不能当作「只是平移」而复用（RenderPipeline.OnOffsetNoise）。
-    /// </summary>
-    public bool CacheAbsoluteContent
-    {
-        get => (_cacheFlags & CacheFlagAbsoluteContent) != 0;
-        set => _cacheFlags = (byte)(value ? _cacheFlags | CacheFlagAbsoluteContent : _cacheFlags & ~CacheFlagAbsoluteContent);
-    }
-
-    /// <summary>
-    /// 缓存的列表里含有 <c>background-attachment: fixed</c>（自身或子树内）：背景定位相对视口固定，
-    /// 盒原点或视口范围变化时不能平移复用，必须重录。
-    /// </summary>
-    public bool CacheFixedBackground
-    {
-        get => (_cacheFlags & CacheFlagFixedBackground) != 0;
-        set => _cacheFlags = (byte)(value ? _cacheFlags | CacheFlagFixedBackground : _cacheFlags & ~CacheFlagFixedBackground);
-    }
-
-    // 三个缓存标志共用一个字节（不增加对象大小）
-    const byte CacheFlagAbsoluteOrigin = 1, CacheFlagAbsoluteContent = 2, CacheFlagFixedBackground = 4;
-    byte _cacheFlags;
 
     public override string ToString() => "RenderBox(" + Element + ", " + Kind + ")";
 }

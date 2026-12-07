@@ -153,6 +153,95 @@ public sealed partial class StyleEngine
 
     readonly StyleBuilder _overrideBuilder = new();
 
+    struct AnimEffectsCacheEntry
+    {
+        public EffectsStyleGroup? Base;
+        public float Opacity;
+        public EffectsStyleGroup? Result;
+    }
+
+    struct AnimTransformCacheEntry
+    {
+        public TransformStyleGroup? Base;
+        public CssTransformList? Transform;
+        public TransformStyleGroup? Result;
+    }
+
+    AnimEffectsCacheEntry[]? _animEffectsCache;
+    AnimTransformCacheEntry[]? _animTransformCache;
+    bool _animCachesUsed;
+
+    internal void ClearAnimationFrameCaches()
+    {
+        if (!_animCachesUsed) return;
+        _animCachesUsed = false;
+        if (_animEffectsCache is not null) Array.Clear(_animEffectsCache, 0, _animEffectsCache.Length);
+        if (_animTransformCache is not null) Array.Clear(_animTransformCache, 0, _animTransformCache.Length);
+    }
+
+    /// <summary>
+    /// 合成动画快路径（<c>opacity</c> / <c>transform</c>）：零装箱、跳过字典与列表拷贝，并在同帧同值兄弟元素间共享不可变样式分组。
+    /// </summary>
+    internal ComputedStyle ApplyCompositedValues(ComputedStyle baseStyle, bool hasOpacity, float opacity, bool hasTransform, CssTransformList? transform)
+    {
+        bool opChanged = hasOpacity && !baseStyle.EffectsGroup.Opacity.Equals(opacity);
+        bool tfChanged = hasTransform && transform is not null && !baseStyle.TransformGroup.Transform.Equals(transform);
+        if (!opChanged && !tfChanged) return baseStyle;
+
+        var b = _overrideBuilder;
+        b.ResetGroupsFrom(baseStyle);
+
+        if (opChanged)
+        {
+            var cache = _animEffectsCache ??= new AnimEffectsCacheEntry[64];
+            _animCachesUsed = true;
+            var baseEff = baseStyle.EffectsGroup;
+            int slot = (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(baseEff)
+                ^ BitConverter.SingleToInt32Bits(opacity)) & 63;
+            ref var entry = ref cache[slot];
+            if (ReferenceEquals(entry.Base, baseEff) && entry.Opacity.Equals(opacity) && entry.Result is not null)
+            {
+                b.Effects = entry.Result;
+            }
+            else
+            {
+                var eff = b.MutableEffects();
+                eff.Opacity = opacity;
+                entry.Base = baseEff;
+                entry.Opacity = opacity;
+                entry.Result = eff;
+            }
+        }
+
+        if (tfChanged)
+        {
+            var cache = _animTransformCache ??= new AnimTransformCacheEntry[64];
+            _animCachesUsed = true;
+            var baseTf = baseStyle.TransformGroup;
+            int slot = (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(baseTf)
+                ^ System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(transform!)) & 63;
+            ref var entry = ref cache[slot];
+            if (ReferenceEquals(entry.Base, baseTf) && ReferenceEquals(entry.Transform, transform) && entry.Result is not null)
+            {
+                b.Transform = entry.Result;
+            }
+            else
+            {
+                var tf = b.MutableTransform();
+                tf.Transform = transform!;
+                entry.Base = baseTf;
+                entry.Transform = transform;
+                entry.Result = tf;
+            }
+        }
+
+        b.CustomProperties = baseStyle.CustomProperties;
+        b.RootFontSize = baseStyle.RootFontSize;
+        b.RootLineHeight = baseStyle.RootLineHeight;
+        b.Flags = baseStyle.Flags;
+        return new ComputedStyle(b) { IsAnimatedSample = true };
+    }
+
     /// <summary>
     /// 在 <paramref name="baseStyle"/> 上覆盖若干属性的计算值（动画与过渡的结果）。没有任何值与基础样式不同时返回 <paramref name="baseStyle"/> 本身。
     /// </summary>

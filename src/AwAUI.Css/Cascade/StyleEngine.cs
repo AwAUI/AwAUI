@@ -166,6 +166,7 @@ public sealed partial class StyleEngine
             _hasCache.Clear();
             ClearScopeRoots();
             _ancestorBloom.Reset();
+            ResetStyleSharing();
         }
         return new BatchScope(this);
     }
@@ -186,6 +187,7 @@ public sealed partial class StyleEngine
                 e._hasCache.Clear();
                 e.ClearScopeRoots();
                 e._ancestorBloom.Reset();
+                e.ResetStyleSharing();
             }
         }
     }
@@ -556,6 +558,15 @@ public sealed partial class StyleEngine
         bool isRoot = parentStyle is null;
         var parent = parentStyle ?? ComputedStyle.Initial;
 
+        // 批处理内预匹配样式共享（Blink / Servo Stylo）：同构兄弟与同构父节点下的堂兄弟直接跳过选择器匹配与级联
+        int shareSlot = -1;
+        int shareParentEquivId = 0;
+        if (!isRoot && pseudoElement == PseudoElementKind.None && !startingStyle && record is null && early is null)
+        {
+            if (TryPreMatchShare(element, parent, levels, out shareSlot, out shareParentEquivId) is { } shared)
+                return shared;
+        }
+
         try
         {
             CollectBlocks(element, parentStyle, pseudoElement, record, startingStyle);
@@ -569,13 +580,20 @@ public sealed partial class StyleEngine
             if (slot >= 0 && MatchedCacheLookup(slot, parent, isRoot, (byte)dirHint) is { } cached)
             {
                 if (isRoot) SetRootFont(cached.FontFamily, cached.FontWeight, cached.FontStyle);
-                return MatchedCacheReuse(cached, parent, levels);
+                var reused = MatchedCacheReuse(cached, parent, levels);
+                if (shareSlot >= 0) StorePreMatchShare(shareSlot, shareParentEquivId, element, parent, reused, _lastHit?.AboveAnimation, _lastHit?.AboveTransition);
+                return reused;
             }
             RunCascade(record, parent, element, pseudoElement);
             if (levels is not null) ReportLevels(levels);
             _early = early;
             var result = Compute(element, pseudoElement, parent, isRoot, record, dirHint);
-            if (slot >= 0) MatchedCacheStore(slot, parent, isRoot, (byte)dirHint, result);
+            if (slot >= 0)
+            {
+                MatchedCacheStore(slot, parent, isRoot, (byte)dirHint, result);
+                if (shareSlot >= 0 && _lastStoredEntry is { } stored)
+                    StorePreMatchShare(shareSlot, shareParentEquivId, element, parent, result, stored.AboveAnimation, stored.AboveTransition);
+            }
             return result;
         }
         finally

@@ -82,8 +82,8 @@ public class ParagraphMemoryTests
         Assert.Equal(1, l.LineCount);
         Assert.Equal(1, Capacity(Field(l, "_lines")!));
         Assert.Equal(1, Capacity(Field(l, "_frags")!));
-        // 断行区间不随段落常驻
-        Assert.Null(Field(l, "_ranges"));
+        // 断行区间不随段落常驻（不再是 TextLayout 的实例字段）
+        Assert.Null(typeof(TextLayout).GetField("_ranges", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic));
         Assert.Equal(new[] { "one two three four five six seven" }, Lines(l));
     }
 

@@ -38,6 +38,8 @@ internal sealed class ElementInspectableTree : InspectableTree
     {
         _root = root;
         _pipeline = pipeline;
+        _root.TrackInvalidation = true;
+        _pipeline.EnableUsedTracks(root);
         Index(root.RootElement);
         _observer = new Observer(this);
         root.AddObserver(_observer);

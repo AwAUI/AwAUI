@@ -37,14 +37,6 @@ public sealed partial class TextLayout
         public float Width { get; }
     }
 
-    readonly InlineBoxRun[] _boxes;
-    /// <summary>全部间距标记，按（单元、前 / 后、序号）排序。</summary>
-    readonly EdgeMark[] _edgeMarks;
-    /// <summary>每个行内盒的起始 / 结束标记在 <see cref="_edgeMarks"/> 中的下标（[2b]、[2b + 1]）。</summary>
-    int[]? _boxMarks;
-    /// <summary>每个单元之前 / 之后的间距总宽（长度为单元数 + 1）；没有非零间距时为 null，此时布局与不使用行内盒时完全相同。</summary>
-    readonly float[]? _edgeBefore, _edgeAfter;
-
     /// <summary>构建时压入的行内盒数量（<see cref="ParagraphBuilder.PushStyle(TextStyle, InlineBoxEdges)"/>）。</summary>
     public int InlineBoxCount => _boxes.Length;
 
@@ -230,10 +222,11 @@ public sealed partial class TextLayout
     TextLayout(TextLayout source, InlineBoxRun[] boxes)
         : this(source, source._style, source._spanList, source._styles, source._strutStyle, boxes)
     {
-        AnchorInlineBoxEdges(out _edgeMarks, out _edgeBefore, out _edgeAfter);
-        _boxMarks = null;
+        var r = EnsureRich();
+        AnchorInlineBoxEdges(out r.EdgeMarks, out r.EdgeBefore, out r.EdgeAfter);
+        r.BoxMarks = null;
         _segments = BuildSegments();
-        _prefix = _glyphPrefix = null;
+        if (_layoutExtras is { } ex) { ex.Prefix = null; ex.GlyphPrefix = null; }
         _minIntrinsic = _maxIntrinsic = float.NaN;
     }
 
@@ -241,7 +234,10 @@ public sealed partial class TextLayout
     TextLayout(TextLayout source, PlaceholderRun[] placeholders)
         : this(source, source._style, source._spanList, source._styles, source._strutStyle, source._boxes)
     {
-        _placeholders = placeholders;
+        // 若与 source 共享同一个 RichData，先克隆再写入新占位数组，保证 source 不可变
+        if (ReferenceEquals(_rich, source._rich))
+            _rich = source._rich?.Clone() ?? new RichData();
+        EnsureRich().Placeholders = placeholders;
         var units = (Unit[])source._units.Clone();
         for (int i = 0; i < _items.Length; i++)
         {
@@ -250,7 +246,7 @@ public sealed partial class TextLayout
         }
         _units = units;
         _segments = BuildSegments();
-        _prefix = _glyphPrefix = null;
+        if (_layoutExtras is { } ex) { ex.Prefix = null; ex.GlyphPrefix = null; }
         _minIntrinsic = _maxIntrinsic = float.NaN;
     }
 
@@ -468,7 +464,7 @@ public sealed partial class TextLayout
             if (box < 0 || _exceeded) return;
             var pos = new TextPosition(min);
             int li = LineIndexOf(pos);
-            if (_lines[li].Ellipsis != null) return;
+            if (_lines[li].HasEllipsis) return;
             float x = GetCaretRect(pos).X;
             frags.Add(new FragmentBuilder { Line = li, Left = x, Right = x, RangeMin = min, RangeMax = min, MinLevel = _lines[li].ParaLevel });
         }
@@ -512,10 +508,11 @@ public sealed partial class TextLayout
 
     int[] BoxMarks()
     {
-        if (_boxMarks is { } cached) return cached;
-        var bm = new int[_boxes.Length * 2];
-        for (int i = 0; i < _edgeMarks.Length; i++) bm[2 * _edgeMarks[i].Box + (_edgeMarks[i].IsEnd ? 1 : 0)] = i;
-        return _boxMarks = bm;
+        var r = EnsureRich();
+        if (r.BoxMarks is { } cached) return cached;
+        var bm = new int[r.Boxes.Length * 2];
+        for (int i = 0; i < r.EdgeMarks.Length; i++) bm[2 * r.EdgeMarks[i].Box + (r.EdgeMarks[i].IsEnd ? 1 : 0)] = i;
+        return r.BoxMarks = bm;
     }
 
     /// <summary>样式的度量信息：段落默认样式、已用于文本的样式直接复用，其余（如空行内盒的样式）现算。</summary>

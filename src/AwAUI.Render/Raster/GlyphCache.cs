@@ -196,6 +196,13 @@ internal sealed class GlyphCache
         Bytes = 0;
     }
 
+    /// <summary>清空已失效的图集槽位引用，防止淘汰/销毁的 <see cref="Gpu.Atlas.AtlasPage"/> 对象继续被字形缓存强引用。</summary>
+    internal void ClearInvalidSlots()
+    {
+        for (var m = _head; m is not null; m = m.Next)
+            if (m.Slot.Page is not null && !m.Slot.IsValid) m.Slot = default;
+    }
+
     void Remove(GlyphMask m)
     {
         _map.Remove(m.Key);

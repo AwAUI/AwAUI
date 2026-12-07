@@ -252,23 +252,25 @@ public sealed class OpenTypeShaper : TextShaper
         if (plan.ApplyKerxTable && data.Kerx is { } kerx) ApplyLegacyKern(null, kerx, b, plan.KernMask);
         else if (plan.ApplyKernTable) ApplyLegacyKern(face, null, b, plan.KernMask);
 
-        // ---- 输出
+        // ---- 输出（多数拉丁/CJK 词偏移全零、标志全空，按需延迟分配 offsets/flags 数组）
         float scale = face.Metrics.GetScale(request.Size);
         var glyphs = new ushort[len2];
         var clusters = new int[len2];
         var advances = new Vector2[len2];
-        var offsets = new Vector2[len2];
-        var flags = new GlyphFlags[len2];
+        Vector2[]? offsets = null;
+        GlyphFlags[]? flags = null;
         for (int i = 0; i < len2; i++)
         {
             glyphs[i] = infos[i].Glyph;
             clusters[i] = infos[i].Cluster;
             advances[i] = new Vector2(pos[i].XAdvance * scale, 0);
-            offsets[i] = new Vector2(pos[i].XOffset * scale, -pos[i].YOffset * scale);
+            if (pos[i].XOffset != 0 || pos[i].YOffset != 0)
+                (offsets ??= new Vector2[len2])[i] = new Vector2(pos[i].XOffset * scale, -pos[i].YOffset * scale);
             GlyphFlags gf = 0;
             if ((infos[i].Flags & UFlags.Hidden) != 0) gf |= GlyphFlags.Hidden;
             if ((infos[i].Flags & UFlags.UnsafeToBreak) != 0) gf |= GlyphFlags.UnsafeToBreak;
-            flags[i] = gf;
+            if (gf != 0)
+                (flags ??= new GlyphFlags[len2])[i] = gf;
         }
         return new ShapedRun(face, request.Size, range, rtl, glyphs, clusters, advances, offsets, flags, owned: true);
     }

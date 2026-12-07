@@ -228,6 +228,15 @@ public sealed partial class RenderPipeline
     {
         var s = b.Kind == BoxKind.AnonymousText ? null : b.Style;
         bool hasParentPersp = TryGetParentPerspectiveStyle(b, out var parentStyle, out var parentBorder);
+        // 绝大多数元素无任何几何/滤镜/裁剪效果：直接清空并返回，不分配 BoxEffects 附加对象
+        if (!hasParentPersp && (s is null || !b.HasBox || b.Kind == BoxKind.Inline || s.Display == CssDisplay.Contents
+            || (!HasTransformStyle(s) && s.Filter.IsNone && s.BackdropFilter.IsNone
+                && s.ClipPath.Kind is not (CssClipPathKind.Shape or CssClipPathKind.Box)
+                && !UsedPreserve3D(b) && !(s.Perspective >= 0))))
+        {
+            b.ClearEffects();
+            return;
+        }
         if (ReferenceEquals(b.EffectsStyle, s) && b.EffectsBorder.Equals(b.Border) && b.EffectsScale == _scale
             && (!hasParentPersp && !b.HasParentPerspective
                 || (hasParentPersp && b.HasParentPerspective
@@ -1132,18 +1141,55 @@ public sealed partial class RenderPipeline
                && x.MaskComposite.Equals(y.MaskComposite) && x.MaskType == y.MaskType;
     }
 
-    /// <summary>绘制前：只改了合成属性的盒按新效果更新墨迹（内容墨迹不变），祖先的墨迹重新合并。</summary>
+    readonly HashSet<Element> _compositeParents = new();
+
+    /// <summary>绘制前：只改了合成属性的盒按新效果更新墨迹（内容墨迹不变），祖先的墨迹按父节点去重后合并（避免同父多动画 O(N²)）。</summary>
     void ApplyCompositeChanges()
     {
-        if (_compositeChanged.Count == 0) return;
-        foreach (var b in _compositeChanged)
+        int count = _compositeChanged.Count;
+        if (count == 0) return;
+        if (count == 1)
         {
+            var b = _compositeChanged[0];
+            _compositeChanged.Clear();
+            var e = b.Element;
+            if (!e.IsAttached || !ReferenceEquals(e.Root, _root) || !b.HasBox) return;
+            FinishInk(b, b.ContentInk);
+            if (e.Parent is { } p) RecomputeInkUpward(p);
+            return;
+        }
+        Element? singleParent = null;
+        bool multiParent = false;
+        for (int i = 0; i < count; i++)
+        {
+            var b = _compositeChanged[i];
             var e = b.Element;
             if (!e.IsAttached || !ReferenceEquals(e.Root, _root) || !b.HasBox) continue;
             FinishInk(b, b.ContentInk);
-            if (e.Parent is { } p) RecomputeInkUpward(p);
+            if (e.Parent is { } p)
+            {
+                if (!multiParent)
+                {
+                    if (singleParent is null) singleParent = p;
+                    else if (!ReferenceEquals(singleParent, p))
+                    {
+                        multiParent = true;
+                        _compositeParents.Clear();
+                        _compositeParents.Add(singleParent);
+                        _compositeParents.Add(p);
+                    }
+                }
+                else _compositeParents.Add(p);
+            }
         }
         _compositeChanged.Clear();
+        if (!multiParent)
+        {
+            if (singleParent is not null) RecomputeInkUpward(singleParent);
+            return;
+        }
+        foreach (var p in _compositeParents) RecomputeInkUpward(p);
+        _compositeParents.Clear();
     }
 
     // ------------------------------------------------------------ 命中测试
