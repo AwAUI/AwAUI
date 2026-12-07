@@ -105,7 +105,10 @@ public class PackagingTests
         XDocument nuspec = XDocument.Load(stream);
         XNamespace ns = nuspec.Root!.Name.Namespace;
 
-        Assert.Equal("AwAUI", (string?)nuspec.Root.Element(ns + "metadata")?.Element(ns + "id"));
+        XElement? metadata = nuspec.Root.Element(ns + "metadata");
+        Assert.Equal("AwAUI", (string?)metadata?.Element(ns + "id"));
+        string packageVersion = (string?)metadata?.Element(ns + "version") ?? "";
+        Assert.False(string.IsNullOrEmpty(packageVersion));
 
         var dependencies = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (XElement dependency in nuspec.Descendants(ns + "dependency"))
@@ -119,7 +122,7 @@ public class PackagingTests
         foreach (string id in s_metaDependencies)
         {
             Assert.True(dependencies.ContainsKey(id), "nuspec 缺少依赖 " + id + "；实际依赖: " + string.Join(", ", dependencies.Keys));
-            Assert.Contains("0.1.0", dependencies[id]);
+            Assert.Equal(packageVersion, dependencies[id]);
         }
 
         // 元包自身不带程序集（IncludeBuildOutput=false）。
