@@ -36,6 +36,13 @@ internal sealed partial class RasterContext
     FilterExecutor? _filters;
     FilterExecutor Filters => _filters ??= new FilterExecutor();
 
+    // 优化 P1：对象池减少临时分配
+    readonly ObjectPool<List<Vector2>> _vectorListPool = new(
+        () => new List<Vector2>(),
+        list => list.Clear(),
+        maxCapacity: 8  // 保持最多 8 个回收的列表
+    );
+
     // 行颜色缓存对应的目标尺寸与缩放：变化时整批作废（旧的行颜色是为另一套设备像素算的）
     int _rowCacheWidth = -1, _rowCacheHeight = -1;
     double _rowCacheScale = double.NaN;
