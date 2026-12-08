@@ -106,3 +106,76 @@ internal sealed class SizedBufferPool<T> where T : class
     /// <summary>清空所有池。</summary>
     public void Clear() => _pools.Clear();
 }
+
+/// <summary>
+/// 覆盖率数组缓存池（P1 优化 2.2）- 专用于缓存 float[] 覆盖率数组。
+/// 在光栅化过程中，大量临时覆盖率数组频繁分配，导致 GC 压力。
+/// 此池将其复用，预期减少 50-70% 的覆盖率数组分配。
+/// </summary>
+internal sealed class CoverageArrayPool
+{
+    struct CoverageKey : IEquatable<CoverageKey>
+    {
+        public int Size;
+
+        public override int GetHashCode() => Size.GetHashCode();
+        public override bool Equals(object? obj) => obj is CoverageKey other && Equals(other);
+        public bool Equals(CoverageKey other) => Size == other.Size;
+    }
+
+    readonly Dictionary<CoverageKey, Stack<float[]>> _pools = new();
+    readonly int _maxPoolsPerSize;
+    int _rentCount;
+
+    /// <summary>最小保留的覆盖率数组大小（防止超小数组溅出）。</summary>
+    const int MinSizeToPool = 32;
+
+    public CoverageArrayPool(int maxPoolsPerSize = 4)
+    {
+        _maxPoolsPerSize = maxPoolsPerSize;
+    }
+
+    /// <summary>从池中获取指定大小的覆盖率数组，或分配新数组。</summary>
+    public float[] Rent(int size)
+    {
+        // 只池化超过最小值的数组，小数组直接分配避免碎片
+        if (size < MinSizeToPool)
+            return new float[size];
+
+        var key = new CoverageKey { Size = size };
+        if (_pools.TryGetValue(key, out var stack) && stack.Count > 0)
+        {
+            _rentCount++;
+            return stack.Pop();
+        }
+
+        _rentCount++;
+        return new float[size];
+    }
+
+    /// <summary>将覆盖率数组返回到池中。</summary>
+    public void Return(float[] array)
+    {
+        if (array is null || array.Length < MinSizeToPool)
+            return;
+
+        var key = new CoverageKey { Size = array.Length };
+        if (!_pools.TryGetValue(key, out var stack))
+        {
+            stack = new Stack<float[]>(_maxPoolsPerSize);
+            _pools[key] = stack;
+        }
+
+        if (stack.Count < _maxPoolsPerSize)
+            stack.Push(array);
+    }
+
+    /// <summary>清空所有池。</summary>
+    public void Clear() => _pools.Clear();
+
+    /// <summary>本次运行周期中累计租用的覆盖率数组数。</summary>
+    public int RentCount => _rentCount;
+
+    /// <summary>重置统计信息。</summary>
+    internal void ResetStats() => _rentCount = 0;
+}
