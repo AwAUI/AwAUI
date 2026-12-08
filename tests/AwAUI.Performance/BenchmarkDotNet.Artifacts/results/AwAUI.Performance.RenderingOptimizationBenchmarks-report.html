@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang='en'>
+<head>
+<meta charset='utf-8' />
+<title>AwAUI.Performance.RenderingOptimizationBenchmarks-20261209-040915</title>
+
+<style type="text/css">
+	table { border-collapse: collapse; display: block; width: 100%; overflow: auto; }
+	td, th { padding: 6px 13px; border: 1px solid #ddd; text-align: right; }
+	tr { background-color: #fff; border-top: 1px solid #ccc; }
+	tr:nth-child(even) { background: #f8f8f8; }
+</style>
+</head>
+<body>
+<pre><code>
+BenchmarkDotNet v0.15.0, macOS 27.2.1 (26B131) [Darwin 27.2.0]
+Apple M5, 1 CPU, 10 logical and 10 physical cores
+.NET SDK 11.0.100
+  [Host]     : .NET 10.0.14 (10.0.1426.52326), Arm64 RyuJIT AdvSIMD
+  Job-OCTRZA : .NET 10.0.14 (10.0.1426.52326), Arm64 RyuJIT AdvSIMD
+</code></pre>
+<pre><code>IterationCount=5  WarmupCount=3  
+</code></pre>
+
+<table>
+<thead><tr><th>Method            </th><th>Mean</th><th>Error</th><th>StdDev</th><th>Gen0</th><th>Gen1</th><th>Allocated</th>
+</tr>
+</thead><tbody><tr><td>&#39;P2.1: 梯度 LUT ArrayPool&#39;</td><td>1,418.4 ns</td><td>167.26 ns</td><td>25.88 ns</td><td>-</td><td>-</td><td>-</td>
+</tr><tr><td>&#39;P2.2: 快路径判定统一&#39;</td><td>3,075.3 ns</td><td>552.92 ns</td><td>143.59 ns</td><td>-</td><td>-</td><td>-</td>
+</tr><tr><td>&#39;P2.3: SIMD 分支预测优化&#39;</td><td>525.2 ns</td><td>47.45 ns</td><td>12.32 ns</td><td>0.9613</td><td>0.0067</td><td>8048 B</td>
+</tr></tbody></table>
+</body>
+</html>
