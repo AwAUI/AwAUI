@@ -2,6 +2,18 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.1.3] - 2026-12-08
+
+### 修复
+
+- 桌面平台元包 `AwAUI.Desktop.Windows` / `AwAUI.Desktop.macOS` / `AwAUI.Desktop.Linux` 通过 NuGet `buildTransitive` 在应用程序集注入启动注册钩子，修复仅使用 `PackageReference` 时 `UsePlatformDetect()` 仍报“没有为目标平台引用窗口后端”的问题；注册调用是静态硬引用，保持裁剪与 NativeAOT 兼容。
+- `awaui-app` 桌面模板改用 `AwAUI.Desktop.*` 平台元包与 `AwAppBuilder`，不再要求手写平台工厂；各模板中的 AwAUI 包版本更新到 0.1.3。
+- NuGet 发布流程只打包实际发布项目，避免浏览器示例宿主强制要求 `wasm-tools` workload，并把 `AwAUI.Templates` 纳入发布产物。
+
+### 文档
+
+- 入门文档补充桌面平台元包的 `PackageReference` 配置、跨平台引用方式与按 `RuntimeIdentifier` 裁剪依赖图的示例。
+
 ## [0.1.2] - 2026-12-08
 
 ### 新增
@@ -58,6 +70,7 @@
 - 核心运行时包、桌面与无头后端、浏览器支持、标准控件、DataGrid、MVVM、Fluent 主题、Shadcn 组件、Lucide 图标与标记编译器。
 - NuGet Trusted Publishing 发布流程与包元数据。
 
+[0.1.3]: https://github.com/AwAUI/AwAUI/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/AwAUI/AwAUI/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/AwAUI/AwAUI/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/AwAUI/AwAUI/releases/tag/v0.1.0
