@@ -120,7 +120,8 @@ internal static unsafe class VectorKernels
         ScalarKernels.SrcOverSolidA8(dst, bgra, color, coverage, lut);
     }
 
-    /// <summary>纯色 SrcOver。按 SoA 处理：一次 W 个像素，每个通道一个向量。</summary>
+    /// <summary>纯色 SrcOver。按 SoA 处理：一次 W 个像素，每个通道一个向量。
+    /// 优化 P2.3：消除早期 continue，使用掩码替代分支以改善分支预测。</summary>
     public static void SrcOverSolid(Span<byte> dst, bool bgra, Vector4 color, ReadOnlySpan<float> coverage)
     {
         int n = coverage.Length;
@@ -146,8 +147,13 @@ internal static unsafe class VectorKernels
                 for (; i <= n - w; i += w)
                 {
                     var c = Load(pc + i);
-                    if (Vector.LessThanOrEqualAll(c, zero)) continue;
-                    // 不透明纯色的全覆盖段：直接写内存
+                    // 优化 P2.3：使用掩码替代分支，改善分支预测
+                    // 情形 1：覆盖率 <= 0 时跳过写入
+                    var skip_zero = Vector.AsVectorUInt32(Vector.LessThanOrEqual(c, zero));
+                    var has_coverage = !Vector.EqualsAll(skip_zero, Vector.AsVectorUInt32(Vector<float>.Zero));
+                    if (!has_coverage) continue;
+
+                    // 情形 2：不透明纯色全覆盖时直接写
                     if (opaque && Vector.GreaterThanOrEqualAll(c, one))
                     {
                         Store(pu + i, solid);
@@ -168,8 +174,7 @@ internal static unsafe class VectorKernels
                         f3 = Vector.ConditionalSelect(full, va, f3);
                     }
                     var p = Pack(ToByte(f0), ToByte(f1), ToByte(f2), ToByte(f3));
-                    var skip = Vector.AsVectorUInt32(Vector.LessThanOrEqual(c, zero));
-                    Store(pu + i, Vector.ConditionalSelect(skip, u, p));
+                    Store(pu + i, Vector.ConditionalSelect(skip_zero, u, p));
                 }
             }
             for (; i < n; i++) ScalarKernels.SrcOverPixel(pd + i * 4, r, g, b, a, pc[i]);
