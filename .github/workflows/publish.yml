@@ -77,6 +77,12 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Packing version $version"
 
+      # AwAUI.Android 面向 net10.0-android，必须有 android workload。
+      # 它故意不在 AwAUI.slnx 中：否则全解决方案还原会强制所有开发机与 CI 安装移动 workload。
+      - name: Install Android workload
+        shell: bash
+        run: dotnet workload install android
+
       # 只打包发布项目（src 库 + templates），不构建 samples/tests/tools。
       # dotnet pack 解决方案会还原浏览器示例宿主并强制要求 wasm-tools workload；
       # NuGet 包发布不需要这些示例，因此从 slnx 中筛出实际发布项目逐个打包。
@@ -101,6 +107,10 @@ jobs:
               projects.append(path)
           print('\n'.join(projects))
           PY
+
+          # AwAUI.Android 不在 slnx 中（见上），在此显式追加；
+          # AwAUI.iOS 只能在 macOS 上构建，由 pack-ios 作业处理。
+          echo "src/Mobile/AwAUI.Android/AwAUI.Android.csproj" >> artifacts/pack-projects.txt
 
           while IFS= read -r project; do
             echo "Packing $project"
@@ -128,9 +138,71 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # AwAUI.iOS 面向 net10.0-ios，只能在 macOS + Xcode 上构建（Linux/Windows 连还原都不行），
+  # 因此它同样不进 AwAUI.slnx，由本作业单独打包。
+  pack-ios:
+    name: Pack iOS
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "release" ]; then
+            version="$RELEASE_TAG"
+          else
+            version="$INPUT_VERSION"
+          fi
+          version="${version#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Packing version $version"
+
+      - name: Install iOS workload
+        shell: bash
+        run: dotnet workload install ios
+
+      - name: Pack
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/packages
+          dotnet pack src/Mobile/AwAUI.iOS/AwAUI.iOS.csproj \
+            -c Release \
+            -p:Version="$PACKAGE_VERSION" \
+            -p:ContinuousIntegrationBuild=true \
+            -p:RunAOTCompilation=false \
+            -p:RepositoryCommit="${{ github.sha }}" \
+            -p:PackageOutputPath="$GITHUB_WORKSPACE/artifacts/packages"
+          find artifacts/packages -maxdepth 1 -type f \( -name '*.nupkg' -o -name '*.snupkg' \) -print | sort
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nuget-packages-ios
+          path: |
+            artifacts/packages/*.nupkg
+            artifacts/packages/*.snupkg
+          if-no-files-found: error
+          retention-days: 14
+
   publish:
     name: Publish to nuget.org
-    needs: pack
+    needs: [pack, pack-ios]
     if: ${{ github.event_name == 'release' || inputs.dry_run == false }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -141,6 +213,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: nuget-packages
+          path: artifacts/packages
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: nuget-packages-ios
           path: artifacts/packages
 
       - uses: actions/setup-dotnet@v6

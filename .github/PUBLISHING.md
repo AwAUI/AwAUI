@@ -63,6 +63,14 @@ gh variable set NUGET_USER --repo AwAUI/AwAUI --body "<你的 nuget.org 用户�
 - 开发工具：`AwAUI.DevTools`
 - 项目模板：`AwAUI.Templates`
 
+移动平台后端单独打包：
+
+- `AwAUI.Android`（`net10.0-android`）：在 ubuntu 打包作业中安装 android workload 后随其余包一起构建；
+- `AwAUI.iOS`（`net10.0-ios`）：只能在 macOS + Xcode 上构建，由独立的 `pack-ios` 作业（macOS runner + ios workload）打包。
+
+两者**故意不加入 `AwAUI.slnx`**：否则全解决方案还原会强制所有开发机与 CI 安装移动 workload，
+且 `net10.0-ios` 在 Linux/Windows 上连还原都无法完成。发布工作流在枚举 slnx 之外显式追加这两个项目。
+
 暂不发布：
 
 - `AwAUI.Markup.Compiler`：源码以链接方式编入 `AwAUI.Markup` 分析器包；
