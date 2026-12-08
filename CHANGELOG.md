@@ -2,6 +2,13 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.1.4] - 2026-12-08
+
+### 修复
+
+- 移动平台后端 `AwAUI.Android` 与 `AwAUI.iOS` 首次发布到 NuGet：两者面向 `net10.0-android` / `net10.0-ios` 且需要平台 workload（iOS 还只能在 macOS 上构建），因此故意不加入 `AwAUI.slnx`，改由发布工作流单独打包（ubuntu + android workload 打 Android，macOS runner + ios workload 打 iOS）。此前 `awaui-android-app` / `awaui-ios-app` 模板引用的包在 NuGet 上不存在，模板项目无法还原。
+- 各模板中的 AwAUI 包版本更新到 0.1.4。
+
 ## [0.1.3] - 2026-12-08
 
 ### 修复
@@ -70,6 +77,7 @@
 - 核心运行时包、桌面与无头后端、浏览器支持、标准控件、DataGrid、MVVM、Fluent 主题、Shadcn 组件、Lucide 图标与标记编译器。
 - NuGet Trusted Publishing 发布流程与包元数据。
 
+[0.1.4]: https://github.com/AwAUI/AwAUI/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/AwAUI/AwAUI/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/AwAUI/AwAUI/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/AwAUI/AwAUI/compare/v0.1.0...v0.1.1
