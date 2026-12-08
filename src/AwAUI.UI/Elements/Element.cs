@@ -724,6 +724,12 @@ public class Element
         _root?.Pipeline is RenderPipeline pipeline && Render is not null ? pipeline.GetTransformedBounds(this) : BoundingRect;
 
     /// <summary>
+    /// 捕获本元素在当前已呈现帧中区域的位图快照（供像素级特效如黑洞吸入、翻页、贴纸剥离、粒子消散使用）。
+    /// 调用方负责释放返回的 <see cref="Graphics.Bitmap"/>；元素未挂接或不可见时返回 null。
+    /// </summary>
+    public Graphics.Bitmap? CaptureSnapshot(float? scale = null) => _root?.CaptureElementSnapshot(this, scale);
+
+    /// <summary>
     /// 裁剪本元素的矩形（窗口坐标）：视口与沿包含块链各个裁剪溢出（<c>overflow</c> 不为 visible）的祖先的内边距盒之交，
     /// 内边距盒先经 CSS 变换映射到窗口，再取轴对齐的交集。fixed 定位的元素只受视口裁剪；absolute 跳过非定位的祖先。
     /// 根没有帧管线时返回空矩形；完全被裁掉时返回空矩形（宽高为 0）。

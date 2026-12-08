@@ -229,7 +229,21 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     /// 捕获当前窗口已呈现帧的位图快照（例如用于跨主题裁剪转场）。调用方负责释放返回的 <see cref="Bitmap"/>；
     /// 视口为空或尚未渲染时返回 null。
     /// </summary>
-    public Bitmap? CaptureSnapshot(float? scale = null)
+    public Bitmap? CaptureSnapshot(float? scale = null) => CaptureRegion(null, scale);
+
+    /// <summary>
+    /// 捕获指定元素在当前帧中区域的位图快照（例如用于黑洞吸入、翻页、贴纸剥离、像素粒子消散等视觉特效）。
+    /// 调用方负责释放返回的 <see cref="Bitmap"/>；元素未布局或不可见时返回 null。
+    /// </summary>
+    public Bitmap? CaptureElementSnapshot(Element element, float? scale = null)
+    {
+        if (_disposed || element is null) return null;
+        var rect = element.GetBoundingClientRect();
+        if (!rect.IsFinite || rect.IsEmpty) return null;
+        return CaptureRegion(rect, scale);
+    }
+
+    Bitmap? CaptureRegion(Rect? crop, float? scale)
     {
         if (_disposed) return null;
         var list = Pipeline.Frame;
@@ -240,14 +254,27 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         double s = scale ?? Pipeline.Scale;
         if (!(s > 0)) s = 1;
         if (s > 8) s = 8;
-        var full = PixelSize.FromSize(viewport, s);
-        if (full.IsEmpty) return null;
-        using var target = _backend.CreateOffscreenTarget(full, s);
-        target.Render(list, new RenderOptions(ClearColor));
-        var fullRect = new PixelRect(0, 0, full.Width, full.Height);
-        var rgba = new byte[checked(full.Width * full.Height * 4)];
+
+        Rect region = new Rect(0, 0, viewport.Width, viewport.Height);
+        DisplayList renderList = list;
+        if (crop is { } c && c.IsFinite)
+        {
+            region = c.Intersect(region);
+            if (region.IsEmpty) return null;
+            using var dc = new DrawingContext(64);
+            dc.Translate(-region.X, -region.Y);
+            dc.DrawDisplayList(list);
+            renderList = dc.Finish();
+        }
+
+        var size = PixelSize.FromSize(new Size(region.Width, region.Height), s);
+        if (size.IsEmpty) return null;
+        using var target = _backend.CreateOffscreenTarget(size, s);
+        target.Render(renderList, new RenderOptions(ClearColor));
+        var fullRect = new PixelRect(0, 0, size.Width, size.Height);
+        var rgba = new byte[checked(size.Width * size.Height * 4)];
         target.ReadPixels(fullRect, rgba, PixelFormat.Rgba8888);
-        return Bitmap.FromRgbaUnpremultiplied(rgba, full);
+        return Bitmap.FromRgbaUnpremultiplied(rgba, size);
     }
 
     // ------------------------------------------------------------ DevTools

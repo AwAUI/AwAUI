@@ -32,10 +32,9 @@ public sealed class CssAnimator
     readonly List<KeyValuePair<CssPropertyId, object>> _values = new();
     readonly Dictionary<CssPropertyId, object> _current = new();
     readonly Dictionary<string, CustomPropertyValue> _currentCustom = new(StringComparer.Ordinal);
-    readonly Dictionary<CssList<string>, TransitionPlan> _plans = new();
+    readonly TransitionPlanLru _planLru = new();  // 优化 P0：LRU 而非一次清空
     readonly List<CssPropertyId> _candidates = new();
     readonly HashSet<CssPropertyId> _candidateSet = new();
-    const int MaxCachedPlans = 256;
 
     public CssAnimator(StyleEngine engine) => _engine = engine ?? throw new ArgumentNullException(nameof(engine));
 
@@ -263,6 +262,7 @@ public sealed class CssAnimator
                 anim.Keyframes = keyframes;
                 anim.CacheBase = null;
                 anim.FrameStyles = null;
+                anim.FrameStylesCacheValid = false;  // 优化：标记缓存失效
             }
             float duration = Repeat(style.AnimationDuration, i, 0);
             anim.Duration = duration < 0 ? 0 : duration / 1000.0;
@@ -591,16 +591,47 @@ public sealed class CssAnimator
 
     void EnsureFrameStyles(CssAnimationState st, RunningAnimation a, CssKeyframes kf, ComputedStyle baseStyle)
     {
-        if (ReferenceEquals(a.CacheBase, baseStyle) && a.FrameStyles is not null) return;
+        // 优化：P0 - 使用值哈希而非引用相等，避免同值不同对象时缓存失效
+        int baseHash = ComputeAnimationBaseHash(baseStyle);
+
+        // 策略：
+        // 1. 如果关键帧定义未变、哈希相同且已计算 → 复用缓存
+        // 2. 否则重新计算
+        if (a.FrameStylesCacheValid && a.CacheBaseHash == baseHash && a.FrameStyles is not null)
+            return;
+
         var groups = kf.Groups;
-        var styles = new ComputedStyle?[groups.Count];
+        var styles = a.FrameStyles ?? new ComputedStyle?[groups.Count];
+
         for (int i = 0; i < groups.Count; i++)
         {
-            if (groups[i].Frozen.Length == 0 || st.Element is null) continue;
+            if (groups[i].Frozen.Length == 0 || st.Element is null)
+            {
+                styles[i] = null;
+                continue;
+            }
             styles[i] = _engine.ComputeDeclarations(st.Element, baseStyle, st.Parent, groups[i].Frozen);
         }
+
         a.FrameStyles = styles;
         a.CacheBase = baseStyle;
+        a.CacheBaseHash = baseHash;
+        a.FrameStylesCacheValid = true;
+    }
+
+    /// <summary>计算影响相对单位的样式属性的哈希值（用于关键帧样式缓存）。</summary>
+    static int ComputeAnimationBaseHash(ComputedStyle style)
+    {
+        // 只哈希影响 em/rem/% 等相对单位的属性，以及影响派生值的属性
+        unchecked
+        {
+            int hash = 17;
+            hash = hash * 31 + style.FontSize.GetHashCode();
+            hash = hash * 31 + style.LineHeight.GetHashCode();
+            hash = hash * 31 + style.Direction.GetHashCode();
+            hash = hash * 31 + style.Color.GetHashCode();
+            return hash;
+        }
     }
 
     readonly List<Frame> _frames = new();
@@ -697,51 +728,16 @@ public sealed class CssAnimator
 
     // ================================================================ 过渡
 
-    /// <summary><c>transition-property</c> 列表展开后的匹配表：长属性 → 列表下标（后出现的优先）。</summary>
-    sealed class TransitionPlan
-    {
-        public readonly int[] Index = new int[CssProperties.LonghandCount];
-        public readonly Dictionary<string, int> Custom = new(StringComparer.Ordinal);
-        public readonly List<CssPropertyId> Listed = new();
-        public bool All;
-
-        public TransitionPlan(CssList<string> names)
-        {
-            for (int i = 0; i < Index.Length; i++) Index[i] = -1;
-            for (int i = 0; i < names.Count; i++)
-            {
-                var n = names[i];
-                if (n.StartsWith("--", StringComparison.Ordinal))
-                {
-                    Custom[n] = i;
-                    continue;
-                }
-                if (string.Equals(n, "all", StringComparison.OrdinalIgnoreCase))
-                {
-                    All = true;
-                    for (int id = 0; id < Index.Length; id++)
-                        if (CssProperties.Get((CssPropertyId)id).Animatable != CssAnimatable.No) Index[id] = i;
-                    continue;
-                }
-                if (!CssProperties.TryGet(n, out var prop)) continue;
-                if (prop.IsShorthand)
-                {
-                    foreach (var l in prop.LonghandIds)
-                        if (CssProperties.Get(l).Animatable != CssAnimatable.No) Index[(int)l] = i;
-                }
-                else if (prop.Animatable != CssAnimatable.No) Index[(int)prop.Id] = i;
-            }
-            for (int id = 0; id < Index.Length; id++)
-                if (Index[id] >= 0) Listed.Add((CssPropertyId)id);
-        }
-    }
+    /// <summary>过渡计划已移到单独的文件 TransitionPlan.cs（优化 P0：提取为独立类）。</summary>
 
     TransitionPlan PlanFor(CssList<string> names)
     {
-        if (_plans.TryGetValue(names, out var plan)) return plan;
-        if (_plans.Count >= MaxCachedPlans) _plans.Clear();
-        plan = new TransitionPlan(names);
-        _plans[names] = plan;
+        // 优化 P0：使用 LRU 缓存而不是一次性清空
+        if (_planLru.TryGet(names, out var cached))
+            return cached!;
+
+        var plan = new TransitionPlan(names);
+        _planLru.Add(names, plan);
         return plan;
     }
 

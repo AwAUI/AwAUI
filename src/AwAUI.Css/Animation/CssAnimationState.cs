@@ -166,6 +166,13 @@ internal sealed class RunningAnimation
     // 关键帧在元素上的计算值（按基础样式缓存）
     public ComputedStyle? CacheBase;
     public ComputedStyle?[]? FrameStyles;
+
+    // 优化：值哈希缓存而非引用相等（P0 优化）
+    /// <summary>缓存的基础样式哈希（仅包含影响相对单位的属性）。</summary>
+    internal int CacheBaseHash;
+
+    /// <summary>缓存是否有效（@keyframes 定义改动时标记为失效）。</summary>
+    internal bool FrameStylesCacheValid;
 }
 
 /// <summary>一个进行中的过渡（CSS Transitions 1 §3）。</summary>
