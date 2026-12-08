@@ -9,7 +9,7 @@ namespace AwAUI.Desktop;
 /// 桌面平台与渲染后端工厂。
 /// <para>
 /// 优先使用运行时通过 <see cref="Register"/> 注册的后端（由 <c>AwAUI.Desktop.Windows / macOS / Linux</c>
-/// 的模块初始化器注册）；仓库内通过 <c>AwAUIDesktopTargetOS</c> 构建时回退到编译期静态选择的后端。
+/// 注入应用程序集的启动钩子注册）；仓库内通过 <c>AwAUIDesktopTargetOS</c> 构建时回退到编译期静态选择的后端。
 /// </para>
 /// </summary>
 public static class DesktopPlatform
@@ -79,7 +79,7 @@ public static class DesktopPlatform
         return new AwAUI.X11.X11Platform();
 #else
         throw new PlatformNotSupportedException(
-            "AwAUI.Desktop 没有为目标平台引用窗口后端。请引用 AwAUI.Desktop.Windows / AwAUI.Desktop.macOS / AwAUI.Desktop.Linux，"
+            "AwAUI.Desktop 没有为目标平台引用窗口后端。请通过 NuGet PackageReference 引用 AwAUI.Desktop.Windows / AwAUI.Desktop.macOS / AwAUI.Desktop.Linux，"
             + "或在项目中显式调用 UsePlatform(...) 传入自定义 PlatformBackend。");
 #endif
     }

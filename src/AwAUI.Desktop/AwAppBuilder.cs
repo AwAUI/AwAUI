@@ -13,8 +13,8 @@ namespace AwAUI.Desktop;
 /// <summary>
 /// 桌面应用的托管组合根（design/01 规则 5）：应用只描述界面与配置，平台后端、渲染后端与文本引擎在这里装配。
 /// <para>
-/// 应用不引用任何平台程序集：<see cref="UsePlatformDetect"/> 使用构建期为当前目标平台选定的后端
-/// （Windows → AwAUI.Win32，macOS → AwAUI.MacOS，Linux → AwAUI.X11），其他平台的代码不会进入依赖图。
+/// NuGet 应用通过 <c>AwAUI.Desktop.Windows / macOS / Linux</c> 元包注入的启动钩子注册当前平台后端；
+/// 仓库内示例则使用构建期为当前目标平台静态链接的后端（Windows → AwAUI.Win32，macOS → AwAUI.MacOS，Linux → AwAUI.X11）。
 /// </para>
 /// <example>
 /// <code>

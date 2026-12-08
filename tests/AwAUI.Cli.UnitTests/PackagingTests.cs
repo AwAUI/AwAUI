@@ -130,6 +130,45 @@ public class PackagingTests
     }
 
     [Fact]
+    public void Desktop_platform_packages_contain_startup_bootstrap_assets()
+    {
+        foreach ((string projectName, string registerType) in new[]
+        {
+            ("AwAUI.Desktop.Windows", "WindowsDesktopBackend"),
+            ("AwAUI.Desktop.macOS", "MacOSDesktopBackend"),
+            ("AwAUI.Desktop.Linux", "LinuxDesktopBackend"),
+        })
+        {
+            string projectDirectory = Path.Combine(TestRepository.Root, "src", projectName);
+            string csproj = File.ReadAllText(Path.Combine(projectDirectory, projectName + ".csproj"));
+            Assert.Contains("<Compile Remove=\"buildTransitive", csproj);
+            Assert.Contains("Pack=\"true\" PackagePath=\"buildTransitive\\\"", csproj);
+
+            string targetsName = projectName + ".targets";
+            string bootstrapName = projectName + ".Bootstrap.cs";
+            string targets = File.ReadAllText(Path.Combine(projectDirectory, "buildTransitive", targetsName));
+            string bootstrap = File.ReadAllText(Path.Combine(projectDirectory, "buildTransitive", bootstrapName));
+            Assert.Contains("<Compile Include=\"$(MSBuildThisFileDirectory)" + bootstrapName + "\"", targets);
+            Assert.Contains("ModuleInitializer", bootstrap);
+            Assert.Contains(registerType + ".Register()", bootstrap);
+        }
+
+        // 三个项目的打包结构相同；实际执行一次 dotnet pack，验证 None/Pack 元数据确实把文件放进 buildTransitive。
+        using var temp = new TempDirectory();
+        string outputDirectory = Path.Combine(temp.Path, "packages");
+        string macProject = Path.Combine(TestRepository.Root, "src", "AwAUI.Desktop.macOS", "AwAUI.Desktop.macOS.csproj");
+        DotnetResult result = DotnetProcess.Run(TestRepository.Root, PackDesktopPlatformArguments(macProject, temp.Path, outputDirectory));
+        _output.WriteLine("dotnet pack AwAUI.Desktop.macOS: exit {0}", result.ExitCode);
+        Assert.True(result.ExitCode == 0, result.Describe());
+
+        string package = FindPackage(outputDirectory);
+        using ZipArchive archive = ZipFile.OpenRead(package);
+        var entries = new HashSet<string>(archive.Entries.Select(e => e.FullName), StringComparer.Ordinal);
+        Assert.Contains("buildTransitive/AwAUI.Desktop.macOS.targets", entries);
+        Assert.Contains("buildTransitive/AwAUI.Desktop.macOS.Bootstrap.cs", entries);
+    }
+
+    [Fact]
     public void Cli_test_project_targets_modern_frameworks()
     {
         // AwAUI.Cli 只以现代 .NET 构建；测试项目必须保持 net10.0/net11.0，避免重新引入不受支持的 TFM。
@@ -142,6 +181,20 @@ public class PackagingTests
         Assert.DoesNotContain("netstandard2.0", result.Output);
         Assert.Contains("net10.0", result.Output);
         Assert.Contains("net11.0", result.Output);
+    }
+
+    /// <summary>桌面平台元包的打包参数；不放入程序集，只验证 buildTransitive 资产，因此干净克隆中也不需要先有编译产物。</summary>
+    static string[] PackDesktopPlatformArguments(string project, string tempDirectory, string outputDirectory)
+    {
+        string intermediate = Path.Combine(tempDirectory, "obj") + Path.DirectorySeparatorChar;
+        return new[]
+        {
+            "pack", project, "--nologo", "-c", "Release", "-o", outputDirectory,
+            "-p:NoBuild=true", "-p:IncludeBuildOutput=false", "-p:IncludeSymbols=false", "-p:NoWarn=NU5128",
+            "-p:IntermediateOutputPath=" + intermediate,
+            "-p:NuspecOutputPath=" + intermediate,
+            "-p:OutputPath=" + Path.Combine(tempDirectory, "bin") + Path.DirectorySeparatorChar,
+        };
     }
 
     /// <summary>不构建、中间文件写进临时目录的 <c>dotnet pack</c> 参数（见类注释）。</summary>

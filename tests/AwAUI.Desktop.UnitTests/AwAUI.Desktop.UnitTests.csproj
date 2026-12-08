@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$(RepoRoot)build/Tests.props" />
+
+  <!-- ProjectReference 不会自动导入 NuGet buildTransitive；按宿主系统显式导入同一文件，验证注入后的启动注册行为。 -->
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+    <ProjectReference Include="../../src/AwAUI.Desktop.Windows/AwAUI.Desktop.Windows.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('OSX'))">
+    <ProjectReference Include="../../src/AwAUI.Desktop.macOS/AwAUI.Desktop.macOS.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
+    <ProjectReference Include="../../src/AwAUI.Desktop.Linux/AwAUI.Desktop.Linux.csproj" />
+  </ItemGroup>
+  <Import Project="../../src/AwAUI.Desktop.Windows/buildTransitive/AwAUI.Desktop.Windows.targets" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
+  <Import Project="../../src/AwAUI.Desktop.macOS/buildTransitive/AwAUI.Desktop.macOS.targets" Condition="$([MSBuild]::IsOSPlatform('OSX'))" />
+  <Import Project="../../src/AwAUI.Desktop.Linux/buildTransitive/AwAUI.Desktop.Linux.targets" Condition="$([MSBuild]::IsOSPlatform('Linux'))" />
+</Project>

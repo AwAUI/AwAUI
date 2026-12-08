@@ -1,0 +1,7 @@
+<Project>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)AwAUI.Desktop.Windows.Bootstrap.cs"
+             Link="AwAUI.Desktop.Windows.Bootstrap.cs"
+             Visible="false" />
+  </ItemGroup>
+</Project>

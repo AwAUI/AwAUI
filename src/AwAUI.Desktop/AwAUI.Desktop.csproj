@@ -3,7 +3,7 @@
     桌面应用组合根（design/01 规则 5 的目标形态、design/15 / design/26 §2.2 的 AwAUI.Desktop 包）。
 
     应用只引用本程序集，不直接引用任何平台后端；
-    - 打包发布时 AwAUI.Desktop 保持平台中立，由 AwAUI.Desktop.Windows / macOS / Linux 薄包通过 ModuleInitializer 注册后端；
+    - 打包发布时 AwAUI.Desktop 保持平台中立，由 AwAUI.Desktop.Windows / macOS / Linux 薄包经 buildTransitive 在应用程序集注入启动注册钩子；
     - 仓库内示例与冒烟测试通过 ProjectReference 传入 AwAUIDesktopTargetOS，在构建期静态链接宿主平台后端。
   -->
   <Import Project="$(RepoRoot)build/TargetFrameworks.props" />

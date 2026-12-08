@@ -121,6 +121,7 @@
     <Project Path="tests/AwAUI.Controls.DataGrid.UnitTests/AwAUI.Controls.DataGrid.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Mvvm.UnitTests/AwAUI.Mvvm.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Css.UnitTests/AwAUI.Css.UnitTests.csproj" />
+    <Project Path="tests/AwAUI.Desktop.UnitTests/AwAUI.Desktop.UnitTests.csproj" />
     <Project Path="tests/AwAUI.DevTools.Tests/AwAUI.DevTools.Tests.csproj" />
     <Project Path="tests/AwAUI.Diagnostics.UnitTests/AwAUI.Diagnostics.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Graphics.UnitTests/AwAUI.Graphics.UnitTests.csproj" />
