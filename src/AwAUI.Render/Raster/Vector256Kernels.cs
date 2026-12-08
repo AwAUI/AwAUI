@@ -242,6 +242,7 @@ internal static unsafe class Vector256Kernels
             Vector128Kernels.SrcOverSolidA8(dst.Slice(i * 4), bgra, color, coverage.Slice(i), lut);
     }
 
+    /// <summary>逐像素颜色的 SrcOver（Vector256）。优化 P2.3：分支预测改善。</summary>
     public static void SrcOver(Span<byte> dst, bool bgra, ReadOnlySpan<Vector4> src, ReadOnlySpan<float> coverage)
     {
         int n = coverage.Length;
@@ -259,7 +260,11 @@ internal static unsafe class Vector256Kernels
                 for (; i <= n - 8; i += 8)
                 {
                     var c = Vector256.Load(pc + i);
-                    if (Vector256.LessThanOrEqualAll(c, zero)) continue;
+                    // 优化 P2.3：使用掩码替代分支
+                    var skip_zero = Vector256.LessThanOrEqual(c, zero).AsUInt32();
+                    var has_coverage = !Vector256.EqualsAll(skip_zero, Vector256<uint>.Zero);
+                    if (!has_coverage) continue;
+
                     var s = ps + i;
                     var sx = Vector256.Create(s[0].X, s[1].X, s[2].X, s[3].X, s[4].X, s[5].X, s[6].X, s[7].X);
                     var sg = Vector256.Create(s[0].Y, s[1].Y, s[2].Y, s[3].Y, s[4].Y, s[5].Y, s[6].Y, s[7].Y);
@@ -280,8 +285,7 @@ internal static unsafe class Vector256Kernels
                     var f2 = Vector256.ConditionalSelect(full, sb, sb * c + Channel(u, 16) * k * inv);
                     var f3 = Vector256.ConditionalSelect(full, sa, sa * c + Channel(u, 24) * k * inv);
                     var p = Pack(ToByte(f0), ToByte(f1), ToByte(f2), ToByte(f3));
-                    var skip = Vector256.LessThanOrEqual(c, zero).AsUInt32();
-                    Vector256.ConditionalSelect(skip, u, p).Store(pu + i);
+                    Vector256.ConditionalSelect(skip_zero, u, p).Store(pu + i);
                 }
             }
         }

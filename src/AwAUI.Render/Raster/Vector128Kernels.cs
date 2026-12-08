@@ -263,7 +263,8 @@ internal static unsafe class Vector128Kernels
     }
 
     /// <summary>
-    /// 逐像素颜色的 SrcOver，一次 4 个像素。全覆盖且源不透明的组直接按 AoS（每像素一个向量）转换源颜色；
+    /// 逐像素颜色的 SrcOver（Vector128）。优化 P2.3：分支预测改善。
+    /// 全覆盖且源不透明的组直接按 AoS（每像素一个向量）转换源颜色；
     /// 其余组把颜色转置为每通道一个向量（SoA）后混合。
     /// </summary>
     public static void SrcOver(Span<byte> dst, bool bgra, ReadOnlySpan<Vector4> src, ReadOnlySpan<float> coverage)
@@ -281,7 +282,11 @@ internal static unsafe class Vector128Kernels
             for (; i <= n - 4; i += 4)
             {
                 var c = Vector128.Load(pc + i);
-                if (Vector128.LessThanOrEqualAll(c, zero)) continue;
+                // 优化 P2.3：使用掩码替代分支
+                var skip_zero = Vector128.LessThanOrEqual(c, zero).AsUInt32();
+                var has_coverage = !Vector128.EqualsAll(skip_zero, Vector128<uint>.Zero);
+                if (!has_coverage) continue;
+
                 var s = ps + i;
                 if (Vector128.GreaterThanOrEqualAll(c, one) && s[0].W >= 1f && s[1].W >= 1f && s[2].W >= 1f && s[3].W >= 1f)
                 {
@@ -314,8 +319,7 @@ internal static unsafe class Vector128Kernels
                 var f2 = Vector128.ConditionalSelect(full, sb, sb * c + Channel(u, 16) * k * inv);
                 var f3 = Vector128.ConditionalSelect(full, sa, sa * c + Channel(u, 24) * k * inv);
                 var p = Pack(ToByte(f0), ToByte(f1), ToByte(f2), ToByte(f3));
-                var skip = Vector128.LessThanOrEqual(c, zero).AsUInt32();
-                Vector128.ConditionalSelect(skip, u, p).Store(pu + i);
+                Vector128.ConditionalSelect(skip_zero, u, p).Store(pu + i);
             }
             for (; i < n; i++)
             {
