@@ -222,6 +222,57 @@ public sealed partial class BarChart : ChartBase
         }
     }
 
+    protected override bool SupportsSplitOverlay => true;
+
+    protected override int ComputeDataSignature()
+    {
+        var hc = new HashCode();
+        hc.Add(base.ComputeDataSignature());
+        hc.Add(Mode);
+        hc.Add(ShowGridLines);
+        hc.Add(ShowAxes);
+        hc.Add(YTickCount);
+        hc.Add(CategoryGapRatio);
+        hc.Add(BarGapRatio);
+        hc.Add(CornerRadius);
+        hc.Add(Categories.Count);
+        hc.Add(Series.Count);
+        for (int i = 0; i < Series.Count; i++)
+        {
+            var s = Series[i];
+            if (s is null) continue;
+            hc.Add(s.IsVisible);
+            hc.Add(s.Color);
+            hc.Add(s.Points.Count);
+            if (s.Points.Count > 0)
+            {
+                hc.Add(s.Points[0]);
+                hc.Add(s.Points[s.Points.Count - 1]);
+            }
+        }
+        return hc.ToHashCode();
+    }
+
+    protected override void RenderOverlay(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered)
+    {
+        base.RenderOverlay(dc, plotArea, hovered);
+        if (hovered is null) return;
+        var yRange = ComputeYRange();
+        var bars = ComputeBars(plotArea, yRange);
+        for (int i = 0; i < bars.Count; i++)
+        {
+            var bar = bars[i];
+            if (bar.SeriesIndex == hovered.SeriesIndex && bar.CategoryIndex == hovered.PointIndex)
+            {
+                if (CornerRadius > 0)
+                    dc.StrokeRoundRect(new RoundRect(bar.Rect, CornerRadius), Color.White.WithAlpha(0.85f), new Stroke(2f));
+                else
+                    dc.StrokeRect(bar.Rect, Color.White.WithAlpha(0.85f), new Stroke(2f));
+                break;
+            }
+        }
+    }
+
     public override ChartHitTestResult? HitTest(Point point, Rect bounds)
     {
         var plotArea = ComputePlotArea(bounds);

@@ -9,6 +9,7 @@
 | [HelloWorld](HelloWorld) | 最小桌面程序：单文件 `.awaui`、`AwAppBuilder`、Fluent 主题、NativeAOT 发布 | Desktop | `dotnet run --project samples/HelloWorld` |
 | [TodoApp](TodoApp) | 入门进阶：`State<T>` / `Computed<T>`、`@bind`、`@key`、`.awaui.cs`、纯 C# 组件互操作、F12 DevTools | Desktop | `dotnet run --project samples/TodoApp` |
 | [DrawingCanvas](DrawingCanvas) | 底层 2D 矢量绘制：直接使用 `DrawingContext` / `DisplayList` 与 Software/GPU 后端 | Desktop | `dotnet run --project samples/DrawingCanvas -- --gpu` |
+| [WebViewDemo](WebViewDemo) | 跨平台混合 WebView：自定义 `app://` 协议、`window.awaui` 双向桥、脚本求值与浮层快照冻结（适配 ECharts / Monaco 等 Web 库） | Desktop | `dotnet run --project samples/WebViewDemo` |
 | [ControlCatalog](ControlCatalog) | **Stack A（Fluent）**：`AwAUI.Controls` 全家桶、`DataGrid`、`FluentTheme`、`AwAUI.Mvvm`（零 Tailwind/Shadcn） | Desktop + Browser | `dotnet run --project samples/ControlCatalog/ControlCatalog.Desktop` |
 | [ShadcnGallery](ShadcnGallery) | **Stack B（Shadcn）**：`AwAUI.Shadcn` 声明式 `.awaui` 同源示例、AI Elements、Tailwind v4 运行时 Playground（零 Fluent） | Desktop + Browser | `dotnet run --project samples/ShadcnGallery/ShadcnGallery.Desktop` |
 | [WorkspaceApp](WorkspaceApp) | 产品级参考应用：自定义无边框标题栏、多窗口、平台服务、三层 CSS、完整 CRUD + 校验 + Toast | Desktop + Browser | `dotnet run --project samples/WorkspaceApp/WorkspaceApp.Desktop` |

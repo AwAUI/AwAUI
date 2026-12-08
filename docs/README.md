@@ -14,7 +14,8 @@ Welcome to the **AwAUI** developer documentation. AwAUI is a pure C# cross-platf
 | [Getting Started](getting-started.md) | Installing `AwAUI.Templates`, platform packages (`AwAUI.Desktop.*`, `AwAUI.Browser`, `AwAUI.Android`, `AwAUI.iOS`), using the `awaui` CLI (`new`, `init`, `add`, `diff`, `build`), and NativeAOT publishing. |
 | [`.awaui` Component Syntax](awaui-syntax.md) | Authoring single-file components with `@using`, `@code`, `@if` / `@foreach`, `@bind` / `@bind-*`, `@on*`, `@ref`, `@key`, `<style>` / `<style scoped>` / `<style global>`, and pure C# component interop. |
 | [CSS, Layout & Tailwind v4](css-and-tailwind.md) | CSS engine scope, Flexbox / Grid / Block / Inline / Table layout, `AwAUI.Themes.Fluent` (`FluentTheme`), and `AwAUI.Shadcn` + `AwAUI.Tailwind` v4. |
-| [MVVM & Reactive State](mvvm-and-state.md) | Choosing between `State<T>` / `Computed<T>` and `AwAUI.Mvvm` (`ObservableObject`, `RelayCommand`, `AsyncRelayCommand`, `ObservableStateAdapter`, `CollectionView`, `ViewLocator`, `ViewHost`, `IServiceProvider` DI). |
+| [MVVM & Reactive State](mvvm-and-state.md) | Choosing between `State<T>` / `Computed<T>` / `Reactive.Effect` / `AsyncResource<T>` / `QueryClient` and `AwAUI.Mvvm` (`ObservableObject`, `RelayCommand`, `AsyncRelayCommand`, `ObservableStateAdapter`, `CollectionView`, `ViewLocator`, `ViewHost`, `IServiceProvider` DI). |
+| [WebView Interop & Custom Painting](webview-and-custom-painting.md) | Integrating complex web libraries (ECharts, Monaco Editor) via `AwAUI.WebView` (`app://` offline assets, `window.awaui` bridge, airspace overlay freeze) and building high-performance pure C# controls with `PaintSurface` / `DrawingSurface`. |
 | [Migrating from Avalonia](migrating-from-avalonia.md) | Side-by-side migration guide for Avalonia developers: XAML to `.awaui`, Avalonia Styles to CSS, control mappings (`DataGrid`, `TreeDataGrid`, `ColorPicker`, `ItemsRepeater`), and `AppBuilder` to `AwAppBuilder` / `UIHost`. |
 | [DevTools, IDE & Hot Reload](devtools-and-hotreload.md) | Built-in F12 DevTools (`DevToolsPanel`, `DevToolsDockHost`, `RemoteDevToolsSession`, `Components` domain), the VS Code extension + `awaui-lsp`, and Hot Reload workflows. |
 
@@ -42,6 +43,7 @@ The repository includes a progression of runnable samples under `samples/` (see 
 - **`samples/HelloWorld`** — Minimal desktop app with `.awaui`, `AwAppBuilder`, `FluentTheme`, and NativeAOT single-file publishing.
 - **`samples/TodoApp`** — `State<T>`, `Computed<T>`, `@bind`, `@key`, `.awaui.cs` code-behind, C# component interop, and F12 DevTools.
 - **`samples/DrawingCanvas`** — Direct 2D vector drawing with `DrawingContext` / `DisplayList` on software and GPU backends.
+- **`samples/WebViewDemo`** — Cross-platform hybrid WebView hosting custom `app://` assets, `window.awaui` JS ↔ C# messaging, script evaluation, and `AutoFreezeOnOverlay` airspace handling.
 - **`samples/ControlCatalog`** — Stack A (Fluent): `AwAUI.Controls`, `DataGrid`, `FluentTheme`, and `AwAUI.Mvvm` across Desktop and Browser.
 - **`samples/ShadcnGallery`** — Stack B (Shadcn): `AwAUI.Shadcn` declarative `.awaui` components and Tailwind v4 runtime playground across Desktop and Browser.
 - **`samples/WorkspaceApp`** — Full reference application with custom frameless titlebar, multi-window support, and layered CSS across Desktop and Browser.

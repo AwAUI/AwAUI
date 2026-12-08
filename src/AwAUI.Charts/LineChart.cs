@@ -14,6 +14,16 @@ namespace AwAUI.Charts;
 /// </summary>
 public sealed partial class LineChart : ChartBase
 {
+    static readonly Stroke s_gridStroke = new(1f);
+    static readonly Stroke s_ringStroke = new(1.5f);
+
+    readonly List<ChartPoint> _decimateScratch = new();
+    readonly List<Point> _pointsScratch = new();
+    readonly PathBuilder _pathBuilder = new();
+    (double XMin, double XMax, ChartScale.AxisRange YRange) _cachedRanges;
+    int _cachedRangesSignature;
+    bool _hasCachedRanges;
+
     public IReadOnlyList<ChartSeries> Series { get; set; } = Array.Empty<ChartSeries>();
     public IReadOnlyList<string>? XLabels { get; set; }
     public bool Smooth { get; set; }
@@ -24,17 +34,74 @@ public sealed partial class LineChart : ChartBase
     public double? YMax { get; set; }
     public float HitTestRadius { get; set; } = 12f;
 
+    /// <summary>Maximum keyboard-focusable data point targets materialized in the UI tree (protects 100k+ series from DOM bloat).</summary>
+    public int MaxKeyboardDataPoints { get; set; } = 256;
+
+    /// <summary>
+    /// Optional automatic Min-Max decimation budget per series (0 disables decimation).
+    /// Set e.g. to 1000 for 100k+ point time series to keep frame recording sub-millisecond while preserving spikes.
+    /// </summary>
+    public int MaxRenderPoints { get; set; }
+
+    /// <summary>Optional reactive viewport controller for zoom/pan windowing.</summary>
+    public ChartViewportController? Viewport { get; set; }
+
+    protected override bool SupportsSplitOverlay => true;
+
+    protected override int ComputeDataSignature()
+    {
+        var hc = new HashCode();
+        hc.Add(base.ComputeDataSignature());
+        hc.Add(Smooth);
+        hc.Add(ShowGridLines);
+        hc.Add(ShowAxes);
+        hc.Add(YTickCount);
+        hc.Add(YMin);
+        hc.Add(YMax);
+        hc.Add(MaxRenderPoints);
+        hc.Add(Viewport?.XRange.Value);
+        hc.Add(Viewport?.YRange.Value);
+        hc.Add(SyncGroup?.SharedXRange.Value);
+        hc.Add(Series.Count);
+        for (int i = 0; i < Series.Count; i++)
+        {
+            var s = Series[i];
+            if (s is null) continue;
+            hc.Add(s.IsVisible);
+            hc.Add(s.Color);
+            hc.Add(s.StrokeWidth);
+            hc.Add(s.ShowArea);
+            hc.Add(s.AreaOpacity);
+            hc.Add(s.ShowMarkers);
+            hc.Add(s.MarkerRadius);
+            hc.Add(s.Points.Count);
+            if (s.Points.Count > 0)
+            {
+                hc.Add(s.Points[0]);
+                hc.Add(s.Points[s.Points.Count - 1]);
+            }
+        }
+        return hc.ToHashCode();
+    }
+
     public (double XMin, double XMax, ChartScale.AxisRange YRange) ComputeRanges()
     {
+        int sig = ComputeDataSignature();
+        if (_hasCachedRanges && sig == _cachedRangesSignature)
+            return _cachedRanges;
+
         double xMin = double.PositiveInfinity, xMax = double.NegativeInfinity;
         double yMin = double.PositiveInfinity, yMax = double.NegativeInfinity;
         bool hasAny = false;
 
-        foreach (var s in Series)
+        for (int si = 0; si < Series.Count; si++)
         {
+            var s = Series[si];
             if (s is null || !s.IsVisible) continue;
-            foreach (var p in s.Points)
+            var pts = s.Points;
+            for (int pi = 0; pi < pts.Count; pi++)
             {
+                var p = pts[pi];
                 if (double.IsNaN(p.X) || double.IsNaN(p.Y) || double.IsInfinity(p.X) || double.IsInfinity(p.Y))
                     continue;
                 hasAny = true;
@@ -61,21 +128,56 @@ public sealed partial class LineChart : ChartBase
         if (YMin.HasValue) yMin = YMin.Value;
         if (YMax.HasValue) yMax = YMax.Value;
 
+        if (Viewport is not null)
+        {
+            Viewport.FullXBounds = new ChartRange(xMin, xMax);
+            Viewport.FullYBounds = new ChartRange(yMin, yMax);
+        }
+
+        var overrideX = Viewport?.XRange.Value ?? SyncGroup?.SharedXRange.Value;
+        if (overrideX is { IsDegenerate: false } xr)
+        {
+            xMin = xr.Min;
+            xMax = xr.Max;
+        }
+        if (Viewport?.YRange.Value is { IsDegenerate: false } yr)
+        {
+            yMin = yr.Min;
+            yMax = yr.Max;
+        }
+
         var yRange = ChartScale.ComputeNiceRange(yMin, yMax, YTickCount);
-        return (xMin, xMax, yRange);
+        _cachedRanges = (xMin, xMax, yRange);
+        _cachedRangesSignature = sig;
+        _hasCachedRanges = true;
+        return _cachedRanges;
     }
 
     public IReadOnlyList<Point> MapSeriesPoints(ChartSeries series, Rect plotArea, double xMin, double xMax, double yMin, double yMax)
     {
         if (series is null || series.Points.Count == 0) return Array.Empty<Point>();
-        var pts = new List<Point>(series.Points.Count);
-        foreach (var p in series.Points)
+        var list = new List<Point>(Math.Min(series.Points.Count, MaxRenderPoints > 0 ? MaxRenderPoints : series.Points.Count));
+        FillMappedPoints(series, plotArea, xMin, xMax, yMin, yMax, list);
+        return list;
+    }
+
+    void FillMappedPoints(ChartSeries series, Rect plotArea, double xMin, double xMax, double yMin, double yMax, List<Point> output)
+    {
+        output.Clear();
+        IReadOnlyList<ChartPoint> source = series.Points;
+        if (MaxRenderPoints > 0 && source.Count > MaxRenderPoints)
         {
+            SeriesDecimator.DecimateMinMax(source, Math.Max(2, MaxRenderPoints / 2), _decimateScratch);
+            source = _decimateScratch;
+        }
+        if (output.Capacity < source.Count) output.Capacity = source.Count;
+        for (int i = 0; i < source.Count; i++)
+        {
+            var p = source[i];
             float px = ChartScale.MapX(p.X, xMin, xMax, plotArea);
             float py = ChartScale.MapY(p.Y, yMin, yMax, plotArea);
-            pts.Add(new Point(px, py));
+            output.Add(new Point(px, py));
         }
-        return pts;
     }
 
     protected override void RenderPlot(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered)
@@ -84,19 +186,17 @@ public sealed partial class LineChart : ChartBase
 
         if (ShowGridLines)
         {
-            var gridStroke = new Stroke(1f);
             foreach (double tick in yRange.Ticks)
             {
                 float y = ChartScale.MapY(tick, yRange.Min, yRange.Max, plotArea);
-                dc.DrawLine(new Point(plotArea.Left, y), new Point(plotArea.Right, y), GridColor, gridStroke);
+                dc.DrawLine(new Point(plotArea.Left, y), new Point(plotArea.Right, y), GridColor, s_gridStroke);
             }
         }
 
         if (ShowAxes)
         {
-            var axisStroke = new Stroke(1f);
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Top), new Point(plotArea.Left, plotArea.Bottom), AxisColor, axisStroke);
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Bottom), new Point(plotArea.Right, plotArea.Bottom), AxisColor, axisStroke);
+            dc.DrawLine(new Point(plotArea.Left, plotArea.Top), new Point(plotArea.Left, plotArea.Bottom), AxisColor, s_gridStroke);
+            dc.DrawLine(new Point(plotArea.Left, plotArea.Bottom), new Point(plotArea.Right, plotArea.Bottom), AxisColor, s_gridStroke);
         }
 
         for (int si = 0; si < Series.Count; si++)
@@ -105,30 +205,52 @@ public sealed partial class LineChart : ChartBase
             if (series is null || !series.IsVisible || series.Points.Count == 0) continue;
 
             var color = series.Color ?? ResolveColor(si);
-            var pts = MapSeriesPoints(series, plotArea, xMin, xMax, yRange.Min, yRange.Max);
+            FillMappedPoints(series, plotArea, xMin, xMax, yRange.Min, yRange.Max, _pointsScratch);
+            var pts = _pointsScratch;
 
             if (series.ShowArea && pts.Count >= 2)
             {
-                var areaPath = BuildLinePath(pts, Smooth, closeToBottom: plotArea.Bottom);
+                var areaPath = BuildLinePathInto(_pathBuilder, pts, Smooth, closeToBottom: plotArea.Bottom);
                 dc.FillPath(areaPath, color.WithAlpha(Math.Max(0f, Math.Min(1f, series.AreaOpacity))));
             }
 
             if (pts.Count >= 2)
             {
-                var linePath = BuildLinePath(pts, Smooth, closeToBottom: null);
+                var linePath = BuildLinePathInto(_pathBuilder, pts, Smooth, closeToBottom: null);
                 dc.StrokePath(linePath, color, new Stroke(series.StrokeWidth, StrokeCap.Round, StrokeJoin.Round));
             }
 
-            if (series.ShowMarkers)
+            if (series.ShowMarkers && pts.Count <= 2000)
             {
+                // Batch all markers into a single VectorPath + single FillPath command (avoids N PathBuilder/VectorPath allocations)
+                _pathBuilder.Clear();
                 for (int pi = 0; pi < pts.Count; pi++)
                 {
                     bool isHovered = hovered is not null && hovered.SeriesIndex == si && hovered.PointIndex == pi;
                     float radius = isHovered ? series.MarkerRadius * 1.5f : series.MarkerRadius;
-                    dc.FillCircle(pts[pi], radius, color);
+                    _pathBuilder.AddCircle(pts[pi], radius);
                 }
+                dc.FillPath(_pathBuilder.ToPath(), color);
             }
         }
+    }
+
+    protected override void RenderOverlay(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered)
+    {
+        base.RenderOverlay(dc, plotArea, hovered);
+        if (hovered is null) return;
+        float radius = hovered.SeriesIndex >= 0 && hovered.SeriesIndex < Series.Count && Series[hovered.SeriesIndex] is { } s
+            ? Math.Max(4f, s.MarkerRadius * 1.5f)
+            : 6f;
+        dc.FillCircle(hovered.Anchor, radius, hovered.Color);
+        float ring = radius + 1.5f;
+        dc.StrokePath(VectorPath.FromEllipse(new Rect(hovered.Anchor.X - ring, hovered.Anchor.Y - ring, ring * 2f, ring * 2f)), Color.White, s_ringStroke);
+    }
+
+    protected override float? MapCrosshairXToPixel(double xValue, Rect plotArea)
+    {
+        var (xMin, xMax, _) = ComputeRanges();
+        return ChartScale.MapX(xValue, xMin, xMax, plotArea);
     }
 
     public override ChartHitTestResult? HitTest(Point point, Rect bounds)
@@ -139,31 +261,84 @@ public sealed partial class LineChart : ChartBase
         var (xMin, xMax, yRange) = ComputeRanges();
         double maxDistSq = HitTestRadius * HitTestRadius;
         double bestDistSq = maxDistSq;
-        ChartHitTestResult? best = null;
+        int bestSi = -1, bestPi = -1;
+        float bestPx = 0f, bestPy = 0f;
+        double targetX = xMin + (point.X - plotArea.Left) / plotArea.Width * (xMax - xMin);
+        double xToleranceData = Math.Abs(xMax - xMin) * (HitTestRadius / plotArea.Width);
 
         for (int si = 0; si < Series.Count; si++)
         {
             var series = Series[si];
-            if (series is null || !series.IsVisible) continue;
-            var pts = MapSeriesPoints(series, plotArea, xMin, xMax, yRange.Min, yRange.Max);
-            for (int pi = 0; pi < pts.Count; pi++)
+            if (series is null || !series.IsVisible || series.Points.Count == 0) continue;
+            var rawPts = series.Points;
+            int n = rawPts.Count;
+
+            // Fast O(log N) binary search for monotonic-X series (zero allocations during search)
+            if (n > 32 && IsLikelyMonotonicX(rawPts))
             {
-                double dx = pts[pi].X - point.X;
-                double dy = pts[pi].Y - point.Y;
-                double d2 = dx * dx + dy * dy;
-                if (d2 <= bestDistSq)
+                int center = ChartSpatialIndex.FindNearestSortedX(rawPts, targetX);
+                if (center >= 0)
                 {
-                    bestDistSq = d2;
-                    var raw = series.Points[pi];
-                    string label = raw.Label
-                        ?? (XLabels is not null && pi < XLabels.Count ? XLabels[pi] : raw.X.ToString("0.##", CultureInfo.InvariantCulture));
-                    var color = series.Color ?? ResolveColor(si);
-                    best = new ChartHitTestResult(si, pi, series.Name, label, raw.Y, pts[pi], color, raw.X);
+                    int lo = center;
+                    while (lo > 0 && Math.Abs(rawPts[lo - 1].X - targetX) <= xToleranceData) lo--;
+                    int hi = center;
+                    while (hi + 1 < n && Math.Abs(rawPts[hi + 1].X - targetX) <= xToleranceData) hi++;
+
+                    for (int pi = lo; pi <= hi; pi++)
+                    {
+                        var raw = rawPts[pi];
+                        float px = ChartScale.MapX(raw.X, xMin, xMax, plotArea);
+                        float py = ChartScale.MapY(raw.Y, yRange.Min, yRange.Max, plotArea);
+                        double dx = px - point.X;
+                        double dy = py - point.Y;
+                        double d2 = dx * dx + dy * dy;
+                        if (d2 <= bestDistSq)
+                        {
+                            bestDistSq = d2;
+                            bestSi = si;
+                            bestPi = pi;
+                            bestPx = px;
+                            bestPy = py;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                for (int pi = 0; pi < n; pi++)
+                {
+                    var raw = rawPts[pi];
+                    float px = ChartScale.MapX(raw.X, xMin, xMax, plotArea);
+                    float py = ChartScale.MapY(raw.Y, yRange.Min, yRange.Max, plotArea);
+                    double dx = px - point.X;
+                    double dy = py - point.Y;
+                    double d2 = dx * dx + dy * dy;
+                    if (d2 <= bestDistSq)
+                    {
+                        bestDistSq = d2;
+                        bestSi = si;
+                        bestPi = pi;
+                        bestPx = px;
+                        bestPy = py;
+                    }
                 }
             }
         }
 
-        return best;
+        if (bestSi < 0) return null;
+        var winSeries = Series[bestSi];
+        var winRaw = winSeries.Points[bestPi];
+        string label = winRaw.Label
+            ?? (XLabels is not null && bestPi < XLabels.Count ? XLabels[bestPi] : winRaw.X.ToString("0.##", CultureInfo.InvariantCulture));
+        return new ChartHitTestResult(bestSi, bestPi, winSeries.Name, label, winRaw.Y, new Point(bestPx, bestPy), winSeries.Color ?? ResolveColor(bestSi), winRaw.X);
+    }
+
+    static bool IsLikelyMonotonicX(IReadOnlyList<ChartPoint> pts)
+    {
+        int n = pts.Count;
+        if (n < 2) return true;
+        int q1 = n >> 2, mid = n >> 1, q3 = (n * 3) >> 2;
+        return pts[0].X <= pts[q1].X && pts[q1].X <= pts[mid].X && pts[mid].X <= pts[q3].X && pts[q3].X <= pts[n - 1].X;
     }
 
     protected override IReadOnlyList<ChartHitTestResult> GetDataPoints(Rect bounds)
@@ -172,21 +347,28 @@ public sealed partial class LineChart : ChartBase
         if (plotArea.Width <= 0 || plotArea.Height <= 0) return Array.Empty<ChartHitTestResult>();
 
         var (xMin, xMax, yRange) = ComputeRanges();
-        var result = new List<ChartHitTestResult>();
-        for (int si = 0; si < Series.Count; si++)
+        int cap = MaxKeyboardDataPoints > 0 ? MaxKeyboardDataPoints : int.MaxValue;
+        var result = new List<ChartHitTestResult>(Math.Min(cap, 64));
+
+        for (int si = 0; si < Series.Count && result.Count < cap; si++)
         {
             var series = Series[si];
-            if (series is null || !series.IsVisible) continue;
-            var pts = MapSeriesPoints(series, plotArea, xMin, xMax, yRange.Min, yRange.Max);
-            for (int pi = 0; pi < pts.Count; pi++)
+            if (series is null || !series.IsVisible || series.Points.Count == 0) continue;
+            var rawPts = series.Points;
+            int remaining = cap - result.Count;
+            int stride = rawPts.Count > remaining ? (int)Math.Ceiling(rawPts.Count / (double)remaining) : 1;
+            var color = series.Color ?? ResolveColor(si);
+
+            for (int pi = 0; pi < rawPts.Count && result.Count < cap; pi += stride)
             {
-                var raw = series.Points[pi];
+                var raw = rawPts[pi];
                 if (double.IsNaN(raw.X) || double.IsNaN(raw.Y) || double.IsInfinity(raw.X) || double.IsInfinity(raw.Y))
                     continue;
+                float px = ChartScale.MapX(raw.X, xMin, xMax, plotArea);
+                float py = ChartScale.MapY(raw.Y, yRange.Min, yRange.Max, plotArea);
                 string label = raw.Label
                     ?? (XLabels is not null && pi < XLabels.Count ? XLabels[pi] : raw.X.ToString("0.##", CultureInfo.InvariantCulture));
-                var color = series.Color ?? ResolveColor(si);
-                result.Add(new ChartHitTestResult(si, pi, series.Name, label, raw.Y, pts[pi], color, raw.X));
+                result.Add(new ChartHitTestResult(si, pi, series.Name, label, raw.Y, new Point(px, py), color, raw.X));
             }
         }
         return result;
@@ -244,9 +426,9 @@ public sealed partial class LineChart : ChartBase
         }
     }
 
-    static VectorPath BuildLinePath(IReadOnlyList<Point> pts, bool smooth, float? closeToBottom)
+    static VectorPath BuildLinePathInto(PathBuilder pb, IReadOnlyList<Point> pts, bool smooth, float? closeToBottom)
     {
-        var pb = new PathBuilder();
+        pb.Clear();
         pb.MoveTo(pts[0]);
 
         if (!smooth || pts.Count < 3)

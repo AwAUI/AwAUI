@@ -10,6 +10,7 @@
   </Configurations>
   <Folder Name="/src/">
     <Project Path="src/AwAUI/AwAUI.csproj" />
+    <Project Path="src/AwAUI.Canvas2D/AwAUI.Canvas2D.csproj" />
     <Project Path="src/AwAUI.Charts/AwAUI.Charts.csproj" />
     <Project Path="src/AwAUI.Controls/AwAUI.Controls.csproj" />
     <Project Path="src/AwAUI.Controls.DataGrid/AwAUI.Controls.DataGrid.csproj" />
@@ -116,6 +117,7 @@
     <Project Path="tests/AwAUI.ArchitectureTests/AwAUI.ArchitectureTests.csproj" />
     <Project Path="tests/AwAUI.Cli.UnitTests/AwAUI.Cli.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Browser.Tests/AwAUI.Browser.Tests.csproj" />
+    <Project Path="tests/AwAUI.Canvas2D.UnitTests/AwAUI.Canvas2D.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Charts.UnitTests/AwAUI.Charts.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Controls.UnitTests/AwAUI.Controls.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Controls.DataGrid.UnitTests/AwAUI.Controls.DataGrid.UnitTests.csproj" />

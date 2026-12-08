@@ -25,6 +25,7 @@
     <ProjectReference Include="../../src/AwAUI.Controls/AwAUI.Controls.csproj" />
     <ProjectReference Include="../../src/AwAUI.Controls.DataGrid/AwAUI.Controls.DataGrid.csproj" />
     <ProjectReference Include="../../src/AwAUI.Mvvm/AwAUI.Mvvm.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Canvas2D/AwAUI.Canvas2D.csproj" />
     <ProjectReference Include="../../src/WebView/AwAUI.WebView/AwAUI.WebView.csproj" />
     <ProjectReference Include="../../src/WebView/AwAUI.WebView.Win32/AwAUI.WebView.Win32.csproj" />
     <ProjectReference Include="../../src/WebView/AwAUI.WebView.MacOS/AwAUI.WebView.MacOS.csproj" />

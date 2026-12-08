@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using AwAUI.Controls;
+using AwAUI.Controls.Primitives;
 using AwAUI.Graphics;
 using AwAUI.UI;
 using UIText = AwAUI.UI.Text;
@@ -9,18 +10,51 @@ using UIText = AwAUI.UI.Text;
 namespace AwAUI.Charts;
 
 /// <summary>
-/// Abstract base class for pure-C# self-drawn chart controls.
-/// Provides title, legend, palette, padding, responsive sizing, <see cref="DrawingContext"/> rendering,
-/// pointer hover tooltip hit-testing, and keyboard data-point exploration.
+/// Abstract base class for pure-C# self-drawn chart controls (D23 / D71).
+/// Provides title, legend, palette, padding, responsive sizing, dual-layer incremental
+/// <see cref="DrawingSurface"/> rendering (static data layer + independent hover/crosshair overlay),
+/// pointer hover tooltip hit-testing (inline or overflow-safe <see cref="Portal"/> + <see cref="PopperEngine"/>),
+/// optional <see cref="ChartSyncGroup"/> crosshair synchronization, and keyboard data-point exploration.
 /// </summary>
 public abstract partial class ChartBase : Control
 {
+    static readonly Stroke s_crosshairStroke = new(1f, StrokeCap.Butt, StrokeJoin.Miter, 4f, new[] { 4f, 3f });
+
+    static readonly PopperMiddleware[] TooltipMiddleware =
+    {
+        new OffsetMiddleware(8f),
+        new FlipMiddleware(),
+        new ShiftMiddleware(),
+    };
+
     readonly State<ChartHitTestResult?> _hovered = new((ChartHitTestResult?)null);
     readonly State<int?> _activeDataPoint = new((int?)null);
     readonly State<bool> _plotFocusVisible = new(false);
+    readonly State<Size?> _measuredPlotSize = new((Size?)null);
     readonly List<Ref<Element>> _dataPointRefs = new();
     readonly Ref<Element> _plotRef = new();
+    readonly Ref<Element> _dataSurfaceRef = new();
+    readonly Ref<Element> _overlaySurfaceRef = new();
+    readonly Action<DrawingSurfacePaintContext> _drawDataLayer;
+    readonly Action<DrawingSurfacePaintContext> _drawOverlayLayer;
+    readonly Action<Rect, float> _onContentBoxChanged;
+
+    ChartHitTestResult? _renderedHighlight;
+    double? _renderedCrosshairX;
     int _dataPointCount;
+    int _lastDataSignature;
+    bool _hasDataSignature;
+    int _dataVersion = 1;
+    int _overlayVersion = 1;
+    int _dataRenderCount;
+    int _overlayRenderCount;
+
+    protected ChartBase()
+    {
+        _drawDataLayer = OnDrawDataLayer;
+        _drawOverlayLayer = OnDrawOverlayLayer;
+        _onContentBoxChanged = OnDataContentBoxChanged;
+    }
 
     /// <summary>Optional chart title displayed above the plot.</summary>
     public string? Title { get; set; }
@@ -46,6 +80,18 @@ public abstract partial class ChartBase : Control
     /// <summary>Whether to show a hover tooltip when the pointer is over a data element.</summary>
     public bool ShowTooltip { get; set; } = true;
 
+    /// <summary>
+    /// When <c>true</c>, renders the hover tooltip in a top-level <see cref="Portal"/> positioned via
+    /// <see cref="PopperEngine"/> so it automatically flips and never clips against the plot bounds.
+    /// </summary>
+    public bool UsePortalTooltip { get; set; }
+
+    /// <summary>Whether to draw a vertical crosshair guideline on the overlay layer for the active point.</summary>
+    public bool ShowCrosshair { get; set; }
+
+    /// <summary>Optional multi-chart synchronization group for shared crosshair X position.</summary>
+    public ChartSyncGroup? SyncGroup { get; set; }
+
     /// <summary>Whether the plot is keyboard focusable and arrow keys move through its data points.</summary>
     public bool KeyboardNavigationEnabled { get; set; } = true;
 
@@ -55,6 +101,9 @@ public abstract partial class ChartBase : Control
     /// <summary>Callback invoked when the hovered data element changes.</summary>
     public Action<ChartHitTestResult?>? HoveredChanged { get; set; }
 
+    /// <summary>Optional caller-managed version token; increment to force the data layer to re-record.</summary>
+    public int DataPaintVersion { get; set; }
+
     /// <summary>Optional background fill for <see cref="Render"/>.</summary>
     public Color BackgroundColor { get; set; } = Color.Transparent;
 
@@ -63,6 +112,40 @@ public abstract partial class ChartBase : Control
 
     /// <summary>Color used for background gridlines.</summary>
     public Color GridColor { get; set; } = Color.FromRgba(148, 163, 184, 64);
+
+    /// <summary>Color used for crosshair guidelines on the overlay layer.</summary>
+    public Color CrosshairColor { get; set; } = Color.FromRgba(100, 116, 139, 140);
+
+    /// <summary>Number of times the static data layer has been recorded (diagnostic/perf verification).</summary>
+    public int DataRenderCount => _dataRenderCount;
+
+    /// <summary>Number of times the interactive overlay layer has been recorded (diagnostic/perf verification).</summary>
+    public int OverlayRenderCount => _overlayRenderCount;
+
+    /// <summary>
+    /// When <c>true</c>, <see cref="RenderPlot"/> renders only the static data/grid layer (receiving <c>hovered: null</c>)
+    /// and <see cref="RenderOverlay"/> renders hover highlights and crosshairs on an independent <see cref="DrawingSurface"/>,
+    /// avoiding data-layer re-recording on pointer hover.
+    /// </summary>
+    protected virtual bool SupportsSplitOverlay => false;
+
+    /// <summary>Imperatively invalidates the data layer without rebuilding the parent component.</summary>
+    public void InvalidateData()
+    {
+        if (_dataSurfaceRef.Current is DrawingSurfaceElement el)
+            el.InvalidatePaint();
+        else
+            _dataVersion++;
+    }
+
+    /// <summary>Imperatively invalidates only the hover/crosshair overlay layer without re-recording the data layer.</summary>
+    public void InvalidateOverlay()
+    {
+        if (_overlaySurfaceRef.Current is DrawingSurfaceElement el)
+            el.InvalidatePaint();
+        else
+            _overlayVersion++;
+    }
 
     /// <summary>Resolves the color for the item at <paramref name="index"/> using <see cref="Palette"/>.</summary>
     public Color ResolveColor(int index) => ChartPalette.GetColor(Palette, index);
@@ -99,7 +182,15 @@ public abstract partial class ChartBase : Control
         var plotArea = ComputePlotArea(bounds);
         if (plotArea.Width <= 0 || plotArea.Height <= 0) return;
 
-        RenderPlot(dc, plotArea, hovered);
+        if (SupportsSplitOverlay)
+        {
+            RenderPlot(dc, plotArea, hovered: null);
+            RenderOverlay(dc, plotArea, hovered);
+        }
+        else
+        {
+            RenderPlot(dc, plotArea, hovered);
+        }
     }
 
     /// <summary>Performs hit-testing at <paramref name="point"/> within <paramref name="bounds"/>.</summary>
@@ -110,6 +201,46 @@ public abstract partial class ChartBase : Control
 
     /// <summary>Renders the chart plot geometry into <paramref name="dc"/>.</summary>
     protected abstract void RenderPlot(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered);
+
+    /// <summary>
+    /// Renders interactive hover highlights and crosshair guidelines onto the independent overlay layer
+    /// when <see cref="SupportsSplitOverlay"/> is <c>true</c>.
+    /// </summary>
+    protected virtual void RenderOverlay(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered)
+    {
+        if (ShowCrosshair && hovered is not null)
+        {
+            float cx = Math.Clamp(hovered.Anchor.X, plotArea.Left, plotArea.Right);
+            dc.DrawLine(
+                new Point(cx, plotArea.Top),
+                new Point(cx, plotArea.Bottom),
+                CrosshairColor,
+                s_crosshairStroke);
+        }
+    }
+
+    /// <summary>
+    /// Maps a synchronized X-axis data coordinate from <see cref="SyncGroup"/> into a pixel X coordinate
+    /// within <paramref name="plotArea"/>, or <c>null</c> if unsupported.
+    /// </summary>
+    protected virtual float? MapCrosshairXToPixel(double xValue, Rect plotArea) => null;
+
+    /// <summary>
+    /// Computes a lightweight hash signature of the chart's data/visual properties so the static data layer
+    /// automatically invalidates when props change while staying cached across hover updates.
+    /// </summary>
+    protected virtual int ComputeDataSignature()
+    {
+        var hc = new HashCode();
+        hc.Add(Width);
+        hc.Add(Height);
+        hc.Add(Padding);
+        hc.Add(BackgroundColor);
+        hc.Add(AxisColor);
+        hc.Add(GridColor);
+        hc.Add(DataPaintVersion);
+        return hc.ToHashCode();
+    }
 
     /// <summary>Returns legend entries for the current chart data.</summary>
     protected abstract IReadOnlyList<(string Name, Color Color)> GetLegendItems();
@@ -131,12 +262,33 @@ public abstract partial class ChartBase : Control
             " data points. Use Left and Right arrow keys to explore data points; Escape clears the active data point.";
     }
 
+    /// <summary>Returns the active layout size of the plot host (prefers measured responsive bounds when available).</summary>
+    protected Size ResolvePlotSize()
+    {
+        if (Responsive && _measuredPlotSize.Value is { Width: > 1f, Height: > 1f } measured)
+            return measured;
+        return new Size(Width, Height);
+    }
+
     /// <inheritdoc />
     protected override Node Build()
     {
         var hoveredState = _hovered;
         var pointerHover = hoveredState.Value;
         int? activeIndex = _activeDataPoint.Value;
+        double? syncedX = SyncGroup?.SharedCrosshairX.Value;
+
+        var effectiveSize = ResolvePlotSize();
+        float plotW = effectiveSize.Width;
+        float plotH = effectiveSize.Height;
+
+        int sig = HashCode.Combine(ComputeDataSignature(), MathF.Round(plotW), MathF.Round(plotH));
+        if (!_hasDataSignature || sig != _lastDataSignature)
+        {
+            _hasDataSignature = true;
+            _lastDataSignature = sig;
+            _dataVersion++;
+        }
 
         string sizeStyle = Responsive
             ? $"width:100%;max-width:{Fmt(Width)}px;display:flex;flex-direction:column;gap:8px;position:relative;"
@@ -183,7 +335,7 @@ public abstract partial class ChartBase : Control
             }
         }
 
-        var plotBounds = new Rect(0, 0, Width, Height);
+        var plotBounds = new Rect(0, 0, plotW, plotH);
         var dataPoints = KeyboardNavigationEnabled ? GetDataPoints(plotBounds) : Array.Empty<ChartHitTestResult>();
         _dataPointCount = dataPoints.Count;
         EnsureDataPointRefs(dataPoints.Count);
@@ -193,34 +345,58 @@ public abstract partial class ChartBase : Control
             keyboardHit = dataPoints[active];
         var highlighted = keyboardHit ?? pointerHover;
 
+        bool overlayChanged = !SameDataHit(_renderedHighlight, highlighted) || !Nullable.Equals(_renderedCrosshairX, syncedX);
+        _renderedHighlight = highlighted;
+        _renderedCrosshairX = syncedX;
+        if (overlayChanged)
+            _overlayVersion++;
+
         var canvasChildren = new NodeList();
-        var vector = new PaintSurface
+        var dataLayer = new DrawingSurface
         {
-            Width = Width,
-            Height = Height,
-            Draw = (dc, contentBox) => RenderPlot(dc, ComputePlotArea(contentBox), highlighted),
+            Width = plotW,
+            Height = plotH,
+            Style = Responsive
+                ? $"position:absolute;left:0;top:0;right:0;height:{Fmt(plotH)}px;"
+                : $"position:absolute;left:0;top:0;width:{Fmt(plotW)}px;height:{Fmt(plotH)}px;",
+            Draw = _drawDataLayer,
+            PaintVersion = _dataVersion,
+            AlwaysRepaint = !SupportsSplitOverlay,
+            OnContentBoxChanged = _onContentBoxChanged,
+            Ref = _dataSurfaceRef,
         };
-        vector.Attributes["part"] = "vector";
-        vector.Attributes["aria-hidden"] = "true";
-        canvasChildren.Add(Canvas.SetPosition(vector, left: 0, top: 0));
+        dataLayer.Attributes["part"] = "vector";
+        dataLayer.Attributes["aria-hidden"] = "true";
+        canvasChildren.Add(dataLayer);
+
+        if (SupportsSplitOverlay)
+        {
+            var overlayLayer = new DrawingSurface
+            {
+                Width = plotW,
+                Height = plotH,
+                Style = Responsive
+                    ? $"position:absolute;left:0;top:0;right:0;height:{Fmt(plotH)}px;pointer-events:none;"
+                    : $"position:absolute;left:0;top:0;width:{Fmt(plotW)}px;height:{Fmt(plotH)}px;pointer-events:none;",
+                Draw = _drawOverlayLayer,
+                PaintVersion = _overlayVersion,
+                AlwaysRepaint = false,
+                Ref = _overlaySurfaceRef,
+            };
+            overlayLayer.Attributes["part"] = "overlay";
+            overlayLayer.Attributes["aria-hidden"] = "true";
+            canvasChildren.Add(overlayLayer);
+        }
 
         PopulatePlotCanvas(canvasChildren, plotBounds, highlighted);
         if (KeyboardNavigationEnabled)
             AddDataPointFocusTargets(canvasChildren, dataPoints, activeIndex);
 
-        if (ShowTooltip && highlighted is not null)
+        if (ShowTooltip && highlighted is not null && !UsePortalTooltip)
         {
-            float tx = Math.Max(4f, Math.Min(Width - 140f, highlighted.Anchor.X + 8f));
+            float tx = Math.Max(4f, Math.Min(plotW - 140f, highlighted.Anchor.X + 8f));
             float ty = Math.Max(4f, highlighted.Anchor.Y - 28f);
-            var tooltip = new Div
-            {
-                Role = Role.Tooltip,
-                Style = $"background-color:#0f172a;color:#f8fafc;padding:4px 8px;border-radius:4px;font-size:11px;white-space:nowrap;pointer-events:none;",
-                Children = { new UIText(highlighted.TooltipText) },
-            };
-            tooltip.Attributes["part"] = "tooltip";
-            tooltip.Attributes["aria-live"] = "polite";
-            canvasChildren.Add(Canvas.SetPosition(tooltip, left: tx, top: ty));
+            canvasChildren.Add(Canvas.SetPosition(BuildTooltipNode(highlighted), left: tx, top: ty));
         }
 
         string canvasStyle = Responsive
@@ -233,7 +409,7 @@ public abstract partial class ChartBase : Control
             Children = canvasChildren,
         };
 
-        string plotStyle = canvasStyle + (_plotFocusVisible.Value ? "outline:2px solid #2563eb;outline-offset:2px;" : "");
+        string plotStyle = canvasStyle + (_plotFocusVisible.Value ? "outline:2px solid var(--aw-accent, #2563eb);outline-offset:2px;" : "");
         var plotHost = new Div
         {
             Ref = _plotRef,
@@ -242,14 +418,16 @@ public abstract partial class ChartBase : Control
             OnPointerMove = e =>
             {
                 var rect = (e.CurrentTarget as Element)?.GetBoundingClientRect() ?? plotBounds;
-                float bw = rect.Width > 0 ? rect.Width : Width;
-                float bh = rect.Height > 0 ? rect.Height : Height;
+                float bw = rect.Width > 0 ? rect.Width : plotW;
+                float bh = rect.Height > 0 ? rect.Height : plotH;
                 var local = new Point(e.Position.X - rect.X, e.Position.Y - rect.Y);
                 var hit = HitTest(local, new Rect(0, 0, bw, bh));
                 if (!SameDataHit(hit, hoveredState.Value))
                 {
                     hoveredState.Value = hit;
                     HoveredChanged?.Invoke(hit);
+                    if (SyncGroup is not null)
+                        SyncGroup.SetCrosshair(hit?.XValue);
                 }
             },
             OnPointerLeave = _ =>
@@ -258,6 +436,7 @@ public abstract partial class ChartBase : Control
                 {
                     hoveredState.Value = null;
                     HoveredChanged?.Invoke(null);
+                    SyncGroup?.SetCrosshair(null);
                 }
             },
             OnKeyDown = OnPlotKeyDown,
@@ -280,7 +459,88 @@ public abstract partial class ChartBase : Control
         }
         root.Children.Add(plotHost);
 
+        if (ShowTooltip && highlighted is not null && UsePortalTooltip)
+        {
+            var plotRect = _plotRef.Current?.GetBoundingClientRect() ?? plotBounds;
+            var anchor = new Rect(plotRect.X + highlighted.Anchor.X - 4f, plotRect.Y + highlighted.Anchor.Y - 4f, 8f, 8f);
+            float estWidth = Math.Clamp(highlighted.TooltipText.Length * 7f + 16f, 64f, 260f);
+            var viewport = Root?.Pipeline is RenderPipeline pipe
+                ? new Rect(0, 0, pipe.Viewport.Width, pipe.Viewport.Height)
+                : new Rect(0, 0, Math.Max(plotRect.Right + 160f, 800f), Math.Max(plotRect.Bottom + 80f, 600f));
+            var computed = PopperEngine.ComputePosition(
+                anchor,
+                new Size(estWidth, 26f),
+                new PopperEnvironment(viewport),
+                Placement.Top,
+                TooltipMiddleware);
+            var tooltip = BuildTooltipNode(highlighted);
+            tooltip.Style = $"position:fixed;left:{Fmt(computed.X)}px;top:{Fmt(computed.Y)}px;background-color:var(--aw-tooltip-bg, #0f172a);color:var(--aw-tooltip-fg, #f8fafc);padding:4px 8px;border-radius:4px;font-size:11px;white-space:nowrap;pointer-events:none;";
+            root.Children.Add(new Portal
+            {
+                ZOrder = OverlayZOrder.Tooltip,
+                Children = { tooltip },
+            });
+        }
+
         return root;
+    }
+
+    static Div BuildTooltipNode(ChartHitTestResult highlighted)
+    {
+        var tooltip = new Div
+        {
+            Role = Role.Tooltip,
+            Style = "background-color:var(--aw-tooltip-bg, #0f172a);color:var(--aw-tooltip-fg, #f8fafc);padding:4px 8px;border-radius:4px;font-size:11px;white-space:nowrap;pointer-events:none;",
+            Children = { new UIText(highlighted.TooltipText) },
+        };
+        tooltip.Attributes["part"] = "tooltip";
+        tooltip.Attributes["aria-live"] = "polite";
+        return tooltip;
+    }
+
+    void OnDrawDataLayer(DrawingSurfacePaintContext ctx)
+    {
+        _dataRenderCount++;
+        var dc = ctx.DrawingContext;
+        var box = ctx.ContentBox;
+        if (!BackgroundColor.IsTransparent)
+            dc.FillRect(box, BackgroundColor);
+        var plotArea = ComputePlotArea(box);
+        if (plotArea.Width <= 0 || plotArea.Height <= 0) return;
+        RenderPlot(dc, plotArea, SupportsSplitOverlay ? null : _renderedHighlight);
+    }
+
+    void OnDrawOverlayLayer(DrawingSurfacePaintContext ctx)
+    {
+        _overlayRenderCount++;
+        var plotArea = ComputePlotArea(ctx.ContentBox);
+        if (plotArea.Width <= 0 || plotArea.Height <= 0) return;
+        RenderOverlay(ctx.DrawingContext, plotArea, _renderedHighlight);
+
+        // Draw synchronized crosshair from sibling charts in SyncGroup when this chart is not directly hovered
+        if (_renderedHighlight is null && _renderedCrosshairX is double syncX)
+        {
+            float? px = MapCrosshairXToPixel(syncX, plotArea);
+            if (px is float x && x >= plotArea.Left && x <= plotArea.Right)
+            {
+                ctx.DrawingContext.DrawLine(
+                    new Point(x, plotArea.Top),
+                    new Point(x, plotArea.Bottom),
+                    CrosshairColor,
+                    new Stroke(1f, StrokeCap.Butt, StrokeJoin.Miter, 4f, new[] { 4f, 3f }));
+            }
+        }
+    }
+
+    void OnDataContentBoxChanged(Rect contentBox, float _)
+    {
+        if (!Responsive || contentBox.Width <= 1f || contentBox.Height <= 1f) return;
+        var current = _measuredPlotSize.Peek();
+        if (current is { } prev
+            && MathF.Abs(prev.Width - contentBox.Width) < 0.5f
+            && MathF.Abs(prev.Height - contentBox.Height) < 0.5f)
+            return;
+        _measuredPlotSize.Value = new Size(contentBox.Width, contentBox.Height);
     }
 
     void AddDataPointFocusTargets(NodeList children, IReadOnlyList<ChartHitTestResult> dataPoints, int? activeIndex)
@@ -289,7 +549,7 @@ public abstract partial class ChartBase : Control
         {
             var hit = dataPoints[i];
             bool active = activeIndex == i;
-            string outline = active ? "outline:2px solid #2563eb;outline-offset:1px;" : "";
+            string outline = active ? "outline:2px solid var(--aw-accent, #2563eb);outline-offset:1px;" : "";
             var point = new Div
             {
                 Key = "chart-data-point-" + i,
@@ -367,6 +627,7 @@ public abstract partial class ChartBase : Control
         {
             _hovered.Value = null;
             HoveredChanged?.Invoke(null);
+            SyncGroup?.SetCrosshair(null);
             changed = true;
         }
         if (focusPlot && _plotRef.Current is { } plot)

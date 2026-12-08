@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Tier 2 optional package (design/34, D67-D69): Pure-C# HTML5 CanvasRenderingContext2D-compatible
+    adapter over AwAUI.Graphics (DrawingContext / VectorPath / Brush / Filter) and AwAUI.Text.
+    Zero third-party dependencies, NativeAOT-safe, public extension points are abstract classes (D23).
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <Description>Pure-C# HTML5 Canvas 2D / ZRender adapter layer for AwAUI.</Description>
+    <RootNamespace>AwAUI.Canvas2D</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../AwAUI.Text/AwAUI.Text.csproj" />
+    <ProjectReference Include="../AwAUI.Css/AwAUI.Css.csproj" />
+    <ProjectReference Include="../AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="../tools/AwAUI.Generators/AwAUI.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

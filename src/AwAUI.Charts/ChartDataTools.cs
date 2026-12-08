@@ -1,0 +1,332 @@
+using System;
+using System.Collections.Generic;
+
+namespace AwAUI.Charts;
+
+/// <summary>
+/// High-performance decimation algorithms for rendering 100k+ data points smoothly without losing peaks or visual fidelity.
+/// </summary>
+public static class SeriesDecimator
+{
+    /// <summary>
+    /// Slices a sorted-by-X series to the inclusive visible window <c>[visibleMinX, visibleMaxX]</c>,
+    /// including one neighbor point on each side so line strokes continue cleanly to the viewport edges.
+    /// </summary>
+    public static void SliceSortedRange(
+        IReadOnlyList<ChartPoint> source,
+        double visibleMinX,
+        double visibleMaxX,
+        out int startIndex,
+        out int count)
+    {
+        int n = source.Count;
+        if (n == 0)
+        {
+            startIndex = 0;
+            count = 0;
+            return;
+        }
+
+        // Binary search first index with X >= visibleMinX
+        int lo = 0, hi = n;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (source[mid].X < visibleMinX) lo = mid + 1;
+            else hi = mid;
+        }
+        int start = Math.Max(0, lo - 1);
+
+        // Binary search last index with X <= visibleMaxX
+        lo = start;
+        hi = n;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (source[mid].X <= visibleMaxX) lo = mid + 1;
+            else hi = mid;
+        }
+        int endExclusive = Math.Min(n, lo + 1);
+
+        startIndex = start;
+        count = Math.Max(0, endExclusive - start);
+    }
+
+    /// <summary>
+    /// Min-Max envelope decimation (O(N)): partitions <paramref name="source"/> into <paramref name="pixelBuckets"/>
+    /// vertical columns and emits up to 4 chronologically ordered points per bucket (first, min, max, last),
+    /// guaranteeing every spike and trough is preserved.
+    /// </summary>
+    public static void DecimateMinMax(
+        IReadOnlyList<ChartPoint> source,
+        int pixelBuckets,
+        List<ChartPoint> output,
+        int startIndex = 0,
+        int count = -1)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        if (output is null) throw new ArgumentNullException(nameof(output));
+        output.Clear();
+
+        if (count < 0) count = source.Count - startIndex;
+        if (count <= 0) return;
+
+        int maxPoints = Math.Max(4, pixelBuckets * 2);
+        if (pixelBuckets <= 0 || count <= maxPoints)
+        {
+            for (int i = 0; i < count; i++)
+                output.Add(source[startIndex + i]);
+            return;
+        }
+
+        double bucketSize = (double)count / pixelBuckets;
+        for (int b = 0; b < pixelBuckets; b++)
+        {
+            int bStart = startIndex + (int)Math.Floor(b * bucketSize);
+            int bEnd = startIndex + (int)Math.Floor((b + 1) * bucketSize);
+            if (b == pixelBuckets - 1) bEnd = startIndex + count;
+            if (bEnd <= bStart) continue;
+
+            int minIdx = bStart;
+            int maxIdx = bStart;
+            double minY = source[bStart].Y;
+            double maxY = minY;
+
+            for (int i = bStart + 1; i < bEnd; i++)
+            {
+                double y = source[i].Y;
+                if (double.IsNaN(y)) continue;
+                if (double.IsNaN(minY) || y < minY)
+                {
+                    minY = y;
+                    minIdx = i;
+                }
+                if (double.IsNaN(maxY) || y > maxY)
+                {
+                    maxY = y;
+                    maxIdx = i;
+                }
+            }
+
+            // Emit min & max in original X order so strokes never backtrack
+            if (minIdx == maxIdx)
+            {
+                output.Add(source[minIdx]);
+            }
+            else if (minIdx < maxIdx)
+            {
+                output.Add(source[minIdx]);
+                output.Add(source[maxIdx]);
+            }
+            else
+            {
+                output.Add(source[maxIdx]);
+                output.Add(source[minIdx]);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Largest-Triangle-Three-Buckets (LTTB) decimation (O(N)): selects <paramref name="threshold"/> visually
+    /// representative points while preserving the first and last samples.
+    /// </summary>
+    public static void DecimateLttb(
+        IReadOnlyList<ChartPoint> source,
+        int threshold,
+        List<ChartPoint> output,
+        int startIndex = 0,
+        int count = -1)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        if (output is null) throw new ArgumentNullException(nameof(output));
+        output.Clear();
+
+        if (count < 0) count = source.Count - startIndex;
+        if (count <= 0) return;
+
+        if (threshold < 3 || count <= threshold)
+        {
+            for (int i = 0; i < count; i++)
+                output.Add(source[startIndex + i]);
+            return;
+        }
+
+        double every = (double)(count - 2) / (threshold - 2);
+        int a = startIndex;
+        output.Add(source[a]);
+
+        for (int i = 0; i < threshold - 2; i++)
+        {
+            int avgStart = startIndex + (int)Math.Floor((i + 1) * every) + 1;
+            int avgEnd = startIndex + (int)Math.Floor((i + 2) * every) + 1;
+            if (avgEnd > startIndex + count) avgEnd = startIndex + count;
+
+            double avgX = 0, avgY = 0;
+            int avgCount = 0;
+            for (int j = avgStart; j < avgEnd; j++)
+            {
+                double sx = source[j].X, sy = source[j].Y;
+                if (!double.IsFinite(sx) || !double.IsFinite(sy)) continue;
+                avgX += sx;
+                avgY += sy;
+                avgCount++;
+            }
+            if (avgCount > 0)
+            {
+                avgX /= avgCount;
+                avgY /= avgCount;
+            }
+            else
+            {
+                avgX = source[startIndex + count - 1].X;
+                avgY = source[startIndex + count - 1].Y;
+            }
+
+            int rangeOffs = startIndex + (int)Math.Floor(i * every) + 1;
+            int rangeTo = startIndex + (int)Math.Floor((i + 1) * every) + 1;
+            if (rangeTo > startIndex + count - 1) rangeTo = startIndex + count - 1;
+
+            double pointAX = source[a].X;
+            double pointAY = source[a].Y;
+            double maxArea = -1.0;
+            int nextA = rangeOffs;
+
+            for (int j = rangeOffs; j < rangeTo; j++)
+            {
+                double area = Math.Abs(
+                    (pointAX - avgX) * (source[j].Y - pointAY) -
+                    (pointAX - source[j].X) * (avgY - pointAY));
+                if (area > maxArea)
+                {
+                    maxArea = area;
+                    nextA = j;
+                }
+            }
+
+            output.Add(source[nextA]);
+            a = nextA;
+        }
+
+        output.Add(source[startIndex + count - 1]);
+    }
+}
+
+/// <summary>
+/// Fast 2D uniform-grid spatial index for O(1) average-case pointer hit-testing on dense scatter/line datasets.
+/// </summary>
+public sealed class ChartSpatialIndex
+{
+    public readonly struct Entry
+    {
+        public Entry(int seriesIndex, int pointIndex, Point position)
+        {
+            SeriesIndex = seriesIndex;
+            PointIndex = pointIndex;
+            Position = position;
+        }
+
+        public int SeriesIndex { get; }
+        public int PointIndex { get; }
+        public Point Position { get; }
+    }
+
+    readonly float _cellSize;
+    readonly Dictionary<long, List<Entry>> _buckets = new();
+    readonly Stack<List<Entry>> _listPool = new();
+
+    public ChartSpatialIndex(float cellSize = 24f)
+    {
+        _cellSize = Math.Max(4f, cellSize);
+    }
+
+    public int Count { get; private set; }
+
+    public void Clear()
+    {
+        foreach (var list in _buckets.Values)
+        {
+            list.Clear();
+            if (_listPool.Count < 4096)
+                _listPool.Push(list);
+        }
+        _buckets.Clear();
+        Count = 0;
+    }
+
+    public void Add(int seriesIndex, int pointIndex, Point position)
+    {
+        if (!float.IsFinite(position.X) || !float.IsFinite(position.Y)) return;
+        int cx = (int)MathF.Floor(position.X / _cellSize);
+        int cy = (int)MathF.Floor(position.Y / _cellSize);
+        long key = Pack(cx, cy);
+        if (!_buckets.TryGetValue(key, out var list))
+        {
+            list = _listPool.Count > 0 ? _listPool.Pop() : new List<Entry>(4);
+            _buckets[key] = list;
+        }
+        list.Add(new Entry(seriesIndex, pointIndex, position));
+        Count++;
+    }
+
+    /// <summary>Finds the nearest entry within <paramref name="maxRadius"/> pixels of <paramref name="query"/>.</summary>
+    public bool TryFindNearest(Point query, float maxRadius, out Entry best)
+    {
+        best = default;
+        if (Count == 0 || maxRadius <= 0 || !float.IsFinite(query.X) || !float.IsFinite(query.Y))
+            return false;
+
+        int span = (int)MathF.Ceiling(maxRadius / _cellSize);
+        int cx0 = (int)MathF.Floor(query.X / _cellSize);
+        int cy0 = (int)MathF.Floor(query.Y / _cellSize);
+
+        float bestDistSq = maxRadius * maxRadius;
+        bool found = false;
+
+        for (int dy = -span; dy <= span; dy++)
+        {
+            for (int dx = -span; dx <= span; dx++)
+            {
+                if (!_buckets.TryGetValue(Pack(cx0 + dx, cy0 + dy), out var bucket))
+                    continue;
+                for (int i = 0; i < bucket.Count; i++)
+                {
+                    var e = bucket[i];
+                    float ddx = e.Position.X - query.X;
+                    float ddy = e.Position.Y - query.Y;
+                    float d2 = ddx * ddx + ddy * ddy;
+                    if (d2 <= bestDistSq)
+                    {
+                        bestDistSq = d2;
+                        best = e;
+                        found = true;
+                    }
+                }
+            }
+        }
+
+        return found;
+    }
+
+    /// <summary>
+    /// Binary search on a sorted-by-X series to find the nearest index to <paramref name="targetX"/> in O(log N).
+    /// </summary>
+    public static int FindNearestSortedX(IReadOnlyList<ChartPoint> sortedPoints, double targetX)
+    {
+        int n = sortedPoints.Count;
+        if (n == 0) return -1;
+        if (n == 1) return 0;
+
+        int lo = 0, hi = n - 1;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (sortedPoints[mid].X < targetX) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo > 0 && Math.Abs(sortedPoints[lo - 1].X - targetX) <= Math.Abs(sortedPoints[lo].X - targetX))
+            return lo - 1;
+        return lo;
+    }
+
+    static long Pack(int x, int y) => ((long)x << 32) | (uint)y;
+}

@@ -133,6 +133,47 @@ public sealed partial class PieChart : ChartBase
         }
     }
 
+    protected override bool SupportsSplitOverlay => true;
+
+    protected override int ComputeDataSignature()
+    {
+        var hc = new HashCode();
+        hc.Add(base.ComputeDataSignature());
+        hc.Add(InnerRadiusRatio);
+        hc.Add(StartAngleDegrees);
+        hc.Add(HoverOffset);
+        hc.Add(Slices.Count);
+        for (int i = 0; i < Slices.Count; i++)
+        {
+            var s = Slices[i];
+            if (s is null) continue;
+            hc.Add(s.Value);
+            hc.Add(s.Color);
+        }
+        return hc.ToHashCode();
+    }
+
+    protected override void RenderOverlay(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered)
+    {
+        if (hovered is null) return;
+        var geometries = ComputeSlices(plotArea);
+        for (int i = 0; i < geometries.Count; i++)
+        {
+            var g = geometries[i];
+            if (g.Index != hovered.PointIndex) continue;
+            Point c = g.Center;
+            if (HoverOffset > 0)
+            {
+                float mid = g.StartRadians + g.SweepRadians * 0.5f;
+                c = new Point(c.X + (float)Math.Cos(mid) * HoverOffset, c.Y + (float)Math.Sin(mid) * HoverOffset);
+            }
+            var path = BuildSlicePath(c, g.OuterRadius, g.InnerRadius, g.StartRadians, g.SweepRadians);
+            dc.FillPath(path, g.Color);
+            dc.StrokePath(path, Color.White.WithAlpha(0.85f), new Stroke(2f));
+            break;
+        }
+    }
+
     public override ChartHitTestResult? HitTest(Point point, Rect bounds)
     {
         var plotArea = ComputePlotArea(bounds);
