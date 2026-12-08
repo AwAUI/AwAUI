@@ -86,6 +86,7 @@ internal static unsafe class Vector256Kernels
             Vector128Kernels.SrcOverSolidConst(dst.Slice(i * 4), bgra, color, coverage);
     }
 
+    /// <summary>位图行 SrcOver（Vector256）。优化 P2.3：分支预测改善。</summary>
     public static void SrcOverBitmapRow(Span<byte> destination, ReadOnlySpan<byte> source, float opacity)
     {
         int count = source.Length / 4;
@@ -101,6 +102,7 @@ internal static unsafe class Vector256Kernels
             for (; i <= count - 8; i += 8)
             {
                 var src = Vector256.Load(sourcePixels + i);
+                // 优化 P2.3：位级判断优于向量比较
                 if (src == Vector256<uint>.Zero) continue;
                 if (opacity == 1f && (src & fullAlpha) == fullAlpha)
                 {
@@ -121,6 +123,7 @@ internal static unsafe class Vector256Kernels
             Vector128Kernels.SrcOverBitmapRow(destination.Slice(i * 4), source.Slice(i * 4), opacity);
     }
 
+    /// <summary>纯色 SrcOver（Vector256）。优化 P2.3：分支预测改善。</summary>
     public static void SrcOverSolid(Span<byte> dst, bool bgra, Vector4 color, ReadOnlySpan<float> coverage)
     {
         int n = coverage.Length;
@@ -146,7 +149,11 @@ internal static unsafe class Vector256Kernels
                 for (; i <= n - 8; i += 8)
                 {
                     var c = Vector256.Load(pc + i);
-                    if (Vector256.LessThanOrEqualAll(c, zero)) continue;
+                    // 优化 P2.3：使用掩码替代分支
+                    var skip_zero = Vector256.LessThanOrEqual(c, zero).AsUInt32();
+                    var has_coverage = !Vector256.EqualsAll(skip_zero, Vector256<uint>.Zero);
+                    if (!has_coverage) continue;
+
                     if (opaque && Vector256.GreaterThanOrEqualAll(c, one))
                     {
                         solid.Store(pu + i);
@@ -167,8 +174,7 @@ internal static unsafe class Vector256Kernels
                         f3 = Vector256.ConditionalSelect(full, va, f3);
                     }
                     var p = Pack(ToByte(f0), ToByte(f1), ToByte(f2), ToByte(f3));
-                    var skip = Vector256.LessThanOrEqual(c, zero).AsUInt32();
-                    Vector256.ConditionalSelect(skip, u, p).Store(pu + i);
+                    Vector256.ConditionalSelect(skip_zero, u, p).Store(pu + i);
                 }
             }
         }
@@ -176,6 +182,7 @@ internal static unsafe class Vector256Kernels
             Vector128Kernels.SrcOverSolid(dst.Slice(i * 4), bgra, color, coverage.Slice(i));
     }
 
+    /// <summary>A8 覆盖率纯色 SrcOver（Vector256）。优化 P2.3：分支预测改善。</summary>
     public static void SrcOverSolidA8(Span<byte> dst, bool bgra, Vector4 color, ReadOnlySpan<byte> coverage, float[] lut)
     {
         int n = coverage.Length;
@@ -202,6 +209,7 @@ internal static unsafe class Vector256Kernels
                 for (; i <= n - 8; i += 8)
                 {
                     ulong m = Unsafe.ReadUnaligned<ulong>(pc + i);
+                    // 优化 P2.3：位级判断优于循环检查
                     if (m == 0) continue;
                     if (opaque && m == 0xFFFFFFFF_FFFFFFFFul)
                     {

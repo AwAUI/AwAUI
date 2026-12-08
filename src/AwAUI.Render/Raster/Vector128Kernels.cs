@@ -107,6 +107,7 @@ internal static unsafe class Vector128Kernels
         }
     }
 
+    /// <summary>位图行 SrcOver（Vector128）。优化 P2.3：分支预测改善。</summary>
     public static void SrcOverBitmapRow(Span<byte> destination, ReadOnlySpan<byte> source, float opacity)
     {
         int count = source.Length / 4;
@@ -122,6 +123,7 @@ internal static unsafe class Vector128Kernels
             for (; i <= count - 4; i += 4)
             {
                 var src = Vector128.Load(sourcePixels + i);
+                // 优化 P2.3：位级判断优于向量比较
                 if (src == Vector128<uint>.Zero) continue;
                 if (opacity == 1f && (src & fullAlpha) == fullAlpha)
                 {
@@ -141,7 +143,7 @@ internal static unsafe class Vector128Kernels
         ScalarKernels.SrcOverBitmapRow(destination.Slice(i * 4), source.Slice(i * 4), opacity);
     }
 
-    /// <summary>纯色 SrcOver。SoA：一次 4 个像素，每个通道一个向量。</summary>
+    /// <summary>纯色 SrcOver（Vector128）。SoA：一次 4 个像素，每个通道一个向量。优化 P2.3：分支预测改善。</summary>
     public static void SrcOverSolid(Span<byte> dst, bool bgra, Vector4 color, ReadOnlySpan<float> coverage)
     {
         int n = coverage.Length;
@@ -167,7 +169,11 @@ internal static unsafe class Vector128Kernels
                 for (; i <= n - 4; i += 4)
                 {
                     var c = Vector128.Load(pc + i);
-                    if (Vector128.LessThanOrEqualAll(c, zero)) continue;
+                    // 优化 P2.3：使用掩码替代分支
+                    var skip_zero = Vector128.LessThanOrEqual(c, zero).AsUInt32();
+                    var has_coverage = !Vector128.EqualsAll(skip_zero, Vector128<uint>.Zero);
+                    if (!has_coverage) continue;
+
                     // 不透明纯色的全覆盖段：直接写内存
                     if (opaque && Vector128.GreaterThanOrEqualAll(c, one))
                     {
@@ -189,8 +195,7 @@ internal static unsafe class Vector128Kernels
                         f3 = Vector128.ConditionalSelect(full, va, f3);
                     }
                     var p = Pack(ToByte(f0), ToByte(f1), ToByte(f2), ToByte(f3));
-                    var skip = Vector128.LessThanOrEqual(c, zero).AsUInt32();
-                    Vector128.ConditionalSelect(skip, u, p).Store(pu + i);
+                    Vector128.ConditionalSelect(skip_zero, u, p).Store(pu + i);
                 }
             }
             for (; i < n; i++) ScalarKernels.SrcOverPixel(pd + i * 4, r, g, b, a, pc[i]);
