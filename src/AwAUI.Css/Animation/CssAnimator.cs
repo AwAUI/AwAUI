@@ -571,9 +571,19 @@ public sealed class CssAnimator
         EnsureFrameStyles(st, a, kf, baseStyle);
         var groups = kf.Groups;
         var interpolateSize = baseStyle.InterpolateSize;
+
+        // 优化 P1.3：预计算 AboveAnimation 掩码，使用 O(1) 位检查代替 HashSet.Contains()
+        bool[] aboveAnimationMask = new bool[CssProperties.LonghandCount];
+        foreach (var id in st.AboveAnimation)
+        {
+            if ((int)id < CssProperties.LonghandCount)
+                aboveAnimationMask[(int)id] = true;
+        }
+
         foreach (var id in kf.Properties)
         {
-            if (st.AboveAnimation.Contains(id)) continue;
+            // 优化：从掩码快速检查而非 HashSet 查询
+            if ((int)id < aboveAnimationMask.Length && aboveAnimationMask[(int)id]) continue;
             st.AnimatedProperties.Add(id);
             var underlying = _current.TryGetValue(id, out var u) ? u : AnimationDispatch.GetValue(baseStyle, id);
             var value = SampleProperty(a, groups, id, underlying, interpolateSize, s);
