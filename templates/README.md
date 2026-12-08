@@ -4,7 +4,7 @@
 
 | shortName | 内容 |
 |---|---|
-| `awaui-app` | 桌面应用：`AwAUI` + `AwAUI.Markup`，按操作系统引用 `AwAUI.Win32` / `AwAUI.MacOS` / `AwAUI.X11` 之一，主页面用 `.awaui` 编写 |
+| `awaui-app` | 桌面应用：`AwAUI` + `AwAUI.Markup` + `AwAUI.Desktop.*` 平台元包，主页面用 `.awaui` 编写 |
 | `awaui-browser-app` | WebAssembly 浏览器应用：`AwAUI.Browser`，渲染到页面中的 canvas |
 | `awaui-ios-app`（别名 `awaui-ios`） | iOS / iPadOS 原生应用：`.NET iOS` (`net10.0-ios`) + `AwAUI.iOS` + `AwAUI.Rhi.Metal` |
 | `awaui-android-app`（别名 `awaui-android`） | Android 原生应用：`.NET Android` (`net10.0-android`) + `AwAUI.Android` + `AwAUI.Rhi.Gles` |
@@ -14,7 +14,7 @@
 
 ```bash
 dotnet pack templates/AwAUI.Templates.csproj -o artifacts/packages
-dotnet new install artifacts/packages/AwAUI.Templates.0.1.0.nupkg
+dotnet new install artifacts/packages/AwAUI.Templates.<version>.nupkg
 dotnet new awaui-app -n MyApp
 dotnet new awaui-ios-app -n MyIosApp --BundleId com.example.myiosapp
 dotnet new awaui-android-app -n MyAndroidApp --BundleId com.example.myandroidapp

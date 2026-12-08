@@ -1,10 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
-    AwAUI 桌面应用：AwAUI 聚合包 + .awaui 标记编译器。
-    平台后端按构建机操作系统选择（只引用对应平台的包），并用 DefineConstants 告诉
-    PlatformFactory.cs 实例化哪一个后端，因此其他平台的代码不会进入依赖图。
-    这些包都随版本发布到 NuGet；桌面组合根包不发布（构建期平台选择会把打包机的平台固化），
-    所以组合根由 Program.cs 自己写。
+    AwAUI 桌面应用：核心元包 + .awaui 标记编译器 + OS 对应的 AwAUI.Desktop.* 平台元包。
+    平台元包通过 NuGet buildTransitive 在应用程序集注入启动注册钩子；UsePlatformDetect()
+    在运行时使用当前 OS 注册的后端，无需手写 PlatformFactory 或平台常量。
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -13,28 +11,27 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
   </PropertyGroup>
+
+  <!-- 发布时优先按 RuntimeIdentifier 选择；普通 dotnet run 没有 RID 时按构建机 OS 选择。 -->
+  <PropertyGroup>
+    <AwAUIDesktopRuntime Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</AwAUIDesktopRuntime>
+    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">win</AwAUIDesktopRuntime>
+    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">osx</AwAUIDesktopRuntime>
+    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('Linux'))">linux</AwAUIDesktopRuntime>
+  </PropertyGroup>
+
   <ItemGroup>
-    <!-- 核心运行时、标准控件与默认渲染器 -->
-    <PackageReference Include="AwAUI" Version="0.1.0" />
+    <!-- 核心运行时、标准控件与默认 Fluent 主题 -->
+    <PackageReference Include="AwAUI" Version="0.1.3" />
     <!-- .awaui 源生成器：自动把项目里的 *.awaui 编译成组件类 -->
-    <PackageReference Include="AwAUI.Markup" Version="0.1.0" />
+    <PackageReference Include="AwAUI.Markup" Version="0.1.3" />
   </ItemGroup>
-  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
-    <PackageReference Include="AwAUI.Win32" Version="0.1.0" />
+  <ItemGroup>
+    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.1.3"
+                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('win'))" />
+    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.1.3"
+                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('osx'))" />
+    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.1.3"
+                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('linux'))" />
   </ItemGroup>
-  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('OSX'))">
-    <PackageReference Include="AwAUI.MacOS" Version="0.1.0" />
-  </ItemGroup>
-  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
-    <PackageReference Include="AwAUI.X11" Version="0.1.0" />
-  </ItemGroup>
-  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
-    <DefineConstants>$(DefineConstants);AWAUI_PLATFORM_WIN32</DefineConstants>
-  </PropertyGroup>
-  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('OSX'))">
-    <DefineConstants>$(DefineConstants);AWAUI_PLATFORM_MACOS</DefineConstants>
-  </PropertyGroup>
-  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
-    <DefineConstants>$(DefineConstants);AWAUI_PLATFORM_X11</DefineConstants>
-  </PropertyGroup>
 </Project>

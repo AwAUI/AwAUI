@@ -8,13 +8,13 @@
 dotnet run
 ```
 
-项目会按当前操作系统引用 `AwAUI.Win32`、`AwAUI.MacOS` 或 `AwAUI.X11` 之一；
-`AwAUI` 与 `AwAUI.Markup` 来自 NuGet，无需引用仓库内的项目。
+项目按 `RuntimeIdentifier`（普通运行时按当前操作系统）引用 `AwAUI.Desktop.Windows`、
+`AwAUI.Desktop.macOS` 或 `AwAUI.Desktop.Linux` 之一。平台元包会在应用启动时自动注册窗口后端，
+`Program.cs` 中的 `UsePlatformDetect()` 无需手写平台工厂。
 
 ## 结构
 
-- `Program.cs`：入口与组合根，创建平台窗口与 `UIHost`，挂载 `MainPage` 后运行消息循环。
-- `PlatformFactory.cs`：按构建时的操作系统（csproj 定义的 `AWAUI_PLATFORM_*` 常量）创建平台后端。
+- `Program.cs`：入口与组合根，用 `AwAppBuilder` 装配平台、渲染后端、文本引擎与 Fluent 主题。
 - `MainPage.awaui`：主页面（标记、C# 逻辑与作用域样式在同一个文件里）。
 
 在项目目录中可以用 `awaui compile MainPage.awaui` 查看编译出的 C#，用 `awaui format --check .` 检查格式。
