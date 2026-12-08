@@ -65,7 +65,7 @@ internal closed class RenderNode
     /// <summary>绘制范围的保守估计（含描边），在父坐标系中。</summary>
     public Rect Bounds = Rect.Empty;
 
-    public void Emit(DrawingContext dc, Color currentColor)
+    public void Emit(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer = null)
     {
         bool layer = Opacity < 1f;
         bool state = !Transform.IsIdentity || ClipRect.HasValue || Clip != null;
@@ -74,12 +74,12 @@ internal closed class RenderNode
         if (!Transform.IsIdentity) dc.Transform(Transform);
         if (ClipRect is { } r) dc.ClipRect(r);
         if (Clip != null) dc.ClipPath(Clip);
-        EmitContent(dc, currentColor);
+        EmitContent(dc, currentColor, textRenderer);
         if (layer) dc.PopLayer();
         else if (state) dc.Restore();
     }
 
-    protected abstract void EmitContent(DrawingContext dc, Color currentColor);
+    protected abstract void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer);
 
     public abstract bool DependsOnCurrentColor { get; }
 }
@@ -90,9 +90,9 @@ internal sealed class RenderGroup : RenderNode
 
     public RenderNode[] Children { get; }
 
-    protected override void EmitContent(DrawingContext dc, Color currentColor)
+    protected override void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer)
     {
-        foreach (var c in Children) c.Emit(dc, currentColor);
+        foreach (var c in Children) c.Emit(dc, currentColor, textRenderer);
     }
 
     public override bool DependsOnCurrentColor
@@ -122,7 +122,7 @@ internal sealed class RenderShape : RenderNode
     public Stroke? StrokeStyle { get; }
     public bool StrokeFirst { get; }
 
-    protected override void EmitContent(DrawingContext dc, Color currentColor)
+    protected override void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer)
     {
         if (StrokeFirst) EmitStroke(dc, currentColor);
         if (Fill != null) dc.FillPath(Path, Fill.Resolve(currentColor));
@@ -158,8 +158,116 @@ internal sealed class RenderImage : RenderNode
     /// <summary>元素的 opacity 直接乘到图像上（单个图像不需要透明度组）。</summary>
     public float ImageOpacity { get; }
 
-    protected override void EmitContent(DrawingContext dc, Color currentColor) =>
+    protected override void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer) =>
         dc.DrawImage(Image, Source, Destination, Sampling, ImageOpacity);
 
     public override bool DependsOnCurrentColor => false;
+}
+
+internal sealed class RenderTextSpan
+{
+    public RenderTextSpan(
+        string text,
+        float? x,
+        float? y,
+        float dx,
+        float dy,
+        string fontFamily,
+        float fontSize,
+        int fontWeight,
+        SvgFontStyle fontStyle,
+        SvgTextAnchor textAnchor,
+        SvgDominantBaseline dominantBaseline,
+        float letterSpacing,
+        SvgTextDecoration decoration,
+        RenderPaint? fill,
+        RenderPaint? stroke,
+        Stroke? strokeStyle,
+        float opacity)
+    {
+        Text = text;
+        X = x;
+        Y = y;
+        Dx = dx;
+        Dy = dy;
+        FontFamily = fontFamily;
+        FontSize = fontSize;
+        FontWeight = fontWeight;
+        FontStyle = fontStyle;
+        TextAnchor = textAnchor;
+        DominantBaseline = dominantBaseline;
+        LetterSpacing = letterSpacing;
+        Decoration = decoration;
+        Fill = fill;
+        Stroke = stroke;
+        StrokeStyle = strokeStyle;
+        Opacity = opacity;
+    }
+
+    public string Text { get; }
+    public float? X { get; }
+    public float? Y { get; }
+    public float Dx { get; }
+    public float Dy { get; }
+    public string FontFamily { get; }
+    public float FontSize { get; }
+    public int FontWeight { get; }
+    public SvgFontStyle FontStyle { get; }
+    public SvgTextAnchor TextAnchor { get; }
+    public SvgDominantBaseline DominantBaseline { get; }
+    public float LetterSpacing { get; }
+    public SvgTextDecoration Decoration { get; }
+    public RenderPaint? Fill { get; }
+    public RenderPaint? Stroke { get; }
+    public Stroke? StrokeStyle { get; }
+    public float Opacity { get; }
+
+    public bool DependsOnCurrentColor =>
+        Fill is { DependsOnCurrentColor: true } || Stroke is { DependsOnCurrentColor: true };
+}
+
+internal sealed class RenderText : RenderNode
+{
+    readonly SvgTextRenderer? _defaultRenderer;
+
+    public RenderText(float x, float y, RenderTextSpan[] spans, SvgTextRenderer? defaultRenderer)
+    {
+        X = x;
+        Y = y;
+        Spans = spans;
+        _defaultRenderer = defaultRenderer;
+    }
+
+    public float X { get; }
+    public float Y { get; }
+    public RenderTextSpan[] Spans { get; }
+
+    protected override void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer)
+    {
+        var renderer = textRenderer ?? _defaultRenderer;
+        if (renderer is null || Spans.Length == 0) return;
+        var resolved = new SvgTextSpan[Spans.Length];
+        for (int i = 0; i < Spans.Length; i++)
+        {
+            var s = Spans[i];
+            resolved[i] = new SvgTextSpan(
+                s.Text, s.X, s.Y, s.Dx, s.Dy,
+                s.FontFamily, s.FontSize, s.FontWeight, s.FontStyle,
+                s.TextAnchor, s.DominantBaseline, s.LetterSpacing, s.Decoration,
+                s.Fill?.Resolve(currentColor),
+                s.Stroke?.Resolve(currentColor),
+                s.StrokeStyle,
+                s.Opacity);
+        }
+        renderer.DrawText(dc, new SvgTextBlock(X, Y, resolved));
+    }
+
+    public override bool DependsOnCurrentColor
+    {
+        get
+        {
+            foreach (var s in Spans) if (s.DependsOnCurrentColor) return true;
+            return false;
+        }
+    }
 }

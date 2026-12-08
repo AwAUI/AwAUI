@@ -738,6 +738,8 @@ public sealed partial class InputManager
         {
             if (_root.FocusManager.FocusedElement is InputElement input && !input.IsDisabled && !input.ReadOnly)
                 CommitText(input, text);
+            else if (_root.FocusManager.FocusedElement is { } focused && !focused.IsDisabled && focused.CustomTextInputClient is { } custom && !custom.Options.IsReadOnly)
+                custom.Commit(text);
         }
         finally
         {
@@ -750,6 +752,7 @@ public sealed partial class InputManager
     {
         if (element is InputElement input) OnInputFocusLeaving(input);
         else if (element is NativeViewHostElement nativeHost) nativeHost.OnElementBlurred();
+        else OnCustomFocusLeaving(element);
         var pressed = _spacePressed;
         if (pressed is null || !ReferenceEquals(pressed, element)) return;
         _spacePressed = null;

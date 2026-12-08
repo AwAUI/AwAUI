@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.ExceptionServices;
 using AwAUI.Graphics.Interop;
 using AwAUI.Platform;
+using AwAUI.Text;
 using AwAUI.Threading;
 using AwAUI.UI.Accessibility;
 using AwAUI.UI.HotReload;
@@ -283,6 +284,15 @@ public sealed class UIRoot
     /// <summary>Build 之后的帧阶段（样式、布局、绘制）；集成前为 null。</summary>
     public FramePipeline? Pipeline { get; set; }
 
+    /// <summary>渲染管线的文本引擎（字体、整形、段落布局）；没有 <see cref="RenderPipeline"/> 时为 null。</summary>
+    public TextEngine? TextEngine => Pipeline is RenderPipeline p ? p.TextEngine : null;
+
+    /// <summary>平台 URI / 文件启动器（由宿主窗口提供）；无窗口时为 null。</summary>
+    public Launcher? Launcher => Host?.Window.Launcher;
+
+    /// <summary>平台文件选择与保存服务（由宿主窗口提供）；无窗口时为 null。</summary>
+    public StorageProvider? StorageProvider => Host?.Window.StorageProvider;
+
     /// <summary>已执行的帧数（每次 <see cref="RunFrame"/> 加一）。</summary>
     public long FrameNumber { get; private set; }
 
@@ -385,6 +395,7 @@ public sealed class UIRoot
                 _inPipeline = false;
             }
         }
+        FlushPostFrame();
         if (NeedsFrame) RaiseFrameRequested();
         ThrowUnhandled();
     }
@@ -393,7 +404,33 @@ public sealed class UIRoot
 
     List<Action> _afterLayout = new();
     List<Action> _afterLayoutSpare = new();
+    List<Action>? _postFrame;
+    List<Action>? _postFrameSpare;
     bool _layoutCompletedRaised;
+
+    /// <summary>在当前帧管线结束后于 UI 线程执行一次回调（用于绘制阶段观测到尺寸变更后安全通知组件，不重入绘制）。</summary>
+    internal void EnqueuePostFrame(Action callback)
+    {
+        (_postFrame ??= new List<Action>()).Add(callback);
+    }
+
+    void FlushPostFrame()
+    {
+        if (_postFrame is not { Count: > 0 }) return;
+        var batch = _postFrame;
+        _postFrame = _postFrameSpare ?? new List<Action>();
+        _postFrame.Clear();
+        _postFrameSpare = batch;
+        try
+        {
+            for (int i = 0; i < batch.Count; i++)
+                batch[i]();
+        }
+        finally
+        {
+            batch.Clear();
+        }
+    }
     List<Component>? _layoutRebuilds;
     bool _collectLayoutRebuilds;
 

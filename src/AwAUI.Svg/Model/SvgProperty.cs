@@ -9,14 +9,17 @@ internal enum SvgProperty : byte
     Fill, FillOpacity, FillRule,
     Stroke, StrokeWidth, StrokeOpacity, StrokeLinecap, StrokeLinejoin, StrokeMiterlimit, StrokeDasharray, StrokeDashoffset,
     Opacity, Color, Display, Visibility, Overflow,
-    ClipPath, ClipRule, StopColor, StopOpacity, FontSize, PaintOrder, ShapeRendering, ImageRendering,
+    ClipPath, ClipRule, StopColor, StopOpacity, FontSize, FontFamily, FontWeight, FontStyle,
+    TextAnchor, DominantBaseline, LetterSpacing, TextDecoration,
+    PaintOrder, ShapeRendering, ImageRendering,
+    MarkerStart, MarkerMid, MarkerEnd, Marker,
     // 只为诊断而识别（不支持）
-    Mask, Filter, MarkerStart, MarkerMid, MarkerEnd, Marker,
+    Mask, Filter,
 }
 
 internal static class SvgProperties
 {
-    public const int Count = (int)SvgProperty.Marker + 1;
+    public const int Count = (int)SvgProperty.Filter + 1;
 
     static readonly Dictionary<string, SvgProperty> ByName = new(StringComparer.Ordinal)
     {
@@ -41,6 +44,13 @@ internal static class SvgProperties
         ["stop-color"] = SvgProperty.StopColor,
         ["stop-opacity"] = SvgProperty.StopOpacity,
         ["font-size"] = SvgProperty.FontSize,
+        ["font-family"] = SvgProperty.FontFamily,
+        ["font-weight"] = SvgProperty.FontWeight,
+        ["font-style"] = SvgProperty.FontStyle,
+        ["text-anchor"] = SvgProperty.TextAnchor,
+        ["dominant-baseline"] = SvgProperty.DominantBaseline,
+        ["letter-spacing"] = SvgProperty.LetterSpacing,
+        ["text-decoration"] = SvgProperty.TextDecoration,
         ["paint-order"] = SvgProperty.PaintOrder,
         ["shape-rendering"] = SvgProperty.ShapeRendering,
         ["image-rendering"] = SvgProperty.ImageRendering,

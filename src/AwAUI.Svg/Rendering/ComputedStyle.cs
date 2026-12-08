@@ -10,6 +10,12 @@ namespace AwAUI.Svg.Rendering;
 /// <summary>表示 SVG 画法为 <c>currentColor</c> 的标记值。</summary>
 internal readonly struct CurrentColorPaint;
 
+/// <summary>表示 SVG 画法为 <c>context-fill</c> 的标记值（用于 marker / use）。</summary>
+internal readonly struct ContextFillPaint;
+
+/// <summary>表示 SVG 画法为 <c>context-stroke</c> 的标记值（用于 marker / use）。</summary>
+internal readonly struct ContextStrokePaint;
+
 /// <summary>SVG <c>url(#id)</c> 的可选回退画法（零装箱自定义 C# 15 Union）：<c>default</c> 表示无回退（<c>none</c>）。</summary>
 [Union]
 internal readonly struct SvgPaintFallback
@@ -70,6 +76,8 @@ internal readonly struct SvgPaint
     const byte TagUrl = 3;
     const byte TagUrlColorFallback = 4;
     const byte TagUrlCurrentColorFallback = 5;
+    const byte TagContextFill = 6;
+    const byte TagContextStroke = 7;
 
     readonly string? _url;
     readonly Color _color;
@@ -85,6 +93,20 @@ internal readonly struct SvgPaint
     public SvgPaint(CurrentColorPaint _)
     {
         _tag = TagCurrentColor;
+        _url = null;
+        _color = default;
+    }
+
+    public SvgPaint(ContextFillPaint _)
+    {
+        _tag = TagContextFill;
+        _url = null;
+        _color = default;
+    }
+
+    public SvgPaint(ContextStrokePaint _)
+    {
+        _tag = TagContextStroke;
         _url = null;
         _color = default;
     }
@@ -120,8 +142,22 @@ internal readonly struct SvgPaint
         TagUrl => new UrlPaint(_url!),
         TagUrlColorFallback => new UrlPaint(_url!, _color),
         TagUrlCurrentColorFallback => new UrlPaint(_url!, default(CurrentColorPaint)),
+        TagContextFill => default(ContextFillPaint),
+        TagContextStroke => default(ContextStrokePaint),
         _ => null,
     };
+
+    public bool TryGetValue(out ContextFillPaint value)
+    {
+        value = default;
+        return _tag == TagContextFill;
+    }
+
+    public bool TryGetValue(out ContextStrokePaint value)
+    {
+        value = default;
+        return _tag == TagContextStroke;
+    }
 
     public bool TryGetValue(out Color value)
     {
@@ -168,6 +204,8 @@ internal readonly struct SvgPaint
             paint = new UrlPaint(id, fallback);
             return true;
         }
+        if (s.Equals("context-fill", StringComparison.OrdinalIgnoreCase)) { paint = default(ContextFillPaint); return true; }
+        if (s.Equals("context-stroke", StringComparison.OrdinalIgnoreCase)) { paint = default(ContextStrokePaint); return true; }
         if (!TryParseFallback(s, out var simple)) return false;
         paint = simple switch
         {
@@ -243,6 +281,16 @@ internal sealed class ComputedStyle
     public bool Visible = true;
     public FillRule ClipRule = FillRule.NonZero;
     public float FontSize = 16;
+    public string FontFamily = "sans-serif";
+    public int FontWeight = 400;
+    public SvgFontStyle FontStyle = SvgFontStyle.Normal;
+    public SvgTextAnchor TextAnchor = SvgTextAnchor.Start;
+    public SvgDominantBaseline DominantBaseline = SvgDominantBaseline.Auto;
+    public float LetterSpacing;
+    public SvgTextDecoration TextDecoration = SvgTextDecoration.None;
+    public string? MarkerStart;
+    public string? MarkerMid;
+    public string? MarkerEnd;
     public bool StrokeFirst;
     public bool AntiAlias = true;
     /// <summary>image-rendering 为 pixelated / crisp-edges / optimizeSpeed：&lt;image&gt; 用最近邻采样。</summary>
@@ -258,7 +306,8 @@ internal sealed class ComputedStyle
     public float StopOpacity = 1;
     public string? Mask;
     public string? Filter;
-    public bool HasMarkers;
+
+    public bool HasMarkers => MarkerStart != null || MarkerMid != null || MarkerEnd != null;
 
     public static ComputedStyle Initial { get; } = new();
 
@@ -271,6 +320,10 @@ internal sealed class ComputedStyle
             StrokeCap = StrokeCap, StrokeJoin = StrokeJoin, StrokeMiterLimit = StrokeMiterLimit,
             StrokeDashes = StrokeDashes, StrokeDashOffset = StrokeDashOffset,
             CurrentColor = CurrentColor, Visible = Visible, ClipRule = ClipRule, FontSize = FontSize,
+            FontFamily = FontFamily, FontWeight = FontWeight, FontStyle = FontStyle,
+            TextAnchor = TextAnchor, DominantBaseline = DominantBaseline, LetterSpacing = LetterSpacing,
+            TextDecoration = TextDecoration,
+            MarkerStart = MarkerStart, MarkerMid = MarkerMid, MarkerEnd = MarkerEnd,
             StrokeFirst = StrokeFirst, AntiAlias = AntiAlias, PixelatedImages = PixelatedImages,
         };
     }
@@ -359,8 +412,21 @@ internal sealed class ComputedStyle
             case SvgProperty.ImageRendering: PixelatedImages = o.PixelatedImages; break;
             case SvgProperty.Mask: Mask = o.Mask; break;
             case SvgProperty.Filter: Filter = o.Filter; break;
-            case SvgProperty.MarkerStart: case SvgProperty.MarkerMid: case SvgProperty.MarkerEnd: case SvgProperty.Marker:
-                HasMarkers = o.HasMarkers; break;
+            case SvgProperty.FontFamily: FontFamily = o.FontFamily; break;
+            case SvgProperty.FontWeight: FontWeight = o.FontWeight; break;
+            case SvgProperty.FontStyle: FontStyle = o.FontStyle; break;
+            case SvgProperty.TextAnchor: TextAnchor = o.TextAnchor; break;
+            case SvgProperty.DominantBaseline: DominantBaseline = o.DominantBaseline; break;
+            case SvgProperty.LetterSpacing: LetterSpacing = o.LetterSpacing; break;
+            case SvgProperty.TextDecoration: TextDecoration = o.TextDecoration; break;
+            case SvgProperty.MarkerStart: MarkerStart = o.MarkerStart; break;
+            case SvgProperty.MarkerMid: MarkerMid = o.MarkerMid; break;
+            case SvgProperty.MarkerEnd: MarkerEnd = o.MarkerEnd; break;
+            case SvgProperty.Marker:
+                MarkerStart = o.MarkerStart;
+                MarkerMid = o.MarkerMid;
+                MarkerEnd = o.MarkerEnd;
+                break;
         }
     }
 
@@ -492,11 +558,109 @@ internal sealed class ComputedStyle
             case SvgProperty.Filter:
                 Filter = v.Equals("none", StringComparison.OrdinalIgnoreCase) ? null : v;
                 return true;
-            case SvgProperty.MarkerStart: case SvgProperty.MarkerMid: case SvgProperty.MarkerEnd: case SvgProperty.Marker:
-                HasMarkers = !v.Equals("none", StringComparison.OrdinalIgnoreCase);
+            case SvgProperty.FontFamily:
+                if (v.Length == 0) return false;
+                FontFamily = v;
+                return true;
+            case SvgProperty.FontWeight:
+                return TryFontWeight(v, ref FontWeight);
+            case SvgProperty.FontStyle:
+                switch (v.ToLowerInvariant())
+                {
+                    case "normal": FontStyle = SvgFontStyle.Normal; return true;
+                    case "italic": FontStyle = SvgFontStyle.Italic; return true;
+                    case "oblique": FontStyle = SvgFontStyle.Oblique; return true;
+                    default: return false;
+                }
+            case SvgProperty.TextAnchor:
+                switch (v.ToLowerInvariant())
+                {
+                    case "start": TextAnchor = SvgTextAnchor.Start; return true;
+                    case "middle": TextAnchor = SvgTextAnchor.Middle; return true;
+                    case "end": TextAnchor = SvgTextAnchor.End; return true;
+                    default: return false;
+                }
+            case SvgProperty.DominantBaseline:
+                switch (v.ToLowerInvariant())
+                {
+                    case "auto": DominantBaseline = SvgDominantBaseline.Auto; return true;
+                    case "alphabetic": DominantBaseline = SvgDominantBaseline.Alphabetic; return true;
+                    case "middle": DominantBaseline = SvgDominantBaseline.Middle; return true;
+                    case "central": DominantBaseline = SvgDominantBaseline.Central; return true;
+                    case "hanging": DominantBaseline = SvgDominantBaseline.Hanging; return true;
+                    case "text-top": case "text-before-edge": DominantBaseline = SvgDominantBaseline.TextTop; return true;
+                    case "text-bottom": case "text-after-edge": case "ideographic": DominantBaseline = SvgDominantBaseline.TextBottom; return true;
+                    case "mathematical": DominantBaseline = SvgDominantBaseline.Mathematical; return true;
+                    default: return false;
+                }
+            case SvgProperty.LetterSpacing:
+                if (v.Equals("normal", StringComparison.OrdinalIgnoreCase)) { LetterSpacing = 0; return true; }
+                if (!SvgLength.TryParse(v, out var ls)) return false;
+                LetterSpacing = ls.Resolve(viewport, LengthAxis.X, FontSize);
+                return true;
+            case SvgProperty.TextDecoration:
+                return TryTextDecoration(v, ref TextDecoration);
+            case SvgProperty.MarkerStart:
+                return TryMarkerRef(v, out MarkerStart);
+            case SvgProperty.MarkerMid:
+                return TryMarkerRef(v, out MarkerMid);
+            case SvgProperty.MarkerEnd:
+                return TryMarkerRef(v, out MarkerEnd);
+            case SvgProperty.Marker:
+                if (!TryMarkerRef(v, out var mref)) return false;
+                MarkerStart = MarkerMid = MarkerEnd = mref;
                 return true;
         }
         return false;
+    }
+
+    static bool TryMarkerRef(string v, out string? markerId)
+    {
+        markerId = null;
+        if (v.Equals("none", StringComparison.OrdinalIgnoreCase)) return true;
+        if (SvgRef.TryParseUrl(v, out var id, out int end) && end == v.Length)
+        {
+            markerId = id;
+            return true;
+        }
+        return false;
+    }
+
+    static bool TryFontWeight(string v, ref int target)
+    {
+        switch (v.ToLowerInvariant())
+        {
+            case "normal": target = 400; return true;
+            case "bold": target = 700; return true;
+            case "bolder": target = Math.Min(900, target + 200); return true;
+            case "lighter": target = Math.Max(100, target - 200); return true;
+        }
+        if (SvgNumber.TryParse(v, out float n) && n >= 1 && n <= 1000)
+        {
+            target = (int)Math.Round(n);
+            return true;
+        }
+        return false;
+    }
+
+    static bool TryTextDecoration(string v, ref SvgTextDecoration target)
+    {
+        var lower = v.ToLowerInvariant();
+        if (lower == "none") { target = SvgTextDecoration.None; return true; }
+        SvgTextDecoration dec = SvgTextDecoration.None;
+        foreach (var part in lower.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            switch (part)
+            {
+                case "underline": dec |= SvgTextDecoration.Underline; break;
+                case "line-through": dec |= SvgTextDecoration.LineThrough; break;
+                case "overline": dec |= SvgTextDecoration.Overline; break;
+                default: return false;
+            }
+        }
+        if (dec == SvgTextDecoration.None) return false;
+        target = dec;
+        return true;
     }
 
     static bool TryOpacity(string v, ref float target)

@@ -161,7 +161,7 @@ public sealed class SvgDocument
         else context.Save();
         if (options.ClipToViewport) context.ClipRect(destination);
         context.Transform(m);
-        _root.Emit(context, options.CurrentColor);
+        _root.Emit(context, options.CurrentColor, options.TextRenderer);
         if (layer) context.PopLayer();
         else context.Restore();
     }

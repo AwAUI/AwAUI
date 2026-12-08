@@ -19,7 +19,10 @@ internal sealed class SvgRenderBuilder
     readonly int _maxDepth;
     readonly Size _rootViewport;
     readonly HashSet<SvgNode> _activeUses = new();
+    readonly HashSet<SvgNode> _activeMarkers = new();
     readonly HashSet<string> _reported = new(StringComparer.Ordinal);
+    SvgPaint _contextFill = SvgPaint.None;
+    SvgPaint _contextStroke = SvgPaint.None;
     readonly Dictionary<SvgNode, GeometryEntry> _geometry = new();
     readonly Dictionary<SvgNode, ComputedStyle> _originalStyles = new();
     readonly Dictionary<SvgNode, StopInfo[]> _stopCache = new();
@@ -125,9 +128,15 @@ internal sealed class SvgRenderBuilder
             case SvgElementKind.RadialGradient:
             case SvgElementKind.Stop:
             case SvgElementKind.ClipPath:
+            case SvgElementKind.Marker:
+            case SvgElementKind.TSpan:
             case SvgElementKind.Style:
             case SvgElementKind.Descriptive:
                 _nodeBudget--; // 跳过的子元素也计入预算：否则被 use 大量复用的组每个实例都要白白遍历它们
+                return null;
+            case SvgElementKind.Text when _options.TextRenderer is null:
+                _nodeBudget--;
+                ReportOnce(SvgDiagnosticCode.UnsupportedElement, "<text> is not supported without SvgParseOptions.TextRenderer and was ignored.", n);
                 return null;
             case SvgElementKind.Unsupported:
                 _nodeBudget--;
@@ -156,6 +165,7 @@ internal sealed class SvgRenderBuilder
                     SvgElementKind.Svg => BuildViewport(n, style, null, null),
                     SvgElementKind.Use => BuildUse(n, style),
                     SvgElementKind.Image => BuildImage(n, style),
+                    SvgElementKind.Text => BuildText(n, style),
                     _ => BuildShape(n, style),
                 };
             }
@@ -362,11 +372,9 @@ internal sealed class SvgRenderBuilder
     RenderNode? ApplyCommon(SvgNode n, ComputedStyle style, RenderNode r, in Matrix3x2 transform)
     {
         if (!transform.IsIdentity) r.Transform *= transform;
-        if (r is not (RenderShape or RenderImage) && style.Opacity < 1) r.Opacity = style.Opacity;
+        if (r is not (RenderShape or RenderImage or RenderText) && style.Opacity < 1) r.Opacity = style.Opacity;
         if (style.Mask != null) ReportOnce(SvgDiagnosticCode.UnsupportedFeature, "Masks are not supported; the mask was ignored.", n);
         if (style.Filter != null) ReportOnce(SvgDiagnosticCode.UnsupportedFeature, "Filters are not supported; the filter was ignored.", n);
-        if (style.HasMarkers && r is RenderShape)
-            ReportOnce(SvgDiagnosticCode.UnsupportedFeature, "Markers are not supported and were ignored.", n);
 
         if (style.ClipPath != null)
         {
@@ -549,7 +557,334 @@ internal sealed class SvgRenderBuilder
             LocalBBox = bbox,
             Opacity = opacity,
         };
+        if (style.HasMarkers && n.Kind is SvgElementKind.Path or SvgElementKind.Line or SvgElementKind.Polyline or SvgElementKind.Polygon)
+        {
+            var markers = BuildMarkers(n, style, path);
+            if (markers is { Count: > 0 })
+            {
+                var items = new RenderNode[markers.Count + 1];
+                items[0] = shape;
+                Finish(shape);
+                for (int i = 0; i < markers.Count; i++) items[i + 1] = markers[i];
+                return MakeGroup(items);
+            }
+        }
         return shape;
+    }
+
+    // ---------------------------------------------------------------- Markers
+
+    List<RenderNode>? BuildMarkers(SvgNode shapeNode, ComputedStyle shapeStyle, VectorPath path)
+    {
+        var vertices = PathGeometry.ExtractMarkerVertices(path);
+        if (vertices.Count == 0) return null;
+
+        List<RenderNode>? nodes = null;
+        foreach (var v in vertices)
+        {
+            string? markerId = v.Kind switch
+            {
+                PathGeometry.MarkerVertexKind.Start => shapeStyle.MarkerStart,
+                PathGeometry.MarkerVertexKind.Mid => shapeStyle.MarkerMid,
+                PathGeometry.MarkerVertexKind.End => shapeStyle.MarkerEnd,
+                _ => null,
+            };
+            if (markerId is null) continue;
+            if (!_ids.TryGetValue(markerId, out var marker) || marker.Kind != SvgElementKind.Marker)
+            {
+                Report(SvgDiagnosticCode.MissingReference, "Marker reference '#" + Truncate(markerId) + "' was not found.", shapeNode);
+                continue;
+            }
+            if (!_activeMarkers.Add(marker))
+            {
+                Report(SvgDiagnosticCode.CircularReference, "Circular <marker> reference '#" + Truncate(markerId) + "' was ignored.", shapeNode);
+                continue;
+            }
+            try
+            {
+                var built = BuildMarkerInstance(marker, shapeStyle, v);
+                if (built is not null) (nodes ??= new List<RenderNode>()).Add(built);
+            }
+            finally
+            {
+                _activeMarkers.Remove(marker);
+            }
+        }
+        return nodes;
+    }
+
+    RenderNode? BuildMarkerInstance(SvgNode marker, ComputedStyle shapeStyle, in PathGeometry.MarkerVertex vertex)
+    {
+        if (!Enter(marker)) return null;
+        var savedViewport = _viewport;
+        var savedFill = _contextFill;
+        var savedStroke = _contextStroke;
+        try
+        {
+            // SVG 2：marker 样式从其在文档中的父链计算（Mermaid 常见把 marker 放进 <defs> 并自带 fill/stroke 或使用 context-stroke）
+            var markerStyle = ComputedStyle.Compute(ComputedStyle.Initial, marker, _viewport, _diag);
+            if (markerStyle.DisplayNone || markerStyle.Opacity <= 0) return null;
+
+            float mw = Length(marker, "markerWidth", LengthAxis.X, 3f, markerStyle);
+            float mh = Length(marker, "markerHeight", LengthAxis.Y, 3f, markerStyle);
+            if (!(mw > 0 && mh > 0)) return null;
+
+            bool userSpace = string.Equals(marker.Attr("markerUnits")?.Trim(), "userSpaceOnUse", StringComparison.Ordinal);
+            float unitScale = userSpace ? 1f : shapeStyle.StrokeWidth;
+            if (!(unitScale > 0) || !SvgNumber.IsFinite(unitScale)) return null;
+
+            float angle = ResolveMarkerOrient(marker.Attr("orient"), vertex);
+
+            Rect? viewBox = null;
+            if (marker.Attr("viewBox") is { } vbText)
+            {
+                if (!TryParseViewBox(vbText, out var vb, out bool disable))
+                    Report(SvgDiagnosticCode.InvalidValue, "Invalid viewBox '" + Truncate(vbText) + "' on <marker> was ignored.", marker);
+                else if (disable) return null;
+                else viewBox = vb;
+            }
+            var par = ParseAspect(marker.Attr("preserveAspectRatio"), marker);
+
+            var innerViewport = viewBox ?? new Rect(0, 0, mw, mh);
+            _viewport = innerViewport.Size;
+            float refX = ParseMarkerRef(marker.Attr("refX"), innerViewport, LengthAxis.X, markerStyle);
+            float refY = ParseMarkerRef(marker.Attr("refY"), innerViewport, LengthAxis.Y, markerStyle);
+
+            var vbToBox = viewBox is { } vbr
+                ? par.GetTransform(vbr, new Rect(0, 0, mw, mh))
+                : Matrix3x2.Identity;
+
+            // 先把 ref 点移到局部原点，再按 viewBox 映射到 markerWidth×markerHeight，再缩放、旋转并平移到路径顶点
+            var refOffset = Matrix3x2.CreateTranslation(-refX, -refY);
+            var localToOuter = refOffset * vbToBox;
+            if (unitScale != 1f) localToOuter *= Matrix3x2.CreateScale(unitScale);
+            if (angle != 0f) localToOuter *= Matrix3x2.CreateRotation(angle);
+            localToOuter *= Matrix3x2.CreateTranslation(vertex.Position.X, vertex.Position.Y);
+
+            _contextFill = shapeStyle.Fill;
+            _contextStroke = shapeStyle.Stroke;
+
+            RenderGroup? content;
+            var savedCtm = PushTransform(localToOuter);
+            try { content = BuildChildren(marker, markerStyle); }
+            finally { _ctm = savedCtm; }
+            if (content is null) return null;
+
+            content.Transform = localToOuter;
+            if (!markerStyle.OverflowVisible && viewBox is { } clipVb)
+                content.ClipRect = clipVb;
+            if (markerStyle.Opacity < 1f) content.Opacity = markerStyle.Opacity;
+            Finish(content);
+            return content;
+        }
+        finally
+        {
+            _viewport = savedViewport;
+            _contextFill = savedFill;
+            _contextStroke = savedStroke;
+            _depth--;
+        }
+    }
+
+    static float ParseMarkerRef(string? text, Rect box, LengthAxis axis, ComputedStyle style)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return 0f;
+        var t = text!.Trim().ToLowerInvariant();
+        if (axis == LengthAxis.X)
+        {
+            if (t == "left") return box.Left;
+            if (t == "center") return box.Left + box.Width * 0.5f;
+            if (t == "right") return box.Right;
+        }
+        else
+        {
+            if (t == "top") return box.Top;
+            if (t == "center") return box.Top + box.Height * 0.5f;
+            if (t == "bottom") return box.Bottom;
+        }
+        return SvgLength.TryParse(text, out var len) ? len.Resolve(box.Size, axis, style.FontSize) : 0f;
+    }
+
+    static float ResolveMarkerOrient(string? orient, in PathGeometry.MarkerVertex vertex)
+    {
+        if (string.IsNullOrWhiteSpace(orient)) return 0f;
+        var s = orient!.Trim();
+        if (s.Equals("auto", StringComparison.OrdinalIgnoreCase)) return vertex.Angle;
+        if (s.Equals("auto-start-reverse", StringComparison.OrdinalIgnoreCase))
+            return vertex.Kind == PathGeometry.MarkerVertexKind.Start ? vertex.Angle + MathF.PI : vertex.Angle;
+
+        var lower = s.ToLowerInvariant();
+        if (lower.EndsWith("deg", StringComparison.Ordinal) && SvgNumber.TryParse(lower.Substring(0, lower.Length - 3), out float deg))
+            return deg * (MathF.PI / 180f);
+        if (lower.EndsWith("rad", StringComparison.Ordinal) && SvgNumber.TryParse(lower.Substring(0, lower.Length - 3), out float rad))
+            return rad;
+        if (lower.EndsWith("grad", StringComparison.Ordinal) && SvgNumber.TryParse(lower.Substring(0, lower.Length - 4), out float grad))
+            return grad * (MathF.PI / 200f);
+        if (lower.EndsWith("turn", StringComparison.Ordinal) && SvgNumber.TryParse(lower.Substring(0, lower.Length - 4), out float turn))
+            return turn * (2f * MathF.PI);
+        if (SvgNumber.TryParse(lower, out float plainDeg))
+            return plainDeg * (MathF.PI / 180f);
+        return 0f;
+    }
+
+    // ---------------------------------------------------------------- Text / TSpan
+
+    RenderNode? BuildText(SvgNode n, ComputedStyle style)
+    {
+        if (!style.Visible) return null;
+        float x = FirstLength(n, "x", LengthAxis.X, style) ?? 0f;
+        float y = FirstLength(n, "y", LengthAxis.Y, style) ?? 0f;
+        float dx = FirstLength(n, "dx", LengthAxis.X, style) ?? 0f;
+        float dy = FirstLength(n, "dy", LengthAxis.Y, style) ?? 0f;
+        bool preserveSpace = string.Equals(GetXmlSpace(n), "preserve", StringComparison.OrdinalIgnoreCase);
+
+        var spans = new List<RenderTextSpan>();
+        CollectTextSpans(n, style, x + dx, y + dy, isRoot: true, preserveSpace, spans);
+        if (spans.Count == 0) return null;
+
+        // 估算保守包围盒（用于离屏透明度组和裁剪范围）
+        float maxFont = style.FontSize;
+        int totalChars = 0;
+        foreach (var s in spans)
+        {
+            if (s.FontSize > maxFont) maxFont = s.FontSize;
+            totalChars += s.Text.Length;
+        }
+        float estW = Math.Max(maxFont * Math.Max(1, totalChars), maxFont * 2f);
+        float estH = maxFont * Math.Max(2f, spans.Count * 1.6f);
+        var bbox = new Rect(x - estW, y - estH, estW * 2f, estH * 2f);
+
+        return new RenderText(x + dx, y + dy, spans.ToArray(), _options.TextRenderer)
+        {
+            LocalBBox = bbox,
+            Opacity = style.Opacity,
+        };
+    }
+
+    void CollectTextSpans(SvgNode node, ComputedStyle style, float? inheritedX, float? inheritedY, bool isRoot, bool preserveSpace, List<RenderTextSpan> spans)
+    {
+        var content = node.Xml.Content;
+        if (content is null || content.Count == 0) return;
+
+        bool firstPiece = true;
+        float? pendingX = isRoot ? null : inheritedX;
+        float? pendingY = isRoot ? null : inheritedY;
+        float pendingDx = isRoot ? 0f : (FirstLength(node, "dx", LengthAxis.X, style) ?? 0f);
+        float pendingDy = isRoot ? 0f : (FirstLength(node, "dy", LengthAxis.Y, style) ?? 0f);
+
+        // 建立 XmlElement → SvgNode 映射（仅当前节点的直接子元素）
+        for (int i = 0; i < content.Count; i++)
+        {
+            var item = content[i];
+            if (item.Text is { } rawText)
+            {
+                string text = NormalizeSvgText(rawText, preserveSpace, trimStart: spans.Count == 0 && firstPiece, trimEnd: i == content.Count - 1 && isRoot);
+                if (text.Length == 0) continue;
+
+                var fill = BuildPaint(style.Fill, style.FillOpacity, style, Rect.Empty, node);
+                Stroke? strokeStyle = style.Stroke.HasValue && style.StrokeWidth > 0
+                    ? new Stroke(style.StrokeWidth, style.StrokeCap, style.StrokeJoin, style.StrokeMiterLimit, style.StrokeDashes, style.StrokeDashOffset)
+                    : null;
+                var stroke = strokeStyle is not null ? BuildPaint(style.Stroke, style.StrokeOpacity, style, Rect.Empty, node) : null;
+                if (stroke is null) strokeStyle = null;
+
+                spans.Add(new RenderTextSpan(
+                    text,
+                    firstPiece ? pendingX : null,
+                    firstPiece ? pendingY : null,
+                    firstPiece ? pendingDx : 0f,
+                    firstPiece ? pendingDy : 0f,
+                    style.FontFamily,
+                    style.FontSize,
+                    style.FontWeight,
+                    style.FontStyle,
+                    style.TextAnchor,
+                    style.DominantBaseline,
+                    style.LetterSpacing,
+                    style.TextDecoration,
+                    fill,
+                    stroke,
+                    strokeStyle,
+                    isRoot ? 1f : style.Opacity));
+
+                firstPiece = false;
+                pendingX = null;
+                pendingY = null;
+                pendingDx = 0f;
+                pendingDy = 0f;
+            }
+            else if (item.Element is { } childXml)
+            {
+                SvgNode? childNode = null;
+                foreach (var c in node.Children)
+                {
+                    if (ReferenceEquals(c.Xml, childXml)) { childNode = c; break; }
+                }
+                if (childNode is null || childNode.Kind != SvgElementKind.TSpan) continue;
+                var childStyle = ComputedStyle.Compute(style, childNode, _viewport, _diag);
+                if (childStyle.DisplayNone || !childStyle.Visible || childStyle.Opacity <= 0) continue;
+                float? cx = FirstLength(childNode, "x", LengthAxis.X, childStyle);
+                float? cy = FirstLength(childNode, "y", LengthAxis.Y, childStyle);
+                bool childPreserve = GetXmlSpace(childNode) is { } sp
+                    ? string.Equals(sp, "preserve", StringComparison.OrdinalIgnoreCase)
+                    : preserveSpace;
+                CollectTextSpans(childNode, childStyle, cx, cy, isRoot: false, childPreserve, spans);
+            }
+        }
+    }
+
+    float? FirstLength(SvgNode n, string attr, LengthAxis axis, ComputedStyle style)
+    {
+        var text = n.Attr(attr);
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var span = text!.AsSpan().Trim();
+        int pos = 0;
+        if (SvgLength.TryScan(span, ref pos, out var len))
+            return len.Resolve(_viewport, axis, style.FontSize);
+        return null;
+    }
+
+    static string? GetXmlSpace(SvgNode n)
+    {
+        foreach (var a in n.Xml.Attributes)
+            if (a.Name == "space" && (a.Prefix == "xml" || a.Prefix == null)) return a.Value;
+        return null;
+    }
+
+    static string NormalizeSvgText(string text, bool preserve, bool trimStart, bool trimEnd)
+    {
+        if (text.Length == 0) return string.Empty;
+        if (preserve)
+        {
+            var chars = text.ToCharArray();
+            for (int i = 0; i < chars.Length; i++)
+                if (chars[i] is '\t' or '\r' or '\n') chars[i] = ' ';
+            return new string(chars);
+        }
+        var sb = new System.Text.StringBuilder(text.Length);
+        bool prevSpace = false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c is '\r' or '\n')
+            {
+                if (!prevSpace) { sb.Append(' '); prevSpace = true; }
+                continue;
+            }
+            if (c is ' ' or '\t')
+            {
+                if (!prevSpace) { sb.Append(' '); prevSpace = true; }
+            }
+            else
+            {
+                sb.Append(c);
+                prevSpace = false;
+            }
+        }
+        int start = 0, end = sb.Length;
+        if (trimStart) while (start < end && sb[start] == ' ') start++;
+        if (trimEnd) while (end > start && sb[end - 1] == ' ') end--;
+        return start == 0 && end == sb.Length ? sb.ToString() : sb.ToString(start, end - start);
     }
 
     Stroke? MakeStroke(ComputedStyle style, VectorPath path, SvgNode n)
@@ -730,6 +1065,8 @@ internal sealed class SvgRenderBuilder
         {
             Color c => Solid(c, opacity, aa),
             CurrentColorPaint => CurrentColor(style, opacity, aa),
+            ContextFillPaint => _contextFill.HasValue ? BuildPaint(_contextFill, opacity, style, bbox, n) : null,
+            ContextStrokePaint => _contextStroke.HasValue ? BuildPaint(_contextStroke, opacity, style, bbox, n) : null,
             UrlPaint url => BuildUrlPaint(url, opacity, style, bbox, n, aa),
             _ => null,
         };
@@ -1152,6 +1489,10 @@ internal sealed class SvgRenderBuilder
         else if (r is RenderImage img)
         {
             content = img.Destination;
+        }
+        else if (r is RenderText txt)
+        {
+            content = txt.LocalBBox;
         }
         else
         {

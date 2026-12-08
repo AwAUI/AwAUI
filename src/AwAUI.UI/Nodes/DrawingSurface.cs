@@ -1,0 +1,312 @@
+using System;
+using AwAUI.Css;
+using AwAUI.Graphics;
+using AwAUI.Layout;
+using AwAUI.Platform;
+using AwAUI.Text;
+
+namespace AwAUI.UI;
+
+/// <summary>布局测量阶段传给 <see cref="DrawingSurface.Measure"/> 的上下文（宽度约束、文本引擎、DPI 缩放与计算样式）。</summary>
+public readonly struct DrawingSurfaceMeasureContext
+{
+    public DrawingSurfaceMeasureContext(in MeasureConstraints constraints, TextEngine textEngine, float scale, ComputedStyle? style)
+    {
+        Constraints = constraints;
+        TextEngine = textEngine;
+        Scale = scale;
+        Style = style;
+    }
+
+    public MeasureConstraints Constraints { get; }
+    public TextEngine TextEngine { get; }
+    public float Scale { get; }
+    public ComputedStyle? Style { get; }
+
+    /// <summary>可用宽度（确定值返回像素数，min-content 返回 0，max-content 返回 <see cref="float.PositiveInfinity"/>）。</summary>
+    public float AvailableWidth => Constraints.Width.Kind switch
+    {
+        AvailableSpaceKind.Definite => Constraints.Width.Value,
+        AvailableSpaceKind.MinContent => 0f,
+        _ => float.PositiveInfinity,
+    };
+
+    /// <summary>可用高度（确定值返回像素数，min-content 返回 0，max-content 返回 <see cref="float.PositiveInfinity"/>）。</summary>
+    public float AvailableHeight => Constraints.Height.Kind switch
+    {
+        AvailableSpaceKind.Definite => Constraints.Height.Value,
+        AvailableSpaceKind.MinContent => 0f,
+        _ => float.PositiveInfinity,
+    };
+}
+
+/// <summary>绘制阶段传给 <see cref="DrawingSurface.Draw"/> 的上下文。</summary>
+public readonly struct DrawingSurfacePaintContext
+{
+    public DrawingSurfacePaintContext(DrawingContext drawingContext, Rect contentBox, TextEngine textEngine, ComputedStyle style, float scale)
+    {
+        DrawingContext = drawingContext;
+        ContentBox = contentBox;
+        TextEngine = textEngine;
+        Style = style;
+        Scale = scale;
+    }
+
+    public DrawingContext DrawingContext { get; }
+    public Rect ContentBox { get; }
+    public TextEngine TextEngine { get; }
+    public ComputedStyle Style { get; }
+    public float Scale { get; }
+}
+
+/// <summary>
+/// 支持布局约束测量与按版本/命令式局部重绘的高性能自绘表面（标签 <c>canvas</c>）。
+/// <para>
+/// 与 <see cref="PaintSurface"/> 相比：
+/// 1) <see cref="Measure"/> 在布局阶段直接接收容器的 <see cref="MeasureConstraints"/> 与 <see cref="TextEngine"/>，
+///    适合流式折行 Markdown 段落、比例列宽表格与虚拟化视口，消除首帧测量抖动；
+/// 2) 当 <see cref="AlwaysRepaint"/> 为 false（默认）且 <see cref="PaintVersion"/> 未变时，父组件重建不会触发重录，
+///    便于代码编辑器将背景、文本、装饰、光标拆为独立图层，光标闪烁仅重绘光标层；
+/// 3) 可通过 <see cref="DrawingSurfaceElement.InvalidatePaint"/> / <see cref="DrawingSurfaceElement.InvalidateLayout"/> 跳过组件重建直接标脏。
+/// </para>
+/// </summary>
+public sealed class DrawingSurface : ElementNode
+{
+    public DrawingSurface() { }
+
+    public DrawingSurface(Action<DrawingSurfacePaintContext>? draw) => Draw = draw;
+
+    /// <summary>自定义布局测量回调。为空时按固定 <see cref="Width"/> / <see cref="Height"/>（或 CSS 尺寸）布局。</summary>
+    public Func<DrawingSurfaceMeasureContext, Size>? Measure { get; set; }
+
+    /// <summary>可选基线计算（相对内容盒顶部，NaN 表示使用默认底边基线）。</summary>
+    public Func<Size, float>? Baseline { get; set; }
+
+    /// <summary>矢量与文本绘制回调，在 UI 线程绘制录制阶段执行。</summary>
+    public Action<DrawingSurfacePaintContext>? Draw { get; set; }
+
+    /// <summary>可选固有宽度（仅在未提供 <see cref="Measure"/> 且 CSS 未指定宽度时生效）。</summary>
+    public float? Width { get; set; }
+
+    /// <summary>可选固有高度（仅在未提供 <see cref="Measure"/> 且 CSS 未指定高度时生效）。</summary>
+    public float? Height { get; set; }
+
+    /// <summary>绘制版本号：变化时（或 <see cref="Draw"/> 委托变更 / <see cref="AlwaysRepaint"/> 为 true）标脏重绘。</summary>
+    public int PaintVersion { get; set; }
+
+    /// <summary>布局版本号：变化时（或 <see cref="Measure"/> 委托变更）标脏重新测量与绘制。</summary>
+    public int LayoutVersion { get; set; }
+
+    /// <summary>是否在每次协调 Diff 时强制重绘（默认 false，按 <see cref="PaintVersion"/> 缓存以支持多图层独立失效）。</summary>
+    public bool AlwaysRepaint { get; set; }
+
+    /// <summary>是否自动裁剪到内容盒（默认 true）。</summary>
+    public bool ClipToBounds { get; set; } = true;
+
+    /// <summary>可选自定义文本输入客户端（IME），挂载到对应的 <see cref="Element.CustomTextInputClient"/>。</summary>
+    public ITextInputClient? TextInputClient { get; set; }
+
+    /// <summary>内容盒尺寸或 DPI 缩放比例变化时，在当前帧管线结束后于 UI 线程触发（去重）。</summary>
+    public Action<Rect, float>? OnContentBoxChanged { get; set; }
+
+    protected internal override Element CreateElement() => new DrawingSurfaceElement();
+
+    protected internal override void Diff(ElementNode? oldNode, Element element)
+    {
+        base.Diff(oldNode, element);
+        var old = (DrawingSurface?)oldNode;
+        var e = (DrawingSurfaceElement)element;
+
+        bool first = old is null;
+        bool measureChanged = first || !ReferenceEquals(old!.Measure, Measure) || !ReferenceEquals(old.Baseline, Baseline)
+            || old.LayoutVersion != LayoutVersion || old.Width != Width || old.Height != Height;
+        bool drawChanged = first || AlwaysRepaint || !ReferenceEquals(old!.Draw, Draw)
+            || old.PaintVersion != PaintVersion || old.ClipToBounds != ClipToBounds;
+
+        e.Configure(Measure, Baseline, Draw, Width, Height, ClipToBounds, OnContentBoxChanged, measureChanged, drawChanged);
+        if (first || !ReferenceEquals(old!.TextInputClient, TextInputClient))
+            e.CustomTextInputClient = TextInputClient;
+    }
+}
+
+/// <summary><see cref="DrawingSurface"/> 背后的保留元素，支持命令式局部失效与尺寸查询。</summary>
+public sealed class DrawingSurfaceElement : ReplacedElement
+{
+    readonly SurfaceContent _content;
+    readonly SurfaceMeasure _customMeasure;
+    Func<DrawingSurfaceMeasureContext, Size>? _measureCallback;
+    Func<Size, float>? _baselineCallback;
+    Action<Rect, float>? _onContentBoxChanged;
+    Rect _notifiedContentBox;
+    float _notifiedScale;
+    bool _hasNotifiedContentBox;
+    float? _fixedWidth;
+    float? _fixedHeight;
+    int _measureVersion;
+    int _appliedMeasureVersion = -1;
+
+    public DrawingSurfaceElement() : base("canvas")
+    {
+        _content = new SurfaceContent(this);
+        _customMeasure = new SurfaceMeasure(this);
+    }
+
+    /// <summary>最近一次绘制时的内容盒（逻辑像素，局部坐标尺寸）。</summary>
+    public Rect LastContentBox => _content.LastContentBox;
+
+    /// <summary>最近一次布局测量返回的尺寸。</summary>
+    public Size LastMeasuredSize => _customMeasure.LastMeasuredSize;
+
+    /// <summary>所属根管线的文本引擎（未挂接时为 null）。</summary>
+    public TextEngine? TextEngine => Root?.TextEngine;
+
+    /// <summary>直接标脏本图层重绘（不触发布局，不重建组件）。</summary>
+    public void InvalidatePaint() => MarkDirty(ElementDirtyFlags.Paint);
+
+    /// <summary>直接标脏本元素重新测量布局并重绘（不重建组件）。</summary>
+    public void InvalidateLayout()
+    {
+        _measureVersion++;
+        MarkDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
+    }
+
+    internal override bool UseReplacedLayout =>
+        _measureCallback is null && (_fixedWidth.HasValue || _fixedHeight.HasValue);
+
+    internal override LayoutMeasure GetLayoutMeasure(RenderPipeline pipeline) =>
+        _measureCallback is not null ? _customMeasure : Measure;
+
+    internal override bool UpdateMeasure(RenderPipeline pipeline, ReplacedContent? content, ComputedStyle? style)
+    {
+        _content.TextEngine = pipeline.TextEngine;
+        if (_measureCallback is not null)
+        {
+            _customMeasure.TextEngine = pipeline.TextEngine;
+            _customMeasure.Scale = pipeline.Scale;
+            _customMeasure.Style = style;
+            bool changed = _appliedMeasureVersion != _measureVersion;
+            _appliedMeasureVersion = _measureVersion;
+            return changed;
+        }
+        return Measure.Update(content, null, null, style?.AspectRatio ?? default);
+    }
+
+    internal void Configure(
+        Func<DrawingSurfaceMeasureContext, Size>? measure,
+        Func<Size, float>? baseline,
+        Action<DrawingSurfacePaintContext>? draw,
+        float? width,
+        float? height,
+        bool clipToBounds,
+        Action<Rect, float>? onContentBoxChanged,
+        bool measureChanged,
+        bool drawChanged)
+    {
+        bool hadMeasure = _measureCallback is not null;
+        bool oldUseReplaced = UseReplacedLayout;
+        _measureCallback = measure;
+        _baselineCallback = baseline;
+        _onContentBoxChanged = onContentBoxChanged;
+        _fixedWidth = width;
+        _fixedHeight = height;
+        _content.Draw = draw;
+        _content.ClipToBounds = clipToBounds;
+        _content.Natural = new Size(Clean(width ?? 0f), Clean(height ?? 0f));
+
+        if (measureChanged || hadMeasure != (measure is not null) || oldUseReplaced != UseReplacedLayout)
+        {
+            _measureVersion++;
+            PropertyChanged("layout", ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
+        }
+        else if (drawChanged)
+        {
+            PropertyChanged("paint", ElementDirtyFlags.Paint);
+        }
+    }
+
+    static float Clean(float value) =>
+        value > 0 && !float.IsNaN(value) && !float.IsInfinity(value) ? Math.Min(value, 1e7f) : 0f;
+
+    internal override ReplacedContent? GetContent(RenderPipeline pipeline)
+    {
+        _content.TextEngine = pipeline.TextEngine;
+        return _content;
+    }
+
+    sealed class SurfaceMeasure : LayoutMeasure
+    {
+        readonly DrawingSurfaceElement _owner;
+        public TextEngine? TextEngine;
+        public float Scale = 1f;
+        public ComputedStyle? Style;
+        public Size LastMeasuredSize;
+
+        public SurfaceMeasure(DrawingSurfaceElement owner) => _owner = owner;
+
+        public override Size Measure(LayoutNode node, in MeasureConstraints constraints)
+        {
+            var cb = _owner._measureCallback;
+            var te = TextEngine;
+            if (cb is null || te is null) return default;
+            var size = cb(new DrawingSurfaceMeasureContext(constraints, te, Scale, Style));
+            size = new Size(Clean(size.Width), Clean(size.Height));
+            LastMeasuredSize = size;
+            return size;
+        }
+
+        public override float GetBaseline(LayoutNode node, Size contentSize) =>
+            _owner._baselineCallback is { } cb ? cb(contentSize) : float.NaN;
+    }
+
+    sealed class SurfaceContent : ReplacedContent
+    {
+        readonly DrawingSurfaceElement _owner;
+        public TextEngine? TextEngine;
+        public Action<DrawingSurfacePaintContext>? Draw;
+        public bool ClipToBounds = true;
+        public Size Natural;
+        public Rect LastContentBox;
+
+        public SurfaceContent(DrawingSurfaceElement owner) => _owner = owner;
+
+        public override Size NaturalSize => Natural;
+
+        public override void Paint(DrawingContext dc, Rect contentBox, ComputedStyle style, float scale)
+        {
+            LastContentBox = contentBox;
+            _owner.ScheduleContentBoxNotificationIfChanged(contentBox, scale);
+            var draw = Draw;
+            var te = TextEngine;
+            if (draw is null || te is null || contentBox.Width <= 0 || contentBox.Height <= 0) return;
+            bool clipped = BeginContentClip(dc, contentBox, style, _owner, needRect: ClipToBounds);
+            try
+            {
+                draw(new DrawingSurfacePaintContext(dc, contentBox, te, style, scale));
+            }
+            finally
+            {
+                if (clipped) dc.Restore();
+            }
+        }
+    }
+
+    internal void ScheduleContentBoxNotificationIfChanged(Rect contentBox, float scale)
+    {
+        var cb = _onContentBoxChanged;
+        if (cb is null) return;
+        if (_hasNotifiedContentBox
+            && MathF.Abs(_notifiedContentBox.Width - contentBox.Width) < 0.01f
+            && MathF.Abs(_notifiedContentBox.Height - contentBox.Height) < 0.01f
+            && MathF.Abs(_notifiedScale - scale) < 0.001f)
+            return;
+
+        _hasNotifiedContentBox = true;
+        _notifiedContentBox = contentBox;
+        _notifiedScale = scale;
+
+        if (Root is { } root)
+        {
+            root.EnqueuePostFrame(() => _onContentBoxChanged?.Invoke(contentBox, scale));
+        }
+    }
+}

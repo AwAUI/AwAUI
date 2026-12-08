@@ -9,7 +9,7 @@ internal enum SvgElementKind : byte
     Unknown,
     Svg, G, Defs, Symbol, Use, A, Switch,
     Path, Rect, Circle, Ellipse, Line, Polyline, Polygon,
-    LinearGradient, RadialGradient, Stop, ClipPath, Style,
+    LinearGradient, RadialGradient, Stop, ClipPath, Marker, Text, TSpan, Style,
     /// <summary>image：位图经 <see cref="SvgImageResolver"/> 解码后绘制。</summary>
     Image,
     /// <summary>title、desc、metadata：静默忽略。</summary>
@@ -111,10 +111,13 @@ internal sealed class SvgNode
         "radialGradient" => SvgElementKind.RadialGradient,
         "stop" => SvgElementKind.Stop,
         "clipPath" => SvgElementKind.ClipPath,
+        "marker" => SvgElementKind.Marker,
+        "text" => SvgElementKind.Text,
+        "tspan" => SvgElementKind.TSpan,
         "style" => SvgElementKind.Style,
         "title" or "desc" or "metadata" => SvgElementKind.Descriptive,
         "image" => SvgElementKind.Image,
-        "text" or "tspan" or "textPath" or "mask" or "filter" or "pattern" or "marker" or "foreignObject" or
+        "textPath" or "mask" or "filter" or "pattern" or "foreignObject" or
             "script" or "animate" or "animateTransform" or "animateMotion" or "set" or "view" or "cursor" or
             "font" or "font-face" or "glyph" or "hatch" or "mesh" or "meshgradient" or "solidcolor" or
             "feBlend" or "feColorMatrix" or "feComposite" or "feFlood" or "feGaussianBlur" or "feOffset" or "feMerge" or

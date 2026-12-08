@@ -29,6 +29,15 @@ internal readonly struct XmlAttr
     public int Offset { get; }
 }
 
+/// <summary>&lt;text&gt; / &lt;tspan&gt; 中的混合内容项：纯文本段或子元素（保持文档顺序）。</summary>
+internal readonly struct XmlContentItem
+{
+    public XmlContentItem(string text) { Text = text; Element = null; }
+    public XmlContentItem(XmlElement element) { Text = null; Element = element; }
+    public string? Text { get; }
+    public XmlElement? Element { get; }
+}
+
 /// <summary>解析得到的元素（只保留 SVG 需要的信息）。</summary>
 internal sealed class XmlElement
 {
@@ -49,6 +58,9 @@ internal sealed class XmlElement
 
     /// <summary>文本内容（含 CDATA）。只为 &lt;style&gt; 元素收集，其余为 null。</summary>
     public string? Text { get; internal set; }
+
+    /// <summary>按文档顺序保存的混合内容（文本段与子元素）。只为 &lt;text&gt; / &lt;tspan&gt; 收集。</summary>
+    public List<XmlContentItem>? Content { get; internal set; }
 
     public string? GetAttribute(string name)
     {
@@ -172,6 +184,7 @@ internal sealed class XmlLiteParser
                 {
                     var top = stack[stack.Count - 1];
                     if (textBuilders.TryGetValue(top, out var sb)) DecodeInto(sb, _pos, end, false);
+                    else if (IsTextContainer(top.Name)) AppendTextPiece(top, _pos, end);
                 }
                 _pos = end;
                 continue;
@@ -196,6 +209,8 @@ internal sealed class XmlLiteParser
                 int end = _s.IndexOf("]]>", start, StringComparison.Ordinal);
                 if (end < 0) throw Error("Unterminated CDATA section.", _pos);
                 if (textBuilders.TryGetValue(stack[stack.Count - 1], out var sb)) sb.Append(_s, start, end - start);
+                else if (IsTextContainer(stack[stack.Count - 1].Name) && end > start)
+                    (stack[stack.Count - 1].Content ??= new List<XmlContentItem>()).Add(new XmlContentItem(_s.Substring(start, end - start)));
                 _pos = end + 3;
             }
             else if (StartsWith("<!DOCTYPE"))
@@ -241,6 +256,8 @@ internal sealed class XmlLiteParser
                     var parent = stack[stack.Count - 1];
                     el.Parent = parent;
                     (parent.Children ??= new List<XmlElement>()).Add(el);
+                    if (IsTextContainer(parent.Name))
+                        (parent.Content ??= new List<XmlContentItem>()).Add(new XmlContentItem(el));
                 }
                 if (selfClosing)
                 {
@@ -258,6 +275,17 @@ internal sealed class XmlLiteParser
         if (stack.Count > 0) throw Error($"Element '{stack[stack.Count - 1].Name}' is not closed.", stack[stack.Count - 1].Offset);
         if (root == null) throw Error("The document has no root element.", _pos);
         return root;
+    }
+
+    static bool IsTextContainer(string name) => name is "text" or "tspan";
+
+    void AppendTextPiece(XmlElement el, int start, int end)
+    {
+        if (end <= start) return;
+        _sb.Clear();
+        DecodeInto(_sb, start, end, false);
+        if (_sb.Length > 0)
+            (el.Content ??= new List<XmlContentItem>()).Add(new XmlContentItem(_sb.ToString()));
     }
 
     bool StartsWith(string token) => string.CompareOrdinal(_s, _pos, token, 0, token.Length) == 0;

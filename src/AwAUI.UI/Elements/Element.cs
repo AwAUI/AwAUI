@@ -151,6 +151,7 @@ public class Element
         public BackgroundImageSet? BackgroundImages;
         public ScrollController? Scroll;
         public bool ScrollFromNode;
+        public ITextInputClient? CustomTextInputClient;
     }
 
     internal Delegate?[]? _handlers
@@ -848,6 +849,27 @@ public class Element
             if (e._parent is null || RenderPipeline.ScrollAxes(e) != 0) return e.ScrollController;
         return null;
     }
+
+    /// <summary>
+    /// 自定义文本输入客户端（IME 接入点）：供非 <see cref="InputElement"/> 的自绘编辑控件（如代码编辑器）在获得焦点时
+    /// 挂接到平台 <see cref="TextInputMethod"/>。焦点位于本元素上时更换该属性会立即切换平台输入法客户端。
+    /// </summary>
+    public ITextInputClient? CustomTextInputClient
+    {
+        get => _rare?.CustomTextInputClient;
+        set
+        {
+            if (ReferenceEquals(_rare?.CustomTextInputClient, value)) return;
+            if (_rare is not null || value is not null) Rare.CustomTextInputClient = value;
+            _root?.Input.OnCustomTextInputClientChanged(this);
+        }
+    }
+
+    /// <summary>通知平台输入法当前自定义客户端的选区、组合状态或光标矩形已变化。</summary>
+    public void NotifyTextInputStateChanged() => _root?.Input.NotifyCustomTextInputStateChanged(this);
+
+    /// <summary>通知平台输入法放弃当前自定义客户端进行中的组合（例如以程序方式替换了文档内容）。</summary>
+    public void ResetTextInputComposition() => _root?.Input.ResetCustomTextInputComposition(this);
 
     /// <summary>
     /// 协调器写入节点上的控制器：换成新的控制器时，未用过的新控制器接过当前的滚动位置。

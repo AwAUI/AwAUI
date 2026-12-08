@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using AwAUI.Graphics;
 
@@ -228,4 +229,158 @@ internal static class PathGeometry
         double dx = a.X - (double)b.X, dy = a.Y - (double)b.Y;
         return Math.Sqrt(dx * dx + dy * dy);
     }
+
+    /// <summary>路径标记顶点类型（SVG 2 markers）。</summary>
+    public enum MarkerVertexKind : byte
+    {
+        Start,
+        Mid,
+        End,
+    }
+
+    /// <summary>路径上的一个 marker 放置顶点及其切线角（弧度）。</summary>
+    public readonly struct MarkerVertex
+    {
+        public MarkerVertex(Point position, float angle, MarkerVertexKind kind)
+        {
+            Position = position;
+            Angle = angle;
+            Kind = kind;
+        }
+
+        public Point Position { get; }
+        public float Angle { get; }
+        public MarkerVertexKind Kind { get; }
+    }
+
+    /// <summary>提取路径的起点、中间顶点与终点及其 SVG 2 规范切线方向（用于 marker-start / marker-mid / marker-end）。</summary>
+    public static List<MarkerVertex> ExtractMarkerVertices(VectorPath path)
+    {
+        var result = new List<MarkerVertex>();
+        if (path.IsEmpty) return result;
+
+        var verbs = path.Verbs;
+        var pts = path.Points;
+        var segments = new List<(Point Start, Point End, Vector2 OutTan, Vector2 InTan, bool NewSubpath)>();
+        Point cur = default, subStart = default;
+        int pi = 0;
+        bool nextIsNew = true;
+
+        for (int i = 0; i < verbs.Length; i++)
+        {
+            switch (verbs[i])
+            {
+                case PathVerb.Move:
+                    cur = subStart = pts[pi++];
+                    nextIsNew = true;
+                    break;
+                case PathVerb.Line:
+                {
+                    Point p = pts[pi++];
+                    var d = Unit(p.X - cur.X, p.Y - cur.Y);
+                    segments.Add((cur, p, d, d, nextIsNew));
+                    cur = p;
+                    nextIsNew = false;
+                    break;
+                }
+                case PathVerb.Quad:
+                {
+                    Point c = pts[pi], p = pts[pi + 1];
+                    pi += 2;
+                    var outT = Unit(c.X - cur.X, c.Y - cur.Y);
+                    if (outT == Vector2.Zero) outT = Unit(p.X - cur.X, p.Y - cur.Y);
+                    var inT = Unit(p.X - c.X, p.Y - c.Y);
+                    if (inT == Vector2.Zero) inT = Unit(p.X - cur.X, p.Y - cur.Y);
+                    segments.Add((cur, p, outT, inT, nextIsNew));
+                    cur = p;
+                    nextIsNew = false;
+                    break;
+                }
+                case PathVerb.Cubic:
+                {
+                    Point c1 = pts[pi], c2 = pts[pi + 1], p = pts[pi + 2];
+                    pi += 3;
+                    var outT = Unit(c1.X - cur.X, c1.Y - cur.Y);
+                    if (outT == Vector2.Zero) outT = Unit(c2.X - cur.X, c2.Y - cur.Y);
+                    if (outT == Vector2.Zero) outT = Unit(p.X - cur.X, p.Y - cur.Y);
+                    var inT = Unit(p.X - c2.X, p.Y - c2.Y);
+                    if (inT == Vector2.Zero) inT = Unit(p.X - c1.X, p.Y - c1.Y);
+                    if (inT == Vector2.Zero) inT = Unit(p.X - cur.X, p.Y - cur.Y);
+                    segments.Add((cur, p, outT, inT, nextIsNew));
+                    cur = p;
+                    nextIsNew = false;
+                    break;
+                }
+                case PathVerb.Close:
+                {
+                    var d = Unit(subStart.X - cur.X, subStart.Y - cur.Y);
+                    if (d != Vector2.Zero)
+                        segments.Add((cur, subStart, d, d, nextIsNew));
+                    cur = subStart;
+                    nextIsNew = false;
+                    break;
+                }
+            }
+        }
+
+        if (segments.Count == 0) return result;
+
+        // Start vertex
+        var first = segments[0];
+        var firstTan = first.OutTan;
+        if (firstTan == Vector2.Zero)
+        {
+            for (int i = 1; i < segments.Count; i++)
+                if (segments[i].OutTan != Vector2.Zero) { firstTan = segments[i].OutTan; break; }
+        }
+        result.Add(new MarkerVertex(first.Start, AngleOf(firstTan), MarkerVertexKind.Start));
+
+        // Mid vertices
+        for (int i = 0; i < segments.Count - 1; i++)
+        {
+            var prev = segments[i];
+            var next = segments[i + 1];
+            if (next.NewSubpath)
+            {
+                result.Add(new MarkerVertex(prev.End, AngleOf(prev.InTan), MarkerVertexKind.Mid));
+                result.Add(new MarkerVertex(next.Start, AngleOf(next.OutTan), MarkerVertexKind.Mid));
+            }
+            else
+            {
+                var bisector = Bisector(prev.InTan, next.OutTan);
+                result.Add(new MarkerVertex(prev.End, AngleOf(bisector), MarkerVertexKind.Mid));
+            }
+        }
+
+        // End vertex
+        var last = segments[segments.Count - 1];
+        var lastTan = last.InTan;
+        if (lastTan == Vector2.Zero)
+        {
+            for (int i = segments.Count - 2; i >= 0; i--)
+                if (segments[i].InTan != Vector2.Zero) { lastTan = segments[i].InTan; break; }
+        }
+        result.Add(new MarkerVertex(last.End, AngleOf(lastTan), MarkerVertexKind.End));
+        return result;
+    }
+
+    static Vector2 Unit(float dx, float dy)
+    {
+        float lenSq = dx * dx + dy * dy;
+        if (!(lenSq > 1e-12f)) return Vector2.Zero;
+        float inv = 1f / MathF.Sqrt(lenSq);
+        return new Vector2(dx * inv, dy * inv);
+    }
+
+    static Vector2 Bisector(Vector2 incoming, Vector2 outgoing)
+    {
+        if (incoming == Vector2.Zero) return outgoing;
+        if (outgoing == Vector2.Zero) return incoming;
+        var sum = incoming + outgoing;
+        if (sum.LengthSquared() > 1e-8f) return Vector2.Normalize(sum);
+        // 180° 折返时取法向（SVG 2 规范）
+        return new Vector2(-incoming.Y, incoming.X);
+    }
+
+    static float AngleOf(Vector2 v) => v == Vector2.Zero ? 0f : MathF.Atan2(v.Y, v.X);
 }

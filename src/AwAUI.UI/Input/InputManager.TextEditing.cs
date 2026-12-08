@@ -11,6 +11,8 @@ public sealed partial class InputManager
 {
     TextInputMethod? _textInput;
     InputTextClient? _activeClient;
+    Element? _activeCustomElement;
+    ITextInputClient? _activeCustomClient;
 
     // 最近一次通知平台时的状态（只在变化时调用 NotifyStateChanged）
     bool _notifyPending;
@@ -51,7 +53,13 @@ public sealed partial class InputManager
             _textInput?.SetClient(null);
             _textInput = value;
             _activeClient = null;
-            if (value is not null && _root.FocusManager.FocusedElement is InputElement input) AttachClient(input);
+            _activeCustomElement = null;
+            _activeCustomClient = null;
+            if (value is not null && _root.FocusManager.FocusedElement is { } focused)
+            {
+                if (focused is InputElement input) AttachClient(input);
+                else if (focused.CustomTextInputClient is { } custom) AttachCustomClient(focused, custom);
+            }
         }
     }
 
@@ -60,6 +68,9 @@ public sealed partial class InputManager
 
     /// <summary>当前交给输入法桥的输入框（诊断与测试用）。</summary>
     public InputElement? TextInputTarget => _activeClient?.Element;
+
+    /// <summary>当前交给输入法桥的元素（含 <see cref="InputElement"/> 与提供 <see cref="Element.CustomTextInputClient"/> 的自定义元素）。</summary>
+    public Element? ActiveTextInputElement => (Element?)_activeClient?.Element ?? _activeCustomElement;
 
     // ------------------------------------------------------------ 焦点与客户端
 
@@ -70,18 +81,29 @@ public sealed partial class InputManager
         if (element is NativeViewHostElement nativeHost)
         {
             // 原生子视图（如 WebView）接管输入法：确保 AwAUI 自身 IME 已断开，避免双输入法冲突（design/31 §2.2）
-            if (_activeClient is not null || _textInput?.Client is not null) DetachClient();
+            if (_activeClient is not null || _activeCustomClient is not null || _textInput?.Client is not null) DetachClient();
             nativeHost.OnElementFocused();
             return;
         }
-        if (element is not InputElement input) return;
-        // 键盘 / 程序聚焦：插入点在末尾（保留已有的非空选区，例如程序先 SelectAll 再聚焦）
-        if (input.SelectionStart == input.SelectionEnd) input.SetSelectionCore(input.Value.Length, input.Value.Length);
-        AttachClient(input);
+        if (element is InputElement input)
+        {
+            // 键盘 / 程序聚焦：插入点在末尾（保留已有的非空选区，例如程序先 SelectAll 再聚焦）
+            if (input.SelectionStart == input.SelectionEnd) input.SetSelectionCore(input.Value.Length, input.Value.Length);
+            AttachClient(input);
+            return;
+        }
+        if (element.CustomTextInputClient is { } custom)
+        {
+            AttachCustomClient(element, custom);
+            return;
+        }
+        if (_activeClient is not null || _activeCustomClient is not null) DetachClient();
     }
 
     void AttachClient(InputElement input)
     {
+        _activeCustomElement = null;
+        _activeCustomClient = null;
         _activeClient = input.TextInputClient;
         _notifiedOptions = _activeClient.Options;
         _hasNotifiedOptions = true;
@@ -91,13 +113,56 @@ public sealed partial class InputManager
         if (!input.ReadOnly && !input.IsDisabled) _textInput.Show();
     }
 
+    void AttachCustomClient(Element element, ITextInputClient client)
+    {
+        _activeClient = null;
+        _activeCustomElement = element;
+        _activeCustomClient = client;
+        var options = client.Options;
+        _notifiedOptions = options;
+        _hasNotifiedOptions = true;
+        _notifyPending = true;
+        if (_textInput is null) return;
+        _textInput.SetClient(client);
+        if (!options.IsReadOnly && !element.IsDisabled) _textInput.Show();
+    }
+
     void DetachClient()
     {
         _activeClient = null;
+        _activeCustomElement = null;
+        _activeCustomClient = null;
         _hasNotifiedOptions = false;
         if (_textInput is null) return;
         _textInput.SetClient(null);
         _textInput.Hide();
+    }
+
+    internal void OnCustomTextInputClientChanged(Element element)
+    {
+        if (!ReferenceEquals(_root.FocusManager.FocusedElement, element)) return;
+        if (element is InputElement or NativeViewHostElement) return;
+        if (element.CustomTextInputClient is { } custom)
+            AttachCustomClient(element, custom);
+        else if (ReferenceEquals(_activeCustomElement, element))
+            DetachClient();
+    }
+
+    internal void NotifyCustomTextInputStateChanged(Element element)
+    {
+        if (!ReferenceEquals(_activeCustomElement, element) || _activeCustomClient is null) return;
+        _notifyPending = true;
+        _root.RequestFrame();
+    }
+
+    internal void ResetCustomTextInputComposition(Element element)
+    {
+        if (ReferenceEquals(_activeCustomElement, element)) _textInput?.ResetComposition();
+    }
+
+    void OnCustomFocusLeaving(Element element)
+    {
+        if (ReferenceEquals(_activeCustomElement, element)) DetachClient();
     }
 
     void OnInputFocusLeaving(InputElement input)
@@ -121,6 +186,7 @@ public sealed partial class InputManager
             }
             DetachClient();
         }
+        if (_activeCustomElement is { } ce && removed.IsInclusiveAncestorOf(ce)) DetachClient();
         if (_dragInput is not null && removed.IsInclusiveAncestorOf(_dragInput)) _dragInput = null;
         if (_lastClickInput is not null && removed.IsInclusiveAncestorOf(_lastClickInput)) _lastClickInput = null;
     }
@@ -150,15 +216,39 @@ public sealed partial class InputManager
     /// </summary>
     public void AfterFrame()
     {
-        if (_activeClient is not { } c || _textInput is not { } tim) return;
-        if (!c.Element.IsAttached) return;
-        // lang 继承自祖先、属性展开或运行时覆盖都可能改变选项而不经过输入框的 setter：逐帧比较，变化时重新交给平台。
-        var options = c.Options;
-        if (!_hasNotifiedOptions || !options.Equals(_notifiedOptions)) OnTextInputOptionsChanged(c.Element);
-        var sel = c.Selection;
-        var comp = c.Composition;
-        var caret = c.GetCaretRect();
-        int len = c.Length;
+        if (_textInput is not { } tim) return;
+        ITextInputClient? client;
+        Element? owner;
+        if (_activeClient is { } ic)
+        {
+            client = ic;
+            owner = ic.Element;
+        }
+        else if (_activeCustomClient is { } cc && _activeCustomElement is { } ce)
+        {
+            client = cc;
+            owner = ce;
+        }
+        else return;
+
+        if (!owner.IsAttached) return;
+        var options = client.Options;
+        if (!_hasNotifiedOptions || !options.Equals(_notifiedOptions))
+        {
+            if (owner is InputElement ie) OnTextInputOptionsChanged(ie);
+            else
+            {
+                tim.SetClient(null);
+                tim.SetClient(client);
+                _notifiedOptions = options;
+                _hasNotifiedOptions = true;
+                _notifyPending = true;
+            }
+        }
+        var sel = client.Selection;
+        var comp = client.Composition;
+        var caret = client.GetCaretRect();
+        int len = client.Length;
         if (!_notifyPending && sel == _notifiedSelection && comp == _notifiedComposition && caret == _notifiedCaret && len == _notifiedLength) return;
         _notifyPending = false;
         _notifiedSelection = sel;

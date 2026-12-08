@@ -19,6 +19,18 @@ public closed class ReplacedElement : Element, IImageUser
 
     internal readonly ReplacedMeasure Measure = new();
 
+    /// <summary>布局阶段使用的叶子测量器；默认使用按固有尺寸测量的 <see cref="Measure"/>。</summary>
+    internal virtual LayoutMeasure GetLayoutMeasure(RenderPipeline pipeline) => Measure;
+
+    /// <summary>是否按 CSS 替换元素规则布局（shrink-to-fit / 不撑满包含块）。自定义布局测量画布返回 false 以参与块级与绝对定位拉伸。</summary>
+    internal virtual bool UseReplacedLayout => true;
+
+    /// <summary>布局同步时更新测量器状态，返回尺寸或测量版本是否变化。</summary>
+    internal virtual bool UpdateMeasure(RenderPipeline pipeline, ReplacedContent? content, ComputedStyle? style) =>
+        this is SvgElement
+            ? Measure.Update(content, HintWidth, HintHeight, style?.AspectRatio ?? default)
+            : Measure.Update(content, null, null, style?.AspectRatio ?? default);
+
     /// <summary>布局阶段取得当前内容（必要时向图片缓存登记）。没有内容时返回 null。</summary>
     internal abstract ReplacedContent? GetContent(RenderPipeline pipeline);
 

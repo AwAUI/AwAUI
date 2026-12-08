@@ -308,16 +308,16 @@ public sealed partial class RenderPipeline
             box.Replaced = content;
             force = true;
         }
-        var measure = e.Measure;
-        if (!ReferenceEquals(node.Measure, measure)) node.Measure = measure;
-        // width / height 属性是表现提示（经级联成为 CSS 的 width / height / aspect-ratio，见 ElementStyleView.PresentationalHints）。
-        // 图片的固有尺寸只来自内容；内联 svg 的 width / height 同时是它的固有尺寸（SVG 根元素的尺寸属性，object-fit 按它放置文档）
-        bool sizeChanged = e is SvgElement
-            ? measure.Update(content, e.HintWidth, e.HintHeight, box.Style?.AspectRatio ?? default)
-            : measure.Update(content, null, null, box.Style?.AspectRatio ?? default);
+        var measure = e.GetLayoutMeasure(this);
+        if (!ReferenceEquals(node.Measure, measure))
+        {
+            node.Measure = measure;
+            force = true;
+        }
+        bool sizeChanged = e.UpdateMeasure(this, content, box.Style);
         if (sizeChanged || force) box.LayoutStyleDirty = true;
         MapLayoutStyle(box, node);
-        if (sizeChanged) node.MarkDirty();
+        if (sizeChanged || force) node.MarkDirty();
     }
 
     /// <summary>
@@ -374,7 +374,7 @@ public sealed partial class RenderPipeline
             if (_tableLayout) mapped = MapTableParts(box, mapped);
             // 替换元素：标记 IsReplaced（块级的 auto 宽度是固有宽度、不撑满包含块，CSS 2.1 §10.3.4；绝对定位不拉伸；
             // 网格 normal 对齐按 start），宽高比用测量合成的使用值
-            if (box.Kind == BoxKind.Replaced && box.Element is ReplacedElement re)
+            if (box.Kind == BoxKind.Replaced && box.Element is ReplacedElement re && re.UseReplacedLayout)
                 mapped = LayoutMapper.ForReplaced(mapped, re.Measure.AspectRatio);
             node.Style = mapped;
         }

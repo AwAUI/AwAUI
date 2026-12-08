@@ -56,6 +56,11 @@ public sealed class SvgParseOptions
     public long MaxImagePixels { get; init; } = 64L * 1024 * 1024;
 
     /// <summary>
+    /// &lt;text&gt; / &lt;tspan&gt; 元素的文本渲染器（见 <see cref="SvgTextRenderer"/>）。为 null（默认）时忽略 &lt;text&gt; 并记录诊断。
+    /// </summary>
+    public SvgTextRenderer? TextRenderer { get; init; }
+
+    /// <summary>
     /// 径向渐变的焦点在结束圆之外时按 SVG 1.1 处理：把焦点移到圆心与焦点连线和结束圆的交点上（略向内，避免退化）。
     /// 默认 false，按 SVG 2 / Canvas 的双点锥形渐变绘制（焦点保持原位，圆外的区域形成锥形）。
     /// </summary>
@@ -86,6 +91,9 @@ public sealed class SvgRenderOptions
 
     /// <summary>覆盖根元素的 preserveAspectRatio；为 null 时使用文档自身的设置。</summary>
     public SvgPreserveAspectRatio? PreserveAspectRatio { get; init; }
+
+    /// <summary>绘制阶段可选覆盖的文本渲染器；为 null 时使用解析时传入的 <see cref="SvgParseOptions.TextRenderer"/>。</summary>
+    public SvgTextRenderer? TextRenderer { get; init; }
 }
 
 /// <summary>preserveAspectRatio 的对齐方式。</summary>
