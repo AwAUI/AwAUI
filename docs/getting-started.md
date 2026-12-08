@@ -23,14 +23,14 @@ dotnet new install AwAUI.Templates
 
 # Or pack and install directly from the AwAUI repository:
 dotnet pack templates/AwAUI.Templates.csproj -o artifacts/packages
-dotnet new install artifacts/packages/AwAUI.Templates.0.1.0.nupkg
+dotnet new install artifacts/packages/AwAUI.Templates.<version>.nupkg
 ```
 
 Available templates:
 
 | Template (`shortName`) | Description |
 |---|---|
-| `awaui-app` | Desktop application using `AwAUI` + `AwAUI.Markup`, selecting `AwAUI.Win32` / `AwAUI.MacOS` / `AwAUI.X11` by OS, with a `.awaui` entry component. |
+| `awaui-app` | Desktop application using `AwAUI` + `AwAUI.Markup` + the OS-specific `AwAUI.Desktop.*` platform package, with a `.awaui` entry component. |
 | `awaui-browser-app` | WebAssembly browser application using `AwAUI.Browser`, rendering to an HTML `<canvas>`. |
 
 Create a project:
@@ -49,13 +49,52 @@ AwAUI keeps your UI code platform-neutral and wires the platform backend in the 
 
 ### Desktop
 
-Reference `AwAUI.Desktop` along with the OS-specific meta-packages (which bundle windowing and GPU backends):
+`AwAUI.Desktop` is platform-neutral. Desktop applications must reference at least one OS-specific meta-package; each meta-package depends on `AwAUI.Desktop` and bundles the matching windowing and GPU backends:
 
 | Package | OS | Windowing + GPU Backend |
 |---|---|---|
 | `AwAUI.Desktop.Windows` | Windows | `AwAUI.Win32` + Direct3D 11 (`AwAUI.Rhi.D3D11`) |
 | `AwAUI.Desktop.macOS` | macOS | `AwAUI.MacOS` (AppKit) + Metal |
 | `AwAUI.Desktop.Linux` | Linux | `AwAUI.X11` + OpenGL ES 3 / EGL |
+
+> **Important:** use AwAUI **0.1.3 or later** and reference these packages with NuGet `PackageReference`. The platform packages use `buildTransitive` assets to inject a small startup registration hook into the application assembly. A plain project reference to the meta-package project does not automatically import those NuGet build assets.
+
+The simplest cross-platform desktop head can reference all three packages. Their startup hooks are guarded by the operating system, so only the backend for the current OS registers itself:
+
+```xml
+<PropertyGroup>
+  <AwAUIVersion>0.1.3</AwAUIVersion>
+</PropertyGroup>
+
+<ItemGroup>
+  <PackageReference Include="AwAUI" Version="$(AwAUIVersion)" />
+  <PackageReference Include="AwAUI.Desktop.Windows" Version="$(AwAUIVersion)" />
+  <PackageReference Include="AwAUI.Desktop.macOS" Version="$(AwAUIVersion)" />
+  <PackageReference Include="AwAUI.Desktop.Linux" Version="$(AwAUIVersion)" />
+</ItemGroup>
+```
+
+To keep the smallest dependency graph, reference exactly one package for the target runtime. The helper below selects by `RuntimeIdentifier` when publishing (for example `-r win-x64`) and falls back to the build machine OS for normal `dotnet run` builds:
+
+```xml
+<PropertyGroup>
+  <AwAUIVersion>0.1.3</AwAUIVersion>
+  <AwAUIDesktopRuntime Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</AwAUIDesktopRuntime>
+  <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">win</AwAUIDesktopRuntime>
+  <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">osx</AwAUIDesktopRuntime>
+  <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('Linux'))">linux</AwAUIDesktopRuntime>
+</PropertyGroup>
+
+<ItemGroup>
+  <PackageReference Include="AwAUI" Version="$(AwAUIVersion)" />
+  <PackageReference Include="AwAUI.Desktop.Windows" Version="$(AwAUIVersion)"
+                    Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('win'))" />
+  <PackageReference Include="AwAUI.Desktop.macOS" Version="$(AwAUIVersion)"
+                    Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('osx'))" />
+  <PackageReference Include="AwAUI.Desktop.Linux" Version="$(AwAUIVersion)"
+                    Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('linux'))" />
+</ItemGroup>
+```
 
 In `Program.cs`, assemble the app with `AwAppBuilder`:
 
@@ -76,8 +115,9 @@ return AwAppBuilder.Create()
     .Run<MyApplication>(args);
 ```
 
-- `UsePlatformDetect()` automatically selects the backend for the current OS without pulling other OS backends into the dependency graph.
+- `UsePlatformDetect()` uses the backend registered by the platform package for the current OS. Registration is a direct static call rather than reflection, so it remains trimming- and NativeAOT-friendly.
 - `UseGpuRenderer(true)` uses the native GPU backend (D3D11 / Metal / GLES) and automatically falls back to `SoftwareRenderBackend` if GPU initialization fails or is unavailable.
+- For a custom or test platform, skip the meta-package and pass an explicit backend with `.UsePlatform(...)`.
 
 ### Browser (WebAssembly)
 
