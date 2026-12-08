@@ -20,10 +20,8 @@ internal sealed unsafe class Win32DropSource : Win32ComObject, IDisposable
     static readonly QueryContinueDragCallback s_queryContinueDrag = QueryContinueDrag;
     static readonly GiveFeedbackCallback s_giveFeedback = GiveFeedback;
 
-    static readonly IntPtr s_vtable = BuildVtable(new Delegate[]
-    {
-        s_queryInterface, s_addRef, s_release, s_queryContinueDrag, s_giveFeedback,
-    });
+    static readonly IntPtr s_vtable = BuildVtable(
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_queryContinueDrag), Fn(s_giveFeedback));
 
     protected override Guid InterfaceId => s_iidDropSource;
     protected override IntPtr Vtable => s_vtable;

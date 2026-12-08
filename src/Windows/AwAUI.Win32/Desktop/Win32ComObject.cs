@@ -141,16 +141,19 @@ internal closed unsafe class Win32ComObject
         catch { return 0; }
     }
 
+    /// <summary>
+    /// 取委托的原生函数指针。泛型重载让调用点静态保留委托类型：CLR 与 NativeAOT 都能生成反向
+    /// P/Invoke 存根（非泛型重载类型被擦除，在 NativeAOT 下不可用）。
+    /// </summary>
+    protected static IntPtr Fn<T>(T method) where T : Delegate =>
+        Marshal.GetFunctionPointerForDelegate(method);
+
     /// <summary>把静态方法指针组成 vtable。</summary>
-    protected static IntPtr BuildVtable(params Delegate[] methods)
+    protected static IntPtr BuildVtable(params IntPtr[] methods)
     {
         var pointer = Marshal.AllocHGlobal(methods.Length * IntPtr.Size);
         for (int i = 0; i < methods.Length; i++)
-        {
-#pragma warning disable IL3050 // netstandard2.0 / NativeAOT：与 UIA provider 相同的反向 P/Invoke 存根
-            Marshal.WriteIntPtr(pointer, i * IntPtr.Size, Marshal.GetFunctionPointerForDelegate(methods[i]));
-#pragma warning restore IL3050
-        }
+            Marshal.WriteIntPtr(pointer, i * IntPtr.Size, methods[i]);
         return pointer;
     }
 }

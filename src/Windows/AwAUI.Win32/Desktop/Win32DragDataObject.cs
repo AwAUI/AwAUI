@@ -46,12 +46,10 @@ internal sealed unsafe class Win32DragDataObject : Win32ComObject, IDisposable
     static readonly UnadviseCallback s_dUnadvise = DUnadvise;
     static readonly EnumAdviseCallback s_enumDAdvise = EnumDAdvise;
 
-    static readonly IntPtr s_vtable = BuildVtable(new Delegate[]
-    {
-        s_queryInterface, s_addRef, s_release,
-        s_getData, s_getDataHere, s_queryGetData, s_getCanonicalFormatEtc, s_setData, s_enumFormatEtc,
-        s_dAdvise, s_dUnadvise, s_enumDAdvise,
-    });
+    static readonly IntPtr s_vtable = BuildVtable(
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release),
+        Fn(s_getData), Fn(s_getDataHere), Fn(s_queryGetData), Fn(s_getCanonicalFormatEtc), Fn(s_setData), Fn(s_enumFormatEtc),
+        Fn(s_dAdvise), Fn(s_dUnadvise), Fn(s_enumDAdvise));
 
     readonly Win32FormatEtc[] _formats;
     readonly byte[][] _payloads;

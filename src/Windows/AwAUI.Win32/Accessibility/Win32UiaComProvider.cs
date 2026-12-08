@@ -194,38 +194,31 @@ internal static unsafe class Win32UiaVtables
 
     // ------------------------------------------------------------ vtable（进程生命周期内不释放）
     static readonly IntPtr s_simpleVtable = Build(
-        s_queryInterface, s_addRef, s_release,
-        s_getProviderOptions, s_getPatternProvider, s_getPropertyValue, s_getHostRawElementProvider);
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_getProviderOptions), Fn(s_getPatternProvider), Fn(s_getPropertyValue), Fn(s_getHostRawElementProvider));
     static readonly IntPtr s_fragmentVtable = Build(
-        s_queryInterface, s_addRef, s_release,
-        s_navigate, s_getRuntimeId, s_getBoundingRectangle, s_getEmbeddedFragmentRoots, s_setFocus, s_getFragmentRoot);
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_navigate), Fn(s_getRuntimeId), Fn(s_getBoundingRectangle), Fn(s_getEmbeddedFragmentRoots), Fn(s_setFocus), Fn(s_getFragmentRoot));
     static readonly IntPtr s_fragmentRootVtable = Build(
-        s_queryInterface, s_addRef, s_release,
-        s_elementProviderFromPoint, s_getFocus);
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_elementProviderFromPoint), Fn(s_getFocus));
     static readonly IntPtr s_invokeVtable = Build(
-        s_queryInterface, s_addRef, s_release, s_invoke);
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_invoke));
     static readonly IntPtr s_toggleVtable = Build(
-        s_queryInterface, s_addRef, s_release, s_toggle, s_getToggleState);
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_toggle), Fn(s_getToggleState));
     static readonly IntPtr s_valueVtable = Build(
-        s_queryInterface, s_addRef, s_release, s_setValueString, s_getValueString, s_getIsReadOnly);
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_setValueString), Fn(s_getValueString), Fn(s_getIsReadOnly));
     static readonly IntPtr s_rangeValueVtable = Build(
-        s_queryInterface, s_addRef, s_release,
-        s_setValueDouble, s_getValueDouble, s_getIsReadOnly, s_getMaximum, s_getMinimum, s_getLargeChange, s_getSmallChange);
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_setValueDouble), Fn(s_getValueDouble), Fn(s_getIsReadOnly), Fn(s_getMaximum), Fn(s_getMinimum), Fn(s_getLargeChange), Fn(s_getSmallChange));
     static readonly IntPtr s_expandCollapseVtable = Build(
-        s_queryInterface, s_addRef, s_release, s_expand, s_collapse, s_getExpandCollapseState);
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_expand), Fn(s_collapse), Fn(s_getExpandCollapseState));
     static readonly IntPtr s_selectionItemVtable = Build(
-        s_queryInterface, s_addRef, s_release,
-        s_select, s_addToSelection, s_removeFromSelection, s_getIsSelected, s_getSelectionContainer);
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_select), Fn(s_addToSelection), Fn(s_removeFromSelection), Fn(s_getIsSelected), Fn(s_getSelectionContainer));
     static readonly IntPtr s_selectionVtable = Build(
-        s_queryInterface, s_addRef, s_release,
-        s_getSelection, s_getCanSelectMultiple, s_getIsSelectionRequired);
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_getSelection), Fn(s_getCanSelectMultiple), Fn(s_getIsSelectionRequired));
     static readonly IntPtr s_gridVtable = Build(
-        s_queryInterface, s_addRef, s_release, s_gridGetItem, s_getRowCount, s_getColumnCount);
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_gridGetItem), Fn(s_getRowCount), Fn(s_getColumnCount));
     static readonly IntPtr s_gridItemVtable = Build(
-        s_queryInterface, s_addRef, s_release,
-        s_getGridRow, s_getGridColumn, s_getGridRowSpan, s_getGridColumnSpan, s_getContainingGrid);
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_getGridRow), Fn(s_getGridColumn), Fn(s_getGridRowSpan), Fn(s_getGridColumnSpan), Fn(s_getContainingGrid));
     static readonly IntPtr s_scrollItemVtable = Build(
-        s_queryInterface, s_addRef, s_release, s_scrollIntoView);
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_scrollIntoView));
 
     public static IntPtr Get(Win32ComInterfaceKind kind)
     {
@@ -268,17 +261,19 @@ internal static unsafe class Win32UiaVtables
         return null;
     }
 
-    static IntPtr Build(params Delegate[] methods)
+    /// <summary>
+    /// 取委托的原生函数指针。泛型重载让调用点静态保留委托类型：CLR 与 NativeAOT 都能生成反向
+    /// P/Invoke 存根（非泛型重载类型被擦除，在 NativeAOT 下不可用）。所有回调签名均为纯指针/blittable，
+    /// 封送存根可以静态生成。
+    /// </summary>
+    static IntPtr Fn<T>(T method) where T : Delegate =>
+        Marshal.GetFunctionPointerForDelegate(method);
+
+    static IntPtr Build(params IntPtr[] methods)
     {
         var pointer = Marshal.AllocHGlobal(methods.Length * IntPtr.Size);
         for (int i = 0; i < methods.Length; i++)
-        {
-            // netstandard2.0 没有 ComWrappers，只能使用运行时反向 P/Invoke 存根；
-            // NativeAOT 下 UIA provider 需要改用 COM 源生成器，这里以软件呈现后端为基线。
-#pragma warning disable IL3050
-            Marshal.WriteIntPtr(pointer, i * IntPtr.Size, Marshal.GetFunctionPointerForDelegate(methods[i]));
-#pragma warning restore IL3050
-        }
+            Marshal.WriteIntPtr(pointer, i * IntPtr.Size, methods[i]);
         return pointer;
     }
 

@@ -30,7 +30,7 @@ internal sealed unsafe class Win32DropTarget : Win32ComObject, IDisposable
     static readonly DropCallback s_drop = Drop;
 
     static readonly IntPtr s_vtable = BuildVtable(
-        new Delegate[] { s_queryInterface, s_addRef, s_release, s_dragEnter, s_dragOver, s_dragLeave, s_drop });
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_dragEnter), Fn(s_dragOver), Fn(s_dragLeave), Fn(s_drop));
 
     readonly Win32Window _window;
     DataTransfer? _data;

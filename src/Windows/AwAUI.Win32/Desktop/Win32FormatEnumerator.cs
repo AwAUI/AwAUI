@@ -28,10 +28,8 @@ internal sealed unsafe class Win32FormatEnumerator : Win32ComObject
     static readonly ResetCallback s_reset = Reset;
     static readonly CloneCallback s_clone = Clone;
 
-    static readonly IntPtr s_vtable = BuildVtable(new Delegate[]
-    {
-        s_queryInterface, s_addRef, s_release, s_next, s_skip, s_reset, s_clone,
-    });
+    static readonly IntPtr s_vtable = BuildVtable(
+        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_next), Fn(s_skip), Fn(s_reset), Fn(s_clone));
 
     readonly Win32FormatEtc[] _formats;
     int _index;
