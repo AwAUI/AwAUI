@@ -77,22 +77,41 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Packing version $version"
 
-      # IsPackable=false 的项目（tests、samples、tools、AwAUI.Markup.Compiler）
-      # 不会产生包；AwAUI.Desktop、AwAUI.Desktop.* 与 AwAUI.Charts 均已可打包，包写入 artifacts/packages。
+      # 只打包发布项目（src 库 + templates），不构建 samples/tests/tools。
+      # dotnet pack 解决方案会还原浏览器示例宿主并强制要求 wasm-tools workload；
+      # NuGet 包发布不需要这些示例，因此从 slnx 中筛出实际发布项目逐个打包。
       - name: Pack
         shell: bash
         env:
           PACKAGE_VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          # 解决方案包含不可打包的浏览器示例；示例 Release AOT 需要 wasm-tools workload，
-          # 但 NuGet 打包不需要执行应用 AOT，因此这里显式关闭，避免发布 runner 安装无关 workload。
-          dotnet pack AwAUI.slnx \
-            -c Release \
-            -p:Version="$PACKAGE_VERSION" \
-            -p:ContinuousIntegrationBuild=true \
-            -p:RunAOTCompilation=false \
-            -p:RepositoryCommit="${{ github.sha }}"
+          mkdir -p artifacts/packages
+          python3 - <<'PY' > artifacts/pack-projects.txt
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse('AwAUI.slnx').getroot()
+          skip_prefixes = ('samples/', 'tests/', 'src/tools/')
+          skip_exact = {'src/Markup/AwAUI.Markup.Compiler/AwAUI.Markup.Compiler.csproj'}
+          projects = []
+          for project in root.iter('Project'):
+              path = project.attrib['Path'].replace('\\', '/')
+              if path.startswith(skip_prefixes) or path in skip_exact:
+                  continue
+              projects.append(path)
+          print('\n'.join(projects))
+          PY
+
+          while IFS= read -r project; do
+            echo "Packing $project"
+            dotnet pack "$project" \
+              -c Release \
+              -p:Version="$PACKAGE_VERSION" \
+              -p:ContinuousIntegrationBuild=true \
+              -p:RunAOTCompilation=false \
+              -p:RepositoryCommit="${{ github.sha }}" \
+              -p:PackageOutputPath="$GITHUB_WORKSPACE/artifacts/packages"
+          done < artifacts/pack-projects.txt
 
       - name: List packages
         shell: bash

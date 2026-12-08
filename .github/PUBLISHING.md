@@ -48,21 +48,23 @@ gh variable set NUGET_USER --repo AwAUI/AwAUI --body "<你的 nuget.org 用户�
 
 ## 包清单
 
-`dotnet pack AwAUI.slnx` 会打包所有 `IsPackable != false` 的 `src/` 项目，包括：
+发布工作流会从 `AwAUI.slnx` 筛出 `src/` 库项目与 `templates/AwAUI.Templates.csproj` 逐个打包（不构建 samples/tests/tools），包括：
 
 - 运行时：`AwAUI.Foundation`、`AwAUI.Graphics`、`AwAUI.Imaging`、`AwAUI.Svg`、
   `AwAUI.Platform`、`AwAUI.Css`、`AwAUI.Layout`、`AwAUI.Text`、`AwAUI.Unicode`、
   `AwAUI.Diagnostics`、`AwAUI.UI`、`AwAUI.Render`、`AwAUI.Tailwind`
+- 桌面组合根与平台元包：`AwAUI.Desktop`、`AwAUI.Desktop.Windows`、
+  `AwAUI.Desktop.macOS`、`AwAUI.Desktop.Linux`
 - 桌面与图形后端：`AwAUI.MacOS`、`AwAUI.Win32`、`AwAUI.X11`、`AwAUI.Headless`、
   `AwAUI.Rhi.Metal`
 - 浏览器：`AwAUI.Browser`（`net10.0-browser`）
 - 组件与工具：`AwAUI.Controls`、`AwAUI.Controls.DataGrid`、`AwAUI.Mvvm`、
   `AwAUI.Themes.Fluent`、`AwAUI.Shadcn`、`AwAUI.Icons.Lucide`、`AwAUI.Markup`
 - 开发工具：`AwAUI.DevTools`
+- 项目模板：`AwAUI.Templates`
 
 暂不发布：
 
-- `AwAUI.Desktop`：程序集在构建期只链接打包机所在平台的后端，单包无法跨平台，等元包拆分或改为运行时选择后再发布；
 - `AwAUI.Markup.Compiler`：源码以链接方式编入 `AwAUI.Markup` 分析器包；
 - `src/tools/*`、`tests/*`、`samples/*`：不对外发布。
 
