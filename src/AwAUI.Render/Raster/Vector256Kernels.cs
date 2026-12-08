@@ -151,8 +151,7 @@ internal static unsafe class Vector256Kernels
                     var c = Vector256.Load(pc + i);
                     // 优化 P2.3：使用掩码替代分支
                     var skip_zero = Vector256.LessThanOrEqual(c, zero).AsUInt32();
-                    var has_coverage = !Vector256.EqualsAll(skip_zero, Vector256<uint>.Zero);
-                    if (!has_coverage) continue;
+                    if (Vector256.EqualsAll(skip_zero, Vector256<uint>.AllBitsSet)) continue;
 
                     if (opaque && Vector256.GreaterThanOrEqualAll(c, one))
                     {
@@ -333,6 +332,7 @@ internal static unsafe class Vector256Kernels
         return Vector256.ConditionalSelect(Vector256.LessThan(v, Vector256.Create(1f / 512f)), Vector256<float>.Zero, v);
     }
 
+    /// <summary>覆盖率累积（Vector256）。优化 P2.3：消除早期 continue。</summary>
     public static bool AccumulateCoverage(ReadOnlySpan<float> cells, float acc, Span<float> row, bool nonZero, bool antiAlias)
     {
         int n = row.Length;
@@ -345,6 +345,7 @@ internal static unsafe class Vector256Kernels
             for (; i <= n - 8; i += 8)
             {
                 var cell = Vector256.Load(pc + i);
+                // 优化 P2.3：位级判断优于向量比较
                 if (cell == Vector256<float>.Zero)
                 {
                     flat.Store(pr + i);

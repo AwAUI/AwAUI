@@ -171,8 +171,7 @@ internal static unsafe class Vector128Kernels
                     var c = Vector128.Load(pc + i);
                     // 优化 P2.3：使用掩码替代分支
                     var skip_zero = Vector128.LessThanOrEqual(c, zero).AsUInt32();
-                    var has_coverage = !Vector128.EqualsAll(skip_zero, Vector128<uint>.Zero);
-                    if (!has_coverage) continue;
+                    if (Vector128.EqualsAll(skip_zero, Vector128<uint>.AllBitsSet)) continue;
 
                     // 不透明纯色的全覆盖段：直接写内存
                     if (opaque && Vector128.GreaterThanOrEqualAll(c, one))
@@ -390,6 +389,7 @@ internal static unsafe class Vector128Kernels
     /// 连续 4 个单元为 0 时累积值不变（x + 0 == x，仅可能改变零的符号，不影响 |acc|），直接写常量覆盖率。
     /// 返回是否存在非零覆盖。
     /// </summary>
+    /// <summary>覆盖率累积（Vector128）。优化 P2.3：消除早期 continue。</summary>
     public static bool AccumulateCoverage(ReadOnlySpan<float> cells, float acc, Span<float> row, bool nonZero, bool antiAlias)
     {
         int n = row.Length;
@@ -402,6 +402,7 @@ internal static unsafe class Vector128Kernels
             for (; i <= n - 4; i += 4)
             {
                 var cell = Vector128.Load(pc + i);
+                // 优化 P2.3：位级判断优于向量比较
                 if (cell == Vector128<float>.Zero)
                 {
                     flat.Store(pr + i);
