@@ -2,6 +2,24 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.1.2] - 2026-12-08
+
+### 新增
+
+- Shadcn 组件库新增 AI Elements 与 Typography 组件，ShadcnGallery 扩充文档与示例。
+- 新增 AwAUI 介绍博客文章与可视化资源。
+
+### 修复
+
+- NuGet 元包不再包含 symbols，依赖版本不再硬编码。
+- CI 打包时跳过示例 AOT 编译。
+
+### 性能
+
+- 降低内存占用，优化 CSS、布局、文本、光栅化与 Metal 热路径。
+- 缩小 CSS 匹配缓存键体积，索引父类桶，限制 GPU 阴影缓存上限，并支持批量样式覆盖。
+- 优化浏览器 WASM 启动速度。
+
 ## [0.1.1] - 2026-12-07
 
 ### 新增
@@ -40,5 +58,6 @@
 - 核心运行时包、桌面与无头后端、浏览器支持、标准控件、DataGrid、MVVM、Fluent 主题、Shadcn 组件、Lucide 图标与标记编译器。
 - NuGet Trusted Publishing 发布流程与包元数据。
 
+[0.1.2]: https://github.com/AwAUI/AwAUI/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/AwAUI/AwAUI/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/AwAUI/AwAUI/releases/tag/v0.1.0
