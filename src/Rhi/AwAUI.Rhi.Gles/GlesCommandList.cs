@@ -376,13 +376,26 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
             int framebuffer = texture.EnsureFramebuffer();
             _gl.BindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
             _gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-            var src = GlesCoordinates.PresentBlitSource(texture.Width, texture.Height);
-            var dst = GlesCoordinates.PresentBlitDestination(texture.Width, texture.Height);
-            _gl.BlitFramebuffer(src.X0, src.Y0, src.X1, src.Y1, dst.X0, dst.Y0, dst.X1, dst.Y1,
-                GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            var surfaceSize = swapchain.TryQueryEglSurfaceSize(out var queriedSize) ? queriedSize : texture.Size;
+            GlBlitRect src, dst;
+            if (surfaceSize.Width != texture.Width || surfaceSize.Height != texture.Height)
+            {
+                // 尺寸过渡期间纹理与 EGL 默认帧缓冲不一致时，先清空默认帧缓冲再 1:1 左上对齐 blit，避免残留旧帧像素或纵向压扁。
+                _gl.ClearColor(0f, 0f, 0f, 0f);
+                _gl.Clear(GL_COLOR_BUFFER_BIT);
+                (src, dst) = GlesCoordinates.PresentBlitRects(texture.Width, texture.Height, surfaceSize.Width, surfaceSize.Height);
+            }
+            else
+            {
+                src = GlesCoordinates.PresentBlitSource(texture.Width, texture.Height);
+                dst = GlesCoordinates.PresentBlitDestination(texture.Width, texture.Height);
+            }
+            if (src.X1 > src.X0 && src.Y1 > src.Y0)
+                _gl.BlitFramebuffer(src.X0, src.Y0, src.X1, src.Y1, dst.X0, dst.Y0, dst.X1, dst.Y1,
+                    GL_COLOR_BUFFER_BIT, GL_NEAREST);
             // 诊断：读回实际送到窗口的像素（blit 之后、swap 之前），这样捕获帧也包含上屏的 y 翻转。
             if (swapchain.CapturePresentedFrames)
-                swapchain.SetCapture(ReadDefaultFramebuffer(texture.Width, texture.Height));
+                swapchain.SetCapture(ReadDefaultFramebuffer(surfaceSize.Width, surfaceSize.Height));
             _gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
             swapchain.ApplySwapInterval();
             _device!.SwapBuffers(swapchain.EglSurface);

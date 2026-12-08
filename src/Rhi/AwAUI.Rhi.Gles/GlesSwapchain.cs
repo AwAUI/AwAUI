@@ -21,19 +21,23 @@ public sealed class GlesSwapchain : GpuSwapchain
     readonly NativeSurface _surface;
     readonly IntPtr _eglDisplay;
     readonly IntPtr _config;
+    readonly bool _recreateSurfaceOnResize;
     IntPtr _boundNativeWindow;
     IntPtr _eglSurface;
     PixelSize _size;
+    bool _surfaceResizePending;
+    PixelSize _recreatedForSize;
     GlesTexture? _texture;
     int _swapInterval = 1;
     int? _appliedSwapInterval;
 
-    GlesSwapchain(GlesDevice device, NativeSurface surface, IntPtr config, IntPtr boundNativeWindow, IntPtr eglSurface, PixelSize size)
+    GlesSwapchain(GlesDevice device, NativeSurface surface, IntPtr config, IntPtr boundNativeWindow, IntPtr eglSurface, PixelSize size, bool recreateSurfaceOnResize)
     {
         _device = device;
         _surface = surface;
         _eglDisplay = device.EglDisplay;
         _config = config;
+        _recreateSurfaceOnResize = recreateSurfaceOnResize;
         _boundNativeWindow = boundNativeWindow;
         _eglSurface = eglSurface;
         _size = size;
@@ -47,6 +51,7 @@ public sealed class GlesSwapchain : GpuSwapchain
         var display = device.EglDisplay;
         IntPtr nativeWindow;
         bool alpha;
+        bool recreateSurfaceOnResize = false;
         IntPtr visualId = IntPtr.Zero;
         int[] configAttributes;
 
@@ -69,12 +74,14 @@ public sealed class GlesSwapchain : GpuSwapchain
         {
             nativeWindow = android.ANativeWindow;
             alpha = true;
+            recreateSurfaceOnResize = true;
             configAttributes = EglConfigAttributes.BuildWindow(IntPtr.Zero, alpha);
         }
         else if (surface.GetFeature<IOhosWindowSurface>() is { } ohos)
         {
             nativeWindow = ohos.OhNativeWindow;
             alpha = true;
+            recreateSurfaceOnResize = true;
             configAttributes = EglConfigAttributes.BuildWindow(IntPtr.Zero, alpha);
         }
         else if (surface.GetFeature<IWin32WindowSurface>() is { } win32)
@@ -115,7 +122,7 @@ public sealed class GlesSwapchain : GpuSwapchain
         {
             // 平台窗口还在创建 / 已经销毁（例如 Android SurfaceView 尚未 SurfaceCreated）：
             // 保存 config 与 surface，在 AcquireNextTexture 时按需延迟绑定 ANativeWindow。
-            return new GlesSwapchain(device, surface, config, IntPtr.Zero, IntPtr.Zero, surface.Size);
+            return new GlesSwapchain(device, surface, config, IntPtr.Zero, IntPtr.Zero, surface.Size, recreateSurfaceOnResize);
         }
 
         var eglSurface = egl.CreateWindowSurface(display, config, nativeWindow, new[] { EglConstants.EGL_NONE });
@@ -125,7 +132,7 @@ public sealed class GlesSwapchain : GpuSwapchain
             if (error == EglConstants.EGL_CONTEXT_LOST) device.MarkLost();
             throw new GpuException($"eglCreateWindowSurface failed (0x{error:X4}).");
         }
-        return new GlesSwapchain(device, surface, config, nativeWindow, eglSurface, surface.Size);
+        return new GlesSwapchain(device, surface, config, nativeWindow, eglSurface, surface.Size, recreateSurfaceOnResize);
     }
 
     static void EnsureSameDisplay(GlesDevice device, IntPtr display, string platform)
@@ -231,6 +238,8 @@ public sealed class GlesSwapchain : GpuSwapchain
     {
         if (size == _size) return;
         _size = size;
+        _surfaceResizePending = true;
+        _recreatedForSize = default;
         if (_texture is not null && (_texture.Width != size.Width || _texture.Height != size.Height))
         {
             _texture.Dispose();
@@ -251,11 +260,61 @@ public sealed class GlesSwapchain : GpuSwapchain
         return _texture;
     }
 
+    /// <summary>查询当前 EGL 窗口表面的实际像素尺寸（<c>EGL_WIDTH / EGL_HEIGHT</c>）；不可用时返回 false。</summary>
+    internal bool TryQueryEglSurfaceSize(out PixelSize size)
+    {
+        size = default;
+        if (_eglSurface == IntPtr.Zero || _device.Disposed) return false;
+        var query = _device.Egl.QuerySurface;
+        if (query is null) return false;
+        if (query(_eglDisplay, _eglSurface, EglConstants.EGL_WIDTH, out int w) == 0
+            || query(_eglDisplay, _eglSurface, EglConstants.EGL_HEIGHT, out int h) == 0)
+        {
+            _device.Egl.GetError();
+            return false;
+        }
+        if (w <= 0 || h <= 0) return false;
+        size = new PixelSize(w, h);
+        return true;
+    }
+
+    /// <summary>
+    /// 判定是否需要销毁并重建 EGLWindowSurface（纯逻辑，可单元测试）。
+    /// Android / HarmonyOS 上 <c>ANativeWindow</c> 指针在 <c>SurfaceChanged</c> 尺寸变化时不变，但部分驱动（如 Adreno）
+    /// 的既有 <c>EGLSurface</c> 不会立即刷新到新尺寸，需要随尺寸变化重建以清空旧尺寸的缓冲队列。
+    /// </summary>
+    internal static bool ShouldRecreateWindowSurface(
+        IntPtr boundNativeWindow,
+        IntPtr currentNativeWindow,
+        IntPtr eglSurface,
+        bool recreateOnResize,
+        bool resizePending,
+        PixelSize targetSize,
+        PixelSize? queriedSurfaceSize,
+        PixelSize lastRecreatedForSize)
+    {
+        if (currentNativeWindow != boundNativeWindow) return true;
+        if (currentNativeWindow == IntPtr.Zero) return false;
+        if (eglSurface == IntPtr.Zero) return true;
+        if (targetSize.IsEmpty) return false;
+        if (recreateOnResize && resizePending) return true;
+        if (queriedSurfaceSize is { Width: > 0, Height: > 0 } qs
+            && (qs.Width != targetSize.Width || qs.Height != targetSize.Height)
+            && lastRecreatedForSize != targetSize)
+            return true;
+        return false;
+    }
+
     void SyncNativeWindowSurface()
     {
         if (_device.Disposed || _config == IntPtr.Zero) return;
         IntPtr current = ResolveNativeWindow(_surface);
-        if (current == _boundNativeWindow) return;
+        PixelSize? queried = _eglSurface != IntPtr.Zero && TryQueryEglSurfaceSize(out var eglSize) ? eglSize : null;
+        if (!ShouldRecreateWindowSurface(_boundNativeWindow, current, _eglSurface, _recreateSurfaceOnResize, _surfaceResizePending, _size, queried, _recreatedForSize))
+        {
+            _surfaceResizePending = false;
+            return;
+        }
 
         if (_eglSurface != IntPtr.Zero)
         {
@@ -264,7 +323,12 @@ public sealed class GlesSwapchain : GpuSwapchain
         }
         _boundNativeWindow = current;
         _appliedSwapInterval = null;
-        if (current == IntPtr.Zero) return;
+        _surfaceResizePending = false;
+        if (current == IntPtr.Zero)
+        {
+            _recreatedForSize = default;
+            return;
+        }
 
         var created = _device.Egl.CreateWindowSurface(_eglDisplay, _config, current, new[] { EglConstants.EGL_NONE });
         if (created == IntPtr.Zero)
@@ -275,6 +339,7 @@ public sealed class GlesSwapchain : GpuSwapchain
             return;
         }
         _eglSurface = created;
+        _recreatedForSize = _size;
     }
 
     static IntPtr ResolveNativeWindow(NativeSurface surface)

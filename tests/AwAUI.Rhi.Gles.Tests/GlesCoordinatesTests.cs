@@ -86,4 +86,60 @@ public class GlesCoordinatesTests
         Assert.Equal(176, GpuQuadInstance.SizeInBytes);
         Assert.Equal(GpuQuadInstance.SizeInBytes, GlesShaders.InstanceStride);
     }
+
+    [Fact]
+    public void Present_blit_rects_keep_top_aligned_1_to_1_when_surface_size_mismatches()
+    {
+        // Issue #5: 纹理与 EGL 默认帧缓冲尺寸暂时不一致时，按 1:1 左上对齐拷贝而非纵向压扁
+        var (srcHalf, dstHalf) = GlesCoordinates.PresentBlitRects(1080, 1200, 1080, 2400);
+        Assert.Equal(0, srcHalf.X0);
+        Assert.Equal(0, srcHalf.Y0);
+        Assert.Equal(1080, srcHalf.X1);
+        Assert.Equal(1200, srcHalf.Y1);
+        Assert.Equal(0, dstHalf.X0);
+        Assert.Equal(2400, dstHalf.Y0);
+        Assert.Equal(1080, dstHalf.X1);
+        Assert.Equal(1200, dstHalf.Y1);
+
+        var (srcTall, dstTall) = GlesCoordinates.PresentBlitRects(1080, 2400, 1080, 1200);
+        Assert.Equal(0, srcTall.X0);
+        Assert.Equal(0, srcTall.Y0);
+        Assert.Equal(1080, srcTall.X1);
+        Assert.Equal(1200, srcTall.Y1);
+        Assert.Equal(0, dstTall.X0);
+        Assert.Equal(1200, dstTall.Y0);
+        Assert.Equal(1080, dstTall.X1);
+        Assert.Equal(0, dstTall.Y1);
+    }
+
+    [Fact]
+    public void Swapchain_recreates_egl_surface_on_android_resize_with_same_native_window()
+    {
+        var nativeWindow = new IntPtr(0x1234);
+        var eglSurface = new IntPtr(0x5678);
+        var fullSize = new PixelSize(1080, 2400);
+        var halfSize = new PixelSize(1080, 1200);
+
+        // Android SurfaceChanged 从 1080x1200 变为 1080x2400 时 ANativeWindow 指针不变，必须重建 EGLSurface
+        Assert.True(GlesSwapchain.ShouldRecreateWindowSurface(
+            nativeWindow, nativeWindow, eglSurface,
+            recreateOnResize: true, resizePending: true,
+            targetSize: fullSize, queriedSurfaceSize: halfSize, lastRecreatedForSize: default));
+
+        // 重建完成后尺寸一致不再重建
+        Assert.False(GlesSwapchain.ShouldRecreateWindowSurface(
+            nativeWindow, nativeWindow, eglSurface,
+            recreateOnResize: true, resizePending: false,
+            targetSize: fullSize, queriedSurfaceSize: fullSize, lastRecreatedForSize: fullSize));
+
+        // 非 Android 平台若驱动报告的 EGL_WIDTH/EGL_HEIGHT 与目标尺寸不一致，重建一次；若驱动仍钳制则避免死循环
+        Assert.True(GlesSwapchain.ShouldRecreateWindowSurface(
+            nativeWindow, nativeWindow, eglSurface,
+            recreateOnResize: false, resizePending: false,
+            targetSize: fullSize, queriedSurfaceSize: halfSize, lastRecreatedForSize: default));
+        Assert.False(GlesSwapchain.ShouldRecreateWindowSurface(
+            nativeWindow, nativeWindow, eglSurface,
+            recreateOnResize: false, resizePending: false,
+            targetSize: fullSize, queriedSurfaceSize: halfSize, lastRecreatedForSize: fullSize));
+    }
 }

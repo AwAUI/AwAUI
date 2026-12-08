@@ -760,7 +760,15 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     void IWindowEvents.OnResized(Size clientSize, double scale)
     {
         Pipeline.SetViewport(clientSize, (float)scale);
-        _target.Resize(PixelSize.FromSize(clientSize, scale), scale);
+        // 平台表面已给出精确物理像素尺寸（例如 Android SurfaceChanged 的 1080×2400 @ 2.75x）时优先直接使用，
+        // 避免逻辑尺寸经 float 往返再向上取整产生 1px 偏差（如 2401px）。
+        var surfaceSize = _window.Surface.Size;
+        var targetSize = !surfaceSize.IsEmpty
+            && Math.Abs(surfaceSize.Width - clientSize.Width * scale) <= 1.5
+            && Math.Abs(surfaceSize.Height - clientSize.Height * scale) <= 1.5
+            ? surfaceSize
+            : PixelSize.FromSize(clientSize, scale);
+        _target.Resize(targetSize, scale);
         _needsPresent = true;
         RequestFrame();
     }

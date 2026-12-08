@@ -51,6 +51,23 @@ internal static class GlesCoordinates
     /// <summary>上屏 blit 的源矩形：整张交换链纹理，行号与逻辑坐标一致。</summary>
     public static GlBlitRect PresentBlitSource(int width, int height) => new(0, 0, width, height);
 
+    /// <summary>
+    /// 当交换链纹理尺寸与窗口默认帧缓冲实际尺寸（<c>EGL_WIDTH / EGL_HEIGHT</c>）暂时不一致时，按 1:1 像素对齐左上角计算
+    /// 源与目标 blit 矩形，避免画面被拉伸/压扁，同时由调用方先清空默认帧缓冲避免旧像素残留。
+    /// </summary>
+    public static (GlBlitRect Source, GlBlitRect Destination) PresentBlitRects(int textureWidth, int textureHeight, int surfaceWidth, int surfaceHeight)
+    {
+        int copyWidth = Math.Min(textureWidth, surfaceWidth);
+        int copyHeight = Math.Min(textureHeight, surfaceHeight);
+        if (copyWidth <= 0 || copyHeight <= 0)
+            return (new GlBlitRect(0, 0, 0, 0), new GlBlitRect(0, 0, 0, 0));
+        // 逻辑第 0 行（图像顶部）在纹理 y = 0，映射到默认帧缓冲顶部 y = surfaceHeight；
+        // 向下 copyHeight 行对应默认帧缓冲 y = surfaceHeight - copyHeight。
+        return (
+            new GlBlitRect(0, 0, copyWidth, copyHeight),
+            new GlBlitRect(0, surfaceHeight, copyWidth, surfaceHeight - copyHeight));
+    }
+
     /// <summary>回读矩形与纹理求交。</summary>
     public static PixelRect Readback(PixelRect rect, PixelSize texture) =>
         rect.Intersect(new PixelRect(0, 0, texture.Width, texture.Height));

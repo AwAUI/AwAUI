@@ -37,6 +37,7 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     readonly AndroidDragDropListener _dragListener;
     readonly AndroidTextContextMenuController _textMenu;
     Size _clientSize;
+    PixelSize _pixelSize;
     double _renderScale;
     Thickness _safeAreaInsets;
     WindowState _windowState = WindowState.Normal;
@@ -47,12 +48,23 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     {
         _platform = platform;
         _activity = activity;
-        _renderScale = AndroidInputMapping.NormalizeScale(activity.Resources?.DisplayMetrics?.Density ?? 1.0);
-        _clientSize = options.Size.Width > 0 && options.Size.Height > 0
-            ? options.Size
-            : new Size(
-                (float)((activity.Resources?.DisplayMetrics?.WidthPixels ?? 1080) / _renderScale),
-                (float)((activity.Resources?.DisplayMetrics?.HeightPixels ?? 1920) / _renderScale));
+        var metrics = activity.Resources?.DisplayMetrics;
+        _renderScale = AndroidInputMapping.NormalizeScale(metrics?.Density ?? 1.0);
+        if (metrics is { WidthPixels: > 0, HeightPixels: > 0 })
+        {
+            _pixelSize = new PixelSize(metrics.WidthPixels, metrics.HeightPixels);
+            _clientSize = new Size((float)(metrics.WidthPixels / _renderScale), (float)(metrics.HeightPixels / _renderScale));
+        }
+        else if (options.Size.Width > 0 && options.Size.Height > 0)
+        {
+            _clientSize = options.Size;
+            _pixelSize = PixelSize.FromSize(options.Size, _renderScale);
+        }
+        else
+        {
+            _pixelSize = new PixelSize(1080, 1920);
+            _clientSize = new Size((float)(1080 / _renderScale), (float)(1920 / _renderScale));
+        }
 
         _surface = new AndroidSurface(this);
         _frameClock = new AndroidFrameClock(this);
@@ -86,6 +98,7 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     public FrameLayout RootContainer => _rootContainer;
     public override NativeSurface Surface => _surface;
     public override Size ClientSize => _clientSize;
+    internal PixelSize PixelSize => _pixelSize;
     public override double RenderScale => _renderScale;
     public override TextInputMethod? TextInput => _textInput;
     public override Clipboard? Clipboard => _platform.Clipboard;
@@ -270,6 +283,15 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         {
             IntPtr nativeWin = ANativeWindowInterop.FromSurface(JNIEnv.Handle, surface.Handle);
             _surface.SetNativeWindow(nativeWin);
+            var frame = holder.SurfaceFrame;
+            if (frame is not null && frame.Width() > 0 && frame.Height() > 0)
+            {
+                double density = AndroidInputMapping.NormalizeScale(_activity.Resources?.DisplayMetrics?.Density ?? 1.0);
+                _renderScale = density;
+                _pixelSize = new PixelSize(frame.Width(), frame.Height());
+                _clientSize = new Size((float)(frame.Width() / density), (float)(frame.Height() / density));
+                Events?.OnResized(_clientSize, _renderScale);
+            }
             (Events as IWindowLifecycleEvents)?.OnSurfaceRestored();
             RequestFrame();
         }
@@ -277,11 +299,15 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
 
     internal void OnSurfaceChanged(int widthPx, int heightPx)
     {
+        int w = Math.Max(1, widthPx);
+        int h = Math.Max(1, heightPx);
         double density = AndroidInputMapping.NormalizeScale(_activity.Resources?.DisplayMetrics?.Density ?? 1.0);
         _renderScale = density;
-        _clientSize = new Size((float)(Math.Max(1, widthPx) / density), (float)(Math.Max(1, heightPx) / density));
-        if (_surface.ANativeWindow != IntPtr.Zero)
-            ANativeWindowInterop.SetBuffersGeometry(_surface.ANativeWindow, Math.Max(1, widthPx), Math.Max(1, heightPx), ANativeWindowInterop.WindowFormatRgba8888);
+        _pixelSize = new PixelSize(w, h);
+        _clientSize = new Size((float)(w / density), (float)(h / density));
+        // 不要在这里无条件调用 ANativeWindow_setBuffersGeometry：EGL/GLES 路径由 SurfaceView 与 EGL 共同协商
+        // 缓冲尺寸，强行覆写会在冷启动过渡尺寸变化时把 Adreno 等驱动的 BufferQueue / EGLSurface 尺寸锁死或错位。
+        // 软件路径（ANativeWindow_lock）在 AndroidSurface.PresentSoftwareBitmap 中按需设置。
         Events?.OnResized(_clientSize, _renderScale);
         RequestFrame();
     }
@@ -456,11 +482,12 @@ internal sealed class AndroidSurface : NativeSurface, IFramebufferSurface, IAndr
 {
     readonly AndroidWindow _owner;
     IntPtr _nativeWindow;
+    PixelSize _softwareGeometrySize;
     Bitmap? _framebuffer;
 
     public AndroidSurface(AndroidWindow owner) => _owner = owner;
 
-    public override PixelSize Size => PixelSize.FromSize(_owner.ClientSize, _owner.RenderScale);
+    public override PixelSize Size => !_owner.PixelSize.IsEmpty ? _owner.PixelSize : PixelSize.FromSize(_owner.ClientSize, _owner.RenderScale);
     public override double Scale => _owner.RenderScale;
     public IntPtr ANativeWindow => _nativeWindow;
 
@@ -468,6 +495,7 @@ internal sealed class AndroidSurface : NativeSurface, IFramebufferSurface, IAndr
     {
         ReleaseNativeWindow();
         _nativeWindow = handle;
+        _softwareGeometrySize = default;
     }
 
     internal void ReleaseNativeWindow()
@@ -477,6 +505,7 @@ internal sealed class AndroidSurface : NativeSurface, IFramebufferSurface, IAndr
             ANativeWindowInterop.Release(_nativeWindow);
             _nativeWindow = IntPtr.Zero;
         }
+        _softwareGeometrySize = default;
     }
 
     public ILockedFramebuffer Lock()
@@ -494,6 +523,11 @@ internal sealed class AndroidSurface : NativeSurface, IFramebufferSurface, IAndr
     internal unsafe void PresentSoftwareBitmap(Bitmap bitmap)
     {
         if (_nativeWindow == IntPtr.Zero) return;
+        if (_softwareGeometrySize != bitmap.Size && !bitmap.Size.IsEmpty)
+        {
+            ANativeWindowInterop.SetBuffersGeometry(_nativeWindow, bitmap.Size.Width, bitmap.Size.Height, ANativeWindowInterop.WindowFormatRgba8888);
+            _softwareGeometrySize = bitmap.Size;
+        }
         ANativeWindowInterop.ANativeWindowBuffer buffer = default;
         if (ANativeWindowInterop.Lock(_nativeWindow, &buffer, IntPtr.Zero) != 0)
             return;
