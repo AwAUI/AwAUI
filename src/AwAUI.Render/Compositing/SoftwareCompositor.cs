@@ -67,6 +67,30 @@ public sealed class CompositorFrameStats
 }
 
 /// <summary>
+/// 层的快速路径判断结果。用于统一和缓存快路径决策。
+/// 优化 P2.2：将分散的快速路径判断逻辑集中在此。
+/// </summary>
+internal enum FastPathKind
+{
+    /// <summary>支持快速路径（轴对齐缩放平移，标准混合，无滤镜）。</summary>
+    FastPath,
+    /// <summary>变换非轴对齐或包含错切 / 旋转。</summary>
+    InvalidTransform,
+    /// <summary>变换缩放不统一（scaleX != scaleY）。</summary>
+    NonUniformScale,
+    /// <summary>变换参数非有限值。</summary>
+    NonFiniteTransform,
+    /// <summary>不透明度导致的回退（如在快速判断中被判定为不支持）。</summary>
+    TransformScale,
+    /// <summary>滤镜或非标准混合模式。</summary>
+    HasFilterOrBlend,
+    /// <summary>外表面或背景层。</summary>
+    HasSurface,
+    /// <summary>内容尺寸超出限制。</summary>
+    ContentTooLarge,
+}
+
+/// <summary>
 /// 第一版软件合成器（design/18，不含 UI 集成）：
 /// <list type="bullet">
 /// <item>把每层的 DisplayList 光栅化到按 <see cref="LayerId"/> 缓存的位图；内容引用相等且边界 / 缩放不变时直接复用。</item>
@@ -737,31 +761,59 @@ public sealed class SoftwareCompositor : IDisposable
 
     // ---------------------------------------------------------------- 回退
 
-    bool NeedsFallback(LayerNode node, double accumulatedScale, double frameScale)
+    /// <summary>
+    /// 分析层的快速路径可行性。
+    /// 优化 P2.2：统一快速路径判断逻辑，便于缓存和代码复用。
+    /// 返回快速路径原因（FastPath 表示支持，其他值表示具体的不支持原因）。
+    /// </summary>
+    FastPathKind AnalyzePath(LayerNode node, double accumulatedScale, double frameScale)
     {
         var transform = node.Props.Transform;
-        if (!transform.IsScaleTranslate()) return true;
 
+        // 检查 1：变换必须是轴对齐缩放平移
+        if (!transform.IsScaleTranslate())
+            return FastPathKind.InvalidTransform;
+
+        // 检查 2：变换参数有效性
         float scaleX = transform.M11;
         float scaleY = transform.M22;
         if (!IsFinite(scaleX) || !IsFinite(scaleY) || !IsFinite(transform.M31) || !IsFinite(transform.M32))
-            return true;
-        if (!(scaleX > 0) || scaleX != scaleY) return true;
+            return FastPathKind.NonFiniteTransform;
 
-        double deviceScale = accumulatedScale * scaleX;
+        // 检查 3：缩放有效且均匀
+        if (!(scaleX > 0) || scaleX != scaleY)
+            return FastPathKind.NonUniformScale;
 
-        if (node is BackdropLayer) return true;
-        if (node is SurfaceLayer surface && surface.Surface is not null) return true;
+        // 检查 4：特殊层类型的限制
+        if (node is BackdropLayer)
+            return FastPathKind.HasSurface;
+        if (node is SurfaceLayer surface && surface.Surface is not null)
+            return FastPathKind.HasSurface;
         if (node is EffectLayer effect && (effect.Filter is not null || effect.BlendMode != BlendMode.SrcOver))
-            return true;
+            return FastPathKind.HasFilterOrBlend;
 
+        // 检查 5：内容尺寸限制
+        double deviceScale = accumulatedScale * scaleX;
         var extent = ComputePaintRect(node, 0);
         if (!extent.IsEmpty)
         {
             double width = Math.Ceiling(extent.Width * frameScale * deviceScale);
             double height = Math.Ceiling(extent.Height * frameScale * deviceScale);
-            if (width * height > _options.MaxGroupPixels) return true;
+            if (width * height > _options.MaxGroupPixels)
+                return FastPathKind.ContentTooLarge;
         }
+
+        // 所有检查都通过
+        return FastPathKind.FastPath;
+    }
+
+    bool NeedsFallback(LayerNode node, double accumulatedScale, double frameScale)
+    {
+        // 优化 P2.2：使用统一的 AnalyzePath() 进行判断
+        if (AnalyzePath(node, accumulatedScale, frameScale) != FastPathKind.FastPath)
+            return true;
+
+        double deviceScale = accumulatedScale * node.Props.Transform.M11;
 
         for (int i = 0; i < node.Children.Count; i++)
             if (NeedsFallback(node.Children[i], deviceScale, frameScale)) return true;
