@@ -45,6 +45,132 @@ public App()
 - Downstream observers only recompute when the computed output actually changes.
 - Must be pure (writing to a `State<T>` inside a `Computed<T>` callback throws `InvalidOperationException`).
 
+### Effects, Batching & Untracking (`Reactive`)
+
+Use `Reactive.Effect` (or `UseEffect` inside a `Component` subclass, which auto-disposes on unmount) to run side effects whenever tracked signals change. Return an optional cleanup `Action` that runs before the next re-execution and on dispose:
+
+```csharp
+var userId = new State<int>(1);
+
+using var sub = Reactive.Effect(() =>
+{
+    int id = userId.Value;
+    var subscription = SubscribeNotifications(id);
+    return () => subscription.Dispose(); // cleanup on dependency change or dispose
+});
+```
+
+- `Reactive.Batch(() => { ... })`: coalesces multiple `State<T>` writes so effects flush once at the end of the outermost batch.
+- `Reactive.Untrack(() => state.Value)`: reads a reactive cell without registering a dependency.
+
+---
+
+## Reactive Async Derivation: `Resource<T>` & `AsyncResource<T>`
+
+For imperative one-shot loads with race protection, use `Resource<T>` (`Load(ct => ...)`). For **reactive** async derivations that automatically re-run when upstream `State<T>` / `Computed<T>` dependencies change—canceling the in-flight request and discarding stale completions—use `AsyncResource<T>` (or `AsyncResource.From`):
+
+```csharp
+readonly State<int> _selectedId = new(1);
+readonly AsyncResource<UserDetail> _user;
+
+public UserPanel()
+{
+    _user = AsyncResource.From(
+        () => _selectedId.Value,
+        (id, ct) => api.GetUserAsync(id, ct));
+}
+```
+
+- Exposes `Status` (`AsyncResourceStatus.Pending` / `Ready` / `Error`), `Value`, `HasValue`, `Error`, `IsPending`, `IsReady`, `IsError`, `IsRefreshing`, and `Refetch()`.
+- Automatically marshals state updates back to the UI `IDispatcher`.
+- Keeps the previous `Value` during refreshes and errors by default (`keepPreviousOnError: true`) so the UI never flashes empty.
+- Dispose `_user` in `OnUnmount()` (or pass to `OnCleanup(...)`).
+
+---
+
+## Server-State Caching, Queries & Mutations: `QueryClient`
+
+For application-wide async/server state with shared caching, request deduplication, stale-while-revalidate (SWR), polling, pagination, and optimistic mutations, use `QueryClient` in `AwAUI.UI` (zero reflection, NativeAOT-safe):
+
+```csharp
+var queryClient = new QueryClient
+{
+    DefaultStaleTime = TimeSpan.FromSeconds(30),
+    DefaultRetryCount = 2,
+};
+// Optional: wire host focus & app lifecycle so polling pauses in background
+// and stale queries refetch on window focus.
+using var hostBinding = queryClient.Attach(host);
+```
+
+### Queries (`UseQuery` & `QueryKey`)
+
+`QueryKey` is an immutable value-equality key (`QueryKey.Of("todos", "list")` or implicit `"profile"`) supporting hierarchical prefix matching (`StartsWith`):
+
+```csharp
+using var todos = queryClient.UseQuery(
+    QueryKey.Of("todos", "list"),
+    ct => api.GetTodosAsync(ct),
+    new QueryOptions<TodoItem[]>
+    {
+        StaleTime = TimeSpan.FromSeconds(30),
+        RefetchInterval = TimeSpan.FromSeconds(15), // pauses automatically in background
+        RefetchOnWindowFocus = true,
+        RetryCount = 3,
+    });
+```
+
+- **Request deduplication**: concurrent observers or `FetchQueryAsync` calls for the same `QueryKey` share a single in-flight request.
+- **SWR (`StaleTime`)**: fresh cache hits return immediately without fetching; stale hits show cached data immediately while refreshing in the background (`IsFetching == true`, `HasData == true`).
+- **Dynamic reactive keys**: pass a key selector `() => QueryKey.Of("user", selectedId.Value)` to switch cache entries reactively as signals change.
+- **Prefix invalidation**: `await queryClient.InvalidateQueries(QueryKey.Of("todos"))` marks every matching key stale and refetches only entries with active observers.
+- **Retry & error preservation**: exponential backoff via `DefaultRetryDelay` / `QueryOptions<T>.RetryDelay`, keeping the last successful `Data` on failure.
+
+### Paginated / Infinite Queries (`UseInfiniteQuery`)
+
+```csharp
+using var feed = queryClient.UseInfiniteQuery<FeedPage, string?>(
+    QueryKey.Of("feed"),
+    initialPageParam: null,
+    fetcher: (cursor, ct) => api.GetFeedPageAsync(cursor, ct),
+    getNextPageParam: (lastPage, _) => lastPage.NextCursor);
+
+if (feed.HasNextPage)
+    await feed.FetchNextPageAsync();
+```
+
+Supports both forward (`FetchNextPageAsync` / `HasNextPage`) and backward (`FetchPreviousPageAsync` / `HasPreviousPage`) cursor or offset pagination, plus `RefetchAsync()` to refresh all loaded pages in order.
+
+### Mutations & Optimistic Updates (`UseMutation`)
+
+```csharp
+using var addTodo = queryClient.UseMutation<string, TodoItem, TodoItem[]?>(
+    (title, ct) => api.CreateTodoAsync(title, ct),
+    new MutationOptions<string, TodoItem, TodoItem[]?>
+    {
+        // 1. Cancel in-flight fetches before optimistic write so late responses cannot overwrite it
+        CancelQueryKeys = [QueryKey.Of("todos")],
+        // 2. Snapshot current cache and apply optimistic update
+        OnMutate = title =>
+        {
+            var prev = queryClient.GetQueryData<TodoItem[]>(QueryKey.Of("todos", "list"));
+            queryClient.SetQueryData<TodoItem[]>(
+                QueryKey.Of("todos", "list"),
+                list => [..(list ?? []), new TodoItem(title)]);
+            return Task.FromResult(prev);
+        },
+        // 3. Roll back to snapshot on failure
+        OnError = (_, _, snapshot) =>
+        {
+            if (snapshot is not null)
+                queryClient.SetQueryData(QueryKey.Of("todos", "list"), snapshot);
+            return Task.CompletedTask;
+        },
+        // 4. Revalidate canonical server data on success
+        InvalidateQueryKeys = [QueryKey.Of("todos")],
+    });
+```
+
 ---
 
 ## Classic MVVM: `AwAUI.Mvvm`
@@ -158,5 +284,8 @@ Render any ViewModel in `.awaui` or C# with `ViewHost`:
 | Scenario | Recommended Approach |
 |---|---|
 | Local UI state (toggles, drafts, dialog open/close, tabs) | `State<T>` + `Computed<T>` |
+| Reactive side effects (subscriptions, timers, DOM/service sync with cleanup) | `Reactive.Effect` / `Component.UseEffect` |
+| Reactive single-source async derivation (auto-cancel & stale protection) | `AsyncResource<T>` / `AsyncResource.From` (or `Resource<T>` for manual triggers) |
+| Shared server state (caching, dedup, SWR, prefix invalidation, polling, pagination, optimistic mutations) | `QueryClient` (`UseQuery`, `UseInfiniteQuery`, `UseMutation`) |
 | Shared ViewModels with `INotifyPropertyChanged`, commands, or existing Avalonia/WPF code | `AwAUI.Mvvm` (`ObservableObject`, `RelayCommand`, `AsyncRelayCommand`) + `ObservableStateAdapter<T>` |
 | ViewModel-first navigation & DI | `ViewLocator` + `ViewHost` + `ServiceProviderExtensions` |

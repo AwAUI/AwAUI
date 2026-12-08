@@ -21,6 +21,7 @@ public sealed class State<T> : ReactiveCell
     Func<T>? _lazy;
     readonly IEqualityComparer<T> _comparer;
     readonly IDispatcher? _dispatcher;
+    readonly bool _pinDispatcher;
 
     public State(T initial) : this(initial, null) { }
 
@@ -29,6 +30,14 @@ public sealed class State<T> : ReactiveCell
         _value = initial;
         _comparer = comparer ?? EqualityComparer<T>.Default;
         _dispatcher = ReactiveRuntime.Current.Dispatcher ?? Reactive.DefaultDispatcher;
+    }
+
+    internal State(T initial, IDispatcher? dispatcher, bool pinDispatcher)
+    {
+        _value = initial;
+        _comparer = EqualityComparer<T>.Default;
+        _dispatcher = dispatcher;
+        _pinDispatcher = pinDispatcher;
     }
 
     /// <summary>惰性初值：第一次读取或写入时才调用 <paramref name="lazyInitial"/>（重的初始化不会在 Props 载体上执行）。</summary>
@@ -54,7 +63,7 @@ public sealed class State<T> : ReactiveCell
         set
         {
             // 创建时还没有调度器（例如宿主设置 DefaultDispatcher 之前创建的全局 Store）时，写入时再取进程级默认值
-            var d = _dispatcher ?? Reactive.DefaultDispatcher;
+            var d = _pinDispatcher ? _dispatcher : (_dispatcher ?? Reactive.DefaultDispatcher);
             if (d is not null && !d.CheckAccess())
             {
                 var v = value;
@@ -76,7 +85,7 @@ public sealed class State<T> : ReactiveCell
     public void Update(Func<T, T> updater)
     {
         if (updater is null) throw new ArgumentNullException(nameof(updater));
-        var d = _dispatcher ?? Reactive.DefaultDispatcher;
+        var d = _pinDispatcher ? _dispatcher : (_dispatcher ?? Reactive.DefaultDispatcher);
         if (d is not null && !d.CheckAccess())
         {
             d.Post(() => SetCore(updater(Peek())));
@@ -226,9 +235,9 @@ public sealed class Computed<T> : ReactiveCell, IComputedCell
         var deps = _deps;
         if (deps is not null)
             foreach (var e in deps) ReactiveRuntime.Link(e);
-        // 未被观察期间收不到通知：若期间有过写入，先标为 Check，下次读取时校验
+        // 未被观察期间收不到通知：若期间有过写入，先标为 Unverified（下次读取校验依赖，且后续传播仍会通知新订阅者）
         if (_initialized && _globalSeen != ReactiveRuntime.Current.GlobalVersion && _status == CellStatus.Clean)
-            _status = CellStatus.Check;
+            _status = CellStatus.Unverified;
     }
 
     void IComputedCell.OnBecameUnobserved()

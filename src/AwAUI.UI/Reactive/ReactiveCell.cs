@@ -44,8 +44,10 @@ public abstract class ReactiveCell
 internal enum CellStatus : byte
 {
     Clean = 0,
-    Check = 1,
-    Dirty = 2,
+    /// <summary>Computed 重新被观察时全局版本已变化：下次读取需校验依赖，但尚未向新订阅者传播。</summary>
+    Unverified = 1,
+    Check = 2,
+    Dirty = 3,
 }
 
 /// <summary>依赖边：source → target。target 的依赖表持有它；target 链接时它同时在 source 的订阅双链表中。</summary>
@@ -274,9 +276,9 @@ internal sealed class ReactiveRuntime
     static void Mark(ReactiveCell target, CellStatus level, List<ReactiveCell> stack)
     {
         if (target._status >= level) return;
-        bool wasClean = target._status == CellStatus.Clean;
+        bool needsNotify = target._status <= CellStatus.Unverified;
         target._status = level;
-        if (!wasClean) return;
+        if (!needsNotify) return;
         if (target is IComputedCell) stack.Add(target);
         else target.Schedule();
     }
