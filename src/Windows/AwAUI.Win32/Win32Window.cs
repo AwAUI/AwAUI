@@ -46,7 +46,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     bool _fullScreen;
     uint _savedStyle;
     RECT _savedRect;
-    IntPtr _windowIcon;
+    IntPtr _windowIconBig;
+    IntPtr _windowIconSmall;
     WindowState _lastReportedState = WindowState.Normal;
     Point _lastWindowPosition;
     bool _hasWindowPosition;
@@ -337,29 +338,65 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
     // ---------------------------------------------------------------- 窗口图标
 
-    /// <summary>把窗口图标位图转成 HICON 并设为 WM_SETICON 的大/小图标（窗口类已注册默认图标）。</summary>
+    /// <summary>把窗口图标位图按系统 DPI 指标分别转成大/小 HICON 并经 WM_SETICON 应用到窗口（窗口类已注册默认图标）。</summary>
     void ApplyIcon(Bitmap bitmap)
     {
-        var icon = CreateIcon(bitmap);
-        if (icon == IntPtr.Zero) return;
-        _windowIcon = icon;
-        User32.SendMessageW(_hwnd, WM_SETICON, new IntPtr(ICON_BIG), icon);
-        User32.SendMessageW(_hwnd, WM_SETICON, new IntPtr(ICON_SMALL), icon);
+        int bigW = Win32Platform.GetSystemMetricsForDpi(SM_CXICON, _dpi);
+        int bigH = Win32Platform.GetSystemMetricsForDpi(SM_CYICON, _dpi);
+        int smallW = Win32Platform.GetSystemMetricsForDpi(SM_CXSMICON, _dpi);
+        int smallH = Win32Platform.GetSystemMetricsForDpi(SM_CYSMICON, _dpi);
+
+        var bigIcon = CreateIcon(bitmap, bigW, bigH);
+        var smallIcon = (smallW == bigW && smallH == bigH)
+            ? bigIcon
+            : CreateIcon(bitmap, smallW, smallH);
+
+        if (bigIcon == IntPtr.Zero) bigIcon = smallIcon;
+        if (smallIcon == IntPtr.Zero) smallIcon = bigIcon;
+        if (bigIcon == IntPtr.Zero) return;
+
+        var oldBig = _windowIconBig;
+        var oldSmall = _windowIconSmall;
+        _windowIconBig = bigIcon;
+        _windowIconSmall = smallIcon;
+
+        User32.SendMessageW(_hwnd, WM_SETICON, new IntPtr(ICON_BIG), bigIcon);
+        User32.SendMessageW(_hwnd, WM_SETICON, new IntPtr(ICON_SMALL), smallIcon);
+
+        DestroyIcons(oldBig, oldSmall);
+    }
+
+    static void DestroyIcons(IntPtr bigIcon, IntPtr smallIcon)
+    {
+        if (bigIcon != IntPtr.Zero) User32.DestroyIcon(bigIcon);
+        if (smallIcon != IntPtr.Zero && smallIcon != bigIcon) User32.DestroyIcon(smallIcon);
     }
 
     /// <summary>
     /// Bitmap（预乘 RGBA）→ HICON：32 位自下而上的颜色 DIB（直通 BGRA）+ 1 位 AND 掩码（alpha == 0 处置位）。
     /// 失败时返回 <see cref="IntPtr.Zero"/>，由窗口保留默认图标。
     /// </summary>
-    internal static unsafe IntPtr CreateIcon(Bitmap bitmap)
+    internal static IntPtr CreateIcon(Bitmap bitmap) => CreateIcon(bitmap, bitmap.Width, bitmap.Height);
+
+    /// <summary>
+    /// 把 Bitmap 缩放到指定图标像素尺寸后转为 HICON（<paramref name="targetWidth"/> / <paramref name="targetHeight"/> 非正数时保持原尺寸）。
+    /// </summary>
+    internal static unsafe IntPtr CreateIcon(Bitmap bitmap, int targetWidth, int targetHeight)
     {
-        int width = bitmap.Width, height = bitmap.Height;
-        long pixels = (long)width * height;
-        if (width <= 0 || height <= 0 || pixels > Win32Dib.MaxPixels) return IntPtr.Zero;
+        int srcWidth = bitmap.Width, srcHeight = bitmap.Height;
+        long srcPixels = (long)srcWidth * srcHeight;
+        if (srcWidth <= 0 || srcHeight <= 0 || srcPixels > Win32Dib.MaxPixels) return IntPtr.Zero;
+
+        int width = targetWidth > 0 ? Math.Min(targetWidth, 256) : srcWidth;
+        int height = targetHeight > 0 ? Math.Min(targetHeight, 256) : srcHeight;
+        if ((long)width * height > Win32Dib.MaxPixels) return IntPtr.Zero;
 
         byte[] rgba;
         try { rgba = bitmap.ToRgbaUnpremultiplied(); }
         catch (Exception e) when (e is not OutOfMemoryException) { return IntPtr.Zero; }
+
+        if (width != srcWidth || height != srcHeight)
+            rgba = ResampleRgba(rgba, srcWidth, srcHeight, width, height);
 
         var info = new BITMAPINFO
         {
@@ -411,6 +448,107 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         Gdi32.DeleteObject(mask);
         Gdi32.DeleteObject(color);
         return icon;
+    }
+
+    /// <summary>
+    /// 把直通 RGBA 像素缩放到目标图标尺寸（缩小用面积平均、放大用双线性插值，并在预乘空间加权避免透明边缘黑边）。
+    /// </summary>
+    internal static byte[] ResampleRgba(byte[] src, int srcW, int srcH, int dstW, int dstH)
+    {
+        var dst = new byte[dstW * dstH * 4];
+        bool downscale = srcW >= dstW && srcH >= dstH;
+        for (int dy = 0; dy < dstH; dy++)
+        {
+            for (int dx = 0; dx < dstW; dx++)
+            {
+                float r, g, b, a;
+                if (downscale)
+                {
+                    float x0 = dx * (float)srcW / dstW;
+                    float x1 = (dx + 1) * (float)srcW / dstW;
+                    float y0 = dy * (float)srcH / dstH;
+                    float y1 = (dy + 1) * (float)srcH / dstH;
+                    int ix0 = Math.Max(0, (int)MathF.Floor(x0));
+                    int ix1 = Math.Min(srcW - 1, (int)MathF.Ceiling(x1) - 1);
+                    int iy0 = Math.Max(0, (int)MathF.Floor(y0));
+                    int iy1 = Math.Min(srcH - 1, (int)MathF.Ceiling(y1) - 1);
+                    if (ix1 < ix0) ix1 = ix0;
+                    if (iy1 < iy0) iy1 = iy0;
+
+                    float sumR = 0, sumG = 0, sumB = 0, sumA = 0, sumW = 0;
+                    for (int sy = iy0; sy <= iy1; sy++)
+                    {
+                        float wy = MathF.Min(sy + 1f, y1) - MathF.Max(sy, y0);
+                        if (wy <= 0f) continue;
+                        int row = sy * srcW * 4;
+                        for (int sx = ix0; sx <= ix1; sx++)
+                        {
+                            float wx = MathF.Min(sx + 1f, x1) - MathF.Max(sx, x0);
+                            if (wx <= 0f) continue;
+                            float w = wx * wy;
+                            int idx = row + sx * 4;
+                            float pa = src[idx + 3] / 255f;
+                            sumR += src[idx] * pa * w;
+                            sumG += src[idx + 1] * pa * w;
+                            sumB += src[idx + 2] * pa * w;
+                            sumA += pa * w;
+                            sumW += w;
+                        }
+                    }
+                    if (sumW > 0f)
+                    {
+                        a = sumA / sumW;
+                        if (a > 1e-5f)
+                        {
+                            r = sumR / sumA;
+                            g = sumG / sumA;
+                            b = sumB / sumA;
+                        }
+                        else r = g = b = 0f;
+                    }
+                    else r = g = b = a = 0f;
+                }
+                else
+                {
+                    float sx = (dx + 0.5f) * srcW / dstW - 0.5f;
+                    float sy = (dy + 0.5f) * srcH / dstH - 0.5f;
+                    int x0 = Math.Clamp((int)MathF.Floor(sx), 0, srcW - 1);
+                    int y0 = Math.Clamp((int)MathF.Floor(sy), 0, srcH - 1);
+                    int x1 = Math.Clamp(x0 + 1, 0, srcW - 1);
+                    int y1 = Math.Clamp(y0 + 1, 0, srcH - 1);
+                    float fx = Math.Clamp(sx - x0, 0f, 1f);
+                    float fy = Math.Clamp(sy - y0, 0f, 1f);
+
+                    float w00 = (1f - fx) * (1f - fy);
+                    float w10 = fx * (1f - fy);
+                    float w01 = (1f - fx) * fy;
+                    float w11 = fx * fy;
+
+                    int i00 = (y0 * srcW + x0) * 4;
+                    int i10 = (y0 * srcW + x1) * 4;
+                    int i01 = (y1 * srcW + x0) * 4;
+                    int i11 = (y1 * srcW + x1) * 4;
+
+                    float a00 = src[i00 + 3] / 255f, a10 = src[i10 + 3] / 255f;
+                    float a01 = src[i01 + 3] / 255f, a11 = src[i11 + 3] / 255f;
+                    a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                    if (a > 1e-5f)
+                    {
+                        r = (src[i00] * a00 * w00 + src[i10] * a10 * w10 + src[i01] * a01 * w01 + src[i11] * a11 * w11) / a;
+                        g = (src[i00 + 1] * a00 * w00 + src[i10 + 1] * a10 * w10 + src[i01 + 1] * a01 * w01 + src[i11 + 1] * a11 * w11) / a;
+                        b = (src[i00 + 2] * a00 * w00 + src[i10 + 2] * a10 * w10 + src[i01 + 2] * a01 * w01 + src[i11 + 2] * a11 * w11) / a;
+                    }
+                    else r = g = b = 0f;
+                }
+
+                int o = (dy * dstW + dx) * 4;
+                dst[o] = (byte)Math.Clamp((int)MathF.Round(r), 0, 255);
+                dst[o + 1] = (byte)Math.Clamp((int)MathF.Round(g), 0, 255);
+                dst[o + 2] = (byte)Math.Clamp((int)MathF.Round(b), 0, 255);
+                dst[o + 3] = (byte)Math.Clamp((int)MathF.Round(a * 255f), 0, 255);
+            }
+        }
+        return dst;
     }
 
     public override T? GetFeature<T>() where T : class
@@ -1102,11 +1240,9 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         // 无障碍桥先断开 UIA，再释放 provider 引用
         _accessibility?.Dispose();
         _accessibility = null;
-        if (_windowIcon != IntPtr.Zero)
-        {
-            User32.DestroyIcon(_windowIcon);
-            _windowIcon = IntPtr.Zero;
-        }
+        DestroyIcons(_windowIconBig, _windowIconSmall);
+        _windowIconBig = IntPtr.Zero;
+        _windowIconSmall = IntPtr.Zero;
         try
         {
             Events?.OnClosed();

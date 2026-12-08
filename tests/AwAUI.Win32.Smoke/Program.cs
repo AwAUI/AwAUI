@@ -163,6 +163,44 @@ internal static unsafe class Program
         Pump(100);
         Check(win.Handle == IntPtr.Zero, "1.15 Close destroys the window (handle cleared)");
         Check(events.Closed == 1, "1.16 OnClosed raised exactly once", $"closed={events.Closed}");
+
+        // Issue #2: WindowOptions.Icon 必须通过 WM_SETICON (0x0080) 应用到 ICON_BIG 与 ICON_SMALL
+        Check(WM_GETICON == 0x007Fu && WM_SETICON == 0x0080u, "1.17 WM_GETICON / WM_SETICON constants match winuser.h",
+            $"WM_GETICON=0x{WM_GETICON:X4} WM_SETICON=0x{WM_SETICON:X4}");
+        using var iconBitmap = CreateTestIconBitmap(64, 64);
+        var iconWin = NewWindow(new WindowOptions
+        {
+            Title = "AwAUI icon smoke window",
+            Size = new Size(320, 240),
+            Icon = iconBitmap,
+        });
+        iconWin.Show();
+        Pump(80);
+        IntPtr bigIcon = User32.SendMessageW(iconWin.Handle, WM_GETICON, new IntPtr(ICON_BIG), IntPtr.Zero);
+        IntPtr smallIcon = User32.SendMessageW(iconWin.Handle, WM_GETICON, new IntPtr(ICON_SMALL), IntPtr.Zero);
+        Check(bigIcon != IntPtr.Zero, "1.18 WM_GETICON(ICON_BIG) returns non-zero HICON", $"hIcon=0x{bigIcon:X}");
+        Check(smallIcon != IntPtr.Zero, "1.19 WM_GETICON(ICON_SMALL) returns non-zero HICON", $"hIcon=0x{smallIcon:X}");
+        iconWin.Close();
+        Pump(80);
+        Check(iconWin.Handle == IntPtr.Zero, "1.20 icon window closes cleanly");
+    }
+
+    static Bitmap CreateTestIconBitmap(int width, int height)
+    {
+        var rgba = new byte[width * height * 4];
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                int i = (y * width + x) * 4;
+                bool border = x < 4 || y < 4 || x >= width - 4 || y >= height - 4;
+                rgba[i] = border ? (byte)56 : (byte)15;
+                rgba[i + 1] = border ? (byte)189 : (byte)23;
+                rgba[i + 2] = border ? (byte)248 : (byte)42;
+                rgba[i + 3] = (x == 0 && y == 0) ? (byte)0 : (byte)255;
+            }
+        }
+        return Bitmap.FromRgbaUnpremultiplied(rgba, new PixelSize(width, height));
     }
 
     // ------------------------------------------------------------------ 2

@@ -136,6 +136,9 @@ internal static unsafe class User32
     /// <summary>Windows 10 1607+。</summary>
     [DllImport(Lib, ExactSpelling = true)]
     public static extern int AdjustWindowRectExForDpi(RECT* rect, uint style, int menu, uint exStyle, uint dpi);
+    /// <summary>Windows 10 1607+。</summary>
+    [DllImport(Lib, ExactSpelling = true)]
+    public static extern int GetSystemMetricsForDpi(int index, uint dpi);
 }
 
 internal static unsafe class Gdi32
@@ -304,6 +307,10 @@ internal static class Const
     public const uint MONITORINFOF_PRIMARY = 0x00000001;
     public const int SM_CXSCREEN = 0;
     public const int SM_CYSCREEN = 1;
+    public const int SM_CXICON = 11;
+    public const int SM_CYICON = 12;
+    public const int SM_CXSMICON = 49;
+    public const int SM_CYSMICON = 50;
 
     /// <summary>显示器 DPI 类型：有效 DPI（Per-Monitor V2 下含用户缩放）。</summary>
     public const int MDT_EFFECTIVE_DPI = 0;
@@ -334,8 +341,10 @@ internal static class Const
     public const uint WM_ENTERSIZEMOVE = 0x0231;
     /// <summary>退出交互式移动/缩放模态循环。</summary>
     public const uint WM_EXITSIZEMOVE = 0x0232;
+    /// <summary>查询窗口的大/小图标句柄（wParam 为 ICON_BIG / ICON_SMALL）。</summary>
+    public const uint WM_GETICON = 0x007F;
     /// <summary>设置窗口的大/小图标（lParam 为 HICON，wParam 为 ICON_BIG / ICON_SMALL）。</summary>
-    public const uint WM_SETICON = 0x007F;
+    public const uint WM_SETICON = 0x0080;
     public const uint WM_NCDESTROY = 0x0082;
     public const uint WM_KEYDOWN = 0x0100;
     public const uint WM_KEYUP = 0x0101;

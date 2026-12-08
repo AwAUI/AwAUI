@@ -330,7 +330,7 @@ public sealed unsafe class Win32Platform : PlatformBackend
 
     // ---------------------------------------------------------------- DPI
 
-    static bool s_noGetDpiForWindow, s_noAdjustForDpi, s_noDwmFlush;
+    static bool s_noGetDpiForWindow, s_noAdjustForDpi, s_noGetSystemMetricsForDpi, s_noDwmFlush;
 
     /// <summary>
     /// 按可用性依次尝试：Per-Monitor V2（Win10 1703+）→ Per-Monitor（Win8.1+，shcore）→ System DPI aware（Vista+）。
@@ -372,6 +372,21 @@ public sealed unsafe class Win32Platform : PlatformBackend
         int sys = dc != IntPtr.Zero ? Gdi32.GetDeviceCaps(dc, LOGPIXELSX) : 0;
         if (dc != IntPtr.Zero) User32.ReleaseDC(IntPtr.Zero, dc);
         return sys > 0 ? (uint)sys : USER_DEFAULT_SCREEN_DPI;
+    }
+
+    /// <summary>按给定 DPI 查询系统指标（Windows 10 1607+ 优先 <c>GetSystemMetricsForDpi</c>，否则回退 <c>GetSystemMetrics</c>）。</summary>
+    internal static int GetSystemMetricsForDpi(int index, uint dpi)
+    {
+        if (!s_noGetSystemMetricsForDpi && dpi != 0)
+        {
+            try
+            {
+                int value = User32.GetSystemMetricsForDpi(index, dpi);
+                if (value > 0) return value;
+            }
+            catch (EntryPointNotFoundException) { s_noGetSystemMetricsForDpi = true; }
+        }
+        return User32.GetSystemMetrics(index);
     }
 
     /// <summary>由客户区矩形计算窗口矩形（含标题栏与边框，按给定 DPI 缩放非客户区）。</summary>
