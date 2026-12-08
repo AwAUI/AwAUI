@@ -243,6 +243,28 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         return CaptureRegion(rect, scale);
     }
 
+    /// <summary>
+    /// 将指定元素子树隔离渲染到离屏位图（默认透明底），可选排除 <paramref name="exclude"/> 集合内的子元素。
+    /// 避免整帧裁剪带来的父背景圆角渗色，适合黑洞吸入、翻页、贴纸剥离、粒子消散等像素级特效。
+    /// </summary>
+    public Bitmap? CaptureSubtreeSnapshot(Element element, float? scale = null, Color? clear = null, IReadOnlySet<Element>? exclude = null)
+    {
+        if (_disposed || element is null) return null;
+        var list = Pipeline.TryRecordSubtreeDisplayList(element, exclude, out var bounds);
+        if (list is null || list.IsEmpty || bounds.IsEmpty) return null;
+        double s = scale ?? Pipeline.Scale;
+        if (!(s > 0)) s = 1;
+        if (s > 8) s = 8;
+        var size = PixelSize.FromSize(new Size(bounds.Width, bounds.Height), s);
+        if (size.IsEmpty) return null;
+        using var target = _backend.CreateOffscreenTarget(size, s);
+        target.Render(list, new RenderOptions(clear ?? Color.Transparent));
+        var fullRect = new PixelRect(0, 0, size.Width, size.Height);
+        var rgba = new byte[checked(size.Width * size.Height * 4)];
+        target.ReadPixels(fullRect, rgba, PixelFormat.Rgba8888);
+        return Bitmap.FromRgbaUnpremultiplied(rgba, size);
+    }
+
     Bitmap? CaptureRegion(Rect? crop, float? scale)
     {
         if (_disposed) return null;

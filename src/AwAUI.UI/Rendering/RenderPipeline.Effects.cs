@@ -967,8 +967,25 @@ public sealed partial class RenderPipeline
         // 变换矩阵、裁剪路径与背景滤镜的形状都按绝对坐标录制在外层单元里（见 RenderBox.CacheAbsoluteContent）
         if (ctx.HasTransform || ctx.HasPerspectiveTransform || ctx.ClipPath is not null || ctx.BackdropFilter is not null) _absoluteContentSerial++;
         bool perspectivePushed = false;
+        bool perspectiveBackdropPainted = false;
         if (ctx.HasPerspectiveTransform)
         {
+            // 若同时存在 3D 透视变换与 backdrop-filter：必须在 PushPerspectiveLayer（切换到空透明离屏表面）之前，
+            // 先在父表面上按透视投影后的圆角轮廓执行 DrawBackdrop，避免采样到透明离屏表面。
+            if (ctx.BackdropFilter is { } perspBackdrop && s.Opacity > 0 && _suppress == 0 && s.Visibility == CssVisibility.Visible)
+            {
+                var shape = BoxPainter.OuterShape(s, ctx.Border);
+                if (TryProjectRoundRect3D(in shape, ctx.Transform3D, out var projectedPath, out var projectedBounds) && projectedPath is not null && _dc is { } bdc)
+                {
+                    bdc.Save();
+                    bdc.ClipPath(projectedPath);
+                    bdc.DrawBackdrop(new RoundRect(projectedBounds, 0f), perspBackdrop, Math.Min(1f, s.Opacity));
+                    bdc.Restore();
+                    var read = InflateForFilter(perspBackdrop, projectedBounds);
+                    _backdrops.Add(MapDamageToRoot(ctx.Element, read));
+                    perspectiveBackdropPainted = true;
+                }
+            }
             _transformDepth++;
             if (_suppress == 0 && s.Opacity > 0 && _dc is { } pdc)
             {
@@ -1011,7 +1028,7 @@ public sealed partial class RenderPipeline
             _hitClipShape = default;
             scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: true, scope.Transformed, scope.PerspectiveLayerPushed);
         }
-        if (ctx.BackdropFilter is { } backdrop && s.Opacity > 0 && _suppress == 0 && s.Visibility == CssVisibility.Visible)
+        if (!perspectiveBackdropPainted && ctx.BackdropFilter is { } backdrop && s.Opacity > 0 && _suppress == 0 && s.Visibility == CssVisibility.Visible)
         {
             var shape = BoxPainter.OuterShape(s, ctx.Border);
             _dc?.DrawBackdrop(shape, backdrop, Math.Min(1, s.Opacity));
@@ -1021,6 +1038,72 @@ public sealed partial class RenderPipeline
             _backdrops.Add(MapDamageToRoot(ctx.Element, read));
         }
         fxEnd = _dc?.CommandByteLength ?? 0;
+        return true;
+    }
+
+    static bool TryProjectRoundRect3D(in RoundRect shape, in Matrix4x4 m, out VectorPath? path, out Rect bounds)
+    {
+        var r = shape.Rect;
+        if (r.IsEmpty || !r.IsFinite)
+        {
+            path = null;
+            bounds = Rect.Empty;
+            return false;
+        }
+        var mat = m;
+        var pb = new PathBuilder();
+        float minX = float.PositiveInfinity, minY = float.PositiveInfinity;
+        float maxX = float.NegativeInfinity, maxY = float.NegativeInfinity;
+        bool started = false;
+
+        void Emit(float x, float y)
+        {
+            float px = x * mat.M11 + y * mat.M21 + mat.M41;
+            float py = x * mat.M12 + y * mat.M22 + mat.M42;
+            float pw = x * mat.M14 + y * mat.M24 + mat.M44;
+            if (pw <= 1e-4f) pw = 1e-4f;
+            float sx = px / pw;
+            float sy = py / pw;
+            if (!float.IsFinite(sx) || !float.IsFinite(sy)) return;
+            if (!started) { pb.MoveTo(sx, sy); started = true; }
+            else pb.LineTo(sx, sy);
+            if (sx < minX) minX = sx;
+            if (sy < minY) minY = sy;
+            if (sx > maxX) maxX = sx;
+            if (sy > maxY) maxY = sy;
+        }
+
+        void EmitArc(float cx, float cy, float rx, float ry, float a0, float a1)
+        {
+            if (rx <= 0.01f && ry <= 0.01f) { Emit(cx, cy); return; }
+            const int segs = 6;
+            for (int i = 0; i <= segs; i++)
+            {
+                float a = a0 + (a1 - a0) * (i / (float)segs);
+                Emit(cx + MathF.Cos(a) * rx, cy + MathF.Sin(a) * ry);
+            }
+        }
+
+        float maxRx = r.Width * 0.5f, maxRy = r.Height * 0.5f;
+        float tlx = MathF.Min(shape.TopLeft.Width, maxRx), tly = MathF.Min(shape.TopLeft.Height, maxRy);
+        float trx = MathF.Min(shape.TopRight.Width, maxRx), try_ = MathF.Min(shape.TopRight.Height, maxRy);
+        float brx = MathF.Min(shape.BottomRight.Width, maxRx), bry = MathF.Min(shape.BottomRight.Height, maxRy);
+        float blx = MathF.Min(shape.BottomLeft.Width, maxRx), bly = MathF.Min(shape.BottomLeft.Height, maxRy);
+
+        EmitArc(r.Right - trx, r.Top + try_, trx, try_, -MathF.PI * 0.5f, 0f);
+        EmitArc(r.Right - brx, r.Bottom - bry, brx, bry, 0f, MathF.PI * 0.5f);
+        EmitArc(r.Left + blx, r.Bottom - bly, blx, bly, MathF.PI * 0.5f, MathF.PI);
+        EmitArc(r.Left + tlx, r.Top + tly, tlx, tly, MathF.PI, MathF.PI * 1.5f);
+
+        if (!started || !(maxX > minX) || !(maxY > minY))
+        {
+            path = null;
+            bounds = Rect.Empty;
+            return false;
+        }
+        pb.Close();
+        path = pb.ToPath();
+        bounds = Rect.FromLTRB(minX, minY, maxX, maxY);
         return true;
     }
 

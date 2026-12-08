@@ -1104,7 +1104,61 @@ public sealed partial class RenderPipeline
     Rect LocalCull(RenderBox b) => new(_cull.X - b.Border.X, _cull.Y - b.Border.Y, _cull.Width, _cull.Height);
 
     /// <summary>当前能否把元素作为独立的录制单元（缓存其 DisplayList）。</summary>
-    bool CanBeUnit() => _incremental && _dc is not null && _suppress == 0 && _unitDepth < MaxUnitDepth;
+    bool CanBeUnit() => _incremental && _snapshotExclude is null && _dc is not null && _suppress == 0 && _unitDepth < MaxUnitDepth;
+
+    IReadOnlySet<Element>? _snapshotExclude;
+
+    /// <summary>
+    /// 隔离录制单个元素子树到相对其自身边框盒原点 (0, 0) 的独立 <see cref="DisplayList"/>，
+    /// 可选跳过 <paramref name="exclude"/> 集合内的子元素（供透明离屏截图、黑洞吸入、撕页、粒子消散使用）。
+    /// </summary>
+    public DisplayList? TryRecordSubtreeDisplayList(Element element, IReadOnlySet<Element>? exclude, out Rect bounds)
+    {
+        bounds = Rect.Empty;
+        if (element?.Render is not { HasBox: true, Style: not null } b) return null;
+        if (b.Border.IsEmpty || !b.Border.IsFinite) return null;
+        bounds = b.Border;
+
+        var savedDc = _dc;
+        var savedCull = _cull;
+        var savedSuppress = _suppress;
+        var savedExclude = _snapshotExclude;
+        var savedHitSpace = _hitSpace;
+        var savedHitClip = _hitClip;
+        var savedHitClipShape = _hitClipShape;
+        var savedIncremental = _incremental;
+        try
+        {
+            using var dc = new DrawingContext(256);
+            _dc = dc;
+            _cull = s_noClip;
+            _suppress = 0;
+            _incremental = false;
+            _snapshotExclude = exclude is { Count: > 0 } ? exclude : null;
+            _hitSpace = null;
+            _hitClip = s_noClip;
+            _hitClipShape = default;
+
+            dc.Translate(-b.Border.X, -b.Border.Y);
+            if (IsStackingContext(b))
+                PaintStackingContext(b, isRoot: false);
+            else
+                PaintElementBody(b);
+
+            return dc.Finish();
+        }
+        finally
+        {
+            _dc = savedDc;
+            _cull = savedCull;
+            _suppress = savedSuppress;
+            _snapshotExclude = savedExclude;
+            _hitSpace = savedHitSpace;
+            _hitClip = savedHitClip;
+            _hitClipShape = savedHitClipShape;
+            _incremental = savedIncremental;
+        }
+    }
 
     bool _incremental = true;
 
@@ -1400,6 +1454,7 @@ public sealed partial class RenderPipeline
     void PaintStackingContext(RenderBox ctx, bool isRoot)
     {
         if (!StackGuard.HasSufficientStack() || (!isRoot && Culled(ctx))) return;
+        if (_snapshotExclude is not null && _snapshotExclude.Contains(ctx.Element)) return;
         bool escape = !isRoot && (_escapeEverywhere || ctx.ClipEscape) && !HasGeometryEffects(ctx.Style!);
         var scope = default(EffectsScope);
         if (isRoot)
@@ -2151,6 +2206,7 @@ public sealed partial class RenderPipeline
     void PaintElement(RenderBox b)
     {
         if (!StackGuard.HasSufficientStack() || Culled(b)) return;
+        if (_snapshotExclude is not null && _snapshotExclude.Contains(b.Element)) return;
         if (CanBeUnit()) PaintUnit(b, isContext: false);
         else PaintElementBody(b);
     }
@@ -2562,10 +2618,17 @@ public sealed partial class RenderPipeline
     {
         var rect = LocalContentRect(b);
         if (rect.Width <= 0 || rect.Height <= 0) return;
+        int backdropBefore = dc.BackdropCommandCount;
         dc.Save();
         dc.Translate(b.Border.X + rect.X + shiftX, b.Border.Y + rect.Y + shiftY);
         content.Paint(dc, new Rect(0, 0, rect.Width, rect.Height), style, _scale);
         dc.Restore();
+        if (dc.BackdropCommandCount > backdropBefore)
+        {
+            // 自定义 DrawingSurface 内部调用了 DrawBackdrop：登记背板脏区，确保背景动画能触发重采样
+            var read = rect.Offset(b.Border.X, b.Border.Y).Inflate(72f);
+            _backdrops.Add(MapDamageToRoot(b.Element, read));
+        }
     }
 
     float Snap(float v) => (float)Math.Floor(v * _scale + 0.5f) / _scale;

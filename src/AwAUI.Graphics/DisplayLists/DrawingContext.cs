@@ -26,6 +26,7 @@ public sealed class DrawingContext : IDisposable
     State _state = new(Matrix3x2.Identity, null, false);
     Rect _bounds = Rect.Empty;
     bool _hasBackdrop;
+    int _backdropCount;
     bool _finished;
 
     readonly struct State
@@ -59,6 +60,9 @@ public sealed class DrawingContext : IDisposable
 
     /// <summary>当前已写入的命令字节数（用于在录制过程中记录层边界区间 <c>[startByte, endByte)</c>）。</summary>
     public int CommandByteLength => _length;
+
+    /// <summary>当前已录制的 <see cref="DrawOp.DrawBackdrop"/> 命令数（用于增量绘制登记背景滤镜脏区）。</summary>
+    public int BackdropCommandCount => _backdropCount;
 
     // ---------------------------------------------------------------- 状态
 
@@ -488,6 +492,7 @@ public sealed class DrawingContext : IDisposable
         if (opacity > 1) opacity = 1;
         Include(shape.Rect);
         _hasBackdrop = true;
+        _backdropCount++;
         Write(DrawOp.DrawBackdrop, DrawFlags.AntiAlias, new DrawBackdropCmd { Shape = shape, FilterRef = AddResource(filter), Opacity = opacity });
     }
 
@@ -543,6 +548,7 @@ public sealed class DrawingContext : IDisposable
         _state = new State(Matrix3x2.Identity, null, false);
         _bounds = Rect.Empty;
         _hasBackdrop = false;
+        _backdropCount = 0;
         _length = 0;
         _commandCount = 0;
         _resources.Clear();

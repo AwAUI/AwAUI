@@ -16,7 +16,6 @@ internal sealed partial class RasterContext
     readonly PolyList _poly = new();
     // 描边展平 / 展开的复用缓冲（逐命令清空；避免每条描边分配折线与点列表）
     readonly PolylinePool _polylines = new();
-    readonly List<Vector2> _strokePoints = new();
     // 逐命令复用的路径构建器：圆角矩形 / 矩形的控制点直接写进可复用数组，避免每条命令分配路径数组
     // （VectorPath.FromRoundRect 每次都会复制 Verb/Point 数组）。视图只在下一次命令前有效。
     readonly PathBuilder _pathScratch = new();
@@ -1375,8 +1374,19 @@ internal sealed partial class RasterContext
         // 虚线不能用弦代替范围外的曲线（会改变弧长与可见部分的虚线相位），只在生成虚线时裁剪
         Flattener.FlattenToPolylines(path, tol, stroke.Dashes is null ? cull : null, _polylines);
         _poly.Clear();
-        if (!Stroker.Stroke(_polylines, stroke, tol, _poly, stroke.Dashes is null ? null : cull, _strokePoints))
-            _degraded?.Invoke($"Dash pattern produces more than {Stroker.MaxDashPieces} visible dashes; stroked as a solid line.");
+
+        // 优化 P1.1：从池租用 Vector2 列表，避免频繁分配
+        var strokePoints = _vectorListPool.Rent();
+        try
+        {
+            if (!Stroker.Stroke(_polylines, stroke, tol, _poly, stroke.Dashes is null ? null : cull, strokePoints))
+                _degraded?.Invoke($"Dash pattern produces more than {Stroker.MaxDashPieces} visible dashes; stroked as a solid line.");
+        }
+        finally
+        {
+            _vectorListPool.Return(strokePoints);  // 返回到池中复用
+        }
+
         _poly.Transform(_state.Ctm);
         var sink = PrepareSink(paint, brush);
         if (sink == null) return;

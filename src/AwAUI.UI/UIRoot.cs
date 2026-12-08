@@ -124,6 +124,9 @@ public sealed class UIRoot
     /// <summary>无窗口宿主时的自定义单元素位图快照回调（供无头测试或自定义渲染集成注入）。</summary>
     public Func<Element, float?, Graphics.Bitmap?>? ElementSnapshotProvider { get; set; }
 
+    /// <summary>无窗口宿主时的自定义单元素隔离子树位图快照回调。</summary>
+    public Func<Element, float?, Color?, IReadOnlySet<Element>?, Graphics.Bitmap?>? SubtreeSnapshotProvider { get; set; }
+
     /// <summary>捕获当前已呈现帧的位图快照；调用方负责释放返回的 <see cref="Graphics.Bitmap"/>。</summary>
     public Graphics.Bitmap? CaptureSnapshot(float? scale = null)
         => Host is { } host ? host.CaptureSnapshot(scale) : SnapshotProvider?.Invoke(scale);
@@ -134,6 +137,14 @@ public sealed class UIRoot
         if (element is null) return null;
         if (Host is { } host) return host.CaptureElementSnapshot(element, scale);
         return ElementSnapshotProvider?.Invoke(element, scale);
+    }
+
+    /// <summary>将指定元素子树隔离渲染为位图快照（默认透明底，可跳过指定子元素）；调用方负责释放返回的 <see cref="Graphics.Bitmap"/>。</summary>
+    public Graphics.Bitmap? CaptureSubtreeSnapshot(Element element, float? scale = null, Color? clear = null, IReadOnlySet<Element>? exclude = null)
+    {
+        if (element is null) return null;
+        if (Host is { } host) return host.CaptureSubtreeSnapshot(element, scale, clear, exclude);
+        return SubtreeSnapshotProvider?.Invoke(element, scale, clear, exclude);
     }
 
     /// <summary>
