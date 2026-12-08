@@ -20,9 +20,20 @@ public sealed partial class LayoutEngine
     LayoutNode? _lastRoot;
     float _viewportW = float.NaN, _viewportH = float.NaN;
     readonly Stack<List<LayoutNode>> _listPool = new();
+    // 优化 P3.1：List 池预热机制
+    // 递归布局时频繁申请 List<LayoutNode> 用于子节点收集
+    // 预热池以减少首次分配，特别是在深层递归场景
 
     /// <summary>诊断：布局算法实际执行（未命中缓存）的累计次数。</summary>
     internal long AlgorithmRuns;
+
+    public LayoutEngine()
+    {
+        // 优化 P3.1：预热 List 池，减少递归深度较大时的分配
+        // 预热数量：8（适应 8 层深度的常见场景）
+        for (int i = 0; i < 8; i++)
+            _listPool.Push(new List<LayoutNode>(capacity: 16));
+    }
 
     /// <summary>
     /// 是否在完整布局时为 flex / grid 容器记录已用轨道尺寸与起点（供 DevTools 布局叠加层使用）。
