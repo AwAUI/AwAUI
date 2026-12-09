@@ -16,6 +16,7 @@ internal sealed partial class RasterContext
     readonly PolyList _poly = new();
     // 描边展平 / 展开的复用缓冲（逐命令清空；避免每条描边分配折线与点列表）
     readonly PolylinePool _polylines = new();
+    readonly List<Vector2> _strokePoints = new();
     // 逐命令复用的路径构建器：圆角矩形 / 矩形的控制点直接写进可复用数组，避免每条命令分配路径数组
     // （VectorPath.FromRoundRect 每次都会复制 Verb/Point 数组）。视图只在下一次命令前有效。
     readonly PathBuilder _pathScratch = new();
@@ -34,16 +35,6 @@ internal sealed partial class RasterContext
     readonly GradientRowCache _gradientRows = new();
     FilterExecutor? _filters;
     FilterExecutor Filters => _filters ??= new FilterExecutor();
-
-    // 优化 P1：对象池减少临时分配
-    readonly ObjectPool<List<Vector2>> _vectorListPool = new(
-        () => new List<Vector2>(),
-        list => list.Clear(),
-        maxCapacity: 8  // 保持最多 8 个回收的列表
-    );
-
-    // 优化 P1.2：覆盖率数组缓存减少 50-70% 分配
-    readonly CoverageArrayPool _coverageArrayPool = new(maxPoolsPerSize: 4);
 
     // 行颜色缓存对应的目标尺寸与缩放：变化时整批作废（旧的行颜色是为另一套设备像素算的）
     int _rowCacheWidth = -1, _rowCacheHeight = -1;
@@ -1374,19 +1365,8 @@ internal sealed partial class RasterContext
         // 虚线不能用弦代替范围外的曲线（会改变弧长与可见部分的虚线相位），只在生成虚线时裁剪
         Flattener.FlattenToPolylines(path, tol, stroke.Dashes is null ? cull : null, _polylines);
         _poly.Clear();
-
-        // 优化 P1.1：从池租用 Vector2 列表，避免频繁分配
-        var strokePoints = _vectorListPool.Rent();
-        try
-        {
-            if (!Stroker.Stroke(_polylines, stroke, tol, _poly, stroke.Dashes is null ? null : cull, strokePoints))
-                _degraded?.Invoke($"Dash pattern produces more than {Stroker.MaxDashPieces} visible dashes; stroked as a solid line.");
-        }
-        finally
-        {
-            _vectorListPool.Return(strokePoints);  // 返回到池中复用
-        }
-
+        if (!Stroker.Stroke(_polylines, stroke, tol, _poly, stroke.Dashes is null ? null : cull, _strokePoints))
+            _degraded?.Invoke($"Dash pattern produces more than {Stroker.MaxDashPieces} visible dashes; stroked as a solid line.");
         _poly.Transform(_state.Ctm);
         var sink = PrepareSink(paint, brush);
         if (sink == null) return;
@@ -1425,7 +1405,7 @@ internal sealed partial class RasterContext
         }
         if (shader is SolidShader { Color.W: <= 0 } && mode == BlendMode.SrcOver) return null;
         _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, shader, mode,
-            _gradientRows, GradientRowCacheEnabled, _coverageArrayPool);  // 优化 P1.2：传递覆盖率数组池
+            _gradientRows, GradientRowCacheEnabled);
         return _fillSink;
     }
 
@@ -1452,8 +1432,7 @@ internal sealed partial class RasterContext
     void CompositeShadow(in BoxShadowCmd c, in ShadowRasterizer.ShadowPatch patch, Vector4 color)
     {
         _solidShader.Set(color);
-        _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, _solidShader, BlendMode.SrcOver,
-            null, true, _coverageArrayPool);  // 优化 P1.2：传递覆盖率数组池
+        _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, _solidShader, BlendMode.SrcOver);
         var mask = patch.Mask;
         var maskRect = patch.MaskRect;
         var outRect = patch.OutRect;
@@ -1802,8 +1781,7 @@ internal sealed partial class RasterContext
             return;
         }
         _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY,
-            RentClip(inner.Clip.Bounds), new BitmapRowShader(layer.Bitmap, layer.OffsetX, layer.OffsetY), mode,
-            null, true, _coverageArrayPool);  // 优化 P1.2：传递覆盖率数组池
+            RentClip(inner.Clip.Bounds), new BitmapRowShader(layer.Bitmap, layer.OffsetX, layer.OffsetY), mode);
         // 行缓冲复用（FillSink 会立即把覆盖率复制走）
         var cov = RowScratch(ref _rowA, compositeRect.Width);
         for (int i = 0; i < cov.Length; i++) cov[i] = frame.Opacity;
@@ -1971,8 +1949,7 @@ internal sealed partial class RasterContext
             var clip = _state.Clip;
             var area = rr.Intersect(clip.Bounds);
             if (area.IsEmpty) return;
-            _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, new BitmapRowShader(result, rr.X, rr.Y), mode,
-                null, true, _coverageArrayPool);  // 优化 P1.2：传递覆盖率数组池
+            _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, new BitmapRowShader(result, rr.X, rr.Y), mode);
             // 行缓冲复用（FillSink 会立即把覆盖率复制走）
             var cov = RowScratch(ref _rowA, area.Width);
             for (int i = 0; i < cov.Length; i++) cov[i] = frame.Opacity;
@@ -2041,8 +2018,7 @@ internal sealed partial class RasterContext
                 for (int i = 0; i < maskCount; i++) mask[i] *= c.Opacity;
             // 结果之外（被 limit 截掉）的像素按透明写回：与 GPU 后端相同
             _backdropShader.Reset(result, rr);
-            _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, _backdropShader, BlendMode.Src,
-                null, true, _coverageArrayPool);  // 优化 P1.2：传递覆盖率数组池
+            _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, _backdropShader, BlendMode.Src);
             for (int y = area.Y; y < area.Bottom; y++)
                 _fillSink.Row(y, area.X, mask.AsSpan((y - area.Y) * area.Width, area.Width));
         }
@@ -2117,17 +2093,15 @@ internal sealed partial class RasterContext
         float[] _cov = Array.Empty<float>();
         GradientRowCache? _rows;
         bool _rowsEnabled;
-        CoverageArrayPool? _coveragePool;  // 优化 P1.2：覆盖率数组缓存
 
         public void Reset(Surface surface, Bitmap target, int ox, int oy, ClipState clip, Shader shader, BlendMode mode,
-            GradientRowCache? rows = null, bool rowsEnabled = true, CoverageArrayPool? coveragePool = null)
+            GradientRowCache? rows = null, bool rowsEnabled = true)
         {
             _target = target; _surface = surface; _ox = ox; _oy = oy; _clip = clip; _shader = shader; _mode = mode;
             _isSolid = shader is SolidShader;
             _solid = shader is SolidShader solid ? solid.Color : default;
             _rows = rows;
             _rowsEnabled = rowsEnabled;
-            _coveragePool = coveragePool;  // 保存池引用
         }
 
         public override void Row(int y, int x, Span<float> coverage)
@@ -2145,19 +2119,7 @@ internal sealed partial class RasterContext
                 Blend(y, start, coverage.Slice(start - x, n));
                 return;
             }
-
-            // 优化 P1.2：使用覆盖率数组池，减少 50-70% 的分配
-            if (_cov.Length < n)
-            {
-                // 返回旧数组到池中
-                if (_coveragePool != null && _cov.Length >= 32)
-                    _coveragePool.Return(_cov);
-
-                // 从池中获取或分配新数组
-                int newSize = Math.Max(n, 256);
-                _cov = _coveragePool?.Rent(newSize) ?? new float[newSize];
-            }
-
+            if (_cov.Length < n) _cov = new float[Math.Max(n, 256)];
             var cov = new Span<float>(_cov, 0, n);
             coverage.Slice(start - x, n).CopyTo(cov);
             Blend(y, start, cov);

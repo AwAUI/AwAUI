@@ -1,4 +1,4 @@
-# P0–P3.1 优化：真实 A/B 基准结果
+# P0–P3.1 优化：真实 A/B 基准结果（结论：已回滚）
 
 > 替换本文件之前的版本。之前的版本基于不调用引擎代码的模拟基准，其中的"改善百分比"是与假设基线比较得出的，不可信。
 
@@ -36,9 +36,19 @@
 
 | 优化 | 问题 | 状态 |
 |---|---|---|
-| P0.1 关键帧缓存 | 只用 FontSize / LineHeight / Direction / Color 四个属性的哈希判断缓存是否有效，但帧样式依赖整个基础样式与父样式（`var()`、`inherit`、`currentColor`、百分比…）。动画中途改变自定义属性后仍显示旧值 | **已确认**：`KeyframeCacheInvalidationTests` 在基线通过、在当前代码失败（期望蓝色，实际红色） |
-| P2.3 SIMD 核 | `has_coverage = !EqualsAll(skip_zero, Zero)` 写反：整组像素都有覆盖率时反而跳过不画 | 工作区已有未提交的修复 |
-| P2.1 GradientLut | `ArrayPool.Rent` 返回的数组可能比请求的长，`Eval` 却用 `offsets.Length` 当色标数 | 工作区已有未提交的修复 |
+| P0.1 关键帧缓存 | 只用 FontSize / LineHeight / Direction / Color 四个属性的哈希判断缓存是否有效，但帧样式依赖整个基础样式与父样式（`var()`、`inherit`、`currentColor`、百分比…）。动画中途改变自定义属性后仍显示旧值 | 已随回滚消除；`KeyframeCacheInvalidationTests` 作为回归测试保留 |
+| P2.3 SIMD 核 | `has_coverage = !EqualsAll(skip_zero, Zero)` 写反：整组像素都有覆盖率时反而跳过不画 | 已随回滚消除 |
+| P2.1 GradientLut | `ArrayPool.Rent` 返回的数组可能比请求的长，`Eval` 却用 `offsets.Length` 当色标数 | 已随回滚消除 |
+
+## 处理：已回滚
+
+由于没有可测量的收益且引入了上述问题，P0–P3.1 对引擎的改动已全部回滚到 `85913b4` 的版本：
+
+- 恢复：`CssAnimationState.cs`、`CssAnimator.cs`、`LayoutEngine.cs`、`SoftwareCompositor.cs`、`GradientLut.cs`、`RasterContext.cs`、`VectorKernels.cs`、`Vector128Kernels.cs`、`Vector256Kernels.cs`
+- 删除：`TransitionPlan.cs`、`TransitionPlanLru.cs`、`ObjectPool.cs`
+- 保留：本基准项目；同期提交中与优化无关的元素快照功能（`DrawingContext.cs` 与 `AwAUI.UI` 下的文件）
+
+回滚后 Css / Graphics / Layout / UI 单元测试全部通过。RenderTests 中 `ShadowCacheTests.Shadows_crossing_the_window_edge_are_computed_in_place` 失败，但它在 `85913b4` 上同样失败，与本次改动无关。
 
 ## 复现
 

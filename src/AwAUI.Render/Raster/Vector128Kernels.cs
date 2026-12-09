@@ -107,7 +107,6 @@ internal static unsafe class Vector128Kernels
         }
     }
 
-    /// <summary>位图行 SrcOver（Vector128）。优化 P2.3：分支预测改善。</summary>
     public static void SrcOverBitmapRow(Span<byte> destination, ReadOnlySpan<byte> source, float opacity)
     {
         int count = source.Length / 4;
@@ -123,7 +122,6 @@ internal static unsafe class Vector128Kernels
             for (; i <= count - 4; i += 4)
             {
                 var src = Vector128.Load(sourcePixels + i);
-                // 优化 P2.3：位级判断优于向量比较
                 if (src == Vector128<uint>.Zero) continue;
                 if (opacity == 1f && (src & fullAlpha) == fullAlpha)
                 {
@@ -143,7 +141,7 @@ internal static unsafe class Vector128Kernels
         ScalarKernels.SrcOverBitmapRow(destination.Slice(i * 4), source.Slice(i * 4), opacity);
     }
 
-    /// <summary>纯色 SrcOver（Vector128）。SoA：一次 4 个像素，每个通道一个向量。优化 P2.3：分支预测改善。</summary>
+    /// <summary>纯色 SrcOver。SoA：一次 4 个像素，每个通道一个向量。</summary>
     public static void SrcOverSolid(Span<byte> dst, bool bgra, Vector4 color, ReadOnlySpan<float> coverage)
     {
         int n = coverage.Length;
@@ -169,10 +167,7 @@ internal static unsafe class Vector128Kernels
                 for (; i <= n - 4; i += 4)
                 {
                     var c = Vector128.Load(pc + i);
-                    // 优化 P2.3：使用掩码替代分支
-                    var skip_zero = Vector128.LessThanOrEqual(c, zero).AsUInt32();
-                    if (Vector128.EqualsAll(skip_zero, Vector128<uint>.AllBitsSet)) continue;
-
+                    if (Vector128.LessThanOrEqualAll(c, zero)) continue;
                     // 不透明纯色的全覆盖段：直接写内存
                     if (opaque && Vector128.GreaterThanOrEqualAll(c, one))
                     {
@@ -194,7 +189,8 @@ internal static unsafe class Vector128Kernels
                         f3 = Vector128.ConditionalSelect(full, va, f3);
                     }
                     var p = Pack(ToByte(f0), ToByte(f1), ToByte(f2), ToByte(f3));
-                    Vector128.ConditionalSelect(skip_zero, u, p).Store(pu + i);
+                    var skip = Vector128.LessThanOrEqual(c, zero).AsUInt32();
+                    Vector128.ConditionalSelect(skip, u, p).Store(pu + i);
                 }
             }
             for (; i < n; i++) ScalarKernels.SrcOverPixel(pd + i * 4, r, g, b, a, pc[i]);
@@ -263,8 +259,7 @@ internal static unsafe class Vector128Kernels
     }
 
     /// <summary>
-    /// 逐像素颜色的 SrcOver（Vector128）。优化 P2.3：分支预测改善。
-    /// 全覆盖且源不透明的组直接按 AoS（每像素一个向量）转换源颜色；
+    /// 逐像素颜色的 SrcOver，一次 4 个像素。全覆盖且源不透明的组直接按 AoS（每像素一个向量）转换源颜色；
     /// 其余组把颜色转置为每通道一个向量（SoA）后混合。
     /// </summary>
     public static void SrcOver(Span<byte> dst, bool bgra, ReadOnlySpan<Vector4> src, ReadOnlySpan<float> coverage)
@@ -282,11 +277,7 @@ internal static unsafe class Vector128Kernels
             for (; i <= n - 4; i += 4)
             {
                 var c = Vector128.Load(pc + i);
-                // 优化 P2.3：使用掩码替代分支
-                var skip_zero = Vector128.LessThanOrEqual(c, zero).AsUInt32();
-                var has_coverage = !Vector128.EqualsAll(skip_zero, Vector128<uint>.Zero);
-                if (!has_coverage) continue;
-
+                if (Vector128.LessThanOrEqualAll(c, zero)) continue;
                 var s = ps + i;
                 if (Vector128.GreaterThanOrEqualAll(c, one) && s[0].W >= 1f && s[1].W >= 1f && s[2].W >= 1f && s[3].W >= 1f)
                 {
@@ -319,7 +310,8 @@ internal static unsafe class Vector128Kernels
                 var f2 = Vector128.ConditionalSelect(full, sb, sb * c + Channel(u, 16) * k * inv);
                 var f3 = Vector128.ConditionalSelect(full, sa, sa * c + Channel(u, 24) * k * inv);
                 var p = Pack(ToByte(f0), ToByte(f1), ToByte(f2), ToByte(f3));
-                Vector128.ConditionalSelect(skip_zero, u, p).Store(pu + i);
+                var skip = Vector128.LessThanOrEqual(c, zero).AsUInt32();
+                Vector128.ConditionalSelect(skip, u, p).Store(pu + i);
             }
             for (; i < n; i++)
             {
@@ -393,7 +385,6 @@ internal static unsafe class Vector128Kernels
     /// 连续 4 个单元为 0 时累积值不变（x + 0 == x，仅可能改变零的符号，不影响 |acc|），直接写常量覆盖率。
     /// 返回是否存在非零覆盖。
     /// </summary>
-    /// <summary>覆盖率累积（Vector128）。优化 P2.3：消除早期 continue。</summary>
     public static bool AccumulateCoverage(ReadOnlySpan<float> cells, float acc, Span<float> row, bool nonZero, bool antiAlias)
     {
         int n = row.Length;
@@ -406,7 +397,6 @@ internal static unsafe class Vector128Kernels
             for (; i <= n - 4; i += 4)
             {
                 var cell = Vector128.Load(pc + i);
-                // 优化 P2.3：位级判断优于向量比较
                 if (cell == Vector128<float>.Zero)
                 {
                     flat.Store(pr + i);

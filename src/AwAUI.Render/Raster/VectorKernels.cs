@@ -120,8 +120,7 @@ internal static unsafe class VectorKernels
         ScalarKernels.SrcOverSolidA8(dst, bgra, color, coverage, lut);
     }
 
-    /// <summary>纯色 SrcOver。按 SoA 处理：一次 W 个像素，每个通道一个向量。
-    /// 优化 P2.3：消除早期 continue，使用掩码替代分支以改善分支预测。</summary>
+    /// <summary>纯色 SrcOver。按 SoA 处理：一次 W 个像素，每个通道一个向量。</summary>
     public static void SrcOverSolid(Span<byte> dst, bool bgra, Vector4 color, ReadOnlySpan<float> coverage)
     {
         int n = coverage.Length;
@@ -147,12 +146,8 @@ internal static unsafe class VectorKernels
                 for (; i <= n - w; i += w)
                 {
                     var c = Load(pc + i);
-                    // 优化 P2.3：使用掩码替代分支，改善分支预测
-                    // 情形 1：覆盖率 <= 0 时跳过写入
-                    var skip_zero = Vector.AsVectorUInt32(Vector.LessThanOrEqual(c, zero));
-                    if (Vector.EqualsAll(skip_zero, Vector<uint>.AllBitsSet)) continue;
-
-                    // 情形 2：不透明纯色全覆盖时直接写
+                    if (Vector.LessThanOrEqualAll(c, zero)) continue;
+                    // 不透明纯色的全覆盖段：直接写内存
                     if (opaque && Vector.GreaterThanOrEqualAll(c, one))
                     {
                         Store(pu + i, solid);
@@ -173,15 +168,15 @@ internal static unsafe class VectorKernels
                         f3 = Vector.ConditionalSelect(full, va, f3);
                     }
                     var p = Pack(ToByte(f0), ToByte(f1), ToByte(f2), ToByte(f3));
-                    Store(pu + i, Vector.ConditionalSelect(skip_zero, u, p));
+                    var skip = Vector.AsVectorUInt32(Vector.LessThanOrEqual(c, zero));
+                    Store(pu + i, Vector.ConditionalSelect(skip, u, p));
                 }
             }
             for (; i < n; i++) ScalarKernels.SrcOverPixel(pd + i * 4, r, g, b, a, pc[i]);
         }
     }
 
-    /// <summary>逐像素颜色的 SrcOver。先把一组像素的颜色转置为 SoA，再按通道向量计算。
-    /// 优化 P2.3：消除早期 continue，改进分支预测。</summary>
+    /// <summary>逐像素颜色的 SrcOver。先把一组像素的颜色转置为 SoA，再按通道向量计算。</summary>
     public static void SrcOver(Span<byte> dst, bool bgra, ReadOnlySpan<Vector4> src, ReadOnlySpan<float> coverage)
     {
         int n = coverage.Length;
@@ -198,11 +193,7 @@ internal static unsafe class VectorKernels
             for (; i <= n - w; i += w)
             {
                 var c = Load(pc + i);
-                // 优化 P2.3：使用掩码替代分支
-                var skip_zero = Vector.AsVectorUInt32(Vector.LessThanOrEqual(c, zero));
-                var has_coverage = !Vector.EqualsAll(skip_zero, Vector.AsVectorUInt32(Vector<float>.Zero));
-                if (!has_coverage) continue;
-
+                if (Vector.LessThanOrEqualAll(c, zero)) continue;
                 var s = ps + i;
                 if (!bgra && Vector.GreaterThanOrEqualAll(c, one) && AllOpaque(s, w))
                 {
@@ -231,7 +222,8 @@ internal static unsafe class VectorKernels
                 var f2 = Vector.ConditionalSelect(full, sb, sb * c + Channel2(u) * new Vector<float>(K2) * inv);
                 var f3 = Vector.ConditionalSelect(full, sa, sa * c + Channel3(u) * new Vector<float>(K3) * inv);
                 var p = Pack(ToByte(f0), ToByte(f1), ToByte(f2), ToByte(f3));
-                Store(pu + i, Vector.ConditionalSelect(skip_zero, u, p));
+                var skip = Vector.AsVectorUInt32(Vector.LessThanOrEqual(c, zero));
+                Store(pu + i, Vector.ConditionalSelect(skip, u, p));
             }
             for (; i < n; i++)
             {
@@ -324,7 +316,6 @@ internal static unsafe class VectorKernels
     /// 整组单元为 0 时累积值不变（x + 0 == x，仅可能改变零的符号，不影响 |acc|），直接写常量覆盖率。
     /// 返回是否存在非零覆盖。
     /// </summary>
-    /// <summary>覆盖率累积。优化 P2.3：消除早期 continue。</summary>
     public static bool AccumulateCoverage(ReadOnlySpan<float> cells, float acc, Span<float> row, bool nonZero, bool antiAlias)
     {
         int n = row.Length;
@@ -338,7 +329,6 @@ internal static unsafe class VectorKernels
             var flat = new Vector<float>(ScalarKernels.Coverage(acc, nonZero, antiAlias));
             for (; i <= n - w; i += w)
             {
-                // 优化 P2.3：位级判断优于向量比较
                 if (Vector.EqualsAll(Load(pc + i), Vector<float>.Zero))
                 {
                     Store(pr + i, flat);

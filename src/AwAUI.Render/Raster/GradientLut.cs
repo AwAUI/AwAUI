@@ -1,5 +1,4 @@
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
 using AwAUI.Graphics;
@@ -33,17 +32,8 @@ internal static class GradientLut
             return;
         }
         Prepare(stops, out var offsets, out var colors);
-        try
-        {
-            int k = 1;
-            for (int i = 0; i < lut.Length; i++) lut[i] = Eval(offsets, colors, i / (float)(lut.Length - 1), ref k);
-        }
-        finally
-        {
-            // 优化 P2.1：返回临时数组到 ArrayPool
-            ArrayPool<float>.Shared.Return(offsets);
-            ArrayPool<Vector4>.Shared.Return(colors);
-        }
+        int k = 1;
+        for (int i = 0; i < lut.Length; i++) lut[i] = Eval(offsets, colors, i / (float)(lut.Length - 1), ref k);
     }
 
     /// <summary>t 处的颜色（规则同 <see cref="Build"/>；t = i / 255 时与表的第 i 项相同）。</summary>
@@ -51,43 +41,24 @@ internal static class GradientLut
     {
         if (stops.Count == 0) return default;
         Prepare(stops, out var offsets, out var colors);
-        try
-        {
-            int k = 1;
-            return Eval(offsets, colors, t, ref k);
-        }
-        finally
-        {
-            // 优化 P2.1：返回临时数组到 ArrayPool
-            ArrayPool<float>.Shared.Return(offsets);
-            ArrayPool<Vector4>.Shared.Return(colors);
-        }
+        int k = 1;
+        return Eval(offsets, colors, t, ref k);
     }
 
     static void Prepare(IReadOnlyList<GradientStop> stops, out float[] offsets, out Vector4[] colors)
     {
         int n = stops.Count;
-        // 优化 P2.1：使用 ArrayPool 避免频繁分配临时数组
-        offsets = ArrayPool<float>.Shared.Rent(n);
-        colors = ArrayPool<Vector4>.Shared.Rent(n);
-        try
+        offsets = new float[n];
+        colors = new Vector4[n];
+        float prev = 0;
+        for (int i = 0; i < n; i++)
         {
-            float prev = 0;
-            for (int i = 0; i < n; i++)
-            {
-                float o = stops[i].Offset;
-                if (float.IsNaN(o)) o = prev;
-                o = o < -MaxOffset ? -MaxOffset : o > MaxOffset ? MaxOffset : o;
-                offsets[i] = o;
-                prev = o;
-                colors[i] = Premultiply(stops[i].Color);
-            }
-        }
-        catch
-        {
-            ArrayPool<float>.Shared.Return(offsets);
-            ArrayPool<Vector4>.Shared.Return(colors);
-            throw;
+            float o = stops[i].Offset;
+            if (float.IsNaN(o)) o = prev;
+            o = o < -MaxOffset ? -MaxOffset : o > MaxOffset ? MaxOffset : o;
+            offsets[i] = o;
+            prev = o;
+            colors[i] = Premultiply(stops[i].Color);
         }
     }
 
