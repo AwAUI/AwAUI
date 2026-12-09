@@ -876,12 +876,13 @@ public sealed class PseudoElementSelector : SimpleSelector
     {
         if (PseudoElement != PseudoElementKind.Part) return true;
         var parts = element.Parts;
+        nextPart:
         foreach (var name in PartNames)
         {
-            bool found = false;
             for (int i = 0; i < parts.Count; i++)
-                if (string.Equals(parts[i], name, StringComparison.Ordinal)) { found = true; break; }
-            if (!found) return false;
+                if (string.Equals(parts[i], name, StringComparison.Ordinal))
+                    continue nextPart;
+            return false;
         }
         return true;
     }

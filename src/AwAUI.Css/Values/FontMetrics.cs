@@ -95,7 +95,7 @@ internal sealed class FontMetricsCache
 /// 字体相对单位的换算来源（计算值阶段由级联按元素提供）：本元素的字体与根元素的字体。
 /// 换算时把样式标记为依赖字体度量（<see cref="ComputedStyleFlags.DependsOnFontMetrics"/>）。
 /// </summary>
-internal abstract class FontMetricsSource
+internal closed class FontMetricsSource
 {
     /// <summary>一个 <paramref name="unit"/>（ex / ch / cap / ic 或其根单位）的 px 值。</summary>
     public abstract double Measure(CssLengthUnit unit, in LengthContext context);

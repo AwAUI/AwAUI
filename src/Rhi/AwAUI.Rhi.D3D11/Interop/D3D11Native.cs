@@ -165,10 +165,10 @@ internal struct D3D11SubresourceData
 [StructLayout(LayoutKind.Explicit, Size = 24)]
 internal struct D3D11ShaderResourceViewDesc
 {
-    [FieldOffset(0)] public int Format;
-    [FieldOffset(4)] public int ViewDimension;
-    [FieldOffset(8)] public uint FirstElement;
-    [FieldOffset(12)] public uint NumElements;
+    [FieldOffset(0)] public safe int Format;
+    [FieldOffset(4)] public safe int ViewDimension;
+    [FieldOffset(8)] public safe uint FirstElement;
+    [FieldOffset(12)] public safe uint NumElements;
 }
 
 [StructLayout(LayoutKind.Sequential)]

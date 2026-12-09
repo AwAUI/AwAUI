@@ -100,27 +100,61 @@ internal readonly struct StopsKey : IEquatable<StopsKey>
     public StopsKey(IReadOnlyList<GradientStop> stops)
     {
         _stops = stops;
-        int h = HashCodeCompat.Combine(KeyHash.Seed, stops.Count);
-        for (int i = 0; i < stops.Count; i++)
+        if (stops is GradientStop[] arr)
         {
-            var s = stops[i];
-            h = HashCodeCompat.Combine(h, s.Offset.GetHashCode(), KeyHash.Hash(s.Color));
+            int h = HashCodeCompat.Combine(KeyHash.Seed, arr.Length);
+            for (int i = 0; i < arr.Length; i++)
+            {
+                ref readonly var s = ref arr[i];
+                h = HashCodeCompat.Combine(h, s.Offset.GetHashCode(), KeyHash.Hash(s.Color));
+            }
+            _hash = h;
         }
-        _hash = h;
+        else
+        {
+            int count = stops.Count;
+            int h = HashCodeCompat.Combine(KeyHash.Seed, count);
+            for (int i = 0; i < count; i++)
+            {
+                var s = stops[i];
+                h = HashCodeCompat.Combine(h, s.Offset.GetHashCode(), KeyHash.Hash(s.Color));
+            }
+            _hash = h;
+        }
     }
 
     public IReadOnlyList<GradientStop> Stops => _stops;
 
     public StopsKey Freeze()
     {
-        var copy = new GradientStop[_stops.Count];
-        for (int i = 0; i < copy.Length; i++) copy[i] = _stops[i];
-        return new StopsKey(copy);
+        if (_stops is GradientStop[] src)
+        {
+            var copy = new GradientStop[src.Length];
+            Array.Copy(src, copy, src.Length);
+            return new StopsKey(copy, _hash);
+        }
+        var dst = new GradientStop[_stops.Count];
+        for (int i = 0; i < dst.Length; i++) dst[i] = _stops[i];
+        return new StopsKey(dst, _hash);
+    }
+
+    StopsKey(GradientStop[] frozen, int hash)
+    {
+        _stops = frozen;
+        _hash = hash;
     }
 
     public bool Equals(StopsKey other)
     {
-        if (_hash != other._hash || _stops.Count != other._stops.Count) return false;
+        if (_hash != other._hash) return false;
+        if (_stops is GradientStop[] a && other._stops is GradientStop[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+                if (!KeyHash.Same(a[i].Offset, b[i].Offset) || !KeyHash.Same(a[i].Color, b[i].Color)) return false;
+            return true;
+        }
+        if (_stops.Count != other._stops.Count) return false;
         for (int i = 0; i < _stops.Count; i++)
             if (!KeyHash.Same(_stops[i].Offset, other._stops[i].Offset) || !KeyHash.Same(_stops[i].Color, other._stops[i].Color)) return false;
         return true;

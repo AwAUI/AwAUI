@@ -69,6 +69,10 @@ internal sealed class TreeMirror
 
     readonly Dictionary<long, DomNode> _nodes = new();
     readonly List<TreeRow> _rows = new();
+    readonly Stack<(DomNode Node, JsonObject Json)> _addStack = new();
+    readonly Stack<DomNode> _dropStack = new();
+    readonly Stack<(DomNode, int)> _flattenStack = new();
+    readonly Queue<DomNode> _autoExpandQueue = new();
     int _rowsVersion = -1;
 
     public DomNode? Root { get; private set; }
@@ -199,13 +203,14 @@ internal sealed class TreeMirror
     /// <summary>迭代地加入 <paramref name="json"/> 中嵌套的 <c>children</c>（深树不会耗尽栈）。</summary>
     void AddChildren(DomNode node, JsonObject json)
     {
-        var stack = new Stack<(DomNode Node, JsonObject Json)>();
+        var stack = _addStack;
+        stack.Clear();
         stack.Push((node, json));
         while (stack.Count > 0)
         {
             var (n, j) = stack.Pop();
             if (n.IsText || j["children"] is not JsonArray arr) continue;
-            n.Children = new List<DomNode>(arr.Count);
+            n.Children = [with(capacity: arr.Count)];
             foreach (var item in arr)
             {
                 if (item is not JsonObject co || Create(co, n) is not { } child) continue;
@@ -219,7 +224,8 @@ internal sealed class TreeMirror
     /// <summary>迭代地从索引中移除节点及其子树。</summary>
     void Drop(DomNode node)
     {
-        var stack = new Stack<DomNode>();
+        var stack = _dropStack;
+        stack.Clear();
         stack.Push(node);
         while (stack.Count > 0)
         {
@@ -242,10 +248,15 @@ internal sealed class TreeMirror
     static string[]? StringArray(JsonValue? v)
     {
         if (v is not JsonArray a || a.Count == 0) return null;
-        var list = new List<string>(a.Count);
-        foreach (var item in a)
-            if (item is JsonString s) list.Add(s.Value);
-        return list.Count == 0 ? null : list.ToArray();
+        int count = 0;
+        for (int i = 0; i < a.Count; i++)
+            if (a[i] is JsonString) count++;
+        if (count == 0) return null;
+        var arr = new string[count];
+        int w = 0;
+        for (int i = 0; i < a.Count; i++)
+            if (a[i] is JsonString s) arr[w++] = s.Value;
+        return arr;
     }
 
     // ------------------------------------------------------------ 事件
@@ -338,7 +349,7 @@ internal sealed class TreeMirror
             foreach (var kv in attrs)
             {
                 var list = n.Attributes ??= new List<KeyValuePair<string, string>>();
-                int i = list.FindIndex(a => a.Key == kv.Key);
+                int i = IndexOfAttribute(list, kv.Key);
                 if (kv.Value is JsonString s)
                 {
                     var pair = new KeyValuePair<string, string>(kv.Key, s.Value);
@@ -351,6 +362,13 @@ internal sealed class TreeMirror
         if (p.ContainsKey("elementId")) n.ElementId = p.GetStringOrDefault("elementId");
         Changed(structure: false);
         return true;
+    }
+
+    static int IndexOfAttribute(List<KeyValuePair<string, string>> list, string key)
+    {
+        for (int i = 0; i < list.Count; i++)
+            if (list[i].Key == key) return i;
+        return -1;
     }
 
     // ------------------------------------------------------------ 行
@@ -366,7 +384,8 @@ internal sealed class TreeMirror
             _rowIndex.Clear();
             if (Root is { } root)
             {
-                var stack = new Stack<(DomNode, int)>();
+                var stack = _flattenStack;
+                stack.Clear();
                 stack.Push((root, 0));
                 while (stack.Count > 0)
                 {
@@ -415,7 +434,8 @@ internal sealed class TreeMirror
     {
         if (Root is null) return;
         int rows = 1;
-        var queue = new Queue<DomNode>();
+        var queue = _autoExpandQueue;
+        queue.Clear();
         queue.Enqueue(Root);
         while (queue.Count > 0)
         {
@@ -426,6 +446,7 @@ internal sealed class TreeMirror
             rows += c.Count;
             foreach (var ch in c) queue.Enqueue(ch);
         }
+        queue.Clear();
         ExpansionChanged();
     }
 }

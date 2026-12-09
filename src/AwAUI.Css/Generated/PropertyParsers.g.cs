@@ -12,6 +12,18 @@ internal static partial class PropertyParsers
     public static CssValue? ParseLonghand(CssPropertyId id, IReadOnlyList<CssComponentValue> value)
     {
         var r = new ValueReader(value);
+        return ParseLonghandCore(id, ref r);
+    }
+
+    /// <summary>按属性语法解析单组件值（简写展开零数组分配快路径）；无效返回 null。</summary>
+    public static CssValue? ParseLonghand(CssPropertyId id, CssComponentValue single)
+    {
+        var r = new ValueReader(single);
+        return ParseLonghandCore(id, ref r);
+    }
+
+    static CssValue? ParseLonghandCore(CssPropertyId id, ref ValueReader r)
+    {
         CssValue? v;
         switch (id)
         {

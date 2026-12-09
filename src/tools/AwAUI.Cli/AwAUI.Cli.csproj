@@ -1,12 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     awaui 命令行（design/14「编译器」、design/15「src/tools」）：compile / format / check / new。
-    只面向 net10.0（开发机工具，不是运行时库）；直接引用标记编译器，不依赖 Roslyn。
+    面向 net11.0（开发机工具，不是运行时库）；直接引用标记编译器，不依赖 Roslyn。
     Program 只做参数解析与调用，命令逻辑都在可直接调用的类里，便于测试捕获输出与退出码。
   -->
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <AssemblyName>awaui</AssemblyName>
     <RootNamespace>AwAUI.Cli</RootNamespace>
     <!-- 暂不作为 dotnet tool 发布 -->

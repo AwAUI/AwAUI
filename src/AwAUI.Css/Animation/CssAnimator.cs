@@ -29,8 +29,8 @@ public sealed class CssAnimator
 {
     readonly StyleEngine _engine;
     readonly CascadeLevelSink _levels = new();
-    readonly List<KeyValuePair<CssPropertyId, object>> _values = new();
-    readonly Dictionary<CssPropertyId, object> _current = new();
+    readonly List<KeyValuePair<CssPropertyId, AnimatedValue>> _values = new();
+    readonly Dictionary<CssPropertyId, AnimatedValue> _current = new();
     readonly Dictionary<string, CustomPropertyValue> _currentCustom = new(StringComparer.Ordinal);
     readonly Dictionary<CssList<string>, TransitionPlan> _plans = new();
     readonly List<CssPropertyId> _candidates = new();
@@ -49,8 +49,15 @@ public sealed class CssAnimator
     {
         if (style is null) throw new ArgumentNullException(nameof(style));
         if (ReferenceEquals(style.AnimationGroup, ComputedStyle.Initial.AnimationGroup)) return false;
-        foreach (var n in style.AnimationName)
-            if (n.Length > 0) return true;
+        var names = style.AnimationName;
+        for (int i = 0; i < names.Count; i++)
+            if (names[i].Length > 0) return true;
+        return HasPositiveTransitionTime(style);
+    }
+
+    static bool HasPositiveTransitionTime(ComputedStyle style)
+    {
+        if (ReferenceEquals(style.AnimationGroup, ComputedStyle.Initial.AnimationGroup)) return false;
         var props = style.TransitionProperty;
         if (props.Count == 0) return false;
         var durations = style.TransitionDuration;
@@ -114,12 +121,13 @@ public sealed class CssAnimator
         // Reusing the last cascade's sampled value would restart a finished animation as a
         // transition on the next unrelated style change (for example, pointer hover).
         bool newlyRendered = previousStyle is null || previousStyle.Display == CssDisplay.None;
+        bool canTransition = st.Transitions.Count > 0 || (!Instant && HasPositiveTransitionTime(baseStyle));
         ComputedStyle? before;
         if (newlyRendered)
-            before = _engine.HasStartingStyle(element, pseudoElement) ? _engine.ResolveStartingStyle(element, parentStyle, pseudoElement) : null;
+            before = canTransition && _engine.HasStartingStyle(element, pseudoElement) ? _engine.ResolveStartingStyle(element, parentStyle, pseudoElement) : null;
         else if (st.Base is { } oldBase)
-            before = st.Animations.Count > 0 && baseStyle.TransitionProperty.Count > 0 && !Instant
-                ? ComputeAnimated(st, oldBase, now, null, null, includeTransitions: false)
+            before = canTransition && st.Animations.Count > 0
+                ? ComputeAnimated(st, oldBase, now, null, null, includeTransitions: false, recordAnimatedProperties: false)
                 : oldBase;
         else
             before = previousStyle;
@@ -143,9 +151,9 @@ public sealed class CssAnimator
 
         st.Base = baseStyle;
         UpdateAnimations(st, baseStyle, now, events);
-        var afterChange = ComputeAnimated(st, baseStyle, now, events, null, includeTransitions: false);
-        UpdateTransitions(st, before, afterChange, baseStyle, now, events);
-        var final = st.Transitions.Count == 0 ? afterChange : ComputeAnimated(st, baseStyle, now, null, events, includeTransitions: true);
+        var afterChange = ComputeAnimated(st, baseStyle, now, events, null, includeTransitions: false, recordAnimatedProperties: canTransition);
+        if (canTransition) UpdateTransitions(st, before, afterChange, baseStyle, now, events);
+        var final = st.Transitions.Count == 0 ? afterChange : ComputeAnimated(st, baseStyle, now, null, events, includeTransitions: true, recordAnimatedProperties: false);
 
         if (final.Display == CssDisplay.None)
         {
@@ -175,7 +183,7 @@ public sealed class CssAnimator
     {
         if (state is null) throw new ArgumentNullException(nameof(state));
         if (state.Base is not { } baseStyle) throw new InvalidOperationException("状态还没有经过 Resolve。");
-        var final = ComputeAnimated(state, baseStyle, now, events, events, includeTransitions: true);
+        var final = ComputeAnimated(state, baseStyle, now, events, events, includeTransitions: true, recordAnimatedProperties: false);
         state.Final = final;
         return final;
     }
@@ -452,21 +460,26 @@ public sealed class CssAnimator
 
     /// <summary>按当前时间采样动画（与过渡），得到叠加后的样式。</summary>
     ComputedStyle ComputeAnimated(CssAnimationState st, ComputedStyle baseStyle, double now, List<CssAnimationEvent>? animationEvents,
-        List<CssAnimationEvent>? transitionEvents, bool includeTransitions)
+        List<CssAnimationEvent>? transitionEvents, bool includeTransitions, bool recordAnimatedProperties)
     {
+        if (recordAnimatedProperties) st.AnimatedProperties.Clear();
+
         if (st.Animations.Count == 1 && (!includeTransitions || st.Transitions.Count == 0))
         {
             var a0 = st.Animations[0];
-            if (a0.Composite == CssCompositeOperation.Replace && a0.Keyframes is { IsFastComposited: true } kf0)
-                return ComputeFastComposited(st, a0, kf0, baseStyle, now, animationEvents);
+            if (a0.Composite == CssCompositeOperation.Replace && a0.Keyframes is { } kf0)
+            {
+                if (kf0.IsFastComposited)
+                    return ComputeFastComposited(st, a0, kf0, baseStyle, now, animationEvents, recordAnimatedProperties);
+                if (kf0.IsSimpleReplace)
+                    return ComputeSingleReplace(st, a0, kf0, baseStyle, now, animationEvents, recordAnimatedProperties);
+            }
         }
 
         _current.Clear();
         _currentCustom.Clear();
-        st.AnimatedProperties.Clear();
-        st.AnimatedCustom.Clear();
-        foreach (var a in st.Animations) ApplyAnimation(st, a, baseStyle, now, animationEvents);
-        if (includeTransitions) ApplyTransitions(st, baseStyle, now, transitionEvents);
+        foreach (var a in st.Animations) ApplyAnimation(st, a, baseStyle, now, animationEvents, recordAnimatedProperties);
+        if (includeTransitions && st.Transitions.Count > 0) ApplyTransitions(st, baseStyle, now, transitionEvents);
         if (_current.Count == 0 && _currentCustom.Count == 0) return baseStyle;
 
         // font-size、line-height 与自定义属性在级联中途替换（其他属性的计算依赖它们）
@@ -474,8 +487,8 @@ public sealed class CssAnimator
         _values.Clear();
         foreach (var kv in _current)
         {
-            if (kv.Key == CssPropertyId.FontSize) (early ??= new EarlyAnimatedValues()).FontSize = kv.Value;
-            else if (kv.Key == CssPropertyId.LineHeight) (early ??= new EarlyAnimatedValues()).LineHeight = kv.Value;
+            if (kv.Key == CssPropertyId.FontSize) (early ??= new EarlyAnimatedValues()).FontSize = kv.Value.AsFloat();
+            else if (kv.Key == CssPropertyId.LineHeight) (early ??= new EarlyAnimatedValues()).LineHeight = kv.Value.AsLineHeight();
             else _values.Add(kv);
         }
         if (_currentCustom.Count > 0)
@@ -489,30 +502,93 @@ public sealed class CssAnimator
         return _engine.ApplyComputedValues(s0, _values);
     }
 
-    ComputedStyle ComputeFastComposited(CssAnimationState st, RunningAnimation a, CssKeyframes kf, ComputedStyle baseStyle, double now,
-        List<CssAnimationEvent>? events)
+    ComputedStyle ComputeSingleReplace(CssAnimationState st, RunningAnimation a, CssKeyframes kf, ComputedStyle baseStyle, double now,
+        List<CssAnimationEvent>? events, bool recordAnimatedProperties)
     {
-        st.AnimatedProperties.Clear();
-        st.AnimatedCustom.Clear();
         var t = Timing(a);
         double local = LocalTime(a, t, now);
         var s = SampleAt(a, t, local);
         if (events is not null) AnimationEvents(st, a, t, s, events);
         if (!s.HasEffect) return baseStyle;
         EnsureFrameStyles(st, a, kf, baseStyle);
-        var groups = kf.Groups;
+        var tracks = kf.Tracks;
+        var interpolateSize = baseStyle.InterpolateSize;
+        bool checkAbove = st.AboveAnimation.Count > 0;
+        EarlyAnimatedValues? early = null;
+        _values.Clear();
+        for (int i = 0; i < tracks.Length; i++)
+        {
+            ref readonly var track = ref tracks[i];
+            var id = track.Id;
+            if (checkAbove && st.AboveAnimation.Contains(id)) continue;
+            if (recordAnimatedProperties) st.AnimatedProperties.Add(id);
+            var value = SampleTrackReplace(a, track.Frames, id, baseStyle, interpolateSize, in s);
+            if (!value.HasValue) continue;
+            if (id == CssPropertyId.FontSize) (early ??= new EarlyAnimatedValues()).FontSize = value.AsFloat();
+            else if (id == CssPropertyId.LineHeight) (early ??= new EarlyAnimatedValues()).LineHeight = value.AsLineHeight();
+            else _values.Add(new KeyValuePair<CssPropertyId, AnimatedValue>(id, value));
+        }
+        if (early is null && _values.Count == 0) return baseStyle;
+        var s0 = baseStyle;
+        if (early is not null && st.Element is { } element)
+            s0 = _engine.ResolveForAnimation(element, st.Parent, st.Pseudo, false, null, early);
+        return _engine.ApplyComputedValues(s0, _values);
+    }
+
+    static AnimatedValue SampleTrackReplace(RunningAnimation a, KeyframeIntervalEntry[] frames, CssPropertyId id, ComputedStyle baseStyle,
+        CssInterpolateSize interpolateSize, in Sample s)
+    {
+        if (frames.Length == 0) return default;
+        double q = s.Progress;
+        int k = 0;
+        while (k < frames.Length - 2 && q >= frames[k + 1].Offset) k++;
+        ref readonly var start = ref frames[k];
+        ref readonly var end = ref frames[k + 1];
+        double span = end.Offset - start.Offset;
+        double local = span <= 0 ? 1 : (q - start.Offset) / span;
+        double eased = (start.Easing ?? a.Easing).Evaluate(local, s.BeforeFlag);
+        var frameStyles = a.FrameStyles;
+        if (eased == 0)
+        {
+            var ss = start.Group >= 0 && frameStyles?[start.Group] is { } st0 ? st0 : baseStyle;
+            return AnimationDispatch.GetAnimatedValue(ss, id);
+        }
+        if (eased == 1)
+        {
+            var es = end.Group >= 0 && frameStyles?[end.Group] is { } st1 ? st1 : baseStyle;
+            return AnimationDispatch.GetAnimatedValue(es, id);
+        }
+        var sStyle = start.Group >= 0 && frameStyles?[start.Group] is { } fs0 ? fs0 : baseStyle;
+        var eStyle = end.Group >= 0 && frameStyles?[end.Group] is { } fs1 ? fs1 : baseStyle;
+        var sv = AnimationDispatch.GetAnimatedValue(sStyle, id);
+        var ev = AnimationDispatch.GetAnimatedValue(eStyle, id);
+        CssInterpolation.Interpolate(id, in sv, in ev, eased, interpolateSize, out var r);
+        return r;
+    }
+
+    ComputedStyle ComputeFastComposited(CssAnimationState st, RunningAnimation a, CssKeyframes kf, ComputedStyle baseStyle, double now,
+        List<CssAnimationEvent>? events, bool recordAnimatedProperties)
+    {
+        var t = Timing(a);
+        double local = LocalTime(a, t, now);
+        var s = SampleAt(a, t, local);
+        if (events is not null) AnimationEvents(st, a, t, s, events);
+        if (!s.HasEffect) return baseStyle;
+        EnsureFrameStyles(st, a, kf, baseStyle);
         bool hasOpacity = false, hasTransform = false;
         float opacity = 1f;
         CssTransformList? transform = null;
-        var props = kf.Properties;
-        for (int i = 0; i < props.Count; i++)
+        var tracks = kf.Tracks;
+        bool checkAbove = st.AboveAnimation.Count > 0;
+        for (int i = 0; i < tracks.Length; i++)
         {
-            var id = props[i];
-            if (st.AboveAnimation.Contains(id)) continue;
-            st.AnimatedProperties.Add(id);
+            ref readonly var track = ref tracks[i];
+            var id = track.Id;
+            if (checkAbove && st.AboveAnimation.Contains(id)) continue;
+            if (recordAnimatedProperties) st.AnimatedProperties.Add(id);
             if (id == CssPropertyId.Opacity)
             {
-                if (TrySampleInterval(a, groups, id, s, out var start, out var end, out double eased))
+                if (TrySampleTrackInterval(a, track.Frames, in s, out var start, out var end, out double eased))
                 {
                     float sv = start.Group < 0 || a.FrameStyles?[start.Group] is not { } ss ? baseStyle.EffectsGroup.Opacity : ss.EffectsGroup.Opacity;
                     float ev = end.Group < 0 || a.FrameStyles?[end.Group] is not { } es ? baseStyle.EffectsGroup.Opacity : es.EffectsGroup.Opacity;
@@ -522,7 +598,7 @@ public sealed class CssAnimator
             }
             else if (id == CssPropertyId.Transform)
             {
-                if (TrySampleInterval(a, groups, id, s, out var start, out var end, out double eased))
+                if (TrySampleTrackInterval(a, track.Frames, in s, out var start, out var end, out double eased))
                 {
                     var sv = start.Group < 0 || a.FrameStyles?[start.Group] is not { } ss ? baseStyle.TransformGroup.Transform : ss.TransformGroup.Transform;
                     var ev = end.Group < 0 || a.FrameStyles?[end.Group] is not { } es ? baseStyle.TransformGroup.Transform : es.TransformGroup.Transform;
@@ -534,23 +610,17 @@ public sealed class CssAnimator
         return _engine.ApplyCompositedValues(baseStyle, hasOpacity, opacity, hasTransform, transform);
     }
 
-    bool TrySampleInterval(RunningAnimation a, IReadOnlyList<KeyframeGroup> groups, CssPropertyId id, in Sample s,
-        out Frame start, out Frame end, out double eased)
+    static bool TrySampleTrackInterval(RunningAnimation a, KeyframeIntervalEntry[] frames, in Sample s,
+        out KeyframeIntervalEntry start, out KeyframeIntervalEntry end, out double eased)
     {
-        var frames = _frames;
-        frames.Clear();
-        for (int i = 0; i < groups.Count; i++)
-            if (groups[i].Declares(id)) frames.Add(new Frame(groups[i].Offset, i, groups[i].Easing, groups[i].Composite));
-        if (frames.Count == 0)
+        if (frames.Length == 0)
         {
             start = default; end = default; eased = 0;
             return false;
         }
-        if (frames[0].Offset != 0) frames.Insert(0, new Frame(0, -1, null, null));
-        if (frames[frames.Count - 1].Offset != 1) frames.Add(new Frame(1, -1, null, null));
         double q = s.Progress;
         int k = 0;
-        while (k < frames.Count - 2 && q >= frames[k + 1].Offset) k++;
+        while (k < frames.Length - 2 && q >= frames[k + 1].Offset) k++;
         start = frames[k];
         end = frames[k + 1];
         double span = end.Offset - start.Offset;
@@ -559,7 +629,8 @@ public sealed class CssAnimator
         return true;
     }
 
-    void ApplyAnimation(CssAnimationState st, RunningAnimation a, ComputedStyle baseStyle, double now, List<CssAnimationEvent>? events)
+    void ApplyAnimation(CssAnimationState st, RunningAnimation a, ComputedStyle baseStyle, double now, List<CssAnimationEvent>? events,
+        bool recordAnimatedProperties)
     {
         if (a.Keyframes is not { } kf) return;
         var t = Timing(a);
@@ -570,18 +641,21 @@ public sealed class CssAnimator
         if (!s.HasEffect) return;
         EnsureFrameStyles(st, a, kf, baseStyle);
         var groups = kf.Groups;
+        var tracks = kf.Tracks;
         var interpolateSize = baseStyle.InterpolateSize;
-        foreach (var id in kf.Properties)
+        bool checkAbove = st.AboveAnimation.Count > 0;
+        for (int i = 0; i < tracks.Length; i++)
         {
-            if (st.AboveAnimation.Contains(id)) continue;
-            st.AnimatedProperties.Add(id);
-            var underlying = _current.TryGetValue(id, out var u) ? u : AnimationDispatch.GetValue(baseStyle, id);
-            var value = SampleProperty(a, groups, id, underlying, interpolateSize, s);
-            if (value is not null) _current[id] = value;
+            ref readonly var track = ref tracks[i];
+            var id = track.Id;
+            if (checkAbove && st.AboveAnimation.Contains(id)) continue;
+            if (recordAnimatedProperties) st.AnimatedProperties.Add(id);
+            var underlying = _current.TryGetValue(id, out var u) ? u : AnimationDispatch.GetAnimatedValue(baseStyle, id);
+            var value = SampleProperty(a, track.Frames, id, in underlying, interpolateSize, in s);
+            if (value.HasValue) _current[id] = value;
         }
         foreach (var name in kf.CustomProperties)
         {
-            st.AnimatedCustom.Add(name);
             _currentCustom.TryGetValue(name, out var u);
             u ??= baseStyle.CustomProperties.TryGetValue(name, out var bv) ? bv : null;
             var value = SampleCustom(a, groups, name, u, s);
@@ -603,60 +677,33 @@ public sealed class CssAnimator
         a.CacheBase = baseStyle;
     }
 
-    readonly List<Frame> _frames = new();
-
     /// <summary>一个属性在一个动画中的值（Web Animations 关键帧效果的计算；CSS 动画的效果缓动为线性，缓动作用在关键帧区间上）。</summary>
-    object? SampleProperty(RunningAnimation a, IReadOnlyList<KeyframeGroup> groups, CssPropertyId id, object underlying, CssInterpolateSize interpolateSize, in Sample s)
+    static AnimatedValue SampleProperty(RunningAnimation a, KeyframeIntervalEntry[] frames, CssPropertyId id, in AnimatedValue underlying, CssInterpolateSize interpolateSize, in Sample s)
     {
-        var frames = _frames;
-        frames.Clear();
-        for (int i = 0; i < groups.Count; i++)
-            if (groups[i].Declares(id)) frames.Add(new Frame(groups[i].Offset, i, groups[i].Easing, groups[i].Composite));
-        if (frames.Count == 0) return null;
-        // 缺少 0% / 100% 时用底层值补帧（CSS Animations 1 §3）
-        if (frames[0].Offset != 0) frames.Insert(0, new Frame(0, -1, null, null));
-        if (frames[frames.Count - 1].Offset != 1) frames.Add(new Frame(1, -1, null, null));
+        if (frames.Length == 0) return default;
         // 区间：start 为位置 ≤ q 的最后一帧（但不是最后一帧），end 为其后一帧
         double q = s.Progress;
         int k = 0;
-        while (k < frames.Count - 2 && q >= frames[k + 1].Offset) k++;
-        var start = frames[k];
-        var end = frames[k + 1];
-        var sv = FrameValue(a, start, id, underlying, interpolateSize);
-        var ev = FrameValue(a, end, id, underlying, interpolateSize);
+        while (k < frames.Length - 2 && q >= frames[k + 1].Offset) k++;
+        ref readonly var start = ref frames[k];
+        ref readonly var end = ref frames[k + 1];
+        var sv = FrameValue(a, in start, id, in underlying, interpolateSize);
+        var ev = FrameValue(a, in end, id, in underlying, interpolateSize);
         double span = end.Offset - start.Offset;
         double local = span <= 0 ? 1 : (q - start.Offset) / span;
         double eased = (start.Easing ?? a.Easing).Evaluate(local, s.BeforeFlag);
         if (eased == 0) return sv;
         if (eased == 1) return ev;
-        CssInterpolation.Interpolate(id, sv, ev, eased, interpolateSize, out var r);
+        CssInterpolation.Interpolate(id, in sv, in ev, eased, interpolateSize, out var r);
         return r;
     }
 
-    readonly struct Frame
-    {
-        public Frame(double offset, int group, CssEasingFunction? easing, CssCompositeOperation? composite)
-        {
-            Offset = offset;
-            Group = group;
-            Easing = easing;
-            Composite = composite;
-        }
-
-        public readonly double Offset;
-
-        /// <summary>关键帧组下标；-1 为补的底层值帧。</summary>
-        public readonly int Group;
-        public readonly CssEasingFunction? Easing;
-        public readonly CssCompositeOperation? Composite;
-    }
-
-    static object FrameValue(RunningAnimation a, in Frame f, CssPropertyId id, object underlying, CssInterpolateSize interpolateSize)
+    static AnimatedValue FrameValue(RunningAnimation a, in KeyframeIntervalEntry f, CssPropertyId id, in AnimatedValue underlying, CssInterpolateSize interpolateSize)
     {
         if (f.Group < 0 || a.FrameStyles?[f.Group] is not { } style) return underlying;
-        var v = AnimationDispatch.GetValue(style, id);
+        var v = AnimationDispatch.GetAnimatedValue(style, id);
         var composite = f.Composite ?? a.Composite;
-        if (composite != CssCompositeOperation.Replace && CssInterpolation.TryAddCore(id, underlying, v, composite == CssCompositeOperation.Accumulate, interpolateSize, out var sum))
+        if (composite != CssCompositeOperation.Replace && CssInterpolation.TryAddCore(id, in underlying, in v, composite == CssCompositeOperation.Accumulate, interpolateSize, out var sum))
             return sum;
         return v;
     }
@@ -786,21 +833,26 @@ public sealed class CssAnimator
         {
             int index = plan.Index[(int)id];
             if (index < 0) continue;
-            var afterValue = AnimationDispatch.GetValue(after, id);
             var running = FindTransition(st, id, null);
-            if (running is not null && Equals(running.End, afterValue)) continue;
+            if (running is null)
+            {
+                if (before is null || st.AnimatedProperties.Contains(id) || AnimationDispatch.ValueEquals(before, after, id)) continue;
+                var afterVal = AnimationDispatch.GetAnimatedValue(after, id);
+                var beforeVal = AnimationDispatch.GetAnimatedValue(before, id);
+                StartOrUpdate(st, id, null, index, style, null, in beforeVal, in afterVal, now, events);
+                continue;
+            }
+            var afterValue = AnimationDispatch.GetAnimatedValue(after, id);
+            if (running.End.Equals(afterValue)) continue;
             // 正被 CSS 动画驱动的属性：before / after 都是动画值，不开始过渡
             if (st.AnimatedProperties.Contains(id))
             {
-                if (running is not null)
-                {
-                    CancelTransition(st, running, now, events);
-                    st.Transitions.Remove(running);
-                }
+                CancelTransition(st, running, now, events);
+                st.Transitions.Remove(running);
                 continue;
             }
-            object? beforeValue = running is not null ? TransitionValue(running, now) : before is null ? null : AnimationDispatch.GetValue(before, id);
-            StartOrUpdate(st, id, null, index, style, running, beforeValue, afterValue, now, events);
+            var beforeValue = TransitionValue(running, now);
+            StartOrUpdate(st, id, null, index, style, running, in beforeValue, in afterValue, now, events);
         }
 
         foreach (var kv in plan.Custom)
@@ -819,10 +871,11 @@ public sealed class CssAnimator
                 }
                 continue;
             }
-            if (running is not null && Equals(running.End, av)) continue;
-            object? bv = running is not null ? TransitionValue(running, now)
-                : before is not null && before.CustomProperties.TryGetValue(name, out var b0) && b0 is not null ? b0 : null;
-            StartOrUpdate(st, default, name, kv.Value, style, running, bv, av, now, events);
+            var avAnim = AnimatedValue.FromClass(av);
+            if (running is not null && running.End.Equals(avAnim)) continue;
+            AnimatedValue bv = running is not null ? TransitionValue(running, now)
+                : before is not null && before.CustomProperties.TryGetValue(name, out var b0) && b0 is not null ? AnimatedValue.FromClass(b0) : default;
+            StartOrUpdate(st, default, name, kv.Value, style, running, in bv, in avAnim, now, events);
         }
     }
 
@@ -837,7 +890,7 @@ public sealed class CssAnimator
 
     /// <summary>CSS Transitions 1 §3 第 1、4 步（2 步：已完成的过渡不保留，before-change style 已等于结束值）。</summary>
     void StartOrUpdate(CssAnimationState st, CssPropertyId id, string? custom, int index, ComputedStyle style, RunningTransition? running,
-        object? before, object after, double now, List<CssAnimationEvent>? events)
+        in AnimatedValue before, in AnimatedValue after, double now, List<CssAnimationEvent>? events)
     {
         double duration = Math.Max(0, Repeat(style.TransitionDuration, index, 0f)) / 1000.0;
         double delay = Repeat(style.TransitionDelay, index, 0f) / 1000.0;
@@ -848,15 +901,15 @@ public sealed class CssAnimator
 
         if (running is null)
         {
-            if (before is null || Equals(before, after) || combined <= 0 || Instant) return;
-            if (!Transitionable(id, custom, before, after, allowDiscrete, interpolateSize, out bool discrete)) return;
-            Begin(st, id, custom, before, after, before, 1, now, delay, duration, easing, discrete, interpolateSize);
+            if (!before.HasValue || before.Equals(after) || combined <= 0 || Instant) return;
+            if (!Transitionable(id, custom, in before, in after, allowDiscrete, interpolateSize, out bool discrete)) return;
+            Begin(st, id, custom, in before, in after, in before, 1, now, delay, duration, easing, discrete, interpolateSize);
             return;
         }
 
         // 进行中的过渡结束值不同（相同的情况已在调用方跳过）
-        var current = before!;
-        if (Equals(current, after) || !Transitionable(id, custom, current, after, allowDiscrete, interpolateSize, out bool disc) || combined <= 0 || Instant)
+        var current = before;
+        if (current.Equals(after) || !Transitionable(id, custom, in current, in after, allowDiscrete, interpolateSize, out bool disc) || combined <= 0 || Instant)
         {
             CancelTransition(st, running, now, events);
             st.Transitions.Remove(running);
@@ -864,7 +917,7 @@ public sealed class CssAnimator
         }
         CancelTransition(st, running, now, events);
         st.Transitions.Remove(running);
-        if (Equals(running.ReversingAdjustedStart, after))
+        if (running.ReversingAdjustedStart.Equals(after))
         {
             // 反转：缩短时长（CSS Transitions 1 §3 第 4.3 步）
             double oldProgress = running.Duration <= 0 ? 1
@@ -872,13 +925,13 @@ public sealed class CssAnimator
             double factor = Math.Abs(oldProgress * running.ShorteningFactor + 1 - running.ShorteningFactor);
             factor = Math.Max(0, Math.Min(1, factor));
             double d = delay < 0 ? delay * factor : delay;
-            Begin(st, id, custom, current, after, running.End, factor, now, d, duration * factor, easing, disc, interpolateSize);
+            Begin(st, id, custom, in current, in after, in running.End, factor, now, d, duration * factor, easing, disc, interpolateSize);
             return;
         }
-        Begin(st, id, custom, current, after, current, 1, now, delay, duration, easing, disc, interpolateSize);
+        Begin(st, id, custom, in current, in after, in current, 1, now, delay, duration, easing, disc, interpolateSize);
     }
 
-    static void Begin(CssAnimationState st, CssPropertyId id, string? custom, object start, object end, object reversingAdjustedStart, double factor,
+    static void Begin(CssAnimationState st, CssPropertyId id, string? custom, in AnimatedValue start, in AnimatedValue end, in AnimatedValue reversingAdjustedStart, double factor,
         double styleChangeTime, double delay, double duration, CssEasingFunction easing, bool discrete, CssInterpolateSize interpolateSize)
     {
         st.Transitions.Add(new RunningTransition(id, custom)
@@ -896,23 +949,23 @@ public sealed class CssAnimator
         });
     }
 
-    bool Transitionable(CssPropertyId id, string? custom, object a, object b, bool allowDiscrete, CssInterpolateSize interpolateSize, out bool discrete)
+    bool Transitionable(CssPropertyId id, string? custom, in AnimatedValue a, in AnimatedValue b, bool allowDiscrete, CssInterpolateSize interpolateSize, out bool discrete)
     {
         discrete = false;
         if (custom is not null)
         {
             _engine.Registry.TryGet(custom, out var reg);
-            if (CustomPropertyInterpolation.TryInterpolate(reg, (CustomPropertyValue)a, (CustomPropertyValue)b, 0.5, out _)) return true;
+            if (CustomPropertyInterpolation.TryInterpolate(reg, a.AsClass<CustomPropertyValue>(), b.AsClass<CustomPropertyValue>(), 0.5, out _)) return true;
             discrete = true;
             return allowDiscrete;
         }
-        if (AnimationDispatch.IsInterpolable(id) && CssInterpolation.TryInterpolateCore(id, a, b, 0.5, interpolateSize, out _)) return true;
+        if (AnimationDispatch.IsInterpolable(id) && CssInterpolation.TryInterpolateCore(id, in a, in b, 0.5, interpolateSize, out _)) return true;
         discrete = true;
         return allowDiscrete && CssProperties.Get(id).Animatable != CssAnimatable.No;
     }
 
     /// <summary>过渡在 <paramref name="now"/> 的值（延迟阶段取起点：过渡按 backwards 填充）。</summary>
-    object TransitionValue(RunningTransition t, double now)
+    AnimatedValue TransitionValue(RunningTransition t, double now)
     {
         double active = now - t.StartTime - t.Delay;
         if (active <= 0) return t.Start;
@@ -921,17 +974,17 @@ public sealed class CssAnimator
         return Interpolate(t, p);
     }
 
-    object Interpolate(RunningTransition t, double p)
+    AnimatedValue Interpolate(RunningTransition t, double p)
     {
         if (t.Custom is not null)
         {
             _engine.Registry.TryGet(t.Custom, out var reg);
             if (t.Discrete) return p < 0.5 ? t.Start : t.End;
-            CustomPropertyInterpolation.TryInterpolate(reg, (CustomPropertyValue)t.Start, (CustomPropertyValue)t.End, p, out var r);
-            return r;
+            CustomPropertyInterpolation.TryInterpolate(reg, t.Start.AsClass<CustomPropertyValue>(), t.End.AsClass<CustomPropertyValue>(), p, out var r);
+            return AnimatedValue.FromClass(r);
         }
-        if (t.Discrete) return CssInterpolation.Discrete(t.Id, t.Start, t.End, p);
-        CssInterpolation.Interpolate(t.Id, t.Start, t.End, p, t.InterpolateSize, out var v);
+        if (t.Discrete) return CssInterpolation.Discrete(t.Id, in t.Start, in t.End, p);
+        CssInterpolation.Interpolate(t.Id, in t.Start, in t.End, p, t.InterpolateSize, out var v);
         return v;
     }
 
@@ -948,10 +1001,10 @@ public sealed class CssAnimator
                 st.Transitions.RemoveAt(i--);
                 continue;
             }
-            object value = phase == AnimationPhase.Before ? t.Start : Interpolate(t, t.Easing.Evaluate(active / t.Duration));
+            AnimatedValue value = phase == AnimationPhase.Before ? t.Start : Interpolate(t, t.Easing.Evaluate(active / t.Duration));
             if (t.Custom is not null)
             {
-                _currentCustom[t.Custom] = (CustomPropertyValue)value;
+                _currentCustom[t.Custom] = value.AsClass<CustomPropertyValue>();
                 continue;
             }
             if (st.AboveTransition.Contains(t.Id)) continue;

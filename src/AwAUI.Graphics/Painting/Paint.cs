@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace AwAUI.Graphics;
 
@@ -11,25 +12,95 @@ public enum BlendMode : byte
     Difference, Exclusion, Hue, Saturation, Color, Luminosity,
 }
 
-/// <summary>画刷 + 混合模式 + 抗锯齿。不可变。</summary>
-public sealed class Paint
+/// <summary>画刷（或内联纯色）+ 混合模式 + 抗锯齿（零装箱 C# 15 自定义联合体）。不可变。</summary>
+[Union]
+public readonly struct Paint : IUnion
 {
+    const byte TagEmpty = 0;
+    const byte TagColor = 1;
+    const byte TagBrush = 2;
+
+    readonly Brush? _brush;
+    readonly Color _color;
+    readonly BlendMode _blendMode;
+    readonly byte _tag;
+    readonly bool _antiAlias;
+
+    public Paint(Color color)
+    {
+        _brush = null;
+        _color = color;
+        _blendMode = BlendMode.SrcOver;
+        _tag = TagColor;
+        _antiAlias = true;
+    }
+
+    public Paint(Brush brush)
+    {
+        _brush = brush ?? throw new ArgumentNullException(nameof(brush));
+        _color = brush is SolidColorBrush s ? s.Color : default;
+        _blendMode = BlendMode.SrcOver;
+        _tag = TagBrush;
+        _antiAlias = true;
+    }
+
     public Paint(Brush brush, BlendMode blendMode = BlendMode.SrcOver, bool antiAlias = true)
     {
-        Brush = brush ?? throw new ArgumentNullException(nameof(brush));
-        BlendMode = blendMode;
-        AntiAlias = antiAlias;
+        _brush = brush ?? throw new ArgumentNullException(nameof(brush));
+        _color = brush is SolidColorBrush s ? s.Color : default;
+        _blendMode = blendMode;
+        _tag = TagBrush;
+        _antiAlias = antiAlias;
     }
 
     public Paint(Color color, BlendMode blendMode = BlendMode.SrcOver, bool antiAlias = true)
-        : this(new SolidColorBrush(color), blendMode, antiAlias) { }
+    {
+        _brush = null;
+        _color = color;
+        _blendMode = blendMode;
+        _tag = TagColor;
+        _antiAlias = antiAlias;
+    }
 
-    public Brush Brush { get; }
-    public BlendMode BlendMode { get; }
-    public bool AntiAlias { get; }
+    public bool HasValue => _tag != TagEmpty;
+
+    public object? Value => _tag switch
+    {
+        TagColor => _color,
+        TagBrush => _brush,
+        _ => null,
+    };
+
+    public bool TryGetValue(out Color color)
+    {
+        if (_tag == TagColor) { color = _color; return true; }
+        color = default;
+        return false;
+    }
+
+    public bool TryGetValue(out Brush brush)
+    {
+        if (_tag == TagBrush) { brush = _brush!; return true; }
+        brush = null!;
+        return false;
+    }
+
+    /// <summary>纯色快速提取（内联 <see cref="Color"/> 或 <see cref="SolidColorBrush"/> 均无需分配即可取得颜色）。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryGetSolidColor(out Color color)
+    {
+        if (_tag == TagColor) { color = _color; return true; }
+        if (_brush is SolidColorBrush s) { color = s.Color; return true; }
+        color = default;
+        return false;
+    }
+
+    public Brush Brush => _brush ?? (_tag == TagColor ? new SolidColorBrush(_color) : throw new InvalidOperationException("Paint is uninitialized."));
+    public BlendMode BlendMode => _blendMode;
+    public bool AntiAlias => _antiAlias;
 
     public static implicit operator Paint(Color color) => new(color);
-    public static implicit operator Paint(Brush brush) => new(brush);
+    public static implicit operator Paint(Brush? brush) => brush is null ? default : new(brush);
 }
 
 public enum StrokeCap : byte { Butt, Round, Square }

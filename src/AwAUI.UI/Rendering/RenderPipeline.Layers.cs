@@ -127,7 +127,7 @@ public sealed partial class RenderPipeline
     readonly record struct RawSliceItem(DrawingContext Dc, int StartByte, int EndByte, bool IsLocalUnit, Point UnitOrigin);
 
     [System.Runtime.CompilerServices.Union]
-    readonly struct LayerItem
+    readonly struct LayerItem : System.Runtime.CompilerServices.IUnion
     {
         const byte TagRaw = 1;
         const byte TagList = 2;

@@ -28,8 +28,42 @@ internal closed class Shader
             SolidColorBrush s => new SolidShader(Premultiply(s.Color)),
             GradientBrush g => Matrix3x2.Invert(g.Transform * deviceTransform, out var inv)
                 ? new GradientShader(g, inv, luts)
-                : new SolidShader(GradientLut.Premultiply(g.Stops[g.Stops.Count - 1].Color)),
+                : new SolidShader(GradientLut.Premultiply(g.StopsSpan[g.StopsSpan.Length - 1].Color)),
         };
+
+    /// <summary>
+    /// 在调用方持有的单实例槽位上就地准备着色器（避免逐命令分配 <see cref="GradientShader"/> / <see cref="SolidShader"/>）。
+    /// 注意：使用穷尽 switch 表达式（而非无 default 的非 void switch 语句），以规避 Roslyn C# 15 preview 在 Release 优化下对 closed 类型 switch 语句尾部缺少指令的 IL 生成缺陷。
+    /// </summary>
+    public static Shader Prepare(Brush? brush, Color solid, in Matrix3x2 deviceTransform,
+        SolidShader solidSlot, GradientShader gradientSlot, GradientLutCache? luts = null) =>
+        brush switch
+        {
+            null => SetSolid(solidSlot, Premultiply(solid)),
+            SolidColorBrush s => SetSolid(solidSlot, Premultiply(s.Color)),
+            GradientBrush g => PrepareGradient(g, deviceTransform, solidSlot, gradientSlot, luts),
+        };
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static SolidShader SetSolid(SolidShader slot, Vector4 premultiplied)
+    {
+        slot.Set(premultiplied);
+        return slot;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Shader PrepareGradient(GradientBrush g, in Matrix3x2 deviceTransform,
+        SolidShader solidSlot, GradientShader gradientSlot, GradientLutCache? luts)
+    {
+        if (Matrix3x2.Invert(g.Transform * deviceTransform, out var inv))
+        {
+            gradientSlot.Reset(g, inv, luts);
+            return gradientSlot;
+        }
+        var stops = g.StopsSpan;
+        solidSlot.Set(GradientLut.Premultiply(stops[stops.Length - 1].Color));
+        return solidSlot;
+    }
 }
 
 internal sealed class SolidShader : Shader
@@ -49,35 +83,41 @@ internal sealed class SolidShader : Shader
 internal sealed class GradientShader : Shader
 {
     const int LutSize = GradientLut.Size;
-    readonly Vector4[] _lut;
-    readonly Matrix3x2 _inverse;
-    readonly GradientBrush _brush;
-    readonly SpreadMode _spread;
+    Vector4[] _lut = Array.Empty<Vector4>();
+    Matrix3x2 _inverse;
+    GradientBrush _brush = null!;
+    SpreadMode _spread;
 
     // 线性渐变
-    readonly Vector2 _start;
-    readonly Vector2 _axis;
-    readonly float _invAxisLenSq;
+    Vector2 _start;
+    Vector2 _axis;
+    float _invAxisLenSq;
     // 径向 / 锥形
-    readonly Vector2 _center;
-    readonly float _invRadius;
-    readonly float _startAngle;
+    Vector2 _center;
+    float _invRadius;
+    float _startAngle;
     // 锥形：转数 → t 的仿射参数（见 ConicGradientBrush.SweepParameters）
-    readonly float _sweepBias, _sweepScale = 1;
+    float _sweepBias, _sweepScale = 1;
     // 双点锥形（带焦点的径向渐变），见 TwoPointConical
-    readonly bool _conical;
-    readonly double _fx, _fy, _norm, _cdx, _cdy, _r0, _dr, _a;
+    bool _conical;
+    double _fx, _fy, _norm, _cdx, _cdy, _r0, _dr, _a;
 
     // 跨帧行颜色缓存的键（色标 + 形状 + 逆变换的模板）：同一画刷的每一行只组合 y / x / count
-    readonly StopsKey _rowStops;
-    readonly GradientShape _rowShape;
-    readonly bool _allStopsOpaque;
+    StopsKey _rowStops;
+    GradientShape _rowShape;
+    bool _allStopsOpaque;
 
-    public GradientShader(GradientBrush brush, Matrix3x2 inverse, GradientLutCache? luts = null)
+    public GradientShader() { }
+
+    public GradientShader(GradientBrush brush, Matrix3x2 inverse, GradientLutCache? luts = null) =>
+        Reset(brush, inverse, luts);
+
+    public void Reset(GradientBrush brush, in Matrix3x2 inverse, GradientLutCache? luts = null)
     {
         _brush = brush;
         _inverse = inverse;
         _spread = brush.Spread;
+        _conical = false;
         if (luts is not null)
         {
             _lut = luts.Get(brush, out _rowStops);
@@ -88,12 +128,7 @@ internal sealed class GradientShader : Shader
             GradientLut.Build(brush.Stops, _lut);
             _rowStops = new StopsKey(brush.Stops).Freeze();
         }
-        bool opaqueStops = brush.Stops.Count > 0;
-        for (int si = 0; si < brush.Stops.Count; si++)
-        {
-            if (brush.Stops[si].Color.A < 1f) { opaqueStops = false; break; }
-        }
-        _allStopsOpaque = opaqueStops;
+        _allStopsOpaque = brush.AllStopsOpaque;
 
         switch (brush)
         {
@@ -102,31 +137,38 @@ internal sealed class GradientShader : Shader
                 _axis = (Vector2)lin.End - _start;
                 float lenSq = _axis.LengthSquared();
                 _invAxisLenSq = lenSq > 1e-12f ? 1 / lenSq : 0;
+                _rowShape = GradientShape.Linear(_start.X, _start.Y, _axis.X, _axis.Y, _spread);
                 break;
             case RadialGradientBrush { HasFocus: true } rad:
                 _conical = true;
                 ConicalParameters(rad, out _fx, out _fy, out _norm, out _cdx, out _cdy, out _r0, out _dr, out _a);
+                _rowShape = GradientShape.Conical(_fx, _fy, _norm, _cdx, _cdy, _r0, _dr, _a, _spread);
                 break;
             case RadialGradientBrush rad:
                 _center = rad.Center;
                 _invRadius = rad.Radius > 1e-6f ? 1 / rad.Radius : 0;
+                _rowShape = GradientShape.Radial(_center.X, _center.Y, _invRadius, _spread);
                 break;
             case ConicGradientBrush con:
                 _center = con.Center;
                 _startAngle = con.StartAngle;
                 con.SweepParameters(out _sweepBias, out _sweepScale);
+                _rowShape = GradientShape.Conic(_center.X, _center.Y, _startAngle, _sweepBias, _sweepScale, _spread);
                 break;
         }
-        // 缓存的键按内容比较：查找表缓存里的色标键已经冻结（没有缓存时上面自行冻结），条目不会再持有画刷。
-        // 形状与逆变换之外，求值只依赖色标（经查找表）与展开模式，三者都在键里。
-        _rowShape = brush switch
-        {
-            LinearGradientBrush => GradientShape.Linear(_start.X, _start.Y, _axis.X, _axis.Y, _spread),
-            RadialGradientBrush when _conical => GradientShape.Conical(_fx, _fy, _norm, _cdx, _cdy, _r0, _dr, _a, _spread),
-            RadialGradientBrush => GradientShape.Radial(_center.X, _center.Y, _invRadius, _spread),
-            ConicGradientBrush => GradientShape.Conic(_center.X, _center.Y, _startAngle, _sweepBias, _sweepScale, _spread),
-        };
     }
+
+    public void Clear()
+    {
+        _brush = null!;
+        _lut = Array.Empty<Vector4>();
+        _rowStops = default;
+    }
+
+    internal bool CanShadeLinearOpaque =>
+        _allStopsOpaque && _brush is LinearGradientBrush && _spread == SpreadMode.Pad
+        && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && Kernels.ForcedTier is null
+        && _lut.Length >= LutSize + 1;
 
     /// <summary>
     /// 行 (y, x..x+count) 的缓存键。行颜色只取决于键里的内容：色标、形状、逆变换与像素坐标。
@@ -377,13 +419,22 @@ internal sealed class GradientShader : Shader
 /// <summary>从位图读取预乘像素（用于图层合成）。</summary>
 internal sealed class BitmapRowShader : Shader
 {
-    readonly Bitmap _bitmap;
-    readonly int _offsetX, _offsetY;
+    Bitmap _bitmap = null!;
+    int _offsetX, _offsetY;
 
-    public BitmapRowShader(Bitmap bitmap, int offsetX, int offsetY)
+    public BitmapRowShader() { }
+
+    public BitmapRowShader(Bitmap bitmap, int offsetX, int offsetY) =>
+        Reset(bitmap, offsetX, offsetY);
+
+    public void Reset(Bitmap bitmap, int offsetX, int offsetY)
     {
-        _bitmap = bitmap; _offsetX = offsetX; _offsetY = offsetY;
+        _bitmap = bitmap;
+        _offsetX = offsetX;
+        _offsetY = offsetY;
     }
+
+    public void Clear() => _bitmap = null!;
 
     public override unsafe void Shade(int x, int y, Span<Vector4> destination)
     {

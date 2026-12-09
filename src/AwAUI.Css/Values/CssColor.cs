@@ -53,6 +53,11 @@ public readonly struct CssColor : IEquatable<CssColor>
     /// <summary>系统颜色关键字（如 <c>Canvas</c>）：计算值阶段按 used color-scheme 与环境选定。</summary>
     public static CssColor System(CssSystemColor color) => Deferred(CssSystemColorExpression.Of(color));
 
+    internal CssDeferredColor? DeferredExpr => _expr;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static CssColor FromRaw(CssDeferredColor? expr, Color srgb) => expr is null ? new CssColor(srgb) : new CssColor(expr);
+
     /// <summary>是否为（尚未选定的）系统颜色关键字本身。</summary>
     public bool IsSystemColor => _expr is CssSystemColorExpression;
 
@@ -294,7 +299,7 @@ internal readonly struct CurrentColorMarker;
 /// 延迟求值的 <see cref="CssColorMixExpression"/>、<see cref="CssLightDarkExpression"/> 或 <see cref="CssSystemColorExpression"/>。
 /// </summary>
 [Union]
-internal readonly struct ParsedColor : IEquatable<ParsedColor>
+internal readonly struct ParsedColor : IUnion, IEquatable<ParsedColor>
 {
     const byte TagWide = 0;
     const byte TagCurrent = 1;

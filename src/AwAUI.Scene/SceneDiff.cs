@@ -73,8 +73,8 @@ public static class SceneDiff
         if (previous is null) throw new ArgumentNullException(nameof(previous));
         if (current is null) throw new ArgumentNullException(nameof(current));
 
-        var previousNodes = Collect(previous.Root, previous.Scale);
-        var currentNodes = Collect(current.Root, current.Scale);
+        var previousNodes = Collect(previous.Root, previous.Scale, 16);
+        var currentNodes = Collect(current.Root, current.Scale, previousNodes.Count);
 
         var added = new List<LayerId>();
         var removed = new List<LayerId>();
@@ -135,7 +135,7 @@ public static class SceneDiff
         return new SceneDiffResult(added, removed, propertyChanged, contentChanged, new DamageRegion(damage));
     }
 
-    sealed class NodeInfo
+    readonly struct NodeInfo
     {
         public NodeInfo(LayerNode node, PixelRect deviceBounds)
         {
@@ -147,9 +147,9 @@ public static class SceneDiff
         public PixelRect DeviceBounds { get; }
     }
 
-    static Dictionary<LayerId, NodeInfo> Collect(LayerNode root, double scale)
+    static Dictionary<LayerId, NodeInfo> Collect(LayerNode root, double scale, int expectedCapacity)
     {
-        var map = new Dictionary<LayerId, NodeInfo>();
+        Dictionary<LayerId, NodeInfo> map = [with(capacity: Math.Max(4, expectedCapacity))];
         var rootMatrix = Matrix3x2.CreateScale((float)scale);
         Walk(root, rootMatrix, null);
 

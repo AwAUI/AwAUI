@@ -162,9 +162,15 @@ public sealed class JsonString : JsonValue
 /// <summary>数字。保留原始文本，读取时按需解析，因此大整数与高精度小数不会在转发中失真。</summary>
 public sealed class JsonNumber : JsonValue
 {
+    static readonly JsonNumber[] s_singleDigits =
+    [
+        new("0", true), new("1", true), new("2", true), new("3", true), new("4", true),
+        new("5", true), new("6", true), new("7", true), new("8", true), new("9", true),
+    ];
+
     readonly string _raw;
 
-    public JsonNumber(long value) => _raw = value.ToString(CultureInfo.InvariantCulture);
+    public JsonNumber(long value) => _raw = (ulong)value <= 9 ? s_singleDigits[value]._raw : value.ToString(CultureInfo.InvariantCulture);
 
     public JsonNumber(double value)
     {
@@ -176,9 +182,12 @@ public sealed class JsonNumber : JsonValue
 
     internal static JsonNumber FromRaw(ReadOnlySpan<byte> utf8)
     {
-        var chars = new char[utf8.Length];
-        for (int i = 0; i < utf8.Length; i++) chars[i] = (char)utf8[i];
-        return new JsonNumber(new string(chars), true);
+        if (utf8.Length == 1)
+        {
+            uint digit = (uint)(utf8[0] - (byte)'0');
+            if (digit <= 9) return s_singleDigits[digit];
+        }
+        return new JsonNumber(System.Text.Encoding.ASCII.GetString(utf8), true);
     }
 
     /// <summary>JSON 数字文本。</summary>
@@ -186,8 +195,9 @@ public sealed class JsonNumber : JsonValue
 
     public override double GetDouble()
     {
-        var bytes = new byte[_raw.Length];
-        for (int i = 0; i < bytes.Length; i++) bytes[i] = (byte)_raw[i];
+        int len = _raw.Length;
+        Span<byte> bytes = len <= 64 ? stackalloc byte[len] : new byte[len];
+        for (int i = 0; i < len; i++) bytes[i] = (byte)_raw[i];
         return JsonReader.ParseDouble(bytes);
     }
 

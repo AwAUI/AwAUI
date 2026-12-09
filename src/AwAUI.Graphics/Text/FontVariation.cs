@@ -16,9 +16,13 @@ public readonly struct VariationSetting
 }
 
 /// <summary>可变字体的轴取值集合。default 表示默认实例。可变字体在 P4 实现，此前所有取值都被忽略。</summary>
+[System.Runtime.CompilerServices.CollectionBuilder(typeof(FontVariationBuilder), nameof(FontVariationBuilder.Create))]
 public readonly struct FontVariation : IEquatable<FontVariation>
 {
     readonly VariationSetting[]? _settings;
+
+    public FontVariation(ReadOnlySpan<VariationSetting> settings) =>
+        _settings = settings.Length > 0 ? settings.ToArray() : null;
 
     public FontVariation(params VariationSetting[] settings) => _settings = settings is { Length: > 0 } ? (VariationSetting[])settings.Clone() : null;
 
@@ -72,4 +76,9 @@ public sealed class VariationAxis
     public float DefaultValue { get; }
     public float MaxValue { get; }
     public bool IsHidden { get; }
+}
+
+public static class FontVariationBuilder
+{
+    public static FontVariation Create(ReadOnlySpan<VariationSetting> settings) => new(settings);
 }

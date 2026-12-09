@@ -11,6 +11,7 @@
   <Import Project="$(RepoRoot)build/Polyfills.props" />
   <PropertyGroup>
     <RootNamespace>AwAUI.Rhi.Gles</RootNamespace>
+    <Features>$(Features);updated-memory-safety-rules</Features>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../AwAUI.Render/AwAUI.Render.csproj" />

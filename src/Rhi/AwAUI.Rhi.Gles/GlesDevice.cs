@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
@@ -39,7 +40,7 @@ public enum GlesDisplayKind
 /// 之后所有操作抛 <see cref="GpuException"/>，调用方应丢弃全部设备资源并重建设备（与 Metal 设备丢失相同）。
 /// </para>
 /// </summary>
-public sealed unsafe class GlesDevice : GpuDevice
+public sealed class GlesDevice : GpuDevice
 {
     /// <summary>同时在 GPU 上执行的命令列表上限；超出时 <see cref="BeginCommands"/> 等待最早的一个完成。</summary>
     internal const int MaxFramesInFlight = 3;
@@ -88,7 +89,7 @@ public sealed unsafe class GlesDevice : GpuDevice
         string eglExtensions = egl.QueryExtensions(display);
         SupportsBgraUpload = glExtensions.Contains("GL_EXT_texture_format_BGRA8888")
                              || glExtensions.Contains("GL_NV_texture_format_BGRA8888");
-        bool hasEglImageTarget = gl.EglImageTargetTexture2DOes is not null
+        bool hasEglImageTarget = gl.HasEglImageTargetTexture2DOes
                                  && (glExtensions.Contains("GL_OES_EGL_image") || glExtensions.Contains("GL_OES_EGL_image_external"));
         bool hasEglImageBase = egl.CreateImageKhr is not null
                                && (eglExtensions.Contains("EGL_KHR_image_base") || eglExtensions.Contains("EGL_KHR_image"));
@@ -343,7 +344,7 @@ public sealed unsafe class GlesDevice : GpuDevice
 
         _gl.GenBuffers(1, out _uniformBuffer);
         _gl.BindBuffer(GL_UNIFORM_BUFFER, _uniformBuffer);
-        _gl.BufferData(GL_UNIFORM_BUFFER, (IntPtr)UniformBufferSize, IntPtr.Zero, GL_STREAM_DRAW);
+        unsafe { _gl.BufferData(GL_UNIFORM_BUFFER, (IntPtr)UniformBufferSize, IntPtr.Zero, GL_STREAM_DRAW); }
         _gl.BindBufferBase(GL_UNIFORM_BUFFER, 0, _uniformBuffer);
 
         _samplerNearest = CreateSampler(GL_NEAREST);
@@ -408,7 +409,7 @@ public sealed unsafe class GlesDevice : GpuDevice
     {
         _gl.GenTextures(1, out int texture);
         _gl.BindTexture(GL_TEXTURE_2D, texture);
-        _gl.TexImage2D(GL_TEXTURE_2D, 0, (int)GL_RGBA32F, 1, 1, 0, GL_RGBA, GL_FLOAT, IntPtr.Zero);
+        unsafe { _gl.TexImage2D(GL_TEXTURE_2D, 0, (int)GL_RGBA32F, 1, 1, 0, GL_RGBA, GL_FLOAT, IntPtr.Zero); }
         _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
         _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
         _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (int)GL_CLAMP_TO_EDGE);
@@ -421,16 +422,12 @@ public sealed unsafe class GlesDevice : GpuDevice
     {
         int shader = _gl.CreateShader(type);
         if (shader == 0) throw new GpuException("glCreateShader failed.");
-        IntPtr text = Marshal.StringToHGlobalAnsi(source);
-        try
+        byte[] utf8 = Encoding.UTF8.GetBytes(source);
+        int byteLen = utf8.Length;
+        fixed (byte* pText = utf8)
         {
-            IntPtr* strings = stackalloc IntPtr[1];
-            strings[0] = text;
-            _gl.ShaderSource(shader, 1, (IntPtr)strings, IntPtr.Zero);
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(text);
+            byte* strPtr = pText;
+            unsafe { _gl.ShaderSource(shader, 1, (IntPtr)(&strPtr), (IntPtr)(&byteLen)); }
         }
         _gl.CompileShader(shader);
         _gl.GetShaderiv(shader, GL_COMPILE_STATUS, out int compiled);
@@ -447,32 +444,26 @@ public sealed unsafe class GlesDevice : GpuDevice
     {
         _gl.GetShaderiv(shader, GL_INFO_LOG_LENGTH, out int length);
         if (length <= 1) return string.Empty;
-        IntPtr buffer = Marshal.AllocHGlobal(length);
-        try
-        {
-            _gl.GetShaderInfoLog(shader, length, out _, buffer);
-            return Marshal.PtrToStringAnsi(buffer) ?? string.Empty;
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(buffer);
-        }
+        Span<byte> buf = length <= 512 ? stackalloc byte[length] : new byte[length];
+        int actual;
+        fixed (byte* p = buf)
+            unsafe { _gl.GetShaderInfoLog(shader, length, out actual, (IntPtr)p); }
+        int validLen = actual > 0 && actual <= buf.Length ? actual : buf.IndexOf((byte)0);
+        if (validLen < 0) validLen = buf.Length;
+        return Encoding.UTF8.GetString(buf[..validLen]);
     }
 
     string ProgramLog(int program)
     {
         _gl.GetProgramiv(program, GL_INFO_LOG_LENGTH, out int length);
         if (length <= 1) return string.Empty;
-        IntPtr buffer = Marshal.AllocHGlobal(length);
-        try
-        {
-            _gl.GetProgramInfoLog(program, length, out _, buffer);
-            return Marshal.PtrToStringAnsi(buffer) ?? string.Empty;
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(buffer);
-        }
+        Span<byte> buf = length <= 512 ? stackalloc byte[length] : new byte[length];
+        int actual;
+        fixed (byte* p = buf)
+            unsafe { _gl.GetProgramInfoLog(program, length, out actual, (IntPtr)p); }
+        int validLen = actual > 0 && actual <= buf.Length ? actual : buf.IndexOf((byte)0);
+        if (validLen < 0) validLen = buf.Length;
+        return Encoding.UTF8.GetString(buf[..validLen]);
     }
 
     int QueryMaxTextureSize()
@@ -573,7 +564,7 @@ public sealed unsafe class GlesDevice : GpuDevice
 
         if (desc.HandleKind == ExternalGpuHandleKind.DmaBufFd)
         {
-            if (!_supportsDmaBufImport || _egl.CreateImageKhr is null || _gl.EglImageTargetTexture2DOes is null)
+            if (!_supportsDmaBufImport || _egl.CreateImageKhr is null || !_gl.HasEglImageTargetTexture2DOes)
                 throw new GpuInteropException("EGL_EXT_image_dma_buf_import / GL_OES_EGL_image is not available on this OpenGL ES device.");
 
             int fourcc = GlesFormats.ToDrmFourcc(desc.Format);
@@ -609,7 +600,7 @@ public sealed unsafe class GlesDevice : GpuDevice
         }
         else
         {
-            if (!_supportsHardwareBufferImport || _egl.CreateImageKhr is null || _gl.EglImageTargetTexture2DOes is null)
+            if (!_supportsHardwareBufferImport || _egl.CreateImageKhr is null || !_gl.HasEglImageTargetTexture2DOes)
                 throw new GpuInteropException("EGL_ANDROID_image_native_buffer / GL_OES_EGL_image is not available on this OpenGL ES device.");
 
             IntPtr clientBuffer = _egl.GetNativeClientBufferAndroid is not null
@@ -635,7 +626,7 @@ public sealed unsafe class GlesDevice : GpuDevice
             if (handle == 0)
                 throw new GpuInteropException("glGenTextures failed for external texture import.");
             _gl.BindTexture(GL_TEXTURE_2D, handle);
-            _gl.EglImageTargetTexture2DOes!(GL_TEXTURE_2D, eglImage);
+            unsafe { _gl.EglImageTargetTexture2DOes(GL_TEXTURE_2D, eglImage); }
             _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
             _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
             _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (int)GL_CLAMP_TO_EDGE);
@@ -665,12 +656,12 @@ public sealed unsafe class GlesDevice : GpuDevice
     internal static void CloseOwnedFd(int fd)
     {
         if (fd < 0) return;
-        try { PosixClose(fd); }
+        try { unsafe { _ = PosixClose(fd); } }
         catch { /* ignore on non-POSIX hosts */ }
     }
 
     [DllImport("libc", EntryPoint = "close")]
-    static extern int PosixClose(int fd);
+    static unsafe extern int PosixClose(int fd);
 
     public override GpuTexture CreateTexture(in GpuTextureDesc desc)
     {
@@ -683,7 +674,7 @@ public sealed unsafe class GlesDevice : GpuDevice
         _gl.GenTextures(1, out int handle);
         if (handle == 0) throw new GpuException("glGenTextures failed.");
         _gl.BindTexture(GL_TEXTURE_2D, handle);
-        _gl.TexImage2D(GL_TEXTURE_2D, 0, format.InternalFormat, desc.Width, desc.Height, 0, format.Format, format.Type, IntPtr.Zero);
+        unsafe { _gl.TexImage2D(GL_TEXTURE_2D, 0, format.InternalFormat, desc.Width, desc.Height, 0, format.Format, format.Type, IntPtr.Zero); }
         _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
         _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
         _gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (int)GL_CLAMP_TO_EDGE);

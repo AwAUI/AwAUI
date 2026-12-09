@@ -138,10 +138,12 @@ public sealed class PropertyDeclarationBlock
         if (declarations.Count == 0) return Empty;
         List<ParsedDeclaration>? normal = null, important = null;
         List<RejectedDeclaration>? rejected = null;
-        var scratch = new List<PropertyValue>();
+        List<PropertyValue> scratch = [with(capacity: 12)];
         foreach (var d in declarations)
         {
-            var target = d.Important ? (important ??= new List<ParsedDeclaration>()) : (normal ??= new List<ParsedDeclaration>());
+            var target = d.Important
+                ? (important ??= [with(capacity: declarations.Count)])
+                : (normal ??= [with(capacity: declarations.Count)]);
             if (d.IsCustomProperty)
             {
                 // 自定义属性的值只有恰好是一个全局关键字时才是关键字；其余原样保留

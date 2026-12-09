@@ -180,3 +180,26 @@ public sealed unsafe class Bitmap : IDisposable
         _address = IntPtr.Zero;
     }
 }
+
+/// <summary><see cref="Bitmap"/> 的 C# 15 零拷贝 2D 像素扩展索引器。</summary>
+public static class BitmapExtensions
+{
+    extension(Bitmap bmp)
+    {
+        /// <summary>按像素坐标 <c>(x, y)</c> 返回第 <paramref name="y"/> 行第 <paramref name="x"/> 列的 32 位打包像素可变引用（经边界与释放校验后在内部卸责）。</summary>
+        public safe ref uint this[int x, int y]
+        {
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+            get
+            {
+                if ((uint)x >= (uint)bmp.Width || (uint)y >= (uint)bmp.Height)
+                    throw new ArgumentOutOfRangeException( (uint)x >= (uint)bmp.Width ? nameof(x) : nameof(y));
+                byte* p = (byte*)bmp.Address + (nint)y * bmp.RowBytes + ((nint)x << 2);
+                unsafe
+                {
+                    return ref *(uint*)p;
+                }
+            }
+        }
+    }
+}

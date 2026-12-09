@@ -22,7 +22,7 @@ public sealed class CssKeyframes
     internal CssKeyframes(CssKeyframesRule rule, List<CssDiagnostic>? diagnostics)
     {
         Rule = rule;
-        var groups = new List<KeyframeGroup>();
+        List<KeyframeGroup> groups = [with(capacity: rule.Keyframes.Count)];
         var ids = new HashSet<CssPropertyId>();
         var custom = new HashSet<string>(StringComparer.Ordinal);
         foreach (var frame in rule.Keyframes)
@@ -92,13 +92,41 @@ public sealed class CssKeyframes
         customList.Sort(StringComparer.Ordinal);
         CustomProperties = customList;
 
-        bool fast = customList.Count == 0 && idList.Count > 0;
+        // 预计算每个长属性的关键帧轨道（含缺失的 0% / 100% 底层值补帧），避免每帧采样时重复扫描与构建 List<Frame>
+        var tracks = new KeyframePropertyTrack[idList.Count];
+        var frameScratch = new List<KeyframeIntervalEntry>(sorted.Count + 2);
+        for (int p = 0; p < idList.Count; p++)
+        {
+            var id = idList[p];
+            frameScratch.Clear();
+            for (int g = 0; g < sorted.Count; g++)
+            {
+                var grp = sorted[g];
+                if (grp.Declares(id))
+                    frameScratch.Add(new KeyframeIntervalEntry(grp.Offset, g, grp.Easing, grp.Composite));
+            }
+            if (frameScratch.Count > 0)
+            {
+                if (frameScratch[0].Offset != 0) frameScratch.Insert(0, new KeyframeIntervalEntry(0, -1, null, null));
+                if (frameScratch[frameScratch.Count - 1].Offset != 1) frameScratch.Add(new KeyframeIntervalEntry(1, -1, null, null));
+            }
+            tracks[p] = new KeyframePropertyTrack(id, frameScratch.ToArray());
+        }
+        Tracks = tracks;
+
+        bool simple = customList.Count == 0 && idList.Count > 0;
+        for (int i = 0; simple && i < sorted.Count; i++)
+            if (sorted[i].Composite is { } comp && comp != CssCompositeOperation.Replace) simple = false;
+        IsSimpleReplace = simple;
+
+        bool fast = simple;
         for (int i = 0; fast && i < idList.Count; i++)
             if (idList[i] is not (CssPropertyId.Opacity or CssPropertyId.Transform)) fast = false;
-        for (int i = 0; fast && i < sorted.Count; i++)
-            if (sorted[i].Composite is { } comp && comp != CssCompositeOperation.Replace) fast = false;
         IsFastComposited = fast;
     }
+
+    /// <summary>无自定义属性且全部关键帧均为默认 Replace 合成（可跳过 <c>_current</c> 字典与逐帧轨道重建）。</summary>
+    internal bool IsSimpleReplace { get; }
 
     /// <summary>仅含 <c>opacity</c> / <c>transform</c> 且无自定义属性与非 Replace 合成，可走零装箱合成快路径。</summary>
     internal bool IsFastComposited { get; }
@@ -116,6 +144,39 @@ public sealed class CssKeyframes
     public IReadOnlyList<string> CustomProperties { get; }
 
     internal IReadOnlyList<KeyframeGroup> Groups { get; }
+
+    /// <summary>预计算的属性采样轨道（与 <see cref="Properties"/> 一一对应）。</summary>
+    internal KeyframePropertyTrack[] Tracks { get; }
+}
+
+internal readonly struct KeyframeIntervalEntry
+{
+    public KeyframeIntervalEntry(double offset, int group, CssEasingFunction? easing, CssCompositeOperation? composite)
+    {
+        Offset = offset;
+        Group = group;
+        Easing = easing;
+        Composite = composite;
+    }
+
+    public readonly double Offset;
+
+    /// <summary>关键帧组下标；-1 为补的底层值帧。</summary>
+    public readonly int Group;
+    public readonly CssEasingFunction? Easing;
+    public readonly CssCompositeOperation? Composite;
+}
+
+internal readonly struct KeyframePropertyTrack
+{
+    public KeyframePropertyTrack(CssPropertyId id, KeyframeIntervalEntry[] frames)
+    {
+        Id = id;
+        Frames = frames;
+    }
+
+    public readonly CssPropertyId Id;
+    public readonly KeyframeIntervalEntry[] Frames;
 }
 
 /// <summary>同一位置、同一缓动与合成方式的关键帧（合并后的声明，后出现的优先）。</summary>
@@ -141,23 +202,53 @@ internal sealed class KeyframeGroup
     /// <summary>去重后的声明（每个属性只保留最后一个，按出现顺序）。</summary>
     public ParsedDeclaration[] Frozen { get; private set; } = Array.Empty<ParsedDeclaration>();
 
+    // 内联 384 位属性位图（零堆分配，O(1) 判断关键帧是否声明某长属性）
+    ulong _m0, _m1, _m2, _m3, _m4, _m5;
+
     public void Seal()
     {
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> seen = [with(capacity: Declarations.Count, comparer: StringComparer.Ordinal)];
         var keep = new List<ParsedDeclaration>(Declarations.Count);
         for (int i = Declarations.Count - 1; i >= 0; i--)
         {
             var d = Declarations[i];
-            if (seen.Add(d.IsCustom ? d.CustomName! : CssProperties.Get(d.Id).Name)) keep.Add(d);
+            if (seen.Add(d.IsCustom ? d.CustomName! : CssProperties.Get(d.Id).Name))
+            {
+                keep.Add(d);
+                if (!d.IsCustom) SetDeclaredBit((int)d.Id);
+            }
         }
         keep.Reverse();
         Frozen = keep.ToArray();
     }
 
+    void SetDeclaredBit(int id)
+    {
+        ulong bit = 1UL << (id & 63);
+        switch (id >> 6)
+        {
+            case 0: _m0 |= bit; break;
+            case 1: _m1 |= bit; break;
+            case 2: _m2 |= bit; break;
+            case 3: _m3 |= bit; break;
+            case 4: _m4 |= bit; break;
+            default: _m5 |= bit; break;
+        }
+    }
+
     public bool Declares(CssPropertyId id)
     {
-        foreach (var d in Frozen) if (!d.IsCustom && d.Id == id) return true;
-        return false;
+        int idx = (int)id;
+        ulong word = (idx >> 6) switch
+        {
+            0 => _m0,
+            1 => _m1,
+            2 => _m2,
+            3 => _m3,
+            4 => _m4,
+            _ => _m5,
+        };
+        return (word & (1UL << (idx & 63))) != 0;
     }
 
     public bool Declares(string custom)
@@ -183,8 +274,8 @@ internal sealed class CascadeLevelSink
 /// <summary>需要在级联计算中途替换的动画值：其他属性的计算依赖它们（em、lh、var()）。</summary>
 internal sealed class EarlyAnimatedValues
 {
-    public object? FontSize;
-    public object? LineHeight;
+    public float? FontSize;
+    public LineHeight? LineHeight;
     public Dictionary<string, CustomPropertyValue>? Custom;
 
     public bool IsEmpty => FontSize is null && LineHeight is null && (Custom is null || Custom.Count == 0);

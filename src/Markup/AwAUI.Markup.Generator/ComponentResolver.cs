@@ -287,52 +287,27 @@ internal static class ComponentResolver
             (declared & 1) != 0, (declared & 2) != 0, (declared & 4) != 0, stateTargets);
     }
 
-    /// <summary>与 C# 胶水生成器相同的 Props 规则（design/12）：public、非 static、非索引器、public get 加 public set/init、不是 ref 类结构、名字不是 Key。</summary>
+    /// <summary>与 C# 胶水生成器共享的 Props 规则（design/12，<see cref="AwAUI.CodeGen.IComponentSymbolContract"/>）。</summary>
     static void AddProps(INamedTypeSymbol type, List<ComponentPropDeclaration> props, HashSet<string> names)
     {
         foreach (var m in type.GetMembers())
         {
-            if (m is not IPropertySymbol p) continue;
-            if (p.IsStatic || p.IsIndexer || p.DeclaredAccessibility != Accessibility.Public) continue;
-            var set = p.SetMethod;
-            if (set is null || set.DeclaredAccessibility != Accessibility.Public) continue;
-            if (p.GetMethod is null || p.GetMethod.DeclaredAccessibility != Accessibility.Public) continue;
-            if (p.Type.IsRefLikeType || p.Type.TypeKind == TypeKind.Pointer || p.Type.TypeKind == TypeKind.FunctionPointer) continue;
-            if (p.Name == "Key") continue;
+            if (!AwAUI.CodeGen.IComponentSymbolContract.TryGetComponentProp(m, out var p, out bool isInitOnly)) continue;
             if (!names.Add(p.Name)) continue;
-            props.Add(new ComponentPropDeclaration(p.Name, p.Type.ToDisplayString(TypeFormat), set.IsInitOnly));
+            props.Add(new ComponentPropDeclaration(p.Name, p.Type.ToDisplayString(TypeFormat), isInitOnly));
         }
     }
 
     /// <summary>位标志：1 = PropsEqual、2 = AdoptProps、4 = CanAdoptProps。</summary>
-    static int DeclaredGlue(INamedTypeSymbol t)
-    {
-        int result = 0;
-        foreach (var m in t.GetMembers())
-        {
-            if (m is not IMethodSymbol { IsOverride: true } method) continue;
-            switch (method.Name)
-            {
-                case "PropsEqual": result |= 1; break;
-                case "AdoptProps": result |= 2; break;
-                case "CanAdoptProps": result |= 4; break;
-            }
-        }
-        return result;
-    }
+    static int DeclaredGlue(INamedTypeSymbol t) => AwAUI.CodeGen.IComponentSymbolContract.GetDeclaredGlueBits(t);
 
     /// <summary>基类有胶水：手写了胶水方法、是本项目的 .awaui 组件，或是源码中的 partial 类（C# 胶水生成器会处理它）。</summary>
     static bool HasGlue(INamedTypeSymbol b, HashSet<string> awauiTypes, CancellationToken ct)
     {
         var def = b.OriginalDefinition;
-        if (DeclaredGlue(def) != 0) return true;
-        if (awauiTypes.Contains(MetadataName(def))) return true;
-        foreach (var r in def.DeclaringSyntaxReferences)
-        {
-            if (r.GetSyntax(ct) is ClassDeclarationSyntax cls && cls.Modifiers.Any(SyntaxKind.PartialKeyword))
-                return true;
-        }
-        return false;
+        return DeclaredGlue(def) != 0
+            || awauiTypes.Contains(MetadataName(def))
+            || AwAUI.CodeGen.IComponentSymbolContract.IsSourcePartialClass(def, ct);
     }
 
     static string MetadataName(INamedTypeSymbol t)

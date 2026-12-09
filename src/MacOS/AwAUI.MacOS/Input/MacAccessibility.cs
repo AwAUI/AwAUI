@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using AwAUI.Platform;
 
 namespace AwAUI.MacOS;
@@ -30,42 +29,35 @@ internal enum MacAccessibilityNotification
 /// 格式化后的 AX 值（零装箱自定义 C# 15 Union）：平台桥据此选择 NSString / NSNumber。<c>default</c>（<see cref="None"/>）表示无值。
 /// </summary>
 [Union]
-internal readonly struct MacAccessibilityValue
+internal readonly struct MacAccessibilityValue : IUnion
 {
-    [StructLayout(LayoutKind.Explicit)]
-    struct ScalarPayload
-    {
-        [FieldOffset(0)] public double Number;
-        [FieldOffset(0)] public bool Boolean;
-    }
-
     const byte TagText = 1;
     const byte TagNumber = 2;
     const byte TagBoolean = 3;
 
     readonly string? _text;
-    readonly ScalarPayload _scalar;
+    readonly double _number;
     readonly byte _tag;
 
     public MacAccessibilityValue(string text)
     {
         _tag = TagText;
         _text = text ?? "";
-        _scalar = default;
+        _number = 0;
     }
 
     public MacAccessibilityValue(double number)
     {
         _tag = TagNumber;
         _text = null;
-        _scalar = new ScalarPayload { Number = number };
+        _number = number;
     }
 
     public MacAccessibilityValue(bool value)
     {
         _tag = TagBoolean;
         _text = null;
-        _scalar = new ScalarPayload { Boolean = value };
+        _number = value ? 1.0 : 0.0;
     }
 
     public static MacAccessibilityValue None => default;
@@ -75,10 +67,16 @@ internal readonly struct MacAccessibilityValue
     public object? Value => _tag switch
     {
         TagText => _text,
-        TagNumber => _scalar.Number,
-        TagBoolean => _scalar.Boolean,
+        TagNumber => _number,
+        TagBoolean => _number != 0.0 ? Boxes.True : Boxes.False,
         _ => null,
     };
+
+    static class Boxes
+    {
+        public static readonly object True = true;
+        public static readonly object False = false;
+    }
 
     public bool TryGetValue(out string value)
     {
@@ -89,14 +87,14 @@ internal readonly struct MacAccessibilityValue
 
     public bool TryGetValue(out double value)
     {
-        if (_tag == TagNumber) { value = _scalar.Number; return true; }
+        if (_tag == TagNumber) { value = _number; return true; }
         value = 0;
         return false;
     }
 
     public bool TryGetValue(out bool value)
     {
-        if (_tag == TagBoolean) { value = _scalar.Boolean; return true; }
+        if (_tag == TagBoolean) { value = _number != 0.0; return true; }
         value = false;
         return false;
     }

@@ -275,10 +275,10 @@ internal static class TailwindPipeline
 
         public override ResolvedStylesheet? Resolve(string id, string? baseDirectory)
         {
-            foreach (var candidate in new[] { id, id + ".css" })
+            if (_files.TryGetValue(SourcePaths.Combine(baseDirectory, id), out var f)
+                || _files.TryGetValue(SourcePaths.Combine(baseDirectory, id + ".css"), out f))
             {
-                if (_files.TryGetValue(SourcePaths.Combine(baseDirectory, candidate), out var f))
-                    return new ResolvedStylesheet(f.Text, SourcePaths.DirectoryOf(f.Path));
+                return new ResolvedStylesheet(f.Text, SourcePaths.DirectoryOf(f.Path));
             }
             return null;
         }

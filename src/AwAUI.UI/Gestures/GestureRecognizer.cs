@@ -18,8 +18,8 @@ namespace AwAUI.UI;
 /// </summary>
 public abstract class GestureRecognizer
 {
-    readonly HashSet<GestureRecognizer> _requireFailureOf = new();
-    readonly HashSet<GestureRecognizer> _simultaneousWith = new();
+    HashSet<GestureRecognizer>? _requireFailureOf;
+    HashSet<GestureRecognizer>? _simultaneousWith;
 
     /// <summary>挂载的元素；尚未加入任何元素时为 null。</summary>
     public Element? Target { get; internal set; }
@@ -63,7 +63,7 @@ public abstract class GestureRecognizer
     {
         if (other is null) throw new ArgumentNullException(nameof(other));
         if (ReferenceEquals(other, this)) throw new ArgumentException("识别器不能要求自己失败。", nameof(other));
-        _requireFailureOf.Add(other);
+        (_requireFailureOf ??= new()).Add(other);
     }
 
     /// <summary>允许与 <paramref name="other"/> 同时生效（例如捏合 + 旋转）；两者组成一个队，整队共同胜负。</summary>
@@ -71,12 +71,12 @@ public abstract class GestureRecognizer
     {
         if (other is null) throw new ArgumentNullException(nameof(other));
         if (ReferenceEquals(other, this)) throw new ArgumentException("识别器不能与自身同时生效。", nameof(other));
-        _simultaneousWith.Add(other);
+        (_simultaneousWith ??= new()).Add(other);
     }
 
-    internal bool RequiresFailureOf(GestureRecognizer other) => _requireFailureOf.Contains(other);
+    internal bool RequiresFailureOf(GestureRecognizer other) => _requireFailureOf is not null && _requireFailureOf.Contains(other);
 
-    internal bool AllowsSimultaneousWith(GestureRecognizer other) => _simultaneousWith.Contains(other);
+    internal bool AllowsSimultaneousWith(GestureRecognizer other) => _simultaneousWith is not null && _simultaneousWith.Contains(other);
 
     /// <summary>本次按下时命中元素的计算 <c>touch-action</c>（竞技场在入场前写入）。</summary>
     internal CssTouchAction TouchAction { get; set; } = CssTouchAction.Auto;

@@ -3,9 +3,47 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
 using System.Text.Json;
+#if NET11_0_OR_GREATER
+using System.Text.Json.Serialization;
+#endif
 using System.Threading.Tasks;
 
 namespace AwAUI.Cli;
+
+#if NET11_0_OR_GREATER
+internal sealed class ComponentFileDto
+{
+    [JsonPropertyName("path")]
+    public string? Path { get; set; }
+
+    [JsonPropertyName("content")]
+    public string? Content { get; set; }
+}
+
+internal sealed class ComponentItemDto
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; set; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; set; }
+
+    [JsonPropertyName("dependencies")]
+    public string?[]? Dependencies { get; set; }
+
+    [JsonPropertyName("files")]
+    public ComponentFileDto?[]? Files { get; set; }
+}
+
+internal sealed class ComponentRegistryEnvelopeDto
+{
+    [JsonPropertyName("components")]
+    public ComponentItemDto?[]? Components { get; set; }
+}
+
+/// <summary><c>registry.json</c> 顶层载荷 C# 15 联合体（直接组件数组或含 <c>components</c> 的包装对象；.NET 11 STJ 原生零 <c>JsonDocument</c> 缓冲）。</summary>
+internal union ComponentRegistryPayload(ComponentItemDto?[], ComponentRegistryEnvelopeDto);
+#endif
 
 /// <summary>组件注册表读取失败。</summary>
 public sealed class RegistryException : Exception
@@ -129,7 +167,8 @@ public static class ComponentRegistry
     /// <summary>在祖先目录中查找仓库的 <c>src/AwAUI.Shadcn/</c>。</summary>
     public static string? FindShadcnSourceRoot(string baseDirectory, string currentDirectory)
     {
-        foreach (string? start in new[] { baseDirectory, currentDirectory })
+        ReadOnlySpan<string?> starts = [baseDirectory, currentDirectory];
+        foreach (string? start in starts)
         {
             if (string.IsNullOrEmpty(start)) continue;
             DirectoryInfo? directory;
@@ -223,6 +262,71 @@ public static class ComponentRegistry
 
     static IReadOnlyList<ComponentDefinition> ParseRegistryJson(string json, string source)
     {
+#if NET11_0_OR_GREATER
+        ComponentRegistryPayload payload;
+        try
+        {
+            payload = JsonSerializer.Deserialize(json, TemplateJsonContext.Default.ComponentRegistryPayload);
+        }
+        catch (JsonException ex)
+        {
+            // 若是合法 JSON 但顶层 token 类型既非数组也非对象（例如数字/布尔/字符串），保留原有的结构诊断信息
+            if (IsValidJsonScalar(json))
+                throw new RegistryException("注册表 JSON 必须是数组或包含 components 数组的对象: " + source, ex);
+            throw new RegistryException("注册表不是合法 JSON '" + source + "': " + ex.Message, ex);
+        }
+
+        ComponentItemDto?[] items = payload switch
+        {
+            ComponentItemDto?[] arr => arr,
+            ComponentRegistryEnvelopeDto { Components: { } arr } => arr,
+            _ => throw new RegistryException("注册表 JSON 必须是数组或包含 components 数组的对象: " + source),
+        };
+
+        List<ComponentDefinition> list = [with(capacity: items.Length)];
+        foreach (ComponentItemDto? item in items)
+        {
+            if (item is null)
+                throw new RegistryException("注册表组件条目必须是 JSON 对象: " + source);
+
+            if (string.IsNullOrWhiteSpace(item.Name))
+                throw new RegistryException("注册表组件缺少字符串字段 name: " + source);
+
+            string name = item.Name;
+            string description = item.Description ?? string.Empty;
+
+            List<string> deps = [];
+            if (item.Dependencies is { } rawDeps)
+            {
+                deps = [with(capacity: rawDeps.Length)];
+                foreach (string? dep in rawDeps)
+                {
+                    if (!string.IsNullOrWhiteSpace(dep))
+                        deps.Add(dep);
+                }
+            }
+
+            if (item.Files is not { } rawFiles)
+                throw new RegistryException("注册表组件 '" + name + "' 缺少 files 数组: " + source);
+
+            List<ComponentFile> files = [with(capacity: rawFiles.Length)];
+            foreach (ComponentFileDto? file in rawFiles)
+            {
+                if (file is null)
+                    throw new RegistryException("注册表组件 '" + name + "' 的文件条目必须是对象: " + source);
+                if (string.IsNullOrWhiteSpace(file.Path))
+                    throw new RegistryException("注册表组件 '" + name + "' 的文件条目缺少 path: " + source);
+                if (file.Content is null)
+                    throw new RegistryException("注册表组件 '" + name + "' 的文件条目缺少 content: " + source);
+                files.Add(new ComponentFile(file.Path, file.Content));
+            }
+
+            list.Add(new ComponentDefinition(name, description, deps, files));
+        }
+
+        list.Sort(static (a, b) => string.CompareOrdinal(a.Name, b.Name));
+        return list;
+#else
         JsonDocument document;
         try
         {
@@ -310,10 +414,26 @@ public static class ComponentRegistry
                 list.Add(new ComponentDefinition(name, description, deps, files));
             }
 
-            list.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+            list.Sort(static (a, b) => string.CompareOrdinal(a.Name, b.Name));
             return list;
         }
+#endif
     }
+
+#if NET11_0_OR_GREATER
+    static bool IsValidJsonScalar(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.ValueKind is not (JsonValueKind.Array or JsonValueKind.Object);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+#endif
 
     static ComponentDefinition BuildFallbackComponent(string name, string description, string[] dependencies)
     {
@@ -347,12 +467,20 @@ public static class ComponentRegistry
 
     static string ToPascalCase(string kebab)
     {
-        var parts = kebab.Split(new[] { '-', '_' }, StringSplitOptions.RemoveEmptyEntries);
-        for (int i = 0; i < parts.Length; i++)
+        if (kebab.Length == 0) return string.Empty;
+        Span<char> buf = kebab.Length <= 128 ? stackalloc char[kebab.Length] : new char[kebab.Length];
+        int written = 0;
+        bool capitalizeNext = true;
+        foreach (char c in kebab)
         {
-            if (parts[i].Length > 0)
-                parts[i] = char.ToUpperInvariant(parts[i][0]) + parts[i].Substring(1);
+            if (c is '-' or '_')
+            {
+                capitalizeNext = true;
+                continue;
+            }
+            buf[written++] = capitalizeNext ? char.ToUpperInvariant(c) : c;
+            capitalizeNext = false;
         }
-        return string.Concat(parts);
+        return written == 0 ? string.Empty : new string(buf[..written]);
     }
 }

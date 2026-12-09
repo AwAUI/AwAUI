@@ -214,6 +214,18 @@ public static class LockedFramebufferExtensions
                 return unsafe(new Span<byte>(row, fb.RowBytes));
             }
         }
+
+        /// <summary>按二维坐标零拷贝读写 32 位打包像素（C# 15 <c>safe ref</c> 扩展索引器）。</summary>
+        public safe ref uint this[int x, int y]
+        {
+            get
+            {
+                if ((uint)x >= (uint)fb.Size.Width || (uint)y >= (uint)fb.Size.Height)
+                    throw new ArgumentOutOfRangeException( (uint)x >= (uint)fb.Size.Width ? nameof(x) : nameof(y));
+                byte* pixel = (byte*)fb.Address + (nint)y * fb.RowBytes + ((nint)x << 2);
+                return ref unsafe(*(uint*)pixel);
+            }
+        }
     }
 }
 

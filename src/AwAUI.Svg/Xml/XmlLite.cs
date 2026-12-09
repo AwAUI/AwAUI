@@ -29,14 +29,8 @@ internal readonly struct XmlAttr
     public int Offset { get; }
 }
 
-/// <summary>&lt;text&gt; / &lt;tspan&gt; 中的混合内容项：纯文本段或子元素（保持文档顺序）。</summary>
-internal readonly struct XmlContentItem
-{
-    public XmlContentItem(string text) { Text = text; Element = null; }
-    public XmlContentItem(XmlElement element) { Text = null; Element = element; }
-    public string? Text { get; }
-    public XmlElement? Element { get; }
-}
+/// <summary>&lt;text&gt; / &lt;tspan&gt; 中的混合内容项：纯文本段或子元素（C# 15 单引用 8B 联合体，保持文档顺序）。</summary>
+internal union XmlContentItem(string, XmlElement);
 
 /// <summary>解析得到的元素（只保留 SVG 需要的信息）。</summary>
 internal sealed class XmlElement

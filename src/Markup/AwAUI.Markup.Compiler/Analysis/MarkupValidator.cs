@@ -346,15 +346,19 @@ public static class MarkupValidator
             else
             {
                 byName ??= IndexAttributes(e);
-                foreach (var conflict in new[] { prop, prop + "Changed", "@" + prop + "Changed" })
-                {
-                    byName.TryGetValue(conflict, out var c);
-                    if (c != null)
-                        bag.Error(DiagnosticCodes.InvalidBind, c.NameSpan, $"@{bp.Name} 已经提供 {conflict.TrimStart('@')}，不能再显式写");
-                }
+                ReportBindConflict(byName, bp.Name, prop, bag);
+                string changedProp = prop + "Changed";
+                ReportBindConflict(byName, bp.Name, changedProp, bag);
+                ReportBindConflict(byName, bp.Name, "@" + changedProp, bag);
             }
             CheckBindTarget(bp, bag);
         }
+    }
+
+    static void ReportBindConflict(Dictionary<string, AttributeSyntax> byName, string bindName, string conflict, DiagnosticBag bag)
+    {
+        if (byName.TryGetValue(conflict, out var c))
+            bag.Error(DiagnosticCodes.InvalidBind, c.NameSpan, $"@{bindName} 已经提供 {conflict.TrimStart('@')}，不能再显式写");
     }
 
     /// <summary>按完整名称索引元素的属性（重复时取第一个，与 <see cref="ElementSyntax.FindAttribute"/> 一致）。</summary>

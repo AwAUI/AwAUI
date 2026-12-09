@@ -163,15 +163,12 @@ public sealed class GlesSwapchain : GpuSwapchain
             return false;
         }
         var configs = new IntPtr[count];
-        unsafe
+        fixed (IntPtr* p = configs)
         {
-            fixed (IntPtr* p = configs)
+            if (egl.ChooseConfig(display, attributes, (IntPtr)p, count, out int written) == 0 || written <= 0)
             {
-                if (egl.ChooseConfig(display, attributes, (IntPtr)p, count, out int written) == 0 || written <= 0)
-                {
-                    egl.GetError();
-                    return false;
-                }
+                egl.GetError();
+                return false;
             }
         }
         config = configs[0];
@@ -225,12 +222,13 @@ public sealed class GlesSwapchain : GpuSwapchain
     /// 还没有捕获到帧时返回 null。与 Metal 的 <c>ReadPresentedFrame</c> 相同：内容在提交呈现时已经复制到 CPU 侧缓冲，
     /// 之后交换链纹理被下一帧覆盖也不影响返回值。
     /// </summary>
-    internal unsafe Bitmap? ReadPresentedFrame()
+    internal Bitmap? ReadPresentedFrame()
     {
         var capture = _capture;
         if (capture is null || capture.Size.IsEmpty) return null;
         var bitmap = new Bitmap(capture.Size, PixelFormat.Rgba8888);
-        capture.CopyTo(new Span<byte>((void*)bitmap.Address, bitmap.RowBytes * bitmap.Height), bitmap.RowBytes);
+        Span<byte> dst = unsafe(new Span<byte>((void*)bitmap.Address, bitmap.RowBytes * bitmap.Height));
+        capture.CopyTo(dst, bitmap.RowBytes);
         return bitmap;
     }
 

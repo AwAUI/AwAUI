@@ -125,6 +125,24 @@ internal sealed class GlyphMask
     internal GlyphMask? Next;
 }
 
+internal static class GlyphMaskExtensions
+{
+    extension(GlyphMask mask)
+    {
+        /// <summary>按掩码局部像素坐标 <c>(x, y)</c> 直接索引 A8 覆盖率字节引用。</summary>
+        public ref byte this[int x, int y]
+        {
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+            get
+            {
+                if ((uint)x >= (uint)mask.Width || (uint)y >= (uint)mask.Height || mask.Coverage is not { } cov)
+                    throw new ArgumentOutOfRangeException((uint)x >= (uint)mask.Width ? nameof(x) : nameof(y));
+                return ref cov[y * mask.Width + x];
+            }
+        }
+    }
+}
+
 /// <summary>
 /// 有界的 LRU 字形掩码缓存。条目数与字节数（掩码字节 + 固定开销）都有上限，超出时淘汰最久未用的条目。
 /// 不是线程安全的：每个 <see cref="RasterContext"/>（软件后端的每个渲染目标）与每个 GPU 后端各持有自己的实例。

@@ -148,8 +148,7 @@ internal sealed class CssParser
     public List<CssDeclaration> ParseDeclarationList()
     {
         var decls = new List<CssDeclaration>();
-        var rules = new List<CssRule>();
-        ConsumeBlockContents(BlockContext.Declarations, null, decls, rules, topLevelList: true);
+        ConsumeBlockContents(BlockContext.Declarations, null, decls, null, topLevelList: true);
         return decls;
     }
 
@@ -406,7 +405,7 @@ internal sealed class CssParser
         invalid = false;
         var preludeRange = TrimmedRange(prelude, brace.Range.Start);
         var decls = new List<CssDeclaration>();
-        var end = ConsumeBlockContents(BlockContext.Declarations, null, decls, new List<CssRule>(), topLevelList: false);
+        var end = ConsumeBlockContents(BlockContext.Declarations, null, decls, null, topLevelList: false);
         var offsets = ParseKeyframeSelectors(prelude);
         if (offsets is null)
         {
@@ -463,7 +462,7 @@ internal sealed class CssParser
     /// CSS Syntax（含 Nesting）的「消费块内容」：交错的声明与规则（左花括号已被消费）。
     /// 嵌套规则之后出现的声明被包装为 <see cref="CssNestedDeclarationsRule"/>。返回块的结束位置。
     /// </summary>
-    SourcePosition ConsumeBlockContents(BlockContext ctx, CssStyleRule? parentStyle, List<CssDeclaration> ownDecls, List<CssRule> rules,
+    SourcePosition ConsumeBlockContents(BlockContext ctx, CssStyleRule? parentStyle, List<CssDeclaration> ownDecls, List<CssRule>? rules,
         bool topLevelList)
     {
         if (++_ruleDepth > MaxRuleDepth)
@@ -552,7 +551,7 @@ internal sealed class CssParser
         void Flush()
         {
             if (pending.Count == 0) return;
-            if (!ReferenceEquals(pending, ownDecls)) rules.Add(NestedDeclarations(pending));
+            if (!ReferenceEquals(pending, ownDecls)) rules!.Add(NestedDeclarations(pending));
             pending = new List<CssDeclaration>();
         }
 
@@ -560,13 +559,13 @@ internal sealed class CssParser
         {
             if (!allowRules) return;
             Flush();
-            rules.Add(rule);
+            rules!.Add(rule);
             if (ReferenceEquals(pending, ownDecls)) pending = new List<CssDeclaration>();
         }
 
         void FlushAtEnd()
         {
-            if (!ReferenceEquals(pending, ownDecls) && pending.Count > 0) rules.Add(NestedDeclarations(pending));
+            if (!ReferenceEquals(pending, ownDecls) && pending.Count > 0) rules!.Add(NestedDeclarations(pending));
         }
 
         CssNestedDeclarationsRule NestedDeclarations(List<CssDeclaration> list)
@@ -1193,7 +1192,7 @@ internal sealed class CssParser
         foreach (var v in prelude)
         {
             if (v is CssToken { Type: CssTokenType.Whitespace }) continue;
-            if (nameTok is not null || v is not CssToken t) { nameTok = null; goto invalid; }
+            if (nameTok is not null || v is not CssToken t) { nameTok = null; break; }
             nameTok = t;
         }
         if (nameTok is { Type: CssTokenType.String }
@@ -1204,7 +1203,6 @@ internal sealed class CssParser
                 if (r is CssKeyframeRule k) frames.Add(k);
             return new CssKeyframesRule(nameTok.Value, frames, range);
         }
-    invalid:
         InvalidAtRule("无效的 @keyframes 名称：需要一个标识符（不能是 none 或 CSS 全局关键字）或字符串。规则被丢弃。", range);
         return null;
     }

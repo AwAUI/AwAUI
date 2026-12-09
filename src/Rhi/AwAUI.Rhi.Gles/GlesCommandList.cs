@@ -11,7 +11,7 @@ namespace AwAUI.Rhi.Gles;
 /// 调用方总是整帧重画，丢弃的绘制只会留下本帧的部分内容，下一帧会被覆盖。
 /// <para>上传数据先写入 CPU 暂存区，第一次 <see cref="GpuRenderPass.SetBuffer"/> 时按需写入 GL 缓冲。</para>
 /// </summary>
-internal sealed unsafe class GlesCommandList : GpuCommandList
+internal sealed class GlesCommandList : GpuCommandList
 {
     readonly GlesDevice? _device;
     readonly Interop.GlesApi _gl;
@@ -169,16 +169,14 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
                 }
                 _gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
                 fixed (byte* p = temp)
-                    _gl.TexSubImage2D(GL_TEXTURE_2D, 0, region.X, region.Y, region.Width, region.Height,
-                        uploadFormat, storage.Type, (IntPtr)p);
+                    unsafe { _gl.TexSubImage2D(GL_TEXTURE_2D, 0, region.X, region.Y, region.Width, region.Height, uploadFormat, storage.Type, (IntPtr)p); }
             }
             else if (rowBytes % bpp == 0)
             {
                 // GL_UNPACK_ROW_LENGTH 以像素计；行距不是 bpp 的整数倍时只能重排
                 _gl.PixelStorei(GL_UNPACK_ROW_LENGTH, rowBytes / bpp);
                 fixed (byte* p = data)
-                    _gl.TexSubImage2D(GL_TEXTURE_2D, 0, region.X, region.Y, region.Width, region.Height,
-                        uploadFormat, storage.Type, (IntPtr)p);
+                    unsafe { _gl.TexSubImage2D(GL_TEXTURE_2D, 0, region.X, region.Y, region.Width, region.Height, uploadFormat, storage.Type, (IntPtr)p); }
             }
             else
             {
@@ -187,8 +185,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
                     data.Slice(y * rowBytes, tight).CopyTo(new Span<byte>(temp, y * tight, tight));
                 _gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
                 fixed (byte* p = temp)
-                    _gl.TexSubImage2D(GL_TEXTURE_2D, 0, region.X, region.Y, region.Width, region.Height,
-                        uploadFormat, storage.Type, (IntPtr)p);
+                    unsafe { _gl.TexSubImage2D(GL_TEXTURE_2D, 0, region.X, region.Y, region.Width, region.Height, uploadFormat, storage.Type, (IntPtr)p); }
             }
         }
         finally
@@ -246,7 +243,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         {
             uint readType = isHalfFloat ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE;
             fixed (byte* p = rgba)
-                _gl.ReadPixels(rect.X, rect.Y, rect.Width, rect.Height, GL_RGBA, readType, (IntPtr)p);
+                unsafe { _gl.ReadPixels(rect.X, rect.Y, rect.Width, rect.Height, GL_RGBA, readType, (IntPtr)p); }
 
             uint error = _gl.GetError();
             if (error == GL_CONTEXT_LOST)
@@ -261,7 +258,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
                 if (!isHalfFloat && implementationFormat == (int)GL_BGRA_EXT)
                 {
                     fixed (byte* p = rgba)
-                        _gl.ReadPixels(rect.X, rect.Y, rect.Width, rect.Height, GL_BGRA_EXT, GL_UNSIGNED_BYTE, (IntPtr)p);
+                        unsafe { _gl.ReadPixels(rect.X, rect.Y, rect.Width, rect.Height, GL_BGRA_EXT, GL_UNSIGNED_BYTE, (IntPtr)p); }
                     uint retry = _gl.GetError();
                     if (retry != GL_NO_ERROR) throw new GpuException($"glReadPixels failed (0x{retry:X4}).");
                     for (int i = 0; i + 3 < rgba.Length; i += 4)
@@ -423,7 +420,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         try
         {
             fixed (byte* p = rgba)
-                _gl.ReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, (IntPtr)p);
+                unsafe { _gl.ReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, (IntPtr)p); }
 
             uint error = _gl.GetError();
             if (error == GL_CONTEXT_LOST)
@@ -437,7 +434,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
                 if (implementationFormat == (int)GL_BGRA_EXT)
                 {
                     fixed (byte* p = rgba)
-                        _gl.ReadPixels(0, 0, width, height, GL_BGRA_EXT, GL_UNSIGNED_BYTE, (IntPtr)p);
+                        unsafe { _gl.ReadPixels(0, 0, width, height, GL_BGRA_EXT, GL_UNSIGNED_BYTE, (IntPtr)p); }
                     uint retry = _gl.GetError();
                     if (retry != GL_NO_ERROR) throw new GpuException($"glReadPixels(window) failed (0x{retry:X4}).");
                     for (int i = 0; i + 3 < rgba.Length; i += 4)
@@ -504,18 +501,21 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         }
         fixed (byte* p = _staging)
         {
-            IntPtr data = (IntPtr)(p + offset);
-            if (count != _clipTextureHeight)
+            unsafe
             {
-                // 每个 GpuClipShape = 4 个连续的 RGBA32F 纹素；纹理宽 4、高 = 形状数
-                _gl.TexImage2D(GL_TEXTURE_2D, 0, (int)GL_RGBA32F, GlesShaders.ClipShapeTexels, count, 0,
-                    GL_RGBA, GL_FLOAT, data);
-                _clipTextureHeight = count;
-            }
-            else
-            {
-                _gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GlesShaders.ClipShapeTexels, count,
-                    GL_RGBA, GL_FLOAT, data);
+                IntPtr data = (IntPtr)(p + offset);
+                if (count != _clipTextureHeight)
+                {
+                    // 每个 GpuClipShape = 4 个连续的 RGBA32F 纹素；纹理宽 4、高 = 形状数
+                    _gl.TexImage2D(GL_TEXTURE_2D, 0, (int)GL_RGBA32F, GlesShaders.ClipShapeTexels, count, 0,
+                        GL_RGBA, GL_FLOAT, data);
+                    _clipTextureHeight = count;
+                }
+                else
+                {
+                    _gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GlesShaders.ClipShapeTexels, count,
+                        GL_RGBA, GL_FLOAT, data);
+                }
             }
         }
         _gl.BindTexture(GL_TEXTURE_2D, 0);
@@ -532,7 +532,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         if (_glCapacity < _staged)
         {
             int capacity = Math.Max(_staged, 4096);
-            _gl.BufferData(GL_ARRAY_BUFFER, (IntPtr)capacity, IntPtr.Zero, GL_STREAM_DRAW);
+            unsafe { _gl.BufferData(GL_ARRAY_BUFFER, (IntPtr)capacity, IntPtr.Zero, GL_STREAM_DRAW); }
             _glCapacity = capacity;
             _uploaded = 0;
             _lastAttribBuffer = 0;
@@ -543,14 +543,14 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         else if (_uploaded == 0)
         {
             // 新一帧首次上传：orphan 上一帧仍在 GPU 管线中的缓冲存储，避免驱动隐式同步停顿
-            _gl.BufferData(GL_ARRAY_BUFFER, (IntPtr)_glCapacity, IntPtr.Zero, GL_STREAM_DRAW);
+            unsafe { _gl.BufferData(GL_ARRAY_BUFFER, (IntPtr)_glCapacity, IntPtr.Zero, GL_STREAM_DRAW); }
             _lastAttribBuffer = 0;
             _lastAttribOffset = -1;
             _lastPerspectiveAttribBuffer = 0;
             _lastPerspectiveAttribOffset = -1;
         }
         fixed (byte* p = _staging)
-            _gl.BufferSubData(GL_ARRAY_BUFFER, (IntPtr)_uploaded, (IntPtr)(_staged - _uploaded), (IntPtr)(p + _uploaded));
+            unsafe { _gl.BufferSubData(GL_ARRAY_BUFFER, (IntPtr)_uploaded, (IntPtr)(_staged - _uploaded), (IntPtr)(p + _uploaded)); }
         _uploaded = _staged;
     }
 
@@ -571,8 +571,11 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
             {
                 _gl.BindBuffer(GL_ARRAY_BUFFER, _glBuffer);
                 int stride = GlesShaders.PerspectiveInstanceStride;
-                for (uint location = 0; location < GlesShaders.PerspectiveInstanceAttributeCount; location++)
-                    _gl.VertexAttribPointer(location, 4, GL_FLOAT, 0, stride, (IntPtr)(pOffset + (int)location * 16));
+                unsafe
+                {
+                    for (uint location = 0; location < GlesShaders.PerspectiveInstanceAttributeCount; location++)
+                        _gl.VertexAttribPointer(location, 4, GL_FLOAT, 0, stride, (IntPtr)(pOffset + (int)location * 16));
+                }
                 _lastPerspectiveAttribBuffer = _glBuffer;
                 _lastPerspectiveAttribOffset = pOffset;
             }
@@ -589,10 +592,13 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
         {
             _gl.BindBuffer(GL_ARRAY_BUFFER, _glBuffer);
             int stride = GlesShaders.InstanceStride;
-            for (uint location = 0; location < 10; location++)
-                _gl.VertexAttribPointer(location, 4, GL_FLOAT, 0, stride, (IntPtr)(offset + (int)location * 16));
-            // 第 11 个属性是 uint4 Kinds，必须用整型属性指针
-            _gl.VertexAttribIPointer(10u, 4, GL_UNSIGNED_INT, stride, (IntPtr)(offset + 160));
+            unsafe
+            {
+                for (uint location = 0; location < 10; location++)
+                    _gl.VertexAttribPointer(location, 4, GL_FLOAT, 0, stride, (IntPtr)(offset + (int)location * 16));
+                // 第 11 个属性是 uint4 Kinds，必须用整型属性指针
+                _gl.VertexAttribIPointer(10u, 4, GL_UNSIGNED_INT, stride, (IntPtr)(offset + 160));
+            }
             _lastAttribBuffer = _glBuffer;
             _lastAttribOffset = offset;
         }
@@ -657,7 +663,7 @@ internal sealed unsafe class GlesCommandList : GpuCommandList
     {
         _gl.BindBuffer(GL_UNIFORM_BUFFER, _uniformBuffer);
         fixed (byte* p = data)
-            _gl.BufferSubData(GL_UNIFORM_BUFFER, IntPtr.Zero, (IntPtr)data.Length, (IntPtr)p);
+            unsafe { _gl.BufferSubData(GL_UNIFORM_BUFFER, IntPtr.Zero, (IntPtr)data.Length, (IntPtr)p); }
     }
 
     internal void UsePipeline(GpuBlendState blend) => UsePipeline(GpuPipelineKind.Quad, blend);

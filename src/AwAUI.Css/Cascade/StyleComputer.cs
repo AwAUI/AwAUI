@@ -378,19 +378,31 @@ internal sealed class StyleComputer
 
     // ================= 第九批：不依赖上下文的值与依赖字体/视口的值 =================
 
-    /// <summary>解析时即已算好的值（含 <c>light-dark()</c> 的颜色在此按 color-scheme 选定）。</summary>
+    /// <summary>解析时即已算好的值（含 <c>light-dark()</c> 的颜色在此按 color-scheme 选定；泛型特化零装箱）。</summary>
     public T Pre<T>(CssValue v)
     {
         var p = (PrecomputedValue<T>)v;
-        if (!p.DependsOnColorScheme) return p.Value;
-        object resolved = p.Value switch
+        var val = p.Value;
+        if (!p.DependsOnColorScheme) return val;
+        if (typeof(T) == typeof(CssAutoColor))
         {
-            CssAutoColor a => new CssAutoColor(ResolveColorScheme(a.Color)),
-            CssSvgPaint s => new CssSvgPaint(s.Kind, ResolveColorScheme(s.Color), s.Url),
-            CssScrollbarColor s => new CssScrollbarColor(ResolveColorScheme(s.Thumb), ResolveColorScheme(s.Track)),
-            _ => p.Value!,
-        };
-        return (T)resolved;
+            var a = System.Runtime.CompilerServices.Unsafe.As<T, CssAutoColor>(ref val);
+            var r = new CssAutoColor(ResolveColorScheme(a.Color));
+            return System.Runtime.CompilerServices.Unsafe.As<CssAutoColor, T>(ref r);
+        }
+        if (typeof(T) == typeof(CssSvgPaint))
+        {
+            var s = System.Runtime.CompilerServices.Unsafe.As<T, CssSvgPaint>(ref val);
+            var r = new CssSvgPaint(s.Kind, ResolveColorScheme(s.Color), s.Url);
+            return System.Runtime.CompilerServices.Unsafe.As<CssSvgPaint, T>(ref r);
+        }
+        if (typeof(T) == typeof(CssScrollbarColor))
+        {
+            var s = System.Runtime.CompilerServices.Unsafe.As<T, CssScrollbarColor>(ref val);
+            var r = new CssScrollbarColor(ResolveColorScheme(s.Thumb), ResolveColorScheme(s.Track));
+            return System.Runtime.CompilerServices.Unsafe.As<CssScrollbarColor, T>(ref r);
+        }
+        return val;
     }
 
     /// <summary>依赖上下文（em、视口、容器单位）的值：保守地标记依赖视口。</summary>
@@ -468,7 +480,14 @@ internal sealed class StyleComputer
         TextParsers.LengthKeywordValue l => l.Node?.UsesViewport ?? false,
         TextParsers.PairValue p => p.A.UsesViewport || p.B.UsesViewport,
         BorderImageParsers.SidesValue b => b.UsesViewport,
-        _ => true,
+        NumericValue n => n.Node.UsesViewport,
+        KeywordValue or PrecomputedValue or CssWideKeywordValue or ColorValue or IntegerOrAutoValue
+            or FontFamilyValue or FontWeightValue or GridLineSpecifiedValue or GridAreasSpecifiedValue => false,
+        SizeSpecifiedValue or RadiusValue or FontSizeValue or LineHeightValue or ImageListValue or ShadowListValue
+            or PositionSpecifiedValue or AspectRatioSpecifiedValue or FilterParsers.FilterListValue
+            or TransformParsers.TransformListValue or BackgroundPositionListValue or BackgroundSizeListValue
+            or GridTrackListValue or ClipPathParsers.ClipPathValue or ContentParsers.ContentValue
+            or UnparsedValue or PendingSubstitutionValue or CustomPropertyValue => true,
     };
 
     public CssGridTemplateAreas ComputeGridAreas(CssValue v) => ((GridAreasSpecifiedValue)v).Value;

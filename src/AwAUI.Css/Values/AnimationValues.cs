@@ -228,7 +228,10 @@ internal static class AnimationParsers
     public static CssValue? TimeList(ref ValueReader r, ValueFlags flags)
     {
         bool nonNegative = (flags & ValueFlags.NonNegative) != 0, allowAuto = (flags & ValueFlags.AllowAuto) != 0;
-        var list = new List<float>();
+        if (!TryTime(ref r, nonNegative, allowAuto, out var first)) return null;
+        if (r.AtEnd) return new PrecomputedValue<CssList<float>>(CssList<float>.Single(first));
+        if (!r.TryComma()) return null;
+        var list = new List<float>(4) { first };
         while (true)
         {
             if (!TryTime(ref r, nonNegative, allowAuto, out var ms)) return null;
@@ -252,7 +255,11 @@ internal static class AnimationParsers
 
     public static CssValue? EasingList(ref ValueReader r)
     {
-        var list = new List<CssEasingFunction>();
+        var first = Easing(r.Next());
+        if (first is null) return null;
+        if (r.AtEnd) return new PrecomputedValue<CssList<CssEasingFunction>>(CssList<CssEasingFunction>.Single(first));
+        if (!r.TryComma()) return null;
+        var list = new List<CssEasingFunction>(4) { first };
         while (true)
         {
             var e = Easing(r.Next());
@@ -396,7 +403,11 @@ internal static class AnimationParsers
     public static CssValue? TransitionProperty(ref ValueReader r)
     {
         if (r.TryIdent("none")) return r.AtEnd ? new PrecomputedValue<CssList<string>>(CssList<string>.Empty) : null;
-        var list = new List<string>();
+        var first = TransitionPropertyName(r.Next());
+        if (first is null) return null;
+        if (r.AtEnd) return new PrecomputedValue<CssList<string>>(CssList<string>.Single(first));
+        if (!r.TryComma()) return null;
+        var list = new List<string>(4) { first };
         while (true)
         {
             var name = TransitionPropertyName(r.Next());
@@ -421,7 +432,11 @@ internal static class AnimationParsers
     /// <summary><c>animation-name: [ none | &lt;keyframes-name&gt; ]#</c>（<c>none</c> 记为空串）。</summary>
     public static CssValue? AnimationName(ref ValueReader r)
     {
-        var list = new List<string>();
+        var first = KeyframesName(r.Next());
+        if (first is null) return null;
+        if (r.AtEnd) return new PrecomputedValue<CssList<string>>(CssList<string>.Single(first));
+        if (!r.TryComma()) return null;
+        var list = new List<string>(4) { first };
         while (true)
         {
             var name = KeyframesName(r.Next());
@@ -452,7 +467,10 @@ internal static class AnimationParsers
     /// <summary><c>animation-iteration-count: [ infinite | &lt;number [0,∞]&gt; ]#</c>（infinite 为 +∞）。</summary>
     public static CssValue? IterationCountList(ref ValueReader r)
     {
-        var list = new List<float>();
+        if (!TryIterationCount(ref r, out var first)) return null;
+        if (r.AtEnd) return new PrecomputedValue<CssList<float>>(CssList<float>.Single(first));
+        if (!r.TryComma()) return null;
+        var list = new List<float>(4) { first };
         while (true)
         {
             if (!TryIterationCount(ref r, out var n)) return null;
@@ -477,7 +495,11 @@ internal static class AnimationParsers
     /// <summary>逗号分隔的关键字列表（<c>animation-direction</c> 等）。</summary>
     public static CssValue? KeywordList<T>(ref ValueReader r, KeywordTable table, Func<int, T> convert)
     {
-        var list = new List<T>();
+        if (r.Next() is not CssToken { Type: CssTokenType.Ident } t0 || !table.TryGet(t0.Value, out int k0)) return null;
+        var first = convert(k0);
+        if (r.AtEnd) return new PrecomputedValue<CssList<T>>(CssList<T>.Single(first));
+        if (!r.TryComma()) return null;
+        var list = new List<T>(4) { first };
         while (true)
         {
             if (r.Next() is not CssToken { Type: CssTokenType.Ident } t || !table.TryGet(t.Value, out int k)) return null;

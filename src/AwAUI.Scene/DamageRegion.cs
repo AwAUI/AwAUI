@@ -11,13 +11,36 @@ namespace AwAUI.Scene;
 /// 才把相交的矩形合并成一个，因此「上一帧的旧位置」与「这一帧的新位置」可以分别保留，供后端按矩形重画。
 /// </para>
 /// </summary>
+[System.Runtime.CompilerServices.CollectionBuilder(typeof(DamageRegionBuilder), nameof(DamageRegionBuilder.Create))]
 public sealed class DamageRegion
 {
     static readonly ReadOnlyCollection<PixelRect> s_empty = new(Array.Empty<PixelRect>());
 
+    public static DamageRegion Empty { get; } = new();
+
     readonly ReadOnlyCollection<PixelRect> _rects;
 
     public DamageRegion() => _rects = s_empty;
+
+    DamageRegion(PixelRect[] nonEmptyOwned) =>
+        _rects = nonEmptyOwned.Length == 0 ? s_empty : new ReadOnlyCollection<PixelRect>(nonEmptyOwned);
+
+    public DamageRegion(ReadOnlySpan<PixelRect> rects)
+    {
+        int count = 0;
+        for (int i = 0; i < rects.Length; i++)
+            if (!rects[i].IsEmpty) count++;
+        if (count == 0)
+        {
+            _rects = s_empty;
+            return;
+        }
+        var arr = new PixelRect[count];
+        int k = 0;
+        for (int i = 0; i < rects.Length; i++)
+            if (!rects[i].IsEmpty) arr[k++] = rects[i];
+        _rects = new ReadOnlyCollection<PixelRect>(arr);
+    }
 
     public DamageRegion(IEnumerable<PixelRect>? rects)
     {
@@ -72,7 +95,7 @@ public sealed class DamageRegion
     }
 
     public static DamageRegion FromRect(PixelRect rect) =>
-        rect.IsEmpty ? new DamageRegion() : new DamageRegion(new[] { rect });
+        rect.IsEmpty ? Empty : new DamageRegion(new[] { rect });
 
     public static DamageRegion FromRects(IEnumerable<PixelRect>? rects) => new(rects);
 
@@ -110,10 +133,9 @@ public sealed class DamageRegion
         if (_rects.Count < 2) return this;
 
         var list = new List<PixelRect>(_rects);
-        bool mergedAny = true;
-        while (mergedAny)
+        mergePass:
+        while (true)
         {
-            mergedAny = false;
             for (int i = 0; i < list.Count; i++)
             {
                 for (int j = i + 1; j < list.Count; j++)
@@ -121,17 +143,22 @@ public sealed class DamageRegion
                     if (!list[i].Intersects(list[j])) continue;
                     list[i] = list[i].Union(list[j]);
                     list.RemoveAt(j);
-                    mergedAny = true;
-                    j--;
+                    continue mergePass;
                 }
             }
+            break;
         }
 
-        return list.Count == _rects.Count ? this : new DamageRegion(list);
+        return list.Count == _rects.Count ? this : new DamageRegion(list.ToArray());
     }
 
     public override string ToString() =>
         IsEmpty ? "damage[none]" : FormattableString.Invariant($"damage[{_rects.Count} rects, bounds={Bounds}]");
+}
+
+public static class DamageRegionBuilder
+{
+    public static DamageRegion Create(ReadOnlySpan<PixelRect> rects) => rects.Length == 0 ? DamageRegion.Empty : new DamageRegion(rects);
 }
 
 internal static class PixelRectExtensions

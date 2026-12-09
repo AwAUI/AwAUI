@@ -599,15 +599,15 @@ public sealed class DrawingContext : IDisposable
         return idx;
     }
 
-    PaintData Encode(Paint paint) =>
-        paint.Brush is SolidColorBrush s
-            ? new PaintData(s.Color, -1, paint.BlendMode)
+    PaintData Encode(in Paint paint) =>
+        paint.TryGetSolidColor(out var color)
+            ? new PaintData(color, -1, paint.BlendMode)
             : new PaintData(default, AddResource(paint.Brush), paint.BlendMode);
 
-    static DrawFlags Flags(Paint paint) => paint.AntiAlias ? DrawFlags.AntiAlias : DrawFlags.None;
+    static DrawFlags Flags(in Paint paint) => paint.AntiAlias ? DrawFlags.AntiAlias : DrawFlags.None;
 
-    static bool IsInvisible(Paint paint) =>
-        paint.Brush is SolidColorBrush s && s.Color.IsTransparent && paint.BlendMode == BlendMode.SrcOver;
+    static bool IsInvisible(in Paint paint) =>
+        !paint.HasValue || (paint.TryGetSolidColor(out var color) && color.IsTransparent && paint.BlendMode == BlendMode.SrcOver);
 
     static bool IsDrawable(Stroke stroke) => stroke is not null && stroke.Width > 0 && IsFinite(stroke.Width);
 

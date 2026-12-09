@@ -605,29 +605,30 @@ public static class BidiAlgorithm
         }
 
         byte opposite = embedding == L ? R : L;
+        nextPair:
         for (int i = 0; i < pairCount; i++)
         {
             int open = stack[pairBase + i * 2], close = stack[pairBase + i * 2 + 1];
-            bool foundEmbedding = false, foundOpposite = false;
+            bool foundOpposite = false;
             for (int k = open + 1; k < close; k++)
             {
                 byte d = StrongDirection(types[seq[k]]);
-                if (d == embedding) { foundEmbedding = true; break; }
+                if (d == embedding)
+                {
+                    SetBracket(w, len, open, embedding);
+                    SetBracket(w, len, close, embedding);
+                    continue nextPair;
+                }
                 if (d == opposite) foundOpposite = true;
             }
-            byte resolved;
-            if (foundEmbedding) resolved = embedding;
-            else if (foundOpposite)
+            if (!foundOpposite) continue nextPair;
+            byte context = sos;
+            for (int k = open - 1; k >= 0; k--)
             {
-                byte context = sos;
-                for (int k = open - 1; k >= 0; k--)
-                {
-                    byte d = StrongDirection(types[seq[k]]);
-                    if (d != ON) { context = d; break; }
-                }
-                resolved = context == opposite ? opposite : embedding;
+                byte d = StrongDirection(types[seq[k]]);
+                if (d != ON) { context = d; break; }
             }
-            else continue;
+            byte resolved = context == opposite ? opposite : embedding;
             SetBracket(w, len, open, resolved);
             SetBracket(w, len, close, resolved);
         }

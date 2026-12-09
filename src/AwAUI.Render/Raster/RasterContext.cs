@@ -21,8 +21,11 @@ internal sealed partial class RasterContext
     // （VectorPath.FromRoundRect 每次都会复制 Verb/Point 数组）。视图只在下一次命令前有效。
     readonly PathBuilder _pathScratch = new();
     readonly FillSink _fillSink = new();
-    // 纯色填充复用的着色器（每条命令只改写颜色，避免逐命令分配；见 SolidShader.Set）
+    // 单命令复用的着色器槽位（每条绘制命令同步执行完毕后不再被读取，避免逐命令分配 GradientShader / ImageShader / BitmapRowShader）
     readonly SolidShader _solidShader = new SolidShader(default);
+    readonly GradientShader _gradientShader = new();
+    readonly ImageShader _imageShader = new();
+    readonly BitmapRowShader _bitmapRowShader = new();
     readonly Stack<State> _stack = new();
     readonly Stack<LayerFrame> _layers = new();
     // 已弹出的图层帧（复用对象，避免每次 PushLayer 分配；Reset 后字段全部清空）
@@ -186,6 +189,9 @@ internal sealed partial class RasterContext
     {
         _surface = null!;
         _rootSurface.Clear();
+        _gradientShader.Clear();
+        _imageShader.Clear();
+        _bitmapRowShader.Clear();
         for (int i = 0; i < _clipPoolUsed; i++) _clipPool[i].ClearReferences();
         _clipPoolUsed = 0;
         if (_clipPool.Count > 256) _clipPool.RemoveRange(256, _clipPool.Count - 256);
@@ -1220,7 +1226,7 @@ internal sealed partial class RasterContext
             && paint.BlendMode is BlendMode.Src or BlendMode.SrcOver
             && IsExactPixelAligned(dev))
         {
-            precreated = Shader.Create(gradientBrush, paint.Color, _state.Ctm, _luts);
+            precreated = Shader.Prepare(gradientBrush, paint.Color, _state.Ctm, _solidShader, _gradientShader, _luts);
             if (precreated is GradientShader gradient && FillOpaqueGradient(area, gradient)) return;
         }
         var sink = PrepareSink(paint, brush, precreated);
@@ -1401,11 +1407,11 @@ internal sealed partial class RasterContext
         }
         else
         {
-            shader = Shader.Create(brush as Brush, paint.Color, _state.Ctm, _luts);
+            shader = Shader.Prepare(brush as Brush, paint.Color, _state.Ctm, _solidShader, _gradientShader, _luts);
         }
         if (shader is SolidShader { Color.W: <= 0 } && mode == BlendMode.SrcOver) return null;
         _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, shader, mode,
-            _gradientRows, GradientRowCacheEnabled);
+            _gradientRows, GradientRowCacheEnabled, GradientFastPathEnabled);
         return _fillSink;
     }
 
@@ -1780,12 +1786,14 @@ internal sealed partial class RasterContext
             ReleaseFrame(frame);
             return;
         }
+        _bitmapRowShader.Reset(layer.Bitmap, layer.OffsetX, layer.OffsetY);
         _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY,
-            RentClip(inner.Clip.Bounds), new BitmapRowShader(layer.Bitmap, layer.OffsetX, layer.OffsetY), mode);
+            RentClip(inner.Clip.Bounds), _bitmapRowShader, mode);
         // 行缓冲复用（FillSink 会立即把覆盖率复制走）
         var cov = RowScratch(ref _rowA, compositeRect.Width);
         for (int i = 0; i < cov.Length; i++) cov[i] = frame.Opacity;
         for (int y = compositeRect.Y; y < compositeRect.Bottom; y++) _fillSink.Row(y, compositeRect.X, cov);
+        _bitmapRowShader.Clear();
         ReturnLayerBitmap(layer.Bitmap);
         ReleaseFrame(frame);
     }
@@ -1949,7 +1957,8 @@ internal sealed partial class RasterContext
             var clip = _state.Clip;
             var area = rr.Intersect(clip.Bounds);
             if (area.IsEmpty) return;
-            _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, new BitmapRowShader(result, rr.X, rr.Y), mode);
+            _bitmapRowShader.Reset(result, rr.X, rr.Y);
+            _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, _bitmapRowShader, mode);
             // 行缓冲复用（FillSink 会立即把覆盖率复制走）
             var cov = RowScratch(ref _rowA, area.Width);
             for (int i = 0; i < cov.Length; i++) cov[i] = frame.Opacity;
@@ -1957,6 +1966,7 @@ internal sealed partial class RasterContext
         }
         finally
         {
+            _bitmapRowShader.Clear();
             result.Dispose();
         }
     }
@@ -2093,15 +2103,17 @@ internal sealed partial class RasterContext
         float[] _cov = Array.Empty<float>();
         GradientRowCache? _rows;
         bool _rowsEnabled;
+        bool _fastPathEnabled;
 
         public void Reset(Surface surface, Bitmap target, int ox, int oy, ClipState clip, Shader shader, BlendMode mode,
-            GradientRowCache? rows = null, bool rowsEnabled = true)
+            GradientRowCache? rows = null, bool rowsEnabled = true, bool fastPathEnabled = true)
         {
             _target = target; _surface = surface; _ox = ox; _oy = oy; _clip = clip; _shader = shader; _mode = mode;
             _isSolid = shader is SolidShader;
             _solid = shader is SolidShader solid ? solid.Color : default;
             _rows = rows;
             _rowsEnabled = rowsEnabled;
+            _fastPathEnabled = fastPathEnabled;
         }
 
         public override void Row(int y, int x, Span<float> coverage)
@@ -2153,6 +2165,44 @@ internal sealed partial class RasterContext
                 }
                 _surface.MarkContent(start - _ox, y - _oy, n, 1);
                 return;
+            }
+            if (coverage >= 1f && _fastPathEnabled && _shader is GradientShader grad && grad.CanShadeLinearOpaque
+                && _mode is BlendMode.Src or BlendMode.SrcOver && !_clip.HasMaskAt(y))
+            {
+                var b = _clip.Bounds;
+                if (y < b.Y || y >= b.Bottom) return;
+                int start = Math.Max(x, b.X), end = Math.Min(x + length, b.Right);
+                if (end <= start) return;
+                int n = end - start;
+                var dst = _target.GetRow(y - _oy).Slice((start - _ox) * 4, n * 4);
+                bool bgra = _target.Format == PixelFormat.Bgra8888;
+                if (_rows is not null && _rowsEnabled && n >= GradientRowCache.MinSpan)
+                {
+                    var key = grad.CreateRowKey(y, start, n, bgra);
+                    if (_rows.TryGet(key, out var packed))
+                    {
+                        Pixels += n;
+                        RasterPixels += n;
+                        packed.AsSpan(0, n * 4).CopyTo(dst);
+                        _surface.MarkContent(start - _ox, y - _oy, n, 1);
+                        return;
+                    }
+                    if (grad.TryShadeAndPackLinearOpaque(start, y, dst, bgra))
+                    {
+                        Pixels += n;
+                        RasterPixels += n;
+                        _rows.Store(key, dst);
+                        _surface.MarkContent(start - _ox, y - _oy, n, 1);
+                        return;
+                    }
+                }
+                else if (grad.TryShadeAndPackLinearOpaque(start, y, dst, bgra))
+                {
+                    Pixels += n;
+                    RasterPixels += n;
+                    _surface.MarkContent(start - _ox, y - _oy, n, 1);
+                    return;
+                }
             }
             base.Run(y, x, length, coverage);
         }

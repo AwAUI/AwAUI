@@ -18,7 +18,7 @@ namespace AwAUI.Rhi.Vulkan;
 /// <item>复用单帧内 <see cref="VulkanRenderPass"/> 实例与描述符集缓存，热路径零托管堆分配。</item>
 /// </list>
 /// </summary>
-internal sealed unsafe class VulkanCommandList : GpuCommandList
+internal sealed class VulkanCommandList : GpuCommandList
 {
     readonly VulkanDevice _device;
     readonly VulkanDevice.FrameSlot _slot;
@@ -53,12 +53,15 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
             sType = VkConstants.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
             flags = VkConstants.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
         };
-        VulkanFormats.Check(_device.DeviceApi.BeginCommandBuffer(_cmd, &beginInfo), "vkBeginCommandBuffer", _device);
-
-        if (_slot.QueryPool != 0)
+        unsafe
         {
-            _device.DeviceApi.CmdResetQueryPool(_cmd, _slot.QueryPool, 0, 2);
-            _device.DeviceApi.CmdWriteTimestamp(_cmd, VkConstants.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, _slot.QueryPool, 0);
+            VulkanFormats.Check(_device.DeviceApi.BeginCommandBuffer(_cmd, &beginInfo), "vkBeginCommandBuffer", _device);
+
+            if (_slot.QueryPool != 0)
+            {
+                _device.DeviceApi.CmdResetQueryPool(_cmd, _slot.QueryPool, 0, 2);
+                _device.DeviceApi.CmdWriteTimestamp(_cmd, VkConstants.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, _slot.QueryPool, 0);
+            }
         }
     }
 
@@ -95,7 +98,7 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
 
         // 将行数据紧密打包并直接写入持久映射上传环（零临时堆分配）
         var range = _slot.AllocateUploadRaw(totalBytes, copyAlign, out var uploadBuf, out int offset);
-        var dstSpan = new Span<byte>(uploadBuf.MappedPtr + offset, totalBytes);
+        var dstSpan = unsafe(new Span<byte>(uploadBuf.MappedPtr + offset, totalBytes));
         if (rowBytes == tightRowBytes)
         {
             data.Slice(0, totalBytes).CopyTo(dstSpan);
@@ -143,7 +146,7 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
             imageOffset = new VkOffset3D { x = region.X, y = region.Y, z = 0 },
             imageExtent = new VkExtent3D { width = (uint)region.Width, height = (uint)region.Height, depth = 1 },
         };
-        _device.DeviceApi.CmdCopyBufferToImage(_cmd, uploadBuf.Buffer, tex.Image, VkConstants.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        unsafe { _device.DeviceApi.CmdCopyBufferToImage(_cmd, uploadBuf.Buffer, tex.Image, VkConstants.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy); }
         _device.MarkTextureDirtyForShaderRead(tex);
     }
 
@@ -178,11 +181,14 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
             dstOffset = new VkOffset3D { x = destinationX, y = destinationY, z = 0 },
             extent = new VkExtent3D { width = (uint)sourceRect.Width, height = (uint)sourceRect.Height, depth = 1 },
         };
-        _device.DeviceApi.CmdCopyImage(
-            _cmd,
-            src.Image, VkConstants.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            dst.Image, VkConstants.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            1, &region);
+        unsafe
+        {
+            _device.DeviceApi.CmdCopyImage(
+                _cmd,
+                src.Image, VkConstants.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                dst.Image, VkConstants.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                1, &region);
+        }
 
         _device.MarkTextureDirtyForShaderRead(src);
         _device.MarkTextureDirtyForShaderRead(dst);
@@ -203,7 +209,7 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
             imageOffset = new VkOffset3D { x = sourceRect.X, y = sourceRect.Y, z = 0 },
             imageExtent = new VkExtent3D { width = (uint)sourceRect.Width, height = (uint)sourceRect.Height, depth = 1 },
         };
-        _device.DeviceApi.CmdCopyImageToBuffer(_cmd, tex.Image, VkConstants.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, stagingBuf.Buffer, 1, &toBuf);
+        unsafe { _device.DeviceApi.CmdCopyImageToBuffer(_cmd, tex.Image, VkConstants.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, stagingBuf.Buffer, 1, &toBuf); }
 
         TransitionImage(tex, VkConstants.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, preserveContents: true, forceBarrierIfSameLayout: true);
         var toImg = new VkBufferImageCopy
@@ -213,7 +219,7 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
             imageOffset = new VkOffset3D { x = destinationX, y = destinationY, z = 0 },
             imageExtent = new VkExtent3D { width = (uint)sourceRect.Width, height = (uint)sourceRect.Height, depth = 1 },
         };
-        _device.DeviceApi.CmdCopyBufferToImage(_cmd, stagingBuf.Buffer, tex.Image, VkConstants.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &toImg);
+        unsafe { _device.DeviceApi.CmdCopyBufferToImage(_cmd, stagingBuf.Buffer, tex.Image, VkConstants.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &toImg); }
         _device.MarkTextureDirtyForShaderRead(tex);
     }
 
@@ -235,21 +241,12 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
         ulong framebuffer = target.GetOrCreateFramebuffer();
         var clearValue = VulkanFormats.ToPremultipliedClearColor(desc.ClearColor);
 
-        var rpBegin = new VkRenderPassBeginInfo
+        var defaultScissor = new PixelRect(0, 0, target.Size.Width, target.Size.Height);
+        var scissor = new VkRect2D
         {
-            sType = VkConstants.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-            renderPass = renderPass,
-            framebuffer = framebuffer,
-            renderArea = new VkRect2D
-            {
-                offset = new VkOffset2D { x = 0, y = 0 },
-                extent = new VkExtent2D { width = (uint)target.Size.Width, height = (uint)target.Size.Height },
-            },
-            clearValueCount = desc.Load == GpuLoadAction.Clear ? 1u : 0u,
-            pClearValues = desc.Load == GpuLoadAction.Clear ? &clearValue : null,
+            offset = new VkOffset2D { x = 0, y = 0 },
+            extent = new VkExtent2D { width = (uint)target.Size.Width, height = (uint)target.Size.Height },
         };
-        _device.DeviceApi.CmdBeginRenderPass(_cmd, &rpBegin, VkConstants.VK_SUBPASS_CONTENTS_INLINE);
-
         var viewport = new VkViewport
         {
             x = 0f,
@@ -259,15 +256,25 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
             minDepth = 0f,
             maxDepth = 1f,
         };
-        _device.DeviceApi.CmdSetViewport(_cmd, 0, 1, &viewport);
-
-        var defaultScissor = new PixelRect(0, 0, target.Size.Width, target.Size.Height);
-        var scissor = new VkRect2D
+        unsafe
         {
-            offset = new VkOffset2D { x = 0, y = 0 },
-            extent = new VkExtent2D { width = (uint)target.Size.Width, height = (uint)target.Size.Height },
-        };
-        _device.DeviceApi.CmdSetScissor(_cmd, 0, 1, &scissor);
+            var rpBegin = new VkRenderPassBeginInfo
+            {
+                sType = VkConstants.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                renderPass = renderPass,
+                framebuffer = framebuffer,
+                renderArea = new VkRect2D
+                {
+                    offset = new VkOffset2D { x = 0, y = 0 },
+                    extent = new VkExtent2D { width = (uint)target.Size.Width, height = (uint)target.Size.Height },
+                },
+                clearValueCount = desc.Load == GpuLoadAction.Clear ? 1u : 0u,
+                pClearValues = desc.Load == GpuLoadAction.Clear ? &clearValue : null,
+            };
+            _device.DeviceApi.CmdBeginRenderPass(_cmd, &rpBegin, VkConstants.VK_SUBPASS_CONTENTS_INLINE);
+            _device.DeviceApi.CmdSetViewport(_cmd, 0, 1, &viewport);
+            _device.DeviceApi.CmdSetScissor(_cmd, 0, 1, &scissor);
+        }
 
         _reusablePass.Reset(target, defaultScissor);
         _activePass = _reusablePass;
@@ -278,7 +285,7 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
     {
         if (!ReferenceEquals(_activePass, pass))
             throw new InvalidOperationException("RenderPass is not active.");
-        _device.DeviceApi.CmdEndRenderPass(_cmd);
+        unsafe { _device.DeviceApi.CmdEndRenderPass(_cmd); }
         _device.MarkTextureDirtyForShaderRead((VulkanTexture)pass.Target);
         _activePass = null;
     }
@@ -310,7 +317,7 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
             imageOffset = new VkOffset3D { x = rect.X, y = rect.Y, z = 0 },
             imageExtent = new VkExtent3D { width = (uint)rect.Width, height = (uint)rect.Height, depth = 1 },
         };
-        _device.DeviceApi.CmdCopyImageToBuffer(_cmd, tex.Image, VkConstants.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.Buffer, 1, &copy);
+        unsafe { _device.DeviceApi.CmdCopyImageToBuffer(_cmd, tex.Image, VkConstants.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.Buffer, 1, &copy); }
         _device.MarkTextureDirtyForShaderRead(tex);
         (_readbacks ??= new List<VulkanReadback>(2)).Add(readback);
         return readback;
@@ -352,23 +359,15 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
     public override GpuSubmission Submit()
     {
         EnsureNoActivePass();
-        if (_slot.QueryPool != 0)
-            _device.DeviceApi.CmdWriteTimestamp(_cmd, VkConstants.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, _slot.QueryPool, 1);
-
-        VulkanFormats.Check(_device.DeviceApi.EndCommandBuffer(_cmd), "vkEndCommandBuffer", _device);
-
-        ulong fence = _slot.Fence;
-        VulkanFormats.Check(_device.DeviceApi.ResetFences(_device.Handle, 1, &fence), "vkResetFences", _device);
-
         int presentCount = _presents?.Count ?? 0;
         int extWaitCount = _externalWaitSemaphores?.Count ?? 0;
         int extSignalCount = _externalSignalSemaphores?.Count ?? 0;
         int totalWaitCount = presentCount + extWaitCount;
         int totalSignalCount = presentCount + extSignalCount;
 
-        ulong* waitSemaphores = stackalloc ulong[Math.Max(1, totalWaitCount)];
-        uint* waitStages = stackalloc uint[Math.Max(1, totalWaitCount)];
-        ulong* signalSemaphores = stackalloc ulong[Math.Max(1, totalSignalCount)];
+        Span<ulong> waitSemaphores = stackalloc ulong[Math.Max(1, totalWaitCount)];
+        Span<uint> waitStages = stackalloc uint[Math.Max(1, totalWaitCount)];
+        Span<ulong> signalSemaphores = stackalloc ulong[Math.Max(1, totalSignalCount)];
 
         for (int i = 0; i < presentCount; i++)
         {
@@ -386,19 +385,34 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
             signalSemaphores[presentCount + i] = _externalSignalSemaphores![i];
         }
 
+        ulong fence = _slot.Fence;
         IntPtr cb = _cmd;
-        var submitInfo = new VkSubmitInfo
+        unsafe
         {
-            sType = VkConstants.VK_STRUCTURE_TYPE_SUBMIT_INFO,
-            waitSemaphoreCount = (uint)totalWaitCount,
-            pWaitSemaphores = totalWaitCount > 0 ? waitSemaphores : null,
-            pWaitDstStageMask = totalWaitCount > 0 ? waitStages : null,
-            commandBufferCount = 1,
-            pCommandBuffers = &cb,
-            signalSemaphoreCount = (uint)totalSignalCount,
-            pSignalSemaphores = totalSignalCount > 0 ? signalSemaphores : null,
-        };
-        VulkanFormats.Check(_device.DeviceApi.QueueSubmit(_device.Queue, 1, &submitInfo, fence), "vkQueueSubmit", _device);
+            if (_slot.QueryPool != 0)
+                _device.DeviceApi.CmdWriteTimestamp(_cmd, VkConstants.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, _slot.QueryPool, 1);
+
+            VulkanFormats.Check(_device.DeviceApi.EndCommandBuffer(_cmd), "vkEndCommandBuffer", _device);
+            VulkanFormats.Check(_device.DeviceApi.ResetFences(_device.Handle, 1, &fence), "vkResetFences", _device);
+
+            fixed (ulong* pWait = waitSemaphores)
+            fixed (uint* pStages = waitStages)
+            fixed (ulong* pSignal = signalSemaphores)
+            {
+                var submitInfo = new VkSubmitInfo
+                {
+                    sType = VkConstants.VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                    waitSemaphoreCount = (uint)totalWaitCount,
+                    pWaitSemaphores = totalWaitCount > 0 ? pWait : null,
+                    pWaitDstStageMask = totalWaitCount > 0 ? pStages : null,
+                    commandBufferCount = 1,
+                    pCommandBuffers = &cb,
+                    signalSemaphoreCount = (uint)totalSignalCount,
+                    pSignalSemaphores = totalSignalCount > 0 ? pSignal : null,
+                };
+                VulkanFormats.Check(_device.DeviceApi.QueueSubmit(_device.Queue, 1, &submitInfo, fence), "vkQueueSubmit", _device);
+            }
+        }
 
         var submission = new VulkanSubmission(_device, _slot);
         _slot.MarkSubmitted(submission);
@@ -428,7 +442,7 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
         VulkanFormats.GetStageAndAccess(newLayout, out uint dstStage, out uint dstAccess);
 
         var barrier = VulkanDevice.MakeBarrier(tex.Image, oldLayout, newLayout, srcAccess, dstAccess);
-        _device.DeviceApi.CmdPipelineBarrier(_cmd, srcStage, dstStage, 0, 0, null, 0, null, 1, &barrier);
+        unsafe { _device.DeviceApi.CmdPipelineBarrier(_cmd, srcStage, dstStage, 0, 0, null, 0, null, 1, &barrier); }
         tex.CurrentLayout = newLayout;
     }
 
@@ -492,7 +506,7 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
         {
             if (_activePass is not null)
             {
-                _device.DeviceApi.CmdEndRenderPass(_cmd);
+                unsafe { _device.DeviceApi.CmdEndRenderPass(_cmd); }
                 _activePass = null;
             }
             // 未提交即丢弃：回滚本命令列表期间预判修改的纹理布局，保持 CPU 状态与 GPU 真实状态严格一致
@@ -516,7 +530,7 @@ internal sealed unsafe class VulkanCommandList : GpuCommandList
 /// Vulkan 渲染通道（单帧内复用实例，零托管堆分配）：
 /// 延迟绑定管线、去重 Scissor / Push Constants，并通过帧内描述符集缓存避免重复分配与更新。
 /// </summary>
-internal sealed unsafe class VulkanRenderPass : GpuRenderPass
+internal sealed class VulkanRenderPass : GpuRenderPass
 {
     readonly VulkanCommandList _commands;
     readonly VulkanDevice _device;
@@ -603,7 +617,7 @@ internal sealed unsafe class VulkanRenderPass : GpuRenderPass
             offset = new VkOffset2D { x = x0, y = y0 },
             extent = new VkExtent2D { width = (uint)clamped.Width, height = (uint)clamped.Height },
         };
-        _device.DeviceApi.CmdSetScissor(_cmd, 0, 1, &scissor);
+        unsafe { _device.DeviceApi.CmdSetScissor(_cmd, 0, 1, &scissor); }
     }
 
     public override void SetTexture(int slot, GpuTexture texture, GpuSamplerFilter filter = GpuSamplerFilter.Nearest)
@@ -656,7 +670,7 @@ internal sealed unsafe class VulkanRenderPass : GpuRenderPass
 
         UniformBlock32 next = default;
         if (data.Length > 0)
-            data.CopyTo(new Span<byte>(&next, (int)VulkanDevice.PushConstantSize));
+            data.CopyTo(MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref next, 1)));
 
         if (!_uniformsInitialized || !_uniforms.Equals(in next))
         {
@@ -675,20 +689,23 @@ internal sealed unsafe class VulkanRenderPass : GpuRenderPass
         ulong pipeline = _device.GetOrCreatePipeline(_pipelineKind, _blendState, _target.Format);
         if (pipeline != _boundPipeline)
         {
-            _device.DeviceApi.CmdBindPipeline(_cmd, VkConstants.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            unsafe { _device.DeviceApi.CmdBindPipeline(_cmd, VkConstants.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline); }
             _boundPipeline = pipeline;
         }
 
         if (_uniformsDirty)
         {
             var copy = _uniforms;
-            _device.DeviceApi.CmdPushConstants(
-                _cmd,
-                _device.PipelineLayout,
-                VkConstants.VK_SHADER_STAGE_VERTEX_BIT | VkConstants.VK_SHADER_STAGE_FRAGMENT_BIT,
-                0,
-                VulkanDevice.PushConstantSize,
-                &copy);
+            unsafe
+            {
+                _device.DeviceApi.CmdPushConstants(
+                    _cmd,
+                    _device.PipelineLayout,
+                    VkConstants.VK_SHADER_STAGE_VERTEX_BIT | VkConstants.VK_SHADER_STAGE_FRAGMENT_BIT,
+                    0,
+                    VulkanDevice.PushConstantSize,
+                    &copy);
+            }
             _uniformsDirty = false;
         }
 
@@ -698,7 +715,7 @@ internal sealed unsafe class VulkanRenderPass : GpuRenderPass
             _descriptorsDirty = false;
         }
 
-        _device.DeviceApi.CmdDraw(_cmd, (uint)vertexCount, (uint)instanceCount, 0, (uint)firstInstance);
+        unsafe { _device.DeviceApi.CmdDraw(_cmd, (uint)vertexCount, (uint)instanceCount, 0, (uint)firstInstance); }
     }
 
     void BindDescriptorSet()
@@ -719,56 +736,62 @@ internal sealed unsafe class VulkanRenderPass : GpuRenderPass
         {
             set = _commands.Slot.AllocateDescriptorSet();
 
-            var bufInfos = stackalloc VkDescriptorBufferInfo[2];
-            bufInfos[0] = b0;
-            bufInfos[1] = b1;
-
-            var imgInfos = stackalloc VkDescriptorImageInfo[4];
+            Span<VkDescriptorBufferInfo> bufInfos = [b0, b1];
             // 采样器已作为 Immutable Sampler 固化在 DescriptorSetLayout 中，sampler 字段按规范留 0
-            imgInfos[0] = new VkDescriptorImageInfo { imageView = v0, imageLayout = VkConstants.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgInfos[1] = new VkDescriptorImageInfo { imageView = v1, imageLayout = VkConstants.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgInfos[2] = new VkDescriptorImageInfo { imageView = v2, imageLayout = VkConstants.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgInfos[3] = new VkDescriptorImageInfo { imageView = v3, imageLayout = VkConstants.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-
-            var writes = stackalloc VkWriteDescriptorSet[6];
-            writes[0] = new VkWriteDescriptorSet
+            Span<VkDescriptorImageInfo> imgInfos =
+            [
+                new VkDescriptorImageInfo { imageView = v0, imageLayout = VkConstants.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+                new VkDescriptorImageInfo { imageView = v1, imageLayout = VkConstants.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+                new VkDescriptorImageInfo { imageView = v2, imageLayout = VkConstants.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+                new VkDescriptorImageInfo { imageView = v3, imageLayout = VkConstants.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+            ];
+            Span<VkWriteDescriptorSet> writes = stackalloc VkWriteDescriptorSet[6];
+            unsafe
             {
-                sType = VkConstants.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                dstSet = set,
-                dstBinding = 0,
-                descriptorCount = 1,
-                descriptorType = VkConstants.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                pBufferInfo = &bufInfos[0],
-            };
-            writes[1] = new VkWriteDescriptorSet
-            {
-                sType = VkConstants.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                dstSet = set,
-                dstBinding = 1,
-                descriptorCount = 1,
-                descriptorType = VkConstants.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                pBufferInfo = &bufInfos[1],
-            };
-            for (uint i = 0; i < 4; i++)
-            {
-                writes[2 + i] = new VkWriteDescriptorSet
+                fixed (VkDescriptorBufferInfo* pBuf = bufInfos)
+                fixed (VkDescriptorImageInfo* pImg = imgInfos)
+                fixed (VkWriteDescriptorSet* pWrites = writes)
                 {
-                    sType = VkConstants.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                    dstSet = set,
-                    dstBinding = 2 + i,
-                    descriptorCount = 1,
-                    descriptorType = VkConstants.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                    pImageInfo = &imgInfos[i],
-                };
-            }
+                    writes[0] = new VkWriteDescriptorSet
+                    {
+                        sType = VkConstants.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                        dstSet = set,
+                        dstBinding = 0,
+                        descriptorCount = 1,
+                        descriptorType = VkConstants.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                        pBufferInfo = pBuf,
+                    };
+                    writes[1] = new VkWriteDescriptorSet
+                    {
+                        sType = VkConstants.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                        dstSet = set,
+                        dstBinding = 1,
+                        descriptorCount = 1,
+                        descriptorType = VkConstants.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                        pBufferInfo = pBuf + 1,
+                    };
+                    for (int i = 0; i < 4; i++)
+                    {
+                        writes[2 + i] = new VkWriteDescriptorSet
+                        {
+                            sType = VkConstants.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                            dstSet = set,
+                            dstBinding = (uint)(2 + i),
+                            descriptorCount = 1,
+                            descriptorType = VkConstants.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                            pImageInfo = pImg + i,
+                        };
+                    }
 
-            _device.DeviceApi.UpdateDescriptorSets(_device.Handle, 6, writes, 0, null);
+                    _device.DeviceApi.UpdateDescriptorSets(_device.Handle, 6, pWrites, 0, null);
+                }
+            }
             _commands.Slot.CacheDescriptorSet(in key, set);
         }
 
         if (set != _boundDescriptorSet)
         {
-            _device.DeviceApi.CmdBindDescriptorSets(_cmd, VkConstants.VK_PIPELINE_BIND_POINT_GRAPHICS, _device.PipelineLayout, 0, 1, &set, 0, null);
+            unsafe { _device.DeviceApi.CmdBindDescriptorSets(_cmd, VkConstants.VK_PIPELINE_BIND_POINT_GRAPHICS, _device.PipelineLayout, 0, 1, &set, 0, null); }
             _boundDescriptorSet = set;
         }
     }
@@ -809,7 +832,7 @@ internal sealed unsafe class VulkanRenderPass : GpuRenderPass
 }
 
 /// <summary>一次 Vulkan 队列提交句柄：通过 Fence 查询/等待，并在支持时间戳的设备上读取 GPU 执行耗时。</summary>
-internal sealed unsafe class VulkanSubmission : GpuSubmission
+internal sealed class VulkanSubmission : GpuSubmission
 {
     readonly VulkanDevice _device;
     readonly VulkanDevice.FrameSlot _slot;
@@ -832,7 +855,7 @@ internal sealed unsafe class VulkanSubmission : GpuSubmission
         {
             if (_completed) return true;
             if (_device.IsDisposed || _device.IsLost) return true;
-            int status = _device.DeviceApi.GetFenceStatus(_device.Handle, _fence);
+            int status = unsafe(_device.DeviceApi.GetFenceStatus(_device.Handle, _fence));
             if (status == VkConstants.VK_SUCCESS)
             {
                 CaptureGpuTimeAfterFence();
@@ -861,7 +884,7 @@ internal sealed unsafe class VulkanSubmission : GpuSubmission
         if (_completed) return;
         if (_device.IsDisposed) { _completed = true; return; }
         ulong f = _fence;
-        VulkanFormats.Check(_device.DeviceApi.WaitForFences(_device.Handle, 1, &f, VkConstants.VK_TRUE, ulong.MaxValue), "vkWaitForFences", _device);
+        VulkanFormats.Check(unsafe(_device.DeviceApi.WaitForFences(_device.Handle, 1, &f, VkConstants.VK_TRUE, ulong.MaxValue)), "vkWaitForFences", _device);
         CaptureGpuTimeAfterFence();
         _completed = true;
         if (ReferenceEquals(_slot.ActiveSubmission, this))
@@ -871,16 +894,20 @@ internal sealed unsafe class VulkanSubmission : GpuSubmission
     internal void CaptureGpuTimeAfterFence()
     {
         if (_completed || _queryPool == 0 || _device.TimestampPeriod <= 0f || _device.IsDisposed || _device.IsLost) return;
-        ulong* timestamps = stackalloc ulong[2];
-        int res = _device.DeviceApi.GetQueryPoolResults(
-            _device.Handle,
-            _queryPool,
-            0,
-            2,
-            (UIntPtr)(2 * sizeof(ulong)),
-            timestamps,
-            (ulong)sizeof(ulong),
-            VkConstants.VK_QUERY_RESULT_64_BIT);
+        Span<ulong> timestamps = stackalloc ulong[2];
+        int res;
+        fixed (ulong* pTimestamps = timestamps)
+        {
+            res = unsafe(_device.DeviceApi.GetQueryPoolResults(
+                _device.Handle,
+                _queryPool,
+                0,
+                2,
+                (UIntPtr)(2 * sizeof(ulong)),
+                pTimestamps,
+                (ulong)sizeof(ulong),
+                VkConstants.VK_QUERY_RESULT_64_BIT));
+        }
         if (res == VkConstants.VK_SUCCESS && timestamps[1] >= timestamps[0])
         {
             double ns = (timestamps[1] - timestamps[0]) * (double)_device.TimestampPeriod;

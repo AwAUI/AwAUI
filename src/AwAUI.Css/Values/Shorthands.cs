@@ -15,7 +15,7 @@ internal static partial class Shorthands
         int save = r.Position;
         var v = r.Next();
         if (v is null) return null;
-        var single = PropertyParsers.ParseLonghand(id, new[] { v });
+        var single = PropertyParsers.ParseLonghand(id, v);
         if (single is null) r.Position = save;
         return single;
     }

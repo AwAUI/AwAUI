@@ -461,21 +461,17 @@ internal sealed class VariableResolver
         public CustomPropertyMap? FindByDeclarations(Dictionary<string, Entry> entries, int hash)
         {
             int start = (hash & (Sets - 1)) * Ways;
+            nextWay:
             for (int i = 0; i < Ways; i++)
             {
                 var d = _declarations[start + i];
                 if (d is null) return null;
                 if (_declHashes[start + i] != hash || d.Length != entries.Count) continue;
-                bool same = true;
                 for (int k = 0; k < d.Length; k++)
                 {
                     if (!entries.TryGetValue(d[k].Key, out var e) || !ReferenceEquals(e.Declared, d[k].Value))
-                    {
-                        same = false;
-                        break;
-                    }
+                        continue nextWay;
                 }
-                if (!same) continue;
                 var hit = _declared[start + i];
                 if (i > 0)
                 {

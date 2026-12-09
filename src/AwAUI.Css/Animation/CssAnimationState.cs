@@ -184,7 +184,7 @@ internal sealed class RunningTransition
 
     public string Name => Custom ?? CssProperties.Get(Id).Name;
 
-    public object Start = null!, End = null!, ReversingAdjustedStart = null!;
+    public AnimatedValue Start, End, ReversingAdjustedStart;
     public double ShorteningFactor = 1;
     public double StartTime, Delay, Duration;
     public CssEasingFunction Easing = CssEasingFunction.Ease;

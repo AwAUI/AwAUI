@@ -36,8 +36,17 @@ public static class CssInterpolation
         if (from is null) throw new ArgumentNullException(nameof(from));
         if (to is null) throw new ArgumentNullException(nameof(to));
         if ((int)id >= CssProperties.LonghandCount) throw new ArgumentOutOfRangeException(nameof(id));
-        if (TryInterpolateCore(id, from, to, progress, interpolateSize, out result)) return true;
-        result = Discrete(id, from, to, progress);
+        var a = AnimatedValue.FromObject(from);
+        var b = AnimatedValue.FromObject(to);
+        bool smooth = Interpolate(id, in a, in b, progress, interpolateSize, out var r);
+        result = r.Value!;
+        return smooth;
+    }
+
+    internal static bool Interpolate(CssPropertyId id, in AnimatedValue from, in AnimatedValue to, double progress, CssInterpolateSize interpolateSize, out AnimatedValue result)
+    {
+        if (TryInterpolateCore(id, in from, in to, progress, interpolateSize, out result)) return true;
+        result = Discrete(id, in from, in to, progress);
         return false;
     }
 
@@ -48,36 +57,36 @@ public static class CssInterpolation
         CssPropertyId.MaxWidth or CssPropertyId.MaxHeight or
         CssPropertyId.FlexBasis;
 
-    internal static bool TryInterpolateCore(CssPropertyId id, object from, object to, double progress, CssInterpolateSize interpolateSize, out object result)
+    internal static bool TryInterpolateCore(CssPropertyId id, in AnimatedValue from, in AnimatedValue to, double progress, CssInterpolateSize interpolateSize, out AnimatedValue result)
     {
         if (interpolateSize == CssInterpolateSize.AllowKeywords && SupportsIntrinsicSizeInterpolation(id)
-            && from is SizeValue sa && to is SizeValue sb)
+            && from.TryGetValue(out SizeValue sa) && to.TryGetValue(out SizeValue sb))
         {
             if (Size(sa, sb, progress, nonNegative: true, allowKeywords: true, out var r))
             {
-                result = r;
+                result = new AnimatedValue(r);
                 return true;
             }
             result = from;
             return false;
         }
-        return AnimationDispatch.TryInterpolate(id, from, to, progress, out result);
+        return AnimationDispatch.TryInterpolate(id, in from, in to, progress, out result);
     }
 
-    internal static bool TryAddCore(CssPropertyId id, object from, object to, bool accumulate, CssInterpolateSize interpolateSize, out object result)
+    internal static bool TryAddCore(CssPropertyId id, in AnimatedValue from, in AnimatedValue to, bool accumulate, CssInterpolateSize interpolateSize, out AnimatedValue result)
     {
         if (interpolateSize == CssInterpolateSize.AllowKeywords && SupportsIntrinsicSizeInterpolation(id)
-            && from is SizeValue sa && to is SizeValue sb)
+            && from.TryGetValue(out SizeValue sa) && to.TryGetValue(out SizeValue sb))
         {
             if (SizeAdd(sa, sb, accumulate, nonNegative: true, allowKeywords: true, out var r))
             {
-                result = r;
+                result = new AnimatedValue(r);
                 return true;
             }
             result = to;
             return false;
         }
-        return AnimationDispatch.TryAdd(id, from, to, accumulate, out result);
+        return AnimationDispatch.TryAdd(id, in from, in to, accumulate, out result);
     }
 
     /// <summary>属性的值能否按计算值插值（<c>animatable: by-computed-value</c>）；否则只能离散动画。</summary>
@@ -87,9 +96,10 @@ public static class CssInterpolation
     /// 离散插值（CSS Values 4 §3.1）：进度 &lt; 0.5 取起点，否则取终点。<c>display</c>：一端为 <c>none</c> 时，(0, 1) 内的进度都取另一端
     /// （CSS Display 4，使进出场过渡可以保持元素显示到结束）。
     /// </summary>
-    internal static object Discrete(CssPropertyId id, object from, object to, double p)
+    internal static AnimatedValue Discrete(CssPropertyId id, in AnimatedValue from, in AnimatedValue to, double p)
     {
-        if (id == CssPropertyId.Display && from is CssDisplay a && to is CssDisplay b && (a == CssDisplay.None) != (b == CssDisplay.None))
+        if (id == CssPropertyId.Display && from.TryGetEnum<CssDisplay>(out var a) && to.TryGetEnum<CssDisplay>(out var b)
+            && (a == CssDisplay.None) != (b == CssDisplay.None))
         {
             if (p <= 0) return from;
             if (p >= 1) return to;
@@ -963,6 +973,11 @@ public static class CssInterpolation
         result = a;
         int n = RepeatableLength(a.Count, b.Count);
         if (n == 0) return false;
+        if (n == 1)
+        {
+            result = CssList<LengthPercentage>.Single(LerpLength(a[0], b[0], p, nonNegative));
+            return true;
+        }
         var items = new LengthPercentage[n];
         for (int i = 0; i < n; i++) items[i] = LerpLength(a.GetRepeated(i), b.GetRepeated(i), p, nonNegative);
         result = new CssList<LengthPercentage>(items);
@@ -975,6 +990,11 @@ public static class CssInterpolation
         result = b;
         int n = RepeatableLength(a.Count, b.Count);
         if (n == 0) return false;
+        if (n == 1)
+        {
+            result = CssList<LengthPercentage>.Single(Combine(a[0], 1, b[0], 1));
+            return true;
+        }
         var items = new LengthPercentage[n];
         for (int i = 0; i < n; i++) items[i] = Combine(a.GetRepeated(i), 1, b.GetRepeated(i), 1);
         result = new CssList<LengthPercentage>(items);

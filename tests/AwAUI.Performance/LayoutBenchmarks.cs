@@ -10,6 +10,7 @@ namespace AwAUI.Performance;
 public class LayoutBenchmarks
 {
     LayoutNode _large = null!;
+    LayoutNode _gridAndTable = null!;
     LayoutEngine _engine = null!;
     int _flip;
 
@@ -41,17 +42,73 @@ public class LayoutBenchmarks
         return root;
     }
 
+    static LayoutNode BuildGridAndTableTree()
+    {
+        var root = new LayoutNode(Column with { Padding = new(8), RowGap = 8 });
+        var gridTracks = new GridTrackList(new[]
+        {
+            new GridTrackRepeat(GridRepeatKind.AutoFit, 1, new GridTrackSize[] { GridTrackSize.Px(140) }),
+            new GridTrackRepeat(GridRepeatKind.Count, 2, new GridTrackSize[] { GridTrackSize.Fr(1), GridTrackSize.Fr(2) }),
+        });
+        var gridStyle = Block with { Display = Display.Grid, GridTemplateColumns = gridTracks, ColumnGap = 6, RowGap = 6 };
+        var tableStyle = Block with { Display = Display.Table, BorderCollapse = true };
+        var rowStyle = Block with { Display = Display.TableRow };
+        var cellStyle = Block with { Display = Display.TableCell, Padding = new(4) };
+
+        for (int panel = 0; panel < 25; panel++)
+        {
+            var grid = new LayoutNode(gridStyle);
+            for (int i = 0; i < 18; i++)
+            {
+                var itemStyle = i % 5 == 0
+                    ? Block with { GridColumnStart = GridLine.Span(3), GridRowStart = GridLine.Span(2), Padding = new(4) }
+                    : i % 3 == 0
+                        ? Block with { GridColumnStart = GridLine.Span(2), Padding = new(4) }
+                        : Block with { Padding = new(4) };
+                grid.AddChild(Text(i % 2 == 0 ? "metric summary card" : "kpi value", itemStyle));
+            }
+            root.AddChild(grid);
+
+            var table = new LayoutNode(tableStyle);
+            for (int r = 0; r < 8; r++)
+            {
+                var tr = new LayoutNode(rowStyle);
+                if (r == 0)
+                {
+                    tr.AddChild(Text("group header title", cellStyle with { ColumnSpan = 3 }));
+                    tr.AddChild(Text("quarterly breakdown", cellStyle with { ColumnSpan = 3 }));
+                }
+                else
+                {
+                    tr.AddChild(Text("category label", r % 2 == 1 ? cellStyle with { RowSpan = 2 } : cellStyle));
+                    tr.AddChild(Text("primary metric description", cellStyle with { ColumnSpan = 2 }));
+                    tr.AddChild(Text("1240", cellStyle));
+                    tr.AddChild(Text("98", cellStyle));
+                }
+                table.AddChild(tr);
+            }
+            root.AddChild(table);
+        }
+        return root;
+    }
+
     [GlobalSetup]
     public void Setup()
     {
         _large = BuildTree(50, 4, 49);
+        _gridAndTable = BuildGridAndTableTree();
         _engine = new LayoutEngine();
         _engine.Compute(_large, new Size(1600, 900));
+        _engine.Compute(_gridAndTable, new Size(1600, 900));
     }
 
     /// <summary>约 1 万节点完整重排（每次视口宽度变化，例如拖动窗口）。</summary>
     [Benchmark]
     public void FullRelayout10k() => _engine.Compute(_large, new Size((_flip ^= 1) == 0 ? 1400 : 1500, 900));
+
+    /// <summary>25 组 CSS Grid（含 auto-fit、fr 轨道与跨列/跨行项）+ 25 组 Table（含 ColSpan/RowSpan 跨格）完整重排。</summary>
+    [Benchmark]
+    public void GridAndTableRelayout() => _engine.Compute(_gridAndTable, new Size((_flip ^= 1) == 0 ? 1200 : 1480, 900));
 
     /// <summary>新建引擎并布局一棵小树（约 120 节点；弹出层 / 离屏测量常见）。包含构造函数里的池预热开销。</summary>
     [Benchmark]

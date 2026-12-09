@@ -118,7 +118,7 @@ public enum LineHeightKind : byte
 /// <summary><c>line-height</c> 计算值：<c>normal</c>、数（保留为数）或长度（px）。</summary>
 public readonly struct LineHeight : IEquatable<LineHeight>
 {
-    LineHeight(LineHeightKind kind, float value)
+    internal LineHeight(LineHeightKind kind, float value)
     {
         Kind = kind;
         Value = value;

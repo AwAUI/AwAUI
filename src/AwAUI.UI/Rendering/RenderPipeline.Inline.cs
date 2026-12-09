@@ -1364,13 +1364,15 @@ public sealed partial class RenderPipeline
         if (x.Render?.Flow is not { } flow) return x;
         AnonymousBlockElement? best = null;
         float bestDistance = float.PositiveInfinity;
+        nextAnonymous:
         foreach (var a in flow.Anonymous)
         {
             if (a.Render is not { HasBox: true, Paragraph.Ranges: { } ranges } ab) continue;
-            bool contains = false;
-            foreach (var r in ranges)
-                if (ReferenceEquals(r.Element, inline)) { contains = true; break; }
-            if (!contains) continue;
+            for (int ri = 0; ; ri++)
+            {
+                if (ri == ranges.Length) continue nextAnonymous;
+                if (ReferenceEquals(ranges[ri].Element, inline)) break;
+            }
             var box = ab.Border;
             float dx = position.X < box.Left ? box.Left - position.X : position.X > box.Right ? position.X - box.Right : 0;
             float dy = position.Y < box.Top ? box.Top - position.Y : position.Y > box.Bottom ? position.Y - box.Bottom : 0;

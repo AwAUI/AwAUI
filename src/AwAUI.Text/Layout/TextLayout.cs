@@ -55,7 +55,7 @@ public sealed partial class TextLayout
         public TextStyle Style = null!;
         public FontQuery Query;
         public FontFace Primary = null!;
-        public Paint Paint = null!;
+        public Paint Paint;
         public float Size;
         public float LetterSpacing;
         public float WordSpacing;
@@ -99,8 +99,8 @@ public sealed partial class TextLayout
     readonly TextEngine _engine;
     readonly ParagraphStyle _style;
     readonly string _source;
-    readonly object _text;                     // string 或 char[]：未发生大小写/空白改写时直接共享 _source 引用（零 char[] 分配，比 ReadOnlyMemory 省 8B）
-    readonly object _shapeText;                // string 或 char[]：无替换时直接共享 _text 同一对象引用
+    readonly object _text;                     // string 或 char[]：未改写时直接共享 _source 引用
+    readonly object _shapeText;                // string 或 char[]：无替换时直接共享 _text 同一引用
     readonly byte[]? _levels;                  // 纯 LTR 段落保持 null（零分配，读取等价全 0）
     readonly StyleInfo[] _styles;
     readonly StyleInfo _strutStyle;
@@ -180,12 +180,20 @@ public sealed partial class TextLayout
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static ReadOnlySpan<char> TextSpanOf(object textOrChars) =>
-        textOrChars is string str ? str.AsSpan() : ((char[])textOrChars).AsSpan();
+    static ReadOnlySpan<char> TextSpanOf(object textOrChars) => textOrChars switch
+    {
+        string str => str.AsSpan(),
+        char[] arr => arr.AsSpan(),
+        _ => ReadOnlySpan<char>.Empty,
+    };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static ReadOnlyMemory<char> TextMemoryOf(object textOrChars) =>
-        textOrChars is string str ? str.AsMemory() : new ReadOnlyMemory<char>((char[])textOrChars);
+    static ReadOnlyMemory<char> TextMemoryOf(object textOrChars) => textOrChars switch
+    {
+        string str => str.AsMemory(),
+        char[] arr => new ReadOnlyMemory<char>(arr),
+        _ => ReadOnlyMemory<char>.Empty,
+    };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     byte LevelAt(int index) => _levels is null ? (byte)0 : _levels[index];

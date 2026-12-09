@@ -844,7 +844,7 @@ public sealed partial class LayoutEngine
         if (anyAutoFit)
         {
             // auto-fit：没有项目的重复轨道折叠（差分数组求每条轨道上的项目数）
-            var occupied = new int[n + 1];
+            Span<int> occupied = n + 1 <= 128 ? stackalloc int[n + 1] : new int[n + 1];
             for (int i = 0; i < count; i++)
             {
                 int a = columns ? items[i].C0 : items[i].R0, b = columns ? items[i].C1 : items[i].R1;
@@ -1376,7 +1376,6 @@ public sealed partial class LayoutEngine
 
         // 第 3 步：跨多条轨道、不跨 fr 轨道的项目，按跨度从小到大分组
         int spanning = 0;
-        var order = Array.Empty<int>();
         for (int i = 0; i < count; i++)
         {
             ref var it = ref items[i];
@@ -1385,8 +1384,8 @@ public sealed partial class LayoutEngine
         }
         if (spanning > 0)
         {
-            order = new int[spanning];
-            var keys = new long[spanning];
+            Span<int> order = spanning <= 128 ? stackalloc int[spanning] : new int[spanning];
+            Span<long> keys = spanning <= 128 ? stackalloc long[spanning] : new long[spanning];
             int k = 0;
             for (int i = 0; i < count; i++)
             {
@@ -1397,7 +1396,7 @@ public sealed partial class LayoutEngine
                 keys[k] = ((long)span << 32) | (uint)(columns ? it.C0 : it.R0);
                 order[k++] = i;
             }
-            Array.Sort(keys, order);
+            keys.Sort(order);
             int g0 = 0;
             while (g0 < spanning)
             {
@@ -1420,12 +1419,11 @@ public sealed partial class LayoutEngine
         int flexItems = 0;
         for (int i = 0; i < count; i++)
             if (items[i].CrossesFlex) flexItems++;
-        var flexOrder = Array.Empty<int>();
+        Span<int> flexOrder = flexItems == 0 ? Span<int>.Empty : (flexItems <= 128 ? stackalloc int[flexItems] : new int[flexItems]);
         if (flexItems > 0)
         {
             // 按 [起, 止) 排序，使范围相同的项目相邻
-            flexOrder = new int[flexItems];
-            var keys = new long[flexItems];
+            Span<long> keys = flexItems <= 128 ? stackalloc long[flexItems] : new long[flexItems];
             int k = 0;
             for (int i = 0; i < count; i++)
             {
@@ -1435,7 +1433,7 @@ public sealed partial class LayoutEngine
                 keys[k] = ((long)(columns ? it.C0 : it.R0) << 32) | (uint)(columns ? it.C1 : it.R1);
                 flexOrder[k++] = i;
             }
-            Array.Sort(keys, flexOrder);
+            keys.Sort(flexOrder);
             for (int phase = 1; phase <= 3; phase++)
             {
                 DistributeRuns(t, items, flexOrder, 0, flexItems, columns, phase, constraint, true, gap);
@@ -1590,7 +1588,7 @@ public sealed partial class LayoutEngine
     /// 项目引起的增量随贡献单调不减，而计划增量取各项目增量的最大值，结果不变；这样许多相同放置的项目（不可信 CSS 中
     /// <c>* { grid-area: 1 / 1 / -1 / -1 }</c>）不会使分配的开销乘以跨度。
     /// </summary>
-    void DistributeRuns(GTrack[] t, GItem[] items, int[] order, int q0, int q1, bool columns, int phase, byte constraint, bool flexMode, float gap)
+    void DistributeRuns(GTrack[] t, GItem[] items, ReadOnlySpan<int> order, int q0, int q1, bool columns, int phase, byte constraint, bool flexMode, float gap)
     {
         bool limited = (phase == 1 && constraint != CDef) || (phase == 3 && constraint == CMax);
         int q = q0;

@@ -6,6 +6,11 @@ using System.Threading.Tasks;
 
 namespace AwAUI.LanguageServer;
 
+internal readonly struct LspNullId;
+
+/// <summary>JSON-RPC 2.0 请求 ID 的 C# 15 联合体（消除每次请求 <c>JsonElement.Clone()</c> 的缓冲区堆拷贝）。</summary>
+internal union LspRequestId(long, string, LspNullId);
+
 /// <summary>
 /// AwAUI Language Server Protocol (LSP) message dispatcher over <see cref="JsonRpcTransport"/>.
 /// </summary>
@@ -60,16 +65,25 @@ public sealed class LanguageServer
         }
 
         string method = methodProp.GetString() ?? string.Empty;
-        bool hasId = root.TryGetProperty("id", out var idProp);
-        JsonElement? id = hasId ? idProp.Clone() : null;
+        LspRequestId id = default;
+        if (root.TryGetProperty("id", out var idProp))
+        {
+            id = idProp.ValueKind switch
+            {
+                JsonValueKind.Number when idProp.TryGetInt64(out long n) => n,
+                JsonValueKind.String => idProp.GetString() ?? string.Empty,
+                JsonValueKind.Null => default(LspNullId),
+                _ => idProp.GetRawText(),
+            };
+        }
         JsonElement @params = root.TryGetProperty("params", out var paramsProp) ? paramsProp : default;
 
         switch (method)
         {
             case "initialize":
-                if (id.HasValue)
+                if (id is not null)
                 {
-                    await SendInitializeResultAsync(id.Value, cancellationToken).ConfigureAwait(false);
+                    await SendInitializeResultAsync(id, cancellationToken).ConfigureAwait(false);
                 }
                 break;
 
@@ -78,9 +92,9 @@ public sealed class LanguageServer
 
             case "shutdown":
                 _shutdownRequested = true;
-                if (id.HasValue)
+                if (id is not null)
                 {
-                    await SendNullResultAsync(id.Value, cancellationToken).ConfigureAwait(false);
+                    await SendNullResultAsync(id, cancellationToken).ConfigureAwait(false);
                 }
                 break;
 
@@ -101,29 +115,29 @@ public sealed class LanguageServer
                 break;
 
             case "textDocument/completion":
-                if (id.HasValue)
+                if (id is not null)
                 {
-                    await HandleCompletionAsync(id.Value, @params, cancellationToken).ConfigureAwait(false);
+                    await HandleCompletionAsync(id, @params, cancellationToken).ConfigureAwait(false);
                 }
                 break;
 
             case "textDocument/hover":
-                if (id.HasValue)
+                if (id is not null)
                 {
-                    await HandleHoverAsync(id.Value, @params, cancellationToken).ConfigureAwait(false);
+                    await HandleHoverAsync(id, @params, cancellationToken).ConfigureAwait(false);
                 }
                 break;
 
             default:
-                if (id.HasValue)
+                if (id is not null)
                 {
-                    await SendErrorAsync(id.Value, -32601, $"Method not found: {method}", cancellationToken).ConfigureAwait(false);
+                    await SendErrorAsync(id, -32601, $"Method not found: {method}", cancellationToken).ConfigureAwait(false);
                 }
                 break;
         }
     }
 
-    Task SendInitializeResultAsync(JsonElement id, CancellationToken cancellationToken)
+    Task SendInitializeResultAsync(LspRequestId id, CancellationToken cancellationToken)
     {
         return _transport.WriteMessageAsync(w =>
         {
@@ -153,7 +167,7 @@ public sealed class LanguageServer
         }, cancellationToken);
     }
 
-    Task SendNullResultAsync(JsonElement id, CancellationToken cancellationToken)
+    Task SendNullResultAsync(LspRequestId id, CancellationToken cancellationToken)
     {
         return _transport.WriteMessageAsync(w =>
         {
@@ -165,7 +179,7 @@ public sealed class LanguageServer
         }, cancellationToken);
     }
 
-    Task SendErrorAsync(JsonElement id, int code, string message, CancellationToken cancellationToken)
+    Task SendErrorAsync(LspRequestId id, int code, string message, CancellationToken cancellationToken)
     {
         return _transport.WriteMessageAsync(w =>
         {
@@ -226,7 +240,7 @@ public sealed class LanguageServer
         await PublishDiagnosticsAsync(uri, Array.Empty<LspDiagnostic>(), cancellationToken).ConfigureAwait(false);
     }
 
-    Task HandleCompletionAsync(JsonElement id, JsonElement @params, CancellationToken cancellationToken)
+    Task HandleCompletionAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
     {
         IReadOnlyList<LspCompletionItem> items = Array.Empty<LspCompletionItem>();
         if (TryGetTextDocumentPosition(@params, out string? uri, out LspPosition position) && uri is not null)
@@ -255,7 +269,7 @@ public sealed class LanguageServer
         }, cancellationToken);
     }
 
-    Task HandleHoverAsync(JsonElement id, JsonElement @params, CancellationToken cancellationToken)
+    Task HandleHoverAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
     {
         LspHover? hover = null;
         if (TryGetTextDocumentPosition(@params, out string? uri, out LspPosition position) && uri is not null)
@@ -329,10 +343,22 @@ public sealed class LanguageServer
         return uri is not null;
     }
 
-    static void WriteId(Utf8JsonWriter w, JsonElement id)
+    static void WriteId(Utf8JsonWriter w, LspRequestId id)
     {
         w.WritePropertyName("id");
-        id.WriteTo(w);
+        switch (id)
+        {
+            case long n:
+                w.WriteNumberValue(n);
+                break;
+            case string s:
+                w.WriteStringValue(s);
+                break;
+            case LspNullId:
+            case null:
+                w.WriteNullValue();
+                break;
+        }
     }
 
     static void WriteRange(Utf8JsonWriter w, string propertyName, LspRange range)

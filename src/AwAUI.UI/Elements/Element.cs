@@ -146,7 +146,7 @@ public class Element
         public Role Role;
         public string? AriaLabel;
         public int? TabIndex;
-        public Delegate?[]? Handlers;
+        public HandlerStore Handlers;
         public List<GestureRecognizer>? GestureRecognizers;
         public BackgroundImageSet? BackgroundImages;
         public ScrollController? Scroll;
@@ -154,11 +154,7 @@ public class Element
         public ITextInputClient? CustomTextInputClient;
     }
 
-    internal Delegate?[]? _handlers
-    {
-        get => _rare?.Handlers;
-        set { if (_rare is not null || value is not null) Rare.Handlers = value; }
-    }
+    internal ref HandlerStore HandlersRef => ref Rare.Handlers;
 
     /// <summary><c>background-image</c> 中 <c>url()</c> 图层在图片缓存中的登记（绘制时按需创建，移出树时释放）。</summary>
     internal BackgroundImageSet? BackgroundImages
@@ -1386,30 +1382,18 @@ public class Element
         _root?.NotifyAttributeChanged(this, name, oldValue);
     }
 
-    internal void SetHandlers(Delegate?[]? handlers)
+    internal void SetHandlers(in HandlerStore handlers)
     {
-        var existing = _rare?.Handlers;
-        if (handlers is null || handlers.Length == 0)
+        if (!handlers.HasValue)
         {
-            if (existing is not null) Array.Clear(existing, 0, existing.Length);
+            if (_rare is not null) _rare.Handlers.CopyFrom(in handlers);
             return;
         }
-        if (existing is null)
-            existing = Rare.Handlers = new Delegate?[handlers.Length];
-        else if (existing.Length < handlers.Length)
-            Array.Resize(ref Rare.Handlers, handlers.Length);
-        existing = _rare!.Handlers!;
-        Array.Copy(handlers, existing, handlers.Length);
-        if (existing.Length > handlers.Length)
-            Array.Clear(existing, handlers.Length, existing.Length - handlers.Length);
+        Rare.Handlers.CopyFrom(in handlers);
     }
 
-    internal Delegate? GetHandler(EventKind kind)
-    {
-        var handlers = _rare?.Handlers;
-        int index = (int)kind;
-        return handlers is not null && (uint)index < (uint)handlers.Length ? handlers[index] : null;
-    }
+    internal Delegate? GetHandler(EventKind kind) =>
+        _rare is { } rare ? rare.Handlers.Get(kind) : null;
 
     // ------------------------------------------------------------ 子节点（协调器的宿主同步）
 

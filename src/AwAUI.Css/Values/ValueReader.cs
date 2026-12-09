@@ -6,14 +6,28 @@ namespace AwAUI.Css.Values;
 /// <summary>在组件值列表上前进的游标，自动跳过空白（只在需要感知空白处使用 <see cref="PeekRaw"/>）。</summary>
 internal struct ValueReader
 {
-    readonly IReadOnlyList<CssComponentValue> _list;
+    readonly IReadOnlyList<CssComponentValue>? _list;
+    readonly CssComponentValue? _single;
+    readonly int _count;
     int _i;
 
     public ValueReader(IReadOnlyList<CssComponentValue> list)
     {
         _list = list;
+        _single = null;
+        _count = list.Count;
         _i = 0;
     }
+
+    public ValueReader(CssComponentValue single)
+    {
+        _list = null;
+        _single = single;
+        _count = 1;
+        _i = 0;
+    }
+
+    readonly CssComponentValue At(int index) => _list is not null ? _list[index] : _single!;
 
     /// <summary>当前位置，可保存后赋回以回溯。</summary>
     public int Position
@@ -24,7 +38,7 @@ internal struct ValueReader
 
     public void SkipWhitespace()
     {
-        while (_i < _list.Count && _list[_i] is CssToken { Type: CssTokenType.Whitespace }) _i++;
+        while (_i < _count && At(_i) is CssToken { Type: CssTokenType.Whitespace }) _i++;
     }
 
     /// <summary>跳过空白后是否已到末尾。</summary>
@@ -33,7 +47,7 @@ internal struct ValueReader
         get
         {
             SkipWhitespace();
-            return _i >= _list.Count;
+            return _i >= _count;
         }
     }
 
@@ -41,21 +55,21 @@ internal struct ValueReader
     public CssComponentValue? Peek()
     {
         SkipWhitespace();
-        return _i < _list.Count ? _list[_i] : null;
+        return _i < _count ? At(_i) : null;
     }
 
     /// <summary>不跳过空白，查看当前位置的组件值。</summary>
-    public readonly CssComponentValue? PeekRaw() => _i < _list.Count ? _list[_i] : null;
+    public readonly CssComponentValue? PeekRaw() => _i < _count ? At(_i) : null;
 
     /// <summary>跳过空白后取下一个组件值。</summary>
     public CssComponentValue? Next()
     {
         SkipWhitespace();
-        return _i < _list.Count ? _list[_i++] : null;
+        return _i < _count ? At(_i++) : null;
     }
 
     /// <summary>按绝对下标取组件值（不移动位置）。</summary>
-    public readonly CssComponentValue? PeekAt(int index) => index < _list.Count ? _list[index] : null;
+    public readonly CssComponentValue? PeekAt(int index) => index < _count ? At(index) : null;
 
     /// <summary>不跳过空白，前进一个组件值。</summary>
     public void Advance() => _i++;

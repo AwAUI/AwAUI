@@ -14,7 +14,7 @@ namespace AwAUI.Rhi.Metal;
 /// Metal 实现的 <see cref="GpuDevice"/>：系统默认设备、一个命令队列、运行时编译的 MSL 固定管线。
 /// 可在 macOS 与 iOS 上使用；用 <see cref="IsSupported"/> 或 <see cref="TryCreate"/> 探测。
 /// </summary>
-public sealed unsafe class MetalDevice : GpuDevice
+public sealed class MetalDevice : GpuDevice
 {
     /// <summary>同时在 GPU 上执行的命令列表上限；超出时 <see cref="BeginCommands"/> 等待最早的一个。</summary>
     public const int MaxFramesInFlight = 3;

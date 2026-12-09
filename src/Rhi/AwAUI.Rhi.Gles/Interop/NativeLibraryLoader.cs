@@ -41,7 +41,7 @@ internal static class NativeLibraryLoader
         if (address == IntPtr.Zero) return null;
         try
         {
-            return Marshal.GetDelegateForFunctionPointer<T>(address);
+            return unsafe(Marshal.GetDelegateForFunctionPointer<T>(address));
         }
         catch (ArgumentException) { return null; }
     }

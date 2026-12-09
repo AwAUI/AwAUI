@@ -1,67 +1,165 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AwAUI.Graphics;
 
 namespace AwAUI.Render.Raster;
 
+internal readonly record struct LinearGradientShape(float StartX, float StartY, float AxisX, float AxisY, SpreadMode Spread);
+internal readonly record struct RadialGradientShape(float CenterX, float CenterY, float InvRadius, SpreadMode Spread);
+internal readonly record struct ConicGradientShape(float CenterX, float CenterY, float StartAngle, float SweepBias, float SweepScale, SpreadMode Spread);
+internal readonly record struct TwoPointConicalShape(double Fx, double Fy, double Norm, double Cdx, double Cdy, double R0, double Dr, double A, SpreadMode Spread);
+
 /// <summary>
-/// 渐变的形状参数（按内容比较，不含色标、变换与展开模式）。跨帧缓存的行颜色不只取决于色标：同样的色标配上不同的起点、
-/// 圆心或半径，画出的行不一样。所以行的键在色标与逆变换之外还要带上这组几何参数。
+/// 渐变的形状参数（零装箱自定义 C# 15 Union，按内容比较，不含色标与逆变换）。各变体通过显式重叠负载共享内存，
+/// 线性 / 径向 / 锥形渐变只哈希和比较自己实际使用的浮点字段，不为双点锥形的 8 个 double 付费。
 /// 全部字段都用逐位可比较的值（浮点按 <see cref="KeyHash.Same(float, float)"/>，NaN 等于 NaN），所以键总是等于它自己。
 /// </summary>
-internal readonly struct GradientShape : IEquatable<GradientShape>
+[Union]
+internal readonly struct GradientShape : IUnion, IEquatable<GradientShape>
 {
-    public const byte KindLinear = 0;
-    public const byte KindRadial = 1;
-    public const byte KindConical = 2;
-    public const byte KindConic = 3;
+    public const byte KindLinear = 1;
+    public const byte KindRadial = 2;
+    public const byte KindConical = 3;
+    public const byte KindConic = 4;
 
-    readonly byte _kind;
-    readonly byte _spread;
-    readonly float _f0, _f1, _f2, _f3;
-    readonly double _d0, _d1, _d2, _d3, _d4, _d5, _d6, _d7;
-    readonly int _hash;
-
-    GradientShape(byte kind, SpreadMode spread, float f0, float f1, float f2, float f3,
-        double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7)
+    [StructLayout(LayoutKind.Explicit)]
+    struct Payload
     {
-        _kind = kind;
-        _spread = (byte)spread;
-        _f0 = f0; _f1 = f1; _f2 = f2; _f3 = f3;
-        _d0 = d0; _d1 = d1; _d2 = d2; _d3 = d3; _d4 = d4; _d5 = d5; _d6 = d6; _d7 = d7;
-        int h = HashCodeCompat.Combine(kind, _spread, f0.GetHashCode(), f1.GetHashCode());
-        h = HashCodeCompat.Combine(h, f2.GetHashCode(), f3.GetHashCode(), d0.GetHashCode());
-        h = HashCodeCompat.Combine(h, d1.GetHashCode(), d2.GetHashCode(), d3.GetHashCode());
-        h = HashCodeCompat.Combine(h, d4.GetHashCode(), d5.GetHashCode(), d6.GetHashCode());
-        h = HashCodeCompat.Combine(h, d7.GetHashCode(), 0, 0);
-        _hash = h;
+        [FieldOffset(0)] public float F0;
+        [FieldOffset(4)] public float F1;
+        [FieldOffset(8)] public float F2;
+        [FieldOffset(12)] public float F3;
+        [FieldOffset(16)] public float F4;
+
+        [FieldOffset(0)] public double D0;
+        [FieldOffset(8)] public double D1;
+        [FieldOffset(16)] public double D2;
+        [FieldOffset(24)] public double D3;
+        [FieldOffset(32)] public double D4;
+        [FieldOffset(40)] public double D5;
+        [FieldOffset(48)] public double D6;
+        [FieldOffset(56)] public double D7;
+    }
+
+    readonly Payload _p;
+    readonly int _hash;
+    readonly byte _tag;
+    readonly byte _spread;
+
+    public GradientShape(LinearGradientShape s)
+    {
+        _tag = KindLinear;
+        _spread = (byte)s.Spread;
+        _p = new Payload { F0 = s.StartX, F1 = s.StartY, F2 = s.AxisX, F3 = s.AxisY };
+        int h = HashCodeCompat.Combine(KindLinear, _spread, s.StartX.GetHashCode(), s.StartY.GetHashCode());
+        _hash = HashCodeCompat.Combine(h, s.AxisX.GetHashCode(), s.AxisY.GetHashCode());
+    }
+
+    public GradientShape(RadialGradientShape s)
+    {
+        _tag = KindRadial;
+        _spread = (byte)s.Spread;
+        _p = new Payload { F0 = s.CenterX, F1 = s.CenterY, F2 = s.InvRadius };
+        int h = HashCodeCompat.Combine(KindRadial, _spread, s.CenterX.GetHashCode(), s.CenterY.GetHashCode());
+        _hash = HashCodeCompat.Combine(h, s.InvRadius.GetHashCode());
+    }
+
+    public GradientShape(ConicGradientShape s)
+    {
+        _tag = KindConic;
+        _spread = (byte)s.Spread;
+        _p = new Payload { F0 = s.CenterX, F1 = s.CenterY, F2 = s.StartAngle, F3 = s.SweepBias, F4 = s.SweepScale };
+        int h = HashCodeCompat.Combine(KindConic, _spread, s.CenterX.GetHashCode(), s.CenterY.GetHashCode());
+        _hash = HashCodeCompat.Combine(h, s.StartAngle.GetHashCode(), s.SweepBias.GetHashCode(), s.SweepScale.GetHashCode());
+    }
+
+    public GradientShape(TwoPointConicalShape s)
+    {
+        _tag = KindConical;
+        _spread = (byte)s.Spread;
+        _p = new Payload { D0 = s.Fx, D1 = s.Fy, D2 = s.Norm, D3 = s.Cdx, D4 = s.Cdy, D5 = s.R0, D6 = s.Dr, D7 = s.A };
+        int h = HashCodeCompat.Combine(KindConical, _spread, s.Fx.GetHashCode(), s.Fy.GetHashCode());
+        h = HashCodeCompat.Combine(h, s.Norm.GetHashCode(), s.Cdx.GetHashCode(), s.Cdy.GetHashCode());
+        _hash = HashCodeCompat.Combine(h, s.R0.GetHashCode(), s.Dr.GetHashCode(), s.A.GetHashCode());
+    }
+
+    public bool HasValue => _tag != 0;
+
+    public object? Value => _tag switch
+    {
+        KindLinear => new LinearGradientShape(_p.F0, _p.F1, _p.F2, _p.F3, (SpreadMode)_spread),
+        KindRadial => new RadialGradientShape(_p.F0, _p.F1, _p.F2, (SpreadMode)_spread),
+        KindConic => new ConicGradientShape(_p.F0, _p.F1, _p.F2, _p.F3, _p.F4, (SpreadMode)_spread),
+        KindConical => new TwoPointConicalShape(_p.D0, _p.D1, _p.D2, _p.D3, _p.D4, _p.D5, _p.D6, _p.D7, (SpreadMode)_spread),
+        _ => null,
+    };
+
+    public bool TryGetValue(out LinearGradientShape value)
+    {
+        if (_tag == KindLinear) { value = new LinearGradientShape(_p.F0, _p.F1, _p.F2, _p.F3, (SpreadMode)_spread); return true; }
+        value = default;
+        return false;
+    }
+
+    public bool TryGetValue(out RadialGradientShape value)
+    {
+        if (_tag == KindRadial) { value = new RadialGradientShape(_p.F0, _p.F1, _p.F2, (SpreadMode)_spread); return true; }
+        value = default;
+        return false;
+    }
+
+    public bool TryGetValue(out ConicGradientShape value)
+    {
+        if (_tag == KindConic) { value = new ConicGradientShape(_p.F0, _p.F1, _p.F2, _p.F3, _p.F4, (SpreadMode)_spread); return true; }
+        value = default;
+        return false;
+    }
+
+    public bool TryGetValue(out TwoPointConicalShape value)
+    {
+        if (_tag == KindConical) { value = new TwoPointConicalShape(_p.D0, _p.D1, _p.D2, _p.D3, _p.D4, _p.D5, _p.D6, _p.D7, (SpreadMode)_spread); return true; }
+        value = default;
+        return false;
     }
 
     /// <summary>线性渐变：起点与方向向量（渐变空间，与 <c>GradientShader</c> 的求值输入相同）。</summary>
     public static GradientShape Linear(float startX, float startY, float axisX, float axisY, SpreadMode spread) =>
-        new(KindLinear, spread, startX, startY, axisX, axisY, 0, 0, 0, 0, 0, 0, 0, 0);
+        new(new LinearGradientShape(startX, startY, axisX, axisY, spread));
 
     /// <summary>简单径向渐变：圆心与半径的倒数（值的取值方式与求值时相同，半径过大时倒数为 0 也不会碰撞）。</summary>
     public static GradientShape Radial(float centerX, float centerY, float invRadius, SpreadMode spread) =>
-        new(KindRadial, spread, centerX, centerY, invRadius, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        new(new RadialGradientShape(centerX, centerY, invRadius, spread));
 
     /// <summary>双点锥形渐变：归一化参数（见 <c>GradientShader.ConicalParameters</c>）与展开模式（参与 <c>ApplySpread</c>）。</summary>
     public static GradientShape Conical(double fx, double fy, double norm, double cdx, double cdy,
         double r0, double dr, double a, SpreadMode spread) =>
-        new(KindConical, spread, 0, 0, 0, 0, fx, fy, norm, cdx, cdy, r0, dr, a);
+        new(new TwoPointConicalShape(fx, fy, norm, cdx, cdy, r0, dr, a, spread));
 
     /// <summary>锥形渐变：圆心、起始角、转数 → t 的仿射参数（见 <c>ConicGradientBrush.SweepParameters</c>）与展开模式。</summary>
     public static GradientShape Conic(float centerX, float centerY, float startAngle, float sweepBias, float sweepScale, SpreadMode spread) =>
-        new(KindConic, spread, centerX, centerY, startAngle, sweepBias, sweepScale, 0, 0, 0, 0, 0, 0, 0);
+        new(new ConicGradientShape(centerX, centerY, startAngle, sweepBias, sweepScale, spread));
 
     public bool Equals(GradientShape other)
     {
-        if (_hash != other._hash || _kind != other._kind || _spread != other._spread) return false;
-        if (!(KeyHash.Same(_f0, other._f0) && KeyHash.Same(_f1, other._f1)
-            && KeyHash.Same(_f2, other._f2) && KeyHash.Same(_f3, other._f3))) return false;
-        return _d0.Equals(other._d0) && _d1.Equals(other._d1) && _d2.Equals(other._d2) && _d3.Equals(other._d3)
-            && _d4.Equals(other._d4) && _d5.Equals(other._d5) && _d6.Equals(other._d6) && _d7.Equals(other._d7);
+        if (_hash != other._hash || _tag != other._tag || _spread != other._spread) return false;
+        return _tag switch
+        {
+            KindLinear => KeyHash.Same(_p.F0, other._p.F0) && KeyHash.Same(_p.F1, other._p.F1)
+                && KeyHash.Same(_p.F2, other._p.F2) && KeyHash.Same(_p.F3, other._p.F3),
+            KindRadial => KeyHash.Same(_p.F0, other._p.F0) && KeyHash.Same(_p.F1, other._p.F1)
+                && KeyHash.Same(_p.F2, other._p.F2),
+            KindConic => KeyHash.Same(_p.F0, other._p.F0) && KeyHash.Same(_p.F1, other._p.F1)
+                && KeyHash.Same(_p.F2, other._p.F2) && KeyHash.Same(_p.F3, other._p.F3)
+                && KeyHash.Same(_p.F4, other._p.F4),
+            KindConical => _p.D0.Equals(other._p.D0) && _p.D1.Equals(other._p.D1)
+                && _p.D2.Equals(other._p.D2) && _p.D3.Equals(other._p.D3)
+                && _p.D4.Equals(other._p.D4) && _p.D5.Equals(other._p.D5)
+                && _p.D6.Equals(other._p.D6) && _p.D7.Equals(other._p.D7),
+            _ => true,
+        };
     }
 
     public override bool Equals(object? obj) => obj is GradientShape s && Equals(s);

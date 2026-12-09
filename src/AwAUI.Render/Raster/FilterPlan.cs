@@ -32,7 +32,7 @@ internal readonly record struct FilterImage(PixelRect Rect, int Scale);
 /// 计划中的一步（零装箱自定义 C# 15 Union）：各变体通过重叠负载共享内存，只暴露对应步骤的强类型字段。
 /// </summary>
 [Union]
-internal readonly struct FilterPass
+internal readonly struct FilterPass : IUnion
 {
     [StructLayout(LayoutKind.Explicit)]
     struct Payload

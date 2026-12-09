@@ -1043,7 +1043,7 @@ public sealed partial class StyleEngine
         if (isRoot && Environment.DefaultFontSize != 16.0)
             b.Apply(CssPropertyId.FontSize, s_mediumFontSize, _computer);
         ApplySlot(CssPropertyId.FontSize, ref _slots[(int)CssPropertyId.FontSize], parent);
-        if (_early is { FontSize: { } animatedFontSize }) Animation.AnimationDispatch.SetValue(b, CssPropertyId.FontSize, animatedFontSize);
+        if (_early is { FontSize: { } animatedFontSize } && b.Font.FontSize != animatedFontSize) b.MutableFont().FontSize = animatedFontSize;
         c.FontSize = b.Font.FontSize;
         if (isRoot) c.RootFontSize = b.Font.FontSize;
         // 字体族、字重与风格先于其余属性（ex / ch / cap / ic 按本元素的字体度量换算，line-height 也可能用到它们）
@@ -1059,7 +1059,7 @@ public sealed partial class StyleEngine
             SetRootFont(font.FontFamily, font.FontWeight, font.FontStyle);
         }
         ApplySlot(CssPropertyId.LineHeight, ref _slots[(int)CssPropertyId.LineHeight], parent);
-        if (_early is { LineHeight: { } animatedLineHeight }) Animation.AnimationDispatch.SetValue(b, CssPropertyId.LineHeight, animatedLineHeight);
+        if (_early is { LineHeight: { } animatedLineHeight } && !b.Font.LineHeight.Equals(animatedLineHeight)) b.MutableFont().LineHeight = animatedLineHeight;
         c.LineHeight = b.Font.LineHeight.Resolve(b.Font.FontSize);
         if (isRoot) c.RootLineHeight = c.LineHeight;
 

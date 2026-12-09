@@ -27,6 +27,31 @@ public enum SpreadMode : byte { Pad, Repeat, Reflect }
 
 public closed class GradientBrush : Brush
 {
+    readonly GradientStop[] _stops;
+
+    protected GradientBrush(ReadOnlySpan<GradientStop> stops, SpreadMode spread, Matrix3x2 transform)
+    {
+        if (stops.Length == 0) throw new ArgumentException("Gradient requires at least one stop.", nameof(stops));
+        var s = new GradientStop[stops.Length];
+        float last = float.MinValue;
+        bool allOpaque = true;
+        for (int i = 0; i < s.Length; i++)
+        {
+            var stop = stops[i];
+            float o = stop.Offset;
+            if (float.IsNaN(o)) o = i == 0 ? 0 : last;
+            o = Math.Max(o, last);
+            var c = stop.Color;
+            if (c.A < 1f) allOpaque = false;
+            s[i] = new GradientStop(o, c);
+            last = o;
+        }
+        _stops = s;
+        AllStopsOpaque = allOpaque;
+        Spread = spread;
+        Transform = transform;
+    }
+
     protected GradientBrush(IReadOnlyList<GradientStop> stops, SpreadMode spread, Matrix3x2 transform)
     {
         if (stops.Count == 0) throw new ArgumentException("Gradient requires at least one stop.", nameof(stops));
@@ -34,20 +59,32 @@ public closed class GradientBrush : Brush
         // Math.Max 会传播 NaN，不处理的话一个 NaN 会让其后全部色标变成 NaN
         var s = new GradientStop[stops.Count];
         float last = float.MinValue;
+        bool allOpaque = true;
         for (int i = 0; i < s.Length; i++)
         {
-            float o = stops[i].Offset;
+            var stop = stops[i];
+            float o = stop.Offset;
             if (float.IsNaN(o)) o = i == 0 ? 0 : last;
             o = Math.Max(o, last);
-            s[i] = new GradientStop(o, stops[i].Color);
+            var c = stop.Color;
+            if (c.A < 1f) allOpaque = false;
+            s[i] = new GradientStop(o, c);
             last = o;
         }
-        Stops = s;
+        _stops = s;
+        AllStopsOpaque = allOpaque;
         Spread = spread;
         Transform = transform;
     }
 
-    public IReadOnlyList<GradientStop> Stops { get; }
+    public IReadOnlyList<GradientStop> Stops => _stops;
+
+    /// <summary>修正后色标的连续只读切片（渲染热路径零虚调用访问）。</summary>
+    public ReadOnlySpan<GradientStop> StopsSpan => _stops;
+
+    /// <summary>所有色标的 alpha 分量是否均不低于 1（不透明渐变快路径判定）。</summary>
+    public bool AllStopsOpaque { get; }
+
     public SpreadMode Spread { get; }
 
     /// <summary>渐变空间到绘制局部空间的附加变换。</summary>
@@ -56,6 +93,14 @@ public closed class GradientBrush : Brush
 
 public sealed class LinearGradientBrush : GradientBrush
 {
+    public LinearGradientBrush(Point start, Point end, ReadOnlySpan<GradientStop> stops,
+        SpreadMode spread = SpreadMode.Pad, Matrix3x2? transform = null)
+        : base(stops, spread, transform ?? Matrix3x2.Identity)
+    {
+        Start = start;
+        End = end;
+    }
+
     public LinearGradientBrush(Point start, Point end, IReadOnlyList<GradientStop> stops,
         SpreadMode spread = SpreadMode.Pad, Matrix3x2? transform = null)
         : base(stops, spread, transform ?? Matrix3x2.Identity)
@@ -79,6 +124,22 @@ public sealed class LinearGradientBrush : GradientBrush
 /// </summary>
 public sealed class RadialGradientBrush : GradientBrush
 {
+    public RadialGradientBrush(Point center, float radius, ReadOnlySpan<GradientStop> stops,
+        SpreadMode spread = SpreadMode.Pad, Matrix3x2? transform = null)
+        : this(center, radius, center, 0, stops, spread, transform)
+    {
+    }
+
+    public RadialGradientBrush(Point center, float radius, Point focalPoint, float focalRadius, ReadOnlySpan<GradientStop> stops,
+        SpreadMode spread = SpreadMode.Pad, Matrix3x2? transform = null)
+        : base(stops, spread, transform ?? Matrix3x2.Identity)
+    {
+        Center = center;
+        Radius = radius;
+        FocalPoint = focalPoint;
+        FocalRadius = focalRadius > 0 ? focalRadius : 0;
+    }
+
     public RadialGradientBrush(Point center, float radius, IReadOnlyList<GradientStop> stops,
         SpreadMode spread = SpreadMode.Pad, Matrix3x2? transform = null)
         : this(center, radius, center, 0, stops, spread, transform)
@@ -125,6 +186,22 @@ public sealed class RadialGradientBrush : GradientBrush
 /// </summary>
 public sealed class ConicGradientBrush : GradientBrush
 {
+    public ConicGradientBrush(Point center, float startAngle, ReadOnlySpan<GradientStop> stops,
+        Matrix3x2? transform = null)
+        : this(center, startAngle, stops, SpreadMode.Pad, 0, 1, transform)
+    {
+    }
+
+    public ConicGradientBrush(Point center, float startAngle, ReadOnlySpan<GradientStop> stops, SpreadMode spread,
+        float sweepStart = 0, float sweepEnd = 1, Matrix3x2? transform = null)
+        : base(stops, spread, transform ?? Matrix3x2.Identity)
+    {
+        Center = center;
+        StartAngle = startAngle;
+        SweepStart = sweepStart;
+        SweepEnd = sweepEnd;
+    }
+
     public ConicGradientBrush(Point center, float startAngle, IReadOnlyList<GradientStop> stops,
         Matrix3x2? transform = null)
         : this(center, startAngle, stops, SpreadMode.Pad, 0, 1, transform)

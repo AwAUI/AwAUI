@@ -776,7 +776,7 @@ internal sealed class SvgRenderBuilder
         for (int i = 0; i < content.Count; i++)
         {
             var item = content[i];
-            if (item.Text is { } rawText)
+            if (item is string rawText)
             {
                 string text = NormalizeSvgText(rawText, preserveSpace, trimStart: spans.Count == 0 && firstPiece, trimEnd: i == content.Count - 1 && isRoot);
                 if (text.Length == 0) continue;
@@ -813,7 +813,7 @@ internal sealed class SvgRenderBuilder
                 pendingDx = 0f;
                 pendingDy = 0f;
             }
-            else if (item.Element is { } childXml)
+            else if (item is Xml.XmlElement childXml)
             {
                 SvgNode? childNode = null;
                 foreach (var c in node.Children)

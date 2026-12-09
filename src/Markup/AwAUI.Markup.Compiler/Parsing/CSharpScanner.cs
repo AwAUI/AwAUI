@@ -349,6 +349,7 @@ internal sealed class DelimiterMatcher
         var pathStart = new List<int> { 0 };  // 每一层访问过的位置在 path 中的起点
         var path = memo != null ? new List<int>() : null;
         int p = start;
+        scanNext:
         while (true)
         {
             int v;
@@ -404,7 +405,7 @@ internal sealed class DelimiterMatcher
                 if (v >= 0 && s[v] == CSharpScanner.CloserOf(s[o]))
                 {
                     p = v + 1;
-                    break;
+                    continue scanNext;
                 }
             }
         }

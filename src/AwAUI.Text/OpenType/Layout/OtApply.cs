@@ -1109,6 +1109,7 @@ internal sealed class OtApplyContext
         var subtables = lookup.Subtables;
         var digests = lookup.SubtableDigests;
         int attempts = 0;
+        nextSubtable:
         for (int i = 0; i < subtables.Length; i++)
         {
             if (!digests[i].MayHave(first)) continue;
@@ -1120,7 +1121,7 @@ internal sealed class OtApplyContext
             if (ci == Ot.NotCovered) continue;
             int vf1 = Be.U16(s, st + 4), vf2 = Be.U16(s, st + 6);
             int len1 = ValueSize(vf1), len2 = ValueSize(vf2);
-            int rec = -1;
+            int rec;
             if (format == 1)
             {
                 if (ci >= Be.U16(s, st + 8)) continue;
@@ -1128,6 +1129,7 @@ internal sealed class OtApplyContext
                 int count = Be.U16(s, set);
                 int size = 2 + len1 + len2;
                 int lo = 0, hi = count - 1;
+                rec = -1;
                 while (lo <= hi)
                 {
                     int mid = (lo + hi) >> 1;
@@ -1141,15 +1143,20 @@ internal sealed class OtApplyContext
                         break;
                     }
                 }
+                if (rec < 0) continue nextSubtable;
             }
             else if (format == 2)
             {
                 int c1 = Ot.ClassOf(s, st + Be.U16(s, st + 8), first);
                 int c2 = Ot.ClassOf(s, st + Be.U16(s, st + 10), second);
                 int c1Count = Be.U16(s, st + 12), c2Count = Be.U16(s, st + 14);
-                if (c1 < c1Count && c2 < c2Count) rec = st + 16 + (c1 * c2Count + c2) * (len1 + len2);
+                if (c1 >= c1Count || c2 >= c2Count) continue nextSubtable;
+                rec = st + 16 + (c1 * c2Count + c2) * (len1 + len2);
             }
-            if (rec < 0) continue;
+            else
+            {
+                continue nextSubtable;
+            }
             var pos = default(GlyphPos);
             ApplyValue(s, vf1, rec, ref pos);
             firstAdvance = pos.XAdvance;

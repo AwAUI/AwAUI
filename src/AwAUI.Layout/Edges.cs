@@ -77,3 +77,31 @@ public readonly struct BoxEdges : IEquatable<BoxEdges>
     public static bool operator !=(BoxEdges a, BoxEdges b) => !a.Equals(b);
     public override string ToString() => FormattableString.Invariant($"(L {Left}, T {Top}, R {Right}, B {Bottom})");
 }
+
+/// <summary><see cref="Edges{T}"/> 与 <see cref="BoxEdges"/> 的 C# 15 按边序号（CSS 顺时针 0=Top, 1=Right, 2=Bottom, 3=Left）扩展索引器。</summary>
+public static class EdgesExtensions
+{
+    extension<T>(Edges<T> edges) where T : struct, IEquatable<T>
+    {
+        public T this[int side] => side switch
+        {
+            0 => edges.Top,
+            1 => edges.Right,
+            2 => edges.Bottom,
+            3 => edges.Left,
+            _ => throw new ArgumentOutOfRangeException(nameof(side)),
+        };
+    }
+
+    extension(BoxEdges edges)
+    {
+        public float this[int side] => side switch
+        {
+            0 => edges.Top,
+            1 => edges.Right,
+            2 => edges.Bottom,
+            3 => edges.Left,
+            _ => throw new ArgumentOutOfRangeException(nameof(side)),
+        };
+    }
+}

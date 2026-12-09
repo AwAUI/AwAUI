@@ -348,3 +348,21 @@ internal readonly struct AtlasSlot
         for (int y = 0; y < Height; y++) Array.Clear(s, Offset + y * Page.Width, Width);
     }
 }
+
+internal static class AtlasPageExtensions
+{
+    extension(AtlasPage page)
+    {
+        /// <summary>按图集页像素坐标 <c>(x, y)</c> 直接索引影子缓冲字节引用。</summary>
+        public ref byte this[int x, int y]
+        {
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+            get
+            {
+                if ((uint)x >= (uint)page.Width || (uint)y >= (uint)page.Height)
+                    throw new ArgumentOutOfRangeException((uint)x >= (uint)page.Width ? nameof(x) : nameof(y));
+                return ref page.Shadow[y * page.Width + x];
+            }
+        }
+    }
+}

@@ -368,10 +368,19 @@ public sealed class CalcSizeValue : IEquatable<CalcSizeValue>
 /// </summary>
 public readonly struct SizeValue : IEquatable<SizeValue>
 {
-    readonly object? _obj;
-    readonly float _val;
-    readonly SizeKind _kind;
-    readonly byte _lpTag;
+    internal readonly object? _obj;
+    internal readonly float _val;
+    internal readonly SizeKind _kind;
+    internal readonly byte _lpTag;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal SizeValue(object? obj, float val, SizeKind kind, byte lpTag)
+    {
+        _obj = obj;
+        _val = val;
+        _kind = kind;
+        _lpTag = lpTag;
+    }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public SizeValue(SizeKind kind, LengthPercentage value)

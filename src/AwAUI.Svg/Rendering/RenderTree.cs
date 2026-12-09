@@ -1,11 +1,58 @@
 using System;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using AwAUI.Graphics;
 
 namespace AwAUI.Svg.Rendering;
 
-/// <summary>画法来源：固定 <see cref="Paint"/>，或依赖 <c>currentColor</c> 的工厂。</summary>
-internal union PaintSource(Paint, Func<Color, Paint>);
+/// <summary>画法来源（零装箱自定义 C# 15 Union）：固定值类型 <see cref="Paint"/>，或依赖 <c>currentColor</c> 的工厂。</summary>
+[Union]
+internal readonly struct PaintSource : IUnion
+{
+    const byte TagPaint = 1;
+    const byte TagFactory = 2;
+
+    readonly Paint _paint;
+    readonly Func<Color, Paint>? _factory;
+    readonly byte _tag;
+
+    public PaintSource(Paint paint)
+    {
+        _paint = paint;
+        _factory = null;
+        _tag = TagPaint;
+    }
+
+    public PaintSource(Func<Color, Paint> factory)
+    {
+        _paint = default;
+        _factory = factory;
+        _tag = TagFactory;
+    }
+
+    public bool HasValue => _tag != 0;
+
+    public object? Value => _tag switch
+    {
+        TagPaint => _paint,
+        TagFactory => _factory,
+        _ => null,
+    };
+
+    public bool TryGetValue(out Paint paint)
+    {
+        if (_tag == TagPaint) { paint = _paint; return true; }
+        paint = default;
+        return false;
+    }
+
+    public bool TryGetValue(out Func<Color, Paint> factory)
+    {
+        if (_tag == TagFactory) { factory = _factory!; return true; }
+        factory = null!;
+        return false;
+    }
+}
 
 /// <summary>
 /// 一个已解析的画法：固定的 <see cref="Paint"/>，或依赖调用方 currentColor 的工厂。
@@ -32,6 +79,7 @@ internal sealed class RenderPaint
     {
         Paint p => p,
         Func<Color, Paint> factory => ResolveDynamic(factory, currentColor),
+        null => throw new InvalidOperationException("RenderPaint source is uninitialized."),
     };
 
     Paint ResolveDynamic(Func<Color, Paint> factory, Color currentColor)

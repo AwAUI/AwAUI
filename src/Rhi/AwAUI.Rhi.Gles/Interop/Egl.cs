@@ -275,7 +275,7 @@ internal sealed class EglApi
     {
         if (QueryString is null) return string.Empty;
         var ptr = QueryString(display, EglConstants.EGL_EXTENSIONS);
-        return ptr == IntPtr.Zero ? string.Empty : (Marshal.PtrToStringAnsi(ptr) ?? string.Empty);
+        return ptr == IntPtr.Zero ? string.Empty : (unsafe(Marshal.PtrToStringAnsi(ptr)) ?? string.Empty);
     }
 
     /// <summary>探测并解析 EGL；没有可用的 EGL 库或必需入口点时返回 null。</summary>

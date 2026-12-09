@@ -968,18 +968,19 @@ public sealed partial class LayoutEngine
         // 跨列单元格：按跨度从小到大，把超出所跨列之和的部分按各列 max 宽度的比例分配（CSS Tables 3 §3.9）
         if (anySpan)
         {
-            var order = new List<int>();
+            int spanCount = 0;
             for (int i = 0; i < g.CellCount; i++)
-                if (g.Cells[i].ColSpan > 1) order.Add(i);
-            // 稳定排序：(跨度, 文档顺序)
-            order.Sort((a, b) =>
+                if (g.Cells[i].ColSpan > 1) spanCount++;
+            Span<long> packed = spanCount <= 128 ? stackalloc long[spanCount] : new long[spanCount];
+            int p = 0;
+            for (int i = 0; i < g.CellCount; i++)
+                if (g.Cells[i].ColSpan > 1)
+                    packed[p++] = ((long)g.Cells[i].ColSpan << 32) | (uint)i;
+            // 稳定排序：(跨度, 文档顺序)，打包进 64 位整数后直接无闭包栈排序
+            packed.Sort();
+            for (int k = 0; k < packed.Length; k++)
             {
-                int d = g.Cells[a].ColSpan.CompareTo(g.Cells[b].ColSpan);
-                return d != 0 ? d : a.CompareTo(b);
-            });
-            for (int k = 0; k < order.Count; k++)
-            {
-                ref var c = ref g.Cells[order[k]];
+                ref var c = ref g.Cells[(int)(uint)packed[k]];
                 int c0 = c.Col, c1 = c.Col + c.ColSpan;
                 int visible = c.ColSpan;
                 if (skip is not null)
@@ -1227,22 +1228,19 @@ public sealed partial class LayoutEngine
     /// <summary>跨行单元格按跨度从小到大：超出所跨行高之和（含内部间距）的部分加到它覆盖的最后一行。</summary>
     static void DistributeRowSpans(TableGrid g, float vs)
     {
-        List<int>? order = null;
+        int spanCount = 0;
         for (int i = 0; i < g.CellCount; i++)
+            if (g.Cells[i].RowSpan > 1) spanCount++;
+        if (spanCount == 0) return;
+        Span<long> packed = spanCount <= 128 ? stackalloc long[spanCount] : new long[spanCount];
+        int p = 0;
+        for (int i = 0; i < g.CellCount; i++)
+            if (g.Cells[i].RowSpan > 1)
+                packed[p++] = ((long)g.Cells[i].RowSpan << 32) | (uint)i;
+        packed.Sort();
+        for (int k = 0; k < packed.Length; k++)
         {
-            if (g.Cells[i].RowSpan <= 1) continue;
-            order ??= new List<int>();
-            order.Add(i);
-        }
-        if (order is null) return;
-        order.Sort((a, b) =>
-        {
-            int d = g.Cells[a].RowSpan.CompareTo(g.Cells[b].RowSpan);
-            return d != 0 ? d : a.CompareTo(b);
-        });
-        for (int k = 0; k < order.Count; k++)
-        {
-            ref var c = ref g.Cells[order[k]];
+            ref var c = ref g.Cells[(int)(uint)packed[k]];
             int r0 = c.Row, r1 = c.Row + c.RowSpan;
             float need = c.H;
             if (c.Align == CellVerticalAlign.Baseline && g.RowHasB[r0]) need += g.RowB[r0] - c.Baseline;

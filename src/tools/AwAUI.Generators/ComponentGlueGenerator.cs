@@ -60,8 +60,7 @@ public sealed class ComponentGlueGenerator : IIncrementalGenerator
         "组件 '{0}' 在循环或 Select 中作为列表项创建，但没有设置 Key：请在循环/Select 创建的组件上设置 Key，以便重建时保持状态与焦点",
         Category, DiagnosticSeverity.Warning, isEnabledByDefault: true);
 
-    static readonly SymbolDisplayFormat TypeFormat = SymbolDisplayFormat.FullyQualifiedFormat
-        .WithMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers | SymbolDisplayMiscellaneousOptions.UseSpecialTypes);
+    static readonly SymbolDisplayFormat TypeFormat = IComponentSymbolContract.PropTypeFormat;
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
@@ -70,9 +69,9 @@ public sealed class ComponentGlueGenerator : IIncrementalGenerator
                 // 组件类必然有基类列表或是 partial（partial 的其他部分可能才写了基类）
                 static (node, _) => node is ClassDeclarationSyntax c && (c.BaseList is not null || c.Modifiers.Any(SyntaxKind.PartialKeyword)),
                 static (ctx, ct) => Analyze((ClassDeclarationSyntax)ctx.Node, ctx.SemanticModel, ct))
-            .Where(static r => r is not null);
+            .Where(static r => r.HasValue);
 
-        context.RegisterSourceOutput(results, static (spc, r) => Produce(spc, r!));
+        context.RegisterSourceOutput(results, static (spc, r) => Produce(spc, r));
 
         // AW1004：只检查组件实例的构造（普通 Node 不要求 Key）
         var keyResults = context.SyntaxProvider
@@ -84,27 +83,35 @@ public sealed class ComponentGlueGenerator : IIncrementalGenerator
         context.RegisterSourceOutput(keyResults, static (spc, d) => spc.ReportDiagnostic(d!.ToDiagnostic()));
     }
 
-    static void Produce(SourceProductionContext spc, GlueResult r)
+    static void Produce(SourceProductionContext spc, GlueOutcome outcome)
     {
-        foreach (var d in r.Diagnostics) spc.ReportDiagnostic(d.ToDiagnostic());
-        if (r.Model is not null) spc.AddSource(r.HintName, SourceText.From(ComponentGlueEmitter.EmitFile(r.Model), Encoding.UTF8));
+        switch (outcome)
+        {
+            case GlueDiagnosticsOnly d:
+                foreach (var diag in d.Diagnostics) spc.ReportDiagnostic(diag.ToDiagnostic());
+                break;
+            case GlueEmitUnit u:
+                foreach (var diag in u.Diagnostics) spc.ReportDiagnostic(diag.ToDiagnostic());
+                spc.AddSource(u.HintName, SourceText.From(ComponentGlueEmitter.EmitFile(u.Model), Encoding.UTF8));
+                break;
+        }
     }
 
     // ------------------------------------------------------------ 分析
 
-    internal static GlueResult? Analyze(ClassDeclarationSyntax decl, SemanticModel model, CancellationToken ct)
+    internal static GlueOutcome Analyze(ClassDeclarationSyntax decl, SemanticModel model, CancellationToken ct)
     {
-        if (model.GetDeclaredSymbol(decl, ct) is not INamedTypeSymbol symbol) return null;
-        if (!DerivesFromComponent(symbol)) return null;
+        if (model.GetDeclaredSymbol(decl, ct) is not INamedTypeSymbol symbol) return default;
+        if (!DerivesFromComponent(symbol)) return default;
 
         // .awaui 组件的代码后置文件（X.awaui.cs）：胶水只由 .awaui 生成器产出（它看得到 @code 中的 Props，本生成器看不到它的输出）。
         // 代码后置文件重复写出 `: Component` 时两边都会生成 PropsEqual / AdoptProps（CS0111），因此这里跳过。
         foreach (var r in symbol.DeclaringSyntaxReferences)
-            if (r.SyntaxTree.FilePath.EndsWith(".awaui.cs", StringComparison.OrdinalIgnoreCase)) return null;
+            if (r.SyntaxTree.FilePath.EndsWith(".awaui.cs", StringComparison.OrdinalIgnoreCase)) return default;
 
         // partial 类的多个声明只处理第一个
         var refs = symbol.DeclaringSyntaxReferences;
-        if (refs.Length > 1 && (refs[0].SyntaxTree != decl.SyntaxTree || refs[0].Span != decl.Span)) return null;
+        if (refs.Length > 1 && (refs[0].SyntaxTree != decl.SyntaxTree || refs[0].Span != decl.Span)) return default;
 
         var diagnostics = new List<DiagnosticInfo>();
         string display = symbol.Name;
@@ -115,14 +122,16 @@ public sealed class ComponentGlueGenerator : IIncrementalGenerator
             var own = DeclaredGlue(symbol);
             if ((own & (GlueMembers.PropsEqual | GlueMembers.AdoptProps)) != (GlueMembers.PropsEqual | GlueMembers.AdoptProps))
                 diagnostics.Add(DiagnosticInfo.Create(NotPartial, decl.Identifier.GetLocation(), display));
-            return new GlueResult(null, "", diagnostics);
+            if (diagnostics.Count == 0) return default;
+            return new GlueDiagnosticsOnly(diagnostics.ToImmutableArray());
         }
 
         // file 局部类型：生成的另一份 partial 声明不在同一文件，无法编译（其元数据名也不能用作提示名）
         if (IsInFileLocalType(symbol))
         {
             if (!DeclaresGlue(symbol)) diagnostics.Add(DiagnosticInfo.Create(FileLocal, decl.Identifier.GetLocation(), display));
-            return new GlueResult(null, "", diagnostics);
+            if (diagnostics.Count == 0) return default;
+            return new GlueDiagnosticsOnly(diagnostics.ToImmutableArray());
         }
 
         var containers = new List<GlueContainingType>();
@@ -132,7 +141,7 @@ public sealed class ComponentGlueGenerator : IIncrementalGenerator
             if (outerDecl is null || !outerDecl.Modifiers.Any(SyntaxKind.PartialKeyword))
             {
                 diagnostics.Add(DiagnosticInfo.Create(ContainerNotPartial, decl.Identifier.GetLocation(), display, outer.Name));
-                return new GlueResult(null, "", diagnostics);
+                return new GlueDiagnosticsOnly(diagnostics.ToImmutableArray());
             }
             containers.Insert(0, new GlueContainingType(KeywordOf(outerDecl), outer.Name + TypeParameterList(outer)));
         }
@@ -172,11 +181,15 @@ public sealed class ComponentGlueGenerator : IIncrementalGenerator
             }
         }
         var members = needed & ~DeclaredGlue(symbol);
-        if (members == GlueMembers.None) return new GlueResult(null, "", diagnostics);
+        if (members == GlueMembers.None)
+        {
+            if (diagnostics.Count == 0) return default;
+            return new GlueDiagnosticsOnly(diagnostics.ToImmutableArray());
+        }
 
         string? ns = symbol.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString() : null;
         var glue = new ComponentGlueModel(ns, containers, symbol.Name, TypeParameterList(symbol), props, baseHasGlue, members);
-        return new GlueResult(glue, HintName(symbol), diagnostics);
+        return new GlueEmitUnit(glue, HintName(symbol), diagnostics.ToImmutableArray());
     }
 
     static bool IsInFileLocalType(INamedTypeSymbol symbol)
@@ -200,49 +213,22 @@ public sealed class ComponentGlueGenerator : IIncrementalGenerator
     static bool DeclaresGlue(INamedTypeSymbol t) => DeclaredGlue(t) != GlueMembers.None;
 
     /// <summary>类型自己声明（重写）了哪些胶水方法。</summary>
-    static GlueMembers DeclaredGlue(INamedTypeSymbol t)
-    {
-        var result = GlueMembers.None;
-        foreach (var m in t.GetMembers())
-        {
-            if (m is not IMethodSymbol { IsOverride: true } method) continue;
-            switch (method.Name)
-            {
-                case "PropsEqual": result |= GlueMembers.PropsEqual; break;
-                case "AdoptProps": result |= GlueMembers.AdoptProps; break;
-                case "CanAdoptProps": result |= GlueMembers.CanAdoptProps; break;
-            }
-        }
-        return result;
-    }
+    static GlueMembers DeclaredGlue(INamedTypeSymbol t) => (GlueMembers)IComponentSymbolContract.GetDeclaredGlueBits(t);
 
     /// <summary>基类有胶水：引用程序集中已声明 AdoptProps 重写，或本编译中的 partial 组件（将由本生成器生成）。</summary>
     static bool HasGlue(INamedTypeSymbol b, CancellationToken ct)
     {
         var def = b.OriginalDefinition;
-        if (DeclaresGlue(def)) return true;
-        if (def.DeclaringSyntaxReferences.Length == 0) return false;
-        foreach (var r in def.DeclaringSyntaxReferences)
-        {
-            if (r.GetSyntax(ct) is ClassDeclarationSyntax c && c.Modifiers.Any(SyntaxKind.PartialKeyword))
-                return true;
-        }
-        return false;
+        return DeclaresGlue(def) || IComponentSymbolContract.IsSourcePartialClass(def, ct);
     }
 
     static void AddProps(INamedTypeSymbol type, List<GlueProp> props, HashSet<string> names)
     {
         foreach (var m in type.GetMembers())
         {
-            if (m is not IPropertySymbol p) continue;
-            if (p.IsStatic || p.IsIndexer || p.DeclaredAccessibility != Accessibility.Public) continue;
-            var set = p.SetMethod;
-            if (set is null || set.DeclaredAccessibility != Accessibility.Public) continue;
-            if (p.GetMethod is null || p.GetMethod.DeclaredAccessibility != Accessibility.Public) continue;
-            if (p.Type.IsRefLikeType || p.Type.TypeKind == TypeKind.Pointer || p.Type.TypeKind == TypeKind.FunctionPointer) continue;
-            if (p.Name == "Key") continue;
+            if (!IComponentSymbolContract.TryGetComponentProp(m, out var p, out bool isInitOnly)) continue;
             if (!names.Add(p.Name)) continue; // 重写的属性只处理一次
-            props.Add(new GlueProp(p.Name, p.Type.ToDisplayString(TypeFormat), set.IsInitOnly));
+            props.Add(new GlueProp(p.Name, p.Type.ToDisplayString(TypeFormat), isInitOnly));
         }
     }
 
@@ -483,32 +469,80 @@ public sealed class ComponentGlueGenerator : IIncrementalGenerator
     }
 }
 
-/// <summary>增量管线中的分析结果（值相等，便于缓存）。</summary>
-internal sealed class GlueResult : IEquatable<GlueResult>
+/// <summary>仅产生诊断、不发射胶水源码的分析结果（值相等，便于增量缓存）。</summary>
+internal sealed class GlueDiagnosticsOnly : IEquatable<GlueDiagnosticsOnly>
 {
-    public GlueResult(ComponentGlueModel? model, string hintName, List<DiagnosticInfo> diagnostics)
+    public GlueDiagnosticsOnly(ImmutableArray<DiagnosticInfo> diagnostics) => Diagnostics = diagnostics;
+    public ImmutableArray<DiagnosticInfo> Diagnostics { get; }
+    public bool Equals(GlueDiagnosticsOnly? other) => other is not null && Diagnostics.SequenceEqual(other.Diagnostics);
+    public override bool Equals(object? obj) => Equals(obj as GlueDiagnosticsOnly);
+    public override int GetHashCode() => Diagnostics.Length;
+}
+
+/// <summary>需发射胶水源码的分析结果（值相等，便于增量缓存）。</summary>
+internal sealed class GlueEmitUnit : IEquatable<GlueEmitUnit>
+{
+    public GlueEmitUnit(ComponentGlueModel model, string hintName, ImmutableArray<DiagnosticInfo> diagnostics)
     {
         Model = model;
         HintName = hintName;
-        Diagnostics = diagnostics.ToImmutableArray();
+        Diagnostics = diagnostics;
     }
 
-    public ComponentGlueModel? Model { get; }
-
+    public ComponentGlueModel Model { get; }
     public string HintName { get; }
-
     public ImmutableArray<DiagnosticInfo> Diagnostics { get; }
 
-    public bool Equals(GlueResult? other)
+    public bool Equals(GlueEmitUnit? other) =>
+        other is not null && HintName == other.HintName && Equals(Model, other.Model) && Diagnostics.SequenceEqual(other.Diagnostics);
+
+    public override bool Equals(object? obj) => Equals(obj as GlueEmitUnit);
+    public override int GetHashCode() => HintName.GetHashCode() * 31 + Diagnostics.Length;
+}
+
+/// <summary>增量管线中的分析结果 C# 15 联合体（8B 单引用零装箱 + 零反射 <see cref="IEquatable{T}"/>，无需生成且无诊断时为 <c>default</c> 在 <c>Where</c> 阶段短路）。</summary>
+[System.Runtime.CompilerServices.Union]
+internal readonly struct GlueOutcome : System.Runtime.CompilerServices.IUnion, IEquatable<GlueOutcome>
+{
+    public object? Value { get; }
+
+    public bool HasValue => Value is not null;
+
+    public GlueOutcome(GlueDiagnosticsOnly value) => Value = value ?? throw new ArgumentNullException(nameof(value));
+
+    public GlueOutcome(GlueEmitUnit value) => Value = value ?? throw new ArgumentNullException(nameof(value));
+
+    public static implicit operator GlueOutcome(GlueDiagnosticsOnly value) => new(value);
+
+    public static implicit operator GlueOutcome(GlueEmitUnit value) => new(value);
+
+    public bool TryGetValue(out GlueDiagnosticsOnly value)
     {
-        if (other is null) return false;
-        if (HintName != other.HintName || !Equals(Model, other.Model)) return false;
-        return Diagnostics.SequenceEqual(other.Diagnostics);
+        if (Value is GlueDiagnosticsOnly d)
+        {
+            value = d;
+            return true;
+        }
+        value = null!;
+        return false;
     }
 
-    public override bool Equals(object? obj) => Equals(obj as GlueResult);
+    public bool TryGetValue(out GlueEmitUnit value)
+    {
+        if (Value is GlueEmitUnit u)
+        {
+            value = u;
+            return true;
+        }
+        value = null!;
+        return false;
+    }
 
-    public override int GetHashCode() => HintName.GetHashCode() * 31 + Diagnostics.Length;
+    public bool Equals(GlueOutcome other) => Equals(Value, other.Value);
+
+    public override bool Equals(object? obj) => obj is GlueOutcome other && Equals(other);
+
+    public override int GetHashCode() => Value?.GetHashCode() ?? 0;
 }
 
 /// <summary>诊断的可比较表示（不持有语法树）。</summary>

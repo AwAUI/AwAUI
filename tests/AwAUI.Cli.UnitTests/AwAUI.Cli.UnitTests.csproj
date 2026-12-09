@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="$(RepoRoot)build/Tests.props" />
   <PropertyGroup>
-    <!-- AwAUI.Cli 只面向现代 .NET；测试目标与共享的 net10.0/net11.0 配置保持一致。 -->
+    <!-- AwAUI.Cli 面向现代 .NET（开发机工具），同时覆盖 net10.0 与 net11.0。 -->
     <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
   </PropertyGroup>
   <ItemGroup>

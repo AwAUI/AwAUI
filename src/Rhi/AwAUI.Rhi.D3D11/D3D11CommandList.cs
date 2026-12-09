@@ -17,7 +17,7 @@ namespace AwAUI.Rhi.D3D11;
 /// 直接录制意味着 <see cref="Dispose"/> 不会撤销已经进入 GPU 队列的绘制（调用方只在失败路径上丢弃命令列表）。
 /// </para>
 /// </summary>
-internal sealed unsafe class D3D11CommandList : GpuCommandList
+internal sealed class D3D11CommandList : GpuCommandList
 {
     readonly D3D11Device _device;
     readonly IntPtr _context;
@@ -61,14 +61,14 @@ internal sealed unsafe class D3D11CommandList : GpuCommandList
         var (chunk, offset) = Allocate(size, alignment);
         var mapped = default(D3D11MappedSubresource);
         int mapType = offset == 0 ? D3D11Constants.MapWriteDiscard : D3D11Constants.MapWriteNoOverwrite;
-        int hr = Com.Map(_context, chunk.Buffer, 0, mapType, 0, &mapped);
+        int hr = unsafe(Com.Map(_context, chunk.Buffer, 0, mapType, 0, &mapped));
         if (hr < 0) throw new GpuException($"Could not map an upload buffer (HRESULT 0x{hr:X8}).");
         try
         {
             if (data.Length > 0)
             {
                 fixed (byte* source = data)
-                    Buffer.MemoryCopy(source, (byte*)mapped.Data + offset, size, data.Length);
+                    unsafe { Buffer.MemoryCopy(source, (byte*)mapped.Data + offset, size, data.Length); }
             }
         }
         finally
@@ -122,16 +122,16 @@ internal sealed unsafe class D3D11CommandList : GpuCommandList
         // 逻辑 R8（掩码 / 字形）在 D3D11 上存为 RGBA8，上传时按行展开（见 D3D11Mappings.ToPhysicalDxgiFormat）。
         if (target.Format == GpuTextureFormat.R8Unorm)
         {
-            UploadMaskTexture(target, region, data, rowBytes, &box);
+            UploadMaskTexture(target, region, data, rowBytes, in box);
             return;
         }
         fixed (byte* source = data)
         {
-            Com.UpdateSubresource(_context, target.Handle, 0, &box, source, (uint)rowBytes, 0);
+            unsafe { Com.UpdateSubresource(_context, target.Handle, 0, &box, source, (uint)rowBytes, 0); }
         }
     }
 
-    void UploadMaskTexture(D3D11Texture target, PixelRect region, ReadOnlySpan<byte> data, int rowBytes, D3D11Box* box)
+    void UploadMaskTexture(D3D11Texture target, PixelRect region, ReadOnlySpan<byte> data, int rowBytes, in D3D11Box box)
     {
         int width = region.Width;
         int height = region.Height;
@@ -141,9 +141,10 @@ internal sealed unsafe class D3D11CommandList : GpuCommandList
         {
             for (int y = 0; y < height; y++)
                 D3D11Mappings.ExpandMaskRow(data.Slice(y * rowBytes, width), new Span<byte>(temp, y * stride, stride), width);
+            D3D11Box localBox = box;
             fixed (byte* source = temp)
             {
-                Com.UpdateSubresource(_context, target.Handle, 0, box, source, (uint)stride, 0);
+                unsafe { Com.UpdateSubresource(_context, target.Handle, 0, &localBox, source, (uint)stride, 0); }
             }
         }
         finally
@@ -174,7 +175,7 @@ internal sealed unsafe class D3D11CommandList : GpuCommandList
             Bottom = (uint)sourceRect.Bottom,
             Back = 1,
         };
-        Com.CopySubresourceRegion(_context, dst.Handle, 0, (uint)destinationX, (uint)destinationY, 0, src.Handle, 0, &box);
+        unsafe { Com.CopySubresourceRegion(_context, dst.Handle, 0, (uint)destinationX, (uint)destinationY, 0, src.Handle, 0, &box); }
     }
 
     public override GpuReadback ReadTexture(GpuTexture texture, PixelRect rect)
@@ -197,7 +198,7 @@ internal sealed unsafe class D3D11CommandList : GpuCommandList
                 Bottom = (uint)rect.Bottom,
                 Back = 1,
             };
-            Com.CopySubresourceRegion(_context, staging, 0, 0, 0, 0, target.Handle, 0, &box);
+            unsafe { Com.CopySubresourceRegion(_context, staging, 0, 0, 0, 0, target.Handle, 0, &box); }
         }
         readback.Attach(this);
         return readback;
@@ -212,14 +213,8 @@ internal sealed unsafe class D3D11CommandList : GpuCommandList
             throw new ArgumentException("The texture is not a render target.", nameof(desc));
 
         // 先解除所有着色器资源绑定：上一帧用过的纹理可能即将作为渲染目标（D3D11 不允许同一资源同时作为 SRV 与 RTV）。
-        IntPtr* none = stackalloc IntPtr[6];
-        for (int i = 0; i < 6; i++) none[i] = IntPtr.Zero;
-        Com.VSSetShaderResources(_context, 0, 6, none);
-        Com.PSSetShaderResources(_context, 0, 6, none);
-
-        IntPtr rtv = target.Rtv;
-        Com.OMSetRenderTargets(_context, 1, &rtv, IntPtr.Zero);
-
+        Span<IntPtr> noneSpan = stackalloc IntPtr[6];
+        noneSpan.Clear();
         var viewport = new D3D11Viewport
         {
             TopLeftX = 0,
@@ -229,25 +224,34 @@ internal sealed unsafe class D3D11CommandList : GpuCommandList
             MinDepth = 0,
             MaxDepth = 1,
         };
-        Com.RSSetViewports(_context, 1, &viewport);
         var full = new D3D11Rect { Left = 0, Top = 0, Right = target.Width, Bottom = target.Height };
-        Com.RSSetScissorRects(_context, 1, &full);
-        Com.RSSetState(_context, _device.RasterizerState);
-
-        // 常量缓冲在通道开始时绑定；SetUniforms / SetBuffer 之后只更新内容。
+        IntPtr rtv = target.Rtv;
         IntPtr uniforms = _device.UniformBuffer;
-        Com.VSSetConstantBuffers(_context, 0, 1, &uniforms);
-        Com.PSSetConstantBuffers(_context, 0, 1, &uniforms);
         IntPtr bases = _device.BufferBasesBuffer;
-        Com.VSSetConstantBuffers(_context, 1, 1, &bases);
-        Com.PSSetConstantBuffers(_context, 1, 1, &bases);
+        unsafe
+        {
+            fixed (IntPtr* none = noneSpan)
+            {
+                Com.VSSetShaderResources(_context, 0, 6, none);
+                Com.PSSetShaderResources(_context, 0, 6, none);
+            }
+            Com.OMSetRenderTargets(_context, 1, &rtv, IntPtr.Zero);
+            Com.RSSetViewports(_context, 1, &viewport);
+            Com.RSSetScissorRects(_context, 1, &full);
+            Com.RSSetState(_context, _device.RasterizerState);
+            // 常量缓冲在通道开始时绑定；SetUniforms / SetBuffer 之后只更新内容。
+            Com.VSSetConstantBuffers(_context, 0, 1, &uniforms);
+            Com.PSSetConstantBuffers(_context, 0, 1, &uniforms);
+            Com.VSSetConstantBuffers(_context, 1, 1, &bases);
+            Com.PSSetConstantBuffers(_context, 1, 1, &bases);
+        }
 
         if (desc.Load == GpuLoadAction.Clear)
         {
             Span<float> clear = stackalloc float[4];
             D3D11Mappings.PremultiplyClearColor(desc.ClearColor, clear);
             fixed (float* p = clear)
-                Com.ClearRenderTargetView(_context, rtv, p);
+                unsafe { Com.ClearRenderTargetView(_context, rtv, p); }
         }
 
         _pass = new D3D11RenderPass(this, _device, target);
@@ -367,7 +371,7 @@ internal sealed unsafe class D3D11CommandList : GpuCommandList
     }
 }
 
-internal sealed unsafe class D3D11RenderPass : GpuRenderPass
+internal sealed class D3D11RenderPass : GpuRenderPass
 {
     readonly D3D11CommandList _owner;
     readonly D3D11Device _device;
@@ -417,7 +421,7 @@ internal sealed unsafe class D3D11RenderPass : GpuRenderPass
         }
         Com.IASetPrimitiveTopology(context, D3D11Constants.PrimitiveTopologyTriangleStrip);
         Com.RSSetState(context, _device.RasterizerState);
-        Com.OMSetBlendState(context, _device.BlendState(blend), null, 0xFFFFFFFF);
+        unsafe { Com.OMSetBlendState(context, _device.BlendState(blend), null, 0xFFFFFFFF); }
     }
 
     public override void SetScissor(PixelRect rect)
@@ -426,7 +430,7 @@ internal sealed unsafe class D3D11RenderPass : GpuRenderPass
         // D3D11 的裁剪矩形不能为空：用 1×1 并在调用方跳过绘制
         if (rect.IsEmpty) rect = new PixelRect(0, 0, 1, 1);
         var scissor = new D3D11Rect { Left = rect.X, Top = rect.Y, Right = rect.Right, Bottom = rect.Bottom };
-        Com.RSSetScissorRects(Context, 1, &scissor);
+        unsafe { Com.RSSetScissorRects(Context, 1, &scissor); }
     }
 
     public override void SetTexture(int slot, GpuTexture texture, GpuSamplerFilter filter = GpuSamplerFilter.Nearest)
@@ -436,9 +440,13 @@ internal sealed unsafe class D3D11RenderPass : GpuRenderPass
             throw new ArgumentException("The texture does not have a shader resource view.", nameof(texture));
         uint register = (uint)(2 + slot);
         IntPtr srv = t.Srv;
-        Com.PSSetShaderResources(Context, register, 1, &srv);
         IntPtr sampler = _device.Sampler(filter);
-        Com.PSSetSamplers(Context, register, 1, &sampler);
+        var context = Context;
+        unsafe
+        {
+            Com.PSSetShaderResources(context, register, 1, &srv);
+            Com.PSSetSamplers(context, register, 1, &sampler);
+        }
     }
 
     public override void SetBuffer(int slot, in GpuBufferRange range)
@@ -463,11 +471,15 @@ internal sealed unsafe class D3D11RenderPass : GpuRenderPass
         }
 
         var context = Context;
-        IntPtr* srvs = stackalloc IntPtr[2];
-        srvs[0] = _instanceSrv;
-        srvs[1] = _clipSrv;
-        Com.VSSetShaderResources(context, 0, 2, srvs);
-        Com.PSSetShaderResources(context, 0, 2, srvs);
+        ReadOnlySpan<IntPtr> srvSpan = [_instanceSrv, _clipSrv];
+        fixed (IntPtr* srvs = srvSpan)
+        {
+            unsafe
+            {
+                Com.VSSetShaderResources(context, 0, 2, srvs);
+                Com.PSSetShaderResources(context, 0, 2, srvs);
+            }
+        }
 
         _basesDirty = true;
         PublishBases(_instanceBase);
@@ -484,7 +496,7 @@ internal sealed unsafe class D3D11RenderPass : GpuRenderPass
         if (hr < 0) throw new GpuException($"Could not map the buffer-bases constant buffer (HRESULT 0x{hr:X8}).");
         try
         {
-            var data = new Span<uint>((void*)mapped, 4);
+            var data = unsafe(new Span<uint>((void*)mapped, 4));
             data[0] = instanceWordBase;
             data[1] = _clipBase;
             data[2] = 0;
@@ -509,7 +521,7 @@ internal sealed unsafe class D3D11RenderPass : GpuRenderPass
         if (hr < 0) throw new GpuException($"Could not map the uniform constant buffer (HRESULT 0x{hr:X8}).");
         try
         {
-            var destination = new Span<byte>((void*)mapped, 4096);
+            var destination = unsafe(new Span<byte>((void*)mapped, 4096));
             data.CopyTo(destination);
             // WRITE_DISCARD 之后缓冲内容未定义。着色器只读声明的常量（目前 32 字节，与上传的数据等长）；
             // 保守起见把其后到 256 字节（常量缓冲偏移粒度，16 个寄存器）清零，而不是每次清满 4 KB。
@@ -536,14 +548,14 @@ internal sealed unsafe class D3D11RenderPass : GpuRenderPass
         // 解绑颜色附件：接在通道之后的 CopyTexture / DstCopy 可能以这张纹理为拷贝源，
         // D3D11 不允许源资源仍绑定为渲染目标（下一次 BeginRenderPass 会重新绑定）。
         IntPtr none = IntPtr.Zero;
-        Com.OMSetRenderTargets(_context, 0, &none, IntPtr.Zero);
+        unsafe { Com.OMSetRenderTargets(_context, 0, &none, IntPtr.Zero); }
         _owner.PassEnded(this);
     }
 
     internal void Abandon() => End();
 }
 
-internal sealed unsafe class D3D11Submission : GpuSubmission
+internal sealed class D3D11Submission : GpuSubmission
 {
     readonly D3D11Device _device;
     readonly IntPtr _context;
@@ -583,7 +595,7 @@ internal sealed unsafe class D3D11Submission : GpuSubmission
                 return true;
             }
             int value = 0;
-            int hr = Com.GetData(_context, _event, &value, 4, D3D11Constants.AsyncGetDataDoNotFlush);
+            int hr = unsafe(Com.GetData(_context, _event, &value, 4, D3D11Constants.AsyncGetDataDoNotFlush));
             if (hr == D3D11Constants.S_OK)
             {
                 Finish();
@@ -616,7 +628,7 @@ internal sealed unsafe class D3D11Submission : GpuSubmission
         {
             int value = 0;
             // flags = 0：允许运行时刷新命令缓冲并阻塞到查询数据可用。
-            int hr = Com.GetData(_context, _event, &value, 4, 0);
+            int hr = unsafe(Com.GetData(_context, _event, &value, 4, 0));
             if (hr < 0)
             {
                 _failed = true;
@@ -636,9 +648,13 @@ internal sealed unsafe class D3D11Submission : GpuSubmission
         {
             var disjoint = default(D3D11QueryTimestampDisjoint);
             ulong start = 0, end = 0;
-            int h0 = Com.GetData(_context, _disjoint, &disjoint, (uint)sizeof(D3D11QueryTimestampDisjoint), D3D11Constants.AsyncGetDataDoNotFlush);
-            int h1 = Com.GetData(_context, _timestampStart, &start, 8, D3D11Constants.AsyncGetDataDoNotFlush);
-            int h2 = Com.GetData(_context, _timestampEnd, &end, 8, D3D11Constants.AsyncGetDataDoNotFlush);
+            int h0, h1, h2;
+            unsafe
+            {
+                h0 = Com.GetData(_context, _disjoint, &disjoint, (uint)sizeof(D3D11QueryTimestampDisjoint), D3D11Constants.AsyncGetDataDoNotFlush);
+                h1 = Com.GetData(_context, _timestampStart, &start, 8, D3D11Constants.AsyncGetDataDoNotFlush);
+                h2 = Com.GetData(_context, _timestampEnd, &end, 8, D3D11Constants.AsyncGetDataDoNotFlush);
+            }
             if (h0 == D3D11Constants.S_OK && h1 == D3D11Constants.S_OK && h2 == D3D11Constants.S_OK
                 && disjoint.Disjoint == 0 && disjoint.Frequency != 0 && end > start)
             {
@@ -672,7 +688,7 @@ internal sealed unsafe class D3D11Submission : GpuSubmission
     }
 }
 
-internal sealed unsafe class D3D11Readback : GpuReadback
+internal sealed class D3D11Readback : GpuReadback
 {
     readonly D3D11Device _device;
     D3D11CommandList? _owner;
@@ -698,7 +714,7 @@ internal sealed unsafe class D3D11Readback : GpuReadback
             throw new ArgumentException("Destination is too small.", nameof(destination));
 
         var mapped = default(D3D11MappedSubresource);
-        int hr = Com.Map(_device.Context, _staging, 0, D3D11Constants.MapRead, 0, &mapped);
+        int hr = unsafe(Com.Map(_device.Context, _staging, 0, D3D11Constants.MapRead, 0, &mapped));
         if (hr < 0) throw new GpuException($"Could not map the readback staging texture (HRESULT 0x{hr:X8}).");
         try
         {
@@ -708,15 +724,15 @@ internal sealed unsafe class D3D11Readback : GpuReadback
                 // 暂存纹理是 RGBA8（见 D3D11Mappings.ToPhysicalDxgiFormat），读回时取 R 通道。
                 for (int y = 0; y < Size.Height; y++)
                 {
-                    var row = new ReadOnlySpan<byte>(source + (long)y * mapped.RowPitch, 4 * RowBytes);
+                    var row = unsafe(new ReadOnlySpan<byte>(source + (long)y * mapped.RowPitch, 4 * RowBytes));
                     D3D11Mappings.CollapseMaskRow(row, destination.Slice(y * destinationRowBytes, RowBytes), RowBytes);
                 }
                 return;
             }
             for (int y = 0; y < Size.Height; y++)
             {
-                new ReadOnlySpan<byte>(source + (long)y * mapped.RowPitch, RowBytes)
-                    .CopyTo(destination.Slice(y * destinationRowBytes, RowBytes));
+                var row = unsafe(new ReadOnlySpan<byte>(source + (long)y * mapped.RowPitch, RowBytes));
+                row.CopyTo(destination.Slice(y * destinationRowBytes, RowBytes));
             }
         }
         finally

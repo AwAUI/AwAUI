@@ -360,7 +360,7 @@ public static class CssUnits
 /// 元素的 used color-scheme（CSS Color Adjust 1 §2）：由级联按元素的 <c>color-scheme</c> 与环境的 <c>prefers-color-scheme</c> 惰性求出，
 /// 读取环境时把样式标记为依赖环境（偏好变化时重算）。
 /// </summary>
-internal abstract class ColorSchemeSource
+internal closed class ColorSchemeSource
 {
     /// <summary>是否使用深色方案。</summary>
     public abstract bool IsDark { get; }

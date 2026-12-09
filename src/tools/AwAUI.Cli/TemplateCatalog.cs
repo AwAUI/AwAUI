@@ -2,8 +2,35 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
+#if NET11_0_OR_GREATER
+using System.Text.Json.Serialization;
+#endif
 
 namespace AwAUI.Cli;
+
+/// <summary><c>template.json</c> 中 <c>shortName</c> 的 C# 15 联合体（单字符串或字符串数组；.NET 11 STJ 原生零 <c>JsonDocument</c> 缓冲）。</summary>
+internal union ShortNameSpec(string, string[]);
+
+#if NET11_0_OR_GREATER
+internal sealed class TemplateConfigDto
+{
+    [JsonPropertyName("identity")]
+    public string? Identity { get; set; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; set; }
+
+    [JsonPropertyName("sourceName")]
+    public string? SourceName { get; set; }
+
+    [JsonPropertyName("shortName")]
+    public ShortNameSpec ShortName { get; set; }
+}
+
+[JsonSerializable(typeof(TemplateConfigDto))]
+[JsonSerializable(typeof(ComponentRegistryPayload))]
+internal partial class TemplateJsonContext : JsonSerializerContext;
+#endif
 
 /// <summary>模板目录读取失败（缺字段、JSON 非法等）。</summary>
 public sealed class TemplateException : Exception
@@ -101,7 +128,8 @@ public static class TemplateCatalog
     /// </summary>
     public static string? FindDefaultRoot(string baseDirectory, string currentDirectory)
     {
-        foreach (string? start in new[] { baseDirectory, currentDirectory })
+        ReadOnlySpan<string?> starts = [baseDirectory, currentDirectory];
+        foreach (string? start in starts)
         {
             if (string.IsNullOrEmpty(start)) continue;
             DirectoryInfo? directory;
@@ -126,10 +154,11 @@ public static class TemplateCatalog
 
     static ProjectTemplate Read(string directory, string configPath)
     {
-        JsonDocument document;
+#if NET11_0_OR_GREATER
+        TemplateConfigDto? dto;
         try
         {
-            document = JsonDocument.Parse(File.ReadAllText(configPath));
+            dto = JsonSerializer.Deserialize(File.ReadAllBytes(configPath), TemplateJsonContext.Default.TemplateConfigDto);
         }
         catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
         {
@@ -140,40 +169,97 @@ public static class TemplateCatalog
             throw new TemplateException("模板配置不是合法 JSON '" + configPath + "': " + ex.Message, ex);
         }
 
+        if (dto is null)
+            throw new TemplateException("模板配置必须是 JSON 对象: " + configPath);
+
+        string identity = RequireNonEmpty(dto.Identity, "identity", configPath);
+        string name = RequireNonEmpty(dto.Name, "name", configPath);
+        string sourceName = RequireNonEmpty(dto.SourceName, "sourceName", configPath);
+
+        List<string> shortNames = ParseShortNames(dto.ShortName, configPath);
+#else
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(File.ReadAllBytes(configPath));
+        }
+        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+        {
+            throw new TemplateException("无法读取模板配置 '" + configPath + "': " + ex.Message, ex);
+        }
+        catch (JsonException ex)
+        {
+            throw new TemplateException("模板配置不是合法 JSON '" + configPath + "': " + ex.Message, ex);
+        }
+
+        string identity;
+        string name;
+        string sourceName;
+        ShortNameSpec spec;
         using (document)
         {
             JsonElement root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
                 throw new TemplateException("模板配置必须是 JSON 对象: " + configPath);
 
-            string identity = RequiredString(root, "identity", configPath);
-            string name = RequiredString(root, "name", configPath);
-            string sourceName = RequiredString(root, "sourceName", configPath);
+            identity = RequiredString(root, "identity", configPath);
+            name = RequiredString(root, "name", configPath);
+            sourceName = RequiredString(root, "sourceName", configPath);
 
-            var shortNames = new List<string>();
             if (!root.TryGetProperty("shortName", out JsonElement shortName))
                 throw new TemplateException("模板配置缺少 shortName: " + configPath);
+
             if (shortName.ValueKind == JsonValueKind.String)
             {
-                shortNames.Add(shortName.GetString()!);
+                spec = shortName.GetString()!;
             }
             else if (shortName.ValueKind == JsonValueKind.Array)
             {
+                List<string> items = [];
                 foreach (JsonElement item in shortName.EnumerateArray())
                     if (item.ValueKind == JsonValueKind.String)
-                        shortNames.Add(item.GetString()!);
+                        items.Add(item.GetString()!);
+                spec = items.ToArray();
             }
             else
             {
                 throw new TemplateException("模板配置的 shortName 必须是字符串或字符串数组: " + configPath);
             }
-            if (shortNames.Count == 0)
-                throw new TemplateException("模板配置的 shortName 为空: " + configPath);
-
-            return new ProjectTemplate(directory, identity, name, sourceName, shortNames);
         }
+
+        List<string> shortNames = ParseShortNames(spec, configPath);
+#endif
+        if (shortNames.Count == 0)
+            throw new TemplateException("模板配置的 shortName 为空: " + configPath);
+
+        return new ProjectTemplate(directory, identity, name, sourceName, shortNames);
     }
 
+    static List<string> ParseShortNames(ShortNameSpec spec, string configPath) => spec switch
+    {
+        string s when !string.IsNullOrEmpty(s) => [s],
+        string => [],
+        string[] arr => FilterStrings(arr),
+        null => throw new TemplateException("模板配置缺少 shortName: " + configPath),
+    };
+
+    static List<string> FilterStrings(string[] arr)
+    {
+        List<string> result = [with(capacity: arr.Length)];
+        foreach (string item in arr)
+            if (item is not null)
+                result.Add(item);
+        return result;
+    }
+
+#if NET11_0_OR_GREATER
+    static string RequireNonEmpty(string? value, string property, string configPath)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            throw new TemplateException("模板配置缺少字符串字段 " + property + ": " + configPath);
+        return value;
+    }
+#else
     static string RequiredString(JsonElement root, string property, string configPath)
     {
         if (!root.TryGetProperty(property, out JsonElement value) || value.ValueKind != JsonValueKind.String ||
@@ -181,4 +267,5 @@ public static class TemplateCatalog
             throw new TemplateException("模板配置缺少字符串字段 " + property + ": " + configPath);
         return value.GetString()!;
     }
+#endif
 }

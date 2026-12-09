@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace AwAUI.Rhi.Gles.Interop;
 
@@ -103,8 +106,8 @@ internal static class GlConstants
     public const uint GL_WAIT_FAILED = 0x911D;
 }
 
-// ------------------------------------------------------------------ 函数指针签名
-// 全部是 blittable 签名（IntPtr / 整数 / 浮点），netstandard2.0 上同样可用。
+// ------------------------------------------------------------------ 单元测试桩委托签名（仅 CreateForTests 使用）
+// 生产路径直接使用 delegate* unmanaged[Stdcall] 原生函数指针 calli，零托管委托分配、零封送跳板。
 
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate IntPtr GlGetStringDelegate(uint name);
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate uint GlGetErrorDelegate();
@@ -186,7 +189,11 @@ internal static class GlConstants
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlFlushDelegate();
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlEglImageTargetTexture2DOesDelegate(uint target, IntPtr image);
 
-/// <summary>动态装载的 GLES 3.0 入口点。所有入口点都在 GL 上下文 current 时调用才有效。</summary>
+/// <summary>
+/// 动态装载的 GLES 3.0 非托管函数指针表（C# 15 内存安全 Discharge / Propagate 边界）。
+/// 生产路径直接将 <c>eglGetProcAddress</c> 指针存入 <c>delegate* unmanaged[Stdcall]</c> 字段并以 <c>calli</c> 调用（零托管委托分配）；
+/// 纯标量/单句柄入口在内部 Discharge，裸内存指针入口标记 <c>unsafe</c> 向调用方 Propagate 内存生命周期契约。
+/// </summary>
 internal sealed class GlesApi
 {
     /// <summary>候选库名，按优先顺序（Linux / Android / ANGLE）。GL 入口点优先经 eglGetProcAddress 取得，库只作后备。</summary>
@@ -195,168 +202,538 @@ internal sealed class GlesApi
         "libGLESv2.so.2", "libGLESv3.so", "libGLESv2.so", "libGLESv2.dylib", "libGLESv2.dll", "GLESv2",
     };
 
-    public GlGetStringDelegate GetString { get; }
-    public GlGetErrorDelegate GetError { get; }
-    public GlGetIntegervDelegate GetIntegerv { get; }
-    public GlGenTexturesDelegate GenTextures { get; }
-    public GlDeleteTexturesDelegate DeleteTextures { get; }
-    public GlBindTextureDelegate BindTexture { get; }
-    public GlTexImage2DDelegate TexImage2D { get; }
-    public GlTexSubImage2DDelegate TexSubImage2D { get; }
-    public GlTexParameteriDelegate TexParameteri { get; }
-    public GlActiveTextureDelegate ActiveTexture { get; }
-    public GlGenSamplersDelegate GenSamplers { get; }
-    public GlDeleteSamplersDelegate DeleteSamplers { get; }
-    public GlBindSamplerDelegate BindSampler { get; }
-    public GlSamplerParameteriDelegate SamplerParameteri { get; }
-    public GlGenVertexArraysDelegate GenVertexArrays { get; }
-    public GlBindVertexArrayDelegate BindVertexArray { get; }
-    public GlDeleteVertexArraysDelegate DeleteVertexArrays { get; }
-    public GlEnableVertexAttribArrayDelegate EnableVertexAttribArray { get; }
-    public GlVertexAttribPointerDelegate VertexAttribPointer { get; }
-    public GlVertexAttribIPointerDelegate VertexAttribIPointer { get; }
-    public GlVertexAttribDivisorDelegate VertexAttribDivisor { get; }
-    public GlGenBuffersDelegate GenBuffers { get; }
-    public GlDeleteBuffersDelegate DeleteBuffers { get; }
-    public GlBindBufferDelegate BindBuffer { get; }
-    public GlBufferDataDelegate BufferData { get; }
-    public GlBufferSubDataDelegate BufferSubData { get; }
-    public GlBindBufferBaseDelegate BindBufferBase { get; }
-    public GlCreateShaderDelegate CreateShader { get; }
-    public GlShaderSourceDelegate ShaderSource { get; }
-    public GlCompileShaderDelegate CompileShader { get; }
-    public GlGetShaderivDelegate GetShaderiv { get; }
-    public GlGetShaderInfoLogDelegate GetShaderInfoLog { get; }
-    public GlDeleteShaderDelegate DeleteShader { get; }
-    public GlCreateProgramDelegate CreateProgram { get; }
-    public GlAttachShaderDelegate AttachShader { get; }
-    public GlLinkProgramDelegate LinkProgram { get; }
-    public GlGetProgramivDelegate GetProgramiv { get; }
-    public GlGetProgramInfoLogDelegate GetProgramInfoLog { get; }
-    public GlDeleteProgramDelegate DeleteProgram { get; }
-    public GlUseProgramDelegate UseProgram { get; }
-    public GlGetUniformLocationDelegate GetUniformLocation { get; }
-    public GlGetUniformBlockIndexDelegate GetUniformBlockIndex { get; }
-    public GlUniformBlockBindingDelegate UniformBlockBinding { get; }
-    public GlUniform1iDelegate Uniform1i { get; }
-    public GlDrawArraysInstancedDelegate DrawArraysInstanced { get; }
-    public GlEnableDelegate Enable { get; }
-    public GlDisableDelegate Disable { get; }
-    public GlBlendFuncSeparateDelegate BlendFuncSeparate { get; }
-    public GlBlendEquationDelegate BlendEquation { get; }
-    public GlViewportDelegate Viewport { get; }
-    public GlScissorDelegate Scissor { get; }
-    public GlClearColorDelegate ClearColor { get; }
-    public GlClearDelegate Clear { get; }
-    public GlColorMaskDelegate ColorMask { get; }
-    public GlPixelStoreiDelegate PixelStorei { get; }
-    public GlReadPixelsDelegate ReadPixels { get; }
-    public GlBlitFramebufferDelegate BlitFramebuffer { get; }
-    public GlGenFramebuffersDelegate GenFramebuffers { get; }
-    public GlDeleteFramebuffersDelegate DeleteFramebuffers { get; }
-    public GlBindFramebufferDelegate BindFramebuffer { get; }
-    public GlFramebufferTexture2DDelegate FramebufferTexture2D { get; }
-    public GlCheckFramebufferStatusDelegate CheckFramebufferStatus { get; }
-    public GlCopyTexSubImage2DDelegate CopyTexSubImage2D { get; }
-    public GlFenceSyncDelegate FenceSync { get; }
-    public GlClientWaitSyncDelegate ClientWaitSync { get; }
-    public GlDeleteSyncDelegate DeleteSync { get; }
-    public GlFinishDelegate Finish { get; }
-    public GlFlushDelegate Flush { get; }
-    public GlEglImageTargetTexture2DOesDelegate? EglImageTargetTexture2DOes { get; }
+    // 仅在 CreateForTests 中持有被 Marshal.GetFunctionPointerForDelegate 暴露的测试委托，防止 GC 回收；生产路径为 null。
+    readonly List<Delegate>? _pinnedTestDelegates;
+
+    readonly delegate* unmanaged[Stdcall]<uint, IntPtr> _getString;
+    readonly delegate* unmanaged[Stdcall]<uint> _getError;
+    readonly delegate* unmanaged[Stdcall]<uint, int*, void> _getIntegerv;
+    readonly delegate* unmanaged[Stdcall]<int, int*, void> _genTextures;
+    readonly delegate* unmanaged[Stdcall]<int, int*, void> _deleteTextures;
+    readonly delegate* unmanaged[Stdcall]<uint, int, void> _bindTexture;
+    readonly delegate* unmanaged[Stdcall]<uint, int, int, int, int, int, uint, uint, IntPtr, void> _texImage2D;
+    readonly delegate* unmanaged[Stdcall]<uint, int, int, int, int, int, uint, uint, IntPtr, void> _texSubImage2D;
+    readonly delegate* unmanaged[Stdcall]<uint, uint, int, void> _texParameteri;
+    readonly delegate* unmanaged[Stdcall]<uint, void> _activeTexture;
+    readonly delegate* unmanaged[Stdcall]<int, int*, void> _genSamplers;
+    readonly delegate* unmanaged[Stdcall]<int, int*, void> _deleteSamplers;
+    readonly delegate* unmanaged[Stdcall]<uint, int, void> _bindSampler;
+    readonly delegate* unmanaged[Stdcall]<int, uint, int, void> _samplerParameteri;
+    readonly delegate* unmanaged[Stdcall]<int, int*, void> _genVertexArrays;
+    readonly delegate* unmanaged[Stdcall]<int, void> _bindVertexArray;
+    readonly delegate* unmanaged[Stdcall]<int, int*, void> _deleteVertexArrays;
+    readonly delegate* unmanaged[Stdcall]<uint, void> _enableVertexAttribArray;
+    readonly delegate* unmanaged[Stdcall]<uint, int, uint, byte, int, IntPtr, void> _vertexAttribPointer;
+    readonly delegate* unmanaged[Stdcall]<uint, int, uint, int, IntPtr, void> _vertexAttribIPointer;
+    readonly delegate* unmanaged[Stdcall]<uint, uint, void> _vertexAttribDivisor;
+    readonly delegate* unmanaged[Stdcall]<int, int*, void> _genBuffers;
+    readonly delegate* unmanaged[Stdcall]<int, int*, void> _deleteBuffers;
+    readonly delegate* unmanaged[Stdcall]<uint, int, void> _bindBuffer;
+    readonly delegate* unmanaged[Stdcall]<uint, IntPtr, IntPtr, uint, void> _bufferData;
+    readonly delegate* unmanaged[Stdcall]<uint, IntPtr, IntPtr, IntPtr, void> _bufferSubData;
+    readonly delegate* unmanaged[Stdcall]<uint, uint, int, void> _bindBufferBase;
+    readonly delegate* unmanaged[Stdcall]<uint, int> _createShader;
+    readonly delegate* unmanaged[Stdcall]<int, int, IntPtr, IntPtr, void> _shaderSource;
+    readonly delegate* unmanaged[Stdcall]<int, void> _compileShader;
+    readonly delegate* unmanaged[Stdcall]<int, uint, int*, void> _getShaderiv;
+    readonly delegate* unmanaged[Stdcall]<int, int, int*, IntPtr, void> _getShaderInfoLog;
+    readonly delegate* unmanaged[Stdcall]<int, void> _deleteShader;
+    readonly delegate* unmanaged[Stdcall]<int> _createProgram;
+    readonly delegate* unmanaged[Stdcall]<int, int, void> _attachShader;
+    readonly delegate* unmanaged[Stdcall]<int, void> _linkProgram;
+    readonly delegate* unmanaged[Stdcall]<int, uint, int*, void> _getProgramiv;
+    readonly delegate* unmanaged[Stdcall]<int, int, int*, IntPtr, void> _getProgramInfoLog;
+    readonly delegate* unmanaged[Stdcall]<int, void> _deleteProgram;
+    readonly delegate* unmanaged[Stdcall]<int, void> _useProgram;
+    readonly delegate* unmanaged[Stdcall]<int, byte*, int> _getUniformLocation;
+    readonly delegate* unmanaged[Stdcall]<int, byte*, uint> _getUniformBlockIndex;
+    readonly delegate* unmanaged[Stdcall]<int, uint, uint, void> _uniformBlockBinding;
+    readonly delegate* unmanaged[Stdcall]<int, int, void> _uniform1i;
+    readonly delegate* unmanaged[Stdcall]<uint, int, int, int, void> _drawArraysInstanced;
+    readonly delegate* unmanaged[Stdcall]<uint, void> _enable;
+    readonly delegate* unmanaged[Stdcall]<uint, void> _disable;
+    readonly delegate* unmanaged[Stdcall]<uint, uint, uint, uint, void> _blendFuncSeparate;
+    readonly delegate* unmanaged[Stdcall]<uint, void> _blendEquation;
+    readonly delegate* unmanaged[Stdcall]<int, int, int, int, void> _viewport;
+    readonly delegate* unmanaged[Stdcall]<int, int, int, int, void> _scissor;
+    readonly delegate* unmanaged[Stdcall]<float, float, float, float, void> _clearColor;
+    readonly delegate* unmanaged[Stdcall]<uint, void> _clear;
+    readonly delegate* unmanaged[Stdcall]<byte, byte, byte, byte, void> _colorMask;
+    readonly delegate* unmanaged[Stdcall]<uint, int, void> _pixelStorei;
+    readonly delegate* unmanaged[Stdcall]<int, int, int, int, uint, uint, IntPtr, void> _readPixels;
+    readonly delegate* unmanaged[Stdcall]<int, int, int, int, int, int, int, int, uint, uint, void> _blitFramebuffer;
+    readonly delegate* unmanaged[Stdcall]<int, int*, void> _genFramebuffers;
+    readonly delegate* unmanaged[Stdcall]<int, int*, void> _deleteFramebuffers;
+    readonly delegate* unmanaged[Stdcall]<uint, int, void> _bindFramebuffer;
+    readonly delegate* unmanaged[Stdcall]<uint, uint, uint, int, int, void> _framebufferTexture2D;
+    readonly delegate* unmanaged[Stdcall]<uint, uint> _checkFramebufferStatus;
+    readonly delegate* unmanaged[Stdcall]<uint, int, int, int, int, int, int, int, void> _copyTexSubImage2D;
+    readonly delegate* unmanaged[Stdcall]<uint, uint, IntPtr> _fenceSync;
+    readonly delegate* unmanaged[Stdcall]<IntPtr, uint, ulong, uint> _clientWaitSync;
+    readonly delegate* unmanaged[Stdcall]<IntPtr, void> _deleteSync;
+    readonly delegate* unmanaged[Stdcall]<void> _finish;
+    readonly delegate* unmanaged[Stdcall]<void> _flush;
+    readonly delegate* unmanaged[Stdcall]<uint, IntPtr, void> _eglImageTargetTexture2DOes;
 
     GlesApi(Func<string, IntPtr>? resolvePtr, Func<string, Type, Delegate?>? resolveDelegate)
     {
-        T Get<T>(string name) where T : Delegate
+        List<Delegate>? pinned = resolveDelegate is not null ? new List<Delegate>(60) : null;
+        _pinnedTestDelegates = pinned;
+
+        IntPtr GetPtr<T>(string name) where T : Delegate
         {
             if (resolveDelegate is not null)
             {
-                return (resolveDelegate(name, typeof(T)) as T)
-                       ?? throw new MissingMemberException("GL function not found: " + name);
+                var d = (resolveDelegate(name, typeof(T)) as T)
+                        ?? throw new MissingMemberException("GL function not found: " + name);
+                pinned!.Add(d);
+                return Marshal.GetFunctionPointerForDelegate(d);
             }
-            var p = resolvePtr!(name);
-            return NativeLibraryLoader.TryGetDelegate<T>(p)
-                   ?? throw new MissingMemberException("GL function not found: " + name);
+            IntPtr p = resolvePtr!(name);
+            if (p == IntPtr.Zero)
+                throw new MissingMemberException("GL function not found: " + name);
+            return p;
         }
 
-        T? GetOpt<T>(string name) where T : Delegate
+        IntPtr GetOptPtr<T>(string name) where T : Delegate
         {
             if (resolveDelegate is not null)
-                return resolveDelegate(name, typeof(T)) as T;
-            var p = resolvePtr!(name);
-            return NativeLibraryLoader.TryGetDelegate<T>(p);
+            {
+                if (resolveDelegate(name, typeof(T)) is not T d) return IntPtr.Zero;
+                pinned!.Add(d);
+                return Marshal.GetFunctionPointerForDelegate(d);
+            }
+            return resolvePtr!(name);
         }
 
-        GetString = Get<GlGetStringDelegate>("glGetString");
-        GetError = Get<GlGetErrorDelegate>("glGetError");
-        GetIntegerv = Get<GlGetIntegervDelegate>("glGetIntegerv");
-        GenTextures = Get<GlGenTexturesDelegate>("glGenTextures");
-        DeleteTextures = Get<GlDeleteTexturesDelegate>("glDeleteTextures");
-        BindTexture = Get<GlBindTextureDelegate>("glBindTexture");
-        TexImage2D = Get<GlTexImage2DDelegate>("glTexImage2D");
-        TexSubImage2D = Get<GlTexSubImage2DDelegate>("glTexSubImage2D");
-        TexParameteri = Get<GlTexParameteriDelegate>("glTexParameteri");
-        ActiveTexture = Get<GlActiveTextureDelegate>("glActiveTexture");
-        GenSamplers = Get<GlGenSamplersDelegate>("glGenSamplers");
-        DeleteSamplers = Get<GlDeleteSamplersDelegate>("glDeleteSamplers");
-        BindSampler = Get<GlBindSamplerDelegate>("glBindSampler");
-        SamplerParameteri = Get<GlSamplerParameteriDelegate>("glSamplerParameteri");
-        GenVertexArrays = Get<GlGenVertexArraysDelegate>("glGenVertexArrays");
-        BindVertexArray = Get<GlBindVertexArrayDelegate>("glBindVertexArray");
-        DeleteVertexArrays = Get<GlDeleteVertexArraysDelegate>("glDeleteVertexArrays");
-        EnableVertexAttribArray = Get<GlEnableVertexAttribArrayDelegate>("glEnableVertexAttribArray");
-        VertexAttribPointer = Get<GlVertexAttribPointerDelegate>("glVertexAttribPointer");
-        VertexAttribIPointer = Get<GlVertexAttribIPointerDelegate>("glVertexAttribIPointer");
-        VertexAttribDivisor = Get<GlVertexAttribDivisorDelegate>("glVertexAttribDivisor");
-        GenBuffers = Get<GlGenBuffersDelegate>("glGenBuffers");
-        DeleteBuffers = Get<GlDeleteBuffersDelegate>("glDeleteBuffers");
-        BindBuffer = Get<GlBindBufferDelegate>("glBindBuffer");
-        BufferData = Get<GlBufferDataDelegate>("glBufferData");
-        BufferSubData = Get<GlBufferSubDataDelegate>("glBufferSubData");
-        BindBufferBase = Get<GlBindBufferBaseDelegate>("glBindBufferBase");
-        CreateShader = Get<GlCreateShaderDelegate>("glCreateShader");
-        ShaderSource = Get<GlShaderSourceDelegate>("glShaderSource");
-        CompileShader = Get<GlCompileShaderDelegate>("glCompileShader");
-        GetShaderiv = Get<GlGetShaderivDelegate>("glGetShaderiv");
-        GetShaderInfoLog = Get<GlGetShaderInfoLogDelegate>("glGetShaderInfoLog");
-        DeleteShader = Get<GlDeleteShaderDelegate>("glDeleteShader");
-        CreateProgram = Get<GlCreateProgramDelegate>("glCreateProgram");
-        AttachShader = Get<GlAttachShaderDelegate>("glAttachShader");
-        LinkProgram = Get<GlLinkProgramDelegate>("glLinkProgram");
-        GetProgramiv = Get<GlGetProgramivDelegate>("glGetProgramiv");
-        GetProgramInfoLog = Get<GlGetProgramInfoLogDelegate>("glGetProgramInfoLog");
-        DeleteProgram = Get<GlDeleteProgramDelegate>("glDeleteProgram");
-        UseProgram = Get<GlUseProgramDelegate>("glUseProgram");
-        GetUniformLocation = Get<GlGetUniformLocationDelegate>("glGetUniformLocation");
-        GetUniformBlockIndex = Get<GlGetUniformBlockIndexDelegate>("glGetUniformBlockIndex");
-        UniformBlockBinding = Get<GlUniformBlockBindingDelegate>("glUniformBlockBinding");
-        Uniform1i = Get<GlUniform1iDelegate>("glUniform1i");
-        DrawArraysInstanced = Get<GlDrawArraysInstancedDelegate>("glDrawArraysInstanced");
-        Enable = Get<GlEnableDelegate>("glEnable");
-        Disable = Get<GlDisableDelegate>("glDisable");
-        BlendFuncSeparate = Get<GlBlendFuncSeparateDelegate>("glBlendFuncSeparate");
-        BlendEquation = Get<GlBlendEquationDelegate>("glBlendEquation");
-        Viewport = Get<GlViewportDelegate>("glViewport");
-        Scissor = Get<GlScissorDelegate>("glScissor");
-        ClearColor = Get<GlClearColorDelegate>("glClearColor");
-        Clear = Get<GlClearDelegate>("glClear");
-        ColorMask = Get<GlColorMaskDelegate>("glColorMask");
-        PixelStorei = Get<GlPixelStoreiDelegate>("glPixelStorei");
-        ReadPixels = Get<GlReadPixelsDelegate>("glReadPixels");
-        BlitFramebuffer = Get<GlBlitFramebufferDelegate>("glBlitFramebuffer");
-        GenFramebuffers = Get<GlGenFramebuffersDelegate>("glGenFramebuffers");
-        DeleteFramebuffers = Get<GlDeleteFramebuffersDelegate>("glDeleteFramebuffers");
-        BindFramebuffer = Get<GlBindFramebufferDelegate>("glBindFramebuffer");
-        FramebufferTexture2D = Get<GlFramebufferTexture2DDelegate>("glFramebufferTexture2D");
-        CheckFramebufferStatus = Get<GlCheckFramebufferStatusDelegate>("glCheckFramebufferStatus");
-        CopyTexSubImage2D = Get<GlCopyTexSubImage2DDelegate>("glCopyTexSubImage2D");
-        FenceSync = Get<GlFenceSyncDelegate>("glFenceSync");
-        ClientWaitSync = Get<GlClientWaitSyncDelegate>("glClientWaitSync");
-        DeleteSync = Get<GlDeleteSyncDelegate>("glDeleteSync");
-        Finish = Get<GlFinishDelegate>("glFinish");
-        Flush = Get<GlFlushDelegate>("glFlush");
-        EglImageTargetTexture2DOes = GetOpt<GlEglImageTargetTexture2DOesDelegate>("glEGLImageTargetTexture2DOES");
+        _getString = (delegate* unmanaged[Stdcall]<uint, IntPtr>)GetPtr<GlGetStringDelegate>("glGetString");
+        _getError = (delegate* unmanaged[Stdcall]<uint>)GetPtr<GlGetErrorDelegate>("glGetError");
+        _getIntegerv = (delegate* unmanaged[Stdcall]<uint, int*, void>)GetPtr<GlGetIntegervDelegate>("glGetIntegerv");
+        _genTextures = (delegate* unmanaged[Stdcall]<int, int*, void>)GetPtr<GlGenTexturesDelegate>("glGenTextures");
+        _deleteTextures = (delegate* unmanaged[Stdcall]<int, int*, void>)GetPtr<GlDeleteTexturesDelegate>("glDeleteTextures");
+        _bindTexture = (delegate* unmanaged[Stdcall]<uint, int, void>)GetPtr<GlBindTextureDelegate>("glBindTexture");
+        _texImage2D = (delegate* unmanaged[Stdcall]<uint, int, int, int, int, int, uint, uint, IntPtr, void>)GetPtr<GlTexImage2DDelegate>("glTexImage2D");
+        _texSubImage2D = (delegate* unmanaged[Stdcall]<uint, int, int, int, int, int, uint, uint, IntPtr, void>)GetPtr<GlTexSubImage2DDelegate>("glTexSubImage2D");
+        _texParameteri = (delegate* unmanaged[Stdcall]<uint, uint, int, void>)GetPtr<GlTexParameteriDelegate>("glTexParameteri");
+        _activeTexture = (delegate* unmanaged[Stdcall]<uint, void>)GetPtr<GlActiveTextureDelegate>("glActiveTexture");
+        _genSamplers = (delegate* unmanaged[Stdcall]<int, int*, void>)GetPtr<GlGenSamplersDelegate>("glGenSamplers");
+        _deleteSamplers = (delegate* unmanaged[Stdcall]<int, int*, void>)GetPtr<GlDeleteSamplersDelegate>("glDeleteSamplers");
+        _bindSampler = (delegate* unmanaged[Stdcall]<uint, int, void>)GetPtr<GlBindSamplerDelegate>("glBindSampler");
+        _samplerParameteri = (delegate* unmanaged[Stdcall]<int, uint, int, void>)GetPtr<GlSamplerParameteriDelegate>("glSamplerParameteri");
+        _genVertexArrays = (delegate* unmanaged[Stdcall]<int, int*, void>)GetPtr<GlGenVertexArraysDelegate>("glGenVertexArrays");
+        _bindVertexArray = (delegate* unmanaged[Stdcall]<int, void>)GetPtr<GlBindVertexArrayDelegate>("glBindVertexArray");
+        _deleteVertexArrays = (delegate* unmanaged[Stdcall]<int, int*, void>)GetPtr<GlDeleteVertexArraysDelegate>("glDeleteVertexArrays");
+        _enableVertexAttribArray = (delegate* unmanaged[Stdcall]<uint, void>)GetPtr<GlEnableVertexAttribArrayDelegate>("glEnableVertexAttribArray");
+        _vertexAttribPointer = (delegate* unmanaged[Stdcall]<uint, int, uint, byte, int, IntPtr, void>)GetPtr<GlVertexAttribPointerDelegate>("glVertexAttribPointer");
+        _vertexAttribIPointer = (delegate* unmanaged[Stdcall]<uint, int, uint, int, IntPtr, void>)GetPtr<GlVertexAttribIPointerDelegate>("glVertexAttribIPointer");
+        _vertexAttribDivisor = (delegate* unmanaged[Stdcall]<uint, uint, void>)GetPtr<GlVertexAttribDivisorDelegate>("glVertexAttribDivisor");
+        _genBuffers = (delegate* unmanaged[Stdcall]<int, int*, void>)GetPtr<GlGenBuffersDelegate>("glGenBuffers");
+        _deleteBuffers = (delegate* unmanaged[Stdcall]<int, int*, void>)GetPtr<GlDeleteBuffersDelegate>("glDeleteBuffers");
+        _bindBuffer = (delegate* unmanaged[Stdcall]<uint, int, void>)GetPtr<GlBindBufferDelegate>("glBindBuffer");
+        _bufferData = (delegate* unmanaged[Stdcall]<uint, IntPtr, IntPtr, uint, void>)GetPtr<GlBufferDataDelegate>("glBufferData");
+        _bufferSubData = (delegate* unmanaged[Stdcall]<uint, IntPtr, IntPtr, IntPtr, void>)GetPtr<GlBufferSubDataDelegate>("glBufferSubData");
+        _bindBufferBase = (delegate* unmanaged[Stdcall]<uint, uint, int, void>)GetPtr<GlBindBufferBaseDelegate>("glBindBufferBase");
+        _createShader = (delegate* unmanaged[Stdcall]<uint, int>)GetPtr<GlCreateShaderDelegate>("glCreateShader");
+        _shaderSource = (delegate* unmanaged[Stdcall]<int, int, IntPtr, IntPtr, void>)GetPtr<GlShaderSourceDelegate>("glShaderSource");
+        _compileShader = (delegate* unmanaged[Stdcall]<int, void>)GetPtr<GlCompileShaderDelegate>("glCompileShader");
+        _getShaderiv = (delegate* unmanaged[Stdcall]<int, uint, int*, void>)GetPtr<GlGetShaderivDelegate>("glGetShaderiv");
+        _getShaderInfoLog = (delegate* unmanaged[Stdcall]<int, int, int*, IntPtr, void>)GetPtr<GlGetShaderInfoLogDelegate>("glGetShaderInfoLog");
+        _deleteShader = (delegate* unmanaged[Stdcall]<int, void>)GetPtr<GlDeleteShaderDelegate>("glDeleteShader");
+        _createProgram = (delegate* unmanaged[Stdcall]<int>)GetPtr<GlCreateProgramDelegate>("glCreateProgram");
+        _attachShader = (delegate* unmanaged[Stdcall]<int, int, void>)GetPtr<GlAttachShaderDelegate>("glAttachShader");
+        _linkProgram = (delegate* unmanaged[Stdcall]<int, void>)GetPtr<GlLinkProgramDelegate>("glLinkProgram");
+        _getProgramiv = (delegate* unmanaged[Stdcall]<int, uint, int*, void>)GetPtr<GlGetProgramivDelegate>("glGetProgramiv");
+        _getProgramInfoLog = (delegate* unmanaged[Stdcall]<int, int, int*, IntPtr, void>)GetPtr<GlGetProgramInfoLogDelegate>("glGetProgramInfoLog");
+        _deleteProgram = (delegate* unmanaged[Stdcall]<int, void>)GetPtr<GlDeleteProgramDelegate>("glDeleteProgram");
+        _useProgram = (delegate* unmanaged[Stdcall]<int, void>)GetPtr<GlUseProgramDelegate>("glUseProgram");
+        _getUniformLocation = (delegate* unmanaged[Stdcall]<int, byte*, int>)GetPtr<GlGetUniformLocationDelegate>("glGetUniformLocation");
+        _getUniformBlockIndex = (delegate* unmanaged[Stdcall]<int, byte*, uint>)GetPtr<GlGetUniformBlockIndexDelegate>("glGetUniformBlockIndex");
+        _uniformBlockBinding = (delegate* unmanaged[Stdcall]<int, uint, uint, void>)GetPtr<GlUniformBlockBindingDelegate>("glUniformBlockBinding");
+        _uniform1i = (delegate* unmanaged[Stdcall]<int, int, void>)GetPtr<GlUniform1iDelegate>("glUniform1i");
+        _drawArraysInstanced = (delegate* unmanaged[Stdcall]<uint, int, int, int, void>)GetPtr<GlDrawArraysInstancedDelegate>("glDrawArraysInstanced");
+        _enable = (delegate* unmanaged[Stdcall]<uint, void>)GetPtr<GlEnableDelegate>("glEnable");
+        _disable = (delegate* unmanaged[Stdcall]<uint, void>)GetPtr<GlDisableDelegate>("glDisable");
+        _blendFuncSeparate = (delegate* unmanaged[Stdcall]<uint, uint, uint, uint, void>)GetPtr<GlBlendFuncSeparateDelegate>("glBlendFuncSeparate");
+        _blendEquation = (delegate* unmanaged[Stdcall]<uint, void>)GetPtr<GlBlendEquationDelegate>("glBlendEquation");
+        _viewport = (delegate* unmanaged[Stdcall]<int, int, int, int, void>)GetPtr<GlViewportDelegate>("glViewport");
+        _scissor = (delegate* unmanaged[Stdcall]<int, int, int, int, void>)GetPtr<GlScissorDelegate>("glScissor");
+        _clearColor = (delegate* unmanaged[Stdcall]<float, float, float, float, void>)GetPtr<GlClearColorDelegate>("glClearColor");
+        _clear = (delegate* unmanaged[Stdcall]<uint, void>)GetPtr<GlClearDelegate>("glClear");
+        _colorMask = (delegate* unmanaged[Stdcall]<byte, byte, byte, byte, void>)GetPtr<GlColorMaskDelegate>("glColorMask");
+        _pixelStorei = (delegate* unmanaged[Stdcall]<uint, int, void>)GetPtr<GlPixelStoreiDelegate>("glPixelStorei");
+        _readPixels = (delegate* unmanaged[Stdcall]<int, int, int, int, uint, uint, IntPtr, void>)GetPtr<GlReadPixelsDelegate>("glReadPixels");
+        _blitFramebuffer = (delegate* unmanaged[Stdcall]<int, int, int, int, int, int, int, int, uint, uint, void>)GetPtr<GlBlitFramebufferDelegate>("glBlitFramebuffer");
+        _genFramebuffers = (delegate* unmanaged[Stdcall]<int, int*, void>)GetPtr<GlGenFramebuffersDelegate>("glGenFramebuffers");
+        _deleteFramebuffers = (delegate* unmanaged[Stdcall]<int, int*, void>)GetPtr<GlDeleteFramebuffersDelegate>("glDeleteFramebuffers");
+        _bindFramebuffer = (delegate* unmanaged[Stdcall]<uint, int, void>)GetPtr<GlBindFramebufferDelegate>("glBindFramebuffer");
+        _framebufferTexture2D = (delegate* unmanaged[Stdcall]<uint, uint, uint, int, int, void>)GetPtr<GlFramebufferTexture2DDelegate>("glFramebufferTexture2D");
+        _checkFramebufferStatus = (delegate* unmanaged[Stdcall]<uint, uint>)GetPtr<GlCheckFramebufferStatusDelegate>("glCheckFramebufferStatus");
+        _copyTexSubImage2D = (delegate* unmanaged[Stdcall]<uint, int, int, int, int, int, int, int, void>)GetPtr<GlCopyTexSubImage2DDelegate>("glCopyTexSubImage2D");
+        _fenceSync = (delegate* unmanaged[Stdcall]<uint, uint, IntPtr>)GetPtr<GlFenceSyncDelegate>("glFenceSync");
+        _clientWaitSync = (delegate* unmanaged[Stdcall]<IntPtr, uint, ulong, uint>)GetPtr<GlClientWaitSyncDelegate>("glClientWaitSync");
+        _deleteSync = (delegate* unmanaged[Stdcall]<IntPtr, void>)GetPtr<GlDeleteSyncDelegate>("glDeleteSync");
+        _finish = (delegate* unmanaged[Stdcall]<void>)GetPtr<GlFinishDelegate>("glFinish");
+        _flush = (delegate* unmanaged[Stdcall]<void>)GetPtr<GlFlushDelegate>("glFlush");
+        _eglImageTargetTexture2DOes = (delegate* unmanaged[Stdcall]<uint, IntPtr, void>)GetOptPtr<GlEglImageTargetTexture2DOesDelegate>("glEGLImageTargetTexture2DOES");
     }
+
+    public bool HasEglImageTargetTexture2DOes => _eglImageTargetTexture2DOes != null;
+
+    // ------------------------------------------------------------------ Safe Discharged Entry Points
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public uint GetError() => unsafe(_getError());
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void GetIntegerv(uint pname, out int data)
+    {
+        Span<int> buf = stackalloc int[4];
+        buf[0] = 0;
+        fixed (int* p = buf)
+            unsafe { _getIntegerv(pname, p); }
+        data = buf[0];
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void GenTextures(int n, out int textures)
+    {
+        if (n != 1) throw new ArgumentOutOfRangeException(nameof(n));
+        int id = 0;
+        unsafe { _genTextures(1, &id); }
+        textures = id;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void DeleteTextures(int n, ref int textures)
+    {
+        if (n != 1) throw new ArgumentOutOfRangeException(nameof(n));
+        int id = textures;
+        unsafe { _deleteTextures(1, &id); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void BindTexture(uint target, int texture) { unsafe { _bindTexture(target, texture); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void TexParameteri(uint target, uint pname, int param) { unsafe { _texParameteri(target, pname, param); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void ActiveTexture(uint texture) { unsafe { _activeTexture(texture); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void GenSamplers(int n, out int samplers)
+    {
+        if (n != 1) throw new ArgumentOutOfRangeException(nameof(n));
+        int id = 0;
+        unsafe { _genSamplers(1, &id); }
+        samplers = id;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void DeleteSamplers(int n, ref int samplers)
+    {
+        if (n != 1) throw new ArgumentOutOfRangeException(nameof(n));
+        int id = samplers;
+        unsafe { _deleteSamplers(1, &id); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void BindSampler(uint unit, int sampler) { unsafe { _bindSampler(unit, sampler); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SamplerParameteri(int sampler, uint pname, int param) { unsafe { _samplerParameteri(sampler, pname, param); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void GenVertexArrays(int n, out int arrays)
+    {
+        if (n != 1) throw new ArgumentOutOfRangeException(nameof(n));
+        int id = 0;
+        unsafe { _genVertexArrays(1, &id); }
+        arrays = id;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void BindVertexArray(int array) { unsafe { _bindVertexArray(array); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void DeleteVertexArrays(int n, ref int arrays)
+    {
+        if (n != 1) throw new ArgumentOutOfRangeException(nameof(n));
+        int id = arrays;
+        unsafe { _deleteVertexArrays(1, &id); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void EnableVertexAttribArray(uint index) { unsafe { _enableVertexAttribArray(index); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void VertexAttribDivisor(uint index, uint divisor) { unsafe { _vertexAttribDivisor(index, divisor); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void GenBuffers(int n, out int buffers)
+    {
+        if (n != 1) throw new ArgumentOutOfRangeException(nameof(n));
+        int id = 0;
+        unsafe { _genBuffers(1, &id); }
+        buffers = id;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void DeleteBuffers(int n, ref int buffers)
+    {
+        if (n != 1) throw new ArgumentOutOfRangeException(nameof(n));
+        int id = buffers;
+        unsafe { _deleteBuffers(1, &id); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void BindBuffer(uint target, int buffer) { unsafe { _bindBuffer(target, buffer); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void BindBufferBase(uint target, uint index, int buffer) { unsafe { _bindBufferBase(target, index, buffer); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int CreateShader(uint type) => unsafe(_createShader(type));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void CompileShader(int shader) { unsafe { _compileShader(shader); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void GetShaderiv(int shader, uint pname, out int value)
+    {
+        int v = 0;
+        unsafe { _getShaderiv(shader, pname, &v); }
+        value = v;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void DeleteShader(int shader) { unsafe { _deleteShader(shader); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int CreateProgram() => unsafe(_createProgram());
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void AttachShader(int program, int shader) { unsafe { _attachShader(program, shader); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void LinkProgram(int program) { unsafe { _linkProgram(program); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void GetProgramiv(int program, uint pname, out int value)
+    {
+        int v = 0;
+        unsafe { _getProgramiv(program, pname, &v); }
+        value = v;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void DeleteProgram(int program) { unsafe { _deleteProgram(program); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void UseProgram(int program) { unsafe { _useProgram(program); } }
+
+    public int GetUniformLocation(int program, string name)
+    {
+        if (name is null) throw new ArgumentNullException(nameof(name));
+        int maxBytes = Encoding.UTF8.GetMaxByteCount(name.Length) + 1;
+        Span<byte> utf8 = maxBytes <= 256 ? stackalloc byte[maxBytes] : new byte[maxBytes];
+        int written = Encoding.UTF8.GetBytes(name.AsSpan(), utf8);
+        utf8[written] = 0;
+        fixed (byte* p = utf8)
+            return unsafe(_getUniformLocation(program, p));
+    }
+
+    public uint GetUniformBlockIndex(int program, string name)
+    {
+        if (name is null) throw new ArgumentNullException(nameof(name));
+        int maxBytes = Encoding.UTF8.GetMaxByteCount(name.Length) + 1;
+        Span<byte> utf8 = maxBytes <= 256 ? stackalloc byte[maxBytes] : new byte[maxBytes];
+        int written = Encoding.UTF8.GetBytes(name.AsSpan(), utf8);
+        utf8[written] = 0;
+        fixed (byte* p = utf8)
+            return unsafe(_getUniformBlockIndex(program, p));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void UniformBlockBinding(int program, uint blockIndex, uint blockBinding) { unsafe { _uniformBlockBinding(program, blockIndex, blockBinding); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Uniform1i(int location, int value) { unsafe { _uniform1i(location, value); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void DrawArraysInstanced(uint mode, int first, int count, int instanceCount) { unsafe { _drawArraysInstanced(mode, first, count, instanceCount); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Enable(uint cap) { unsafe { _enable(cap); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Disable(uint cap) { unsafe { _disable(cap); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void BlendFuncSeparate(uint srcRgb, uint dstRgb, uint srcAlpha, uint dstAlpha) { unsafe { _blendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void BlendEquation(uint mode) { unsafe { _blendEquation(mode); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Viewport(int x, int y, int width, int height) { unsafe { _viewport(x, y, width, height); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Scissor(int x, int y, int width, int height) { unsafe { _scissor(x, y, width, height); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void ClearColor(float r, float g, float b, float a) { unsafe { _clearColor(r, g, b, a); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Clear(uint mask) { unsafe { _clear(mask); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void ColorMask(byte r, byte g, byte b, byte a) { unsafe { _colorMask(r, g, b, a); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PixelStorei(uint pname, int param) { unsafe { _pixelStorei(pname, param); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void BlitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, uint mask, uint filter)
+    {
+        unsafe { _blitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void GenFramebuffers(int n, out int framebuffers)
+    {
+        if (n != 1) throw new ArgumentOutOfRangeException(nameof(n));
+        int id = 0;
+        unsafe { _genFramebuffers(1, &id); }
+        framebuffers = id;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void DeleteFramebuffers(int n, ref int framebuffers)
+    {
+        if (n != 1) throw new ArgumentOutOfRangeException(nameof(n));
+        int id = framebuffers;
+        unsafe { _deleteFramebuffers(1, &id); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void BindFramebuffer(uint target, int framebuffer) { unsafe { _bindFramebuffer(target, framebuffer); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void FramebufferTexture2D(uint target, uint attachment, uint textarget, int texture, int level)
+    {
+        unsafe { _framebufferTexture2D(target, attachment, textarget, texture, level); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public uint CheckFramebufferStatus(uint target) => unsafe(_checkFramebufferStatus(target));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void CopyTexSubImage2D(uint target, int level, int xoffset, int yoffset, int x, int y, int width, int height)
+    {
+        unsafe { _copyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public IntPtr FenceSync(uint condition, uint flags) => unsafe(_fenceSync(condition, flags));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public uint ClientWaitSync(IntPtr sync, uint flags, ulong timeout) => unsafe(_clientWaitSync(sync, flags, timeout));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void DeleteSync(IntPtr sync) { unsafe { _deleteSync(sync); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Finish() { unsafe { _finish(); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Flush() { unsafe { _flush(); } }
+
+    /// <summary>读 C 字符串（<c>glGetString</c> 的返回值）。失败时为 null。</summary>
+    public string? GetStringValue(uint name)
+    {
+        IntPtr p = unsafe(_getString(name));
+        return p == IntPtr.Zero ? null : unsafe(Marshal.PtrToStringAnsi(p));
+    }
+
+    // ------------------------------------------------------------------ Unsafe Propagated Entry Points
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public unsafe IntPtr GetString(uint name) => unsafe(_getString(name));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public unsafe void TexImage2D(uint target, int level, int internalFormat, int width, int height, int border, uint format, uint type, IntPtr pixels)
+    {
+        unsafe { _texImage2D(target, level, internalFormat, width, height, border, format, type, pixels); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public unsafe void TexSubImage2D(uint target, int level, int xoffset, int yoffset, int width, int height, uint format, uint type, IntPtr pixels)
+    {
+        unsafe { _texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public unsafe void VertexAttribPointer(uint index, int size, uint type, byte normalized, int stride, IntPtr pointer)
+    {
+        unsafe { _vertexAttribPointer(index, size, type, normalized, stride, pointer); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public unsafe void VertexAttribIPointer(uint index, int size, uint type, int stride, IntPtr pointer)
+    {
+        unsafe { _vertexAttribIPointer(index, size, type, stride, pointer); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public unsafe void BufferData(uint target, IntPtr size, IntPtr data, uint usage)
+    {
+        unsafe { _bufferData(target, size, data, usage); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public unsafe void BufferSubData(uint target, IntPtr offset, IntPtr size, IntPtr data)
+    {
+        unsafe { _bufferSubData(target, offset, size, data); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public unsafe void ShaderSource(int shader, int count, IntPtr strings, IntPtr lengths)
+    {
+        unsafe { _shaderSource(shader, count, strings, lengths); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public unsafe void GetShaderInfoLog(int shader, int bufSize, out int length, IntPtr infoLog)
+    {
+        int len = 0;
+        unsafe { _getShaderInfoLog(shader, bufSize, &len, infoLog); }
+        length = len;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public unsafe void GetProgramInfoLog(int program, int bufSize, out int length, IntPtr infoLog)
+    {
+        int len = 0;
+        unsafe { _getProgramInfoLog(program, bufSize, &len, infoLog); }
+        length = len;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public unsafe void ReadPixels(int x, int y, int width, int height, uint format, uint type, IntPtr pixels)
+    {
+        unsafe { _readPixels(x, y, width, height, format, type, pixels); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public unsafe void EglImageTargetTexture2DOes(uint target, IntPtr image)
+    {
+        if (_eglImageTargetTexture2DOes == null)
+            throw new MissingMemberException("GL function not found: glEGLImageTargetTexture2DOES");
+        unsafe { _eglImageTargetTexture2DOes(target, image); }
+    }
+
+    // ------------------------------------------------------------------ Loaders
 
     /// <summary>
     /// 装载全部入口点。GL 函数优先经 <c>eglGetProcAddress</c>（跨驱动最可靠），失败时再 <c>dlsym</c> 已装载的 GLES 库。
@@ -378,11 +755,4 @@ internal sealed class GlesApi
 
     /// <summary>单元测试用工厂：由测试提供托管委托替代真实 GL 入口点。</summary>
     internal static GlesApi CreateForTests(Func<string, Type, Delegate?> resolve) => new GlesApi(null, resolve);
-
-    /// <summary>读 C 字符串（<c>glGetString</c> 的返回值）。失败时为 null。</summary>
-    public string? GetStringValue(uint name)
-    {
-        var p = GetString(name);
-        return p == IntPtr.Zero ? null : Marshal.PtrToStringAnsi(p);
-    }
 }

@@ -319,7 +319,8 @@ public static class CSharpEmitter
             else
             {
                 string list = Next("__r");
-                Line($"var {list} = new {UI}NodeList();");
+                int rootCap = StaticChildCapacity(markup);
+                Line(rootCap > 0 ? $"var {list} = new {UI}NodeList({rootCap});" : $"var {list} = new {UI}NodeList();");
                 EmitNodes(markup, list);
                 Line($"return new {UI}Fragment({list});");
             }
@@ -1047,7 +1048,8 @@ public static class CSharpEmitter
             if (slot.Kind == PropKind.Slot)
             {
                 string list = Next("__s");
-                Line($"var {list} = new {UI}NodeList();");
+                int slotCap = StaticChildCapacity(slotElement.Children);
+                Line(slotCap > 0 ? $"var {list} = new {UI}NodeList({slotCap});" : $"var {list} = new {UI}NodeList();");
                 EmitNodes(slotElement.Children, list);
                 Line($"{owner}.{slot.Name} = {list};");
                 return;

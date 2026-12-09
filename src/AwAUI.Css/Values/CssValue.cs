@@ -30,9 +30,9 @@ internal enum ValueFlags
 }
 
 /// <summary>
-/// 声明值的指定值（每条规则解析一次并缓存，design/08）。计算值阶段由级联换算为 <see cref="ComputedStyle"/> 中的强类型字段。
+/// 声明值的指定值（每条规则解析一次并缓存，design/08；C# 15 封闭继承层次）。计算值阶段由级联换算为 <see cref="ComputedStyle"/> 中的强类型字段。
 /// </summary>
-public abstract class CssValue
+public closed class CssValue
 {
     private protected CssValue() { }
 }

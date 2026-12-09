@@ -15,10 +15,10 @@ namespace MyApp
     {
         protected override global::AwAUI.UI.Node Build()
         {
-            var __r0 = new global::AwAUI.UI.NodeList();
+            var __r0 = new global::AwAUI.UI.NodeList(2);
             var __n1 = new global::MyApp.Card();
             __n1.Title = "Hello " + (name);
-            var __s2 = new global::AwAUI.UI.NodeList();
+            var __s2 = new global::AwAUI.UI.NodeList(1);
             var __n3 = new global::AwAUI.UI.Text();
             __n3.Class = "h";
             var __c4 = new global::AwAUI.UI.NodeList(1);

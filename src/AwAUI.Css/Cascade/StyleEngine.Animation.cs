@@ -245,6 +245,24 @@ public sealed partial class StyleEngine
     /// <summary>
     /// 在 <paramref name="baseStyle"/> 上覆盖若干属性的计算值（动画与过渡的结果）。没有任何值与基础样式不同时返回 <paramref name="baseStyle"/> 本身。
     /// </summary>
+    internal ComputedStyle ApplyComputedValues(ComputedStyle baseStyle, List<KeyValuePair<CssPropertyId, AnimatedValue>> values)
+    {
+        if (values.Count == 0) return baseStyle;
+        var b = _overrideBuilder;
+        b.ResetGroupsFrom(baseStyle);
+        for (int i = 0; i < values.Count; i++)
+        {
+            var kv = values[i];
+            AnimationDispatch.SetAnimatedValue(b, kv.Key, kv.Value);
+        }
+        if (!b.AnyGroupOwned) return baseStyle;
+        b.CustomProperties = baseStyle.CustomProperties;
+        b.RootFontSize = baseStyle.RootFontSize;
+        b.RootLineHeight = baseStyle.RootLineHeight;
+        b.Flags = baseStyle.Flags;
+        return new ComputedStyle(b) { IsAnimatedSample = true };
+    }
+
     internal ComputedStyle ApplyComputedValues(ComputedStyle baseStyle, List<KeyValuePair<CssPropertyId, object>> values)
     {
         if (values.Count == 0) return baseStyle;

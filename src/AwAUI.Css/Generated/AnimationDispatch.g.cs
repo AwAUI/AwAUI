@@ -5,231 +5,756 @@ using AwAUI.Css.Values;
 
 namespace AwAUI.Css.Animation;
 
-/// <summary>按属性分派的计算值读写、插值与合成（动画引擎使用；值以装箱的计算值类型传递）。</summary>
+/// <summary>按属性分派的计算值读写、插值与合成（动画引擎热路径以零装箱 <see cref="AnimatedValue"/> 传递；按 16 属性分块跳转以保证每块局部变量远低于 RyuJIT 寄存器提升上限）。</summary>
 internal static class AnimationDispatch
 {
-    /// <summary>读取长属性的计算值（装箱）。</summary>
-    public static object GetValue(ComputedStyle s, CssPropertyId id)
+    /// <summary>读取长属性的零装箱计算值联合体。</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static AnimatedValue GetAnimatedValue(ComputedStyle s, CssPropertyId id) => ((int)id >> 4) switch
+    {
+        0 => GetAnimatedValue_0(s, id),
+        1 => GetAnimatedValue_1(s, id),
+        2 => GetAnimatedValue_2(s, id),
+        3 => GetAnimatedValue_3(s, id),
+        4 => GetAnimatedValue_4(s, id),
+        5 => GetAnimatedValue_5(s, id),
+        6 => GetAnimatedValue_6(s, id),
+        7 => GetAnimatedValue_7(s, id),
+        8 => GetAnimatedValue_8(s, id),
+        9 => GetAnimatedValue_9(s, id),
+        10 => GetAnimatedValue_10(s, id),
+        11 => GetAnimatedValue_11(s, id),
+        12 => GetAnimatedValue_12(s, id),
+        13 => GetAnimatedValue_13(s, id),
+        14 => GetAnimatedValue_14(s, id),
+        _ => throw new System.ArgumentOutOfRangeException(nameof(id)),
+    };
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static AnimatedValue GetAnimatedValue_0(ComputedStyle s, CssPropertyId id)
     {
         switch (id)
         {
-            case CssPropertyId.Display: return s.BoxGroup.Display;
-            case CssPropertyId.BoxSizing: return s.BoxGroup.BoxSizing;
-            case CssPropertyId.Width: return s.BoxGroup.Width;
-            case CssPropertyId.Height: return s.BoxGroup.Height;
-            case CssPropertyId.MinWidth: return s.BoxGroup.MinWidth;
-            case CssPropertyId.MinHeight: return s.BoxGroup.MinHeight;
-            case CssPropertyId.MaxWidth: return s.BoxGroup.MaxWidth;
-            case CssPropertyId.MaxHeight: return s.BoxGroup.MaxHeight;
-            case CssPropertyId.MarginTop: return s.BoxGroup.MarginTop;
-            case CssPropertyId.MarginRight: return s.BoxGroup.MarginRight;
-            case CssPropertyId.MarginBottom: return s.BoxGroup.MarginBottom;
-            case CssPropertyId.MarginLeft: return s.BoxGroup.MarginLeft;
-            case CssPropertyId.PaddingTop: return s.BoxGroup.PaddingTop;
-            case CssPropertyId.PaddingRight: return s.BoxGroup.PaddingRight;
-            case CssPropertyId.PaddingBottom: return s.BoxGroup.PaddingBottom;
-            case CssPropertyId.PaddingLeft: return s.BoxGroup.PaddingLeft;
-            case CssPropertyId.OverflowX: return s.BoxGroup.OverflowX;
-            case CssPropertyId.OverflowY: return s.BoxGroup.OverflowY;
-            case CssPropertyId.AspectRatio: return s.BoxGroup.AspectRatio;
-            case CssPropertyId.VerticalAlign: return s.BoxGroup.VerticalAlign;
-            case CssPropertyId.FieldSizing: return s.BoxGroup.FieldSizing;
-            case CssPropertyId.ContainerType: return s.BoxGroup.ContainerType;
-            case CssPropertyId.ContainerName: return s.BoxGroup.ContainerName;
-            case CssPropertyId.WebkitLineClamp: return s.BoxGroup.WebkitLineClamp;
-            case CssPropertyId.WebkitBoxOrient: return s.BoxGroup.WebkitBoxOrient;
-            case CssPropertyId.Content: return s.BoxGroup.Content;
-            case CssPropertyId.CounterReset: return s.BoxGroup.CounterReset;
-            case CssPropertyId.CounterIncrement: return s.BoxGroup.CounterIncrement;
-            case CssPropertyId.CounterSet: return s.BoxGroup.CounterSet;
-            case CssPropertyId.TableLayout: return s.BoxGroup.TableLayout;
-            case CssPropertyId.Appearance: return s.BoxGroup.Appearance;
-            case CssPropertyId.Resize: return s.BoxGroup.Resize;
-            case CssPropertyId.Contain: return s.BoxGroup.Contain;
-            case CssPropertyId.Position: return s.PositionGroup.Position;
-            case CssPropertyId.Top: return s.PositionGroup.Top;
-            case CssPropertyId.Right: return s.PositionGroup.Right;
-            case CssPropertyId.Bottom: return s.PositionGroup.Bottom;
-            case CssPropertyId.Left: return s.PositionGroup.Left;
-            case CssPropertyId.ZIndex: return s.PositionGroup.ZIndex;
-            case CssPropertyId.Isolation: return s.PositionGroup.Isolation;
-            case CssPropertyId.FlexDirection: return s.FlexGroup.FlexDirection;
-            case CssPropertyId.FlexWrap: return s.FlexGroup.FlexWrap;
-            case CssPropertyId.FlexGrow: return s.FlexGroup.FlexGrow;
-            case CssPropertyId.FlexShrink: return s.FlexGroup.FlexShrink;
-            case CssPropertyId.FlexBasis: return s.FlexGroup.FlexBasis;
-            case CssPropertyId.JustifyContent: return s.FlexGroup.JustifyContent;
-            case CssPropertyId.AlignItems: return s.FlexGroup.AlignItems;
-            case CssPropertyId.AlignSelf: return s.FlexGroup.AlignSelf;
-            case CssPropertyId.AlignContent: return s.FlexGroup.AlignContent;
-            case CssPropertyId.RowGap: return s.FlexGroup.RowGap;
-            case CssPropertyId.ColumnGap: return s.FlexGroup.ColumnGap;
-            case CssPropertyId.Order: return s.FlexGroup.Order;
-            case CssPropertyId.JustifyItems: return s.FlexGroup.JustifyItems;
-            case CssPropertyId.JustifySelf: return s.FlexGroup.JustifySelf;
-            case CssPropertyId.GridTemplateColumns: return s.FlexGroup.GridTemplateColumns;
-            case CssPropertyId.GridTemplateRows: return s.FlexGroup.GridTemplateRows;
-            case CssPropertyId.GridTemplateAreas: return s.FlexGroup.GridTemplateAreas;
-            case CssPropertyId.GridAutoColumns: return s.FlexGroup.GridAutoColumns;
-            case CssPropertyId.GridAutoRows: return s.FlexGroup.GridAutoRows;
-            case CssPropertyId.GridAutoFlow: return s.FlexGroup.GridAutoFlow;
-            case CssPropertyId.GridRowStart: return s.FlexGroup.GridRowStart;
-            case CssPropertyId.GridRowEnd: return s.FlexGroup.GridRowEnd;
-            case CssPropertyId.GridColumnStart: return s.FlexGroup.GridColumnStart;
-            case CssPropertyId.GridColumnEnd: return s.FlexGroup.GridColumnEnd;
-            case CssPropertyId.BorderTopWidth: return s.BorderGroup.BorderTopWidth;
-            case CssPropertyId.BorderRightWidth: return s.BorderGroup.BorderRightWidth;
-            case CssPropertyId.BorderBottomWidth: return s.BorderGroup.BorderBottomWidth;
-            case CssPropertyId.BorderLeftWidth: return s.BorderGroup.BorderLeftWidth;
-            case CssPropertyId.BorderTopStyle: return s.BorderGroup.BorderTopStyle;
-            case CssPropertyId.BorderRightStyle: return s.BorderGroup.BorderRightStyle;
-            case CssPropertyId.BorderBottomStyle: return s.BorderGroup.BorderBottomStyle;
-            case CssPropertyId.BorderLeftStyle: return s.BorderGroup.BorderLeftStyle;
-            case CssPropertyId.BorderTopColor: return s.BorderGroup.BorderTopColor;
-            case CssPropertyId.BorderRightColor: return s.BorderGroup.BorderRightColor;
-            case CssPropertyId.BorderBottomColor: return s.BorderGroup.BorderBottomColor;
-            case CssPropertyId.BorderLeftColor: return s.BorderGroup.BorderLeftColor;
-            case CssPropertyId.BorderTopLeftRadius: return s.BorderGroup.BorderTopLeftRadius;
-            case CssPropertyId.BorderTopRightRadius: return s.BorderGroup.BorderTopRightRadius;
-            case CssPropertyId.BorderBottomRightRadius: return s.BorderGroup.BorderBottomRightRadius;
-            case CssPropertyId.BorderBottomLeftRadius: return s.BorderGroup.BorderBottomLeftRadius;
-            case CssPropertyId.BackgroundColor: return s.BackgroundGroup.BackgroundColor;
-            case CssPropertyId.BackgroundImage: return s.BackgroundGroup.BackgroundImage;
-            case CssPropertyId.BackgroundBlendMode: return s.BackgroundGroup.BackgroundBlendMode;
-            case CssPropertyId.BackgroundPositionX: return s.BackgroundGroup.BackgroundPositionX;
-            case CssPropertyId.BackgroundPositionY: return s.BackgroundGroup.BackgroundPositionY;
-            case CssPropertyId.BackgroundSize: return s.BackgroundGroup.BackgroundSize;
-            case CssPropertyId.BackgroundRepeat: return s.BackgroundGroup.BackgroundRepeat;
-            case CssPropertyId.BackgroundAttachment: return s.BackgroundGroup.BackgroundAttachment;
-            case CssPropertyId.BackgroundOrigin: return s.BackgroundGroup.BackgroundOrigin;
-            case CssPropertyId.BackgroundClip: return s.BackgroundGroup.BackgroundClip;
-            case CssPropertyId.Opacity: return s.EffectsGroup.Opacity;
-            case CssPropertyId.BoxShadow: return s.EffectsGroup.BoxShadow;
-            case CssPropertyId.TextOverflow: return s.EffectsGroup.TextOverflow;
-            case CssPropertyId.OutlineWidth: return s.EffectsGroup.OutlineWidth;
-            case CssPropertyId.OutlineStyle: return s.EffectsGroup.OutlineStyle;
-            case CssPropertyId.OutlineColor: return s.EffectsGroup.OutlineColor;
-            case CssPropertyId.OutlineOffset: return s.EffectsGroup.OutlineOffset;
-            case CssPropertyId.ObjectFit: return s.EffectsGroup.ObjectFit;
-            case CssPropertyId.ObjectPosition: return s.EffectsGroup.ObjectPosition;
-            case CssPropertyId.Filter: return s.EffectsGroup.Filter;
-            case CssPropertyId.BackdropFilter: return s.EffectsGroup.BackdropFilter;
-            case CssPropertyId.ClipPath: return s.EffectsGroup.ClipPath;
-            case CssPropertyId.MixBlendMode: return s.EffectsGroup.MixBlendMode;
-            case CssPropertyId.TextDecorationLine: return s.EffectsGroup.TextDecorationLine;
-            case CssPropertyId.TextDecorationStyle: return s.EffectsGroup.TextDecorationStyle;
-            case CssPropertyId.TextDecorationColor: return s.EffectsGroup.TextDecorationColor;
-            case CssPropertyId.TextDecorationThickness: return s.EffectsGroup.TextDecorationThickness;
-            case CssPropertyId.MaskImage: return s.EffectsGroup.MaskImage;
-            case CssPropertyId.MaskMode: return s.EffectsGroup.MaskMode;
-            case CssPropertyId.MaskRepeat: return s.EffectsGroup.MaskRepeat;
-            case CssPropertyId.MaskPosition: return s.EffectsGroup.MaskPosition;
-            case CssPropertyId.MaskClip: return s.EffectsGroup.MaskClip;
-            case CssPropertyId.MaskOrigin: return s.EffectsGroup.MaskOrigin;
-            case CssPropertyId.MaskSize: return s.EffectsGroup.MaskSize;
-            case CssPropertyId.MaskComposite: return s.EffectsGroup.MaskComposite;
-            case CssPropertyId.MaskType: return s.EffectsGroup.MaskType;
-            case CssPropertyId.Transform: return s.TransformGroup.Transform;
-            case CssPropertyId.TransformOrigin: return s.TransformGroup.TransformOrigin;
-            case CssPropertyId.TransformBox: return s.TransformGroup.TransformBox;
-            case CssPropertyId.Translate: return s.TransformGroup.Translate;
-            case CssPropertyId.Rotate: return s.TransformGroup.Rotate;
-            case CssPropertyId.Scale: return s.TransformGroup.Scale;
-            case CssPropertyId.Perspective: return s.TransformGroup.Perspective;
-            case CssPropertyId.PerspectiveOrigin: return s.TransformGroup.PerspectiveOrigin;
-            case CssPropertyId.BackfaceVisibility: return s.TransformGroup.BackfaceVisibility;
-            case CssPropertyId.TransformStyle: return s.TransformGroup.TransformStyle;
-            case CssPropertyId.TransitionProperty: return s.AnimationGroup.TransitionProperty;
-            case CssPropertyId.TransitionDuration: return s.AnimationGroup.TransitionDuration;
-            case CssPropertyId.TransitionTimingFunction: return s.AnimationGroup.TransitionTimingFunction;
-            case CssPropertyId.TransitionDelay: return s.AnimationGroup.TransitionDelay;
-            case CssPropertyId.TransitionBehavior: return s.AnimationGroup.TransitionBehavior;
-            case CssPropertyId.AnimationName: return s.AnimationGroup.AnimationName;
-            case CssPropertyId.AnimationDuration: return s.AnimationGroup.AnimationDuration;
-            case CssPropertyId.AnimationTimingFunction: return s.AnimationGroup.AnimationTimingFunction;
-            case CssPropertyId.AnimationDelay: return s.AnimationGroup.AnimationDelay;
-            case CssPropertyId.AnimationIterationCount: return s.AnimationGroup.AnimationIterationCount;
-            case CssPropertyId.AnimationDirection: return s.AnimationGroup.AnimationDirection;
-            case CssPropertyId.AnimationFillMode: return s.AnimationGroup.AnimationFillMode;
-            case CssPropertyId.AnimationPlayState: return s.AnimationGroup.AnimationPlayState;
-            case CssPropertyId.AnimationComposition: return s.AnimationGroup.AnimationComposition;
-            case CssPropertyId.UserSelect: return s.BehaviorGroup.UserSelect;
-            case CssPropertyId.TouchAction: return s.BehaviorGroup.TouchAction;
-            case CssPropertyId.WillChange: return s.BehaviorGroup.WillChange;
-            case CssPropertyId.ScrollBehavior: return s.BehaviorGroup.ScrollBehavior;
-            case CssPropertyId.OverscrollBehaviorX: return s.BehaviorGroup.OverscrollBehaviorX;
-            case CssPropertyId.OverscrollBehaviorY: return s.BehaviorGroup.OverscrollBehaviorY;
-            case CssPropertyId.ScrollSnapType: return s.BehaviorGroup.ScrollSnapType;
-            case CssPropertyId.ScrollSnapAlign: return s.BehaviorGroup.ScrollSnapAlign;
-            case CssPropertyId.ScrollSnapStop: return s.BehaviorGroup.ScrollSnapStop;
-            case CssPropertyId.ScrollMarginTop: return s.BehaviorGroup.ScrollMarginTop;
-            case CssPropertyId.ScrollMarginRight: return s.BehaviorGroup.ScrollMarginRight;
-            case CssPropertyId.ScrollMarginBottom: return s.BehaviorGroup.ScrollMarginBottom;
-            case CssPropertyId.ScrollMarginLeft: return s.BehaviorGroup.ScrollMarginLeft;
-            case CssPropertyId.ScrollPaddingTop: return s.BehaviorGroup.ScrollPaddingTop;
-            case CssPropertyId.ScrollPaddingRight: return s.BehaviorGroup.ScrollPaddingRight;
-            case CssPropertyId.ScrollPaddingBottom: return s.BehaviorGroup.ScrollPaddingBottom;
-            case CssPropertyId.ScrollPaddingLeft: return s.BehaviorGroup.ScrollPaddingLeft;
-            case CssPropertyId.ScrollbarWidth: return s.BehaviorGroup.ScrollbarWidth;
-            case CssPropertyId.ScrollbarGutter: return s.BehaviorGroup.ScrollbarGutter;
-            case CssPropertyId.FontFamily: return s.FontGroup.FontFamily;
-            case CssPropertyId.FontSize: return s.FontGroup.FontSize;
-            case CssPropertyId.FontWeight: return s.FontGroup.FontWeight;
-            case CssPropertyId.FontStyle: return s.FontGroup.FontStyle;
-            case CssPropertyId.FontStretch: return s.FontGroup.FontStretch;
-            case CssPropertyId.LineHeight: return s.FontGroup.LineHeight;
-            case CssPropertyId.FontFeatureSettings: return s.FontGroup.FontFeatureSettings;
-            case CssPropertyId.FontVariationSettings: return s.FontGroup.FontVariationSettings;
-            case CssPropertyId.FontVariantNumeric: return s.FontGroup.FontVariantNumeric;
-            case CssPropertyId.FontVariantCaps: return s.FontGroup.FontVariantCaps;
-            case CssPropertyId.FontKerning: return s.FontGroup.FontKerning;
-            case CssPropertyId.FontOpticalSizing: return s.FontGroup.FontOpticalSizing;
-            case CssPropertyId.WebkitFontSmoothing: return s.FontGroup.WebkitFontSmoothing;
-            case CssPropertyId.MozOsxFontSmoothing: return s.FontGroup.MozOsxFontSmoothing;
-            case CssPropertyId.Color: return s.TextGroup.Color;
-            case CssPropertyId.TextAlign: return s.TextGroup.TextAlign;
-            case CssPropertyId.Direction: return s.TextGroup.Direction;
-            case CssPropertyId.WhiteSpace: return s.TextGroup.WhiteSpace;
-            case CssPropertyId.WordBreak: return s.TextGroup.WordBreak;
-            case CssPropertyId.OverflowWrap: return s.TextGroup.OverflowWrap;
-            case CssPropertyId.Visibility: return s.TextGroup.Visibility;
-            case CssPropertyId.ImageRendering: return s.TextGroup.ImageRendering;
-            case CssPropertyId.LetterSpacing: return s.TextGroup.LetterSpacing;
-            case CssPropertyId.WordSpacing: return s.TextGroup.WordSpacing;
-            case CssPropertyId.TextIndent: return s.TextGroup.TextIndent;
-            case CssPropertyId.TabSize: return s.TextGroup.TabSize;
-            case CssPropertyId.TextWrapMode: return s.TextGroup.TextWrapMode;
-            case CssPropertyId.TextWrapStyle: return s.TextGroup.TextWrapStyle;
-            case CssPropertyId.TextTransform: return s.TextGroup.TextTransform;
-            case CssPropertyId.TextShadow: return s.TextGroup.TextShadow;
-            case CssPropertyId.TextUnderlineOffset: return s.TextGroup.TextUnderlineOffset;
-            case CssPropertyId.TextUnderlinePosition: return s.TextGroup.TextUnderlinePosition;
-            case CssPropertyId.Hyphens: return s.TextGroup.Hyphens;
-            case CssPropertyId.WebkitTextFillColor: return s.TextGroup.WebkitTextFillColor;
-            case CssPropertyId.Quotes: return s.TextGroup.Quotes;
-            case CssPropertyId.ListStyleType: return s.TextGroup.ListStyleType;
-            case CssPropertyId.ListStylePosition: return s.TextGroup.ListStylePosition;
-            case CssPropertyId.ListStyleImage: return s.TextGroup.ListStyleImage;
-            case CssPropertyId.BorderCollapse: return s.TextGroup.BorderCollapse;
-            case CssPropertyId.BorderSpacing: return s.TextGroup.BorderSpacing;
-            case CssPropertyId.CaptionSide: return s.TextGroup.CaptionSide;
-            case CssPropertyId.EmptyCells: return s.TextGroup.EmptyCells;
-            case CssPropertyId.CaretColor: return s.TextGroup.CaretColor;
-            case CssPropertyId.AccentColor: return s.TextGroup.AccentColor;
-            case CssPropertyId.ScrollbarColor: return s.TextGroup.ScrollbarColor;
-            case CssPropertyId.ColorScheme: return s.TextGroup.ColorScheme;
-            case CssPropertyId.Fill: return s.TextGroup.Fill;
-            case CssPropertyId.Stroke: return s.TextGroup.Stroke;
-            case CssPropertyId.StrokeWidth: return s.TextGroup.StrokeWidth;
-            case CssPropertyId.ForcedColorAdjust: return s.TextGroup.ForcedColorAdjust;
-            case CssPropertyId.Cursor: return s.InteractionGroup.Cursor;
-            case CssPropertyId.PointerEvents: return s.InteractionGroup.PointerEvents;
-            case CssPropertyId.InterpolateSize: return s.InteractionGroup.InterpolateSize;
-            case CssPropertyId.BorderImageSource: return s.BorderGroup.BorderImageSource;
-            case CssPropertyId.BorderImageSlice: return s.BorderGroup.BorderImageSlice;
-            case CssPropertyId.BorderImageWidth: return s.BorderGroup.BorderImageWidth;
-            case CssPropertyId.BorderImageOutset: return s.BorderGroup.BorderImageOutset;
-            case CssPropertyId.BorderImageRepeat: return s.BorderGroup.BorderImageRepeat;
+            case CssPropertyId.Display: return AnimatedValue.FromEnum(s.BoxGroup.Display);
+            case CssPropertyId.BoxSizing: return AnimatedValue.FromEnum(s.BoxGroup.BoxSizing);
+            case CssPropertyId.Width: return new AnimatedValue(s.BoxGroup.Width);
+            case CssPropertyId.Height: return new AnimatedValue(s.BoxGroup.Height);
+            case CssPropertyId.MinWidth: return new AnimatedValue(s.BoxGroup.MinWidth);
+            case CssPropertyId.MinHeight: return new AnimatedValue(s.BoxGroup.MinHeight);
+            case CssPropertyId.MaxWidth: return new AnimatedValue(s.BoxGroup.MaxWidth);
+            case CssPropertyId.MaxHeight: return new AnimatedValue(s.BoxGroup.MaxHeight);
+            case CssPropertyId.MarginTop: return new AnimatedValue(s.BoxGroup.MarginTop);
+            case CssPropertyId.MarginRight: return new AnimatedValue(s.BoxGroup.MarginRight);
+            case CssPropertyId.MarginBottom: return new AnimatedValue(s.BoxGroup.MarginBottom);
+            case CssPropertyId.MarginLeft: return new AnimatedValue(s.BoxGroup.MarginLeft);
+            case CssPropertyId.PaddingTop: return new AnimatedValue(s.BoxGroup.PaddingTop);
+            case CssPropertyId.PaddingRight: return new AnimatedValue(s.BoxGroup.PaddingRight);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static AnimatedValue GetAnimatedValue_1(ComputedStyle s, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.PaddingBottom: return new AnimatedValue(s.BoxGroup.PaddingBottom);
+            case CssPropertyId.PaddingLeft: return new AnimatedValue(s.BoxGroup.PaddingLeft);
+            case CssPropertyId.OverflowX: return AnimatedValue.FromEnum(s.BoxGroup.OverflowX);
+            case CssPropertyId.OverflowY: return AnimatedValue.FromEnum(s.BoxGroup.OverflowY);
+            case CssPropertyId.AspectRatio: return new AnimatedValue(s.BoxGroup.AspectRatio);
+            case CssPropertyId.VerticalAlign: return new AnimatedValue(s.BoxGroup.VerticalAlign);
+            case CssPropertyId.FieldSizing: return AnimatedValue.FromEnum(s.BoxGroup.FieldSizing);
+            case CssPropertyId.ContainerType: return AnimatedValue.FromEnum(s.BoxGroup.ContainerType);
+            case CssPropertyId.ContainerName: return AnimatedValue.FromClass(s.BoxGroup.ContainerName);
+            case CssPropertyId.WebkitLineClamp: return new AnimatedValue(s.BoxGroup.WebkitLineClamp);
+            case CssPropertyId.WebkitBoxOrient: return AnimatedValue.FromEnum(s.BoxGroup.WebkitBoxOrient);
+            case CssPropertyId.Content: return AnimatedValue.FromClass(s.BoxGroup.Content);
+            case CssPropertyId.CounterReset: return AnimatedValue.FromClass(s.BoxGroup.CounterReset);
+            case CssPropertyId.CounterIncrement: return AnimatedValue.FromClass(s.BoxGroup.CounterIncrement);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static AnimatedValue GetAnimatedValue_2(ComputedStyle s, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.CounterSet: return AnimatedValue.FromClass(s.BoxGroup.CounterSet);
+            case CssPropertyId.TableLayout: return AnimatedValue.FromEnum(s.BoxGroup.TableLayout);
+            case CssPropertyId.Appearance: return AnimatedValue.FromEnum(s.BoxGroup.Appearance);
+            case CssPropertyId.Resize: return AnimatedValue.FromEnum(s.BoxGroup.Resize);
+            case CssPropertyId.Contain: return AnimatedValue.FromEnum(s.BoxGroup.Contain);
+            case CssPropertyId.Position: return AnimatedValue.FromEnum(s.PositionGroup.Position);
+            case CssPropertyId.Top: return new AnimatedValue(s.PositionGroup.Top);
+            case CssPropertyId.Right: return new AnimatedValue(s.PositionGroup.Right);
+            case CssPropertyId.Bottom: return new AnimatedValue(s.PositionGroup.Bottom);
+            case CssPropertyId.Left: return new AnimatedValue(s.PositionGroup.Left);
+            case CssPropertyId.ZIndex: return new AnimatedValue(s.PositionGroup.ZIndex);
+            case CssPropertyId.Isolation: return AnimatedValue.FromEnum(s.PositionGroup.Isolation);
+            case CssPropertyId.FlexDirection: return AnimatedValue.FromEnum(s.FlexGroup.FlexDirection);
+            case CssPropertyId.FlexWrap: return AnimatedValue.FromEnum(s.FlexGroup.FlexWrap);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static AnimatedValue GetAnimatedValue_3(ComputedStyle s, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.FlexGrow: return new AnimatedValue(s.FlexGroup.FlexGrow);
+            case CssPropertyId.FlexShrink: return new AnimatedValue(s.FlexGroup.FlexShrink);
+            case CssPropertyId.FlexBasis: return new AnimatedValue(s.FlexGroup.FlexBasis);
+            case CssPropertyId.JustifyContent: return AnimatedValue.FromEnum(s.FlexGroup.JustifyContent);
+            case CssPropertyId.AlignItems: return AnimatedValue.FromEnum(s.FlexGroup.AlignItems);
+            case CssPropertyId.AlignSelf: return AnimatedValue.FromEnum(s.FlexGroup.AlignSelf);
+            case CssPropertyId.AlignContent: return AnimatedValue.FromEnum(s.FlexGroup.AlignContent);
+            case CssPropertyId.RowGap: return new AnimatedValue(s.FlexGroup.RowGap);
+            case CssPropertyId.ColumnGap: return new AnimatedValue(s.FlexGroup.ColumnGap);
+            case CssPropertyId.Order: return new AnimatedValue(s.FlexGroup.Order);
+            case CssPropertyId.JustifyItems: return AnimatedValue.FromEnum(s.FlexGroup.JustifyItems);
+            case CssPropertyId.JustifySelf: return AnimatedValue.FromEnum(s.FlexGroup.JustifySelf);
+            case CssPropertyId.GridTemplateColumns: return AnimatedValue.FromClass(s.FlexGroup.GridTemplateColumns);
+            case CssPropertyId.GridTemplateRows: return AnimatedValue.FromClass(s.FlexGroup.GridTemplateRows);
+            case CssPropertyId.GridTemplateAreas: return AnimatedValue.FromClass(s.FlexGroup.GridTemplateAreas);
+            case CssPropertyId.GridAutoColumns: return AnimatedValue.FromClass(s.FlexGroup.GridAutoColumns);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static AnimatedValue GetAnimatedValue_4(ComputedStyle s, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.GridAutoRows: return AnimatedValue.FromClass(s.FlexGroup.GridAutoRows);
+            case CssPropertyId.GridAutoFlow: return AnimatedValue.FromEnum(s.FlexGroup.GridAutoFlow);
+            case CssPropertyId.GridRowStart: return AnimatedValue.FromStructFallback(s.FlexGroup.GridRowStart);
+            case CssPropertyId.GridRowEnd: return AnimatedValue.FromStructFallback(s.FlexGroup.GridRowEnd);
+            case CssPropertyId.GridColumnStart: return AnimatedValue.FromStructFallback(s.FlexGroup.GridColumnStart);
+            case CssPropertyId.GridColumnEnd: return AnimatedValue.FromStructFallback(s.FlexGroup.GridColumnEnd);
+            case CssPropertyId.BorderTopWidth: return new AnimatedValue(s.BorderGroup.BorderTopWidth);
+            case CssPropertyId.BorderRightWidth: return new AnimatedValue(s.BorderGroup.BorderRightWidth);
+            case CssPropertyId.BorderBottomWidth: return new AnimatedValue(s.BorderGroup.BorderBottomWidth);
+            case CssPropertyId.BorderLeftWidth: return new AnimatedValue(s.BorderGroup.BorderLeftWidth);
+            case CssPropertyId.BorderTopStyle: return AnimatedValue.FromEnum(s.BorderGroup.BorderTopStyle);
+            case CssPropertyId.BorderRightStyle: return AnimatedValue.FromEnum(s.BorderGroup.BorderRightStyle);
+            case CssPropertyId.BorderBottomStyle: return AnimatedValue.FromEnum(s.BorderGroup.BorderBottomStyle);
+            case CssPropertyId.BorderLeftStyle: return AnimatedValue.FromEnum(s.BorderGroup.BorderLeftStyle);
+            case CssPropertyId.BorderTopColor: return new AnimatedValue(s.BorderGroup.BorderTopColor);
+            case CssPropertyId.BorderRightColor: return new AnimatedValue(s.BorderGroup.BorderRightColor);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static AnimatedValue GetAnimatedValue_5(ComputedStyle s, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.BorderBottomColor: return new AnimatedValue(s.BorderGroup.BorderBottomColor);
+            case CssPropertyId.BorderLeftColor: return new AnimatedValue(s.BorderGroup.BorderLeftColor);
+            case CssPropertyId.BorderTopLeftRadius: return new AnimatedValue(s.BorderGroup.BorderTopLeftRadius);
+            case CssPropertyId.BorderTopRightRadius: return new AnimatedValue(s.BorderGroup.BorderTopRightRadius);
+            case CssPropertyId.BorderBottomRightRadius: return new AnimatedValue(s.BorderGroup.BorderBottomRightRadius);
+            case CssPropertyId.BorderBottomLeftRadius: return new AnimatedValue(s.BorderGroup.BorderBottomLeftRadius);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static AnimatedValue GetAnimatedValue_6(ComputedStyle s, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.BackgroundColor: return new AnimatedValue(s.BackgroundGroup.BackgroundColor);
+            case CssPropertyId.BackgroundImage: return AnimatedValue.FromClass(s.BackgroundGroup.BackgroundImage);
+            case CssPropertyId.BackgroundBlendMode: return AnimatedValue.FromClass(s.BackgroundGroup.BackgroundBlendMode);
+            case CssPropertyId.BackgroundPositionX: return AnimatedValue.FromClass(s.BackgroundGroup.BackgroundPositionX);
+            case CssPropertyId.BackgroundPositionY: return AnimatedValue.FromClass(s.BackgroundGroup.BackgroundPositionY);
+            case CssPropertyId.BackgroundSize: return AnimatedValue.FromClass(s.BackgroundGroup.BackgroundSize);
+            case CssPropertyId.BackgroundRepeat: return AnimatedValue.FromClass(s.BackgroundGroup.BackgroundRepeat);
+            case CssPropertyId.BackgroundAttachment: return AnimatedValue.FromClass(s.BackgroundGroup.BackgroundAttachment);
+            case CssPropertyId.BackgroundOrigin: return AnimatedValue.FromClass(s.BackgroundGroup.BackgroundOrigin);
+            case CssPropertyId.BackgroundClip: return AnimatedValue.FromClass(s.BackgroundGroup.BackgroundClip);
+            case CssPropertyId.Opacity: return new AnimatedValue(s.EffectsGroup.Opacity);
+            case CssPropertyId.BoxShadow: return AnimatedValue.FromClass(s.EffectsGroup.BoxShadow);
+            case CssPropertyId.TextOverflow: return AnimatedValue.FromEnum(s.EffectsGroup.TextOverflow);
+            case CssPropertyId.OutlineWidth: return new AnimatedValue(s.EffectsGroup.OutlineWidth);
+            case CssPropertyId.OutlineStyle: return AnimatedValue.FromEnum(s.EffectsGroup.OutlineStyle);
+            case CssPropertyId.OutlineColor: return new AnimatedValue(s.EffectsGroup.OutlineColor);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static AnimatedValue GetAnimatedValue_7(ComputedStyle s, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.OutlineOffset: return new AnimatedValue(s.EffectsGroup.OutlineOffset);
+            case CssPropertyId.ObjectFit: return AnimatedValue.FromEnum(s.EffectsGroup.ObjectFit);
+            case CssPropertyId.ObjectPosition: return new AnimatedValue(s.EffectsGroup.ObjectPosition);
+            case CssPropertyId.Filter: return AnimatedValue.FromClass(s.EffectsGroup.Filter);
+            case CssPropertyId.BackdropFilter: return AnimatedValue.FromClass(s.EffectsGroup.BackdropFilter);
+            case CssPropertyId.ClipPath: return AnimatedValue.FromClass(s.EffectsGroup.ClipPath);
+            case CssPropertyId.MixBlendMode: return AnimatedValue.FromEnum(s.EffectsGroup.MixBlendMode);
+            case CssPropertyId.TextDecorationLine: return AnimatedValue.FromEnum(s.EffectsGroup.TextDecorationLine);
+            case CssPropertyId.TextDecorationStyle: return AnimatedValue.FromEnum(s.EffectsGroup.TextDecorationStyle);
+            case CssPropertyId.TextDecorationColor: return new AnimatedValue(s.EffectsGroup.TextDecorationColor);
+            case CssPropertyId.TextDecorationThickness: return new AnimatedValue(s.EffectsGroup.TextDecorationThickness);
+            case CssPropertyId.MaskImage: return AnimatedValue.FromClass(s.EffectsGroup.MaskImage);
+            case CssPropertyId.MaskMode: return AnimatedValue.FromClass(s.EffectsGroup.MaskMode);
+            case CssPropertyId.MaskRepeat: return AnimatedValue.FromClass(s.EffectsGroup.MaskRepeat);
+            case CssPropertyId.MaskPosition: return AnimatedValue.FromClass(s.EffectsGroup.MaskPosition);
+            case CssPropertyId.MaskClip: return AnimatedValue.FromClass(s.EffectsGroup.MaskClip);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static AnimatedValue GetAnimatedValue_8(ComputedStyle s, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.MaskOrigin: return AnimatedValue.FromClass(s.EffectsGroup.MaskOrigin);
+            case CssPropertyId.MaskSize: return AnimatedValue.FromClass(s.EffectsGroup.MaskSize);
+            case CssPropertyId.MaskComposite: return AnimatedValue.FromClass(s.EffectsGroup.MaskComposite);
+            case CssPropertyId.MaskType: return AnimatedValue.FromEnum(s.EffectsGroup.MaskType);
+            case CssPropertyId.Transform: return AnimatedValue.FromClass(s.TransformGroup.Transform);
+            case CssPropertyId.TransformOrigin: return new AnimatedValue(s.TransformGroup.TransformOrigin);
+            case CssPropertyId.TransformBox: return AnimatedValue.FromEnum(s.TransformGroup.TransformBox);
+            case CssPropertyId.Translate: return new AnimatedValue(s.TransformGroup.Translate);
+            case CssPropertyId.Rotate: return new AnimatedValue(s.TransformGroup.Rotate);
+            case CssPropertyId.Scale: return new AnimatedValue(s.TransformGroup.Scale);
+            case CssPropertyId.Perspective: return new AnimatedValue(s.TransformGroup.Perspective);
+            case CssPropertyId.PerspectiveOrigin: return new AnimatedValue(s.TransformGroup.PerspectiveOrigin);
+            case CssPropertyId.BackfaceVisibility: return AnimatedValue.FromEnum(s.TransformGroup.BackfaceVisibility);
+            case CssPropertyId.TransformStyle: return AnimatedValue.FromEnum(s.TransformGroup.TransformStyle);
+            case CssPropertyId.TransitionProperty: return AnimatedValue.FromClass(s.AnimationGroup.TransitionProperty);
+            case CssPropertyId.TransitionDuration: return AnimatedValue.FromClass(s.AnimationGroup.TransitionDuration);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static AnimatedValue GetAnimatedValue_9(ComputedStyle s, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.TransitionTimingFunction: return AnimatedValue.FromClass(s.AnimationGroup.TransitionTimingFunction);
+            case CssPropertyId.TransitionDelay: return AnimatedValue.FromClass(s.AnimationGroup.TransitionDelay);
+            case CssPropertyId.TransitionBehavior: return AnimatedValue.FromClass(s.AnimationGroup.TransitionBehavior);
+            case CssPropertyId.AnimationName: return AnimatedValue.FromClass(s.AnimationGroup.AnimationName);
+            case CssPropertyId.AnimationDuration: return AnimatedValue.FromClass(s.AnimationGroup.AnimationDuration);
+            case CssPropertyId.AnimationTimingFunction: return AnimatedValue.FromClass(s.AnimationGroup.AnimationTimingFunction);
+            case CssPropertyId.AnimationDelay: return AnimatedValue.FromClass(s.AnimationGroup.AnimationDelay);
+            case CssPropertyId.AnimationIterationCount: return AnimatedValue.FromClass(s.AnimationGroup.AnimationIterationCount);
+            case CssPropertyId.AnimationDirection: return AnimatedValue.FromClass(s.AnimationGroup.AnimationDirection);
+            case CssPropertyId.AnimationFillMode: return AnimatedValue.FromClass(s.AnimationGroup.AnimationFillMode);
+            case CssPropertyId.AnimationPlayState: return AnimatedValue.FromClass(s.AnimationGroup.AnimationPlayState);
+            case CssPropertyId.AnimationComposition: return AnimatedValue.FromClass(s.AnimationGroup.AnimationComposition);
+            case CssPropertyId.UserSelect: return AnimatedValue.FromEnum(s.BehaviorGroup.UserSelect);
+            case CssPropertyId.TouchAction: return AnimatedValue.FromEnum(s.BehaviorGroup.TouchAction);
+            case CssPropertyId.WillChange: return AnimatedValue.FromClass(s.BehaviorGroup.WillChange);
+            case CssPropertyId.ScrollBehavior: return AnimatedValue.FromEnum(s.BehaviorGroup.ScrollBehavior);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static AnimatedValue GetAnimatedValue_10(ComputedStyle s, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.OverscrollBehaviorX: return AnimatedValue.FromEnum(s.BehaviorGroup.OverscrollBehaviorX);
+            case CssPropertyId.OverscrollBehaviorY: return AnimatedValue.FromEnum(s.BehaviorGroup.OverscrollBehaviorY);
+            case CssPropertyId.ScrollSnapType: return AnimatedValue.FromStructFallback(s.BehaviorGroup.ScrollSnapType);
+            case CssPropertyId.ScrollSnapAlign: return AnimatedValue.FromStructFallback(s.BehaviorGroup.ScrollSnapAlign);
+            case CssPropertyId.ScrollSnapStop: return AnimatedValue.FromEnum(s.BehaviorGroup.ScrollSnapStop);
+            case CssPropertyId.ScrollMarginTop: return new AnimatedValue(s.BehaviorGroup.ScrollMarginTop);
+            case CssPropertyId.ScrollMarginRight: return new AnimatedValue(s.BehaviorGroup.ScrollMarginRight);
+            case CssPropertyId.ScrollMarginBottom: return new AnimatedValue(s.BehaviorGroup.ScrollMarginBottom);
+            case CssPropertyId.ScrollMarginLeft: return new AnimatedValue(s.BehaviorGroup.ScrollMarginLeft);
+            case CssPropertyId.ScrollPaddingTop: return new AnimatedValue(s.BehaviorGroup.ScrollPaddingTop);
+            case CssPropertyId.ScrollPaddingRight: return new AnimatedValue(s.BehaviorGroup.ScrollPaddingRight);
+            case CssPropertyId.ScrollPaddingBottom: return new AnimatedValue(s.BehaviorGroup.ScrollPaddingBottom);
+            case CssPropertyId.ScrollPaddingLeft: return new AnimatedValue(s.BehaviorGroup.ScrollPaddingLeft);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static AnimatedValue GetAnimatedValue_11(ComputedStyle s, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.ScrollbarWidth: return AnimatedValue.FromEnum(s.BehaviorGroup.ScrollbarWidth);
+            case CssPropertyId.ScrollbarGutter: return AnimatedValue.FromEnum(s.BehaviorGroup.ScrollbarGutter);
+            case CssPropertyId.FontFamily: return AnimatedValue.FromClass(s.FontGroup.FontFamily);
+            case CssPropertyId.FontSize: return new AnimatedValue(s.FontGroup.FontSize);
+            case CssPropertyId.FontWeight: return new AnimatedValue(s.FontGroup.FontWeight);
+            case CssPropertyId.FontStyle: return AnimatedValue.FromEnum(s.FontGroup.FontStyle);
+            case CssPropertyId.FontStretch: return new AnimatedValue(s.FontGroup.FontStretch);
+            case CssPropertyId.LineHeight: return new AnimatedValue(s.FontGroup.LineHeight);
+            case CssPropertyId.FontFeatureSettings: return AnimatedValue.FromClass(s.FontGroup.FontFeatureSettings);
+            case CssPropertyId.FontVariationSettings: return AnimatedValue.FromClass(s.FontGroup.FontVariationSettings);
+            case CssPropertyId.FontVariantNumeric: return AnimatedValue.FromEnum(s.FontGroup.FontVariantNumeric);
+            case CssPropertyId.FontVariantCaps: return AnimatedValue.FromEnum(s.FontGroup.FontVariantCaps);
+            case CssPropertyId.FontKerning: return AnimatedValue.FromEnum(s.FontGroup.FontKerning);
+            case CssPropertyId.FontOpticalSizing: return AnimatedValue.FromEnum(s.FontGroup.FontOpticalSizing);
+            case CssPropertyId.WebkitFontSmoothing: return AnimatedValue.FromEnum(s.FontGroup.WebkitFontSmoothing);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static AnimatedValue GetAnimatedValue_12(ComputedStyle s, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.MozOsxFontSmoothing: return AnimatedValue.FromEnum(s.FontGroup.MozOsxFontSmoothing);
+            case CssPropertyId.Color: return new AnimatedValue(s.TextGroup.Color);
+            case CssPropertyId.TextAlign: return AnimatedValue.FromEnum(s.TextGroup.TextAlign);
+            case CssPropertyId.Direction: return AnimatedValue.FromEnum(s.TextGroup.Direction);
+            case CssPropertyId.WhiteSpace: return AnimatedValue.FromEnum(s.TextGroup.WhiteSpace);
+            case CssPropertyId.WordBreak: return AnimatedValue.FromEnum(s.TextGroup.WordBreak);
+            case CssPropertyId.OverflowWrap: return AnimatedValue.FromEnum(s.TextGroup.OverflowWrap);
+            case CssPropertyId.Visibility: return AnimatedValue.FromEnum(s.TextGroup.Visibility);
+            case CssPropertyId.ImageRendering: return AnimatedValue.FromEnum(s.TextGroup.ImageRendering);
+            case CssPropertyId.LetterSpacing: return new AnimatedValue(s.TextGroup.LetterSpacing);
+            case CssPropertyId.WordSpacing: return new AnimatedValue(s.TextGroup.WordSpacing);
+            case CssPropertyId.TextIndent: return new AnimatedValue(s.TextGroup.TextIndent);
+            case CssPropertyId.TabSize: return new AnimatedValue(s.TextGroup.TabSize);
+            case CssPropertyId.TextWrapMode: return AnimatedValue.FromEnum(s.TextGroup.TextWrapMode);
+            case CssPropertyId.TextWrapStyle: return AnimatedValue.FromEnum(s.TextGroup.TextWrapStyle);
+            case CssPropertyId.TextTransform: return AnimatedValue.FromEnum(s.TextGroup.TextTransform);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static AnimatedValue GetAnimatedValue_13(ComputedStyle s, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.TextShadow: return AnimatedValue.FromClass(s.TextGroup.TextShadow);
+            case CssPropertyId.TextUnderlineOffset: return new AnimatedValue(s.TextGroup.TextUnderlineOffset);
+            case CssPropertyId.TextUnderlinePosition: return AnimatedValue.FromEnum(s.TextGroup.TextUnderlinePosition);
+            case CssPropertyId.Hyphens: return AnimatedValue.FromEnum(s.TextGroup.Hyphens);
+            case CssPropertyId.WebkitTextFillColor: return new AnimatedValue(s.TextGroup.WebkitTextFillColor);
+            case CssPropertyId.Quotes: return AnimatedValue.FromClass(s.TextGroup.Quotes);
+            case CssPropertyId.ListStyleType: return AnimatedValue.FromStructFallback(s.TextGroup.ListStyleType);
+            case CssPropertyId.ListStylePosition: return AnimatedValue.FromEnum(s.TextGroup.ListStylePosition);
+            case CssPropertyId.ListStyleImage: return AnimatedValue.FromClass(s.TextGroup.ListStyleImage);
+            case CssPropertyId.BorderCollapse: return AnimatedValue.FromEnum(s.TextGroup.BorderCollapse);
+            case CssPropertyId.BorderSpacing: return new AnimatedValue(s.TextGroup.BorderSpacing);
+            case CssPropertyId.CaptionSide: return AnimatedValue.FromEnum(s.TextGroup.CaptionSide);
+            case CssPropertyId.EmptyCells: return AnimatedValue.FromEnum(s.TextGroup.EmptyCells);
+            case CssPropertyId.CaretColor: return new AnimatedValue(s.TextGroup.CaretColor);
+            case CssPropertyId.AccentColor: return new AnimatedValue(s.TextGroup.AccentColor);
+            case CssPropertyId.ScrollbarColor: return AnimatedValue.FromStructFallback(s.TextGroup.ScrollbarColor);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static AnimatedValue GetAnimatedValue_14(ComputedStyle s, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.ColorScheme: return AnimatedValue.FromEnum(s.TextGroup.ColorScheme);
+            case CssPropertyId.Fill: return AnimatedValue.FromStructFallback(s.TextGroup.Fill);
+            case CssPropertyId.Stroke: return AnimatedValue.FromStructFallback(s.TextGroup.Stroke);
+            case CssPropertyId.StrokeWidth: return new AnimatedValue(s.TextGroup.StrokeWidth);
+            case CssPropertyId.ForcedColorAdjust: return AnimatedValue.FromEnum(s.TextGroup.ForcedColorAdjust);
+            case CssPropertyId.Cursor: return AnimatedValue.FromEnum(s.InteractionGroup.Cursor);
+            case CssPropertyId.PointerEvents: return AnimatedValue.FromEnum(s.InteractionGroup.PointerEvents);
+            case CssPropertyId.InterpolateSize: return AnimatedValue.FromEnum(s.InteractionGroup.InterpolateSize);
+            case CssPropertyId.BorderImageSource: return AnimatedValue.FromClass(s.BorderGroup.BorderImageSource);
+            case CssPropertyId.BorderImageSlice: return AnimatedValue.FromStructFallback(s.BorderGroup.BorderImageSlice);
+            case CssPropertyId.BorderImageWidth: return AnimatedValue.FromStructFallback(s.BorderGroup.BorderImageWidth);
+            case CssPropertyId.BorderImageOutset: return AnimatedValue.FromStructFallback(s.BorderGroup.BorderImageOutset);
+            case CssPropertyId.BorderImageRepeat: return AnimatedValue.FromStructFallback(s.BorderGroup.BorderImageRepeat);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    /// <summary>读取长属性的计算值（装箱，供测试与外部反射辅助使用）。</summary>
+    public static object GetValue(ComputedStyle s, CssPropertyId id) => GetAnimatedValue(s, id).Value!;
+
+    /// <summary>直接比较两个计算样式在同一长属性上的计算值是否相等（零装箱，供 transition: all 差异过滤使用）。</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static bool ValueEquals(ComputedStyle a, ComputedStyle b, CssPropertyId id) => ((int)id >> 4) switch
+    {
+        0 => ValueEquals_0(a, b, id),
+        1 => ValueEquals_1(a, b, id),
+        2 => ValueEquals_2(a, b, id),
+        3 => ValueEquals_3(a, b, id),
+        4 => ValueEquals_4(a, b, id),
+        5 => ValueEquals_5(a, b, id),
+        6 => ValueEquals_6(a, b, id),
+        7 => ValueEquals_7(a, b, id),
+        8 => ValueEquals_8(a, b, id),
+        9 => ValueEquals_9(a, b, id),
+        10 => ValueEquals_10(a, b, id),
+        11 => ValueEquals_11(a, b, id),
+        12 => ValueEquals_12(a, b, id),
+        13 => ValueEquals_13(a, b, id),
+        14 => ValueEquals_14(a, b, id),
+        _ => throw new System.ArgumentOutOfRangeException(nameof(id)),
+    };
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool ValueEquals_0(ComputedStyle a, ComputedStyle b, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.Display: return a.BoxGroup.Display == b.BoxGroup.Display;
+            case CssPropertyId.BoxSizing: return a.BoxGroup.BoxSizing == b.BoxGroup.BoxSizing;
+            case CssPropertyId.Width: return a.BoxGroup.Width.Equals(b.BoxGroup.Width);
+            case CssPropertyId.Height: return a.BoxGroup.Height.Equals(b.BoxGroup.Height);
+            case CssPropertyId.MinWidth: return a.BoxGroup.MinWidth.Equals(b.BoxGroup.MinWidth);
+            case CssPropertyId.MinHeight: return a.BoxGroup.MinHeight.Equals(b.BoxGroup.MinHeight);
+            case CssPropertyId.MaxWidth: return a.BoxGroup.MaxWidth.Equals(b.BoxGroup.MaxWidth);
+            case CssPropertyId.MaxHeight: return a.BoxGroup.MaxHeight.Equals(b.BoxGroup.MaxHeight);
+            case CssPropertyId.MarginTop: return a.BoxGroup.MarginTop.Equals(b.BoxGroup.MarginTop);
+            case CssPropertyId.MarginRight: return a.BoxGroup.MarginRight.Equals(b.BoxGroup.MarginRight);
+            case CssPropertyId.MarginBottom: return a.BoxGroup.MarginBottom.Equals(b.BoxGroup.MarginBottom);
+            case CssPropertyId.MarginLeft: return a.BoxGroup.MarginLeft.Equals(b.BoxGroup.MarginLeft);
+            case CssPropertyId.PaddingTop: return a.BoxGroup.PaddingTop.Equals(b.BoxGroup.PaddingTop);
+            case CssPropertyId.PaddingRight: return a.BoxGroup.PaddingRight.Equals(b.BoxGroup.PaddingRight);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool ValueEquals_1(ComputedStyle a, ComputedStyle b, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.PaddingBottom: return a.BoxGroup.PaddingBottom.Equals(b.BoxGroup.PaddingBottom);
+            case CssPropertyId.PaddingLeft: return a.BoxGroup.PaddingLeft.Equals(b.BoxGroup.PaddingLeft);
+            case CssPropertyId.OverflowX: return a.BoxGroup.OverflowX == b.BoxGroup.OverflowX;
+            case CssPropertyId.OverflowY: return a.BoxGroup.OverflowY == b.BoxGroup.OverflowY;
+            case CssPropertyId.AspectRatio: return a.BoxGroup.AspectRatio.Equals(b.BoxGroup.AspectRatio);
+            case CssPropertyId.VerticalAlign: return a.BoxGroup.VerticalAlign.Equals(b.BoxGroup.VerticalAlign);
+            case CssPropertyId.FieldSizing: return a.BoxGroup.FieldSizing == b.BoxGroup.FieldSizing;
+            case CssPropertyId.ContainerType: return a.BoxGroup.ContainerType == b.BoxGroup.ContainerType;
+            case CssPropertyId.ContainerName: return object.Equals(a.BoxGroup.ContainerName, b.BoxGroup.ContainerName);
+            case CssPropertyId.WebkitLineClamp: return a.BoxGroup.WebkitLineClamp == b.BoxGroup.WebkitLineClamp;
+            case CssPropertyId.WebkitBoxOrient: return a.BoxGroup.WebkitBoxOrient == b.BoxGroup.WebkitBoxOrient;
+            case CssPropertyId.Content: return object.Equals(a.BoxGroup.Content, b.BoxGroup.Content);
+            case CssPropertyId.CounterReset: return object.Equals(a.BoxGroup.CounterReset, b.BoxGroup.CounterReset);
+            case CssPropertyId.CounterIncrement: return object.Equals(a.BoxGroup.CounterIncrement, b.BoxGroup.CounterIncrement);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool ValueEquals_2(ComputedStyle a, ComputedStyle b, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.CounterSet: return object.Equals(a.BoxGroup.CounterSet, b.BoxGroup.CounterSet);
+            case CssPropertyId.TableLayout: return a.BoxGroup.TableLayout == b.BoxGroup.TableLayout;
+            case CssPropertyId.Appearance: return a.BoxGroup.Appearance == b.BoxGroup.Appearance;
+            case CssPropertyId.Resize: return a.BoxGroup.Resize == b.BoxGroup.Resize;
+            case CssPropertyId.Contain: return a.BoxGroup.Contain == b.BoxGroup.Contain;
+            case CssPropertyId.Position: return a.PositionGroup.Position == b.PositionGroup.Position;
+            case CssPropertyId.Top: return a.PositionGroup.Top.Equals(b.PositionGroup.Top);
+            case CssPropertyId.Right: return a.PositionGroup.Right.Equals(b.PositionGroup.Right);
+            case CssPropertyId.Bottom: return a.PositionGroup.Bottom.Equals(b.PositionGroup.Bottom);
+            case CssPropertyId.Left: return a.PositionGroup.Left.Equals(b.PositionGroup.Left);
+            case CssPropertyId.ZIndex: return a.PositionGroup.ZIndex.Equals(b.PositionGroup.ZIndex);
+            case CssPropertyId.Isolation: return a.PositionGroup.Isolation == b.PositionGroup.Isolation;
+            case CssPropertyId.FlexDirection: return a.FlexGroup.FlexDirection == b.FlexGroup.FlexDirection;
+            case CssPropertyId.FlexWrap: return a.FlexGroup.FlexWrap == b.FlexGroup.FlexWrap;
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool ValueEquals_3(ComputedStyle a, ComputedStyle b, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.FlexGrow: return a.FlexGroup.FlexGrow == b.FlexGroup.FlexGrow;
+            case CssPropertyId.FlexShrink: return a.FlexGroup.FlexShrink == b.FlexGroup.FlexShrink;
+            case CssPropertyId.FlexBasis: return a.FlexGroup.FlexBasis.Equals(b.FlexGroup.FlexBasis);
+            case CssPropertyId.JustifyContent: return a.FlexGroup.JustifyContent == b.FlexGroup.JustifyContent;
+            case CssPropertyId.AlignItems: return a.FlexGroup.AlignItems == b.FlexGroup.AlignItems;
+            case CssPropertyId.AlignSelf: return a.FlexGroup.AlignSelf == b.FlexGroup.AlignSelf;
+            case CssPropertyId.AlignContent: return a.FlexGroup.AlignContent == b.FlexGroup.AlignContent;
+            case CssPropertyId.RowGap: return a.FlexGroup.RowGap.Equals(b.FlexGroup.RowGap);
+            case CssPropertyId.ColumnGap: return a.FlexGroup.ColumnGap.Equals(b.FlexGroup.ColumnGap);
+            case CssPropertyId.Order: return a.FlexGroup.Order == b.FlexGroup.Order;
+            case CssPropertyId.JustifyItems: return a.FlexGroup.JustifyItems == b.FlexGroup.JustifyItems;
+            case CssPropertyId.JustifySelf: return a.FlexGroup.JustifySelf == b.FlexGroup.JustifySelf;
+            case CssPropertyId.GridTemplateColumns: return object.Equals(a.FlexGroup.GridTemplateColumns, b.FlexGroup.GridTemplateColumns);
+            case CssPropertyId.GridTemplateRows: return object.Equals(a.FlexGroup.GridTemplateRows, b.FlexGroup.GridTemplateRows);
+            case CssPropertyId.GridTemplateAreas: return object.Equals(a.FlexGroup.GridTemplateAreas, b.FlexGroup.GridTemplateAreas);
+            case CssPropertyId.GridAutoColumns: return object.Equals(a.FlexGroup.GridAutoColumns, b.FlexGroup.GridAutoColumns);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool ValueEquals_4(ComputedStyle a, ComputedStyle b, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.GridAutoRows: return object.Equals(a.FlexGroup.GridAutoRows, b.FlexGroup.GridAutoRows);
+            case CssPropertyId.GridAutoFlow: return a.FlexGroup.GridAutoFlow == b.FlexGroup.GridAutoFlow;
+            case CssPropertyId.GridRowStart: return a.FlexGroup.GridRowStart == b.FlexGroup.GridRowStart;
+            case CssPropertyId.GridRowEnd: return a.FlexGroup.GridRowEnd == b.FlexGroup.GridRowEnd;
+            case CssPropertyId.GridColumnStart: return a.FlexGroup.GridColumnStart == b.FlexGroup.GridColumnStart;
+            case CssPropertyId.GridColumnEnd: return a.FlexGroup.GridColumnEnd == b.FlexGroup.GridColumnEnd;
+            case CssPropertyId.BorderTopWidth: return a.BorderGroup.BorderTopWidth == b.BorderGroup.BorderTopWidth;
+            case CssPropertyId.BorderRightWidth: return a.BorderGroup.BorderRightWidth == b.BorderGroup.BorderRightWidth;
+            case CssPropertyId.BorderBottomWidth: return a.BorderGroup.BorderBottomWidth == b.BorderGroup.BorderBottomWidth;
+            case CssPropertyId.BorderLeftWidth: return a.BorderGroup.BorderLeftWidth == b.BorderGroup.BorderLeftWidth;
+            case CssPropertyId.BorderTopStyle: return a.BorderGroup.BorderTopStyle == b.BorderGroup.BorderTopStyle;
+            case CssPropertyId.BorderRightStyle: return a.BorderGroup.BorderRightStyle == b.BorderGroup.BorderRightStyle;
+            case CssPropertyId.BorderBottomStyle: return a.BorderGroup.BorderBottomStyle == b.BorderGroup.BorderBottomStyle;
+            case CssPropertyId.BorderLeftStyle: return a.BorderGroup.BorderLeftStyle == b.BorderGroup.BorderLeftStyle;
+            case CssPropertyId.BorderTopColor: return a.BorderGroup.BorderTopColor.Equals(b.BorderGroup.BorderTopColor);
+            case CssPropertyId.BorderRightColor: return a.BorderGroup.BorderRightColor.Equals(b.BorderGroup.BorderRightColor);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool ValueEquals_5(ComputedStyle a, ComputedStyle b, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.BorderBottomColor: return a.BorderGroup.BorderBottomColor.Equals(b.BorderGroup.BorderBottomColor);
+            case CssPropertyId.BorderLeftColor: return a.BorderGroup.BorderLeftColor.Equals(b.BorderGroup.BorderLeftColor);
+            case CssPropertyId.BorderTopLeftRadius: return a.BorderGroup.BorderTopLeftRadius.Equals(b.BorderGroup.BorderTopLeftRadius);
+            case CssPropertyId.BorderTopRightRadius: return a.BorderGroup.BorderTopRightRadius.Equals(b.BorderGroup.BorderTopRightRadius);
+            case CssPropertyId.BorderBottomRightRadius: return a.BorderGroup.BorderBottomRightRadius.Equals(b.BorderGroup.BorderBottomRightRadius);
+            case CssPropertyId.BorderBottomLeftRadius: return a.BorderGroup.BorderBottomLeftRadius.Equals(b.BorderGroup.BorderBottomLeftRadius);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool ValueEquals_6(ComputedStyle a, ComputedStyle b, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.BackgroundColor: return a.BackgroundGroup.BackgroundColor.Equals(b.BackgroundGroup.BackgroundColor);
+            case CssPropertyId.BackgroundImage: return object.Equals(a.BackgroundGroup.BackgroundImage, b.BackgroundGroup.BackgroundImage);
+            case CssPropertyId.BackgroundBlendMode: return object.Equals(a.BackgroundGroup.BackgroundBlendMode, b.BackgroundGroup.BackgroundBlendMode);
+            case CssPropertyId.BackgroundPositionX: return object.Equals(a.BackgroundGroup.BackgroundPositionX, b.BackgroundGroup.BackgroundPositionX);
+            case CssPropertyId.BackgroundPositionY: return object.Equals(a.BackgroundGroup.BackgroundPositionY, b.BackgroundGroup.BackgroundPositionY);
+            case CssPropertyId.BackgroundSize: return object.Equals(a.BackgroundGroup.BackgroundSize, b.BackgroundGroup.BackgroundSize);
+            case CssPropertyId.BackgroundRepeat: return object.Equals(a.BackgroundGroup.BackgroundRepeat, b.BackgroundGroup.BackgroundRepeat);
+            case CssPropertyId.BackgroundAttachment: return object.Equals(a.BackgroundGroup.BackgroundAttachment, b.BackgroundGroup.BackgroundAttachment);
+            case CssPropertyId.BackgroundOrigin: return object.Equals(a.BackgroundGroup.BackgroundOrigin, b.BackgroundGroup.BackgroundOrigin);
+            case CssPropertyId.BackgroundClip: return object.Equals(a.BackgroundGroup.BackgroundClip, b.BackgroundGroup.BackgroundClip);
+            case CssPropertyId.Opacity: return a.EffectsGroup.Opacity == b.EffectsGroup.Opacity;
+            case CssPropertyId.BoxShadow: return object.Equals(a.EffectsGroup.BoxShadow, b.EffectsGroup.BoxShadow);
+            case CssPropertyId.TextOverflow: return a.EffectsGroup.TextOverflow == b.EffectsGroup.TextOverflow;
+            case CssPropertyId.OutlineWidth: return a.EffectsGroup.OutlineWidth == b.EffectsGroup.OutlineWidth;
+            case CssPropertyId.OutlineStyle: return a.EffectsGroup.OutlineStyle == b.EffectsGroup.OutlineStyle;
+            case CssPropertyId.OutlineColor: return a.EffectsGroup.OutlineColor.Equals(b.EffectsGroup.OutlineColor);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool ValueEquals_7(ComputedStyle a, ComputedStyle b, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.OutlineOffset: return a.EffectsGroup.OutlineOffset.Equals(b.EffectsGroup.OutlineOffset);
+            case CssPropertyId.ObjectFit: return a.EffectsGroup.ObjectFit == b.EffectsGroup.ObjectFit;
+            case CssPropertyId.ObjectPosition: return a.EffectsGroup.ObjectPosition.Equals(b.EffectsGroup.ObjectPosition);
+            case CssPropertyId.Filter: return object.Equals(a.EffectsGroup.Filter, b.EffectsGroup.Filter);
+            case CssPropertyId.BackdropFilter: return object.Equals(a.EffectsGroup.BackdropFilter, b.EffectsGroup.BackdropFilter);
+            case CssPropertyId.ClipPath: return object.Equals(a.EffectsGroup.ClipPath, b.EffectsGroup.ClipPath);
+            case CssPropertyId.MixBlendMode: return a.EffectsGroup.MixBlendMode == b.EffectsGroup.MixBlendMode;
+            case CssPropertyId.TextDecorationLine: return a.EffectsGroup.TextDecorationLine == b.EffectsGroup.TextDecorationLine;
+            case CssPropertyId.TextDecorationStyle: return a.EffectsGroup.TextDecorationStyle == b.EffectsGroup.TextDecorationStyle;
+            case CssPropertyId.TextDecorationColor: return a.EffectsGroup.TextDecorationColor.Equals(b.EffectsGroup.TextDecorationColor);
+            case CssPropertyId.TextDecorationThickness: return a.EffectsGroup.TextDecorationThickness.Equals(b.EffectsGroup.TextDecorationThickness);
+            case CssPropertyId.MaskImage: return object.Equals(a.EffectsGroup.MaskImage, b.EffectsGroup.MaskImage);
+            case CssPropertyId.MaskMode: return object.Equals(a.EffectsGroup.MaskMode, b.EffectsGroup.MaskMode);
+            case CssPropertyId.MaskRepeat: return a.EffectsGroup.MaskRepeat == b.EffectsGroup.MaskRepeat;
+            case CssPropertyId.MaskPosition: return a.EffectsGroup.MaskPosition == b.EffectsGroup.MaskPosition;
+            case CssPropertyId.MaskClip: return object.Equals(a.EffectsGroup.MaskClip, b.EffectsGroup.MaskClip);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool ValueEquals_8(ComputedStyle a, ComputedStyle b, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.MaskOrigin: return object.Equals(a.EffectsGroup.MaskOrigin, b.EffectsGroup.MaskOrigin);
+            case CssPropertyId.MaskSize: return a.EffectsGroup.MaskSize == b.EffectsGroup.MaskSize;
+            case CssPropertyId.MaskComposite: return object.Equals(a.EffectsGroup.MaskComposite, b.EffectsGroup.MaskComposite);
+            case CssPropertyId.MaskType: return a.EffectsGroup.MaskType == b.EffectsGroup.MaskType;
+            case CssPropertyId.Transform: return object.Equals(a.TransformGroup.Transform, b.TransformGroup.Transform);
+            case CssPropertyId.TransformOrigin: return a.TransformGroup.TransformOrigin.Equals(b.TransformGroup.TransformOrigin);
+            case CssPropertyId.TransformBox: return a.TransformGroup.TransformBox == b.TransformGroup.TransformBox;
+            case CssPropertyId.Translate: return a.TransformGroup.Translate.Equals(b.TransformGroup.Translate);
+            case CssPropertyId.Rotate: return a.TransformGroup.Rotate.Equals(b.TransformGroup.Rotate);
+            case CssPropertyId.Scale: return a.TransformGroup.Scale.Equals(b.TransformGroup.Scale);
+            case CssPropertyId.Perspective: return a.TransformGroup.Perspective == b.TransformGroup.Perspective;
+            case CssPropertyId.PerspectiveOrigin: return a.TransformGroup.PerspectiveOrigin.Equals(b.TransformGroup.PerspectiveOrigin);
+            case CssPropertyId.BackfaceVisibility: return a.TransformGroup.BackfaceVisibility == b.TransformGroup.BackfaceVisibility;
+            case CssPropertyId.TransformStyle: return a.TransformGroup.TransformStyle == b.TransformGroup.TransformStyle;
+            case CssPropertyId.TransitionProperty: return object.Equals(a.AnimationGroup.TransitionProperty, b.AnimationGroup.TransitionProperty);
+            case CssPropertyId.TransitionDuration: return object.Equals(a.AnimationGroup.TransitionDuration, b.AnimationGroup.TransitionDuration);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool ValueEquals_9(ComputedStyle a, ComputedStyle b, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.TransitionTimingFunction: return object.Equals(a.AnimationGroup.TransitionTimingFunction, b.AnimationGroup.TransitionTimingFunction);
+            case CssPropertyId.TransitionDelay: return object.Equals(a.AnimationGroup.TransitionDelay, b.AnimationGroup.TransitionDelay);
+            case CssPropertyId.TransitionBehavior: return object.Equals(a.AnimationGroup.TransitionBehavior, b.AnimationGroup.TransitionBehavior);
+            case CssPropertyId.AnimationName: return object.Equals(a.AnimationGroup.AnimationName, b.AnimationGroup.AnimationName);
+            case CssPropertyId.AnimationDuration: return object.Equals(a.AnimationGroup.AnimationDuration, b.AnimationGroup.AnimationDuration);
+            case CssPropertyId.AnimationTimingFunction: return object.Equals(a.AnimationGroup.AnimationTimingFunction, b.AnimationGroup.AnimationTimingFunction);
+            case CssPropertyId.AnimationDelay: return object.Equals(a.AnimationGroup.AnimationDelay, b.AnimationGroup.AnimationDelay);
+            case CssPropertyId.AnimationIterationCount: return object.Equals(a.AnimationGroup.AnimationIterationCount, b.AnimationGroup.AnimationIterationCount);
+            case CssPropertyId.AnimationDirection: return object.Equals(a.AnimationGroup.AnimationDirection, b.AnimationGroup.AnimationDirection);
+            case CssPropertyId.AnimationFillMode: return object.Equals(a.AnimationGroup.AnimationFillMode, b.AnimationGroup.AnimationFillMode);
+            case CssPropertyId.AnimationPlayState: return object.Equals(a.AnimationGroup.AnimationPlayState, b.AnimationGroup.AnimationPlayState);
+            case CssPropertyId.AnimationComposition: return object.Equals(a.AnimationGroup.AnimationComposition, b.AnimationGroup.AnimationComposition);
+            case CssPropertyId.UserSelect: return a.BehaviorGroup.UserSelect == b.BehaviorGroup.UserSelect;
+            case CssPropertyId.TouchAction: return a.BehaviorGroup.TouchAction == b.BehaviorGroup.TouchAction;
+            case CssPropertyId.WillChange: return object.Equals(a.BehaviorGroup.WillChange, b.BehaviorGroup.WillChange);
+            case CssPropertyId.ScrollBehavior: return a.BehaviorGroup.ScrollBehavior == b.BehaviorGroup.ScrollBehavior;
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool ValueEquals_10(ComputedStyle a, ComputedStyle b, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.OverscrollBehaviorX: return a.BehaviorGroup.OverscrollBehaviorX == b.BehaviorGroup.OverscrollBehaviorX;
+            case CssPropertyId.OverscrollBehaviorY: return a.BehaviorGroup.OverscrollBehaviorY == b.BehaviorGroup.OverscrollBehaviorY;
+            case CssPropertyId.ScrollSnapType: return a.BehaviorGroup.ScrollSnapType.Equals(b.BehaviorGroup.ScrollSnapType);
+            case CssPropertyId.ScrollSnapAlign: return a.BehaviorGroup.ScrollSnapAlign.Equals(b.BehaviorGroup.ScrollSnapAlign);
+            case CssPropertyId.ScrollSnapStop: return a.BehaviorGroup.ScrollSnapStop == b.BehaviorGroup.ScrollSnapStop;
+            case CssPropertyId.ScrollMarginTop: return a.BehaviorGroup.ScrollMarginTop == b.BehaviorGroup.ScrollMarginTop;
+            case CssPropertyId.ScrollMarginRight: return a.BehaviorGroup.ScrollMarginRight == b.BehaviorGroup.ScrollMarginRight;
+            case CssPropertyId.ScrollMarginBottom: return a.BehaviorGroup.ScrollMarginBottom == b.BehaviorGroup.ScrollMarginBottom;
+            case CssPropertyId.ScrollMarginLeft: return a.BehaviorGroup.ScrollMarginLeft == b.BehaviorGroup.ScrollMarginLeft;
+            case CssPropertyId.ScrollPaddingTop: return a.BehaviorGroup.ScrollPaddingTop.Equals(b.BehaviorGroup.ScrollPaddingTop);
+            case CssPropertyId.ScrollPaddingRight: return a.BehaviorGroup.ScrollPaddingRight.Equals(b.BehaviorGroup.ScrollPaddingRight);
+            case CssPropertyId.ScrollPaddingBottom: return a.BehaviorGroup.ScrollPaddingBottom.Equals(b.BehaviorGroup.ScrollPaddingBottom);
+            case CssPropertyId.ScrollPaddingLeft: return a.BehaviorGroup.ScrollPaddingLeft.Equals(b.BehaviorGroup.ScrollPaddingLeft);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool ValueEquals_11(ComputedStyle a, ComputedStyle b, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.ScrollbarWidth: return a.BehaviorGroup.ScrollbarWidth == b.BehaviorGroup.ScrollbarWidth;
+            case CssPropertyId.ScrollbarGutter: return a.BehaviorGroup.ScrollbarGutter == b.BehaviorGroup.ScrollbarGutter;
+            case CssPropertyId.FontFamily: return object.Equals(a.FontGroup.FontFamily, b.FontGroup.FontFamily);
+            case CssPropertyId.FontSize: return a.FontGroup.FontSize == b.FontGroup.FontSize;
+            case CssPropertyId.FontWeight: return a.FontGroup.FontWeight == b.FontGroup.FontWeight;
+            case CssPropertyId.FontStyle: return a.FontGroup.FontStyle == b.FontGroup.FontStyle;
+            case CssPropertyId.FontStretch: return a.FontGroup.FontStretch == b.FontGroup.FontStretch;
+            case CssPropertyId.LineHeight: return a.FontGroup.LineHeight.Equals(b.FontGroup.LineHeight);
+            case CssPropertyId.FontFeatureSettings: return object.Equals(a.FontGroup.FontFeatureSettings, b.FontGroup.FontFeatureSettings);
+            case CssPropertyId.FontVariationSettings: return object.Equals(a.FontGroup.FontVariationSettings, b.FontGroup.FontVariationSettings);
+            case CssPropertyId.FontVariantNumeric: return a.FontGroup.FontVariantNumeric == b.FontGroup.FontVariantNumeric;
+            case CssPropertyId.FontVariantCaps: return a.FontGroup.FontVariantCaps == b.FontGroup.FontVariantCaps;
+            case CssPropertyId.FontKerning: return a.FontGroup.FontKerning == b.FontGroup.FontKerning;
+            case CssPropertyId.FontOpticalSizing: return a.FontGroup.FontOpticalSizing == b.FontGroup.FontOpticalSizing;
+            case CssPropertyId.WebkitFontSmoothing: return a.FontGroup.WebkitFontSmoothing == b.FontGroup.WebkitFontSmoothing;
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool ValueEquals_12(ComputedStyle a, ComputedStyle b, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.MozOsxFontSmoothing: return a.FontGroup.MozOsxFontSmoothing == b.FontGroup.MozOsxFontSmoothing;
+            case CssPropertyId.Color: return a.TextGroup.Color.Equals(b.TextGroup.Color);
+            case CssPropertyId.TextAlign: return a.TextGroup.TextAlign == b.TextGroup.TextAlign;
+            case CssPropertyId.Direction: return a.TextGroup.Direction == b.TextGroup.Direction;
+            case CssPropertyId.WhiteSpace: return a.TextGroup.WhiteSpace == b.TextGroup.WhiteSpace;
+            case CssPropertyId.WordBreak: return a.TextGroup.WordBreak == b.TextGroup.WordBreak;
+            case CssPropertyId.OverflowWrap: return a.TextGroup.OverflowWrap == b.TextGroup.OverflowWrap;
+            case CssPropertyId.Visibility: return a.TextGroup.Visibility == b.TextGroup.Visibility;
+            case CssPropertyId.ImageRendering: return a.TextGroup.ImageRendering == b.TextGroup.ImageRendering;
+            case CssPropertyId.LetterSpacing: return a.TextGroup.LetterSpacing == b.TextGroup.LetterSpacing;
+            case CssPropertyId.WordSpacing: return a.TextGroup.WordSpacing == b.TextGroup.WordSpacing;
+            case CssPropertyId.TextIndent: return a.TextGroup.TextIndent.Equals(b.TextGroup.TextIndent);
+            case CssPropertyId.TabSize: return a.TextGroup.TabSize.Equals(b.TextGroup.TabSize);
+            case CssPropertyId.TextWrapMode: return a.TextGroup.TextWrapMode == b.TextGroup.TextWrapMode;
+            case CssPropertyId.TextWrapStyle: return a.TextGroup.TextWrapStyle == b.TextGroup.TextWrapStyle;
+            case CssPropertyId.TextTransform: return a.TextGroup.TextTransform == b.TextGroup.TextTransform;
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool ValueEquals_13(ComputedStyle a, ComputedStyle b, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.TextShadow: return object.Equals(a.TextGroup.TextShadow, b.TextGroup.TextShadow);
+            case CssPropertyId.TextUnderlineOffset: return a.TextGroup.TextUnderlineOffset.Equals(b.TextGroup.TextUnderlineOffset);
+            case CssPropertyId.TextUnderlinePosition: return a.TextGroup.TextUnderlinePosition == b.TextGroup.TextUnderlinePosition;
+            case CssPropertyId.Hyphens: return a.TextGroup.Hyphens == b.TextGroup.Hyphens;
+            case CssPropertyId.WebkitTextFillColor: return a.TextGroup.WebkitTextFillColor.Equals(b.TextGroup.WebkitTextFillColor);
+            case CssPropertyId.Quotes: return object.Equals(a.TextGroup.Quotes, b.TextGroup.Quotes);
+            case CssPropertyId.ListStyleType: return a.TextGroup.ListStyleType.Equals(b.TextGroup.ListStyleType);
+            case CssPropertyId.ListStylePosition: return a.TextGroup.ListStylePosition == b.TextGroup.ListStylePosition;
+            case CssPropertyId.ListStyleImage: return object.Equals(a.TextGroup.ListStyleImage, b.TextGroup.ListStyleImage);
+            case CssPropertyId.BorderCollapse: return a.TextGroup.BorderCollapse == b.TextGroup.BorderCollapse;
+            case CssPropertyId.BorderSpacing: return a.TextGroup.BorderSpacing.Equals(b.TextGroup.BorderSpacing);
+            case CssPropertyId.CaptionSide: return a.TextGroup.CaptionSide == b.TextGroup.CaptionSide;
+            case CssPropertyId.EmptyCells: return a.TextGroup.EmptyCells == b.TextGroup.EmptyCells;
+            case CssPropertyId.CaretColor: return a.TextGroup.CaretColor.Equals(b.TextGroup.CaretColor);
+            case CssPropertyId.AccentColor: return a.TextGroup.AccentColor.Equals(b.TextGroup.AccentColor);
+            case CssPropertyId.ScrollbarColor: return a.TextGroup.ScrollbarColor.Equals(b.TextGroup.ScrollbarColor);
+            default: throw new System.ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool ValueEquals_14(ComputedStyle a, ComputedStyle b, CssPropertyId id)
+    {
+        switch (id)
+        {
+            case CssPropertyId.ColorScheme: return a.TextGroup.ColorScheme == b.TextGroup.ColorScheme;
+            case CssPropertyId.Fill: return a.TextGroup.Fill.Equals(b.TextGroup.Fill);
+            case CssPropertyId.Stroke: return a.TextGroup.Stroke.Equals(b.TextGroup.Stroke);
+            case CssPropertyId.StrokeWidth: return a.TextGroup.StrokeWidth.Equals(b.TextGroup.StrokeWidth);
+            case CssPropertyId.ForcedColorAdjust: return a.TextGroup.ForcedColorAdjust == b.TextGroup.ForcedColorAdjust;
+            case CssPropertyId.Cursor: return a.InteractionGroup.Cursor == b.InteractionGroup.Cursor;
+            case CssPropertyId.PointerEvents: return a.InteractionGroup.PointerEvents == b.InteractionGroup.PointerEvents;
+            case CssPropertyId.InterpolateSize: return a.InteractionGroup.InterpolateSize == b.InteractionGroup.InterpolateSize;
+            case CssPropertyId.BorderImageSource: return object.Equals(a.BorderGroup.BorderImageSource, b.BorderGroup.BorderImageSource);
+            case CssPropertyId.BorderImageSlice: return a.BorderGroup.BorderImageSlice.Equals(b.BorderGroup.BorderImageSlice);
+            case CssPropertyId.BorderImageWidth: return a.BorderGroup.BorderImageWidth.Equals(b.BorderGroup.BorderImageWidth);
+            case CssPropertyId.BorderImageOutset: return a.BorderGroup.BorderImageOutset.Equals(b.BorderGroup.BorderImageOutset);
+            case CssPropertyId.BorderImageRepeat: return a.BorderGroup.BorderImageRepeat.Equals(b.BorderGroup.BorderImageRepeat);
             default: throw new System.ArgumentOutOfRangeException(nameof(id));
         }
     }
@@ -255,230 +780,369 @@ internal static class AnimationDispatch
         }
     }
 
-    /// <summary>把计算值直接写入构建器（值相同则不复制分组）。值的类型必须与属性的计算值类型一致。</summary>
-    public static void SetValue(StyleBuilder b, CssPropertyId id, object value)
+    /// <summary>把零装箱计算值直接写入构建器（值相同则不复制分组）。</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static void SetAnimatedValue(StyleBuilder b, CssPropertyId id, in AnimatedValue value)
+    {
+        switch ((int)id >> 4)
+        {
+            case 0: SetAnimatedValue_0(b, id, in value); return;
+            case 1: SetAnimatedValue_1(b, id, in value); return;
+            case 2: SetAnimatedValue_2(b, id, in value); return;
+            case 3: SetAnimatedValue_3(b, id, in value); return;
+            case 4: SetAnimatedValue_4(b, id, in value); return;
+            case 5: SetAnimatedValue_5(b, id, in value); return;
+            case 6: SetAnimatedValue_6(b, id, in value); return;
+            case 7: SetAnimatedValue_7(b, id, in value); return;
+            case 8: SetAnimatedValue_8(b, id, in value); return;
+            case 9: SetAnimatedValue_9(b, id, in value); return;
+            case 10: SetAnimatedValue_10(b, id, in value); return;
+            case 11: SetAnimatedValue_11(b, id, in value); return;
+            case 12: SetAnimatedValue_12(b, id, in value); return;
+            case 13: SetAnimatedValue_13(b, id, in value); return;
+            case 14: SetAnimatedValue_14(b, id, in value); return;
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void SetAnimatedValue_0(StyleBuilder b, CssPropertyId id, in AnimatedValue value)
     {
         switch (id)
         {
-            case CssPropertyId.Display: { var x = (CssDisplay)value; if (b.Box.Display != x) b.MutableBox().Display = x; return; }
-            case CssPropertyId.BoxSizing: { var x = (CssBoxSizing)value; if (b.Box.BoxSizing != x) b.MutableBox().BoxSizing = x; return; }
-            case CssPropertyId.Width: { var x = (SizeValue)value; if (!b.Box.Width.Equals(x)) b.MutableBox().Width = x; return; }
-            case CssPropertyId.Height: { var x = (SizeValue)value; if (!b.Box.Height.Equals(x)) b.MutableBox().Height = x; return; }
-            case CssPropertyId.MinWidth: { var x = (SizeValue)value; if (!b.Box.MinWidth.Equals(x)) b.MutableBox().MinWidth = x; return; }
-            case CssPropertyId.MinHeight: { var x = (SizeValue)value; if (!b.Box.MinHeight.Equals(x)) b.MutableBox().MinHeight = x; return; }
-            case CssPropertyId.MaxWidth: { var x = (SizeValue)value; if (!b.Box.MaxWidth.Equals(x)) b.MutableBox().MaxWidth = x; return; }
-            case CssPropertyId.MaxHeight: { var x = (SizeValue)value; if (!b.Box.MaxHeight.Equals(x)) b.MutableBox().MaxHeight = x; return; }
-            case CssPropertyId.MarginTop: { var x = (SizeValue)value; if (!b.Box.MarginTop.Equals(x)) b.MutableBox().MarginTop = x; return; }
-            case CssPropertyId.MarginRight: { var x = (SizeValue)value; if (!b.Box.MarginRight.Equals(x)) b.MutableBox().MarginRight = x; return; }
-            case CssPropertyId.MarginBottom: { var x = (SizeValue)value; if (!b.Box.MarginBottom.Equals(x)) b.MutableBox().MarginBottom = x; return; }
-            case CssPropertyId.MarginLeft: { var x = (SizeValue)value; if (!b.Box.MarginLeft.Equals(x)) b.MutableBox().MarginLeft = x; return; }
-            case CssPropertyId.PaddingTop: { var x = (LengthPercentage)value; if (!b.Box.PaddingTop.Equals(x)) b.MutableBox().PaddingTop = x; return; }
-            case CssPropertyId.PaddingRight: { var x = (LengthPercentage)value; if (!b.Box.PaddingRight.Equals(x)) b.MutableBox().PaddingRight = x; return; }
-            case CssPropertyId.PaddingBottom: { var x = (LengthPercentage)value; if (!b.Box.PaddingBottom.Equals(x)) b.MutableBox().PaddingBottom = x; return; }
-            case CssPropertyId.PaddingLeft: { var x = (LengthPercentage)value; if (!b.Box.PaddingLeft.Equals(x)) b.MutableBox().PaddingLeft = x; return; }
-            case CssPropertyId.OverflowX: { var x = (CssOverflow)value; if (b.Box.OverflowX != x) b.MutableBox().OverflowX = x; return; }
-            case CssPropertyId.OverflowY: { var x = (CssOverflow)value; if (b.Box.OverflowY != x) b.MutableBox().OverflowY = x; return; }
-            case CssPropertyId.AspectRatio: { var x = (AspectRatioValue)value; if (!b.Box.AspectRatio.Equals(x)) b.MutableBox().AspectRatio = x; return; }
-            case CssPropertyId.VerticalAlign: { var x = (CssVerticalAlign)value; if (!b.Box.VerticalAlign.Equals(x)) b.MutableBox().VerticalAlign = x; return; }
-            case CssPropertyId.FieldSizing: { var x = (CssFieldSizing)value; if (b.Box.FieldSizing != x) b.MutableBox().FieldSizing = x; return; }
-            case CssPropertyId.ContainerType: { var x = (CssContainerType)value; if (b.Box.ContainerType != x) b.MutableBox().ContainerType = x; return; }
-            case CssPropertyId.ContainerName: { var x = (CssList<string>)value; if (!object.Equals(b.Box.ContainerName, x)) b.MutableBox().ContainerName = x; return; }
-            case CssPropertyId.WebkitLineClamp: { var x = (int)value; if (b.Box.WebkitLineClamp != x) b.MutableBox().WebkitLineClamp = x; return; }
-            case CssPropertyId.WebkitBoxOrient: { var x = (CssBoxOrient)value; if (b.Box.WebkitBoxOrient != x) b.MutableBox().WebkitBoxOrient = x; return; }
-            case CssPropertyId.Content: { var x = (CssContent)value; if (!object.Equals(b.Box.Content, x)) b.MutableBox().Content = x; return; }
-            case CssPropertyId.CounterReset: { var x = (CssCounterList)value; if (!object.Equals(b.Box.CounterReset, x)) b.MutableBox().CounterReset = x; return; }
-            case CssPropertyId.CounterIncrement: { var x = (CssCounterList)value; if (!object.Equals(b.Box.CounterIncrement, x)) b.MutableBox().CounterIncrement = x; return; }
-            case CssPropertyId.CounterSet: { var x = (CssCounterList)value; if (!object.Equals(b.Box.CounterSet, x)) b.MutableBox().CounterSet = x; return; }
-            case CssPropertyId.TableLayout: { var x = (CssTableLayout)value; if (b.Box.TableLayout != x) b.MutableBox().TableLayout = x; return; }
-            case CssPropertyId.Appearance: { var x = (CssAppearance)value; if (b.Box.Appearance != x) b.MutableBox().Appearance = x; return; }
-            case CssPropertyId.Resize: { var x = (CssResize)value; if (b.Box.Resize != x) b.MutableBox().Resize = x; return; }
-            case CssPropertyId.Contain: { var x = (CssContain)value; if (b.Box.Contain != x) b.MutableBox().Contain = x; return; }
-            case CssPropertyId.Position: { var x = (CssPosition)value; if (b.Position.Position != x) b.MutablePosition().Position = x; return; }
-            case CssPropertyId.Top: { var x = (SizeValue)value; if (!b.Position.Top.Equals(x)) b.MutablePosition().Top = x; return; }
-            case CssPropertyId.Right: { var x = (SizeValue)value; if (!b.Position.Right.Equals(x)) b.MutablePosition().Right = x; return; }
-            case CssPropertyId.Bottom: { var x = (SizeValue)value; if (!b.Position.Bottom.Equals(x)) b.MutablePosition().Bottom = x; return; }
-            case CssPropertyId.Left: { var x = (SizeValue)value; if (!b.Position.Left.Equals(x)) b.MutablePosition().Left = x; return; }
-            case CssPropertyId.ZIndex: { var x = (IntegerOrAuto)value; if (!b.Position.ZIndex.Equals(x)) b.MutablePosition().ZIndex = x; return; }
-            case CssPropertyId.Isolation: { var x = (CssIsolation)value; if (b.Position.Isolation != x) b.MutablePosition().Isolation = x; return; }
-            case CssPropertyId.FlexDirection: { var x = (CssFlexDirection)value; if (b.Flex.FlexDirection != x) b.MutableFlex().FlexDirection = x; return; }
-            case CssPropertyId.FlexWrap: { var x = (CssFlexWrap)value; if (b.Flex.FlexWrap != x) b.MutableFlex().FlexWrap = x; return; }
-            case CssPropertyId.FlexGrow: { var x = (float)value; if (b.Flex.FlexGrow != x) b.MutableFlex().FlexGrow = x; return; }
-            case CssPropertyId.FlexShrink: { var x = (float)value; if (b.Flex.FlexShrink != x) b.MutableFlex().FlexShrink = x; return; }
-            case CssPropertyId.FlexBasis: { var x = (SizeValue)value; if (!b.Flex.FlexBasis.Equals(x)) b.MutableFlex().FlexBasis = x; return; }
-            case CssPropertyId.JustifyContent: { var x = (CssJustifyContent)value; if (b.Flex.JustifyContent != x) b.MutableFlex().JustifyContent = x; return; }
-            case CssPropertyId.AlignItems: { var x = (CssAlignItems)value; if (b.Flex.AlignItems != x) b.MutableFlex().AlignItems = x; return; }
-            case CssPropertyId.AlignSelf: { var x = (CssAlignSelf)value; if (b.Flex.AlignSelf != x) b.MutableFlex().AlignSelf = x; return; }
-            case CssPropertyId.AlignContent: { var x = (CssAlignContent)value; if (b.Flex.AlignContent != x) b.MutableFlex().AlignContent = x; return; }
-            case CssPropertyId.RowGap: { var x = (SizeValue)value; if (!b.Flex.RowGap.Equals(x)) b.MutableFlex().RowGap = x; return; }
-            case CssPropertyId.ColumnGap: { var x = (SizeValue)value; if (!b.Flex.ColumnGap.Equals(x)) b.MutableFlex().ColumnGap = x; return; }
-            case CssPropertyId.Order: { var x = (int)value; if (b.Flex.Order != x) b.MutableFlex().Order = x; return; }
-            case CssPropertyId.JustifyItems: { var x = (CssJustifyItems)value; if (b.Flex.JustifyItems != x) b.MutableFlex().JustifyItems = x; return; }
-            case CssPropertyId.JustifySelf: { var x = (CssJustifySelf)value; if (b.Flex.JustifySelf != x) b.MutableFlex().JustifySelf = x; return; }
-            case CssPropertyId.GridTemplateColumns: { var x = (CssGridTrackList)value; if (!object.Equals(b.Flex.GridTemplateColumns, x)) b.MutableFlex().GridTemplateColumns = x; return; }
-            case CssPropertyId.GridTemplateRows: { var x = (CssGridTrackList)value; if (!object.Equals(b.Flex.GridTemplateRows, x)) b.MutableFlex().GridTemplateRows = x; return; }
-            case CssPropertyId.GridTemplateAreas: { var x = (CssGridTemplateAreas)value; if (!object.Equals(b.Flex.GridTemplateAreas, x)) b.MutableFlex().GridTemplateAreas = x; return; }
-            case CssPropertyId.GridAutoColumns: { var x = (CssGridTrackList)value; if (!object.Equals(b.Flex.GridAutoColumns, x)) b.MutableFlex().GridAutoColumns = x; return; }
-            case CssPropertyId.GridAutoRows: { var x = (CssGridTrackList)value; if (!object.Equals(b.Flex.GridAutoRows, x)) b.MutableFlex().GridAutoRows = x; return; }
-            case CssPropertyId.GridAutoFlow: { var x = (CssGridAutoFlow)value; if (b.Flex.GridAutoFlow != x) b.MutableFlex().GridAutoFlow = x; return; }
-            case CssPropertyId.GridRowStart: { var x = (CssGridLine)value; if (b.Flex.GridRowStart != x) b.MutableFlex().GridRowStart = x; return; }
-            case CssPropertyId.GridRowEnd: { var x = (CssGridLine)value; if (b.Flex.GridRowEnd != x) b.MutableFlex().GridRowEnd = x; return; }
-            case CssPropertyId.GridColumnStart: { var x = (CssGridLine)value; if (b.Flex.GridColumnStart != x) b.MutableFlex().GridColumnStart = x; return; }
-            case CssPropertyId.GridColumnEnd: { var x = (CssGridLine)value; if (b.Flex.GridColumnEnd != x) b.MutableFlex().GridColumnEnd = x; return; }
-            case CssPropertyId.BorderTopWidth: { var x = (float)value; if (b.Border.BorderTopWidth != x) b.MutableBorder().BorderTopWidth = x; return; }
-            case CssPropertyId.BorderRightWidth: { var x = (float)value; if (b.Border.BorderRightWidth != x) b.MutableBorder().BorderRightWidth = x; return; }
-            case CssPropertyId.BorderBottomWidth: { var x = (float)value; if (b.Border.BorderBottomWidth != x) b.MutableBorder().BorderBottomWidth = x; return; }
-            case CssPropertyId.BorderLeftWidth: { var x = (float)value; if (b.Border.BorderLeftWidth != x) b.MutableBorder().BorderLeftWidth = x; return; }
-            case CssPropertyId.BorderTopStyle: { var x = (CssLineStyle)value; if (b.Border.BorderTopStyle != x) b.MutableBorder().BorderTopStyle = x; return; }
-            case CssPropertyId.BorderRightStyle: { var x = (CssLineStyle)value; if (b.Border.BorderRightStyle != x) b.MutableBorder().BorderRightStyle = x; return; }
-            case CssPropertyId.BorderBottomStyle: { var x = (CssLineStyle)value; if (b.Border.BorderBottomStyle != x) b.MutableBorder().BorderBottomStyle = x; return; }
-            case CssPropertyId.BorderLeftStyle: { var x = (CssLineStyle)value; if (b.Border.BorderLeftStyle != x) b.MutableBorder().BorderLeftStyle = x; return; }
-            case CssPropertyId.BorderTopColor: { var x = (CssColor)value; if (!b.Border.BorderTopColor.Equals(x)) b.MutableBorder().BorderTopColor = x; return; }
-            case CssPropertyId.BorderRightColor: { var x = (CssColor)value; if (!b.Border.BorderRightColor.Equals(x)) b.MutableBorder().BorderRightColor = x; return; }
-            case CssPropertyId.BorderBottomColor: { var x = (CssColor)value; if (!b.Border.BorderBottomColor.Equals(x)) b.MutableBorder().BorderBottomColor = x; return; }
-            case CssPropertyId.BorderLeftColor: { var x = (CssColor)value; if (!b.Border.BorderLeftColor.Equals(x)) b.MutableBorder().BorderLeftColor = x; return; }
-            case CssPropertyId.BorderTopLeftRadius: { var x = (CornerRadius)value; if (!b.Border.BorderTopLeftRadius.Equals(x)) b.MutableBorder().BorderTopLeftRadius = x; return; }
-            case CssPropertyId.BorderTopRightRadius: { var x = (CornerRadius)value; if (!b.Border.BorderTopRightRadius.Equals(x)) b.MutableBorder().BorderTopRightRadius = x; return; }
-            case CssPropertyId.BorderBottomRightRadius: { var x = (CornerRadius)value; if (!b.Border.BorderBottomRightRadius.Equals(x)) b.MutableBorder().BorderBottomRightRadius = x; return; }
-            case CssPropertyId.BorderBottomLeftRadius: { var x = (CornerRadius)value; if (!b.Border.BorderBottomLeftRadius.Equals(x)) b.MutableBorder().BorderBottomLeftRadius = x; return; }
-            case CssPropertyId.BackgroundColor: { var x = (CssColor)value; if (!b.Background.BackgroundColor.Equals(x)) b.MutableBackground().BackgroundColor = x; return; }
-            case CssPropertyId.BackgroundImage: { var x = (ImageList)value; if (!object.Equals(b.Background.BackgroundImage, x)) b.MutableBackground().BackgroundImage = x; return; }
-            case CssPropertyId.BackgroundBlendMode: { var x = (CssList<CssBlendMode>)value; if (!object.Equals(b.Background.BackgroundBlendMode, x)) b.MutableBackground().BackgroundBlendMode = x; return; }
-            case CssPropertyId.BackgroundPositionX: { var x = (CssList<LengthPercentage>)value; if (!object.Equals(b.Background.BackgroundPositionX, x)) b.MutableBackground().BackgroundPositionX = x; return; }
-            case CssPropertyId.BackgroundPositionY: { var x = (CssList<LengthPercentage>)value; if (!object.Equals(b.Background.BackgroundPositionY, x)) b.MutableBackground().BackgroundPositionY = x; return; }
-            case CssPropertyId.BackgroundSize: { var x = (CssList<CssBackgroundSize>)value; if (!object.Equals(b.Background.BackgroundSize, x)) b.MutableBackground().BackgroundSize = x; return; }
-            case CssPropertyId.BackgroundRepeat: { var x = (CssList<CssBackgroundRepeat>)value; if (!object.Equals(b.Background.BackgroundRepeat, x)) b.MutableBackground().BackgroundRepeat = x; return; }
-            case CssPropertyId.BackgroundAttachment: { var x = (CssList<CssBackgroundAttachment>)value; if (!object.Equals(b.Background.BackgroundAttachment, x)) b.MutableBackground().BackgroundAttachment = x; return; }
-            case CssPropertyId.BackgroundOrigin: { var x = (CssList<CssBackgroundOrigin>)value; if (!object.Equals(b.Background.BackgroundOrigin, x)) b.MutableBackground().BackgroundOrigin = x; return; }
-            case CssPropertyId.BackgroundClip: { var x = (CssList<CssBackgroundClip>)value; if (!object.Equals(b.Background.BackgroundClip, x)) b.MutableBackground().BackgroundClip = x; return; }
-            case CssPropertyId.Opacity: { var x = (float)value; if (b.Effects.Opacity != x) b.MutableEffects().Opacity = x; return; }
-            case CssPropertyId.BoxShadow: { var x = (ShadowList)value; if (!object.Equals(b.Effects.BoxShadow, x)) b.MutableEffects().BoxShadow = x; return; }
-            case CssPropertyId.TextOverflow: { var x = (CssTextOverflow)value; if (b.Effects.TextOverflow != x) b.MutableEffects().TextOverflow = x; return; }
-            case CssPropertyId.OutlineWidth: { var x = (float)value; if (b.Effects.OutlineWidth != x) b.MutableEffects().OutlineWidth = x; return; }
-            case CssPropertyId.OutlineStyle: { var x = (CssLineStyle)value; if (b.Effects.OutlineStyle != x) b.MutableEffects().OutlineStyle = x; return; }
-            case CssPropertyId.OutlineColor: { var x = (CssColor)value; if (!b.Effects.OutlineColor.Equals(x)) b.MutableEffects().OutlineColor = x; return; }
-            case CssPropertyId.OutlineOffset: { var x = (LengthPercentage)value; if (!b.Effects.OutlineOffset.Equals(x)) b.MutableEffects().OutlineOffset = x; return; }
-            case CssPropertyId.ObjectFit: { var x = (CssObjectFit)value; if (b.Effects.ObjectFit != x) b.MutableEffects().ObjectFit = x; return; }
-            case CssPropertyId.ObjectPosition: { var x = (PositionValue)value; if (!b.Effects.ObjectPosition.Equals(x)) b.MutableEffects().ObjectPosition = x; return; }
-            case CssPropertyId.Filter: { var x = (CssFilterList)value; if (!object.Equals(b.Effects.Filter, x)) b.MutableEffects().Filter = x; return; }
-            case CssPropertyId.BackdropFilter: { var x = (CssFilterList)value; if (!object.Equals(b.Effects.BackdropFilter, x)) b.MutableEffects().BackdropFilter = x; return; }
-            case CssPropertyId.ClipPath: { var x = (CssClipPath)value; if (!object.Equals(b.Effects.ClipPath, x)) b.MutableEffects().ClipPath = x; return; }
-            case CssPropertyId.MixBlendMode: { var x = (CssBlendMode)value; if (b.Effects.MixBlendMode != x) b.MutableEffects().MixBlendMode = x; return; }
-            case CssPropertyId.TextDecorationLine: { var x = (CssTextDecorationLine)value; if (b.Effects.TextDecorationLine != x) b.MutableEffects().TextDecorationLine = x; return; }
-            case CssPropertyId.TextDecorationStyle: { var x = (CssTextDecorationStyle)value; if (b.Effects.TextDecorationStyle != x) b.MutableEffects().TextDecorationStyle = x; return; }
-            case CssPropertyId.TextDecorationColor: { var x = (CssColor)value; if (!b.Effects.TextDecorationColor.Equals(x)) b.MutableEffects().TextDecorationColor = x; return; }
-            case CssPropertyId.TextDecorationThickness: { var x = (CssDecorationThickness)value; if (!b.Effects.TextDecorationThickness.Equals(x)) b.MutableEffects().TextDecorationThickness = x; return; }
-            case CssPropertyId.MaskImage: { var x = (ImageList)value; if (!object.Equals(b.Effects.MaskImage, x)) b.MutableEffects().MaskImage = x; return; }
-            case CssPropertyId.MaskMode: { var x = (CssList<CssMaskMode>)value; if (!object.Equals(b.Effects.MaskMode, x)) b.MutableEffects().MaskMode = x; return; }
-            case CssPropertyId.MaskRepeat: { var x = (string)value; if (b.Effects.MaskRepeat != x) b.MutableEffects().MaskRepeat = x; return; }
-            case CssPropertyId.MaskPosition: { var x = (string)value; if (b.Effects.MaskPosition != x) b.MutableEffects().MaskPosition = x; return; }
-            case CssPropertyId.MaskClip: { var x = (CssList<CssMaskClip>)value; if (!object.Equals(b.Effects.MaskClip, x)) b.MutableEffects().MaskClip = x; return; }
-            case CssPropertyId.MaskOrigin: { var x = (CssList<CssMaskOrigin>)value; if (!object.Equals(b.Effects.MaskOrigin, x)) b.MutableEffects().MaskOrigin = x; return; }
-            case CssPropertyId.MaskSize: { var x = (string)value; if (b.Effects.MaskSize != x) b.MutableEffects().MaskSize = x; return; }
-            case CssPropertyId.MaskComposite: { var x = (CssList<CssMaskComposite>)value; if (!object.Equals(b.Effects.MaskComposite, x)) b.MutableEffects().MaskComposite = x; return; }
-            case CssPropertyId.MaskType: { var x = (CssMaskType)value; if (b.Effects.MaskType != x) b.MutableEffects().MaskType = x; return; }
-            case CssPropertyId.Transform: { var x = (CssTransformList)value; if (!object.Equals(b.Transform.Transform, x)) b.MutableTransform().Transform = x; return; }
-            case CssPropertyId.TransformOrigin: { var x = (CssTransformOrigin)value; if (!b.Transform.TransformOrigin.Equals(x)) b.MutableTransform().TransformOrigin = x; return; }
-            case CssPropertyId.TransformBox: { var x = (CssTransformBox)value; if (b.Transform.TransformBox != x) b.MutableTransform().TransformBox = x; return; }
-            case CssPropertyId.Translate: { var x = (CssTranslate)value; if (!b.Transform.Translate.Equals(x)) b.MutableTransform().Translate = x; return; }
-            case CssPropertyId.Rotate: { var x = (CssRotate)value; if (!b.Transform.Rotate.Equals(x)) b.MutableTransform().Rotate = x; return; }
-            case CssPropertyId.Scale: { var x = (CssScale)value; if (!b.Transform.Scale.Equals(x)) b.MutableTransform().Scale = x; return; }
-            case CssPropertyId.Perspective: { var x = (float)value; if (b.Transform.Perspective != x) b.MutableTransform().Perspective = x; return; }
-            case CssPropertyId.PerspectiveOrigin: { var x = (PositionValue)value; if (!b.Transform.PerspectiveOrigin.Equals(x)) b.MutableTransform().PerspectiveOrigin = x; return; }
-            case CssPropertyId.BackfaceVisibility: { var x = (CssBackfaceVisibility)value; if (b.Transform.BackfaceVisibility != x) b.MutableTransform().BackfaceVisibility = x; return; }
-            case CssPropertyId.TransformStyle: { var x = (CssTransformStyle)value; if (b.Transform.TransformStyle != x) b.MutableTransform().TransformStyle = x; return; }
-            case CssPropertyId.TransitionProperty: { var x = (CssList<string>)value; if (!object.Equals(b.Animation.TransitionProperty, x)) b.MutableAnimation().TransitionProperty = x; return; }
-            case CssPropertyId.TransitionDuration: { var x = (CssList<float>)value; if (!object.Equals(b.Animation.TransitionDuration, x)) b.MutableAnimation().TransitionDuration = x; return; }
-            case CssPropertyId.TransitionTimingFunction: { var x = (CssList<CssEasingFunction>)value; if (!object.Equals(b.Animation.TransitionTimingFunction, x)) b.MutableAnimation().TransitionTimingFunction = x; return; }
-            case CssPropertyId.TransitionDelay: { var x = (CssList<float>)value; if (!object.Equals(b.Animation.TransitionDelay, x)) b.MutableAnimation().TransitionDelay = x; return; }
-            case CssPropertyId.TransitionBehavior: { var x = (CssList<CssTransitionBehavior>)value; if (!object.Equals(b.Animation.TransitionBehavior, x)) b.MutableAnimation().TransitionBehavior = x; return; }
-            case CssPropertyId.AnimationName: { var x = (CssList<string>)value; if (!object.Equals(b.Animation.AnimationName, x)) b.MutableAnimation().AnimationName = x; return; }
-            case CssPropertyId.AnimationDuration: { var x = (CssList<float>)value; if (!object.Equals(b.Animation.AnimationDuration, x)) b.MutableAnimation().AnimationDuration = x; return; }
-            case CssPropertyId.AnimationTimingFunction: { var x = (CssList<CssEasingFunction>)value; if (!object.Equals(b.Animation.AnimationTimingFunction, x)) b.MutableAnimation().AnimationTimingFunction = x; return; }
-            case CssPropertyId.AnimationDelay: { var x = (CssList<float>)value; if (!object.Equals(b.Animation.AnimationDelay, x)) b.MutableAnimation().AnimationDelay = x; return; }
-            case CssPropertyId.AnimationIterationCount: { var x = (CssList<float>)value; if (!object.Equals(b.Animation.AnimationIterationCount, x)) b.MutableAnimation().AnimationIterationCount = x; return; }
-            case CssPropertyId.AnimationDirection: { var x = (CssList<CssAnimationDirection>)value; if (!object.Equals(b.Animation.AnimationDirection, x)) b.MutableAnimation().AnimationDirection = x; return; }
-            case CssPropertyId.AnimationFillMode: { var x = (CssList<CssAnimationFillMode>)value; if (!object.Equals(b.Animation.AnimationFillMode, x)) b.MutableAnimation().AnimationFillMode = x; return; }
-            case CssPropertyId.AnimationPlayState: { var x = (CssList<CssAnimationPlayState>)value; if (!object.Equals(b.Animation.AnimationPlayState, x)) b.MutableAnimation().AnimationPlayState = x; return; }
-            case CssPropertyId.AnimationComposition: { var x = (CssList<CssAnimationComposition>)value; if (!object.Equals(b.Animation.AnimationComposition, x)) b.MutableAnimation().AnimationComposition = x; return; }
-            case CssPropertyId.UserSelect: { var x = (CssUserSelect)value; if (b.Behavior.UserSelect != x) b.MutableBehavior().UserSelect = x; return; }
-            case CssPropertyId.TouchAction: { var x = (CssTouchAction)value; if (b.Behavior.TouchAction != x) b.MutableBehavior().TouchAction = x; return; }
-            case CssPropertyId.WillChange: { var x = (CssList<string>)value; if (!object.Equals(b.Behavior.WillChange, x)) b.MutableBehavior().WillChange = x; return; }
-            case CssPropertyId.ScrollBehavior: { var x = (CssScrollBehavior)value; if (b.Behavior.ScrollBehavior != x) b.MutableBehavior().ScrollBehavior = x; return; }
-            case CssPropertyId.OverscrollBehaviorX: { var x = (CssOverscrollBehavior)value; if (b.Behavior.OverscrollBehaviorX != x) b.MutableBehavior().OverscrollBehaviorX = x; return; }
-            case CssPropertyId.OverscrollBehaviorY: { var x = (CssOverscrollBehavior)value; if (b.Behavior.OverscrollBehaviorY != x) b.MutableBehavior().OverscrollBehaviorY = x; return; }
-            case CssPropertyId.ScrollSnapType: { var x = (CssScrollSnapType)value; if (!b.Behavior.ScrollSnapType.Equals(x)) b.MutableBehavior().ScrollSnapType = x; return; }
-            case CssPropertyId.ScrollSnapAlign: { var x = (CssScrollSnapAlign)value; if (!b.Behavior.ScrollSnapAlign.Equals(x)) b.MutableBehavior().ScrollSnapAlign = x; return; }
-            case CssPropertyId.ScrollSnapStop: { var x = (CssScrollSnapStop)value; if (b.Behavior.ScrollSnapStop != x) b.MutableBehavior().ScrollSnapStop = x; return; }
-            case CssPropertyId.ScrollMarginTop: { var x = (float)value; if (b.Behavior.ScrollMarginTop != x) b.MutableBehavior().ScrollMarginTop = x; return; }
-            case CssPropertyId.ScrollMarginRight: { var x = (float)value; if (b.Behavior.ScrollMarginRight != x) b.MutableBehavior().ScrollMarginRight = x; return; }
-            case CssPropertyId.ScrollMarginBottom: { var x = (float)value; if (b.Behavior.ScrollMarginBottom != x) b.MutableBehavior().ScrollMarginBottom = x; return; }
-            case CssPropertyId.ScrollMarginLeft: { var x = (float)value; if (b.Behavior.ScrollMarginLeft != x) b.MutableBehavior().ScrollMarginLeft = x; return; }
-            case CssPropertyId.ScrollPaddingTop: { var x = (SizeValue)value; if (!b.Behavior.ScrollPaddingTop.Equals(x)) b.MutableBehavior().ScrollPaddingTop = x; return; }
-            case CssPropertyId.ScrollPaddingRight: { var x = (SizeValue)value; if (!b.Behavior.ScrollPaddingRight.Equals(x)) b.MutableBehavior().ScrollPaddingRight = x; return; }
-            case CssPropertyId.ScrollPaddingBottom: { var x = (SizeValue)value; if (!b.Behavior.ScrollPaddingBottom.Equals(x)) b.MutableBehavior().ScrollPaddingBottom = x; return; }
-            case CssPropertyId.ScrollPaddingLeft: { var x = (SizeValue)value; if (!b.Behavior.ScrollPaddingLeft.Equals(x)) b.MutableBehavior().ScrollPaddingLeft = x; return; }
-            case CssPropertyId.ScrollbarWidth: { var x = (CssScrollbarWidth)value; if (b.Behavior.ScrollbarWidth != x) b.MutableBehavior().ScrollbarWidth = x; return; }
-            case CssPropertyId.ScrollbarGutter: { var x = (CssScrollbarGutter)value; if (b.Behavior.ScrollbarGutter != x) b.MutableBehavior().ScrollbarGutter = x; return; }
-            case CssPropertyId.FontFamily: { var x = (FontFamilyList)value; if (!object.Equals(b.Font.FontFamily, x)) b.MutableFont().FontFamily = x; return; }
-            case CssPropertyId.FontSize: { var x = (float)value; if (b.Font.FontSize != x) b.MutableFont().FontSize = x; return; }
-            case CssPropertyId.FontWeight: { var x = (float)value; if (b.Font.FontWeight != x) b.MutableFont().FontWeight = x; return; }
-            case CssPropertyId.FontStyle: { var x = (CssFontStyle)value; if (b.Font.FontStyle != x) b.MutableFont().FontStyle = x; return; }
-            case CssPropertyId.FontStretch: { var x = (float)value; if (b.Font.FontStretch != x) b.MutableFont().FontStretch = x; return; }
-            case CssPropertyId.LineHeight: { var x = (LineHeight)value; if (!b.Font.LineHeight.Equals(x)) b.MutableFont().LineHeight = x; return; }
-            case CssPropertyId.FontFeatureSettings: { var x = (CssList<CssFontFeature>)value; if (!object.Equals(b.Font.FontFeatureSettings, x)) b.MutableFont().FontFeatureSettings = x; return; }
-            case CssPropertyId.FontVariationSettings: { var x = (CssList<CssFontVariation>)value; if (!object.Equals(b.Font.FontVariationSettings, x)) b.MutableFont().FontVariationSettings = x; return; }
-            case CssPropertyId.FontVariantNumeric: { var x = (CssFontVariantNumeric)value; if (b.Font.FontVariantNumeric != x) b.MutableFont().FontVariantNumeric = x; return; }
-            case CssPropertyId.FontVariantCaps: { var x = (CssFontVariantCaps)value; if (b.Font.FontVariantCaps != x) b.MutableFont().FontVariantCaps = x; return; }
-            case CssPropertyId.FontKerning: { var x = (CssFontKerning)value; if (b.Font.FontKerning != x) b.MutableFont().FontKerning = x; return; }
-            case CssPropertyId.FontOpticalSizing: { var x = (CssFontOpticalSizing)value; if (b.Font.FontOpticalSizing != x) b.MutableFont().FontOpticalSizing = x; return; }
-            case CssPropertyId.WebkitFontSmoothing: { var x = (CssFontSmoothing)value; if (b.Font.WebkitFontSmoothing != x) b.MutableFont().WebkitFontSmoothing = x; return; }
-            case CssPropertyId.MozOsxFontSmoothing: { var x = (CssOsxFontSmoothing)value; if (b.Font.MozOsxFontSmoothing != x) b.MutableFont().MozOsxFontSmoothing = x; return; }
-            case CssPropertyId.Color: { var x = (CssColor)value; if (!b.Text.Color.Equals(x)) b.MutableText().Color = x; return; }
-            case CssPropertyId.TextAlign: { var x = (CssTextAlign)value; if (b.Text.TextAlign != x) b.MutableText().TextAlign = x; return; }
-            case CssPropertyId.Direction: { var x = (CssDirection)value; if (b.Text.Direction != x) b.MutableText().Direction = x; return; }
-            case CssPropertyId.WhiteSpace: { var x = (CssWhiteSpace)value; if (b.Text.WhiteSpace != x) b.MutableText().WhiteSpace = x; return; }
-            case CssPropertyId.WordBreak: { var x = (CssWordBreak)value; if (b.Text.WordBreak != x) b.MutableText().WordBreak = x; return; }
-            case CssPropertyId.OverflowWrap: { var x = (CssOverflowWrap)value; if (b.Text.OverflowWrap != x) b.MutableText().OverflowWrap = x; return; }
-            case CssPropertyId.Visibility: { var x = (CssVisibility)value; if (b.Text.Visibility != x) b.MutableText().Visibility = x; return; }
-            case CssPropertyId.ImageRendering: { var x = (CssImageRendering)value; if (b.Text.ImageRendering != x) b.MutableText().ImageRendering = x; return; }
-            case CssPropertyId.LetterSpacing: { var x = (float)value; if (b.Text.LetterSpacing != x) b.MutableText().LetterSpacing = x; return; }
-            case CssPropertyId.WordSpacing: { var x = (float)value; if (b.Text.WordSpacing != x) b.MutableText().WordSpacing = x; return; }
-            case CssPropertyId.TextIndent: { var x = (CssTextIndent)value; if (!b.Text.TextIndent.Equals(x)) b.MutableText().TextIndent = x; return; }
-            case CssPropertyId.TabSize: { var x = (CssTabSize)value; if (!b.Text.TabSize.Equals(x)) b.MutableText().TabSize = x; return; }
-            case CssPropertyId.TextWrapMode: { var x = (CssTextWrapMode)value; if (b.Text.TextWrapMode != x) b.MutableText().TextWrapMode = x; return; }
-            case CssPropertyId.TextWrapStyle: { var x = (CssTextWrapStyle)value; if (b.Text.TextWrapStyle != x) b.MutableText().TextWrapStyle = x; return; }
-            case CssPropertyId.TextTransform: { var x = (CssTextTransform)value; if (b.Text.TextTransform != x) b.MutableText().TextTransform = x; return; }
-            case CssPropertyId.TextShadow: { var x = (ShadowList)value; if (!object.Equals(b.Text.TextShadow, x)) b.MutableText().TextShadow = x; return; }
-            case CssPropertyId.TextUnderlineOffset: { var x = (SizeValue)value; if (!b.Text.TextUnderlineOffset.Equals(x)) b.MutableText().TextUnderlineOffset = x; return; }
-            case CssPropertyId.TextUnderlinePosition: { var x = (CssTextUnderlinePosition)value; if (b.Text.TextUnderlinePosition != x) b.MutableText().TextUnderlinePosition = x; return; }
-            case CssPropertyId.Hyphens: { var x = (CssHyphens)value; if (b.Text.Hyphens != x) b.MutableText().Hyphens = x; return; }
-            case CssPropertyId.WebkitTextFillColor: { var x = (CssColor)value; if (!b.Text.WebkitTextFillColor.Equals(x)) b.MutableText().WebkitTextFillColor = x; return; }
-            case CssPropertyId.Quotes: { var x = (CssQuotes)value; if (!object.Equals(b.Text.Quotes, x)) b.MutableText().Quotes = x; return; }
-            case CssPropertyId.ListStyleType: { var x = (CssListStyleType)value; if (!b.Text.ListStyleType.Equals(x)) b.MutableText().ListStyleType = x; return; }
-            case CssPropertyId.ListStylePosition: { var x = (CssListStylePosition)value; if (b.Text.ListStylePosition != x) b.MutableText().ListStylePosition = x; return; }
-            case CssPropertyId.ListStyleImage: { var x = (ImageList)value; if (!object.Equals(b.Text.ListStyleImage, x)) b.MutableText().ListStyleImage = x; return; }
-            case CssPropertyId.BorderCollapse: { var x = (CssBorderCollapse)value; if (b.Text.BorderCollapse != x) b.MutableText().BorderCollapse = x; return; }
-            case CssPropertyId.BorderSpacing: { var x = (CssBorderSpacing)value; if (!b.Text.BorderSpacing.Equals(x)) b.MutableText().BorderSpacing = x; return; }
-            case CssPropertyId.CaptionSide: { var x = (CssCaptionSide)value; if (b.Text.CaptionSide != x) b.MutableText().CaptionSide = x; return; }
-            case CssPropertyId.EmptyCells: { var x = (CssEmptyCells)value; if (b.Text.EmptyCells != x) b.MutableText().EmptyCells = x; return; }
-            case CssPropertyId.CaretColor: { var x = (CssAutoColor)value; if (!b.Text.CaretColor.Equals(x)) b.MutableText().CaretColor = x; return; }
-            case CssPropertyId.AccentColor: { var x = (CssAutoColor)value; if (!b.Text.AccentColor.Equals(x)) b.MutableText().AccentColor = x; return; }
-            case CssPropertyId.ScrollbarColor: { var x = (CssScrollbarColor)value; if (!b.Text.ScrollbarColor.Equals(x)) b.MutableText().ScrollbarColor = x; return; }
-            case CssPropertyId.ColorScheme: { var x = (CssColorScheme)value; if (b.Text.ColorScheme != x) b.MutableText().ColorScheme = x; return; }
-            case CssPropertyId.Fill: { var x = (CssSvgPaint)value; if (!b.Text.Fill.Equals(x)) b.MutableText().Fill = x; return; }
-            case CssPropertyId.Stroke: { var x = (CssSvgPaint)value; if (!b.Text.Stroke.Equals(x)) b.MutableText().Stroke = x; return; }
-            case CssPropertyId.StrokeWidth: { var x = (LengthPercentage)value; if (!b.Text.StrokeWidth.Equals(x)) b.MutableText().StrokeWidth = x; return; }
-            case CssPropertyId.ForcedColorAdjust: { var x = (CssForcedColorAdjust)value; if (b.Text.ForcedColorAdjust != x) b.MutableText().ForcedColorAdjust = x; return; }
-            case CssPropertyId.Cursor: { var x = (CssCursor)value; if (b.Interaction.Cursor != x) b.MutableInteraction().Cursor = x; return; }
-            case CssPropertyId.PointerEvents: { var x = (CssPointerEvents)value; if (b.Interaction.PointerEvents != x) b.MutableInteraction().PointerEvents = x; return; }
-            case CssPropertyId.InterpolateSize: { var x = (CssInterpolateSize)value; if (b.Interaction.InterpolateSize != x) b.MutableInteraction().InterpolateSize = x; return; }
-            case CssPropertyId.BorderImageSource: { var x = (ImageList)value; if (!object.Equals(b.Border.BorderImageSource, x)) b.MutableBorder().BorderImageSource = x; return; }
-            case CssPropertyId.BorderImageSlice: { var x = (CssBorderImageSlice)value; if (!b.Border.BorderImageSlice.Equals(x)) b.MutableBorder().BorderImageSlice = x; return; }
-            case CssPropertyId.BorderImageWidth: { var x = (CssBorderImageSides)value; if (!b.Border.BorderImageWidth.Equals(x)) b.MutableBorder().BorderImageWidth = x; return; }
-            case CssPropertyId.BorderImageOutset: { var x = (CssBorderImageSides)value; if (!b.Border.BorderImageOutset.Equals(x)) b.MutableBorder().BorderImageOutset = x; return; }
-            case CssPropertyId.BorderImageRepeat: { var x = (CssBorderImageRepeat)value; if (!b.Border.BorderImageRepeat.Equals(x)) b.MutableBorder().BorderImageRepeat = x; return; }
+            case CssPropertyId.Display: { var x = value.AsEnum<CssDisplay>(); if (b.Box.Display != x) b.MutableBox().Display = x; return; }
+            case CssPropertyId.BoxSizing: { var x = value.AsEnum<CssBoxSizing>(); if (b.Box.BoxSizing != x) b.MutableBox().BoxSizing = x; return; }
+            case CssPropertyId.Width: { var x = value.AsSize(); if (!b.Box.Width.Equals(x)) b.MutableBox().Width = x; return; }
+            case CssPropertyId.Height: { var x = value.AsSize(); if (!b.Box.Height.Equals(x)) b.MutableBox().Height = x; return; }
+            case CssPropertyId.MinWidth: { var x = value.AsSize(); if (!b.Box.MinWidth.Equals(x)) b.MutableBox().MinWidth = x; return; }
+            case CssPropertyId.MinHeight: { var x = value.AsSize(); if (!b.Box.MinHeight.Equals(x)) b.MutableBox().MinHeight = x; return; }
+            case CssPropertyId.MaxWidth: { var x = value.AsSize(); if (!b.Box.MaxWidth.Equals(x)) b.MutableBox().MaxWidth = x; return; }
+            case CssPropertyId.MaxHeight: { var x = value.AsSize(); if (!b.Box.MaxHeight.Equals(x)) b.MutableBox().MaxHeight = x; return; }
+            case CssPropertyId.MarginTop: { var x = value.AsSize(); if (!b.Box.MarginTop.Equals(x)) b.MutableBox().MarginTop = x; return; }
+            case CssPropertyId.MarginRight: { var x = value.AsSize(); if (!b.Box.MarginRight.Equals(x)) b.MutableBox().MarginRight = x; return; }
+            case CssPropertyId.MarginBottom: { var x = value.AsSize(); if (!b.Box.MarginBottom.Equals(x)) b.MutableBox().MarginBottom = x; return; }
+            case CssPropertyId.MarginLeft: { var x = value.AsSize(); if (!b.Box.MarginLeft.Equals(x)) b.MutableBox().MarginLeft = x; return; }
+            case CssPropertyId.PaddingTop: { var x = value.AsLengthPercentage(); if (!b.Box.PaddingTop.Equals(x)) b.MutableBox().PaddingTop = x; return; }
+            case CssPropertyId.PaddingRight: { var x = value.AsLengthPercentage(); if (!b.Box.PaddingRight.Equals(x)) b.MutableBox().PaddingRight = x; return; }
         }
     }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void SetAnimatedValue_1(StyleBuilder b, CssPropertyId id, in AnimatedValue value)
+    {
+        switch (id)
+        {
+            case CssPropertyId.PaddingBottom: { var x = value.AsLengthPercentage(); if (!b.Box.PaddingBottom.Equals(x)) b.MutableBox().PaddingBottom = x; return; }
+            case CssPropertyId.PaddingLeft: { var x = value.AsLengthPercentage(); if (!b.Box.PaddingLeft.Equals(x)) b.MutableBox().PaddingLeft = x; return; }
+            case CssPropertyId.OverflowX: { var x = value.AsEnum<CssOverflow>(); if (b.Box.OverflowX != x) b.MutableBox().OverflowX = x; return; }
+            case CssPropertyId.OverflowY: { var x = value.AsEnum<CssOverflow>(); if (b.Box.OverflowY != x) b.MutableBox().OverflowY = x; return; }
+            case CssPropertyId.AspectRatio: { var x = value.AsAspectRatio(); if (!b.Box.AspectRatio.Equals(x)) b.MutableBox().AspectRatio = x; return; }
+            case CssPropertyId.VerticalAlign: { var x = value.AsVerticalAlign(); if (!b.Box.VerticalAlign.Equals(x)) b.MutableBox().VerticalAlign = x; return; }
+            case CssPropertyId.FieldSizing: { var x = value.AsEnum<CssFieldSizing>(); if (b.Box.FieldSizing != x) b.MutableBox().FieldSizing = x; return; }
+            case CssPropertyId.ContainerType: { var x = value.AsEnum<CssContainerType>(); if (b.Box.ContainerType != x) b.MutableBox().ContainerType = x; return; }
+            case CssPropertyId.ContainerName: { var x = value.AsClass<CssList<string>>(); if (!object.Equals(b.Box.ContainerName, x)) b.MutableBox().ContainerName = x; return; }
+            case CssPropertyId.WebkitLineClamp: { var x = value.AsInt(); if (b.Box.WebkitLineClamp != x) b.MutableBox().WebkitLineClamp = x; return; }
+            case CssPropertyId.WebkitBoxOrient: { var x = value.AsEnum<CssBoxOrient>(); if (b.Box.WebkitBoxOrient != x) b.MutableBox().WebkitBoxOrient = x; return; }
+            case CssPropertyId.Content: { var x = value.AsClass<CssContent>(); if (!object.Equals(b.Box.Content, x)) b.MutableBox().Content = x; return; }
+            case CssPropertyId.CounterReset: { var x = value.AsClass<CssCounterList>(); if (!object.Equals(b.Box.CounterReset, x)) b.MutableBox().CounterReset = x; return; }
+            case CssPropertyId.CounterIncrement: { var x = value.AsClass<CssCounterList>(); if (!object.Equals(b.Box.CounterIncrement, x)) b.MutableBox().CounterIncrement = x; return; }
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void SetAnimatedValue_2(StyleBuilder b, CssPropertyId id, in AnimatedValue value)
+    {
+        switch (id)
+        {
+            case CssPropertyId.CounterSet: { var x = value.AsClass<CssCounterList>(); if (!object.Equals(b.Box.CounterSet, x)) b.MutableBox().CounterSet = x; return; }
+            case CssPropertyId.TableLayout: { var x = value.AsEnum<CssTableLayout>(); if (b.Box.TableLayout != x) b.MutableBox().TableLayout = x; return; }
+            case CssPropertyId.Appearance: { var x = value.AsEnum<CssAppearance>(); if (b.Box.Appearance != x) b.MutableBox().Appearance = x; return; }
+            case CssPropertyId.Resize: { var x = value.AsEnum<CssResize>(); if (b.Box.Resize != x) b.MutableBox().Resize = x; return; }
+            case CssPropertyId.Contain: { var x = value.AsEnum<CssContain>(); if (b.Box.Contain != x) b.MutableBox().Contain = x; return; }
+            case CssPropertyId.Position: { var x = value.AsEnum<CssPosition>(); if (b.Position.Position != x) b.MutablePosition().Position = x; return; }
+            case CssPropertyId.Top: { var x = value.AsSize(); if (!b.Position.Top.Equals(x)) b.MutablePosition().Top = x; return; }
+            case CssPropertyId.Right: { var x = value.AsSize(); if (!b.Position.Right.Equals(x)) b.MutablePosition().Right = x; return; }
+            case CssPropertyId.Bottom: { var x = value.AsSize(); if (!b.Position.Bottom.Equals(x)) b.MutablePosition().Bottom = x; return; }
+            case CssPropertyId.Left: { var x = value.AsSize(); if (!b.Position.Left.Equals(x)) b.MutablePosition().Left = x; return; }
+            case CssPropertyId.ZIndex: { var x = value.AsIntegerOrAuto(); if (!b.Position.ZIndex.Equals(x)) b.MutablePosition().ZIndex = x; return; }
+            case CssPropertyId.Isolation: { var x = value.AsEnum<CssIsolation>(); if (b.Position.Isolation != x) b.MutablePosition().Isolation = x; return; }
+            case CssPropertyId.FlexDirection: { var x = value.AsEnum<CssFlexDirection>(); if (b.Flex.FlexDirection != x) b.MutableFlex().FlexDirection = x; return; }
+            case CssPropertyId.FlexWrap: { var x = value.AsEnum<CssFlexWrap>(); if (b.Flex.FlexWrap != x) b.MutableFlex().FlexWrap = x; return; }
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void SetAnimatedValue_3(StyleBuilder b, CssPropertyId id, in AnimatedValue value)
+    {
+        switch (id)
+        {
+            case CssPropertyId.FlexGrow: { var x = value.AsFloat(); if (b.Flex.FlexGrow != x) b.MutableFlex().FlexGrow = x; return; }
+            case CssPropertyId.FlexShrink: { var x = value.AsFloat(); if (b.Flex.FlexShrink != x) b.MutableFlex().FlexShrink = x; return; }
+            case CssPropertyId.FlexBasis: { var x = value.AsSize(); if (!b.Flex.FlexBasis.Equals(x)) b.MutableFlex().FlexBasis = x; return; }
+            case CssPropertyId.JustifyContent: { var x = value.AsEnum<CssJustifyContent>(); if (b.Flex.JustifyContent != x) b.MutableFlex().JustifyContent = x; return; }
+            case CssPropertyId.AlignItems: { var x = value.AsEnum<CssAlignItems>(); if (b.Flex.AlignItems != x) b.MutableFlex().AlignItems = x; return; }
+            case CssPropertyId.AlignSelf: { var x = value.AsEnum<CssAlignSelf>(); if (b.Flex.AlignSelf != x) b.MutableFlex().AlignSelf = x; return; }
+            case CssPropertyId.AlignContent: { var x = value.AsEnum<CssAlignContent>(); if (b.Flex.AlignContent != x) b.MutableFlex().AlignContent = x; return; }
+            case CssPropertyId.RowGap: { var x = value.AsSize(); if (!b.Flex.RowGap.Equals(x)) b.MutableFlex().RowGap = x; return; }
+            case CssPropertyId.ColumnGap: { var x = value.AsSize(); if (!b.Flex.ColumnGap.Equals(x)) b.MutableFlex().ColumnGap = x; return; }
+            case CssPropertyId.Order: { var x = value.AsInt(); if (b.Flex.Order != x) b.MutableFlex().Order = x; return; }
+            case CssPropertyId.JustifyItems: { var x = value.AsEnum<CssJustifyItems>(); if (b.Flex.JustifyItems != x) b.MutableFlex().JustifyItems = x; return; }
+            case CssPropertyId.JustifySelf: { var x = value.AsEnum<CssJustifySelf>(); if (b.Flex.JustifySelf != x) b.MutableFlex().JustifySelf = x; return; }
+            case CssPropertyId.GridTemplateColumns: { var x = value.AsClass<CssGridTrackList>(); if (!object.Equals(b.Flex.GridTemplateColumns, x)) b.MutableFlex().GridTemplateColumns = x; return; }
+            case CssPropertyId.GridTemplateRows: { var x = value.AsClass<CssGridTrackList>(); if (!object.Equals(b.Flex.GridTemplateRows, x)) b.MutableFlex().GridTemplateRows = x; return; }
+            case CssPropertyId.GridTemplateAreas: { var x = value.AsClass<CssGridTemplateAreas>(); if (!object.Equals(b.Flex.GridTemplateAreas, x)) b.MutableFlex().GridTemplateAreas = x; return; }
+            case CssPropertyId.GridAutoColumns: { var x = value.AsClass<CssGridTrackList>(); if (!object.Equals(b.Flex.GridAutoColumns, x)) b.MutableFlex().GridAutoColumns = x; return; }
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void SetAnimatedValue_4(StyleBuilder b, CssPropertyId id, in AnimatedValue value)
+    {
+        switch (id)
+        {
+            case CssPropertyId.GridAutoRows: { var x = value.AsClass<CssGridTrackList>(); if (!object.Equals(b.Flex.GridAutoRows, x)) b.MutableFlex().GridAutoRows = x; return; }
+            case CssPropertyId.GridAutoFlow: { var x = value.AsEnum<CssGridAutoFlow>(); if (b.Flex.GridAutoFlow != x) b.MutableFlex().GridAutoFlow = x; return; }
+            case CssPropertyId.GridRowStart: { var x = value.AsStructFallback<CssGridLine>(); if (b.Flex.GridRowStart != x) b.MutableFlex().GridRowStart = x; return; }
+            case CssPropertyId.GridRowEnd: { var x = value.AsStructFallback<CssGridLine>(); if (b.Flex.GridRowEnd != x) b.MutableFlex().GridRowEnd = x; return; }
+            case CssPropertyId.GridColumnStart: { var x = value.AsStructFallback<CssGridLine>(); if (b.Flex.GridColumnStart != x) b.MutableFlex().GridColumnStart = x; return; }
+            case CssPropertyId.GridColumnEnd: { var x = value.AsStructFallback<CssGridLine>(); if (b.Flex.GridColumnEnd != x) b.MutableFlex().GridColumnEnd = x; return; }
+            case CssPropertyId.BorderTopWidth: { var x = value.AsFloat(); if (b.Border.BorderTopWidth != x) b.MutableBorder().BorderTopWidth = x; return; }
+            case CssPropertyId.BorderRightWidth: { var x = value.AsFloat(); if (b.Border.BorderRightWidth != x) b.MutableBorder().BorderRightWidth = x; return; }
+            case CssPropertyId.BorderBottomWidth: { var x = value.AsFloat(); if (b.Border.BorderBottomWidth != x) b.MutableBorder().BorderBottomWidth = x; return; }
+            case CssPropertyId.BorderLeftWidth: { var x = value.AsFloat(); if (b.Border.BorderLeftWidth != x) b.MutableBorder().BorderLeftWidth = x; return; }
+            case CssPropertyId.BorderTopStyle: { var x = value.AsEnum<CssLineStyle>(); if (b.Border.BorderTopStyle != x) b.MutableBorder().BorderTopStyle = x; return; }
+            case CssPropertyId.BorderRightStyle: { var x = value.AsEnum<CssLineStyle>(); if (b.Border.BorderRightStyle != x) b.MutableBorder().BorderRightStyle = x; return; }
+            case CssPropertyId.BorderBottomStyle: { var x = value.AsEnum<CssLineStyle>(); if (b.Border.BorderBottomStyle != x) b.MutableBorder().BorderBottomStyle = x; return; }
+            case CssPropertyId.BorderLeftStyle: { var x = value.AsEnum<CssLineStyle>(); if (b.Border.BorderLeftStyle != x) b.MutableBorder().BorderLeftStyle = x; return; }
+            case CssPropertyId.BorderTopColor: { var x = value.AsColor(); if (!b.Border.BorderTopColor.Equals(x)) b.MutableBorder().BorderTopColor = x; return; }
+            case CssPropertyId.BorderRightColor: { var x = value.AsColor(); if (!b.Border.BorderRightColor.Equals(x)) b.MutableBorder().BorderRightColor = x; return; }
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void SetAnimatedValue_5(StyleBuilder b, CssPropertyId id, in AnimatedValue value)
+    {
+        switch (id)
+        {
+            case CssPropertyId.BorderBottomColor: { var x = value.AsColor(); if (!b.Border.BorderBottomColor.Equals(x)) b.MutableBorder().BorderBottomColor = x; return; }
+            case CssPropertyId.BorderLeftColor: { var x = value.AsColor(); if (!b.Border.BorderLeftColor.Equals(x)) b.MutableBorder().BorderLeftColor = x; return; }
+            case CssPropertyId.BorderTopLeftRadius: { var x = value.AsCornerRadius(); if (!b.Border.BorderTopLeftRadius.Equals(x)) b.MutableBorder().BorderTopLeftRadius = x; return; }
+            case CssPropertyId.BorderTopRightRadius: { var x = value.AsCornerRadius(); if (!b.Border.BorderTopRightRadius.Equals(x)) b.MutableBorder().BorderTopRightRadius = x; return; }
+            case CssPropertyId.BorderBottomRightRadius: { var x = value.AsCornerRadius(); if (!b.Border.BorderBottomRightRadius.Equals(x)) b.MutableBorder().BorderBottomRightRadius = x; return; }
+            case CssPropertyId.BorderBottomLeftRadius: { var x = value.AsCornerRadius(); if (!b.Border.BorderBottomLeftRadius.Equals(x)) b.MutableBorder().BorderBottomLeftRadius = x; return; }
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void SetAnimatedValue_6(StyleBuilder b, CssPropertyId id, in AnimatedValue value)
+    {
+        switch (id)
+        {
+            case CssPropertyId.BackgroundColor: { var x = value.AsColor(); if (!b.Background.BackgroundColor.Equals(x)) b.MutableBackground().BackgroundColor = x; return; }
+            case CssPropertyId.BackgroundImage: { var x = value.AsClass<ImageList>(); if (!object.Equals(b.Background.BackgroundImage, x)) b.MutableBackground().BackgroundImage = x; return; }
+            case CssPropertyId.BackgroundBlendMode: { var x = value.AsClass<CssList<CssBlendMode>>(); if (!object.Equals(b.Background.BackgroundBlendMode, x)) b.MutableBackground().BackgroundBlendMode = x; return; }
+            case CssPropertyId.BackgroundPositionX: { var x = value.AsClass<CssList<LengthPercentage>>(); if (!object.Equals(b.Background.BackgroundPositionX, x)) b.MutableBackground().BackgroundPositionX = x; return; }
+            case CssPropertyId.BackgroundPositionY: { var x = value.AsClass<CssList<LengthPercentage>>(); if (!object.Equals(b.Background.BackgroundPositionY, x)) b.MutableBackground().BackgroundPositionY = x; return; }
+            case CssPropertyId.BackgroundSize: { var x = value.AsClass<CssList<CssBackgroundSize>>(); if (!object.Equals(b.Background.BackgroundSize, x)) b.MutableBackground().BackgroundSize = x; return; }
+            case CssPropertyId.BackgroundRepeat: { var x = value.AsClass<CssList<CssBackgroundRepeat>>(); if (!object.Equals(b.Background.BackgroundRepeat, x)) b.MutableBackground().BackgroundRepeat = x; return; }
+            case CssPropertyId.BackgroundAttachment: { var x = value.AsClass<CssList<CssBackgroundAttachment>>(); if (!object.Equals(b.Background.BackgroundAttachment, x)) b.MutableBackground().BackgroundAttachment = x; return; }
+            case CssPropertyId.BackgroundOrigin: { var x = value.AsClass<CssList<CssBackgroundOrigin>>(); if (!object.Equals(b.Background.BackgroundOrigin, x)) b.MutableBackground().BackgroundOrigin = x; return; }
+            case CssPropertyId.BackgroundClip: { var x = value.AsClass<CssList<CssBackgroundClip>>(); if (!object.Equals(b.Background.BackgroundClip, x)) b.MutableBackground().BackgroundClip = x; return; }
+            case CssPropertyId.Opacity: { var x = value.AsFloat(); if (b.Effects.Opacity != x) b.MutableEffects().Opacity = x; return; }
+            case CssPropertyId.BoxShadow: { var x = value.AsClass<ShadowList>(); if (!object.Equals(b.Effects.BoxShadow, x)) b.MutableEffects().BoxShadow = x; return; }
+            case CssPropertyId.TextOverflow: { var x = value.AsEnum<CssTextOverflow>(); if (b.Effects.TextOverflow != x) b.MutableEffects().TextOverflow = x; return; }
+            case CssPropertyId.OutlineWidth: { var x = value.AsFloat(); if (b.Effects.OutlineWidth != x) b.MutableEffects().OutlineWidth = x; return; }
+            case CssPropertyId.OutlineStyle: { var x = value.AsEnum<CssLineStyle>(); if (b.Effects.OutlineStyle != x) b.MutableEffects().OutlineStyle = x; return; }
+            case CssPropertyId.OutlineColor: { var x = value.AsColor(); if (!b.Effects.OutlineColor.Equals(x)) b.MutableEffects().OutlineColor = x; return; }
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void SetAnimatedValue_7(StyleBuilder b, CssPropertyId id, in AnimatedValue value)
+    {
+        switch (id)
+        {
+            case CssPropertyId.OutlineOffset: { var x = value.AsLengthPercentage(); if (!b.Effects.OutlineOffset.Equals(x)) b.MutableEffects().OutlineOffset = x; return; }
+            case CssPropertyId.ObjectFit: { var x = value.AsEnum<CssObjectFit>(); if (b.Effects.ObjectFit != x) b.MutableEffects().ObjectFit = x; return; }
+            case CssPropertyId.ObjectPosition: { var x = value.AsPosition(); if (!b.Effects.ObjectPosition.Equals(x)) b.MutableEffects().ObjectPosition = x; return; }
+            case CssPropertyId.Filter: { var x = value.AsClass<CssFilterList>(); if (!object.Equals(b.Effects.Filter, x)) b.MutableEffects().Filter = x; return; }
+            case CssPropertyId.BackdropFilter: { var x = value.AsClass<CssFilterList>(); if (!object.Equals(b.Effects.BackdropFilter, x)) b.MutableEffects().BackdropFilter = x; return; }
+            case CssPropertyId.ClipPath: { var x = value.AsClass<CssClipPath>(); if (!object.Equals(b.Effects.ClipPath, x)) b.MutableEffects().ClipPath = x; return; }
+            case CssPropertyId.MixBlendMode: { var x = value.AsEnum<CssBlendMode>(); if (b.Effects.MixBlendMode != x) b.MutableEffects().MixBlendMode = x; return; }
+            case CssPropertyId.TextDecorationLine: { var x = value.AsEnum<CssTextDecorationLine>(); if (b.Effects.TextDecorationLine != x) b.MutableEffects().TextDecorationLine = x; return; }
+            case CssPropertyId.TextDecorationStyle: { var x = value.AsEnum<CssTextDecorationStyle>(); if (b.Effects.TextDecorationStyle != x) b.MutableEffects().TextDecorationStyle = x; return; }
+            case CssPropertyId.TextDecorationColor: { var x = value.AsColor(); if (!b.Effects.TextDecorationColor.Equals(x)) b.MutableEffects().TextDecorationColor = x; return; }
+            case CssPropertyId.TextDecorationThickness: { var x = value.AsDecorationThickness(); if (!b.Effects.TextDecorationThickness.Equals(x)) b.MutableEffects().TextDecorationThickness = x; return; }
+            case CssPropertyId.MaskImage: { var x = value.AsClass<ImageList>(); if (!object.Equals(b.Effects.MaskImage, x)) b.MutableEffects().MaskImage = x; return; }
+            case CssPropertyId.MaskMode: { var x = value.AsClass<CssList<CssMaskMode>>(); if (!object.Equals(b.Effects.MaskMode, x)) b.MutableEffects().MaskMode = x; return; }
+            case CssPropertyId.MaskRepeat: { var x = value.AsClass<string>(); if (b.Effects.MaskRepeat != x) b.MutableEffects().MaskRepeat = x; return; }
+            case CssPropertyId.MaskPosition: { var x = value.AsClass<string>(); if (b.Effects.MaskPosition != x) b.MutableEffects().MaskPosition = x; return; }
+            case CssPropertyId.MaskClip: { var x = value.AsClass<CssList<CssMaskClip>>(); if (!object.Equals(b.Effects.MaskClip, x)) b.MutableEffects().MaskClip = x; return; }
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void SetAnimatedValue_8(StyleBuilder b, CssPropertyId id, in AnimatedValue value)
+    {
+        switch (id)
+        {
+            case CssPropertyId.MaskOrigin: { var x = value.AsClass<CssList<CssMaskOrigin>>(); if (!object.Equals(b.Effects.MaskOrigin, x)) b.MutableEffects().MaskOrigin = x; return; }
+            case CssPropertyId.MaskSize: { var x = value.AsClass<string>(); if (b.Effects.MaskSize != x) b.MutableEffects().MaskSize = x; return; }
+            case CssPropertyId.MaskComposite: { var x = value.AsClass<CssList<CssMaskComposite>>(); if (!object.Equals(b.Effects.MaskComposite, x)) b.MutableEffects().MaskComposite = x; return; }
+            case CssPropertyId.MaskType: { var x = value.AsEnum<CssMaskType>(); if (b.Effects.MaskType != x) b.MutableEffects().MaskType = x; return; }
+            case CssPropertyId.Transform: { var x = value.AsClass<CssTransformList>(); if (!object.Equals(b.Transform.Transform, x)) b.MutableTransform().Transform = x; return; }
+            case CssPropertyId.TransformOrigin: { var x = value.AsTransformOrigin(); if (!b.Transform.TransformOrigin.Equals(x)) b.MutableTransform().TransformOrigin = x; return; }
+            case CssPropertyId.TransformBox: { var x = value.AsEnum<CssTransformBox>(); if (b.Transform.TransformBox != x) b.MutableTransform().TransformBox = x; return; }
+            case CssPropertyId.Translate: { var x = value.AsTranslate(); if (!b.Transform.Translate.Equals(x)) b.MutableTransform().Translate = x; return; }
+            case CssPropertyId.Rotate: { var x = value.AsRotate(); if (!b.Transform.Rotate.Equals(x)) b.MutableTransform().Rotate = x; return; }
+            case CssPropertyId.Scale: { var x = value.AsScale(); if (!b.Transform.Scale.Equals(x)) b.MutableTransform().Scale = x; return; }
+            case CssPropertyId.Perspective: { var x = value.AsFloat(); if (b.Transform.Perspective != x) b.MutableTransform().Perspective = x; return; }
+            case CssPropertyId.PerspectiveOrigin: { var x = value.AsPosition(); if (!b.Transform.PerspectiveOrigin.Equals(x)) b.MutableTransform().PerspectiveOrigin = x; return; }
+            case CssPropertyId.BackfaceVisibility: { var x = value.AsEnum<CssBackfaceVisibility>(); if (b.Transform.BackfaceVisibility != x) b.MutableTransform().BackfaceVisibility = x; return; }
+            case CssPropertyId.TransformStyle: { var x = value.AsEnum<CssTransformStyle>(); if (b.Transform.TransformStyle != x) b.MutableTransform().TransformStyle = x; return; }
+            case CssPropertyId.TransitionProperty: { var x = value.AsClass<CssList<string>>(); if (!object.Equals(b.Animation.TransitionProperty, x)) b.MutableAnimation().TransitionProperty = x; return; }
+            case CssPropertyId.TransitionDuration: { var x = value.AsClass<CssList<float>>(); if (!object.Equals(b.Animation.TransitionDuration, x)) b.MutableAnimation().TransitionDuration = x; return; }
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void SetAnimatedValue_9(StyleBuilder b, CssPropertyId id, in AnimatedValue value)
+    {
+        switch (id)
+        {
+            case CssPropertyId.TransitionTimingFunction: { var x = value.AsClass<CssList<CssEasingFunction>>(); if (!object.Equals(b.Animation.TransitionTimingFunction, x)) b.MutableAnimation().TransitionTimingFunction = x; return; }
+            case CssPropertyId.TransitionDelay: { var x = value.AsClass<CssList<float>>(); if (!object.Equals(b.Animation.TransitionDelay, x)) b.MutableAnimation().TransitionDelay = x; return; }
+            case CssPropertyId.TransitionBehavior: { var x = value.AsClass<CssList<CssTransitionBehavior>>(); if (!object.Equals(b.Animation.TransitionBehavior, x)) b.MutableAnimation().TransitionBehavior = x; return; }
+            case CssPropertyId.AnimationName: { var x = value.AsClass<CssList<string>>(); if (!object.Equals(b.Animation.AnimationName, x)) b.MutableAnimation().AnimationName = x; return; }
+            case CssPropertyId.AnimationDuration: { var x = value.AsClass<CssList<float>>(); if (!object.Equals(b.Animation.AnimationDuration, x)) b.MutableAnimation().AnimationDuration = x; return; }
+            case CssPropertyId.AnimationTimingFunction: { var x = value.AsClass<CssList<CssEasingFunction>>(); if (!object.Equals(b.Animation.AnimationTimingFunction, x)) b.MutableAnimation().AnimationTimingFunction = x; return; }
+            case CssPropertyId.AnimationDelay: { var x = value.AsClass<CssList<float>>(); if (!object.Equals(b.Animation.AnimationDelay, x)) b.MutableAnimation().AnimationDelay = x; return; }
+            case CssPropertyId.AnimationIterationCount: { var x = value.AsClass<CssList<float>>(); if (!object.Equals(b.Animation.AnimationIterationCount, x)) b.MutableAnimation().AnimationIterationCount = x; return; }
+            case CssPropertyId.AnimationDirection: { var x = value.AsClass<CssList<CssAnimationDirection>>(); if (!object.Equals(b.Animation.AnimationDirection, x)) b.MutableAnimation().AnimationDirection = x; return; }
+            case CssPropertyId.AnimationFillMode: { var x = value.AsClass<CssList<CssAnimationFillMode>>(); if (!object.Equals(b.Animation.AnimationFillMode, x)) b.MutableAnimation().AnimationFillMode = x; return; }
+            case CssPropertyId.AnimationPlayState: { var x = value.AsClass<CssList<CssAnimationPlayState>>(); if (!object.Equals(b.Animation.AnimationPlayState, x)) b.MutableAnimation().AnimationPlayState = x; return; }
+            case CssPropertyId.AnimationComposition: { var x = value.AsClass<CssList<CssAnimationComposition>>(); if (!object.Equals(b.Animation.AnimationComposition, x)) b.MutableAnimation().AnimationComposition = x; return; }
+            case CssPropertyId.UserSelect: { var x = value.AsEnum<CssUserSelect>(); if (b.Behavior.UserSelect != x) b.MutableBehavior().UserSelect = x; return; }
+            case CssPropertyId.TouchAction: { var x = value.AsEnum<CssTouchAction>(); if (b.Behavior.TouchAction != x) b.MutableBehavior().TouchAction = x; return; }
+            case CssPropertyId.WillChange: { var x = value.AsClass<CssList<string>>(); if (!object.Equals(b.Behavior.WillChange, x)) b.MutableBehavior().WillChange = x; return; }
+            case CssPropertyId.ScrollBehavior: { var x = value.AsEnum<CssScrollBehavior>(); if (b.Behavior.ScrollBehavior != x) b.MutableBehavior().ScrollBehavior = x; return; }
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void SetAnimatedValue_10(StyleBuilder b, CssPropertyId id, in AnimatedValue value)
+    {
+        switch (id)
+        {
+            case CssPropertyId.OverscrollBehaviorX: { var x = value.AsEnum<CssOverscrollBehavior>(); if (b.Behavior.OverscrollBehaviorX != x) b.MutableBehavior().OverscrollBehaviorX = x; return; }
+            case CssPropertyId.OverscrollBehaviorY: { var x = value.AsEnum<CssOverscrollBehavior>(); if (b.Behavior.OverscrollBehaviorY != x) b.MutableBehavior().OverscrollBehaviorY = x; return; }
+            case CssPropertyId.ScrollSnapType: { var x = value.AsStructFallback<CssScrollSnapType>(); if (!b.Behavior.ScrollSnapType.Equals(x)) b.MutableBehavior().ScrollSnapType = x; return; }
+            case CssPropertyId.ScrollSnapAlign: { var x = value.AsStructFallback<CssScrollSnapAlign>(); if (!b.Behavior.ScrollSnapAlign.Equals(x)) b.MutableBehavior().ScrollSnapAlign = x; return; }
+            case CssPropertyId.ScrollSnapStop: { var x = value.AsEnum<CssScrollSnapStop>(); if (b.Behavior.ScrollSnapStop != x) b.MutableBehavior().ScrollSnapStop = x; return; }
+            case CssPropertyId.ScrollMarginTop: { var x = value.AsFloat(); if (b.Behavior.ScrollMarginTop != x) b.MutableBehavior().ScrollMarginTop = x; return; }
+            case CssPropertyId.ScrollMarginRight: { var x = value.AsFloat(); if (b.Behavior.ScrollMarginRight != x) b.MutableBehavior().ScrollMarginRight = x; return; }
+            case CssPropertyId.ScrollMarginBottom: { var x = value.AsFloat(); if (b.Behavior.ScrollMarginBottom != x) b.MutableBehavior().ScrollMarginBottom = x; return; }
+            case CssPropertyId.ScrollMarginLeft: { var x = value.AsFloat(); if (b.Behavior.ScrollMarginLeft != x) b.MutableBehavior().ScrollMarginLeft = x; return; }
+            case CssPropertyId.ScrollPaddingTop: { var x = value.AsSize(); if (!b.Behavior.ScrollPaddingTop.Equals(x)) b.MutableBehavior().ScrollPaddingTop = x; return; }
+            case CssPropertyId.ScrollPaddingRight: { var x = value.AsSize(); if (!b.Behavior.ScrollPaddingRight.Equals(x)) b.MutableBehavior().ScrollPaddingRight = x; return; }
+            case CssPropertyId.ScrollPaddingBottom: { var x = value.AsSize(); if (!b.Behavior.ScrollPaddingBottom.Equals(x)) b.MutableBehavior().ScrollPaddingBottom = x; return; }
+            case CssPropertyId.ScrollPaddingLeft: { var x = value.AsSize(); if (!b.Behavior.ScrollPaddingLeft.Equals(x)) b.MutableBehavior().ScrollPaddingLeft = x; return; }
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void SetAnimatedValue_11(StyleBuilder b, CssPropertyId id, in AnimatedValue value)
+    {
+        switch (id)
+        {
+            case CssPropertyId.ScrollbarWidth: { var x = value.AsEnum<CssScrollbarWidth>(); if (b.Behavior.ScrollbarWidth != x) b.MutableBehavior().ScrollbarWidth = x; return; }
+            case CssPropertyId.ScrollbarGutter: { var x = value.AsEnum<CssScrollbarGutter>(); if (b.Behavior.ScrollbarGutter != x) b.MutableBehavior().ScrollbarGutter = x; return; }
+            case CssPropertyId.FontFamily: { var x = value.AsClass<FontFamilyList>(); if (!object.Equals(b.Font.FontFamily, x)) b.MutableFont().FontFamily = x; return; }
+            case CssPropertyId.FontSize: { var x = value.AsFloat(); if (b.Font.FontSize != x) b.MutableFont().FontSize = x; return; }
+            case CssPropertyId.FontWeight: { var x = value.AsFloat(); if (b.Font.FontWeight != x) b.MutableFont().FontWeight = x; return; }
+            case CssPropertyId.FontStyle: { var x = value.AsEnum<CssFontStyle>(); if (b.Font.FontStyle != x) b.MutableFont().FontStyle = x; return; }
+            case CssPropertyId.FontStretch: { var x = value.AsFloat(); if (b.Font.FontStretch != x) b.MutableFont().FontStretch = x; return; }
+            case CssPropertyId.LineHeight: { var x = value.AsLineHeight(); if (!b.Font.LineHeight.Equals(x)) b.MutableFont().LineHeight = x; return; }
+            case CssPropertyId.FontFeatureSettings: { var x = value.AsClass<CssList<CssFontFeature>>(); if (!object.Equals(b.Font.FontFeatureSettings, x)) b.MutableFont().FontFeatureSettings = x; return; }
+            case CssPropertyId.FontVariationSettings: { var x = value.AsClass<CssList<CssFontVariation>>(); if (!object.Equals(b.Font.FontVariationSettings, x)) b.MutableFont().FontVariationSettings = x; return; }
+            case CssPropertyId.FontVariantNumeric: { var x = value.AsEnum<CssFontVariantNumeric>(); if (b.Font.FontVariantNumeric != x) b.MutableFont().FontVariantNumeric = x; return; }
+            case CssPropertyId.FontVariantCaps: { var x = value.AsEnum<CssFontVariantCaps>(); if (b.Font.FontVariantCaps != x) b.MutableFont().FontVariantCaps = x; return; }
+            case CssPropertyId.FontKerning: { var x = value.AsEnum<CssFontKerning>(); if (b.Font.FontKerning != x) b.MutableFont().FontKerning = x; return; }
+            case CssPropertyId.FontOpticalSizing: { var x = value.AsEnum<CssFontOpticalSizing>(); if (b.Font.FontOpticalSizing != x) b.MutableFont().FontOpticalSizing = x; return; }
+            case CssPropertyId.WebkitFontSmoothing: { var x = value.AsEnum<CssFontSmoothing>(); if (b.Font.WebkitFontSmoothing != x) b.MutableFont().WebkitFontSmoothing = x; return; }
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void SetAnimatedValue_12(StyleBuilder b, CssPropertyId id, in AnimatedValue value)
+    {
+        switch (id)
+        {
+            case CssPropertyId.MozOsxFontSmoothing: { var x = value.AsEnum<CssOsxFontSmoothing>(); if (b.Font.MozOsxFontSmoothing != x) b.MutableFont().MozOsxFontSmoothing = x; return; }
+            case CssPropertyId.Color: { var x = value.AsColor(); if (!b.Text.Color.Equals(x)) b.MutableText().Color = x; return; }
+            case CssPropertyId.TextAlign: { var x = value.AsEnum<CssTextAlign>(); if (b.Text.TextAlign != x) b.MutableText().TextAlign = x; return; }
+            case CssPropertyId.Direction: { var x = value.AsEnum<CssDirection>(); if (b.Text.Direction != x) b.MutableText().Direction = x; return; }
+            case CssPropertyId.WhiteSpace: { var x = value.AsEnum<CssWhiteSpace>(); if (b.Text.WhiteSpace != x) b.MutableText().WhiteSpace = x; return; }
+            case CssPropertyId.WordBreak: { var x = value.AsEnum<CssWordBreak>(); if (b.Text.WordBreak != x) b.MutableText().WordBreak = x; return; }
+            case CssPropertyId.OverflowWrap: { var x = value.AsEnum<CssOverflowWrap>(); if (b.Text.OverflowWrap != x) b.MutableText().OverflowWrap = x; return; }
+            case CssPropertyId.Visibility: { var x = value.AsEnum<CssVisibility>(); if (b.Text.Visibility != x) b.MutableText().Visibility = x; return; }
+            case CssPropertyId.ImageRendering: { var x = value.AsEnum<CssImageRendering>(); if (b.Text.ImageRendering != x) b.MutableText().ImageRendering = x; return; }
+            case CssPropertyId.LetterSpacing: { var x = value.AsFloat(); if (b.Text.LetterSpacing != x) b.MutableText().LetterSpacing = x; return; }
+            case CssPropertyId.WordSpacing: { var x = value.AsFloat(); if (b.Text.WordSpacing != x) b.MutableText().WordSpacing = x; return; }
+            case CssPropertyId.TextIndent: { var x = value.AsTextIndent(); if (!b.Text.TextIndent.Equals(x)) b.MutableText().TextIndent = x; return; }
+            case CssPropertyId.TabSize: { var x = value.AsTabSize(); if (!b.Text.TabSize.Equals(x)) b.MutableText().TabSize = x; return; }
+            case CssPropertyId.TextWrapMode: { var x = value.AsEnum<CssTextWrapMode>(); if (b.Text.TextWrapMode != x) b.MutableText().TextWrapMode = x; return; }
+            case CssPropertyId.TextWrapStyle: { var x = value.AsEnum<CssTextWrapStyle>(); if (b.Text.TextWrapStyle != x) b.MutableText().TextWrapStyle = x; return; }
+            case CssPropertyId.TextTransform: { var x = value.AsEnum<CssTextTransform>(); if (b.Text.TextTransform != x) b.MutableText().TextTransform = x; return; }
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void SetAnimatedValue_13(StyleBuilder b, CssPropertyId id, in AnimatedValue value)
+    {
+        switch (id)
+        {
+            case CssPropertyId.TextShadow: { var x = value.AsClass<ShadowList>(); if (!object.Equals(b.Text.TextShadow, x)) b.MutableText().TextShadow = x; return; }
+            case CssPropertyId.TextUnderlineOffset: { var x = value.AsSize(); if (!b.Text.TextUnderlineOffset.Equals(x)) b.MutableText().TextUnderlineOffset = x; return; }
+            case CssPropertyId.TextUnderlinePosition: { var x = value.AsEnum<CssTextUnderlinePosition>(); if (b.Text.TextUnderlinePosition != x) b.MutableText().TextUnderlinePosition = x; return; }
+            case CssPropertyId.Hyphens: { var x = value.AsEnum<CssHyphens>(); if (b.Text.Hyphens != x) b.MutableText().Hyphens = x; return; }
+            case CssPropertyId.WebkitTextFillColor: { var x = value.AsColor(); if (!b.Text.WebkitTextFillColor.Equals(x)) b.MutableText().WebkitTextFillColor = x; return; }
+            case CssPropertyId.Quotes: { var x = value.AsClass<CssQuotes>(); if (!object.Equals(b.Text.Quotes, x)) b.MutableText().Quotes = x; return; }
+            case CssPropertyId.ListStyleType: { var x = value.AsStructFallback<CssListStyleType>(); if (!b.Text.ListStyleType.Equals(x)) b.MutableText().ListStyleType = x; return; }
+            case CssPropertyId.ListStylePosition: { var x = value.AsEnum<CssListStylePosition>(); if (b.Text.ListStylePosition != x) b.MutableText().ListStylePosition = x; return; }
+            case CssPropertyId.ListStyleImage: { var x = value.AsClass<ImageList>(); if (!object.Equals(b.Text.ListStyleImage, x)) b.MutableText().ListStyleImage = x; return; }
+            case CssPropertyId.BorderCollapse: { var x = value.AsEnum<CssBorderCollapse>(); if (b.Text.BorderCollapse != x) b.MutableText().BorderCollapse = x; return; }
+            case CssPropertyId.BorderSpacing: { var x = value.AsBorderSpacing(); if (!b.Text.BorderSpacing.Equals(x)) b.MutableText().BorderSpacing = x; return; }
+            case CssPropertyId.CaptionSide: { var x = value.AsEnum<CssCaptionSide>(); if (b.Text.CaptionSide != x) b.MutableText().CaptionSide = x; return; }
+            case CssPropertyId.EmptyCells: { var x = value.AsEnum<CssEmptyCells>(); if (b.Text.EmptyCells != x) b.MutableText().EmptyCells = x; return; }
+            case CssPropertyId.CaretColor: { var x = value.AsAutoColor(); if (!b.Text.CaretColor.Equals(x)) b.MutableText().CaretColor = x; return; }
+            case CssPropertyId.AccentColor: { var x = value.AsAutoColor(); if (!b.Text.AccentColor.Equals(x)) b.MutableText().AccentColor = x; return; }
+            case CssPropertyId.ScrollbarColor: { var x = value.AsStructFallback<CssScrollbarColor>(); if (!b.Text.ScrollbarColor.Equals(x)) b.MutableText().ScrollbarColor = x; return; }
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void SetAnimatedValue_14(StyleBuilder b, CssPropertyId id, in AnimatedValue value)
+    {
+        switch (id)
+        {
+            case CssPropertyId.ColorScheme: { var x = value.AsEnum<CssColorScheme>(); if (b.Text.ColorScheme != x) b.MutableText().ColorScheme = x; return; }
+            case CssPropertyId.Fill: { var x = value.AsStructFallback<CssSvgPaint>(); if (!b.Text.Fill.Equals(x)) b.MutableText().Fill = x; return; }
+            case CssPropertyId.Stroke: { var x = value.AsStructFallback<CssSvgPaint>(); if (!b.Text.Stroke.Equals(x)) b.MutableText().Stroke = x; return; }
+            case CssPropertyId.StrokeWidth: { var x = value.AsLengthPercentage(); if (!b.Text.StrokeWidth.Equals(x)) b.MutableText().StrokeWidth = x; return; }
+            case CssPropertyId.ForcedColorAdjust: { var x = value.AsEnum<CssForcedColorAdjust>(); if (b.Text.ForcedColorAdjust != x) b.MutableText().ForcedColorAdjust = x; return; }
+            case CssPropertyId.Cursor: { var x = value.AsEnum<CssCursor>(); if (b.Interaction.Cursor != x) b.MutableInteraction().Cursor = x; return; }
+            case CssPropertyId.PointerEvents: { var x = value.AsEnum<CssPointerEvents>(); if (b.Interaction.PointerEvents != x) b.MutableInteraction().PointerEvents = x; return; }
+            case CssPropertyId.InterpolateSize: { var x = value.AsEnum<CssInterpolateSize>(); if (b.Interaction.InterpolateSize != x) b.MutableInteraction().InterpolateSize = x; return; }
+            case CssPropertyId.BorderImageSource: { var x = value.AsClass<ImageList>(); if (!object.Equals(b.Border.BorderImageSource, x)) b.MutableBorder().BorderImageSource = x; return; }
+            case CssPropertyId.BorderImageSlice: { var x = value.AsStructFallback<CssBorderImageSlice>(); if (!b.Border.BorderImageSlice.Equals(x)) b.MutableBorder().BorderImageSlice = x; return; }
+            case CssPropertyId.BorderImageWidth: { var x = value.AsStructFallback<CssBorderImageSides>(); if (!b.Border.BorderImageWidth.Equals(x)) b.MutableBorder().BorderImageWidth = x; return; }
+            case CssPropertyId.BorderImageOutset: { var x = value.AsStructFallback<CssBorderImageSides>(); if (!b.Border.BorderImageOutset.Equals(x)) b.MutableBorder().BorderImageOutset = x; return; }
+            case CssPropertyId.BorderImageRepeat: { var x = value.AsStructFallback<CssBorderImageRepeat>(); if (!b.Border.BorderImageRepeat.Equals(x)) b.MutableBorder().BorderImageRepeat = x; return; }
+        }
+    }
+
+    /// <summary>把装箱计算值直接写入构建器（值相同则不复制分组）。</summary>
+    public static void SetValue(StyleBuilder b, CssPropertyId id, object value) => SetAnimatedValue(b, id, AnimatedValue.FromObject(value));
 
     /// <summary>属性是否按计算值插值（否则离散）。</summary>
     public static bool IsInterpolable(CssPropertyId id)
@@ -580,186 +1244,510 @@ internal static class AnimationDispatch
         }
     }
 
-    /// <summary>按计算值插值；两个值不能插值（如 auto 与长度）时返回 false，由调用方离散处理。</summary>
-    public static bool TryInterpolate(CssPropertyId id, object a, object b, double p, out object result)
+    /// <summary>按零装箱计算值插值；两个值不能插值（如 auto 与长度）时返回 false，由调用方离散处理。</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static bool TryInterpolate(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
     {
-        switch (id)
+        switch ((int)id >> 4)
         {
-            case CssPropertyId.Width: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Height: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.MinWidth: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.MinHeight: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.MaxWidth: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.MaxHeight: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.MarginTop: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.MarginRight: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.MarginBottom: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.MarginLeft: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.PaddingTop: { if (CssInterpolation.LengthPercentage((LengthPercentage)a, (LengthPercentage)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.PaddingRight: { if (CssInterpolation.LengthPercentage((LengthPercentage)a, (LengthPercentage)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.PaddingBottom: { if (CssInterpolation.LengthPercentage((LengthPercentage)a, (LengthPercentage)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.PaddingLeft: { if (CssInterpolation.LengthPercentage((LengthPercentage)a, (LengthPercentage)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.AspectRatio: { if (CssInterpolation.AspectRatio((AspectRatioValue)a, (AspectRatioValue)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.VerticalAlign: { if (CssInterpolation.VerticalAlign((CssVerticalAlign)a, (CssVerticalAlign)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Top: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Right: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Bottom: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Left: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ZIndex: { if (CssInterpolation.IntegerOrAuto((IntegerOrAuto)a, (IntegerOrAuto)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.FlexGrow: { if (CssInterpolation.Float((float)a, (float)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.FlexShrink: { if (CssInterpolation.Float((float)a, (float)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.FlexBasis: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.RowGap: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ColumnGap: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Order: { if (CssInterpolation.Integer((int)a, (int)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderTopWidth: { if (CssInterpolation.Float((float)a, (float)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderRightWidth: { if (CssInterpolation.Float((float)a, (float)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderBottomWidth: { if (CssInterpolation.Float((float)a, (float)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderLeftWidth: { if (CssInterpolation.Float((float)a, (float)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderTopColor: { if (CssInterpolation.Color((CssColor)a, (CssColor)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderRightColor: { if (CssInterpolation.Color((CssColor)a, (CssColor)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderBottomColor: { if (CssInterpolation.Color((CssColor)a, (CssColor)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderLeftColor: { if (CssInterpolation.Color((CssColor)a, (CssColor)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderTopLeftRadius: { if (CssInterpolation.Radius((CornerRadius)a, (CornerRadius)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderTopRightRadius: { if (CssInterpolation.Radius((CornerRadius)a, (CornerRadius)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderBottomRightRadius: { if (CssInterpolation.Radius((CornerRadius)a, (CornerRadius)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderBottomLeftRadius: { if (CssInterpolation.Radius((CornerRadius)a, (CornerRadius)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BackgroundColor: { if (CssInterpolation.Color((CssColor)a, (CssColor)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BackgroundPositionX: { if (CssInterpolation.LengthPercentageList((CssList<LengthPercentage>)a, (CssList<LengthPercentage>)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BackgroundPositionY: { if (CssInterpolation.LengthPercentageList((CssList<LengthPercentage>)a, (CssList<LengthPercentage>)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BackgroundSize: { if (CssInterpolation.BackgroundSizeList((CssList<CssBackgroundSize>)a, (CssList<CssBackgroundSize>)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Opacity: { if (CssInterpolation.Alpha((float)a, (float)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BoxShadow: { if (CssInterpolation.Shadows((ShadowList)a, (ShadowList)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.OutlineWidth: { if (CssInterpolation.Float((float)a, (float)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.OutlineColor: { if (CssInterpolation.Color((CssColor)a, (CssColor)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.OutlineOffset: { if (CssInterpolation.LengthPercentage((LengthPercentage)a, (LengthPercentage)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ObjectPosition: { if (CssInterpolation.Position((PositionValue)a, (PositionValue)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Filter: { if (CssInterpolation.Filters((CssFilterList)a, (CssFilterList)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BackdropFilter: { if (CssInterpolation.Filters((CssFilterList)a, (CssFilterList)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ClipPath: { if (CssInterpolation.ClipPath((CssClipPath)a, (CssClipPath)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.TextDecorationColor: { if (CssInterpolation.Color((CssColor)a, (CssColor)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.TextDecorationThickness: { if (CssInterpolation.DecorationThickness((CssDecorationThickness)a, (CssDecorationThickness)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Transform: { if (CssInterpolation.Transform((CssTransformList)a, (CssTransformList)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.TransformOrigin: { if (CssInterpolation.TransformOrigin((CssTransformOrigin)a, (CssTransformOrigin)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Translate: { if (CssInterpolation.Translate((CssTranslate)a, (CssTranslate)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Rotate: { if (CssInterpolation.Rotate((CssRotate)a, (CssRotate)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Scale: { if (CssInterpolation.Scale((CssScale)a, (CssScale)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Perspective: { if (CssInterpolation.Perspective((float)a, (float)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.PerspectiveOrigin: { if (CssInterpolation.Position((PositionValue)a, (PositionValue)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollMarginTop: { if (CssInterpolation.Float((float)a, (float)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollMarginRight: { if (CssInterpolation.Float((float)a, (float)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollMarginBottom: { if (CssInterpolation.Float((float)a, (float)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollMarginLeft: { if (CssInterpolation.Float((float)a, (float)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollPaddingTop: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollPaddingRight: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollPaddingBottom: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollPaddingLeft: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.FontSize: { if (CssInterpolation.Float((float)a, (float)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.FontWeight: { if (CssInterpolation.FontWeight((float)a, (float)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.FontStretch: { if (CssInterpolation.Float((float)a, (float)b, p, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.LineHeight: { if (CssInterpolation.LineHeight((LineHeight)a, (LineHeight)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.FontVariationSettings: { if (CssInterpolation.FontVariations((CssList<CssFontVariation>)a, (CssList<CssFontVariation>)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Color: { if (CssInterpolation.Color((CssColor)a, (CssColor)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Visibility: { if (CssInterpolation.Visibility((CssVisibility)a, (CssVisibility)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.LetterSpacing: { if (CssInterpolation.Float((float)a, (float)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.WordSpacing: { if (CssInterpolation.Float((float)a, (float)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.TextIndent: { if (CssInterpolation.TextIndent((CssTextIndent)a, (CssTextIndent)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.TabSize: { if (CssInterpolation.TabSize((CssTabSize)a, (CssTabSize)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.TextShadow: { if (CssInterpolation.Shadows((ShadowList)a, (ShadowList)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.TextUnderlineOffset: { if (CssInterpolation.Size((SizeValue)a, (SizeValue)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.WebkitTextFillColor: { if (CssInterpolation.Color((CssColor)a, (CssColor)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderSpacing: { if (CssInterpolation.BorderSpacing((CssBorderSpacing)a, (CssBorderSpacing)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.CaretColor: { if (CssInterpolation.AutoColor((CssAutoColor)a, (CssAutoColor)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.AccentColor: { if (CssInterpolation.AutoColor((CssAutoColor)a, (CssAutoColor)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollbarColor: { if (CssInterpolation.ScrollbarColor((CssScrollbarColor)a, (CssScrollbarColor)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Fill: { if (CssInterpolation.SvgPaint((CssSvgPaint)a, (CssSvgPaint)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Stroke: { if (CssInterpolation.SvgPaint((CssSvgPaint)a, (CssSvgPaint)b, p, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.StrokeWidth: { if (CssInterpolation.LengthPercentage((LengthPercentage)a, (LengthPercentage)b, p, true, out var r)) { result = r; return true; } break; }
+            case 0: return TryInterpolate_0(id, in a, in b, p, out result);
+            case 1: return TryInterpolate_1(id, in a, in b, p, out result);
+            case 2: return TryInterpolate_2(id, in a, in b, p, out result);
+            case 3: return TryInterpolate_3(id, in a, in b, p, out result);
+            case 4: return TryInterpolate_4(id, in a, in b, p, out result);
+            case 5: return TryInterpolate_5(id, in a, in b, p, out result);
+            case 6: return TryInterpolate_6(id, in a, in b, p, out result);
+            case 7: return TryInterpolate_7(id, in a, in b, p, out result);
+            case 8: return TryInterpolate_8(id, in a, in b, p, out result);
+            case 10: return TryInterpolate_10(id, in a, in b, p, out result);
+            case 11: return TryInterpolate_11(id, in a, in b, p, out result);
+            case 12: return TryInterpolate_12(id, in a, in b, p, out result);
+            case 13: return TryInterpolate_13(id, in a, in b, p, out result);
+            case 14: return TryInterpolate_14(id, in a, in b, p, out result);
         }
         result = a;
         return false;
     }
 
-    /// <summary>加法合成（<c>add</c>；<paramref name="accumulate"/> 为 <c>accumulate</c>）；不支持时返回 false（按替换处理）。</summary>
-    public static bool TryAdd(CssPropertyId id, object a, object b, bool accumulate, out object result)
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryInterpolate_0(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
     {
         switch (id)
         {
-            case CssPropertyId.Width: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Height: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.MinWidth: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.MinHeight: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.MaxWidth: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.MaxHeight: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.MarginTop: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.MarginRight: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.MarginBottom: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.MarginLeft: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.PaddingTop: { if (CssInterpolation.LengthPercentageAdd((LengthPercentage)a, (LengthPercentage)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.PaddingRight: { if (CssInterpolation.LengthPercentageAdd((LengthPercentage)a, (LengthPercentage)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.PaddingBottom: { if (CssInterpolation.LengthPercentageAdd((LengthPercentage)a, (LengthPercentage)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.PaddingLeft: { if (CssInterpolation.LengthPercentageAdd((LengthPercentage)a, (LengthPercentage)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Top: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Right: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Bottom: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Left: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ZIndex: { if (CssInterpolation.IntegerOrAutoAdd((IntegerOrAuto)a, (IntegerOrAuto)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.FlexGrow: { if (CssInterpolation.FloatAdd((float)a, (float)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.FlexShrink: { if (CssInterpolation.FloatAdd((float)a, (float)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.FlexBasis: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.RowGap: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ColumnGap: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Order: { if (CssInterpolation.IntegerAdd((int)a, (int)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderTopWidth: { if (CssInterpolation.FloatAdd((float)a, (float)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderRightWidth: { if (CssInterpolation.FloatAdd((float)a, (float)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderBottomWidth: { if (CssInterpolation.FloatAdd((float)a, (float)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderLeftWidth: { if (CssInterpolation.FloatAdd((float)a, (float)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderTopColor: { if (CssInterpolation.ColorAdd((CssColor)a, (CssColor)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderRightColor: { if (CssInterpolation.ColorAdd((CssColor)a, (CssColor)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderBottomColor: { if (CssInterpolation.ColorAdd((CssColor)a, (CssColor)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderLeftColor: { if (CssInterpolation.ColorAdd((CssColor)a, (CssColor)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderTopLeftRadius: { if (CssInterpolation.RadiusAdd((CornerRadius)a, (CornerRadius)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderTopRightRadius: { if (CssInterpolation.RadiusAdd((CornerRadius)a, (CornerRadius)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderBottomRightRadius: { if (CssInterpolation.RadiusAdd((CornerRadius)a, (CornerRadius)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BorderBottomLeftRadius: { if (CssInterpolation.RadiusAdd((CornerRadius)a, (CornerRadius)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BackgroundColor: { if (CssInterpolation.ColorAdd((CssColor)a, (CssColor)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BackgroundPositionX: { if (CssInterpolation.LengthPercentageListAdd((CssList<LengthPercentage>)a, (CssList<LengthPercentage>)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BackgroundPositionY: { if (CssInterpolation.LengthPercentageListAdd((CssList<LengthPercentage>)a, (CssList<LengthPercentage>)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Opacity: { if (CssInterpolation.AlphaAdd((float)a, (float)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BoxShadow: { if (CssInterpolation.ShadowsAdd((ShadowList)a, (ShadowList)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.OutlineWidth: { if (CssInterpolation.FloatAdd((float)a, (float)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.OutlineColor: { if (CssInterpolation.ColorAdd((CssColor)a, (CssColor)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.OutlineOffset: { if (CssInterpolation.LengthPercentageAdd((LengthPercentage)a, (LengthPercentage)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ObjectPosition: { if (CssInterpolation.PositionAdd((PositionValue)a, (PositionValue)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Filter: { if (CssInterpolation.FiltersAdd((CssFilterList)a, (CssFilterList)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.BackdropFilter: { if (CssInterpolation.FiltersAdd((CssFilterList)a, (CssFilterList)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.TextDecorationColor: { if (CssInterpolation.ColorAdd((CssColor)a, (CssColor)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Transform: { if (CssInterpolation.TransformAdd((CssTransformList)a, (CssTransformList)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.TransformOrigin: { if (CssInterpolation.TransformOriginAdd((CssTransformOrigin)a, (CssTransformOrigin)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Translate: { if (CssInterpolation.TranslateAdd((CssTranslate)a, (CssTranslate)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Rotate: { if (CssInterpolation.RotateAdd((CssRotate)a, (CssRotate)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Scale: { if (CssInterpolation.ScaleAdd((CssScale)a, (CssScale)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.PerspectiveOrigin: { if (CssInterpolation.PositionAdd((PositionValue)a, (PositionValue)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollMarginTop: { if (CssInterpolation.FloatAdd((float)a, (float)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollMarginRight: { if (CssInterpolation.FloatAdd((float)a, (float)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollMarginBottom: { if (CssInterpolation.FloatAdd((float)a, (float)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollMarginLeft: { if (CssInterpolation.FloatAdd((float)a, (float)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollPaddingTop: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollPaddingRight: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollPaddingBottom: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.ScrollPaddingLeft: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.FontSize: { if (CssInterpolation.FloatAdd((float)a, (float)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.FontWeight: { if (CssInterpolation.FontWeightAdd((float)a, (float)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.FontStretch: { if (CssInterpolation.FloatAdd((float)a, (float)b, accumulate, true, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.LineHeight: { if (CssInterpolation.LineHeightAdd((LineHeight)a, (LineHeight)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.Color: { if (CssInterpolation.ColorAdd((CssColor)a, (CssColor)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.LetterSpacing: { if (CssInterpolation.FloatAdd((float)a, (float)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.WordSpacing: { if (CssInterpolation.FloatAdd((float)a, (float)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.TextShadow: { if (CssInterpolation.ShadowsAdd((ShadowList)a, (ShadowList)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.TextUnderlineOffset: { if (CssInterpolation.SizeAdd((SizeValue)a, (SizeValue)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.WebkitTextFillColor: { if (CssInterpolation.ColorAdd((CssColor)a, (CssColor)b, accumulate, false, out var r)) { result = r; return true; } break; }
-            case CssPropertyId.StrokeWidth: { if (CssInterpolation.LengthPercentageAdd((LengthPercentage)a, (LengthPercentage)b, accumulate, true, out var r)) { result = r; return true; } break; }
+            case CssPropertyId.Width: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Height: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.MinWidth: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.MinHeight: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.MaxWidth: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.MaxHeight: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.MarginTop: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.MarginRight: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.MarginBottom: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.MarginLeft: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.PaddingTop: { if (CssInterpolation.LengthPercentage(a.AsLengthPercentage(), b.AsLengthPercentage(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.PaddingRight: { if (CssInterpolation.LengthPercentage(a.AsLengthPercentage(), b.AsLengthPercentage(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
         }
+        result = a;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryInterpolate_1(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.PaddingBottom: { if (CssInterpolation.LengthPercentage(a.AsLengthPercentage(), b.AsLengthPercentage(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.PaddingLeft: { if (CssInterpolation.LengthPercentage(a.AsLengthPercentage(), b.AsLengthPercentage(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.AspectRatio: { if (CssInterpolation.AspectRatio(a.AsAspectRatio(), b.AsAspectRatio(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.VerticalAlign: { if (CssInterpolation.VerticalAlign(a.AsVerticalAlign(), b.AsVerticalAlign(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = a;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryInterpolate_2(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.Top: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Right: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Bottom: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Left: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ZIndex: { if (CssInterpolation.IntegerOrAuto(a.AsIntegerOrAuto(), b.AsIntegerOrAuto(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = a;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryInterpolate_3(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.FlexGrow: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.FlexShrink: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.FlexBasis: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.RowGap: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ColumnGap: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Order: { if (CssInterpolation.Integer(a.AsInt(), b.AsInt(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = a;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryInterpolate_4(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.BorderTopWidth: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderRightWidth: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderBottomWidth: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderLeftWidth: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderTopColor: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderRightColor: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = a;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryInterpolate_5(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.BorderBottomColor: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderLeftColor: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderTopLeftRadius: { if (CssInterpolation.Radius(a.AsCornerRadius(), b.AsCornerRadius(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderTopRightRadius: { if (CssInterpolation.Radius(a.AsCornerRadius(), b.AsCornerRadius(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderBottomRightRadius: { if (CssInterpolation.Radius(a.AsCornerRadius(), b.AsCornerRadius(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderBottomLeftRadius: { if (CssInterpolation.Radius(a.AsCornerRadius(), b.AsCornerRadius(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = a;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryInterpolate_6(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.BackgroundColor: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BackgroundPositionX: { if (CssInterpolation.LengthPercentageList(a.AsClass<CssList<LengthPercentage>>(), b.AsClass<CssList<LengthPercentage>>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case CssPropertyId.BackgroundPositionY: { if (CssInterpolation.LengthPercentageList(a.AsClass<CssList<LengthPercentage>>(), b.AsClass<CssList<LengthPercentage>>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case CssPropertyId.BackgroundSize: { if (CssInterpolation.BackgroundSizeList(a.AsClass<CssList<CssBackgroundSize>>(), b.AsClass<CssList<CssBackgroundSize>>(), p, true, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case CssPropertyId.Opacity: { if (CssInterpolation.Alpha(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BoxShadow: { if (CssInterpolation.Shadows(a.AsClass<ShadowList>(), b.AsClass<ShadowList>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case CssPropertyId.OutlineWidth: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.OutlineColor: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = a;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryInterpolate_7(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.OutlineOffset: { if (CssInterpolation.LengthPercentage(a.AsLengthPercentage(), b.AsLengthPercentage(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ObjectPosition: { if (CssInterpolation.Position(a.AsPosition(), b.AsPosition(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Filter: { if (CssInterpolation.Filters(a.AsClass<CssFilterList>(), b.AsClass<CssFilterList>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case CssPropertyId.BackdropFilter: { if (CssInterpolation.Filters(a.AsClass<CssFilterList>(), b.AsClass<CssFilterList>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case CssPropertyId.ClipPath: { if (CssInterpolation.ClipPath(a.AsClass<CssClipPath>(), b.AsClass<CssClipPath>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case CssPropertyId.TextDecorationColor: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.TextDecorationThickness: { if (CssInterpolation.DecorationThickness(a.AsDecorationThickness(), b.AsDecorationThickness(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = a;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryInterpolate_8(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.Transform: { if (CssInterpolation.Transform(a.AsClass<CssTransformList>(), b.AsClass<CssTransformList>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case CssPropertyId.TransformOrigin: { if (CssInterpolation.TransformOrigin(a.AsTransformOrigin(), b.AsTransformOrigin(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Translate: { if (CssInterpolation.Translate(a.AsTranslate(), b.AsTranslate(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Rotate: { if (CssInterpolation.Rotate(a.AsRotate(), b.AsRotate(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Scale: { if (CssInterpolation.Scale(a.AsScale(), b.AsScale(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Perspective: { if (CssInterpolation.Perspective(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.PerspectiveOrigin: { if (CssInterpolation.Position(a.AsPosition(), b.AsPosition(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = a;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryInterpolate_10(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.ScrollMarginTop: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ScrollMarginRight: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ScrollMarginBottom: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ScrollMarginLeft: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ScrollPaddingTop: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ScrollPaddingRight: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ScrollPaddingBottom: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ScrollPaddingLeft: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = a;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryInterpolate_11(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.FontSize: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.FontWeight: { if (CssInterpolation.FontWeight(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.FontStretch: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.LineHeight: { if (CssInterpolation.LineHeight(a.AsLineHeight(), b.AsLineHeight(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.FontVariationSettings: { if (CssInterpolation.FontVariations(a.AsClass<CssList<CssFontVariation>>(), b.AsClass<CssList<CssFontVariation>>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+        }
+        result = a;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryInterpolate_12(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.Color: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Visibility: { if (CssInterpolation.Visibility(a.AsEnum<CssVisibility>(), b.AsEnum<CssVisibility>(), p, false, out var r)) { result = AnimatedValue.FromEnum(r); return true; } break; }
+            case CssPropertyId.LetterSpacing: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.WordSpacing: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.TextIndent: { if (CssInterpolation.TextIndent(a.AsTextIndent(), b.AsTextIndent(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.TabSize: { if (CssInterpolation.TabSize(a.AsTabSize(), b.AsTabSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = a;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryInterpolate_13(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.TextShadow: { if (CssInterpolation.Shadows(a.AsClass<ShadowList>(), b.AsClass<ShadowList>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case CssPropertyId.TextUnderlineOffset: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.WebkitTextFillColor: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderSpacing: { if (CssInterpolation.BorderSpacing(a.AsBorderSpacing(), b.AsBorderSpacing(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.CaretColor: { if (CssInterpolation.AutoColor(a.AsAutoColor(), b.AsAutoColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.AccentColor: { if (CssInterpolation.AutoColor(a.AsAutoColor(), b.AsAutoColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ScrollbarColor: { if (CssInterpolation.ScrollbarColor(a.AsStructFallback<CssScrollbarColor>(), b.AsStructFallback<CssScrollbarColor>(), p, false, out var r)) { result = AnimatedValue.FromStructFallback(r); return true; } break; }
+        }
+        result = a;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryInterpolate_14(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.Fill: { if (CssInterpolation.SvgPaint(a.AsStructFallback<CssSvgPaint>(), b.AsStructFallback<CssSvgPaint>(), p, false, out var r)) { result = AnimatedValue.FromStructFallback(r); return true; } break; }
+            case CssPropertyId.Stroke: { if (CssInterpolation.SvgPaint(a.AsStructFallback<CssSvgPaint>(), b.AsStructFallback<CssSvgPaint>(), p, false, out var r)) { result = AnimatedValue.FromStructFallback(r); return true; } break; }
+            case CssPropertyId.StrokeWidth: { if (CssInterpolation.LengthPercentage(a.AsLengthPercentage(), b.AsLengthPercentage(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = a;
+        return false;
+    }
+
+    public static bool TryInterpolate(CssPropertyId id, object a, object b, double p, out object result)
+    {
+        if (TryInterpolate(id, AnimatedValue.FromObject(a), AnimatedValue.FromObject(b), p, out var r)) { result = r.Value!; return true; }
+        result = a;
+        return false;
+    }
+
+    /// <summary>零装箱加法合成（<c>add</c>；<paramref name="accumulate"/> 为 <c>accumulate</c>）；不支持时返回 false（按替换处理）。</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static bool TryAdd(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    {
+        switch ((int)id >> 4)
+        {
+            case 0: return TryAdd_0(id, in a, in b, accumulate, out result);
+            case 1: return TryAdd_1(id, in a, in b, accumulate, out result);
+            case 2: return TryAdd_2(id, in a, in b, accumulate, out result);
+            case 3: return TryAdd_3(id, in a, in b, accumulate, out result);
+            case 4: return TryAdd_4(id, in a, in b, accumulate, out result);
+            case 5: return TryAdd_5(id, in a, in b, accumulate, out result);
+            case 6: return TryAdd_6(id, in a, in b, accumulate, out result);
+            case 7: return TryAdd_7(id, in a, in b, accumulate, out result);
+            case 8: return TryAdd_8(id, in a, in b, accumulate, out result);
+            case 10: return TryAdd_10(id, in a, in b, accumulate, out result);
+            case 11: return TryAdd_11(id, in a, in b, accumulate, out result);
+            case 12: return TryAdd_12(id, in a, in b, accumulate, out result);
+            case 13: return TryAdd_13(id, in a, in b, accumulate, out result);
+            case 14: return TryAdd_14(id, in a, in b, accumulate, out result);
+        }
+        result = b;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryAdd_0(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.Width: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Height: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.MinWidth: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.MinHeight: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.MaxWidth: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.MaxHeight: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.MarginTop: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.MarginRight: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.MarginBottom: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.MarginLeft: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.PaddingTop: { if (CssInterpolation.LengthPercentageAdd(a.AsLengthPercentage(), b.AsLengthPercentage(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.PaddingRight: { if (CssInterpolation.LengthPercentageAdd(a.AsLengthPercentage(), b.AsLengthPercentage(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = b;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryAdd_1(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.PaddingBottom: { if (CssInterpolation.LengthPercentageAdd(a.AsLengthPercentage(), b.AsLengthPercentage(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.PaddingLeft: { if (CssInterpolation.LengthPercentageAdd(a.AsLengthPercentage(), b.AsLengthPercentage(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = b;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryAdd_2(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.Top: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Right: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Bottom: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Left: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ZIndex: { if (CssInterpolation.IntegerOrAutoAdd(a.AsIntegerOrAuto(), b.AsIntegerOrAuto(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = b;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryAdd_3(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.FlexGrow: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.FlexShrink: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.FlexBasis: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.RowGap: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ColumnGap: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Order: { if (CssInterpolation.IntegerAdd(a.AsInt(), b.AsInt(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = b;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryAdd_4(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.BorderTopWidth: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderRightWidth: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderBottomWidth: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderLeftWidth: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderTopColor: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderRightColor: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = b;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryAdd_5(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.BorderBottomColor: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderLeftColor: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderTopLeftRadius: { if (CssInterpolation.RadiusAdd(a.AsCornerRadius(), b.AsCornerRadius(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderTopRightRadius: { if (CssInterpolation.RadiusAdd(a.AsCornerRadius(), b.AsCornerRadius(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderBottomRightRadius: { if (CssInterpolation.RadiusAdd(a.AsCornerRadius(), b.AsCornerRadius(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BorderBottomLeftRadius: { if (CssInterpolation.RadiusAdd(a.AsCornerRadius(), b.AsCornerRadius(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = b;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryAdd_6(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.BackgroundColor: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BackgroundPositionX: { if (CssInterpolation.LengthPercentageListAdd(a.AsClass<CssList<LengthPercentage>>(), b.AsClass<CssList<LengthPercentage>>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case CssPropertyId.BackgroundPositionY: { if (CssInterpolation.LengthPercentageListAdd(a.AsClass<CssList<LengthPercentage>>(), b.AsClass<CssList<LengthPercentage>>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case CssPropertyId.Opacity: { if (CssInterpolation.AlphaAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.BoxShadow: { if (CssInterpolation.ShadowsAdd(a.AsClass<ShadowList>(), b.AsClass<ShadowList>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case CssPropertyId.OutlineWidth: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.OutlineColor: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = b;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryAdd_7(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.OutlineOffset: { if (CssInterpolation.LengthPercentageAdd(a.AsLengthPercentage(), b.AsLengthPercentage(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ObjectPosition: { if (CssInterpolation.PositionAdd(a.AsPosition(), b.AsPosition(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Filter: { if (CssInterpolation.FiltersAdd(a.AsClass<CssFilterList>(), b.AsClass<CssFilterList>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case CssPropertyId.BackdropFilter: { if (CssInterpolation.FiltersAdd(a.AsClass<CssFilterList>(), b.AsClass<CssFilterList>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case CssPropertyId.TextDecorationColor: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = b;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryAdd_8(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.Transform: { if (CssInterpolation.TransformAdd(a.AsClass<CssTransformList>(), b.AsClass<CssTransformList>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case CssPropertyId.TransformOrigin: { if (CssInterpolation.TransformOriginAdd(a.AsTransformOrigin(), b.AsTransformOrigin(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Translate: { if (CssInterpolation.TranslateAdd(a.AsTranslate(), b.AsTranslate(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Rotate: { if (CssInterpolation.RotateAdd(a.AsRotate(), b.AsRotate(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.Scale: { if (CssInterpolation.ScaleAdd(a.AsScale(), b.AsScale(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.PerspectiveOrigin: { if (CssInterpolation.PositionAdd(a.AsPosition(), b.AsPosition(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = b;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryAdd_10(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.ScrollMarginTop: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ScrollMarginRight: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ScrollMarginBottom: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ScrollMarginLeft: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ScrollPaddingTop: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ScrollPaddingRight: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ScrollPaddingBottom: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.ScrollPaddingLeft: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = b;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryAdd_11(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.FontSize: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.FontWeight: { if (CssInterpolation.FontWeightAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.FontStretch: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.LineHeight: { if (CssInterpolation.LineHeightAdd(a.AsLineHeight(), b.AsLineHeight(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = b;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryAdd_12(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.Color: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.LetterSpacing: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.WordSpacing: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = b;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryAdd_13(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.TextShadow: { if (CssInterpolation.ShadowsAdd(a.AsClass<ShadowList>(), b.AsClass<ShadowList>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case CssPropertyId.TextUnderlineOffset: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case CssPropertyId.WebkitTextFillColor: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = b;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool TryAdd_14(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    {
+        switch (id)
+        {
+            case CssPropertyId.StrokeWidth: { if (CssInterpolation.LengthPercentageAdd(a.AsLengthPercentage(), b.AsLengthPercentage(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        result = b;
+        return false;
+    }
+
+    public static bool TryAdd(CssPropertyId id, object a, object b, bool accumulate, out object result)
+    {
+        if (TryAdd(id, AnimatedValue.FromObject(a), AnimatedValue.FromObject(b), accumulate, out var r)) { result = r.Value!; return true; }
         result = b;
         return false;
     }

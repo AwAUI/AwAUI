@@ -329,14 +329,19 @@ internal sealed class ImageLevel
 /// </summary>
 internal sealed unsafe class ImageShader : Shader
 {
-    readonly Bitmap? _bitmap;
-    readonly ImageLevel? _level;
-    readonly Matrix3x2 _map;
-    readonly int _x0, _y0, _x1, _y1;
-    readonly bool _nearest;
-    readonly float _opacity;
+    Bitmap? _bitmap;
+    ImageLevel? _level;
+    Matrix3x2 _map;
+    int _x0, _y0, _x1, _y1;
+    bool _nearest;
+    float _opacity;
 
-    public ImageShader(in ImagePlan plan, Bitmap bitmap, ImageLevel? level, float opacity)
+    public ImageShader() { }
+
+    public ImageShader(in ImagePlan plan, Bitmap bitmap, ImageLevel? level, float opacity) =>
+        Reset(in plan, bitmap, level, opacity);
+
+    public void Reset(in ImagePlan plan, Bitmap bitmap, ImageLevel? level, float opacity)
     {
         _bitmap = level is null ? bitmap : null;
         _level = level;
@@ -345,6 +350,12 @@ internal sealed unsafe class ImageShader : Shader
         _x0 = r.X; _y0 = r.Y; _x1 = r.Right - 1; _y1 = r.Bottom - 1;
         _nearest = plan.Sampling == ImageSampling.Nearest;
         _opacity = opacity;
+    }
+
+    public void Clear()
+    {
+        _bitmap = null;
+        _level = null;
     }
 
     public override void Shade(int x, int y, Span<Vector4> destination)

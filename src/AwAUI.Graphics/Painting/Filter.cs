@@ -242,19 +242,45 @@ public sealed record class ColorMatrixFilterOperation : FilterOperation
 /// 第一步的输入是图层内容（<see cref="LayerOptions.Filter"/>）或背景（<see cref="DrawingContext.DrawBackdrop"/>）。不可变。
 /// 范围外的像素是透明黑；每一步的结果按 8 位预乘颜色保存（两个后端相同）。
 /// </summary>
+[System.Runtime.CompilerServices.CollectionBuilder(typeof(FilterBuilder), nameof(FilterBuilder.Create))]
 public sealed class Filter : IEquatable<Filter>
 {
+    public static Filter Empty { get; } = new(Array.Empty<FilterOperation>(), clone: false);
+
     readonly FilterOperation[] _operations;
+
+    Filter(FilterOperation[] operations, bool clone)
+    {
+        _operations = clone ? (FilterOperation[])operations.Clone() : operations;
+    }
+
+    public Filter(ReadOnlySpan<FilterOperation> operations)
+    {
+        if (operations.Length == 0)
+        {
+            _operations = Array.Empty<FilterOperation>();
+            return;
+        }
+        var list = new FilterOperation[operations.Length];
+        for (int i = 0; i < list.Length; i++) list[i] = operations[i] ?? throw new ArgumentException("Null filter operation.", nameof(operations));
+        _operations = list;
+    }
 
     public Filter(IReadOnlyList<FilterOperation> operations)
     {
         if (operations is null) throw new ArgumentNullException(nameof(operations));
+        if (operations.Count == 0)
+        {
+            _operations = Array.Empty<FilterOperation>();
+            return;
+        }
         var list = new FilterOperation[operations.Count];
         for (int i = 0; i < list.Length; i++) list[i] = operations[i] ?? throw new ArgumentException("Null filter operation.", nameof(operations));
         _operations = list;
     }
 
-    public Filter(params FilterOperation[] operations) : this((IReadOnlyList<FilterOperation>)operations) { }
+    public Filter(params FilterOperation[] operations)
+        : this(operations is null ? throw new ArgumentNullException(nameof(operations)) : (ReadOnlySpan<FilterOperation>)operations) { }
 
     public IReadOnlyList<FilterOperation> Operations => _operations;
 
@@ -302,4 +328,10 @@ public sealed class Filter : IEquatable<Filter>
     }
 
     public override string ToString() => string.Join(" ", (object[])_operations);
+}
+
+public static class FilterBuilder
+{
+    public static Filter Create(ReadOnlySpan<FilterOperation> operations) =>
+        operations.Length == 0 ? Filter.Empty : new Filter(operations);
 }

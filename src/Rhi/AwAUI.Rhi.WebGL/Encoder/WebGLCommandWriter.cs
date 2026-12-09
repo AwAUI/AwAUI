@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 
 namespace AwAUI.Rhi.WebGL;
 
@@ -37,10 +38,8 @@ internal sealed class WebGLCommandWriter
     public void WriteInt32(int value)
     {
         Ensure(4);
-        _buffer[_length++] = (byte)value;
-        _buffer[_length++] = (byte)(value >> 8);
-        _buffer[_length++] = (byte)(value >> 16);
-        _buffer[_length++] = (byte)(value >> 24);
+        BinaryPrimitives.WriteInt32LittleEndian(_buffer.AsSpan(_length, 4), value);
+        _length += 4;
     }
 
     public void WriteFloat(float value) => WriteInt32(BitConverter.SingleToInt32Bits(value));
@@ -61,7 +60,8 @@ internal sealed class WebGLCommandWriter
         if (remainder == 0) return _length;
         int pad = alignment - remainder;
         Ensure(pad);
-        for (int i = 0; i < pad; i++) _buffer[_length++] = 0;
+        _buffer.AsSpan(_length, pad).Clear();
+        _length += pad;
         return _length;
     }
 
