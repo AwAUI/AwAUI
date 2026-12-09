@@ -133,8 +133,8 @@ public sealed partial class RenderPipeline
     /// </summary>
     internal sealed class UnitHitCache
     {
-        public UnitHitCache(DisplayList forList, HitEntry[]? entries, Rect startClip, RoundRect startClipShape, int nestedUnits, long layeringSerial)
-            => Set(forList, entries, startClip, startClipShape, nestedUnits, layeringSerial);
+        public UnitHitCache(DisplayList forList, HitEntry[]? entries, Rect startClip, RoundRect startClipShape, int nestedUnits, long layeringSerial, Point origin = default, bool hasInnerClip = false, bool isComplete = false)
+            => Set(forList, entries, startClip, startClipShape, nestedUnits, layeringSerial, origin, hasInnerClip, isComplete);
 
         /// <summary>
         /// 改写快照（每个 <see cref="RenderBox"/> 复用一个实例，重录时不再分配）。<paramref name="entries"/> 为 null 表示
@@ -142,6 +142,7 @@ public sealed partial class RenderPipeline
         /// 每帧都重录的单元因此不再为永远不会重放的快照分配数组。
         /// </summary>
         public void Set(DisplayList forList, HitEntry[]? entries, Rect startClip, RoundRect startClipShape, int nestedUnits, long layeringSerial,
+            Point origin = default, bool hasInnerClip = false, bool isComplete = false,
             HitMonotonicRange[]? monotonicRanges = null, HitMonotonicRun[]? monotonicRuns = null)
         {
             ForList = forList;
@@ -150,6 +151,9 @@ public sealed partial class RenderPipeline
             StartClipShape = startClipShape;
             NestedUnits = nestedUnits;
             LayeringSerial = layeringSerial;
+            Origin = origin;
+            HasInnerClip = hasInnerClip;
+            IsComplete = isComplete;
             MonotonicRanges = monotonicRanges;
             MonotonicRuns = monotonicRuns;
         }
@@ -171,6 +175,15 @@ public sealed partial class RenderPipeline
         public HitMonotonicRun[]? MonotonicRuns { get; private set; }
         public Rect StartClip { get; private set; }
         public RoundRect StartClipShape { get; private set; }
+
+        /// <summary>物化命中表条目时单元边框盒的绝对原点；局部原点单元滚动平移后可按 (Border - Origin) 增量重放而无需重建。</summary>
+        public Point Origin { get; private set; }
+
+        /// <summary>快照中是否存在内部裁剪或滚动条命中项；无内部裁剪时平移重放可精确复用外层裁剪上下文。</summary>
+        public bool HasInnerClip { get; private set; }
+
+        /// <summary>物化快照时单元墨迹是否完整落入裁剪视口（没有任何后代被剔除）；完整时才可安全平移重放。</summary>
+        public bool IsComplete { get; private set; }
 
         /// <summary>录制时的层叠结构版本：层叠项顺序、逃逸裁剪等变化后命中表也要重新生成（保守地退回遍历）。</summary>
         public long LayeringSerial { get; private set; }
@@ -1340,9 +1353,13 @@ public sealed partial class RenderPipeline
         Rect startClip, RoundRect startClipShape, bool startSpaceNull)
     {
         if (GetHitCache(b) is not { } cache) return;
+        // 纯滚动帧里已有快照的单元每帧都在平移：不要每帧重新 new HitEntry[] 制造垃圾，等停滚后再按静止位置物化；
+        // 首次物化（Entries == null）仍照常执行，让无内部裁剪的局部原点单元在下一滚动帧立即走平移重放快路径。
+        if (_scrollRepaint && cache.Entries is not null && (cache.IsComplete || !ContainsRect(_cull, b.Ink)))
+            return;
         // 若缓存已物化且坐标、裁剪与层叠代数均未变化则无需重复物化；滚动平移后允许按新原点重新物化，使停滚后恢复 O(1) 重放。
         if (cache.Entries is not null
-            && b.CacheOrigin.X == b.Border.X && b.CacheOrigin.Y == b.Border.Y
+            && cache.Origin.X == b.Border.X && cache.Origin.Y == b.Border.Y
             && cache.LayeringSerial == _layeringSerial
             && startClip.Equals(cache.StartClip)
             && startClipShape.Equals(cache.StartClipShape))
@@ -1350,6 +1367,16 @@ public sealed partial class RenderPipeline
         int hitEnd = _hits.Count;
         if (!startSpaceNull || sideEffectStart != _paintSideEffectSerial || backdropStart != _backdrops.Count
             || !HitsAreReusable(b, hitStart, hitEnd, startClip, startClipShape)) return;
+        bool hasInnerClip = false;
+        for (int i = hitStart; i < hitEnd; i++)
+        {
+            var h = _hits[i];
+            if (h.ScrollbarAxis != 0 || !h.Clip.Equals(startClip) || !h.ClipShape.Equals(startClipShape))
+            {
+                hasInnerClip = true;
+                break;
+            }
+        }
         var entries = new HitEntry[hitEnd - hitStart];
         _hits.CopyTo(hitStart, entries, 0, entries.Length);
 
@@ -1381,17 +1408,15 @@ public sealed partial class RenderPipeline
         }
 
         // 条目是本次遍历按当前层叠结构产生的：元数据以本次为准，下次即可直接重放。
+        bool isComplete = ContainsRect(_cull, b.Ink);
         cache.Set(cache.ForList, entries, startClip, startClipShape, _recordedUnits + _reusedUnits - unitsStart, _layeringSerial,
-            cachedRanges, cachedRuns);
-        // 条目按本次遍历时的绝对坐标记录：重放守卫比较的原点也要跟着更新，否则单元滚回录制时的位置时
-        // 会重放后来这次遍历的旧坐标（局部原点的单元在两次遍历之间可能已经被滚动平移过）。
-        b.CacheOrigin = new Point(b.Border.X, b.Border.Y);
+            new Point(b.Border.X, b.Border.Y), hasInnerClip, isComplete, cachedRanges, cachedRuns);
     }
 
     /// <summary>
     /// 复用录制单元时直接拼回缓存的命中表项。只有条目全部位于单元开始时的命中空间与裁剪上下文里，
     /// 且当前上下文与之相同（<see cref="_hitSpace"/> 为 null、裁剪矩形与圆角裁剪相等）时才可重放；
-    /// 否则返回 false，调用方照旧遍历子树。像素来自已合成的 DisplayList，重放只补命中表与 FrameTimings 计数。
+    /// 局部原点、无内部裁剪、无绝对内容且完整物化的单元在滚动平移后可直接按偏移增量重放，避免每帧遍历子树与重分配命中数组。
     /// </summary>
     bool TryReplayHits(RenderBox b)
     {
@@ -1400,9 +1425,11 @@ public sealed partial class RenderPipeline
         if (cache.Entries is not { } replay) return false;
         if (cache.LayeringSerial != _layeringSerial) return false;
         if (_hitSpace is not null || !_hitClip.Equals(cache.StartClip) || !_hitClipShape.Equals(cache.StartClipShape)) return false;
-        // 命中项按绝对坐标记录：局部原点的单元被平移复用时（滚动、元素移动），缓存项仍在旧位置，
-        // 必须退回遍历以按新位置重建命中表。
-        if (b.CacheOrigin.X != b.Border.X || b.CacheOrigin.Y != b.Border.Y) return false;
+        float dx = b.Border.X - cache.Origin.X;
+        float dy = b.Border.Y - cache.Origin.Y;
+        bool moved = dx != 0f || dy != 0f;
+        // 存在内部裁剪、绝对内容或物化时有后代被裁剪的单元在平移后必须退回遍历重建，其余局部原点单元可直接平移重放。
+        if (moved && (!b.CacheLocalOrigin || b.CacheAbsoluteContent || cache.HasInnerClip || !cache.IsComplete)) return false;
         // 滚动条像素搬移快路径需要知道候选容器在命中表中的位置：与遍历时一样，取第一个属于它的普通条目。
         if (_shiftCandidateHitIndex < 0 && _shiftCandidate is { } sc)
         {
@@ -1419,19 +1446,48 @@ public sealed partial class RenderPipeline
         int hitBase = _hits.Count;
         if (cache.MonotonicRanges is { } cr && cache.MonotonicRuns is { } cRuns)
         {
-            int runBase = _hitRuns.Count;
-            for (int i = 0; i < cRuns.Length; i++)
+            if (!moved)
             {
-                var run = cRuns[i];
-                _hitRuns.Add(new HitMonotonicRun(run.HitStart + hitBase, run.HitEnd + hitBase, run.Min, run.Max));
+                int runBase = _hitRuns.Count;
+                for (int i = 0; i < cRuns.Length; i++)
+                {
+                    var run = cRuns[i];
+                    _hitRuns.Add(new HitMonotonicRun(run.HitStart + hitBase, run.HitEnd + hitBase, run.Min, run.Max));
+                }
+                for (int i = 0; i < cr.Length; i++)
+                {
+                    var r = cr[i];
+                    _hitMonotonicRanges.Add(new HitMonotonicRange(r.HitStart + hitBase, r.HitEnd + hitBase, r.RunStart + runBase, r.RunEnd + runBase, r.Axis));
+                }
             }
-            for (int i = 0; i < cr.Length; i++)
+            else
             {
-                var r = cr[i];
-                _hitMonotonicRanges.Add(new HitMonotonicRange(r.HitStart + hitBase, r.HitEnd + hitBase, r.RunStart + runBase, r.RunEnd + runBase, r.Axis));
+                for (int i = 0; i < cr.Length; i++)
+                {
+                    var r = cr[i];
+                    float delta = r.Axis == RenderBox.MonotonicVertical ? dy : dx;
+                    int dstStart = _hitRuns.Count;
+                    for (int k = r.RunStart; k < r.RunEnd; k++)
+                    {
+                        var run = cRuns[k];
+                        _hitRuns.Add(new HitMonotonicRun(run.HitStart + hitBase, run.HitEnd + hitBase, run.Min + delta, run.Max + delta));
+                    }
+                    _hitMonotonicRanges.Add(new HitMonotonicRange(r.HitStart + hitBase, r.HitEnd + hitBase, dstStart, _hitRuns.Count, r.Axis));
+                }
             }
         }
-        for (int i = 0; i < replay.Length; i++) _hits.Add(replay[i]);
+        if (!moved)
+        {
+            for (int i = 0; i < replay.Length; i++) _hits.Add(replay[i]);
+        }
+        else
+        {
+            for (int i = 0; i < replay.Length; i++)
+            {
+                var h = replay[i];
+                _hits.Add(new HitEntry(h.Element, h.Shape.Offset(dx, dy), _hitClip, _hitClipShape, h.PointerEventsNone, null, 0));
+            }
+        }
         _reusedUnits += cache.NestedUnits;
         return true;
     }

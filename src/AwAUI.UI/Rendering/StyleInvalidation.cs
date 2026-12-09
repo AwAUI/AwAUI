@@ -141,6 +141,9 @@ internal sealed class StyleInvalidation
         DeepStates = PseudoStates.None;
         HasSiblingCombinator = HasStructuralPseudo = HasDeepStructuralPseudo = UsesEmpty = false;
         UsesStatePseudoClasses = HasDeepStatePseudoClasses = UsesDirOrLang = UsesGeneratedContent = UsesPlaceholder = UsesSelection = UsesMarkerContent = UsesFirstLine = UsesFirstLetter = false;
+        _structureRules.Clear();
+        _structureRuleSet.Clear();
+        _unconstrainedStructureShallow = _unconstrainedStructureDeep = false;
         Has = engine.HasInvalidation;
         ClearStateKeys();
         foreach (var cs in engine.StyleSheets)
@@ -150,6 +153,7 @@ internal sealed class StyleInvalidation
                 if (rule is CssStyleRule style && style.Selectors is { } list)
                 {
                     CollectList(list, forceDeep: false, depth: 0);
+                    CollectStructureRules(list, forceDeep: false, depth: 0);
                     CollectPseudoElements(list, DeclaresContent(style));
                     CollectStateKeys(list, forceDeep: false, forceSibling: false, depth: 0);
                     CollectAttrNames(style.Declarations);
@@ -164,11 +168,13 @@ internal sealed class StyleInvalidation
                     if (scope.Start is { } start)
                     {
                         CollectList(start, forceDeep: true, depth: 0);
+                        CollectStructureRules(start, forceDeep: true, depth: 0);
                         CollectStateKeys(start, forceDeep: true, forceSibling: false, depth: 0);
                     }
                     if (scope.End is { } end)
                     {
                         CollectList(end, forceDeep: true, depth: 0);
+                        CollectStructureRules(end, forceDeep: true, depth: 0);
                         CollectStateKeys(end, forceDeep: true, forceSibling: false, depth: 0);
                     }
                 }
@@ -615,6 +621,287 @@ internal sealed class StyleInvalidation
                 // & 代表父规则的选择器：它整体位于嵌套选择器的祖先/复合位置，保守地全部按非主体处理
                 if (nesting.Parent is { } parent) CollectList(parent, true, depth + 1);
                 break;
+        }
+    }
+
+    // ---------------- 兄弟组合器 / 结构伪类的精确结构失效 ----------------
+    //
+    // 容器子元素增删改序时，仅重算可能受兄弟组合器（+ / ~）或结构伪类（:first-child / :nth-* / :last-child ...）
+    // 影响的同级元素（以及仅在规则位于祖先位置时才波及子树），避免单个 .arc-btn ~ .arc-btn 或 .space-y-* 规则
+    // 导致切页时重算侧边栏 / 顶栏整棵子树。
+
+    readonly struct CompoundFilter : IEquatable<CompoundFilter>
+    {
+        public const byte KindAny = 0, KindClass = 1, KindId = 2, KindTag = 3, KindAttr = 4, KindAttrEq = 5;
+        public readonly byte Kind;
+        public readonly string? Name;
+        public readonly string? Value;
+
+        public CompoundFilter(byte kind, string? name, string? value = null)
+        {
+            Kind = kind;
+            Name = name;
+            Value = value;
+        }
+
+        public bool Matches(Element e)
+        {
+            switch (Kind)
+            {
+                case KindAny: return true;
+                case KindClass:
+                    var classes = e.Classes;
+                    for (int i = 0; i < classes.Count; i++)
+                        if (string.Equals(classes[i], Name, StringComparison.Ordinal)) return true;
+                    return false;
+                case KindId:
+                    return string.Equals(e.Id, Name, StringComparison.Ordinal);
+                case KindTag:
+                    return string.Equals(e.Tag, Name, StringComparison.OrdinalIgnoreCase);
+                case KindAttr:
+                    return e.GetAttribute(Name!) is not null;
+                case KindAttrEq:
+                    return e.GetAttribute(Name!) is { } v && string.Equals(v, Value, StringComparison.OrdinalIgnoreCase);
+                default:
+                    return true;
+            }
+        }
+
+        public bool Equals(CompoundFilter o) =>
+            Kind == o.Kind && string.Equals(Name, o.Name, StringComparison.Ordinal) && string.Equals(Value, o.Value, StringComparison.Ordinal);
+        public override bool Equals(object? obj) => obj is CompoundFilter f && Equals(f);
+        public override int GetHashCode() => HashCode.Combine(Kind, Name, Value);
+    }
+
+    readonly struct StructureRule : IEquatable<StructureRule>
+    {
+        public readonly CompoundFilter Parent;
+        public readonly CompoundFilter Child;
+        public readonly bool Deep;
+
+        public StructureRule(CompoundFilter parent, CompoundFilter child, bool deep)
+        {
+            Parent = parent;
+            Child = child;
+            Deep = deep;
+        }
+
+        public bool Equals(StructureRule o) => Deep == o.Deep && Parent.Equals(o.Parent) && Child.Equals(o.Child);
+        public override bool Equals(object? obj) => obj is StructureRule r && Equals(r);
+        public override int GetHashCode() => HashCode.Combine(Parent, Child, Deep);
+    }
+
+    readonly List<StructureRule> _structureRules = new();
+    readonly HashSet<StructureRule> _structureRuleSet = new();
+    bool _unconstrainedStructureShallow;
+    bool _unconstrainedStructureDeep;
+
+    void AddStructureRule(CompoundFilter parent, CompoundFilter child, bool deep)
+    {
+        if (parent.Kind == CompoundFilter.KindAny && child.Kind == CompoundFilter.KindAny)
+        {
+            if (deep) _unconstrainedStructureDeep = true;
+            else _unconstrainedStructureShallow = true;
+            return;
+        }
+        var r = new StructureRule(parent, child, deep);
+        if (_structureRuleSet.Add(r)) _structureRules.Add(r);
+    }
+
+    void CollectStructureRules(SelectorList list, bool forceDeep, int depth)
+    {
+        if (depth > 64) return;
+        foreach (var complex in list.Selectors) CollectStructureComplex(complex, forceDeep, depth);
+    }
+
+    void CollectStructureComplex(ComplexSelector complex, bool forceDeep, int depth)
+    {
+        var compounds = complex.Compounds;
+        var combinators = complex.Combinators;
+        for (int i = 0; i < compounds.Count; i++)
+        {
+            var compound = compounds[i];
+            bool afterSibling = i > 0 && combinators[i - 1] is Combinator.NextSibling or Combinator.SubsequentSibling;
+            bool hasStruct = CompoundHasSiblingStructuralPseudo(compound, depth);
+            bool deepAfter = forceDeep || compound.PseudoElement?.PseudoElement == PseudoElementKind.Part;
+            if (!deepAfter)
+            {
+                for (int j = i; j < combinators.Count; j++)
+                {
+                    if (combinators[j] is Combinator.Descendant or Combinator.Child)
+                    {
+                        deepAfter = true;
+                        break;
+                    }
+                }
+            }
+            if (afterSibling || hasStruct)
+            {
+                if (depth > 0)
+                {
+                    AddStructureRule(default, default, deepAfter);
+                }
+                else
+                {
+                    var childFilter = ExtractCompoundFilter(compound);
+                    CompoundFilter parentFilter = default;
+                    int p = i - 1;
+                    while (p >= 0 && combinators[p] is Combinator.NextSibling or Combinator.SubsequentSibling) p--;
+                    if (p >= 0 && combinators[p] == Combinator.Child)
+                        parentFilter = ExtractCompoundFilter(compounds[p]);
+                    AddStructureRule(parentFilter, childFilter, deepAfter);
+                }
+            }
+            // 嵌套规则（&）或逻辑伪类里自带兄弟组合器时保守补齐（如 :is(.a + .b)）
+            foreach (var simple in compound.Selectors)
+            {
+                if (simple is NestingSelector { Parent: { } np })
+                    CollectStructureRules(np, forceDeep: true, depth + 1);
+                else if (simple is LogicalSelector ls && SelectorListHasSiblingCombinator(ls.Arguments, depth + 1))
+                    CollectStructureRules(ls.Arguments, forceDeep: deepAfter, depth + 1);
+            }
+        }
+    }
+
+    static bool SelectorListHasSiblingCombinator(SelectorList list, int depth)
+    {
+        if (depth > 64) return true;
+        foreach (var c in list.Selectors)
+        {
+            foreach (var comb in c.Combinators)
+                if (comb is Combinator.NextSibling or Combinator.SubsequentSibling) return true;
+        }
+        return false;
+    }
+
+    static bool CompoundHasSiblingStructuralPseudo(CompoundSelector compound, int depth)
+    {
+        if (depth > 64) return false;
+        foreach (var simple in compound.Selectors)
+        {
+            if (SimpleHasSiblingStructuralPseudo(simple, depth)) return true;
+        }
+        return false;
+    }
+
+    static bool SimpleHasSiblingStructuralPseudo(SimpleSelector simple, int depth)
+    {
+        if (depth > 64) return false;
+        switch (simple)
+        {
+            case PseudoClassSelector pc:
+                return MapState(pc.PseudoClass) == PseudoStates.None
+                       && !pc.IsHookedState
+                       && pc.PseudoClass is not (PseudoClass.Root or PseudoClass.Scope or PseudoClass.Host or PseudoClass.Empty);
+            case NthSelector:
+                return true;
+            case LogicalSelector ls:
+                foreach (var c in ls.Arguments.Selectors)
+                {
+                    foreach (var comp in c.Compounds)
+                        if (CompoundHasSiblingStructuralPseudo(comp, depth + 1)) return true;
+                }
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    static CompoundFilter ExtractCompoundFilter(CompoundSelector compound)
+    {
+        string? id = null, cls = null, tag = null, attrName = null, attrVal = null;
+        bool attrEq = false;
+        foreach (var simple in compound.Selectors)
+        {
+            switch (simple)
+            {
+                case IdSelector i:
+                    id ??= i.Id;
+                    break;
+                case ClassSelector c:
+                    cls ??= c.Name;
+                    break;
+                case AttributeSelector a:
+                    if (!attrEq)
+                    {
+                        if (a.Operator == AttributeOperator.Equals && a.Value is { Length: > 0 })
+                        {
+                            attrName = a.Name.ToLowerInvariant();
+                            attrVal = a.Value;
+                            attrEq = true;
+                        }
+                        else attrName ??= a.Name.ToLowerInvariant();
+                    }
+                    break;
+                case TypeSelector t when t.Name != "*":
+                    tag ??= t.Name;
+                    break;
+            }
+        }
+        if (id is not null) return new CompoundFilter(CompoundFilter.KindId, id);
+        if (cls is not null) return new CompoundFilter(CompoundFilter.KindClass, cls);
+        if (attrName is not null) return attrEq
+            ? new CompoundFilter(CompoundFilter.KindAttrEq, attrName, attrVal)
+            : new CompoundFilter(CompoundFilter.KindAttr, attrName);
+        if (tag is not null) return new CompoundFilter(CompoundFilter.KindTag, tag);
+        return default;
+    }
+
+    /// <summary>父元素子节点增删改序时，只对受兄弟组合器或结构伪类影响的同级元素（及必要时的子树）标脏。</summary>
+    public void InvalidateStructure(Element parent)
+    {
+        if (!HasSiblingCombinator && !HasStructuralPseudo) return;
+        if (_unconstrainedStructureDeep)
+        {
+            var pb = RenderBox.Get(parent);
+            pb.RestyleChildren = true;
+            pb.RestyleChildSubtrees = true;
+            parent.MarkDirty(ElementDirtyFlags.Style);
+            return;
+        }
+        bool allChildren = _unconstrainedStructureShallow;
+        bool allDeep = false;
+        bool anySpecific = false;
+        for (int i = 0; i < _structureRules.Count; i++)
+        {
+            var r = _structureRules[i];
+            if (!r.Parent.Matches(parent)) continue;
+            if (r.Child.Kind == CompoundFilter.KindAny)
+            {
+                allChildren = true;
+                if (r.Deep) { allDeep = true; break; }
+            }
+            else
+            {
+                anySpecific = true;
+            }
+        }
+        if (allChildren)
+        {
+            var pb = RenderBox.Get(parent);
+            pb.RestyleChildren = true;
+            if (allDeep) pb.RestyleChildSubtrees = true;
+            parent.MarkDirty(ElementDirtyFlags.Style);
+            if (allDeep || !anySpecific) return;
+        }
+        if (!anySpecific) return;
+        var ch = parent.Children;
+        for (int ci = 0; ci < ch.Count; ci++)
+        {
+            var c = ch[ci];
+            if (c.IsTextNode) continue;
+            bool hit = false, deep = false;
+            for (int ri = 0; ri < _structureRules.Count; ri++)
+            {
+                var r = _structureRules[ri];
+                if (r.Child.Kind == CompoundFilter.KindAny) continue;
+                if (!r.Parent.Matches(parent) || !r.Child.Matches(c)) continue;
+                hit = true;
+                if (r.Deep) { deep = true; break; }
+            }
+            if (!hit) continue;
+            if (deep) RenderBox.Get(c).RestyleSubtree = true;
+            c.MarkDirty(ElementDirtyFlags.Style);
         }
     }
 

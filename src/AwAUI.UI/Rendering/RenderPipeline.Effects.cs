@@ -1004,9 +1004,13 @@ public sealed partial class RenderPipeline
         }
         else if (ctx.HasTransform)
         {
-            _transformDepth++;
-            scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: false, transformed: true, perspectiveLayerPushed: false);
-            _dc?.Transform(ctx.Transform);
+            var m = ctx.Transform;
+            // 精确整数纯平移（如虚拟化列表行的 translateY(Npx)）下局部原点录制与合成平移可精确抵消，无需禁止子单元缓存复用
+            bool exactIntTranslation = m.M11 == 1f && m.M12 == 0f && m.M21 == 0f && m.M22 == 1f
+                                       && MathF.Floor(m.M31) == m.M31 && MathF.Floor(m.M32) == m.M32;
+            if (!exactIntTranslation) _transformDepth++;
+            scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: false, transformed: !exactIntTranslation, perspectiveLayerPushed: false);
+            _dc?.Transform(m);
             var c = _cull.TransformBounds(ctx.InverseTransform);
             _cull = c.IsFinite ? c : new Rect(-1e7f, -1e7f, 2e7f, 2e7f);
         }

@@ -261,11 +261,60 @@ public class Element
     /// <summary>普通元素、文本元素或未禁用按钮且无任何影响 CSS 选择器的非 class 属性（事件处理器、手势、滚动控制器等不影响选择器）。</summary>
     internal bool IsPlainForStyleSharing => IsShareableElementType && (_rare is null || HasNoCssAttributes(_rare, allowScope: false));
 
-    /// <summary>可参与预匹配样式共享（在 <see cref="IsPlainForStyleSharing"/> 基础上允许携带 <c>.awaui</c> 作用域标记 <see cref="Scope"/>）。</summary>
-    internal bool CanPreMatchShare => IsShareableElementType && (_rare is null || HasNoCssAttributes(_rare, allowScope: true));
+    /// <summary>
+    /// 可参与预匹配样式共享：允许携带 <c>.awaui</c> 作用域标记以及少量非特殊属性（如 <c>data-slot</c>、<c>type</c>、<c>role</c>、<c>aria-*</c>、<c>tabindex</c>），
+    /// 这些属性会在共享键里精确哈希并逐项比较。
+    /// </summary>
+    internal bool CanPreMatchShare => IsShareableElementType && (_rare is null || CanPreMatchShareRare(_rare));
+
+    internal void GetStyleSharingExtras(
+        out IReadOnlyList<KeyValuePair<string, string>>? attributes,
+        out int role,
+        out string? ariaLabel,
+        out int? tabIndex)
+    {
+        if (_rare is not { } r)
+        {
+            attributes = null;
+            role = 0;
+            ariaLabel = null;
+            tabIndex = null;
+            return;
+        }
+        attributes = r.Attributes is { Count: > 0 } a ? a : null;
+        role = (int)r.Role;
+        ariaLabel = r.AriaLabel;
+        tabIndex = r.TabIndex;
+    }
 
     bool IsShareableElementType =>
-        GetType() == typeof(Element) || GetType() == typeof(TextElement) || (this is ButtonElement && !IsDisabled);
+        GetType() == typeof(Element) || GetType() == typeof(TextElement) || GetType() == typeof(SvgElement)
+        || (this is ButtonElement && !IsDisabled);
+
+    static bool CanPreMatchShareRare(ElementRare r)
+    {
+        if (r.Id is not null || r.InlineStyle is not null || r.StyleOverrides is not null
+            || (r.AttributeOverrides is not null && r.AttributeOverrides.Count > 0))
+            return false;
+        if (r.Attributes is { Count: > 0 } attrs)
+        {
+            if (attrs.Count > 8) return false;
+            for (int i = 0; i < attrs.Count; i++)
+            {
+                var k = attrs[i].Key;
+                // 排除影响继承方向/语言、::part() 或反射覆盖的特殊属性
+                if (string.Equals(k, "dir", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(k, "lang", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(k, "part", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(k, "style", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(k, "id", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(k, "class", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(k, "disabled", StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+        }
+        return true;
+    }
 
     static bool HasNoCssAttributes(ElementRare r, bool allowScope) =>
         r.Id is null

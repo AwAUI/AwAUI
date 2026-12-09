@@ -32,6 +32,7 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
     Func<AccessibilitySnapshot>? _bridgeSnapshotFactory;
     long _lastPushTicks;
     bool _pushPending;
+    IDisposable? _scrollPushTimer;
 
     /// <summary>
     /// 有活动指针（拖动、触摸）时两次语义树推送之间的最小间隔。拖动期间每帧都会标脏，
@@ -196,15 +197,26 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
         if (!_dirty && _rootNode is not null
             && _root.Selection.SelectionVersion == _selectionVersion && !BoundsChanged())
             return;
-        // 拖动 / 触摸期间每帧都会标脏：重建是 O(节点) 的，按最小间隔合并推送。
-        // 指针抬起后的第一帧没有活动指针，立即补推，最终状态不会丢。
+        // 拖动 / 触摸 / 滚轮滚动期间每帧都会改变边界：重建是 O(节点) 的，按最小间隔合并推送。
+        // 指针抬起或停滚后补推一次，最终状态不会丢。
         long now = Stopwatch.GetTimestamp();
-        if (_root.Input.HasActivePointers && MinimumPushInterval > TimeSpan.Zero && _lastPushTicks != 0
+        bool pureScroll = !_dirty && _root.Pipeline is RenderPipeline rp && rp.LastFrameScrolled;
+        if ((_root.Input.HasActivePointers || pureScroll) && MinimumPushInterval > TimeSpan.Zero && _lastPushTicks != 0
             && now - _lastPushTicks < (long)(MinimumPushInterval.TotalSeconds * Stopwatch.Frequency))
         {
             _pushPending = true;
+            if (pureScroll && !_root.Input.HasActivePointers && _scrollPushTimer is null)
+            {
+                _scrollPushTimer = _root.Clock?.Schedule(MinimumPushInterval, () =>
+                {
+                    _scrollPushTimer = null;
+                    if (_pushPending && _bridge is { NeedsUpdates: true }) _root.RequestFrame();
+                });
+            }
             return;
         }
+        _scrollPushTimer?.Dispose();
+        _scrollPushTimer = null;
         Invalidate();
         EnsureBuilt();
         _bridge.Update(BuildSnapshotCore());

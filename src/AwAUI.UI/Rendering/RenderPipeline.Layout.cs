@@ -820,9 +820,11 @@ public sealed partial class RenderPipeline
                 // 纯滚动遍历里保守地要求绘制阶段完整重算墨迹（不重排；像素搬移快路径也因子树含 sticky 而禁用）
                 if (scrollOnly) _scrollInkFull = true;
             }
+            float ddx = 0f, ddy = 0f;
             if (scrollOnly)
             {
-                float ddx = abs.X - box.Border.X, ddy = abs.Y - box.Border.Y;
+                ddx = abs.X - box.Border.X;
+                ddy = abs.Y - box.Border.Y;
                 if (ddx != 0 || ddy != 0)
                 {
                     if (box.Ink.Width > 0 || box.Ink.Height > 0) box.Ink = box.Ink.Offset(ddx, ddy);
@@ -840,10 +842,14 @@ public sealed partial class RenderPipeline
             box.ContentY = uy + content.Y;
             box.ContentWidth = content.Width;
             box.ContentHeight = content.Height;
-            // 行内盒的百分比间距按最终宽度解析（RenderPipeline.InlineDecorations.cs）
-            if (box.Paragraph is { HasPercentEdges: true }) ApplyInlinePercentBasis(box);
-            // 首行样式按最终宽度换上首行布局（RenderPipeline.FirstLine.cs）
-            if (box.Paragraph is { FirstLine: not null }) ApplyInlineFirstLine(box);
+            if (!scrollOnly)
+            {
+                // 行内盒的百分比间距按最终宽度解析（RenderPipeline.InlineDecorations.cs）
+                if (box.Paragraph is { HasPercentEdges: true }) ApplyInlinePercentBasis(box);
+                // 首行样式按最终宽度换上首行布局（RenderPipeline.FirstLine.cs）
+                if (box.Paragraph is { FirstLine: not null }) ApplyInlineFirstLine(box);
+            }
+            var prevElemBounds = e.BoundingRect;
             e.BoundingRect = abs;
             var geometry = LocalGeometry(abs, node, content, e is InputElement);
             if (!geometry.Equals(box.Geometry))
@@ -868,7 +874,29 @@ public sealed partial class RenderPipeline
             if (box.Kind != BoxKind.Container)
             {
                 // 段落内部的元素没有自己的盒：开启行内格式化时报告各自文字区间的选区矩形之并，否则报告整个段落的矩形
-                if (box.Paragraph?.Ranges is not null) SetInlineRangeBounds(box);
+                if (box.Paragraph?.Ranges is { Length: > 0 } ranges)
+                {
+                    if (scrollOnly && !box.InlineBoundsStale)
+                    {
+                        bool hasSplit = false;
+                        for (int ri = 0; ri < ranges.Length; ri++)
+                        {
+                            var r = ranges[ri];
+                            if (r.Split) { hasSplit = true; continue; }
+                            if (ddx != 0f || ddy != 0f)
+                            {
+                                var rb = ReferenceEquals(r.Element, e) ? prevElemBounds : r.Element.BoundingRect;
+                                if (!rb.IsEmpty) r.Element.BoundingRect = rb.Offset(ddx, ddy);
+                            }
+                        }
+                        if (hasSplit && box.Element is AnonymousBlockElement { Parent.Render.Flow: { } flow })
+                            SetSplitBounds(flow);
+                    }
+                    else
+                    {
+                        SetInlineRangeBounds(box);
+                    }
+                }
                 else if (box.Kind == BoxKind.Paragraph) SetInlineBounds(e, abs);
                 continue;
             }

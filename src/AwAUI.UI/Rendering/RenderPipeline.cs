@@ -427,6 +427,9 @@ public sealed partial class RenderPipeline : FramePipeline
 
     // ------------------------------------------------------------ 帧
 
+    /// <summary>宿主不消费滚动像素搬移（如 GPU 交换链整帧重绘）时由宿主置 true，跳过绘制阶段的搬移安全检查遍历。</summary>
+    internal bool SuppressScrollShift { get; set; }
+
     /// <summary>每帧最多触发 <see cref="UIRoot.LayoutCompleted"/> 的轮数（每轮之后重算样式与布局）。</summary>
     public const int MaxLayoutCompletedRounds = 3;
 
@@ -472,7 +475,7 @@ public sealed partial class RenderPipeline : FramePipeline
         bool repaint = geometryChanged || _forceRepaint || _scrollRepaint || dirty != ElementDirtyFlags.None;
         // 纯滚动帧：只有滚动偏移变化，没有样式 / 布局 / 绘制变化，滚动条外观也没变。绘制之后若能证明安全，
         // PaintPass 会把损伤缩小到新露出的条带并提供帧缓冲位块搬移（design/18）。
-        _allowScrollShift = ScrollShiftOptimization && !geometryChanged && !_forceRepaint && !_scrollInkFull
+        _allowScrollShift = ScrollShiftOptimization && !SuppressScrollShift && !geometryChanged && !_forceRepaint && !_scrollInkFull
                             && !_scrollbarVisualChanged && dirty == ElementDirtyFlags.None && _shiftCandidate is not null;
         // 传给绘制阶段的几何标记只表示「墨迹可能变了」：纯 _forceRepaint（InvalidateAll、滚动条样式变化等）
         // 不改几何，墨迹沿用上一帧，只沿绘制脏路径重算即可。
@@ -911,12 +914,7 @@ public sealed partial class RenderPipeline : FramePipeline
 
         void Structure(Element parent)
         {
-            var inv = Inv;
-            if (!inv.HasSiblingCombinator && !inv.HasStructuralPseudo) return;
-            var pb = RenderBox.Get(parent);
-            pb.RestyleChildren = true;
-            if (inv.HasSiblingCombinator || inv.HasDeepStructuralPseudo) pb.RestyleChildSubtrees = true;
-            parent.MarkDirty(ElementDirtyFlags.Style);
+            Inv.InvalidateStructure(parent);
         }
 
         public override void OnChildInserted(Element parent, Element child)

@@ -158,13 +158,21 @@ public sealed partial class InputManager
     public void DispatchPointer(in RawPointerEvent raw)
     {
         if (raw.Type is RawPointerEventType.Move or RawPointerEventType.Up or RawPointerEventType.Cancel
-            && _dragSession is null
-            && _captures.TryGetValue(raw.PointerId, out var captured)
-            && captured.IsAttached && ReferenceEquals(captured.Root, _root)
-            && (Scrolling is null || !Scrolling.IsPointerActive(raw.PointerId)))
+            && _dragSession is null)
         {
-            DispatchPointer(raw, captured);
-            return;
+            // 滚动条拖动或已锁定的触摸滚动会由 PreviewPointer 直接消费且不读取 hit，跳过冗余的整树命中测试
+            if (Scrolling is not null && Scrolling.IsPointerCapturingScroll(raw.PointerId))
+            {
+                DispatchPointer(raw, null);
+                return;
+            }
+            if (_captures.TryGetValue(raw.PointerId, out var captured)
+                && captured.IsAttached && ReferenceEquals(captured.Root, _root)
+                && (Scrolling is null || !Scrolling.IsPointerActive(raw.PointerId)))
+            {
+                DispatchPointer(raw, captured);
+                return;
+            }
         }
         DispatchPointer(raw, HitTester?.HitTest(raw.Position));
     }

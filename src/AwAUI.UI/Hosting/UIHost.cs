@@ -396,6 +396,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         {
             _suppressFrameRequest = false;
         }
+        // GPU 后端整帧重绘不消费像素搬移，跳过 RenderPipeline 里的滚动搬移安全遍历（HasAnyStickyElement 等）
+        Pipeline.SuppressScrollShift = !PartialRaster;
         Root.RunFrame();
         bool surfacePresentDirty = Root.ConsumeGpuSurfacePresentDirty(Pipeline, out var surfaceDamage);
         SyncNativeViews();
@@ -450,7 +452,37 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         }
         try
         {
-            if ((timings.LayoutRan || Pipeline.LastFrameScrolled) && _pointerInside && !_pointerPressed) RehoverAfterLayout();
+            if (_pointerInside && !_pointerPressed)
+            {
+                if (timings.LayoutRan)
+                {
+                    _pendingScrollRehover = false;
+                    _lastScrollRehoverTicks = 0;
+                    RehoverAfterLayout();
+                }
+                else if (Pipeline.LastFrameScrolled)
+                {
+                    // 高频滚轮/触控板滚动期间节流悬停重算（避免每 8ms 触发卡片 :hover 与 transition-colors），停滚后补一次精确命中
+                    long nowTicks = Stopwatch.GetTimestamp();
+                    if (_lastScrollRehoverTicks == 0 || nowTicks - _lastScrollRehoverTicks >= ScrollRehoverIntervalTicks)
+                    {
+                        _lastScrollRehoverTicks = nowTicks;
+                        _pendingScrollRehover = false;
+                        RehoverAfterLayout();
+                    }
+                    else
+                    {
+                        _pendingScrollRehover = true;
+                        ScheduleScrollRehover();
+                    }
+                }
+                else if (_pendingScrollRehover)
+                {
+                    _pendingScrollRehover = false;
+                    _lastScrollRehoverTicks = 0;
+                    RehoverAfterLayout();
+                }
+            }
         }
         finally
         {
@@ -755,6 +787,28 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         return result;
     }
 
+    static readonly long ScrollRehoverIntervalTicks = (long)(Stopwatch.Frequency * 0.05);
+    long _lastScrollRehoverTicks;
+    bool _pendingScrollRehover;
+    IDisposable? _scrollRehoverTimer;
+
+    void ScheduleScrollRehover()
+    {
+        if (_scrollRehoverTimer is not null || _disposed) return;
+        _scrollRehoverTimer = Root.Clock?.Schedule(TimeSpan.FromMilliseconds(55), () =>
+        {
+            _scrollRehoverTimer = null;
+            if (_disposed || !_pendingScrollRehover) return;
+            _pendingScrollRehover = false;
+            _lastScrollRehoverTicks = 0;
+            if (_pointerInside && !_pointerPressed)
+            {
+                RehoverAfterLayout();
+                UpdateCursor();
+            }
+        });
+    }
+
     /// <summary>布局变化后指针下的元素可能变了：按最近的指针位置重新命中并更新悬停（触发 enter/leave 与 :hover 重算）。</summary>
     void RehoverAfterLayout()
     {
@@ -988,6 +1042,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     {
         if (_disposed) return;
         _disposed = true;
+        _scrollRehoverTimer?.Dispose();
+        _scrollRehoverTimer = null;
         if (Root.RootNode is not null && (_dispatcher is null || _dispatcher.CheckAccess()))
         {
             // 释放窗口宿主前卸载组件树，让各组件的 OnUnmount / UseEffect 清理执行（解除外部订阅与适配器）；

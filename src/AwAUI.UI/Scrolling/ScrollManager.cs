@@ -856,6 +856,10 @@ internal sealed class ScrollManager
     internal bool IsPointerActive(long pointerId) =>
         (_thumbDrag is not null && _thumbPointer == pointerId) || (_touch is { } t && t.PointerId == pointerId);
 
+    /// <summary>指定指针已被滚动条拖动或已锁定的触摸滚动独占消费，后续 Move/Up/Cancel 无需整树命中测试。</summary>
+    internal bool IsPointerCapturingScroll(long pointerId) =>
+        (_thumbDrag is not null && _thumbPointer == pointerId) || (_touch is { Controller: not null } t && t.PointerId == pointerId);
+
     /// <summary>
     /// 指针事件的预处理：滚动条上的按下 / 拖动、触摸拖动滚动（越过触摸容差后取消点击）。返回 true 表示事件被滚动系统消费，不再派发给元素。
     /// </summary>

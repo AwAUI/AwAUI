@@ -133,6 +133,22 @@ public abstract class StyleElement
     /// <summary>组件作用域样式标记（如 <c>aw-xxxxxxxx</c>）；无作用域时为 null。</summary>
     public virtual string? StyleScope => null;
 
+    /// <summary>
+    /// 供预匹配样式共享（<see cref="AwAUI.Css.Cascade.StyleEngine"/>）读取不破坏共享的少量属性快照与反射属性，
+    /// 让携带 <c>data-slot</c>、<c>type</c>、<c>role</c>、<c>aria-*</c> 等属性的同构元素也能 O(1) 复用样式。
+    /// </summary>
+    public virtual void GetStyleSharingExtras(
+        out IReadOnlyList<KeyValuePair<string, string>>? attributes,
+        out int role,
+        out string? ariaLabel,
+        out int? tabIndex)
+    {
+        attributes = null;
+        role = 0;
+        ariaLabel = null;
+        tabIndex = null;
+    }
+
     /// <summary>在元素兄弟中的 1 基位置。默认沿兄弟链计数，可重写为 O(1)。</summary>
     public virtual int GetChildIndex()
     {

@@ -19,7 +19,7 @@ namespace AwAUI.Css.Cascade;
 // 零常驻堆占用、不长期持有任何 StyleElement 引用。
 public sealed partial class StyleEngine
 {
-    const int StyleSharingSets = 128;
+    const int StyleSharingSets = 256;
     const int StyleSharingWays = 2;
 
     struct StyleSharingEntry
@@ -30,6 +30,10 @@ public sealed partial class StyleEngine
         public string? Tag;
         public string? Scope;
         public IReadOnlyList<string>? Classes;
+        public IReadOnlyList<KeyValuePair<string, string>>? Attributes;
+        public int Role;
+        public string? AriaLabel;
+        public int? TabIndex;
         public int StateKey;
         public ComputedStyle? Result;
         public CssPropertyId[]? AboveAnimation;
@@ -79,12 +83,19 @@ public sealed partial class StyleEngine
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static uint ComputeSharingHash(int parentEquivId, ComputedStyle parentStyle, string tag, string? scope, IReadOnlyList<string> classes, int stateKey)
+    static uint ComputeSharingHash(int parentEquivId, ComputedStyle parentStyle, string tag, string? scope, IReadOnlyList<string> classes, int stateKey,
+        IReadOnlyList<KeyValuePair<string, string>>? attributes, int role, string? ariaLabel, int? tabIndex)
     {
         uint h = unchecked((uint)parentEquivId * 2654435761u ^ (uint)RuntimeHelpers.GetHashCode(parentStyle));
         h = unchecked((h ^ (uint)AsciiCase.Comparer.GetHashCode(tag)) * 16777619u ^ (uint)stateKey);
         if (scope is not null)
             h = unchecked((h ^ (uint)StringComparer.Ordinal.GetHashCode(scope)) * 16777619u);
+        if (role != 0)
+            h = unchecked((h ^ (uint)role) * 16777619u);
+        if (ariaLabel is not null)
+            h = unchecked((h ^ (uint)StringComparer.Ordinal.GetHashCode(ariaLabel)) * 16777619u);
+        if (tabIndex.HasValue)
+            h = unchecked((h ^ (uint)(tabIndex.Value + 0x55AA)) * 16777619u);
         if (classes is string[] arr)
         {
             for (int i = 0; i < arr.Length; i++)
@@ -96,7 +107,34 @@ public sealed partial class StyleEngine
             for (int i = 0; i < count; i++)
                 h = unchecked((h ^ (uint)StringComparer.Ordinal.GetHashCode(classes[i])) * 16777619u);
         }
+        if (attributes is not null)
+        {
+            int ac = attributes.Count;
+            for (int i = 0; i < ac; i++)
+            {
+                var kv = attributes[i];
+                h = unchecked((h ^ (uint)StringComparer.Ordinal.GetHashCode(kv.Key)) * 16777619u);
+                h = unchecked((h ^ (uint)StringComparer.Ordinal.GetHashCode(kv.Value)) * 16777619u);
+            }
+        }
         return h;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static bool SameAttributes(IReadOnlyList<KeyValuePair<string, string>>? a, IReadOnlyList<KeyValuePair<string, string>>? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        int n = a.Count;
+        if (n != b.Count) return false;
+        for (int i = 0; i < n; i++)
+        {
+            var ka = a[i];
+            var kb = b[i];
+            if (!string.Equals(ka.Key, kb.Key, StringComparison.Ordinal) || !string.Equals(ka.Value, kb.Value, StringComparison.Ordinal))
+                return false;
+        }
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -127,7 +165,7 @@ public sealed partial class StyleEngine
         slot = -1;
         parentEquivId = 0;
         if (_batchDepth == 0 || !StyleSharingEnabled || !MatchedCacheEnabled
-            || _hasContainerRules || _scopedIndex.Count > 0 || parent.IsAnimatedSample
+            || _scopedIndex.Count > 0 || parent.IsAnimatedSample
             || !element.CanPreMatchShare || element.IsRoot)
             return null;
 
@@ -138,8 +176,9 @@ public sealed partial class StyleEngine
         var tag = element.Tag;
         var scope = element.StyleScope;
         var classes = element.Classes;
+        element.GetStyleSharingExtras(out var attributes, out int role, out var ariaLabel, out var tabIndex);
         int stateKey = (int)element.States | (element.CanBeDisabled ? 0x10000 : 0);
-        uint hash = ComputeSharingHash(parentEquivId, parent, tag, scope, classes, stateKey);
+        uint hash = ComputeSharingHash(parentEquivId, parent, tag, scope, classes, stateKey, attributes, role, ariaLabel, tabIndex);
         slot = (int)(hash & (StyleSharingSets - 1)) * StyleSharingWays;
 
         var table = _sharingTable;
@@ -152,9 +191,13 @@ public sealed partial class StyleEngine
             if (e.ParentEquivId == parentEquivId
                 && ReferenceEquals(e.ParentStyle, parent)
                 && e.StateKey == stateKey
+                && e.Role == role
+                && e.TabIndex == tabIndex
                 && string.Equals(e.Scope, scope, StringComparison.Ordinal)
+                && string.Equals(e.AriaLabel, ariaLabel, StringComparison.Ordinal)
                 && (ReferenceEquals(e.Tag, tag) || AsciiCase.EqualsIgnoreCase(e.Tag!, tag))
-                && SameClasses(e.Classes!, classes))
+                && SameClasses(e.Classes!, classes)
+                && SameAttributes(e.Attributes, attributes))
             {
                 StyleSharingHits++;
                 if (i != 0)
@@ -164,8 +207,9 @@ public sealed partial class StyleEngine
                     table[slot] = hit;
                     e = ref table[slot];
                 }
-                // 仅对有子元素的容器登记自身等价 ID，跳过大量文本叶子的字典写入
-                if (element.FirstChild is not null)
+                // 仅对有子元素的容器登记自身等价 ID，跳过大量文本叶子的字典写入；
+                // 存在 @container 规则时不跨容器合并等价 ID，避免不同宽度的兄弟容器下的堂兄弟错误共享容器查询结果
+                if (!_hasContainerRules && element.FirstChild is not null)
                 {
                     var map = _parentEquivIds ??= new Dictionary<StyleElement, int>(64, ReferenceEqualityComparer.Instance);
                     map[element] = e.SelfEquivId;
@@ -199,6 +243,7 @@ public sealed partial class StyleEngine
         var table = _sharingTable ??= new StyleSharingEntry[StyleSharingSets * StyleSharingWays];
         _sharingTableDirty = true;
         int selfEquivId = ++_nextEquivId;
+        element.GetStyleSharingExtras(out var attributes, out int role, out var ariaLabel, out var tabIndex);
         table[slot + 1] = table[slot];
         table[slot] = new StyleSharingEntry
         {
@@ -208,12 +253,16 @@ public sealed partial class StyleEngine
             Tag = element.Tag,
             Scope = element.StyleScope,
             Classes = element.Classes,
+            Attributes = attributes,
+            Role = role,
+            AriaLabel = ariaLabel,
+            TabIndex = tabIndex,
             StateKey = (int)element.States | (element.CanBeDisabled ? 0x10000 : 0),
             Result = result,
             AboveAnimation = aboveAnim,
             AboveTransition = aboveTrans,
         };
-        if (element.FirstChild is not null)
+        if (!_hasContainerRules && element.FirstChild is not null)
         {
             var map = _parentEquivIds ??= new Dictionary<StyleElement, int>(64, ReferenceEqualityComparer.Instance);
             map[element] = selfEquivId;

@@ -31,8 +31,8 @@ public sealed class MetalSwapchain : GpuSwapchain
         SendVoid(_layer, Sel("setDevice:"), device.Handle);
         SendVoid(_layer, Sel("setPixelFormat:"), Mtl.PixelFormatBgra8Unorm);
         SendBool(_layer, Sel("setFramebufferOnly:"), 0);
-        // 双缓冲（2 张可绘制纹理）足以应对 1–5 ms 级 UI 帧并省下整张 2× Retina IOSurface（16–31 MB）
-        SendVoid(_layer, Sel("setMaximumDrawableCount:"), 2UL);
+        // 三缓冲（CAMetalLayer 默认值）让 GPU 与 DisplayLink 重叠，避免 120Hz ProMotion 下偶发帧尖刺触发 nextDrawable 同步阻塞主线程
+        SendVoid(_layer, Sel("setMaximumDrawableCount:"), 3UL);
         Resize(size);
     }
 

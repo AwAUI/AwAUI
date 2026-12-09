@@ -129,6 +129,13 @@ internal sealed partial class RenderBox
 
     public override string? StyleScope => Element.Scope;
 
+    public override void GetStyleSharingExtras(
+        out IReadOnlyList<KeyValuePair<string, string>>? attributes,
+        out int role,
+        out string? ariaLabel,
+        out int? tabIndex) =>
+        Element.GetStyleSharingExtras(out attributes, out role, out ariaLabel, out tabIndex);
+
     public override int GetChildIndex() => Element.GetChildIndex();
 
     public override int GetChildIndexFromEnd() => Element.GetChildIndexFromEnd();

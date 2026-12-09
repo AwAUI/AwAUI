@@ -39,6 +39,18 @@ public readonly struct RoundRect : IEquatable<RoundRect>
 
     public bool IsRect => TopLeft.IsEmpty && TopRight.IsEmpty && BottomRight.IsEmpty && BottomLeft.IsEmpty;
 
+    RoundRect(Rect rect, Size topLeft, Size topRight, Size bottomRight, Size bottomLeft, bool preclamped)
+    {
+        Rect = rect;
+        TopLeft = topLeft;
+        TopRight = topRight;
+        BottomRight = bottomRight;
+        BottomLeft = bottomLeft;
+    }
+
+    public RoundRect Offset(float dx, float dy) =>
+        new(Rect.Offset(dx, dy), TopLeft, TopRight, BottomRight, BottomLeft, preclamped: true);
+
     public RoundRect Inflate(float d)
     {
         static Size Grow(Size s, float d) => s.IsEmpty ? s : new Size(Math.Max(0, s.Width + d), Math.Max(0, s.Height + d));
