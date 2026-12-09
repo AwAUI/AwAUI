@@ -24,7 +24,7 @@ public class NewProjectCommandTests
         string page = Path.Combine(project, "MainPage.awaui");
         Assert.True(File.Exists(csproj), "missing " + csproj);
         Assert.True(File.Exists(program), "missing " + program);
-        Assert.True(File.Exists(platformFactory), "missing " + platformFactory);
+        Assert.False(File.Exists(platformFactory), "unexpected legacy " + platformFactory);
         Assert.True(File.Exists(page), "missing " + page);
 
         string csprojText = File.ReadAllText(csproj);
@@ -34,13 +34,9 @@ public class NewProjectCommandTests
 
         string programText = File.ReadAllText(program);
         Assert.Contains("namespace SampleApp;", programText);
-        Assert.Contains("AwApp.CreateHost", programText);
+        Assert.Contains("AwAppBuilder.Create()", programText);
+        Assert.Contains("UsePlatformDetect()", programText);
         Assert.Contains("new MainPage()", programText);
-
-        string platformFactoryText = File.ReadAllText(platformFactory);
-        Assert.Contains("#if AWAUI_PLATFORM_WIN32", platformFactoryText);
-        Assert.Contains("#elif AWAUI_PLATFORM_MACOS", platformFactoryText);
-        Assert.Contains("#elif AWAUI_PLATFORM_X11", platformFactoryText);
 
         Assert.Contains("SampleApp", File.ReadAllText(Path.Combine(project, "README.md")));
         Assert.False(Directory.Exists(Path.Combine(project, ".template.config")), ".template.config must not be copied");
@@ -52,34 +48,31 @@ public class NewProjectCommandTests
     [Fact]
     public void Desktop_template_references_only_published_packages()
     {
-        // AwAUI.Desktop 与 AwAUI.Markup.Compiler 都是 IsPackable=false：
-        // 模板若引用它们，dotnet new 生成的项目永远无法 restore。
+        // AwAUI.Markup.Compiler 是 IsPackable=false（编入 AwAUI.Markup 分析器包）：
+        // 模板若直接引用它，dotnet new 生成的项目无法 restore；桌面平台则通过已发布的 AwAUI.Desktop.* 元包按 OS / RID 选择。
         string project = Path.Combine(TemplatesRoot, "awaui-app");
         string csproj = File.ReadAllText(Path.Combine(project, "AwAUIApp.csproj"));
 
-        Assert.DoesNotContain("AwAUI.Desktop", csproj, System.StringComparison.Ordinal);
         Assert.DoesNotContain("AwAUI.Markup.Compiler", csproj, System.StringComparison.Ordinal);
 
         // 必须引用已发布的聚合包与标记编译器。
         Assert.Contains("Include=\"AwAUI\" Version=", csproj, System.StringComparison.Ordinal);
         Assert.Contains("Include=\"AwAUI.Markup\" Version=", csproj, System.StringComparison.Ordinal);
 
-        // 平台包按构建机操作系统选择。
+        // 平台元包按 RuntimeIdentifier 或构建机操作系统选择，无需手写 PlatformFactory。
         Assert.Contains("IsOSPlatform('Windows')", csproj, System.StringComparison.Ordinal);
         Assert.Contains("IsOSPlatform('OSX')", csproj, System.StringComparison.Ordinal);
         Assert.Contains("IsOSPlatform('Linux')", csproj, System.StringComparison.Ordinal);
-        Assert.Contains("AwAUI.Win32", csproj, System.StringComparison.Ordinal);
-        Assert.Contains("AwAUI.MacOS", csproj, System.StringComparison.Ordinal);
-        Assert.Contains("AwAUI.X11", csproj, System.StringComparison.Ordinal);
-        Assert.Contains("AWAUI_PLATFORM_WIN32", csproj, System.StringComparison.Ordinal);
-        Assert.Contains("AWAUI_PLATFORM_MACOS", csproj, System.StringComparison.Ordinal);
-        Assert.Contains("AWAUI_PLATFORM_X11", csproj, System.StringComparison.Ordinal);
+        Assert.Contains("Include=\"AwAUI.Desktop.Windows\" Version=", csproj, System.StringComparison.Ordinal);
+        Assert.Contains("Include=\"AwAUI.Desktop.macOS\" Version=", csproj, System.StringComparison.Ordinal);
+        Assert.Contains("Include=\"AwAUI.Desktop.Linux\" Version=", csproj, System.StringComparison.Ordinal);
 
         string program = File.ReadAllText(Path.Combine(project, "Program.cs"));
-        Assert.DoesNotContain("AwAUI.Desktop", program, System.StringComparison.Ordinal);
-        Assert.DoesNotContain("AwAppBuilder", program, System.StringComparison.Ordinal);
+        Assert.Contains("AwAUI.Desktop", program, System.StringComparison.Ordinal);
+        Assert.Contains("AwAppBuilder", program, System.StringComparison.Ordinal);
+        Assert.Contains("UsePlatformDetect()", program, System.StringComparison.Ordinal);
 
-        Assert.True(File.Exists(Path.Combine(project, "PlatformFactory.cs")), "missing PlatformFactory.cs");
+        Assert.False(File.Exists(Path.Combine(project, "PlatformFactory.cs")), "unexpected legacy PlatformFactory.cs");
     }
 
     [Fact]

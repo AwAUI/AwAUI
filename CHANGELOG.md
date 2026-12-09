@@ -2,6 +2,29 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.1.5] - 2026-12-09
+
+### 新增
+
+- Canvas2D 兼容层与双层图表生态（#1）：新增独立可选包 `AwAUI.Canvas2D`（纯 C#、零第三方依赖、NativeAOT 兼容的 HTML5 `CanvasRenderingContext2D` 适配器）及 `AwAUI.Charts` 双层图表体系（声明式组件层 + 高密度 Canvas2D / 场景绘制层）。
+- 响应式异步数据与查询缓存层（#4）：新增 `AsyncResource`、`QueryClient`、`InfiniteQuery` 与 `Mutation`，支持声明式异步加载、键控缓存失效、无限分页与变更状态追踪。
+- 自定义绘制表面、IME 扩展与 SVG 增强：新增 `DrawingSurface` 即时绘制元素与 `IImeClient` 自定义输入法客户端协议；`AwAUI.Svg` 支持 `<text>` / `<tspan>` 文本排版与 `<marker>` 路径端点标记渲染。
+- C# 15 集合构造与二维像素安全索引 API：为 `Filter`、`FontVariation`、`DamageRegion` 增加 `[CollectionBuilder]` 集合表达式与 `ReadOnlySpan<T>` 构造函数，为 `GradientBrush` 系列增加 `ReadOnlySpan<GradientStop>` 构造重载，并为 `Bitmap`、`GlyphMask`、`AtlasPage`、`Edges<T>` / `BoxEdges` 提供零拷贝 `safe ref` 扩展索引器。
+
+### 修复
+
+- 修正渐变色标全不透明判定（完整检查全部色标 alpha）以及 `DrawingSurface.ClipToBounds` 裁剪边界行为。
+- 修复 Android / OpenGL ES 冷启动交换链尺寸同步、尺寸过渡期旧帧残留像素与非整数 DPI 窗口缩放抖动问题（#5）。
+- Win32 窗口后端将 `WindowOptions.Icon` 同步应用到原生标题栏与任务栏图标（#2）。
+- 各项目模板中的 AwAUI 包版本更新到 0.1.5。
+
+### 性能
+
+- 软件光栅化与画笔零分配化：将 `Paint`、`PaintSource`、`GradientShape` 升级为 C# 15 零装箱 `[Union] readonly struct`，在 `RasterContext` 复用单命令 `Shader` 实例并预计算 `GradientBrush` 色标哈希，`GradientsFrame` 与 `DashboardFrame` 每帧 56 KB 托管分配降至约 0 B，`GradientsFrame` 渲染提速 14.7%。
+- CSS 动画与属性解析零装箱化：以 4 字段寄存器友好型 `[Union] AnimatedValue` 与 16 属性分块跳转表消除 `AnimationDispatch` 全链路 `object` 装箱，预计算 `@keyframes` 属性采样轨道并短路零时长过渡（`KeyframeRecalc` 提速 5.47×、分配减少 79.1%，`TransitionToggle` 提速 39.0%，`KeyframeTick` 提速 31.9%）；`CssList<T>` 单元素内联与 `ValueReader` 单 Token 通道消除列表和速记属性临时数组；`CssValue` 封闭为 `closed class` 以在编译期穷尽校验视口依赖。
+- 布局、UI 虚拟树与编译器工具链加速：CSS Grid（`auto-fit`、`fr` 轨道与跨格项）与 Table（`ColumnSpan` / `RowSpan`）改用 `stackalloc` 与 64 位打包无闭包排序，消除全部内部临时数组与委托分配（`GridAndTableRelayout` 总分配下降 78.2%、`Gen0` 归零）；UI 节点引入单事件内联联合体 `HandlerStore` 并补齐多根/插槽 `.awaui` 模板的 `StaticChildCapacity`；Roslyn 源生成器通过 `netstandard2.0` C# 15 接口静态成员共享符号分析并以 `GlueOutcome` 联合体短路增量管线；CLI 与语言服务器在 `.NET 11` 下启用 `System.Text.Json` 原生联合体源生成反序列化。
+- RHI 内存安全硬化与 GLES 函数指针直调：`AwAUI.Rhi.Gles` 开启 C# 15 `updated-memory-safety-rules` 并把 57 个 GL 入口点从托管委托升级为零分配 `delegate* unmanaged[Stdcall]` 原生 `calli` 调用；剥离 `MetalDevice`、`VulkanCommandList`、`D3D11CommandList` 整类 `unsafe` 建立 Discharge / Propagate 安全边界，并用 `BinaryPrimitives` 加速 `WebGLCommandWriter`。
+
 ## [0.1.4] - 2026-12-08
 
 ### 修复
@@ -77,6 +100,7 @@
 - 核心运行时包、桌面与无头后端、浏览器支持、标准控件、DataGrid、MVVM、Fluent 主题、Shadcn 组件、Lucide 图标与标记编译器。
 - NuGet Trusted Publishing 发布流程与包元数据。
 
+[0.1.5]: https://github.com/AwAUI/AwAUI/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/AwAUI/AwAUI/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/AwAUI/AwAUI/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/AwAUI/AwAUI/compare/v0.1.1...v0.1.2

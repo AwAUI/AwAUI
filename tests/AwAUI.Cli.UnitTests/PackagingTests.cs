@@ -60,7 +60,7 @@ public class PackagingTests
         Assert.Contains("content/awaui-app/.template.config/template.json", entries);
         Assert.Contains("content/awaui-app/AwAUIApp.csproj", entries);
         Assert.Contains("content/awaui-app/Program.cs", entries);
-        Assert.Contains("content/awaui-app/PlatformFactory.cs", entries);
+        Assert.DoesNotContain("content/awaui-app/PlatformFactory.cs", entries);
         Assert.Contains("content/awaui-app/MainPage.awaui", entries);
         Assert.Contains("content/awaui-browser-app/.template.config/template.json", entries);
         Assert.Contains("content/awaui-browser-app/AwAUIBrowserApp.csproj", entries);
