@@ -12,7 +12,7 @@ namespace AwAUI.Rhi.D3D11;
 /// 纹理移到 t2..t5；每个 Upload 范围按 16 字节对齐，着色器用常量里的 float4 基址索引。
 /// </para>
 /// </summary>
-internal static class D3D11Shaders
+internal static partial class D3D11Shaders
 {
     public const string VertexFunction = "quad_vertex";
     public const string FragmentFunction = "quad_fragment";

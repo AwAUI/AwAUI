@@ -662,6 +662,8 @@ internal sealed partial class RasterContext
                 case DrawOp.DrawDisplayList:
                 {
                     var child = reader.GetResource<DisplayList>(reader.Read<DrawDisplayListCmd>().DisplayListRef);
+                    if (child.IsEmpty) break;
+                    if (!child.HasBackdrop && !IntersectsChildBounds(child.Bounds)) break;
                     if (depth >= MaxNestingDepth)
                     {
                         _degraded?.Invoke($"DisplayList nesting deeper than {MaxNestingDepth} ignored.");
@@ -1341,6 +1343,16 @@ internal sealed partial class RasterContext
         var dev = localBounds.TransformBounds(_state.Ctm);
         if (!dev.IsFinite) return true;
         return !PixelRect.RoundOut(dev).Intersect(_state.Clip.Bounds).IsEmpty;
+    }
+
+    /// <summary>子 DisplayList 的保守包围盒剪枝（外扩 1 设备像素覆盖抗锯齿与字形边缘）。</summary>
+    bool IntersectsChildBounds(Rect localBounds)
+    {
+        if (_state.Clip.IsEmpty) return false;
+        if (!localBounds.IsFinite) return true;
+        var dev = localBounds.TransformBounds(_state.Ctm);
+        if (!dev.IsFinite) return true;
+        return !PixelRect.RoundOut(dev.Inflate(1f)).Intersect(_state.Clip.Bounds).IsEmpty;
     }
 
     void FillPath(VectorPath path, in PaintData paint, object? brush, bool aa)

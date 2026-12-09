@@ -153,7 +153,11 @@ public sealed partial class LayoutEngine
         AlgorithmRuns++;
         // 完整布局会改写子孙的位置：先作废旧的完整布局缓存，这样算法中途抛出异常（栈深度、测量函数异常）时
         // 不会留下「缓存说已布局、子孙却是半新半旧」的状态
-        if (input.IsPerform) node._hasFinal = false;
+        if (input.IsPerform)
+        {
+            node._hasFinal = false;
+            node._subtreeNeedsRound = true;
+        }
         LayoutOutput output;
         if (node.Measure is not null) output = ComputeLeaf(node, input);
         else if (style.Display is Display.Flex or Display.InlineFlex) output = ComputeFlex(node, input);
@@ -285,9 +289,10 @@ public sealed partial class LayoutEngine
             h = Math.Max(h, Math.Min(measured.Height + pbH, sz.MaxHeight));
 
         var contentSize = new Size(Math.Max(0, w - pbW), Math.Max(0, h - pbH));
-        // 行内内容只求宽度时不排出子节点（基线无意义，且会让子节点按某个宽度布局，见 LayoutInput.WidthOnly）
-        float baseline = !inline ? node.Measure!.GetBaseline(node, contentSize)
-            : input.WidthOnly ? float.NaN : InlineContentBaseline(node, contentSize, last: false);
+        // 只求宽度或非最终布局且未请求基线时跳过基线查询（避免普通文本叶子在固有宽度探测阶段按临时宽度额外触发断行）
+        float baseline = input.WidthOnly || (!perform && !input.RequestBaseline)
+            ? float.NaN
+            : !inline ? node.Measure!.GetBaseline(node, contentSize) : InlineContentBaseline(node, contentSize, last: false);
         baseline = LeafBaseline(baseline, pad, bor);
         float lastBaseline = float.NaN;
         if (input.RequestLastBaseline && !input.WidthOnly)
@@ -692,6 +697,7 @@ public sealed partial class LayoutEngine
                     c._isDirty = false;
                     c._hidden = false;
                     c._hasFinal = false;
+                    c._subtreeNeedsRound = true;
                 }
                 // 嵌套的 display:contents 链不经过 ComputeNode，需要单独防栈溢出
                 RuntimeHelpers.EnsureSufficientExecutionStack();
@@ -750,6 +756,7 @@ public sealed partial class LayoutEngine
             n._hidden = true;
             n._isDirty = false;
             n._hasFinal = false;
+            n._subtreeNeedsRound = true;
             var children = n.ChildList;
             for (int i = children.Count - 1; i >= 0; i--) stack.Push(children[i]);
         }
@@ -815,19 +822,50 @@ public sealed partial class LayoutEngine
         var insets = new BoxEdges(n._border.Left + n._padding.Left, n._border.Top + n._padding.Top,
             n._border.Right + n._padding.Right, n._border.Bottom + n._padding.Bottom);
         // NaN / 无穷与自身也不相等：异常几何按「已变化」处理，宁可多遍历一次
-        bool any = !(n._snapX == snapX && n._snapY == snapY && n._snapW == snapW && n._snapH == snapH) || !n._roundInsets.Equals(insets);
+        bool selfChanged = !(n._snapX == snapX && n._snapY == snapY && n._snapW == snapW && n._snapH == snapH) || !n._roundInsets.Equals(insets);
         n._snapX = snapX;
         n._snapY = snapY;
         n._snapW = snapW;
         n._snapH = snapH;
         n._roundInsets = insets;
         // 折叠边框的格线与单元格的边一样按绝对坐标对齐（LayoutEngine.TableCollapse.cs）
-        if (n._collapsedBorders is { } cb && cb.Snap(absX, absY, dl, dt, scale)) any = true;
+        if (n._collapsedBorders is { } cb && cb.Snap(absX, absY, dl, dt, scale)) selfChanged = true;
+
+        if (!selfChanged && !n._subtreeNeedsRound && scale == n._roundScale && absX == n._roundAbsX && absY == n._roundAbsY)
+        {
+            if (n._subtreeHasGeometryDirty) ClearSubtreeGeometryDirty(n);
+            n._geometryDirty = false;
+            return false;
+        }
+
+        bool childChanged = false;
         var children = n.ChildList;
         for (int i = 0; i < children.Count; i++)
-            if (RoundNode(children[i], absX, absY, dl, dt, scale)) any = true;
+            if (RoundNode(children[i], absX, absY, dl, dt, scale)) childChanged = true;
+        n._roundAbsX = absX;
+        n._roundAbsY = absY;
+        n._roundScale = scale;
+        n._subtreeNeedsRound = false;
+        n._subtreeHasGeometryDirty = childChanged;
+        bool any = selfChanged || childChanged;
         n._geometryDirty = any;
         return any;
+    }
+
+    static void ClearSubtreeGeometryDirty(LayoutNode n)
+    {
+        RuntimeHelpers.EnsureSufficientExecutionStack();
+        n._subtreeHasGeometryDirty = false;
+        var children = n.ChildList;
+        for (int i = 0; i < children.Count; i++)
+        {
+            var c = children[i];
+            if (c._geometryDirty || c._subtreeHasGeometryDirty)
+            {
+                c._geometryDirty = false;
+                if (c._subtreeHasGeometryDirty) ClearSubtreeGeometryDirty(c);
+            }
+        }
     }
 
     /// <summary>把一条边（逻辑像素坐标）对齐到最近的设备像素边界。</summary>

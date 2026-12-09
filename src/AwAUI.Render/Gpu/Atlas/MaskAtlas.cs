@@ -285,9 +285,12 @@ internal sealed class AtlasPage : IDisposable
 {
     /// <summary>常规与大裁剪图集页（≤ 2 MiB）影子副本的有界缓冲池：临时溢出页与专用页销毁时立即归还复用，避免频繁分配与淘汰 LOH 数组造成堆碎片。</summary>
     const int MaxPooledShadowBytes = 2 << 20;
+    const int MaxDirtyRects = 64;
+    const long CoalesceWasteThresholdBytes = 2048;
     static readonly ArrayPool<byte> s_shadowPool = ArrayPool<byte>.Create(maxArrayLength: MaxPooledShadowBytes, maxArraysPerBucket: 4);
 
     readonly GpuDevice? _device;
+    readonly List<PixelRect> _dirtyRects = new(16);
     GpuTexture? _texture;
     PixelRect _dirty;
     bool _shadowPooled;
@@ -348,22 +351,78 @@ internal sealed class AtlasPage : IDisposable
     public GpuTexture Texture => _texture ??= _device?.CreateTexture(new GpuTextureDesc(Width, Height, GpuTextureFormat.R8Unorm, GpuTextureUsage.Sampled, "AwAUI mask atlas"))
                                              ?? throw new InvalidOperationException("The atlas has no device.");
 
-    public void MarkDirty(PixelRect r) => _dirty = _dirty.Union(r);
+    public void MarkDirty(PixelRect r)
+    {
+        if (r.IsEmpty) return;
+        _dirty = _dirty.Union(r);
+        long rArea = (long)r.Width * r.Height;
+        for (int i = _dirtyRects.Count - 1; i >= 0; i--)
+        {
+            var prev = _dirtyRects[i];
+            var u = prev.Union(r);
+            long uArea = (long)u.Width * u.Height;
+            long prevArea = (long)prev.Width * prev.Height;
+            if (uArea <= prevArea + rArea + CoalesceWasteThresholdBytes)
+            {
+                _dirtyRects[i] = u;
+                return;
+            }
+        }
+        if (_dirtyRects.Count < MaxDirtyRects)
+        {
+            _dirtyRects.Add(r);
+            return;
+        }
+        // 超出小矩形上限时合并进增量浪费最小的现有矩形
+        int bestIdx = 0;
+        long bestWaste = long.MaxValue;
+        PixelRect bestUnion = default;
+        for (int i = 0; i < _dirtyRects.Count; i++)
+        {
+            var prev = _dirtyRects[i];
+            var u = prev.Union(r);
+            long waste = (long)u.Width * u.Height - ((long)prev.Width * prev.Height + rArea);
+            if (waste < bestWaste)
+            {
+                bestWaste = waste;
+                bestIdx = i;
+                bestUnion = u;
+            }
+        }
+        _dirtyRects[bestIdx] = bestUnion;
+    }
 
     public void Invalidate()
     {
         Generation++;
         Packer.Reset();
         _touchedBytes = 0;
+        _dirty = default;
+        _dirtyRects.Clear();
     }
 
     public void Upload(GpuCommandList commands, ref long uploadedBytes)
     {
         if (_dirty.IsEmpty || Shadow.Length == 0) return;
-        var d = _dirty;
+        var tex = Texture;
+        if (_dirtyRects.Count <= 1)
+        {
+            var d = _dirtyRects.Count == 1 ? _dirtyRects[0] : _dirty;
+            _dirty = default;
+            _dirtyRects.Clear();
+            commands.UploadTexture(tex, d, new ReadOnlySpan<byte>(Shadow, d.Y * Width + d.X, (d.Height - 1) * Width + d.Width), Width);
+            uploadedBytes += (long)d.Width * d.Height;
+            return;
+        }
+        for (int i = 0; i < _dirtyRects.Count; i++)
+        {
+            var d = _dirtyRects[i];
+            if (d.IsEmpty) continue;
+            commands.UploadTexture(tex, d, new ReadOnlySpan<byte>(Shadow, d.Y * Width + d.X, (d.Height - 1) * Width + d.Width), Width);
+            uploadedBytes += (long)d.Width * d.Height;
+        }
         _dirty = default;
-        commands.UploadTexture(Texture, d, new ReadOnlySpan<byte>(Shadow, d.Y * Width + d.X, (d.Height - 1) * Width + d.Width), Width);
-        uploadedBytes += (long)d.Width * d.Height;
+        _dirtyRects.Clear();
     }
 
     public void Dispose()
@@ -371,6 +430,7 @@ internal sealed class AtlasPage : IDisposable
         _texture?.Dispose();
         _texture = null;
         _dirty = default;
+        _dirtyRects.Clear();
         var shadow = Shadow;
         if (shadow.Length > 0)
         {

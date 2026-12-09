@@ -154,8 +154,20 @@ public sealed partial class InputManager
 
     // ------------------------------------------------------------ 指针
 
-    /// <summary>用 <see cref="HitTester"/> 命中后派发。</summary>
-    public void DispatchPointer(in RawPointerEvent raw) => DispatchPointer(raw, HitTester?.HitTest(raw.Position));
+    /// <summary>用 <see cref="HitTester"/> 命中后派发；指针已被元素捕获时跳过整树命中测试。</summary>
+    public void DispatchPointer(in RawPointerEvent raw)
+    {
+        if (raw.Type is RawPointerEventType.Move or RawPointerEventType.Up or RawPointerEventType.Cancel
+            && _dragSession is null
+            && _captures.TryGetValue(raw.PointerId, out var captured)
+            && captured.IsAttached && ReferenceEquals(captured.Root, _root)
+            && (Scrolling is null || !Scrolling.IsPointerActive(raw.PointerId)))
+        {
+            DispatchPointer(raw, captured);
+            return;
+        }
+        DispatchPointer(raw, HitTester?.HitTest(raw.Position));
+    }
 
     /// <summary>派发原始指针事件；<paramref name="hit"/> 为该位置命中的最内层元素（null 表示没有命中任何元素）。</summary>
     public void DispatchPointer(in RawPointerEvent raw, Element? hit)
@@ -285,6 +297,7 @@ public sealed partial class InputManager
                     _root.Selection.PointerUp(raw.PointerId);
                     if (raw.Device == PointerType.Touch) UpdateHover(null, raw);
                     _gestures.PointerUp(upEvent);
+                    if (_notifyPending && _lastPointerButtons == PointerButtons.None) AfterFrame();
                     break;
                 }
 
@@ -297,6 +310,7 @@ public sealed partial class InputManager
                     _root.Selection.PointerUp(raw.PointerId);
                     if (raw.Device == PointerType.Touch) UpdateHover(null, raw);
                     _gestures.PointerCancel(CreatePointerEvent("pointercancel", raw, bubbles: true));
+                    if (_notifyPending && _lastPointerButtons == PointerButtons.None) AfterFrame();
                     break;
 
                 case RawPointerEventType.Leave:

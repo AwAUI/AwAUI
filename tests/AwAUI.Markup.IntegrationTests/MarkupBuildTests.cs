@@ -57,7 +57,7 @@ public class MarkupBuildTests
     public void Scoped_styles_are_generated_and_applied_to_own_elements()
     {
         Assert.Contains($".counter[{Counter.__StyleScope}]", Counter.StyleSheetSource);
-        Assert.Contains($".counter > .value[{Counter.__StyleScope}]::after", Counter.StyleSheetSource);
+        Assert.Contains($".counter>.value[{Counter.__StyleScope}]::after", Counter.StyleSheetSource);
         var root = new UIRoot();
         root.Mount(new Counter());
         Assert.Equal(Counter.__StyleScope, Find(root, "counter").Scope);

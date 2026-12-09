@@ -1339,7 +1339,14 @@ public sealed partial class RenderPipeline
     void MaterializeHits(RenderBox b, int hitStart, int rangeStart, int backdropStart, long sideEffectStart, int unitsStart,
         Rect startClip, RoundRect startClipShape, bool startSpaceNull)
     {
-        if (GetHitCache(b) is not { } cache || cache.Entries is not null) return;
+        if (GetHitCache(b) is not { } cache) return;
+        // 若缓存已物化且坐标、裁剪与层叠代数均未变化则无需重复物化；滚动平移后允许按新原点重新物化，使停滚后恢复 O(1) 重放。
+        if (cache.Entries is not null
+            && b.CacheOrigin.X == b.Border.X && b.CacheOrigin.Y == b.Border.Y
+            && cache.LayeringSerial == _layeringSerial
+            && startClip.Equals(cache.StartClip)
+            && startClipShape.Equals(cache.StartClipShape))
+            return;
         int hitEnd = _hits.Count;
         if (!startSpaceNull || sideEffectStart != _paintSideEffectSerial || backdropStart != _backdrops.Count
             || !HitsAreReusable(b, hitStart, hitEnd, startClip, startClipShape)) return;

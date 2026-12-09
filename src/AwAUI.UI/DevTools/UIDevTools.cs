@@ -16,6 +16,12 @@ namespace AwAUI.UI;
 /// <summary><see cref="UIHost.EnableDevTools"/> 的选项。</summary>
 public sealed class UIDevToolsOptions
 {
+    public const string DiagnosticsSwitchName = "AwAUI.Diagnostics.Enabled";
+
+    /// <summary>诊断与 DevTools 裁剪开关 <c>AwAUI.Diagnostics.Enabled</c>（供不直接引用 <c>AwAUI.Diagnostics</c> 的上层宿主守卫裁剪分支）。</summary>
+    [System.Diagnostics.CodeAnalysis.FeatureSwitchDefinition(DiagnosticsSwitchName)]
+    public static bool IsDiagnosticsEnabled { get; } =
+        !AppContext.TryGetSwitch(DiagnosticsSwitchName, out bool enabled) || enabled;
     /// <summary>
     /// 在本机回环地址上监听 WebSocket（design/06 ③），供远程 / 独立的 DevTools 前端与脚本连接。默认关闭。
     /// 需要宿主有 UI 线程调度器（<see cref="UIHost"/> 构造时传入的 <see cref="IDispatcher"/>）。

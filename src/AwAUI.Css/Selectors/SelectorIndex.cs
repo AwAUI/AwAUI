@@ -506,12 +506,17 @@ public sealed class SelectorIndex<T>
                 case IdSelector:
                 case PseudoClassSelector { PseudoClass: PseudoClass.Root }:
                     return true;
-                case AttributeSelector attr when !AsciiCase.EqualsIgnoreCase(attr.Name, "class"):
+                case AttributeSelector attr when !AsciiCase.EqualsIgnoreCase(attr.Name, "class") && !IsScopedCssAttribute(attr):
                     return true;
             }
         }
         return false;
     }
+
+    static bool IsScopedCssAttribute(AttributeSelector attr) =>
+        attr.Operator == AttributeOperator.Exists
+        && attr.Name.Length == 11
+        && attr.Name.StartsWith("aw-", StringComparison.OrdinalIgnoreCase);
 
     static bool IsSharingBreaker(ComplexSelector selector)
     {

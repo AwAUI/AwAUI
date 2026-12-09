@@ -44,6 +44,7 @@ public sealed partial class TextLayout
     sealed class LayoutExtras
     {
         public Rect[]? PlaceholderRects;
+        public GlyphRunOp[]? PrevPaintRuns;
         public PaintData? SegmentPaintData;
         public int[]? SegmentBreaks;
         public PaintData? RangeMaskData;
@@ -80,6 +81,22 @@ public sealed partial class TextLayout
         if (float.IsNaN(maxWidth) || maxWidth > MaxFiniteWidth) maxWidth = float.PositiveInfinity;
         else if (maxWidth < 0) maxWidth = 0;
         if (_laidOut && maxWidth.Equals(_maxWidth)) return;
+        // 单行未折行且无截断的左对齐（LTR Start/Left）文本在新旧可用宽度都足以容纳整行时，断行结果、片段位置、行高基线与 _paintData 完全不变。
+        if (_laidOut && _lines.Count == 1 && !_exceeded && _style.TextIndentPercent == 0
+            && _style.TextAlign is TextAlign.Start or TextAlign.Left
+            && (_layoutExtras?.Ellipses is null || _layoutExtras.Ellipses.Count == 0))
+        {
+            ref readonly var l0 = ref _lines[0];
+            if ((l0.ParaLevel & 1) == 0 && l0.Indent >= 0)
+            {
+                float reqWidth = Math.Max(0f, l0.Width + Math.Max(0f, l0.HangWidth)) + l0.Indent;
+                if (_maxWidth >= reqWidth && maxWidth >= reqWidth)
+                {
+                    _maxWidth = maxWidth;
+                    return;
+                }
+            }
+        }
         _maxWidth = maxWidth;
         _laidOut = true;
         _lines.Clear();
@@ -101,6 +118,8 @@ public sealed partial class TextLayout
 
     void LayoutLines(float maxWidth, System.Collections.Generic.List<(int Start, int End)> ranges)
     {
+        if (_paintData is { Runs.Length: > 0 } prevPaint)
+            Extras.PrevPaintRuns = prevPaint.Runs;
         _paintData = null;
         if (_layoutExtras is { } ex)
         {
@@ -137,9 +156,10 @@ public sealed partial class TextLayout
         if (!_exceeded && ranges.Count < maxLines && (_units.Length == 0 || (_units[_units.Length - 1].Flags & UnitFlags.HardBreak) != 0))
             ranges.Add((_units.Length, _units.Length));
 
-        // 行数此时已知：行数组按恰好的大小准备；行片段通常每行一个，按行数预留、不够时再增长
+        // 行数此时已知：行数组按恰好的大小准备；行片段数至少包含各样式项与间距标记，避免多样式段落在每次重排时从行数反复倍增扩容
         _lines.Reset(ranges.Count);
-        _frags.Reset(ranges.Count);
+        int expectedFrags = ranges.Count + Math.Max(0, _items.Length - 1) + _edgeMarks.Length;
+        _frags.Reset(expectedFrags);
         bool hasEllipsis = !string.IsNullOrEmpty(_style.Ellipsis);
         for (int i = 0; i < ranges.Count; i++)
         {

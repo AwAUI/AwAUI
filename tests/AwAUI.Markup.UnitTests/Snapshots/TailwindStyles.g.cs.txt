@@ -16,27 +16,7 @@ namespace TestApp
         public static string Css
         {
             [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-            get => @"@layer utilities {
-  .bg-brand {
-    background-color: var(--color-brand);
-  }
-  .p-2 {
-    padding: calc(var(--spacing) * 2);
-  }
-  .text-\[13px\] {
-    font-size: 13px;
-  }
-  @media (hover: hover) {
-    .hover\:bg-brand\/50:hover {
-      background-color: color-mix(in oklab, var(--color-brand) 50%, transparent);
-    }
-  }
-}
-:root {
-  --spacing: 4px;
-  --color-brand: #123456;
-}
-";
+            get => @"@layer utilities{.bg-brand{background-color:var(--color-brand)}.p-2{padding:calc(var(--spacing) * 2)}.text-\[13px\]{font-size:13px}@media (hover: hover){.hover\:bg-brand\/50:hover{background-color:color-mix(in oklab, var(--color-brand) 50%, transparent)}}}:root{--spacing:4px;--color-brand:#123456}";
         }
 
         /// <summary>生成了样式的类名（按序数排序）：运行时补全以它们为基线（先 <c>Build([])</c>，再 <c>AddCandidates(Candidates)</c>）。</summary>

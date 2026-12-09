@@ -12,6 +12,8 @@
     <CompilerVisibleProperty Include="AwAUIMarkupBuiltInNamespaces" />
     <!-- 项目级共享样式（<AwAUIGlobalStylesheet>）是否在模块初始化时自动登记，默认 true -->
     <CompilerVisibleProperty Include="AwAUIGlobalStylesRegister" />
+    <!-- 构建期嵌入代码的 CSS（组件 <style> / *.awaui.css / <AwAUIGlobalStylesheet> / <AwAUITailwindStylesheet>）是否自动压缩，默认 true；设为 false 可保留原始排版 -->
+    <CompilerVisibleProperty Include="AwAUICssMinify" />
   </ItemGroup>
   <!--
     Tailwind 构建期接入（design/23 第 3 层）。项目里写：
@@ -23,7 +25,7 @@
       AwAUITailwindThemeRoot      主题变量规则的选择器，默认 :root（AwAUI.Css 支持 :host 后可设为 ":root, :host"，与 Tailwind 原样一致）
       AwAUITailwindRegister       false 时不生成模块初始化器（不自动登记到 AwAUI.UI.AppStyleSheets），由应用自己调用 TailwindStyles.Register()
       AwAUITailwindAutoSource     false 时不自动扫描 *.awaui 与 C# 文件，只扫描 @source 与 AwAUITailwindSource 指定的文件
-      AwAUITailwindMinify         true 时输出压缩的 CSS
+      AwAUITailwindMinify         Tailwind 样式表的压缩开关；未设置时继承 AwAUICssMinify（默认 true），设为 false 可关闭压缩
       AwAUITailwindPreflight      Tailwind 时使用原版 preflight（默认 AwAUI 版）
       AwAUITailwindRuntime        true 时额外生成入口 CSS 原文（EntryCss）与 CreateRuntime()，供运行时补全；要求项目引用 AwAUI.Tailwind
   -->

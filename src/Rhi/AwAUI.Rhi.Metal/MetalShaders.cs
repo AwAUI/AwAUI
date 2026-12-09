@@ -7,7 +7,7 @@ namespace AwAUI.Rhi.Metal;
 /// 覆盖率与混合公式与软件后端（AwAUI.Render）一致：矩形是精确面积覆盖率；圆角按到椭圆距离的半平面覆盖率；
 /// 混合模式照搬 W3C Compositing 1 的可分离公式，覆盖率在目标与结果之间线性插值。
 /// </summary>
-internal static class MetalShaders
+internal static partial class MetalShaders
 {
     public const string VertexFunction = "quad_vertex";
     public const string FragmentFunction = "quad_fragment";
@@ -783,7 +783,7 @@ struct PerspectiveQuadInstance {
 struct PerspectiveVOut {
     float4 position [[position]];
     float2 uv;
-    float4 edgeDist [[center_noperspective]];
+    float4 edgeDist [[center_no_perspective]];
     uint instance [[flat]];
 };
 
@@ -877,7 +877,7 @@ fragment float4 perspective_quad_fragment(PerspectiveVOut in [[stage_in]],
 """;
 
     // Apple Silicon（MTLGPUFamilyApple4+）帧缓冲片上直读扩展：在 TBDR tile memory 内直接读 color(0)，零 DstCopy 与零 Pass 打断
-    const string FbFetchExtension = """
+    internal const string FbFetchExtension = """
 
 fragment float4 quad_fragment_fbfetch(VOut in [[stage_in]],
                                       float4 fbColor [[color(0)]],

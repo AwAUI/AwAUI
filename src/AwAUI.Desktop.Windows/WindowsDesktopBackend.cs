@@ -15,7 +15,7 @@ public static class WindowsDesktopBackend
             "Windows",
             "AwAUI.Win32",
             static () => new AwAUI.Win32.Win32Platform(),
-            static preferGpu => preferGpu
+            static preferGpu => DesktopPlatform.IsGpuRendererEnabled && preferGpu
                 ? AwAUI.Rhi.D3D11.D3D11Renderer.Create(preferGpu: true)
                 : new SoftwareRenderBackend());
     }

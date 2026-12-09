@@ -237,7 +237,9 @@ public sealed partial class RenderPipeline
                 }
                 case BoxKind.Replaced:
                 {
-                    SyncReplaced(box, node, created || force);
+                    if (created || force || box.Replaced is null || (e.DirtyFlags & ElementDirtyFlags.Layout) != 0
+                        || (e is ReplacedElement re && re.NeedsSyncOnPaintOnly))
+                        SyncReplaced(box, node, created || force);
                     break;
                 }
                 case BoxKind.Paragraph:

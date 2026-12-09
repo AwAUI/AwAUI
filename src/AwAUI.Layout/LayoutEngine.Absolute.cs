@@ -215,6 +215,8 @@ public sealed partial class LayoutEngine
         a._x = cbX + x - ox;
         a._y = cbY + y - oy;
         a._margin = new BoxEdges(ml, mt, mr, mb);
+        for (var cur = a; cur is not null && !ReferenceEquals(cur, p); cur = cur.Parent)
+            cur._subtreeNeedsRound = true;
     }
 
     /// <summary>外边距盒在静态位置矩形 [start, start+extent] 中按对齐方式放置，返回边框盒起点。</summary>

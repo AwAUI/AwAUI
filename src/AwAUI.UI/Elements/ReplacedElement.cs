@@ -25,6 +25,9 @@ public closed class ReplacedElement : Element, IImageUser
     /// <summary>是否按 CSS 替换元素规则布局（shrink-to-fit / 不撑满包含块）。自定义布局测量画布返回 false 以参与块级与绝对定位拉伸。</summary>
     internal virtual bool UseReplacedLayout => true;
 
+    /// <summary>仅标记 Paint 脏（无 Layout 脏）时是否仍需要在布局同步阶段调用 SyncReplaced（例如图片回退文本颜色变化）。</summary>
+    internal virtual bool NeedsSyncOnPaintOnly => false;
+
     /// <summary>布局同步时更新测量器状态，返回尺寸或测量版本是否变化。</summary>
     internal virtual bool UpdateMeasure(RenderPipeline pipeline, ReplacedContent? content, ComputedStyle? style) =>
         this is SvgElement
@@ -243,6 +246,9 @@ internal closed class ReplacedContent
     /// </summary>
     public abstract void Paint(DrawingContext dc, Rect contentBox, ComputedStyle style, float scale);
 
+    /// <summary>本轮绘制中是否具有仅在遍历时才会触发的副作用（例如动画图片需要推进可见性节拍）。为 false 时不打断单元命中表缓存。</summary>
+    internal virtual bool HasPaintSideEffect => false;
+
     /// <summary>本轮绘制中可见（录制或只遍历都会调用）。</summary>
     public virtual void NotePainted() { }
 
@@ -445,6 +451,8 @@ public sealed class ImageElement : ReplacedElement
     /// <summary>加载失败时是否显示了占位（图标或替代文本）。测试与诊断用。</summary>
     internal bool ShowsFallback => (_view?.Fallback ?? _altOnly?.Fallback)?.Kind is FallbackKind.Broken or FallbackKind.AltOnly;
 
+    internal override bool NeedsSyncOnPaintOnly => ShowsFallback;
+
     internal override void ReleaseContent()
     {
         var entry = _entry;
@@ -475,6 +483,8 @@ public sealed class ImageElement : ReplacedElement
 
         public override float? NaturalRatio =>
             _entry.Content?.Vector is { HasViewBox: true } v && v.ViewBox.Width > 0 && v.ViewBox.Height > 0 ? v.ViewBox.Width / v.ViewBox.Height : null;
+
+        internal override bool HasPaintSideEffect => !_entry.Released && _entry.Content?.Animation is not null;
 
         public override void NotePainted()
         {

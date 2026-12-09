@@ -113,5 +113,32 @@ Pass utility classes directly via `class` (on intrinsic elements) or `Class` (on
 
 `AwAUI.Tailwind` includes a pure C# Tailwind v4 compiler (`TailwindCompiler`) that scans `.awaui` / `.cs` sources or compiles utility classes at runtime (demonstrated in `samples/ShadcnGallery`).
 
+---
+
+## Build-Time CSS Minification
+
+When `AwAUI.Markup` bundles and embeds CSS into generated C# code during build and publish, **minification is enabled by default** across all build-time CSS pipelines:
+
+- Component styles (`<style>`, `<style global>`, `*.awaui.css`, `*.awaui.global.css`, and inline `<svg><style>`)
+- Project-level shared stylesheets (`<AwAUIGlobalStylesheet>`)
+- Tailwind build-time stylesheets (`<AwAUITailwindStylesheet>`)
+
+Minification strips comments (preserving `/*! ... */` license comments), redundant whitespace/newlines, and trailing semicolons while keeping CSS-significant tokens intact (descendant selectors, `calc()` operator spacing, media/supports queries, strings, unquoted `url(...)`, hex escapes, and custom property whitespace values such as `--x: ;` and `var(--x, )`).
+
+To disable minification (globally, for `Debug` builds only, or specifically for Tailwind), set MSBuild properties in your `.csproj`:
+
+```xml
+<PropertyGroup>
+  <!-- Disable minification for all build-time emitted CSS (default: true) -->
+  <AwAUICssMinify>false</AwAUICssMinify>
+
+  <!-- Or disable only in Debug builds: -->
+  <!-- <AwAUICssMinify Condition="'$(Configuration)' == 'Debug'">false</AwAUICssMinify> -->
+
+  <!-- Optional Tailwind-only override (inherits AwAUICssMinify when omitted): -->
+  <!-- <AwAUITailwindMinify>false</AwAUITailwindMinify> -->
+</PropertyGroup>
+```
+
 > [!NOTE]
 > `AwAUI.Themes.Fluent` and `AwAUI.Shadcn` are designed as two clean, independent stacks. Avoid mixing Fluent and Shadcn theme stylesheets in the same `UIHost` unless you intentionally isolate them.

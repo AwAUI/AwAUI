@@ -139,6 +139,10 @@ internal static class TailwindPipeline
         if (string.IsNullOrWhiteSpace(root)) root = assemblyName;
         string ns = MarkupSourceGenerator.SanitizeNamespace(root!.Trim());
         string? themeRoot = Get(options, "AwAUITailwindThemeRoot");
+        string? tailwindMinify = Get(options, "AwAUITailwindMinify");
+        bool minify = !string.IsNullOrWhiteSpace(tailwindMinify)
+            ? !IsFalse(tailwindMinify)
+            : !IsFalse(Get(options, "AwAUICssMinify"));
         return new TailwindSettings(
             assemblyName,
             ns.Length > 0 ? ns : "AwAUI.Generated",
@@ -146,7 +150,7 @@ internal static class TailwindPipeline
             string.IsNullOrWhiteSpace(themeRoot) ? ":root" : themeRoot!.Trim(),
             !IsFalse(Get(options, "AwAUITailwindRegister")),
             !IsFalse(Get(options, "AwAUITailwindAutoSource")),
-            IsTrue(Get(options, "AwAUITailwindMinify")),
+            minify,
             string.Equals(Get(options, "AwAUITailwindPreflight")?.Trim(), "Tailwind", StringComparison.OrdinalIgnoreCase),
             IsTrue(Get(options, "AwAUITailwindRuntime")));
     }

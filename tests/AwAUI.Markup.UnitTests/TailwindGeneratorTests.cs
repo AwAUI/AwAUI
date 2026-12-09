@@ -57,11 +57,11 @@ public class TailwindGeneratorTests
             .Run();
         r.AssertNoErrors();
         string code = Styles(r);
-        foreach (var selector in new[] { ".p-4 {", ".bg-red-500 {", ".hover\\:bg-red-600:hover {", ".font-bold {", ".italic {", ".mt-2 {", ".flex {", ".gap-\\[3px\\] {", ".grid {", ".rounded-lg {", ".before\\:content-\\[\\\"a\\\"\\]::before {" })
+        foreach (var selector in new[] { ".p-4{", ".bg-red-500{", ".hover\\:bg-red-600:hover{", ".font-bold{", ".italic{", ".mt-2{", ".flex{", ".gap-\\[3px\\]{", ".grid{", ".rounded-lg{", ".before\\:content-\\[\\\"a\\\"\\]::before{" })
             Assert.Contains(selector.Replace("\"", "\"\""), code);
         Assert.DoesNotContain(".underline", code);
         // 主题根：AwAUI.Css 支持 :host 之前默认 :root
-        Assert.Contains(":root {", code);
+        Assert.Contains(":root{", code);
         Assert.DoesNotContain(":host", code);
         // 候选列表只含生成了样式的类名，按序数排序
         var candidates = CandidateList(code);
@@ -183,8 +183,8 @@ public class TailwindGeneratorTests
             .Run();
         r.AssertNoErrors();
         string code = Styles(r);
-        Assert.Contains("--color-ink: #010203", code);
-        Assert.Contains(".brand-box {\n  padding: 7px;\n}", code);
+        Assert.Contains("--color-ink:#010203", code);
+        Assert.Contains(".brand-box{padding:7px}", code);
         // 导入的文件本身不是入口
         Assert.Single(r.Run.GeneratedTrees, t => t.FilePath.Contains("TailwindStyles", StringComparison.Ordinal));
     }
@@ -289,12 +289,12 @@ public class TailwindGeneratorTests
             .Run();
         r.AssertNoErrors();
         string css = Styles(r);
-        Assert.Contains(".p-1 {", css);
-        Assert.Contains(".p-4 {", css);
-        Assert.Contains(".p-6 {", css);
-        Assert.DoesNotContain(".p-2 {", css);
-        Assert.DoesNotContain(".p-3 {", css);
-        Assert.DoesNotContain(".p-5 {", css);
+        Assert.Contains(".p-1{", css);
+        Assert.Contains(".p-4{", css);
+        Assert.Contains(".p-6{", css);
+        Assert.DoesNotContain(".p-2{", css);
+        Assert.DoesNotContain(".p-3{", css);
+        Assert.DoesNotContain(".p-5{", css);
 
         // 自动检测（默认）：项目内的 .awaui 与 C#，bin/obj 除外
         var auto = Harness()
@@ -305,10 +305,10 @@ public class TailwindGeneratorTests
             .CSharp("obj/Debug/X.cs", "static class X { const string C = \"p-7\"; }")
             .Run();
         string autoCss = Styles(auto);
-        Assert.Contains(".p-1 {", autoCss);
-        Assert.Contains(".p-5 {", autoCss);
-        Assert.DoesNotContain(".p-3 {", autoCss);
-        Assert.DoesNotContain(".p-7 {", autoCss);
+        Assert.Contains(".p-1{", autoCss);
+        Assert.Contains(".p-5{", autoCss);
+        Assert.DoesNotContain(".p-3{", autoCss);
+        Assert.DoesNotContain(".p-7{", autoCss);
     }
 
     [Fact]
@@ -327,7 +327,7 @@ public class TailwindGeneratorTests
         var r = h.Run();
         double cpu = ThreadCpuClock.NowMs() - start;
         r.AssertNoErrors();
-        Assert.Contains(".m-3 {", Styles(r));
+        Assert.Contains(".m-3{", Styles(r));
         Assert.True(cpu < 60_000, $"cpu {cpu} ms");
     }
 
@@ -458,7 +458,47 @@ public class TailwindGeneratorTests
         var a3 = new GeneratorHarness.InMemoryAdditionalText(a.Path, """<div class="p-4 underline">changed</div>""");
         driver = driver.ReplaceAdditionalText(a2, a3).RunGenerators(compilation2);
         Assert.Equal(new[] { IncrementalStepRunReason.Modified }, Reasons(driver, Steps.Build));
-        Assert.Contains(".underline {", driver.GetRunResult().GeneratedTrees.Single(t => t.FilePath.Contains("TailwindStyles.", StringComparison.Ordinal)).GetText().ToString());
+        Assert.Contains(".underline{", driver.GetRunResult().GeneratedTrees.Single(t => t.FilePath.Contains("TailwindStyles.", StringComparison.Ordinal)).GetText().ToString());
+    }
+
+    [Fact]
+    public void Minification_is_enabled_by_default_and_can_be_disabled_via_msbuild_properties()
+    {
+        const string entry = "@import \"tailwindcss/utilities.css\";\n@theme { --spacing: 4px; }";
+        const string markup = """<div class="p-2"></div>""";
+
+        // 默认开启压缩
+        var defaultRun = Harness().TailwindStylesheet("Styles/app.css", entry).Awaui("A.awaui", markup).Run();
+        defaultRun.AssertNoErrors();
+        Assert.Contains(".p-2{padding:calc(var(--spacing) * 2)}", Styles(defaultRun));
+
+        // AwAUICssMinify=false 关闭压缩（Tailwind 继承该开关）
+        var disabledByGlobal = Harness()
+            .Property("AwAUICssMinify", "false")
+            .TailwindStylesheet("Styles/app.css", entry)
+            .Awaui("A.awaui", markup)
+            .Run();
+        disabledByGlobal.AssertNoErrors();
+        Assert.Contains(".p-2 {\n  padding: calc(var(--spacing) * 2);\n}", Styles(disabledByGlobal));
+
+        // AwAUITailwindMinify=false 单独关闭 Tailwind 压缩
+        var disabledByTailwind = Harness()
+            .Property("AwAUITailwindMinify", "false")
+            .TailwindStylesheet("Styles/app.css", entry)
+            .Awaui("A.awaui", markup)
+            .Run();
+        disabledByTailwind.AssertNoErrors();
+        Assert.Contains(".p-2 {\n  padding: calc(var(--spacing) * 2);\n}", Styles(disabledByTailwind));
+
+        // AwAUITailwindMinify=true 优先于 AwAUICssMinify=false
+        var overriddenByTailwind = Harness()
+            .Property("AwAUICssMinify", "false")
+            .Property("AwAUITailwindMinify", "true")
+            .TailwindStylesheet("Styles/app.css", entry)
+            .Awaui("A.awaui", markup)
+            .Run();
+        overriddenByTailwind.AssertNoErrors();
+        Assert.Contains(".p-2{padding:calc(var(--spacing) * 2)}", Styles(overriddenByTailwind));
     }
 
     // ------------------------------------------------------------ 运行时

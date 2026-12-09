@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
@@ -49,6 +50,8 @@ public sealed class MetalDevice : GpuDevice
     readonly IntPtr _binaryArchiveArray;
     readonly string? _binaryArchivePath;
     bool _binaryArchiveLoadedFromDisk;
+    bool _binaryArchiveDirty;
+    bool _binaryArchiveFlushQueued;
     readonly IntPtr[] _samplers = new IntPtr[2];
     readonly Dictionary<(GpuPipelineKind, GpuBlendState, GpuTextureFormat), IntPtr> _pipelines = new();
     readonly Queue<MetalSubmission> _inFlight = new();
@@ -73,7 +76,7 @@ public sealed class MetalDevice : GpuDevice
 
         using (AutoreleasePool.Push())
         {
-            if (TryLoadPrecompiledLibrary(device, metallibPath, out var precompiled, out var vf, out var ff, out var pvf, out var pff))
+            if (TryLoadPrecompiledLibrary(device, metallibPath, hwFbFetch, out var precompiled, out var vf, out var ff, out var pvf, out var pff))
             {
                 _library = precompiled;
                 _vertexFunction = vf;
@@ -87,7 +90,10 @@ public sealed class MetalDevice : GpuDevice
                 var source = NewString(MetalShaders.GetSource(hwFbFetch));
                 var options = New("MTLCompileOptions");
                 IntPtr error = IntPtr.Zero;
-                _library = Send(device, Sel("newLibraryWithSource:options:error:"), source, options, (IntPtr)(&error));
+                unsafe
+                {
+                    _library = Send(device, Sel("newLibraryWithSource:options:error:"), source, options, (IntPtr)(&error));
+                }
                 Release(options);
                 Release(source);
                 if (_library == IntPtr.Zero)
@@ -114,21 +120,13 @@ public sealed class MetalDevice : GpuDevice
             supportsFusedFilterLayer: hasSpecialized,
             supportsSpecializedPipelines: hasSpecialized,
             supportsPerspectiveQuad: hasPerspective);
-
-        if (hasPerspective)
-        {
-            // 预建 PerspectiveQuad 的 Replace / PremultipliedOver 管线状态（RGBA8 离屏与 BGRA8 交换链）
-            Pipeline(GpuPipelineKind.PerspectiveQuad, GpuBlendState.Replace, GpuTextureFormat.Rgba8Unorm);
-            Pipeline(GpuPipelineKind.PerspectiveQuad, GpuBlendState.PremultipliedOver, GpuTextureFormat.Rgba8Unorm);
-            Pipeline(GpuPipelineKind.PerspectiveQuad, GpuBlendState.Replace, GpuTextureFormat.Bgra8Unorm);
-            Pipeline(GpuPipelineKind.PerspectiveQuad, GpuBlendState.PremultipliedOver, GpuTextureFormat.Bgra8Unorm);
-        }
+        // PerspectiveQuad 管线按需延迟构建（Pipeline() 首次访问时创建并写入归档），避免常规 2D 窗口冷启动编译 4 个 3D PSO。
     }
 
     /// <summary>本设备是否直接加载了预编译的 <c>.metallib</c>（跳过启动期 MSL 源码编译）。</summary>
     public bool UsedPrecompiledLibrary { get; }
 
-    static bool TryLoadPrecompiledLibrary(IntPtr device, string? metallibPath,
+    static bool TryLoadPrecompiledLibrary(IntPtr device, string? metallibPath, bool hwFbFetch,
         out IntPtr library, out IntPtr vertexFn, out IntPtr fragmentFn, out IntPtr perspVertexFn, out IntPtr perspFragmentFn)
     {
         library = IntPtr.Zero;
@@ -158,6 +156,10 @@ public sealed class MetalDevice : GpuDevice
                         string p2 = Path.Combine(baseDir, "default.metallib");
                         if (File.Exists(p2)) candidate = TryOpenMetallibFile(device, p2);
                     }
+                }
+                if (candidate == IntPtr.Zero)
+                {
+                    candidate = TryOpenEmbeddedMetallib(device, hwFbFetch ? MetalShaders.AppleMetallib : MetalShaders.GenericMetallib);
                 }
             }
         }
@@ -195,7 +197,26 @@ public sealed class MetalDevice : GpuDevice
         return false;
     }
 
-    static IntPtr TryOpenMetallibFile(IntPtr device, string path)
+    static unsafe IntPtr TryOpenEmbeddedMetallib(IntPtr device, ReadOnlySpan<byte> bytecode)
+    {
+        if (bytecode.IsEmpty) return IntPtr.Zero;
+        fixed (byte* ptr = bytecode)
+        {
+            var data = dispatch_data_create(ptr, (UIntPtr)bytecode.Length, IntPtr.Zero, IntPtr.Zero);
+            if (data == IntPtr.Zero) return IntPtr.Zero;
+            try
+            {
+                IntPtr error = IntPtr.Zero;
+                return Send(device, Sel("newLibraryWithData:error:"), data, (IntPtr)(&error));
+            }
+            finally
+            {
+                Release(data);
+            }
+        }
+    }
+
+    static unsafe IntPtr TryOpenMetallibFile(IntPtr device, string path)
     {
         var nsPath = NewString(path);
         var url = Send(Class("NSURL"), Sel("fileURLWithPath:"), nsPath);
@@ -230,7 +251,8 @@ public sealed class MetalDevice : GpuDevice
             if (SendByte(device, Sel("respondsToSelector:"), (ulong)Sel("newBinaryArchiveWithDescriptor:error:")) == 0)
                 return;
 
-            uint hash = Fnv1a(MetalShaders.GetSource(hwFbFetch), Fnv1a(deviceName));
+            uint hash = Fnv1a(MetalShaders.Source, Fnv1a(deviceName));
+            if (hwFbFetch) hash = Fnv1a(MetalShaders.FbFetchExtension, hash);
             string cacheDir = Path.Combine(Path.GetTempPath(), "awaui-metal-cache");
             Directory.CreateDirectory(cacheDir);
             string path = Path.Combine(cacheDir, $"pso-{hash:x8}.bin");
@@ -274,7 +296,7 @@ public sealed class MetalDevice : GpuDevice
     /// <summary>当前进程能否创建 Metal 设备（macOS / iOS 且有支持 Metal 的 GPU）。</summary>
     public static bool IsSupported => s_supported.Value;
 
-    static bool IsApplePlatform()
+    internal static bool IsApplePlatform()
     {
 #if NET8_0_OR_GREATER
         return OperatingSystem.IsMacOS() || OperatingSystem.IsIOS() || OperatingSystem.IsMacCatalyst();
@@ -612,34 +634,90 @@ public sealed class MetalDevice : GpuDevice
 
     void TryPersistPipelineToArchive(IntPtr desc)
     {
+        IntPtr retainedArchive = IntPtr.Zero;
+        string? archivePath = _binaryArchivePath;
+        if (archivePath is null) return;
+
         lock (s_binaryArchiveLock)
         {
-            string? tmpPath = null;
             try
             {
                 SendVoid(desc, Sel("setBinaryArchives:"), IntPtr.Zero);
                 IntPtr err = IntPtr.Zero;
-                if (SendByte(_binaryArchive, Sel("addRenderPipelineFunctionsWithDescriptor:error:"), desc, (IntPtr)(&err)) == 0)
-                    return;
-                tmpPath = _binaryArchivePath! + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                var nsTmp = NewString(tmpPath);
-                var url = Send(Class("NSURL"), Sel("fileURLWithPath:"), nsTmp);
-                Release(nsTmp);
-                err = IntPtr.Zero;
-                if (url != IntPtr.Zero && SendByte(_binaryArchive, Sel("serializeToURL:error:"), url, (IntPtr)(&err)) != 0)
+                unsafe
                 {
-                    File.Move(tmpPath, _binaryArchivePath!, overwrite: true);
+                    if (SendByte(_binaryArchive, Sel("addRenderPipelineFunctionsWithDescriptor:error:"), desc, (IntPtr)(&err)) == 0)
+                        return;
                 }
-                else if (File.Exists(tmpPath))
+                _binaryArchiveDirty = true;
+                if (!_binaryArchiveFlushQueued)
                 {
-                    File.Delete(tmpPath);
+                    _binaryArchiveFlushQueued = true;
+                    retainedArchive = Retain(_binaryArchive);
                 }
             }
             catch
             {
-                if (tmpPath is not null)
+                return;
+            }
+        }
+
+        if (retainedArchive != IntPtr.Zero)
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(static state =>
+            {
+                var (dev, archive, path) = ((MetalDevice, IntPtr, string))state!;
+                try
                 {
-                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                    dev.FlushBinaryArchiveCore(archive, path);
+                }
+                finally
+                {
+                    using (AutoreleasePool.Push())
+                        Release(archive);
+                }
+            }, (this, retainedArchive, archivePath));
+        }
+    }
+
+    void FlushBinaryArchiveCore(IntPtr archive, string archivePath)
+    {
+        lock (s_binaryArchiveLock)
+        {
+            _binaryArchiveFlushQueued = false;
+            if (!_binaryArchiveDirty) return;
+            _binaryArchiveDirty = false;
+
+            using (AutoreleasePool.Push())
+            {
+                string? tmpPath = null;
+                try
+                {
+                    tmpPath = archivePath + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    var nsTmp = NewString(tmpPath);
+                    var url = Send(Class("NSURL"), Sel("fileURLWithPath:"), nsTmp);
+                    Release(nsTmp);
+                    IntPtr err = IntPtr.Zero;
+                    bool ok;
+                    unsafe
+                    {
+                        ok = url != IntPtr.Zero && SendByte(archive, Sel("serializeToURL:error:"), url, (IntPtr)(&err)) != 0;
+                    }
+                    if (ok)
+                    {
+                        File.Move(tmpPath, archivePath, overwrite: true);
+                    }
+                    else if (File.Exists(tmpPath))
+                    {
+                        File.Delete(tmpPath);
+                    }
+                }
+                catch
+                {
+                    if (tmpPath is not null)
+                    {
+                        try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                    }
                 }
             }
         }
@@ -695,6 +773,8 @@ public sealed class MetalDevice : GpuDevice
         if (_fragmentFastFunction != IntPtr.Zero) Release(_fragmentFastFunction);
         if (_fragmentFilterFunction != IntPtr.Zero) Release(_fragmentFilterFunction);
         if (_fragmentFbFetchFunction != IntPtr.Zero) Release(_fragmentFbFetchFunction);
+        if (_binaryArchive != IntPtr.Zero && _binaryArchivePath is not null)
+            FlushBinaryArchiveCore(_binaryArchive, _binaryArchivePath);
         if (_binaryArchiveArray != IntPtr.Zero) Release(_binaryArchiveArray);
         if (_binaryArchive != IntPtr.Zero) Release(_binaryArchive);
         Release(_library);

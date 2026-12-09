@@ -245,8 +245,15 @@ public sealed partial class InputManager
                 _notifyPending = true;
             }
         }
-        var sel = client.Selection;
         var comp = client.Composition;
+        // 指针按下且持有捕获的拖动选区期间（无活动 IME 组合）推迟平台 IME 坐标失效通知，
+        // 避免高频拖动时反复触发原生输入法同步 IPC；抬起后在 PointerUp 立即补发一次最终状态。
+        if (comp is null && _lastPointerButtons != PointerButtons.None && _captures.Count > 0)
+        {
+            _notifyPending = true;
+            return;
+        }
+        var sel = client.Selection;
         var caret = client.GetCaretRect();
         int len = client.Length;
         if (!_notifyPending && sel == _notifiedSelection && comp == _notifiedComposition && caret == _notifiedCaret && len == _notifiedLength) return;

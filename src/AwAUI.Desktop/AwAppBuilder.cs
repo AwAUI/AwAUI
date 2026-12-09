@@ -183,7 +183,7 @@ public sealed class AwAppBuilder : IDisposable
     public AwAppBuilder UseDevTools(Action<UIDevToolsOptions>? configure = null)
     {
         ThrowIfDisposed();
-        if (!AwAUI.Diagnostics.DiagnosticsFeature.IsEnabled) return this;
+        if (!UIDevToolsOptions.IsDiagnosticsEnabled) return this;
         var options = new UIDevToolsOptions();
         configure?.Invoke(options);
         _devToolsConfigure = host => host.EnableDevTools(options);

@@ -343,7 +343,7 @@ public sealed class DrawingContext : IDisposable
         if (shadow.Inset)
             Include(shape.Rect);
         else
-            Include(shape.Rect.Inflate(Math.Max(0, shadow.Spread) + shadow.Blur).Offset(shadow.OffsetX, shadow.OffsetY));
+            Include(shape.Rect.Inflate(Math.Max(0, shadow.Spread) + Math.Max(0, shadow.Blur) * 1.5f + 2f).Offset(shadow.OffsetX, shadow.OffsetY));
         Write(DrawOp.DrawBoxShadow, DrawFlags.AntiAlias, new BoxShadowCmd
         {
             Shape = shape, OffsetX = shadow.OffsetX, OffsetY = shadow.OffsetY, Blur = shadow.Blur,

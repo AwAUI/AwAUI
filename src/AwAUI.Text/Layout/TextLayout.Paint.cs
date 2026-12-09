@@ -9,13 +9,18 @@ public sealed partial class TextLayout
 {
     readonly struct GlyphRunOp
     {
-        public GlyphRunOp(GlyphRun run, float x, float y, Paint paint, int seg = 0)
+        public GlyphRunOp(GlyphRun run, float x, float y, Paint paint, int seg = 0,
+            int unitStart = -1, int unitEnd = -1, float localX = 0f, bool rtl = false)
         {
             Run = run;
             X = x;
             Y = y;
             Paint = paint;
             Seg = seg;
+            UnitStart = unitStart;
+            UnitEnd = unitEnd;
+            LocalX = localX;
+            Rtl = rtl;
         }
 
         /// <summary>所在的绘制段（按断点切开时，见 <see cref="SegmentOf"/>；不切开时为 0）。</summary>
@@ -25,6 +30,13 @@ public sealed partial class TextLayout
         public float X { get; }
         public float Y { get; }
         public Paint Paint { get; }
+        public int UnitStart { get; }
+        public int UnitEnd { get; }
+        public float LocalX { get; }
+        public bool Rtl { get; }
+
+        public bool MatchesReuse(int unitStart, int unitEnd, float localX, bool rtl) =>
+            UnitStart == unitStart && UnitEnd == unitEnd && Rtl == rtl && LocalX.Equals(localX);
     }
 
     readonly struct DecorationOp
@@ -246,129 +258,209 @@ public sealed partial class TextLayout
         else dc.FillRect(d.Rect.Offset(origin.X + d.Dx, origin.Y + d.Dy), d.Paint);
     }
 
+    sealed class PaintBuildScratch
+    {
+        public readonly List<GlyphRunOp> Runs = new(8);
+        public readonly List<DecorationOp> Under = new(4);
+        public readonly List<DecorationOp> Through = new(4);
+        public readonly List<ushort> Glyphs = new(64);
+        public readonly List<Point> Positions = new(64);
+
+        public void Clear()
+        {
+            Runs.Clear();
+            Under.Clear();
+            Through.Clear();
+            Glyphs.Clear();
+            Positions.Clear();
+        }
+    }
+
+    [ThreadStatic]
+    static PaintBuildScratch? t_paintScratch;
+
     /// <param name="breaks">绘制段的断点（见 <see cref="Paint(DrawingContext, Point, int[], ReadOnlySpan{int}, int, Paint?)"/>）；为 null 时不切开（所有命令在第 0 段）。</param>
     PaintData BuildPaintData(int[]? breaks)
     {
-        var runs = new List<GlyphRunOp>();
-        var under = new List<DecorationOp>();
-        var through = new List<DecorationOp>();
+        var scratch = t_paintScratch;
+        if (scratch is not null) t_paintScratch = null;
+        else scratch = new PaintBuildScratch();
+
+        var runs = scratch.Runs;
+        var under = scratch.Under;
+        var through = scratch.Through;
         List<ShadowOp>[]? shadowLayers = null;
-        var glyphs = new List<ushort>();
-        var positions = new List<Point>();
-        int decorationBudget = MaxDecorationPiecesPerLayout;
-        for (int li = 0; li < _lines.Count; li++)
+        var glyphs = scratch.Glyphs;
+        var positions = scratch.Positions;
+        GlyphRunOp[]? prevRuns = null;
+        if (breaks is null && _layoutExtras is { } exPrev)
         {
-            ref readonly var line = ref _lines[li];
-            int end = line.FragStart + line.FragCount;
-            for (int f = line.FragStart; f < end;)
+            prevRuns = exPrev.PrevPaintRuns;
+            exPrev.PrevPaintRuns = null;
+        }
+        int prevHint = 0;
+        try
+        {
+            int decorationBudget = MaxDecorationPiecesPerLayout;
+            for (int li = 0; li < _lines.Count; li++)
             {
-                int item = _frags[f].Item;
-                int g = f + 1;
-                while (g < end && _frags[g].Item == item) g++;
-                ShapedRun? ellipsisRun = null;
-                int styleItem = item;
-                if (item < 0 && item != TrailingEdgeItem)
+                ref readonly var line = ref _lines[li];
+                int end = line.FragStart + line.FragCount;
+                for (int f = line.FragStart; f < end;)
                 {
-                    (ellipsisRun, styleItem) = GetEllipsis(li);
-                }
-                if (item == TrailingEdgeItem || (item >= 0 && _items[item].Placeholder >= 0))
-                {
-                    f = g;
-                    continue;
-                }
-
-                float groupX = _frags[f].X;
-                FontFace face;
-                float size;
-                GlyphRunFlags synthetic;
-                StyleInfo info;
-                if (item >= 0)
-                {
-                    face = _items[item].Face!;
-                    info = _styles[_items[item].Style];
-                    size = info.Size;
-                    synthetic = _items[item].Synthetic;
-                }
-                else
-                {
-                    var run = ellipsisRun!;
-                    face = run.Face;
-                    info = styleItem >= 0 ? _styles[_items[styleItem].Style] : _strutStyle;
-                    size = run.Size;
-                    synthetic = styleItem >= 0 ? _items[styleItem].Synthetic : GlyphRunFlags.None;
-                }
-                float baseline = line.Baseline - TextStyle.Sanitize(info.Style.BaselineShift, -TextStyle.MaxFontSize, TextStyle.MaxFontSize);
-                float originX = line.X + groupX;
-                var group = new RunGroup(this, runs, under, through, glyphs, positions, face, size, synthetic, info, line.X, originX, baseline);
-
-                for (int k = f; k < g; k++)
-                {
-                    ref readonly var fr = ref _frags[k];
-                    if (fr.Edge != 0) continue;   // 行内盒的间距：不绘制（背景与边框由调用方按 GetInlineBoxFragments 绘制），不计入装饰线的两端
-                    float x = fr.X - groupX;
-                    if (fr.Item < 0)
+                    int item = _frags[f].Item;
+                    int g = f + 1;
+                    while (g < end && _frags[g].Item == item) g++;
+                    ShapedRun? ellipsisRun = null;
+                    int styleItem = item;
+                    if (item < 0 && item != TrailingEdgeItem)
                     {
-                        // 省略号：归入它之前的命令所在的段（没有时按行尾）
-                        if (group.Seg < 0) group.Seg = SegmentOf(breaks, Math.Max(line.StartOffset, line.EndOffset - 1));
-                        if (!fr.Hang) group.ExtendDecoration(fr.X, fr.X + fr.Width);
-                        AppendGlyphs(ellipsisRun!, 0, ellipsisRun!.Count, x, glyphs, positions);
+                        (ellipsisRun, styleItem) = GetEllipsis(li);
+                    }
+                    if (item == TrailingEdgeItem || (item >= 0 && _items[item].Placeholder >= 0))
+                    {
+                        f = g;
                         continue;
                     }
-                    bool rtl = (fr.Level & 1) != 0;
-                    int n = fr.UnitEnd - fr.UnitStart;
-                    int firstSeg = breaks is null || n == 0 ? Math.Max(group.Seg, 0) : SegmentOf(breaks, _units[fr.UnitStart].Start);
-                    if (breaks is null || n == 0 || firstSeg == SegmentOf(breaks, _units[fr.UnitEnd - 1].Start))
+
+                    float groupX = _frags[f].X;
+                    FontFace face;
+                    float size;
+                    GlyphRunFlags synthetic;
+                    StyleInfo info;
+                    if (item >= 0)
                     {
-                        // 整个片段在同一段中（不切开时总是如此）：装饰线的两端按片段计
-                        if (group.Seg != firstSeg)
+                        face = _items[item].Face!;
+                        info = _styles[_items[item].Style];
+                        size = info.Size;
+                        synthetic = _items[item].Synthetic;
+                    }
+                    else
+                    {
+                        var run = ellipsisRun!;
+                        face = run.Face;
+                        info = styleItem >= 0 ? _styles[_items[styleItem].Style] : _strutStyle;
+                        size = run.Size;
+                        synthetic = styleItem >= 0 ? _items[styleItem].Synthetic : GlyphRunFlags.None;
+                    }
+                    float baseline = line.Baseline - TextStyle.Sanitize(info.Style.BaselineShift, -TextStyle.MaxFontSize, TextStyle.MaxFontSize);
+                    float originX = line.X + groupX;
+                    var group = new RunGroup(this, runs, under, through, glyphs, positions, face, size, synthetic, info, line.X, originX, baseline);
+
+                    int singleFrag = -1;
+                    if (breaks is null && item >= 0 && line.JustifyExtra == 0)
+                    {
+                        for (int k = f; k < g; k++)
                         {
-                            if (group.Seg >= 0) group.Flush(ref decorationBudget, ref shadowLayers);
-                            group.Seg = firstSeg;
+                            if (_frags[k].Edge != 0) continue;
+                            if (singleFrag >= 0) { singleFrag = -2; break; }
+                            singleFrag = k;
                         }
-                        if (!fr.Hang) group.ExtendDecoration(fr.X, fr.X + fr.Width);
+                        if (singleFrag >= 0)
+                        {
+                            ref readonly var sfr = ref _frags[singleFrag];
+                            bool srtl = (sfr.Level & 1) != 0;
+                            float slocalX = sfr.X - groupX;
+                            var reused = TryReuseGlyphRun(prevRuns, ref prevHint, sfr.UnitStart, sfr.UnitEnd, slocalX, srtl);
+                            if (reused is not null)
+                            {
+                                group.Seg = 0;
+                                if (!sfr.Hang) group.ExtendDecoration(sfr.X, sfr.X + sfr.Width);
+                                group.FlushReused(reused, sfr.UnitStart, sfr.UnitEnd, slocalX, srtl, ref decorationBudget, ref shadowLayers);
+                                f = g;
+                                continue;
+                            }
+                        }
+                    }
+
+                    for (int k = f; k < g; k++)
+                    {
+                        ref readonly var fr = ref _frags[k];
+                        if (fr.Edge != 0) continue;   // 行内盒的间距：不绘制（背景与边框由调用方按 GetInlineBoxFragments 绘制），不计入装饰线的两端
+                        float x = fr.X - groupX;
+                        if (fr.Item < 0)
+                        {
+                            // 省略号：归入它之前的命令所在的段（没有时按行尾）
+                            if (group.Seg < 0) group.Seg = SegmentOf(breaks, Math.Max(line.StartOffset, line.EndOffset - 1));
+                            if (!fr.Hang) group.ExtendDecoration(fr.X, fr.X + fr.Width);
+                            AppendGlyphs(ellipsisRun!, 0, ellipsisRun!.Count, x, glyphs, positions);
+                            continue;
+                        }
+                        bool rtl = (fr.Level & 1) != 0;
+                        int n = fr.UnitEnd - fr.UnitStart;
+                        int firstSeg = breaks is null || n == 0 ? Math.Max(group.Seg, 0) : SegmentOf(breaks, _units[fr.UnitStart].Start);
+                        if (breaks is null || n == 0 || firstSeg == SegmentOf(breaks, _units[fr.UnitEnd - 1].Start))
+                        {
+                            // 整个片段在同一段中（不切开时总是如此）：装饰线的两端按片段计
+                            if (group.Seg != firstSeg)
+                            {
+                                if (group.Seg >= 0) group.Flush(ref decorationBudget, ref shadowLayers);
+                                group.Seg = firstSeg;
+                            }
+                            if (!fr.Hang) group.ExtendDecoration(fr.X, fr.X + fr.Width);
+                            for (int i = 0; i < n; i++)
+                            {
+                                int u = rtl ? fr.UnitEnd - 1 - i : fr.UnitStart + i;
+                                ref readonly var unit = ref _units[u];
+                                if (_pieces[unit.Piece].Run is { } run && unit.GlyphCount > 0)
+                                    AppendGlyphs(run, unit.GlyphStart, unit.GlyphCount, x, glyphs, positions);
+                                x += UnitWidth(line, u);
+                            }
+                            continue;
+                        }
+                        // 片段跨越断点：逐个单元归段，装饰线的两端按单元计
                         for (int i = 0; i < n; i++)
                         {
                             int u = rtl ? fr.UnitEnd - 1 - i : fr.UnitStart + i;
                             ref readonly var unit = ref _units[u];
+                            int seg = SegmentOf(breaks, unit.Start);
+                            if (seg != group.Seg)
+                            {
+                                if (group.Seg >= 0) group.Flush(ref decorationBudget, ref shadowLayers);
+                                group.Seg = seg;
+                            }
+                            float w = UnitWidth(line, u);
+                            if (!fr.Hang) group.ExtendDecoration(groupX + x, groupX + x + w);
                             if (_pieces[unit.Piece].Run is { } run && unit.GlyphCount > 0)
                                 AppendGlyphs(run, unit.GlyphStart, unit.GlyphCount, x, glyphs, positions);
-                            x += UnitWidth(line, u);
+                            x += w;
                         }
-                        continue;
                     }
-                    // 片段跨越断点：逐个单元归段，装饰线的两端按单元计
-                    for (int i = 0; i < n; i++)
+                    if (group.Seg < 0) group.Seg = 0;
+                    if (singleFrag >= 0)
                     {
-                        int u = rtl ? fr.UnitEnd - 1 - i : fr.UnitStart + i;
-                        ref readonly var unit = ref _units[u];
-                        int seg = SegmentOf(breaks, unit.Start);
-                        if (seg != group.Seg)
-                        {
-                            if (group.Seg >= 0) group.Flush(ref decorationBudget, ref shadowLayers);
-                            group.Seg = seg;
-                        }
-                        float w = UnitWidth(line, u);
-                        if (!fr.Hang) group.ExtendDecoration(groupX + x, groupX + x + w);
-                        if (_pieces[unit.Piece].Run is { } run && unit.GlyphCount > 0)
-                            AppendGlyphs(run, unit.GlyphStart, unit.GlyphCount, x, glyphs, positions);
-                        x += w;
+                        ref readonly var sfr = ref _frags[singleFrag];
+                        group.Flush(ref decorationBudget, ref shadowLayers, sfr.UnitStart, sfr.UnitEnd, sfr.X - groupX, (sfr.Level & 1) != 0);
                     }
+                    else
+                    {
+                        group.Flush(ref decorationBudget, ref shadowLayers);
+                    }
+                    f = g;
                 }
-                if (group.Seg < 0) group.Seg = 0;
-                group.Flush(ref decorationBudget, ref shadowLayers);
-                f = g;
             }
+            var data = new PaintData
+            {
+                Runs = runs.Count == 0 ? Array.Empty<GlyphRunOp>() : runs.ToArray(),
+                Under = under.Count == 0 ? Array.Empty<DecorationOp>() : under.ToArray(),
+                Through = through.Count == 0 ? Array.Empty<DecorationOp>() : through.ToArray(),
+            };
+            if (shadowLayers is not null)
+            {
+                // CSS：第一个阴影在最上面，所以从最后一层画起
+                var all = new List<ShadowOp>();
+                for (int k = shadowLayers.Length - 1; k >= 0; k--)
+                    if (shadowLayers[k] is { } layer) all.AddRange(layer);
+                data.Shadows = all.ToArray();
+            }
+            return data;
         }
-        var data = new PaintData { Runs = runs.ToArray(), Under = under.ToArray(), Through = through.ToArray() };
-        if (shadowLayers is not null)
+        finally
         {
-            // CSS：第一个阴影在最上面，所以从最后一层画起
-            var all = new List<ShadowOp>();
-            for (int k = shadowLayers.Length - 1; k >= 0; k--)
-                if (shadowLayers[k] is { } layer) all.AddRange(layer);
-            data.Shadows = all.ToArray();
+            scratch.Clear();
+            if (scratch.Glyphs.Capacity <= 4096 && scratch.Runs.Capacity <= 512)
+                t_paintScratch = scratch;
         }
-        return data;
     }
 
     /// <summary>
@@ -420,12 +512,33 @@ public sealed partial class TextLayout
             _decoEnd = x1;
         }
 
-        public void Flush(ref int budget, ref List<ShadowOp>[]? shadowLayers)
+        public void Flush(ref int budget, ref List<ShadowOp>[]? shadowLayers,
+            int unitStart = -1, int unitEnd = -1, float localX = 0f, bool rtl = false)
         {
             int runIndex = _runs.Count, underIndex = _under.Count, throughIndex = _through.Count;
             if (_glyphs.Count > 0 && _size > 0)
-                _runs.Add(new GlyphRunOp(new GlyphRun(_face, _size, _glyphs.ToArray(), _positions.ToArray(), _synthetic, _info.Style.Variation),
-                    _originX, _baseline, _info.Paint, Seg));
+                _runs.Add(new GlyphRunOp(new GlyphRun(_face, _size,
+                        System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_glyphs),
+                        System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_positions),
+                        _synthetic, _info.Style.Variation),
+                    _originX, _baseline, _info.Paint, Seg, unitStart, unitEnd, localX, rtl));
+            EmitDecorationsAndShadows(runIndex, underIndex, throughIndex, ref budget, ref shadowLayers);
+            _glyphs.Clear();
+            _positions.Clear();
+            _decoStart = _decoEnd = float.NaN;
+        }
+
+        public void FlushReused(GlyphRun reusedRun, int unitStart, int unitEnd, float localX, bool rtl,
+            ref int budget, ref List<ShadowOp>[]? shadowLayers)
+        {
+            int runIndex = _runs.Count, underIndex = _under.Count, throughIndex = _through.Count;
+            _runs.Add(new GlyphRunOp(reusedRun, _originX, _baseline, _info.Paint, Seg, unitStart, unitEnd, localX, rtl));
+            EmitDecorationsAndShadows(runIndex, underIndex, throughIndex, ref budget, ref shadowLayers);
+            _decoStart = _decoEnd = float.NaN;
+        }
+
+        void EmitDecorationsAndShadows(int runIndex, int underIndex, int throughIndex, ref int budget, ref List<ShadowOp>[]? shadowLayers)
+        {
             var deco = _info.Style.Decoration;
             if (deco != TextDecorationLine.None && !float.IsNaN(_decoStart) && _decoEnd > _decoStart)
             {
@@ -438,10 +551,30 @@ public sealed partial class TextLayout
             }
             if (_info.Style.Shadows is { Count: > 0 } shadows)
                 AddShadows(shadows, _runs, runIndex, _under, underIndex, _through, throughIndex, ref shadowLayers);
-            _glyphs.Clear();
-            _positions.Clear();
-            _decoStart = _decoEnd = float.NaN;
         }
+    }
+
+    static GlyphRun? TryReuseGlyphRun(GlyphRunOp[]? prevRuns, ref int hint, int unitStart, int unitEnd, float localX, bool rtl)
+    {
+        if (prevRuns is null || prevRuns.Length == 0 || unitEnd <= unitStart) return null;
+        int n = prevRuns.Length;
+        int idx = hint;
+        while (idx < n && prevRuns[idx].UnitStart < unitStart)
+            idx++;
+        if (idx < n && prevRuns[idx].MatchesReuse(unitStart, unitEnd, localX, rtl))
+        {
+            hint = idx + 1;
+            return prevRuns[idx].Run;
+        }
+        if (n <= 64)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                if (prevRuns[i].MatchesReuse(unitStart, unitEnd, localX, rtl))
+                    return prevRuns[i].Run;
+            }
+        }
+        return null;
     }
 
     /// <summary>

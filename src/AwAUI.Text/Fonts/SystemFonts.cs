@@ -68,9 +68,12 @@ public static class SystemFonts
         }
         else if (isWindows)
         {
-            var windir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            // Prefer environment variables on Windows to avoid loading shell32.dll + windows.storage.dll (~16 MB) via SHGetKnownFolderPath.
+            var windir = Environment.GetEnvironmentVariable("WINDIR");
+            if (string.IsNullOrEmpty(windir)) windir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
             if (windir.Length > 0) dirs.Add(Path.Combine(windir, "Fonts"));
-            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            if (string.IsNullOrEmpty(local)) local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (local.Length > 0) dirs.Add(Path.Combine(local, "Microsoft", "Windows", "Fonts"));
         }
         else
@@ -273,18 +276,59 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
 
     static IReadOnlyList<string> Han(bool simplified, bool traditional, bool japanese, bool korean)
     {
+        bool isApple = SystemFonts.IsMacOsPlatform() || SystemFonts.IsIosPlatform();
+        bool isWindows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
         var families = new List<string>();
         if (simplified)
-            families.AddRange(new[]
+        {
+            if (isApple)
             {
-                "HarmonyOS Sans SC", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC",
-                "Droid Sans Fallback", "Microsoft YaHei", "SimHei", "SimSun", "WenQuanYi Micro Hei",
-            });
+                families.AddRange(new[]
+                {
+                    "PingFang SC", "Hiragino Sans GB", "HarmonyOS Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC",
+                    "Heiti SC", "STHeiti",
+                });
+            }
+            else if (isWindows)
+            {
+                families.AddRange(new[]
+                {
+                    "Microsoft YaHei", "SimSun", "SimHei", "HarmonyOS Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC",
+                });
+            }
+            else
+            {
+                families.AddRange(new[]
+                {
+                    "HarmonyOS Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "WenQuanYi Micro Hei",
+                    "Droid Sans Fallback", "PingFang SC", "Microsoft YaHei", "SimHei", "SimSun",
+                });
+            }
+        }
         if (traditional)
-            families.AddRange(new[]
+        {
+            if (isApple)
             {
-                "HarmonyOS Sans TC", "PingFang TC", "Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC", "Microsoft JhengHei", "Heiti TC",
-            });
+                families.AddRange(new[]
+                {
+                    "PingFang TC", "Heiti TC", "HarmonyOS Sans TC", "Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC",
+                });
+            }
+            else if (isWindows)
+            {
+                families.AddRange(new[]
+                {
+                    "Microsoft JhengHei", "HarmonyOS Sans TC", "Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC",
+                });
+            }
+            else
+            {
+                families.AddRange(new[]
+                {
+                    "HarmonyOS Sans TC", "Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC", "PingFang TC", "Microsoft JhengHei", "Heiti TC",
+                });
+            }
+        }
         if (japanese) families.AddRange(Japanese());
         if (korean) families.AddRange(KoreanFonts());
         return families;

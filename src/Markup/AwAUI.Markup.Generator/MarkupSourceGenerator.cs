@@ -119,9 +119,11 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
         options.TryGetValue("build_property.ProjectDir", out var dir);
         options.TryGetValue("build_property.AwAUIMarkupNamespaces", out var namespaces);
         options.TryGetValue("build_property.AwAUIMarkupBuiltInNamespaces", out var builtIns);
+        options.TryGetValue("build_property.AwAUICssMinify", out var minifyCss);
         if (string.IsNullOrWhiteSpace(root)) root = assemblyName;
+        bool minify = !string.Equals(minifyCss?.Trim(), "false", StringComparison.OrdinalIgnoreCase);
         return new ProjectSettings(SanitizeNamespace(root!.Trim()), string.IsNullOrWhiteSpace(dir) ? null : dir,
-            ParseNamespaces(namespaces), ParseBuiltInNamespaces(builtIns));
+            ParseNamespaces(namespaces), ParseBuiltInNamespaces(builtIns), minify);
     }
 
     /// <summary>
@@ -276,6 +278,7 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
             EmitNullableRestore = file.NullableDirective,
             ScopedStyleSheet = decl.Input.ScopedCss,
             GlobalStyleSheet = decl.Input.GlobalCss,
+            MinifyCss = decl.Input.MinifyCss,
         };
         return MarkupCompiler.Compile(decl.Input.Text, decl.Input.Path, options);
     }

@@ -37,25 +37,27 @@ internal static class OpenTypeNameIndex
     /// </summary>
     public static IReadOnlyList<string[]> ReadFamilyNames(string path)
     {
-        // 建索引时要读几百个文件：缓冲区从池里租（同一线程反复拿到同一块），文件流不带自己的缓冲（bufferSize: 1），
-        // 否则每个文件多分配一个 4 KB 的流缓冲和一个与 name 表等长的数组
+        // 建索引时要读几百个文件：用 File.OpenHandle + RandomAccess.Read 走无托管缓冲的 pread，
+        // 避免 FileStream(bufferSize: 1) 把每次短读与 Position/Length 拆成多次系统调用，也不额外分配流缓冲。
         var buffer = ArrayPool<byte>.Shared.Rent(4096);
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
-            ReadExactly(stream, buffer, 0, 12);
+            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            long fileLength = RandomAccess.GetLength(handle);
+            if (fileLength < 12) return Array.Empty<string[]>();
+            ReadExactly(handle, buffer, 0, 12);
             uint tag = Be.U32(buffer, 0);
             if (tag == WoffTag || tag == Woff2Tag) return Array.Empty<string[]>();   // 尚不支持的容器
-            if (tag != TtcfTag) return new[] { ReadFaceFamilyNames(stream, 0, ref buffer) };
+            if (tag != TtcfTag) return new[] { ReadFaceFamilyNames(handle, fileLength, 0, ref buffer) };
 
             uint count = Be.U32(buffer, 8);
-            if (count == 0 || count > MaxFaces) return Array.Empty<string[]>();
+            if (count == 0 || count > MaxFaces || 12L + count * 4L > fileLength) return Array.Empty<string[]>();
             Ensure(ref buffer, (int)count * 4);
-            ReadExactly(stream, buffer, 0, (int)count * 4);
+            ReadExactly(handle, buffer, 12, (int)count * 4);
             var offsets = new uint[count];
             for (int i = 0; i < offsets.Length; i++) offsets[i] = Be.U32(buffer, i * 4);
             var names = new string[offsets.Length][];
-            for (int i = 0; i < offsets.Length; i++) names[i] = ReadFaceFamilyNames(stream, offsets[i], ref buffer);
+            for (int i = 0; i < offsets.Length; i++) names[i] = ReadFaceFamilyNames(handle, fileLength, offsets[i], ref buffer);
             return names;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidFontException
@@ -69,28 +71,28 @@ internal static class OpenTypeNameIndex
         }
     }
 
-    static string[] ReadFaceFamilyNames(FileStream stream, long offset, ref byte[] buffer)
+    static string[] ReadFaceFamilyNames(Microsoft.Win32.SafeHandles.SafeFileHandle handle, long fileLength, long offset, ref byte[] buffer)
     {
-        stream.Position = offset;
-        ReadExactly(stream, buffer, 0, 12);
+        if (offset < 0 || offset + 12 > fileLength) return Array.Empty<string>();
+        ReadExactly(handle, buffer, offset, 12);
         uint version = Be.U32(buffer, 0);
         if (version != TrueTypeVersion && version != TrueTag && version != OttoTag)
             throw new InvalidFontException($"Unknown sfnt version 0x{version:X8}.");
         int numTables = Be.U16(buffer, 4);
-        if (numTables <= 0 || numTables > MaxTables) throw new InvalidFontException($"Too many tables ({numTables}).");
+        if (numTables <= 0 || numTables > MaxTables || offset + 12L + numTables * 16L > fileLength)
+            throw new InvalidFontException($"Too many tables ({numTables}).");
 
         Ensure(ref buffer, numTables * 16);
-        ReadExactly(stream, buffer, 0, numTables * 16);
+        ReadExactly(handle, buffer, offset + 12, numTables * 16);
         for (int i = 0; i < numTables; i++)
         {
             int rec = i * 16;
             if (Be.U32(buffer, rec) != NameTag) continue;
             long tableOffset = Be.U32(buffer, rec + 8);
             long length = Be.U32(buffer, rec + 12);
-            if (length == 0 || length > MaxNameTableBytes || tableOffset + length > stream.Length) return Array.Empty<string>();
-            stream.Position = tableOffset;
+            if (length == 0 || length > MaxNameTableBytes || tableOffset + length > fileLength) return Array.Empty<string>();
             Ensure(ref buffer, (int)length);
-            ReadExactly(stream, buffer, 0, (int)length);
+            ReadExactly(handle, buffer, tableOffset, (int)length);
             return FamilyNames(buffer.AsSpan(0, (int)length));
         }
         return Array.Empty<string>();
@@ -115,13 +117,15 @@ internal static class OpenTypeNameIndex
             : new[] { primary, legacy };
     }
 
-    static void ReadExactly(Stream stream, byte[] buffer, int offset, int count)
+    static void ReadExactly(Microsoft.Win32.SafeHandles.SafeFileHandle handle, byte[] buffer, long fileOffset, int count)
     {
+        int bufOffset = 0;
         while (count > 0)
         {
-            int read = stream.Read(buffer, offset, count);
+            int read = RandomAccess.Read(handle, buffer.AsSpan(bufOffset, count), fileOffset);
             if (read <= 0) throw new EndOfStreamException();
-            offset += read;
+            bufOffset += read;
+            fileOffset += read;
             count -= read;
         }
     }

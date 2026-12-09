@@ -237,6 +237,8 @@ public sealed partial class App
 </style>
 ```
 
+Build-time CSS emitted into generated C# code (`<style>`, `<style global>`, adjacent `*.awaui.css` / `*.awaui.global.css`, `<AwAUIGlobalStylesheet>`, and `<AwAUITailwindStylesheet>`) is automatically minified by default. Set `<AwAUICssMinify>false</AwAUICssMinify>` in your `.csproj` to keep the original formatting (or `<AwAUITailwindMinify>false</AwAUITailwindMinify>` to override Tailwind stylesheets only).
+
 ---
 
 ## Pure C# Component Interop

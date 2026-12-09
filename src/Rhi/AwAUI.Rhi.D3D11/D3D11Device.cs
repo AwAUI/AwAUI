@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using System.Text;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
@@ -64,10 +63,10 @@ public sealed unsafe class D3D11Device : GpuDevice
         _adapterLuid = adapterLuid;
         try
         {
-            _vertexShader = CompileShader(device, D3D11Shaders.VertexFunction, D3D11Shaders.VertexProfile, vertex: true);
-            _pixelShader = CompileShader(device, D3D11Shaders.FragmentFunction, D3D11Shaders.FragmentProfile, vertex: false);
-            _perspectiveVertexShader = CompileShader(device, D3D11Shaders.PerspectiveVertexFunction, D3D11Shaders.VertexProfile, vertex: true);
-            _perspectivePixelShader = CompileShader(device, D3D11Shaders.PerspectiveFragmentFunction, D3D11Shaders.FragmentProfile, vertex: false);
+            _vertexShader = CreateShaderFromBytecode(device, D3D11Shaders.QuadVertexBytecode, D3D11Shaders.VertexProfile, vertex: true);
+            _pixelShader = CreateShaderFromBytecode(device, D3D11Shaders.QuadFragmentBytecode, D3D11Shaders.FragmentProfile, vertex: false);
+            _perspectiveVertexShader = CreateShaderFromBytecode(device, D3D11Shaders.PerspectiveQuadVertexBytecode, D3D11Shaders.VertexProfile, vertex: true);
+            _perspectivePixelShader = CreateShaderFromBytecode(device, D3D11Shaders.PerspectiveQuadFragmentBytecode, D3D11Shaders.FragmentProfile, vertex: false);
 
             var blendReplace = D3D11Mappings.CreateBlendDesc(GpuBlendState.Replace);
             var blendOver = D3D11Mappings.CreateBlendDesc(GpuBlendState.PremultipliedOver);
@@ -626,54 +625,16 @@ public sealed unsafe class D3D11Device : GpuDevice
         return state;
     }
 
-    static IntPtr CompileShader(IntPtr device, string entryName, string profile, bool vertex)
+    static IntPtr CreateShaderFromBytecode(IntPtr device, ReadOnlySpan<byte> bytecode, string profile, bool vertex)
     {
-        byte[] source = Encoding.UTF8.GetBytes(D3D11Shaders.Source);
-        IntPtr entry = Marshal.StringToHGlobalAnsi(entryName);
-        IntPtr target = Marshal.StringToHGlobalAnsi(profile);
-        IntPtr code = IntPtr.Zero, errors = IntPtr.Zero;
-        try
+        fixed (byte* ptr = bytecode)
         {
-            int hr;
-            fixed (byte* data = source)
-            {
-                hr = D3D11Native.D3DCompile(
-                    (IntPtr)data, (UIntPtr)source.Length, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
-                    entry, target,
-                    D3D11Constants.CompileEnableStrictness | D3D11Constants.CompileOptimizationLevel3,
-                    0, out code, out errors);
-            }
-            if (hr < 0 || code == IntPtr.Zero)
-                throw new GpuException("HLSL shader compilation failed: " + ReadBlob(errors));
-
             IntPtr shader;
-            IntPtr bytecode = Com.BlobGetBufferPointer(code);
-            UIntPtr size = Com.BlobGetBufferSize(code);
-            hr = vertex
-                ? Com.CreateVertexShader(device, bytecode, size, out shader)
-                : Com.CreatePixelShader(device, bytecode, size, out shader);
+            int hr = vertex
+                ? Com.CreateVertexShader(device, (IntPtr)ptr, (UIntPtr)bytecode.Length, out shader)
+                : Com.CreatePixelShader(device, (IntPtr)ptr, (UIntPtr)bytecode.Length, out shader);
             if (hr < 0) throw new GpuException($"Could not create the {profile} shader (HRESULT 0x{hr:X8}).");
             return shader;
-        }
-        finally
-        {
-            Com.Release(errors);
-            Com.Release(code);
-            Marshal.FreeHGlobal(target);
-            Marshal.FreeHGlobal(entry);
-        }
-    }
-
-    static string ReadBlob(IntPtr blob)
-    {
-        if (blob == IntPtr.Zero) return "unknown error";
-        try
-        {
-            return Marshal.PtrToStringAnsi(Com.BlobGetBufferPointer(blob)) ?? "unknown error";
-        }
-        catch (Exception)
-        {
-            return "unknown error";
         }
     }
 

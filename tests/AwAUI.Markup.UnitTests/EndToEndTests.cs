@@ -565,10 +565,10 @@ public class EndToEndTests
         string css = (string)type.GetProperty("StyleSheetSource")!.GetValue(null)!;
         string global = (string)type.GetProperty("GlobalStyleSheetSource")!.GetValue(null)!;
         Assert.Matches("^aw-[0-9a-f]{8}$", scope);
-        Assert.Contains($".box > .t[{scope}]::before", css);
-        Assert.Contains($".box[{scope}] {{ color: red; }}", css);
-        Assert.Contains($".t:hover[{scope}], :is(.a, .b)[{scope}]", css);
-        Assert.Contains(".global-thing { color: green; }", global);
+        Assert.Contains($".box>.t[{scope}]::before", css);
+        Assert.Contains($".box[{scope}]{{color:red}}", css);
+        Assert.Contains($".t:hover[{scope}],:is(.a,.b)[{scope}]", css);
+        Assert.Contains(".global-thing{color:green}", global);
         Assert.Null(asm.Type("TestApp.Card").GetField("__StyleScope"));
 
         var root = new UIRoot();
@@ -596,7 +596,7 @@ public class EndToEndTests
         string scope = (string)type.GetField("__StyleScope")!.GetRawConstantValue()!;
         string css = (string)type.GetProperty("StyleSheetSource")!.GetValue(null)!;
         Assert.Matches("^aw-[0-9a-f]{8}$", scope);
-        Assert.Equal($".outer[{scope}] {{ color: red }}\n.inner[{scope}]::before {{ content: \"»\" }}", css);
+        Assert.Equal($".outer[{scope}]{{color:red}}.inner[{scope}]::before{{content:\"»\"}}", css);
         Assert.Null(type.GetProperty("GlobalStyleSheetSource"));
 
         var root = new UIRoot();
@@ -622,8 +622,8 @@ public class EndToEndTests
         string css = (string)type.GetProperty("StyleSheetSource")!.GetValue(null)!;
         string global = (string)type.GetProperty("GlobalStyleSheetSource")!.GetValue(null)!;
         Assert.Contains(".outer[", css);
-        Assert.Contains(".inline-global { }", global);
-        Assert.Contains(".external-global { color: green }", global);
+        Assert.Contains(".inline-global{}", global);
+        Assert.Contains(".external-global{color:green}", global);
         Assert.DoesNotContain(".unrelated", css);
         Assert.DoesNotContain(".unrelated", global);
     }
@@ -640,14 +640,36 @@ public class EndToEndTests
         string code = r.Generated("AwAUI.GlobalStyles");
         Assert.Contains("internal static partial class AwAUIGlobalStyles", code);
         Assert.Contains("[global::System.Runtime.CompilerServices.ModuleInitializer]", code);
-        Assert.Contains("body { color: #123456; }", code);
-        Assert.Contains(".theme { color: #654321; }", code);
+        Assert.Contains("body{color:#123456}", code);
+        Assert.Contains(".theme{color:#654321}", code);
 
         using var asm = r.Load();
         var type = asm.Type("TestApp.AwAUIGlobalStyles");
         string css = (string)type.GetProperty("Css")!.GetValue(null)!;
         // 按路径排序，构建结果稳定
-        Assert.True(css.IndexOf("body {", StringComparison.Ordinal) < css.IndexOf(".theme {", StringComparison.Ordinal));
+        Assert.True(css.IndexOf("body{", StringComparison.Ordinal) < css.IndexOf(".theme{", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Css_minification_can_be_disabled_via_AwAUICssMinify_property()
+    {
+        var r = new GeneratorHarness()
+            .Property("AwAUICssMinify", "false")
+            .Awaui("Styled.awaui", StyledAwaui)
+            .Awaui("Card.awaui", CardAwaui)
+            .AdditionalFile("Styles/app.css", "/* banner */\nbody { color: #123456; }", ("AwAUIGlobalStylesheet", "true"))
+            .Run();
+        r.AssertNoErrors();
+
+        using var asm = r.Load();
+        var styled = asm.Type("TestApp.Styled");
+        string scope = (string)styled.GetField("__StyleScope")!.GetRawConstantValue()!;
+        string css = (string)styled.GetProperty("StyleSheetSource")!.GetValue(null)!;
+        string global = (string)styled.GetProperty("GlobalStyleSheetSource")!.GetValue(null)!;
+        string appCss = (string)asm.Type("TestApp.AwAUIGlobalStyles").GetProperty("Css")!.GetValue(null)!;
+        Assert.Contains($".box > .t[{scope}]::before {{ content: \"»\"; }}", css);
+        Assert.Contains(".global-thing { color: green; }", global);
+        Assert.Equal("/* banner */\nbody { color: #123456; }", appCss);
     }
 
     [Fact]

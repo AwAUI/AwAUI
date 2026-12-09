@@ -15,7 +15,7 @@ public static class LinuxDesktopBackend
             "Linux",
             "AwAUI.X11",
             static () => new AwAUI.X11.X11Platform(),
-            static preferGpu => preferGpu
+            static preferGpu => DesktopPlatform.IsGpuRendererEnabled && preferGpu
                 ? AwAUI.Rhi.Gles.GlesRenderer.CreateDeferred(preferGpu: true)
                 : new SoftwareRenderBackend());
     }

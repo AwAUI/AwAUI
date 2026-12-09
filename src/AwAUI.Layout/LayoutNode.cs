@@ -24,8 +24,9 @@ public sealed class LayoutNode
     // ---- 脏标记、缓存计数与标志位全部压缩在单个 uint 中（节省 ~16 B/节点） ----
     // bit 0: IsDirty, bit 1: Hidden, bit 2: EscValid, bit 3: EscAbs, bit 4: EscFixed,
     // bit 5: HasFinal, bit 6: GeometryDirty, bits 8-9: BasisFlags,
-    // bits 10-11: MCount (0..2), bits 12-15: CacheCount (0..6), bits 16-19: CacheNext (0..5)
-    uint _flags = FlagDirty;
+    // bits 10-11: MCount (0..2), bits 12-15: CacheCount (0..6), bits 16-19: CacheNext (0..5),
+    // bit 20: SubtreeNeedsRound, bit 21: SubtreeHasGeometryDirty
+    uint _flags = FlagDirty | FlagSubtreeNeedsRound;
     const uint FlagDirty = 1u << 0;
     const uint FlagHidden = 1u << 1;
     const uint FlagEscValid = 1u << 2;
@@ -33,6 +34,8 @@ public sealed class LayoutNode
     const uint FlagEscFixed = 1u << 4;
     const uint FlagHasFinal = 1u << 5;
     const uint FlagGeometryDirty = 1u << 6;
+    const uint FlagSubtreeNeedsRound = 1u << 20;
+    const uint FlagSubtreeHasGeometryDirty = 1u << 21;
 
     internal bool _isDirty { get => (_flags & FlagDirty) != 0; set => _flags = value ? _flags | FlagDirty : _flags & ~FlagDirty; }
     internal bool _hidden { get => (_flags & FlagHidden) != 0; set => _flags = value ? _flags | FlagHidden : _flags & ~FlagHidden; }
@@ -41,6 +44,8 @@ public sealed class LayoutNode
     internal bool _escFixed { get => (_flags & FlagEscFixed) != 0; set => _flags = value ? _flags | FlagEscFixed : _flags & ~FlagEscFixed; }
     internal bool _hasFinal { get => (_flags & FlagHasFinal) != 0; set => _flags = value ? _flags | FlagHasFinal : _flags & ~FlagHasFinal; }
     internal bool _geometryDirty { get => (_flags & FlagGeometryDirty) != 0; set => _flags = value ? _flags | FlagGeometryDirty : _flags & ~FlagGeometryDirty; }
+    internal bool _subtreeNeedsRound { get => (_flags & FlagSubtreeNeedsRound) != 0; set => _flags = value ? _flags | FlagSubtreeNeedsRound : _flags & ~FlagSubtreeNeedsRound; }
+    internal bool _subtreeHasGeometryDirty { get => (_flags & FlagSubtreeHasGeometryDirty) != 0; set => _flags = value ? _flags | FlagSubtreeHasGeometryDirty : _flags & ~FlagSubtreeHasGeometryDirty; }
     internal byte _basisFlags { get => (byte)((_flags >> 8) & 3u); set => _flags = (_flags & ~(3u << 8)) | (((uint)value & 3u) << 8); }
     internal int _mCount { get => (int)((_flags >> 10) & 3u); set => _flags = (_flags & ~(3u << 10)) | (((uint)value & 3u) << 10); }
     internal int _cacheCount { get => (int)((_flags >> 12) & 0xFu); set => _flags = (_flags & ~(0xFu << 12)) | (((uint)value & 0xFu) << 12); }
@@ -117,6 +122,7 @@ public sealed class LayoutNode
 
     // ---- 像素对齐结果 ----
     internal float _snapX, _snapY, _snapW, _snapH;
+    internal float _roundAbsX = float.NaN, _roundAbsY = float.NaN, _roundScale;
     /// <summary>上次像素对齐时内容盒相对边框盒的内缩（边框 + 内边距），用于 <see cref="GeometryDirty"/>。</summary>
     internal BoxEdges _roundInsets;
 
@@ -230,6 +236,7 @@ public sealed class LayoutNode
         for (var n = this; n is not null; n = n._parent)
         {
             n._isDirty = true;
+            n._subtreeNeedsRound = true;
             n._cacheCount = 0;
             n._hasFinal = false;
             n._escValid = false;

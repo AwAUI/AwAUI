@@ -125,6 +125,14 @@ public abstract class StyleElement
     /// </summary>
     public virtual bool IsPlainForStyleSharing => false;
 
+    /// <summary>
+    /// 元素是否可参与预匹配样式共享（同 <see cref="IsPlainForStyleSharing"/>，但允许携带组件作用域样式属性 <see cref="StyleScope"/>）。
+    /// </summary>
+    public virtual bool CanPreMatchShare => IsPlainForStyleSharing;
+
+    /// <summary>组件作用域样式标记（如 <c>aw-xxxxxxxx</c>）；无作用域时为 null。</summary>
+    public virtual string? StyleScope => null;
+
     /// <summary>在元素兄弟中的 1 基位置。默认沿兄弟链计数，可重写为 O(1)。</summary>
     public virtual int GetChildIndex()
     {

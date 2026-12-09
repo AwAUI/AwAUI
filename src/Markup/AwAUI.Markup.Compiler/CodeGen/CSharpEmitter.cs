@@ -51,6 +51,13 @@ public sealed class CSharpEmitOptions
     /// </summary>
     public string? GlobalStyleSheet { get; set; }
 
+    /// <summary>
+    /// 是否对生成的组件样式（<c>&lt;style&gt;</c>、<c>&lt;style global&gt;</c>、<c>X.awaui.css</c>、<c>X.awaui.global.css</c>
+    /// 以及内联 <c>&lt;svg&gt;&lt;style&gt;</c>）执行安全压缩。直接调用编译器时默认 false；源生成器经 MSBuild 属性
+    /// <c>AwAUICssMinify</c> 控制并默认开启。
+    /// </summary>
+    public bool MinifyCss { get; set; }
+
     /// <summary>是否在类中生成 Props 胶水（<c>PropsEqual</c> / <c>AdoptProps</c> / <c>CanAdoptProps</c>）。</summary>
     public bool EmitPropsGlue { get; set; } = true;
 
@@ -253,7 +260,7 @@ public static class CSharpEmitter
                     if (css.Length > 0) css.Append('\n');
                     css.Append(ScopedCss.Rewrite(externalScoped!, styleScope));
                 }
-                scopedCss = css.ToString();
+                scopedCss = _options.MinifyCss ? CssMinifier.Minify(css.ToString()) : css.ToString();
             }
             if (globalStyles.Count > 0 || !string.IsNullOrWhiteSpace(externalGlobal))
             {
@@ -268,7 +275,7 @@ public static class CSharpEmitter
                     if (css.Length > 0) css.Append('\n');
                     css.Append(externalGlobal);
                 }
-                globalCss = css.ToString();
+                globalCss = _options.MinifyCss ? CssMinifier.Minify(css.ToString()) : css.ToString();
             }
 
             // Props 胶水与 @bind 目标
@@ -694,7 +701,7 @@ public static class CSharpEmitter
                         foreach (var a in st.Attributes)
                             if (!a.IsDirective && a.Name != "global") ok &= AppendSvgAttribute(xml, a);
                         xml.Append('>');
-                        AppendXmlEscaped(xml, st.Content, attribute: false);
+                        AppendXmlEscaped(xml, _options.MinifyCss ? CssMinifier.Minify(st.Content) : st.Content, attribute: false);
                         xml.Append("</style>");
                         break;
                     }

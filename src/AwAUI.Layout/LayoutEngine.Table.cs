@@ -1433,6 +1433,7 @@ public sealed partial class LayoutEngine
         n._isDirty = false;
         n._hidden = false;
         n._hasFinal = false;
+        n._subtreeNeedsRound = true;
         n.ClearUsedTracks();
     }
 

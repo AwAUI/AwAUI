@@ -1,8 +1,30 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using AwAUI.Graphics;
 
 namespace AwAUI.Imaging;
+
+/// <summary>图片编解码器裁剪开关（默认全部开启；在 NativeAOT 发布中可按需关闭未使用的格式以缩减二进制体积）。</summary>
+public static class ImagingCodecFeatures
+{
+    public const string JpegSwitchName = "AwAUI.Imaging.Jpeg.Enabled";
+    public const string GifSwitchName = "AwAUI.Imaging.Gif.Enabled";
+    public const string WebPSwitchName = "AwAUI.Imaging.WebP.Enabled";
+    public const string BmpIcoSwitchName = "AwAUI.Imaging.BmpIco.Enabled";
+
+    [FeatureSwitchDefinition(JpegSwitchName)]
+    public static bool IsJpegEnabled { get; } = !AppContext.TryGetSwitch(JpegSwitchName, out bool enabled) || enabled;
+
+    [FeatureSwitchDefinition(GifSwitchName)]
+    public static bool IsGifEnabled { get; } = !AppContext.TryGetSwitch(GifSwitchName, out bool enabled) || enabled;
+
+    [FeatureSwitchDefinition(WebPSwitchName)]
+    public static bool IsWebPEnabled { get; } = !AppContext.TryGetSwitch(WebPSwitchName, out bool enabled) || enabled;
+
+    [FeatureSwitchDefinition(BmpIcoSwitchName)]
+    public static bool IsBmpIcoEnabled { get; } = !AppContext.TryGetSwitch(BmpIcoSwitchName, out bool enabled) || enabled;
+}
 
 /// <summary>按文件签名识别出的图片格式。</summary>
 public enum ImageFormat
@@ -30,11 +52,11 @@ public static class ImageDecoder
     public static ImageFormat DetectFormat(ReadOnlySpan<byte> header)
     {
         if (PngCodec.CanDecode(header)) return ImageFormat.Png;
-        if (JpegCodec.CanDecode(header)) return ImageFormat.Jpeg;
-        if (GifCodec.CanDecode(header)) return ImageFormat.Gif;
-        if (WebPCodec.CanDecode(header)) return ImageFormat.WebP;
-        if (IcoCodec.CanDecode(header)) return ImageFormat.Ico;
-        if (BmpCodec.CanDecode(header)) return ImageFormat.Bmp;
+        if (ImagingCodecFeatures.IsJpegEnabled && JpegCodec.CanDecode(header)) return ImageFormat.Jpeg;
+        if (ImagingCodecFeatures.IsGifEnabled && GifCodec.CanDecode(header)) return ImageFormat.Gif;
+        if (ImagingCodecFeatures.IsWebPEnabled && WebPCodec.CanDecode(header)) return ImageFormat.WebP;
+        if (ImagingCodecFeatures.IsBmpIcoEnabled && IcoCodec.CanDecode(header)) return ImageFormat.Ico;
+        if (ImagingCodecFeatures.IsBmpIcoEnabled && BmpCodec.CanDecode(header)) return ImageFormat.Bmp;
         return ImageFormat.Unknown;
     }
 
@@ -91,15 +113,15 @@ public static class ImageDecoder
                 {
                     throw new InvalidDataException("PNG data is corrupt.", ex);
                 }
-            case ImageFormat.Jpeg:
+            case ImageFormat.Jpeg when ImagingCodecFeatures.IsJpegEnabled:
                 return JpegCodec.Decode(data);
-            case ImageFormat.Gif:
+            case ImageFormat.Gif when ImagingCodecFeatures.IsGifEnabled:
                 return GifCodec.Decode(data);
-            case ImageFormat.WebP:
+            case ImageFormat.WebP when ImagingCodecFeatures.IsWebPEnabled:
                 return WebPCodec.Decode(data);
-            case ImageFormat.Bmp:
+            case ImageFormat.Bmp when ImagingCodecFeatures.IsBmpIcoEnabled:
                 return BmpCodec.Decode(data);
-            case ImageFormat.Ico:
+            case ImageFormat.Ico when ImagingCodecFeatures.IsBmpIcoEnabled:
                 return IcoCodec.Decode(data);
             default:
                 throw new NotSupportedException("Unrecognized image format.");
@@ -116,9 +138,9 @@ public static class ImageDecoder
         if (data == null) throw new ArgumentNullException(nameof(data));
         switch (DetectFormat(data))
         {
-            case ImageFormat.Gif:
+            case ImageFormat.Gif when ImagingCodecFeatures.IsGifEnabled:
                 return GifCodec.DecodeAnimation(data);
-            case ImageFormat.WebP:
+            case ImageFormat.WebP when ImagingCodecFeatures.IsWebPEnabled:
                 return WebPCodec.DecodeAnimation(data);
             default:
                 using (var bitmap = Decode(data)) return AnimatedImage.FromStill(bitmap);

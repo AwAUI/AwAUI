@@ -426,4 +426,24 @@ public abstract class ElementNode : Node
         if (_handlers.HasValue || (oldNode is not null && oldNode._handlers.HasValue))
             element.SetHandlers(in _handlers);
     }
+
+    internal bool PlainElementFieldsEqual(ElementNode other)
+    {
+        if (_handlers.HasValue || other._handlers.HasValue) return false;
+        if (Class != other.Class || Style != other.Style) return false;
+        var a = _extras;
+        var b = other._extras;
+        if (a is not null || b is not null)
+        {
+            if (!ReferenceEquals(a?.Ref, b?.Ref) || !ReferenceEquals(a?.ScrollController, b?.ScrollController)) return false;
+            if (!string.Equals(a?.Id, b?.Id, StringComparison.Ordinal)
+                || !string.Equals(a?.Scope, b?.Scope, StringComparison.Ordinal)
+                || (a?.Role ?? Role.None) != (b?.Role ?? Role.None)
+                || !string.Equals(a?.AriaLabel, b?.AriaLabel, StringComparison.Ordinal)
+                || a?.TabIndex != b?.TabIndex
+                || !AttributeMap.ContentEquals(a?.Attributes, b?.Attributes))
+                return false;
+        }
+        return NodeList.NullableEquals(_children, other._children);
+    }
 }

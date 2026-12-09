@@ -28,6 +28,7 @@ public sealed partial class StyleEngine
         public int SelfEquivId;
         public ComputedStyle? ParentStyle;
         public string? Tag;
+        public string? Scope;
         public IReadOnlyList<string>? Classes;
         public int StateKey;
         public ComputedStyle? Result;
@@ -78,10 +79,12 @@ public sealed partial class StyleEngine
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static uint ComputeSharingHash(int parentEquivId, ComputedStyle parentStyle, string tag, IReadOnlyList<string> classes, int stateKey)
+    static uint ComputeSharingHash(int parentEquivId, ComputedStyle parentStyle, string tag, string? scope, IReadOnlyList<string> classes, int stateKey)
     {
         uint h = unchecked((uint)parentEquivId * 2654435761u ^ (uint)RuntimeHelpers.GetHashCode(parentStyle));
         h = unchecked((h ^ (uint)AsciiCase.Comparer.GetHashCode(tag)) * 16777619u ^ (uint)stateKey);
+        if (scope is not null)
+            h = unchecked((h ^ (uint)StringComparer.Ordinal.GetHashCode(scope)) * 16777619u);
         if (classes is string[] arr)
         {
             for (int i = 0; i < arr.Length; i++)
@@ -125,7 +128,7 @@ public sealed partial class StyleEngine
         parentEquivId = 0;
         if (_batchDepth == 0 || !StyleSharingEnabled || !MatchedCacheEnabled
             || _hasContainerRules || _scopedIndex.Count > 0 || parent.IsAnimatedSample
-            || !element.IsPlainForStyleSharing || element.IsRoot)
+            || !element.CanPreMatchShare || element.IsRoot)
             return null;
 
         var parentEl = element.Parent;
@@ -133,9 +136,10 @@ public sealed partial class StyleEngine
 
         parentEquivId = GetOrAssignParentEquivId(parentEl);
         var tag = element.Tag;
+        var scope = element.StyleScope;
         var classes = element.Classes;
         int stateKey = (int)element.States | (element.CanBeDisabled ? 0x10000 : 0);
-        uint hash = ComputeSharingHash(parentEquivId, parent, tag, classes, stateKey);
+        uint hash = ComputeSharingHash(parentEquivId, parent, tag, scope, classes, stateKey);
         slot = (int)(hash & (StyleSharingSets - 1)) * StyleSharingWays;
 
         var table = _sharingTable;
@@ -148,6 +152,7 @@ public sealed partial class StyleEngine
             if (e.ParentEquivId == parentEquivId
                 && ReferenceEquals(e.ParentStyle, parent)
                 && e.StateKey == stateKey
+                && string.Equals(e.Scope, scope, StringComparison.Ordinal)
                 && (ReferenceEquals(e.Tag, tag) || AsciiCase.EqualsIgnoreCase(e.Tag!, tag))
                 && SameClasses(e.Classes!, classes))
             {
@@ -201,6 +206,7 @@ public sealed partial class StyleEngine
             SelfEquivId = selfEquivId,
             ParentStyle = parent,
             Tag = element.Tag,
+            Scope = element.StyleScope,
             Classes = element.Classes,
             StateKey = (int)element.States | (element.CanBeDisabled ? 0x10000 : 0),
             Result = result,

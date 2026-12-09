@@ -269,8 +269,15 @@ public sealed partial class LayoutEngine
             }
             else
             {
-                var o = MeasureItem(ref ctx, it.Node, it.Target, float.NaN, SizingMode.Inherent, false);
+                // 叶子节点在 row 基线对齐时直接顺带求取基线，避免下方基线步骤因 RequestBaseline 变为 true 而二次未命中缓存重算
+                bool leafFirstBase = ctx.IsRow && it.Align == ItemBaseline && it.Node.Measure is not null && it.Node.ChildCount == 0;
+                bool leafLastBase = ctx.IsRow && it.Align == ItemLastBaseline && it.Node.Measure is not null && it.Node.ChildCount == 0;
+                var o = MeasureItem(ref ctx, it.Node, it.Target, float.NaN, SizingMode.Inherent, leafFirstBase, leafLastBase);
                 it.HypCross = ctx.IsRow ? o.Height : o.Width;
+                if (leafFirstBase)
+                    it.Baseline = it.MarginCrossStart + (IsDef(o.Baseline) ? o.Baseline : it.HypCross);
+                else if (leafLastBase)
+                    it.Baseline = it.MarginCrossStart + (IsDef(o.Last) ? o.Last : it.HypCross);
             }
         }
 
@@ -280,11 +287,13 @@ public sealed partial class LayoutEngine
             ref var it = ref items[i];
             if (it.Align == ItemBaseline)
             {
+                if (!IsDef(it.SizeCross) && it.Node.Measure is not null && it.Node.ChildCount == 0) continue;
                 var o = MeasureItem(ref ctx, it.Node, it.Target, it.HypCross, SizingMode.Inherent, true);
                 it.Baseline = it.MarginCrossStart + (IsDef(o.Baseline) ? o.Baseline : it.HypCross);
             }
             else if (it.Align == ItemLastBaseline)
             {
+                if (!IsDef(it.SizeCross) && it.Node.Measure is not null && it.Node.ChildCount == 0) continue;
                 var o = MeasureItem(ref ctx, it.Node, it.Target, it.HypCross, SizingMode.Inherent, false, true);
                 it.Baseline = it.MarginCrossStart + (IsDef(o.Last) ? o.Last : it.HypCross);
             }

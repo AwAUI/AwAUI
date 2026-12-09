@@ -15,7 +15,7 @@ public static class MacOSDesktopBackend
             "macOS",
             "AwAUI.MacOS",
             static () => new AwAUI.MacOS.MacPlatform(),
-            static preferGpu => preferGpu
+            static preferGpu => DesktopPlatform.IsGpuRendererEnabled && preferGpu
                 ? AwAUI.Rhi.Metal.MetalRenderer.Create(preferGpu: true)
                 : new SoftwareRenderBackend());
     }

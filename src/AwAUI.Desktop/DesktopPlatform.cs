@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using AwAUI.Graphics;
 using AwAUI.Platform;
 using AwAUI.Render;
@@ -14,6 +15,16 @@ namespace AwAUI.Desktop;
 /// </summary>
 public static class DesktopPlatform
 {
+    public const string GpuRendererSwitchName = "AwAUI.Desktop.GpuRenderer.Enabled";
+
+    /// <summary>
+    /// GPU 渲染后端裁剪开关 <c>AwAUI.Desktop.GpuRenderer.Enabled</c>（默认 <c>true</c>）。
+    /// 纯软件渲染的 NativeAOT 发布设为 <c>false</c> 时，可由 ILLink / ILC 彻底裁剪平台 GPU RHI 与着色器字节码。
+    /// </summary>
+    [FeatureSwitchDefinition(GpuRendererSwitchName)]
+    public static bool IsGpuRendererEnabled { get; } =
+        !AppContext.TryGetSwitch(GpuRendererSwitchName, out bool enabled) || enabled;
+
     sealed class BackendRegistration
     {
         public BackendRegistration(
@@ -87,15 +98,16 @@ public static class DesktopPlatform
     /// <summary>创建当前目标平台的渲染后端。</summary>
     public static RenderBackend CreateRenderer(bool preferGpu = false)
     {
+        bool useGpu = IsGpuRendererEnabled && preferGpu;
         if (s_registered is { } reg)
-            return reg.RendererFactory(preferGpu);
+            return reg.RendererFactory(useGpu);
 
 #if AWAUI_DESKTOP_WIN32
-        return preferGpu ? AwAUI.Rhi.D3D11.D3D11Renderer.Create(preferGpu: true) : new SoftwareRenderBackend();
+        return useGpu ? AwAUI.Rhi.D3D11.D3D11Renderer.Create(preferGpu: true) : new SoftwareRenderBackend();
 #elif AWAUI_DESKTOP_MACOS
-        return preferGpu ? AwAUI.Rhi.Metal.MetalRenderer.Create(preferGpu: true) : new SoftwareRenderBackend();
+        return useGpu ? AwAUI.Rhi.Metal.MetalRenderer.Create(preferGpu: true) : new SoftwareRenderBackend();
 #elif AWAUI_DESKTOP_X11
-        return preferGpu ? AwAUI.Rhi.Gles.GlesRenderer.CreateDeferred(preferGpu: true) : new SoftwareRenderBackend();
+        return useGpu ? AwAUI.Rhi.Gles.GlesRenderer.CreateDeferred(preferGpu: true) : new SoftwareRenderBackend();
 #else
         return new SoftwareRenderBackend();
 #endif

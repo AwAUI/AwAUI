@@ -385,6 +385,13 @@ public sealed class ImageContent
     /// <summary>矢量图（SVG 文档）。</summary>
     public static ImageContent FromSvg(SvgDocument document) => new(null, false, null, document ?? throw new ArgumentNullException(nameof(document)));
 
+    public const string SvgSwitchName = "AwAUI.UI.Svg.Enabled";
+
+    /// <summary>SVG 解码裁剪开关（默认 <c>true</c>；设为 <c>false</c> 时可在无 SVG 引用的 NativeAOT 应用中裁剪 <c>AwAUI.Svg</c>）。</summary>
+    [System.Diagnostics.CodeAnalysis.FeatureSwitchDefinition(SvgSwitchName)]
+    public static bool IsSvgEnabled { get; } =
+        !AppContext.TryGetSwitch(SvgSwitchName, out bool enabled) || enabled;
+
     /// <summary>
     /// 解码编码数据：按文件头识别位图格式（GIF / WebP 可能是动画），识别不了而内容像 XML / SVG 文本时按 SVG 解析。
     /// 位图解码的耗时与内存受 <c>AwAUI.Imaging</c> 的限制约束（与输入大小成比例），SVG 受 <see cref="SvgParseOptions"/> 约束。
@@ -396,7 +403,7 @@ public sealed class ImageContent
         switch (format)
         {
             case ImageFormat.Unknown:
-                if (LooksLikeSvg(data)) return FromSvg(SvgDocument.Parse(data, context?.SvgOptions));
+                if (IsSvgEnabled && LooksLikeSvg(data)) return FromSvg(SvgDocument.Parse(data, context?.SvgOptions));
                 throw new NotSupportedException("无法识别的图片格式。");
             case ImageFormat.Gif:
             case ImageFormat.WebP:

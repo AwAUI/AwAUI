@@ -852,6 +852,10 @@ internal sealed class ScrollManager
     float _thumbStartPointer;
     double _thumbStartOffset;
 
+    /// <summary>指定指针当前是否正被滚动条拖动或触摸滚动跟踪。</summary>
+    internal bool IsPointerActive(long pointerId) =>
+        (_thumbDrag is not null && _thumbPointer == pointerId) || (_touch is { } t && t.PointerId == pointerId);
+
     /// <summary>
     /// 指针事件的预处理：滚动条上的按下 / 拖动、触摸拖动滚动（越过触摸容差后取消点击）。返回 true 表示事件被滚动系统消费，不再派发给元素。
     /// </summary>
@@ -894,7 +898,7 @@ internal sealed class ScrollManager
             case RawPointerEventType.Move:
             {
                 if (_touch is { } t && raw.PointerId == t.PointerId) return TouchMove(t, raw);
-                if (raw.Device == PointerType.Mouse) UpdateHover(raw.Position, hit);
+                if (raw.Device == PointerType.Mouse && raw.Buttons == PointerButtons.None) UpdateHover(raw.Position, hit);
                 return false;
             }
             case RawPointerEventType.Up:

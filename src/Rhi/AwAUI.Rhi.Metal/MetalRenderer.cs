@@ -27,7 +27,7 @@ public static class MetalRenderer
     /// <summary>创建 GPU（Metal）后端；不支持 Metal、或设备与着色器初始化失败时返回 null。</summary>
     public static MetalRenderBackend? TryCreate()
     {
-        if (!MetalDevice.IsSupported) return null;
+        if (!MetalDevice.IsApplePlatform()) return null;
         MetalDevice device;
         try
         {
@@ -35,6 +35,8 @@ public static class MetalRenderer
         }
         catch (GpuException) { return null; }
         catch (PlatformNotSupportedException) { return null; }
+        catch (DllNotFoundException) { return null; }
+        catch (EntryPointNotFoundException) { return null; }
         try
         {
             return new MetalRenderBackend(device);

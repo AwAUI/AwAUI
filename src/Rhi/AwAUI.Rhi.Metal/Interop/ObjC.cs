@@ -50,6 +50,7 @@ internal static unsafe class ObjC
     [DllImport(Lib)] public static extern IntPtr objc_autoreleasePoolPush();
     [DllImport(Lib)] public static extern void objc_autoreleasePoolPop(IntPtr pool);
     [DllImport(LibSystem)] static extern IntPtr dlopen(byte* path, int mode);
+    [DllImport(LibSystem)] public static extern IntPtr dispatch_data_create(void* buffer, UIntPtr size, IntPtr queue, IntPtr destructor);
     [DllImport(CoreFoundationFramework)] public static extern void CFRelease(IntPtr cf);
 
     [DllImport(MetalFramework)] public static extern IntPtr MTLCreateSystemDefaultDevice();
@@ -95,30 +96,53 @@ internal static unsafe class ObjC
     public static extern void SendCopyTextureToBuffer(IntPtr self, IntPtr sel, IntPtr source, ulong slice, ulong level, MTLOrigin origin,
         MTLSize size, IntPtr buffer, ulong offset, ulong bytesPerRow, ulong bytesPerImage);
 
-    static readonly Dictionary<string, IntPtr> Selectors = new();
-    static readonly Dictionary<string, IntPtr> Classes = new();
+    const int MaxReferenceCacheEntries = 2048;
+    static readonly Dictionary<string, IntPtr> Selectors = new(StringComparer.Ordinal);
+    static readonly Dictionary<string, IntPtr> Classes = new(StringComparer.Ordinal);
 
-    // 按引用的选择器快照：调用点传入的几乎都是字符串字面量（驻留，引用恒定）。热路径（编码命令、分发事件）
-    // 先在只读快照里按引用查找：不哈希字符串内容、不加锁。未命中时走加锁的按内容查找，并以写时复制把驻留字符串加入快照。
+    // 双层无锁只读快照：NativeAOT 下冻结字符串字面量的 string.IsInterned 返回 null，但字面量引用恒定；
+    // 用容量上限代替 IsInterned 过滤，使 NativeAOT 与 JIT 都能走零锁、零字符哈希的引用查找快路径。
     static Dictionary<string, IntPtr> s_selectorsByReference = new(ReferenceComparer.Instance);
+    static Dictionary<string, IntPtr> s_selectorsByValue = new(StringComparer.Ordinal);
+    static Dictionary<string, IntPtr> s_classesByReference = new(ReferenceComparer.Instance);
+    static Dictionary<string, IntPtr> s_classesByValue = new(StringComparer.Ordinal);
 
     public static IntPtr Sel(string name)
     {
         if (Volatile.Read(ref s_selectorsByReference).TryGetValue(name, out var cached)) return cached;
+        if (Volatile.Read(ref s_selectorsByValue).TryGetValue(name, out cached))
+        {
+            TryPublishReference(ref s_selectorsByReference, Selectors, name, cached);
+            return cached;
+        }
         lock (Selectors)
         {
             if (!Selectors.TryGetValue(name, out var s))
             {
                 fixed (byte* p = Utf8(name)) s = sel_registerName(p);
                 Selectors[name] = s;
+                var nextVal = new Dictionary<string, IntPtr>(s_selectorsByValue, StringComparer.Ordinal) { [name] = s };
+                Volatile.Write(ref s_selectorsByValue, nextVal);
             }
-            // 只收录驻留字符串：动态拼出的名字每次都是新引用，收录只会让快照无限增长
-            if (ReferenceEquals(string.IsInterned(name), name))
+            if (s_selectorsByReference.Count < MaxReferenceCacheEntries && !s_selectorsByReference.ContainsKey(name))
             {
-                var next = new Dictionary<string, IntPtr>(s_selectorsByReference, ReferenceComparer.Instance) { [name] = s };
-                Volatile.Write(ref s_selectorsByReference, next);
+                var nextRef = new Dictionary<string, IntPtr>(s_selectorsByReference, ReferenceComparer.Instance) { [name] = s };
+                Volatile.Write(ref s_selectorsByReference, nextRef);
             }
             return s;
+        }
+    }
+
+    static void TryPublishReference(ref Dictionary<string, IntPtr> snapshot, object sync, string key, IntPtr value)
+    {
+        if (Volatile.Read(ref snapshot).Count >= MaxReferenceCacheEntries) return;
+        lock (sync)
+        {
+            if (snapshot.Count < MaxReferenceCacheEntries && !snapshot.ContainsKey(key))
+            {
+                var next = new Dictionary<string, IntPtr>(snapshot, ReferenceComparer.Instance) { [key] = value };
+                Volatile.Write(ref snapshot, next);
+            }
         }
     }
 
@@ -131,11 +155,35 @@ internal static unsafe class ObjC
 
     public static IntPtr TryClass(string name)
     {
+        if (Volatile.Read(ref s_classesByReference).TryGetValue(name, out var cached)) return cached;
+        if (Volatile.Read(ref s_classesByValue).TryGetValue(name, out cached))
+        {
+            TryPublishReference(ref s_classesByReference, Classes, name, cached);
+            return cached;
+        }
         lock (Classes)
         {
-            if (Classes.TryGetValue(name, out var c)) return c;
+            if (Classes.TryGetValue(name, out var c))
+            {
+                if (s_classesByReference.Count < MaxReferenceCacheEntries && !s_classesByReference.ContainsKey(name))
+                {
+                    var nextRef = new Dictionary<string, IntPtr>(s_classesByReference, ReferenceComparer.Instance) { [name] = c };
+                    Volatile.Write(ref s_classesByReference, nextRef);
+                }
+                return c;
+            }
             fixed (byte* p = Utf8(name)) c = objc_getClass(p);
-            if (c != IntPtr.Zero) Classes[name] = c;
+            if (c != IntPtr.Zero)
+            {
+                Classes[name] = c;
+                var nextVal = new Dictionary<string, IntPtr>(s_classesByValue, StringComparer.Ordinal) { [name] = c };
+                Volatile.Write(ref s_classesByValue, nextVal);
+                if (s_classesByReference.Count < MaxReferenceCacheEntries)
+                {
+                    var nextRef = new Dictionary<string, IntPtr>(s_classesByReference, ReferenceComparer.Instance) { [name] = c };
+                    Volatile.Write(ref s_classesByReference, nextRef);
+                }
+            }
             return c;
         }
     }

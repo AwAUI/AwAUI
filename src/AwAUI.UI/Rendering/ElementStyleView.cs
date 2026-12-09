@@ -125,6 +125,10 @@ internal sealed partial class RenderBox
 
     public override bool IsPlainForStyleSharing => Element.IsPlainForStyleSharing && InlineOverride is null;
 
+    public override bool CanPreMatchShare => Element.CanPreMatchShare && InlineOverride is null;
+
+    public override string? StyleScope => Element.Scope;
+
     public override int GetChildIndex() => Element.GetChildIndex();
 
     public override int GetChildIndexFromEnd() => Element.GetChildIndexFromEnd();

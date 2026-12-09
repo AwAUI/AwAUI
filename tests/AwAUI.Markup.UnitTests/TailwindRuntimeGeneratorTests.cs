@@ -27,9 +27,19 @@ public class TailwindRuntimeGeneratorTests
         Assert.Contains("@import \"\"tailwindcss/utilities.css\"\";", code);
         Assert.Contains("public static global::AwAUI.Tailwind.Runtime.TailwindRuntime CreateRuntime()", code);
         Assert.Contains("=> new global::AwAUI.Tailwind.Runtime.TailwindRuntime(EntryCss, Candidates, new global::AwAUI.Tailwind.TailwindOptions", code);
-        // 运行时必须沿用构建期的主题根选择器，否则 :host 会让 AwAUI.Css 丢弃整条主题规则
+        // 运行时必须沿用构建期的主题根选择器与压缩选项，否则 :host 会让 AwAUI.Css 丢弃整条主题规则
         Assert.Contains("ThemeRootSelector = \":root\",", code);
+        Assert.Contains("Minify = true,", code);
         Assert.Contains("Preflight = global::AwAUI.Tailwind.PreflightKind.AwAUI,", code);
+
+        var unminified = new GeneratorHarness { AssemblyName = "RuntimeApp" }
+            .Property("AwAUITailwindRegister", "false")
+            .Property("AwAUITailwindRuntime", "true")
+            .Property("AwAUICssMinify", "false")
+            .TailwindStylesheet("Styles/app.css", "@import \"tailwindcss/utilities.css\";")
+            .Awaui("A.awaui", """<div class="p-2">x</div>""")
+            .Run();
+        Assert.Contains("Minify = false,", Styles(unminified));
     }
 
     [Fact]

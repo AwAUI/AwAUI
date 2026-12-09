@@ -13,10 +13,10 @@ public class TailwindBuildTests
     [Fact]
     public void Generated_stylesheet_contains_only_classes_from_the_source_scope()
     {
-        Assert.Contains(".p-4 {", TailwindStyles.Css);
-        Assert.Contains(".bg-primary {", TailwindStyles.Css);
+        Assert.Contains(".p-4{", TailwindStyles.Css);
+        Assert.Contains(".bg-primary{", TailwindStyles.Css);
         Assert.Contains(".data-\\[state\\=open\\]\\:p-6[data-state=\"open\"]", TailwindStyles.Css);
-        Assert.Contains("@layer theme", TailwindStyles.Css);
+        Assert.Contains("@layer theme{", TailwindStyles.Css);
         Assert.DoesNotContain(":host", TailwindStyles.Css);
         // Components/ 下的组件不在 @source 范围内（source(none) 关闭了自动检测）
         Assert.DoesNotContain(".counter", TailwindStyles.Css);

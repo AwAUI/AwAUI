@@ -25,14 +25,14 @@
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
   </ItemGroup>
 
-  <!-- 体积优先的 NativeAOT 预设：附加 -p:SizeOptimized=true -->
+  <!-- 裁剪与速度兼顾的 NativeAOT 预设：附加 -p:SizeOptimized=true（默认保持 OptimizationPreference=Speed，避免牺牲 SIMD 光栅与动画展开吞吐；极端体积需求可显式传 -p:OptimizationPreference=Size） -->
   <PropertyGroup Condition="'$(NativeAot)' == 'true' and '$(SizeOptimized)' == 'true'">
     <StripSymbols>true</StripSymbols>
     <DebugType>None</DebugType>
     <DebugSymbols>false</DebugSymbols>
     <InvariantGlobalization>true</InvariantGlobalization>
     <InvariantTimezone>true</InvariantTimezone>
-    <OptimizationPreference>Size</OptimizationPreference>
+    <OptimizationPreference Condition="'$(OptimizationPreference)' == ''">Speed</OptimizationPreference>
     <StackTraceSupport>false</StackTraceSupport>
     <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <IlcFoldIdenticalMethodBodies>all</IlcFoldIdenticalMethodBodies>

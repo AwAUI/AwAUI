@@ -36,7 +36,7 @@ public sealed class FontCollection : FontManager
     readonly HashSet<string> _familySet = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, List<Entry>> _byFamily = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, string[]> _generic = new(StringComparer.OrdinalIgnoreCase);
-    readonly Dictionary<(int, int, FontStyle, FontStretch, string, string), FontFace?> _fallbackCache = new();
+    readonly Dictionary<FallbackKey, FontFace?> _fallbackCache = new();
     const int MaxFallbackCache = 4096;
     // 匹配结果缓存：按（族名列表、字重、风格、字宽）记忆。注册字体、通用族名映射或系统字体变化时清空。
     // 命中时只做一次哈希与字典查找，不再加迭代器、不再分配；条目数受样式数量限制。
@@ -205,6 +205,8 @@ public sealed class FontCollection : FontManager
             if (_matchCache.TryGetValue(key, out var cached)) return cached;
 
             FontFace? result = null;
+            // 第一遍：先按已注册字体、通用族名与系统文件名提示匹配整个回退链，避免首个跨平台族名（如 macOS/Linux 上的 "Segoe UI"）
+            // 直接触发全盘 BuildSystemIndex() 扫描数百个字体文件。
             foreach (var family in ExpandFamilies(query.Families))
             {
                 if (_byFamily.TryGetValue(family, out var list) && list.Count > 0)
@@ -212,17 +214,30 @@ public sealed class FontCollection : FontManager
                     result = SelectBest(list, query)?.Face;
                     break;
                 }
-                // 系统字体：族名（含未映射的通用族名解析出的默认族）按需加载
-                var system = ResolveSystemFamily(family, query);
+                var system = ResolveSystemFamily(family, query, allowFullIndex: false);
                 if (system is not null)
                 {
                     result = system.Face;
                     break;
                 }
             }
+            // 第二遍：仅当整个族名回退链在快速路径全部未命中时，才建立系统字体全量索引做深度查找
+            if (result is null && _systemFonts is not null)
+            {
+                foreach (var family in ExpandFamilies(query.Families))
+                {
+                    if (_byFamily.TryGetValue(family, out var list) && list.Count > 0) break;
+                    var system = ResolveSystemFamily(family, query, allowFullIndex: true);
+                    if (system is not null)
+                    {
+                        result = system.Face;
+                        break;
+                    }
+                }
+            }
             // 指定的族名都不存在：退回系统默认族（与浏览器对未知 font-family 的处理一致）
             if (result is null && _systemFonts?.DefaultFamilyName is { } defaultFamily)
-                result = ResolveSystemFamily(defaultFamily, query)?.Face;
+                result = ResolveSystemFamily(defaultFamily, query, allowFullIndex: true)?.Face;
 
             if (_matchCache.Count >= MaxMatchCache) _matchCache.Clear();
             _matchCache[key.Detach()] = result;
@@ -240,8 +255,7 @@ public sealed class FontCollection : FontManager
         FontFace? result;
         lock (_lock)
         {
-            var key = (codePoint, baseQuery.Weight.Value, baseQuery.Style, baseQuery.Stretch,
-                string.Join("\u0001", baseQuery.Families), locale ?? string.Empty);
+            var key = new FallbackKey(codePoint, baseQuery, locale);
             if (_fallbackCache.TryGetValue(key, out var cached)) return cached;
 
             result = null;
@@ -262,7 +276,7 @@ public sealed class FontCollection : FontManager
             if (result is null) result = SystemFallback(codePoint, baseQuery, locale, visited, candidates);
 
             if (_fallbackCache.Count >= MaxFallbackCache) _fallbackCache.Clear();
-            _fallbackCache[key] = result;
+            _fallbackCache[key.Detach()] = result;
         }
         // 缺字：让应用有机会按需下载并注册字体（design/19「Web 平台没有系统字体」）；在锁外通知
         if (result is null) RaiseMissingGlyph(codePoint, locale);
@@ -274,9 +288,14 @@ public sealed class FontCollection : FontManager
     {
         var provider = _systemFonts;
         if (provider is null || provider.FontFiles.Count == 0) return null;
-        foreach (var family in provider.GetFallbackFamilies(codePoint, locale))
-            if (ResolveSystemFamily(family, query) is { } entry && Covers(entry.Face, codePoint)) return entry.Face;
-        if (provider.DefaultFamilyName is { } defaultFamily && ResolveSystemFamily(defaultFamily, query) is { } fallback
+        var fallbackFamilies = provider.GetFallbackFamilies(codePoint, locale);
+        foreach (var family in fallbackFamilies)
+            if (ResolveSystemFamily(family, query, allowFullIndex: false) is { } fastEntry && Covers(fastEntry.Face, codePoint))
+                return fastEntry.Face;
+        foreach (var family in fallbackFamilies)
+            if (ResolveSystemFamily(family, query, allowFullIndex: true) is { } entry && Covers(entry.Face, codePoint))
+                return entry.Face;
+        if (provider.DefaultFamilyName is { } defaultFamily && ResolveSystemFamily(defaultFamily, query, allowFullIndex: true) is { } fallback
             && Covers(fallback.Face, codePoint))
             return fallback.Face;
 
@@ -298,7 +317,7 @@ public sealed class FontCollection : FontManager
             }
             if (!cached) _systemFaces[path] = faces;
             // 同一个族的其他风格可能在别的文件里（arial.ttf / arialbd.ttf）：按族名解析出风格最接近的字型
-            return ResolveSystemFamily(hit.Descriptor.FamilyName, query) is { } best && Covers(best.Face, codePoint)
+            return ResolveSystemFamily(hit.Descriptor.FamilyName, query, allowFullIndex: true) is { } best && Covers(best.Face, codePoint)
                 ? best.Face
                 : hit;
         }
@@ -308,22 +327,27 @@ public sealed class FontCollection : FontManager
     }
 
     /// <summary>
-    /// 解析一个族名对应的系统字型：先按文件名猜测（少数文件），再查全量索引。
+    /// 解析一个族名对应的系统字型：先按文件名猜测（少数文件），再按需查全量索引。
     /// 返回风格最接近 <paramref name="query"/> 的字型；没有该族时返回 null。
     /// </summary>
-    Entry? ResolveSystemFamily(string family, in FontQuery query)
+    Entry? ResolveSystemFamily(string family, in FontQuery query, bool allowFullIndex)
     {
         if (_systemFonts is null || string.IsNullOrWhiteSpace(family)) return null;
-        var entries = _systemFamilies.TryGetValue(family, out var cached)
-            ? cached
-            : _systemFamilies[family] = LookupSystemFamily(family);
-        return entries is { Length: > 0 } ? SelectBest(new List<Entry>(entries), query) : null;
+        if (!_systemFamilies.TryGetValue(family, out var entries))
+        {
+            entries = LookupSystemFamily(family, allowFullIndex);
+            // 只有在命中或全量索引已建立时才写入缓存（避免快速遍把需要全量索引才能发现的字族永久记为 null）
+            if (entries is not null || _systemIndexBuilt)
+                _systemFamilies[family] = entries;
+        }
+        return entries is { Length: > 0 } ? SelectBest(entries, query) : null;
     }
 
-    Entry[]? LookupSystemFamily(string family)
+    Entry[]? LookupSystemFamily(string family, bool allowFullIndex)
     {
-        // 通用族名没有映射时使用平台默认族
-        if (!_generic.ContainsKey(family) && IsGenericFamily(family)) family = _systemFonts!.DefaultFamilyName ?? family;
+        // 通用族名没有映射时使用平台对应默认族
+        if (!_generic.ContainsKey(family) && IsGenericFamily(family))
+            family = ResolveGenericDefaultFamily(family) ?? _systemFonts!.DefaultFamilyName ?? family;
         var normalized = NormalizeFamily(family);
         if (normalized.Length == 0) return null;
 
@@ -340,6 +364,8 @@ public sealed class FontCollection : FontManager
             }
             if (hints.Count > 0) return hints.ToArray();
         }
+
+        if (!allowFullIndex && !_systemIndexBuilt) return null;
 
         // 2. 全量索引（Windows 的系统字体文件名与族名无关，例如 msyh.ttc → Microsoft YaHei）。
         //    索引只记录位置，命中后再加载该族的字型。
@@ -379,6 +405,7 @@ public sealed class FontCollection : FontManager
         ["pingfang"] = "PingFang SC", ["hiraginosans"] = "Hiragino Sans",
         ["hiraginosansgb"] = "Hiragino Sans GB", ["applesdgothicneo"] = "Apple SD Gothic Neo",
         ["applegothic"] = "AppleGothic", ["arialunicode"] = "Arial Unicode MS",
+        ["consola"] = "Consolas", ["consolab"] = "Consolas", ["consolai"] = "Consolas", ["consolaz"] = "Consolas",
     };
 
     void BuildSystemIndex()
@@ -446,6 +473,8 @@ public sealed class FontCollection : FontManager
 
     static bool IsGenericFamily(string name) => name.Equals("sans-serif", StringComparison.OrdinalIgnoreCase)
         || name.Equals("system-ui", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("-apple-system", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("BlinkMacSystemFont", StringComparison.OrdinalIgnoreCase)
         || name.Equals("ui-sans-serif", StringComparison.OrdinalIgnoreCase)
         || name.Equals("serif", StringComparison.OrdinalIgnoreCase)
         || name.Equals("ui-serif", StringComparison.OrdinalIgnoreCase)
@@ -453,6 +482,23 @@ public sealed class FontCollection : FontManager
         || name.Equals("ui-monospace", StringComparison.OrdinalIgnoreCase)
         || name.Equals("cursive", StringComparison.OrdinalIgnoreCase)
         || name.Equals("fantasy", StringComparison.OrdinalIgnoreCase);
+
+    string? ResolveGenericDefaultFamily(string genericName)
+    {
+        if (genericName.Equals("monospace", StringComparison.OrdinalIgnoreCase)
+            || genericName.Equals("ui-monospace", StringComparison.OrdinalIgnoreCase))
+        {
+            string mono = AwAUI.Text.SystemFonts.IsMacOsPlatform() || AwAUI.Text.SystemFonts.IsIosPlatform() ? "Menlo"
+                : System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows) ? "Consolas"
+                : "DejaVu Sans Mono";
+            if (LookupSystemFamily(mono, allowFullIndex: false) is { Length: > 0 } entries)
+            {
+                _systemFamilies[mono] = entries;
+                return mono;
+            }
+        }
+        return _systemFonts?.DefaultFamilyName;
+    }
 
     /// <summary>族名 / 文件名归一化：只保留字母与数字并转小写，忽略空格、连字符与风格后缀。</summary>
     static string NormalizeFamily(string name)
@@ -542,43 +588,118 @@ public sealed class FontCollection : FontManager
         public override int GetHashCode() => _hash;
     }
 
-    // ---------------------------------------------------------------- CSS Fonts 4 §5.2 字体匹配
-
-    static Entry? SelectBest(List<Entry> faces, in FontQuery query)
+    readonly struct FallbackKey : IEquatable<FallbackKey>
     {
-        if (faces.Count == 0) return null;
+        readonly IReadOnlyList<string> _families;
+        readonly string _locale;
+        readonly int _codePoint;
+        readonly int _weight;
+        readonly FontStyle _style;
+        readonly FontStretch _stretch;
+        readonly int _hash;
+
+        public FallbackKey(int codePoint, in FontQuery query, string? locale)
+        {
+            _codePoint = codePoint;
+            _families = query.Families;
+            _locale = locale ?? string.Empty;
+            _weight = query.Weight.Value;
+            _style = query.Style;
+            _stretch = query.Stretch;
+            int h = HashCodeCompat.Combine(codePoint, _weight, (int)_style, (int)_stretch);
+            h = HashCodeCompat.Combine(h, StringComparer.Ordinal.GetHashCode(_locale), _families.Count);
+            for (int i = 0; i < _families.Count; i++)
+            {
+                var f = _families[i];
+                h = HashCodeCompat.Combine(h, f is null ? 0 : StringComparer.Ordinal.GetHashCode(f));
+            }
+            _hash = h;
+        }
+
+        FallbackKey(in FallbackKey key, IReadOnlyList<string> families)
+        {
+            this = key;
+            _families = families;
+        }
+
+        public FallbackKey Detach()
+        {
+            int count = _families.Count;
+            var copy = new string[count];
+            for (int i = 0; i < count; i++) copy[i] = _families[i];
+            return new FallbackKey(this, copy);
+        }
+
+        public bool Equals(FallbackKey other)
+        {
+            if (_hash != other._hash || _codePoint != other._codePoint || _weight != other._weight
+                || _style != other._style || _stretch != other._stretch
+                || !string.Equals(_locale, other._locale, StringComparison.Ordinal)
+                || _families.Count != other._families.Count) return false;
+            for (int i = 0; i < _families.Count; i++)
+                if (!string.Equals(_families[i], other._families[i], StringComparison.Ordinal)) return false;
+            return true;
+        }
+
+        public override bool Equals(object? obj) => obj is FallbackKey other && Equals(other);
+        public override int GetHashCode() => _hash;
+    }
+
+    // ---------------------------------------------------------------- CSS Fonts 4 §5.2 字体匹配（零堆分配单遍扫描）
+
+    static Entry? SelectBest(IReadOnlyList<Entry> faces, in FontQuery query)
+    {
+        int count = faces.Count;
+        if (count == 0) return null;
+        if (count == 1) return faces[0];
+
         // 1. 字宽
         float desired = query.Stretch.ToPercentage();
-        float? chosenStretch = null;
-        foreach (var e in faces)
+        float chosenStretch = faces[0].Descriptor.Stretch.ToPercentage();
+        for (int i = 1; i < count; i++)
         {
-            float s = e.Descriptor.Stretch.ToPercentage();
-            if (chosenStretch is not { } c || StretchBetter(s, c, desired)) chosenStretch = s;
+            float s = faces[i].Descriptor.Stretch.ToPercentage();
+            if (StretchBetter(s, chosenStretch, desired)) chosenStretch = s;
         }
-        var set = faces.FindAll(e => e.Descriptor.Stretch.ToPercentage() == chosenStretch);
 
-        // 2. 风格
-        var styles = query.Style switch
+        // 2. 风格优先级（0 最优，1 次优，2 兜底）
+        FontStyle s0, s1;
+        switch (query.Style)
         {
-            FontStyle.Italic => new[] { FontStyle.Italic, FontStyle.Oblique, FontStyle.Normal },
-            FontStyle.Oblique => new[] { FontStyle.Oblique, FontStyle.Italic, FontStyle.Normal },
-            _ => new[] { FontStyle.Normal, FontStyle.Oblique, FontStyle.Italic },
-        };
-        foreach (var st in styles)
-        {
-            var subset = set.FindAll(e => e.Descriptor.Style == st);
-            if (subset.Count > 0)
-            {
-                set = subset;
+            case FontStyle.Italic:
+                s0 = FontStyle.Italic; s1 = FontStyle.Oblique;
                 break;
+            case FontStyle.Oblique:
+                s0 = FontStyle.Oblique; s1 = FontStyle.Italic;
+                break;
+            default:
+                s0 = FontStyle.Normal; s1 = FontStyle.Oblique;
+                break;
+        }
+
+        int bestStyleRank = 3;
+        for (int i = 0; i < count; i++)
+        {
+            var e = faces[i];
+            if (e.Descriptor.Stretch.ToPercentage() != chosenStretch) continue;
+            int rank = e.Descriptor.Style == s0 ? 0 : e.Descriptor.Style == s1 ? 1 : 2;
+            if (rank < bestStyleRank)
+            {
+                bestStyleRank = rank;
+                if (rank == 0) break;
             }
         }
 
         // 3. 字重；完全相同的描述符取最后注册的（与 @font-face 一致）
         int w = query.Weight.Value;
         Entry? best = null;
-        foreach (var e in set)
+        for (int i = 0; i < count; i++)
         {
+            var e = faces[i];
+            if (e.Descriptor.Stretch.ToPercentage() != chosenStretch) continue;
+            int rank = e.Descriptor.Style == s0 ? 0 : e.Descriptor.Style == s1 ? 1 : 2;
+            if (rank != bestStyleRank) continue;
+
             if (best is null) best = e;
             else
             {

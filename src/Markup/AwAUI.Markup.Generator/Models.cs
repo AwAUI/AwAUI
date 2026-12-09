@@ -50,18 +50,21 @@ internal readonly struct EquatableArray<T> : IEquatable<EquatableArray<T>>, IRea
 /// <param name="ProjectDir">项目目录（以分隔符结尾）；未知时为 null。</param>
 /// <param name="TagNamespaces">额外的标签命名空间（<c>AwAUIMarkupNamespaces</c>，分号或逗号分隔）：与框架内置命名空间一起在 <c>_Imports.awaui</c> 与项目级 <c>global using</c> 之后解析，用于项目自己的组件库。</param>
 /// <param name="BuiltInNamespaces">替换框架内置标签命名空间（<c>AwAUIMarkupBuiltInNamespaces</c>）；null 表示沿用默认的 <see cref="CSharpEmitter.SystemNamespaces"/>，空列表表示禁用内置查找。</param>
+/// <param name="MinifyCss">构建期是否自动压缩组件样式（<c>AwAUICssMinify</c>，默认 true）。</param>
 internal sealed record ProjectSettings(
     string RootNamespace,
     string? ProjectDir,
     EquatableArray<string> TagNamespaces = default,
-    EquatableArray<string>? BuiltInNamespaces = null);
+    EquatableArray<string>? BuiltInNamespaces = null,
+    bool MinifyCss = true);
 
 /// <summary>一个 <c>.awaui</c> 文件的输入：路径、文本与按目录推出的默认命名空间。</summary>
 internal sealed record FileInput
 {
     public FileInput(string path, string text, string relativePath, string defaultNamespace,
         EquatableArray<string> globalUsings = default, EquatableArray<string> tagNamespaces = default,
-        EquatableArray<string>? builtInNamespaces = null, string? scopedCss = null, string? globalCss = null)
+        EquatableArray<string>? builtInNamespaces = null, string? scopedCss = null, string? globalCss = null,
+        bool minifyCss = true)
     {
         Path = path;
         Text = text;
@@ -72,6 +75,7 @@ internal sealed record FileInput
         BuiltInNamespaces = builtInNamespaces ?? new EquatableArray<string>(CSharpEmitter.SystemNamespaces);
         ScopedCss = scopedCss;
         GlobalCss = globalCss;
+        MinifyCss = minifyCss;
     }
 
     /// <summary>完整路径（写入 <c>#line</c>，诊断位置用它）。</summary>
@@ -103,6 +107,9 @@ internal sealed record FileInput
     /// <summary>组件旁的 <c>X.awaui.global.css</c> 的内容（随组件注册的全局样式）；没有文件时为 null。</summary>
     public string? GlobalCss { get; }
 
+    /// <summary>是否在代码生成时压缩本组件的 CSS 文本（<c>AwAUICssMinify</c>，默认 true）。</summary>
+    public bool MinifyCss { get; }
+
     public static FileInput Create(string path, string text, ProjectSettings settings,
         EquatableArray<string> globalUsings = default, string? scopedCss = null, string? globalCss = null)
     {
@@ -125,7 +132,7 @@ internal sealed record FileInput
             ns.Append(seg);
         }
         return new FileInput(path, text, relative, ns.Length > 0 ? ns.ToString() : "AwAUI.Generated", globalUsings,
-            settings.TagNamespaces, settings.BuiltInNamespaces, scopedCss, globalCss);
+            settings.TagNamespaces, settings.BuiltInNamespaces, scopedCss, globalCss, settings.MinifyCss);
     }
 
     /// <summary>目录名 → 命名空间段：非法字符替换为 <c>_</c>，数字开头加 <c>_</c>（与 Razor 相同）。</summary>

@@ -23,5 +23,18 @@
     <AwAUIDesktopTargetOS Condition="'$(AwAUIDesktopTargetOS)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">Windows</AwAUIDesktopTargetOS>
     <AwAUIDesktopTargetOS Condition="'$(AwAUIDesktopTargetOS)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">macOS</AwAUIDesktopTargetOS>
     <AwAUIDesktopTargetOS Condition="'$(AwAUIDesktopTargetOS)' == '' and $([MSBuild]::IsOSPlatform('Linux'))">Linux</AwAUIDesktopTargetOS>
+    <MetadataUpdaterSupport Condition="'$(PublishAot)' == 'true' and '$(MetadataUpdaterSupport)' == ''">false</MetadataUpdaterSupport>
   </PropertyGroup>
+
+  <!-- NativeAOT 发布默认关闭热重载反射桥与测试专用的强制 SIMD 降档分支，保留最高档 SIMD 指令并减少体积 -->
+  <ItemGroup Condition="'$(PublishAot)' == 'true'">
+    <RuntimeHostConfigurationOption Include="AwAUI.UI.HotReload.Enabled"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="'$(AwAUIEnableHotReload)' != 'true' and !('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.UI.HotReload.Enabled')))" />
+    <RuntimeHostConfigurationOption Include="AwAUI.Render.AllowForcedSimdTier"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="'$(AwAUIAllowForcedSimdTier)' != 'true' and !('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Render.AllowForcedSimdTier')))" />
+  </ItemGroup>
 </Project>

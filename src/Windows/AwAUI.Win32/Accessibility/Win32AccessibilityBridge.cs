@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using AwAUI.Platform;
 using static AwAUI.Win32.Win32UiaNative;
@@ -42,8 +43,12 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
         _core.ActionHandler = ExecuteAction;
     }
 
+    [FeatureSwitchDefinition("AwAUI.Win32.Accessibility.Enabled")]
+    internal static bool FeatureEnabled { get; } =
+        !AppContext.TryGetSwitch("AwAUI.Win32.Accessibility.Enabled", out bool enabled) || enabled;
+
     /// <summary>环境变量 <c>AWAUI_WIN32_UIA=0</c> 关闭桥；UIA 调用失败会全局关闭。</summary>
-    internal static bool IsEnabled => s_available && s_enabled.Value;
+    internal static bool IsEnabled => FeatureEnabled && s_available && s_enabled.Value;
 
     /// <summary>
     /// 没有辅助技术客户端时跳过语义树重建与推送。读屏器 / 自动化工具注册了 UIA 事件时由

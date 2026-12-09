@@ -610,6 +610,8 @@ internal sealed partial class FrameRecorder
                 case DrawOp.DrawDisplayList:
                 {
                     var child = reader.GetResource<DisplayList>(reader.Read<DrawDisplayListCmd>().DisplayListRef);
+                    if (child.IsEmpty) break;
+                    if (!child.HasBackdrop && !IntersectsChildBounds(child.Bounds)) break;
                     if (_depth >= MaxNestingDepth)
                     {
                         Degrade($"DisplayList nesting deeper than {MaxNestingDepth} ignored.");
@@ -637,6 +639,15 @@ internal sealed partial class FrameRecorder
     }
 
     // ---------------------------------------------------------------- 裁剪（与软件后端相同）
+
+    bool IntersectsChildBounds(Rect localBounds)
+    {
+        if (_state.Clip.IsEmpty) return false;
+        if (!localBounds.IsFinite) return true;
+        var dev = localBounds.TransformBounds(_state.Ctm);
+        if (!dev.IsFinite) return true;
+        return !PixelRect.RoundOut(dev.Inflate(1f)).Intersect(_state.Clip.Bounds).IsEmpty;
+    }
 
     void ClipRect(Rect rect, bool aa)
     {

@@ -76,7 +76,7 @@ public sealed class Fragment : Node
 /// 子节点列表。支持集合表达式 <c>[a, "文本", null, .. seq]</c> 与集合初始化器 <c>{ a, b }</c>：
 /// 字符串隐式成为 <see cref="TextNode"/>，null 被忽略（用于条件渲染），展开的序列逐项加入。
 /// </summary>
-public sealed class NodeList : IReadOnlyList<Node>
+public sealed class NodeList : IReadOnlyList<Node>, IEquatable<NodeList>
 {
     static readonly Node[] s_empty = Array.Empty<Node>();
     Node[] _items = s_empty;
@@ -168,6 +168,64 @@ public sealed class NodeList : IReadOnlyList<Node>
     IEnumerator<Node> IEnumerable<Node>.GetEnumerator() => GetEnumerator();
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    /// <summary>
+    /// 结构值相等：供生成的 <see cref="Component.PropsEqual"/> 比较 <c>Children</c> / 具名插槽列表。
+    /// 引用相同、纯文本节点（<see cref="TextNode"/>）相同，或不含事件/Ref 的基础内建元素描述相同时视为相等，避免 <c>&lt;Button&gt;文本&lt;/Button&gt;</c> 在父组件刷新时无条件重建。
+    /// </summary>
+    public bool Equals(NodeList? other)
+    {
+        if (ReferenceEquals(this, other)) return true;
+        if (other is null || _count != other._count) return false;
+        for (int i = 0; i < _count; i++)
+            if (!NodesEqual(_items[i], other._items[i])) return false;
+        return true;
+    }
+
+    public override bool Equals(object? obj) => obj is NodeList other && Equals(other);
+
+    public override int GetHashCode()
+    {
+        int h = _count;
+        int limit = Math.Min(_count, 4);
+        for (int i = 0; i < limit; i++)
+        {
+            var item = _items[i];
+            int ih = item switch
+            {
+                TextNode tn => StringComparer.Ordinal.GetHashCode(tn.Text),
+                Text te => te.Content is null ? 1 : StringComparer.Ordinal.GetHashCode(te.Content),
+                _ => item.MatchType.GetHashCode(),
+            };
+            h = unchecked(h * 31 + ih);
+        }
+        return h;
+    }
+
+    internal static bool NullableEquals(NodeList? a, NodeList? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        int ca = a?._count ?? 0, cb = b?._count ?? 0;
+        if (ca == 0 && cb == 0) return true;
+        return a is not null && b is not null && a.Equals(b);
+    }
+
+    static bool NodesEqual(Node a, Node b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (!Equals(a.Key, b.Key)) return false;
+        if (a is TextNode ta && b is TextNode tb)
+            return string.Equals(ta.Text, tb.Text, StringComparison.Ordinal);
+        if (a is Text ea && b is Text eb)
+            return string.Equals(ea.Content, eb.Content, StringComparison.Ordinal) && ea.PlainElementFieldsEqual(eb);
+        if (a is Span sa && b is Span sb)
+            return sa.PlainElementFieldsEqual(sb);
+        if (a is Div da && b is Div db)
+            return da.PlainElementFieldsEqual(db);
+        if (a is Fragment fa && b is Fragment fb)
+            return NullableEquals(fa.ChildrenOrNull, fb.ChildrenOrNull);
+        return false;
+    }
 
     /// <summary>无分配的枚举器。</summary>
     public struct Enumerator : IEnumerator<Node>

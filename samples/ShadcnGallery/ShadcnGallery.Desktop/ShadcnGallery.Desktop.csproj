@@ -10,4 +10,24 @@
     <ProjectReference Include="../ShadcnGallery/ShadcnGallery.csproj" />
     <ProjectReference Include="$(RepoRoot)src/AwAUI.DevTools/AwAUI.DevTools.csproj" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(NativeAot)' == 'true' and '$(SizeOptimized)' == 'true'">
+    <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>
+    <IlcGenerateWin32Resources>false</IlcGenerateWin32Resources>
+    <CETCompat>false</CETCompat>
+    <NullabilityInfoContextSupport>false</NullabilityInfoContextSupport>
+    <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <XmlResolverIsNetworkingEnabledByDefault>false</XmlResolverIsNetworkingEnabledByDefault>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(NativeAot)' == 'true' and '$(SizeOptimized)' == 'true'">
+    <RuntimeHostConfigurationOption Remove="System.GC.ConserveMemory" />
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
+    <RuntimeHostConfigurationOption Include="System.GC.Concurrent" Value="false" />
+    <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="false" />
+    <RuntimeHostConfigurationOption Include="AwAUI.Win32.Accessibility.Enabled" Value="false" Trim="true" />
+    <IlcArg Include="--maxgenericcycle:2" />
+    <IlcArg Include="--maxgenericcyclebreadth:4" />
+    <LinkerArg Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))" Include="/MERGE:_RDATA=.rdata" />
+    <LinkerArg Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))" Include="/MERGE:.pdata=.rdata" />
+    <LinkerArg Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))" Include="/OPT:ICF=10" />
+  </ItemGroup>
 </Project>

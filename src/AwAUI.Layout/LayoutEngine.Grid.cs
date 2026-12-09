@@ -2506,6 +2506,7 @@ public sealed partial class LayoutEngine
                 n._hasFinal = false;
                 n._isDirty = false;
                 n._hidden = false;
+                n._subtreeNeedsRound = true;
                 n._w = o.Width;
                 n._h = o.Height;
                 n._baseline = o.Baseline;
