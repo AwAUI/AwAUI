@@ -81,9 +81,9 @@ public UserPanel()
 }
 ```
 
-- Exposes `Status` (`AsyncResourceStatus.Pending` / `Ready` / `Error`), `Value`, `HasValue`, `Error`, `IsPending`, `IsReady`, `IsError`, `IsRefreshing`, and `Refetch()`.
+- Exposes `Status` (`AsyncResourceStatus.Pending` / `Ready` / `Error`), `Value`, `HasValue`, `Error`, `IsPending`, `IsReady`, `IsError`, `IsRefreshing`, and `Reload()` / `Refresh()`.
 - Automatically marshals state updates back to the UI `IDispatcher`.
-- Keeps the previous `Value` during refreshes and errors by default (`keepPreviousOnError: true`) so the UI never flashes empty.
+- Keeps the previous `Value` during refreshes and errors by default (`keepPreviousDataOnError: true`) so the UI never flashes empty.
 - Dispose `_user` in `OnUnmount()` (or pass to `OnCleanup(...)`).
 
 ---
@@ -151,7 +151,7 @@ using var addTodo = queryClient.UseMutation<string, TodoItem, TodoItem[]?>(
         // 1. Cancel in-flight fetches before optimistic write so late responses cannot overwrite it
         CancelQueryKeys = [QueryKey.Of("todos")],
         // 2. Snapshot current cache and apply optimistic update
-        OnMutate = title =>
+        OnMutate = (title, _) =>
         {
             var prev = queryClient.GetQueryData<TodoItem[]>(QueryKey.Of("todos", "list"));
             queryClient.SetQueryData<TodoItem[]>(
