@@ -1,6 +1,7 @@
 using System;
 using AwAUI.Desktop;
 using AwAUI.DevTools;
+using AwAUI.Diagnostics;
 using AwAUI.Themes.Fluent;
 using ControlCatalog;
 
@@ -16,17 +17,22 @@ var theme = Option("--theme") switch
     _ => FluentThemeVariant.System,
 };
 
-return AwAppBuilder.Create()
+var builder = AwAppBuilder.Create()
     .UsePlatformDetect()
     .UseGpuRenderer(preferGpu)
     .UseDefaultTextEngine()
-    .ConfigureHost(host => host.UseFluentTheme())
-    .ConfigureHost((host, ctx) =>
+    .ConfigureHost(host => host.UseFluentTheme());
+
+if (DiagnosticsFeature.IsEnabled)
+{
+    builder.ConfigureHost((host, ctx) =>
     {
         var panel = DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine);
         if (openDevTools) panel.Open();
-    })
-    .RunApplication(new ControlCatalogApp(page, theme, compact), args);
+    });
+}
+
+return builder.RunApplication(new ControlCatalogApp(page, theme, compact), args);
 
 string? Option(string name)
 {

@@ -179,10 +179,11 @@ public sealed class AwAppBuilder : IDisposable
         return this;
     }
 
-    /// <summary>为每个窗口启用 DevTools（F12 拾取元素；可按需在 WebSocket 上监听）。</summary>
+    /// <summary>为每个窗口启用 DevTools（F12 拾取元素；可按需在 WebSocket 上监听）。当 <c>AwAUI.Diagnostics.Enabled</c> 特性开关关闭时自动跳过以便 NativeAOT 裁剪。</summary>
     public AwAppBuilder UseDevTools(Action<UIDevToolsOptions>? configure = null)
     {
         ThrowIfDisposed();
+        if (!AwAUI.Diagnostics.DiagnosticsFeature.IsEnabled) return this;
         var options = new UIDevToolsOptions();
         configure?.Invoke(options);
         _devToolsConfigure = host => host.EnableDevTools(options);

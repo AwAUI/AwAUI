@@ -2,6 +2,7 @@ using System;
 using AwAUI;
 using AwAUI.Desktop;
 using AwAUI.DevTools;
+using AwAUI.Diagnostics;
 using AwAUI.Platform;
 using AwAUI.Themes.Fluent;
 using AwAUI.UI;
@@ -10,18 +11,23 @@ using TodoApp;
 bool preferGpu = Array.IndexOf(args, "--software") < 0;
 bool openDevTools = Array.IndexOf(args, "--devtools") >= 0;
 
-return AwAppBuilder.Create()
+var builder = AwAppBuilder.Create()
     .UsePlatformDetect()
     .UseGpuRenderer(preferGpu)
     .UseDefaultTextEngine()
-    .ConfigureHost(host => host.UseFluentTheme())
-    .ConfigureHost((host, ctx) =>
+    .ConfigureHost(host => host.UseFluentTheme());
+
+if (DiagnosticsFeature.IsEnabled)
+{
+    builder.ConfigureHost((host, ctx) =>
     {
         // F12 自动打开内嵌检查器窗口；传 --devtools 启动时立即打开。
         var panel = DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine);
         if (openDevTools) panel.Open();
-    })
-    .Run<TodoApplication>(args);
+    });
+}
+
+return builder.Run<TodoApplication>(args);
 
 namespace TodoApp
 {
