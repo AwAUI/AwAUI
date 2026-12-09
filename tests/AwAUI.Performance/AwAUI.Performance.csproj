@@ -1,10 +1,19 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!--
+    基准测试针对真实引擎 API。EngineSrc 决定引用哪一份源码：
+      默认：本仓库 src/（优化后）
+      /p:EngineSrc=<其他 src 目录>：例如 git archive 出来的基线提交（见 README.md）
+    BenchmarkDotNet 的 Baseline 作业通过 MsBuildArgument 传入 EngineSrc，在同一张表里对比两份源码。
+  -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <EngineSrc Condition="'$(EngineSrc)' == ''">$(MSBuildThisFileDirectory)../../src</EngineSrc>
   </PropertyGroup>
 
   <ItemGroup>
@@ -12,9 +21,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../src/AwAUI.Css/AwAUI.Css.csproj" />
-    <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
-    <ProjectReference Include="../../src/AwAUI.Layout/AwAUI.Layout.csproj" />
+    <ProjectReference Include="$(EngineSrc)/AwAUI.Css/AwAUI.Css.csproj" />
+    <ProjectReference Include="$(EngineSrc)/AwAUI.Render/AwAUI.Render.csproj" />
+    <ProjectReference Include="$(EngineSrc)/AwAUI.Layout/AwAUI.Layout.csproj" />
   </ItemGroup>
 
 </Project>

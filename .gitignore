@@ -23,3 +23,6 @@ samples/**/App/entry/libs/
 
 # 本机开发工具状态/设备标识
 /Library/
+
+# BenchmarkDotNet 生成的报告与日志
+BenchmarkDotNet.Artifacts/
