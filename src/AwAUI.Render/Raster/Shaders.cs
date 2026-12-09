@@ -91,7 +91,7 @@ internal sealed class GradientShader : Shader
         bool opaqueStops = brush.Stops.Count > 0;
         for (int si = 0; si < brush.Stops.Count; si++)
         {
-            if (brush.Stops[si].Color.A < 255) { opaqueStops = false; break; }
+            if (brush.Stops[si].Color.A < 1f) { opaqueStops = false; break; }
         }
         _allStopsOpaque = opaqueStops;
 

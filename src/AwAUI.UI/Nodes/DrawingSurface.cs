@@ -278,7 +278,7 @@ public sealed class DrawingSurfaceElement : ReplacedElement
             var draw = Draw;
             var te = TextEngine;
             if (draw is null || te is null || contentBox.Width <= 0 || contentBox.Height <= 0) return;
-            bool clipped = BeginContentClip(dc, contentBox, style, _owner, needRect: ClipToBounds);
+            bool clipped = ClipToBounds && BeginContentClip(dc, contentBox, style, _owner, needRect: true);
             try
             {
                 draw(new DrawingSurfacePaintContext(dc, contentBox, te, style, scale));
