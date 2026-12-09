@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using AwAUI.Platform;
@@ -36,10 +37,49 @@ internal sealed class MacAccessibilityBridge : AccessibilityBridge, IDisposable
     readonly Dictionary<string, MacA11yNode> _nodesById = new Dictionary<string, MacA11yNode>(StringComparer.Ordinal);
     readonly List<MacA11yNode> _nodes = new List<MacA11yNode>();
 
+    // 无辅助技术客户端（VoiceOver / AX Inspector）查询时跳过每帧语义树重建与原生代理对象 churn；
+    // 客户端首次查询视图属性时立即激活并同步补齐快照，并在后续活动窗口内保持更新。
+    static readonly long ClientActivityHold = Stopwatch.Frequency * 15;
+
     MacA11yNode? _root;
     string? _focusedId;
     long _version = -1;
+    long _lastClientActivityTicks;
+    bool _activated;
     bool _disposed;
+
+    public override bool NeedsUpdates =>
+        !_disposed && _activated && (Stopwatch.GetTimestamp() - _lastClientActivityTicks) < ClientActivityHold;
+
+    void NoteClientActivity(bool syncIfEmpty = false)
+    {
+        if (_disposed) return;
+        _lastClientActivityTicks = Stopwatch.GetTimestamp();
+        if (!_activated)
+        {
+            _activated = true;
+            RefreshSnapshot();
+        }
+        else if (syncIfEmpty && _root is null)
+        {
+            RefreshSnapshot();
+        }
+    }
+
+    void RefreshSnapshot()
+    {
+        var factory = SnapshotFactory;
+        if (factory is null || !IsMainThread()) return;
+        try
+        {
+            var snapshot = factory();
+            if (snapshot.Version != _version) Update(snapshot);
+        }
+        catch (Exception)
+        {
+            // 按需补推失败不影响主线程渲染与交互。
+        }
+    }
 
     MacAccessibilityBridge(IntPtr view, IntPtr window)
     {
@@ -427,6 +467,7 @@ internal sealed class MacAccessibilityBridge : AccessibilityBridge, IDisposable
     IntPtr GetNodeObject(MacA11yNode node, IntPtr sel)
     {
         if (_disposed) return IntPtr.Zero;
+        NoteClientActivity();
         if (sel == Sel("accessibilityRole")) return TextObject(node.AxRole);
         if (sel == Sel("accessibilitySubrole")) return TextObject(node.AxSubrole);
         if (sel == Sel("accessibilityLabel")) return TextObject(node.Name);
@@ -603,8 +644,16 @@ internal sealed class MacAccessibilityBridge : AccessibilityBridge, IDisposable
     IntPtr GetViewObject(IntPtr sel)
     {
         if (_disposed) return IntPtr.Zero;
-        if (sel == Sel("accessibilityChildren")) return RootChildrenArray();
-        if (sel == Sel("accessibilityFocusedUIElement")) return FocusedNode()?.Handle ?? _root?.Handle ?? IntPtr.Zero;
+        if (sel == Sel("accessibilityChildren"))
+        {
+            NoteClientActivity(syncIfEmpty: true);
+            return RootChildrenArray();
+        }
+        if (sel == Sel("accessibilityFocusedUIElement"))
+        {
+            NoteClientActivity(syncIfEmpty: true);
+            return FocusedNode()?.Handle ?? _root?.Handle ?? IntPtr.Zero;
+        }
         if (sel == Sel("accessibilityRole")) return TextObject("AXGroup");
         return IntPtr.Zero;
     }

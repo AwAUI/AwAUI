@@ -1267,7 +1267,7 @@ public sealed partial class RenderPipeline
         }
         int hitEnd = _hits.Count;
         if (startSpaceNull && sideEffectStart == _paintSideEffectSerial && backdropStart == _backdrops.Count
-            && HitsAreReusable(hitStart, hitEnd, startClip, startClipShape))
+            && HitsAreReusable(b, hitStart, hitEnd, startClip, startClipShape))
         {
             // 只记录元数据：条目在单元第一次被复用时才复制进缓存（见 MaterializeHits）。
             // 每帧都重录的单元因此不会为永远不会重放的快照分配 HitEntry[]。
@@ -1318,13 +1318,15 @@ public sealed partial class RenderPipeline
         ReturnDrawingContext(child);
     }
 
-    /// <summary>命中表条目是否全部位于同一（未变换、未裁剪的）坐标空间：全部满足时才可原样重放。</summary>
-    bool HitsAreReusable(int hitStart, int hitEnd, Rect startClip, RoundRect startClipShape)
+    /// <summary>命中表条目是否可随单元原样重放：不含变换空间、未逃逸外层裁剪时，单元内部自身的溢出与圆角裁剪在原位复用时完全确定。</summary>
+    bool HitsAreReusable(RenderBox b, int hitStart, int hitEnd, Rect startClip, RoundRect startClipShape)
     {
+        if (b.ClipEscape || _escapeEverywhere) return false;
         for (int i = hitStart; i < hitEnd; i++)
         {
             var h = _hits[i];
-            if (h.Space is not null || !h.Clip.Equals(startClip) || !h.ClipShape.Equals(startClipShape)) return false;
+            if (h.Space is not null) return false;
+            if (!h.Clip.IsEmpty && !ContainsRect(startClip, h.Clip)) return false;
         }
         return true;
     }
@@ -1340,7 +1342,7 @@ public sealed partial class RenderPipeline
         if (GetHitCache(b) is not { } cache || cache.Entries is not null) return;
         int hitEnd = _hits.Count;
         if (!startSpaceNull || sideEffectStart != _paintSideEffectSerial || backdropStart != _backdrops.Count
-            || !HitsAreReusable(hitStart, hitEnd, startClip, startClipShape)) return;
+            || !HitsAreReusable(b, hitStart, hitEnd, startClip, startClipShape)) return;
         var entries = new HitEntry[hitEnd - hitStart];
         _hits.CopyTo(hitStart, entries, 0, entries.Length);
 
@@ -2072,10 +2074,44 @@ public sealed partial class RenderPipeline
                 for (int i = 0; i < zero.Count; i++)
                 {
                     var item = zero[i];
-                    if (IsStackingContext(item)) PaintStackingContext(item, false);
-                    else PaintPositioned(item);
-                    // 滚动容器的定位后代画完之后再画它的滚动条（滚动条在其内容之上）
-                    PaintDeferredScrollbars(ctx, zero, i);
+                    if (IsStackingContext(item))
+                    {
+                        PaintStackingContext(item, false);
+                        PaintDeferredScrollbars(ctx, zero, i);
+                        continue;
+                    }
+
+                    // 合并共享完全相同裁剪链（同父元素且同定位类型、均非层叠上下文）的连续兄弟项，
+                    // 例如虚拟化列表中的数十个 position:absolute 行，避免每行重复发射 Save + ClipRoundRect + Restore。
+                    var groupParent = item.Element.Parent;
+                    var groupPos = item.Style?.Position ?? CssPosition.Static;
+                    int end = i;
+                    if (groupParent is not null && groupPos != CssPosition.Fixed)
+                    {
+                        while (end + 1 < zero.Count)
+                        {
+                            var next = zero[end + 1];
+                            if (IsStackingContext(next)
+                                || !ReferenceEquals(next.Element.Parent, groupParent)
+                                || (next.Style?.Position ?? CssPosition.Static) != groupPos)
+                            {
+                                break;
+                            }
+                            end++;
+                        }
+                    }
+
+                    if (end == i)
+                    {
+                        PaintPositioned(item);
+                    }
+                    else
+                    {
+                        PaintPositionedBatch(zero, i, end);
+                    }
+                    // 滚动容器的定位后代画完之后再画它的滚动条（同父兄弟之间绝不会触发推迟滚动条，仅在批次末尾检查）
+                    PaintDeferredScrollbars(ctx, zero, end);
+                    i = end;
                 }
             }
             if (positive is not null)
@@ -2195,6 +2231,30 @@ public sealed partial class RenderPipeline
         _dc?.Save();
         ApplyClipChain(b);
         PaintElement(b);
+        _dc?.Restore();
+        _hitClip = savedClip;
+        _hitClipShape = savedShape;
+    }
+
+    void PaintPositionedBatch(List<RenderBox> zero, int start, int end)
+    {
+        // 若批次内所有项均在视口/损伤区外则完全跳过裁剪发射
+        int firstVisible = -1;
+        for (int k = start; k <= end; k++)
+        {
+            if (!Culled(zero[k])) { firstVisible = k; break; }
+        }
+        if (firstVisible < 0) return;
+
+        var savedClip = _hitClip;
+        var savedShape = _hitClipShape;
+        _dc?.Save();
+        ApplyClipChain(zero[firstVisible]);
+        for (int k = firstVisible; k <= end; k++)
+        {
+            var b = zero[k];
+            if (!Culled(b)) PaintElement(b);
+        }
         _dc?.Restore();
         _hitClip = savedClip;
         _hitClipShape = savedShape;
@@ -2603,9 +2663,12 @@ public sealed partial class RenderPipeline
         if (content is null || style.Visibility != CssVisibility.Visible || _suppress != 0) return;
         var rect = LocalContentRect(b);
         if (rect.Width <= 0 || rect.Height <= 0) return;
-        content.NotePainted();
-        // 动画图片的可见性只在遍历时上报：包含替换内容的单元因此不做命中表缓存（复用时要真的遍历子树）
-        _paintSideEffectSerial++;
+        if (content.HasPaintSideEffect)
+        {
+            content.NotePainted();
+            // 动画图片的可见性只在遍历时上报：包含这类替换内容的单元因此不做命中表缓存（复用时要真的遍历子树）
+            _paintSideEffectSerial++;
+        }
         if (_dc is null) return;
         PaintReplacedLocal(_dc, content, b, style, 0, 0);
     }

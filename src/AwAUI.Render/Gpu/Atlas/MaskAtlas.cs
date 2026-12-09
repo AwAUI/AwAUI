@@ -27,9 +27,16 @@ internal sealed class MaskAtlas : IDisposable
     /// </summary>
     public const long DefaultFrameOverflowBudget = 256L << 20;
 
+    /// <summary>超出单页尺寸的静态大裁剪掩码（如 2× HiDPI 宽容器嵌套圆角裁剪）跨帧复用的专用页上限。</summary>
+    const int MaxCachedLargePages = 4;
+    const long MaxCachedLargeTotalBytes = 16L << 20;
+    const int CachedLargeEvictFrames = 8;
+
     readonly GpuDevice? _device;
     readonly List<AtlasPage> _pages = new();
+    readonly List<AtlasPage> _cachedLarge = new();
     readonly List<AtlasPage> _transient = new();
+    long _cachedLargeBytes;
     long _frame;
 
     /// <param name="device">为 null 时不创建纹理（单元测试只检验装箱与淘汰逻辑）。</param>
@@ -51,6 +58,7 @@ internal sealed class MaskAtlas : IDisposable
     public long FrameOverflowBytes { get; private set; }
 
     public IReadOnlyList<AtlasPage> Pages => _pages;
+    public int CachedLargePageCount => _cachedLarge.Count;
     public int TransientPageCount => _transient.Count;
     public long Frame => _frame;
 
@@ -61,6 +69,19 @@ internal sealed class MaskAtlas : IDisposable
     {
         _frame = frame;
         FrameOverflowBytes = 0;
+        // 回收超过 N 帧未再命中的超大缓存专用页，避免窗口尺寸变化后遗留旧尺寸纹理
+        for (int i = _cachedLarge.Count - 1; i >= 0; i--)
+        {
+            var page = _cachedLarge[i];
+            if (frame - page.LastUsed > CachedLargeEvictFrames)
+            {
+                _cachedLargeBytes -= (long)page.Width * page.Height;
+                page.Invalidate();
+                page.Dispose();
+                _cachedLarge.RemoveAt(i);
+                Evictions++;
+            }
+        }
         // 上一帧临时多开的页：超出上限的部分回收最久未用的
         while (_pages.Count > MaxPages)
         {
@@ -174,12 +195,63 @@ internal sealed class MaskAtlas : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// 为超出常规页尺寸的大静态掩码（例如 HiDPI 下宽容器的嵌套圆角裁剪）分配跨帧复用的专用页，
+    /// 避免每滚动一帧反复创建/销毁临时 GPU 纹理与大块 CPU 影子缓冲。缓存满时自动淘汰最久未用页或回退到单帧专用页。
+    /// </summary>
+    public bool TryAllocateCachedLarge(int width, int height, out AtlasSlot slot)
+    {
+        if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width));
+        if (width <= PageSize && height <= PageSize) return TryAllocate(width, height, out slot);
+
+        int w = Align(width), h = Align(height);
+        long bytes = (long)w * h;
+        if (_device is not null && Math.Max(w, h) > _device.Capabilities.MaxTextureSize)
+        {
+            slot = default;
+            return false;
+        }
+        if (bytes > MaxCachedLargeTotalBytes)
+        {
+            return TryAllocateTransient(width, height, out slot);
+        }
+
+        while (_cachedLarge.Count >= MaxCachedLargePages || _cachedLargeBytes + bytes > MaxCachedLargeTotalBytes)
+        {
+            int oldest = -1;
+            for (int i = 0; i < _cachedLarge.Count; i++)
+            {
+                if (_cachedLarge[i].LastUsed < _frame && (oldest < 0 || _cachedLarge[i].LastUsed < _cachedLarge[oldest].LastUsed))
+                    oldest = i;
+            }
+            if (oldest < 0)
+            {
+                return TryAllocateTransient(width, height, out slot);
+            }
+            var evicted = _cachedLarge[oldest];
+            _cachedLargeBytes -= (long)evicted.Width * evicted.Height;
+            evicted.Invalidate();
+            evicted.Dispose();
+            _cachedLarge.RemoveAt(oldest);
+            Evictions++;
+        }
+
+        var page = new AtlasPage(_device, w, h, -2, transient: false);
+        page.Touch(_frame, bytes);
+        _cachedLarge.Add(page);
+        _cachedLargeBytes += bytes;
+        page.Packer.TryPack(width, height, out _, out _);
+        slot = new AtlasSlot(page, 0, 0, width, height);
+        return true;
+    }
+
     static int Align(int v) => (v + 63) & ~63;
 
     /// <summary>上传本帧的脏区（在任何渲染通道之前调用）。</summary>
     public void Upload(GpuCommandList commands, ref long uploadedBytes)
     {
         foreach (var p in _pages) p.Upload(commands, ref uploadedBytes);
+        foreach (var p in _cachedLarge) p.Upload(commands, ref uploadedBytes);
         foreach (var p in _transient) p.Upload(commands, ref uploadedBytes);
     }
 
@@ -199,6 +271,9 @@ internal sealed class MaskAtlas : IDisposable
     {
         foreach (var p in _pages) { p.Invalidate(); p.Dispose(); }
         _pages.Clear();
+        foreach (var p in _cachedLarge) { p.Invalidate(); p.Dispose(); }
+        _cachedLarge.Clear();
+        _cachedLargeBytes = 0;
         EndFrame();
     }
 
@@ -208,9 +283,9 @@ internal sealed class MaskAtlas : IDisposable
 /// <summary>图集中的一页。</summary>
 internal sealed class AtlasPage : IDisposable
 {
-    /// <summary>常规图集页（≤ 1 MiB）影子副本的有界缓冲池：临时溢出页与专用页销毁时立即归还复用，避免频繁分配与淘汰 1 MiB LOH 数组造成堆碎片。</summary>
-    const int MaxPooledShadowBytes = 1 << 20;
-    static readonly ArrayPool<byte> s_shadowPool = ArrayPool<byte>.Create(maxArrayLength: MaxPooledShadowBytes, maxArraysPerBucket: 2);
+    /// <summary>常规与大裁剪图集页（≤ 2 MiB）影子副本的有界缓冲池：临时溢出页与专用页销毁时立即归还复用，避免频繁分配与淘汰 LOH 数组造成堆碎片。</summary>
+    const int MaxPooledShadowBytes = 2 << 20;
+    static readonly ArrayPool<byte> s_shadowPool = ArrayPool<byte>.Create(maxArrayLength: MaxPooledShadowBytes, maxArraysPerBucket: 4);
 
     readonly GpuDevice? _device;
     GpuTexture? _texture;

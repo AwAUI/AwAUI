@@ -19,6 +19,7 @@
         <div class="virt-box">
             <ItemsRepeater ItemsSource="@ActivityRows"
                            ItemHeight="30"
+                           Style="height:100%;max-height:100%;border:none;border-radius:0;"
                            ScrollController="@_repeaterScroll"
                            ItemTemplate="RenderActivityRow" />
         </div>
@@ -38,12 +39,13 @@
             </div>
             <div class="cat-col">
                 <text class="cat-muted">ItemsRepeater with Lanes=4, RowGap=8, ColumnGap=8</text>
-                <div class="tree-box">
+                <div class="tree-box grid-box">
                     <ItemsRepeater ItemsSource="@GridTiles"
                                    Lanes="4"
                                    ItemHeight="52"
                                    RowGap="8"
                                    ColumnGap="8"
+                                   Style="height:100%;max-height:100%;border:none;border-radius:0;"
                                    ItemTemplate="RenderTile" />
                 </div>
             </div>
@@ -142,6 +144,8 @@
 <style>
     .virt-box {
         height: 180px;
+        display: flex;
+        flex-direction: column;
         border: 1px solid var(--aw-border);
         border-radius: 6px;
         overflow: hidden;
@@ -155,6 +159,12 @@
         padding: 8px;
         overflow-y: auto;
         background-color: var(--aw-bg);
+    }
+
+    .grid-box {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
     }
 </style>
 

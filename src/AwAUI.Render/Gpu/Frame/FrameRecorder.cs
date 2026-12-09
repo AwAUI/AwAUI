@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
 using AwAUI.Graphics;
@@ -75,8 +76,34 @@ internal sealed partial class FrameRecorder
     readonly List<FilterImage> _filterImages = new();
     readonly List<FilterPass> _filterPasses = new();
     readonly List<FrameTarget?> _filterTargets = new();
+    /// <summary>裁剪蒙版浮点临时缓冲池（≤ 16 MiB，每桶最多 4 块），避免嵌套裁剪每帧向 LOH 反复分配数 MB float[]。</summary>
+    const int MaxPooledClipMaskFloats = 1 << 22;
+    static readonly ArrayPool<float> s_clipMaskPool = ArrayPool<float>.Create(maxArrayLength: MaxPooledClipMaskFloats, maxArraysPerBucket: 4);
+
+    const int MaxCachedNestedClips = 16;
+    const int NestedClipEvictFrames = 8;
+
     readonly List<ShadowSlotEntry> _shadowSlots = new();
+    readonly List<NestedRoundClipEntry> _nestedRoundClips = new();
     float[]? _outerClipScratch;
+    bool _outerClipScratchPooled;
+
+    readonly record struct NestedRoundClipKey(
+        PixelRect Rect,
+        Vector4 OuterRect,
+        Vector4 OuterRadiiX,
+        Vector4 OuterRadiiY,
+        float OuterAaFlag,
+        RoundRect InnerShape,
+        Matrix3x2 InnerCtm,
+        bool InnerAa);
+
+    struct NestedRoundClipEntry
+    {
+        public NestedRoundClipKey Key;
+        public AtlasSlot Slot;
+        public long LastUsed;
+    }
 
     struct ShadowSlotEntry
     {
@@ -166,6 +193,7 @@ internal sealed partial class FrameRecorder
 
         public PixelRect Bounds { get; private set; }
         public float[]? Mask { get; private set; }
+        public bool MaskOwned { get; set; }
         public PixelRect MaskRect { get; private set; }
         public AtlasSlot Slot;
         public long SlotFrame = -1;
@@ -178,11 +206,14 @@ internal sealed partial class FrameRecorder
         public bool ShapeAntiAlias;
 
         public bool IsEmpty => Bounds.IsEmpty;
+        public bool HasMask => Mask is not null || (SlotFrame >= 0 && Slot.IsValid);
 
-        public void Reset(PixelRect bounds, float[]? mask = null, PixelRect maskRect = default)
+        public void Reset(PixelRect bounds, float[]? mask = null, PixelRect maskRect = default, bool maskOwned = false)
         {
+            ReturnMask();
             Bounds = bounds;
             Mask = mask;
+            MaskOwned = maskOwned;
             MaskRect = maskRect;
             Slot = default;
             SlotFrame = -1;
@@ -194,27 +225,77 @@ internal sealed partial class FrameRecorder
 
         public void ClearReferences()
         {
-            Mask = null;
+            ReturnMask();
             Slot = default;
+            SlotFrame = -1;
+        }
+
+        void ReturnMask()
+        {
+            if (MaskOwned && Mask is not null)
+            {
+                s_clipMaskPool.Return(Mask);
+            }
+            Mask = null;
+            MaskOwned = false;
         }
     }
 
-    ClipInfo RentClip(PixelRect bounds, float[]? mask = null, PixelRect maskRect = default)
+    ClipInfo RentClip(PixelRect bounds, float[]? mask = null, PixelRect maskRect = default, bool maskOwned = false)
     {
-        if (bounds.IsEmpty) return ClipInfo.Empty;
+        if (bounds.IsEmpty)
+        {
+            if (maskOwned && mask is not null) s_clipMaskPool.Return(mask);
+            return ClipInfo.Empty;
+        }
         ClipInfo c;
         if (_clipPoolUsed < _clipPool.Count)
         {
             c = _clipPool[_clipPoolUsed++];
-            c.Reset(bounds, mask, maskRect);
+            c.Reset(bounds, mask, maskRect, maskOwned);
         }
         else
         {
-            c = new ClipInfo(bounds, mask, maskRect);
+            c = new ClipInfo(bounds, mask, maskRect) { MaskOwned = maskOwned };
             _clipPool.Add(c);
             _clipPoolUsed++;
         }
         return c;
+    }
+
+    static float[] RentClipMaskBuffer(int needed, out bool pooled)
+    {
+        if (needed <= MaxPooledClipMaskFloats)
+        {
+            var buf = s_clipMaskPool.Rent(needed);
+            Array.Clear(buf, 0, needed);
+            pooled = true;
+            return buf;
+        }
+        pooled = false;
+        return new float[needed];
+    }
+
+    float[] RentOuterScratch(int needed)
+    {
+        if (_outerClipScratch is not null && _outerClipScratch.Length >= needed)
+        {
+            Array.Clear(_outerClipScratch, 0, needed);
+            return _outerClipScratch;
+        }
+        ReleaseOuterScratch();
+        _outerClipScratch = RentClipMaskBuffer(needed, out _outerClipScratchPooled);
+        return _outerClipScratch;
+    }
+
+    void ReleaseOuterScratch()
+    {
+        if (_outerClipScratch is not null)
+        {
+            if (_outerClipScratchPooled) s_clipMaskPool.Return(_outerClipScratch);
+            _outerClipScratch = null;
+            _outerClipScratchPooled = false;
+        }
     }
 
     ClipInfo ClipWithBounds(ClipInfo clip, PixelRect bounds)
@@ -326,6 +407,12 @@ internal sealed partial class FrameRecorder
         _dstOp = null;
         PathMasksRasterized = 0;
         GlyphsRasterized = 0;
+        for (int i = _nestedRoundClips.Count - 1; i >= 0; i--)
+        {
+            var e = _nestedRoundClips[i];
+            if (!e.Slot.IsValid || frame - e.LastUsed > NestedClipEvictFrames)
+                _nestedRoundClips.RemoveAt(i);
+        }
         for (int i = 0; i < _clipPoolUsed; i++) _clipPool[i].ClearReferences();
         _clipPoolUsed = 0;
         _state = new State(Matrix3x2.CreateScale((float)scale), RentClip(area));
@@ -347,6 +434,7 @@ internal sealed partial class FrameRecorder
         _graph.FinalizeOrder();
         for (int i = 0; i < _clipPoolUsed; i++) _clipPool[i].ClearReferences();
         _clipPoolUsed = 0;
+        ReleaseOuterScratch();
         _graph = null!;
         _target = null!;
     }
@@ -422,7 +510,8 @@ internal sealed partial class FrameRecorder
                 {
                     var c = reader.Read<ClipRoundRectCmd>();
                     if (c.Shape.IsRect) ClipRect(c.Shape.Rect, aa);
-                    else if (!TryClipShape(c.Shape, aa)) ClipPath(VectorPath.FromRoundRect(c.Shape), aa);
+                    else if (!TryClipShape(c.Shape, aa) && !TryClipNestedRoundRect(c.Shape, aa))
+                        ClipPath(VectorPath.FromRoundRect(c.Shape), aa);
                     break;
                 }
                 case DrawOp.ClipPath:
@@ -572,7 +661,7 @@ internal sealed partial class FrameRecorder
     {
         var clip = _state.Clip;
         var ctm = _state.Ctm;
-        if (clip.Mask is not null || !IsPositiveScaleTranslate(ctm)) return false;
+        if (clip.HasMask || !IsPositiveScaleTranslate(ctm)) return false;
         if (clip.IsEmpty) return true;
         var dev = shape.Rect.TransformBounds(ctm);
         var bounds = PixelRect.RoundOut(dev).Intersect(clip.Bounds);
@@ -628,6 +717,106 @@ internal sealed partial class FrameRecorder
         return true;
     }
 
+    /// <summary>
+    /// 嵌套圆角矩形裁剪的快速缓存路径：当外层是解析圆角矩形、内层也是圆角矩形且两者相交时，
+    /// 把合成后的 A8 蒙版按几何键缓存到图集（超大尺寸走 <see cref="MaskAtlas.TryAllocateCachedLarge"/>），
+    /// 滚动列表或同帧多子项共享同一嵌套裁剪时命中缓存，实现零 LOH 浮点分配、零重复光栅化、零 GPU 纹理抖动。
+    /// </summary>
+    bool TryClipNestedRoundRect(in RoundRect shape, bool aa)
+    {
+        var clip = _state.Clip;
+        if (clip.IsEmpty || clip.HasMask || clip.ShapeIndex < 0) return false;
+        var ctm = _state.Ctm;
+        var rect = PixelRect.RoundOut(shape.Rect.TransformBounds(ctm)).Intersect(clip.Bounds);
+        if (rect.IsEmpty)
+        {
+            _state = _state.With(ClipInfo.Empty);
+            return true;
+        }
+
+        var outerShape = _graph.ClipShapes[clip.ShapeIndex];
+        var key = new NestedRoundClipKey(rect, outerShape.Rect, outerShape.RadiiX, outerShape.RadiiY, outerShape.Flags.X, shape, ctm, aa);
+
+        for (int i = 0; i < _nestedRoundClips.Count; i++)
+        {
+            var entry = _nestedRoundClips[i];
+            if (entry.Key.Equals(key) && entry.Slot.IsValid)
+            {
+                entry.Slot.Touch(_frame);
+                entry.LastUsed = _frame;
+                _nestedRoundClips[i] = entry;
+                var hit = RentClip(rect, mask: null, maskRect: rect);
+                hit.Slot = entry.Slot;
+                hit.SlotFrame = _frame;
+                _state = _state.With(hit);
+                return true;
+            }
+        }
+
+        // Cache miss: rasterize outer + inner into pooled buffers, upload once into atlas/cached-large page, and release floats immediately.
+        int needed = rect.Width * rect.Height;
+        var outerBuf = RentOuterScratch(needed);
+        _scratch.Clear();
+        var outerPath = clip.ShapeRoundRect.IsRect ? VectorPath.FromRect(clip.ShapeRoundRect.Rect) : VectorPath.FromRoundRect(clip.ShapeRoundRect);
+        Flattener.FlattenToPolygons(outerPath, clip.ShapeCtm, Flattener.DefaultTolerance, _scratch, CullRect.FromPixels(rect, 1));
+        _rasterizer.Fill(_scratch, FillRule.NonZero, clip.ShapeAntiAlias, rect, new MaskSink(outerBuf, rect, null));
+        var outer = new ClipState(rect, outerBuf, rect);
+
+        _poly.Clear();
+        var innerPath = VectorPath.FromRoundRect(shape);
+        Flattener.FlattenToPolygons(innerPath, ctm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(rect, 1));
+        if (!_poly.TryGetBounds(out _, out _, out _, out _))
+        {
+            _state = _state.With(ClipInfo.Empty);
+            return true;
+        }
+
+        var mask = RentClipMaskBuffer(needed, out bool maskPooled);
+        try
+        {
+            _rasterizer.Fill(_poly, innerPath.FillRule, aa, rect, new MaskSink(mask, rect, outer));
+
+            AtlasSlot slot;
+            bool allocated = rect.Width > _atlas.PageSize || rect.Height > _atlas.PageSize
+                ? _atlas.TryAllocateCachedLarge(rect.Width, rect.Height, out slot)
+                : _atlas.TryAllocate(rect.Width, rect.Height, out slot);
+            if (!allocated)
+            {
+                Degrade($"Mask atlas budget exceeded; a {rect.Width}x{rect.Height} clip mask was dropped.");
+                _state = _state.With(ClipInfo.Empty);
+                return true;
+            }
+
+            var data = slot.Page.Shadow;
+            int stride = slot.Page.Width;
+            for (int y = 0; y < rect.Height; y++)
+            {
+                int o = slot.Offset + y * stride, m = y * rect.Width;
+                for (int x = 0; x < rect.Width; x++) data[o + x] = ScalarKernels.ToByte(mask[m + x]);
+            }
+            slot.Commit();
+
+            if (_nestedRoundClips.Count >= MaxCachedNestedClips)
+            {
+                int oldest = 0;
+                for (int i = 1; i < _nestedRoundClips.Count; i++)
+                    if (_nestedRoundClips[i].LastUsed < _nestedRoundClips[oldest].LastUsed) oldest = i;
+                _nestedRoundClips.RemoveAt(oldest);
+            }
+            _nestedRoundClips.Add(new NestedRoundClipEntry { Key = key, Slot = slot, LastUsed = _frame });
+
+            var next = RentClip(rect, mask: null, maskRect: rect);
+            next.Slot = slot;
+            next.SlotFrame = _frame;
+            _state = _state.With(next);
+            return true;
+        }
+        finally
+        {
+            if (maskPooled) s_clipMaskPool.Return(mask);
+        }
+    }
+
     void ClipPath(VectorPath path, bool aa)
     {
         var clip = _state.Clip;
@@ -650,23 +839,44 @@ internal sealed partial class FrameRecorder
         {
             outer = new ClipState(clip.Bounds, clip.Mask, clip.MaskRect);
         }
+        else if (clip.SlotFrame >= 0 && clip.Slot.IsValid)
+        {
+            // 3+ 层嵌套裁剪：从外层缓存的图集影子副本还原覆盖率到复用临时缓冲
+            int needed = rect.Width * rect.Height;
+            var outerBuf = RentOuterScratch(needed);
+            var mr = clip.MaskRect;
+            var shadow = clip.Slot.Page.Shadow;
+            int stride = clip.Slot.Page.Width;
+            int offX = clip.Slot.X - mr.X;
+            int offY = clip.Slot.Y - mr.Y;
+            const float inv255 = 1f / 255f;
+            for (int y = 0; y < rect.Height; y++)
+            {
+                int sy = rect.Y + y;
+                if (sy < mr.Y || sy >= mr.Bottom) continue;
+                int rowOut = y * rect.Width;
+                int rowSrc = (sy + offY) * stride + offX;
+                int x0 = Math.Max(rect.X, mr.X);
+                int x1 = Math.Min(rect.Right, mr.Right);
+                for (int sx = x0; sx < x1; sx++)
+                    outerBuf[rowOut + (sx - rect.X)] = shadow[rowSrc + sx] * inv255;
+            }
+            outer = new ClipState(rect, outerBuf, rect);
+        }
         else if (clip.ShapeIndex >= 0 && !IsInsideClipShape(_graph.ClipShapes[clip.ShapeIndex], new Rect(rect.X, rect.Y, rect.Width, rect.Height)))
         {
             // 仅在交集 rect 上把外层解析形状光栅化到可复用临时缓冲，避免按外层整容器尺寸分配数 MB 蒙版
             int needed = rect.Width * rect.Height;
-            if (_outerClipScratch is null || _outerClipScratch.Length < needed)
-                _outerClipScratch = new float[needed];
-            else
-                Array.Clear(_outerClipScratch, 0, needed);
+            var outerBuf = RentOuterScratch(needed);
             _scratch.Clear();
             var shapePath = clip.ShapeRoundRect.IsRect ? VectorPath.FromRect(clip.ShapeRoundRect.Rect) : VectorPath.FromRoundRect(clip.ShapeRoundRect);
             Flattener.FlattenToPolygons(shapePath, clip.ShapeCtm, Flattener.DefaultTolerance, _scratch, CullRect.FromPixels(rect, 1));
-            _rasterizer.Fill(_scratch, FillRule.NonZero, clip.ShapeAntiAlias, rect, new MaskSink(_outerClipScratch, rect, null));
-            outer = new ClipState(rect, _outerClipScratch, rect);
+            _rasterizer.Fill(_scratch, FillRule.NonZero, clip.ShapeAntiAlias, rect, new MaskSink(outerBuf, rect, null));
+            outer = new ClipState(rect, outerBuf, rect);
         }
-        var mask = new float[rect.Width * rect.Height];
+        var mask = RentClipMaskBuffer(rect.Width * rect.Height, out bool maskPooled);
         _rasterizer.Fill(_poly, path.FillRule, aa, rect, new MaskSink(mask, rect, outer));
-        _state = _state.With(RentClip(rect, mask, rect));
+        _state = _state.With(RentClip(rect, mask, rect, maskOwned: maskPooled));
     }
 
     static bool IsPixelAligned(Rect r) => IsInt(r.Left) && IsInt(r.Top) && IsInt(r.Right) && IsInt(r.Bottom);
@@ -825,7 +1035,7 @@ internal sealed partial class FrameRecorder
     void Emit(ref GpuQuadInstance q, CoverageSource coverage, LutSource lut, BlendMode mode, ClipInfo clip)
     {
         AtlasPage? clipKey = null;
-        if (clip.Mask is not null)
+        if (clip.HasMask)
         {
             if (!ClipSlot(clip, out var slot)) return;
             q.Clip = new Vector4(slot.X - clip.MaskRect.X, slot.Y - clip.MaskRect.Y, 1, 0);
@@ -1679,7 +1889,7 @@ internal sealed partial class FrameRecorder
 
         Vector4 clipVec = default;
         AtlasPage? clipKey = null;
-        if (clip.Mask is not null)
+        if (clip.HasMask)
         {
             if (!ClipSlot(clip, out var slot)) return;
             clipVec = new Vector4(slot.X - clip.MaskRect.X, slot.Y - clip.MaskRect.Y, 1f, 0f);

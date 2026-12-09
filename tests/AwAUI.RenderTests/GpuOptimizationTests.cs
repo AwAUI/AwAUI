@@ -444,4 +444,71 @@ public class GpuOptimizationTests
         Assert.Equal(8, backend.Statistics.RetainedLayerHits);
         Assert.Equal(2, backend.Statistics.RetainedLayerMisses);
     }
+
+    [Fact]
+    public void Nested_rounded_clips_reuse_atlas_slots_without_loh_or_transient_texture_churn()
+    {
+        // Reproduces AwAUI#6 (2x Retina SelectionPage): outer 880x180 rounded container (1760x360 px > 1024 page size)
+        // + inner 880x240 rounded repeater + 4-column 416x184 grid (832x368 px), emitting 40 nested clips per scroll frame.
+        using var atlas = new MaskAtlas(null);
+        using var luts = new GradientLuts(null);
+        var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null);
+        var graph = new FrameGraph();
+        var target = new PixelRect(0, 0, 2360, 1560);
+
+        static DisplayList BuildScrollFrame(float scrollOffset)
+        {
+            var dc = new DrawingContext();
+            // Card 1: oversized (>1024px wide at 2x) nested rounded clip repeated 14 times
+            dc.Save();
+            dc.ClipRoundRect(new RoundRect(new Rect(20, 20, 880, 178), 6));
+            for (int r = 0; r < 14; r++)
+            {
+                dc.Save();
+                dc.ClipRoundRect(new RoundRect(new Rect(20, 20, 880, 240), 4));
+                dc.FillRect(new Rect(24, 24 + (r * 30 - scrollOffset % 30), 860, 28), Color.FromRgba(40, 120, 200, 255));
+                dc.Restore();
+            }
+            dc.Restore();
+
+            // Card 2: regular-sized (832x368 px at 2x) nested rounded clip repeated 24 times
+            dc.Save();
+            dc.ClipRoundRect(new RoundRect(new Rect(480, 260, 416, 184), 6));
+            for (int t = 0; t < 24; t++)
+            {
+                dc.Save();
+                dc.ClipRoundRect(new RoundRect(new Rect(480, 260, 416, 240), 4));
+                dc.FillRect(new Rect(484 + (t % 4) * 100, 264 + (t / 4) * 56, 92, 48), Color.FromRgba(80, 160, 90, 255));
+                dc.Restore();
+            }
+            dc.Restore();
+            return dc.Finish();
+        }
+
+        // Warmup frames 1..2
+        for (int f = 1; f <= 2; f++)
+        {
+            atlas.BeginFrame(f);
+            luts.BeginFrame(f);
+            recorder.Record(BuildScrollFrame(f * 15f), graph, target, target, 2.0, f, Color.White);
+            atlas.EndFrame();
+        }
+
+        long beforeBytes = GC.GetAllocatedBytesForCurrentThread();
+        for (int f = 3; f <= 62; f++)
+        {
+            atlas.BeginFrame(f);
+            luts.BeginFrame(f);
+            recorder.Record(BuildScrollFrame(f * 15f), graph, target, target, 2.0, f, Color.White);
+            Assert.Equal(0, atlas.TransientPageCount);
+            Assert.True(atlas.Pages.Count <= MaskAtlas.DefaultMaxPages, $"MaskAtlas overflowed MaxPages: {atlas.Pages.Count}");
+            Assert.True(atlas.CachedLargePageCount <= 2, $"Expected at most 2 cached large pages, got {atlas.CachedLargePageCount}");
+            atlas.EndFrame();
+        }
+        long afterBytes = GC.GetAllocatedBytesForCurrentThread();
+        long perFrameBytes = (afterBytes - beforeBytes) / 60;
+
+        // Previously ~63 MB/frame LOH float[] (~3.78 GB over 60 frames); with caching + pooling should be < 200 KB/frame.
+        Assert.True(perFrameBytes < 256 * 1024, $"Expected < 256 KB/frame allocated during nested clip scroll, got {perFrameBytes:N0} B/frame.");
+    }
 }

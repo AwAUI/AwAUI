@@ -112,6 +112,54 @@ public class SamplesSmokeAndInteractionTests
         app.AssertHealthyFrame("ControlCatalog/pickers selected");
     }
 
+    [Fact]
+    public void ControlCatalog_selection_page_scrolling_10000_rows_keeps_memory_and_realized_rows_bounded()
+    {
+        using var app = new SampleHarness(new ControlCatalogApp("selection", FluentThemeVariant.Light), useFluentTheme: true, width: 1280, height: 860, scale: 2);
+        app.AssertHealthyFrame("ControlCatalog/selection initial");
+
+        var repeater = app.All(e => e.HasClass("aw-items-repeater")).First();
+        Assert.NotNull(repeater.ScrollController);
+        var sc = repeater.ScrollController!;
+        Assert.True(sc.MaxOffset.Y > 200_000, $"Expected 10,000-row virtualized extent, got MaxOffset.Y={sc.MaxOffset.Y}");
+
+        // Verify virtualization only realizes a small window of rows
+        int initialRows = app.All(e => e.HasClass("virt-row")).Count;
+        Assert.InRange(initialRows, 4, 24);
+
+        // Warm up steady-state caches
+        for (int step = 0; step < 10; step++)
+        {
+            sc.JumpTo(new Point(0, step * 150f));
+            app.Settle(2);
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        long baselineHeap = GC.GetTotalMemory(true);
+
+        // Scroll across all 10,000 rows in 120 steps
+        float maxScroll = sc.MaxOffset.Y;
+        for (int step = 0; step < 120; step++)
+        {
+            float y = (maxScroll * step) / 119f;
+            sc.JumpTo(new Point(0, y));
+            app.Settle(2);
+            int realizedNow = app.All(e => e.HasClass("virt-row")).Count;
+            Assert.InRange(realizedNow, 4, 24);
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        long afterHeap = GC.GetTotalMemory(true);
+        long growthBytes = afterHeap - baselineHeap;
+
+        Assert.True(growthBytes < 12L * 1024 * 1024, $"Expected bounded managed heap growth (< 12 MB) after scrolling 10,000 rows, grew by {growthBytes / (1024.0 * 1024.0):F2} MB.");
+        app.AssertHealthyFrame("ControlCatalog/selection scrolled");
+    }
+
     [Theory]
     [InlineData("installation")]
     [InlineData("introduction")]
