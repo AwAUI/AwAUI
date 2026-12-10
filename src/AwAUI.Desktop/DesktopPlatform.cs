@@ -10,7 +10,8 @@ namespace AwAUI.Desktop;
 /// 桌面平台与渲染后端工厂。
 /// <para>
 /// 优先使用运行时通过 <see cref="Register"/> 注册的后端（由 <c>AwAUI.Desktop.Windows / macOS / Linux</c>
-/// 注入应用程序集的启动钩子注册）；仓库内通过 <c>AwAUIDesktopTargetOS</c> 构建时回退到编译期静态选择的后端。
+/// 注入应用程序集的启动注册钩子）；仓库内的示例与冒烟测试走同一条注册路径，
+/// 只有在显式传入 <c>AwAUIDesktopTargetOS</c> 构建时才回退到编译期静态选择的后端。
 /// </para>
 /// </summary>
 public static class DesktopPlatform

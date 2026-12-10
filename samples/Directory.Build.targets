@@ -19,13 +19,38 @@
   <Import Project="$(RepoRoot)src/Markup/AwAUI.Markup.Generator/buildTransitive/AwAUI.Markup.targets"
           Condition="'$(AwAUIUseMarkup)' == 'true'" />
 
-  <!-- 桌面组合根：按 RuntimeIdentifier 或宿主 OS 自动选定目标平台（Win32 / macOS / X11） -->
+  <!--
+    桌面组合根：与外部应用通过 NuGet 引用 AwAUI.Desktop + 平台元包的写法保持一致。
+
+    不要给 AwAUI.Desktop 传 AwAUIDesktopTargetOS 做编译期静态选择：那会让同一个项目在
+    同一份 bin/obj 下出现“中立版”和“目标平台版”两个构建实例。Visual Studio 构建解决方案时
+    会以「不构建项目引用」的方式单独构建 AwAUI.Desktop（没有 AwAUIDesktopTargetOS → 中立版），
+    再把这份中立产物复制进示例输出，示例启动就会抛 PlatformNotSupportedException；
+    而 dotnet run 只构建示例引用图（带 AwAUIDesktopTargetOS → 目标平台版），所以表现为
+    “命令行能跑、VS 里崩溃”。
+
+    这里改为引用平台元包项目，并用它的 buildTransitive 把启动注册钩子注入应用程序集
+    （ProjectReference 不会自动导入 NuGet 的 buildTransitive，所以显式 Import 平台元包的 targets）。
+    这样 AwAUI.Desktop 在仓库里永远只有一份平台中立的构建产物，注册调用仍是静态硬引用，
+    裁剪与 NativeAOT 兼容。
+  -->
   <Import Project="$(RepoRoot)src/AwAUI.Desktop/buildTransitive/AwAUI.Desktop.props"
           Condition="'$(AwAUIUseDesktop)' == 'true'" />
-  <ItemGroup Condition="'$(AwAUIUseDesktop)' == 'true'">
-    <ProjectReference Include="$(RepoRoot)src/AwAUI.Desktop/AwAUI.Desktop.csproj"
-                      AdditionalProperties="AwAUIDesktopTargetOS=$(AwAUIDesktopTargetOS)" />
+  <ItemGroup Condition="'$(AwAUIUseDesktop)' == 'true' and '$(AwAUIDesktopTargetOS)' == 'Windows'">
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Desktop.Windows/AwAUI.Desktop.Windows.csproj" />
   </ItemGroup>
+  <ItemGroup Condition="'$(AwAUIUseDesktop)' == 'true' and '$(AwAUIDesktopTargetOS)' == 'macOS'">
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Desktop.macOS/AwAUI.Desktop.macOS.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(AwAUIUseDesktop)' == 'true' and '$(AwAUIDesktopTargetOS)' == 'Linux'">
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Desktop.Linux/AwAUI.Desktop.Linux.csproj" />
+  </ItemGroup>
+  <Import Project="$(RepoRoot)src/AwAUI.Desktop.Windows/buildTransitive/AwAUI.Desktop.Windows.targets"
+          Condition="'$(AwAUIUseDesktop)' == 'true' and '$(AwAUIDesktopTargetOS)' == 'Windows'" />
+  <Import Project="$(RepoRoot)src/AwAUI.Desktop.macOS/buildTransitive/AwAUI.Desktop.macOS.targets"
+          Condition="'$(AwAUIUseDesktop)' == 'true' and '$(AwAUIDesktopTargetOS)' == 'macOS'" />
+  <Import Project="$(RepoRoot)src/AwAUI.Desktop.Linux/buildTransitive/AwAUI.Desktop.Linux.targets"
+          Condition="'$(AwAUIUseDesktop)' == 'true' and '$(AwAUIDesktopTargetOS)' == 'Linux'" />
 
   <!-- 可选：随附开源拉丁回退字体（用于无头截图与确定性测试） -->
   <ItemGroup Condition="'$(AwAUIUseFallbackFont)' == 'true'">

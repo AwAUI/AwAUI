@@ -4,7 +4,9 @@
 
     应用只引用本程序集，不直接引用任何平台后端；
     - 打包发布时 AwAUI.Desktop 保持平台中立，由 AwAUI.Desktop.Windows / macOS / Linux 薄包经 buildTransitive 在应用程序集注入启动注册钩子；
-    - 仓库内示例与冒烟测试通过 ProjectReference 传入 AwAUIDesktopTargetOS，在构建期静态链接宿主平台后端。
+    - 仓库内示例与冒烟测试也引用平台元包、走同一条注册路径，本程序集因此始终只有一份平台中立的构建产物。
+    - 仅供特殊场景使用的编译期静态选择：显式传 -p:AwAUIDesktopTargetOS=Windows/macOS/Linux 时才会引用平台后端。
+      不要在仓库内用它（同一项目会出现两份产物并互相覆盖 bin/obj，见 samples/Directory.Build.targets）。
   -->
   <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
   <PropertyGroup>

@@ -2,6 +2,12 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [未发布]
+
+### 修复
+
+- 修复在 Visual Studio 中启动示例（ControlCatalog.Desktop、TodoApp 等）时抛 `PlatformNotSupportedException`（“AwAUI.Desktop 没有为目标平台引用窗口后端”），而 `dotnet run` 正常的问题。根因是示例通过 `AdditionalProperties="AwAUIDesktopTargetOS=..."` 让 `AwAUI.Desktop` 出现“平台中立”和“目标平台”两个构建实例，共享同一 `bin/obj`；VS 构建解决方案时会以“不构建项目引用”的方式单独构建 `AwAUI.Desktop`（平台中立版）并复制进示例输出。现改为与外部 NuGet 应用一致：示例与冒烟测试引用 `AwAUI.Desktop.Windows / macOS / Linux` 平台元包，并由 buildTransitive 注入启动注册钩子，`AwAUI.Desktop` 在仓库内始终保持平台中立。
+
 ## [0.1.5] - 2026-12-09
 
 ### 新增

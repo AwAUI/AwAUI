@@ -15,8 +15,17 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/AwAUI/AwAUI.csproj" />
-    <ProjectReference Include="../../src/AwAUI.Desktop/AwAUI.Desktop.csproj"
-                      AdditionalProperties="AwAUIDesktopTargetOS=$(AwAUIDesktopTargetOS)" />
+    <!--
+      与外部应用一致：引用平台元包并显式导入其 buildTransitive，把静态 Register() 注入本程序集。
+      不要用 AwAUIDesktopTargetOS 让 AwAUI.Desktop 在仓库内产生平台变体（Visual Studio 会以
+      中立属性再构建一次同一项目并覆盖 bin/obj，导致运行时找不到窗口后端）。
+    -->
+    <ProjectReference Include="../../src/AwAUI.Desktop.Windows/AwAUI.Desktop.Windows.csproj"
+                      Condition="'$(AwAUIDesktopTargetOS)' == 'Windows'" />
+    <ProjectReference Include="../../src/AwAUI.Desktop.macOS/AwAUI.Desktop.macOS.csproj"
+                      Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'" />
+    <ProjectReference Include="../../src/AwAUI.Desktop.Linux/AwAUI.Desktop.Linux.csproj"
+                      Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'" />
     <ProjectReference Include="../../src/Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
     <ProjectReference Include="../../src/Markup/AwAUI.Markup.Generator/AwAUI.Markup.Generator.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
@@ -28,4 +37,10 @@
                       LogicalName="AwAUI.AotSmokeTests.NotoSans-Regular.ttf" />
   </ItemGroup>
   <Import Project="$(RepoRoot)src/Markup/AwAUI.Markup.Generator/buildTransitive/AwAUI.Markup.targets" />
+  <Import Project="$(RepoRoot)src/AwAUI.Desktop.Windows/buildTransitive/AwAUI.Desktop.Windows.targets"
+          Condition="'$(AwAUIDesktopTargetOS)' == 'Windows'" />
+  <Import Project="$(RepoRoot)src/AwAUI.Desktop.macOS/buildTransitive/AwAUI.Desktop.macOS.targets"
+          Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'" />
+  <Import Project="$(RepoRoot)src/AwAUI.Desktop.Linux/buildTransitive/AwAUI.Desktop.Linux.targets"
+          Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'" />
 </Project>
