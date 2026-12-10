@@ -113,6 +113,8 @@ public sealed partial class NavigationMenu : Component
         internal void SetOpen(NavigationMenuItem item, bool open)
         {
             var value = open ? item.ItemKey : null;
+            if (open) item.State.RestoreFocusOnClose = false;
+            else item.State.Hover.Reset();
             if (string.Equals(OpenValue, value, StringComparison.Ordinal)) return;
             // 同一次交互可能重复请求同一个值（悬停立即打开 + 点击打开）；受控模式下父级尚未写回时去重，
             // 避免 ValueChanged 收到两次相同的请求。
@@ -195,6 +197,8 @@ internal sealed partial class NavigationMenuItemState
     internal bool FocusOnOpen;
     /// <summary>Set while focus returns to the trigger after a dismissal so the focus does not reopen the panel.</summary>
     internal bool SuppressFocusOpen;
+    /// <summary>Set on Escape dismissal when focus was inside the panel so unmount restores focus to the trigger.</summary>
+    internal bool RestoreFocusOnClose;
 }
 
 public sealed partial class NavigationMenuList : Component
@@ -356,7 +360,7 @@ public sealed partial class NavigationMenuTrigger : Component
         {
             if (e.DefaultPrevented || button.Disabled) return;
             e.PreventDefault();
-            item.State.Hover.CancelPending();
+            item.State.Hover.Reset();
             if (popup.Open) popup.Shared.SetOpen(false);
             else
             {
@@ -645,21 +649,25 @@ public sealed partial class NavigationMenuContent : Component
         attrs["data-motion"] = Motion(state.Owner, root.State.PreviousIndex, item.Exiting);
         attrs["onpointerenter"] = ComposePointer(attrs["onpointerenter"], e =>
         {
-            if (!e.DefaultPrevented && e.PointerType != PointerType.Touch && popup is not null)
+            if (!item.Exiting && !e.DefaultPrevented && e.PointerType != PointerType.Touch && popup is not null)
                 state.Hover.SetHover(popup, Root?.Clock, true, true, root.OpenDelay, root.CloseDelay);
         });
         attrs["onpointerleave"] = ComposePointer(attrs["onpointerleave"], e =>
         {
-            if (e.PointerType != PointerType.Touch && popup is not null)
+            if (!item.Exiting && e.PointerType != PointerType.Touch && popup is not null)
                 state.Hover.SetHover(popup, Root?.Clock, false, true, root.OpenDelay, root.CloseDelay);
         });
-        attrs["onfocusin"] = ComposeFocus(attrs["onfocusin"], _ =>
+        attrs["onfocusin"] = ComposeFocus(attrs["onfocusin"], e =>
         {
-            if (popup is not null) state.Hover.SetFocus(popup, true);
+            if (!item.Exiting && e.Origin != FocusOrigin.Pointer && popup is not null)
+                state.Hover.SetFocus(popup, true);
         });
         attrs["onfocusout"] = ComposeFocus(attrs["onfocusout"], e =>
         {
-            if (popup is not null && e.CurrentTarget?.IsInclusiveAncestorOf(e.RelatedTarget) != true) state.Hover.SetFocus(popup, false);
+            if (item.Exiting || popup is null) return;
+            if (e.CurrentTarget?.IsInclusiveAncestorOf(e.RelatedTarget) == true) return;
+            if (state.Trigger.Current?.IsInclusiveAncestorOf(e.RelatedTarget) == true) return;
+            state.Hover.SetFocus(popup, false);
         });
         attrs["onkeydown"] = ComposeKey(attrs["onkeydown"], OnContentKey);
 
@@ -674,21 +682,32 @@ public sealed partial class NavigationMenuContent : Component
 
         var layer = new DismissableLayer
         {
-            Active = true,
+            Active = !item.Exiting,
             OnEscapeKeyDown = OnEscapeKeyDown,
             OnInteractOutside = e =>
             {
                 if (state.Trigger.Current?.IsInclusiveAncestorOf(e.Target) == true) e.PreventDefault();
             },
-            OnDismiss = _ =>
+            OnDismiss = reason =>
             {
+                if (reason == DismissReason.EscapeKey)
+                {
+                    var focused = Root?.FocusManager.FocusedElement;
+                    state.RestoreFocusOnClose = focused is not null
+                        && state.Content.Current is { } panel
+                        && panel.IsInclusiveAncestorOf(focused);
+                }
+                else
+                {
+                    state.RestoreFocusOnClose = false;
+                }
                 if (state.Owner is { } owner) root.SetOpen(owner, false);
             },
             Children = [content],
         };
         return new FocusScope
         {
-            Active = true,
+            Active = !item.Exiting,
             OnMountAutoFocus = e =>
             {
                 e.PreventDefault();
@@ -699,13 +718,21 @@ public sealed partial class NavigationMenuContent : Component
             },
             OnUnmountAutoFocus = e =>
             {
-                var focused = Root?.FocusManager.FocusedElement;
-                // Restore to the trigger only when focus was inside the panel; an outside press keeps its focus.
-                if (focused is null) return;
-                if (!e.Container.IsInclusiveAncestorOf(focused)) { e.PreventDefault(); return; }
+                // Always prevent FocusScope's default restore to PreviouslyFocused: if focus was cleared by an
+                // outside click or unmount, focusing the trigger without SuppressFocusOpen would immediately reopen.
                 e.PreventDefault();
-                state.SuppressFocusOpen = true;
-                state.Trigger.Current?.Focus(new FocusOptions { Origin = FocusOrigin.Keyboard, PreventScroll = true });
+                var focused = Root?.FocusManager.FocusedElement;
+                bool restoreToTrigger = focused is not null
+                    ? e.Container.IsInclusiveAncestorOf(focused)
+                    : state.RestoreFocusOnClose;
+                state.RestoreFocusOnClose = false;
+                if (!restoreToTrigger) return;
+                if (state.Trigger.Current is { } trigger && !ReferenceEquals(focused, trigger))
+                {
+                    state.SuppressFocusOpen = true;
+                    if (!trigger.Focus(new FocusOptions { Origin = FocusOrigin.Keyboard, PreventScroll = true }))
+                        state.SuppressFocusOpen = false;
+                }
             },
             Children = [layer],
         };
@@ -793,7 +820,17 @@ public sealed partial class NavigationMenuLink : Component
 
     protected override Node Build()
     {
-        var link = new NavigationTag("a") { Role = Role.Link, TabIndex = 0, Ref = Ref, OnClick = OnClick,
+        TryUse<NavigationMenuItem.ItemScope>(out var itemScope);
+        Action<PointerEvent> onClick = e =>
+        {
+            OnClick?.Invoke(e);
+            if (!e.DefaultPrevented && itemScope?.State.Owner is { } owner
+                && itemScope.Root.OpenValue is not null)
+            {
+                itemScope.Root.SetOpen(owner, false);
+            }
+        };
+        var link = new NavigationTag("a") { Role = Role.Link, TabIndex = 0, Ref = Ref, OnClick = onClick,
             Children = Children ?? new NodeList() };
         TabsParts.Style(link, "navigation-menu-link", LinkClass, Class, Rest);
         if (Href is not null && link.Attributes["href"] is null) link.Attributes["href"] = Href;

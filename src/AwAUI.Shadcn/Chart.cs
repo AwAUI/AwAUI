@@ -767,14 +767,15 @@ internal static class ChartParts
             }
         }
         if (double.IsInfinity(min) || double.IsInfinity(max)) { min = 0; max = 1; }
+        bool zeroPinned = false;
         if (kind == ChartKind.Bar || kind == ChartKind.Area)
         {
-            if (min > 0) min = 0;
+            if (min >= 0) { min = 0; zeroPinned = true; }
             if (max < 0) max = 0;
         }
         double span = max - min;
         if (!(span > 1e-9)) { min -= 1; max += 1; span = 2; }
-        min -= span * 0.08;
+        if (!zeroPinned) min -= span * 0.08;
         max += span * 0.08;
     }
 
@@ -921,14 +922,30 @@ internal static class ChartParts
             topPts[i] = (x, YAt(next, min, max, height));
             bottomPts[i] = (x, YAt(prev, min, max, height));
         }
-        var sb = new StringBuilder("<polygon points=\"");
-        for (int i = 0; i < n; i++) sb.Append(N(topPts[i].X)).Append(',').Append(N(topPts[i].Y)).Append(' ');
-        for (int i = n - 1; i >= 0; i--) sb.Append(N(bottomPts[i].X)).Append(',').Append(N(bottomPts[i].Y)).Append(' ');
-        sb.Append("\" fill=\"currentColor\" fill-opacity=\"0.24\"/>");
+        var sb = new StringBuilder();
         if (curved && n >= 2)
-            sb.Append("<path d=\"").Append(SmoothPath(topPts)).Append("\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>");
+        {
+            string topCurve = SmoothPath(topPts);
+            sb.Append("<path d=\"").Append(topCurve)
+              .Append(" L ").Append(N(bottomPts[n - 1].X)).Append(' ').Append(N(bottomPts[n - 1].Y));
+            for (int i = n - 1; i > 0; i--)
+            {
+                var p0 = bottomPts[i];
+                var p1 = bottomPts[i - 1];
+                double mx = (p0.X + p1.X) * 0.5;
+                sb.Append(" C ").Append(N(mx)).Append(' ').Append(N(p0.Y)).Append(", ")
+                  .Append(N(mx)).Append(' ').Append(N(p1.Y)).Append(", ")
+                  .Append(N(p1.X)).Append(' ').Append(N(p1.Y));
+            }
+            sb.Append(" Z\" fill=\"currentColor\" fill-opacity=\"0.24\"/>");
+            sb.Append("<path d=\"").Append(topCurve).Append("\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>");
+        }
         else
         {
+            sb.Append("<polygon points=\"");
+            for (int i = 0; i < n; i++) sb.Append(N(topPts[i].X)).Append(',').Append(N(topPts[i].Y)).Append(' ');
+            for (int i = n - 1; i >= 0; i--) sb.Append(N(bottomPts[i].X)).Append(',').Append(N(bottomPts[i].Y)).Append(' ');
+            sb.Append("\" fill=\"currentColor\" fill-opacity=\"0.24\"/>");
             sb.Append("<polyline points=\"");
             for (int i = 0; i < n; i++)
             {

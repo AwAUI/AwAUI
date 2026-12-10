@@ -275,4 +275,157 @@ public class ShadcnWave2Tests
         var radioIndicator = Slot(h, "radio-group-indicator");
         Assert.Contains("aw-radio-in", A(radioIndicator.ElementChildren[0], "class") ?? "");
     }
+
+    [Fact]
+    public void NavigationMenu_closes_reliably_on_outside_click_trigger_toggle_link_click_and_during_exit()
+    {
+        var clock = new ManualUIClock();
+        int introClicks = 0;
+        int docsClicks = 0;
+        var h = Harness(() => new Div
+        {
+            Class = "p-6",
+            Children =
+            [
+                new NavigationMenu
+                {
+                    Children =
+                    [
+                        new NavigationMenuList
+                        {
+                            Children =
+                            [
+                                new NavigationMenuItem
+                                {
+                                    Value = "getting-started",
+                                    Children =
+                                    [
+                                        new NavigationMenuTrigger { Children = [new UIText("Getting Started")] },
+                                        new NavigationMenuContent
+                                        {
+                                            Children =
+                                            [
+                                                new NavigationMenuLink { OnClick = _ => introClicks++, Children = [new UIText("Introduction")] },
+                                                new NavigationMenuLink { Children = [new UIText("Installation")] },
+                                            ],
+                                        },
+                                    ],
+                                },
+                                new NavigationMenuItem
+                                {
+                                    Value = "docs",
+                                    Children =
+                                    [
+                                        new NavigationMenuLink { OnClick = _ => docsClicks++, Children = [new UIText("Documentation")] },
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        });
+        h.Root.Clock = clock;
+
+        Element Trigger() => Slot(h, "navigation-menu-trigger");
+        Element DocsLink() => h.FindAll(e => A(e, "data-slot") == "navigation-menu-link" && e.TextContent.Trim() == "Documentation").Single();
+        bool PanelOpen() => Slots(h, "navigation-menu-content").Any(c => c.IsVisible && A(c, "data-state") == "open");
+        bool PanelMounted() => Slots(h, "navigation-menu-content").Any(c => c.IsVisible);
+
+        // 1. Click trigger -> click empty background -> must stay closed after 150ms exit (FocusScope must NOT reopen it).
+        h.Click(Trigger());
+        Assert.True(PanelOpen());
+        h.PointerDown(new Point(600, 440));
+        h.PointerUp(new Point(600, 440));
+        clock.Advance(TimeSpan.FromMilliseconds(300));
+        h.Frame();
+        Assert.False(PanelMounted());
+        Assert.Equal("false", A(Trigger(), "aria-expanded"));
+
+        // 2. Click trigger -> click trigger again -> must close and stay closed.
+        h.Click(Trigger());
+        Assert.True(PanelOpen());
+        h.Click(Trigger());
+        clock.Advance(TimeSpan.FromMilliseconds(300));
+        h.Frame();
+        Assert.False(PanelMounted());
+        Assert.Equal("false", A(Trigger(), "aria-expanded"));
+
+        // 3. Click trigger -> click sibling Documentation link -> fires OnClick and stays closed.
+        h.Click(Trigger());
+        Assert.True(PanelOpen());
+        h.Click(DocsLink());
+        clock.Advance(TimeSpan.FromMilliseconds(300));
+        h.Frame();
+        Assert.Equal(1, docsClicks);
+        Assert.False(PanelMounted());
+        Assert.Equal("false", A(Trigger(), "aria-expanded"));
+
+        // 4. Click trigger -> click Introduction link inside content -> fires OnClick and closes.
+        h.Click(Trigger());
+        Assert.True(PanelOpen());
+        var intro = h.FindAll(e => A(e, "data-slot") == "navigation-menu-link" && e.TextContent.Trim() == "Introduction").Single();
+        h.Click(intro);
+        clock.Advance(TimeSpan.FromMilliseconds(300));
+        h.Frame();
+        Assert.Equal(1, introClicks);
+        Assert.False(PanelMounted());
+        Assert.Equal("false", A(Trigger(), "aria-expanded"));
+
+        // 5. Open -> focus link inside -> click trigger -> closes (focusout must NOT close on down then reopen on click).
+        h.Click(Trigger());
+        Assert.True(PanelOpen());
+        var intro2 = h.FindAll(e => A(e, "data-slot") == "navigation-menu-link" && e.TextContent.Trim() == "Introduction").Single();
+        intro2.Focus(new FocusOptions { Origin = FocusOrigin.Keyboard });
+        h.Frame();
+        h.Click(Trigger());
+        clock.Advance(TimeSpan.FromMilliseconds(300));
+        h.Frame();
+        Assert.False(PanelMounted());
+        Assert.Equal("false", A(Trigger(), "aria-expanded"));
+
+        // 6. Moving pointer across exiting panel during 150ms exit animation must NOT reopen it.
+        h.Click(Trigger());
+        Assert.True(PanelOpen());
+        var contentCenter = Slot(h, "navigation-menu-content").GetBoundingClientRect().Center;
+        h.Click(Trigger());
+        Assert.False(PanelOpen());
+        h.PointerMove(contentCenter, PointerButtons.None);
+        clock.Advance(TimeSpan.FromMilliseconds(400));
+        h.Frame();
+        Assert.False(PanelMounted());
+        Assert.Equal("false", A(Trigger(), "aria-expanded"));
+    }
+
+    [Fact]
+    public void AreaChart_pins_zero_baseline_for_positive_data_and_renders_curved_stacked_paths()
+    {
+        var series = new[]
+        {
+            new ChartSeries("Desktop", [186, 305, 237, 173, 209, 214]),
+            new ChartSeries("Mobile", [80, 200, 120, 190, 130, 140]),
+        };
+        var labels = new[] { "Jan", "Feb", "Mar", "Apr", "May", "Jun" };
+        var h = Harness(() => new Chart
+        {
+            Kind = ChartKind.Area,
+            Series = series,
+            Labels = labels,
+            Stacked = true,
+            Curved = true,
+            ShowYAxis = true,
+            Height = 200,
+        });
+
+        // Positive-only stacked area chart must start its Y-axis at 0 (never negative like -40).
+        var yAxis = Slot(h, "chart-y-axis");
+        var ticks = yAxis.ElementChildren.Select(e => e.TextContent.Trim()).ToList();
+        Assert.Equal("0", ticks[^1]);
+        Assert.DoesNotContain(ticks, t => t.StartsWith('-'));
+
+        // Curved stacked areas render valid non-empty SVG geometry for both series.
+        var svgLayers = h.FindAll(e => e is SvgElement && e.IsVisible).Cast<SvgElement>().ToList();
+        Assert.True(svgLayers.Count >= 2);
+        Assert.All(svgLayers, s => Assert.True(s.Document is not null && !s.Document.IsEmpty));
+    }
 }

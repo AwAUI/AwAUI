@@ -45,7 +45,7 @@
                         Class="sg-search-trigger"
                         @onclick="() => _searchOpen.Value = true">
                     <text class="sg-search-placeholder">Search documentation...</text>
-                    <Kbd>⌘K</Kbd>
+                    <Kbd>Ctrl K</Kbd>
                 </Button>
 
                 <Separator Orientation="SeparatorOrientation.Vertical" Class="sg-vsep" />

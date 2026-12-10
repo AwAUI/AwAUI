@@ -113,11 +113,11 @@
                         <DropdownMenuGroup>
                             <DropdownMenuItem OnSelect="_ => Toast(MenuActionProfile)">
                                 Profile
-                                <DropdownMenuShortcut>⇧⌘P</DropdownMenuShortcut>
+                                <DropdownMenuShortcut>Shift+Ctrl+P</DropdownMenuShortcut>
                             </DropdownMenuItem>
                             <DropdownMenuItem OnSelect="_ => Toast(MenuActionBilling)">
                                 Billing
-                                <DropdownMenuShortcut>⌘B</DropdownMenuShortcut>
+                                <DropdownMenuShortcut>Ctrl+B</DropdownMenuShortcut>
                             </DropdownMenuItem>
                             <DropdownMenuSub>
                                 <DropdownMenuSubTrigger>Invite users</DropdownMenuSubTrigger>
@@ -174,11 +174,11 @@
             <ContextMenuContent Class="w-52">
                 <ContextMenuItem OnSelect="_ => Toast(MenuActionInspect)">
                     Inspect Element
-                    <ContextMenuShortcut>⌘⌥I</ContextMenuShortcut>
+                    <ContextMenuShortcut>Ctrl+Alt+I</ContextMenuShortcut>
                 </ContextMenuItem>
                 <ContextMenuItem OnSelect="_ => Toast(MenuActionReload)">
                     Reload Frame
-                    <ContextMenuShortcut>⌘R</ContextMenuShortcut>
+                    <ContextMenuShortcut>Ctrl+R</ContextMenuShortcut>
                 </ContextMenuItem>
                 <ContextMenuSeparator />
                 <ContextMenuCheckboxItem Checked="@_showBookmarks.Value" CheckedChanged="v => _showBookmarks.Value = v">
@@ -209,11 +209,11 @@
                     <CommandGroup Heading="Settings">
                         <CommandItem Value="profile" OnSelect="_ => Toast(MenuActionProfile)">
                             Profile
-                            <CommandShortcut>⌘P</CommandShortcut>
+                            <CommandShortcut>Ctrl+P</CommandShortcut>
                         </CommandItem>
                         <CommandItem Value="billing" OnSelect="_ => Toast(MenuActionBilling)">
                             Billing
-                            <CommandShortcut>⌘B</CommandShortcut>
+                            <CommandShortcut>Ctrl+B</CommandShortcut>
                         </CommandItem>
                     </CommandGroup>
                 </CommandList>

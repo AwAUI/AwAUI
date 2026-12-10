@@ -24,6 +24,7 @@ public sealed class WebGLDevice : GpuDevice
 {
     readonly int _canvasHandle;
     readonly HashSet<WebGLTexture> _textures = new();
+    readonly List<WebGLTexture> _pendingCreates = new();
     readonly List<int> _pendingDestroys = new();
     int _nextTextureId = 1;
     int _nextBufferId = 1;
@@ -160,6 +161,7 @@ public sealed class WebGLDevice : GpuDevice
             throw new ArgumentOutOfRangeException(nameof(desc), $"Texture size {desc.Width}x{desc.Height} exceeds the device limit {max}.");
         var texture = new WebGLTexture(this, _nextTextureId++, desc.Width, desc.Height, desc.Format, desc.Usage, owned: true);
         _textures.Add(texture);
+        _pendingCreates.Add(texture);
         return texture;
     }
 
@@ -188,10 +190,12 @@ public sealed class WebGLDevice : GpuDevice
     internal void ReleaseTexture(WebGLTexture texture)
     {
         _textures.Remove(texture);
-        if (texture.GpuCreated) _pendingDestroys.Add(texture.Id);
+        // 即使纹理尚未提交（例如 MaskAtlas 临时页在 Submit 前就被 EndFrame 释放），仍需先由前导创建、
+        // 待本帧命令执行完毕后再在尾声销毁，避免本帧命令引用不存在的纹理 ID。
+        _pendingDestroys.Add(texture.Id);
     }
 
-    /// <summary>提交一帧：先把待创建的纹理（以及待销毁的纹理）编码成前导，再交给 JS 解释器。</summary>
+    /// <summary>提交一帧：前导创建纹理 → 执行帧命令 → 尾声销毁已释放纹理（保证本帧引用的临时纹理在绘制期间保持存活）。</summary>
     internal WebGLSubmission Submit(byte[] commands, int commandLength, byte[] data, int dataLength)
     {
         if (_disposed) return new WebGLSubmission("The WebGL device has been disposed.");
@@ -199,20 +203,23 @@ public sealed class WebGLDevice : GpuDevice
         if (_lost) return new WebGLSubmission();
 
         var prologue = BuildPrologue();
+        var epilogue = BuildEpilogue();
         int prologueLength = prologue.CommandLength;
+        int epilogueLength = epilogue.CommandLength;
         byte[] combined;
         int combinedLength;
-        if (prologueLength == 0)
+        if (prologueLength == 0 && epilogueLength == 0)
         {
             combined = commands;
             combinedLength = commandLength;
         }
         else
         {
-            combinedLength = prologueLength + commandLength;
+            combinedLength = prologueLength + commandLength + epilogueLength;
             combined = new byte[combinedLength];
-            Array.Copy(prologue.CommandBuffer, 0, combined, 0, prologueLength);
-            Array.Copy(commands, 0, combined, prologueLength, commandLength);
+            if (prologueLength > 0) Array.Copy(prologue.CommandBuffer, 0, combined, 0, prologueLength);
+            if (commandLength > 0) Array.Copy(commands, 0, combined, prologueLength, commandLength);
+            if (epilogueLength > 0) Array.Copy(epilogue.CommandBuffer, 0, combined, prologueLength + commandLength, epilogueLength);
         }
 
         int status;
@@ -242,6 +249,16 @@ public sealed class WebGLDevice : GpuDevice
     WebGLEncoder BuildPrologue()
     {
         var prologue = new WebGLEncoder();
+        // 先创建本帧新建的纹理（含在 Submit 前已 Dispose 的临时页纹理），保证后续帧命令引用的 ID 均有效。
+        for (int i = 0; i < _pendingCreates.Count; i++)
+        {
+            var texture = _pendingCreates[i];
+            if (texture.GpuCreated) continue;
+            prologue.CreateTexture(texture.Id, texture.Width, texture.Height, texture.Format, texture.Usage);
+            texture.GpuCreated = true;
+        }
+        _pendingCreates.Clear();
+
         foreach (var texture in _textures)
         {
             if (texture.IsDisposed) continue;
@@ -263,9 +280,16 @@ public sealed class WebGLDevice : GpuDevice
             prologue.CreateTexture(texture.Id, texture.Width, texture.Height, texture.Format, texture.Usage);
             texture.GpuCreated = true;
         }
-        foreach (int id in _pendingDestroys) prologue.DestroyTexture(id);
-        _pendingDestroys.Clear();
         return prologue;
+    }
+
+    WebGLEncoder BuildEpilogue()
+    {
+        var epilogue = new WebGLEncoder();
+        for (int i = 0; i < _pendingDestroys.Count; i++)
+            epilogue.DestroyTexture(_pendingDestroys[i]);
+        _pendingDestroys.Clear();
+        return epilogue;
     }
 
     /// <summary>JS 报告 <c>webglcontextlost</c>：全部 GL 对象失效，等恢复后按需重建。</summary>
@@ -288,6 +312,8 @@ public sealed class WebGLDevice : GpuDevice
     {
         if (_lost) return;
         _lost = true;
+        _pendingCreates.Clear();
+        _pendingDestroys.Clear();
         foreach (var texture in _textures) texture.GpuCreated = false;
         OnDeviceLost();
     }
@@ -308,6 +334,7 @@ public sealed class WebGLDevice : GpuDevice
         if (_disposed) return;
         _disposed = true;
         _textures.Clear();
+        _pendingCreates.Clear();
         _pendingDestroys.Clear();
         WebGLCallbacks.Unregister(_canvasHandle, this);
         if (_imported)
