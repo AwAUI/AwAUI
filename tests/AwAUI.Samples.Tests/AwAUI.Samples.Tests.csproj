@@ -10,6 +10,8 @@
   <ItemGroup>
     <ProjectReference Include="../../samples/HelloWorld/HelloWorld.csproj" />
     <ProjectReference Include="../../samples/TodoApp/TodoApp.csproj" />
+    <ProjectReference Include="../../samples/PureCSharpTodo/PureCSharpTodo.csproj" />
+    <ProjectReference Include="../../samples/MarkupCookbook/MarkupCookbook.csproj" />
     <ProjectReference Include="../../samples/ControlCatalog/ControlCatalog/ControlCatalog.csproj" />
     <ProjectReference Include="../../samples/ShadcnGallery/ShadcnGallery/ShadcnGallery.csproj" />
     <ProjectReference Include="../../samples/WorkspaceApp/WorkspaceApp/WorkspaceApp.csproj" />

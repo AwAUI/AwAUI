@@ -1,0 +1,25 @@
+<div class="cb-card" id="recipe-imports">
+    <text class="cb-section-title">9. Layered _Imports.awaui, Code-Behind &amp; Tag Disambiguation</text>
+    <text class="cb-lead">Demonstrates nearest-directory _Imports.awaui accumulation, .awaui.cs partial code-behind, and fully-qualified tag disambiguation between AwAUI.Controls.Button and AwAUI.UI.Button.</text>
+
+    <div class="cb-row">
+        <AwAUI.Controls.Button id="ns-fluent-btn" IsAccent="true" @onclick="RecordFluent">
+            AwAUI.Controls.Button (Fluent)
+        </AwAUI.Controls.Button>
+        <AwAUI.UI.Button id="ns-ui-btn" class="raw-ui-btn" @onclick="RecordPrimitive">
+            AwAUI.UI.Button (Intrinsic Wrapper)
+        </AwAUI.UI.Button>
+    </div>
+
+    <text id="ns-last-action" class="cb-mono">@LastAction.Value</text>
+</div>
+
+<style>
+    .raw-ui-btn {
+        padding: 7px 14px;
+        border-radius: 8px;
+        border: 1px solid var(--cb-border);
+        background-color: var(--cb-surface-muted);
+        color: var(--cb-text);
+    }
+</style>

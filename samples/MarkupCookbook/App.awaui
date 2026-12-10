@@ -1,0 +1,166 @@
+<div class="shell" data-theme="@(_dark.Value ? "dark" : "light")">
+    <div class="sidebar">
+        <div class="brand">
+            <text class="brand-title">AwAUI Markup</text>
+            <text class="brand-sub">10 Executable Recipes</text>
+        </div>
+
+        <div class="nav-list">
+            @foreach (var item in Recipes)
+            {
+                <div class="nav-item @(_active.Value == item.Id ? "nav-active" : "")"
+                     id="nav-@item.Id"
+                     @key="item.Id"
+                     @onclick="() => SelectRecipe(item.Id)">
+                    <text class="nav-num">@item.Number</text>
+                    <div class="nav-text">
+                        <text class="nav-title">@item.Title</text>
+                        <text class="nav-tag">@item.Tagline</text>
+                    </div>
+                </div>
+            }
+        </div>
+
+        <div class="sidebar-footer">
+            <Button id="cookbook-theme-toggle" @onclick="ToggleTheme">
+                @(_dark.Value ? "Light Theme" : "Dark Theme")
+            </Button>
+        </div>
+    </div>
+
+    <div class="stage">
+        @switch (_active.Value)
+        {
+            case "direct-binding":
+                <DirectBindingRecipe />
+                break;
+            case "forms":
+                <FormsBindingRecipe />
+                break;
+            case "control-flow":
+                <ControlFlowListRecipe />
+                break;
+            case "slots":
+                <SlotsAndFragmentsRecipe />
+                break;
+            case "generics":
+                <GenericsTemplatesRecipe />
+                break;
+            case "splatting":
+                <AttributeSplattingRecipe />
+                break;
+            case "styles":
+                <ScopedStylesRecipe />
+                break;
+            case "svg":
+                <SvgAndMediaRecipe />
+                break;
+            case "imports":
+                <ImportsNamespacesRecipe />
+                break;
+            case "interop":
+                <InteropAndMvvmRecipe />
+                break;
+            default:
+                <DirectBindingRecipe />
+                break;
+        }
+    </div>
+</div>
+
+<style>
+    .shell {
+        display: flex;
+        flex-direction: row;
+        width: 100%;
+        height: 100%;
+        background-color: var(--cb-bg);
+    }
+
+    .sidebar {
+        display: flex;
+        flex-direction: column;
+        width: 280px;
+        padding: 16px;
+        gap: 12px;
+        border-right: 1px solid var(--cb-border);
+        background-color: var(--cb-surface);
+    }
+
+    .brand {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid var(--cb-border);
+    }
+
+    .brand-title {
+        font-size: 18px;
+        font-weight: 700;
+        color: var(--cb-text);
+    }
+
+    .brand-sub {
+        font-size: 12px;
+        color: var(--cb-muted);
+    }
+
+    .nav-list {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        flex: 1;
+        overflow-y: auto;
+    }
+
+    .nav-item {
+        display: flex;
+        flex-direction: row;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid transparent;
+    }
+
+    .nav-active {
+        background-color: var(--cb-accent-soft);
+        border-color: var(--cb-accent);
+    }
+
+    .nav-num {
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--cb-accent);
+        width: 22px;
+    }
+
+    .nav-text {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+    }
+
+    .nav-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--cb-text);
+    }
+
+    .nav-tag {
+        font-size: 11px;
+        color: var(--cb-muted);
+    }
+
+    .sidebar-footer {
+        padding-top: 8px;
+        border-top: 1px solid var(--cb-border);
+    }
+
+    .stage {
+        flex: 1;
+        padding: 24px;
+        overflow-y: auto;
+    }
+</style>

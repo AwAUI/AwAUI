@@ -1,0 +1,56 @@
+<div class="cb-card" id="recipe-splatting">
+    <text class="cb-section-title">6. Attribute Splatting (@("@attributes") &amp; CaptureUnmatchedAttributes)</text>
+    <text class="cb-lead">ActionPill captures unmatched lowercase attributes (aria-*, data-*, style, @("@onclick")) into AttributeDictionary Rest, merges class/style, and skips rebuilds when attribute values are unchanged.</text>
+
+    <div class="cb-row">
+        <ActionPill id="splat-pill"
+                    Variant="accent"
+                    Label="@(_armed.Value ? "Gate: Armed" : "Gate: Idle")"
+                    class="custom-pill"
+                    data-state="@(_armed.Value ? "armed" : "idle")"
+                    aria-pressed="@_armed.Value"
+                    aria-label="Toggle deployment gate"
+                    style="letter-spacing: 0.4px"
+                    @onclick="_onToggleGate"
+                    @attributes="_extra" />
+        <Button id="splat-unrelated-tick" @onclick="() => _unrelatedTick.Value++">
+            Bump Unrelated State (@_unrelatedTick.Value)
+        </Button>
+    </div>
+
+    <div class="cb-col">
+        <text id="splat-clicks" class="cb-mono">Pill clicks: @_clicks.Value · Gate: @(_armed.Value ? "armed" : "idle")</text>
+        <text class="cb-lead">Notice the #N build counter inside ActionPill does not increment when only unrelated parent state changes.</text>
+    </div>
+</div>
+
+@code {
+    readonly State<bool> _armed = new(false);
+    readonly State<int> _clicks = new(0);
+    readonly State<int> _unrelatedTick = new(0);
+
+    readonly Dictionary<string, object?> _extra = new()
+    {
+        ["data-source"] = "splat-dict",
+        ["title"] = "Forwarded via @attributes",
+    };
+
+    readonly Action<PointerEvent> _onToggleGate;
+
+    public AttributeSplattingRecipe()
+    {
+        _onToggleGate = _ => ToggleGate();
+    }
+
+    void ToggleGate()
+    {
+        _armed.Value = !_armed.Value;
+        _clicks.Value++;
+    }
+}
+
+<style>
+    .custom-pill {
+        border-width: 2px;
+    }
+</style>

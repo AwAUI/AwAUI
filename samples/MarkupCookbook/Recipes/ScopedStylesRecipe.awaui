@@ -1,0 +1,24 @@
+<div class="cb-card" id="recipe-styles">
+    <text class="cb-section-title">7. Scoped CSS, *.awaui.css &amp; ::deep Penetration</text>
+    <text class="cb-lead">Styles from ScopedStylesRecipe.awaui.css are automatically scoped via [aw-xxxxxxxx]. The ::deep combinator targets a child component's inner element without leaking globally.</text>
+
+    <div class="style-grid">
+        <div class="panel-box">
+            <text class="panel-heading">Default child scope</text>
+            <DeepChildBadge Label="Standard DeepChildBadge" />
+        </div>
+
+        <div class="panel-box highlighted-host">
+            <text class="panel-heading">Parent using ::deep</text>
+            <DeepChildBadge Label="Styled via .highlighted-host ::deep .deep-badge" />
+        </div>
+    </div>
+</div>
+
+<style>
+    .panel-heading {
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--cb-text);
+    }
+</style>

@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="../../HelloWorld/HelloWorld.csproj" />
     <ProjectReference Include="../../TodoApp/TodoApp.csproj" />
+    <ProjectReference Include="../../PureCSharpTodo/PureCSharpTodo.csproj" />
     <ProjectReference Include="../../ControlCatalog/ControlCatalog/ControlCatalog.csproj" />
     <ProjectReference Include="../../ShadcnGallery/ShadcnGallery/ShadcnGallery.csproj" />
     <ProjectReference Include="../../WorkspaceApp/WorkspaceApp/WorkspaceApp.csproj" />

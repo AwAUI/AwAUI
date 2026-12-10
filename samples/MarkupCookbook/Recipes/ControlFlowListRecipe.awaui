@@ -1,0 +1,143 @@
+<div class="cb-card" id="recipe-control-flow">
+    <text class="cb-section-title">3. Control Flow, Pattern Matching &amp; @("@key")</text>
+    <text class="cb-lead">Demonstrates @("@foreach") + stable @("@key"), @("@switch") C# pattern matching, @("@{ ... }") statement blocks, @("@:") line text, and cached delegates.</text>
+
+    <div class="cb-row">
+        <Button id="cf-filter-all" @onclick="() => _filter.Value = 0">All</Button>
+        <Button id="cf-filter-open" @onclick="() => _filter.Value = 1">Open</Button>
+        <Button id="cf-filter-done" @onclick="() => _filter.Value = 2">Done</Button>
+        <Button id="cf-add" IsAccent="true" @onclick="AddSample">Add Task</Button>
+    </div>
+
+    @{
+        var visible = GetVisible();
+        var doneCount = _tasks.Value.Count(t => t.Done);
+        <div class="cb-row">
+            @:Summary: @doneCount / @_tasks.Value.Count completed (showing @visible.Count)
+        </div>
+    }
+
+    @if (visible.Count == 0)
+    {
+        <div class="empty-box" id="cf-empty">
+            <text class="cb-lead">No tasks match the active filter.</text>
+        </div>
+    }
+    else
+    {
+        <div class="cb-col" id="cf-list">
+            @foreach (var task in visible)
+            {
+                <div class="task-row" @key="task.Id" data-task-id="@task.Id">
+                    <div class="cb-row">
+                        @switch (task)
+                        {
+                            case { Done: true }:
+                                <text class="tag tag-done">DONE</text>
+                                break;
+                            case { Priority: "High" }:
+                                <text class="tag tag-high">HIGH</text>
+                                break;
+                            default:
+                                <text class="tag tag-normal">NORMAL</text>
+                                break;
+                        }
+                        <text class="@(task.Done ? "task-done" : "task-title")">@task.Title</text>
+                    </div>
+                    <div class="cb-row">
+                        <Button @onclick="() => _toggleHandler(task.Id)">@(task.Done ? "Reopen" : "Complete")</Button>
+                        <Button @onclick="() => _removeHandler(task.Id)">Delete</Button>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    readonly State<List<TaskEntry>> _tasks = new([
+        new(1, "Document @attributes splatting", "High", true),
+        new(2, "Add generic <DataList<T>> sample", "High", false),
+        new(3, "Verify AW4001-AW4012 diagnostics", "Normal", false),
+    ]);
+    readonly State<int> _filter = new(0);
+    readonly Action<int> _toggleHandler;
+    readonly Action<int> _removeHandler;
+    int _nextId = 4;
+
+    public ControlFlowListRecipe()
+    {
+        _toggleHandler = ToggleTask;
+        _removeHandler = RemoveTask;
+    }
+
+    List<TaskEntry> GetVisible() => _filter.Value switch
+    {
+        1 => _tasks.Value.Where(t => !t.Done).ToList(),
+        2 => _tasks.Value.Where(t => t.Done).ToList(),
+        _ => _tasks.Value,
+    };
+
+    void AddSample()
+    {
+        int id = _nextId++;
+        _tasks.Update(list => [..list, new TaskEntry(id, $"Task #{id}", id % 2 == 0 ? "High" : "Normal", false)]);
+    }
+
+    void ToggleTask(int id) =>
+        _tasks.Update(list => list.Select(t => t.Id == id ? t with { Done = !t.Done } : t).ToList());
+
+    void RemoveTask(int id) =>
+        _tasks.Update(list => list.Where(t => t.Id != id).ToList());
+}
+
+<style>
+    .task-row {
+        display: flex;
+        flex-direction: row;
+        justify-content: space-between;
+        align-items: center;
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--cb-border);
+        background-color: var(--cb-surface-muted);
+    }
+
+    .task-title {
+        font-size: 14px;
+        color: var(--cb-text);
+    }
+
+    .task-done {
+        font-size: 14px;
+        color: var(--cb-muted);
+    }
+
+    .tag {
+        padding: 2px 7px;
+        border-radius: 6px;
+        font-size: 11px;
+        font-weight: 700;
+    }
+
+    .tag-done {
+        background-color: var(--cb-accent-soft);
+        color: var(--cb-success);
+    }
+
+    .tag-high {
+        background-color: var(--cb-accent-soft);
+        color: var(--cb-danger);
+    }
+
+    .tag-normal {
+        background-color: var(--cb-surface);
+        color: var(--cb-muted);
+    }
+
+    .empty-box {
+        padding: 16px;
+        border-radius: 8px;
+        border: 1px dashed var(--cb-border);
+    }
+</style>

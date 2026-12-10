@@ -1,0 +1,65 @@
+@using AwAUI.Mvvm
+
+<div class="cb-card" id="recipe-interop">
+    <text class="cb-section-title">10. Pure C# Component Interop &amp; MVVM Adapter</text>
+    <text class="cb-lead">Combines a pure C# Component (&lt;PureCSharpMeter&gt;) with ObservableObject, ObservableStateAdapter.For, and RelayCommand.</text>
+
+    <PureCSharpMeter Label="@VmTitle.Value" Value="@VmProgress.Value" Max="100" />
+
+    <div class="cb-row">
+        <input id="mvvm-title-input" class="cb-input" @bind="VmTitle.State" placeholder="Meter label..." />
+        <Button id="mvvm-step-btn" IsAccent="true" Command="@Vm.StepCommand">+15%</Button>
+        <Button id="mvvm-reset-btn" Command="@Vm.ResetCommand">Reset</Button>
+    </div>
+
+    <text id="mvvm-summary" class="cb-mono">ViewModel: @VmTitle.Value · @VmProgress.Value%</text>
+</div>
+
+@code {
+    sealed class DeploymentViewModel : ObservableObject
+    {
+        string _title = "NativeAOT Publish Pipeline";
+        int _progress = 40;
+
+        public DeploymentViewModel()
+        {
+            StepCommand = new RelayCommand(() => Progress = Math.Min(100, Progress + 15), () => Progress < 100);
+            ResetCommand = new RelayCommand(() => Progress = 25);
+        }
+
+        public string Title
+        {
+            get => _title;
+            set => SetProperty(ref _title, value);
+        }
+
+        public int Progress
+        {
+            get => _progress;
+            set
+            {
+                if (SetProperty(ref _progress, value))
+                    StepCommand.NotifyCanExecuteChanged();
+            }
+        }
+
+        public RelayCommand StepCommand { get; }
+        public RelayCommand ResetCommand { get; }
+    }
+
+    DeploymentViewModel? _vm;
+    ObservableStateAdapter<string>? _vmTitle;
+    ObservableStateAdapter<int>? _vmProgress;
+
+    void EnsureVm()
+    {
+        if (_vm is not null) return;
+        _vm = new DeploymentViewModel();
+        _vmTitle = ObservableStateAdapter.For(_vm, nameof(DeploymentViewModel.Title), x => x.Title, (x, v) => x.Title = v);
+        _vmProgress = ObservableStateAdapter.For(_vm, nameof(DeploymentViewModel.Progress), x => x.Progress, (x, v) => x.Progress = v);
+    }
+
+    DeploymentViewModel Vm { get { EnsureVm(); return _vm!; } }
+    ObservableStateAdapter<string> VmTitle { get { EnsureVm(); return _vmTitle!; } }
+    ObservableStateAdapter<int> VmProgress { get { EnsureVm(); return _vmProgress!; } }
+}

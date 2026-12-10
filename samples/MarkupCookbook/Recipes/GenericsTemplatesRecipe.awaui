@@ -1,0 +1,58 @@
+<div class="cb-card" id="recipe-generics">
+    <text class="cb-section-title">5. Generic Components &amp; Scoped Templates</text>
+    <text class="cb-lead">DataList&lt;TItem&gt; declares @("@typeparam TItem where TItem : class") and a Func&lt;TItem, Node&gt; RowTemplate consumed via Context="order".</text>
+
+    <div class="cb-row">
+        <Button id="gen-toggle-empty" @onclick="ToggleEmpty">@(_showEmpty.Value ? "Restore Orders" : "Test Empty Slot")</Button>
+        <Button id="gen-add-order" IsAccent="true" @onclick="AddOrder">Add Order</Button>
+    </div>
+
+    <DataList<OrderRecord> Items="@(_showEmpty.Value ? s_empty : _orders.Value)" KeySelector="o => o.Code">
+        <RowTemplate Context="order">
+            <>
+                <div class="cb-col">
+                    <text class="order-code">@order.Code · @order.Customer</text>
+                    <text class="cb-mono">Status: @order.Status</text>
+                </div>
+                <text class="order-amount">$@order.Amount.ToString("0.00")</text>
+            </>
+        </RowTemplate>
+        <EmptyTemplate>
+            <text id="gen-empty-text" class="cb-lead">Custom EmptyTemplate slot rendered because Items is empty.</text>
+        </EmptyTemplate>
+    </DataList>
+</div>
+
+@code {
+    static readonly IReadOnlyList<OrderRecord> s_empty = [];
+
+    readonly State<List<OrderRecord>> _orders = new([
+        new("ORD-1001", "Contoso Studio", 249.00m, "Paid"),
+        new("ORD-1002", "Northwind Labs", 890.50m, "Processing"),
+    ]);
+    readonly State<bool> _showEmpty = new(false);
+    int _seq = 1003;
+
+    void ToggleEmpty() => _showEmpty.Value = !_showEmpty.Value;
+
+    void AddOrder()
+    {
+        _showEmpty.Value = false;
+        int n = _seq++;
+        _orders.Update(list => [..list, new OrderRecord($"ORD-{n}", "Fabrikam", 120.00m + n, "New")]);
+    }
+}
+
+<style>
+    .order-code {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--cb-text);
+    }
+
+    .order-amount {
+        font-size: 14px;
+        font-weight: 700;
+        color: var(--cb-accent);
+    }
+</style>

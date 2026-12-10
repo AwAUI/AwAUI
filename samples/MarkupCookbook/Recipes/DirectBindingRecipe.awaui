@@ -1,0 +1,67 @@
+<div class="cb-card" id="recipe-direct-binding" data-builds="@(++_builds)">
+    <text class="cb-section-title">1. Reactive State &amp; Direct Bindings</text>
+    <text class="cb-lead">With AwAUIDirectBindings enabled, single-expression text, class, and style reading State&lt;T&gt;/Computed&lt;T&gt; update DOM nodes directly without re-running Build().</text>
+
+    <div class="cb-row">
+        <text class="cb-lead">Count:</text>
+        <text id="direct-count" class="big-num">@_count.Value</text>
+        <text class="cb-lead">Build() calls:</text>
+        <text id="direct-builds" class="cb-badge">@_builds</text>
+    </div>
+
+    <div class="meter-track">
+        <div id="direct-bar"
+             class="meter-fill @(_accent.Value ? "accent" : "neutral")"
+             style="width: @(_percent.Value)%"></div>
+    </div>
+
+    <div class="cb-row">
+        <Button id="direct-inc" IsAccent="true" @onclick="Increment">+10%</Button>
+        <Button id="direct-dec" @onclick="Decrement">-10%</Button>
+        <Button id="direct-accent" @onclick="ToggleAccent">Toggle Accent</Button>
+    </div>
+</div>
+
+@code {
+    readonly State<int> _count = new(3);
+    readonly State<bool> _accent = new(true);
+    readonly Computed<int> _percent;
+    int _builds;
+
+    public DirectBindingRecipe()
+    {
+        _percent = new Computed<int>(() => Math.Clamp(_count.Value * 10, 0, 100));
+    }
+
+    void Increment() => _count.Value = Math.Min(10, _count.Value + 1);
+    void Decrement() => _count.Value = Math.Max(0, _count.Value - 1);
+    void ToggleAccent() => _accent.Value = !_accent.Value;
+}
+
+<style>
+    .big-num {
+        font-size: 26px;
+        font-weight: 700;
+        color: var(--cb-accent);
+    }
+
+    .meter-track {
+        height: 12px;
+        border-radius: 999px;
+        background-color: var(--cb-surface-muted);
+        overflow: hidden;
+    }
+
+    .meter-fill {
+        height: 12px;
+        border-radius: 999px;
+    }
+
+    .accent {
+        background-color: var(--cb-accent);
+    }
+
+    .neutral {
+        background-color: var(--cb-success);
+    }
+</style>

@@ -1,0 +1,65 @@
+<div class="cb-card" id="recipe-slots">
+    <text class="cb-section-title">4. Named Slots, Fragments &amp; @("@ref")</text>
+    <text class="cb-lead">SlotCard exposes Header and Footer as NodeList slots alongside default Children; Fragment (&lt;&gt;...&lt;/&gt;) returns sibling nodes without extra wrapper divs.</text>
+
+    <SlotCard>
+        <Header>
+            <>
+                <text class="slot-heading">Release Checklist</text>
+                <text class="cb-badge">v0.1</text>
+            </>
+        </Header>
+
+        <text class="cb-lead">Default body content lands inside the Children NodeList automatically.</text>
+        <text class="cb-mono">Anchor Ref + Popup stays aligned to the trigger button below.</text>
+
+        <Footer>
+            <AwAUI.UI.Button id="slot-popup-trigger" class="anchor-btn" @ref="_anchor" @onclick="TogglePopup">
+                @(_popupOpen.Value ? "Close Hint" : "Show Anchored Hint")
+            </AwAUI.UI.Button>
+            <Button IsAccent="true" @onclick="() => _confirmed.Value = true">Confirm</Button>
+        </Footer>
+    </SlotCard>
+
+    <Popup Anchor="@_anchor" IsOpen="@_popupOpen.Value" IsOpenChanged="v => _popupOpen.Value = v">
+        <div class="popup-box" id="slot-popup-body">
+            <text>Anchored via @("@ref") Ref&lt;Element&gt;.</text>
+        </div>
+    </Popup>
+
+    @if (_confirmed.Value)
+    {
+        <text id="slot-confirmed" class="cb-badge">Checklist confirmed!</text>
+    }
+</div>
+
+@code {
+    readonly Ref<Element> _anchor = new();
+    readonly State<bool> _popupOpen = new(false);
+    readonly State<bool> _confirmed = new(false);
+
+    void TogglePopup() => _popupOpen.Value = !_popupOpen.Value;
+}
+
+<style>
+    .slot-heading {
+        font-size: 15px;
+        font-weight: 700;
+        color: var(--cb-text);
+    }
+
+    .anchor-btn {
+        padding: 6px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--cb-border);
+        background-color: var(--cb-surface-muted);
+        color: var(--cb-text);
+    }
+
+    .popup-box {
+        padding: 10px 14px;
+        border-radius: 8px;
+        border: 1px solid var(--cb-border);
+        background-color: var(--cb-surface);
+    }
+</style>

@@ -1,0 +1,63 @@
+<div role="button"
+     tabindex="0"
+     data-slot="action-pill"
+     class="pill @VariantClass @Class"
+     style="padding: 8px 14px"
+     @attributes="Rest">
+    <text class="pill-label">@(Label is not null ? Label : Children)</text>
+    <text class="pill-builds" id="pill-build-count">#@(++BuildCount)</text>
+</div>
+
+@code {
+    public static int BuildCount;
+
+    public string Variant { get; set; } = "default";
+    public string? Label { get; set; }
+    public string? Class { get; set; }
+    public NodeList? Children { get; set; }
+
+    [CaptureUnmatchedAttributes]
+    public AttributeDictionary? Rest { get; set; }
+
+    string VariantClass => Variant switch
+    {
+        "accent" => "pill-accent",
+        "outline" => "pill-outline",
+        _ => "pill-default",
+    };
+}
+
+<style>
+    .pill {
+        display: flex;
+        flex-direction: row;
+        align-items: center;
+        gap: 8px;
+        border-radius: 999px;
+        border: 1px solid var(--cb-border);
+        background-color: var(--cb-surface-muted);
+        color: var(--cb-text);
+    }
+
+    .pill-accent {
+        background-color: var(--cb-accent);
+        border-color: var(--cb-accent);
+        color: #ffffff;
+    }
+
+    .pill-outline {
+        background-color: transparent;
+        border-color: var(--cb-accent);
+        color: var(--cb-accent);
+    }
+
+    .pill-label {
+        font-size: 13px;
+        font-weight: 600;
+    }
+
+    .pill-builds {
+        font-size: 11px;
+        opacity: 0.75;
+    }
+</style>

@@ -3,6 +3,8 @@ using AwAUI.Platform;
 using AwAUI.Themes.Fluent;
 using ControlCatalog;
 using HelloWorld;
+using MarkupCookbook;
+using PureCSharpTodo;
 using ShadcnGallery;
 using TodoApp;
 using WorkspaceApp;
@@ -46,6 +48,29 @@ public class SamplesSmokeAndInteractionTests
         app.Click(app.ById("filter-completed"));
         Assert.Single(app.All(e => e.GetAttribute("data-todo-id") is not null));
         app.AssertHealthyFrame("TodoApp filtered");
+    }
+
+    [Fact]
+    public void PureCSharpTodo_builds_and_interacts_without_any_markup()
+    {
+        using var app = new SampleHarness(new PureCSharpApplication(), useFluentTheme: true, width: 700, height: 640);
+        app.AssertHealthyFrame("PureCSharpTodo");
+        Assert.Equal("3 of 4 left", app.ById("summary-badge").TextContent);
+
+        app.Click(app.ById("draft"));
+        app.Type("A task authored in C#");
+        app.Key(PhysicalKey.Enter);
+        app.Settle(4);
+
+        Assert.Equal("4 of 5 left", app.ById("summary-badge").TextContent);
+        Assert.True(app.HasText("A task authored in C#"));
+
+        app.Click(app.ById("filter-completed"));
+        Assert.Single(app.All(e => e.GetAttribute("data-todo-id") is not null));
+
+        app.Click(app.ById("theme-toggle"));
+        Assert.Equal("dark", app.Root.GetAttribute("data-theme"));
+        app.AssertHealthyFrame("PureCSharpTodo dark");
     }
 
     [Theory]
@@ -243,5 +268,62 @@ public class SamplesSmokeAndInteractionTests
         app.Advance(4500);
         Assert.Null(app.TryFind(e => e.GetAttribute("data-slot") == "sonner-toast"));
         app.AssertHealthyFrame("WorkspaceApp created project");
+    }
+
+    [Theory]
+    [InlineData("direct-binding")]
+    [InlineData("forms")]
+    [InlineData("control-flow")]
+    [InlineData("slots")]
+    [InlineData("generics")]
+    [InlineData("splatting")]
+    [InlineData("styles")]
+    [InlineData("svg")]
+    [InlineData("imports")]
+    [InlineData("interop")]
+    public void MarkupCookbook_every_recipe_renders_cleanly(string recipeId)
+    {
+        using var app = new SampleHarness(new MarkupCookbookApplication(recipeId), useFluentTheme: true, width: 1040, height: 720);
+        app.AssertHealthyFrame("MarkupCookbook/" + recipeId);
+    }
+
+    [Fact]
+    public void MarkupCookbook_direct_binding_updates_without_rebuilding_component()
+    {
+        using var app = new SampleHarness(new MarkupCookbookApplication("direct-binding"), useFluentTheme: true, width: 1040, height: 720);
+        Assert.Equal("3", app.ById("direct-count").TextContent);
+        Assert.Equal("1", app.ById("direct-builds").TextContent);
+
+        app.Click(app.ById("direct-inc"));
+        app.Click(app.ById("direct-inc"));
+        Assert.Equal("5", app.ById("direct-count").TextContent);
+        Assert.Equal("1", app.ById("direct-builds").TextContent);
+        app.AssertHealthyFrame("MarkupCookbook direct-binding");
+    }
+
+    [Fact]
+    public void MarkupCookbook_splatting_and_mvvm_interop_work_end_to_end()
+    {
+        using (var splat = new SampleHarness(new MarkupCookbookApplication("splatting"), useFluentTheme: true, width: 1040, height: 720))
+        {
+            var pill = splat.ById("splat-pill");
+            Assert.Equal("idle", pill.GetAttribute("data-state"));
+            Assert.Equal("splat-dict", pill.GetAttribute("data-source"));
+            Assert.Equal("action-pill", pill.GetAttribute("data-slot"));
+
+            splat.Click(pill);
+            Assert.Equal("armed", splat.ById("splat-pill").GetAttribute("data-state"));
+            var buildsBeforeUnrelated = splat.ById("pill-build-count").TextContent;
+            splat.Click(splat.ById("splat-unrelated-tick"));
+            Assert.Equal(buildsBeforeUnrelated, splat.ById("pill-build-count").TextContent);
+        }
+
+        using (var interop = new SampleHarness(new MarkupCookbookApplication("interop"), useFluentTheme: true, width: 1040, height: 720))
+        {
+            Assert.Equal("40%", interop.ById("meter-percent").TextContent);
+            interop.Click(interop.ById("mvvm-step-btn"));
+            Assert.Equal("55%", interop.ById("meter-percent").TextContent);
+            interop.AssertHealthyFrame("MarkupCookbook interop");
+        }
     }
 }

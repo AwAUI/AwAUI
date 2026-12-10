@@ -1,0 +1,80 @@
+@using AwAUI.Svg
+
+<div class="cb-card" id="recipe-svg">
+    <text class="cb-section-title">8. Inline Static &lt;svg&gt; vs Dynamic &lt;Svg Document&gt;</text>
+    <text class="cb-lead">Inline &lt;svg&gt; is serialized at compile time into a cached SvgDocument while keeping host class/style/@("@onclick") reactive. Dynamic paths use &lt;Svg Document="..." /&gt;.</text>
+
+    <div class="cb-row">
+        <div class="icon-card">
+            <text class="cb-mono">Inline static &lt;svg&gt; (currentColor)</text>
+            <div class="cb-row">
+                <svg id="inline-star-svg"
+                     class="star-icon @(_starred.Value ? "star-on" : "star-off")"
+                     aria-label="Toggle favorite"
+                     @onclick="() => _starred.Value = !_starred.Value"
+                     viewBox="0 0 24 24"
+                     width="28"
+                     height="28"
+                     fill="currentColor">
+                    <path d="M12 2L14.9 8.6L22 9.3L16.6 14L18.2 21L12 17.3L5.8 21L7.4 14L2 9.3L9.1 8.6Z" />
+                </svg>
+                <text id="svg-star-state" class="cb-badge">@(_starred.Value ? "Starred" : "Unstarred")</text>
+            </div>
+        </div>
+
+        <div class="icon-card">
+            <text class="cb-mono">Dynamic &lt;Svg Document="..." /&gt;</text>
+            <div class="cb-row">
+                <Svg Document="@DynamicMeterDoc()" class="meter-svg" />
+                <Button id="svg-step" @onclick="StepAngle">Step Progress (@_steps.Value/4)</Button>
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    readonly State<bool> _starred = new(true);
+    readonly State<int> _steps = new(2);
+
+    void StepAngle() => _steps.Value = (_steps.Value % 4) + 1;
+
+    SvgDocument DynamicMeterDoc()
+    {
+        int fillWidth = _steps.Value * 22;
+        return SvgDocument.Parse(
+            $"<svg viewBox=\"0 0 100 24\" width=\"100\" height=\"24\">" +
+            $"<rect x=\"2\" y=\"4\" width=\"96\" height=\"16\" rx=\"8\" fill=\"#dce2ee\"/>" +
+            $"<rect x=\"2\" y=\"4\" width=\"{fillWidth}\" height=\"16\" rx=\"8\" fill=\"#2f5cf6\"/>" +
+            $"</svg>");
+    }
+}
+
+<style>
+    .icon-card {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 14px;
+        border-radius: 10px;
+        border: 1px solid var(--cb-border);
+        background-color: var(--cb-surface-muted);
+    }
+
+    .star-icon {
+        width: 28px;
+        height: 28px;
+    }
+
+    .star-on {
+        color: #f59e0b;
+    }
+
+    .star-off {
+        color: var(--cb-muted);
+    }
+
+    .meter-svg {
+        width: 100px;
+        height: 24px;
+    }
+</style>

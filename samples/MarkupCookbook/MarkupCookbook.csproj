@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    MarkupCookbook：覆盖 AwAUI.Markup 全部核心语法与高级封装范式的 10 个可执行实战案例。
+    演示：直绑（AwAUIDirectBindings）、@bind / @bind:event、控制流与 @key、具名插槽与 Fragment、
+    泛型组件与作用域模板、@attributes 与 [CaptureUnmatchedAttributes]、作用域 CSS 与 ::deep、
+    内联静态 SVG 与动态 SvgDocument、分层 _Imports.awaui 与代码后置、纯 C# 组件互操作与 MVVM。
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>MarkupCookbook</RootNamespace>
+    <AwAUIUseDesktop>true</AwAUIUseDesktop>
+    <AwAUIDirectBindings>true</AwAUIDirectBindings>
+    <AwAUIMarkupNamespaces>MarkupCookbook.Components</AwAUIMarkupNamespaces>
+  </PropertyGroup>
+  <ItemGroup>
+    <AwAUIGlobalStylesheet Include="Styles/cookbook.css" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RepoRoot)src/AwAUI/AwAUI.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Mvvm/AwAUI.Mvvm.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.DevTools/AwAUI.DevTools.csproj" />
+  </ItemGroup>
+</Project>

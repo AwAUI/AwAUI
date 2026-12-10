@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    100% 纯 C# 构建 UI 的完整示例（不使用任何 .awaui / XAML 标记文件）：
+    Component 子类 + Build() 描述树、State<T> / Computed<T>、Context、Ref、UseEffect、
+    AwAUI.Controls 控件与标准 CSS。Props 胶水（PropsEqual / AdoptProps）仍由源生成器产出。
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>PureCSharpTodo</RootNamespace>
+    <AwAUIUseDesktop>true</AwAUIUseDesktop>
+    <!-- 本项目没有 .awaui 文件：关闭标记编译器，只保留纯 C# 组件需要的 Props 胶水生成器 -->
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RepoRoot)src/AwAUI/AwAUI.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/tools/AwAUI.Generators/AwAUI.Generators.csproj"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

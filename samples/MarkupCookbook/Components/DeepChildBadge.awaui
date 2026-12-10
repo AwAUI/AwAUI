@@ -1,0 +1,21 @@
+<div class="deep-badge">
+    <text class="deep-badge-label">@Label</text>
+</div>
+
+@code {
+    public string Label { get; set; } = "";
+}
+
+<style>
+    .deep-badge {
+        padding: 6px 12px;
+        border-radius: 8px;
+        background-color: var(--cb-surface-muted);
+        border: 1px solid var(--cb-border);
+    }
+
+    .deep-badge-label {
+        font-size: 13px;
+        color: var(--cb-text);
+    }
+</style>

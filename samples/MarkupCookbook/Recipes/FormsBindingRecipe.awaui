@@ -1,0 +1,100 @@
+<div class="cb-card" id="recipe-forms">
+    <text class="cb-section-title">2. Two-Way Binding (@("@bind"), @("@bind:event") &amp; @("@bind-Property"))</text>
+    <text class="cb-lead">Compares live @("@bind") (oninput), commit-only @("@bind:event=\"change\""), multiline &lt;textarea&gt;, component @("@bind-Text"), and @("@onsubmit").</text>
+
+    <div class="cb-col">
+        <text class="field-label">Live input (@("@bind") → OnInput)</text>
+        <input id="form-live-input"
+               class="cb-input"
+               @bind="_projectName"
+               placeholder="Type project name..."
+               @onsubmit="Submit" />
+
+        <text class="field-label">Commit-on-blur/Enter (@("@bind:event=\"change\""))</text>
+        <input id="form-change-input"
+               class="cb-input"
+               @bind="_ownerEmail"
+               @bind:event="change"
+               placeholder="dev@awaui.com" />
+
+        <text class="field-label">Component @("@bind-Text") on TextBox</text>
+        <TextBox Id="form-textbox" @bind-Text="_tag" Watermark="release-tag" />
+
+        <text class="field-label">Multiline &lt;textarea @("@bind")&gt;</text>
+        <textarea id="form-notes" class="cb-input notes" @bind="_notes" placeholder="Release notes..."></textarea>
+
+        <CheckBox @bind-IsChecked="_accepted">Accept release checklist</CheckBox>
+    </div>
+
+    <div class="cb-row">
+        <Button id="form-submit" IsAccent="true" @onclick="Submit">Validate &amp; Submit</Button>
+        <Button id="form-reset" @onclick="Reset">Reset</Button>
+    </div>
+
+    <div class="summary-box">
+        <text id="form-live-preview" class="cb-mono">Project: @_projectName.Value · Tag: @_tag.Value</text>
+        <text id="form-email-preview" class="cb-mono">Committed email: @_ownerEmail.Value</text>
+        <text id="form-status" class="status-text">@_status.Value</text>
+    </div>
+</div>
+
+@code {
+    readonly State<string> _projectName = new("AwAUI.App");
+    readonly State<string> _ownerEmail = new("team@awaui.com");
+    readonly State<string> _tag = new("v0.1.1");
+    readonly State<string> _notes = new("Ships NativeAOT-safe compiled .awaui components.");
+    readonly State<bool?> _accepted = new(true);
+    readonly State<string> _status = new("Ready to submit.");
+
+    void Submit()
+    {
+        if (string.IsNullOrWhiteSpace(_projectName.Value))
+        {
+            _status.Value = "Error: Project name is required.";
+            return;
+        }
+        if (_accepted.Value != true)
+        {
+            _status.Value = "Error: Please accept the release checklist.";
+            return;
+        }
+        _status.Value = $"Submitted '{_projectName.Value}' ({_tag.Value}) for {_ownerEmail.Value}.";
+    }
+
+    void Reset()
+    {
+        _projectName.Value = "AwAUI.App";
+        _ownerEmail.Value = "team@awaui.com";
+        _tag.Value = "v0.1.1";
+        _notes.Value = "";
+        _accepted.Value = true;
+        _status.Value = "Form reset.";
+    }
+}
+
+<style>
+    .field-label {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--cb-muted);
+    }
+
+    .notes {
+        min-height: 64px;
+    }
+
+    .summary-box {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 12px;
+        border-radius: 8px;
+        background-color: var(--cb-surface-muted);
+    }
+
+    .status-text {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--cb-accent);
+    }
+</style>

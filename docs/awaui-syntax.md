@@ -3,10 +3,10 @@
 An `.awaui` file is a single-file declarative component that compiles at build time (via `AwAUI.Markup`) into a C# `partial class` deriving from `AwAUI.UI.Component`.
 
 Each `.awaui` file can contain:
-1. **Directives** (`@using`, `@namespace`, `@inherits`, `@implements`, `@typeparam`, `@inject`, etc.)
+1. **Directives** (`@using`, `@namespace`, `@inherits`, `@implements`, `@typeparam`, `@attribute`)
 2. **Markup template** (HTML-like intrinsic elements + PascalCase AwAUI/custom components)
 3. **C# logic** (`@code { ... }` and optional `.awaui.cs` code-behind)
-4. **Component styles** (`<style>`, `<style scoped>`, `<style global>`)
+4. **Component styles** (`<style>` scoped by default, or `<style global>`)
 
 ---
 
@@ -24,7 +24,7 @@ Each `.awaui` file can contain:
     readonly State<int> _count = new(0);
 }
 
-<style scoped>
+<style>
     .card {
         display: flex;
         flex-direction: column;
@@ -49,9 +49,11 @@ Each `.awaui` file can contain:
 | `@namespace` | Override the default namespace inferred from the folder path | `@namespace MyApp.Views` |
 | `@inherits` | Specify a custom base class (must derive from `Component`) | `@inherits MyBaseComponent` |
 | `@implements` | Implement one or more interfaces | `@implements IDisposable` |
-| `@typeparam` | Declare a generic type parameter on the component | `@typeparam TItem` |
-| `@inject` | Inject a service property | `@inject IMyService Service` |
+| `@typeparam` | Declare a generic type parameter on the component | `@typeparam TItem where TItem : class` |
 | `@attribute` | Apply an attribute to the generated class | `@attribute [Serializable]` |
+
+> [!NOTE]
+> Web/Blazor-specific directives (`@inject`, `@page`, `@layout`, `@model`, `@section`, `@functions`, etc.) are intentionally unsupported and report `AW4007`. See `samples/MarkupCookbook` for 10 executable recipes covering slots, scoped templates, generics, `@attributes`, `::deep`, inline `<svg>`, `_Imports.awaui`, and `AwAUIDirectBindings`.
 
 Comments can use Razor-style `@* ... *@` (stripped during compilation) or XML/HTML `<!-- ... -->`.
 
@@ -173,7 +175,7 @@ Capture a reference to a built-in `Element` or `Component` using `Ref<T>` and `@
     Open Popup
 </AwAUI.UI.Button>
 
-<Popup IsOpen="@_popupOpen.Value" PlacementTarget="_popupAnchor">
+<Popup Anchor="@_popupAnchor" IsOpen="@_popupOpen.Value" IsOpenChanged="v => _popupOpen.Value = v">
     <text>Anchored content</text>
 </Popup>
 
@@ -212,11 +214,11 @@ public sealed partial class App
 
 ---
 
-## Component Styles (`<style>`, `<style scoped>`, `<style global>`)
+## Component Styles (`<style>`, `<style global>`)
 
-`.awaui` supports embedded CSS blocks:
+`.awaui` supports embedded CSS blocks and adjacent `*.awaui.css` / `*.awaui.global.css` files:
 
-- `<style>` / `<style scoped>`: Styles are scoped to the component so class names do not leak into unrelated components.
+- `<style>`: **Scoped to the component by default** (rewritten with `[aw-xxxxxxxx]`; use `::deep` to target child components). Do **not** write `<style scoped>` (`AW4010`).
 - `<style global>`: Registers rules globally (for example `:root` CSS custom properties or app-wide defaults).
 
 ```razor
@@ -228,7 +230,7 @@ public sealed partial class App
     }
 </style>
 
-<style scoped>
+<style>
     .panel {
         padding: 24px;
         border-radius: 12px;
@@ -259,7 +261,7 @@ This is opt-in because it changes one pattern: a state that is read **only** in 
 
 ## Pure C# Component Interop
 
-Because every `.awaui` file compiles to a standard `partial class` inheriting `Component`, `.awaui` templates and pure C# `Component` subclasses compose seamlessly in both directions:
+Because every `.awaui` file compiles to a standard `partial class` inheriting `Component`, `.awaui` templates and pure C# `Component` subclasses compose seamlessly in both directions. You can also skip markup entirely; `samples/PureCSharpTodo` is a complete interactive application written 100% in C# with `Component.Build()`, `State<T>`/`Computed<T>`, Context, `Ref<Element>`, standard CSS, Fluent controls, stable keys, and no `.awaui` files:
 
 ```csharp
 // Components/SummaryBadge.cs
@@ -267,7 +269,7 @@ using AwAUI.UI;
 
 namespace TodoApp.Components;
 
-public sealed class SummaryBadge : Component
+public sealed partial class SummaryBadge : Component
 {
     public int ActiveCount { get; set; }
     public int TotalCount { get; set; }

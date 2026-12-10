@@ -11,6 +11,7 @@ using AwAUI.Themes.Fluent;
 using AwAUI.UI;
 using ControlCatalog;
 using HelloWorld;
+using PureCSharpTodo;
 using ShadcnGallery;
 using TodoApp;
 using WorkspaceApp;
@@ -39,16 +40,18 @@ var fluentTheme = Option("--theme") switch
 
 bool usesFluent = appName.Equals("HelloWorld", StringComparison.OrdinalIgnoreCase)
     || appName.Equals("TodoApp", StringComparison.OrdinalIgnoreCase)
+    || appName.Equals("PureCSharpTodo", StringComparison.OrdinalIgnoreCase)
     || appName.Equals("ControlCatalog", StringComparison.OrdinalIgnoreCase);
 
 Application application = appName.ToLowerInvariant() switch
 {
     "helloworld" => new HelloApplication(),
     "todoapp" => new TodoApplication(),
+    "purecsharptodo" => new PureCSharpApplication(),
     "controlcatalog" => new ControlCatalogApp(page, fluentTheme, compact),
     "shadchengallery" or "shadcgngallery" or "shadcn" or "shadongallery" or "shadcn-gallery" or "shadcngallery" => new ShadcnGalleryApp(page, dark, rtl),
     "workspaceapp" or "workspace" => new WorkspaceApplication(page, dark, customChrome: false),
-    _ => throw new ArgumentException($"Unknown --app '{appName}'. Valid values: HelloWorld, TodoApp, ControlCatalog, ShadcnGallery, WorkspaceApp."),
+    _ => throw new ArgumentException($"Unknown --app '{appName}'. Valid values: HelloWorld, TodoApp, PureCSharpTodo, ControlCatalog, ShadcnGallery, WorkspaceApp."),
 };
 
 var platform = new HeadlessPlatform { DefaultScale = scale };

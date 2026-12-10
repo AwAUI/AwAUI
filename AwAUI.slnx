@@ -98,6 +98,8 @@
   <Folder Name="/samples/">
     <Project Path="samples/HelloWorld/HelloWorld.csproj" />
     <Project Path="samples/TodoApp/TodoApp.csproj" />
+    <Project Path="samples/PureCSharpTodo/PureCSharpTodo.csproj" />
+    <Project Path="samples/MarkupCookbook/MarkupCookbook.csproj" />
     <Project Path="samples/DrawingCanvas/DrawingCanvas.csproj" />
     <Project Path="samples/WebViewDemo/WebViewDemo.csproj" />
     <Project Path="samples/ControlCatalog/ControlCatalog/ControlCatalog.csproj" />

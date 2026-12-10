@@ -8,6 +8,8 @@
 |---|---|---|---|
 | [HelloWorld](HelloWorld) | 最小桌面程序：单文件 `.awaui`、`AwAppBuilder`、Fluent 主题、NativeAOT 发布 | Desktop | `dotnet run --project samples/HelloWorld` |
 | [TodoApp](TodoApp) | 入门进阶：`State<T>` / `Computed<T>`、`@bind`、`@key`、`.awaui.cs`、纯 C# 组件互操作、F12 DevTools | Desktop | `dotnet run --project samples/TodoApp` |
+| [PureCSharpTodo](PureCSharpTodo) | **纯 C# 专题**：完全不使用 `.awaui` / XAML，`Component.Build()` + `State<T>` / `Computed<T>` + Context + `Ref` + 标准 CSS + `AwAUI.Controls` 的完整 Todo 应用 | Desktop | `dotnet run --project samples/PureCSharpTodo` |
+| [MarkupCookbook](MarkupCookbook) | **Markup 专题实战库**：10 个端到端案例覆盖直绑、`@bind:event`、控制流、具名插槽、泛型模板、`@attributes`、`::deep`、内联 SVG、`_Imports.awaui` 与 MVVM 互操作 | Desktop | `dotnet run --project samples/MarkupCookbook` |
 | [DrawingCanvas](DrawingCanvas) | 底层 2D 矢量绘制：直接使用 `DrawingContext` / `DisplayList` 与 Software/GPU 后端 | Desktop | `dotnet run --project samples/DrawingCanvas -- --gpu` |
 | [WebViewDemo](WebViewDemo) | 跨平台混合 WebView：自定义 `app://` 协议、`window.awaui` 双向桥、脚本求值与浮层快照冻结（适配 ECharts / Monaco 等 Web 库） | Desktop | `dotnet run --project samples/WebViewDemo` |
 | [ControlCatalog](ControlCatalog) | **Stack A（Fluent）**：`AwAUI.Controls` 全家桶、`DataGrid`、`FluentTheme`、`AwAUI.Mvvm`（零 Tailwind/Shadcn） | Desktop + Browser | `dotnet run --project samples/ControlCatalog/ControlCatalog.Desktop` |
@@ -16,7 +18,7 @@
 
 ## 常用选项
 
-### 桌面端选项（`*.Desktop` / `HelloWorld` / `TodoApp` / `DrawingCanvas`）
+### 桌面端选项（`*.Desktop` / `HelloWorld` / `TodoApp` / `PureCSharpTodo` / `DrawingCanvas`）
 
 - `--software`：强制使用 CPU 软件渲染后端（默认优先启用平台原生 GPU 后端：macOS Metal / Windows D3D11 / Linux GLES，不可用时自动回退软件渲染）
 - `--devtools`：启动时立即打开内嵌 DevTools 检查器窗口（任意时刻也可按 **F12** 打开）
