@@ -278,7 +278,7 @@ public class ParserTests
 
     [Theory]
     [InlineData("@user.Name", "user.Name", "")]
-    [InlineData("@user.Name.", "user.Name", ".")]
+    [InlineData("@user.Name.", "user.Name.", "")]
     [InlineData("@a?.b?.c!", "a?.b?.c", "!")]
     [InlineData("@a!.b", "a!.b", "")]
     [InlineData("@a![0].b", "a![0].b", "")]
@@ -289,7 +289,7 @@ public class ParserTests
     [InlineData("@obj.Method<int>()", "obj.Method", "<int>()")]
     [InlineData("@count.Value）", "count.Value", "）")]
     [InlineData("@a ?. b", "a", " ?. b")]
-    [InlineData("@a.1", "a", ".1")]
+    [InlineData("@a.1", "a.", "1")]
     [InlineData("@_x9", "_x9", "")]
     [InlineData("@名字.长度", "名字.长度", "")]
     public void Implicit_expression_greedy_rules(string text, string code, string rest)

@@ -121,6 +121,7 @@ internal sealed class ElementInspectableTree : InspectableTree
                 Text = t.Text,
                 ComponentId = ComponentId(e.Owner),
                 ComponentName = e.Owner?.GetType().Name,
+                Source = SourceOf(e),
             };
         }
         return new InspectableNodeInfo(e.UniqueId, InspectableNodeKind.Element)
@@ -134,10 +135,25 @@ internal sealed class ElementInspectableTree : InspectableTree
             ComponentName = e.Owner?.GetType().Name,
             PseudoStates = StateNames(e.States),
             ChildCount = e.ChildCount + (HasContentNode(e) ? 1 : 0),
+            Source = SourceOf(e),
         };
     }
 
     long ComponentId(Component? c) => c is null ? 0 : _components.GetOrAddId(c);
+
+    /// <summary>组件实例 → 元素树共用的稳定 id（与 <c>Components</c> 域保持一致）。</summary>
+    internal long GetOrAddComponentId(Component component) => _components.GetOrAddId(component);
+
+    /// <summary>按 <c>Components</c> 域使用的 id 找回组件实例。</summary>
+    internal Component? FindComponent(long componentId) =>
+        _components.TryGetObject<Component>(componentId, out var component) ? component : null;
+
+    /// <summary>
+    /// 元素的源码区间：优先取元素自身的登记（精确到标签），没有时回落到产出它的组件（定义位置）。
+    /// 位置收集未启用（Release / NativeAOT）时两者都为空，行为与旧版本一致。
+    /// </summary>
+    static SourceLocation? SourceOf(Element e) =>
+        ComponentSourceMap.TryGetSourceLocation(e, out var location) ? location.ToSourceLocation() : null;
 
     /// <summary>反射为属性的内建字段（按显示顺序）；自定义属性同名时以自定义属性为准。</summary>
     static readonly string[] s_reflected = { "style", "role", "aria-label", "tabindex", "src", "alt", "type", "value", "placeholder", "disabled", "readonly" };

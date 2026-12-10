@@ -83,6 +83,8 @@ public partial class HotReloadTests
     [Fact]
     public void ApplyStyleUpdate_updates_computed_styles_and_preserves_component_state()
     {
+        // UIRoot 只在热重载启用时自动登记到 HotReloadManager；普通测试进程默认关闭。
+        using var hotReloadSwitch = new HotReloadSwitchScope(true);
         string id = "hr-box-" + Guid.NewGuid().ToString("N");
         string styleKey = "hotreload-test:" + id;
         var component = new StatefulBoxComponent(id);
@@ -133,6 +135,8 @@ public partial class HotReloadTests
     [Fact]
     public void NotifyMetadataUpdated_triggers_rerender_on_attached_roots_and_does_not_retain_gcd_roots()
     {
+        // 元数据更新处理器只在热重载启用时工作；普通测试进程默认关闭。
+        using var hotReloadSwitch = new HotReloadSwitchScope(true);
         string id = "hr-meta-" + Guid.NewGuid().ToString("N");
         var dispatcher = new QueuedDispatcher();
         var pipeline = new RenderPipeline(new TestTextEngine());
@@ -336,6 +340,8 @@ public partial class HotReloadTests
     [Fact]
     public void Metadata_update_reinvokes_generated_style_registration_and_updates_registered_css()
     {
+        // 元数据更新处理器只在热重载启用时工作；普通测试进程默认关闭。
+        using var hotReloadSwitch = new HotReloadSwitchScope(true);
         string sourceName = "hotreload-generated:" + Guid.NewGuid().ToString("N");
         GeneratedStyleRegistrationProbe.SourceName = sourceName;
         GeneratedStyleRegistrationProbe.Css = ".before { color: #111111; }";
@@ -363,6 +369,8 @@ public partial class HotReloadTests
     [Fact]
     public void CssFileWatcher_detects_modified_temp_css_file_and_updates_styles()
     {
+        // UIRoot 只在热重载启用时自动登记到 HotReloadManager；普通测试进程默认关闭。
+        using var hotReloadSwitch = new HotReloadSwitchScope(true);
         string id = "hr-watch-" + Guid.NewGuid().ToString("N");
         string tempDir = Path.Combine(Path.GetTempPath(), "awaui-hotreload-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);

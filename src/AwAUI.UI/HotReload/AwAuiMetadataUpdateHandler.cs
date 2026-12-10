@@ -15,7 +15,9 @@ public static class AwAuiMetadataUpdateHandler
 {
     public static void ClearCache(Type[]? updatedTypes)
     {
-        // UI 刷新统一在 UpdateApplication 进行；这里也触发会让一次编辑重建两遍组件树。
+        // 内联 SVG 的解析结果可能已被热更新替换，必须丢弃；UI 刷新仍统一在 UpdateApplication 进行，
+        // 这里不重建组件树（否则一次编辑会重建两遍）。
+        SvgDocumentCache.Clear();
     }
 
     public static void UpdateApplication(Type[]? updatedTypes)
@@ -34,8 +36,21 @@ public static class AwAuiMetadataUpdateHandler
         Justification = ".NET Hot Reload 只用于未裁剪的开发时进程；裁剪/NativeAOT 发布的应用不会接收元数据更新。")]
     internal static void RefreshGeneratedStyleRegistrations(Type[]? updatedTypes)
     {
-        if (updatedTypes is null) return;
-        foreach (Type type in updatedTypes)
+        Type[] types;
+        if (updatedTypes is null)
+        {
+            // dotnet watch 与部分 EnC 宿主用 null 表示“所有类型”：刷新登记过的生成样式类型，
+            // 否则全局 / Tailwind 样式会在这些宿主下悄悄保持旧版本。
+            types = AwAuiHotReloadStyleRegistry.GetRegisteredTypes();
+        }
+        else
+        {
+            // 首次注册即登记：之后即便收到 null 更新也能刷新这个类型。
+            AwAuiHotReloadStyleRegistry.Register(updatedTypes);
+            types = updatedTypes;
+        }
+
+        foreach (Type type in types)
         {
             if (!type.IsDefined(typeof(AwAuiHotReloadStylesAttribute), inherit: false)) continue;
             MethodInfo? register = null;

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using AwAUI.Css;
 using AwAUI.Css.Cascade;
 
@@ -21,6 +22,28 @@ public static class HotReloadManager
     static readonly List<WeakReference<UIRoot>> s_roots = new();
     static readonly ConditionalWeakTable<UIRoot, RootStyleState> s_rootStates = new();
     static readonly Dictionary<string, StyleSheet> s_styleSheets = new(StringComparer.Ordinal);
+
+    static long s_metadataUpdateCount;
+    static long s_lastMetadataUpdateUtcTicks;
+
+    /// <summary>
+    /// 已处理的元数据更新通知次数（供开发时守护进程 / 诊断面板确认补丁是否落地）。
+    /// 热路径只做一次 <see cref="Interlocked.Increment(ref long)"/>，不分配内存。
+    /// </summary>
+    public static long MetadataUpdateCount => Interlocked.Read(ref s_metadataUpdateCount);
+
+    /// <summary>
+    /// 最近一次元数据更新通知的 UTC 时间；从未收到通知时为 <c>null</c>。
+    /// 热路径只记录 ticks，不分配 <see cref="DateTime"/> 对象。
+    /// </summary>
+    public static DateTime? LastMetadataUpdateUtc
+    {
+        get
+        {
+            long ticks = Interlocked.Read(ref s_lastMetadataUpdateUtcTicks);
+            return ticks == 0 ? null : new DateTime(ticks, DateTimeKind.Utc);
+        }
+    }
 
     /// <summary>当前仍存活的已登记 <see cref="UIRoot"/> 数量（会顺带清理已被 GC 回收的弱引用）。</summary>
     public static int ActiveRootCount
@@ -151,6 +174,9 @@ public static class HotReloadManager
     /// </summary>
     public static void NotifyMetadataUpdated(Type[]? updatedTypes = null)
     {
+        Interlocked.Increment(ref s_metadataUpdateCount);
+        Interlocked.Exchange(ref s_lastMetadataUpdateUtcTicks, DateTime.UtcNow.Ticks);
+
         List<UIRoot> roots;
         lock (s_gate)
         {

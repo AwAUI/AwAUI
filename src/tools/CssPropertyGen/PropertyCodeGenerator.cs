@@ -188,6 +188,95 @@ internal static class PropertyCodeGenerator
     static readonly HashSet<string> KnownFlags = [with(StringComparer.Ordinal), "Auto", "None", "Normal", "Intrinsic", "Content", "NonNegative"];
 
     /// <summary>
+    /// 清单类型 → 内省值种类（只用于生成 <c>CssIntrospection.g.cs</c> 中的 <c>CssValueKind</c> 字段）。
+    /// 新增 <see cref="Types"/> 条目时必须同时补充这里，否则生成期直接报错，避免内省表与解析器脱节。
+    /// </summary>
+    static readonly Dictionary<string, string> ValueKinds = new(StringComparer.Ordinal)
+    {
+        ["Alpha"] = "Number",
+        ["AnimationName"] = "CustomIdent",
+        ["AspectRatio"] = "Ratio",
+        ["AutoColor"] = "Color",
+        ["BgPositionX"] = "Image",
+        ["BgPositionY"] = "Image",
+        ["BgRepeat"] = "Image",
+        ["BgSize"] = "Image",
+        ["BorderImageOutset"] = "Length",
+        ["BorderImageRepeat"] = "Keyword",
+        ["BorderImageSlice"] = "Number",
+        ["BorderImageWidth"] = "Length",
+        ["BorderSpacing"] = "Length",
+        ["BoxAlignment"] = "Keyword",
+        ["ClipPath"] = "ClipPath",
+        ["Color"] = "Color",
+        ["ColorScheme"] = "Keyword",
+        ["Contain"] = "Keyword",
+        ["ContainerName"] = "CustomIdent",
+        ["Content"] = "Content",
+        ["CounterList"] = "Content",
+        ["Cursor"] = "Keyword",
+        ["DecorationThickness"] = "Length",
+        ["EasingList"] = "Easing",
+        ["FilterList"] = "Filter",
+        ["FontFamily"] = "FontFamily",
+        ["FontFeatures"] = "Keyword",
+        ["FontSize"] = "Length",
+        ["FontStretch"] = "Number",
+        ["FontVariantNumeric"] = "Keyword",
+        ["FontVariations"] = "Keyword",
+        ["FontWeight"] = "Number",
+        ["GridAreas"] = "Grid",
+        ["GridAutoFlow"] = "Keyword",
+        ["GridLine"] = "Grid",
+        ["GridTemplate"] = "Grid",
+        ["GridTrackSizes"] = "Grid",
+        ["Image"] = "Image",
+        ["ImageList"] = "Image",
+        ["Integer"] = "Integer",
+        ["IntegerOrAuto"] = "Integer",
+        ["IterationCount"] = "Number",
+        ["Keyword"] = "Keyword",
+        ["KeywordList"] = "Keyword",
+        ["Length"] = "Length",
+        ["LengthPercentage"] = "Length",
+        ["LineClamp"] = "Integer",
+        ["LineHeight"] = "Number",
+        ["LineWidth"] = "Length",
+        ["ListStyleType"] = "Content",
+        ["Number"] = "Number",
+        ["Perspective"] = "Number",
+        ["Position"] = "Position",
+        ["Quotes"] = "Content",
+        ["Radius"] = "Length",
+        ["Raw"] = "Raw",
+        ["Rotate"] = "Transform",
+        ["Scale"] = "Transform",
+        ["ScrollSnapAlign"] = "Keyword",
+        ["ScrollSnapType"] = "Keyword",
+        ["ScrollbarColor"] = "Color",
+        ["ScrollbarGutter"] = "Keyword",
+        ["ShadowList"] = "Shadow",
+        ["Size"] = "Length",
+        ["Spacing"] = "Length",
+        ["StrokeWidth"] = "Length",
+        ["SvgPaint"] = "Color",
+        ["TabSize"] = "Length",
+        ["TextDecorationLine"] = "Keyword",
+        ["TextIndent"] = "Length",
+        ["TextShadow"] = "Shadow",
+        ["TimeList"] = "Time",
+        ["TouchAction"] = "Keyword",
+        ["TransformList"] = "Transform",
+        ["TransformOrigin"] = "Transform",
+        ["TransitionProperty"] = "CustomIdent",
+        ["Translate"] = "Transform",
+        ["UnderlinePosition"] = "Keyword",
+        ["VerticalAlign"] = "Keyword",
+        ["WillChange"] = "CustomIdent",
+    };
+
+
+    /// <summary>
     /// 插值与合成（design/16「动画插值」）：计算值类型 → <c>CssInterpolation</c> 中的插值方法、加法方法（null 表示只能替换）、
     /// 是否总按非负钳制（不看属性的 NonNegative 标志）。不在表中的类型只能离散插值。
     /// </summary>
@@ -375,6 +464,7 @@ internal static class PropertyCodeGenerator
             ["PropertyParsers.g.cs"] = GenParsers(longhands, shorthands),
             ["ComputedStyle.g.cs"] = GenComputedStyle(groups, longhands),
             ["AnimationDispatch.g.cs"] = GenAnimationDispatch(groups, longhands),
+            ["CssIntrospection.g.cs"] = GenIntrospection(longhands, shorthands, enums),
         };
         return files;
     }
@@ -512,6 +602,142 @@ internal static class PropertyCodeGenerator
         w.Line("};");
         w.Close();
         return w.ToString();
+    }
+
+    /// <summary>
+    /// 生成供 IDE 使用的内省表（<c>CssPropertyRegistry.All</c>）：属性名、值种类、继承性、<c>var()</c>/<c>calc()</c>
+    /// 接受性、标志、初始值与关键字列表。全部是静态数据，运行时不反射、不解析 JSON。
+    /// 关键字数组按内容去重，多个属性共享同一个数组。
+    /// </summary>
+    static string GenIntrospection(List<Longhand> longhands, List<Shorthand> shorthands, List<EnumDef> enums)
+    {
+        var enumByName = new Dictionary<string, EnumDef>(StringComparer.Ordinal);
+        foreach (var e in enums) enumByName[e.Name] = e;
+        var longhandByName = new Dictionary<string, Longhand>(StringComparer.Ordinal);
+        foreach (var l in longhands) longhandByName[l.Name] = l;
+
+        var w = new Writer();
+        w.Raw(Header);
+        w.Line("using AwAUI.Css.Values;");
+        w.Line();
+        w.Line("namespace AwAUI.Css.Introspection;");
+        w.Line();
+        w.Line("/// <summary>属性内省表（design/16）：由 Properties.json 生成，供 IDE 补全、悬浮与取值校验使用。运行时不反射、不读 JSON。</summary>");
+        w.Line("public static partial class CssPropertyRegistry");
+        w.Open();
+
+        // 先收集各行，关键字数组必须在 s_all 之前写出（静态字段按文本顺序初始化）
+        var arrays = new List<(string Name, List<string> Values)>();
+        var arrayBySignature = new Dictionary<string, string>(StringComparer.Ordinal);
+        string ArrayFor(List<string> values)
+        {
+            var signature = string.Join('\u0001', values);
+            if (arrayBySignature.TryGetValue(signature, out var existing)) return existing;
+            var name = "s_keywords" + arrays.Count;
+            arrays.Add((name, values));
+            arrayBySignature.Add(signature, name);
+            return name;
+        }
+
+        var rows = new List<string>();
+        foreach (var l in longhands)
+        {
+            var kind = ValueKindOf(l.Type);
+            var keywords = KeywordsFor(l, enumByName);
+            var keywordsExpr = keywords is { Count: > 0 } ? ArrayFor(keywords) : "null";
+            rows.Add($"new(CssPropertyId.{l.Pascal}, \"{l.Name}\", CssValueKind.{kind}, inherited: {B(l.Inherited)}, acceptsVar: true, " +
+                     $"acceptsCalc: {B(AcceptsCalc(kind))}, {PublicFlagsExpr(l.Flags)}, initial: \"{Escape(l.Initial)}\", {keywordsExpr}),");
+        }
+        foreach (var s in shorthands)
+        {
+            bool acceptsCalc = false;
+            foreach (var n in s.Longhands)
+                if (longhandByName.TryGetValue(n, out var l) && AcceptsCalc(ValueKindOf(l.Type))) { acceptsCalc = true; break; }
+            rows.Add($"new(CssPropertyId.{s.Pascal}, \"{s.Name}\", CssValueKind.Shorthand, inherited: false, acceptsVar: true, " +
+                     $"acceptsCalc: {B(acceptsCalc)}, CssPropertyFlags.None, initial: null, null),");
+        }
+
+        foreach (var (name, values) in arrays)
+        {
+            w.Line($"static readonly string[] {name} =");
+            w.Line("{");
+            w.Indent++;
+            for (int i = 0; i < values.Count; i++)
+            {
+                var sb = new StringBuilder();
+                sb.Append('"').Append(values[i]).Append('"');
+                if (i + 1 < values.Count) sb.Append(',');
+                w.Line(sb.ToString());
+            }
+            w.Indent--;
+            w.Line("};");
+            w.Line();
+        }
+
+        w.Line("static readonly CssPropertyMetadata[] s_all =");
+        w.Line("{");
+        w.Indent++;
+        foreach (var row in rows) w.Line(row);
+        w.Indent--;
+        w.Line("};");
+        w.Close();
+        return w.ToString();
+    }
+
+    /// <summary>清单类型对应的内省值种类名；未登记的类型在生成期直接报错。</summary>
+    static string ValueKindOf(string type)
+        => ValueKinds.TryGetValue(type, out var kind) ? kind : throw new FormatException($"{type}: 缺少内省值种类（见 ValueKinds）");
+
+    /// <summary>该值种类是否接受 <c>calc()</c>（长度/数值/时间/位置/变换/网格/比例；颜色与关键字不接受）。</summary>
+    static bool AcceptsCalc(string kind)
+        => kind is "Length" or "Number" or "Integer" or "Time" or "Easing" or "Position" or "Transform" or "Grid" or "Ratio";
+
+    /// <summary>属性的关键字列表：枚举值 + 标志关键字（auto/none/normal/content/min-content…），按出现顺序去重。</summary>
+    static List<string>? KeywordsFor(Longhand l, Dictionary<string, EnumDef> enums)
+    {
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        void Add(string value)
+        {
+            if (seen.Add(value)) list.Add(value);
+        }
+
+        if (l.Enum is not null && enums.TryGetValue(l.Enum, out var def))
+            foreach (var v in def.Values) Add(v);
+        else if (l.Type == "GridAutoFlow")
+            // grid-auto-flow 的枚举在 GridValues.cs 手工定义，未纳入 Properties.json 的 enums
+            foreach (var v in new[] { "row", "column", "dense" }) Add(v);
+
+        foreach (var f in l.Flags)
+        {
+            switch (f)
+            {
+                case "Auto": Add("auto"); break;
+                case "None": Add("none"); break;
+                case "Normal": Add("normal"); break;
+                case "Content": Add("content"); break;
+                case "Intrinsic":
+                    Add("min-content");
+                    Add("max-content");
+                    Add("fit-content");
+                    break;
+                // NonNegative 不是关键字
+            }
+        }
+        return list.Count == 0 ? null : list;
+    }
+
+    /// <summary>公开的 <c>CssPropertyFlags</c> 表达式。</summary>
+    static string PublicFlagsExpr(List<string> flags)
+    {
+        if (flags.Count == 0) return "CssPropertyFlags.None";
+        var sb = new StringBuilder();
+        for (int i = 0; i < flags.Count; i++)
+        {
+            if (i > 0) sb.Append(" | ");
+            sb.Append("CssPropertyFlags.").Append(flags[i] == "NonNegative" ? "NonNegative" : "Allow" + flags[i]);
+        }
+        return sb.ToString();
     }
 
     static string GenParsers(List<Longhand> longhands, List<Shorthand> shorthands)

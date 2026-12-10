@@ -39,6 +39,8 @@ public static class DiagnosticCodes
     /// 由代码生成阶段报告（<see cref="MarkupCompiler.Compile(MarkupAnalysis, CodeGen.CSharpEmitOptions?)"/>）。
     /// </summary>
     public const string NotSupportedByRuntime = "AW4012";
+    /// <summary>不完整的成员访问：隐式表达式以悬空的 <c>.</c> / <c>?.</c> / <c>!.</c> 结尾（编辑中成员名尚未输入）。</summary>
+    public const string IncompleteMemberAccess = "AW4013";
 }
 
 /// <summary>一条带位置的诊断。</summary>

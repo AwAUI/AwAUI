@@ -102,7 +102,17 @@ public sealed class TailwindCompiler
         _sheet = sheet;
         _options = options;
         foreach (var c in sheet.InlineCandidates) AddCandidate(c);
+        Introspection = new TailwindIntrospection(this, sheet.DesignSystem);
     }
+
+    /// <summary>
+    /// IDE 语言服务用的内省门面：候选补全、生成 CSS 解释、冲突检测与规范化排序。
+    /// 与编译器共享同一套已加载的样式表（含用户 <c>@theme</c> / <c>@utility</c> / <c>@custom-variant</c>）。
+    /// </summary>
+    public TailwindIntrospection Introspection { get; }
+
+    /// <summary>内部同步对象：内省需要与编译共用同一把锁，保证主题/缓存视图一致。</summary>
+    internal object SyncRoot => _gate;
 
     /// <summary>编译输入样式表。输入错误抛出 <see cref="TailwindException"/>。</summary>
     public static TailwindCompiler Create(string css, TailwindOptions? options = null)

@@ -45,6 +45,7 @@ public closed class SyntaxNode
         ExpressionSyntax => "Expression",
         ElementSyntax => "Element",
         FragmentSyntax => "Fragment",
+        IncompleteElementSyntax => "IncompleteElement",
         AttributeSyntax => "Attribute",
         AttributeValueSyntax => "AttributeValue",
         AttributeLiteralSyntax => "AttributeLiteral",

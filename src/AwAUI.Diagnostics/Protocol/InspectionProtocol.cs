@@ -129,12 +129,22 @@ internal static class InspectionProtocol
         Number(q.P3.X), Number(q.P3.Y), Number(q.P4.X), Number(q.P4.Y),
     };
 
-    public static JsonObject SourceJson(SourceLocation s) => new()
+    public static JsonObject SourceJson(SourceLocation s)
     {
-        ["file"] = s.File ?? string.Empty,
-        ["line"] = s.Line,
-        ["column"] = s.Column,
-    };
+        var o = new JsonObject
+        {
+            ["file"] = s.File ?? string.Empty,
+            ["line"] = s.Line,
+            ["column"] = s.Column,
+        };
+        // 元素级源码区间才有的字段：保持 JSON 增量，旧客户端忽略即可。
+        if (s.HasRange)
+        {
+            o["endLine"] = s.EndLine;
+            o["endColumn"] = s.EndColumn;
+        }
+        return o;
+    }
 
     public static JsonArray StringArray(IReadOnlyList<string>? items)
     {

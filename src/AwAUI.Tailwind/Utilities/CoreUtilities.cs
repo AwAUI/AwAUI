@@ -52,8 +52,83 @@ internal sealed partial class CoreUtilities
         c.RegisterTransitions();
         c.RegisterEffects();
         c.RegisterLegacy();
+        c.AttachColorMetadata();
         return c._u;
     }
+
+    /// <summary>
+    /// 为以 <c>Fn(...)</c> 手工注册的颜色工具补上元数据（这些根的生成函数里内联了主题命名空间，无法从
+    /// <see cref="FunctionalOptions"/> 自动推导）。仅登记已存在的根，补齐 IDE 内省所需的取值命名空间。
+    /// </summary>
+    void AttachColorMetadata()
+    {
+        void Color(string name, params string[] keys)
+            => _u.SetMetadata(name, new UtilityMetadata { ThemeKeys = keys, SupportsOpacity = true });
+
+        Color("bg", "--background-color", "--color");
+        Color("from", "--background-color", "--color");
+        Color("via", "--background-color", "--color");
+        Color("to", "--background-color", "--color");
+        Color("text", "--text-color", "--color", "--text");
+        Color("fill", "--fill", "--color");
+        Color("stroke", "--stroke", "--color");
+        Color("border", "--border-color", "--color");
+        Color("border-x", "--border-color", "--color");
+        Color("border-y", "--border-color", "--color");
+        Color("border-s", "--border-color", "--color");
+        Color("border-e", "--border-color", "--color");
+        Color("border-t", "--border-color", "--color");
+        Color("border-r", "--border-color", "--color");
+        Color("border-b", "--border-color", "--color");
+        Color("border-l", "--border-color", "--color");
+        Color("divide", "--divide-color", "--color");
+        Color("outline", "--outline-color", "--color");
+        Color("ring", "--ring-color", "--color");
+        Color("inset-ring", "--inset-ring-color", "--color");
+        Color("ring-offset", "--ring-offset-color", "--color");
+        Color("shadow", "--shadow-color", "--color");
+        Color("inset-shadow", "--inset-shadow-color", "--color");
+        Color("text-shadow", "--text-shadow-color", "--color");
+        Color("decoration", "--text-decoration-color", "--color");
+        Color("accent", "--accent-color", "--color");
+        Color("caret", "--caret-color", "--color");
+        Color("placeholder", "--placeholder-color", "--color");
+
+        // 其余手工注册的函数式工具：补齐主题取值命名空间。
+        void Values(string name, params string[] keys)
+            => _u.SetMetadata(name, new UtilityMetadata { ThemeKeys = keys });
+
+        Values("font", "--font", "--font-weight");
+        Values("leading", "--leading");
+        Values("tracking", "--tracking");
+        Values("rounded", "--radius");
+        Values("shadow", "--shadow", "--shadow-color", "--color");
+        Values("inset-shadow", "--inset-shadow", "--inset-shadow-color", "--color");
+        Values("blur", "--blur");
+        Values("brightness", "--brightness");
+        Values("contrast", "--contrast");
+        Values("grayscale", "--grayscale");
+        Values("hue-rotate", "--hue-rotate");
+        Values("invert", "--invert");
+        Values("saturate", "--saturate");
+        Values("sepia", "--sepia");
+        Values("drop-shadow", "--drop-shadow");
+        Values("backdrop-blur", "--blur");
+        Values("transitions", "--default-transition-duration", "--default-transition-timing-function");
+        Values("duration", "--transition-duration");
+        Values("ease", "--ease");
+        Values("will-change", "--will-change");
+    }
+
+    /// <summary>由 <see cref="FunctionalOptions"/> 生成轻量元数据。</summary>
+    static UtilityMetadata MetaFrom(FunctionalOptions o) => new UtilityMetadata
+    {
+        ThemeKeys = o.ThemeKeys,
+        SupportsNegative = o.SupportsNegative,
+        SupportsFractions = o.SupportsFractions,
+        HasBareValue = o.HandleBareValue != null || o.HandleNegativeBareValue != null,
+        StaticValueNames = o.StaticValues == null ? null : new List<string>(o.StaticValues.Keys),
+    };
 
     // ---------------- 节点构造 ----------------
 
@@ -110,8 +185,14 @@ internal sealed partial class CoreUtilities
     /// <summary>Tailwind <c>functionalUtility</c>。</summary>
     void Functional(string name, FunctionalOptions o)
     {
-        if (o.SupportsNegative) _u.Functional("-" + name, Build(o, true));
+        var meta = MetaFrom(o);
+        if (o.SupportsNegative)
+        {
+            _u.Functional("-" + name, Build(o, true));
+            _u.SetMetadata("-" + name, meta);
+        }
         _u.Functional(name, Build(o, false));
+        _u.SetMetadata(name, meta);
     }
 
     UtilityCompileFn Build(FunctionalOptions o, bool negative)
@@ -177,6 +258,7 @@ internal sealed partial class CoreUtilities
                 : Colors.ResolveThemeColor(candidate, _theme, themeKeys);
             return value == null ? null : handle(value);
         });
+        _u.SetMetadata(name, new UtilityMetadata { ThemeKeys = themeKeys, SupportsOpacity = true });
     }
 
     /// <summary>Tailwind <c>spacingUtility</c>：主题键 + <c>--spacing</c> 倍数 + <c>-px</c>。</summary>

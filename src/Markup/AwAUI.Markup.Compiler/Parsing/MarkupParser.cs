@@ -344,12 +344,15 @@ internal sealed class MarkupParser
     /// <summary>
     /// 隐式表达式：从标识符开始，贪婪地接受 <c>.标识符</c>、<c>?.标识符</c>、<c>(…)</c>、<c>[…]</c>、
     /// 以及后接 <c>.</c> 或 <c>[</c> 的 <c>!</c>；其他任何字符结束表达式（design/17）。
+    /// 编辑中的悬空成员访问符（<c>@item.</c>、<c>@item?.</c>、<c>@item!.</c>）仍属于本表达式，并标记为不完整。
     /// </summary>
     ExpressionSyntax ParseImplicitExpression()
     {
         int start = _pos;
         int i = start + 1;
         i = SkipIdentifier(i);
+        bool incomplete = false;
+        TextSpan? incompleteSpan = null;
         while (i < _s.Length)
         {
             char c = _s[i];
@@ -361,20 +364,29 @@ internal sealed class MarkupParser
             {
                 i = SkipIdentifier(i + 2);
             }
+            else if (c == '!' && (PeekAt(i + 1) == '.' || PeekAt(i + 1) == '['))
+            {
+                // 空值抑制符：后续的 . 成员访问 / [ 索引由下一轮继续处理（悬空时按不完整成员访问收尾）
+                i++;
+            }
+            else if (c == '.' || (c == '?' && PeekAt(i + 1) == '.'))
+            {
+                // 悬空的 . 或 ?. ：成员名尚未输入，但后缀仍保留在表达式内
+                int dot = c == '.' ? i : i + 1;
+                incomplete = true;
+                incompleteSpan ??= new TextSpan(dot, 1);
+                i = dot + 1;
+            }
             else if (c == '(' || c == '[')
             {
                 int close = FindClose(i);
                 if (close < 0)
                 {
                     _diag.Error(DiagnosticCodes.UnbalancedDelimiter, new TextSpan(i, 1), $"表达式中的 {c} 缺少配对的 {(c == '(' ? ')' : ']')}");
-                    i = LineEnd(i + 1);
+                    i = ExpressionRecoveryEnd(i + 1);
                     break;
                 }
                 i = close + 1;
-            }
-            else if (c == '!' && (PeekAt(i + 1) == '.' || PeekAt(i + 1) == '['))
-            {
-                i++;
             }
             else
             {
@@ -384,7 +396,23 @@ internal sealed class MarkupParser
         _pos = i;
         _implicitEnd = i;
         var codeSpan = TextSpan.FromBounds(start + 1, i);
-        return new ExpressionSyntax(TextSpan.FromBounds(start, i), _source.ToString(codeSpan), codeSpan, false);
+        return new ExpressionSyntax(TextSpan.FromBounds(start, i), _source.ToString(codeSpan), codeSpan, false, incomplete, incompleteSpan);
+    }
+
+    /// <summary>
+    /// 未闭合的 <c>(</c> / <c>[</c> 之后的恢复边界：本行行尾，或更早的左花括号 / 开始标签。
+    /// 保证错误恢复不会把同一行后面的代码体结束符或标记卷进表达式。
+    /// </summary>
+    int ExpressionRecoveryEnd(int from)
+    {
+        int lineEnd = LineEnd(from);
+        for (int i = from; i < lineEnd; i++)
+        {
+            char c = _s[i];
+            if (c == '}') return i;
+            if (c == '<' && (PeekAt(i + 1) == '>' || PeekAt(i + 1) == '/' || IsTagNameStart(PeekAt(i + 1)))) return i;
+        }
+        return lineEnd;
     }
 
     SyntaxNode ParseLineText()
@@ -521,30 +549,34 @@ internal sealed class MarkupParser
 
         _pos = nameEnd;
         string? typeArgs = null;
+        TextSpan? typeArgsSpan = null;
         if (ElementSyntax.Classify(name) == ElementKind.Component && Peek(0) == '<')
         {
-            int close = FindTypeArgsClose(_pos);
+            int open = _pos;
+            int close = FindTypeArgsClose(open);
             if (close < 0)
             {
-                _diag.Error(DiagnosticCodes.UnclosedTag, new TextSpan(_pos, 1), $"<{name}< 的类型实参缺少配对的 >");
+                // 类型实参未闭合：只吞掉未配对的 <，其余内容按新的节点继续解析，不把后续标记卷进来
+                _diag.Error(DiagnosticCodes.UnclosedTag, new TextSpan(open, 1), $"<{name}< 的类型实参缺少配对的 >");
+                _pos = open + 1;
+                return new IncompleteElementSyntax(TextSpan.FromBounds(start, _pos), name, nameSpan,
+                    Array.Empty<AttributeSyntax>(), new TextSpan(open, 1));
             }
-            else
-            {
-                typeArgs = _s.Substring(_pos + 1, close - _pos - 1).Trim();
-                _pos = close + 1;
-            }
+            typeArgsSpan = TextSpan.FromBounds(open + 1, close);
+            typeArgs = _s.Substring(open + 1, close - open - 1).Trim();
+            _pos = close + 1;
         }
 
         var attributes = ParseAttributes(out var tagEnd);
         var startTag = TextSpan.FromBounds(start, _pos);
-        if (tagEnd == TagEnd.SelfClose)
-            return new ElementSyntax(startTag, name, nameSpan, typeArgs, attributes, Array.Empty<SyntaxNode>(), true, startTag, null);
         if (tagEnd == TagEnd.Missing)
         {
+            // 开始标签在文件末尾或下一个标记处截断：恢复到该边界，已解析的名称与属性原样保留
             _diag.Error(DiagnosticCodes.UnclosedTag, nameSpan, $"开始标签 <{name}> 缺少 > 或 />");
-            if (_pos >= _s.Length)
-                return new ElementSyntax(startTag, name, nameSpan, typeArgs, attributes, Array.Empty<SyntaxNode>(), false, startTag, null);
+            return new IncompleteElementSyntax(startTag, name, nameSpan, attributes, new TextSpan(_pos, 0));
         }
+        if (tagEnd == TagEnd.SelfClose)
+            return new ElementSyntax(startTag, name, nameSpan, typeArgs, attributes, Array.Empty<SyntaxNode>(), true, startTag, null, typeArgsSpan, null);
 
         if (IsVoidLike(name))
         {
@@ -552,28 +584,28 @@ internal sealed class MarkupParser
             int p = SkipWhitespace(_pos);
             if (PeekAt(p) == '<' && PeekAt(p + 1) == '/')
             {
-                ReadEndTag(p, out string endName, out int endEnd, out bool wellFormed);
+                ReadEndTag(p, out string endName, out int endEnd, out bool wellFormed, out var endNameSpan);
                 if (endName == name && wellFormed)
                 {
                     _pos = endEnd;
                     return new ElementSyntax(TextSpan.FromBounds(start, endEnd), name, nameSpan, typeArgs, attributes,
-                        Array.Empty<SyntaxNode>(), false, startTag, TextSpan.FromBounds(p, endEnd));
+                        Array.Empty<SyntaxNode>(), false, startTag, TextSpan.FromBounds(p, endEnd), typeArgsSpan, endNameSpan);
                 }
             }
             if (tagEnd == TagEnd.Open)
                 _diag.Error(DiagnosticCodes.UnclosedTag, nameSpan, $"<{name}> 是空元素，请写作 <{name} />");
-            return new ElementSyntax(startTag, name, nameSpan, typeArgs, attributes, Array.Empty<SyntaxNode>(), true, startTag, null);
+            return new ElementSyntax(startTag, name, nameSpan, typeArgs, attributes, Array.Empty<SyntaxNode>(), true, startTag, null, typeArgsSpan, null);
         }
 
         var children = new List<SyntaxNode>();
         _nesting++;
         _openTags.Add(name);
-        var endTag = ParseChildren(children, name);
+        var endTag = ParseChildren(children, name, out var endTagNameSpan);
         _openTags.RemoveAt(_openTags.Count - 1);
         _nesting--;
-        if (endTag == null && tagEnd != TagEnd.Missing)
+        if (endTag == null)
             _diag.Error(DiagnosticCodes.UnclosedTag, nameSpan, $"元素 <{name}> 缺少结束标签 </{name}>");
-        return new ElementSyntax(TextSpan.FromBounds(start, _pos), name, nameSpan, typeArgs, attributes, children, false, startTag, endTag);
+        return new ElementSyntax(TextSpan.FromBounds(start, _pos), name, nameSpan, typeArgs, attributes, children, false, startTag, endTag, typeArgsSpan, endTagNameSpan);
     }
 
     SyntaxNode ParseFragment()
@@ -585,7 +617,7 @@ internal sealed class MarkupParser
         var children = new List<SyntaxNode>();
         _nesting++;
         _openTags.Add("");
-        var endTag = ParseChildren(children, "");
+        var endTag = ParseChildren(children, "", out _);
         _openTags.RemoveAt(_openTags.Count - 1);
         _nesting--;
         if (endTag == null)
@@ -594,21 +626,23 @@ internal sealed class MarkupParser
     }
 
     /// <summary>解析子节点直到匹配的结束标签（返回其区间）、祖先的结束标签或文件末尾（返回 null）。</summary>
-    TextSpan? ParseChildren(List<SyntaxNode> children, string closeName)
+    TextSpan? ParseChildren(List<SyntaxNode> children, string closeName, out TextSpan? endTagNameSpan)
     {
+        endTagNameSpan = null;
         while (_pos < _s.Length)
         {
             int before = _pos;
             if (_s[_pos] == '<' && Peek(1) == '/')
             {
                 int tagStart = _pos;
-                ReadEndTag(tagStart, out string name, out int end, out bool wellFormed);
+                ReadEndTag(tagStart, out string name, out int end, out bool wellFormed, out var nameSpan);
                 bool isFragmentClose = name.Length == 0;
                 if (name == closeName && (!isFragmentClose || wellFormed))
                 {
                     if (!wellFormed)
                         _diag.Error(DiagnosticCodes.UnclosedTag, TextSpan.FromBounds(tagStart, end), $"结束标签 </{name}> 缺少 >");
                     _pos = end;
+                    endTagNameSpan = nameSpan;
                     return TextSpan.FromBounds(tagStart, end);
                 }
                 if ((!isFragmentClose || wellFormed) && IsOpenInSegment(name))
@@ -640,17 +674,18 @@ internal sealed class MarkupParser
     void ParseStrayEndTag()
     {
         int start = _pos;
-        ReadEndTag(start, out string name, out int end, out _);
+        ReadEndTag(start, out string name, out int end, out _, out _);
         _pos = end;
         _diag.Error(DiagnosticCodes.UnclosedTag, TextSpan.FromBounds(start, end), $"多余的结束标签 </{name}>，没有对应的开始标签");
     }
 
-    /// <summary>读取 pos 处（&lt;/）的结束标签：名称、结束位置；缺少 &gt; 时 wellFormed 为 false 且只吞到名称之后。</summary>
-    void ReadEndTag(int pos, out string name, out int end, out bool wellFormed)
+    /// <summary>读取 pos 处（&lt;/）的结束标签：名称、结束位置、名称区间；缺少 &gt; 时 wellFormed 为 false 且只吞到名称之后。</summary>
+    void ReadEndTag(int pos, out string name, out int end, out bool wellFormed, out TextSpan nameSpan)
     {
         int p = pos + 2;
         int nameEnd = IsTagNameStart(PeekAt(p)) ? SkipTagName(p) : p;
         name = _s.Substring(p, nameEnd - p);
+        nameSpan = TextSpan.FromBounds(p, nameEnd);
         int q = nameEnd;
         if (PeekAt(q) == '<' && name.Length > 0)
         {
@@ -670,10 +705,17 @@ internal sealed class MarkupParser
         }
     }
 
+    /// <summary>
+    /// 类型实参扫描的最大长度：超出即视为未闭合。类型实参是单行 C# 类型名，正常远短于此；
+    /// 设上限保证病态输入（大量 <c>&lt;Foo&lt;</c>）下每个开始标签的扫描是常数时间，整体仍是线性。
+    /// </summary>
+    const int MaxTypeArgumentsScan = 1024;
+
     int FindTypeArgsClose(int open)
     {
         int depth = 0;
-        for (int i = open; i < _s.Length; i++)
+        int limit = Math.Min(_s.Length, open + MaxTypeArgumentsScan);
+        for (int i = open; i < limit; i++)
         {
             char c = _s[i];
             if (c == '<') depth++;
@@ -730,6 +772,7 @@ internal sealed class MarkupParser
             int attrStart = _pos;
             string name;
             string? parameter = null;
+            TextSpan? parameterSpan = null;
             bool directive = false;
             if (c == '@')
             {
@@ -759,6 +802,7 @@ internal sealed class MarkupParser
                     int pe = ps;
                     while (pe < _s.Length && (IsIdentPart(_s[pe]) || _s[pe] == '-')) pe++;
                     parameter = _s.Substring(ps, pe - ps);
+                    parameterSpan = TextSpan.FromBounds(ps, pe);
                     _pos = pe;
                 }
             }
@@ -798,7 +842,7 @@ internal sealed class MarkupParser
             {
                 _pos = afterName;
             }
-            var attr = new AttributeSyntax(TextSpan.FromBounds(attrStart, _pos), name, nameSpan, directive, parameter, value);
+            var attr = new AttributeSyntax(TextSpan.FromBounds(attrStart, _pos), name, nameSpan, directive, parameter, value, parameterSpan);
             if (!seen.Add(attr.FullName))
                 _diag.Error(DiagnosticCodes.DuplicateAttribute, nameSpan, $"重复的属性 {attr.FullName}");
             list.Add(attr);
@@ -1336,7 +1380,8 @@ internal sealed class MarkupParser
         _pos = start + 3;
         string cond = ParseHeader("if", out var condSpan);
         var body = ParseBlockBody("if");
-        branches.Add(new IfBranchSyntax(TextSpan.FromBounds(start, EndOf(body, condSpan)), IfBranchKind.If, cond, condSpan, body));
+        branches.Add(new IfBranchSyntax(TextSpan.FromBounds(start, EndOf(body, condSpan)), IfBranchKind.If, cond, condSpan, body,
+            TextSpan.FromBounds(start, start + 3)));
         while (true)
         {
             int save = _pos;
@@ -1353,12 +1398,14 @@ internal sealed class MarkupParser
                 _pos = q + 2;
                 string c2 = ParseHeader("else if", out var span2);
                 var b2 = ParseBlockBody("else if");
-                branches.Add(new IfBranchSyntax(TextSpan.FromBounds(branchStart, EndOf(b2, span2, q + 2)), IfBranchKind.ElseIf, c2, span2, b2));
+                branches.Add(new IfBranchSyntax(TextSpan.FromBounds(branchStart, EndOf(b2, span2, q + 2)), IfBranchKind.ElseIf, c2, span2, b2,
+                    TextSpan.FromBounds(branchStart, q + 2)));
                 continue;
             }
             _pos = p + 4;
             var b3 = ParseBlockBody("else");
-            branches.Add(new IfBranchSyntax(TextSpan.FromBounds(branchStart, Math.Max(p + 4, b3.Span.End)), IfBranchKind.Else, null, new TextSpan(p + 4, 0), b3));
+            branches.Add(new IfBranchSyntax(TextSpan.FromBounds(branchStart, Math.Max(p + 4, b3.Span.End)), IfBranchKind.Else, null, new TextSpan(p + 4, 0), b3,
+                TextSpan.FromBounds(p, p + 4)));
             break;
         }
         return new IfSyntax(TextSpan.FromBounds(start, branches[branches.Count - 1].Span.End), branches);
@@ -1370,7 +1417,8 @@ internal sealed class MarkupParser
         _pos = start + 1 + keyword.Length;
         string header = ParseHeader(keyword, out var headerSpan);
         var body = ParseBlockBody(keyword);
-        return new LoopSyntax(TextSpan.FromBounds(start, EndOf(body, headerSpan, start + 1 + keyword.Length)), kind, header, headerSpan, body);
+        return new LoopSyntax(TextSpan.FromBounds(start, EndOf(body, headerSpan, start + 1 + keyword.Length)), kind, header, headerSpan, body,
+            new TextSpan(start, 1 + keyword.Length));
     }
 
     SwitchSyntax ParseSwitch()
@@ -1380,16 +1428,18 @@ internal sealed class MarkupParser
         string expr = ParseHeader("switch", out var exprSpan);
         int afterHeader = _pos;
         int p = SkipWhitespace(_pos);
+        var keywordSpan = new TextSpan(start, 7);
         var sections = new List<SwitchSectionSyntax>();
         if (PeekAt(p) != '{')
         {
             _diag.Error(DiagnosticCodes.UnbalancedDelimiter, new TextSpan(afterHeader, 0), "@switch 之后应为 {");
-            return new SwitchSyntax(TextSpan.FromBounds(start, afterHeader), expr, exprSpan, sections, false, false);
+            return new SwitchSyntax(TextSpan.FromBounds(start, afterHeader), expr, exprSpan, sections, false, false, keywordSpan, null);
         }
+        var braceSpan = new TextSpan(p, 1);
         if (_nesting + CodeBodyWeight > MaxNesting)
         {
             TooDeep(p);
-            return new SwitchSyntax(TextSpan.FromBounds(start, _pos), expr, exprSpan, sections, true, false);
+            return new SwitchSyntax(TextSpan.FromBounds(start, _pos), expr, exprSpan, sections, true, false, keywordSpan, braceSpan);
         }
         _pos = p + 1;
         _nesting += CodeBodyWeight;
@@ -1421,7 +1471,7 @@ internal sealed class MarkupParser
         bool closed = stop == CodeStop.Close;
         if (!closed)
             _diag.Error(DiagnosticCodes.UnbalancedDelimiter, new TextSpan(p, 1), "@switch 的 { 缺少配对的 }");
-        return new SwitchSyntax(TextSpan.FromBounds(start, _pos), expr, exprSpan, sections, true, closed);
+        return new SwitchSyntax(TextSpan.FromBounds(start, _pos), expr, exprSpan, sections, true, closed, keywordSpan, braceSpan);
     }
 
     /// <summary>解析控制流关键字之后的 <c>( … )</c>，返回括号内文本。</summary>

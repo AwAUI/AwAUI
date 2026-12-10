@@ -52,6 +52,9 @@ public static class SyntaxPrinter
             case FragmentSyntax f:
                 if (!f.IsClosed) sb.Append(" (unclosed)");
                 break;
+            case IncompleteElementSyntax ie:
+                sb.Append(' ').Append(ie.Name).Append(" (incomplete)");
+                break;
             case AttributeSyntax a:
                 sb.Append(' ').Append(a.FullName);
                 break;

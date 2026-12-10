@@ -16,10 +16,18 @@ public enum InspectableNodeKind
 public readonly struct SourceLocation : IEquatable<SourceLocation>
 {
     public SourceLocation(string file, int line, int column)
+        : this(file, line, column, 0, 0)
+    {
+    }
+
+    /// <summary>用文件与起止位置构造；<paramref name="endLine"/> / <paramref name="endColumn"/> 为 0 表示只有单点位置。</summary>
+    public SourceLocation(string file, int line, int column, int endLine, int endColumn)
     {
         File = file ?? throw new ArgumentNullException(nameof(file));
         Line = line;
         Column = column;
+        EndLine = endLine;
+        EndColumn = endColumn;
     }
 
     /// <summary>文件路径或样式表 URL。</summary>
@@ -29,9 +37,21 @@ public readonly struct SourceLocation : IEquatable<SourceLocation>
     public int Line { get; }
     public int Column { get; }
 
-    public bool Equals(SourceLocation other) => File == other.File && Line == other.Line && Column == other.Column;
+    /// <summary>区间结束行（含，从 1 开始）；0 表示只有单点位置。</summary>
+    public int EndLine { get; }
+
+    /// <summary>区间结束列（含，从 1 开始）；<see cref="EndLine"/> 为 0 时忽略。</summary>
+    public int EndColumn { get; }
+
+    /// <summary>是否带有结束位置（元素级源码区间比单点位置更精确）。</summary>
+    public bool HasRange => EndLine > 0;
+
+    public bool Equals(SourceLocation other) =>
+        File == other.File && Line == other.Line && Column == other.Column &&
+        EndLine == other.EndLine && EndColumn == other.EndColumn;
     public override bool Equals(object? obj) => obj is SourceLocation o && Equals(o);
-    public override int GetHashCode() => HashCodeCompat.Combine(File?.GetHashCode() ?? 0, Line, Column);
+    public override int GetHashCode() => HashCodeCompat.Combine(
+        File?.GetHashCode() ?? 0, Line, Column, HashCodeCompat.Combine(EndLine, EndColumn));
     public override string ToString() => File + ":" + Line + ":" + Column;
 }
 

@@ -9,6 +9,22 @@ using AwAUI.Markup.Compiler.Syntax;
 
 namespace AwAUI.Markup.Compiler.CodeGen;
 
+/// <summary><c>#line</c> 指令的写法。</summary>
+public enum LineDirectiveMode
+{
+    /// <summary>不输出任何 <c>#line</c>（诊断与断点落在生成的文件上）。</summary>
+    None,
+
+    /// <summary>行级 <c>#line N "file"</c>（既有行为，生成代码只用 C# 7.3 语法）。</summary>
+    Classic,
+
+    /// <summary>
+    /// C# 10 的增强型 <c>#line (l1,c1)-(l2,c2) offset "file"</c>：同时给出起始列与区间长度，
+    /// 因此不需要依赖补空格来对齐。生成代码需要 C# 10 或更高版本。
+    /// </summary>
+    Enhanced,
+}
+
 /// <summary>C# 生成的选项。</summary>
 public sealed class CSharpEmitOptions
 {
@@ -18,8 +34,34 @@ public sealed class CSharpEmitOptions
     /// <summary>类名；为 null 时取自文件名。</summary>
     public string? ClassName { get; set; }
 
-    /// <summary>是否输出 <c>#line</c> 映射。</summary>
-    public bool EmitLineDirectives { get; set; } = true;
+    LineDirectiveMode _lineDirectiveMode = LineDirectiveMode.Classic;
+
+    /// <summary>
+    /// 输出哪种 <c>#line</c> 映射。默认 <see cref="LineDirectiveMode.Classic"/>，与既有快照逐字节一致；
+    /// <see cref="CSharpEmitOptions.EmitLineDirectives"/> 是它的兼容别名。
+    /// </summary>
+    public LineDirectiveMode LineDirectiveMode
+    {
+        get => _lineDirectiveMode;
+        set => _lineDirectiveMode = value;
+    }
+
+    /// <summary>
+    /// 是否输出 <c>#line</c> 映射。兼容别名：读取时等价于 <see cref="LineDirectiveMode"/> 不为 <see cref="LineDirectiveMode.None"/>；
+    /// 写入 true 等价于 <see cref="LineDirectiveMode.Classic"/>（不会切换到 Enhanced），写入 false 等价于 <see cref="LineDirectiveMode.None"/>。
+    /// 需要增强型指令时请直接设置 <see cref="LineDirectiveMode"/>。
+    /// </summary>
+    public bool EmitLineDirectives
+    {
+        get => _lineDirectiveMode != LineDirectiveMode.None;
+        set => _lineDirectiveMode = value ? LineDirectiveMode.Classic : LineDirectiveMode.None;
+    }
+
+    /// <summary>
+    /// 是否记录双向 <see cref="SourceMapping"/>（默认 true）。发布构建可以关闭它以跳过记录开销；
+    /// 关闭时 <see cref="MarkupCompilation.SourceMappings"/> 为空。
+    /// </summary>
+    public bool EmitSourceMappings { get; set; } = true;
 
     /// <summary><c>#line</c> 中写入的文件路径（源生成器传入 <c>.awaui</c> 的完整路径）；为 null 时取源文本的路径。</summary>
     public string? LineDirectivePath { get; set; }
@@ -123,7 +165,7 @@ public static class CSharpEmitter
     internal sealed class EmitResult
     {
         public EmitResult(string code, IReadOnlyList<MarkupDiagnostic> diagnostics, string className, string ns,
-            string? styleScope, string? scopedCss, string? globalCss)
+            string? styleScope, string? scopedCss, string? globalCss, IReadOnlyList<SourceMapping> sourceMappings)
         {
             Code = code;
             Diagnostics = diagnostics;
@@ -132,6 +174,7 @@ public static class CSharpEmitter
             StyleScope = styleScope;
             ScopedCss = scopedCss;
             GlobalCss = globalCss;
+            SourceMappings = sourceMappings;
         }
 
         public string Code { get; }
@@ -141,6 +184,26 @@ public static class CSharpEmitter
         public string? StyleScope { get; }
         public string? ScopedCss { get; }
         public string? GlobalCss { get; }
+        public IReadOnlyList<SourceMapping> SourceMappings { get; }
+    }
+
+    /// <summary>尚未换算行号的映射（生成偏移在 <see cref="Run"/> 结束时统一换算）。</summary>
+    readonly struct PendingMapping
+    {
+        public PendingMapping(TextSpan awauiSpan, int generatedStart, int generatedLength, SourceMappingKind kind, string? sourceName)
+        {
+            AwauiSpan = awauiSpan;
+            GeneratedStart = generatedStart;
+            GeneratedLength = generatedLength;
+            Kind = kind;
+            SourceName = sourceName;
+        }
+
+        public TextSpan AwauiSpan { get; }
+        public int GeneratedStart { get; }
+        public int GeneratedLength { get; }
+        public SourceMappingKind Kind { get; }
+        public string? SourceName { get; }
     }
 
     /// <summary>值的 C# 文本，以及（可精确映射时）它在源中的偏移。</summary>
@@ -168,8 +231,13 @@ public static class CSharpEmitter
         readonly StringBuilder _sb = new();
         readonly DiagnosticBag _diagnostics;
         readonly string _linePath;
+        readonly LineDirectiveMode _lineMode;
         readonly bool _lines;
+        readonly bool _enhanced;
+        readonly List<PendingMapping>? _sourceMappings;
         readonly string _file;
+        /// <summary>当前正在生成属性的值：表达式记录为 <see cref="SourceMappingKind.AttributeValueExpression"/>。</summary>
+        int _attributeDepth;
         readonly ImportScope _scope;
         HashSet<string> _stateTargets = new(StringComparer.Ordinal);
         readonly HashSet<string> _reactiveMembers = new(StringComparer.Ordinal);
@@ -191,7 +259,10 @@ public static class CSharpEmitter
             _diagnostics = new DiagnosticBag(_source);
             _file = _source.FilePath ?? ((options.ClassName ?? "Component") + ".awaui");
             _linePath = options.LineDirectivePath ?? _file;
-            _lines = options.EmitLineDirectives && CanWriteLinePath(_linePath);
+            _lineMode = options.LineDirectiveMode;
+            _lines = _lineMode != LineDirectiveMode.None && CanWriteLinePath(_linePath);
+            _enhanced = _lines && _lineMode == LineDirectiveMode.Enhanced;
+            _sourceMappings = options.EmitSourceMappings ? new List<PendingMapping>() : null;
             var usings = new List<string>();
             string? ns = null;
             foreach (var item in analysis.NormalizedRoot.Items)
@@ -313,7 +384,7 @@ public static class CSharpEmitter
             {
                 if (d.DirectiveKind != DirectiveKind.Using) continue;
                 emittedUsings.Add(d.Value.Trim());
-                Mapped("using", d.Value, d.ValueSpan.Start, ";");
+                Mapped("using", d.Value, d.ValueSpan.Start, ";", record: false);
             }
             // _Imports.awaui：来自其他文件，没有可以映射的源位置
             if (_options.Imports != null)
@@ -321,7 +392,7 @@ public static class CSharpEmitter
                     if (emittedUsings.Add(import)) Line("using " + import + ";");
             string sourcePath = (_options.ComponentSourcePath ?? _file).Replace('\\', '/');
             Line($"[{UI}ComponentSource({Literal(sourcePath)})]");
-            foreach (var a in attributes) Mapped("", a.Value, a.ValueSpan.Start, "");
+            foreach (var a in attributes) Mapped("", a.Value, a.ValueSpan.Start, "", record: false);
             var header = new StringBuilder("public partial class ").Append(className);
             string typeParamList = typeParams.Count > 0 ? "<" + string.Join(", ", typeParams) + ">" : "";
             header.Append(typeParamList);
@@ -434,7 +505,45 @@ public static class CSharpEmitter
             _indent--;
             Line("}");
             if (_lines) Raw("#line default");
-            return new EmitResult(_sb.ToString(), _diagnostics.Items, className, ns, styleScope, scopedCss, globalCss);
+            string generated = _sb.ToString();
+            return new EmitResult(generated, _diagnostics.Items, className, ns, styleScope, scopedCss, globalCss,
+                FinalizeMappings(generated));
+        }
+
+        /// <summary>把记录的生成偏移换算成带行号的 <see cref="SourceMapping"/>（生成代码只扫描一次）。</summary>
+        IReadOnlyList<SourceMapping> FinalizeMappings(string generated)
+        {
+            if (_sourceMappings == null || _sourceMappings.Count == 0) return Array.Empty<SourceMapping>();
+            var lineStarts = ComputeLineStarts(generated);
+            var result = new List<SourceMapping>(_sourceMappings.Count);
+            foreach (var p in _sourceMappings)
+            {
+                int line = LineOf(lineStarts, p.GeneratedStart);
+                int column = p.GeneratedStart - lineStarts[line - 1] + 1;
+                result.Add(new SourceMapping(p.AwauiSpan, new TextSpan(p.GeneratedStart, p.GeneratedLength), p.Kind,
+                    p.SourceName, line, column));
+            }
+            return result;
+        }
+
+        static int[] ComputeLineStarts(string text)
+        {
+            var starts = new List<int> { 0 };
+            for (int i = 0; i < text.Length; i++)
+                if (text[i] == '\n') starts.Add(i + 1);
+            return starts.ToArray();
+        }
+
+        /// <summary>二分查找偏移所在的行（从 1 开始）。</summary>
+        static int LineOf(int[] lineStarts, int offset)
+        {
+            int lo = 0, hi = lineStarts.Length - 1;
+            while (lo < hi)
+            {
+                int mid = (lo + hi + 1) >> 1;
+                if (lineStarts[mid] <= offset) lo = mid; else hi = mid - 1;
+            }
+            return lo + 1;
         }
 
         /// <summary>
@@ -498,11 +607,27 @@ public static class CSharpEmitter
             switch (n)
             {
                 case TextSyntax t:
-                    Line($"{target}.Add({Literal(t.Value)});");
+                {
+                    string literal = Literal(t.Value);
+                    string text = $"{target}.Add({literal});";
+                    int lineStart = _sb.Length;
+                    Line(text);
+                    if (_sourceMappings != null && literal.Length > 2)
+                    {
+                        int quote = text.IndexOf('"');
+                        // 空白规范化后的值通常仍是源中的连续片段：尽量映射到它真正出现的位置
+                        int valueStart = _source.Text.IndexOf(t.Value, t.Span.Start, t.Span.Length, StringComparison.Ordinal);
+                        var awauiSpan = valueStart >= 0 ? new TextSpan(valueStart, t.Value.Length) : t.Span;
+                        Record(awauiSpan, lineStart + _indent * 4 + quote + 1, literal.Length - 2, SourceMappingKind.Text);
+                    }
                     break;
+                }
                 case ExpressionSyntax e:
-                    Mapped($"{target}.Add({UI}Node.From(", e.Code, e.CodeSpan.Start, "));");
+                {
+                    var (code, offset) = ExpressionToken(e);
+                    Mapped($"{target}.Add({UI}Node.From(", code, offset, "));");
                     break;
+                }
                 case ElementSyntax el:
                     EmitElement(el, target);
                     break;
@@ -518,16 +643,27 @@ public static class CSharpEmitter
                 case IfSyntax i:
                     foreach (var b in i.Branches)
                     {
+                        int branchStart = _sb.Length;
                         if (b.BranchKind == IfBranchKind.Else)
                             Line("else");
                         else
                             Mapped(b.BranchKind == IfBranchKind.If ? "if (" : "else if (", b.Condition ?? "", b.ConditionSpan.Start, ")");
+                        string keyword = b.BranchKind switch
+                        {
+                            IfBranchKind.If => "if",
+                            IfBranchKind.ElseIf => "else if",
+                            _ => "else",
+                        };
+                        RecordToken(branchStart, keyword, IfKeywordSpan(b), SourceMappingKind.ControlFlowKeyword, keyword);
                         EmitBlock(b.Body.Nodes, target);
                     }
                     break;
                 case LoopSyntax l:
                 {
+                    int loopStart = _sb.Length;
                     Mapped(l.Keyword + " (", l.Header, l.HeaderSpan.Start, ")");
+                    RecordToken(loopStart, l.Keyword, l.KeywordSpan ?? new TextSpan(l.Span.Start, 1 + l.Keyword.Length),
+                        SourceMappingKind.ControlFlowKeyword, l.Keyword);
                     // for / while 的循环变量在各次迭代之间共享（闭包读到的是最终值），ref 迭代变量不能被捕获：循环体内不生成直绑
                     bool unsafeCapture = l.LoopKind != LoopKind.Foreach || l.Header.IndexOf("ref ", StringComparison.Ordinal) >= 0;
                     if (unsafeCapture) _noBindDepth++;
@@ -536,7 +672,11 @@ public static class CSharpEmitter
                     break;
                 }
                 case SwitchSyntax s:
+                {
+                    int switchStart = _sb.Length;
                     Mapped("switch (", s.Expression, s.ExpressionSpan.Start, ")");
+                    RecordToken(switchStart, "switch", s.KeywordSpan ?? new TextSpan(s.Span.Start, 7),
+                        SourceMappingKind.ControlFlowKeyword, "switch");
                     Line("{");
                     _indent++;
                     foreach (var sec in s.Sections)
@@ -555,6 +695,7 @@ public static class CSharpEmitter
                     _indent--;
                     Line("}");
                     break;
+                }
                 case StatementBlockSyntax sb:
                     // 与 Razor 一致：@{ } 中声明的局部变量在其后的标记中可见，因此不包额外的花括号
                     EmitNodes(sb.Body.Nodes, target);
@@ -609,7 +750,9 @@ public static class CSharpEmitter
                 return null;
             }
             string v = Next("__n");
+            int creationStart = _sb.Length;
             Line($"var {v} = new {type}();");
+            RecordElementName(creationStart, e, type);
             if (e.Name == "svg") return EmitInlineSvg(e, v);
 
             AttributeSyntax? bindEvent = e.FindAttribute("@bind:event");
@@ -703,7 +846,8 @@ public static class CSharpEmitter
         {
             ExpressionSyntax? only = null;
             if (!SingleExpressionChild(e.Children, ref only) || only == null || !CanDirectBind(only.Code)) return false;
-            Mapped($"{UI}DirectBinding.Text({v}, () => (", only.Code, only.CodeSpan.Start, "));");
+            var (code, offset) = ExpressionToken(only);
+            Mapped($"{UI}DirectBinding.Text({v}, () => (", code, offset, "));");
             return true;
         }
 
@@ -877,6 +1021,10 @@ public static class CSharpEmitter
         void EmitRuntimeAttribute(string element, AttributeSyntax a, RuntimeAttr attr, string v)
         {
             var value = a.Value;
+            int mapStart = _sb.Length;
+            _attributeDepth++;
+            try
+            {
             switch (attr.Kind)
             {
                 case RuntimeAttrKind.PassThrough:
@@ -987,6 +1135,14 @@ public static class CSharpEmitter
                     break;
                 }
             }
+            }
+            finally
+            {
+                _attributeDepth--;
+                // 名称映射：透传属性写到 Attributes["name"]，其余写到运行时成员
+                string token = attr.Kind == RuntimeAttrKind.PassThrough ? a.Name : attr.Member;
+                RecordToken(mapStart, token, a.NameSpan, SourceMappingKind.AttributeName, a.Name);
+            }
         }
 
         /// <summary><c>float</c> 常量的 C# 写法；超出 <c>float</c> 范围时钳制到最大有限值（字面量本身会是编译错误）。</summary>
@@ -1005,7 +1161,8 @@ public static class CSharpEmitter
             }
             else if (SingleExpression(value) is { } e)
             {
-                Mapped(target + " = ", e.Code, e.CodeSpan.Start, ";");
+                var (code, offset) = ExpressionToken(e);
+                Mapped(target + " = ", code, offset, ";");
             }
             else
             {
@@ -1022,7 +1179,10 @@ public static class CSharpEmitter
             string valueType = member == "Class" ? "ClassValue" : "StyleValue";
             string prefix = $"{v}.Bind{member} = () => (({UI}{valueType})(";
             if (SingleExpression(value) is { } e)
-                Mapped(prefix, e.Code, e.CodeSpan.Start, ")).Text;");
+            {
+                var (code, offset) = ExpressionToken(e);
+                Mapped(prefix, code, offset, ")).Text;");
+            }
             else
                 AttrLine(a, prefix + StringValue(value) + ")).Text;");
         }
@@ -1032,9 +1192,12 @@ public static class CSharpEmitter
         string? EmitComponent(ElementSyntax e)
         {
             ComponentInfo? info = _options.Catalog?.Resolve(CatalogKey(e), _scope);
-            string type = (info != null ? "global::" + info.FullName : e.Name) + (e.TypeArguments != null ? "<" + e.TypeArguments + ">" : "");
+            string typeName = info != null ? "global::" + info.FullName : e.Name;
+            string type = typeName + (e.TypeArguments != null ? "<" + e.TypeArguments + ">" : "");
             string v = Next("__n");
-            Mapped($"var {v} = new", " " + type + "()", e.NameSpan.Start - 1, ";");
+            int creationStart = _sb.Length;
+            Mapped($"var {v} = new", " " + type + "()", e.NameSpan.Start - 1, ";", record: false);
+            RecordElementName(creationStart, e, typeName);
 
             AttributeSyntax? bindEvent = e.FindAttribute("@bind:event");
             bool element = info != null && info.IsElement;
@@ -1053,7 +1216,8 @@ public static class CSharpEmitter
                         // 显式传入捕获 Prop 本身（包装组件转发 Rest="@Rest"）：与展开值相同，先写入，否则最后整体赋值时会被覆盖
                         var forwarded = CodeValue(a.Value);
                         EnsureCaptured(v, ref captured);
-                        Mapped($"{captured}.AddRange(((", forwarded.Text, forwarded.Offset, "))" + SplatSuppression + ");", a.Span.Start);
+                        Mapped($"{captured}.AddRange(((", forwarded.Text, forwarded.Offset, "))" + SplatSuppression + ");", a.Span.Start,
+                            kind: SourceMappingKind.AttributeValueExpression);
                     }
                 }
             }
@@ -1110,7 +1274,8 @@ public static class CSharpEmitter
             {
                 if (!IsSplat(a) || a.Value == null || a.Value.Parts.Count == 0) continue; // 缺值：AW4004 已报告
                 var code = CodeValue(a.Value);
-                Mapped($"{v}.MergeAttributes(((", code.Text, code.Offset, "))" + SplatSuppression + ");", a.Span.Start);
+                Mapped($"{v}.MergeAttributes(((", code.Text, code.Offset, "))" + SplatSuppression + ");", a.Span.Start,
+                    kind: SourceMappingKind.AttributeValueExpression);
             }
         }
 
@@ -1129,7 +1294,8 @@ public static class CSharpEmitter
                     if (a.Value == null || a.Value.Parts.Count == 0) return true; // AW4004 已报告
                     var splat = CodeValue(a.Value);
                     EnsureCaptured(v, ref captured);
-                    Mapped($"{captured}.AddRange(((", splat.Text, splat.Offset, "))" + SplatSuppression + ");", a.Span.Start);
+                    Mapped($"{captured}.AddRange(((", splat.Text, splat.Offset, "))" + SplatSuppression + ");", a.Span.Start,
+                        kind: SourceMappingKind.AttributeValueExpression);
                     return true;
                 }
                 if (a.Parameter != null || !a.Name.StartsWith("on", StringComparison.Ordinal) || a.Name.Length <= 2) return false;
@@ -1141,9 +1307,11 @@ public static class CSharpEmitter
                 EnsureCaptured(v, ref captured);
                 key = Literal(a.Name);
                 if (known != null)
-                    Mapped($"{captured}.Merge({key}, {UI}EventHandlers.Wrap<{UI}{known.ArgsType}>(", handler.Text, handler.Offset, "));", a.Span.Start);
+                    Mapped($"{captured}.Merge({key}, {UI}EventHandlers.Wrap<{UI}{known.ArgsType}>(", handler.Text, handler.Offset, "));", a.Span.Start,
+                        kind: SourceMappingKind.AttributeValueExpression);
                 else
-                    Mapped($"{captured}.Merge({key}, ", handler.Text, handler.Offset, ");", a.Span.Start);
+                    Mapped($"{captured}.Merge({key}, ", handler.Text, handler.Offset, ");", a.Span.Start,
+                        kind: SourceMappingKind.AttributeValueExpression);
                 return true;
             }
             // 大写开头的属性名按 Prop 处理：拼错的 Prop 名由 C# 编译报告，而不是被悄悄收集
@@ -1157,7 +1325,10 @@ public static class CSharpEmitter
             else if (value.LiteralValue is { } lit)
                 AttrLine(a, $"{captured}.Merge({key}, {Literal(lit)});");
             else if (SingleExpression(value) is { } x)
-                Mapped($"{captured}.Merge({key}, (", x.Code, x.CodeSpan.Start, "));");
+            {
+                var (xCode, xOffset) = ExpressionToken(x);
+                Mapped($"{captured}.Merge({key}, (", xCode, xOffset, "));", kind: SourceMappingKind.AttributeValueExpression);
+            }
             else
                 AttrLine(a, $"{captured}.Merge({key}, {StringValue(value)});");
             return true;
@@ -1182,20 +1353,30 @@ public static class CSharpEmitter
             string member = lower ? PropertyName(a.Name) : a.Name;
             var prop = info?.FindProp(member);
             string target = v + "." + member;
-            if (a.Value == null)
+            int mapStart = _sb.Length;
+            _attributeDepth++;
+            try
             {
-                AttrLine(a, $"{target} = true;");
-                return;
+                if (a.Value == null)
+                {
+                    AttrLine(a, $"{target} = true;");
+                }
+                // 没有目录信息时按命名猜测：小写名称、或字面量与表达式混合的值（"Hi @name"）按字符串
+                else if (prop != null ? prop.Kind == PropKind.String : lower || IsMixedText(a.Value))
+                {
+                    EmitStringProp(a, a.Value, target);
+                }
+                else
+                {
+                    var code = CodeValue(a.Value);
+                    Mapped(target + " = ", code.Text, code.Offset, ";", a.Span.Start);
+                }
             }
-            // 没有目录信息时按命名猜测：小写名称、或字面量与表达式混合的值（"Hi @name"）按字符串
-            bool isString = prop != null ? prop.Kind == PropKind.String : lower || IsMixedText(a.Value);
-            if (isString)
+            finally
             {
-                EmitStringProp(a, a.Value, target);
-                return;
+                _attributeDepth--;
+                RecordToken(mapStart, member, a.NameSpan, SourceMappingKind.AttributeName, a.Name);
             }
-            var code = CodeValue(a.Value);
-            Mapped(target + " = ", code.Text, code.Offset, ";", a.Span.Start);
         }
 
         void EmitSlot(ElementSyntax slotElement, PropInfo slot, string owner)
@@ -1270,6 +1451,11 @@ public static class CSharpEmitter
 
         void EmitDirectiveAttribute(AttributeSyntax a, string v, string? intrinsic, ComponentInfo? info, AttributeSyntax? bindEvent)
         {
+            string? token = DirectiveToken(a, intrinsic, info);
+            int mapStart = _sb.Length;
+            _attributeDepth++;
+            try
+            {
             if (a.Value == null || a.Value.Parts.Count == 0) return; // AW4004 已报告
             var code = CodeValue(a.Value);
             switch (a.Name)
@@ -1337,6 +1523,33 @@ public static class CSharpEmitter
                 Mapped($"{v}.{member} = {UI}EventHandlers.Wrap<{UI}{args}>({HandlerCacheArgs(args)}", code.Text, code.Offset, ");", a.Span.Start);
             else
                 Mapped($"{v}.{member} = ", code.Text, code.Offset, ";", a.Span.Start);
+            }
+            finally
+            {
+                _attributeDepth--;
+                if (token != null) RecordToken(mapStart, token, a.NameSpan, SourceMappingKind.AttributeName, a.FullName);
+                // 参数本身没有独立的生成记号（如 @bind:event 的 event 只影响选择的事件成员），记录一个零长区间供 IDE 定位
+                if (a.ParameterSpan is { } parameterSpan)
+                    Record(parameterSpan, _sb.Length, 0, SourceMappingKind.AttributeParameter, a.Parameter);
+            }
+        }
+
+        /// <summary>指令属性在生成代码中出现的成员名（无独立记号时为 null）。</summary>
+        static string? DirectiveToken(AttributeSyntax a, string? intrinsic, ComponentInfo? info)
+        {
+            switch (a.Name)
+            {
+                case "key": return "Key";
+                case "ref": return "Ref";
+                case "attributes": return "Attributes";
+                case "bind": return a.Parameter == null ? "Value" : null;
+            }
+            if (a.Name.StartsWith("bind-", StringComparison.Ordinal) && a.Parameter == null) return a.Name.Substring(5);
+            if (!a.Name.StartsWith("on", StringComparison.Ordinal) || a.Name.Length <= 2) return null;
+            string name = a.Name.Substring(2);
+            if (intrinsic != null) return RuntimeElements.Event(intrinsic, name)?.Member;
+            var known = RuntimeElements.AnyEvent(name);
+            return known?.Member ?? "On" + Pascal(name);
         }
 
         /// <summary>
@@ -1431,7 +1644,7 @@ public static class CSharpEmitter
             foreach (var p in value.Parts)
             {
                 if (p is AttributeLiteralSyntax l) parts.Add(Literal(l.Value));
-                else if (p is ExpressionSyntax e) parts.Add("(" + e.Code + ")");
+                else if (p is ExpressionSyntax e) parts.Add("(" + ExpressionToken(e).Code + ")");
             }
             return string.Join(" + ", parts);
         }
@@ -1439,7 +1652,11 @@ public static class CSharpEmitter
         /// <summary>表达式类别：单一表达式，或引号内的原文整体作为 C# 表达式（字面量不解码实体）。</summary>
         static ValueCode CodeValue(AttributeValueSyntax value)
         {
-            if (SingleExpression(value) is { } e) return new ValueCode(e.Code, e.CodeSpan.Start);
+            if (SingleExpression(value) is { } e)
+            {
+                var (expressionCode, offset) = ExpressionToken(e);
+                return new ValueCode(expressionCode, offset);
+            }
             if (value.Parts.Count == 1 && value.Parts[0] is AttributeLiteralSyntax only)
             {
                 string text = only.Text;
@@ -1452,7 +1669,7 @@ public static class CSharpEmitter
             foreach (var p in value.Parts)
             {
                 if (p is AttributeLiteralSyntax l) sb.Append(l.Text);
-                else if (p is ExpressionSyntax x) sb.Append('(').Append(x.Code).Append(')');
+                else if (p is ExpressionSyntax x) sb.Append('(').Append(ExpressionToken(x).Code).Append(')');
             }
             string code = sb.ToString().Trim();
             return new ValueCode(code.Length == 0 ? "default" : code, -1);
@@ -1496,26 +1713,49 @@ public static class CSharpEmitter
             if (_lines) Raw("#line hidden");
         }
 
+        /// <summary>
+        /// C# 10 增强型 <c>#line (l1,c1)-(l2,c2) offset "file"</c>。offset 为映射区在生成行中的 1-based 起始列，
+        /// 即补齐空格数 + 1；Roslyn 把生成列 offset 起的内容依次映射到源区间，因此起始列与区间长度都精确。
+        /// </summary>
+        void EnhancedMap(TextSpan sourceSpan, int padding)
+        {
+            var start = _source.GetLinePosition(sourceSpan.Start);
+            var end = _source.GetLinePosition(sourceSpan.End);
+            Raw($"#line ({start.Line.ToString(CultureInfo.InvariantCulture)},{start.Column.ToString(CultureInfo.InvariantCulture)})"
+                + $"-({end.Line.ToString(CultureInfo.InvariantCulture)},{end.Column.ToString(CultureInfo.InvariantCulture)})"
+                + $" {(padding + 1).ToString(CultureInfo.InvariantCulture)} \"{_linePath}\"");
+        }
+
         /// <summary>整行映射到属性所在的行（值由多段拼成、无法逐列对齐时）。</summary>
         void AttrLine(AttributeSyntax a, string text)
         {
+            int start = _sb.Length;
             Map(a.Span.Start);
             Line(text);
             Hidden();
+            if (a.Value != null) RecordValueExpressions(start, a.Value);
         }
 
         /// <summary>
         /// 输出 <c>prefix code suffix</c>，并把 <paramref name="code"/> 映射到源中的 <paramref name="codeOffset"/>：
         /// 有 <c>#line</c> 时前缀单独成行（处于 hidden 区），代码另起一行并用空格补齐到源中的列，
         /// 因此 C# 的诊断与断点精确落在 <c>.awaui</c> 的行列上。<paramref name="codeOffset"/> 为 -1 时整行映射到 <paramref name="fallbackOffset"/>。
+        /// <paramref name="record"/> 为 false 时只输出不记录映射（如组件的类型名，另行按元素名记录）。
         /// </summary>
-        void Mapped(string prefix, string code, int codeOffset, string suffix, int fallbackOffset = -1)
+        void Mapped(string prefix, string code, int codeOffset, string suffix, int fallbackOffset = -1,
+            SourceMappingKind? kind = null, bool record = true)
         {
+            var mapKind = kind ?? (_attributeDepth > 0 ? SourceMappingKind.AttributeValueExpression : SourceMappingKind.Expression);
             if (!_lines)
             {
-                Line(prefix.Length > 0 && !prefix.EndsWith("(", StringComparison.Ordinal) && !prefix.EndsWith(" ", StringComparison.Ordinal) && code.Length > 0 && !code.StartsWith(" ", StringComparison.Ordinal)
-                    ? prefix + " " + code + suffix
-                    : prefix + code + suffix);
+                bool space = prefix.Length > 0 && !prefix.EndsWith("(", StringComparison.Ordinal) && !prefix.EndsWith(" ", StringComparison.Ordinal)
+                    && code.Length > 0 && !code.StartsWith(" ", StringComparison.Ordinal);
+                string text = space ? prefix + " " + code + suffix : prefix + code + suffix;
+                int lineStart = _sb.Length;
+                Line(text);
+                if (record && codeOffset >= 0 && code.Length > 0)
+                    Record(new TextSpan(codeOffset, code.Length), lineStart + _indent * 4 + prefix.Length + (space ? 1 : 0),
+                        code.Length, mapKind);
                 return;
             }
             if (codeOffset < 0)
@@ -1526,34 +1766,201 @@ public static class CSharpEmitter
                 return;
             }
             if (prefix.Length > 0) Line(prefix);
+            if (_enhanced && code.Length > 0)
+            {
+                // 先写指令，再补齐空格：offset 描述的是下一行（代码行）中映射区的 1-based 起始列
+                int enhancedPadding = PaddingFor(codeOffset, code);
+                EnhancedMap(new TextSpan(codeOffset, code.Length), enhancedPadding);
+                if (enhancedPadding > 0) _sb.Append(' ', enhancedPadding);
+                int enhancedStart = _sb.Length;
+                _sb.Append(code).Append(suffix).Append('\n');
+                if (record) Record(new TextSpan(codeOffset, code.Length), enhancedStart, code.Length, mapKind);
+                Hidden();
+                return;
+            }
             Map(codeOffset);
             Pad(codeOffset, code);
+            int generatedStart = _sb.Length;
             _sb.Append(code).Append(suffix).Append('\n');
+            if (record && code.Length > 0) Record(new TextSpan(codeOffset, code.Length), generatedStart, code.Length, mapKind);
             Hidden();
         }
 
         /// <summary>
-        /// 用空格补齐到源中的列。超长的行不补齐（只保证行号正确）：否则整个文件写在一行时，每个片段都要补齐到 O(n) 列，输出变成二次方。
+        /// 用空格补齐到源中的列，返回补齐的空格数。超长的行不补齐（只保证行号正确）：否则整个文件写在一行时，
+        /// 每个片段都要补齐到 O(n) 列，输出变成二次方。
         /// </summary>
-        void Pad(int offset, string code)
+        int Pad(int offset, string code)
         {
-            if (code.Length > 0 && (code[0] == '\n' || code[0] == '\r')) return; // 首行为空，无需对齐
+            int count = PaddingFor(offset, code);
+            _sb.Append(' ', count);
+            return count;
+        }
+
+        /// <summary>补齐空格数；不实际写入（增强型 <c>#line</c> 需要先知道 offset 再写代码行）。</summary>
+        int PaddingFor(int offset, string code)
+        {
+            if (code.Length > 0 && (code[0] == '\n' || code[0] == '\r')) return 0; // 首行为空，无需对齐
             int column = _source.GetLinePosition(offset).Column;
-            if (column - 1 <= MaxPadding) _sb.Append(' ', column - 1);
+            return column - 1 <= MaxPadding ? column - 1 : 0;
         }
 
         /// <summary>原样输出一段源代码（<c>@code</c>、代码体中的语句），首行补齐到源中的列。</summary>
         void MappedRaw(string code, int offset)
         {
+            int start;
             if (!_lines)
             {
+                start = _sb.Length;
                 _sb.Append(code).Append('\n');
-                return;
             }
-            Map(offset);
-            Pad(offset, code);
-            _sb.Append(code).Append('\n');
-            Hidden();
+            else
+            {
+                Map(offset);
+                Pad(offset, code);
+                start = _sb.Length;
+                _sb.Append(code).Append('\n');
+                Hidden();
+            }
+            if (code.Length > 0) Record(new TextSpan(offset, code.Length), start, code.Length, SourceMappingKind.CodeBlock);
+        }
+
+        // ------------------------------------------------------------ 源码映射
+
+        /// <summary>记录一段映射；生成区间必须已经写出。</summary>
+        void Record(TextSpan awauiSpan, int generatedStart, int generatedLength, SourceMappingKind kind, string? sourceName = null)
+        {
+            if (_sourceMappings == null || generatedLength < 0 || awauiSpan.Length <= 0) return;
+            if (awauiSpan.Start < 0 || awauiSpan.End > _source.Length) return;
+            if (generatedStart < 0 || generatedStart + generatedLength > _sb.Length) return;
+            _sourceMappings.Add(new PendingMapping(awauiSpan, generatedStart, generatedLength, kind, sourceName));
+        }
+
+        /// <summary>在已经写出的生成代码中查找 <paramref name="token"/> 并记录映射（找不到时跳过）。</summary>
+        void RecordToken(int from, string token, TextSpan awauiSpan, SourceMappingKind kind, string? sourceName = null)
+        {
+            if (_sourceMappings == null || token.Length == 0) return;
+            int index = IndexOfGenerated(from, token);
+            if (index >= 0) Record(awauiSpan, index, token.Length, kind, sourceName);
+        }
+
+        int IndexOfGenerated(int from, string value)
+        {
+            if (value.Length == 0) return -1;
+            int start = Math.Max(0, from);
+            int scanLength = Math.Max(4096, value.Length + 512);
+            int last = Math.Min(_sb.Length - value.Length, start + scanLength);
+            for (int i = start; i <= last; i++)
+            {
+                int j = 0;
+                while (j < value.Length && _sb[i + j] == value[j]) j++;
+                if (j == value.Length) return i;
+            }
+            return -1;
+        }
+
+        /// <summary>记录属性值中每个表达式的生成位置（字面量与表达式拼接时由 <see cref="AttrLine"/> 调用）。</summary>
+        void RecordValueExpressions(int from, AttributeValueSyntax value)
+        {
+            if (_sourceMappings == null) return;
+            foreach (var p in value.Parts)
+            {
+                if (p is not ExpressionSyntax e) continue;
+                var (code, offset) = ExpressionToken(e);
+                if (offset < 0 || code.Length == 0) continue;
+                string token = "(" + code + ")";
+                int index = IndexOfGenerated(from, token);
+                int length = code.Length;
+                if (index < 0)
+                {
+                    index = IndexOfGenerated(from, code);
+                    token = code;
+                }
+                if (index >= 0) Record(new TextSpan(offset, length), index, token.Length, SourceMappingKind.AttributeValueExpression);
+            }
+        }
+
+        /// <summary>表达式在生成代码中的写法与源偏移；不完整的成员访问按可编译的前缀输出（或 <c>default</c>）。</summary>
+        static (string Code, int Offset) ExpressionToken(ExpressionSyntax e)
+        {
+            if (!e.IsIncompleteMemberAccess) return (e.Code, e.CodeSpan.Start);
+            string code = e.Code;
+            int end = code.Length;
+            if (end > 0 && code[end - 1] == '.')
+            {
+                end--;
+                if (end > 0 && (code[end - 1] == '?' || code[end - 1] == '!')) end--;
+            }
+            if (end == 0) return ("default", -1);
+            char last = code[end - 1];
+            bool usable = char.IsLetterOrDigit(last) || last == '_' || last == ')' || last == ']';
+            return usable ? (code.Substring(0, end), e.CodeSpan.Start) : ("default", -1);
+        }
+
+        /// <summary>
+        /// 记录元素 / 组件名（及结束标签名、泛型实参）的映射。生成代码里元素只出现一次（类型名），
+        /// 结束标签名没有独立的生成记号，因此也指向同一个类型名区间。
+        /// </summary>
+        void RecordElementName(int from, ElementSyntax e, string typeName)
+        {
+            if (_sourceMappings == null || e.Name.Length == 0) return;
+            int index = IndexOfGenerated(from, typeName);
+            if (index < 0) return;
+            int nameStart, nameLength;
+            if (typeName.EndsWith(e.Name, StringComparison.Ordinal))
+            {
+                nameStart = index + typeName.Length - e.Name.Length;
+                nameLength = e.Name.Length;
+            }
+            else
+            {
+                // 目录解析出的全名与源写法不同：映射到简单名
+                int dot = typeName.LastIndexOf('.');
+                nameStart = index + dot + 1;
+                nameLength = typeName.Length - dot - 1;
+            }
+            Record(e.NameSpan, nameStart, nameLength, SourceMappingKind.ElementName, e.Name);
+            if (e.EndTagSpan is { } endTag)
+            {
+                int endNameStart = endTag.Start + 2;
+                if (endNameStart + e.Name.Length <= _source.Length)
+                    Record(new TextSpan(endNameStart, e.Name.Length), nameStart, nameLength, SourceMappingKind.EndElementName, e.Name);
+            }
+            if (e.TypeArguments is { Length: > 0 } typeArgs && e.NameSpan.End < _source.Length && _source[e.NameSpan.End] == '<')
+            {
+                // 空白规范化后的节点不再带 TypeArgumentsSpan，这里从源文本重新计算（去掉 < 之后的前导空白）
+                int sourceStart = e.NameSpan.End + 1;
+                while (sourceStart < _source.Length && char.IsWhiteSpace(_source[sourceStart])) sourceStart++;
+                if (sourceStart + typeArgs.Length <= _source.Length)
+                {
+                    int generated = IndexOfGenerated(from, "<" + typeArgs + ">");
+                    if (generated >= 0)
+                        Record(new TextSpan(sourceStart, typeArgs.Length), generated + 1, typeArgs.Length,
+                            SourceMappingKind.TypeArgument, typeArgs);
+                }
+            }
+        }
+
+        /// <summary>分支关键字区间；节点来自空白规范化时从源文本重新计算。</summary>
+        TextSpan IfKeywordSpan(IfBranchSyntax b)
+        {
+            if (b.KeywordSpan is { } keyword) return keyword;
+            int start = b.Span.Start;
+            switch (b.BranchKind)
+            {
+                case IfBranchKind.If: return new TextSpan(start, 3);
+                case IfBranchKind.Else: return new TextSpan(start, 4);
+                default:
+                {
+                    int i = start + 4;
+                    while (i + 1 < _source.Length)
+                    {
+                        if (_source[i] == 'i' && _source[i + 1] == 'f') return TextSpan.FromBounds(start, i + 2);
+                        i++;
+                    }
+                    return new TextSpan(start, 4);
+                }
+            }
         }
 
         static string PropertyName(string attr)

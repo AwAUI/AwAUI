@@ -35,7 +35,8 @@ public sealed class MarkupAnalysis
 public sealed class MarkupCompilation
 {
     internal MarkupCompilation(MarkupAnalysis analysis, string generatedCode, IReadOnlyList<MarkupDiagnostic> diagnostics,
-        string className, string ns, string? styleScope, string? scopedStyleSheet, string? globalStyleSheet)
+        string className, string ns, string? styleScope, string? scopedStyleSheet, string? globalStyleSheet,
+        IReadOnlyList<SourceMapping> sourceMappings)
     {
         Analysis = analysis;
         GeneratedCode = generatedCode;
@@ -45,12 +46,19 @@ public sealed class MarkupCompilation
         StyleScope = styleScope;
         ScopedStyleSheet = scopedStyleSheet;
         GlobalStyleSheet = globalStyleSheet;
+        SourceMappings = sourceMappings;
     }
 
     public MarkupAnalysis Analysis { get; }
 
     /// <summary>生成的 C# 编译单元（partial class + Build() + Props 胶水 + 样式常量）。</summary>
     public string GeneratedCode { get; }
+
+    /// <summary>
+    /// 源 <c>.awaui</c> 与生成 C# 之间的双向映射（<see cref="CSharpEmitOptions.EmitSourceMappings"/> 为 false 时为空）。
+    /// 供 IDE 的补全、跳转定义、语义着色与调试定位使用。
+    /// </summary>
+    public IReadOnlyList<SourceMapping> SourceMappings { get; }
 
     public IReadOnlyList<MarkupDiagnostic> Diagnostics { get; }
 
@@ -92,7 +100,7 @@ public static class MarkupCompiler
         var all = new List<MarkupDiagnostic>(analysis.Diagnostics);
         all.AddRange(emitted.Diagnostics);
         return new MarkupCompilation(analysis, emitted.Code, SortByPosition(all), emitted.ClassName, emitted.Namespace,
-            emitted.StyleScope, emitted.ScopedCss, emitted.GlobalCss);
+            emitted.StyleScope, emitted.ScopedCss, emitted.GlobalCss, emitted.SourceMappings);
     }
 
     public static MarkupAnalysis Analyze(string text, string? filePath = null)

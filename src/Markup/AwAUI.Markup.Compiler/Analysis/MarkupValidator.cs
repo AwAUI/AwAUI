@@ -9,7 +9,7 @@ namespace AwAUI.Markup.Compiler.Analysis;
 /// <summary>
 /// 在语法树上做不需要组件目录（Roslyn）即可完成的检查：
 /// AW4002 未知内建元素、AW4003 未知属性/事件、AW4004 属性值转换、AW4007 指令属性与重复指令、
-/// AW4008 循环内缺少 @key、AW4009 @bind、AW4011 文件名。组件属性的类别检查需要 <c>ComponentCatalog</c>，不在此处。
+/// AW4008 循环内缺少 @key、AW4009 @bind、AW4011 文件名、AW4013 不完整的成员访问。组件属性的类别检查需要 <c>ComponentCatalog</c>，不在此处。
 /// </summary>
 public static class MarkupValidator
 {
@@ -96,6 +96,12 @@ public static class MarkupValidator
                 break;
             case LoopSyntax loop:
                 CheckLoopKeys(loop.Body.Nodes, bag, loop.Keyword);
+                break;
+            case ExpressionSyntax expr when expr.IsIncompleteMemberAccess:
+                // 悬空的 . / ?. / !. ：成员名尚未输入。诊断落在末尾的成员访问符（.）上，供编辑器补全定位
+                bag.Error(DiagnosticCodes.IncompleteMemberAccess,
+                    expr.IncompleteMemberAccessSpan ?? new TextSpan(expr.CodeSpan.End - 1, 1),
+                    "不完整的成员访问：成员访问符 . 之后缺少成员名");
                 break;
         }
         foreach (var child in node.ChildNodes())

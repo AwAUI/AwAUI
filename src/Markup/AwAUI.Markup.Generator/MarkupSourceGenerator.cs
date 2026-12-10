@@ -25,7 +25,7 @@ namespace AwAUI.Markup.Generator;
 /// <item><b>声明阶段</b>：每个文件只依赖自身文本，解析出类骨架（指令 + <c>@code</c> 成员）、用到的组件标签与 <c>@bind</c> 目标。</item>
 /// <item><b>解析阶段</b>：把全部骨架加入一份临时编译，基于它解析组件标签（手写 C# 组件、引用程序集中的组件、其他 <c>.awaui</c> 组件）的 Props 类别，
 /// 并用 Roslyn 符号得出本组件的 Props（含代码后置文件与基类）、手写的胶水方法、哪些 <c>@bind</c> 目标是 <c>State&lt;T&gt;</c>。</item>
-/// <item><b>生成阶段</b>：调用标记编译器，加入生成的 C#，把编译器诊断按 <c>.awaui</c> 的位置报告为 Roslyn 诊断（AW4001–AW4012）。</item>
+/// <item><b>生成阶段</b>：调用标记编译器，加入生成的 C#，把编译器诊断按 <c>.awaui</c> 的位置报告为 Roslyn 诊断（AW4001–AW4013）。</item>
 /// </list>
 /// 本生成器是 <c>.awaui</c> 组件 Props 胶水的唯一产出者：C# 胶水生成器（AwAUI.Generators）看不到本生成器的输出，
 /// 代码后置文件（<c>X.awaui.cs</c>）不应再声明基类，否则那边也会生成胶水而重复定义（见 design/17）。
@@ -320,7 +320,7 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
     }
 }
 
-/// <summary>标记编译器诊断（AW4001–AW4012，design/17）对应的 Roslyn 描述符。</summary>
+/// <summary>标记编译器诊断（AW4001–AW4013，design/17）对应的 Roslyn 描述符。</summary>
 internal static class MarkupDiagnosticDescriptors
 {
     const string Category = "AwAUI.Markup";
@@ -337,6 +337,7 @@ internal static class MarkupDiagnosticDescriptors
     static readonly DiagnosticDescriptor InvalidStyleBlock = Create("AW4010", "样式块问题", DiagnosticSeverity.Error);
     static readonly DiagnosticDescriptor InvalidClassName = Create("AW4011", "文件名不是合法的 C# 类名", DiagnosticSeverity.Error);
     static readonly DiagnosticDescriptor NotSupportedByRuntime = Create("AW4012", "运行时尚未支持", DiagnosticSeverity.Warning);
+    static readonly DiagnosticDescriptor IncompleteMemberAccess = Create("AW4013", "不完整的成员访问", DiagnosticSeverity.Error);
 
     static DiagnosticDescriptor Create(string id, string title, DiagnosticSeverity severity) =>
         new(id, title, "{0}", Category, severity, isEnabledByDefault: true);
@@ -354,10 +355,12 @@ internal static class MarkupDiagnosticDescriptors
         "AW4009" => InvalidBind,
         "AW4010" => InvalidStyleBlock,
         "AW4011" => InvalidClassName,
+        "AW4013" => IncompleteMemberAccess,
         _ => NotSupportedByRuntime,
     };
 
     public static ImmutableArray<DiagnosticDescriptor> All => ImmutableArray.Create(
         UnclosedTag, UnknownElement, UnknownAttribute, InvalidAttributeValue, DuplicateAttribute, UnbalancedDelimiter,
-        InvalidDirective, MissingKeyInLoop, InvalidBind, InvalidStyleBlock, InvalidClassName, NotSupportedByRuntime);
+        InvalidDirective, MissingKeyInLoop, InvalidBind, InvalidStyleBlock, InvalidClassName, NotSupportedByRuntime,
+        IncompleteMemberAccess);
 }
