@@ -1,5 +1,6 @@
 using System;
 using AwAUI.Controls.Primitives;
+using AwAUI.Tailwind;
 using AwAUI.UI;
 using UIButton = AwAUI.UI.Button;
 
@@ -8,6 +9,7 @@ namespace AwAUI.Shadcn;
 public sealed partial class Collapsible : Component
 {
     readonly ControllableState<bool> _open = new();
+    readonly Ref<Element> _trigger = new();
     readonly string _contentId = TabsParts.NextId("collapsible");
     public bool? Open { get; set; }
     public bool DefaultOpen { get; set; }
@@ -24,10 +26,13 @@ public sealed partial class Collapsible : Component
         var root = TabsParts.Style(new Div { Children = Children ?? [] }, "collapsible", null, Class, Rest);
         root.Attributes["data-state"] = TabsParts.OpenState(open);
         TabsParts.Disabled(root, Disabled);
-        return Provide(new Scope(open, Disabled, _contentId, () => _open.Set(!_open.Value)), root);
+        return Provide(new Scope(open, Disabled, _contentId, _trigger, () =>
+        {
+            if (!Disabled) _open.Set(!_open.Value);
+        }), root);
     }
 
-    internal sealed record Scope(bool Open, bool Disabled, string ContentId, Action Toggle);
+    internal sealed record Scope(bool Open, bool Disabled, string ContentId, Ref<Element> Trigger, Action Toggle);
 }
 
 public sealed partial class CollapsibleTrigger : Component
@@ -41,18 +46,27 @@ public sealed partial class CollapsibleTrigger : Component
     protected override Node Build()
     {
         var group = Use<Collapsible.Scope>();
-        var trigger = TabsParts.Style(new UIButton { Disabled = Disabled || group.Disabled, Children = Children ?? [] },
-            "collapsible-trigger", null, Class, Rest);
+        var trigger = TabsParts.Style(new UIButton { Ref = group.Trigger, Disabled = Disabled || group.Disabled, Children = Children ?? [] },
+            "collapsible-trigger", "group/collapsible-trigger", Class, Rest);
         trigger.Attributes["aria-controls"] = group.ContentId;
         trigger.Attributes["aria-expanded"] = TabsParts.Bool(group.Open);
         trigger.Attributes["data-state"] = TabsParts.OpenState(group.Open);
         TabsParts.Activate(trigger, group.Toggle);
-        return AsChild ? Slot.Merge(trigger, Slot.SingleChild(Children)) : trigger;
+        if (!AsChild) return trigger;
+        var merged = Slot.Merge(trigger, Slot.SingleChild(Children));
+        if (merged is ElementNode element) element.Class = TailwindMerge.Cn(element.Class.Text);
+        return merged;
     }
 }
 
 public sealed partial class CollapsibleContent : Component
 {
+    readonly Ref<Element> _panel = new();
+    readonly Ref<Element> _body = new();
+    readonly DisclosureMotion _motion = new();
+
+    protected override string GlobalStyleSheet => DisclosureMotion.StyleSheet;
+
     public bool ForceMount { get; set; }
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
@@ -61,10 +75,24 @@ public sealed partial class CollapsibleContent : Component
     protected override Node Build()
     {
         var group = Use<Collapsible.Scope>();
-        var panel = TabsParts.Style(new Div { Id = group.ContentId, Children = Children ?? [] }, "collapsible-content", null, Class, Rest);
+        var body = new Div { Ref = _body, Class = TailwindMerge.Cn("shrink-0", Class), Children = Children ?? [] };
+        var panel = TabsParts.Style(new Div { Id = group.ContentId, Ref = _panel, Children = [body] },
+            "collapsible-content", "overflow-hidden", Class, Rest);
+        panel.Ref = _panel;
         panel.Attributes["data-state"] = TabsParts.OpenState(group.Open);
         TabsParts.Disabled(panel, group.Disabled);
-        if (ForceMount && !group.Open) TabsParts.Hide(panel);
+        if (!group.Open)
+        {
+            panel.Attributes["aria-hidden"] = "true";
+            var onFocusIn = panel.OnFocusIn;
+            panel.OnFocusIn = e =>
+            {
+                DisclosureMotion.RestoreFocus(e.CurrentTarget, group.Trigger.Current);
+                onFocusIn?.Invoke(e);
+            };
+        }
+        UseEffect(() => _motion.Update(Root, _panel.Current, _body.Current, group.Trigger.Current, group.Open, ForceMount),
+            group.Open, ForceMount);
         return new PresenceGate { Present = group.Open, ForceMount = ForceMount, Children = [panel] };
     }
 }

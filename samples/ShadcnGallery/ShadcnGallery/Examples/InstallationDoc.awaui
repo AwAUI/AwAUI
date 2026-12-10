@@ -1,6 +1,6 @@
 <div class="ex-stack">
     <div class="ex-callout-emerald">
-        <text class="ex-callout-text">Recommended for new projects: Use AwAUI.Shadcn with Tailwind CSS v4 to build native Desktop and WebAssembly apps with 66 core components and 21 AI Elements.</text>
+        <text class="ex-callout-text">Recommended for new projects: Use AwAUI.Shadcn with Tailwind CSS v4 to build native Desktop and WebAssembly apps with 67 core components and 21 AI Elements.</text>
     </div>
 
     <text class="ex-doc-body">Choose the setup that matches your starting point.</text>
@@ -8,7 +8,7 @@
     <div class="ex-grid-3">
         <div class="ex-surface-card" @onclick="() => Go(PageComponents)">
             <text class="ex-surface-card-title">Browse Components</text>
-            <text class="ex-surface-card-desc">Explore all 66 core shadcn/ui components and interactive examples.</text>
+            <text class="ex-surface-card-desc">Explore all 67 core shadcn/ui components and interactive examples.</text>
         </div>
         <div class="ex-surface-card" @onclick="() => Go(PageAi)">
             <text class="ex-surface-card-title">AI Elements</text>

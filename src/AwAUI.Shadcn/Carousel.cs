@@ -4,6 +4,7 @@ using System.Globalization;
 using AwAUI.Controls.Primitives;
 using AwAUI.Icons.Lucide;
 using AwAUI.Layout;
+using AwAUI.Platform;
 using AwAUI.UI;
 using UIButton = AwAUI.UI.Button;
 
@@ -84,14 +85,22 @@ public sealed partial class Carousel : Component
     void HandleKey(KeyEvent e)
     {
         if (e.DefaultPrevented || _scope is not { } scope) return;
-        int direction = e.Key switch
-        {
-            "ArrowRight" => 1,
-            "ArrowLeft" => -1,
-            _ => 0,
-        };
+        bool vertical = Orientation == Orientation.Vertical;
+        int direction = vertical
+            ? e.Key switch
+            {
+                "ArrowDown" => 1,
+                "ArrowUp" => -1,
+                _ => 0,
+            }
+            : e.Key switch
+            {
+                "ArrowRight" => 1,
+                "ArrowLeft" => -1,
+                _ => 0,
+            };
         if (direction == 0) return;
-        if (TabsParts.ResolveDirection(e.CurrentTarget, Dir) == Direction.Rtl) direction = -direction;
+        if (!vertical && TabsParts.ResolveDirection(e.CurrentTarget, Dir) == Direction.Rtl) direction = -direction;
         e.PreventDefault();
         scope.Move(direction);
     }
@@ -99,6 +108,13 @@ public sealed partial class Carousel : Component
 
 public sealed partial class CarouselContent : Component
 {
+    readonly State<bool> _dragging = new(false);
+    readonly Ref<Element> _innerRef = new();
+    PointerDragSession<TimeSpan> _drag;
+    CarouselScope? _scope;
+    float _liveDragOffset;
+    bool _rtl;
+
     public string? Class { get; set; }
     public string? OuterClass { get; set; }
     public Ref<Element>? Ref { get; set; }
@@ -107,23 +123,98 @@ public sealed partial class CarouselContent : Component
 
     protected override Node Build()
     {
-        var scope = Use<CarouselScope>();
+        var scope = _scope = Use<CarouselScope>();
         int index = scope.CurrentIndex;
         bool vertical = scope.Orientation == Orientation.Vertical;
+        TryUse<DirectionScope>(out var dirScope);
+        _rtl = scope.Dir == Direction.Rtl || (scope.Dir is null && dirScope?.Dir == Direction.Rtl);
+        bool dragging = _dragging.Value;
 
         var inner = new Div
         {
-            Class = Tailwind.TailwindMerge.Cn("flex motion-safe:transition-transform motion-safe:duration-300",
-                vertical ? "-mt-4 flex-col" : "-ml-4", Class),
+            Ref = _innerRef,
+            Class = VisualPart.MergeClasses(
+                dragging
+                    ? (vertical ? "flex transition-none -mt-4 flex-col motion-reduce:transition-none" : "flex transition-none -ml-4 motion-reduce:transition-none")
+                    : (vertical ? "flex motion-safe:transition-transform motion-safe:duration-300 -mt-4 flex-col motion-reduce:transition-none"
+                        : "flex motion-safe:transition-transform motion-safe:duration-300 -ml-4 motion-reduce:transition-none"),
+                null, Class),
             Children = Children ?? new NodeList(),
         };
         inner.MergeAttributes(Rest);
-        inner.Class = Tailwind.TailwindMerge.Cn(inner.Class.Text, "motion-reduce:transition-none");
-        inner.Style = new StyleValue((vertical ? "transform:translateY(-" : "transform:translateX(-")
-            + (index * 100).ToString("0.###", CultureInfo.InvariantCulture) + "%);");
+        if (Rest is not null && Rest["class"] is not null)
+            inner.Class = Tailwind.TailwindMerge.Cn(inner.Class.Text, "motion-reduce:transition-none");
+        string pct = (index * 100).ToString("0.###", CultureInfo.InvariantCulture);
+        string sign = !vertical && _rtl ? "" : "-";
+        string axis = vertical ? "translateY(" : "translateX(";
+        inner.Style = new StyleValue("transform:" + axis + sign + pct + "%);");
 
-        return TabsParts.Style(new Div { Ref = Ref, Children = [inner] },
-            "carousel-content", "overflow-hidden", OuterClass, null);
+        var outer = TabsParts.Style(new Div { Ref = Ref, Children = [inner] },
+            "carousel-content", "overflow-hidden select-none", OuterClass, null);
+        outer.OnPointerDown = EventComposition.Chain(outer.OnPointerDown, HandlePointerDown);
+        outer.OnPointerMove = EventComposition.Chain(outer.OnPointerMove, HandlePointerMove);
+        outer.OnPointerUp = EventComposition.Chain(outer.OnPointerUp, HandlePointerUp);
+        outer.OnPointerCancel = EventComposition.Chain(outer.OnPointerCancel, HandlePointerCancel);
+        return outer;
+    }
+
+    protected override void OnUnmount()
+    {
+        _innerRef.Current?.SetStyleOverride("transform", null);
+        _drag.End();
+    }
+
+    void HandlePointerDown(PointerEvent e)
+    {
+        if (e.DefaultPrevented || e.Button != PointerButtons.Left || _scope is not { Count: > 1 }) return;
+        if (e.CurrentTarget is not Element host) return;
+        for (var target = e.Target; target is not null && !ReferenceEquals(target, host); target = target.Parent)
+            if (target.IsFocusable) return;
+        _drag.Begin(host, e, e.Timestamp);
+        _liveDragOffset = 0f;
+        _dragging.Value = true;
+    }
+
+    void HandlePointerMove(PointerEvent e)
+    {
+        if (!_drag.IsActiveFor(e) || !_dragging.Peek() || _scope is null) return;
+        bool vertical = _scope.Orientation == Orientation.Vertical;
+        float delta = vertical ? e.Position.Y - _drag.StartPosition.Y : e.Position.X - _drag.StartPosition.X;
+        _liveDragOffset = delta;
+        if (_innerRef.Current is { } track)
+        {
+            string pct = (_scope.CurrentIndex * 100).ToString("0.###", CultureInfo.InvariantCulture);
+            string sign = !vertical && _rtl ? "" : "-";
+            string axis = vertical ? "translateY(" : "translateX(";
+            track.SetStyleOverride("transform",
+                axis + "calc(" + sign + pct + "% + " + delta.ToString("0.###", CultureInfo.InvariantCulture) + "px))");
+        }
+    }
+
+    void HandlePointerUp(PointerEvent e)
+    {
+        if (!_drag.EndIfMatches(e, out var startTime)) return;
+        float delta = _liveDragOffset;
+        _liveDragOffset = 0f;
+        _innerRef.Current?.SetStyleOverride("transform", null);
+        _dragging.Value = false;
+        if (_scope is not { Count: > 1 } scope || delta == 0f) return;
+
+        bool vertical = scope.Orientation == Orientation.Vertical;
+        double elapsedMs = Math.Max(1d, (e.Timestamp - startTime).TotalMilliseconds);
+        float abs = Math.Abs(delta);
+        if (abs < 40f && abs / elapsedMs <= 0.4f) return;
+        int move = delta < 0f ? 1 : -1;
+        if (!vertical && _rtl) move = -move;
+        scope.Move(move);
+    }
+
+    void HandlePointerCancel(PointerEvent e)
+    {
+        if (!_drag.EndIfMatches(e)) return;
+        _liveDragOffset = 0f;
+        _innerRef.Current?.SetStyleOverride("transform", null);
+        _dragging.Value = false;
     }
 }
 
@@ -167,11 +258,11 @@ public sealed partial class CarouselPrevious : Component
     const string OutlineClass =
         "border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input " +
         "dark:bg-input/30 dark:hover:bg-input/50";
-    const string HorizontalClass = "absolute size-8 rounded-full top-1/2 -left-12 -translate-y-1/2";
-    const string VerticalClass = "absolute size-8 rounded-full -top-12 left-1/2 -translate-x-1/2 rotate-90";
+    const string HorizontalClass = "absolute rounded-full top-1/2 -left-12 -translate-y-1/2";
+    const string VerticalClass = "absolute rounded-full -top-12 left-1/2 -translate-x-1/2 rotate-90";
 
     public ButtonVariant Variant { get; set; } = ButtonVariant.Outline;
-    public ButtonSize Size { get; set; } = ButtonSize.Icon;
+    public ButtonSize Size { get; set; } = ButtonSize.IconSm;
     public string? Class { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
@@ -184,15 +275,16 @@ public sealed partial class CarouselPrevious : Component
         var button = new UIButton { Disabled = !canScroll };
         button.Attributes["data-slot"] = "carousel-previous";
         button.MergeAttributes(Rest);
-        button.Class = Tailwind.TailwindMerge.Cn(BaseClass,
-            Variant == ButtonVariant.Outline ? OutlineClass : VariantClass(Variant),
-            "size-9", vertical ? VerticalClass : HorizontalClass, button.Class.Text, Class);
+        button.Class = Tailwind.TailwindMerge.Cn(
+            Button.VariantsClass(Variant, Size),
+            vertical ? VerticalClass : HorizontalClass,
+            button.Class.Text, Class);
         button.Attributes["data-slot"] = "carousel-previous";
         button.OnClick = EventComposition.Chain(button.OnClick, e =>
         {
             if (!e.DefaultPrevented && canScroll) scope.Move(-1);
         });
-        button.Children.Add(SelectParts.Glyph(LucideIcons.ChevronLeft, "carousel-previous-icon", "size-4"));
+        button.Children.Add(SelectParts.Glyph(LucideIcons.ArrowLeft, "carousel-previous-icon", "size-4"));
         button.Children.Add(HiddenLabel("Previous slide"));
         return button;
     }
@@ -217,11 +309,11 @@ public sealed partial class CarouselPrevious : Component
 
 public sealed partial class CarouselNext : Component
 {
-    const string HorizontalClass = "absolute size-8 rounded-full top-1/2 -right-12 -translate-y-1/2";
-    const string VerticalClass = "absolute size-8 rounded-full -bottom-12 left-1/2 -translate-x-1/2 rotate-90";
+    const string HorizontalClass = "absolute rounded-full top-1/2 -right-12 -translate-y-1/2";
+    const string VerticalClass = "absolute rounded-full -bottom-12 left-1/2 -translate-x-1/2 rotate-90";
 
     public ButtonVariant Variant { get; set; } = ButtonVariant.Outline;
-    public ButtonSize Size { get; set; } = ButtonSize.Icon;
+    public ButtonSize Size { get; set; } = ButtonSize.IconSm;
     public string? Class { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
@@ -234,15 +326,16 @@ public sealed partial class CarouselNext : Component
         var button = new UIButton { Disabled = !canScroll };
         button.Attributes["data-slot"] = "carousel-next";
         button.MergeAttributes(Rest);
-        button.Class = Tailwind.TailwindMerge.Cn(CarouselPrevious.BaseClass,
-            CarouselPrevious.VariantClass(Variant),
-            "size-9", vertical ? VerticalClass : HorizontalClass, button.Class.Text, Class);
+        button.Class = Tailwind.TailwindMerge.Cn(
+            Button.VariantsClass(Variant, Size),
+            vertical ? VerticalClass : HorizontalClass,
+            button.Class.Text, Class);
         button.Attributes["data-slot"] = "carousel-next";
         button.OnClick = EventComposition.Chain(button.OnClick, e =>
         {
             if (!e.DefaultPrevented && canScroll) scope.Move(1);
         });
-        button.Children.Add(SelectParts.Glyph(LucideIcons.ChevronRight, "carousel-next-icon", "size-4"));
+        button.Children.Add(SelectParts.Glyph(LucideIcons.ArrowRight, "carousel-next-icon", "size-4"));
         button.Children.Add(CarouselPrevious.HiddenLabel("Next slide"));
         return button;
     }
@@ -277,6 +370,21 @@ public sealed partial class CarouselDots : Component
             dot.OnClick = EventComposition.Chain(dot.OnClick, e =>
             {
                 if (!e.DefaultPrevented) scope.GoTo(index);
+            });
+            dot.OnKeyDown = EventComposition.Chain(dot.OnKeyDown, e =>
+            {
+                if (e.DefaultPrevented) return;
+                int delta = e.Key switch
+                {
+                    "ArrowRight" or "ArrowDown" => 1,
+                    "ArrowLeft" or "ArrowUp" => -1,
+                    "Home" => -index,
+                    "End" => count - 1 - index,
+                    _ => 0,
+                };
+                if (delta == 0) return;
+                e.PreventDefault();
+                scope.Move(delta);
             });
             dots.Children.Add(dot);
         }

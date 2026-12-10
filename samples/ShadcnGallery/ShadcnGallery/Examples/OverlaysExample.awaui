@@ -1,86 +1,83 @@
 <div class="ex-stack">
-    <Card>
-        <CardHeader>
-            <CardTitle>Dialogs, Alert Dialog, Sheet &amp; Drawer</CardTitle>
-            <CardDescription>Portal-hosted modal dialogs, destructive confirmations, edge sheets, and draggable drawers.</CardDescription>
-        </CardHeader>
-        <CardContent Class="ex-row">
-            <Dialog Open="@_dialogOpen.Value" OnOpenChange="v => _dialogOpen.Value = v">
-                <DialogTrigger AsChild>
-                    <Button id="sg-open-dialog" Variant="ButtonVariant.Outline">Open Dialog</Button>
-                </DialogTrigger>
-                <DialogContent>
-                    <DialogHeader>
-                        <DialogTitle>Edit workspace</DialogTitle>
-                        <DialogDescription>Update the display title and save changes.</DialogDescription>
-                    </DialogHeader>
-                    <div class="ex-col">
-                        <Label For="ws-title">Workspace name</Label>
-                        <Input Id="ws-title" Value="@_workspaceName.Value" ValueChanged="v => _workspaceName.Value = v ?? string.Empty" />
-                    </div>
-                    <DialogFooter>
-                        <Button Variant="ButtonVariant.Outline" @onclick="() => _dialogOpen.Value = false">Cancel</Button>
-                        <Button @onclick="SaveDialog">Save</Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
+    <DemoCard Title="Dialogs, Alert Dialog, Sheet &amp; Drawer"
+              Description="Portal-hosted modal dialogs, destructive confirmations, multi-side sheets, and draggable drawers with spring-like motion."
+              Code="@DialogSnippet"
+              CodeFileName="Dialogs.awaui"
+              ContentClass="ex-row">
+        <Dialog Open="@_dialogOpen.Value" OnOpenChange="v => _dialogOpen.Value = v">
+            <DialogTrigger AsChild>
+                <Button id="sg-open-dialog" Variant="ButtonVariant.Outline">Open Dialog</Button>
+            </DialogTrigger>
+            <DialogContent>
+                <DialogHeader>
+                    <DialogTitle>Edit workspace</DialogTitle>
+                    <DialogDescription>Update the display title and save changes.</DialogDescription>
+                </DialogHeader>
+                <div class="ex-col">
+                    <Label For="ws-title">Workspace name</Label>
+                    <Input Id="ws-title" Value="@_workspaceName.Value" ValueChanged="v => _workspaceName.Value = v ?? string.Empty" />
+                </div>
+                <DialogFooter>
+                    <Button Variant="ButtonVariant.Outline" @onclick="() => _dialogOpen.Value = false">Cancel</Button>
+                    <Button @onclick="SaveDialog">Save</Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
 
-            <AlertDialog>
-                <AlertDialogTrigger AsChild>
-                    <Button Variant="ButtonVariant.Destructive">Alert Dialog</Button>
-                </AlertDialogTrigger>
-                <AlertDialogContent>
-                    <AlertDialogHeader>
-                        <AlertDialogTitle>Delete cached artifacts?</AlertDialogTitle>
-                        <AlertDialogDescription>This removes precompiled shader caches and cannot be undone.</AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                        <AlertDialogCancel>Cancel</AlertDialogCancel>
-                        <AlertDialogAction OnClick="_ => Toast(MsgCacheCleared)">Continue</AlertDialogAction>
-                    </AlertDialogFooter>
-                </AlertDialogContent>
-            </AlertDialog>
+        <AlertDialog>
+            <AlertDialogTrigger AsChild>
+                <Button Variant="ButtonVariant.Destructive">Alert Dialog</Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+                <AlertDialogHeader>
+                    <AlertDialogTitle>Delete cached artifacts?</AlertDialogTitle>
+                    <AlertDialogDescription>This removes precompiled shader caches and cannot be undone.</AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction OnClick="_ => Toasts?.Success(MsgCacheCleared)">Continue</AlertDialogAction>
+                </AlertDialogFooter>
+            </AlertDialogContent>
+        </AlertDialog>
 
-            <Sheet>
-                <SheetTrigger AsChild>
-                    <Button Variant="ButtonVariant.Outline">Open Sheet</Button>
-                </SheetTrigger>
-                <SheetContent Side="Side.Right">
-                    <SheetHeader>
-                        <SheetTitle>Inspector sheet</SheetTitle>
-                        <SheetDescription>Slides in from the edge with focus trapping and Escape dismissal.</SheetDescription>
-                    </SheetHeader>
-                    <div class="ex-col">
-                        <text class="ex-muted">Current workspace: @_workspaceName.Value</text>
-                    </div>
-                </SheetContent>
-            </Sheet>
+        <Sheet>
+            <SheetTrigger AsChild>
+                <Button Variant="ButtonVariant.Outline">Open Sheet</Button>
+            </SheetTrigger>
+            <SheetContent Side="Side.Right">
+                <SheetHeader>
+                    <SheetTitle>Inspector sheet</SheetTitle>
+                    <SheetDescription>Slides in from the edge with focus trapping and Escape dismissal.</SheetDescription>
+                </SheetHeader>
+                <div class="ex-col">
+                    <text class="ex-muted">Current workspace: @_workspaceName.Value</text>
+                </div>
+            </SheetContent>
+        </Sheet>
 
-            <Drawer>
-                <DrawerTrigger AsChild>
-                    <Button Variant="ButtonVariant.Outline">Open Drawer</Button>
-                </DrawerTrigger>
-                <DrawerContent Side="Side.Bottom">
-                    <DrawerHeader>
-                        <DrawerTitle>Move Goal</DrawerTitle>
-                        <DrawerDescription>Drag down or press Escape to dismiss the bottom drawer.</DrawerDescription>
-                    </DrawerHeader>
-                    <DrawerFooter>
-                        <DrawerClose AsChild>
-                            <Button Variant="ButtonVariant.Outline">Close Drawer</Button>
-                        </DrawerClose>
-                    </DrawerFooter>
-                </DrawerContent>
-            </Drawer>
-        </CardContent>
-    </Card>
+        <Drawer>
+            <DrawerTrigger AsChild>
+                <Button Variant="ButtonVariant.Outline">Open Drawer</Button>
+            </DrawerTrigger>
+            <DrawerContent Side="Side.Bottom">
+                <DrawerHeader>
+                    <DrawerTitle>Move Goal</DrawerTitle>
+                    <DrawerDescription>Drag down (with rubber-band physics) or press Escape to dismiss.</DrawerDescription>
+                </DrawerHeader>
+                <DrawerFooter>
+                    <DrawerClose AsChild>
+                        <Button Variant="ButtonVariant.Outline">Close Drawer</Button>
+                    </DrawerClose>
+                </DrawerFooter>
+            </DrawerContent>
+        </Drawer>
+    </DemoCard>
 
-    <Card>
-        <CardHeader>
-            <CardTitle>Popover, Hover Card, Tooltip, Menus &amp; Sonner</CardTitle>
-            <CardDescription>Anchored overlays, right-click ContextMenu, and toast notifications.</CardDescription>
-        </CardHeader>
-        <CardContent Class="ex-stack">
+    <DemoCard Title="Popover, Hover Card, Tooltip, Rich Menus &amp; Sonner"
+              Description="TooltipProvider skip-delay, DropdownMenu submenus / checkboxes / radios, ContextMenu, and all Sonner toast variants."
+              Code="@MenuSnippet"
+              CodeFileName="Menus.awaui">
+        <TooltipProvider DelayDuration="250" SkipDelayDuration="300">
             <div class="ex-row">
                 <Popover>
                     <PopoverTrigger AsChild>
@@ -110,45 +107,93 @@
                     <DropdownMenuTrigger AsChild>
                         <Button Variant="ButtonVariant.Outline">Open Menu</Button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent>
-                        <DropdownMenuLabel>Actions</DropdownMenuLabel>
+                    <DropdownMenuContent Class="w-56">
+                        <DropdownMenuLabel>My Account</DropdownMenuLabel>
                         <DropdownMenuSeparator />
-                        <DropdownMenuItem OnSelect="_ => Toast(MenuActionProfile)">Profile</DropdownMenuItem>
-                        <DropdownMenuItem OnSelect="_ => Toast(MenuActionBilling)">Billing</DropdownMenuItem>
-                        <DropdownMenuItem OnSelect="_ => Toast(MenuActionShortcuts)">Keyboard shortcuts</DropdownMenuItem>
+                        <DropdownMenuGroup>
+                            <DropdownMenuItem OnSelect="_ => Toast(MenuActionProfile)">
+                                Profile
+                                <DropdownMenuShortcut>⇧⌘P</DropdownMenuShortcut>
+                            </DropdownMenuItem>
+                            <DropdownMenuItem OnSelect="_ => Toast(MenuActionBilling)">
+                                Billing
+                                <DropdownMenuShortcut>⌘B</DropdownMenuShortcut>
+                            </DropdownMenuItem>
+                            <DropdownMenuSub>
+                                <DropdownMenuSubTrigger>Invite users</DropdownMenuSubTrigger>
+                                <DropdownMenuSubContent>
+                                    <DropdownMenuItem OnSelect="_ => Toast(InviteEmail)">Email</DropdownMenuItem>
+                                    <DropdownMenuItem OnSelect="_ => Toast(InviteLink)">Copy invite link</DropdownMenuItem>
+                                </DropdownMenuSubContent>
+                            </DropdownMenuSub>
+                        </DropdownMenuGroup>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuCheckboxItem Checked="@_showStatusBar.Value" CheckedChanged="v => _showStatusBar.Value = v">
+                            Status Bar
+                        </DropdownMenuCheckboxItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuLabel>Panel Position</DropdownMenuLabel>
+                        <DropdownMenuRadioGroup Value="@_panelPos.Value" ValueChanged="v => _panelPos.Value = v">
+                            <DropdownMenuRadioItem Value="top">Top</DropdownMenuRadioItem>
+                            <DropdownMenuRadioItem Value="bottom">Bottom</DropdownMenuRadioItem>
+                            <DropdownMenuRadioItem Value="right">Right</DropdownMenuRadioItem>
+                        </DropdownMenuRadioGroup>
                     </DropdownMenuContent>
                 </DropdownMenu>
 
                 <Tooltip>
                     <TooltipTrigger AsChild>
-                        <Button Variant="ButtonVariant.Secondary">Hover Tooltip</Button>
+                        <Button Variant="ButtonVariant.Secondary">Hover Tip 1</Button>
                     </TooltipTrigger>
-                    <TooltipContent>Rendered in the top-level Portal overlay layer.</TooltipContent>
+                    <TooltipContent>Warm skip-delay active for 300ms.</TooltipContent>
                 </Tooltip>
 
-                <Button id="sg-toast-btn" @onclick="() => Toast(ToastTriggered)">Show Toast</Button>
+                <Tooltip>
+                    <TooltipTrigger AsChild>
+                        <Button Variant="ButtonVariant.Secondary">Hover Tip 2</Button>
+                    </TooltipTrigger>
+                    <TooltipContent>Opens immediately after Tip 1!</TooltipContent>
+                </Tooltip>
             </div>
+        </TooltipProvider>
 
-            <ContextMenu>
-                <ContextMenuTrigger>
-                    <div class="ov-ctx-box">
-                        <text class="ex-muted">Right-click here (or Shift+F10) to open ContextMenu</text>
-                    </div>
-                </ContextMenuTrigger>
-                <ContextMenuContent>
-                    <ContextMenuItem OnSelect="_ => Toast(MenuActionInspect)">Inspect Element</ContextMenuItem>
-                    <ContextMenuItem OnSelect="_ => Toast(MenuActionReload)">Reload Frame</ContextMenuItem>
-                    <ContextMenuSeparator />
-                    <ContextMenuItem Destructive="true" OnSelect="_ => Toast(MsgCacheCleared)">Reset Layout</ContextMenuItem>
-                </ContextMenuContent>
-            </ContextMenu>
-        </CardContent>
-    </Card>
+        <div class="ex-row">
+            <Button id="sg-toast-btn" Size="ButtonSize.Sm" @onclick="() => Toast(ToastTriggered)">Info Toast</Button>
+            <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" @onclick="() => Toasts?.Success(ToastSuccessTitle, ToastSuccessDesc)">Success</Button>
+            <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" @onclick="() => Toasts?.Warning(ToastWarnTitle, ToastWarnDesc)">Warning</Button>
+            <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" @onclick="() => Toasts?.Error(ToastErrTitle, ToastErrDesc)">Error</Button>
+            <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Secondary" @onclick="ShowActionToast">Action + Cancel</Button>
+        </div>
+
+        <ContextMenu>
+            <ContextMenuTrigger>
+                <div class="ov-ctx-box">
+                    <text class="ex-muted">Right-click here (or Shift+F10) to open ContextMenu with checkboxes &amp; shortcuts</text>
+                </div>
+            </ContextMenuTrigger>
+            <ContextMenuContent Class="w-52">
+                <ContextMenuItem OnSelect="_ => Toast(MenuActionInspect)">
+                    Inspect Element
+                    <ContextMenuShortcut>⌘⌥I</ContextMenuShortcut>
+                </ContextMenuItem>
+                <ContextMenuItem OnSelect="_ => Toast(MenuActionReload)">
+                    Reload Frame
+                    <ContextMenuShortcut>⌘R</ContextMenuShortcut>
+                </ContextMenuItem>
+                <ContextMenuSeparator />
+                <ContextMenuCheckboxItem Checked="@_showBookmarks.Value" CheckedChanged="v => _showBookmarks.Value = v">
+                    Show Bookmarks Bar
+                </ContextMenuCheckboxItem>
+                <ContextMenuSeparator />
+                <ContextMenuItem Destructive="true" OnSelect="_ => Toasts?.Warning(MsgCacheCleared)">Reset Layout</ContextMenuItem>
+            </ContextMenuContent>
+        </ContextMenu>
+    </DemoCard>
 
     <Card>
         <CardHeader>
             <CardTitle>Command Palette</CardTitle>
-            <CardDescription>Fast composable filterable command menu with keyboard navigation.</CardDescription>
+            <CardDescription>Fast composable filterable command menu with ranked search ordering and keyboard navigation.</CardDescription>
         </CardHeader>
         <CardContent>
             <Command Class="rounded-lg border border-border shadow-xs">
@@ -160,6 +205,17 @@
                         <CommandItem Value="search" OnSelect="_ => Toast(CmdSearch)">Search Docs</CommandItem>
                         <CommandItem Value="settings" OnSelect="_ => Toast(CmdSettings)">Settings</CommandItem>
                     </CommandGroup>
+                    <CommandSeparator />
+                    <CommandGroup Heading="Settings">
+                        <CommandItem Value="profile" OnSelect="_ => Toast(MenuActionProfile)">
+                            Profile
+                            <CommandShortcut>⌘P</CommandShortcut>
+                        </CommandItem>
+                        <CommandItem Value="billing" OnSelect="_ => Toast(MenuActionBilling)">
+                            Billing
+                            <CommandShortcut>⌘B</CommandShortcut>
+                        </CommandItem>
+                    </CommandGroup>
                 </CommandList>
             </Command>
         </CardContent>
@@ -169,7 +225,8 @@
 @code {
     const string MenuActionProfile = "Opened Profile";
     const string MenuActionBilling = "Opened Billing";
-    const string MenuActionShortcuts = "Opened Shortcuts";
+    const string InviteEmail = "Sent email invitation";
+    const string InviteLink = "Invite link copied";
     const string MenuActionInspect = "Inspect Element";
     const string MenuActionReload = "Reload Frame";
     const string MsgCacheCleared = "Shader cache cleared";
@@ -177,25 +234,64 @@
     const string CmdSearch = "Command: Search Docs";
     const string CmdSettings = "Command: Settings";
     const string ToastTriggered = "Sonner notification dispatched";
+    const string ToastSuccessTitle = "Deployment succeeded";
+    const string ToastSuccessDesc = "awaui-web live in 1.4s";
+    const string ToastWarnTitle = "Rate limit approaching";
+    const string ToastWarnDesc = "85% of quota consumed";
+    const string ToastErrTitle = "Build failed";
+    const string ToastErrDesc = "Check Diagnostics panel";
+
+    const string DialogSnippet = """
+        <Dialog Open="@_dialogOpen.Value" OnOpenChange="v => _dialogOpen.Value = v">
+            <DialogTrigger AsChild><Button Variant="ButtonVariant.Outline">Open Dialog</Button></DialogTrigger>
+            <DialogContent>
+                <DialogHeader>
+                    <DialogTitle>Edit workspace</DialogTitle>
+                    <DialogDescription>Update the display title and save changes.</DialogDescription>
+                </DialogHeader>
+                <DialogFooter><Button @onclick="SaveDialog">Save</Button></DialogFooter>
+            </DialogContent>
+        </Dialog>
+        """;
+
+    const string MenuSnippet = """
+        <DropdownMenu>
+            <DropdownMenuTrigger AsChild><Button Variant="ButtonVariant.Outline">Open Menu</Button></DropdownMenuTrigger>
+            <DropdownMenuContent>
+                <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>Invite users</DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent><DropdownMenuItem>Email</DropdownMenuItem></DropdownMenuSubContent>
+                </DropdownMenuSub>
+                <DropdownMenuCheckboxItem Checked="@_showStatusBar.Value">Status Bar</DropdownMenuCheckboxItem>
+            </DropdownMenuContent>
+        </DropdownMenu>
+        """;
 
     public ToastStore? Toasts { get; set; }
 
     readonly State<bool> _dialogOpen = new(false);
     readonly State<string> _workspaceName = new("AwAUI Studio");
+    readonly State<bool> _showStatusBar = new(true);
+    readonly State<string> _panelPos = new("bottom");
+    readonly State<bool> _showBookmarks = new(true);
 
     void SaveDialog()
     {
         _dialogOpen.Value = false;
-        Toasts?.Show(new ToastOptions
-        {
-            Title = "Workspace updated",
-            Description = _workspaceName.Value,
-            Variant = ToastVariant.Success,
-        });
+        Toasts?.Success("Workspace updated", _workspaceName.Value);
     }
 
-    void Toast(string title) =>
-        Toasts?.Show(new ToastOptions { Title = title, Variant = ToastVariant.Info });
+    void ShowActionToast() =>
+        Toasts?.Show(new ToastOptions
+        {
+            Title = "Event has been created",
+            Description = "Sunday, December 10, 2026 at 4:00 PM",
+            ActionLabel = "Undo",
+            OnAction = () => Toast("Event undone"),
+            CancelLabel = "Dismiss",
+        });
+
+    void Toast(string title) => Toasts?.Info(title);
 }
 
 <style>

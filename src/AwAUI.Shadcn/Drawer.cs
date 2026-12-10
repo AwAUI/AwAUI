@@ -19,18 +19,24 @@ public sealed partial class Drawer : Component
     public bool? Open { get; set; }
     public bool DefaultOpen { get; set; }
     public bool Modal { get; set; } = true;
+    /// <summary>Optional default edge for <see cref="DrawerContent"/> (Vaul <c>direction</c> prop).</summary>
+    public DrawerSide? Direction { get; set; }
+    /// <summary>Whether dragging or clicking outside can dismiss the drawer. Defaults to true.</summary>
+    public bool Dismissible { get; set; } = true;
     public Action<bool>? OnOpenChange { get; set; }
     public Action<bool>? OpenChanged { get; set; }
     public NodeList? Children { get; set; }
 
-    protected override Node Build() => new DialogPrimitive.Root
+    protected override Node Build() => Provide(new DrawerOptions(Direction, Dismissible), new DialogPrimitive.Root
     {
         Open = Open,
         DefaultOpen = DefaultOpen,
         Modal = Modal,
         OnOpenChange = OpenChanged + OnOpenChange,
         Children = Children,
-    };
+    });
+
+    internal sealed record DrawerOptions(DrawerSide? Direction, bool Dismissible);
 }
 
 public sealed partial class DrawerTrigger : Component
@@ -105,7 +111,7 @@ public sealed partial class DrawerContent : Component
         "data-[vaul-drawer-direction=right]:inset-y-0 data-[vaul-drawer-direction=right]:right-0 data-[vaul-drawer-direction=right]:w-3/4 data-[vaul-drawer-direction=right]:border-l data-[vaul-drawer-direction=right]:sm:max-w-sm " +
         "data-[vaul-drawer-direction=left]:inset-y-0 data-[vaul-drawer-direction=left]:left-0 data-[vaul-drawer-direction=left]:w-3/4 data-[vaul-drawer-direction=left]:border-r data-[vaul-drawer-direction=left]:sm:max-w-sm";
     const string CloseClass =
-        "absolute top-4 right-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 " +
+        "absolute top-4 right-4 rtl:right-auto rtl:left-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 " +
         "focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none";
     const string MotionClass = "transition-transform duration-200 ease-out motion-reduce:transition-none";
 
@@ -114,10 +120,28 @@ public sealed partial class DrawerContent : Component
 
     OpenableShared? _shared;
     PointerDragSession<TimeSpan> _drag;
+    Element? _dragHost;
+    float _liveOffset;
+    string _resolvedSide = "bottom";
+    bool _wasOpen;
+    bool _sideExplicit;
+    DrawerSide _side = DrawerSide.Bottom;
+    bool _effectiveRtl;
+    bool _effectiveDismissible = true;
 
-    public DrawerSide Side { get; set; } = DrawerSide.Bottom;
+    public DrawerSide Side
+    {
+        get => _side;
+        set
+        {
+            _side = value;
+            _sideExplicit = true;
+        }
+    }
     /// <summary>Allows a pointer drag along the closing axis to move and dismiss the drawer.</summary>
     public bool DragToDismiss { get; set; } = true;
+    /// <summary>When true, drag-to-dismiss starts only from the drawer handle.</summary>
+    public bool HandleOnly { get; set; }
     public bool ShowCloseButton { get; set; }
     public string CloseLabel { get; set; } = "Close";
     public Action<FocusScopeAutoFocusEvent>? OnOpenAutoFocus { get; set; }
@@ -134,6 +158,15 @@ public sealed partial class DrawerContent : Component
     {
         var context = Use<DialogPrimitive.Context>();
         _shared = context.Shared;
+        if (context.Open && !_wasOpen && _offset.Peek() != 0f) _offset.Value = 0f;
+        _wasOpen = context.Open;
+
+        TryUse<Drawer.DrawerOptions>(out var options);
+        TryUse<DirectionScope>(out var dirScope);
+        _effectiveDismissible = options?.Dismissible ?? true;
+        DrawerSide activeSide = _sideExplicit ? _side : (options?.Direction ?? _side);
+        _effectiveRtl = DirectionProvider.IsRtl(dirScope, context.Shared.TriggerElement);
+
         bool dragging = _dragging.Value;
         float offset = _offset.Value;
 
@@ -159,26 +192,28 @@ public sealed partial class DrawerContent : Component
             });
         }
 
+        string resolvedSide = _resolvedSide = SideName(activeSide, _effectiveRtl);
         var attributes = DialogAttributes.ForPart("drawer-content", Rest, Class,
             ContentClass + " " + DirectionClasses + (dragging ? " transition-none" : " " + MotionClass));
-        attributes["data-side"] = SideName(Side);
-        attributes["data-vaul-drawer-direction"] = SideName(Side);
+        DirectionProvider.ApplyInheritedDirection(dirScope, attributes, context.Shared.TriggerElement);
+        attributes["data-side"] = resolvedSide;
+        attributes["data-vaul-drawer-direction"] = resolvedSide;
         if (dragging) attributes["data-dragging"] = "true";
-        string sheetMotion = Side switch
+        string sheetMotion = resolvedSide switch
         {
-            DrawerSide.Top => "--aw-sheet-y: -100%; --aw-sheet-x: 0px",
-            DrawerSide.Left or DrawerSide.InlineStart => "--aw-sheet-x: -100%; --aw-sheet-y: 0px",
-            DrawerSide.Right or DrawerSide.InlineEnd => "--aw-sheet-x: 100%; --aw-sheet-y: 0px",
+            "top" => "--aw-sheet-y: -100%; --aw-sheet-x: 0px",
+            "left" => "--aw-sheet-x: -100%; --aw-sheet-y: 0px",
+            "right" => "--aw-sheet-x: 100%; --aw-sheet-y: 0px",
             _ => "--aw-sheet-y: 100%; --aw-sheet-x: 0px",
         };
         string style = sheetMotion;
-        if (offset > 0f)
+        if (offset != 0f)
         {
-            string transform = Side switch
+            string transform = resolvedSide switch
             {
-                DrawerSide.Top => "transform: translate3d(0px, -" + Format(offset) + "px, 0px)",
-                DrawerSide.Bottom => "transform: translate3d(0px, " + Format(offset) + "px, 0px)",
-                DrawerSide.Left or DrawerSide.InlineStart => "transform: translate3d(-" + Format(offset) + "px, 0px, 0px)",
+                "top" => "transform: translate3d(0px, " + Format(-offset) + "px, 0px)",
+                "bottom" => "transform: translate3d(0px, " + Format(offset) + "px, 0px)",
+                "left" => "transform: translate3d(" + Format(-offset) + "px, 0px, 0px)",
                 _ => "transform: translate3d(" + Format(offset) + "px, 0px, 0px)",
             };
             style += "; " + transform;
@@ -199,10 +234,10 @@ public sealed partial class DrawerContent : Component
             Children = children,
             OnOpenAutoFocus = OnOpenAutoFocus,
             OnCloseAutoFocus = OnCloseAutoFocus,
-            OnEscapeKeyDown = OnEscapeKeyDown,
-            OnPointerDownOutside = OnPointerDownOutside,
+            OnEscapeKeyDown = _effectiveDismissible ? OnEscapeKeyDown : e => { OnEscapeKeyDown?.Invoke(e); e.PreventDefault(); },
+            OnPointerDownOutside = _effectiveDismissible ? OnPointerDownOutside : e => { OnPointerDownOutside?.Invoke(e); e.PreventDefault(); },
             OnFocusOutside = OnFocusOutside,
-            OnInteractOutside = OnInteractOutside,
+            OnInteractOutside = _effectiveDismissible ? OnInteractOutside : e => { OnInteractOutside?.Invoke(e); e.PreventDefault(); },
         };
 
         if (TryUse<DialogPortal.Placement>(out var placement) && ReferenceEquals(placement.Owner, context.Shared))
@@ -213,25 +248,44 @@ public sealed partial class DrawerContent : Component
     protected override void OnMount()
     {
         _drag.End();
+        _dragHost = null;
+        _liveOffset = 0f;
         if (_dragging.Peek()) _dragging.Value = false;
         if (_offset.Peek() != 0f) _offset.Value = 0f;
     }
 
     protected override void OnUnmount()
     {
+        _dragHost?.SetStyleOverride("transform", null);
+        _dragHost = null;
         _drag.End();
     }
 
     void HandlePointerDown(PointerEvent e)
     {
-        if (e.DefaultPrevented || !DragToDismiss || e.Button != PointerButtons.Left) return;
+        if (e.DefaultPrevented || !DragToDismiss || !_effectiveDismissible || e.Button != PointerButtons.Left) return;
         if (e.CurrentTarget is not Element host) return;
+        if (HandleOnly)
+        {
+            bool onHandle = false;
+            for (var target = e.Target; target is not null && !ReferenceEquals(target, host); target = target.Parent)
+            {
+                if (target.GetAttribute("data-slot") == "drawer-handle")
+                {
+                    onHandle = true;
+                    break;
+                }
+            }
+            if (!onHandle) return;
+        }
         // Never start a drag from an interactive descendant (button, input, link ...).
         for (var target = e.Target; target is not null && !ReferenceEquals(target, host); target = target.Parent)
             if (target.IsFocusable) return;
 
         _drag.Begin(host, e, e.Timestamp);
-        _offset.Value = 0f;
+        _dragHost = host;
+        _liveOffset = 0f;
+        if (_offset.Peek() != 0f) _offset.Value = 0f;
         _dragging.Value = true;
     }
 
@@ -239,51 +293,84 @@ public sealed partial class DrawerContent : Component
     {
         if (!_drag.IsActiveFor(e) || !_dragging.Peek()) return;
         float along = Along(e.Position);
-        _offset.Value = Math.Max(0f, along);
+        // Positive drag follows pointer 1:1; opposite-axis pull applies soft Vaul-style rubber-band resistance.
+        float offset = along >= 0f ? along : -MathF.Min(24f, MathF.Sqrt(-along) * 2.5f);
+        _liveOffset = offset;
+        // Apply transform directly via style override for zero-rebuild 60fps dragging (critical in WASM interpreter).
+        _dragHost?.SetStyleOverride("transform", offset == 0f ? null : TransformValue(_resolvedSide, offset));
     }
 
     void HandlePointerUp(PointerEvent e)
     {
         if (!_drag.EndIfMatches(e, out var startTime)) return;
+        var host = _dragHost;
+        _dragHost = null;
         bool wasDragging = _dragging.Peek();
-        float along = _offset.Peek();
+        float along = _liveOffset;
+        _liveOffset = 0f;
+        host?.SetStyleOverride("transform", null);
         _dragging.Value = false;
-        _offset.Value = 0f;
-        if (!wasDragging || along <= 0f || _shared is null) return;
+        if (!wasDragging || along <= 0f || _shared is null)
+        {
+            if (_offset.Peek() != 0f) _offset.Value = 0f;
+            return;
+        }
 
         double elapsedMs = Math.Max(1d, (e.Timestamp - startTime).TotalMilliseconds);
-        float size = Side switch
-        {
-            DrawerSide.Top or DrawerSide.Bottom => (e.CurrentTarget as Element)?.GetBoundingClientRect().Height ?? 0f,
-            _ => (e.CurrentTarget as Element)?.GetBoundingClientRect().Width ?? 0f,
-        };
+        float size = _resolvedSide is "top" or "bottom"
+            ? (e.CurrentTarget as Element)?.GetBoundingClientRect().Height ?? 0f
+            : (e.CurrentTarget as Element)?.GetBoundingClientRect().Width ?? 0f;
         float threshold = Math.Max(64f, size * 0.25f);
         bool dismiss = along > threshold || along / elapsedMs > 0.5f;
-        if (dismiss) _shared.SetOpen(false);
+        if (dismiss)
+        {
+            // Persist final dragged offset so aw-sheet-out animates smoothly from release position.
+            _offset.Value = along;
+            _shared.SetOpen(false);
+        }
+        else if (_offset.Peek() != 0f)
+        {
+            _offset.Value = 0f;
+        }
     }
 
     void HandlePointerCancel(PointerEvent e)
     {
         if (!_drag.EndIfMatches(e)) return;
+        _dragHost?.SetStyleOverride("transform", null);
+        _dragHost = null;
+        _liveOffset = 0f;
         _dragging.Value = false;
-        _offset.Value = 0f;
+        if (_offset.Peek() != 0f) _offset.Value = 0f;
     }
 
-    float Along(Point position) => Side switch
+    static string TransformValue(string resolvedSide, float offset) => resolvedSide switch
     {
-        DrawerSide.Top => _drag.StartPosition.Y - position.Y,
-        DrawerSide.Bottom => position.Y - _drag.StartPosition.Y,
-        DrawerSide.Left or DrawerSide.InlineStart => _drag.StartPosition.X - position.X,
-        _ => position.X - _drag.StartPosition.X,
+        "top" => "translate3d(0px, " + Format(-offset) + "px, 0px)",
+        "bottom" => "translate3d(0px, " + Format(offset) + "px, 0px)",
+        "left" => "translate3d(" + Format(-offset) + "px, 0px, 0px)",
+        _ => "translate3d(" + Format(offset) + "px, 0px, 0px)",
     };
 
-    static string SideName(DrawerSide side) => side switch
+    float Along(Point position)
+    {
+        DrawerSide activeSide = _sideExplicit ? _side : (TryUse<Drawer.DrawerOptions>(out var opt) && opt.Direction is { } d ? d : _side);
+        return SideName(activeSide, _effectiveRtl) switch
+        {
+            "top" => _drag.StartPosition.Y - position.Y,
+            "bottom" => position.Y - _drag.StartPosition.Y,
+            "left" => _drag.StartPosition.X - position.X,
+            _ => position.X - _drag.StartPosition.X,
+        };
+    }
+
+    static string SideName(DrawerSide side, bool rtl) => side switch
     {
         DrawerSide.Top => "top",
         DrawerSide.Left => "left",
         DrawerSide.Right => "right",
-        DrawerSide.InlineStart => "left",
-        DrawerSide.InlineEnd => "right",
+        DrawerSide.InlineStart => rtl ? "right" : "left",
+        DrawerSide.InlineEnd => rtl ? "left" : "right",
         _ => "bottom",
     };
 

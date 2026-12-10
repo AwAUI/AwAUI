@@ -14,10 +14,6 @@
                     <Button Variant="ButtonVariant.Ghost"
                             Size="ButtonSize.Sm"
                             Class="sg-top-link"
-                            @onclick="() => SelectPage(PageIntroduction)">Home</Button>
-                    <Button Variant="ButtonVariant.Ghost"
-                            Size="ButtonSize.Sm"
-                            Class="sg-top-link"
                             @onclick="() => SelectPage(PageInstallation)">Docs</Button>
                     <Button Variant="ButtonVariant.Ghost"
                             Size="ButtonSize.Sm"
@@ -26,15 +22,15 @@
                     <Button Variant="ButtonVariant.Ghost"
                             Size="ButtonSize.Sm"
                             Class="sg-top-link"
+                            @onclick="() => SelectPage(PageBlocksDashboard)">Blocks</Button>
+                    <Button Variant="ButtonVariant.Ghost"
+                            Size="ButtonSize.Sm"
+                            Class="sg-top-link"
+                            @onclick="() => SelectPage(PageChartsShowcase)">Charts</Button>
+                    <Button Variant="ButtonVariant.Ghost"
+                            Size="ButtonSize.Sm"
+                            Class="sg-top-link"
                             @onclick="() => SelectPage(PageAi)">AI Elements</Button>
-                    <Button Variant="ButtonVariant.Ghost"
-                            Size="ButtonSize.Sm"
-                            Class="sg-top-link"
-                            @onclick="() => SelectPage(PageData)">Charts</Button>
-                    <Button Variant="ButtonVariant.Ghost"
-                            Size="ButtonSize.Sm"
-                            Class="sg-top-link"
-                            @onclick="() => SelectPage(PageTypography)">Typeset</Button>
                     <Button Variant="ButtonVariant.Ghost"
                             Size="ButtonSize.Sm"
                             Class="sg-top-link"
@@ -49,7 +45,93 @@
                         Class="sg-search-trigger"
                         @onclick="() => _searchOpen.Value = true">
                     <text class="sg-search-placeholder">Search documentation...</text>
+                    <Kbd>⌘K</Kbd>
                 </Button>
+
+                <Separator Orientation="SeparatorOrientation.Vertical" Class="sg-vsep" />
+
+                <Popover Open="@_themesOpen.Value" OnOpenChange="v => _themesOpen.Value = v">
+                    <PopoverTrigger AsChild>
+                        <Button id="sg-themes-trigger"
+                                Variant="ButtonVariant.Ghost"
+                                Size="ButtonSize.Sm"
+                                Class="sg-top-action">
+                            <span class="sg-swatch-dot bg-primary"></span>
+                            <text>Themes</text>
+                        </Button>
+                    </PopoverTrigger>
+                    <PopoverContent Align="PopperAlign.End" Class="w-80 p-4">
+                        @if (_themesOpen.Value)
+                        {
+                        <div class="ex-col gap-3">
+                            <div class="flex items-center justify-between">
+                                <TypographySmall>Theme Customizer</TypographySmall>
+                                <Button Size="ButtonSize.Xs" Variant="ButtonVariant.Ghost" @onclick="ResetTheme">Reset</Button>
+                            </div>
+
+                            <div class="ex-col gap-1.5">
+                                <text class="text-xs font-medium text-muted-foreground">Base Color</text>
+                                <div class="flex flex-wrap gap-1.5">
+                                    @foreach (var item in BaseColorOptions)
+                                    {
+                                        <Button @key="item.Value"
+                                                Size="ButtonSize.Xs"
+                                                Variant="@(_baseColor.Value == item.Value ? ButtonVariant.Default : ButtonVariant.Outline)"
+                                                @onclick="() => SetBaseColor(item.Value)">
+                                            @item.Label
+                                        </Button>
+                                    }
+                                </div>
+                            </div>
+
+                            <div class="ex-col gap-1.5">
+                                <text class="text-xs font-medium text-muted-foreground">Accent</text>
+                                <div class="flex flex-wrap gap-1.5">
+                                    @foreach (var item in AccentColorOptions)
+                                    {
+                                        <Button @key="item.Value"
+                                                Size="ButtonSize.Xs"
+                                                Variant="@(_accentColor.Value == item.Value ? ButtonVariant.Default : ButtonVariant.Outline)"
+                                                @onclick="() => SetAccentColor(item.Value)">
+                                            <span class="sg-swatch-dot" style="@("background-color:" + item.Swatch)"></span>
+                                            <text>@item.Label</text>
+                                        </Button>
+                                    }
+                                </div>
+                            </div>
+
+                            <div class="ex-col gap-1.5">
+                                <text class="text-xs font-medium text-muted-foreground">Radius</text>
+                                <div class="flex flex-wrap gap-1.5">
+                                    @foreach (var item in RadiusOptions)
+                                    {
+                                        <Button @key="item.Value"
+                                                Size="ButtonSize.Xs"
+                                                Variant="@(_radius.Value == item.Value ? ButtonVariant.Default : ButtonVariant.Outline)"
+                                                @onclick="() => SetRadius(item.Value)">
+                                            @item.Label
+                                        </Button>
+                                    }
+                                </div>
+                            </div>
+
+                            <Separator />
+
+                            <div class="flex items-center justify-between">
+                                <text class="text-xs font-medium">Reduced motion</text>
+                                <Switch Size="SwitchSize.Sm"
+                                        Checked="@_reducedMotion.Value"
+                                        CheckedChanged="SetReducedMotion" />
+                            </div>
+
+                            <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Secondary" Class="w-full" @onclick="CopyThemeCss">
+                                <Svg Document="@LucideIcons.Copy" Class="sg-icon-xs" />
+                                Copy CSS Variables
+                            </Button>
+                        </div>
+                        }
+                    </PopoverContent>
+                </Popover>
 
                 <Separator Orientation="SeparatorOrientation.Vertical" Class="sg-vsep" />
 
@@ -79,16 +161,6 @@
                         @onclick="ToggleTheme"
                         aria-label="Toggle theme">
                     <Svg Document="@(IsDark ? LucideIcons.Sun : LucideIcons.Moon)" Class="sg-icon" />
-                </Button>
-
-                <Separator Orientation="SeparatorOrientation.Vertical" Class="sg-vsep sg-hide-sm" />
-
-                <Button Variant="ButtonVariant.Default"
-                        Size="ButtonSize.Sm"
-                        Class="sg-new-btn sg-hide-sm"
-                        @onclick="() => SelectPage(PageTailwind)">
-                    <Svg Document="@LucideIcons.Plus" Class="sg-icon-xs" />
-                    New
                 </Button>
             </div>
         </div>
@@ -120,18 +192,19 @@
             <div class="sg-sidebar-divider"></div>
         </div>
 
-        <div class="sg-body" id="sg-body">
-            <div class="sg-article">
+        <div class="sg-body" id="sg-body" @ref="_bodyRef">
+            <div class="@(CurrentPage.Wide ? "sg-article sg-article-wide" : "sg-article")">
                 <div class="sg-page-head">
                     <div class="sg-page-title-row">
                         <text class="sg-page-title" id="sg-page-title">@CurrentPage.Title</text>
                         <div class="sg-page-actions">
-                            <Button Variant="ButtonVariant.Secondary"
+                            <Button id="sg-copy-page"
+                                    Variant="ButtonVariant.Secondary"
                                     Size="ButtonSize.Sm"
                                     Class="sg-copy-btn"
-                                    @onclick="() => _showCode.Value = !_showCode.Value">
-                                <Svg Document="@LucideIcons.Copy" Class="sg-icon-xs" />
-                                @(_showCode.Value ? "Hide Page" : "Copy Page")
+                                    @onclick="CopyPageSource">
+                                <Svg Document="@(_copiedPage.Value ? LucideIcons.Check : LucideIcons.Copy)" Class="sg-icon-xs" />
+                                @(_copiedPage.Value ? "Copied" : "Copy Page")
                             </Button>
                             <Button Variant="ButtonVariant.Secondary"
                                     Size="ButtonSize.IconSm"
@@ -163,6 +236,7 @@
                     <div class="sg-source" id="sg-source-panel">
                         <CodeBlock FileName="@CurrentPage.SourceFile"
                                    Language="awaui"
+                                   ShowLineNumbers="true"
                                    Code="@GalleryCatalog.ReadSource(CurrentPage.SourceFile)" />
                     </div>
                 }
@@ -203,20 +277,26 @@
                 <div class="sg-toc-links">
                     @foreach (var heading in CurrentPage.Sections)
                     {
-                        <text @key="heading" class="sg-toc-item">@heading</text>
+                        <Button @key="heading"
+                                Variant="ButtonVariant.Ghost"
+                                Size="ButtonSize.Xs"
+                                Class="@TocItemClass(heading)"
+                                @onclick="() => ScrollToSection(heading)">
+                            @heading
+                        </Button>
                     }
                 </div>
             </div>
 
             <div class="sg-toc-card">
                 <text class="sg-toc-card-title">Build native apps with AwAUI Shadcn</text>
-                <text class="sg-toc-card-desc">66/66 core shadcn/ui components and 21 AI Elements in pure C# &amp; .awaui.</text>
+                <text class="sg-toc-card-desc">67/67 core shadcn/ui components, 21 AI Elements, and multi-theme OKLCH tokens in pure C# &amp; .awaui.</text>
                 <text class="sg-toc-card-desc">Runs natively on Desktop and WebAssembly with zero Fluent dependency.</text>
                 <Button Variant="ButtonVariant.Outline"
                         Size="ButtonSize.Sm"
                         Class="sg-toc-card-btn"
-                        @onclick="() => SelectPage(PageComponents)">
-                    Browse Components
+                        @onclick="() => SelectPage(PageBlocksDashboard)">
+                    Explore Blocks
                 </Button>
             </div>
         </div>
@@ -226,9 +306,11 @@
 <CommandDialog Open="@_searchOpen.Value"
                OnOpenChange="v => _searchOpen.Value = v"
                Title="Search documentation"
-               Description="Jump to any docs page or component.">
+               Description="Jump to any docs page, block, or component (Cmd+K).">
+    @if (_searchOpen.Value)
+    {
     <Command>
-        <CommandInput Placeholder="Search components or pages..." />
+        <CommandInput Placeholder="Search components, blocks, or pages..." />
         <CommandList>
             <CommandEmpty>No documentation page found.</CommandEmpty>
             @foreach (var group in GalleryCatalog.SidebarGroups)
@@ -246,14 +328,17 @@
             }
         </CommandList>
     </Command>
+    }
 </CommandDialog>
 
 <Sheet Open="@_mobileOpen.Value" OnOpenChange="v => _mobileOpen.Value = v">
     <SheetContent Side="Side.Left">
         <SheetHeader>
             <SheetTitle>AwAUI / shadcn</SheetTitle>
-            <SheetDescription>New York v4 docs &amp; component gallery</SheetDescription>
+            <SheetDescription>New York v4 docs, blocks &amp; component gallery</SheetDescription>
         </SheetHeader>
+        @if (_mobileOpen.Value)
+        {
         <div class="sg-sheet-nav">
             @foreach (var group in GalleryCatalog.SidebarGroups)
             {
@@ -274,6 +359,7 @@
                 </div>
             }
         </div>
+        }
     </SheetContent>
 </Sheet>
 

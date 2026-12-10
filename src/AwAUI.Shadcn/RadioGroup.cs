@@ -73,7 +73,7 @@ public sealed partial class RadioGroupItem : Component
                 "relative flex size-4 items-center justify-center", null, null);
             indicator.Attributes["aria-hidden"] = "true";
             indicator.Attributes["data-state"] = "checked";
-            indicator.Children.Add(new Div { Class = "pointer-events-none block size-2 rounded-full bg-primary" });
+            indicator.Children.Add(new Div { Class = "pointer-events-none block size-2 rounded-full bg-primary animate-[aw-radio-in_150ms_ease-out] motion-reduce:animate-none" });
             button.Children.Add(indicator);
         }
         void Select()

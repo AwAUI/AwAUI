@@ -44,7 +44,7 @@ public sealed partial class ToggleGroup : Component
         string single = _single.Sync(Value, DefaultValue, ValueChanged);
         var many = _multiple.Sync(Values, DefaultValues, ValuesChanged);
         var root = TabsParts.Style(new Div { Role = Role.Group, Children = Children ?? [] }, "toggle-group",
-            "group/toggle-group flex w-fit items-center rounded-md data-[orientation=vertical]:flex-col data-[spacing=default]:data-[variant=outline]:shadow-xs",
+            "group/toggle-group flex w-fit items-center rounded-md data-[orientation=vertical]:flex-col data-[spacing=0]:data-[variant=outline]:shadow-xs",
             Class, Rest);
         root.Attributes["data-variant"] = ToggleStyles.VariantName(Variant);
         root.Attributes["data-size"] = ToggleStyles.SizeName(Size);
@@ -93,11 +93,15 @@ public sealed partial class ToggleGroupItem : Component
         string value = Value;
         bool pressed = value.Length > 0 && (group.Multiple ? group.Values.Contains(value, StringComparer.Ordinal) : group.Value == value);
         string spacing = group.Spacing.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        bool vertical = group.Orientation == Orientation.Vertical;
         string itemClass = ToggleStyles.Base + " " + ToggleStyles.Variant(group.Variant) + " " + ToggleStyles.Size(group.Size) +
             " w-auto min-w-0 shrink-0 px-3 focus:z-10 focus-visible:z-10" +
             " data-[spacing=0]:rounded-none data-[spacing=0]:shadow-none" +
-            " data-[spacing=0]:first:rounded-l-md data-[spacing=0]:last:rounded-r-md" +
-            " data-[spacing=0]:data-[variant=outline]:border-l-0 data-[spacing=0]:data-[variant=outline]:first:border-l";
+            (vertical
+                ? " data-[spacing=0]:first:rounded-t-md data-[spacing=0]:last:rounded-b-md" +
+                  " data-[spacing=0]:data-[variant=outline]:border-t-0 data-[spacing=0]:data-[variant=outline]:first:border-t"
+                : " data-[spacing=0]:first:rounded-l-md data-[spacing=0]:last:rounded-r-md" +
+                  " data-[spacing=0]:data-[variant=outline]:border-l-0 data-[spacing=0]:data-[variant=outline]:first:border-l");
         var button = TabsParts.Style(new UIButton { Ref = _element, Role = Role.Button,
             Disabled = Disabled || group.Disabled, Children = Children ?? [] }, "toggle-group-item",
             itemClass, Class, Rest);
@@ -106,6 +110,7 @@ public sealed partial class ToggleGroupItem : Component
         button.Attributes["data-variant"] = ToggleStyles.VariantName(group.Variant);
         button.Attributes["data-size"] = ToggleStyles.SizeName(group.Size);
         button.Attributes["data-spacing"] = spacing;
+        button.Attributes["data-orientation"] = TabsParts.Axis(group.Orientation);
         button.Attributes["aria-pressed"] = TabsParts.Bool(pressed);
         button.Attributes["data-state"] = pressed ? "on" : "off";
         button.Attributes["data-disabled"] = button.Disabled ? "" : null;

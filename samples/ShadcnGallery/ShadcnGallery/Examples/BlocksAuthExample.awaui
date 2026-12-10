@@ -1,0 +1,188 @@
+<div class="ex-stack">
+    <DemoCard Title="Login-01 (Minimal Auth Card)"
+              Description="Classic shadcn/ui login card with FormValidators, password field, and social OAuth trigger."
+              Code="@LoginSnippet"
+              CodeFileName="Login01.awaui">
+        <div class="auth-center">
+            <Card Class="w-full max-w-sm">
+                <CardHeader>
+                    <CardTitle>Login to your account</CardTitle>
+                    <CardDescription>Enter your email below to login to your account.</CardDescription>
+                </CardHeader>
+                <CardContent>
+                    <Form Controller="@_loginForm" OnValid="_ => OnLoginValid()">
+                        <div class="ex-col gap-3">
+                            <FormField Name="email" DefaultValue="m@example.com" Validators="@EmailValidators">
+                                <FormItem>
+                                    <FormLabel>Email</FormLabel>
+                                    <FormControl><Input Placeholder="m@example.com" /></FormControl>
+                                    <FormMessage />
+                                </FormItem>
+                            </FormField>
+                            <FormField Name="password" DefaultValue="••••••••" Validators="@PasswordValidators">
+                                <FormItem>
+                                    <FormLabel>Password</FormLabel>
+                                    <FormControl><Input InputType="password" Placeholder="Enter password" /></FormControl>
+                                    <FormMessage />
+                                </FormItem>
+                            </FormField>
+                            <Button Class="w-full" @onclick="() => _loginForm.Submit()">Login</Button>
+                            <Button Variant="ButtonVariant.Outline" Class="w-full" @onclick="() => Toasts?.Info(MsgOauth)">Login with GitHub</Button>
+                        </div>
+                    </Form>
+                </CardContent>
+            </Card>
+        </div>
+    </DemoCard>
+
+    <Card>
+        <CardHeader>
+            <CardTitle>Login-02 (Split Screen Auth)</CardTitle>
+            <CardDescription>Two-column sign-up layout pairing form controls with an ambient brand surface.</CardDescription>
+            <CardAction><Badge Variant="BadgeVariant.Outline">login-02</Badge></CardAction>
+        </CardHeader>
+        <CardContent>
+            <div class="auth-split">
+                <div class="auth-split-form">
+                    <TypographyLarge>Create an account</TypographyLarge>
+                    <text class="ex-muted text-xs">Enter your workspace email to get started with AwAUI.Shadcn.</text>
+                    <div class="ex-col gap-2 mt-2">
+                        <Label For="auth-ws-name">Workspace</Label>
+                        <Input Id="auth-ws-name" Value="@_signupWorkspace.Value" ValueChanged="v => _signupWorkspace.Value = v ?? string.Empty" Placeholder="acme-ui" />
+                        <Label For="auth-ws-email">Work Email</Label>
+                        <Input Id="auth-ws-email" Value="@_signupEmail.Value" ValueChanged="v => _signupEmail.Value = v ?? string.Empty" Placeholder="alex@acme.dev" />
+                        <Button Class="w-full mt-1" @onclick="CreateAccount">Continue</Button>
+                    </div>
+                </div>
+                <div class="auth-split-brand">
+                    <Badge Variant="BadgeVariant.Secondary">AwAUI.Shadcn v4</Badge>
+                    <TypographyH3>"Native speed with official shadcn/ui ergonomics."</TypographyH3>
+                    <text class="ex-muted text-xs">Alex Rivera · Principal UI Architect</text>
+                </div>
+            </div>
+        </CardContent>
+    </Card>
+
+    <Card>
+        <CardHeader>
+            <CardTitle>OTP-01 (Two-Factor Verification)</CardTitle>
+            <CardDescription>Six-digit InputOTP with fake caret blink and automatic completion callback.</CardDescription>
+            <CardAction><Badge Variant="BadgeVariant.Outline">otp-01</Badge></CardAction>
+        </CardHeader>
+        <CardContent>
+            <div class="auth-center">
+                <div class="ex-col items-center gap-3">
+                    <TypographySmall>Enter verification code</TypographySmall>
+                    <text class="ex-muted text-xs">We sent a 6-digit code to m@example.com.</text>
+                    <InputOTP MaxLength="6"
+                              Value="@_otpCode.Value"
+                              ValueChanged="v => _otpCode.Value = v"
+                              OnComplete="code => Toasts?.Success(MsgOtpVerified, code)">
+                        <InputOTPGroup>
+                            <InputOTPSlot Index="0" />
+                            <InputOTPSlot Index="1" />
+                            <InputOTPSlot Index="2" />
+                        </InputOTPGroup>
+                        <InputOTPSeparator />
+                        <InputOTPGroup>
+                            <InputOTPSlot Index="3" />
+                            <InputOTPSlot Index="4" />
+                            <InputOTPSlot Index="5" />
+                        </InputOTPGroup>
+                    </InputOTP>
+                    <div class="ex-row">
+                        <Button Size="ButtonSize.Sm" @onclick="VerifyOtp">Verify</Button>
+                        <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Ghost" @onclick="() => Toasts?.Info(MsgResent)">Resend code</Button>
+                    </div>
+                </div>
+            </div>
+        </CardContent>
+    </Card>
+</div>
+
+@code {
+    const string MsgOauth = "GitHub OAuth flow triggered";
+    const string MsgOtpVerified = "Two-factor verified";
+    const string MsgResent = "Verification code resent";
+
+    const string LoginSnippet = """
+        <Form Controller="@_loginForm" OnValid="_ => OnLoginValid()">
+            <FormField Name="email" Validators="@EmailValidators">
+                <FormItem>
+                    <FormLabel>Email</FormLabel>
+                    <FormControl><Input Placeholder="m@example.com" /></FormControl>
+                    <FormMessage />
+                </FormItem>
+            </FormField>
+            <Button Class="w-full" @onclick="() => _loginForm.Submit()">Login</Button>
+        </Form>
+        """;
+
+    static readonly IReadOnlyList<AwAUI.Shadcn.FormValidator> EmailValidators =
+    [
+        AwAUI.Shadcn.FormValidators.Required("Email is required."),
+        AwAUI.Shadcn.FormValidators.Email("Enter a valid email address."),
+    ];
+
+    static readonly IReadOnlyList<AwAUI.Shadcn.FormValidator> PasswordValidators =
+    [
+        AwAUI.Shadcn.FormValidators.Required("Password is required."),
+        AwAUI.Shadcn.FormValidators.MinLength(6, "Password must be at least 6 characters."),
+    ];
+
+    public ToastStore? Toasts { get; set; }
+
+    readonly FormController _loginForm = new();
+    readonly State<string> _signupWorkspace = new("awaui-labs");
+    readonly State<string> _signupEmail = new("team@awaui.dev");
+    readonly State<string> _otpCode = new("849201");
+
+    void OnLoginValid() =>
+        Toasts?.Success("Signed in", $"Welcome back, {_loginForm.GetValue("email")}");
+
+    void CreateAccount() =>
+        Toasts?.Success("Workspace created", $"{_signupWorkspace.Value} ({_signupEmail.Value})");
+
+    void VerifyOtp() =>
+        Toasts?.Success(MsgOtpVerified, $"Code {_otpCode.Value}");
+}
+
+<style>
+    .auth-center {
+        display: flex;
+        justify-content: center;
+        padding: 16px 0;
+    }
+
+    .auth-split {
+        display: grid;
+        grid-template-columns: repeat(1, minmax(0, 1fr));
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        overflow: hidden;
+    }
+
+    @media (min-width: 640px) {
+        .auth-split {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
+
+    .auth-split-form {
+        padding: 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        background-color: var(--card);
+    }
+
+    .auth-split-brand {
+        padding: 24px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 16px;
+        background-color: var(--muted);
+        border-left: 1px solid var(--border);
+    }
+</style>

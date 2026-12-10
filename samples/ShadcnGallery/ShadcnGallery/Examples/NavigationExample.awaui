@@ -6,7 +6,7 @@
         </CardHeader>
         <CardContent Class="ex-stack">
             <Tabs DefaultValue="architecture">
-                <TabsList>
+                <TabsList Variant="TabsListVariant.Line">
                     <TabsTrigger Value="architecture">Architecture</TabsTrigger>
                     <TabsTrigger Value="styling">Styling</TabsTrigger>
                     <TabsTrigger Value="deployment">Deployment</TabsTrigger>
@@ -24,7 +24,7 @@
 
             <Separator />
 
-            <Accordion DefaultValue="q1" Collapsible="true">
+            <Accordion Multiple="true" DefaultValues="@DefaultAccordionOpen">
                 <AccordionItem Value="q1">
                     <AccordionTrigger>How is source code shown in this gallery?</AccordionTrigger>
                     <AccordionContent>
@@ -65,6 +65,10 @@
                 <MenubarMenu>
                     <MenubarTrigger>View</MenubarTrigger>
                     <MenubarContent>
+                        <MenubarCheckboxItem Checked="@_showToolbar.Value" CheckedChanged="v => _showToolbar.Value = v">
+                            Show Toolbar
+                        </MenubarCheckboxItem>
+                        <MenubarSeparator />
                         <MenubarItem OnSelect="_ => Notify(MenuDevTools)">Toggle DevTools <MenubarShortcut>F12</MenubarShortcut></MenubarItem>
                     </MenubarContent>
                 </MenubarMenu>
@@ -99,6 +103,8 @@
                 <Breadcrumb>
                     <BreadcrumbList>
                         <BreadcrumbItem><BreadcrumbLink OnClick="_ => Notify(NavDocs)">Docs</BreadcrumbLink></BreadcrumbItem>
+                        <BreadcrumbSeparator />
+                        <BreadcrumbItem><BreadcrumbEllipsis /></BreadcrumbItem>
                         <BreadcrumbSeparator />
                         <BreadcrumbItem><BreadcrumbLink OnClick="_ => Notify(NavIntro)">Components</BreadcrumbLink></BreadcrumbItem>
                         <BreadcrumbSeparator />
@@ -160,6 +166,7 @@
                             </div>
                         }
                     </div>
+                    <ScrollBar />
                 </ScrollArea>
             </CardContent>
         </Card>
@@ -182,10 +189,13 @@
         "v0.1.1-s3-components", "v0.1.1-s2-components", "v0.1.1-s1-components",
     ];
 
+    static readonly string[] DefaultAccordionOpen = ["q1"];
+
     public ToastStore? Toasts { get; set; }
 
     readonly State<int> _page = new(2);
     readonly State<bool> _collapsibleOpen = new(true);
+    readonly State<bool> _showToolbar = new(true);
 
     void Notify(string title) =>
         Toasts?.Show(new ToastOptions { Title = title, Variant = ToastVariant.Info });

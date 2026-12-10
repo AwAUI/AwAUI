@@ -164,6 +164,10 @@ public class SamplesSmokeAndInteractionTests
     [InlineData("installation")]
     [InlineData("introduction")]
     [InlineData("components")]
+    [InlineData("blocks-dashboard")]
+    [InlineData("blocks-auth")]
+    [InlineData("charts-showcase")]
+    [InlineData("blocks-tasks-cards")]
     [InlineData("buttons")]
     [InlineData("cards")]
     [InlineData("forms")]
@@ -201,7 +205,9 @@ public class SamplesSmokeAndInteractionTests
 
         app.Click(app.ById("sg-rtl-toggle"));
         Assert.Equal("rtl", app.Root.GetAttribute("dir"));
-        app.AssertHealthyFrame("ShadcnGallery source dark rtl");
+
+        app.Click(app.ById("sg-themes-trigger"));
+        app.AssertHealthyFrame("ShadcnGallery source dark rtl themes");
     }
 
     [Theory]

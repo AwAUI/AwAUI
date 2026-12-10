@@ -227,7 +227,8 @@ public class CarouselTests
         h.Key(PhysicalKey.ArrowLeft, "ArrowLeft");
 
         // In RTL the left arrow advances to the next slide (index 1 -> 2), the reverse of LTR.
+        // Because flex-row under dir="rtl" lays slides out toward -X, advancing shifts +200% right.
         Assert.Equal(2, changed);
-        Assert.Contains("translateX(-200%)", Inner(h).InlineStyle);
+        Assert.Contains("translateX(200%)", Inner(h).InlineStyle);
     }
 }

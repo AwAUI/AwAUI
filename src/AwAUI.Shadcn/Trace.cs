@@ -121,12 +121,14 @@ public sealed partial class TraceDuration : TraceDescription
 }
 
 /// <summary>Status shared with the parts of one <see cref="TraceCollapsible"/>.</summary>
-internal sealed record TraceItemScope(TraceStatusKind? Status, bool Open, bool Disabled, string ContentId, Action Toggle);
+internal sealed record TraceItemScope(TraceStatusKind? Status, bool Open, bool Disabled, string ContentId,
+    Ref<Element> Trigger, Action Toggle);
 
 /// <summary>A collapsible trace row. Equivalent to the registry's <c>TraceCollapsible</c>.</summary>
 public partial class TraceCollapsible : Component
 {
     readonly ControllableState<bool> _open = new();
+    readonly Ref<Element> _trigger = new();
     readonly string _contentId = TabsParts.NextId("trace-collapsible");
 
     public string? Value { get; set; }
@@ -148,7 +150,10 @@ public partial class TraceCollapsible : Component
         root.Attributes["data-state"] = TabsParts.OpenState(open);
         if (Value is not null) root.Attributes["data-value"] = Value;
         TabsParts.Disabled(root, Disabled);
-        return Provide(new TraceItemScope(Status, open, Disabled, _contentId, () => _open.Set(!_open.Value)), root);
+        return Provide(new TraceItemScope(Status, open, Disabled, _contentId, _trigger, () =>
+        {
+            if (!Disabled) _open.Set(!_open.Value);
+        }), root);
     }
 }
 
@@ -206,7 +211,7 @@ public partial class TraceCollapsibleTrigger : Component
             Children = [StaticParts.Glyph(LucideIcons.ChevronRight)],
         });
 
-        var trigger = TabsParts.Style(new UIButton { Disabled = disabled, Children = children },
+        var trigger = TabsParts.Style(new UIButton { Ref = scope.Trigger, Disabled = disabled, Children = children },
             "trace-collapsible-trigger", TriggerClass, Class, Rest);
         trigger.Attributes["aria-controls"] = scope.ContentId;
         trigger.Attributes["aria-expanded"] = TabsParts.Bool(scope.Open);
@@ -225,6 +230,12 @@ public sealed partial class TraceTrigger : TraceCollapsibleTrigger
 /// <summary>Body of a trace row; only mounted while the row is open unless <see cref="KeepMounted"/> is set.</summary>
 public partial class TraceCollapsibleContent : Component
 {
+    readonly Ref<Element> _panel = new();
+    readonly Ref<Element> _body = new();
+    readonly DisclosureMotion _motion = new();
+
+    protected override string GlobalStyleSheet => DisclosureMotion.StyleSheet;
+
     public bool KeepMounted { get; set; }
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
@@ -235,21 +246,34 @@ public partial class TraceCollapsibleContent : Component
         var group = Use<TraceItemScope>();
         var inner = new Div
         {
+            Ref = _body,
             Children = Children ?? new NodeList(),
             Class = TailwindMerge.Cn(
-                "mt-2 mb-1 ml-[calc(--spacing(2)-1px)] min-w-0 border-l pr-1 pl-4 leading-relaxed " +
+                "shrink-0 mt-2 mb-1 ml-[calc(--spacing(2)-1px)] min-w-0 border-l pr-1 pl-4 leading-relaxed " +
                 "wrap-break-word text-muted-foreground",
                 Class),
         };
         inner.Attributes["data-slot"] = "trace-collapsible-content-inner";
 
-        var panel = new Div { Id = group.ContentId, Children = [inner] };
-        panel.Class = "min-w-0 overflow-hidden transition-[height] duration-200";
+        var panel = new Div { Id = group.ContentId, Ref = _panel, Children = [inner] };
+        panel.Class = "min-w-0 overflow-hidden";
         panel.MergeAttributes(Rest);
+        panel.Ref = _panel;
         panel.Attributes["data-slot"] = "trace-collapsible-content";
         panel.Attributes["data-state"] = TabsParts.OpenState(group.Open);
         TabsParts.Disabled(panel, group.Disabled);
-        if (KeepMounted && !group.Open) TabsParts.Hide(panel);
+        if (!group.Open)
+        {
+            panel.Attributes["aria-hidden"] = "true";
+            var onFocusIn = panel.OnFocusIn;
+            panel.OnFocusIn = e =>
+            {
+                DisclosureMotion.RestoreFocus(e.CurrentTarget, group.Trigger.Current);
+                onFocusIn?.Invoke(e);
+            };
+        }
+        UseEffect(() => _motion.Update(Root, _panel.Current, _body.Current, group.Trigger.Current, group.Open, KeepMounted),
+            group.Open, KeepMounted);
         return new PresenceGate { Present = group.Open, ForceMount = KeepMounted, Children = [panel] };
     }
 }

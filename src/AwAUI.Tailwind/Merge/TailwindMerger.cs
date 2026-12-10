@@ -19,8 +19,8 @@ public sealed class TailwindMergeOptions
         set => Builder.Prefix = value;
     }
 
-    /// <summary>结果缓存的容量（默认 500，与 tailwind-merge 相同；0 表示不缓存）。</summary>
-    public int CacheSize { get; set; } = 500;
+    /// <summary>结果缓存的容量（默认 2048，避免多组件页面频繁淘汰；0 表示不缓存）。</summary>
+    public int CacheSize { get; set; } = 2048;
 
     /// <summary>给主题刻度（<c>color</c>、<c>text</c>、<c>radius</c>、<c>shadow</c> ...）追加具名值，例如自定义的 <c>text-2xs</c>。</summary>
     public TailwindMergeOptions AddThemeValues(string themeKey, params string[] values)
@@ -88,6 +88,7 @@ public sealed class TailwindMerger
     Dictionary<string, string> _cache = new(StringComparer.Ordinal);
     Dictionary<string, string> _previousCache = new(StringComparer.Ordinal);
     Dictionary<(string, string), string> _pairCache = new();
+    Dictionary<(string, string), string> _previousPairCache = new();
 
     /// <summary>默认配置（与 tailwind-merge v3.7 的 <c>twMerge</c> 相同）。</summary>
     public static TailwindMerger Default { get; } = new(new TailwindMergeOptions());
@@ -192,18 +193,29 @@ public sealed class TailwindMerger
             lock (_cacheGate)
             {
                 if (_pairCache.TryGetValue((first!, second!), out var hit)) return hit;
+                if (_previousPairCache.TryGetValue((first!, second!), out hit))
+                {
+                    StorePair(first!, second!, hit);
+                    return hit;
+                }
             }
         }
         string result = Merge(first + " " + second);
         if (_cacheSize > 0)
         {
-            lock (_cacheGate)
-            {
-                if (_pairCache.Count >= _cacheSize) _pairCache = new Dictionary<(string, string), string>();
-                _pairCache[(first!, second!)] = result;
-            }
+            lock (_cacheGate) StorePair(first!, second!, result);
         }
         return result;
+    }
+
+    void StorePair(string first, string second, string value)
+    {
+        _pairCache[(first, second)] = value;
+        if (_pairCache.Count > _cacheSize)
+        {
+            _previousPairCache = _pairCache;
+            _pairCache = new Dictionary<(string, string), string>();
+        }
     }
 
     void Store(string key, string value)

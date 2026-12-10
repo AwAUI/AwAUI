@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
+using AwAUI.Controls.Primitives;
 using AwAUI.Icons.Lucide;
 using AwAUI.Platform;
 using AwAUI.UI;
@@ -138,10 +140,16 @@ public sealed partial class DataTable<T> : Component
         return model;
     }
 
+    public bool ShowColumnVisibility { get; set; }
+    public string ColumnsLabel { get; set; } = "Columns";
+    public NodeList? ToolbarContent { get; set; }
+    public Node? EmptyContent { get; set; }
+
     Node BuildShell(DataTableModel<T> model)
     {
         var content = new NodeList();
-        if (Filterable) content.Add(BuildToolbar(model));
+        if (Filterable || ShowColumnVisibility || ToolbarContent is { Count: > 0 })
+            content.Add(BuildToolbar(model));
         content.Add(BuildTable(model));
         if (Paginated) content.Add(BuildFooter(model));
 
@@ -151,18 +159,78 @@ public sealed partial class DataTable<T> : Component
 
     Node BuildToolbar(DataTableModel<T> model)
     {
-        var input = new InputPart
-        {
-            Id = _id + "-filter",
-            Value = model.GlobalFilter,
-            Placeholder = FilterPlaceholder,
-            ValueChanged = value => model.SetGlobalFilter(value),
-            Class = "max-w-sm",
-            Rest = new AttributeDictionary { ["aria-label"] = "Filter rows" },
-        };
-
-        var toolbar = new Div { Class = "flex flex-wrap items-center gap-2", Children = [input] };
+        var toolbar = new Div { Class = "flex flex-wrap items-center gap-2" };
         toolbar.Attributes["data-slot"] = "data-table-toolbar";
+
+        if (Filterable)
+        {
+            toolbar.Children.Add(new InputPart
+            {
+                Id = _id + "-filter",
+                Value = model.GlobalFilter,
+                Placeholder = FilterPlaceholder,
+                ValueChanged = value => model.SetGlobalFilter(value),
+                Class = "max-w-sm",
+                Rest = new AttributeDictionary { ["aria-label"] = "Filter rows" },
+            });
+        }
+
+        if (ToolbarContent is { Count: > 0 }) toolbar.Children.AddRange(ToolbarContent);
+
+        if (ShowColumnVisibility)
+        {
+            var menuItems = new NodeList();
+            foreach (var column in model.Columns)
+            {
+                if (!column.EnableHiding) continue;
+                string key = column.Key;
+                bool visible = model.VisibleColumns.Any(c => string.Equals(c.Key, key, StringComparison.Ordinal));
+                menuItems.Add(new DropdownMenuCheckboxItem
+                {
+                    Key = key,
+                    Checked = visible,
+                    CheckedChanged = next => model.SetColumnVisibility(key, next),
+                    Children = [new UIText(column.Header)],
+                });
+            }
+            if (menuItems.Count > 0)
+            {
+                var viewOptions = new Div
+                {
+                    Class = "ml-auto",
+                    Children =
+                    [
+                        new DropdownMenu
+                        {
+                            Children =
+                            [
+                                new DropdownMenuTrigger
+                                {
+                                    AsChild = true,
+                                    Children =
+                                    [
+                                        new Button
+                                        {
+                                            Variant = ButtonVariant.Outline,
+                                            Size = ButtonSize.Sm,
+                                            Children =
+                                            [
+                                                new UIText(ColumnsLabel),
+                                                SelectParts.Glyph(LucideIcons.ChevronDown, "data-table-columns-icon", "size-4"),
+                                            ],
+                                        },
+                                    ],
+                                },
+                                new DropdownMenuContent { Align = PopperAlign.End, Children = menuItems },
+                            ],
+                        },
+                    ],
+                };
+                viewOptions.Attributes["data-slot"] = "data-table-view-options";
+                toolbar.Children.Add(viewOptions);
+            }
+        }
+
         return toolbar;
     }
 

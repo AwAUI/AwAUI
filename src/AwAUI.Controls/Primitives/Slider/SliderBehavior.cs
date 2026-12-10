@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using AwAUI.Layout;
 using AwAUI.Platform;
 using AwAUI.UI;
 using UIButton = AwAUI.UI.Button;
@@ -21,24 +22,40 @@ public sealed class SliderBehavior
     SliderScale _scale;
     double _gap;
     int _activeIndex;
+    Orientation _orientation;
+    bool _inverted;
+    bool _rtl;
+    Action<double>? _onValueCommit;
+    Action<IReadOnlyList<double>>? _onValuesCommit;
 
     /// <summary>Attaches slider semantics and input handlers to the host and returns its parts for styling.</summary>
     public (Div Track, Div Range, Div Thumb) Attach(UIButton root, double min, double max, double step,
         double? value, double? defaultValue, Action<double>? onValueChange,
-        string? valueText = null, Func<double, string?>? formatValueText = null, bool readOnly = false)
+        string? valueText = null, Func<double, string?>? formatValueText = null, bool readOnly = false,
+        Orientation orientation = Orientation.Horizontal, bool inverted = false, Direction? dir = null,
+        Action<double>? onValueCommit = null)
     {
         var scale = new SliderScale(min, max, step);
         _scale = scale;
+        _orientation = orientation;
+        _inverted = inverted;
+        _rtl = dir == Direction.Rtl;
+        _onValueCommit = onValueCommit;
+        bool vertical = orientation == Orientation.Vertical;
         double current = scale.Clamp(_value.Sync(value, scale.Clamp(defaultValue ?? min), onValueChange));
-        string percent = (scale.Fraction(current) * 100).ToString("0.##########", CultureInfo.InvariantCulture) + "%";
+        double fraction = scale.Fraction(current);
+        double visualFraction = inverted ? 1 - fraction : fraction;
+        string percent = (visualFraction * 100).ToString("0.##########", CultureInfo.InvariantCulture) + "%";
+        string axis = vertical ? "vertical" : "horizontal";
 
         root.Role = Role.Slider;
         bool disabled = root.Disabled;
         string state = disabled ? "disabled" : _drag.Value is null ? "idle" : "dragging";
         SetPart(root, "slider", state, disabled);
         root.Attributes["type"] = "button";
-        root.Attributes["data-orientation"] = "horizontal";
-        root.Attributes["aria-orientation"] = "horizontal";
+        root.Attributes["data-orientation"] = axis;
+        root.Attributes["aria-orientation"] = axis;
+        if (dir is { } d) root.Attributes["dir"] = d == Direction.Rtl ? "rtl" : "ltr";
         root.Attributes["aria-valuemin"] = Number(min);
         root.Attributes["aria-valuemax"] = Number(max);
         root.Attributes["aria-valuenow"] = Number(current);
@@ -47,17 +64,33 @@ public sealed class SliderBehavior
         root.Attributes["aria-readonly"] = readOnly ? "true" : null;
         bool interactionDisabled = disabled || readOnly;
 
-        var range = new Div { Style = "width: " + percent };
+        var range = new Div
+        {
+            Style = vertical
+                ? (inverted ? "top: 0; height: " + Percent(fraction) : "bottom: 0; height: " + Percent(fraction))
+                : (inverted || _rtl ? "right: 0; width: " + Percent(fraction) : "width: " + Percent(fraction)),
+        };
         SetPart(range, "slider-range", state, disabled);
-        var thumb = new Div { Ref = _thumb, Style = "left: " + percent + "; transform: translate(-50%, -50%)" };
+        range.Attributes["data-orientation"] = axis;
+        var thumb = new Div
+        {
+            Ref = _thumb,
+            Style = vertical
+                ? "bottom: " + percent + "; left: 50%; transform: translate(-50%, 50%)"
+                : (_rtl ? "right: " + percent + "; transform: translate(50%, -50%)" : "left: " + percent + "; transform: translate(-50%, -50%)"),
+        };
         SetPart(thumb, "slider-thumb", state, disabled);
+        thumb.Attributes["data-orientation"] = axis;
         var track = new Div { Ref = _track, Children = [range] };
         SetPart(track, "slider-track", state, disabled);
+        track.Attributes["data-orientation"] = axis;
         // Keep the thumb outside the track so overflow: hidden on the track clips only the range fill,
         // while the rail wrapper matches the track's bounds inside a padded root.
         var rail = new Div
         {
-            Style = "position: relative; display: flex; align-items: center; width: 100%; flex-grow: 1; min-width: 0",
+            Style = vertical
+                ? "position: relative; display: flex; flex-direction: column; align-items: center; height: 100%; flex-grow: 1; min-height: 0"
+                : "position: relative; display: flex; align-items: center; width: 100%; flex-grow: 1; min-width: 0",
             Children = [track, thumb],
         };
         rail.Attributes["aria-hidden"] = "true";
@@ -87,11 +120,19 @@ public sealed class SliderBehavior
     public (Div Track, Div Range, IReadOnlyList<Div> Thumbs) AttachRange(Div root, double min, double max, double step,
         IReadOnlyList<double>? values, IReadOnlyList<double>? defaultValues,
         Action<IReadOnlyList<double>>? onValuesChange, int? minStepsBetweenThumbs,
-        string? valueText = null, Func<double, string?>? formatValueText = null, bool disabled = false)
+        string? valueText = null, Func<double, string?>? formatValueText = null, bool disabled = false,
+        Orientation orientation = Orientation.Horizontal, bool inverted = false, Direction? dir = null,
+        Action<IReadOnlyList<double>>? onValuesCommit = null)
     {
         var scale = new SliderScale(min, max, step);
         _scale = scale;
         _gap = Math.Max(0, minStepsBetweenThumbs ?? 0) * step;
+        _orientation = orientation;
+        _inverted = inverted;
+        _rtl = dir == Direction.Rtl;
+        _onValuesCommit = onValuesCommit;
+        bool vertical = orientation == Orientation.Vertical;
+        string axis = vertical ? "vertical" : "horizontal";
 
         Action<double[]>? onChange = onValuesChange is null ? null : next => onValuesChange(next);
         var raw = _values.Sync(values is not null, ToArray(values), ToArray(defaultValues, min), onChange);
@@ -99,18 +140,22 @@ public sealed class SliderBehavior
 
         string state = disabled ? "disabled" : _rangeDrag.Value is null ? "idle" : "dragging";
         SetPart(root, "slider", state, disabled);
-        root.Attributes["data-orientation"] = "horizontal";
+        root.Attributes["data-orientation"] = axis;
+        if (dir is { } d) root.Attributes["dir"] = d == Direction.Rtl ? "rtl" : "ltr";
 
         var thumbRefs = new List<Ref<Element>>(current.Length);
         var thumbs = new List<Div>(current.Length);
         for (int i = 0; i < current.Length; i++)
         {
             var thumbRef = new Ref<Element>();
-            string percent = Percent(scale.Fraction(current[i]));
+            double f = scale.Fraction(current[i]);
+            string percent = Percent(inverted ? 1 - f : f);
             var thumb = new Div
             {
                 Ref = thumbRef,
-                Style = "left: " + percent + "; transform: translate(-50%, -50%)",
+                Style = vertical
+                    ? "bottom: " + percent + "; left: 50%; transform: translate(-50%, 50%)"
+                    : (_rtl ? "right: " + percent + "; transform: translate(50%, -50%)" : "left: " + percent + "; transform: translate(-50%, -50%)"),
             };
             SetPart(thumb, "slider-thumb", state, disabled);
             thumb.Role = Role.Slider;
@@ -118,7 +163,8 @@ public sealed class SliderBehavior
             thumb.Attributes["aria-valuemin"] = Number(min);
             thumb.Attributes["aria-valuemax"] = Number(max);
             thumb.Attributes["aria-valuenow"] = Number(current[i]);
-            thumb.Attributes["aria-orientation"] = "horizontal";
+            thumb.Attributes["aria-orientation"] = axis;
+            thumb.Attributes["data-orientation"] = axis;
             thumb.Attributes["aria-disabled"] = disabled ? "true" : null;
             string? ariaValueText = formatValueText?.Invoke(current[i]) ?? valueText;
             if (ariaValueText is not null) thumb.Attributes["aria-valuetext"] = ariaValueText;
@@ -131,22 +177,36 @@ public sealed class SliderBehavior
         var range = new Div();
         if (current.Length <= 1)
         {
-            range.Style = "width: " + Percent(scale.Fraction(current[0]));
+            double f0 = scale.Fraction(current[0]);
+            range.Style = vertical
+                ? (inverted ? "top: 0; height: " + Percent(f0) : "bottom: 0; height: " + Percent(f0))
+                : (inverted || _rtl ? "right: 0; width: " + Percent(f0) : "width: " + Percent(f0));
         }
         else
         {
-            range.Style = "left: " + Percent(scale.Fraction(current[0]))
-                + "; right: " + Percent(1 - scale.Fraction(current[current.Length - 1]));
+            double fStart = scale.Fraction(current[0]);
+            double fEnd = scale.Fraction(current[current.Length - 1]);
+            range.Style = vertical
+                ? (inverted
+                    ? "top: " + Percent(fStart) + "; bottom: " + Percent(1 - fEnd)
+                    : "bottom: " + Percent(fStart) + "; top: " + Percent(1 - fEnd))
+                : (inverted || _rtl
+                    ? "right: " + Percent(fStart) + "; left: " + Percent(1 - fEnd)
+                    : "left: " + Percent(fStart) + "; right: " + Percent(1 - fEnd));
         }
         SetPart(range, "slider-range", state, disabled);
+        range.Attributes["data-orientation"] = axis;
         range.Attributes["aria-hidden"] = "true";
 
         var track = new Div { Ref = _track, Children = [range] };
         SetPart(track, "slider-track", state, disabled);
+        track.Attributes["data-orientation"] = axis;
         track.Attributes["aria-hidden"] = "true";
         var rail = new Div
         {
-            Style = "position: relative; display: flex; align-items: center; width: 100%; flex-grow: 1; min-width: 0",
+            Style = vertical
+                ? "position: relative; display: flex; flex-direction: column; align-items: center; height: 100%; flex-grow: 1; min-height: 0"
+                : "position: relative; display: flex; align-items: center; width: 100%; flex-grow: 1; min-width: 0",
         };
         rail.Children.Add(track);
         foreach (var thumb in thumbs) rail.Children.Add(thumb);
@@ -317,14 +377,17 @@ public sealed class SliderBehavior
         double value = values[index];
         bool shift = (e.Modifiers & KeyModifiers.Shift) != 0;
         double page = (_scale.Max - _scale.Min) / 10;
+        int sign = (_inverted ? -1 : 1) * (_orientation == Orientation.Horizontal && _rtl ? -1 : 1);
         double? next = e.Key switch
         {
             "Home" => _scale.Min,
             "End" => _scale.Max,
-            "ArrowLeft" or "ArrowDown" => _scale.StepFrom(value, shift ? -10 : -1),
-            "ArrowRight" or "ArrowUp" => _scale.StepFrom(value, shift ? 10 : 1),
-            "PageUp" => value + page,
-            "PageDown" => value - page,
+            "ArrowLeft" => _scale.StepFrom(value, (shift ? -10 : -1) * sign),
+            "ArrowRight" => _scale.StepFrom(value, (shift ? 10 : 1) * sign),
+            "ArrowDown" => _scale.StepFrom(value, (shift ? -10 : -1) * (_inverted ? -1 : 1)),
+            "ArrowUp" => _scale.StepFrom(value, (shift ? 10 : 1) * (_inverted ? -1 : 1)),
+            "PageUp" => value + page * (_inverted ? -1 : 1),
+            "PageDown" => value - page * (_inverted ? -1 : 1),
             _ => null,
         };
         if (next is null) return;
@@ -333,6 +396,7 @@ public sealed class SliderBehavior
         _activeIndex = index;
         values[index] = ClampAt(_scale, next.Value, index, values, _gap);
         SetValues(values);
+        _onValuesCommit?.Invoke(CurrentValues());
     }
 
     void StartRangeDrag(PointerEvent e)
@@ -398,7 +462,11 @@ public sealed class SliderBehavior
         }
         finally
         {
-            if (ownsPointer && ReferenceEquals(_rangeDrag.Peek(), drag)) StopRangeDrag();
+            if (ownsPointer && ReferenceEquals(_rangeDrag.Peek(), drag))
+            {
+                StopRangeDrag();
+                if (update && !e.DefaultPrevented) _onValuesCommit?.Invoke(CurrentValues());
+            }
         }
     }
 
@@ -419,19 +487,21 @@ public sealed class SliderBehavior
         }
         if (disabled || (e.Modifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta | KeyModifiers.AltGraph)) != 0) return;
 
+        int sign = (_inverted ? -1 : 1) * (_orientation == Orientation.Horizontal && _rtl ? -1 : 1);
         double next;
         switch (e.Key)
         {
             case "Home": next = scale.Min; break;
             case "End": next = scale.Max; break;
-            case "ArrowLeft":
-            case "ArrowDown": next = scale.StepFrom(_value.Value, -1); break;
-            case "ArrowRight":
-            case "ArrowUp": next = scale.StepFrom(_value.Value, 1); break;
+            case "ArrowLeft": next = scale.StepFrom(_value.Value, -1 * sign); break;
+            case "ArrowRight": next = scale.StepFrom(_value.Value, 1 * sign); break;
+            case "ArrowDown": next = scale.StepFrom(_value.Value, _inverted ? 1 : -1); break;
+            case "ArrowUp": next = scale.StepFrom(_value.Value, _inverted ? -1 : 1); break;
             default: return;
         }
         e.PreventDefault();
         SetValue(scale, next);
+        _onValueCommit?.Invoke(scale.Clamp(_value.Value));
     }
 
     void StartDrag(PointerEvent e, SliderScale scale)
@@ -470,7 +540,11 @@ public sealed class SliderBehavior
         }
         finally
         {
-            if (ownsPointer && ReferenceEquals(_drag.Peek(), drag)) StopDrag();
+            if (ownsPointer && ReferenceEquals(_drag.Peek(), drag))
+            {
+                StopDrag();
+                if (update && !e.DefaultPrevented) _onValueCommit?.Invoke(scale.Clamp(_value.Value));
+            }
         }
     }
 
@@ -486,10 +560,20 @@ public sealed class SliderBehavior
         fraction = 0;
         if (_track.Current is not { IsAttached: true } track) return false;
         var bounds = track.BoundingRect;
-        if (!bounds.IsFinite || bounds.Width <= 0) return false;
         var position = e.Position;
         if (track.Root?.Pipeline is RenderPipeline pipeline && !pipeline.TryMapToElement(track, position, out position)) return false;
-        fraction = ((double)position.X - bounds.Left) / bounds.Width;
+        if (_orientation == Orientation.Vertical)
+        {
+            if (!bounds.IsFinite || bounds.Height <= 0) return false;
+            fraction = ((double)bounds.Bottom - position.Y) / bounds.Height;
+        }
+        else
+        {
+            if (!bounds.IsFinite || bounds.Width <= 0) return false;
+            fraction = ((double)position.X - bounds.Left) / bounds.Width;
+            if (_rtl) fraction = 1 - fraction;
+        }
+        if (_inverted) fraction = 1 - fraction;
         return !double.IsNaN(fraction) && !double.IsInfinity(fraction);
     }
 

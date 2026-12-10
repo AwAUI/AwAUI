@@ -19,7 +19,12 @@ public enum ChartKind
     Bar,
     Area,
     Pie,
+    Donut,
+    Radar,
 }
+
+/// <summary>Indicator glyph displayed beside each row in a chart tooltip.</summary>
+public enum ChartTooltipIndicator { Dot, Line, Dashed }
 
 /// <summary>One named data series. <see cref="Values"/> align with the chart's labels.</summary>
 public sealed record ChartSeries(string Name, IReadOnlyList<double> Values, string? Color = null);
@@ -59,6 +64,9 @@ public sealed partial class Chart : Component
     ChartKind _cachedKind;
     float _cachedHeight;
     bool _cachedShowGrid;
+    bool _cachedStacked;
+    bool _cachedCurved;
+    double _cachedInnerRadiusRatio;
     string? _cachedPreserveAspectRatio;
     string[]? _cachedLabels;
     string[]? _cachedSeriesNames;
@@ -83,6 +91,24 @@ public sealed partial class Chart : Component
     public bool ShowLegend { get; set; } = true;
     public bool ShowGrid { get; set; } = true;
     public bool ShowAxis { get; set; } = true;
+
+    /// <summary>Shows numeric Y-axis ticks on Cartesian charts (Bar/Line/Area).</summary>
+    public bool ShowYAxis { get; set; }
+
+    /// <summary>Stacks multiple series for Bar and Area charts.</summary>
+    public bool Stacked { get; set; }
+
+    /// <summary>Draws smooth cubic Bezier curves for Line and Area charts.</summary>
+    public bool Curved { get; set; }
+
+    /// <summary>Inner radius ratio (0–0.85) for <see cref="ChartKind.Donut"/> charts. Defaults to 0.56.</summary>
+    public double InnerRadiusRatio { get; set; } = 0.56;
+
+    /// <summary>Tooltip series indicator style (<c>dot</c>, <c>line</c>, or <c>dashed</c>).</summary>
+    public ChartTooltipIndicator TooltipIndicator { get; set; } = ChartTooltipIndicator.Dot;
+
+    /// <summary>Optional custom numeric formatter for tooltips and Y-axis ticks.</summary>
+    public Func<double, string>? ValueFormatter { get; set; }
 
     /// <summary>Height of the plot area in logical pixels.</summary>
     public float Height { get; set; } = 240;
@@ -111,7 +137,7 @@ public sealed partial class Chart : Component
         var svgWrap = new Div { Class = SvgWrapClass };
         svgWrap.Attributes["data-slot"] = "chart-svg";
         svgWrap.Style = "position:absolute;top:0;right:0;bottom:0;left:0";
-        foreach (var layer in GetOrBuildLayers(Kind, series, labels, config, ShowGrid, height, PreserveAspectRatio))
+        foreach (var layer in GetOrBuildLayers(Kind, series, labels, config, ShowGrid, Stacked, Curved, InnerRadiusRatio, height, PreserveAspectRatio))
             svgWrap.Children.Add(layer);
 
         var plot = new Div { Class = PlotClass, Children = { svgWrap } };
@@ -120,25 +146,49 @@ public sealed partial class Chart : Component
         plot.Role = Role.Image;
         plot.AriaLabel = ChartParts.Summary(Kind, entries);
 
-        if (Kind == ChartKind.Pie)
+        bool isRadial = Kind is ChartKind.Pie or ChartKind.Donut;
+        if (isRadial)
         {
             var values = ChartParts.PieValues(series);
             if (values.Count > 0)
             {
-                AddPieHitTarget(plot, values, height);
+                AddPieHitTarget(plot, values, height, Kind == ChartKind.Donut ? InnerRadiusRatio : 0);
                 if (hovered is { } index && index >= 0 && index < values.Count)
                     plot.Children.Add(BuildPieTooltip(index, labels, values, config));
             }
         }
         else if (labels.Count > 0)
         {
+            if (Kind != ChartKind.Radar && hovered is { } activeIndex && activeIndex >= 0 && activeIndex < labels.Count)
+            {
+                var cursor = new Div { Class = "pointer-events-none absolute top-2 bottom-2 w-px bg-border/80" };
+                cursor.Attributes["data-slot"] = "chart-cursor";
+                cursor.Style = "position:absolute;left:" + ChartParts.N((activeIndex + 0.5) * 100.0 / labels.Count) + "%";
+                plot.Children.Add(cursor);
+            }
             AddHitTargets(plot, labels.Count);
             if (hovered is { } index && index >= 0 && index < labels.Count)
                 plot.Children.Add(BuildTooltip(index, labels, series, config));
         }
 
-        var rootChildren = new NodeList { plot };
-        if (ShowAxis && Kind != ChartKind.Pie && labels.Count > 0) rootChildren.Add(BuildAxis(labels));
+        Node plotNode = plot;
+        if (ShowYAxis && !isRadial && Kind != ChartKind.Radar)
+        {
+            ChartParts.Domain(series, Kind, Stacked, out double min, out double max);
+            var yAxis = new Div { Class = "flex shrink-0 flex-col justify-between py-2 pr-1 text-right text-[10px] leading-none text-muted-foreground tabular-nums" };
+            yAxis.Attributes["data-slot"] = "chart-y-axis";
+            yAxis.Style = "height:" + ChartParts.N(height) + "px";
+            for (int tick = 3; tick >= 0; tick--)
+            {
+                double val = min + (max - min) * tick / 3.0;
+                string formatted = ValueFormatter?.Invoke(val) ?? Math.Round(val).ToString(CultureInfo.InvariantCulture);
+                yAxis.Children.Add(new UIText(formatted));
+            }
+            plotNode = new Div { Class = "flex w-full items-stretch gap-1", Children = { yAxis, plot } };
+        }
+
+        var rootChildren = new NodeList { plotNode };
+        if (ShowAxis && !isRadial && labels.Count > 0) rootChildren.Add(BuildAxis(labels));
         if (ShowLegend && entries.Count > 0) rootChildren.Add(BuildLegend(entries));
         if (Children is not null) rootChildren.AddRange(Children);
 
@@ -146,9 +196,10 @@ public sealed partial class Chart : Component
     }
 
     List<UISvg> GetOrBuildLayers(ChartKind kind, IReadOnlyList<ChartSeries> series, IReadOnlyList<string> labels,
-        IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, float height, string? preserveAspectRatio)
+        IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, bool stacked, bool curved, double innerRadiusRatio,
+        float height, string? preserveAspectRatio)
     {
-        if (_cachedLayers is not null && MatchesLayerCache(kind, series, labels, config, showGrid, height, preserveAspectRatio))
+        if (_cachedLayers is not null && MatchesLayerCache(kind, series, labels, config, showGrid, stacked, curved, innerRadiusRatio, height, preserveAspectRatio))
         {
             var reused = new List<UISvg>(_cachedLayers.Count);
             for (int i = 0; i < _cachedLayers.Count; i++)
@@ -156,8 +207,8 @@ public sealed partial class Chart : Component
             return reused;
         }
 
-        var specs = ChartParts.BuildLayerSpecs(kind, series, labels, config, showGrid, height, preserveAspectRatio);
-        StoreLayerCache(specs, kind, series, labels, config, showGrid, height, preserveAspectRatio);
+        var specs = ChartParts.BuildLayerSpecs(kind, series, labels, config, showGrid, stacked, curved, innerRadiusRatio, height, preserveAspectRatio);
+        StoreLayerCache(specs, kind, series, labels, config, showGrid, stacked, curved, innerRadiusRatio, height, preserveAspectRatio);
         var built = new List<UISvg>(specs.Count);
         for (int i = 0; i < specs.Count; i++)
             built.Add(ChartParts.CreateSvgNode(specs[i].Doc, specs[i].Color));
@@ -165,9 +216,11 @@ public sealed partial class Chart : Component
     }
 
     bool MatchesLayerCache(ChartKind kind, IReadOnlyList<ChartSeries> series, IReadOnlyList<string> labels,
-        IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, float height, string? preserveAspectRatio)
+        IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, bool stacked, bool curved, double innerRadiusRatio,
+        float height, string? preserveAspectRatio)
     {
         if (_cachedKind != kind || _cachedHeight != height || _cachedShowGrid != showGrid
+            || _cachedStacked != stacked || _cachedCurved != curved || !_cachedInnerRadiusRatio.Equals(innerRadiusRatio)
             || !string.Equals(_cachedPreserveAspectRatio, preserveAspectRatio, StringComparison.Ordinal))
             return false;
         if (_cachedLabels is null || _cachedLabels.Length != labels.Count) return false;
@@ -176,7 +229,8 @@ public sealed partial class Chart : Component
         if (_cachedSeriesNames is null || _cachedSeriesColors is null || _cachedSeriesValues is null
             || _cachedSeriesNames.Length != series.Count)
             return false;
-        if (kind == ChartKind.Pie)
+        bool isRadial = kind is ChartKind.Pie or ChartKind.Donut;
+        if (isRadial)
         {
             if (_cachedSeriesColors.Length != labels.Count) return false;
             for (int i = 0; i < labels.Count; i++)
@@ -187,7 +241,7 @@ public sealed partial class Chart : Component
         {
             var s = series[i];
             if (!string.Equals(_cachedSeriesNames[i], s.Name, StringComparison.Ordinal)) return false;
-            if (kind != ChartKind.Pie
+            if (!isRadial
                 && !string.Equals(_cachedSeriesColors[i], ChartParts.SeriesColor(s, i, config), StringComparison.Ordinal))
                 return false;
             var vals = s.Values;
@@ -201,20 +255,24 @@ public sealed partial class Chart : Component
     }
 
     void StoreLayerCache(List<(SvgDocument Doc, string Color)> specs, ChartKind kind, IReadOnlyList<ChartSeries> series,
-        IReadOnlyList<string> labels, IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, float height,
-        string? preserveAspectRatio)
+        IReadOnlyList<string> labels, IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, bool stacked,
+        bool curved, double innerRadiusRatio, float height, string? preserveAspectRatio)
     {
         _cachedLayers = specs;
         _cachedKind = kind;
         _cachedHeight = height;
         _cachedShowGrid = showGrid;
+        _cachedStacked = stacked;
+        _cachedCurved = curved;
+        _cachedInnerRadiusRatio = innerRadiusRatio;
         _cachedPreserveAspectRatio = preserveAspectRatio;
         _cachedLabels = new string[labels.Count];
         for (int i = 0; i < labels.Count; i++) _cachedLabels[i] = labels[i];
         _cachedSeriesNames = new string[series.Count];
         _cachedSeriesValues = new double[series.Count][];
-        _cachedSeriesColors = kind == ChartKind.Pie ? new string[labels.Count] : new string[series.Count];
-        if (kind == ChartKind.Pie)
+        bool isRadial = kind is ChartKind.Pie or ChartKind.Donut;
+        _cachedSeriesColors = isRadial ? new string[labels.Count] : new string[series.Count];
+        if (isRadial)
         {
             for (int i = 0; i < labels.Count; i++)
                 _cachedSeriesColors[i] = ChartParts.CategoryColor(labels[i], i, config);
@@ -223,7 +281,7 @@ public sealed partial class Chart : Component
         {
             var s = series[i];
             _cachedSeriesNames[i] = s.Name;
-            if (kind != ChartKind.Pie) _cachedSeriesColors[i] = ChartParts.SeriesColor(s, i, config);
+            if (!isRadial) _cachedSeriesColors[i] = ChartParts.SeriesColor(s, i, config);
             var vals = s.Values;
             int len = vals?.Count ?? 0;
             var copy = new double[len];
@@ -258,7 +316,7 @@ public sealed partial class Chart : Component
     /// <see cref="PreserveAspectRatio"/> changes the drawn geometry but not this hit-test mapping.
     /// </summary>
     /// </summary>
-    void AddPieHitTarget(Div plot, IReadOnlyList<double> values, float height)
+    void AddPieHitTarget(Div plot, IReadOnlyList<double> values, float height, double innerRatio)
     {
         var hit = new Div { Class = "absolute inset-0" };
         hit.Attributes["data-slot"] = "chart-hit";
@@ -270,7 +328,7 @@ public sealed partial class Chart : Component
             if (e.CurrentTarget is not Element target) return;
             var box = target.GetBoundingClientRect();
             _hovered.Value = ChartParts.PieHit(e.Position.X - box.X, e.Position.Y - box.Y, box.Width,
-                box.Height, values, height);
+                box.Height, values, height, innerRatio);
         }
 
         hit.OnPointerEnter = Hover;
@@ -280,7 +338,7 @@ public sealed partial class Chart : Component
         plot.OnPointerLeave = e => _hovered.Value = null;
     }
 
-    /// <summary>Pie tooltip, anchored at the hovered slice's mid-angle rather than at a column.</summary>
+    /// <summary>Pie/Donut tooltip, anchored at the hovered slice's mid-angle rather than at a column.</summary>
     Div BuildPieTooltip(int index, IReadOnlyList<string> labels, IReadOnlyList<double> values,
         IReadOnlyDictionary<string, ChartConfig>? config)
     {
@@ -290,14 +348,15 @@ public sealed partial class Chart : Component
             label = entry.Label!;
         var tooltip = StaticParts.Style(new Div(), "chart-tooltip", TooltipClass, null, null);
         var (x, y) = ChartParts.PieAnchor(values, index, ChartParts.PieGeometryOf(ChartParts.SafeHeight(Height)));
-        tooltip.Style = "position:absolute;left:" + ChartParts.N(x / ChartParts.RefWidth * 100.0) +
+        double pctX = Math.Max(14.0, Math.Min(86.0, x / ChartParts.RefWidth * 100.0));
+        tooltip.Style = "position:absolute;left:" + ChartParts.N(pctX) +
                         "%;top:" + ChartParts.N(y) + "px;transform:translate(-50%, -50%)";
         tooltip.Children.Add(new Div { Class = "font-medium", Children = { new UIText(label) } });
         if (index < values.Count)
         {
             var row = new Div { Class = TooltipRowClass };
-            row.Children.Add(ChartParts.Swatch(ChartParts.CategoryColor(name, index, config)));
-            row.Children.Add(new UIText(ChartParts.N(values[index])));
+            row.Children.Add(ChartParts.Indicator(ChartParts.CategoryColor(name, index, config), TooltipIndicator));
+            row.Children.Add(new UIText(ValueFormatter?.Invoke(values[index]) ?? ChartParts.N(values[index])));
             tooltip.Children.Add(row);
         }
         return tooltip;
@@ -307,17 +366,23 @@ public sealed partial class Chart : Component
         IReadOnlyDictionary<string, ChartConfig>? config)
     {
         int count = Math.Max(1, labels.Count);
+        double pct = (index + 0.5) * 100.0 / count;
+        string posStyle = pct < 18.0
+            ? "position:absolute;left:8px"
+            : pct > 82.0
+                ? "position:absolute;right:8px"
+                : "position:absolute;left:" + ChartParts.N(pct) + "%;transform:translateX(-50%)";
         var tooltip = StaticParts.Style(new Div(), "chart-tooltip", TooltipClass, null, null);
-        tooltip.Style = "position:absolute;left:" + ChartParts.N((index + 0.5) * 100.0 / count) +
-                        "%;transform:translateX(-50%)";
+        tooltip.Style = posStyle;
         tooltip.Children.Add(new Div { Class = "font-medium", Children = { new UIText(labels[index]) } });
         for (int i = 0; i < series.Count; i++)
         {
             var values = series[i].Values;
             if (values is null || index >= values.Count) continue;
             var row = new Div { Class = TooltipRowClass };
-            row.Children.Add(ChartParts.Swatch(ChartParts.SeriesColor(series[i], i, config)));
-            row.Children.Add(new UIText(series[i].Name + ": " + ChartParts.N(values[index])));
+            row.Children.Add(ChartParts.Indicator(ChartParts.SeriesColor(series[i], i, config), TooltipIndicator));
+            string formatted = ValueFormatter?.Invoke(values[index]) ?? ChartParts.N(values[index]);
+            row.Children.Add(new UIText(series[i].Name + ": " + formatted));
             tooltip.Children.Add(row);
         }
         return tooltip;
@@ -489,7 +554,7 @@ internal static class ChartParts
         ChartKind kind)
     {
         int dataCount = 0;
-        if (kind == ChartKind.Pie)
+        if (kind is ChartKind.Pie or ChartKind.Donut)
         {
             if (series.Count > 0 && series[0].Values is { } pieValues) dataCount = pieValues.Count;
         }
@@ -529,7 +594,7 @@ internal static class ChartParts
         IReadOnlyList<string> labels, IReadOnlyDictionary<string, ChartConfig>? config)
     {
         var entries = new List<LegendEntry>();
-        if (kind == ChartKind.Pie)
+        if (kind is ChartKind.Pie or ChartKind.Donut)
         {
             for (int i = 0; i < labels.Count; i++)
             {
@@ -569,38 +634,64 @@ internal static class ChartParts
         return entries;
     }
 
-    internal static Div Swatch(string color)
+    internal static Div Swatch(string color) => Indicator(color, ChartTooltipIndicator.Dot);
+
+    internal static Div Indicator(string color, ChartTooltipIndicator indicator)
     {
-        var swatch = new Div { Class = "size-2 shrink-0 rounded-[2px]" };
-        swatch.Style = "background-color:" + color;
+        var swatch = new Div
+        {
+            Class = indicator switch
+            {
+                ChartTooltipIndicator.Line => "h-3 w-1 shrink-0 rounded-[2px]",
+                ChartTooltipIndicator.Dashed => "h-3 w-0 shrink-0 border-l-[1.5px] border-dashed",
+                _ => "size-2 shrink-0 rounded-[2px]",
+            },
+        };
+        swatch.Style = indicator == ChartTooltipIndicator.Dashed
+            ? "border-color:" + color
+            : "background-color:" + color;
         swatch.Attributes["aria-hidden"] = "true";
         return swatch;
     }
 
     internal static List<(SvgDocument Doc, string Color)> BuildLayerSpecs(ChartKind kind, IReadOnlyList<ChartSeries> series,
-        IReadOnlyList<string> labels, IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, float height,
-        string? preserveAspectRatio)
+        IReadOnlyList<string> labels, IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, bool stacked,
+        bool curved, double innerRadiusRatio, float height, string? preserveAspectRatio)
     {
         var layers = new List<(SvgDocument Doc, string Color)>();
         if (height <= 0) return layers;
 
-        if (kind == ChartKind.Pie)
+        if (kind is ChartKind.Pie or ChartKind.Donut)
         {
-            BuildPieSpecs(series, labels, config, height, preserveAspectRatio, layers);
+            BuildPieSpecs(series, labels, config, height, preserveAspectRatio, layers,
+                kind == ChartKind.Donut ? Math.Max(0.1, Math.Min(0.85, innerRadiusRatio)) : 0);
             return layers;
         }
 
-        double min, max;
-        Domain(series, kind, out min, out max);
+        if (kind == ChartKind.Radar)
+        {
+            BuildRadarSpecs(series, labels, config, showGrid, height, preserveAspectRatio, layers);
+            return layers;
+        }
+
+        Domain(series, kind, stacked, out double min, out double max);
         if (showGrid) layers.Add((GetOrParseDocument(GridMarkup(height, preserveAspectRatio)), "var(--border)"));
+
+        double[]? stackedBaseline = stacked && kind is ChartKind.Bar or ChartKind.Area
+            ? new double[Math.Max(1, labels.Count)]
+            : null;
 
         for (int i = 0; i < series.Count; i++)
         {
             string markup = kind switch
             {
-                ChartKind.Bar => BarMarkup(series[i], series.Count, i, labels.Count, min, max, height, preserveAspectRatio),
-                ChartKind.Area => AreaMarkup(series[i], labels.Count, min, max, height, preserveAspectRatio),
-                _ => LineMarkup(series[i], labels.Count, min, max, height, preserveAspectRatio),
+                ChartKind.Bar => stackedBaseline is not null
+                    ? StackedBarMarkup(series[i], stackedBaseline, labels.Count, min, max, height, preserveAspectRatio)
+                    : BarMarkup(series[i], series.Count, i, labels.Count, min, max, height, preserveAspectRatio),
+                ChartKind.Area => stackedBaseline is not null
+                    ? StackedAreaMarkup(series[i], stackedBaseline, labels.Count, min, max, height, curved, preserveAspectRatio)
+                    : AreaMarkup(series[i], labels.Count, min, max, height, curved, preserveAspectRatio),
+                _ => LineMarkup(series[i], labels.Count, min, max, height, curved, preserveAspectRatio),
             };
             layers.Add((GetOrParseDocument(markup), SeriesColor(series[i], i, config)));
         }
@@ -639,18 +730,40 @@ internal static class ChartParts
         return Root(sb.ToString(), height, preserveAspectRatio);
     }
 
-    static void Domain(IReadOnlyList<ChartSeries> series, ChartKind kind, out double min, out double max)
+    internal static void Domain(IReadOnlyList<ChartSeries> series, ChartKind kind, bool stacked, out double min, out double max)
     {
         min = double.PositiveInfinity;
         max = double.NegativeInfinity;
-        foreach (var item in series)
+        if (stacked && kind is ChartKind.Bar or ChartKind.Area && series.Count > 1)
         {
-            if (item.Values is null) continue;
-            foreach (double value in item.Values)
+            int maxLen = 0;
+            foreach (var item in series)
+                if (item.Values is { Count: > 0 } vals && vals.Count > maxLen) maxLen = vals.Count;
+            for (int idx = 0; idx < maxLen; idx++)
             {
-                if (double.IsNaN(value) || double.IsInfinity(value)) continue;
-                if (value < min) min = value;
-                if (value > max) max = value;
+                double sum = 0;
+                foreach (var item in series)
+                {
+                    if (item.Values is not { } vals || idx >= vals.Count) continue;
+                    double v = vals[idx];
+                    if (double.IsNaN(v) || double.IsInfinity(v)) continue;
+                    sum += Math.Max(0, v);
+                }
+                if (sum < min) min = sum;
+                if (sum > max) max = sum;
+            }
+        }
+        else
+        {
+            foreach (var item in series)
+            {
+                if (item.Values is null) continue;
+                foreach (double value in item.Values)
+                {
+                    if (double.IsNaN(value) || double.IsInfinity(value)) continue;
+                    if (value < min) min = value;
+                    if (value > max) max = value;
+                }
             }
         }
         if (double.IsInfinity(min) || double.IsInfinity(max)) { min = 0; max = 1; }
@@ -692,20 +805,74 @@ internal static class ChartParts
         return sb.ToString();
     }
 
-    static string LineMarkup(ChartSeries series, int count, double min, double max, float height,
+    static string SmoothPath(IReadOnlyList<(double X, double Y)> pts)
+    {
+        if (pts.Count == 0) return "";
+        var sb = new StringBuilder();
+        sb.Append("M ").Append(N(pts[0].X)).Append(' ').Append(N(pts[0].Y));
+        for (int i = 0; i < pts.Count - 1; i++)
+        {
+            var p0 = pts[i];
+            var p1 = pts[i + 1];
+            double mx = (p0.X + p1.X) * 0.5;
+            sb.Append(" C ").Append(N(mx)).Append(' ').Append(N(p0.Y)).Append(", ")
+              .Append(N(mx)).Append(' ').Append(N(p1.Y)).Append(", ")
+              .Append(N(p1.X)).Append(' ').Append(N(p1.Y));
+        }
+        return sb.ToString();
+    }
+
+    static string LineMarkup(ChartSeries series, int count, double min, double max, float height, bool curved,
         string? preserveAspectRatio)
     {
         var values = series.Values;
         if (values is null || values.Count == 0 || count <= 0) return Root("", height, preserveAspectRatio);
-        var points = Points(values, count, min, max, height);
-        var sb = new StringBuilder();
-        sb.Append("<polyline points=\"").Append(points)
-          .Append("\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>");
-        sb.Append("<g fill=\"currentColor\">");
         int n = Math.Min(count, values.Count);
+        var sb = new StringBuilder();
+        if (curved && n >= 2)
+        {
+            var pts = new (double X, double Y)[n];
+            for (int i = 0; i < n; i++) pts[i] = (XAt(i, count), YAt(values[i], min, max, height));
+            sb.Append("<path d=\"").Append(SmoothPath(pts))
+              .Append("\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>");
+        }
+        else
+        {
+            var points = Points(values, count, min, max, height);
+            sb.Append("<polyline points=\"").Append(points)
+              .Append("\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>");
+        }
+        sb.Append("<g fill=\"currentColor\">");
         for (int i = 0; i < n; i++)
             sb.Append("<circle cx=\"").Append(N(XAt(i, count))).Append("\" cy=\"")
               .Append(N(YAt(values[i], min, max, height))).Append("\" r=\"2.5\"/>");
+        sb.Append("</g>");
+        return Root(sb.ToString(), height, preserveAspectRatio);
+    }
+
+    static string StackedBarMarkup(ChartSeries series, double[] baseline, int count, double min, double max,
+        float height, string? preserveAspectRatio)
+    {
+        var values = series.Values;
+        if (values is null || values.Count == 0 || count <= 0) return Root("", height, preserveAspectRatio);
+        double plotWidth = RefWidth - PadLeft - PadRight;
+        double band = plotWidth / Math.Max(1, count);
+        double barWidth = band * 0.64;
+        var sb = new StringBuilder("<g fill=\"currentColor\">");
+        int n = Math.Min(count, values.Count);
+        for (int i = 0; i < n; i++)
+        {
+            double val = Math.Max(0, values[i]);
+            double prev = baseline[i];
+            double next = prev + val;
+            baseline[i] = next;
+            double yTop = YAt(next, min, max, height);
+            double yBottom = YAt(prev, min, max, height);
+            double x = PadLeft + band * i + (band - barWidth) / 2;
+            sb.Append("<rect x=\"").Append(N(x)).Append("\" y=\"").Append(N(yTop))
+              .Append("\" width=\"").Append(N(Math.Max(0.5, barWidth)))
+              .Append("\" height=\"").Append(N(Math.Max(0, yBottom - yTop))).Append("\" rx=\"2\"/>");
+        }
         sb.Append("</g>");
         return Root(sb.ToString(), height, preserveAspectRatio);
     }
@@ -737,21 +904,73 @@ internal static class ChartParts
         return Root(sb.ToString(), height, preserveAspectRatio);
     }
 
-    static string AreaMarkup(ChartSeries series, int count, double min, double max, float height,
+    static string StackedAreaMarkup(ChartSeries series, double[] baseline, int count, double min, double max,
+        float height, bool curved, string? preserveAspectRatio)
+    {
+        var values = series.Values;
+        if (values is null || values.Count == 0 || count <= 0) return Root("", height, preserveAspectRatio);
+        int n = Math.Min(count, values.Count);
+        var topPts = new (double X, double Y)[n];
+        var bottomPts = new (double X, double Y)[n];
+        for (int i = 0; i < n; i++)
+        {
+            double prev = baseline[i];
+            double next = prev + Math.Max(0, values[i]);
+            baseline[i] = next;
+            double x = XAt(i, count);
+            topPts[i] = (x, YAt(next, min, max, height));
+            bottomPts[i] = (x, YAt(prev, min, max, height));
+        }
+        var sb = new StringBuilder("<polygon points=\"");
+        for (int i = 0; i < n; i++) sb.Append(N(topPts[i].X)).Append(',').Append(N(topPts[i].Y)).Append(' ');
+        for (int i = n - 1; i >= 0; i--) sb.Append(N(bottomPts[i].X)).Append(',').Append(N(bottomPts[i].Y)).Append(' ');
+        sb.Append("\" fill=\"currentColor\" fill-opacity=\"0.24\"/>");
+        if (curved && n >= 2)
+            sb.Append("<path d=\"").Append(SmoothPath(topPts)).Append("\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>");
+        else
+        {
+            sb.Append("<polyline points=\"");
+            for (int i = 0; i < n; i++)
+            {
+                if (i > 0) sb.Append(' ');
+                sb.Append(N(topPts[i].X)).Append(',').Append(N(topPts[i].Y));
+            }
+            sb.Append("\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>");
+        }
+        return Root(sb.ToString(), height, preserveAspectRatio);
+    }
+
+    static string AreaMarkup(ChartSeries series, int count, double min, double max, float height, bool curved,
         string? preserveAspectRatio)
     {
         var values = series.Values;
         if (values is null || values.Count == 0 || count <= 0) return Root("", height, preserveAspectRatio);
         double baseY = YAt(Math.Max(min, Math.Min(0, max)), min, max, height);
-        var sb = new StringBuilder("<polygon points=\"");
         int n = Math.Min(count, values.Count);
-        for (int i = 0; i < n; i++)
-            sb.Append(N(XAt(i, count))).Append(',').Append(N(YAt(values[i], min, max, height))).Append(' ');
-        sb.Append(N(XAt(n - 1, count))).Append(',').Append(N(baseY)).Append(' ');
-        sb.Append(N(XAt(0, count))).Append(',').Append(N(baseY))
-          .Append("\" fill=\"currentColor\" fill-opacity=\"0.22\"/>");
-        sb.Append("<polyline points=\"").Append(Points(values, count, min, max, height))
-          .Append("\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>");
+        var sb = new StringBuilder();
+        if (curved && n >= 2)
+        {
+            var pts = new (double X, double Y)[n];
+            for (int i = 0; i < n; i++) pts[i] = (XAt(i, count), YAt(values[i], min, max, height));
+            string topCurve = SmoothPath(pts);
+            sb.Append("<path d=\"").Append(topCurve)
+              .Append(" L ").Append(N(pts[n - 1].X)).Append(' ').Append(N(baseY))
+              .Append(" L ").Append(N(pts[0].X)).Append(' ').Append(N(baseY))
+              .Append(" Z\" fill=\"currentColor\" fill-opacity=\"0.22\"/>");
+            sb.Append("<path d=\"").Append(topCurve)
+              .Append("\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>");
+        }
+        else
+        {
+            sb.Append("<polygon points=\"");
+            for (int i = 0; i < n; i++)
+                sb.Append(N(XAt(i, count))).Append(',').Append(N(YAt(values[i], min, max, height))).Append(' ');
+            sb.Append(N(XAt(n - 1, count))).Append(',').Append(N(baseY)).Append(' ');
+            sb.Append(N(XAt(0, count))).Append(',').Append(N(baseY))
+              .Append("\" fill=\"currentColor\" fill-opacity=\"0.22\"/>");
+            sb.Append("<polyline points=\"").Append(Points(values, count, min, max, height))
+              .Append("\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>");
+        }
         return Root(sb.ToString(), height, preserveAspectRatio);
     }
 
@@ -796,7 +1015,7 @@ internal static class ChartParts
     /// start at the top (−90°) and sweep clockwise.
     /// </summary>
     internal static int? PieHit(double localX, double localY, double boxWidth, double boxHeight,
-        IReadOnlyList<double> values, float height)
+        IReadOnlyList<double> values, float height, double innerRatio = 0)
     {
         if (!(boxWidth > 0) || !(boxHeight > 0) || values.Count == 0) return null;
         double total = PositiveTotal(values);
@@ -808,7 +1027,13 @@ internal static class ChartParts
         double y = localY * height / boxHeight;
         double dx = x - geometry.Cx;
         double dy = y - geometry.Cy;
-        if (dx * dx + dy * dy > geometry.Radius * geometry.Radius) return null;
+        double distSq = dx * dx + dy * dy;
+        if (distSq > geometry.Radius * geometry.Radius) return null;
+        if (innerRatio > 0)
+        {
+            double inner = geometry.Radius * innerRatio;
+            if (distSq < inner * inner) return null;
+        }
 
         double delta = Math.Atan2(dy, dx) + Math.PI / 2;
         delta %= Math.PI * 2;
@@ -849,7 +1074,7 @@ internal static class ChartParts
 
     static void BuildPieSpecs(IReadOnlyList<ChartSeries> series, IReadOnlyList<string> labels,
         IReadOnlyDictionary<string, ChartConfig>? config, float height, string? preserveAspectRatio,
-        List<(SvgDocument Doc, string Color)> layers)
+        List<(SvgDocument Doc, string Color)> layers, double innerRatio = 0)
     {
         var values = PieValues(series);
         double total = PositiveTotal(values);
@@ -858,6 +1083,7 @@ internal static class ChartParts
         double cx = geometry.Cx;
         double cy = geometry.Cy;
         double radius = geometry.Radius;
+        double inner = innerRatio > 0 ? radius * innerRatio : 0;
         if (total <= 0)
         {
             layers.Add((GetOrParseDocument(Root("", height, preserveAspectRatio)), Palette[0]));
@@ -874,8 +1100,29 @@ internal static class ChartParts
             string content;
             if (values.Count == 1 || sweep >= Math.PI * 2 - 1e-6)
             {
-                content = "<circle cx=\"" + N(cx) + "\" cy=\"" + N(cy) + "\" r=\"" + N(radius) +
-                          "\" fill=\"currentColor\"/>";
+                content = inner > 0
+                    ? "<circle cx=\"" + N(cx) + "\" cy=\"" + N(cy) + "\" r=\"" + N((radius + inner) * 0.5) +
+                      "\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"" + N(radius - inner) + "\"/>"
+                    : "<circle cx=\"" + N(cx) + "\" cy=\"" + N(cy) + "\" r=\"" + N(radius) +
+                      "\" fill=\"currentColor\"/>";
+            }
+            else if (inner > 0)
+            {
+                double ox1 = cx + radius * Math.Cos(angle);
+                double oy1 = cy + radius * Math.Sin(angle);
+                double end = angle + sweep;
+                double ox2 = cx + radius * Math.Cos(end);
+                double oy2 = cy + radius * Math.Sin(end);
+                double ix1 = cx + inner * Math.Cos(end);
+                double iy1 = cy + inner * Math.Sin(end);
+                double ix2 = cx + inner * Math.Cos(angle);
+                double iy2 = cy + inner * Math.Sin(angle);
+                int large = sweep > Math.PI ? 1 : 0;
+                content = "<path d=\"M " + N(ox1) + " " + N(oy1) +
+                          " A " + N(radius) + " " + N(radius) + " 0 " + large + " 1 " + N(ox2) + " " + N(oy2) +
+                          " L " + N(ix1) + " " + N(iy1) +
+                          " A " + N(inner) + " " + N(inner) + " 0 " + large + " 0 " + N(ix2) + " " + N(iy2) +
+                          " Z\" fill=\"currentColor\"/>";
             }
             else
             {
@@ -894,6 +1141,68 @@ internal static class ChartParts
         }
     }
 
+    static void BuildRadarSpecs(IReadOnlyList<ChartSeries> series, IReadOnlyList<string> labels,
+        IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, float height, string? preserveAspectRatio,
+        List<(SvgDocument Doc, string Color)> layers)
+    {
+        int count = Math.Max(3, labels.Count);
+        var geometry = PieGeometryOf(height);
+        double cx = geometry.Cx;
+        double cy = geometry.Cy;
+        double radius = geometry.Radius;
+
+        double max = 0;
+        foreach (var item in series)
+        {
+            if (item.Values is null) continue;
+            foreach (double v in item.Values)
+                if (!double.IsNaN(v) && !double.IsInfinity(v) && v > max) max = v;
+        }
+        if (!(max > 1e-9)) max = 1;
+
+        if (showGrid)
+        {
+            var grid = new StringBuilder("<g fill=\"none\" stroke=\"currentColor\" stroke-opacity=\"0.35\" stroke-width=\"1\">");
+            for (int ring = 1; ring <= 4; ring++)
+            {
+                double r = radius * ring / 4.0;
+                grid.Append("<polygon points=\"");
+                for (int i = 0; i < count; i++)
+                {
+                    if (i > 0) grid.Append(' ');
+                    double a = -Math.PI / 2 + Math.PI * 2 * i / count;
+                    grid.Append(N(cx + r * Math.Cos(a))).Append(',').Append(N(cy + r * Math.Sin(a)));
+                }
+                grid.Append("\"/>");
+            }
+            for (int i = 0; i < count; i++)
+            {
+                double a = -Math.PI / 2 + Math.PI * 2 * i / count;
+                grid.Append("<line x1=\"").Append(N(cx)).Append("\" y1=\"").Append(N(cy))
+                    .Append("\" x2=\"").Append(N(cx + radius * Math.Cos(a))).Append("\" y2=\"").Append(N(cy + radius * Math.Sin(a))).Append("\"/>");
+            }
+            grid.Append("</g>");
+            layers.Add((GetOrParseDocument(Root(grid.ToString(), height, preserveAspectRatio)), "var(--border)"));
+        }
+
+        for (int s = 0; s < series.Count; s++)
+        {
+            var values = series[s].Values;
+            if (values is null || values.Count == 0) continue;
+            var poly = new StringBuilder("<polygon points=\"");
+            for (int i = 0; i < count; i++)
+            {
+                if (i > 0) poly.Append(' ');
+                double v = i < values.Count ? Math.Max(0, values[i]) : 0;
+                double r = radius * (v / max);
+                double a = -Math.PI / 2 + Math.PI * 2 * i / count;
+                poly.Append(N(cx + r * Math.Cos(a))).Append(',').Append(N(cy + r * Math.Sin(a)));
+            }
+            poly.Append("\" fill=\"currentColor\" fill-opacity=\"0.25\" stroke=\"currentColor\" stroke-width=\"2\"/>");
+            layers.Add((GetOrParseDocument(Root(poly.ToString(), height, preserveAspectRatio)), SeriesColor(series[s], s, config)));
+        }
+    }
+
     internal static string Summary(ChartKind kind, IReadOnlyList<LegendEntry> entries)
     {
         string name = kind switch
@@ -901,6 +1210,8 @@ internal static class ChartParts
             ChartKind.Bar => "Bar chart",
             ChartKind.Area => "Area chart",
             ChartKind.Pie => "Pie chart",
+            ChartKind.Donut => "Donut chart",
+            ChartKind.Radar => "Radar chart",
             _ => "Line chart",
         };
         int count = entries.Count;
@@ -911,7 +1222,65 @@ internal static class ChartParts
             if (i > 0) names.Append(", ");
             names.Append(entries[i].Label);
         }
-        string noun = kind == ChartKind.Pie ? "categories" : "series";
+        string noun = kind is ChartKind.Pie or ChartKind.Donut ? "categories" : "series";
         return name + " with " + count.ToString(CultureInfo.InvariantCulture) + " " + noun + ": " + names + ".";
     }
+}
+
+/// <summary>Composable shadcn-style tooltip surface for custom chart layouts.</summary>
+public sealed partial class ChartTooltipContent : Component
+{
+    const string BoxClass = "grid min-w-[8rem] items-start gap-1.5 rounded-lg border border-border/50 bg-background px-2.5 py-1.5 text-xs shadow-xl";
+
+    public string? Label { get; set; }
+    public bool HideLabel { get; set; }
+    public bool HideIndicator { get; set; }
+    public ChartTooltipIndicator Indicator { get; set; } = ChartTooltipIndicator.Dot;
+    public IReadOnlyList<(string Name, string Value, string Color)>? Items { get; set; }
+    public string? Class { get; set; }
+    public NodeList? Children { get; set; }
+    [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
+
+    protected override Node Build()
+    {
+        var box = StaticParts.Style(new Div(), "chart-tooltip-content", BoxClass, Class, Rest);
+        if (!HideLabel && !string.IsNullOrEmpty(Label))
+            box.Children.Add(new Div { Class = "font-medium text-foreground", Children = { new UIText(Label!) } });
+        if (Items is { Count: > 0 })
+        {
+            var list = new Div { Class = "grid gap-1" };
+            foreach (var item in Items)
+            {
+                var row = new Div { Class = "flex items-center justify-between gap-4" };
+                var left = new Div { Class = "flex items-center gap-1.5 text-muted-foreground" };
+                if (!HideIndicator) left.Children.Add(ChartParts.Indicator(item.Color, Indicator));
+                left.Children.Add(new UIText(item.Name));
+                row.Children.Add(left);
+                row.Children.Add(new UIText(item.Value) { Class = "font-mono font-medium tabular-nums text-foreground" });
+                list.Children.Add(row);
+            }
+            box.Children.Add(list);
+        }
+        if (Children is not null) box.Children.AddRange(Children);
+        return box;
+    }
+}
+
+/// <summary>Composable shadcn-style legend content reading shared <see cref="ChartContainer"/> config.</summary>
+public sealed partial class ChartLegendContent : Component
+{
+    public IReadOnlyDictionary<string, ChartConfig>? Config { get; set; }
+    public IReadOnlyList<string>? Items { get; set; }
+    public string? Class { get; set; }
+    public NodeList? Children { get; set; }
+    [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
+
+    protected override Node Build() => new ChartLegend
+    {
+        Config = Config,
+        Items = Items,
+        Class = Class,
+        Children = Children,
+        Rest = Rest,
+    };
 }

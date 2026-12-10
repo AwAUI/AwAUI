@@ -14,6 +14,16 @@
     <WasmDedup>true</WasmDedup>
     <WasmStripILAfterAOT>true</WasmStripILAfterAOT>
   </PropertyGroup>
+  <!-- Release 裁剪特性开关：移除浏览器端未使用的诊断/元数据/资源文本，减小 WASM 下载体积并降低解释器初始化开销 -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebuggerSupport>false</DebuggerSupport>
+    <EventSourceSupport>false</EventSourceSupport>
+    <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+    <MetricsSupport>false</MetricsSupport>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <EnableUnsafeUTF7Encoding>false</EnableUnsafeUTF7Encoding>
+  </PropertyGroup>
   <!-- 选择性 AOT 裁剪：保留 CoreLib + 渲染/排版/文本/图形/场景/WebGL 热路径 AOT，冷路径交由 Interpreter + Jiterpreter 执行 -->
   <ItemGroup Condition="'$(Configuration)' == 'Release'">
     <_AOT_InternalForceInterpretAssemblies Include="System.Text.RegularExpressions.dll" />

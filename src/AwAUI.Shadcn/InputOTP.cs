@@ -46,6 +46,9 @@ public sealed partial class InputOTP : Component
     /// <summary>Alias of <see cref="ValueChanged"/>, after the Radix convention.</summary>
     public Action<string>? OnValueChange { get; set; }
 
+    /// <summary>Called once when the value reaches <see cref="MaxLength"/> (or the number of slots).</summary>
+    public Action<string>? OnComplete { get; set; }
+
     /// <summary>Disables every slot and sets <c>aria-disabled</c> on the group.</summary>
     public bool Disabled { get; set; }
 
@@ -80,7 +83,7 @@ public sealed partial class InputOTP : Component
     {
         string value = _value.Sync(Value is not null, Value ?? "", DefaultValue ?? "", ValueChanged + OnValueChange);
         var scope = new Scope(_value, value, Disabled, Invalid, MaxLength, CreateFilter(), AriaLabel, _slots, _focused,
-            Invalidate);
+            Invalidate, OnComplete);
         var container = new Div { Id = Id, Ref = Ref, Children = Children ?? new NodeList() };
         container.MergeAttributes(Rest);
         container.Role = Role.Group;
@@ -88,9 +91,7 @@ public sealed partial class InputOTP : Component
         container.Attributes["data-slot"] = "input-otp";
         container.Attributes["data-disabled"] = Disabled ? "" : null;
         container.Attributes["aria-disabled"] = Disabled ? "true" : null;
-        container.Class = TailwindMerge.Cn(
-            TailwindMerge.Cn(DefaultContainerClass, Class),
-            container.Class.Text);
+        container.Class = TailwindMerge.Cn(DefaultContainerClass, container.Class.Text, ContainerClass, Class);
         return Provide(scope, container);
     }
 
@@ -111,9 +112,11 @@ public sealed partial class InputOTP : Component
         readonly ControllableState<string> _state;
         readonly State<int?> _focused;
         readonly Action _requestRender;
+        readonly Action<string>? _onComplete;
 
         internal Scope(ControllableState<string> state, string value, bool disabled, bool invalid, int? maxLength,
-            Func<char, bool> isAllowed, string? ariaLabel, OtpSlots slots, State<int?> focused, Action requestRender)
+            Func<char, bool> isAllowed, string? ariaLabel, OtpSlots slots, State<int?> focused, Action requestRender,
+            Action<string>? onComplete)
         {
             _state = state;
             Value = value;
@@ -125,6 +128,7 @@ public sealed partial class InputOTP : Component
             Slots = slots;
             _focused = focused;
             _requestRender = requestRender;
+            _onComplete = onComplete;
         }
 
         internal string Value { get; }
@@ -161,8 +165,12 @@ public sealed partial class InputOTP : Component
 
         internal void SetValue(string value)
         {
+            string previous = Value;
             _state.Set(value);
             _requestRender();
+            int capacity = Capacity;
+            if (capacity > 0 && value.Length == capacity && !string.Equals(previous, value, StringComparison.Ordinal))
+                _onComplete?.Invoke(value);
         }
 
         internal void RequestRender() => _requestRender();
@@ -216,7 +224,7 @@ public sealed partial class InputOTPSlot : Component
         "outline-none transition-all motion-reduce:transition-none first:rounded-l-md first:border-l last:rounded-r-md " +
         "aria-invalid:border-destructive data-[active=true]:z-10 data-[active=true]:border-ring data-[active=true]:ring-[3px] " +
         "data-[active=true]:ring-ring/50 data-[active=true]:aria-invalid:border-destructive " +
-        "dark:bg-input/30 dark:data-[active=true]:aria-invalid:ring-destructive/20 dark:data-[active=true]:aria-invalid:ring-destructive/40";
+        "data-[active=true]:aria-invalid:ring-destructive/20 dark:bg-input/30 dark:data-[active=true]:aria-invalid:ring-destructive/40";
 
     /// <summary>The zero-based slot index. Slots are expected to use consecutive indexes.</summary>
     public int Index { get; set; }
@@ -245,6 +253,7 @@ public sealed partial class InputOTPSlot : Component
         };
         input.Attributes["data-slot"] = "input-otp-slot";
         input.Attributes["data-active"] = InputOtpParts.Bool(active);
+        input.Attributes["data-fake-caret"] = active && character.Length == 0 ? "true" : null;
         input.Attributes["data-index"] = Index.ToString(CultureInfo.InvariantCulture);
         input.Attributes["inputmode"] = InputOtpParts.InputMode(scope);
         input.Attributes["maxlength"] = "1";
@@ -276,6 +285,7 @@ public sealed partial class InputOTPSlot : Component
 public sealed partial class InputOTPSeparator : Component
 {
     public string? Class { get; set; }
+    public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
     protected override Node Build()
@@ -284,7 +294,10 @@ public sealed partial class InputOTPSeparator : Component
         separator.MergeAttributes(Rest);
         separator.Attributes["data-slot"] = "input-otp-separator";
         separator.Class = TailwindMerge.Cn(separator.Class.Text, Class);
-        separator.Children.Add(SelectParts.Glyph(LucideIcons.Minus, "input-otp-separator-icon", "size-4"));
+        if (Children is { Count: > 0 })
+            separator.Children.AddRange(Children);
+        else
+            separator.Children.Add(SelectParts.Glyph(LucideIcons.Minus, "input-otp-separator-icon", "size-4"));
         return separator;
     }
 }

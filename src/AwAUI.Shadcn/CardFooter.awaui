@@ -1,11 +1,18 @@
-<div data-slot="card-footer"
-     class="@AwAUI.Tailwind.TailwindMerge.Cn("flex items-center px-6 [.border-t]:pt-6", Class)"
-     @attributes="Rest">
-    @Children
-</div>
+@(BuildCardFooter())
 
 @code {
+    const string FooterClass = "flex items-center px-6 [.border-t]:pt-6";
+
     public string? Class { get; set; }
+    public string? Style { get; set; }
+    public Ref<Element>? Ref { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
+
+    Node BuildCardFooter()
+    {
+        var footer = new Div { Style = Style, Ref = Ref, Children = Children ?? new NodeList() };
+        footer.MergeAttributes(VisualPart.Attributes("card-footer", FooterClass, Class, Rest));
+        return footer;
+    }
 }

@@ -239,7 +239,7 @@ public sealed partial class ReasoningTrigger : Component
                 StaticParts.Glyph(IsStreaming ? LucideIcons.LoaderCircle : LucideIcons.Info,
                     IsStreaming ? "size-3.5 animate-spin text-muted-foreground" : "size-3.5 text-muted-foreground"),
                 new Span { Children = new NodeList { new TextNode(label) } },
-                StaticParts.Glyph(LucideIcons.ChevronDown, "size-3.5 text-muted-foreground"),
+                StaticParts.Glyph(LucideIcons.ChevronDown, "size-3.5 text-muted-foreground transition-transform duration-200 group-data-[state=open]/collapsible-trigger:rotate-180 motion-reduce:transition-none"),
             };
 
         return new CollapsibleTrigger
@@ -297,7 +297,7 @@ public sealed partial class ChainOfThoughtHeader : Component
     {
         var content = new NodeList
         {
-            StaticParts.Glyph(LucideIcons.ChevronDown, "size-3.5 text-muted-foreground"),
+            StaticParts.Glyph(LucideIcons.ChevronDown, "size-3.5 text-muted-foreground transition-transform duration-200 group-data-[state=open]/collapsible-trigger:rotate-180 motion-reduce:transition-none"),
             new Span { Class = "text-xs font-medium text-foreground", Children = Children ?? new NodeList { new TextNode("Chain of Thought") } },
         };
         return new CollapsibleTrigger
@@ -394,7 +394,7 @@ public sealed partial class SourcesTrigger : Component
             : new NodeList
             {
                 new Span { Children = new NodeList { new TextNode(string.Format(CultureInfo.InvariantCulture, "Used {0} sources", Count)) } },
-                StaticParts.Glyph(LucideIcons.ChevronDown, "size-3.5"),
+                StaticParts.Glyph(LucideIcons.ChevronDown, "size-3.5 transition-transform duration-200 group-data-[state=open]/collapsible-trigger:rotate-180 motion-reduce:transition-none"),
             };
         return new CollapsibleTrigger
         {
@@ -519,7 +519,7 @@ public sealed partial class ToolHeader : Component
                     new Badge { Variant = badgeVariant, Children = new NodeList { new TextNode(badgeText) } },
                 },
             },
-            StaticParts.Glyph(LucideIcons.ChevronDown, "size-3.5 text-muted-foreground shrink-0"),
+            StaticParts.Glyph(LucideIcons.ChevronDown, "size-3.5 text-muted-foreground shrink-0 transition-transform duration-200 group-data-[state=open]/collapsible-trigger:rotate-180 motion-reduce:transition-none"),
         };
         return new CollapsibleTrigger
         {
@@ -833,7 +833,7 @@ public sealed partial class AiTaskTrigger : Component
         {
             StaticParts.Glyph(LucideIcons.Search, "size-3.5"),
             new Span { Children = new NodeList { new TextNode(Title) } },
-            StaticParts.Glyph(LucideIcons.ChevronDown, "size-3.5"),
+            StaticParts.Glyph(LucideIcons.ChevronDown, "size-3.5 transition-transform duration-200 group-data-[state=open]/collapsible-trigger:rotate-180 motion-reduce:transition-none"),
         },
     };
 }
@@ -950,7 +950,7 @@ public sealed partial class FileTreeFolder : Component
                 Class = "flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-foreground hover:bg-accent cursor-pointer",
                 Children = new NodeList
                 {
-                    StaticParts.Glyph(LucideIcons.ChevronDown, "size-3.5 text-muted-foreground"),
+                    StaticParts.Glyph(LucideIcons.ChevronRight, "size-3.5 text-muted-foreground transition-transform duration-200 group-data-[state=open]/collapsible-trigger:rotate-90 motion-reduce:transition-none"),
                     StaticParts.Glyph(LucideIcons.Folder, "size-3.5 text-muted-foreground"),
                     new Span { Children = new NodeList { new TextNode(Name) } },
                 },
@@ -1080,7 +1080,7 @@ public sealed partial class StackTrace : Component
                                 new Span { Class = "truncate text-xs text-foreground", Children = new NodeList { new TextNode(Message) } },
                             },
                         },
-                        StaticParts.Glyph(LucideIcons.ChevronDown, "size-3.5 text-muted-foreground shrink-0"),
+                        StaticParts.Glyph(LucideIcons.ChevronDown, "size-3.5 text-muted-foreground shrink-0 transition-transform duration-200 group-data-[state=open]/collapsible-trigger:rotate-180 motion-reduce:transition-none"),
                     },
                 },
                 new CollapsibleContent
@@ -1213,8 +1213,13 @@ public sealed partial class Subagent : Component
                         Class = "flex items-center gap-2 min-w-0",
                         Children = new NodeList
                         {
-                            StaticParts.Glyph(State == SubagentState.Running ? LucideIcons.LoaderCircle : LucideIcons.CircleCheck,
-                                State == SubagentState.Running ? "size-3.5 animate-spin text-muted-foreground" : "size-3.5 text-foreground"),
+                            State switch
+                            {
+                                SubagentState.Running => StaticParts.Glyph(LucideIcons.LoaderCircle, "size-3.5 animate-spin text-muted-foreground"),
+                                SubagentState.Completed => StaticParts.Glyph(LucideIcons.CircleCheck, "size-3.5 text-foreground"),
+                                SubagentState.Failed => StaticParts.Glyph(LucideIcons.OctagonX, "size-3.5 text-destructive"),
+                                _ => StaticParts.Glyph(LucideIcons.Circle, "size-3.5 text-muted-foreground"),
+                            },
                             new Span { Class = "text-xs font-semibold text-foreground", Children = new NodeList { new TextNode(Name) } },
                             !string.IsNullOrEmpty(Role)
                                 ? new Span { Class = "text-xs text-muted-foreground", Children = new NodeList { new TextNode(Role!) } }

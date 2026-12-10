@@ -3,7 +3,10 @@
         <Card>
             <CardHeader>
                 <CardTitle>Workspace Deployment</CardTitle>
-                <CardDescription>Card, AvatarGroup, Progress, Separator, and Spinner.</CardDescription>
+                <CardDescription>Card, CardAction, AvatarGroup, Progress (determinate &amp; indeterminate), and Spinner.</CardDescription>
+                <CardAction>
+                    <Badge Variant="BadgeVariant.Outline">v4.0</Badge>
+                </CardAction>
             </CardHeader>
             <CardContent Class="ex-col">
                 <div class="ex-row">
@@ -21,6 +24,8 @@
                 <div class="ex-col">
                     <text class="ex-muted">Build progress (@_progress.Value.ToString("0")%)</text>
                     <Progress Value="@_progress.Value" />
+                    <text class="ex-muted text-xs mt-1">Indeterminate sync</text>
+                    <Progress />
                 </div>
                 <div class="ex-row">
                     <Spinner />

@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using AwAUI.Controls.Primitives;
+using AwAUI.Icons.Lucide;
 using AwAUI.Layout;
 using AwAUI.UI;
 using UIButton = AwAUI.UI.Button;
@@ -20,9 +21,8 @@ namespace AwAUI.Shadcn;
 public sealed partial class DatePicker : Component
 {
     const string TriggerClass =
-        "inline-flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-transparent px-3 py-2 " +
-        "text-left text-sm shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] " +
-        "focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30 dark:hover:bg-input/50";
+        "w-full min-w-0 justify-start gap-2 px-3 py-2 text-left font-normal " +
+        "aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40";
     const string PlaceholderClass = "text-muted-foreground";
     const string ContentClass = "w-auto p-0";
     const string FooterClass = "flex items-center justify-end border-t p-2";
@@ -141,6 +141,14 @@ public sealed partial class DatePicker : Component
 
     public bool ShowOutsideDays { get; set; } = true;
 
+    public bool ShowWeekNumbers { get; set; }
+
+    public CalendarCaptionLayout CaptionLayout { get; set; }
+
+    public bool ShowYearNavigation { get; set; }
+
+    public bool Invalid { get; set; }
+
     /// <summary>Adds a Clear action to the popover footer.</summary>
     public bool ShowClear { get; set; }
 
@@ -203,7 +211,8 @@ public sealed partial class DatePicker : Component
 
         var trigger = TabsParts.Style(new UIButton { Disabled = Disabled, Ref = Ref },
             "date-picker-trigger",
-            TriggerClass + (empty ? " " + PlaceholderClass : ""),
+            Button.VariantsClass(ButtonVariant.Outline, ButtonSize.Default,
+                TriggerClass + (empty ? " " + PlaceholderClass : "")),
             Class, Rest);
         trigger.Attributes["type"] = "button";
         trigger.Attributes["data-state"] = open ? "open" : "closed";
@@ -212,6 +221,8 @@ public sealed partial class DatePicker : Component
         trigger.Attributes["data-disabled"] = Disabled ? "" : null;
         trigger.Attributes["data-selection-mode"] = rangeMode ? "range" : "single";
         trigger.Attributes["aria-disabled"] = TabsParts.Bool(Disabled);
+        if (Invalid) trigger.Attributes["aria-invalid"] = "true";
+        trigger.Children.Add(SelectParts.Glyph(LucideIcons.Calendar, "date-picker-icon", "size-4 shrink-0 text-muted-foreground"));
         trigger.Children.Add(new UIText(Label(selected, range, culture)));
         trigger.OnKeyDown = EventComposition.Compose(trigger.OnKeyDown, e =>
         {
@@ -244,6 +255,9 @@ public sealed partial class DatePicker : Component
             FirstDayOfWeek = FirstDayOfWeek,
             WeekStartsOn = WeekStartsOn,
             ShowOutsideDays = ShowOutsideDays,
+            ShowWeekNumbers = ShowWeekNumbers,
+            CaptionLayout = CaptionLayout,
+            ShowYearNavigation = ShowYearNavigation,
             Dir = Dir,
             Disabled = Disabled,
             Culture = culture,

@@ -4,7 +4,9 @@ using System.Globalization;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using AwAUI.Controls.Primitives;
 using AwAUI.Icons.Lucide;
+using AwAUI.Platform;
 using AwAUI.Svg;
 using AwAUI.Tailwind;
 using AwAUI.UI;
@@ -34,6 +36,14 @@ public sealed class ToastOptions
 
     public Action? OnAction { get; set; }
 
+    /// <summary>Optional secondary cancel button label. Clicking it runs <see cref="OnCancel"/> and dismisses the toast.</summary>
+    public string? CancelLabel { get; set; }
+
+    public Action? OnCancel { get; set; }
+
+    /// <summary>Optional custom content node rendered inside the toast body.</summary>
+    public Node? Content { get; set; }
+
     /// <summary>Shows the close button in the corner. Off by default, like Sonner's <c>closeButton</c> prop.</summary>
     public bool CloseButton { get; set; }
 
@@ -47,6 +57,9 @@ public sealed class ToastOptions
 
     /// <summary>Called once when the toast leaves the store, for any reason.</summary>
     public Action? OnDismiss { get; set; }
+
+    /// <summary>Called when the toast dismisses automatically after <see cref="Duration"/> elapses.</summary>
+    public Action? OnAutoClose { get; set; }
 }
 
 /// <summary>One immutable toast record. The store replaces its array on every change.</summary>
@@ -76,6 +89,7 @@ public sealed class ToastStore
 {
     static long s_nextId;
     readonly State<ToastEntry[]> _entries = new(Array.Empty<ToastEntry>());
+    internal event Action<ToastEntry>? EntryDismissed;
 
     /// <summary>Current toasts, oldest first. Reading registers a dependency on the calling component.</summary>
     public IReadOnlyList<ToastEntry> Toasts => _entries.Value;
@@ -111,6 +125,21 @@ public sealed class ToastStore
     /// <summary>Convenience overload for a title-only toast.</summary>
     public string Show(string title, string? description = null) =>
         Show(new ToastOptions { Title = title, Description = description });
+
+    public string Success(string title, string? description = null) =>
+        Show(new ToastOptions { Title = title, Description = description, Variant = ToastVariant.Success });
+
+    public string Error(string title, string? description = null) =>
+        Show(new ToastOptions { Title = title, Description = description, Variant = ToastVariant.Error });
+
+    public string Info(string title, string? description = null) =>
+        Show(new ToastOptions { Title = title, Description = description, Variant = ToastVariant.Info });
+
+    public string Warning(string title, string? description = null) =>
+        Show(new ToastOptions { Title = title, Description = description, Variant = ToastVariant.Warning });
+
+    public string Loading(string title, string? description = null) =>
+        Show(new ToastOptions { Title = title, Description = description, Variant = ToastVariant.Loading, Duration = 0 });
 
     /// <summary>
     /// Replaces the options of an existing toast, keeping its identity and position in the queue. Returns false when no
@@ -209,6 +238,7 @@ public sealed class ToastStore
         if (index < current.Length - 1) Array.Copy(current, index + 1, next, index, current.Length - index - 1);
         var removed = current[index];
         _entries.Value = next;
+        EntryDismissed?.Invoke(removed);
         removed.Options.OnDismiss?.Invoke();
         return true;
     }
@@ -219,7 +249,11 @@ public sealed class ToastStore
         var current = _entries.Peek();
         if (current.Length == 0) return;
         _entries.Value = Array.Empty<ToastEntry>();
-        foreach (var entry in current) entry.Options.OnDismiss?.Invoke();
+        foreach (var entry in current)
+        {
+            EntryDismissed?.Invoke(entry);
+            entry.Options.OnDismiss?.Invoke();
+        }
     }
 }
 
@@ -237,8 +271,12 @@ public sealed partial class Toaster : Component
     const string ViewportEmptyBase =
         "pointer-events-none fixed z-50 flex w-0 p-0";
 
+    const int ExitDurationMs = 100;
+
     readonly State<bool> _expanded = new(false);
+    readonly State<int> _exitVersion = new(0);
     readonly Ref<Element> _ownRef = new();
+    readonly Dictionary<string, (ToastEntry Entry, IDisposable Timer)> _exiting = new(StringComparer.Ordinal);
 
     // Expansion is driven by either the pointer or keyboard focus; leaving one source must not collapse while the
     // other is still inside the region.
@@ -254,6 +292,18 @@ public sealed partial class Toaster : Component
     /// collapsed stack until it expands. Defaults to 3, matching Sonner.
     /// </summary>
     public int VisibleToasts { get; set; } = 3;
+
+    /// <summary>When true, toasts stay expanded rather than collapsing into a stack.</summary>
+    public bool Expand { get; set; }
+
+    /// <summary>Applies tinted variant colors to success, info, warning, and error toasts (Sonner <c>richColors</c>).</summary>
+    public bool RichColors { get; set; }
+
+    /// <summary>Global default close button visibility for toasts that do not override it.</summary>
+    public bool CloseButton { get; set; }
+
+    /// <summary>Optional global default auto-dismiss duration in milliseconds.</summary>
+    public int? Duration { get; set; }
 
     /// <summary>
     /// Keyboard shortcut that focuses the toast region (making its actions reachable). Defaults to <c>Alt+T</c>,
@@ -274,7 +324,40 @@ public sealed partial class Toaster : Component
         var store = Store ?? throw new InvalidOperationException(
             "Toaster.Store must reference the ToastStore owned by the application.");
         var toasts = store.Toasts;
-        bool expanded = _expanded.Value;
+        _ = _exitVersion.Value;
+        bool expanded = Expand || _expanded.Value;
+        bool paused = _pointerInside || _focusInside;
+
+        if (_exiting.Count > 0)
+        {
+            foreach (var entry in toasts)
+            {
+                if (_exiting.Remove(entry.Id, out var activeExit))
+                    activeExit.Timer.Dispose();
+            }
+        }
+
+        UseEffect(() =>
+        {
+            void HandleDismissed(ToastEntry entry)
+            {
+                bool reducedMotion = Root?.Pipeline is RenderPipeline pipeline
+                    && pipeline.StyleEngine.Environment.Media.PrefersReducedMotion;
+                var clock = reducedMotion ? null : Root?.Clock;
+                if (clock is null) return;
+                if (_exiting.Remove(entry.Id, out var existing)) existing.Timer.Dispose();
+                string removedId = entry.Id;
+                var timer = clock.Schedule(TimeSpan.FromMilliseconds(ExitDurationMs), () =>
+                {
+                    if (_exiting.Remove(removedId))
+                        _exitVersion.Value = _exitVersion.Peek() + 1;
+                });
+                _exiting[removedId] = (entry, timer);
+            }
+
+            store.EntryDismissed += HandleDismissed;
+            return () => store.EntryDismissed -= HandleDismissed;
+        }, store);
 
         int count = toasts.Count;
         int first = 0;
@@ -296,13 +379,36 @@ public sealed partial class Toaster : Component
                 Position = Position,
                 Index = index,
                 Expanded = expanded,
+                Paused = paused,
+                RichColors = RichColors,
+                DefaultCloseButton = CloseButton,
+                DefaultDuration = Duration,
+                Exiting = false,
+            });
+        }
+
+        foreach (var pair in _exiting)
+        {
+            items.Add(new ToastRow
+            {
+                Key = pair.Key,
+                Entry = pair.Value.Entry,
+                Store = store,
+                Position = Position,
+                Index = index++,
+                Expanded = expanded,
+                Paused = true,
+                RichColors = RichColors,
+                DefaultCloseButton = CloseButton,
+                DefaultDuration = Duration,
+                Exiting = true,
             });
         }
 
         string listClass = "relative flex w-full flex-col gap-2" +
             (ToastRow.IsBottom(Position) ? " flex-col-reverse" : "");
 
-        string viewportBase = count > 0 ? ViewportBase : ViewportEmptyBase;
+        string viewportBase = items.Count > 0 ? ViewportBase : ViewportEmptyBase;
         var attributes = DialogAttributes.ForPart("sonner-toaster", Rest, Class, viewportBase + " " + PositionClass(Position));
         attributes["role"] = Role.Status;
         attributes["aria-live"] = "polite";
@@ -360,6 +466,12 @@ public sealed partial class Toaster : Component
         return viewport;
     }
 
+    protected override void OnUnmount()
+    {
+        foreach (var pair in _exiting) pair.Value.Timer.Dispose();
+        _exiting.Clear();
+    }
+
     void SetPointerInside(bool inside)
     {
         _pointerInside = inside;
@@ -400,15 +512,30 @@ internal sealed partial class ToastRow : Component
 {
     const string ToastBase =
         "group pointer-events-auto relative flex w-full items-start gap-3 overflow-hidden rounded-md border bg-popover p-4 " +
-        "text-popover-foreground shadow-lg data-[state=open]:animate-aw-popup-in motion-reduce:animate-none! " +
+        "text-popover-foreground shadow-lg transition-[transform,opacity] duration-200 ease-out motion-reduce:animate-none! motion-reduce:transition-none " +
         "data-[variant=error]:border-destructive/50";
+
+    const string RichColorsClasses =
+        "data-[variant=success]:bg-emerald-50 data-[variant=success]:text-emerald-950 data-[variant=success]:border-emerald-200 " +
+        "dark:data-[variant=success]:bg-emerald-950 dark:data-[variant=success]:text-emerald-50 dark:data-[variant=success]:border-emerald-800 " +
+        "data-[variant=info]:bg-sky-50 data-[variant=info]:text-sky-950 data-[variant=info]:border-sky-200 " +
+        "dark:data-[variant=info]:bg-sky-950 dark:data-[variant=info]:text-sky-50 dark:data-[variant=info]:border-sky-800 " +
+        "data-[variant=warning]:bg-amber-50 data-[variant=warning]:text-amber-950 data-[variant=warning]:border-amber-200 " +
+        "dark:data-[variant=warning]:bg-amber-950 dark:data-[variant=warning]:text-amber-50 dark:data-[variant=warning]:border-amber-800 " +
+        "data-[variant=error]:bg-destructive/10 data-[variant=error]:text-destructive data-[variant=error]:border-destructive/40";
+
+    readonly State<bool> _swiping = new(false);
 
     ToastStore _store = null!;
     ToastEntry _entry = null!;
+    PointerDragSession<TimeSpan> _drag;
+    Element? _swipeHost;
+    float _liveSwipeX;
 
     IDisposable? _timer;
     int _version;
     bool _paused;
+    bool _rowHover;
     int _remainingMs;
     TimeSpan _startedAt;
 
@@ -422,6 +549,14 @@ internal sealed partial class ToastRow : Component
     /// <summary>Whether the region is expanded; collapsed non-front toasts overlap behind the front one.</summary>
     public bool Expanded { get; set; }
 
+    /// <summary>Whether the containing toaster region is hovered or focused, pausing all stacked toast timers.</summary>
+    public bool Paused { get; set; }
+
+    public bool RichColors { get; set; }
+    public bool DefaultCloseButton { get; set; }
+    public int? DefaultDuration { get; set; }
+    public bool Exiting { get; set; }
+
     internal static bool IsBottom(ToasterPosition position) =>
         position is ToasterPosition.BottomLeft or ToasterPosition.BottomCenter or ToasterPosition.BottomRight;
 
@@ -430,16 +565,24 @@ internal sealed partial class ToastRow : Component
         _store = Store;
         _entry = Entry;
         var options = Entry.Options;
+        bool showClose = options.CloseButton || DefaultCloseButton;
+        int effectiveDuration = options.Duration == 4000 && DefaultDuration is { } d ? d : options.Duration;
+        bool swiping = _swiping.Value;
 
-        string classes = TailwindMerge.Cn(ToastBase, options.CloseButton ? "pr-10" : "pr-4");
-        var root = new Div { Class = classes, Style = StackStyle() };
+        string classes = TailwindMerge.Cn(
+            ToastBase,
+            RichColors ? RichColorsClasses : null,
+            swiping ? "transition-none" : null,
+            showClose ? "pr-10" : "pr-4");
+        var root = new Div { Class = classes, Style = StackStyle(_liveSwipeX) };
         root.Attributes["data-slot"] = "sonner-toast";
         root.Attributes["data-variant"] = VariantName(options.Variant);
-        root.Attributes["data-state"] = "open";
+        root.Attributes["data-state"] = Exiting ? "closed" : "open";
         root.Attributes["data-position"] = PositionName(Position);
         root.Attributes["data-index"] = Index.ToString(CultureInfo.InvariantCulture);
         root.Attributes["data-front"] = Index == 0 ? "true" : "false";
         root.Attributes["data-expanded"] = Expanded ? "true" : "false";
+        if (swiping) root.Attributes["data-swiping"] = "true";
         root.Role = Role.ListItem;
 
         var icon = IconFor(options.Variant);
@@ -463,7 +606,29 @@ internal sealed partial class ToastRow : Component
             description.Attributes["data-description"] = "";
             content.Children.Add(description);
         }
+        if (options.Content is not null)
+            content.Children.Add(options.Content);
         root.Children.Add(content);
+
+        if (!string.IsNullOrEmpty(options.CancelLabel))
+        {
+            var cancel = new UIButton
+            {
+                Role = Role.Button,
+                Children = [new UIText(options.CancelLabel!)],
+                Class = "inline-flex h-8 shrink-0 items-center justify-center rounded-md bg-muted px-3 text-sm font-medium text-muted-foreground " +
+                    "transition-colors hover:bg-muted/80 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
+            };
+            cancel.Attributes["data-slot"] = "sonner-cancel";
+            cancel.Attributes["type"] = "button";
+            cancel.OnClick = e =>
+            {
+                if (e.DefaultPrevented) return;
+                options.OnCancel?.Invoke();
+                Dismiss();
+            };
+            root.Children.Add(cancel);
+        }
 
         if (!string.IsNullOrEmpty(options.ActionLabel))
         {
@@ -485,12 +650,12 @@ internal sealed partial class ToastRow : Component
             root.Children.Add(action);
         }
 
-        if (options.CloseButton)
+        if (showClose)
         {
             var close = new UIButton
             {
                 Role = Role.Button,
-                Class = "absolute top-2 right-2 inline-flex size-6 items-center justify-center rounded-md opacity-70 " +
+                Class = "absolute top-2 end-2 inline-flex size-6 items-center justify-center rounded-md opacity-70 " +
                     "transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
                 Children = [SelectParts.Glyph(LucideIcons.X, "sonner-close-icon", "size-3.5")],
             };
@@ -506,27 +671,122 @@ internal sealed partial class ToastRow : Component
 
         root.OnPointerEnter = e =>
         {
-            if (e.PointerType != AwAUI.Platform.PointerType.Touch) Pause();
+            if (e.PointerType != AwAUI.Platform.PointerType.Touch)
+            {
+                _rowHover = true;
+                SyncPauseState();
+            }
         };
         root.OnPointerLeave = e =>
         {
-            if (e.PointerType != AwAUI.Platform.PointerType.Touch) Resume();
+            if (e.PointerType != AwAUI.Platform.PointerType.Touch)
+            {
+                _rowHover = false;
+                SyncPauseState();
+            }
         };
+        root.OnPointerDown = HandleSwipeDown;
+        root.OnPointerMove = HandleSwipeMove;
+        root.OnPointerUp = HandleSwipeUp;
+        root.OnPointerCancel = HandleSwipeCancel;
+
         UseEffect(() =>
         {
-            _remainingMs = options.Duration;
-            _paused = false;
-            StartTimer();
+            _remainingMs = effectiveDuration;
+            _paused = Paused || _rowHover || Exiting;
+            if (!Exiting) StartTimer();
             return CancelTimer;
-        }, Entry.Id, Entry);
+        }, Entry.Id, Entry, effectiveDuration, Exiting);
+
+        UseEffect(() =>
+        {
+            SyncPauseState();
+            return null;
+        }, Paused, Exiting);
         return root;
+    }
+
+    void SyncPauseState()
+    {
+        bool shouldPause = Exiting || Paused || _rowHover || _swiping.Peek();
+        if (shouldPause) Pause();
+        else Resume();
+    }
+
+    void HandleSwipeDown(PointerEvent e)
+    {
+        if (Exiting || e.DefaultPrevented || e.Button != PointerButtons.Left) return;
+        if (e.CurrentTarget is not Element host) return;
+        for (var target = e.Target; target is not null && !ReferenceEquals(target, host); target = target.Parent)
+            if (target.IsFocusable) return;
+        _drag.Begin(host, e, e.Timestamp);
+        _swipeHost = host;
+        _liveSwipeX = 0f;
+        _swiping.Value = true;
+        SyncPauseState();
+    }
+
+    void HandleSwipeMove(PointerEvent e)
+    {
+        if (!_drag.IsActiveFor(e) || !_swiping.Peek()) return;
+        float dx = e.Position.X - _drag.StartPosition.X;
+        if (Position is ToasterPosition.TopRight or ToasterPosition.BottomRight)
+            dx = Math.Max(0f, dx);
+        else if (Position is ToasterPosition.TopLeft or ToasterPosition.BottomLeft)
+            dx = Math.Min(0f, dx);
+        _liveSwipeX = dx;
+        if (_swipeHost is { } host)
+        {
+            if (dx == 0f) host.SetStyleOverride("transform", null);
+            else if (!Expanded && Index > 0)
+            {
+                int offset = (IsBottom(Position) ? -1 : 1) * Index * 14;
+                double scale = Math.Max(0.75, 1 - Index * 0.05);
+                host.SetStyleOverride("transform", "translate3d(" + dx.ToString("0.###", CultureInfo.InvariantCulture) + "px, "
+                    + offset.ToString(CultureInfo.InvariantCulture) + "px, 0) scale(" + scale.ToString("0.###", CultureInfo.InvariantCulture) + ")");
+            }
+            else
+            {
+                host.SetStyleOverride("transform", "translate3d(" + dx.ToString("0.###", CultureInfo.InvariantCulture) + "px, 0, 0)");
+            }
+        }
+    }
+
+    void HandleSwipeUp(PointerEvent e)
+    {
+        if (!_drag.EndIfMatches(e, out var startTime)) return;
+        float dx = _liveSwipeX;
+        _swipeHost?.SetStyleOverride("transform", null);
+        _swipeHost = null;
+        _swiping.Value = false;
+        double elapsedMs = Math.Max(1d, (e.Timestamp - startTime).TotalMilliseconds);
+        float absDx = Math.Abs(dx);
+        if (absDx >= 48f || absDx / elapsedMs > 0.5f)
+        {
+            Dismiss();
+        }
+        else
+        {
+            _liveSwipeX = 0f;
+            SyncPauseState();
+        }
+    }
+
+    void HandleSwipeCancel(PointerEvent e)
+    {
+        if (!_drag.EndIfMatches(e)) return;
+        _swipeHost?.SetStyleOverride("transform", null);
+        _swipeHost = null;
+        _swiping.Value = false;
+        _liveSwipeX = 0f;
+        SyncPauseState();
     }
 
     /// <summary>
     /// Stacking offsets, exposed as custom properties for styling, plus the literal transform that makes collapsed
     /// toasts overlap. Non-front toasts sit behind the front toast, peeking out by 14px each and scaling down slightly.
     /// </summary>
-    string StackStyle()
+    string StackStyle(float swipeX)
     {
         int z = 200 - Index;
         var style = new StringBuilder();
@@ -542,10 +802,20 @@ internal sealed partial class ToastRow : Component
             int offset = (bottom ? -1 : 1) * Index * 14;
             double scale = Math.Max(0.75, 1 - Index * 0.05);
             style.Append("left:0;right:0;")
-                .Append(bottom ? "bottom:0;" : "top:0;")
-                .Append("transform:translateY(").Append(offset.ToString(CultureInfo.InvariantCulture))
-                .Append("px) scale(").Append(scale.ToString("0.###", CultureInfo.InvariantCulture)).Append(");")
-                .Append("transform-origin:").Append(bottom ? "bottom center;" : "top center;");
+                .Append(bottom ? "bottom:0;" : "top:0;");
+            if (swipeX == 0f)
+                style.Append("transform:translateY(").Append(offset.ToString(CultureInfo.InvariantCulture))
+                    .Append("px) scale(").Append(scale.ToString("0.###", CultureInfo.InvariantCulture)).Append(");");
+            else
+                style.Append("transform:translate3d(").Append(swipeX.ToString("0.###", CultureInfo.InvariantCulture))
+                    .Append("px, ").Append(offset.ToString(CultureInfo.InvariantCulture))
+                    .Append("px, 0) scale(").Append(scale.ToString("0.###", CultureInfo.InvariantCulture)).Append(");");
+            style.Append("transform-origin:").Append(bottom ? "bottom center;" : "top center;");
+        }
+        else if (swipeX != 0f)
+        {
+            style.Append("--aw-toast-exit-x:").Append(swipeX.ToString("0.###", CultureInfo.InvariantCulture)).Append("px;")
+                .Append("transform:translate3d(").Append(swipeX.ToString("0.###", CultureInfo.InvariantCulture)).Append("px, 0, 0);");
         }
         return style.ToString();
     }
@@ -600,6 +870,7 @@ internal sealed partial class ToastRow : Component
         {
             if (version != _version) return;
             _timer = null;
+            _entry.Options.OnAutoClose?.Invoke();
             Dismiss();
         });
     }

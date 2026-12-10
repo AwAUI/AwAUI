@@ -92,7 +92,7 @@ public sealed partial class CommandList : Component
     protected override Node Build()
     {
         var scope = Use<CommandScope>();
-        var node = TabsParts.Style(new Div { Children = Children ?? new NodeList() },
+        var node = TabsParts.Style(new Div { Children = scope.OrderChildren(Children) },
             "command-list", ListClass, Class, Rest);
         node.Id = Id;
         if (!scope.SuppressListRole)
@@ -163,7 +163,7 @@ public sealed partial class CommandGroup : Component
             heading.Id = _headingId;
             children.Add(heading);
         }
-        children.AddRange(Children);
+        children.AddRange(scope.OrderChildren(Children));
 
         var node = TabsParts.Style(new Div { Role = Role.Group, Children = children },
             "command-group", GroupClass, Class, Rest);
@@ -177,8 +177,12 @@ public sealed partial class CommandSeparator : Component
     public string? Class { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
-    protected override Node Build() =>
-        TabsParts.Style(new Div { Role = Role.Separator }, "command-separator", "-mx-1 h-px bg-border", Class, Rest);
+    protected override Node Build()
+    {
+        var scope = Use<CommandScope>();
+        if (!scope.SeparatorVisible(this)) return new Fragment();
+        return TabsParts.Style(new Div { Role = Role.Separator }, "command-separator", "-mx-1 h-px bg-border", Class, Rest);
+    }
 }
 
 public sealed partial class CommandItem : Component

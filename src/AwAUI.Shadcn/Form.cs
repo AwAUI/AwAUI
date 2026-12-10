@@ -519,10 +519,175 @@ public sealed partial class FormControl : Component
                 return BindBuiltInTextarea(textarea, field, id, describedBy);
             case BuiltInInput input:
                 return BindBuiltInInput(input, field, id, describedBy);
+            case Checkbox checkbox:
+                return BindCheckbox(checkbox, field, id, describedBy);
+            case Switch toggleSwitch:
+                return BindSwitch(toggleSwitch, field, id, describedBy);
+            case Select select:
+                return BindSelect(select, field);
+            case NativeSelect nativeSelect:
+                return BindNativeSelect(nativeSelect, field, describedBy);
+            case RadioGroup radioGroup:
+                return BindRadioGroup(radioGroup, field, describedBy);
+            case Slider slider:
+                return BindSlider(slider, field, id, describedBy);
             default:
                 // Custom control: keep it as-is; the effect above adds the IDs and ARIA to the first nested input.
                 return new Fragment(Children ?? new NodeList());
         }
+    }
+
+    static Checkbox BindCheckbox(Checkbox source, FormFieldScope field, string id, string describedBy)
+    {
+        bool isChecked = string.Equals(field.Value, "true", StringComparison.OrdinalIgnoreCase);
+        var attributes = FormParts.ControlAttributes(source.Rest, field, describedBy);
+        var external = source.CheckedChanged + source.OnCheckedChange;
+        return new Checkbox
+        {
+            Key = source.Key,
+            Id = id,
+            Checked = isChecked,
+            CheckedChanged = value =>
+            {
+                field.Controller.SetValue(field.Name, value ? "true" : "false");
+                external?.Invoke(value);
+            },
+            Indeterminate = source.Indeterminate,
+            IndeterminateChanged = source.IndeterminateChanged,
+            Disabled = source.Disabled,
+            Class = source.Class,
+            Ref = source.Ref,
+            OnClick = source.OnClick,
+            Rest = attributes,
+        };
+    }
+
+    static Switch BindSwitch(Switch source, FormFieldScope field, string id, string describedBy)
+    {
+        bool isChecked = string.Equals(field.Value, "true", StringComparison.OrdinalIgnoreCase);
+        var attributes = FormParts.ControlAttributes(source.Rest, field, describedBy);
+        var external = source.CheckedChanged + source.OnCheckedChange;
+        return new Switch
+        {
+            Key = source.Key,
+            Id = id,
+            Checked = isChecked,
+            CheckedChanged = value =>
+            {
+                field.Controller.SetValue(field.Name, value ? "true" : "false");
+                external?.Invoke(value);
+            },
+            Disabled = source.Disabled,
+            Size = source.Size,
+            Class = source.Class,
+            Ref = source.Ref,
+            OnClick = source.OnClick,
+            Rest = attributes,
+        };
+    }
+
+    static Select BindSelect(Select source, FormFieldScope field)
+    {
+        var external = source.ValueChanged + source.OnValueChange;
+        return new Select
+        {
+            Key = source.Key,
+            Value = field.Value,
+            ValueChanged = value =>
+            {
+                field.Controller.SetValue(field.Name, value);
+                external?.Invoke(value);
+            },
+            Open = source.Open,
+            DefaultOpen = source.DefaultOpen,
+            OpenChanged = source.OpenChanged,
+            OnOpenChange = source.OnOpenChange,
+            Disabled = source.Disabled,
+            Required = source.Required,
+            Children = source.Children,
+        };
+    }
+
+    static NativeSelect BindNativeSelect(NativeSelect source, FormFieldScope field, string describedBy)
+    {
+        var attributes = FormParts.ControlAttributes(source.Rest, field, describedBy);
+        var external = source.ValueChanged + source.OnValueChange;
+        return new NativeSelect
+        {
+            Key = source.Key,
+            Value = field.Value,
+            ValueChanged = value =>
+            {
+                field.Controller.SetValue(field.Name, value);
+                external?.Invoke(value);
+            },
+            Disabled = source.Disabled,
+            Required = source.Required,
+            Name = source.Name ?? field.Name,
+            Invalid = source.Invalid || field.Error is not null,
+            Size = source.Size,
+            Class = source.Class,
+            Children = source.Children,
+            Rest = attributes,
+        };
+    }
+
+    static RadioGroup BindRadioGroup(RadioGroup source, FormFieldScope field, string describedBy)
+    {
+        var attributes = FormParts.ControlAttributes(source.Rest, field, describedBy);
+        var external = source.ValueChanged + source.OnValueChange;
+        return new RadioGroup
+        {
+            Key = source.Key,
+            Value = field.Value,
+            ValueChanged = value =>
+            {
+                field.Controller.SetValue(field.Name, value);
+                external?.Invoke(value);
+            },
+            Disabled = source.Disabled,
+            Required = source.Required,
+            Loop = source.Loop,
+            Orientation = source.Orientation,
+            Dir = source.Dir,
+            Class = source.Class,
+            Children = source.Children,
+            Rest = attributes,
+        };
+    }
+
+    static Slider BindSlider(Slider source, FormFieldScope field, string id, string describedBy)
+    {
+        double parsed = double.TryParse(field.Value, System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out double v)
+            ? v
+            : source.DefaultValue ?? source.Min;
+        var attributes = FormParts.ControlAttributes(source.Rest, field, describedBy);
+        var external = source.ValueChanged + source.OnValueChange;
+        return new Slider
+        {
+            Key = source.Key,
+            Id = id,
+            Min = source.Min,
+            Max = source.Max,
+            Step = source.Step,
+            Orientation = source.Orientation,
+            Inverted = source.Inverted,
+            Dir = source.Dir,
+            Value = parsed,
+            ValueChanged = value =>
+            {
+                field.Controller.SetValue(field.Name, value.ToString("G", System.Globalization.CultureInfo.InvariantCulture));
+                external?.Invoke(value);
+            },
+            OnValueCommit = source.OnValueCommit,
+            ValueText = source.ValueText,
+            FormatValueText = source.FormatValueText,
+            Disabled = source.Disabled,
+            Class = source.Class,
+            Ref = source.Ref,
+            Rest = attributes,
+        };
     }
 
     static ShadcnInput BindInput(ShadcnInput source, FormFieldScope field, string id, string describedBy)

@@ -47,6 +47,9 @@ public sealed partial class NavigationMenu : Component
     /// <summary>指针离开后再进入另一个触发器时，在此毫秒内的移动不再等待 <see cref="DelayDuration"/>。</summary>
     public int SkipDelayDuration { get; set; } = 300;
 
+    /// <summary>Whether to render the shared <see cref="NavigationMenuViewport"/>. Defaults to true.</summary>
+    public bool Viewport { get; set; } = true;
+
     public Direction? Dir { get; set; }
     public string? Class { get; set; }
     public Ref<Element>? Ref { get; set; }
@@ -67,9 +70,14 @@ public sealed partial class NavigationMenu : Component
         TabsParts.Style(nav, "navigation-menu",
             "group/navigation-menu relative flex max-w-max flex-1 items-center justify-center", Class, Rest);
         TabsParts.DirectionAttribute(nav, Dir);
-        // 视口始终启用（内容在唯一的 NavigationMenuViewport 中渲染），与官方 data-viewport 的取值一致。
-        nav.Attributes["data-viewport"] = "true";
-        nav.Children.Add(new NavigationMenuViewport());
+        nav.Attributes["data-viewport"] = Viewport ? "true" : "false";
+        bool hasExplicitViewport = false;
+        if (Children is not null)
+        {
+            foreach (var child in Children)
+                if (child is NavigationMenuViewport) { hasExplicitViewport = true; break; }
+        }
+        if (Viewport && !hasExplicitViewport) nav.Children.Add(new NavigationMenuViewport());
         return Provide(scope, nav);
     }
 
@@ -419,12 +427,14 @@ public sealed partial class NavigationMenuTrigger : Component
 
 /// <summary>
 /// The single shared viewport: always rendered (exactly one per <see cref="NavigationMenu"/>) directly under the root
-/// element, and holding the active item's content. It is positioned under the active trigger by measuring layout.
+/// element, and holding the active item's content. It is positioned under the active trigger by measuring layout and
+/// smoothly transitions width and position when switching between triggers.
 /// </summary>
-internal sealed partial class NavigationMenuViewport : Component
+public sealed partial class NavigationMenuViewport : Component
 {
     const string ViewportClass =
-        "absolute left-0 top-0 z-50 overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-lg";
+        "absolute left-0 top-0 z-50 overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-lg " +
+        "motion-reduce:transition-none";
 
     // Matches --animate-aw-popup-out (the exit animation on the content) in Shadcn's stylesheet.
     const int ExitDurationMs = 150;
@@ -441,6 +451,7 @@ internal sealed partial class NavigationMenuViewport : Component
     IDisposable? _exitTimer;
 
     public string? Class { get; set; }
+    [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
     /// <summary>The item whose content the viewport should render: the open item, or the last one while exiting.</summary>
     NavigationMenuItem? DisplayItem => _scope?.OpenItem ?? (_exiting ? _lastOpenItem : null);
@@ -484,7 +495,7 @@ internal sealed partial class NavigationMenuViewport : Component
         // 关闭时视口没有内容，边框 / 阴影仍会画出一个 0 尺寸的残影；用 display:none 让它完全不参与绘制与命中。
         // 退出动画期间内容仍在，视口必须保持可见，动画结束后再隐藏。
         TabsParts.Style(viewport, "navigation-menu-viewport",
-            visible ? ViewportClass : ViewportClass + " hidden", Class, null);
+            visible ? ViewportClass : ViewportClass + " hidden", Class, Rest);
         // data-state 表达打开状态（退出动画期间已经是 closed），可见性只由 hidden 控制。
         viewport.Attributes["data-state"] = TabsParts.OpenState(openItem is not null);
         if (openItem is null) viewport.Attributes["aria-hidden"] = "true";
@@ -558,11 +569,28 @@ internal sealed partial class NavigationMenuViewport : Component
         var navRect = nav.GetBoundingClientRect();
         var contentRect = content.GetBoundingClientRect();
 
-        // Center the viewport under the trigger and hang it just below the bar (shadcn side offset 6px).
+        NavigationMenuContent? navContent = null;
+        if (DisplayItem?.Children is { } itemChildren)
+        {
+            foreach (var child in itemChildren)
+                if (child is NavigationMenuContent nc) { navContent = nc; break; }
+        }
+        float sideOffset = navContent?.SideOffset ?? 6f;
+        float alignOffset = navContent?.AlignOffset ?? 0f;
+        var align = navContent?.Align ?? PopperAlign.Center;
+
+        // Position the viewport under the trigger using the active content's alignment and offsets.
         // +2 accounts for the viewport's border so the measured content is not clipped.
         float width = contentRect.Width + 2;
-        float left = triggerRect.X - navRect.X + (triggerRect.Width - width) * 0.5f;
-        float top = triggerRect.Bottom - navRect.Y + 6;
+        float left = align switch
+        {
+            PopperAlign.Start => triggerRect.X - navRect.X + alignOffset,
+            PopperAlign.End => triggerRect.Right - navRect.X - width + alignOffset,
+            _ => triggerRect.X - navRect.X + (triggerRect.Width - width) * 0.5f + alignOffset,
+        };
+        float top = triggerRect.Bottom - navRect.Y + sideOffset;
+        if (_positioned)
+            viewport.SetStyleOverride("transition", "left 200ms ease-out, top 200ms ease-out, width 200ms ease-out");
         viewport.SetStyleOverride("left", Px(left));
         viewport.SetStyleOverride("top", Px(top));
         viewport.SetStyleOverride("width", Px(width));
@@ -573,6 +601,7 @@ internal sealed partial class NavigationMenuViewport : Component
     {
         if (!_positioned) return;
         _positioned = false;
+        viewport.SetStyleOverride("transition", null);
         viewport.SetStyleOverride("left", null);
         viewport.SetStyleOverride("top", null);
         viewport.SetStyleOverride("width", null);
@@ -744,12 +773,23 @@ public sealed partial class NavigationMenuLink : Component
         "data-[active=true]:focus:bg-accent [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground";
 
     public bool Active { get; set; }
+    public bool AsChild { get; set; }
     public string? Href { get; set; }
     public Action<PointerEvent>? OnClick { get; set; }
     public string? Class { get; set; }
     public Ref<Element>? Ref { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
+
+    /// <summary>Returns the shadcn trigger style class list for standalone navigation links.</summary>
+    public static string TriggerStyle(string? classes = null) =>
+        AwAUI.Tailwind.TailwindMerge.Cn(
+            "group inline-flex h-9 w-max items-center justify-center rounded-md bg-background px-4 py-2 text-sm font-medium " +
+            "hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground " +
+            "disabled:pointer-events-none disabled:opacity-50 data-[state=open]:hover:bg-accent " +
+            "data-[state=open]:text-accent-foreground data-[state=open]:focus:bg-accent data-[state=open]:bg-accent/50 " +
+            "focus-visible:ring-ring/50 outline-none transition-[color,box-shadow] focus-visible:ring-[3px] focus-visible:outline-1",
+            classes);
 
     protected override Node Build()
     {
@@ -762,35 +802,76 @@ public sealed partial class NavigationMenuLink : Component
             link.Attributes["data-active"] = "true";
             link.Attributes["aria-current"] = "page";
         }
-        return link;
+        if (!AsChild) return link;
+        var merged = Slot.Merge(link, Slot.SingleChild(Children));
+        if (merged is ElementNode element) element.Class = AwAUI.Tailwind.TailwindMerge.Cn(element.Class.Text);
+        return merged;
     }
 }
 
-/// <summary>A small decorative caret under the open navigation panel.</summary>
+/// <summary>A small decorative caret that tracks the active navigation trigger.</summary>
 public sealed partial class NavigationMenuIndicator : Component
 {
     const string IndicatorClass =
-        "absolute left-1/2 top-full z-[1] flex h-1.5 -translate-x-1/2 items-end justify-center overflow-hidden " +
-        "data-[state=hidden]:animate-out data-[state=hidden]:fade-out data-[state=visible]:animate-in data-[state=visible]:fade-in";
+        "absolute top-full z-[1] flex h-1.5 items-end justify-center overflow-hidden " +
+        "transition-[left,width,opacity] duration-200 ease-out motion-reduce:transition-none " +
+        "data-[state=hidden]:opacity-0 data-[state=hidden]:pointer-events-none " +
+        "data-[state=visible]:opacity-100";
+
+    readonly Ref<Element> _indicator = new();
+    NavigationMenu.Scope? _scope;
+    UIRoot? _attachedRoot;
+    Action<UIRoot>? _handler;
 
     public string? Class { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
     protected override Node Build()
     {
-        var root = Use<NavigationMenu.Scope>();
+        var root = _scope = Use<NavigationMenu.Scope>();
         bool visible = root.OpenValue is not null;
         var indicator = new Div
         {
+            Ref = _indicator,
             Children =
             [
                 new Div { Class = "relative top-[60%] h-2 w-2 rotate-45 rounded-tl-sm bg-border shadow-md" },
             ],
         };
         TabsParts.Style(indicator, "navigation-menu-indicator", IndicatorClass, Class, Rest);
+        indicator.Ref = _indicator;
         indicator.Attributes["data-state"] = visible ? "visible" : "hidden";
         indicator.Attributes["aria-hidden"] = "true";
         return indicator;
+    }
+
+    protected override void OnMount()
+    {
+        var root = Root!;
+        _attachedRoot = root;
+        _handler = Position;
+        root.LayoutCompleted += _handler;
+    }
+
+    protected override void OnUnmount()
+    {
+        if (_attachedRoot is not null && _handler is not null) _attachedRoot.LayoutCompleted -= _handler;
+        _attachedRoot = null;
+        _handler = null;
+    }
+
+    void Position(UIRoot root)
+    {
+        var scope = _scope;
+        var indicator = _indicator.Current;
+        var nav = scope?.Nav.Current;
+        var trigger = scope?.OpenItem?.TriggerElement;
+        if (indicator is null || nav is null || !nav.IsRendered || trigger is null || !trigger.IsRendered) return;
+        var navRect = nav.GetBoundingClientRect();
+        var triggerRect = trigger.GetBoundingClientRect();
+        float left = triggerRect.X - navRect.X;
+        indicator.SetStyleOverride("left", left.ToString("0.###", CultureInfo.InvariantCulture) + "px");
+        indicator.SetStyleOverride("width", triggerRect.Width.ToString("0.###", CultureInfo.InvariantCulture) + "px");
     }
 }
 

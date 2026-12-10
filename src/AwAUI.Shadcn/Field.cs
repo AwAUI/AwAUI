@@ -154,23 +154,45 @@ public sealed partial class FieldLabel : Component
             if (ReferenceEquals(target, label)) break;
             if (target.IsFocusable || target.CanBeDisabled || target.Role == Role.Link) return;
         }
-        if (label.GetAttribute("for") is not { Length: > 0 } id) return;
         if (label.Root is not { } root) return;
-        var pending = new Stack<Element>();
-        pending.Push(root.RootElement);
-        while (pending.Count > 0)
+        if (label.GetAttribute("for") is { Length: > 0 } id)
         {
-            var element = pending.Pop();
-            if (string.Equals(element.Id, id, StringComparison.Ordinal))
+            var pending = new Stack<Element>();
+            pending.Push(root.RootElement);
+            while (pending.Count > 0)
             {
-                if (!element.IsFocusable || element.IsDisabled) return;
-                if (element.Focus(new FocusOptions { Origin = FocusOrigin.Pointer }) && element is ButtonElement)
-                    root.Input.Activate(element);
+                var element = pending.Pop();
+                if (string.Equals(element.Id, id, StringComparison.Ordinal))
+                {
+                    ActivateControl(root, element);
+                    return;
+                }
+                var children = element.Children;
+                for (int index = children.Count - 1; index >= 0; index--) pending.Push(children[index]);
+            }
+            return;
+        }
+        // When `for` is omitted, focus/activate the first nested interactive control inside the label (matching Label.awaui).
+        var nested = new Stack<Element>();
+        for (int index = label.Children.Count - 1; index >= 0; index--) nested.Push(label.Children[index]);
+        while (nested.Count > 0)
+        {
+            var element = nested.Pop();
+            if (element.IsFocusable && !element.IsDisabled)
+            {
+                ActivateControl(root, element);
                 return;
             }
             var children = element.Children;
-            for (int index = children.Count - 1; index >= 0; index--) pending.Push(children[index]);
+            for (int index = children.Count - 1; index >= 0; index--) nested.Push(children[index]);
         }
+    }
+
+    static void ActivateControl(UIRoot root, Element element)
+    {
+        if (!element.IsFocusable || element.IsDisabled) return;
+        if (element.Focus(new FocusOptions { Origin = FocusOrigin.Pointer }) && element is ButtonElement)
+            root.Input.Activate(element);
     }
 }
 

@@ -35,6 +35,12 @@ public enum CalendarCaptionLayout
 
     /// <summary>Month and year selectors, as in the shadcn/ui dropdown examples.</summary>
     Dropdown,
+
+    /// <summary>Month selector dropdown paired with a static year label.</summary>
+    DropdownMonths,
+
+    /// <summary>Static month label paired with a year selector dropdown.</summary>
+    DropdownYears,
 }
 
 /// <summary>
@@ -201,6 +207,15 @@ public sealed partial class Calendar : Component
     /// <summary>Alias for <see cref="ShowWeekNumbers"/> (react-day-picker's <c>showWeekNumber</c>).</summary>
     public bool ShowWeekNumber { get; set; }
 
+    /// <summary>Shows additional previous/next year jump buttons alongside the month arrows. Defaults to false.</summary>
+    public bool ShowYearNavigation { get; set; }
+
+    /// <summary>Optional start year for dropdown year selection.</summary>
+    public int? FromYear { get; set; }
+
+    /// <summary>Optional end year for dropdown year selection.</summary>
+    public int? ToYear { get; set; }
+
     /// <summary>Overrides the culture's first day of the week.</summary>
     public DayOfWeek? FirstDayOfWeek { get; set; }
 
@@ -275,7 +290,8 @@ public sealed partial class Calendar : Component
         bool showWeekNumbers = ShowWeekNumbers || ShowWeekNumber;
 
         var context = new CalendarContext(_scope, visible, selected, range, multiple, hover, focused, culture, firstDay,
-            min, max, disabledDates, ShowOutsideDays, showWeekNumbers, Disabled, Dir, SelectionMode, months, CaptionLayout);
+            min, max, disabledDates, ShowOutsideDays, showWeekNumbers, Disabled, Dir, SelectionMode, months, CaptionLayout,
+            ShowYearNavigation, FromYear, ToYear);
         _scope.Context = context;
 
         // Refs are rebuilt every frame; clear once for all month grids before they render.
@@ -391,20 +407,31 @@ public sealed partial class CalendarNavigation : Component
         var ctx = Use<CalendarContext>();
         var scope = ctx.Scope;
 
-        var previousYear = CalendarParts.NavButton(ctx, "«", "calendar-previous-year", "Previous year",
-            () => Navigate(scope, years: -1), atBoundary: true);
         var previousMonth = CalendarParts.NavButton(ctx, null, "calendar-previous-month", "Previous month",
             () => Navigate(scope, months: -1), atBoundary: true, icon: LucideIcons.ChevronLeft);
         var nextMonth = CalendarParts.NavButton(ctx, null, "calendar-next-month", "Next month",
             () => Navigate(scope, months: 1), atBoundary: false, icon: LucideIcons.ChevronRight);
-        var nextYear = CalendarParts.NavButton(ctx, "»", "calendar-next-year", "Next year",
-            () => Navigate(scope, years: 1), atBoundary: false);
+
+        var startButtons = new NodeList();
+        var endButtons = new NodeList();
+        if (ctx.ShowYearNavigation)
+        {
+            startButtons.Add(CalendarParts.NavButton(ctx, "«", "calendar-previous-year", "Previous year",
+                () => Navigate(scope, years: -1), atBoundary: true));
+        }
+        startButtons.Add(previousMonth);
+        endButtons.Add(nextMonth);
+        if (ctx.ShowYearNavigation)
+        {
+            endButtons.Add(CalendarParts.NavButton(ctx, "»", "calendar-next-year", "Next year",
+                () => Navigate(scope, years: 1), atBoundary: false));
+        }
 
         var captions = new NodeList();
         for (int index = 0; index < ctx.NumberOfMonths; index++)
         {
             var month = ctx.VisibleMonth.AddMonths(index);
-            if (ctx.CaptionLayout == CalendarCaptionLayout.Dropdown)
+            if (ctx.CaptionLayout is CalendarCaptionLayout.Dropdown or CalendarCaptionLayout.DropdownMonths or CalendarCaptionLayout.DropdownYears)
             {
                 captions.Add(new CalendarCaptionDropdown { MonthOffset = index });
                 continue;
@@ -422,9 +449,9 @@ public sealed partial class CalendarNavigation : Component
         {
             Children = new NodeList
             {
-                TabsParts.Style(new Div { Children = new NodeList { previousYear, previousMonth } }, "calendar-navigation-start", GroupClass, null, null),
+                TabsParts.Style(new Div { Children = startButtons }, "calendar-navigation-start", GroupClass, null, null),
                 captionHost,
-                TabsParts.Style(new Div { Children = new NodeList { nextMonth, nextYear } }, "calendar-navigation-end", GroupClass, null, null),
+                TabsParts.Style(new Div { Children = endButtons }, "calendar-navigation-end", GroupClass, null, null),
             },
         }, "calendar-navigation", NavigationClass, Class, Rest);
 
@@ -467,51 +494,65 @@ internal sealed partial class CalendarCaptionDropdown : Component
             });
         }
 
-        int firstYear = ctx.MinDate?.Year ?? Math.Min(month.Year - 10, DateTime.Today.Year - 10);
-        int lastYear = ctx.MaxDate?.Year ?? Math.Max(month.Year + 10, DateTime.Today.Year + 10);
+        int firstYear = ctx.FromYear ?? ctx.MinDate?.Year ?? Math.Min(month.Year - 20, DateTime.Today.Year - 100);
+        int lastYear = ctx.ToYear ?? ctx.MaxDate?.Year ?? Math.Max(month.Year + 10, DateTime.Today.Year + 10);
         if (firstYear > month.Year) firstYear = month.Year;
         if (lastYear < month.Year) lastYear = month.Year;
 
-        var years = new NodeList();
-        for (int year = firstYear; year <= lastYear; year++)
-        {
-            years.Add(new NativeSelectOption
-            {
-                Value = year.ToString(CultureInfo.InvariantCulture),
-                Children = new NodeList { new UIText(year.ToString(ctx.Culture)) },
-            });
-        }
-
-        var monthSelect = new NativeSelect
-        {
-            Value = month.Month.ToString(CultureInfo.InvariantCulture),
-            Class = SelectClass,
-            Rest = new AttributeDictionary { ["aria-label"] = "Month" },
-            Children = months,
-        };
-        monthSelect.ValueChanged = value =>
-        {
-            if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int selected) && selected is >= 1 and <= 12)
-                ctx.Scope.SetVisibleMonth(new DateTime(month.Year, selected, 1));
-        };
-
-        var yearSelect = new NativeSelect
-        {
-            Value = month.Year.ToString(CultureInfo.InvariantCulture),
-            Class = SelectClass,
-            Rest = new AttributeDictionary { ["aria-label"] = "Year" },
-            Children = years,
-        };
-        yearSelect.ValueChanged = value =>
-        {
-            if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int selected))
-                ctx.Scope.SetVisibleMonth(new DateTime(selected, month.Month, 1));
-        };
-
         var wrapper = TabsParts.Style(new Div(), "calendar-caption", WrapperClass, null, null);
         wrapper.Attributes["aria-live"] = "polite";
-        wrapper.Children.Add(TabsParts.Style(new Div { Children = new NodeList { monthSelect } }, "calendar-month-select", "w-fit", null, null));
-        wrapper.Children.Add(TabsParts.Style(new Div { Children = new NodeList { yearSelect } }, "calendar-year-select", "w-fit", null, null));
+
+        if (ctx.CaptionLayout is CalendarCaptionLayout.Dropdown or CalendarCaptionLayout.DropdownMonths)
+        {
+            var monthSelect = new NativeSelect
+            {
+                Value = month.Month.ToString(CultureInfo.InvariantCulture),
+                Class = SelectClass,
+                Rest = new AttributeDictionary { ["aria-label"] = "Month" },
+                Children = months,
+            };
+            monthSelect.ValueChanged = value =>
+            {
+                if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int selected) && selected is >= 1 and <= 12)
+                    ctx.Scope.SetVisibleMonth(new DateTime(month.Year, selected, 1));
+            };
+            wrapper.Children.Add(TabsParts.Style(new Div { Children = new NodeList { monthSelect } }, "calendar-month-select", "w-fit", null, null));
+        }
+        else
+        {
+            wrapper.Children.Add(new UIText(ctx.Culture.DateTimeFormat.GetMonthName(month.Month)) { Class = "px-1 text-sm font-medium select-none" });
+        }
+
+        if (ctx.CaptionLayout is CalendarCaptionLayout.Dropdown or CalendarCaptionLayout.DropdownYears)
+        {
+            var years = new NodeList();
+            for (int year = firstYear; year <= lastYear; year++)
+            {
+                years.Add(new NativeSelectOption
+                {
+                    Value = year.ToString(CultureInfo.InvariantCulture),
+                    Children = new NodeList { new UIText(year.ToString(ctx.Culture)) },
+                });
+            }
+            var yearSelect = new NativeSelect
+            {
+                Value = month.Year.ToString(CultureInfo.InvariantCulture),
+                Class = SelectClass,
+                Rest = new AttributeDictionary { ["aria-label"] = "Year" },
+                Children = years,
+            };
+            yearSelect.ValueChanged = value =>
+            {
+                if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int selected))
+                    ctx.Scope.SetVisibleMonth(new DateTime(selected, month.Month, 1));
+            };
+            wrapper.Children.Add(TabsParts.Style(new Div { Children = new NodeList { yearSelect } }, "calendar-year-select", "w-fit", null, null));
+        }
+        else
+        {
+            wrapper.Children.Add(new UIText(month.Year.ToString(ctx.Culture)) { Class = "px-1 text-sm font-medium select-none" });
+        }
+
         return wrapper;
     }
 }
@@ -553,6 +594,13 @@ public sealed partial class CalendarGrid : Component
 
         var grid = TabsParts.Style(new Div { Role = Role.Grid, AriaLabel = monthLabel },
             "calendar-grid", GridClass, Class, Rest);
+        if (ctx.Mode == CalendarSelectionMode.Range)
+        {
+            grid.OnPointerLeave = EventComposition.Compose(grid.OnPointerLeave, _ =>
+            {
+                if (ctx.Scope.Hover.Peek() is not null) ctx.Scope.Hover.Value = null;
+            });
+        }
         grid.Children.Add(BuildWeekdays(ctx));
 
         var first = month;
@@ -908,7 +956,8 @@ internal sealed class CalendarContext
         IReadOnlyList<DateTime>? multiple, DateTime? hover, DateTime focused, CultureInfo culture,
         DayOfWeek firstDayOfWeek, DateTime? minDate, DateTime? maxDate, Func<DateTime, bool>? disabledDates,
         bool showOutsideDays, bool showWeekNumbers, bool disabled, Direction? dir,
-        CalendarSelectionMode mode, int numberOfMonths, CalendarCaptionLayout captionLayout)
+        CalendarSelectionMode mode, int numberOfMonths, CalendarCaptionLayout captionLayout,
+        bool showYearNavigation = false, int? fromYear = null, int? toYear = null)
     {
         Scope = scope;
         VisibleMonth = visibleMonth;
@@ -929,6 +978,9 @@ internal sealed class CalendarContext
         Mode = mode;
         NumberOfMonths = numberOfMonths;
         CaptionLayout = captionLayout;
+        ShowYearNavigation = showYearNavigation;
+        FromYear = fromYear;
+        ToYear = toYear;
     }
 
     internal CalendarScope Scope { get; }
@@ -950,6 +1002,9 @@ internal sealed class CalendarContext
     internal CalendarSelectionMode Mode { get; }
     internal int NumberOfMonths { get; }
     internal CalendarCaptionLayout CaptionLayout { get; }
+    internal bool ShowYearNavigation { get; }
+    internal int? FromYear { get; }
+    internal int? ToYear { get; }
 
     internal bool IsDisabled(DateTime date)
     {

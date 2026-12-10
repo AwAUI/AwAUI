@@ -168,7 +168,8 @@ public sealed partial class ResizablePanel : Component
         var node = TabsParts.Style(new Div { Ref = Ref, Children = Children ?? new NodeList() },
             "resizable-panel", null, Class, Rest);
         ResizablePanelGroup.AppendStyle(node,
-            "flex:0 0 " + F(size) + "%;min-width:0;min-height:0;box-sizing:border-box;" +
+            (size <= 0.001 ? "flex:0 0 0%;" : "flex:" + F(size) + " 1 0%;") +
+            "min-width:0;min-height:0;box-sizing:border-box;" +
             (size <= 0.001 ? "overflow:hidden;" : "overflow:auto;"));
         node.Attributes["data-size"] = F(size);
         return node;
@@ -236,10 +237,13 @@ public sealed partial class ResizableHandle : Component
 
         if (WithHandle)
         {
-            // The official grip box; Lucide's GripVerticalIcon is not in the bundled icon subset, so the
-            // nearest available glyph (MoreHorizontal) is rotated for a vertical group.
-            var grip = new Div { Class = "z-10 flex h-4 w-3 items-center justify-center rounded-xs border bg-border" };
-            grip.Children.Add(SelectParts.Glyph(LucideIcons.MoreHorizontal, "resizable-handle-icon",
+            var grip = new Div
+            {
+                Class = horizontal
+                    ? "z-10 flex h-4 w-3 items-center justify-center rounded-xs border bg-border"
+                    : "z-10 flex h-3 w-4 items-center justify-center rounded-xs border bg-border",
+            };
+            grip.Children.Add(SelectParts.Glyph(LucideIcons.GripVertical, "resizable-handle-icon",
                 horizontal ? "size-2.5" : "size-2.5 rotate-90"));
             node.Children.Add(grip);
         }

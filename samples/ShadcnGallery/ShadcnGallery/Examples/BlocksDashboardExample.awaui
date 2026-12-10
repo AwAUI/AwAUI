@@ -1,0 +1,253 @@
+<div class="ex-stack">
+    <Card Class="overflow-hidden">
+        <CardHeader Class="pb-2">
+            <CardTitle>Dashboard-01 (Sidebar + KPI + Interactive Chart + DataTable)</CardTitle>
+            <CardDescription>Full shadcn/ui v4 dashboard block combining SidebarCollapsible.Icon, stat cards, SVG Area/Bar chart, and filterable DataTable.</CardDescription>
+            <CardAction>
+                <Badge Variant="BadgeVariant.Secondary">dashboard-01</Badge>
+            </CardAction>
+        </CardHeader>
+        <CardContent>
+            <div class="dash-frame">
+                <SidebarProvider DefaultOpen="true" AutoDetectMobile="false" Width="196px" Class="min-h-0 h-full">
+                    <Sidebar Collapsible="SidebarCollapsible.Icon"
+                             Class="[&_[data-slot=sidebar-container]]:absolute [&_[data-slot=sidebar-container]]:h-full">
+                        <SidebarHeader>
+                            <div class="ex-row px-1">
+                                <Svg Document="@LucideIcons.LayoutDashboard" Class="dash-icon shrink-0" />
+                                <TypographySmall Class="truncate group-data-[collapsible=icon]:hidden">Acme Inc.</TypographySmall>
+                            </div>
+                        </SidebarHeader>
+                        <SidebarContent>
+                            <SidebarGroup>
+                                <SidebarGroupLabel>Platform</SidebarGroupLabel>
+                                <SidebarGroupContent>
+                                    <SidebarMenu>
+                                        <SidebarMenuItem>
+                                            <SidebarMenuButton IsActive="@(_section.Value == SecOverview)"
+                                                               Tooltip="@(new Text("Dashboard"))"
+                                                               @onclick="() => _section.Value = SecOverview">
+                                                <Svg Document="@LucideIcons.LayoutDashboard" Class="dash-icon" />
+                                                <text>Dashboard</text>
+                                            </SidebarMenuButton>
+                                        </SidebarMenuItem>
+                                        <SidebarMenuItem>
+                                            <SidebarMenuButton IsActive="@(_section.Value == SecAnalytics)"
+                                                               Tooltip="@(new Text("Analytics"))"
+                                                               @onclick="() => _section.Value = SecAnalytics">
+                                                <Svg Document="@LucideIcons.Folder" Class="dash-icon" />
+                                                <text>Analytics</text>
+                                            </SidebarMenuButton>
+                                            <SidebarMenuBadge>12</SidebarMenuBadge>
+                                        </SidebarMenuItem>
+                                        <SidebarMenuItem>
+                                            <SidebarMenuButton IsActive="@(_section.Value == SecSettings)"
+                                                               Tooltip="@(new Text("Settings"))"
+                                                               @onclick="() => _section.Value = SecSettings">
+                                                <Svg Document="@LucideIcons.Settings" Class="dash-icon" />
+                                                <text>Settings</text>
+                                            </SidebarMenuButton>
+                                        </SidebarMenuItem>
+                                    </SidebarMenu>
+                                </SidebarGroupContent>
+                            </SidebarGroup>
+                        </SidebarContent>
+                        <SidebarFooter>
+                            <div class="ex-row px-1">
+                                <Avatar Size="AvatarSize.Sm"><AvatarFallback>AR</AvatarFallback></Avatar>
+                                <text class="text-xs font-medium truncate group-data-[collapsible=icon]:hidden">Alex Rivera</text>
+                            </div>
+                        </SidebarFooter>
+                        <SidebarRail />
+                    </Sidebar>
+
+                    <SidebarInset Class="min-h-0 overflow-y-auto p-4">
+                        <div class="ex-stack">
+                            <div class="flex items-center justify-between gap-2 pb-2 border-b border-border">
+                                <div class="ex-row">
+                                    <SidebarTrigger />
+                                    <Separator Orientation="SeparatorOrientation.Vertical" Class="h-4" />
+                                    <TypographySmall>@_section.Value</TypographySmall>
+                                </div>
+                                <Button Size="ButtonSize.Xs" @onclick="() => Toasts?.Success(MsgExported, MsgExportDesc)">Quick Export</Button>
+                            </div>
+
+                            <div class="dash-kpi-grid">
+                                <Card>
+                                    <CardHeader Class="pb-1">
+                                        <CardDescription>Total Revenue</CardDescription>
+                                        <CardTitle Class="text-xl">$1,250.00</CardTitle>
+                                    </CardHeader>
+                                    <CardContent><Badge Variant="BadgeVariant.Outline">+12.5%</Badge></CardContent>
+                                </Card>
+                                <Card>
+                                    <CardHeader Class="pb-1">
+                                        <CardDescription>New Customers</CardDescription>
+                                        <CardTitle Class="text-xl">1,234</CardTitle>
+                                    </CardHeader>
+                                    <CardContent><Badge Variant="BadgeVariant.Secondary">+8.2%</Badge></CardContent>
+                                </Card>
+                                <Card>
+                                    <CardHeader Class="pb-1">
+                                        <CardDescription>Active Accounts</CardDescription>
+                                        <CardTitle Class="text-xl">45,678</CardTitle>
+                                    </CardHeader>
+                                    <CardContent><Badge Variant="BadgeVariant.Outline">+18.1%</Badge></CardContent>
+                                </Card>
+                                <Card>
+                                    <CardHeader Class="pb-1">
+                                        <CardDescription>Growth Rate</CardDescription>
+                                        <CardTitle Class="text-xl">4.5%</CardTitle>
+                                    </CardHeader>
+                                    <CardContent><Badge Variant="BadgeVariant.Outline">Steady</Badge></CardContent>
+                                </Card>
+                            </div>
+
+                            <Card>
+                                <CardHeader Class="pb-2">
+                                    <CardTitle>Total Visitors</CardTitle>
+                                    <CardDescription>Desktop vs Mobile traffic (@_range.Value)</CardDescription>
+                                    <CardAction>
+                                        <ToggleGroup Variant="ToggleVariant.Outline"
+                                                     Size="ToggleSize.Sm"
+                                                     Value="@_range.Value"
+                                                     ValueChanged="v => { if (!string.IsNullOrEmpty(v)) _range.Value = v; }">
+                                            <ToggleGroupItem Value="90d">90d</ToggleGroupItem>
+                                            <ToggleGroupItem Value="30d">30d</ToggleGroupItem>
+                                            <ToggleGroupItem Value="7d">7d</ToggleGroupItem>
+                                        </ToggleGroup>
+                                    </CardAction>
+                                </CardHeader>
+                                <CardContent>
+                                    <Chart Kind="ChartKind.Area"
+                                           Curved="true"
+                                           Stacked="true"
+                                           ShowYAxis="true"
+                                           Labels="@CurrentLabels"
+                                           Series="@CurrentSeries"
+                                           Height="190" />
+                                </CardContent>
+                            </Card>
+
+                            <Card>
+                                <CardHeader Class="pb-2">
+                                    <CardTitle>Document Outline</CardTitle>
+                                    <CardDescription>Sortable, filterable DataTable with column visibility menu.</CardDescription>
+                                </CardHeader>
+                                <CardContent>
+                                    @(BuildTable())
+                                </CardContent>
+                            </Card>
+                        </div>
+                    </SidebarInset>
+                </SidebarProvider>
+            </div>
+        </CardContent>
+    </Card>
+</div>
+
+@code {
+    const string SecOverview = "Dashboard";
+    const string SecAnalytics = "Analytics";
+    const string SecSettings = "Settings";
+    const string MsgExported = "Report exported";
+    const string MsgExportDesc = "dashboard-01.csv ready";
+
+    public sealed record DocRow(string Title, string Type, string Status, string Reviewer);
+
+    static readonly string[] Labels90 = ["Apr", "May", "Jun", "Jul", "Aug", "Sep"];
+    static readonly string[] Labels30 = ["Wk 1", "Wk 2", "Wk 3", "Wk 4"];
+    static readonly string[] Labels7 = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+    static readonly IReadOnlyList<ChartSeries> Series90 =
+    [
+        new("Desktop", [220, 290, 260, 340, 380, 420]),
+        new("Mobile", [140, 180, 210, 230, 250, 290]),
+    ];
+
+    static readonly IReadOnlyList<ChartSeries> Series30 =
+    [
+        new("Desktop", [310, 350, 325, 410]),
+        new("Mobile", [195, 220, 240, 275]),
+    ];
+
+    static readonly IReadOnlyList<ChartSeries> Series7 =
+    [
+        new("Desktop", [88, 102, 95, 118, 134, 92, 110]),
+        new("Mobile", [60, 74, 68, 82, 95, 76, 84]),
+    ];
+
+    static readonly IReadOnlyList<DocRow> Rows =
+    [
+        new("Cover Page", "Cover", "Done", "Eddie Lake"),
+        new("Table of Contents", "Narrative", "Done", "Eddie Lake"),
+        new("Executive Summary", "Narrative", "In Process", "Jamik Tashpulatov"),
+        new("Technical Approach", "Technical", "Done", "Maya Lin"),
+        new("Design Architecture", "Design", "In Process", "Alex Rivera"),
+        new("Performance Benchmarks", "Technical", "Done", "Maya Lin"),
+    ];
+
+    static readonly IReadOnlyList<DataTableColumn<DocRow>> Columns =
+    [
+        new() { Key = "title", Header = "Header", Value = r => r.Title },
+        new() { Key = "type", Header = "Section Type", Value = r => r.Type },
+        new() { Key = "status", Header = "Status", Value = r => r.Status },
+        new() { Key = "reviewer", Header = "Reviewer", Value = r => r.Reviewer },
+    ];
+
+    public ToastStore? Toasts { get; set; }
+
+    readonly State<string> _section = new(SecOverview);
+    readonly State<string> _range = new("90d");
+
+    string[] CurrentLabels => _range.Value switch
+    {
+        "30d" => Labels30,
+        "7d" => Labels7,
+        _ => Labels90,
+    };
+
+    IReadOnlyList<ChartSeries> CurrentSeries => _range.Value switch
+    {
+        "30d" => Series30,
+        "7d" => Series7,
+        _ => Series90,
+    };
+
+    static Node BuildTable() => new DataTable<DocRow>
+    {
+        Rows = Rows,
+        Columns = Columns,
+        RowKey = r => r.Title,
+        PageSize = 4,
+        ShowColumnVisibility = true,
+        FilterPlaceholder = "Filter sections...",
+    };
+}
+
+<style>
+    .dash-frame {
+        position: relative;
+        height: 680px;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        overflow: hidden;
+    }
+
+    .dash-icon {
+        width: 14px;
+        height: 14px;
+    }
+
+    .dash-kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+    }
+
+    @media (min-width: 780px) {
+        .dash-kpi-grid {
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+    }
+</style>

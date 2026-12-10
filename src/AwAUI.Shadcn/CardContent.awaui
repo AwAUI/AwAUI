@@ -1,11 +1,18 @@
-<div data-slot="card-content"
-     class="@AwAUI.Tailwind.TailwindMerge.Cn("px-6", Class)"
-     @attributes="Rest">
-    @Children
-</div>
+@(BuildCardContent())
 
 @code {
+    const string ContentClass = "px-6";
+
     public string? Class { get; set; }
+    public string? Style { get; set; }
+    public Ref<Element>? Ref { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
+
+    Node BuildCardContent()
+    {
+        var content = new Div { Style = Style, Ref = Ref, Children = Children ?? new NodeList() };
+        content.MergeAttributes(VisualPart.Attributes("card-content", ContentClass, Class, Rest));
+        return content;
+    }
 }

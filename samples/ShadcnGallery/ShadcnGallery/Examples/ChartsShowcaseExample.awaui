@@ -1,0 +1,141 @@
+<div class="ex-stack">
+    <DemoCard Title="Interactive Area Chart (Curved &amp; Stacked)"
+              Description="Smooth cubic spline paths, stacked fills, Y-axis ticks, and edge-clamped hover tooltip."
+              Code="@AreaSnippet"
+              CodeFileName="AreaChart.awaui">
+        <div class="ex-row justify-between">
+            <text class="ex-muted text-xs">Hover any month to inspect desktop vs mobile breakdown.</text>
+            <ToggleGroup Variant="ToggleVariant.Outline"
+                         Size="ToggleSize.Sm"
+                         Value="@(_stacked.Value ? "stacked" : "layered")"
+                         ValueChanged="v => _stacked.Value = v == StackedKey">
+                <ToggleGroupItem Value="stacked">Stacked</ToggleGroupItem>
+                <ToggleGroupItem Value="layered">Layered</ToggleGroupItem>
+            </ToggleGroup>
+        </div>
+        <Chart Kind="ChartKind.Area"
+               Curved="true"
+               Stacked="@_stacked.Value"
+               ShowYAxis="true"
+               TooltipIndicator="ChartTooltipIndicator.Dot"
+               Labels="@Months"
+               Series="@TrafficSeries"
+               Height="230" />
+    </DemoCard>
+
+    <div class="ex-grid-2">
+        <Card>
+            <CardHeader>
+                <CardTitle>Stacked Bar Chart</CardTitle>
+                <CardDescription>Grouped or stacked columns with vertical hover cursor.</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <Chart Kind="ChartKind.Bar"
+                       Stacked="true"
+                       ShowYAxis="true"
+                       TooltipIndicator="ChartTooltipIndicator.Line"
+                       Labels="@Months"
+                       Series="@TrafficSeries"
+                       Height="210" />
+            </CardContent>
+        </Card>
+
+        <Card>
+            <CardHeader>
+                <CardTitle>Curved Line Chart</CardTitle>
+                <CardDescription>Multi-series smooth spline line chart with dashed indicator.</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <Chart Kind="ChartKind.Line"
+                       Curved="true"
+                       ShowYAxis="true"
+                       TooltipIndicator="ChartTooltipIndicator.Dashed"
+                       Labels="@Months"
+                       Series="@TrafficSeries"
+                       Height="210" />
+            </CardContent>
+        </Card>
+    </div>
+
+    <div class="ex-grid-2">
+        <Card>
+            <CardHeader>
+                <CardTitle>Donut Chart</CardTitle>
+                <CardDescription>ChartKind.Donut with configurable InnerRadiusRatio (0.62).</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <Chart Kind="ChartKind.Donut"
+                       InnerRadiusRatio="0.62"
+                       Labels="@BrowserLabels"
+                       Series="@BrowserSeries"
+                       Height="220" />
+            </CardContent>
+        </Card>
+
+        <Card>
+            <CardHeader>
+                <CardTitle>Radar Chart</CardTitle>
+                <CardDescription>ChartKind.Radar polygon overlay across six capability axes.</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <Chart Kind="ChartKind.Radar"
+                       Labels="@Months"
+                       Series="@TrafficSeries"
+                       Height="220" />
+            </CardContent>
+        </Card>
+    </div>
+
+    <Card>
+        <CardHeader>
+            <CardTitle>Composable Tooltip &amp; Legend Parts</CardTitle>
+            <CardDescription>Standalone ChartTooltipContent (Dot / Line / Dashed) and ChartLegendContent primitives.</CardDescription>
+        </CardHeader>
+        <CardContent Class="ex-stack">
+            <div class="ex-row flex-wrap gap-4">
+                <ChartTooltipContent Label="March" Indicator="ChartTooltipIndicator.Dot" Items="@TooltipSample" />
+                <ChartTooltipContent Label="March" Indicator="ChartTooltipIndicator.Line" Items="@TooltipSample" />
+                <ChartTooltipContent Label="March" Indicator="ChartTooltipIndicator.Dashed" Items="@TooltipSample" />
+            </div>
+            <ChartLegendContent Items="@LegendSample" />
+        </CardContent>
+    </Card>
+</div>
+
+@code {
+    const string StackedKey = "stacked";
+
+    const string AreaSnippet = """
+        <Chart Kind="ChartKind.Area"
+               Curved="true"
+               Stacked="true"
+               ShowYAxis="true"
+               TooltipIndicator="ChartTooltipIndicator.Dot"
+               Labels="@Months"
+               Series="@TrafficSeries"
+               Height="230" />
+        """;
+
+    static readonly string[] Months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"];
+    static readonly IReadOnlyList<ChartSeries> TrafficSeries =
+    [
+        new("Desktop", [186, 305, 237, 273, 209, 314]),
+        new("Mobile", [80, 200, 120, 190, 130, 165]),
+    ];
+
+    static readonly string[] BrowserLabels = ["Chrome", "Safari", "Firefox", "Edge", "Other"];
+    static readonly IReadOnlyList<ChartSeries> BrowserSeries =
+    [
+        new("Visitors", [275, 200, 187, 173, 90]),
+    ];
+
+    static readonly IReadOnlyList<(string Label, string Value, string Color)> TooltipSample =
+    [
+        ("Desktop", "237", "var(--chart-1)"),
+        ("Mobile", "120", "var(--chart-2)"),
+    ];
+
+    static readonly string[] LegendSample = ["Desktop", "Mobile", "Tablet"];
+
+    readonly State<bool> _stacked = new(true);
+}

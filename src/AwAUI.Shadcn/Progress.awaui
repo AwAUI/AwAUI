@@ -35,7 +35,11 @@
             : null;
         SetProgressAttributes(track, state, valueText, maxText);
 
-        var indicator = new Div { Class = IndicatorClass, Style = "transform: translateX(" + Number(percent - 100) + "%)" };
+        var indicator = new Div
+        {
+            Class = IndicatorClass,
+            Style = value is null ? null : "transform: translateX(" + Number(percent - 100) + "%)",
+        };
         indicator.Attributes["data-slot"] = "progress-indicator";
         SetProgressAttributes(indicator, state, valueText, maxText);
         track.Children.Add(indicator);

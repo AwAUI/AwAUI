@@ -90,6 +90,7 @@ internal sealed class CommandScope
     internal readonly string ListId = TabsParts.NextId("command-list");
 
     List<CommandItem> _items = new();
+    List<(object Node, object Group)> _entries = new();
     int _itemsVersion;
     string? _visibleQuery;
     int _visibleVersion = -1;
@@ -101,14 +102,36 @@ internal sealed class CommandScope
     /// <summary>When true a list part does not claim the listbox role (the popup itself owns it).</summary>
     internal bool SuppressListRole { get; set; }
 
-    internal void SetItems(IReadOnlyList<CommandItem> items)
+    internal void SetTree(NodeList? children)
     {
-        _items = new List<CommandItem>(items);
-        for (int i = 0; i < _items.Count; i++) _items[i].Order = i;
+        var items = new List<CommandItem>();
+        var entries = new List<(object Node, object Group)>();
+        CommandTree.CollectEntries(children, this, items, entries);
+        _items = items;
+        _entries = entries;
+        var usedKeys = new HashSet<object>();
+        for (int i = 0; i < _items.Count; i++)
+        {
+            var item = _items[i];
+            item.Order = i;
+            if (item.Key is null)
+            {
+                string baseKey = item.Id ?? (string.IsNullOrEmpty(item.Value) ? CommandTree.Text(item) : item.Value!);
+                string candidate = baseKey.Length > 0 ? "cmd:" + baseKey : "cmd:#" + i;
+                int suffix = 1;
+                while (!usedKeys.Add(candidate))
+                    candidate = "cmd:" + baseKey + "#" + suffix++;
+                item.Key = candidate;
+            }
+            else
+            {
+                usedKeys.Add(item.Key);
+            }
+        }
         _itemsVersion++;
     }
 
-    /// <summary>Matching items, including disabled ones, sorted by score then source order.</summary>
+    /// <summary>Matching items, including disabled ones, in rendered visual order (score-sorted within each group).</summary>
     internal IReadOnlyList<CommandItem> Visible
     {
         get
@@ -116,12 +139,50 @@ internal sealed class CommandScope
             string query = Query.Value;
             if (_visible is null || _visibleVersion != _itemsVersion || !string.Equals(_visibleQuery, query, StringComparison.Ordinal))
             {
-                _visible = CommandTree.Rank(_items, query);
+                _visible = CommandTree.RankByGroup(_entries, query);
                 _visibleQuery = query;
                 _visibleVersion = _itemsVersion;
             }
             return _visible;
         }
+    }
+
+    /// <summary>Orders contiguous <see cref="CommandItem"/> runs by match score so rendered order matches keyboard navigation.</summary>
+    internal NodeList OrderChildren(NodeList? children) => CommandTree.OrderChildren(children, Query.Value);
+
+    /// <summary>Hides separators during filtering unless matching items exist on both sides.</summary>
+    internal bool SeparatorVisible(CommandSeparator separator)
+    {
+        string search = Query.Value.Trim();
+        if (search.Length == 0) return true;
+        int index = -1;
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            if (ReferenceEquals(_entries[i].Node, separator))
+            {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0) return true;
+
+        bool hasBefore = false;
+        for (int i = index - 1; i >= 0; i--)
+        {
+            if (_entries[i].Node is CommandItem item && CommandTree.Matches(item, search))
+            {
+                hasBefore = true;
+                break;
+            }
+        }
+        if (!hasBefore) return false;
+
+        for (int i = index + 1; i < _entries.Count; i++)
+        {
+            if (_entries[i].Node is CommandItem item && CommandTree.Matches(item, search))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>Matching items that can receive the active highlight.</summary>
@@ -154,7 +215,21 @@ internal sealed class CommandScope
     internal string? FirstNavigableId()
     {
         var navigable = Navigable;
-        return navigable.Count == 0 ? null : navigable[0].ElementId;
+        if (navigable.Count == 0) return null;
+        string search = Query.Value.Trim();
+        if (search.Length == 0) return navigable[0].ElementId;
+        CommandItem best = navigable[0];
+        double bestScore = CommandTree.Score(CommandTree.FilterText(best), search);
+        for (int i = 1; i < navigable.Count; i++)
+        {
+            double score = CommandTree.Score(CommandTree.FilterText(navigable[i]), search);
+            if (score > bestScore)
+            {
+                best = navigable[i];
+                bestScore = score;
+            }
+        }
+        return best.ElementId;
     }
 
     /// <summary>Replaces the query and highlights the best-ranked remaining item.</summary>
@@ -214,7 +289,7 @@ internal static class CommandParts
         AttributeDictionary? rest, bool suppressListRole)
     {
         scope.SuppressListRole = suppressListRole;
-        scope.SetItems(CommandTree.CollectItems(children));
+        scope.SetTree(children);
         var node = TabsParts.Style(new Div { Children = children ?? new NodeList() }, "command", rootClass, classes, rest);
         return Context.Provide(scope, node);
     }
@@ -223,6 +298,112 @@ internal static class CommandParts
 /// <summary>Collection, text extraction and deterministic scoring for command items.</summary>
 internal static class CommandTree
 {
+    internal static void CollectEntries(NodeList? children, object group, List<CommandItem> items,
+        List<(object Node, object Group)> entries)
+    {
+        if (children is null) return;
+        foreach (var child in children)
+        {
+            switch (child)
+            {
+                case null:
+                    break;
+                case CommandItem item:
+                    items.Add(item);
+                    entries.Add((item, group));
+                    break;
+                case CommandSeparator separator:
+                    entries.Add((separator, group));
+                    break;
+                case CommandGroup nestedGroup:
+                    CollectEntries(nestedGroup.Children, nestedGroup, items, entries);
+                    break;
+                case CommandList commandList:
+                    CollectEntries(commandList.Children, commandList, items, entries);
+                    break;
+                case Fragment fragment:
+                    CollectEntries(fragment.Children, group, items, entries);
+                    break;
+                case ElementNode element:
+                    CollectEntries(element.Children, group, items, entries);
+                    break;
+            }
+        }
+    }
+
+    internal static List<CommandItem> RankByGroup(IReadOnlyList<(object Node, object Group)> entries, string? query)
+    {
+        string search = (query ?? string.Empty).Trim();
+        var result = new List<CommandItem>(entries.Count);
+        int i = 0;
+        while (i < entries.Count)
+        {
+            if (entries[i].Node is not CommandItem)
+            {
+                i++;
+                continue;
+            }
+            object group = entries[i].Group;
+            var run = new List<(CommandItem Item, double Score, int Order)>();
+            while (i < entries.Count && entries[i].Node is CommandItem item && ReferenceEquals(entries[i].Group, group))
+            {
+                double score = search.Length == 0 ? 0 : Score(FilterText(item), search);
+                if (score >= 0) run.Add((item, score, item.Order));
+                i++;
+            }
+            if (search.Length > 0 && run.Count > 1)
+            {
+                run.Sort(static (a, b) =>
+                {
+                    int byScore = b.Score.CompareTo(a.Score);
+                    return byScore != 0 ? byScore : a.Order.CompareTo(b.Order);
+                });
+            }
+            foreach (var entry in run) result.Add(entry.Item);
+        }
+        return result;
+    }
+
+    internal static NodeList OrderChildren(NodeList? children, string? query)
+    {
+        var output = new NodeList();
+        if (children is null || children.Count == 0) return output;
+        string search = (query ?? string.Empty).Trim();
+        if (search.Length == 0)
+        {
+            output.AddRange(children);
+            return output;
+        }
+
+        int i = 0;
+        while (i < children.Count)
+        {
+            if (children[i] is not CommandItem)
+            {
+                output.Add(children[i]);
+                i++;
+                continue;
+            }
+            var run = new List<(CommandItem Item, double Score, int Order)>();
+            while (i < children.Count && children[i] is CommandItem item)
+            {
+                double score = Score(FilterText(item), search);
+                run.Add((item, score, item.Order));
+                i++;
+            }
+            if (run.Count > 1)
+            {
+                run.Sort(static (a, b) =>
+                {
+                    int byScore = b.Score.CompareTo(a.Score);
+                    return byScore != 0 ? byScore : a.Order.CompareTo(b.Order);
+                });
+            }
+            foreach (var entry in run) output.Add(entry.Item);
+        }
+        return output;
+    }
+
     internal static List<CommandItem> CollectItems(NodeList? children)
     {
         var list = new List<CommandItem>();

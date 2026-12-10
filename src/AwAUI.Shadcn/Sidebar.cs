@@ -20,6 +20,8 @@ public enum SidebarMenuButtonVariant { Default, Outline }
 
 public enum SidebarMenuButtonSize { Default, Sm, Lg }
 
+public enum SidebarMenuSubButtonSize { Sm, Md }
+
 /// <summary>
 /// Owns the expanded / collapsed state shared by every sidebar part. Ctrl/Cmd+B toggles it, and <see cref="Persist"/>
 /// is called with the new value so the application can store it (for example in a cookie named "sidebar_state").
@@ -489,6 +491,8 @@ public sealed partial class SidebarMenuButton : Component
     public bool Disabled { get; set; }
     public bool Open { get; set; }
     public string? TooltipText { get; set; }
+    /// <summary>Optional rich tooltip content shown when the sidebar is collapsed to icons.</summary>
+    public Node? Tooltip { get; set; }
     public string? Id { get; set; }
     public string? Class { get; set; }
     public Ref<Element>? Ref { get; set; }
@@ -538,14 +542,17 @@ public sealed partial class SidebarMenuButton : Component
         button.OnClick = EventComposition.Compose(button.OnClick, OnClick);
 
         Node node = AsChild ? Slot.Merge(button, Slot.SingleChild(Children)) : button;
-        if (!string.IsNullOrEmpty(TooltipText) && !context.IsMobile && !context.Open)
+        Node? tooltipNode = Tooltip ?? (!string.IsNullOrEmpty(TooltipText) ? new UIText(TooltipText!) : null);
+        if (tooltipNode is not null)
         {
+            bool allowTooltip = !context.IsMobile && !context.Open;
             return new Tooltip
             {
+                Open = allowTooltip ? null : false,
                 Children =
                 [
                     new TooltipTrigger { AsChild = true, Children = [node] },
-                    new TooltipContent { Side = PrimSide.Right, Children = [new UIText(TooltipText!)] },
+                    new TooltipContent { Side = PrimSide.Right, Children = [tooltipNode] },
                 ],
             };
         }
@@ -795,6 +802,7 @@ public sealed partial class SidebarMenuSkeleton : Component
             Style = "--skeleton-width: " + _width,
             Rest = new AttributeDictionary { ["data-sidebar"] = "menu-skeleton-text" },
         });
+        if (Children is { Count: > 0 }) children.AddRange(Children);
         return SidebarParts.Box(new Div { Children = children }, "sidebar-menu-skeleton", "menu-skeleton", Defaults, Class, Rest);
     }
 }
@@ -845,6 +853,7 @@ public sealed partial class SidebarMenuSubButton : Component
     public bool IsActive { get; set; }
     public bool Disabled { get; set; }
     public bool Small { get; set; }
+    public SidebarMenuSubButtonSize? Size { get; set; }
     public string? Href { get; set; }
     public string? Class { get; set; }
     public Ref<Element>? Ref { get; set; }
@@ -854,10 +863,11 @@ public sealed partial class SidebarMenuSubButton : Component
 
     protected override Node Build()
     {
+        bool small = Size is { } s ? s == SidebarMenuSubButtonSize.Sm : Small;
         var link = StaticParts.Link("sidebar-menu-sub-button", Defaults, Href, Disabled,
-            AwAUI.Tailwind.TailwindMerge.Cn(Small ? "text-xs" : "text-sm", Class), Rest, Children, OnClick, Ref);
+            AwAUI.Tailwind.TailwindMerge.Cn(small ? "text-xs" : "text-sm", Class), Rest, Children, OnClick, Ref);
         link.Attributes["data-sidebar"] = "menu-sub-button";
-        link.Attributes["data-size"] = Small ? "sm" : "md";
+        link.Attributes["data-size"] = small ? "sm" : "md";
         link.Attributes["data-active"] = TabsParts.Bool(IsActive);
         return AsChild ? Slot.Merge(link, Slot.SingleChild(Children)) : link;
     }

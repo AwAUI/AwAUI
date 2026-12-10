@@ -19,7 +19,7 @@ internal static class StaticParts
         where T : ElementNode
     {
         node.MergeAttributes(rest);
-        node.Class = AwAUI.Tailwind.TailwindMerge.Cn(defaults, node.Class.Text, classes);
+        node.Class = VisualPart.MergeClasses(defaults, node.Class.Text, classes);
         node.Attributes["data-slot"] = slot;
         return node;
     }

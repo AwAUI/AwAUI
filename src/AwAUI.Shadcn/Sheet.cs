@@ -90,7 +90,7 @@ public sealed partial class SheetContent : Component
     const string InlineEndClass = "inset-y-0 end-0 h-full w-3/4 border-s sm:max-w-sm";
     const string TopClass = "inset-x-0 top-0 h-auto border-b";
     const string BottomClass = "inset-x-0 bottom-0 h-auto border-t";
-    const string CloseClass = "absolute top-4 right-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-secondary";
+    const string CloseClass = "absolute top-4 right-4 rtl:right-auto rtl:left-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-secondary";
 
     public Side Side { get; set; } = Side.Right;
     public bool ShowCloseButton { get; set; } = true;
@@ -131,7 +131,10 @@ public sealed partial class SheetContent : Component
             };
         }
 
+        var context = Use<DialogPrimitive.Context>();
+        TryUse<DirectionScope>(out var dirScope);
         var attributes = DialogAttributes.ForPart("sheet-content", Rest, Class, ContentClass + " " + sideClass);
+        DirectionProvider.ApplyInheritedDirection(dirScope, attributes, context.Shared.TriggerElement);
         attributes["data-side"] = Side switch
         {
             Side.Top => "top", Side.Left => "left", Side.Bottom => "bottom", Side.Right => "right",
@@ -148,7 +151,6 @@ public sealed partial class SheetContent : Component
             OnFocusOutside = OnFocusOutside,
             OnInteractOutside = OnInteractOutside,
         };
-        var context = Use<DialogPrimitive.Context>();
         if (TryUse<DialogPortal.Placement>(out var placement) && ReferenceEquals(placement.Owner, context.Shared))
             return panel;
         return new DialogPrimitive.Portal { Children = [new SheetOverlay(), panel] };

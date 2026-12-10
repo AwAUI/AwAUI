@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using AwAUI.Controls.Primitives;
+using AwAUI.Icons.Lucide;
 using AwAUI.Platform;
 using AwAUI.UI;
 using PopoverPrimitive = AwAUI.Controls.Primitives.Popover;
@@ -22,7 +23,7 @@ namespace AwAUI.Shadcn;
 public sealed partial class Combobox : Component
 {
     const string InputClass =
-        "h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs " +
+        "h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 pr-8 text-base shadow-xs " +
         "transition-[color,box-shadow] outline-none selection:bg-primary selection:text-primary-foreground " +
         "file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground " +
         "placeholder:text-muted-foreground " +
@@ -138,6 +139,11 @@ public sealed partial class Combobox : Component
         input.OnKeyDown = EventComposition.Chain(input.OnKeyDown, e => HandleKey(e, open));
 
         var trigger = new PopoverPrimitive.Trigger { AsChild = true, Children = [input] };
+        var triggerWrapper = new Div { Class = "relative w-full" };
+        triggerWrapper.Attributes["data-slot"] = "combobox-input-wrapper";
+        triggerWrapper.Children.Add(trigger);
+        triggerWrapper.Children.Add(SelectParts.Glyph(LucideIcons.ChevronsUpDown, "combobox-trigger-icon",
+            "pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-muted-foreground opacity-50"));
         var popup = new ComboboxPopup
         {
             Scope = _scope,
@@ -150,7 +156,7 @@ public sealed partial class Combobox : Component
         {
             Open = open,
             OnOpenChange = next => _open.Set(next),
-            Children = [Context.Provide(_scope, new Fragment { Children = [trigger, popup] })],
+            Children = [Context.Provide(_scope, new Fragment { Children = [triggerWrapper, popup] })],
         };
     }
 
@@ -208,7 +214,7 @@ internal sealed class ComboboxScope
 {
     /// <summary>Shadcn command surface classes, used by the popup body.</summary>
     internal const string RootClass =
-        "flex h-full w-full flex-col overflow-hidden rounded-md bg-popover text-popover-foreground";
+        "flex max-h-[300px] w-full flex-col scroll-py-1 overflow-x-hidden overflow-y-auto rounded-md bg-popover text-popover-foreground";
 
     internal readonly State<string> Query = new(string.Empty);
     internal readonly State<string?> Active = new((string?)null);
@@ -664,15 +670,23 @@ public sealed partial class ComboboxItem : Component
         if (!scope.Matches(record, query)) return new Fragment();
 
         bool active = string.Equals(scope.ActiveId, ElementId, StringComparison.Ordinal);
+        string currentValue = scope.Value.Value;
+        bool isCommitted = !string.IsNullOrEmpty(currentValue)
+            && string.Equals(currentValue, record.SelectionValue, StringComparison.Ordinal);
+
+        var children = new NodeList(Children);
+        children.Add(SelectParts.Glyph(LucideIcons.Check, "combobox-item-indicator",
+            isCommitted ? "ml-auto size-4 opacity-100" : "ml-auto size-4 opacity-0"));
 
         var item = TabsParts.Style(new Div
         {
             Id = ElementId,
             Role = Role.Option,
-            Children = Children ?? new NodeList(),
+            Children = children,
         }, "combobox-item", ItemClass, Class, Rest);
 
         item.Attributes["data-selected"] = TabsParts.Bool(active);
+        item.Attributes["data-checked"] = isCommitted ? "true" : null;
         item.Attributes["data-disabled"] = Disabled ? "true" : null;
         item.Attributes["data-value"] = record.SelectionValue;
         item.Attributes["aria-selected"] = TabsParts.Bool(active);

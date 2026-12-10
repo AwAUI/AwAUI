@@ -24,7 +24,7 @@
                                 <Message Align="MessageAlign.End">
                                     <MessageContent>
                                         <Bubble Variant="BubbleVariant.Default" Align="BubbleAlign.End">
-                                            <BubbleContent>Redesign ShadcnGallery to match ui.shadcn.com/docs/installation and fill any missing components.</BubbleContent>
+                                            <BubbleContent>Compare AwAUI.Shadcn 1:1 against official shadcn/ui v4 and upgrade animations &amp; themes.</BubbleContent>
                                         </Bubble>
                                         <AttachmentGroup Class="mt-2">
                                             <Attachment Size="AttachmentSize.Sm">
@@ -33,7 +33,7 @@
                                                 </AttachmentMedia>
                                                 <AttachmentContent>
                                                     <AttachmentTitle>GalleryShell.awaui</AttachmentTitle>
-                                                    <AttachmentDescription>3.4 KB · markup</AttachmentDescription>
+                                                    <AttachmentDescription>4.8 KB · markup</AttachmentDescription>
                                                 </AttachmentContent>
                                             </Attachment>
                                         </AttachmentGroup>
@@ -48,14 +48,14 @@
                                         <Reasoning DefaultOpen="false">
                                             <ReasoningTrigger DurationSeconds="4" />
                                             <ReasoningContent>
-                                                Audited all 66 core components and 21 AI Elements against ui.shadcn.com. Added Typography.cs and AiElements.cs and updated the 3-column docs shell.
+                                                Audited all 67 core components and 21 AI Elements against ui.shadcn.com v4. Added multi-theme OKLCH palettes, DisclosureMotion, and official Blocks.
                                             </ReasoningContent>
                                         </Reasoning>
 
                                         <Bubble Variant="BubbleVariant.Secondary" Align="BubbleAlign.Start">
                                             <BubbleContent>
                                                 <InlineCitation>
-                                                    <text>Done — all 66 core components and 21 AI Elements now compile cleanly in AwAUI.Shadcn.</text>
+                                                    <text>Done — all 67 core components, 21 AI Elements, and multi-theme tokens now compile cleanly in AwAUI.Shadcn.</text>
                                                     <InlineCitationBadge Label="1" />
                                                 </InlineCitation>
                                             </BubbleContent>
@@ -64,12 +64,30 @@
                                         <Sources DefaultOpen="false">
                                             <SourcesTrigger Count="2" />
                                             <SourcesContent>
-                                                <Source Title="src/AwAUI.Shadcn/Typography.cs" Href="Typography" />
+                                                <Source Title="src/AwAUI.Shadcn/ShadcnTheme.cs" Href="ShadcnTheme" />
                                                 <Source Title="src/AwAUI.Shadcn/AiElements.cs" Href="AI Elements" />
                                             </SourcesContent>
                                         </Sources>
                                     </MessageContent>
                                 </Message>
+
+                                @foreach (var msg in _liveMessages.Value)
+                                {
+                                    <Message @key="msg.Id" Align="@(msg.IsUser ? MessageAlign.End : MessageAlign.Start)">
+                                        @if (!msg.IsUser)
+                                        {
+                                            <MessageAvatar>
+                                                <Avatar Size="AvatarSize.Sm"><AvatarFallback>AI</AvatarFallback></Avatar>
+                                            </MessageAvatar>
+                                        }
+                                        <MessageContent>
+                                            <Bubble Variant="@(msg.IsUser ? BubbleVariant.Default : BubbleVariant.Secondary)"
+                                                    Align="@(msg.IsUser ? BubbleAlign.End : BubbleAlign.Start)">
+                                                <BubbleContent>@msg.Text</BubbleContent>
+                                            </Bubble>
+                                        </MessageContent>
+                                    </Message>
+                                }
                             </MessageGroup>
                         </MessageScrollerContent>
                     </MessageScrollerViewport>
@@ -80,8 +98,8 @@
 
         <ChatFooter Class="ex-col">
             <Suggestions>
-                <Suggestion Text="Show all 66 components" OnSelect="s => _prompt.Value = s" />
-                <Suggestion Text="Toggle dark mode tokens" OnSelect="s => _prompt.Value = s" />
+                <Suggestion Text="Show all 67 components" OnSelect="s => _prompt.Value = s" />
+                <Suggestion Text="Switch to Zinc + Blue theme" OnSelect="s => _prompt.Value = s" />
                 <Suggestion Text="Run headless verification" OnSelect="s => _prompt.Value = s" />
             </Suggestions>
 
@@ -89,7 +107,7 @@
                 <PromptInputBody>
                     <Textarea Value="@_prompt.Value"
                               ValueChanged="v => _prompt.Value = v ?? string.Empty"
-                              Placeholder="Ask AwAUI Assistant anything..." />
+                              Placeholder="Ask AwAUI Assistant anything (appends live messages)..." />
                 </PromptInputBody>
                 <PromptInputFooter>
                     <PromptInputTools>
@@ -104,7 +122,7 @@
     <Card>
         <CardHeader>
             <CardTitle>Execution Trace</CardTitle>
-            <CardDescription>Live Trace pipeline showing step statuses and durations.</CardDescription>
+            <CardDescription>Live Trace pipeline with smooth TraceCollapsible step details.</CardDescription>
         </CardHeader>
         <CardContent>
             <Trace>
@@ -113,11 +131,16 @@
                     <TraceTitle>SingleViewApplicationLifetime</TraceTitle>
                     <TraceDuration Duration="12 ms" />
                 </TraceLine>
-                <TraceLine Status="TraceStatusKind.Complete">
-                    <TraceStatus Status="TraceStatusKind.Complete" />
-                    <TraceTitle>Compile AwAUI.Shadcn (net10.0 + net11.0)</TraceTitle>
-                    <TraceDuration Duration="2.9 s" />
-                </TraceLine>
+                <TraceCollapsible DefaultOpen="true">
+                    <TraceCollapsibleTrigger>
+                        <TraceStatus Status="TraceStatusKind.Complete" />
+                        <TraceTitle>Compile AwAUI.Shadcn (net10.0 + net11.0)</TraceTitle>
+                        <TraceDuration Duration="2.9 s" />
+                    </TraceCollapsibleTrigger>
+                    <TraceCollapsibleContent>
+                        <text class="ex-muted text-xs">67 core components + 21 AI Elements compiled with 0 warnings.</text>
+                    </TraceCollapsibleContent>
+                </TraceCollapsible>
                 <TraceLine Status="TraceStatusKind.Running">
                     <TraceStatus Status="TraceStatusKind.Running" />
                     <TraceTitle>Verify all gallery pages headless</TraceTitle>
@@ -129,6 +152,8 @@
 </div>
 
 @code {
+    sealed record LiveMsg(int Id, bool IsUser, string Text);
+
     static readonly IReadOnlyList<ModelOption> AvailableModels =
     [
         new("gemini-pro", "Gemini Pro", "Google", "Fast"),
@@ -140,11 +165,19 @@
 
     readonly State<string> _model = new("gemini-pro");
     readonly State<string> _prompt = new("");
+    readonly State<IReadOnlyList<LiveMsg>> _liveMessages = new(Array.Empty<LiveMsg>());
+    int _nextMsgId = 1;
 
     void SendPrompt()
     {
-        string text = string.IsNullOrWhiteSpace(_prompt.Value) ? "Empty prompt" : _prompt.Value.Trim();
-        Toasts?.Show(new ToastOptions { Title = $"Sent to {_model.Value}", Description = text, Variant = ToastVariant.Info });
+        string text = string.IsNullOrWhiteSpace(_prompt.Value) ? "Show theme tokens" : _prompt.Value.Trim();
+        var updated = new List<LiveMsg>(_liveMessages.Value)
+        {
+            new(_nextMsgId++, true, text),
+            new(_nextMsgId++, false, $"[{_model.Value}] Processed \"{text}\" — open the Themes panel or Blocks pages to preview live."),
+        };
+        _liveMessages.Value = updated;
+        Toasts?.Info($"Sent to {_model.Value}", text);
         _prompt.Value = string.Empty;
     }
 }

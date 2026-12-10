@@ -74,10 +74,14 @@ public class QuestionnaireTests
         Assert.Equal("legend", Slots(h, "questionnaire-title").Single().Tag);
         Assert.Contains("First?", item.TextContent);
 
-        // Next is disabled until the current question is answered.
-        Assert.True(ActionButton(h, "questionnaire-next").IsDisabled);
+        // Clicking Next without answering stays on step 1 and reveals the validation error.
+        Assert.Empty(Slots(h, "questionnaire-error"));
+        h.Click(ActionButton(h, "questionnaire-next"));
+        Assert.Equal("1", A(Progress(h), "aria-valuenow"));
+        Assert.Single(Slots(h, "questionnaire-error"));
 
         h.Click(Option(h, "a"));
+        Assert.Empty(Slots(h, "questionnaire-error"));
         Assert.NotNull(A(Option(h, "a"), "data-checked"));
         Assert.Equal("true", A(Option(h, "a"), "aria-checked"));
         Assert.NotNull(answered);
@@ -172,13 +176,19 @@ public class QuestionnaireTests
     }
 
     [Fact]
-    public void Questionnaire_required_question_shows_the_error_until_answered()
+    public void Questionnaire_required_question_shows_the_error_after_submit_attempt_until_answered()
     {
         var h = Harness(() => new Questionnaire
         {
             Questions = [Single("q1", "First?", "a", "b")],
         });
 
+        // No red error alert on initial render before the user interacts or attempts to continue.
+        Assert.Empty(Slots(h, "questionnaire-error"));
+        Assert.Null(A(Slots(h, "questionnaire-item").Single(), "aria-invalid"));
+
+        // Attempting to submit without answering marks the step invalid and shows the alert.
+        h.Click(ActionButton(h, "questionnaire-submit"));
         Assert.Single(Slots(h, "questionnaire-error"));
         Assert.Equal("Choose an answer to continue.", Slots(h, "questionnaire-error").Single().TextContent.Trim());
 

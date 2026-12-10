@@ -16,14 +16,14 @@
 
         <TypographyH2 Class="mt-6">Coverage Matrix</TypographyH2>
         <TypographyP>
-            All 66 core shadcn/ui components and 21 AI Elements are implemented in AwAUI.Shadcn and demonstrated live in this documentation gallery.
+            All 67 core shadcn/ui components and 21 AI Elements are implemented in AwAUI.Shadcn and demonstrated live in this documentation gallery.
         </TypographyP>
     </Typography>
 
     <div class="ex-grid-3">
         <Card>
             <CardHeader>
-                <CardTitle>66 / 66</CardTitle>
+                <CardTitle>67 / 67</CardTitle>
                 <CardDescription>Core shadcn/ui components including S1, S2, S3, and Typography.</CardDescription>
             </CardHeader>
             <CardFooter>

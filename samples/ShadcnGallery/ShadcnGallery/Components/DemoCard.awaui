@@ -1,0 +1,48 @@
+<Card Class="overflow-hidden">
+    <CardHeader Class="pb-3">
+        <CardTitle>@Title</CardTitle>
+        @if (!string.IsNullOrEmpty(Description))
+        {
+            <CardDescription>@Description</CardDescription>
+        }
+        @if (Action is not null)
+        {
+            <CardAction>@Action</CardAction>
+        }
+    </CardHeader>
+    <CardContent>
+        @if (!string.IsNullOrEmpty(Code))
+        {
+            <Tabs DefaultValue="preview">
+                <TabsList Variant="TabsListVariant.Line" Class="mb-3">
+                    <TabsTrigger Value="preview">Preview</TabsTrigger>
+                    <TabsTrigger Value="code">Code</TabsTrigger>
+                </TabsList>
+                <TabsContent Value="preview" Class="@ContentClass">
+                    @Children
+                </TabsContent>
+                <TabsContent Value="code">
+                    <CodeBlock FileName="@CodeFileName"
+                               Language="@CodeLanguage"
+                               ShowLineNumbers="true"
+                               Code="@Code" />
+                </TabsContent>
+            </Tabs>
+        }
+        else
+        {
+            <div class="@ContentClass">@Children</div>
+        }
+    </CardContent>
+</Card>
+
+@code {
+    public string Title { get; set; } = string.Empty;
+    public string? Description { get; set; }
+    public string? Code { get; set; }
+    public string? CodeFileName { get; set; }
+    public string CodeLanguage { get; set; } = "awaui";
+    public string? ContentClass { get; set; } = "ex-stack";
+    public Node? Action { get; set; }
+    public NodeList? Children { get; set; }
+}

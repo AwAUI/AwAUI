@@ -114,7 +114,13 @@ public sealed partial class NativeSelect : Component
     static NodeList Flatten(NodeList? children)
     {
         var result = new NodeList();
-        if (children is null) return result;
+        FlattenInto(children, result);
+        return result;
+    }
+
+    static void FlattenInto(NodeList? children, NodeList result)
+    {
+        if (children is null) return;
         foreach (var child in children)
         {
             switch (child)
@@ -125,9 +131,11 @@ public sealed partial class NativeSelect : Component
                 case NativeSelectOptGroup group:
                     result.Add(Group(group, disabled: false));
                     break;
+                case Fragment fragment:
+                    FlattenInto(fragment.Children, result);
+                    break;
             }
         }
-        return result;
     }
 
     /// <summary>The label of the option with an empty value, shown while nothing is selected (like a native select).</summary>
@@ -137,9 +145,11 @@ public sealed partial class NativeSelect : Component
         foreach (var child in children)
         {
             if (child is NativeSelectOption { Value.Length: 0 } option)
-                return Label(option.Children);
+                return Label(option.Children) ?? option.TextValue;
             if (child is NativeSelectOptGroup group && group.Children is not null)
                 if (Placeholder(group.Children) is { } nested) return nested;
+            if (child is Fragment fragment && fragment.Children is not null)
+                if (Placeholder(fragment.Children) is { } nestedFragment) return nestedFragment;
         }
         return null;
     }
@@ -148,7 +158,21 @@ public sealed partial class NativeSelect : Component
     {
         if (children is null) return null;
         foreach (var child in children)
-            if (child is AwAUI.UI.Text text) return text.Content;
+        {
+            switch (child)
+            {
+                case AwAUI.UI.Text text when !string.IsNullOrEmpty(text.Content):
+                    return text.Content;
+                case AwAUI.UI.Text text when text.Children is not null:
+                    if (Label(text.Children) is { } nestedText) return nestedText;
+                    break;
+                case TextNode textNode when !string.IsNullOrEmpty(textNode.Text):
+                    return textNode.Text;
+                case Fragment fragment:
+                    if (Label(fragment.Children) is { } nestedFragment) return nestedFragment;
+                    break;
+            }
+        }
         return null;
     }
 
@@ -182,9 +206,7 @@ public sealed partial class NativeSelect : Component
             items.Add(Slot("native-select-label", label));
         }
         bool groupDisabled = disabled || group.Disabled;
-        if (group.Children is not null)
-            foreach (var child in group.Children)
-                if (child is NativeSelectOption option) items.Add(Option(option, groupDisabled));
+        FlattenGroupOptions(group.Children, items, groupDisabled);
 
         return Slot("native-select-optgroup", new SelectGroup
         {
@@ -192,6 +214,16 @@ public sealed partial class NativeSelect : Component
             Class = group.Class,
             Rest = group.Rest,
         });
+    }
+
+    static void FlattenGroupOptions(NodeList? children, NodeList items, bool groupDisabled)
+    {
+        if (children is null) return;
+        foreach (var child in children)
+        {
+            if (child is NativeSelectOption option) items.Add(Option(option, groupDisabled));
+            else if (child is Fragment fragment) FlattenGroupOptions(fragment.Children, items, groupDisabled);
+        }
     }
 
     static Div Slot(string slot, Node child)

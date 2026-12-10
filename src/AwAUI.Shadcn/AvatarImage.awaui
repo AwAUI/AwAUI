@@ -17,7 +17,7 @@
         var reference = Ref ?? _image;
         UseEffect(() => presentation.TrackImage(reference), presentation, reference);
 
-        var attributes = VisualPart.Attributes("avatar-image", "aspect-square size-full", Class, Rest);
+        var attributes = VisualPart.Attributes("avatar-image", "aspect-square size-full rounded-full object-cover", Class, Rest);
         var source = Source ?? (attributes["src"] switch
         {
             ImageSource supplied => supplied,

@@ -1,11 +1,18 @@
-<div data-slot="card"
-     class="@AwAUI.Tailwind.TailwindMerge.Cn("flex flex-col gap-6 rounded-xl border bg-card py-6 text-card-foreground shadow-sm", Class)"
-     @attributes="Rest">
-    @Children
-</div>
+@(BuildCard())
 
 @code {
+    const string CardClass = "flex flex-col gap-6 rounded-xl border bg-card py-6 text-card-foreground shadow-sm";
+
     public string? Class { get; set; }
+    public string? Style { get; set; }
+    public Ref<Element>? Ref { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
+
+    Node BuildCard()
+    {
+        var card = new Div { Style = Style, Ref = Ref, Children = Children ?? new NodeList() };
+        card.MergeAttributes(VisualPart.Attributes("card", CardClass, Class, Rest));
+        return card;
+    }
 }

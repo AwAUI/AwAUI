@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using AwAUI.Platform;
 using AwAUI.Shadcn;
 using AwAUI.UI;
 
@@ -9,19 +11,66 @@ public partial class GalleryShell
     const string PageInstallation = "installation";
     const string PageIntroduction = "introduction";
     const string PageComponents = "components";
+    const string PageBlocksDashboard = "blocks-dashboard";
+    const string PageChartsShowcase = "charts-showcase";
     const string PageAi = "ai";
     const string PageData = "data";
     const string PageTypography = "typography";
     const string PageTailwind = "tailwind";
 
+    sealed record BaseOption(ShadcnBaseColor Value, string Label);
+    sealed record AccentOption(ShadcnAccentColor Value, string Label, string Swatch);
+    sealed record RadiusOption(ShadcnRadius Value, string Label);
+
+    static readonly IReadOnlyList<BaseOption> BaseColorOptions =
+    [
+        new(ShadcnBaseColor.Neutral, "Neutral"),
+        new(ShadcnBaseColor.Zinc, "Zinc"),
+        new(ShadcnBaseColor.Slate, "Slate"),
+        new(ShadcnBaseColor.Stone, "Stone"),
+        new(ShadcnBaseColor.Gray, "Gray"),
+    ];
+
+    static readonly IReadOnlyList<AccentOption> AccentColorOptions =
+    [
+        new(ShadcnAccentColor.Default, "Default", "var(--foreground)"),
+        new(ShadcnAccentColor.Red, "Red", "oklch(0.577 0.245 27.325)"),
+        new(ShadcnAccentColor.Rose, "Rose", "oklch(0.645 0.246 16.439)"),
+        new(ShadcnAccentColor.Orange, "Orange", "oklch(0.705 0.213 47.604)"),
+        new(ShadcnAccentColor.Green, "Green", "oklch(0.723 0.219 149.579)"),
+        new(ShadcnAccentColor.Blue, "Blue", "oklch(0.623 0.214 259.815)"),
+        new(ShadcnAccentColor.Yellow, "Yellow", "oklch(0.795 0.184 86.047)"),
+        new(ShadcnAccentColor.Violet, "Violet", "oklch(0.606 0.25 292.717)"),
+    ];
+
+    static readonly IReadOnlyList<RadiusOption> RadiusOptions =
+    [
+        new(ShadcnRadius.None, "0"),
+        new(ShadcnRadius.Sm, "0.3"),
+        new(ShadcnRadius.Md, "0.5"),
+        new(ShadcnRadius.Default, "0.625"),
+        new(ShadcnRadius.Lg, "0.75"),
+        new(ShadcnRadius.Xl, "1.0"),
+    ];
+
     readonly State<string?> _pageId = new((string?)null);
     readonly State<string?> _selectedSidebarKey = new((string?)null);
+    readonly State<string?> _activeSection = new((string?)null);
     readonly State<bool?> _dark = new((bool?)null);
     readonly State<bool?> _rtl = new((bool?)null);
+    readonly State<ShadcnBaseColor> _baseColor = new(ShadcnBaseColor.Neutral);
+    readonly State<ShadcnAccentColor> _accentColor = new(ShadcnAccentColor.Default);
+    readonly State<ShadcnRadius> _radius = new(ShadcnRadius.Default);
+    readonly State<bool> _reducedMotion = new(false);
     readonly State<bool> _showCode = new(false);
+    readonly State<bool> _copiedPage = new(false);
     readonly State<bool> _mobileOpen = new(false);
     readonly State<bool> _searchOpen = new(false);
+    readonly State<bool> _themesOpen = new(false);
     readonly ToastStore _toasts = new();
+    readonly Ref<Element> _bodyRef = new();
+    UIRoot? _root;
+    IDisposable? _copyTimer;
 
     public string? InitialPage { get; set; }
     public bool InitialDark { get; set; }
@@ -42,7 +91,30 @@ public partial class GalleryShell
         return PageInstallation;
     }
 
-    protected override void OnMount() => ApplyRootPreferences();
+    protected override void OnMount()
+    {
+        _root = Root;
+        if (_root is not null) _root.Input.PreviewKeyDown += OnGlobalKeyDown;
+        ApplyRootPreferences();
+    }
+
+    protected override void OnUnmount()
+    {
+        if (_root is not null) _root.Input.PreviewKeyDown -= OnGlobalKeyDown;
+        _root = null;
+        _copyTimer?.Dispose();
+        _copyTimer = null;
+    }
+
+    void OnGlobalKeyDown(KeyEvent e)
+    {
+        if (e.DefaultPrevented) return;
+        if ((e.Modifiers & (KeyModifiers.Control | KeyModifiers.Meta)) == 0) return;
+        if ((e.Modifiers & KeyModifiers.Alt) != 0) return;
+        if (!string.Equals(e.Key, "k", StringComparison.OrdinalIgnoreCase)) return;
+        e.PreventDefault();
+        _searchOpen.Value = !_searchOpen.Value;
+    }
 
     int CurrentPageIndex
     {
@@ -86,6 +158,10 @@ public partial class GalleryShell
                 "installation" => "sec:installation",
                 "introduction" => "sec:introduction",
                 "components" => "sec:components",
+                "blocks-dashboard" => "blk:dashboard",
+                "blocks-auth" => "blk:auth",
+                "charts-showcase" => "blk:charts",
+                "blocks-tasks-cards" => "blk:tasks-cards",
                 "typography" => "sec:typography",
                 "tailwind" => "sec:tailwind",
                 "glass" => "sec:glass",
@@ -106,26 +182,97 @@ public partial class GalleryShell
     string SidebarItemClass(SidebarEntry item) =>
         ActiveSidebarKey == item.Key ? "sg-nav-btn sg-nav-btn-active" : "sg-nav-btn";
 
+    string TocItemClass(string heading) =>
+        string.Equals(_activeSection.Value, heading, StringComparison.Ordinal)
+            ? "sg-toc-btn sg-toc-btn-active"
+            : "sg-toc-btn";
+
     void SelectPage(string id)
     {
         _pageId.Value = id;
         _selectedSidebarKey.Value = null;
+        _activeSection.Value = null;
         _mobileOpen.Value = false;
+        _bodyRef.Current?.ScrollController.ScrollTo(0, 0);
     }
 
     void SelectSidebarItem(SidebarEntry item)
     {
         _pageId.Value = item.PageId;
         _selectedSidebarKey.Value = item.Key;
+        _activeSection.Value = null;
         _mobileOpen.Value = false;
+        _bodyRef.Current?.ScrollController.ScrollTo(0, 0);
     }
 
     void JumpFromSearch(SidebarEntry item)
     {
         _pageId.Value = item.PageId;
         _selectedSidebarKey.Value = item.Key;
+        _activeSection.Value = null;
         _searchOpen.Value = false;
         _mobileOpen.Value = false;
+        _bodyRef.Current?.ScrollController.ScrollTo(0, 0);
+    }
+
+    void ScrollToSection(string heading)
+    {
+        _activeSection.Value = heading;
+        var body = _bodyRef.Current;
+        if (body is null) return;
+        var match = FindSectionHeading(body, heading);
+        if (match is not null) _ = body.ScrollController.ScrollIntoView(match);
+    }
+
+    static Element? FindSectionHeading(Element root, string heading)
+    {
+        string needle = heading.Trim();
+        Element? partial = null;
+        var stack = new Stack<Element>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var current = stack.Pop();
+            string? slot = current.GetAttribute("data-slot");
+            string cls = current.GetAttribute("class") ?? "";
+            if (slot == "card-title" || cls.Contains("ex-section-title", StringComparison.Ordinal))
+            {
+                string text = (current.TextContent ?? "").Trim();
+                if (string.Equals(text, needle, StringComparison.OrdinalIgnoreCase)) return current;
+                if (partial is null && (text.Contains(needle, StringComparison.OrdinalIgnoreCase)
+                    || needle.Contains(text, StringComparison.OrdinalIgnoreCase)))
+                {
+                    partial = current;
+                }
+            }
+            var children = current.ElementChildren;
+            for (int i = children.Count - 1; i >= 0; i--) stack.Push(children[i]);
+        }
+        return partial;
+    }
+
+    void CopyPageSource()
+    {
+        string source = GalleryCatalog.ReadSource(CurrentPage.SourceFile);
+        if (Root?.Input.Clipboard is { } clipboard) _ = clipboard.SetTextAsync(source);
+        _toasts.Success("Copied page source", CurrentPage.SourceFile);
+        _copiedPage.Value = true;
+        _copyTimer?.Dispose();
+        if (Root?.Clock is { } clock)
+        {
+            _copyTimer = clock.Schedule(TimeSpan.FromMilliseconds(1500), () =>
+            {
+                _copyTimer = null;
+                _copiedPage.Value = false;
+            });
+        }
+    }
+
+    void CopyThemeCss()
+    {
+        string css = ShadcnTheme.GenerateCss(_baseColor.Value, _accentColor.Value, _radius.Value);
+        if (Root?.Input.Clipboard is { } clipboard) _ = clipboard.SetTextAsync(css);
+        _toasts.Success("Theme CSS copied", $"{_baseColor.Value} / {_accentColor.Value} / {ShadcnTheme.RadiusCssValue(_radius.Value)}");
     }
 
     void GoPrevious()
@@ -150,10 +297,43 @@ public partial class GalleryShell
         ApplyRootPreferences();
     }
 
+    void SetBaseColor(ShadcnBaseColor value)
+    {
+        _baseColor.Value = value;
+        ApplyRootPreferences();
+    }
+
+    void SetAccentColor(ShadcnAccentColor value)
+    {
+        _accentColor.Value = value;
+        ApplyRootPreferences();
+    }
+
+    void SetRadius(ShadcnRadius value)
+    {
+        _radius.Value = value;
+        ApplyRootPreferences();
+    }
+
+    void SetReducedMotion(bool value)
+    {
+        _reducedMotion.Value = value;
+        ApplyRootPreferences();
+    }
+
+    void ResetTheme()
+    {
+        _baseColor.Value = ShadcnBaseColor.Neutral;
+        _accentColor.Value = ShadcnAccentColor.Default;
+        _radius.Value = ShadcnRadius.Default;
+        _reducedMotion.Value = false;
+        ApplyRootPreferences();
+    }
+
     void ApplyRootPreferences()
     {
         if (Root is not { } root) return;
-        ShadcnTheme.SetDark(root, IsDark);
+        ShadcnTheme.Apply(root, IsDark, _baseColor.Value, _accentColor.Value, _radius.Value, _reducedMotion.Value);
         root.RootElement.SetAttributeOverride("dir", IsRtl ? "rtl" : "ltr");
     }
 }

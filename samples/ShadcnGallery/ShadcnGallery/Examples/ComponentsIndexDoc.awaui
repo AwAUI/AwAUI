@@ -1,7 +1,7 @@
 <div class="ex-stack">
     <div class="ex-doc-step">
         <div class="ex-row">
-            <text class="ex-section-title">Core Components (66)</text>
+            <text class="ex-section-title">Core Components (67)</text>
             <Badge Variant="BadgeVariant.Secondary">100% implemented</Badge>
         </div>
         <text class="ex-muted">Click any component below to jump directly to its interactive showcase page.</text>

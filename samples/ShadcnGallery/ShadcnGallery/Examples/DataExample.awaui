@@ -67,6 +67,13 @@
                             <TableCell>1.8 ms</TableCell>
                         </TableRow>
                     </TableBody>
+                    <TableFooter>
+                        <TableRow>
+                            <TableCell>Average</TableCell>
+                            <TableCell>3 / 3</TableCell>
+                            <TableCell>1.67 ms</TableCell>
+                        </TableRow>
+                    </TableFooter>
                 </Table>
             </CardContent>
         </Card>
@@ -117,6 +124,7 @@
             <CodeBlock FileName="ChartExample.awaui"
                        Language="awaui"
                        ShowLineNumbers="true"
+                       HighlightLines="@HighlightedLines"
                        Code="@SampleCode" />
         </CardContent>
     </Card>
@@ -156,6 +164,8 @@
         new() { Key = "status", Header = "Status", Value = r => r.Status },
     ];
 
+    static readonly HashSet<int> HighlightedLines = [2];
+
     readonly State<DateTime?> _selectedDate = new(new DateTime(2026, 11, 25));
 
     static Node BuildPackageTable() => new DataTable<PackageItem>
@@ -164,6 +174,7 @@
         Columns = Columns,
         RowKey = r => r.Name,
         PageSize = 4,
+        ShowColumnVisibility = true,
         FilterPlaceholder = "Filter packages...",
     };
 }

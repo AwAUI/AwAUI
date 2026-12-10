@@ -1,0 +1,180 @@
+<div class="ex-stack">
+    <div class="ex-grid-2">
+        <Card>
+            <CardHeader>
+                <CardTitle>Team Members</CardTitle>
+                <CardDescription>Invite your team members to collaborate.</CardDescription>
+            </CardHeader>
+            <CardContent Class="ex-col gap-3">
+                <div class="flex items-center justify-between gap-2">
+                    <div class="ex-row">
+                        <Avatar Size="AvatarSize.Sm"><AvatarFallback>SD</AvatarFallback></Avatar>
+                        <div class="ex-col gap-0">
+                            <TypographySmall>Sofia Davis</TypographySmall>
+                            <text class="ex-muted text-xs">m@example.com</text>
+                        </div>
+                    </div>
+                    <NativeSelect Value="@_roleSofia.Value" ValueChanged="v => _roleSofia.Value = v" Class="w-28">
+                        <NativeSelectOption Value="owner">Owner</NativeSelectOption>
+                        <NativeSelectOption Value="dev">Developer</NativeSelectOption>
+                        <NativeSelectOption Value="viewer">Viewer</NativeSelectOption>
+                    </NativeSelect>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                    <div class="ex-row">
+                        <Avatar Size="AvatarSize.Sm"><AvatarFallback>JL</AvatarFallback></Avatar>
+                        <div class="ex-col gap-0">
+                            <TypographySmall>Jackson Lee</TypographySmall>
+                            <text class="ex-muted text-xs">p@example.com</text>
+                        </div>
+                    </div>
+                    <NativeSelect Value="@_roleJackson.Value" ValueChanged="v => _roleJackson.Value = v" Class="w-28">
+                        <NativeSelectOption Value="owner">Owner</NativeSelectOption>
+                        <NativeSelectOption Value="dev">Developer</NativeSelectOption>
+                        <NativeSelectOption Value="viewer">Viewer</NativeSelectOption>
+                    </NativeSelect>
+                </div>
+            </CardContent>
+        </Card>
+
+        <Card>
+            <CardHeader>
+                <CardTitle>Cookie &amp; Notification Settings</CardTitle>
+                <CardDescription>Manage your privacy and notification preferences.</CardDescription>
+            </CardHeader>
+            <CardContent Class="ex-col gap-3">
+                <div class="flex items-center justify-between gap-3">
+                    <div class="ex-col gap-0">
+                        <TypographySmall>Strictly Necessary</TypographySmall>
+                        <text class="ex-muted text-xs">Required for core session security.</text>
+                    </div>
+                    <Switch Checked="@_cookieNecessary.Value" CheckedChanged="v => _cookieNecessary.Value = v" />
+                </div>
+                <Separator />
+                <div class="flex items-center justify-between gap-3">
+                    <div class="ex-col gap-0">
+                        <TypographySmall>Functional Cookies</TypographySmall>
+                        <text class="ex-muted text-xs">Remember chosen theme and layout density.</text>
+                    </div>
+                    <Switch Checked="@_cookieFunc.Value" CheckedChanged="v => _cookieFunc.Value = v" />
+                </div>
+                <Separator />
+                <div class="flex items-center justify-between gap-3">
+                    <div class="ex-col gap-0">
+                        <TypographySmall>Performance Telemetry</TypographySmall>
+                        <text class="ex-muted text-xs">Help us optimize render frame latency.</text>
+                    </div>
+                    <Switch Checked="@_cookiePerf.Value" CheckedChanged="v => _cookiePerf.Value = v" />
+                </div>
+            </CardContent>
+            <CardFooter>
+                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" Class="w-full" @onclick="() => Toasts?.Success(MsgSaved)">Save preferences</Button>
+            </CardFooter>
+        </Card>
+    </div>
+
+    <Card>
+        <CardHeader>
+            <CardTitle>Tasks Workspace</CardTitle>
+            <CardDescription>Interactive task tracker with live status tabs, search filtering, and completion checkboxes.</CardDescription>
+            <CardAction>
+                <Badge Variant="BadgeVariant.Secondary">@CompletedCount / @_tasks.Value.Count done</Badge>
+            </CardAction>
+        </CardHeader>
+        <CardContent Class="ex-stack">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <Input Value="@_filter.Value"
+                       ValueChanged="v => _filter.Value = v ?? string.Empty"
+                       Placeholder="Filter tasks..."
+                       Class="max-w-xs" />
+                <Tabs Value="@_statusFilter.Value" ValueChanged="v => _statusFilter.Value = v ?? AllKey">
+                    <TabsList>
+                        <TabsTrigger Value="all">All</TabsTrigger>
+                        <TabsTrigger Value="open">Open</TabsTrigger>
+                        <TabsTrigger Value="done">Done</TabsTrigger>
+                    </TabsList>
+                </Tabs>
+            </div>
+
+            <ItemGroup>
+                @foreach (var task in FilteredTasks)
+                {
+                    <Item @key="task.Id" Variant="ItemVariant.Outline" Size="ItemSize.Sm">
+                        <ItemContent>
+                            <div class="ex-row">
+                                <Checkbox Checked="@task.Done" CheckedChanged="_ => ToggleTask(task.Id)" />
+                                <TypographySmall Class="@(task.Done ? "line-through text-muted-foreground" : "")">@task.Title</TypographySmall>
+                            </div>
+                        </ItemContent>
+                        <ItemActions>
+                            <Badge Variant="@(task.Priority == "High" ? BadgeVariant.Destructive : BadgeVariant.Outline)">@task.Priority</Badge>
+                            <Badge Variant="BadgeVariant.Secondary">@task.Tag</Badge>
+                        </ItemActions>
+                    </Item>
+                }
+            </ItemGroup>
+        </CardContent>
+    </Card>
+</div>
+
+@code {
+    const string MsgSaved = "Preferences saved";
+    const string AllKey = "all";
+
+    sealed record TaskEntry(string Id, string Title, string Tag, string Priority, bool Done);
+
+    public ToastStore? Toasts { get; set; }
+
+    readonly State<string> _roleSofia = new("owner");
+    readonly State<string> _roleJackson = new("dev");
+    readonly State<bool> _cookieNecessary = new(true);
+    readonly State<bool> _cookieFunc = new(true);
+    readonly State<bool> _cookiePerf = new(false);
+    readonly State<string> _filter = new("");
+    readonly State<string> _statusFilter = new("all");
+    readonly State<IReadOnlyList<TaskEntry>> _tasks = new(
+    [
+        new("TASK-8782", "Add OKLCH multi-theme tokens (Zinc / Slate / Stone / Gray)", "Theme", "High", true),
+        new("TASK-7878", "Wire DisclosureMotion into Collapsible and TraceCollapsible", "Motion", "Medium", true),
+        new("TASK-7839", "Add Donut and Radar chart renderers with edge-clamped tooltips", "Charts", "High", true),
+        new("TASK-5562", "Verify Desktop and Browser WASM builds with zero warnings", "Release", "High", false),
+        new("TASK-8686", "Publish NuGet release notes for shadcn 1:1 parity", "Docs", "Low", false),
+    ]);
+
+    int CompletedCount
+    {
+        get
+        {
+            int count = 0;
+            foreach (var t in _tasks.Value) if (t.Done) count++;
+            return count;
+        }
+    }
+
+    IReadOnlyList<TaskEntry> FilteredTasks
+    {
+        get
+        {
+            string query = _filter.Value.Trim();
+            string status = _statusFilter.Value;
+            var list = new List<TaskEntry>();
+            foreach (var t in _tasks.Value)
+            {
+                if (status == "open" && t.Done) continue;
+                if (status == "done" && !t.Done) continue;
+                if (query.Length > 0 && !t.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
+                    && !t.Tag.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
+                list.Add(t);
+            }
+            return list;
+        }
+    }
+
+    void ToggleTask(string id)
+    {
+        var next = new List<TaskEntry>(_tasks.Value.Count);
+        foreach (var t in _tasks.Value)
+            next.Add(t.Id == id ? t with { Done = !t.Done } : t);
+        _tasks.Value = next;
+    }
+}

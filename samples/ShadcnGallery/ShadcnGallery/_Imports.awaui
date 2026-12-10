@@ -3,4 +3,5 @@
 @using AwAUI.Layout
 @using AwAUI.Shadcn
 @using AwAUI.Svg
+@using ShadcnGallery.Components
 @using ShadcnGallery.Examples

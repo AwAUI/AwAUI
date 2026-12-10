@@ -18,7 +18,8 @@ public sealed record GalleryPage(
     string Description,
     string SourceFile,
     IReadOnlyList<string> Sections,
-    Func<ToastStore, Action<string>, Node> Build);
+    Func<ToastStore, Action<string>, Node> Build,
+    bool Wide = false);
 
 public sealed record GalleryPageGroup(string Name, IReadOnlyList<GalleryPage> Pages);
 
@@ -44,10 +45,38 @@ public static class GalleryCatalog
             (_, navigate) => new IntroductionDoc { Navigate = navigate }),
 
         new("components", "Get Started", "Docs", "Components",
-            "Complete directory of all 66 core shadcn/ui components and 21 AI Elements in AwAUI.Shadcn.",
+            "Complete directory of all 67 core shadcn/ui components and 21 AI Elements in AwAUI.Shadcn.",
             "ComponentsIndexDoc.awaui",
-            ["Core Components (66)", "AI Elements (21)"],
+            ["Core Components (67)", "AI Elements (21)"],
             (_, navigate) => new ComponentsIndexDoc { Navigate = navigate }),
+
+        // Official Blocks & Charts
+        new("blocks-dashboard", "Blocks", "Blocks", "Dashboard-01",
+            "Official shadcn/ui v4 dashboard block: collapsible Icon Sidebar, KPI cards, interactive Area Chart, and DataTable with column visibility.",
+            "BlocksDashboardExample.awaui",
+            ["Dashboard-01", "Total Visitors", "Document Outline"],
+            (toasts, _) => new BlocksDashboardExample { Toasts = toasts },
+            Wide: true),
+
+        new("blocks-auth", "Blocks", "Blocks", "Authentication Blocks",
+            "Official Login-01 card, Login-02 split-screen sign-up, and OTP-01 two-factor verification flow.",
+            "BlocksAuthExample.awaui",
+            ["Login-01 (Minimal Auth Card)", "Login-02 (Split Screen Auth)", "OTP-01 (Two-Factor Verification)"],
+            (toasts, _) => new BlocksAuthExample { Toasts = toasts }),
+
+        new("charts-showcase", "Blocks", "Charts", "Charts Showcase",
+            "Official shadcn/ui v4 charts: curved stacked Area, stacked Bar, curved Line, Donut, Radar, and composable tooltips.",
+            "ChartsShowcaseExample.awaui",
+            ["Interactive Area Chart (Curved & Stacked)", "Stacked Bar Chart", "Donut Chart", "Radar Chart", "Composable Tooltip & Legend Parts"],
+            (_, _) => new ChartsShowcaseExample(),
+            Wide: true),
+
+        new("blocks-tasks-cards", "Blocks", "Blocks", "Tasks & Cards Grid",
+            "Official shadcn/ui Cards examples (Team Members, Cookie Settings) and interactive Tasks tracker.",
+            "BlocksTasksCardsExample.awaui",
+            ["Team Members", "Cookie & Notification Settings", "Tasks Workspace"],
+            (toasts, _) => new BlocksTasksCardsExample { Toasts = toasts },
+            Wide: true),
 
         // Components
         new("buttons", "Components", "Basics", "Buttons & Badges",
@@ -59,19 +88,19 @@ public static class GalleryCatalog
         new("cards", "Components", "Display", "Cards, Alerts & Status",
             "Card composition, Alert, Avatar, AspectRatio, Item, Empty state, Separator, Progress, Skeleton, and Spinner.",
             "CardsExample.awaui",
-            ["Card & Avatar", "Alerts & Skeleton", "Item List & Aspect Ratio", "Empty State"],
+            ["Workspace Deployment", "Alerts & Skeleton", "Item List", "Aspect Ratio", "Empty State"],
             (_, _) => new CardsExample()),
 
         new("forms", "Components", "Forms", "Forms & Inputs",
             "Input, InputGroup, Label, Textarea, Checkbox, Switch, RadioGroup, Slider, Select, NativeSelect, Combobox, DatePicker, InputOTP, Field, and Form.",
             "FormsExample.awaui",
-            ["Inputs & Selection", "Input Group & Native Select", "Combobox & Date Picker", "Validated Form & Field"],
+            ["Profile Settings", "Input Group & Native Select", "Combobox & Date Picker", "Field & Validated Form"],
             (toasts, _) => new FormsExample { Toasts = toasts }),
 
         new("overlays", "Components", "Overlays", "Dialogs, Sheets & Menus",
             "Dialog, AlertDialog, Sheet, Drawer, Popover, HoverCard, Tooltip, DropdownMenu, ContextMenu, Command, and Sonner toasts.",
             "OverlaysExample.awaui",
-            ["Dialogs & Alert Dialog", "Sheet & Drawer", "Menus & Hover Card", "Command & Sonner"],
+            ["Dialogs, Alert Dialog, Sheet & Drawer", "Popover, Hover Card, Tooltip, Rich Menus & Sonner", "Command Palette"],
             (toasts, _) => new OverlaysExample { Toasts = toasts }),
 
         new("navigation", "Components", "Navigation", "Tabs, Accordion & Menus",
@@ -83,13 +112,13 @@ public static class GalleryCatalog
         new("data", "Components", "Data", "DataTable, Charts & Calendar",
             "Sortable DataTable, semantic Table, SVG Charts, Calendar, Carousel, and syntax-ready CodeBlock.",
             "DataExample.awaui",
-            ["Chart & Calendar", "Data Table", "Table & Carousel", "Code Block"],
+            ["Render Frame Times (SVG Chart)", "Packages (DataTable)", "Semantic Table", "Carousel", "Code Block"],
             (_, _) => new DataExample()),
 
         new("layout-panels", "Components", "Layout", "Sidebar, Resizable & Direction",
             "Collapsible Sidebar layout, draggable Resizable panels, and scoped DirectionProvider (LTR / RTL).",
             "LayoutPanelsExample.awaui",
-            ["Resizable Panels", "Sidebar Preview", "Direction Provider"],
+            ["Resizable Panels", "Sidebar Component", "Direction Provider"],
             (_, _) => new LayoutPanelsExample()),
 
         new("typography", "Components", "Typography", "Typography",
@@ -102,7 +131,7 @@ public static class GalleryCatalog
         new("ai", "AI Elements", "AI Conversation", "AI Conversation & Elements",
             "Chat, Bubble, Message, MessageScroller, Attachment, Marker, PromptInput, Suggestions, ModelSelector, Reasoning, Sources, InlineCitation, and Trace.",
             "AiExample.awaui",
-            ["Chat & Messages", "Prompt Input & Suggestions", "Reasoning & Sources", "Execution Trace"],
+            ["AwAUI Assistant", "Execution Trace"],
             (toasts, _) => new AiExample { Toasts = toasts }),
 
         new("ai-workflows", "AI Elements", "AI Agents", "AI Workflows & Tools",
@@ -127,7 +156,7 @@ public static class GalleryCatalog
 
     public static readonly IReadOnlyList<GalleryPageGroup> GroupedPages = BuildGroups(Pages);
 
-    /// <summary>Official shadcn/ui documentation sidebar hierarchy (Sections, 66 Components, 21 AI Elements).</summary>
+    /// <summary>Official shadcn/ui documentation sidebar hierarchy (Sections, Blocks, 67 Components, 21 AI Elements).</summary>
     public static readonly IReadOnlyList<SidebarGroup> SidebarGroups =
     [
         new("Sections",
@@ -139,6 +168,13 @@ public static class GalleryCatalog
             new("sec:typography", "Typography", "typography"),
             new("sec:tailwind", "Tailwind Playground", "tailwind"),
             new("sec:glass", "Glass Effects", "glass"),
+        ]),
+        new("Blocks",
+        [
+            new("blk:dashboard", "Dashboard-01", "blocks-dashboard"),
+            new("blk:auth", "Auth & OTP", "blocks-auth"),
+            new("blk:charts", "Charts Showcase", "charts-showcase"),
+            new("blk:tasks-cards", "Tasks & Cards", "blocks-tasks-cards"),
         ]),
         new("Components",
         [
@@ -156,7 +192,7 @@ public static class GalleryCatalog
             new("comp:calendar", "Calendar", "data"),
             new("comp:card", "Card", "cards"),
             new("comp:carousel", "Carousel", "data"),
-            new("comp:chart", "Chart", "data"),
+            new("comp:chart", "Chart", "charts-showcase"),
             new("comp:checkbox", "Checkbox", "forms"),
             new("comp:code-block", "Code Block", "data"),
             new("comp:collapsible", "Collapsible", "navigation"),

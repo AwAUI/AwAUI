@@ -87,6 +87,7 @@ public sealed partial class Questionnaire : Component
     readonly Dictionary<string, string> _single = new(StringComparer.Ordinal);
     readonly Dictionary<string, List<string>> _multiple = new(StringComparer.Ordinal);
     readonly Dictionary<string, string> _freeform = new(StringComparer.Ordinal);
+    readonly HashSet<string> _attempted = new(StringComparer.Ordinal);
 
     public IReadOnlyList<QuestionnaireQuestion> Questions { get; set; } = Array.Empty<QuestionnaireQuestion>();
     public int? Step { get; set; }
@@ -145,7 +146,7 @@ public sealed partial class Questionnaire : Component
     Node BuildQuestion(QuestionnaireQuestion question, bool required)
     {
         string promptId = TabsParts.ValueId("questionnaire-title", question.Id);
-        bool invalid = required && !HasAnswer(question);
+        bool invalid = required && _attempted.Contains(question.Id) && !HasAnswer(question);
         string? descriptionId = string.IsNullOrEmpty(question.Description)
             ? null
             : TabsParts.ValueId("questionnaire-description", question.Id);
@@ -280,6 +281,7 @@ public sealed partial class Questionnaire : Component
         input.OnInput = e =>
         {
             _freeform[question.Id] = e.Value;
+            if (string.IsNullOrWhiteSpace(e.Value)) _attempted.Add(question.Id);
             _version.Value = _version.Peek() + 1;
             Answered?.Invoke(new QuestionnaireAnswer(question.Id, e.Value, null));
         };
@@ -313,23 +315,41 @@ public sealed partial class Questionnaire : Component
                 () => _step.Set(step + 1)));
         }
 
-        bool canAdvance = HasAnswer(question) || question.Skippable;
         if (step < count - 1)
         {
             footer.Children.Add(ActionButton("questionnaire-next", "Next", ButtonVariant.Default,
                 "col-start-3 row-start-1 min-h-11 justify-self-end sm:min-h-0",
-                !canAdvance,
+                false,
                 () =>
                 {
-                    if (HasAnswer(question) || question.Skippable) _step.Set(step + 1);
+                    if (HasAnswer(question) || question.Skippable)
+                    {
+                        _step.Set(step + 1);
+                    }
+                    else
+                    {
+                        _attempted.Add(question.Id);
+                        _version.Value = _version.Peek() + 1;
+                    }
                 }));
         }
         else
         {
             footer.Children.Add(ActionButton("questionnaire-submit", "Submit", ButtonVariant.Default,
                 "col-start-3 row-start-1 min-h-11 justify-self-end sm:min-h-0",
-                !canAdvance,
-                Submit));
+                false,
+                () =>
+                {
+                    if (HasAnswer(question) || question.Skippable)
+                    {
+                        Submit();
+                    }
+                    else
+                    {
+                        _attempted.Add(question.Id);
+                        _version.Value = _version.Peek() + 1;
+                    }
+                }));
         }
         return footer;
     }
@@ -361,6 +381,7 @@ public sealed partial class Questionnaire : Component
                 _multiple[question.Id] = values;
             }
             if (!values.Remove(option.Value)) values.Add(option.Value);
+            if (values.Count == 0) _attempted.Add(question.Id);
             _version.Value = _version.Peek() + 1;
             Answered?.Invoke(new QuestionnaireAnswer(question.Id, null, new List<string>(values)));
             return;

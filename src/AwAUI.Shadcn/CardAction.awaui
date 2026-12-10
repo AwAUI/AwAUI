@@ -1,11 +1,18 @@
-<div data-slot="card-action"
-     class="@AwAUI.Tailwind.TailwindMerge.Cn("col-start-2 row-span-2 row-start-1 self-start justify-self-end", Class)"
-     @attributes="Rest">
-    @Children
-</div>
+@(BuildCardAction())
 
 @code {
+    const string ActionClass = "col-start-2 row-span-2 row-start-1 self-start justify-self-end";
+
     public string? Class { get; set; }
+    public string? Style { get; set; }
+    public Ref<Element>? Ref { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
+
+    Node BuildCardAction()
+    {
+        var action = new Div { Style = Style, Ref = Ref, Children = Children ?? new NodeList() };
+        action.MergeAttributes(VisualPart.Attributes("card-action", ActionClass, Class, Rest));
+        return action;
+    }
 }

@@ -132,11 +132,23 @@
 }
 
 .sg-article {
-    max-width: 660px;
+    max-width: 680px;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
     gap: 24px;
+}
+
+.sg-article-wide {
+    max-width: 920px;
+}
+
+.sg-swatch-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 9999px;
+    flex-shrink: 0;
+    border: 1px solid color-mix(in oklch, var(--foreground) 20%, transparent);
 }
 
 .sg-page-head {
@@ -213,13 +225,29 @@
 .sg-toc-links {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    align-items: flex-start;
+    gap: 2px;
 }
 
 .sg-toc-item {
     font-size: 13px;
     line-height: 1.45;
     color: var(--muted-foreground);
+}
+
+.sg-toc-btn {
+    justify-content: flex-start;
+    width: fit-content;
+    height: 26px;
+    padding: 0 8px;
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--muted-foreground);
+}
+
+.sg-toc-btn-active {
+    color: var(--foreground);
+    font-weight: 500;
 }
 
 .sg-toc-card {

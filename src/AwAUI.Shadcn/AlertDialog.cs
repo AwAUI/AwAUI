@@ -82,7 +82,9 @@ public sealed partial class AlertDialogContent : Component
     protected override Node Build()
     {
         var context = Use<DialogPrimitive.Context>();
+        TryUse<DirectionScope>(out var dirScope);
         var attributes = DialogAttributes.ForPart("alert-dialog-content", Rest, Class, ContentClass);
+        DirectionProvider.ApplyInheritedDirection(dirScope, attributes, context.Shared.TriggerElement);
         attributes["data-size"] = Size == AlertDialogSize.Sm ? "sm" : "default";
         var panel = new AlertDialogPanel
         {

@@ -13,14 +13,14 @@ internal sealed class DisclosureMotion
 
     internal const string StyleSheet = """
         @layer components {
-          :where([data-slot="accordion-content"][data-aw-accordion-moving]) {
+          :where([data-slot="accordion-content"], [data-slot="collapsible-content"], [data-slot="trace-collapsible-content"])[data-aw-accordion-moving] {
             transition: height 200ms ease-out;
           }
-          :where([data-slot="accordion-content"][data-state="closed"]) {
+          :where([data-slot="accordion-content"], [data-slot="collapsible-content"], [data-slot="trace-collapsible-content"])[data-state="closed"] {
             pointer-events: none;
           }
           @media (prefers-reduced-motion: reduce) {
-            :where([data-slot="accordion-content"][data-aw-accordion-moving]) {
+            :where([data-slot="accordion-content"], [data-slot="collapsible-content"], [data-slot="trace-collapsible-content"])[data-aw-accordion-moving] {
               transition: none;
             }
           }

@@ -1,11 +1,18 @@
-<div data-slot="card-description"
-     class="@AwAUI.Tailwind.TailwindMerge.Cn("text-sm text-muted-foreground", Class)"
-     @attributes="Rest">
-    @Children
-</div>
+@(BuildCardDescription())
 
 @code {
+    const string DescriptionClass = "text-sm text-muted-foreground";
+
     public string? Class { get; set; }
+    public string? Style { get; set; }
+    public Ref<Element>? Ref { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
+
+    Node BuildCardDescription()
+    {
+        var description = new Div { Style = Style, Ref = Ref, Children = Children ?? new NodeList() };
+        description.MergeAttributes(VisualPart.Attributes("card-description", DescriptionClass, Class, Rest));
+        return description;
+    }
 }

@@ -1,86 +1,107 @@
 <div class="ex-stack">
-    <Card>
-        <CardHeader>
-            <CardTitle>Resizable Panels</CardTitle>
-            <CardDescription>Drag or use arrow keys on the handle to adjust split ratios.</CardDescription>
-        </CardHeader>
-        <CardContent>
-            <div class="lp-split-box">
-                <ResizablePanelGroup Orientation="Orientation.Horizontal">
-                    <ResizablePanel DefaultSize="35" MinSize="20">
-                        <div class="lp-pane">
-                            <TypographySmall>Explorer</TypographySmall>
-                            <text class="ex-muted">src/AwAUI.Shadcn</text>
-                        </div>
-                    </ResizablePanel>
-                    <ResizableHandle WithHandle="true" />
-                    <ResizablePanel DefaultSize="65" MinSize="30">
-                        <div class="lp-pane">
-                            <TypographySmall>Editor Surface</TypographySmall>
-                            <text class="ex-muted">Built on Primitives.ResizableSplit with keyboard and pointer drag support.</text>
-                        </div>
-                    </ResizablePanel>
-                </ResizablePanelGroup>
-            </div>
-        </CardContent>
-    </Card>
+    <DemoCard Title="Resizable Panels"
+              Description="Drag or use arrow keys on the handle to adjust split ratios."
+              Code="@ResizableSnippet"
+              CodeFileName="Resizable.awaui">
+        <div class="lp-split-box">
+            <ResizablePanelGroup Orientation="Orientation.Horizontal">
+                <ResizablePanel DefaultSize="35" MinSize="20">
+                    <div class="lp-pane">
+                        <TypographySmall>Explorer</TypographySmall>
+                        <text class="ex-muted">src/AwAUI.Shadcn</text>
+                    </div>
+                </ResizablePanel>
+                <ResizableHandle WithHandle="true" />
+                <ResizablePanel DefaultSize="65" MinSize="30">
+                    <div class="lp-pane">
+                        <TypographySmall>Editor Surface</TypographySmall>
+                        <text class="ex-muted">Built on Primitives.ResizableSplit with keyboard and pointer drag support.</text>
+                    </div>
+                </ResizablePanel>
+            </ResizablePanelGroup>
+        </div>
+    </DemoCard>
 
-    <Card>
-        <CardHeader>
-            <CardTitle>Sidebar Component</CardTitle>
-            <CardDescription>Embedded SidebarProvider with SidebarTrigger, groups, and active menu state.</CardDescription>
-        </CardHeader>
-        <CardContent>
-            <div class="lp-sidebar-frame">
-                <SidebarProvider DefaultOpen="true" Width="190px">
-                    <Sidebar Collapsible="SidebarCollapsible.None" Class="border-r border-border">
-                        <SidebarHeader>
-                            <TypographySmall>Acme App</TypographySmall>
-                        </SidebarHeader>
-                        <SidebarContent>
-                            <SidebarGroup>
-                                <SidebarGroupLabel>Workspace</SidebarGroupLabel>
-                                <SidebarGroupContent>
-                                    <SidebarMenu>
-                                        <SidebarMenuItem>
-                                            <SidebarMenuButton IsActive="@(_activeNav.Value == NavOverview)" @onclick="() => _activeNav.Value = NavOverview">
-                                                <Svg Document="@LucideIcons.LayoutDashboard" Class="lp-icon" />
-                                                <text>Overview</text>
-                                            </SidebarMenuButton>
-                                        </SidebarMenuItem>
-                                        <SidebarMenuItem>
-                                            <SidebarMenuButton IsActive="@(_activeNav.Value == NavProjects)" @onclick="() => _activeNav.Value = NavProjects">
-                                                <Svg Document="@LucideIcons.Folder" Class="lp-icon" />
-                                                <text>Projects</text>
-                                            </SidebarMenuButton>
-                                        </SidebarMenuItem>
-                                        <SidebarMenuItem>
-                                            <SidebarMenuButton IsActive="@(_activeNav.Value == NavSettings)" @onclick="() => _activeNav.Value = NavSettings">
-                                                <Svg Document="@LucideIcons.Settings" Class="lp-icon" />
-                                                <text>Settings</text>
-                                            </SidebarMenuButton>
-                                        </SidebarMenuItem>
-                                    </SidebarMenu>
-                                </SidebarGroupContent>
-                            </SidebarGroup>
-                        </SidebarContent>
-                    </Sidebar>
-                    <SidebarInset Class="lp-inset">
-                        <div class="ex-row">
-                            <SidebarTrigger />
-                            <TypographySmall>Selected view: @_activeNav.Value</TypographySmall>
+    <DemoCard Title="Sidebar Component"
+              Description="Collapsible icon Sidebar with SidebarRail, SidebarMenuSub, SidebarMenuBadge, SidebarMenuSkeleton, and Footer."
+              Code="@SidebarSnippet"
+              CodeFileName="Sidebar.awaui">
+        <div class="lp-sidebar-frame">
+            <SidebarProvider DefaultOpen="true" AutoDetectMobile="false" Width="210px" Class="min-h-0 h-full">
+                <Sidebar Collapsible="SidebarCollapsible.Icon"
+                         Class="[&_[data-slot=sidebar-container]]:absolute [&_[data-slot=sidebar-container]]:h-full">
+                    <SidebarHeader>
+                        <div class="ex-row px-1">
+                            <Svg Document="@LucideIcons.LayoutDashboard" Class="lp-icon shrink-0" />
+                            <TypographySmall Class="truncate group-data-[collapsible=icon]:hidden">Acme App</TypographySmall>
                         </div>
-                        <text class="ex-muted">Click the SidebarTrigger button to collapse or expand the rail.</text>
-                    </SidebarInset>
-                </SidebarProvider>
-            </div>
-        </CardContent>
-    </Card>
+                    </SidebarHeader>
+                    <SidebarContent>
+                        <SidebarGroup>
+                            <SidebarGroupLabel>Workspace</SidebarGroupLabel>
+                            <SidebarGroupContent>
+                                <SidebarMenu>
+                                    <SidebarMenuItem>
+                                        <SidebarMenuButton IsActive="@(_activeNav.Value == NavOverview)"
+                                                           Tooltip="@(new Text("Overview"))"
+                                                           @onclick="() => _activeNav.Value = NavOverview">
+                                            <Svg Document="@LucideIcons.LayoutDashboard" Class="lp-icon" />
+                                            <text>Overview</text>
+                                        </SidebarMenuButton>
+                                        <SidebarMenuBadge>4</SidebarMenuBadge>
+                                    </SidebarMenuItem>
+                                    <SidebarMenuItem>
+                                        <SidebarMenuButton IsActive="@(_activeNav.Value == NavProjects)"
+                                                           Tooltip="@(new Text("Projects"))"
+                                                           @onclick="() => _activeNav.Value = NavProjects">
+                                            <Svg Document="@LucideIcons.Folder" Class="lp-icon" />
+                                            <text>Projects</text>
+                                        </SidebarMenuButton>
+                                        <SidebarMenuSub>
+                                            <SidebarMenuSubItem>
+                                                <SidebarMenuSubButton Size="SidebarMenuSubButtonSize.Sm"
+                                                                      IsActive="@(_activeNav.Value == NavShadcn)"
+                                                                      @onclick="() => _activeNav.Value = NavShadcn">
+                                                    <text>AwAUI.Shadcn</text>
+                                                </SidebarMenuSubButton>
+                                            </SidebarMenuSubItem>
+                                        </SidebarMenuSub>
+                                    </SidebarMenuItem>
+                                    <SidebarMenuItem>
+                                        <SidebarMenuButton IsActive="@(_activeNav.Value == NavSettings)"
+                                                           Tooltip="@(new Text("Settings"))"
+                                                           @onclick="() => _activeNav.Value = NavSettings">
+                                            <Svg Document="@LucideIcons.Settings" Class="lp-icon" />
+                                            <text>Settings</text>
+                                        </SidebarMenuButton>
+                                    </SidebarMenuItem>
+                                    <SidebarMenuItem>
+                                        <SidebarMenuSkeleton ShowIcon="true" />
+                                    </SidebarMenuItem>
+                                </SidebarMenu>
+                            </SidebarGroupContent>
+                        </SidebarGroup>
+                    </SidebarContent>
+                    <SidebarFooter>
+                        <text class="ex-muted text-xs truncate group-data-[collapsible=icon]:hidden">Cmd+B to toggle</text>
+                    </SidebarFooter>
+                    <SidebarRail />
+                </Sidebar>
+                <SidebarInset Class="lp-inset min-h-0">
+                    <div class="ex-row">
+                        <SidebarTrigger />
+                        <TypographySmall>Selected view: @_activeNav.Value</TypographySmall>
+                    </div>
+                    <text class="ex-muted">Click the SidebarTrigger button or drag/click SidebarRail to collapse to icon-only mode.</text>
+                </SidebarInset>
+            </SidebarProvider>
+        </div>
+    </DemoCard>
 
     <Card>
         <CardHeader>
             <CardTitle>Direction Provider</CardTitle>
-            <CardDescription>Scope LTR or RTL direction to an isolated component subtree.</CardDescription>
+            <CardDescription>Scope LTR or RTL direction to an isolated component subtree (propagates into portaled dialogs and drawers).</CardDescription>
         </CardHeader>
         <CardContent Class="ex-stack">
             <div class="ex-row">
@@ -104,7 +125,34 @@
 @code {
     const string NavOverview = "Overview";
     const string NavProjects = "Projects";
+    const string NavShadcn = "AwAUI.Shadcn";
     const string NavSettings = "Settings";
+
+    const string ResizableSnippet = """
+        <ResizablePanelGroup Orientation="Orientation.Horizontal">
+            <ResizablePanel DefaultSize="35" MinSize="20">Explorer</ResizablePanel>
+            <ResizableHandle WithHandle="true" />
+            <ResizablePanel DefaultSize="65" MinSize="30">Editor Surface</ResizablePanel>
+        </ResizablePanelGroup>
+        """;
+
+    const string SidebarSnippet = """
+        <SidebarProvider DefaultOpen="true" Width="210px">
+            <Sidebar Collapsible="SidebarCollapsible.Icon">
+                <SidebarHeader>Acme App</SidebarHeader>
+                <SidebarContent>
+                    <SidebarMenu>
+                        <SidebarMenuItem>
+                            <SidebarMenuButton Tooltip="@(new Text("Overview"))">Overview</SidebarMenuButton>
+                            <SidebarMenuBadge>4</SidebarMenuBadge>
+                        </SidebarMenuItem>
+                    </SidebarMenu>
+                </SidebarContent>
+                <SidebarRail />
+            </Sidebar>
+            <SidebarInset><SidebarTrigger /></SidebarInset>
+        </SidebarProvider>
+        """;
 
     readonly State<string> _activeNav = new(NavOverview);
     readonly State<bool> _subRtl = new(false);
@@ -128,7 +176,8 @@
     }
 
     .lp-sidebar-frame {
-        height: 220px;
+        position: relative;
+        height: 290px;
         border: 1px solid var(--border);
         border-radius: 10px;
         overflow: hidden;
