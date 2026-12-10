@@ -229,15 +229,16 @@ public sealed partial class RenderPipeline
     // ------------------------------------------------------------ 滚动几何
 
     /// <summary>
-    /// 布局阶段末尾：执行待处理的「滚动到可见」，再把变化了的滚动偏移施加到几何上。本帧做过完整几何遍历时偏移已经施加；
-    /// 否则只遍历各个滚动容器的子树：平移位置与墨迹、作废该容器（及祖先）的录制缓存、把容器视口计入损伤。
+    /// 布局阶段末尾：执行待处理的「滚动到可见」，再把变化了的滚动偏移施加到几何上。本帧做过完整几何遍历时，
+    /// 已访问到的滚动容器偏移已在遍历中施加（<see cref="ScrollSubtree"/> 会因 <c>_appliedX/_appliedY</c> 相等而 O(1) 跳过）；
+    /// 但位于干净非滚动祖先（如侧边栏外层包裹 div）之下的滚动容器可能被 <see cref="NeedsGeometry"/> 跳过，
+    /// 因此仍须按 <c>_geometryDirty</c> 补齐子树平移，不能因 <paramref name="fullWalkDone"/> 直接丢弃。
     /// </summary>
     void ApplyScrollGeometry(bool fullWalkDone)
     {
         var m = _scrollManager;
         if (m is null) return;
         var dirty = m.TakeGeometryDirty();
-        if (fullWalkDone) dirty.Clear();
         m.ProcessReveals();
         if (dirty.Count > 0)
         {
@@ -247,7 +248,7 @@ public sealed partial class RenderPipeline
             for (int i = 0; i < _scrollDirtyScratch.Count; i++) ScrollSubtree(_scrollDirtyScratch[i]);
             _scrollDirtyScratch.Clear();
         }
-        // 几何已是最新：采样 / 校正滚动锚定（fullWalkDone 时偏移已在完整遍历中施加，否则由上面的 ScrollSubtree 施加）
+        // 几何已是最新：采样 / 校正滚动锚定（fullWalkDone 时已访问容器的偏移在完整遍历中施加，其余由上面的 ScrollSubtree 施加）
         ApplyScrollAnchoring();
     }
 

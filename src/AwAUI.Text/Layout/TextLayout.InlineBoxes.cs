@@ -53,7 +53,7 @@ public sealed partial class TextLayout
     float EdgesOf(int u) => _edgeBefore is null ? 0 : _edgeBefore[u] + _edgeAfter![u];
 
     /// <summary>文本末尾空行上的间距（只有空文本或以强制换行结束时非零）。</summary>
-    float TrailingEdges => _edgeBefore is null ? 0 : _edgeBefore[_units.Length];
+    float TrailingEdges => _edgeBefore is null ? 0 : _edgeBefore[_unitCount];
 
     bool IsRemovedUnit(int u) => (_units[u].Flags & UnitFlags.Removed) != 0;
 
@@ -62,7 +62,7 @@ public sealed partial class TextLayout
     /// <summary>偏移 <paramref name="offset"/> 处的单元边界：第一个起点不早于它的单元（簇内的偏移归到该簇之后）。</summary>
     int UnitBoundary(int offset)
     {
-        if (offset >= _source.Length) return _units.Length;
+        if (offset >= _source.Length) return _unitCount;
         if (offset <= 0) return 0;
         int u = UnitOfChar(offset);
         return _units[u].Start == offset ? u : u + 1;
@@ -87,7 +87,7 @@ public sealed partial class TextLayout
             marks = Array.Empty<EdgeMark>();
             return;
         }
-        int n = _units.Length;
+        int n = _unitCount;
         var list = new List<EdgeMark>(_boxes.Length * 2);
         int[]? lastEndSeq = null;   // 每个单元：胶合在它之后的（有内容的盒的）结束标记的最大序号
         List<int>? empty = null;
@@ -133,7 +133,7 @@ public sealed partial class TextLayout
 
     EdgeMark AnchorEmpty(int boundary, int seq, int box, bool isEnd, float width, int[]? lastEndSeq)
     {
-        int n = _units.Length;
+        int n = _unitCount;
         int x = -1;
         for (int u = boundary - 1; u >= 0 && !IsHardBreakUnit(u); u--)
             if (!IsRemovedUnit(u))
@@ -168,7 +168,7 @@ public sealed partial class TextLayout
         byte level = Math.Min(EffectiveLevel(a), EffectiveLevel(b));
         _frags.Add(new Frag
         {
-            Item = unit < _units.Length ? _pieces[_units[unit].Piece].Item : TrailingEdgeItem,
+            Item = unit < _unitCount ? _pieces[_units[unit].Piece].Item : TrailingEdgeItem,
             UnitStart = unit,
             UnitEnd = unit,
             Level = level,
@@ -226,6 +226,7 @@ public sealed partial class TextLayout
         AnchorInlineBoxEdges(out r.EdgeMarks, out r.EdgeBefore, out r.EdgeAfter);
         r.BoxMarks = null;
         _segments = BuildSegments();
+        _segmentCount = _segments.Length;
         if (_layoutExtras is { } ex) { ex.Prefix = null; ex.GlyphPrefix = null; }
         _minIntrinsic = _maxIntrinsic = float.NaN;
     }
@@ -238,14 +239,17 @@ public sealed partial class TextLayout
         if (ReferenceEquals(_rich, source._rich))
             _rich = source._rich?.Clone() ?? new RichData();
         EnsureRich().Placeholders = placeholders;
-        var units = (Unit[])source._units.Clone();
+        var units = new Unit[source._unitCount];
+        Array.Copy(source._units, units, source._unitCount);
         for (int i = 0; i < _items.Length; i++)
         {
             int p = _items[i].Placeholder;
             if (p >= 0) units[UnitOfChar(_items[i].Start)].Advance = placeholders[p].Style.Width;
         }
         _units = units;
+        _unitCount = units.Length;
         _segments = BuildSegments();
+        _segmentCount = _segments.Length;
         if (_layoutExtras is { } ex) { ex.Prefix = null; ex.GlyphPrefix = null; }
         _minIntrinsic = _maxIntrinsic = float.NaN;
     }
@@ -366,7 +370,7 @@ public sealed partial class TextLayout
                         byte side = (byte)(fr.Edge - 1);
                         int g0 = FirstMark(fr.UnitStart, side), g1 = g0;
                         while (g1 < _edgeMarks.Length && _edgeMarks[g1].Unit == fr.UnitStart && _edgeMarks[g1].Side == side) g1++;
-                        int offset = fr.UnitStart >= _units.Length ? _source.Length
+                        int offset = fr.UnitStart >= _unitCount ? _source.Length
                             : side == SideBefore ? _units[fr.UnitStart].Start : _units[fr.UnitStart].End;
                         long key = (long)fr.UnitStart * 3 + (side == SideBefore ? 0 : 2);
                         for (int i = 0; i < g1 - g0; i++)

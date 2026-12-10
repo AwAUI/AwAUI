@@ -77,6 +77,7 @@ public sealed partial class RenderPipeline
         layoutRan = false;
         geometryChanged = false;
         var node = rootBox.Layout!;
+        bool localRoundRan = false;
         if (node.IsDirty || _viewportChanged)
         {
             try
@@ -99,7 +100,12 @@ public sealed partial class RenderPipeline
                 _geometryStale = true;
             }
         }
-        if (layoutRan || _viewportChanged)
+        else if (node.SubtreeNeedsRound)
+        {
+            LayoutEngine.RoundToPixels(node, _scale);
+            localRoundRan = node.GeometryDirty;
+        }
+        if (layoutRan || localRoundRan || _viewportChanged)
         {
             UpdateGeometry(rootEl);
             geometryChanged = true;
@@ -253,20 +259,29 @@ public sealed partial class RenderPipeline
                         paragraphs++;
                         // 字体变化（force）时整形结果失效，不能复用旧布局；其余情况由 ParagraphBuilder 判断能否只换颜色
                         var tl = BuildParagraph(box, force ? null : box.Paragraph?.Layout, out bool empty, out float maxFont);
-                        if (box.Paragraph is null)
+                        bool fixedSize = e is InputElement && box.Style?.FieldSizing != CssFieldSizing.Content;
+                        bool isNewParagraph = box.Paragraph is null;
+                        bool wasEmpty = isNewParagraph ? empty : box.Paragraph!.IsEmpty;
+                        bool fixedChanged = !isNewParagraph && box.Paragraph!.FixedInlineSize != fixedSize;
+                        bool hadInlineMeta = !isNewParagraph && (box.Paragraph!.Ranges is not null
+                            || box.Paragraph.Decorations is not null || box.Paragraph.Effects is not null);
+                        if (isNewParagraph)
                         {
-                            box.Paragraph = new TextParagraph(tl, empty);
+                            box.Paragraph = new TextParagraph(tl, empty)
+                            {
+                                MaxFontSize = maxFont,
+                                FixedInlineSize = fixedSize,
+                            };
                             node.Measure = box.Paragraph;
                         }
                         else
                         {
-                            box.Paragraph.Layout = tl;
-                            if (box.Paragraph.IsEmpty != empty) layoutChange = true;
+                            box.Paragraph!.Layout = tl;
+                            if (wasEmpty != empty) layoutChange = true;
                             box.Paragraph.IsEmpty = empty;
-                            // 只有颜色等绘制属性变化时，新段落的度量与旧的相同，布局缓存仍然有效
-                            if (layoutChange) node.MarkDirty();
+                            box.Paragraph.MaxFontSize = maxFont;
+                            box.Paragraph.FixedInlineSize = fixedSize;
                         }
-                        box.Paragraph.MaxFontSize = maxFont;
                         // 元素区间表（开启行内格式化时，见 BuildParagraph）
                         if (_inlineFormatting && e is not InputElement) UpdateRanges(box, layoutChange);
                         else
@@ -276,12 +291,24 @@ public sealed partial class RenderPipeline
                             box.Paragraph.Effects = null;
                             box.Paragraph.SetPercentEdges(float.NaN);
                         }
-                        // 输入框：field-sizing: fixed（默认）时内容不撑开框宽，content 时随文字增长
-                        bool fixedSize = e is InputElement && box.Style?.FieldSizing != CssFieldSizing.Content;
-                        if (box.Paragraph.FixedInlineSize != fixedSize)
+                        if (!isNewParagraph && (layoutChange || fixedChanged))
                         {
-                            box.Paragraph.FixedInlineSize = fixedSize;
-                            node.MarkDirty();
+                            var para = box.Paragraph;
+                            var ch = e.Children;
+                            bool simpleChildren = ch.Count == 0 || (ch.Count == 1 && ch[0].IsTextNode);
+                            bool canPrune = !created && !force && !fixedChanged && wasEmpty == empty
+                                && simpleChildren && e is not AnonymousBlockElement
+                                && !hadInlineMeta && para.Atomics is null && para.FirstLine is null && !para.HasPercentEdges
+                                && para.Ranges is null && para.Decorations is null && para.Effects is null
+                                && (_markers.Count == 0 || GetMarker(e) is null)
+                                && (!_tableLayout || e.Parent?.Render?.Style?.EmptyCells != CssEmptyCells.Hide);
+                            if (!canPrune
+                                || (!_layoutEngine.TryKeepCleanLeaf(node)
+                                    && (!ReferenceEquals(node.Parent, e.Parent?.Render?.Layout)
+                                        || !_layoutEngine.TryRelayoutCleanParent(node))))
+                            {
+                                node.MarkDirty();
+                            }
                         }
                     }
                     // 段落本身是列表项（display: list-item 的 text / span）：inside 标记已并入段落，outside 标记单独排版
@@ -510,7 +537,9 @@ public sealed partial class RenderPipeline
         var tl = previous is null && plainText is { Length: > 0 and <= MaxSharedParagraphLength } && builder.Length == plainText.Length
                  && builder.PlaceholderCount == 0 && builder.InlineBoxCount == 0
             ? BuildShared(builder, plainText, ps)
-            : builder.Build(previous);
+            : (previous is not null && !previous.IsShared && e is not InputElement && box.Paragraph is { HasRareState: false }
+                ? builder.BuildOrUpdateInPlace(previous)
+                : builder.Build(previous));
         _paragraphBuilder = builder;
         return tl;
     }
@@ -542,7 +571,13 @@ public sealed partial class RenderPipeline
     TextLayout BuildShared(ParagraphBuilder builder, string text, ParagraphStyle ps)
     {
         var key = new SharedParagraphKey(text, ps);
-        if (_sharedParagraphs.TryGetValue(key, out var template)) return builder.Build(template);
+        if (_sharedParagraphs.TryGetValue(key, out var template))
+        {
+            template.MarkShared();
+            var shared = builder.Build(template);
+            shared.MarkShared();
+            return shared;
+        }
         var tl = builder.Build(null);
         ref int seen = ref _sharedParagraphSeen[key.Hash & (_sharedParagraphSeen.Length - 1)];
         int tag = key.Hash | 1;
@@ -552,6 +587,7 @@ public sealed partial class RenderPipeline
             return tl;
         }
         if (_sharedParagraphs.Count >= MaxSharedParagraphs) _sharedParagraphs.Clear();
+        tl.MarkShared();
         _sharedParagraphs[key] = tl;
         return tl;
     }

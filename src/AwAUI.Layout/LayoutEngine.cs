@@ -99,6 +99,144 @@ public sealed partial class LayoutEngine
 
     static bool SameFloat(float a, float b) => a == b || (float.IsNaN(a) && float.IsNaN(b));
 
+    static bool SameOutput(in LayoutOutput a, in LayoutOutput b) =>
+        SameFloat(a.Width, b.Width)
+        && SameFloat(a.Height, b.Height)
+        && SameFloat(a.Baseline, b.Baseline)
+        && a.HasLastBaseline == b.HasLastBaseline
+        && (!a.HasLastBaseline || SameFloat(a.LastBaseline, b.LastBaseline));
+
+    /// <summary>
+    /// 当干净叶子节点的 <see cref="LayoutNode.Measure"/> 内容更新（结构与 <see cref="LayoutNode.Style"/> 未变）时，
+    /// 重新核对其上次完整布局（<c>_finalInput</c>）及所有缓存的尺寸查询（<c>_cache</c>）：
+    /// 若输出与滚动溢出尺寸均逐位不变，则无需标脏祖先链与触发整树重排。
+    /// </summary>
+    public bool TryKeepCleanLeaf(LayoutNode node)
+    {
+        if (node is null || node._isDirty || !node._hasFinal || node.Measure is null || node.ChildCount != 0)
+            return false;
+        if (IsInlineContent(node))
+            return false;
+        int count = node._cacheCount;
+        if (count >= LayoutNode.CacheSize || node._cacheNext != 0)
+            return false;
+
+        node._mCount = 0;
+
+        var cache = node._cache;
+        for (int i = 0; i < count; i++)
+        {
+            ref readonly var entry = ref cache![i];
+            var actual = ComputeLeaf(node, entry.Input);
+            if (!SameOutput(entry.Output, actual))
+                return false;
+        }
+
+        float prevSW = node._scrollW;
+        float prevSH = node._scrollH;
+        var finalActual = ComputeLeaf(node, node._finalInput);
+        if (!SameOutput(node._finalOutput, finalActual)
+            || !SameFloat(prevSW, node._scrollW)
+            || !SameFloat(prevSH, node._scrollH))
+        {
+            node._scrollW = prevSW;
+            node._scrollH = prevSH;
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// 当叶子节点自身尺寸变化，但其父容器为定宽定高的重排边界（definite px <c>Width</c>/<c>Height</c>、无宽高比、无基线请求、无脱离常规流后代）时，
+    /// 仅在父容器局部重排并核对父容器对外的全部缓存查询与最终输出及滚动尺寸是否逐位不变；
+    /// 若完全不变，仅沿祖先链标记 <c>_subtreeNeedsRound</c> 供像素对齐按脏分支局部更新，省去整树布局遍历。
+    /// </summary>
+    public bool TryRelayoutCleanParent(LayoutNode leaf)
+    {
+        if (leaf is null || leaf.Measure is null || leaf.ChildCount != 0 || IsInlineContent(leaf))
+            return false;
+        if (leaf.Style.Position is Position.Absolute or Position.Fixed)
+            return false;
+        var parent = leaf.Parent;
+        if (parent is null || parent.Parent is null || parent._isDirty || !parent._hasFinal || parent.Measure is not null)
+            return false;
+        if (!parent._escValid || parent._escAbs || parent._escFixed)
+            return false;
+
+        var ps = parent.Style;
+        if (ps.Display is not (Display.Flex or Display.InlineFlex or Display.Block))
+            return false;
+        if (ps.Width.Kind != DimensionKind.Length || ps.Height.Kind != DimensionKind.Length || ps.AspectRatio is not null)
+            return false;
+        if (parent._finalInput.Sizing != SizingMode.Inherent || parent._finalInput.RequestBaseline || parent._finalInput.RequestLastBaseline)
+            return false;
+
+        int pCount = parent._cacheCount;
+        if (pCount >= LayoutNode.CacheSize || parent._cacheNext != 0)
+            return false;
+
+        var pCache = parent._cache;
+        for (int i = 0; i < pCount; i++)
+        {
+            ref readonly var cin = ref pCache![i].Input;
+            if (cin.Sizing != SizingMode.Inherent || cin.RequestBaseline || cin.RequestLastBaseline)
+                return false;
+        }
+
+        var pch = parent.ChildList;
+        for (int i = 0; i < pch.Count; i++)
+        {
+            var c = pch[i];
+            if (c.Style.Position is Position.Absolute or Position.Fixed)
+                return false;
+            if (!ReferenceEquals(c, leaf) && (c._isDirty || !c._hasFinal))
+                return false;
+        }
+
+        Span<CacheEntry> saved = stackalloc CacheEntry[LayoutNode.CacheSize];
+        for (int i = 0; i < pCount; i++)
+            saved[i] = pCache![i];
+
+        var prevFinalIn = parent._finalInput;
+        var prevFinalOut = parent._finalOutput;
+        float prevSW = parent._scrollW;
+        float prevSH = parent._scrollH;
+
+        leaf._mCount = 0;
+        leaf._isDirty = true;
+        leaf._subtreeNeedsRound = true;
+        leaf._cacheCount = 0;
+        leaf._cacheNext = 0;
+        leaf._hasFinal = false;
+
+        parent._cacheCount = 0;
+        parent._cacheNext = 0;
+        parent._hasFinal = false;
+
+        for (int i = 0; i < pCount; i++)
+        {
+            var outI = ComputeNode(parent, saved[i].Input);
+            if (!SameOutput(saved[i].Output, outI))
+                return false;
+        }
+
+        var outFinal = ComputeNode(parent, prevFinalIn);
+        if (!SameOutput(prevFinalOut, outFinal)
+            || !SameFloat(prevSW, parent._scrollW)
+            || !SameFloat(prevSH, parent._scrollH))
+        {
+            return false;
+        }
+
+        for (var a = parent; a is not null; a = a.Parent)
+        {
+            if (a._subtreeNeedsRound) break;
+            a._subtreeNeedsRound = true;
+        }
+        return true;
+    }
+
     // ======================================================================
     // 分派与缓存
     // ======================================================================

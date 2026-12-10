@@ -77,6 +77,7 @@ internal static class ComponentResolver
             ClassValue = c.GetTypeByMetadataName("AwAUI.UI.ClassValue");
             StyleValue = c.GetTypeByMetadataName("AwAUI.UI.StyleValue");
             State = c.GetTypeByMetadataName("AwAUI.UI.State`1");
+            Computed = c.GetTypeByMetadataName("AwAUI.UI.Computed`1");
             AttributeDictionary = c.GetTypeByMetadataName("AwAUI.UI.AttributeDictionary");
             CaptureUnmatched = c.GetTypeByMetadataName("AwAUI.UI.CaptureUnmatchedAttributesAttribute");
         }
@@ -88,6 +89,7 @@ internal static class ComponentResolver
         public INamedTypeSymbol? ClassValue { get; }
         public INamedTypeSymbol? StyleValue { get; }
         public INamedTypeSymbol? State { get; }
+        public INamedTypeSymbol? Computed { get; }
         public INamedTypeSymbol? AttributeDictionary { get; }
         public INamedTypeSymbol? CaptureUnmatched { get; }
 
@@ -284,7 +286,34 @@ internal static class ComponentResolver
         }
 
         return new ComponentClassInfo(props, baseHasGlue,
-            (declared & 1) != 0, (declared & 2) != 0, (declared & 4) != 0, stateTargets);
+            (declared & 1) != 0, (declared & 2) != 0, (declared & 4) != 0, stateTargets, ReactiveMembers(symbol, known));
+    }
+
+    /// <summary>本类及其组件基类链上类型为 State&lt;T&gt; / Computed&lt;T&gt; 的实例字段与属性（按名称排序，保证增量生成的缓存稳定）。</summary>
+    static List<string> ReactiveMembers(INamedTypeSymbol symbol, Known known)
+    {
+        var result = new List<string>();
+        if (known.State is null && known.Computed is null) return result;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var t = symbol; t is not null && !SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, known.Component); t = t.BaseType)
+        {
+            foreach (var m in t.GetMembers())
+            {
+                if (m.IsStatic || m.IsImplicitlyDeclared) continue;
+                var type = m switch
+                {
+                    IFieldSymbol f => f.Type,
+                    IPropertySymbol p when !p.IsIndexer => p.Type,
+                    _ => null,
+                };
+                if (type is not INamedTypeSymbol named) continue;
+                var def = named.OriginalDefinition;
+                if (!SymbolEqualityComparer.Default.Equals(def, known.State) && !SymbolEqualityComparer.Default.Equals(def, known.Computed)) continue;
+                if (seen.Add(m.Name)) result.Add(m.Name);
+            }
+        }
+        result.Sort(StringComparer.Ordinal);
+        return result;
     }
 
     /// <summary>与 C# 胶水生成器共享的 Props 规则（design/12，<see cref="AwAUI.CodeGen.IComponentSymbolContract"/>）。</summary>

@@ -196,7 +196,7 @@ public class CodeGenTests
         Assert.Contains(splat, cs);
         Assert.True(cs.IndexOf(splat, StringComparison.Ordinal) > cs.IndexOf(".Attributes[\"dir\"]", StringComparison.Ordinal));
         Assert.Contains(".Ref = box;", cs);
-        Assert.Contains(".Key = k;", cs);
+        Assert.Contains(".Key = global::AwAUI.UI.Node.KeyOf(k);", cs);
         Assert.Contains("new global::AwAUI.UI.Image();", cs);
         Assert.Contains(".Source = \"a.png\";", cs);
         Assert.Contains(".Alt = \"A\";", cs);

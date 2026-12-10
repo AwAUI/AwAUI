@@ -442,19 +442,25 @@ public sealed class CssAnimator
 
     CssTransformList InterpolateTransformCached(CssTransformList from, CssTransformList to, double eased)
     {
-        var cache = _transformCache ??= new TransformSampleEntry[64];
+        // 512 槽 2 路组相联（256 组 × 2 路），消除 20+ 相位兄弟动画在 64 槽直接映射下的生日悖论乒乓驱逐
+        var cache = _transformCache ??= new TransformSampleEntry[512];
         _transformCacheUsed = true;
-        int slot = (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(from)
-            ^ (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(to) * 397)
-            ^ BitConverter.DoubleToInt64Bits(eased).GetHashCode()) & 63;
-        ref var entry = ref cache[slot];
-        if (ReferenceEquals(entry.From, from) && ReferenceEquals(entry.To, to) && entry.Progress.Equals(eased) && entry.Result is not null)
-            return entry.Result;
+        uint h = unchecked((uint)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(from) * 2654435761u
+            ^ (uint)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(to) * 2246822519u
+            ^ (uint)BitConverter.DoubleToInt64Bits(eased).GetHashCode() * 3266489917u);
+        int baseSlot = (int)((h >> 23) & 255u) << 1;
+        ref var e0 = ref cache[baseSlot];
+        if (ReferenceEquals(e0.From, from) && ReferenceEquals(e0.To, to) && e0.Progress.Equals(eased) && e0.Result is not null)
+            return e0.Result;
+        ref var e1 = ref cache[baseSlot + 1];
+        if (ReferenceEquals(e1.From, from) && ReferenceEquals(e1.To, to) && e1.Progress.Equals(eased) && e1.Result is not null)
+            return e1.Result;
         var res = TransformInterpolation.Interpolate(from, to, eased);
-        entry.From = from;
-        entry.To = to;
-        entry.Progress = eased;
-        entry.Result = res;
+        e1 = e0;
+        e0.From = from;
+        e0.To = to;
+        e0.Progress = eased;
+        e0.Result = res;
         return res;
     }
 

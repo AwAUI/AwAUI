@@ -20,7 +20,14 @@ public abstract class WindowImpl : IDisposable
     /// <summary>逻辑像素到设备像素的缩放。</summary>
     public abstract double RenderScale { get; }
 
+    /// <summary>窗口当前是否可见（尚未 Show、已 Hide 或已 Close 时为 false）。</summary>
+    public virtual bool IsVisible => false;
+
     public abstract void Show();
+
+    /// <summary>隐藏窗口但不销毁（用于最小化/关闭到托盘）；后续可再次调用 <see cref="Show"/> 恢复。</summary>
+    public virtual void Hide() { }
+
     public abstract void Close();
     public abstract void SetTitle(string title);
     public virtual void SetCursor(CursorShape cursor) { }
@@ -45,6 +52,9 @@ public abstract class WindowImpl : IDisposable
 
     /// <summary>打开 URI / 文件；不支持时为 null。</summary>
     public virtual Launcher? Launcher => null;
+
+    /// <summary>系统通知服务；不支持时为 null。</summary>
+    public virtual NotificationService? Notifications => null;
 
     /// <summary>
     /// 平台无障碍桥（design/10）：框架把语义树快照交给它，由它向系统暴露辅助技术可用的树。

@@ -40,7 +40,7 @@ public sealed partial class TabControl : Control
             bool selected = i == selection;
             var panel = new Div
             {
-                Id = PartId("panel", i), Key = item.Key ?? i, Role = Role.TabPanel,
+                Id = PartId("panel", i), Key = item.Key ?? Node.BoxKey(i), Role = Role.TabPanel,
                 TabIndex = selected ? 0 : null, Style = selected ? default : new StyleValue("display:none"),
                 Children = selected ? [item.Content] : [],
             };
@@ -75,7 +75,7 @@ internal static class TabHeaderList
             bool enabled = isEnabled(i), selected = i == selectedIndex;
             var tab = new UIButton(item.Label)
             {
-                Class = "aw-button", Role = Role.Tab, Id = item.Id, Key = item.Key ?? i,
+                Class = "aw-button", Role = Role.Tab, Id = item.Id, Key = item.Key ?? Node.BoxKey(i),
                 Disabled = !enabled, TabIndex = selected ? 0 : -1,
                 OnKeyDown = e => Move(e, index, count, orientation, isEnabled, select),
                 OnClick = e => { if (!e.DefaultPrevented && enabled) select(index); },

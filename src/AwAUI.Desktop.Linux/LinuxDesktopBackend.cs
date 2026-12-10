@@ -1,22 +1,64 @@
 using System;
+using AwAUI.Platform;
 using AwAUI.Render;
 
 namespace AwAUI.Desktop.Linux;
 
-/// <summary>Linux（X11 + OpenGL ES 3）桌面后端注册入口。</summary>
+/// <summary>Linux（Wayland / X11 自动探测 + OpenGL ES 3）桌面后端注册入口。</summary>
 public static class LinuxDesktopBackend
 {
-    /// <summary>在 Linux 进程中将 X11 + OpenGL ES 3 后端注册到 <see cref="DesktopPlatform"/>；其他操作系统上为空操作。</summary>
+    /// <summary>
+    /// 在 Linux 进程中注册桌面窗口与渲染后端到 <see cref="DesktopPlatform"/>；其他操作系统上为空操作。
+    /// <para>
+    /// 可通过环境变量 <c>AWAUI_LINUX_BACKEND=wayland|x11</c> 显式指定；未指定时在 Wayland 可用时优先使用 Wayland，
+    /// 否则自动回退至 X11。
+    /// </para>
+    /// </summary>
     public static void Register()
     {
         if (!OperatingSystem.IsLinux()) return;
 
+        bool preferWayland = ShouldPreferWayland();
         DesktopPlatform.Register(
             "Linux",
-            "AwAUI.X11",
-            static () => new AwAUI.X11.X11Platform(),
+            preferWayland ? "AwAUI.Wayland" : "AwAUI.X11",
+            static () => CreateLinuxPlatform(),
             static preferGpu => DesktopPlatform.IsGpuRendererEnabled && preferGpu
                 ? AwAUI.Rhi.Gles.GlesRenderer.CreateDeferred(preferGpu: true)
                 : new SoftwareRenderBackend());
+    }
+
+    internal static bool ShouldPreferWayland()
+    {
+        string? explicitBackend = Environment.GetEnvironmentVariable("AWAUI_LINUX_BACKEND");
+        if (string.Equals(explicitBackend, "x11", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (string.Equals(explicitBackend, "wayland", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return AwAUI.Wayland.WaylandPlatform.IsAvailable();
+    }
+
+    static PlatformBackend CreateLinuxPlatform()
+    {
+        string? explicitBackend = Environment.GetEnvironmentVariable("AWAUI_LINUX_BACKEND");
+        if (string.Equals(explicitBackend, "x11", StringComparison.OrdinalIgnoreCase))
+            return new AwAUI.X11.X11Platform();
+
+        if (string.Equals(explicitBackend, "wayland", StringComparison.OrdinalIgnoreCase))
+            return new AwAUI.Wayland.WaylandPlatform();
+
+        if (AwAUI.Wayland.WaylandPlatform.IsAvailable())
+        {
+            try
+            {
+                return new AwAUI.Wayland.WaylandPlatform();
+            }
+            catch (PlatformNotSupportedException)
+            {
+                // Wayland 会话不可连接或缺少必须协议时平滑回退到 X11（XWayland / DISPLAY）
+            }
+        }
+
+        return new AwAUI.X11.X11Platform();
     }
 }

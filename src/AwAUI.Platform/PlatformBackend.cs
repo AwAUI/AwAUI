@@ -18,10 +18,16 @@ public abstract class PlatformBackend
     /// <summary>创建顶层窗口（移动端与 Web 上为唯一的根视图）。</summary>
     public abstract WindowImpl CreateWindow(WindowOptions options);
 
-    /// <summary>运行主消息循环，直到 <see cref="Exit"/> 被调用或最后一个窗口关闭。</summary>
+    /// <summary>运行主消息循环，直到 <see cref="Exit"/> 被调用或最后一个窗口关闭（见 <see cref="ExitOnLastWindowClose"/>）。</summary>
     public abstract void Run();
 
     public abstract void Exit();
+
+    /// <summary>
+    /// 最后一个窗口关闭时是否自动退出消息循环。默认为 true；
+    /// 托盘常驻应用（<c>ShutdownMode.OnExplicitShutdown</c>）会由桌面生命周期设为 false。
+    /// </summary>
+    public virtual bool ExitOnLastWindowClose { get; set; } = true;
 
     /// <summary>系统剪贴板；平台不支持时为 null。默认取 <see cref="GetService{T}"/>。</summary>
     public virtual Clipboard? Clipboard => GetService<Clipboard>();
@@ -35,7 +41,10 @@ public abstract class PlatformBackend
     /// <summary>打开 URI / 文件；平台不支持时为 null。默认取 <see cref="GetService{T}"/>。</summary>
     public virtual Launcher? Launcher => GetService<Launcher>();
 
-    /// <summary>可选服务（剪贴板、文件对话框、触觉反馈……）。不支持时返回 null。</summary>
+    /// <summary>系统通知服务；平台不支持时为 null。默认取 <see cref="GetService{T}"/>。</summary>
+    public virtual NotificationService? Notifications => GetService<NotificationService>();
+
+    /// <summary>可选服务（剪贴板、文件对话框、系统通知、触觉反馈……）。不支持时返回 null。</summary>
     public virtual T? GetService<T>() where T : class => null;
 }
 

@@ -20,6 +20,7 @@ internal static unsafe class User32
     [DllImport(Lib, ExactSpelling = true)] public static extern int DestroyWindow(IntPtr hwnd);
     [DllImport(Lib, ExactSpelling = true)] public static extern int ShowWindow(IntPtr hwnd, int cmdShow);
     [DllImport(Lib, ExactSpelling = true)] public static extern int SetWindowTextW(IntPtr hwnd, char* text);
+    [DllImport(Lib, ExactSpelling = true)] public static extern uint RegisterWindowMessageW(char* lpString);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr DefWindowProcW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport(Lib, ExactSpelling = true)] public static extern int IsZoomed(IntPtr hwnd);
@@ -280,6 +281,7 @@ internal static class Const
     public const int CW_USEDEFAULT = unchecked((int)0x80000000);
     public static readonly IntPtr HWND_MESSAGE = new(-3);
 
+    public const int SW_HIDE = 0;
     public const int SW_SHOWNORMAL = 1;
     public const int SW_SHOWMINIMIZED = 2;
     public const int SW_SHOWMAXIMIZED = 3;
@@ -492,9 +494,19 @@ internal static class Const
     public const uint NIF_ICON = 0x00000002;
     public const uint NIF_TIP = 0x00000004;
     public const uint NIF_STATE = 0x00000008;
+    public const uint NIF_INFO = 0x00000010;
     public const uint NIM_ADD = 0x00000000;
     public const uint NIM_MODIFY = 0x00000001;
     public const uint NIM_DELETE = 0x00000002;
+    public const uint NIIF_NONE = 0x00000000;
+    public const uint NIIF_INFO = 0x00000001;
+    public const uint NIIF_WARNING = 0x00000002;
+    public const uint NIIF_ERROR = 0x00000003;
+    public const uint NIIF_NOSOUND = 0x00000010;
+    public const uint NIN_BALLOONSHOW = 0x0402;
+    public const uint NIN_BALLOONHIDE = 0x0403;
+    public const uint NIN_BALLOONTIMEOUT = 0x0404;
+    public const uint NIN_BALLOONUSERCLICK = 0x0405;
     public const uint NIS_HIDDEN = 0x00000001;
 
     // comdlg32 打开/保存标志

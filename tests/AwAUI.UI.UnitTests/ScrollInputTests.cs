@@ -455,4 +455,133 @@ public class ScrollInputTests
         Assert.Null(a.Element);
         Assert.Equal(120, el.ScrollController.Offset.Y);
     }
+
+    [Fact]
+    public void Trackpad_latch_clears_on_click_cancelled_momentum_and_expired_ended()
+    {
+        var app = new ListApp { Nested = true };
+        var (host, window, clock) = Create(app);
+        var root = host.Root.RootElement;
+        var outer = root.ById("scroller").ScrollController;
+        var inner = root.ById("inner").ScrollController;
+        var innerPt = root.ById("inner").BoundingRect.Center;
+        var outerPt = new Point(100, 170);
+
+        // 1. Slow trackpad scroll on inner (Ended with NO momentum) -> expires after 200ms -> Changed on outer targets outer
+        window.TrackpadScroll(innerPt, 20, 0, ScrollPhase.Began);
+        host.RunFrame();
+        window.TrackpadScroll(innerPt, 0, 0, ScrollPhase.Ended);
+        Step(host, clock, 220);
+        window.TrackpadScroll(outerPt, 35, 0, ScrollPhase.Changed);
+        host.RunFrame();
+        Assert.Equal(20, inner.Offset.Y);
+        Assert.Equal(35, outer.Offset.Y);
+
+        // 2. Cancelled momentum releases latch and gesture cleanly, and orphaned Changed momentum is ignored
+        window.TrackpadScroll(innerPt, 15, 0, ScrollPhase.Began);
+        host.RunFrame();
+        window.TrackpadScroll(innerPt, 0, 0, ScrollPhase.Ended);
+        Step(host, clock, 8);
+        window.TrackpadScroll(innerPt, 10, 0, ScrollPhase.None, ScrollPhase.Began);
+        Step(host, clock, 8);
+        window.TrackpadScroll(innerPt, 0, 0, ScrollPhase.None, ScrollPhase.Cancelled);
+        Step(host, clock, 120);
+        Assert.False(inner.IsScrolling);
+        // Orphaned momentum over outer must NOT scroll outer
+        window.TrackpadScroll(outerPt, 50, 0, ScrollPhase.None, ScrollPhase.Changed);
+        host.RunFrame();
+        Assert.Equal(35, outer.Offset.Y);
+
+        // 3. PointerDown breaks an active latch immediately
+        window.TrackpadScroll(innerPt, 10, 0, ScrollPhase.Began);
+        host.RunFrame();
+        Pointer(window, RawPointerEventType.Down, outerPt, changed: PointerButtons.Left, buttons: PointerButtons.Left);
+        Pointer(window, RawPointerEventType.Up, outerPt, changed: PointerButtons.Left);
+        host.RunFrame();
+        window.TrackpadScroll(outerPt, 25, 0, ScrollPhase.Changed);
+        host.RunFrame();
+        Assert.Equal(60, outer.Offset.Y);
+    }
+
+    [Fact]
+    public void Overlay_scrollbar_thumb_drags_on_first_click_even_after_fade_out()
+    {
+        var (host, window, clock) = Create(new ListApp(), smooth: false);
+        host.Pipeline.ScrollbarStyle = ScrollbarStyle.Overlay;
+        host.RunFrame();
+        var el = host.Root.RootElement.ById("scroller");
+        var ctl = el.ScrollController;
+        // Let overlay scrollbar fade out completely (opacity == 0)
+        Step(host, clock, 2000);
+        var r = el.BoundingRect;
+        var thumbStart = new Point(r.Right - 4f, r.Top + 12f);
+        // Direct Down -> Move -> Up without a prior hover frame must still grab the thumb and scroll
+        Pointer(window, RawPointerEventType.Down, thumbStart, changed: PointerButtons.Left, buttons: PointerButtons.Left);
+        Pointer(window, RawPointerEventType.Move, new Point(thumbStart.X, thumbStart.Y + 60f), buttons: PointerButtons.Left);
+        Pointer(window, RawPointerEventType.Up, new Point(thumbStart.X, thumbStart.Y + 60f), changed: PointerButtons.Left);
+        host.RunFrame();
+        Assert.True(ctl.Offset.Y > 80, $"Expected overlay thumb drag to scroll immediately on first click, got {ctl.Offset.Y}.");
+    }
+
+    [Fact]
+    public void Sibling_layout_does_not_drop_nested_scroller_scroll_geometry()
+    {
+        // Reproduces GalleryShell layout: left pane has a non-scrolling wrapper <div> around the scrolling sidebar,
+        // while the right sibling pane triggers layout (e.g., switching pages / mounting a new page).
+        var rightHeight = new State<int>(100);
+        var app = new Lambda
+        {
+            Render = () => new Div
+            {
+                Style = "display:flex; width:400px; height:200px; overflow:hidden",
+                Children =
+                [
+                    // Non-scrolling wrapper around the scroll container (exactly like GallerySidebar's root Div)
+                    new Div
+                    {
+                        Id = "sidebar-wrap",
+                        Style = "display:flex; flex-direction:column; width:160px; height:200px",
+                        Children =
+                        [
+                            new Div
+                            {
+                                Id = "sidebar-scroll",
+                                Style = "flex:1; min-height:0; overflow-y:auto",
+                                Children =
+                                [
+                                    new Div { Id = "item-0", Style = "height:60px" },
+                                    new Div { Id = "item-1", Style = "height:60px" },
+                                    new Div { Id = "item-2", Style = "height:60px" },
+                                    new Div { Id = "item-3", Style = "height:60px" },
+                                    new Div { Id = "item-4", Style = "height:60px" },
+                                    new Div { Id = "item-5", Style = "height:60px" },
+                                ],
+                            },
+                        ],
+                    },
+                    // Sibling page pane that runs layout when switching pages
+                    new Div
+                    {
+                        Id = "right-pane",
+                        Style = $"flex:1; height:{rightHeight.Value}px",
+                    },
+                ],
+            },
+        };
+
+        var (host, window, _) = Create(app, smooth: false);
+        var root = host.Root.RootElement;
+        var sidebar = root.ById("sidebar-scroll");
+        var item0 = root.ById("item-0");
+        float initialTop = item0.BoundingRect.Top;
+
+        // Same frame: right sibling triggers layout (simulating page switch) AND user scrolls left sidebar
+        rightHeight.Value = 180;
+        window.TrackpadScroll(new Point(80, 100), 80, 0, ScrollPhase.Began);
+        host.RunFrame();
+
+        Assert.Equal(80, sidebar.ScrollController.Offset.Y);
+        // Geometry MUST actually move on this exact frame (not get dropped by UpdateGeometry pruning sidebar-wrap!)
+        Assert.Equal(initialTop - 80f, item0.BoundingRect.Top, 1);
+    }
 }

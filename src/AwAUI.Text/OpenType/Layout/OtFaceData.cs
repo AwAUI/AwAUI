@@ -145,4 +145,29 @@ internal sealed class OtFaceData
         table.GetLangSysFeatures(langSys, list, out int required);
         return required < 0 ? (-1, 0) : (required, table.GetFeatureTag(required));
     }
+
+    AsciiFastTable? _asciiDefault;
+    uint _asciiAltLang;
+    AsciiFastTable? _asciiAlt;
+
+    public AsciiFastTable GetAsciiFastTable(string? locale)
+    {
+        uint langTag = LanguageTags.ToOpenType(locale);
+        if (langTag == 0)
+        {
+            var def = System.Threading.Volatile.Read(ref _asciiDefault);
+            if (def is not null) return def;
+            def = new AsciiFastTable(this, 0);
+            System.Threading.Volatile.Write(ref _asciiDefault, def);
+            return def;
+        }
+        lock (_lock)
+        {
+            if (_asciiAlt is not null && _asciiAltLang == langTag) return _asciiAlt;
+            var alt = new AsciiFastTable(this, langTag);
+            _asciiAltLang = langTag;
+            _asciiAlt = alt;
+            return alt;
+        }
+    }
 }

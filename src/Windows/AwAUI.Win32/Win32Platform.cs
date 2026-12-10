@@ -43,6 +43,7 @@ public sealed unsafe class Win32Platform : PlatformBackend
     readonly Win32AppearancePreference _appearance = new();
     readonly Win32ReducedMotionPreference _reducedMotion = new();
     readonly Dictionary<int, Win32TrayIcon> _trayIcons = new();
+    readonly uint _taskbarCreatedMessage;
     int _nextTrayId;
 
     /// <summary>OLE（STA）是否可用；不可用时拖放特性退化为 null / 拒绝。</summary>
@@ -72,6 +73,7 @@ public sealed unsafe class Win32Platform : PlatformBackend
             throw new InvalidOperationException($"CreateWindowExW (message window) failed, error {error}.");
         }
         _dispatcher = new Win32Dispatcher(_messageWindow);
+        _taskbarCreatedMessage = RegisterTaskbarCreatedMessage();
         // OLE 拖放要求窗口线程初始化 OLE（STA）；失败（例如线程已是 MTA）只关闭拖放能力。
         try
         {
@@ -103,6 +105,7 @@ public sealed unsafe class Win32Platform : PlatformBackend
     Win32Launcher? _launcher;
     Win32PlatformSettings? _settings;
     Win32TrayIconProvider? _trayProvider;
+    Win32NotificationService? _notifications;
 
     /// <summary>系统剪贴板（文本、HTML、图片、文件）。</summary>
     public override Clipboard Clipboard => _clipboard ??= new Win32Clipboard(this);
@@ -116,6 +119,9 @@ public sealed unsafe class Win32Platform : PlatformBackend
     /// <summary>打开 URI / 文件 / 目录（ShellExecuteW）。</summary>
     public override Launcher Launcher => _launcher ??= new Win32Launcher(this);
 
+    /// <summary>系统通知服务（WinRT Toast，无有效 AUMID 时降级为托盘气泡通知）。</summary>
+    public override NotificationService Notifications => _notifications ??= new Win32NotificationService(this);
+
     public override T? GetService<T>() where T : class
     {
         // 与 macOS / Headless 一致：具体类型（Win32Screens、Win32Clipboard……）也能取到，
@@ -125,7 +131,9 @@ public sealed unsafe class Win32Platform : PlatformBackend
             return (T)(object)(_settings ??= new Win32PlatformSettings());
         if (typeof(T) == typeof(TrayIconProvider))
             return (T)(object)(_trayProvider ??= new Win32TrayIconProvider(this));
-        return Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T;
+        if (typeof(T) == typeof(NotificationService))
+            return Notifications as T;
+        return Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T ?? Notifications as T;
     }
 
     /// <summary>平台设置缓存；尚未创建时为 null（窗口收到系统设置消息时不强行创建）。</summary>
@@ -145,8 +153,32 @@ public sealed unsafe class Win32Platform : PlatformBackend
     internal void HandleTrayMessage(IntPtr wParam, IntPtr lParam)
     {
         int id = (int)(long)wParam;
+        int code = (int)(long)lParam & 0xFFFF;
         if (_trayIcons.TryGetValue(id, out var icon))
-            icon.HandleCallback((int)(long)lParam & 0xFFFF);
+            icon.HandleCallback(code);
+        else
+            BalloonCallback?.Invoke(id, code);
+    }
+
+    internal Action<int, int>? BalloonCallback { get; set; }
+
+    internal void HandleTaskbarCreated()
+    {
+        foreach (var icon in new List<Win32TrayIcon>(_trayIcons.Values))
+            icon.ReAddAfterTaskbarRestart();
+    }
+
+    static uint RegisterTaskbarCreatedMessage()
+    {
+        try
+        {
+            fixed (char* name = "TaskbarCreated")
+                return User32.RegisterWindowMessageW(name);
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return 0;
+        }
     }
 
     /// <summary>显示器布局变化（WM_DISPLAYCHANGE / SPI_SETWORKAREA）后刷新。</summary>
@@ -273,7 +305,7 @@ public sealed unsafe class Win32Platform : PlatformBackend
     internal void OnWindowClosed(Win32Window w)
     {
         _windows.Remove(w);
-        if (_windows.Count == 0) Exit();
+        if (_windows.Count == 0 && ExitOnLastWindowClose) Exit();
     }
 
     /// <summary>所有窗口共用的窗口过程（经 <see cref="WndProc"/> 入口进入，异常已在入口处捕获）。</summary>
@@ -282,6 +314,12 @@ public sealed unsafe class Win32Platform : PlatformBackend
         var p = s_instance;
         if (p != null)
         {
+            if (p._taskbarCreatedMessage != 0 && msg == p._taskbarCreatedMessage
+                && (hwnd == p._trayWindow || hwnd == p._messageWindow))
+            {
+                p.HandleTaskbarCreated();
+                return IntPtr.Zero;
+            }
             if (hwnd == p._messageWindow)
             {
                 if (msg == WM_AWAUI_DRAIN) { p._dispatcher.Drain(); return IntPtr.Zero; }

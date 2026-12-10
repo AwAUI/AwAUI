@@ -28,6 +28,7 @@ public sealed class BrowserPlatform : PlatformBackend
     BrowserScreens? _screens;
     BrowserLauncher? _launcher;
     BrowserStorageProvider? _storage;
+    BrowserNotificationService? _notifications;
     BrowserPreferences? _preferences;
     BrowserPlatformSettings? _settings;
     int _nextHandle = 1;
@@ -122,14 +123,18 @@ public sealed class BrowserPlatform : PlatformBackend
 
     public override void Exit() => _exit.TrySetResult(true);
 
+    public override NotificationService Notifications => NotificationsService;
+
+    internal BrowserNotificationService NotificationsService => _notifications ??= new BrowserNotificationService();
+
     /// <summary>
-    /// 可选服务：剪贴板、显示器、文件选择器与 Launcher。已知服务按需创建；其它类型返回 null。
+    /// 可选服务：剪贴板、显示器、文件选择器、Launcher 与系统通知。已知服务按需创建；其它类型返回 null。
     /// </summary>
     public override T? GetService<T>() where T : class
     {
         // 与 macOS / Headless 一致：具体类型（BrowserClipboard、BrowserScreens……）也能取到。
         if (this is T self) return self;
-        var service = Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T;
+        var service = Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T ?? Notifications as T;
         if (service is not null) return service;
         if (typeof(T) == typeof(IAppearancePreference) || typeof(T) == typeof(IReducedMotionPreference))
             return Preferences as T;

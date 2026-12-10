@@ -5,6 +5,9 @@
     <RootNamespace>AwAUI.MacOS</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="AwAUI.Platform.UnitTests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
   </ItemGroup>
 </Project>

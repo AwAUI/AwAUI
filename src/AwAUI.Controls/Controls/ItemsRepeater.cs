@@ -37,6 +37,37 @@ public sealed partial class ItemsRepeater : Control
     double _cachedItemSize;
     string? _cachedItemPrefix;
 
+    readonly struct CachedRealizedRow
+    {
+        public readonly int Index;
+        public readonly int Lane;
+        public readonly double Start;
+        public readonly object? Value;
+        public readonly Div Node;
+
+        public CachedRealizedRow(int index, int lane, double start, object? value, Div node)
+        {
+            Index = index;
+            Lane = lane;
+            Start = start;
+            Value = value;
+            Node = node;
+        }
+    }
+
+    List<CachedRealizedRow>? _realizedPrev;
+    List<CachedRealizedRow>? _realizedCurr;
+    bool _scrollTriggeredBuild;
+    IList? _prevSource;
+    Func<object?, Node>? _prevItemTemplate;
+    Func<object?, object>? _prevItemKey;
+    int _prevLanes;
+    bool _prevHorizontal;
+    double _prevRowGap;
+    double _prevColumnGap;
+    string? _prevItemPrefix;
+    string? _prevSetSize;
+
     /// <summary>Assign a new source or raise collection change notifications on the UI thread to refresh the list.</summary>
     public IList? ItemsSource { get; set; }
 
@@ -90,7 +121,13 @@ public sealed partial class ItemsRepeater : Control
     /// <summary>Optional controller for scrolling to content outside the currently realized range.</summary>
     public ScrollController? ScrollController { get; set; }
 
-    VirtualizerHost Host => _host ??= new VirtualizerHost(InvalidateFromLayout);
+    VirtualizerHost Host => _host ??= new VirtualizerHost(OnScrollRangeRebuild);
+
+    void OnScrollRangeRebuild()
+    {
+        _scrollTriggeredBuild = true;
+        InvalidateFromLayout();
+    }
 
     protected override Node Build()
     {
@@ -136,7 +173,12 @@ public sealed partial class ItemsRepeater : Control
         UseEffect(() =>
         {
             if (source is not INotifyCollectionChanged observable) return null;
-            NotifyCollectionChangedEventHandler handler = (_, _) => Invalidate();
+            NotifyCollectionChangedEventHandler handler = (_, _) =>
+            {
+                _scrollTriggeredBuild = false;
+                _realizedPrev?.Clear();
+                Invalidate();
+            };
             observable.CollectionChanged += handler;
             return () => observable.CollectionChanged -= handler;
         }, source);
@@ -178,10 +220,55 @@ public sealed partial class ItemsRepeater : Control
             string? singleLaneSuffix = lanes == 1 ? (horizontal ? ";inset-block:0;" : ";inset-inline:0;") : null;
             var itemKey = ItemKey;
             var itemTemplate = ItemTemplate;
+            bool canReuseRows = _scrollTriggeredBuild
+                && fixedSize
+                && _realizedPrev is { Count: > 0 }
+                && ReferenceEquals(_prevSource, source)
+                && Equals(_prevItemTemplate, itemTemplate)
+                && Equals(_prevItemKey, itemKey)
+                && _prevLanes == lanes
+                && _prevHorizontal == horizontal
+                && _prevRowGap.Equals(RowGap)
+                && _prevColumnGap.Equals(ColumnGap)
+                && string.Equals(_prevItemPrefix, itemPrefix, StringComparison.Ordinal)
+                && string.Equals(_prevSetSize, setSize, StringComparison.Ordinal);
+            _scrollTriggeredBuild = false;
+
+            List<CachedRealizedRow>? prevRows = canReuseRows ? _realizedPrev : null;
+            int prevCount = prevRows?.Count ?? 0;
+            int prevCursor = 0;
+            List<CachedRealizedRow>? currRows = null;
+            if (fixedSize)
+            {
+                currRows = _realizedCurr ??= new List<CachedRealizedRow>(Math.Max(16, items.Count));
+                currRows.Clear();
+            }
+            else
+            {
+                _realizedPrev?.Clear();
+            }
+
             for (int i = 0; i < items.Count; i++)
             {
                 var item = items[i];
                 var value = source[item.Index];
+                if (prevRows is not null)
+                {
+                    while (prevCursor < prevCount && prevRows[prevCursor].Index < item.Index) prevCursor++;
+                    if (prevCursor < prevCount)
+                    {
+                        var cached = prevRows[prevCursor];
+                        if (cached.Index == item.Index
+                            && cached.Lane == item.Lane
+                            && cached.Start.Equals(item.Start)
+                            && Equals(cached.Value, value))
+                        {
+                            rows.Children.Add(cached.Node);
+                            currRows!.Add(cached);
+                            continue;
+                        }
+                    }
+                }
                 Ref<Element>? reference = null;
                 // 定高模式无需布局后回读高度：跳过每行 Ref<Element> 分配与跟踪
                 if (!fixedSize)
@@ -193,7 +280,7 @@ public sealed partial class ItemsRepeater : Control
                 var row = new Div
                 {
                     Ref = reference,
-                    Key = itemKey is not null ? itemKey(value) : item.Index,
+                    Key = itemKey is not null ? itemKey(value) : Node.BoxKey(item.Index),
                     Role = Role.ListItem,
                     Style = string.Concat(itemPrefix, Pixels(item.Start), suffix),
                     Children = [itemTemplate is not null ? itemTemplate(value) : Node.From(value)],
@@ -202,7 +289,30 @@ public sealed partial class ItemsRepeater : Control
                 row.Attributes["aria-posinset"] = (item.Index + 1).ToString(CultureInfo.InvariantCulture);
                 row.Attributes["aria-setsize"] = setSize;
                 rows.Children.Add(row);
+                currRows?.Add(new CachedRealizedRow(item.Index, item.Lane, item.Start, value, row));
             }
+
+            if (fixedSize && currRows is not null)
+            {
+                var oldPrev = _realizedPrev;
+                oldPrev?.Clear();
+                _realizedPrev = currRows;
+                _realizedCurr = oldPrev;
+                _prevSource = source;
+                _prevItemTemplate = itemTemplate;
+                _prevItemKey = itemKey;
+                _prevLanes = lanes;
+                _prevHorizontal = horizontal;
+                _prevRowGap = RowGap;
+                _prevColumnGap = ColumnGap;
+                _prevItemPrefix = itemPrefix;
+                _prevSetSize = setSize;
+            }
+        }
+        else
+        {
+            _scrollTriggeredBuild = false;
+            _realizedPrev?.Clear();
         }
 
         return Apply(new Div
@@ -254,7 +364,16 @@ public sealed partial class ItemsRepeater : Control
 
     protected override void OnMount() => _host?.Mount(Root);
 
-    protected override void OnUnmount() => _host?.Unmount();
+    protected override void OnUnmount()
+    {
+        _scrollTriggeredBuild = false;
+        _realizedPrev?.Clear();
+        _realizedCurr?.Clear();
+        _prevSource = null;
+        _prevItemTemplate = null;
+        _prevItemKey = null;
+        _host?.Unmount();
+    }
 
     static string Pixels(double value) => value.ToString("0.#########", CultureInfo.InvariantCulture) + "px";
 }

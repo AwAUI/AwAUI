@@ -1484,3 +1484,80 @@ export async function storageFinishWrite(handle, address, length) {
         return false;
     } catch { return false; }
 }
+
+// ---------------------------------------------------------------- Web Notifications API
+
+const activeNotifications = new Map();
+
+export function notificationGetPermission() {
+    if (typeof Notification === 'undefined') return 'unsupported';
+    return Notification.permission || 'default';
+}
+
+export async function notificationRequestPermission() {
+    if (typeof Notification === 'undefined' || typeof Notification.requestPermission !== 'function') {
+        return 'unsupported';
+    }
+    try {
+        const result = await Notification.requestPermission();
+        return result || 'default';
+    } catch {
+        return Notification.permission || 'denied';
+    }
+}
+
+export function notificationShow(id, title, body, silent, iconWidth, iconHeight, iconAddress, iconLength) {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
+    try {
+        const prev = activeNotifications.get(id);
+        if (prev) {
+            try { prev.close(); } catch { }
+            activeNotifications.delete(id);
+        }
+
+        const options = { body: body || '', tag: id, silent: !!silent };
+        if (iconWidth > 0 && iconHeight > 0 && iconAddress > 0 && iconLength >= iconWidth * iconHeight * 4) {
+            try {
+                const heap = runtime.localHeapViewU8();
+                const pixels = new Uint8ClampedArray(heap.buffer, iconAddress, iconWidth * iconHeight * 4).slice();
+                const c = document.createElement('canvas');
+                c.width = iconWidth;
+                c.height = iconHeight;
+                const ctx = c.getContext('2d');
+                if (ctx) {
+                    ctx.putImageData(new ImageData(pixels, iconWidth, iconHeight), 0, 0);
+                    options.icon = c.toDataURL('image/png');
+                }
+            } catch { }
+        }
+
+        const n = new Notification(title || '', options);
+        activeNotifications.set(id, n);
+        n.onclick = () => {
+            try { window.focus(); } catch { }
+            callbacks?.OnNotificationActivated(id);
+        };
+        n.onclose = () => {
+            if (activeNotifications.get(id) === n) activeNotifications.delete(id);
+            callbacks?.OnNotificationClosed(id);
+        };
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+export function notificationClose(id) {
+    const n = activeNotifications.get(id);
+    if (!n) return;
+    activeNotifications.delete(id);
+    try { n.close(); } catch { }
+}
+
+export function notificationClearAll() {
+    for (const n of activeNotifications.values()) {
+        try { n.close(); } catch { }
+    }
+    activeNotifications.clear();
+}
+

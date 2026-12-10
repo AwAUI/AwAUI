@@ -123,7 +123,7 @@ public sealed partial class CodeBlock : Component
         string[] source = (Code ?? "").Split(new[] { '\n' }, StringSplitOptions.None);
         for (int index = 0; index < source.Length; index++)
         {
-            var line = new Div { Key = index, Class = "flex min-h-[1.25rem]" };
+            var line = new Div { Key = Node.BoxKey(index), Class = "flex min-h-[1.25rem]" };
             line.Attributes["data-slot"] = "code-block-line";
             if (ShowLineNumbers)
             {

@@ -33,8 +33,18 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
         _textEngine = textEngine ?? throw new ArgumentNullException(nameof(textEngine));
     }
 
+    ShutdownMode _shutdownMode = ShutdownMode.OnLastWindowClose;
+
     /// <summary>何时退出。默认 <see cref="ShutdownMode.OnLastWindowClose"/>。</summary>
-    public ShutdownMode ShutdownMode { get; set; } = ShutdownMode.OnLastWindowClose;
+    public ShutdownMode ShutdownMode
+    {
+        get => _shutdownMode;
+        set
+        {
+            _shutdownMode = value;
+            _platform.ExitOnLastWindowClose = value != ShutdownMode.OnExplicitShutdown;
+        }
+    }
 
     /// <summary>主窗口；由 <see cref="Application.OnFrameworkInitializationCompleted"/> 设置。</summary>
     public Window? MainWindow { get; set; }
@@ -87,6 +97,7 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
     {
         if (_started) throw new InvalidOperationException("The application lifetime has already started.");
         _started = true;
+        _platform.ExitOnLastWindowClose = _shutdownMode != ShutdownMode.OnExplicitShutdown;
 
         RaiseStartup(new StartupEventArgs(Args));
 

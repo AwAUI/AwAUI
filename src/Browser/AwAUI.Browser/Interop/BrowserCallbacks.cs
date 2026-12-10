@@ -113,5 +113,11 @@ internal static partial class BrowserCallbacks
     internal static void OnA11yFocus(int handle, string nodeId) => A11y(handle)?.HandleFocus(nodeId);
 
     [JSExport]
+    internal static void OnNotificationActivated(string id) => BrowserPlatform.Current?.NotificationsService.HandleActivated(id);
+
+    [JSExport]
+    internal static void OnNotificationClosed(string id) => BrowserPlatform.Current?.NotificationsService.HandleClosed(id);
+
+    [JSExport]
     internal static void Drain() => BrowserPlatform.Current?.DrainDispatcher();
 }

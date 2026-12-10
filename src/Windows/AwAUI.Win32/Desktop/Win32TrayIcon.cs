@@ -30,6 +30,7 @@ internal sealed unsafe class Win32TrayIcon : TrayIcon
     bool _ownsIcon;
     string? _toolTip;
     NativeMenu? _menu;
+    TrayIconClickBehavior _clickBehavior = TrayIconClickBehavior.PlatformDefault;
     bool _visible = true;
     bool _added;
     bool _disposed;
@@ -69,6 +70,12 @@ internal sealed unsafe class Win32TrayIcon : TrayIcon
         set => _menu = value;
     }
 
+    public override TrayIconClickBehavior ClickBehavior
+    {
+        get => _clickBehavior;
+        set => _clickBehavior = value;
+    }
+
     public override bool IsVisible
     {
         get => _visible;
@@ -83,14 +90,26 @@ internal sealed unsafe class Win32TrayIcon : TrayIcon
         }
     }
 
+    internal void ReAddAfterTaskbarRestart()
+    {
+        if (_disposed || !_visible) return;
+        _added = false;
+        Add();
+    }
+
     internal void HandleCallback(int mouseMessage)
     {
         if (_disposed) return;
         switch ((uint)mouseMessage)
         {
             case WM_LBUTTONUP:
+                if (_clickBehavior == TrayIconClickBehavior.ClickOpensMenu && _menu is not null)
+                    ShowMenu();
+                else
+                    OnClicked();
+                break;
             case WM_LBUTTONDBLCLK:
-                OnClicked();
+                OnDoubleClicked();
                 break;
             case WM_RBUTTONUP:
             case WM_CONTEXTMENU:

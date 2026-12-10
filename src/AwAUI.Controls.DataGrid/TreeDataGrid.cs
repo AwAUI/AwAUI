@@ -368,7 +368,7 @@ public sealed partial class TreeDataGrid : Control
 
     TreeDataGridRow BuildRowComponent(int rowIndex, double top, TreeDataGridRowModel model) => new()
     {
-        Key = rowIndex,
+        Key = Node.BoxKey(rowIndex),
         Grid = this,
         RowIndex = rowIndex,
         Model = model,

@@ -2024,6 +2024,12 @@ public sealed partial class RenderPipeline
                     {
                         dc.FillRoundRect(outer, folded);
                     }
+                    else if (_transformDepth > 0
+                        || (MathF.Floor(ctx.Border.X) == ctx.Border.X && MathF.Floor(ctx.Border.Y) == ctx.Border.Y))
+                    {
+                        dc.FillRoundRect(outer, folded);
+                        _absoluteContentSerial++;
+                    }
                     else
                     {
                         dc.Save();

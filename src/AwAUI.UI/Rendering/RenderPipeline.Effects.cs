@@ -46,6 +46,22 @@ internal sealed class HitSpace
         ClipPath = clipPath;
     }
 
+    internal void Reset2D(HitSpace? parent, in Matrix3x2 inverse, bool hasInverse, Rect parentClip, in RoundRect parentClipShape, VectorPath? clipPath)
+    {
+        _data3D = null;
+        Parent = parent;
+        Inverse = inverse;
+        HasInverse = hasInverse;
+        Context3DId = parent?.Context3DId ?? 0;
+        ParentClip = parentClip;
+        ParentClipShape = parentClipShape;
+        ClipPath = clipPath;
+        QueryId = 0;
+        LocalPoint = default;
+        Inside = false;
+        HitZ = 0f;
+    }
+
     internal void Reset3D(HitSpace? parent, in Matrix4x4 transform3D, in Matrix4x4 inverse3D, int context3DId,
         Rect parentClip, in RoundRect parentClipShape, VectorPath? clipPath)
     {
@@ -1027,7 +1043,8 @@ public sealed partial class RenderPipeline
         }
         else if (ctx.HasTransform || ctx.ClipPath is not null)
         {
-            _hitSpace = new HitSpace(_hitSpace, ctx.InverseTransform, true, _hitClip, _hitClipShape, ctx.ClipPath);
+            var inv2d = ctx.InverseTransform;
+            _hitSpace = ctx.Reuse2DHitSpace(_hitSpace, in inv2d, true, _hitClip, in _hitClipShape, ctx.ClipPath);
             _hitClip = s_noClip;
             _hitClipShape = default;
             scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: true, scope.Transformed, scope.PerspectiveLayerPushed);

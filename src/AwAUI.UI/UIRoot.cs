@@ -76,6 +76,8 @@ public sealed class UIRoot
     readonly Reconciler _reconciler;
     readonly List<Component> _dirty = new();
     readonly List<Component> _dirtySpare = new();
+    readonly List<ElementBindingObserver> _dirtyBindings = new();
+    readonly List<ElementBindingObserver> _dirtyBindingsSpare = new();
     readonly List<Component> _deferred = new();
     readonly List<Component> _commit = new();
     readonly List<ElementTreeObserver> _observers = new();
@@ -327,7 +329,7 @@ public sealed class UIRoot
     /// 以外的宿主也经 <see cref="FrameRequested"/> 得到这些帧。
     /// </summary>
     public bool NeedsFrame =>
-        _rootDirty || _dirty.Count > 0
+        _rootDirty || _dirty.Count > 0 || _dirtyBindings.Count > 0
         || (Pipeline is not null && (RootElement.DirtyFlags != ElementDirtyFlags.None || RootElement.DescendantDirtyFlags != ElementDirtyFlags.None))
         || (Pipeline is RenderPipeline p && p.NeedsAnimationFrame)
         || _afterLayout.Count > 0;
@@ -383,6 +385,7 @@ public sealed class UIRoot
                 _reconciler.ReconcileChildren(_rootFiber, null, _pendingRoot, null);
             }
             ProcessDirty();
+            ProcessDirtyBindings();
             Commit();
             FinishDeferred();
             FocusManager.FlushRemovedFocus();
@@ -639,12 +642,32 @@ public sealed class UIRoot
     public int RunUntilIdle(int maxFrames = 100)
     {
         int n = 0;
-        while ((_rootDirty || _dirty.Count > 0) && n < maxFrames)
+        while ((_rootDirty || _dirty.Count > 0 || _dirtyBindings.Count > 0) && n < maxFrames)
         {
             RunFrame();
             n++;
         }
         return n;
+    }
+
+    void ProcessDirtyBindings()
+    {
+        int rounds = 0;
+        while (_dirtyBindings.Count > 0)
+        {
+            if (++rounds > 10_000) break;
+            _dirtyBindingsSpare.Clear();
+            _dirtyBindingsSpare.AddRange(_dirtyBindings);
+            _dirtyBindings.Clear();
+            for (int i = 0; i < _dirtyBindingsSpare.Count; i++)
+            {
+                var b = _dirtyBindingsSpare[i];
+                b._queued = false;
+                if (!b.Element.IsAttached || !ReferenceEquals(b.Element.Root, this)) continue;
+                if (!ReactiveRuntime.ShouldRun(b)) continue;
+                b.EvaluateAndApply();
+            }
+        }
     }
 
     void ProcessDirty()
@@ -763,6 +786,17 @@ public sealed class UIRoot
             c._queued = true;
             c._queueSeq = ++_queueSeq;
             _dirty.Add(c);
+        }
+        RequestFrame();
+    }
+
+    internal void ScheduleBinding(ElementBindingObserver b)
+    {
+        if (!b.Element.IsAttached || !ReferenceEquals(b.Element.Root, this)) return;
+        if (!b._queued)
+        {
+            b._queued = true;
+            _dirtyBindings.Add(b);
         }
         RequestFrame();
     }
@@ -1061,6 +1095,8 @@ public sealed class UIRoot
 
     public void RemoveObserver(ElementTreeObserver observer) => _observers.Remove(observer);
 
+    internal bool HasTreeObservers => _observers.Count > 0;
+
     internal void OnSubtreeRemoved(Element parent, Element removed)
     {
         FocusManager.OnSubtreeRemoved(parent, removed);
@@ -1069,36 +1105,43 @@ public sealed class UIRoot
 
     internal void NotifyChildInserted(Element parent, Element child)
     {
+        if (_observers.Count == 0) return;
         foreach (var o in _observers) o.OnChildInserted(parent, child);
     }
 
     internal void NotifyChildRemoved(Element parent, Element child)
     {
+        if (_observers.Count == 0) return;
         foreach (var o in _observers) o.OnChildRemoved(parent, child);
     }
 
     internal void NotifyChildMoved(Element parent, Element child, Element? before)
     {
+        if (_observers.Count == 0) return;
         foreach (var o in _observers) o.OnChildMoved(parent, child, before);
     }
 
     internal void NotifyIdChanged(Element e, string? oldId)
     {
+        if (_observers.Count == 0) return;
         foreach (var o in _observers) o.OnIdChanged(e, oldId);
     }
 
     internal void NotifyClassesChanged(Element e)
     {
+        if (_observers.Count == 0) return;
         foreach (var o in _observers) o.OnClassesChanged(e);
     }
 
     internal void NotifyAttributeChanged(Element e, string name, string? oldValue)
     {
+        if (_observers.Count == 0) return;
         foreach (var o in _observers) o.OnAttributeChanged(e, name, oldValue);
     }
 
     internal void NotifyInlineStyleChanged(Element e)
     {
+        if (_observers.Count == 0) return;
         foreach (var o in _observers) o.OnInlineStyleChanged(e);
     }
 
@@ -1108,17 +1151,20 @@ public sealed class UIRoot
 
     internal void NotifyPseudoStatesChanged(Element e, PseudoStates old)
     {
+        if (_observers.Count == 0) return;
         foreach (var o in _observers) o.OnPseudoStatesChanged(e, old);
     }
 
     internal void NotifyTextChanged(Element e)
     {
         Selection.OnTextChanged(e);
+        if (_observers.Count == 0) return;
         foreach (var o in _observers) o.OnTextChanged(e);
     }
 
     internal void NotifyPropertyChanged(Element e, string name)
     {
+        if (_observers.Count == 0) return;
         foreach (var o in _observers) o.OnPropertyChanged(e, name);
     }
 }

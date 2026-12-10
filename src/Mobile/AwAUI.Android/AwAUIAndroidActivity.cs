@@ -146,6 +146,13 @@ public abstract class AwAUIAndroidActivity : Activity
         base.OnActivityResult(requestCode, resultCode, data);
     }
 
+    public override void OnRequestPermissionsResult(int requestCode, string[] permissions, [GeneratedEnum] global::Android.Content.PM.Permission[] grantResults)
+    {
+        if (_platform is not null && _platform.HandleRequestPermissionsResult(requestCode, permissions, grantResults))
+            return;
+        base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
+    }
+
 #pragma warning disable CA1422 // API < 33 兼容返回键回调
     public override void OnBackPressed()
     {

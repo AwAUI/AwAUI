@@ -25,6 +25,7 @@ public sealed class HeadlessPlatform : PlatformBackend
     readonly HeadlessReducedMotionPreference _reducedMotion = new();
     readonly HeadlessMenuBar _appMenuBar = new();
     readonly HeadlessTrayIconProvider _trayIcons = new();
+    readonly HeadlessNotificationService _notifications = new();
     bool _exit;
     TimeSpan _time;
 
@@ -83,12 +84,19 @@ public sealed class HeadlessPlatform : PlatformBackend
     /// <summary>可脚本化的托盘图标工厂。</summary>
     public HeadlessTrayIconProvider TrayIcons => _trayIcons;
 
+    /// <summary>可脚本化的系统通知服务。</summary>
+    public override NotificationService Notifications => _notifications;
+
+    /// <inheritdoc cref="Notifications"/>
+    public HeadlessNotificationService HeadlessNotifications => _notifications;
+
     public override T? GetService<T>() where T : class
     {
         if (_clipboard is T clipboard) return clipboard;
         if (_screens is T screens) return screens;
         if (_storage is T storage) return storage;
         if (_launcher is T launcher) return launcher;
+        if (_notifications is T notifications) return notifications;
         if (_settings is T settings) return settings;
         if (_appearance is T appearance) return appearance;
         if (_reducedMotion is T reducedMotion) return reducedMotion;
@@ -118,7 +126,7 @@ public sealed class HeadlessPlatform : PlatformBackend
     public override void Run()
     {
         _exit = false;
-        while (!_exit && _windows.Count > 0)
+        while (!_exit && (!ExitOnLastWindowClose || _windows.Count > 0))
         {
             RunFrame();
             bool pending = false;
@@ -294,6 +302,8 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
 
     public override Launcher Launcher => _platform.Launcher;
 
+    public override NotificationService Notifications => _platform.Notifications;
+
     /// <summary><see cref="TypeKey"/> 使用的键盘布局。</summary>
     public HeadlessKeyboardLayout KeyboardLayout { get; set; } = HeadlessKeyboardLayout.UnitedStates;
 
@@ -309,7 +319,8 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle;
     public override double RenderScale => _scale;
     public string Title { get; private set; } = "";
-    public bool IsVisible { get; private set; }
+    bool _isVisible;
+    public override bool IsVisible => _isVisible;
     internal bool FrameRequested { get; private set; }
 
     /// <summary>最近一次呈现的帧。</summary>
@@ -359,7 +370,18 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         RequestFrame();
     }
 
-    public override void Show() => IsVisible = true;
+    public override void Show()
+    {
+        if (IsClosed) return;
+        _isVisible = true;
+    }
+
+    public override void Hide()
+    {
+        if (IsClosed) return;
+        _isVisible = false;
+    }
+
     public override void SetTitle(string title) => Title = title;
     public override void SetCursor(CursorShape cursor) => Cursor = cursor;
     public override void RequestFrame() => FrameRequested = true;
@@ -369,6 +391,7 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         if (IsClosed) return;
         if (Events?.OnCloseRequested() == false) return;
         IsClosed = true;
+        _isVisible = false;
         _platform.Remove(this);
         Events?.OnClosed();
         _surface.Dispose();

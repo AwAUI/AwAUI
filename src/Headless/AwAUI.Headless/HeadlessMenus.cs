@@ -130,8 +130,14 @@ public sealed class HeadlessTrayIcon : TrayIcon
 
     public override string? ToolTip { get; set; }
 
+    public override string? Title { get; set; }
+
+    public override bool IsTemplateIcon { get; set; }
+
     /// <summary>右键 / 次要点击的菜单。</summary>
     public override NativeMenu? Menu { get; set; }
+
+    public override TrayIconClickBehavior ClickBehavior { get; set; } = TrayIconClickBehavior.PlatformDefault;
 
     public override bool IsVisible { get; set; } = true;
 
@@ -141,12 +147,23 @@ public sealed class HeadlessTrayIcon : TrayIcon
     /// <summary>主要点击（左键）的次数。</summary>
     public int ClickCount { get; private set; }
 
+    /// <summary>主要双击（左键双击）的次数。</summary>
+    public int DoubleClickCount { get; private set; }
+
     /// <summary>模拟用户主要点击：触发 <see cref="TrayIcon.Clicked"/>。</summary>
     public void RaiseClick()
     {
         if (IsDisposed) return;
         ClickCount++;
         OnClicked();
+    }
+
+    /// <summary>模拟用户主要双击：触发 <see cref="TrayIcon.DoubleClicked"/>。</summary>
+    public void RaiseDoubleClick()
+    {
+        if (IsDisposed) return;
+        DoubleClickCount++;
+        OnDoubleClicked();
     }
 
     public override void Dispose() => IsDisposed = true;

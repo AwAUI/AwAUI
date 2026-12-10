@@ -251,6 +251,8 @@ public sealed class OhosTrayIcon : TrayIcon
                 visible = _isVisible;
                 menuJson = _currentMenuJson;
             }
+            // 像素在锁外编码：位图可能较大，避免阻塞其它托盘属性更新。
+            _hostBridge.SetTrayIconImage(TrayId, OhosImagePayload.FromBitmap(value));
             _hostBridge.UpdateTrayIcon(TrayId, tooltip, visible, menuJson);
         }
     }
@@ -557,7 +559,7 @@ internal sealed class OhosMenuTreeState
         return sb.ToString();
     }
 
-    static void AppendJsonEscaped(StringBuilder sb, string value)
+    internal static void AppendJsonEscaped(StringBuilder sb, string value)
     {
         for (int i = 0; i < value.Length; i++)
         {

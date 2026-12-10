@@ -590,6 +590,7 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
         public Rect ParentBorder;
         public Graphics.Filter? Filter, BackdropFilter;
         public Graphics.VectorPath? ClipPath;
+        public HitSpace? Cached2DHitSpace;
         public HitSpace? Cached3DHitSpace;
     }
 
@@ -603,6 +604,20 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     {
         get => _effects is { } fx ? fx.LocalTransform3D : System.Numerics.Matrix4x4.Identity;
         set { if (_effects is not null || value != System.Numerics.Matrix4x4.Identity) Effects.LocalTransform3D = value; }
+    }
+
+    internal HitSpace Reuse2DHitSpace(HitSpace? parent, in System.Numerics.Matrix3x2 inverse, bool hasInverse,
+        Rect parentClip, in RoundRect parentClipShape, Graphics.VectorPath? clipPath)
+    {
+        var fx = Effects;
+        if (fx.Cached2DHitSpace is { } existing)
+        {
+            existing.Reset2D(parent, in inverse, hasInverse, parentClip, in parentClipShape, clipPath);
+            return existing;
+        }
+        var created = new HitSpace(parent, in inverse, hasInverse, parentClip, in parentClipShape, clipPath);
+        fx.Cached2DHitSpace = created;
+        return created;
     }
 
     internal HitSpace Reuse3DHitSpace(HitSpace? parent, in System.Numerics.Matrix4x4 transform3D, in System.Numerics.Matrix4x4 inverse3D,

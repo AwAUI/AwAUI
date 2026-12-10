@@ -31,6 +31,9 @@ internal sealed class CodeMembers
     /// <summary>类型为 <c>State&lt;T&gt;</c> 的字段与属性名。</summary>
     public HashSet<string> StateMembers { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>类型为 <c>State&lt;T&gt;</c> 或 <c>Computed&lt;T&gt;</c> 的成员（细粒度直绑的可观察源）。</summary>
+    public HashSet<string> ReactiveMembers { get; } = new(StringComparer.Ordinal);
+
     public bool DeclaresPropsEqual { get; private set; }
     public bool DeclaresAdoptProps { get; private set; }
     public bool DeclaresCanAdoptProps { get; private set; }
@@ -203,6 +206,7 @@ internal sealed class CodeMembers
         if (memberName.StartsWith("@", StringComparison.Ordinal)) memberName = memberName.Substring(1);
 
         if (IsStateType(type)) StateMembers.Add(memberName);
+        if (IsStateType(type) || IsComputedType(type)) ReactiveMembers.Add(memberName);
 
         if (headerStop != '{' || i0 < 0) return;
         // 属性：检查访问器
@@ -415,5 +419,13 @@ internal sealed class CodeMembers
         if (t.StartsWith("global::", StringComparison.Ordinal)) t = t.Substring(8);
         if (t.StartsWith("AwAUI.UI.", StringComparison.Ordinal)) t = t.Substring(9);
         return t.StartsWith("State<", StringComparison.Ordinal);
+    }
+
+    internal static bool IsComputedType(string type)
+    {
+        string t = type;
+        if (t.StartsWith("global::", StringComparison.Ordinal)) t = t.Substring(8);
+        if (t.StartsWith("AwAUI.UI.", StringComparison.Ordinal)) t = t.Substring(9);
+        return t.StartsWith("Computed<", StringComparison.Ordinal);
     }
 }

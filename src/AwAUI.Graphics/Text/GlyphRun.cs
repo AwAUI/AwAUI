@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 
 namespace AwAUI.Graphics.Text;
 
@@ -48,6 +49,25 @@ public sealed class GlyphRun
         // 在构造时算好：惰性缓存一个多字段的 Rect? 在并发读取时可能被撕裂（HasValue 先于数值可见）
         _bounds = ComputeBounds();
     }
+
+    GlyphRun(FontFace face, float size, ushort[] ownedGlyphs, Point[] ownedPositions, GlyphRunFlags flags, FontVariation variation)
+    {
+        Face = face ?? throw new ArgumentNullException(nameof(face));
+        if (!(size >= 0) || float.IsInfinity(size)) throw new ArgumentOutOfRangeException(nameof(size), "Size must be a finite, non-negative number.");
+        if (ownedPositions.Length != ownedGlyphs.Length) throw new ArgumentException("Positions must match glyphs.", nameof(ownedPositions));
+        Size = size;
+        Flags = flags;
+        Variation = variation;
+        _glyphs = ownedGlyphs;
+        _positions = ownedPositions;
+        _bounds = ComputeBounds();
+    }
+
+    /// <summary>接管调用方已独占的字形与坐标数组构造不可变 <see cref="GlyphRun"/>（省去二次数组拷贝；调用方此后不得再修改传入数组）。</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static GlyphRun CreateOwned(FontFace face, float size, ushort[] ownedGlyphs, Point[] ownedPositions,
+        GlyphRunFlags flags = GlyphRunFlags.None, FontVariation variation = default) =>
+        new(face, size, ownedGlyphs, ownedPositions, flags, variation);
 
     public FontFace Face { get; }
 

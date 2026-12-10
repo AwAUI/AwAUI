@@ -26,6 +26,12 @@ internal sealed class MacTrayIcon : TrayIcon
     const string ClickSelector = "awTrayClicked:";
     const string TargetClass = "AwAUITrayTarget";
     const double VariableLength = -1.0; // NSVariableStatusItemLength
+    const long NSImageOnly = 1;
+    const long NSImageLeft = 2;
+    const ulong NSEventMaskLeftMouseUp = 1UL << 2;
+    const ulong NSEventMaskRightMouseUp = 1UL << 4;
+    const ulong NSEventTypeRightMouseUp = 4UL;
+    const ulong NSEventModifierFlagControl = 1UL << 18;
 
     readonly MacPlatform _platform;
     readonly IntPtr _statusBar;
@@ -36,7 +42,11 @@ internal sealed class MacTrayIcon : TrayIcon
 
     Bitmap? _icon;
     string? _toolTip;
+    string? _title;
+    bool _isTemplateIcon;
     NativeMenu? _menu;
+    IntPtr _popupMenu;
+    TrayIconClickBehavior _clickBehavior = TrayIconClickBehavior.PlatformDefault;
     bool _visible = true;
     bool _disposed;
 
@@ -91,10 +101,58 @@ internal sealed class MacTrayIcon : TrayIcon
                     height = 18;
                 }
                 if (height > 0 && width > 0) Send(image, Sel("setSize:"), new NSSize(width, height));
+                SendBool(image, Sel("setTemplate:"), _isTemplateIcon ? (byte)1 : (byte)0);
                 Send(_button, Sel("setImage:"), image);
+                UpdateImagePosition();
             }
             finally { Release(image); }
         }
+    }
+
+    public override string? Title
+    {
+        get => _title;
+        set
+        {
+            if (_disposed) return;
+            _title = value;
+            if (_button == IntPtr.Zero) return;
+            var ns = NewString(value ?? "");
+            SendVoid(_button, Sel("setTitle:"), ns);
+            Release(ns);
+            UpdateImagePosition();
+        }
+    }
+
+    public override bool IsTemplateIcon
+    {
+        get => _isTemplateIcon;
+        set
+        {
+            if (_disposed || _isTemplateIcon == value) return;
+            _isTemplateIcon = value;
+            if (_button == IntPtr.Zero) return;
+            var img = Send(_button, Sel("image"));
+            if (img != IntPtr.Zero)
+                SendBool(img, Sel("setTemplate:"), value ? (byte)1 : (byte)0);
+        }
+    }
+
+    public override TrayIconClickBehavior ClickBehavior
+    {
+        get => _clickBehavior;
+        set
+        {
+            if (_disposed || _clickBehavior == value) return;
+            _clickBehavior = value;
+            RebuildMenu();
+        }
+    }
+
+    void UpdateImagePosition()
+    {
+        if (_button == IntPtr.Zero) return;
+        SendVoidLong(_button, Sel("setImagePosition:"), string.IsNullOrEmpty(_title) ? NSImageOnly : NSImageLeft);
     }
 
     public override string? ToolTip
@@ -143,19 +201,40 @@ internal sealed class MacTrayIcon : TrayIcon
         var pool = objc_autoreleasePoolPush();
         try
         {
+            if (_popupMenu != IntPtr.Zero)
+            {
+                Release(_popupMenu);
+                _popupMenu = IntPtr.Zero;
+            }
+
             if (_menu is null)
             {
                 _menuBuilder.BeginBuild();
                 Send(_statusItem, Sel("setMenu:"), IntPtr.Zero);
                 if (_button != IntPtr.Zero && _clickTarget != IntPtr.Zero)
                 {
+                    SendVoidULong(_button, Sel("sendActionOn:"), NSEventMaskLeftMouseUp);
                     Send(_button, Sel("setTarget:"), _clickTarget);
                     Send(_button, Sel("setAction:"), Sel(ClickSelector));
                 }
                 return;
             }
 
-            // 有菜单时由状态栏自己处理点击（弹出菜单），去掉 click 动作避免重复
+            if (_clickBehavior == TrayIconClickBehavior.ClickOpensActionRightClickOpensMenu)
+            {
+                // 分离左右键：不绑定 statusItem.menu，改由按钮拦截左键（Clicked）与右键（popUpStatusItemMenu:）
+                Send(_statusItem, Sel("setMenu:"), IntPtr.Zero);
+                _popupMenu = _menuBuilder.BuildPlainMenu();
+                if (_button != IntPtr.Zero && _clickTarget != IntPtr.Zero)
+                {
+                    SendVoidULong(_button, Sel("sendActionOn:"), NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp);
+                    Send(_button, Sel("setTarget:"), _clickTarget);
+                    Send(_button, Sel("setAction:"), Sel(ClickSelector));
+                }
+                return;
+            }
+
+            // 有菜单且采用默认/点击弹菜单策略时，由状态栏自己处理点击，去掉 click 动作避免重复
             if (_button != IntPtr.Zero)
             {
                 Send(_button, Sel("setAction:"), IntPtr.Zero);
@@ -174,6 +253,21 @@ internal sealed class MacTrayIcon : TrayIcon
     bool HandleClick(IntPtr selector, IntPtr sender)
     {
         if (selector != Sel(ClickSelector)) return false;
+        if (_popupMenu != IntPtr.Zero && _statusItem != IntPtr.Zero)
+        {
+            var app = Send(Class("NSApplication"), Sel("sharedApplication"));
+            var ev = app != IntPtr.Zero ? Send(app, Sel("currentEvent")) : IntPtr.Zero;
+            if (ev != IntPtr.Zero)
+            {
+                ulong type = SendULong(ev, Sel("type"));
+                ulong modifiers = SendULong(ev, Sel("modifierFlags"));
+                if (type == NSEventTypeRightMouseUp || (modifiers & NSEventModifierFlagControl) != 0)
+                {
+                    SendVoid(_statusItem, Sel("popUpStatusItemMenu:"), _popupMenu);
+                    return true;
+                }
+            }
+        }
         OnClicked();
         return true;
     }
@@ -186,6 +280,11 @@ internal sealed class MacTrayIcon : TrayIcon
         {
             Send(_button, Sel("setAction:"), IntPtr.Zero);
             Send(_button, Sel("setTarget:"), IntPtr.Zero);
+        }
+        if (_popupMenu != IntPtr.Zero)
+        {
+            Release(_popupMenu);
+            _popupMenu = IntPtr.Zero;
         }
         if (_statusItem != IntPtr.Zero && _statusBar != IntPtr.Zero)
             Send(_statusBar, Sel("removeStatusItem:"), _statusItem);

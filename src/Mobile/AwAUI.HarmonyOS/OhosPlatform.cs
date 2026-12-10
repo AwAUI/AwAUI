@@ -34,6 +34,7 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
     readonly OhosAppearancePreference _appearance;
     readonly OhosReducedMotionPreference _reducedMotion;
     readonly OhosTrayIconProvider _trayIconProvider;
+    readonly OhosNotificationService _notifications;
     readonly object _windowsLock = new();
     readonly Dictionary<int, OhosWindow> _windowsById = new();
     readonly List<OhosWindow> _windowsOrder = new();
@@ -59,6 +60,7 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
         _appearance = new OhosAppearancePreference();
         _reducedMotion = new OhosReducedMotionPreference();
         _trayIconProvider = new OhosTrayIconProvider(_hostBridge);
+        _notifications = new OhosNotificationService(_hostBridge, _dispatcher);
     }
 
     /// <summary>宿主 ArkTS / NAPI 桥接实例。</summary>
@@ -66,6 +68,11 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
 
     /// <summary>鸿蒙 PC / 2-in-1 系统托盘图标工厂（与 <c>GetService&lt;TrayIconProvider&gt;()</c> 返回同一实例）。</summary>
     public OhosTrayIconProvider TrayIconProvider => _trayIconProvider;
+
+    /// <summary>鸿蒙系统通知服务（与 <c>GetService&lt;NotificationService&gt;()</c> 返回同一实例）。</summary>
+    public OhosNotificationService NotificationService => _notifications;
+
+    public override NotificationService? Notifications => _notifications;
 
     /// <summary>主窗口（<c>WindowId == 0</c>）；未创建或已关闭时为 null。</summary>
     public OhosWindow? MainWindow
@@ -124,6 +131,7 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
         if (typeof(T) == typeof(IAppearancePreference)) return _appearance as T;
         if (typeof(T) == typeof(IReducedMotionPreference)) return _reducedMotion as T;
         if (typeof(T) == typeof(TrayIconProvider)) return _trayIconProvider as T;
+        if (typeof(T) == typeof(NotificationService)) return _notifications as T;
         return null;
     }
 
@@ -287,6 +295,7 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
                 snapshot[i].Dispose();
         }
         _trayIconProvider.DisposeAll();
+        _notifications.Dispose();
     }
 }
 

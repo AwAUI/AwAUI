@@ -120,10 +120,12 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
         options.TryGetValue("build_property.AwAUIMarkupNamespaces", out var namespaces);
         options.TryGetValue("build_property.AwAUIMarkupBuiltInNamespaces", out var builtIns);
         options.TryGetValue("build_property.AwAUICssMinify", out var minifyCss);
+        options.TryGetValue("build_property.AwAUIDirectBindings", out var directBindings);
         if (string.IsNullOrWhiteSpace(root)) root = assemblyName;
         bool minify = !string.Equals(minifyCss?.Trim(), "false", StringComparison.OrdinalIgnoreCase);
+        bool direct = string.Equals(directBindings?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
         return new ProjectSettings(SanitizeNamespace(root!.Trim()), string.IsNullOrWhiteSpace(dir) ? null : dir,
-            ParseNamespaces(namespaces), ParseBuiltInNamespaces(builtIns), minify);
+            ParseNamespaces(namespaces), ParseBuiltInNamespaces(builtIns), minify, direct);
     }
 
     /// <summary>
@@ -279,6 +281,7 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
             ScopedStyleSheet = decl.Input.ScopedCss,
             GlobalStyleSheet = decl.Input.GlobalCss,
             MinifyCss = decl.Input.MinifyCss,
+            DirectBindings = decl.Input.DirectBindings,
         };
         return MarkupCompiler.Compile(decl.Input.Text, decl.Input.Path, options);
     }

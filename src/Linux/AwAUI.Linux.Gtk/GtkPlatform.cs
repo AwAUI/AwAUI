@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 using AwAUI.Graphics;
 using AwAUI.Linux.Gtk.Interop;
+using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 using AwAUI.Threading;
 
@@ -84,6 +85,8 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
     readonly GtkDispatcher _dispatcher;
     readonly List<GtkWindow> _windows = new();
     readonly int _threadId = Environment.CurrentManagedThreadId;
+    LinuxSniTrayIconProvider? _trayProvider;
+    LinuxDBusNotificationService? _notifications;
     volatile bool _exit;
     bool _disposed;
 
@@ -109,6 +112,20 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
     public GtkApiVersion ApiVersion => GtkNative.Version;
     public override string Name => ApiVersion == GtkApiVersion.Gtk4 ? "Linux GTK4" : "Linux GTK3";
     public override IDispatcher Dispatcher => _dispatcher;
+    public override NotificationService Notifications => _notifications ??= new LinuxDBusNotificationService(_dispatcher);
+
+    public override T? GetService<T>() where T : class
+    {
+        if (this is T self) return self;
+        if (typeof(T) == typeof(TrayIconProvider))
+        {
+            _trayProvider ??= new LinuxSniTrayIconProvider(_dispatcher);
+            return (T)(object)_trayProvider;
+        }
+        if (typeof(T) == typeof(NotificationService))
+            return Notifications as T;
+        return null;
+    }
 
     public override WindowImpl CreateWindow(WindowOptions options)
     {
@@ -121,7 +138,7 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
     internal void RemoveWindow(GtkWindow window)
     {
         _windows.Remove(window);
-        if (_windows.Count == 0) Exit();
+        if (_windows.Count == 0 && ExitOnLastWindowClose) Exit();
     }
 
     public override void Run()
@@ -131,7 +148,7 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
         IntPtr ctx = GtkNative.g_main_context_default();
         long lastFrameTicks = 0;
         long frameIntervalTicks = Math.Max(1, System.Diagnostics.Stopwatch.Frequency / 60);
-        while (!_exit && _windows.Count > 0)
+        while (!_exit && (!ExitOnLastWindowClose || _windows.Count > 0))
         {
             _dispatcher.Drain();
             if (_exit) break;
@@ -160,7 +177,7 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
                 }
             }
 
-            if (_exit || _windows.Count == 0) break;
+            if (_exit || (ExitOnLastWindowClose && _windows.Count == 0)) break;
             GtkNative.g_main_context_iteration(ctx, 1);
         }
     }
@@ -179,6 +196,10 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
         Exit();
         for (int i = _windows.Count - 1; i >= 0; i--) _windows[i].Close();
         _windows.Clear();
+        _trayProvider?.Dispose();
+        _trayProvider = null;
+        _notifications?.Dispose();
+        _notifications = null;
     }
 }
 
@@ -449,6 +470,9 @@ public sealed unsafe class GtkWindow : WindowImpl
     public override NativeSurface Surface => _surface;
     public override Size ClientSize => _clientSize;
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Classic;
+    public override NotificationService? Notifications => _platform.Notifications;
+    bool _visible;
+    public override bool IsVisible => _visible && !_closed;
 
     public override double RenderScale
     {
@@ -469,9 +493,17 @@ public sealed unsafe class GtkWindow : WindowImpl
     public override void Show()
     {
         if (_closed) return;
+        _visible = true;
         if (GtkNative.Version == GtkApiVersion.Gtk3 && GtkNative.gtk_widget_show_all != null)
             GtkNative.gtk_widget_show_all(_gtkWindow);
         GtkNative.gtk_window_present(_gtkWindow);
+    }
+
+    public override void Hide()
+    {
+        if (_closed || _gtkWindow == IntPtr.Zero) return;
+        _visible = false;
+        GtkNative.gtk_widget_set_visible(_gtkWindow, 0);
     }
 
     public override void SetTitle(string title)
@@ -509,6 +541,7 @@ public sealed unsafe class GtkWindow : WindowImpl
     {
         if (_closed) return;
         _closed = true;
+        _visible = false;
         s_byWidget.TryRemove(_gtkWindow, out _);
         s_byWidget.TryRemove(_drawingArea, out _);
         _nativeViewHost.DisposeAll();

@@ -556,6 +556,14 @@ internal sealed class ScrollManager
     // ------------------------------------------------------------ 滚轮与触控板
 
     ScrollController? _latched;
+    double _latchedEndedAt = double.PositiveInfinity;
+    const double MomentumHandoffSeconds = 0.15;
+
+    void ClearLatch()
+    {
+        _latched = null;
+        _latchedEndedAt = double.PositiveInfinity;
+    }
 
     /// <summary>
     /// 滚轮：先向指针下的元素派发 <c>wheel</c>（可取消），再滚动最内层能在该方向滚动的容器（不能滚时沿滚动链交给祖先）。
@@ -591,13 +599,35 @@ internal sealed class ScrollManager
         var momentum = raw.MomentumPhase;
         if (phase == ScrollPhase.MayBegin)
         {
+            ClearLatch();
             // 手指放上触控板：停止进行中的惯性 / 动画
             for (var e = target; e is not null; e = e.Parent)
                 if (e._scroll is { } sc && (sc._simX is not null || sc._simY is not null)) sc.Stop();
             return;
         }
         bool hasPhase = phase != ScrollPhase.None || momentum != ScrollPhase.None;
-        if (phase == ScrollPhase.Began || (momentum == ScrollPhase.Began && _latched is null)) _latched = null;
+        double now = Now;
+        if (phase == ScrollPhase.Began)
+        {
+            ClearLatch();
+        }
+        else if (!double.IsPositiveInfinity(_latchedEndedAt))
+        {
+            // 上一段手势已 Ended 但无惯性：只在极短的交接窗口内允许 momentum.Began 继承锁定，
+            // 超时或收到新的手指阶段时立即解除锁定，避免跨区域/切换页面后卡在旧容器上
+            if (phase != ScrollPhase.None || momentum != ScrollPhase.Began || now - _latchedEndedAt > MomentumHandoffSeconds)
+                ClearLatch();
+            else
+                _latchedEndedAt = double.PositiveInfinity;
+        }
+        if (momentum == ScrollPhase.Began && _latched is null) ClearLatch();
+        // 已卸载/被打断手势残余的孤立惯性（Changed/Ended/Cancelled）：不再劫持指针下的新滚动容器
+        if (phase == ScrollPhase.None && momentum != ScrollPhase.None && momentum != ScrollPhase.Began
+            && (_latched is null || _latched._element is not { IsAttached: true }))
+        {
+            ClearLatch();
+            return;
+        }
         if (raw.WheelDeltaMode == WheelDeltaMode.Page)
         {
             // 平台按窗口一页换算：换回页数，再按目标容器的页尺寸换算
@@ -612,7 +642,11 @@ internal sealed class ScrollManager
         {
             double probeX = dx, probeY = dy;
             c = FindScroller(target ?? _root?.RootElement, probeX, probeY, out _, physicalX: true);
-            if (hasPhase) _latched = c;
+            if (hasPhase)
+            {
+                _latched = c;
+                _latchedEndedAt = double.PositiveInfinity;
+            }
         }
         if (c is not null)
         {
@@ -642,14 +676,14 @@ internal sealed class ScrollManager
                 c.CompleteAnimation();
                 c._gesture = true;
                 bool ended = (phase is ScrollPhase.Ended or ScrollPhase.Cancelled && momentum == ScrollPhase.None)
-                             || momentum == ScrollPhase.Ended || !hasPhase;
+                             || momentum is ScrollPhase.Ended or ScrollPhase.Cancelled || !hasPhase;
                 // 手势结束后惯性可能紧接着开始：留一小段时间再判定结束
-                c._gestureEndDeadline = ended ? Now + GestureEndDelaySeconds : double.NaN;
-                c._gestureStaleAt = ended ? double.PositiveInfinity : Now + GestureTimeoutSeconds;
+                c._gestureEndDeadline = ended ? now + GestureEndDelaySeconds : double.NaN;
+                c._gestureStaleAt = ended ? double.PositiveInfinity : now + GestureTimeoutSeconds;
                 if (!ended) ScheduleWakeup(c._gestureStaleAt);
                 double beforeX = c._x, beforeY = c._y;
                 c.SetOffset(c.Clamp(c._x + dx, 0), c.Clamp(c._y + dy, 1));
-                c._lastActivity = Now;
+                c._lastActivity = now;
                 Activate(c);
                 if (c.NestedConnection is not null)
                     PostScroll(c, new Vector2((float)(c._x - beforeX), (float)(c._y - beforeY)), available, ScrollSource.Wheel);
@@ -660,9 +694,13 @@ internal sealed class ScrollManager
                 ScrollBy(c, dx, dy, smooth: true, DesktopPhysics.WheelAnimationMs, ScrollSource.Wheel);
             }
         }
-        if (momentum == ScrollPhase.Ended || (phase is ScrollPhase.Ended or ScrollPhase.Cancelled && momentum == ScrollPhase.None))
+        if (momentum is ScrollPhase.Ended or ScrollPhase.Cancelled || (phase == ScrollPhase.Cancelled && momentum == ScrollPhase.None))
         {
-            if (momentum == ScrollPhase.Ended) _latched = null;
+            ClearLatch();
+        }
+        else if (phase == ScrollPhase.Ended && momentum == ScrollPhase.None && _latched is not null)
+        {
+            _latchedEndedAt = now;
         }
     }
 
@@ -884,10 +922,11 @@ internal sealed class ScrollManager
         {
             case RawPointerEventType.Down:
             {
+                ClearLatch();
                 _lastPointerScope = hit;
                 if (raw.Device == PointerType.Touch) _p.LastPointerWasTouch = true;
                 else if (raw.Device == PointerType.Mouse) _p.LastPointerWasTouch = false;
-                if ((raw.Device != PointerType.Mouse || raw.ChangedButton == PointerButtons.Left) && TryScrollbarDown(raw)) return true;
+                if ((raw.Device != PointerType.Mouse || raw.ChangedButton == PointerButtons.Left) && TryScrollbarDown(raw, hit)) return true;
                 if (raw.Device != PointerType.Mouse && _touch is null)
                 {
                     var t = new TouchTrack { PointerId = raw.PointerId, Start = raw.Position, Last = raw.Position, Hit = hit };
@@ -1077,9 +1116,20 @@ internal sealed class ScrollManager
         else c._snapEligible = true;
     }
 
-    bool TryScrollbarDown(in RawPointerEvent raw)
+    bool TryScrollbarDown(in RawPointerEvent raw, Element? hit)
     {
         var sb = _p.HitTestScrollbar(raw.Position);
+        if (sb.Controller is null && _p.EffectiveScrollbarStyle == ScrollbarStyle.Overlay)
+        {
+            // 覆盖式滚动条已淡出或刚切页/刚移入尚未重绘命中项时，按几何回退命中，避免首次点拖滑块落空
+            for (var e = hit; e is not null; e = e.Parent)
+            {
+                if (e._scroll is not { _hasMetrics: true } sc || RenderPipeline.ScrollAxes(e) == 0) continue;
+                var fallbackGeo = _p.ScrollbarGeometryFor(e);
+                if (!fallbackGeo.TrackY.IsEmpty && fallbackGeo.TrackY.Contains(raw.Position)) { sb = new ScrollbarHit(sc, 1, fallbackGeo); break; }
+                if (!fallbackGeo.TrackX.IsEmpty && fallbackGeo.TrackX.Contains(raw.Position)) { sb = new ScrollbarHit(sc, 0, fallbackGeo); break; }
+            }
+        }
         if (sb.Controller is not { } c) return false;
         var geo = sb.Geometry;
         int axis = sb.Axis;
@@ -1196,7 +1246,7 @@ internal sealed class ScrollManager
     {
         if (_touch?.Hit is { } h && removed.IsInclusiveAncestorOf(h)) _touch = null;
         if (_thumbDrag?._element is { } te && removed.IsInclusiveAncestorOf(te)) _thumbDrag = null;
-        if (_latched?._element is { } le && removed.IsInclusiveAncestorOf(le)) _latched = null;
+        if (_latched?._element is { } le && removed.IsInclusiveAncestorOf(le)) ClearLatch();
         if (_hovered?._element is { } he && removed.IsInclusiveAncestorOf(he)) _hovered = null;
         if (_lastPointerScope is { } ps && removed.IsInclusiveAncestorOf(ps)) _lastPointerScope = null;
     }

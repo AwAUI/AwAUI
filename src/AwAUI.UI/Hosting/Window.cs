@@ -130,6 +130,9 @@ public sealed class Window
     /// <summary>打开 URI / 文件；平台不支持时为 null。</summary>
     public Launcher? Launcher => _host?.Window.Launcher;
 
+    /// <summary>系统通知服务；平台不支持（或窗口尚未显示）时为 null。</summary>
+    public NotificationService? Notifications => _host?.Window.Notifications;
+
     /// <summary>窗口级原生菜单栏；平台不支持（或窗口尚未显示）时为 null。</summary>
     public NativeMenuBar? MenuBar => _host?.MenuBar;
 
@@ -148,8 +151,11 @@ public sealed class Window
     /// <summary>承载窗口内容的宿主；未显示或已关闭时为 null。</summary>
     public UIHost? Host => _host;
 
-    /// <summary>是否已显示（关闭后回到 false）。</summary>
+    /// <summary>是否已显示过（关闭后回到 false；<see cref="Hide"/> 后仍保持 true，见 <see cref="IsVisible"/>）。</summary>
     public bool IsShown => _shown;
+
+    /// <summary>窗口当前是否可见（未显示、已 <see cref="Hide"/> 或已关闭时为 false）。</summary>
+    public bool IsVisible => _host?.Window.IsVisible ?? false;
 
     /// <summary>是否已关闭（关闭后不能再显示）。</summary>
     public bool IsClosed => _closed;
@@ -166,12 +172,17 @@ public sealed class Window
     /// </summary>
     public event Func<bool>? Closing;
 
-    /// <summary>创建平台窗口与宿主、加入样式、挂载内容并显示；生命周期随后接管主循环。</summary>
-    /// <exception cref="InvalidOperationException">没有正在运行的应用、窗口已关闭或已显示。</exception>
+    /// <summary>创建平台窗口与宿主、加入样式、挂载内容并显示；若先前通过 <see cref="Hide"/> 隐藏，则重新显示并激活。</summary>
+    /// <exception cref="InvalidOperationException">没有正在运行的应用或窗口已关闭。</exception>
     public void Show()
     {
         if (_closed) throw new InvalidOperationException("A closed window cannot be shown again.");
-        if (_shown) return;
+        if (_shown)
+        {
+            _host?.Window.Show();
+            _host?.Window.Activate();
+            return;
+        }
 
         var application = Application.Current
             ?? throw new InvalidOperationException("Window.Show requires a running Application; start the app through AwAppBuilder.Run<TApp>().");
@@ -208,6 +219,13 @@ public sealed class Window
         _shown = true;
         host.Window.Show();
         Opened?.Invoke(this);
+    }
+
+    /// <summary>隐藏窗口但不销毁（常用于关闭/最小化到系统托盘）；后续可再次调用 <see cref="Show"/> 恢复显示。</summary>
+    public void Hide()
+    {
+        if (_closed || !_shown) return;
+        _host?.Window.Hide();
     }
 
     /// <summary>关闭窗口；<see cref="Closing"/> 可以取消。</summary>

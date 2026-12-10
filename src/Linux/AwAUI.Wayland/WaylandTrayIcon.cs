@@ -24,6 +24,9 @@ internal static class WaylandSniConstants
     public const string PropertiesInterface = "org.freedesktop.DBus.Properties";
     public const string IntrospectableInterface = "org.freedesktop.DBus.Introspectable";
     public const string PeerInterface = "org.freedesktop.DBus.Peer";
+    public const string DBusInterface = "org.freedesktop.DBus";
+    public const string WatcherMatchRule =
+        "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.kde.StatusNotifierWatcher'";
 }
 
 /// <summary>Encodes <see cref="Bitmap"/> pixels to StatusNotifierItem ARGB32 network-byte-order pixmaps (<c>a(iiay)</c>).</summary>
@@ -327,9 +330,12 @@ internal sealed class WaylandTrayIcon : TrayIcon
     WaylandDBusClient? _bus;
     Bitmap? _icon;
     string? _toolTip;
+    string? _title;
     NativeMenu? _menu;
+    TrayIconClickBehavior _clickBehavior = TrayIconClickBehavior.PlatformDefault;
     bool _isVisible = true;
     bool _registeredWithWatcher;
+    int _registerCount;
     bool _disposed;
 
     internal WaylandTrayIcon(
@@ -354,6 +360,7 @@ internal sealed class WaylandTrayIcon : TrayIcon
     public string ServiceName => _serviceName;
     public string ItemId => _itemId;
     public bool IsRegisteredWithWatcher => _registeredWithWatcher;
+    public int RegisterCount => _registerCount;
     public bool IsDisposed => _disposed;
     internal WaylandDBusMenuTree MenuTree => _menuTree;
 
@@ -376,8 +383,25 @@ internal sealed class WaylandTrayIcon : TrayIcon
             if (_disposed) return;
             _toolTip = value;
             EmitSniSignal("NewToolTip");
+            if (string.IsNullOrEmpty(_title)) EmitSniSignal("NewTitle");
+        }
+    }
+
+    public override string? Title
+    {
+        get => _title;
+        set
+        {
+            if (_disposed) return;
+            _title = value;
             EmitSniSignal("NewTitle");
         }
+    }
+
+    public override TrayIconClickBehavior ClickBehavior
+    {
+        get => _clickBehavior;
+        set => _clickBehavior = value;
     }
 
     public override NativeMenu? Menu
@@ -436,7 +460,29 @@ internal sealed class WaylandTrayIcon : TrayIcon
             _bus = client;
             client = null;
             _bus.StartReader(OnIncomingBusMessage);
+            _bus.SendCallNoReply(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                WaylandSniConstants.DBusInterface,
+                "AddMatch",
+                WaylandDBusValue.String(WaylandSniConstants.WatcherMatchRule));
 
+            RegisterWithWatcher();
+        }
+        catch
+        {
+            client?.Dispose();
+            _registeredWithWatcher = false;
+        }
+    }
+
+    void RegisterWithWatcher()
+    {
+        if (_disposed) return;
+        _registerCount++;
+        if (_bus is null || _bus.IsClosed) return;
+        try
+        {
             // Register asynchronously (NoReplyExpected) so startup never blocks if watcher is slow or absent.
             _bus.SendCallNoReply(
                 WaylandSniConstants.WatcherService,
@@ -448,14 +494,40 @@ internal sealed class WaylandTrayIcon : TrayIcon
         }
         catch
         {
-            client?.Dispose();
             _registeredWithWatcher = false;
         }
     }
 
+    internal bool HandleIncomingSignal(WaylandDBusMessage message)
+    {
+        if (_disposed || message.Type != WaylandDBusMessageType.Signal) return false;
+        if (!string.Equals(message.Interface, WaylandSniConstants.DBusInterface, StringComparison.Ordinal) ||
+            !string.Equals(message.Member, "NameOwnerChanged", StringComparison.Ordinal) ||
+            message.Body.Count < 3)
+            return false;
+
+        if (!string.Equals(message.Body[0].AsString(), WaylandSniConstants.WatcherService, StringComparison.Ordinal))
+            return false;
+
+        if (!string.IsNullOrEmpty(message.Body[2].AsString()))
+        {
+            RegisterWithWatcher();
+            return true;
+        }
+
+        _registeredWithWatcher = false;
+        return false;
+    }
+
     void OnIncomingBusMessage(WaylandDBusMessage message)
     {
-        if (_disposed || message.Type != WaylandDBusMessageType.MethodCall) return;
+        if (_disposed) return;
+        if (message.Type == WaylandDBusMessageType.Signal)
+        {
+            HandleIncomingSignal(message);
+            return;
+        }
+        if (message.Type != WaylandDBusMessageType.MethodCall) return;
         void Dispatch()
         {
             if (_disposed || _bus is null) return;
@@ -633,7 +705,7 @@ internal sealed class WaylandTrayIcon : TrayIcon
     {
         "Category" => WaylandDBusValue.String("ApplicationStatus"),
         "Id" => WaylandDBusValue.String(_itemId),
-        "Title" => WaylandDBusValue.String(_toolTip ?? ""),
+        "Title" => WaylandDBusValue.String(string.IsNullOrEmpty(_title) ? (_toolTip ?? "") : _title!),
         "Status" => WaylandDBusValue.String(StatusString),
         "WindowId" => WaylandDBusValue.UInt32(0u),
         "IconName" => WaylandDBusValue.String(""),
@@ -645,7 +717,7 @@ internal sealed class WaylandTrayIcon : TrayIcon
             WaylandDBusValue.EmptyArray("(iiay)"),
             WaylandDBusValue.String(_toolTip ?? ""),
             WaylandDBusValue.String("")),
-        "ItemIsMenu" => WaylandDBusValue.Boolean(false),
+        "ItemIsMenu" => WaylandDBusValue.Boolean(_menu is not null && _clickBehavior == TrayIconClickBehavior.ClickOpensMenu),
         "Menu" => WaylandDBusValue.ObjectPath(WaylandSniConstants.MenuObjectPath),
         _ => null,
     };

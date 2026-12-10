@@ -241,6 +241,22 @@ Build-time CSS emitted into generated C# code (`<style>`, `<style global>`, adja
 
 ---
 
+## Fine-Grained Direct Bindings (opt-in)
+
+Set `<AwAUIDirectBindings>true</AwAUIDirectBindings>` in your `.csproj` to let the compiler turn these into fine-grained bindings when they read a `State<T>` / `Computed<T>` member of the component (`member.Value` or `this.member.Value`):
+
+- `class="..."` → `BindClass`
+- `style="..."` → `BindStyle`
+- `<text>@expr</text>` (a single expression child) → `DirectBinding.Text`
+
+When that state changes, only the bound element is updated. The component does not re-run `Build()` for it, so there are no new `Div` / `Text` descriptors and no reconciliation for that change. If an expression's static type may be a node (`Node`, `NodeList`, `object`, an interface or a non-sealed class), `<text>@expr</text>` falls back to a normal child.
+
+The compiler does not generate bindings inside `@for` / `@while` bodies (the loop variable is shared across iterations), for `ref` iteration variables, or on elements that use `@attributes` (splatting merges `class` / `style`).
+
+This is opt-in because it changes one pattern: a state that is read **only** in bound positions no longer triggers a component rebuild. Code that mutates a plain field and then bumps such a state to force a re-render will stop updating. Make that field a `State<T>` instead.
+
+---
+
 ## Pure C# Component Interop
 
 Because every `.awaui` file compiles to a standard `partial class` inheriting `Component`, `.awaui` templates and pure C# `Component` subclasses compose seamlessly in both directions:

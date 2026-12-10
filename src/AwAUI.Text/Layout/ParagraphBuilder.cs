@@ -189,6 +189,26 @@ public sealed class ParagraphBuilder
     /// </summary>
     public TextLayout Build(TextLayout? previous) => Build(previous, out _);
 
+    /// <summary>
+    /// 供 UI 渲染管线在调用方独占旧 <see cref="TextLayout"/> 时原地复用内部缓冲（非共享、无行内附加状态时省去每帧对象与数组分配）；
+    /// 不满足原地更新条件时等价于 <see cref="Build(TextLayout?)"/>。
+    /// </summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public TextLayout BuildOrUpdateInPlace(TextLayout? previous)
+    {
+        if (previous is not null && !previous.IsShared && _boxes.Count == 0 && _placeholders.Count == 0)
+        {
+            var span = _singleString is not null ? _singleString.AsSpan() : new ReadOnlySpan<char>(_buffer, 0, _length);
+            if (TextLayout.TryRecolor(previous, _engine, _style, span, _spans, _placeholders, Array.Empty<InlineBoxRun>()) is { } reused)
+                return reused;
+            if (_singleString is { Length: > 0 } single && previous.TryUpdateFastSingleAscii(_engine, _style, single, _spans))
+                return previous;
+            // 两种复用都不成立：等价于 Build(previous) 中重来失败的 TryRecolor 之后的完整构建
+            return Build(null);
+        }
+        return Build(previous);
+    }
+
     /// <summary>同 <see cref="Build(TextLayout?)"/>，并通过 <paramref name="recolored"/> 显式报告是否复用了 <paramref name="previous"/> 的整形结果。</summary>
     public TextLayout Build(TextLayout? previous, out bool recolored)
     {

@@ -38,6 +38,7 @@ internal sealed class TextParagraph : InlineContentMeasure
     TextLayout _layout, _plain;
     TextParagraphRare? _rare;
     TextParagraphRare Rare => _rare ??= new TextParagraphRare();
+    internal bool HasRareState => _rare is not null;
 
     sealed class TextParagraphRare
     {

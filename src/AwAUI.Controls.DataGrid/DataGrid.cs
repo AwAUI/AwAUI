@@ -493,7 +493,7 @@ public sealed partial class DataGrid : Control
         Top = top,
         IsSelected = _selection.IsSelected(index),
         Revision = _revision,
-        Key = index,
+        Key = Node.BoxKey(index),
     };
 
     /// <summary>Builds the row element; called from <see cref="DataGridRow.Build"/>.</summary>
@@ -503,7 +503,7 @@ public sealed partial class DataGrid : Control
         bool selected = row.RowIndex >= 0 && _selection.IsSelected(row.RowIndex);
         var div = new Div
         {
-            Key = row.RowIndex,
+            Key = Node.BoxKey(row.RowIndex),
             Class = "aw-datagrid-row",
             Style = "position:absolute;left:0;top:" + Pixels(row.Top) + ";width:" + Pixels(TotalWidth)
                 + ";height:" + Pixels(rowHeight) + ";box-sizing:border-box;",
@@ -533,7 +533,7 @@ public sealed partial class DataGrid : Control
                 IsEditing = _isEditing && row.RowIndex == _editRow && column == _editColumn,
                 IsInvalid = _editInvalid && row.RowIndex == _editRow && column == _editColumn,
                 Revision = _revision,
-                Key = column,
+                Key = Node.BoxKey(column),
             });
         }
         return div;
@@ -551,7 +551,7 @@ public sealed partial class DataGrid : Control
 
         var div = new Div
         {
-            Key = cell.ColumnIndex,
+            Key = Node.BoxKey(cell.ColumnIndex),
             Class = "aw-datagrid-cell",
             Style = "position:absolute;top:0;left:" + Pixels(cell.Left) + ";width:" + Pixels(cell.Width)
                 + ";height:100%;box-sizing:border-box;overflow:clip;",

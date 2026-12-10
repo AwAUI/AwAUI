@@ -259,6 +259,10 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
     public override Screens Screens => _platform.Screens;
 
+    public override NotificationService? Notifications => _platform.Notifications;
+
+    public override bool IsVisible => _mapped && !_closed;
+
     public override StorageProvider StorageProvider => _platform.StorageProvider;
 
     public override Launcher Launcher => _platform.Launcher;
@@ -570,6 +574,14 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
             _startMinimized = false;
             SendRootClientMessage(_platform.WmChangeState, IconicState, 0, 0, 0, 0);
         }
+        XFlush(_display);
+    }
+
+    public override void Hide()
+    {
+        if (_closed || _window == 0) return;
+        _mapped = false;
+        XUnmapWindow(_display, _window);
         XFlush(_display);
     }
 

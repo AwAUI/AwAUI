@@ -44,7 +44,8 @@ public sealed class ComponentClassInfo : IEquatable<ComponentClassInfo>
         bool declaresPropsEqual = false,
         bool declaresAdoptProps = false,
         bool declaresCanAdoptProps = false,
-        IReadOnlyList<string>? stateBindTargets = null)
+        IReadOnlyList<string>? stateBindTargets = null,
+        IReadOnlyList<string>? reactiveMembers = null)
     {
         Props = props ?? throw new ArgumentNullException(nameof(props));
         BaseHasGlue = baseHasGlue;
@@ -52,7 +53,14 @@ public sealed class ComponentClassInfo : IEquatable<ComponentClassInfo>
         DeclaresAdoptProps = declaresAdoptProps;
         DeclaresCanAdoptProps = declaresCanAdoptProps;
         StateBindTargets = stateBindTargets ?? Array.Empty<string>();
+        ReactiveMembers = reactiveMembers ?? Array.Empty<string>();
     }
+
+    /// <summary>
+    /// 类型为 <c>State&lt;T&gt;</c> / <c>Computed&lt;T&gt;</c> 的实例成员（简单名）：只通过 <c>成员.Value</c> 读取它们的
+    /// <c>class</c> / <c>style</c> / <c>&lt;text&gt;</c> 内容表达式生成为细粒度直绑（见 <see cref="CSharpEmitOptions.DirectBindings"/>）。
+    /// </summary>
+    public IReadOnlyList<string> ReactiveMembers { get; }
 
     /// <summary>本类负责的 Props（含没有胶水的基类组件上声明的 Props）。</summary>
     public IReadOnlyList<ComponentPropDeclaration> Props { get; }
@@ -78,15 +86,18 @@ public sealed class ComponentClassInfo : IEquatable<ComponentClassInfo>
         if (other is null) return false;
         if (BaseHasGlue != other.BaseHasGlue || DeclaresPropsEqual != other.DeclaresPropsEqual
             || DeclaresAdoptProps != other.DeclaresAdoptProps || DeclaresCanAdoptProps != other.DeclaresCanAdoptProps) return false;
-        if (Props.Count != other.Props.Count || StateBindTargets.Count != other.StateBindTargets.Count) return false;
+        if (Props.Count != other.Props.Count || StateBindTargets.Count != other.StateBindTargets.Count
+            || ReactiveMembers.Count != other.ReactiveMembers.Count) return false;
         for (int i = 0; i < Props.Count; i++)
             if (!Props[i].Equals(other.Props[i])) return false;
         for (int i = 0; i < StateBindTargets.Count; i++)
             if (StateBindTargets[i] != other.StateBindTargets[i]) return false;
+        for (int i = 0; i < ReactiveMembers.Count; i++)
+            if (ReactiveMembers[i] != other.ReactiveMembers[i]) return false;
         return true;
     }
 
     public override bool Equals(object? obj) => Equals(obj as ComponentClassInfo);
 
-    public override int GetHashCode() => Props.Count * 31 + StateBindTargets.Count;
+    public override int GetHashCode() => (Props.Count * 31 + StateBindTargets.Count) * 31 + ReactiveMembers.Count;
 }

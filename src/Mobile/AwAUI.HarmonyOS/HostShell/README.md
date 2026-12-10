@@ -46,6 +46,31 @@ AwAUI.UI / AwAUI.Render / AwAUI.Text (自动扫描 /system/fonts 与 HarmonyOS S
   - 设备形态、系统配置、Deep Link、多窗事件、指针样式、IME 回退、浮动文本编辑菜单、`DocumentViewPicker`、`systemShare` 与 UDMF 跨应用拖放
 - `ets/Index.ets`：全屏 `XComponent` 托管页面，响应透明背景与毛玻璃材质、UDMF 拖放提取、`@StorageProp('nativeViewSlots')` 原生子视图定位裁剪覆盖容器以及 `@StorageProp('textEditMenu')` 浮动编辑菜单。
 
+## 菜单栏、托盘与系统通知
+
+`OhosHostCallbacks` 结构体在末尾**追加**了以下字段（既有字段偏移不变；应用自己的 C# 原生回调宿主桥需按相同顺序追加函数指针，参考 `samples/MobileBench/HarmonyOS/Native/HarmonyBenchEntry.cs`）：
+
+| 结构体字段 | C# `OhosHostBridge` 虚方法 | ArkTS 处理器 |
+| --- | --- | --- |
+| `SetTrayIconImage(trayId, w, h, rgba, len)` | `SetTrayIconImage` | `setTrayIconImage`（RGBA_8888 → `image.createPixelMap`） |
+| `QueryNotificationPermission(requestId)` | `GetNotificationPermissionAsync`（同样经 `OhosNotificationPermissionRequests` 异步完成） | `queryNotificationPermission` |
+| `RequestNotificationPermission(requestId)` | `RequestNotificationPermissionAsync`（配合 `OhosNotificationPermissionRequests.Begin/Complete`） | `requestNotificationPermission` |
+| `PublishNotification(json, len, iconW, iconH, rgba, rgbaLen)` | `PublishNotification(OhosNotificationPayload)` | `publishNotification`（`@ohos.notificationManager`） |
+| `CancelNotification(nativeId)` / `CancelAllNotifications()` | `CancelNotification` / `CancelAllNotifications` | `cancelNotification` / `cancelAllNotifications` |
+
+ArkTS → C# 回调（NAPI 导出 → C ABI）：
+
+- `onNotificationPermissionResult(requestId, status)` → `awaui_ohos_notification_permission_result`（status：0 不支持 / 1 未决定 / 2 拒绝 / 3 授权）
+- `onNotificationActivated(nativeId, id, action, payload)` → `awaui_ohos_notification_activated`（点击主体时 action 为空串）
+- `onNotificationDismissed(nativeId, reason)` → `awaui_ohos_notification_dismissed`（reason 对应 `NotificationDismissReason`）
+
+要点：
+
+- 点击 / 按钮通过 `wantAgent` 拉起 `EntryAbility`，参数 `awaui.notification.nativeId/id/action/payload` 在 `onCreate`（冷启动）与 `onNewWant` 中转发，载荷随 Want 携带，进程重建后不丢失。
+- 用户删除通知通过 `commonEventManager` 订阅 `com.awaui.notification.DISMISS` 回传。
+- 系统最多显示 3 个操作按钮（`OhosNotificationService.MaxActions`）。
+- 鸿蒙未向三方应用开放系统状态栏托盘 API：托盘状态（图标、提示、菜单 JSON）发布到 `AppStorage('awaui_tray_icons')`，菜单栏发布到 `AppStorage('awaui_menu_bar_{windowId}')`，由宿主页面（或 PC 形态的自定义标题栏 / 侧边栏）自行渲染。
+
 ## 零配置 NativeAOT 交叉编译（`AwAUI.HarmonyOS.targets`）
 
 `AwAUI.HarmonyOS` NuGet 包内置 `build/AwAUI.HarmonyOS.targets`（同时打包到 `build/` 与 `buildTransitive/`）和 `build/ohos-clang-link.sh`，支持 **arm64-v8a 真机** 与 **x86_64 鸿蒙模拟器** 零配置交叉链接：

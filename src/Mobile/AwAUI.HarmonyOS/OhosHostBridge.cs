@@ -432,6 +432,125 @@ public abstract class OhosHostBridge
 
     /// <summary>隐藏并移除系统托盘图标。</summary>
     public virtual void HideTrayIcon(int trayId) { }
+
+    /// <summary>
+    /// 设置系统托盘图标位图（非预乘 RGBA8888 像素，宿主可用 <c>image.createPixelMap</c> 构造 PixelMap）；
+    /// <paramref name="image"/> 为 null 表示恢复应用默认图标。
+    /// </summary>
+    public virtual void SetTrayIconImage(int trayId, OhosImagePayload? image) { }
+
+    /// <summary>查询通知授权状态（ArkTS <c>notificationManager.isNotificationEnabled</c>）；不支持时返回 Unsupported。</summary>
+    public virtual Task<NotificationPermission> GetNotificationPermissionAsync() =>
+        Task.FromResult(NotificationPermission.Unsupported);
+
+    /// <summary>请求通知授权（ArkTS <c>notificationManager.requestEnableNotification</c>）。</summary>
+    public virtual Task<NotificationPermission> RequestNotificationPermissionAsync() => GetNotificationPermissionAsync();
+
+    /// <summary>发布或按 <see cref="OhosNotificationPayload.NativeId"/> 原地更新系统通知（ArkTS <c>notificationManager.publish</c>）；成功返回 true。</summary>
+    public virtual bool PublishNotification(OhosNotificationPayload notification) => false;
+
+    /// <summary>撤回指定数值 ID 的通知（ArkTS <c>notificationManager.cancel</c>）。</summary>
+    public virtual void CancelNotification(int nativeId) { }
+
+    /// <summary>撤回本应用全部通知（ArkTS <c>notificationManager.cancelAll</c>）。</summary>
+    public virtual void CancelAllNotifications() { }
+}
+
+/// <summary>跨 NAPI 传递的位图载荷（非预乘 RGBA8888，行紧密排列）。</summary>
+public sealed class OhosImagePayload
+{
+    public OhosImagePayload(int width, int height, byte[] rgba)
+    {
+        if (width <= 0) throw new ArgumentOutOfRangeException(nameof(width));
+        if (height <= 0) throw new ArgumentOutOfRangeException(nameof(height));
+        if (rgba is null) throw new ArgumentNullException(nameof(rgba));
+        if (rgba.Length < width * height * 4) throw new ArgumentException("RGBA buffer is too small.", nameof(rgba));
+        Width = width;
+        Height = height;
+        Rgba = rgba;
+    }
+
+    public int Width { get; }
+    public int Height { get; }
+    public byte[] Rgba { get; }
+
+    /// <summary>从引擎位图生成载荷；位图为空或已释放时返回 null。</summary>
+    public static OhosImagePayload? FromBitmap(AwAUI.Graphics.Bitmap? bitmap)
+    {
+        if (bitmap is not { IsDisposed: false, Width: > 0, Height: > 0 }) return null;
+        return new OhosImagePayload(bitmap.Width, bitmap.Height, bitmap.ToRgbaUnpremultiplied());
+    }
+}
+
+/// <summary>一条待发布的 HarmonyOS 系统通知（映射 <c>notificationManager.NotificationRequest</c>）。</summary>
+public sealed class OhosNotificationPayload
+{
+    public OhosNotificationPayload(int nativeId, string notificationId)
+    {
+        NativeId = nativeId;
+        NotificationId = notificationId ?? throw new ArgumentNullException(nameof(notificationId));
+    }
+
+    /// <summary>系统通知数值 ID（ArkTS <c>NotificationRequest.id</c>）；相同 ID 原地更新。</summary>
+    public int NativeId { get; }
+
+    /// <summary>引擎侧字符串通知 ID；宿主在点击 / 关闭回调中可原样回传或回传 <see cref="NativeId"/>。</summary>
+    public string NotificationId { get; }
+
+    public string Title { get; init; } = string.Empty;
+    public string? Subtitle { get; init; }
+    public string Body { get; init; } = string.Empty;
+    public NotificationUrgency Urgency { get; init; } = NotificationUrgency.Normal;
+    public bool Silent { get; init; }
+
+    /// <summary>自动删除时长（毫秒，ArkTS <c>autoDeletedTime</c>）；0 表示跟随系统。</summary>
+    public long AutoDeleteMilliseconds { get; init; }
+
+    /// <summary>透传载荷（随 WantAgent 参数回传，进程重建后仍可恢复）。</summary>
+    public string? Payload { get; init; }
+
+    /// <summary>可选大图标（ArkTS <c>largeIcon</c> PixelMap）。</summary>
+    public OhosImagePayload? LargeIcon { get; init; }
+
+    /// <summary>操作按钮（ArkTS <c>actionButtons</c>，系统最多显示 3 个）。</summary>
+    public IReadOnlyList<NotificationAction> Actions { get; init; } = Array.Empty<NotificationAction>();
+
+    /// <summary>
+    /// 零反射 JSON 序列化（不含图标像素，像素单独以 RGBA 缓冲跨 NAPI 传递）：
+    /// <c>{"nativeId","notificationId","title","subtitle","body","urgency":0|1|2,"silent","autoDeletedTime","payload","actions":[{"id","title","destructive"}]}</c>。
+    /// </summary>
+    public string ToJson()
+    {
+        var sb = new System.Text.StringBuilder(128);
+        sb.Append("{\"nativeId\":").Append(NativeId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        AppendString(sb, "notificationId", NotificationId);
+        AppendString(sb, "title", Title);
+        if (Subtitle is not null) AppendString(sb, "subtitle", Subtitle);
+        AppendString(sb, "body", Body);
+        sb.Append(",\"urgency\":").Append(((int)Urgency).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        sb.Append(",\"silent\":").Append(Silent ? "true" : "false");
+        sb.Append(",\"autoDeletedTime\":").Append(AutoDeleteMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        if (Payload is not null) AppendString(sb, "payload", Payload);
+        sb.Append(",\"actions\":[");
+        for (int i = 0; i < Actions.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            sb.Append("{\"id\":\"");
+            OhosMenuTreeState.AppendJsonEscaped(sb, Actions[i].Id);
+            sb.Append("\",\"title\":\"");
+            OhosMenuTreeState.AppendJsonEscaped(sb, Actions[i].Title);
+            sb.Append("\",\"destructive\":").Append(Actions[i].IsDestructive ? "true" : "false").Append('}');
+        }
+        sb.Append("]}");
+        return sb.ToString();
+    }
+
+    static void AppendString(System.Text.StringBuilder sb, string name, string value)
+    {
+        sb.Append(",\"").Append(name).Append("\":\"");
+        OhosMenuTreeState.AppendJsonEscaped(sb, value);
+        sb.Append('"');
+    }
 }
 
 /// <summary>默认空操作宿主桥（提供内存剪贴板回退，适合纯 NDK 最小启动或离线测试）。</summary>

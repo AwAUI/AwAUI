@@ -263,4 +263,76 @@ internal sealed class LayoutTable
         }
         d.Union(cd);
     }
+
+    /// <summary>精确判定字形 <paramref name="glyph"/> 是否位于 <paramref name="lookup"/> 任意子表的首个输入覆盖表中。</summary>
+    public bool CoversPrimary(OtLookup lookup, ushort glyph)
+    {
+        if (lookup.Broken || !lookup.Digest.MayHave(glyph)) return false;
+        var s = _data.Span;
+        int type = lookup.Type;
+        bool contextual = _isGpos ? type is 7 or 8 : type is 5 or 6;
+        bool chain = _isGpos ? type == 8 : type == 6;
+        var subtables = lookup.Subtables;
+        var digests = lookup.SubtableDigests;
+        for (int i = 0; i < subtables.Length; i++)
+        {
+            if (!digests[i].MayHave(glyph)) continue;
+            int st = subtables[i];
+            try
+            {
+                int format = Be.U16(s, st);
+                int cov;
+                if (contextual && format == 3)
+                {
+                    if (!chain)
+                    {
+                        if (Be.U16(s, st + 2) == 0) continue;
+                        cov = st + Be.U16(s, st + 6);
+                    }
+                    else
+                    {
+                        int backtrack = Be.U16(s, st + 2);
+                        int p = st + 4 + backtrack * 2;
+                        if (Be.U16(s, p) == 0) continue;
+                        cov = st + Be.U16(s, p + 2);
+                    }
+                }
+                else
+                {
+                    cov = st + Be.U16(s, st + 2);
+                }
+                if (Ot.Coverage(s, cov, glyph) >= 0) return true;
+            }
+            catch (InvalidFontException)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>GPOS 类型 2（成对定位）：覆盖 <paramref name="glyph"/> 的所有子表是否均只修改首个字形的 XAdvance 且 vf2 为 0。</summary>
+    public bool IsPureFirstXAdvancePair(OtLookup lookup, ushort glyph)
+    {
+        if (!_isGpos || lookup.Type != 2 || lookup.Broken) return false;
+        var s = _data.Span;
+        var subtables = lookup.Subtables;
+        var digests = lookup.SubtableDigests;
+        for (int i = 0; i < subtables.Length; i++)
+        {
+            if (!digests[i].MayHave(glyph)) continue;
+            int st = subtables[i];
+            try
+            {
+                if (Ot.Coverage(s, st + Be.U16(s, st + 2), glyph) < 0) continue;
+                int vf1 = Be.U16(s, st + 4), vf2 = Be.U16(s, st + 6);
+                if ((vf1 & 3) != 0 || vf2 != 0) return false;
+            }
+            catch (InvalidFontException)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 }

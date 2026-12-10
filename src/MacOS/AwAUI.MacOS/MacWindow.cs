@@ -212,6 +212,9 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     /// <inheritdoc cref="WindowImpl.Launcher"/>
     public override Launcher? Launcher => _platform.Launcher;
 
+    /// <inheritdoc cref="WindowImpl.Notifications"/>
+    public override NotificationService? Notifications => _platform.Notifications;
+
     /// <summary>桌面窗口没有刘海 / 软键盘安全区。</summary>
     public override Thickness SafeAreaInsets => Thickness.Zero;
 
@@ -489,8 +492,14 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     /// <summary>是否正在拖动缩放窗口（GPU 模式下此时每次尺寸变化都同步出帧并随窗口事务呈现）。</summary>
     public bool InLiveResize => _liveResize;
 
+    bool _visible;
+
+    public override bool IsVisible => _visible && !_closed;
+
     public override void Show()
     {
+        if (_closed) return;
+        _visible = true;
         Send(_window, Sel("makeKeyAndOrderFront:"), IntPtr.Zero);
         _clock?.ScreenChanged(_window);
         // 全屏 / 最小化需要窗口已经在屏幕上；初始状态在显示之后再应用
@@ -504,9 +513,18 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         UpdateClock();
     }
 
+    public override void Hide()
+    {
+        if (_closed) return;
+        _visible = false;
+        Send(_window, Sel("orderOut:"), IntPtr.Zero);
+        UpdateClock();
+    }
+
     public override void Close()
     {
         if (_closed) return;
+        _visible = false;
         _nativeViewHost?.DisposeAll();
         Send(_window, Sel("close")); // 触发 windowWillClose:
     }

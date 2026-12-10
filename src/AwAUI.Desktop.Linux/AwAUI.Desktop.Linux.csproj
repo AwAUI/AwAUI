@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="../AwAUI.Desktop/AwAUI.Desktop.csproj" />
     <ProjectReference Include="../Linux/AwAUI.X11/AwAUI.X11.csproj" />
+    <ProjectReference Include="../Linux/AwAUI.Wayland/AwAUI.Wayland.csproj" />
     <ProjectReference Include="../Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" />
   </ItemGroup>
   <ItemGroup>

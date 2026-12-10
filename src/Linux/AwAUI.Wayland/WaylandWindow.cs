@@ -526,6 +526,9 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     public override Screens? Screens => _platform.Screens;
     public override StorageProvider? StorageProvider => _platform.StorageProvider;
     public override Launcher? Launcher => _platform.Launcher;
+    public override NotificationService? Notifications => _platform.Notifications;
+    bool _visible;
+    public override bool IsVisible => _visible && !_closed;
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Classic;
     public override TextInputMethod TextInput => _textInput ??= new WaylandTextInput(this, _platform);
     public override AccessibilityBridge? Accessibility => _accessibility;
@@ -542,6 +545,16 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     public override void Show()
     {
         if (_closed) return;
+        _visible = true;
+        MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
+        wl_display_flush(_platform.Display);
+    }
+
+    public override void Hide()
+    {
+        if (_closed || _wlSurface == IntPtr.Zero) return;
+        _visible = false;
+        MarshalVoid(_wlSurface, WL_SURFACE_ATTACH, WlArgument.FromPointer(IntPtr.Zero), WlArgument.FromInt(0), WlArgument.FromInt(0));
         MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
         wl_display_flush(_platform.Display);
     }
@@ -549,6 +562,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     public override void Close()
     {
         if (_closed) return;
+        _visible = false;
         _closed = true;
         _textInput?.Dispose();
         _textInput = null;

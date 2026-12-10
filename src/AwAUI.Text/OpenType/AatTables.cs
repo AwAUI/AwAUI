@@ -229,6 +229,143 @@ internal sealed class MorxTable
         }
     }
 
+    /// <summary>
+    /// 判断字形 <paramref name="glyph"/> 在所有启用的 morx 子表中是否均为完全中立（既无非上下文替换，
+    /// 也在状态机起始状态 state=0 下保持 state=0、不压栈/标记、不触发任何重排/替换/连字/插入动作，且 EndOfText 同样中立）。
+    /// 当一段文本的所有字形均满足该条件时，<see cref="Apply"/> 在数学上等价于空操作。
+    /// </summary>
+    public bool IsGlyphNeutral(ushort glyph)
+    {
+        var s = _data.Span;
+        foreach (var st in _subtables)
+        {
+            try
+            {
+                switch (st.Type)
+                {
+                    case 4:
+                        if (AatLookup.TryLookup(s, st.DataOffset, glyph, out _)) return false;
+                        break;
+                    case 0:
+                        if (!IsRearrangementNeutral(s, st.DataOffset, st.DataLength, glyph)) return false;
+                        break;
+                    case 1:
+                        if (!IsContextualNeutral(s, st.DataOffset, st.DataLength, glyph)) return false;
+                        break;
+                    case 2:
+                        if (!IsLigatureNeutral(s, st.DataOffset, st.DataLength, glyph)) return false;
+                        break;
+                    case 5:
+                        if (!IsInsertionNeutral(s, st.DataOffset, st.DataLength, glyph)) return false;
+                        break;
+                    default:
+                        return false;
+                }
+            }
+            catch (InvalidFontException)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static bool IsRearrangementNeutral(ReadOnlySpan<byte> s, int stxBase, int dataLen, ushort glyph)
+    {
+        if (dataLen < 16) return true;
+        uint nClasses = Be.U32(s, stxBase);
+        if (nClasses == 0 || nClasses > 65536) return true;
+        int classTable = stxBase + Be.Offset32(s, stxBase + 4);
+        int stateArray = stxBase + Be.Offset32(s, stxBase + 8);
+        int entryTable = stxBase + Be.Offset32(s, stxBase + 12);
+
+        ushort cls = GetClass(s, classTable, nClasses, glyph);
+        return CheckRearrangementState0(s, stateArray, entryTable, cls)
+            && CheckRearrangementState0(s, stateArray, entryTable, 0);
+
+        static bool CheckRearrangementState0(ReadOnlySpan<byte> s, int stateArray, int entryTable, ushort cls)
+        {
+            int entryIdx = Be.U16(s, stateArray + cls * 2);
+            int entry = entryTable + entryIdx * 4;
+            ushort newState = Be.U16(s, entry);
+            ushort flags = Be.U16(s, entry + 2);
+            return newState == 0 && (flags & (0x8000 | 0x4000 | 0x2000 | 0x000F)) == 0;
+        }
+    }
+
+    static bool IsContextualNeutral(ReadOnlySpan<byte> s, int stxBase, int dataLen, ushort glyph)
+    {
+        if (dataLen < 20) return true;
+        uint nClasses = Be.U32(s, stxBase);
+        if (nClasses == 0 || nClasses > 65536) return true;
+        int classTable = stxBase + Be.Offset32(s, stxBase + 4);
+        int stateArray = stxBase + Be.Offset32(s, stxBase + 8);
+        int entryTable = stxBase + Be.Offset32(s, stxBase + 12);
+
+        ushort cls = GetClass(s, classTable, nClasses, glyph);
+        return CheckContextualState0(s, stateArray, entryTable, cls)
+            && CheckContextualState0(s, stateArray, entryTable, 0);
+
+        static bool CheckContextualState0(ReadOnlySpan<byte> s, int stateArray, int entryTable, ushort cls)
+        {
+            int entryIdx = Be.U16(s, stateArray + cls * 2);
+            int entry = entryTable + entryIdx * 8;
+            ushort newState = Be.U16(s, entry);
+            ushort flags = Be.U16(s, entry + 2);
+            ushort markIndex = Be.U16(s, entry + 4);
+            ushort curIndex = Be.U16(s, entry + 6);
+            return newState == 0 && (flags & (0x8000 | 0x4000)) == 0 && markIndex == 0xFFFF && curIndex == 0xFFFF;
+        }
+    }
+
+    static bool IsLigatureNeutral(ReadOnlySpan<byte> s, int stxBase, int dataLen, ushort glyph)
+    {
+        if (dataLen < 28) return true;
+        uint nClasses = Be.U32(s, stxBase);
+        if (nClasses == 0 || nClasses > 65536) return true;
+        int classTable = stxBase + Be.Offset32(s, stxBase + 4);
+        int stateArray = stxBase + Be.Offset32(s, stxBase + 8);
+        int entryTable = stxBase + Be.Offset32(s, stxBase + 12);
+
+        ushort cls = GetClass(s, classTable, nClasses, glyph);
+        return CheckLigatureState0(s, stateArray, entryTable, cls)
+            && CheckLigatureState0(s, stateArray, entryTable, 0);
+
+        static bool CheckLigatureState0(ReadOnlySpan<byte> s, int stateArray, int entryTable, ushort cls)
+        {
+            int entryIdx = Be.U16(s, stateArray + cls * 2);
+            int entry = entryTable + entryIdx * 6;
+            ushort newState = Be.U16(s, entry);
+            ushort flags = Be.U16(s, entry + 2);
+            return newState == 0 && (flags & (0x8000 | 0x4000 | 0x2000)) == 0;
+        }
+    }
+
+    static bool IsInsertionNeutral(ReadOnlySpan<byte> s, int stxBase, int dataLen, ushort glyph)
+    {
+        if (dataLen < 20) return true;
+        uint nClasses = Be.U32(s, stxBase);
+        if (nClasses == 0 || nClasses > 65536) return true;
+        int classTable = stxBase + Be.Offset32(s, stxBase + 4);
+        int stateArray = stxBase + Be.Offset32(s, stxBase + 8);
+        int entryTable = stxBase + Be.Offset32(s, stxBase + 12);
+
+        ushort cls = GetClass(s, classTable, nClasses, glyph);
+        return CheckInsertionState0(s, stateArray, entryTable, cls)
+            && CheckInsertionState0(s, stateArray, entryTable, 0);
+
+        static bool CheckInsertionState0(ReadOnlySpan<byte> s, int stateArray, int entryTable, ushort cls)
+        {
+            int entryIdx = Be.U16(s, stateArray + cls * 2);
+            int entry = entryTable + entryIdx * 8;
+            ushort newState = Be.U16(s, entry);
+            ushort flags = Be.U16(s, entry + 2);
+            ushort curInsert = Be.U16(s, entry + 4);
+            ushort markInsert = Be.U16(s, entry + 6);
+            return newState == 0 && (flags & (0x8000 | 0x4000)) == 0 && curInsert == 0xFFFF && markInsert == 0xFFFF;
+        }
+    }
+
     static void ReverseInfo(GlyphBuffer b)
     {
         if (b.Len > 1) Array.Reverse(b.Info, 0, b.Len);

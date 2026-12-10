@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 using AwAUI.Threading;
 using AwAUI.X11.Interop;
@@ -225,7 +226,12 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     /// <summary>用默认程序打开 URI / 文件（xdg-open）。</summary>
     public override Launcher Launcher => _launcher ??= new X11Launcher();
 
-    /// <summary>可选服务查询：剪贴板、显示器、文件选择器、启动器、系统偏好的托盘图标。</summary>
+    LinuxDBusNotificationService? _notifications;
+
+    /// <summary>系统通知服务（org.freedesktop.Notifications D-Bus）。</summary>
+    public override NotificationService Notifications => _notifications ??= new LinuxDBusNotificationService(_dispatcher);
+
+    /// <summary>可选服务查询：剪贴板、显示器、文件选择器、启动器、系统通知、系统偏好与托盘图标。</summary>
     public override T? GetService<T>() where T : class
     {
         // 与 macOS / Headless 一致：具体类型（X11Screens、X11Clipboard……）也能取到。
@@ -237,7 +243,9 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
             _trayProvider ??= new X11TrayIconProvider(this);
             return (T)(object)_trayProvider;
         }
-        return Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T;
+        if (typeof(T) == typeof(NotificationService))
+            return Notifications as T;
+        return Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T ?? Notifications as T;
     }
 
     public override WindowImpl CreateWindow(WindowOptions options)
@@ -259,7 +267,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         }
         _windowsByHandle.Remove(w.Handle);
         _windows.Remove(w);
-        if (_windows.Count == 0) Exit();
+        if (_windows.Count == 0 && ExitOnLastWindowClose) Exit();
     }
 
     internal void RegisterDragSource(X11DragSource source) { if (!_dragSources.Contains(source)) _dragSources.Add(source); }
@@ -778,6 +786,8 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         foreach (var w in _windows.ToArray()) w.Close();
         _trayProvider?.Dispose();
         _trayProvider = null;
+        _notifications?.Dispose();
+        _notifications = null;
         foreach (var source in _dragSources.ToArray()) source.Dispose();
         _disposed = true;
         if (_display != IntPtr.Zero)

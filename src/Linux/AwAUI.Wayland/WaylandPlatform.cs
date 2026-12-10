@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Diagnostics;
 using System.Threading.Tasks;
+using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 using AwAUI.Threading;
 using static AwAUI.Wayland.WaylandNative;
@@ -59,6 +60,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     WaylandDragDropManager? _dragDrop;
     WaylandDragSource? _activeDragSource;
     WaylandTrayIconProvider? _trayProvider;
+    LinuxDBusNotificationService? _notifications;
     WaylandWindow? _pointerFocus;
     WaylandWindow? _keyboardFocus;
     Point _pointerPos;
@@ -164,6 +166,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     public override IDispatcher Dispatcher => _dispatcher;
     public override Screens Screens => _screens;
     public override Clipboard Clipboard => _clipboard ??= new WaylandClipboard(this);
+    public override NotificationService Notifications => _notifications ??= new LinuxDBusNotificationService(_dispatcher);
 
     internal IntPtr Display => _display;
     internal IntPtr Compositor => _compositor;
@@ -202,7 +205,9 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
             _trayProvider ??= new WaylandTrayIconProvider(this);
             return (T)(object)_trayProvider;
         }
-        return Clipboard as T ?? Screens as T;
+        if (typeof(T) == typeof(NotificationService))
+            return Notifications as T;
+        return Clipboard as T ?? Screens as T ?? Notifications as T;
     }
 
     public override WindowImpl CreateWindow(WindowOptions options)
@@ -230,7 +235,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         _dragDrop?.OnWindowClosed(window);
         _windowsBySurface.Remove(window.WlSurface);
         _windows.Remove(window);
-        if (_windows.Count == 0) Exit();
+        if (_windows.Count == 0 && ExitOnLastWindowClose) Exit();
     }
 
     public override void Run()
@@ -327,6 +332,8 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         foreach (var w in _windows.ToArray()) w.Close();
         _trayProvider?.Dispose();
         _trayProvider = null;
+        _notifications?.Dispose();
+        _notifications = null;
         _dragDrop?.Dispose();
         _dragDrop = null;
         _clipboard?.Dispose();

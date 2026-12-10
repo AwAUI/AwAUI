@@ -37,6 +37,7 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
     readonly AndroidPlatformSettings _settings;
     readonly AndroidAppearancePreference _appearance;
     readonly AndroidReducedMotionPreference _reducedMotion;
+    readonly AndroidNotificationService _notifications;
     AndroidWindow? _window;
     bool _disposed;
 
@@ -56,6 +57,7 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
         _settings = new AndroidPlatformSettings(activity);
         _appearance = new AndroidAppearancePreference(activity);
         _reducedMotion = new AndroidReducedMotionPreference(activity);
+        _notifications = new AndroidNotificationService(activity, _dispatcher);
     }
 
     /// <summary>关联的宿主 <see cref="Activity"/>。</summary>
@@ -70,6 +72,7 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
     public override Screens? Screens => _screens;
     public override StorageProvider? StorageProvider => _storageProvider;
     public override Launcher? Launcher => _launcher;
+    public override NotificationService? Notifications => _notifications;
 
     public override T? GetService<T>() where T : class
     {
@@ -85,6 +88,7 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
         if (typeof(T) == typeof(PlatformSettings)) return _settings as T;
         if (typeof(T) == typeof(IAppearancePreference)) return _appearance as T;
         if (typeof(T) == typeof(IReducedMotionPreference)) return _reducedMotion as T;
+        if (typeof(T) == typeof(NotificationService)) return _notifications as T;
         return null;
     }
 
@@ -116,7 +120,16 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
     internal AndroidScreens ScreensInternal => _screens;
 
     /// <summary>把宿主 Activity 的 <c>OnNewIntent</c> 转发给应用唤起服务（Deep Link / 文件打开）。</summary>
-    public void HandleNewIntent(Intent? intent) => _activation.HandleIntent(intent);
+    public void HandleNewIntent(Intent? intent)
+    {
+        // 通知点击 Intent 由通知服务消费，不再作为 Deep Link 派发。
+        if (_notifications.HandleIntent(intent)) return;
+        _activation.HandleIntent(intent);
+    }
+
+    /// <summary>把宿主 Activity 的 <c>OnRequestPermissionsResult</c> 转发给平台服务（如 Android 13+ 通知权限）。</summary>
+    public bool HandleRequestPermissionsResult(int requestCode, string[] permissions, global::Android.Content.PM.Permission[] grantResults) =>
+        _notifications.HandleRequestPermissionsResult(requestCode, permissions, grantResults);
 
     /// <summary>把宿主 Activity 的 <c>OnActivityResult</c> 转发给平台服务（如 SAF 文件选择器）。</summary>
     public bool HandleActivityResult(int requestCode, Result resultCode, Intent? data) =>
@@ -138,6 +151,7 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
         if (_disposed) return;
         _disposed = true;
         _storageProvider.Dispose();
+        _notifications.Dispose();
         _window?.Dispose();
         _window = null;
         _screens.Dispose();

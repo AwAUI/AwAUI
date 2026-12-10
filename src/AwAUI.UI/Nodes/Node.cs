@@ -15,8 +15,38 @@ namespace AwAUI.UI;
 /// </summary>
 public closed class Node
 {
+    static readonly object?[] s_smallIntKeys = new object?[2048];
+
     /// <summary>同级之间的身份。带 Key 的节点按「类型 + Key」匹配，否则按「类型 + 同类型中的序号」匹配。</summary>
     public object? Key { get; set; }
+
+    /// <summary>以零分配快路径设置非负小整数 <see cref="Key"/>（0..2047 惰性复用同一装箱实例）。</summary>
+    public int IntKey
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set => Key = BoxKey(value);
+    }
+
+    /// <summary>返回整数 Key 的装箱对象；0..2047 惰性缓存复用，消除大列表与网格每帧的整数装箱分配。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object BoxKey(int value)
+    {
+        var cache = s_smallIntKeys;
+        if ((uint)value < (uint)cache.Length)
+            return cache[value] ?? (cache[value] = value);
+        return value;
+    }
+
+    /// <summary>
+    /// 把任意值转换为 <see cref="Key"/>（<c>.awaui</c> 生成代码中的 <c>@key</c> 使用）：<see cref="int"/> 走 <see cref="BoxKey"/> 的装箱缓存，
+    /// 其余值原样装箱。泛型特化后类型判断在编译期消去。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object? KeyOf<T>(T value)
+    {
+        if (typeof(T) == typeof(int)) return BoxKey((int)(object)value!);
+        return value;
+    }
 
     /// <summary>字符串隐式成为文本节点（null 保持为 null，供条件渲染忽略）。</summary>
     [return: NotNullIfNotNull(nameof(text))]

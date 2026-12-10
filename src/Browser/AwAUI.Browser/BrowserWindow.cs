@@ -104,6 +104,8 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurfac
     /// <summary>用新的浏览上下文打开 http / https / mailto URI。</summary>
     public override Launcher Launcher => _platform.Launcher;
 
+    public override NotificationService Notifications => _platform.Notifications;
+
     /// <summary>
     /// Accessibility bridge for the Web platform: a canvas is opaque to screen readers, so the bridge keeps a
     /// shadow ARIA DOM in sync with the semantic tree. Created on first access; returns null when
@@ -188,7 +190,7 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurfac
     public bool IsFocused => _focused;
 
     /// <summary>页面可见且 canvas 与视口相交；不可见时不出帧，请求保留到重新可见。</summary>
-    public bool IsVisible => _scheduler.Visible;
+    public override bool IsVisible => _scheduler.Visible;
 
     public bool IsClosed => _closed;
 

@@ -30,6 +30,8 @@ public abstract class ElementNode : Node
         public int? TabIndex;
         public string? Scope;
         public ScrollController? ScrollController;
+        public Func<string?>? BindClass;
+        public Func<string?>? BindStyle;
     }
 
     public string? Id
@@ -43,6 +45,20 @@ public abstract class ElementNode : Node
 
     /// <summary>内联样式（目前保存原始声明文本）。</summary>
     public StyleValue Style { get; set; }
+
+    /// <summary>细粒度响应式类名直绑：求值期间读取的 <see cref="State{T}"/> / <see cref="Computed{T}"/> 变化时直接更新存活元素，不触发父组件重建。</summary>
+    public Func<string?>? BindClass
+    {
+        get => _extras?.BindClass;
+        set { if (_extras is not null || value is not null) Extras.BindClass = value; }
+    }
+
+    /// <summary>细粒度响应式内联样式直绑：求值期间读取的 <see cref="State{T}"/> / <see cref="Computed{T}"/> 变化时直接更新存活元素，不触发父组件重建。</summary>
+    public Func<string?>? BindStyle
+    {
+        get => _extras?.BindStyle;
+        set { if (_extras is not null || value is not null) Extras.BindStyle = value; }
+    }
 
     /// <summary>子节点。读取时按需创建，因此 <c>Children = [ ... ]</c> 与 <c>Children = { ... }</c> 两种写法都可用。</summary>
     public NodeList Children
@@ -399,10 +415,26 @@ public abstract class ElementNode : Node
     /// </summary>
     protected internal virtual void Diff(ElementNode? oldNode, Element element)
     {
-        if (oldNode is null || oldNode.Class != Class) element.SetClasses(Class);
-        if (oldNode is null || oldNode.Style != Style) element.SetInlineStyle(Style.Text);
         var ox = oldNode?._extras;
         var nx = _extras;
+        if (nx?.BindClass is { } bindClass)
+        {
+            element.SetBinding(ElementBindingTarget.Class, bindClass);
+        }
+        else
+        {
+            if (ox?.BindClass is not null) element.SetBinding(ElementBindingTarget.Class, null);
+            if (oldNode is null || ox?.BindClass is not null || oldNode.Class != Class) element.SetClasses(Class);
+        }
+        if (nx?.BindStyle is { } bindStyle)
+        {
+            element.SetBinding(ElementBindingTarget.Style, bindStyle);
+        }
+        else
+        {
+            if (ox?.BindStyle is not null) element.SetBinding(ElementBindingTarget.Style, null);
+            if (oldNode is null || ox?.BindStyle is not null || oldNode.Style != Style) element.SetInlineStyle(Style.Text);
+        }
         if (ox is not null || nx is not null)
         {
             if (oldNode is null || !string.Equals(ox?.Id, nx?.Id, StringComparison.Ordinal)) element.SetId(nx?.Id);
@@ -436,6 +468,7 @@ public abstract class ElementNode : Node
         if (a is not null || b is not null)
         {
             if (!ReferenceEquals(a?.Ref, b?.Ref) || !ReferenceEquals(a?.ScrollController, b?.ScrollController)) return false;
+            if (!Equals(a?.BindClass, b?.BindClass) || !Equals(a?.BindStyle, b?.BindStyle)) return false;
             if (!string.Equals(a?.Id, b?.Id, StringComparison.Ordinal)
                 || !string.Equals(a?.Scope, b?.Scope, StringComparison.Ordinal)
                 || (a?.Role ?? Role.None) != (b?.Role ?? Role.None)

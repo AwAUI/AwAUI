@@ -88,6 +88,19 @@ public abstract class NativeMenuBar
     public abstract NativeMenu? Menu { get; set; }
 }
 
+/// <summary>托盘图标同时设置 <see cref="TrayIcon.Menu"/> 时的左键点击行为。</summary>
+public enum TrayIconClickBehavior
+{
+    /// <summary>遵循平台惯例（Windows / Linux 左键触发 Clicked、右键弹菜单；macOS 有菜单时点击弹菜单）。</summary>
+    PlatformDefault,
+
+    /// <summary>主点击（左键）触发 <see cref="TrayIcon.Clicked"/>，次要点击（右键）弹出 <see cref="TrayIcon.Menu"/>。</summary>
+    ClickOpensActionRightClickOpensMenu,
+
+    /// <summary>左键与右键均弹出 <see cref="TrayIcon.Menu"/>。</summary>
+    ClickOpensMenu,
+}
+
 /// <summary>
 /// 系统托盘 / 状态栏图标（design/04「托盘」）。由 <see cref="TrayIconProvider.Create"/> 创建，Dispose 时移除。
 /// </summary>
@@ -98,15 +111,33 @@ public abstract class TrayIcon : IDisposable
 
     public abstract string? ToolTip { get; set; }
 
+    /// <summary>状态栏短文本标题（macOS NSStatusBarButton 等支持文字的平台生效，其余平台忽略）。</summary>
+    public virtual string? Title { get => null; set { } }
+
+    /// <summary>图标是否为单色模板图（macOS 上随菜单栏深浅色自动反色）；默认 false。</summary>
+    public virtual bool IsTemplateIcon { get => false; set { } }
+
     /// <summary>右键 / 次要点击弹出的菜单。</summary>
     public abstract NativeMenu? Menu { get; set; }
+
+    /// <summary>托盘图标左键点击行为策略。</summary>
+    public virtual TrayIconClickBehavior ClickBehavior
+    {
+        get => TrayIconClickBehavior.PlatformDefault;
+        set { }
+    }
 
     public abstract bool IsVisible { get; set; }
 
     /// <summary>主要点击（左键）。</summary>
     public event Action? Clicked;
 
+    /// <summary>主要双击（Windows 等支持双击的平台触发）。</summary>
+    public event Action? DoubleClicked;
+
     protected void OnClicked() => Clicked?.Invoke();
+
+    protected void OnDoubleClicked() => DoubleClicked?.Invoke();
 
     public abstract void Dispose();
 }

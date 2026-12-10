@@ -152,6 +152,7 @@ public class Element
         public ScrollController? Scroll;
         public bool ScrollFromNode;
         public ITextInputClient? CustomTextInputClient;
+        public ElementBindingObserver? Bindings;
     }
 
     internal ref HandlerStore HandlersRef => ref Rare.Handlers;
@@ -1477,6 +1478,52 @@ public class Element
     /// <summary>元素挂接到根或从根摘离时由 <see cref="SetRootRecursive"/> 调用。</summary>
     internal virtual void OnRootChanged(UIRoot? oldRoot, UIRoot? newRoot) { }
 
+    /// <summary>配置或移除细粒度响应式直绑（类名、内联样式或文本内容）。</summary>
+    internal void SetBinding(ElementBindingTarget target, Func<string?>? getter)
+    {
+        if (getter is null)
+        {
+            if (_rare?.Bindings is null) return;
+            ElementBindingObserver? prev = null;
+            for (var cur = _rare.Bindings; cur is not null; cur = cur._next)
+            {
+                if (cur.Target == target)
+                {
+                    if (prev is null) _rare.Bindings = cur._next;
+                    else prev._next = cur._next;
+                    cur._next = null;
+                    cur.Dispose();
+                    return;
+                }
+                prev = cur;
+            }
+            return;
+        }
+
+        var r = Rare;
+        for (var cur = r.Bindings; cur is not null; cur = cur._next)
+        {
+            if (cur.Target == target)
+            {
+                cur.UpdateGetter(getter);
+                return;
+            }
+        }
+
+        var obs = new ElementBindingObserver(this, target, getter) { _next = r.Bindings };
+        r.Bindings = obs;
+        obs.EvaluateAndApply();
+    }
+
+    void NotifyBindingsRootChanged(UIRoot? newRoot)
+    {
+        for (var cur = _rare?.Bindings; cur is not null; cur = cur._next)
+        {
+            if (newRoot is not null) cur.OnAttached(newRoot);
+            else cur.OnDetached();
+        }
+    }
+
     /// <summary>把子树挂到 / 摘离根（叶子零分配直写，子树显式栈）。</summary>
     internal static void SetRootRecursive(Element top, UIRoot? root)
     {
@@ -1485,10 +1532,14 @@ public class Element
         if (top._children.Count == 0)
         {
             top._root = root;
-            if (top._rare?.TabIndex > 0)
+            if (top._rare is { } tr)
             {
-                if (topOld is not null) topOld.PositiveTabIndexCount--;
-                if (root is not null) root.PositiveTabIndexCount++;
+                if (tr.TabIndex > 0)
+                {
+                    if (topOld is not null) topOld.PositiveTabIndexCount--;
+                    if (root is not null) root.PositiveTabIndexCount++;
+                }
+                if (tr.Bindings is not null) top.NotifyBindingsRootChanged(root);
             }
             top.OnRootChanged(topOld, root);
             return;
@@ -1501,10 +1552,14 @@ public class Element
             var oldRoot = e._root;
             if (ReferenceEquals(oldRoot, root)) continue;
             e._root = root;
-            if (e._rare?.TabIndex > 0)
+            if (e._rare is { } er)
             {
-                if (oldRoot is not null) oldRoot.PositiveTabIndexCount--;
-                if (root is not null) root.PositiveTabIndexCount++;
+                if (er.TabIndex > 0)
+                {
+                    if (oldRoot is not null) oldRoot.PositiveTabIndexCount--;
+                    if (root is not null) root.PositiveTabIndexCount++;
+                }
+                if (er.Bindings is not null) e.NotifyBindingsRootChanged(root);
             }
             e.OnRootChanged(oldRoot, root);
             var ch = e._children;

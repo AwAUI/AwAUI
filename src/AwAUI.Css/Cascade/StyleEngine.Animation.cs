@@ -167,8 +167,17 @@ public sealed partial class StyleEngine
         public TransformStyleGroup? Result;
     }
 
+    struct AnimCompositedStyleCacheEntry
+    {
+        public ComputedStyle? Base;
+        public EffectsStyleGroup? Effects;
+        public TransformStyleGroup? Transform;
+        public ComputedStyle? Result;
+    }
+
     AnimEffectsCacheEntry[]? _animEffectsCache;
     AnimTransformCacheEntry[]? _animTransformCache;
+    AnimCompositedStyleCacheEntry[]? _animStyleCache;
     bool _animCachesUsed;
 
     internal void ClearAnimationFrameCaches()
@@ -177,10 +186,11 @@ public sealed partial class StyleEngine
         _animCachesUsed = false;
         if (_animEffectsCache is not null) Array.Clear(_animEffectsCache, 0, _animEffectsCache.Length);
         if (_animTransformCache is not null) Array.Clear(_animTransformCache, 0, _animTransformCache.Length);
+        if (_animStyleCache is not null) Array.Clear(_animStyleCache, 0, _animStyleCache.Length);
     }
 
     /// <summary>
-    /// 合成动画快路径（<c>opacity</c> / <c>transform</c>）：零装箱、跳过字典与列表拷贝，并在同帧同值兄弟元素间共享不可变样式分组。
+    /// 合成动画快路径（<c>opacity</c> / <c>transform</c>）：零装箱、跳过字典与列表拷贝，并在同帧同值兄弟元素间共享不可变样式分组与不可变 <see cref="ComputedStyle"/>。
     /// </summary>
     internal ComputedStyle ApplyCompositedValues(ComputedStyle baseStyle, bool hasOpacity, float opacity, bool hasTransform, CssTransformList? transform)
     {
@@ -193,53 +203,92 @@ public sealed partial class StyleEngine
 
         if (opChanged)
         {
-            var cache = _animEffectsCache ??= new AnimEffectsCacheEntry[64];
+            var cache = _animEffectsCache ??= new AnimEffectsCacheEntry[512];
             _animCachesUsed = true;
             var baseEff = baseStyle.EffectsGroup;
-            int slot = (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(baseEff)
-                ^ BitConverter.SingleToInt32Bits(opacity)) & 63;
-            ref var entry = ref cache[slot];
-            if (ReferenceEquals(entry.Base, baseEff) && entry.Opacity.Equals(opacity) && entry.Result is not null)
+            uint h = unchecked((uint)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(baseEff) * 2654435761u
+                ^ (uint)BitConverter.SingleToInt32Bits(opacity) * 2246822519u);
+            int baseSlot = (int)((h >> 23) & 255u) << 1;
+            ref var e0 = ref cache[baseSlot];
+            if (ReferenceEquals(e0.Base, baseEff) && e0.Opacity.Equals(opacity) && e0.Result is not null)
             {
-                b.Effects = entry.Result;
+                b.Effects = e0.Result;
             }
             else
             {
-                var eff = b.MutableEffects();
-                eff.Opacity = opacity;
-                entry.Base = baseEff;
-                entry.Opacity = opacity;
-                entry.Result = eff;
+                ref var e1 = ref cache[baseSlot + 1];
+                if (ReferenceEquals(e1.Base, baseEff) && e1.Opacity.Equals(opacity) && e1.Result is not null)
+                {
+                    b.Effects = e1.Result;
+                }
+                else
+                {
+                    var eff = b.MutableEffects();
+                    eff.Opacity = opacity;
+                    e1 = e0;
+                    e0.Base = baseEff;
+                    e0.Opacity = opacity;
+                    e0.Result = eff;
+                }
             }
         }
 
         if (tfChanged)
         {
-            var cache = _animTransformCache ??= new AnimTransformCacheEntry[64];
+            var cache = _animTransformCache ??= new AnimTransformCacheEntry[512];
             _animCachesUsed = true;
             var baseTf = baseStyle.TransformGroup;
-            int slot = (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(baseTf)
-                ^ System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(transform!)) & 63;
-            ref var entry = ref cache[slot];
-            if (ReferenceEquals(entry.Base, baseTf) && ReferenceEquals(entry.Transform, transform) && entry.Result is not null)
+            uint h = unchecked((uint)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(baseTf) * 2654435761u
+                ^ (uint)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(transform!) * 2246822519u);
+            int baseSlot = (int)((h >> 23) & 255u) << 1;
+            ref var e0 = ref cache[baseSlot];
+            if (ReferenceEquals(e0.Base, baseTf) && ReferenceEquals(e0.Transform, transform) && e0.Result is not null)
             {
-                b.Transform = entry.Result;
+                b.Transform = e0.Result;
             }
             else
             {
-                var tf = b.MutableTransform();
-                tf.Transform = transform!;
-                entry.Base = baseTf;
-                entry.Transform = transform;
-                entry.Result = tf;
+                ref var e1 = ref cache[baseSlot + 1];
+                if (ReferenceEquals(e1.Base, baseTf) && ReferenceEquals(e1.Transform, transform) && e1.Result is not null)
+                {
+                    b.Transform = e1.Result;
+                }
+                else
+                {
+                    var tf = b.MutableTransform();
+                    tf.Transform = transform!;
+                    e1 = e0;
+                    e0.Base = baseTf;
+                    e0.Transform = transform;
+                    e0.Result = tf;
+                }
             }
         }
+
+        var styleCache = _animStyleCache ??= new AnimCompositedStyleCacheEntry[512];
+        _animCachesUsed = true;
+        uint sh = unchecked((uint)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(baseStyle) * 2654435761u
+            ^ (uint)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(b.Effects) * 2246822519u
+            ^ (uint)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(b.Transform) * 3266489917u);
+        int sSlot = (int)((sh >> 23) & 255u) << 1;
+        ref var s0 = ref styleCache[sSlot];
+        if (ReferenceEquals(s0.Base, baseStyle) && ReferenceEquals(s0.Effects, b.Effects) && ReferenceEquals(s0.Transform, b.Transform) && s0.Result is not null)
+            return s0.Result;
+        ref var s1 = ref styleCache[sSlot + 1];
+        if (ReferenceEquals(s1.Base, baseStyle) && ReferenceEquals(s1.Effects, b.Effects) && ReferenceEquals(s1.Transform, b.Transform) && s1.Result is not null)
+            return s1.Result;
 
         b.CustomProperties = baseStyle.CustomProperties;
         b.RootFontSize = baseStyle.RootFontSize;
         b.RootLineHeight = baseStyle.RootLineHeight;
         b.Flags = baseStyle.Flags;
-        return new ComputedStyle(b) { IsAnimatedSample = true };
+        var result = new ComputedStyle(b) { IsAnimatedSample = true };
+        s1 = s0;
+        s0.Base = baseStyle;
+        s0.Effects = b.Effects;
+        s0.Transform = b.Transform;
+        s0.Result = result;
+        return result;
     }
 
     /// <summary>

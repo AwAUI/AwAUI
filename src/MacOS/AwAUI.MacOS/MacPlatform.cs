@@ -62,6 +62,7 @@ public sealed class MacPlatform : PlatformBackend
     MacScreens? _screens;
     MacStorageProvider? _storageProvider;
     MacLauncher? _launcher;
+    MacNotificationService? _notifications;
 
     /// <summary>系统剪贴板（NSPasteboard）。</summary>
     public override Clipboard Clipboard => _clipboard ??= new MacClipboard(this);
@@ -74,6 +75,9 @@ public sealed class MacPlatform : PlatformBackend
 
     /// <summary>用系统默认程序打开 URI / 文件 / 目录（NSWorkspace）。</summary>
     public override Launcher Launcher => _launcher ??= new MacLauncher(this);
+
+    /// <summary>系统通知服务（UNUserNotificationCenter；无 Bundle 标识的 CLI 进程安全返回 Unsupported）。</summary>
+    public override NotificationService Notifications => _notifications ??= new MacNotificationService(this);
 
     public override IDispatcher Dispatcher => _dispatcher;
     public IReadOnlyList<MacWindow> Windows => _windows;
@@ -95,7 +99,8 @@ public sealed class MacPlatform : PlatformBackend
         if (typeof(T) == typeof(NativeMenuBar)) return _appMenuBar as T;
         if (typeof(T) == typeof(TrayIconProvider)) return (_trayIconProvider ??= new MacTrayIconProvider(this)) as T;
         if (typeof(T) == typeof(PlatformSettings)) return (_settings ??= new MacPlatformSettings(this)) as T;
-        return Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T ?? _dispatcher as T;
+        if (typeof(T) == typeof(NotificationService)) return Notifications as T;
+        return Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T ?? Notifications as T ?? _dispatcher as T;
     }
 
     public override WindowImpl CreateWindow(WindowOptions options)
@@ -111,7 +116,7 @@ public sealed class MacPlatform : PlatformBackend
     internal void OnWindowClosed(MacWindow w)
     {
         _windows.Remove(w);
-        if (_windows.Count == 0) Exit();
+        if (_windows.Count == 0 && ExitOnLastWindowClose) Exit();
     }
 
     bool _running;

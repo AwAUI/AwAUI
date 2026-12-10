@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 using AwAUI.Graphics;
+using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 using AwAUI.X11.Interop;
 using static AwAUI.X11.Interop.Xlib;
@@ -317,17 +318,22 @@ internal sealed unsafe class X11TrayIcon : TrayIcon
     }
 }
 
-/// <summary>XEmbed 系统托盘图标的工厂；平台没有托盘时返回的图标不显示任何内容。</summary>
+/// <summary>
+/// X11 系统托盘图标工厂：优先探测会话总线上的 <c>org.kde.StatusNotifierWatcher</c> 走现代 SNI + DBusMenu
+/// （支持完整右键菜单、ToolTip 与面板重启自动重注册），无 Watcher 时自动回退到 XEmbed 托盘。
+/// </summary>
 internal sealed class X11TrayIconProvider : TrayIconProvider, IDisposable
 {
     readonly X11Platform _platform;
-    readonly List<X11TrayIcon> _icons = new();
+    readonly List<TrayIcon> _icons = new();
 
     public X11TrayIconProvider(X11Platform platform) => _platform = platform;
 
     public override TrayIcon Create()
     {
-        var icon = new X11TrayIcon(_platform, this);
+        TrayIcon icon = LinuxSniTrayIcon.IsWatcherAvailable()
+            ? new LinuxSniTrayIcon(_platform.Dispatcher, connectToBus: true, onDisposed: i => _icons.Remove(i))
+            : new X11TrayIcon(_platform, this);
         _icons.Add(icon);
         return icon;
     }

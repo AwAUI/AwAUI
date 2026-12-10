@@ -36,7 +36,7 @@ namespace MyApp
             {
                 var __t7 = new global::AwAUI.UI.NodeList(1);
                 var __n8 = new global::AwAUI.UI.Div();
-                __n8.Key = row.Id;
+                __n8.Key = global::AwAUI.UI.Node.KeyOf(row.Id);
                 __n8.TabIndex = 0;
                 __n8.Attributes["hidden"] = "";
                 __n8.AriaLabel = "行";

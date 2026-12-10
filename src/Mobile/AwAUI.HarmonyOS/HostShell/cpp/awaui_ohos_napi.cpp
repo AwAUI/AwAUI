@@ -123,6 +123,15 @@ struct OhosHostCallbacks {
     void (*ShowTrayIcon)(int32_t trayId, const char* tooltipUtf8, int32_t tooltipLen, const char* menuJsonUtf8, int32_t menuJsonLen);
     void (*UpdateTrayIcon)(int32_t trayId, const char* tooltipUtf8, int32_t tooltipLen, uint8_t visible, const char* menuJsonUtf8, int32_t menuJsonLen);
     void (*HideTrayIcon)(int32_t trayId);
+    // ---- 以下字段为追加（保持既有偏移不变）：托盘图标像素与系统通知 ----
+    void (*SetTrayIconImage)(int32_t trayId, int32_t width, int32_t height, const uint8_t* rgba, int32_t rgbaLen);
+    void (*QueryNotificationPermission)(int32_t requestId);
+    void (*RequestNotificationPermission)(int32_t requestId);
+    uint8_t (*PublishNotification)(
+        const char* jsonUtf8, int32_t jsonLen,
+        int32_t iconWidth, int32_t iconHeight, const uint8_t* iconRgba, int32_t iconRgbaLen);
+    void (*CancelNotification)(int32_t nativeId);
+    void (*CancelAllNotifications)();
 };
 
 struct OhosAccessibilityNativeNodeInfo {
@@ -209,6 +218,13 @@ void awaui_ohos_drag_ended(uint8_t accepted);
 uint8_t awaui_ohos_menu_item_clicked(int32_t windowId, int32_t itemId);
 uint8_t awaui_ohos_tray_clicked(int32_t trayId);
 uint8_t awaui_ohos_tray_menu_item_clicked(int32_t trayId, int32_t itemId);
+uint8_t awaui_ohos_notification_permission_result(int32_t requestId, int32_t status);
+uint8_t awaui_ohos_notification_activated(
+    int32_t nativeId,
+    const char* notificationIdUtf8, int32_t notificationIdLen,
+    const char* actionIdUtf8, int32_t actionIdLen,
+    const char* payloadUtf8, int32_t payloadLen);
+uint8_t awaui_ohos_notification_dismissed(int32_t nativeId, int32_t reason);
 }
 
 namespace {
@@ -964,6 +980,61 @@ void HostUpdateTrayIcon(int32_t trayId, const char* tooltipUtf8, int32_t tooltip
 
 void HostHideTrayIcon(int32_t trayId) { CallJsInt1("hideTrayIcon", trayId); }
 
+// 将 RGBA 像素复制为 JS ArrayBuffer；无像素时返回 undefined。
+napi_value CreateRgbaArrayBuffer(napi_env env, const uint8_t* rgba, int32_t len) {
+    napi_value result = nullptr;
+    if (rgba == nullptr || len <= 0) {
+        napi_get_undefined(env, &result);
+        return result;
+    }
+    void* data = nullptr;
+    if (napi_create_arraybuffer(env, static_cast<size_t>(len), &data, &result) != napi_ok || data == nullptr) {
+        napi_get_undefined(env, &result);
+        return result;
+    }
+    memcpy(data, rgba, static_cast<size_t>(len));
+    return result;
+}
+
+void HostSetTrayIconImage(int32_t trayId, int32_t width, int32_t height, const uint8_t* rgba, int32_t rgbaLen) {
+    if (!g_mainEnv) return;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    napi_value args[4];
+    napi_create_int32(g_mainEnv, trayId, &args[0]);
+    napi_create_int32(g_mainEnv, width, &args[1]);
+    napi_create_int32(g_mainEnv, height, &args[2]);
+    args[3] = CreateRgbaArrayBuffer(g_mainEnv, rgba, rgbaLen);
+    CallJsHandler("setTrayIconImage", 4, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+}
+
+void HostQueryNotificationPermission(int32_t requestId) { CallJsInt1("queryNotificationPermission", requestId); }
+void HostRequestNotificationPermission(int32_t requestId) { CallJsInt1("requestNotificationPermission", requestId); }
+
+uint8_t HostPublishNotification(
+    const char* jsonUtf8, int32_t jsonLen,
+    int32_t iconWidth, int32_t iconHeight, const uint8_t* iconRgba, int32_t iconRgbaLen) {
+    if (!g_mainEnv || !g_handlersRef) return 0;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return 0;
+    napi_value args[4];
+    args[0] = CreateOptionalJsString(g_mainEnv, jsonUtf8, jsonLen);
+    napi_create_int32(g_mainEnv, iconWidth, &args[1]);
+    napi_create_int32(g_mainEnv, iconHeight, &args[2]);
+    args[3] = CreateRgbaArrayBuffer(g_mainEnv, iconRgba, iconRgbaLen);
+    CallJsHandler("publishNotification", 4, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+    return 1;
+}
+
+void HostCancelNotification(int32_t nativeId) { CallJsInt1("cancelNotification", nativeId); }
+
+void HostCancelAllNotifications() {
+    if (!g_mainEnv) return;
+    CallJsHandler("cancelAllNotifications", 0, nullptr);
+}
+
 OhosHostCallbacks g_callbacks = {
     .Wakeup = RequestMainLoopWakeup,
     .ShowSoftKeyboard = HostShowSoftKeyboard,
@@ -1005,6 +1076,12 @@ OhosHostCallbacks g_callbacks = {
     .ShowTrayIcon = HostShowTrayIcon,
     .UpdateTrayIcon = HostUpdateTrayIcon,
     .HideTrayIcon = HostHideTrayIcon,
+    .SetTrayIconImage = HostSetTrayIconImage,
+    .QueryNotificationPermission = HostQueryNotificationPermission,
+    .RequestNotificationPermission = HostRequestNotificationPermission,
+    .PublishNotification = HostPublishNotification,
+    .CancelNotification = HostCancelNotification,
+    .CancelAllNotifications = HostCancelAllNotifications,
 };
 
 // ---------- XComponent 原生回调 ----------
@@ -1988,6 +2065,59 @@ napi_value OnTrayClicked(napi_env env, napi_callback_info info) {
     return result;
 }
 
+napi_value OnNotificationPermissionResult(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t requestId = 0, status = 0;
+    uint8_t handled = 0;
+    if (argc >= 2 &&
+        napi_get_value_int32(env, args[0], &requestId) == napi_ok &&
+        napi_get_value_int32(env, args[1], &status) == napi_ok) {
+        handled = awaui_ohos_notification_permission_result(requestId, status);
+    }
+    napi_value result = nullptr;
+    napi_get_boolean(env, handled != 0, &result);
+    return result;
+}
+
+// onNotificationActivated(nativeId: number, notificationId?: string, actionId?: string, payload?: string)
+napi_value OnNotificationActivated(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value args[4];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t nativeId = 0;
+    uint8_t handled = 0;
+    if (argc >= 1 && napi_get_value_int32(env, args[0], &nativeId) == napi_ok) {
+        std::string notificationId = argc >= 2 ? ReadUtf8(env, args[1]) : std::string();
+        std::string actionId = argc >= 3 ? ReadUtf8(env, args[2]) : std::string();
+        std::string payload = argc >= 4 ? ReadUtf8(env, args[3]) : std::string();
+        handled = awaui_ohos_notification_activated(
+            nativeId,
+            notificationId.empty() ? nullptr : notificationId.c_str(), static_cast<int32_t>(notificationId.size()),
+            actionId.empty() ? nullptr : actionId.c_str(), static_cast<int32_t>(actionId.size()),
+            payload.empty() ? nullptr : payload.c_str(), static_cast<int32_t>(payload.size()));
+    }
+    napi_value result = nullptr;
+    napi_get_boolean(env, handled != 0, &result);
+    return result;
+}
+
+napi_value OnNotificationDismissed(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t nativeId = 0, reason = 0;
+    uint8_t handled = 0;
+    if (argc >= 1 && napi_get_value_int32(env, args[0], &nativeId) == napi_ok) {
+        if (argc >= 2) napi_get_value_int32(env, args[1], &reason);
+        handled = awaui_ohos_notification_dismissed(nativeId, reason);
+    }
+    napi_value result = nullptr;
+    napi_get_boolean(env, handled != 0, &result);
+    return result;
+}
+
 napi_value OnTrayMenuItemClicked(napi_env env, napi_callback_info info) {
     size_t argc = 2;
     napi_value args[2];
@@ -2074,6 +2204,9 @@ napi_value Init(napi_env env, napi_value exports) {
         { "onMenuItemClicked", nullptr, OnMenuItemClicked, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "onTrayClicked", nullptr, OnTrayClicked, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "onTrayMenuItemClicked", nullptr, OnTrayMenuItemClicked, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onNotificationPermissionResult", nullptr, OnNotificationPermissionResult, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onNotificationActivated", nullptr, OnNotificationActivated, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onNotificationDismissed", nullptr, OnNotificationDismissed, nullptr, nullptr, nullptr, napi_default, nullptr },
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

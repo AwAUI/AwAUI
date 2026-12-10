@@ -10,6 +10,10 @@
     <InternalsVisibleTo Include="AwAUI.Wayland.UnitTests" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../Shared/LinuxDBusCore.cs" Link="Shared/LinuxDBusCore.cs" />
+    <Compile Include="../Shared/LinuxDBusNotificationService.cs" Link="Shared/LinuxDBusNotificationService.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
   </ItemGroup>
 </Project>

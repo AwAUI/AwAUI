@@ -282,6 +282,90 @@ public sealed partial class TextLayout
     /// <param name="breaks">绘制段的断点（见 <see cref="Paint(DrawingContext, Point, int[], ReadOnlySpan{int}, int, Paint?)"/>）；为 null 时不切开（所有命令在第 0 段）。</param>
     PaintData BuildPaintData(int[]? breaks)
     {
+        // 单行无截断可打印安全 ASCII 直出快路径：跳过 PaintBuildScratch 借还与字形数组二次复制，直接与 GlyphRun 共享 _directGlyphs，并复用 PaintData / GlyphRunOp[1]
+        if (breaks is null && _directGlyphs is { } dg && _lines.Count == 1 && _frags.Count == 1)
+        {
+            ref readonly var l0 = ref _lines[0];
+            ref readonly var f0 = ref _frags[0];
+            if (f0.Item == 0 && f0.Edge == 0 && (f0.Level & 1) == 0 && l0.JustifyExtra == 0)
+            {
+                var info0 = _styles[0];
+                if (info0.Style.Decoration == TextDecorationLine.None
+                    && (info0.Style.Shadows is null || info0.Style.Shadows.Count == 0))
+                {
+                    int uStart = f0.UnitStart;
+                    int count = f0.UnitEnd - uStart;
+                    var pd = _reusableFastPaintData;
+                    _reusableFastPaintData = null;
+
+                    GlyphRun? reusedGr = null;
+                    if (pd is { Runs.Length: 1 } && pd.Runs[0].Run is { } r0 && pd.Runs[0].MatchesReuse(uStart, f0.UnitEnd, 0f, false))
+                    {
+                        reusedGr = r0;
+                    }
+                    else if (_layoutExtras is { PrevPaintRuns: { Length: > 0 } prevR })
+                    {
+                        int hint = 0;
+                        reusedGr = TryReuseGlyphRun(prevR, ref hint, uStart, f0.UnitEnd, 0f, false);
+                        _layoutExtras.PrevPaintRuns = null;
+                    }
+
+                    if (count > 0 && info0.Size > 0)
+                    {
+                        GlyphRun gr;
+                        if (reusedGr is not null)
+                        {
+                            gr = reusedGr;
+                        }
+                        else
+                        {
+                            ushort[] runGlyphs = uStart == 0 && count == dg.Length ? dg : dg.AsSpan(uStart, count).ToArray();
+                            var runPos = new Point[count];
+                            float px = 0f;
+                            for (int i = 0; i < count; i++)
+                            {
+                                runPos[i] = new Point(px, 0f);
+                                px += _units[uStart + i].Advance;
+                            }
+                            gr = GlyphRun.CreateOwned(_items[0].Face!, info0.Size, runGlyphs, runPos, _items[0].Synthetic, info0.Style.Variation);
+                        }
+                        float baseY = l0.Baseline - TextStyle.Sanitize(info0.Style.BaselineShift, -TextStyle.MaxFontSize, TextStyle.MaxFontSize);
+                        var op = new GlyphRunOp(gr, l0.X + f0.X, baseY, info0.Paint, 0, uStart, f0.UnitEnd, 0f, false);
+                        if (pd is not null)
+                        {
+                            if (pd.Runs.Length == 1) pd.Runs[0] = op;
+                            else pd.Runs = new[] { op };
+                            pd.Under = Array.Empty<DecorationOp>();
+                            pd.Through = Array.Empty<DecorationOp>();
+                            pd.Shadows = Array.Empty<ShadowOp>();
+                            return pd;
+                        }
+                        return new PaintData
+                        {
+                            Runs = new[] { op },
+                            Under = Array.Empty<DecorationOp>(),
+                            Through = Array.Empty<DecorationOp>(),
+                        };
+                    }
+
+                    if (pd is not null)
+                    {
+                        pd.Runs = Array.Empty<GlyphRunOp>();
+                        pd.Under = Array.Empty<DecorationOp>();
+                        pd.Through = Array.Empty<DecorationOp>();
+                        pd.Shadows = Array.Empty<ShadowOp>();
+                        return pd;
+                    }
+                    return new PaintData
+                    {
+                        Runs = Array.Empty<GlyphRunOp>(),
+                        Under = Array.Empty<DecorationOp>(),
+                        Through = Array.Empty<DecorationOp>(),
+                    };
+                }
+            }
+        }
+
         var scratch = t_paintScratch;
         if (scratch is not null) t_paintScratch = null;
         else scratch = new PaintBuildScratch();
@@ -402,8 +486,18 @@ public sealed partial class TextLayout
                             {
                                 int u = rtl ? fr.UnitEnd - 1 - i : fr.UnitStart + i;
                                 ref readonly var unit = ref _units[u];
-                                if (_pieces[unit.Piece].Run is { } run && unit.GlyphCount > 0)
+                                if (_directGlyphs is not null)
+                                {
+                                    if (unit.GlyphCount > 0)
+                                    {
+                                        glyphs.Add(_directGlyphs[u]);
+                                        positions.Add(new Point(x, 0f));
+                                    }
+                                }
+                                else if (_pieces[unit.Piece].Run is { } run && unit.GlyphCount > 0)
+                                {
                                     AppendGlyphs(run, unit.GlyphStart, unit.GlyphCount, x, glyphs, positions);
+                                }
                                 x += UnitWidth(line, u);
                             }
                             continue;
@@ -421,8 +515,18 @@ public sealed partial class TextLayout
                             }
                             float w = UnitWidth(line, u);
                             if (!fr.Hang) group.ExtendDecoration(groupX + x, groupX + x + w);
-                            if (_pieces[unit.Piece].Run is { } run && unit.GlyphCount > 0)
+                            if (_directGlyphs is not null)
+                            {
+                                if (unit.GlyphCount > 0)
+                                {
+                                    glyphs.Add(_directGlyphs[u]);
+                                    positions.Add(new Point(x, 0f));
+                                }
+                            }
+                            else if (_pieces[unit.Piece].Run is { } run && unit.GlyphCount > 0)
+                            {
                                 AppendGlyphs(run, unit.GlyphStart, unit.GlyphCount, x, glyphs, positions);
+                            }
                             x += w;
                         }
                     }

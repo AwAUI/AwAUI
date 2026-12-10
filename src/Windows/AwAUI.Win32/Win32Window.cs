@@ -260,6 +260,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     public override Screens Screens => _platform.Screens;
     public override StorageProvider StorageProvider => _platform.StorageProvider;
     public override Launcher Launcher => _platform.Launcher;
+    public override NotificationService Notifications => _platform.Notifications;
 
     public override void Invalidate(in Rect rect)
     {
@@ -640,17 +641,30 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     /// <summary>客户区的设备像素尺寸（帧缓冲尺寸以此为准，避免逻辑尺寸往返换算的舍入误差）。</summary>
     internal PixelSize ClientPixelSize => _clientPx;
 
+    bool _visible;
+
+    public override bool IsVisible => _visible && !_closed;
+
     public override void Show()
     {
         if (_closed) return;
         if (!_platform.Dispatcher.CheckAccess()) { _platform.Dispatcher.Post(Show); return; }
         if (_shown)
         {
-            // 再次 Show 只负责把最小化的窗口带回前台。
-            if (User32.IsIconic(_hwnd) != 0) User32.ShowWindow(_hwnd, SW_RESTORE);
+            // 再次 Show：若先前通过 Hide() 隐藏则重新显示；若已最小化则还原。
+            if (!_visible)
+            {
+                _visible = true;
+                User32.ShowWindow(_hwnd, SW_SHOWNORMAL);
+            }
+            else if (User32.IsIconic(_hwnd) != 0)
+            {
+                User32.ShowWindow(_hwnd, SW_RESTORE);
+            }
             return;
         }
         _shown = true;
+        _visible = true;
 
         if (_initialState == AwAUI.Platform.WindowState.FullScreen)
         {
@@ -682,6 +696,14 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (WindowState != AwAUI.Platform.WindowState.Minimized) RaisePositionChangedIfNeeded();
     }
 
+    public override void Hide()
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return;
+        if (!_platform.Dispatcher.CheckAccess()) { _platform.Dispatcher.Post(Hide); return; }
+        _visible = false;
+        User32.ShowWindow(_hwnd, SW_HIDE);
+    }
+
     public override void Close()
     {
         if (_closed || _hwnd == IntPtr.Zero) return;
@@ -691,6 +713,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             _platform.Dispatcher.Post(Close);
             return;
         }
+        _visible = false;
         _nativeViewHost?.DisposeAll();
         User32.DestroyWindow(_hwnd); // 同步触发 WM_DESTROY / WM_NCDESTROY
     }

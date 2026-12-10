@@ -97,21 +97,36 @@ public sealed partial class TextLayout
     }
 
     readonly TextEngine _engine;
-    readonly ParagraphStyle _style;
-    readonly string _source;
-    readonly object _text;                     // string 或 char[]：未改写时直接共享 _source 引用
-    readonly object _shapeText;                // string 或 char[]：无替换时直接共享 _text 同一引用
+    ParagraphStyle _style;
+    string _source;
+    object _text;                              // string 或 char[]：未改写时直接共享 _source 引用
+    object _shapeText;                         // string 或 char[]：无替换时直接共享 _text 同一引用
     readonly byte[]? _levels;                  // 纯 LTR 段落保持 null（零分配，读取等价全 0）
-    readonly StyleInfo[] _styles;
-    readonly StyleInfo _strutStyle;
-    readonly float _strutAbove, _strutBelow, _strutXHeight;
-    readonly Item[] _items;
-    readonly Piece[] _pieces;
-    readonly Unit[] _units;
+    StyleInfo[] _styles;
+    StyleInfo _strutStyle;
+    float _strutAbove, _strutBelow, _strutXHeight;
+    static readonly Piece[] s_singleDirectPiece = { new Piece { Start = 0, End = 0, Item = 0, Run = null } };
+
+    Item[] _items;
+    Piece[] _pieces;
+    ushort[]? _directGlyphs;                   // 纯安全单样式可打印 ASCII 快路径：1:1 字形表（省去词级 ShapedRun 与 Piece[] 分配）
+    Unit[] _units;
+    int _unitCount;
     readonly int[]? _unitOfChar;               // 单 UTF-16 码元成簇（ASCII / 拉丁 / CJK BMP）时保持 null，恒等映射 c => c
-    readonly Segment[] _segments;
+    Segment[] _segments;
+    int _segmentCount;
     /// <summary>单段文本的基础方向（0=LTR，1=RTL）；多段文本见 <see cref="RichData.ParaStarts"/>。</summary>
-    readonly byte _singleParaLevel;
+    byte _singleParaLevel;
+    bool _isShared;
+    PaintData? _reusableFastPaintData;
+
+    /// <summary>标记本布局已被跨段落共享或派生克隆（禁止原地改写复用）。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public bool IsShared => _isShared;
+
+    /// <summary>将本布局标记为共享只读模板。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public void MarkShared() => _isShared = true;
 
     /// <summary>富文本/多段落/行内盒/占位盒状态按需分配：普通单段纯文本为 null（每段省 64 B）。</summary>
     sealed class RichData
@@ -218,6 +233,61 @@ public sealed partial class TextLayout
             };
         }
         int n = text.Length;
+
+        // 单样式可打印安全 ASCII 零临时缓冲快路径（高频数字单元格、短标签、状态徽章）：
+        // 跳过 BuildScratch 租借清零、UAX #29/#14/#9 扫描与词级 ShapedRun/ShapeCache 分配，直接一步产出字形与字素单元。
+        if (n > 0 && placeholders.Length == 0 && boxes.Length == 0
+            && (spans.Length == 0 || (spans.Length == 1 && spans[0].Start == 0 && spans[0].End == n))
+            && style.Direction != ParagraphDirection.RightToLeft
+            && style.WordBreak == WordBreak.Normal
+            && style.WhiteSpace != WhiteSpace.BreakSpaces
+            && ReferenceEquals(engine.Shaper, OpenTypeShaper.Instance))
+        {
+            StyleInfo strutFast;
+            StyleInfo[] stylesFast;
+            if (spans.Length == 0 || ReferenceEquals(spans[0].Style, style.TextStyle))
+                (strutFast, stylesFast) = SharedStyles(style.TextStyle);
+            else
+            {
+                strutFast = SharedStyles(style.TextStyle).Info;
+                stylesFast = SharedStyles(spans[0].Style).Array;
+            }
+            var info0 = stylesFast[0];
+            if (info0.Style.TextTransform == TextTransform.None
+                && (info0.Features is null || info0.Features.Length == 0)
+                && info0.Style.Variation.IsDefault)
+            {
+                var otFace = info0.Primary as OpenType.OpenTypeFace;
+                Item[]? fastItems = null;
+                Unit[]? fastUnits = null;
+                Segment[]? fastSegments = null;
+                if (otFace is not null
+                    && TryPopulateFastSingleAscii(style, text, otFace, info0, strutFast,
+                        ref fastItems, ref fastUnits, out int fastUnitCount, ref fastSegments, out int fastSegCount,
+                        out var fastDirectGlyphs, out float fastAbove, out float fastBelow, out float fastXHeight))
+                {
+                    _strutStyle = strutFast;
+                    _styles = stylesFast;
+                    _strutAbove = fastAbove;
+                    _strutBelow = fastBelow;
+                    _strutXHeight = fastXHeight;
+                    _text = text;
+                    _shapeText = text;
+                    _levels = null;
+                    _unitOfChar = null;
+                    _singleParaLevel = 0;
+                    _items = fastItems!;
+                    _pieces = s_singleDirectPiece;
+                    _directGlyphs = fastDirectGlyphs;
+                    _units = fastUnits!;
+                    _unitCount = fastUnitCount;
+                    _segments = fastSegments!;
+                    _segmentCount = fastSegCount;
+                    return;
+                }
+            }
+        }
+
         char[]? mutableText = null;
 
         // 构造期间的临时缓冲（字符样式下标、字符标志、字素边界、分段与片段列表）借自线程内的复用实例，见 BuildScratch
@@ -278,6 +348,7 @@ public sealed partial class TextLayout
             _items = Itemize(graphemes, charStyle, flags, scratch.Items);
             _unitOfChar = graphemes.Length == n + 1 ? null : new int[n];
             BuildPiecesAndUnits(graphemes, breaks, scratch.Pieces, out _pieces, out _units);
+            _unitCount = _units.Length;
             if (boxes.Length > 0)
             {
                 AnchorInlineBoxEdges(out var edgeMarks, out var edgeBefore, out var edgeAfter);
@@ -287,6 +358,7 @@ public sealed partial class TextLayout
                 r.EdgeAfter = edgeAfter;
             }
             _segments = BuildSegments();
+            _segmentCount = _segments.Length;
         }
         finally
         {
@@ -719,6 +791,299 @@ public sealed partial class TextLayout
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static bool IsSafeAsciiBreakChar(char c) =>
         c < 64 ? ((SafeAsciiBreakLo >> c) & 1UL) != 0 : c < 128 && ((SafeAsciiBreakHi >> (c - 64)) & 1UL) != 0;
+
+    internal bool TryUpdateFastSingleAscii(TextEngine engine, ParagraphStyle style, string text, List<StyleSpan> spans)
+    {
+        int n = text.Length;
+        if (_isShared || n == 0 || _rich is not null || _levels is not null || _unitOfChar is not null
+            || _directGlyphs is null || !ReferenceEquals(_engine, engine))
+            return false;
+        if (spans.Count > 1 || (spans.Count == 1 && (spans[0].Start != 0 || spans[0].End != n)))
+            return false;
+        if (style.Direction == ParagraphDirection.RightToLeft
+            || style.WordBreak != WordBreak.Normal
+            || style.WhiteSpace == WhiteSpace.BreakSpaces
+            || !ReferenceEquals(engine.Shaper, OpenTypeShaper.Instance))
+            return false;
+
+        StyleInfo strutFast;
+        StyleInfo[] stylesFast;
+        if (spans.Count == 0 || ReferenceEquals(spans[0].Style, style.TextStyle))
+            (strutFast, stylesFast) = SharedStyles(style.TextStyle);
+        else
+        {
+            strutFast = SharedStyles(style.TextStyle).Info;
+            stylesFast = SharedStyles(spans[0].Style).Array;
+        }
+        var info0 = stylesFast[0];
+        if (info0.Style.TextTransform != TextTransform.None
+            || (info0.Features is not null && info0.Features.Length > 0)
+            || !info0.Style.Variation.IsDefault
+            || info0.Primary is not OpenType.OpenTypeFace otFace)
+            return false;
+
+        Item[]? itemsBuf = _items;
+        Unit[]? unitsBuf = _units;
+        Segment[]? segsBuf = _segments;
+        if (!TryPopulateFastSingleAscii(style, text, otFace, info0, strutFast,
+                ref itemsBuf, ref unitsBuf, out int fastUnitCount, ref segsBuf, out int fastSegCount,
+                out var fastDirectGlyphs, out float fastAbove, out float fastBelow, out float fastXHeight))
+            return false;
+
+        _style = style;
+        _source = text;
+        _text = text;
+        _shapeText = text;
+        _strutStyle = strutFast;
+        _styles = stylesFast;
+        _strutAbove = fastAbove;
+        _strutBelow = fastBelow;
+        _strutXHeight = fastXHeight;
+        _singleParaLevel = 0;
+        _items = itemsBuf!;
+        _pieces = s_singleDirectPiece;
+        _directGlyphs = fastDirectGlyphs;
+        _units = unitsBuf!;
+        _unitCount = fastUnitCount;
+        _segments = segsBuf!;
+        _segmentCount = fastSegCount;
+
+        if (_paintData is not null)
+        {
+            _reusableFastPaintData = _paintData;
+            _paintData = null;
+        }
+        // 文字已变：可复用绘制数据中的旧字形串不得再被按单元区间命中
+        if (_reusableFastPaintData is { Runs.Length: 1 } rp)
+            rp.Runs[0] = default;
+        if (_layoutExtras is { } ex)
+        {
+            ex.PrevPaintRuns = null;
+            ex.SegmentPaintData = null;
+            ex.SegmentBreaks = null;
+            ex.RangeMaskData = null;
+            ex.RangeMaskBreaks = null;
+            ex.Prefix = null;
+            ex.GlyphPrefix = null;
+            ex.Ellipses?.Clear();
+        }
+        _laidOut = false;
+        _maxWidth = float.NaN;
+        _exceeded = false;
+        _width = 0f;
+        _height = 0f;
+        _minIntrinsic = float.NaN;
+        _maxIntrinsic = float.NaN;
+        return true;
+    }
+
+    static unsafe bool TryPopulateFastSingleAscii(
+        ParagraphStyle paragraphStyle,
+        string text,
+        OpenType.OpenTypeFace otFace,
+        StyleInfo info0,
+        StyleInfo strutStyle,
+        ref Item[]? itemsBuf,
+        ref Unit[]? unitsBuf,
+        out int unitCountOut,
+        ref Segment[]? segmentsBuf,
+        out int segCountOut,
+        out ushort[]? directGlyphsOut,
+        out float strutAboveOut,
+        out float strutBelowOut,
+        out float strutXHeightOut)
+    {
+        unitCountOut = 0;
+        segCountOut = 0;
+        directGlyphsOut = null;
+        strutAboveOut = strutBelowOut = strutXHeightOut = 0;
+
+        var ascii = otFace.LayoutData.GetAsciiFastTable(info0.Style.Locale);
+        if (!ascii.IsEnabled) return false;
+
+        int n = text.Length;
+        bool collapsesSpaces = paragraphStyle.CollapsesSpaces;
+        bool hasLatin = false;
+        int segCount = 1;
+
+        fixed (char* pt = text)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                char c = pt[i];
+                if ((uint)(c - 0x20) >= (0x7F - 0x20)) return false;
+                if (!ascii.IsSafe(c)) return false;
+                if (collapsesSpaces && c == ' ' && (i == 0 || pt[i - 1] == ' ')) return false;
+
+                if (IsSafeAsciiBreakChar(c))
+                {
+                    if ((uint)(c - 'A') <= 25u || (uint)(c - 'a') <= 25u) hasLatin = true;
+                }
+                else if (c is '.' or ',' or ':' or ';')
+                {
+                    // UAX #14 LB13 (× IS) & LB25 (IS × NU) / LB7 (× SP)：前面非空且后面是数字、空格或段尾时绝不断开
+                    if (i == 0 || pt[i - 1] == ' ') return false;
+                    if (i + 1 < n)
+                    {
+                        char next = pt[i + 1];
+                        if (next != ' ' && (uint)(next - '0') > 9u) return false;
+                    }
+                }
+                else if (c == '+' && i == 0 && n > 1 && (uint)(pt[1] - '0') <= 9u)
+                {
+                    // UAX #14 LB25 (PR × NU)：段首正号紧跟数字不产生断点
+                }
+                else
+                {
+                    return false;
+                }
+
+                if (i > 0 && pt[i - 1] == ' ' && c != ' ') segCount++;
+            }
+        }
+
+        ComputeVerticalMetrics(strutStyle, strutStyle.Primary, out strutAboveOut, out strutBelowOut);
+        strutXHeightOut = strutStyle.Primary.Metrics.XHeight * strutStyle.Primary.Metrics.GetScale(strutStyle.Size);
+
+        var single = new Item
+        {
+            Start = 0,
+            End = n,
+            Level = 0,
+            Script = hasLatin ? Script.Latin : Script.Common,
+            Style = 0,
+            Face = otFace,
+            Placeholder = -1,
+        };
+        if (ReferenceEquals(info0, strutStyle))
+        {
+            single.Above = strutAboveOut;
+            single.Below = strutBelowOut;
+        }
+        else
+        {
+            ComputeVerticalMetrics(info0, otFace, out single.Above, out single.Below);
+        }
+        float shift = TextStyle.Sanitize(info0.Style.BaselineShift, -TextStyle.MaxFontSize, TextStyle.MaxFontSize);
+        if (shift != 0)
+        {
+            single.Above += shift;
+            single.Below -= shift;
+        }
+        var d = otFace.Descriptor;
+        if (info0.Style.FontWeight.Value >= 600 && d.Weight.Value < 600) single.Synthetic |= GlyphRunFlags.SyntheticBold;
+        if (info0.Style.FontStyle != FontStyle.Normal && d.Style == FontStyle.Normal) single.Synthetic |= GlyphRunFlags.SyntheticOblique;
+
+        if (itemsBuf is null || itemsBuf.Length != 1)
+            itemsBuf = new Item[1];
+        itemsBuf[0] = single;
+
+        var directGlyphs = new ushort[n];
+        Unit[] units;
+        if (unitsBuf is null)
+            units = unitsBuf = new Unit[n];
+        else if (unitsBuf.Length < n)
+            units = unitsBuf = new Unit[Math.Max(n, Math.Max(8, unitsBuf.Length * 2))];
+        else
+            units = unitsBuf;
+
+        Segment[] segments;
+        if (segmentsBuf is null)
+            segments = segmentsBuf = new Segment[segCount];
+        else if (segmentsBuf.Length < segCount)
+            segments = segmentsBuf = new Segment[Math.Max(segCount, segmentsBuf.Length * 2)];
+        else
+            segments = segmentsBuf;
+
+        float scale = otFace.Metrics.GetScale(info0.Size);
+        float letterSpacing = info0.LetterSpacing;
+        float wordSpacing = info0.WordSpacing;
+        UnitFlags spaceFlags = paragraphStyle.WhiteSpace != WhiteSpace.Pre ? (UnitFlags.Space | UnitFlags.Hang) : UnitFlags.Space;
+        var glyphTable = ascii.Glyphs;
+        var advTable = ascii.Advances;
+        bool anyKern = (ascii.KernFirstLo | ascii.KernFirstHi) != 0;
+
+        int segStart = 0, segIdx = 0;
+        float segWidth = 0f;
+
+        fixed (char* pt = text)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                char c = pt[i];
+                int tIdx = c - 0x20;
+                directGlyphs[i] = glyphTable[tIdx];
+
+                bool isLast = i + 1 == n;
+                bool breakAfter = isLast || (c == ' ' && pt[i + 1] != ' ');
+                int baseAdv = advTable[tIdx];
+                float adv;
+                if (!isLast && anyKern)
+                {
+                    int kern = ascii.GetPairKern(c, pt[i + 1], hasLatin);
+                    if (!breakAfter)
+                    {
+                        adv = (baseAdv + kern) * scale + letterSpacing;
+                        if (c == ' ') adv += wordSpacing;
+                    }
+                    else
+                    {
+                        adv = baseAdv * scale + letterSpacing;
+                        if (c == ' ') adv += wordSpacing;
+                        if (kern != 0) adv += kern * scale;
+                    }
+                }
+                else
+                {
+                    adv = baseAdv * scale + letterSpacing;
+                    if (c == ' ') adv += wordSpacing;
+                }
+
+                UnitFlags uf = c == ' ' ? spaceFlags : UnitFlags.None;
+                if (breakAfter)
+                    uf |= isLast ? (UnitFlags.BreakAfter | UnitFlags.MandatoryBreakAfter) : UnitFlags.BreakAfter;
+
+                units[i] = new Unit
+                {
+                    Start = i,
+                    End = i + 1,
+                    Piece = 0,
+                    GlyphStart = i,
+                    Advance = adv,
+                    GlyphCount = 1,
+                    Flags = uf,
+                };
+
+                segWidth += adv;
+                if (breakAfter)
+                {
+                    int hangStart = i + 1;
+                    float hang = 0f;
+                    while (hangStart > segStart && (units[hangStart - 1].Flags & UnitFlags.Hang) != 0)
+                    {
+                        hangStart--;
+                        hang += units[hangStart].Advance;
+                    }
+                    segments[segIdx++] = new Segment
+                    {
+                        UnitStart = segStart,
+                        UnitEnd = i + 1,
+                        HangStart = hangStart,
+                        Width = segWidth,
+                        Hang = hang,
+                        Mandatory = isLast,
+                    };
+                    segStart = i + 1;
+                    segWidth = 0f;
+                }
+            }
+        }
+
+        directGlyphsOut = directGlyphs;
+        unitCountOut = n;
+        segCountOut = segCount;
+        return true;
+    }
 
     /// <summary>
     /// 每个位置之前的断行机会（0 不可断，1 可断，2 强制）。可选断点在去掉折叠字符（工作文本中的 ZWSP）的文本上计算再映射回原文：
@@ -1564,18 +1929,19 @@ public sealed partial class TextLayout
     Segment[] BuildSegments()
     {
         // 先数出段数再填写（只分配结果数组）：断行段在单元上的划分只取决于断行机会
+        int unitCount = _unitCount;
         int count = 0;
-        for (int u = 0; u < _units.Length; u++)
-            if ((_units[u].Flags & UnitFlags.BreakAfter) != 0 || u + 1 == _units.Length) count++;
+        for (int u = 0; u < unitCount; u++)
+            if ((_units[u].Flags & UnitFlags.BreakAfter) != 0 || u + 1 == unitCount) count++;
         var result = count == 0 ? Array.Empty<Segment>() : new Segment[count];
         int start = 0, k = 0;
         float width = 0;
-        for (int u = 0; u < _units.Length; u++)
+        for (int u = 0; u < unitCount; u++)
         {
             // 行内盒的起止间距胶合在单元上：计入段宽，但不悬挂（悬挂宽度只算单元自身的前进量）
             width += Outer(u);
             var uf = _units[u].Flags;
-            if ((uf & UnitFlags.BreakAfter) == 0 && u + 1 < _units.Length) continue;
+            if ((uf & UnitFlags.BreakAfter) == 0 && u + 1 < unitCount) continue;
             int hangStart = u + 1;
             float hang = 0;
             while (hangStart > start && (_units[hangStart - 1].Flags & UnitFlags.Hang) != 0)
@@ -1597,8 +1963,8 @@ public sealed partial class TextLayout
         var p = ex.Prefix;
         if (p is null)
         {
-            p = new double[_units.Length + 1];
-            for (int i = 0; i < _units.Length; i++) p[i + 1] = p[i] + Outer(i);
+            p = new double[_unitCount + 1];
+            for (int i = 0; i < _unitCount; i++) p[i + 1] = p[i] + Outer(i);
             ex.Prefix = p;
         }
         return (float)(p[to] - p[from]);
@@ -1612,8 +1978,8 @@ public sealed partial class TextLayout
         var p = ex.GlyphPrefix;
         if (p is null)
         {
-            p = new double[_units.Length + 1];
-            for (int i = 0; i < _units.Length; i++) p[i + 1] = p[i] + _units[i].Advance;
+            p = new double[_unitCount + 1];
+            for (int i = 0; i < _unitCount; i++) p[i + 1] = p[i] + _units[i].Advance;
             ex.GlyphPrefix = p;
         }
         return (float)(p[to] - p[from]);
@@ -1653,15 +2019,21 @@ public sealed partial class TextLayout
                 {
                     if (_edgeBefore is null)
                     {
-                        foreach (var u in _units)
-                            if ((u.Flags & UnitFlags.Hang) == 0) m = Math.Max(m, u.Advance);
+                        for (int i = 0; i < _unitCount; i++)
+                            if ((_units[i].Flags & UnitFlags.Hang) == 0) m = Math.Max(m, _units[i].Advance);
                     }
                     else
-                        for (int i = 0; i < _units.Length; i++)
+                        for (int i = 0; i < _unitCount; i++)
                             m = Math.Max(m, (_units[i].Flags & UnitFlags.Hang) == 0 ? Outer(i) : EdgesOf(i));
                 }
                 else
-                    foreach (var s in _segments) m = Math.Max(m, s.Width - s.Hang);
+                {
+                    for (int i = 0; i < _segmentCount; i++)
+                    {
+                        ref readonly var s = ref _segments[i];
+                        m = Math.Max(m, s.Width - s.Hang);
+                    }
+                }
                 if (_edgeBefore is not null) m = Math.Max(m, TrailingEdges);
                 _minIntrinsic = m + IntrinsicIndent;
             }
@@ -1680,8 +2052,9 @@ public sealed partial class TextLayout
             if (float.IsNaN(_maxIntrinsic))
             {
                 float m = 0, w = 0;
-                foreach (var s in _segments)
+                for (int i = 0; i < _segmentCount; i++)
                 {
+                    ref readonly var s = ref _segments[i];
                     if (s.Mandatory)
                     {
                         m = Math.Max(m, w + s.Width - s.Hang);

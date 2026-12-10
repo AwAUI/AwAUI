@@ -65,6 +65,8 @@ public sealed partial class TextLayout
     /// <summary>复制构造：共享整形与分段结果（全部不可变），换上新的样式；断行与绘制数据在新实例上重新计算。</summary>
     TextLayout(TextLayout source, ParagraphStyle style, StyleSpan[] spans, StyleInfo[] styles, StyleInfo strut, InlineBoxRun[] boxes)
     {
+        source._isShared = true;
+        _isShared = true;
         _engine = source._engine;
         _style = style;
         _source = source._source;
@@ -79,9 +81,12 @@ public sealed partial class TextLayout
         _strutXHeight = source._strutXHeight;
         _items = source._items;
         _pieces = source._pieces;
+        _directGlyphs = source._directGlyphs;
         _units = source._units;
+        _unitCount = source._unitCount;
         _unitOfChar = source._unitOfChar;
         _segments = source._segments;
+        _segmentCount = source._segmentCount;
         // 富文本状态：与 source 的 spans / boxes 引用相同时直接共享 RichData（零分配）
         if (ReferenceEquals(spans, source._spanList) && ReferenceEquals(boxes, source._boxes))
         {

@@ -14,6 +14,9 @@
     <CompilerVisibleProperty Include="AwAUIGlobalStylesRegister" />
     <!-- 构建期嵌入代码的 CSS（组件 <style> / *.awaui.css / <AwAUIGlobalStylesheet> / <AwAUITailwindStylesheet>）是否自动压缩，默认 true；设为 false 可保留原始排版 -->
     <CompilerVisibleProperty Include="AwAUICssMinify" />
+    <!-- 设为 true 时，只读取 State / Computed 的 class、style 与 <text>@expr</text> 生成为细粒度直绑（状态变化时不重建组件；
+         「改普通字段 + 递增状态强制重渲染」的写法因此失效），默认 false -->
+    <CompilerVisibleProperty Include="AwAUIDirectBindings" />
   </ItemGroup>
   <!--
     Tailwind 构建期接入（design/23 第 3 层）。项目里写：

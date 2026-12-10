@@ -99,6 +99,8 @@ public sealed partial class TextLayout
         }
         _maxWidth = maxWidth;
         _laidOut = true;
+        if (TryLayoutSingleFastAsciiLine(maxWidth))
+            return;
         _lines.Clear();
         _frags.Clear();
         var ranges = t_ranges ?? new System.Collections.Generic.List<(int Start, int End)>(4);
@@ -116,10 +118,114 @@ public sealed partial class TextLayout
         _frags.TrimExcess();
     }
 
+    bool TryLayoutSingleFastAsciiLine(float maxWidth)
+    {
+        if (_directGlyphs is null || _segmentCount != 1 || _unitCount <= 0 || _rich is not null)
+            return false;
+        if (!string.IsNullOrEmpty(_style.Ellipsis) || _style.TextAlign == TextAlign.Justify)
+            return false;
+        ref readonly var sg0 = ref _segments[0];
+        if (sg0.HangStart != _unitCount)
+            return false;
+
+        // 与 LineIndent(ranges, 0, indent) 一致：首行缩进，hanging 时首行不缩进
+        float resolvedIndent = ResolveIndent(maxWidth);
+        float indent = resolvedIndent == 0 || _style.HangingIndent ? 0f : resolvedIndent;
+        float contentW = sg0.Width;
+        bool wrap = _style.Wraps && !float.IsPositiveInfinity(maxWidth);
+        if (wrap && contentW > maxWidth - indent + Epsilon)
+            return false;
+
+        if (_paintData is not null)
+        {
+            if (_layoutExtras is not null && _paintData.Runs.Length > 0)
+                _layoutExtras.PrevPaintRuns = _paintData.Runs;
+            else
+                _reusableFastPaintData = _paintData;
+            _paintData = null;
+        }
+        if (_layoutExtras is { } ex)
+        {
+            ex.SegmentPaintData = null;
+            ex.SegmentBreaks = null;
+            ex.RangeMaskData = null;
+            ex.RangeMaskBreaks = null;
+            ex.Ellipses?.Clear();
+        }
+
+        _exceeded = false;
+        _lines.Reset(1);
+        _frags.Reset(1);
+
+        float above = Math.Max(_strutAbove, _items[0].Above);
+        float below = Math.Max(_strutBelow, _items[0].Below);
+        float height = above + below;
+        float widest = Math.Max(0f, contentW + indent);
+        _width = widest;
+        _height = height;
+
+        float alignWidth = (float.IsInfinity(maxWidth) ? widest : maxWidth) - indent;
+        var align = _style.TextAlign;
+        if (align == TextAlign.Start) align = TextAlign.Left;
+        else if (align == TextAlign.End) align = TextAlign.Right;
+        float free = alignWidth - contentW;
+        float left = free < 0f ? 0f : align switch
+        {
+            TextAlign.Right => free,
+            TextAlign.Center => free * 0.5f,
+            _ => 0f,
+        };
+
+        _frags.Add(new Frag
+        {
+            Item = 0,
+            UnitStart = 0,
+            UnitEnd = _unitCount,
+            Level = 0,
+            Hang = false,
+            Edge = 0,
+            X = 0f,
+            Width = contentW,
+        });
+
+        _lines.Add(new LineInfo
+        {
+            UnitStart = 0,
+            UnitEnd = _unitCount,
+            ContentEnd = _unitCount,
+            HangStart = _unitCount,
+            LastContentUnit = _unitCount - 1,
+            StartOffset = 0,
+            EndOffset = _source.Length,
+            EndNoBreak = _source.Length,
+            Width = contentW,
+            HangWidth = 0f,
+            X = left + indent,
+            Top = 0f,
+            Height = height,
+            Baseline = above,
+            Above = above,
+            Below = below,
+            Indent = indent,
+            FragStart = 0,
+            FragCount = 1,
+            ParaLevel = 0,
+            HardBreak = false,
+            LastInParagraph = true,
+            HasEllipsis = false,
+        });
+        return true;
+    }
+
     void LayoutLines(float maxWidth, System.Collections.Generic.List<(int Start, int End)> ranges)
     {
         if (_paintData is { Runs.Length: > 0 } prevPaint)
-            Extras.PrevPaintRuns = prevPaint.Runs;
+        {
+            if (_directGlyphs is not null && _lines.Count == 1 && _layoutExtras is null)
+                _reusableFastPaintData = prevPaint;
+            else
+                Extras.PrevPaintRuns = prevPaint.Runs;
+        }
         _paintData = null;
         if (_layoutExtras is { } ex)
         {
@@ -137,7 +243,7 @@ public sealed partial class TextLayout
 
         int u = BreakLines(ranges, maxWidth, maxLines, wrap, emergency, indent);
         // text-wrap: balance：保持行数不变、尽量缩小断行宽度（二分查找，次数固定），各行长度因此接近；对齐仍按原可用宽度
-        if (_style.TextWrapStyle == TextWrapStyle.Balance && wrap && u >= _units.Length && ranges.Count >= 2
+        if (_style.TextWrapStyle == TextWrapStyle.Balance && wrap && u >= _unitCount && ranges.Count >= 2
             && ranges.Count <= ParagraphStyle.MaxBalancedLines)
         {
             int lines = ranges.Count;
@@ -146,15 +252,15 @@ public sealed partial class TextLayout
             {
                 float mid = (lo + hi) / 2;
                 int end = BreakLines(ranges, mid, lines + 1, wrap, emergency, indent);
-                if (end >= _units.Length && ranges.Count <= lines) hi = mid;
+                if (end >= _unitCount && ranges.Count <= lines) hi = mid;
                 else lo = mid;
             }
             u = BreakLines(ranges, hi, maxLines, wrap, emergency, indent);
         }
-        _exceeded = u < _units.Length;
+        _exceeded = u < _unitCount;
         // 文本为空或以强制换行结束：末尾还有一个空行（插入点可以停在那里）
-        if (!_exceeded && ranges.Count < maxLines && (_units.Length == 0 || (_units[_units.Length - 1].Flags & UnitFlags.HardBreak) != 0))
-            ranges.Add((_units.Length, _units.Length));
+        if (!_exceeded && ranges.Count < maxLines && (_unitCount == 0 || (_units[_unitCount - 1].Flags & UnitFlags.HardBreak) != 0))
+            ranges.Add((_unitCount, _unitCount));
 
         // 行数此时已知：行数组按恰好的大小准备；行片段数至少包含各样式项与间距标记，避免多样式段落在每次重排时从行数反复倍增扩容
         _lines.Reset(ranges.Count);
@@ -164,7 +270,7 @@ public sealed partial class TextLayout
         for (int i = 0; i < ranges.Count; i++)
         {
             var (s, e) = ranges[i];
-            bool last = e == s || (_units[e - 1].Flags & UnitFlags.HardBreak) != 0 || e == _units.Length;
+            bool last = e == s || (_units[e - 1].Flags & UnitFlags.HardBreak) != 0 || e == _unitCount;
             float ind = LineIndent(ranges, i, indent);
             FinishLine(i, s, e, last, hasEllipsis && _exceeded && i == ranges.Count - 1, maxWidth - ind);
             _lines[_lines.Count - 1].Indent = ind;
@@ -177,7 +283,7 @@ public sealed partial class TextLayout
     {
         ranges.Clear();
         int u = 0, seg = 0;
-        while (u < _units.Length && ranges.Count < maxLines)
+        while (u < _unitCount && ranges.Count < maxLines)
         {
             int end = FindLineEnd(u, ref seg, width - LineIndent(ranges, ranges.Count, indent), wrap, emergency);
             ranges.Add((u, end));
@@ -316,11 +422,11 @@ public sealed partial class TextLayout
     /// <summary>从单元 <paramref name="start"/> 开始的一行在哪个单元结束（贪心：尽量多放）。</summary>
     int FindLineEnd(int start, ref int seg, float maxWidth, bool wrap, bool emergency)
     {
-        while (seg < _segments.Length && _segments[seg].UnitEnd <= start) seg++;
+        while (seg < _segmentCount && _segments[seg].UnitEnd <= start) seg++;
         float w = 0;
         int committed = start;
         bool content = false;
-        for (; seg < _segments.Length; seg++)
+        for (; seg < _segmentCount; seg++)
         {
             ref readonly var sg = ref _segments[seg];
             int from = Math.Max(sg.UnitStart, start);
@@ -376,7 +482,7 @@ public sealed partial class TextLayout
         {
             UnitStart = start,
             UnitEnd = end,
-            StartOffset = start < _units.Length ? _units[start].Start : _source.Length,
+            StartOffset = start < _unitCount ? _units[start].Start : _source.Length,
             LastInParagraph = lastInParagraph,
         };
         int ellipsisItem = -1;
@@ -393,7 +499,7 @@ public sealed partial class TextLayout
         {
             // 起止间距不悬挂：悬挂单元上的间距计入行宽；文本末尾空行上的间距
             for (int u = hangStart; u < end; u++) width += EdgesOf(u);
-            if (start == _units.Length) width += TrailingEdges;
+            if (start == _unitCount) width += TrailingEdges;
         }
         int contentEnd = end;
 
@@ -401,7 +507,7 @@ public sealed partial class TextLayout
         float ellipsisWidth = 0;
         if (!string.IsNullOrEmpty(_style.Ellipsis) && (forceEllipsis || width > maxWidth + Epsilon))
         {
-            int item = hangStart > start ? _pieces[_units[hangStart - 1].Piece].Item : start < _units.Length ? _pieces[_units[start].Piece].Item : -1;
+            int item = hangStart > start ? _pieces[_units[hangStart - 1].Piece].Item : start < _unitCount ? _pieces[_units[start].Piece].Item : -1;
             if (item >= 0 && _items[item].Placeholder >= 0) item = -1;
             var run = ShapeEllipsis(item, line.ParaLevel);
             ellipsisWidth = run.Width;
@@ -445,7 +551,7 @@ public sealed partial class TextLayout
             if (edges) AddEdgeFrag(v - 1, SideAfter, start, contentEnd, hangStart, line.ParaLevel);
             u = v;
         }
-        if (edges && start == _units.Length) AddEdgeFrag(start, SideBefore, start, contentEnd, hangStart, line.ParaLevel);
+        if (edges && start == _unitCount) AddEdgeFrag(start, SideBefore, start, contentEnd, hangStart, line.ParaLevel);
         if (line.HasEllipsis)
             _frags.Add(new Frag { Item = -1, UnitStart = contentEnd, UnitEnd = contentEnd, Level = line.ParaLevel, Width = ellipsisWidth });
         line.FragCount = _frags.Count - line.FragStart;

@@ -133,6 +133,9 @@ public sealed class LayoutNode
     /// </summary>
     public bool GeometryDirty => _geometryDirty;
 
+    /// <summary>本节点子树内是否有仅局部重排、尚未完成设备像素对齐的节点。</summary>
+    public bool SubtreeNeedsRound => _subtreeNeedsRound;
+
     // ---- 最近一次完整布局使用的轨道（逻辑像素；不含间距）----
     // 供 DevTools 的布局网格叠加（Layout.getLayoutInfo / Overlay.setShowOptions）读取。不参与缓存键，也不改变增量布局的判定：
     // 只在真正执行完整布局时覆盖，下一次完整布局写入新数组。只记录实际有轨道的方向：flex 容器只写主轴

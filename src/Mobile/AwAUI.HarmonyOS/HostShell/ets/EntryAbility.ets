@@ -15,7 +15,53 @@ import systemShare from '@hms.collaboration.systemShare';
 import uniformTypeDescriptor from '@ohos.data.uniformTypeDescriptor';
 import unifiedDataChannel from '@ohos.data.unifiedDataChannel';
 import dragController from '@ohos.arkui.dragController';
+import notificationManager from '@ohos.notificationManager';
+import wantAgent from '@ohos.app.ability.wantAgent';
+import commonEventManager from '@ohos.commonEventManager';
+import image from '@ohos.multimedia.image';
 import awaui from 'libawaui_ohos.so';
+
+// ---- 通知 / 托盘桥接 ----
+const NOTIFICATION_PARAM_NATIVE_ID = 'awaui.notification.nativeId';
+const NOTIFICATION_PARAM_ID = 'awaui.notification.id';
+const NOTIFICATION_PARAM_ACTION = 'awaui.notification.action';
+const NOTIFICATION_PARAM_PAYLOAD = 'awaui.notification.payload';
+const NOTIFICATION_DISMISS_EVENT = 'com.awaui.notification.DISMISS';
+// 与 C# NotificationPermission 对齐：0 Unsupported / 1 NotDetermined / 2 Denied / 3 Granted
+const PERMISSION_UNSUPPORTED = 0;
+const PERMISSION_NOT_DETERMINED = 1;
+const PERMISSION_DENIED = 2;
+const PERMISSION_GRANTED = 3;
+// 与 C# NotificationDismissReason 对齐：1 User
+const DISMISS_REASON_USER = 1;
+
+interface NotificationActionInput {
+  id: string;
+  title: string;
+  destructive: boolean;
+}
+
+interface NotificationPayloadInput {
+  nativeId: number;
+  notificationId: string;
+  title: string;
+  subtitle?: string;
+  body: string;
+  urgency: number;
+  silent: boolean;
+  autoDeletedTime: number;
+  payload?: string;
+  actions: Array<NotificationActionInput>;
+}
+
+/** 托盘状态快照：发布到 AppStorage('awaui_tray_icons')，由宿主 UI / 状态栏扩展渲染。 */
+export interface TrayIconState {
+  trayId: number;
+  tooltip: string;
+  visible: boolean;
+  menuJson: string;
+  icon?: image.PixelMap;
+}
 
 interface TextEditMenuState {
   visible: boolean;
@@ -142,6 +188,8 @@ export default class EntryAbility extends UIAbility {
   private lastLeftPx: number = 0;
   private lastRightPx: number = 0;
   private nativeViewSlots: Map<string, NativeViewSlotState> = new Map();
+  private trayIcons: Map<number, TrayIconState> = new Map();
+  private dismissSubscriber: commonEventManager.CommonEventSubscriber | null = null;
 
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     this.syncDisplayMetrics();
@@ -168,12 +216,172 @@ export default class EntryAbility extends UIAbility {
     }
 
     this.registerHostCallbacks();
+    this.subscribeNotificationDismiss();
+    // 冷启动：由通知点击拉起时回传激活事件（C# 侧在 Activated 订阅后的下一帧派发）。
+    this.forwardNotificationWant(want);
   }
 
   onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    if (this.forwardNotificationWant(want)) {
+      return;
+    }
     if (want && want.uri) {
       awaui.notifyActivationUri(want.uri);
     }
+  }
+
+  onDestroy(): void {
+    if (this.dismissSubscriber) {
+      try {
+        commonEventManager.unsubscribe(this.dismissSubscriber);
+      } catch {
+      }
+      this.dismissSubscriber = null;
+    }
+  }
+
+  /** 若 Want 来自 AwAUI 通知 WantAgent，转发给引擎并返回 true。 */
+  private forwardNotificationWant(want: Want | undefined): boolean {
+    const params = want?.parameters;
+    if (!params) return false;
+    const nativeId = params[NOTIFICATION_PARAM_NATIVE_ID];
+    if (typeof nativeId !== 'number') return false;
+    const id = params[NOTIFICATION_PARAM_ID];
+    const action = params[NOTIFICATION_PARAM_ACTION];
+    const payload = params[NOTIFICATION_PARAM_PAYLOAD];
+    awaui.onNotificationActivated(
+      nativeId,
+      typeof id === 'string' ? id : '',
+      typeof action === 'string' ? action : '',
+      typeof payload === 'string' ? payload : ''
+    );
+    return true;
+  }
+
+  private subscribeNotificationDismiss(): void {
+    try {
+      commonEventManager.createSubscriber({ events: [NOTIFICATION_DISMISS_EVENT] })
+        .then((subscriber) => {
+          this.dismissSubscriber = subscriber;
+          commonEventManager.subscribe(subscriber, (err, data) => {
+            if (err) return;
+            const nativeId = data.parameters?.[NOTIFICATION_PARAM_NATIVE_ID];
+            if (typeof nativeId === 'number') {
+              awaui.onNotificationDismissed(nativeId, DISMISS_REASON_USER);
+            }
+          });
+        })
+        .catch(() => {
+        });
+    } catch {
+    }
+  }
+
+  private async createNotificationWantAgent(
+    nativeId: number,
+    notificationId: string,
+    actionId: string,
+    payload: string,
+    requestCode: number
+  ): Promise<object> {
+    return wantAgent.getWantAgent({
+      wants: [{
+        bundleName: this.context.abilityInfo.bundleName,
+        abilityName: this.context.abilityInfo.name,
+        parameters: {
+          'awaui.notification.nativeId': nativeId,
+          'awaui.notification.id': notificationId,
+          'awaui.notification.action': actionId,
+          'awaui.notification.payload': payload
+        }
+      }],
+      actionType: wantAgent.OperationType.START_ABILITY,
+      requestCode: requestCode,
+      actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+    });
+  }
+
+  private async createDismissWantAgent(nativeId: number): Promise<object> {
+    return wantAgent.getWantAgent({
+      wants: [{
+        action: NOTIFICATION_DISMISS_EVENT,
+        parameters: { 'awaui.notification.nativeId': nativeId }
+      }],
+      actionType: wantAgent.OperationType.SEND_COMMON_EVENT,
+      requestCode: nativeId,
+      actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+    });
+  }
+
+  private async createRgbaPixelMap(width: number, height: number, rgba: ArrayBuffer | undefined): Promise<image.PixelMap | undefined> {
+    if (!rgba || width <= 0 || height <= 0) return undefined;
+    try {
+      return await image.createPixelMap(rgba, {
+        size: { width: width, height: height },
+        srcPixelFormat: image.PixelMapFormat.RGBA_8888,
+        pixelFormat: image.PixelMapFormat.RGBA_8888,
+        editable: false
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async publishNotification(json: string, iconWidth: number, iconHeight: number, iconRgba: ArrayBuffer | undefined): Promise<void> {
+    let input: NotificationPayloadInput;
+    try {
+      input = JSON.parse(json) as NotificationPayloadInput;
+    } catch {
+      return;
+    }
+    try {
+      // 每个通知占用一段 requestCode：主体 = nativeId * 4，按钮 = nativeId * 4 + 1..3
+      const baseCode = (input.nativeId % 0x1FFFFFFF) * 4;
+      const content = await this.createNotificationWantAgent(input.nativeId, input.notificationId, '', input.payload ?? '', baseCode);
+      const removal = await this.createDismissWantAgent(input.nativeId);
+      const buttons: Array<notificationManager.NotificationActionButton> = [];
+      for (let i = 0; i < input.actions.length && i < 3; i++) {
+        const action = input.actions[i];
+        buttons.push({
+          title: action.title,
+          wantAgent: await this.createNotificationWantAgent(input.nativeId, input.notificationId, action.id, input.payload ?? '', baseCode + 1 + i)
+        });
+      }
+      const largeIcon = await this.createRgbaPixelMap(iconWidth, iconHeight, iconRgba);
+      const request: notificationManager.NotificationRequest = {
+        id: input.nativeId,
+        content: {
+          notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+          normal: {
+            title: input.title,
+            text: input.body,
+            additionalText: input.subtitle ?? ''
+          }
+        },
+        notificationSlotType: input.urgency === 2
+          ? notificationManager.SlotType.SOCIAL_COMMUNICATION
+          : (input.urgency === 0 || input.silent
+            ? notificationManager.SlotType.CONTENT_INFORMATION
+            : notificationManager.SlotType.SERVICE_INFORMATION),
+        isAlertOnce: input.silent,
+        wantAgent: content,
+        removalWantAgent: removal,
+        actionButtons: buttons,
+        tapDismissed: true
+      };
+      if (largeIcon) {
+        request.largeIcon = largeIcon;
+      }
+      if (input.autoDeletedTime > 0) {
+        request.autoDeletedTime = Date.now() + input.autoDeletedTime;
+      }
+      await notificationManager.publish(request);
+    } catch {
+    }
+  }
+
+  private publishTrayIcons(): void {
+    AppStorage.setOrCreate('awaui_tray_icons', Array.from(this.trayIcons.values()));
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
@@ -650,6 +858,84 @@ export default class EntryAbility extends UIAbility {
         if (this.nativeViewSlots.delete(key)) {
           this.publishNativeViewSlots();
         }
+      },
+      // ---- 原生菜单栏 / 托盘：状态发布到 AppStorage，由宿主 UI（或 2-in-1 状态栏扩展）渲染，
+      //      用户点击后调用 awaui.onMenuItemClicked / onTrayClicked / onTrayMenuItemClicked 回传 ----
+      setWindowMenuBar: (windowId: number, menuJson: string) => {
+        AppStorage.setOrCreate(`awaui_menu_bar_${windowId}`, menuJson ?? '');
+      },
+      showTrayIcon: (trayId: number, tooltip: string, menuJson: string) => {
+        const prev = this.trayIcons.get(trayId);
+        this.trayIcons.set(trayId, {
+          trayId: trayId,
+          tooltip: tooltip ?? '',
+          visible: true,
+          menuJson: menuJson ?? '',
+          icon: prev?.icon
+        });
+        this.publishTrayIcons();
+      },
+      updateTrayIcon: (trayId: number, tooltip: string, visible: boolean, menuJson: string) => {
+        const prev = this.trayIcons.get(trayId);
+        this.trayIcons.set(trayId, {
+          trayId: trayId,
+          tooltip: tooltip ?? '',
+          visible: visible,
+          menuJson: menuJson ?? '',
+          icon: prev?.icon
+        });
+        this.publishTrayIcons();
+      },
+      hideTrayIcon: (trayId: number) => {
+        const prev = this.trayIcons.get(trayId);
+        if (prev?.icon) {
+          prev.icon.release();
+        }
+        if (this.trayIcons.delete(trayId)) {
+          this.publishTrayIcons();
+        }
+      },
+      setTrayIconImage: (trayId: number, width: number, height: number, rgba: ArrayBuffer | undefined) => {
+        this.createRgbaPixelMap(width, height, rgba).then((pixelMap) => {
+          const prev = this.trayIcons.get(trayId);
+          if (!prev) {
+            pixelMap?.release();
+            return;
+          }
+          prev.icon?.release();
+          prev.icon = pixelMap;
+          this.publishTrayIcons();
+        });
+      },
+      // ---- 系统通知（@ohos.notificationManager）----
+      queryNotificationPermission: (requestId: number) => {
+        notificationManager.isNotificationEnabled()
+          .then((enabled: boolean) => {
+            awaui.onNotificationPermissionResult(requestId, enabled ? PERMISSION_GRANTED : PERMISSION_NOT_DETERMINED);
+          })
+          .catch(() => {
+            awaui.onNotificationPermissionResult(requestId, PERMISSION_UNSUPPORTED);
+          });
+      },
+      requestNotificationPermission: (requestId: number) => {
+        notificationManager.requestEnableNotification(this.context)
+          .then(() => {
+            awaui.onNotificationPermissionResult(requestId, PERMISSION_GRANTED);
+          })
+          .catch(() => {
+            awaui.onNotificationPermissionResult(requestId, PERMISSION_DENIED);
+          });
+      },
+      publishNotification: (json: string, iconWidth: number, iconHeight: number, iconRgba: ArrayBuffer | undefined) => {
+        this.publishNotification(json, iconWidth, iconHeight, iconRgba);
+      },
+      cancelNotification: (nativeId: number) => {
+        notificationManager.cancel(nativeId).catch(() => {
+        });
+      },
+      cancelAllNotifications: () => {
+        notificationManager.cancelAll().catch(() => {
+        });
       }
     });
   }

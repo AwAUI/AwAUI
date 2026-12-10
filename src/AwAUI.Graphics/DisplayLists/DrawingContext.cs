@@ -529,7 +529,10 @@ public sealed class DrawingContext : IDisposable
         _finished = true;
         var bytes = new byte[_length];
         Buffer.BlockCopy(_buffer, 0, bytes, 0, _length);
-        var resources = _resources.Count == 0 ? Array.Empty<object>() : _resources.ToArray();
+        int resCount = _resources.Count;
+        var resources = resCount == 0 ? Array.Empty<object>()
+            : resCount == 1 ? new object[1] { _resources[0] }
+            : _resources.ToArray();
         var list = new DisplayList(bytes, resources, _bounds, _commandCount, _hasBackdrop);
         ReturnBuffer();
         return list;
@@ -552,7 +555,7 @@ public sealed class DrawingContext : IDisposable
         _length = 0;
         _commandCount = 0;
         _resources.Clear();
-        _resourceIndex.Clear();
+        if (_resourceIndex.Count > 0) _resourceIndex.Clear();
         _finished = false;
         if (initialCapacity <= 0)
         {
@@ -592,8 +595,23 @@ public sealed class DrawingContext : IDisposable
 
     int AddResource(object resource)
     {
+        int count = _resources.Count;
+        if (count <= 4)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (ReferenceEquals(_resources[i], resource)) return i;
+            }
+            _resources.Add(resource);
+            return count;
+        }
+        if (_resourceIndex.Count == 0)
+        {
+            for (int i = 0; i < count; i++)
+                _resourceIndex.Add(_resources[i], i);
+        }
         if (_resourceIndex.TryGetValue(resource, out int idx)) return idx;
-        idx = _resources.Count;
+        idx = count;
         _resources.Add(resource);
         _resourceIndex.Add(resource, idx);
         return idx;
@@ -632,12 +650,15 @@ public sealed class DrawingContext : IDisposable
     void Write<T>(DrawOp op, DrawFlags flags, T payload) where T : unmanaged
     {
         if (_finished) throw new InvalidOperationException("DrawingContext has already been finished.");
-        int size = 4 + ((sizeof(T) + 3) & ~3);
+        int rawSize = Unsafe.SizeOf<T>();
+        int size = 4 + ((rawSize + 3) & ~3);
         EnsureCapacity(size);
         var slice = _buffer.AsSpan(_length, size);
-        slice.Clear();
-        MemoryMarshal.Cast<byte, CommandHeader>(slice)[0] = new CommandHeader { Op = op, Flags = flags, Size4 = (ushort)(size / 4) };
-        MemoryMarshal.Cast<byte, T>(slice.Slice(4))[0] = payload;
+        if ((rawSize & 3) != 0)
+            slice.Slice(4 + rawSize).Clear();
+        ref byte dst = ref MemoryMarshal.GetReference(slice);
+        Unsafe.WriteUnaligned(ref dst, new CommandHeader { Op = op, Flags = flags, Size4 = (ushort)(size / 4) });
+        Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, 4), payload);
         _length += size;
         _commandCount++;
     }

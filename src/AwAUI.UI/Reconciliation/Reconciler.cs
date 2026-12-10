@@ -27,6 +27,7 @@ internal sealed class Reconciler
     // 因此用栈而不是单个共享实例，任何嵌套深度都拿到独立的一份。
     readonly Stack<Dictionary<MatchKey, Fiber>> _keyedPool = new();
     readonly Stack<Dictionary<Type, int>> _ordinalPool = new();
+    readonly HashSet<MatchKey> _mountSeenKeys = new();
 
     public Reconciler(UIRoot root) => _root = root;
 
@@ -39,6 +40,33 @@ internal sealed class Reconciler
         var old = parent.Children;
         int oldCount = old?.Count ?? 0;
         if (count == 0 && oldCount == 0) return;
+
+        // 首次挂载零租借快路径：旧子节点数为 0 时无需租借清零 ArrayPool 匹配表与中转 Fiber 列表，直接就地构建 Children。
+        if (oldCount == 0)
+        {
+            parent.HadDuplicateKeys = false;
+            _hostMutationSerial++;
+            if (list is not null && count > 1)
+                ReportDuplicateKeysOnMount(parent, list, count, owner);
+            var children = old ?? new List<Fiber>(count);
+            if (old is not null) children.Clear();
+            if (list is not null)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    var f = Mount(list[i], parent, owner);
+                    if (f is not null) children.Add(f);
+                }
+            }
+            else
+            {
+                var f = Mount(single!, parent, owner);
+                if (f is not null) children.Add(f);
+            }
+            parent.Children = children;
+            if (parent.IsHost) SyncHost(parent);
+            return;
+        }
 
         // 零分配原地对账快路径：新旧数量相同、无历史重复 Key，且逐项类型与 Key 一一匹配时，
         // 省去 ArrayPool 租借、哈希表构建与查询、Fiber 列表搬移，且若子树无任何结构变更则连 SyncHost 的整树扫描也跳过。
@@ -311,16 +339,31 @@ internal sealed class Reconciler
             return;
         }
         HashSet<MatchKey>? seen = null;
-        for (int i = 0; i < count; i++)
+        try
         {
-            var n = list[i];
-            if (n.Key is null) continue;
-            var type = n.MatchType;
-            if (!(seen ??= new HashSet<MatchKey>()).Add(new MatchKey(type, n.Key, -1)))
+            for (int i = 0; i < count; i++)
             {
-                parent.HadDuplicateKeys = true;
-                ReportDuplicateKey(type, n.Key, owner);
+                var n = list[i];
+                if (n.Key is null) continue;
+                if (seen is null)
+                {
+                    seen = _mountSeenKeys.Count == 0 ? _mountSeenKeys : new HashSet<MatchKey>();
+#if !NETSTANDARD2_0
+                    seen.EnsureCapacity(count);
+#endif
+                }
+                var type = n.MatchType;
+                if (!seen.Add(new MatchKey(type, n.Key, -1)))
+                {
+                    parent.HadDuplicateKeys = true;
+                    ReportDuplicateKey(type, n.Key, owner);
+                }
             }
+        }
+        finally
+        {
+            if (ReferenceEquals(seen, _mountSeenKeys))
+                _mountSeenKeys.Clear();
         }
     }
 
@@ -730,6 +773,36 @@ internal sealed class Reconciler
                     }
                 }
                 if (same) return;
+            }
+
+            if (current.Count == 0)
+            {
+                int n0 = desired.Count;
+                bool attached0 = host._root is not null;
+                List<Element> list0 = current.Capacity == 0 ? new List<Element>(n0) : current;
+                list0.Clear();
+                for (int i = 0; i < n0; i++)
+                {
+                    var d = desired[i];
+                    if (d._parent is not null)
+                        throw new InvalidOperationException("元素 " + d + " 已有父节点，不能再插入到 " + host + "。");
+                    d._parent = host;
+                    list0.Add(d);
+                }
+                host.ReplaceChildren(list0);
+                for (int i = 0; i < n0; i++)
+                {
+                    var e = list0[i];
+                    if (attached0) Element.SetRootRecursive(e, _root);
+                    e.MarkInsertedDirty();
+                }
+                if (attached0 && _root.HasTreeObservers)
+                {
+                    for (int i = n0 - 1; i >= 0; i--)
+                        _root.NotifyChildInserted(host, list0[i]);
+                }
+                host.MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Layout | ElementDirtyFlags.Children);
+                return;
             }
 
             long stamp = ++_syncStamp;

@@ -218,4 +218,22 @@ internal static partial class BrowserInterop
     /// <summary>performance.now()。</summary>
     [JSImport("now", ModuleName)]
     public static partial double Now();
+
+    // ---------------------------------------------------------------- Web Notifications API
+
+    [JSImport("notificationGetPermission", ModuleName)]
+    public static partial string NotificationGetPermission();
+
+    [JSImport("notificationRequestPermission", ModuleName)]
+    public static partial Task<string> NotificationRequestPermission();
+
+    [JSImport("notificationShow", ModuleName)]
+    public static partial bool NotificationShow(string id, string title, string body, bool silent,
+        int iconWidth, int iconHeight, int iconAddress, int iconLength);
+
+    [JSImport("notificationClose", ModuleName)]
+    public static partial void NotificationClose(string id);
+
+    [JSImport("notificationClearAll", ModuleName)]
+    public static partial void NotificationClearAll();
 }

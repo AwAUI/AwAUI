@@ -31,6 +31,7 @@ public sealed class IosPlatform : PlatformBackend, IDisposable
     readonly IosPlatformSettings _settings;
     readonly IosAppearancePreference _appearance;
     readonly IosReducedMotionPreference _reducedMotion;
+    readonly IosNotificationService _notifications;
     IosWindow? _window;
     bool _disposed;
 
@@ -52,6 +53,7 @@ public sealed class IosPlatform : PlatformBackend, IDisposable
         _settings = new IosPlatformSettings();
         _appearance = new IosAppearancePreference();
         _reducedMotion = new IosReducedMotionPreference();
+        _notifications = new IosNotificationService(_dispatcher);
     }
 
     /// <summary>关联的 <see cref="UIWindowScene"/>（传统 AppDelegate 模式下为 null）。</summary>
@@ -66,6 +68,7 @@ public sealed class IosPlatform : PlatformBackend, IDisposable
     public override Screens? Screens => _screens;
     public override StorageProvider? StorageProvider => _storageProvider;
     public override Launcher? Launcher => _launcher;
+    public override NotificationService? Notifications => _notifications;
 
     public override T? GetService<T>() where T : class
     {
@@ -81,6 +84,7 @@ public sealed class IosPlatform : PlatformBackend, IDisposable
         if (typeof(T) == typeof(PlatformSettings)) return _settings as T;
         if (typeof(T) == typeof(IAppearancePreference)) return _appearance as T;
         if (typeof(T) == typeof(IReducedMotionPreference)) return _reducedMotion as T;
+        if (typeof(T) == typeof(NotificationService)) return _notifications as T;
         return null;
     }
 
@@ -119,6 +123,7 @@ public sealed class IosPlatform : PlatformBackend, IDisposable
         if (_disposed) return;
         _disposed = true;
         _storageProvider.Dispose();
+        _notifications.Dispose();
         _window?.Dispose();
         _window = null;
         _screens.Dispose();
