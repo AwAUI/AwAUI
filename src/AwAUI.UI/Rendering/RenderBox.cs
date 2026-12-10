@@ -94,8 +94,16 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     // ---------------- 标志位压缩（所有 bool / byte 枚举共占单个 uint，节省 ~12 B/盒）
     // bit 0: RestyleSubtree, bit 1: RestyleChildren, bit 2: RestyleChildSubtrees, bit 3: LayoutStyleDirty,
     // bit 4: InlineBoundsStale, bit 5: HasBox, bit 6: ClipEscape, bit 7: MarkerStale,
-    // bits 8-10: Kind (BoxKind 0..4), bits 11-13: FlowRole (0..4), bits 14-15: MonotonicChildAxis (0..2)
+    // bits 8-10: Kind (BoxKind 0..4), bits 11-13: FlowRole (0..4), bits 14-15: MonotonicChildAxis (0..2),
+    // bits 16-19: PaintChurn (连续帧缓存失效计数 0..15，用于高频变动元素自适应平铺直录)
     uint _flags = FlagLayoutStyleDirty;
+
+    /// <summary>连续绘制帧缓存失效次数（0..15）：达到阈值时暂时退回父单元平铺直录，避免高频变动元素每帧白白分配短命 DisplayList。</summary>
+    public byte PaintChurn
+    {
+        get => (byte)((_flags >> 16) & 0xFu);
+        set => _flags = (_flags & ~(0xFu << 16)) | (((uint)value & 0xFu) << 16);
+    }
     const uint FlagRestyleSubtree = 1u << 0;
     const uint FlagRestyleChildren = 1u << 1;
     const uint FlagRestyleChildSubtrees = 1u << 2;

@@ -61,13 +61,29 @@ internal sealed class AsciiFastTable
             || (_commonPlan.ApplyKernTable && (_commonPlan.GlobalMask & _commonPlan.KernMask) != 0))
             && data.Kern is not null;
 
+        // 先收集主字型支持的可打印 ASCII 字形集合，用于精确判定 GSUB Type 4 连字与 Type 6 上下文替换在纯 ASCII 下是否可能触发
+        var rawGlyphs = new ushort[CharCount];
+        var allowedList = new System.Collections.Generic.List<ushort>(CharCount);
+        var allowedSet = new System.Collections.Generic.HashSet<ushort>();
+        for (int idx = 0; idx < CharCount; idx++)
+        {
+            if (face.TryGetGlyph(FirstChar + idx, out ushort g))
+            {
+                rawGlyphs[idx] = g;
+                if (allowedSet.Add(g)) allowedList.Add(g);
+            }
+        }
+        var allowedSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(allowedList);
+
         for (int idx = 0; idx < CharCount; idx++)
         {
             int cp = FirstChar + idx;
-            if (!face.TryGetGlyph(cp, out ushort g)) continue;
+            ushort g = rawGlyphs[idx];
+            if (g == 0 && !face.TryGetGlyph(cp, out g)) continue;
             if (hasGdefClasses && gdef!.GetGlyphProps(g) == GlyphProps.Mark) continue;
 
-            if (gsub is not null && (CoveredByAnyGsub(gsub, _latinPlan, g) || CoveredByAnyGsub(gsub, _commonPlan, g)))
+            if (gsub is not null && (CoveredByActiveGsub(gsub, _latinPlan, g, allowedSpan, allowedSet)
+                || CoveredByActiveGsub(gsub, _commonPlan, g, allowedSpan, allowedSet)))
                 continue;
             if (morx is not null && !morx.IsGlyphNeutral(g))
                 continue;
@@ -103,15 +119,19 @@ internal sealed class AsciiFastTable
         _kernRows = (kernLo | kernHi) != 0 ? new int[]?[CharCount * 2] : Array.Empty<int[]?>();
     }
 
-    static bool CoveredByAnyGsub(LayoutTable gsub, ShapePlan plan, ushort g)
+    static bool CoveredByActiveGsub(LayoutTable gsub, ShapePlan plan, ushort g,
+        ReadOnlySpan<ushort> allowedGlyphs, System.Collections.Generic.HashSet<ushort> allowedSet)
     {
+        uint globalMask = plan.GlobalMask;
         var stages = plan.GsubStages;
         for (int s = 0; s < stages.Length; s++)
         {
             var stage = stages[s];
             for (int i = 0; i < stage.Length; i++)
             {
-                if (gsub.CoversPrimary(stage[i].Lookup, g)) return true;
+                // 默认 ASCII 整形只启用 plan.GlobalMask 中的特性（如 numr/dnom/frac 等默认关闭的查找不会触发）
+                if ((stage[i].Mask & globalMask) == 0) continue;
+                if (gsub.MayTriggerGsubOnGlyphSet(stage[i].Lookup, g, allowedGlyphs, allowedSet)) return true;
             }
         }
         return false;
@@ -120,10 +140,12 @@ internal sealed class AsciiFastTable
     static bool CheckGposSafety(LayoutTable gpos, ShapePlan plan, ushort g, ref bool hasPairKern)
     {
         if (!plan.ApplyGpos) return true;
+        uint globalMask = plan.GlobalMask;
         var lookups = plan.GposLookups;
         var pairKern = plan.PairKernLookups;
         for (int i = 0; i < lookups.Length; i++)
         {
+            if ((lookups[i].Mask & globalMask) == 0) continue;
             var lookup = lookups[i].Lookup;
             if (!gpos.CoversPrimary(lookup, g)) continue;
             if (lookup.Type != 2) return false;

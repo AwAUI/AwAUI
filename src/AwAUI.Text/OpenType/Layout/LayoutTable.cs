@@ -335,4 +335,128 @@ internal sealed class LayoutTable
         }
         return true;
     }
+
+    /// <summary>
+    /// 精确判定 GSUB 查找 <paramref name="lookup"/> 在纯 <paramref name="allowedGlyphs"/> 字形集合构成的文本上
+    /// 是否可能以 <paramref name="glyph"/> 为首个输入字形触发替换。
+    /// <para>
+    /// 典型场景（如 Windows <c>Segoe UI</c>）：数字 <c>0..9</c> 带有键帽 Emoji 连字（Type 4，<c>0 + U+FE0F + U+20E3</c>），
+    /// 字母 <c>i/j</c> 带有组合变音符上下文替换（Type 6，<c>i + combining-mark</c>）；这些规则依赖的非 ASCII 组件/前瞻字形
+    /// 不在可打印 ASCII 集合中，因此在纯 ASCII 文本上数学上永不触发，可安全保留在 <see cref="AsciiFastTable"/> 中。
+    /// </para>
+    /// </summary>
+    public bool MayTriggerGsubOnGlyphSet(OtLookup lookup, ushort glyph, ReadOnlySpan<ushort> allowedGlyphs,
+        System.Collections.Generic.HashSet<ushort> allowedSet)
+    {
+        if (_isGpos || lookup.Broken || !lookup.Digest.MayHave(glyph)) return false;
+        int type = lookup.Type;
+        if (type != 4 && type != 6) return CoversPrimary(lookup, glyph);
+
+        var s = _data.Span;
+        var subtables = lookup.Subtables;
+        var digests = lookup.SubtableDigests;
+        for (int i = 0; i < subtables.Length; i++)
+        {
+            if (!digests[i].MayHave(glyph)) continue;
+            int st = subtables[i];
+            try
+            {
+                if (type == 4)
+                {
+                    // GSUB Type 4: LigatureSubstFormat1
+                    int format = Be.U16(s, st);
+                    if (format != 1) return true;
+                    int covIdx = Ot.Coverage(s, st + Be.U16(s, st + 2), glyph);
+                    if (covIdx < 0) continue;
+                    int ligSetCount = Be.U16(s, st + 4);
+                    if (covIdx >= ligSetCount) continue;
+                    int ligSet = st + Be.U16(s, st + 6 + covIdx * 2);
+                    int ligCount = Be.U16(s, ligSet);
+                    for (int li = 0; li < ligCount; li++)
+                    {
+                        int lig = ligSet + Be.U16(s, ligSet + 2 + li * 2);
+                        int compCount = Be.U16(s, lig + 2);
+                        bool allAllowed = true;
+                        for (int c = 0; c < compCount - 1; c++)
+                        {
+                            ushort compGlyph = Be.U16(s, lig + 4 + c * 2);
+                            if (!allowedSet.Contains(compGlyph))
+                            {
+                                allAllowed = false;
+                                break;
+                            }
+                        }
+                        if (allAllowed) return true;
+                    }
+                    continue;
+                }
+
+                // GSUB Type 6: ChainContextSubst
+                int cfmt = Be.U16(s, st);
+                if (cfmt == 3)
+                {
+                    int backtrackCount = Be.U16(s, st + 2);
+                    int p = st + 4 + backtrackCount * 2;
+                    int inputCount = Be.U16(s, p);
+                    if (inputCount == 0) continue;
+                    int firstInputCov = st + Be.U16(s, p + 2);
+                    if (Ot.Coverage(s, firstInputCov, glyph) < 0) continue;
+
+                    bool canMatch = true;
+                    for (int b = 0; b < backtrackCount && canMatch; b++)
+                        canMatch = CoverageIntersects(s, st + Be.U16(s, st + 4 + b * 2), allowedGlyphs);
+                    for (int inp = 1; inp < inputCount && canMatch; inp++)
+                        canMatch = CoverageIntersects(s, st + Be.U16(s, p + 2 + inp * 2), allowedGlyphs);
+                    int laPos = p + 2 + inputCount * 2;
+                    int laCount = Be.U16(s, laPos);
+                    for (int la = 0; la < laCount && canMatch; la++)
+                        canMatch = CoverageIntersects(s, st + Be.U16(s, laPos + 2 + la * 2), allowedGlyphs);
+                    if (canMatch) return true;
+                    continue;
+                }
+                if (cfmt == 1)
+                {
+                    int covIdx = Ot.Coverage(s, st + Be.U16(s, st + 2), glyph);
+                    if (covIdx < 0) continue;
+                    int setCount = Be.U16(s, st + 4);
+                    if (covIdx >= setCount) continue;
+                    int setOff = Be.U16(s, st + 6 + covIdx * 2);
+                    if (setOff == 0) continue;
+                    int ruleSet = st + setOff;
+                    int ruleCount = Be.U16(s, ruleSet);
+                    for (int r = 0; r < ruleCount; r++)
+                    {
+                        int rule = ruleSet + Be.U16(s, ruleSet + 2 + r * 2);
+                        int bk = Be.U16(s, rule);
+                        int pos = rule + 2;
+                        bool allAllowed = true;
+                        for (int k = 0; k < bk; k++, pos += 2)
+                            if (!allowedSet.Contains(Be.U16(s, pos))) allAllowed = false;
+                        int inp = Be.U16(s, pos); pos += 2;
+                        for (int k = 0; k < inp - 1; k++, pos += 2)
+                            if (!allowedSet.Contains(Be.U16(s, pos))) allAllowed = false;
+                        int la = Be.U16(s, pos); pos += 2;
+                        for (int k = 0; k < la; k++, pos += 2)
+                            if (!allowedSet.Contains(Be.U16(s, pos))) allAllowed = false;
+                        if (allAllowed) return true;
+                    }
+                    continue;
+                }
+                // Format 2（按类）：保守检查首覆盖表
+                if (Ot.Coverage(s, st + Be.U16(s, st + 2), glyph) >= 0) return true;
+            }
+            catch (InvalidFontException)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static bool CoverageIntersects(ReadOnlySpan<byte> s, int covOffset, ReadOnlySpan<ushort> glyphs)
+    {
+        for (int i = 0; i < glyphs.Length; i++)
+            if (Ot.Coverage(s, covOffset, glyphs[i]) >= 0) return true;
+        return false;
+    }
 }

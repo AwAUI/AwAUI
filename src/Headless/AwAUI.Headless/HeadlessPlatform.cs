@@ -244,6 +244,36 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     /// <summary>窗口的原生子视图宿主管理器；经 <c>GetFeature&lt;NativeViewHostManager&gt;()</c> 取得同一实例。</summary>
     public HeadlessNativeViewHostManager NativeViewHostManager => _nativeViewHostManager;
 
+    /// <summary>可在测试中覆写的模拟平台能力位（用于测试 Wayland / 移动端受限能力分支）。</summary>
+    public WindowCapabilities SimulatedCapabilities { get; set; } =
+        WindowCapabilities.StandardDesktop | WindowCapabilities.TransparentBackground;
+
+    public override WindowCapabilities Capabilities => SimulatedCapabilities;
+
+    /// <summary>模态阻塞计数（由 <see cref="SetModalBlocked"/> 增减）。</summary>
+    public int ModalBlockCount { get; private set; }
+
+    /// <summary>窗口当前是否处于平台模态阻塞状态。</summary>
+    public bool IsModalBlocked => ModalBlockCount > 0;
+
+    /// <summary><see cref="BeginDragResize"/> 被调用的次数。</summary>
+    public int DragResizeCount { get; private set; }
+
+    /// <summary>最近一次 <see cref="BeginDragResize"/> 请求的缩放方向。</summary>
+    public WindowResizeEdge LastDragResizeEdge { get; private set; }
+
+    /// <summary><see cref="Activate"/> 被调用的次数。</summary>
+    public int ActivateCount { get; private set; }
+
+    /// <summary><see cref="RequestAttention"/> 被调用的次数。</summary>
+    public int AttentionRequestCount { get; private set; }
+
+    /// <summary>最近一次 <see cref="RequestAttention"/> 请求的级别。</summary>
+    public WindowAttentionKind LastAttentionKind { get; private set; }
+
+    /// <summary>窗口是否允许用户交互调整尺寸。</summary>
+    public bool Resizable => Options.Resizable;
+
     public override T? GetFeature<T>() where T : class =>
         base.GetFeature<T>()
         ?? _menuBar as T
@@ -349,7 +379,54 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     public override bool IsActive => _active;
 
     /// <summary>请求激活：headless 中立即把 <see cref="IsActive"/> 设为 true，但不回调事件（用 <see cref="SendActivated"/> 模拟平台报告）。</summary>
-    public override void Activate() => _active = true;
+    public override void Activate()
+    {
+        ActivateCount++;
+        _active = true;
+    }
+
+    public override void SetSizeConstraints(double? minWidth, double? minHeight, double? maxWidth, double? maxHeight)
+    {
+        if (IsClosed) return;
+        Options.MinWidth = minWidth;
+        Options.MinHeight = minHeight;
+        Options.MaxWidth = maxWidth;
+        Options.MaxHeight = maxHeight;
+        var constrained = ApplySizeConstraints(_size, Options);
+        if (constrained != _size)
+        {
+            _size = constrained;
+            Events?.OnResized(_size, _scale);
+        }
+    }
+
+    public override void SetResizable(bool resizable)
+    {
+        if (IsClosed) return;
+        Options.Resizable = resizable;
+    }
+
+    public override bool BeginDragResize(WindowResizeEdge edge)
+    {
+        if (IsClosed || (SimulatedCapabilities & WindowCapabilities.InteractiveResize) == 0) return false;
+        DragResizeCount++;
+        LastDragResizeEdge = edge;
+        return true;
+    }
+
+    public override void SetModalBlocked(bool blocked)
+    {
+        if (IsClosed) return;
+        if (blocked) ModalBlockCount++;
+        else if (ModalBlockCount > 0) ModalBlockCount--;
+    }
+
+    public override void RequestAttention(WindowAttentionKind kind)
+    {
+        if (IsClosed) return;
+        AttentionRequestCount++;
+        LastAttentionKind = kind;
+    }
 
     public override Thickness SafeAreaInsets => _safeArea;
 

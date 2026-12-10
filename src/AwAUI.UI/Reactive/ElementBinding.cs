@@ -66,6 +66,8 @@ internal sealed class ElementBindingObserver : ReactiveCell
     readonly Element _element;
     readonly ElementBindingTarget _target;
     Func<string?> _getter;
+    string? _lastValue;
+    bool _hasLastValue;
     internal bool _queued;
     internal ElementBindingObserver? _next;
 
@@ -145,6 +147,10 @@ internal sealed class ElementBindingObserver : ReactiveCell
 
     void ApplyValue(string? value)
     {
+        if (_hasLastValue && string.Equals(_lastValue, value, StringComparison.Ordinal))
+            return;
+        _hasLastValue = true;
+        _lastValue = value;
         switch (_target)
         {
             case ElementBindingTarget.Class:
@@ -185,6 +191,8 @@ internal sealed class ElementBindingObserver : ReactiveCell
     public void OnDetached()
     {
         _queued = false;
+        _hasLastValue = false;
+        _lastValue = null;
         var deps = _deps;
         if (deps is null) return;
         for (int i = 0; i < deps.Count; i++)

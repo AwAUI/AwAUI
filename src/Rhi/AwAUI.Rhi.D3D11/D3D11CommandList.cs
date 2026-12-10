@@ -21,7 +21,9 @@ internal sealed class D3D11CommandList : GpuCommandList
 {
     readonly D3D11Device _device;
     readonly IntPtr _context;
-    readonly List<UploadChunk> _chunks = new List<UploadChunk>();
+    readonly List<UploadChunk> _chunks = new List<UploadChunk>(2);
+    UploadChunk? _mappedChunk;
+    IntPtr _mappedData;
     D3D11RenderPass? _pass;
     D3D11Swapchain? _present;
     IntPtr _disjoint;
@@ -35,16 +37,10 @@ internal sealed class D3D11CommandList : GpuCommandList
         _context = device.Context;
         if (device.Capabilities.SupportsGpuTimestamps)
         {
-            if (device.CreateQuery(D3D11Constants.QueryTimestampDisjoint, out _disjoint)
-                && device.CreateQuery(D3D11Constants.QueryTimestamp, out _timestampStart)
-                && device.CreateQuery(D3D11Constants.QueryTimestamp, out _timestampEnd))
+            if (device.RentTimestampQueries(out _disjoint, out _timestampStart, out _timestampEnd))
             {
                 Com.Begin(_context, _disjoint);
                 Com.End(_context, _timestampStart);
-            }
-            else
-            {
-                ReleaseQueries();
             }
         }
     }
@@ -59,23 +55,30 @@ internal sealed class D3D11CommandList : GpuCommandList
 
         int size = Math.Max(1, data.Length);
         var (chunk, offset) = Allocate(size, alignment);
-        var mapped = default(D3D11MappedSubresource);
-        int mapType = offset == 0 ? D3D11Constants.MapWriteDiscard : D3D11Constants.MapWriteNoOverwrite;
-        int hr = unsafe(Com.Map(_context, chunk.Buffer, 0, mapType, 0, &mapped));
-        if (hr < 0) throw new GpuException($"Could not map an upload buffer (HRESULT 0x{hr:X8}).");
-        try
+        if (!ReferenceEquals(_mappedChunk, chunk))
         {
-            if (data.Length > 0)
-            {
-                fixed (byte* source = data)
-                    unsafe { Buffer.MemoryCopy(source, (byte*)mapped.Data + offset, size, data.Length); }
-            }
+            UnmapActiveChunk();
+            var mapped = default(D3D11MappedSubresource);
+            int mapType = offset == 0 ? D3D11Constants.MapWriteDiscard : D3D11Constants.MapWriteNoOverwrite;
+            int hr = unsafe(Com.Map(_context, chunk.Buffer, 0, mapType, 0, &mapped));
+            if (hr < 0) throw new GpuException($"Could not map an upload buffer (HRESULT 0x{hr:X8}).");
+            _mappedChunk = chunk;
+            _mappedData = mapped.Data;
         }
-        finally
+        if (data.Length > 0)
         {
-            Com.Unmap(_context, chunk.Buffer, 0);
+            fixed (byte* source = data)
+                unsafe { Buffer.MemoryCopy(source, (byte*)_mappedData + offset, size, data.Length); }
         }
         return new GpuBufferRange(chunk.Wrapper, offset, data.Length);
+    }
+
+    void UnmapActiveChunk()
+    {
+        if (_mappedChunk is null) return;
+        Com.Unmap(_context, _mappedChunk.Buffer, 0);
+        _mappedChunk = null;
+        _mappedData = IntPtr.Zero;
     }
 
     (UploadChunk Chunk, int Offset) Allocate(int size, int alignment)
@@ -208,6 +211,7 @@ internal sealed class D3D11CommandList : GpuCommandList
     {
         ThrowIfDone();
         ThrowIfInPass();
+        UnmapActiveChunk();
         var target = (D3D11Texture)desc.Target;
         if ((target.Usage & GpuTextureUsage.RenderTarget) == 0 || target.Rtv == IntPtr.Zero)
             throw new ArgumentException("The texture is not a render target.", nameof(desc));
@@ -254,13 +258,17 @@ internal sealed class D3D11CommandList : GpuCommandList
                 unsafe { Com.ClearRenderTargetView(_context, rtv, p); }
         }
 
-        _pass = new D3D11RenderPass(this, _device, target);
+        _pass = _device.RentRenderPass(this, target);
         return _pass;
     }
 
     internal void PassEnded(D3D11RenderPass pass)
     {
-        if (_pass == pass) _pass = null;
+        if (_pass == pass)
+        {
+            _pass = null;
+            _device.ReturnRenderPass(pass);
+        }
     }
 
     public override void Present(GpuSwapchain swapchain)
@@ -296,6 +304,7 @@ internal sealed class D3D11CommandList : GpuCommandList
     {
         ThrowIfDone();
         if (_pass is not null) throw new InvalidOperationException("End the render pass before submitting.");
+        UnmapActiveChunk();
 
         if (_timestampStart != IntPtr.Zero)
         {
@@ -313,18 +322,18 @@ internal sealed class D3D11CommandList : GpuCommandList
             throw;
         }
 
-        // Present 之后检查设备移除；次帧起组合根会回退到软件后端（与 Metal 的 DeviceLost 相同）。
-        bool deviceLost = _device.GetDeviceRemovedReason() != 0;
+        // 仅在设备已标记丢失或查询失败时才调用 GetDeviceRemovedReason，避免每帧无条件 COM 轮询。
+        bool deviceLost = _device.IsLost;
 
         IntPtr eventQuery = IntPtr.Zero;
-        bool hasEvent = _device.CreateQuery(D3D11Constants.QueryEvent, out eventQuery);
+        bool hasEvent = _device.RentEventQuery(out eventQuery);
         if (hasEvent) Com.End(_context, eventQuery);
         else deviceLost = true;
 
         var submission = new D3D11Submission(
             _device, _context, eventQuery,
             _timestampStart, _timestampEnd, _disjoint,
-            _chunks.ToArray());
+            _chunks.Count == 0 ? Array.Empty<UploadChunk>() : _chunks.ToArray());
         _timestampStart = _timestampEnd = _disjoint = IntPtr.Zero;
         if (deviceLost) submission.MarkDeviceLost();
 
@@ -338,9 +347,7 @@ internal sealed class D3D11CommandList : GpuCommandList
 
     void ReleaseQueries()
     {
-        Com.Release(_disjoint);
-        Com.Release(_timestampStart);
-        Com.Release(_timestampEnd);
+        _device.ReturnTimestampQueries(_disjoint, _timestampStart, _timestampEnd);
         _disjoint = _timestampStart = _timestampEnd = IntPtr.Zero;
     }
 
@@ -360,6 +367,7 @@ internal sealed class D3D11CommandList : GpuCommandList
         _done = true;
         _pass?.Abandon();
         _pass = null;
+        UnmapActiveChunk();
         ReleaseQueries();
         // 命令已经直接进入立即上下文，无法撤销；上传块仍是本命令私有，立即归还。
         foreach (var chunk in _chunks)
@@ -373,18 +381,27 @@ internal sealed class D3D11CommandList : GpuCommandList
 
 internal sealed class D3D11RenderPass : GpuRenderPass
 {
-    readonly D3D11CommandList _owner;
+    D3D11CommandList _owner;
     readonly D3D11Device _device;
-    readonly D3D11Texture _target;
+    D3D11Texture _target;
     readonly IntPtr _context;
     bool _ended;
+    bool _pipelineSet;
+    GpuPipelineKind _currentPipeline;
+    GpuBlendState _currentBlend;
+    bool _scissorSet;
+    PixelRect _currentScissor;
+    readonly IntPtr[] _boundSrvs = new IntPtr[4];
+    readonly IntPtr[] _boundSamplers = new IntPtr[4];
     IntPtr _instanceSrv;
     IntPtr _clipSrv;
+    bool _bufferSrvsDirty;
     uint _instanceBase;
     uint _clipBase;
     // 已写进 b1 的实例基址（绝对值）。D3D11 的 SV_InstanceID 从 0 开始、不含 StartInstanceLocation，
     // 因此每次绘制的实例基址 = 缓冲范围基址 + firstInstance × _instanceWords（见 DrawInstanced）。
     uint _publishedInstanceBase;
+    uint _publishedClipBase;
     uint _instanceWords = D3D11Shaders.InstanceWords;
     bool _basesDirty;
 
@@ -394,6 +411,27 @@ internal sealed class D3D11RenderPass : GpuRenderPass
         _device = device;
         _target = target;
         _context = device.Context;
+        _basesDirty = true;
+    }
+
+    internal void Reset(D3D11CommandList owner, D3D11Texture target)
+    {
+        _owner = owner;
+        _target = target;
+        _ended = false;
+        _pipelineSet = false;
+        _scissorSet = false;
+        Array.Clear(_boundSrvs, 0, _boundSrvs.Length);
+        Array.Clear(_boundSamplers, 0, _boundSamplers.Length);
+        _instanceSrv = IntPtr.Zero;
+        _clipSrv = IntPtr.Zero;
+        _bufferSrvsDirty = false;
+        _instanceBase = 0;
+        _clipBase = 0;
+        _publishedInstanceBase = 0;
+        _publishedClipBase = 0;
+        _instanceWords = D3D11Shaders.InstanceWords;
+        _basesDirty = true;
     }
 
     IntPtr Context => _ended ? throw new InvalidOperationException("The render pass has ended.") : _context;
@@ -403,25 +441,36 @@ internal sealed class D3D11RenderPass : GpuRenderPass
     public override void SetPipeline(GpuPipelineKind kind, GpuBlendState blend)
     {
         var context = Context;
-        if (kind == GpuPipelineKind.Quad)
+        if (_pipelineSet && _currentPipeline == kind && _currentBlend == blend) return;
+        if (!_pipelineSet || _currentPipeline != kind)
         {
-            Com.VSSetShader(context, _device.VertexShader);
-            Com.PSSetShader(context, _device.PixelShader);
-            _instanceWords = D3D11Shaders.InstanceWords;
+            if (kind == GpuPipelineKind.Quad)
+            {
+                Com.VSSetShader(context, _device.VertexShader);
+                Com.PSSetShader(context, _device.PixelShader);
+                _instanceWords = D3D11Shaders.InstanceWords;
+            }
+            else if (kind == GpuPipelineKind.PerspectiveQuad)
+            {
+                Com.VSSetShader(context, _device.PerspectiveVertexShader);
+                Com.PSSetShader(context, _device.PerspectivePixelShader);
+                _instanceWords = D3D11Shaders.PerspectiveInstanceWords;
+            }
+            else
+            {
+                throw new ArgumentOutOfRangeException(nameof(kind));
+            }
+            if (!_pipelineSet)
+            {
+                Com.IASetPrimitiveTopology(context, D3D11Constants.PrimitiveTopologyTriangleStrip);
+                Com.RSSetState(context, _device.RasterizerState);
+            }
         }
-        else if (kind == GpuPipelineKind.PerspectiveQuad)
-        {
-            Com.VSSetShader(context, _device.PerspectiveVertexShader);
-            Com.PSSetShader(context, _device.PerspectivePixelShader);
-            _instanceWords = D3D11Shaders.PerspectiveInstanceWords;
-        }
-        else
-        {
-            throw new ArgumentOutOfRangeException(nameof(kind));
-        }
-        Com.IASetPrimitiveTopology(context, D3D11Constants.PrimitiveTopologyTriangleStrip);
-        Com.RSSetState(context, _device.RasterizerState);
-        unsafe { Com.OMSetBlendState(context, _device.BlendState(blend), null, 0xFFFFFFFF); }
+        if (!_pipelineSet || _currentBlend != blend)
+            unsafe { Com.OMSetBlendState(context, _device.BlendState(blend), null, 0xFFFFFFFF); }
+        _pipelineSet = true;
+        _currentPipeline = kind;
+        _currentBlend = blend;
     }
 
     public override void SetScissor(PixelRect rect)
@@ -429,6 +478,9 @@ internal sealed class D3D11RenderPass : GpuRenderPass
         rect = rect.Intersect(new PixelRect(0, 0, _target.Width, _target.Height));
         // D3D11 的裁剪矩形不能为空：用 1×1 并在调用方跳过绘制
         if (rect.IsEmpty) rect = new PixelRect(0, 0, 1, 1);
+        if (_scissorSet && _currentScissor.Equals(rect)) return;
+        _scissorSet = true;
+        _currentScissor = rect;
         var scissor = new D3D11Rect { Left = rect.X, Top = rect.Y, Right = rect.Right, Bottom = rect.Bottom };
         unsafe { Com.RSSetScissorRects(Context, 1, &scissor); }
     }
@@ -442,10 +494,18 @@ internal sealed class D3D11RenderPass : GpuRenderPass
         IntPtr srv = t.Srv;
         IntPtr sampler = _device.Sampler(filter);
         var context = Context;
-        unsafe
+        bool inCache = (uint)slot < (uint)_boundSrvs.Length;
+        bool bindSrv = !inCache || _boundSrvs[slot] != srv;
+        bool bindSampler = !inCache || _boundSamplers[slot] != sampler;
+        if (bindSrv)
         {
-            Com.PSSetShaderResources(context, register, 1, &srv);
-            Com.PSSetSamplers(context, register, 1, &sampler);
+            if (inCache) _boundSrvs[slot] = srv;
+            unsafe { Com.PSSetShaderResources(context, register, 1, &srv); }
+        }
+        if (bindSampler)
+        {
+            if (inCache) _boundSamplers[slot] = sampler;
+            unsafe { Com.PSSetSamplers(context, register, 1, &sampler); }
         }
     }
 
@@ -457,32 +517,19 @@ internal sealed class D3D11RenderPass : GpuRenderPass
         uint baseWord = (uint)(range.Offset / 16);
         if (slot == GpuQuadUniforms.InstanceSlot)
         {
-            _instanceSrv = buffer.Srv;
-            _instanceBase = baseWord;
+            if (_instanceSrv != buffer.Srv) { _instanceSrv = buffer.Srv; _bufferSrvsDirty = true; }
+            if (_instanceBase != baseWord) { _instanceBase = baseWord; _basesDirty = true; }
         }
         else if (slot == GpuQuadUniforms.ClipShapeSlot)
         {
-            _clipSrv = buffer.Srv;
-            _clipBase = baseWord;
+            if (_clipSrv != buffer.Srv) { _clipSrv = buffer.Srv; _bufferSrvsDirty = true; }
+            if (_clipBase != baseWord) { _clipBase = baseWord; _basesDirty = true; }
         }
         else
         {
             throw new ArgumentOutOfRangeException(nameof(slot), "Unknown buffer slot.");
         }
-
-        var context = Context;
-        ReadOnlySpan<IntPtr> srvSpan = [_instanceSrv, _clipSrv];
-        fixed (IntPtr* srvs = srvSpan)
-        {
-            unsafe
-            {
-                Com.VSSetShaderResources(context, 0, 2, srvs);
-                Com.PSSetShaderResources(context, 0, 2, srvs);
-            }
-        }
-
-        _basesDirty = true;
-        PublishBases(_instanceBase);
+        // SRV 绑定与常量缓冲 b1 更新统一延迟到 DrawInstanced，合并连续的 InstanceSlot + ClipShapeSlot 设置。
     }
 
     /// <summary>
@@ -491,7 +538,7 @@ internal sealed class D3D11RenderPass : GpuRenderPass
     /// </summary>
     void PublishBases(uint instanceWordBase)
     {
-        if (!_basesDirty && _publishedInstanceBase == instanceWordBase) return;
+        if (!_basesDirty && _publishedInstanceBase == instanceWordBase && _publishedClipBase == _clipBase) return;
         int hr = _device.MapDynamic(_device.BufferBasesBuffer, out IntPtr mapped);
         if (hr < 0) throw new GpuException($"Could not map the buffer-bases constant buffer (HRESULT 0x{hr:X8}).");
         try
@@ -507,6 +554,7 @@ internal sealed class D3D11RenderPass : GpuRenderPass
             _device.Unmap(_device.BufferBasesBuffer);
         }
         _publishedInstanceBase = instanceWordBase;
+        _publishedClipBase = _clipBase;
         _basesDirty = false;
     }
 
@@ -536,9 +584,23 @@ internal sealed class D3D11RenderPass : GpuRenderPass
     public override void DrawInstanced(int vertexCount, int instanceCount, int firstInstance)
     {
         if (vertexCount <= 0 || instanceCount <= 0) return;
+        var context = Context;
+        if (_bufferSrvsDirty)
+        {
+            _bufferSrvsDirty = false;
+            ReadOnlySpan<IntPtr> srvSpan = [_instanceSrv, _clipSrv];
+            fixed (IntPtr* srvs = srvSpan)
+            {
+                unsafe
+                {
+                    Com.VSSetShaderResources(context, 0, 2, srvs);
+                    Com.PSSetShaderResources(context, 0, 2, srvs);
+                }
+            }
+        }
         // SV_InstanceID 从 0 开始（不含 StartInstanceLocation）：把 firstInstance 折算进常量缓冲里的实例基址。
         PublishBases(_instanceBase + (uint)firstInstance * _instanceWords);
-        Com.DrawInstanced(Context, (uint)vertexCount, (uint)instanceCount, 0, 0);
+        Com.DrawInstanced(context, (uint)vertexCount, (uint)instanceCount, 0, 0);
     }
 
     public override void End()
@@ -662,10 +724,8 @@ internal sealed class D3D11Submission : GpuSubmission
             }
         }
 
-        Com.Release(_event);
-        Com.Release(_timestampStart);
-        Com.Release(_timestampEnd);
-        Com.Release(_disjoint);
+        _device.ReturnEventQuery(_event);
+        _device.ReturnTimestampQueries(_disjoint, _timestampStart, _timestampEnd);
         _event = _timestampStart = _timestampEnd = _disjoint = IntPtr.Zero;
 
         if (_deviceLost)

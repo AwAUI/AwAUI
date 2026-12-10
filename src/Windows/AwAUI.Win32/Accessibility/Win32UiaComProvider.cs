@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace AwAUI.Win32;
@@ -105,120 +106,36 @@ internal abstract unsafe class Win32ComProvider
     }
 }
 
-/// <summary>所有 provider 接口的 vtable 与静态回调。委托保存在静态字段中，防止 GC 回收原生函数指针。</summary>
+/// <summary>所有 provider 接口的 vtable 与静态回调。回调使用 UnmanagedCallersOnly 函数指针，不依赖运行时动态反向 P/Invoke 存根。</summary>
 internal static unsafe class Win32UiaVtables
 {
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int QueryInterfaceCallback(IntPtr self, Guid* iid, IntPtr* interfacePointer);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate uint AddRefCallback(IntPtr self);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate uint ReleaseCallback(IntPtr self);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int GetIntCallback(IntPtr self, int* value);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int GetDoubleCallback(IntPtr self, double* value);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int GetStringCallback(IntPtr self, IntPtr* value);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int GetProviderCallback(IntPtr self, IntPtr* provider);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int GetPatternProviderCallback(IntPtr self, int patternId, IntPtr* provider);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int GetPropertyValueCallback(IntPtr self, int propertyId, Win32UiaVariant* value);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int NavigateCallback(IntPtr self, int direction, IntPtr* provider);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int GetSafeArrayCallback(IntPtr self, IntPtr* array);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int GetRectCallback(IntPtr self, Win32UiaRect* rect);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int NoArgCallback(IntPtr self);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int SetStringCallback(IntPtr self, char* value);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int SetDoubleCallback(IntPtr self, double value);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int GetItemCallback(IntPtr self, int row, int column, IntPtr* provider);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int ElementFromPointCallback(IntPtr self, double x, double y, IntPtr* provider);
-
-    // ------------------------------------------------------------ 静态委托（保持强引用）
-    static readonly QueryInterfaceCallback s_queryInterface = QueryInterface;
-    static readonly AddRefCallback s_addRef = AddRef;
-    static readonly ReleaseCallback s_release = Release;
-    static readonly GetIntCallback s_getProviderOptions = GetProviderOptions;
-    static readonly GetPatternProviderCallback s_getPatternProvider = GetPatternProvider;
-    static readonly GetPropertyValueCallback s_getPropertyValue = GetPropertyValue;
-    static readonly GetProviderCallback s_getHostRawElementProvider = GetHostRawElementProvider;
-    static readonly NavigateCallback s_navigate = Navigate;
-    static readonly GetSafeArrayCallback s_getRuntimeId = GetRuntimeId;
-    static readonly GetRectCallback s_getBoundingRectangle = GetBoundingRectangle;
-    static readonly GetSafeArrayCallback s_getEmbeddedFragmentRoots = GetEmbeddedFragmentRoots;
-    static readonly NoArgCallback s_setFocus = SetFocus;
-    static readonly GetProviderCallback s_getFragmentRoot = GetFragmentRoot;
-    static readonly ElementFromPointCallback s_elementProviderFromPoint = ElementProviderFromPoint;
-    static readonly GetProviderCallback s_getFocus = GetFocus;
-    static readonly NoArgCallback s_invoke = Invoke;
-    static readonly NoArgCallback s_toggle = Toggle;
-    static readonly GetIntCallback s_getToggleState = GetToggleState;
-    static readonly SetStringCallback s_setValueString = SetValueString;
-    static readonly GetStringCallback s_getValueString = GetValueString;
-    static readonly GetIntCallback s_getIsReadOnly = GetIsReadOnly;
-    static readonly SetDoubleCallback s_setValueDouble = SetValueDouble;
-    static readonly GetDoubleCallback s_getValueDouble = GetValueDouble;
-    static readonly GetDoubleCallback s_getMaximum = GetMaximum;
-    static readonly GetDoubleCallback s_getMinimum = GetMinimum;
-    static readonly GetDoubleCallback s_getLargeChange = GetLargeChange;
-    static readonly GetDoubleCallback s_getSmallChange = GetSmallChange;
-    static readonly NoArgCallback s_expand = Expand;
-    static readonly NoArgCallback s_collapse = Collapse;
-    static readonly GetIntCallback s_getExpandCollapseState = GetExpandCollapseState;
-    static readonly NoArgCallback s_select = Select;
-    static readonly NoArgCallback s_addToSelection = AddToSelection;
-    static readonly NoArgCallback s_removeFromSelection = RemoveFromSelection;
-    static readonly GetIntCallback s_getIsSelected = GetIsSelected;
-    static readonly GetProviderCallback s_getSelectionContainer = GetSelectionContainer;
-    static readonly GetSafeArrayCallback s_getSelection = GetSelectionArray;
-    static readonly GetIntCallback s_getCanSelectMultiple = GetCanSelectMultiple;
-    static readonly GetIntCallback s_getIsSelectionRequired = GetIsSelectionRequired;
-    static readonly GetItemCallback s_gridGetItem = GridGetItem;
-    static readonly GetIntCallback s_getRowCount = GetRowCount;
-    static readonly GetIntCallback s_getColumnCount = GetColumnCount;
-    static readonly GetIntCallback s_getGridRow = GetGridRow;
-    static readonly GetIntCallback s_getGridColumn = GetGridColumn;
-    static readonly GetIntCallback s_getGridRowSpan = GetGridRowSpan;
-    static readonly GetIntCallback s_getGridColumnSpan = GetGridColumnSpan;
-    static readonly GetProviderCallback s_getContainingGrid = GetContainingGrid;
-    static readonly NoArgCallback s_scrollIntoView = ScrollIntoViewAction;
-
     // ------------------------------------------------------------ vtable（进程生命周期内不释放）
     static readonly IntPtr s_simpleVtable = Build(
-        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_getProviderOptions), Fn(s_getPatternProvider), Fn(s_getPropertyValue), Fn(s_getHostRawElementProvider));
+        Fn(&QueryInterface), Fn(&AddRef), Fn(&Release), Fn(&GetProviderOptions), Fn(&GetPatternProvider), Fn(&GetPropertyValue), Fn(&GetHostRawElementProvider));
     static readonly IntPtr s_fragmentVtable = Build(
-        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_navigate), Fn(s_getRuntimeId), Fn(s_getBoundingRectangle), Fn(s_getEmbeddedFragmentRoots), Fn(s_setFocus), Fn(s_getFragmentRoot));
+        Fn(&QueryInterface), Fn(&AddRef), Fn(&Release), Fn(&Navigate), Fn(&GetRuntimeId), Fn(&GetBoundingRectangle), Fn(&GetEmbeddedFragmentRoots), Fn(&SetFocus), Fn(&GetFragmentRoot));
     static readonly IntPtr s_fragmentRootVtable = Build(
-        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_elementProviderFromPoint), Fn(s_getFocus));
+        Fn(&QueryInterface), Fn(&AddRef), Fn(&Release), (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, double, double, IntPtr*, int>)&ElementProviderFromPoint, Fn(&GetFocus));
     static readonly IntPtr s_invokeVtable = Build(
-        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_invoke));
+        Fn(&QueryInterface), Fn(&AddRef), Fn(&Release), Fn(&Invoke));
     static readonly IntPtr s_toggleVtable = Build(
-        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_toggle), Fn(s_getToggleState));
+        Fn(&QueryInterface), Fn(&AddRef), Fn(&Release), Fn(&Toggle), Fn(&GetToggleState));
     static readonly IntPtr s_valueVtable = Build(
-        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_setValueString), Fn(s_getValueString), Fn(s_getIsReadOnly));
+        Fn(&QueryInterface), Fn(&AddRef), Fn(&Release), Fn(&SetValueString), Fn(&GetValueString), Fn(&GetIsReadOnly));
     static readonly IntPtr s_rangeValueVtable = Build(
-        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_setValueDouble), Fn(s_getValueDouble), Fn(s_getIsReadOnly), Fn(s_getMaximum), Fn(s_getMinimum), Fn(s_getLargeChange), Fn(s_getSmallChange));
+        Fn(&QueryInterface), Fn(&AddRef), Fn(&Release), Fn(&SetValueDouble), Fn(&GetValueDouble), Fn(&GetIsReadOnly), Fn(&GetMaximum), Fn(&GetMinimum), Fn(&GetLargeChange), Fn(&GetSmallChange));
     static readonly IntPtr s_expandCollapseVtable = Build(
-        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_expand), Fn(s_collapse), Fn(s_getExpandCollapseState));
+        Fn(&QueryInterface), Fn(&AddRef), Fn(&Release), Fn(&Expand), Fn(&Collapse), Fn(&GetExpandCollapseState));
     static readonly IntPtr s_selectionItemVtable = Build(
-        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_select), Fn(s_addToSelection), Fn(s_removeFromSelection), Fn(s_getIsSelected), Fn(s_getSelectionContainer));
+        Fn(&QueryInterface), Fn(&AddRef), Fn(&Release), Fn(&Select), Fn(&AddToSelection), Fn(&RemoveFromSelection), Fn(&GetIsSelected), Fn(&GetSelectionContainer));
     static readonly IntPtr s_selectionVtable = Build(
-        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_getSelection), Fn(s_getCanSelectMultiple), Fn(s_getIsSelectionRequired));
+        Fn(&QueryInterface), Fn(&AddRef), Fn(&Release), Fn(&GetSelectionArray), Fn(&GetCanSelectMultiple), Fn(&GetIsSelectionRequired));
     static readonly IntPtr s_gridVtable = Build(
-        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_gridGetItem), Fn(s_getRowCount), Fn(s_getColumnCount));
+        Fn(&QueryInterface), Fn(&AddRef), Fn(&Release), (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, int, int, IntPtr*, int>)&GridGetItem, Fn(&GetRowCount), Fn(&GetColumnCount));
     static readonly IntPtr s_gridItemVtable = Build(
-        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_getGridRow), Fn(s_getGridColumn), Fn(s_getGridRowSpan), Fn(s_getGridColumnSpan), Fn(s_getContainingGrid));
+        Fn(&QueryInterface), Fn(&AddRef), Fn(&Release), Fn(&GetGridRow), Fn(&GetGridColumn), Fn(&GetGridRowSpan), Fn(&GetGridColumnSpan), Fn(&GetContainingGrid));
     static readonly IntPtr s_scrollItemVtable = Build(
-        Fn(s_queryInterface), Fn(s_addRef), Fn(s_release), Fn(s_scrollIntoView));
+        Fn(&QueryInterface), Fn(&AddRef), Fn(&Release), Fn(&ScrollIntoViewAction));
 
     public static IntPtr Get(Win32ComInterfaceKind kind)
     {
@@ -261,13 +178,20 @@ internal static unsafe class Win32UiaVtables
         return null;
     }
 
-    /// <summary>
-    /// 取委托的原生函数指针。泛型重载让调用点静态保留委托类型：CLR 与 NativeAOT 都能生成反向
-    /// P/Invoke 存根（非泛型重载类型被擦除，在 NativeAOT 下不可用）。所有回调签名均为纯指针/blittable，
-    /// 封送存根可以静态生成。
-    /// </summary>
-    static IntPtr Fn<T>(T method) where T : Delegate =>
-        Marshal.GetFunctionPointerForDelegate(method);
+    // 强类型函数指针重载：方法组在调用点解析到唯一签名，CLR 与 NativeAOT 都不需要动态封送存根。
+    static IntPtr Fn(delegate* unmanaged[Stdcall]<IntPtr, Guid*, IntPtr*, int> method) => (IntPtr)method;
+    static IntPtr Fn(delegate* unmanaged[Stdcall]<IntPtr, uint> method) => (IntPtr)method;
+    static IntPtr Fn(delegate* unmanaged[Stdcall]<IntPtr, int> method) => (IntPtr)method;
+    static IntPtr Fn(delegate* unmanaged[Stdcall]<IntPtr, int*, int> method) => (IntPtr)method;
+    static IntPtr Fn(delegate* unmanaged[Stdcall]<IntPtr, double*, int> method) => (IntPtr)method;
+    static IntPtr Fn(delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int> method) => (IntPtr)method;
+    static IntPtr Fn(delegate* unmanaged[Stdcall]<IntPtr, int, IntPtr*, int> method) => (IntPtr)method;
+    static IntPtr Fn(delegate* unmanaged[Stdcall]<IntPtr, int, Win32UiaVariant*, int> method) => (IntPtr)method;
+    static IntPtr Fn(delegate* unmanaged[Stdcall]<IntPtr, Win32UiaRect*, int> method) => (IntPtr)method;
+    static IntPtr Fn(delegate* unmanaged[Stdcall]<IntPtr, char*, int> method) => (IntPtr)method;
+    static IntPtr Fn(delegate* unmanaged[Stdcall]<IntPtr, double, int> method) => (IntPtr)method;
+    static IntPtr Fn(delegate* unmanaged[Stdcall]<IntPtr, int, int, IntPtr*, int> method) => (IntPtr)method;
+    static IntPtr Fn(delegate* unmanaged[Stdcall]<IntPtr, double, double, IntPtr*, int> method) => (IntPtr)method;
 
     static IntPtr Build(params IntPtr[] methods)
     {
@@ -324,6 +248,7 @@ internal static unsafe class Win32UiaVtables
     }
 
     // ------------------------------------------------------------ IUnknown
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int QueryInterface(IntPtr self, Guid* iid, IntPtr* interfacePointer)
     {
         if (interfacePointer == null) return Win32UiaNative.E_POINTER;
@@ -336,6 +261,7 @@ internal static unsafe class Win32UiaVtables
         catch { *interfacePointer = IntPtr.Zero; return Win32UiaNative.E_FAIL; }
     }
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static uint AddRef(IntPtr self)
     {
         if (self == IntPtr.Zero) return 0;
@@ -343,6 +269,7 @@ internal static unsafe class Win32UiaVtables
         catch { return 0; }
     }
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static uint Release(IntPtr self)
     {
         if (self == IntPtr.Zero) return 0;
@@ -351,6 +278,7 @@ internal static unsafe class Win32UiaVtables
     }
 
     // ------------------------------------------------------------ IRawElementProviderSimple
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetProviderOptions(IntPtr self, int* value)
     {
         if (value == null) return Win32UiaNative.E_POINTER;
@@ -358,9 +286,11 @@ internal static unsafe class Win32UiaVtables
         return Win32UiaNative.S_OK;
     }
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetHostRawElementProvider(IntPtr self, IntPtr* provider) =>
         InvokeOutPtr(self, provider, static (Win32UiaNode n, out IntPtr p) => n.GetHostRawElementProvider(out p));
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetPatternProvider(IntPtr self, int patternId, IntPtr* provider)
     {
         if (provider == null) return Win32UiaNative.E_POINTER;
@@ -370,6 +300,7 @@ internal static unsafe class Win32UiaVtables
         catch { *provider = IntPtr.Zero; return Win32UiaNative.E_FAIL; }
     }
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetPropertyValue(IntPtr self, int propertyId, Win32UiaVariant* value)
     {
         if (value == null) return Win32UiaNative.E_POINTER;
@@ -380,6 +311,7 @@ internal static unsafe class Win32UiaVtables
     }
 
     // ------------------------------------------------------------ IRawElementProviderFragment
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int Navigate(IntPtr self, int direction, IntPtr* provider)
     {
         if (provider == null) return Win32UiaNative.E_POINTER;
@@ -389,9 +321,11 @@ internal static unsafe class Win32UiaVtables
         catch { *provider = IntPtr.Zero; return Win32UiaNative.E_FAIL; }
     }
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetRuntimeId(IntPtr self, IntPtr* array) =>
         InvokeOutPtr(self, array, static (Win32UiaNode n, out IntPtr a) => n.GetRuntimeId(out a));
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetBoundingRectangle(IntPtr self, Win32UiaRect* rect)
     {
         if (rect == null) return Win32UiaNative.E_POINTER;
@@ -400,6 +334,7 @@ internal static unsafe class Win32UiaVtables
         catch { return Win32UiaNative.E_FAIL; }
     }
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetEmbeddedFragmentRoots(IntPtr self, IntPtr* array)
     {
         if (array == null) return Win32UiaNative.E_POINTER;
@@ -407,13 +342,16 @@ internal static unsafe class Win32UiaVtables
         return Win32UiaNative.S_OK;
     }
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int SetFocus(IntPtr self) =>
         InvokeNoArg(self, static n => n.SetFocus());
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetFragmentRoot(IntPtr self, IntPtr* provider) =>
         InvokeOutPtr(self, provider, static (Win32UiaNode n, out IntPtr p) => n.GetFragmentRoot(out p));
 
     // ------------------------------------------------------------ IRawElementProviderFragmentRoot
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int ElementProviderFromPoint(IntPtr self, double x, double y, IntPtr* provider)
     {
         if (provider == null) return Win32UiaNative.E_POINTER;
@@ -423,21 +361,26 @@ internal static unsafe class Win32UiaVtables
         catch { *provider = IntPtr.Zero; return Win32UiaNative.E_FAIL; }
     }
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetFocus(IntPtr self, IntPtr* provider) =>
         InvokeOutPtr(self, provider, static (Win32UiaNode n, out IntPtr p) => n.GetFocus(out p));
 
     // ------------------------------------------------------------ IInvokeProvider
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int Invoke(IntPtr self) =>
         InvokeNoArg(self, static n => n.Invoke());
 
     // ------------------------------------------------------------ IToggleProvider
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int Toggle(IntPtr self) =>
         InvokeNoArg(self, static n => n.Toggle());
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetToggleState(IntPtr self, int* value) =>
         InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetToggleState(out v));
 
     // ------------------------------------------------------------ IValueProvider
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int SetValueString(IntPtr self, char* value)
     {
         if (self == IntPtr.Zero) return Win32UiaNative.E_INVALIDARG;
@@ -449,13 +392,16 @@ internal static unsafe class Win32UiaVtables
         catch { return Win32UiaNative.E_FAIL; }
     }
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetValueString(IntPtr self, IntPtr* value) =>
         InvokeOutPtr(self, value, static (Win32UiaNode n, out IntPtr v) => n.GetValue(out v));
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetIsReadOnly(IntPtr self, int* value) =>
         InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetIsReadOnly(out v));
 
     // ------------------------------------------------------------ IRangeValueProvider
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int SetValueDouble(IntPtr self, double value)
     {
         if (self == IntPtr.Zero) return Win32UiaNative.E_INVALIDARG;
@@ -463,59 +409,76 @@ internal static unsafe class Win32UiaVtables
         catch { return Win32UiaNative.E_FAIL; }
     }
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetValueDouble(IntPtr self, double* value) =>
         InvokeOutDouble(self, value, static (Win32UiaNode n, out double v) => n.GetRangeValue(out v));
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetMaximum(IntPtr self, double* value) =>
         InvokeOutDouble(self, value, static (Win32UiaNode n, out double v) => n.GetRangeMaximum(out v));
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetMinimum(IntPtr self, double* value) =>
         InvokeOutDouble(self, value, static (Win32UiaNode n, out double v) => n.GetRangeMinimum(out v));
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetLargeChange(IntPtr self, double* value) =>
         InvokeOutDouble(self, value, static (Win32UiaNode n, out double v) => n.GetRangeLargeChange(out v));
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetSmallChange(IntPtr self, double* value) =>
         InvokeOutDouble(self, value, static (Win32UiaNode n, out double v) => n.GetRangeSmallChange(out v));
 
     // ------------------------------------------------------------ IExpandCollapseProvider
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int Expand(IntPtr self) =>
         InvokeNoArg(self, static n => n.Expand());
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int Collapse(IntPtr self) =>
         InvokeNoArg(self, static n => n.Collapse());
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetExpandCollapseState(IntPtr self, int* value) =>
         InvokeOutInt(self, value, Win32UiaConstants.ExpandCollapseStateLeafNode,
             static (Win32UiaNode n, out int v) => n.GetExpandCollapseState(out v));
 
     // ------------------------------------------------------------ ISelectionItemProvider
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int Select(IntPtr self) =>
         InvokeNoArg(self, static n => n.Select());
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int AddToSelection(IntPtr self) =>
         InvokeNoArg(self, static n => n.AddToSelection());
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int RemoveFromSelection(IntPtr self) =>
         InvokeNoArg(self, static n => n.RemoveFromSelection());
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetIsSelected(IntPtr self, int* value) =>
         InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetIsSelected(out v));
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetSelectionContainer(IntPtr self, IntPtr* provider) =>
         InvokeOutPtr(self, provider, static (Win32UiaNode n, out IntPtr p) => n.GetSelectionContainer(out p));
 
     // ------------------------------------------------------------ ISelectionProvider
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetSelectionArray(IntPtr self, IntPtr* array) =>
         InvokeOutPtr(self, array, static (Win32UiaNode n, out IntPtr a) => n.GetSelectionArray(out a));
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetCanSelectMultiple(IntPtr self, int* value) =>
         InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetCanSelectMultiple(out v));
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetIsSelectionRequired(IntPtr self, int* value) =>
         InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetIsSelectionRequired(out v));
 
     // ------------------------------------------------------------ IGridProvider
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GridGetItem(IntPtr self, int row, int column, IntPtr* provider)
     {
         if (provider == null) return Win32UiaNative.E_POINTER;
@@ -525,29 +488,37 @@ internal static unsafe class Win32UiaVtables
         catch { *provider = IntPtr.Zero; return Win32UiaNative.E_FAIL; }
     }
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetRowCount(IntPtr self, int* value) =>
         InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetRowCount(out v));
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetColumnCount(IntPtr self, int* value) =>
         InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetColumnCount(out v));
 
     // ------------------------------------------------------------ IGridItemProvider
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetGridRow(IntPtr self, int* value) =>
         InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetGridRow(out v));
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetGridColumn(IntPtr self, int* value) =>
         InvokeOutInt(self, value, 0, static (Win32UiaNode n, out int v) => n.GetGridColumn(out v));
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetGridRowSpan(IntPtr self, int* value) =>
         InvokeOutInt(self, value, 1, static (Win32UiaNode n, out int v) => n.GetGridRowSpan(out v));
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetGridColumnSpan(IntPtr self, int* value) =>
         InvokeOutInt(self, value, 1, static (Win32UiaNode n, out int v) => n.GetGridColumnSpan(out v));
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int GetContainingGrid(IntPtr self, IntPtr* provider) =>
         InvokeOutPtr(self, provider, static (Win32UiaNode n, out IntPtr p) => n.GetContainingGrid(out p));
 
     // ------------------------------------------------------------ IScrollItemProvider
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     static int ScrollIntoViewAction(IntPtr self) =>
         InvokeNoArg(self, static n => n.ScrollIntoViewAction());
 }

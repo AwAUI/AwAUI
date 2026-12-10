@@ -115,6 +115,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
             // 所有者 / 模态（design/04「所有者与模态」）
             WmTransientFor = InternAtom(_display, "WM_TRANSIENT_FOR");
             NetWmStateModal = InternAtom(_display, "_NET_WM_STATE_MODAL");
+            NetWmStateDemandsAttention = InternAtom(_display, "_NET_WM_STATE_DEMANDS_ATTENTION");
 
             int supported = 0;
             DetectableAutoRepeat = XkbSetDetectableAutoRepeat(_display, 1, &supported) != 0 && supported != 0;
@@ -201,6 +202,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     internal ulong WmState { get; }
     internal ulong WmTransientFor { get; }
     internal ulong NetWmStateModal { get; }
+    internal ulong NetWmStateDemandsAttention { get; }
 
     /// <summary>
     /// 当前屏幕是否有合成管理器（<c>_NET_WM_CM_S&lt;n&gt;</c> 选择的所有者）。决定

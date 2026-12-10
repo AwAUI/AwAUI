@@ -22,12 +22,15 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     readonly Win32Surface _surface;
     readonly uint _style;
     readonly uint _exStyle;
+    readonly bool _borderless;
+    bool _resizable;
+    bool _inBorderlessResize;
     readonly WindowState _initialState;
     readonly bool _topmost;
-    readonly double? _minWidth;
-    readonly double? _minHeight;
-    readonly double? _maxWidth;
-    readonly double? _maxHeight;
+    double? _minWidth;
+    double? _minHeight;
+    double? _maxWidth;
+    double? _maxHeight;
 
     IntPtr _hwnd;
     uint _dpi = USER_DEFAULT_SCREEN_DPI;
@@ -41,6 +44,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     double _lastScale;
     bool _inPaint;
     bool _framePending;
+    bool _lastPaintPresentedGpu;
     bool _closed;
     bool _shown;
     bool _fullScreen;
@@ -67,8 +71,10 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     IntPtr _cursor;
     Win32AccessibilityBridge? _accessibility;
     readonly IntPtr _ownerHandle;
+    readonly Win32Window? _ownerWindow;
     readonly bool _isModal;
     bool _ownerDisabled;
+    int _modalBlockCount;
     Win32DropTarget? _dropTarget;
     Win32DragSource? _dragSource;
     Win32NativeMenuBar? _menuBar;
@@ -87,6 +93,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         // 无边框：WS_POPUP 没有非客户区，客户区铺满整个窗口；WS_EX_APPWINDOW 让它在任务栏出现。
         // 开启 WS_CLIPCHILDREN 防止自绘 GDI / D3D11 刷新覆盖原生子窗口（design/31 §4.1）。
         bool borderless = options.Decorations == WindowDecorations.None;
+        _borderless = borderless;
+        _resizable = options.Resizable;
         _style = (borderless
             ? WS_POPUP
             : options.Resizable ? WS_OVERLAPPEDWINDOW : WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX))
@@ -104,7 +112,11 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
         // 所有者窗口（design/04「所有者与模态」）：hWndParent 让系统维持「总在所有者之上、随其最小化」。
         // 只接受同一后端创建的窗口；其他类型的 Owner 被忽略（窗口成为顶层窗口）。
-        if (options.Owner is Win32Window owner && owner.Handle != IntPtr.Zero) _ownerHandle = owner.Handle;
+        if (options.Owner is Win32Window owner && owner.Handle != IntPtr.Zero)
+        {
+            _ownerHandle = owner.Handle;
+            _ownerWindow = owner;
+        }
         _isModal = options.IsModal && _ownerHandle != IntPtr.Zero;
         // TransparentBackground 暂不支持：软件呈现通过 GDI BitBlt 呈现不透明 DIB，改成逐像素 alpha 需要
         // UpdateLayeredWindow 全套路径；WS_EX_NOREDIRECTIONBITMAP 又会让 GDI 内容不可见。这里保持不透明。
@@ -124,7 +136,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (hwnd == IntPtr.Zero)
             throw new InvalidOperationException($"CreateWindowExW failed, error {Marshal.GetLastWin32Error()}.");
         _hwnd = hwnd;
-        TryRegisterDropTarget();
+        // 拖放目标注册推迟到首帧绘制之后，避免启动路径加载 ole32/combase 与 RegisterDragDrop COM 初始化。
 
         // 窗口创建后才能知道它所在显示器的 DPI：据此把逻辑客户区尺寸换算为窗口尺寸，并按要求放置
         _dpi = Win32Platform.GetWindowDpi(hwnd);
@@ -592,10 +604,14 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         return ClientPoint(point.X, point.Y);
     }
 
+    bool _dropTargetAttempted;
+
     /// <summary>注册 OLE 拖放目标；OLE 不可用或注册失败时窗口只是不接受拖放。</summary>
     void TryRegisterDropTarget()
     {
-        if (!_platform.OleAvailable || _hwnd == IntPtr.Zero) return;
+        if (_dropTargetAttempted || _closed || _hwnd == IntPtr.Zero) return;
+        _dropTargetAttempted = true;
+        if (!_platform.OleAvailable) return;
         try
         {
             var target = new Win32DropTarget(this);
@@ -682,18 +698,26 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             User32.ShowWindow(_hwnd, command);
         }
 
-        // 模态：显示期间所有者不接受输入（design/04）。窗口销毁时恢复并激活所有者。
-        if (_isModal && !_ownerDisabled && _ownerHandle != IntPtr.Zero)
+        // 模态：显示期间所有者不接受输入（design/04、design/35）。
+        // 高层 Window.ShowDialogAsync 已由 ModalStackCoordinator 调用过 SetModalBlocked(true)，此处避免重复计数；
+        // 直接使用 PlatformBackend.CreateWindow 的低层调用方仍由这里兜底禁用。
+        if (_isModal && !_ownerDisabled && _ownerHandle != IntPtr.Zero && (_ownerWindow is null || _ownerWindow._modalBlockCount == 0))
         {
             _ownerDisabled = true;
-            User32.EnableWindow(_ownerHandle, 0);
+            if (_ownerWindow is not null) _ownerWindow.SetModalBlocked(true);
+            else User32.EnableWindow(_ownerHandle, 0);
             User32.SetForegroundWindow(_hwnd);
         }
 
         // 桌面没有安全区（刘海、软键盘占位）；向框架报告一次零内边距。
         (Events as IWindowLifecycleEvents)?.OnSafeAreaChanged(Thickness.Zero);
         RaiseStateChangedIfNeeded();
-        if (WindowState != AwAUI.Platform.WindowState.Minimized) RaisePositionChangedIfNeeded();
+        if (WindowState != AwAUI.Platform.WindowState.Minimized)
+        {
+            RaisePositionChangedIfNeeded();
+            // 在窗口属性与安全区事件全部完成后立即同步触发首帧 WM_PAINT，缩短冷启动上屏延迟且不触发多余空重绘。
+            User32.UpdateWindow(_hwnd);
+        }
     }
 
     public override void Hide()
@@ -715,7 +739,126 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         }
         _visible = false;
         _nativeViewHost?.DisposeAll();
+        // 在 DestroyWindow 之前恢复所有者，避免销毁前台模态窗时焦点落到其他应用
+        ReleaseLowLevelModalBlock();
         User32.DestroyWindow(_hwnd); // 同步触发 WM_DESTROY / WM_NCDESTROY
+    }
+
+    void ReleaseLowLevelModalBlock()
+    {
+        if (!_ownerDisabled || _ownerHandle == IntPtr.Zero) return;
+        _ownerDisabled = false;
+        if (_ownerWindow is not null) _ownerWindow.SetModalBlocked(false);
+        else User32.EnableWindow(_ownerHandle, 1);
+        User32.SetForegroundWindow(_ownerHandle);
+    }
+
+    public override WindowCapabilities Capabilities => WindowCapabilities.StandardDesktop;
+
+    public override void SetModalBlocked(bool blocked)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return;
+        if (!_platform.Dispatcher.CheckAccess()) { _platform.Dispatcher.Post(() => SetModalBlocked(blocked)); return; }
+        if (blocked)
+        {
+            _modalBlockCount++;
+            if (_modalBlockCount == 1)
+                User32.EnableWindow(_hwnd, 0);
+        }
+        else if (_modalBlockCount > 0)
+        {
+            _modalBlockCount--;
+            if (_modalBlockCount == 0)
+                User32.EnableWindow(_hwnd, 1);
+        }
+    }
+
+    public override void SetSizeConstraints(double? minWidth, double? minHeight, double? maxWidth, double? maxHeight)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetSizeConstraints(minWidth, minHeight, maxWidth, maxHeight));
+            return;
+        }
+        _minWidth = minWidth;
+        _minHeight = minHeight;
+        _maxWidth = maxWidth;
+        _maxHeight = maxHeight;
+        var current = ClientSize;
+        var clamped = SizeToContentResolver.Resolve(SizeToContent.Manual, current, current, minWidth, minHeight, maxWidth, maxHeight);
+        if (clamped != current) SetClientSize(clamped);
+    }
+
+    public override void SetResizable(bool resizable)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return;
+        if (!_platform.Dispatcher.CheckAccess()) { _platform.Dispatcher.Post(() => SetResizable(resizable)); return; }
+        _resizable = resizable;
+        if (_borderless || _fullScreen) return;
+        uint style = (uint)(ulong)GetWindowLongPtr(_hwnd, GWL_STYLE);
+        uint updated = resizable
+            ? style | WS_THICKFRAME | WS_MAXIMIZEBOX
+            : style & ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
+        if (updated == style) return;
+        SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(updated));
+        User32.SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+
+    public override bool BeginDragResize(WindowResizeEdge edge)
+    {
+        if (_closed || _hwnd == IntPtr.Zero || !_resizable || _fullScreen) return false;
+        int ht = edge switch
+        {
+            WindowResizeEdge.West => HTLEFT,
+            WindowResizeEdge.East => HTRIGHT,
+            WindowResizeEdge.North => HTTOP,
+            WindowResizeEdge.NorthWest => HTTOPLEFT,
+            WindowResizeEdge.NorthEast => HTTOPRIGHT,
+            WindowResizeEdge.South => HTBOTTOM,
+            WindowResizeEdge.SouthWest => HTBOTTOMLEFT,
+            WindowResizeEdge.SouthEast => HTBOTTOMRIGHT,
+            _ => 0,
+        };
+        if (ht == 0) return false;
+        User32.ReleaseCapture();
+        if (_borderless)
+        {
+            // WS_POPUP 默认没有 WS_THICKFRAME，DefWindowProc 不会启动原生缩放循环；
+            // 临时置位 WS_THICKFRAME 并配合 WM_NCCALCSIZE 返回 0，可在无非客户区闪烁的前提下获得系统原生缩放体验。
+            uint prevStyle = (uint)(ulong)GetWindowLongPtr(_hwnd, GWL_STYLE);
+            _inBorderlessResize = true;
+            SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(prevStyle | WS_THICKFRAME));
+            try
+            {
+                User32.SendMessageW(_hwnd, WM_NCLBUTTONDOWN, new IntPtr(ht), IntPtr.Zero);
+            }
+            finally
+            {
+                if (!_closed && _hwnd != IntPtr.Zero)
+                    SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(prevStyle));
+                _inBorderlessResize = false;
+            }
+            return true;
+        }
+        User32.SendMessageW(_hwnd, WM_NCLBUTTONDOWN, new IntPtr(ht), IntPtr.Zero);
+        return true;
+    }
+
+    public override void RequestAttention(WindowAttentionKind kind)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return;
+        if (!_platform.Dispatcher.CheckAccess()) { _platform.Dispatcher.Post(() => RequestAttention(kind)); return; }
+        var info = new FLASHWINFO
+        {
+            cbSize = (uint)sizeof(FLASHWINFO),
+            hwnd = _hwnd,
+            dwFlags = kind == WindowAttentionKind.None ? FLASHW_STOP : (FLASHW_ALL | FLASHW_TIMERNOFG),
+            uCount = kind == WindowAttentionKind.Informational ? 3u : 0u,
+            dwTimeout = 0,
+        };
+        User32.FlashWindowEx(&info);
     }
 
     public override void SetTitle(string title)
@@ -942,12 +1085,17 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 return IntPtr.Zero;
 
             case Win32Platform.WM_AWAUI_FRAME:
-                // 连续动画的下一帧：WM_PAINT 已经返回（更新区域已验证），先处理队列里的输入，
-                // 再等 DWM 下一次合成并请求重绘。帧等待不再堵在绘制处理器里。
+                // 连续动画的下一帧：WM_PAINT 已经返回（更新区域已验证），先处理队列里的输入。
+                // 仅当上一帧真正通过 GPU 交换链 Present(1, 0) 完成了 VSync 节拍时才跳过 DwmFlush；
+                // 软件渲染或未呈现的空帧仍通过 DwmFlush 节拍，防止空帧请求陷入无节拍忙等。
                 if (_closed) return IntPtr.Zero;
-                Win32Platform.WaitForVBlank();
+                if (!_lastPaintPresentedGpu) Win32Platform.WaitForVBlank();
                 User32.InvalidateRect(_hwnd, null, 0);
                 return IntPtr.Zero;
+
+            case WM_NCCALCSIZE:
+                if (_inBorderlessResize) return IntPtr.Zero;
+                break;
 
             case WM_ERASEBKGND:
                 return new IntPtr(1); // 整个客户区都由帧缓冲覆盖，跳过擦除以免闪烁
@@ -1170,8 +1318,12 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 break;
 
             case WM_CLOSE:
-                // 用户点击关闭按钮 / Alt+F4：询问框架，同意后销毁窗口
-                if (Events?.OnCloseRequested() != false) User32.DestroyWindow(_hwnd);
+                // 用户点击关闭按钮 / Alt+F4：询问框架，同意后先释放低层模态锁再销毁窗口
+                if (Events?.OnCloseRequested() != false)
+                {
+                    ReleaseLowLevelModalBlock();
+                    User32.DestroyWindow(_hwnd);
+                }
                 return IntPtr.Zero;
 
             case WM_DESTROY:
@@ -1192,6 +1344,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     void Paint()
     {
         CheckResize();
+        _surface.ResetFramePresented();
         _inPaint = true;
         try
         {
@@ -1200,6 +1353,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         finally
         {
             _inPaint = false;
+            _lastPaintPresentedGpu = _surface.ConsumeFramePresented();
             // 无论回调是否抛出异常都必须 BeginPaint/EndPaint 验证更新区域，否则 WM_PAINT 会无限重发
             PAINTSTRUCT ps;
             var hdc = User32.BeginPaint(_hwnd, &ps);
@@ -1210,6 +1364,11 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             }
         }
 
+        if (!_dropTargetAttempted && !_closed)
+        {
+            _platform.Dispatcher.Post(TryRegisterDropTarget);
+        }
+
         if (_framePending && !_closed)
         {
             _framePending = false;
@@ -1218,7 +1377,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             if (User32.PostMessageW(_hwnd, Win32Platform.WM_AWAUI_FRAME, IntPtr.Zero, IntPtr.Zero) == 0)
             {
                 // 消息队列满（极罕见）：退回同步等待，动画不能停
-                Win32Platform.WaitForVBlank();
+                if (!_lastPaintPresentedGpu) Win32Platform.WaitForVBlank();
                 User32.InvalidateRect(_hwnd, null, 0);
             }
         }
@@ -1253,13 +1412,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         }
         _menuBar?.Dispose();
         _menuBar = null;
-        // 模态结束：恢复所有者并把它带回前台
-        if (_ownerDisabled && _ownerHandle != IntPtr.Zero)
-        {
-            _ownerDisabled = false;
-            User32.EnableWindow(_ownerHandle, 1);
-            User32.SetForegroundWindow(_ownerHandle);
-        }
+        // 模态结束：恢复所有者并把它带回前台（兜底路径：OS 直接销毁窗口时）
+        ReleaseLowLevelModalBlock();
         // 无障碍桥先断开 UIA，再释放 provider 引用
         _accessibility?.Dispose();
         _accessibility = null;
@@ -1638,11 +1792,28 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         IntPtr _oldBitmap;
         IntPtr _bits;
         PixelSize _size;
+        bool _gpuPresented;
+        bool _framePresented;
 
         public Win32Surface(Win32Window owner) => _owner = owner;
 
         /// <summary>HWND（D3D11 交换链据此创建 DXGI 交换链）；窗口销毁后为 <see cref="IntPtr.Zero"/>。</summary>
         public IntPtr Hwnd => _owner._hwnd;
+
+        internal bool IsGpuPresented => _gpuPresented;
+
+        public void SetGpuPresented(bool active) => _gpuPresented = active;
+
+        public void NotifyGpuFramePresented() => _framePresented = true;
+
+        internal void ResetFramePresented() => _framePresented = false;
+
+        internal bool ConsumeFramePresented()
+        {
+            bool v = _framePresented;
+            _framePresented = false;
+            return v;
+        }
 
         public override PixelSize Size => _owner._clientPx;
         public override double Scale => _owner.RenderScale;
@@ -1650,6 +1821,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         public ILockedFramebuffer Lock()
         {
             if (_owner._closed) throw new ObjectDisposedException(nameof(Win32Window));
+            _gpuPresented = false;
             var size = _owner._clientPx;
             if (size.IsEmpty) size = new PixelSize(1, 1);
             if (_bitmap == IntPtr.Zero || _size != size) Recreate(size);
@@ -1707,6 +1879,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         {
             if (_bitmap == IntPtr.Zero)
             {
+                // GPU 交换链（D3D11 FLIP_DISCARD）直接呈现到 HWND，不能用 GDI 刷黑覆盖/污染重定向表面。
+                if (_gpuPresented) return;
                 RECT rc;
                 if (paintRect == null)
                 {

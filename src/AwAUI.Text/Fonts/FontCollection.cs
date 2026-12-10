@@ -327,14 +327,37 @@ public sealed class FontCollection : FontManager
     }
 
     /// <summary>
-    /// 解析一个族名对应的系统字型：先按文件名猜测（少数文件），再按需查全量索引。
-    /// 返回风格最接近 <paramref name="query"/> 的字型；没有该族时返回 null。
+    /// 解析一个族名对应的系统字型：Windows 常见字体先按（族名、字重、斜体）零枚举直探单文件，
+    /// 再按文件名猜测（少数文件），最后按需查全量索引。返回风格最接近 <paramref name="query"/> 的字型；没有该族时返回 null。
     /// </summary>
     Entry? ResolveSystemFamily(string family, in FontQuery query, bool allowFullIndex)
     {
         if (_systemFonts is null || string.IsNullOrWhiteSpace(family)) return null;
         if (!_systemFamilies.TryGetValue(family, out var entries))
         {
+            // 0. Windows 零枚举直探：只加载当前请求的单个字重文件，跳过 Directory.EnumerateFiles 与 6–8 个未使用变体的 mmap。
+            if (_systemFonts is DirectorySystemFontProvider dirProvider && _systemIndex.Count == 0)
+            {
+                string effective = family;
+                if (!_generic.ContainsKey(effective) && IsGenericFamily(effective))
+                    effective = ResolveGenericDefaultFamily(effective) ?? dirProvider.DefaultFamilyName ?? effective;
+                string normalized = NormalizeFamily(effective);
+                if (normalized.Length > 0
+                    && dirProvider.TryFindDirectWindowsFontFile(normalized, query.Weight.Value, query.Style) is { } directPath)
+                {
+                    var faces = LoadSystemFaces(directPath);
+                    Entry? best = null;
+                    for (int i = 0; i < faces.Length; i++)
+                    {
+                        if (!MatchesFamily(faces[i], effective)) continue;
+                        var entry = CreateEntry(faces[i], _entries.Count + i);
+                        if (best is null || Math.Abs(entry.Descriptor.Weight.Value - query.Weight.Value) < Math.Abs(best.Descriptor.Weight.Value - query.Weight.Value))
+                            best = entry;
+                    }
+                    if (best is not null) return best;
+                }
+            }
+
             entries = LookupSystemFamily(family, allowFullIndex);
             // 只有在命中或全量索引已建立时才写入缓存（避免快速遍把需要全量索引才能发现的字族永久记为 null）
             if (entries is not null || _systemIndexBuilt)
@@ -401,7 +424,12 @@ public sealed class FontCollection : FontManager
         ["msjh"] = "Microsoft JhengHei", ["msjhbd"] = "Microsoft JhengHei",
         ["simsun"] = "SimSun", ["simhei"] = "SimHei", ["simkai"] = "KaiTi", ["simfang"] = "FangSong",
         ["mingliu"] = "MingLiU", ["malgun"] = "Malgun Gothic", ["gulim"] = "Gulim", ["batang"] = "Batang",
-        ["meiryo"] = "Meiryo", ["msgothic"] = "MS Gothic", ["yugoth"] = "Yu Gothic", ["segoeui"] = "Segoe UI",
+        ["meiryo"] = "Meiryo", ["msgothic"] = "MS Gothic", ["yugoth"] = "Yu Gothic",
+        ["segoeui"] = "Segoe UI", ["segoeuib"] = "Segoe UI", ["segoeuii"] = "Segoe UI",
+        ["segoeuil"] = "Segoe UI", ["segoeuisl"] = "Segoe UI", ["segoeuiz"] = "Segoe UI",
+        ["seguisb"] = "Segoe UI", ["seguibl"] = "Segoe UI", ["seguivar"] = "Segoe UI Variable",
+        ["seguiemj"] = "Segoe UI Emoji", ["seguisym"] = "Segoe UI Symbol",
+        ["cascadiamono"] = "Cascadia Mono", ["cascadiacode"] = "Cascadia Code",
         ["pingfang"] = "PingFang SC", ["hiraginosans"] = "Hiragino Sans",
         ["hiraginosansgb"] = "Hiragino Sans GB", ["applesdgothicneo"] = "Apple SD Gothic Neo",
         ["applegothic"] = "AppleGothic", ["arialunicode"] = "Arial Unicode MS",
@@ -412,6 +440,38 @@ public sealed class FontCollection : FontManager
     {
         if (_systemIndexBuilt || _systemFonts is null) return;
         _systemIndexBuilt = true;
+        // Windows 快路径：从注册表直接建表，避免打开数百个 .ttf 文件读 name 表；仅 .ttc/.otc 集合文件按需读面序号。
+        if (_systemFonts is DirectorySystemFontProvider dirProvider
+            && dirProvider.TryReadWindowsRegistryFontMap() is { Count: > 0 } regMap)
+        {
+            var ttcVisited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in regMap)
+            {
+                var paths = pair.Value;
+                for (int p = 0; p < paths.Count; p++)
+                {
+                    string path = paths[p];
+                    if (path.EndsWith(".ttc", StringComparison.OrdinalIgnoreCase)
+                        || path.EndsWith(".otc", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!ttcVisited.Add(path)) continue;
+                        var faces = OpenTypeNameIndex.ReadFamilyNames(path);
+                        for (int i = 0; i < faces.Count; i++)
+                            foreach (var name in faces[i])
+                            {
+                                if (!_systemIndex.TryGetValue(name, out var ttcList))
+                                    _systemIndex.Add(name, ttcList = new List<SystemFaceRef>());
+                                ttcList.Add(new SystemFaceRef(path, i));
+                            }
+                        continue;
+                    }
+                    if (!_systemIndex.TryGetValue(pair.Key, out var list))
+                        _systemIndex.Add(pair.Key, list = new List<SystemFaceRef>());
+                    list.Add(new SystemFaceRef(path, 0));
+                }
+            }
+            return;
+        }
         foreach (var path in _systemFonts.FontFiles)
         {
             var faces = OpenTypeNameIndex.ReadFamilyNames(path);

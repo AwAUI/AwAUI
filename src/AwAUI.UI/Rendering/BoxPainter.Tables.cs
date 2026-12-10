@@ -20,10 +20,10 @@ internal static partial class BoxPainter
         in BackgroundContext background)
     {
         if (border.Width <= 0 && border.Height <= 0) return;
-        if ((border.X == 0 && border.Y == 0) || IsPixelExact(s, border, widths, skipBackgroundColor: false, paintBorder: false))
+        var outer = square ? new RoundRect(border, 0) : OuterShape(s, border);
+        if ((border.X == 0 && border.Y == 0) || IsPixelExact(s, in outer, widths, skipBackgroundColor: false, paintBorder: false))
         {
-            var outer = square ? new RoundRect(border, 0) : OuterShape(s, border);
-            PaintBoxCore(dc, s, outer, widths, scale, skipBackgroundColor: false, background.At(border.X, border.Y), paintBorder: false);
+            PaintBoxCore(dc, s, in outer, widths, scale, skipBackgroundColor: false, background.At(border.X, border.Y), paintBorder: false);
             return;
         }
         // 与 PaintBox 相同：非平凡的几何在盒局部坐标中录制

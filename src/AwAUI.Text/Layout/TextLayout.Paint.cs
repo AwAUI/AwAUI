@@ -120,6 +120,25 @@ public sealed partial class TextLayout
     }
 
     /// <summary>
+    /// 根空间直出绘制快路径：当调用方处于 2 的幂次缩放且无外部平移/变换时，单 run 无装饰无阴影文本直接以
+    /// <c>origin + r</c> 录制单条 <see cref="DrawingContext.DrawGlyphRun"/>（IEEE-754 逐位等价），省去每段 3 条
+    /// <c>Save / Translate / Restore</c> 命令与渲染端状态栈开销；其余情形自动回退到 <see cref="PaintOps"/>。
+    /// </summary>
+    public void PaintDirect(DrawingContext dc, Point origin, Paint? colorOverride = null)
+    {
+        if (dc is null) throw new ArgumentNullException(nameof(dc));
+        EnsureLayout();
+        var data = _paintData ??= BuildPaintData(null);
+        if (data.Runs.Length == 1 && data.Under.Length == 0 && data.Through.Length == 0 && data.Shadows.Length == 0)
+        {
+            ref readonly var r = ref data.Runs[0];
+            dc.DrawGlyphRun(r.Run, new Point(origin.X + r.X, origin.Y + r.Y), colorOverride ?? r.Paint);
+            return;
+        }
+        PaintOps(dc, origin, data, default, 0, colorOverride);
+    }
+
+    /// <summary>
     /// 只绘制段落的一部分：按文本偏移 <paramref name="breaks"/>（严格递增）把字形串、装饰线与阴影切开，使任何一条绘制命令都不跨越断点，
     /// 再只绘制「所在段的标签 <c>labels[段号]</c> 等于 <paramref name="label"/>」的命令（段号 = 不大于命令起点的断点个数，
     /// 共 <c>breaks.Length + 1</c> 段）。各段的字形位置与整体绘制时完全相同，所以把各个标签分别绘制一次，结果与 <see cref="Paint(DrawingContext, Point, Paint?)"/>
@@ -431,26 +450,52 @@ public sealed partial class TextLayout
                     float originX = line.X + groupX;
                     var group = new RunGroup(this, runs, under, through, glyphs, positions, face, size, synthetic, info, line.X, originX, baseline);
 
-                    int singleFrag = -1;
+                    int reuseUnitStart = -1, reuseUnitEnd = -1;
+                    float reuseLocalX = 0f;
+                    bool reuseRtl = false;
                     if (breaks is null && item >= 0 && line.JustifyExtra == 0)
                     {
+                        bool contiguous = true;
+                        int firstText = -1;
                         for (int k = f; k < g; k++)
                         {
-                            if (_frags[k].Edge != 0) continue;
-                            if (singleFrag >= 0) { singleFrag = -2; break; }
-                            singleFrag = k;
+                            ref readonly var fk = ref _frags[k];
+                            if (fk.Edge != 0) continue;
+                            if (firstText < 0)
+                            {
+                                firstText = k;
+                                reuseUnitStart = fk.UnitStart;
+                                reuseUnitEnd = fk.UnitEnd;
+                                reuseLocalX = fk.X - groupX;
+                                reuseRtl = (fk.Level & 1) != 0;
+                            }
+                            else if (!reuseRtl && (fk.Level & 1) == 0 && fk.UnitStart == reuseUnitEnd)
+                            {
+                                // 常见多片段行（如正文片段 + 行尾悬挂空白片段）：同向且单元连续，可直接按整区间复用 GlyphRun
+                                reuseUnitEnd = fk.UnitEnd;
+                            }
+                            else
+                            {
+                                contiguous = false;
+                                break;
+                            }
                         }
-                        if (singleFrag >= 0)
+                        if (!contiguous || firstText < 0)
                         {
-                            ref readonly var sfr = ref _frags[singleFrag];
-                            bool srtl = (sfr.Level & 1) != 0;
-                            float slocalX = sfr.X - groupX;
-                            var reused = TryReuseGlyphRun(prevRuns, ref prevHint, sfr.UnitStart, sfr.UnitEnd, slocalX, srtl);
+                            reuseUnitStart = reuseUnitEnd = -1;
+                        }
+                        else
+                        {
+                            var reused = TryReuseGlyphRun(prevRuns, ref prevHint, reuseUnitStart, reuseUnitEnd, reuseLocalX, reuseRtl);
                             if (reused is not null)
                             {
                                 group.Seg = 0;
-                                if (!sfr.Hang) group.ExtendDecoration(sfr.X, sfr.X + sfr.Width);
-                                group.FlushReused(reused, sfr.UnitStart, sfr.UnitEnd, slocalX, srtl, ref decorationBudget, ref shadowLayers);
+                                for (int k = f; k < g; k++)
+                                {
+                                    ref readonly var fk = ref _frags[k];
+                                    if (fk.Edge == 0 && !fk.Hang) group.ExtendDecoration(fk.X, fk.X + fk.Width);
+                                }
+                                group.FlushReused(reused, reuseUnitStart, reuseUnitEnd, reuseLocalX, reuseRtl, ref decorationBudget, ref shadowLayers);
                                 f = g;
                                 continue;
                             }
@@ -531,10 +576,9 @@ public sealed partial class TextLayout
                         }
                     }
                     if (group.Seg < 0) group.Seg = 0;
-                    if (singleFrag >= 0)
+                    if (reuseUnitStart >= 0)
                     {
-                        ref readonly var sfr = ref _frags[singleFrag];
-                        group.Flush(ref decorationBudget, ref shadowLayers, sfr.UnitStart, sfr.UnitEnd, sfr.X - groupX, (sfr.Level & 1) != 0);
+                        group.Flush(ref decorationBudget, ref shadowLayers, reuseUnitStart, reuseUnitEnd, reuseLocalX, reuseRtl);
                     }
                     else
                     {

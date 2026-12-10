@@ -14,18 +14,22 @@ namespace AwAUI.Rhi.D3D11;
 public sealed class D3D11Swapchain : GpuSwapchain
 {
     readonly D3D11Device _device;
+    readonly IWin32WindowSurface? _surface;
     readonly IntPtr _hwnd;
     IntPtr _swapChain;
     PixelSize _size;
     D3D11Texture? _texture;
+    bool _firstPresent = true;
     bool _disposed;
 
-    internal D3D11Swapchain(D3D11Device device, IntPtr hwnd, PixelSize size)
+    internal D3D11Swapchain(D3D11Device device, IWin32WindowSurface surface, PixelSize size)
     {
         _device = device;
-        _hwnd = hwnd;
+        _surface = surface;
+        _hwnd = surface.Hwnd;
         _size = size;
         CreateSwapchain(size);
+        _surface.SetGpuPresented(true);
     }
 
     /// <summary>IDXGISwapChain1* 指针（诊断与需要直接访问 DXGI 的代码）。</summary>
@@ -55,7 +59,8 @@ public sealed class D3D11Swapchain : GpuSwapchain
                 Stereo = 0,
                 SampleDesc = new DxgiSampleDesc { Count = 1, Quality = 0 },
                 BufferUsage = D3D11Constants.DxgiUsageRenderTargetOutput,
-                BufferCount = effects[i] == D3D11Constants.DxgiSwapEffectDiscard ? 1u : 2u,
+                // 翻转模型使用 3 缓冲，允许 GPU 与 CPU 重叠而不易因小幅帧波动退回半刷新率
+                BufferCount = effects[i] == D3D11Constants.DxgiSwapEffectDiscard ? 1u : 3u,
                 Scaling = D3D11Constants.DxgiScalingStretch,
                 SwapEffect = effects[i],
                 AlphaMode = D3D11Constants.DxgiAlphaModeIgnore,
@@ -107,14 +112,13 @@ public sealed class D3D11Swapchain : GpuSwapchain
             Com.Release(backBuffer);
             ThrowPresentError(hr, "create the swapchain back-buffer render target view");
         }
-        // 后备缓冲由交换链拥有；这里只持有额外引用与 RTV，Present 后释放。它不作为着色器输入使用，
-        // 因此 Usage 只声明 RenderTarget。
+        // 后备缓冲由交换链拥有；在 D3D11 翻转模型下 GetBuffer(0) 与其 RTV 可跨帧复用，仅在 Resize / Release / 错误时释放。
         _texture = new D3D11Texture(backBuffer, IntPtr.Zero, rtv, _size.Width, _size.Height,
             GpuTextureFormat.Bgra8Unorm, D3D11Constants.DxgiFormatB8G8R8A8Unorm, GpuTextureUsage.RenderTarget);
         return _texture;
     }
 
-    /// <summary>命令列表提交时呈现最近一次取得的图像（同步到垂直回扫）。</summary>
+    /// <summary>命令列表提交时呈现最近一次取得的图像（首帧立即呈现缩短启动延迟，后续同步到垂直回扫）。</summary>
     internal void PresentFrame()
     {
         if (_swapChain == IntPtr.Zero)
@@ -122,9 +126,15 @@ public sealed class D3D11Swapchain : GpuSwapchain
             ReleaseTexture();
             return;
         }
-        int hr = Com.Present(_swapChain, 1, 0);
-        ReleaseTexture();
-        if (hr < 0) ThrowPresentError(hr, "present the D3D11 swapchain");
+        uint syncInterval = _firstPresent ? 0u : 1u;
+        _firstPresent = false;
+        int hr = Com.Present(_swapChain, syncInterval, 0);
+        if (hr >= 0) _surface?.NotifyGpuFramePresented();
+        if (hr < 0)
+        {
+            ReleaseTexture();
+            ThrowPresentError(hr, "present the D3D11 swapchain");
+        }
     }
 
     void ThrowPresentError(int hr, string operation)
@@ -144,6 +154,7 @@ public sealed class D3D11Swapchain : GpuSwapchain
     {
         if (_disposed) return;
         _disposed = true;
+        _surface?.SetGpuPresented(false);
         ReleaseTexture();
         Com.Release(_swapChain);
         _swapChain = IntPtr.Zero;

@@ -196,6 +196,12 @@ public abstract class Component : Node
     /// </summary>
     protected Window? HostWindow => _root?.Host?.TopLevel;
 
+    /// <summary>
+    /// 应用级窗口管理器（design/35，D76）：优先读取祖先 <see cref="Provide{T}"/> 注入的 <see cref="WindowManager"/>
+    /// （便于测试替身），否则回落至 <see cref="Application.Current"/> 的默认窗口管理器。
+    /// </summary>
+    protected WindowManager? WindowManager => TryUse<WindowManager>(out var mgr) ? mgr : Application.Current?.WindowManager;
+
     /// <summary>组件树中最近的祖先组件（DevTools、上下文与错误边界沿它查找）。</summary>
     public Component? ParentComponent => _parent;
 

@@ -51,6 +51,7 @@ internal static unsafe class User32
     [DllImport(Lib, ExactSpelling = true)] public static extern int SetForegroundWindow(IntPtr hwnd);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr GetActiveWindow();
     [DllImport(Lib, ExactSpelling = true)] public static extern int EnableWindow(IntPtr hwnd, int enable);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int FlashWindowEx(FLASHWINFO* info);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr SetParent(IntPtr child, IntPtr newParent);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr SetFocus(IntPtr hwnd);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr BeginDeferWindowPos(int numWindows);
@@ -89,6 +90,7 @@ internal static unsafe class User32
     // ------------------------------------------------------------ 绘制
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr BeginPaint(IntPtr hwnd, PAINTSTRUCT* ps);
     [DllImport(Lib, ExactSpelling = true)] public static extern int EndPaint(IntPtr hwnd, PAINTSTRUCT* ps);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int UpdateWindow(IntPtr hwnd);
     [DllImport(Lib, ExactSpelling = true)] public static extern int InvalidateRect(IntPtr hwnd, RECT* rect, int erase);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr GetDC(IntPtr hwnd);
     [DllImport(Lib, ExactSpelling = true)] public static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
@@ -376,6 +378,12 @@ internal static class Const
     public const uint WM_POINTERWHEEL = 0x024E;
     public const uint WM_POINTERHWHEEL = 0x024F;
     public const uint WM_NCLBUTTONDOWN = 0x00A1;
+    public const uint WM_NCCALCSIZE = 0x0083;
+    public const uint FLASHW_STOP = 0;
+    public const uint FLASHW_CAPTION = 0x00000001;
+    public const uint FLASHW_TRAY = 0x00000002;
+    public const uint FLASHW_ALL = FLASHW_CAPTION | FLASHW_TRAY;
+    public const uint FLASHW_TIMERNOFG = 0x0000000C;
     public const uint WM_MOUSELEAVE = 0x02A3;
     public const uint WM_DPICHANGED = 0x02E0;
     public const uint WM_DISPLAYCHANGE = 0x007E;
@@ -392,6 +400,14 @@ internal static class Const
     public const int WA_INACTIVE = 0;
     public const int HTCLIENT = 1;
     public const int HTCAPTION = 2;
+    public const int HTLEFT = 10;
+    public const int HTRIGHT = 11;
+    public const int HTTOP = 12;
+    public const int HTTOPLEFT = 13;
+    public const int HTTOPRIGHT = 14;
+    public const int HTBOTTOM = 15;
+    public const int HTBOTTOMLEFT = 16;
+    public const int HTBOTTOMRIGHT = 17;
     public const int WHEEL_DELTA = 120;
     public const uint WM_SETTINGCHANGE = 0x001A;
     public const uint SPI_GETWHEELSCROLLLINES = 0x0068, SPI_SETWHEELSCROLLLINES = 0x0069;

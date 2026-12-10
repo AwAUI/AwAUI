@@ -63,9 +63,15 @@ internal static partial class BoxPainter
     }
 
     /// <summary>边框盒的圆角矩形（百分比半径相对边框盒；重叠时按 CSS 等比缩小）。</summary>
-    public static RoundRect OuterShape(ComputedStyle s, Rect r) =>
-        new(r, Corner(s.BorderTopLeftRadius, r), Corner(s.BorderTopRightRadius, r),
-            Corner(s.BorderBottomRightRadius, r), Corner(s.BorderBottomLeftRadius, r));
+    public static RoundRect OuterShape(ComputedStyle s, Rect r)
+    {
+        var tl = s.BorderTopLeftRadius;
+        var tr = s.BorderTopRightRadius;
+        var br = s.BorderBottomRightRadius;
+        var bl = s.BorderBottomLeftRadius;
+        if (tl.IsZero && tr.IsZero && br.IsZero && bl.IsZero) return new RoundRect(r, 0);
+        return new(r, Corner(tl, r), Corner(tr, r), Corner(br, r), Corner(bl, r));
+    }
 
     /// <summary>内边距盒（边框内缘）的圆角矩形：内缘半径 = 外缘半径 − 相邻边框宽度（不小于 0）。</summary>
     public static RoundRect InnerShape(in RoundRect outer, in BorderWidths b)
@@ -85,15 +91,25 @@ internal static partial class BoxPainter
     public static void PaintBox(DrawingContext dc, ComputedStyle s, Rect border, float scale, bool skipBackgroundColor, in BackgroundContext background = default)
     {
         if (border.Width <= 0 && border.Height <= 0) return;
+        PaintBox(dc, s, border, OuterShape(s, border), scale, skipBackgroundColor, in background);
+    }
+
+    /// <summary>复用调用方已计算的 <paramref name="outer"/>，避免同一元素在绘制与命中测试间重复求圆角盒。</summary>
+    public static void PaintBox(DrawingContext dc, ComputedStyle s, Rect border, in RoundRect outer, float scale, bool skipBackgroundColor, in BackgroundContext background = default)
+    {
+        if (border.Width <= 0 && border.Height <= 0) return;
         var widths = GetBorderWidths(s, scale);
-        if ((border.X == 0 && border.Y == 0) || IsPixelExact(s, border, widths, skipBackgroundColor, paintBorder: true))
+        if ((border.X == 0 && border.Y == 0) || IsPixelExact(s, in outer, widths, skipBackgroundColor, paintBorder: true))
         {
-            PaintBoxCore(dc, s, OuterShape(s, border), widths, scale, skipBackgroundColor, background.At(border.X, border.Y), paintBorder: true);
+            PaintBoxCore(dc, s, in outer, widths, scale, skipBackgroundColor, background.At(border.X, border.Y), paintBorder: true);
             return;
         }
         dc.Save();
         dc.Translate(border.X, border.Y);
-        PaintBoxCore(dc, s, OuterShape(s, new Rect(0, 0, border.Width, border.Height)), widths, scale, skipBackgroundColor,
+        var localOuter = outer.IsRect
+            ? new RoundRect(new Rect(0, 0, border.Width, border.Height), 0)
+            : new RoundRect(new Rect(0, 0, border.Width, border.Height), outer.TopLeft, outer.TopRight, outer.BottomRight, outer.BottomLeft);
+        PaintBoxCore(dc, s, in localOuter, widths, scale, skipBackgroundColor,
             background.LocalTo(border.X, border.Y), paintBorder: true);
         dc.Restore();
     }
@@ -103,11 +119,11 @@ internal static partial class BoxPainter
     /// （内容盒可能含未对齐的内边距），边框四边同色、不透明且都是实线（整环）。这样的命令覆盖率只有 0 / 1（快路径按四舍五入取整像素），
     /// 按绝对坐标录制与盒局部坐标录制逐位相同，不必平移。
     /// </summary>
-    static bool IsPixelExact(ComputedStyle s, Rect border, in BorderWidths widths, bool skipBackgroundColor, bool paintBorder)
+    static bool IsPixelExact(ComputedStyle s, in RoundRect outer, in BorderWidths widths, bool skipBackgroundColor, bool paintBorder)
     {
         if (!s.BoxShadow.IsNone || !s.BackgroundImage.IsNone) return false;
         if (paintBorder && HasBorderImage(s)) return false;
-        if (!OuterShape(s, border).IsRect) return false;
+        if (!outer.IsRect) return false;
         if (!skipBackgroundColor)
         {
             var bg = s.ResolveColor(s.BackgroundColor);

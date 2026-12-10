@@ -1,4 +1,5 @@
 using System;
+using AwAUI.Css;
 using AwAUI.Graphics;
 using AwAUI.Platform;
 using AwAUI.Text;
@@ -56,6 +57,12 @@ public sealed class SingleViewApplicationLifetime : ApplicationLifetime
     public Action<UIHost>? HostConfigured { get; set; }
 
     internal override IWindowHostProvider? WindowHostProvider => null;
+
+    internal override WindowManager CreateDefaultWindowManager() => new SingleViewWindowManager();
+
+    internal override void NotifyStyleSheetAdded(StyleSheet sheet) => _host?.AddStyleSheet(sheet);
+
+    internal override void NotifyStyleSheetRemoved(StyleSheet sheet) => _host?.RemoveStyleSheet(sheet);
 
     /// <summary>
     /// 启动并将 <paramref name="application"/> 挂载到 <see cref="Window"/>，不阻塞当前线程。

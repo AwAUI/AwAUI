@@ -877,6 +877,70 @@ public sealed partial class TextLayout
         return true;
     }
 
+    /// <summary>
+    /// 纯文本内容原地快更（样式、字体与段落配置完全不变）：直接复用当前 <see cref="_style"/>、<see cref="_strutStyle"/>、
+    /// <see cref="_styles"/> 与主字型，一步原地刷新 <see cref="_units"/> / <see cref="_segments"/> / <see cref="_directGlyphs"/>，
+    /// 彻底跳过 <see cref="ParagraphBuilder"/> 构造与样式表查询。仅对非共享、无富文本、当前已命中单样式 ASCII 快路径的布局生效。
+    /// </summary>
+    public bool TryUpdateTextOnlyFastAscii(string text)
+    {
+        if (string.IsNullOrEmpty(text) || _isShared || _directGlyphs is null || _rich is not null)
+            return false;
+        if (_items.Length != 1 || _styles.Length != 1)
+            return false;
+        var info0 = _styles[0];
+        if (info0.Primary is not OpenType.OpenTypeFace otFace)
+            return false;
+
+        Item[]? itemsBuf = _items;
+        Unit[]? unitsBuf = _units;
+        Segment[]? segsBuf = _segments;
+        if (!TryPopulateFastSingleAscii(_style, text, otFace, info0, _strutStyle,
+                ref itemsBuf, ref unitsBuf, out int fastUnitCount, ref segsBuf, out int fastSegCount,
+                out var fastDirectGlyphs, out float fastAbove, out float fastBelow, out float fastXHeight))
+            return false;
+
+        _source = text;
+        _text = text;
+        _shapeText = text;
+        _strutAbove = fastAbove;
+        _strutBelow = fastBelow;
+        _strutXHeight = fastXHeight;
+        _items = itemsBuf!;
+        _directGlyphs = fastDirectGlyphs;
+        _units = unitsBuf!;
+        _unitCount = fastUnitCount;
+        _segments = segsBuf!;
+        _segmentCount = fastSegCount;
+
+        if (_paintData is not null)
+        {
+            _reusableFastPaintData = _paintData;
+            _paintData = null;
+        }
+        if (_reusableFastPaintData is { Runs.Length: 1 } rp)
+            rp.Runs[0] = default;
+        if (_layoutExtras is { } ex)
+        {
+            ex.PrevPaintRuns = null;
+            ex.SegmentPaintData = null;
+            ex.SegmentBreaks = null;
+            ex.RangeMaskData = null;
+            ex.RangeMaskBreaks = null;
+            ex.Prefix = null;
+            ex.GlyphPrefix = null;
+            ex.Ellipses?.Clear();
+        }
+        _laidOut = false;
+        _maxWidth = float.NaN;
+        _exceeded = false;
+        _width = 0f;
+        _height = 0f;
+        _minIntrinsic = float.NaN;
+        _maxIntrinsic = float.NaN;
+        return true;
+    }
+
     static unsafe bool TryPopulateFastSingleAscii(
         ParagraphStyle paragraphStyle,
         string text,

@@ -17,6 +17,7 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     static readonly object s_logGate = new();
     static volatile bool s_available = true;
     static readonly Lazy<bool> s_enabled = new(ReadEnabled);
+    static volatile bool s_uiaInitialized;
 
     readonly Win32Platform _platform;
     readonly Win32Window _window;
@@ -25,11 +26,13 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     readonly Dictionary<int, Win32UiaNode> _providers = new();
 
     volatile bool _disposed;
+    volatile bool _providerExposed;
     IntPtr _hwnd;
 
     // 客户端探测：NeedsUpdates 每个渲染帧都会被查询，UiaClientsAreListening 不宜每帧调用。
     static readonly long ListeningCheckInterval = (long)(Stopwatch.Frequency * 0.5);
     static readonly long ClientActivityHold = (long)(Stopwatch.Frequency * 10.0);
+    const int MaxPropertyEventsPerUpdate = 32;
 
     long _lastClientActivityTicks;
     long _listeningCheckedTicks;
@@ -40,6 +43,7 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     {
         _platform = platform ?? throw new ArgumentNullException(nameof(platform));
         _window = window ?? throw new ArgumentNullException(nameof(window));
+        EnsureUiaInitialized();
         _core.ActionHandler = ExecuteAction;
     }
 
@@ -50,6 +54,9 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     /// <summary>环境变量 <c>AWAUI_WIN32_UIA=0</c> 关闭桥；UIA 调用失败会全局关闭。</summary>
     internal static bool IsEnabled => FeatureEnabled && s_available && s_enabled.Value;
 
+    /// <summary>配置是否启用（不读取运行时失败标记，也不触发 <see cref="s_enabled"/> 缓存）。</summary>
+    internal static bool IsConfiguredEnabled => FeatureEnabled && ReadEnabled();
+
     /// <summary>
     /// 没有辅助技术客户端时跳过语义树重建与推送。读屏器 / 自动化工具注册了 UIA 事件时由
     /// <c>UiaClientsAreListening</c> 报告；只按需查询节点的客户端由最近的 provider 请求保持 10 秒。
@@ -58,7 +65,7 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     {
         get
         {
-            if (!IsEnabled) return false;
+            if (!IsEnabled || !_providerExposed) return false;
             long now = Stopwatch.GetTimestamp();
             if (now - Interlocked.Read(ref _lastClientActivityTicks) < ClientActivityHold) return true;
             if (now - _listeningCheckedTicks >= ListeningCheckInterval)
@@ -84,8 +91,11 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     }
 
     /// <summary>记录一次来自辅助技术的 UIA 调用（provider 属性、导航、动作）。</summary>
-    internal void MarkClientActive() =>
+    internal void MarkClientActive()
+    {
+        _providerExposed = true;
         Interlocked.Exchange(ref _lastClientActivityTicks, Stopwatch.GetTimestamp());
+    }
     internal static bool IsRootObjectRequest(IntPtr lParam) =>
         unchecked((int)lParam.ToInt64()) == Win32UiaConstants.RootObjectId;
 
@@ -101,10 +111,30 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
         return !string.Equals(value, "0", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// 在首个 WM_GETOBJECT 之前强制 UIA 完成进程内初始化。否则 STA 线程上 UiaReturnRawElementProvider
+    /// 可能重入 WM_GETOBJECT（AccessKit issue #37 记录的 Windows 竞态），在窗口过程中造成递归初始化/崩溃。
+    /// </summary>
+    internal static void EnsureUiaInitialized()
+    {
+        if (s_uiaInitialized) return;
+        try
+        {
+            var controlTypeProperty = new Guid("CA774FEA-28AC-4BC2-94CA-ACEC6D6C10A3");
+            // AutomationIdentifierType_Property = 0。返回值不需要；调用本身足以让 uiautomationcore 初始化。
+            _ = UiaLookupId(0, &controlTypeProperty);
+            s_uiaInitialized = true;
+        }
+        catch (Exception e)
+        {
+            Disable(e);
+        }
+    }
+
     /// <summary>语义树快照更新（UI 线程）：按 Version 增量重建，并只对变化发事件。</summary>
     public override void Update(AccessibilitySnapshot snapshot)
     {
-        if (_disposed || !IsEnabled) return;
+        if (_disposed || !IsEnabled || !_providerExposed) return;
         if (!_core.TryUpdate(snapshot, out var previous)) return;
         _lastSnapshotVersion = snapshot.Version;
         var current = _core.Index;
@@ -235,8 +265,24 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     /// <summary>WM_GETOBJECT：把根 provider 交给 UIA。失败返回 <see cref="IntPtr.Zero"/> 并记录。</summary>
     internal IntPtr HandleGetObject(IntPtr hwnd, IntPtr wParam, IntPtr lParam)
     {
+        // 窗口过程是 native → managed 边界：任何逃逸异常都可能直接终结进程。UIA 出错时宁可关闭桥，
+        // 也不能让异常穿过 WM_GETOBJECT。
+        try
+        {
+            return HandleGetObjectCore(hwnd, wParam, lParam);
+        }
+        catch (Exception e)
+        {
+            Disable(e);
+            return IntPtr.Zero;
+        }
+    }
+
+    IntPtr HandleGetObjectCore(IntPtr hwnd, IntPtr wParam, IntPtr lParam)
+    {
         if (_disposed || !IsEnabled) return IntPtr.Zero;
         if (hwnd != IntPtr.Zero) _hwnd = hwnd;
+        _providerExposed = true;
         MarkClientActive();
         // 客户端首次接入：补齐没有客户端期间跳过的更新（WM_GETOBJECT 在 UI 线程上，可安全重建语义树）。
         RefreshSnapshot();
@@ -277,7 +323,7 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     /// <summary>窗口获得焦点时通知 UIA 当前焦点元素（失去焦点由系统转到其他窗口处理）。</summary>
     internal void OnWindowFocusChanged(bool focused)
     {
-        if (!focused || _disposed || !IsEnabled) return;
+        if (!focused || _disposed || !IsEnabled || !_providerExposed) return;
         int nodeId = _core.FindFocusedId(_core.RootId);
         if (nodeId < 0) return;
         RaiseAutomationEvent(nodeId, Win32UiaEventIds.AutomationFocusChanged);
@@ -286,8 +332,21 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     void RaiseEvents(Win32AccessibilityDiff diff, Win32AccessibilityIndex previous, Win32AccessibilityIndex current)
     {
         for (int i = 0; i < diff.Structures.Count; i++) RaiseStructureChanged(diff.Structures[i]);
-        for (int i = 0; i < diff.Properties.Count; i++)
-            RaisePropertyChanged(diff.Properties[i], previous, current);
+        if (diff.Properties.Count > MaxPropertyEventsPerUpdate)
+        {
+            if (_core.RootId >= 0)
+                RaiseStructureChanged(new Win32AccessibilityStructureChange
+                {
+                    ParentId = _core.RootId,
+                    ChangeType = Win32UiaConstants.StructureChangeChildrenInvalidated,
+                    ChildIds = Array.Empty<int>(),
+                });
+        }
+        else
+        {
+            for (int i = 0; i < diff.Properties.Count; i++)
+                RaisePropertyChanged(diff.Properties[i], previous, current);
+        }
         if (diff.FocusChanged) RaiseAutomationEvent(diff.FocusedNodeId, Win32UiaEventIds.AutomationFocusChanged);
         for (int i = 0; i < diff.Notifications.Count; i++) RaiseNotification(diff.Notifications[i]);
     }
@@ -444,7 +503,7 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     internal void Dispose()
     {
         if (_disposed) return;
-        var rootPointer = GetRootPointer(addRef: false);
+        var rootPointer = _providerExposed ? GetRootPointer(addRef: false) : IntPtr.Zero;
         _disposed = true;
         if (rootPointer != IntPtr.Zero)
         {

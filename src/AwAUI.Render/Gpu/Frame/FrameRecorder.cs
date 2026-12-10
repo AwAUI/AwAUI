@@ -67,6 +67,15 @@ internal sealed partial class FrameRecorder
     readonly ByteMaskSink _byteSink = new();
     readonly GlyphRasterizer _glyphRasterizer;
     readonly ShadowRasterizer _shadows;
+    // 单项 MRU 缓存：帧内连续字形串通常共享同一字体与字号，跳过每串 ConditionalWeakTable 与字典哈希查询
+    AwAUI.Graphics.Text.FontFace? _lastColorFace;
+    ColorGlyphTables? _lastColorTables;
+    AwAUI.Graphics.Text.FontFace? _lastGlyphFace;
+    AwAUI.Graphics.Text.FontVariation _lastGlyphVariation;
+    int _lastGlyphSizeBucket;
+    GlyphStyle _lastGlyphStyle;
+    int _lastGlyphBoldBucket;
+    GlyphCache.FaceFastBucket? _lastGlyphBucket;
     readonly Stack<State> _stack = new();
     readonly Stack<LayerFrame> _layers = new();
     readonly Stack<LayerFrame> _freeLayerFrames = new();
@@ -435,6 +444,10 @@ internal sealed partial class FrameRecorder
         for (int i = 0; i < _clipPoolUsed; i++) _clipPool[i].ClearReferences();
         _clipPoolUsed = 0;
         ReleaseOuterScratch();
+        _lastColorFace = null;
+        _lastColorTables = null;
+        _lastGlyphFace = null;
+        _lastGlyphBucket = null;
         _graph = null!;
         _target = null!;
     }
@@ -1142,7 +1155,7 @@ internal sealed partial class FrameRecorder
     }
 
     /// <summary>A8 掩码实例：覆盖率取自图集 <paramref name="slot"/>，掩码左上角对应设备像素 (<paramref name="left"/>, <paramref name="top"/>)。</summary>
-    void EmitMask(GpuQuadInstance q, AtlasSlot slot, int left, int top, PixelRect bounds, LutSource lut, BlendMode mode)
+    void EmitMask(ref GpuQuadInstance q, AtlasSlot slot, int left, int top, PixelRect bounds, LutSource lut, BlendMode mode)
     {
         slot.Touch(_frame);
         q.Bounds = Box(bounds);
@@ -1339,7 +1352,7 @@ internal sealed partial class FrameRecorder
         var q = new GpuQuadInstance();
         if (!SetPaint(ref q, paint, brush, out var lut, out var mode)) return;
 
-        if (PathMask(path, null, ctm, area, aa, out var slot)) EmitMask(q, slot, area.X, area.Y, area, lut, mode);
+        if (PathMask(path, null, ctm, area, aa, out var slot)) EmitMask(ref q, slot, area.X, area.Y, area, lut, mode);
     }
 
     /// <summary>
@@ -1370,17 +1383,17 @@ internal sealed partial class FrameRecorder
         if (!SetPaint(ref q, paint, brush, out var lut, out var mode)) return true;
 
         if (hole.Y > area.Y)
-            EmitTiledPathMask(q, path, stroke, ctm, PixelRect.FromLTRB(area.X, area.Y, area.Right, hole.Y), aa, lut, mode);
+            EmitTiledPathMask(ref q, path, stroke, ctm, PixelRect.FromLTRB(area.X, area.Y, area.Right, hole.Y), aa, lut, mode);
         if (area.Bottom > hole.Bottom)
-            EmitTiledPathMask(q, path, stroke, ctm, PixelRect.FromLTRB(area.X, hole.Bottom, area.Right, area.Bottom), aa, lut, mode);
+            EmitTiledPathMask(ref q, path, stroke, ctm, PixelRect.FromLTRB(area.X, hole.Bottom, area.Right, area.Bottom), aa, lut, mode);
         if (hole.X > area.X)
-            EmitTiledPathMask(q, path, stroke, ctm, PixelRect.FromLTRB(area.X, hole.Y, hole.X, hole.Bottom), aa, lut, mode);
+            EmitTiledPathMask(ref q, path, stroke, ctm, PixelRect.FromLTRB(area.X, hole.Y, hole.X, hole.Bottom), aa, lut, mode);
         if (area.Right > hole.Right)
-            EmitTiledPathMask(q, path, stroke, ctm, PixelRect.FromLTRB(hole.Right, hole.Y, area.Right, hole.Bottom), aa, lut, mode);
+            EmitTiledPathMask(ref q, path, stroke, ctm, PixelRect.FromLTRB(hole.Right, hole.Y, area.Right, hole.Bottom), aa, lut, mode);
         return true;
     }
 
-    void EmitTiledPathMask(GpuQuadInstance q, VectorPath path, Stroke stroke, in Matrix3x2 ctm, PixelRect strip, bool aa, LutSource lut, BlendMode mode)
+    void EmitTiledPathMask(ref GpuQuadInstance q, VectorPath path, Stroke stroke, in Matrix3x2 ctm, PixelRect strip, bool aa, LutSource lut, BlendMode mode)
     {
         int max = _atlas.PageSize;
         for (int y = strip.Y; y < strip.Bottom; y += max)
@@ -1391,7 +1404,7 @@ internal sealed partial class FrameRecorder
                 int w = Math.Min(max, strip.Right - x);
                 var tile = new PixelRect(x, y, w, h);
                 if (PathMask(path, stroke, ctm, tile, aa, out var slot))
-                    EmitMask(q, slot, tile.X, tile.Y, tile, lut, mode);
+                    EmitMask(ref q, slot, tile.X, tile.Y, tile, lut, mode);
             }
         }
     }
@@ -1407,7 +1420,7 @@ internal sealed partial class FrameRecorder
         var q = new GpuQuadInstance();
         if (!SetPaint(ref q, paint, brush, out var lut, out var mode)) return;
 
-        if (PathMask(path, stroke, ctm, area, aa, out var slot)) EmitMask(q, slot, area.X, area.Y, area, lut, mode);
+        if (PathMask(path, stroke, ctm, area, aa, out var slot)) EmitMask(ref q, slot, area.X, area.Y, area, lut, mode);
     }
 
     /// <summary>路径（或其描边）在 <paramref name="area"/> 内的 A8 覆盖率：先查跨帧缓存，未命中时用与软件后端相同的光栅器生成。</summary>
@@ -1700,7 +1713,7 @@ internal sealed partial class FrameRecorder
         }
         slot.Commit();
         var q = new GpuQuadInstance { Color = GradientLuts.Premultiply(c.Color) };
-        EmitMask(q, slot, outRect.X, outRect.Y, outRect, default, BlendMode.SrcOver);
+        EmitMask(ref q, slot, outRect.X, outRect.Y, outRect, default, BlendMode.SrcOver);
     }
 
     // ---------------------------------------------------------------- 图层

@@ -112,7 +112,7 @@ internal sealed partial class FrameRecorder
         }
         else if (PathMask(path!, null, ctm, area, aa, out var slot))
         {
-            EmitMask(q, slot, area.X, area.Y, area, texture, BlendMode.SrcOver);
+            EmitMask(ref q, slot, area.X, area.Y, area, texture, BlendMode.SrcOver);
         }
     }
 
@@ -184,7 +184,7 @@ internal sealed partial class FrameRecorder
             }
             else if (PathMask(path!, null, ctm, area, aa, out var slot))
             {
-                EmitMask(q, slot, area.X, area.Y, area, extRef, BlendMode.SrcOver);
+                EmitMask(ref q, slot, area.X, area.Y, area, extRef, BlendMode.SrcOver);
             }
             return;
         }

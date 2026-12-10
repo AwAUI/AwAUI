@@ -576,7 +576,11 @@ public sealed partial class RenderPipeline
                     continue;
                 }
                 if (c.Render?.Style is { } cs && cs.Position is CssPosition.Absolute or CssPosition.Fixed) continue;
-                if (c.Render is { Kind: BoxKind.Paragraph or BoxKind.Inline }) c.MarkDirty(ElementDirtyFlags.Paint);
+                if (c.Render is { Kind: BoxKind.Paragraph or BoxKind.Inline } cb)
+                {
+                    c.MarkDirty(ElementDirtyFlags.Paint);
+                    if (cb.Paragraph is { } p) p.LastBuiltStyle = null;
+                }
                 stack.Push(c);
             }
         }

@@ -101,6 +101,8 @@ public sealed partial class TextLayout
         _laidOut = true;
         if (TryLayoutSingleFastAsciiLine(maxWidth))
             return;
+        if (TryLayoutSimpleLtrLines(maxWidth))
+            return;
         _lines.Clear();
         _frags.Clear();
         var ranges = t_ranges ?? new System.Collections.Generic.List<(int Start, int End)>(4);
@@ -214,6 +216,193 @@ public sealed partial class TextLayout
             LastInParagraph = true,
             HasEllipsis = false,
         });
+        return true;
+    }
+
+    /// <summary>
+    /// 单样式纯 LTR 段落（无双向混排、无占位盒、无行内边距、无省略号、非两端对齐/balance、无缩进）的 O(词段数) 单趟断行快路径：
+    /// 复用已预累加的 <see cref="_segments"/> 宽度直接产出 <see cref="_lines"/> 与 <see cref="_frags"/>，
+    /// 省去 <c>FinishLine</c> 对全部字符的 3 次重复 <c>SumOuter</c> / <c>SumAdvance</c> 遍历与临时列表分配。
+    /// 遇到窄容器强制词内紧急断行或硬换行时回退到通用 <see cref="LayoutLines"/>。
+    /// </summary>
+    bool TryLayoutSimpleLtrLines(float maxWidth)
+    {
+        if (_unitCount <= 0 || _segmentCount <= 0 || _items.Length != 1 || _items[0].Placeholder >= 0)
+            return false;
+        if ((_items[0].Level & 1) != 0 || (_singleParaLevel & 1) != 0)
+            return false;
+        if (_rich is { } r && (r.EdgeBefore is not null || r.Placeholders.Length > 0 || r.ParaStarts is not null))
+            return false;
+        if (!string.IsNullOrEmpty(_style.Ellipsis) || _style.TextAlign == TextAlign.Justify
+            || _style.TextWrapStyle == TextWrapStyle.Balance)
+            return false;
+        if (_style.TextIndent != 0f || _style.TextIndentPercent != 0f)
+            return false;
+
+        bool wrap = _style.Wraps && !float.IsPositiveInfinity(maxWidth);
+        bool emergency = _style.OverflowWrap != OverflowWrap.Normal;
+        int maxLines = _style.MaxLines > 0 ? _style.MaxLines : int.MaxValue;
+        float limit = maxWidth + Epsilon;
+        int segCount = _segmentCount;
+
+        // 预检：若有硬换行或首个超宽词需紧急词内断行，直接交给通用路径保持 100% 边界一致性
+        for (int i = 0; i < segCount; i++)
+        {
+            ref readonly var sg = ref _segments[i];
+            if (sg.Mandatory) return false;
+            if (wrap && emergency && sg.Width - sg.Hang > limit) return false;
+        }
+
+        if (_paintData is { Runs.Length: > 0 } prevPaint)
+        {
+            if (_directGlyphs is not null && _lines.Count == 1 && _layoutExtras is null)
+                _reusableFastPaintData = prevPaint;
+            else
+                Extras.PrevPaintRuns = prevPaint.Runs;
+        }
+        _paintData = null;
+        if (_layoutExtras is { } ex)
+        {
+            ex.SegmentPaintData = null;
+            ex.SegmentBreaks = null;
+            ex.RangeMaskData = null;
+            ex.RangeMaskBreaks = null;
+            ex.Ellipses?.Clear();
+        }
+
+        float above = Math.Max(_strutAbove, _items[0].Above);
+        float below = Math.Max(_strutBelow, _items[0].Below);
+        float lineHeight = above + below;
+
+        int estLines = wrap && _segments[0].Width > 0
+            ? Math.Min(segCount, Math.Max(4, (int)(segCount * 16f / Math.Max(16f, maxWidth)) + 4))
+            : 1;
+        _lines.Reset(estLines);
+        _frags.Reset(estLines * 2);
+
+        float widest = 0f;
+        float y = 0f;
+        int seg = 0;
+        int lastUnitEnd = 0;
+        while (seg < segCount && _lines.Count < maxLines)
+        {
+            int lineStart = _segments[seg].UnitStart;
+            float w = 0f;
+            int lastSeg = seg;
+            bool hasContent = false;
+
+            while (seg < segCount)
+            {
+                ref readonly var sg = ref _segments[seg];
+                if (wrap && hasContent && w + sg.Width - sg.Hang > limit)
+                    break;
+                w += sg.Width;
+                lastSeg = seg;
+                if (!hasContent)
+                {
+                    for (int k = sg.UnitStart; k < sg.UnitEnd; k++)
+                    {
+                        if ((_units[k].Flags & UnitFlags.Removed) == 0) { hasContent = true; break; }
+                    }
+                }
+                seg++;
+            }
+
+            ref readonly var endSg = ref _segments[lastSeg];
+            int lineEnd = endSg.UnitEnd;
+            lastUnitEnd = lineEnd;
+
+            // 悬挂空白：通常只落在末段的尾部（endSg.HangStart..lineEnd），若跨过整段纯空白则向前补齐
+            int hangStart = endSg.HangStart;
+            float hangWidth = endSg.Hang;
+            if (hangStart == endSg.UnitStart)
+            {
+                while (hangStart > lineStart && (_units[hangStart - 1].Flags & UnitFlags.Hang) != 0)
+                {
+                    hangStart--;
+                    hangWidth += _units[hangStart].Advance;
+                }
+            }
+            float contentWidth = Math.Max(0f, w - hangWidth);
+            if (contentWidth > widest) widest = contentWidth;
+
+            int fragStart = _frags.Count;
+            if (hangStart > lineStart)
+            {
+                _frags.Add(new Frag
+                {
+                    Item = 0,
+                    UnitStart = lineStart,
+                    UnitEnd = hangStart,
+                    Level = 0,
+                    Hang = false,
+                    Edge = 0,
+                    X = 0f,
+                    Width = contentWidth,
+                });
+            }
+            if (hangStart < lineEnd)
+            {
+                _frags.Add(new Frag
+                {
+                    Item = 0,
+                    UnitStart = hangStart,
+                    UnitEnd = lineEnd,
+                    Level = 0,
+                    Hang = true,
+                    Edge = 0,
+                    X = contentWidth,
+                    Width = hangWidth,
+                });
+            }
+            int fragCount = _frags.Count - fragStart;
+            int startOffset = _units[lineStart].Start;
+            int endOffset = _units[lineEnd - 1].End;
+
+            _lines.Add(new LineInfo
+            {
+                UnitStart = lineStart,
+                UnitEnd = lineEnd,
+                ContentEnd = lineEnd,
+                HangStart = hangStart,
+                LastContentUnit = hangStart - 1,
+                StartOffset = startOffset,
+                EndOffset = endOffset,
+                EndNoBreak = endOffset,
+                Width = contentWidth,
+                HangWidth = hangWidth,
+                X = 0f,
+                Top = y,
+                Height = lineHeight,
+                Baseline = y + above,
+                Above = above,
+                Below = below,
+                Indent = 0f,
+                FragStart = fragStart,
+                FragCount = fragCount,
+                ParaLevel = 0,
+                HardBreak = false,
+                LastInParagraph = lineEnd == _unitCount,
+                HasEllipsis = false,
+            });
+            y += lineHeight;
+        }
+
+        _exceeded = lastUnitEnd < _unitCount;
+        _width = widest;
+        _height = y;
+
+        var align = _style.TextAlign;
+        if (align is TextAlign.Center or TextAlign.Right or TextAlign.End)
+        {
+            float alignWidth = float.IsInfinity(maxWidth) ? widest : maxWidth;
+            for (int i = 0; i < _lines.Count; i++)
+            {
+                ref var l = ref _lines[i];
+                float free = alignWidth - l.Width;
+                if (free > 0f) l.X = align == TextAlign.Center ? free * 0.5f : free;
+            }
+        }
         return true;
     }
 

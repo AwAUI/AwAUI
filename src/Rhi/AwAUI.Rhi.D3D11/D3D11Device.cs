@@ -38,8 +38,8 @@ public sealed unsafe class D3D11Device : GpuDevice
     readonly IntPtr _factory;
     readonly IntPtr _vertexShader;
     readonly IntPtr _pixelShader;
-    readonly IntPtr _perspectiveVertexShader;
-    readonly IntPtr _perspectivePixelShader;
+    IntPtr _perspectiveVertexShader;
+    IntPtr _perspectivePixelShader;
     readonly IntPtr _rasterizerState;
     readonly IntPtr[] _blendStates = new IntPtr[2];
     readonly IntPtr[] _samplers = new IntPtr[2];
@@ -47,6 +47,9 @@ public sealed unsafe class D3D11Device : GpuDevice
     readonly IntPtr _bufferBasesBuffer;
     readonly Queue<D3D11Submission> _inFlight = new Queue<D3D11Submission>();
     readonly List<UploadChunk> _freeChunks = new List<UploadChunk>();
+    readonly Stack<IntPtr> _freeEventQueries = new Stack<IntPtr>(MaxFramesInFlight + 1);
+    readonly Stack<(IntPtr Disjoint, IntPtr Start, IntPtr End)> _freeTimestampQueries = new Stack<(IntPtr, IntPtr, IntPtr)>(MaxFramesInFlight + 1);
+    D3D11RenderPass? _reusablePass;
     long _freeChunkBytes;
     readonly string _name;
     readonly byte[] _adapterLuid;
@@ -65,8 +68,7 @@ public sealed unsafe class D3D11Device : GpuDevice
         {
             _vertexShader = CreateShaderFromBytecode(device, D3D11Shaders.QuadVertexBytecode, D3D11Shaders.VertexProfile, vertex: true);
             _pixelShader = CreateShaderFromBytecode(device, D3D11Shaders.QuadFragmentBytecode, D3D11Shaders.FragmentProfile, vertex: false);
-            _perspectiveVertexShader = CreateShaderFromBytecode(device, D3D11Shaders.PerspectiveQuadVertexBytecode, D3D11Shaders.VertexProfile, vertex: true);
-            _perspectivePixelShader = CreateShaderFromBytecode(device, D3D11Shaders.PerspectiveQuadFragmentBytecode, D3D11Shaders.FragmentProfile, vertex: false);
+            // 3D 透视着色器按需惰性创建（绝大多数 2D 应用永不触发），减少冷启动期驱动 DXBC→ISA 编译开销。
 
             var blendReplace = D3D11Mappings.CreateBlendDesc(GpuBlendState.Replace);
             var blendOver = D3D11Mappings.CreateBlendDesc(GpuBlendState.PremultipliedOver);
@@ -97,9 +99,22 @@ public sealed unsafe class D3D11Device : GpuDevice
     }
 
     /// <summary>当前进程能否创建 Direct3D 11 设备（只在 Windows 上）。</summary>
-    public static bool IsSupported => s_supported.Value;
+    public static bool IsSupported
+    {
+        get
+        {
+            int state = System.Threading.Volatile.Read(ref s_supportedState);
+            if (state != 0) return state == 2;
+            bool supported = ProbeSupported();
+            System.Threading.Volatile.Write(ref s_supportedState, supported ? 2 : 1);
+            return supported;
+        }
+    }
 
-    static readonly Lazy<bool> s_supported = new Lazy<bool>(() =>
+    // 0 = 未探测，1 = 不支持，2 = 支持
+    static int s_supportedState;
+
+    static bool ProbeSupported()
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return false;
         try
@@ -114,7 +129,7 @@ public sealed unsafe class D3D11Device : GpuDevice
         catch (DllNotFoundException) { return false; }
         catch (EntryPointNotFoundException) { return false; }
         catch (BadImageFormatException) { return false; }
-    });
+    }
 
     /// <summary>创建设备（硬件优先，失败回退 WARP）。不支持时抛出 <see cref="PlatformNotSupportedException"/>。</summary>
     public static D3D11Device Create() =>
@@ -155,18 +170,42 @@ public sealed unsafe class D3D11Device : GpuDevice
         }
     }
 
-    /// <summary>尝试创建设备；不支持 Direct3D 11 时返回 null。</summary>
+    /// <summary>尝试创建设备；不支持 Direct3D 11 时返回 null。单次调用 <c>D3D11CreateDevice</c>，不再先探测再重建。</summary>
     public static D3D11Device? TryCreate()
     {
-        if (!IsSupported) return null;
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return null;
+        if (System.Threading.Volatile.Read(ref s_supportedState) == 1) return null;
         try
         {
-            return Create();
+            var device = Create();
+            System.Threading.Volatile.Write(ref s_supportedState, 2);
+            return device;
         }
-        catch (GpuException) { return null; }
-        catch (PlatformNotSupportedException) { return null; }
-        catch (DllNotFoundException) { return null; }
-        catch (EntryPointNotFoundException) { return null; }
+        catch (GpuException)
+        {
+            System.Threading.Volatile.Write(ref s_supportedState, 1);
+            return null;
+        }
+        catch (PlatformNotSupportedException)
+        {
+            System.Threading.Volatile.Write(ref s_supportedState, 1);
+            return null;
+        }
+        catch (DllNotFoundException)
+        {
+            System.Threading.Volatile.Write(ref s_supportedState, 1);
+            return null;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            System.Threading.Volatile.Write(ref s_supportedState, 1);
+            return null;
+        }
+        catch (BadImageFormatException)
+        {
+            System.Threading.Volatile.Write(ref s_supportedState, 1);
+            return null;
+        }
     }
 
     readonly struct DeviceCreation
@@ -259,8 +298,24 @@ public sealed unsafe class D3D11Device : GpuDevice
     internal IntPtr Factory => _factory;
     internal IntPtr VertexShader => _vertexShader;
     internal IntPtr PixelShader => _pixelShader;
-    internal IntPtr PerspectiveVertexShader => _perspectiveVertexShader;
-    internal IntPtr PerspectivePixelShader => _perspectivePixelShader;
+    internal IntPtr PerspectiveVertexShader
+    {
+        get
+        {
+            if (_perspectiveVertexShader == IntPtr.Zero)
+                _perspectiveVertexShader = CreateShaderFromBytecode(_device, D3D11Shaders.PerspectiveQuadVertexBytecode, D3D11Shaders.VertexProfile, vertex: true);
+            return _perspectiveVertexShader;
+        }
+    }
+    internal IntPtr PerspectivePixelShader
+    {
+        get
+        {
+            if (_perspectivePixelShader == IntPtr.Zero)
+                _perspectivePixelShader = CreateShaderFromBytecode(_device, D3D11Shaders.PerspectiveQuadFragmentBytecode, D3D11Shaders.FragmentProfile, vertex: false);
+            return _perspectivePixelShader;
+        }
+    }
     internal IntPtr RasterizerState => _rasterizerState;
     internal IntPtr UniformBuffer => _uniformBuffer;
     internal IntPtr BufferBasesBuffer => _bufferBasesBuffer;
@@ -417,7 +472,7 @@ public sealed unsafe class D3D11Device : GpuDevice
                      ?? throw new NotSupportedException("The D3D11 device requires a surface that provides IWin32WindowSurface (HWND).");
         if (window.Hwnd == IntPtr.Zero)
             throw new NotSupportedException("The window handle is not available.");
-        return new D3D11Swapchain(this, window.Hwnd, surface.Size);
+        return new D3D11Swapchain(this, window, surface.Size);
     }
 
     public override GpuCommandList BeginCommands()
@@ -480,6 +535,82 @@ public sealed unsafe class D3D11Device : GpuDevice
         {
             return D3D11Constants.DxgiErrorDeviceRemoved;
         }
+    }
+
+    internal bool IsLost => _lostNotified;
+
+    internal bool RentEventQuery(out IntPtr query)
+    {
+        if (_freeEventQueries.Count > 0)
+        {
+            query = _freeEventQueries.Pop();
+            return true;
+        }
+        return CreateQuery(D3D11Constants.QueryEvent, out query);
+    }
+
+    internal void ReturnEventQuery(IntPtr query)
+    {
+        if (query == IntPtr.Zero) return;
+        if (_disposed || _freeEventQueries.Count >= MaxFramesInFlight + 2)
+        {
+            Com.Release(query);
+            return;
+        }
+        _freeEventQueries.Push(query);
+    }
+
+    internal bool RentTimestampQueries(out IntPtr disjoint, out IntPtr start, out IntPtr end)
+    {
+        if (_freeTimestampQueries.Count > 0)
+        {
+            var set = _freeTimestampQueries.Pop();
+            disjoint = set.Disjoint;
+            start = set.Start;
+            end = set.End;
+            return true;
+        }
+        disjoint = start = end = IntPtr.Zero;
+        if (CreateQuery(D3D11Constants.QueryTimestampDisjoint, out disjoint)
+            && CreateQuery(D3D11Constants.QueryTimestamp, out start)
+            && CreateQuery(D3D11Constants.QueryTimestamp, out end))
+            return true;
+        Com.Release(disjoint);
+        Com.Release(start);
+        Com.Release(end);
+        disjoint = start = end = IntPtr.Zero;
+        return false;
+    }
+
+    internal void ReturnTimestampQueries(IntPtr disjoint, IntPtr start, IntPtr end)
+    {
+        if (disjoint == IntPtr.Zero && start == IntPtr.Zero && end == IntPtr.Zero) return;
+        if (_disposed || disjoint == IntPtr.Zero || start == IntPtr.Zero || end == IntPtr.Zero
+            || _freeTimestampQueries.Count >= MaxFramesInFlight + 2)
+        {
+            Com.Release(disjoint);
+            Com.Release(start);
+            Com.Release(end);
+            return;
+        }
+        _freeTimestampQueries.Push((disjoint, start, end));
+    }
+
+    internal D3D11RenderPass RentRenderPass(D3D11CommandList owner, D3D11Texture target)
+    {
+        var pass = _reusablePass;
+        if (pass is not null)
+        {
+            _reusablePass = null;
+            pass.Reset(owner, target);
+            return pass;
+        }
+        return new D3D11RenderPass(owner, this, target);
+    }
+
+    internal void ReturnRenderPass(D3D11RenderPass pass)
+    {
+        if (!_disposed && _reusablePass is null) _reusablePass = pass;
     }
 
     internal bool CreateQuery(int type, out IntPtr query)
@@ -669,6 +800,15 @@ public sealed unsafe class D3D11Device : GpuDevice
         foreach (var chunk in _freeChunks) ReleaseChunk(chunk);
         _freeChunks.Clear();
         _freeChunkBytes = 0;
+        while (_freeEventQueries.Count > 0) Com.Release(_freeEventQueries.Pop());
+        while (_freeTimestampQueries.Count > 0)
+        {
+            var q = _freeTimestampQueries.Pop();
+            Com.Release(q.Disjoint);
+            Com.Release(q.Start);
+            Com.Release(q.End);
+        }
+        _reusablePass = null;
         ReleaseState();
         Com.Release(_factory);
         Com.Release(_context);

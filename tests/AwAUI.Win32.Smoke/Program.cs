@@ -105,7 +105,7 @@ internal static unsafe class Program
             Pump(50);
         }
 
-        // 配对 Win32Platform 构造函数里的 OleInitialize（正常由 Run() 结束消息循环时完成）。
+        // 配对惰性 OleInitialize（正常由 Run() 结束消息循环时完成）。
         if (s_platform.OleAvailable)
         {
             try { Ole32.OleUninitialize(); }
@@ -634,10 +634,12 @@ internal static unsafe class Program
             Size = new Size(400, 300),
             Position = new Point(120, 120),
         });
+        // 与 UIHost 的生产路径一致：桥在窗口显示前创建。这样能保证 UIA 初始化绝不会首次发生在
+        // WM_GETOBJECT 内（AccessKit issue #37 的 STA 重入竞态）。
+        var bridge = win.Accessibility;
         win.Show();
         Pump(100);
 
-        var bridge = win.Accessibility;
         Check(bridge is Win32AccessibilityBridge, "4.1 window exposes the Win32 accessibility bridge",
             bridge?.GetType().Name);
         if (bridge is null)
@@ -653,7 +655,11 @@ internal static unsafe class Program
             lock (actions) actions.Add(request);
             return true;
         };
-        bridge.Update(BuildSnapshot());
+        var snapshot = BuildSnapshot();
+        // 冒烟测试直接使用平台桥；生产路径由 AccessibilityTree.ConnectBridge 设置 SnapshotFactory。
+        // 客户端首次接入时桥会用它补齐懒激活期间跳过的快照。
+        bridge.SnapshotFactory = () => snapshot;
+        bridge.Update(snapshot);
 
         var log = new List<string>();
         try

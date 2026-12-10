@@ -231,6 +231,15 @@ internal sealed class FrameGraph
         op.Clip ??= clip;
     }
 
+    /// <summary>已知同批次、同图集页且与前一个实例紧邻时的快路径追加（字形串循环热路径）。</summary>
+    public void AppendContiguousToDrawOp(DrawFrameOp op, int index, PixelRect bounds)
+    {
+        _nextInstance[op.Last] = index;
+        op.Last = index;
+        op.Count++;
+        op.Bounds = op.Bounds.Union(bounds);
+    }
+
     public bool NeedsReorder => _needsReorder;
 
     /// <summary>

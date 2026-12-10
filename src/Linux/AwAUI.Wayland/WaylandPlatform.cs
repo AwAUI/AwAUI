@@ -47,6 +47,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     IntPtr _fractionalScaleManager;
     IntPtr _viewporter;
     IntPtr _textInputManager;
+    IntPtr _xdgActivation;
 
     IntPtr* _registryListener;
     IntPtr* _xdgWmBaseListener;
@@ -180,6 +181,8 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     internal IntPtr FractionalScaleManager => _fractionalScaleManager;
     internal IntPtr Viewporter => _viewporter;
     internal IntPtr TextInputManager => _textInputManager;
+    internal IntPtr XdgActivation => _xdgActivation;
+    internal IntPtr ActiveSurface => (_keyboardFocus ?? _pointerFocus)?.WlSurface ?? IntPtr.Zero;
     internal uint LastPointerPressSerial => _lastPointerPressSerial;
     internal uint LastInputSerial => _lastInputSerial;
     internal KeyModifiers CurrentModifiers => _xkb.Modifiers;
@@ -352,6 +355,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         if (_fractionalScaleManager != IntPtr.Zero) { MarshalDestroy(_fractionalScaleManager, WP_FRACTIONAL_SCALE_MANAGER_V1_DESTROY); _fractionalScaleManager = IntPtr.Zero; }
         if (_viewporter != IntPtr.Zero) { MarshalDestroy(_viewporter, WP_VIEWPORTER_DESTROY); _viewporter = IntPtr.Zero; }
         if (_textInputManager != IntPtr.Zero) { MarshalDestroy(_textInputManager, ZWP_TEXT_INPUT_MANAGER_V3_DESTROY); _textInputManager = IntPtr.Zero; }
+        if (_xdgActivation != IntPtr.Zero) { MarshalDestroy(_xdgActivation, XDG_ACTIVATION_V1_DESTROY); _xdgActivation = IntPtr.Zero; }
         if (_xdgWmBase != IntPtr.Zero) { MarshalDestroy(_xdgWmBase, XDG_WM_BASE_DESTROY); _xdgWmBase = IntPtr.Zero; }
         if (_shm != IntPtr.Zero) { wl_proxy_destroy(_shm); _shm = IntPtr.Zero; }
         if (_subcompositor != IntPtr.Zero) { MarshalDestroy(_subcompositor, WL_SUBCOMPOSITOR_DESTROY); _subcompositor = IntPtr.Zero; }
@@ -428,6 +432,9 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
                 break;
             case "zwp_text_input_manager_v3":
                 _textInputManager = RegistryBind(_registry, name, WlProtocols.ZwpTextInputManagerV3, 1u);
+                break;
+            case "xdg_activation_v1":
+                _xdgActivation = RegistryBind(_registry, name, WlProtocols.XdgActivationV1, 1u);
                 break;
         }
     }

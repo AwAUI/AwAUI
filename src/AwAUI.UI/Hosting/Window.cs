@@ -1,32 +1,47 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using AwAUI.Css;
 using AwAUI.Platform;
 
 namespace AwAUI.UI;
 
 /// <summary>
-/// 顶层窗口（design/01 规则 5）：把一棵 <see cref="Node"/> 树挂到一个平台窗口上，并加入
+/// 顶层窗口（design/01 规则 5、design/35）：把一棵 <see cref="Node"/> 树挂到一个平台窗口上，并加入
 /// <see cref="Application.Current"/> 的生命周期。
 /// <para>
-/// 窗口由应用创建（通常在 <see cref="Application.OnFrameworkInitializationCompleted"/> 里），
-/// <see cref="Show"/> 时登记到 <see cref="DesktopApplicationLifetime.Windows"/>；关闭按钮与
-/// <see cref="Close"/> 汇聚到 <see cref="Closing"/>，可取消。窗口只做身份与生命周期，
-/// 输入、布局、绘制与 DevTools 都在 <see cref="UIHost"/> 里。
+/// 窗口由应用创建（通常在 <see cref="Application.OnFrameworkInitializationCompleted"/> 或交互事件里），
+/// <see cref="Show()"/> 时登记到 <see cref="DesktopApplicationLifetime.Windows"/>；关闭按钮与
+/// <see cref="Close()"/> 汇聚到 <see cref="Closing"/>，可取消。支持类型安全的父子窗口关系
+/// （<see cref="Owner"/> / <see cref="Show(Window)"/>）与异步模态对话框（<see cref="ShowDialogAsync(Window, CancellationToken)"/> /
+/// <see cref="ShowDialogAsync{TResult}(Window, CancellationToken)"/> / <see cref="Close(object?)"/>）。
 /// </para>
 /// <para>
 /// 自绘边框：把 <see cref="WindowOptions.Decorations"/> 设为 <see cref="WindowDecorations.None"/>，
-/// 内容铺满整个窗口；标题栏的按下事件调用 <see cref="BeginDragMove"/>，按钮调用
-/// <see cref="Minimize"/>、<see cref="ToggleMaximize"/> 与 <see cref="Close"/>。组件内用
-/// <c>HostWindow</c> 拿到所在窗口。平台不支持这些动作时方法返回 false。
+/// 内容铺满整个窗口；标题栏的按下事件调用 <see cref="BeginDragMove"/>，边缘缩放柄调用
+/// <see cref="BeginDragResize"/>，按钮调用 <see cref="Minimize"/>、<see cref="ToggleMaximize"/> 与 <see cref="Close()"/>。
+/// 组件内用 <c>HostWindow</c> 拿到所在窗口。平台不支持这些动作时方法返回 false。
 /// </para>
 /// </summary>
 public sealed class Window
 {
+    readonly List<Window> _ownedWindows = new();
+    readonly List<Window> _modalChildren = new();
     Node? _content;
     UIHost? _host;
+    Window? _owner;
+    Point _restorePosition;
+    Size _restoreSize;
+    bool _hasRestoreBounds;
     bool _shown;
     bool _closed;
+    bool _isModal;
+    bool _modalLockHeld;
+    bool _hasPendingDialogResult;
+    object? _pendingDialogResult;
+    TaskCompletionSource<object?>? _dialogTcs;
+    CancellationTokenRegistration _dialogCtRegistration;
 
     public Window() : this(new WindowOptions())
     {
@@ -37,10 +52,19 @@ public sealed class Window
         Options = options ?? throw new ArgumentNullException(nameof(options));
     }
 
-    /// <summary>平台窗口选项（标题、初始大小、是否可缩放、装饰方式）。</summary>
+    /// <summary>平台窗口选项（标题、初始大小、是否可缩放、装饰方式等）。</summary>
     public WindowOptions Options { get; }
 
-    /// <summary>窗口内容；<see cref="Show"/> 之后不能再改（换根请另开窗口）。</summary>
+    /// <summary>可选窗口键（供 <see cref="WindowManager"/> 按键查找或复用单例窗口）。</summary>
+    public string? Key { get; set; }
+
+    /// <summary>可选关联业务数据（便于窗口编排或诊断识别）。</summary>
+    public object? Tag { get; set; }
+
+    /// <summary>当前窗口实际具备的平台能力位（design/35，D73）；未显示前返回 <see cref="WindowCapabilities.None"/>。</summary>
+    public WindowCapabilities Capabilities => _host?.Window.Capabilities ?? WindowCapabilities.None;
+
+    /// <summary>窗口内容；<see cref="Show()"/> 之后不能再改（换根请另开窗口）。</summary>
     public Node? Content
     {
         get => _content;
@@ -54,6 +78,36 @@ public sealed class Window
     /// <summary>窗口级样式表：显示时在应用样式之后、组件样式之前加入级联。</summary>
     public IList<StyleSheet> Styles { get; } = new List<StyleSheet>();
 
+    /// <summary>
+    /// 所有者窗口（design/35，D74）；只能在 <see cref="Show()"/> 之前设置（或通过 <see cref="Show(Window)"/> /
+    /// <see cref="ShowDialogAsync(Window, CancellationToken)"/> 传入）。显示时自动桥接到 <see cref="WindowOptions.Owner"/>。
+    /// </summary>
+    public Window? Owner
+    {
+        get => _owner;
+        set
+        {
+            if (_shown) throw new InvalidOperationException("Owner cannot be changed after the window is shown.");
+            if (ReferenceEquals(value, this))
+                throw new InvalidOperationException("A window cannot be its own owner.");
+            _owner = value;
+        }
+    }
+
+    /// <summary>当前以本窗口为所有者的存活子窗口集合（按显示顺序）。</summary>
+    public IReadOnlyList<Window> OwnedWindows => _ownedWindows;
+
+    /// <summary>当前窗口是否以模态对话框方式打开。</summary>
+    public bool IsModal => _isModal;
+
+    /// <summary>当前窗口是否正被一个或多个模态子窗口阻塞输入。</summary>
+    public bool IsModalBlocked => _modalChildren.Count > 0;
+
+    /// <summary>模态对话框的返回结果；仅在调用 <see cref="Close(object?)"/> 且关闭未被取消后赋值。</summary>
+    public object? DialogResult { get; private set; }
+
+    internal List<Window> ModalChildrenInternal => _modalChildren;
+
     /// <summary>标题（显示后可改，立即转发给平台窗口）。</summary>
     public string Title
     {
@@ -65,7 +119,7 @@ public sealed class Window
         }
     }
 
-    /// <summary>窗口装饰方式。只能在 <see cref="Show"/> 之前修改。</summary>
+    /// <summary>窗口装饰方式。只能在 <see cref="Show()"/> 之前修改。</summary>
     public WindowDecorations Decorations
     {
         get => Options.Decorations;
@@ -76,8 +130,108 @@ public sealed class Window
         }
     }
 
-    /// <summary>客户区尺寸（逻辑像素）；未显示时为初始尺寸。</summary>
+    /// <summary>客户区尺寸（逻辑像素）；未显示时为初始尺寸。程序调整请调用 <see cref="Resize"/>。</summary>
     public Size ClientSize => _host?.Window.ClientSize ?? Options.Size;
+
+    /// <summary>程序调整客户区逻辑尺寸（未显示时更新初始尺寸，显示后转发给平台窗口）。</summary>
+    public void Resize(Size clientSize)
+    {
+        Options.Size = clientSize;
+        if (WindowState == WindowState.Normal)
+        {
+            _restoreSize = clientSize;
+            _hasRestoreBounds = true;
+        }
+        _host?.Window.SetClientSize(clientSize);
+    }
+
+    /// <summary>最小宽度（逻辑像素）；运行时修改会同步到平台窗口。</summary>
+    public double? MinWidth
+    {
+        get => Options.MinWidth;
+        set
+        {
+            Options.MinWidth = value;
+            SyncSizeConstraints();
+        }
+    }
+
+    /// <summary>最小高度（逻辑像素）；运行时修改会同步到平台窗口。</summary>
+    public double? MinHeight
+    {
+        get => Options.MinHeight;
+        set
+        {
+            Options.MinHeight = value;
+            SyncSizeConstraints();
+        }
+    }
+
+    /// <summary>最大宽度（逻辑像素）；运行时修改会同步到平台窗口。</summary>
+    public double? MaxWidth
+    {
+        get => Options.MaxWidth;
+        set
+        {
+            Options.MaxWidth = value;
+            SyncSizeConstraints();
+        }
+    }
+
+    /// <summary>最大高度（逻辑像素）；运行时修改会同步到平台窗口。</summary>
+    public double? MaxHeight
+    {
+        get => Options.MaxHeight;
+        set
+        {
+            Options.MaxHeight = value;
+            SyncSizeConstraints();
+        }
+    }
+
+    /// <summary>是否允许用户交互调整窗口尺寸。</summary>
+    public bool Resizable
+    {
+        get => Options.Resizable;
+        set
+        {
+            Options.Resizable = value;
+            _host?.Window.SetResizable(value);
+        }
+    }
+
+    /// <summary>首次显示时的位置策略。只能在 <see cref="Show()"/> 之前修改。</summary>
+    public WindowStartupLocation StartupLocation
+    {
+        get => Options.StartupLocation;
+        set
+        {
+            if (_shown) throw new InvalidOperationException("StartupLocation cannot be changed after the window is shown.");
+            Options.StartupLocation = value;
+        }
+    }
+
+    /// <summary>按内容调整窗口尺寸策略。只能在 <see cref="Show()"/> 之前修改。</summary>
+    public SizeToContent SizeToContent
+    {
+        get => Options.SizeToContent;
+        set
+        {
+            if (_shown) throw new InvalidOperationException("SizeToContent cannot be changed after the window is shown.");
+            Options.SizeToContent = value;
+        }
+    }
+
+    /// <summary>是否在任务栏 / 窗口菜单中显示。只能在 <see cref="Show()"/> 之前修改。</summary>
+    public bool ShowInTaskbar
+    {
+        get => Options.ShowInTaskbar;
+        set
+        {
+            if (_shown) throw new InvalidOperationException("ShowInTaskbar cannot be changed after the window is shown.");
+            Options.ShowInTaskbar = value;
+        }
+    }
 
     /// <summary>窗口左上角在屏幕逻辑坐标中的位置；未显示时为 <see cref="WindowOptions.Position"/>。</summary>
     public Point Position
@@ -121,8 +275,149 @@ public sealed class Window
     /// <summary>请求平台激活窗口。</summary>
     public void Activate() => _host?.Window.Activate();
 
+    /// <summary>将窗口带至前台：若先前被隐藏则重新显示，若已最小化则还原，随后激活。</summary>
+    public void BringToFront()
+    {
+        if (_closed) return;
+        if (!_shown)
+        {
+            Show();
+            return;
+        }
+        if (!IsVisible) _host?.Window.Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    /// <summary>向用户请求注意（任务栏闪烁、Dock 弹跳或紧急提示）；传 <see cref="WindowAttentionKind.None"/> 取消。</summary>
+    public void RequestAttention(WindowAttentionKind kind = WindowAttentionKind.Informational) =>
+        _host?.Window.RequestAttention(kind);
+
     /// <summary>窗口所在显示器集合；平台不支持时为 null。</summary>
     public Screens? Screens => _host?.Window.Screens;
+
+    /// <summary>
+    /// 窗口中心点所在的显示器；若中心落在显示器空隙则退回面积相交最大的显示器，最后退回主显示器。
+    /// 平台不提供显示器集合时返回 null。
+    /// </summary>
+    public Screen? CurrentScreen
+    {
+        get
+        {
+            var screens = Screens;
+            if (screens is null) return null;
+            var pos = Position;
+            var size = ClientSize;
+            var center = new Point(pos.X + size.Width / 2f, pos.Y + size.Height / 2f);
+            if (screens.FromPoint(center) is { } hit) return hit;
+
+            var winRect = new Rect(pos.X, pos.Y, Math.Max(1f, size.Width), Math.Max(1f, size.Height));
+            Screen? best = null;
+            float bestArea = 0;
+            foreach (var screen in screens.All)
+            {
+                var inter = winRect.Intersect(screen.Bounds);
+                float area = inter.Width * inter.Height;
+                if (area > bestArea)
+                {
+                    bestArea = area;
+                    best = screen;
+                }
+            }
+            return best ?? screens.Primary;
+        }
+    }
+
+    /// <summary>将窗口居中至指定显示器工作区（<paramref name="screen"/> 为 null 时取 <see cref="CurrentScreen"/> ?? 主显示器）。</summary>
+    public void CenterOnScreen(Screen? screen = null)
+    {
+        if (_closed) return;
+        var target = screen ?? CurrentScreen ?? Screens?.Primary;
+        if (target is null) return;
+        var area = target.WorkingArea;
+        var size = ClientSize;
+        float x = area.X + Math.Max(0f, (area.Width - size.Width) / 2f);
+        float y = area.Y + Math.Max(0f, (area.Height - size.Height) / 2f);
+        Position = new Point(x, y);
+    }
+
+    /// <summary>将窗口居中至所有者窗口之上（无所有者时退回 <see cref="CenterOnScreen"/>），并钳制到屏幕可见工作区内。</summary>
+    public void CenterOnOwner()
+    {
+        if (_closed) return;
+        if (_owner is null || _owner.IsClosed)
+        {
+            CenterOnScreen();
+            return;
+        }
+        var ownerPos = _owner.Position;
+        var ownerSize = _owner.ClientSize;
+        var size = ClientSize;
+        Position = new Point(
+            ownerPos.X + (ownerSize.Width - size.Width) / 2f,
+            ownerPos.Y + (ownerSize.Height - size.Height) / 2f);
+        EnsureOnScreen(_owner.CurrentScreen);
+    }
+
+    /// <summary>
+    /// 将窗口位置钳制到可见显示器工作区内，避免外接显示器拔出后恢复历史坐标导致窗口完全不可见。
+    /// 平台不支持客户端定位或没有显示器信息时安全忽略。
+    /// </summary>
+    public void EnsureOnScreen(Screen? preferredScreen = null)
+    {
+        if (_closed) return;
+        if (_shown && (Capabilities & WindowCapabilities.ClientPositioning) == 0) return;
+        var screen = preferredScreen ?? CurrentScreen ?? Screens?.Primary;
+        if (screen is null) return;
+
+        var area = screen.WorkingArea;
+        var size = ClientSize;
+        var pos = Position;
+        float maxX = Math.Max(area.X, area.Right - size.Width);
+        float maxY = Math.Max(area.Y, area.Bottom - size.Height);
+        float clampedX = Math.Clamp(pos.X, area.X, maxX);
+        float clampedY = Math.Clamp(pos.Y, area.Y, maxY);
+        var next = new Point(clampedX, clampedY);
+        if (next != pos) Position = next;
+    }
+
+    /// <summary>
+    /// 读取适合持久化保存的窗口布局快照：即使窗口当前处于最大化或最小化状态，
+    /// 返回的 <see cref="WindowPlacement.Position"/> 与 <see cref="WindowPlacement.Size"/> 仍是最近一次普通态的还原几何。
+    /// </summary>
+    public WindowPlacement GetPlacement()
+    {
+        var state = WindowState;
+        if (state == WindowState.Normal || !_hasRestoreBounds)
+            return new WindowPlacement(Position, ClientSize, state);
+        return new WindowPlacement(_restorePosition, _restoreSize, state);
+    }
+
+    /// <summary>应用先前保存的窗口布局快照（可在 <see cref="Show()"/> 之前或之后调用），可选自动钳制到可见显示器工作区。</summary>
+    public void ApplyPlacement(WindowPlacement placement, bool ensureOnScreen = true)
+    {
+        if (_closed) return;
+        _restorePosition = placement.Position;
+        _restoreSize = placement.Size;
+        _hasRestoreBounds = true;
+
+        if (!_shown)
+        {
+            Options.StartupLocation = WindowStartupLocation.Manual;
+            Options.Position = placement.Position;
+            Options.Size = placement.Size;
+            Options.State = placement.State;
+            return;
+        }
+
+        if (WindowState != WindowState.Normal)
+            WindowState = WindowState.Normal;
+        Resize(placement.Size);
+        Position = placement.Position;
+        if (ensureOnScreen) EnsureOnScreen();
+        if (placement.State != WindowState.Normal)
+            WindowState = placement.State;
+    }
 
     /// <summary>文件与目录选择器；平台不支持时为 null。</summary>
     public StorageProvider? StorageProvider => _host?.Window.StorageProvider;
@@ -145,8 +440,14 @@ public sealed class Window
     /// <summary>窗口位置变化。</summary>
     public event Action<Window>? PositionChanged;
 
-    /// <summary>窗口激活状态变化。</summary>
+    /// <summary>窗口获得激活时触发。</summary>
     public event Action<Window>? Activated;
+
+    /// <summary>窗口失去激活时触发。</summary>
+    public event Action<Window>? Deactivated;
+
+    /// <summary>窗口激活状态变化（带新激活态布尔值）。</summary>
+    public event Action<Window, bool>? IsActiveChanged;
 
     /// <summary>承载窗口内容的宿主；未显示或已关闭时为 null。</summary>
     public UIHost? Host => _host;
@@ -167,13 +468,21 @@ public sealed class Window
     public event Action<Window>? Closed;
 
     /// <summary>
-    /// 窗口即将关闭（<see cref="Close"/> 或平台关闭按钮）：任一处理器返回 false 取消。
+    /// 窗口即将关闭（<see cref="Close()"/> 或平台关闭按钮）：任一处理器返回 false 取消。
     /// 强制退出（<see cref="DesktopApplicationLifetime.Shutdown"/>）只通知，不能取消。
+    /// 若需区分用户点关闭、所有者关闭与应用退出，请订阅 <see cref="ClosingRequested"/>。
     /// </summary>
     public event Func<bool>? Closing;
 
+    /// <summary>
+    /// 窗口即将关闭（带 <see cref="WindowCloseReason"/>，design/35）：
+    /// 可区分用户关闭（如最小化到托盘）与应用退出；将 <see cref="WindowClosingEventArgs.Cancel"/> 设为 true 取消关闭。
+    /// 强制退出时不触发取消拦截。
+    /// </summary>
+    public event Action<WindowClosingEventArgs>? ClosingRequested;
+
     /// <summary>创建平台窗口与宿主、加入样式、挂载内容并显示；若先前通过 <see cref="Hide"/> 隐藏，则重新显示并激活。</summary>
-    /// <exception cref="InvalidOperationException">没有正在运行的应用或窗口已关闭。</exception>
+    /// <exception cref="InvalidOperationException">没有正在运行的应用、所有者无效或窗口已关闭。</exception>
     public void Show()
     {
         if (_closed) throw new InvalidOperationException("A closed window cannot be shown again.");
@@ -183,6 +492,89 @@ public sealed class Window
             _host?.Window.Activate();
             return;
         }
+
+        ShowCore(owner: _owner, isModal: Options.IsModal && (_owner is not null || Options.Owner is not null));
+    }
+
+    /// <summary>作为从属窗口显示在 <paramref name="owner"/> 之上（非模态）。</summary>
+    public void Show(Window owner)
+    {
+        if (_closed) throw new InvalidOperationException("A closed window cannot be shown again.");
+        if (_shown) throw new InvalidOperationException("An already shown window cannot change its owner.");
+        ModalStackCoordinator.ValidateOwnership(this, owner);
+        _owner = owner;
+        ShowCore(owner: owner, isModal: false);
+    }
+
+    /// <summary>
+    /// 以模态对话框方式显示在 <paramref name="owner"/> 之上并异步等待关闭（design/35，D74）。
+    /// 期间 <paramref name="owner"/> 输入被阻塞，关闭后自动恢复所有者输入与前台激活。
+    /// </summary>
+    public async Task ShowDialogAsync(Window owner, CancellationToken cancellationToken = default)
+    {
+        _ = await ShowDialogCoreAsync(owner, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 以模态对话框方式显示在 <paramref name="owner"/> 之上并异步返回强类型结果；
+    /// 直接关闭窗口（未传结果）返回 <c>default</c>，结果类型不兼容时抛出 <see cref="InvalidCastException"/>。
+    /// </summary>
+    public async Task<TResult?> ShowDialogAsync<TResult>(Window owner, CancellationToken cancellationToken = default)
+    {
+        object? result = await ShowDialogCoreAsync(owner, cancellationToken).ConfigureAwait(false);
+        if (result is null) return default;
+        if (result is TResult typed) return typed;
+        throw new InvalidCastException(
+            $"Dialog closed with result of type '{result.GetType().FullName}', which cannot be cast to '{typeof(TResult).FullName}'.");
+    }
+
+    Task<object?> ShowDialogCoreAsync(Window owner, CancellationToken cancellationToken)
+    {
+        if (_closed) throw new InvalidOperationException("A closed window cannot be shown again.");
+        if (_shown) throw new InvalidOperationException("ShowDialogAsync cannot be called on a window that is already shown.");
+        ModalStackCoordinator.ValidateOwnership(this, owner);
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<object?>(cancellationToken);
+
+        _owner = owner;
+        var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _dialogTcs = tcs;
+
+        try
+        {
+            ShowCore(owner: owner, isModal: true);
+        }
+        catch
+        {
+            _dialogTcs = null;
+            throw;
+        }
+
+        if (!_closed && cancellationToken.CanBeCanceled)
+        {
+            _dialogCtRegistration = cancellationToken.Register(static state =>
+            {
+                var win = (Window)state!;
+                var dispatcher = win._host?.Dispatcher;
+                if (dispatcher is not null && !dispatcher.CheckAccess())
+                    dispatcher.Post(win.Close);
+                else
+                    win.Close();
+            }, this);
+        }
+
+        return tcs.Task;
+    }
+
+    void ShowCore(Window? owner, bool isModal)
+    {
+        if (owner is not null)
+        {
+            ModalStackCoordinator.ValidateOwnership(this, owner);
+            Options.Owner = owner.Host!.Window;
+        }
+        Options.IsModal = isModal;
+        _isModal = isModal;
 
         var application = Application.Current
             ?? throw new InvalidOperationException("Window.Show requires a running Application; start the app through AwAppBuilder.Run<TApp>().");
@@ -194,18 +586,27 @@ public sealed class Window
         var host = provider.CreateHost(this);
         _host = host;
         host.CloseRequested = RequestCloseFromPlatform;
+        host.ModalInteractionAttempted = () => ModalStackCoordinator.ActivateTopmostModal(this);
         host.Closed += _ => OnHostClosed();
         host.WindowStateChanged += state =>
         {
             Options.State = state;
+            if (state == WindowState.Normal) CaptureRestoreBounds();
             StateChanged?.Invoke(this);
         };
         host.WindowPositionChanged += position =>
         {
             Options.Position = position;
+            if (WindowState == WindowState.Normal) CaptureRestoreBounds();
             PositionChanged?.Invoke(this);
         };
-        host.WindowActivated += _ => Activated?.Invoke(this);
+        host.WindowActivated += activated =>
+        {
+            Application.Current?.Lifetime?.OnWindowActivationChanged(this, activated);
+            if (activated) Activated?.Invoke(this);
+            else Deactivated?.Invoke(this);
+            IsActiveChanged?.Invoke(this, activated);
+        };
 
         foreach (var sheet in application.Styles)
             if (sheet is not null) host.AddStyleSheet(sheet);
@@ -215,21 +616,45 @@ public sealed class Window
         if (_content is not null) host.Mount(_content);
         lifetime.OnHostReady(host);
 
+        if (owner is not null)
+        {
+            owner._ownedWindows.Add(this);
+            if (isModal)
+            {
+                ModalStackCoordinator.PushModal(owner, this);
+                _modalLockHeld = true;
+            }
+        }
+
         lifetime.Register(this);
         _shown = true;
         host.Window.Show();
+        if (WindowState == WindowState.Normal) CaptureRestoreBounds();
+        if (isModal) host.Window.Activate();
+        lifetime.NotifyOpened(this);
         Opened?.Invoke(this);
     }
 
-    /// <summary>隐藏窗口但不销毁（常用于关闭/最小化到系统托盘）；后续可再次调用 <see cref="Show"/> 恢复显示。</summary>
+    /// <summary>隐藏窗口但不销毁（常用于关闭/最小化到系统托盘）；后续可再次调用 <see cref="Show()"/> 恢复显示。</summary>
+    /// <exception cref="InvalidOperationException">模态窗口不支持隐藏（隐藏但仍阻塞所有者会导致交互死锁）。</exception>
     public void Hide()
     {
         if (_closed || !_shown) return;
+        if (_isModal) throw new InvalidOperationException("A modal window cannot be hidden; call Close() instead.");
         _host?.Window.Hide();
     }
 
     /// <summary>关闭窗口；<see cref="Closing"/> 可以取消。</summary>
     public void Close() => CloseCore(programmatic: true, ignoreCancel: false);
+
+    /// <summary>设置对话框返回结果并请求关闭窗口；若 <see cref="Closing"/> 取消关闭，则忽略本次结果。</summary>
+    public void Close(object? dialogResult)
+    {
+        if (_closed) return;
+        _pendingDialogResult = dialogResult;
+        _hasPendingDialogResult = true;
+        CloseCore(programmatic: true, ignoreCancel: false);
+    }
 
     /// <summary>开始拖动窗口（自绘标题栏的指针按下处理）。平台不支持时返回 false。</summary>
     public bool BeginDragMove()
@@ -239,6 +664,9 @@ public sealed class Window
         chrome.BeginDragMove();
         return true;
     }
+
+    /// <summary>开始沿指定边缘交互式缩放无边框窗口（应在指针按下处理中调用）。平台不支持时返回 false。</summary>
+    public bool BeginDragResize(WindowResizeEdge edge) => _host?.Window.BeginDragResize(edge) ?? false;
 
     /// <summary>最小化。平台不支持时返回 false。</summary>
     public bool Minimize()
@@ -263,17 +691,94 @@ public sealed class Window
 
     IWindowChrome? Chrome() => _host?.Window.GetFeature<IWindowChrome>();
 
-    /// <summary>平台关闭请求：询问 <see cref="Closing"/>，同意后由平台继续并回调 <see cref="OnHostClosed"/>。</summary>
+    void SyncSizeConstraints()
+    {
+        _host?.Window.SetSizeConstraints(Options.MinWidth, Options.MinHeight, Options.MaxWidth, Options.MaxHeight);
+    }
+
+    void CaptureRestoreBounds()
+    {
+        if (_host is null || _closed) return;
+        _restorePosition = _host.Window.Position;
+        _restoreSize = _host.Window.ClientSize;
+        _hasRestoreBounds = true;
+    }
+
+    void ClearPendingDialogResult()
+    {
+        _hasPendingDialogResult = false;
+        _pendingDialogResult = null;
+    }
+
+    void CommitPendingDialogResult()
+    {
+        if (_hasPendingDialogResult)
+        {
+            DialogResult = _pendingDialogResult;
+            ClearPendingDialogResult();
+        }
+    }
+
+    void ReleaseModalLock(bool reactivateOwner)
+    {
+        if (!_modalLockHeld) return;
+        _modalLockHeld = false;
+        if (_owner is not null)
+            ModalStackCoordinator.PopModal(_owner, this, reactivateOwner);
+    }
+
+    bool CloseOwnedWindows(bool ignoreCancel, WindowCloseReason childReason)
+    {
+        if (_ownedWindows.Count == 0) return true;
+        var snapshot = _ownedWindows.ToArray();
+        for (int i = snapshot.Length - 1; i >= 0; i--)
+        {
+            var child = snapshot[i];
+            if (child.IsClosed) continue;
+            if (!child.CloseCore(programmatic: true, ignoreCancel, childReason) && !ignoreCancel)
+                return false;
+        }
+        return ignoreCancel || _ownedWindows.Count == 0;
+    }
+
+    /// <summary>平台关闭请求：先级联关闭子窗口，再询问 <see cref="ClosingRequested"/> / <see cref="Closing"/>，同意后先释放模态锁再交还平台销毁。</summary>
     bool RequestCloseFromPlatform()
     {
         if (_closed) return true;
-        return InvokeClosing();
+        if (!CloseOwnedWindows(ignoreCancel: false, WindowCloseReason.OwnerWindowClosing))
+        {
+            ClearPendingDialogResult();
+            return false;
+        }
+        if (!InvokeClosing(WindowCloseReason.UserClosing))
+        {
+            ClearPendingDialogResult();
+            return false;
+        }
+        CommitPendingDialogResult();
+        // 在平台 DestroyWindow 之前恢复所有者，避免 Win32 销毁前台模态窗时焦点落到其他应用
+        ReleaseModalLock(reactivateOwner: true);
+        return true;
     }
 
-    internal bool CloseCore(bool programmatic, bool ignoreCancel)
+    internal bool CloseCore(bool programmatic, bool ignoreCancel, WindowCloseReason reason = WindowCloseReason.Programmatic)
     {
         if (_closed) return true;
-        if (!ignoreCancel && !InvokeClosing()) return false;
+        var childReason = reason == WindowCloseReason.ApplicationShutdown
+            ? WindowCloseReason.ApplicationShutdown
+            : WindowCloseReason.OwnerWindowClosing;
+        if (!CloseOwnedWindows(ignoreCancel, childReason))
+        {
+            ClearPendingDialogResult();
+            return false;
+        }
+        if (!ignoreCancel && !InvokeClosing(reason))
+        {
+            ClearPendingDialogResult();
+            return false;
+        }
+
+        CommitPendingDialogResult();
 
         var host = _host;
         if (host is null)
@@ -282,6 +787,9 @@ public sealed class Window
             OnHostClosed();
             return true;
         }
+
+        // 先释放模态锁再通知平台销毁窗口，保证所有者在销毁前恢复可用并回到前台
+        ReleaseModalLock(reactivateOwner: !ignoreCancel);
 
         host.CloseApproved = true;
         host.Window.Close();
@@ -294,8 +802,17 @@ public sealed class Window
         return true;
     }
 
-    bool InvokeClosing()
+    bool InvokeClosing(WindowCloseReason reason)
     {
+        if (ClosingRequested is { } requested)
+        {
+            var args = new WindowClosingEventArgs(reason);
+            foreach (Action<WindowClosingEventArgs> handler in requested.GetInvocationList())
+            {
+                handler(args);
+                if (args.Cancel) return false;
+            }
+        }
         var handlers = Closing;
         if (handlers is null) return true;
         foreach (Func<bool> handler in handlers.GetInvocationList())
@@ -309,15 +826,91 @@ public sealed class Window
         _closed = true;
         _shown = false;
 
+        // 兜底释放模态锁（例如 OS 未经 OnCloseRequested 直接销毁窗口）
+        ReleaseModalLock(reactivateOwner: true);
+
+        _dialogCtRegistration.Dispose();
+        _dialogCtRegistration = default;
+
+        if (_owner is not null)
+            _owner._ownedWindows.Remove(this);
+
         var host = _host;
         _host = null;
         if (host is not null)
         {
             host.TopLevel = null;
             host.CloseRequested = null;
+            host.ModalInteractionAttempted = null;
         }
 
         Application.Current?.Lifetime?.Unregister(this);
         Closed?.Invoke(this);
+
+        var tcs = _dialogTcs;
+        _dialogTcs = null;
+        tcs?.TrySetResult(DialogResult);
     }
+}
+
+/// <summary>窗口即将关闭的触发原因（design/35）。</summary>
+public enum WindowCloseReason
+{
+    /// <summary>用户经系统关闭按钮、Alt+F4 或任务栏关闭请求关闭窗口。</summary>
+    UserClosing,
+
+    /// <summary>应用代码显式调用 <see cref="Window.Close()"/> / <see cref="Window.Close(object?)"/>。</summary>
+    Programmatic,
+
+    /// <summary>所有者窗口正在关闭，触发从属子窗口级联关闭。</summary>
+    OwnerWindowClosing,
+
+    /// <summary>应用生命周期正在退出（<see cref="DesktopApplicationLifetime.TryShutdown"/> / <see cref="DesktopApplicationLifetime.Shutdown"/>）。</summary>
+    ApplicationShutdown,
+}
+
+/// <summary><see cref="Window.ClosingRequested"/> 的事件参数。</summary>
+public sealed class WindowClosingEventArgs
+{
+    public WindowClosingEventArgs(WindowCloseReason reason) => Reason = reason;
+
+    /// <summary>关闭原因。</summary>
+    public WindowCloseReason Reason { get; }
+
+    /// <summary>是否非用户直接点关闭按钮触发。</summary>
+    public bool IsProgrammatic => Reason != WindowCloseReason.UserClosing;
+
+    /// <summary>设为 true 取消关闭（例如最小化到托盘或弹出未保存确认）。</summary>
+    public bool Cancel { get; set; }
+}
+
+/// <summary>窗口位置、尺寸与状态的可持久化布局快照（design/35）。</summary>
+public readonly struct WindowPlacement : IEquatable<WindowPlacement>
+{
+    public WindowPlacement(Point position, Size size, WindowState state)
+    {
+        Position = position;
+        Size = size;
+        State = state;
+    }
+
+    /// <summary>普通态左上角位置（屏幕逻辑坐标）。</summary>
+    public Point Position { get; }
+
+    /// <summary>普通态客户区尺寸（逻辑像素）。</summary>
+    public Size Size { get; }
+
+    /// <summary>窗口状态（普通 / 最小化 / 最大化 / 全屏）。</summary>
+    public WindowState State { get; }
+
+    public bool Equals(WindowPlacement other) =>
+        Position.Equals(other.Position) && Size.Equals(other.Size) && State == other.State;
+
+    public override bool Equals(object? obj) => obj is WindowPlacement other && Equals(other);
+
+    public override int GetHashCode() => HashCode.Combine(Position, Size, State);
+
+    public static bool operator ==(WindowPlacement left, WindowPlacement right) => left.Equals(right);
+    public static bool operator !=(WindowPlacement left, WindowPlacement right) => !left.Equals(right);
+    public override string ToString() => $"{State} @ {Position} ({Size.Width}x{Size.Height})";
 }

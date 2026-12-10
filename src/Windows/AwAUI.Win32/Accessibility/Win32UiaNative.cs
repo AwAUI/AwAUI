@@ -135,6 +135,10 @@ internal static unsafe class Win32UiaNative
     [DllImport(Uia, ExactSpelling = true)]
     public static extern IntPtr UiaReturnRawElementProvider(IntPtr hwnd, IntPtr wParam, IntPtr lParam, IntPtr provider);
 
+    /// <summary>按 deprecated GUID 查属性 / 模式 ID；这里只用它廉价地强制 UIA 在首个 WM_GETOBJECT 前完成进程内初始化。</summary>
+    [DllImport(Uia, ExactSpelling = true)]
+    public static extern int UiaLookupId(int type, Guid* guid);
+
     /// <summary>取窗口的宿主 provider（根节点的 get_HostRawElementProvider 必须返回它）。</summary>
     [DllImport(Uia, ExactSpelling = true)]
     public static extern int UiaHostProviderFromHwnd(IntPtr hwnd, out IntPtr provider);

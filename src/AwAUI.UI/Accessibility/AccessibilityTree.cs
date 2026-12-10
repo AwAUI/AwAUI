@@ -31,6 +31,7 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
     Func<AccessibilityActionRequest, bool>? _bridgeHandler;
     Func<AccessibilitySnapshot>? _bridgeSnapshotFactory;
     long _lastPushTicks;
+    int _rapidPushStreak;
     bool _pushPending;
     IDisposable? _scrollPushTimer;
 
@@ -197,19 +198,26 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
         if (!_dirty && _rootNode is not null
             && _root.Selection.SelectionVersion == _selectionVersion && !BoundsChanged())
             return;
-        // 拖动 / 触摸 / 滚轮滚动期间每帧都会改变边界：重建是 O(节点) 的，按最小间隔合并推送。
-        // 指针抬起或停滚后补推一次，最终状态不会丢。
+        // 拖动 / 触摸 / 滚动或持续高频更新期间每帧都会改变内容或边界：重建是 O(节点) 的，按最小间隔合并推送。
+        // 单次离散更新立即推送；仅在连续 ≥2 次间隔小于 MinimumPushInterval 的持续变动（如动态仪表盘）时节流，
+        // 指针抬起或静默后由定时器补推一次，最终状态不会丢。
         long now = Stopwatch.GetTimestamp();
+        long minIntervalTicks = MinimumPushInterval > TimeSpan.Zero
+            ? (long)(MinimumPushInterval.TotalSeconds * Stopwatch.Frequency)
+            : 0;
+        bool withinInterval = minIntervalTicks > 0 && _lastPushTicks != 0 && now - _lastPushTicks < minIntervalTicks;
         bool pureScroll = !_dirty && _root.Pipeline is RenderPipeline rp && rp.LastFrameScrolled;
-        if ((_root.Input.HasActivePointers || pureScroll) && MinimumPushInterval > TimeSpan.Zero && _lastPushTicks != 0
-            && now - _lastPushTicks < (long)(MinimumPushInterval.TotalSeconds * Stopwatch.Frequency))
+        bool rapidBurst = _root.Clock is not null && _rapidPushStreak >= 2;
+        if (withinInterval && (_root.Input.HasActivePointers || pureScroll || rapidBurst))
         {
             _pushPending = true;
-            if (pureScroll && !_root.Input.HasActivePointers && _scrollPushTimer is null)
+            if (!_root.Input.HasActivePointers && _scrollPushTimer is null)
             {
                 _scrollPushTimer = _root.Clock?.Schedule(MinimumPushInterval, () =>
                 {
                     _scrollPushTimer = null;
+                    _lastPushTicks = 0;
+                    _rapidPushStreak = 0;
                     if (_pushPending && _bridge is { NeedsUpdates: true }) _root.RequestFrame();
                 });
             }
@@ -217,6 +225,7 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
         }
         _scrollPushTimer?.Dispose();
         _scrollPushTimer = null;
+        _rapidPushStreak = withinInterval ? Math.Min(_rapidPushStreak + 1, 16) : 0;
         Invalidate();
         EnsureBuilt();
         _bridge.Update(BuildSnapshotCore());
@@ -236,6 +245,8 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
             _pushPending = false;
             return;
         }
+        _lastPushTicks = 0;
+        _rapidPushStreak = 0;
         _root.RequestFrame();
     }
 

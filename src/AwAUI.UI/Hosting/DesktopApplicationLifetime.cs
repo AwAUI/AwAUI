@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using AwAUI.Css;
 using AwAUI.Graphics;
 using AwAUI.Platform;
 using AwAUI.Text;
@@ -52,6 +53,18 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
     /// <summary>当前打开的窗口（按显示顺序）。</summary>
     public IReadOnlyList<Window> Windows => _windows;
 
+    /// <summary>当前处于激活状态的窗口；应用退到后台或无激活窗口时为 null。</summary>
+    public Window? ActiveWindow { get; private set; }
+
+    /// <summary>任意受管窗口显示后触发（按窗口打开顺序）。</summary>
+    public event Action<Window>? WindowOpened;
+
+    /// <summary>任意受管窗口关闭并注销后触发。</summary>
+    public event Action<Window>? WindowClosed;
+
+    /// <summary>活跃窗口变化时触发（参数为新的 <see cref="ActiveWindow"/>，可能为 null）。</summary>
+    public event Action<Window?>? ActiveWindowChanged;
+
     /// <summary>
     /// 退出请求（<see cref="TryShutdown"/> 与关闭最后一个窗口 / 主窗口时触发）；设置
     /// <see cref="ShutdownRequestedEventArgs.Cancel"/> 可以取消。强制 <see cref="Shutdown"/> 不触发它。
@@ -70,6 +83,8 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
 
     internal override IWindowHostProvider? WindowHostProvider => this;
 
+    internal override WindowManager CreateDefaultWindowManager() => new DesktopWindowManager(this);
+
     // 显式实现保持 i 宿主工厂不进入公共 API；Window.Show 经 ApplicationLifetime.WindowHostProvider 调用。
     UIHost IWindowHostProvider.CreateHost(Window window)
     {
@@ -84,13 +99,71 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
         if (!_windows.Contains(window)) _windows.Add(window);
     }
 
+    internal override void NotifyOpened(Window window)
+    {
+        if (window.IsActive)
+            SetActiveWindow(window);
+        WindowOpened?.Invoke(window);
+    }
+
+    internal override void OnWindowActivationChanged(Window window, bool activated)
+    {
+        if (activated)
+        {
+            if (!window.IsClosed && _windows.Contains(window))
+                SetActiveWindow(window);
+        }
+        else if (ReferenceEquals(ActiveWindow, window))
+        {
+            SetActiveWindow(null);
+        }
+    }
+
     internal override void Unregister(Window window)
     {
-        if (!_windows.Remove(window) || _shuttingDown || _exitRequested) return;
+        if (!_windows.Remove(window)) return;
+
+        if (ReferenceEquals(ActiveWindow, window))
+        {
+            Window? fallback = null;
+            for (int i = _windows.Count - 1; i >= 0; i--)
+            {
+                var candidate = _windows[i];
+                if (!candidate.IsClosed && candidate.IsVisible && candidate.IsActive)
+                {
+                    fallback = candidate;
+                    break;
+                }
+            }
+            SetActiveWindow(fallback);
+        }
+
+        WindowClosed?.Invoke(window);
+
+        if (_shuttingDown || _exitRequested) return;
         if (ShutdownMode == ShutdownMode.OnLastWindowClose && _windows.Count == 0)
             TryShutdown();
         else if (ShutdownMode == ShutdownMode.OnMainWindowClose && ReferenceEquals(window, MainWindow))
             TryShutdown();
+    }
+
+    internal override void NotifyStyleSheetAdded(StyleSheet sheet)
+    {
+        foreach (var window in _windows.ToArray())
+            window.Host?.AddStyleSheet(sheet);
+    }
+
+    internal override void NotifyStyleSheetRemoved(StyleSheet sheet)
+    {
+        foreach (var window in _windows.ToArray())
+            window.Host?.RemoveStyleSheet(sheet);
+    }
+
+    void SetActiveWindow(Window? window)
+    {
+        if (ReferenceEquals(ActiveWindow, window)) return;
+        ActiveWindow = window;
+        ActiveWindowChanged?.Invoke(window);
     }
 
     internal override int Start()
@@ -132,9 +205,12 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
                 if (args.Cancel) return false;
             }
 
-            foreach (var window in _windows.ToArray())
+            var snapshot = _windows.ToArray();
+            for (int i = snapshot.Length - 1; i >= 0; i--)
             {
-                if (!window.CloseCore(programmatic: true, ignoreCancel: force) && !force)
+                var window = snapshot[i];
+                if (window.IsClosed) continue;
+                if (!window.CloseCore(programmatic: true, ignoreCancel: force, WindowCloseReason.ApplicationShutdown) && !force)
                     return false;
             }
 

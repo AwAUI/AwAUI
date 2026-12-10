@@ -32,15 +32,15 @@
 
     void OpenAboutWindow()
     {
-        if (Application.Current?.Lifetime is not DesktopApplicationLifetime) return;
-        var win = new Window(new WindowOptions
+        if (WindowManager is not { SupportsMultipleWindows: true } manager) return;
+        manager.OpenOrActivate("workspace-about", () => new Window(new WindowOptions
         {
             Title = "About Northwind Workspace",
             Size = new Size(420, 260),
+            StartupLocation = WindowStartupLocation.CenterOwner,
         })
         {
             Content = new AboutDialogView(),
-        };
-        win.Show();
+        }, owner: CurrentWindow);
     }
 }

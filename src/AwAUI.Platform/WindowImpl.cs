@@ -105,6 +105,30 @@ public abstract class WindowImpl : IDisposable
     /// </summary>
     public virtual ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Overlay;
 
+    /// <summary>当前窗口实例实际支持的平台能力位（design/35，D73）。默认返回 <see cref="WindowCapabilities.None"/>。</summary>
+    public virtual WindowCapabilities Capabilities => WindowCapabilities.None;
+
+    /// <summary>运行时更新窗口尺寸约束（逻辑像素；null 表示解除该轴约束）。平台不支持时忽略。</summary>
+    public virtual void SetSizeConstraints(double? minWidth, double? minHeight, double? maxWidth, double? maxHeight) { }
+
+    /// <summary>运行时切换用户是否可交互调整窗口尺寸。平台不支持时忽略。</summary>
+    public virtual void SetResizable(bool resizable) { }
+
+    /// <summary>
+    /// 在指针按下事件中开始沿指定边缘交互式缩放无边框窗口（Win32 WM_NCLBUTTONDOWN/HT*、
+    /// X11 _NET_WM_MOVERESIZE、Wayland xdg_toplevel.resize）。平台不支持时返回 false。
+    /// </summary>
+    public virtual bool BeginDragResize(WindowResizeEdge edge) => false;
+
+    /// <summary>
+    /// 平台级模态输入阻塞开关（design/35，D74）：由托管层嵌套模态协调器按引用计数驱动
+    /// （计数 0→1 传 true，1→0 传 false）。不支持系统级禁用的平台可忽略（托管层 UIHost 仍会兜底拦截输入）。
+    /// </summary>
+    public virtual void SetModalBlocked(bool blocked) { }
+
+    /// <summary>向用户请求注意（任务栏闪烁 / Dock 弹跳 / _NET_WM_STATE_DEMANDS_ATTENTION）；传 <see cref="WindowAttentionKind.None"/> 取消。</summary>
+    public virtual void RequestAttention(WindowAttentionKind kind) { }
+
     public virtual T? GetFeature<T>() where T : class => this as T;
 
     public virtual void Dispose() => Close();

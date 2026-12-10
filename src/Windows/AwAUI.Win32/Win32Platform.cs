@@ -39,6 +39,7 @@ public sealed unsafe class Win32Platform : PlatformBackend
     internal readonly Stopwatch Clock = Stopwatch.StartNew();
     Win32Window? _creating;
     bool _running;
+    bool _oleAttempted;
     bool _oleInitialized;
     readonly Win32AppearancePreference _appearance = new();
     readonly Win32ReducedMotionPreference _reducedMotion = new();
@@ -46,8 +47,23 @@ public sealed unsafe class Win32Platform : PlatformBackend
     readonly uint _taskbarCreatedMessage;
     int _nextTrayId;
 
-    /// <summary>OLE（STA）是否可用；不可用时拖放特性退化为 null / 拒绝。</summary>
-    internal bool OleAvailable { get; private set; }
+    /// <summary>OLE（STA）是否可用；惰性初始化（拖放首次使用时再加载 ole32/combase），不可用时退化为 null / 拒绝。</summary>
+    internal bool OleAvailable => EnsureOleInitialized();
+
+    internal bool EnsureOleInitialized()
+    {
+        if (_oleAttempted) return _oleInitialized;
+        _oleAttempted = true;
+        try
+        {
+            _oleInitialized = Ole32.OleInitialize(IntPtr.Zero) >= 0;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            _oleInitialized = false;
+        }
+        return _oleInitialized;
+    }
 
     public Win32Platform()
     {
@@ -56,6 +72,11 @@ public sealed unsafe class Win32Platform : PlatformBackend
 
         // 必须在创建任何窗口之前设置
         EnableDpiAwareness();
+
+        // UIA 必须在首个窗口、首个 WM_GETOBJECT 以及 OLE/COM 惰性初始化之前完成进程内初始化。
+        // AccessKit issue #37：若初始化发生在 WM_GETOBJECT 内，STA 下可能重入 WM_GETOBJECT 并崩溃/漏检 provider。
+        if (Win32AccessibilityBridge.IsConfiguredEnabled)
+            Win32AccessibilityBridge.EnsureUiaInitialized();
 
         Instance = Kernel32.GetModuleHandleW(null);
         var appIcon = User32.LoadIconW(IntPtr.Zero, new IntPtr(IDI_APPLICATION));
@@ -74,16 +95,6 @@ public sealed unsafe class Win32Platform : PlatformBackend
         }
         _dispatcher = new Win32Dispatcher(_messageWindow);
         _taskbarCreatedMessage = RegisterTaskbarCreatedMessage();
-        // OLE 拖放要求窗口线程初始化 OLE（STA）；失败（例如线程已是 MTA）只关闭拖放能力。
-        try
-        {
-            _oleInitialized = Ole32.OleInitialize(IntPtr.Zero) >= 0;
-            OleAvailable = _oleInitialized;
-        }
-        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
-        {
-            OleAvailable = false;
-        }
         RefreshPreferences();
     }
 

@@ -257,6 +257,27 @@ public sealed partial class RenderPipeline
                     if (box.Paragraph is null || layoutChange || (flags & ElementDirtyFlags.Paint) != 0)
                     {
                         paragraphs++;
+                        // 极速直通路径：样式与结构均未变、无标记/伪元素/子节点的纯文本元素内容原地更新，
+                        // 直接跳过 DecorationInfo.Propagated 祖先遍历、文本样式映射与 ParagraphBuilder 借还。
+                        if (!created && !force && box.Kind == BoxKind.Paragraph
+                            && box.Paragraph is { HasRareState: false, FixedInlineSize: false, IsEmpty: false } fastPara
+                            && ReferenceEquals(fastPara.LastBuiltStyle, box.Style)
+                            && e is TextElement fastTe && fastTe.Children.Count == 0
+                            && fastTe.Content is { Length: > 0 } fastContent
+                            && _markers.Count == 0 && _generated.Count == 0
+                            && fastPara.Layout.TryUpdateTextOnlyFastAscii(fastContent))
+                        {
+                            if (layoutChange
+                                && (!_tableLayout || e.Parent?.Render?.Style?.EmptyCells != CssEmptyCells.Hide)
+                                && !_layoutEngine.TryKeepCleanLeaf(node)
+                                && (!ReferenceEquals(node.Parent, e.Parent?.Render?.Layout)
+                                    || !_layoutEngine.TryRelayoutCleanParent(node)))
+                            {
+                                node.MarkDirty();
+                            }
+                            break;
+                        }
+
                         // 字体变化（force）时整形结果失效，不能复用旧布局；其余情况由 ParagraphBuilder 判断能否只换颜色
                         var tl = BuildParagraph(box, force ? null : box.Paragraph?.Layout, out bool empty, out float maxFont);
                         bool fixedSize = e is InputElement && box.Style?.FieldSizing != CssFieldSizing.Content;
@@ -271,6 +292,7 @@ public sealed partial class RenderPipeline
                             {
                                 MaxFontSize = maxFont,
                                 FixedInlineSize = fixedSize,
+                                LastBuiltStyle = box.Style,
                             };
                             node.Measure = box.Paragraph;
                         }
@@ -281,6 +303,7 @@ public sealed partial class RenderPipeline
                             box.Paragraph.IsEmpty = empty;
                             box.Paragraph.MaxFontSize = maxFont;
                             box.Paragraph.FixedInlineSize = fixedSize;
+                            box.Paragraph.LastBuiltStyle = box.Style;
                         }
                         // 元素区间表（开启行内格式化时，见 BuildParagraph）
                         if (_inlineFormatting && e is not InputElement) UpdateRanges(box, layoutChange);

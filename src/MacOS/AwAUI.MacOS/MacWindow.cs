@@ -98,7 +98,12 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     bool _penInProximity;
     // 直接触摸（触摸屏 / 支持 direct touch 的设备）的活动指针；触控板 indirect touch 不映射成屏幕触摸。
     readonly HashSet<long> _activeTouchPointers = new();
-    IntPtr _modalOwner;   // 模态窗口的所有者（关闭时恢复其输入）
+    MacWindow? _ownerWindow;
+    bool _attachedToOwner;
+    bool _isModal;
+    bool _ownerDisabled;
+    int _modalBlockCount;
+    long _attentionRequestId;
 
     internal MacWindow(MacPlatform platform, WindowOptions options)
     {
@@ -323,16 +328,10 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
 
         if (owner is not null)
         {
-            // 子窗口随所有者移动 / 最小化。
-            // 模态采用「禁用所有者输入直到本窗口关闭」而不是 beginSheet：sheet 会改变窗口外观且需要
-            // block 回调（本后端不封装 blocks）；禁用鼠标 + 本窗口成为 key window 已能挡住正常交互。
-            // 已知限制：用户用窗口菜单 / Cmd+` 显式激活所有者时仍可能给它键盘焦点。
-            Send(_window, Sel("addChildWindow:ordered:"), owner.WindowHandle, (IntPtr)1); // NSWindowAbove
-            if (options.IsModal)
-            {
-                _modalOwner = owner.WindowHandle;
-                SendBool(_modalOwner, Sel("setIgnoresMouseEvents:"), 1);
-            }
+            _ownerWindow = owner;
+            _isModal = options.IsModal;
+            // 推迟到 Show() 再调用 [owner addChildWindow:child ordered:NSWindowAbove]，
+            // 避免构造期（首帧尚未挂载渲染）就被 AppKit 立即上屏出现空白闪烁。
         }
 
         _transparentBackground = options.TransparentBackground;
@@ -500,6 +499,17 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     {
         if (_closed) return;
         _visible = true;
+        // 低层直接调用 CreateWindow(IsModal=true) 时的兜底模态屏蔽；高层 Window.ShowDialogAsync 已通过 SetModalBlocked 计数。
+        if (_isModal && !_ownerDisabled && _ownerWindow is { _closed: false, _modalBlockCount: 0 } owner)
+        {
+            _ownerDisabled = true;
+            owner.SetModalBlocked(true);
+        }
+        if (!_attachedToOwner && _ownerWindow is { _closed: false } parent)
+        {
+            _attachedToOwner = true;
+            Send(parent.WindowHandle, Sel("addChildWindow:ordered:"), _window, (IntPtr)1); // NSWindowAbove
+        }
         Send(_window, Sel("makeKeyAndOrderFront:"), IntPtr.Zero);
         _clock?.ScreenChanged(_window);
         // 全屏 / 最小化需要窗口已经在屏幕上；初始状态在显示之后再应用
@@ -517,6 +527,11 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     {
         if (_closed) return;
         _visible = false;
+        if (_attachedToOwner && _ownerWindow is { _closed: false } parent)
+        {
+            _attachedToOwner = false;
+            Send(parent.WindowHandle, Sel("removeChildWindow:"), _window);
+        }
         Send(_window, Sel("orderOut:"), IntPtr.Zero);
         UpdateClock();
     }
@@ -556,6 +571,72 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     }
 
     public bool IsMaximized => !_closed && SendByte(_window, Sel("isZoomed")) != 0;
+
+    public override WindowCapabilities Capabilities =>
+        (WindowCapabilities.StandardDesktop & ~WindowCapabilities.InteractiveResize) | WindowCapabilities.TransparentBackground;
+
+    public override void SetModalBlocked(bool blocked)
+    {
+        if (_closed) return;
+        if (!_platform.Dispatcher.CheckAccess()) { _platform.Dispatcher.Post(() => SetModalBlocked(blocked)); return; }
+        if (blocked)
+        {
+            _modalBlockCount++;
+            if (_modalBlockCount == 1)
+                SendBool(_window, Sel("setIgnoresMouseEvents:"), 1);
+        }
+        else if (_modalBlockCount > 0)
+        {
+            _modalBlockCount--;
+            if (_modalBlockCount == 0)
+                SendBool(_window, Sel("setIgnoresMouseEvents:"), 0);
+        }
+    }
+
+    public override void SetSizeConstraints(double? minWidth, double? minHeight, double? maxWidth, double? maxHeight)
+    {
+        if (_closed) return;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetSizeConstraints(minWidth, minHeight, maxWidth, maxHeight));
+            return;
+        }
+        Send(_window, Sel("setContentMinSize:"), new NSSize(minWidth ?? 0, minHeight ?? 0));
+        Send(_window, Sel("setContentMaxSize:"),
+            new NSSize(maxWidth ?? float.MaxValue, maxHeight ?? float.MaxValue));
+    }
+
+    public override void SetResizable(bool resizable)
+    {
+        if (_closed) return;
+        if (!_platform.Dispatcher.CheckAccess()) { _platform.Dispatcher.Post(() => SetResizable(resizable)); return; }
+        ulong mask = SendULong(_window, Sel("styleMask"));
+        ulong updated = resizable ? (mask | 8UL) : (mask & ~8UL);
+        if (updated != mask)
+            SendVoidULong(_window, Sel("setStyleMask:"), updated);
+    }
+
+    public override void RequestAttention(WindowAttentionKind kind)
+    {
+        if (_closed) return;
+        RunOnMain(() =>
+        {
+            var app = _platform.Application;
+            if (app == IntPtr.Zero) return;
+            if (kind == WindowAttentionKind.None)
+            {
+                if (_attentionRequestId != 0)
+                {
+                    SendVoidLong(app, Sel("cancelUserAttentionRequest:"), _attentionRequestId);
+                    _attentionRequestId = 0;
+                }
+                return;
+            }
+            // NSCriticalRequest = 0, NSInformationalRequest = 10
+            long requestType = kind == WindowAttentionKind.Critical ? 0 : 10;
+            _attentionRequestId = Send(app, Sel("requestUserAttention:"), requestType).ToInt64();
+        });
+    }
 
     public override void SetTitle(string title)
     {
@@ -1312,11 +1393,17 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     {
         if (_closed) return;
         _closed = true;
-        // 模态窗口关闭后恢复所有者输入（所有者可能已经先关闭：忽略的鼠标事件位没有副作用）
-        if (_modalOwner != IntPtr.Zero)
+        if (_ownerWindow is { } owner)
         {
-            SendBool(_modalOwner, Sel("setIgnoresMouseEvents:"), 0);
-            _modalOwner = IntPtr.Zero;
+            if (_ownerDisabled)
+            {
+                _ownerDisabled = false;
+                if (!owner._closed) owner.SetModalBlocked(false);
+            }
+            if (_attachedToOwner && !owner._closed)
+                Send(owner.WindowHandle, Sel("removeChildWindow:"), _window);
+            _attachedToOwner = false;
+            _ownerWindow = null;
         }
         _accessibility?.Dispose(); // 释放代理元素并断开视图注册
         _accessibility = null;

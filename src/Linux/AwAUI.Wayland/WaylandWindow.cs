@@ -371,6 +371,8 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     readonly WaylandPlatform _platform;
     readonly WaylandSurface _surface;
     readonly GCHandle _selfHandle;
+    WaylandWindow? _parentWindow;
+    System.Collections.Generic.List<WaylandWindow>? _childWindows;
     WaylandTextInput? _textInput;
     WaylandDragSource? _dragSource;
     WaylandNativeViewHostManager? _nativeViewHost;
@@ -442,6 +444,14 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
         SetTitle(options.Title);
         if (!string.IsNullOrEmpty(options.AppId))
             SetAppId(options.AppId!);
+
+        // 父子窗口（design/35，D74）：经 xdg_toplevel.set_parent 建立从属关系
+        if (options.Owner is WaylandWindow owner && !owner.IsClosed && owner._xdgToplevel != IntPtr.Zero)
+        {
+            _parentWindow = owner;
+            (owner._childWindows ??= new System.Collections.Generic.List<WaylandWindow>()).Add(this);
+            MarshalVoid(_xdgToplevel, XDG_TOPLEVEL_SET_PARENT, WlArgument.FromPointer(owner._xdgToplevel));
+        }
 
         if (options.MinWidth != null || options.MinHeight != null)
         {
@@ -564,6 +574,23 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
         if (_closed) return;
         _visible = false;
         _closed = true;
+
+        // 解除父子 xdg_toplevel 引用，避免父窗先销毁时留下悬空 parent 指针
+        if (_parentWindow is { } parent)
+        {
+            parent._childWindows?.Remove(this);
+            _parentWindow = null;
+        }
+        if (_childWindows is { Count: > 0 } children)
+        {
+            foreach (var child in children.ToArray())
+            {
+                child._parentWindow = null;
+                if (!child._closed && child._xdgToplevel != IntPtr.Zero)
+                    MarshalVoid(child._xdgToplevel, XDG_TOPLEVEL_SET_PARENT, WlArgument.FromPointer(IntPtr.Zero));
+            }
+            children.Clear();
+        }
         _textInput?.Dispose();
         _textInput = null;
         _dragSource?.Dispose();
@@ -684,6 +711,114 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
         SetWindowState(_windowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized);
 
     public bool IsMaximized => _windowState == WindowState.Maximized;
+
+    public override WindowCapabilities Capabilities =>
+        WindowCapabilities.MultipleWindows
+        | WindowCapabilities.ClientResizing
+        | WindowCapabilities.WindowStates
+        | WindowCapabilities.CustomChrome
+        | WindowCapabilities.InteractiveResize
+        | WindowCapabilities.WindowOwnership
+        | WindowCapabilities.TransparentBackground
+        | (_platform.XdgActivation != IntPtr.Zero ? WindowCapabilities.UserAttention : WindowCapabilities.None);
+
+    public override void RequestAttention(WindowAttentionKind kind)
+    {
+        if (kind == WindowAttentionKind.None) return;
+        // Wayland 协议中对非激活表面发起 xdg_activation_v1.activate 即由合成器表现为紧急/任务栏高亮提醒
+        Activate();
+    }
+
+    public override void SetSizeConstraints(double? minWidth, double? minHeight, double? maxWidth, double? maxHeight)
+    {
+        if (_closed || _xdgToplevel == IntPtr.Zero) return;
+        MarshalVoid(_xdgToplevel, XDG_TOPLEVEL_SET_MIN_SIZE,
+            WlArgument.FromInt((int)Math.Max(0, minWidth ?? 0)),
+            WlArgument.FromInt((int)Math.Max(0, minHeight ?? 0)));
+        MarshalVoid(_xdgToplevel, XDG_TOPLEVEL_SET_MAX_SIZE,
+            WlArgument.FromInt((int)Math.Max(0, maxWidth ?? 0)),
+            WlArgument.FromInt((int)Math.Max(0, maxHeight ?? 0)));
+        if (_wlSurface != IntPtr.Zero) MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
+        wl_display_flush(_platform.Display);
+    }
+
+    public override bool BeginDragResize(WindowResizeEdge edge)
+    {
+        if (_closed || _xdgToplevel == IntPtr.Zero || _platform.Seat == IntPtr.Zero) return false;
+        uint serial = _platform.LastPointerPressSerial;
+        if (serial == 0 || edge == 0) return false;
+        // WindowResizeEdge 的位值与 xdg_toplevel_resize_edge 协议定义一一对应（top=1, bottom=2, left=4, right=8）
+        MarshalVoid(_xdgToplevel, XDG_TOPLEVEL_RESIZE,
+            WlArgument.FromPointer(_platform.Seat), WlArgument.FromUint(serial), WlArgument.FromUint((uint)edge));
+        wl_display_flush(_platform.Display);
+        return true;
+    }
+
+    public override void Activate()
+    {
+        if (_closed || _wlSurface == IntPtr.Zero || _platform.XdgActivation == IntPtr.Zero) return;
+        IntPtr token = MarshalConstructor(_platform.XdgActivation, XDG_ACTIVATION_V1_GET_ACTIVATION_TOKEN,
+            WlProtocols.XdgActivationTokenV1, wl_proxy_get_version(_platform.XdgActivation));
+        if (token == IntPtr.Zero) return;
+
+        var request = new ActivationTokenRequest(this, token);
+        IntPtr* listener = AllocTable(1, ActivationTokenDoneEntry);
+        request.Listener = listener;
+        GCHandle handle = GCHandle.Alloc(request);
+        request.Handle = handle;
+        wl_proxy_add_listener(token, listener, GCHandle.ToIntPtr(handle));
+
+        if (_platform.Seat != IntPtr.Zero && _platform.LastInputSerial != 0)
+        {
+            MarshalVoid(token, XDG_ACTIVATION_TOKEN_V1_SET_SERIAL,
+                WlArgument.FromUint(_platform.LastInputSerial), WlArgument.FromPointer(_platform.Seat));
+        }
+        IntPtr sourceSurface = _platform.ActiveSurface;
+        if (sourceSurface != IntPtr.Zero)
+        {
+            MarshalVoid(token, XDG_ACTIVATION_TOKEN_V1_SET_SURFACE, WlArgument.FromPointer(sourceSurface));
+        }
+        MarshalVoid(token, XDG_ACTIVATION_TOKEN_V1_COMMIT);
+        wl_display_flush(_platform.Display);
+    }
+
+    sealed class ActivationTokenRequest
+    {
+        public readonly WaylandWindow Window;
+        public readonly IntPtr TokenProxy;
+        public IntPtr* Listener;
+        public GCHandle Handle;
+
+        public ActivationTokenRequest(WaylandWindow window, IntPtr tokenProxy)
+        {
+            Window = window;
+            TokenProxy = tokenProxy;
+        }
+    }
+
+    static void ActivationTokenDoneImpl(IntPtr data, IntPtr tokenProxy, byte* tokenStr)
+    {
+        if (data == IntPtr.Zero) return;
+        GCHandle handle = GCHandle.FromIntPtr(data);
+        if (handle.Target is not ActivationTokenRequest req) return;
+        try
+        {
+            var win = req.Window;
+            if (!win._closed && win._wlSurface != IntPtr.Zero && win._platform.XdgActivation != IntPtr.Zero && tokenStr != null)
+            {
+                MarshalVoid(win._platform.XdgActivation, XDG_ACTIVATION_V1_ACTIVATE,
+                    WlArgument.FromPointer((IntPtr)tokenStr), WlArgument.FromPointer(win._wlSurface));
+                wl_display_flush(win._platform.Display);
+            }
+        }
+        finally
+        {
+            if (req.TokenProxy != IntPtr.Zero)
+                MarshalDestroy(req.TokenProxy, XDG_ACTIVATION_TOKEN_V1_DESTROY);
+            FreeTable(ref req.Listener);
+            if (req.Handle.IsAllocated) req.Handle.Free();
+        }
+    }
 
     // ---------------------------------------------------------------- Internal event dispatchers
 
@@ -832,6 +967,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     [UnmanagedCallersOnly] static void XdgToplevelWmCapabilitiesCb(IntPtr d, IntPtr tl, WlArray* c) => XdgToplevelWmCapabilitiesImpl(d, tl, c);
     [UnmanagedCallersOnly] static void FractionalScalePreferredCb(IntPtr d, IntPtr fs, uint sc) => FractionalScalePreferredImpl(d, fs, sc);
     [UnmanagedCallersOnly] static void FrameCallbackDoneCb(IntPtr d, IntPtr cb, uint t) => FrameCallbackDoneImpl(d, cb, t);
+    [UnmanagedCallersOnly] static void ActivationTokenDoneCb(IntPtr d, IntPtr tok, byte* s) => ActivationTokenDoneImpl(d, tok, s);
 
     static IntPtr SurfaceEnterEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, void>)&SurfaceEnterCb;
     static IntPtr SurfaceLeaveEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, void>)&SurfaceLeaveCb;
@@ -844,6 +980,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     static IntPtr XdgToplevelWmCapabilitiesEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, WlArray*, void>)&XdgToplevelWmCapabilitiesCb;
     static IntPtr FractionalScalePreferredEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, void>)&FractionalScalePreferredCb;
     static IntPtr FrameCallbackDoneEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, void>)&FrameCallbackDoneCb;
+    static IntPtr ActivationTokenDoneEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, byte*, void>)&ActivationTokenDoneCb;
 #else
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void Ptr2Fn(IntPtr d, IntPtr a, IntPtr b);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void PtrIntFn(IntPtr d, IntPtr a, int b);
@@ -852,6 +989,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void ToplevelCfgFn(IntPtr d, IntPtr a, int w, int h, WlArray* s);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void Ptr2IntFn(IntPtr d, IntPtr a, int w, int h);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void PtrArrFn(IntPtr d, IntPtr a, WlArray* c);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void PtrStrFn(IntPtr d, IntPtr a, byte* s);
 
     static readonly Ptr2Fn s_surfEnter = SurfaceEnterImpl, s_surfLeave = SurfaceLeaveImpl;
     static readonly PtrIntFn s_surfScale = SurfacePreferredScaleImpl;
@@ -860,6 +998,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     static readonly PtrFn s_topClose = XdgToplevelCloseImpl;
     static readonly Ptr2IntFn s_topBounds = XdgToplevelConfigureBoundsImpl;
     static readonly PtrArrFn s_topCaps = XdgToplevelWmCapabilitiesImpl;
+    static readonly PtrStrFn s_actDone = ActivationTokenDoneImpl;
 
     static IntPtr SurfaceEnterEntry => Marshal.GetFunctionPointerForDelegate(s_surfEnter);
     static IntPtr SurfaceLeaveEntry => Marshal.GetFunctionPointerForDelegate(s_surfLeave);
@@ -872,5 +1011,6 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     static IntPtr XdgToplevelWmCapabilitiesEntry => Marshal.GetFunctionPointerForDelegate(s_topCaps);
     static IntPtr FractionalScalePreferredEntry => Marshal.GetFunctionPointerForDelegate(s_frac);
     static IntPtr FrameCallbackDoneEntry => Marshal.GetFunctionPointerForDelegate(s_frame);
+    static IntPtr ActivationTokenDoneEntry => Marshal.GetFunctionPointerForDelegate(s_actDone);
 #endif
 }

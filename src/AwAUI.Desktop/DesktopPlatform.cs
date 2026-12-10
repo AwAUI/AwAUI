@@ -104,7 +104,7 @@ public static class DesktopPlatform
             return reg.RendererFactory(useGpu);
 
 #if AWAUI_DESKTOP_WIN32
-        return useGpu ? AwAUI.Rhi.D3D11.D3D11Renderer.Create(preferGpu: true) : new SoftwareRenderBackend();
+        return useGpu ? AwAUI.Rhi.D3D11.D3D11Renderer.CreateDeferred(preferGpu: true) : new SoftwareRenderBackend();
 #elif AWAUI_DESKTOP_MACOS
         return useGpu ? AwAUI.Rhi.Metal.MetalRenderer.Create(preferGpu: true) : new SoftwareRenderBackend();
 #elif AWAUI_DESKTOP_X11

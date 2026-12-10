@@ -343,4 +343,215 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
     {
         "Apple SD Gothic Neo", "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", "NanumGothic",
     };
+
+    // ---------------------------------------------------------------- Windows 零枚举直探 & 注册表索引
+
+    /// <summary>
+    /// Windows 常用系统字体直探：按（规范化族名、字重、斜体）直接定位精确文件路径（单次 File.Exists），
+    /// 避免启动阶段枚举 C:\Windows\Fonts 下全部 500+ 文件并一次性 mmap 6–8 个未使用的字重变体。
+    /// 仅当提供者包含 Windows 字体目录时生效，测试目录不受影响。
+    /// </summary>
+    internal string? TryFindDirectWindowsFontFile(string normalizedFamily, int weight, FontStyle style)
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return null;
+        string? fontsDir = FindWindowsFontsDirectory();
+        if (fontsDir is null) return null;
+
+        bool italic = style != FontStyle.Normal;
+        string? fileName = normalizedFamily switch
+        {
+            "segoeui" => italic
+                ? (weight >= 600 ? "segoeuiz.ttf" : "segoeuii.ttf")
+                : weight >= 850 ? "seguibl.ttf"
+                : weight >= 650 ? "segoeuib.ttf"
+                : weight >= 550 ? "seguisb.ttf"
+                : weight <= 325 ? "segoeuil.ttf"
+                : weight <= 375 ? "segoeuisl.ttf"
+                : "segoeui.ttf",
+            "consolas" => italic
+                ? (weight >= 600 ? "consolaz.ttf" : "consolai.ttf")
+                : (weight >= 600 ? "consolab.ttf" : "consola.ttf"),
+            "arial" => italic
+                ? (weight >= 600 ? "arialbi.ttf" : "ariali.ttf")
+                : (weight >= 600 ? "arialbd.ttf" : "arial.ttf"),
+            "tahoma" => weight >= 600 ? "tahomabd.ttf" : "tahoma.ttf",
+            "microsoftyahei" => weight >= 600 ? "msyhbd.ttc" : weight <= 350 ? "msyhl.ttc" : "msyh.ttc",
+            "segoeuiemoji" => "seguiemj.ttf",
+            "segoeuisymbol" => "seguisym.ttf",
+            "cascadiamono" => "CascadiaMono.ttf",
+            "cascadiacode" => "CascadiaCode.ttf",
+            "timesnewroman" => italic
+                ? (weight >= 600 ? "timesbi.ttf" : "timesi.ttf")
+                : (weight >= 600 ? "timesbd.ttf" : "times.ttf"),
+            "couriernew" => italic
+                ? (weight >= 600 ? "courbi.ttf" : "couri.ttf")
+                : (weight >= 600 ? "courbd.ttf" : "cour.ttf"),
+            "verdana" => italic
+                ? (weight >= 600 ? "verdanaz.ttf" : "verdanai.ttf")
+                : (weight >= 600 ? "verdanab.ttf" : "verdana.ttf"),
+            "calibri" => italic
+                ? (weight >= 600 ? "calibriz.ttf" : "calibrii.ttf")
+                : (weight >= 600 ? "calibrib.ttf" : "calibri.ttf"),
+            _ => null,
+        };
+        if (fileName is null) return null;
+
+        string candidate = Path.Combine(fontsDir, fileName);
+        if (File.Exists(candidate)) return candidate;
+        // 某些精简系统缺 Semibold / Black 等子变体时，Segoe UI 回退到 Regular
+        if (normalizedFamily == "segoeui" && fileName != "segoeui.ttf")
+        {
+            string fallback = Path.Combine(fontsDir, "segoeui.ttf");
+            if (File.Exists(fallback)) return fallback;
+        }
+        return null;
+    }
+
+    string? FindWindowsFontsDirectory()
+    {
+        for (int i = 0; i < _directories.Count; i++)
+        {
+            var dir = _directories[i];
+            if (string.IsNullOrEmpty(dir)) continue;
+            if (dir.EndsWith("\\Fonts", StringComparison.OrdinalIgnoreCase)
+                || dir.EndsWith("/Fonts", StringComparison.OrdinalIgnoreCase))
+                return dir;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Windows 全量索引快路径：直接读取 HKLM / HKCU 的 Fonts 注册表映射（&lt;1 ms），
+    /// 避免同步打开并解析 C:\Windows\Fonts 下全部 500+ 个字体文件的 name 表。
+    /// 返回 (家族名 → 字体文件路径列表)；非 Windows 或非系统字体目录返回 null。
+    /// </summary>
+    internal Dictionary<string, List<string>>? TryReadWindowsRegistryFontMap()
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return null;
+        string? fontsDir = FindWindowsFontsDirectory();
+        if (fontsDir is null) return null;
+
+        var map = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        ReadRegistryFontsHive(new IntPtr(unchecked((int)0x80000002)), fontsDir, map); // HKEY_LOCAL_MACHINE
+        ReadRegistryFontsHive(new IntPtr(unchecked((int)0x80000001)), fontsDir, map); // HKEY_CURRENT_USER
+        return map.Count > 0 ? map : null;
+    }
+
+    static unsafe void ReadRegistryFontsHive(IntPtr rootHive, string fontsDir, Dictionary<string, List<string>> map)
+    {
+        const string SubKey = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts";
+        const uint KeyRead = 0x20019;
+        const uint RegSz = 1;
+        const uint RegExpandSz = 2;
+
+        IntPtr hKey = IntPtr.Zero;
+        fixed (char* subKeyPtr = SubKey)
+        {
+            if (Advapi32Fonts.RegOpenKeyExW(rootHive, subKeyPtr, 0, KeyRead, out hKey) != 0 || hKey == IntPtr.Zero)
+                return;
+        }
+        try
+        {
+            char* nameBuf = stackalloc char[256];
+            byte* dataBuf = stackalloc byte[1024];
+            for (uint index = 0; ; index++)
+            {
+                uint nameLen = 256;
+                uint dataLen = 1024;
+                uint type = 0;
+                int status = Advapi32Fonts.RegEnumValueW(hKey, index, nameBuf, ref nameLen, IntPtr.Zero, ref type, dataBuf, ref dataLen);
+                if (status != 0) break;
+                if (type != RegSz && type != RegExpandSz || nameLen == 0 || dataLen < 2) continue;
+
+                string valueName = new string(nameBuf, 0, (int)nameLen);
+                int dataChars = (int)(dataLen / 2);
+                char* dataPtr = (char*)dataBuf;
+                while (dataChars > 0 && dataPtr[dataChars - 1] == '\0') dataChars--;
+                if (dataChars <= 0) continue;
+                string fileSpec = new string(dataPtr, 0, dataChars).Trim();
+                if (type == RegExpandSz) fileSpec = Environment.ExpandEnvironmentVariables(fileSpec);
+                if (!HasFontExtension(fileSpec)) continue;
+                string fullPath = Path.IsPathRooted(fileSpec) ? fileSpec : Path.Combine(fontsDir, fileSpec);
+                AddRegistryFontNames(valueName, fullPath, map);
+            }
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+        }
+        finally
+        {
+            Advapi32Fonts.RegCloseKey(hKey);
+        }
+    }
+
+    static void AddRegistryFontNames(string valueName, string fullPath, Dictionary<string, List<string>> map)
+    {
+        // 注册表值名常见形态："Segoe UI Bold (TrueType)"、"Microsoft YaHei & Microsoft YaHei UI (TrueType)"
+        int paren = valueName.LastIndexOf('(');
+        string clean = (paren > 0 ? valueName.Substring(0, paren) : valueName).Trim();
+        if (clean.Length == 0) return;
+
+        int start = 0;
+        while (start < clean.Length)
+        {
+            int amp = clean.IndexOf('&', start);
+            string part = (amp >= 0 ? clean.Substring(start, amp - start) : clean.Substring(start)).Trim();
+            start = amp >= 0 ? amp + 1 : clean.Length;
+            if (part.Length == 0) continue;
+            AddToMap(map, part, fullPath);
+            string stripped = StripStyleSuffix(part);
+            if (stripped.Length > 0 && !stripped.Equals(part, StringComparison.OrdinalIgnoreCase))
+                AddToMap(map, stripped, fullPath);
+        }
+    }
+
+    static void AddToMap(Dictionary<string, List<string>> map, string family, string path)
+    {
+        if (!map.TryGetValue(family, out var list)) map[family] = list = new List<string>(2);
+        for (int i = 0; i < list.Count; i++)
+            if (list[i].Equals(path, StringComparison.OrdinalIgnoreCase)) return;
+        list.Add(path);
+    }
+
+    static readonly string[] s_styleSuffixes =
+    {
+        " Bold Italic", " Bold Oblique", " Semibold Italic", " Semilight Italic", " Light Italic",
+        " Black Italic", " Medium Italic", " ExtraBold Italic", " ExtraLight Italic", " Thin Italic",
+        " Regular", " Bold", " Italic", " Oblique", " Semibold", " SemiBold", " Semilight", " SemiLight",
+        " Light", " Black", " Medium", " Heavy", " Thin", " ExtraBold", " ExtraLight", " Condensed",
+    };
+
+    static string StripStyleSuffix(string name)
+    {
+        string current = name;
+        bool changed;
+        do
+        {
+            changed = false;
+            for (int i = 0; i < s_styleSuffixes.Length; i++)
+            {
+                var suffix = s_styleSuffixes[i];
+                if (current.Length > suffix.Length && current.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    current = current.Substring(0, current.Length - suffix.Length).TrimEnd();
+                    changed = true;
+                    break;
+                }
+            }
+        } while (changed);
+        return current;
+    }
+
+    static unsafe class Advapi32Fonts
+    {
+        [DllImport("advapi32.dll", ExactSpelling = true)]
+        public static extern int RegOpenKeyExW(IntPtr hKey, char* lpSubKey, uint ulOptions, uint samDesired, out IntPtr phkResult);
+
+        [DllImport("advapi32.dll", ExactSpelling = true)]
+        public static extern int RegEnumValueW(IntPtr hKey, uint dwIndex, char* lpValueName, ref uint lpcchValueName,
+            IntPtr lpReserved, ref uint lpType, byte* lpData, ref uint lpcbData);
+
+        [DllImport("advapi32.dll", ExactSpelling = true)]
+        public static extern int RegCloseKey(IntPtr hKey);
+    }
 }

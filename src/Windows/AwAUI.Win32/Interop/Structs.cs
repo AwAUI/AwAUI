@@ -13,6 +13,17 @@ internal struct POINT
     public int X, Y;
 }
 
+/// <summary>FLASHWINFO（winuser.h）：FlashWindowEx 参数，blittable。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct FLASHWINFO
+{
+    public uint cbSize;
+    public IntPtr hwnd;
+    public uint dwFlags;
+    public uint uCount;
+    public uint dwTimeout;
+}
+
 /// <summary>RECT（windef.h）：16 字节。</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct RECT

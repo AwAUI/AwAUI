@@ -162,6 +162,15 @@ public interface IWin32WindowSurface
 {
     /// <summary><c>HWND</c>；窗口销毁后为 <see cref="IntPtr.Zero"/>。</summary>
     IntPtr Hwnd { get; }
+
+    /// <summary>
+    /// 通知窗口表面是否由 GPU 交换链直接呈现（如 D3D11 / Vulkan / GLES）：
+    /// 启用时宿主跳过 GDI 黑色填充与重复的 <c>DwmFlush</c> 垂直同步等待；回退软件渲染或销毁交换链时传 <c>false</c>。
+    /// </summary>
+    void SetGpuPresented(bool active) { }
+
+    /// <summary>通知窗口表面本次绘制周期已由 GPU 交换链执行 <c>Present</c>（含 VSync 节拍），避免未呈现帧跳过节拍导致空转。</summary>
+    void NotifyGpuFramePresented() { }
 }
 
 /// <summary>

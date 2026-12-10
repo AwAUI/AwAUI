@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using AwAUI.Css;
+using AwAUI.Css.Cascade;
 using AwAUI.Css.Values;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Interop;
@@ -195,6 +196,15 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     internal bool CloseApproved { get; set; }
 
     /// <summary>
+    /// 托管层模态输入屏障（design/35，D74）：为 true 时丢弃指针、按键与文本输入，
+    /// 并在点击或误激活时触发 <see cref="ModalInteractionAttempted"/> 将栈顶模态子窗置前。
+    /// </summary>
+    internal bool IsModalBlocked { get; set; }
+
+    /// <summary>窗口在模态阻塞态收到指针按下或平台激活时触发，由 <see cref="Window"/> 绑定至焦点回弹。</summary>
+    internal Action? ModalInteractionAttempted { get; set; }
+
+    /// <summary>
     /// 是否只光栅化相对上一帧变化的区域（<see cref="RenderPipeline.LastDamage"/> → <see cref="RenderOptions.Damage"/>）。
     /// 默认对软件后端开启（其目标在帧间保留像素），GPU 后端关闭。默认值每帧按后端当前的
     /// <see cref="RenderBackend.Capabilities"/> 判断，GPU 后端运行中回退到软件后随之开启；显式赋值后固定为该值。
@@ -341,8 +351,27 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     /// <summary>窗口关闭后触发。</summary>
     public event Action<UIHost>? Closed;
 
+    Dictionary<StyleSheet, CascadeStyleSheet>? _hostStyleSheets;
+
     /// <summary>加入应用样式表。</summary>
-    public void AddStyleSheet(StyleSheet sheet) => Pipeline.AddStyleSheet(sheet);
+    public void AddStyleSheet(StyleSheet sheet)
+    {
+        if (sheet is null) throw new ArgumentNullException(nameof(sheet));
+        var added = Pipeline.AddStyleSheet(sheet);
+        (_hostStyleSheets ??= new Dictionary<StyleSheet, CascadeStyleSheet>())[sheet] = added;
+        RequestFrame();
+    }
+
+    /// <summary>移除先前经 <see cref="AddStyleSheet(StyleSheet)"/> 加入的样式表。</summary>
+    public bool RemoveStyleSheet(StyleSheet sheet)
+    {
+        if (sheet is null) throw new ArgumentNullException(nameof(sheet));
+        if (_hostStyleSheets is null || !_hostStyleSheets.TryGetValue(sheet, out var cascade)) return false;
+        _hostStyleSheets.Remove(sheet);
+        bool removed = Pipeline.RemoveStyleSheet(cascade);
+        if (removed) RequestFrame();
+        return removed;
+    }
 
     /// <summary>解析并加入应用样式表。</summary>
     public void AddStyleSheet(string css, string? sourceName = null) => Pipeline.AddStyleSheet(css, sourceName);
@@ -396,8 +425,10 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         {
             _suppressFrameRequest = false;
         }
-        // GPU 后端整帧重绘不消费像素搬移，跳过 RenderPipeline 里的滚动搬移安全遍历（HasAnyStickyElement 等）
-        Pipeline.SuppressScrollShift = !PartialRaster;
+        // GPU 后端整帧重绘不消费像素搬移与脏矩形，跳过 RenderPipeline 里的滚动搬移安全遍历与损伤收集/分解
+        bool fullRaster = !PartialRaster;
+        Pipeline.SuppressScrollShift = fullRaster;
+        Pipeline.SuppressDamageTracking = fullRaster;
         Root.RunFrame();
         bool surfacePresentDirty = Root.ConsumeGpuSurfacePresentDirty(Pipeline, out var surfaceDamage);
         SyncNativeViews();
@@ -878,6 +909,11 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     void IWindowEvents.OnPointer(in RawPointerEvent e)
     {
+        if (IsModalBlocked)
+        {
+            if (e.Type == RawPointerEventType.Down) ModalInteractionAttempted?.Invoke();
+            return;
+        }
         _lastPointer = e.Position;
         _pointerInside = e.Type != RawPointerEventType.Leave;
         _pointerPressed = e.Buttons != PointerButtons.None;
@@ -893,11 +929,16 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     void IWindowEvents.OnKey(in RawKeyEvent e)
     {
+        if (IsModalBlocked) return;
         if (_devTools is { } dt && dt.HandleKey(e)) return;
         Root.Input.DispatchKey(e);
     }
 
-    void IWindowEvents.OnTextInput(string text) => Root.Input.DispatchTextInput(text);
+    void IWindowEvents.OnTextInput(string text)
+    {
+        if (IsModalBlocked) return;
+        Root.Input.DispatchTextInput(text);
+    }
 
     void IWindowEvents.OnFocusChanged(bool focused)
     {
@@ -963,6 +1004,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     void IWindowLifecycleEvents.OnActivated(bool activated)
     {
+        if (activated && IsModalBlocked)
+            ModalInteractionAttempted?.Invoke();
         WindowActivated?.Invoke(activated);
         RequestFrame();
     }

@@ -152,7 +152,43 @@ internal sealed class GlyphCache
     public const int DefaultMaxEntries = 8192;
     public const long DefaultMaxBytes = 8L << 20;
 
+    /// <summary>
+    /// 按（字型、变体轴、字号桶、样式、合成加粗桶）组织的低字形序号 O(1) 直映快表：
+    /// 覆盖 ASCII / Latin / 常用 UI 字形（glyphId &lt; 512），每条 GlyphRun 只需查表一次，
+    /// 热循环内零 GlyphKey 构造、零字典哈希探查。
+    /// </summary>
+    internal sealed class FaceFastBucket
+    {
+        public const int FastGlyphLimit = 512;
+
+        public readonly FontFace Face;
+        public readonly FontVariation Variation;
+        public readonly int SizeBucket;
+        public readonly GlyphStyle Style;
+        public readonly int BoldBucket;
+        public readonly GlyphMask?[] Masks = new GlyphMask?[FastGlyphLimit * GlyphKey.SubpixelSteps];
+
+        public FaceFastBucket(FontFace face, FontVariation variation, int sizeBucket, GlyphStyle style, int boldBucket)
+        {
+            Face = face;
+            Variation = variation;
+            SizeBucket = sizeBucket;
+            Style = style;
+            BoldBucket = (style & GlyphStyle.SyntheticBold) != 0 ? boldBucket : 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Matches(FontFace face, in FontVariation variation, int sizeBucket, GlyphStyle style, int boldBucket) =>
+            ReferenceEquals(Face, face) && SizeBucket == sizeBucket && Style == style
+            && BoldBucket == ((style & GlyphStyle.SyntheticBold) != 0 ? boldBucket : 0)
+            && Variation.Equals(variation);
+    }
+
+    const int MaxFastBuckets = 8;
+
     readonly Dictionary<GlyphKey, GlyphMask> _map = new();
+    readonly FaceFastBucket?[] _fastBuckets = new FaceFastBucket?[MaxFastBuckets];
+    int _fastBucketCount;
     GlyphMask? _head;
     GlyphMask? _tail;
 
@@ -174,6 +210,43 @@ internal sealed class GlyphCache
     public long Misses { get; private set; }
     public long Evictions { get; private set; }
 
+    public FaceFastBucket GetOrCreateBucket(FontFace face, in FontVariation variation, int sizeBucket, GlyphStyle style, int boldBucket)
+    {
+        int n = _fastBucketCount;
+        for (int i = 0; i < n; i++)
+        {
+            var b = _fastBuckets[i]!;
+            if (b.Matches(face, variation, sizeBucket, style, boldBucket))
+            {
+                if (i > 0)
+                {
+                    _fastBuckets[i] = _fastBuckets[0];
+                    _fastBuckets[0] = b;
+                }
+                return b;
+            }
+        }
+        var created = new FaceFastBucket(face, variation, sizeBucket, style, boldBucket);
+        // 把缓存里已有的同桶字形回填进直映表（桶数量极少，通常仅首次建桶时触发一次）
+        for (var m = _head; m is not null; m = m.Next)
+        {
+            var k = m.Key;
+            if (k.Glyph < FaceFastBucket.FastGlyphLimit && created.Matches(k.Face, k.Variation, k.SizeBucket, k.Style, k.BoldBucket))
+                created.Masks[(k.Glyph << 2) | k.SubpixelX] = m;
+        }
+        int dst = n < MaxFastBuckets ? _fastBucketCount++ : MaxFastBuckets - 1;
+        for (int i = dst; i > 0; i--) _fastBuckets[i] = _fastBuckets[i - 1];
+        _fastBuckets[0] = created;
+        return created;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void RecordFastHit(GlyphMask mask)
+    {
+        Hits++;
+        MoveToFront(mask);
+    }
+
     public bool TryGet(in GlyphKey key, out GlyphMask mask)
     {
         if (_map.TryGetValue(key, out var found))
@@ -193,6 +266,19 @@ internal sealed class GlyphCache
     {
         if (_map.TryGetValue(mask.Key, out var old)) Remove(old);
         _map.Add(mask.Key, mask);
+        if (mask.Key.Glyph < FaceFastBucket.FastGlyphLimit && _fastBucketCount > 0)
+        {
+            var k = mask.Key;
+            for (int i = 0; i < _fastBucketCount; i++)
+            {
+                var b = _fastBuckets[i]!;
+                if (b.Matches(k.Face, k.Variation, k.SizeBucket, k.Style, k.BoldBucket))
+                {
+                    b.Masks[(k.Glyph << 2) | k.SubpixelX] = mask;
+                    break;
+                }
+            }
+        }
         Bytes += mask.Bytes;
         mask.Prev = null;
         mask.Next = _head;
@@ -210,6 +296,8 @@ internal sealed class GlyphCache
     public void Clear()
     {
         _map.Clear();
+        Array.Clear(_fastBuckets, 0, _fastBucketCount);
+        _fastBucketCount = 0;
         _head = _tail = null;
         Bytes = 0;
     }
@@ -224,6 +312,20 @@ internal sealed class GlyphCache
     void Remove(GlyphMask m)
     {
         _map.Remove(m.Key);
+        if (m.Key.Glyph < FaceFastBucket.FastGlyphLimit && _fastBucketCount > 0)
+        {
+            var k = m.Key;
+            for (int i = 0; i < _fastBucketCount; i++)
+            {
+                var b = _fastBuckets[i]!;
+                if (b.Matches(k.Face, k.Variation, k.SizeBucket, k.Style, k.BoldBucket))
+                {
+                    int slot = (k.Glyph << 2) | k.SubpixelX;
+                    if (ReferenceEquals(b.Masks[slot], m)) b.Masks[slot] = null;
+                    break;
+                }
+            }
+        }
         Bytes -= m.Bytes;
         Unlink(m);
     }

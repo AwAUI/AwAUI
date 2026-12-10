@@ -393,6 +393,7 @@ internal static unsafe class WaylandNative
     public const uint XDG_TOPLEVEL_SET_TITLE = 2;
     public const uint XDG_TOPLEVEL_SET_APP_ID = 3;
     public const uint XDG_TOPLEVEL_MOVE = 5;
+    public const uint XDG_TOPLEVEL_RESIZE = 6;
     public const uint XDG_TOPLEVEL_SET_MAX_SIZE = 7;
     public const uint XDG_TOPLEVEL_SET_MIN_SIZE = 8;
     public const uint XDG_TOPLEVEL_SET_MAXIMIZED = 9;
@@ -424,6 +425,18 @@ internal static unsafe class WaylandNative
     public const uint WP_VIEWPORT_DESTROY = 0;
     public const uint WP_VIEWPORT_SET_SOURCE = 1;
     public const uint WP_VIEWPORT_SET_DESTINATION = 2;
+
+    // xdg_activation_v1
+    public const uint XDG_ACTIVATION_V1_DESTROY = 0;
+    public const uint XDG_ACTIVATION_V1_GET_ACTIVATION_TOKEN = 1;
+    public const uint XDG_ACTIVATION_V1_ACTIVATE = 2;
+
+    // xdg_activation_token_v1
+    public const uint XDG_ACTIVATION_TOKEN_V1_SET_SERIAL = 0;
+    public const uint XDG_ACTIVATION_TOKEN_V1_SET_APP_ID = 1;
+    public const uint XDG_ACTIVATION_TOKEN_V1_SET_SURFACE = 2;
+    public const uint XDG_ACTIVATION_TOKEN_V1_COMMIT = 3;
+    public const uint XDG_ACTIVATION_TOKEN_V1_DESTROY = 4;
 
     // ---------------------------------------------------------------- Marshal helpers
 
@@ -588,6 +601,8 @@ internal static unsafe class WlProtocols
     public static readonly WlInterface* WpViewport;
     public static readonly WlInterface* ZwpTextInputManagerV3;
     public static readonly WlInterface* ZwpTextInputV3;
+    public static readonly WlInterface* XdgActivationV1;
+    public static readonly WlInterface* XdgActivationTokenV1;
 
     static WlProtocols()
     {
@@ -621,6 +636,8 @@ internal static unsafe class WlProtocols
         WpViewport = AllocInterface("wp_viewport", 1);
         ZwpTextInputManagerV3 = AllocInterface("zwp_text_input_manager_v3", 1);
         ZwpTextInputV3 = AllocInterface("zwp_text_input_v3", 1);
+        XdgActivationV1 = AllocInterface("xdg_activation_v1", 1);
+        XdgActivationTokenV1 = AllocInterface("xdg_activation_token_v1", 1);
 
         // Populate methods/events needed by libwayland-client for new_id & object signature verification.
         SetMethods(WlRegistry, ("bind", "usun", new[] { null, null, null, (WlInterface*)null }));
@@ -837,6 +854,18 @@ internal static unsafe class WlProtocols
             ("destroy", "", null),
             ("set_source", "ffff", null),
             ("set_destination", "ii", null));
+
+        SetMethods(XdgActivationV1,
+            ("destroy", "", null),
+            ("get_activation_token", "n", new[] { XdgActivationTokenV1 }),
+            ("activate", "so", new[] { null, WlSurface }));
+        SetMethods(XdgActivationTokenV1,
+            ("set_serial", "uo", new[] { null, WlSeat }),
+            ("set_app_id", "s", null),
+            ("set_surface", "o", new[] { WlSurface }),
+            ("commit", "", null),
+            ("destroy", "", null));
+        SetEvents(XdgActivationTokenV1, ("done", "s", null));
     }
 
     static WlInterface* AllocInterface(string name, int version)

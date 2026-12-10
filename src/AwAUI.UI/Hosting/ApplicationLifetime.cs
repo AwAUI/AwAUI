@@ -1,4 +1,5 @@
 using System;
+using AwAUI.Css;
 
 namespace AwAUI.UI;
 
@@ -30,6 +31,9 @@ public abstract class ApplicationLifetime
 
     internal abstract IWindowHostProvider? WindowHostProvider { get; }
 
+    /// <summary>为本生命周期创建默认的 <see cref="WindowManager"/> 实例。</summary>
+    internal virtual WindowManager? CreateDefaultWindowManager() => null;
+
     /// <summary>窗口内容挂载完成、显示之前（组合根挂 DevTools 与帧事件）。</summary>
     internal virtual void OnHostReady(UIHost host)
     {
@@ -40,8 +44,28 @@ public abstract class ApplicationLifetime
     {
     }
 
+    /// <summary>窗口完成显示并触发 <see cref="Window.Opened"/> 之后通知生命周期。</summary>
+    internal virtual void NotifyOpened(Window window)
+    {
+    }
+
+    /// <summary>窗口激活状态变更时通知生命周期。</summary>
+    internal virtual void OnWindowActivationChanged(Window window, bool activated)
+    {
+    }
+
     /// <summary>窗口关闭时移除，并按退出策略决定是否结束生命周期。</summary>
     internal virtual void Unregister(Window window)
+    {
+    }
+
+    /// <summary>应用级样式表动态新增时同步到所有活跃宿主。</summary>
+    internal virtual void NotifyStyleSheetAdded(StyleSheet sheet)
+    {
+    }
+
+    /// <summary>应用级样式表动态移除时同步到所有活跃宿主。</summary>
+    internal virtual void NotifyStyleSheetRemoved(StyleSheet sheet)
     {
     }
 

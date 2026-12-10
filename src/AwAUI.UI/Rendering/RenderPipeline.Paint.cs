@@ -340,7 +340,7 @@ public sealed partial class RenderPipeline
         _cull = new Rect(0, 0, Math.Max(1, _viewport.Width), Math.Max(1, _viewport.Height));
         if (_escapeDirty) ComputeClipEscapes(rootEl);
 
-        if (!_incremental) _damageAll = true;
+        if (!_incremental || SuppressDamageTracking) _damageAll = true;
         InvalidatePaintDirtyCaches(rootEl);
         if (!_damageAll) CollectDamageBefore(rootEl);
         // 合成变化会改写祖先的墨迹，因此要先收集旧墨迹。
@@ -349,8 +349,11 @@ public sealed partial class RenderPipeline
         // 滚动条样式变化触发的整帧重绘）只沿绘制脏路径重算，不再遍历整棵树。合成属性的变化已由
         // ApplyCompositeChanges 就地更新。调用方在 _scrollInkFull 时把 geometryChanged 置为 true。
         ComputeInk(rootEl, dirtyOnly: !geometryChanged);
-        foreach (var b in _damageBoxes)
-            if (b.HasBox && b.Element.IsAttached) AddDamage(InkInRoot(b));
+        if (!_damageAll)
+        {
+            foreach (var b in _damageBoxes)
+                if (b.HasBox && b.Element.IsAttached) AddDamage(InkInRoot(b));
+        }
         try
         {
             var rootBox = rootEl.Render;
@@ -388,7 +391,7 @@ public sealed partial class RenderPipeline
             _clipScope = null;
             _hitSpace = null;
         }
-        ExpandBackdropDamage();
+        if (!_damageAll) ExpandBackdropDamage();
         _frame = dc.Finish();
         if (_layerStack.Count > 0)
         {
@@ -1203,6 +1206,7 @@ public sealed partial class RenderPipeline
         var activeLayer = CurrentLayer;
         if (CanReuse(b, isContext))
         {
+            b.PaintChurn = 0;
             bool hasLayerCache = activeLayer is not null && b.LayerCache is { } lc && ReferenceEquals(lc.ForList, b.Cache);
             if (hasLayerCache)
             {
@@ -1242,6 +1246,22 @@ public sealed partial class RenderPipeline
             return;
         }
         if (activeLayer is not null) PauseLayerSegment(activeLayer);
+        // 统计非层叠上下文普通元素的连续帧缓存抖动：连续 3 帧都刚录完下一帧又失效，则下帧起暂时平铺直录进父单元，
+        // 避免高频动态仪表盘（如 600 格每帧变化）白白分配上千个命中率为 0% 的短命 DisplayList。
+        if (!isContext && activeLayer is null)
+        {
+            bool dirtyNow = b.DirtySerial == _paintSerial
+                || ((b.Element.DirtyFlags | b.Element.DescendantDirtyFlags) & DirtyMasks.Repaint) != 0;
+            if (dirtyNow && b.Cache is not null && b.CacheSerial == _paintSerial - 1)
+            {
+                byte churn = b.PaintChurn;
+                if (churn < 15) b.PaintChurn = (byte)(churn + 1);
+            }
+            else
+            {
+                b.PaintChurn = 0;
+            }
+        }
         bool savedIsLocal = activeLayer?.IsLocalUnit ?? false;
         Point savedUnitOrigin = activeLayer?.UnitOrigin ?? default;
         int itemsBefore = activeLayer?.Items.Count ?? 0;
@@ -2336,7 +2356,26 @@ public sealed partial class RenderPipeline
     {
         if (!StackGuard.HasSufficientStack() || Culled(b)) return;
         if (_snapshotExclude is not null && _snapshotExclude.Contains(b.Element)) return;
-        if (CanBeUnit()) PaintUnit(b, isContext: false);
+        if (CanBeUnit())
+        {
+            // 自适应防抖动：连续 ≥3 帧都在刚录完后的紧邻帧立即失效、且本帧再次标脏的普通元素直接平铺录进父单元，
+            // 省去子 DrawingContext 租借、DisplayList/数组分配与嵌套 Save/Translate/DrawDisplayList/Restore。
+            // 一旦本帧不再脏（动画/刷新停止），立刻清零 PaintChurn 并恢复单元缓存。
+            if (b.PaintChurn >= 3 && CurrentLayer is null)
+            {
+                bool dirtyNow = b.DirtySerial == _paintSerial
+                    || ((b.Element.DirtyFlags | b.Element.DescendantDirtyFlags) & DirtyMasks.Repaint) != 0;
+                if (dirtyNow)
+                {
+                    if (b.Cache is not null) { b.Cache = null; b.HitCache = null; }
+                    b.CacheSerial = _paintSerial;
+                    PaintElementBody(b);
+                    return;
+                }
+                b.PaintChurn = 0;
+            }
+            PaintUnit(b, isContext: false);
+        }
         else PaintElementBody(b);
     }
 
@@ -2354,6 +2393,8 @@ public sealed partial class RenderPipeline
         var s = b.Style!;
         if (s.Display == CssDisplay.Contents) return;
         bool visible = s.Visibility == CssVisibility.Visible;
+        RoundRect cachedOuter = default;
+        bool hasCachedOuter = false;
         if (visible && _suppress == 0)
         {
             // url() 背景图：录制与只遍历都登记并上报可见性（动画背景只在可见时换帧）；含动画时包含它的单元不做命中表缓存
@@ -2376,12 +2417,22 @@ public sealed partial class RenderPipeline
                 if (BoxPainter.HasTextClip(s)) bg = bg.WithTextMask(this, b);
                 // 表格部件：折叠边框模型只画背景（格线由表格画）、行 / 列不画边框、empty-cells（RenderPipeline.TableCollapse.cs）
                 bool skipBgColor = isRoot && !BoxPainter.HasBackgroundBlendMode(s);
-                if (!_tableLayout || !PaintTablePartBox(dc, b, s, bg)) BoxPainter.PaintBox(dc, s, b.Border, _scale, skipBackgroundColor: skipBgColor, bg);
+                if (!isRoot)
+                {
+                    cachedOuter = BoxPainter.OuterShape(s, b.Border);
+                    hasCachedOuter = true;
+                }
+                if (!_tableLayout || !PaintTablePartBox(dc, b, s, bg))
+                {
+                    if (hasCachedOuter) BoxPainter.PaintBox(dc, s, b.Border, in cachedOuter, _scale, skipBackgroundColor: skipBgColor, bg);
+                    else BoxPainter.PaintBox(dc, s, b.Border, _scale, skipBackgroundColor: skipBgColor, bg);
+                }
             }
         }
         if (visible)
         {
-            var shape = isRoot ? new RoundRect(new Rect(0, 0, _viewport.Width, _viewport.Height), 0) : BoxPainter.OuterShape(s, b.Border);
+            var shape = isRoot ? new RoundRect(new Rect(0, 0, _viewport.Width, _viewport.Height), 0)
+                : (hasCachedOuter ? cachedOuter : BoxPainter.OuterShape(s, b.Border));
             _hits.Add(new HitEntry(b.Element, shape, _hitClip, _hitClipShape, s.PointerEvents == CssPointerEvents.None, _hitSpace));
             // 纯滚动快路径：记下滚动容器的绘制位置，绘制结束后据此检查它之上有没有别的内容
             if (_shiftCandidateHitIndex < 0 && _shiftCandidate is { } sc && ReferenceEquals(b.Element, sc.Element))
@@ -2693,7 +2744,13 @@ public sealed partial class RenderPipeline
             if (para.Decorations is not null) PaintInlineBoxes(b, para, origin, fx?.DecoLabels, -1);
             PaintTextSelection(b, tl, origin);
             // 带 opacity / filter / mix-blend-mode 的行内元素的文字在各自的图层中（RenderPipeline.InlineEffects.cs）
-            if (fx is null) tl.Paint(_dc, origin);
+            if (fx is null)
+            {
+                if (_unitDepth == 0 && _transformDepth == 0 && (_scale == 1f || _scale == 2f))
+                    tl.PaintDirect(_dc, origin);
+                else
+                    tl.Paint(_dc, origin);
+            }
             else tl.Paint(_dc, origin, fx.Breaks, fx.SegmentLabels, -1);
             if (markerImage is not null) PaintMarkerImage(_dc, tl, origin, markerImage);
             if (para.Atomics is null)

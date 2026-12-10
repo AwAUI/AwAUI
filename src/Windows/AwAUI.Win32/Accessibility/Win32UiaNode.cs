@@ -201,6 +201,14 @@ internal sealed unsafe class Win32UiaNode : Win32ComProvider
 
     internal int GetRuntimeId(out IntPtr array)
     {
+        // UIA 规范：窗口内顶层 fragment 的 RuntimeId 必须为 NULL；子元素才返回
+        // [UiaAppendRuntimeId, nodeId]。错误的根 RuntimeId 会让 UIA 把宿主窗口与 fragment 根
+        // 当作两个不同元素，结构事件也可能引用到不存在的节点。
+        if (_nodeId == _bridge.RootId)
+        {
+            array = IntPtr.Zero;
+            return Win32UiaNative.S_OK;
+        }
         array = Win32UiaNative.CreateIntArray(_bridge.Core.GetRuntimeId(_nodeId));
         return array == IntPtr.Zero ? Win32UiaNative.E_FAIL : Win32UiaNative.S_OK;
     }

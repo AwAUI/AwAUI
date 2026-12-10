@@ -430,6 +430,9 @@ public sealed partial class RenderPipeline : FramePipeline
     /// <summary>宿主不消费滚动像素搬移（如 GPU 交换链整帧重绘）时由宿主置 true，跳过绘制阶段的搬移安全检查遍历。</summary>
     internal bool SuppressScrollShift { get; set; }
 
+    /// <summary>宿主不消费局部损伤矩形（如 GPU 交换链整帧重绘）时由宿主置 true，跳过损伤收集、祖先映射与矩形分解。</summary>
+    internal bool SuppressDamageTracking { get; set; }
+
     /// <summary>每帧最多触发 <see cref="UIRoot.LayoutCompleted"/> 的轮数（每轮之后重算样式与布局）。</summary>
     public const int MaxLayoutCompletedRounds = 3;
 

@@ -40,6 +40,9 @@ internal sealed class TextParagraph : InlineContentMeasure
     TextParagraphRare Rare => _rare ??= new TextParagraphRare();
     internal bool HasRareState => _rare is not null;
 
+    /// <summary>上次完整构建段落时的计算样式（用于纯文本内容更新直通快路径；祖先装饰变化时清空）。</summary>
+    internal ComputedStyle? LastBuiltStyle;
+
     sealed class TextParagraphRare
     {
         public FirstLineStyler? FirstLine;

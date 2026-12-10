@@ -67,6 +67,11 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     Point _position;
     WindowState _windowState;
     bool _topmost;
+    bool _resizable;
+    double? _minWidth;
+    double? _minHeight;
+    double? _maxWidth;
+    double? _maxHeight;
     bool _startMinimized;                 // 首次映射后再发 WM_CHANGE_STATE IconicState
     readonly HashSet<ulong> _preMapStates = new(); // 映射前写在 _NET_WM_STATE 属性里的状态（映射后改为 ClientMessage）
 
@@ -117,6 +122,11 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         // 初始状态 / 置顶 / 任务栏可见性：映射前写入 _NET_WM_STATE 属性（EWMH 要求映射后改用 ClientMessage）
         _windowState = options.State;
         _topmost = options.Topmost;
+        _resizable = options.Resizable;
+        _minWidth = options.MinWidth;
+        _minHeight = options.MinHeight;
+        _maxWidth = options.MaxWidth;
+        _maxHeight = options.MaxHeight;
         _startMinimized = options.State == WindowState.Minimized;
         if (options.State == WindowState.Maximized)
         {
@@ -495,6 +505,38 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         XSetWMNormalHints(_display, _window, &hints);
     }
 
+    void ApplyRuntimeSizeHints()
+    {
+        if (_closed) return;
+        var hints = new XSizeHints();
+        long flags = 0;
+        bool fixedSize = !_resizable;
+        bool hasMin = fixedSize || _minWidth.HasValue || _minHeight.HasValue;
+        bool hasMax = fixedSize || _maxWidth.HasValue || _maxHeight.HasValue;
+        int minWidth = 1, minHeight = 1;
+        if (hasMin)
+        {
+            flags |= PMinSize;
+            minWidth = fixedSize ? _clientPx.Width : X11WindowGeometry.ToPixelExtent(_minWidth ?? 1, RenderScale);
+            minHeight = fixedSize ? _clientPx.Height : X11WindowGeometry.ToPixelExtent(_minHeight ?? 1, RenderScale);
+            hints.min_width = minWidth;
+            hints.min_height = minHeight;
+        }
+        if (hasMax)
+        {
+            flags |= PMaxSize;
+            int maxWidth = fixedSize ? _clientPx.Width : _maxWidth is double mw ? X11WindowGeometry.ToPixelExtent(mw, RenderScale) : 32767;
+            int maxHeight = fixedSize ? _clientPx.Height : _maxHeight is double mh ? X11WindowGeometry.ToPixelExtent(mh, RenderScale) : 32767;
+            if (maxWidth < minWidth) maxWidth = minWidth;
+            if (maxHeight < minHeight) maxHeight = minHeight;
+            hints.max_width = maxWidth;
+            hints.max_height = maxHeight;
+        }
+        hints.flags = flags;
+        XSetWMNormalHints(_display, _window, &hints);
+        XFlush(_display);
+    }
+
     /// <summary>映射前把状态原子写进 <c>_NET_WM_STATE</c>；没有状态时删除属性。</summary>
     void WritePreMapStates()
     {
@@ -615,6 +657,57 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     }
 
     public bool IsMaximized => _windowState == WindowState.Maximized;
+
+    public override WindowCapabilities Capabilities =>
+        WindowCapabilities.StandardDesktop
+        | (_ownsVisual || _platform.HasCompositor ? WindowCapabilities.TransparentBackground : WindowCapabilities.None);
+
+    public override void SetSizeConstraints(double? minWidth, double? minHeight, double? maxWidth, double? maxHeight)
+    {
+        if (_closed) return;
+        _minWidth = minWidth;
+        _minHeight = minHeight;
+        _maxWidth = maxWidth;
+        _maxHeight = maxHeight;
+        ApplyRuntimeSizeHints();
+    }
+
+    public override void SetResizable(bool resizable)
+    {
+        if (_closed || _resizable == resizable) return;
+        _resizable = resizable;
+        ApplyRuntimeSizeHints();
+    }
+
+    public override bool BeginDragResize(WindowResizeEdge edge)
+    {
+        if (_closed) return false;
+        // EWMH _NET_WM_MOVERESIZE 方向码：0=TopLeft, 1=Top, 2=TopRight, 3=Right, 4=BottomRight, 5=Bottom, 6=BottomLeft, 7=Left
+        long direction = edge switch
+        {
+            WindowResizeEdge.NorthWest => 0,
+            WindowResizeEdge.North => 1,
+            WindowResizeEdge.NorthEast => 2,
+            WindowResizeEdge.East => 3,
+            WindowResizeEdge.SouthEast => 4,
+            WindowResizeEdge.South => 5,
+            WindowResizeEdge.SouthWest => 6,
+            WindowResizeEdge.West => 7,
+            _ => -1,
+        };
+        if (direction < 0) return false;
+        SendRootClientMessage(_platform.NetWmMoveresize, _lastRootX, _lastRootY,
+            direction, 1 /* button 1 */, NetWmMoveresizeSourceApplication);
+        return true;
+    }
+
+    public override void RequestAttention(WindowAttentionKind kind)
+    {
+        if (_closed || _platform.NetWmState == 0 || _platform.NetWmStateDemandsAttention == 0) return;
+        long action = kind == WindowAttentionKind.None ? NetWmStateRemove : NetWmStateAdd;
+        SendRootClientMessage(_platform.NetWmState, action, (long)_platform.NetWmStateDemandsAttention, 0,
+            NetWmMoveresizeSourceApplication, 0);
+    }
 
     /// <summary>向根窗口投递一条 EWMH / ICCCM ClientMessage（格式化按 long[5]）。</summary>
     void SendRootClientMessage(ulong type, long l0, long l1, long l2, long l3, long l4)

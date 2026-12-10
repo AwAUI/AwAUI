@@ -20,14 +20,44 @@ namespace AwAUI.UI;
 /// </summary>
 public class Application
 {
+    WindowManager? _windowManager;
+
     /// <summary>当前应用；组合根启动期间非 null，退出后清空。测试可以据此确认没有遗留实例。</summary>
     public static Application? Current { get; private set; }
 
     /// <summary>由组合根注入的生命周期；在 <see cref="Initialize"/> 之前就绪。</summary>
     public ApplicationLifetime? Lifetime { get; internal set; }
 
+    /// <summary>
+    /// 应用级窗口编排服务（design/35，D76）：默认由当前 <see cref="Lifetime"/> 提供
+    /// （桌面端为 <see cref="DesktopWindowManager"/>，单视图端为 <see cref="SingleViewWindowManager"/>）；
+    /// 应用可在 <see cref="Initialize"/> 中替换为自定义子类。
+    /// </summary>
+    public WindowManager? WindowManager
+    {
+        get => _windowManager ??= Lifetime?.CreateDefaultWindowManager();
+        set => _windowManager = value;
+    }
+
     /// <summary>应用级样式表：每个窗口显示时先加入应用样式，再加入窗口自己的样式，最后是组件样式。</summary>
     public IList<StyleSheet> Styles { get; } = new List<StyleSheet>();
+
+    /// <summary>动态追加应用级样式表，并立即同步到当前所有已打开的窗口。</summary>
+    public void AddStyleSheet(StyleSheet sheet)
+    {
+        if (sheet is null) throw new ArgumentNullException(nameof(sheet));
+        if (!Styles.Contains(sheet)) Styles.Add(sheet);
+        Lifetime?.NotifyStyleSheetAdded(sheet);
+    }
+
+    /// <summary>动态移除应用级样式表，并立即从当前所有已打开的窗口中移除。</summary>
+    public bool RemoveStyleSheet(StyleSheet sheet)
+    {
+        if (sheet is null) throw new ArgumentNullException(nameof(sheet));
+        bool removed = Styles.Remove(sheet);
+        if (removed) Lifetime?.NotifyStyleSheetRemoved(sheet);
+        return removed;
+    }
 
     /// <summary>平台与生命周期就绪之后、主窗口显示之前调用（注册服务、准备主题等）。</summary>
     public virtual void Initialize()
