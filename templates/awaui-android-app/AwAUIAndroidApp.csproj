@@ -18,9 +18,9 @@
 
   <ItemGroup>
     <!-- 发布到 NuGet 的标准包引用 -->
-    <PackageReference Include="AwAUI" Version="0.1.5" />
-    <PackageReference Include="AwAUI.Android" Version="0.1.5" />
-    <PackageReference Include="AwAUI.Rhi.Gles" Version="0.1.5" />
+    <PackageReference Include="AwAUI" Version="0.1.6" />
+    <PackageReference Include="AwAUI.Android" Version="0.1.6" />
+    <PackageReference Include="AwAUI.Rhi.Gles" Version="0.1.6" />
   </ItemGroup>
 
   <!--

@@ -2,11 +2,31 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
-## [未发布]
+## [0.1.6] - 2026-12-10
+
+### 新增
+
+- 多窗口与异步模态对话框完整 API（#8）：
+  - 平台层（`AwAUI.Platform` / `AwAUI.Headless`）新增 `[Flags] WindowCapabilities`、`WindowResizeEdge`、`WindowAttentionKind` 及 `WindowImpl` 虚成员（`Capabilities`、`SetSizeConstraints`、`SetResizable`、`BeginDragResize`、`SetModalBlocked`、`RequestAttention`），支持显式能力探测与 Headless 模拟断言。
+  - 托管层（`AwAUI.UI`）新增类型安全父子窗口与异步模态对话框 API：`Window.Owner` / `OwnedWindows`、`Show(Window owner)`、`ShowDialogAsync` / `ShowDialogAsync<TResult>`、`Close(object? dialogResult)`、`ModalStackCoordinator` 嵌套/兄弟模态栈与 `UIHost.IsModalBlocked` 托管输入屏障。
+  - 新增带关闭原因的关闭拦截事件（`WindowCloseReason` / `WindowClosingEventArgs` / `Window.ClosingRequested`），支持“点关闭最小化到托盘但不阻断应用退出”；新增多显示器与布局快照辅助（`CurrentScreen`、`CenterOnScreen`、`CenterOnOwner`、`EnsureOnScreen`、`WindowPlacement` / `GetPlacement` / `ApplyPlacement`、`BringToFront`、`RequestAttention`）。
+  - `DesktopApplicationLifetime` 新增 `ActiveWindow`、`WindowOpened`、`WindowClosed`、`ActiveWindowChanged`，退出时改为逆序关闭（叶子/模态窗优先）；`Window` 新增 `Deactivated` 与 `IsActiveChanged`。
+  - 新增抽象基类 `WindowManager` 及默认实现 `DesktopWindowManager`（命名单例窗 `OpenOrActivate`、`Find` / `FindAll` / `TryActivate` / `CloseByKey` / `CloseSecondaryWindows`、生命周期事件）与 `SingleViewWindowManager`（显式单视图能力边界与可选 `ModalFallbackHandler` 弹层降级），并接入 `Application.WindowManager`、`Application.AddStyleSheet` / `RemoveStyleSheet` 跨窗动态样式同步与 `Component.WindowManager`。
+  - 新增多窗口指南文档 `docs/multi-window.md`，升级 `WorkspaceApp` 示例并补齐 `MultiWindowAndModalTests` / `WindowManagerTests`。
+- 跨平台系统通知服务与响应式绑定增强：新增 `NotificationService`（覆盖 Win32、macOS、Linux D-Bus、Android、iOS、HarmonyOS 与 Headless）并改进响应式元素绑定。
 
 ### 修复
 
-- 修复在 Visual Studio 中启动示例（ControlCatalog.Desktop、TodoApp 等）时抛 `PlatformNotSupportedException`（“AwAUI.Desktop 没有为目标平台引用窗口后端”），而 `dotnet run` 正常的问题。根因是示例通过 `AdditionalProperties="AwAUIDesktopTargetOS=..."` 让 `AwAUI.Desktop` 出现“平台中立”和“目标平台”两个构建实例，共享同一 `bin/obj`；VS 构建解决方案时会以“不构建项目引用”的方式单独构建 `AwAUI.Desktop`（平台中立版）并复制进示例输出。现改为与外部 NuGet 应用一致：示例与冒烟测试引用 `AwAUI.Desktop.Windows / macOS / Linux` 平台元包，并由 buildTransitive 注入启动注册钩子，`AwAUI.Desktop` 在仓库内始终保持平台中立。
+- 修复在 Visual Studio 中启动示例（ControlCatalog.Desktop、TodoApp 等）时抛 `PlatformNotSupportedException`（“AwAUI.Desktop 没有为目标平台引用窗口后端”），而 `dotnet run` 正常的问题（#7）。示例与冒烟测试改为直接引用 `AwAUI.Desktop.Windows / macOS / Linux` 平台元包，`AwAUI.Desktop` 在仓库内始终保持平台中立。
+- 修复虚拟化列表滚动时嵌套圆角裁剪导致的内存暴涨问题（#6）。
+- 对齐四大桌面后端多窗口语义并修复细节缺陷：Win32 补齐模态引用计数、销毁前先释放模态锁防 Z-order 闪烁、无边框 `WS_POPUP` 8 方向 `BeginDragResize` 与 `FlashWindowEx`；macOS 修正 `addChildWindow:ordered:` 接收者反转并延后至 `Show()` 挂接、`Hide()`/关闭时 `removeChildWindow:` 与 `requestUserAttention:`；X11 补齐 `_NET_WM_MOVERESIZE` 8 方向缩放与 `_NET_WM_STATE_DEMANDS_ATTENTION`；Wayland 接入 `xdg_toplevel.set_parent`（含父窗关闭清理）、`xdg_activation_v1`、`xdg_toplevel.resize` 与能力位声明。
+- 加固 Win32 UIA 手写 COM vtable 互操作并新增 `Win32UiaInteropTests` 架构约束测试（#9）。
+- 以 `DiagnosticsFeature.IsEnabled` 守卫 DevTools 挂载，确保 NativeAOT 裁剪关闭诊断特性时零残留。
+- 各项目模板中的 AwAUI 包版本更新到 0.1.6。
+
+### 性能
+
+- 优化 NativeAOT 冷启动、预编译 GPU 着色器，以及 D3D11、Metal、核心布局、文本排版、字形缓存、滚动、命中测试回放与页面切换样式热路径。
 
 ## [0.1.5] - 2026-12-09
 
