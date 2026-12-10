@@ -1,181 +1,240 @@
 <div class="ex-stack">
-    <Card>
-        <CardHeader>
-            <CardTitle>Tabs &amp; Accordion</CardTitle>
-            <CardDescription>Keyboard-navigable tablists and collapsible disclosures.</CardDescription>
-        </CardHeader>
-        <CardContent Class="ex-stack">
-            <Tabs DefaultValue="architecture">
-                <TabsList Variant="TabsListVariant.Line">
-                    <TabsTrigger Value="architecture">Architecture</TabsTrigger>
-                    <TabsTrigger Value="styling">Styling</TabsTrigger>
-                    <TabsTrigger Value="deployment">Deployment</TabsTrigger>
-                </TabsList>
-                <TabsContent Value="architecture">
-                    <text class="ex-muted">Shared .awaui components compile to strongly typed C# Node trees with zero reflection.</text>
-                </TabsContent>
-                <TabsContent Value="styling">
-                    <text class="ex-muted">Standard CSS cascade with layers, custom properties, container queries, and Tailwind v4 utilities.</text>
-                </TabsContent>
-                <TabsContent Value="deployment">
-                    <text class="ex-muted">Publish native single-file executables via NativeAOT or browser bundles via .NET WebAssembly.</text>
-                </TabsContent>
-            </Tabs>
+    <DemoCard Title="Tabs &amp; Accordion"
+              Description="Default pill Tabs, Line Tabs, Vertical Tabs, and multi-expand Accordion disclosures."
+              Code="@TabsSnippet"
+              CodeFileName="TabsAccordion.awaui">
+        <div class="ex-grid-2">
+            <div class="ex-col">
+                <text class="ex-muted text-xs">Default pill variant</text>
+                <Tabs DefaultValue="account">
+                    <TabsList>
+                        <TabsTrigger Value="account">Account</TabsTrigger>
+                        <TabsTrigger Value="password">Password</TabsTrigger>
+                    </TabsList>
+                    <TabsContent Value="account">
+                        <text class="ex-muted">Make changes to your account here. Click save when done.</text>
+                    </TabsContent>
+                    <TabsContent Value="password">
+                        <text class="ex-muted">Change your password here. Saving signs out other sessions.</text>
+                    </TabsContent>
+                </Tabs>
+            </div>
 
-            <Separator />
+            <div class="ex-col">
+                <text class="ex-muted text-xs">Vertical orientation</text>
+                <Tabs DefaultValue="general" Orientation="Orientation.Vertical">
+                    <TabsList>
+                        <TabsTrigger Value="general">General</TabsTrigger>
+                        <TabsTrigger Value="security">Security</TabsTrigger>
+                        <TabsTrigger Value="billing">Billing</TabsTrigger>
+                    </TabsList>
+                    <TabsContent Value="general" Class="pl-3">
+                        <text class="ex-muted">Workspace name, icon, and default theme tokens.</text>
+                    </TabsContent>
+                    <TabsContent Value="security" Class="pl-3">
+                        <text class="ex-muted">Two-factor OTP and session lifetime controls.</text>
+                    </TabsContent>
+                    <TabsContent Value="billing" Class="pl-3">
+                        <text class="ex-muted">Invoices, usage limits, and payment method.</text>
+                    </TabsContent>
+                </Tabs>
+            </div>
+        </div>
 
-            <Accordion Multiple="true" DefaultValues="@DefaultAccordionOpen">
-                <AccordionItem Value="q1">
-                    <AccordionTrigger>How is source code shown in this gallery?</AccordionTrigger>
-                    <AccordionContent>
-                        Every example page is embedded directly from its live .awaui file, so the displayed markup always matches the rendered component.
-                    </AccordionContent>
-                </AccordionItem>
-                <AccordionItem Value="q2">
-                    <AccordionTrigger>Does ShadcnGallery depend on Fluent?</AccordionTrigger>
-                    <AccordionContent>
-                        No. Stack A (ControlCatalog) and Stack B (ShadcnGallery) keep completely separate dependencies and style layers.
-                    </AccordionContent>
-                </AccordionItem>
-            </Accordion>
-        </CardContent>
-    </Card>
+        <Separator />
 
-    <Card>
-        <CardHeader>
-            <CardTitle>Menubar &amp; Navigation Menu</CardTitle>
-            <CardDescription>Persistent desktop Menubar and rich dropdown NavigationMenu.</CardDescription>
-        </CardHeader>
-        <CardContent Class="ex-stack">
-            <Menubar>
-                <MenubarMenu>
-                    <MenubarTrigger>File</MenubarTrigger>
-                    <MenubarContent>
-                        <MenubarItem OnSelect="_ => Notify(MenuNewTab)">New Tab <MenubarShortcut>Cmd+T</MenubarShortcut></MenubarItem>
-                        <MenubarItem OnSelect="_ => Notify(MenuSave)">Save <MenubarShortcut>Cmd+S</MenubarShortcut></MenubarItem>
-                    </MenubarContent>
-                </MenubarMenu>
-                <MenubarMenu>
-                    <MenubarTrigger>Edit</MenubarTrigger>
-                    <MenubarContent>
-                        <MenubarItem OnSelect="_ => Notify(MenuUndo)">Undo <MenubarShortcut>Cmd+Z</MenubarShortcut></MenubarItem>
-                        <MenubarItem OnSelect="_ => Notify(MenuRedo)">Redo <MenubarShortcut>Shift+Cmd+Z</MenubarShortcut></MenubarItem>
-                    </MenubarContent>
-                </MenubarMenu>
-                <MenubarMenu>
-                    <MenubarTrigger>View</MenubarTrigger>
-                    <MenubarContent>
-                        <MenubarCheckboxItem Checked="@_showToolbar.Value" CheckedChanged="v => _showToolbar.Value = v">
-                            Show Toolbar
-                        </MenubarCheckboxItem>
-                        <MenubarSeparator />
-                        <MenubarItem OnSelect="_ => Notify(MenuDevTools)">Toggle DevTools <MenubarShortcut>F12</MenubarShortcut></MenubarItem>
-                    </MenubarContent>
-                </MenubarMenu>
-            </Menubar>
+        <Tabs DefaultValue="architecture">
+            <TabsList Variant="TabsListVariant.Line">
+                <TabsTrigger Value="architecture">Architecture</TabsTrigger>
+                <TabsTrigger Value="styling">Styling</TabsTrigger>
+                <TabsTrigger Value="deployment">Deployment</TabsTrigger>
+            </TabsList>
+            <TabsContent Value="architecture">
+                <text class="ex-muted">Shared .awaui components compile to strongly typed C# Node trees with zero reflection.</text>
+            </TabsContent>
+            <TabsContent Value="styling">
+                <text class="ex-muted">Standard CSS cascade with layers, custom properties, container queries, and Tailwind v4 utilities.</text>
+            </TabsContent>
+            <TabsContent Value="deployment">
+                <text class="ex-muted">Publish native single-file executables via NativeAOT or browser bundles via .NET WebAssembly.</text>
+            </TabsContent>
+        </Tabs>
 
-            <NavigationMenu>
-                <NavigationMenuList>
-                    <NavigationMenuItem Value="getting-started">
-                        <NavigationMenuTrigger>Getting Started</NavigationMenuTrigger>
-                        <NavigationMenuContent>
-                            <div class="nav-menu-pane">
-                                <NavigationMenuLink Active="true" OnClick="_ => Notify(NavIntro)">Introduction · New York v4 overview</NavigationMenuLink>
-                                <NavigationMenuLink OnClick="_ => Notify(NavInstall)">Installation · Project &amp; theme setup</NavigationMenuLink>
-                            </div>
-                        </NavigationMenuContent>
-                    </NavigationMenuItem>
-                    <NavigationMenuItem Value="docs">
-                        <NavigationMenuLink OnClick="_ => Notify(NavDocs)">Documentation</NavigationMenuLink>
-                    </NavigationMenuItem>
-                </NavigationMenuList>
-            </NavigationMenu>
-        </CardContent>
-    </Card>
+        <Separator />
+
+        <Accordion Multiple="true" DefaultValues="@DefaultAccordionOpen">
+            <AccordionItem Value="q1">
+                <AccordionTrigger>How is source code shown in this gallery?</AccordionTrigger>
+                <AccordionContent>
+                    Every example page is embedded directly from its live .awaui file, so the displayed markup always matches the rendered component.
+                </AccordionContent>
+            </AccordionItem>
+            <AccordionItem Value="q2">
+                <AccordionTrigger>Does ShadcnGallery depend on Fluent?</AccordionTrigger>
+                <AccordionContent>
+                    No. Stack A (ControlCatalog) and Stack B (ShadcnGallery) keep completely separate dependencies and style layers.
+                </AccordionContent>
+            </AccordionItem>
+        </Accordion>
+    </DemoCard>
+
+    <DemoCard Title="Menubar &amp; Navigation Menu"
+              Description="Persistent desktop Menubar (with Submenu, Checkbox &amp; RadioGroup) and animated NavigationMenu."
+              Code="@MenubarSnippet"
+              CodeFileName="MenubarNav.awaui">
+        <Menubar>
+            <MenubarMenu>
+                <MenubarTrigger>File</MenubarTrigger>
+                <MenubarContent>
+                    <MenubarItem OnSelect="_ => Notify(MenuNewTab)">New Tab <MenubarShortcut>Ctrl+T</MenubarShortcut></MenubarItem>
+                    <MenubarItem OnSelect="_ => Notify(MenuSave)">Save <MenubarShortcut>Ctrl+S</MenubarShortcut></MenubarItem>
+                    <MenubarSeparator />
+                    <MenubarSub>
+                        <MenubarSubTrigger>Share</MenubarSubTrigger>
+                        <MenubarSubContent>
+                            <MenubarItem OnSelect="_ => Notify(MenuShareEmail)">Email link</MenubarItem>
+                            <MenubarItem OnSelect="_ => Notify(MenuShareNotes)">Copy markdown</MenubarItem>
+                        </MenubarSubContent>
+                    </MenubarSub>
+                </MenubarContent>
+            </MenubarMenu>
+            <MenubarMenu>
+                <MenubarTrigger>Edit</MenubarTrigger>
+                <MenubarContent>
+                    <MenubarItem OnSelect="_ => Notify(MenuUndo)">Undo <MenubarShortcut>Ctrl+Z</MenubarShortcut></MenubarItem>
+                    <MenubarItem OnSelect="_ => Notify(MenuRedo)">Redo <MenubarShortcut>Shift+Ctrl+Z</MenubarShortcut></MenubarItem>
+                </MenubarContent>
+            </MenubarMenu>
+            <MenubarMenu>
+                <MenubarTrigger>View</MenubarTrigger>
+                <MenubarContent>
+                    <MenubarCheckboxItem Checked="@_showToolbar.Value" CheckedChanged="v => _showToolbar.Value = v">
+                        Show Toolbar
+                    </MenubarCheckboxItem>
+                    <MenubarSeparator />
+                    <MenubarItem OnSelect="_ => Notify(MenuDevTools)">Toggle DevTools <MenubarShortcut>F12</MenubarShortcut></MenubarItem>
+                </MenubarContent>
+            </MenubarMenu>
+            <MenubarMenu>
+                <MenubarTrigger>Profiles</MenubarTrigger>
+                <MenubarContent>
+                    <MenubarRadioGroup Value="@_profile.Value" ValueChanged="v => _profile.Value = v">
+                        <MenubarRadioItem Value="andy">Andy</MenubarRadioItem>
+                        <MenubarRadioItem Value="benoit">Benoit</MenubarRadioItem>
+                        <MenubarRadioItem Value="luis">Luis</MenubarRadioItem>
+                    </MenubarRadioGroup>
+                </MenubarContent>
+            </MenubarMenu>
+        </Menubar>
+
+        <NavigationMenu>
+            <NavigationMenuList>
+                <NavigationMenuItem Value="getting-started">
+                    <NavigationMenuTrigger>Getting Started</NavigationMenuTrigger>
+                    <NavigationMenuContent>
+                        <div class="nav-menu-pane">
+                            <NavigationMenuLink Active="true" OnClick="_ => Notify(NavIntro)">Introduction · New York v4 overview</NavigationMenuLink>
+                            <NavigationMenuLink OnClick="_ => Notify(NavInstall)">Installation · Project &amp; theme setup</NavigationMenuLink>
+                        </div>
+                    </NavigationMenuContent>
+                </NavigationMenuItem>
+                <NavigationMenuItem Value="components">
+                    <NavigationMenuTrigger>Components</NavigationMenuTrigger>
+                    <NavigationMenuContent>
+                        <div class="nav-menu-pane">
+                            <NavigationMenuLink OnClick="_ => Notify(NavDocs)">Alert Dialog · Modal confirmations</NavigationMenuLink>
+                            <NavigationMenuLink OnClick="_ => Notify(NavIntro)">Hover Card · Rich preview popups</NavigationMenuLink>
+                        </div>
+                    </NavigationMenuContent>
+                </NavigationMenuItem>
+                <NavigationMenuItem Value="docs">
+                    <NavigationMenuLink OnClick="_ => Notify(NavDocs)">Documentation</NavigationMenuLink>
+                </NavigationMenuItem>
+            </NavigationMenuList>
+        </NavigationMenu>
+    </DemoCard>
 
     <div class="ex-grid-2">
-        <Card>
-            <CardHeader>
-                <CardTitle>Breadcrumb &amp; Pagination</CardTitle>
-                <CardDescription>Hierarchy trail and interactive page selector (page @_page.Value of 5).</CardDescription>
-            </CardHeader>
-            <CardContent Class="ex-stack">
-                <Breadcrumb>
-                    <BreadcrumbList>
-                        <BreadcrumbItem><BreadcrumbLink OnClick="_ => Notify(NavDocs)">Docs</BreadcrumbLink></BreadcrumbItem>
-                        <BreadcrumbSeparator />
-                        <BreadcrumbItem><BreadcrumbEllipsis /></BreadcrumbItem>
-                        <BreadcrumbSeparator />
-                        <BreadcrumbItem><BreadcrumbLink OnClick="_ => Notify(NavIntro)">Components</BreadcrumbLink></BreadcrumbItem>
-                        <BreadcrumbSeparator />
-                        <BreadcrumbItem><BreadcrumbPage>Breadcrumb</BreadcrumbPage></BreadcrumbItem>
-                    </BreadcrumbList>
-                </Breadcrumb>
+        <DemoCard Title="Breadcrumb &amp; Pagination"
+                  Description="Hierarchy trail (RTL-aware separators) and interactive page selector."
+                  Code="@BreadcrumbSnippet"
+                  CodeFileName="BreadcrumbPagination.awaui">
+            <Breadcrumb>
+                <BreadcrumbList>
+                    <BreadcrumbItem><BreadcrumbLink OnClick="_ => Notify(NavDocs)">Docs</BreadcrumbLink></BreadcrumbItem>
+                    <BreadcrumbSeparator />
+                    <BreadcrumbItem><BreadcrumbEllipsis /></BreadcrumbItem>
+                    <BreadcrumbSeparator />
+                    <BreadcrumbItem><BreadcrumbLink OnClick="_ => Notify(NavIntro)">Components</BreadcrumbLink></BreadcrumbItem>
+                    <BreadcrumbSeparator />
+                    <BreadcrumbItem><BreadcrumbPage>Breadcrumb</BreadcrumbPage></BreadcrumbItem>
+                </BreadcrumbList>
+            </Breadcrumb>
 
-                <Pagination>
-                    <PaginationContent>
-                        <PaginationItem>
-                            <PaginationPrevious Disabled="@(_page.Value <= 1)" OnClick="_ => _page.Value = Math.Max(1, _page.Value - 1)" />
-                        </PaginationItem>
-                        <PaginationItem>
-                            <PaginationLink IsActive="@(_page.Value == 1)" OnClick="_ => _page.Value = 1">1</PaginationLink>
-                        </PaginationItem>
-                        <PaginationItem>
-                            <PaginationLink IsActive="@(_page.Value == 2)" OnClick="_ => _page.Value = 2">2</PaginationLink>
-                        </PaginationItem>
-                        <PaginationItem>
-                            <PaginationLink IsActive="@(_page.Value == 3)" OnClick="_ => _page.Value = 3">3</PaginationLink>
-                        </PaginationItem>
-                        <PaginationItem><PaginationEllipsis /></PaginationItem>
-                        <PaginationItem>
-                            <PaginationNext Disabled="@(_page.Value >= 5)" OnClick="_ => _page.Value = Math.Min(5, _page.Value + 1)" />
-                        </PaginationItem>
-                    </PaginationContent>
-                </Pagination>
-            </CardContent>
-        </Card>
+            <text class="ex-muted text-xs">Active page: @_page.Value of 5</text>
 
-        <Card>
-            <CardHeader>
-                <CardTitle>Collapsible &amp; Scroll Area</CardTitle>
-                <CardDescription>Expandable section and custom-styled scrollable viewport.</CardDescription>
-            </CardHeader>
-            <CardContent Class="ex-stack">
-                <Collapsible Open="@_collapsibleOpen.Value" OpenChanged="v => _collapsibleOpen.Value = v">
-                    <div class="ex-row">
-                        <TypographySmall>@@awaui/packages (3 repositories)</TypographySmall>
-                        <CollapsibleTrigger AsChild>
-                            <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Sm">
-                                @(_collapsibleOpen.Value ? "Collapse" : "Expand")
-                            </Button>
-                        </CollapsibleTrigger>
-                    </div>
-                    <CollapsibleContent Class="ex-col mt-2">
-                        <div class="nav-chip">AwAUI.Shadcn</div>
-                        <div class="nav-chip">AwAUI.Tailwind</div>
-                        <div class="nav-chip">AwAUI.Icons.Lucide</div>
-                    </CollapsibleContent>
-                </Collapsible>
+            <Pagination>
+                <PaginationContent>
+                    <PaginationItem>
+                        <PaginationPrevious Disabled="@(_page.Value <= 1)" OnClick="_ => _page.Value = Math.Max(1, _page.Value - 1)" />
+                    </PaginationItem>
+                    <PaginationItem>
+                        <PaginationLink IsActive="@(_page.Value == 1)" OnClick="_ => _page.Value = 1">1</PaginationLink>
+                    </PaginationItem>
+                    <PaginationItem>
+                        <PaginationLink IsActive="@(_page.Value == 2)" OnClick="_ => _page.Value = 2">2</PaginationLink>
+                    </PaginationItem>
+                    <PaginationItem>
+                        <PaginationLink IsActive="@(_page.Value == 3)" OnClick="_ => _page.Value = 3">3</PaginationLink>
+                    </PaginationItem>
+                    <PaginationItem><PaginationEllipsis /></PaginationItem>
+                    <PaginationItem>
+                        <PaginationNext Disabled="@(_page.Value >= 5)" OnClick="_ => _page.Value = Math.Min(5, _page.Value + 1)" />
+                    </PaginationItem>
+                </PaginationContent>
+            </Pagination>
+        </DemoCard>
 
-                <ScrollArea Class="nav-scroll">
-                    <div class="ex-col">
-                        @foreach (var tag in VersionTags)
-                        {
-                            <div @key="tag" class="nav-scroll-row">
-                                <text class="ex-muted">@tag</text>
-                            </div>
-                        }
-                    </div>
-                    <ScrollBar />
-                </ScrollArea>
-            </CardContent>
-        </Card>
+        <DemoCard Title="Collapsible &amp; Scroll Area"
+                  Description="Expandable section and overlay-scrollbar ScrollArea with interactive drag thumb."
+                  Code="@CollapsibleSnippet"
+                  CodeFileName="CollapsibleScrollArea.awaui">
+            <Collapsible Open="@_collapsibleOpen.Value" OpenChanged="v => _collapsibleOpen.Value = v">
+                <div class="ex-row justify-between">
+                    <TypographySmall>@@awaui/packages (3 repositories)</TypographySmall>
+                    <CollapsibleTrigger AsChild>
+                        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Sm">
+                            @(_collapsibleOpen.Value ? "Collapse" : "Expand")
+                        </Button>
+                    </CollapsibleTrigger>
+                </div>
+                <CollapsibleContent Class="ex-col mt-2">
+                    <div class="nav-chip">AwAUI.Shadcn</div>
+                    <div class="nav-chip">AwAUI.Tailwind</div>
+                    <div class="nav-chip">AwAUI.Icons.Lucide</div>
+                </CollapsibleContent>
+            </Collapsible>
+
+            <ScrollArea Type="ScrollAreaType.Always" Class="nav-scroll">
+                <div class="ex-col pr-3">
+                    @foreach (var tag in VersionTags)
+                    {
+                        <div @key="tag" class="nav-scroll-row">
+                            <text class="ex-muted">@tag</text>
+                        </div>
+                    }
+                </div>
+                <ScrollBar />
+            </ScrollArea>
+        </DemoCard>
     </div>
 </div>
 
 @code {
     const string MenuNewTab = "Menubar: New Tab";
     const string MenuSave = "Menubar: Save";
+    const string MenuShareEmail = "Menubar: Share via Email";
+    const string MenuShareNotes = "Menubar: Copied Markdown";
     const string MenuUndo = "Menubar: Undo";
     const string MenuRedo = "Menubar: Redo";
     const string MenuDevTools = "Menubar: Toggle DevTools";
@@ -183,10 +242,54 @@
     const string NavInstall = "Navigation: Installation";
     const string NavDocs = "Navigation: Documentation";
 
+    const string TabsSnippet = """
+        <Tabs DefaultValue="account">
+            <TabsList>
+                <TabsTrigger Value="account">Account</TabsTrigger>
+                <TabsTrigger Value="password">Password</TabsTrigger>
+            </TabsList>
+            <TabsContent Value="account">Account settings</TabsContent>
+            <TabsContent Value="password">Password settings</TabsContent>
+        </Tabs>
+        """;
+
+    const string MenubarSnippet = """
+        <Menubar>
+            <MenubarMenu>
+                <MenubarTrigger>File</MenubarTrigger>
+                <MenubarContent>
+                    <MenubarItem>New Tab <MenubarShortcut>Ctrl+T</MenubarShortcut></MenubarItem>
+                    <MenubarSub>
+                        <MenubarSubTrigger>Share</MenubarSubTrigger>
+                        <MenubarSubContent><MenubarItem>Email link</MenubarItem></MenubarSubContent>
+                    </MenubarSub>
+                </MenubarContent>
+            </MenubarMenu>
+        </Menubar>
+        """;
+
+    const string BreadcrumbSnippet = """
+        <Breadcrumb>
+            <BreadcrumbList>
+                <BreadcrumbItem><BreadcrumbLink>Docs</BreadcrumbLink></BreadcrumbItem>
+                <BreadcrumbSeparator />
+                <BreadcrumbItem><BreadcrumbPage>Breadcrumb</BreadcrumbPage></BreadcrumbItem>
+            </BreadcrumbList>
+        </Breadcrumb>
+        """;
+
+    const string CollapsibleSnippet = """
+        <ScrollArea Type="ScrollAreaType.Always" Class="h-32 rounded-md border p-3">
+            <div class="flex flex-col gap-2">...</div>
+            <ScrollBar />
+        </ScrollArea>
+        """;
+
     static readonly string[] VersionTags =
     [
-        "v0.1.1-shadcn-docs", "v0.1.1-typography", "v0.1.1-ai-elements",
-        "v0.1.1-s3-components", "v0.1.1-s2-components", "v0.1.1-s1-components",
+        "v0.2.0-shadcn-1to1", "v0.1.9-wasm-aot-simd", "v0.1.8-multi-window",
+        "v0.1.7-shadcn-blocks", "v0.1.6-typography", "v0.1.5-ai-elements",
+        "v0.1.4-s3-components", "v0.1.3-s2-components", "v0.1.2-s1-components",
     ];
 
     static readonly string[] DefaultAccordionOpen = ["q1"];
@@ -196,6 +299,7 @@
     readonly State<int> _page = new(2);
     readonly State<bool> _collapsibleOpen = new(true);
     readonly State<bool> _showToolbar = new(true);
+    readonly State<string> _profile = new("benoit");
 
     void Notify(string title) =>
         Toasts?.Show(new ToastOptions { Title = title, Variant = ToastVariant.Info });
@@ -219,7 +323,7 @@
     }
 
     .nav-scroll {
-        height: 112px;
+        height: 124px;
         border: 1px solid var(--border);
         border-radius: 8px;
         padding: 8px;

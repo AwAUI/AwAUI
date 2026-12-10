@@ -28,7 +28,7 @@ const C = {
     TEXTURE_MAG_FILTER: 7, TEXTURE_WRAP_S: 8, TEXTURE_WRAP_T: 9, CLAMP_TO_EDGE: 10, NEAREST: 11,
     LINEAR: 12, R8: 13, RGBA8: 14, RGBA32F: 15, COLOR_ATTACHMENT0: 16, FRAMEBUFFER_COMPLETE: 17,
     FRAMEBUFFER: 18, READ_FRAMEBUFFER: 19, DRAW_FRAMEBUFFER: 20, ARRAY_BUFFER: 21, FLOAT: 22,
-    UNSIGNED_INT: 23, UNSIGNED_BYTE: 24, RED: 25, RGBA: 26, STATIC_DRAW: 27, TRIANGLE_STRIP: 28,
+    UNSIGNED_INT: 23, UNSIGNED_BYTE: 24, RED: 25, RGBA: 26, STATIC_DRAW: 27, DYNAMIC_DRAW: 38, TRIANGLE_STRIP: 28,
     FUNC_ADD: 29, ONE: 30, ONE_MINUS_SRC_ALPHA: 31, COLOR_BUFFER_BIT: 32, NO_ERROR: 0,
     MAX_TEXTURE_SIZE: 33, VERTEX_SHADER: 34, FRAGMENT_SHADER: 35, COMPILE_STATUS: 36, LINK_STATUS: 37,
     TEXTURE0: 100, TEXTURE4: 104, TEXTURE5: 105,
@@ -56,6 +56,7 @@ const gl = {
     deleteBuffer: record('deleteBuffer'),
     bindBuffer: record('bindBuffer'),
     bufferData: record('bufferData'),
+    bufferSubData: record('bufferSubData'),
     enableVertexAttribArray: record('enableVertexAttribArray'),
     vertexAttribPointer: record('vertexAttribPointer'),
     vertexAttribIPointer: record('vertexAttribIPointer'),
@@ -260,7 +261,7 @@ check('default framebuffer readback is flipped to top-left row order',
     JSON.stringify(fbOut));
 
 check('present flushes', !!last('flush'));
-check('transient buffers deleted', all('deleteBuffer').length === 1, `${all('deleteBuffer').length}`);
+check('pooled instance buffer retained across frames', all('deleteBuffer').length === 0, `${all('deleteBuffer').length}`);
 
 // ------------------------------------------------------------------ 上下文丢失 / 恢复
 
@@ -281,6 +282,7 @@ glue.submit(1, CMD_BASE, w.length, DATA_BASE, data.length);
 check('frames after restore still execute', all('drawArraysInstanced').length === 1);
 
 glue.dispose(1);
+check('pooled buffers deleted on dispose', all('deleteBuffer').length >= 1, `${all('deleteBuffer').length}`);
 check('dispose removes the context', glue.maxTextureSize(1) === 0);
 
 console.log(failures === 0 ? '# all webgl checks passed' : `# ${failures} webgl check(s) FAILED`);

@@ -169,6 +169,7 @@ export function attachCanvas(handle, canvasId, transparent, flags) {
 
     // 初始尺寸：ResizeObserver 的第一次回调要到下一次布局之后，这里先同步读一次
     const r = canvas.getBoundingClientRect();
+    w.rect = { left: r.left, top: r.top, width: r.width, height: r.height };
     w.cssWidth = r.width;
     w.cssHeight = r.height;
     w.visible = w.pageVisible;
@@ -441,6 +442,12 @@ export function platformSettingsInit() {
 
 // ------------------------------------------------------------------ 尺寸、DPR、可见性
 
+function refreshCanvasRect(w) {
+    const r = w.canvas.getBoundingClientRect();
+    w.rect = { left: r.left, top: r.top, width: r.width, height: r.height };
+    return w.rect;
+}
+
 function attachResize(w) {
     const report = () => cb.OnResize(w.handle, w.cssWidth, w.cssHeight, w.dpr, w.deviceWidth, w.deviceHeight);
     if (typeof ResizeObserver === 'function') {
@@ -453,6 +460,7 @@ function attachResize(w) {
             w.deviceWidth = dev ? dev.inlineSize : NaN;
             w.deviceHeight = dev ? dev.blockSize : NaN;
             w.dpr = globalThis.devicePixelRatio || 1;
+            refreshCanvasRect(w);
             report();
             repositionInput(w);
         });
@@ -498,8 +506,17 @@ function attachPointer(w, flags, signal) {
     const send = (e, kind, r) => cb.OnPointer(w.handle, kind, deviceCode(e.pointerType), e.pointerId,
         e.clientX - r.left, e.clientY - r.top, r.width, r.height, e.button, e.buttons, e.pressure, modifiers(e), e.timeStamp);
 
+    // 缓存 canvas 矩形并在窗口滚动 / 缩放时刷新，避免 120Hz pointermove / wheel 每次强触同步回流。
+    const invalidateRect = () => { w.rect = null; };
+    if (typeof globalThis.addEventListener === 'function') {
+        globalThis.addEventListener('resize', invalidateRect, { passive: true, signal });
+        globalThis.addEventListener('scroll', invalidateRect, { capture: true, passive: true, signal });
+    }
+
     const on = (type, kind) => canvas.addEventListener(type, (e) => {
-        const r = canvas.getBoundingClientRect();
+        const r = (kind === POINTER_DOWN || kind === POINTER_ENTER || !w.rect)
+            ? refreshCanvasRect(w)
+            : w.rect;
         if (kind === POINTER_DOWN) {
             // 指针捕获：拖出 canvas 后仍收到移动与抬起（触摸本来就隐式捕获）
             try { canvas.setPointerCapture(e.pointerId); } catch { /* 指针已失效 */ }
@@ -526,7 +543,7 @@ function attachPointer(w, flags, signal) {
 
     canvas.addEventListener('wheel', (e) => {
         e.preventDefault(); // 页面不随之滚动；Ctrl+滚轮（触控板捏合）也不缩放页面
-        const r = canvas.getBoundingClientRect();
+        const r = w.rect || refreshCanvasRect(w);
         const legacy = typeof e.wheelDeltaY === 'number' ? e.wheelDeltaY : NaN;
         cb.OnWheel(w.handle, e.clientX - r.left, e.clientY - r.top, r.width, r.height, e.deltaX, e.deltaY, e.deltaMode,
             legacy, e.buttons, modifiers(e), e.timeStamp);
@@ -1091,17 +1108,18 @@ function updateA11yNode(w, el, node) {
     setA11yAttr(el, 'tabindex', (editable || actions.indexOf(A11Y_ACTION_FOCUS) >= 0) ? '-1' : null);
 
     const bounds = Array.isArray(node.b) ? node.b : [0, 0, 0, 0];
-    el.style.left = `${a11yNumber(bounds[0])}px`;
-    el.style.top = `${a11yNumber(bounds[1])}px`;
-    el.style.width = `${a11yNumber(bounds[2], 0)}px`;
-    el.style.height = `${a11yNumber(bounds[3], 0)}px`;
+    const bx = a11yNumber(bounds[0]), by = a11yNumber(bounds[1]), bw = a11yNumber(bounds[2], 0), bh = a11yNumber(bounds[3], 0);
+    if (el.__awauiBx !== bx) { el.style.left = `${bx}px`; el.__awauiBx = bx; }
+    if (el.__awauiBy !== by) { el.style.top = `${by}px`; el.__awauiBy = by; }
+    if (el.__awauiBw !== bw) { el.style.width = `${bw}px`; el.__awauiBw = bw; }
+    if (el.__awauiBh !== bh) { el.style.height = `${bh}px`; el.__awauiBh = bh; }
     el.__awauiNode = node;
 }
 
 function applyA11yModel(w, model) {
     const a = w.a11y;
     if (!a) return;
-    if (typeof a.reposition === 'function') a.reposition();
+    if (!w.rect && typeof a.reposition === 'function') a.reposition();
 
     const valid = [];
     const seen = new Set();
@@ -1122,11 +1140,17 @@ function applyA11yModel(w, model) {
     }
     for (const node of valid) {
         let el = a.nodes.get(node.i);
+        let created = false;
         if (!el) {
             el = createA11yNode(w, node.i);
             a.nodes.set(node.i, el);
+            created = true;
         }
-        updateA11yNode(w, el, node);
+        const sig = JSON.stringify(node);
+        if (created || el.__awauiSig !== sig) {
+            updateA11yNode(w, el, node);
+            el.__awauiSig = sig;
+        }
     }
 
     // 父子链接：只在结构变化时重排，避免仅焦点变化时移动获得焦点的元素。

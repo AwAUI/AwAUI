@@ -84,6 +84,7 @@ export function create(canvasHandle, vertexSource, fragmentSource, alpha, antial
             depth: false,
             stencil: false,
             preserveDrawingBuffer: !!preserveDrawingBuffer,
+            powerPreference: 'high-performance',
         });
     } catch {
         gl = null;
@@ -93,12 +94,18 @@ export function create(canvasHandle, vertexSource, fragmentSource, alpha, antial
     const abort = new AbortController();
     const state = {
         handle: canvasHandle, canvas, gl, abort, lost: false,
-        program: null, vao: null, loc: null,
-        perspectiveProgram: null, perspectiveVao: null, perspectiveLoc: null,
+        program: null, vao: null, loc: null, vaoConfigured: false,
+        perspectiveProgram: null, perspectiveVao: null, perspectiveLoc: null, pVaoConfigured: false,
         activePipeline: PIPELINE_QUAD,
-        lastUniformTarget: null, lastUniformDst: null,
-        textures: new Map(), buffers: new Map(), instance: null,
-        clipTexture: null, emptyClip: null, passHeight: 0, passTarget: 0,
+        blendMode: -1,
+        unpackAligned: false,
+        lastUniformTarget: new Float32Array(4), hasUniformTarget: false,
+        lastUniformDst: new Float32Array(4), hasUniformDst: false,
+        boundTex: [-1, -1, -1, -1, -1],
+        activeTexSlot: -1,
+        boundBuffer: null, boundOffset: -1, boundAttribPipeline: -1,
+        textures: new Map(), buffers: new Map(), vboPool: [], vboUsed: 0, instance: null,
+        clipTexture: null, clipCapacity: 0, emptyClip: null, passHeight: 0, passTarget: 0,
         targetWidth: 0, targetHeight: 0,
     };
     if (!initPrograms(state, vertexSource, fragmentSource, perspectiveVertexSource, perspectiveFragmentSource)) return 0;
@@ -120,8 +127,8 @@ export function dispose(canvasHandle) {
     try { s.abort.abort(); } catch { /* ignore */ }
     for (const t of s.textures.values()) destroyTexture(s, t);
     s.textures.clear();
-    clearTransient(s);
-    if (s.clipTexture) { s.gl.deleteTexture(s.clipTexture); s.clipTexture = null; }
+    destroyPooledBuffers(s, true);
+    if (s.clipTexture) { s.gl.deleteTexture(s.clipTexture); s.clipTexture = null; s.clipCapacity = 0; }
     if (s.emptyClip) { s.gl.deleteTexture(s.emptyClip); s.emptyClip = null; }
     if (s.program) { s.gl.deleteProgram(s.program); s.program = null; }
     if (s.vao) { s.gl.deleteVertexArray(s.vao); s.vao = null; }
@@ -145,15 +152,22 @@ function markLost(s) {
     s.lost = true;
     // 上下文丢失后所有 GL 对象失效：丢掉 JS 侧的记录（C# 收到通知后会把纹理标记为未创建）
     s.textures.clear();
-    clearTransient(s);
+    destroyPooledBuffers(s, false);
     s.clipTexture = null;
+    s.clipCapacity = 0;
     s.emptyClip = null;
     s.program = null;
     s.vao = null;
+    s.vaoConfigured = false;
     s.loc = null;
     s.perspectiveProgram = null;
     s.perspectiveVao = null;
+    s.pVaoConfigured = false;
     s.perspectiveLoc = null;
+    s.blendMode = -1;
+    s.unpackAligned = false;
+    s.boundTex.fill(-1);
+    s.activeTexSlot = -1;
     try { cb?.OnContextLost(s.handle); } catch { /* ignore */ }
 }
 
@@ -163,10 +177,17 @@ function restore(s) {
     if (!gl) return;
     s.gl = gl;
     s.textures.clear();
+    destroyPooledBuffers(s, false);
     s.program = null;
     s.vao = null;
+    s.vaoConfigured = false;
     s.perspectiveProgram = null;
     s.perspectiveVao = null;
+    s.pVaoConfigured = false;
+    s.blendMode = -1;
+    s.unpackAligned = false;
+    s.boundTex.fill(-1);
+    s.activeTexSlot = -1;
     // 着色器源码只保留在 C# 侧；恢复时从设备缓存里取
     if (s.sources && !initPrograms(s, s.sources.vertex, s.sources.fragment, s.sources.pVertex, s.sources.pFragment)) {
         s.lost = true;
@@ -257,6 +278,7 @@ function initPrograms(s, vertexSource, fragmentSource, perspectiveVertexSource, 
     gl.disable(gl.CULL_FACE);
     gl.disable(gl.SCISSOR_TEST);
     gl.disable(gl.BLEND);
+    s.blendMode = 0;
     return true;
 }
 
@@ -273,6 +295,9 @@ function destroyTexture(s, t) {
 function createTexture(s, id, w, h, format, usage, hasFbo) {
     const gl = s.gl;
     const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
+    s.activeTexSlot = 0;
+    s.boundTex[0] = -1;
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -281,7 +306,7 @@ function createTexture(s, id, w, h, format, usage, hasFbo) {
     const internalFmt = format === FORMAT_R8 ? gl.R8
         : (format === FORMAT_RGBA16F && gl.RGBA16F ? gl.RGBA16F : gl.RGBA8);
     gl.texStorage2D(gl.TEXTURE_2D, 1, internalFmt, w, h);
-    const record = { tex, fbo: null, readFbo: null, drawFbo: null, w, h, format, usage };
+    const record = { tex, fbo: null, readFbo: null, drawFbo: null, w, h, format, usage, filter: FILTER_NEAREST };
     if (hasFbo) {
         const fbo = gl.createFramebuffer();
         gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
@@ -322,9 +347,9 @@ function uploadTexture(s, id, x, y, w, h, mem, dataBase, dataOffset, dataLength)
     const t = s.textures.get(id);
     if (!t) return;
     const gl = s.gl;
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, t.tex);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    if (s.activeTexSlot !== 0) { gl.activeTexture(gl.TEXTURE0); s.activeTexSlot = 0; }
+    if (s.boundTex[0] !== id) { gl.bindTexture(gl.TEXTURE_2D, t.tex); s.boundTex[0] = id; }
+    if (!s.unpackAligned) { gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); s.unpackAligned = true; }
     gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h,
         t.format === FORMAT_R8 ? gl.RED : gl.RGBA, gl.UNSIGNED_BYTE, viewOf(mem, dataBase + dataOffset, dataLength));
 }
@@ -347,7 +372,8 @@ function copyTexture(s, srcId, srcX, srcY, w, h, dstId, dstX, dstY) {
 
 function uploadClipShapes(s, mem, dataOffset, dataLength) {
     const gl = s.gl;
-    gl.activeTexture(gl.TEXTURE4);
+    if (s.activeTexSlot !== 4) { gl.activeTexture(gl.TEXTURE4); s.activeTexSlot = 4; }
+    s.boundTex[4] = -1;
     const count = Math.floor(dataLength / CLIP_SHAPE_BYTES);
     if (count <= 0 || dataLength % CLIP_SHAPE_BYTES !== 0) {
         // 没有解析裁剪（C# 会把实例缓冲别名到槽位 2）：绑定 1×1 空纹理，shader 不会读取
@@ -367,16 +393,23 @@ function uploadClipShapes(s, mem, dataOffset, dataLength) {
     }
     if (!s.clipTexture) {
         s.clipTexture = gl.createTexture();
+        s.clipCapacity = 0;
         gl.bindTexture(gl.TEXTURE_2D, s.clipTexture);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    } else {
+        gl.bindTexture(gl.TEXTURE_2D, s.clipTexture);
     }
-    gl.bindTexture(gl.TEXTURE_2D, s.clipTexture);
-    // 每个 GpuClipShape（64 字节）= 4 个 RGBA32F 纹素，即 4 × count 的纹理
+    // 每个 GpuClipShape（64 字节）= 4 个 RGBA32F 纹素，即 4 × count 的纹理；容量足够时复用存储避免重分配。
     const floats = new Float32Array(mem.buffer, mem.byteOffset + dataOffset, dataLength >> 2);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 4, count, 0, gl.RGBA, gl.FLOAT, floats);
+    if (count <= s.clipCapacity && typeof gl.texSubImage2D === 'function') {
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 4, count, gl.RGBA, gl.FLOAT, floats);
+    } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 4, count, 0, gl.RGBA, gl.FLOAT, floats);
+        s.clipCapacity = count;
+    }
 }
 
 // ------------------------------------------------------------------ 顶点属性
@@ -384,6 +417,8 @@ function uploadClipShapes(s, mem, dataOffset, dataLength) {
 function importExternalTexture(s, id, sourceCanvasHandle, w, h, format, flipY, premultiplyAlpha) {
     const gl = s.gl;
     const source = resolveCanvas(sourceCanvasHandle);
+    if (s.activeTexSlot !== 0) { gl.activeTexture(gl.TEXTURE0); s.activeTexSlot = 0; }
+    s.boundTex[0] = id;
     let record = s.textures.get(id);
     if (!record) {
         const tex = gl.createTexture();
@@ -392,7 +427,7 @@ function importExternalTexture(s, id, sourceCanvasHandle, w, h, format, flipY, p
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        record = { tex, fbo: null, readFbo: null, drawFbo: null, w, h, format, usage: 1 };
+        record = { tex, fbo: null, readFbo: null, drawFbo: null, w, h, format, usage: 1, filter: FILTER_NEAREST };
         s.textures.set(id, record);
     } else {
         gl.bindTexture(gl.TEXTURE_2D, record.tex);
@@ -410,31 +445,74 @@ function importExternalTexture(s, id, sourceCanvasHandle, w, h, format, flipY, p
 }
 
 function bindInstanceAttributes(s, buffer, baseOffset) {
+    if (s.boundBuffer === buffer && s.boundOffset === baseOffset && s.boundAttribPipeline === s.activePipeline) return;
     const gl = s.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     if (s.activePipeline === PIPELINE_PERSPECTIVE_QUAD) {
-        for (let location = 0; location < 8; location++) {
-            gl.enableVertexAttribArray(location);
-            gl.vertexAttribPointer(location, 4, gl.FLOAT, false, PERSPECTIVE_INSTANCE_STRIDE, baseOffset + location * 16);
-            gl.vertexAttribDivisor(location, 1);
+        if (!s.pVaoConfigured) {
+            for (let location = 0; location < 8; location++) {
+                gl.enableVertexAttribArray(location);
+                gl.vertexAttribDivisor(location, 1);
+            }
+            s.pVaoConfigured = true;
         }
-        return;
+        for (let location = 0; location < 8; location++) {
+            gl.vertexAttribPointer(location, 4, gl.FLOAT, false, PERSPECTIVE_INSTANCE_STRIDE, baseOffset + location * 16);
+        }
+    } else {
+        if (!s.vaoConfigured) {
+            for (let location = 0; location < 11; location++) {
+                gl.enableVertexAttribArray(location);
+                gl.vertexAttribDivisor(location, 1);
+            }
+            s.vaoConfigured = true;
+        }
+        for (let location = 0; location < 10; location++) {
+            gl.vertexAttribPointer(location, 4, gl.FLOAT, false, INSTANCE_STRIDE, baseOffset + location * 16);
+        }
+        gl.vertexAttribIPointer(10, 4, gl.UNSIGNED_INT, INSTANCE_STRIDE, baseOffset + 160);
     }
-    for (let location = 0; location < 10; location++) {
-        gl.enableVertexAttribArray(location);
-        gl.vertexAttribPointer(location, 4, gl.FLOAT, false, INSTANCE_STRIDE, baseOffset + location * 16);
-        gl.vertexAttribDivisor(location, 1);
-    }
-    gl.enableVertexAttribArray(10);
-    gl.vertexAttribIPointer(10, 4, gl.UNSIGNED_INT, INSTANCE_STRIDE, baseOffset + 160);
-    gl.vertexAttribDivisor(10, 1);
+    s.boundBuffer = buffer;
+    s.boundOffset = baseOffset;
+    s.boundAttribPipeline = s.activePipeline;
 }
 
-function clearTransient(s) {
-    if (!s.buffers) return;
-    for (const buffer of s.buffers.values()) s.gl.deleteBuffer(buffer);
-    s.buffers.clear();
+function acquirePooledBuffer(s, dataSlice) {
+    const gl = s.gl;
+    let entry;
+    if (s.vboUsed < s.vboPool.length) {
+        entry = s.vboPool[s.vboUsed++];
+    } else {
+        entry = { buf: gl.createBuffer(), cap: 0 };
+        s.vboPool.push(entry);
+        s.vboUsed++;
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, entry.buf);
+    const len = dataSlice.byteLength;
+    if (len <= entry.cap && typeof gl.bufferSubData === 'function') {
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, dataSlice);
+    } else {
+        gl.bufferData(gl.ARRAY_BUFFER, dataSlice, gl.DYNAMIC_DRAW ?? gl.STATIC_DRAW);
+        entry.cap = len;
+    }
+    return entry.buf;
+}
+
+function resetFrameBuffers(s) {
+    if (s.buffers) s.buffers.clear();
+    s.vboUsed = 0;
     s.instance = null;
+    s.boundBuffer = null;
+    s.boundOffset = -1;
+    s.boundAttribPipeline = -1;
+}
+
+function destroyPooledBuffers(s, deleteGl) {
+    if (deleteGl && s.vboPool) {
+        for (let i = 0; i < s.vboPool.length; i++) s.gl.deleteBuffer(s.vboPool[i].buf);
+    }
+    if (s.vboPool) s.vboPool.length = 0;
+    resetFrameBuffers(s);
 }
 
 // ------------------------------------------------------------------ 解释器
@@ -447,18 +525,13 @@ export function submit(canvasHandle, commands, commandLength, data, dataLength) 
     const view = new DataView(mem.buffer, mem.byteOffset + commands, commandLength);
     try {
         interpret(s, view, mem, data, dataLength);
-        const error = s.gl.getError();
-        if (error === CONTEXT_LOST_WEBGL) { markLost(s); return 1; }
-        if (error !== s.gl.NO_ERROR) {
-            console.error('AwAUI WebGL error 0x' + error.toString(16));
-            return 2;
-        }
+        if (s.gl.isContextLost()) { markLost(s); return 1; }
         return 0;
     } catch (e) {
         console.error('AwAUI WebGL interpreter failed: ' + (e && e.stack ? e.stack : e));
         return 2;
     } finally {
-        clearTransient(s);
+        resetFrameBuffers(s);
     }
 }
 
@@ -481,7 +554,12 @@ function interpret(s, view, mem, dataBase) {
             case OP_DESTROY_TEXTURE: {
                 const id = readInt();
                 const t = s.textures.get(id);
-                if (t) { destroyTexture(s, t); s.textures.delete(id); }
+                if (t) {
+                    destroyTexture(s, t);
+                    s.textures.delete(id);
+                    for (let slot = 0; slot < s.boundTex.length; slot++)
+                        if (s.boundTex[slot] === id) s.boundTex[slot] = -1;
+                }
                 break;
             }
             case OP_UPLOAD_TEXTURE: {
@@ -516,8 +594,10 @@ function interpret(s, view, mem, dataBase) {
                 s.targetWidth = width;
                 s.targetHeight = height;
                 s.activePipeline = PIPELINE_QUAD;
-                s.lastUniformTarget = null;
-                s.lastUniformDst = null;
+                s.hasUniformTarget = false;
+                s.hasUniformDst = false;
+                s.boundBuffer = null;
+                s.boundOffset = -1;
                 gl.viewport(0, 0, width, height);
                 gl.disable(gl.SCISSOR_TEST);
                 gl.useProgram(s.program);
@@ -541,33 +621,39 @@ function interpret(s, view, mem, dataBase) {
                 if (kind === PIPELINE_QUAD) {
                     if (s.activePipeline !== PIPELINE_QUAD) {
                         s.activePipeline = PIPELINE_QUAD;
+                        s.boundBuffer = null;
                         gl.useProgram(s.program);
                         gl.bindVertexArray(s.vao);
                         if (s.loc.targetSize) gl.uniform2f(s.loc.targetSize, s.targetWidth, s.targetHeight);
                         if (s.loc.flipY) gl.uniform1f(s.loc.flipY, s.passTarget === 0 ? 1 : 0);
-                        if (s.lastUniformTarget && s.loc.target) gl.uniform4f(s.loc.target, s.lastUniformTarget[0], s.lastUniformTarget[1], s.lastUniformTarget[2], s.lastUniformTarget[3]);
-                        if (s.lastUniformDst && s.loc.dst) gl.uniform4f(s.loc.dst, s.lastUniformDst[0], s.lastUniformDst[1], s.lastUniformDst[2], s.lastUniformDst[3]);
+                        if (s.hasUniformTarget && s.loc.target) gl.uniform4f(s.loc.target, s.lastUniformTarget[0], s.lastUniformTarget[1], s.lastUniformTarget[2], s.lastUniformTarget[3]);
+                        if (s.hasUniformDst && s.loc.dst) gl.uniform4f(s.loc.dst, s.lastUniformDst[0], s.lastUniformDst[1], s.lastUniformDst[2], s.lastUniformDst[3]);
                     }
                 } else if (kind === PIPELINE_PERSPECTIVE_QUAD) {
                     if (!s.perspectiveProgram) throw new Error('PerspectiveQuad pipeline is not initialized.');
                     if (s.activePipeline !== PIPELINE_PERSPECTIVE_QUAD) {
                         s.activePipeline = PIPELINE_PERSPECTIVE_QUAD;
+                        s.boundBuffer = null;
                         gl.useProgram(s.perspectiveProgram);
                         gl.bindVertexArray(s.perspectiveVao);
                         if (s.perspectiveLoc.targetSize) gl.uniform2f(s.perspectiveLoc.targetSize, s.targetWidth, s.targetHeight);
                         if (s.perspectiveLoc.flipY) gl.uniform1f(s.perspectiveLoc.flipY, s.passTarget === 0 ? 1 : 0);
-                        if (s.lastUniformTarget && s.perspectiveLoc.target) gl.uniform4f(s.perspectiveLoc.target, s.lastUniformTarget[0], s.lastUniformTarget[1], s.lastUniformTarget[2], s.lastUniformTarget[3]);
-                        if (s.lastUniformDst && s.perspectiveLoc.dst) gl.uniform4f(s.perspectiveLoc.dst, s.lastUniformDst[0], s.lastUniformDst[1], s.lastUniformDst[2], s.lastUniformDst[3]);
+                        if (s.hasUniformTarget && s.perspectiveLoc.target) gl.uniform4f(s.perspectiveLoc.target, s.lastUniformTarget[0], s.lastUniformTarget[1], s.lastUniformTarget[2], s.lastUniformTarget[3]);
+                        if (s.hasUniformDst && s.perspectiveLoc.dst) gl.uniform4f(s.perspectiveLoc.dst, s.lastUniformDst[0], s.lastUniformDst[1], s.lastUniformDst[2], s.lastUniformDst[3]);
                     }
                 } else {
                     throw new Error('Unknown pipeline kind ' + kind + '.');
                 }
-                if (blend === 0) {
-                    gl.disable(gl.BLEND);
-                } else {
-                    gl.enable(gl.BLEND);
-                    gl.blendEquation(gl.FUNC_ADD);
-                    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+                const blendMode = blend === 0 ? 0 : 1;
+                if (s.blendMode !== blendMode) {
+                    s.blendMode = blendMode;
+                    if (blendMode === 0) {
+                        gl.disable(gl.BLEND);
+                    } else {
+                        gl.enable(gl.BLEND);
+                        gl.blendEquation(gl.FUNC_ADD);
+                        gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+                    }
                 }
                 break;
             }
@@ -582,11 +668,18 @@ function interpret(s, view, mem, dataBase) {
                 const slot = readByte(), id = readInt(), filter = readByte();
                 const t = s.textures.get(id);
                 if (!t) break;
-                gl.activeTexture(gl.TEXTURE0 + slot);
-                gl.bindTexture(gl.TEXTURE_2D, t.tex);
-                const mode = filter === FILTER_LINEAR ? gl.LINEAR : gl.NEAREST;
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mode);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, mode);
+                const needBind = s.boundTex[slot] !== id;
+                const needFilter = t.filter !== filter;
+                if (needBind || needFilter) {
+                    if (s.activeTexSlot !== slot) { gl.activeTexture(gl.TEXTURE0 + slot); s.activeTexSlot = slot; }
+                    if (needBind) { gl.bindTexture(gl.TEXTURE_2D, t.tex); s.boundTex[slot] = id; }
+                    if (needFilter) {
+                        const mode = filter === FILTER_LINEAR ? gl.LINEAR : gl.NEAREST;
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mode);
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, mode);
+                        t.filter = filter;
+                    }
+                }
                 break;
             }
             case OP_SET_BUFFER: {
@@ -595,9 +688,7 @@ function interpret(s, view, mem, dataBase) {
                 if (slot === 0) {
                     let buffer = s.buffers.get(bufferId);
                     if (!buffer) {
-                        buffer = gl.createBuffer();
-                        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-                        gl.bufferData(gl.ARRAY_BUFFER, viewOf(mem, dataBase + dataOffset, dataLength), gl.STATIC_DRAW);
+                        buffer = acquirePooledBuffer(s, viewOf(mem, dataBase + dataOffset, dataLength));
                         s.buffers.set(bufferId, buffer);
                     }
                     s.instance = { buffer, rangeOffset };
@@ -610,14 +701,19 @@ function interpret(s, view, mem, dataBase) {
                 const slot = readByte(), offset = readInt(), length = readInt();
                 const loc = s.activePipeline === PIPELINE_PERSPECTIVE_QUAD ? s.perspectiveLoc : s.loc;
                 if (slot !== 1 || !loc) break;
-                const floats = new Float32Array(mem.buffer, mem.byteOffset + dataBase + offset, length >> 2);
-                if (floats.length >= 4) {
-                    s.lastUniformTarget = [floats[0], floats[1], floats[2], floats[3]];
-                    if (loc.target) gl.uniform4f(loc.target, floats[0], floats[1], floats[2], floats[3]);
+                const base = mem.byteOffset + dataBase + offset;
+                const dv = new DataView(mem.buffer, base, length);
+                if (length >= 16) {
+                    const t0 = dv.getFloat32(0, true), t1 = dv.getFloat32(4, true), t2 = dv.getFloat32(8, true), t3 = dv.getFloat32(12, true);
+                    s.lastUniformTarget[0] = t0; s.lastUniformTarget[1] = t1; s.lastUniformTarget[2] = t2; s.lastUniformTarget[3] = t3;
+                    s.hasUniformTarget = true;
+                    if (loc.target) gl.uniform4f(loc.target, t0, t1, t2, t3);
                 }
-                if (floats.length >= 8) {
-                    s.lastUniformDst = [floats[4], floats[5], floats[6], floats[7]];
-                    if (loc.dst) gl.uniform4f(loc.dst, floats[4], floats[5], floats[6], floats[7]);
+                if (length >= 32) {
+                    const d0 = dv.getFloat32(16, true), d1 = dv.getFloat32(20, true), d2 = dv.getFloat32(24, true), d3 = dv.getFloat32(28, true);
+                    s.lastUniformDst[0] = d0; s.lastUniformDst[1] = d1; s.lastUniformDst[2] = d2; s.lastUniformDst[3] = d3;
+                    s.hasUniformDst = true;
+                    if (loc.dst) gl.uniform4f(loc.dst, d0, d1, d2, d3);
                 }
                 break;
             }

@@ -1,35 +1,68 @@
 <div class="ex-stack">
     <DemoCard Title="Resizable Panels"
-              Description="Drag or use arrow keys on the handle to adjust split ratios."
+              Description="Official nested 3-pane horizontal + vertical split layout with pointer drag and keyboard arrow resizing."
               Code="@ResizableSnippet"
               CodeFileName="Resizable.awaui">
         <div class="lp-split-box">
             <ResizablePanelGroup Orientation="Orientation.Horizontal">
                 <ResizablePanel DefaultSize="35" MinSize="20">
                     <div class="lp-pane">
-                        <TypographySmall>Explorer</TypographySmall>
-                        <text class="ex-muted">src/AwAUI.Shadcn</text>
+                        <TypographySmall>One (Sidebar)</TypographySmall>
+                        <text class="ex-muted text-xs">src/AwAUI.Shadcn</text>
                     </div>
                 </ResizablePanel>
                 <ResizableHandle WithHandle="true" />
                 <ResizablePanel DefaultSize="65" MinSize="30">
-                    <div class="lp-pane">
-                        <TypographySmall>Editor Surface</TypographySmall>
-                        <text class="ex-muted">Built on Primitives.ResizableSplit with keyboard and pointer drag support.</text>
-                    </div>
+                    <ResizablePanelGroup Orientation="Orientation.Vertical">
+                        <ResizablePanel DefaultSize="45" MinSize="25">
+                            <div class="lp-pane">
+                                <TypographySmall>Two (Header / Preview)</TypographySmall>
+                                <text class="ex-muted text-xs">Nested vertical ResizablePanelGroup</text>
+                            </div>
+                        </ResizablePanel>
+                        <ResizableHandle WithHandle="true" />
+                        <ResizablePanel DefaultSize="55" MinSize="25">
+                            <div class="lp-pane">
+                                <TypographySmall>Three (Console / Output)</TypographySmall>
+                                <text class="ex-muted text-xs">Drag handles or focus and press arrow keys.</text>
+                            </div>
+                        </ResizablePanel>
+                    </ResizablePanelGroup>
                 </ResizablePanel>
             </ResizablePanelGroup>
         </div>
     </DemoCard>
 
     <DemoCard Title="Sidebar Component"
-              Description="Collapsible icon Sidebar with SidebarRail, SidebarMenuSub, SidebarMenuBadge, SidebarMenuSkeleton, and Footer."
+              Description="Live Variant (Sidebar / Floating / Inset) and Collapsible (Icon / Offcanvas) switchers with SidebarRail and SidebarMenuSub."
               Code="@SidebarSnippet"
               CodeFileName="Sidebar.awaui">
+        <div class="ex-row justify-between flex-wrap gap-2">
+            <div class="ex-row">
+                <text class="ex-muted text-xs">Variant:</text>
+                <ToggleGroup Variant="ToggleVariant.Outline"
+                             Size="ToggleSize.Sm"
+                             Value="@_sidebarVariant.Value.ToString()"
+                             ValueChanged="SetSidebarVariant">
+                    <ToggleGroupItem Value="Sidebar">Sidebar</ToggleGroupItem>
+                    <ToggleGroupItem Value="Floating">Floating</ToggleGroupItem>
+                    <ToggleGroupItem Value="Inset">Inset</ToggleGroupItem>
+                </ToggleGroup>
+            </div>
+            <div class="ex-row">
+                <text class="ex-muted text-xs">Collapsible:</text>
+                <ToggleGroup Variant="ToggleVariant.Outline"
+                             Size="ToggleSize.Sm"
+                             Value="@_sidebarCollapsible.Value.ToString()"
+                             ValueChanged="SetSidebarCollapsible">
+                    <ToggleGroupItem Value="Icon">Icon</ToggleGroupItem>
+                    <ToggleGroupItem Value="Offcanvas">Offcanvas</ToggleGroupItem>
+                </ToggleGroup>
+            </div>
+        </div>
         <div class="lp-sidebar-frame">
-            <SidebarProvider DefaultOpen="true" AutoDetectMobile="false" Width="210px" Class="min-h-0 h-full">
-                <Sidebar Collapsible="SidebarCollapsible.Icon"
-                         Class="[&_[data-slot=sidebar-container]]:absolute [&_[data-slot=sidebar-container]]:h-full">
+            <SidebarProvider DefaultOpen="true" AutoDetectMobile="false" Width="210px" Class="relative min-h-0 h-full">
+                <Sidebar Variant="@_sidebarVariant.Value" Collapsible="@_sidebarCollapsible.Value" Class="absolute h-full">
                     <SidebarHeader>
                         <div class="ex-row px-1">
                             <Svg Document="@LucideIcons.LayoutDashboard" Class="lp-icon shrink-0" />
@@ -83,7 +116,7 @@
                         </SidebarGroup>
                     </SidebarContent>
                     <SidebarFooter>
-                        <text class="ex-muted text-xs truncate group-data-[collapsible=icon]:hidden">Cmd+B to toggle</text>
+                        <text class="ex-muted text-xs truncate group-data-[collapsible=icon]:hidden">Ctrl+B to toggle</text>
                     </SidebarFooter>
                     <SidebarRail />
                 </Sidebar>
@@ -92,34 +125,34 @@
                         <SidebarTrigger />
                         <TypographySmall>Selected view: @_activeNav.Value</TypographySmall>
                     </div>
-                    <text class="ex-muted">Click the SidebarTrigger button or drag/click SidebarRail to collapse to icon-only mode.</text>
+                    <text class="ex-muted">Click SidebarTrigger or SidebarRail to toggle between expanded and @_sidebarCollapsible.Value mode.</text>
                 </SidebarInset>
             </SidebarProvider>
         </div>
     </DemoCard>
 
-    <Card>
-        <CardHeader>
-            <CardTitle>Direction Provider</CardTitle>
-            <CardDescription>Scope LTR or RTL direction to an isolated component subtree (propagates into portaled dialogs and drawers).</CardDescription>
-        </CardHeader>
-        <CardContent Class="ex-stack">
-            <div class="ex-row">
-                <Button Size="ButtonSize.Sm"
-                        Variant="@(_subRtl.Value ? ButtonVariant.Outline : ButtonVariant.Default)"
-                        @onclick="() => _subRtl.Value = false">LTR</Button>
-                <Button Size="ButtonSize.Sm"
-                        Variant="@(_subRtl.Value ? ButtonVariant.Default : ButtonVariant.Outline)"
-                        @onclick="() => _subRtl.Value = true">RTL</Button>
-            </div>
-            <DirectionProvider Dir="@(_subRtl.Value ? Direction.Rtl : Direction.Ltr)">
-                <div class="lp-dir-box">
-                    <Badge Variant="BadgeVariant.Secondary">@(_subRtl.Value ? "dir=rtl" : "dir=ltr")</Badge>
-                    <text class="ex-muted">Inline start and end flow automatically mirror inside DirectionProvider.</text>
+    <DemoCard Title="Direction Provider"
+              Description="Scope LTR or RTL direction to an isolated component subtree (propagates into Sliders, Switches, Breadcrumbs, and portaled popups)."
+              Code="@DirectionSnippet"
+              CodeFileName="Direction.awaui">
+        <div class="ex-row">
+            <Button Size="ButtonSize.Sm"
+                    Variant="@(_subRtl.Value ? ButtonVariant.Outline : ButtonVariant.Default)"
+                    @onclick="() => _subRtl.Value = false">LTR</Button>
+            <Button Size="ButtonSize.Sm"
+                    Variant="@(_subRtl.Value ? ButtonVariant.Default : ButtonVariant.Outline)"
+                    @onclick="() => _subRtl.Value = true">RTL</Button>
+        </div>
+        <DirectionProvider Dir="@(_subRtl.Value ? Direction.Rtl : Direction.Ltr)">
+            <div class="lp-dir-box">
+                <Badge Variant="BadgeVariant.Secondary">@(_subRtl.Value ? "dir=rtl" : "dir=ltr")</Badge>
+                <div class="flex-1 min-w-0">
+                    <Slider Min="0" Max="100" DefaultValue="65" />
                 </div>
-            </DirectionProvider>
-        </CardContent>
-    </Card>
+                <Switch DefaultChecked="true" />
+            </div>
+        </DirectionProvider>
+    </DemoCard>
 </div>
 
 @code {
@@ -130,15 +163,21 @@
 
     const string ResizableSnippet = """
         <ResizablePanelGroup Orientation="Orientation.Horizontal">
-            <ResizablePanel DefaultSize="35" MinSize="20">Explorer</ResizablePanel>
+            <ResizablePanel DefaultSize="35" MinSize="20">One</ResizablePanel>
             <ResizableHandle WithHandle="true" />
-            <ResizablePanel DefaultSize="65" MinSize="30">Editor Surface</ResizablePanel>
+            <ResizablePanel DefaultSize="65">
+                <ResizablePanelGroup Orientation="Orientation.Vertical">
+                    <ResizablePanel DefaultSize="45">Two</ResizablePanel>
+                    <ResizableHandle WithHandle="true" />
+                    <ResizablePanel DefaultSize="55">Three</ResizablePanel>
+                </ResizablePanelGroup>
+            </ResizablePanel>
         </ResizablePanelGroup>
         """;
 
     const string SidebarSnippet = """
         <SidebarProvider DefaultOpen="true" Width="210px">
-            <Sidebar Collapsible="SidebarCollapsible.Icon">
+            <Sidebar Variant="SidebarVariant.Inset" Collapsible="SidebarCollapsible.Icon">
                 <SidebarHeader>Acme App</SidebarHeader>
                 <SidebarContent>
                     <SidebarMenu>
@@ -154,13 +193,32 @@
         </SidebarProvider>
         """;
 
+    const string DirectionSnippet = """
+        <DirectionProvider Dir="Direction.Rtl">
+            <Slider Min="0" Max="100" DefaultValue="65" />
+            <Switch DefaultChecked="true" />
+        </DirectionProvider>
+        """;
+
     readonly State<string> _activeNav = new(NavOverview);
+    readonly State<SidebarVariant> _sidebarVariant = new(SidebarVariant.Sidebar);
+    readonly State<SidebarCollapsible> _sidebarCollapsible = new(SidebarCollapsible.Icon);
     readonly State<bool> _subRtl = new(false);
+
+    void SetSidebarVariant(string value)
+    {
+        if (Enum.TryParse<SidebarVariant>(value, out var variant)) _sidebarVariant.Value = variant;
+    }
+
+    void SetSidebarCollapsible(string value)
+    {
+        if (Enum.TryParse<SidebarCollapsible>(value, out var mode)) _sidebarCollapsible.Value = mode;
+    }
 }
 
 <style>
     .lp-split-box {
-        height: 150px;
+        height: 210px;
         border: 1px solid var(--border);
         border-radius: 10px;
         overflow: hidden;
@@ -171,7 +229,7 @@
         padding: 14px;
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 4px;
         background-color: var(--background);
     }
 
@@ -198,7 +256,7 @@
     .lp-dir-box {
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 12px;
         padding: 12px 14px;
         border-radius: 8px;
         border: 1px solid var(--border);

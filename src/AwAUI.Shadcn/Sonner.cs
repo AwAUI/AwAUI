@@ -814,7 +814,9 @@ internal sealed partial class ToastRow : Component
         }
         else if (swipeX != 0f)
         {
-            style.Append("--aw-toast-exit-x:").Append(swipeX.ToString("0.###", CultureInfo.InvariantCulture)).Append("px;")
+            float exitX = swipeX >= 0f ? Math.Max(swipeX + 120f, 180f) : Math.Min(swipeX - 120f, -180f);
+            style.Append("--aw-toast-exit-x:").Append(exitX.ToString("0.###", CultureInfo.InvariantCulture)).Append("px;")
+                .Append("--aw-toast-exit-y:0px;")
                 .Append("transform:translate3d(").Append(swipeX.ToString("0.###", CultureInfo.InvariantCulture)).Append("px, 0, 0);");
         }
         return style.ToString();

@@ -187,9 +187,10 @@ public sealed partial class ResizableHandle : Component
         "focus-visible:outline-hidden aria-[orientation=horizontal]:h-px aria-[orientation=horizontal]:w-full " +
         "aria-[orientation=horizontal]:after:left-0 aria-[orientation=horizontal]:after:h-1 " +
         "aria-[orientation=horizontal]:after:w-full aria-[orientation=horizontal]:after:translate-x-0 " +
-        "aria-[orientation=horizontal]:after:-translate-y-1/2";
+        "aria-[orientation=horizontal]:after:-translate-y-1/2 data-[resize-handle-active]:bg-primary transition-colors";
 
     readonly Ref<Element> _element = new();
+    readonly State<bool> _active = new(false);
     PointerDragSession<double[]> _drag;
     bool _hasLastDown;
     double _lastDownMs;
@@ -229,6 +230,7 @@ public sealed partial class ResizableHandle : Component
             ? Math.Round(sizes[boundary]).ToString(CultureInfo.InvariantCulture)
             : "0";
         node.Attributes["data-disabled"] = disabled ? "true" : null;
+        if (_active.Value) node.Attributes["data-resize-handle-active"] = "pointer";
         if (disabled) node.Attributes["aria-disabled"] = "true";
         node.AriaLabel ??= "Resize panels";
         ResizablePanelGroup.AppendStyle(node,
@@ -253,8 +255,15 @@ public sealed partial class ResizableHandle : Component
         {
             node.OnPointerDown = EventComposition.Chain(node.OnPointerDown, e => PointerDown(scope, e, horizontal));
             node.OnPointerMove = EventComposition.Chain(node.OnPointerMove, e => PointerMove(scope, e, horizontal));
-            node.OnPointerUp = EventComposition.Chain(node.OnPointerUp, e => _drag.EndIfMatches(e));
-            node.OnPointerCancel = EventComposition.Chain(node.OnPointerCancel, _ => _drag.End());
+            node.OnPointerUp = EventComposition.Chain(node.OnPointerUp, e =>
+            {
+                if (_drag.EndIfMatches(e)) _active.Value = false;
+            });
+            node.OnPointerCancel = EventComposition.Chain(node.OnPointerCancel, _ =>
+            {
+                _drag.End();
+                _active.Value = false;
+            });
             node.OnKeyDown = EventComposition.Chain(node.OnKeyDown, e => KeyDown(scope, e, horizontal));
         }
         return node;
@@ -279,6 +288,7 @@ public sealed partial class ResizableHandle : Component
 
         if (e.CurrentTarget is not { IsDisabled: false } handle) return;
         _drag.Begin(handle, e, (double[])scope.Sizes.Clone());
+        _active.Value = true;
         _ = horizontal;
     }
 

@@ -64,11 +64,12 @@ public sealed class SliderBehavior
         root.Attributes["aria-readonly"] = readOnly ? "true" : null;
         bool interactionDisabled = disabled || readOnly;
 
+        bool flipX = inverted != _rtl;
         var range = new Div
         {
             Style = vertical
-                ? (inverted ? "top: 0; height: " + Percent(fraction) : "bottom: 0; height: " + Percent(fraction))
-                : (inverted || _rtl ? "right: 0; width: " + Percent(fraction) : "width: " + Percent(fraction)),
+                ? (inverted ? "top: 0; bottom: auto; height: " + Percent(fraction) : "bottom: 0; top: auto; height: " + Percent(fraction))
+                : (flipX ? "left: auto; right: 0; width: " + Percent(fraction) : "left: 0; right: auto; width: " + Percent(fraction)),
         };
         SetPart(range, "slider-range", state, disabled);
         range.Attributes["data-orientation"] = axis;
@@ -174,13 +175,14 @@ public sealed class SliderBehavior
         }
         _thumbs = thumbRefs;
 
+        bool flipX = inverted != _rtl;
         var range = new Div();
         if (current.Length <= 1)
         {
             double f0 = scale.Fraction(current[0]);
             range.Style = vertical
-                ? (inverted ? "top: 0; height: " + Percent(f0) : "bottom: 0; height: " + Percent(f0))
-                : (inverted || _rtl ? "right: 0; width: " + Percent(f0) : "width: " + Percent(f0));
+                ? (inverted ? "top: 0; bottom: auto; height: " + Percent(f0) : "bottom: 0; top: auto; height: " + Percent(f0))
+                : (flipX ? "left: auto; right: 0; width: " + Percent(f0) : "left: 0; right: auto; width: " + Percent(f0));
         }
         else
         {
@@ -190,7 +192,7 @@ public sealed class SliderBehavior
                 ? (inverted
                     ? "top: " + Percent(fStart) + "; bottom: " + Percent(1 - fEnd)
                     : "bottom: " + Percent(fStart) + "; top: " + Percent(1 - fEnd))
-                : (inverted || _rtl
+                : (flipX
                     ? "right: " + Percent(fStart) + "; left: " + Percent(1 - fEnd)
                     : "left: " + Percent(fStart) + "; right: " + Percent(1 - fEnd));
         }

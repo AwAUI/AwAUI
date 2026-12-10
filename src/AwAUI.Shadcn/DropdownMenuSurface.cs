@@ -8,6 +8,7 @@ namespace AwAUI.Shadcn;
 internal sealed partial class DropdownMenuSurface : Component
 {
     const string ContentClass = "z-50 min-w-32 max-h-[var(--aw-popper-available-height,20rem)] overflow-x-hidden overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md outline-none " + PopupMotion.Classes;
+    const string SubContentClass = "z-50 min-w-32 max-h-[var(--aw-popper-available-height,20rem)] overflow-x-hidden overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-lg outline-none " + PopupMotion.Classes;
 
     readonly Ref<Element> _content = new();
     DropdownMenuParts.Scope? _scope;
@@ -35,7 +36,9 @@ internal sealed partial class DropdownMenuSurface : Component
         var reference = submenu?.Content ?? _content;
         var scope = _scope ??= new DropdownMenuParts.Scope(Popup, ParentMenu, reference, ZOrder);
         bool openAtEnd = TryUse<DropdownMenuParts.OpenIntent>(out var openIntent) && openIntent.Last;
-        var attrs = DialogAttributes.ForPart(submenu is null ? "dropdown-menu-content" : "dropdown-menu-sub-content", Rest, Class, ContentClass);
+        TryUse<DirectionScope>(out var dirScope);
+        var attrs = DialogAttributes.ForPart(submenu is null ? "dropdown-menu-content" : "dropdown-menu-sub-content", Rest, Class, submenu is null ? ContentClass : SubContentClass);
+        DirectionProvider.ApplyInheritedDirection(dirScope, attrs);
         attrs["data-state"] = TabsParts.OpenState(Open);
         if (!Open) attrs["aria-hidden"] = "true";
         if (Open && !_wasOpen)

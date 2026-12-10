@@ -196,7 +196,9 @@ public sealed partial class TooltipContent : Component
         var context = Use<PopoverPrimitive.Context>();
         var interaction = scope.Interaction;
         var shared = context.Shared;
+        TryUse<DirectionScope>(out var dirScope);
         var attributes = DialogAttributes.ForPart("tooltip-content", Rest, Class, ContentClass);
+        DirectionProvider.ApplyInheritedDirection(dirScope, attributes);
         attributes["data-state"] = interaction.StateName(context.Open);
         if (!context.Open) attributes["aria-hidden"] = "true";
         attributes["onpointerenter"] = ComposePointer(attributes["onpointerenter"], e =>

@@ -1,91 +1,107 @@
 <div class="ex-stack">
-    <Card>
-        <CardHeader>
-            <CardTitle>Button Variants &amp; Sizes</CardTitle>
-            <CardDescription>New York v4 variants styled with Tailwind utilities and Cva.</CardDescription>
-        </CardHeader>
-        <CardContent Class="ex-stack">
-            <div class="ex-row">
-                <Button @onclick="() => Notify(VariantDefault)">Default</Button>
-                <Button Variant="ButtonVariant.Secondary" @onclick="() => Notify(VariantSecondary)">Secondary</Button>
-                <Button Variant="ButtonVariant.Outline" @onclick="() => Notify(VariantOutline)">Outline</Button>
-                <Button Variant="ButtonVariant.Ghost" @onclick="() => Notify(VariantGhost)">Ghost</Button>
-                <Button Variant="ButtonVariant.Destructive" @onclick="() => Notify(VariantDestructive)">Destructive</Button>
-                <Button Variant="ButtonVariant.Link" @onclick="() => Notify(VariantLink)">Link</Button>
-            </div>
-            <div class="ex-row">
-                <Button Size="ButtonSize.Xs">Extra Small</Button>
-                <Button Size="ButtonSize.Sm">Small</Button>
-                <Button Size="ButtonSize.Default">Default</Button>
-                <Button Size="ButtonSize.Lg">Large</Button>
-                <Button Size="ButtonSize.Icon" Variant="ButtonVariant.Outline" aria-label="Theme icon">
-                    <Svg Document="@LucideIcons.Sun" Class="btn-icon" />
-                </Button>
-            </div>
-        </CardContent>
-    </Card>
+    <DemoCard Title="Button Variants &amp; Sizes"
+              Description="New York v4 variants, sizes, icon buttons, and loading state with Spinner."
+              Code="@ButtonsSnippet"
+              CodeFileName="Buttons.awaui">
+        <div class="ex-row">
+            <Button @onclick="() => Notify(VariantDefault)">Default</Button>
+            <Button Variant="ButtonVariant.Secondary" @onclick="() => Notify(VariantSecondary)">Secondary</Button>
+            <Button Variant="ButtonVariant.Outline" @onclick="() => Notify(VariantOutline)">Outline</Button>
+            <Button Variant="ButtonVariant.Ghost" @onclick="() => Notify(VariantGhost)">Ghost</Button>
+            <Button Variant="ButtonVariant.Destructive" @onclick="() => Notify(VariantDestructive)">Destructive</Button>
+            <Button Variant="ButtonVariant.Link" @onclick="() => Notify(VariantLink)">Link</Button>
+        </div>
+        <div class="ex-row">
+            <Button Size="ButtonSize.Xs">Extra Small</Button>
+            <Button Size="ButtonSize.Sm">Small</Button>
+            <Button Size="ButtonSize.Default">Default</Button>
+            <Button Size="ButtonSize.Lg">Large</Button>
+            <Button Size="ButtonSize.Icon" Variant="ButtonVariant.Outline" aria-label="Theme icon">
+                <Svg Document="@LucideIcons.Sun" Class="btn-icon" />
+            </Button>
+            <Button Variant="ButtonVariant.Outline" @onclick="() => Notify(ActionNewBranch)">
+                <Svg Document="@LucideIcons.Plus" Class="btn-icon" />
+                <span>New Branch</span>
+            </Button>
+            <Button Disabled="true">
+                <Spinner Class="size-3.5" />
+                <span>Please wait</span>
+            </Button>
+        </div>
+    </DemoCard>
 
-    <Card>
-        <CardHeader>
-            <CardTitle>Button Group</CardTitle>
-            <CardDescription>Grouped action buttons with shared borders and separators.</CardDescription>
-        </CardHeader>
-        <CardContent Class="ex-row">
-            <ButtonGroup>
-                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Notify(ActionBack)">Archive</Button>
-                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Notify(ActionReport)">Report</Button>
-                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Notify(ActionSnooze)">Snooze</Button>
-            </ButtonGroup>
+    <DemoCard Title="Button Group"
+              Description="Grouped action buttons with shared borders, logical RTL rounding, and separators."
+              Code="@GroupSnippet"
+              CodeFileName="ButtonGroup.awaui"
+              ContentClass="ex-row">
+        <ButtonGroup>
+            <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Notify(ActionBack)">Archive</Button>
+            <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Notify(ActionReport)">Report</Button>
+            <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Notify(ActionSnooze)">Snooze</Button>
+        </ButtonGroup>
 
-            <ButtonGroup>
-                <ButtonGroupText>Zoom</ButtonGroupText>
-                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.IconSm" aria-label="Zoom out">
-                    <Svg Document="@LucideIcons.Minus" Class="btn-icon" />
-                </Button>
-                <ButtonGroupSeparator />
-                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.IconSm" aria-label="Zoom in">
-                    <Svg Document="@LucideIcons.Plus" Class="btn-icon" />
-                </Button>
-            </ButtonGroup>
-        </CardContent>
-    </Card>
+        <ButtonGroup>
+            <ButtonGroupText>Zoom</ButtonGroupText>
+            <Button Variant="ButtonVariant.Outline" Size="ButtonSize.IconSm" aria-label="Zoom out">
+                <Svg Document="@LucideIcons.Minus" Class="btn-icon" />
+            </Button>
+            <ButtonGroupSeparator />
+            <Button Variant="ButtonVariant.Outline" Size="ButtonSize.IconSm" aria-label="Zoom in">
+                <Svg Document="@LucideIcons.Plus" Class="btn-icon" />
+            </Button>
+        </ButtonGroup>
+    </DemoCard>
 
-    <Card>
-        <CardHeader>
-            <CardTitle>Badges, Toggle, Toggle Group &amp; Kbd</CardTitle>
-            <CardDescription>Inline indicators, stateful toggles, grouped selection, and keyboard keycaps.</CardDescription>
-        </CardHeader>
-        <CardContent Class="ex-stack">
-            <div class="ex-row">
-                <Badge>Default</Badge>
-                <Badge Variant="BadgeVariant.Secondary">Secondary</Badge>
-                <Badge Variant="BadgeVariant.Outline">Outline</Badge>
-                <Badge Variant="BadgeVariant.Destructive">Destructive</Badge>
-            </div>
-            <div class="ex-row">
-                <Toggle Pressed="@_bold.Value" PressedChanged="v => _bold.Value = v" aria-label="Toggle bold">
-                    @(_bold.Value ? "Bold: On" : "Bold: Off")
-                </Toggle>
-                <Toggle Pressed="@_italic.Value" PressedChanged="v => _italic.Value = v" Variant="ToggleVariant.Outline" aria-label="Toggle italic">
-                    @(_italic.Value ? "Italic: On" : "Italic: Off")
-                </Toggle>
+    <DemoCard Title="Badges, Toggle, Toggle Group &amp; Kbd"
+              Description="Inline indicators, icon &amp; counter badges, single/multiple ToggleGroup, and keyboard keycaps."
+              Code="@BadgesSnippet"
+              CodeFileName="BadgesAndToggles.awaui">
+        <div class="ex-row">
+            <Badge>Default</Badge>
+            <Badge Variant="BadgeVariant.Secondary">Secondary</Badge>
+            <Badge Variant="BadgeVariant.Outline">Outline</Badge>
+            <Badge Variant="BadgeVariant.Destructive">Destructive</Badge>
+            <Badge Variant="BadgeVariant.Secondary" Class="gap-1">
+                <Svg Document="@LucideIcons.CircleCheck" Class="size-3" />
+                <span>Verified</span>
+            </Badge>
+            <Badge Class="h-5 min-w-5 rounded-full px-1 font-mono tabular-nums">8</Badge>
+            <Badge Variant="BadgeVariant.Destructive" Class="h-5 min-w-5 rounded-full px-1 font-mono tabular-nums">99+</Badge>
+        </div>
+        <div class="ex-row">
+            <Toggle Pressed="@_bold.Value" PressedChanged="v => _bold.Value = v" aria-label="Toggle bold">
+                @(_bold.Value ? "Bold: On" : "Bold: Off")
+            </Toggle>
+            <Toggle Pressed="@_italic.Value" PressedChanged="v => _italic.Value = v" Variant="ToggleVariant.Outline" aria-label="Toggle italic">
+                @(_italic.Value ? "Italic: On" : "Italic: Off")
+            </Toggle>
 
-                <ToggleGroup Variant="ToggleVariant.Outline"
-                             Size="ToggleSize.Sm"
-                             Value="@_align.Value"
-                             ValueChanged="v => _align.Value = v">
-                    <ToggleGroupItem Value="left">Left</ToggleGroupItem>
-                    <ToggleGroupItem Value="center">Center</ToggleGroupItem>
-                    <ToggleGroupItem Value="right">Right</ToggleGroupItem>
-                </ToggleGroup>
+            <ToggleGroup Variant="ToggleVariant.Outline"
+                         Size="ToggleSize.Sm"
+                         Value="@_align.Value"
+                         ValueChanged="v => _align.Value = v">
+                <ToggleGroupItem Value="left">Left</ToggleGroupItem>
+                <ToggleGroupItem Value="center">Center</ToggleGroupItem>
+                <ToggleGroupItem Value="right">Right</ToggleGroupItem>
+            </ToggleGroup>
 
-                <KbdGroup>
-                    <Kbd>Cmd</Kbd>
-                    <Kbd>K</Kbd>
-                </KbdGroup>
-            </div>
-        </CardContent>
-    </Card>
+            <ToggleGroup Multiple="true"
+                         Variant="ToggleVariant.Outline"
+                         Size="ToggleSize.Sm"
+                         Values="@_styles.Value"
+                         ValuesChanged="v => _styles.Value = v">
+                <ToggleGroupItem Value="bold">B</ToggleGroupItem>
+                <ToggleGroupItem Value="italic">I</ToggleGroupItem>
+                <ToggleGroupItem Value="underline">U</ToggleGroupItem>
+            </ToggleGroup>
+
+            <KbdGroup>
+                <Kbd>Ctrl</Kbd>
+                <Kbd>K</Kbd>
+            </KbdGroup>
+        </div>
+    </DemoCard>
 </div>
 
 @code {
@@ -95,15 +111,50 @@
     const string VariantGhost = "Ghost";
     const string VariantDestructive = "Destructive";
     const string VariantLink = "Link";
+    const string ActionNewBranch = "New Branch";
     const string ActionBack = "Archive";
     const string ActionReport = "Report";
     const string ActionSnooze = "Snooze";
+
+    const string ButtonsSnippet = """
+        <Button>Default</Button>
+        <Button Variant="ButtonVariant.Outline">
+            <Svg Document="@LucideIcons.Plus" Class="size-4" />
+            <span>New Branch</span>
+        </Button>
+        <Button Disabled="true">
+            <Spinner Class="size-3.5" />
+            <span>Please wait</span>
+        </Button>
+        """;
+
+    const string GroupSnippet = """
+        <ButtonGroup>
+            <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm">Archive</Button>
+            <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm">Report</Button>
+            <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm">Snooze</Button>
+        </ButtonGroup>
+        """;
+
+    const string BadgesSnippet = """
+        <Badge Variant="BadgeVariant.Secondary">
+            <Svg Document="@LucideIcons.CircleCheck" Class="size-3" />
+            <span>Verified</span>
+        </Badge>
+        <ToggleGroup Multiple="true" Variant="ToggleVariant.Outline" Size="ToggleSize.Sm"
+                     Values="@_styles.Value" ValuesChanged="v => _styles.Value = v">
+            <ToggleGroupItem Value="bold">B</ToggleGroupItem>
+            <ToggleGroupItem Value="italic">I</ToggleGroupItem>
+            <ToggleGroupItem Value="underline">U</ToggleGroupItem>
+        </ToggleGroup>
+        """;
 
     public ToastStore? Toasts { get; set; }
 
     readonly State<bool> _bold = new(true);
     readonly State<bool> _italic = new(false);
     readonly State<string> _align = new("center");
+    readonly State<IReadOnlyList<string>> _styles = new(["bold"]);
 
     void Notify(string variant) =>
         Toasts?.Show(new ToastOptions { Title = $"{variant} clicked", Description = "Triggered from ButtonsExample.awaui" });

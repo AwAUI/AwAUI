@@ -61,7 +61,6 @@ public sealed partial class HoverCardTrigger : Component
         var shared = context.Shared;
         var button = new UIButton { Children = Children ?? new NodeList() };
         button.MergeAttributes(DialogAttributes.ForPart("hover-card-trigger", Rest, Class));
-        button.Attributes["aria-haspopup"] = "dialog";
         button.Attributes["aria-expanded"] = TabsParts.Bool(context.Open);
         button.Attributes["aria-controls"] = shared.ContentId;
         button.Attributes["data-state"] = TabsParts.OpenState(context.Open);
@@ -123,7 +122,9 @@ public sealed partial class HoverCardContent : Component
         var interaction = scope.Interaction;
         var shared = context.Shared;
         bool open = context.Open;
+        TryUse<DirectionScope>(out var dirScope);
         var attrs = DialogAttributes.ForPart("hover-card-content", Rest, Class, ContentClass);
+        DirectionProvider.ApplyInheritedDirection(dirScope, attrs);
         attrs["data-state"] = TabsParts.OpenState(open);
         if (!open) attrs["aria-hidden"] = "true";
         attrs["onpointerenter"] = ComposePointer(attrs["onpointerenter"], e =>

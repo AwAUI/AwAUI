@@ -88,13 +88,13 @@ public class FormsInputsTests
             Assert.Equal("0", A(item, "data-spacing"));
         });
 
-        // Connected segments: only the outer corners stay rounded and the shared inner borders collapse.
+        // Connected segments: only the outer corners stay rounded and the shared inner borders collapse (RTL-aware logical edges).
         string classes = Classes(items[0]);
         Assert.Contains("data-[spacing=0]:rounded-none", classes);
-        Assert.Contains("data-[spacing=0]:first:rounded-l-md", classes);
-        Assert.Contains("data-[spacing=0]:last:rounded-r-md", classes);
-        Assert.Contains("data-[spacing=0]:data-[variant=outline]:border-l-0", classes);
-        Assert.Contains("data-[spacing=0]:data-[variant=outline]:first:border-l", classes);
+        Assert.Contains("data-[spacing=0]:first:rounded-s-md", classes);
+        Assert.Contains("data-[spacing=0]:last:rounded-e-md", classes);
+        Assert.Contains("data-[spacing=0]:data-[variant=outline]:border-s-0", classes);
+        Assert.Contains("data-[spacing=0]:data-[variant=outline]:first:border-s", classes);
         Assert.Contains("px-3", classes);
         Assert.Contains("w-auto", classes);
         Assert.Contains("min-w-0", classes);

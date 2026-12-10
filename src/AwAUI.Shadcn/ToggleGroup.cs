@@ -19,9 +19,11 @@ public sealed partial class ToggleGroup : Component
     public string? Value { get; set; }
     public string DefaultValue { get; set; } = "";
     public Action<string>? ValueChanged { get; set; }
+    public Action<string>? OnValueChange { get; set; }
     public IReadOnlyList<string>? Values { get; set; }
     public IReadOnlyList<string> DefaultValues { get; set; } = Array.Empty<string>();
     public Action<IReadOnlyList<string>>? ValuesChanged { get; set; }
+    public Action<IReadOnlyList<string>>? OnValuesChange { get; set; }
     public bool Disabled { get; set; }
     public bool Loop { get; set; } = true;
     public Orientation Orientation { get; set; }
@@ -41,8 +43,8 @@ public sealed partial class ToggleGroup : Component
 
     protected override Node Build()
     {
-        string single = _single.Sync(Value, DefaultValue, ValueChanged);
-        var many = _multiple.Sync(Values, DefaultValues, ValuesChanged);
+        string single = _single.Sync(Value, DefaultValue, ValueChanged + OnValueChange);
+        var many = _multiple.Sync(Values, DefaultValues, ValuesChanged + OnValuesChange);
         var root = TabsParts.Style(new Div { Role = Role.Group, Children = Children ?? [] }, "toggle-group",
             "group/toggle-group flex w-fit items-center rounded-md data-[orientation=vertical]:flex-col data-[spacing=0]:data-[variant=outline]:shadow-xs",
             Class, Rest);
@@ -83,6 +85,8 @@ public sealed partial class ToggleGroupItem : Component
 
     public string Value { get; set; } = "";
     public bool Disabled { get; set; }
+    public ToggleVariant? Variant { get; set; }
+    public ToggleSize? Size { get; set; }
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
@@ -90,25 +94,27 @@ public sealed partial class ToggleGroupItem : Component
     protected override Node Build()
     {
         var group = Use<ToggleGroup.Scope>();
+        var effectiveVariant = Variant ?? group.Variant;
+        var effectiveSize = Size ?? group.Size;
         string value = Value;
         bool pressed = value.Length > 0 && (group.Multiple ? group.Values.Contains(value, StringComparer.Ordinal) : group.Value == value);
         string spacing = group.Spacing.ToString(System.Globalization.CultureInfo.InvariantCulture);
         bool vertical = group.Orientation == Orientation.Vertical;
-        string itemClass = ToggleStyles.Base + " " + ToggleStyles.Variant(group.Variant) + " " + ToggleStyles.Size(group.Size) +
+        string itemClass = ToggleStyles.Base + " " + ToggleStyles.Variant(effectiveVariant) + " " + ToggleStyles.Size(effectiveSize) +
             " w-auto min-w-0 shrink-0 px-3 focus:z-10 focus-visible:z-10" +
             " data-[spacing=0]:rounded-none data-[spacing=0]:shadow-none" +
             (vertical
                 ? " data-[spacing=0]:first:rounded-t-md data-[spacing=0]:last:rounded-b-md" +
                   " data-[spacing=0]:data-[variant=outline]:border-t-0 data-[spacing=0]:data-[variant=outline]:first:border-t"
-                : " data-[spacing=0]:first:rounded-l-md data-[spacing=0]:last:rounded-r-md" +
-                  " data-[spacing=0]:data-[variant=outline]:border-l-0 data-[spacing=0]:data-[variant=outline]:first:border-l");
+                : " data-[spacing=0]:first:rounded-s-md data-[spacing=0]:last:rounded-e-md" +
+                  " data-[spacing=0]:data-[variant=outline]:border-s-0 data-[spacing=0]:data-[variant=outline]:first:border-s");
         var button = TabsParts.Style(new UIButton { Ref = _element, Role = Role.Button,
             Disabled = Disabled || group.Disabled, Children = Children ?? [] }, "toggle-group-item",
             itemClass, Class, Rest);
         button.Ref = _element;
         button.TabIndex = group.Focus.GetTabIndex(_item, pressed);
-        button.Attributes["data-variant"] = ToggleStyles.VariantName(group.Variant);
-        button.Attributes["data-size"] = ToggleStyles.SizeName(group.Size);
+        button.Attributes["data-variant"] = ToggleStyles.VariantName(effectiveVariant);
+        button.Attributes["data-size"] = ToggleStyles.SizeName(effectiveSize);
         button.Attributes["data-spacing"] = spacing;
         button.Attributes["data-orientation"] = TabsParts.Axis(group.Orientation);
         button.Attributes["aria-pressed"] = TabsParts.Bool(pressed);

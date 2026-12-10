@@ -360,8 +360,8 @@ public sealed partial class DataTable<T> : Component
         var visible = Paginated ? model.PageRows : model.SortedRows;
         if (visible.Count == 0)
         {
-            var message = model.HasActiveFilters ? "No results." : "No data.";
             int columnCount = (Selectable ? 1 : 0) + model.VisibleColumns.Count;
+            Node emptyNode = EmptyContent ?? new UIText(model.HasActiveFilters ? "No results." : "No data.");
             var empty = new TableCell
             {
                 Class = "py-8 text-center text-muted-foreground",
@@ -370,7 +370,7 @@ public sealed partial class DataTable<T> : Component
                     ["style"] = "grid-column: 1 / -1",
                     ["colspan"] = columnCount < 1 ? 1 : columnCount,
                 },
-                Children = [new UIText(message)],
+                Children = [emptyNode],
             };
             rows.Add(new TableRow { Class = "motion-reduce:transition-none", Children = [empty] });
             return rows;
@@ -503,23 +503,20 @@ public sealed partial class DataTable<T> : Component
             pager.Children.Add(group);
         }
 
-        pager.Children.Add(BuildPagerButton("Go to first page", "First", !model.CanPrevious, model.FirstPage));
+        pager.Children.Add(BuildPagerIconButton("Go to first page", DataTableIcons.ChevronsLeft, !model.CanPrevious, model.FirstPage));
         pager.Children.Add(BuildPagerIconButton("Go to previous page", LucideIcons.ChevronLeft, !model.CanPrevious, model.PreviousPage));
         pager.Children.Add(BuildPagerIconButton("Go to next page", LucideIcons.ChevronRight, !model.CanNext, model.NextPage));
-        pager.Children.Add(BuildPagerButton("Go to last page", "Last", !model.CanNext, model.LastPage));
+        pager.Children.Add(BuildPagerIconButton("Go to last page", DataTableIcons.ChevronsRight, !model.CanNext, model.LastPage));
         return pager;
     }
 
-    static Button BuildPagerButton(string label, string text, bool disabled, Action activate) => new()
+    static class DataTableIcons
     {
-        Variant = ButtonVariant.Outline,
-        Size = ButtonSize.Sm,
-        Disabled = disabled,
-        Class = "motion-reduce:transition-none",
-        OnClick = _ => activate(),
-        Rest = new AttributeDictionary { ["aria-label"] = label },
-        Children = [new UIText(text)],
-    };
+        internal static readonly SvgDocument ChevronsLeft = SvgDocument.Parse(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m11 17-5-5 5-5\"/><path d=\"m18 17-5-5 5-5\"/></svg>");
+        internal static readonly SvgDocument ChevronsRight = SvgDocument.Parse(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m6 17 5-5-5-5\"/><path d=\"m13 17 5-5-5-5\"/></svg>");
+    }
 
     static Button BuildPagerIconButton(string label, SvgDocument document, bool disabled, Action activate)
     {

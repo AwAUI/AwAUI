@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using AwAUI.Icons.Lucide;
 using AwAUI.Platform;
+using AwAUI.Svg;
 using AwAUI.Tailwind;
 using AwAUI.UI;
 using UIButton = AwAUI.UI.Button;
@@ -966,6 +967,9 @@ public sealed partial class FileTreeFolder : Component
 
 public sealed partial class FileTreeFile : Component
 {
+    static readonly SvgDocument FileTextIcon = SvgDocument.Parse(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z\"/><path d=\"M14 2v4a2 2 0 0 0 2 2h4\"/><path d=\"M10 9H8\"/><path d=\"M16 13H8\"/><path d=\"M16 17H8\"/></svg>");
+
     public string Name { get; set; } = string.Empty;
     public bool Selected { get; set; }
     public string? Class { get; set; }
@@ -979,15 +983,18 @@ public sealed partial class FileTreeFile : Component
             OnClick = OnClick,
             Children = new NodeList
             {
-                StaticParts.Glyph(LucideIcons.Info, "size-3.5 text-muted-foreground shrink-0"),
+                StaticParts.Glyph(FileTextIcon, "size-3.5 text-muted-foreground shrink-0"),
                 new Span { Children = new NodeList { new TextNode(Name) } },
             },
         };
-        return StaticParts.Style(btn, "file-tree-file",
+        var styled = StaticParts.Style(btn, "file-tree-file",
             Selected
-                ? "flex w-full items-center gap-1.5 rounded-md bg-accent px-2 py-1 text-left font-medium text-accent-foreground"
-                : "flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-muted-foreground hover:bg-accent hover:text-foreground",
+                ? "flex w-full items-center justify-start gap-1.5 rounded-md bg-accent px-2 py-1 text-left font-medium text-accent-foreground"
+                : "flex w-full items-center justify-start gap-1.5 rounded-md px-2 py-1 text-left text-muted-foreground hover:bg-accent hover:text-foreground",
             Class, Rest);
+        styled.Attributes["aria-selected"] = Selected ? "true" : "false";
+        if (Selected) styled.Attributes["data-selected"] = "true";
+        return styled;
     }
 }
 
@@ -995,9 +1002,14 @@ public sealed partial class FileTreeFile : Component
 
 public sealed partial class Terminal : Component
 {
+    readonly State<bool> _copied = new(false);
+
     public string Title { get; set; } = "Terminal";
     public string? Output { get; set; }
     public bool Streaming { get; set; }
+    public int? ExitCode { get; set; } = 0;
+    public bool ShowCopy { get; set; } = true;
+    public Action<string>? OnCopy { get; set; }
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
@@ -1007,6 +1019,46 @@ public sealed partial class Terminal : Component
         var bodyChildren = Children is { Count: > 0 }
             ? Children
             : new NodeList { new TextNode(Output ?? string.Empty) };
+        string statusText = Streaming
+            ? "Running"
+            : ExitCode is { } code ? FormattableString.Invariant($"Exited {code}") : "Idle";
+        BadgeVariant statusVariant = Streaming
+            ? BadgeVariant.Secondary
+            : ExitCode is > 0 ? BadgeVariant.Destructive : BadgeVariant.Outline;
+        var actions = new Div
+        {
+            Class = "flex items-center gap-1.5",
+            Children = new NodeList
+            {
+                new Badge
+                {
+                    Variant = statusVariant,
+                    Children = new NodeList { new TextNode(statusText) },
+                },
+            },
+        };
+        if (ShowCopy && !string.IsNullOrEmpty(Output))
+        {
+            actions.Children.Add(new Button
+            {
+                Variant = ButtonVariant.Ghost,
+                Size = ButtonSize.IconXs,
+                Class = "size-6 text-muted-foreground hover:text-foreground",
+                Rest = new AttributeDictionary { ["aria-label"] = _copied.Value ? "Copied" : "Copy output" },
+                OnClick = e =>
+                {
+                    var text = Output ?? string.Empty;
+                    if (Root?.Input.Clipboard is { } cb) _ = cb.SetTextAsync(text);
+                    OnCopy?.Invoke(text);
+                    _copied.Value = true;
+                    Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(1500), () => _copied.Value = false);
+                },
+                Children = new NodeList
+                {
+                    StaticParts.Glyph(_copied.Value ? LucideIcons.Check : LucideIcons.Copy, "size-3"),
+                },
+            });
+        }
         var nodes = new NodeList
         {
             new Div
@@ -1015,11 +1067,7 @@ public sealed partial class Terminal : Component
                 Children = new NodeList
                 {
                     new Span { Class = "font-mono text-xs font-medium text-foreground", Children = new NodeList { new TextNode(Title) } },
-                    new Badge
-                    {
-                        Variant = Streaming ? BadgeVariant.Secondary : BadgeVariant.Outline,
-                        Children = new NodeList { new TextNode(Streaming ? "Running" : "Exited 0") },
-                    },
+                    actions,
                 },
             },
             new Div

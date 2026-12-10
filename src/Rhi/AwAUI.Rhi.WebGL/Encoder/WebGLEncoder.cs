@@ -29,6 +29,13 @@ internal sealed class WebGLEncoder
 
     public ReadOnlySpan<byte> Data => _data.Span;
 
+    /// <summary>清空本帧已写入的命令与数据长度，保留底层数组供下一帧零分配复用。</summary>
+    public void Reset()
+    {
+        _commands.Clear();
+        _data.Clear();
+    }
+
     /// <summary>把一段数据追加到数据块（对齐到 <paramref name="alignment"/>），返回偏移。</summary>
     public int AppendData(ReadOnlySpan<byte> data, int alignment = 4) => _data.Append(data, alignment);
 

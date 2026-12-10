@@ -1,89 +1,168 @@
 <div class="ex-stack">
     <div class="ex-grid-2">
-        <Card>
-            <CardHeader>
-                <CardTitle>Render Frame Times (SVG Chart)</CardTitle>
-                <CardDescription>Pure C# SVG bar chart using Shadcn --chart-* tokens.</CardDescription>
-            </CardHeader>
-            <CardContent>
-                <Chart Kind="ChartKind.Bar"
-                       Labels="@ChartLabels"
-                       Series="@ChartData"
-                       Height="210" />
-            </CardContent>
-        </Card>
+        <DemoCard Title="Render Frame Times (SVG Chart)"
+                  Description="Pure C# SVG bar chart using Shadcn --chart-* tokens and hover column cursor."
+                  Code="@ChartSnippet"
+                  CodeFileName="BarChart.awaui">
+            <Chart Kind="ChartKind.Bar"
+                   ShowYAxis="true"
+                   Labels="@ChartLabels"
+                   Series="@ChartData"
+                   Height="210" />
+        </DemoCard>
 
-        <Card>
-            <CardHeader>
-                <CardTitle>Release Schedule (Calendar)</CardTitle>
-                <CardDescription>Selected date: @(_selectedDate.Value?.ToString("yyyy-MM-dd") ?? "none")</CardDescription>
-            </CardHeader>
-            <CardContent>
-                <Calendar SelectedDate="@_selectedDate.Value" SelectedDateChanged="d => _selectedDate.Value = d" />
-            </CardContent>
-        </Card>
+        <DemoCard Title="Release Schedule (Calendar)"
+                  Description="Switch between Single, Range (2-month), and Dropdown caption modes."
+                  Code="@CalendarSnippet"
+                  CodeFileName="Calendar.awaui">
+            <div class="ex-row justify-between">
+                <ToggleGroup Variant="ToggleVariant.Outline"
+                             Size="ToggleSize.Sm"
+                             Value="@_calMode.Value"
+                             ValueChanged="v => { if (!string.IsNullOrEmpty(v)) _calMode.Value = v; }">
+                    <ToggleGroupItem Value="single">Single</ToggleGroupItem>
+                    <ToggleGroupItem Value="range">Range</ToggleGroupItem>
+                    <ToggleGroupItem Value="dropdown">Dropdown</ToggleGroupItem>
+                </ToggleGroup>
+                <text class="ex-muted text-xs">@CalendarSelectionSummary</text>
+            </div>
+            @if (_calMode.Value == "range")
+            {
+                <Calendar SelectionMode="CalendarSelectionMode.Range"
+                          NumberOfMonths="2"
+                          RangeStart="@_rangeStart.Value"
+                          RangeEnd="@_rangeEnd.Value"
+                          RangeChanged="(s, e) => { _rangeStart.Value = s; _rangeEnd.Value = e; }" />
+            }
+            else if (_calMode.Value == "dropdown")
+            {
+                <Calendar CaptionLayout="CalendarCaptionLayout.Dropdown"
+                          SelectedDate="@_selectedDate.Value"
+                          SelectedDateChanged="d => _selectedDate.Value = d" />
+            }
+            else
+            {
+                <Calendar SelectedDate="@_selectedDate.Value"
+                          SelectedDateChanged="d => _selectedDate.Value = d" />
+            }
+        </DemoCard>
     </div>
 
-    <Card>
-        <CardHeader>
-            <CardTitle>Packages (DataTable)</CardTitle>
-            <CardDescription>Search, sort, paginate, and select rows declaratively.</CardDescription>
-        </CardHeader>
-        <CardContent>
-            @(BuildPackageTable())
-        </CardContent>
-    </Card>
+    <DemoCard Title="Packages (DataTable)"
+              Description="Search, sort, paginate, toggle columns, and render custom EmptyContent when no rows match."
+              Code="@DataTableSnippet"
+              CodeFileName="DataTable.awaui">
+        @(BuildPackageTable())
+    </DemoCard>
 
     <div class="ex-grid-2">
-        <Card>
-            <CardHeader>
-                <CardTitle>Semantic Table</CardTitle>
-                <CardDescription>Lightweight Table primitives for invoices and metrics.</CardDescription>
-            </CardHeader>
-            <CardContent>
-                <Table>
-                    <TableCaption>Recent benchmark runs.</TableCaption>
-                    <TableHeader>
-                        <TableRow>
-                            <TableHead>Target</TableHead>
-                            <TableHead>Status</TableHead>
-                            <TableHead>Time</TableHead>
-                        </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                        <TableRow>
-                            <TableCell>Metal RHI</TableCell>
-                            <TableCell>Pass</TableCell>
-                            <TableCell>0.8 ms</TableCell>
-                        </TableRow>
-                        <TableRow>
-                            <TableCell>CPU SIMD</TableCell>
-                            <TableCell>Pass</TableCell>
-                            <TableCell>2.4 ms</TableCell>
-                        </TableRow>
-                        <TableRow>
-                            <TableCell>WebGL2</TableCell>
-                            <TableCell>Pass</TableCell>
-                            <TableCell>1.8 ms</TableCell>
-                        </TableRow>
-                    </TableBody>
-                    <TableFooter>
-                        <TableRow>
-                            <TableCell>Average</TableCell>
-                            <TableCell>3 / 3</TableCell>
-                            <TableCell>1.67 ms</TableCell>
-                        </TableRow>
-                    </TableFooter>
-                </Table>
-            </CardContent>
-        </Card>
+        <DemoCard Title="Semantic Table"
+                  Description="Lightweight Table primitives for invoices and benchmark metrics."
+                  Code="@TableSnippet"
+                  CodeFileName="Table.awaui">
+            <Table>
+                <TableCaption>Recent benchmark runs.</TableCaption>
+                <TableHeader>
+                    <TableRow>
+                        <TableHead>Target</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead>Time</TableHead>
+                    </TableRow>
+                </TableHeader>
+                <TableBody>
+                    <TableRow>
+                        <TableCell>Metal RHI</TableCell>
+                        <TableCell>Pass</TableCell>
+                        <TableCell>0.8 ms</TableCell>
+                    </TableRow>
+                    <TableRow>
+                        <TableCell>CPU SIMD</TableCell>
+                        <TableCell>Pass</TableCell>
+                        <TableCell>2.4 ms</TableCell>
+                    </TableRow>
+                    <TableRow>
+                        <TableCell>WebGL2</TableCell>
+                        <TableCell>Pass</TableCell>
+                        <TableCell>1.8 ms</TableCell>
+                    </TableRow>
+                </TableBody>
+                <TableFooter>
+                    <TableRow>
+                        <TableCell>Average</TableCell>
+                        <TableCell>3 / 3</TableCell>
+                        <TableCell>1.67 ms</TableCell>
+                    </TableRow>
+                </TableFooter>
+            </Table>
+        </DemoCard>
 
-        <Card>
-            <CardHeader>
-                <CardTitle>Carousel</CardTitle>
-                <CardDescription>Scroll-snap slide deck with previous/next controls and dots.</CardDescription>
-            </CardHeader>
-            <CardContent>
+        <DemoCard Title="Carousel"
+                  Description="Single-slide, multi-item (SlidesPerView=3), and vertical orientation modes."
+                  Code="@CarouselSnippet"
+                  CodeFileName="Carousel.awaui">
+            <div class="ex-row">
+                <ToggleGroup Variant="ToggleVariant.Outline"
+                             Size="ToggleSize.Sm"
+                             Value="@_carouselMode.Value"
+                             ValueChanged="v => { if (!string.IsNullOrEmpty(v)) _carouselMode.Value = v; }">
+                    <ToggleGroupItem Value="single">Single</ToggleGroupItem>
+                    <ToggleGroupItem Value="multi">3-Up</ToggleGroupItem>
+                    <ToggleGroupItem Value="vertical">Vertical</ToggleGroupItem>
+                </ToggleGroup>
+            </div>
+            @if (_carouselMode.Value == "multi")
+            {
+                <Carousel DefaultIndex="0" SlidesPerView="3" Loop="true">
+                    <CarouselContent>
+                        @foreach (var n in CarouselNumbers)
+                        {
+                            <CarouselItem @key="n" Class="basis-1/3">
+                                <div class="data-slide-sm">
+                                    <TypographyLarge>@n</TypographyLarge>
+                                    <text class="ex-muted text-xs">Card @n</text>
+                                </div>
+                            </CarouselItem>
+                        }
+                    </CarouselContent>
+                    <div class="ex-row mt-3">
+                        <CarouselPrevious />
+                        <CarouselDots />
+                        <CarouselNext />
+                    </div>
+                </Carousel>
+            }
+            else if (_carouselMode.Value == "vertical")
+            {
+                <Carousel DefaultIndex="0" Orientation="Orientation.Vertical" Loop="true">
+                    <CarouselContent OuterClass="h-36">
+                        <CarouselItem>
+                            <div class="data-slide">
+                                <TypographyLarge>Vertical 1 · Native RHI</TypographyLarge>
+                                <text class="ex-muted">Metal, D3D11, Vulkan, WebGL2</text>
+                            </div>
+                        </CarouselItem>
+                        <CarouselItem>
+                            <div class="data-slide">
+                                <TypographyLarge>Vertical 2 · Full AOT</TypographyLarge>
+                                <text class="ex-muted">Zero reflection &amp; SIMD WebAssembly</text>
+                            </div>
+                        </CarouselItem>
+                        <CarouselItem>
+                            <div class="data-slide">
+                                <TypographyLarge>Vertical 3 · OKLCH Tokens</TypographyLarge>
+                                <text class="ex-muted">Multi-theme light &amp; dark design system</text>
+                            </div>
+                        </CarouselItem>
+                    </CarouselContent>
+                    <div class="ex-row mt-3">
+                        <CarouselPrevious />
+                        <CarouselDots />
+                        <CarouselNext />
+                    </div>
+                </Carousel>
+            }
+            else
+            {
                 <Carousel DefaultIndex="0" Loop="true">
                     <CarouselContent>
                         <CarouselItem>
@@ -111,23 +190,20 @@
                         <CarouselNext />
                     </div>
                 </Carousel>
-            </CardContent>
-        </Card>
+            }
+        </DemoCard>
     </div>
 
-    <Card>
-        <CardHeader>
-            <CardTitle>Code Block</CardTitle>
-            <CardDescription>Formatted source display with filename bar, line numbers, and copy action.</CardDescription>
-        </CardHeader>
-        <CardContent>
-            <CodeBlock FileName="ChartExample.awaui"
-                       Language="awaui"
-                       ShowLineNumbers="true"
-                       HighlightLines="@HighlightedLines"
-                       Code="@SampleCode" />
-        </CardContent>
-    </Card>
+    <DemoCard Title="Code Block"
+              Description="Formatted source display with filename bar, line numbers, highlighted lines, and copy action."
+              Code="@SampleCode"
+              CodeFileName="ChartExample.awaui">
+        <CodeBlock FileName="ChartExample.awaui"
+                   Language="awaui"
+                   ShowLineNumbers="true"
+                   HighlightLines="@HighlightedLines"
+                   Code="@SampleCode" />
+    </DemoCard>
 </div>
 
 @code {
@@ -140,6 +216,54 @@
                Height="210" />
         """;
 
+    const string ChartSnippet = """
+        <Chart Kind="ChartKind.Bar"
+               ShowYAxis="true"
+               Labels="@ChartLabels"
+               Series="@ChartData"
+               Height="210" />
+        """;
+
+    const string CalendarSnippet = """
+        <Calendar SelectionMode="CalendarSelectionMode.Range"
+                  NumberOfMonths="2"
+                  RangeStart="@_rangeStart.Value"
+                  RangeEnd="@_rangeEnd.Value"
+                  RangeChanged="(s, e) => { _rangeStart.Value = s; _rangeEnd.Value = e; }" />
+        """;
+
+    const string DataTableSnippet = """
+        new DataTable<PackageItem>
+        {
+            Rows = Packages,
+            Columns = Columns,
+            RowKey = r => r.Name,
+            PageSize = 4,
+            ShowColumnVisibility = true,
+            EmptyContent = new Text("No matching packages found."),
+        }
+        """;
+
+    const string TableSnippet = """
+        <Table>
+            <TableCaption>Recent benchmark runs.</TableCaption>
+            <TableHeader><TableRow><TableHead>Target</TableHead><TableHead>Time</TableHead></TableRow></TableHeader>
+            <TableBody><TableRow><TableCell>Metal RHI</TableCell><TableCell>0.8 ms</TableCell></TableRow></TableBody>
+        </Table>
+        """;
+
+    const string CarouselSnippet = """
+        <Carousel DefaultIndex="0" SlidesPerView="3" Loop="true">
+            <CarouselContent>
+                <CarouselItem Class="basis-1/3">Card 1</CarouselItem>
+                <CarouselItem Class="basis-1/3">Card 2</CarouselItem>
+                <CarouselItem Class="basis-1/3">Card 3</CarouselItem>
+            </CarouselContent>
+            <CarouselPrevious /><CarouselDots /><CarouselNext />
+        </Carousel>
+        """;
+
+    static readonly string[] CarouselNumbers = ["1", "2", "3", "4", "5"];
     static readonly string[] ChartLabels = ["Software", "Metal", "D3D11", "GLES", "WebGL2"];
     static readonly IReadOnlyList<ChartSeries> ChartData =
     [
@@ -149,11 +273,11 @@
 
     static readonly IReadOnlyList<PackageItem> Packages =
     [
-        new("AwAUI", "Desktop / Web / .NET 10–11", "Stable"),
+        new("AwAUI", "Desktop / Web / .NET 10-11", "Stable"),
         new("AwAUI.Shadcn", "New York v4 Components", "Stable"),
         new("AwAUI.Tailwind", "Tailwind v4.3.5 Engine", "Stable"),
         new("AwAUI.Render", "CPU Raster + GPU RHI", "Stable"),
-        new("AwAUI.Browser", "net10.0-browser WASM", "Preview"),
+        new("AwAUI.Browser", "net11.0-browser WASM AOT", "Stable"),
         new("AwAUI.DevTools", "In-proc & Remote F12", "Stable"),
     ];
 
@@ -166,7 +290,15 @@
 
     static readonly HashSet<int> HighlightedLines = [2];
 
+    readonly State<string> _calMode = new("single");
+    readonly State<string> _carouselMode = new("single");
     readonly State<DateTime?> _selectedDate = new(new DateTime(2026, 11, 25));
+    readonly State<DateTime?> _rangeStart = new(new DateTime(2026, 11, 10));
+    readonly State<DateTime?> _rangeEnd = new(new DateTime(2026, 11, 18));
+
+    string CalendarSelectionSummary => _calMode.Value == "range"
+        ? $"{_rangeStart.Value?.ToString("MMM d") ?? "?"} - {_rangeEnd.Value?.ToString("MMM d") ?? "?"}"
+        : _selectedDate.Value?.ToString("yyyy-MM-dd") ?? "none";
 
     static Node BuildPackageTable() => new DataTable<PackageItem>
     {
@@ -176,6 +308,11 @@
         PageSize = 4,
         ShowColumnVisibility = true,
         FilterPlaceholder = "Filter packages...",
+        EmptyContent = new Div
+        {
+            Class = "flex flex-col items-center justify-center gap-1 py-4 text-muted-foreground",
+            Children = [new Text("No matching AwAUI packages found.")],
+        },
     };
 }
 
@@ -191,5 +328,18 @@
         justify-content: center;
         gap: 4px;
         padding: 12px;
+    }
+
+    .data-slide-sm {
+        height: 112px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background-color: var(--muted);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 2px;
+        padding: 10px;
     }
 </style>

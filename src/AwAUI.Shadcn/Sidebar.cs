@@ -299,22 +299,26 @@ public sealed partial class Sidebar : Component
         };
         innerSidebar.Attributes["data-slot"] = "sidebar-inner";
         innerSidebar.Attributes["data-sidebar"] = "sidebar";
-        var container = new Div { Class = containerClass, Children = [innerSidebar] };
-        container.Attributes["data-slot"] = "sidebar-container";
+        var container = new Div { Children = [innerSidebar] };
+        var containerAttributes = VisualPart.Attributes("sidebar-container", containerClass, Class, Rest);
+        container.MergeAttributes(containerAttributes);
 
         var root = new Div { Id = Id, Ref = Ref, Children = [gap, container] };
-        var attributes = VisualPart.Attributes("sidebar",
-            "group peer hidden text-sidebar-foreground md:block", Class, Rest);
-        attributes["data-state"] = state;
-        if (!open) attributes["data-collapsible"] = collapsible;
-        attributes["data-variant"] = Variant switch
+        var attributes = new AttributeDictionary
         {
-            SidebarVariant.Floating => "floating",
-            SidebarVariant.Inset => "inset",
-            _ => "sidebar",
+            ["data-slot"] = "sidebar",
+            ["class"] = "group peer hidden text-sidebar-foreground md:block",
+            ["data-state"] = state,
+            ["data-variant"] = Variant switch
+            {
+                SidebarVariant.Floating => "floating",
+                SidebarVariant.Inset => "inset",
+                _ => "sidebar",
+            },
+            ["data-side"] = left ? "left" : "right",
+            ["data-sidebar"] = "sidebar",
         };
-        attributes["data-side"] = left ? "left" : "right";
-        attributes["data-sidebar"] = "sidebar";
+        if (!open) attributes["data-collapsible"] = collapsible;
         root.MergeAttributes(attributes);
         return root;
     }
@@ -474,7 +478,7 @@ public sealed partial class SidebarMenuItem : Component
 public sealed partial class SidebarMenuButton : Component
 {
     const string Defaults =
-        "peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm " +
+        "peer/menu-button flex w-full items-center justify-start gap-2 overflow-hidden rounded-md p-2 text-left text-sm " +
         "ring-sidebar-ring outline-hidden transition-[width,height,padding] " +
         "group-has-data-[sidebar=menu-action]/menu-item:pr-8 group-data-[collapsible=icon]:size-8! " +
         "group-data-[collapsible=icon]:p-2! hover:bg-sidebar-accent hover:text-sidebar-accent-foreground " +

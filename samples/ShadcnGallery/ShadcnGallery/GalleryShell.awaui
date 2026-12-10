@@ -10,30 +10,38 @@
                     <Svg Document="@LucideIcons.PanelLeft" Class="sg-icon" />
                 </Button>
 
+                <Button Variant="ButtonVariant.Ghost"
+                        Size="ButtonSize.Sm"
+                        Class="sg-brand-btn"
+                        @onclick="() => SelectPage(PageIntroduction)">
+                    <span class="sg-brand-mark" aria-hidden="true"></span>
+                    <text class="font-semibold tracking-tight">awaui/ui</text>
+                </Button>
+
                 <div class="sg-top-nav" role="navigation" aria-label="Primary">
                     <Button Variant="ButtonVariant.Ghost"
                             Size="ButtonSize.Sm"
-                            Class="sg-top-link"
+                            Class="@TopNavClass("docs")"
                             @onclick="() => SelectPage(PageInstallation)">Docs</Button>
                     <Button Variant="ButtonVariant.Ghost"
                             Size="ButtonSize.Sm"
-                            Class="sg-top-link"
+                            Class="@TopNavClass("components")"
                             @onclick="() => SelectPage(PageComponents)">Components</Button>
                     <Button Variant="ButtonVariant.Ghost"
                             Size="ButtonSize.Sm"
-                            Class="sg-top-link"
+                            Class="@TopNavClass("blocks")"
                             @onclick="() => SelectPage(PageBlocksDashboard)">Blocks</Button>
                     <Button Variant="ButtonVariant.Ghost"
                             Size="ButtonSize.Sm"
-                            Class="sg-top-link"
+                            Class="@TopNavClass("charts")"
                             @onclick="() => SelectPage(PageChartsShowcase)">Charts</Button>
                     <Button Variant="ButtonVariant.Ghost"
                             Size="ButtonSize.Sm"
-                            Class="sg-top-link"
+                            Class="@TopNavClass("ai")"
                             @onclick="() => SelectPage(PageAi)">AI Elements</Button>
                     <Button Variant="ButtonVariant.Ghost"
                             Size="ButtonSize.Sm"
-                            Class="sg-top-link"
+                            Class="@TopNavClass("create")"
                             @onclick="() => SelectPage(PageTailwind)">Create</Button>
                 </div>
             </div>
@@ -306,7 +314,7 @@
 <CommandDialog Open="@_searchOpen.Value"
                OnOpenChange="v => _searchOpen.Value = v"
                Title="Search documentation"
-               Description="Jump to any docs page, block, or component (Cmd+K).">
+               Description="Jump to any docs page, block, or component (Ctrl+K / Cmd+K).">
     @if (_searchOpen.Value)
     {
     <Command>
@@ -363,4 +371,4 @@
     </SheetContent>
 </Sheet>
 
-<Toaster Store="@_toasts" Position="ToasterPosition.BottomRight" />
+<Toaster Store="@_toasts" Position="ToasterPosition.BottomRight" RichColors="true" CloseButton="true" />

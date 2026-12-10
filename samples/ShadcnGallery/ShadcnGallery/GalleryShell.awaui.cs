@@ -70,6 +70,7 @@ public partial class GalleryShell
     readonly ToastStore _toasts = new();
     readonly Ref<Element> _bodyRef = new();
     UIRoot? _root;
+    ScrollController? _scrollSpyController;
     IDisposable? _copyTimer;
 
     public string? InitialPage { get; set; }
@@ -95,15 +96,51 @@ public partial class GalleryShell
     {
         _root = Root;
         if (_root is not null) _root.Input.PreviewKeyDown += OnGlobalKeyDown;
+        AttachScrollSpy();
         ApplyRootPreferences();
     }
 
     protected override void OnUnmount()
     {
         if (_root is not null) _root.Input.PreviewKeyDown -= OnGlobalKeyDown;
+        DetachScrollSpy();
         _root = null;
         _copyTimer?.Dispose();
         _copyTimer = null;
+    }
+
+    void AttachScrollSpy()
+    {
+        var controller = _bodyRef.Current?.ScrollController;
+        if (ReferenceEquals(_scrollSpyController, controller)) return;
+        DetachScrollSpy();
+        _scrollSpyController = controller;
+        if (_scrollSpyController is not null) _scrollSpyController.Scrolled += OnBodyScrolled;
+    }
+
+    void DetachScrollSpy()
+    {
+        if (_scrollSpyController is not null) _scrollSpyController.Scrolled -= OnBodyScrolled;
+        _scrollSpyController = null;
+    }
+
+    void OnBodyScrolled(ScrollEvent _)
+    {
+        var body = _bodyRef.Current;
+        var sections = CurrentPage.Sections;
+        if (body is null || sections.Count == 0) return;
+        float topThreshold = body.GetBoundingClientRect().Y + 84f;
+        string? best = null;
+        for (int i = 0; i < sections.Count; i++)
+        {
+            var el = FindSectionHeading(body, sections[i]);
+            if (el is null) continue;
+            float y = el.GetBoundingClientRect().Y;
+            if (y <= topThreshold) best = sections[i];
+            else if (best is null) { best = sections[i]; break; }
+        }
+        if (best is not null && !string.Equals(_activeSection.Peek(), best, StringComparison.Ordinal))
+            _activeSection.Value = best;
     }
 
     void OnGlobalKeyDown(KeyEvent e)
@@ -179,13 +216,32 @@ public partial class GalleryShell
         }
     }
 
+    string TopNavClass(string group)
+    {
+        string id = ActivePageId;
+        bool active = group switch
+        {
+            "docs" => id is "installation" or "introduction",
+            "components" => id is "components" or "buttons" or "cards" or "forms" or "overlays" or "navigation" or "data" or "layout-panels" or "typography",
+            "blocks" => id is "blocks-dashboard" or "blocks-auth" or "blocks-tasks-cards",
+            "charts" => id == "charts-showcase",
+            "ai" => id is "ai" or "ai-workflows",
+            "create" => id is "tailwind" or "glass",
+            _ => false,
+        };
+        return active ? "sg-top-link sg-top-link-active" : "sg-top-link";
+    }
+
     string SidebarItemClass(SidebarEntry item) =>
         ActiveSidebarKey == item.Key ? "sg-nav-btn sg-nav-btn-active" : "sg-nav-btn";
 
-    string TocItemClass(string heading) =>
-        string.Equals(_activeSection.Value, heading, StringComparison.Ordinal)
+    string TocItemClass(string heading)
+    {
+        string? active = _activeSection.Value ?? (CurrentPage.Sections.Count > 0 ? CurrentPage.Sections[0] : null);
+        return string.Equals(active, heading, StringComparison.Ordinal)
             ? "sg-toc-btn sg-toc-btn-active"
             : "sg-toc-btn";
+    }
 
     void SelectPage(string id)
     {
@@ -193,26 +249,33 @@ public partial class GalleryShell
         _selectedSidebarKey.Value = null;
         _activeSection.Value = null;
         _mobileOpen.Value = false;
-        _bodyRef.Current?.ScrollController.ScrollTo(0, 0);
+        _bodyRef.Current?.ScrollController.JumpTo(0, 0);
     }
 
     void SelectSidebarItem(SidebarEntry item)
     {
+        bool samePage = string.Equals(ActivePageId, item.PageId, StringComparison.Ordinal);
         _pageId.Value = item.PageId;
         _selectedSidebarKey.Value = item.Key;
-        _activeSection.Value = null;
+        _activeSection.Value = item.Anchor;
         _mobileOpen.Value = false;
-        _bodyRef.Current?.ScrollController.ScrollTo(0, 0);
+        if (!samePage) _bodyRef.Current?.ScrollController.JumpTo(0, 0);
+        if (!string.IsNullOrEmpty(item.Anchor))
+        {
+            string anchor = item.Anchor!;
+            if (Root is { } root) root.RequestAfterLayout(() => ScrollToSection(anchor));
+            else ScrollToSection(anchor);
+        }
+        else if (samePage)
+        {
+            _bodyRef.Current?.ScrollController.JumpTo(0, 0);
+        }
     }
 
     void JumpFromSearch(SidebarEntry item)
     {
-        _pageId.Value = item.PageId;
-        _selectedSidebarKey.Value = item.Key;
-        _activeSection.Value = null;
         _searchOpen.Value = false;
-        _mobileOpen.Value = false;
-        _bodyRef.Current?.ScrollController.ScrollTo(0, 0);
+        SelectSidebarItem(item);
     }
 
     void ScrollToSection(string heading)
@@ -221,7 +284,19 @@ public partial class GalleryShell
         var body = _bodyRef.Current;
         if (body is null) return;
         var match = FindSectionHeading(body, heading);
-        if (match is not null) _ = body.ScrollController.ScrollIntoView(match);
+        if (match is null) return;
+        var container = FindEnclosingSection(match, body) ?? match;
+        _ = body.ScrollController.ScrollIntoView(container, ScrollAlignment.Start);
+    }
+
+    static Element? FindEnclosingSection(Element heading, Element stopAt)
+    {
+        for (var cur = heading; cur is not null && !ReferenceEquals(cur, stopAt); cur = cur.Parent)
+        {
+            string? slot = cur.GetAttribute("data-slot");
+            if (slot is "card" or "demo-card") return cur;
+        }
+        return null;
     }
 
     static Element? FindSectionHeading(Element root, string heading)
@@ -235,7 +310,8 @@ public partial class GalleryShell
             var current = stack.Pop();
             string? slot = current.GetAttribute("data-slot");
             string cls = current.GetAttribute("class") ?? "";
-            if (slot == "card-title" || cls.Contains("ex-section-title", StringComparison.Ordinal))
+            if (slot is "card-title" or "demo-title" or "typography-h2" or "alert-title"
+                || cls.Contains("ex-section-title", StringComparison.Ordinal))
             {
                 string text = (current.TextContent ?? "").Trim();
                 if (string.Equals(text, needle, StringComparison.OrdinalIgnoreCase)) return current;

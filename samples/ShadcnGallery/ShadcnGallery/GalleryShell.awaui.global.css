@@ -13,12 +13,34 @@
     }
 }
 
+.sg-brand-btn {
+    height: 32px;
+    padding: 0 8px;
+    margin-right: 8px;
+    gap: 8px;
+    font-size: 14px;
+    color: var(--foreground);
+}
+
+.sg-brand-mark {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    background-color: var(--foreground);
+}
+
 .sg-top-link {
     height: 32px;
     padding: 0 10px;
     font-size: 14px;
     font-weight: 500;
+    color: var(--muted-foreground);
+}
+
+.sg-top-link-active {
     color: var(--foreground);
+    background-color: var(--accent);
 }
 
 .sg-search-trigger {

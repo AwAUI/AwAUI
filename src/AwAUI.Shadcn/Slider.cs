@@ -12,7 +12,7 @@ public sealed partial class Slider : Component
 {
     const string RootClass = "group/slider relative flex h-6 w-full min-w-0 touch-none items-center border-0 bg-transparent px-2 py-0 select-none outline-none data-[orientation=vertical]:h-full data-[orientation=vertical]:min-h-44 data-[orientation=vertical]:w-6 data-[orientation=vertical]:flex-col data-[orientation=vertical]:px-0 data-[orientation=vertical]:py-2 data-[disabled]:opacity-50 disabled:cursor-not-allowed disabled:opacity-50";
     const string TrackClass = "relative h-1.5 w-full grow overflow-hidden rounded-full bg-muted data-[orientation=vertical]:h-full data-[orientation=vertical]:w-1.5";
-    const string RangeClass = "pointer-events-none absolute inset-y-0 left-0 rounded-full bg-primary data-[orientation=vertical]:inset-x-0 data-[orientation=vertical]:inset-y-auto data-[orientation=vertical]:w-full";
+    const string RangeClass = "pointer-events-none absolute inset-y-0 rounded-full bg-primary data-[orientation=vertical]:inset-x-0 data-[orientation=vertical]:inset-y-auto data-[orientation=vertical]:w-full";
     const string ThumbClass = "absolute top-1/2 block size-4 shrink-0 rounded-full border border-primary bg-white shadow-sm ring-ring/50 transition-[color,box-shadow] hover:ring-4 focus-visible:ring-4 focus-visible:outline-hidden group-focus-visible/slider:ring-4 group-focus-visible/slider:outline-hidden data-[orientation=vertical]:top-auto";
 
     readonly SliderBehavior _slider = new();
@@ -80,8 +80,9 @@ public sealed partial class Slider : Component
         root.MergeAttributes(Rest);
         root.Class = Tailwind.TailwindMerge.Cn(RootClass, root.Class.Text, Class);
 
+        Direction? effectiveDir = Dir ?? (TryUse<DirectionScope>(out var dirScope) ? dirScope.Dir : null);
         var parts = _slider.Attach(root, Min, Max, Step, Value, DefaultValue, ValueChanged + OnValueChange, ValueText, FormatValueText,
-            orientation: Orientation, inverted: Inverted, dir: Dir, onValueCommit: OnValueCommit);
+            orientation: Orientation, inverted: Inverted, dir: effectiveDir, onValueCommit: OnValueCommit);
         parts.Track.Class = TrackClass;
         parts.Range.Class = RangeClass;
         parts.Thumb.Class = ThumbClass;
@@ -95,9 +96,10 @@ public sealed partial class Slider : Component
         root.MergeAttributes(Rest);
         root.Class = Tailwind.TailwindMerge.Cn(RootClass, root.Class.Text, Class);
 
+        Direction? effectiveDir = Dir ?? (TryUse<DirectionScope>(out var dirScope) ? dirScope.Dir : null);
         var parts = _slider.AttachRange(root, Min, Max, Step, Values, DefaultValues,
             ValuesChanged + OnValuesChanged, MinStepsBetweenThumbs, ValueText, FormatValueText, Disabled,
-            orientation: Orientation, inverted: Inverted, dir: Dir, onValuesCommit: OnValuesCommit);
+            orientation: Orientation, inverted: Inverted, dir: effectiveDir, onValuesCommit: OnValuesCommit);
         parts.Track.Class = TrackClass;
         parts.Range.Class = RangeClass;
         foreach (var thumb in parts.Thumbs) thumb.Class = ThumbClass;

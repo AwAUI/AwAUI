@@ -220,8 +220,8 @@ public sealed partial class InputOTPGroup : Component
 public sealed partial class InputOTPSlot : Component
 {
     const string SlotClass =
-        "relative flex h-9 w-9 min-w-0 items-center justify-center border-y border-r border-input p-0 text-center text-sm shadow-xs " +
-        "outline-none transition-all motion-reduce:transition-none first:rounded-l-md first:border-l last:rounded-r-md " +
+        "relative flex h-9 w-9 min-w-0 items-center justify-center border-y border-e border-input p-0 text-center text-sm shadow-xs " +
+        "outline-none transition-all motion-reduce:transition-none first:rounded-s-md first:border-s last:rounded-e-md " +
         "aria-invalid:border-destructive data-[active=true]:z-10 data-[active=true]:border-ring data-[active=true]:ring-[3px] " +
         "data-[active=true]:ring-ring/50 data-[active=true]:aria-invalid:border-destructive " +
         "data-[active=true]:aria-invalid:ring-destructive/20 dark:bg-input/30 dark:data-[active=true]:aria-invalid:ring-destructive/40";

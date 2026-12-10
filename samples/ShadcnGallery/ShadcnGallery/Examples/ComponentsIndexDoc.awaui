@@ -63,7 +63,7 @@
         new("Calendar", "data"),
         new("Card", "cards"),
         new("Carousel", "data"),
-        new("Chart", "data"),
+        new("Chart", "charts-showcase"),
         new("Checkbox", "forms"),
         new("Code Block", "data"),
         new("Collapsible", "navigation"),

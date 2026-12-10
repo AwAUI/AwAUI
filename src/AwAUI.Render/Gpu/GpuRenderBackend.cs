@@ -53,7 +53,10 @@ public sealed class GpuRenderBackend : RenderBackend
     /// <param name="device">GPU 设备。</param>
     /// <param name="ownsDevice">为 true 时后端释放时一并释放设备。</param>
     public GpuRenderBackend(GpuDevice device, bool ownsDevice = true)
-        : this(device, ownsDevice, MaskAtlas.DefaultPageSize, MaskAtlas.DefaultMaxPages) { }
+        : this(device, ownsDevice, DefaultAtlasPageSize(device), MaskAtlas.DefaultMaxPages) { }
+
+    static int DefaultAtlasPageSize(GpuDevice device) =>
+        device is not null && device.Capabilities.MaxTextureSize >= 2048 ? 2048 : MaskAtlas.DefaultPageSize;
 
     /// <summary>测试用：指定图集页的大小与页数上限（小图集用来检验淘汰与跨页）。</summary>
     internal GpuRenderBackend(GpuDevice device, bool ownsDevice, int atlasPageSize, int atlasMaxPages)

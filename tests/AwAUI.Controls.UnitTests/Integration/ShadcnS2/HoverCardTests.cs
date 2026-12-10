@@ -51,7 +51,7 @@ public class HoverCardTests
         h.Root.Clock = clock;
 
         var trigger = SlotOrThrow(h, "hover-card-trigger");
-        Assert.Equal("dialog", A(trigger, "aria-haspopup"));
+        Assert.Null(A(trigger, "aria-haspopup"));
         Assert.Equal("false", A(trigger, "aria-expanded"));
         Assert.False(IsVisible(h, "hover-card-content"));
 

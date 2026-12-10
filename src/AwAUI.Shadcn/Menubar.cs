@@ -384,7 +384,7 @@ public sealed partial class MenubarItem : Component
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
     protected override Node Build() => S2MenuParts.Item(Use<DropdownMenuParts.Scope>(), "menubar-item",
-        Disabled, Inset, Destructive, ItemClass, Rest, Children, OnSelect);
+        Disabled, Inset, Destructive, Tailwind.TailwindMerge.Cn(ItemClass, Class), Rest, Children, OnSelect);
 }
 
 public sealed partial class MenubarCheckboxItem : Component
@@ -408,7 +408,7 @@ public sealed partial class MenubarCheckboxItem : Component
     {
         bool selected = _checked.Sync(Checked, DefaultChecked, CheckedChanged);
         return S2MenuParts.Item(Use<DropdownMenuParts.Scope>(), "menubar-checkbox-item", Disabled, false, false,
-            ItemClass, Rest, Children, EventComposition.Compose(OnSelect, _ => _checked.Set(!_checked.Value)),
+            Tailwind.TailwindMerge.Cn(ItemClass, Class), Rest, Children, EventComposition.Compose(OnSelect, _ => _checked.Set(!_checked.Value)),
             "menuitemcheckbox", selected);
     }
 }
@@ -450,7 +450,7 @@ public sealed partial class MenubarRadioItem : Component
     {
         var radio = Use<MenubarRadioGroup.Selection>();
         return S2MenuParts.Item(Use<DropdownMenuParts.Scope>(), "menubar-radio-item", Disabled, false, false,
-            ItemClass, Rest, Children, EventComposition.Compose(OnSelect, _ => radio.Set(Value)),
+            Tailwind.TailwindMerge.Cn(ItemClass, Class), Rest, Children, EventComposition.Compose(OnSelect, _ => radio.Set(Value)),
             "menuitemradio", Value == radio.Value, radio: true);
     }
 }

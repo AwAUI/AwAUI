@@ -478,4 +478,57 @@ public class SidebarTests
         Assert.Equal("collapsed", A(SlotOrThrow(h, "sidebar"), "data-state"));
         Assert.Empty(h.FindAll(e => e.Role == Role.Dialog && e.IsVisible));
     }
+
+    [Fact]
+    public void Sidebar_class_overrides_sidebar_container_to_stay_inside_embedded_wrapper()
+    {
+        var h = Harness(() => new Div
+        {
+            Style = "padding-left: 200px; padding-top: 80px;",
+            Children =
+            [
+                new Div
+                {
+                    Style = "position: relative; width: 640px; height: 320px; overflow: hidden;",
+                    Children =
+                    [
+                        new SidebarProvider
+                        {
+                            DefaultOpen = true,
+                            AutoDetectMobile = false,
+                            Width = "196px",
+                            Class = "relative min-h-0 h-full",
+                            Children =
+                            [
+                                new Sidebar
+                                {
+                                    Collapsible = SidebarCollapsible.Icon,
+                                    Class = "absolute h-full",
+                                    Children = [MenuContents(new SidebarMenuButton { Children = [new UIText("Dashboard")] })],
+                                },
+                                new SidebarInset
+                                {
+                                    Children = [new SidebarTrigger()],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        }, width: 1024);
+
+        var wrapper = SlotOrThrow(h, "sidebar-wrapper");
+        var container = SlotOrThrow(h, "sidebar-container");
+        var inset = SlotOrThrow(h, "sidebar-inset");
+        var wrapperBox = wrapper.GetBoundingClientRect();
+        var containerBox = container.GetBoundingClientRect();
+        var insetBox = inset.GetBoundingClientRect();
+
+        // Sidebar container must anchor inside the offset embedded wrapper (around x=200, y=80, h=320), never at viewport (0, 0).
+        Assert.InRange(containerBox.X, wrapperBox.X - 1, wrapperBox.X + 1);
+        Assert.InRange(containerBox.Y, wrapperBox.Y - 1, wrapperBox.Y + 1);
+        Assert.InRange(containerBox.Height, wrapperBox.Height - 1, wrapperBox.Height + 1);
+        Assert.InRange(containerBox.Width, 195, 197);
+        Assert.True(insetBox.X >= containerBox.Right - 1);
+    }
 }

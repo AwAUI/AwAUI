@@ -10,7 +10,7 @@
         "data-[state=checked]:bg-primary dark:data-[state=unchecked]:bg-input/80";
     const string ThumbClass =
         "pointer-events-none block shrink-0 rounded-full bg-background transition-transform group-data-[size=default]/switch:size-4 group-data-[size=sm]/switch:size-3 " +
-        "data-[state=checked]:translate-x-[calc(100%-2px)] data-[state=unchecked]:translate-x-0 dark:data-[state=checked]:bg-primary-foreground dark:data-[state=unchecked]:bg-foreground";
+        "data-[state=checked]:translate-x-[calc(100%-2px)] rtl:data-[state=checked]:-translate-x-[calc(100%-2px)] data-[state=unchecked]:translate-x-0 dark:data-[state=checked]:bg-primary-foreground dark:data-[state=unchecked]:bg-foreground";
 
     readonly ControllableState<bool> _checked = new();
 

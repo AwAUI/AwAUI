@@ -1,17 +1,16 @@
 <div class="ex-stack">
     <Card Class="overflow-hidden">
         <CardHeader Class="pb-2">
-            <CardTitle>Dashboard-01 (Sidebar + KPI + Interactive Chart + DataTable)</CardTitle>
-            <CardDescription>Full shadcn/ui v4 dashboard block combining SidebarCollapsible.Icon, stat cards, SVG Area/Bar chart, and filterable DataTable.</CardDescription>
+            <CardTitle>Dashboard-01</CardTitle>
+            <CardDescription>Official shadcn/ui v4 dashboard block: collapsible Icon Sidebar, KPI cards, interactive Area Chart, and tabbed Document Outline DataTable.</CardDescription>
             <CardAction>
                 <Badge Variant="BadgeVariant.Secondary">dashboard-01</Badge>
             </CardAction>
         </CardHeader>
         <CardContent>
             <div class="dash-frame">
-                <SidebarProvider DefaultOpen="true" AutoDetectMobile="false" Width="196px" Class="min-h-0 h-full">
-                    <Sidebar Collapsible="SidebarCollapsible.Icon"
-                             Class="[&_[data-slot=sidebar-container]]:absolute [&_[data-slot=sidebar-container]]:h-full">
+                <SidebarProvider DefaultOpen="true" AutoDetectMobile="false" Width="196px" Class="relative min-h-0 h-full">
+                    <Sidebar Collapsible="SidebarCollapsible.Icon" Class="absolute h-full">
                         <SidebarHeader>
                             <div class="ex-row px-1">
                                 <Svg Document="@LucideIcons.LayoutDashboard" Class="dash-icon shrink-0" />
@@ -76,14 +75,14 @@
                                 <Card>
                                     <CardHeader Class="pb-1">
                                         <CardDescription>Total Revenue</CardDescription>
-                                        <CardTitle Class="text-xl">$1,250.00</CardTitle>
+                                        <CardTitle Class="text-xl">@KpiRevenue</CardTitle>
                                     </CardHeader>
                                     <CardContent><Badge Variant="BadgeVariant.Outline">+12.5%</Badge></CardContent>
                                 </Card>
                                 <Card>
                                     <CardHeader Class="pb-1">
                                         <CardDescription>New Customers</CardDescription>
-                                        <CardTitle Class="text-xl">1,234</CardTitle>
+                                        <CardTitle Class="text-xl">@KpiCustomers</CardTitle>
                                     </CardHeader>
                                     <CardContent><Badge Variant="BadgeVariant.Secondary">+8.2%</Badge></CardContent>
                                 </Card>
@@ -106,7 +105,7 @@
                             <Card>
                                 <CardHeader Class="pb-2">
                                     <CardTitle>Total Visitors</CardTitle>
-                                    <CardDescription>Desktop vs Mobile traffic (@_range.Value)</CardDescription>
+                                    <CardDescription>Desktop vs Mobile traffic (@_range.Value · @_section.Value)</CardDescription>
                                     <CardAction>
                                         <ToggleGroup Variant="ToggleVariant.Outline"
                                                      Size="ToggleSize.Sm"
@@ -132,9 +131,17 @@
                             <Card>
                                 <CardHeader Class="pb-2">
                                     <CardTitle>Document Outline</CardTitle>
-                                    <CardDescription>Sortable, filterable DataTable with column visibility menu.</CardDescription>
+                                    <CardDescription>Official dashboard-01 tabbed DataTable with column visibility and row filtering.</CardDescription>
                                 </CardHeader>
-                                <CardContent>
+                                <CardContent Class="ex-stack">
+                                    <Tabs Value="@_tableTab.Value" ValueChanged="v => { if (!string.IsNullOrEmpty(v)) _tableTab.Value = v; }">
+                                        <TabsList>
+                                            <TabsTrigger Value="outline">Outline</TabsTrigger>
+                                            <TabsTrigger Value="performance">Past Performance <Badge Variant="BadgeVariant.Secondary" Class="ml-1 h-4 px-1 text-[10px]">3</Badge></TabsTrigger>
+                                            <TabsTrigger Value="personnel">Key Personnel <Badge Variant="BadgeVariant.Secondary" Class="ml-1 h-4 px-1 text-[10px]">2</Badge></TabsTrigger>
+                                            <TabsTrigger Value="focus">Focus Documents</TabsTrigger>
+                                        </TabsList>
+                                    </Tabs>
                                     @(BuildTable())
                                 </CardContent>
                             </Card>
@@ -153,7 +160,7 @@
     const string MsgExported = "Report exported";
     const string MsgExportDesc = "dashboard-01.csv ready";
 
-    public sealed record DocRow(string Title, string Type, string Status, string Reviewer);
+    public sealed record DocRow(string Title, string Type, string Status, string Reviewer, string Bucket);
 
     static readonly string[] Labels90 = ["Apr", "May", "Jun", "Jul", "Aug", "Sep"];
     static readonly string[] Labels30 = ["Wk 1", "Wk 2", "Wk 3", "Wk 4"];
@@ -177,14 +184,16 @@
         new("Mobile", [60, 74, 68, 82, 95, 76, 84]),
     ];
 
-    static readonly IReadOnlyList<DocRow> Rows =
+    static readonly IReadOnlyList<DocRow> AllRows =
     [
-        new("Cover Page", "Cover", "Done", "Eddie Lake"),
-        new("Table of Contents", "Narrative", "Done", "Eddie Lake"),
-        new("Executive Summary", "Narrative", "In Process", "Jamik Tashpulatov"),
-        new("Technical Approach", "Technical", "Done", "Maya Lin"),
-        new("Design Architecture", "Design", "In Process", "Alex Rivera"),
-        new("Performance Benchmarks", "Technical", "Done", "Maya Lin"),
+        new("Cover Page", "Cover", "Done", "Eddie Lake", "outline"),
+        new("Table of Contents", "Narrative", "Done", "Eddie Lake", "outline"),
+        new("Executive Summary", "Narrative", "In Process", "Jamik Tashpulatov", "performance"),
+        new("Technical Approach", "Technical", "Done", "Maya Lin", "performance"),
+        new("Design Architecture", "Design", "In Process", "Alex Rivera", "personnel"),
+        new("Performance Benchmarks", "Technical", "Done", "Maya Lin", "performance"),
+        new("Security Posture", "Technical", "Done", "Alex Rivera", "personnel"),
+        new("Launch Checklist", "Focus", "In Process", "Eddie Lake", "focus"),
     ];
 
     static readonly IReadOnlyList<DataTableColumn<DocRow>> Columns =
@@ -199,6 +208,20 @@
 
     readonly State<string> _section = new(SecOverview);
     readonly State<string> _range = new("90d");
+    readonly State<string> _tableTab = new("outline");
+
+    string KpiRevenue => _section.Value switch
+    {
+        SecAnalytics => "$4,820.00",
+        SecSettings => "$1,250.00",
+        _ => "$1,250.00",
+    };
+
+    string KpiCustomers => _section.Value switch
+    {
+        SecAnalytics => "3,912",
+        _ => "1,234",
+    };
 
     string[] CurrentLabels => _range.Value switch
     {
@@ -214,9 +237,22 @@
         _ => Series90,
     };
 
-    static Node BuildTable() => new DataTable<DocRow>
+    IReadOnlyList<DocRow> CurrentRows
     {
-        Rows = Rows,
+        get
+        {
+            string tab = _tableTab.Value;
+            if (tab == "outline") return AllRows;
+            var filtered = new List<DocRow>();
+            for (int i = 0; i < AllRows.Count; i++)
+                if (AllRows[i].Bucket == tab) filtered.Add(AllRows[i]);
+            return filtered;
+        }
+    }
+
+    Node BuildTable() => new DataTable<DocRow>
+    {
+        Rows = CurrentRows,
         Columns = Columns,
         RowKey = r => r.Title,
         PageSize = 4,
@@ -228,7 +264,7 @@
 <style>
     .dash-frame {
         position: relative;
-        height: 680px;
+        height: 720px;
         border: 1px solid var(--border);
         border-radius: 12px;
         overflow: hidden;

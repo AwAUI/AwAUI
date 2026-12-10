@@ -76,6 +76,8 @@
             s_runtime.Changed -= OnRuntimeChanged;
     }
 
+    public static void EnsureRegistered() => EnsureRuntime();
+
     static void EnsureRuntime()
     {
         lock (s_lock)

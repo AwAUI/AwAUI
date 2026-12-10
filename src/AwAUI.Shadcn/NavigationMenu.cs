@@ -594,7 +594,7 @@ public sealed partial class NavigationMenuViewport : Component
         };
         float top = triggerRect.Bottom - navRect.Y + sideOffset;
         if (_positioned)
-            viewport.SetStyleOverride("transition", "left 200ms ease-out, top 200ms ease-out, width 200ms ease-out");
+            viewport.SetStyleOverride("transition", "left 200ms ease-out, top 200ms ease-out, width 200ms ease-out, height 200ms ease-out");
         viewport.SetStyleOverride("left", Px(left));
         viewport.SetStyleOverride("top", Px(top));
         viewport.SetStyleOverride("width", Px(width));
@@ -618,7 +618,7 @@ public sealed partial class NavigationMenuContent : Component
 {
     const string ContentClass =
         "relative w-64 min-w-48 overflow-hidden rounded-md p-2 text-popover-foreground " +
-        "outline-hidden " + PopupMotion.Classes;
+        "outline-hidden motion-reduce:animate-none!";
 
     public Side Side { get; set; } = Side.Bottom;
     public PopperAlign Align { get; set; } = PopperAlign.Center;

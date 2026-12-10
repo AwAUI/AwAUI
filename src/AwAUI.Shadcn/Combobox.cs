@@ -551,7 +551,9 @@ internal sealed partial class ComboboxPopup : Component
         var popup = Use<PopoverPrimitive.Context>();
         var shared = popup.Shared;
         var scope = Scope!;
+        TryUse<DirectionScope>(out var dirScope);
         var attributes = DialogAttributes.ForPart("combobox-content", Rest, Class, ContentClass);
+        DirectionProvider.ApplyInheritedDirection(dirScope, attributes);
         attributes["data-state"] = TabsParts.OpenState(popup.Open);
         if (attributes["aria-label"] is null && attributes["aria-labelledby"] is null)
             attributes["aria-labelledby"] = LabelId;

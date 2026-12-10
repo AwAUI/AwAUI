@@ -1,6 +1,6 @@
 <div class="ex-stack">
     <DemoCard Title="Profile Settings"
-              Description="Controlled Input, Textarea, Checkbox (including Indeterminate), Switch (Default/Sm), RadioGroup, horizontal & vertical Slider, SelectGroup, and InputOTP."
+              Description="Controlled Input, Textarea, Checkbox (including Indeterminate), Switch (Default/Sm), RadioGroup, single / range / vertical Slider, SelectGroup, and InputOTP."
               Code="@ProfileSnippet"
               CodeFileName="Forms.awaui">
         <div class="ex-grid-2">
@@ -28,10 +28,10 @@
                     </SelectContent>
                 </Select>
 
-                <div class="ex-row mt-2">
+                <div class="ex-row mt-2 items-start gap-6">
                     <div class="ex-col">
                         <text class="ex-muted">Vertical slider (@_vSlider.Value.ToString("0")%)</text>
-                        <div class="h-24 flex items-center pl-2">
+                        <div class="h-44 flex items-center pl-2">
                             <Slider Orientation="Orientation.Vertical" Min="0" Max="100" Value="@_vSlider.Value" ValueChanged="v => _vSlider.Value = v" />
                         </div>
                     </div>
@@ -71,6 +71,9 @@
                 <text class="ex-muted">Opacity threshold: @_slider.Value.ToString("0")%</text>
                 <Slider Min="0" Max="100" Value="@_slider.Value" ValueChanged="v => _slider.Value = v" />
 
+                <text class="ex-muted">Price range (multi-thumb): $@_priceRange.Value[0].ToString("0") - $@_priceRange.Value[1].ToString("0")</text>
+                <Slider Min="0" Max="100" Step="5" Values="@_priceRange.Value" ValuesChanged="v => _priceRange.Value = v" />
+
                 <text class="ex-muted">Verification code (InputOTP): @_otp.Value</text>
                 <InputOTP MaxLength="6" Value="@_otp.Value" ValueChanged="v => _otp.Value = v"
                           OnComplete="code => Toasts?.Success(MsgOtpDone, code)">
@@ -95,82 +98,76 @@
     </DemoCard>
 
     <div class="ex-grid-2">
-        <Card>
-            <CardHeader>
-                <CardTitle>Input Group &amp; Native Select</CardTitle>
-                <CardDescription>Inline prefixes, suffix buttons, InputGroupTextarea, and grouped NativeSelect.</CardDescription>
-            </CardHeader>
-            <CardContent Class="ex-stack">
-                <div class="ex-col">
-                    <Label For="sg-domain">Workspace URL (InputGroup)</Label>
-                    <InputGroup>
-                        <InputGroupAddon Align="InputGroupAlign.InlineStart">
-                            <InputGroupText>https://</InputGroupText>
-                        </InputGroupAddon>
-                        <InputGroupInput Id="sg-domain" Value="@_domain.Value" ValueChanged="v => _domain.Value = v ?? string.Empty" Placeholder="awaui.dev" />
-                        <InputGroupAddon Align="InputGroupAlign.InlineEnd">
-                            <InputGroupButton Size="InputGroupButtonSize.Xs" OnClick="_ => Save()">Verify</InputGroupButton>
-                        </InputGroupAddon>
-                    </InputGroup>
-                </div>
+        <DemoCard Title="Input Group &amp; Native Select"
+                  Description="Inline prefixes, suffix buttons, InputGroupTextarea, and grouped NativeSelect."
+                  Code="@InputGroupSnippet"
+                  CodeFileName="InputGroup.awaui">
+            <div class="ex-col">
+                <Label For="sg-domain">Workspace URL (InputGroup)</Label>
+                <InputGroup>
+                    <InputGroupAddon Align="InputGroupAlign.InlineStart">
+                        <InputGroupText>https://</InputGroupText>
+                    </InputGroupAddon>
+                    <InputGroupInput Id="sg-domain" Value="@_domain.Value" ValueChanged="v => _domain.Value = v ?? string.Empty" Placeholder="awaui.dev" />
+                    <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+                        <InputGroupButton Size="InputGroupButtonSize.Xs" OnClick="_ => Save()">Verify</InputGroupButton>
+                    </InputGroupAddon>
+                </InputGroup>
+            </div>
 
-                <div class="ex-col">
-                    <Label>Notes (InputGroupTextarea)</Label>
-                    <InputGroup>
-                        <InputGroupTextarea Value="@_notes.Value" ValueChanged="v => _notes.Value = v ?? string.Empty" Placeholder="Add deployment notes..." />
-                    </InputGroup>
-                </div>
+            <div class="ex-col">
+                <Label>Notes (InputGroupTextarea)</Label>
+                <InputGroup>
+                    <InputGroupTextarea Value="@_notes.Value" ValueChanged="v => _notes.Value = v ?? string.Empty" Placeholder="Add deployment notes..." />
+                </InputGroup>
+            </div>
 
-                <div class="ex-col">
-                    <Label>Region (NativeSelect + OptGroup)</Label>
-                    <NativeSelect Value="@_region.Value" ValueChanged="v => _region.Value = v">
-                        <NativeSelectOptGroup Label="Americas">
-                            <NativeSelectOption Value="us-west">US West (Oregon)</NativeSelectOption>
-                            <NativeSelectOption Value="us-east">US East (Virginia)</NativeSelectOption>
-                        </NativeSelectOptGroup>
-                        <NativeSelectOptGroup Label="Europe &amp; Asia">
-                            <NativeSelectOption Value="eu-central">EU Central (Frankfurt)</NativeSelectOption>
-                            <NativeSelectOption Value="ap-east">Asia Pacific (Tokyo)</NativeSelectOption>
-                        </NativeSelectOptGroup>
-                    </NativeSelect>
-                </div>
-            </CardContent>
-        </Card>
+            <div class="ex-col">
+                <Label>Region (NativeSelect + OptGroup)</Label>
+                <NativeSelect Value="@_region.Value" ValueChanged="v => _region.Value = v">
+                    <NativeSelectOptGroup Label="Americas">
+                        <NativeSelectOption Value="us-west">US West (Oregon)</NativeSelectOption>
+                        <NativeSelectOption Value="us-east">US East (Virginia)</NativeSelectOption>
+                    </NativeSelectOptGroup>
+                    <NativeSelectOptGroup Label="Europe &amp; Asia">
+                        <NativeSelectOption Value="eu-central">EU Central (Frankfurt)</NativeSelectOption>
+                        <NativeSelectOption Value="ap-east">Asia Pacific (Tokyo)</NativeSelectOption>
+                    </NativeSelectOptGroup>
+                </NativeSelect>
+            </div>
+        </DemoCard>
 
-        <Card>
-            <CardHeader>
-                <CardTitle>Combobox &amp; Date Picker</CardTitle>
-                <CardDescription>Searchable autocomplete combobox with checkmarks and popover calendar date picker.</CardDescription>
-            </CardHeader>
-            <CardContent Class="ex-stack">
-                <div class="ex-col">
-                    <Label>Renderer target (Combobox)</Label>
-                    <Combobox Value="@_backend.Value"
-                              ValueChanged="v => _backend.Value = v"
-                              Placeholder="Select backend...">
-                        <ComboboxEmpty Text="No backend matched." />
-                        <ComboboxGroup Label="Backends">
-                            <ComboboxItem Value="metal">Metal (macOS)</ComboboxItem>
-                            <ComboboxItem Value="d3d11">Direct3D 11 (Windows)</ComboboxItem>
-                            <ComboboxItem Value="vulkan">Vulkan (Linux)</ComboboxItem>
-                            <ComboboxItem Value="webgl2">WebGL2 (Browser)</ComboboxItem>
-                        </ComboboxGroup>
-                    </Combobox>
-                </div>
+        <DemoCard Title="Combobox &amp; Date Picker"
+                  Description="Searchable autocomplete combobox with checkmarks and popover calendar date picker."
+                  Code="@ComboboxSnippet"
+                  CodeFileName="ComboboxDatePicker.awaui">
+            <div class="ex-col">
+                <Label>Renderer target (Combobox)</Label>
+                <Combobox Value="@_backend.Value"
+                          ValueChanged="v => _backend.Value = v"
+                          Placeholder="Select backend...">
+                    <ComboboxEmpty Text="No backend matched." />
+                    <ComboboxGroup Label="Backends">
+                        <ComboboxItem Value="metal">Metal (macOS)</ComboboxItem>
+                        <ComboboxItem Value="d3d11">Direct3D 11 (Windows)</ComboboxItem>
+                        <ComboboxItem Value="vulkan">Vulkan (Linux)</ComboboxItem>
+                        <ComboboxItem Value="webgl2">WebGL2 (Browser)</ComboboxItem>
+                    </ComboboxGroup>
+                </Combobox>
+            </div>
 
-                <div class="ex-col">
-                    <Label>Release date (DatePicker with Dropdown)</Label>
-                    <DatePicker SelectedDate="@_releaseDate.Value"
-                                SelectedDateChanged="d => _releaseDate.Value = d"
-                                CaptionLayout="CalendarCaptionLayout.Dropdown"
-                                Placeholder="Pick a release date" />
-                </div>
-            </CardContent>
-        </Card>
+            <div class="ex-col">
+                <Label>Release date (DatePicker with Dropdown)</Label>
+                <DatePicker SelectedDate="@_releaseDate.Value"
+                            SelectedDateChanged="d => _releaseDate.Value = d"
+                            CaptionLayout="CalendarCaptionLayout.Dropdown"
+                            Placeholder="Pick a release date" />
+            </div>
+        </DemoCard>
     </div>
 
     <DemoCard Title="Field &amp; Validated Form"
-              Description="Real FormValidators (Required + Email + MinLength) wired directly through FormControl to Input and Switch."
+              Description="Real FormValidators (Required + Email + MinLength), FieldError, and invalid Input styling wired through FormControl."
               Code="@FormSnippet"
               CodeFileName="ValidatedForm.awaui">
         <Form Controller="@_formController" OnValid="_ => NotifyFormValid()" OnInvalid="_ => NotifyFormInvalid()">
@@ -198,10 +195,14 @@
                             <FormDescription>FormControl automatically binds Switch, Checkbox, Select, and Slider.</FormDescription>
                         </FormItem>
                     </FormField>
-                    <Field>
+                    <Field Invalid="@string.IsNullOrWhiteSpace(_webhookTag.Value)">
                         <FieldLabel For="sg-slack">Webhook tag</FieldLabel>
-                        <Input Id="sg-slack" Value="@_webhookTag.Value" ValueChanged="v => _webhookTag.Value = v ?? string.Empty" />
-                        <FieldDescription>Optional channel identifier for CI deployments.</FieldDescription>
+                        <Input Id="sg-slack" Value="@_webhookTag.Value" ValueChanged="v => _webhookTag.Value = v ?? string.Empty" aria-invalid="@(string.IsNullOrWhiteSpace(_webhookTag.Value) ? "true" : null)" />
+                        <FieldDescription>Clear this input to preview FieldError + aria-invalid destructive ring.</FieldDescription>
+                        @if (string.IsNullOrWhiteSpace(_webhookTag.Value))
+                        {
+                            <FieldError>Webhook tag is required for release alerts.</FieldError>
+                        }
                     </Field>
                 </FieldGroup>
             </FieldSet>
@@ -217,15 +218,33 @@
     const string MsgOtpDone = "OTP completed";
 
     const string ProfileSnippet = """
+        <Slider Min="0" Max="100" Step="5"
+                Values="@_priceRange.Value"
+                ValuesChanged="v => _priceRange.Value = v" />
         <Select Value="@_layer.Value" ValueChanged="v => _layer.Value = v">
             <SelectTrigger><SelectValue Placeholder="Select a layer" /></SelectTrigger>
             <SelectContent>
-                <SelectGroup>
-                    <SelectLabel>High-level UI</SelectLabel>
-                    <SelectItem Value="shadcn">AwAUI.Shadcn + Tailwind v4</SelectItem>
-                </SelectGroup>
+                <SelectItem Value="shadcn">AwAUI.Shadcn + Tailwind v4</SelectItem>
             </SelectContent>
         </Select>
+        """;
+
+    const string InputGroupSnippet = """
+        <InputGroup>
+            <InputGroupAddon Align="InputGroupAlign.InlineStart"><InputGroupText>https://</InputGroupText></InputGroupAddon>
+            <InputGroupInput Value="@_domain.Value" Placeholder="awaui.dev" />
+            <InputGroupAddon Align="InputGroupAlign.InlineEnd"><InputGroupButton Size="InputGroupButtonSize.Xs">Verify</InputGroupButton></InputGroupAddon>
+        </InputGroup>
+        """;
+
+    const string ComboboxSnippet = """
+        <Combobox Value="@_backend.Value" ValueChanged="v => _backend.Value = v" Placeholder="Select backend...">
+            <ComboboxEmpty Text="No backend matched." />
+            <ComboboxGroup Label="Backends">
+                <ComboboxItem Value="metal">Metal (macOS)</ComboboxItem>
+                <ComboboxItem Value="webgl2">WebGL2 (Browser)</ComboboxItem>
+            </ComboboxGroup>
+        </Combobox>
         """;
 
     const string FormSnippet = """
@@ -259,6 +278,7 @@
     readonly State<bool> _compactLogs = new(false);
     readonly State<string> _density = new("comfortable");
     readonly State<double> _slider = new(80);
+    readonly State<IReadOnlyList<double>> _priceRange = new([25.0, 75.0]);
     readonly State<double> _vSlider = new(65);
     readonly State<string> _otp = new("420815");
     readonly State<string> _domain = new("studio.awaui.dev");

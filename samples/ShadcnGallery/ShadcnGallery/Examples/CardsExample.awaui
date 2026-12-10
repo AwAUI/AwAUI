@@ -1,24 +1,24 @@
 <div class="ex-stack">
     <div class="ex-grid-2">
-        <Card>
-            <CardHeader>
-                <CardTitle>Workspace Deployment</CardTitle>
-                <CardDescription>Card, CardAction, AvatarGroup, Progress (determinate &amp; indeterminate), and Spinner.</CardDescription>
-                <CardAction>
-                    <Badge Variant="BadgeVariant.Outline">v4.0</Badge>
-                </CardAction>
-            </CardHeader>
-            <CardContent Class="ex-col">
-                <div class="ex-row">
+        <DemoCard Title="Workspace Deployment"
+                  Description="Card, CardAction, AvatarGroup with status AvatarBadge, Progress (determinate &amp; indeterminate), and Spinner."
+                  Code="@DeploymentSnippet"
+                  CodeFileName="WorkspaceCard.awaui">
+            <div class="ex-col">
+                <div class="ex-row justify-between">
                     <AvatarGroup>
                         <Avatar Size="AvatarSize.Default">
                             <AvatarFallback>AL</AvatarFallback>
-                            <AvatarBadge />
+                            <AvatarBadge Class="bg-emerald-500" />
                         </Avatar>
-                        <Avatar Size="AvatarSize.Default"><AvatarFallback>AW</AvatarFallback></Avatar>
+                        <Avatar Size="AvatarSize.Default">
+                            <AvatarFallback>AW</AvatarFallback>
+                            <AvatarBadge Class="bg-amber-500" />
+                        </Avatar>
                         <Avatar Size="AvatarSize.Default"><AvatarFallback>UI</AvatarFallback></Avatar>
                         <AvatarGroupCount>+3</AvatarGroupCount>
                     </AvatarGroup>
+                    <Badge Variant="BadgeVariant.Outline">v4.0</Badge>
                 </div>
                 <Separator />
                 <div class="ex-col">
@@ -31,111 +31,153 @@
                     <Spinner />
                     <text class="ex-muted">Syncing shader cache...</text>
                 </div>
-            </CardContent>
-            <CardFooter Class="ex-row">
-                <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" @onclick="() => _progress.Value = Math.Max(0, _progress.Value - 15)">-15%</Button>
-                <Button Size="ButtonSize.Sm" @onclick="() => _progress.Value = Math.Min(100, _progress.Value + 15)">+15%</Button>
-            </CardFooter>
-        </Card>
-
-        <Card>
-            <CardHeader>
-                <CardTitle>Alerts &amp; Skeleton</CardTitle>
-                <CardDescription>Feedback banners and loading placeholders.</CardDescription>
-            </CardHeader>
-            <CardContent Class="ex-stack">
-                <Alert>
-                    <AlertTitle>Heads up</AlertTitle>
-                    <AlertDescription>Every page in this gallery compiles from real .awaui source.</AlertDescription>
-                </Alert>
-                <Alert Variant="AlertVariant.Destructive">
-                    <AlertTitle>Connection interrupted</AlertTitle>
-                    <AlertDescription>Retrying WebSocket transport automatically.</AlertDescription>
-                </Alert>
-                <div class="ex-col">
-                    <Skeleton Class="h-4 w-48" />
-                    <Skeleton Class="h-4 w-64" />
+                <div class="ex-row pt-1">
+                    <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" @onclick="() => _progress.Value = Math.Max(0, _progress.Value - 15)">-15%</Button>
+                    <Button Size="ButtonSize.Sm" @onclick="() => _progress.Value = Math.Min(100, _progress.Value + 15)">+15%</Button>
                 </div>
-            </CardContent>
-        </Card>
+            </div>
+        </DemoCard>
+
+        <DemoCard Title="Alerts &amp; Skeleton"
+                  Description="Alerts with leading Lucide icons, AlertAction CTA slot, destructive tone, and loading Skeletons."
+                  Code="@AlertsSnippet"
+                  CodeFileName="Alerts.awaui">
+            <Alert>
+                <Svg Document="@LucideIcons.Info" />
+                <AlertTitle>Heads up!</AlertTitle>
+                <AlertDescription>Every page in this gallery compiles from real .awaui source with Tailwind v4.</AlertDescription>
+                <AlertAction>
+                    <Button Size="ButtonSize.Xs" Variant="ButtonVariant.Outline" @onclick="() => _progress.Value = 100">Enable</Button>
+                </AlertAction>
+            </Alert>
+            <Alert Variant="AlertVariant.Destructive">
+                <Svg Document="@LucideIcons.TriangleAlert" />
+                <AlertTitle>Connection interrupted</AlertTitle>
+                <AlertDescription>Retrying WebSocket transport automatically.</AlertDescription>
+            </Alert>
+            <div class="ex-row items-center gap-3 pt-1">
+                <Skeleton Class="size-10 rounded-full shrink-0" />
+                <div class="ex-col">
+                    <Skeleton Class="h-4 w-44" />
+                    <Skeleton Class="h-3 w-56" />
+                </div>
+            </div>
+        </DemoCard>
     </div>
 
     <div class="ex-grid-2">
-        <Card>
-            <CardHeader>
-                <CardTitle>Item List</CardTitle>
-                <CardDescription>Versatile flex list rows with media, titles, descriptions, and actions.</CardDescription>
-            </CardHeader>
-            <CardContent>
-                <ItemGroup>
-                    <Item Variant="ItemVariant.Outline" Size="ItemSize.Sm">
-                        <ItemMedia Variant="ItemMediaVariant.Icon">
-                            <Svg Document="@LucideIcons.LayoutDashboard" Class="card-icon" />
-                        </ItemMedia>
-                        <ItemContent>
-                            <ItemTitle>Desktop Host</ItemTitle>
-                            <ItemDescription>Metal / D3D11 / X11 native windowing</ItemDescription>
-                        </ItemContent>
-                        <ItemActions>
-                            <Badge Variant="BadgeVariant.Secondary">Ready</Badge>
-                        </ItemActions>
-                    </Item>
-                    <ItemSeparator />
-                    <Item Variant="ItemVariant.Outline" Size="ItemSize.Sm">
-                        <ItemMedia Variant="ItemMediaVariant.Icon">
-                            <Svg Document="@LucideIcons.Folder" Class="card-icon" />
-                        </ItemMedia>
-                        <ItemContent>
-                            <ItemTitle>Browser WASM</ItemTitle>
-                            <ItemDescription>WebGL2 and 2D Canvas single-view host</ItemDescription>
-                        </ItemContent>
-                        <ItemActions>
-                            <Badge Variant="BadgeVariant.Outline">Preview</Badge>
-                        </ItemActions>
-                    </Item>
-                </ItemGroup>
-            </CardContent>
-        </Card>
+        <DemoCard Title="Item List"
+                  Description="Versatile flex list rows with media, titles, descriptions, and actions."
+                  Code="@ItemSnippet"
+                  CodeFileName="ItemList.awaui">
+            <ItemGroup>
+                <Item Variant="ItemVariant.Outline" Size="ItemSize.Sm">
+                    <ItemMedia Variant="ItemMediaVariant.Icon">
+                        <Svg Document="@LucideIcons.LayoutDashboard" Class="card-icon" />
+                    </ItemMedia>
+                    <ItemContent>
+                        <ItemTitle>Desktop Host</ItemTitle>
+                        <ItemDescription>Metal / D3D11 / X11 native windowing</ItemDescription>
+                    </ItemContent>
+                    <ItemActions>
+                        <Badge Variant="BadgeVariant.Secondary">Ready</Badge>
+                    </ItemActions>
+                </Item>
+                <ItemSeparator />
+                <Item Variant="ItemVariant.Outline" Size="ItemSize.Sm">
+                    <ItemMedia Variant="ItemMediaVariant.Icon">
+                        <Svg Document="@LucideIcons.Folder" Class="card-icon" />
+                    </ItemMedia>
+                    <ItemContent>
+                        <ItemTitle>Browser WASM</ItemTitle>
+                        <ItemDescription>WebGL2 + SIMD + Full AOT host</ItemDescription>
+                    </ItemContent>
+                    <ItemActions>
+                        <Badge Variant="BadgeVariant.Outline">Live</Badge>
+                    </ItemActions>
+                </Item>
+            </ItemGroup>
+        </DemoCard>
 
-        <Card>
-            <CardHeader>
-                <CardTitle>Aspect Ratio</CardTitle>
-                <CardDescription>Maintains a fixed 16:9 media frame regardless of viewport width.</CardDescription>
-            </CardHeader>
-            <CardContent>
-                <AspectRatio Ratio="1.7777">
-                    <div class="card-ratio-demo">
-                        <TypographySmall>16 : 9 Viewport</TypographySmall>
-                        <text class="ex-muted">Responsive AspectRatio container</text>
-                    </div>
-                </AspectRatio>
-            </CardContent>
-        </Card>
+        <DemoCard Title="Aspect Ratio"
+                  Description="Maintains a fixed 16:9 media frame regardless of viewport width."
+                  Code="@AspectSnippet"
+                  CodeFileName="AspectRatio.awaui">
+            <AspectRatio Ratio="1.7777">
+                <div class="card-ratio-demo">
+                    <TypographySmall>16 : 9 Viewport</TypographySmall>
+                    <text class="ex-muted">Responsive AspectRatio container</text>
+                </div>
+            </AspectRatio>
+        </DemoCard>
     </div>
 
-    <Card>
-        <CardHeader>
-            <CardTitle>Empty State</CardTitle>
-            <CardDescription>Structured empty placeholder with icon media, title, description, and CTA.</CardDescription>
-        </CardHeader>
-        <CardContent>
-            <Empty Class="border border-border">
-                <EmptyHeader>
-                    <EmptyMedia Variant="EmptyMediaVariant.Icon">
-                        <Svg Document="@LucideIcons.Folder" Class="card-icon-lg" />
-                    </EmptyMedia>
-                    <EmptyTitle>No projects yet</EmptyTitle>
-                    <EmptyDescription>Create your first AwAUI workspace to start composing shadcn components.</EmptyDescription>
-                </EmptyHeader>
-                <EmptyContent>
-                    <Button Size="ButtonSize.Sm" @onclick="() => _progress.Value = 100">Create Project</Button>
-                </EmptyContent>
-            </Empty>
-        </CardContent>
-    </Card>
+    <DemoCard Title="Empty State"
+              Description="Structured empty placeholder with icon media, title, description, and CTA."
+              Code="@EmptySnippet"
+              CodeFileName="EmptyState.awaui">
+        <Empty Class="border border-border">
+            <EmptyHeader>
+                <EmptyMedia Variant="EmptyMediaVariant.Icon">
+                    <Svg Document="@LucideIcons.Folder" Class="card-icon-lg" />
+                </EmptyMedia>
+                <EmptyTitle>No projects yet</EmptyTitle>
+                <EmptyDescription>Create your first AwAUI workspace to start composing shadcn components.</EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+                <Button Size="ButtonSize.Sm" @onclick="() => _progress.Value = 100">Create Project</Button>
+            </EmptyContent>
+        </Empty>
+    </DemoCard>
 </div>
 
 @code {
+    const string DeploymentSnippet = """
+        <AvatarGroup>
+            <Avatar><AvatarFallback>AL</AvatarFallback><AvatarBadge Class="bg-emerald-500" /></Avatar>
+            <Avatar><AvatarFallback>AW</AvatarFallback></Avatar>
+            <AvatarGroupCount>+3</AvatarGroupCount>
+        </AvatarGroup>
+        <Progress Value="@_progress.Value" />
+        """;
+
+    const string AlertsSnippet = """
+        <Alert>
+            <Svg Document="@LucideIcons.Info" />
+            <AlertTitle>Heads up!</AlertTitle>
+            <AlertDescription>Every page compiles from real .awaui source.</AlertDescription>
+            <AlertAction><Button Size="ButtonSize.Xs" Variant="ButtonVariant.Outline">Enable</Button></AlertAction>
+        </Alert>
+        """;
+
+    const string ItemSnippet = """
+        <Item Variant="ItemVariant.Outline" Size="ItemSize.Sm">
+            <ItemMedia Variant="ItemMediaVariant.Icon"><Svg Document="@LucideIcons.LayoutDashboard" /></ItemMedia>
+            <ItemContent>
+                <ItemTitle>Desktop Host</ItemTitle>
+                <ItemDescription>Metal / D3D11 / X11 native windowing</ItemDescription>
+            </ItemContent>
+            <ItemActions><Badge Variant="BadgeVariant.Secondary">Ready</Badge></ItemActions>
+        </Item>
+        """;
+
+    const string AspectSnippet = """
+        <AspectRatio Ratio="1.7777">
+            <div class="rounded-lg border bg-muted">16 : 9 Viewport</div>
+        </AspectRatio>
+        """;
+
+    const string EmptySnippet = """
+        <Empty Class="border border-border">
+            <EmptyHeader>
+                <EmptyMedia Variant="EmptyMediaVariant.Icon"><Svg Document="@LucideIcons.Folder" /></EmptyMedia>
+                <EmptyTitle>No projects yet</EmptyTitle>
+                <EmptyDescription>Create your first AwAUI workspace.</EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent><Button Size="ButtonSize.Sm">Create Project</Button></EmptyContent>
+        </Empty>
+        """;
+
     readonly State<double> _progress = new(72);
 }
 

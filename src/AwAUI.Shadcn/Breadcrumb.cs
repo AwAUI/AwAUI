@@ -111,7 +111,7 @@ public sealed partial class BreadcrumbSeparator : Component
         separator.Attributes["aria-hidden"] ??= "true";
         separator.Children = Children is { Count: > 0 }
             ? Children
-            : new NodeList { StaticParts.Glyph(LucideIcons.ChevronRight) };
+            : new NodeList { StaticParts.Glyph(LucideIcons.ChevronRight, "rtl:rotate-180") };
         return separator;
     }
 }

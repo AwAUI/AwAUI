@@ -77,7 +77,7 @@ public sealed partial class CollapsibleContent : Component
         var group = Use<Collapsible.Scope>();
         var body = new Div { Ref = _body, Class = TailwindMerge.Cn("shrink-0", Class), Children = Children ?? [] };
         var panel = TabsParts.Style(new Div { Id = group.ContentId, Ref = _panel, Children = [body] },
-            "collapsible-content", "overflow-hidden", Class, Rest);
+            "collapsible-content", "overflow-hidden", null, Rest);
         panel.Ref = _panel;
         panel.Attributes["data-state"] = TabsParts.OpenState(group.Open);
         TabsParts.Disabled(panel, group.Disabled);

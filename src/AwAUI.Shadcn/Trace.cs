@@ -256,10 +256,8 @@ public partial class TraceCollapsibleContent : Component
         inner.Attributes["data-slot"] = "trace-collapsible-content-inner";
 
         var panel = new Div { Id = group.ContentId, Ref = _panel, Children = [inner] };
-        panel.Class = "min-w-0 overflow-hidden";
-        panel.MergeAttributes(Rest);
+        panel.MergeAttributes(VisualPart.Attributes("trace-collapsible-content", "min-w-0 overflow-hidden", null, Rest));
         panel.Ref = _panel;
-        panel.Attributes["data-slot"] = "trace-collapsible-content";
         panel.Attributes["data-state"] = TabsParts.OpenState(group.Open);
         TabsParts.Disabled(panel, group.Disabled);
         if (!group.Open)

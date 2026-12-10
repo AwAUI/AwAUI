@@ -96,33 +96,39 @@ public sealed partial class PopoverContent : Component
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
-    protected override Node Build() => new PopoverPrimitive.Portal
+    protected override Node Build()
     {
-        ZOrder = ZOrder,
-        Children =
-        [
-            new PopoverPrimitive.Content
-            {
-                Side = Side,
-                SideOffset = SideOffset,
-                Align = Align,
-                AlignOffset = AlignOffset,
-                AvoidCollisions = AvoidCollisions,
-                CollisionPadding = CollisionPadding,
-                ArrowPadding = ArrowPadding,
-                Sticky = Sticky,
-                HideWhenDetached = HideWhenDetached,
-                OnOpenAutoFocus = OnOpenAutoFocus,
-                OnCloseAutoFocus = OnCloseAutoFocus,
-                OnEscapeKeyDown = OnEscapeKeyDown,
-                OnPointerDownOutside = OnPointerDownOutside,
-                OnFocusOutside = OnFocusOutside,
-                OnInteractOutside = OnInteractOutside,
-                Attributes = DialogAttributes.ForPart("popover-content", Rest, Class, ContentClass),
-                Children = Children,
-            },
-        ],
-    };
+        TryUse<DirectionScope>(out var dirScope);
+        var attrs = DialogAttributes.ForPart("popover-content", Rest, Class, ContentClass);
+        DirectionProvider.ApplyInheritedDirection(dirScope, attrs);
+        return new PopoverPrimitive.Portal
+        {
+            ZOrder = ZOrder,
+            Children =
+            [
+                new PopoverPrimitive.Content
+                {
+                    Side = Side,
+                    SideOffset = SideOffset,
+                    Align = Align,
+                    AlignOffset = AlignOffset,
+                    AvoidCollisions = AvoidCollisions,
+                    CollisionPadding = CollisionPadding,
+                    ArrowPadding = ArrowPadding,
+                    Sticky = Sticky,
+                    HideWhenDetached = HideWhenDetached,
+                    OnOpenAutoFocus = OnOpenAutoFocus,
+                    OnCloseAutoFocus = OnCloseAutoFocus,
+                    OnEscapeKeyDown = OnEscapeKeyDown,
+                    OnPointerDownOutside = OnPointerDownOutside,
+                    OnFocusOutside = OnFocusOutside,
+                    OnInteractOutside = OnInteractOutside,
+                    Attributes = attrs,
+                    Children = Children,
+                },
+            ],
+        };
+    }
 }
 
 public sealed partial class PopoverHeader : Component

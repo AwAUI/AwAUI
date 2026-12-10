@@ -21,6 +21,9 @@ public sealed partial class Carousel : Component
     public Direction? Dir { get; set; }
     public bool Loop { get; set; }
 
+    /// <summary>Number of visible slides per viewport width/height (e.g. 3 with <c>basis-1/3</c>). Defaults to 1.</summary>
+    public int SlidesPerView { get; set; } = 1;
+
     /// <summary>Controlled slide index. When null the carousel keeps its own index.</summary>
     public int? Index { get; set; }
     public int DefaultIndex { get; set; }
@@ -40,6 +43,7 @@ public sealed partial class Carousel : Component
         scope.Loop = Loop;
         scope.Orientation = Orientation;
         scope.Dir = Dir;
+        scope.SlidesPerView = SlidesPerView > 1 ? SlidesPerView : 1;
         scope.ControlledIndex = Index;
         scope.SetIndex = SetIndex;
         for (int i = 0; i < items.Count; i++)
@@ -133,18 +137,17 @@ public sealed partial class CarouselContent : Component
         var inner = new Div
         {
             Ref = _innerRef,
-            Class = VisualPart.MergeClasses(
-                dragging
-                    ? (vertical ? "flex transition-none -mt-4 flex-col motion-reduce:transition-none" : "flex transition-none -ml-4 motion-reduce:transition-none")
-                    : (vertical ? "flex motion-safe:transition-transform motion-safe:duration-300 -mt-4 flex-col motion-reduce:transition-none"
-                        : "flex motion-safe:transition-transform motion-safe:duration-300 -ml-4 motion-reduce:transition-none"),
-                null, Class),
             Children = Children ?? new NodeList(),
         };
-        inner.MergeAttributes(Rest);
-        if (Rest is not null && Rest["class"] is not null)
-            inner.Class = Tailwind.TailwindMerge.Cn(inner.Class.Text, "motion-reduce:transition-none");
-        string pct = (index * 100).ToString("0.###", CultureInfo.InvariantCulture);
+        string trackClass = dragging
+            ? (vertical ? "flex transition-none -mt-4 flex-col motion-reduce:transition-none" : "flex transition-none -ms-4 motion-reduce:transition-none")
+            : (vertical ? "flex motion-safe:transition-transform motion-safe:duration-300 -mt-4 flex-col motion-reduce:transition-none"
+                : "flex motion-safe:transition-transform motion-safe:duration-300 -ms-4 motion-reduce:transition-none");
+        var innerAttrs = VisualPart.Attributes("carousel-track", trackClass, Class, Rest);
+        innerAttrs["data-slot"] = null;
+        inner.MergeAttributes(innerAttrs);
+        double stepPct = 100.0 / Math.Max(1, scope.SlidesPerView);
+        string pct = (index * stepPct).ToString("0.###", CultureInfo.InvariantCulture);
         string sign = !vertical && _rtl ? "" : "-";
         string axis = vertical ? "translateY(" : "translateX(";
         inner.Style = new StyleValue("transform:" + axis + sign + pct + "%);");
@@ -398,11 +401,14 @@ internal sealed class CarouselScope
 
     internal readonly State<int> Index;
     internal int Count;
+    internal int SlidesPerView = 1;
     internal bool Loop;
     internal Orientation Orientation;
     internal Direction? Dir;
     internal int? ControlledIndex;
     internal Action<int>? SetIndex;
+
+    internal int MaxIndex => Count <= 0 ? 0 : Math.Max(0, Count - Math.Max(1, SlidesPerView));
 
     internal int CurrentIndex
     {
@@ -410,20 +416,22 @@ internal sealed class CarouselScope
         {
             int value = Index.Value;
             if (ControlledIndex is { } controlled) value = controlled;
-            return Count <= 0 ? 0 : ShadcnMath.Clamp(value, 0, Count - 1);
+            return Count <= 0 ? 0 : ShadcnMath.Clamp(value, 0, MaxIndex);
         }
     }
 
     internal bool CanPrevious => Count > 0 && (Loop || CurrentIndex > 0);
-    internal bool CanNext => Count > 0 && (Loop || CurrentIndex < Count - 1);
+    internal bool CanNext => Count > 0 && (Loop || CurrentIndex < MaxIndex);
 
     internal void Move(int delta)
     {
         if (Count <= 0) return;
+        int max = MaxIndex;
+        int pages = max + 1;
         int current = CurrentIndex;
         int next;
-        if (Loop) next = ((current + delta) % Count + Count) % Count;
-        else next = ShadcnMath.Clamp(current + delta, 0, Count - 1);
+        if (Loop) next = ((current + delta) % pages + pages) % pages;
+        else next = ShadcnMath.Clamp(current + delta, 0, max);
         SetIndex?.Invoke(next);
     }
 

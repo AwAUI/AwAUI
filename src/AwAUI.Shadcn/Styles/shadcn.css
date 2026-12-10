@@ -27,6 +27,8 @@
   @keyframes aw-sheet-out {
     to { transform: translate(var(--aw-sheet-x, 0px), var(--aw-sheet-y, 0px)); }
   }
+  --font-sans: ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -635,8 +637,13 @@
       [data-slot=navigation-menu-content], [data-slot=dialog-content],
       [data-slot=dialog-overlay], [data-slot=alert-dialog-content], [data-slot=alert-dialog-overlay],
       [data-slot=sheet-content], [data-slot=sheet-overlay], [data-slot=drawer-content], [data-slot=drawer-overlay],
-      [data-slot=accordion-content], [data-slot=collapsible-content], [data-slot=sonner-toast])[data-state=closed] {
+      [data-slot=accordion-content], [data-slot=collapsible-content], [data-slot=trace-collapsible-content],
+      [data-slot=sonner-toast])[data-state=closed] {
     visibility: hidden;
+  }
+  [data-slot=input-otp-slot][data-fake-caret=true]::after,
+  .shimmer {
+    animation: none;
   }
   :is([data-slot=button], [data-slot=input], [data-slot=badge], [data-slot=checkbox], [data-slot=switch],
       [data-slot=switch-thumb], [data-slot=dialog-content], [data-slot=dialog-overlay],
@@ -645,10 +652,12 @@
       [data-slot=sheet-content], [data-slot=sheet-overlay], [data-slot=drawer-content], [data-slot=drawer-overlay],
       [data-slot=drawer-close], [data-slot=hover-card-content], [data-slot=context-menu-content],
       [data-slot=context-menu-sub-content], [data-slot=menubar-content], [data-slot=menubar-sub-content],
-      [data-slot=combobox-content], [data-slot=navigation-menu-content], [data-slot=navigation-menu-trigger],
-      [data-slot=navigation-menu-indicator], [data-slot=collapsible-content], [data-slot=sonner-toast],
-      [data-slot=tabs-trigger], [data-slot=slider-thumb], [data-slot=radio-group-item], [data-slot=toggle],
-      [data-slot=toggle-group-item], [data-slot=item], [data-slot=input-group], [data-slot=input-group-button],
+      [data-slot=combobox-content], [data-slot=navigation-menu-content], [data-slot=navigation-menu-viewport],
+      [data-slot=navigation-menu-trigger], [data-slot=navigation-menu-indicator], [data-slot=collapsible-content],
+      [data-slot=trace-collapsible-content], [data-slot=sonner-toast], [data-slot=tabs-trigger],
+      [data-slot=slider-thumb], [data-slot=radio-group-item], [data-slot=toggle], [data-slot=toggle-group-item],
+      [data-slot=item], [data-slot=input-group], [data-slot=input-group-button], [data-slot=calendar-day],
+      [data-slot=message-scroller-button], [data-slot=scroll-area-scrollbar], [data-slot=scroll-area-thumb],
       [data-slot=sidebar], [data-slot=sidebar-gap], [data-slot=sidebar-container], [data-slot=sidebar-group-label],
       [data-slot=sidebar-menu-button], [data-slot=sidebar-rail], [data-slot=breadcrumb-link],
       [data-slot=progress-indicator], [data-slot=skeleton], [data-slot=spinner]) {

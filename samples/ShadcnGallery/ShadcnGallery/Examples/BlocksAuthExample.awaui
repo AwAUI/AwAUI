@@ -1,6 +1,6 @@
 <div class="ex-stack">
     <DemoCard Title="Login-01 (Minimal Auth Card)"
-              Description="Classic shadcn/ui login card with FormValidators, password field, and social OAuth trigger."
+              Description="Classic shadcn/ui login card with FormValidators, password masking, Forgot password link, and social OAuth trigger."
               Code="@LoginSnippet"
               CodeFileName="Login01.awaui">
         <div class="auth-center">
@@ -19,15 +19,24 @@
                                     <FormMessage />
                                 </FormItem>
                             </FormField>
-                            <FormField Name="password" DefaultValue="••••••••" Validators="@PasswordValidators">
+                            <FormField Name="password" DefaultValue="awaui-demo" Validators="@PasswordValidators">
                                 <FormItem>
-                                    <FormLabel>Password</FormLabel>
-                                    <FormControl><Input InputType="password" Placeholder="Enter password" /></FormControl>
+                                    <div class="flex items-center justify-between">
+                                        <FormLabel>Password</FormLabel>
+                                        <Button Variant="ButtonVariant.Link" Size="ButtonSize.Xs" Class="h-auto p-0 text-xs" @onclick="() => Toasts?.Info(MsgResetSent)">
+                                            Forgot your password?
+                                        </Button>
+                                    </div>
+                                    <FormControl><Input InputType="password" Placeholder="Enter your password" /></FormControl>
                                     <FormMessage />
                                 </FormItem>
                             </FormField>
                             <Button Class="w-full" @onclick="() => _loginForm.Submit()">Login</Button>
                             <Button Variant="ButtonVariant.Outline" Class="w-full" @onclick="() => Toasts?.Info(MsgOauth)">Login with GitHub</Button>
+                            <div class="flex items-center justify-center gap-1 pt-1 text-xs text-muted-foreground">
+                                <span>Don't have an account?</span>
+                                <Button Variant="ButtonVariant.Link" Size="ButtonSize.Xs" Class="h-auto p-0 text-xs" @onclick="() => Toasts?.Info(MsgSignUp)">Sign up</Button>
+                            </div>
                         </div>
                     </Form>
                 </CardContent>
@@ -35,73 +44,67 @@
         </div>
     </DemoCard>
 
-    <Card>
-        <CardHeader>
-            <CardTitle>Login-02 (Split Screen Auth)</CardTitle>
-            <CardDescription>Two-column sign-up layout pairing form controls with an ambient brand surface.</CardDescription>
-            <CardAction><Badge Variant="BadgeVariant.Outline">login-02</Badge></CardAction>
-        </CardHeader>
-        <CardContent>
-            <div class="auth-split">
-                <div class="auth-split-form">
-                    <TypographyLarge>Create an account</TypographyLarge>
-                    <text class="ex-muted text-xs">Enter your workspace email to get started with AwAUI.Shadcn.</text>
-                    <div class="ex-col gap-2 mt-2">
-                        <Label For="auth-ws-name">Workspace</Label>
-                        <Input Id="auth-ws-name" Value="@_signupWorkspace.Value" ValueChanged="v => _signupWorkspace.Value = v ?? string.Empty" Placeholder="acme-ui" />
-                        <Label For="auth-ws-email">Work Email</Label>
-                        <Input Id="auth-ws-email" Value="@_signupEmail.Value" ValueChanged="v => _signupEmail.Value = v ?? string.Empty" Placeholder="alex@acme.dev" />
-                        <Button Class="w-full mt-1" @onclick="CreateAccount">Continue</Button>
-                    </div>
-                </div>
-                <div class="auth-split-brand">
-                    <Badge Variant="BadgeVariant.Secondary">AwAUI.Shadcn v4</Badge>
-                    <TypographyH3>"Native speed with official shadcn/ui ergonomics."</TypographyH3>
-                    <text class="ex-muted text-xs">Alex Rivera · Principal UI Architect</text>
+    <DemoCard Title="Login-02 (Split Screen Auth)"
+              Description="Two-column sign-up layout pairing form controls with an ambient brand surface."
+              Code="@Login02Snippet"
+              CodeFileName="Login02.awaui">
+        <div class="auth-split">
+            <div class="auth-split-form">
+                <TypographyLarge>Create an account</TypographyLarge>
+                <text class="ex-muted text-xs">Enter your workspace email to get started with AwAUI.Shadcn.</text>
+                <div class="ex-col gap-2 mt-2">
+                    <Label For="auth-ws-name">Workspace</Label>
+                    <Input Id="auth-ws-name" Value="@_signupWorkspace.Value" ValueChanged="v => _signupWorkspace.Value = v ?? string.Empty" Placeholder="acme-ui" />
+                    <Label For="auth-ws-email">Work Email</Label>
+                    <Input Id="auth-ws-email" Value="@_signupEmail.Value" ValueChanged="v => _signupEmail.Value = v ?? string.Empty" Placeholder="alex@acme.dev" />
+                    <Button Class="w-full mt-1" @onclick="CreateAccount">Continue</Button>
                 </div>
             </div>
-        </CardContent>
-    </Card>
+            <div class="auth-split-brand">
+                <Badge Variant="BadgeVariant.Secondary">AwAUI.Shadcn v4</Badge>
+                <TypographyH3>"Native speed with official shadcn/ui ergonomics."</TypographyH3>
+                <text class="ex-muted text-xs">Alex Rivera · Principal UI Architect</text>
+            </div>
+        </div>
+    </DemoCard>
 
-    <Card>
-        <CardHeader>
-            <CardTitle>OTP-01 (Two-Factor Verification)</CardTitle>
-            <CardDescription>Six-digit InputOTP with fake caret blink and automatic completion callback.</CardDescription>
-            <CardAction><Badge Variant="BadgeVariant.Outline">otp-01</Badge></CardAction>
-        </CardHeader>
-        <CardContent>
-            <div class="auth-center">
-                <div class="ex-col items-center gap-3">
-                    <TypographySmall>Enter verification code</TypographySmall>
-                    <text class="ex-muted text-xs">We sent a 6-digit code to m@example.com.</text>
-                    <InputOTP MaxLength="6"
-                              Value="@_otpCode.Value"
-                              ValueChanged="v => _otpCode.Value = v"
-                              OnComplete="code => Toasts?.Success(MsgOtpVerified, code)">
-                        <InputOTPGroup>
-                            <InputOTPSlot Index="0" />
-                            <InputOTPSlot Index="1" />
-                            <InputOTPSlot Index="2" />
-                        </InputOTPGroup>
-                        <InputOTPSeparator />
-                        <InputOTPGroup>
-                            <InputOTPSlot Index="3" />
-                            <InputOTPSlot Index="4" />
-                            <InputOTPSlot Index="5" />
-                        </InputOTPGroup>
-                    </InputOTP>
-                    <div class="ex-row">
-                        <Button Size="ButtonSize.Sm" @onclick="VerifyOtp">Verify</Button>
-                        <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Ghost" @onclick="() => Toasts?.Info(MsgResent)">Resend code</Button>
-                    </div>
+    <DemoCard Title="OTP-01 (Two-Factor Verification)"
+              Description="Six-digit InputOTP with fake caret blink and automatic completion callback."
+              Code="@OtpSnippet"
+              CodeFileName="Otp01.awaui">
+        <div class="auth-center">
+            <div class="ex-col items-center gap-3">
+                <TypographySmall>Enter verification code</TypographySmall>
+                <text class="ex-muted text-xs">We sent a 6-digit code to m@example.com.</text>
+                <InputOTP MaxLength="6"
+                          Value="@_otpCode.Value"
+                          ValueChanged="v => _otpCode.Value = v"
+                          OnComplete="code => Toasts?.Success(MsgOtpVerified, code)">
+                    <InputOTPGroup>
+                        <InputOTPSlot Index="0" />
+                        <InputOTPSlot Index="1" />
+                        <InputOTPSlot Index="2" />
+                    </InputOTPGroup>
+                    <InputOTPSeparator />
+                    <InputOTPGroup>
+                        <InputOTPSlot Index="3" />
+                        <InputOTPSlot Index="4" />
+                        <InputOTPSlot Index="5" />
+                    </InputOTPGroup>
+                </InputOTP>
+                <div class="ex-row">
+                    <Button Size="ButtonSize.Sm" @onclick="VerifyOtp">Verify</Button>
+                    <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Ghost" @onclick="() => Toasts?.Info(MsgResent)">Resend code</Button>
                 </div>
             </div>
-        </CardContent>
-    </Card>
+        </div>
+    </DemoCard>
 </div>
 
 @code {
     const string MsgOauth = "GitHub OAuth flow triggered";
+    const string MsgResetSent = "Password reset link sent";
+    const string MsgSignUp = "Switched to Sign Up flow";
     const string MsgOtpVerified = "Two-factor verified";
     const string MsgResent = "Verification code resent";
 
@@ -116,6 +119,21 @@
             </FormField>
             <Button Class="w-full" @onclick="() => _loginForm.Submit()">Login</Button>
         </Form>
+        """;
+
+    const string Login02Snippet = """
+        <div class="grid grid-cols-1 sm:grid-cols-2 rounded-xl border overflow-hidden">
+            <div class="p-6"><Input Placeholder="alex@acme.dev" /><Button Class="w-full">Continue</Button></div>
+            <div class="p-6 bg-muted"><Badge Variant="BadgeVariant.Secondary">AwAUI.Shadcn v4</Badge></div>
+        </div>
+        """;
+
+    const string OtpSnippet = """
+        <InputOTP MaxLength="6" Value="@_otpCode.Value" ValueChanged="v => _otpCode.Value = v">
+            <InputOTPGroup><InputOTPSlot Index="0" /><InputOTPSlot Index="1" /><InputOTPSlot Index="2" /></InputOTPGroup>
+            <InputOTPSeparator />
+            <InputOTPGroup><InputOTPSlot Index="3" /><InputOTPSlot Index="4" /><InputOTPSlot Index="5" /></InputOTPGroup>
+        </InputOTP>
         """;
 
     static readonly IReadOnlyList<AwAUI.Shadcn.FormValidator> EmailValidators =

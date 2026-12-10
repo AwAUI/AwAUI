@@ -26,6 +26,12 @@ public sealed class WebGLDevice : GpuDevice
     readonly HashSet<WebGLTexture> _textures = new();
     readonly List<WebGLTexture> _pendingCreates = new();
     readonly List<int> _pendingDestroys = new();
+    readonly WebGLEncoder _prologueEncoder = new();
+    readonly WebGLEncoder _epilogueEncoder = new();
+    WebGLEncoder? _reusableEncoder = new();
+    byte[] _combinedCommands = Array.Empty<byte>();
+    int _externalTextureCount;
+    bool _needsTextureReconcile;
     int _nextTextureId = 1;
     int _nextBufferId = 1;
     GpuCapabilities _capabilities;
@@ -150,6 +156,7 @@ public sealed class WebGLDevice : GpuDevice
             externalFlipY: !desc.TopLeftOrigin,
             externalPremultiplyAlpha: false);
         _textures.Add(texture);
+        _externalTextureCount++;
         return texture;
     }
 
@@ -179,7 +186,24 @@ public sealed class WebGLDevice : GpuDevice
     public override GpuCommandList BeginCommands()
     {
         ThrowIfDisposed();
-        return new WebGLCommandList(this);
+        var encoder = _reusableEncoder;
+        if (encoder is not null)
+        {
+            _reusableEncoder = null;
+            encoder.Reset();
+        }
+        else
+        {
+            encoder = new WebGLEncoder();
+        }
+        return new WebGLCommandList(this, encoder);
+    }
+
+    internal void ReturnEncoder(WebGLEncoder encoder)
+    {
+        if (_disposed) return;
+        encoder.Reset();
+        _reusableEncoder ??= encoder;
     }
 
     /// <summary>WebGL 提交是同步的：JSImport 返回时全部命令已经执行。</summary>
@@ -189,7 +213,8 @@ public sealed class WebGLDevice : GpuDevice
 
     internal void ReleaseTexture(WebGLTexture texture)
     {
-        _textures.Remove(texture);
+        if (_textures.Remove(texture) && texture.IsExternal && _externalTextureCount > 0)
+            _externalTextureCount--;
         // 即使纹理尚未提交（例如 MaskAtlas 临时页在 Submit 前就被 EndFrame 释放），仍需先由前导创建、
         // 待本帧命令执行完毕后再在尾声销毁，避免本帧命令引用不存在的纹理 ID。
         _pendingDestroys.Add(texture.Id);
@@ -202,24 +227,39 @@ public sealed class WebGLDevice : GpuDevice
         if (!_imported) return new WebGLSubmission("The WebGL module is not loaded.");
         if (_lost) return new WebGLSubmission();
 
-        var prologue = BuildPrologue();
-        var epilogue = BuildEpilogue();
-        int prologueLength = prologue.CommandLength;
-        int epilogueLength = epilogue.CommandLength;
         byte[] combined;
         int combinedLength;
-        if (prologueLength == 0 && epilogueLength == 0)
+        if (_pendingCreates.Count == 0 && _pendingDestroys.Count == 0 && _externalTextureCount == 0 && !_needsTextureReconcile)
         {
+            // 稳态热路径：零前导/尾声编码与零数组拷贝，直接提交本帧命令缓冲。
             combined = commands;
             combinedLength = commandLength;
         }
         else
         {
-            combinedLength = prologueLength + commandLength + epilogueLength;
-            combined = new byte[combinedLength];
-            if (prologueLength > 0) Array.Copy(prologue.CommandBuffer, 0, combined, 0, prologueLength);
-            if (commandLength > 0) Array.Copy(commands, 0, combined, prologueLength, commandLength);
-            if (epilogueLength > 0) Array.Copy(epilogue.CommandBuffer, 0, combined, prologueLength + commandLength, epilogueLength);
+            BuildPrologue();
+            BuildEpilogue();
+            int prologueLength = _prologueEncoder.CommandLength;
+            int epilogueLength = _epilogueEncoder.CommandLength;
+            if (prologueLength == 0 && epilogueLength == 0)
+            {
+                combined = commands;
+                combinedLength = commandLength;
+            }
+            else
+            {
+                combinedLength = prologueLength + commandLength + epilogueLength;
+                if (_combinedCommands.Length < combinedLength)
+                {
+                    int cap = Math.Max(1024, _combinedCommands.Length);
+                    while (cap < combinedLength) cap *= 2;
+                    _combinedCommands = new byte[cap];
+                }
+                combined = _combinedCommands;
+                if (prologueLength > 0) Array.Copy(_prologueEncoder.CommandBuffer, 0, combined, 0, prologueLength);
+                if (commandLength > 0) Array.Copy(commands, 0, combined, prologueLength, commandLength);
+                if (epilogueLength > 0) Array.Copy(_epilogueEncoder.CommandBuffer, 0, combined, prologueLength + commandLength, epilogueLength);
+            }
         }
 
         int status;
@@ -246,9 +286,10 @@ public sealed class WebGLDevice : GpuDevice
         }
     }
 
-    WebGLEncoder BuildPrologue()
+    void BuildPrologue()
     {
-        var prologue = new WebGLEncoder();
+        var prologue = _prologueEncoder;
+        prologue.Reset();
         // 先创建本帧新建的纹理（含在 Submit 前已 Dispose 的临时页纹理），保证后续帧命令引用的 ID 均有效。
         for (int i = 0; i < _pendingCreates.Count; i++)
         {
@@ -259,37 +300,40 @@ public sealed class WebGLDevice : GpuDevice
         }
         _pendingCreates.Clear();
 
-        foreach (var texture in _textures)
+        if (_externalTextureCount > 0 || _needsTextureReconcile)
         {
-            if (texture.IsDisposed) continue;
-            if (texture.IsExternal)
+            _needsTextureReconcile = false;
+            foreach (var texture in _textures)
             {
-                // 外部 Canvas 纹理每帧可能更新内容，在提交前导刷新/导入其最新像素
-                prologue.ImportExternalTexture(
-                    texture.Id,
-                    texture.ExternalCanvasHandle,
-                    texture.Width,
-                    texture.Height,
-                    texture.Format,
-                    texture.ExternalFlipY,
-                    texture.ExternalPremultiplyAlpha);
+                if (texture.IsDisposed) continue;
+                if (texture.IsExternal)
+                {
+                    // 外部 Canvas 纹理每帧可能更新内容，在提交前导刷新/导入其最新像素
+                    prologue.ImportExternalTexture(
+                        texture.Id,
+                        texture.ExternalCanvasHandle,
+                        texture.Width,
+                        texture.Height,
+                        texture.Format,
+                        texture.ExternalFlipY,
+                        texture.ExternalPremultiplyAlpha);
+                    texture.GpuCreated = true;
+                    continue;
+                }
+                if (texture.GpuCreated) continue;
+                prologue.CreateTexture(texture.Id, texture.Width, texture.Height, texture.Format, texture.Usage);
                 texture.GpuCreated = true;
-                continue;
             }
-            if (texture.GpuCreated) continue;
-            prologue.CreateTexture(texture.Id, texture.Width, texture.Height, texture.Format, texture.Usage);
-            texture.GpuCreated = true;
         }
-        return prologue;
     }
 
-    WebGLEncoder BuildEpilogue()
+    void BuildEpilogue()
     {
-        var epilogue = new WebGLEncoder();
+        var epilogue = _epilogueEncoder;
+        epilogue.Reset();
         for (int i = 0; i < _pendingDestroys.Count; i++)
             epilogue.DestroyTexture(_pendingDestroys[i]);
         _pendingDestroys.Clear();
-        return epilogue;
     }
 
     /// <summary>JS 报告 <c>webglcontextlost</c>：全部 GL 对象失效，等恢复后按需重建。</summary>
@@ -305,6 +349,7 @@ public sealed class WebGLDevice : GpuDevice
         if (_disposed) return;
         _lost = false;
         foreach (var texture in _textures) texture.GpuCreated = false;
+        _needsTextureReconcile = true;
         DeviceRestored?.Invoke();
     }
 
@@ -315,6 +360,7 @@ public sealed class WebGLDevice : GpuDevice
         _pendingCreates.Clear();
         _pendingDestroys.Clear();
         foreach (var texture in _textures) texture.GpuCreated = false;
+        _needsTextureReconcile = true;
         OnDeviceLost();
     }
 
@@ -336,6 +382,9 @@ public sealed class WebGLDevice : GpuDevice
         _textures.Clear();
         _pendingCreates.Clear();
         _pendingDestroys.Clear();
+        _externalTextureCount = 0;
+        _reusableEncoder = null;
+        _combinedCommands = Array.Empty<byte>();
         WebGLCallbacks.Unregister(_canvasHandle, this);
         if (_imported)
         {

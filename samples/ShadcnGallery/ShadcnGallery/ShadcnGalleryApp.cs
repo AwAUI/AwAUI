@@ -28,6 +28,7 @@ public sealed class ShadcnGalleryApp : Application
     public override void Initialize()
     {
         ShadcnTheme.Register();
+        Examples.TailwindPlayground.EnsureRegistered();
     }
 
     public override void OnFrameworkInitializationCompleted()

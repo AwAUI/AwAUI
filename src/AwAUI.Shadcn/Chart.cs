@@ -47,7 +47,7 @@ public sealed partial class Chart : Component
     const string PlotClass = "relative w-full overflow-hidden";
     const string SvgWrapClass = "absolute inset-0";
     const string AxisClass = "flex items-center justify-between gap-1 px-2 text-[10px] leading-none text-muted-foreground";
-    const string AxisLabelClass = "flex-1 truncate text-center";
+    const string AxisLabelClass = "flex-1 truncate pb-0.5 text-center";
     const string LegendClass = "flex flex-wrap items-center justify-center gap-3 text-xs text-muted-foreground";
     const string LegendItemClass = "flex items-center gap-1.5";
     const string TooltipClass =
@@ -152,19 +152,38 @@ public sealed partial class Chart : Component
             var values = ChartParts.PieValues(series);
             if (values.Count > 0)
             {
-                AddPieHitTarget(plot, values, height, Kind == ChartKind.Donut ? InnerRadiusRatio : 0);
+                AddPieHitTarget(plot, values, height, Kind == ChartKind.Donut ? InnerRadiusRatio : 0, PreserveAspectRatio);
                 if (hovered is { } index && index >= 0 && index < values.Count)
                     plot.Children.Add(BuildPieTooltip(index, labels, values, config));
             }
         }
+        else if (Kind == ChartKind.Radar && labels.Count > 0)
+        {
+            AddRadarHitTarget(plot, labels.Count, height, PreserveAspectRatio);
+            if (hovered is { } index && index >= 0 && index < labels.Count)
+                plot.Children.Add(BuildTooltip(index, labels, series, config));
+        }
         else if (labels.Count > 0)
         {
-            if (Kind != ChartKind.Radar && hovered is { } activeIndex && activeIndex >= 0 && activeIndex < labels.Count)
+            if (hovered is { } activeIndex && activeIndex >= 0 && activeIndex < labels.Count)
             {
-                var cursor = new Div { Class = "pointer-events-none absolute top-2 bottom-2 w-px bg-border/80" };
-                cursor.Attributes["data-slot"] = "chart-cursor";
-                cursor.Style = "position:absolute;left:" + ChartParts.N((activeIndex + 0.5) * 100.0 / labels.Count) + "%";
-                plot.Children.Add(cursor);
+                if (Kind == ChartKind.Bar)
+                {
+                    double colW = 100.0 / labels.Count;
+                    var highlight = new Div { Class = "pointer-events-none absolute top-2 bottom-2 rounded-sm bg-muted/45" };
+                    highlight.Attributes["data-slot"] = "chart-cursor";
+                    highlight.Style = "position:absolute;left:" + ChartParts.N(activeIndex * colW) + "%;width:" + ChartParts.N(colW) + "%";
+                    plot.Children.Add(highlight);
+                }
+                else
+                {
+                    double xPct = ChartParts.PointXPct(activeIndex, labels.Count);
+                    var cursor = new Div { Class = "pointer-events-none absolute top-2 bottom-2 w-px bg-border/80" };
+                    cursor.Attributes["data-slot"] = "chart-cursor";
+                    cursor.Style = "position:absolute;left:" + ChartParts.N(xPct) + "%";
+                    plot.Children.Add(cursor);
+                    AddActiveDots(plot, series, activeIndex, labels.Count, height, xPct, config);
+                }
             }
             AddHitTargets(plot, labels.Count);
             if (hovered is { } index && index >= 0 && index < labels.Count)
@@ -308,15 +327,58 @@ public sealed partial class Chart : Component
         plot.OnPointerLeave = e => _hovered.Value = null;
     }
 
+    void AddActiveDots(Div plot, IReadOnlyList<ChartSeries> series, int activeIndex, int labelCount, float height,
+        double xPct, IReadOnlyDictionary<string, ChartConfig>? config)
+    {
+        if (series.Count == 0 || labelCount == 0) return;
+        ChartParts.Domain(series, Kind, Stacked, out double min, out double max);
+        double cumulative = 0;
+        for (int i = 0; i < series.Count; i++)
+        {
+            var vals = series[i].Values;
+            if (vals is null || activeIndex >= vals.Count) continue;
+            double v = vals[activeIndex];
+            if (double.IsNaN(v) || double.IsInfinity(v)) continue;
+            double yVal = Stacked && Kind == ChartKind.Area ? (cumulative += Math.Max(0, v)) : v;
+            double yPx = ChartParts.MapYValue(yVal, min, max, height);
+            double yPct = yPx * 100.0 / height;
+            string color = ChartParts.SeriesColor(series[i], i, config);
+            var dot = new Div { Class = "pointer-events-none absolute size-2.5 rounded-full border-2 border-background shadow-xs" };
+            dot.Attributes["data-slot"] = "chart-active-dot";
+            dot.Style = "position:absolute;left:" + ChartParts.N(xPct) + "%;top:" + ChartParts.N(yPct) +
+                        "%;transform:translate(-50%,-50%);background-color:" + color;
+            plot.Children.Add(dot);
+        }
+    }
+
+    void AddRadarHitTarget(Div plot, int count, float height, string? preserveAspectRatio)
+    {
+        var hit = new Div { Class = "absolute inset-0" };
+        hit.Attributes["data-slot"] = "chart-hit";
+        hit.Attributes["aria-hidden"] = "true";
+        hit.Style = "position:absolute;top:0;right:0;bottom:0;left:0";
+
+        void Hover(PointerEvent e)
+        {
+            if (e.CurrentTarget is not Element target) return;
+            var box = target.GetBoundingClientRect();
+            _hovered.Value = ChartParts.RadarHit(e.Position.X - box.X, e.Position.Y - box.Y,
+                box.Width, box.Height, count, height, preserveAspectRatio);
+        }
+
+        hit.OnPointerEnter = Hover;
+        hit.OnPointerMove = Hover;
+        hit.OnPointerLeave = _ => _hovered.Value = null;
+        plot.Children.Add(hit);
+        plot.OnPointerLeave = _ => _hovered.Value = null;
+    }
+
     /// <summary>
     /// Pie/donut hit-testing: one transparent overlay covers the plot; the pointer is mapped into the SVG viewBox
-    /// (undoing the default stretch) and then to polar coordinates around the pie center. A point outside the
-    /// radius produces <c>null</c>, which clears the tooltip. The center point is deterministic: its angle is 0°
-    /// (towards the right), so it belongs to the slice containing that angle. A non-default
-    /// <see cref="PreserveAspectRatio"/> changes the drawn geometry but not this hit-test mapping.
+    /// (inverting <see cref="PreserveAspectRatio"/> or default stretch) and then to polar coordinates around the pie center.
+    /// A point outside the radius produces <c>null</c>, which clears the tooltip.
     /// </summary>
-    /// </summary>
-    void AddPieHitTarget(Div plot, IReadOnlyList<double> values, float height, double innerRatio)
+    void AddPieHitTarget(Div plot, IReadOnlyList<double> values, float height, double innerRatio, string? preserveAspectRatio)
     {
         var hit = new Div { Class = "absolute inset-0" };
         hit.Attributes["data-slot"] = "chart-hit";
@@ -328,7 +390,7 @@ public sealed partial class Chart : Component
             if (e.CurrentTarget is not Element target) return;
             var box = target.GetBoundingClientRect();
             _hovered.Value = ChartParts.PieHit(e.Position.X - box.X, e.Position.Y - box.Y, box.Width,
-                box.Height, values, height, innerRatio);
+                box.Height, values, height, innerRatio, preserveAspectRatio);
         }
 
         hit.OnPointerEnter = Hover;
@@ -1031,17 +1093,69 @@ internal static class ChartParts
     /// radius (or when there is no positive data). The angle convention matches <see cref="BuildPie"/>: slices
     /// start at the top (−90°) and sweep clockwise.
     /// </summary>
+    internal static double PointXPct(int index, int count)
+    {
+        double innerW = RefWidth - PadLeft - PadRight;
+        double x = count <= 1 ? PadLeft + innerW / 2 : PadLeft + innerW * index / (count - 1);
+        return x * 100.0 / RefWidth;
+    }
+
+    internal static double MapYValue(double value, double min, double max, float height)
+    {
+        double innerH = height - PadTop - PadBottom;
+        double ratio = (value - min) / (max - min);
+        return PadTop + innerH * (1 - ratio);
+    }
+
+    static (double X, double Y) MapLocalToViewBox(double localX, double localY, double boxWidth, double boxHeight,
+        float height, string? preserveAspectRatio)
+    {
+        if (string.IsNullOrWhiteSpace(preserveAspectRatio)
+            || string.Equals(preserveAspectRatio.Trim(), "none", StringComparison.OrdinalIgnoreCase))
+        {
+            return (localX * RefWidth / boxWidth, localY * height / boxHeight);
+        }
+        bool slice = preserveAspectRatio.Contains("slice", StringComparison.OrdinalIgnoreCase);
+        double sx = boxWidth / RefWidth;
+        double sy = boxHeight / height;
+        double scale = slice ? Math.Max(sx, sy) : Math.Min(sx, sy);
+        if (!(scale > 0)) return (localX * RefWidth / boxWidth, localY * height / boxHeight);
+        double offsetX = (boxWidth - RefWidth * scale) * 0.5;
+        double offsetY = (boxHeight - height * scale) * 0.5;
+        if (preserveAspectRatio.Contains("xMin", StringComparison.OrdinalIgnoreCase)) offsetX = 0;
+        else if (preserveAspectRatio.Contains("xMax", StringComparison.OrdinalIgnoreCase)) offsetX = boxWidth - RefWidth * scale;
+        if (preserveAspectRatio.Contains("YMin", StringComparison.OrdinalIgnoreCase)) offsetY = 0;
+        else if (preserveAspectRatio.Contains("YMax", StringComparison.OrdinalIgnoreCase)) offsetY = boxHeight - height * scale;
+        return ((localX - offsetX) / scale, (localY - offsetY) / scale);
+    }
+
+    internal static int? RadarHit(double localX, double localY, double boxWidth, double boxHeight,
+        int count, float height, string? preserveAspectRatio = null)
+    {
+        if (!(boxWidth > 0) || !(boxHeight > 0) || count <= 0) return null;
+        var (x, y) = MapLocalToViewBox(localX, localY, boxWidth, boxHeight, height, preserveAspectRatio);
+        double cx = RefWidth / 2.0;
+        double cy = height / 2.0;
+        double radius = Math.Max(16, Math.Min(RefWidth, height) / 2.0 - 16);
+        double dx = x - cx;
+        double dy = y - cy;
+        if (dx * dx + dy * dy > radius * radius * 1.15) return null;
+        double delta = Math.Atan2(dy, dx) + Math.PI / 2;
+        delta %= Math.PI * 2;
+        if (delta < 0) delta += Math.PI * 2;
+        int idx = (int)Math.Round(delta / (Math.PI * 2) * count) % count;
+        return idx < 0 ? idx + count : idx;
+    }
+
     internal static int? PieHit(double localX, double localY, double boxWidth, double boxHeight,
-        IReadOnlyList<double> values, float height, double innerRatio = 0)
+        IReadOnlyList<double> values, float height, double innerRatio = 0, string? preserveAspectRatio = null)
     {
         if (!(boxWidth > 0) || !(boxHeight > 0) || values.Count == 0) return null;
         double total = PositiveTotal(values);
         if (!(total > 0)) return null;
 
         var geometry = PieGeometryOf(height);
-        // The SVG stretches the viewBox to the plot (preserveAspectRatio "none"), so undo that scale first.
-        double x = localX * RefWidth / boxWidth;
-        double y = localY * height / boxHeight;
+        var (x, y) = MapLocalToViewBox(localX, localY, boxWidth, boxHeight, height, preserveAspectRatio);
         double dx = x - geometry.Cx;
         double dy = y - geometry.Cy;
         double distSq = dx * dx + dy * dy;

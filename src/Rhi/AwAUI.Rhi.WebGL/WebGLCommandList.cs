@@ -12,7 +12,7 @@ namespace AwAUI.Rhi.WebGL;
 internal sealed class WebGLCommandList : GpuCommandList
 {
     readonly WebGLDevice _device;
-    readonly WebGLEncoder _encoder = new();
+    WebGLEncoder? _encoder;
     readonly List<WebGLReadback> _readbacks = new();
     WebGLRenderPass? _pass;
     bool _present;
@@ -20,7 +20,11 @@ internal sealed class WebGLCommandList : GpuCommandList
     bool _submitted;
     WebGLSubmission? _submission;
 
-    public WebGLCommandList(WebGLDevice device) => _device = device;
+    public WebGLCommandList(WebGLDevice device, WebGLEncoder encoder)
+    {
+        _device = device;
+        _encoder = encoder;
+    }
 
     internal WebGLSubmission? Submission => _submission;
 
@@ -31,7 +35,7 @@ internal sealed class WebGLCommandList : GpuCommandList
     {
         ThrowIfDone();
         if (alignment < 16 || (alignment & (alignment - 1)) != 0) throw new ArgumentOutOfRangeException(nameof(alignment));
-        int dataOffset = _encoder.AppendData(data, 4);
+        int dataOffset = _encoder!.AppendData(data, 4);
         var buffer = new WebGLBuffer(_device.AllocateBufferId(), data.Length, dataOffset);
         return new GpuBufferRange(buffer, 0, data.Length);
     }
@@ -49,7 +53,7 @@ internal sealed class WebGLCommandList : GpuCommandList
         if (rowBytes < tight) throw new ArgumentOutOfRangeException(nameof(rowBytes));
         long needed = (long)rowBytes * (region.Height - 1) + tight;
         if (data.Length < needed) throw new ArgumentException("Not enough pixel data for the region.", nameof(data));
-        _encoder.UploadTexture(t.Id, region, data, rowBytes, t.Format);
+        _encoder!.UploadTexture(t.Id, region, data, rowBytes, t.Format);
     }
 
     public override void CopyTexture(GpuTexture source, PixelRect sourceRect, GpuTexture destination, int destinationX, int destinationY)
@@ -63,7 +67,7 @@ internal sealed class WebGLCommandList : GpuCommandList
         if (sourceRect.X < 0 || sourceRect.Y < 0 || sourceRect.Right > s.Width || sourceRect.Bottom > s.Height
             || destinationX < 0 || destinationY < 0 || destinationX + sourceRect.Width > d.Width || destinationY + sourceRect.Height > d.Height)
             throw new ArgumentOutOfRangeException(nameof(sourceRect));
-        _encoder.CopyTexture(s.Id, sourceRect, d.Id, destinationX, destinationY);
+        _encoder!.CopyTexture(s.Id, sourceRect, d.Id, destinationX, destinationY);
     }
 
     public override GpuReadback ReadTexture(GpuTexture texture, PixelRect rect)
@@ -73,7 +77,7 @@ internal sealed class WebGLCommandList : GpuCommandList
         var t = (WebGLTexture)texture;
         rect = rect.Intersect(new PixelRect(0, 0, t.Width, t.Height));
         var readback = new WebGLReadback(rect.Size, t.Format);
-        if (!rect.IsEmpty) _encoder.ReadPixels(t.Id, rect, readback.Address);
+        if (!rect.IsEmpty) _encoder!.ReadPixels(t.Id, rect, readback.Address);
         _readbacks.Add(readback);
         return readback;
     }
@@ -84,8 +88,8 @@ internal sealed class WebGLCommandList : GpuCommandList
         ThrowIfInPass();
         var target = (WebGLTexture)desc.Target;
         if ((target.Usage & GpuTextureUsage.RenderTarget) == 0) throw new ArgumentException("The texture is not a render target.", nameof(desc));
-        _encoder.BeginPass(target.Id, target.Width, target.Height, desc.Load, desc.ClearColor);
-        _pass = new WebGLRenderPass(this, _encoder, target);
+        _encoder!.BeginPass(target.Id, target.Width, target.Height, desc.Load, desc.ClearColor);
+        _pass = new WebGLRenderPass(this, _encoder!, target);
         return _pass;
     }
 
@@ -105,9 +109,18 @@ internal sealed class WebGLCommandList : GpuCommandList
         ThrowIfDone();
         if (_pass != null) throw new InvalidOperationException("End the render pass before submitting.");
         _done = true;
-        if (_present) _encoder.Present();
+        if (_present) _encoder!.Present();
         _submitted = true;
-        _submission = _device.Submit(_encoder.CommandBuffer, _encoder.CommandLength, _encoder.DataBuffer, _encoder.DataLength);
+        var encoder = _encoder!;
+        _encoder = null;
+        try
+        {
+            _submission = _device.Submit(encoder.CommandBuffer, encoder.CommandLength, encoder.DataBuffer, encoder.DataLength);
+        }
+        finally
+        {
+            _device.ReturnEncoder(encoder);
+        }
         foreach (var readback in _readbacks) readback.Attach(_submission);
         return _submission;
     }
@@ -128,6 +141,11 @@ internal sealed class WebGLCommandList : GpuCommandList
         _done = true;
         _pass?.End();
         _pass = null;
+        if (_encoder is { } encoder)
+        {
+            _encoder = null;
+            _device.ReturnEncoder(encoder);
+        }
         // 未提交：命令被丢弃；回读的托管缓冲由各自的 GpuReadback.Dispose 释放。
     }
 }

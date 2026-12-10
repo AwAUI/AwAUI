@@ -178,7 +178,9 @@ internal sealed partial class S2MenuSurface : Component
         var submenu = Submenu;
         var reference = submenu?.Content ?? ContentRef ?? _content;
         var scope = _scope ??= new DropdownMenuParts.Scope(Popup, ParentMenu, reference, ZOrder);
+        TryUse<DirectionScope>(out var dirScope);
         var attrs = DialogAttributes.ForPart(Slot, Rest, Class, ContentClass);
+        DirectionProvider.ApplyInheritedDirection(dirScope, attrs);
         attrs["data-state"] = TabsParts.OpenState(Open);
         if (!Open) attrs["aria-hidden"] = "true";
         if (Open && !_wasOpen)
