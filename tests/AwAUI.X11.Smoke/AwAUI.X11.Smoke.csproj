@@ -18,9 +18,23 @@
     <!--
       生产路径冒烟（production 模式）：用 AwAppBuilder.Create().UsePlatformDetect().UseGpuRenderer()
       组装真实的宿主，覆盖 GlesRenderer.CreateDeferred / GlesRenderBackend 的延迟创建与回退。
-      构建期按宿主 OS 只引入一个平台后端（Linux 上即 AwAUI.X11 + AwAUI.Rhi.Gles）。
+      与外部 NuGet 应用一致，通过平台元包的 buildTransitive 把静态 Register() 注入本程序集；
+      不要给 AwAUI.Desktop 传 AwAUIDesktopTargetOS（Visual Studio 会以中立属性再构建一次
+      同一个项目并覆盖 bin/obj，导致运行时找不到窗口后端）。
+      Linux 版注册会在 Wayland 可用时优先 Wayland；CI 在 Xvfb 下无 Wayland，仍是 X11。
+      需要强制 X11 时设置环境变量 AWAUI_LINUX_BACKEND=x11。
     -->
-    <ProjectReference Include="../../src/AwAUI.Desktop/AwAUI.Desktop.csproj"
-                      AdditionalProperties="AwAUIDesktopTargetOS=$(AwAUIDesktopTargetOS)" />
+    <ProjectReference Include="../../src/AwAUI.Desktop.Windows/AwAUI.Desktop.Windows.csproj"
+                      Condition="'$(AwAUIDesktopTargetOS)' == 'Windows'" />
+    <ProjectReference Include="../../src/AwAUI.Desktop.macOS/AwAUI.Desktop.macOS.csproj"
+                      Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'" />
+    <ProjectReference Include="../../src/AwAUI.Desktop.Linux/AwAUI.Desktop.Linux.csproj"
+                      Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'" />
   </ItemGroup>
+  <Import Project="$(RepoRoot)src/AwAUI.Desktop.Windows/buildTransitive/AwAUI.Desktop.Windows.targets"
+          Condition="'$(AwAUIDesktopTargetOS)' == 'Windows'" />
+  <Import Project="$(RepoRoot)src/AwAUI.Desktop.macOS/buildTransitive/AwAUI.Desktop.macOS.targets"
+          Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'" />
+  <Import Project="$(RepoRoot)src/AwAUI.Desktop.Linux/buildTransitive/AwAUI.Desktop.Linux.targets"
+          Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'" />
 </Project>
