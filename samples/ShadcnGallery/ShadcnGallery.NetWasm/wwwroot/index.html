@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AwAUI · Shadcn Gallery (NetWasm)</title>
+  <link rel="modulepreload" href="main.mjs">
+  <link rel="modulepreload" href="browser/ShadcnGallery.NetWasm.mjs">
+  <style>
+    html, body { margin: 0; height: 100%; background: #ffffff; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; }
+    #app { display: block; width: 100vw; height: 100vh; }
+    #loading {
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 12px;
+      background: #ffffff; color: #52525b; font-size: 14px; z-index: 10;
+      transition: opacity .18s ease-out;
+    }
+    #loading.dark { background: #09090b; color: #a1a1aa; }
+    #loading.hide { opacity: 0; pointer-events: none; }
+    .spinner {
+      width: 24px; height: 24px; border-radius: 50%;
+      border: 2.5px solid rgba(113,113,122,.25); border-top-color: currentColor;
+      animation: spin .75s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div id="loading" role="status" aria-live="polite">
+    <div class="spinner"></div>
+    <span id="loading-text">Loading AwAUI Shadcn Gallery (NetWasm)…</span>
+  </div>
+  <canvas id="app"></canvas>
+  <script>
+    if (/[?&](dark=1|theme=dark)\b/i.test(location.search)) {
+      document.getElementById('loading').classList.add('dark');
+      document.documentElement.style.background = '#09090b';
+      document.body.style.background = '#09090b';
+    }
+  </script>
+  <script type="module" src="main.mjs"></script>
+</body>
+</html>
