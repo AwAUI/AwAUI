@@ -201,9 +201,13 @@ public class SourceMappingTests
         var sourcePosition = c.Analysis.Tree.Source.GetLinePosition(sourceIndex);
         int generatedIndex = c.GeneratedCode.IndexOf("name",
             c.GeneratedCode.IndexOf("Node.From(", StringComparison.Ordinal), StringComparison.Ordinal);
-        var mapped = tree.GetMappedLineSpan(new Microsoft.CodeAnalysis.Text.TextSpan(generatedIndex, 4)).StartLinePosition;
+        var mappedSpan = tree.GetMappedLineSpan(new Microsoft.CodeAnalysis.Text.TextSpan(generatedIndex, 4));
+        var mapped = mappedSpan.StartLinePosition;
         Assert.Equal(sourcePosition.Line - 1, mapped.Line);
         Assert.Equal(sourcePosition.Column - 1, mapped.Character);
+        // 结束位置（排他）必须刚好覆盖 `name` 的 4 个字符：起始列 + 4
+        Assert.Equal(sourcePosition.Line - 1, mappedSpan.EndLinePosition.Line);
+        Assert.Equal(sourcePosition.Column - 1 + 4, mappedSpan.EndLinePosition.Character);
 
         var compilation = CSharpCompilation.Create("SourceMappingEnhanced",
             new[] { tree },

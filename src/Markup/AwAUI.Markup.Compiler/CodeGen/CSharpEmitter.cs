@@ -1720,9 +1720,12 @@ public static class CSharpEmitter
         void EnhancedMap(TextSpan sourceSpan, int padding)
         {
             var start = _source.GetLinePosition(sourceSpan.Start);
-            var end = _source.GetLinePosition(sourceSpan.End);
+            // Roslyn 的结束列为映射区间最后一个字符所在列（闭区间右端），而非 span.End 的列；
+            // span.End 是排他的，落在最后一个字符之后，直接使用会多出一列。
+            int endOffset = sourceSpan.End > sourceSpan.Start ? sourceSpan.End - 1 : sourceSpan.Start;
+            var end = _source.GetLinePosition(endOffset);
             Raw($"#line ({start.Line.ToString(CultureInfo.InvariantCulture)},{start.Column.ToString(CultureInfo.InvariantCulture)})"
-                + $"-({end.Line.ToString(CultureInfo.InvariantCulture)},{end.Column.ToString(CultureInfo.InvariantCulture)})"
+                + $"-({end.Line.ToString(CultureInfo.InvariantCulture)},{Math.Max(1, end.Column).ToString(CultureInfo.InvariantCulture)})"
                 + $" {(padding + 1).ToString(CultureInfo.InvariantCulture)} \"{_linePath}\"");
         }
 
