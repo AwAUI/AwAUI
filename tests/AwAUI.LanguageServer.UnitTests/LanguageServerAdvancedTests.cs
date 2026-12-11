@@ -232,7 +232,8 @@ public class LanguageServerAdvancedTests
         string? repoRoot = FindRepoRoot();
         if (repoRoot is null) return;
 
-        string aiPath = Path.Combine(repoRoot, "samples", "ShadcnGallery", "ShadcnGallery", "Examples", "AiExample.awaui");
+        string projectDir = Path.Combine(repoRoot, "samples", "ShadcnGallery", "ShadcnGallery");
+        string aiPath = Path.Combine(projectDir, "Examples", "AiExample.awaui");
         if (!File.Exists(aiPath)) return;
 
         var service = new AwAuiLanguageService();
@@ -243,7 +244,16 @@ public class LanguageServerAdvancedTests
 
         Assert.True(service.TryGetDocument(uri, out var doc));
         Assert.NotNull(doc?.Project);
-        Assert.NotEmpty(doc!.Project!.ReferencePaths);
+        Assert.Equal("ShadcnGallery", Path.GetFileNameWithoutExtension(doc!.Project!.ProjectPath));
+
+        // Full reference & target assembly resolution requires ShadcnGallery to have been restored/built
+        // (fresh CI runners only build LanguageServer.UnitTests, not the ShadcnGallery sample).
+        bool isBuiltLocally = File.Exists(Path.Combine(projectDir, "obj", "project.assets.json"))
+            && Directory.Exists(Path.Combine(projectDir, "bin"))
+            && Directory.EnumerateFiles(Path.Combine(projectDir, "bin"), "ShadcnGallery.dll", SearchOption.AllDirectories).Any();
+        if (!isBuiltLocally) return;
+
+        Assert.NotEmpty(doc.Project.ReferencePaths);
         Assert.Contains(doc.Project.ReferencePaths, r => r.EndsWith("AwAUI.Shadcn.dll", StringComparison.OrdinalIgnoreCase));
         Assert.True(!string.IsNullOrEmpty(doc.Project.TargetPath) && File.Exists(doc.Project.TargetPath),
             $"Expected multi-target ShadcnGallery TargetPath to resolve to built DLL, got '{doc.Project.TargetPath}'.");
