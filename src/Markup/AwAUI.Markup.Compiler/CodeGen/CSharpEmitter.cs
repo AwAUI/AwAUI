@@ -1897,7 +1897,11 @@ public static class CSharpEmitter
             if (end == 0) return ("default", -1);
             char last = code[end - 1];
             bool usable = char.IsLetterOrDigit(last) || last == '_' || last == ')' || last == ']';
-            return usable ? (code.Substring(0, end), e.CodeSpan.Start) : ("default", -1);
+            if (!usable) return ("default", -1);
+            // 中间含有 `..` / `?..` / `!..` 时前缀仍不合法（如 @user..Name）。
+            string prefix = code.Substring(0, end);
+            if (prefix.IndexOf("..", StringComparison.Ordinal) >= 0) return ("default", -1);
+            return (prefix, e.CodeSpan.Start);
         }
 
         /// <summary>

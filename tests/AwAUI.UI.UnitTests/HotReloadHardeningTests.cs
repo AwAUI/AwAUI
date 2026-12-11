@@ -87,7 +87,8 @@ public sealed class HotReloadHardeningTests
     [Fact]
     public void IsEnabled_is_false_in_a_normal_test_process()
     {
-        // 普通测试进程不设置 DOTNET_MODIFIABLE_ASSEMBLIES=debug 或 AwAUI_HOTRELOAD。
+        // 显式固定 AppContext 开关，确保测试不依赖 DOTNET_MODIFIABLE_ASSEMBLIES 等环境变量。
+        using var _ = new HotReloadSwitchScope(false);
         Assert.False(HotReloadFeature.IsEnabled);
     }
 

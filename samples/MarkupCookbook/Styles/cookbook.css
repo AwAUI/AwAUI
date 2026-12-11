@@ -15,7 +15,7 @@
     background-color: var(--cb-bg);
 }
 
-:root[data-theme="dark"] {
+[data-theme="dark"] {
     --cb-bg: #11141c;
     --cb-surface: #181d28;
     --cb-surface-muted: #222838;
