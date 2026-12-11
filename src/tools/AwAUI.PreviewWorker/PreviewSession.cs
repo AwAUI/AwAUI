@@ -51,7 +51,7 @@ public sealed record PreviewFrameOutput(
     int? DamageH,
     string? Error = null);
 
-/// <summary>Hit-test inspection payload for click-to-source and box-model overlays.</summary>
+/// <summary>Hit-test inspection payload for click-to-source and WPF-style box-model adorners.</summary>
 public sealed record PreviewInspectResult(
     bool Found,
     string? Tag,
@@ -63,7 +63,30 @@ public sealed record PreviewInspectResult(
     double Width,
     double Height,
     string? Display,
-    string? Background);
+    string? Background,
+    string? Id = null,
+    double MarginTop = 0,
+    double MarginRight = 0,
+    double MarginBottom = 0,
+    double MarginLeft = 0,
+    double PaddingTop = 0,
+    double PaddingRight = 0,
+    double PaddingBottom = 0,
+    double PaddingLeft = 0,
+    string? TextPreview = null);
+
+/// <summary>Hierarchical visual tree node exported to IDE Document Outline panels (e.g. Visual Studio Ctrl+Alt+T).</summary>
+public sealed record PreviewVisualNode(
+    string Tag,
+    string? Id,
+    string Classes,
+    string? ComponentName,
+    string? SourcePath,
+    double X,
+    double Y,
+    double Width,
+    double Height,
+    IReadOnlyList<PreviewVisualNode> Children);
 
 /// <summary>
 /// Headless, interactive AwAUI Live Preview runtime host (Phase 3).
@@ -102,6 +125,7 @@ public sealed class PreviewSession : IDisposable
     public PreviewSession(int width = 640, int height = 420, double scale = 1.0, bool useTestTextEngine = false)
     {
         AppContext.SetSwitch(HotReloadFeature.SwitchName, true);
+        AppContext.SetSwitch(DesignMode.SwitchName, true);
 
         _platform = new HeadlessPlatform();
         _window = (HeadlessWindow)_platform.CreateWindow(new WindowOptions
@@ -166,6 +190,47 @@ public sealed class PreviewSession : IDisposable
         return MountComponentType(_componentType, variantId);
     }
 
+    /// <summary>
+    /// Loads a standalone in-memory compiled component assembly (used for unbuilt single-file `.awaui`
+    /// preview or WPF-style "Disable project code" safe mode) into a fresh collectible ALC.
+    /// </summary>
+    public IReadOnlyList<PreviewVariantDescriptor> LoadStandaloneBytesAndMount(
+        byte[] dllBytes,
+        byte[]? pdbBytes,
+        string componentTypeName,
+        string? variantId = null,
+        string? probeDirectory = null)
+    {
+        if (dllBytes is null || dllBytes.Length == 0)
+            throw new ArgumentException("Standalone assembly bytes must not be empty.", nameof(dllBytes));
+
+        UnloadUserAssembly();
+        string anchorPath = !string.IsNullOrWhiteSpace(probeDirectory)
+            ? Path.Combine(probeDirectory!, "standalone.dll")
+            : Path.Combine(AppContext.BaseDirectory, "standalone.dll");
+        _userAlc = new CollectibleUserAssemblyContext(anchorPath);
+        using var dllMs = new MemoryStream(dllBytes, writable: false);
+        using var pdbMs = pdbBytes is { Length: > 0 } ? new MemoryStream(pdbBytes, writable: false) : null;
+        _userAssembly = pdbMs is not null
+            ? _userAlc.LoadFromStream(dllMs, pdbMs)
+            : _userAlc.LoadFromStream(dllMs);
+        _loadedAssemblyPath = null;
+
+        if (!string.IsNullOrWhiteSpace(probeDirectory))
+        {
+            RegisterFontsFromDirectory(Path.Combine(probeDirectory!, "Fonts"));
+        }
+
+        _componentType = _userAssembly.GetType(componentTypeName, throwOnError: false)
+            ?? _userAssembly.GetTypes().FirstOrDefault(t =>
+                typeof(Component).IsAssignableFrom(t) && !t.IsAbstract);
+
+        if (_componentType is null)
+            throw new InvalidOperationException($"Standalone component type '{componentTypeName}' not found.");
+
+        return MountComponentType(_componentType, variantId);
+    }
+
     /// <summary>Mounts an already-loaded <see cref="Component"/> type directly (also great for in-process tests).</summary>
     public IReadOnlyList<PreviewVariantDescriptor> MountComponentType(Type componentType, string? variantId = null)
     {
@@ -197,6 +262,9 @@ public sealed class PreviewSession : IDisposable
             rootNode = (Node?)_mountedComponent ?? new Div();
         }
 
+        // Optional [assembly: AwAuiPreviewHost(typeof(MyPreviewHost))] wrapper for project themes / mock DI
+        Node wrappedNode = ApplyAssemblyPreviewHost(componentType.Assembly, rootNode);
+
         _host.Mount(new ErrorBoundary
         {
             Fallback = ex =>
@@ -208,7 +276,7 @@ public sealed class PreviewSession : IDisposable
                     Children = new NodeList { new global::AwAUI.UI.Text { Content = $"Preview Error: {ex.Message}" } },
                 };
             },
-            Children = new NodeList { rootNode },
+            Children = new NodeList { wrappedNode },
         });
 
         _platform.RunFrame();
@@ -361,11 +429,111 @@ public sealed class PreviewSession : IDisposable
         if (hit is null)
             return new PreviewInspectResult(false, null, null, null, null, 0, 0, 0, 0, null, null);
 
+        return BuildInspectResult(hit);
+    }
+
+    /// <summary>Code-to-Design bidirectional sync: locates the rendered element matching a tag/id/class from editor caret.</summary>
+    public PreviewInspectResult HighlightElement(string? tag, string? id, string? className, int occurrenceIndex = 0)
+    {
+        Element? root = _host.Root.RootElement;
+        if (root is null)
+            return new PreviewInspectResult(false, null, null, null, null, 0, 0, 0, 0, null, null);
+
+        if (!string.IsNullOrEmpty(id))
+        {
+            Element? byId = FindElement(root, e => string.Equals(e.Id, id, StringComparison.Ordinal));
+            if (byId is not null) return BuildInspectResult(byId);
+        }
+
+        var matches = new List<Element>();
+        CollectElements(root, e =>
+        {
+            if (e.Owner is ErrorBoundary) return false;
+            bool tagOk = string.IsNullOrEmpty(tag)
+                || string.Equals(e.Tag, tag, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(e.Owner?.GetType().Name, tag, StringComparison.OrdinalIgnoreCase);
+            if (!tagOk) return false;
+            if (!string.IsNullOrEmpty(className))
+            {
+                string firstClass = className!.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
+                if (!string.IsNullOrEmpty(firstClass) && !e.Classes.Contains(firstClass))
+                    return false;
+            }
+            Rect r = e.GetBoundingClientRect();
+            return r.Width > 0 || r.Height > 0;
+        }, matches);
+
+        if (matches.Count == 0 && !string.IsNullOrEmpty(tag))
+        {
+            CollectElements(root, e =>
+                string.Equals(e.Tag, tag, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(e.Owner?.GetType().Name, tag, StringComparison.OrdinalIgnoreCase), matches);
+        }
+
+        if (matches.Count == 0)
+            return new PreviewInspectResult(false, null, null, null, null, 0, 0, 0, 0, null, null);
+
+        int idx = Math.Clamp(occurrenceIndex, 0, matches.Count - 1);
+        return BuildInspectResult(matches[idx]);
+    }
+
+    /// <summary>Builds a visual element tree snapshot for IDE Document Outline panels (e.g. VS Ctrl+Alt+T).</summary>
+    public PreviewVisualNode? GetVisualTree(int maxDepth = 16)
+    {
+        Element? root = _host.Root.RootElement;
+        return root is null ? null : BuildVisualNode(root, 0, maxDepth);
+    }
+
+    static PreviewVisualNode BuildVisualNode(Element el, int depth, int maxDepth)
+    {
+        Rect rect = el.GetBoundingClientRect();
+        Component? owner = el.Owner;
+        var children = new List<PreviewVisualNode>();
+        if (depth < maxDepth)
+        {
+            foreach (Element child in el.Children)
+            {
+                if (child is TextNodeElement tne && string.IsNullOrWhiteSpace(tne.Text)) continue;
+                children.Add(BuildVisualNode(child, depth + 1, maxDepth));
+            }
+        }
+        return new PreviewVisualNode(
+            Tag: el.Tag,
+            Id: el.Id,
+            Classes: el.Classes.Count > 0 ? string.Join(" ", el.Classes) : string.Empty,
+            ComponentName: owner?.GetType().Name,
+            SourcePath: owner?.GetType().GetCustomAttribute<ComponentSourceAttribute>()?.Path,
+            X: rect.X,
+            Y: rect.Y,
+            Width: rect.Width,
+            Height: rect.Height,
+            Children: children);
+    }
+
+    static PreviewInspectResult BuildInspectResult(Element hit)
+    {
         Rect rect = hit.GetBoundingClientRect();
         Component? owner = hit.Owner;
         string? compName = owner?.GetType().Name;
         string? srcPath = owner?.GetType().GetCustomAttribute<ComponentSourceAttribute>()?.Path;
         string classes = hit.Classes.Count > 0 ? string.Join(" ", hit.Classes) : string.Empty;
+        var cs = hit.ComputedStyle;
+        float basis = rect.Width > 0 ? rect.Width : 0f;
+        double mTop = cs is not null && cs.MarginTop.IsLengthPercentage ? cs.MarginTop.Value.Resolve(basis) : 0;
+        double mRight = cs is not null && cs.MarginRight.IsLengthPercentage ? cs.MarginRight.Value.Resolve(basis) : 0;
+        double mBottom = cs is not null && cs.MarginBottom.IsLengthPercentage ? cs.MarginBottom.Value.Resolve(basis) : 0;
+        double mLeft = cs is not null && cs.MarginLeft.IsLengthPercentage ? cs.MarginLeft.Value.Resolve(basis) : 0;
+        double pTop = cs is not null ? cs.PaddingTop.Resolve(basis) : 0;
+        double pRight = cs is not null ? cs.PaddingRight.Resolve(basis) : 0;
+        double pBottom = cs is not null ? cs.PaddingBottom.Resolve(basis) : 0;
+        double pLeft = cs is not null ? cs.PaddingLeft.Resolve(basis) : 0;
+        string? textPreview = hit switch
+        {
+            TextElement te => te.Content,
+            TextNodeElement tne => tne.Text,
+            _ => null,
+        };
+        if (textPreview is { Length: > 60 }) textPreview = textPreview.Substring(0, 60) + "…";
 
         return new PreviewInspectResult(
             Found: true,
@@ -377,8 +545,56 @@ public sealed class PreviewSession : IDisposable
             Y: rect.Y,
             Width: rect.Width,
             Height: rect.Height,
-            Display: hit.ComputedStyle?.Display.ToString(),
-            Background: hit.ComputedStyle?.BackgroundColor.ToString());
+            Display: cs?.Display.ToString(),
+            Background: cs?.BackgroundColor.ToString(),
+            Id: hit.Id,
+            MarginTop: mTop,
+            MarginRight: mRight,
+            MarginBottom: mBottom,
+            MarginLeft: mLeft,
+            PaddingTop: pTop,
+            PaddingRight: pRight,
+            PaddingBottom: pBottom,
+            PaddingLeft: pLeft,
+            TextPreview: textPreview);
+    }
+
+    Node ApplyAssemblyPreviewHost(Assembly asm, Node rootNode)
+    {
+        try
+        {
+            AwAuiPreviewHostAttribute? attr = asm.GetCustomAttribute<AwAuiPreviewHostAttribute>();
+            if (attr is not null && typeof(PreviewHost).IsAssignableFrom(attr.HostType))
+            {
+                if (Activator.CreateInstance(attr.HostType) is PreviewHost host)
+                {
+                    host.ConfigureRoot(_host.Root);
+                    return host.Wrap(rootNode) ?? rootNode;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _lastUnhandledError = $"PreviewHost error: {ex.Message}";
+        }
+        return rootNode;
+    }
+
+    static Element? FindElement(Element root, Func<Element, bool> predicate)
+    {
+        if (predicate(root)) return root;
+        foreach (Element c in root.Children)
+        {
+            Element? found = FindElement(c, predicate);
+            if (found is not null) return found;
+        }
+        return null;
+    }
+
+    static void CollectElements(Element root, Func<Element, bool> predicate, List<Element> results)
+    {
+        if (predicate(root)) results.Add(root);
+        foreach (Element c in root.Children) CollectElements(c, predicate, results);
     }
 
     public PreviewFrameOutput ApplyStylePatch(string key, string css, bool isAppSheet = false, string? componentTypeName = null, bool isGlobal = false)
@@ -568,12 +784,14 @@ public sealed class PreviewSession : IDisposable
 
     sealed class CollectibleUserAssemblyContext : AssemblyLoadContext
     {
-        readonly AssemblyDependencyResolver _resolver;
+        readonly AssemblyDependencyResolver? _resolver;
+        readonly string? _probeDirectory;
 
         public CollectibleUserAssemblyContext(string assemblyPath)
             : base($"AwAUI.PreviewUser.{Path.GetFileNameWithoutExtension(assemblyPath)}", isCollectible: true)
         {
-            _resolver = new AssemblyDependencyResolver(assemblyPath);
+            _probeDirectory = Path.GetDirectoryName(assemblyPath);
+            _resolver = File.Exists(assemblyPath) ? new AssemblyDependencyResolver(assemblyPath) : null;
         }
 
         protected override Assembly? Load(AssemblyName assemblyName)
@@ -588,7 +806,12 @@ public sealed class PreviewSession : IDisposable
                 }
             }
 
-            string? resolvedPath = _resolver.ResolveAssemblyToPath(assemblyName);
+            string? resolvedPath = _resolver?.ResolveAssemblyToPath(assemblyName);
+            if (resolvedPath is null && !string.IsNullOrEmpty(_probeDirectory) && !string.IsNullOrEmpty(assemblyName.Name))
+            {
+                string candidate = Path.Combine(_probeDirectory!, assemblyName.Name + ".dll");
+                if (File.Exists(candidate)) resolvedPath = candidate;
+            }
             if (resolvedPath is not null && File.Exists(resolvedPath))
             {
                 byte[] bytes = File.ReadAllBytes(resolvedPath);

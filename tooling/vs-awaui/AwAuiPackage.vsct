@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <Extern href="stdidcmd.h"/>
+  <Extern href="vsshlids.h"/>
+
+  <Commands package="guidAwAuiPackage">
+    <Groups>
+      <Group guid="guidAwAuiPackageCmdSet" id="AwAuiDebugMenuGroup" priority="0x0600">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_MENU_DEBUG"/>
+      </Group>
+      <Group guid="guidAwAuiPackageCmdSet" id="AwAuiEditorContextGroup" priority="0x0200">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_CTXT_CODEWIN"/>
+      </Group>
+    </Groups>
+
+    <Buttons>
+      <!-- View -> Other Windows -> AwAUI Live Preview -->
+      <Button guid="guidAwAuiPackageCmdSet" id="OpenPreviewWindowCommandId" priority="0x0100" type="Button">
+        <Parent guid="guidSHLMainMenu" id="IDG_VS_WNDO_OTRWNDWS1"/>
+        <Strings>
+          <ButtonText>AwAUI Live Preview</ButtonText>
+        </Strings>
+      </Button>
+
+      <!-- Editor Context Menu -> Open AwAUI Live Preview -->
+      <Button guid="guidAwAuiPackageCmdSet" id="OpenPreviewFromEditorCommandId" priority="0x0100" type="Button">
+        <Parent guid="guidAwAuiPackageCmdSet" id="AwAuiEditorContextGroup"/>
+        <Strings>
+          <ButtonText>Open AwAUI Live Preview</ButtonText>
+        </Strings>
+      </Button>
+
+      <!-- Debug Menu -> Apply AwAUI Hot Reload -->
+      <Button guid="guidAwAuiPackageCmdSet" id="ApplyHotReloadCommandId" priority="0x0100" type="Button">
+        <Parent guid="guidAwAuiPackageCmdSet" id="AwAuiDebugMenuGroup"/>
+        <Strings>
+          <ButtonText>Apply AwAUI Hot Reload</ButtonText>
+        </Strings>
+      </Button>
+
+      <!-- Debug Menu -> Copy AwAUI F5 Hot Reload Env -->
+      <Button guid="guidAwAuiPackageCmdSet" id="CopyHotReloadEnvCommandId" priority="0x0110" type="Button">
+        <Parent guid="guidAwAuiPackageCmdSet" id="AwAuiDebugMenuGroup"/>
+        <Strings>
+          <ButtonText>Copy AwAUI Hot Reload Env Vars</ButtonText>
+        </Strings>
+      </Button>
+    </Buttons>
+  </Commands>
+
+  <KeyBindings>
+    <KeyBinding guid="guidAwAuiPackageCmdSet" id="OpenPreviewWindowCommandId" editor="guidVSStd97" key1="P" mod1="Control Alt"/>
+    <KeyBinding guid="guidAwAuiPackageCmdSet" id="ApplyHotReloadCommandId" editor="guidVSStd97" key1="R" mod1="Control Alt"/>
+  </KeyBindings>
+
+  <Symbols>
+    <GuidSymbol name="guidAwAuiPackage" value="{7d1e4a92-8b34-4f10-a6c2-5e30d8b1f402}"/>
+    <GuidSymbol name="guidAwAuiPackageCmdSet" value="{4c8f2b15-1d63-4a89-9e77-8a11c3f62d50}">
+      <IDSymbol name="AwAuiDebugMenuGroup" value="0x1020"/>
+      <IDSymbol name="AwAuiEditorContextGroup" value="0x1021"/>
+      <IDSymbol name="OpenPreviewWindowCommandId" value="0x0100"/>
+      <IDSymbol name="OpenPreviewFromEditorCommandId" value="0x0101"/>
+      <IDSymbol name="ApplyHotReloadCommandId" value="0x0102"/>
+      <IDSymbol name="CopyHotReloadEnvCommandId" value="0x0103"/>
+    </GuidSymbol>
+  </Symbols>
+</CommandTable>

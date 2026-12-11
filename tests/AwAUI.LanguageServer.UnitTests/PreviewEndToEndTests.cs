@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
+using AwAUI.LanguageServer.HotReload;
 using AwAUI.PreviewWorker;
 using AwAUI.UI;
 using Xunit;
@@ -75,5 +78,115 @@ public class PreviewEndToEndTests
         PreviewFrameOutput darkFrame = session.ApplyEnvironment(400, 220, 1.0, dark: true, highContrast: false, reducedMotion: true, fontScale: 1.25, rtl: true);
         Assert.Equal(400, darkFrame.Width);
         Assert.Equal(220, darkFrame.Height);
+
+        // 7. DesignMode is enabled + Box model padding + Code-to-Design highlight + Visual Tree
+        Assert.True(DesignMode.IsInDesignMode);
+        Assert.True(inspect.PaddingTop >= 15.5);
+        PreviewInspectResult highlighted = session.HighlightElement("div", id: null, className: "card-root");
+        Assert.True(highlighted.Found);
+        Assert.Equal("div", highlighted.Tag);
+        PreviewVisualNode? tree = session.GetVisualTree();
+        Assert.NotNull(tree);
+        Assert.NotEmpty(tree!.Children);
+    }
+
+    [Fact]
+    public void StandalonePreview_CompilesUnbuiltFile_AndSupportsDisableProjectCodeSafeMode()
+    {
+        // Component whose @code constructor deliberately throws unless safe-mode strips @code
+        string crashingAwaui = """
+            <div id="safe-root" style="padding: 12px; background-color: #16a34a;">
+                <text>Standalone Safe Preview</text>
+            </div>
+            @code {
+                public CrashingSample() { throw new InvalidOperationException("DB unavailable in designer"); }
+            }
+            """;
+
+        string fakePath = Path.Combine(Path.GetTempPath(), "CrashingSample.awaui");
+        HotPatchCompileResult compiled = HotPatchCompiler.CompileStandalonePreview(
+            crashingAwaui, fakePath, project: null, disableProjectCode: true);
+
+        Assert.True(compiled.Ok, $"Standalone compile failed: {compiled.Error}\n{compiled.GeneratedPatchSource}");
+        Assert.NotNull(compiled.DllBytes);
+
+        using var session = new PreviewSession(320, 160, useTestTextEngine: true);
+        session.LoadStandaloneBytesAndMount(compiled.DllBytes!, compiled.PdbBytes, compiled.TargetTypeName!);
+        PreviewFrameOutput frame = session.RenderFrame();
+        Assert.Null(frame.Error);
+        Assert.True(frame.PngBytes.Length > 64);
+
+        PreviewInspectResult found = session.HighlightElement("div", id: "safe-root", className: null);
+        Assert.True(found.Found);
+        Assert.Equal("safe-root", found.Id);
+    }
+
+    [Fact]
+    public void PreviewWorker_SupportsMultiTabSessionIsolationAndCleanClose()
+    {
+        var sessions = new Dictionary<string, PreviewSession>(StringComparer.Ordinal);
+        try
+        {
+            HotPatchCompileResult c1 = HotPatchCompiler.CompileStandalonePreview(
+                "<div id=\"tab-one\" style=\"padding: 8px;\"><text>Tab One</text></div>",
+                Path.Combine(Path.GetTempPath(), "TabOne.awaui"),
+                project: null);
+            HotPatchCompileResult c2 = HotPatchCompiler.CompileStandalonePreview(
+                "<div id=\"tab-two\" style=\"padding: 8px;\"><text>Tab Two</text></div>",
+                Path.Combine(Path.GetTempPath(), "TabTwo.awaui"),
+                project: null);
+            Assert.True(c1.Ok && c2.Ok);
+
+            string r1 = AwAUI.PreviewWorker.Program.HandleCommand(sessions, JsonSerializer.Serialize(new
+            {
+                id = "1",
+                sessionId = "tab-1",
+                cmd = "mountBytes",
+                dllBase64 = Convert.ToBase64String(c1.DllBytes!),
+                componentType = c1.TargetTypeName,
+            }));
+            string r2 = AwAUI.PreviewWorker.Program.HandleCommand(sessions, JsonSerializer.Serialize(new
+            {
+                id = "2",
+                sessionId = "tab-2",
+                cmd = "mountBytes",
+                dllBase64 = Convert.ToBase64String(c2.DllBytes!),
+                componentType = c2.TargetTypeName,
+            }));
+
+            Assert.Equal(2, sessions.Count);
+            Assert.Contains("\"type\":\"frame\"", r1);
+            Assert.Contains("\"type\":\"frame\"", r2);
+
+            string h1 = AwAUI.PreviewWorker.Program.HandleCommand(sessions, JsonSerializer.Serialize(new
+            {
+                id = "3",
+                sessionId = "tab-1",
+                cmd = "highlight",
+                elementId = "tab-one",
+            }));
+            string h2 = AwAUI.PreviewWorker.Program.HandleCommand(sessions, JsonSerializer.Serialize(new
+            {
+                id = "4",
+                sessionId = "tab-2",
+                cmd = "highlight",
+                elementId = "tab-two",
+            }));
+            Assert.Contains("\"Found\":true", h1);
+            Assert.Contains("\"Found\":true", h2);
+
+            string closed = AwAUI.PreviewWorker.Program.HandleCommand(sessions, JsonSerializer.Serialize(new
+            {
+                id = "5",
+                sessionId = "tab-1",
+                cmd = "closeSession",
+            }));
+            Assert.Contains("\"activeSessions\":1", closed);
+            Assert.Single(sessions);
+        }
+        finally
+        {
+            foreach (var s in sessions.Values) s.Dispose();
+        }
     }
 }

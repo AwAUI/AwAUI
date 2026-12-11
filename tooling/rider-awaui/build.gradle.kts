@@ -16,7 +16,7 @@ repositories {
 
 dependencies {
     intellijPlatform {
-        rider("2025.1")
+        rider("2025.1", useInstaller = false)
         pluginVerifier()
         zipSigner()
     }
@@ -27,6 +27,7 @@ kotlin {
 }
 
 intellijPlatform {
+    buildSearchableOptions = false
     pluginConfiguration {
         id = "com.awaui.rider"
         name = "AwAUI"

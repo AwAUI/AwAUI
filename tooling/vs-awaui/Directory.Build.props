@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup>
+    <!-- Isolate the Visual Studio VSIX project from the root .NET 10/11 SDK Directory.Build.props & CPM -->
+    <LangVersion>12.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+</Project>

@@ -368,9 +368,74 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  package-vs:
+    name: Package Visual Studio Extension (.vsix)
+    needs: [ build-server ]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Download staged IDE server
+        uses: actions/download-artifact@v4
+        with:
+          name: ide-server-raw
+          path: tooling/vs-awaui/server
+
+      - name: Stamp version & build Visual Studio .vsix
+        shell: pwsh
+        env:
+          TOOL_VERSION: ${{ needs.build-server.outputs.version }}
+          VS_VERSION: ${{ needs.build-server.outputs.vscode_version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifestPath = 'tooling/vs-awaui/source.extension.vsixmanifest'
+          $xml = [xml](Get-Content $manifestPath -Raw)
+          $ns = New-Object System.Xml.XmlNamespaceManager($xml.NameTable)
+          $ns.AddNamespace('v', 'http://schemas.microsoft.com/developer/vsx-schema/2011')
+          $identity = $xml.SelectSingleNode('//v:Identity', $ns)
+          $identity.SetAttribute('Version', $env:VS_VERSION)
+          $xml.Save((Resolve-Path $manifestPath))
+
+          msbuild tooling/vs-awaui/AwAUI.VisualStudio.csproj /t:Restore,Build /p:Configuration=Release /p:DeployExtension=false /v:minimal /nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          New-Item -ItemType Directory -Force -Path artifacts/dist | Out-Null
+          $builtVsix = Get-ChildItem -Path tooling/vs-awaui/bin/Release -Recurse -Filter '*.vsix' | Select-Object -First 1
+          if (-not $builtVsix) { throw 'Visual Studio .vsix was not produced!' }
+
+          $outVsix = "artifacts/dist/awaui-vs-$($env:TOOL_VERSION).vsix"
+          Copy-Item $builtVsix.FullName $outVsix -Force
+          Get-Item $outVsix | Format-Table Name, Length
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $outVsix))
+          try {
+            $entries = $zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') }
+            foreach ($req in @('AwAUI.VisualStudio.dll', 'Grammars/awaui.tmLanguage.json', 'server/awaui-lsp.dll', 'server/awaui-preview.dll', 'server/AwAUI.HotReload.Agent.dll')) {
+              if (-not ($entries -contains $req)) {
+                throw "Missing required entry '$req' inside $outVsix!"
+              }
+            }
+          } finally {
+            $zip.Dispose()
+          }
+          Write-Host "Verified all required Visual Studio VSIX entries inside $outVsix."
+
+      - name: Upload Visual Studio .vsix artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: awaui-vs-vsix
+          path: artifacts/dist/awaui-vs-*.vsix
+          if-no-files-found: error
+          retention-days: 30
+
   attach-release:
     name: Attach IDE Packages to GitHub Release
-    needs: [ build-server, package-vscode, package-rider ]
+    needs: [ build-server, package-vscode, package-rider, package-vs ]
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -385,6 +450,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: awaui-rider-zip
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: awaui-vs-vsix
           path: release-assets
 
       - uses: actions/download-artifact@v4

@@ -36,21 +36,28 @@ public static class Program
 
     static int RunStdioMode()
     {
-        using var session = new PreviewSession();
-        string? line;
-        while ((line = Console.In.ReadLine()) is not null)
+        var sessions = new Dictionary<string, PreviewSession>(StringComparer.Ordinal);
+        try
         {
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            string response = HandleCommand(session, line);
-            Console.Out.WriteLine(response);
-            Console.Out.Flush();
+            string? line;
+            while ((line = Console.In.ReadLine()) is not null)
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                string response = HandleCommand(sessions, line);
+                Console.Out.WriteLine(response);
+                Console.Out.Flush();
+            }
+            return 0;
         }
-        return 0;
+        finally
+        {
+            foreach (PreviewSession s in sessions.Values) s.Dispose();
+        }
     }
 
     static int RunWebSocketMode(Uri endpoint)
     {
-        using var session = new PreviewSession();
+        var sessions = new Dictionary<string, PreviewSession>(StringComparer.Ordinal);
         using var queue = new BlockingCollection<(string Message, Action<string> Reply)>();
         using var cts = new CancellationTokenSource();
 
@@ -91,10 +98,18 @@ public static class Program
             }
         });
 
-        // Main thread pumps HeadlessPlatform / PreviewSession commands
-        foreach (var (msg, reply) in queue.GetConsumingEnumerable())
+        // Main thread pumps HeadlessPlatform / PreviewSession commands (shared across all multi-tab sessionIds!)
+        try
         {
-            reply(HandleCommand(session, msg));
+            foreach (var (msg, reply) in queue.GetConsumingEnumerable())
+            {
+                reply(HandleCommand(sessions, msg));
+            }
+        }
+        finally
+        {
+            foreach (PreviewSession s in sessions.Values) s.Dispose();
+            sessions.Clear();
         }
 
         cts.Cancel();
@@ -108,7 +123,7 @@ public static class Program
         await ws.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, ct).ConfigureAwait(false);
     }
 
-    public static string HandleCommand(PreviewSession session, string json)
+    public static string HandleCommand(Dictionary<string, PreviewSession> sessions, string json)
     {
         string reqId = string.Empty;
         try
@@ -117,123 +132,194 @@ public static class Program
             JsonElement root = doc.RootElement;
             reqId = root.TryGetProperty("id", out var idEl) ? idEl.ToString() : string.Empty;
             string cmd = root.TryGetProperty("cmd", out var c) ? (c.GetString() ?? string.Empty) : string.Empty;
+            string sessionId = root.TryGetProperty("sessionId", out var sid) && sid.ValueKind == JsonValueKind.String
+                && !string.IsNullOrWhiteSpace(sid.GetString())
+                ? sid.GetString()!
+                : "default";
 
-            switch (cmd)
+            if (cmd == "closeSession")
             {
-                case "mount":
-                {
-                    string asm = root.GetProperty("assemblyPath").GetString() ?? string.Empty;
-                    string typeName = root.GetProperty("componentType").GetString() ?? string.Empty;
-                    string? variant = root.TryGetProperty("variantId", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-                    IReadOnlyList<PreviewVariantDescriptor> variants = session.LoadAssemblyAndMount(asm, typeName, variant);
-                    PreviewFrameOutput frame = session.RenderFrame();
-                    IReadOnlyList<PreviewPropDescriptor> props = session.GetProps();
-                    return SerializeFrame(reqId, frame, variants, props);
-                }
-
-                case "env":
-                {
-                    PreviewFrameOutput frame = session.ApplyEnvironment(
-                        GetOptInt(root, "width"),
-                        GetOptInt(root, "height"),
-                        GetOptDouble(root, "scale"),
-                        GetOptBool(root, "dark"),
-                        GetOptBool(root, "highContrast"),
-                        GetOptBool(root, "reducedMotion"),
-                        GetOptDouble(root, "fontScale"),
-                        GetOptBool(root, "rtl"));
-                    return SerializeFrame(reqId, frame, null, null);
-                }
-
-                case "pointer":
-                {
-                    string kind = root.GetProperty("kind").GetString() ?? "move";
-                    double x = root.GetProperty("x").GetDouble();
-                    double y = root.GetProperty("y").GetDouble();
-                    int button = root.TryGetProperty("button", out var b) ? b.GetInt32() : -1;
-                    int buttons = root.TryGetProperty("buttons", out var bs) ? bs.GetInt32() : 0;
-                    return SerializeFrame(reqId, session.HandlePointer(kind, x, y, button, buttons), null, null);
-                }
-
-                case "wheel":
-                {
-                    double x = root.GetProperty("x").GetDouble();
-                    double y = root.GetProperty("y").GetDouble();
-                    double dy = root.TryGetProperty("deltaY", out var d1) ? d1.GetDouble() : 0;
-                    double dx = root.TryGetProperty("deltaX", out var d2) ? d2.GetDouble() : 0;
-                    return SerializeFrame(reqId, session.HandleWheel(x, y, dy, dx), null, null);
-                }
-
-                case "key":
-                {
-                    string kind = root.GetProperty("kind").GetString() ?? "down";
-                    string key = root.GetProperty("key").GetString() ?? string.Empty;
-                    return SerializeFrame(reqId, session.HandleKey(
-                        kind, key,
-                        GetOptBool(root, "shift") == true,
-                        GetOptBool(root, "ctrl") == true,
-                        GetOptBool(root, "alt") == true,
-                        GetOptBool(root, "meta") == true), null, null);
-                }
-
-                case "text":
-                {
-                    string txt = root.GetProperty("text").GetString() ?? string.Empty;
-                    return SerializeFrame(reqId, session.HandleTextInput(txt), null, null);
-                }
-
-                case "stepAnimation":
-                {
-                    double ms = root.TryGetProperty("deltaMs", out var m) ? m.GetDouble() : 16.0;
-                    return SerializeFrame(reqId, session.StepAnimation(ms), null, null);
-                }
-
-                case "setProp":
-                {
-                    string name = root.GetProperty("name").GetString() ?? string.Empty;
-                    string? val = root.TryGetProperty("value", out var v) ? v.GetString() : null;
-                    return SerializeFrame(reqId, session.SetProp(name, val), null, session.GetProps());
-                }
-
-                case "inspect":
-                {
-                    double x = root.GetProperty("x").GetDouble();
-                    double y = root.GetProperty("y").GetDouble();
-                    PreviewInspectResult info = session.InspectAt(x, y);
-                    return JsonSerializer.Serialize(new { type = "inspectResult", id = reqId, info });
-                }
-
-                case "stylePatch":
-                {
-                    string key = root.TryGetProperty("key", out var k) ? (k.GetString() ?? "preview") : "preview";
-                    string css = root.GetProperty("css").GetString() ?? string.Empty;
-                    bool isApp = GetOptBool(root, "isAppStyleSheet") == true;
-                    string? ct = root.TryGetProperty("componentTypeName", out var ctn) && ctn.ValueKind == JsonValueKind.String ? ctn.GetString() : null;
-                    bool isGlobal = GetOptBool(root, "isGlobalComponentStyle") == true;
-                    return SerializeFrame(reqId, session.ApplyStylePatch(key, css, isApp, ct, isGlobal), null, null);
-                }
-
-                case "componentPatch":
-                {
-                    string targetType = root.GetProperty("targetTypeName").GetString() ?? string.Empty;
-                    string patchId = root.GetProperty("patchId").GetString() ?? Guid.NewGuid().ToString("N");
-                    byte[] dll = Convert.FromBase64String(root.GetProperty("dllBase64").GetString() ?? string.Empty);
-                    byte[]? pdb = root.TryGetProperty("pdbBase64", out var pb) && pb.ValueKind == JsonValueKind.String
-                        ? Convert.FromBase64String(pb.GetString() ?? string.Empty)
-                        : null;
-                    string? scoped = root.TryGetProperty("scopedCss", out var sc) && sc.ValueKind == JsonValueKind.String ? sc.GetString() : null;
-                    string? global = root.TryGetProperty("globalCss", out var gc) && gc.ValueKind == JsonValueKind.String ? gc.GetString() : null;
-                    bool overrideStyles = GetOptBool(root, "overrideStyles") == true;
-                    return SerializeFrame(reqId, session.ApplyComponentPatch(targetType, patchId, dll, pdb, scoped, global, overrideStyles), null, session.GetProps());
-                }
-
-                default:
-                    return JsonSerializer.Serialize(new { type = "error", id = reqId, error = $"Unknown command '{cmd}'." });
+                if (sessions.Remove(sessionId, out PreviewSession? old))
+                    old.Dispose();
+                return JsonSerializer.Serialize(new { type = "closed", id = reqId, sessionId, activeSessions = sessions.Count });
             }
+
+            if (!sessions.TryGetValue(sessionId, out PreviewSession? session))
+            {
+                session = new PreviewSession();
+                sessions[sessionId] = session;
+            }
+
+            return HandleCommand(session, root, reqId);
         }
         catch (Exception ex)
         {
             return JsonSerializer.Serialize(new { type = "error", id = reqId, error = ex.InnerException?.Message ?? ex.Message });
+        }
+    }
+
+    public static string HandleCommand(PreviewSession session, string json)
+    {
+        string reqId = string.Empty;
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            JsonElement root = doc.RootElement;
+            reqId = root.TryGetProperty("id", out var idEl) ? idEl.ToString() : string.Empty;
+            return HandleCommand(session, root, reqId);
+        }
+        catch (Exception ex)
+        {
+            return JsonSerializer.Serialize(new { type = "error", id = reqId, error = ex.InnerException?.Message ?? ex.Message });
+        }
+    }
+
+    static string HandleCommand(PreviewSession session, JsonElement root, string reqId)
+    {
+        string cmd = root.TryGetProperty("cmd", out var c) ? (c.GetString() ?? string.Empty) : string.Empty;
+
+        switch (cmd)
+        {
+            case "mount":
+            {
+                string asm = root.GetProperty("assemblyPath").GetString() ?? string.Empty;
+                string typeName = root.GetProperty("componentType").GetString() ?? string.Empty;
+                string? variant = root.TryGetProperty("variantId", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+                IReadOnlyList<PreviewVariantDescriptor> variants = session.LoadAssemblyAndMount(asm, typeName, variant);
+                PreviewFrameOutput frame = session.RenderFrame();
+                IReadOnlyList<PreviewPropDescriptor> props = session.GetProps();
+                return SerializeFrame(reqId, frame, variants, props);
+            }
+
+            case "mountBytes":
+            {
+                byte[] dll = Convert.FromBase64String(root.GetProperty("dllBase64").GetString() ?? string.Empty);
+                byte[]? pdb = root.TryGetProperty("pdbBase64", out var pb) && pb.ValueKind == JsonValueKind.String
+                    ? Convert.FromBase64String(pb.GetString() ?? string.Empty)
+                    : null;
+                string typeName = root.GetProperty("componentType").GetString() ?? string.Empty;
+                string? variant = root.TryGetProperty("variantId", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+                string? probeDir = root.TryGetProperty("probeDirectory", out var pd) && pd.ValueKind == JsonValueKind.String ? pd.GetString() : null;
+                IReadOnlyList<PreviewVariantDescriptor> variants = session.LoadStandaloneBytesAndMount(dll, pdb, typeName, variant, probeDir);
+                PreviewFrameOutput frame = session.RenderFrame();
+                IReadOnlyList<PreviewPropDescriptor> props = session.GetProps();
+                return SerializeFrame(reqId, frame, variants, props);
+            }
+
+            case "env":
+            {
+                PreviewFrameOutput frame = session.ApplyEnvironment(
+                    GetOptInt(root, "width"),
+                    GetOptInt(root, "height"),
+                    GetOptDouble(root, "scale"),
+                    GetOptBool(root, "dark"),
+                    GetOptBool(root, "highContrast"),
+                    GetOptBool(root, "reducedMotion"),
+                    GetOptDouble(root, "fontScale"),
+                    GetOptBool(root, "rtl"));
+                return SerializeFrame(reqId, frame, null, null);
+            }
+
+            case "pointer":
+            {
+                string kind = root.GetProperty("kind").GetString() ?? "move";
+                double x = root.GetProperty("x").GetDouble();
+                double y = root.GetProperty("y").GetDouble();
+                int button = root.TryGetProperty("button", out var b) ? b.GetInt32() : -1;
+                int buttons = root.TryGetProperty("buttons", out var bs) ? bs.GetInt32() : 0;
+                return SerializeFrame(reqId, session.HandlePointer(kind, x, y, button, buttons), null, null);
+            }
+
+            case "wheel":
+            {
+                double x = root.GetProperty("x").GetDouble();
+                double y = root.GetProperty("y").GetDouble();
+                double dy = root.TryGetProperty("deltaY", out var d1) ? d1.GetDouble() : 0;
+                double dx = root.TryGetProperty("deltaX", out var d2) ? d2.GetDouble() : 0;
+                return SerializeFrame(reqId, session.HandleWheel(x, y, dy, dx), null, null);
+            }
+
+            case "key":
+            {
+                string kind = root.GetProperty("kind").GetString() ?? "down";
+                string key = root.GetProperty("key").GetString() ?? string.Empty;
+                return SerializeFrame(reqId, session.HandleKey(
+                    kind, key,
+                    GetOptBool(root, "shift") == true,
+                    GetOptBool(root, "ctrl") == true,
+                    GetOptBool(root, "alt") == true,
+                    GetOptBool(root, "meta") == true), null, null);
+            }
+
+            case "text":
+            {
+                string txt = root.GetProperty("text").GetString() ?? string.Empty;
+                return SerializeFrame(reqId, session.HandleTextInput(txt), null, null);
+            }
+
+            case "stepAnimation":
+            {
+                double ms = root.TryGetProperty("deltaMs", out var m) ? m.GetDouble() : 16.0;
+                return SerializeFrame(reqId, session.StepAnimation(ms), null, null);
+            }
+
+            case "setProp":
+            {
+                string name = root.GetProperty("name").GetString() ?? string.Empty;
+                string? val = root.TryGetProperty("value", out var v) ? v.GetString() : null;
+                return SerializeFrame(reqId, session.SetProp(name, val), null, session.GetProps());
+            }
+
+            case "inspect":
+            {
+                double x = root.GetProperty("x").GetDouble();
+                double y = root.GetProperty("y").GetDouble();
+                PreviewInspectResult info = session.InspectAt(x, y);
+                return JsonSerializer.Serialize(new { type = "inspectResult", id = reqId, info });
+            }
+
+            case "highlight":
+            {
+                string? tag = root.TryGetProperty("tag", out var tg) && tg.ValueKind == JsonValueKind.String ? tg.GetString() : null;
+                string? elId = root.TryGetProperty("elementId", out var ei) && ei.ValueKind == JsonValueKind.String ? ei.GetString() : null;
+                string? cls = root.TryGetProperty("className", out var cl) && cl.ValueKind == JsonValueKind.String ? cl.GetString() : null;
+                int occ = GetOptInt(root, "occurrence") ?? 0;
+                PreviewInspectResult info = session.HighlightElement(tag, elId, cls, occ);
+                return JsonSerializer.Serialize(new { type = "inspectResult", id = reqId, info });
+            }
+
+            case "tree":
+            {
+                PreviewVisualNode? tree = session.GetVisualTree();
+                return JsonSerializer.Serialize(new { type = "visualTree", id = reqId, root = tree });
+            }
+
+            case "stylePatch":
+            {
+                string key = root.TryGetProperty("key", out var k) ? (k.GetString() ?? "preview") : "preview";
+                string css = root.GetProperty("css").GetString() ?? string.Empty;
+                bool isApp = GetOptBool(root, "isAppStyleSheet") == true;
+                string? ct = root.TryGetProperty("componentTypeName", out var ctn) && ctn.ValueKind == JsonValueKind.String ? ctn.GetString() : null;
+                bool isGlobal = GetOptBool(root, "isGlobalComponentStyle") == true;
+                return SerializeFrame(reqId, session.ApplyStylePatch(key, css, isApp, ct, isGlobal), null, null);
+            }
+
+            case "componentPatch":
+            {
+                string targetType = root.GetProperty("targetTypeName").GetString() ?? string.Empty;
+                string patchId = root.GetProperty("patchId").GetString() ?? Guid.NewGuid().ToString("N");
+                byte[] dll = Convert.FromBase64String(root.GetProperty("dllBase64").GetString() ?? string.Empty);
+                byte[]? pdb = root.TryGetProperty("pdbBase64", out var pb) && pb.ValueKind == JsonValueKind.String
+                    ? Convert.FromBase64String(pb.GetString() ?? string.Empty)
+                    : null;
+                string? scoped = root.TryGetProperty("scopedCss", out var sc) && sc.ValueKind == JsonValueKind.String ? sc.GetString() : null;
+                string? global = root.TryGetProperty("globalCss", out var gc) && gc.ValueKind == JsonValueKind.String ? gc.GetString() : null;
+                bool overrideStyles = GetOptBool(root, "overrideStyles") == true;
+                return SerializeFrame(reqId, session.ApplyComponentPatch(targetType, patchId, dll, pdb, scoped, global, overrideStyles), null, session.GetProps());
+            }
+
+            default:
+                return JsonSerializer.Serialize(new { type = "error", id = reqId, error = $"Unknown command '{cmd}'." });
         }
     }
 

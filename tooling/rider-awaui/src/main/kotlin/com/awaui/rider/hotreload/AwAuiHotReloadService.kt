@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Project-level F5 Debug Hot Reload coordinator client for JetBrains Rider.
- * Launches the shared `awaui-lsp` daemon's `awaui/hotReload/*` coordinator, exposes the
+ * Launches the shared `awaui-lsp` daemon's `awaui/hotReload` coordinator, exposes the
  * environment variables (`AWAUI_HOTRELOAD_ENDPOINT`, `DOTNET_STARTUP_HOOKS`,
  * `DOTNET_MODIFIABLE_ASSEMBLIES=debug`, `AwAUI_HOTRELOAD=1`) for Rider debug run configurations,
  * and pushes Style / Collectible-ALC Component patches automatically whenever `.awaui` or `.css`
@@ -201,8 +201,8 @@ class AwAuiHotReloadService(private val project: Project) : Disposable {
     private fun notify(message: String, type: NotificationType) {
         NotificationGroupManager.getInstance()
             .getNotificationGroup("AwAUI.HotReload")
-            .createNotification(message, type)
-            .notify(project)
+            ?.createNotification(message, type)
+            ?.notify(project)
     }
 
     override fun dispose() {

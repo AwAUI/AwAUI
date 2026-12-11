@@ -109,7 +109,6 @@
     <Project Path="samples/ControlCatalog/ControlCatalog.Browser/ControlCatalog.Browser.csproj" />
     <Project Path="samples/ShadcnGallery/ShadcnGallery/ShadcnGallery.csproj" />
     <Project Path="samples/ShadcnGallery/ShadcnGallery.Desktop/ShadcnGallery.Desktop.csproj" />
-    <Project Path="samples/ShadcnGallery/ShadcnGallery.Browser/ShadcnGallery.Browser.csproj" />
     <Project Path="samples/WorkspaceApp/WorkspaceApp/WorkspaceApp.csproj" />
     <Project Path="samples/WorkspaceApp/WorkspaceApp.Desktop/WorkspaceApp.Desktop.csproj" />
     <Project Path="samples/WorkspaceApp/WorkspaceApp.Browser/WorkspaceApp.Browser.csproj" />

@@ -11,23 +11,31 @@ using AwAUI.LanguageServer.Workspace;
 namespace AwAUI.LanguageServer.Preview;
 
 /// <summary>
-/// Live Preview Orchestrator mounted as a custom handler on <see cref="LanguageServer"/> (Phase 3).
-/// Bridges VS Code Webviews &amp; JetBrains Rider Split Editors to the out-of-process
-/// <c>AwAUI.PreviewWorker</c> via a loopback WebSocket hub and streams unsaved <c>.awaui</c>/<c>.css</c>
-/// edits directly through <see cref="HotPatchCompiler"/>.
+/// Live Preview Orchestrator mounted as a custom handler on <see cref="LanguageServer"/> (Phase 3 + VS Designer).
+/// Bridges VS Code Webviews, JetBrains Rider Split Editors, and Visual Studio WPF Split Designers to the
+/// out-of-process <c>AwAUI.PreviewWorker</c> via a loopback WebSocket hub.
+/// Supports multi-document <c>sessionId</c> isolation, standalone unbuilt single-file fallback,
+/// WPF-style "Disable project code" safe mode, and unsaved <c>.awaui</c>/<c>.css</c> live hot-patching.
 /// </summary>
 public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
 {
+    sealed class SessionRecord
+    {
+        public string Uri { get; set; } = string.Empty;
+        public string ComponentType { get; set; } = string.Empty;
+        public bool IsStandalone { get; set; }
+        public bool DisableProjectCode { get; set; }
+    }
+
     readonly AwAuiLanguageService _languageService;
     readonly LoopbackWebSocketHub _hub = new();
     readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _pendingReplies = new(StringComparer.Ordinal);
+    readonly ConcurrentDictionary<string, SessionRecord> _sessions = new(StringComparer.Ordinal);
     readonly object _workerLock = new();
 
     Process? _workerProcess;
     WebSocketClientSession? _workerSession;
     TaskCompletionSource<bool>? _workerReady;
-    string? _activeUri;
-    string? _activeTypeName;
 
     public PreviewOrchestrator(AwAuiLanguageService languageService)
     {
@@ -47,13 +55,22 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
         JsonRpcTransport transport,
         CancellationToken cancellationToken)
     {
+        string sessionId = @params.ValueKind == JsonValueKind.Object
+            && @params.TryGetProperty("sessionId", out var sid)
+            && sid.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(sid.GetString())
+            ? sid.GetString()!
+            : "default";
+
         switch (method)
         {
             case "awaui/preview/open":
             {
                 string uri = @params.TryGetProperty("uri", out var u) ? (u.GetString() ?? string.Empty) : string.Empty;
                 string? variantId = @params.TryGetProperty("variantId", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-                string responseJson = await OpenPreviewAsync(uri, variantId, cancellationToken).ConfigureAwait(false);
+                string? text = @params.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+                bool disableProjectCode = @params.TryGetProperty("disableProjectCode", out var dpc) && dpc.ValueKind == JsonValueKind.True;
+                string responseJson = await OpenPreviewAsync(uri, variantId, cancellationToken, sessionId, text, disableProjectCode).ConfigureAwait(false);
                 if (hasId) await WriteRawJsonResultAsync(transport, idElement, responseJson, cancellationToken).ConfigureAwait(false);
                 break;
             }
@@ -61,7 +78,7 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
             case "awaui/preview/command":
             {
                 string rawCmd = @params.GetRawText();
-                string responseJson = await ForwardCommandAsync(rawCmd, cancellationToken).ConfigureAwait(false);
+                string responseJson = await ForwardCommandAsync(rawCmd, cancellationToken, sessionId).ConfigureAwait(false);
                 if (hasId) await WriteRawJsonResultAsync(transport, idElement, responseJson, cancellationToken).ConfigureAwait(false);
                 break;
             }
@@ -70,62 +87,139 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
             {
                 string uri = @params.TryGetProperty("uri", out var u) ? (u.GetString() ?? string.Empty) : string.Empty;
                 string? text = @params.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
-                string responseJson = await ApplyLiveEditAsync(uri, text, cancellationToken).ConfigureAwait(false);
+                string responseJson = await ApplyLiveEditAsync(uri, text, cancellationToken, sessionId).ConfigureAwait(false);
                 if (hasId) await WriteRawJsonResultAsync(transport, idElement, responseJson, cancellationToken).ConfigureAwait(false);
                 break;
             }
 
             case "awaui/preview/close":
             {
-                StopWorker();
+                bool hasExplicitSession = @params.ValueKind == JsonValueKind.Object
+                    && @params.TryGetProperty("sessionId", out var closeSid)
+                    && closeSid.ValueKind == JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(closeSid.GetString());
+
+                if (hasExplicitSession)
+                {
+                    await CloseSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    _sessions.Clear();
+                    StopWorker();
+                }
+
                 if (hasId) await WriteRawJsonResultAsync(transport, idElement, "{\"closed\":true}", cancellationToken).ConfigureAwait(false);
                 break;
             }
         }
     }
 
-    public async Task<string> OpenPreviewAsync(string uri, string? variantId, CancellationToken ct)
+    public async Task<string> OpenPreviewAsync(
+        string uri,
+        string? variantId,
+        CancellationToken ct,
+        string sessionId = "default",
+        string? textOverride = null,
+        bool disableProjectCode = false)
     {
         string? filePath = AwAuiLanguageService.TryGetLocalPath(uri) ?? (File.Exists(uri) ? uri : null);
         if (string.IsNullOrEmpty(filePath))
             return JsonSerializer.Serialize(new { type = "error", error = "Invalid document URI for preview." });
 
         ProjectContext? project = _languageService.Workspace.GetOrLoadProjectForFile(filePath);
-        if (project is null || string.IsNullOrEmpty(project.TargetPath) || !File.Exists(project.TargetPath))
-        {
-            return JsonSerializer.Serialize(new
-            {
-                type = "error",
-                error = "Project assembly not built yet. Run `dotnet build` once so Live Preview can load the component assembly.",
-            });
-        }
-
-        string ns = project.InferNamespace(filePath);
-        string cls = ProjectContext.SanitizeIdentifier(Path.GetFileNameWithoutExtension(filePath));
-        string componentType = $"{ns}.{cls}";
+        bool hasBuiltTarget = !disableProjectCode
+            && project is not null
+            && !string.IsNullOrEmpty(project.TargetPath)
+            && File.Exists(project.TargetPath);
 
         if (!await EnsureWorkerConnectedAsync(ct).ConfigureAwait(false))
         {
             return JsonSerializer.Serialize(new { type = "error", error = "Failed to start AwAUI.PreviewWorker process." });
         }
 
-        _activeUri = uri;
-        _activeTypeName = componentType;
-
         string id = Guid.NewGuid().ToString("N");
-        string mountCmd = JsonSerializer.Serialize(new
+
+        if (hasBuiltTarget)
+        {
+            string ns = project!.InferNamespace(filePath);
+            string cls = ProjectContext.SanitizeIdentifier(Path.GetFileNameWithoutExtension(filePath));
+            string componentType = $"{ns}.{cls}";
+
+            _sessions[sessionId] = new SessionRecord
+            {
+                Uri = uri,
+                ComponentType = componentType,
+                IsStandalone = false,
+                DisableProjectCode = false,
+            };
+
+            string mountCmd = JsonSerializer.Serialize(new
+            {
+                id,
+                sessionId,
+                cmd = "mount",
+                assemblyPath = project.TargetPath,
+                componentType,
+                variantId,
+            });
+
+            return await SendWorkerRequestAsync(id, mountCmd, ct).ConfigureAwait(false);
+        }
+
+        // Standalone single-file fallback (unbuilt project OR WPF-style "Disable project code" safe mode!)
+        string content = textOverride ?? (File.Exists(filePath!) ? await File.ReadAllTextAsync(filePath!, ct).ConfigureAwait(false) : string.Empty);
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            return JsonSerializer.Serialize(new
+            {
+                type = "error",
+                error = "Project assembly not built yet and file content is empty. Run `dotnet build` once to enable full project preview.",
+            });
+        }
+
+        HotPatchCompileResult standalone = HotPatchCompiler.CompileStandalonePreview(content, filePath!, project, disableProjectCode);
+        if (!standalone.Ok || standalone.DllBytes is null || standalone.TargetTypeName is null)
+        {
+            string hint = disableProjectCode
+                ? $"Safe-mode preview compile error: {standalone.Error}"
+                : $"Project not built yet (and standalone preview could not resolve all project types): {standalone.Error}";
+            return JsonSerializer.Serialize(new { type = "error", error = hint, needsBuild = !disableProjectCode });
+        }
+
+        _sessions[sessionId] = new SessionRecord
+        {
+            Uri = uri,
+            ComponentType = standalone.TargetTypeName,
+            IsStandalone = true,
+            DisableProjectCode = disableProjectCode,
+        };
+
+        if (!string.IsNullOrEmpty(standalone.TailwindCss) && !string.IsNullOrEmpty(standalone.TailwindKey))
+        {
+            await SendStylePatchToSessionAsync(sessionId, id + "_tw", standalone.TailwindKey!, standalone.TailwindCss!, isApp: true, ct).ConfigureAwait(false);
+        }
+
+        string? probeDir = !string.IsNullOrEmpty(project?.TargetPath)
+            ? Path.GetDirectoryName(project!.TargetPath)
+            : Path.GetDirectoryName(filePath);
+
+        string mountBytesCmd = JsonSerializer.Serialize(new
         {
             id,
-            cmd = "mount",
-            assemblyPath = project.TargetPath,
-            componentType,
+            sessionId,
+            cmd = "mountBytes",
+            dllBase64 = Convert.ToBase64String(standalone.DllBytes),
+            pdbBase64 = standalone.PdbBytes is { Length: > 0 } ? Convert.ToBase64String(standalone.PdbBytes) : null,
+            componentType = standalone.TargetTypeName,
             variantId,
+            probeDirectory = probeDir,
         });
 
-        return await SendWorkerRequestAsync(id, mountCmd, ct).ConfigureAwait(false);
+        return await SendWorkerRequestAsync(id, mountBytesCmd, ct).ConfigureAwait(false);
     }
 
-    public async Task<string> ForwardCommandAsync(string commandJson, CancellationToken ct)
+    public async Task<string> ForwardCommandAsync(string commandJson, CancellationToken ct, string sessionId = "default")
     {
         if (_workerSession is null || !_workerSession.IsOpen)
             return JsonSerializer.Serialize(new { type = "error", error = "Preview session is not active." });
@@ -137,9 +231,10 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
         {
             w.WriteStartObject();
             w.WriteString("id", id);
+            w.WriteString("sessionId", sessionId);
             foreach (JsonProperty prop in doc.RootElement.EnumerateObject())
             {
-                if (prop.Name == "id") continue;
+                if (prop.Name is "id" or "sessionId") continue;
                 prop.WriteTo(w);
             }
             w.WriteEndObject();
@@ -149,7 +244,7 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
         return await SendWorkerRequestAsync(id, payload, ct).ConfigureAwait(false);
     }
 
-    public async Task<string> ApplyLiveEditAsync(string uri, string? textOverride, CancellationToken ct)
+    public async Task<string> ApplyLiveEditAsync(string uri, string? textOverride, CancellationToken ct, string sessionId = "default")
     {
         if (_workerSession is null || !_workerSession.IsOpen)
             return JsonSerializer.Serialize(new { type = "ignored", reason = "No active preview." });
@@ -165,18 +260,16 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
         // L1 Fast Style Patch (<10ms)
         if (filePath!.EndsWith(".css", StringComparison.OrdinalIgnoreCase))
         {
-            string cmd = JsonSerializer.Serialize(new
-            {
-                id,
-                cmd = "stylePatch",
-                key = $"preview:{Path.GetFileName(filePath)}",
-                css = content,
-                isAppStyleSheet = false,
-            });
-            return await SendWorkerRequestAsync(id, cmd, ct).ConfigureAwait(false);
+            return await SendStylePatchToSessionAsync(sessionId, id, $"preview:{Path.GetFileName(filePath)}", content, isApp: false, ct).ConfigureAwait(false);
         }
 
-        // L2 In-Memory Roslyn Hot-Swap Patch (~50ms, state-preserving!)
+        // If this session was mounted in standalone/safe mode, recompile standalone seamlessly
+        if (_sessions.TryGetValue(sessionId, out SessionRecord? rec) && rec.IsStandalone)
+        {
+            return await OpenPreviewAsync(uri, variantId: null, ct, sessionId, content, rec.DisableProjectCode).ConfigureAwait(false);
+        }
+
+        // L2 In-Memory Roslyn Hot-Swap Patch (~50-70ms, state-preserving!)
         HotPatchCompileResult compiled = HotPatchCompiler.CompileAwauiPatch(content, filePath, project);
         if (!compiled.Ok || compiled.DllBytes is null || compiled.TargetTypeName is null)
         {
@@ -185,21 +278,13 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
 
         if (!string.IsNullOrEmpty(compiled.TailwindCss) && !string.IsNullOrEmpty(compiled.TailwindKey))
         {
-            string twId = id + "_tw";
-            string twCmd = JsonSerializer.Serialize(new
-            {
-                id = twId,
-                cmd = "stylePatch",
-                key = compiled.TailwindKey,
-                css = compiled.TailwindCss,
-                isAppStyleSheet = true,
-            });
-            await SendWorkerRequestAsync(twId, twCmd, ct).ConfigureAwait(false);
+            await SendStylePatchToSessionAsync(sessionId, id + "_tw", compiled.TailwindKey!, compiled.TailwindCss!, isApp: true, ct).ConfigureAwait(false);
         }
 
         string patchCmd = JsonSerializer.Serialize(new
         {
             id,
+            sessionId,
             cmd = "componentPatch",
             targetTypeName = compiled.TargetTypeName,
             patchId = compiled.PatchId,
@@ -211,6 +296,35 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
         });
 
         return await SendWorkerRequestAsync(id, patchCmd, ct).ConfigureAwait(false);
+    }
+
+    async Task CloseSessionAsync(string sessionId, CancellationToken ct)
+    {
+        _sessions.TryRemove(sessionId, out _);
+        if (_workerSession is { IsOpen: true })
+        {
+            string id = Guid.NewGuid().ToString("N");
+            string cmd = JsonSerializer.Serialize(new { id, sessionId, cmd = "closeSession" });
+            await SendWorkerRequestAsync(id, cmd, ct).ConfigureAwait(false);
+        }
+        if (_sessions.IsEmpty)
+        {
+            StopWorker();
+        }
+    }
+
+    Task<string> SendStylePatchToSessionAsync(string sessionId, string id, string key, string css, bool isApp, CancellationToken ct)
+    {
+        string cmd = JsonSerializer.Serialize(new
+        {
+            id,
+            sessionId,
+            cmd = "stylePatch",
+            key,
+            css,
+            isAppStyleSheet = isApp,
+        });
+        return SendWorkerRequestAsync(id, cmd, ct);
     }
 
     async Task<bool> EnsureWorkerConnectedAsync(CancellationToken ct)
@@ -366,6 +480,7 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
 
     public void Dispose()
     {
+        _sessions.Clear();
         StopWorker();
         _hub.Dispose();
     }
