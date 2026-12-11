@@ -446,50 +446,47 @@ public sealed class TailwindIntrospection
 
         var merger = TailwindMerger.Default;
         int n = list.Count;
-        var parent = new int[n];
-        for (int i = 0; i < n; i++) parent[i] = i;
 
+        // 先对全量类名做一次合并，确定最终存活集合。
+        // 注意：不能只依赖逐对 union-find——那样会把「都被 p-4 覆盖」的 px-2 / py-2
+        // 传递合并进同一组，错误地报告两者之间存在冲突。
+        string fullMerged = merger.Merge(string.Join(" ", list));
+        var survivingSet = new HashSet<string>(SplitWhitespace(fullMerged), StringComparer.Ordinal);
+
+        // 对每个被丢弃的类，在存活类里找直接覆盖它的那一个（取下标最大者，即最后出现者）。
+        var byWinner = new Dictionary<int, List<int>>();
         for (int i = 0; i < n; i++)
         {
-            for (int j = i + 1; j < n; j++)
+            if (survivingSet.Contains(list[i])) continue;
+            int winner = -1;
+            for (int j = 0; j < n; j++)
             {
+                if (j == i || !survivingSet.Contains(list[j])) continue;
                 string merged = merger.Merge(list[i] + " " + list[j]);
                 var kept = SplitWhitespace(merged);
-                if (Contains(kept, list[i])) continue;
-                if (!Contains(kept, list[j])) continue;
-                Union(parent, i, j);
+                if (!Contains(kept, list[i]) && Contains(kept, list[j]))
+                {
+                    if (winner < 0 || j > winner) winner = j;
+                }
             }
-        }
-
-        var groups = new Dictionary<int, List<int>>();
-        for (int i = 0; i < n; i++)
-        {
-            int root = Find(parent, i);
-            if (!groups.TryGetValue(root, out var members))
-            {
-                members = new List<int>();
-                groups[root] = members;
-            }
-            members.Add(i);
+            if (winner < 0) continue;
+            if (!byWinner.TryGetValue(winner, out var bucket))
+                byWinner[winner] = bucket = new List<int>();
+            bucket.Add(i);
         }
 
         var result = new List<TailwindConflictGroup>();
-        foreach (var entry in groups)
+        foreach (var entry in byWinner)
         {
-            var members = entry.Value;
-            if (members.Count < 2) continue;
-            var names = new List<string>(members.Count);
-            int survivor = members[0];
-            for (int i = 0; i < members.Count; i++)
-            {
-                int index = members[i];
-                names.Add(list[index]);
-                if (index > survivor) survivor = index;
-            }
+            int winnerIdx = entry.Key;
+            var droppedIdxs = entry.Value;
+            var names = new List<string>(droppedIdxs.Count + 1);
+            for (int k = 0; k < droppedIdxs.Count; k++) names.Add(list[droppedIdxs[k]]);
+            names.Add(list[winnerIdx]);
             names.Sort((a, b) => IndexOf(list, a).CompareTo(IndexOf(list, b)));
-            string surviving = list[survivor];
-            string reason = "后出现的 `" + surviving + "` 按 Tailwind 冲突消解规则胜出，前面的类名被覆盖。";
-            result.Add(new TailwindConflictGroup(names, surviving, reason));
+            string survivingName = list[winnerIdx];
+            string reason = "后出现的 `" + survivingName + "` 按 Tailwind 冲突消解规则胜出，前面的类名被覆盖。";
+            result.Add(new TailwindConflictGroup(names, survivingName, reason));
         }
 
         result.Sort((a, b) => IndexOf(list, a.Classes[0]).CompareTo(IndexOf(list, b.Classes[0])));

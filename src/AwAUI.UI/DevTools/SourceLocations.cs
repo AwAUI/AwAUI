@@ -102,6 +102,11 @@ public readonly struct ComponentSourceLocation : IEquatable<ComponentSourceLocat
 /// Release / NativeAOT 下 <see cref="Register(Component,ComponentSourceLocation)"/> 直接返回，不分配也不占用内存。
 /// </para>
 /// <para>线程安全：可在静态初始化或任意线程登记；读取与反查同样任意线程可用。</para>
+/// <para>
+/// <b>⚠ 待完成（design/36）</b>：<c>CSharpEmitter</c> / <c>MarkupSourceGenerator</c> 目前尚未在生成代码中注入
+/// <c>ComponentSourceMap.Register(...)</c> 调用，因此运行时所有 <c>source</c> 字段均为 null，DevTools 反查不工作。
+/// 下一步需要在组件/元素构造路径上生成注册调用，或在此 API 稳定前标注 <c>[Experimental]</c>。
+/// </para>
 /// </remarks>
 public static class ComponentSourceMap
 {

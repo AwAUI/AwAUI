@@ -347,37 +347,51 @@ internal static class ColorResolver
         color = default;
         var parts = SplitTopLevel(args, ',');
         if (parts.Count < 3) return false;
-        RgbaColor? best = null;
-        double alpha = 1;
+
+        // 收集各颜色分量及其显式百分比权重（-1 表示未指定），实现 CSS Color 5 加权线性混合。
+        var entries = new List<(RgbaColor Color, double Weight)>();
+        double specifiedSum = 0;
+        int unspecifiedCount = 0;
         for (int i = 1; i < parts.Count; i++)
         {
             string part = parts[i].Trim();
             if (part.Length == 0) continue;
-            if (part.Equals("transparent", StringComparison.OrdinalIgnoreCase)) continue;
             if (!TryLeadingColorToken(theme, part, depth, out var token, out var tokenColor)) continue;
-            double parsed;
-            bool pct;
-            if (TryNumber(token, out parsed, out pct))
-            {
-                alpha = pct ? parsed / 100.0 : parsed;
-                continue;
-            }
-            best = tokenColor;
-            // 颜色 token 后面的百分比是该颜色的占比，这里只用于透明度近似。
+            double weight = -1;
             int tokenEnd = part.IndexOf(token, StringComparison.Ordinal) + token.Length;
             if (tokenEnd < part.Length)
             {
                 string rest = part.Substring(tokenEnd).Trim();
                 if (TryNumber(rest, out var share, out var sharePct))
-                {
-                    alpha = sharePct ? share / 100.0 : share;
-                }
+                    weight = sharePct ? share / 100.0 : share;
             }
+            if (weight < 0) unspecifiedCount++;
+            else specifiedSum += weight;
+            entries.Add((tokenColor, weight));
         }
-        if (best == null) return false;
-        var c = best.Value;
-        c.A = Clamp01(c.A * alpha);
-        color = c;
+        if (entries.Count == 0) return false;
+
+        // 未指定权重的颜色平分剩余份额（CSS Color 5：缺省权重 = (1 − 已指定之和) / 缺省数量）。
+        double remaining = Math.Max(0, 1.0 - specifiedSum);
+        double defaultWeight = unspecifiedCount > 0 ? remaining / unspecifiedCount : 0;
+
+        double totalWeight = 0;
+        for (int i = 0; i < entries.Count; i++)
+            totalWeight += entries[i].Weight < 0 ? defaultWeight : entries[i].Weight;
+        if (totalWeight <= 0) return false;
+
+        double r = 0, g = 0, b = 0, a = 0;
+        for (int i = 0; i < entries.Count; i++)
+        {
+            double w = entries[i].Weight < 0 ? defaultWeight : entries[i].Weight;
+            double norm = w / totalWeight;
+            var c = entries[i].Color;
+            r += c.R * norm;
+            g += c.G * norm;
+            b += c.B * norm;
+            a += c.A * norm;
+        }
+        color = new RgbaColor(Clamp01(r), Clamp01(g), Clamp01(b), Clamp01(a));
         return true;
     }
 
