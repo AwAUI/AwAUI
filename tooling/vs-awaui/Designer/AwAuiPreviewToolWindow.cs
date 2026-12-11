@@ -16,7 +16,7 @@ namespace AwAUI.VisualStudio.Designer
     public sealed class AwAuiPreviewToolWindow : ToolWindowPane
     {
         readonly AwAuiDesignSurface _surface;
-        SelectionContainer? _selectionContainer;
+        Microsoft.VisualStudio.Shell.SelectionContainer? _selectionContainer;
         WindowEvents? _windowEvents;
 
         public AwAuiPreviewToolWindow() : base(null)
@@ -69,7 +69,7 @@ namespace AwAUI.VisualStudio.Designer
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
                 if (GetService(typeof(STrackSelection)) is ITrackSelection track)
                 {
-                    _selectionContainer ??= new SelectionContainer();
+                    _selectionContainer ??= new Microsoft.VisualStudio.Shell.SelectionContainer();
                     _selectionContainer.SelectedObjects = new object[] { selection };
                     _selectionContainer.SelectableObjects = _selectionContainer.SelectedObjects;
                     track.OnSelectChange(_selectionContainer);

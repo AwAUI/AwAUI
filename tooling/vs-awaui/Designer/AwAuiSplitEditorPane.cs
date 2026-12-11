@@ -46,7 +46,7 @@ namespace AwAUI.VisualStudio.Designer
 
         IWpfTextViewHost? _wpfTextViewHost;
         ITextBuffer? _managedBuffer;
-        SelectionContainer? _selectionContainer;
+        Microsoft.VisualStudio.Shell.SelectionContainer? _selectionContainer;
         DefaultDesignerLayout _layout;
         bool _swapped;
         DateTime _lastCaretSyncUtc = DateTime.MinValue;
@@ -304,7 +304,7 @@ namespace AwAUI.VisualStudio.Designer
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
                 if (GetService(typeof(STrackSelection)) is ITrackSelection track)
                 {
-                    _selectionContainer ??= new SelectionContainer();
+                    _selectionContainer ??= new Microsoft.VisualStudio.Shell.SelectionContainer();
                     _selectionContainer.SelectedObjects = new object[] { selection };
                     _selectionContainer.SelectableObjects = _selectionContainer.SelectedObjects;
                     track.OnSelectChange(_selectionContainer);

@@ -15,11 +15,11 @@ namespace AwAUI.VisualStudio.HotReload
     /// F5 Debug Hot Reload monitor for Visual Studio:
     /// <list type="bullet">
     /// <item>Starts the loopback <c>HotReloadCoordinator</c> on F5 debug start without interfering with VS native .NET EnC,</item>
-    /// <item>Listens to <see cref="IVsRunningDocumentTableEvents"/> saves during debugging and pushes Channel 1 CSS (~10ms) and Channel 2 <c>.awaui</c> (~70ms) hot patches,</item>
+    /// <item>Listens to <see cref="IVsRunningDocTableEvents"/> saves during debugging and pushes Channel 1 CSS (~10ms) and Channel 2 <c>.awaui</c> (~70ms) hot patches,</item>
     /// <item>Provides a safe <c>;</c>-append helper for <c>DOTNET_STARTUP_HOOKS</c> so VS's own <c>DotNetDeltaApplier.dll</c> keeps working alongside <c>AwAUI.HotReload.Agent.dll</c>.</item>
     /// </list>
     /// </summary>
-    public sealed class AwAuiHotReloadMonitor : IVsRunningDocumentTableEvents, IDisposable
+    public sealed class AwAuiHotReloadMonitor : IVsRunningDocTableEvents, IDisposable
     {
         readonly AwAuiPackage _package;
         readonly DTE? _dte;
