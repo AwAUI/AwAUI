@@ -47,7 +47,10 @@ public enum WindowCapabilities
     /// <summary>支持向用户请求注意（任务栏闪烁、Dock 弹跳或紧急提示，<see cref="WindowImpl.RequestAttention"/>）。</summary>
     UserAttention = 1 << 11,
 
-    /// <summary>常规桌面窗口的常见能力集合（不含透明背景等按驱动/合成器决定的项）。</summary>
+    /// <summary>支持不抢占前台激活/焦点的交互窗口（<see cref="WindowOptions.CanActivate"/> = false / <see cref="WindowOptions.ShowActivated"/> = false，如屏幕键盘与悬浮工具窗）。</summary>
+    NoActivate = 1 << 12,
+
+    /// <summary>常规桌面窗口的常见能力集合（不含透明背景、不抢焦点等按平台/合成器决定的项）。</summary>
     StandardDesktop = MultipleWindows | ClientPositioning | ClientResizing | WindowStates
         | Topmost | CustomChrome | InteractiveResize | WindowOwnership | SystemModal | HideWithoutDestroy | UserAttention,
 }

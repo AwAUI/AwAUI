@@ -19,6 +19,12 @@ public abstract class WindowManager
     /// <summary>当前宿主是否支持创建多个原生顶层窗口。</summary>
     public abstract bool SupportsMultipleWindows { get; }
 
+    /// <summary>
+    /// 当前宿主与平台是否支持在独立 UI 线程上运行窗口（design/38，D80–D81）。
+    /// Windows（Win32）与 Headless 返回 true；macOS（AppKit 强制单主线程）、移动端与 Web 返回 false。
+    /// </summary>
+    public virtual bool SupportsIndependentWindowThreads => false;
+
     /// <summary>主窗口（单视图宿主上为 null）。</summary>
     public abstract Window? MainWindow { get; }
 
@@ -93,6 +99,17 @@ public abstract class WindowManager
     /// <summary>模态显示窗口并异步等待强类型结果。</summary>
     public abstract Task<TResult?> ShowDialogAsync<TResult>(Window window, Window? owner = null, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// 在独立 UI 线程上创建并显示一个完全隔离的窗口（design/38，D81），适用于屏幕键盘、安全键盘、BCI 辅具与无阻塞启动页。
+    /// <paramref name="contentFactory"/> 会在目标 UI 线程上执行，以确保其中创建的组件与 <see cref="State{T}"/> 正确绑定到该线程。
+    /// </summary>
+    public virtual Task<IndependentWindowHandle> OpenOnNewThreadAsync(
+        Func<Node> contentFactory,
+        IndependentWindowOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        throw new PlatformNotSupportedException(
+            "Independent UI thread windows are not supported on the current window manager or platform. Check WindowManager.SupportsIndependentWindowThreads before calling OpenOnNewThreadAsync.");
+
     /// <summary>尝试关闭除主窗口外的所有次级窗口（受各窗口 <see cref="Window.Closing"/> 约束）；全部关闭返回 true。</summary>
     public virtual bool CloseSecondaryWindows()
     {
@@ -126,6 +143,8 @@ public sealed class DesktopWindowManager : WindowManager
     }
 
     public override bool SupportsMultipleWindows => true;
+
+    public override bool SupportsIndependentWindowThreads => _lifetime.SupportsIndependentWindowThreads;
 
     public override Window? MainWindow => _lifetime.MainWindow;
 
@@ -185,6 +204,12 @@ public sealed class DesktopWindowManager : WindowManager
         var resolvedOwner = ResolveModalOwner(owner);
         return window.ShowDialogAsync<TResult>(resolvedOwner, cancellationToken);
     }
+
+    public override Task<IndependentWindowHandle> OpenOnNewThreadAsync(
+        Func<Node> contentFactory,
+        IndependentWindowOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        _lifetime.OpenOnNewThreadAsync(contentFactory, options, cancellationToken);
 
     Window ResolveModalOwner(Window? owner)
     {

@@ -56,8 +56,18 @@ public sealed class State<T> : ReactiveCell
     {
         get
         {
+            var rt = ReactiveRuntime.Current;
+            if (rt.CurrentObserver is not null)
+            {
+                var d = _pinDispatcher ? _dispatcher : (_dispatcher ?? Reactive.DefaultDispatcher);
+                if (d is not null && !d.CheckAccess())
+                {
+                    throw new InvalidOperationException(
+                        "State<T> cannot be observed across different UI threads (design/38). Marshal state changes through IndependentWindowHandle.Dispatcher.Post or a thread-safe message channel.");
+                }
+            }
             EnsureInitialized();
-            ReactiveRuntime.Current.Track(this);
+            rt.Track(this);
             return _value;
         }
         set

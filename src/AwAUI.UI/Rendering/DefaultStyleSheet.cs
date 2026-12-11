@@ -88,8 +88,8 @@ public static class DefaultStyleSheet
         textarea:disabled { opacity: 0.6; }
         """;
 
-    static StyleSheet? s_sheet;
+    static readonly System.Lazy<StyleSheet> s_sheet = new(() => StyleSheet.Parse(Text, "AwAUI default stylesheet"));
 
-    /// <summary>解析后的默认样式表（进程内共享，不可变）。</summary>
-    public static StyleSheet Sheet => s_sheet ??= StyleSheet.Parse(Text, "AwAUI default stylesheet");
+    /// <summary>解析后的默认样式表（进程内共享，不可变，线程安全）。</summary>
+    public static StyleSheet Sheet => s_sheet.Value;
 }

@@ -27,6 +27,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     bool _inBorderlessResize;
     readonly WindowState _initialState;
     readonly bool _topmost;
+    readonly bool _canActivate;
+    readonly bool _showActivated;
     double? _minWidth;
     double? _minHeight;
     double? _maxWidth;
@@ -86,6 +88,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         _surface = new Win32Surface(this);
         _initialState = options.State;
         _topmost = options.Topmost;
+        _canActivate = options.CanActivate;
+        _showActivated = options.ShowActivated && options.CanActivate;
         _minWidth = options.MinWidth;
         _minHeight = options.MinHeight;
         _maxWidth = options.MaxWidth;
@@ -107,6 +111,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             exStyle |= WS_EX_TOOLWINDOW;
         }
         if (options.Topmost) exStyle |= WS_EX_TOPMOST;
+        if (!_canActivate) exStyle |= WS_EX_NOACTIVATE;
         _exStyle = exStyle;
         _cursor = LoadCursor(CursorShape.Arrow);
 
@@ -261,7 +266,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
     public override void Activate()
     {
-        if (_closed || _hwnd == IntPtr.Zero) return;
+        if (_closed || _hwnd == IntPtr.Zero || !_canActivate) return;
         if (!_platform.Dispatcher.CheckAccess()) { _platform.Dispatcher.Post(Activate); return; }
         if (User32.IsIconic(_hwnd) != 0) User32.ShowWindow(_hwnd, SW_RESTORE);
         User32.SetForegroundWindow(_hwnd);
@@ -671,11 +676,11 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             if (!_visible)
             {
                 _visible = true;
-                User32.ShowWindow(_hwnd, SW_SHOWNORMAL);
+                User32.ShowWindow(_hwnd, _showActivated ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
             }
             else if (User32.IsIconic(_hwnd) != 0)
             {
-                User32.ShowWindow(_hwnd, SW_RESTORE);
+                User32.ShowWindow(_hwnd, _showActivated ? SW_RESTORE : SW_SHOWNOACTIVATE);
             }
             return;
         }
@@ -684,16 +689,16 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
         if (_initialState == AwAUI.Platform.WindowState.FullScreen)
         {
-            User32.ShowWindow(_hwnd, SW_SHOWNORMAL);
+            User32.ShowWindow(_hwnd, _showActivated ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
             EnterFullScreen();
         }
         else
         {
             int command = _initialState switch
             {
-                AwAUI.Platform.WindowState.Minimized => SW_SHOWMINIMIZED,
+                AwAUI.Platform.WindowState.Minimized => _showActivated ? SW_SHOWMINIMIZED : SW_SHOWMINNOACTIVE,
                 AwAUI.Platform.WindowState.Maximized => SW_SHOWMAXIMIZED,
-                _ => SW_SHOWNORMAL,
+                _ => _showActivated ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE,
             };
             User32.ShowWindow(_hwnd, command);
         }
@@ -753,7 +758,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         User32.SetForegroundWindow(_ownerHandle);
     }
 
-    public override WindowCapabilities Capabilities => WindowCapabilities.StandardDesktop;
+    public override WindowCapabilities Capabilities => WindowCapabilities.StandardDesktop | WindowCapabilities.NoActivate;
 
     public override void SetModalBlocked(bool blocked)
     {
@@ -1184,6 +1189,10 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                     User32.SetCursor(_cursor);
                     return new IntPtr(1);
                 }
+                break;
+
+            case WM_MOUSEACTIVATE:
+                if (!_canActivate) return new IntPtr(MA_NOACTIVATE);
                 break;
 
             case WM_POINTERUPDATE:

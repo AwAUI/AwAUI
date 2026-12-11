@@ -233,6 +233,28 @@ public sealed class Window
         }
     }
 
+    /// <summary>首次显示或从隐藏恢复时是否主动激活窗口（design/38，D79）。只能在 <see cref="Show()"/> 之前修改。</summary>
+    public bool ShowActivated
+    {
+        get => Options.ShowActivated;
+        set
+        {
+            if (_shown) throw new InvalidOperationException("ShowActivated cannot be changed after the window is shown.");
+            Options.ShowActivated = value;
+        }
+    }
+
+    /// <summary>窗口是否允许被系统或用户点击激活（design/38，D79）。只能在 <see cref="Show()"/> 之前修改。</summary>
+    public bool CanActivate
+    {
+        get => Options.CanActivate;
+        set
+        {
+            if (_shown) throw new InvalidOperationException("CanActivate cannot be changed after the window is shown.");
+            Options.CanActivate = value;
+        }
+    }
+
     /// <summary>窗口左上角在屏幕逻辑坐标中的位置；未显示时为 <see cref="WindowOptions.Position"/>。</summary>
     public Point Position
     {
@@ -489,7 +511,8 @@ public sealed class Window
         if (_shown)
         {
             _host?.Window.Show();
-            _host?.Window.Activate();
+            if (Options.ShowActivated && Options.CanActivate)
+                _host?.Window.Activate();
             return;
         }
 

@@ -32,6 +32,11 @@ public sealed class HeadlessPlatform : PlatformBackend
     public override string Name => "Headless";
     public override IDispatcher Dispatcher => _dispatcher;
 
+    /// <summary>是否在测试中模拟支持多 UI 线程（默认 true；设为 false 可测试 macOS 等单线程平台分支）。</summary>
+    public bool SimulateMultipleUiThreads { get; set; } = true;
+
+    public override bool SupportsMultipleUiThreads => SimulateMultipleUiThreads;
+
     /// <summary>每帧推进的时间（默认 60Hz）。</summary>
     public TimeSpan FrameInterval { get; set; } = TimeSpan.FromTicks(TimeSpan.TicksPerSecond / 60);
 
@@ -135,7 +140,11 @@ public sealed class HeadlessPlatform : PlatformBackend
         }
     }
 
-    public override void Exit() => _exit = true;
+    public override void Exit()
+    {
+        _exit = true;
+        _dispatcher.Wake();
+    }
 }
 
 internal sealed class HeadlessDispatcher : IDispatcher
@@ -153,6 +162,11 @@ internal sealed class HeadlessDispatcher : IDispatcher
             _queue.Enqueue(action);
             Monitor.PulseAll(_lock);
         }
+    }
+
+    public void Wake()
+    {
+        lock (_lock) Monitor.PulseAll(_lock);
     }
 
     public bool HasWork { get { lock (_lock) return _queue.Count > 0; } }
@@ -217,6 +231,7 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         _position = ResolvePosition(Options, platform, _size);
         _state = Options.State;
         _topmost = Options.Topmost;
+        _active = Options.ShowActivated && Options.CanActivate;
         Decorations = Options.Decorations;
         _surface = new HeadlessSurface(this);
         _textInput = new HeadlessTextInput(this);
@@ -246,7 +261,7 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
 
     /// <summary>可在测试中覆写的模拟平台能力位（用于测试 Wayland / 移动端受限能力分支）。</summary>
     public WindowCapabilities SimulatedCapabilities { get; set; } =
-        WindowCapabilities.StandardDesktop | WindowCapabilities.TransparentBackground;
+        WindowCapabilities.StandardDesktop | WindowCapabilities.TransparentBackground | WindowCapabilities.NoActivate;
 
     public override WindowCapabilities Capabilities => SimulatedCapabilities;
 
@@ -298,6 +313,8 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     public double? MaxHeight => Options.MaxHeight;
     public Bitmap? Icon => Options.Icon;
     public bool ShowInTaskbar => Options.ShowInTaskbar;
+    public bool ShowActivated => Options.ShowActivated;
+    public bool CanActivate => Options.CanActivate;
 
     /// <summary>拖动请求次数（<see cref="BeginDragMove"/>）。</summary>
     public int DragMoveCount { get; private set; }
@@ -378,9 +395,10 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
 
     public override bool IsActive => _active;
 
-    /// <summary>请求激活：headless 中立即把 <see cref="IsActive"/> 设为 true，但不回调事件（用 <see cref="SendActivated"/> 模拟平台报告）。</summary>
+    /// <summary>请求激活：headless 中立即把 <see cref="IsActive"/> 设为 true（当 <see cref="CanActivate"/> 为 true 时），但不回调事件（用 <see cref="SendActivated"/> 模拟平台报告）。</summary>
     public override void Activate()
     {
+        if (!Options.CanActivate) return;
         ActivateCount++;
         _active = true;
     }
@@ -638,6 +656,8 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         MaxHeight = options.MaxHeight,
         Icon = options.Icon,
         ShowInTaskbar = options.ShowInTaskbar,
+        ShowActivated = options.ShowActivated,
+        CanActivate = options.CanActivate,
         SizeToContent = options.SizeToContent,
         Decorations = options.Decorations,
         Owner = options.Owner,

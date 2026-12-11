@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using AwAUI.Css;
 using AwAUI.Graphics;
 using AwAUI.Platform;
@@ -22,6 +24,8 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
     readonly RenderBackend _renderer;
     readonly TextEngine _textEngine;
     readonly List<Window> _windows = new();
+    readonly object _independentGate = new();
+    readonly List<IndependentWindowHandle> _independentWindows = new();
     int _exitCode;
     bool _started;
     bool _shuttingDown;
@@ -80,6 +84,304 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
 
     /// <summary>每个窗口的宿主挂载完内容之后调用（组合根用它挂 DevTools 与帧事件）。</summary>
     internal Action<UIHost>? HostConfigured { get; set; }
+
+    /// <summary>
+    /// 独立 UI 线程的平台后端工厂（design/38，D80–D81）：由组合根（<c>AwAppBuilder</c>）或测试宿主注入；
+    /// 仅在 <see cref="PlatformBackend.SupportsMultipleUiThreads"/> 为 true 时使用。
+    /// </summary>
+    public Func<PlatformBackend>? IndependentPlatformFactory { get; set; }
+
+    /// <summary>
+    /// 独立 UI 线程的渲染后端工厂（design/38，D81）：每个独立 UI 线程拥有独立的 GPU 设备或软件渲染后端。
+    /// 未设置且主应用使用软件渲染后端时，可安全共享主应用软件渲染后端；主应用使用 GPU 渲染后端时必须由组合根提供独立 GPU/软件工厂。
+    /// </summary>
+    public Func<IndependentWindowRendererMode, RenderBackend>? IndependentRendererFactory { get; set; }
+
+    /// <summary>当前桌面宿主与平台是否支持在独立 UI 线程上打开窗口。</summary>
+    public bool SupportsIndependentWindowThreads =>
+        _platform.SupportsMultipleUiThreads && IndependentPlatformFactory is not null;
+
+    /// <summary>当前存活的独立 UI 线程窗口句柄快照（线程安全）。</summary>
+    public IReadOnlyList<IndependentWindowHandle> IndependentWindows
+    {
+        get
+        {
+            lock (_independentGate)
+                return _independentWindows.ToArray();
+        }
+    }
+
+    /// <summary>
+    /// 在独立 UI 线程上创建并显示一个完全隔离的窗口（design/38，D81）。
+    /// <paramref name="contentFactory"/> 会在目标 UI 线程上执行，使其中创建的组件与 <see cref="State{T}"/> 绑定到目标线程。
+    /// </summary>
+    public Task<IndependentWindowHandle> OpenOnNewThreadAsync(
+        Func<Node> contentFactory,
+        IndependentWindowOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (contentFactory is null) throw new ArgumentNullException(nameof(contentFactory));
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<IndependentWindowHandle>(cancellationToken);
+
+        var opts = options ?? new IndependentWindowOptions();
+        var srcWindow = opts.Window ?? new WindowOptions();
+        if (srcWindow.Owner is not null)
+            throw new InvalidOperationException("An independent UI thread window cannot have a cross-thread Owner (Win32 attaches input queues across threads and can deadlock). Use Topmost and CanActivate = false instead.");
+        if (srcWindow.IsModal)
+            throw new InvalidOperationException("An independent UI thread window cannot be modal.");
+
+        if (!SupportsIndependentWindowThreads)
+        {
+            if (!opts.FallbackToMainThreadIfUnsupported)
+            {
+                throw new PlatformNotSupportedException(
+                    $"Independent UI thread windows are not supported on platform '{_platform.Name}' (or no IndependentPlatformFactory is configured). " +
+                    "Check WindowManager.SupportsIndependentWindowThreads or set IndependentWindowOptions.FallbackToMainThreadIfUnsupported = true.");
+            }
+            return OpenFallbackOnMainThreadAsync(contentFactory, CloneWindowOptions(srcWindow), opts.CloseOnApplicationShutdown, cancellationToken);
+        }
+
+        var clonedWindow = CloneWindowOptions(srcWindow);
+        StyleSheet[] initialStyles = SnapshotApplicationStyles();
+        var readyTcs = new TaskCompletionSource<IndependentWindowHandle>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var thread = new Thread(() => RunIndependentWindowThread(contentFactory, clonedWindow, opts, initialStyles, readyTcs, cancellationToken))
+        {
+            IsBackground = opts.IsBackgroundThread,
+            Name = string.IsNullOrWhiteSpace(opts.ThreadName) ? "AwAUI.IndependentWindow" : opts.ThreadName,
+        };
+        if (OperatingSystem.IsWindows())
+            thread.SetApartmentState(ApartmentState.STA);
+
+        thread.Start();
+        return readyTcs.Task;
+    }
+
+    Task<IndependentWindowHandle> OpenFallbackOnMainThreadAsync(
+        Func<Node> contentFactory,
+        WindowOptions windowOptions,
+        bool closeOnShutdown,
+        CancellationToken cancellationToken)
+    {
+        var readyTcs = new TaskCompletionSource<IndependentWindowHandle>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void CreateOnMainThread()
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                readyTcs.TrySetCanceled(cancellationToken);
+                return;
+            }
+            try
+            {
+                var window = new Window(windowOptions) { Content = contentFactory() };
+                var mainThreadId = Environment.CurrentManagedThreadId;
+                IndependentWindowHandle? handle = null;
+                handle = new IndependentWindowHandle(
+                    runsOnIndependentThread: false,
+                    closeOnApplicationShutdown: closeOnShutdown,
+                    dispatcher: _platform.Dispatcher,
+                    managedThreadId: mainThreadId,
+                    postHost: action => _platform.Dispatcher.Post(() =>
+                    {
+                        if (!window.IsClosed && window.Host is { } h) action(h);
+                    }),
+                    requestClose: force => _platform.Dispatcher.Post(() =>
+                    {
+                        if (!window.IsClosed)
+                            window.CloseCore(programmatic: true, ignoreCancel: force, WindowCloseReason.Programmatic);
+                    }));
+
+                window.Closed += _ =>
+                {
+                    UnregisterIndependentWindow(handle);
+                    handle.MarkClosed();
+                };
+                RegisterIndependentWindow(handle);
+                window.Show();
+                readyTcs.TrySetResult(handle);
+            }
+            catch (Exception ex)
+            {
+                readyTcs.TrySetException(ex);
+            }
+        }
+
+        if (_platform.Dispatcher.CheckAccess())
+            CreateOnMainThread();
+        else
+            _platform.Dispatcher.Post(CreateOnMainThread);
+
+        return readyTcs.Task;
+    }
+
+    void RunIndependentWindowThread(
+        Func<Node> contentFactory,
+        WindowOptions windowOptions,
+        IndependentWindowOptions options,
+        StyleSheet[] initialStyles,
+        TaskCompletionSource<IndependentWindowHandle> readyTcs,
+        CancellationToken cancellationToken)
+    {
+        PlatformBackend? threadPlatform = null;
+        RenderBackend? threadRenderer = null;
+        bool ownsRenderer = false;
+        UIHost? host = null;
+        IndependentWindowHandle? handle = null;
+        int threadId = Environment.CurrentManagedThreadId;
+
+        try
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                readyTcs.TrySetCanceled(cancellationToken);
+                return;
+            }
+
+            threadPlatform = IndependentPlatformFactory!()
+                ?? throw new InvalidOperationException("IndependentPlatformFactory returned null.");
+            threadPlatform.ExitOnLastWindowClose = true;
+
+            if (IndependentRendererFactory is { } rendererFactory)
+            {
+                threadRenderer = rendererFactory(options.Renderer)
+                    ?? throw new InvalidOperationException("IndependentRendererFactory returned null.");
+                ownsRenderer = true;
+            }
+            else if ((_renderer.Capabilities & BackendCapabilities.Gpu) == 0 && options.Renderer != IndependentWindowRendererMode.Gpu)
+            {
+                // 无状态软件渲染后端（SoftwareRenderBackend）可安全跨线程共享，不释放主应用实例
+                threadRenderer = _renderer;
+                ownsRenderer = false;
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    "An independent UI thread window with GPU rendering requires DesktopApplicationLifetime.IndependentRendererFactory to create a per-thread GPU or software RenderBackend.");
+            }
+
+            var impl = threadPlatform.CreateWindow(windowOptions);
+            host = new UIHost(impl, threadRenderer, _textEngine, threadPlatform.Dispatcher, threadPlatform.GetService<PlatformSettings>(), windowOptions);
+
+            foreach (var sheet in initialStyles)
+                if (sheet is not null) host.AddStyleSheet(sheet);
+
+            var rootNode = contentFactory()
+                ?? throw new InvalidOperationException("Independent window content factory returned null.");
+            host.Mount(rootNode);
+            HostConfigured?.Invoke(host);
+
+            var localHost = host;
+            var localPlatform = threadPlatform;
+            handle = new IndependentWindowHandle(
+                runsOnIndependentThread: true,
+                closeOnApplicationShutdown: options.CloseOnApplicationShutdown,
+                dispatcher: localPlatform.Dispatcher,
+                managedThreadId: threadId,
+                postHost: action => localPlatform.Dispatcher.Post(() =>
+                {
+                    if (!localHost.Window.IsVisible && localHost.Root.RootNode is null) return;
+                    action(localHost);
+                }),
+                requestClose: force => localPlatform.Dispatcher.Post(() =>
+                {
+                    if (force) localHost.CloseApproved = true;
+                    localHost.Window.Close();
+                }));
+
+            RegisterIndependentWindow(handle);
+            impl.Show();
+            readyTcs.TrySetResult(handle);
+
+            localPlatform.Run();
+        }
+        catch (Exception ex)
+        {
+            if (!readyTcs.TrySetException(ex))
+            {
+                try { Console.Error.WriteLine("[AwAUI.IndependentWindow] Unhandled exception: " + ex); } catch { }
+            }
+        }
+        finally
+        {
+            try { host?.Dispose(); } catch { }
+            if (ownsRenderer)
+            {
+                try { threadRenderer?.Dispose(); } catch { }
+            }
+            if (threadPlatform is IDisposable disposablePlatform)
+            {
+                try { disposablePlatform.Dispose(); } catch { }
+            }
+            Reactive.CurrentThreadDispatcher = null;
+            if (handle is not null)
+            {
+                UnregisterIndependentWindow(handle);
+                handle.MarkClosed();
+            }
+        }
+    }
+
+    void RegisterIndependentWindow(IndependentWindowHandle handle)
+    {
+        lock (_independentGate)
+            _independentWindows.Add(handle);
+    }
+
+    void UnregisterIndependentWindow(IndependentWindowHandle handle)
+    {
+        lock (_independentGate)
+            _independentWindows.Remove(handle);
+    }
+
+    StyleSheet[] SnapshotApplicationStyles()
+    {
+        var app = Application.Current;
+        if (app is null || app.Styles.Count == 0) return Array.Empty<StyleSheet>();
+        if (_platform.Dispatcher.CheckAccess())
+        {
+            var arr = new StyleSheet[app.Styles.Count];
+            for (int i = 0; i < arr.Length; i++) arr[i] = app.Styles[i];
+            return arr;
+        }
+        // 非主线程调用时尽量安全拷贝快照
+        try
+        {
+            var list = new List<StyleSheet>();
+            foreach (var s in app.Styles) list.Add(s);
+            return list.ToArray();
+        }
+        catch
+        {
+            return Array.Empty<StyleSheet>();
+        }
+    }
+
+    static WindowOptions CloneWindowOptions(WindowOptions src) => new()
+    {
+        Title = src.Title,
+        Size = src.Size,
+        Resizable = src.Resizable,
+        Position = src.Position,
+        StartupLocation = src.StartupLocation,
+        State = src.State,
+        Topmost = src.Topmost,
+        MinWidth = src.MinWidth,
+        MinHeight = src.MinHeight,
+        MaxWidth = src.MaxWidth,
+        MaxHeight = src.MaxHeight,
+        Icon = src.Icon,
+        ShowInTaskbar = src.ShowInTaskbar,
+        ShowActivated = src.ShowActivated,
+        CanActivate = src.CanActivate,
+        SizeToContent = src.SizeToContent,
+        Owner = null,
+        IsModal = false,
+        TransparentBackground = src.TransparentBackground,
+        AppId = src.AppId,
+        Decorations = src.Decorations,
+    };
 
     internal override IWindowHostProvider? WindowHostProvider => this;
 
@@ -151,12 +453,22 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
     {
         foreach (var window in _windows.ToArray())
             window.Host?.AddStyleSheet(sheet);
+        foreach (var independent in IndependentWindows)
+        {
+            if (independent.RunsOnIndependentThread)
+                independent.Post(host => host.AddStyleSheet(sheet));
+        }
     }
 
     internal override void NotifyStyleSheetRemoved(StyleSheet sheet)
     {
         foreach (var window in _windows.ToArray())
             window.Host?.RemoveStyleSheet(sheet);
+        foreach (var independent in IndependentWindows)
+        {
+            if (independent.RunsOnIndependentThread)
+                independent.Post(host => host.RemoveStyleSheet(sheet));
+        }
     }
 
     void SetActiveWindow(Window? window)
@@ -216,6 +528,8 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
 
             if (!force && _windows.Count > 0) return false; // 某个窗口取消了关闭
 
+            ShutdownIndependentWindows();
+
             _exitCode = exitCode;
             _exitRequested = true;
             _platform.Exit();
@@ -224,6 +538,27 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
         finally
         {
             _shuttingDown = false;
+        }
+    }
+
+    void ShutdownIndependentWindows()
+    {
+        var snapshot = IndependentWindows;
+        if (snapshot.Count == 0) return;
+
+        List<Task>? closing = null;
+        for (int i = snapshot.Count - 1; i >= 0; i--)
+        {
+            var handle = snapshot[i];
+            if (handle.IsClosed || !handle.CloseOnApplicationShutdown) continue;
+            if (!handle.RunsOnIndependentThread) continue; // 主线程降级窗口已随 _windows 关闭
+            (closing ??= new List<Task>()).Add(handle.CloseAsync(force: true));
+        }
+
+        if (closing is { Count: > 0 })
+        {
+            try { Task.WhenAll(closing).Wait(TimeSpan.FromSeconds(2)); }
+            catch { }
         }
     }
 }

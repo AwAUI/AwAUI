@@ -37,6 +37,8 @@ public sealed class AwAppBuilder : IDisposable
     WindowOptions _options = new();
     ShutdownMode _shutdownMode = ShutdownMode.OnLastWindowClose;
     PlatformBackend? _platform;
+    Func<PlatformBackend>? _independentPlatformFactory;
+    bool _explicitPlatform;
     RenderBackend? _renderer;
     TextEngine? _textEngine;
     // DevTools 用延迟委托保存：未调用 UseDevTools 时，对 EnableDevTools 的引用在裁剪阶段不可达，
@@ -71,6 +73,18 @@ public sealed class AwAppBuilder : IDisposable
     {
         ThrowIfDisposed();
         _platform = platform ?? throw new ArgumentNullException(nameof(platform));
+        _explicitPlatform = true;
+        return this;
+    }
+
+    /// <summary>
+    /// 显式指定独立 UI 线程窗口的平台后端工厂（design/38，D80–D81，供自定义平台或 Headless 测试使用）。
+    /// 使用 <see cref="UsePlatformDetect"/> 时自动默认绑定为当前桌面平台工厂，无需手动配置。
+    /// </summary>
+    public AwAppBuilder UseIndependentPlatformFactory(Func<PlatformBackend> factory)
+    {
+        ThrowIfDisposed();
+        _independentPlatformFactory = factory ?? throw new ArgumentNullException(nameof(factory));
         return this;
     }
 
@@ -271,10 +285,14 @@ public sealed class AwAppBuilder : IDisposable
         ThrowIfDisposed();
         if (application is null) throw new ArgumentNullException(nameof(application));
 
-        var lifetime = new DesktopApplicationLifetime(EnsurePlatform(), EnsureRenderer(), EnsureTextEngine())
+        var platform = EnsurePlatform();
+        var renderer = EnsureRenderer();
+        var lifetime = new DesktopApplicationLifetime(platform, renderer, EnsureTextEngine())
         {
             Args = args ?? Array.Empty<string>(),
             ShutdownMode = _shutdownMode,
+            IndependentPlatformFactory = _independentPlatformFactory ?? (!_explicitPlatform && platform.SupportsMultipleUiThreads ? DesktopPlatform.Create : null),
+            IndependentRendererFactory = mode => CreateIndependentRenderer(renderer, mode),
         };
         lifetime.HostConfigured = ConfigureHostInstance;
 
@@ -326,6 +344,16 @@ public sealed class AwAppBuilder : IDisposable
         if (_renderer is null) ReplaceOwnedRenderer(new SoftwareRenderBackend());
         return _renderer!;
     }
+
+    static RenderBackend CreateIndependentRenderer(RenderBackend primaryRenderer, IndependentWindowRendererMode mode) =>
+        mode switch
+        {
+            IndependentWindowRendererMode.Software => new SoftwareRenderBackend(),
+            IndependentWindowRendererMode.Gpu => DesktopPlatform.CreateRenderer(preferGpu: true),
+            _ => (primaryRenderer.Capabilities & BackendCapabilities.Gpu) != 0
+                ? DesktopPlatform.CreateRenderer(preferGpu: true)
+                : new SoftwareRenderBackend(),
+        };
 
     TextEngine EnsureTextEngine() => _textEngine ??= CreateDefaultTextEngine();
 

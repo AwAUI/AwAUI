@@ -29,6 +29,12 @@ public abstract class PlatformBackend
     /// </summary>
     public virtual bool ExitOnLastWindowClose { get; set; } = true;
 
+    /// <summary>
+    /// 当前平台后端是否允许在同一进程的不同线程上创建独立的消息循环与窗口（design/38，D80）。
+    /// Windows（Win32）与 Headless 返回 true；macOS（AppKit 强制单主线程）、移动端与 Web 返回 false。
+    /// </summary>
+    public virtual bool SupportsMultipleUiThreads => false;
+
     /// <summary>系统剪贴板；平台不支持时为 null。默认取 <see cref="GetService{T}"/>。</summary>
     public virtual Clipboard? Clipboard => GetService<Clipboard>();
 
@@ -83,6 +89,19 @@ public sealed class WindowOptions
 
     /// <summary>是否在任务栏/程序坞中显示（支持的平台）。</summary>
     public bool ShowInTaskbar { get; set; } = true;
+
+    /// <summary>
+    /// 首次显示或从隐藏恢复时是否主动激活窗口（design/38，D79）。默认为 true；
+    /// 设为 false 时显示窗口但不抢占当前前台窗口焦点（如通知浮窗、辅助提示窗）。
+    /// </summary>
+    public bool ShowActivated { get; set; } = true;
+
+    /// <summary>
+    /// 窗口是否允许被系统或用户点击激活（design/38，D79）。默认为 true；
+    /// 设为 false 时窗口可接收指针/触摸输入但不夺取前台激活状态（Win32 <c>WS_EX_NOACTIVATE</c> + <c>MA_NOACTIVATE</c>，适用于屏幕键盘、安全键盘与悬浮工具窗），
+    /// 且自动隐含 <see cref="ShowActivated"/> 为 false。
+    /// </summary>
+    public bool CanActivate { get; set; } = true;
 
     /// <summary>按内容调整窗口尺寸的策略。</summary>
     public SizeToContent SizeToContent { get; set; } = SizeToContent.Manual;

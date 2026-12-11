@@ -155,10 +155,10 @@ public static class InlineStyleSheet
         dd { margin-inline-start: 40px; }
         """;
 
-    static StyleSheet? s_sheet;
+    static readonly Lazy<StyleSheet> s_sheet = new(() => StyleSheet.Parse(Text, "AwAUI inline-formatting stylesheet"));
 
-    /// <summary>解析后的样式表（进程内共享，不可变）。</summary>
-    public static StyleSheet Sheet => s_sheet ??= StyleSheet.Parse(Text, "AwAUI inline-formatting stylesheet");
+    /// <summary>解析后的样式表（进程内共享，不可变，线程安全）。</summary>
+    public static StyleSheet Sheet => s_sheet.Value;
 }
 
 public sealed partial class RenderPipeline

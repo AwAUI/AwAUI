@@ -271,6 +271,7 @@ internal static class Const
     public const uint WS_EX_APPWINDOW = 0x00040000;
     public const uint WS_EX_TOOLWINDOW = 0x00000080;
     public const uint WS_EX_TOPMOST = 0x00000008;
+    public const uint WS_EX_NOACTIVATE = 0x08000000;
     public const uint WS_SYSMENU = 0x00080000;
     public const uint WS_THICKFRAME = 0x00040000;
     public const uint WS_MINIMIZEBOX = 0x00020000;
@@ -288,7 +289,9 @@ internal static class Const
     public const int SW_SHOWMINIMIZED = 2;
     public const int SW_SHOWMAXIMIZED = 3;
     public const int SW_MAXIMIZE = 3;
+    public const int SW_SHOWNOACTIVATE = 4;
     public const int SW_MINIMIZE = 6;
+    public const int SW_SHOWMINNOACTIVE = 7;
     public const int SW_RESTORE = 9;
 
     public const uint SWP_NOSIZE = 0x0001;
@@ -338,6 +341,8 @@ internal static class Const
     public const uint WM_SHOWWINDOW = 0x0018;
     public const uint WM_ACTIVATEAPP = 0x001C;
     public const uint WM_SETCURSOR = 0x0020;
+    public const uint WM_MOUSEACTIVATE = 0x0021;
+    public const int MA_NOACTIVATE = 3;
     /// <summary>输入语言改变（切换键盘布局 / 输入法）。</summary>
     public const uint WM_INPUTLANGCHANGE = 0x0051;
     public const uint WM_GETMINMAXINFO = 0x0024;

@@ -10,11 +10,11 @@ using static AwAUI.Win32.Interop.Const;
 namespace AwAUI.Win32;
 
 /// <summary>
-/// Windows 平台后端：blittable P/Invoke 直接调用 user32 / gdi32（design/04）。
+/// Windows 平台后端：blittable P/Invoke 直接调用 user32 / gdi32（design/04、design/38）。
 /// 必须在将要运行消息循环的线程上创建；窗口、调度器、消息循环都绑定到该线程。
-/// M0 采用软件呈现：帧缓冲是 DIB section，WM_PAINT 中 BitBlt 到窗口。
+/// 同一进程内不同线程可各自创建独立的 <see cref="Win32Platform"/> 实例（每线程一个独立 STA 消息循环与输入队列）。
 /// </summary>
-public sealed unsafe class Win32Platform : PlatformBackend
+public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
 {
     /// <summary>私有消息：执行调度器队列。</summary>
     internal const uint WM_AWAUI_DRAIN = WM_APP + 1;
@@ -26,12 +26,20 @@ public sealed unsafe class Win32Platform : PlatformBackend
     const string WindowClassName = "AwAUIWindow";
     const string MessageClassName = "AwAUIMessageWindow";
 
-    static Win32Platform? s_instance;
+    static readonly object s_processInitGate = new();
+    static bool s_processInitialized;
+    static IntPtr s_moduleInstance;
+    static ushort s_windowClass;
+    static ushort s_messageClass;
+    static uint s_taskbarCreatedMessage;
+
+    [ThreadStatic]
+    static Win32Platform? t_current;
 
     readonly Win32Dispatcher _dispatcher;
     readonly Dictionary<IntPtr, Win32Window> _windowsByHandle = new();
     readonly List<Win32Window> _windows = new();
-    readonly IntPtr _messageWindow;
+    IntPtr _messageWindow;
     readonly ushort _messageClass;
     IntPtr _trayWindow;
     internal readonly IntPtr Instance;
@@ -39,6 +47,7 @@ public sealed unsafe class Win32Platform : PlatformBackend
     internal readonly Stopwatch Clock = Stopwatch.StartNew();
     Win32Window? _creating;
     bool _running;
+    bool _disposed;
     bool _oleAttempted;
     bool _oleInitialized;
     readonly Win32AppearancePreference _appearance = new();
@@ -68,34 +77,50 @@ public sealed unsafe class Win32Platform : PlatformBackend
     public Win32Platform()
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) throw new PlatformNotSupportedException("Win32Platform requires Windows.");
-        if (s_instance != null) throw new InvalidOperationException("Only one Win32Platform may be created per process.");
+        if (t_current != null) throw new InvalidOperationException("Only one Win32Platform may be created per UI thread.");
 
-        // 必须在创建任何窗口之前设置
-        EnableDpiAwareness();
+        EnsureProcessInitialized();
 
-        // UIA 必须在首个窗口、首个 WM_GETOBJECT 以及 OLE/COM 惰性初始化之前完成进程内初始化。
-        // AccessKit issue #37：若初始化发生在 WM_GETOBJECT 内，STA 下可能重入 WM_GETOBJECT 并崩溃/漏检 provider。
-        if (Win32AccessibilityBridge.IsConfiguredEnabled)
-            Win32AccessibilityBridge.EnsureUiaInitialized();
+        Instance = s_moduleInstance;
+        WindowClass = s_windowClass;
+        _messageClass = s_messageClass;
+        _taskbarCreatedMessage = s_taskbarCreatedMessage;
 
-        Instance = Kernel32.GetModuleHandleW(null);
-        var appIcon = User32.LoadIconW(IntPtr.Zero, new IntPtr(IDI_APPLICATION));
-        WindowClass = RegisterClass(WindowClassName, CS_HREDRAW | CS_VREDRAW, User32.LoadCursorW(IntPtr.Zero, new IntPtr(IDC_ARROW)), appIcon);
-        ushort messageClass = RegisterClass(MessageClassName, 0, IntPtr.Zero, IntPtr.Zero);
-        _messageClass = messageClass;
-
-        // 先赋值 s_instance，窗口过程才能把消息路由到这里；仅消息窗口在创建期间的消息走 DefWindowProc
-        s_instance = this;
-        _messageWindow = User32.CreateWindowExW(0, (char*)messageClass, null, 0, 0, 0, 0, 0, HWND_MESSAGE, IntPtr.Zero, Instance, IntPtr.Zero);
+        // 先赋值 t_current，窗口过程才能把本线程消息路由到这里；仅消息窗口在创建期间的消息走 DefWindowProc
+        t_current = this;
+        _messageWindow = User32.CreateWindowExW(0, (char*)_messageClass, null, 0, 0, 0, 0, 0, HWND_MESSAGE, IntPtr.Zero, Instance, IntPtr.Zero);
         if (_messageWindow == IntPtr.Zero)
         {
             int error = Marshal.GetLastWin32Error();
-            s_instance = null;
+            t_current = null;
             throw new InvalidOperationException($"CreateWindowExW (message window) failed, error {error}.");
         }
         _dispatcher = new Win32Dispatcher(_messageWindow);
-        _taskbarCreatedMessage = RegisterTaskbarCreatedMessage();
         RefreshPreferences();
+    }
+
+    static void EnsureProcessInitialized()
+    {
+        if (s_processInitialized) return;
+        lock (s_processInitGate)
+        {
+            if (s_processInitialized) return;
+
+            // 必须在创建任何窗口之前设置
+            EnableDpiAwareness();
+
+            // UIA 必须在首个窗口、首个 WM_GETOBJECT 以及 OLE/COM 惰性初始化之前完成进程内初始化。
+            // AccessKit issue #37：若初始化发生在 WM_GETOBJECT 内，STA 下可能重入 WM_GETOBJECT 并崩溃/漏检 provider。
+            if (Win32AccessibilityBridge.IsConfiguredEnabled)
+                Win32AccessibilityBridge.EnsureUiaInitialized();
+
+            s_moduleInstance = Kernel32.GetModuleHandleW(null);
+            var appIcon = User32.LoadIconW(IntPtr.Zero, new IntPtr(IDI_APPLICATION));
+            s_windowClass = RegisterClass(s_moduleInstance, WindowClassName, CS_HREDRAW | CS_VREDRAW, User32.LoadCursorW(IntPtr.Zero, new IntPtr(IDC_ARROW)), appIcon);
+            s_messageClass = RegisterClass(s_moduleInstance, MessageClassName, 0, IntPtr.Zero, IntPtr.Zero);
+            s_taskbarCreatedMessage = RegisterTaskbarCreatedMessage();
+            s_processInitialized = true;
+        }
     }
 
     internal IAppearancePreference AppearancePreference => _appearance;
@@ -109,6 +134,7 @@ public sealed unsafe class Win32Platform : PlatformBackend
     }
 
     public override string Name => "Win32";
+    public override bool SupportsMultipleUiThreads => true;
 
     Win32Clipboard? _clipboard;
     Win32Screens? _screens;
@@ -297,12 +323,36 @@ public sealed unsafe class Win32Platform : PlatformBackend
 
     public override void Exit()
     {
+        if (_disposed) return;
         if (!_dispatcher.CheckAccess())
         {
-            User32.PostMessageW(_messageWindow, WM_AWAUI_EXIT, IntPtr.Zero, IntPtr.Zero);
+            var hwnd = _messageWindow;
+            if (hwnd != IntPtr.Zero) User32.PostMessageW(hwnd, WM_AWAUI_EXIT, IntPtr.Zero, IntPtr.Zero);
             return;
         }
         if (_running) User32.PostQuitMessage(0);
+    }
+
+    /// <summary>释放本 UI 线程创建的隐藏消息窗口、托盘窗口与 OLE 状态，允许该线程干净退出（design/38）。</summary>
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        if (_dispatcher.CheckAccess())
+        {
+            if (_trayWindow != IntPtr.Zero)
+            {
+                User32.DestroyWindow(_trayWindow);
+                _trayWindow = IntPtr.Zero;
+            }
+            if (_messageWindow != IntPtr.Zero)
+            {
+                User32.DestroyWindow(_messageWindow);
+                _messageWindow = IntPtr.Zero;
+            }
+            ReleaseOle();
+            if (ReferenceEquals(t_current, this)) t_current = null;
+        }
     }
 
     // ---------------------------------------------------------------- 窗口登记
@@ -322,7 +372,7 @@ public sealed unsafe class Win32Platform : PlatformBackend
     /// <summary>所有窗口共用的窗口过程（经 <see cref="WndProc"/> 入口进入，异常已在入口处捕获）。</summary>
     internal static IntPtr HandleMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
-        var p = s_instance;
+        var p = t_current;
         if (p != null)
         {
             if (p._taskbarCreatedMessage != 0 && msg == p._taskbarCreatedMessage
@@ -356,7 +406,7 @@ public sealed unsafe class Win32Platform : PlatformBackend
         return User32.DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
-    ushort RegisterClass(string name, uint style, IntPtr cursor, IntPtr icon)
+    static ushort RegisterClass(IntPtr instance, string name, uint style, IntPtr cursor, IntPtr icon)
     {
         fixed (char* pName = name)
         {
@@ -365,7 +415,7 @@ public sealed unsafe class Win32Platform : PlatformBackend
                 cbSize = (uint)sizeof(WNDCLASSEXW),
                 style = style,
                 lpfnWndProc = Interop.WndProc.Pointer,
-                hInstance = Instance,
+                hInstance = instance,
                 hIcon = icon,
                 hCursor = cursor,
                 lpszClassName = pName,
