@@ -400,7 +400,11 @@ jobs:
           $identity.SetAttribute('Version', $env:VS_VERSION)
           $xml.Save((Resolve-Path $manifestPath))
 
-          msbuild tooling/vs-awaui/AwAUI.VisualStudio.csproj /t:Restore,Build /p:Configuration=Release /p:DeployExtension=false /v:minimal /nologo
+          # Restore and Build must be separate MSBuild invocations so nuget.g.props
+          # from Microsoft.VSSDK.BuildTools is evaluated (setting VSToolsPath) before importing Microsoft.VsSDK.targets.
+          msbuild tooling/vs-awaui/AwAUI.VisualStudio.csproj /t:Restore /v:minimal /nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          msbuild tooling/vs-awaui/AwAUI.VisualStudio.csproj /t:Build /p:Configuration=Release /p:DeployExtension=false /v:minimal /nologo
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           New-Item -ItemType Directory -Force -Path artifacts/dist | Out-Null
