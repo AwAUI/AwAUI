@@ -2,6 +2,33 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.2.0] - 2026-12-11
+
+### 新增
+
+- **VS Code 与 JetBrains Rider IDE 完整工具生态**：
+  - 统一语言服务器 `AwAUI.LanguageServer`（LSP 3.17）：集成 Roslyn C# 语义分析、CSS4 完整属性/颜色/选择器智能感知、Tailwind v4 类名补全与悬停预览、语义高亮（Semantic Tokens）、双向重命名、链接标签编辑、文档颜色选择器、代码格式化、大纲与折叠范围。
+  - **无头交互式实时预览（Live Preview）**：新增 `AwAUI.PreviewWorker`（纯 C# SIMD `HeadlessPlatform` + `SoftwareRenderBackend` + 系统/项目字体自动加载）与 `[AwAuiPreview]` 多变体特性；支持未保存缓冲即时热渲染、真实鼠键/滚轮交互、Dark / High Contrast / RTL / DPR 切换、Inspect 盒模型溯源跳转以及 Live Props 实时调参。
+  - **F5 调试期热更新（Debug Hot Reload）**：新增 `HotReloadRegistry`（含 `HotReloadBox<T>` 调试期新增可变字段槽位）、零依赖版本无关的 `AwAUI.HotReload.Agent`（`DOTNET_STARTUP_HOOKS` 自动注入）、`HotPatchCompiler`（`[UnsafeAccessor]` 私有成员访问 + 可回收 `AssemblyLoadContext` + Portable PDB 增强 `#line` 断点映射）与 `HotReloadCoordinator` 双通道推送（纯 CSS ~10ms 热替换、`.awaui` 组件热态 ~70ms 状态零丢失热替换）；Release / NativeAOT 下受 `HotReloadFeature.IsEnabled` 门控可完整裁剪。
+  - 全面升级 VS Code 插件（`tooling/vscode-awaui`，publisher `awaui`）并新增 JetBrains Rider 插件（`tooling/rider-awaui`，含原生词法高亮、LSP 集成、Split Editor 实时预览与 F5 热更新）。
+  - 新增 GitHub Actions IDE 插件自动打包与发布工作流 `.github/workflows/ide-tooling.yml`（统一发布跨平台 `ide-server` 并产出 `.vsix` 与 Rider `.zip`）。
+- **1:1 shadcn/ui v4 组件体系与多主题展示**：
+  - 实现完整的 shadcn/ui v4 对齐组件库、多主题切换体系与 Blocks 演示，新增独立 `ShadcnGallery.NetWasm` 浏览器宿主项目。
+- **可执行文档示例**：
+  - 新增 `MarkupCookbook`（覆盖控件流、`@key`、`@attributes`、泛型模板、作用域样式、SVG 与表单绑定）与代码优先 UI 示例。
+
+### 修复
+
+- 修复 `AwAUI.LanguageServer` 中 `JsonRpcTransport` 归还 `ArrayPool` 缓冲区后 `JsonDocument` 内存被覆写的问题，并为消息分发增加统一异常防护。
+- 修复 `HotPatchCompiler` 对 `const` 字段（`__StyleScope` 及后置代码常量）、父命名空间类型与隐式 `using` 解析的问题；修复侧车 `.awaui.css` 覆写误清另一侧组件样式的问题。
+- 修复增强 `#line` 结束列偏移 1 位、Tailwind `FindConflicts` 传递分组、`color-mix` 加权混合、暗色主题选择器与表达式双点守卫等问题。
+- 修复 WebGL 临时纹理生命周期、`NavigationMenu` 关闭状态、面积图曲线基线与 `Kbd` 字形显示问题。
+- 各项目模板中的 AwAUI 包版本更新到 0.2.0。
+
+### 性能
+
+- 针对 WASM / WebGL 场景实施全 AOT SIMD 渲染优化，进一步降低 `ShadcnGallery.NetWasm` 帧耗与内存分配。
+
 ## [0.1.6] - 2026-12-10
 
 ### 新增

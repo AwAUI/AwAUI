@@ -7,7 +7,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
-    <Version>0.1.6</Version>
+    <Version>0.2.0</Version>
     <Authors>AwAUI</Authors>
     <!-- 仓库内统一的分析级别 -->
     <AnalysisLevel>latest</AnalysisLevel>

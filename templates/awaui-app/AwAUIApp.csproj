@@ -22,16 +22,16 @@
 
   <ItemGroup>
     <!-- 核心运行时、标准控件与默认 Fluent 主题 -->
-    <PackageReference Include="AwAUI" Version="0.1.6" />
+    <PackageReference Include="AwAUI" Version="0.2.0" />
     <!-- .awaui 源生成器：自动把项目里的 *.awaui 编译成组件类 -->
-    <PackageReference Include="AwAUI.Markup" Version="0.1.6" />
+    <PackageReference Include="AwAUI.Markup" Version="0.2.0" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.1.6"
+    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.0"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('win'))" />
-    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.1.6"
+    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.2.0"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('osx'))" />
-    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.1.6"
+    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.2.0"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('linux'))" />
   </ItemGroup>
 </Project>
