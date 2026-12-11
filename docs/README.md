@@ -18,7 +18,7 @@ Welcome to the **AwAUI** developer documentation. AwAUI is a pure C# cross-platf
 | [Multi-Window & Modal Dialogs](multi-window.md) | Building multi-window desktop apps with owned windows, async modal dialogs (`ShowDialogAsync<T>`), `WindowManager`, `ClosingRequested`, `WindowCapabilities`, `WindowPlacement`, `RequestAttention`, and single-view fallback. |
 | [WebView Interop & Custom Painting](webview-and-custom-painting.md) | Integrating complex web libraries (ECharts, Monaco Editor) via `AwAUI.WebView` (`app://` offline assets, `window.awaui` bridge, airspace overlay freeze) and building high-performance pure C# controls with `PaintSurface` / `DrawingSurface`. |
 | [Migrating from Avalonia](migrating-from-avalonia.md) | Side-by-side migration guide for Avalonia developers: XAML to `.awaui`, Avalonia Styles to CSS, control mappings (`DataGrid`, `TreeDataGrid`, `ColorPicker`, `ItemsRepeater`), and `AppBuilder` to `AwAppBuilder` / `UIHost`. |
-| [DevTools, IDE & Hot Reload](devtools-and-hotreload.md) | Built-in F12 DevTools (`DevToolsPanel`, `DevToolsDockHost`, `RemoteDevToolsSession`, `Components` domain), the VS Code extension + `awaui-lsp`, and Hot Reload workflows. |
+| [DevTools, IDE & Hot Reload](devtools-and-hotreload.md) | Built-in F12 DevTools (`DevToolsPanel`, `DevToolsDockHost`, `RemoteDevToolsSession`, `Components` domain), official IDE extensions (VS Code, Rider, Visual Studio) + `awaui-lsp` / Live Preview, and Hot Reload workflows. |
 
 ---
 

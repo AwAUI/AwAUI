@@ -1,6 +1,6 @@
 # DevTools, IDE Tooling & Hot Reload
 
-AwAUI ships with an integrated F12 DevTools inspector (`AwAUI.DevTools` + `AwAUI.Diagnostics`), a VS Code extension (`tooling/vscode-awaui`) backed by `awaui-lsp` (`AwAUI.LanguageServer`), and Hot Reload integration.
+AwAUI ships with an integrated F12 DevTools inspector (`AwAUI.DevTools` + `AwAUI.Diagnostics`), official IDE extensions for **VS Code**, **JetBrains Rider**, and **Visual Studio 2022/2026** backed by the shared `awaui-lsp` (`AwAUI.LanguageServer`), `AwAUI.PreviewWorker`, and `AwAUI.HotReload.Agent`, plus CLI and in-IDE Hot Reload integration.
 
 ---
 
@@ -80,38 +80,50 @@ await using var session = await RemoteDevToolsSession.ConnectAsync(
 
 ---
 
-## VS Code Extension & `awaui-lsp`
+## IDE Extensions (VS Code, JetBrains Rider, Visual Studio) & `awaui-lsp`
 
-The VS Code extension lives in `tooling/vscode-awaui` and provides language support for `.awaui` files:
+All three official IDE extensions share one unified backend (`AwAUI.LanguageServer`, `AwAUI.PreviewWorker`, and `AwAUI.HotReload.Agent`) so diagnostics, Roslyn IntelliSense, live preview, and zero-restart hot reload stay consistent across editors:
 
-- **TextMate Syntax Highlighting** (`syntaxes/awaui.tmLanguage.json`):
-  - Directives (`@using`, `@namespace`, `@inherits`, `@implements`, `@attribute`, `@typeparam`, `@inject`, `@page`, `@code`, `@functions`)
-  - Control flow (`@if`, `else`, `@foreach`, `@for`, `@while`, `@switch`, `@case`, `@default`, `@try`, `@catch`, `@finally`)
-  - Embedded C# expressions (`@(...)`, `@identifier`) and `@code` blocks delegated to `source.cs`
-  - `<style>`, `<style scoped>`, and `<style global>` blocks delegated to `source.css`
-  - Intrinsic lowercase tags vs. PascalCase component tags, `@bind-*`, `@on*`, `@ref`, `@key`, and Tailwind `class` / `Class` attributes
-- **Completions**: Directives, built-in elements, CSS/Tailwind classes, and ARIA attributes (`aria-*`, `role`, `data-*`).
-- **Language Server (`awaui-lsp`)**: Build `src/tools/AwAUI.LanguageServer/AwAUI.LanguageServer.csproj` (which outputs `awaui-lsp`) and point VS Code to it:
+| IDE | Source Directory | Artifact | Official Marketplace |
+|---|---|---|---|
+| **VS Code / Cursor / Windsurf** | `tooling/vscode-awaui` | `awaui-vscode-<version>.vsix` | Visual Studio Marketplace (`awaui.awaui-vscode`) & Open VSX |
+| **JetBrains Rider (2025.1+)** | `tooling/rider-awaui` | `awaui-rider-<version>.zip` | JetBrains Marketplace (`com.awaui.rider`) |
+| **Visual Studio 2022 / 2026** | `tooling/vs-awaui` | `AwAUI.VisualStudio-<version>.vsix` | Visual Studio Marketplace (`awaui.AwAUI-VisualStudio`) |
+
+### Shared Capabilities
+
+- **Syntax Highlighting**: Directives (`@using`, `@namespace`, `@inherits`, `@implements`, `@attribute`, `@typeparam`, `@inject`, `@page`, `@code`, `@functions`, `@model`, `@layout`, `@preservewhitespace`), control flow (`@if`, `else`, `@foreach`, `@for`, `@while`, `@switch`, `@case`, `@default`, `@try`, `@catch`, `@finally`), embedded C# (`@(...)`, `@identifier`, `@code`), `<style>` / `<style scoped>` / `<style global>`, intrinsic vs. PascalCase component tags, `@bind-*`, `@on*`, `@ref`, `@key`, and Tailwind `class` / `Class` attributes.
+- **Roslyn + CSS + Tailwind LSP (`awaui-lsp`)**: Incremental Roslyn compilations with cached syntax trees, go-to-definition, hover, rename, completion, document symbols, code actions, semantic tokens, CSS/Tailwind completions, and cross-file diagnostics.
+- **Interactive Live Preview (`AwAUI.PreviewWorker`)**: Split-pane live rendering with hover highlight, click-to-inspect source sync, zoom/fit, theme switching, DPI scale, width/height presets, interactive input forwarding (mouse, wheel, keyboard, text), live prop overrides, and instant patching of unsaved `.awaui` / `.awaui.css` buffers without recompiling.
+- **In-IDE Hot Reload (`AwAUI.HotReload.Agent`)**: Loopback WebSocket hot patching of `.awaui` components, sidecar `.awaui.css`, and Tailwind styles directly into debugged processes (supporting both `net10.0` and `net11.0`) while preserving reactive `State<T>` values.
+
+### Building & Installing Locally
+
+```sh
+# 1. Build the shared server bundle
+dotnet publish src/tools/AwAUI.LanguageServer/AwAUI.LanguageServer.csproj -c Release -o artifacts/ide-server
+dotnet publish src/tools/AwAUI.PreviewWorker/AwAUI.PreviewWorker.csproj -c Release -o artifacts/ide-server
+dotnet publish src/tools/AwAUI.HotReload.Agent/AwAUI.HotReload.Agent.csproj -c Release -f net10.0 --no-self-contained -o artifacts/ide-server/agent-net10.0
+dotnet publish src/tools/AwAUI.HotReload.Agent/AwAUI.HotReload.Agent.csproj -c Release -f net11.0 --no-self-contained -o artifacts/ide-server/agent-net11.0
+
+# 2. VS Code extension (bundles server/ automatically when staged)
+cd tooling/vscode-awaui
+npm ci && npm run compile && npm test
+npx @vscode/vsce package
+code --install-extension awaui-vscode-*.vsix
+```
+
+You can also point VS Code at a custom local server build via settings:
 
 ```json
 {
-  "awaui.lsp.path": "/path/to/awaui-lsp",
-  "awaui.completion.enabled": true
+  "awaui.lsp.path": "/path/to/AwAUI.LanguageServer.dll",
+  "awaui.preview.autoOpen": false,
+  "awaui.hotReload.enabled": true
 }
 ```
 
-### Building & Installing the VS Code Extension Locally
-
-```sh
-cd tooling/vscode-awaui
-npm install
-npm run compile
-npm test
-
-# Package and install .vsix
-npx @vscode/vsce package
-code --install-extension vscode-awaui-0.1.0.vsix
-```
+For JetBrains Rider (`cd tooling/rider-awaui && ./gradlew buildPlugin`) and Visual Studio (`msbuild tooling/vs-awaui/AwAUI.VisualStudio.csproj /t:Restore` then `/t:Build /p:Configuration=Release`), pre-built packages and `awaui-ide-SHA256SUMS.txt` are also published on [GitHub Releases](https://github.com/AwAUI/AwAUI/releases). See [`.github/PUBLISHING.md`](../.github/PUBLISHING.md) for CI marketplace publishing details.
 
 ---
 

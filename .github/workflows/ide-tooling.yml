@@ -626,10 +626,15 @@ jobs:
           }
 
           Write-Host "Publishing $($vsix.Name) using $publisher ..."
-          & $publisher publish `
-            -payload $vsix.FullName `
-            -publishManifest (Resolve-Path 'tooling/vs-awaui/publishManifest.json') `
-            -personalAccessToken $pat `
-            -ignoreWarnings "VSIXValidatorWarning01,VSIXValidatorWarning02"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location tooling/vs-awaui
+          try {
+            & $publisher publish `
+              -payload $vsix.FullName `
+              -publishManifest 'publishManifest.json' `
+              -personalAccessToken $pat `
+              -ignoreWarnings "VSIXValidatorWarning01,VSIXValidatorWarning02"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
           Write-Host "Successfully published $($vsix.Name) to Visual Studio Marketplace."

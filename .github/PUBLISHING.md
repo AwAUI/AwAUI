@@ -96,3 +96,25 @@ unzip -l artifacts/packages/AwAUI.Foundation.0.1.0.nupkg
 
 当前除 `AwAUI.Icons.Lucide` 外，包没有声明项目许可证（`PackageLicenseExpression` / `PackageLicenseFile`）。
 正式发布前应确定仓库许可证并补上，否则 nuget.org 会显示 “License: not specified”。
+
+---
+
+# 发布 IDE 插件至官方市场
+
+工作流：[`ide-tooling.yml`](workflows/ide-tooling.yml)。
+
+发布 GitHub Release 时，工作流会自动构建共享后端（`awaui-lsp` + `awaui-preview` + `net10.0` `AwAUI.HotReload.Agent`），打包 VS Code `.vsix`、Visual Studio `.vsix`、JetBrains Rider `.zip` 与独立 server 压缩包，上传至 GitHub Release，并在对应密钥存在时自动推送至各官方扩展市场。
+
+## 密钥配置（Repository Secrets）
+
+| Secret | 用途 | 备注 |
+|---|---|---|
+| `VSCE_PAT` | VS Code Marketplace（并作为 Visual Studio Marketplace 的默认回退） | Azure DevOps PAT，需勾选 **Marketplace → Manage / Publish**，且 Publisher 为 `awaui` |
+| `VS_MARKETPLACE_PAT` | Visual Studio Marketplace（可选独立 PAT） | 不设置时自动回退使用 `VSCE_PAT` |
+| `OVSX_PAT` | Open VSX Registry（Cursor / Windsurf / VSCodium 等） | 可选；未设置时自动跳过 |
+| `JETBRAINS_MARKETPLACE_TOKEN` | JetBrains Marketplace（Rider 插件 `com.awaui.rider`） | JetBrains Hub Permanent Token；**首次上架前需先在 [plugins.jetbrains.com/plugin/add](https://plugins.jetbrains.com/plugin/add) 手动提交一次 `.zip`**，后续版本即全自动上传（预发布版自动推送至 `eap` 频道） |
+
+## 触发方式
+
+1. **随版本发布**：创建并发布 GitHub Release（如 `v0.2.3`），所有已配置 Secret 的市场会自动发布。
+2. **手动触发**：进入 GitHub Actions → **Package IDE Tooling (VS Code, Visual Studio & Rider)** → **Run workflow**，可选填 `version`，勾选 `publish_vscode`、`publish_vs`、`publish_rider`。
