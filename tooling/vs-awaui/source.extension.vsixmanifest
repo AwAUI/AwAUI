@@ -3,7 +3,7 @@
   <Metadata>
     <Identity Id="AwAUI.VisualStudio.9f2e4a71-6c40-4d3b-9b7a-21c5e8a4c011" Version="0.2.4" Language="en-US" Publisher="awaui" />
     <DisplayName>AwAUI for Visual Studio</DisplayName>
-    <Description xml:space="preserve">Official IDE tooling for AwAUI (.awaui) in Visual Studio: native Core Text Editor with side-by-side Split Live Preview margin (Code Only / Split Preview / Pop Out Window), TextMate syntax highlighting, Roslyn C#/CSS4/Tailwind v4 LSP 3.17 IntelliSense, interactive WPF artboard with F4 Properties integration, and F5 Debug Hot Reload.</Description>
+    <Description xml:space="preserve">Official AwAUI (.awaui) tooling for Visual Studio: native editor with side-by-side Split Live Preview, TextMate syntax highlighting, Roslyn/CSS4/Tailwind LSP, and F5 Hot Reload.</Description>
     <MoreInfo>https://awaui.com</MoreInfo>
     <License>LICENSE</License>
     <Icon>icon.png</Icon>
