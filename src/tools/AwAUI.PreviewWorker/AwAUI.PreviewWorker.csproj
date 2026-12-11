@@ -12,6 +12,7 @@
     <ProjectReference Include="../../Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
     <ProjectReference Include="../../AwAUI.Render/AwAUI.Render.csproj" />
     <ProjectReference Include="../../AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="../../AwAUI.Controls/AwAUI.Controls.csproj" />
     <ProjectReference Include="../../AwAUI.Text/AwAUI.Text.csproj" />
     <ProjectReference Include="../../AwAUI.Imaging/AwAUI.Imaging.csproj" />
     <ProjectReference Include="../../AwAUI.Themes.Fluent/AwAUI.Themes.Fluent.csproj" />

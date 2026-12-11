@@ -290,6 +290,11 @@ internal static class RoslynIntelliSense
         var changes = new Dictionary<string, List<LspTextEdit>>(StringComparer.Ordinal);
         foreach (LspLocation loc in refs)
         {
+            // Never emit a zero-width (0,0)-(0,0) sentinel edit (e.g., component file-level jump target),
+            // which would otherwise prepend newName at offset 0 of a .awaui file and corrupt it.
+            if (loc.Range.Start.Line == loc.Range.End.Line && loc.Range.Start.Character == loc.Range.End.Character)
+                continue;
+
             if (!changes.TryGetValue(loc.Uri, out List<LspTextEdit>? list))
             {
                 list = new List<LspTextEdit>();
@@ -297,6 +302,9 @@ internal static class RoslynIntelliSense
             }
             list.Add(new LspTextEdit(loc.Range, newName));
         }
+
+        if (changes.Count == 0)
+            return null;
 
         var readonlyChanges = new Dictionary<string, IReadOnlyList<LspTextEdit>>(changes.Count, StringComparer.Ordinal);
         foreach (var kv in changes)
@@ -337,7 +345,9 @@ internal static class RoslynIntelliSense
                 continue;
 
             string msg = d.GetMessage();
-            if (msg.Contains("__AwAUI", StringComparison.Ordinal) || msg.Contains("__n0", StringComparison.Ordinal))
+            if (msg.Contains("__AwAUI", StringComparison.Ordinal)
+                || msg.Contains("__n", StringComparison.Ordinal) && System.Text.RegularExpressions.Regex.IsMatch(msg, @"\b__n\d+\b")
+                || msg.Contains("__hs", StringComparison.Ordinal) && System.Text.RegularExpressions.Regex.IsMatch(msg, @"\b__hs\d+\b"))
                 continue;
 
             int severity = d.Severity switch
@@ -515,9 +525,11 @@ internal static class RoslynIntelliSense
                 InsertTextFormat: 1,
                 Documentation: doc,
                 SortText: $"{sortBucket}_{name}"));
-
-            if (items.Count >= 150) break;
         }
+
+        items.Sort((a, b) => string.CompareOrdinal(a.SortText ?? a.Label, b.SortText ?? b.Label));
+        if (items.Count > 150)
+            items.RemoveRange(150, items.Count - 150);
 
         return items;
     }
@@ -543,10 +555,11 @@ internal static class RoslynIntelliSense
         if (exprEnd > 0 && (text[exprEnd - 1] == '?' || text[exprEnd - 1] == '!'))
             exprEnd--;
 
-        // Walk back through balanced receiver expression: identifiers, dots, (), []
+        // Walk back through balanced receiver expression: identifiers, dots, (), [], <>
         int pos = exprEnd - 1;
         int parenDepth = 0;
         int bracketDepth = 0;
+        int angleDepth = 0;
         while (pos >= 0)
         {
             char c = text[pos];
@@ -562,7 +575,13 @@ internal static class RoslynIntelliSense
                 if (bracketDepth == 0) break;
                 bracketDepth--; pos--; continue;
             }
-            if (parenDepth > 0 || bracketDepth > 0) { pos--; continue; }
+            if (c == '>') { angleDepth++; pos--; continue; }
+            if (c == '<')
+            {
+                if (angleDepth == 0) break;
+                angleDepth--; pos--; continue;
+            }
+            if (parenDepth > 0 || bracketDepth > 0 || angleDepth > 0) { pos--; continue; }
             if (char.IsLetterOrDigit(c) || c is '_' or '.' or '?' or '!') { pos--; continue; }
             break;
         }
@@ -595,7 +614,13 @@ internal static class RoslynIntelliSense
 
     internal static string PathToUri(string filePath)
     {
-        try { return new Uri(Path.GetFullPath(filePath)).AbsoluteUri; }
+        try
+        {
+            string full = Path.GetFullPath(filePath);
+            if (full.Length >= 2 && full[1] == ':' && char.IsLower(full[0]))
+                full = char.ToUpperInvariant(full[0]) + full.Substring(1);
+            return new Uri(full).AbsoluteUri;
+        }
         catch { return "file:///" + filePath.Replace('\\', '/').TrimStart('/'); }
     }
 }

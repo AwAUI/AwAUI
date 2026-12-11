@@ -9,6 +9,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>AwAUI.X11.Smoke</RootNamespace>
     <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Linux/AwAUI.X11/AwAUI.X11.csproj" />

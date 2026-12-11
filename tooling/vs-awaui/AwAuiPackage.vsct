@@ -22,9 +22,11 @@
         </Strings>
       </Button>
 
-      <!-- Editor Context Menu -> Open AwAUI Live Preview -->
+      <!-- Editor Context Menu -> Open AwAUI Live Preview (visible only on .awaui files) -->
       <Button guid="guidAwAuiPackageCmdSet" id="OpenPreviewFromEditorCommandId" priority="0x0100" type="Button">
         <Parent guid="guidAwAuiPackageCmdSet" id="AwAuiEditorContextGroup"/>
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DefaultInvisible</CommandFlag>
         <Strings>
           <ButtonText>Open AwAUI Live Preview</ButtonText>
         </Strings>

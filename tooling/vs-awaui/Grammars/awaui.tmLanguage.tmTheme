@@ -1,0 +1,265 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>name</key>
+    <string>AwAUI Visual Studio Universal Native Theme</string>
+    <key>settings</key>
+    <array>
+      <!-- Comments -->
+      <dict>
+        <key>scope</key>
+        <string>comment, comment.block.awaui, comment.block.html, comment.block.css, comment.line.double-slash.cs, comment.block.cs, punctuation.definition.comment</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>comment</string>
+        </dict>
+      </dict>
+
+      <!-- AwAUI Directives, Control Flow & Transitions -->
+      <dict>
+        <key>scope</key>
+        <string>keyword.control.directive.awaui, keyword.control.directive.code.awaui, keyword.control.transition.awaui, keyword.control.transition.linetext.awaui, punctuation.definition.directive.awaui, keyword.control.conditional.awaui, keyword.control.conditional.else.awaui, keyword.control.awaui, keyword.control.flow.cs</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>keyword - control</string>
+        </dict>
+      </dict>
+
+      <!-- AwAUI Tags & Components -->
+      <dict>
+        <key>scope</key>
+        <string>punctuation.definition.tag.begin, punctuation.definition.tag.end</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>operator</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>support.class.component.awaui</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>type</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>entity.name.tag.html, entity.name.tag.awaui, entity.name.tag.style.awaui</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>markup node</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>entity.other.attribute-name.directive.awaui, keyword.other.tailwind.variant.awaui</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>keyword - control</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>entity.other.attribute-name.html, entity.other.attribute-name.awaui, entity.other.attribute-name.class.awaui, entity.other.attribute-name.style.awaui</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>markup attribute</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>punctuation.separator.key-value.html, punctuation.separator.key-value.awaui</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>operator</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>string.quoted.awaui, string.quoted.double.class.awaui, punctuation.definition.string.begin.awaui, punctuation.definition.string.end.awaui</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>markup attribute value</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>constant.character.entity.html, constant.character.escape.at.awaui</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>Literal</string>
+        </dict>
+      </dict>
+
+      <!-- Embedded C# -->
+      <dict>
+        <key>scope</key>
+        <string>storage.modifier.cs, keyword.type.cs, keyword.other.cs, constant.language.cs, variable.language.this.cs, storage.type.cs</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>keyword</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>entity.name.type.cs, entity.name.type.class.cs, support.type.cs</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>type</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>entity.name.function.cs</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>method name</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>variable.other.object.property.cs, entity.name.variable.property.cs</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>local name</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>entity.name.variable.parameter.cs, variable.other.readwrite.cs, entity.name.variable.local.cs</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>local name</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>string.quoted.double.cs, string.quoted.single.cs, string.quoted.verbatim.cs, string.quoted.raw.cs, string.interpolated.cs, constant.character.escape.cs</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>string</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>constant.numeric.cs</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>number</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>keyword.operator.cs, storage.type.function.arrow.cs</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>operator</string>
+        </dict>
+      </dict>
+
+      <!-- Embedded CSS4 (<style> & inline style="...") using 100% Core-Editor universal vsclassificationtypes -->
+      <dict>
+        <key>scope</key>
+        <string>entity.other.attribute-name.class.css, entity.other.attribute-name.id.css, entity.name.tag.css, entity.other.attribute-name.attribute.css, meta.selector.css</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>symbol reference</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>keyword.control.at-rule.css, keyword.operator.deep.css.awaui, entity.other.attribute-name.pseudo-class.css, entity.other.attribute-name.pseudo-element.css, keyword.other.important.css</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>keyword - control</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>support.type.property-name.css, variable.other.css</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>markup attribute</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>support.function.misc.css</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>method name</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>constant.other.color.rgb-value.css, string.quoted.double.css, string.quoted.single.css</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>string</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>constant.numeric.css</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>number</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>keyword.other.unit.css</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>keyword</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>support.constant.property-value.css</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>type</string>
+        </dict>
+      </dict>
+      <dict>
+        <key>scope</key>
+        <string>punctuation.separator.key-value.css, punctuation.terminator.rule.css, keyword.operator.combinator.css</string>
+        <key>settings</key>
+        <dict>
+          <key>vsclassificationtype</key>
+          <string>operator</string>
+        </dict>
+      </dict>
+    </array>
+    <key>uuid</key>
+    <string>7A1F3B2E-9C4D-4E12-B8A1-4F2C90E8D711</string>
+  </dict>
+</plist>

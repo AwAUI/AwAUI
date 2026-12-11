@@ -7,7 +7,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>AwAUI.VisualStudio</RootNamespace>
     <AssemblyName>AwAUI.VisualStudio</AssemblyName>
-    <Version>0.2.0</Version>
+    <Version>0.2.4</Version>
 
     <!-- VSSDK VSIX build properties -->
     <GeneratePkgDefFile>true</GeneratePkgDefFile>
@@ -52,9 +52,22 @@
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
       <IncludeInVSIX>true</IncludeInVSIX>
     </Content>
-    <!-- Reuse the exact canonical TextMate grammar shared with VS Code -->
+    <Content Include="icon.png">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+      <IncludeInVSIX>true</IncludeInVSIX>
+    </Content>
+    <!-- Reuse the exact canonical TextMate grammar & language config shared with VS Code, plus VS native tmTheme -->
     <Content Include="..\vscode-awaui\syntaxes\awaui.tmLanguage.json">
       <Link>Grammars\awaui.tmLanguage.json</Link>
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+      <IncludeInVSIX>true</IncludeInVSIX>
+    </Content>
+    <Content Include="Grammars\awaui.tmLanguage.tmTheme">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+      <IncludeInVSIX>true</IncludeInVSIX>
+    </Content>
+    <Content Include="..\vscode-awaui\language-configuration.json">
+      <Link>language-configuration.json</Link>
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
       <IncludeInVSIX>true</IncludeInVSIX>
     </Content>

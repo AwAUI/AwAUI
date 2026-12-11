@@ -1,14 +1,13 @@
 using System.ComponentModel;
+using AwAUI.VisualStudio.Lsp;
 using Microsoft.VisualStudio.Shell;
 
 namespace AwAUI.VisualStudio.Options
 {
     public enum DefaultDesignerLayout
     {
-        SplitVertical,
-        SplitHorizontal,
+        SplitPreview,
         CodeOnly,
-        DesignOnly,
     }
 
     /// <summary>
@@ -22,9 +21,9 @@ namespace AwAUI.VisualStudio.Options
         public string CustomLspPath { get; set; } = string.Empty;
 
         [Category("Designer & Preview")]
-        [DisplayName("Default Split Layout")]
-        [Description("Initial layout when opening a .awaui file in the AwAUI Split Designer (mirrors WPF XAML Designer).")]
-        public DefaultDesignerLayout DefaultLayout { get; set; } = DefaultDesignerLayout.SplitVertical;
+        [DisplayName("Default Editor Layout")]
+        [Description("Initial layout when opening a .awaui file: side-by-side Split Preview or pure native Code Only.")]
+        public DefaultDesignerLayout DefaultLayout { get; set; } = DefaultDesignerLayout.SplitPreview;
 
         [Category("Designer & Preview")]
         [DisplayName("Live Update While Typing")]
@@ -40,5 +39,11 @@ namespace AwAUI.VisualStudio.Options
         [DisplayName("Auto Hot Reload on Save During F5 Debug")]
         [Description("Automatically push .awaui and .css patches to running AwAUI apps when saving during F5 debugging.")]
         public bool HotReloadOnSave { get; set; } = true;
+
+        protected override void OnApply(PageApplyEventArgs e)
+        {
+            base.OnApply(e);
+            AwAuiRpcService.Instance.Configure(null, CustomLspPath);
+        }
     }
 }

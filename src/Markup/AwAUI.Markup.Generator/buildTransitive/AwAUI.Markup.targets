@@ -39,4 +39,15 @@
     <Watch Include="@(AdditionalFiles->WithMetadataValue('Extension', '.css'))" />
     <Watch Include="@(AwAUITailwindStylesheet);@(AwAUITailwindImport);@(AwAUIGlobalStylesheet)" />
   </ItemGroup>
+  <!-- Visual Studio / Rider Solution Explorer 自动折叠：X.awaui.cs、X.awaui.css、X.awaui.global.css 归入 X.awaui 之下 -->
+  <PropertyGroup>
+    <EnableDefaultAwauiFileNesting Condition="'$(EnableDefaultAwauiFileNesting)' == ''">true</EnableDefaultAwauiFileNesting>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(EnableDefaultAwauiFileNesting)' == 'true'">
+    <Compile Update="**/*.awaui.cs" DependentUpon="%(Filename)" />
+    <AdditionalFiles Update="**/*.awaui.css" DependentUpon="%(Filename)" />
+    <AdditionalFiles Update="**/*.awaui.global.css" DependentUpon="$([System.String]::Copy('%(Filename)').Replace('.global', ''))" />
+    <None Update="**/*.awaui.css" DependentUpon="%(Filename)" />
+    <None Update="**/*.awaui.global.css" DependentUpon="$([System.String]::Copy('%(Filename)').Replace('.global', ''))" />
+  </ItemGroup>
 </Project>

@@ -15,7 +15,6 @@ namespace AwAUI.VisualStudio.Lsp
         [Export]
         [Name(Name)]
         [BaseDefinition(CodeRemoteContentDefinition.CodeRemoteContentTypeName)]
-        [BaseDefinition("code")]
         internal static ContentTypeDefinition? Definition = null;
 
         [Export]

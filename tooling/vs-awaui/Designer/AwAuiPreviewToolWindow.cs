@@ -3,8 +3,13 @@ using System.IO;
 using System.Runtime.InteropServices;
 using EnvDTE;
 using Microsoft.VisualStudio;
+using Microsoft.VisualStudio.ComponentModelHost;
+using Microsoft.VisualStudio.Editor;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
+using Microsoft.VisualStudio.Text;
+using Microsoft.VisualStudio.Text.Editor;
+using Microsoft.VisualStudio.TextManager.Interop;
 
 namespace AwAUI.VisualStudio.Designer
 {
@@ -18,6 +23,8 @@ namespace AwAUI.VisualStudio.Designer
         readonly AwAuiDesignSurface _surface;
         Microsoft.VisualStudio.Shell.SelectionContainer? _selectionContainer;
         WindowEvents? _windowEvents;
+        ITextBuffer? _trackedBuffer;
+        string? _trackedBufferPath;
 
         public AwAuiPreviewToolWindow() : base(null)
         {
@@ -46,20 +53,93 @@ namespace AwAUI.VisualStudio.Designer
         {
             if (string.IsNullOrWhiteSpace(filePath)) return;
             Caption = $"AwAUI Preview — {Path.GetFileName(filePath)}";
-            _ = _surface.OpenDocumentAsync(filePath);
+            string? liveText = AwAuiBuildSyncService.TryGetOpenBufferText(filePath);
+            _ = _surface.OpenDocumentAsync(filePath, variantId: null, textOverride: liveText);
+            AttachActiveBufferIfMatching(filePath);
         }
 
         void OnWindowActivated(EnvDTE.Window gotFocus, EnvDTE.Window lostFocus)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            if (_surface.IsPinned) return;
             string? docPath = gotFocus?.Document?.FullName;
-            if (!string.IsNullOrEmpty(docPath)
-                && docPath!.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(docPath, _surface.CurrentFilePath, StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrEmpty(docPath)) return;
+
+            bool isAwAui = docPath!.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase);
+            bool isCss = docPath.EndsWith(".css", StringComparison.OrdinalIgnoreCase);
+            if (!isAwAui && !isCss) return;
+
+            if (isAwAui && !_surface.IsPinned)
             {
-                LoadDocument(docPath);
+                string currentNorm = AwAuiBuildSyncService.NormalizePath(_surface.CurrentFilePath ?? string.Empty);
+                string nextNorm = AwAuiBuildSyncService.NormalizePath(docPath);
+                if (!string.Equals(nextNorm, currentNorm, StringComparison.OrdinalIgnoreCase))
+                {
+                    LoadDocument(docPath);
+                    return;
+                }
             }
+
+            // Track live buffer changes for both the active .awaui and any edited child .awaui/.css while pinned.
+            AttachActiveBufferIfMatching(docPath);
+        }
+
+        void AttachActiveBufferIfMatching(string expectedPath)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            try
+            {
+                if (GetService(typeof(SVsTextManager)) is not IVsTextManager textMgr) return;
+                if (!ErrorHandler.Succeeded(textMgr.GetActiveView(0, null, out IVsTextView vsView)) || vsView is null) return;
+                if (GetService(typeof(SComponentModel)) is not IComponentModel compModel) return;
+
+                IVsEditorAdaptersFactoryService? adapters = compModel.GetService<IVsEditorAdaptersFactoryService>();
+                IWpfTextView? wpfView = adapters?.GetWpfTextView(vsView);
+                ITextBuffer? buffer = wpfView?.TextDataModel.DocumentBuffer;
+                if (buffer is null) return;
+
+                ITextDocumentFactoryService? docFactory = compModel.GetService<ITextDocumentFactoryService>();
+                string? bufferPath = null;
+                if (docFactory is not null && docFactory.TryGetTextDocument(buffer, out ITextDocument textDoc))
+                    bufferPath = textDoc.FilePath;
+
+                if (string.IsNullOrWhiteSpace(bufferPath)) return;
+                if (!string.Equals(
+                        AwAuiBuildSyncService.NormalizePath(bufferPath!),
+                        AwAuiBuildSyncService.NormalizePath(expectedPath),
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                if (ReferenceEquals(_trackedBuffer, buffer))
+                {
+                    _trackedBufferPath = bufferPath;
+                    return;
+                }
+
+                DetachTrackedBuffer();
+                _trackedBuffer = buffer;
+                _trackedBufferPath = bufferPath;
+                _trackedBuffer.Changed += OnTrackedBufferChanged;
+            }
+            catch { }
+        }
+
+        void DetachTrackedBuffer()
+        {
+            if (_trackedBuffer is not null)
+            {
+                _trackedBuffer.Changed -= OnTrackedBufferChanged;
+                _trackedBuffer = null;
+                _trackedBufferPath = null;
+            }
+        }
+
+        void OnTrackedBufferChanged(object sender, TextContentChangedEventArgs e)
+        {
+            if (string.IsNullOrWhiteSpace(_trackedBufferPath)) return;
+            if (AwAuiPackage.Current?.Options.LiveUpdateWhileTyping == false) return;
+            _surface.ScheduleLiveUpdate(_trackedBufferPath!, e.After.GetText(), debounceMs: 150);
         }
 
         void OnSelectionChanged(AwAuiSelectionObject selection)
@@ -87,8 +167,12 @@ namespace AwAUI.VisualStudio.Designer
                     string target = Path.IsPathRooted(sourcePath)
                         ? sourcePath
                         : ResolveFromActive(sourcePath);
-                    if (File.Exists(target) && AwAuiPackage.Current is not null)
-                        VsShellUtilities.OpenDocument(AwAuiPackage.Current, target, VSConstants.LOGVIEWID_Primary, out _, out _, out _);
+                    if (File.Exists(target))
+                    {
+                        AwAuiPackage? pkg = await AwAuiPackage.EnsureLoadedAsync();
+                        if (pkg is not null)
+                            VsShellUtilities.OpenDocument(pkg, target, VSConstants.LOGVIEWID_Primary, out _, out _, out _);
+                    }
                 }
                 catch { }
             });
@@ -120,7 +204,11 @@ namespace AwAUI.VisualStudio.Designer
             ThreadHelper.ThrowIfNotOnUIThread();
             if (disposing)
             {
+                DetachTrackedBuffer();
                 if (_windowEvents is not null) _windowEvents.WindowActivated -= OnWindowActivated;
+                _surface.SelectionChanged -= OnSelectionChanged;
+                _surface.NavigateToSourceRequested -= OnNavigateToSource;
+                _surface.BuildProjectRequested -= OnBuildProjectRequested;
                 AwAuiBuildSyncService.Unregister(_surface);
                 _surface.Dispose();
             }

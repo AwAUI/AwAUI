@@ -9,6 +9,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>AwAUI.Win32.Smoke</RootNamespace>
     <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Windows/AwAUI.Win32/AwAUI.Win32.csproj" />

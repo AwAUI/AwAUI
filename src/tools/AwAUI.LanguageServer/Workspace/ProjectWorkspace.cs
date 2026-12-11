@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Tasks;
 using System.Xml.Linq;
 using AwAUI.Markup.Compiler;
 using AwAUI.Markup.Compiler.Analysis;
@@ -52,7 +53,8 @@ public sealed class ProjectedDocument
         SyntaxTree? syntaxTree,
         CSharpCompilation? roslynCompilation,
         ProjectContext? project,
-        IReadOnlyList<string> effectiveImports)
+        IReadOnlyList<string> effectiveImports,
+        ComponentClassInfo? classInfo = null)
     {
         Uri = uri;
         FilePath = filePath;
@@ -63,6 +65,7 @@ public sealed class ProjectedDocument
         RoslynCompilation = roslynCompilation;
         Project = project;
         EffectiveImports = effectiveImports;
+        ClassInfo = classInfo;
     }
 
     public string Uri { get; }
@@ -74,6 +77,7 @@ public sealed class ProjectedDocument
     public CSharpCompilation? RoslynCompilation { get; }
     public ProjectContext? Project { get; }
     public IReadOnlyList<string> EffectiveImports { get; }
+    public ComponentClassInfo? ClassInfo { get; }
 
     public SemanticModel? GetSemanticModel() =>
         RoslynCompilation is not null && SyntaxTree is not null
@@ -90,7 +94,11 @@ public sealed class ProjectContext
     readonly Dictionary<string, string> _csTexts = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, string> _awauiTexts = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, string> _importsByDir = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, string> _cssBuffers = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, SyntaxTree> _csTrees = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, (SyntaxTree Tree, string FullTypeKey, string SkeletonText)> _awauiSkeletons = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, string> _componentSourceFiles = new(StringComparer.Ordinal);
+    static readonly CSharpParseOptions ParseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
 
     CSharpCompilation? _baseCompilation;
     IReadOnlyList<ComponentSymbolSummary>? _discoverableComponents;
@@ -217,27 +225,179 @@ public sealed class ProjectContext
                 if (string.Equals(Path.GetFileName(full), "_Imports.awaui", StringComparison.OrdinalIgnoreCase))
                 {
                     string dir = Path.GetDirectoryName(full) ?? string.Empty;
+                    if (_importsByDir.TryGetValue(dir, out string? prevImports) && string.Equals(prevImports, text, StringComparison.Ordinal))
+                        return;
                     _importsByDir[dir] = text;
+                    _awauiSkeletons.Clear();
+                    _baseCompilation = null;
+                    _discoverableComponents = null;
                 }
                 else
                 {
+                    if (_awauiTexts.TryGetValue(full, out string? prevText) && string.Equals(prevText, text, StringComparison.Ordinal))
+                        return;
                     _awauiTexts[full] = text;
+                    UpdateAwauiSkeletonIncrementalLocked(full, text);
                 }
-                _baseCompilation = null;
-                _discoverableComponents = null;
             }
             else if (full.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
             {
+                if (_csTexts.TryGetValue(full, out string? prevCs) && string.Equals(prevCs, text, StringComparison.Ordinal))
+                    return;
                 _csTexts[full] = text;
-                _baseCompilation = null;
+                SyntaxTree newTree = CSharpSyntaxTree.ParseText(text, ParseOptions, full);
+                if (_baseCompilation is not null)
+                {
+                    _baseCompilation = _csTrees.TryGetValue(full, out SyntaxTree? oldTree)
+                        ? _baseCompilation.ReplaceSyntaxTree(oldTree, newTree)
+                        : _baseCompilation.AddSyntaxTrees(newTree);
+                }
+                _csTrees[full] = newTree;
                 _discoverableComponents = null;
             }
             else if (full.EndsWith(".css", StringComparison.OrdinalIgnoreCase))
             {
+                _cssBuffers[full] = text;
                 _tailwindCompiler = null;
                 _tailwindIntrospection = null;
             }
         }
+    }
+
+    public void RemoveBuffer(string filePath)
+    {
+        string full = Path.GetFullPath(filePath);
+        lock (_sync)
+        {
+            if (full.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.Equals(Path.GetFileName(full), "_Imports.awaui", StringComparison.OrdinalIgnoreCase))
+                {
+                    string dir = Path.GetDirectoryName(full) ?? string.Empty;
+                    if (_importsByDir.Remove(dir))
+                    {
+                        _awauiSkeletons.Clear();
+                        _baseCompilation = null;
+                        _discoverableComponents = null;
+                    }
+                }
+                else
+                {
+                    _awauiTexts.Remove(full);
+                    if (_awauiSkeletons.Remove(full, out var oldSkel))
+                    {
+                        _componentSourceFiles.Remove(oldSkel.FullTypeKey);
+                        if (_baseCompilation is not null)
+                            _baseCompilation = _baseCompilation.RemoveSyntaxTrees(oldSkel.Tree);
+                        _discoverableComponents = null;
+                    }
+                }
+            }
+            else if (full.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            {
+                _csTexts.Remove(full);
+                if (_csTrees.Remove(full, out SyntaxTree? oldTree))
+                {
+                    if (_baseCompilation is not null)
+                        _baseCompilation = _baseCompilation.RemoveSyntaxTrees(oldTree);
+                    _discoverableComponents = null;
+                }
+            }
+            else if (full.EndsWith(".css", StringComparison.OrdinalIgnoreCase))
+            {
+                _cssBuffers.Remove(full);
+                _tailwindCompiler = null;
+                _tailwindIntrospection = null;
+            }
+        }
+    }
+
+    void UpdateAwauiSkeletonIncrementalLocked(string fullPath, string text)
+    {
+        if (_baseCompilation is null)
+        {
+            _awauiSkeletons.Remove(fullPath);
+            _discoverableComponents = null;
+            return;
+        }
+
+        MarkupAnalysis analysis = MarkupCompiler.Analyze(text, fullPath);
+        IReadOnlyList<string> imports = GetImportsForFile(fullPath);
+        string ns = InferNamespace(fullPath);
+        string skeleton = BuildSkeleton(analysis, ns, fullPath, imports, out string fullTypeKey);
+
+        if (_awauiSkeletons.TryGetValue(fullPath, out var prev)
+            && string.Equals(prev.SkeletonText, skeleton, StringComparison.Ordinal)
+            && string.Equals(prev.FullTypeKey, fullTypeKey, StringComparison.Ordinal))
+        {
+            // Skeleton unchanged (markup/style/body-only edit): keep existing Roslyn compilation & component catalog!
+            return;
+        }
+
+        SyntaxTree newTree = CSharpSyntaxTree.ParseText(skeleton, ParseOptions, fullPath + ".skeleton.g.cs");
+        if (prev.Tree is not null)
+        {
+            if (!string.Equals(prev.FullTypeKey, fullTypeKey, StringComparison.Ordinal))
+                _componentSourceFiles.Remove(prev.FullTypeKey);
+            _baseCompilation = _baseCompilation.ReplaceSyntaxTree(prev.Tree, newTree);
+        }
+        else
+        {
+            _baseCompilation = _baseCompilation.AddSyntaxTrees(newTree);
+        }
+
+        _awauiSkeletons[fullPath] = (newTree, fullTypeKey, skeleton);
+        _componentSourceFiles[fullTypeKey] = fullPath;
+        _discoverableComponents = null;
+    }
+
+    /// <summary>
+    /// Resolves the component's full CLR type name (honoring any <c>@namespace</c> directive in the <c>.awaui</c> file).
+    /// </summary>
+    public string ResolveComponentFullTypeName(string filePath, string? sourceOverride = null)
+    {
+        string full = Path.GetFullPath(filePath);
+        string className = Path.GetFileNameWithoutExtension(full);
+        string ns = InferNamespace(full);
+
+        string? text = sourceOverride;
+        if (text is null)
+        {
+            lock (_sync)
+            {
+                _awauiTexts.TryGetValue(full, out text);
+            }
+            if (text is null && File.Exists(full))
+                text = SafeReadAllText(full);
+        }
+
+        if (!string.IsNullOrEmpty(text))
+        {
+            try
+            {
+                MarkupAnalysis analysis = MarkupCompiler.Analyze(text, full);
+                foreach (MarkupSyntaxNode node in analysis.Tree.Root.Items)
+                {
+                    if (node is DirectiveSyntax d
+                        && string.Equals(d.Name, "namespace", StringComparison.Ordinal)
+                        && !string.IsNullOrWhiteSpace(d.Value))
+                    {
+                        ns = d.Value.Trim();
+                        break;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        return string.IsNullOrEmpty(ns) ? className : $"{ns}.{className}";
+    }
+
+    string? ReadCssBufferOrFileLocked(string path)
+    {
+        if (_cssBuffers.TryGetValue(path, out string? buffered))
+            return buffered;
+        return File.Exists(path) ? SafeReadAllText(path) : null;
     }
 
     public IReadOnlyList<string> GetImportsForFile(string? filePath)
@@ -327,12 +487,15 @@ public sealed class ProjectContext
                 ? Path.GetRelativePath(ProjectDir, fullPath).Replace('\\', '/')
                 : fullPath;
 
-            string? scopedSidecar = fullPath is not null && File.Exists(fullPath + ".css")
-                ? SafeReadAllText(fullPath + ".css")
+            string? scopedSidecar = fullPath is not null
+                ? ReadCssBufferOrFileLocked(fullPath + ".css")
                 : null;
-            string? globalSidecar = fullPath is not null && File.Exists(fullPath + ".global.css")
-                ? SafeReadAllText(fullPath + ".global.css")
+            string? globalSidecar = fullPath is not null
+                ? ReadCssBufferOrFileLocked(fullPath + ".global.css")
                 : null;
+
+            MarkupAnalysis preAnalysis = MarkupCompiler.Analyze(text, fullPath);
+            ComponentClassInfo? classInfo = BuildClassInfoLocked(baseComp, preAnalysis, ns, fullPath);
 
             var options = new CSharpEmitOptions
             {
@@ -343,6 +506,7 @@ public sealed class ProjectContext
                 LineDirectivePath = fullPath,
                 ComponentSourcePath = relPath,
                 Catalog = catalog,
+                ClassInfo = classInfo,
                 Imports = imports,
                 ScopedStyleSheet = scopedSidecar,
                 GlobalStyleSheet = globalSidecar,
@@ -383,7 +547,8 @@ public sealed class ProjectContext
                 projectedTree,
                 activeComp,
                 this,
-                imports);
+                imports,
+                classInfo);
         }
     }
 
@@ -435,24 +600,34 @@ public sealed class ProjectContext
             return _baseCompilation;
 
         _componentSourceFiles.Clear();
-        var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         var trees = new List<SyntaxTree>(_csTexts.Count + _awauiTexts.Count);
 
         foreach (var kv in _csTexts)
         {
-            trees.Add(CSharpSyntaxTree.ParseText(kv.Value, parseOptions, kv.Key));
+            if (!_csTrees.TryGetValue(kv.Key, out SyntaxTree? csTree))
+            {
+                csTree = CSharpSyntaxTree.ParseText(kv.Value, ParseOptions, kv.Key);
+                _csTrees[kv.Key] = csTree;
+            }
+            trees.Add(csTree);
         }
 
         foreach (var kv in _awauiTexts)
         {
             string filePath = kv.Key;
             string source = kv.Value;
-            MarkupAnalysis analysis = MarkupCompiler.Analyze(source, filePath);
-            IReadOnlyList<string> imports = GetImportsForFile(filePath);
-            string ns = InferNamespace(filePath);
-            string skeleton = BuildSkeleton(analysis, ns, filePath, imports, out string fullTypeKey);
-            _componentSourceFiles[fullTypeKey] = filePath;
-            trees.Add(CSharpSyntaxTree.ParseText(skeleton, parseOptions, filePath + ".skeleton.g.cs"));
+            if (!_awauiSkeletons.TryGetValue(filePath, out var cachedSkel))
+            {
+                MarkupAnalysis analysis = MarkupCompiler.Analyze(source, filePath);
+                IReadOnlyList<string> imports = GetImportsForFile(filePath);
+                string ns = InferNamespace(filePath);
+                string skeleton = BuildSkeleton(analysis, ns, filePath, imports, out string fullTypeKey);
+                SyntaxTree skelTree = CSharpSyntaxTree.ParseText(skeleton, ParseOptions, filePath + ".skeleton.g.cs");
+                cachedSkel = (skelTree, fullTypeKey, skeleton);
+                _awauiSkeletons[filePath] = cachedSkel;
+            }
+            _componentSourceFiles[cachedSkel.FullTypeKey] = filePath;
+            trees.Add(cachedSkel.Tree);
         }
 
         var refs = new List<MetadataReference>(ReferencePaths.Count);
@@ -565,10 +740,118 @@ public sealed class ProjectContext
                 sb.Append(' ').Append(tp.Constraint);
         sb.AppendLine();
         sb.AppendLine("{");
+        sb.AppendLine("private void __AwAUIMarkupBindProbe() { }");
         foreach (string code in codeBlocks)
             sb.AppendLine(code);
         sb.AppendLine("}");
         return sb.ToString();
+    }
+
+    ComponentClassInfo? BuildClassInfoLocked(
+        CSharpCompilation baseComp,
+        MarkupAnalysis analysis,
+        string defaultNamespace,
+        string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+            return null;
+
+        string ns = defaultNamespace;
+        int typeParamCount = 0;
+        foreach (MarkupSyntaxNode node in analysis.Tree.Root.Items)
+        {
+            if (node is DirectiveSyntax d)
+            {
+                string arg = d.Value.Trim();
+                if (d.Name == "namespace" && arg.Length > 0) ns = arg;
+                else if (d.Name == "typeparam" && arg.Length > 0) typeParamCount++;
+            }
+        }
+
+        string className = SanitizeIdentifier(Path.GetFileNameWithoutExtension(filePath));
+        if (string.IsNullOrEmpty(className)) className = "Component";
+        string metadataName = typeParamCount > 0
+            ? $"{ns}.{className}`{typeParamCount}"
+            : $"{ns}.{className}";
+
+        INamedTypeSymbol? symbol = baseComp.GetTypeByMetadataName(metadataName);
+        INamedTypeSymbol? componentType = baseComp.GetTypeByMetadataName("AwAUI.UI.Component");
+        if (symbol is null || componentType is null)
+            return null;
+
+        INamedTypeSymbol? stateType = baseComp.GetTypeByMetadataName("AwAUI.UI.State`1");
+        INamedTypeSymbol? computedType = baseComp.GetTypeByMetadataName("AwAUI.UI.Computed`1");
+
+        // Probe @bind targets inside the skeleton's probe method to detect State<T> targets (exact parity with ComponentResolver).
+        var stateTargets = new List<string>();
+        IReadOnlyList<string> bindTargets = CSharpEmitter.CollectBindTargets(analysis.NormalizedRoot);
+        if (bindTargets.Count > 0 && stateType is not null)
+        {
+            string skeletonPath = filePath + ".skeleton.g.cs";
+            SyntaxTree? skeletonTree = baseComp.SyntaxTrees.FirstOrDefault(t =>
+                string.Equals(t.FilePath, skeletonPath, StringComparison.OrdinalIgnoreCase));
+            if (skeletonTree is not null)
+            {
+                SemanticModel model = baseComp.GetSemanticModel(skeletonTree);
+                var probe = skeletonTree.GetRoot()
+                    .DescendantNodes()
+                    .OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax>()
+                    .FirstOrDefault(m => m.Identifier.ValueText == "__AwAUIMarkupBindProbe");
+                if (probe?.Body is { } body)
+                {
+                    int position = body.OpenBraceToken.Span.End;
+                    foreach (string target in bindTargets)
+                    {
+                        var expr = SyntaxFactory.ParseExpression(target);
+                        ITypeSymbol? targetType = model.GetSpeculativeTypeInfo(
+                            position, expr, SpeculativeBindingOption.BindAsExpression).Type;
+                        if (targetType is INamedTypeSymbol named
+                            && SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, stateType))
+                        {
+                            stateTargets.Add(target);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Collect reactive State<T> / Computed<T> members on the component and base chain.
+        var reactiveMembers = new List<string>();
+        if (stateType is not null || computedType is not null)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (INamedTypeSymbol? t = symbol; t is not null && !SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, componentType); t = t.BaseType)
+            {
+                foreach (ISymbol m in t.GetMembers())
+                {
+                    if (m.IsStatic || m.IsImplicitlyDeclared) continue;
+                    ITypeSymbol? memberType = m switch
+                    {
+                        IFieldSymbol f => f.Type,
+                        IPropertySymbol p when !p.IsIndexer => p.Type,
+                        _ => null,
+                    };
+                    if (memberType is not INamedTypeSymbol named) continue;
+                    INamedTypeSymbol def = named.OriginalDefinition;
+                    if (!SymbolEqualityComparer.Default.Equals(def, stateType)
+                        && !SymbolEqualityComparer.Default.Equals(def, computedType))
+                    {
+                        continue;
+                    }
+                    if (seen.Add(m.Name)) reactiveMembers.Add(m.Name);
+                }
+            }
+            reactiveMembers.Sort(StringComparer.Ordinal);
+        }
+
+        return new ComponentClassInfo(
+            Array.Empty<ComponentPropDeclaration>(),
+            false,
+            false,
+            false,
+            false,
+            stateTargets,
+            reactiveMembers);
     }
 
     IReadOnlyList<ComponentSymbolSummary> DiscoverComponentsLocked(CSharpCompilation comp)
@@ -747,6 +1030,11 @@ internal sealed class RoslynComponentCatalog : ComponentCatalog
     readonly IReadOnlyList<string> _extraNamespaces;
     readonly IReadOnlyList<string> _builtInNamespaces;
 
+    static readonly SymbolDisplayFormat TypeFormat = SymbolDisplayFormat.FullyQualifiedFormat
+        .WithMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers | SymbolDisplayMiscellaneousOptions.UseSpecialTypes);
+
+    static readonly HashSet<string> DefaultUsingsSet = new(DefaultUsings, StringComparer.Ordinal);
+
     public RoslynComponentCatalog(
         CSharpCompilation compilation,
         IReadOnlyList<string> extraNamespaces,
@@ -793,9 +1081,7 @@ internal sealed class RoslynComponentCatalog : ComponentCatalog
                 if (seen.Add(p.Name))
                 {
                     PropKind kind = ClassifyProp(p.Type, _nodeType, _nodeListType, _classValueType, _styleValueType);
-                    string? typeName = kind == PropKind.Delegate
-                        ? p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-                        : null;
+                    string typeName = p.Type.ToDisplayString(TypeFormat);
                     props.Add(new PropInfo(p.Name, kind, typeName));
                 }
             }
@@ -828,7 +1114,14 @@ internal sealed class RoslynComponentCatalog : ComponentCatalog
         else
         {
             if (!string.IsNullOrEmpty(currentNamespace)) candidates.Add(currentNamespace + "." + tagName);
-            foreach (string u in usings) candidates.Add(u + "." + tagName);
+            // Explicit file @using and _Imports.awaui first (excluding implicit DefaultUsings like AwAUI.UI)
+            foreach (string u in usings)
+            {
+                if (!DefaultUsingsSet.Contains(u))
+                    candidates.Add(u + "." + tagName);
+            }
+            // Project-configured AwAUIMarkupNamespaces and built-in AwAUI.Controls BEFORE implicit AwAUI.UI
+            // (exact parity with ComponentResolver.ResolveTag so <Button> resolves to AwAUI.Controls.Button!)
             foreach (string u in _extraNamespaces) if (!string.IsNullOrWhiteSpace(u)) candidates.Add(u + "." + tagName);
             foreach (string u in _builtInNamespaces) if (!string.IsNullOrWhiteSpace(u)) candidates.Add(u + "." + tagName);
             foreach (string u in DefaultUsings) candidates.Add(u + "." + tagName);
@@ -959,11 +1252,11 @@ internal sealed class RoslynComponentCatalog : ComponentCatalog
     }
 }
 
-/// <summary>Caches <see cref="PortableExecutableReference"/> instances across compilations.</summary>
+/// <summary>Caches <see cref="PortableExecutableReference"/> instances across compilations without locking DLL files on disk.</summary>
 internal static class MetadataReferenceCache
 {
-    readonly record struct CacheKey(string Path, long Ticks);
-    static readonly ConcurrentDictionary<CacheKey, MetadataReference> s_cache = new();
+    readonly record struct CacheEntry(long Ticks, long Length, MetadataReference Reference);
+    static readonly ConcurrentDictionary<string, CacheEntry> s_cache = new(StringComparer.OrdinalIgnoreCase);
     static IReadOnlyList<MetadataReference>? s_defaultRefs;
 
     public static MetadataReference? TryGet(string path)
@@ -972,9 +1265,19 @@ internal static class MetadataReferenceCache
             return null;
         try
         {
-            long ticks = File.GetLastWriteTimeUtc(path).Ticks;
-            return s_cache.GetOrAdd(new CacheKey(path, ticks), static k =>
-                MetadataReference.CreateFromFile(k.Path));
+            string full = Path.GetFullPath(path);
+            var fi = new FileInfo(full);
+            long ticks = fi.LastWriteTimeUtc.Ticks;
+            long len = fi.Length;
+            if (s_cache.TryGetValue(full, out CacheEntry existing) && existing.Ticks == ticks && existing.Length == len)
+                return existing.Reference;
+
+            // Load from an in-memory byte image so Windows builds (dotnet build) never fail with MSB3027 file locks,
+            // and overwrite the old CacheEntry by path so rebuilt DLLs don't leak memory indefinitely.
+            byte[] bytes = File.ReadAllBytes(full);
+            MetadataReference reference = MetadataReference.CreateFromImage(bytes, filePath: full);
+            s_cache[full] = new CacheEntry(ticks, len, reference);
+            return reference;
         }
         catch
         {
@@ -1042,13 +1345,18 @@ public sealed class WorkspaceManager
         try { fullPath = Path.GetFullPath(filePath); }
         catch { return null; }
 
-        string? dir = File.Exists(fullPath) ? Path.GetDirectoryName(fullPath) : Path.GetDirectoryName(fullPath);
+        string? dir = Directory.Exists(fullPath) ? fullPath : Path.GetDirectoryName(fullPath);
         if (string.IsNullOrEmpty(dir))
             return null;
 
-        string? projectPath = _dirToProject.GetOrAdd(dir, FindEnclosingProject);
-        if (projectPath is null)
-            return null;
+        if (!_dirToProject.TryGetValue(dir, out string? projectPath) || projectPath is null || !File.Exists(projectPath))
+        {
+            projectPath = FindEnclosingProject(dir);
+            if (projectPath is not null)
+                _dirToProject[dir] = projectPath;
+            else
+                return null;
+        }
 
         return _projects.GetOrAdd(projectPath, LoadProject);
     }
@@ -1059,6 +1367,7 @@ public sealed class WorkspaceManager
             return null;
 
         string full = Path.GetFullPath(projectPath);
+        _dirToProject.Clear();
         ProjectContext ctx = LoadProject(full);
         _projects[full] = ctx;
         return ctx;
@@ -1076,7 +1385,10 @@ public sealed class WorkspaceManager
             {
                 string[] csprojs = Directory.GetFiles(cur, "*.csproj", SearchOption.TopDirectoryOnly);
                 if (csprojs.Length > 0)
+                {
+                    Array.Sort(csprojs, StringComparer.OrdinalIgnoreCase);
                     return Path.GetFullPath(csprojs[0]);
+                }
             }
 
             if (!string.IsNullOrEmpty(WorkspaceRoot)
@@ -1099,6 +1411,120 @@ public sealed class WorkspaceManager
 
     static bool TryEvaluateWithMsBuild(string projectPath, out ProjectContext? context)
     {
+        string? preferredTfm = DetectMultiTargetFramework(projectPath);
+        if (TryEvaluateWithMsBuildSingle(projectPath, preferredTfm, out context))
+            return true;
+
+        // If project uses <TargetFrameworks> via Directory.Build.props, query TargetFrameworks and retry with one TFM.
+        if (preferredTfm is null)
+        {
+            string? evaluatedTfms = QueryMsBuildProperty(projectPath, "TargetFrameworks");
+            string? retryTfm = SelectBestDesktopTfm(evaluatedTfms);
+            if (!string.IsNullOrWhiteSpace(retryTfm))
+                return TryEvaluateWithMsBuildSingle(projectPath, retryTfm, out context);
+        }
+
+        context = null;
+        return false;
+    }
+
+    static string? DetectMultiTargetFramework(string projectPath)
+    {
+        try
+        {
+            var xdoc = XDocument.Load(projectPath);
+            var tfms = xdoc.Descendants()
+                .Where(e => string.Equals(e.Name.LocalName, "TargetFrameworks", StringComparison.OrdinalIgnoreCase))
+                .Select(e => e.Value)
+                .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
+            return SelectBestDesktopTfm(tfms);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Runs a child process while draining stdout and stderr concurrently so OS pipe buffers never deadlock,
+    /// killing the entire process tree if <paramref name="timeoutMs"/> elapses.
+    /// </summary>
+    static bool RunProcessCaptureStdout(ProcessStartInfo psi, int timeoutMs, out string stdout)
+    {
+        stdout = string.Empty;
+        try
+        {
+            using Process? proc = Process.Start(psi);
+            if (proc is null) return false;
+
+            Task<string> outTask = proc.StandardOutput.ReadToEndAsync();
+            Task<string> errTask = proc.StandardError.ReadToEndAsync();
+
+            if (!proc.WaitForExit(timeoutMs))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+
+            // Ensure async pipe readers have flushed after exit
+            Task.WaitAll(new Task[] { outTask, errTask }, 2000);
+            if (proc.ExitCode != 0)
+                return false;
+
+            stdout = outTask.IsCompletedSuccessfully ? outTask.Result : string.Empty;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    static string? QueryMsBuildProperty(string projectPath, string propertyName)
+    {
+        var psi = new ProcessStartInfo("dotnet")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = Path.GetDirectoryName(projectPath) ?? ".",
+        };
+        psi.ArgumentList.Add("msbuild");
+        psi.ArgumentList.Add(projectPath);
+        psi.ArgumentList.Add("-nologo");
+        psi.ArgumentList.Add($"-getProperty:{propertyName}");
+        return RunProcessCaptureStdout(psi, 15000, out string stdout) ? stdout.Trim() : null;
+    }
+
+    static string? SelectBestDesktopTfm(string? targetFrameworksRaw)
+    {
+        if (string.IsNullOrWhiteSpace(targetFrameworksRaw))
+            return null;
+
+        string[] tfms = targetFrameworksRaw!
+            .Split(new[] { ';', ',' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(t => t.Trim())
+            .Where(t => t.Length > 0 && !t.StartsWith("$(", StringComparison.Ordinal))
+            .ToArray();
+        if (tfms.Length == 0)
+            return null;
+
+        foreach (string preferred in new[] { "net11.0", "net10.0", "net9.0", "net8.0" })
+        {
+            string? match = tfms.FirstOrDefault(t => string.Equals(t, preferred, StringComparison.OrdinalIgnoreCase));
+            if (match is not null) return match;
+        }
+
+        return tfms.FirstOrDefault(t =>
+                   !t.Contains("browser", StringComparison.OrdinalIgnoreCase)
+                   && !t.Contains("android", StringComparison.OrdinalIgnoreCase)
+                   && !t.Contains("ios", StringComparison.OrdinalIgnoreCase))
+               ?? tfms[0];
+    }
+
+    static bool TryEvaluateWithMsBuildSingle(string projectPath, string? targetFramework, out ProjectContext? context)
+    {
         context = null;
         try
         {
@@ -1113,6 +1539,8 @@ public sealed class WorkspaceManager
             psi.ArgumentList.Add("msbuild");
             psi.ArgumentList.Add(projectPath);
             psi.ArgumentList.Add("-nologo");
+            if (!string.IsNullOrWhiteSpace(targetFramework))
+                psi.ArgumentList.Add($"-p:TargetFramework={targetFramework}");
             psi.ArgumentList.Add("-getProperty:RootNamespace");
             psi.ArgumentList.Add("-getProperty:TargetFramework");
             psi.ArgumentList.Add("-getProperty:AssemblyName");
@@ -1126,17 +1554,7 @@ public sealed class WorkspaceManager
             psi.ArgumentList.Add("-getItem:ReferencePath");
             psi.ArgumentList.Add("-target:ResolveReferences");
 
-            using Process? proc = Process.Start(psi);
-            if (proc is null) return false;
-
-            string stdout = proc.StandardOutput.ReadToEnd();
-            if (!proc.WaitForExit(15000))
-            {
-                try { proc.Kill(entireProcessTree: true); } catch { }
-                return false;
-            }
-
-            if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(stdout))
+            if (!RunProcessCaptureStdout(psi, 30000, out string stdout) || string.IsNullOrWhiteSpace(stdout))
                 return false;
 
             int jsonStart = stdout.IndexOf('{');
@@ -1151,6 +1569,23 @@ public sealed class WorkspaceManager
             string extraNsRaw = GetProp(root, "AwAUIMarkupNamespaces");
             string builtInNsRaw = GetProp(root, "AwAUIMarkupBuiltInNamespaces");
 
+            string projectDir = Path.GetDirectoryName(projectPath) ?? ".";
+            // If default Debug TargetPath hasn't been built yet, check Release output (and vice-versa)
+            if (string.IsNullOrWhiteSpace(targetPath) || !File.Exists(targetPath))
+            {
+                string dllFile = (string.IsNullOrWhiteSpace(asmName) ? Path.GetFileNameWithoutExtension(projectPath) : asmName) + ".dll";
+                string effTfm = string.IsNullOrWhiteSpace(tfm) ? (targetFramework ?? "net11.0") : tfm;
+                foreach (string cfg in new[] { "Debug", "Release" })
+                {
+                    string alt = Path.Combine(projectDir, "bin", cfg, effTfm, dllFile);
+                    if (File.Exists(alt))
+                    {
+                        targetPath = alt;
+                        break;
+                    }
+                }
+            }
+
             string[] extraNs = SplitList(extraNsRaw);
             string[] builtInNs = string.Equals(builtInNsRaw.Trim(), "none", StringComparison.OrdinalIgnoreCase)
                 ? Array.Empty<string>()
@@ -1158,7 +1593,6 @@ public sealed class WorkspaceManager
                     ? new[] { "AwAUI.Controls", "AwAUI.Controls.Primitives" }
                     : SplitList(builtInNsRaw));
 
-            string projectDir = Path.GetDirectoryName(projectPath) ?? ".";
             List<string> compileFiles = GetItemPaths(root, "Compile", projectDir);
             List<string> additionalFiles = GetItemPaths(root, "AdditionalFiles", projectDir);
             List<string> twSheets = GetItemPaths(root, "AwAUITailwindStylesheet", projectDir);

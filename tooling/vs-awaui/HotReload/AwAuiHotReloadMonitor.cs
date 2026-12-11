@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 using System.Windows;
+using AwAUI.VisualStudio.Designer;
 using AwAUI.VisualStudio.Lsp;
 using EnvDTE;
 using Microsoft.VisualStudio;
@@ -34,6 +35,16 @@ namespace AwAUI.VisualStudio.HotReload
             _package = package;
             _dte = dte;
 
+            try
+            {
+                dbgDebugMode? mode = _dte?.Debugger?.CurrentMode;
+                _isDebugging = mode == dbgDebugMode.dbgRunMode || mode == dbgDebugMode.dbgBreakMode;
+            }
+            catch
+            {
+                _isDebugging = false;
+            }
+
             if (_dte?.Events is not null)
             {
                 _debuggerEvents = _dte.Events.DebuggerEvents;
@@ -46,6 +57,19 @@ namespace AwAUI.VisualStudio.HotReload
             {
                 _rdt.AdviseRunningDocTableEvents(this, out _rdtCookie);
             }
+
+            AwAuiRpcService.Instance.RpcChannelReattached += OnRpcChannelReattached;
+
+            if (_isDebugging)
+            {
+                _ = EnsureCoordinatorRunningAsync();
+            }
+        }
+
+        void OnRpcChannelReattached()
+        {
+            if (_isDebugging)
+                _ = EnsureCoordinatorRunningAsync();
         }
 
         void OnEnterRunMode(dbgEventReason reason)
@@ -57,6 +81,7 @@ namespace AwAUI.VisualStudio.HotReload
         void OnEnterDesignMode(dbgEventReason reason)
         {
             _isDebugging = false;
+            _ = StopCoordinatorSafeAsync();
         }
 
         async Task EnsureCoordinatorRunningAsync()
@@ -71,12 +96,47 @@ namespace AwAUI.VisualStudio.HotReload
             }
         }
 
+        async Task StopCoordinatorSafeAsync()
+        {
+            try
+            {
+                await AwAuiRpcService.Instance.StopHotReloadAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Never disrupt VS when stopping debugging
+            }
+        }
+
         public async Task ApplyActiveDocumentAsync()
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            string? path = _dte?.ActiveDocument?.FullName;
+            EnvDTE.Document? activeDoc = _dte?.ActiveDocument;
+            string? path = activeDoc?.FullName;
             if (string.IsNullOrEmpty(path)) return;
-            await ApplyFileAsync(path!).ConfigureAwait(false);
+
+            string? liveText = TryReadUnsavedDocumentText(activeDoc, path!);
+            await ApplyFileAsync(path!, liveText).ConfigureAwait(false);
+        }
+
+        static string? TryReadUnsavedDocumentText(EnvDTE.Document? doc, string filePath)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            string? fromBuffer = AwAuiBuildSyncService.TryGetOpenBufferText(filePath);
+            if (fromBuffer is not null)
+                return fromBuffer;
+
+            try
+            {
+                if (doc?.Object("TextDocument") is EnvDTE.TextDocument textDoc)
+                {
+                    EnvDTE.EditPoint start = textDoc.StartPoint.CreateEditPoint();
+                    return start.GetText(textDoc.EndPoint);
+                }
+            }
+            catch { }
+
+            return null;
         }
 
         public async Task CopyDebugEnvVarsToClipboardAsync()
@@ -98,7 +158,7 @@ namespace AwAUI.VisualStudio.HotReload
             SetStatusBar("AwAUI: Copied F5 Hot Reload launchSettings.json snippet to clipboard.");
         }
 
-        async Task ApplyFileAsync(string filePath)
+        async Task ApplyFileAsync(string filePath, string? textOverride = null)
         {
             if (!filePath.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase)
                 && !filePath.EndsWith(".css", StringComparison.OrdinalIgnoreCase))
@@ -108,7 +168,7 @@ namespace AwAUI.VisualStudio.HotReload
 
             try
             {
-                JObject? res = await AwAuiRpcService.Instance.ApplyHotReloadFileAsync(filePath).ConfigureAwait(false);
+                JObject? res = await AwAuiRpcService.Instance.ApplyHotReloadFileAsync(filePath, textOverride).ConfigureAwait(false);
                 if (res is null) return;
 
                 bool ok = res["ok"]?.Value<bool>() == true;
@@ -163,6 +223,7 @@ namespace AwAUI.VisualStudio.HotReload
         public void Dispose()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
+            AwAuiRpcService.Instance.RpcChannelReattached -= OnRpcChannelReattached;
             if (_debuggerEvents is not null)
             {
                 _debuggerEvents.OnEnterRunMode -= OnEnterRunMode;

@@ -91,6 +91,7 @@ public static class HotPatchCompiler
                     projected.RoslynCompilation,
                     project.ExtraMarkupNamespaces,
                     project.BuiltInMarkupNamespaces);
+                emitOpts.ClassInfo = projected.ClassInfo;
             }
 
             MarkupCompilation compiled = MarkupCompiler.Compile(awauiText, filePath, emitOpts);
@@ -193,7 +194,8 @@ public static class HotPatchCompiler
                     if (candidates.Count > 0)
                     {
                         twCss = tw.Build(candidates);
-                        twKey = $"tailwind-hotreload:{project.AssemblyName}";
+                        // Key per component so hot-reloading Component B does not wipe Component A's Tailwind utilities.
+                        twKey = $"tailwind-hotreload:{project.AssemblyName}:{targetFullName}";
                     }
                 }
                 catch
@@ -261,7 +263,7 @@ public static class HotPatchCompiler
                 GlobalStyleSheet = globalSidecar,
                 EmitPropsGlue = false,
                 EmitNullableRestore = true,
-                EmitHotReloadHooks = true,
+                EmitHotReloadHooks = false,
             };
 
             ProjectedDocument? projected = project?.ProjectAwauiDocument(
@@ -274,6 +276,7 @@ public static class HotPatchCompiler
                     projected.RoslynCompilation,
                     project.ExtraMarkupNamespaces,
                     project.BuiltInMarkupNamespaces);
+                emitOpts.ClassInfo = projected.ClassInfo;
             }
 
             MarkupCompilation compiled = MarkupCompiler.Compile(effectiveText, filePath, emitOpts);
@@ -306,31 +309,41 @@ public static class HotPatchCompiler
                     AddRefIfNew(project.TargetPath!);
             }
 
-            // Ensure AwAUI runtime assemblies (from bundled server/ or PreviewWorker bin/) & BCL are always available
-            string baseDir = AppContext.BaseDirectory;
-            if (Directory.Exists(baseDir))
+            // Only supplement with bundled AwAUI*.dll & server TPA BCL when the project didn't already supply a complete BCL.
+            // Mixing a net10.0 project's System.Runtime (v10) with awaui-lsp's net11.0 System.Private.CoreLib (v11) causes CS0433!
+            bool hasProjectBcl = seenNames.Contains("System.Runtime") || seenNames.Contains("System.Private.CoreLib") || seenNames.Contains("netstandard");
+            bool hasAwauiUi = seenNames.Contains("AwAUI.UI");
+
+            if (!hasAwauiUi)
             {
-                foreach (string awauiDll in Directory.GetFiles(baseDir, "AwAUI*.dll"))
-                    AddRefIfNew(awauiDll);
-            }
-            string? previewWorkerPath = Preview.PreviewOrchestrator.ResolvePreviewWorkerPath();
-            string? previewDir = previewWorkerPath is not null ? Path.GetDirectoryName(previewWorkerPath) : null;
-            if (!string.IsNullOrEmpty(previewDir) && Directory.Exists(previewDir))
-            {
-                foreach (string awauiDll in Directory.GetFiles(previewDir!, "AwAUI*.dll"))
-                    AddRefIfNew(awauiDll);
+                string baseDir = AppContext.BaseDirectory;
+                if (Directory.Exists(baseDir))
+                {
+                    foreach (string awauiDll in Directory.GetFiles(baseDir, "AwAUI*.dll"))
+                        AddRefIfNew(awauiDll);
+                }
+                string? previewWorkerPath = Preview.PreviewOrchestrator.ResolvePreviewWorkerPath();
+                string? previewDir = previewWorkerPath is not null ? Path.GetDirectoryName(previewWorkerPath) : null;
+                if (!string.IsNullOrEmpty(previewDir) && Directory.Exists(previewDir))
+                {
+                    foreach (string awauiDll in Directory.GetFiles(previewDir!, "AwAUI*.dll"))
+                        AddRefIfNew(awauiDll);
+                }
             }
 
-            foreach (MetadataReference tpa in MetadataReferenceCache.GetDefaultTrustedReferences())
+            if (!hasProjectBcl)
             {
-                if (tpa is PortableExecutableReference pe && !string.IsNullOrEmpty(pe.FilePath))
+                foreach (MetadataReference tpa in MetadataReferenceCache.GetDefaultTrustedReferences())
                 {
-                    if (seenNames.Add(Path.GetFileNameWithoutExtension(pe.FilePath!)))
+                    if (tpa is PortableExecutableReference pe && !string.IsNullOrEmpty(pe.FilePath))
+                    {
+                        if (seenNames.Add(Path.GetFileNameWithoutExtension(pe.FilePath!)))
+                            refs.Add(tpa);
+                    }
+                    else
+                    {
                         refs.Add(tpa);
-                }
-                else
-                {
-                    refs.Add(tpa);
+                    }
                 }
             }
 
@@ -341,7 +354,9 @@ public static class HotPatchCompiler
                 "global using System.IO;\n" +
                 "global using System.Linq;\n" +
                 "global using System.Threading;\n" +
-                "global using System.Threading.Tasks;\n";
+                "global using System.Threading.Tasks;\n" +
+                "global using AwAUI.UI;\n" +
+                "global using AwAUI.Controls;\n";
 
             SyntaxTree usingsTree = CSharpSyntaxTree.ParseText(implicitUsingsCode, parseOpts, path: "GlobalUsings.g.cs", encoding: Encoding.UTF8);
             SyntaxTree compTree = CSharpSyntaxTree.ParseText(compiled.GeneratedCode, parseOpts, path: filePath + ".standalone.g.cs", encoding: Encoding.UTF8);
@@ -378,7 +393,8 @@ public static class HotPatchCompiler
                     if (candidates.Count > 0)
                     {
                         twCss = tw.Build(candidates);
-                        twKey = $"tailwind-hotreload:{project.AssemblyName}";
+                        // Key per component so hot-reloading Component B does not wipe Component A's Tailwind utilities.
+                        twKey = $"tailwind-hotreload:{project.AssemblyName}:{targetFullName}";
                     }
                 }
                 catch { }

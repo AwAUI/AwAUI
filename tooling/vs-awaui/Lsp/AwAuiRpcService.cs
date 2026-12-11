@@ -26,6 +26,7 @@ namespace AwAUI.VisualStudio.Lsp
         readonly ConcurrentDictionary<int, TaskCompletionSource<JToken?>> _pending = new ConcurrentDictionary<int, TaskCompletionSource<JToken?>>();
 
         volatile JsonRpc? _attachedLspRpc;
+        volatile TaskCompletionSource<bool>? _lspAttachWaiter;
         Process? _fallbackProc;
         Stream? _fallbackStdin;
         int _nextId;
@@ -34,21 +35,73 @@ namespace AwAUI.VisualStudio.Lsp
 
         private AwAuiRpcService() { }
 
+        public string? WorkspaceRoot => _workspaceRoot;
+
+        /// <summary>
+        /// Raised when Visual Studio's native LSP channel attaches after a fallback daemon was active,
+        /// allowing active preview sessions and hot reload monitors to re-register on the shared process.
+        /// </summary>
+        public event Action? RpcChannelReattached;
+
         public void Configure(string? workspaceRoot, string? customLspPath)
         {
             if (!string.IsNullOrWhiteSpace(workspaceRoot)) _workspaceRoot = workspaceRoot;
-            if (customLspPath is not null) _customLspPath = customLspPath;
+            if (customLspPath is not null)
+            {
+                bool changed = !string.Equals(_customLspPath, customLspPath, StringComparison.Ordinal);
+                _customLspPath = customLspPath;
+                if (changed)
+                    StopFallbackDaemon();
+            }
+        }
+
+        public void NotifyLspStarting()
+        {
+            _lspAttachWaiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        public void NotifyLspStartFailed()
+        {
+            _lspAttachWaiter?.TrySetResult(false);
         }
 
         public void AttachLspRpc(JsonRpc rpc)
         {
             _attachedLspRpc = rpc;
+            _lspAttachWaiter?.TrySetResult(true);
+
+            // Prevent split-brain process leak: terminate any fallback daemon that started before LSP attached.
+            if (StopFallbackDaemon())
+            {
+                Action? handler = RpcChannelReattached;
+                if (handler is not null)
+                {
+                    _ = Task.Run(() =>
+                    {
+                        try { handler(); } catch { }
+                    });
+                }
+            }
         }
 
         public void DetachLspRpc(JsonRpc rpc)
         {
             if (ReferenceEquals(_attachedLspRpc, rpc))
                 _attachedLspRpc = null;
+        }
+
+        bool HasActiveChannel()
+        {
+            if (_attachedLspRpc is { IsDisposed: false }) return true;
+            Process? proc = _fallbackProc;
+            try
+            {
+                return proc is not null && !proc.HasExited && _fallbackStdin is not null;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         public static string? ResolveBundledServerDirectory()
@@ -102,15 +155,15 @@ namespace AwAUI.VisualStudio.Lsp
         public static string ToFileUri(string filePath)
         {
             if (string.IsNullOrWhiteSpace(filePath)) return string.Empty;
-            if (filePath.StartsWith("file://", StringComparison.OrdinalIgnoreCase)) return filePath;
-            try
+            if (filePath.StartsWith("file://", StringComparison.OrdinalIgnoreCase)
+                && Uri.TryCreate(filePath, UriKind.Absolute, out Uri? existingUri)
+                && existingUri.IsFile)
             {
-                return new Uri(Path.GetFullPath(filePath)).AbsoluteUri;
+                return existingUri.AbsoluteUri;
             }
-            catch
-            {
-                return "file:///" + filePath.Replace('\\', '/').TrimStart('/');
-            }
+
+            string fullPath = Path.GetFullPath(filePath);
+            return new Uri(fullPath).AbsoluteUri;
         }
 
         // ------------------------------------------------------------------
@@ -155,6 +208,8 @@ namespace AwAUI.VisualStudio.Lsp
 
         public Task<JObject?> ClosePreviewSessionAsync(string sessionId, CancellationToken ct = default)
         {
+            if (!HasActiveChannel())
+                return Task.FromResult<JObject?>(null);
             return InvokeObjectAsync("awaui/preview/close", new JObject { ["sessionId"] = sessionId }, ct);
         }
 
@@ -164,6 +219,13 @@ namespace AwAUI.VisualStudio.Lsp
 
         public Task<JObject?> StartHotReloadAsync(CancellationToken ct = default) =>
             InvokeObjectAsync("awaui/hotReload/start", new JObject(), ct);
+
+        public Task<JObject?> StopHotReloadAsync(CancellationToken ct = default)
+        {
+            if (!HasActiveChannel())
+                return Task.FromResult<JObject?>(null);
+            return InvokeObjectAsync("awaui/hotReload/stop", new JObject(), ct);
+        }
 
         public Task<JObject?> GetHotReloadStatusAsync(CancellationToken ct = default) =>
             InvokeObjectAsync("awaui/hotReload/status", new JObject(), ct);
@@ -181,40 +243,90 @@ namespace AwAUI.VisualStudio.Lsp
 
         public async Task<JObject?> InvokeObjectAsync(string method, JObject @params, CancellationToken ct = default)
         {
+            if (_attachedLspRpc is null && _lspAttachWaiter is { } waiter && !waiter.Task.IsCompleted)
+            {
+                // Wait for VS's native LSP client to finish cold-start attaching so Preview + IntelliSense share one process.
+                await Task.WhenAny(waiter.Task, Task.Delay(8000, ct)).ConfigureAwait(false);
+            }
+
             JsonRpc? attached = _attachedLspRpc;
             if (attached is not null && !attached.IsDisposed)
             {
-                try
-                {
-                    JToken? token = await attached.InvokeWithParameterObjectAsync<JToken?>(method, @params, ct).ConfigureAwait(false);
-                    return token as JObject;
-                }
-                catch (OperationCanceledException)
-                {
-                    throw;
-                }
-                catch
-                {
-                    // Fall through to managed daemon if LSP channel was just recycled
-                }
+                (bool handled, JObject? result) = await InvokeOnAttachedAsync(attached, method, @params, ct).ConfigureAwait(false);
+                if (handled)
+                    return result;
             }
 
-            if (!await EnsureFallbackDaemonAsync(ct).ConfigureAwait(false))
+            if (!await EnsureFallbackStartedAsync(ct).ConfigureAwait(false))
+            {
+                // Native LSP may have finished attaching while waiting on _fallbackGate.
+                attached = _attachedLspRpc;
+                if (attached is not null && !attached.IsDisposed)
+                {
+                    (bool handled, JObject? result) = await InvokeOnAttachedAsync(attached, method, @params, ct).ConfigureAwait(false);
+                    if (handled)
+                        return result;
+                }
                 return new JObject { ["type"] = "error", ["error"] = "Failed to start awaui-lsp server. Ensure .NET 11 runtime is installed." };
+            }
 
             JToken? raw = await SendFallbackRequestAsync(method, @params, ct).ConfigureAwait(false);
             return raw as JObject;
         }
 
-        async Task<bool> EnsureFallbackDaemonAsync(CancellationToken ct)
+        async Task<(bool Handled, JObject? Result)> InvokeOnAttachedAsync(JsonRpc attached, string method, JObject @params, CancellationToken ct)
         {
-            if (_fallbackProc is not null && !_fallbackProc.HasExited && _fallbackStdin is not null)
+            try
+            {
+                JToken? token = await attached.InvokeWithParameterObjectAsync<JToken?>(method, @params, ct).ConfigureAwait(false);
+                return (true, token as JObject);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (RemoteInvocationException ex)
+            {
+                // Server-side RPC errors must NOT be treated as a transport disconnect or spawn a duplicate fallback daemon.
+                return (true, new JObject
+                {
+                    ["type"] = "error",
+                    ["error"] = ex.Message,
+                });
+            }
+            catch (ConnectionLostException)
+            {
+                DetachLspRpc(attached);
+                return (false, null);
+            }
+            catch (ObjectDisposedException)
+            {
+                DetachLspRpc(attached);
+                return (false, null);
+            }
+            catch (IOException)
+            {
+                DetachLspRpc(attached);
+                return (false, null);
+            }
+        }
+
+        async Task<bool> EnsureFallbackStartedAsync(CancellationToken ct)
+        {
+            if (_attachedLspRpc is { IsDisposed: false })
+                return false;
+
+            if (IsFallbackAlive())
                 return true;
 
             await _fallbackGate.WaitAsync(ct).ConfigureAwait(false);
+            Process? proc = null;
             try
             {
-                if (_fallbackProc is not null && !_fallbackProc.HasExited && _fallbackStdin is not null)
+                if (_attachedLspRpc is { IsDisposed: false })
+                    return false;
+
+                if (IsFallbackAlive())
                     return true;
 
                 (string fileName, string args) = ResolveLspCommand();
@@ -229,7 +341,7 @@ namespace AwAUI.VisualStudio.Lsp
                 if (!string.IsNullOrWhiteSpace(_workspaceRoot) && Directory.Exists(_workspaceRoot))
                     psi.WorkingDirectory = _workspaceRoot!;
 
-                Process? proc = Process.Start(psi);
+                proc = Process.Start(psi);
                 if (proc is null) return false;
 
                 proc.ErrorDataReceived += (_, _) => { };
@@ -238,25 +350,99 @@ namespace AwAUI.VisualStudio.Lsp
                 _fallbackProc = proc;
                 _fallbackStdin = proc.StandardInput.BaseStream;
 
-                _ = Task.Run(() => ReadFallbackStdoutLoopAsync(proc.StandardOutput.BaseStream));
+                _ = Task.Run(() => ReadFallbackStdoutLoopAsync(proc.StandardOutput.BaseStream, proc));
 
                 var initParams = new JObject
                 {
                     ["processId"] = Process.GetCurrentProcess().Id,
                     ["rootUri"] = string.IsNullOrWhiteSpace(_workspaceRoot) ? null : ToFileUri(_workspaceRoot!),
                 };
-                await SendFallbackRequestAsync("initialize", initParams, ct).ConfigureAwait(false);
-                await SendFallbackNotificationAsync("initialized", new JObject(), ct).ConfigureAwait(false);
+                using var initTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                initTimeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
+                JToken? initReply = await SendFallbackRequestAsync("initialize", initParams, initTimeoutCts.Token).ConfigureAwait(false);
+                if (initReply is JObject errObj && string.Equals(errObj["type"]?.ToString(), "error", StringComparison.Ordinal))
+                {
+                    CleanupFallbackProcess(proc);
+                    return false;
+                }
+                await SendFallbackNotificationAsync("initialized", new JObject(), initTimeoutCts.Token).ConfigureAwait(false);
+
+                // If native LSP attached while we were initializing, tear down fallback immediately.
+                if (_attachedLspRpc is { IsDisposed: false })
+                {
+                    CleanupFallbackProcess(proc);
+                    return false;
+                }
+
                 return true;
             }
             catch
             {
+                if (proc is not null)
+                    CleanupFallbackProcess(proc);
+                else
+                    StopFallbackDaemon();
                 return false;
             }
             finally
             {
                 _fallbackGate.Release();
             }
+        }
+
+        bool IsFallbackAlive()
+        {
+            Process? proc = _fallbackProc;
+            try
+            {
+                return proc is not null && !proc.HasExited && _fallbackStdin is not null;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        void CleanupFallbackProcess(Process proc)
+        {
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _fallbackProc, null, proc), proc))
+                _fallbackStdin = null;
+
+            try
+            {
+                if (!proc.HasExited)
+                    proc.Kill();
+            }
+            catch { }
+            finally
+            {
+                try { proc.Dispose(); } catch { }
+            }
+        }
+
+        bool StopFallbackDaemon()
+        {
+            Process? proc = Interlocked.Exchange(ref _fallbackProc, null);
+            _fallbackStdin = null;
+            if (proc is null) return false;
+
+            try
+            {
+                if (!proc.HasExited)
+                    proc.Kill();
+            }
+            catch { }
+            finally
+            {
+                try { proc.Dispose(); } catch { }
+            }
+
+            foreach (var kv in _pending)
+            {
+                if (_pending.TryRemove(kv.Key, out var tcs))
+                    tcs.TrySetResult(new JObject { ["type"] = "error", ["error"] = "Fallback awaui-lsp stopped." });
+            }
+            return true;
         }
 
         async Task<JToken?> SendFallbackRequestAsync(string method, JObject @params, CancellationToken ct)
@@ -279,7 +465,15 @@ namespace AwAUI.VisualStudio.Lsp
                     pendingTcs.TrySetCanceled(ct);
             });
 
-            await WriteFrameAsync(envelope.ToString(Formatting.None), ct).ConfigureAwait(false);
+            try
+            {
+                await WriteFrameAsync(envelope.ToString(Formatting.None), ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                _pending.TryRemove(id, out _);
+                throw;
+            }
             return await tcs.Task.ConfigureAwait(false);
         }
 
@@ -297,7 +491,7 @@ namespace AwAUI.VisualStudio.Lsp
         async Task WriteFrameAsync(string json, CancellationToken ct)
         {
             Stream? stdin = _fallbackStdin;
-            if (stdin is null) return;
+            if (stdin is null) throw new IOException("Fallback awaui-lsp process is not running.");
             byte[] body = Encoding.UTF8.GetBytes(json);
             byte[] header = Encoding.ASCII.GetBytes($"Content-Length: {body.Length}\r\n\r\n");
 
@@ -314,7 +508,7 @@ namespace AwAUI.VisualStudio.Lsp
             }
         }
 
-        async Task ReadFallbackStdoutLoopAsync(Stream stdout)
+        async Task ReadFallbackStdoutLoopAsync(Stream stdout, Process ownerProc)
         {
             try
             {
@@ -360,9 +554,14 @@ namespace AwAUI.VisualStudio.Lsp
             }
             finally
             {
-                foreach (var kv in _pending)
-                    kv.Value.TrySetResult(new JObject { ["type"] = "error", ["error"] = "awaui-lsp exited." });
-                _pending.Clear();
+                if (ReferenceEquals(_fallbackProc, ownerProc))
+                {
+                    foreach (var kv in _pending)
+                    {
+                        if (_pending.TryRemove(kv.Key, out var tcs))
+                            tcs.TrySetResult(new JObject { ["type"] = "error", ["error"] = "awaui-lsp exited." });
+                    }
+                }
             }
         }
 
@@ -396,15 +595,7 @@ namespace AwAUI.VisualStudio.Lsp
 
         public void Dispose()
         {
-            try
-            {
-                if (_fallbackProc is not null && !_fallbackProc.HasExited)
-                    _fallbackProc.Kill();
-            }
-            catch { }
-            _fallbackProc?.Dispose();
-            _fallbackProc = null;
-            _fallbackStdin = null;
+            StopFallbackDaemon();
         }
     }
 }

@@ -26,27 +26,61 @@ namespace AwAUI.VisualStudio.Designer
         readonly string _sessionId = Guid.NewGuid().ToString("N");
         readonly List<string> _variantIds = new List<string>();
         readonly List<AwAuiLivePropItem> _liveProps = new List<AwAuiLivePropItem>();
+        readonly List<PropControlEntry> _propControls = new List<PropControlEntry>();
+
+        readonly object _cmdQueueLock = new object();
+        readonly Queue<(JObject Cmd, bool Coalesceable)> _cmdQueue = new Queue<(JObject Cmd, bool Coalesceable)>();
 
         string? _currentFilePath;
+        string? _activeVariantId;
         double _artboardWidth = 640;
         double _artboardHeight = 420;
         double _renderScale = 1.0;
         double _zoom = 1.0;
+        bool _autoFitZoom = true;
         int _backdropIndex; // 0=Checker, 1=Light, 2=Dark
-        bool _isDesignMode = true;
+        bool _isDesignMode;
         bool _suppressEvents;
-        bool _moveInFlight;
-        JObject? _pendingMoveCmd;
+        bool _updatingPropsUi;
+        bool _sessionOpened;
+        bool _reattachReloadInFlight;
+        bool _cmdPumpRunning;
         CancellationTokenSource? _liveEditCts;
         AwAuiInspectSnapshot? _lastHover;
         AwAuiInspectSnapshot? _selectedElement;
         bool _disposed;
 
+        sealed class PropControlEntry
+        {
+            public string Name { get; }
+            public string TypeName { get; }
+            public FrameworkElement Control { get; }
+            public string LastCommittedValue { get; set; }
+
+            public PropControlEntry(string name, string typeName, FrameworkElement control, string initialValue)
+            {
+                Name = name;
+                TypeName = typeName;
+                Control = control;
+                LastCommittedValue = initialValue;
+            }
+        }
+
         public AwAuiDesignSurface()
         {
+            _suppressEvents = true;
             InitializeComponent();
+            _suppressEvents = false;
             PreviewKeyDown += OnSurfaceKeyDown;
+            PreviewKeyUp += OnSurfaceKeyUp;
             TextInput += OnSurfaceTextInput;
+            AwAuiRpcService.Instance.RpcChannelReattached += OnRpcChannelReattached;
+        }
+
+        void OnRpcChannelReattached()
+        {
+            if (!_disposed && _sessionOpened && !string.IsNullOrWhiteSpace(_currentFilePath))
+                _ = ReloadAsync();
         }
 
         public string SessionId => _sessionId;
@@ -65,13 +99,30 @@ namespace AwAUI.VisualStudio.Designer
         public async Task OpenDocumentAsync(string filePath, string? variantId = null, string? textOverride = null)
         {
             if (_disposed || string.IsNullOrWhiteSpace(filePath)) return;
+            bool fileChanged = !string.Equals(_currentFilePath, filePath, StringComparison.OrdinalIgnoreCase);
             _currentFilePath = filePath;
-            SetStatus("Loading preview...");
-            ClearAdorners();
+            if (fileChanged)
+            {
+                _activeVariantId = variantId;
+                _lastHover = null;
+                _selectedElement = null;
+            }
+            else if (variantId is not null)
+            {
+                _activeVariantId = variantId;
+            }
 
-            bool safeMode = DisableProjectCodeToggle.IsChecked == true;
+            bool safeMode = false;
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (_disposed) return;
+                SetStatus("Loading preview...");
+                ClearAdorners();
+                safeMode = DisableProjectCodeToggle.IsChecked == true;
+            });
+
             JObject? reply = await AwAuiRpcService.Instance
-                .OpenPreviewAsync(_sessionId, filePath, variantId, textOverride, safeMode)
+                .OpenPreviewAsync(_sessionId, filePath, variantId ?? _activeVariantId, textOverride, safeMode)
                 .ConfigureAwait(false);
 
             await Dispatcher.InvokeAsync(() => ApplyReply(reply));
@@ -140,19 +191,34 @@ namespace AwAUI.VisualStudio.Designer
 
         public async Task ReloadAsync(string? unsavedText = null)
         {
-            if (!string.IsNullOrWhiteSpace(_currentFilePath))
+            string? filePath = _currentFilePath;
+            if (_disposed || string.IsNullOrWhiteSpace(filePath)) return;
+
+            string? variant = _activeVariantId;
+            await Dispatcher.InvokeAsync(() =>
             {
-                string? variant = VariantCombo.SelectedIndex >= 0 && VariantCombo.SelectedIndex < _variantIds.Count
-                    ? _variantIds[VariantCombo.SelectedIndex]
-                    : null;
-                await OpenDocumentAsync(_currentFilePath!, variant, unsavedText).ConfigureAwait(false);
-            }
+                if (_disposed) return;
+                if (VariantCombo.SelectedIndex >= 0 && VariantCombo.SelectedIndex < _variantIds.Count)
+                    variant = _variantIds[VariantCombo.SelectedIndex];
+            });
+
+            await OpenDocumentAsync(filePath!, variant, unsavedText).ConfigureAwait(false);
         }
 
         void ApplyReply(JObject? reply)
         {
             if (_disposed || reply is null) return;
             string type = reply["type"]?.ToString() ?? string.Empty;
+
+            if (type == "noop")
+            {
+                if (_sessionOpened && !_reattachReloadInFlight && !string.IsNullOrWhiteSpace(_currentFilePath))
+                {
+                    _reattachReloadInFlight = true;
+                    _ = ReloadAsync();
+                }
+                return;
+            }
 
             if (type == "error" || type == "compileError")
             {
@@ -174,6 +240,8 @@ namespace AwAUI.VisualStudio.Designer
 
             if (type == "frame")
             {
+                _sessionOpened = true;
+                _reattachReloadInFlight = false;
                 string? err = reply["error"]?.Type == JTokenType.String ? reply["error"]!.ToString() : null;
                 if (!string.IsNullOrEmpty(err))
                     ShowError(err!, needsBuild: false);
@@ -205,6 +273,7 @@ namespace AwAUI.VisualStudio.Designer
                     AdornerCanvas.Height = logicalH;
                     _artboardWidth = logicalW;
                     _artboardHeight = logicalH;
+                    if (_autoFitZoom) ApplyFitZoom();
                 }
 
                 string? cursorName = reply["cursor"]?.ToString();
@@ -218,19 +287,37 @@ namespace AwAUI.VisualStudio.Designer
                 if (reply["variants"] is JArray variants && variants.Count > 0)
                 {
                     _suppressEvents = true;
-                    _variantIds.Clear();
-                    VariantCombo.Items.Clear();
-                    foreach (JToken v in variants)
+                    try
                     {
-                        string id = v["Id"]?.ToString() ?? string.Empty;
-                        string name = v["Name"]?.ToString() ?? id;
-                        int vw = v["Width"]?.Value<int>() ?? 640;
-                        int vh = v["Height"]?.Value<int>() ?? 420;
-                        _variantIds.Add(id);
-                        VariantCombo.Items.Add($"{name} ({vw}×{vh})");
+                        _variantIds.Clear();
+                        VariantCombo.Items.Clear();
+                        foreach (JToken v in variants)
+                        {
+                            string id = v["Id"]?.ToString() ?? string.Empty;
+                            string name = v["Name"]?.ToString() ?? id;
+                            int vw = v["Width"]?.Value<int>() ?? 640;
+                            int vh = v["Height"]?.Value<int>() ?? 420;
+                            _variantIds.Add(id);
+                            VariantCombo.Items.Add($"{name} ({vw}×{vh})");
+                        }
+
+                        int selectedIdx = -1;
+                        if (!string.IsNullOrEmpty(_activeVariantId))
+                        {
+                            selectedIdx = _variantIds.FindIndex(id => string.Equals(id, _activeVariantId, StringComparison.Ordinal));
+                        }
+                        if (selectedIdx < 0 && VariantCombo.Items.Count > 0)
+                        {
+                            selectedIdx = 0;
+                            _activeVariantId = _variantIds[0];
+                        }
+                        if (selectedIdx >= 0)
+                            VariantCombo.SelectedIndex = selectedIdx;
                     }
-                    if (VariantCombo.Items.Count > 0) VariantCombo.SelectedIndex = 0;
-                    _suppressEvents = false;
+                    finally
+                    {
+                        _suppressEvents = false;
+                    }
                 }
 
                 if (reply["props"] is JArray propsArr)
@@ -243,47 +330,127 @@ namespace AwAUI.VisualStudio.Designer
 
         void RebuildPropsPanel(JArray propsArr)
         {
-            _liveProps.Clear();
-            PropsPanel.Children.Clear();
+            var incoming = new List<AwAuiLivePropItem>(propsArr.Count);
             foreach (JToken p in propsArr)
             {
-                var item = new AwAuiLivePropItem
+                incoming.Add(new AwAuiLivePropItem
                 {
                     Name = p["Name"]?.ToString() ?? string.Empty,
                     TypeName = p["TypeName"]?.ToString() ?? "String",
                     CurrentValue = p["CurrentValue"]?.ToString() ?? string.Empty,
-                };
-                _liveProps.Add(item);
-
-                var row = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
-                row.Children.Add(new TextBlock
-                {
-                    Text = $"{item.Name} ({item.TypeName})",
-                    FontSize = 11,
-                    Opacity = 0.8,
-                    Margin = new Thickness(0, 0, 0, 2),
                 });
-
-                if (string.Equals(item.TypeName, "Boolean", StringComparison.OrdinalIgnoreCase))
-                {
-                    var cb = new CheckBox { IsChecked = string.Equals(item.CurrentValue, "true", StringComparison.OrdinalIgnoreCase) };
-                    cb.Checked += (_, _) => SetLiveProp(item.Name, "true");
-                    cb.Unchecked += (_, _) => SetLiveProp(item.Name, "false");
-                    row.Children.Add(cb);
-                }
-                else
-                {
-                    var tb = new TextBox { Text = item.CurrentValue, Padding = new Thickness(4, 2, 4, 2) };
-                    tb.LostFocus += (_, _) => SetLiveProp(item.Name, tb.Text);
-                    tb.KeyDown += (_, e) =>
-                    {
-                        if (e.Key == Key.Enter) SetLiveProp(item.Name, tb.Text);
-                    };
-                    row.Children.Add(tb);
-                }
-
-                PropsPanel.Children.Add(row);
             }
+
+            _liveProps.Clear();
+            _liveProps.AddRange(incoming);
+
+            bool schemaMatches = incoming.Count == _propControls.Count;
+            if (schemaMatches)
+            {
+                for (int i = 0; i < incoming.Count; i++)
+                {
+                    if (!string.Equals(incoming[i].Name, _propControls[i].Name, StringComparison.Ordinal)
+                        || !string.Equals(incoming[i].TypeName, _propControls[i].TypeName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        schemaMatches = false;
+                        break;
+                    }
+                }
+            }
+
+            if (schemaMatches)
+            {
+                _updatingPropsUi = true;
+                try
+                {
+                    for (int i = 0; i < incoming.Count; i++)
+                    {
+                        AwAuiLivePropItem item = incoming[i];
+                        PropControlEntry entry = _propControls[i];
+                        if (entry.Control is CheckBox cb)
+                        {
+                            bool desired = string.Equals(item.CurrentValue, "true", StringComparison.OrdinalIgnoreCase);
+                            if (!cb.IsKeyboardFocused && cb.IsChecked != desired)
+                                cb.IsChecked = desired;
+                            entry.LastCommittedValue = desired ? "true" : "false";
+                        }
+                        else if (entry.Control is TextBox tb)
+                        {
+                            if (!tb.IsKeyboardFocused)
+                            {
+                                if (!string.Equals(tb.Text, item.CurrentValue, StringComparison.Ordinal))
+                                    tb.Text = item.CurrentValue;
+                                entry.LastCommittedValue = item.CurrentValue;
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    _updatingPropsUi = false;
+                }
+                return;
+            }
+
+            _propControls.Clear();
+            PropsPanel.Children.Clear();
+            _updatingPropsUi = true;
+            try
+            {
+                foreach (AwAuiLivePropItem item in incoming)
+                {
+                    var row = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+                    row.Children.Add(new TextBlock
+                    {
+                        Text = $"{item.Name} ({item.TypeName})",
+                        FontSize = 11,
+                        Opacity = 0.8,
+                        Margin = new Thickness(0, 0, 0, 2),
+                    });
+
+                    if (string.Equals(item.TypeName, "Boolean", StringComparison.OrdinalIgnoreCase))
+                    {
+                        bool isChecked = string.Equals(item.CurrentValue, "true", StringComparison.OrdinalIgnoreCase);
+                        var cb = new CheckBox { IsChecked = isChecked };
+                        var entry = new PropControlEntry(item.Name, item.TypeName, cb, isChecked ? "true" : "false");
+                        cb.Checked += (_, _) => CommitLiveProp(entry, "true");
+                        cb.Unchecked += (_, _) => CommitLiveProp(entry, "false");
+                        _propControls.Add(entry);
+                        row.Children.Add(cb);
+                    }
+                    else
+                    {
+                        var tb = new TextBox { Text = item.CurrentValue, Padding = new Thickness(4, 2, 4, 2) };
+                        var entry = new PropControlEntry(item.Name, item.TypeName, tb, item.CurrentValue);
+                        tb.LostFocus += (_, _) => CommitLiveProp(entry, tb.Text);
+                        tb.KeyDown += (_, e) =>
+                        {
+                            if (e.Key == Key.Return)
+                            {
+                                CommitLiveProp(entry, tb.Text);
+                                e.Handled = true;
+                            }
+                        };
+                        _propControls.Add(entry);
+                        row.Children.Add(tb);
+                    }
+
+                    PropsPanel.Children.Add(row);
+                }
+            }
+            finally
+            {
+                _updatingPropsUi = false;
+            }
+        }
+
+        void CommitLiveProp(PropControlEntry entry, string value)
+        {
+            if (_updatingPropsUi) return;
+            if (string.Equals(entry.LastCommittedValue, value, StringComparison.Ordinal))
+                return;
+            entry.LastCommittedValue = value;
+            SetLiveProp(entry.Name, value);
         }
 
         void SetLiveProp(string name, string value)
@@ -296,50 +463,89 @@ namespace AwAUI.VisualStudio.Designer
             });
         }
 
-        void SendCommandFireAndForget(JObject cmd)
+        void SendCommandOrdered(JObject cmd, bool coalesceable = false)
         {
-            if (_disposed) return;
-            _ = Task.Run(async () =>
+            if (_disposed || !_sessionOpened) return;
+
+            bool startPump = false;
+            lock (_cmdQueueLock)
             {
-                try
+                if (coalesceable && _cmdQueue.Count > 0)
                 {
-                    JObject? reply = await AwAuiRpcService.Instance.SendPreviewCommandAsync(_sessionId, cmd).ConfigureAwait(false);
-                    await Dispatcher.InvokeAsync(() => ApplyReply(reply));
+                    // Coalesce ONLY consecutive tail move/inspect entries so pointer down/up NEVER get reordered or skipped!
+                    var items = _cmdQueue.ToArray();
+                    if (items[items.Length - 1].Coalesceable)
+                    {
+                        items[items.Length - 1] = (cmd, true);
+                        _cmdQueue.Clear();
+                        for (int i = 0; i < items.Length; i++)
+                            _cmdQueue.Enqueue(items[i]);
+                    }
+                    else
+                    {
+                        _cmdQueue.Enqueue((cmd, true));
+                    }
                 }
-                catch { }
-            });
+                else
+                {
+                    _cmdQueue.Enqueue((cmd, coalesceable));
+                }
+
+                if (!_cmdPumpRunning)
+                {
+                    _cmdPumpRunning = true;
+                    startPump = true;
+                }
+            }
+
+            if (startPump)
+                _ = Task.Run(PumpCommandQueueAsync);
         }
 
-        void SendCoalescedMove(JObject cmd)
+        async Task PumpCommandQueueAsync()
         {
-            if (_moveInFlight)
+            try
             {
-                _pendingMoveCmd = cmd;
-                return;
-            }
-            _moveInFlight = true;
-            _ = Task.Run(async () =>
-            {
-                JObject? current = cmd;
-                while (current is not null && !_disposed)
+                while (!_disposed)
                 {
-                    JObject? reply = null;
+                    JObject? nextCmd = null;
+                    lock (_cmdQueueLock)
+                    {
+                        if (_cmdQueue.Count == 0)
+                        {
+                            _cmdPumpRunning = false;
+                            return;
+                        }
+                        nextCmd = _cmdQueue.Dequeue().Cmd;
+                    }
+
+                    if (nextCmd is null) continue;
+
                     try
                     {
-                        reply = await AwAuiRpcService.Instance.SendPreviewCommandAsync(_sessionId, current).ConfigureAwait(false);
+                        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                        JObject? reply = await AwAuiRpcService.Instance
+                            .SendPreviewCommandAsync(_sessionId, nextCmd, cts.Token)
+                            .ConfigureAwait(false);
+                        if (reply is not null && !_disposed)
+                            await Dispatcher.InvokeAsync(() => ApplyReply(reply));
                     }
+                    catch (OperationCanceledException) { }
                     catch { }
-
-                    await Dispatcher.InvokeAsync(() =>
-                    {
-                        if (reply is not null) ApplyReply(reply);
-                        current = _pendingMoveCmd;
-                        _pendingMoveCmd = null;
-                        if (current is null) _moveInFlight = false;
-                    });
                 }
-            });
+            }
+            finally
+            {
+                lock (_cmdQueueLock)
+                {
+                    _cmdPumpRunning = false;
+                }
+            }
         }
+
+        void SendCommandFireAndForget(JObject cmd) => SendCommandOrdered(cmd, coalesceable: false);
+
+        void SendCoalescedMove(JObject cmd) => SendCommandOrdered(cmd, coalesceable: true);
 
         // ------------------------------------------------------------------
         // WPF Adorner Rendering (Hover + Selection + Box-Model Margin/Padding)
@@ -367,17 +573,21 @@ namespace AwAUI.VisualStudio.Designer
                 return;
             }
 
-            // Margin outer box (orange)
-            double mx = snap.X - snap.MarginLeft;
-            double my = snap.Y - snap.MarginTop;
-            double mw = snap.Width + snap.MarginLeft + snap.MarginRight;
-            double mh = snap.Height + snap.MarginTop + snap.MarginBottom;
-            if (snap.MarginLeft > 0 || snap.MarginTop > 0 || snap.MarginRight > 0 || snap.MarginBottom > 0)
+            double w = Math.Max(1, snap.Width);
+            double h = Math.Max(1, snap.Height);
+
+            // Margin band strictly outside border box (orange)
+            double mLeft = Math.Max(0, snap.MarginLeft);
+            double mTop = Math.Max(0, snap.MarginTop);
+            double mRight = Math.Max(0, snap.MarginRight);
+            double mBottom = Math.Max(0, snap.MarginBottom);
+            if (mLeft > 0 || mTop > 0 || mRight > 0 || mBottom > 0)
             {
-                Canvas.SetLeft(MarginRect, mx);
-                Canvas.SetTop(MarginRect, my);
-                MarginRect.Width = Math.Max(1, mw);
-                MarginRect.Height = Math.Max(1, mh);
+                Canvas.SetLeft(MarginRect, snap.X - mLeft);
+                Canvas.SetTop(MarginRect, snap.Y - mTop);
+                MarginRect.Width = w + mLeft + mRight;
+                MarginRect.Height = h + mTop + mBottom;
+                MarginRect.BorderThickness = new Thickness(mLeft, mTop, mRight, mBottom);
                 MarginRect.Visibility = Visibility.Visible;
             }
             else
@@ -385,13 +595,30 @@ namespace AwAUI.VisualStudio.Designer
                 MarginRect.Visibility = Visibility.Collapsed;
             }
 
-            // Padding inner guide (green)
-            if (snap.PaddingLeft > 0 || snap.PaddingTop > 0 || snap.PaddingRight > 0 || snap.PaddingBottom > 0)
+            // Padding band strictly between border box and content box (green)
+            double pLeft = Math.Max(0, snap.PaddingLeft);
+            double pTop = Math.Max(0, snap.PaddingTop);
+            double pRight = Math.Max(0, snap.PaddingRight);
+            double pBottom = Math.Max(0, snap.PaddingBottom);
+            if (pLeft > 0 || pTop > 0 || pRight > 0 || pBottom > 0)
             {
+                if (pLeft + pRight > w)
+                {
+                    double sx = w / (pLeft + pRight);
+                    pLeft *= sx;
+                    pRight *= sx;
+                }
+                if (pTop + pBottom > h)
+                {
+                    double sy = h / (pTop + pBottom);
+                    pTop *= sy;
+                    pBottom *= sy;
+                }
                 Canvas.SetLeft(PaddingRect, snap.X);
                 Canvas.SetTop(PaddingRect, snap.Y);
-                PaddingRect.Width = Math.Max(1, snap.Width);
-                PaddingRect.Height = Math.Max(1, snap.Height);
+                PaddingRect.Width = w;
+                PaddingRect.Height = h;
+                PaddingRect.BorderThickness = new Thickness(pLeft, pTop, pRight, pBottom);
                 PaddingRect.Visibility = Visibility.Visible;
             }
             else
@@ -402,8 +629,8 @@ namespace AwAUI.VisualStudio.Designer
             // Blue selection adorner border
             Canvas.SetLeft(SelectionRect, snap.X);
             Canvas.SetTop(SelectionRect, snap.Y);
-            SelectionRect.Width = Math.Max(1, snap.Width);
-            SelectionRect.Height = Math.Max(1, snap.Height);
+            SelectionRect.Width = w;
+            SelectionRect.Height = h;
             SelectionRect.Visibility = Visibility.Visible;
 
             // Floating tag & size badge
@@ -433,9 +660,17 @@ namespace AwAUI.VisualStudio.Designer
         // Pointer / Wheel / Keyboard Forwarding & Design Mode Selection
         // ------------------------------------------------------------------
 
-        void PreviewImage_MouseMove(object sender, MouseEventArgs e)
+        Point GetLogicalPreviewPoint(MouseEventArgs e)
         {
             Point pt = e.GetPosition(PreviewImage);
+            double x = Math.Max(0, Math.Min(_artboardWidth, pt.X));
+            double y = Math.Max(0, Math.Min(_artboardHeight, pt.Y));
+            return new Point(x, y);
+        }
+
+        void PreviewImage_MouseMove(object sender, MouseEventArgs e)
+        {
+            Point pt = GetLogicalPreviewPoint(e);
             if (_isDesignMode)
             {
                 SendCoalescedMove(new JObject { ["cmd"] = "inspect", ["x"] = pt.X, ["y"] = pt.Y });
@@ -457,37 +692,55 @@ namespace AwAUI.VisualStudio.Designer
 
         void PreviewImage_MouseDown(object sender, MouseButtonEventArgs e)
         {
+            e.Handled = true;
             ArtboardContentHost.Focus();
-            Point pt = e.GetPosition(PreviewImage);
+            Keyboard.Focus(ArtboardContentHost);
+            Point pt = GetLogicalPreviewPoint(e);
             if (_isDesignMode)
             {
                 if (_lastHover is { Found: true })
                 {
-                    _selectedElement = _lastHover;
-                    RenderSelectionAdorner(_selectedElement);
-                    RaiseSelectionChanged();
-                    if (!string.IsNullOrEmpty(_selectedElement.SourcePath))
-                        NavigateToSourceRequested?.Invoke(_selectedElement.SourcePath);
+                    SelectInspectedElement(_lastHover);
+                }
+                else
+                {
+                    _ = InspectAndSelectAtAsync(pt.X, pt.Y);
                 }
                 return;
             }
 
-            SendCommandFireAndForget(new JObject
+            PreviewImage.CaptureMouse();
+            int btn = MapMouseButton(e.ChangedButton);
+            int buttons = GetMouseButtonsMask(e);
+            // Ensure hit-testing hover/target is updated at the exact click point right before pointer down
+            SendCommandOrdered(new JObject
+            {
+                ["cmd"] = "pointer",
+                ["kind"] = "move",
+                ["x"] = pt.X,
+                ["y"] = pt.Y,
+                ["button"] = -1,
+                ["buttons"] = 0,
+            }, coalesceable: false);
+            SendCommandOrdered(new JObject
             {
                 ["cmd"] = "pointer",
                 ["kind"] = "down",
                 ["x"] = pt.X,
                 ["y"] = pt.Y,
-                ["button"] = MapMouseButton(e.ChangedButton),
-                ["buttons"] = GetMouseButtonsMask(e),
-            });
+                ["button"] = btn,
+                ["buttons"] = buttons,
+            }, coalesceable: false);
         }
 
         void PreviewImage_MouseUp(object sender, MouseButtonEventArgs e)
         {
+            if (PreviewImage.IsMouseCaptured)
+                PreviewImage.ReleaseMouseCapture();
             if (_isDesignMode) return;
-            Point pt = e.GetPosition(PreviewImage);
-            SendCommandFireAndForget(new JObject
+            e.Handled = true;
+            Point pt = GetLogicalPreviewPoint(e);
+            SendCommandOrdered(new JObject
             {
                 ["cmd"] = "pointer",
                 ["kind"] = "up",
@@ -495,13 +748,45 @@ namespace AwAUI.VisualStudio.Designer
                 ["y"] = pt.Y,
                 ["button"] = MapMouseButton(e.ChangedButton),
                 ["buttons"] = GetMouseButtonsMask(e),
-            });
+            }, coalesceable: false);
+        }
+
+        void SelectInspectedElement(AwAuiInspectSnapshot snap)
+        {
+            _selectedElement = snap;
+            RenderSelectionAdorner(snap);
+            RaiseSelectionChanged();
+            if (!string.IsNullOrEmpty(snap.SourcePath))
+                NavigateToSourceRequested?.Invoke(snap.SourcePath);
+        }
+
+        async Task InspectAndSelectAtAsync(double x, double y)
+        {
+            if (_disposed || !_sessionOpened) return;
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                JObject? reply = await AwAuiRpcService.Instance
+                    .SendPreviewCommandAsync(_sessionId, new JObject { ["cmd"] = "inspect", ["x"] = x, ["y"] = y }, cts.Token)
+                    .ConfigureAwait(false);
+                if (_disposed || reply?["info"] is not JObject infoObj) return;
+                AwAuiInspectSnapshot snap = ParseInspect(infoObj);
+                if (!snap.Found) return;
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    if (_disposed || !_isDesignMode) return;
+                    _lastHover = snap;
+                    SelectInspectedElement(snap);
+                });
+            }
+            catch { }
         }
 
         void PreviewImage_MouseLeave(object sender, MouseEventArgs e)
         {
             if (_isDesignMode)
             {
+                _lastHover = null;
                 HoverRect.Visibility = Visibility.Collapsed;
                 return;
             }
@@ -533,12 +818,53 @@ namespace AwAUI.VisualStudio.Designer
 
         void OnSurfaceKeyDown(object sender, KeyEventArgs e)
         {
-            if (_isDesignMode) return;
+            if (_isDesignMode || !ArtboardContentHost.IsKeyboardFocusWithin) return;
+            Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+            bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+            bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+            bool alt = (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
+            bool meta = (Keyboard.Modifiers & ModifierKeys.Windows) != 0;
+            string domKey = MapWpfKeyToDom(key);
+
+            if (IsNavigationKey(key))
+                e.Handled = true;
+
             SendCommandFireAndForget(new JObject
             {
                 ["cmd"] = "key",
                 ["kind"] = "down",
-                ["key"] = e.Key.ToString(),
+                ["key"] = domKey,
+                ["shift"] = shift,
+                ["ctrl"] = ctrl,
+                ["alt"] = alt,
+                ["meta"] = meta,
+            });
+
+            // Setting e.Handled = true on Space suppresses WPF TextInput; forward " " so text inputs still receive spaces.
+            if (key == Key.Space && !ctrl && !alt && !meta)
+            {
+                SendCommandFireAndForget(new JObject
+                {
+                    ["cmd"] = "text",
+                    ["text"] = " ",
+                });
+            }
+        }
+
+        void OnSurfaceKeyUp(object sender, KeyEventArgs e)
+        {
+            if (_isDesignMode || !ArtboardContentHost.IsKeyboardFocusWithin) return;
+            Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+            string domKey = MapWpfKeyToDom(key);
+
+            if (IsNavigationKey(key))
+                e.Handled = true;
+
+            SendCommandFireAndForget(new JObject
+            {
+                ["cmd"] = "key",
+                ["kind"] = "up",
+                ["key"] = domKey,
                 ["shift"] = (Keyboard.Modifiers & ModifierKeys.Shift) != 0,
                 ["ctrl"] = (Keyboard.Modifiers & ModifierKeys.Control) != 0,
                 ["alt"] = (Keyboard.Modifiers & ModifierKeys.Alt) != 0,
@@ -548,7 +874,9 @@ namespace AwAUI.VisualStudio.Designer
 
         void OnSurfaceTextInput(object sender, TextCompositionEventArgs e)
         {
-            if (_isDesignMode || string.IsNullOrEmpty(e.Text)) return;
+            if (_isDesignMode || !ArtboardContentHost.IsKeyboardFocusWithin || string.IsNullOrEmpty(e.Text)) return;
+            if (e.Text.Length == 1 && char.IsControl(e.Text[0])) return;
+            e.Handled = true;
             SendCommandFireAndForget(new JObject
             {
                 ["cmd"] = "text",
@@ -556,16 +884,68 @@ namespace AwAUI.VisualStudio.Designer
             });
         }
 
+        static bool IsNavigationKey(Key key) => key switch
+        {
+            Key.Tab or Key.Left or Key.Right or Key.Up or Key.Down
+                or Key.Space or Key.Return or Key.Back or Key.Delete
+                or Key.Home or Key.End or Key.PageUp or Key.PageDown or Key.Escape => true,
+            _ => false,
+        };
+
+        static string MapWpfKeyToDom(Key key)
+        {
+            if (key >= Key.A && key <= Key.Z)
+                return ((char)('a' + (key - Key.A))).ToString();
+            if (key >= Key.D0 && key <= Key.D9)
+                return ((char)('0' + (key - Key.D0))).ToString();
+            if (key >= Key.NumPad0 && key <= Key.NumPad9)
+                return ((char)('0' + (key - Key.NumPad0))).ToString();
+
+            return key switch
+            {
+                Key.Return => "Enter",
+                Key.Back => "Backspace",
+                Key.Left => "ArrowLeft",
+                Key.Right => "ArrowRight",
+                Key.Up => "ArrowUp",
+                Key.Down => "ArrowDown",
+                Key.Escape => "Escape",
+                Key.Tab => "Tab",
+                Key.Delete => "Delete",
+                Key.Home => "Home",
+                Key.End => "End",
+                Key.PageUp => "PageUp",
+                Key.PageDown => "PageDown",
+                Key.Space => " ",
+                _ => key.ToString(),
+            };
+        }
+
         // ------------------------------------------------------------------
         // Artboard Zoom, Backdrop, Resize Grips, and Toolbar Events
         // ------------------------------------------------------------------
+
+        void ArtboardScroll_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (_autoFitZoom) ApplyFitZoom();
+        }
+
+        void ApplyFitZoom()
+        {
+            if (ArtboardScroll.ActualWidth <= 40 || ArtboardScroll.ActualHeight <= 40) return;
+            double availW = Math.Max(100, ArtboardScroll.ActualWidth - 36);
+            double availH = Math.Max(100, ArtboardScroll.ActualHeight - 36);
+            double fit = Math.Min(1.0, Math.Min(availW / Math.Max(1, _artboardWidth), availH / Math.Max(1, _artboardHeight)));
+            SetZoom(Math.Max(0.15, Math.Min(2.0, fit)));
+        }
 
         void ArtboardScroll_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
         {
             if (Keyboard.Modifiers != ModifierKeys.Control) return;
             e.Handled = true;
+            _autoFitZoom = false;
             double factor = e.Delta > 0 ? 1.15 : 1.0 / 1.15;
-            SetZoom(Math.Max(0.25, Math.Min(4.0, _zoom * factor)));
+            SetZoom(Math.Max(0.15, Math.Min(4.0, _zoom * factor)));
         }
 
         void SetZoom(double zoom)
@@ -580,16 +960,15 @@ namespace AwAUI.VisualStudio.Designer
         void ZoomCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (_suppressEvents || ZoomCombo.SelectedItem is not ComboBoxItem item) return;
-            string text = item.Content?.ToString() ?? "100%";
+            string text = item.Content?.ToString() ?? "Fit All";
             if (text == "Fit All")
             {
-                double availW = Math.Max(100, ArtboardScroll.ActualWidth - 80);
-                double availH = Math.Max(100, ArtboardScroll.ActualHeight - 80);
-                double fit = Math.Min(availW / Math.Max(1, _artboardWidth), availH / Math.Max(1, _artboardHeight));
-                SetZoom(Math.Max(0.25, Math.Min(2.0, fit)));
+                _autoFitZoom = true;
+                ApplyFitZoom();
             }
             else if (double.TryParse(text.TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out double pct))
             {
+                _autoFitZoom = false;
                 SetZoom(pct / 100.0);
             }
         }
@@ -663,7 +1042,10 @@ namespace AwAUI.VisualStudio.Designer
             if (_suppressEvents || string.IsNullOrWhiteSpace(_currentFilePath)) return;
             int idx = VariantCombo.SelectedIndex;
             if (idx >= 0 && idx < _variantIds.Count)
-                _ = OpenDocumentAsync(_currentFilePath!, _variantIds[idx]);
+            {
+                _activeVariantId = _variantIds[idx];
+                _ = OpenDocumentAsync(_currentFilePath!, _activeVariantId);
+            }
         }
 
         void SizeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -779,6 +1161,10 @@ namespace AwAUI.VisualStudio.Designer
         {
             if (_disposed) return;
             _disposed = true;
+            AwAuiRpcService.Instance.RpcChannelReattached -= OnRpcChannelReattached;
+            PreviewKeyDown -= OnSurfaceKeyDown;
+            PreviewKeyUp -= OnSurfaceKeyUp;
+            TextInput -= OnSurfaceTextInput;
             _liveEditCts?.Cancel();
             _liveEditCts?.Dispose();
             _ = AwAuiRpcService.Instance.ClosePreviewSessionAsync(_sessionId);

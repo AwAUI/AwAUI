@@ -1,18 +1,28 @@
 # AwAUI for Visual Studio (VS 2022 / VS 2026)
 
-Official Visual Studio extension for **AwAUI (`.awaui`)** single-file components, modeled after Visual Studio's native **WPF XAML Designer**.
+Official Visual Studio extension for **AwAUI (`.awaui`)** single-file components, integrating directly with Visual Studio's native Core Text Editor and WPF tooling.
 
 ## Features
 
-- **WPF-Style Split Designer (`Design | Split | Code`)**: Double-click any `.awaui` file to open Visual Studio's native code editor side-by-side (or top/bottom, swappable `⇄`) with the pure-WPF AwAUI Live Design Surface.
+- **Native Editor + Side-by-Side Split Live Preview (`Code Only | Split Preview | Pop Out Window`)**: Double-click any `.awaui` file to edit in Visual Studio's 100% native Core Text Editor (full IME, IntelliSense, Copilot, breakpoints, undo/redo) with a resizable live preview margin docked on the right, or toggle instantly to pure `Code Only` mode.
 - **Interactive Artboard & Adorner Layer**:
-  - Zoom (`Fit All`, `25%–400%`, `Ctrl + MouseWheel`), artboard backdrop (`Checker / Light / Dark`), and draggable edge/corner resize grips.
-  - **Design Mode**: Click any element to see blue selection borders, margin/padding box-model guides, bidirectional Code ↔ Design sync, and live editing inside Visual Studio's native **Properties Window (`F4`)**.
+  - Zoom (`Fit All`, `25%–400%`, `Ctrl + MouseWheel`), artboard backdrop (`Checker / Light / Dark`), draggable edge/corner resize grips, and Dark / High Contrast / RTL / DPR toggles.
+  - **Design Mode**: Click any element to inspect blue selection borders, CSS box-model margin/padding bands, bidirectional Code ↔ Design sync, and live editing inside Visual Studio's native **Properties Window (`F4`)**.
   - **Interactive Mode**: Forward live mouse, wheel, keyboard, and IME input directly to the running AwAUI component.
-  - **Safe Mode (`Disable Project Code`)** & **Standalone Unbuilt Single-File Preview**: Preview new `.awaui` files even before building, or strip crashing `@code` blocks safely.
-- **Dockable Preview ToolWindow (`Ctrl+Alt+P`)**: Drag preview onto a second monitor and **Pin** a parent page while editing child components or CSS.
+  - **Live-as-you-type Updates**: Stream unsaved `.awaui` and `.css` buffer edits (150ms debounce, preserving `State<T>`) to both the inline Split Preview and the dockable ToolWindow.
+  - **Safe Mode (`Disable Project Code`)** & **Standalone Unbuilt Single-File Preview**: Preview new `.awaui` files even before building, or render markup safely if `@code` throws.
+- **Dockable Preview ToolWindow (`Ctrl+Alt+P`)**: Pop out or dock the preview on a second monitor and **Pin** a parent page while editing child components or CSS with live updates.
 - **Roslyn C# + CSS4 + Tailwind v4 LSP 3.17**: Zero-latency TextMate highlighting + full bundled `awaui-lsp` IntelliSense, diagnostics, hover, go-to-definition, rename, and formatting.
-- **F5 Debug Hot Reload**: Channel 1 instant CSS hot-swap (~10ms) and Channel 2 collectible-ALC `.awaui` component hot-swap (~70ms) with state preservation, coexisting safely alongside Visual Studio's built-in .NET Hot Reload (EnC).
+- **F5 Debug Hot Reload (`Ctrl+Alt+R`)**: Channel 1 instant CSS hot-swap (~10ms) and Channel 2 collectible-ALC `.awaui` component hot-swap (~70ms) with state preservation, supporting both save-on-F5 and manual unsaved-buffer apply while coexisting safely with Visual Studio's built-in .NET Hot Reload (EnC).
+
+## Options
+
+Configure defaults under **Tools → Options → AwAUI → General**:
+- **Custom `awaui-lsp` Path** (applies immediately without restarting VS)
+- **Default Editor Layout** (`SplitPreview` or `CodeOnly`)
+- **Live Update While Typing**
+- **Sync Code Caret & Design Selection**
+- **Auto Hot Reload on Save During F5 Debug**
 
 ## Building on Windows
 
@@ -24,5 +34,6 @@ Official Visual Studio extension for **AwAUI (`.awaui`)** single-file components
    ```
 2. Build the `.vsix` using Visual Studio MSBuild:
    ```powershell
-   msbuild tooling/vs-awaui/AwAUI.VisualStudio.csproj /t:Restore,Build /p:Configuration=Release
+   msbuild tooling/vs-awaui/AwAUI.VisualStudio.csproj /t:Restore /v:minimal
+   msbuild tooling/vs-awaui/AwAUI.VisualStudio.csproj /t:Build /p:Configuration=Release /p:DeployExtension=false
    ```

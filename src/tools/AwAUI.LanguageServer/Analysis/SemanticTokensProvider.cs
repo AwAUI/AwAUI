@@ -5,15 +5,18 @@ using AwAUI.Markup.Compiler;
 using AwAUI.Markup.Compiler.CodeGen;
 using AwAUI.Markup.Compiler.Syntax;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using MarkupSyntaxNode = AwAUI.Markup.Compiler.Syntax.SyntaxNode;
 using RoslynSyntaxNode = Microsoft.CodeAnalysis.SyntaxNode;
+using RoslynTextSpan = Microsoft.CodeAnalysis.Text.TextSpan;
 
 namespace AwAUI.LanguageServer.Analysis;
 
 /// <summary>
 /// Produces LSP delta-encoded semantic tokens (<c>textDocument/semanticTokens/full</c>)
-/// distinguishing components vs intrinsic elements, directive attributes, control flow,
-/// C# reactive <c>State&lt;T&gt;</c> members, and Tailwind variants.
+/// combining AwAUI markup AST (components, directive attributes, control flow, Tailwind variants)
+/// with full Roslyn symbol classification across every mapped C# region (<c>@code</c>, <c>@{}</c>,
+/// <c>@()</c>, <c>@if</c>/<c>@foreach</c>, <c>@onclick</c>, <c>@bind</c>, <c>@using</c>, and reactive <c>State&lt;T&gt;</c>).
 /// </summary>
 internal static class SemanticTokensProvider
 {
@@ -40,59 +43,25 @@ internal static class SemanticTokensProvider
         "declaration",   // bit 0 (1)
         "readonly",      // bit 1 (2)
         "static",        // bit 2 (4)
-        "modification",  // bit 3 (8) - used to highlight reactive State<T>/Computed<T>
+        "modification",  // bit 3 (8) - reactive State<T> / Computed<T>
     };
 
     readonly record struct RawToken(int Line, int StartChar, int Length, int Type, int Modifiers);
 
     public static int[] Encode(ProjectedDocument doc)
     {
-        var tokens = new List<RawToken>(128);
+        var tokens = new List<RawToken>(256);
         SourceText source = doc.Mapper.AwauiSource;
         DocumentSyntax root = doc.Compilation.Analysis.Tree.Root;
 
         Walk(root.Items, source, tokens);
 
-        // Enrich mapped C# expressions with Roslyn symbol semantic types (e.g. reactive State<T> highlighting)
+        // Full Roslyn semantic classification across all mapped C# regions
         SemanticModel? model = doc.GetSemanticModel();
         if (model is not null && doc.SyntaxTree is not null)
         {
             RoslynSyntaxNode csRoot = doc.SyntaxTree.GetRoot();
-            foreach (SourceMapping m in doc.Mapper.Mappings)
-            {
-                if (m.Kind is not (SourceMappingKind.Expression or SourceMappingKind.AttributeValueExpression))
-                    continue;
-                if (m.AwauiSpan.Length <= 0 || m.AwauiSpan.Length > 80)
-                    continue;
-
-                ISymbol? sym = RoslynIntelliSense.ResolveSymbolAtGeneratedOffset(model, csRoot, m.GeneratedSpan.Start, out _);
-                if (sym is null) continue;
-
-                int? tokType = sym switch
-                {
-                    ILocalSymbol => 9,
-                    IParameterSymbol => 10,
-                    IPropertySymbol => 7,
-                    IFieldSymbol => 9,
-                    IMethodSymbol => 8,
-                    INamedTypeSymbol => 2,
-                    _ => null,
-                };
-                if (tokType is null) continue;
-
-                int mods = 0;
-                ITypeSymbol? valType = sym switch
-                {
-                    IFieldSymbol f => f.Type,
-                    IPropertySymbol p => p.Type,
-                    ILocalSymbol l => l.Type,
-                    _ => null,
-                };
-                if (valType is INamedTypeSymbol nt && nt.Name is "State" or "Computed")
-                    mods |= 8; // modification -> reactive highlight
-
-                AddSpan(source, m.AwauiSpan, tokType.Value, mods, tokens);
-            }
+            EmitRoslynTokens(doc, source, model, csRoot, tokens);
         }
 
         if (tokens.Count == 0)
@@ -135,6 +104,108 @@ internal static class SemanticTokensProvider
         return encoded.ToArray();
     }
 
+    static void EmitRoslynTokens(
+        ProjectedDocument doc,
+        SourceText source,
+        SemanticModel model,
+        RoslynSyntaxNode csRoot,
+        List<RawToken> tokens)
+    {
+        string rawSource = source.Text;
+        int csLength = csRoot.FullSpan.End;
+
+        foreach (SourceMapping m in doc.Mapper.Mappings)
+        {
+            if (m.AwauiSpan.Length <= 0 || m.GeneratedSpan.Length <= 0)
+                continue;
+            if (m.GeneratedSpan.Start < 0 || m.GeneratedSpan.End > csLength)
+                continue;
+
+            var genSpan = new RoslynTextSpan(m.GeneratedSpan.Start, m.GeneratedSpan.Length);
+            foreach (SyntaxToken tok in csRoot.DescendantTokens(genSpan))
+            {
+                if (!tok.IsKind(SyntaxKind.IdentifierToken))
+                    continue;
+                if (tok.Span.Start < genSpan.Start || tok.Span.End > genSpan.End)
+                    continue;
+
+                int relOffset = tok.Span.Start - m.GeneratedSpan.Start;
+                int awauiStart = m.AwauiSpan.Start + relOffset;
+                int awauiLen = tok.Span.Length;
+                if (awauiStart < 0 || awauiStart + awauiLen > rawSource.Length)
+                    continue;
+
+                // Verify the mapped slice actually matches the C# token (guards against synthetic wrapper tokens)
+                if (!rawSource.AsSpan(awauiStart, awauiLen).Equals(tok.Text.AsSpan(), StringComparison.Ordinal))
+                    continue;
+
+                RoslynSyntaxNode? parent = tok.Parent;
+                if (parent is null) continue;
+
+                bool isDeclaration = false;
+                ISymbol? sym = model.GetDeclaredSymbol(parent);
+                if (sym is not null)
+                {
+                    isDeclaration = true;
+                }
+                else
+                {
+                    SymbolInfo info = model.GetSymbolInfo(parent);
+                    sym = info.Symbol ?? (info.CandidateSymbols.Length > 0 ? info.CandidateSymbols[0] : null);
+                }
+
+                if (sym is null) continue;
+
+                int? tokType = sym switch
+                {
+                    INamespaceSymbol => 0,
+                    INamedTypeSymbol nt => nt.TypeKind switch
+                    {
+                        TypeKind.Interface => 3,
+                        TypeKind.Enum => 4,
+                        TypeKind.Struct => 5,
+                        _ => 2,
+                    },
+                    ITypeParameterSymbol => 6,
+                    IPropertySymbol => 7,
+                    IEventSymbol => 7,
+                    IMethodSymbol => 8,
+                    IFieldSymbol => 9,
+                    ILocalSymbol => 9,
+                    IParameterSymbol => 10,
+                    _ => null,
+                };
+
+                if (tokType is null) continue;
+
+                int mods = 0;
+                if (isDeclaration) mods |= 1;
+                if (sym.IsStatic) mods |= 4;
+
+                bool isReadOnly = sym switch
+                {
+                    IFieldSymbol f => f.IsReadOnly || f.IsConst,
+                    IPropertySymbol p => p.IsReadOnly,
+                    _ => false,
+                };
+                if (isReadOnly) mods |= 2;
+
+                ITypeSymbol? valType = sym switch
+                {
+                    IFieldSymbol f => f.Type,
+                    IPropertySymbol p => p.Type,
+                    ILocalSymbol l => l.Type,
+                    IParameterSymbol pr => pr.Type,
+                    _ => null,
+                };
+                if (valType is INamedTypeSymbol valNamed && valNamed.Name is "State" or "Computed")
+                    mods |= 8; // modification -> reactive highlight
+
+                AddSpan(source, new TextSpan(awauiStart, awauiLen), tokType.Value, mods, tokens);
+            }
+        }
+    }
+
     static void Walk(IReadOnlyList<MarkupSyntaxNode> nodes, SourceText source, List<RawToken> tokens)
     {
         foreach (MarkupSyntaxNode node in nodes)
@@ -142,23 +213,34 @@ internal static class SemanticTokensProvider
             switch (node)
             {
                 case DirectiveSyntax d:
-                    // @using / @namespace / etc.
+                    // @using / @namespace / @inherits / @implements / @typeparam / @attribute
                     AddSpan(source, new TextSpan(d.Span.Start, Math.Min(d.Name.Length + 1, d.Span.Length)), 11, 0, tokens);
                     break;
 
+                case CodeBlockSyntax cb:
+                    // @code keyword
+                    if (cb.Span.Length >= 5 && source.Text.AsSpan(cb.Span.Start, 5).Equals("@code".AsSpan(), StringComparison.Ordinal))
+                        AddSpan(source, new TextSpan(cb.Span.Start, 5), 11, 0, tokens);
+                    break;
+
                 case ElementSyntax elem:
-                    int tagTokenType = elem.ElementKind == ElementKind.Component ? 2 : 11; // class vs keyword
-                    AddSpan(source, elem.OpenTagNameSpan, tagTokenType, 0, tokens);
-                    if (elem.TypeArgumentsSpan is TextSpan ta)
-                        AddSpan(source, ta, 6, 0, tokens); // typeParameter
-                    if (elem.EndTagNameSpan is TextSpan endName)
-                        AddSpan(source, endName, tagTokenType, 0, tokens);
+                    // Only emit semantic `class` for Component tags (<Button>, <TodoRow>).
+                    // Leave intrinsic HTML tags (<div>, <text>, <style>) to TextMate / native HTML Element Name
+                    // so they keep the theme's authentic HTML tag color instead of C# keyword color!
+                    if (elem.ElementKind == ElementKind.Component)
+                    {
+                        AddSpan(source, elem.OpenTagNameSpan, 2, 0, tokens); // class
+                        if (elem.TypeArgumentsSpan is TextSpan ta)
+                            AddSpan(source, ta, 6, 0, tokens); // typeParameter
+                        if (elem.EndTagNameSpan is TextSpan endName)
+                            AddSpan(source, endName, 2, 0, tokens);
+                    }
 
                     foreach (AttributeSyntax attr in elem.Attributes)
                     {
                         if (attr.IsDirective)
                         {
-                            AddSpan(source, attr.NameSpan, 13, 0, tokens); // decorator
+                            AddSpan(source, attr.NameSpan, 13, 0, tokens); // decorator (@onclick, @bind, @key, @ref)
                         }
                         else
                         {

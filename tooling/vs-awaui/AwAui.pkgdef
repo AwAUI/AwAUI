@@ -1,2 +1,8 @@
 [$RootKey$\TextMate\Repositories]
 "AwAUI"="$PackageFolder$\Grammars"
+
+[$RootKey$\TextMate\LanguageConfiguration\GrammarMapping]
+"source.awaui"="$PackageFolder$\language-configuration.json"
+
+[$RootKey$\TextMate\LanguageConfiguration\ContentTypeMapping]
+"awaui"="$PackageFolder$\language-configuration.json"

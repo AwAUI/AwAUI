@@ -2,6 +2,19 @@
 
 All notable changes to the **AwAUI for Visual Studio Code** extension (`awaui.vscode-awaui`) will be documented in this file.
 
+## [0.2.4] - 2026-12-11
+
+### Added
+- **Auto-Fit & Manual Preview Zoom**: Added `−` / `Fit | 25%..200%` / `+` zoom toolbar controls, `Ctrl/Cmd + Wheel` zooming, `ResizeObserver` auto-refit, and scaled pointer/inspect coordinate mapping so large viewports (`1280×800`, `768×1024`, `375×812`) fit cleanly without clipping.
+- **Automatic File Nesting**: Automatically folds `*.awaui.cs`, `*.awaui.css`, and `*.awaui.global.css` under their matching `*.awaui` file in the Explorer (`awaui.fileNesting.enabled`).
+- **Enhanced C# / CSS4 / Tag / Tailwind Highlighting**: Upgraded `source.awaui` TextMate grammar and full Roslyn token-by-token LSP semantic tokens across `@code`, `@()`, `@if`/`@foreach`, `@onclick`, `<style>`, inline `style="..."`, and Tailwind `class="..."` variants/arbitrary values.
+- **Extension Icon & Keybindings**: Added official AwAUI icon (`icon.png`), `Ctrl+K V` / `Cmd+K V` preview shortcut, and `Alt+F10` / `Cmd+Alt+R` hot reload shortcut.
+
+### Fixed
+- Fixed false `CS0029` diagnostics on `@bind` targeting `State<T>` and false `CS1061` errors on `<Button IsAccent="true">` in both LSP diagnostics and Live Preview / F5 Hot Reload patching.
+- Fixed multi-target `<TargetFrameworks>` MSBuild project evaluation (e.g. `net10.0;net11.0` projects such as `ShadcnGallery`).
+- Automatically registers `ShadcnTheme` / `Application.Initialize()` during Live Preview and prevents unmounted sessions from overwriting error banners with blank white frames.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added

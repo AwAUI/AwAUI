@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.awaui"
-version = (findProperty("pluginVersion") as String?)?.takeIf { it.isNotBlank() } ?: "0.2.0"
+version = (findProperty("pluginVersion") as String?)?.takeIf { it.isNotBlank() } ?: "0.2.4"
 
 repositories {
     mavenCentral()
@@ -16,7 +16,12 @@ repositories {
 
 dependencies {
     intellijPlatform {
-        rider("2025.1", useInstaller = false)
+        val localRider = (findProperty("riderLocalPath") as String?)?.takeIf { it.isNotBlank() }
+        if (localRider != null) {
+            local(localRider)
+        } else {
+            rider("2025.1", useInstaller = false)
+        }
         pluginVerifier()
         zipSigner()
     }
@@ -24,10 +29,14 @@ dependencies {
 
 kotlin {
     jvmToolchain(21)
+    compilerOptions {
+        freeCompilerArgs.add("-Xskip-metadata-version-check")
+    }
 }
 
 intellijPlatform {
     buildSearchableOptions = false
+    instrumentCode = false
     pluginConfiguration {
         id = "com.awaui.rider"
         name = "AwAUI"
@@ -46,6 +55,22 @@ intellijPlatform {
             url = "https://awaui.com"
         }
         changeNotes = """
+            <h3>0.2.4</h3>
+            <ul>
+                <li>Full multi-language syntax highlighting for embedded C# (@code, @(), @if, @onclick), CSS4 (&lt;style&gt; &amp; inline style="..."), Tailwind v4 variants, and Component vs Intrinsic tags (27 customizable Color Scheme entries)</li>
+                <li>Automatic Explorer &amp; Solution View file nesting (.awaui.cs, .awaui.css, .awaui.global.css under .awaui)</li>
+                <li>Auto-Fit Zoom (Fit, 25%-200%, Ctrl/Cmd + Wheel), multi-tab sessionId isolation, and ordered interactive click forwarding in Split Live Preview</li>
+                <li>Multi-target &lt;TargetFrameworks&gt; project evaluation, automatic ShadcnTheme / Application.Initialize() preview setup, and Roslyn @bind State&lt;T&gt; + AwAUI.Controls tag resolution parity</li>
+                <li>Open-ended IDE compatibility (sinceBuild 251+, compatible with Rider 2025.1 through 2026.2+)</li>
+            </ul>
+            <h3>0.2.3</h3>
+            <ul>
+                <li>Fixed preview <code>JsonNull</code> crashes on non-mount frames and inspect misses</li>
+                <li>Added per-tab preview session isolation (<code>sessionId</code>), URI percent-encoding, and variant selection persistence</li>
+                <li>Added HiDPI DPR (1x/2x) rendering, Safe Mode preview toggle, full keyboard/drag/leave input forwarding, and off-EDT inspect click-to-source</li>
+                <li>Fixed <code>awaui-lsp</code> stderr pipe deadlock, process cleanup, JSON-RPC error/shutdown handling, and added Debug -&gt; Copy AwAUI Hot Reload Environment Variables</li>
+                <li>Fixed <code>@{ ... }</code> code-block lexing, plain-text <code>else</code> highlighting, interpolated strings inside double-quoted attributes, and case-insensitive <code>&lt;/style&gt;</code> closing tags</li>
+            </ul>
             <h3>0.2.0</h3>
             <ul>
                 <li>Initial release with native .awaui syntax highlighting, brace matching, and commenting</li>
@@ -56,6 +81,7 @@ intellijPlatform {
         """.trimIndent()
         ideaVersion {
             sinceBuild = "251"
+            untilBuild = provider { null }
         }
     }
 }

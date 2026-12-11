@@ -5,14 +5,16 @@ test/**
 node_modules/**
 .gitignore
 tsconfig.json
+package-lock.json
 **/*.ts
-**/*.map
 *.vsix
 !out/**
+**/*.map
 !server/**
 !syntaxes/**
 !language-configuration.json
 !package.json
+!icon.png
 !README.md
 !CHANGELOG.md
 !LICENSE

@@ -61,9 +61,9 @@ public sealed class JsonRpcTransport : IDisposable
             }
         }
 
-        if (contentLength < 0)
+        if (contentLength < 0 || contentLength > 64 * 1024 * 1024)
         {
-            throw new InvalidDataException("Missing or invalid Content-Length header.");
+            throw new InvalidDataException($"Missing or invalid Content-Length header: {contentLength}.");
         }
 
         byte[] payload = new byte[contentLength];

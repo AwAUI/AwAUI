@@ -26,3 +26,12 @@ samples/**/App/entry/libs/
 
 # BenchmarkDotNet 生成的报告与日志
 BenchmarkDotNet.Artifacts/
+
+# IDE 插件本地构建与缓存产物
+tooling/rider-awaui/.gradle/
+tooling/rider-awaui/.intellijPlatform/
+tooling/rider-awaui/build/
+tooling/vscode-awaui/node_modules/
+tooling/vscode-awaui/out/
+tooling/vscode-awaui/server/
+tooling/vs-awaui/server/

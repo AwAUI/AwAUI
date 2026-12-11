@@ -16,6 +16,7 @@ namespace AwAUI.LanguageServer.HotReload;
 public sealed class WebSocketClientSession : IDisposable
 {
     readonly SemaphoreSlim _sendLock = new(1, 1);
+    int _disposed;
 
     internal WebSocketClientSession(string id, WebSocket socket, TcpClient tcp)
     {
@@ -28,7 +29,7 @@ public sealed class WebSocketClientSession : IDisposable
     public WebSocket Socket { get; }
     internal TcpClient Tcp { get; }
     public string? ClientInfo { get; set; }
-    public bool IsOpen => Socket.State == WebSocketState.Open;
+    public bool IsOpen => Volatile.Read(ref _disposed) == 0 && Socket.State == WebSocketState.Open;
 
     public async Task SendTextAsync(string text, CancellationToken ct = default)
     {
@@ -63,9 +64,9 @@ public sealed class WebSocketClientSession : IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         try { Socket.Dispose(); } catch { }
         try { Tcp.Dispose(); } catch { }
-        _sendLock.Dispose();
     }
 }
 
@@ -127,9 +128,13 @@ public sealed class LoopbackWebSocketHub : IDisposable
             try { _listener?.Stop(); } catch { }
             _listener = null;
             Port = 0;
-            foreach (var kv in _clients)
-                kv.Value.Dispose();
+            var snapshot = new List<WebSocketClientSession>(_clients.Values);
             _clients.Clear();
+            foreach (WebSocketClientSession s in snapshot)
+            {
+                try { ClientDisconnected?.Invoke(s); } catch { }
+                s.Dispose();
+            }
         }
     }
 
@@ -182,7 +187,11 @@ public sealed class LoopbackWebSocketHub : IDisposable
             }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
-            catch { continue; }
+            catch
+            {
+                try { await Task.Delay(50, ct).ConfigureAwait(false); } catch { break; }
+                continue;
+            }
 
             _ = Task.Run(() => HandleClientAsync(tcp, ct), ct);
         }
@@ -245,6 +254,13 @@ public sealed class LoopbackWebSocketHub : IDisposable
                 {
                     BinaryMessageReceived?.Invoke(session, ms.ToArray());
                 }
+
+                // Release multi-MB high-water buffer capacity after large frames so idle memory stays small.
+                if (ms.Capacity > 1024 * 1024)
+                {
+                    ms.SetLength(0);
+                    ms.Capacity = 64 * 1024;
+                }
             }
         }
         catch
@@ -275,7 +291,7 @@ public sealed class LoopbackWebSocketHub : IDisposable
 
         // Parse request line: GET /?token=... HTTP/1.1
         string[] parts = lines[0].Split(' ');
-        if (parts.Length < 2) return false;
+        if (parts.Length < 2 || !string.Equals(parts[0], "GET", StringComparison.OrdinalIgnoreCase)) return false;
         string pathAndQuery = parts[1];
         string? suppliedToken = ExtractQueryParam(pathAndQuery, "token");
         if (suppliedToken is null || !CryptographicOperations.FixedTimeEquals(
@@ -285,6 +301,7 @@ public sealed class LoopbackWebSocketHub : IDisposable
             return false;
         }
 
+        bool hasUpgradeWebsocket = false;
         for (int i = 1; i < lines.Length; i++)
         {
             int colon = lines[i].IndexOf(':');
@@ -294,20 +311,26 @@ public sealed class LoopbackWebSocketHub : IDisposable
             if (string.Equals(name, "Sec-WebSocket-Key", StringComparison.OrdinalIgnoreCase))
             {
                 secKey = value;
-                break;
+            }
+            else if (string.Equals(name, "Upgrade", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(value, "websocket", StringComparison.OrdinalIgnoreCase))
+            {
+                hasUpgradeWebsocket = true;
             }
         }
 
-        return !string.IsNullOrEmpty(secKey);
+        return hasUpgradeWebsocket && !string.IsNullOrEmpty(secKey);
     }
 
     static async Task<string?> ReadHttpRequestHeadersAsync(NetworkStream stream, CancellationToken ct)
     {
+        using var headerTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        headerTimeoutCts.CancelAfter(5000);
         var buffer = new byte[8192];
         int total = 0;
         while (total < buffer.Length)
         {
-            int read = await stream.ReadAsync(buffer.AsMemory(total, buffer.Length - total), ct).ConfigureAwait(false);
+            int read = await stream.ReadAsync(buffer.AsMemory(total, buffer.Length - total), headerTimeoutCts.Token).ConfigureAwait(false);
             if (read <= 0) return null;
             total += read;
             if (total >= 4)

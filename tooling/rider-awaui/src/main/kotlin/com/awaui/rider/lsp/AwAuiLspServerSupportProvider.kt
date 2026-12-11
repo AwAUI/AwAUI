@@ -19,7 +19,20 @@ object AwAuiServerLocator {
         get() = PluginManagerCore.getPlugin(PluginId.getId("com.awaui.rider"))
             ?.pluginPath?.toFile()?.let { File(it, "server") }
 
+    private fun resolveDotnetExecutable(): String {
+        val candidates = listOf(
+            "/usr/local/share/dotnet/dotnet",
+            "/opt/homebrew/bin/dotnet",
+            File(System.getProperty("user.home"), ".dotnet/dotnet").absolutePath
+        )
+        for (p in candidates) {
+            if (File(p).canExecute()) return p
+        }
+        return "dotnet"
+    }
+
     fun resolveLspCommand(project: Project): GeneralCommandLine {
+        val dotnet = resolveDotnetExecutable()
         val candidates = buildList {
             pluginServerDir?.let {
                 add(File(it, "awaui-lsp.dll"))
@@ -34,25 +47,13 @@ object AwAuiServerLocator {
         for (file in candidates) {
             if (file.isFile) {
                 return if (file.name.endsWith(".dll")) {
-                    GeneralCommandLine("dotnet", file.absolutePath)
+                    GeneralCommandLine(dotnet, file.absolutePath)
                 } else {
                     GeneralCommandLine(file.absolutePath)
                 }
             }
         }
         return GeneralCommandLine("awaui-lsp")
-    }
-
-    fun resolvePreviewWorkerCommand(project: Project): GeneralCommandLine? {
-        val candidates = buildList {
-            pluginServerDir?.let { add(File(it, "awaui-preview.dll")) }
-            project.basePath?.let { root ->
-                add(File(root, "src/tools/AwAUI.PreviewWorker/bin/Debug/net11.0/awaui-preview.dll"))
-                add(File(root, "src/tools/AwAUI.PreviewWorker/bin/Release/net11.0/awaui-preview.dll"))
-            }
-        }
-        val found = candidates.firstOrNull { it.isFile } ?: return null
-        return GeneralCommandLine("dotnet", found.absolutePath)
     }
 
     fun resolveStartupHookDll(project: Project): File? {

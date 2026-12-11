@@ -124,13 +124,14 @@ public sealed class AwAuiLanguageService
         _workspace.SetWorkspaceRoot(local ?? rootUriOrPath);
     }
 
-    public bool TryGetDocument(string uri, out ProjectedDocument? doc) => _documents.TryGetValue(uri, out doc);
+    public bool TryGetDocument(string uri, out ProjectedDocument? doc) => _documents.TryGetValue(NormalizeDocumentUri(uri), out doc);
 
     public IReadOnlyList<LspDiagnostic> OpenDocument(string uri, string text) => UpdateDocument(uri, text);
 
     public IReadOnlyList<LspDiagnostic> ApplyChanges(string uri, IReadOnlyList<LspTextChange> changes)
     {
-        if (!_documents.TryGetValue(uri, out ProjectedDocument? existing))
+        string key = NormalizeDocumentUri(uri);
+        if (!_documents.TryGetValue(key, out ProjectedDocument? existing))
         {
             string initial = changes.Count > 0 ? changes[changes.Count - 1].Text : string.Empty;
             return UpdateDocument(uri, initial);
@@ -145,6 +146,7 @@ public sealed class AwAuiLanguageService
         if (uri is null) throw new ArgumentNullException(nameof(uri));
         if (text is null) throw new ArgumentNullException(nameof(text));
 
+        string key = NormalizeDocumentUri(uri);
         string? filePath = TryGetLocalPath(uri);
         ProjectContext? project = _workspace.GetOrLoadProjectForFile(filePath);
 
@@ -169,7 +171,7 @@ public sealed class AwAuiLanguageService
                 effectiveImports: Array.Empty<string>());
         }
 
-        _documents[uri] = projected;
+        _documents[key] = projected;
         return CollectDiagnostics(projected);
     }
 
@@ -192,21 +194,32 @@ public sealed class AwAuiLanguageService
             try { project.UpdateBuffer(path, File.ReadAllText(path)); }
             catch { }
         }
-        else if (path.EndsWith(".css", StringComparison.OrdinalIgnoreCase))
+        else
         {
-            project.InvalidateStyles();
+            project.RemoveBuffer(path);
         }
+    }
+
+    public IReadOnlyList<(string Uri, IReadOnlyList<LspDiagnostic> Diagnostics)> RefreshOpenDocumentsDiagnostics()
+    {
+        var results = new List<(string Uri, IReadOnlyList<LspDiagnostic> Diagnostics)>();
+        foreach (KeyValuePair<string, ProjectedDocument> kv in _documents)
+        {
+            IReadOnlyList<LspDiagnostic> diags = UpdateDocument(kv.Value.Uri, kv.Value.Text);
+            results.Add((kv.Value.Uri, diags));
+        }
+        return results;
     }
 
     public void CloseDocument(string uri)
     {
         if (uri is null) return;
-        _documents.TryRemove(uri, out _);
+        _documents.TryRemove(NormalizeDocumentUri(uri), out _);
     }
 
     public IReadOnlyList<LspDiagnostic> GetDiagnostics(string uri)
     {
-        return _documents.TryGetValue(uri, out ProjectedDocument? doc)
+        return _documents.TryGetValue(NormalizeDocumentUri(uri), out ProjectedDocument? doc)
             ? CollectDiagnostics(doc)
             : Array.Empty<LspDiagnostic>();
     }
@@ -230,7 +243,9 @@ public sealed class AwAuiLanguageService
         if (styleBlock is not null)
         {
             int rel = Math.Clamp(offset - styleBlock.ContentSpan.Start, 0, styleBlock.Content.Length);
-            return CssAndTailwindIntelligence.GetCssCompletions(styleBlock.Content, rel, isInlineStyle: false);
+            return CssAndTailwindIntelligence.GetCssCompletions(
+                styleBlock.Content, rel, isInlineStyle: false,
+                documentSource: source, blockContentStart: styleBlock.ContentSpan.Start);
         }
 
         // 2. Inside @code { ... } -> Roslyn C# completions
@@ -267,10 +282,13 @@ public sealed class AwAuiLanguageService
             // 4b. Inside inline style="..." -> full CSS4 property/value completions
             if (tagCtx.InsideStyleAttribute)
             {
+                int styleStart = Math.Max(0, offset - tagCtx.StyleTextBeforeCursor.Length);
                 return CssAndTailwindIntelligence.GetCssCompletions(
                     tagCtx.StyleTextBeforeCursor,
                     tagCtx.StyleTextBeforeCursor.Length,
-                    isInlineStyle: true);
+                    isInlineStyle: true,
+                    documentSource: source,
+                    blockContentStart: styleStart);
             }
 
             // 4c. Inside a C# expression attribute value (@onclick="...", @bind="...", Prop="@...") -> Roslyn C# completions
@@ -1573,10 +1591,50 @@ public sealed class AwAuiLanguageService
 
     static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c is '@' or '-' or '_';
 
-    internal static string? TryGetLocalPath(string uri)
+    internal static string NormalizeDocumentUri(string uri)
     {
-        if (Uri.TryCreate(uri, UriKind.Absolute, out Uri? parsed) && parsed.IsFile)
-            return parsed.LocalPath;
+        if (string.IsNullOrWhiteSpace(uri))
+            return string.Empty;
+        string? local = TryGetLocalPath(uri);
+        if (!string.IsNullOrEmpty(local))
+        {
+            try
+            {
+                string full = Path.GetFullPath(local);
+                // Normalize Windows drive letter casing so file:///c%3A/... and file:///C:/... map identically.
+                if (full.Length >= 2 && full[1] == ':' && char.IsLower(full[0]))
+                    full = char.ToUpperInvariant(full[0]) + full.Substring(1);
+                return new Uri(full).AbsoluteUri;
+            }
+            catch { }
+        }
+        return uri;
+    }
+
+    public static string? TryGetLocalPath(string uri)
+    {
+        if (string.IsNullOrWhiteSpace(uri))
+            return null;
+
+        // Normalize VS Code's Windows percent-encoded drive colon (file:///c%3A/...) before Uri.TryCreate,
+        // because .NET's Uri.LocalPath otherwise produces an invalid leading backslash (\c:\...).
+        string normalized = uri;
+        if (normalized.StartsWith("file:///", StringComparison.OrdinalIgnoreCase)
+            && normalized.Length >= 12
+            && char.IsAsciiLetter(normalized[8])
+            && normalized.AsSpan(9, 3).Equals("%3A", StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = string.Concat("file:///", char.ToUpperInvariant(normalized[8]).ToString(), ":", normalized.AsSpan(12));
+        }
+
+        if (Uri.TryCreate(normalized, UriKind.Absolute, out Uri? parsed) && parsed.IsFile)
+        {
+            string local = parsed.LocalPath;
+            // Strip stray leading slash/backslash before a Windows drive letter (e.g. /C:/foo or \c:\foo).
+            if (local.Length >= 3 && (local[0] == '/' || local[0] == '\\') && char.IsAsciiLetter(local[1]) && local[2] == ':')
+                local = local.Substring(1);
+            return local;
+        }
         return null;
     }
 }

@@ -74,7 +74,10 @@ public sealed class SourceMapper
         for (int i = 0; i < _mappings.Count; i++)
         {
             SourceMapping m = _mappings[i];
-            if (generatedSpan.Start >= m.GeneratedSpan.Start && generatedSpan.Start <= m.GeneratedSpan.End)
+            bool startsInside = generatedSpan.Length == 0
+                ? (generatedSpan.Start >= m.GeneratedSpan.Start && generatedSpan.Start <= m.GeneratedSpan.End)
+                : (generatedSpan.Start >= m.GeneratedSpan.Start && generatedSpan.Start < m.GeneratedSpan.End);
+            if (startsInside)
             {
                 // Prefer mappings that cover the whole span, then smallest length.
                 bool coversEnd = generatedSpan.End <= m.GeneratedSpan.End;
@@ -133,7 +136,12 @@ public sealed class SourceMapper
 
     public static int PositionToOffset(SourceText source, LspPosition position)
     {
-        int line = Math.Clamp(position.Line + 1, 1, Math.Max(1, source.LineCount));
+        if (source.Length == 0 || position.Line < 0)
+            return 0;
+        if (position.Line >= source.LineCount)
+            return source.Length;
+
+        int line = position.Line + 1;
         int lineStart = source.GetLineStart(line);
         int lineEnd = line < source.LineCount ? source.GetLineStart(line + 1) : source.Length;
         while (lineEnd > lineStart && (source[lineEnd - 1] == '\n' || source[lineEnd - 1] == '\r'))

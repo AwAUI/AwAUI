@@ -21,6 +21,7 @@ import java.beans.PropertyChangeListener
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.Base64
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -57,7 +58,8 @@ class AwAuiPreviewFileEditor(
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "AwAUI-Rider-PreviewDebounce").apply { isDaemon = true }
     }
-    private val fileUri: String = file.url.replace("file://", "file:///").replace("file:////", "file:///")
+    private val sessionId: String = "rider-${UUID.randomUUID()}"
+    private val fileUri: String = File(file.path).toURI().toASCIIString()
 
     private val rootPanel = JPanel(BorderLayout())
     private val variantBox = JComboBox<String>()
@@ -72,12 +74,15 @@ class AwAuiPreviewFileEditor(
     }
 
     @Volatile private var currentImage: BufferedImage? = null
+    @Volatile private var scale: Double = 1.0
     @Volatile private var dark = false
     @Volatile private var rtl = false
+    @Volatile private var safeMode = false
     @Volatile private var inspectMode = false
     @Volatile private var inspectRect: Rectangle? = null
     @Volatile private var lastSourcePath: String? = null
     @Volatile private var moveInFlight = false
+    @Volatile private var activeVariantId: String? = null
     private var pendingLiveUpdate: ScheduledFuture<*>? = null
     private var suppressVariantEvent = false
 
@@ -88,8 +93,11 @@ class AwAuiPreviewFileEditor(
             pendingLiveUpdate = scheduler.schedule({
                 project.service<AwAuiHotReloadService>().requestPreviewAsync(
                     "awaui/preview/update",
-                    mapOf("uri" to fileUri, "text" to text)
-                ) { reply -> if (reply != null) handleReply(reply) }
+                    mapOf("uri" to fileUri, "text" to text, "sessionId" to sessionId)
+                ) { reply ->
+                    moveInFlight = false
+                    if (reply != null) handleReply(reply)
+                }
             }, 150, TimeUnit.MILLISECONDS)
         }
     }
@@ -97,6 +105,7 @@ class AwAuiPreviewFileEditor(
     private val canvasPanel = object : JPanel() {
         init {
             isFocusable = true
+            focusTraversalKeysEnabled = false
             background = Color(30, 32, 36)
             addMouseMotionListener(object : MouseMotionAdapter() {
                 override fun mouseMoved(e: MouseEvent) {
@@ -108,27 +117,79 @@ class AwAuiPreviewFileEditor(
                         sendCommand(mapOf("cmd" to "pointer", "kind" to "move", "x" to e.x, "y" to e.y, "button" to -1, "buttons" to 0))
                     }
                 }
+
+                override fun mouseDragged(e: MouseEvent) {
+                    if (inspectMode || moveInFlight) return
+                    moveInFlight = true
+                    sendCommand(mapOf("cmd" to "pointer", "kind" to "move", "x" to e.x, "y" to e.y, "button" to -1, "buttons" to 1))
+                }
             })
             addMouseListener(object : MouseAdapter() {
                 override fun mousePressed(e: MouseEvent) {
                     requestFocusInWindow()
-                    if (inspectMode && lastSourcePath != null) {
-                        jumpToSource(lastSourcePath!!)
+                    val sourcePath = lastSourcePath
+                    if (inspectMode && sourcePath != null) {
+                        jumpToSource(sourcePath)
                         return
                     }
                     sendCommand(mapOf("cmd" to "pointer", "kind" to "down", "x" to e.x, "y" to e.y, "button" to (e.button - 1), "buttons" to 1))
                 }
+
                 override fun mouseReleased(e: MouseEvent) {
                     if (inspectMode) return
                     sendCommand(mapOf("cmd" to "pointer", "kind" to "up", "x" to e.x, "y" to e.y, "button" to (e.button - 1), "buttons" to 0))
+                }
+
+                override fun mouseExited(e: MouseEvent) {
+                    moveInFlight = false
+                    if (inspectMode) {
+                        inspectRect = null
+                        lastSourcePath = null
+                        repaint()
+                    } else {
+                        sendCommand(mapOf("cmd" to "pointer", "kind" to "leave", "x" to e.x, "y" to e.y, "button" to -1, "buttons" to 0))
+                    }
                 }
             })
             addMouseWheelListener { e ->
                 sendCommand(mapOf("cmd" to "wheel", "x" to e.x, "y" to e.y, "deltaY" to e.preciseWheelRotation * 120.0, "deltaX" to 0.0))
             }
             addKeyListener(object : KeyAdapter() {
+                override fun keyPressed(e: KeyEvent) {
+                    val key = mapSwingKey(e) ?: return
+                    if (e.keyCode == KeyEvent.VK_TAB) e.consume()
+                    sendCommand(
+                        mapOf(
+                            "cmd" to "key",
+                            "kind" to "down",
+                            "key" to key,
+                            "shift" to e.isShiftDown,
+                            "ctrl" to e.isControlDown,
+                            "alt" to e.isAltDown,
+                            "meta" to e.isMetaDown
+                        )
+                    )
+                }
+
+                override fun keyReleased(e: KeyEvent) {
+                    val key = mapSwingKey(e) ?: return
+                    sendCommand(
+                        mapOf(
+                            "cmd" to "key",
+                            "kind" to "up",
+                            "key" to key,
+                            "shift" to e.isShiftDown,
+                            "ctrl" to e.isControlDown,
+                            "alt" to e.isAltDown,
+                            "meta" to e.isMetaDown
+                        )
+                    )
+                }
+
                 override fun keyTyped(e: KeyEvent) {
-                    if (!e.keyChar.isISOControl()) {
+                    if (e.keyChar != KeyEvent.CHAR_UNDEFINED && !e.keyChar.isISOControl() &&
+                        !e.isControlDown && !e.isMetaDown && !e.isAltDown
+                    ) {
                         sendCommand(mapOf("cmd" to "text", "text" to e.keyChar.toString()))
                     }
                 }
@@ -138,10 +199,14 @@ class AwAuiPreviewFileEditor(
         override fun paintComponent(g: Graphics) {
             super.paintComponent(g)
             val img = currentImage ?: return
-            g.drawImage(img, 0, 0, null)
+            val g2 = g as Graphics2D
+            val currentScale = scale.coerceAtLeast(0.5)
+            val logicalW = (img.width / currentScale).toInt().coerceAtLeast(1)
+            val logicalH = (img.height / currentScale).toInt().coerceAtLeast(1)
+            g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+            g2.drawImage(img, 0, 0, logicalW, logicalH, null)
             val rect = inspectRect
             if (inspectMode && rect != null) {
-                val g2 = g as Graphics2D
                 g2.color = Color(56, 189, 248, 45)
                 g2.fill(rect)
                 g2.color = Color(56, 189, 248)
@@ -156,7 +221,9 @@ class AwAuiPreviewFileEditor(
             if (suppressVariantEvent) return@addActionListener
             val idx = variantBox.selectedIndex
             if (idx in variantIds.indices) {
-                mountCurrentComponent(variantIds[idx])
+                val selectedId = variantIds[idx]
+                activeVariantId = selectedId
+                mountCurrentComponent(selectedId)
             }
         }
 
@@ -165,6 +232,13 @@ class AwAuiPreviewFileEditor(
             sizeBox.addActionListener {
                 val parts = (sizeBox.selectedItem as String).split("x")
                 sendCommand(mapOf("cmd" to "env", "width" to parts[0].toInt(), "height" to parts[1].toInt()))
+            }
+            val dprBox = JComboBox(arrayOf("1x", "2x")).apply {
+                toolTipText = "Device Pixel Ratio"
+                addActionListener {
+                    val selectedScale = if (selectedItem == "2x") 2.0 else 1.0
+                    sendCommand(mapOf("cmd" to "env", "scale" to selectedScale))
+                }
             }
             val darkBtn = JToggleButton("Dark").apply {
                 addActionListener {
@@ -178,19 +252,32 @@ class AwAuiPreviewFileEditor(
                     sendCommand(mapOf("cmd" to "env", "rtl" to rtl))
                 }
             }
+            val safeBtn = JToggleButton("Safe").apply {
+                toolTipText = "Disable project code (standalone safe preview)"
+                addActionListener {
+                    safeMode = isSelected
+                    mountCurrentComponent(activeVariantId)
+                }
+            }
             val inspectBtn = JToggleButton("Inspect").apply {
                 addActionListener {
                     inspectMode = isSelected
-                    if (!inspectMode) { inspectRect = null; canvasPanel.repaint() }
+                    if (!inspectMode) {
+                        inspectRect = null
+                        lastSourcePath = null
+                        canvasPanel.repaint()
+                    }
                 }
             }
             val reloadBtn = JButton("Reload").apply {
-                addActionListener { mountCurrentComponent(null) }
+                addActionListener { mountCurrentComponent(activeVariantId) }
             }
             add(variantBox)
             add(sizeBox)
+            add(dprBox)
             add(darkBtn)
             add(rtlBtn)
+            add(safeBtn)
             add(inspectBtn)
             add(reloadBtn)
             add(statusLabel)
@@ -209,39 +296,87 @@ class AwAuiPreviewFileEditor(
         mountCurrentComponent(null)
     }
 
-    private fun mountCurrentComponent(variantId: String?) {
-        val params = mutableMapOf<String, Any?>("uri" to fileUri)
-        if (variantId != null) params["variantId"] = variantId
-        project.service<AwAuiHotReloadService>().requestPreviewAsync("awaui/preview/open", params) { reply ->
-            if (reply != null) handleReply(reply)
-        }
+    private fun mapSwingKey(e: KeyEvent): String? = when (e.keyCode) {
+        KeyEvent.VK_ENTER -> "Enter"
+        KeyEvent.VK_BACK_SPACE -> "Backspace"
+        KeyEvent.VK_TAB -> "Tab"
+        KeyEvent.VK_ESCAPE -> "Escape"
+        KeyEvent.VK_DELETE -> "Delete"
+        KeyEvent.VK_HOME -> "Home"
+        KeyEvent.VK_END -> "End"
+        KeyEvent.VK_LEFT -> "ArrowLeft"
+        KeyEvent.VK_RIGHT -> "ArrowRight"
+        KeyEvent.VK_UP -> "ArrowUp"
+        KeyEvent.VK_DOWN -> "ArrowDown"
+        KeyEvent.VK_SPACE -> " "
+        KeyEvent.VK_SHIFT -> "Shift"
+        KeyEvent.VK_CONTROL -> "Control"
+        KeyEvent.VK_ALT -> "Alt"
+        KeyEvent.VK_META -> "Meta"
+        in KeyEvent.VK_A..KeyEvent.VK_Z -> ('a' + (e.keyCode - KeyEvent.VK_A)).toString()
+        in KeyEvent.VK_0..KeyEvent.VK_9 -> ('0' + (e.keyCode - KeyEvent.VK_0)).toString()
+        else -> e.keyChar.takeIf { it != KeyEvent.CHAR_UNDEFINED && !it.isISOControl() }?.toString()
     }
 
-    private fun sendCommand(payload: Map<String, Any?>) {
-        project.service<AwAuiHotReloadService>().requestPreviewAsync("awaui/preview/command", payload) { reply ->
+    private fun mountCurrentComponent(variantId: String?) {
+        val docText = FileDocumentManager.getInstance().getDocument(file)?.text
+        val params = linkedMapOf<String, Any?>(
+            "uri" to fileUri,
+            "sessionId" to sessionId,
+            "disableProjectCode" to safeMode
+        )
+        if (variantId != null) params["variantId"] = variantId
+        if (docText != null) params["text"] = docText
+        project.service<AwAuiHotReloadService>().requestPreviewAsync("awaui/preview/open", params) { reply ->
             moveInFlight = false
             if (reply != null) handleReply(reply)
         }
     }
 
+    private fun sendCommand(payload: Map<String, Any?>) {
+        val params = LinkedHashMap<String, Any?>(payload.size + 1)
+        params.putAll(payload)
+        params["sessionId"] = sessionId
+        try {
+            project.service<AwAuiHotReloadService>().requestPreviewAsync("awaui/preview/command", params) { reply ->
+                try {
+                    if (reply != null) handleReply(reply)
+                } finally {
+                    moveInFlight = false
+                }
+            }
+        } catch (_: Exception) {
+            moveInFlight = false
+        }
+    }
+
     private fun handleReply(obj: JsonObject) {
-        val type = obj.get("type")?.asString ?: return
+        moveInFlight = false
+        val type = obj.get("type")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString ?: return
         if (type == "error" || type == "compileError") {
-            showError(obj.get("error")?.asString ?: "Unknown preview error")
+            val errMsg = obj.get("error")?.takeIf { !it.isJsonNull }?.asString ?: "Unknown preview error"
+            showError(errMsg)
             return
         }
         if (type == "inspectResult") {
-            val info = obj.getAsJsonObject("info")
-            if (info != null && info.get("Found")?.asBoolean == true) {
-                inspectRect = Rectangle(
-                    info.get("X").asInt,
-                    info.get("Y").asInt,
-                    info.get("Width").asInt,
-                    info.get("Height").asInt
-                )
+            val info = obj.get("info")?.takeIf { it.isJsonObject }?.asJsonObject
+            if (info != null && info.get("Found")?.takeIf { it.isJsonPrimitive }?.asBoolean == true) {
+                val x = info.get("X")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+                val y = info.get("Y")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+                val w = info.get("Width")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+                val h = info.get("Height")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+                inspectRect = Rectangle(x, y, w, h)
                 lastSourcePath = info.get("SourcePath")?.takeIf { !it.isJsonNull }?.asString
+                val tag = info.get("Tag")?.takeIf { !it.isJsonNull }?.asString ?: ""
+                val componentName = info.get("ComponentName")?.takeIf { !it.isJsonNull }?.asString ?: ""
                 SwingUtilities.invokeLater {
-                    statusLabel.text = "<${info.get("Tag").asString}> ${info.get("ComponentName")?.asString ?: ""}"
+                    statusLabel.text = if (componentName.isNotEmpty()) "<$tag> $componentName" else "<$tag>"
+                    canvasPanel.repaint()
+                }
+            } else {
+                inspectRect = null
+                lastSourcePath = null
+                SwingUtilities.invokeLater {
                     canvasPanel.repaint()
                 }
             }
@@ -253,27 +388,46 @@ class AwAuiPreviewFileEditor(
             val img = pngB64?.let {
                 ImageIO.read(ByteArrayInputStream(Base64.getDecoder().decode(it)))
             }
-            val w = obj.get("width")?.asInt ?: 0
-            val h = obj.get("height")?.asInt ?: 0
-            val ms = obj.get("frameMs")?.asLong ?: 0L
-            val variants = obj.getAsJsonArray("variants")
+            val w = obj.get("width")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+            val h = obj.get("height")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+            val frameScale = obj.get("scale")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asDouble?.takeIf { it > 0.0 } ?: 1.0
+            val ms = obj.get("frameMs")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+            val variants = obj.get("variants")?.takeIf { it.isJsonArray }?.asJsonArray
             SwingUtilities.invokeLater {
                 errorLabel.isVisible = !err.isNullOrEmpty()
                 if (!err.isNullOrEmpty()) errorLabel.text = err
                 if (variants != null && variants.size() > 0) {
                     suppressVariantEvent = true
-                    variantBox.removeAllItems()
-                    variantIds.clear()
-                    for (el in variants) {
-                        val vo = el.asJsonObject
-                        variantIds.add(vo.get("Id").asString)
-                        variantBox.addItem("${vo.get("Name").asString} (${vo.get("Width").asInt}×${vo.get("Height").asInt})")
+                    try {
+                        variantBox.removeAllItems()
+                        variantIds.clear()
+                        for (el in variants) {
+                            if (!el.isJsonObject) continue
+                            val vo = el.asJsonObject
+                            val id = vo.get("Id")?.takeIf { !it.isJsonNull }?.asString ?: continue
+                            val name = vo.get("Name")?.takeIf { !it.isJsonNull }?.asString ?: id
+                            val vw = vo.get("Width")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+                            val vh = vo.get("Height")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+                            variantIds.add(id)
+                            variantBox.addItem("$name (${vw}×${vh})")
+                        }
+                        val matchIdx = activeVariantId?.let { variantIds.indexOf(it) } ?: -1
+                        if (matchIdx in variantIds.indices) {
+                            variantBox.selectedIndex = matchIdx
+                        } else if (variantIds.isNotEmpty()) {
+                            variantBox.selectedIndex = 0
+                            activeVariantId = variantIds[0]
+                        }
+                    } finally {
+                        suppressVariantEvent = false
                     }
-                    suppressVariantEvent = false
                 }
+                scale = frameScale
                 if (img != null) {
                     currentImage = img
-                    canvasPanel.preferredSize = Dimension(img.width, img.height)
+                    val logicalW = (img.width / frameScale).toInt().coerceAtLeast(1)
+                    val logicalH = (img.height / frameScale).toInt().coerceAtLeast(1)
+                    canvasPanel.preferredSize = Dimension(logicalW, logicalH)
                     canvasPanel.revalidate()
                     canvasPanel.repaint()
                 }
@@ -283,12 +437,39 @@ class AwAuiPreviewFileEditor(
     }
 
     private fun jumpToSource(sourcePath: String) {
-        val base = project.basePath ?: return
-        val full = if (File(sourcePath).isAbsolute) File(sourcePath) else File(base, sourcePath)
-        val vf = LocalFileSystem.getInstance().findFileByIoFile(full) ?: return
-        ApplicationManager.getApplication().invokeLater {
-            FileEditorManager.getInstance(project).openFile(vf, true)
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val resolved = resolveSourceFile(sourcePath) ?: return@executeOnPooledThread
+            val vf = LocalFileSystem.getInstance().findFileByIoFile(resolved) ?: return@executeOnPooledThread
+            ApplicationManager.getApplication().invokeLater {
+                if (!project.isDisposed) {
+                    FileEditorManager.getInstance(project).openFile(vf, true)
+                }
+            }
         }
+    }
+
+    private fun resolveSourceFile(sourcePath: String): File? {
+        val direct = File(sourcePath)
+        if (direct.isAbsolute) return direct.takeIf { it.isFile }
+
+        val baseFile = project.basePath?.let { p ->
+            runCatching { File(p).canonicalFile }.getOrElse { File(p).absoluteFile }
+        }
+        var dir: File? = File(file.path).parentFile?.let { d ->
+            runCatching { d.canonicalFile }.getOrElse { d.absoluteFile }
+        }
+        while (dir != null) {
+            val candidate = File(dir, sourcePath)
+            if (candidate.isFile) return candidate
+            if (baseFile != null && dir == baseFile) break
+            dir = dir.parentFile
+        }
+
+        if (baseFile != null) {
+            val fromBase = File(baseFile, sourcePath)
+            if (fromBase.isFile) return fromBase
+        }
+        return null
     }
 
     private fun showError(msg: String) {
@@ -311,6 +492,14 @@ class AwAuiPreviewFileEditor(
     override fun dispose() {
         pendingLiveUpdate?.cancel(true)
         scheduler.shutdownNow()
-        project.service<AwAuiHotReloadService>().requestPreviewAsync("awaui/preview/close", emptyMap()) {}
+        if (!project.isDisposed) {
+            try {
+                project.service<AwAuiHotReloadService>().requestPreviewAsync(
+                    "awaui/preview/close",
+                    mapOf("sessionId" to sessionId)
+                ) {}
+            } catch (_: Exception) {
+            }
+        }
     }
 }

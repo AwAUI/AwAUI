@@ -1,10 +1,69 @@
+import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { AwAuiLspClient } from './lspClient';
 
+const SUPPORTED_DEBUG_TYPES = new Set(['coreclr', 'netcoredbg', 'dotnet']);
+
+function normalizeHookPath(p: string): string {
+    const resolved = path.resolve(p.trim());
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function mergeStartupHooks(
+    configHooks: string | undefined,
+    processHooks: string | undefined,
+    hookToAdd: string
+): string {
+    const entries: string[] = [];
+    const seen = new Set<string>();
+
+    const addEntries = (raw: string | undefined) => {
+        if (!raw) { return; }
+        for (const part of raw.split(path.delimiter)) {
+            const trimmed = part.trim();
+            if (!trimmed) { continue; }
+            const key = normalizeHookPath(trimmed);
+            if (!seen.has(key)) {
+                seen.add(key);
+                entries.push(trimmed);
+            }
+        }
+    };
+
+    addEntries(processHooks);
+    addEntries(configHooks);
+    addEntries(hookToAdd);
+    return entries.join(path.delimiter);
+}
+
+function csprojReferencesAwaui(dir: string, maxDepth = 3): boolean {
+    if (!dir) { return false; }
+    let current = dir;
+    for (let depth = 0; depth < maxDepth; depth++) {
+        try {
+            const entries = fs.readdirSync(current, { withFileTypes: true });
+            for (const entry of entries) {
+                if (entry.isFile() && entry.name.toLowerCase().endsWith('.csproj')) {
+                    try {
+                        const xml = fs.readFileSync(path.join(current, entry.name), 'utf8');
+                        if (/AwAUI/i.test(xml)) {
+                            return true;
+                        }
+                    } catch { /* ignore unreadable csproj */ }
+                }
+            }
+        } catch { /* ignore unreadable dir */ }
+        const parent = path.dirname(current);
+        if (parent === current) { break; }
+        current = parent;
+    }
+    return false;
+}
+
 /**
- * Zero-config F5 Debug Hot Reload integration for VS Code (`coreclr` & `netcoredbg`).
- * Automatically starts the AwAUI Hot Reload Coordinator on F5 launch, injects
+ * Zero-config F5 Debug Hot Reload integration for VS Code (`coreclr`, `dotnet` C# Dev Kit, & `netcoredbg`).
+ * Automatically starts the AwAUI Hot Reload Coordinator on F5 launch for AwAUI projects, injects
  * `AWAUI_HOTRELOAD_ENDPOINT`, `DOTNET_STARTUP_HOOKS`, and `DOTNET_MODIFIABLE_ASSEMBLIES=debug`
  * into the debugged app's environment, and pushes Style / Collectible-ALC Component patches
  * whenever `.awaui` or `.css` files are saved during debugging.
@@ -23,16 +82,31 @@ export class AwAuiDebugHotReloadManager implements vscode.Disposable {
         this.statusBar.command = 'awaui.hotReloadApply';
         this.disposables.push(this.statusBar);
 
-        // 1. Intercept both coreclr (C# / C# Dev Kit) and netcoredbg debug launches
-        for (const debugType of ['coreclr', 'netcoredbg']) {
+        // 0. Handle already-running debug session if extension activated mid-debug
+        if (vscode.debug.activeDebugSession && SUPPORTED_DEBUG_TYPES.has(vscode.debug.activeDebugSession.type)) {
+            this.activeDebugSessions = 1;
+            this.updateStatusBar('$(flame) AwAUI Hot Reload: Ready');
+            this.statusBar.show();
+        }
+
+        // 1. Intercept coreclr, dotnet (C# Dev Kit), and netcoredbg debug launches
+        for (const debugType of SUPPORTED_DEBUG_TYPES) {
             this.disposables.push(
                 vscode.debug.registerDebugConfigurationProvider(debugType, {
                     resolveDebugConfigurationWithSubstitutedVariables: async (
-                        _folder: vscode.WorkspaceFolder | undefined,
+                        folder: vscode.WorkspaceFolder | undefined,
                         config: vscode.DebugConfiguration
                     ): Promise<vscode.DebugConfiguration> => {
+                        if (!config || config.request !== 'launch') {
+                            return config;
+                        }
+
                         const enabled = vscode.workspace.getConfiguration('awaui').get<boolean>('hotReload.enabled', true);
                         if (!enabled) { return config; }
+
+                        if (!(await this.isAwauiProject(folder, config))) {
+                            return config;
+                        }
 
                         try {
                             const hr = await this.client.startHotReloadServer();
@@ -44,10 +118,11 @@ export class AwAuiDebugHotReloadManager implements vscode.Disposable {
                             env['AwAUI_HOTRELOAD'] = '1';
 
                             if (hr.startupHookPath) {
-                                const existing = env['DOTNET_STARTUP_HOOKS'];
-                                env['DOTNET_STARTUP_HOOKS'] = existing
-                                    ? `${existing}${path.delimiter}${hr.startupHookPath}`
-                                    : hr.startupHookPath;
+                                env['DOTNET_STARTUP_HOOKS'] = mergeStartupHooks(
+                                    env['DOTNET_STARTUP_HOOKS'],
+                                    process.env['DOTNET_STARTUP_HOOKS'],
+                                    hr.startupHookPath
+                                );
                             }
 
                             config.env = env;
@@ -61,20 +136,22 @@ export class AwAuiDebugHotReloadManager implements vscode.Disposable {
             );
         }
 
-        // 2. Track active debug sessions for status bar visibility
+        // 2. Track active debug sessions for status bar visibility & coordinator lifecycle
         this.disposables.push(
             vscode.debug.onDidStartDebugSession((session) => {
-                if (session.type === 'coreclr' || session.type === 'netcoredbg') {
+                if (SUPPORTED_DEBUG_TYPES.has(session.type)) {
                     this.activeDebugSessions++;
                     this.updateStatusBar('$(flame) AwAUI Hot Reload: Ready');
                     this.statusBar.show();
                 }
             }),
             vscode.debug.onDidTerminateDebugSession((session) => {
-                if (session.type === 'coreclr' || session.type === 'netcoredbg') {
+                if (SUPPORTED_DEBUG_TYPES.has(session.type)) {
+                    const prev = this.activeDebugSessions;
                     this.activeDebugSessions = Math.max(0, this.activeDebugSessions - 1);
-                    if (this.activeDebugSessions === 0) {
+                    if (prev > 0 && this.activeDebugSessions === 0) {
                         this.statusBar.hide();
+                        void this.client.stopHotReload();
                     }
                 }
             })
@@ -86,11 +163,69 @@ export class AwAuiDebugHotReloadManager implements vscode.Disposable {
                 if (this.activeDebugSessions === 0) { return; }
                 const onSave = vscode.workspace.getConfiguration('awaui').get<boolean>('hotReload.onSave', true);
                 if (!onSave) { return; }
-                if (doc.languageId === 'awaui' || doc.fileName.endsWith('.css')) {
+                if (doc.languageId === 'awaui' || doc.fileName.toLowerCase().endsWith('.css')) {
                     void this.applyDocument(doc);
                 }
             })
         );
+    }
+
+    private async isAwauiProject(
+        folder: vscode.WorkspaceFolder | undefined,
+        config: vscode.DebugConfiguration
+    ): Promise<boolean> {
+        // Fast path: check enclosing .csproj of program / cwd / projectPath / folder
+        const candidateDirs: string[] = [];
+        if (typeof config.projectPath === 'string' && config.projectPath.length > 0) {
+            if (config.projectPath.toLowerCase().endsWith('.csproj')) {
+                try {
+                    const xml = fs.readFileSync(config.projectPath, 'utf8');
+                    if (/AwAUI/i.test(xml)) { return true; }
+                } catch { /* ignore */ }
+                candidateDirs.push(path.dirname(config.projectPath));
+            } else {
+                candidateDirs.push(config.projectPath);
+            }
+        }
+        if (typeof config.program === 'string' && config.program.length > 0) {
+            candidateDirs.push(path.dirname(config.program));
+        }
+        if (typeof config.cwd === 'string' && config.cwd.length > 0) {
+            candidateDirs.push(config.cwd);
+        }
+        if (folder) {
+            candidateDirs.push(folder.uri.fsPath);
+        }
+
+        for (const dir of candidateDirs) {
+            if (csprojReferencesAwaui(dir, 5)) {
+                return true;
+            }
+        }
+
+        // Workspace check: any `.awaui` file or `.csproj` referencing AwAUI
+        try {
+            const pattern = folder ? new vscode.RelativePattern(folder, '**/*.awaui') : '**/*.awaui';
+            const awauiFiles = await vscode.workspace.findFiles(pattern, '**/node_modules/**', 1);
+            if (awauiFiles.length > 0) {
+                return true;
+            }
+
+            const csprojPattern = folder ? new vscode.RelativePattern(folder, '**/*.csproj') : '**/*.csproj';
+            const csprojs = await vscode.workspace.findFiles(csprojPattern, '**/{node_modules,bin,obj}/**', 25);
+            for (const uri of csprojs) {
+                try {
+                    const xml = fs.readFileSync(uri.fsPath, 'utf8');
+                    if (/AwAUI/i.test(xml)) {
+                        return true;
+                    }
+                } catch { /* ignore */ }
+            }
+        } catch {
+            // Non-fatal
+        }
+
+        return false;
     }
 
     public async applyActiveEditor(): Promise<void> {
@@ -100,27 +235,48 @@ export class AwAuiDebugHotReloadManager implements vscode.Disposable {
     }
 
     public async applyDocument(doc: vscode.TextDocument): Promise<void> {
+        const name = path.basename(doc.fileName);
         this.updateStatusBar('$(sync~spin) AwAUI Hot Reload: Patching...');
-        const res = await this.client.applyHotReloadFile(doc.uri.toString(), doc.getText());
-        if (!res) {
-            this.updateStatusBar('$(warning) AwAUI Hot Reload: Server offline');
-            return;
-        }
-        if (res.ok) {
-            const name = path.basename(doc.fileName);
-            this.updateStatusBar(`$(flame) AwAUI: ${name} (${res.channel}, ${res.elapsedMs}ms)`);
-            this.output.appendLine(`[awaui-hotreload] Applied ${name} via ${res.channel} in ${res.elapsedMs}ms (clients=${res.clientsNotified})`);
-        } else {
-            this.updateStatusBar('$(error) AwAUI Hot Reload failed');
-            this.output.appendLine(`[awaui-hotreload] Error: ${res.error ?? 'Unknown error'}`);
-            void vscode.window.showWarningMessage(
-                `AwAUI Hot Reload (${path.basename(doc.fileName)}): ${res.error ?? 'Patch failed — structural edits may require restart.'}`,
-                'Restart Debug Session'
-            ).then((choice) => {
-                if (choice === 'Restart Debug Session') {
-                    void vscode.commands.executeCommand('workbench.action.debug.restart');
+        let finalStatus: string | undefined;
+
+        try {
+            const res = await this.client.applyHotReloadFile(doc.uri, doc.getText());
+            if (!res) {
+                finalStatus = '$(warning) AwAUI Hot Reload: Server offline';
+                return;
+            }
+            if (res.ok) {
+                if (res.clientsNotified === 0) {
+                    finalStatus = `$(warning) AwAUI: No connected app (${name})`;
+                    this.output.appendLine(
+                        `[awaui-hotreload] Compiled ${name} via ${res.channel} in ${res.elapsedMs}ms, but 0 AwAUI clients are connected.`
+                    );
+                    void vscode.window.showWarningMessage(
+                        `AwAUI Hot Reload (${name}): Patch compiled, but no running AwAUI app is connected to the Hot Reload hub.`
+                    );
+                } else {
+                    finalStatus = `$(flame) AwAUI: ${name} (${res.channel}, ${res.elapsedMs}ms)`;
+                    this.output.appendLine(
+                        `[awaui-hotreload] Applied ${name} via ${res.channel} in ${res.elapsedMs}ms (clients=${res.clientsNotified})`
+                    );
                 }
-            });
+            } else {
+                finalStatus = '$(error) AwAUI Hot Reload failed';
+                this.output.appendLine(`[awaui-hotreload] Error: ${res.error ?? 'Unknown error'}`);
+                void vscode.window.showWarningMessage(
+                    `AwAUI Hot Reload (${name}): ${res.error ?? 'Patch failed — structural edits may require restart.'}`,
+                    'Restart Debug Session'
+                ).then((choice) => {
+                    if (choice === 'Restart Debug Session') {
+                        void vscode.commands.executeCommand('workbench.action.debug.restart');
+                    }
+                });
+            }
+        } catch (err) {
+            finalStatus = '$(error) AwAUI Hot Reload: Error';
+            this.output.appendLine(`[awaui-hotreload] Exception while applying ${name}: ${String(err)}`);
+        } finally {
+            this.updateStatusBar(finalStatus ?? '$(flame) AwAUI Hot Reload: Ready');
         }
     }
 

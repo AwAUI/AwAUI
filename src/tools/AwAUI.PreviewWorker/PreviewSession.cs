@@ -110,10 +110,14 @@ public sealed class PreviewSession : IDisposable
     readonly TextEngine _textEngine;
     readonly UIHost _host;
     readonly ManualUIClock _clock = new();
+    readonly Stopwatch _wallClock = Stopwatch.StartNew();
+    long _lastInputWallMs;
 
     CollectibleUserAssemblyContext? _userAlc;
     Assembly? _userAssembly;
     string? _loadedAssemblyPath;
+    long _loadedAssemblyTicks;
+    long _loadedAssemblyLength;
     Type? _componentType;
     Component? _mountedComponent;
     string? _activeVariantId;
@@ -149,6 +153,7 @@ public sealed class PreviewSession : IDisposable
     public UIHost Host => _host;
     public HeadlessWindow Window => _window;
     public HeadlessPlatform Platform => _platform;
+    public bool IsMounted => _mountedComponent is not null || _componentType is not null;
 
     /// <summary>Loads (or reloads) a user project assembly into a fresh collectible ALC from memory.</summary>
     public IReadOnlyList<PreviewVariantDescriptor> LoadAssemblyAndMount(
@@ -160,7 +165,14 @@ public sealed class PreviewSession : IDisposable
             throw new FileNotFoundException("Target assembly not found. Build the project once to enable live preview.", assemblyPath);
 
         string fullPath = Path.GetFullPath(assemblyPath);
-        if (!string.Equals(_loadedAssemblyPath, fullPath, StringComparison.OrdinalIgnoreCase) || _userAssembly is null)
+        var fi = new FileInfo(fullPath);
+        long ticks = fi.LastWriteTimeUtc.Ticks;
+        long length = fi.Length;
+        bool needsReload = _userAssembly is null
+            || !string.Equals(_loadedAssemblyPath, fullPath, StringComparison.OrdinalIgnoreCase)
+            || _loadedAssemblyTicks != ticks
+            || _loadedAssemblyLength != length;
+        if (needsReload)
         {
             UnloadUserAssembly();
             _userAlc = new CollectibleUserAssemblyContext(fullPath);
@@ -174,13 +186,18 @@ public sealed class PreviewSession : IDisposable
                 ? _userAlc.LoadFromStream(dllMs, pdbMs)
                 : _userAlc.LoadFromStream(dllMs);
             _loadedAssemblyPath = fullPath;
+            _loadedAssemblyTicks = ticks;
+            _loadedAssemblyLength = length;
 
             // Register any bundled Fonts/ next to the user project output so custom fonts render faithfully!
             RegisterFontsFromDirectory(Path.Combine(Path.GetDirectoryName(fullPath) ?? string.Empty, "Fonts"));
+
+            // Auto-initialize project theme / global styles (e.g. ShadcnTheme.Register(), Application.Initialize())
+            InitializeUserAssemblyThemes(_userAssembly, _userAlc);
         }
 
-        _componentType = _userAssembly.GetType(componentTypeName, throwOnError: false)
-            ?? _userAssembly.GetTypes().FirstOrDefault(t =>
+        _componentType = _userAssembly!.GetType(componentTypeName, throwOnError: false)
+            ?? SafeGetTypes(_userAssembly).FirstOrDefault(t =>
                 string.Equals(t.Name, componentTypeName, StringComparison.Ordinal)
                 && typeof(Component).IsAssignableFrom(t));
 
@@ -343,6 +360,7 @@ public sealed class PreviewSession : IDisposable
         {
             _platform.AppearancePreference.PrefersDark = isDark;
             FluentTheme.SetVariant(_host.Root, isDark ? FluentThemeVariant.Dark : FluentThemeVariant.Light);
+            _host.Root.RootElement.SetAttributeOverride("data-aw-theme", isDark ? "dark" : null);
             _host.ClearColor = isDark ? new Color(0.09f, 0.09f, 0.11f, 1f) : new Color(1f, 1f, 1f, 1f);
         }
 
@@ -369,8 +387,30 @@ public sealed class PreviewSession : IDisposable
 
     public void SetAnimationsPaused(bool paused) => _animationsPaused = paused;
 
-    public PreviewFrameOutput HandlePointer(string kind, double x, double y, int button, int buttons)
+    void AdvanceClockForInput()
     {
+        if (_animationsPaused) return;
+        long nowMs = _wallClock.ElapsedMilliseconds;
+        long delta = Math.Clamp(nowMs - _lastInputWallMs, 1, 5000);
+        _lastInputWallMs = nowMs;
+        _clock.Advance(TimeSpan.FromMilliseconds(delta));
+    }
+
+    static KeyModifiers BuildModifiers(bool shift, bool ctrl, bool alt, bool meta)
+    {
+        KeyModifiers mods = KeyModifiers.None;
+        if (shift) mods |= KeyModifiers.Shift;
+        if (ctrl) mods |= KeyModifiers.Control;
+        if (alt) mods |= KeyModifiers.Alt;
+        if (meta) mods |= KeyModifiers.Meta;
+        return mods;
+    }
+
+    public PreviewFrameOutput HandlePointer(
+        string kind, double x, double y, int button, int buttons,
+        bool shift = false, bool ctrl = false, bool alt = false, bool meta = false)
+    {
+        AdvanceClockForInput();
         var pt = new Point((float)x, (float)y);
         RawPointerEventType type = kind switch
         {
@@ -388,37 +428,39 @@ public sealed class PreviewSession : IDisposable
             _ => PointerButtons.None,
         };
         PointerButtons pressed = (PointerButtons)buttons;
-        _window.SendPointer(new RawPointerEvent(type, PointerType.Mouse, 1, pt, changed, pressed, KeyModifiers.None, _clock.Now));
+        KeyModifiers mods = BuildModifiers(shift, ctrl, alt, meta);
+        _window.SendPointer(new RawPointerEvent(type, PointerType.Mouse, 1, pt, changed, pressed, mods, _clock.Now));
         return RenderFrame();
     }
 
-    public PreviewFrameOutput HandleWheel(double x, double y, double deltaY, double deltaX)
+    public PreviewFrameOutput HandleWheel(
+        double x, double y, double deltaY, double deltaX,
+        bool shift = false, bool ctrl = false, bool alt = false, bool meta = false)
     {
-        _window.WheelNotches(new Point((float)x, (float)y), (float)(deltaY / 120.0), (float)(deltaX / 120.0), KeyModifiers.None);
-        if (!_animationsPaused) _clock.Advance(TimeSpan.FromMilliseconds(16));
+        AdvanceClockForInput();
+        KeyModifiers mods = BuildModifiers(shift, ctrl, alt, meta);
+        _window.WheelNotches(new Point((float)x, (float)y), (float)(deltaY / 120.0), (float)(deltaX / 120.0), mods);
         return RenderFrame();
     }
 
     public PreviewFrameOutput HandleTextInput(string text)
     {
+        AdvanceClockForInput();
         if (!string.IsNullOrEmpty(text))
-            _window.SendText(text);
+            _window.TypeText(text);
         return RenderFrame();
     }
 
     public PreviewFrameOutput HandleKey(string kind, string keyName, bool shift, bool ctrl, bool alt, bool meta)
     {
-        KeyModifiers mods = KeyModifiers.None;
-        if (shift) mods |= KeyModifiers.Shift;
-        if (ctrl) mods |= KeyModifiers.Control;
-        if (alt) mods |= KeyModifiers.Alt;
-        if (meta) mods |= KeyModifiers.Meta;
+        AdvanceClockForInput();
+        KeyModifiers mods = BuildModifiers(shift, ctrl, alt, meta);
 
         PhysicalKey pk = MapPhysicalKey(keyName);
         if (pk != PhysicalKey.Unknown)
         {
             var evtType = kind == "up" ? RawKeyEventType.Up : RawKeyEventType.Down;
-            _window.SendKey(new RawKeyEvent(evtType, pk, mods, isRepeat: false, nativeCode: 0, timestamp: _clock.Now));
+            _window.SendKey(new RawKeyEvent(evtType, pk, mods, isRepeat: false, nativeCode: 0, timestamp: _clock.Now, logicalKey: keyName));
         }
         return RenderFrame();
     }
@@ -636,6 +678,8 @@ public sealed class PreviewSession : IDisposable
         PixelRect? dmg = _host.LastDamage;
         string cursor = MapCursorCss(_window.Cursor);
 
+        string? err = _lastUnhandledError;
+        _lastUnhandledError = null;
         return new PreviewFrameOutput(
             Width: fb?.Width ?? (int)_window.ClientSize.Width,
             Height: fb?.Height ?? (int)_window.ClientSize.Height,
@@ -647,7 +691,7 @@ public sealed class PreviewSession : IDisposable
             DamageY: dmg?.Y,
             DamageW: dmg?.Width,
             DamageH: dmg?.Height,
-            Error: _lastUnhandledError);
+            Error: err);
     }
 
     static List<(PreviewVariantDescriptor Desc, MethodInfo? Factory)> DiscoverVariants(Type componentType)
@@ -721,10 +765,19 @@ public sealed class PreviewSession : IDisposable
 
     static object? ConvertPropValue(Type targetType, string? raw)
     {
+        Type? nullableUnderlying = Nullable.GetUnderlyingType(targetType);
+        if (nullableUnderlying is not null)
+        {
+            if (string.IsNullOrEmpty(raw)) return null;
+            targetType = nullableUnderlying;
+        }
         if (targetType == typeof(string)) return raw ?? string.Empty;
         if (targetType == typeof(bool)) return bool.TryParse(raw, out bool b) && b;
         if (targetType == typeof(int)) return int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int i) ? i : 0;
+        if (targetType == typeof(long)) return long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out long l) ? l : 0L;
+        if (targetType == typeof(float)) return float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out float f) ? f : 0f;
         if (targetType == typeof(double)) return double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) ? d : 0.0;
+        if (targetType == typeof(decimal)) return decimal.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal dec) ? dec : 0m;
         if (targetType.IsEnum && !string.IsNullOrEmpty(raw))
         {
             try { return Enum.Parse(targetType, raw, ignoreCase: true); } catch { }
@@ -745,29 +798,139 @@ public sealed class PreviewSession : IDisposable
         _ => "default",
     };
 
-    static PhysicalKey MapPhysicalKey(string key) => key switch
+    static PhysicalKey MapPhysicalKey(string key)
     {
-        "Enter" => PhysicalKey.Enter,
-        "Backspace" => PhysicalKey.Backspace,
-        "Tab" => PhysicalKey.Tab,
-        "Escape" => PhysicalKey.Escape,
-        "Space" or " " => PhysicalKey.Space,
-        "ArrowLeft" => PhysicalKey.ArrowLeft,
-        "ArrowRight" => PhysicalKey.ArrowRight,
-        "ArrowUp" => PhysicalKey.ArrowUp,
-        "ArrowDown" => PhysicalKey.ArrowDown,
-        "Delete" => PhysicalKey.Delete,
-        "Home" => PhysicalKey.Home,
-        "End" => PhysicalKey.End,
-        _ => PhysicalKey.Unknown,
-    };
+        if (string.IsNullOrEmpty(key)) return PhysicalKey.Unknown;
+        if (key.Length == 1)
+        {
+            char c = key[0];
+            if (c is >= 'a' and <= 'z') return (PhysicalKey)((int)PhysicalKey.KeyA + (c - 'a'));
+            if (c is >= 'A' and <= 'Z') return (PhysicalKey)((int)PhysicalKey.KeyA + (c - 'A'));
+            if (c is >= '0' and <= '9') return (PhysicalKey)((int)PhysicalKey.Digit0 + (c - '0'));
+            return c switch
+            {
+                ' ' => PhysicalKey.Space,
+                '-' or '_' => PhysicalKey.Minus,
+                '=' or '+' => PhysicalKey.Equal,
+                '[' or '{' => PhysicalKey.BracketLeft,
+                ']' or '}' => PhysicalKey.BracketRight,
+                '\\' or '|' => PhysicalKey.Backslash,
+                ';' or ':' => PhysicalKey.Semicolon,
+                '\'' or '"' => PhysicalKey.Quote,
+                '`' or '~' => PhysicalKey.Backquote,
+                ',' or '<' => PhysicalKey.Comma,
+                '.' or '>' => PhysicalKey.Period,
+                '/' or '?' => PhysicalKey.Slash,
+                _ => PhysicalKey.Unknown,
+            };
+        }
+
+        return key switch
+        {
+            "Enter" or "Return" => PhysicalKey.Enter,
+            "Backspace" or "Back" => PhysicalKey.Backspace,
+            "Tab" => PhysicalKey.Tab,
+            "Escape" => PhysicalKey.Escape,
+            "Space" => PhysicalKey.Space,
+            "ArrowLeft" or "Left" => PhysicalKey.ArrowLeft,
+            "ArrowRight" or "Right" => PhysicalKey.ArrowRight,
+            "ArrowUp" or "Up" => PhysicalKey.ArrowUp,
+            "ArrowDown" or "Down" => PhysicalKey.ArrowDown,
+            "Delete" => PhysicalKey.Delete,
+            "Insert" => PhysicalKey.Insert,
+            "Home" => PhysicalKey.Home,
+            "End" => PhysicalKey.End,
+            "PageUp" or "Prior" => PhysicalKey.PageUp,
+            "PageDown" or "Next" => PhysicalKey.PageDown,
+            "Shift" or "ShiftLeft" => PhysicalKey.ShiftLeft,
+            "ShiftRight" => PhysicalKey.ShiftRight,
+            "Control" or "ControlLeft" => PhysicalKey.ControlLeft,
+            "ControlRight" => PhysicalKey.ControlRight,
+            "Alt" or "AltLeft" => PhysicalKey.AltLeft,
+            "AltRight" => PhysicalKey.AltRight,
+            "Meta" or "MetaLeft" => PhysicalKey.MetaLeft,
+            "MetaRight" => PhysicalKey.MetaRight,
+            "F1" => PhysicalKey.F1,
+            "F2" => PhysicalKey.F2,
+            "F3" => PhysicalKey.F3,
+            "F4" => PhysicalKey.F4,
+            "F5" => PhysicalKey.F5,
+            "F6" => PhysicalKey.F6,
+            "F7" => PhysicalKey.F7,
+            "F8" => PhysicalKey.F8,
+            "F9" => PhysicalKey.F9,
+            "F10" => PhysicalKey.F10,
+            "F11" => PhysicalKey.F11,
+            "F12" => PhysicalKey.F12,
+            _ => PhysicalKey.Unknown,
+        };
+    }
+
+    static Type[] SafeGetTypes(Assembly assembly)
+    {
+        try { return assembly.GetTypes(); }
+        catch (ReflectionTypeLoadException rtle) { return rtle.Types.Where(t => t is not null).ToArray()!; }
+    }
+
+    static void InitializeUserAssemblyThemes(Assembly userAssembly, CollectibleUserAssemblyContext alc)
+    {
+        try
+        {
+            // 1. If the user project references AwAUI.Shadcn, automatically register ShadcnTheme tokens & layers.
+            foreach (AssemblyName refName in userAssembly.GetReferencedAssemblies())
+            {
+                if (string.Equals(refName.Name, "AwAUI.Shadcn", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        Assembly shadcnAsm = alc.LoadFromAssemblyName(refName);
+                        Type? themeType = shadcnAsm.GetType("AwAUI.Shadcn.ShadcnTheme", throwOnError: false);
+                        themeType?.GetMethod("Register", BindingFlags.Public | BindingFlags.Static, null, Type.EmptyTypes, null)?.Invoke(null, null);
+                    }
+                    catch { }
+                    break;
+                }
+            }
+
+            // 2. If the user assembly defines an AwAUI.UI.Application subclass (e.g. ShadcnGalleryApp),
+            //    run its Initialize() hook so project-wide themes and global stylesheets are registered.
+            Type[] types;
+            try { types = userAssembly.GetTypes(); }
+            catch (ReflectionTypeLoadException rtle) { types = rtle.Types.Where(t => t is not null).ToArray()!; }
+
+            foreach (Type t in types)
+            {
+                if (t.IsAbstract || !typeof(Application).IsAssignableFrom(t))
+                    continue;
+                ConstructorInfo? ctor = t.GetConstructor(Type.EmptyTypes);
+                if (ctor is null) continue;
+                try
+                {
+                    if (ctor.Invoke(null) is Application app)
+                        app.Initialize();
+                }
+                catch { }
+                break;
+            }
+        }
+        catch { }
+    }
 
     void UnloadUserAssembly()
     {
+        try { _host.Mount(new Div()); } catch { }
+        if (_userAssembly is not null)
+        {
+            foreach (Type t in SafeGetTypes(_userAssembly))
+                HotReloadRegistry.RemoveOverride(t);
+            HotReloadAgentClient.UnloadPatchesForAssembly(_userAssembly);
+        }
         _mountedComponent = null;
         _componentType = null;
         _userAssembly = null;
         _loadedAssemblyPath = null;
+        _loadedAssemblyTicks = 0;
+        _loadedAssemblyLength = 0;
         if (_userAlc is not null)
         {
             try { _userAlc.Unload(); } catch { }
@@ -777,9 +940,10 @@ public sealed class PreviewSession : IDisposable
 
     public void Dispose()
     {
-        _host.Dispose();
-        _window.Dispose();
         UnloadUserAssembly();
+        try { _host.Dispose(); } catch { }
+        try { _renderer.Dispose(); } catch { }
+        try { _window.Dispose(); } catch { }
     }
 
     sealed class CollectibleUserAssemblyContext : AssemblyLoadContext
@@ -804,6 +968,7 @@ public sealed class PreviewSession : IDisposable
                     if (string.Equals(loaded.GetName().Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase))
                         return loaded;
                 }
+                try { return Default.LoadFromAssemblyName(assemblyName); } catch { }
             }
 
             string? resolvedPath = _resolver?.ResolveAssemblyToPath(assemblyName);
@@ -820,6 +985,12 @@ public sealed class PreviewSession : IDisposable
             }
 
             return null;
+        }
+
+        protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
+        {
+            string? path = _resolver?.ResolveUnmanagedDllToPath(unmanagedDllName);
+            return path is not null ? LoadUnmanagedDllFromPath(path) : IntPtr.Zero;
         }
     }
 }

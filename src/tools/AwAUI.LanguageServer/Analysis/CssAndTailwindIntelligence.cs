@@ -48,10 +48,16 @@ internal static class CssAndTailwindIntelligence
     public static IReadOnlyList<LspCompletionItem> GetCssCompletions(
         string cssText,
         int relativeOffset,
-        bool isInlineStyle)
+        bool isInlineStyle,
+        SourceText? documentSource = null,
+        int blockContentStart = 0)
     {
         int clamped = Math.Clamp(relativeOffset, 0, cssText.Length);
         string before = cssText.Substring(0, clamped);
+        LspRange? MakeReplaceRange(int tokenStartInCss) =>
+            documentSource is not null
+                ? SourceMapper.SpanToRange(documentSource, TextSpan.FromBounds(blockContentStart + tokenStartInCss, blockContentStart + clamped))
+                : null;
 
         // 1. Inside a comment -> no completions
         int lastCommentOpen = before.LastIndexOf("/*", StringComparison.Ordinal);
@@ -82,17 +88,20 @@ internal static class CssAndTailwindIntelligence
         // 3. Check if typing an @-rule at top-level or nested rule start
         if (!isInlineStyle && TryGetTrailingToken(before, '@', out string atPrefix))
         {
+            LspRange? replaceRange = MakeReplaceRange(clamped - atPrefix.Length);
             var items = new List<LspCompletionItem>();
             foreach (string rule in CssPropertyRegistry.AtRules)
             {
                 if (rule.StartsWith(atPrefix, StringComparison.OrdinalIgnoreCase))
                 {
+                    string insert = rule + " ";
                     items.Add(new LspCompletionItem(
                         Label: rule,
                         Kind: LspCompletionKind.Keyword,
                         Detail: "CSS at-rule",
-                        InsertText: rule + " ",
-                        InsertTextFormat: 1));
+                        InsertText: insert,
+                        InsertTextFormat: 1,
+                        TextEdit: replaceRange is LspRange r ? new LspTextEdit(r, insert) : null));
                 }
             }
             return items;
@@ -108,17 +117,22 @@ internal static class CssAndTailwindIntelligence
                 bool isDoubleColon = colonIdx > 0 && before[colonIdx - 1] == ':';
                 int start = isDoubleColon ? colonIdx - 1 : colonIdx;
                 string prefix = before.Substring(start);
+                LspRange? replaceRange = MakeReplaceRange(start);
                 var items = new List<LspCompletionItem>();
                 if (isDoubleColon)
                 {
                     if ("::deep".StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                     {
-                        items.Add(new LspCompletionItem("::deep", LspCompletionKind.Keyword, "AwAUI scoped CSS deep combinator", "::deep ", 1));
+                        items.Add(new LspCompletionItem(
+                            "::deep", LspCompletionKind.Keyword, "AwAUI scoped CSS deep combinator", "::deep ", 1,
+                            TextEdit: replaceRange is LspRange r ? new LspTextEdit(r, "::deep ") : null));
                     }
                     foreach (string pe in CssPropertyRegistry.PseudoElements)
                     {
                         if (pe.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                            items.Add(new LspCompletionItem(pe, LspCompletionKind.Keyword, "CSS pseudo-element", pe, 1));
+                            items.Add(new LspCompletionItem(
+                                pe, LspCompletionKind.Keyword, "CSS pseudo-element", pe, 1,
+                                TextEdit: replaceRange is LspRange r ? new LspTextEdit(r, pe) : null));
                     }
                 }
                 else
@@ -126,12 +140,16 @@ internal static class CssAndTailwindIntelligence
                     foreach (string pc in CssPropertyRegistry.PseudoClasses)
                     {
                         if (pc.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                            items.Add(new LspCompletionItem(pc, LspCompletionKind.Keyword, "CSS pseudo-class", pc, 1));
+                            items.Add(new LspCompletionItem(
+                                pc, LspCompletionKind.Keyword, "CSS pseudo-class", pc, 1,
+                                TextEdit: replaceRange is LspRange r ? new LspTextEdit(r, pc) : null));
                     }
                     foreach (string pe in CssPropertyRegistry.PseudoElements)
                     {
                         if (pe.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                            items.Add(new LspCompletionItem(pe, LspCompletionKind.Keyword, "CSS pseudo-element", pe, 1));
+                            items.Add(new LspCompletionItem(
+                                pe, LspCompletionKind.Keyword, "CSS pseudo-element", pe, 1,
+                                TextEdit: replaceRange is LspRange r ? new LspTextEdit(r, pe) : null));
                     }
                 }
                 return items;
@@ -156,6 +174,7 @@ internal static class CssAndTailwindIntelligence
             bool isColorProp = CssPropertyRegistry.TryGet(propName, out CssPropertyMetadata meta)
                 && meta.Kind == CssValueKind.Color;
 
+            LspRange? valReplaceRange = MakeReplaceRange(clamped - valueToken.Length);
             foreach (string s in suggestions)
             {
                 bool isFunc = s.EndsWith('(');
@@ -167,19 +186,22 @@ internal static class CssAndTailwindIntelligence
                 string detail = isColorProp && CssPropertyRegistry.TryGetNamedColor(s, out CssNamedColor named)
                     ? named.ToHexString()
                     : $"CSS value for `{propName}`";
+                string insert = isFunc ? s + "$0)" : s;
 
                 items.Add(new LspCompletionItem(
                     Label: s,
                     Kind: kind,
                     Detail: detail,
-                    InsertText: isFunc ? s + "$0)" : s,
-                    InsertTextFormat: isFunc ? 2 : 1));
+                    InsertText: insert,
+                    InsertTextFormat: isFunc ? 2 : 1,
+                    TextEdit: valReplaceRange is LspRange r ? new LspTextEdit(r, insert) : null));
             }
             return items;
         }
 
         // Property NAME position
         string propPrefix = currentDecl.TrimStart();
+        LspRange? propReplaceRange = MakeReplaceRange(clamped - propPrefix.Length);
         var propItems = new List<LspCompletionItem>(CssPropertyRegistry.Count);
         foreach (CssPropertyMetadata meta in CssPropertyRegistry.All)
         {
@@ -187,13 +209,15 @@ internal static class CssAndTailwindIntelligence
                 continue;
 
             string detail = $"{meta.Kind}" + (string.IsNullOrEmpty(meta.InitialText) ? string.Empty : $" (initial: {meta.InitialText})");
+            string insert = meta.Name + ": $0;";
             propItems.Add(new LspCompletionItem(
                 Label: meta.Name,
                 Kind: LspCompletionKind.Property,
                 Detail: detail,
-                InsertText: meta.Name + ": $0;",
+                InsertText: insert,
                 InsertTextFormat: 2,
-                Documentation: FormatCssPropertyDocs(meta)));
+                Documentation: FormatCssPropertyDocs(meta),
+                TextEdit: propReplaceRange is LspRange r ? new LspTextEdit(r, insert) : null));
         }
         return propItems;
     }
@@ -505,15 +529,18 @@ internal static class CssAndTailwindIntelligence
                     }
 
                     string cleaned = string.Join(" ", raw.Where(c => !losers.Contains(c)));
-                    LspRange innerRange = SourceMapper.SpanToRange(source, new TextSpan(contentStart, lit.Value.Length));
-                    actions.Add(new LspCodeAction(
-                        Title: "AwAUI: Remove overridden Tailwind classes",
-                        Kind: "quickfix",
-                        Edit: new LspWorkspaceEdit(new Dictionary<string, IReadOnlyList<LspTextEdit>>
-                        {
-                            [uri] = new[] { new LspTextEdit(innerRange, cleaned) },
-                        }),
-                        IsPreferred: true));
+                    if (!string.Equals(cleaned, lit.Value.Trim(), StringComparison.Ordinal))
+                    {
+                        LspRange innerRange = SourceMapper.SpanToRange(source, new TextSpan(contentStart, lit.Span.Length));
+                        actions.Add(new LspCodeAction(
+                            Title: "AwAUI: Remove overridden Tailwind classes",
+                            Kind: "quickfix",
+                            Edit: new LspWorkspaceEdit(new Dictionary<string, IReadOnlyList<LspTextEdit>>
+                            {
+                                [uri] = new[] { new LspTextEdit(innerRange, cleaned) },
+                            }),
+                            IsPreferred: true));
+                    }
                 }
 
                 // 2. Sort Tailwind classes
@@ -521,7 +548,7 @@ internal static class CssAndTailwindIntelligence
                 string sortedText = string.Join(" ", sorted);
                 if (!string.Equals(sortedText, lit.Value.Trim(), StringComparison.Ordinal))
                 {
-                    LspRange innerRange = SourceMapper.SpanToRange(source, new TextSpan(contentStart, lit.Value.Length));
+                    LspRange innerRange = SourceMapper.SpanToRange(source, new TextSpan(contentStart, lit.Span.Length));
                     actions.Add(new LspCodeAction(
                         Title: "AwAUI: Sort Tailwind classes (Tailwind v4 order)",
                         Kind: "source.organizeImports",
@@ -752,10 +779,8 @@ internal static class CssAndTailwindIntelligence
 
     internal static int GetLiteralInnerStart(SourceText source, AttributeLiteralSyntax lit)
     {
-        int s = lit.Span.Start;
-        if (s < source.Length && (source[s] == '"' || source[s] == '\''))
-            return s + 1;
-        return s;
+        // AttributeLiteralSyntax.Span in MarkupParser is already inside the outer attribute quotes.
+        return lit.Span.Start;
     }
 
     internal static List<(string Token, int Start, int Length)> TokenizeClasses(string value)

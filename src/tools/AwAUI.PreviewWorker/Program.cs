@@ -20,11 +20,17 @@ public static class Program
     public static int Main(string[] args)
     {
         string? wsUrl = null;
+        int? parentPid = null;
         for (int i = 0; i < args.Length - 1; i++)
         {
             if (args[i] is "--connect" or "-c")
                 wsUrl = args[i + 1];
+            else if (args[i] == "--parent-pid" && int.TryParse(args[i + 1], out int parsedPid) && parsedPid > 0)
+                parentPid = parsedPid;
         }
+
+        if (parentPid is > 0)
+            StartParentPidWatchdog(parentPid.Value);
 
         if (!string.IsNullOrWhiteSpace(wsUrl))
         {
@@ -32,6 +38,32 @@ public static class Program
         }
 
         return RunStdioMode();
+    }
+
+    static void StartParentPidWatchdog(int parentPid)
+    {
+        var t = new Thread(() =>
+        {
+            while (true)
+            {
+                Thread.Sleep(2000);
+                try
+                {
+                    using var p = System.Diagnostics.Process.GetProcessById(parentPid);
+                    if (p.HasExited)
+                        Environment.Exit(0);
+                }
+                catch
+                {
+                    Environment.Exit(0);
+                }
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "AwAUI.PreviewWorker.ParentWatchdog",
+        };
+        t.Start();
     }
 
     static int RunStdioMode()
@@ -146,6 +178,9 @@ public static class Program
 
             if (!sessions.TryGetValue(sessionId, out PreviewSession? session))
             {
+                if (cmd is not ("mount" or "mountBytes"))
+                    return JsonSerializer.Serialize(new { type = "noop", id = reqId, reason = $"Session '{sessionId}' is not mounted." });
+
                 session = new PreviewSession();
                 sessions[sessionId] = session;
             }
@@ -208,6 +243,7 @@ public static class Program
 
             case "env":
             {
+                if (!session.IsMounted) return JsonSerializer.Serialize(new { type = "noop", id = reqId });
                 PreviewFrameOutput frame = session.ApplyEnvironment(
                     GetOptInt(root, "width"),
                     GetOptInt(root, "height"),
@@ -222,25 +258,38 @@ public static class Program
 
             case "pointer":
             {
+                if (!session.IsMounted) return JsonSerializer.Serialize(new { type = "noop", id = reqId });
                 string kind = root.GetProperty("kind").GetString() ?? "move";
                 double x = root.GetProperty("x").GetDouble();
                 double y = root.GetProperty("y").GetDouble();
                 int button = root.TryGetProperty("button", out var b) ? b.GetInt32() : -1;
                 int buttons = root.TryGetProperty("buttons", out var bs) ? bs.GetInt32() : 0;
-                return SerializeFrame(reqId, session.HandlePointer(kind, x, y, button, buttons), null, null);
+                return SerializeFrame(reqId, session.HandlePointer(
+                    kind, x, y, button, buttons,
+                    GetOptBool(root, "shift") == true,
+                    GetOptBool(root, "ctrl") == true,
+                    GetOptBool(root, "alt") == true,
+                    GetOptBool(root, "meta") == true), null, null);
             }
 
             case "wheel":
             {
+                if (!session.IsMounted) return JsonSerializer.Serialize(new { type = "noop", id = reqId });
                 double x = root.GetProperty("x").GetDouble();
                 double y = root.GetProperty("y").GetDouble();
                 double dy = root.TryGetProperty("deltaY", out var d1) ? d1.GetDouble() : 0;
                 double dx = root.TryGetProperty("deltaX", out var d2) ? d2.GetDouble() : 0;
-                return SerializeFrame(reqId, session.HandleWheel(x, y, dy, dx), null, null);
+                return SerializeFrame(reqId, session.HandleWheel(
+                    x, y, dy, dx,
+                    GetOptBool(root, "shift") == true,
+                    GetOptBool(root, "ctrl") == true,
+                    GetOptBool(root, "alt") == true,
+                    GetOptBool(root, "meta") == true), null, null);
             }
 
             case "key":
             {
+                if (!session.IsMounted) return JsonSerializer.Serialize(new { type = "noop", id = reqId });
                 string kind = root.GetProperty("kind").GetString() ?? "down";
                 string key = root.GetProperty("key").GetString() ?? string.Empty;
                 return SerializeFrame(reqId, session.HandleKey(
@@ -253,12 +302,14 @@ public static class Program
 
             case "text":
             {
+                if (!session.IsMounted) return JsonSerializer.Serialize(new { type = "noop", id = reqId });
                 string txt = root.GetProperty("text").GetString() ?? string.Empty;
                 return SerializeFrame(reqId, session.HandleTextInput(txt), null, null);
             }
 
             case "stepAnimation":
             {
+                if (!session.IsMounted) return JsonSerializer.Serialize(new { type = "noop", id = reqId });
                 double ms = root.TryGetProperty("deltaMs", out var m) ? m.GetDouble() : 16.0;
                 return SerializeFrame(reqId, session.StepAnimation(ms), null, null);
             }
@@ -266,7 +317,16 @@ public static class Program
             case "setProp":
             {
                 string name = root.GetProperty("name").GetString() ?? string.Empty;
-                string? val = root.TryGetProperty("value", out var v) ? v.GetString() : null;
+                string? val = null;
+                if (root.TryGetProperty("value", out var v))
+                {
+                    val = v.ValueKind switch
+                    {
+                        JsonValueKind.String => v.GetString(),
+                        JsonValueKind.Null or JsonValueKind.Undefined => null,
+                        _ => v.GetRawText(),
+                    };
+                }
                 return SerializeFrame(reqId, session.SetProp(name, val), null, session.GetProps());
             }
 

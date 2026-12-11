@@ -98,7 +98,7 @@ public class LanguageServerAdvancedTests
     public void Formatting_LinkedEditing_Folding_Symbols_SemanticTokens_And_IncrementalSync()
     {
         var service = new AwAuiLanguageService();
-        string messy = "<div><text>Hello</text></div>";
+        string messy = "<div id=\"root\"><text>Hello</text></div>";
         service.OpenDocument("file:///Fmt.awaui", messy);
 
         // Formatting via MarkupFormatter
@@ -111,7 +111,7 @@ public class LanguageServerAdvancedTests
         Assert.NotNull(linked);
         Assert.Equal(2, linked!.Ranges.Count);
 
-        // Semantic tokens non-empty
+        // Semantic tokens non-empty (attribute `id` emitted without clobbering native HTML tag coloring)
         int[] tokens = service.GetSemanticTokens("file:///Fmt.awaui");
         Assert.True(tokens.Length >= 5 && tokens.Length % 5 == 0);
 
@@ -120,9 +120,10 @@ public class LanguageServerAdvancedTests
         Assert.Contains(symbols, s => s.Name == "<div>");
 
         // Incremental sync edit
+        int helloStart = messy.IndexOf("Hello", StringComparison.Ordinal);
         var diagsAfter = service.ApplyChanges("file:///Fmt.awaui", new[]
         {
-            new LspTextChange(new LspRange(new LspPosition(0, 11), new LspPosition(0, 16)), "World"),
+            new LspTextChange(new LspRange(new LspPosition(0, helloStart), new LspPosition(0, helloStart + 5)), "World"),
         });
         Assert.Empty(diagsAfter);
         Assert.True(service.TryGetDocument("file:///Fmt.awaui", out var updated));
@@ -175,6 +176,133 @@ public class LanguageServerAdvancedTests
         var memberItems = service.GetCompletions(probeUri, new LspPosition(4, 20));
         Assert.Contains(memberItems, c => c.Label == "Length");
         Assert.Contains(memberItems, c => c.Label == "ToUpper");
+    }
+
+    [Fact]
+    public void RealProject_TodoApp_StateBindAndButtonIsAccentHaveZeroDiagnostics_AndRichSemanticTokens()
+    {
+        string? repoRoot = FindRepoRoot();
+        if (repoRoot is null) return;
+
+        string appPath = Path.Combine(repoRoot, "samples", "TodoApp", "App.awaui");
+        if (!File.Exists(appPath)) return;
+
+        var service = new AwAuiLanguageService();
+        service.SetWorkspaceRoot(repoRoot);
+        string uri = new Uri(appPath).AbsoluteUri;
+        string content = File.ReadAllText(appPath);
+        var diags = service.OpenDocument(uri, content);
+
+        var errors = diags.Where(d => d.Severity == 1).ToList();
+        Assert.Empty(errors);
+
+        // Verify full Roslyn semantic tokens cover C# symbols (methods, fields, reactive State<T>, components, directives)
+        int[] sem = service.GetSemanticTokens(uri);
+        Assert.True(sem.Length >= 50 * 5, $"Expected rich semantic tokens, got {sem.Length / 5} tokens.");
+
+        bool hasMethod = false;
+        bool hasReactiveState = false;
+        bool hasComponentClass = false;
+        for (int i = 0; i + 4 < sem.Length; i += 5)
+        {
+            int type = sem[i + 3];
+            int mods = sem[i + 4];
+            if (type == 8) hasMethod = true;
+            if (type == 2) hasComponentClass = true;
+            if ((mods & 8) != 0) hasReactiveState = true;
+        }
+        Assert.True(hasMethod, "Expected Roslyn method semantic tokens (e.g. AddTask, FilterClass).");
+        Assert.True(hasComponentClass, "Expected Component class semantic tokens (e.g. Button, SummaryBadge).");
+        Assert.True(hasReactiveState, "Expected reactive State<T>/Computed<T> modification semantic tokens.");
+
+        // Verify live hot-reload patch compilation succeeds cleanly on TodoApp/App.awaui (@bind="_draft" + <Button IsAccent="true">)
+        Assert.True(service.TryGetDocument(uri, out var doc));
+        if (doc?.Project is { TargetPath: { } targetPath } proj && File.Exists(targetPath))
+        {
+            string edited = content.Replace(">Tasks</text>", ">Tasks Hot!</text>");
+            var patch = AwAUI.LanguageServer.HotReload.HotPatchCompiler.CompileAwauiPatch(edited, appPath, proj);
+            Assert.True(patch.Ok, $"HotPatchCompiler failed on TodoApp/App.awaui: {patch.Error}");
+            Assert.NotNull(patch.DllBytes);
+        }
+    }
+
+    [Fact]
+    public void RealProject_MultiTarget_ShadcnGallery_AiExample_ResolvesProjectAndTargetPath()
+    {
+        string? repoRoot = FindRepoRoot();
+        if (repoRoot is null) return;
+
+        string aiPath = Path.Combine(repoRoot, "samples", "ShadcnGallery", "ShadcnGallery", "Examples", "AiExample.awaui");
+        if (!File.Exists(aiPath)) return;
+
+        var service = new AwAuiLanguageService();
+        service.SetWorkspaceRoot(repoRoot);
+        string uri = new Uri(aiPath).AbsoluteUri;
+        string content = File.ReadAllText(aiPath);
+        var diags = service.OpenDocument(uri, content);
+
+        Assert.True(service.TryGetDocument(uri, out var doc));
+        Assert.NotNull(doc?.Project);
+        Assert.NotEmpty(doc!.Project!.ReferencePaths);
+        Assert.Contains(doc.Project.ReferencePaths, r => r.EndsWith("AwAUI.Shadcn.dll", StringComparison.OrdinalIgnoreCase));
+        Assert.True(!string.IsNullOrEmpty(doc.Project.TargetPath) && File.Exists(doc.Project.TargetPath),
+            $"Expected multi-target ShadcnGallery TargetPath to resolve to built DLL, got '{doc.Project.TargetPath}'.");
+
+        var errors = diags.Where(d => d.Severity == 1).ToList();
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public void SourceMapper_IncrementalDelete_PastLastLine_DeletesToEndOfDocument()
+    {
+        string updated = AwAUI.LanguageServer.Workspace.SourceMapper.ApplyChanges(
+            "foo\nbar",
+            new[]
+            {
+                new LspTextChange(new LspRange(new LspPosition(1, 0), new LspPosition(2, 0)), string.Empty),
+            });
+
+        Assert.Equal("foo\n", updated);
+    }
+
+    [Fact]
+    public void TryGetLocalPath_NormalizesWindowsPercentEncodedDriveColon()
+    {
+        string? local = AwAuiLanguageService.TryGetLocalPath("file:///c%3A/Users/dev/App.awaui");
+        Assert.NotNull(local);
+        Assert.DoesNotContain("%3A", local!, StringComparison.OrdinalIgnoreCase);
+        Assert.False(local!.StartsWith("\\c:", StringComparison.OrdinalIgnoreCase) || local.StartsWith("/C:", StringComparison.OrdinalIgnoreCase));
+        Assert.EndsWith("App.awaui", local, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CssPropertyCompletion_EmitsTextEditCoveringHyphenatedPrefix()
+    {
+        var service = new AwAuiLanguageService();
+        const string uri = "file:///tmp/css-textedit-test.awaui";
+        const string code = "<div class=\"card\"></div>\n<style>\n.card { background-c }\n</style>\n";
+        service.OpenDocument(uri, code);
+
+        // Cursor right after "background-c" on line 2
+        int col = ".card { background-c".Length;
+        var items = service.GetCompletions(uri, new LspPosition(2, col));
+        var bgColor = items.FirstOrDefault(i => i.Label == "background-color");
+        Assert.NotNull(bgColor);
+        Assert.NotNull(bgColor!.TextEdit);
+        Assert.Equal(".card { ".Length, bgColor.TextEdit!.Value.Range.Start.Character);
+        Assert.Equal(col, bgColor.TextEdit.Value.Range.End.Character);
+    }
+
+    [Fact]
+    public void PreviewWorker_UnmountedSessionCommand_ReturnsNoopWithoutLeakingSession()
+    {
+        var sessions = new Dictionary<string, AwAUI.PreviewWorker.PreviewSession>(StringComparer.Ordinal);
+        string reply = AwAUI.PreviewWorker.Program.HandleCommand(
+            sessions,
+            "{\"id\":\"1\",\"sessionId\":\"closed-tab\",\"cmd\":\"pointer\",\"kind\":\"move\",\"x\":10,\"y\":10}");
+
+        Assert.Contains("\"type\":\"noop\"", reply);
+        Assert.Empty(sessions);
     }
 
     static string? FindRepoRoot()

@@ -13,12 +13,138 @@ function readJson(relPath) {
     return JSON.parse(raw);
 }
 
-// 1. Validate package.json
+/**
+ * Checks that a TextMate regex pattern does not use Oniguruma-incompatible
+ * variable-length lookbehinds such as `(?<=...*...)`, `(?<=...+...)`, `(?<!...*...)`,
+ * `(?<=...?)`, or `(?<=...{m,n})` where m !== n.
+ */
+function findVariableLengthLookbehind(pattern) {
+    let inCharClass = false;
+    for (let i = 0; i < pattern.length; i++) {
+        const ch = pattern[i];
+        if (ch === '\\') {
+            i++;
+            continue;
+        }
+        if (inCharClass) {
+            if (ch === ']') { inCharClass = false; }
+            continue;
+        }
+        if (ch === '[') {
+            inCharClass = true;
+            continue;
+        }
+        if (
+            ch === '(' &&
+            pattern[i + 1] === '?' &&
+            pattern[i + 2] === '<' &&
+            (pattern[i + 3] === '=' || pattern[i + 3] === '!')
+        ) {
+            const start = i;
+            let depth = 1;
+            let j = i + 4;
+            let innerCharClass = false;
+            while (j < pattern.length && depth > 0) {
+                const c = pattern[j];
+                if (c === '\\') {
+                    j += 2;
+                    continue;
+                }
+                if (innerCharClass) {
+                    if (c === ']') { innerCharClass = false; }
+                    j++;
+                    continue;
+                }
+                if (c === '[') {
+                    innerCharClass = true;
+                    j++;
+                    continue;
+                }
+                if (c === '(') {
+                    depth++;
+                } else if (c === ')') {
+                    depth--;
+                    if (depth === 0) { break; }
+                }
+                j++;
+            }
+            const body = pattern.slice(i + 4, j);
+            const offending = checkLookbehindBody(body);
+            if (offending) {
+                return `${pattern.slice(start, j + 1)} (${offending})`;
+            }
+        }
+    }
+    return null;
+}
+
+function checkLookbehindBody(body) {
+    let inCharClass = false;
+    for (let i = 0; i < body.length; i++) {
+        const ch = body[i];
+        if (ch === '\\') {
+            i++;
+            continue;
+        }
+        if (inCharClass) {
+            if (ch === ']') { inCharClass = false; }
+            continue;
+        }
+        if (ch === '[') {
+            inCharClass = true;
+            continue;
+        }
+        if (ch === '*' || ch === '+') {
+            return `variable quantifier '${ch}'`;
+        }
+        if (ch === '?' && body[i - 1] !== '(') {
+            return `variable quantifier '?'`;
+        }
+        if (ch === '{') {
+            const m = /^\{(\d+)(?:,(\d*))?\}/.exec(body.slice(i));
+            if (m) {
+                const min = Number(m[1]);
+                const hasComma = m[0].includes(',');
+                const max = m[2] ? Number(m[2]) : Infinity;
+                if (hasComma && min !== max) {
+                    return `variable quantifier '${m[0]}'`;
+                }
+                i += m[0].length - 1;
+            }
+        }
+    }
+    return null;
+}
+
+// Self-test lookbehind detector
+assert.ok(findVariableLengthLookbehind('(?<=^\\s*|[{;])'), 'Should reject (?<=^\\s*|[{;])');
+assert.ok(findVariableLengthLookbehind('(?<=foo+)'), 'Should reject (?<=foo+)');
+assert.ok(findVariableLengthLookbehind('(?<!bar*)'), 'Should reject (?<!bar*)');
+assert.ok(findVariableLengthLookbehind('(?<=a?)'), 'Should reject (?<=a?)');
+assert.ok(findVariableLengthLookbehind('(?<=a{1,3})'), 'Should reject (?<=a{1,3})');
+assert.equal(findVariableLengthLookbehind('(?:^\\s*|(?<=[{;]))'), null, 'Should accept fixed-length (?<=[{;])');
+assert.equal(findVariableLengthLookbehind('(?<=/>|>)'), null, 'Should accept fixed-length alternation (?<=/>|>)');
+assert.equal(findVariableLengthLookbehind('(?<![A-Za-z0-9_@])'), null, 'Should accept fixed-length negative char class');
+
+// 1. Validate package.json & packaging assets
 const pkg = readJson('package.json');
 assert.equal(pkg.name, 'vscode-awaui');
+assert.equal(pkg.icon, 'icon.png');
+assert.ok(fs.existsSync(path.join(root, pkg.icon)), 'Extension icon.png must exist');
+assert.equal(pkg.scripts?.['vscode:prepublish'], 'npm run compile');
+assert.ok(pkg.activationEvents?.includes('onDebugResolve:dotnet'), 'Missing onDebugResolve:dotnet activation event');
 assert.ok(pkg.contributes?.languages?.some((l) => l.id === 'awaui' && l.extensions?.includes('.awaui')));
 assert.ok(pkg.contributes?.grammars?.some((g) => g.language === 'awaui' && g.scopeName === 'source.awaui'));
 assert.ok(pkg.contributes?.configuration?.properties?.['awaui.lsp.path']);
+assert.ok(pkg.contributes?.keybindings?.some((k) => k.command === 'awaui.openPreview'), 'Missing keybinding for awaui.openPreview');
+assert.ok(pkg.contributes?.keybindings?.some((k) => k.command === 'awaui.hotReloadApply'), 'Missing keybinding for awaui.hotReloadApply');
+
+// Validate .vscodeignore order and package-lock exclusion
+const vscodeignore = fs.readFileSync(path.join(root, '.vscodeignore'), 'utf8').split(/\r?\n/).map((l) => l.trim());
+const outAllowIdx = vscodeignore.indexOf('!out/**');
+const mapIgnoreIdx = vscodeignore.indexOf('**/*.map');
+assert.ok(outAllowIdx >= 0 && mapIgnoreIdx > outAllowIdx, '.vscodeignore must place **/*.map after !out/**');
+assert.ok(vscodeignore.includes('package-lock.json'), '.vscodeignore must ignore package-lock.json');
 
 // 2. Validate language-configuration.json
 const langConfig = readJson('language-configuration.json');
@@ -27,6 +153,26 @@ assert.deepEqual(langConfig.comments?.blockComment, ['@*', '*@']);
 assert.ok(Array.isArray(langConfig.brackets) && langConfig.brackets.length >= 4);
 assert.ok(Array.isArray(langConfig.autoClosingPairs) && langConfig.autoClosingPairs.length >= 6);
 assert.ok(Array.isArray(langConfig.surroundingPairs) && langConfig.surroundingPairs.length >= 4);
+
+const incIndent = new RegExp(langConfig.indentationRules.increaseIndentPattern);
+assert.ok(incIndent.test('  <div class="card">'), 'Opening tag should increase indent');
+assert.ok(incIndent.test('  <Card<User> title="Hello">'), 'Generic component opening tag should increase indent');
+assert.ok(incIndent.test('  @code {'), 'Opening brace should increase indent');
+for (const noIndent of [
+    '  <br>',
+    '  <hr>',
+    '  <img src="a.png">',
+    '  <input type="text">',
+    '  <meta charset="utf-8">',
+    '  <link rel="stylesheet">',
+    '  <div />',
+    '  <div>inline</div>',
+    '  List<string>',
+    '  private State<int>',
+    '  Task<Dictionary<string, int>>',
+]) {
+    assert.ok(!incIndent.test(noIndent), `increaseIndentPattern must not over-indent: ${noIndent}`);
+}
 
 // 3. Validate syntaxes/awaui.tmLanguage.json
 const grammar = readJson('syntaxes/awaui.tmLanguage.json');
@@ -69,6 +215,12 @@ function walkGrammar(node, ctx = 'root') {
                 () => new RegExp(node[field]),
                 `Invalid regex in ${ctx}.${field}: ${node[field]}`
             );
+            const badLookbehind = findVariableLengthLookbehind(node[field]);
+            assert.equal(
+                badLookbehind,
+                null,
+                `Oniguruma-incompatible variable-length lookbehind in ${ctx}.${field}: ${badLookbehind}`
+            );
         }
     }
     for (const [k, v] of Object.entries(node)) {
@@ -78,11 +230,29 @@ function walkGrammar(node, ctx = 'root') {
 
 walkGrammar(grammar);
 
+// Verify css-declarations allows quoted strings in <style> blocks
+for (const rule of grammar.repository['css-declarations'].patterns) {
+    if (rule.end) {
+        assert.ok(!rule.end.includes('"') && !rule.end.includes("'"), 'css-declarations in <style> must not terminate on quotes');
+    }
+}
+
+// Verify string.interpolated.cs includes #csharp-nested-braces
+const interpolatedRule = grammar.repository['csharp-strings-and-comments'].patterns.find(
+    (p) => p.name === 'string.interpolated.cs'
+);
+assert.ok(interpolatedRule, 'Missing string.interpolated.cs rule');
+const interpMeta = interpolatedRule.patterns.find((p) => p.name === 'meta.interpolation.cs');
+assert.ok(
+    interpMeta?.patterns?.some((p) => p.include === '#csharp-nested-braces'),
+    'string.interpolated.cs must include #csharp-nested-braces'
+);
+
 // 4. Validate tsconfig.json
 const tsconfig = readJson('tsconfig.json');
 assert.ok(tsconfig.compilerOptions?.outDir);
 
-// 5. Verify new grammar rules & absence of rejected directives / `<style scoped>`
+// 5. Verify grammar rules & absence of rejected directives / `<style scoped>`
 assert.ok(repoKeys.has('line-text'), 'Missing #line-text rule for @:');
 assert.ok(repoKeys.has('csharp-strings-and-comments'), 'Missing #csharp-strings-and-comments');
 assert.ok(!grammar.repository['style-block'].begin.includes('scoped'), 'Grammar must not advertise rejected <style scoped>');

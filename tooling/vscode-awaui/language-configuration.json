@@ -99,12 +99,12 @@
     ]
   ],
   "indentationRules": {
-    "increaseIndentPattern": "(<([A-Za-z_][\\w.-]*)(?:<[^>]*>)?(?:\\s+[^>]*)?(?<!/)>\\s*$|\\{\\s*$)",
+    "increaseIndentPattern": "^\\s*(?:<(?!/?(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)(?=[\\s/>]))([A-Za-z_][\\w.-]*)(?:<[^<>]*>)?(?:\\s+[^>]*)?(?<!/)>\\s*$|.*\\{\\s*$)",
     "decreaseIndentPattern": "^\\s*(</[A-Za-z_][\\w.-]*>|\\})"
   },
   "onEnterRules": [
     {
-      "beforeText": "<([A-Za-z_][\\w.-]*)(?:<[^>]*>)?(?:\\s+[^>]*)?(?<!/)>\\s*$",
+      "beforeText": "^\\s*<(?!/?(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)(?=[\\s/>]))([A-Za-z_][\\w.-]*)(?:<[^<>]*>)?(?:\\s+[^>]*)?(?<!/)>\\s*$",
       "afterText": "^\\s*</\\1>",
       "action": {
         "indent": "indentOutdent"

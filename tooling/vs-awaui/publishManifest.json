@@ -2,11 +2,10 @@
   "$schema": "http://json.schemastore.org/vsix-publish",
   "categories": [
     "coding",
-    "programming languages",
-    "visualization"
+    "programming languages"
   ],
   "identity": {
-    "internalName": "AwAUI-VisualStudio"
+    "internalName": "AwAUIForVisualStudio"
   },
   "overview": "README.md",
   "priceCategory": "free",

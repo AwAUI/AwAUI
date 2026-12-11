@@ -1,19 +1,22 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using EnvDTE;
 using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Text;
 
 namespace AwAUI.VisualStudio.Designer
 {
     /// <summary>
     /// Tracks all active <see cref="AwAuiDesignSurface"/> instances (Split Editors + Preview ToolWindow)
-    /// and automatically reloads their collectible ALCs whenever a Visual Studio project build succeeds,
-    /// mirroring WPF XAML Designer's post-build refresh behavior.
+    /// and open <see cref="ITextBuffer"/> documents, automatically reloading collectible ALCs on build
+    /// and broadcasting live unsaved buffer edits to pop-out/pinned preview windows.
     /// </summary>
     public sealed class AwAuiBuildSyncService : IDisposable
     {
         static readonly object s_lock = new object();
         static readonly List<WeakReference<AwAuiDesignSurface>> s_surfaces = new List<WeakReference<AwAuiDesignSurface>>();
+        static readonly Dictionary<string, WeakReference<ITextBuffer>> s_buffers = new Dictionary<string, WeakReference<ITextBuffer>>(StringComparer.OrdinalIgnoreCase);
 
         readonly AwAuiPackage _package;
         readonly DTE? _dte;
@@ -49,6 +52,94 @@ namespace AwAUI.VisualStudio.Designer
                     if (!s_surfaces[i].TryGetTarget(out var target) || ReferenceEquals(target, surface))
                         s_surfaces.RemoveAt(i);
                 }
+            }
+        }
+
+        public static void RegisterBuffer(string filePath, ITextBuffer buffer)
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) return;
+            string key = NormalizePath(filePath);
+            lock (s_lock)
+            {
+                s_buffers[key] = new WeakReference<ITextBuffer>(buffer);
+            }
+        }
+
+        public static void UnregisterBuffer(string filePath, ITextBuffer buffer)
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) return;
+            string key = NormalizePath(filePath);
+            lock (s_lock)
+            {
+                if (s_buffers.TryGetValue(key, out var wr))
+                {
+                    if (!wr.TryGetTarget(out var existing) || ReferenceEquals(existing, buffer))
+                        s_buffers.Remove(key);
+                }
+            }
+        }
+
+        public static string? TryGetOpenBufferText(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) return null;
+            string key = NormalizePath(filePath);
+            ITextBuffer? buf = null;
+            lock (s_lock)
+            {
+                if (s_buffers.TryGetValue(key, out var wr) && wr.TryGetTarget(out var target))
+                    buf = target;
+            }
+            try
+            {
+                return buf?.CurrentSnapshot?.GetText();
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public static void NotifyBufferChanged(string filePath, string unsavedText, AwAuiDesignSurface? excludeSurface = null)
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) return;
+            if (AwAuiPackage.Current?.Options.LiveUpdateWhileTyping == false) return;
+
+            string normalizedChanged = NormalizePath(filePath);
+            List<AwAuiDesignSurface> live;
+            lock (s_lock)
+            {
+                PruneLocked();
+                live = new List<AwAuiDesignSurface>(s_surfaces.Count);
+                foreach (var wr in s_surfaces)
+                {
+                    if (wr.TryGetTarget(out var s) && !ReferenceEquals(s, excludeSurface))
+                        live.Add(s);
+                }
+            }
+
+            foreach (AwAuiDesignSurface surface in live)
+            {
+                string? current = surface.CurrentFilePath;
+                if (string.IsNullOrWhiteSpace(current)) continue;
+
+                bool isPinned = surface.Dispatcher.CheckAccess() && surface.IsPinned;
+                if (isPinned || string.Equals(NormalizePath(current!), normalizedChanged, StringComparison.OrdinalIgnoreCase))
+                {
+                    surface.ScheduleLiveUpdate(filePath, unsavedText, debounceMs: 150);
+                }
+            }
+        }
+
+        public static string NormalizePath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+            try
+            {
+                return Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            catch
+            {
+                return path;
             }
         }
 

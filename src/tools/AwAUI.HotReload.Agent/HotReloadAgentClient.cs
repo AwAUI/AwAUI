@@ -28,7 +28,7 @@ public sealed class HotReloadAgentClient : IDisposable
 {
     public const string EndpointEnvVar = "AWAUI_HOTRELOAD_ENDPOINT";
 
-    static readonly ConcurrentDictionary<string, CollectiblePatchContext> s_activePatches = new(StringComparer.Ordinal);
+    static readonly ConcurrentDictionary<Type, CollectiblePatchContext> s_activePatches = new();
     static HotReloadAgentClient? s_defaultInstance;
 
     readonly Uri _endpoint;
@@ -68,8 +68,28 @@ public sealed class HotReloadAgentClient : IDisposable
 
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
-        _loopTask = Task.Run(() => RunLoopAsync(CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, cancellationToken).Token), cancellationToken);
+        _loopTask = Task.Run(async () =>
+        {
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, cancellationToken);
+            await RunLoopAsync(linkedCts.Token).ConfigureAwait(false);
+        }, cancellationToken);
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Unloads and removes any collectible patch ALCs targeting types from <paramref name="assembly"/>,
+    /// allowing collectible user assemblies (e.g. in PreviewWorker) to unload cleanly without leaks.
+    /// </summary>
+    public static void UnloadPatchesForAssembly(Assembly? assembly)
+    {
+        if (assembly is null) return;
+        foreach (var kv in s_activePatches.ToArray())
+        {
+            if (kv.Key.Assembly == assembly && s_activePatches.TryRemove(kv.Key, out CollectiblePatchContext? ctx))
+            {
+                try { ctx.Unload(); } catch { }
+            }
+        }
     }
 
     public void Dispose()
@@ -143,18 +163,27 @@ public sealed class HotReloadAgentClient : IDisposable
                 continue;
 
             ms.Position = 0;
-            using JsonDocument doc = await JsonDocument.ParseAsync(ms, cancellationToken: ct).ConfigureAwait(false);
-            JsonElement root = doc.RootElement;
-            string type = root.TryGetProperty("type", out var tp) ? (tp.GetString() ?? string.Empty) : string.Empty;
-            string patchId = root.TryGetProperty("patchId", out var pid) ? (pid.GetString() ?? string.Empty) : string.Empty;
-
-            PatchApplyResult applyResult = type switch
+            string patchId = string.Empty;
+            PatchApplyResult applyResult;
+            try
             {
-                "stylePatch" => ApplyStylePatchMessage(root),
-                "componentPatch" => ApplyComponentPatchMessage(root),
-                "metadataUpdate" => ApplyMetadataUpdateMessage(root),
-                _ => new PatchApplyResult(false, 0, $"Unknown message type '{type}'."),
-            };
+                using JsonDocument doc = await JsonDocument.ParseAsync(ms, cancellationToken: ct).ConfigureAwait(false);
+                JsonElement root = doc.RootElement;
+                string type = root.TryGetProperty("type", out var tp) ? (tp.GetString() ?? string.Empty) : string.Empty;
+                patchId = root.TryGetProperty("patchId", out var pid) ? (pid.GetString() ?? string.Empty) : string.Empty;
+
+                applyResult = type switch
+                {
+                    "stylePatch" => ApplyStylePatchMessage(root),
+                    "componentPatch" => ApplyComponentPatchMessage(root),
+                    "metadataUpdate" => ApplyMetadataUpdateMessage(root),
+                    _ => new PatchApplyResult(false, 0, $"Unknown message type '{type}'."),
+                };
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                applyResult = new PatchApplyResult(false, 0, ex.InnerException?.Message ?? ex.Message);
+            }
 
             await SendAckAsync(ws, patchId, applyResult, ct).ConfigureAwait(false);
         }
@@ -202,7 +231,9 @@ public sealed class HotReloadAgentClient : IDisposable
 
                 Type? registry = uiAsm.GetType("AwAUI.UI.HotReload.HotReloadRegistry");
                 MethodInfo? regStyle = registry?.GetMethod("RegisterStyleOverride", BindingFlags.Public | BindingFlags.Static);
-                regStyle?.Invoke(null, new object?[]
+                if (regStyle is null)
+                    return new PatchApplyResult(false, sw.ElapsedMilliseconds, "HotReloadRegistry.RegisterStyleOverride not found.");
+                regStyle.Invoke(null, new object?[]
                 {
                     compType,
                     isGlobalComponentStyle ? null : css,
@@ -267,55 +298,69 @@ public sealed class HotReloadAgentClient : IDisposable
 
             AssemblyLoadContext? targetAlc = AssemblyLoadContext.GetLoadContext(targetType.Assembly);
             var alc = new CollectiblePatchContext($"AwAUI.HotPatch.{patchId}", targetAlc, targetType.Assembly);
-            using var dllStream = new MemoryStream(dllBytes, writable: false);
-            using var pdbStream = pdbBytes is { Length: > 0 } ? new MemoryStream(pdbBytes, writable: false) : null;
-            Assembly patchAsm = pdbStream is not null
-                ? alc.LoadFromStream(dllStream, pdbStream)
-                : alc.LoadFromStream(dllStream);
-
-            // Locate the generated patch entry method: `public static Node Build(Component __self)`
-            MethodInfo? buildMethod = null;
-            foreach (Type t in patchAsm.GetTypes())
+            bool registered = false;
+            try
             {
-                MethodInfo? m = t.GetMethod("Build", BindingFlags.Public | BindingFlags.Static, new[] { componentType });
-                if (m is not null && nodeType.IsAssignableFrom(m.ReturnType))
+                using var dllStream = new MemoryStream(dllBytes, writable: false);
+                using var pdbStream = pdbBytes is { Length: > 0 } ? new MemoryStream(pdbBytes, writable: false) : null;
+                Assembly patchAsm = pdbStream is not null
+                    ? alc.LoadFromStream(dllStream, pdbStream)
+                    : alc.LoadFromStream(dllStream);
+
+                // Locate the generated patch entry method: `public static Node Build(Component __self)`
+                MethodInfo? buildMethod = null;
+                foreach (Type t in patchAsm.GetTypes())
                 {
-                    buildMethod = m;
-                    break;
+                    MethodInfo? m = t.GetMethod("Build", BindingFlags.Public | BindingFlags.Static, new[] { componentType });
+                    if (m is not null && nodeType.IsAssignableFrom(m.ReturnType))
+                    {
+                        buildMethod = m;
+                        break;
+                    }
+                }
+
+                if (buildMethod is null)
+                {
+                    return new PatchApplyResult(false, sw.ElapsedMilliseconds, "Patch assembly does not contain static Build(Component) entry point.");
+                }
+
+                Type funcType = typeof(Func<,>).MakeGenericType(componentType, nodeType);
+                Delegate buildDelegate = buildMethod.CreateDelegate(funcType);
+
+                MethodInfo? registerMethod = registryType.GetMethod("RegisterBuildOverride", BindingFlags.Public | BindingFlags.Static);
+                if (registerMethod is null)
+                {
+                    return new PatchApplyResult(false, sw.ElapsedMilliseconds, "HotReloadRegistry.RegisterBuildOverride not found.");
+                }
+
+                registerMethod.Invoke(null, new object?[] { targetType, buildDelegate, scopedCss, globalCss, overrideStyles });
+
+                // Atomically swap out & unload previous collectible ALC for this exact Type (safe across multi-tab ALCs)
+                CollectiblePatchContext? previous = null;
+                s_activePatches.AddOrUpdate(
+                    targetType,
+                    alc,
+                    (_, old) => { previous = old; return alc; });
+                registered = true;
+                if (previous is not null && !ReferenceEquals(previous, alc))
+                {
+                    try { previous.Unload(); } catch { }
+                }
+
+                // Clear cached SVG documents and trigger UI rebuild on all live roots
+                Type? svgCache = uiAsm.GetType("AwAUI.UI.HotReload.SvgDocumentCache");
+                svgCache?.GetMethod("Clear", BindingFlags.Public | BindingFlags.Static)?.Invoke(null, null);
+
+                NotifyMetadataUpdated(uiAsm, new[] { targetType });
+                return new PatchApplyResult(true, sw.ElapsedMilliseconds);
+            }
+            finally
+            {
+                if (!registered)
+                {
+                    try { alc.Unload(); } catch { }
                 }
             }
-
-            if (buildMethod is null)
-            {
-                alc.Unload();
-                return new PatchApplyResult(false, sw.ElapsedMilliseconds, "Patch assembly does not contain static Build(Component) entry point.");
-            }
-
-            Type funcType = typeof(Func<,>).MakeGenericType(componentType, nodeType);
-            Delegate buildDelegate = buildMethod.CreateDelegate(funcType);
-
-            MethodInfo? registerMethod = registryType.GetMethod("RegisterBuildOverride", BindingFlags.Public | BindingFlags.Static);
-            if (registerMethod is null)
-            {
-                alc.Unload();
-                return new PatchApplyResult(false, sw.ElapsedMilliseconds, "HotReloadRegistry.RegisterBuildOverride not found.");
-            }
-
-            registerMethod.Invoke(null, new object?[] { targetType, buildDelegate, scopedCss, globalCss, overrideStyles });
-
-            // Swap out & unload previous collectible ALC for this component type
-            if (s_activePatches.TryGetValue(targetTypeName, out CollectiblePatchContext? previous))
-            {
-                try { previous.Unload(); } catch { }
-            }
-            s_activePatches[targetTypeName] = alc;
-
-            // Clear cached SVG documents and trigger UI rebuild on all live roots
-            Type? svgCache = uiAsm.GetType("AwAUI.UI.HotReload.SvgDocumentCache");
-            svgCache?.GetMethod("Clear", BindingFlags.Public | BindingFlags.Static)?.Invoke(null, null);
-
-            NotifyMetadataUpdated(uiAsm, new[] { targetType });
-            return new PatchApplyResult(true, sw.ElapsedMilliseconds);
         }
         catch (Exception ex)
         {

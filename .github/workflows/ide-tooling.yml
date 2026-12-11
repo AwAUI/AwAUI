@@ -1,11 +1,12 @@
-name: Package IDE Tooling (VS Code & Rider)
+name: Package IDE Tooling (VS Code, Visual Studio & Rider)
 
 # 自动构建并打包 AwAUI IDE 插件生态：
-# 1. 统一发布跨平台 .NET 11 后端服务包（awaui-lsp + awaui-preview + AwAUI.HotReload.Agent）
+# 1. 统一发布跨平台 .NET 11 后端服务包（awaui-lsp + awaui-preview）与兼容 net10.0/net11.0 的 AwAUI.HotReload.Agent
 # 2. 打包 VS Code 插件 (.vsix，内置上述后端服务，开箱即用支持高亮/补全/实时预览/F5 热更新)
-# 3. 打包 JetBrains Rider 插件 (.zip，内置上述后端服务，支持 Split Editor 实时预览与 F5 热更新)
-# 4. 在 GitHub Release 发布时自动上传 .vsix、Rider .zip、独立 server 包及 SHA256SUMS.txt
-# 5. 支持通过 workflow_dispatch 手动触发打包及可选发布至 VS Code Marketplace / Open VSX / JetBrains Marketplace
+# 3. 打包 Visual Studio 插件 (.vsix，内置上述后端服务，支持分栏实时预览与 F5 热更新)
+# 4. 打包 JetBrains Rider 插件 (.zip，内置上述后端服务，支持 Split Editor 实时预览与 F5 热更新)
+# 5. 在 GitHub Release 发布时自动上传 VS Code .vsix、Visual Studio .vsix、Rider .zip、独立 server 包及 SHA256SUMS.txt
+# 6. 支持通过 workflow_dispatch 手动触发打包及可选发布至 VS Code Marketplace / Open VSX / Visual Studio Marketplace / JetBrains Marketplace
 
 on:
   push:
@@ -45,6 +46,11 @@ on:
         type: boolean
       publish_rider:
         description: "Publish Rider .zip to JetBrains Marketplace (requires JETBRAINS_MARKETPLACE_TOKEN secret)"
+        required: false
+        default: false
+        type: boolean
+      publish_vs:
+        description: "Publish Visual Studio .vsix to Visual Studio Marketplace (requires VS_MARKETPLACE_PAT or VSCE_PAT secret)"
         required: false
         default: false
         type: boolean
@@ -134,8 +140,9 @@ jobs:
             -p:Version="$TOOL_VERSION" \
             -o "$OUT" --nologo
 
+          # Publish HotReload.Agent targeting net10.0 so a single startup-hook DLL works on both net10.0 and net11.0 apps.
           dotnet publish src/tools/AwAUI.HotReload.Agent/AwAUI.HotReload.Agent.csproj \
-            -c Release -f net11.0 --no-self-contained \
+            -c Release -f net10.0 --no-self-contained \
             -p:DebugType=none \
             -p:Version="$TOOL_VERSION" \
             -o "$OUT" --nologo
@@ -284,6 +291,8 @@ jobs:
 
           # Verify essential runtime files are bundled inside .vsix
           for required in \
+            extension/icon.png \
+            extension/language-configuration.json \
             extension/out/extension.js \
             extension/syntaxes/awaui.tmLanguage.json \
             extension/server/awaui-lsp.dll \
@@ -404,7 +413,7 @@ jobs:
           # from Microsoft.VSSDK.BuildTools is evaluated (setting VSToolsPath) before importing Microsoft.VsSDK.targets.
           msbuild tooling/vs-awaui/AwAUI.VisualStudio.csproj /t:Restore /v:minimal /nologo
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          msbuild tooling/vs-awaui/AwAUI.VisualStudio.csproj /t:Build /p:Configuration=Release /p:DeployExtension=false /v:minimal /nologo
+          msbuild tooling/vs-awaui/AwAUI.VisualStudio.csproj /t:Build /p:Configuration=Release /p:Version=$env:VS_VERSION /p:DeployExtension=false /v:minimal /nologo
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           New-Item -ItemType Directory -Force -Path artifacts/dist | Out-Null
@@ -419,7 +428,7 @@ jobs:
           $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $outVsix))
           try {
             $entries = $zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') }
-            foreach ($req in @('AwAUI.VisualStudio.dll', 'Grammars/awaui.tmLanguage.json', 'server/awaui-lsp.dll', 'server/awaui-preview.dll', 'server/AwAUI.HotReload.Agent.dll')) {
+            foreach ($req in @('AwAUI.VisualStudio.dll', 'icon.png', 'Grammars/awaui.tmLanguage.json', 'Grammars/awaui.tmLanguage.tmTheme', 'language-configuration.json', 'server/awaui-lsp.dll', 'server/awaui-preview.dll', 'server/AwAUI.HotReload.Agent.dll')) {
               if (-not ($entries -contains $req)) {
                 throw "Missing required entry '$req' inside $outVsix!"
               }
@@ -478,7 +487,7 @@ jobs:
           gh release upload "$RELEASE_TAG" * --clobber --repo "${{ github.repository }}"
 
   publish-marketplaces:
-    name: Publish to IDE Marketplaces (Optional)
+    name: Publish VS Code & Rider to Marketplaces
     needs: [ build-server, package-vscode, package-rider ]
     if: >-
       (github.event_name == 'workflow_dispatch' && (inputs.publish_vscode == true || inputs.publish_rider == true))
@@ -501,14 +510,16 @@ jobs:
           path: dist
 
       - name: Publish to VS Code Marketplace
-        if: >-
-          (github.event_name == 'release' || inputs.publish_vscode == true)
-          && env.VSCE_PAT != ''
+        if: github.event_name == 'release' || inputs.publish_vscode == true
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
           IS_PRERELEASE: ${{ needs.build-server.outputs.is_prerelease }}
         run: |
           set -euo pipefail
+          if [ -z "${VSCE_PAT:-}" ]; then
+            echo "::notice::VSCE_PAT secret is not configured; skipping VS Code Marketplace publish."
+            exit 0
+          fi
           VSIX="$(find dist -maxdepth 1 -name 'awaui-vscode-*.vsix' | head -n 1)"
           ARGS=(publish --packagePath "$VSIX" -p "$VSCE_PAT")
           if [ "$IS_PRERELEASE" = "true" ]; then
@@ -517,30 +528,45 @@ jobs:
           npx --yes @vscode/vsce "${ARGS[@]}"
 
       - name: Publish to Open VSX Registry
-        if: >-
-          (github.event_name == 'release' || inputs.publish_vscode == true)
-          && env.OVSX_PAT != ''
+        if: github.event_name == 'release' || inputs.publish_vscode == true
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
+          IS_PRERELEASE: ${{ needs.build-server.outputs.is_prerelease }}
         run: |
           set -euo pipefail
+          if [ -z "${OVSX_PAT:-}" ]; then
+            echo "::notice::OVSX_PAT secret is not configured; skipping Open VSX publish."
+            exit 0
+          fi
           VSIX="$(find dist -maxdepth 1 -name 'awaui-vscode-*.vsix' | head -n 1)"
-          npx --yes ovsx publish "$VSIX" -p "$OVSX_PAT"
+          ARGS=(publish "$VSIX" -p "$OVSX_PAT")
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=(--pre-release)
+          fi
+          npx --yes ovsx "${ARGS[@]}"
 
       - name: Publish to JetBrains Marketplace
-        if: >-
-          (github.event_name == 'release' || inputs.publish_rider == true)
-          && env.JETBRAINS_MARKETPLACE_TOKEN != ''
+        if: github.event_name == 'release' || inputs.publish_rider == true
         env:
           JETBRAINS_MARKETPLACE_TOKEN: ${{ secrets.JETBRAINS_MARKETPLACE_TOKEN }}
+          IS_PRERELEASE: ${{ needs.build-server.outputs.is_prerelease }}
         run: |
           set -euo pipefail
+          if [ -z "${JETBRAINS_MARKETPLACE_TOKEN:-}" ]; then
+            echo "::notice::JETBRAINS_MARKETPLACE_TOKEN secret is not configured; skipping JetBrains Marketplace publish."
+            exit 0
+          fi
           RIDER_ZIP="$(find dist -maxdepth 1 -name 'awaui-rider-*.zip' | head -n 1)"
-          HTTP_CODE="$(curl -sS -o /tmp/jb-upload.log -w '%{http_code}' \
-            -H "Authorization: Bearer ${JETBRAINS_MARKETPLACE_TOKEN}" \
-            -F "xmlId=com.awaui.rider" \
-            -F "file=@${RIDER_ZIP}" \
-            "https://plugins.jetbrains.com/plugin/uploadPlugin")"
+          CURL_ARGS=(
+            -sS -o /tmp/jb-upload.log -w '%{http_code}'
+            -H "Authorization: Bearer ${JETBRAINS_MARKETPLACE_TOKEN}"
+            -F "xmlId=com.awaui.rider"
+            -F "file=@${RIDER_ZIP}"
+          )
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            CURL_ARGS+=(-F "channel=eap")
+          fi
+          HTTP_CODE="$(curl "${CURL_ARGS[@]}" "https://plugins.jetbrains.com/plugin/uploadPlugin")"
           cat /tmp/jb-upload.log
           echo ""
           if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ]; then
@@ -551,3 +577,59 @@ jobs:
             echo "::error::JetBrains Marketplace upload failed (HTTP $HTTP_CODE)."
             exit 1
           fi
+
+  publish-vs-marketplace:
+    name: Publish Visual Studio Extension to Marketplace
+    needs: [ build-server, package-vs ]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.publish_vs == true)
+      || github.event_name == 'release'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: awaui-vs-vsix
+          path: dist
+
+      - name: Publish to Visual Studio Marketplace
+        shell: pwsh
+        env:
+          VS_MARKETPLACE_PAT: ${{ secrets.VS_MARKETPLACE_PAT }}
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pat = if (-not [string]::IsNullOrWhiteSpace($env:VS_MARKETPLACE_PAT)) { $env:VS_MARKETPLACE_PAT } else { $env:VSCE_PAT }
+          if ([string]::IsNullOrWhiteSpace($pat)) {
+            Write-Host "::notice::Neither VS_MARKETPLACE_PAT nor VSCE_PAT is configured; skipping Visual Studio Marketplace publish."
+            exit 0
+          }
+
+          $vsix = Get-ChildItem -Path dist -Filter 'awaui-vs-*.vsix' | Select-Object -First 1
+          if (-not $vsix) { throw 'No Visual Studio .vsix found in dist/!' }
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsInstall = if (Test-Path $vswhere) { & $vswhere -latest -products * -property installationPath } else { $null }
+          $publisher = $null
+          if ($vsInstall) {
+            $candidate = Join-Path $vsInstall 'VSSDK\VisualStudioIntegration\Tools\Bin\VsixPublisher.exe'
+            if (Test-Path $candidate) { $publisher = $candidate }
+          }
+          if (-not $publisher) {
+            $found = Get-ChildItem -Path 'C:\Program Files\Microsoft Visual Studio' -Recurse -Filter 'VsixPublisher.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) { $publisher = $found.FullName }
+          }
+          if (-not $publisher) {
+            throw 'VsixPublisher.exe not found on runner. Ensure VSSDK workload is available.'
+          }
+
+          Write-Host "Publishing $($vsix.Name) using $publisher ..."
+          & $publisher publish `
+            -payload $vsix.FullName `
+            -publishManifest (Resolve-Path 'tooling/vs-awaui/publishManifest.json') `
+            -personalAccessToken $pat `
+            -ignoreWarnings "VSIXValidatorWarning01,VSIXValidatorWarning02"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Successfully published $($vsix.Name) to Visual Studio Marketplace."

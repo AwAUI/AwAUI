@@ -2,8 +2,9 @@
   "name": "vscode-awaui",
   "displayName": "AwAUI",
   "description": "Full IDE tooling for AwAUI (.awaui): syntax highlighting, Roslyn/CSS4/Tailwind v4 IntelliSense, interactive Live Preview, and F5 Debug Hot Reload.",
-  "version": "0.2.0",
+  "version": "0.2.4",
   "publisher": "awaui",
+  "icon": "icon.png",
   "license": "MIT",
   "homepage": "https://awaui.com",
   "repository": {
@@ -35,8 +36,10 @@
   ],
   "activationEvents": [
     "onLanguage:awaui",
+    "workspaceContains:**/*.awaui",
     "onCommand:awaui.openPreview",
     "onDebugResolve:coreclr",
+    "onDebugResolve:dotnet",
     "onDebugResolve:netcoredbg"
   ],
   "main": "./out/extension.js",
@@ -62,6 +65,25 @@
         "embeddedLanguages": {
           "source.cs": "csharp",
           "source.css": "css"
+        }
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "awaui",
+        "scopes": {
+          "decorator": [
+            "entity.other.attribute-name.directive.awaui",
+            "keyword.other.tailwind.variant.awaui"
+          ],
+          "variable.modification": [
+            "variable.other.readwrite.cs",
+            "support.variable.reactive.awaui"
+          ],
+          "property.modification": [
+            "variable.other.object.property.cs",
+            "support.variable.reactive.awaui"
+          ]
         }
       }
     ],
@@ -95,6 +117,20 @@
         }
       ]
     },
+    "keybindings": [
+      {
+        "command": "awaui.openPreview",
+        "key": "ctrl+k v",
+        "mac": "cmd+k v",
+        "when": "editorLangId == awaui"
+      },
+      {
+        "command": "awaui.hotReloadApply",
+        "key": "alt+f10",
+        "mac": "cmd+alt+r",
+        "when": "inDebugMode && (editorLangId == awaui || editorLangId == css || editorLangId == csharp)"
+      }
+    ],
     "configuration": {
       "title": "AwAUI",
       "properties": {
@@ -111,7 +147,7 @@
         "awaui.hotReload.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically inject AwAUI Hot Reload agent during F5 debugging (coreclr / netcoredbg)."
+          "description": "Automatically inject AwAUI Hot Reload agent during F5 debugging (coreclr / dotnet / netcoredbg)."
         },
         "awaui.hotReload.onSave": {
           "type": "boolean",
@@ -122,11 +158,17 @@
           "type": "boolean",
           "default": true,
           "description": "Automatically update the Live Preview panel as you type (including unsaved changes)."
+        },
+        "awaui.fileNesting.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically nest *.awaui.cs, *.awaui.css, and *.awaui.global.css under their matching *.awaui file in the VS Code Explorer."
         }
       }
     }
   },
   "scripts": {
+    "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "test": "node test/grammar.test.mjs",

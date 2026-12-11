@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Id="AwAUI.VisualStudio.9f2e4a71-6c40-4d3b-9b7a-21c5e8a4c011" Version="0.2.0" Language="en-US" Publisher="AwAUI" />
+    <Identity Id="AwAUI.VisualStudio.9f2e4a71-6c40-4d3b-9b7a-21c5e8a4c011" Version="0.2.4" Language="en-US" Publisher="awaui" />
     <DisplayName>AwAUI for Visual Studio</DisplayName>
-    <Description xml:space="preserve">Full IDE tooling for AwAUI (.awaui) in Visual Studio: TextMate syntax highlighting, Roslyn C#/CSS4/Tailwind v4 IntelliSense, WPF-style Split Live Designer &amp; Preview, F4 Properties integration, and F5 Debug Hot Reload.</Description>
+    <Description xml:space="preserve">Official IDE tooling for AwAUI (.awaui) in Visual Studio: native Core Text Editor with side-by-side Split Live Preview margin (Code Only / Split Preview / Pop Out Window), TextMate syntax highlighting, Roslyn C#/CSS4/Tailwind v4 LSP 3.17 IntelliSense, interactive WPF artboard with F4 Properties integration, and F5 Debug Hot Reload.</Description>
     <MoreInfo>https://awaui.com</MoreInfo>
     <License>LICENSE</License>
+    <Icon>icon.png</Icon>
     <Tags>awaui, ui, csharp, dotnet, designer, preview, hot-reload, tailwind, xaml, lsp</Tags>
   </Metadata>
   <Installation>

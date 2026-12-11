@@ -1,0 +1,33 @@
+<svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="4" y1="2" x2="36" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#111524"/>
+      <stop offset="100%" stop-color="#07090F"/>
+    </linearGradient>
+    <linearGradient id="leftLeg" x1="8" y1="31" x2="21" y2="9" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="55%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#67E8F9"/>
+    </linearGradient>
+    <linearGradient id="rightArch" x1="15" y1="8" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC"/>
+      <stop offset="45%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#9333EA"/>
+    </linearGradient>
+    <linearGradient id="crossRibbon" x1="8" y1="30" x2="33" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="45%" stop-color="#A78BFA"/>
+      <stop offset="100%" stop-color="#F472B6"/>
+    </linearGradient>
+    <radialGradient id="orb" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(21 27.2) rotate(135) scale(5.2)">
+      <stop offset="0%" stop-color="#F5D0FE"/>
+      <stop offset="45%" stop-color="#A855F7"/>
+      <stop offset="100%" stop-color="#5B21B6"/>
+    </radialGradient>
+  </defs>
+  <rect x="1" y="1" width="38" height="38" rx="9" fill="url(#bg)" stroke="#1E293B" stroke-width="1"/>
+  <path d="M9.8 29.8L16.3 13.6C17.2 11.4 18.8 10.6 20.6 11.5L15.1 29.9C13.9 32.1 11.1 32.2 9.8 29.8Z" fill="url(#leftLeg)"/>
+  <path d="M15.4 13.4C16.8 9.6 22.8 9.3 24.8 13.2L31.4 28.4C32.2 30.3 30.8 32.2 28.6 32.2C27.2 32.2 26.0 31.3 25.3 29.9L19.9 17.5C18.9 15.2 16.9 14.3 15.4 13.4Z" fill="url(#rightArch)"/>
+  <path d="M8.7 28.9C8.2 30.6 9.6 32.2 11.6 32.2C13.2 32.2 14.4 31.3 15.8 29.3C17.4 27.0 19.8 25.8 22.6 26.2C25.3 26.6 27.4 28.1 29.3 30.8C30.4 32.3 32.5 31.4 32.1 29.4C31.4 25.5 28.1 21.8 23.4 21.6C19.3 21.4 15.6 23.7 11.1 26.9C9.8 27.8 9.0 28.1 8.7 28.9Z" fill="url(#crossRibbon)"/>
+  <circle cx="20.1" cy="29.4" r="2.9" fill="url(#orb)"/>
+</svg>

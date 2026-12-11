@@ -25,6 +25,27 @@
                 </DrawingGroup>
             </DrawingBrush.Drawing>
         </DrawingBrush>
+
+        <!-- Native Visual Studio theme-aware toolbar styles -->
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource {x:Static vsshell:VsBrushes.ToolWindowBackgroundKey}}"/>
+            <Setter Property="Foreground" Value="{DynamicResource {x:Static vsshell:VsBrushes.WindowTextKey}}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource {x:Static vsshell:VsBrushes.ToolWindowBorderKey}}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+        </Style>
+        <Style TargetType="ToggleButton">
+            <Setter Property="Background" Value="{DynamicResource {x:Static vsshell:VsBrushes.ToolWindowBackgroundKey}}"/>
+            <Setter Property="Foreground" Value="{DynamicResource {x:Static vsshell:VsBrushes.WindowTextKey}}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource {x:Static vsshell:VsBrushes.ToolWindowBorderKey}}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Style.Triggers>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter Property="Background" Value="#007ACC"/>
+                    <Setter Property="Foreground" Value="White"/>
+                    <Setter Property="BorderBrush" Value="#38BDF8"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
     </UserControl.Resources>
 
     <Grid>
@@ -44,12 +65,12 @@
             <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <ComboBox x:Name="VariantCombo" MinWidth="120" Margin="0,0,6,0" ToolTip="Preview Variant ([AwAuiPreview])" SelectionChanged="VariantCombo_SelectionChanged"/>
 
-                <ToggleButton x:Name="DesignModeToggle" Content="Design" IsChecked="True" Padding="8,2" Margin="0,0,2,0"
-                              ToolTip="Design Mode: select elements, view box-model adorners, sync with code &amp; F4 Properties"
-                              Click="DesignModeToggle_Click"/>
-                <ToggleButton x:Name="InteractiveModeToggle" Content="Interactive" IsChecked="False" Padding="8,2" Margin="0,0,8,0"
+                <ToggleButton x:Name="InteractiveModeToggle" Content="Interactive" IsChecked="True" Padding="8,2" Margin="0,0,2,0"
                               ToolTip="Interactive Mode: forward live mouse, wheel, and keyboard input to the running AwAUI component"
                               Click="InteractiveModeToggle_Click"/>
+                <ToggleButton x:Name="DesignModeToggle" Content="Design" IsChecked="False" Padding="8,2" Margin="0,0,8,0"
+                              ToolTip="Design Mode: select elements, view box-model adorners, sync with code &amp; F4 Properties"
+                              Click="DesignModeToggle_Click"/>
 
                 <ComboBox x:Name="SizeCombo" Width="92" Margin="0,0,4,0" ToolTip="Artboard Viewport Size" SelectionChanged="SizeCombo_SelectionChanged">
                     <ComboBoxItem Content="640x420" IsSelected="True"/>
@@ -74,12 +95,14 @@
             </WrapPanel>
         </Border>
 
-        <!-- Non-blocking Error / Needs-Build Banner (preserves last good frame below) -->
+        <!-- Non-blocking Error / Needs-Build Banner (scrollable, capped at 110px so it never swallows the Artboard) -->
         <Border x:Name="ErrorBanner" Grid.Row="1" Visibility="Collapsed" Background="#7F1D1D" Padding="8,5">
             <DockPanel LastChildFill="True">
                 <Button x:Name="BuildProjectButton" DockPanel.Dock="Right" Content="Build Project" Visibility="Collapsed"
-                        Padding="8,2" Margin="8,0,0,0" Click="BuildProjectButton_Click"/>
-                <TextBlock x:Name="ErrorText" Foreground="White" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12"/>
+                        Padding="10,3" Margin="8,0,0,0" VerticalAlignment="Top" Click="BuildProjectButton_Click"/>
+                <ScrollViewer MaxHeight="110" VerticalScrollBarVisibility="Auto">
+                    <TextBlock x:Name="ErrorText" Foreground="White" TextWrapping="Wrap" VerticalAlignment="Center" FontFamily="Consolas" FontSize="11"/>
+                </ScrollViewer>
             </DockPanel>
         </Border>
 
@@ -95,8 +118,9 @@
                           HorizontalScrollBarVisibility="Auto"
                           VerticalScrollBarVisibility="Auto"
                           Background="#1E1F22"
+                          SizeChanged="ArtboardScroll_SizeChanged"
                           PreviewMouseWheel="ArtboardScroll_PreviewMouseWheel">
-                <Grid x:Name="ArtboardStage" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="36">
+                <Grid x:Name="ArtboardStage" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="14">
                     <Grid.LayoutTransform>
                         <ScaleTransform x:Name="ArtboardZoomTransform" ScaleX="1" ScaleY="1"/>
                     </Grid.LayoutTransform>
@@ -114,13 +138,13 @@
                         <Grid x:Name="ArtboardContentHost" Background="Transparent" Focusable="True">
                             <!-- Live Rendered AwAUI Surface -->
                             <Image x:Name="PreviewImage"
-                                   Stretch="None"
-                                   RenderOptions.BitmapScalingMode="NearestNeighbor"
-                                   MouseMove="PreviewImage_MouseMove"
-                                   MouseDown="PreviewImage_MouseDown"
-                                   MouseUp="PreviewImage_MouseUp"
+                                   Stretch="Fill"
+                                   RenderOptions.BitmapScalingMode="HighQuality"
+                                   PreviewMouseMove="PreviewImage_MouseMove"
+                                   PreviewMouseDown="PreviewImage_MouseDown"
+                                   PreviewMouseUp="PreviewImage_MouseUp"
                                    MouseLeave="PreviewImage_MouseLeave"
-                                   MouseWheel="PreviewImage_MouseWheel"/>
+                                   PreviewMouseWheel="PreviewImage_MouseWheel"/>
 
                             <!-- WPF-style Adorner Layer (Hover Outline, Blue Selection Border, Margin/Padding Guides, Tag Badge) -->
                             <Canvas x:Name="AdornerCanvas" IsHitTestVisible="False">
@@ -129,9 +153,9 @@
                                            Stroke="#38BDF8" StrokeThickness="1" StrokeDashArray="3 2"
                                            Fill="#1A38BDF8"/>
 
-                                <!-- Selected Element Margin (Orange) & Padding (Green) Box-Model Guides -->
-                                <Rectangle x:Name="MarginRect" Visibility="Collapsed" Fill="#26F97316" Stroke="#80F97316" StrokeThickness="1"/>
-                                <Rectangle x:Name="PaddingRect" Visibility="Collapsed" Fill="#2622C55E"/>
+                                <!-- Selected Element Margin (Orange band outside border box) & Padding (Green band between border box and content box) -->
+                                <Border x:Name="MarginRect" Visibility="Collapsed" BorderBrush="#40F97316" Background="Transparent"/>
+                                <Border x:Name="PaddingRect" Visibility="Collapsed" BorderBrush="#4022C55E" Background="Transparent"/>
 
                                 <!-- Selected Element Solid Blue WPF Designer Selection Adorner -->
                                 <Rectangle x:Name="SelectionRect" Visibility="Collapsed"
@@ -188,11 +212,11 @@
             <DockPanel LastChildFill="True">
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
                     <ComboBox x:Name="ZoomCombo" Width="76" Margin="0,0,6,0" ToolTip="Artboard Zoom (Ctrl + MouseWheel)" SelectionChanged="ZoomCombo_SelectionChanged">
-                        <ComboBoxItem Content="Fit All"/>
+                        <ComboBoxItem Content="Fit All" IsSelected="True"/>
                         <ComboBoxItem Content="25%"/>
                         <ComboBoxItem Content="50%"/>
                         <ComboBoxItem Content="75%"/>
-                        <ComboBoxItem Content="100%" IsSelected="True"/>
+                        <ComboBoxItem Content="100%"/>
                         <ComboBoxItem Content="150%"/>
                         <ComboBoxItem Content="200%"/>
                         <ComboBoxItem Content="400%"/>

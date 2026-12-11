@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -68,6 +69,10 @@ public sealed class LanguageServer
             {
                 break;
             }
+            catch (Exception ex) when (ex is System.IO.InvalidDataException or JsonException)
+            {
+                continue;
+            }
 
             if (doc is null)
                 break;
@@ -100,6 +105,14 @@ public sealed class LanguageServer
             };
         }
         JsonElement @params = root.TryGetProperty("params", out var paramsProp) ? paramsProp : default;
+
+        // Reject requests after shutdown (per LSP 3.17 specification)
+        if (_shutdownRequested && method != "exit")
+        {
+            if (hasId)
+                await SendErrorAsync(id, -32600, "Server is shutting down.", cancellationToken).ConfigureAwait(false);
+            return;
+        }
 
         // Check custom handlers (`awaui/hotReload/*`, `awaui/preview/*`, etc.)
         try
@@ -148,8 +161,11 @@ public sealed class LanguageServer
                     await HandleDidCloseAsync(@params, cancellationToken).ConfigureAwait(false);
                     break;
 
+                case "$/cancelRequest":
+                    break;
+
                 case "workspace/didChangeWatchedFiles":
-                    HandleDidChangeWatchedFiles(@params);
+                    await HandleDidChangeWatchedFilesAsync(@params, cancellationToken).ConfigureAwait(false);
                     break;
 
                 case "textDocument/completion":
@@ -392,14 +408,25 @@ public sealed class LanguageServer
         await PublishDiagnosticsAsync(uri, Array.Empty<LspDiagnostic>(), cancellationToken).ConfigureAwait(false);
     }
 
-    void HandleDidChangeWatchedFiles(JsonElement @params)
+    async Task HandleDidChangeWatchedFilesAsync(JsonElement @params, CancellationToken cancellationToken)
     {
         if (@params.ValueKind != JsonValueKind.Object) return;
         if (!@params.TryGetProperty("changes", out var changes) || changes.ValueKind != JsonValueKind.Array) return;
+        bool anyChanged = false;
         foreach (JsonElement ch in changes.EnumerateArray())
         {
             if (ch.TryGetProperty("uri", out var u) && u.ValueKind == JsonValueKind.String)
+            {
                 _service.OnWatchedFileChanged(u.GetString() ?? string.Empty);
+                anyChanged = true;
+            }
+        }
+        if (anyChanged)
+        {
+            foreach (var (openUri, diags) in _service.RefreshOpenDocumentsDiagnostics())
+            {
+                await PublishDiagnosticsAsync(openUri, diags, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 

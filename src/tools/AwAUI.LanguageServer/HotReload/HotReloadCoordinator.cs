@@ -45,10 +45,10 @@ public sealed class HotReloadCoordinator : CustomLspHandler, IDisposable
         string[] candidates =
         {
             Path.Combine(baseDir, "AwAUI.HotReload.Agent.dll"),
-            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "AwAUI.HotReload.Agent", "bin", "Debug", "net11.0", "AwAUI.HotReload.Agent.dll")),
-            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "AwAUI.HotReload.Agent", "bin", "Release", "net11.0", "AwAUI.HotReload.Agent.dll")),
-            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "AwAUI.HotReload.Agent", "bin", "Debug", "net10.0", "AwAUI.HotReload.Agent.dll")),
             Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "AwAUI.HotReload.Agent", "bin", "Release", "net10.0", "AwAUI.HotReload.Agent.dll")),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "AwAUI.HotReload.Agent", "bin", "Debug", "net10.0", "AwAUI.HotReload.Agent.dll")),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "AwAUI.HotReload.Agent", "bin", "Release", "net11.0", "AwAUI.HotReload.Agent.dll")),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "AwAUI.HotReload.Agent", "bin", "Debug", "net11.0", "AwAUI.HotReload.Agent.dll")),
         };
 
         foreach (string c in candidates)
@@ -145,6 +145,27 @@ public sealed class HotReloadCoordinator : CustomLspHandler, IDisposable
                 }
                 break;
             }
+
+            default:
+            {
+                if (hasId)
+                {
+                    await transport.WriteMessageAsync(w =>
+                    {
+                        w.WriteStartObject();
+                        w.WriteString("jsonrpc", "2.0");
+                        w.WritePropertyName("id");
+                        idElement.WriteTo(w);
+                        w.WritePropertyName("error");
+                        w.WriteStartObject();
+                        w.WriteNumber("code", -32601);
+                        w.WriteString("message", $"Unknown hotReload method: {method}");
+                        w.WriteEndObject();
+                        w.WriteEndObject();
+                    }, cancellationToken).ConfigureAwait(false);
+                }
+                break;
+            }
         }
     }
 
@@ -196,9 +217,7 @@ public sealed class HotReloadCoordinator : CustomLspHandler, IDisposable
             string awauiPath = isSidecarScoped
                 ? filePath.Substring(0, filePath.Length - 4)
                 : filePath.Substring(0, filePath.Length - 11);
-            string ns = project.InferNamespace(awauiPath);
-            string cls = ProjectContext.SanitizeIdentifier(Path.GetFileNameWithoutExtension(awauiPath));
-            string fullType = $"{ns}.{cls}";
+            string fullType = project.ResolveComponentFullTypeName(awauiPath);
             string finalCss = isSidecarScoped
                 ? ScopedCss.Rewrite(cssContent, ScopedCss.ScopeAttributeFor(fullType))
                 : cssContent;

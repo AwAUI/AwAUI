@@ -30,6 +30,9 @@
             language="AwAUI"
             implementationClass="com.awaui.rider.lang.AwAuiCommenter" />
 
+        <projectViewNestingRulesProvider
+            implementation="com.awaui.rider.lang.AwAuiFileNestingRulesProvider" />
+
         <!-- Shared awaui-lsp (Roslyn C# + CSS4 + Tailwind v4 + Markup LSP 3.17) -->
         <platform.lsp.serverSupportProvider
             implementation="com.awaui.rider.lsp.AwAuiLspServerSupportProvider" />
@@ -58,6 +61,13 @@
             description="Push the current .awaui or .css file to the running debugged AwAUI application">
             <add-to-group group-id="DebugMainMenu" anchor="last" />
             <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt R" />
+        </action>
+        <action
+            id="AwAUI.CopyHotReloadEnv"
+            class="com.awaui.rider.hotreload.AwAuiCopyHotReloadEnvAction"
+            text="Copy AwAUI Hot Reload Environment Variables"
+            description="Start the AwAUI Hot Reload coordinator and copy environment variables for Rider Run Configurations">
+            <add-to-group group-id="DebugMainMenu" anchor="last" />
         </action>
     </actions>
 </idea-plugin>

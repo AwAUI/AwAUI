@@ -16,14 +16,12 @@ using Microsoft.VisualStudio.Shell.Interop;
 namespace AwAUI.VisualStudio
 {
     /// <summary>
-    /// Root Visual Studio package registering:
-    /// <list type="bullet">
-    /// <item><see cref="AwAuiSplitEditorFactory"/>: WPF XAML Designer-style Split Editor on double-clicking <c>.awaui</c>,</item>
-    /// <item><see cref="AwAuiPreviewToolWindow"/>: Dockable Live Preview ToolWindow (with multi-monitor + Pin support),</item>
-    /// <item><see cref="AwAuiOptionsPage"/>: Tools -&gt; Options -&gt; AwAUI,</item>
-    /// <item><see cref="AwAuiBuildSyncService"/>: Automatic ALC reload on project build completion,</item>
-    /// <item><see cref="AwAuiHotReloadMonitor"/>: F5 Debug Hot Reload save watcher &amp; Debug commands.</item>
-    /// </list>
+    /// Root Visual Studio package.
+    /// Intentionally lets Visual Studio's 100% NATIVE Core Text Editor open <c>.awaui</c> files
+    /// (with native TextMate syntax highlighting, <see cref="AwAuiLanguageClient"/> LSP 3.17 IntelliSense,
+    /// and our side-by-side <see cref="AwAuiRightPreviewMargin"/> / <see cref="AwAuiTopModeBarMargin"/>),
+    /// plus a dockable <see cref="AwAuiPreviewToolWindow"/>, <see cref="AwAuiBuildSyncService"/>, and
+    /// <see cref="AwAuiHotReloadMonitor"/>.
     /// </summary>
     [PackageRegistration(UseManagedResourcesOnly = true, AllowsBackgroundLoading = true)]
     [Guid(PackageGuidString)]
@@ -32,10 +30,6 @@ namespace AwAUI.VisualStudio
     [ProvideMenuResource("Menus.ctmenu", 1)]
     [ProvideToolWindow(typeof(AwAuiPreviewToolWindow), Style = VsDockStyle.Tabbed, Window = "3ae79031-e1bc-11d0-8f78-00a0c9110057")]
     [ProvideOptionPage(typeof(AwAuiOptionsPage), "AwAUI", "General", 0, 0, true)]
-    [ProvideEditorFactory(typeof(AwAuiSplitEditorFactory), 110, TrustLevel = __VSEDITORTRUSTLEVEL.ETL_AlwaysTrusted)]
-    [ProvideEditorExtension(typeof(AwAuiSplitEditorFactory), ".awaui", 100)]
-    [ProvideEditorLogicalView(typeof(AwAuiSplitEditorFactory), VSConstants.LOGVIEWID.Designer_string)]
-    [ProvideEditorLogicalView(typeof(AwAuiSplitEditorFactory), VSConstants.LOGVIEWID.TextView_string)]
     public sealed class AwAuiPackage : AsyncPackage
     {
         public const string PackageGuidString = "7d1e4a92-8b34-4f10-a6c2-5e30d8b1f402";
@@ -47,6 +41,28 @@ namespace AwAUI.VisualStudio
         public const int CopyHotReloadEnvCommandId = 0x0103;
 
         public static AwAuiPackage? Current { get; private set; }
+
+        public static async Task<AwAuiPackage?> EnsureLoadedAsync()
+        {
+            if (Current is not null) return Current;
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (Current is not null) return Current;
+            if (GetGlobalService(typeof(SVsShell)) is IVsShell shell)
+            {
+                Guid pkgGuid = new Guid(PackageGuidString);
+                if (ErrorHandler.Succeeded(shell.IsPackageLoaded(ref pkgGuid, out IVsPackage loaded)) && loaded is AwAuiPackage existing)
+                {
+                    Current = existing;
+                    return existing;
+                }
+                if (ErrorHandler.Succeeded(shell.LoadPackage(ref pkgGuid, out IVsPackage pkg)) && pkg is AwAuiPackage awauiPkg)
+                {
+                    Current = awauiPkg;
+                    return awauiPkg;
+                }
+            }
+            return Current;
+        }
 
         AwAuiBuildSyncService? _buildSync;
         AwAuiHotReloadMonitor? _hotReloadMonitor;
@@ -64,18 +80,30 @@ namespace AwAUI.VisualStudio
                 : null;
             AwAuiRpcService.Instance.Configure(solutionDir, Options.CustomLspPath);
 
-            // Register WPF-style Split Designer EditorFactory for .awaui
-            RegisterEditorFactory(new AwAuiSplitEditorFactory(this));
-
-            // Wire BuildEvents auto-reload & F5 Debug Hot Reload monitor
             _buildSync = new AwAuiBuildSyncService(this, dte);
             _hotReloadMonitor = new AwAuiHotReloadMonitor(this, dte);
 
-            // Register Menu Commands
             if (await GetServiceAsync(typeof(IMenuCommandService)) is OleMenuCommandService mcs)
             {
                 mcs.AddCommand(new MenuCommand((_, _) => _ = ShowPreviewToolWindowAsync(), new CommandID(CommandSetGuid, OpenPreviewWindowCommandId)));
-                mcs.AddCommand(new MenuCommand((_, _) => _ = ShowPreviewToolWindowAsync(), new CommandID(CommandSetGuid, OpenPreviewFromEditorCommandId)));
+
+                var openFromEditorCmd = new OleMenuCommand(
+                    (_, _) => _ = ShowPreviewToolWindowAsync(),
+                    new CommandID(CommandSetGuid, OpenPreviewFromEditorCommandId));
+                openFromEditorCmd.BeforeQueryStatus += (sender, _) =>
+                {
+                    ThreadHelper.ThrowIfNotOnUIThread();
+                    if (sender is OleMenuCommand cmd)
+                    {
+                        string? activePath = dte?.ActiveDocument?.FullName;
+                        bool isAwAui = !string.IsNullOrEmpty(activePath)
+                            && activePath!.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase);
+                        cmd.Visible = isAwAui;
+                        cmd.Enabled = isAwAui;
+                    }
+                };
+                mcs.AddCommand(openFromEditorCmd);
+
                 mcs.AddCommand(new MenuCommand((_, _) => _ = _hotReloadMonitor.ApplyActiveDocumentAsync(), new CommandID(CommandSetGuid, ApplyHotReloadCommandId)));
                 mcs.AddCommand(new MenuCommand((_, _) => _ = _hotReloadMonitor.CopyDebugEnvVarsToClipboardAsync(), new CommandID(CommandSetGuid, CopyHotReloadEnvCommandId)));
             }
@@ -105,6 +133,7 @@ namespace AwAUI.VisualStudio
         {
             if (disposing)
             {
+                if (ReferenceEquals(Current, this)) Current = null;
                 _buildSync?.Dispose();
                 _hotReloadMonitor?.Dispose();
                 AwAuiRpcService.Instance.Dispose();

@@ -1,6 +1,7 @@
 import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import { pathToFileURL } from 'url';
 import * as vscode from 'vscode';
 
 export interface LspPosition {
@@ -110,6 +111,13 @@ export interface HotReloadStartResult {
     connectedClients: number;
 }
 
+export interface HotReloadStatusResult {
+    running: boolean;
+    endpoint: string;
+    connectedClients: number;
+    patchCount: number;
+}
+
 export interface HotReloadApplyResult {
     ok: boolean;
     channel: string;
@@ -118,10 +126,108 @@ export interface HotReloadApplyResult {
     error?: string;
 }
 
+export interface PreviewOpenOptions {
+    variantId?: string;
+    sessionId?: string;
+    text?: string;
+    disableProjectCode?: boolean;
+}
+
+export const LspFileChangeType = {
+    Created: 1,
+    Changed: 2,
+    Deleted: 3,
+} as const;
+
+export type LspFileChangeType = (typeof LspFileChangeType)[keyof typeof LspFileChangeType];
+
+export interface WatchedFileChange {
+    uri: vscode.Uri;
+    type: LspFileChangeType;
+}
+
+export type LspServerState = 'stopped' | 'starting' | 'ready' | 'error';
+
+export interface LspStatusEvent {
+    state: LspServerState;
+    detail?: string;
+}
+
+export const CANONICAL_SEMANTIC_TOKEN_TYPES: readonly string[] = [
+    'namespace',
+    'type',
+    'class',
+    'interface',
+    'enum',
+    'struct',
+    'typeParameter',
+    'property',
+    'method',
+    'variable',
+    'parameter',
+    'keyword',
+    'string',
+    'decorator',
+];
+
+export const CANONICAL_SEMANTIC_TOKEN_MODIFIERS: readonly string[] = [
+    'declaration',
+    'readonly',
+    'static',
+    'modification',
+];
+
+export class LspCancelledError extends Error {
+    constructor(method: string) {
+        super(`LSP request '${method}' was cancelled`);
+        this.name = 'LspCancelledError';
+    }
+}
+
 interface PendingRequest {
     resolve: (value: unknown) => void;
     reject: (reason?: unknown) => void;
     timer: ReturnType<typeof setTimeout>;
+    cancelDisp?: vscode.Disposable;
+}
+
+const CRASH_WINDOW_MS = 60_000;
+const MAX_CRASHES_IN_WINDOW = 5;
+const SHUTDOWN_TIMEOUT_MS = 500;
+
+/**
+ * Normalizes a VS Code URI or URI string so Windows drive colons are unescaped
+ * (`file:///c%3A/...` -> `file:///C:/...`) and `file:` URIs consistently match
+ * .NET `Uri` / `AwAuiLanguageService.TryGetLocalPath`.
+ */
+export function normalizeUri(uri: vscode.Uri | string): string {
+    if (typeof uri !== 'string') {
+        if (uri.scheme === 'file') {
+            return normalizeFileUriString(pathToFileURL(uri.fsPath).href);
+        }
+        return uri.toString();
+    }
+
+    if (uri.startsWith('file://')) {
+        try {
+            const parsed = vscode.Uri.parse(uri);
+            if (parsed.scheme === 'file' && process.platform === 'win32') {
+                return normalizeFileUriString(pathToFileURL(parsed.fsPath).href);
+            }
+        } catch {
+            // Fall through to string normalization
+        }
+        return normalizeFileUriString(uri);
+    }
+
+    return uri;
+}
+
+function normalizeFileUriString(uriStr: string): string {
+    return uriStr.replace(
+        /^file:\/\/\/([a-zA-Z])(?:%3[aA]|:)/,
+        (_match, drive: string) => `file:///${drive.toUpperCase()}:`
+    );
 }
 
 /** Maps LSP 1-based CompletionItemKind to VS Code 0-based CompletionItemKind. */
@@ -150,6 +256,27 @@ export function toLspPosition(p: vscode.Position): LspPosition {
     return { line: p.line, character: p.character };
 }
 
+export function toLspDiagnostic(d: vscode.Diagnostic): LspDiagnostic {
+    const severity =
+        d.severity === vscode.DiagnosticSeverity.Error ? 1
+        : d.severity === vscode.DiagnosticSeverity.Warning ? 2
+        : d.severity === vscode.DiagnosticSeverity.Information ? 3
+        : 4;
+    let code: string | number | undefined;
+    if (typeof d.code === 'string' || typeof d.code === 'number') {
+        code = d.code;
+    } else if (d.code && typeof d.code === 'object' && 'value' in d.code) {
+        code = d.code.value;
+    }
+    return {
+        range: toLspRange(d.range),
+        severity,
+        ...(code !== undefined ? { code } : {}),
+        ...(d.source ? { source: d.source } : {}),
+        message: d.message,
+    };
+}
+
 export function mapLspWorkspaceEdit(edit: LspWorkspaceEdit): vscode.WorkspaceEdit {
     const wsEdit = new vscode.WorkspaceEdit();
     if (edit.changes) {
@@ -163,13 +290,26 @@ export function mapLspWorkspaceEdit(edit: LspWorkspaceEdit): vscode.WorkspaceEdi
     return wsEdit;
 }
 
+function isExistingFile(filePath: string): boolean {
+    try {
+        return fs.statSync(filePath).isFile();
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Full LSP 3.17 stdio JSON-RPC client for AwAUI.LanguageServer with automatic binary discovery,
- * incremental document synchronization, and custom `awaui/hotReload/*` & `awaui/preview/*` RPCs.
+ * incremental document synchronization, cancellation, crash-loop backoff, and custom
+ * `awaui/hotReload/*` & `awaui/preview/*` RPCs.
  */
 export class AwAuiLspClient implements vscode.Disposable {
     private proc: cp.ChildProcessWithoutNullStreams | undefined;
     private buffer: Buffer = Buffer.alloc(0);
+    private chunks: Buffer[] = [];
+    private bufferedLength = 0;
+    private expectedTotal = -1;
+    private bodyOffset = 0;
     private nextId = 1;
     private readonly pending = new Map<number, PendingRequest>();
     private initialized = false;
@@ -177,9 +317,17 @@ export class AwAuiLspClient implements vscode.Disposable {
     private readonly diagnostics: vscode.DiagnosticCollection;
     private readonly output: vscode.OutputChannel;
     private readonly extensionPath: string;
+    private readonly statusEmitter = new vscode.EventEmitter<LspStatusEvent>();
+    private state: LspServerState = 'stopped';
+    private crashTimestamps: number[] = [];
+    private backoffUntil = 0;
+    private crashLoopTripped = false;
+    private disposed = false;
+
+    public readonly onDidChangeStatus: vscode.Event<LspStatusEvent> = this.statusEmitter.event;
     public semanticTokenLegend = new vscode.SemanticTokensLegend(
-        ['namespace', 'type', 'class', 'interface', 'enum', 'struct', 'typeParameter', 'property', 'method', 'variable', 'parameter', 'keyword', 'string', 'decorator'],
-        ['declaration', 'readonly', 'static', 'modification']
+        [...CANONICAL_SEMANTIC_TOKEN_TYPES],
+        [...CANONICAL_SEMANTIC_TOKEN_MODIFIERS]
     );
 
     constructor(
@@ -192,13 +340,33 @@ export class AwAuiLspClient implements vscode.Disposable {
         this.output = output;
     }
 
+    public get serverState(): LspServerState {
+        return this.state;
+    }
+
     public get isReady(): boolean {
         return this.initialized && this.proc !== undefined && !this.proc.killed;
     }
 
+    private setStatus(state: LspServerState, detail?: string): void {
+        this.state = state;
+        if (!this.disposed) {
+            this.statusEmitter.fire({ state, detail });
+        }
+    }
+
     public async ensureStarted(): Promise<boolean> {
+        if (this.disposed) {
+            return false;
+        }
         if (this.isReady) {
             return true;
+        }
+        if (this.crashLoopTripped) {
+            return false;
+        }
+        if (Date.now() < this.backoffUntil) {
+            return false;
         }
         if (this.starting) {
             return this.starting;
@@ -210,8 +378,41 @@ export class AwAuiLspClient implements vscode.Disposable {
     }
 
     public async restart(): Promise<boolean> {
-        this.stop();
+        this.crashTimestamps = [];
+        this.backoffUntil = 0;
+        this.crashLoopTripped = false;
+        await this.stopGracefully();
         return this.ensureStarted();
+    }
+
+    private recordCrash(reason: string): void {
+        const now = Date.now();
+        this.crashTimestamps = this.crashTimestamps.filter((ts) => now - ts < CRASH_WINDOW_MS);
+        this.crashTimestamps.push(now);
+
+        if (this.crashTimestamps.length >= MAX_CRASHES_IN_WINDOW) {
+            this.crashLoopTripped = true;
+            const msg = `AwAUI Language Server crashed ${MAX_CRASHES_IN_WINDOW} times within 60s (${reason}) and was stopped.`;
+            this.output.appendLine(`[awaui-lsp] ${msg}`);
+            this.setStatus('error', msg);
+            void vscode.window.showErrorMessage(
+                msg,
+                'Show Output',
+                'Restart Server'
+            ).then((choice) => {
+                if (choice === 'Show Output') {
+                    this.output.show(true);
+                } else if (choice === 'Restart Server') {
+                    void this.restart();
+                }
+            });
+            return;
+        }
+
+        const delayMs = Math.min(16_000, 500 * Math.pow(2, this.crashTimestamps.length - 1));
+        this.backoffUntil = now + delayMs;
+        this.output.appendLine(`[awaui-lsp] Backing off restart for ${delayMs}ms (${this.crashTimestamps.length}/${MAX_CRASHES_IN_WINDOW} crashes in 60s).`);
+        this.setStatus('error', `Crashed (${reason}); retry in ${Math.round(delayMs / 1000)}s`);
     }
 
     private resolveServerCommand(): { command: string; args: string[] } | undefined {
@@ -220,7 +421,13 @@ export class AwAuiLspClient implements vscode.Disposable {
 
         const candidates: string[] = [];
         if (configured.length > 0) {
-            candidates.push(configured);
+            if (isExistingFile(configured)) {
+                candidates.push(configured);
+            } else {
+                this.output.appendLine(
+                    `[awaui-lsp] Warning: configured awaui.lsp.path '${configured}' does not exist or is not a file. Falling back to automatic discovery.`
+                );
+            }
         }
 
         // 1. Bundled inside the extension (`server/awaui-lsp.dll` or `server/awaui-lsp`)
@@ -236,11 +443,12 @@ export class AwAuiLspClient implements vscode.Disposable {
 
         for (const candidate of candidates) {
             if (!candidate) { continue; }
-            if (fs.existsSync(candidate)) {
-                if (candidate.endsWith('.dll')) {
+            if (isExistingFile(candidate)) {
+                const lower = candidate.toLowerCase();
+                if (lower.endsWith('.dll')) {
                     return { command: 'dotnet', args: [candidate] };
                 }
-                if (candidate.endsWith('.csproj')) {
+                if (lower.endsWith('.csproj')) {
                     return { command: 'dotnet', args: ['run', '--no-build', '--project', candidate, '--'] };
                 }
                 return { command: candidate, args: [] };
@@ -254,38 +462,55 @@ export class AwAuiLspClient implements vscode.Disposable {
     private async startInternal(): Promise<boolean> {
         const resolved = this.resolveServerCommand();
         if (!resolved) {
+            this.setStatus('error', 'Could not resolve awaui-lsp executable');
             return false;
         }
 
+        this.setStatus('starting', `Starting ${resolved.command}`);
         this.output.appendLine(`[awaui-lsp] Starting: ${resolved.command} ${resolved.args.join(' ')}`);
 
+        let child: cp.ChildProcessWithoutNullStreams;
         try {
             const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-            this.proc = cp.spawn(resolved.command, resolved.args, {
+            child = cp.spawn(resolved.command, resolved.args, {
                 stdio: ['pipe', 'pipe', 'pipe'],
                 cwd,
             });
+            this.proc = child;
         } catch (err) {
             this.output.appendLine(`[awaui-lsp] Spawn failed: ${String(err)}`);
+            this.recordCrash(`spawn failed: ${String(err)}`);
             return false;
         }
 
-        this.proc.stdout.on('data', (chunk: Buffer) => this.onStdoutData(chunk));
-        this.proc.stderr.on('data', (chunk: Buffer) => {
+        child.stdin.on('error', (err) => {
+            if (this.proc !== child) { return; }
+            this.output.appendLine(`[awaui-lsp] stdin error: ${err.message}`);
+        });
+        child.stdout.on('data', (chunk: Buffer) => {
+            if (this.proc !== child) { return; }
+            this.onStdoutData(chunk);
+        });
+        child.stderr.on('data', (chunk: Buffer) => {
+            if (this.proc !== child) { return; }
             this.output.append(`[awaui-lsp stderr] ${chunk.toString('utf8')}`);
         });
-        this.proc.on('error', (err) => {
+        child.on('error', (err) => {
+            if (this.proc !== child) { return; }
             this.output.appendLine(`[awaui-lsp] Process error: ${err.message}`);
             this.resetProcess();
+            this.recordCrash(err.message);
         });
-        this.proc.on('exit', (code, signal) => {
+        child.on('exit', (code, signal) => {
+            if (this.proc !== child) { return; }
             this.output.appendLine(`[awaui-lsp] Exited (code=${code}, signal=${signal})`);
             this.resetProcess();
+            this.recordCrash(`exit code=${code ?? 'null'} signal=${signal ?? 'null'}`);
         });
 
         try {
             const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => ({
-                uri: f.uri.toString(),
+                uri: normalizeUri(f.uri),
                 name: f.name,
             }));
             const initResult = await this.sendRequest<{
@@ -311,6 +536,11 @@ export class AwAuiLspClient implements vscode.Disposable {
                 15000
             );
 
+            // Guard against stop()/restart() having replaced this child while initializing
+            if (this.proc !== child) {
+                return false;
+            }
+
             const legend = initResult?.capabilities?.semanticTokensProvider?.legend;
             if (legend) {
                 this.semanticTokenLegend = new vscode.SemanticTokensLegend(
@@ -321,6 +551,7 @@ export class AwAuiLspClient implements vscode.Disposable {
 
             this.sendNotification('initialized', {});
             this.initialized = true;
+            this.setStatus('ready', 'AwAUI Language Server is running');
 
             for (const doc of vscode.workspace.textDocuments) {
                 if (doc.languageId === 'awaui') {
@@ -331,7 +562,10 @@ export class AwAuiLspClient implements vscode.Disposable {
             return true;
         } catch (err) {
             this.output.appendLine(`[awaui-lsp] Initialize failed: ${String(err)}`);
-            this.stop();
+            if (this.proc === child) {
+                this.stop();
+                this.recordCrash(`initialize failed`);
+            }
             return false;
         }
     }
@@ -340,7 +574,7 @@ export class AwAuiLspClient implements vscode.Disposable {
         if (!this.isReady) { return; }
         this.sendNotification('textDocument/didOpen', {
             textDocument: {
-                uri: doc.uri.toString(),
+                uri: normalizeUri(doc.uri),
                 languageId: doc.languageId,
                 version: doc.version,
                 text: doc.getText(),
@@ -352,7 +586,7 @@ export class AwAuiLspClient implements vscode.Disposable {
         if (!this.isReady || event.contentChanges.length === 0) { return; }
         this.sendNotification('textDocument/didChange', {
             textDocument: {
-                uri: event.document.uri.toString(),
+                uri: normalizeUri(event.document.uri),
                 version: event.document.version,
             },
             contentChanges: event.contentChanges.map((ch) => ({
@@ -365,7 +599,7 @@ export class AwAuiLspClient implements vscode.Disposable {
     public didSave(doc: vscode.TextDocument): void {
         if (!this.isReady) { return; }
         this.sendNotification('textDocument/didSave', {
-            textDocument: { uri: doc.uri.toString() },
+            textDocument: { uri: normalizeUri(doc.uri) },
             text: doc.getText(),
         });
     }
@@ -374,140 +608,285 @@ export class AwAuiLspClient implements vscode.Disposable {
         this.diagnostics.delete(doc.uri);
         if (!this.isReady) { return; }
         this.sendNotification('textDocument/didClose', {
-            textDocument: { uri: doc.uri.toString() },
+            textDocument: { uri: normalizeUri(doc.uri) },
         });
     }
 
-    public didChangeWatchedFiles(uris: vscode.Uri[]): void {
-        if (!this.isReady || uris.length === 0) { return; }
+    public didChangeWatchedFiles(changes: Array<WatchedFileChange | vscode.Uri>): void {
+        if (!this.isReady || changes.length === 0) { return; }
         this.sendNotification('workspace/didChangeWatchedFiles', {
-            changes: uris.map((u) => ({ uri: u.toString(), type: 2 })),
+            changes: changes.map((entry) => {
+                if ('type' in entry && 'uri' in entry) {
+                    return { uri: normalizeUri(entry.uri), type: entry.type };
+                }
+                return { uri: normalizeUri(entry), type: LspFileChangeType.Changed };
+            }),
         });
     }
 
     // ------------------------------------------------------------------
-    // LSP 3.17 Requests
+    // LSP 3.17 Requests (cancellation-aware & error-safe)
     // ------------------------------------------------------------------
 
-    public async requestCompletions(doc: vscode.TextDocument, pos: vscode.Position): Promise<LspCompletionItem[]> {
-        if (!(await this.ensureStarted())) { return []; }
-        const res = await this.sendRequest<LspCompletionItem[]>('textDocument/completion', {
-            textDocument: { uri: doc.uri.toString() },
-            position: toLspPosition(pos),
-        });
+    private async safeRequest<T>(
+        method: string,
+        params: unknown,
+        fallback: T,
+        token?: vscode.CancellationToken,
+        timeoutMs = 8000
+    ): Promise<T> {
+        if (token?.isCancellationRequested) {
+            return fallback;
+        }
+        if (!(await this.ensureStarted())) {
+            return fallback;
+        }
+        if (token?.isCancellationRequested) {
+            return fallback;
+        }
+        try {
+            const res = await this.sendRequest<T>(method, params, timeoutMs, token);
+            return res ?? fallback;
+        } catch (err) {
+            if (!(err instanceof LspCancelledError)) {
+                this.output.appendLine(`[awaui-lsp] Request '${method}' failed: ${String(err)}`);
+            }
+            return fallback;
+        }
+    }
+
+    public async requestCompletions(
+        doc: vscode.TextDocument,
+        pos: vscode.Position,
+        token?: vscode.CancellationToken
+    ): Promise<LspCompletionItem[]> {
+        const res = await this.safeRequest<LspCompletionItem[]>(
+            'textDocument/completion',
+            {
+                textDocument: { uri: normalizeUri(doc.uri) },
+                position: toLspPosition(pos),
+            },
+            [],
+            token
+        );
         return Array.isArray(res) ? res : [];
     }
 
-    public async requestHover(doc: vscode.TextDocument, pos: vscode.Position): Promise<LspHover | null> {
-        if (!(await this.ensureStarted())) { return null; }
-        return this.sendRequest<LspHover | null>('textDocument/hover', {
-            textDocument: { uri: doc.uri.toString() },
-            position: toLspPosition(pos),
-        });
+    public async requestHover(
+        doc: vscode.TextDocument,
+        pos: vscode.Position,
+        token?: vscode.CancellationToken
+    ): Promise<LspHover | null> {
+        return this.safeRequest<LspHover | null>(
+            'textDocument/hover',
+            {
+                textDocument: { uri: normalizeUri(doc.uri) },
+                position: toLspPosition(pos),
+            },
+            null,
+            token
+        );
     }
 
-    public async requestDefinition(doc: vscode.TextDocument, pos: vscode.Position): Promise<LspLocation[]> {
-        if (!(await this.ensureStarted())) { return []; }
-        const res = await this.sendRequest<LspLocation[]>('textDocument/definition', {
-            textDocument: { uri: doc.uri.toString() },
-            position: toLspPosition(pos),
-        });
+    public async requestDefinition(
+        doc: vscode.TextDocument,
+        pos: vscode.Position,
+        token?: vscode.CancellationToken
+    ): Promise<LspLocation[]> {
+        const res = await this.safeRequest<LspLocation[]>(
+            'textDocument/definition',
+            {
+                textDocument: { uri: normalizeUri(doc.uri) },
+                position: toLspPosition(pos),
+            },
+            [],
+            token
+        );
         return Array.isArray(res) ? res : [];
     }
 
-    public async requestReferences(doc: vscode.TextDocument, pos: vscode.Position, includeDecl: boolean): Promise<LspLocation[]> {
-        if (!(await this.ensureStarted())) { return []; }
-        const res = await this.sendRequest<LspLocation[]>('textDocument/references', {
-            textDocument: { uri: doc.uri.toString() },
-            position: toLspPosition(pos),
-            context: { includeDeclaration: includeDecl },
-        });
+    public async requestReferences(
+        doc: vscode.TextDocument,
+        pos: vscode.Position,
+        includeDecl: boolean,
+        token?: vscode.CancellationToken
+    ): Promise<LspLocation[]> {
+        const res = await this.safeRequest<LspLocation[]>(
+            'textDocument/references',
+            {
+                textDocument: { uri: normalizeUri(doc.uri) },
+                position: toLspPosition(pos),
+                context: { includeDeclaration: includeDecl },
+            },
+            [],
+            token
+        );
         return Array.isArray(res) ? res : [];
     }
 
-    public async requestPrepareRename(doc: vscode.TextDocument, pos: vscode.Position): Promise<LspPrepareRenameResult | null> {
-        if (!(await this.ensureStarted())) { return null; }
-        return this.sendRequest<LspPrepareRenameResult | null>('textDocument/prepareRename', {
-            textDocument: { uri: doc.uri.toString() },
-            position: toLspPosition(pos),
-        });
+    public async requestPrepareRename(
+        doc: vscode.TextDocument,
+        pos: vscode.Position,
+        token?: vscode.CancellationToken
+    ): Promise<LspPrepareRenameResult | null> {
+        return this.safeRequest<LspPrepareRenameResult | null>(
+            'textDocument/prepareRename',
+            {
+                textDocument: { uri: normalizeUri(doc.uri) },
+                position: toLspPosition(pos),
+            },
+            null,
+            token
+        );
     }
 
-    public async requestRename(doc: vscode.TextDocument, pos: vscode.Position, newName: string): Promise<LspWorkspaceEdit | null> {
-        if (!(await this.ensureStarted())) { return null; }
-        return this.sendRequest<LspWorkspaceEdit | null>('textDocument/rename', {
-            textDocument: { uri: doc.uri.toString() },
-            position: toLspPosition(pos),
-            newName,
-        });
+    public async requestRename(
+        doc: vscode.TextDocument,
+        pos: vscode.Position,
+        newName: string,
+        token?: vscode.CancellationToken
+    ): Promise<LspWorkspaceEdit | null> {
+        return this.safeRequest<LspWorkspaceEdit | null>(
+            'textDocument/rename',
+            {
+                textDocument: { uri: normalizeUri(doc.uri) },
+                position: toLspPosition(pos),
+                newName,
+            },
+            null,
+            token
+        );
     }
 
-    public async requestFormatting(doc: vscode.TextDocument, options: vscode.FormattingOptions): Promise<LspTextEdit[]> {
-        if (!(await this.ensureStarted())) { return []; }
-        const res = await this.sendRequest<LspTextEdit[]>('textDocument/formatting', {
-            textDocument: { uri: doc.uri.toString() },
-            options: { tabSize: options.tabSize, insertSpaces: options.insertSpaces },
-        });
+    public async requestFormatting(
+        doc: vscode.TextDocument,
+        options: vscode.FormattingOptions,
+        token?: vscode.CancellationToken
+    ): Promise<LspTextEdit[]> {
+        const res = await this.safeRequest<LspTextEdit[]>(
+            'textDocument/formatting',
+            {
+                textDocument: { uri: normalizeUri(doc.uri) },
+                options: { tabSize: options.tabSize, insertSpaces: options.insertSpaces },
+            },
+            [],
+            token
+        );
         return Array.isArray(res) ? res : [];
     }
 
-    public async requestCodeActions(doc: vscode.TextDocument, range: vscode.Range): Promise<LspCodeAction[]> {
-        if (!(await this.ensureStarted())) { return []; }
-        const res = await this.sendRequest<LspCodeAction[]>('textDocument/codeAction', {
-            textDocument: { uri: doc.uri.toString() },
-            range: toLspRange(range),
-            context: { diagnostics: [] },
-        });
+    public async requestCodeActions(
+        doc: vscode.TextDocument,
+        range: vscode.Range,
+        diagnostics?: readonly vscode.Diagnostic[],
+        token?: vscode.CancellationToken
+    ): Promise<LspCodeAction[]> {
+        const lspDiagnostics = diagnostics ? diagnostics.map(toLspDiagnostic) : [];
+        const res = await this.safeRequest<LspCodeAction[]>(
+            'textDocument/codeAction',
+            {
+                textDocument: { uri: normalizeUri(doc.uri) },
+                range: toLspRange(range),
+                context: { diagnostics: lspDiagnostics },
+            },
+            [],
+            token
+        );
         return Array.isArray(res) ? res : [];
     }
 
-    public async requestDocumentColors(doc: vscode.TextDocument): Promise<LspColorInformation[]> {
-        if (!(await this.ensureStarted())) { return []; }
-        const res = await this.sendRequest<LspColorInformation[]>('textDocument/documentColor', {
-            textDocument: { uri: doc.uri.toString() },
-        });
+    public async requestDocumentColors(
+        doc: vscode.TextDocument,
+        token?: vscode.CancellationToken
+    ): Promise<LspColorInformation[]> {
+        const res = await this.safeRequest<LspColorInformation[]>(
+            'textDocument/documentColor',
+            {
+                textDocument: { uri: normalizeUri(doc.uri) },
+            },
+            [],
+            token
+        );
         return Array.isArray(res) ? res : [];
     }
 
-    public async requestColorPresentations(doc: vscode.TextDocument, color: vscode.Color, range: vscode.Range): Promise<LspColorPresentation[]> {
-        if (!(await this.ensureStarted())) { return []; }
-        const res = await this.sendRequest<LspColorPresentation[]>('textDocument/colorPresentation', {
-            textDocument: { uri: doc.uri.toString() },
-            color: { red: color.red, green: color.green, blue: color.blue, alpha: color.alpha },
-            range: toLspRange(range),
-        });
+    public async requestColorPresentations(
+        doc: vscode.TextDocument,
+        color: vscode.Color,
+        range: vscode.Range,
+        token?: vscode.CancellationToken
+    ): Promise<LspColorPresentation[]> {
+        const res = await this.safeRequest<LspColorPresentation[]>(
+            'textDocument/colorPresentation',
+            {
+                textDocument: { uri: normalizeUri(doc.uri) },
+                color: { red: color.red, green: color.green, blue: color.blue, alpha: color.alpha },
+                range: toLspRange(range),
+            },
+            [],
+            token
+        );
         return Array.isArray(res) ? res : [];
     }
 
-    public async requestSemanticTokens(doc: vscode.TextDocument): Promise<number[]> {
-        if (!(await this.ensureStarted())) { return []; }
-        const res = await this.sendRequest<{ data?: number[] }>('textDocument/semanticTokens/full', {
-            textDocument: { uri: doc.uri.toString() },
-        });
+    public async requestSemanticTokens(
+        doc: vscode.TextDocument,
+        token?: vscode.CancellationToken
+    ): Promise<number[]> {
+        const res = await this.safeRequest<{ data?: number[] } | null>(
+            'textDocument/semanticTokens/full',
+            {
+                textDocument: { uri: normalizeUri(doc.uri) },
+            },
+            null,
+            token
+        );
         return Array.isArray(res?.data) ? res.data : [];
     }
 
-    public async requestLinkedEditingRanges(doc: vscode.TextDocument, pos: vscode.Position): Promise<LspLinkedEditingRanges | null> {
-        if (!(await this.ensureStarted())) { return null; }
-        return this.sendRequest<LspLinkedEditingRanges | null>('textDocument/linkedEditingRange', {
-            textDocument: { uri: doc.uri.toString() },
-            position: toLspPosition(pos),
-        });
+    public async requestLinkedEditingRanges(
+        doc: vscode.TextDocument,
+        pos: vscode.Position,
+        token?: vscode.CancellationToken
+    ): Promise<LspLinkedEditingRanges | null> {
+        return this.safeRequest<LspLinkedEditingRanges | null>(
+            'textDocument/linkedEditingRange',
+            {
+                textDocument: { uri: normalizeUri(doc.uri) },
+                position: toLspPosition(pos),
+            },
+            null,
+            token
+        );
     }
 
-    public async requestFoldingRanges(doc: vscode.TextDocument): Promise<LspFoldingRange[]> {
-        if (!(await this.ensureStarted())) { return []; }
-        const res = await this.sendRequest<LspFoldingRange[]>('textDocument/foldingRange', {
-            textDocument: { uri: doc.uri.toString() },
-        });
+    public async requestFoldingRanges(
+        doc: vscode.TextDocument,
+        token?: vscode.CancellationToken
+    ): Promise<LspFoldingRange[]> {
+        const res = await this.safeRequest<LspFoldingRange[]>(
+            'textDocument/foldingRange',
+            {
+                textDocument: { uri: normalizeUri(doc.uri) },
+            },
+            [],
+            token
+        );
         return Array.isArray(res) ? res : [];
     }
 
-    public async requestDocumentSymbols(doc: vscode.TextDocument): Promise<LspDocumentSymbol[]> {
-        if (!(await this.ensureStarted())) { return []; }
-        const res = await this.sendRequest<LspDocumentSymbol[]>('textDocument/documentSymbol', {
-            textDocument: { uri: doc.uri.toString() },
-        });
+    public async requestDocumentSymbols(
+        doc: vscode.TextDocument,
+        token?: vscode.CancellationToken
+    ): Promise<LspDocumentSymbol[]> {
+        const res = await this.safeRequest<LspDocumentSymbol[]>(
+            'textDocument/documentSymbol',
+            {
+                textDocument: { uri: normalizeUri(doc.uri) },
+            },
+            [],
+            token
+        );
         return Array.isArray(res) ? res : [];
     }
 
@@ -516,40 +895,92 @@ export class AwAuiLspClient implements vscode.Disposable {
     // ------------------------------------------------------------------
 
     public async startHotReloadServer(): Promise<HotReloadStartResult | null> {
-        if (!(await this.ensureStarted())) { return null; }
-        return this.sendRequest<HotReloadStartResult>('awaui/hotReload/start', {}, 10000);
+        return this.safeRequest<HotReloadStartResult | null>('awaui/hotReload/start', {}, null, undefined, 10000);
     }
 
-    public async applyHotReloadFile(uri: string, text?: string): Promise<HotReloadApplyResult | null> {
-        if (!(await this.ensureStarted())) { return null; }
-        return this.sendRequest<HotReloadApplyResult>('awaui/hotReload/applyFile', { uri, text }, 15000);
+    public async stopHotReload(): Promise<{ stopped: boolean } | null> {
+        if (!this.isReady) { return null; }
+        try {
+            return await this.sendRequest<{ stopped: boolean }>('awaui/hotReload/stop', {}, 5000);
+        } catch (err) {
+            this.output.appendLine(`[awaui-lsp] stopHotReload failed: ${String(err)}`);
+            return null;
+        }
     }
 
-    public async openPreview(uri: string, variantId?: string): Promise<Record<string, unknown> | null> {
-        if (!(await this.ensureStarted())) { return null; }
-        return this.sendRequest<Record<string, unknown>>('awaui/preview/open', { uri, variantId }, 15000);
+    public async getHotReloadStatus(): Promise<HotReloadStatusResult | null> {
+        if (!this.isReady) { return null; }
+        try {
+            return await this.sendRequest<HotReloadStatusResult>('awaui/hotReload/status', {}, 5000);
+        } catch (err) {
+            this.output.appendLine(`[awaui-lsp] getHotReloadStatus failed: ${String(err)}`);
+            return null;
+        }
     }
 
-    public async sendPreviewCommand(cmd: Record<string, unknown>): Promise<Record<string, unknown> | null> {
-        if (!(await this.ensureStarted())) { return null; }
-        return this.sendRequest<Record<string, unknown>>('awaui/preview/command', cmd, 10000);
+    public async applyHotReloadFile(uri: vscode.Uri | string, text?: string): Promise<HotReloadApplyResult | null> {
+        return this.safeRequest<HotReloadApplyResult | null>(
+            'awaui/hotReload/applyFile',
+            { uri: normalizeUri(uri), text },
+            null,
+            undefined,
+            15000
+        );
     }
 
-    public async updatePreview(uri: string, text: string): Promise<Record<string, unknown> | null> {
-        if (!(await this.ensureStarted())) { return null; }
-        return this.sendRequest<Record<string, unknown>>('awaui/preview/update', { uri, text }, 15000);
+    public async openPreview(
+        uri: vscode.Uri | string,
+        options?: PreviewOpenOptions | string
+    ): Promise<Record<string, unknown> | null> {
+        const opts: PreviewOpenOptions = typeof options === 'string' ? { variantId: options } : (options ?? {});
+        const params: Record<string, unknown> = {
+            uri: normalizeUri(uri),
+        };
+        if (opts.variantId !== undefined) { params.variantId = opts.variantId; }
+        if (opts.sessionId !== undefined) { params.sessionId = opts.sessionId; }
+        if (opts.text !== undefined) { params.text = opts.text; }
+        if (opts.disableProjectCode !== undefined) { params.disableProjectCode = opts.disableProjectCode; }
+
+        return this.safeRequest<Record<string, unknown> | null>('awaui/preview/open', params, null, undefined, 20000);
     }
 
-    public async closePreview(): Promise<void> {
+    public async sendPreviewCommand(
+        cmd: Record<string, unknown>,
+        sessionId?: string
+    ): Promise<Record<string, unknown> | null> {
+        const payload = sessionId ? { ...cmd, sessionId } : cmd;
+        return this.safeRequest<Record<string, unknown> | null>('awaui/preview/command', payload, null, undefined, 10000);
+    }
+
+    public async updatePreview(
+        uri: vscode.Uri | string,
+        text: string,
+        sessionId?: string
+    ): Promise<Record<string, unknown> | null> {
+        const params: Record<string, unknown> = { uri: normalizeUri(uri), text };
+        if (sessionId !== undefined) { params.sessionId = sessionId; }
+        return this.safeRequest<Record<string, unknown> | null>('awaui/preview/update', params, null, undefined, 15000);
+    }
+
+    public async closePreview(sessionId?: string): Promise<void> {
         if (!this.isReady) { return; }
-        await this.sendRequest('awaui/preview/close', {}, 5000).catch(() => undefined);
+        const params = sessionId ? { sessionId } : {};
+        await this.sendRequest('awaui/preview/close', params, 5000).catch(() => undefined);
     }
 
     // ------------------------------------------------------------------
     // JSON-RPC Transport
     // ------------------------------------------------------------------
 
-    public sendRequest<T>(method: string, params: unknown, timeoutMs = 8000): Promise<T> {
+    public sendRequest<T>(
+        method: string,
+        params: unknown,
+        timeoutMs = 8000,
+        token?: vscode.CancellationToken
+    ): Promise<T> {
+        if (token?.isCancellationRequested) {
+            return Promise.reject(new LspCancelledError(method));
+        }
         if (!this.proc || !this.proc.stdin.writable) {
             return Promise.reject(new Error('awaui-lsp is not running'));
         }
@@ -558,14 +989,32 @@ export class AwAuiLspClient implements vscode.Disposable {
 
         return new Promise<T>((resolve, reject) => {
             const timer = setTimeout(() => {
-                this.pending.delete(id);
+                const entry = this.pending.get(id);
+                if (entry) {
+                    this.pending.delete(id);
+                    entry.cancelDisp?.dispose();
+                }
                 reject(new Error(`LSP request '${method}' timed out after ${timeoutMs}ms`));
             }, timeoutMs);
+
+            let cancelDisp: vscode.Disposable | undefined;
+            if (token) {
+                cancelDisp = token.onCancellationRequested(() => {
+                    const entry = this.pending.get(id);
+                    if (!entry) { return; }
+                    this.pending.delete(id);
+                    clearTimeout(entry.timer);
+                    entry.cancelDisp?.dispose();
+                    this.sendNotification('$/cancelRequest', { id });
+                    reject(new LspCancelledError(method));
+                });
+            }
 
             this.pending.set(id, {
                 resolve: (v) => resolve(v as T),
                 reject,
                 timer,
+                cancelDisp,
             });
             this.writeFrame(payload);
         });
@@ -576,35 +1025,88 @@ export class AwAuiLspClient implements vscode.Disposable {
         this.writeFrame(JSON.stringify({ jsonrpc: '2.0', method, params }));
     }
 
-    private writeFrame(json: string): void {
-        if (!this.proc || !this.proc.stdin.writable) { return; }
+    private writeFrame(json: string, targetProc?: cp.ChildProcessWithoutNullStreams): void {
+        const proc = targetProc ?? this.proc;
+        if (!proc || !proc.stdin.writable) { return; }
         const body = Buffer.from(json, 'utf8');
         const header = Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, 'ascii');
-        this.proc.stdin.write(Buffer.concat([header, body]));
+        try {
+            proc.stdin.write(Buffer.concat([header, body]));
+        } catch (err) {
+            this.output.appendLine(`[awaui-lsp] Write error: ${String(err)}`);
+        }
+    }
+
+    private clearBuffers(): void {
+        this.buffer = Buffer.alloc(0);
+        this.chunks = [];
+        this.bufferedLength = 0;
+        this.expectedTotal = -1;
+        this.bodyOffset = 0;
     }
 
     private onStdoutData(chunk: Buffer): void {
-        this.buffer = Buffer.concat([this.buffer, chunk]);
-        while (true) {
-            const headerEnd = this.buffer.indexOf('\r\n\r\n');
-            if (headerEnd < 0) { return; }
-            const headerStr = this.buffer.subarray(0, headerEnd).toString('ascii');
-            const match = /Content-Length:\s*(\d+)/i.exec(headerStr);
-            if (!match) {
-                this.buffer = this.buffer.subarray(headerEnd + 4);
-                continue;
-            }
-            const length = parseInt(match[1], 10);
-            const total = headerEnd + 4 + length;
-            if (this.buffer.length < total) { return; }
+        if (chunk.length === 0) { return; }
+        this.chunks.push(chunk);
+        this.bufferedLength += chunk.length;
 
-            const payloadStr = this.buffer.subarray(headerEnd + 4, total).toString('utf8');
-            this.buffer = this.buffer.subarray(total);
+        // Avoid O(N^2) Buffer.concat while accumulating a large multi-chunk frame (e.g. preview PNG)
+        if (this.expectedTotal > 0 && this.bufferedLength < this.expectedTotal) {
+            return;
+        }
+
+        this.buffer = this.chunks.length === 1
+            ? this.chunks[0]
+            : Buffer.concat(this.chunks, this.bufferedLength);
+        this.chunks = [this.buffer];
+
+        while (true) {
+            if (this.expectedTotal < 0) {
+                const headerEnd = this.buffer.indexOf('\r\n\r\n');
+                if (headerEnd < 0) {
+                    return;
+                }
+                const headerStr = this.buffer.subarray(0, headerEnd).toString('ascii');
+                const match = /Content-Length:\s*(\d+)/i.exec(headerStr);
+                if (!match) {
+                    const rem = Buffer.from(this.buffer.subarray(headerEnd + 4));
+                    this.buffer = rem;
+                    this.chunks = rem.length > 0 ? [rem] : [];
+                    this.bufferedLength = rem.length;
+                    continue;
+                }
+                const length = parseInt(match[1], 10);
+                this.bodyOffset = headerEnd + 4;
+                this.expectedTotal = this.bodyOffset + length;
+            }
+
+            if (this.buffer.length < this.expectedTotal) {
+                return;
+            }
+
+            const total = this.expectedTotal;
+            const payloadStr = this.buffer.subarray(this.bodyOffset, total).toString('utf8');
+
+            if (total === this.buffer.length) {
+                this.clearBuffers();
+            } else {
+                // Copy remaining bytes into a fresh Buffer so large parent PNG frame buffers can be GC'd
+                const rem = Buffer.from(this.buffer.subarray(total));
+                this.buffer = rem;
+                this.chunks = [rem];
+                this.bufferedLength = rem.length;
+                this.expectedTotal = -1;
+                this.bodyOffset = 0;
+            }
 
             try {
                 this.handleMessage(JSON.parse(payloadStr) as Record<string, unknown>);
             } catch (err) {
                 this.output.appendLine(`[awaui-lsp] Invalid JSON: ${String(err)}`);
+            }
+
+            if (this.bufferedLength === 0) {
+                return;
             }
         }
     }
@@ -614,6 +1116,7 @@ export class AwAuiLspClient implements vscode.Disposable {
             const entry = this.pending.get(msg.id)!;
             this.pending.delete(msg.id);
             clearTimeout(entry.timer);
+            entry.cancelDisp?.dispose();
             if (msg.error) {
                 entry.reject(msg.error);
             } else {
@@ -645,22 +1148,131 @@ export class AwAuiLspClient implements vscode.Disposable {
     private resetProcess(): void {
         this.initialized = false;
         this.proc = undefined;
+        this.clearBuffers();
         for (const [, p] of this.pending) {
             clearTimeout(p.timer);
+            p.cancelDisp?.dispose();
             p.reject(new Error('awaui-lsp stopped'));
         }
         this.pending.clear();
     }
 
-    public stop(): void {
-        if (this.proc) {
-            try { this.sendNotification('exit', null); } catch { /* ignore */ }
-            try { this.proc.kill(); } catch { /* ignore */ }
+    private detachChildListeners(child: cp.ChildProcessWithoutNullStreams): void {
+        child.removeAllListeners();
+        child.stdout.removeAllListeners();
+        child.stderr.removeAllListeners();
+        child.stdin.removeAllListeners();
+        // Keep a no-op error handler so late EPIPE during shutdown never throws uncaughtException
+        child.stdin.on('error', () => undefined);
+    }
+
+    private async stopGracefully(): Promise<void> {
+        const child = this.proc;
+        if (!child) {
+            this.resetProcess();
+            this.diagnostics.clear();
+            this.setStatus('stopped');
+            return;
         }
+
+        const wasInitialized = this.initialized;
+        // Detach from active slot first so exit/error listeners cannot race with a subsequent start
+        this.proc = undefined;
+        this.initialized = false;
+        this.detachChildListeners(child);
+
+        // Reject any other in-flight requests and clear buffers/diagnostics
+        this.clearBuffers();
+        for (const [, p] of this.pending) {
+            clearTimeout(p.timer);
+            p.cancelDisp?.dispose();
+            p.reject(new Error('awaui-lsp stopping'));
+        }
+        this.pending.clear();
+        this.diagnostics.clear();
+        this.setStatus('stopped');
+
+        await new Promise<void>((resolve) => {
+            let done = false;
+            const finish = () => {
+                if (done) { return; }
+                done = true;
+                clearTimeout(killTimer);
+                child.removeAllListeners('exit');
+                resolve();
+            };
+
+            child.once('exit', finish);
+            const killTimer = setTimeout(() => {
+                try {
+                    if (child.exitCode === null && !child.killed) {
+                        child.kill();
+                    }
+                } catch { /* ignore */ }
+                finish();
+            }, SHUTDOWN_TIMEOUT_MS);
+
+            try {
+                if (child.stdin.writable) {
+                    if (wasInitialized) {
+                        const shutdownId = this.nextId++;
+                        this.writeFrame(
+                            JSON.stringify({ jsonrpc: '2.0', id: shutdownId, method: 'shutdown', params: null }),
+                            child
+                        );
+                    }
+                    this.writeFrame(
+                        JSON.stringify({ jsonrpc: '2.0', method: 'exit', params: null }),
+                        child
+                    );
+                    child.stdin.end();
+                }
+            } catch {
+                // Fall through to timeout/kill
+            }
+        });
+    }
+
+    public stop(): void {
+        const child = this.proc;
+        this.proc = undefined;
+        this.initialized = false;
+
+        if (child) {
+            this.detachChildListeners(child);
+            try {
+                if (child.stdin.writable) {
+                    const shutdownId = this.nextId++;
+                    this.writeFrame(
+                        JSON.stringify({ jsonrpc: '2.0', id: shutdownId, method: 'shutdown', params: null }),
+                        child
+                    );
+                    this.writeFrame(
+                        JSON.stringify({ jsonrpc: '2.0', method: 'exit', params: null }),
+                        child
+                    );
+                    child.stdin.end();
+                }
+            } catch { /* ignore */ }
+
+            const killTimer = setTimeout(() => {
+                try {
+                    if (child.exitCode === null && !child.killed) {
+                        child.kill();
+                    }
+                } catch { /* ignore */ }
+            }, SHUTDOWN_TIMEOUT_MS);
+            killTimer.unref();
+        }
+
         this.resetProcess();
+        this.diagnostics.clear();
+        this.setStatus('stopped');
     }
 
     public dispose(): void {
+        this.disposed = true;
         this.stop();
+        this.statusEmitter.dispose();
     }
 }

@@ -19,10 +19,12 @@ namespace AwAUI.VisualStudio.Lsp
     /// </summary>
     [ContentType(AwAuiContentType.Name)]
     [Export(typeof(ILanguageClient))]
-    public sealed class AwAuiLanguageClient : ILanguageClient, ILanguageClientCustomMessage2
+    public sealed class AwAuiLanguageClient : ILanguageClient, ILanguageClientCustomMessage2, IDisposable
     {
+        readonly Queue<string> _recentStderr = new Queue<string>();
         Process? _process;
         JsonRpc? _rpc;
+        bool _disposed;
 
         public string Name => "AwAUI Language Server";
 
@@ -51,6 +53,8 @@ namespace AwAUI.VisualStudio.Lsp
 
         public Task<Connection?> ActivateAsync(CancellationToken token)
         {
+            TerminateProcess();
+            AwAuiRpcService.Instance.NotifyLspStarting();
             (string fileName, string args) = AwAuiRpcService.Instance.ResolveLspCommand();
             var psi = new ProcessStartInfo(fileName, args)
             {
@@ -61,11 +65,36 @@ namespace AwAUI.VisualStudio.Lsp
                 RedirectStandardError = true,
             };
 
-            Process? proc = Process.Start(psi);
-            if (proc is null)
-                return Task.FromResult<Connection?>(null);
+            string? workspaceRoot = AwAuiRpcService.Instance.WorkspaceRoot;
+            if (!string.IsNullOrWhiteSpace(workspaceRoot) && Directory.Exists(workspaceRoot))
+                psi.WorkingDirectory = workspaceRoot!;
 
-            proc.ErrorDataReceived += (_, _) => { };
+            Process? proc;
+            try
+            {
+                proc = Process.Start(psi);
+            }
+            catch
+            {
+                AwAuiRpcService.Instance.NotifyLspStartFailed();
+                return Task.FromResult<Connection?>(null);
+            }
+
+            if (proc is null)
+            {
+                AwAuiRpcService.Instance.NotifyLspStartFailed();
+                return Task.FromResult<Connection?>(null);
+            }
+
+            proc.ErrorDataReceived += (_, e) =>
+            {
+                if (string.IsNullOrEmpty(e.Data)) return;
+                lock (_recentStderr)
+                {
+                    _recentStderr.Enqueue(e.Data);
+                    while (_recentStderr.Count > 12) _recentStderr.Dequeue();
+                }
+            };
             proc.BeginErrorReadLine();
             _process = proc;
 
@@ -83,9 +112,16 @@ namespace AwAUI.VisualStudio.Lsp
 
         public Task<InitializationFailureContext?> OnServerInitializeFailedAsync(ILanguageClientInitializationInfo initializationState)
         {
+            AwAuiRpcService.Instance.NotifyLspStartFailed();
+            TerminateProcess();
+            string stderrSummary;
+            lock (_recentStderr)
+            {
+                stderrSummary = _recentStderr.Count > 0 ? " | " + string.Join(" ; ", _recentStderr) : string.Empty;
+            }
             var ctx = new InitializationFailureContext
             {
-                FailureMessage = $"AwAUI Language Server failed to initialize: {initializationState.StatusMessage}. Ensure .NET 11 runtime is installed.",
+                FailureMessage = $"AwAUI Language Server failed to initialize: {initializationState.StatusMessage}{stderrSummary}. Ensure .NET 11 runtime is installed.",
             };
             return Task.FromResult<InitializationFailureContext?>(ctx);
         }
@@ -94,8 +130,54 @@ namespace AwAUI.VisualStudio.Lsp
         {
             _rpc = rpc;
             AwAuiRpcService.Instance.AttachLspRpc(rpc);
-            rpc.Disconnected += (_, _) => AwAuiRpcService.Instance.DetachLspRpc(rpc);
+            rpc.Disconnected += (_, _) =>
+            {
+                AwAuiRpcService.Instance.DetachLspRpc(rpc);
+                _ = Task.Run(TerminateProcess);
+            };
             return Task.CompletedTask;
+        }
+
+        public async Task RequestStopAsync()
+        {
+            if (StopAsync is not null)
+            {
+                try
+                {
+                    await StopAsync.InvokeAsync(this, EventArgs.Empty).ConfigureAwait(false);
+                }
+                catch { }
+            }
+            TerminateProcess();
+        }
+
+        void TerminateProcess()
+        {
+            Process? proc = Interlocked.Exchange(ref _process, null);
+            if (proc is null) return;
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    if (!proc.WaitForExit(300))
+                        proc.Kill();
+                }
+            }
+            catch { }
+            finally
+            {
+                try { proc.Dispose(); } catch { }
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            JsonRpc? rpc = Interlocked.Exchange(ref _rpc, null);
+            if (rpc is not null)
+                AwAuiRpcService.Instance.DetachLspRpc(rpc);
+            TerminateProcess();
         }
     }
 }
