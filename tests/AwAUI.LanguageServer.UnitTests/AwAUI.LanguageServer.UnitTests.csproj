@@ -5,6 +5,13 @@
     <RootNamespace>AwAUI.LanguageServer.UnitTests</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <ProjectReference Include="../../src/tools/AwAUI.LanguageServer/AwAUI.LanguageServer.csproj" />
+    <ProjectReference Include="../../src/tools/AwAUI.HotReload.Agent/AwAUI.HotReload.Agent.csproj" />
+    <ProjectReference Include="../../src/tools/AwAUI.PreviewWorker/AwAUI.PreviewWorker.csproj" />
+    <ProjectReference Include="../../src/AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="../../src/Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Text/AwAUI.Text.csproj" />
   </ItemGroup>
 </Project>

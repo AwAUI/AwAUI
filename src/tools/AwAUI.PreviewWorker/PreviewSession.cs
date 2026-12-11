@@ -1,0 +1,602 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.Loader;
+using AwAUI.Graphics;
+using AwAUI.Headless;
+using AwAUI.HotReload.Agent;
+using AwAUI.Imaging;
+using AwAUI.Platform;
+using AwAUI.Render;
+using AwAUI.Text;
+using AwAUI.Text.Testing;
+using AwAUI.Themes.Fluent;
+using AwAUI.UI;
+using AwAUI.UI.HotReload;
+
+namespace AwAUI.PreviewWorker;
+
+/// <summary>Discovered preview variant metadata returned to the IDE.</summary>
+public sealed record PreviewVariantDescriptor(
+    string Id,
+    string Name,
+    int Width,
+    int Height,
+    double Scale,
+    bool Dark,
+    bool HighContrast,
+    bool ReducedMotion);
+
+/// <summary>Editable prop metadata discovered on the previewed component.</summary>
+public sealed record PreviewPropDescriptor(
+    string Name,
+    string TypeName,
+    string? CurrentValue);
+
+/// <summary>Rendered frame output (PNG bytes + metadata + damage rect + cursor).</summary>
+public sealed record PreviewFrameOutput(
+    int Width,
+    int Height,
+    double Scale,
+    byte[] PngBytes,
+    string Cursor,
+    long FrameMs,
+    int? DamageX,
+    int? DamageY,
+    int? DamageW,
+    int? DamageH,
+    string? Error = null);
+
+/// <summary>Hit-test inspection payload for click-to-source and box-model overlays.</summary>
+public sealed record PreviewInspectResult(
+    bool Found,
+    string? Tag,
+    string? Classes,
+    string? ComponentName,
+    string? SourcePath,
+    double X,
+    double Y,
+    double Width,
+    double Height,
+    string? Display,
+    string? Background);
+
+/// <summary>
+/// Headless, interactive AwAUI Live Preview runtime host (Phase 3).
+/// Runs on a single UI thread using <see cref="HeadlessPlatform"/> + <see cref="SoftwareRenderBackend"/>
+/// (pure C# SIMD, zero GPU/native dependencies), loads user project assemblies into a collectible
+/// <see cref="AssemblyLoadContext"/> (shadow-loaded from memory so zero file locks occur), and supports:
+/// <list type="bullet">
+/// <item>Multi-variant <see cref="AwAuiPreviewAttribute"/> discovery,</item>
+/// <item>Live pointer/wheel/keyboard/text interaction + cursor sync,</item>
+/// <item>Theme/DPR/HighContrast/ReducedMotion/FontScale/RTL environment toggles,</item>
+/// <item>Click-to-source element hit-testing via <see cref="ComponentSourceAttribute"/>,</item>
+/// <item>Live property overrides,</item>
+/// <item>Sub-10ms Style Patches and ~50ms Hot-Swap Patch Assemblies preserving state!</item>
+/// </list>
+/// </summary>
+public sealed class PreviewSession : IDisposable
+{
+    readonly HeadlessPlatform _platform;
+    readonly HeadlessWindow _window;
+    readonly SoftwareRenderBackend _renderer;
+    readonly TextEngine _textEngine;
+    readonly UIHost _host;
+    readonly ManualUIClock _clock = new();
+
+    CollectibleUserAssemblyContext? _userAlc;
+    Assembly? _userAssembly;
+    string? _loadedAssemblyPath;
+    Type? _componentType;
+    Component? _mountedComponent;
+    string? _activeVariantId;
+    string? _lastUnhandledError;
+    bool _animationsPaused;
+
+    readonly FontCollection? _fontCollection;
+
+    public PreviewSession(int width = 640, int height = 420, double scale = 1.0, bool useTestTextEngine = false)
+    {
+        AppContext.SetSwitch(HotReloadFeature.SwitchName, true);
+
+        _platform = new HeadlessPlatform();
+        _window = (HeadlessWindow)_platform.CreateWindow(new WindowOptions
+        {
+            Size = new Size(Math.Max(64, width), Math.Max(64, height)),
+            Title = "AwAUI Live Preview",
+        });
+        if (Math.Abs(scale - 1.0) > 0.001)
+            _window.Resize(new Size(Math.Max(64, width), Math.Max(64, height)), Math.Clamp(scale, 0.5, 4.0));
+
+        _renderer = new SoftwareRenderBackend();
+        _textEngine = CreateTextEngine(useTestTextEngine, out _fontCollection);
+        _host = new UIHost(_window, _renderer, _textEngine, _platform.Dispatcher, _platform.GetService<PlatformSettings>());
+        _host.Root.Clock = _clock;
+        _host.ClearColor = new Color(1f, 1f, 1f, 1f);
+        _host.Root.UnhandledError += e => _lastUnhandledError = e.Exception.Message;
+        _host.UseFluentTheme();
+        _window.Show();
+    }
+
+    public UIHost Host => _host;
+    public HeadlessWindow Window => _window;
+    public HeadlessPlatform Platform => _platform;
+
+    /// <summary>Loads (or reloads) a user project assembly into a fresh collectible ALC from memory.</summary>
+    public IReadOnlyList<PreviewVariantDescriptor> LoadAssemblyAndMount(
+        string assemblyPath,
+        string componentTypeName,
+        string? variantId = null)
+    {
+        if (string.IsNullOrWhiteSpace(assemblyPath) || !File.Exists(assemblyPath))
+            throw new FileNotFoundException("Target assembly not found. Build the project once to enable live preview.", assemblyPath);
+
+        string fullPath = Path.GetFullPath(assemblyPath);
+        if (!string.Equals(_loadedAssemblyPath, fullPath, StringComparison.OrdinalIgnoreCase) || _userAssembly is null)
+        {
+            UnloadUserAssembly();
+            _userAlc = new CollectibleUserAssemblyContext(fullPath);
+            byte[] dllBytes = File.ReadAllBytes(fullPath);
+            string pdbPath = Path.ChangeExtension(fullPath, ".pdb");
+            byte[]? pdbBytes = File.Exists(pdbPath) ? File.ReadAllBytes(pdbPath) : null;
+
+            using var dllMs = new MemoryStream(dllBytes, writable: false);
+            using var pdbMs = pdbBytes is not null ? new MemoryStream(pdbBytes, writable: false) : null;
+            _userAssembly = pdbMs is not null
+                ? _userAlc.LoadFromStream(dllMs, pdbMs)
+                : _userAlc.LoadFromStream(dllMs);
+            _loadedAssemblyPath = fullPath;
+
+            // Register any bundled Fonts/ next to the user project output so custom fonts render faithfully!
+            RegisterFontsFromDirectory(Path.Combine(Path.GetDirectoryName(fullPath) ?? string.Empty, "Fonts"));
+        }
+
+        _componentType = _userAssembly.GetType(componentTypeName, throwOnError: false)
+            ?? _userAssembly.GetTypes().FirstOrDefault(t =>
+                string.Equals(t.Name, componentTypeName, StringComparison.Ordinal)
+                && typeof(Component).IsAssignableFrom(t));
+
+        if (_componentType is null)
+            throw new InvalidOperationException($"Component type '{componentTypeName}' was not found in '{Path.GetFileName(fullPath)}'.");
+
+        return MountComponentType(_componentType, variantId);
+    }
+
+    /// <summary>Mounts an already-loaded <see cref="Component"/> type directly (also great for in-process tests).</summary>
+    public IReadOnlyList<PreviewVariantDescriptor> MountComponentType(Type componentType, string? variantId = null)
+    {
+        _componentType = componentType ?? throw new ArgumentNullException(nameof(componentType));
+        _lastUnhandledError = null;
+
+        List<(PreviewVariantDescriptor Desc, MethodInfo? Factory)> variants = DiscoverVariants(componentType);
+        var chosen = !string.IsNullOrEmpty(variantId)
+            ? variants.FirstOrDefault(v => string.Equals(v.Desc.Id, variantId, StringComparison.Ordinal))
+            : variants.FirstOrDefault();
+
+        if (chosen.Desc is null)
+            chosen = variants[0];
+
+        _activeVariantId = chosen.Desc.Id;
+        ApplyEnvironment(chosen.Desc.Width, chosen.Desc.Height, chosen.Desc.Scale, chosen.Desc.Dark, chosen.Desc.HighContrast, chosen.Desc.ReducedMotion, null, null);
+
+        Node rootNode;
+        if (chosen.Factory is not null)
+        {
+            object? produced = chosen.Factory.Invoke(null, null);
+            rootNode = produced as Node ?? new Div();
+            _mountedComponent = rootNode as Component;
+        }
+        else
+        {
+            object? instance = Activator.CreateInstance(componentType);
+            _mountedComponent = instance as Component;
+            rootNode = (Node?)_mountedComponent ?? new Div();
+        }
+
+        _host.Mount(new ErrorBoundary
+        {
+            Fallback = ex =>
+            {
+                _lastUnhandledError = ex.Message;
+                return new Div
+                {
+                    Style = "padding: 16px; background: #fee2e2; color: #991b1b; border-radius: 8px;",
+                    Children = new NodeList { new global::AwAUI.UI.Text { Content = $"Preview Error: {ex.Message}" } },
+                };
+            },
+            Children = new NodeList { rootNode },
+        });
+
+        _platform.RunFrame();
+        return variants.Select(v => v.Desc).ToList();
+    }
+
+    public IReadOnlyList<PreviewPropDescriptor> GetProps()
+    {
+        if (_mountedComponent is null) return Array.Empty<PreviewPropDescriptor>();
+        var list = new List<PreviewPropDescriptor>();
+        Type t = _mountedComponent.GetType();
+        foreach (PropertyInfo p in t.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (!p.CanRead || !p.CanWrite || p.GetIndexParameters().Length > 0) continue;
+            if (p.DeclaringType == typeof(Node) || p.DeclaringType == typeof(Component)) continue;
+            if (p.PropertyType == typeof(string) || p.PropertyType == typeof(bool)
+                || p.PropertyType == typeof(int) || p.PropertyType == typeof(double)
+                || p.PropertyType.IsEnum)
+            {
+                object? val = null;
+                try { val = p.GetValue(_mountedComponent); } catch { }
+                list.Add(new PreviewPropDescriptor(p.Name, p.PropertyType.Name, val?.ToString()));
+            }
+        }
+        return list;
+    }
+
+    public PreviewFrameOutput SetProp(string name, string? rawValue)
+    {
+        if (_mountedComponent is not null)
+        {
+            PropertyInfo? prop = _mountedComponent.GetType().GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
+            if (prop is not null && prop.CanWrite)
+            {
+                object? converted = ConvertPropValue(prop.PropertyType, rawValue);
+                prop.SetValue(_mountedComponent, converted);
+                HotReloadManager.NotifyMetadataUpdated(new[] { _mountedComponent.GetType() });
+            }
+        }
+        return RenderFrame();
+    }
+
+    public PreviewFrameOutput ApplyEnvironment(
+        int? width,
+        int? height,
+        double? scale,
+        bool? dark,
+        bool? highContrast,
+        bool? reducedMotion,
+        double? fontScale,
+        bool? rtl)
+    {
+        if (width is int w && height is int h)
+        {
+            double s = scale ?? _window.RenderScale;
+            _window.Resize(new Size(Math.Clamp(w, 64, 3840), Math.Clamp(h, 64, 2160)), Math.Clamp(s, 0.5, 4.0));
+        }
+        else if (scale is double sc)
+        {
+            _window.Resize(_window.ClientSize, Math.Clamp(sc, 0.5, 4.0));
+        }
+
+        if (dark is bool isDark)
+        {
+            _platform.AppearancePreference.PrefersDark = isDark;
+            FluentTheme.SetVariant(_host.Root, isDark ? FluentThemeVariant.Dark : FluentThemeVariant.Light);
+            _host.ClearColor = isDark ? new Color(0.09f, 0.09f, 0.11f, 1f) : new Color(1f, 1f, 1f, 1f);
+        }
+
+        if (highContrast is bool hc)
+            _platform.HeadlessSettings.SetHighContrast(hc);
+
+        if (reducedMotion is bool rm)
+            _platform.ReducedMotionPreference.PrefersReducedMotion = rm;
+
+        if (fontScale is double fs)
+            _host.SetRootFontScale(Math.Clamp(fs, 0.5, 3.0));
+
+        if (rtl is bool isRtl)
+            _host.Root.RootElement.SetAttributeOverride("dir", isRtl ? "rtl" : "ltr");
+
+        return RenderFrame();
+    }
+
+    public PreviewFrameOutput StepAnimation(double deltaMs)
+    {
+        _clock.Advance(TimeSpan.FromMilliseconds(Math.Max(0, deltaMs)));
+        return RenderFrame();
+    }
+
+    public void SetAnimationsPaused(bool paused) => _animationsPaused = paused;
+
+    public PreviewFrameOutput HandlePointer(string kind, double x, double y, int button, int buttons)
+    {
+        var pt = new Point((float)x, (float)y);
+        RawPointerEventType type = kind switch
+        {
+            "down" => RawPointerEventType.Down,
+            "up" => RawPointerEventType.Up,
+            "leave" => RawPointerEventType.Leave,
+            "enter" => RawPointerEventType.Enter,
+            _ => RawPointerEventType.Move,
+        };
+        PointerButtons changed = button switch
+        {
+            0 => PointerButtons.Left,
+            1 => PointerButtons.Middle,
+            2 => PointerButtons.Right,
+            _ => PointerButtons.None,
+        };
+        PointerButtons pressed = (PointerButtons)buttons;
+        _window.SendPointer(new RawPointerEvent(type, PointerType.Mouse, 1, pt, changed, pressed, KeyModifiers.None, _clock.Now));
+        return RenderFrame();
+    }
+
+    public PreviewFrameOutput HandleWheel(double x, double y, double deltaY, double deltaX)
+    {
+        _window.WheelNotches(new Point((float)x, (float)y), (float)(deltaY / 120.0), (float)(deltaX / 120.0), KeyModifiers.None);
+        if (!_animationsPaused) _clock.Advance(TimeSpan.FromMilliseconds(16));
+        return RenderFrame();
+    }
+
+    public PreviewFrameOutput HandleTextInput(string text)
+    {
+        if (!string.IsNullOrEmpty(text))
+            _window.SendText(text);
+        return RenderFrame();
+    }
+
+    public PreviewFrameOutput HandleKey(string kind, string keyName, bool shift, bool ctrl, bool alt, bool meta)
+    {
+        KeyModifiers mods = KeyModifiers.None;
+        if (shift) mods |= KeyModifiers.Shift;
+        if (ctrl) mods |= KeyModifiers.Control;
+        if (alt) mods |= KeyModifiers.Alt;
+        if (meta) mods |= KeyModifiers.Meta;
+
+        PhysicalKey pk = MapPhysicalKey(keyName);
+        if (pk != PhysicalKey.Unknown)
+        {
+            var evtType = kind == "up" ? RawKeyEventType.Up : RawKeyEventType.Down;
+            _window.SendKey(new RawKeyEvent(evtType, pk, mods, isRepeat: false, nativeCode: 0, timestamp: _clock.Now));
+        }
+        return RenderFrame();
+    }
+
+    public PreviewInspectResult InspectAt(double x, double y)
+    {
+        Element? hit = _host.Pipeline.HitTest(new Point((float)x, (float)y), ignorePointerEvents: true);
+        if (hit is null)
+            return new PreviewInspectResult(false, null, null, null, null, 0, 0, 0, 0, null, null);
+
+        Rect rect = hit.GetBoundingClientRect();
+        Component? owner = hit.Owner;
+        string? compName = owner?.GetType().Name;
+        string? srcPath = owner?.GetType().GetCustomAttribute<ComponentSourceAttribute>()?.Path;
+        string classes = hit.Classes.Count > 0 ? string.Join(" ", hit.Classes) : string.Empty;
+
+        return new PreviewInspectResult(
+            Found: true,
+            Tag: hit.Tag,
+            Classes: classes,
+            ComponentName: compName,
+            SourcePath: srcPath,
+            X: rect.X,
+            Y: rect.Y,
+            Width: rect.Width,
+            Height: rect.Height,
+            Display: hit.ComputedStyle?.Display.ToString(),
+            Background: hit.ComputedStyle?.BackgroundColor.ToString());
+    }
+
+    public PreviewFrameOutput ApplyStylePatch(string key, string css, bool isAppSheet = false, string? componentTypeName = null, bool isGlobal = false)
+    {
+        HotReloadAgentClient.ApplyStylePatch(key, css, isAppSheet, componentTypeName, isGlobal);
+        return RenderFrame();
+    }
+
+    public PreviewFrameOutput ApplyComponentPatch(
+        string targetTypeName,
+        string patchId,
+        byte[] dllBytes,
+        byte[]? pdbBytes,
+        string? scopedCss,
+        string? globalCss,
+        bool overrideStyles)
+    {
+        Type? resolvedInUserAlc = _userAssembly?.GetType(targetTypeName, throwOnError: false);
+        if (resolvedInUserAlc is null && _componentType is not null
+            && string.Equals(_componentType.FullName, targetTypeName, StringComparison.Ordinal))
+        {
+            resolvedInUserAlc = _componentType;
+        }
+
+        PatchApplyResult res = HotReloadAgentClient.ApplyComponentPatch(
+            targetTypeName, patchId, dllBytes, pdbBytes, scopedCss, globalCss, overrideStyles,
+            explicitTargetType: resolvedInUserAlc);
+        _lastUnhandledError = null;
+        PreviewFrameOutput frame = RenderFrame();
+        return res.Ok ? frame : frame with { Error = res.Error };
+    }
+
+    public PreviewFrameOutput RenderFrame()
+    {
+        var sw = Stopwatch.StartNew();
+        _platform.RunFrame();
+        Bitmap? fb = _window.Framebuffer;
+        byte[] png = fb is not null ? PngCodec.Encode(fb) : Array.Empty<byte>();
+        PixelRect? dmg = _host.LastDamage;
+        string cursor = MapCursorCss(_window.Cursor);
+
+        return new PreviewFrameOutput(
+            Width: fb?.Width ?? (int)_window.ClientSize.Width,
+            Height: fb?.Height ?? (int)_window.ClientSize.Height,
+            Scale: _window.RenderScale,
+            PngBytes: png,
+            Cursor: cursor,
+            FrameMs: sw.ElapsedMilliseconds,
+            DamageX: dmg?.X,
+            DamageY: dmg?.Y,
+            DamageW: dmg?.Width,
+            DamageH: dmg?.Height,
+            Error: _lastUnhandledError);
+    }
+
+    static List<(PreviewVariantDescriptor Desc, MethodInfo? Factory)> DiscoverVariants(Type componentType)
+    {
+        var list = new List<(PreviewVariantDescriptor, MethodInfo?)>();
+
+        // 1. Static [AwAuiPreview] factory methods on the component class
+        foreach (MethodInfo m in componentType.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+        {
+            if (m.GetParameters().Length != 0 || !typeof(Node).IsAssignableFrom(m.ReturnType)) continue;
+            foreach (AwAuiPreviewAttribute attr in m.GetCustomAttributes<AwAuiPreviewAttribute>())
+            {
+                string name = string.IsNullOrWhiteSpace(attr.Name) ? m.Name : attr.Name!;
+                string id = $"method:{m.Name}:{list.Count}";
+                list.Add((new PreviewVariantDescriptor(id, name, attr.Width, attr.Height, attr.Scale, attr.Dark, attr.HighContrast, attr.ReducedMotion), m));
+            }
+        }
+
+        // 2. Class-level [AwAuiPreview] attributes
+        foreach (AwAuiPreviewAttribute attr in componentType.GetCustomAttributes<AwAuiPreviewAttribute>())
+        {
+            string name = string.IsNullOrWhiteSpace(attr.Name) ? componentType.Name : attr.Name!;
+            string id = $"class:{list.Count}";
+            list.Add((new PreviewVariantDescriptor(id, name, attr.Width, attr.Height, attr.Scale, attr.Dark, attr.HighContrast, attr.ReducedMotion), null));
+        }
+
+        // 3. Default zero-config variant
+        if (list.Count == 0)
+        {
+            list.Add((new PreviewVariantDescriptor("default", componentType.Name, 640, 420, 1.0, false, false, false), null));
+        }
+
+        return list;
+    }
+
+    static TextEngine CreateTextEngine(bool useTestEngine, out FontCollection? fontCollection)
+    {
+        fontCollection = null;
+        if (useTestEngine) return new TestTextEngine();
+        try
+        {
+            var fonts = new FontCollection { SystemFonts = SystemFonts.Default };
+            fontCollection = fonts;
+            RegisterFontsInCollection(fonts, Path.Combine(AppContext.BaseDirectory, "Fonts"));
+            return new DefaultTextEngine(fonts);
+        }
+        catch
+        {
+            return new TestTextEngine();
+        }
+    }
+
+    void RegisterFontsFromDirectory(string dir)
+    {
+        if (_fontCollection is not null)
+            RegisterFontsInCollection(_fontCollection, dir);
+    }
+
+    static void RegisterFontsInCollection(FontCollection fonts, string dir)
+    {
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+        foreach (string fontFile in Directory.EnumerateFiles(dir, "*.ttf", SearchOption.AllDirectories))
+        {
+            try { fonts.RegisterFile(fontFile); } catch { }
+        }
+        foreach (string fontFile in Directory.EnumerateFiles(dir, "*.otf", SearchOption.AllDirectories))
+        {
+            try { fonts.RegisterFile(fontFile); } catch { }
+        }
+    }
+
+    static object? ConvertPropValue(Type targetType, string? raw)
+    {
+        if (targetType == typeof(string)) return raw ?? string.Empty;
+        if (targetType == typeof(bool)) return bool.TryParse(raw, out bool b) && b;
+        if (targetType == typeof(int)) return int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int i) ? i : 0;
+        if (targetType == typeof(double)) return double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) ? d : 0.0;
+        if (targetType.IsEnum && !string.IsNullOrEmpty(raw))
+        {
+            try { return Enum.Parse(targetType, raw, ignoreCase: true); } catch { }
+        }
+        return null;
+    }
+
+    static string MapCursorCss(CursorShape shape) => shape switch
+    {
+        CursorShape.Hand => "pointer",
+        CursorShape.IBeam => "text",
+        CursorShape.Crosshair => "crosshair",
+        CursorShape.ResizeVertical => "ns-resize",
+        CursorShape.ResizeHorizontal => "ew-resize",
+        CursorShape.NotAllowed => "not-allowed",
+        CursorShape.Wait => "wait",
+        CursorShape.None => "none",
+        _ => "default",
+    };
+
+    static PhysicalKey MapPhysicalKey(string key) => key switch
+    {
+        "Enter" => PhysicalKey.Enter,
+        "Backspace" => PhysicalKey.Backspace,
+        "Tab" => PhysicalKey.Tab,
+        "Escape" => PhysicalKey.Escape,
+        "Space" or " " => PhysicalKey.Space,
+        "ArrowLeft" => PhysicalKey.ArrowLeft,
+        "ArrowRight" => PhysicalKey.ArrowRight,
+        "ArrowUp" => PhysicalKey.ArrowUp,
+        "ArrowDown" => PhysicalKey.ArrowDown,
+        "Delete" => PhysicalKey.Delete,
+        "Home" => PhysicalKey.Home,
+        "End" => PhysicalKey.End,
+        _ => PhysicalKey.Unknown,
+    };
+
+    void UnloadUserAssembly()
+    {
+        _mountedComponent = null;
+        _componentType = null;
+        _userAssembly = null;
+        _loadedAssemblyPath = null;
+        if (_userAlc is not null)
+        {
+            try { _userAlc.Unload(); } catch { }
+            _userAlc = null;
+        }
+    }
+
+    public void Dispose()
+    {
+        _host.Dispose();
+        _window.Dispose();
+        UnloadUserAssembly();
+    }
+
+    sealed class CollectibleUserAssemblyContext : AssemblyLoadContext
+    {
+        readonly AssemblyDependencyResolver _resolver;
+
+        public CollectibleUserAssemblyContext(string assemblyPath)
+            : base($"AwAUI.PreviewUser.{Path.GetFileNameWithoutExtension(assemblyPath)}", isCollectible: true)
+        {
+            _resolver = new AssemblyDependencyResolver(assemblyPath);
+        }
+
+        protected override Assembly? Load(AssemblyName assemblyName)
+        {
+            // Share AwAUI core assemblies with the worker's Default ALC so UIHost & Component types match
+            if (assemblyName.Name is not null && assemblyName.Name.StartsWith("AwAUI.", StringComparison.Ordinal))
+            {
+                foreach (Assembly loaded in Default.Assemblies)
+                {
+                    if (string.Equals(loaded.GetName().Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase))
+                        return loaded;
+                }
+            }
+
+            string? resolvedPath = _resolver.ResolveAssemblyToPath(assemblyName);
+            if (resolvedPath is not null && File.Exists(resolvedPath))
+            {
+                byte[] bytes = File.ReadAllBytes(resolvedPath);
+                using var ms = new MemoryStream(bytes, writable: false);
+                return LoadFromStream(ms);
+            }
+
+            return null;
+        }
+    }
+}

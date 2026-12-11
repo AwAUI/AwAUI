@@ -121,11 +121,16 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
         options.TryGetValue("build_property.AwAUIMarkupBuiltInNamespaces", out var builtIns);
         options.TryGetValue("build_property.AwAUICssMinify", out var minifyCss);
         options.TryGetValue("build_property.AwAUIDirectBindings", out var directBindings);
+        options.TryGetValue("build_property.AwAUIHotReloadHooks", out var hotReloadHooks);
+        options.TryGetValue("build_property.Configuration", out var configuration);
         if (string.IsNullOrWhiteSpace(root)) root = assemblyName;
         bool minify = !string.Equals(minifyCss?.Trim(), "false", StringComparison.OrdinalIgnoreCase);
         bool direct = string.Equals(directBindings?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+        bool hrHooks = !string.IsNullOrWhiteSpace(hotReloadHooks)
+            ? string.Equals(hotReloadHooks!.Trim(), "true", StringComparison.OrdinalIgnoreCase)
+            : string.Equals(configuration?.Trim(), "Debug", StringComparison.OrdinalIgnoreCase);
         return new ProjectSettings(SanitizeNamespace(root!.Trim()), string.IsNullOrWhiteSpace(dir) ? null : dir,
-            ParseNamespaces(namespaces), ParseBuiltInNamespaces(builtIns), minify, direct);
+            ParseNamespaces(namespaces), ParseBuiltInNamespaces(builtIns), minify, direct, hrHooks);
     }
 
     /// <summary>
@@ -282,6 +287,7 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
             GlobalStyleSheet = decl.Input.GlobalCss,
             MinifyCss = decl.Input.MinifyCss,
             DirectBindings = decl.Input.DirectBindings,
+            EmitHotReloadHooks = file.EmitHotReloadHooks,
         };
         return MarkupCompiler.Compile(decl.Input.Text, decl.Input.Path, options);
     }

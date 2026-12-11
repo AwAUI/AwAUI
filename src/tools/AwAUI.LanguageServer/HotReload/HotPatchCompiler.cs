@@ -1,0 +1,894 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using AwAUI.LanguageServer.Workspace;
+using AwAUI.Markup.Compiler;
+using AwAUI.Markup.Compiler.CodeGen;
+using AwAUI.Tailwind;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Emit;
+
+namespace AwAUI.LanguageServer.HotReload;
+
+/// <summary>Result of compiling an <c>.awaui</c> edit into an in-memory Hot-Swap patch assembly + Portable PDB.</summary>
+public sealed record HotPatchCompileResult(
+    bool Ok,
+    string? TargetTypeName,
+    string PatchId,
+    byte[]? DllBytes,
+    byte[]? PdbBytes,
+    string? ScopedCss,
+    string? GlobalCss,
+    bool OverrideStyles,
+    string? TailwindCss,
+    string? TailwindKey,
+    string? Error,
+    string? GeneratedPatchSource = null);
+
+/// <summary>
+/// Compiles an edited <c>.awaui</c> component into a tiny standalone patch assembly (DLL + Portable PDB)
+/// using .NET <c>[UnsafeAccessor]</c> to access private/protected members on the live component instance,
+/// and <c>HotReloadRegistry.GetOrAddSlot</c> for newly added fields during a debug session.
+/// <para>
+/// Because the emitted patch contains <c>#line</c> directives pointing back to the original <c>.awaui</c>
+/// file and a Portable PDB, loading it via <see cref="System.Runtime.Loader.AssemblyLoadContext.LoadFromStream(Stream, Stream?)"/>
+/// automatically triggers <c>ICorDebugManagedCallback::LoadModule</c>, binding IDE breakpoints to the
+/// hot-reloaded code in VS Code (<c>vsdbg</c>/<c>netcoredbg</c>) and JetBrains Rider.
+/// </para>
+/// </summary>
+public static class HotPatchCompiler
+{
+    static long s_patchCounter;
+
+    public static HotPatchCompileResult CompileAwauiPatch(
+        string awauiText,
+        string filePath,
+        ProjectContext? project,
+        IReadOnlyList<MetadataReference>? extraReferences = null,
+        string? explicitNamespace = null,
+        string? explicitClassName = null)
+    {
+        string patchId = $"{Environment.TickCount64:x}_{System.Threading.Interlocked.Increment(ref s_patchCounter)}";
+
+        try
+        {
+            string ns = explicitNamespace ?? project?.InferNamespace(filePath) ?? "AwAUI.Generated";
+            string className = explicitClassName ?? ProjectContext.SanitizeIdentifier(Path.GetFileNameWithoutExtension(filePath));
+            if (string.IsNullOrEmpty(className)) className = "Component";
+
+            IReadOnlyList<string> imports = project?.GetImportsForFile(filePath) ?? Array.Empty<string>();
+            string? scopedSidecar = File.Exists(filePath + ".css") ? File.ReadAllText(filePath + ".css") : null;
+            string? globalSidecar = File.Exists(filePath + ".global.css") ? File.ReadAllText(filePath + ".global.css") : null;
+
+            // Compile markup with enhanced #line directives and no Props glue (the live class already exists!)
+            var emitOpts = new CSharpEmitOptions
+            {
+                Namespace = ns,
+                ClassName = className,
+                LineDirectiveMode = LineDirectiveMode.Enhanced,
+                EmitSourceMappings = false,
+                LineDirectivePath = filePath,
+                Imports = imports,
+                ScopedStyleSheet = scopedSidecar,
+                GlobalStyleSheet = globalSidecar,
+                EmitPropsGlue = false,
+                EmitNullableRestore = true,
+                EmitHotReloadHooks = false,
+            };
+
+            // Provide Roslyn ComponentCatalog if project is available
+            ProjectedDocument? projected = project?.ProjectAwauiDocument(
+                RoslynIntelliSensePathToUri(filePath),
+                filePath,
+                awauiText);
+            if (projected is not null && projected.RoslynCompilation is not null && project is not null)
+            {
+                emitOpts.Catalog = new RoslynComponentCatalog(
+                    projected.RoslynCompilation,
+                    project.ExtraMarkupNamespaces,
+                    project.BuiltInMarkupNamespaces);
+            }
+
+            MarkupCompilation compiled = MarkupCompiler.Compile(awauiText, filePath, emitOpts);
+            var markupErrors = compiled.Diagnostics.Where(d => d.IsError).ToList();
+            if (markupErrors.Count > 0)
+            {
+                return Failure(patchId, string.Join("; ", markupErrors.Select(e => $"{e.Code}: {e.Message}")));
+            }
+
+            string targetFullName = string.IsNullOrEmpty(compiled.Namespace)
+                ? compiled.ClassName
+                : $"{compiled.Namespace}.{compiled.ClassName}";
+
+            // Gather metadata references: project references + project built TargetPath + any caller extras
+            var refs = new List<MetadataReference>();
+            var seenRefPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (extraReferences is not null)
+                refs.AddRange(extraReferences);
+
+            if (project is not null)
+            {
+                foreach (string rp in project.ReferencePaths)
+                {
+                    if (seenRefPaths.Add(rp) && MetadataReferenceCache.TryGet(rp) is MetadataReference mr)
+                        refs.Add(mr);
+                }
+                if (!string.IsNullOrEmpty(project.TargetPath) && File.Exists(project.TargetPath)
+                    && seenRefPaths.Add(project.TargetPath!)
+                    && MetadataReferenceCache.TryGet(project.TargetPath!) is MetadataReference targetRef)
+                {
+                    refs.Add(targetRef);
+                }
+            }
+
+            if (refs.Count == 0)
+            {
+                refs.AddRange(MetadataReferenceCache.GetDefaultTrustedReferences());
+            }
+
+            // Build probe compilation to inspect the LIVE target type's existing members (from TargetPath / extraReferences)
+            var parseOpts = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+            var probeComp = CSharpCompilation.Create(
+                $"AwAUI.HotPatchProbe.{patchId}",
+                syntaxTrees: Array.Empty<SyntaxTree>(),
+                references: refs,
+                options: new CSharpCompilationOptions(
+                    OutputKind.DynamicallyLinkedLibrary,
+                    allowUnsafe: true,
+                    metadataImportOptions: MetadataImportOptions.All));
+
+            INamedTypeSymbol? targetType = probeComp.GetTypeByMetadataName(targetFullName);
+            if (targetType is null)
+            {
+                return Failure(patchId, $"Target component type '{targetFullName}' not found in compiled assemblies. Build once before F5 hot reload.");
+            }
+
+            if (targetType.IsGenericType)
+            {
+                return Failure(patchId, $"Generic component '{targetFullName}' hot-swap requires standard EnC or rebuild.");
+            }
+
+            // Transform generated partial class into standalone static patch class using [UnsafeAccessor] + HotReloadSlots
+            IReadOnlyList<string> globalUsings = CollectProjectGlobalUsings(projected?.RoslynCompilation);
+            string patchSource = TransformToPatchClass(compiled.GeneratedCode, targetType, patchId, compiled.StyleScope, globalUsings);
+            SyntaxTree patchTree = CSharpSyntaxTree.ParseText(patchSource, parseOpts, path: filePath + $".hotpatch.{patchId}.cs", encoding: Encoding.UTF8);
+
+            var patchComp = CSharpCompilation.Create(
+                $"AwAUI.HotPatch.{patchId}",
+                syntaxTrees: new[] { patchTree },
+                references: refs,
+                options: new CSharpCompilationOptions(
+                    OutputKind.DynamicallyLinkedLibrary,
+                    optimizationLevel: OptimizationLevel.Debug,
+                    nullableContextOptions: NullableContextOptions.Disable,
+                    allowUnsafe: true));
+
+            using var dllMs = new MemoryStream();
+            using var pdbMs = new MemoryStream();
+            var emitOptions = new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb);
+            EmitResult emitResult = patchComp.Emit(dllMs, pdbMs, options: emitOptions);
+
+            if (!emitResult.Success)
+            {
+                string errs = string.Join("\n", emitResult.Diagnostics
+                    .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
+                    .Select(d => $"{d.Id}: {d.GetMessage()}"));
+                return Failure(patchId, errs, patchSource);
+            }
+
+            // Compile incremental Tailwind CSS if project uses Tailwind
+            string? twCss = null;
+            string? twKey = null;
+            if (project is not null && project.TailwindStylesheets.Count > 0)
+            {
+                try
+                {
+                    TailwindCompiler tw = project.GetTailwindCompiler();
+                    var candidates = CandidateScanner.Extract(awauiText);
+                    if (candidates.Count > 0)
+                    {
+                        twCss = tw.Build(candidates);
+                        twKey = $"tailwind-hotreload:{project.AssemblyName}";
+                    }
+                }
+                catch
+                {
+                    // Non-fatal if Tailwind compilation fails during partial edit
+                }
+            }
+
+            return new HotPatchCompileResult(
+                Ok: true,
+                TargetTypeName: targetFullName,
+                PatchId: patchId,
+                DllBytes: dllMs.ToArray(),
+                PdbBytes: pdbMs.ToArray(),
+                ScopedCss: compiled.ScopedStyleSheet,
+                GlobalCss: compiled.GlobalStyleSheet,
+                OverrideStyles: true,
+                TailwindCss: twCss,
+                TailwindKey: twKey,
+                Error: null,
+                GeneratedPatchSource: patchSource);
+        }
+        catch (Exception ex)
+        {
+            return Failure(patchId, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Rewrites a compiled component partial class into a standalone static patch class:
+    /// <c>public static global::AwAUI.UI.Node Build(global::AwAUI.UI.Component __rawSelf)</c>.
+    /// </summary>
+    static string TransformToPatchClass(
+        string generatedCode,
+        INamedTypeSymbol targetType,
+        string patchId,
+        string? styleScope,
+        IReadOnlyList<string>? extraGlobalUsings = null)
+    {
+        SyntaxTree tree = CSharpSyntaxTree.ParseText(generatedCode, CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview));
+        CompilationUnitSyntax root = tree.GetCompilationUnitRoot();
+
+        ClassDeclarationSyntax? classDecl = root.DescendantNodes().OfType<ClassDeclarationSyntax>().FirstOrDefault();
+        if (classDecl is null)
+            throw new InvalidOperationException("No component class declaration found in generated C#.");
+
+        string targetTypeGlobal = targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+        // Index existing members on live targetType (including base chain!)
+        var existingFields = new Dictionary<string, IFieldSymbol>(StringComparer.Ordinal);
+        var existingConsts = new Dictionary<string, IFieldSymbol>(StringComparer.Ordinal);
+        var existingProps = new Dictionary<string, IPropertySymbol>(StringComparer.Ordinal);
+        var existingMethods = new Dictionary<string, List<IMethodSymbol>>(StringComparer.Ordinal);
+
+        for (INamedTypeSymbol? cur = targetType; cur is not null; cur = cur.BaseType)
+        {
+            foreach (ISymbol m in cur.GetMembers())
+            {
+                switch (m)
+                {
+                    case IFieldSymbol f when !f.IsImplicitlyDeclared
+                        && f.Name is not ("__StyleScope" or "StyleSheetSource" or "GlobalStyleSheetSource"):
+                        if (f.IsConst)
+                        {
+                            if (!existingConsts.ContainsKey(f.Name))
+                                existingConsts[f.Name] = f;
+                        }
+                        else if (!existingFields.ContainsKey(f.Name))
+                        {
+                            existingFields[f.Name] = f;
+                        }
+                        break;
+                    case IPropertySymbol p when !p.IsIndexer && !existingProps.ContainsKey(p.Name):
+                        existingProps[p.Name] = p;
+                        break;
+                    case IMethodSymbol meth when meth.MethodKind == MethodKind.Ordinary:
+                        if (!existingMethods.TryGetValue(meth.Name, out var list))
+                        {
+                            list = new List<IMethodSymbol>();
+                            existingMethods[meth.Name] = list;
+                        }
+                        list.Add(meth);
+                        break;
+                }
+            }
+        }
+
+        // Inspect members declared inside the edited component class
+        MethodDeclarationSyntax? buildMethod = null;
+        var patchHelperMethods = new List<MethodDeclarationSyntax>();
+        var patchHelperMethodMap = new Dictionary<string, MethodDeclarationSyntax>(StringComparer.Ordinal);
+        var patchHelperProps = new Dictionary<string, PropertyDeclarationSyntax>(StringComparer.Ordinal);
+        var newSlotFields = new Dictionary<string, (string TypeName, string Initializer)>(StringComparer.Ordinal);
+        var patchStaticFields = new List<FieldDeclarationSyntax>();
+        var patchStaticFieldNames = new HashSet<string>(StringComparer.Ordinal);
+        var patchEventCacheLocals = new List<(string Name, string TypeName)>();
+        var usedPrivateFieldAccessors = new Dictionary<string, IFieldSymbol>(StringComparer.Ordinal);
+        var usedPrivatePropGetters = new Dictionary<string, IPropertySymbol>(StringComparer.Ordinal);
+        var usedPrivatePropSetters = new Dictionary<string, IPropertySymbol>(StringComparer.Ordinal);
+        var usedPrivateMethodAccessors = new Dictionary<string, IMethodSymbol>(StringComparer.Ordinal);
+
+        foreach (MemberDeclarationSyntax member in classDecl.Members)
+        {
+            switch (member)
+            {
+                case MethodDeclarationSyntax m when m.Identifier.ValueText == "Build" && m.ParameterList.Parameters.Count == 0:
+                    buildMethod = m;
+                    break;
+
+                case MethodDeclarationSyntax m when m.Identifier.ValueText is not ("PropsEqual" or "AdoptProps" or "CanAdoptProps"):
+                    patchHelperMethods.Add(m);
+                    patchHelperMethodMap[m.Identifier.ValueText] = m;
+                    break;
+
+                case PropertyDeclarationSyntax p when p.Identifier.ValueText is not ("ScopedStyleSheet" or "GlobalStyleSheet" or "StyleSheetSource" or "GlobalStyleSheetSource"):
+                    // Handle computed / expression-bodied properties in @code (e.g. `private string Label => ...;`)
+                    if (p.ExpressionBody is not null || (p.AccessorList is not null && p.AccessorList.Accessors.Any(a => a.Body is not null || a.ExpressionBody is not null)))
+                    {
+                        patchHelperProps[p.Identifier.ValueText] = p;
+                    }
+                    break;
+
+                case FieldDeclarationSyntax f:
+                    bool isStatic = f.Modifiers.Any(mod => mod.IsKind(SyntaxKind.StaticKeyword) || mod.IsKind(SyntaxKind.ConstKeyword));
+                    foreach (VariableDeclaratorSyntax v in f.Declaration.Variables)
+                    {
+                        string fname = v.Identifier.ValueText;
+                        if (fname is "__StyleScope" or "StyleSheetSource" or "GlobalStyleSheetSource")
+                            continue;
+
+                        if (isStatic)
+                        {
+                            patchStaticFields.Add(f);
+                            foreach (VariableDeclaratorSyntax sv in f.Declaration.Variables)
+                                patchStaticFieldNames.Add(sv.Identifier.ValueText);
+                            break;
+                        }
+
+                        if (fname.StartsWith("__hs", StringComparison.Ordinal) || fname.StartsWith("__hr", StringComparison.Ordinal))
+                        {
+                            patchEventCacheLocals.Add((fname, f.Declaration.Type.ToString()));
+                            continue;
+                        }
+
+                        if (!existingFields.ContainsKey(fname))
+                        {
+                            // Newly added instance field (State<T> OR mutable int/string/etc.) -> HotReloadBox<T>!
+                            string typeName = f.Declaration.Type.ToString();
+                            string init = v.Initializer is not null
+                                ? v.Initializer.Value.ToString()
+                                : $"default({typeName})!";
+                            newSlotFields[fname] = (typeName, init);
+                        }
+                    }
+                    break;
+            }
+        }
+
+        if (buildMethod is null)
+            throw new InvalidOperationException("Generated component does not contain Build().");
+
+        var rewriter = new InstanceMemberRewriter(
+            targetType,
+            existingFields,
+            existingConsts,
+            patchStaticFieldNames,
+            existingProps,
+            existingMethods,
+            newSlotFields,
+            patchHelperMethodMap,
+            patchHelperProps,
+            usedPrivateFieldAccessors,
+            usedPrivatePropGetters,
+            usedPrivatePropSetters,
+            usedPrivateMethodAccessors);
+
+        // Rewrite Build() body, @code helper methods, and @code computed properties
+        var rewrittenBuildBody = (BlockSyntax)rewriter.Visit(buildMethod.Body!)!;
+        var rewrittenHelpers = new List<string>(patchHelperMethods.Count + patchHelperProps.Count);
+        foreach (MethodDeclarationSyntax helper in patchHelperMethods)
+        {
+            rewrittenHelpers.Add(RewriteHelperMethod(helper, targetTypeGlobal, rewriter));
+        }
+        foreach (PropertyDeclarationSyntax prop in patchHelperProps.Values)
+        {
+            rewrittenHelpers.Add(RewriteHelperProperty(prop, targetTypeGlobal, rewriter));
+        }
+
+        // Collect all using directives from the generated unit + implicit usings + project global usings + ancestor namespaces
+        var usings = new List<string>();
+        var seenUsings = new HashSet<string>(StringComparer.Ordinal);
+        void AddUsing(string uLine)
+        {
+            string trimmed = uLine.Trim();
+            if (trimmed.StartsWith("global using ", StringComparison.Ordinal))
+                trimmed = trimmed.Substring("global ".Length);
+            if (!string.IsNullOrEmpty(trimmed) && seenUsings.Add(trimmed))
+                usings.Add(trimmed);
+        }
+
+        AddUsing("using System;");
+        AddUsing("using System.Collections.Generic;");
+        AddUsing("using System.IO;");
+        AddUsing("using System.Linq;");
+        AddUsing("using System.Runtime.CompilerServices;");
+        AddUsing("using System.Threading;");
+        AddUsing("using System.Threading.Tasks;");
+
+        if (extraGlobalUsings is not null)
+        {
+            foreach (string gu in extraGlobalUsings) AddUsing(gu);
+        }
+
+        foreach (UsingDirectiveSyntax u in root.DescendantNodes().OfType<UsingDirectiveSyntax>())
+        {
+            AddUsing(u.WithoutTrivia().ToFullString());
+        }
+
+        // In C#, a class inside `namespace A.B.C` automatically sees types in `A.B.C`, `A.B`, and `A`.
+        // Since the hot-patch static class lives in the global namespace, import every enclosing namespace!
+        for (INamespaceSymbol? curNs = targetType.ContainingNamespace;
+             curNs is not null && !curNs.IsGlobalNamespace;
+             curNs = curNs.ContainingNamespace)
+        {
+            string nsName = curNs.ToDisplayString();
+            if (!string.IsNullOrEmpty(nsName))
+                AddUsing($"using {nsName};");
+        }
+
+        var sb = new StringBuilder(4096);
+        sb.AppendLine("// <auto-generated hot-reload patch/>");
+        sb.AppendLine("#pragma warning disable");
+        sb.AppendLine("#nullable disable");
+        foreach (string u in usings) sb.AppendLine(u);
+
+        sb.AppendLine();
+        sb.Append("public static class AwAuiHotPatch_").Append(patchId).AppendLine();
+        sb.AppendLine("{");
+
+        if (!string.IsNullOrEmpty(styleScope))
+        {
+            sb.Append("    private const string __StyleScope = \"").Append(styleScope!.Replace("\"", "\\\"")).AppendLine("\";");
+        }
+
+        foreach (FieldDeclarationSyntax sf in patchStaticFields)
+        {
+            sb.Append("    ").AppendLine(sf.WithoutTrivia().ToFullString().Trim());
+        }
+
+        // Emit [UnsafeAccessor] shims for accessed private/protected fields & properties on the live target instance
+        foreach (var kv in usedPrivateFieldAccessors)
+        {
+            IFieldSymbol f = kv.Value;
+            string fieldType = f.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            string declaringType = f.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            string kind = f.IsStatic ? "StaticField" : "Field";
+            sb.Append($"    [UnsafeAccessor(UnsafeAccessorKind.{kind}, Name = \"{f.Name}\")]")
+              .AppendLine();
+            sb.AppendLine($"    private static extern ref {fieldType} __hrField_{f.Name}({declaringType} target);");
+        }
+
+        foreach (var kv in usedPrivatePropGetters)
+        {
+            IPropertySymbol p = kv.Value;
+            string propType = p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            string declaringType = p.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            string kind = p.IsStatic ? "StaticMethod" : "Method";
+            sb.AppendLine($"    [UnsafeAccessor(UnsafeAccessorKind.{kind}, Name = \"get_{p.Name}\")]");
+            sb.AppendLine($"    private static extern {propType} __hrGet_{p.Name}({declaringType} target);");
+        }
+
+        foreach (var kv in usedPrivatePropSetters)
+        {
+            IPropertySymbol p = kv.Value;
+            string propType = p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            string declaringType = p.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            string kind = p.IsStatic ? "StaticMethod" : "Method";
+            sb.AppendLine($"    [UnsafeAccessor(UnsafeAccessorKind.{kind}, Name = \"set_{p.Name}\")]");
+            sb.AppendLine($"    private static extern void __hrSet_{p.Name}({declaringType} target, {propType} value);");
+        }
+
+        foreach (var kv in usedPrivateMethodAccessors)
+        {
+            IMethodSymbol m = kv.Value;
+            string retType = m.ReturnsVoid ? "void" : m.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            string declaringType = m.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            string kind = m.IsStatic ? "StaticMethod" : "Method";
+            var parms = new List<string> { $"{declaringType} target" };
+            for (int pi = 0; pi < m.Parameters.Length; pi++)
+            {
+                IParameterSymbol ps = m.Parameters[pi];
+                parms.Add($"{ps.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)} p{pi}");
+            }
+            sb.AppendLine($"    [UnsafeAccessor(UnsafeAccessorKind.{kind}, Name = \"{m.Name}\")]");
+            sb.AppendLine($"    private static extern {retType} __hrCall_{m.Name}({string.Join(", ", parms)});");
+        }
+
+        // Emit Build(Component __rawSelf) entry point preserving #line directives!
+        sb.AppendLine();
+        sb.AppendLine("    public static global::AwAUI.UI.Node Build(global::AwAUI.UI.Component __rawSelf)");
+        sb.AppendLine("    {");
+        sb.AppendLine($"        var __self = ({targetTypeGlobal})__rawSelf;");
+        foreach (var ec in patchEventCacheLocals)
+            sb.AppendLine($"        {ec.TypeName} {ec.Name} = default;");
+        foreach (StatementSyntax stmt in rewrittenBuildBody.Statements)
+        {
+            sb.AppendLine(stmt.ToFullString());
+        }
+        sb.AppendLine("    }");
+
+        foreach (string helperCode in rewrittenHelpers)
+        {
+            sb.AppendLine();
+            sb.AppendLine(helperCode);
+        }
+
+        sb.AppendLine("}");
+        return sb.ToString();
+    }
+
+    static string RewriteHelperMethod(MethodDeclarationSyntax method, string targetTypeGlobal, InstanceMemberRewriter rewriter)
+    {
+        bool isStatic = method.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword));
+        bool isAsync = method.Modifiers.Any(m => m.IsKind(SyntaxKind.AsyncKeyword));
+
+        string asyncMod = isAsync ? "async " : string.Empty;
+        string retType = method.ReturnType.ToString();
+        string name = method.Identifier.ValueText;
+        string typeParams = method.TypeParameterList?.ToString() ?? string.Empty;
+
+        var paramList = new List<string>();
+        if (!isStatic) paramList.Add($"{targetTypeGlobal} __self");
+        foreach (ParameterSyntax p in method.ParameterList.Parameters)
+            paramList.Add(p.ToString());
+
+        string bodyText;
+        if (method.Body is not null)
+        {
+            var visited = (BlockSyntax)rewriter.Visit(method.Body)!;
+            bodyText = visited.ToFullString();
+        }
+        else if (method.ExpressionBody is not null)
+        {
+            var visited = (ArrowExpressionClauseSyntax)rewriter.Visit(method.ExpressionBody)!;
+            bodyText = visited.ToFullString() + ";";
+        }
+        else
+        {
+            bodyText = "{ }";
+        }
+
+        return $"    private static {asyncMod}{retType} __hrPatch_{name}{typeParams}({string.Join(", ", paramList)})\n    {bodyText}";
+    }
+
+    static string RewriteHelperProperty(PropertyDeclarationSyntax prop, string targetTypeGlobal, InstanceMemberRewriter rewriter)
+    {
+        string retType = prop.Type.ToString();
+        string name = prop.Identifier.ValueText;
+        if (prop.ExpressionBody is not null)
+        {
+            var visited = (ArrowExpressionClauseSyntax)rewriter.Visit(prop.ExpressionBody)!;
+            return $"    private static {retType} __hrPatchProp_{name}({targetTypeGlobal} __self) {visited.ToFullString()};";
+        }
+        AccessorDeclarationSyntax? getter = prop.AccessorList?.Accessors.FirstOrDefault(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
+        if (getter?.Body is not null)
+        {
+            var visited = (BlockSyntax)rewriter.Visit(getter.Body)!;
+            return $"    private static {retType} __hrPatchProp_{name}({targetTypeGlobal} __self)\n    {visited.ToFullString()}";
+        }
+        if (getter?.ExpressionBody is not null)
+        {
+            var visited = (ArrowExpressionClauseSyntax)rewriter.Visit(getter.ExpressionBody)!;
+            return $"    private static {retType} __hrPatchProp_{name}({targetTypeGlobal} __self) {visited.ToFullString()};";
+        }
+        return $"    private static {retType} __hrPatchProp_{name}({targetTypeGlobal} __self) => default!;";
+    }
+
+    static HotPatchCompileResult Failure(string patchId, string error, string? generatedSource = null) =>
+        new(false, null, patchId, null, null, null, null, false, null, null, error, generatedSource);
+
+    static string RoslynIntelliSensePathToUri(string path)
+    {
+        try { return new Uri(Path.GetFullPath(path)).AbsoluteUri; }
+        catch { return "file:///" + path.Replace('\\', '/').TrimStart('/'); }
+    }
+
+    /// <summary>
+    /// Rewrites unqualified / <c>this.</c>-qualified member accesses inside <c>Build()</c> and
+    /// <c>@code</c> helper methods so they operate on <c>__self</c> using <c>[UnsafeAccessor]</c>
+    /// or <c>HotReloadRegistry.GetOrAddSlot</c>.
+    /// </summary>
+    sealed class InstanceMemberRewriter : CSharpSyntaxRewriter
+    {
+        readonly INamedTypeSymbol _targetType;
+        readonly Dictionary<string, IFieldSymbol> _existingFields;
+        readonly Dictionary<string, IFieldSymbol> _existingConsts;
+        readonly HashSet<string> _patchStaticFieldNames;
+        readonly Dictionary<string, IPropertySymbol> _existingProps;
+        readonly Dictionary<string, List<IMethodSymbol>> _existingMethods;
+        readonly Dictionary<string, (string TypeName, string Initializer)> _newSlotFields;
+        readonly Dictionary<string, MethodDeclarationSyntax> _patchHelperMethods;
+        readonly Dictionary<string, PropertyDeclarationSyntax> _patchHelperProps;
+        readonly Dictionary<string, IFieldSymbol> _usedPrivateFields;
+        readonly Dictionary<string, IPropertySymbol> _usedPrivatePropGetters;
+        readonly Dictionary<string, IPropertySymbol> _usedPrivatePropSetters;
+        readonly Dictionary<string, IMethodSymbol> _usedPrivateMethods;
+
+        public InstanceMemberRewriter(
+            INamedTypeSymbol targetType,
+            Dictionary<string, IFieldSymbol> existingFields,
+            Dictionary<string, IFieldSymbol> existingConsts,
+            HashSet<string> patchStaticFieldNames,
+            Dictionary<string, IPropertySymbol> existingProps,
+            Dictionary<string, List<IMethodSymbol>> existingMethods,
+            Dictionary<string, (string TypeName, string Initializer)> newSlotFields,
+            Dictionary<string, MethodDeclarationSyntax> patchHelperMethods,
+            Dictionary<string, PropertyDeclarationSyntax> patchHelperProps,
+            Dictionary<string, IFieldSymbol> usedPrivateFields,
+            Dictionary<string, IPropertySymbol> usedPrivatePropGetters,
+            Dictionary<string, IPropertySymbol> usedPrivatePropSetters,
+            Dictionary<string, IMethodSymbol> usedPrivateMethods)
+        {
+            _targetType = targetType;
+            _existingFields = existingFields;
+            _existingConsts = existingConsts;
+            _patchStaticFieldNames = patchStaticFieldNames;
+            _existingProps = existingProps;
+            _existingMethods = existingMethods;
+            _newSlotFields = newSlotFields;
+            _patchHelperMethods = patchHelperMethods;
+            _patchHelperProps = patchHelperProps;
+            _usedPrivateFields = usedPrivateFields;
+            _usedPrivatePropGetters = usedPrivatePropGetters;
+            _usedPrivatePropSetters = usedPrivatePropSetters;
+            _usedPrivateMethods = usedPrivateMethods;
+        }
+
+        public override SyntaxNode? VisitThisExpression(ThisExpressionSyntax node) =>
+            SyntaxFactory.IdentifierName("__self").WithTriviaFrom(node);
+
+        public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node)
+        {
+            // Rewrite direct calls to edited `@code` helper methods: Foo(a, b) -> __hrPatch_Foo(__self, a, b)
+            if (node.Expression is IdentifierNameSyntax id && _patchHelperMethods.TryGetValue(id.Identifier.ValueText, out MethodDeclarationSyntax? helper))
+            {
+                bool isStatic = helper.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword));
+                var visitedArgs = (ArgumentListSyntax)Visit(node.ArgumentList)!;
+                var newArgs = isStatic
+                    ? visitedArgs.Arguments
+                    : visitedArgs.Arguments.Insert(0, SyntaxFactory.Argument(SyntaxFactory.IdentifierName("__self")));
+                return node
+                    .WithExpression(SyntaxFactory.IdentifierName("__hrPatch_" + id.Identifier.ValueText).WithTriviaFrom(id))
+                    .WithArgumentList(visitedArgs.WithArguments(newArgs));
+            }
+
+            if (node.Expression is MemberAccessExpressionSyntax ma
+                && ma.Expression is ThisExpressionSyntax
+                && _patchHelperMethods.TryGetValue(ma.Name.Identifier.ValueText, out MethodDeclarationSyntax? thisHelper))
+            {
+                bool isStatic = thisHelper.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword));
+                var visitedArgs = (ArgumentListSyntax)Visit(node.ArgumentList)!;
+                var newArgs = isStatic
+                    ? visitedArgs.Arguments
+                    : visitedArgs.Arguments.Insert(0, SyntaxFactory.Argument(SyntaxFactory.IdentifierName("__self")));
+                return node
+                    .WithExpression(SyntaxFactory.IdentifierName("__hrPatch_" + ma.Name.Identifier.ValueText).WithTriviaFrom(ma))
+                    .WithArgumentList(visitedArgs.WithArguments(newArgs));
+            }
+
+            // Rewrite calls to existing private/protected methods (e.g. declared in .awaui.cs code-behind!) via [UnsafeAccessor]
+            if (node.Expression is IdentifierNameSyntax privId
+                && _existingMethods.TryGetValue(privId.Identifier.ValueText, out List<IMethodSymbol>? overloads))
+            {
+                int argCount = node.ArgumentList.Arguments.Count;
+                IMethodSymbol? privMatch = overloads.FirstOrDefault(m =>
+                    !m.IsStatic && m.DeclaredAccessibility != Accessibility.Public && m.Parameters.Length == argCount && !m.IsGenericMethod);
+                if (privMatch is not null)
+                {
+                    _usedPrivateMethods[privMatch.Name] = privMatch;
+                    var visitedArgs = (ArgumentListSyntax)Visit(node.ArgumentList)!;
+                    var newArgs = visitedArgs.Arguments.Insert(0, SyntaxFactory.Argument(SyntaxFactory.IdentifierName("__self")));
+                    return node
+                        .WithExpression(SyntaxFactory.IdentifierName("__hrCall_" + privMatch.Name).WithTriviaFrom(privId))
+                        .WithArgumentList(visitedArgs.WithArguments(newArgs));
+                }
+            }
+
+            return base.VisitInvocationExpression(node);
+        }
+
+        public override SyntaxNode? VisitAssignmentExpression(AssignmentExpressionSyntax node)
+        {
+            // Handle `privateProp = val` -> `__hrSet_privateProp(__self, val)`
+            if (node.IsKind(SyntaxKind.SimpleAssignmentExpression)
+                && node.Left is IdentifierNameSyntax id
+                && _existingProps.TryGetValue(id.Identifier.ValueText, out IPropertySymbol? prop)
+                && prop.SetMethod is not null
+                && prop.SetMethod.DeclaredAccessibility != Accessibility.Public)
+            {
+                _usedPrivatePropSetters[prop.Name] = prop;
+                var right = (ExpressionSyntax)Visit(node.Right)!;
+                return SyntaxFactory.ParseExpression($"__hrSet_{prop.Name}(__self, {right})").WithTriviaFrom(node);
+            }
+
+            return base.VisitAssignmentExpression(node);
+        }
+
+        public override SyntaxNode? VisitIdentifierName(IdentifierNameSyntax node)
+        {
+            string name = node.Identifier.ValueText;
+
+            // Don't rewrite member access RHS (foo.Bar), object initializer LHS (new X { Prop = 1 }), named args (arg: val), or type names
+            if (node.Parent is MemberAccessExpressionSyntax ma && ma.Name == node)
+                return node;
+            if (node.Parent is AssignmentExpressionSyntax assign && assign.Left == node && assign.Parent is InitializerExpressionSyntax)
+                return node;
+            if (node.Parent is NameColonSyntax)
+                return node;
+            if (node.Parent is VariableDeclarationSyntax vd && vd.Type == node)
+                return node;
+            if (node.Parent is ObjectCreationExpressionSyntax oc && oc.Type == node)
+                return node;
+            if (node.Parent is ParameterSyntax ps && ps.Type == node)
+                return node;
+
+            // 0. Static/const fields emitted directly on the patch class (e.g. __StyleScope or `@code` consts)
+            if (name is "__StyleScope" or "StyleSheetSource" or "GlobalStyleSheetSource" || _patchStaticFieldNames.Contains(name))
+                return node;
+
+            // 1. Newly added field during debug session -> HotReloadBox<T>.Value (supports mutable int/string/State<T>!)
+            if (_newSlotFields.TryGetValue(name, out var slot))
+            {
+                if (node.Parent is ArgumentSyntax arg && arg.RefKindKeyword.IsKind(SyntaxKind.RefKeyword))
+                    return node;
+
+                return SyntaxFactory.ParseExpression(
+                    $"(global::AwAUI.UI.HotReload.HotReloadRegistry.GetOrAddBox<{slot.TypeName}>(__self, \"{name}\", static () => {slot.Initializer}).Value)")
+                    .WithTriviaFrom(node);
+            }
+
+            // 2. Edited computed property in `@code` -> `__hrPatchProp_Name(__self)`
+            if (_patchHelperProps.ContainsKey(name))
+            {
+                return SyntaxFactory.ParseExpression($"__hrPatchProp_{name}(__self)").WithTriviaFrom(node);
+            }
+
+            // 3. Method group reference to edited @code helper (supports 0-arg Action AND typed Event handlers like `(PointerEvent e)`!)
+            if (_patchHelperMethods.TryGetValue(name, out MethodDeclarationSyntax? helper))
+            {
+                return BuildMethodGroupLambda(helper).WithTriviaFrom(node);
+            }
+
+            // 3b. Existing `const` field from code-behind (`.awaui.cs`) — `const` has no CLR field slot for [UnsafeAccessor]!
+            if (_existingConsts.TryGetValue(name, out IFieldSymbol? constField))
+            {
+                if (constField.DeclaredAccessibility == Accessibility.Public)
+                    return SyntaxFactory.ParseExpression($"{constField.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}.{name}").WithTriviaFrom(node);
+                if (constField.HasConstantValue)
+                {
+                    string lit = constField.ConstantValue is null
+                        ? $"default({constField.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})"
+                        : SymbolDisplay.FormatPrimitive(constField.ConstantValue, quoteStrings: true, useHexadecimalNumbers: false);
+                    return SyntaxFactory.ParseExpression(lit).WithTriviaFrom(node);
+                }
+            }
+
+            // 4. Existing instance field on target component
+            if (_existingFields.TryGetValue(name, out IFieldSymbol? field))
+            {
+                if (field.DeclaredAccessibility == Accessibility.Public && !field.IsStatic)
+                    return SyntaxFactory.ParseExpression($"__self.{name}").WithTriviaFrom(node);
+
+                _usedPrivateFields[name] = field;
+                return SyntaxFactory.ParseExpression($"__hrField_{name}(__self)").WithTriviaFrom(node);
+            }
+
+            // 5. Existing property on target component
+            if (_existingProps.TryGetValue(name, out IPropertySymbol? prop))
+            {
+                if (prop.DeclaredAccessibility == Accessibility.Public && !prop.IsStatic)
+                    return SyntaxFactory.ParseExpression($"__self.{name}").WithTriviaFrom(node);
+
+                if (prop.GetMethod is not null)
+                {
+                    _usedPrivatePropGetters[name] = prop;
+                    return SyntaxFactory.ParseExpression($"__hrGet_{name}(__self)").WithTriviaFrom(node);
+                }
+            }
+
+            // 6. Existing public instance method on target component (e.g., StateHasChanged, Use<T>, public handlers)
+            if (_existingMethods.TryGetValue(name, out List<IMethodSymbol>? methods)
+                && methods.Any(m => !m.IsStatic && m.DeclaredAccessibility == Accessibility.Public))
+            {
+                return SyntaxFactory.ParseExpression($"__self.{name}").WithTriviaFrom(node);
+            }
+
+            // 7. Existing private/protected method group on target component (e.g. code-behind `.awaui.cs` handler)
+            if (_existingMethods.TryGetValue(name, out List<IMethodSymbol>? privMethods))
+            {
+                IMethodSymbol? pm = privMethods.FirstOrDefault(m => !m.IsStatic && m.DeclaredAccessibility != Accessibility.Public && !m.IsGenericMethod);
+                if (pm is not null)
+                {
+                    _usedPrivateMethods[pm.Name] = pm;
+                    return BuildPrivateMethodSymbolLambda(pm).WithTriviaFrom(node);
+                }
+            }
+
+            return base.VisitIdentifierName(node);
+        }
+
+        static ExpressionSyntax BuildMethodGroupLambda(MethodDeclarationSyntax helper)
+        {
+            string name = helper.Identifier.ValueText;
+            bool isStatic = helper.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword));
+            var parms = helper.ParameterList.Parameters;
+            bool isVoid = helper.ReturnType is PredefinedTypeSyntax pt && pt.Keyword.IsKind(SyntaxKind.VoidKeyword);
+
+            var paramDecls = new List<string>(parms.Count);
+            var callArgs = new List<string>(parms.Count + 1);
+            var typeArgs = new List<string>(parms.Count + 1);
+            if (!isStatic) callArgs.Add("__self");
+
+            for (int i = 0; i < parms.Count; i++)
+            {
+                string pType = parms[i].Type?.ToString() ?? "object";
+                paramDecls.Add($"{pType} __p{i}");
+                callArgs.Add($"__p{i}");
+                typeArgs.Add(pType);
+            }
+
+            string delegateType;
+            if (isVoid)
+            {
+                delegateType = typeArgs.Count == 0
+                    ? "global::System.Action"
+                    : $"global::System.Action<{string.Join(", ", typeArgs)}>";
+            }
+            else
+            {
+                typeArgs.Add(helper.ReturnType.ToString());
+                delegateType = $"global::System.Func<{string.Join(", ", typeArgs)}>";
+            }
+
+            return SyntaxFactory.ParseExpression($"(({delegateType})(({string.Join(", ", paramDecls)}) => __hrPatch_{name}({string.Join(", ", callArgs)})))");
+        }
+
+        static ExpressionSyntax BuildPrivateMethodSymbolLambda(IMethodSymbol pm)
+        {
+            var paramDecls = new List<string>(pm.Parameters.Length);
+            var callArgs = new List<string>(pm.Parameters.Length + 1) { "__self" };
+            var typeArgs = new List<string>(pm.Parameters.Length + 1);
+            for (int i = 0; i < pm.Parameters.Length; i++)
+            {
+                string pType = pm.Parameters[i].Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                paramDecls.Add($"{pType} __p{i}");
+                callArgs.Add($"__p{i}");
+                typeArgs.Add(pType);
+            }
+
+            string delegateType = pm.ReturnsVoid
+                ? (typeArgs.Count == 0 ? "global::System.Action" : $"global::System.Action<{string.Join(", ", typeArgs)}>")
+                : $"global::System.Func<{string.Join(", ", typeArgs.Append(pm.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)))}>";
+
+            return SyntaxFactory.ParseExpression($"(({delegateType})(({string.Join(", ", paramDecls)}) => __hrCall_{pm.Name}({string.Join(", ", callArgs)})))");
+        }
+
+        public override SyntaxNode? VisitArgument(ArgumentSyntax node)
+        {
+            // Simplify `EventHandlers.Wrap(ref __hs0, ref __hr0, handler)` when __hs0/__hr0 are newly emitted
+            if (node.RefKindKeyword.IsKind(SyntaxKind.RefKeyword)
+                && node.Expression is IdentifierNameSyntax id
+                && _newSlotFields.ContainsKey(id.Identifier.ValueText))
+            {
+                // Redirect ref cache to a harmless static dummy per-site or pass through
+                return node;
+            }
+            return base.VisitArgument(node);
+        }
+    }
+
+    static IReadOnlyList<string> CollectProjectGlobalUsings(CSharpCompilation? compilation)
+    {
+        if (compilation is null) return Array.Empty<string>();
+        var list = new List<string>();
+        foreach (SyntaxTree tree in compilation.SyntaxTrees)
+        {
+            if (tree.GetRoot() is not CompilationUnitSyntax cu) continue;
+            foreach (UsingDirectiveSyntax u in cu.Usings)
+            {
+                if (u.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword))
+                {
+                    list.Add(u.WithoutTrivia().ToFullString().Trim());
+                }
+            }
+        }
+        return list;
+    }
+}

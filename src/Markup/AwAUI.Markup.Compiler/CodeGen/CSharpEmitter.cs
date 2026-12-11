@@ -119,6 +119,13 @@ public sealed class CSharpEmitOptions
     /// </para>
     /// </summary>
     public bool DirectBindings { get; set; }
+
+    /// <summary>
+    /// 是否在 <c>Build()</c> 入口生成调试期热替换钩子（<c>HotReloadRegistry.TryGetBuildOverride</c>），
+    /// 并把内联 <c>&lt;svg&gt;</c> 改为使用 <c>SvgDocumentCache.GetOrParse</c>（消除静态字段 Rude Edit）。
+    /// 受 <c>HotReloadFeature.IsEnabled</c> 门控，默认 false（保持 Release/快照输出逐字节不变）。
+    /// </summary>
+    public bool EmitHotReloadHooks { get; set; }
 }
 
 /// <summary>
@@ -406,6 +413,10 @@ public static class CSharpEmitter
             Line("protected override " + UI + "Node Build()");
             Line("{");
             _indent++;
+            if (_options.EmitHotReloadHooks)
+            {
+                Line($"if ({UI}HotReload.HotReloadFeature.IsEnabled && {UI}HotReload.HotReloadRegistry.TryGetBuildOverride(this, out var __awHrBuild)) return __awHrBuild!(this);");
+            }
             if (markup.Count == 1 && markup[0] is ElementSyntax single)
             {
                 string? v = EmitElement(single, null);
@@ -903,6 +914,13 @@ public static class CSharpEmitter
             if (_scoped) Line($"{v}.__Scope = __StyleScope;");
             ok &= AppendSvgContent(xml, "svg", e.Children);
             if (!ok) return v;
+            if (_options.EmitHotReloadHooks)
+            {
+                Map(e.NameSpan.Start);
+                Line($"{v}.Document = {UI}HotReload.SvgDocumentCache.GetOrParse({Literal(xml.ToString())});");
+                Hidden();
+                return v;
+            }
             string field = "__svg" + _svgFields.Count.ToString(CultureInfo.InvariantCulture);
             _svgFields.Add(field);
             Map(e.NameSpan.Start);

@@ -3,21 +3,39 @@ using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using AwAUI.LanguageServer.Analysis;
 
 namespace AwAUI.LanguageServer;
 
 internal readonly struct LspNullId;
 
-/// <summary>JSON-RPC 2.0 请求 ID 的 C# 15 联合体（消除每次请求 <c>JsonElement.Clone()</c> 的缓冲区堆拷贝）。</summary>
+/// <summary>JSON-RPC 2.0 请求 ID 的 C# 15 联合体。</summary>
 internal union LspRequestId(long, string, LspNullId);
 
 /// <summary>
-/// AwAUI Language Server Protocol (LSP) message dispatcher over <see cref="JsonRpcTransport"/>.
+/// Extension point for custom <c>awaui/*</c> JSON-RPC requests/notifications
+/// (e.g., Phase 2 Hot Reload Coordinator and Phase 3 Live Preview Orchestrator).
+/// </summary>
+public abstract class CustomLspHandler
+{
+    public abstract bool CanHandle(string method);
+    public abstract Task HandleAsync(
+        string method,
+        bool hasId,
+        JsonElement idElement,
+        JsonElement @params,
+        JsonRpcTransport transport,
+        CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// AwAUI Language Server Protocol (LSP 3.17) message dispatcher over <see cref="JsonRpcTransport"/>.
 /// </summary>
 public sealed class LanguageServer
 {
     readonly JsonRpcTransport _transport;
     readonly AwAuiLanguageService _service;
+    readonly List<CustomLspHandler> _customHandlers = new();
     bool _shutdownRequested;
     bool _exitRequested;
 
@@ -27,7 +45,15 @@ public sealed class LanguageServer
         _service = service ?? new AwAuiLanguageService();
     }
 
+    public AwAuiLanguageService Service => _service;
+    public JsonRpcTransport Transport => _transport;
     public int ExitCode => _shutdownRequested ? 0 : 1;
+
+    public void RegisterHandler(CustomLspHandler handler)
+    {
+        if (handler is null) throw new ArgumentNullException(nameof(handler));
+        _customHandlers.Add(handler);
+    }
 
     public async Task<int> RunAsync(CancellationToken cancellationToken = default)
     {
@@ -44,9 +70,7 @@ public sealed class LanguageServer
             }
 
             if (doc is null)
-            {
                 break;
-            }
 
             using (doc)
             {
@@ -60,13 +84,12 @@ public sealed class LanguageServer
     internal async Task HandleMessageAsync(JsonElement root, CancellationToken cancellationToken)
     {
         if (!root.TryGetProperty("method", out var methodProp) || methodProp.ValueKind != JsonValueKind.String)
-        {
             return;
-        }
 
         string method = methodProp.GetString() ?? string.Empty;
+        bool hasId = root.TryGetProperty("id", out JsonElement idProp);
         LspRequestId id = default;
-        if (root.TryGetProperty("id", out var idProp))
+        if (hasId)
         {
             id = idProp.ValueKind switch
             {
@@ -78,62 +101,150 @@ public sealed class LanguageServer
         }
         JsonElement @params = root.TryGetProperty("params", out var paramsProp) ? paramsProp : default;
 
-        switch (method)
+        // Check custom handlers (`awaui/hotReload/*`, `awaui/preview/*`, etc.)
+        try
         {
-            case "initialize":
-                if (id is not null)
+            foreach (CustomLspHandler handler in _customHandlers)
+            {
+                if (handler.CanHandle(method))
                 {
-                    await SendInitializeResultAsync(id, cancellationToken).ConfigureAwait(false);
+                    await handler.HandleAsync(method, hasId, idProp, @params, _transport, cancellationToken).ConfigureAwait(false);
+                    return;
                 }
-                break;
+            }
 
-            case "initialized":
-                break;
+            switch (method)
+            {
+                case "initialize":
+                    HandleInitializeParams(@params);
+                    if (hasId) await SendInitializeResultAsync(id, cancellationToken).ConfigureAwait(false);
+                    break;
 
-            case "shutdown":
-                _shutdownRequested = true;
-                if (id is not null)
+                case "initialized":
+                    break;
+
+                case "shutdown":
+                    _shutdownRequested = true;
+                    if (hasId) await SendNullResultAsync(id, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "exit":
+                    _exitRequested = true;
+                    break;
+
+                case "textDocument/didOpen":
+                    await HandleDidOpenAsync(@params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "textDocument/didChange":
+                    await HandleDidChangeAsync(@params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "textDocument/didSave":
+                    await HandleDidSaveAsync(@params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "textDocument/didClose":
+                    await HandleDidCloseAsync(@params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "workspace/didChangeWatchedFiles":
+                    HandleDidChangeWatchedFiles(@params);
+                    break;
+
+                case "textDocument/completion":
+                    if (hasId) await HandleCompletionAsync(id, @params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "textDocument/hover":
+                    if (hasId) await HandleHoverAsync(id, @params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "textDocument/definition":
+                    if (hasId) await HandleDefinitionAsync(id, @params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "textDocument/references":
+                    if (hasId) await HandleReferencesAsync(id, @params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "textDocument/prepareRename":
+                    if (hasId) await HandlePrepareRenameAsync(id, @params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "textDocument/rename":
+                    if (hasId) await HandleRenameAsync(id, @params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "textDocument/formatting":
+                    if (hasId) await HandleFormattingAsync(id, @params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "textDocument/codeAction":
+                    if (hasId) await HandleCodeActionAsync(id, @params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "textDocument/documentColor":
+                    if (hasId) await HandleDocumentColorAsync(id, @params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "textDocument/colorPresentation":
+                    if (hasId) await HandleColorPresentationAsync(id, @params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "textDocument/semanticTokens/full":
+                    if (hasId) await HandleSemanticTokensFullAsync(id, @params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "textDocument/linkedEditingRange":
+                    if (hasId) await HandleLinkedEditingRangeAsync(id, @params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "textDocument/foldingRange":
+                    if (hasId) await HandleFoldingRangeAsync(id, @params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case "textDocument/documentSymbol":
+                    if (hasId) await HandleDocumentSymbolAsync(id, @params, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                default:
+                    if (hasId) await SendErrorAsync(id, -32601, $"Method not found: {method}", cancellationToken).ConfigureAwait(false);
+                    break;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (hasId)
+            {
+                await SendErrorAsync(id, -32603, $"Internal error in {method}: {ex.Message}", cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    void HandleInitializeParams(JsonElement @params)
+    {
+        if (@params.ValueKind != JsonValueKind.Object) return;
+
+        if (@params.TryGetProperty("workspaceFolders", out var folders) && folders.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement f in folders.EnumerateArray())
+            {
+                if (f.TryGetProperty("uri", out var u) && u.ValueKind == JsonValueKind.String)
                 {
-                    await SendNullResultAsync(id, cancellationToken).ConfigureAwait(false);
+                    _service.SetWorkspaceRoot(u.GetString());
+                    return;
                 }
-                break;
+            }
+        }
 
-            case "exit":
-                _exitRequested = true;
-                break;
-
-            case "textDocument/didOpen":
-                await HandleDidOpenAsync(@params, cancellationToken).ConfigureAwait(false);
-                break;
-
-            case "textDocument/didChange":
-                await HandleDidChangeAsync(@params, cancellationToken).ConfigureAwait(false);
-                break;
-
-            case "textDocument/didClose":
-                await HandleDidCloseAsync(@params, cancellationToken).ConfigureAwait(false);
-                break;
-
-            case "textDocument/completion":
-                if (id is not null)
-                {
-                    await HandleCompletionAsync(id, @params, cancellationToken).ConfigureAwait(false);
-                }
-                break;
-
-            case "textDocument/hover":
-                if (id is not null)
-                {
-                    await HandleHoverAsync(id, @params, cancellationToken).ConfigureAwait(false);
-                }
-                break;
-
-            default:
-                if (id is not null)
-                {
-                    await SendErrorAsync(id, -32601, $"Method not found: {method}", cancellationToken).ConfigureAwait(false);
-                }
-                break;
+        if (@params.TryGetProperty("rootUri", out var rootUri) && rootUri.ValueKind == JsonValueKind.String)
+        {
+            _service.SetWorkspaceRoot(rootUri.GetString());
+        }
+        else if (@params.TryGetProperty("rootPath", out var rootPath) && rootPath.ValueKind == JsonValueKind.String)
+        {
+            _service.SetWorkspaceRoot(rootPath.GetString());
         }
     }
 
@@ -146,30 +257,58 @@ public sealed class LanguageServer
             WriteId(w, id);
             w.WriteStartObject("result");
             w.WriteStartObject("capabilities");
-            w.WriteNumber("textDocumentSync", 1); // Full document sync
+            w.WriteStartObject("textDocumentSync");
+            w.WriteBoolean("openClose", true);
+            w.WriteNumber("change", 2); // Incremental (also accepts full text changes)
+            w.WriteStartObject("save");
+            w.WriteBoolean("includeText", true);
+            w.WriteEndObject();
+            w.WriteEndObject();
+
             w.WriteStartObject("completionProvider");
             w.WriteStartArray("triggerCharacters");
-            w.WriteStringValue("@");
-            w.WriteStringValue("<");
-            w.WriteStringValue(" ");
-            w.WriteStringValue(":");
-            w.WriteStringValue("-");
+            foreach (string ch in new[] { "@", "<", " ", ":", "-", ".", "\"", "'", "/", "[" })
+                w.WriteStringValue(ch);
             w.WriteEndArray();
             w.WriteEndObject();
+
             w.WriteBoolean("hoverProvider", true);
+            w.WriteBoolean("definitionProvider", true);
+            w.WriteBoolean("referencesProvider", true);
+            w.WriteStartObject("renameProvider");
+            w.WriteBoolean("prepareProvider", true);
+            w.WriteEndObject();
+            w.WriteBoolean("documentFormattingProvider", true);
+            w.WriteBoolean("codeActionProvider", true);
+            w.WriteBoolean("colorProvider", true);
+            w.WriteBoolean("linkedEditingRangeProvider", true);
+            w.WriteBoolean("foldingRangeProvider", true);
+            w.WriteBoolean("documentSymbolProvider", true);
+
+            w.WriteStartObject("semanticTokensProvider");
+            w.WriteStartObject("legend");
+            w.WriteStartArray("tokenTypes");
+            foreach (string tt in SemanticTokensProvider.TokenTypes) w.WriteStringValue(tt);
+            w.WriteEndArray();
+            w.WriteStartArray("tokenModifiers");
+            foreach (string tm in SemanticTokensProvider.TokenModifiers) w.WriteStringValue(tm);
+            w.WriteEndArray();
+            w.WriteEndObject();
+            w.WriteBoolean("full", true);
+            w.WriteEndObject();
+
             w.WriteEndObject();
             w.WriteStartObject("serverInfo");
             w.WriteString("name", "AwAUI.LanguageServer");
-            w.WriteString("version", "0.1.0");
+            w.WriteString("version", "0.2.0");
             w.WriteEndObject();
             w.WriteEndObject();
             w.WriteEndObject();
         }, cancellationToken);
     }
 
-    Task SendNullResultAsync(LspRequestId id, CancellationToken cancellationToken)
-    {
-        return _transport.WriteMessageAsync(w =>
+    Task SendNullResultAsync(LspRequestId id, CancellationToken cancellationToken) =>
+        _transport.WriteMessageAsync(w =>
         {
             w.WriteStartObject();
             w.WriteString("jsonrpc", "2.0");
@@ -177,11 +316,9 @@ public sealed class LanguageServer
             w.WriteNull("result");
             w.WriteEndObject();
         }, cancellationToken);
-    }
 
-    Task SendErrorAsync(LspRequestId id, int code, string message, CancellationToken cancellationToken)
-    {
-        return _transport.WriteMessageAsync(w =>
+    Task SendErrorAsync(LspRequestId id, int code, string message, CancellationToken cancellationToken) =>
+        _transport.WriteMessageAsync(w =>
         {
             w.WriteStartObject();
             w.WriteString("jsonrpc", "2.0");
@@ -192,7 +329,6 @@ public sealed class LanguageServer
             w.WriteEndObject();
             w.WriteEndObject();
         }, cancellationToken);
-    }
 
     async Task HandleDidOpenAsync(JsonElement @params, CancellationToken cancellationToken)
     {
@@ -212,21 +348,37 @@ public sealed class LanguageServer
         if (!@params.TryGetProperty("textDocument", out var td)) return;
         string? uri = td.TryGetProperty("uri", out var u) ? u.GetString() : null;
         if (uri is null) return;
+        if (!@params.TryGetProperty("contentChanges", out var changesEl) || changesEl.ValueKind != JsonValueKind.Array)
+            return;
 
-        if (!@params.TryGetProperty("contentChanges", out var changes) || changes.ValueKind != JsonValueKind.Array) return;
-        string? latestText = null;
-        foreach (JsonElement change in changes.EnumerateArray())
+        var changes = new List<LspTextChange>();
+        foreach (JsonElement change in changesEl.EnumerateArray())
         {
-            if (change.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
-            {
-                latestText = t.GetString();
-            }
+            if (!change.TryGetProperty("text", out var t) || t.ValueKind != JsonValueKind.String) continue;
+            LspRange? range = change.TryGetProperty("range", out var rEl) && rEl.ValueKind == JsonValueKind.Object
+                ? ReadRange(rEl)
+                : null;
+            changes.Add(new LspTextChange(range, t.GetString() ?? string.Empty));
         }
 
-        if (latestText is null) return;
+        if (changes.Count == 0) return;
 
-        IReadOnlyList<LspDiagnostic> diagnostics = _service.UpdateDocument(uri, latestText);
+        IReadOnlyList<LspDiagnostic> diagnostics = _service.ApplyChanges(uri, changes);
         await PublishDiagnosticsAsync(uri, diagnostics, cancellationToken).ConfigureAwait(false);
+    }
+
+    async Task HandleDidSaveAsync(JsonElement @params, CancellationToken cancellationToken)
+    {
+        if (@params.ValueKind != JsonValueKind.Object) return;
+        if (!@params.TryGetProperty("textDocument", out var td)) return;
+        string? uri = td.TryGetProperty("uri", out var u) ? u.GetString() : null;
+        if (uri is null) return;
+
+        if (@params.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
+        {
+            IReadOnlyList<LspDiagnostic> diags = _service.UpdateDocument(uri, t.GetString() ?? string.Empty);
+            await PublishDiagnosticsAsync(uri, diags, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     async Task HandleDidCloseAsync(JsonElement @params, CancellationToken cancellationToken)
@@ -240,13 +392,22 @@ public sealed class LanguageServer
         await PublishDiagnosticsAsync(uri, Array.Empty<LspDiagnostic>(), cancellationToken).ConfigureAwait(false);
     }
 
+    void HandleDidChangeWatchedFiles(JsonElement @params)
+    {
+        if (@params.ValueKind != JsonValueKind.Object) return;
+        if (!@params.TryGetProperty("changes", out var changes) || changes.ValueKind != JsonValueKind.Array) return;
+        foreach (JsonElement ch in changes.EnumerateArray())
+        {
+            if (ch.TryGetProperty("uri", out var u) && u.ValueKind == JsonValueKind.String)
+                _service.OnWatchedFileChanged(u.GetString() ?? string.Empty);
+        }
+    }
+
     Task HandleCompletionAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
     {
         IReadOnlyList<LspCompletionItem> items = Array.Empty<LspCompletionItem>();
         if (TryGetTextDocumentPosition(@params, out string? uri, out LspPosition position) && uri is not null)
-        {
             items = _service.GetCompletions(uri, position);
-        }
 
         return _transport.WriteMessageAsync(w =>
         {
@@ -262,6 +423,26 @@ public sealed class LanguageServer
                 w.WriteString("detail", item.Detail);
                 w.WriteString("insertText", item.InsertText);
                 w.WriteNumber("insertTextFormat", item.InsertTextFormat);
+                if (!string.IsNullOrEmpty(item.Documentation))
+                {
+                    w.WriteStartObject("documentation");
+                    w.WriteString("kind", "markdown");
+                    w.WriteString("value", item.Documentation);
+                    w.WriteEndObject();
+                }
+                if (!string.IsNullOrEmpty(item.SortText)) w.WriteString("sortText", item.SortText);
+                if (!string.IsNullOrEmpty(item.FilterText)) w.WriteString("filterText", item.FilterText);
+                if (item.TextEdit is LspTextEdit te)
+                {
+                    w.WritePropertyName("textEdit");
+                    WriteTextEdit(w, te);
+                }
+                if (item.AdditionalTextEdits is { Count: > 0 })
+                {
+                    w.WriteStartArray("additionalTextEdits");
+                    foreach (LspTextEdit ate in item.AdditionalTextEdits) WriteTextEdit(w, ate);
+                    w.WriteEndArray();
+                }
                 w.WriteEndObject();
             }
             w.WriteEndArray();
@@ -273,9 +454,7 @@ public sealed class LanguageServer
     {
         LspHover? hover = null;
         if (TryGetTextDocumentPosition(@params, out string? uri, out LspPosition position) && uri is not null)
-        {
             hover = _service.GetHover(uri, position);
-        }
 
         return _transport.WriteMessageAsync(w =>
         {
@@ -293,19 +472,326 @@ public sealed class LanguageServer
                 w.WriteString("kind", "markdown");
                 w.WriteString("value", hover.Contents);
                 w.WriteEndObject();
-                if (hover.Range is LspRange range)
-                {
-                    WriteRange(w, "range", range);
-                }
+                if (hover.Range is LspRange range) WriteRange(w, "range", range);
                 w.WriteEndObject();
             }
             w.WriteEndObject();
         }, cancellationToken);
     }
 
-    Task PublishDiagnosticsAsync(string uri, IReadOnlyList<LspDiagnostic> diagnostics, CancellationToken cancellationToken)
+    Task HandleDefinitionAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
     {
+        IReadOnlyList<LspLocation> locs = Array.Empty<LspLocation>();
+        if (TryGetTextDocumentPosition(@params, out string? uri, out LspPosition position) && uri is not null)
+            locs = _service.GetDefinitions(uri, position);
+
+        return WriteLocationsAsync(id, locs, cancellationToken);
+    }
+
+    Task HandleReferencesAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<LspLocation> locs = Array.Empty<LspLocation>();
+        if (TryGetTextDocumentPosition(@params, out string? uri, out LspPosition position) && uri is not null)
+        {
+            bool includeDecl = @params.TryGetProperty("context", out var ctx)
+                && ctx.TryGetProperty("includeDeclaration", out var inc)
+                && inc.ValueKind == JsonValueKind.True;
+            locs = _service.GetReferences(uri, position, includeDecl);
+        }
+
+        return WriteLocationsAsync(id, locs, cancellationToken);
+    }
+
+    Task HandlePrepareRenameAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
+    {
+        LspPrepareRenameResult? prep = null;
+        if (TryGetTextDocumentPosition(@params, out string? uri, out LspPosition position) && uri is not null)
+            prep = _service.PrepareRename(uri, position);
+
         return _transport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            WriteId(w, id);
+            if (prep is null)
+            {
+                w.WriteNull("result");
+            }
+            else
+            {
+                w.WriteStartObject("result");
+                WriteRange(w, "range", prep.Range);
+                w.WriteString("placeholder", prep.Placeholder);
+                w.WriteEndObject();
+            }
+            w.WriteEndObject();
+        }, cancellationToken);
+    }
+
+    Task HandleRenameAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
+    {
+        LspWorkspaceEdit? edit = null;
+        if (TryGetTextDocumentPosition(@params, out string? uri, out LspPosition position) && uri is not null
+            && @params.TryGetProperty("newName", out var nn) && nn.ValueKind == JsonValueKind.String)
+        {
+            edit = _service.Rename(uri, position, nn.GetString() ?? string.Empty);
+        }
+
+        return _transport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            WriteId(w, id);
+            if (edit is null)
+            {
+                w.WriteNull("result");
+            }
+            else
+            {
+                w.WritePropertyName("result");
+                WriteWorkspaceEdit(w, edit);
+            }
+            w.WriteEndObject();
+        }, cancellationToken);
+    }
+
+    Task HandleFormattingAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<LspTextEdit> edits = Array.Empty<LspTextEdit>();
+        if (TryGetTextDocumentUri(@params, out string? uri) && uri is not null)
+        {
+            int tabSize = 2;
+            bool insertSpaces = true;
+            if (@params.TryGetProperty("options", out var opts) && opts.ValueKind == JsonValueKind.Object)
+            {
+                if (opts.TryGetProperty("tabSize", out var ts) && ts.TryGetInt32(out int t)) tabSize = t;
+                if (opts.TryGetProperty("insertSpaces", out var ins) && ins.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    insertSpaces = ins.GetBoolean();
+            }
+            edits = _service.FormatDocument(uri, tabSize, insertSpaces);
+        }
+
+        return _transport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            WriteId(w, id);
+            w.WriteStartArray("result");
+            foreach (LspTextEdit e in edits) WriteTextEdit(w, e);
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }, cancellationToken);
+    }
+
+    Task HandleCodeActionAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<LspCodeAction> actions = Array.Empty<LspCodeAction>();
+        if (TryGetTextDocumentUri(@params, out string? uri) && uri is not null
+            && @params.TryGetProperty("range", out var rEl) && rEl.ValueKind == JsonValueKind.Object)
+        {
+            actions = _service.GetCodeActions(uri, ReadRange(rEl));
+        }
+
+        return _transport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            WriteId(w, id);
+            w.WriteStartArray("result");
+            foreach (LspCodeAction action in actions)
+            {
+                w.WriteStartObject();
+                w.WriteString("title", action.Title);
+                w.WriteString("kind", action.Kind);
+                if (action.IsPreferred) w.WriteBoolean("isPreferred", true);
+                if (action.Edit is not null)
+                {
+                    w.WritePropertyName("edit");
+                    WriteWorkspaceEdit(w, action.Edit);
+                }
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }, cancellationToken);
+    }
+
+    Task HandleDocumentColorAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<LspColorInformation> colors = Array.Empty<LspColorInformation>();
+        if (TryGetTextDocumentUri(@params, out string? uri) && uri is not null)
+            colors = _service.GetDocumentColors(uri);
+
+        return _transport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            WriteId(w, id);
+            w.WriteStartArray("result");
+            foreach (LspColorInformation ci in colors)
+            {
+                w.WriteStartObject();
+                WriteRange(w, "range", ci.Range);
+                w.WriteStartObject("color");
+                w.WriteNumber("red", ci.Color.Red);
+                w.WriteNumber("green", ci.Color.Green);
+                w.WriteNumber("blue", ci.Color.Blue);
+                w.WriteNumber("alpha", ci.Color.Alpha);
+                w.WriteEndObject();
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }, cancellationToken);
+    }
+
+    Task HandleColorPresentationAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<LspColorPresentation> pres = Array.Empty<LspColorPresentation>();
+        if (@params.ValueKind == JsonValueKind.Object
+            && @params.TryGetProperty("color", out var cEl)
+            && @params.TryGetProperty("range", out var rEl))
+        {
+            var color = new LspColor(
+                cEl.TryGetProperty("red", out var r) ? r.GetDouble() : 0,
+                cEl.TryGetProperty("green", out var g) ? g.GetDouble() : 0,
+                cEl.TryGetProperty("blue", out var b) ? b.GetDouble() : 0,
+                cEl.TryGetProperty("alpha", out var a) ? a.GetDouble() : 1);
+            pres = _service.GetColorPresentations(color, ReadRange(rEl));
+        }
+
+        return _transport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            WriteId(w, id);
+            w.WriteStartArray("result");
+            foreach (LspColorPresentation p in pres)
+            {
+                w.WriteStartObject();
+                w.WriteString("label", p.Label);
+                if (p.TextEdit is LspTextEdit te)
+                {
+                    w.WritePropertyName("textEdit");
+                    WriteTextEdit(w, te);
+                }
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }, cancellationToken);
+    }
+
+    Task HandleSemanticTokensFullAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
+    {
+        int[] data = Array.Empty<int>();
+        if (TryGetTextDocumentUri(@params, out string? uri) && uri is not null)
+            data = _service.GetSemanticTokens(uri);
+
+        return _transport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            WriteId(w, id);
+            w.WriteStartObject("result");
+            w.WriteStartArray("data");
+            foreach (int v in data) w.WriteNumberValue(v);
+            w.WriteEndArray();
+            w.WriteEndObject();
+            w.WriteEndObject();
+        }, cancellationToken);
+    }
+
+    Task HandleLinkedEditingRangeAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
+    {
+        LspLinkedEditingRanges? linked = null;
+        if (TryGetTextDocumentPosition(@params, out string? uri, out LspPosition pos) && uri is not null)
+            linked = _service.GetLinkedEditingRanges(uri, pos);
+
+        return _transport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            WriteId(w, id);
+            if (linked is null)
+            {
+                w.WriteNull("result");
+            }
+            else
+            {
+                w.WriteStartObject("result");
+                w.WriteStartArray("ranges");
+                foreach (LspRange r in linked.Ranges) WriteRangeObject(w, r);
+                w.WriteEndArray();
+                w.WriteEndObject();
+            }
+            w.WriteEndObject();
+        }, cancellationToken);
+    }
+
+    Task HandleFoldingRangeAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<LspFoldingRange> folds = Array.Empty<LspFoldingRange>();
+        if (TryGetTextDocumentUri(@params, out string? uri) && uri is not null)
+            folds = _service.GetFoldingRanges(uri);
+
+        return _transport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            WriteId(w, id);
+            w.WriteStartArray("result");
+            foreach (LspFoldingRange f in folds)
+            {
+                w.WriteStartObject();
+                w.WriteNumber("startLine", f.StartLine);
+                w.WriteNumber("endLine", f.EndLine);
+                if (!string.IsNullOrEmpty(f.Kind)) w.WriteString("kind", f.Kind);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }, cancellationToken);
+    }
+
+    Task HandleDocumentSymbolAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<LspDocumentSymbol> syms = Array.Empty<LspDocumentSymbol>();
+        if (TryGetTextDocumentUri(@params, out string? uri) && uri is not null)
+            syms = _service.GetDocumentSymbols(uri);
+
+        return _transport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            WriteId(w, id);
+            w.WriteStartArray("result");
+            foreach (LspDocumentSymbol s in syms) WriteDocumentSymbol(w, s);
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }, cancellationToken);
+    }
+
+    Task WriteLocationsAsync(LspRequestId id, IReadOnlyList<LspLocation> locations, CancellationToken cancellationToken) =>
+        _transport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            WriteId(w, id);
+            w.WriteStartArray("result");
+            foreach (LspLocation loc in locations)
+            {
+                w.WriteStartObject();
+                w.WriteString("uri", loc.Uri);
+                WriteRange(w, "range", loc.Range);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }, cancellationToken);
+
+    Task PublishDiagnosticsAsync(string uri, IReadOnlyList<LspDiagnostic> diagnostics, CancellationToken cancellationToken) =>
+        _transport.WriteMessageAsync(w =>
         {
             w.WriteStartObject();
             w.WriteString("jsonrpc", "2.0");
@@ -327,20 +813,80 @@ public sealed class LanguageServer
             w.WriteEndObject();
             w.WriteEndObject();
         }, cancellationToken);
+
+    static void WriteDocumentSymbol(Utf8JsonWriter w, LspDocumentSymbol sym)
+    {
+        w.WriteStartObject();
+        w.WriteString("name", sym.Name);
+        w.WriteString("detail", sym.Detail);
+        w.WriteNumber("kind", sym.Kind);
+        WriteRange(w, "range", sym.Range);
+        WriteRange(w, "selectionRange", sym.SelectionRange);
+        if (sym.Children is { Count: > 0 })
+        {
+            w.WriteStartArray("children");
+            foreach (LspDocumentSymbol c in sym.Children) WriteDocumentSymbol(w, c);
+            w.WriteEndArray();
+        }
+        w.WriteEndObject();
+    }
+
+    static void WriteWorkspaceEdit(Utf8JsonWriter w, LspWorkspaceEdit edit)
+    {
+        w.WriteStartObject();
+        w.WriteStartObject("changes");
+        foreach (var kv in edit.Changes)
+        {
+            w.WriteStartArray(kv.Key);
+            foreach (LspTextEdit te in kv.Value) WriteTextEdit(w, te);
+            w.WriteEndArray();
+        }
+        w.WriteEndObject();
+        w.WriteEndObject();
+    }
+
+    static void WriteTextEdit(Utf8JsonWriter w, LspTextEdit edit)
+    {
+        w.WriteStartObject();
+        WriteRange(w, "range", edit.Range);
+        w.WriteString("newText", edit.NewText);
+        w.WriteEndObject();
+    }
+
+    static bool TryGetTextDocumentUri(JsonElement @params, out string? uri)
+    {
+        uri = null;
+        if (@params.ValueKind != JsonValueKind.Object) return false;
+        if (!@params.TryGetProperty("textDocument", out var td)) return false;
+        uri = td.TryGetProperty("uri", out var u) ? u.GetString() : null;
+        return uri is not null;
     }
 
     static bool TryGetTextDocumentPosition(JsonElement @params, out string? uri, out LspPosition position)
     {
         uri = null;
         position = default;
-        if (@params.ValueKind != JsonValueKind.Object) return false;
-        if (!@params.TryGetProperty("textDocument", out var td)) return false;
-        uri = td.TryGetProperty("uri", out var u) ? u.GetString() : null;
+        if (!TryGetTextDocumentUri(@params, out uri)) return false;
         if (!@params.TryGetProperty("position", out var pos)) return false;
         int line = pos.TryGetProperty("line", out var l) ? l.GetInt32() : 0;
         int character = pos.TryGetProperty("character", out var c) ? c.GetInt32() : 0;
         position = new LspPosition(line, character);
-        return uri is not null;
+        return true;
+    }
+
+    static LspRange ReadRange(JsonElement rangeEl)
+    {
+        LspPosition start = ReadPosition(rangeEl.TryGetProperty("start", out var s) ? s : default);
+        LspPosition end = ReadPosition(rangeEl.TryGetProperty("end", out var e) ? e : default);
+        return new LspRange(start, end);
+    }
+
+    static LspPosition ReadPosition(JsonElement posEl)
+    {
+        if (posEl.ValueKind != JsonValueKind.Object) return default;
+        int line = posEl.TryGetProperty("line", out var l) ? l.GetInt32() : 0;
+        int ch = posEl.TryGetProperty("character", out var c) ? c.GetInt32() : 0;
+        return new LspPosition(line, ch);
     }
 
     static void WriteId(Utf8JsonWriter w, LspRequestId id)
@@ -348,22 +894,22 @@ public sealed class LanguageServer
         w.WritePropertyName("id");
         switch (id)
         {
-            case long n:
-                w.WriteNumberValue(n);
-                break;
-            case string s:
-                w.WriteStringValue(s);
-                break;
+            case long n: w.WriteNumberValue(n); break;
+            case string s: w.WriteStringValue(s); break;
             case LspNullId:
-            case null:
-                w.WriteNullValue();
-                break;
+            case null: w.WriteNullValue(); break;
         }
     }
 
     static void WriteRange(Utf8JsonWriter w, string propertyName, LspRange range)
     {
-        w.WriteStartObject(propertyName);
+        w.WritePropertyName(propertyName);
+        WriteRangeObject(w, range);
+    }
+
+    static void WriteRangeObject(Utf8JsonWriter w, LspRange range)
+    {
+        w.WriteStartObject();
         w.WriteStartObject("start");
         w.WriteNumber("line", range.Start.Line);
         w.WriteNumber("character", range.Start.Character);

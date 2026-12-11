@@ -1002,6 +1002,10 @@ public sealed class UIRoot
         {
             scoped = c.ScopedStyleSheet;
             global = c.GlobalStyleSheet;
+            if (HotReloadFeature.IsEnabled)
+            {
+                HotReloadRegistry.ApplyStyleOverrides(c.GetType(), ref scoped, ref global);
+            }
             return true;
         }
         catch (Exception ex)

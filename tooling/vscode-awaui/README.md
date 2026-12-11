@@ -1,53 +1,34 @@
-# AwAUI for Visual Studio Code
+# AwAUI for Visual Studio Code (`vscode-awaui`)
 
-Language support for `.awaui` single-file components in [AwAUI](https://github.com/AwAUI/AwAUI).
+Full IDE tooling for AwAUI (`.awaui`) single-file components in Visual Studio Code, Cursor, and Windsurf.
 
 ## Features
 
-- **Syntax Highlighting** (`syntaxes/awaui.tmLanguage.json`):
-  - `.awaui` directives (`@using`, `@namespace`, `@inherits`, `@implements`, `@attribute`, `@typeparam`, `@inject`, `@page`, `@code`, `@functions`)
-  - Control-flow directives (`@if`, `else`, `@foreach`, `@for`, `@while`, `@switch`, `@case`, `@default`, `@try`, `@catch`, `@finally`)
-  - Razor-style comments (`@* ... *@`) and HTML comments (`<!-- ... -->`)
-  - Embedded C# expressions (`@(...)`, `@identifier`) and `@code { ... }` / `@{ ... }` blocks delegated to `source.cs`
-  - `<style>`, `<style global>`, and `<style scoped>` blocks delegated to `source.css`
-  - Distinction between lowercase intrinsic tags (`<div>`, `<span>`, `<text>`, `<input>`, etc.) and PascalCase component tags (`<Button>`, `<TodoRow>`, etc.)
-  - Directive attributes (`@bind`, `@bind-*`, `@on*`, `@ref`, `@key`, `@attributes`) and Tailwind `class` / `Class` attributes with embedded C# expressions
-- **Completions** (`src/extension.ts`):
-  - Directives (`@code`, `@using`, `@if`, `@foreach`, `@bind-`, `@ref`, `@key`, etc.)
-  - Built-in elements (`div`, `span`, `text`, `img`, `input`, `textarea`, `canvas`, `svg`, `path`, and PascalCase `Div`, `Span`, `Text`, `Image`, `Button`, `Input`, `TextArea`, `Canvas`, `Svg`)
-  - Common CSS, Tailwind `class`/`Class`, and ARIA attributes (`aria-*`, `role`, `data-*`)
-- **Language Server Hook**:
-  - Configurable `awaui.lsp.path` setting to wire up an external AwAUI Language Server when available.
+- **Dual-Layer Syntax Highlighting**:
+  - Updated TextMate grammar (`syntaxes/awaui.tmLanguage.json`) with full C# raw/verbatim/interpolated strings, control-flow `{ }` scoping, `@:` line text, inline `style="..."` CSS, directive attribute C# expressions, and Tailwind variant tokens.
+  - AST + Roslyn Semantic Tokens (`textDocument/semanticTokens/full`) highlighting Components vs Intrinsic tags, directive attributes, reactive `State<T>`/`Computed<T>` members, and Tailwind variants.
+- **Full-Stack IntelliSense (`awaui-lsp`)**:
+  - Automatic `awaui-lsp` binary discovery (configured path → bundled `server/` → workspace build → `PATH`).
+  - Project-aware Roslyn C# completions (including `@item.` member access), hover with XML docs, Go-to-Definition (`.awaui` ↔ `.cs` ↔ `.awaui`), Find References, Cross-File Rename, and mapped `CSxxxx` diagnostics.
+  - Full CSS4 completions (333 properties, value keywords, named colors, pseudo-classes/elements, `@media`/`@container` features, inline `style="..."`), selector specificity hover, and color pickers.
+  - Full project-aware Tailwind v4 completions (with custom `@theme`/`@utility`), hover generated CSS + resolved colors, conflict warnings (`AW5003`), quick-fix conflict removal, and canonical class sorting.
+  - `MarkupFormatter` formatting, linked open/close tag editing, folding ranges, and document symbols.
+- **Interactive Live Preview (`AwAUI: Open Live Preview`)**:
+  - Side-by-side Webview canvas powered by `AwAUI.PreviewWorker` (pure C# SIMD headless renderer).
+  - Multi-variant `[AwAuiPreview]` selector, viewport presets, Dark/Light/RTL toggles, Inspect Click-to-Source, Live Props drawer, animation stepping, and live-as-you-type updates.
+- **Zero-Config F5 Debug Hot Reload**:
+  - Automatically hooks `coreclr` and `netcoredbg` debug launches to inject `AWAUI_HOTRELOAD_ENDPOINT`, `DOTNET_STARTUP_HOOKS` (`AwAUI.HotReload.Agent.dll`), and `DOTNET_MODIFIABLE_ASSEMBLIES=debug`.
+  - Saving `.awaui` or `.css` files during debugging pushes instant style patches (<10ms) and collectible-ALC `[UnsafeAccessor]` component patches (with Portable PDB `#line` breakpoints and full `State<T>` preservation).
 
-## Configuration
+## Commands & Settings
 
-| Setting | Default | Description |
-|---|---|---|
-| `awaui.lsp.path` | `""` | Path to an external AwAUI Language Server executable. |
-| `awaui.completion.enabled` | `true` | Enable built-in `.awaui` completion items. |
+- `AwAUI: Open Live Preview` (`awaui.openPreview`)
+- `AwAUI: Apply Hot Reload to Running Debug Session` (`awaui.hotReloadApply`)
+- `AwAUI: Restart Language Server` (`awaui.restartServer`)
+- `awaui.lsp.path`, `awaui.completion.enabled`, `awaui.hotReload.enabled`, `awaui.hotReload.onSave`, `awaui.preview.liveUpdate`
 
-## Development & Packaging
+## Verify Locally
 
 ```bash
-cd tooling/vscode-awaui
-
-# Install dev dependencies (TypeScript & VS Code types)
-npm install
-
-# Compile TypeScript -> out/extension.js
-npm run compile
-
-# Run grammar and configuration validation tests
 npm test
-```
-
-### Installing Locally
-
-Press `F5` in VS Code with `tooling/vscode-awaui` open to launch an Extension Development Host, or package a `.vsix` file with `vsce`:
-
-```bash
-npm install -g @vscode/vsce
-npm run compile
-vsce package
-code --install-extension vscode-awaui-0.1.0.vsix
 ```

@@ -88,7 +88,9 @@
   <Folder Name="/src/tools/">
     <Project Path="src/tools/AwAUI.Cli/AwAUI.Cli.csproj" />
     <Project Path="src/tools/AwAUI.Generators/AwAUI.Generators.csproj" />
+    <Project Path="src/tools/AwAUI.HotReload.Agent/AwAUI.HotReload.Agent.csproj" />
     <Project Path="src/tools/AwAUI.LanguageServer/AwAUI.LanguageServer.csproj" />
+    <Project Path="src/tools/AwAUI.PreviewWorker/AwAUI.PreviewWorker.csproj" />
     <Project Path="src/tools/CssPropertyGen/CssPropertyGen.csproj" />
     <Project Path="src/tools/UnicodeDataGen/UnicodeDataGen.csproj" />
   </Folder>

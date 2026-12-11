@@ -1,0 +1,327 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+using AwAUI.Graphics;
+using AwAUI.Headless;
+using AwAUI.HotReload.Agent;
+using AwAUI.LanguageServer.HotReload;
+using AwAUI.Platform;
+using AwAUI.Render;
+using AwAUI.Text.Testing;
+using AwAUI.UI;
+using AwAUI.UI.HotReload;
+using Microsoft.CodeAnalysis;
+using Xunit;
+
+namespace AwAUI.LanguageServer.UnitTests;
+
+/// <summary>
+/// Simulated component compiled with <c>EmitHotReloadHooks = true</c> (as generated in Debug builds).
+/// </summary>
+public sealed class HotReloadSampleCounter : Component
+{
+    private const string __StyleScope = "aw-orig1234";
+    private const string SecretCodeBehindConst = "CB_CONST";
+    private readonly State<int> _count = new(42);
+    public string Title { get; set; } = "Original";
+    protected override string? ScopedStyleSheet => ".orig { color: red; }";
+    protected override string? GlobalStyleSheet => ".global-keep { display: flex; }";
+
+    public int CurrentCount => _count.Value;
+
+    protected override Node Build()
+    {
+        if (HotReloadFeature.IsEnabled && HotReloadRegistry.TryGetBuildOverride(this, out var patch))
+            return patch!(this);
+
+        return new Div
+        {
+            Children = new NodeList
+            {
+                new global::AwAUI.UI.Text { Content = $"{Title}: {_count.Value}" },
+            },
+        };
+    }
+}
+
+public class HotReloadEndToEndTests : IDisposable
+{
+    public HotReloadEndToEndTests()
+    {
+        AppContext.SetSwitch(HotReloadFeature.SwitchName, true);
+        HotReloadRegistry.ClearOverrides();
+    }
+
+    public void Dispose()
+    {
+        HotReloadRegistry.ClearOverrides();
+        AppContext.SetSwitch(HotReloadFeature.SwitchName, false);
+    }
+
+    [Fact]
+    public async Task DebugHotReload_CompilesPatchWithUnsafeAccessorAndNewSlot_PreservesStateOverWebSocket()
+    {
+        // Run HeadlessPlatform on a dedicated UI thread (just like a real app's UI thread)
+        var uiQueue = new System.Collections.Concurrent.BlockingCollection<Action>();
+        var uiReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        HeadlessPlatform? platform = null;
+        UIHost? host = null;
+        HotReloadSampleCounter? counter = null;
+
+        Task<T> OnUiThreadAsync<T>(Func<T> fn)
+        {
+            var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            uiQueue.Add(() =>
+            {
+                try { tcs.SetResult(fn()); }
+                catch (Exception ex) { tcs.SetException(ex); }
+            });
+            return tcs.Task;
+        }
+
+        string? lastError = null;
+        var uiThread = new System.Threading.Thread(() =>
+        {
+            platform = new HeadlessPlatform();
+            using var window = platform.CreateWindow(new WindowOptions { Size = new Size(400, 200) });
+            var renderer = new SoftwareRenderBackend();
+            var textEngine = new TestTextEngine();
+            using var h = new UIHost(window, renderer, textEngine, platform.Dispatcher);
+            h.Root.UnhandledError += e => lastError = e.Exception.ToString();
+            host = h;
+            counter = new HotReloadSampleCounter { Title = "Live" };
+            h.Mount(counter);
+            window.Show();
+            platform.RunFrame();
+            uiReady.SetResult(true);
+
+            foreach (Action work in uiQueue.GetConsumingEnumerable())
+                work();
+        }) { IsBackground = true };
+        uiThread.Start();
+
+        try
+        {
+            await uiReady.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            string? initialText = await OnUiThreadAsync(() => FindFirstTextContent(host!.Root.RootElement));
+            Assert.Equal("Live: 42", initialText);
+
+            // 2. Start LoopbackWebSocketHub + connect HotReloadAgentClient (exactly like F5 StartupHook)
+            using var hub = new LoopbackWebSocketHub();
+            hub.Start();
+            var connectedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ackTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            hub.ClientConnected += _ => connectedTcs.TrySetResult(true);
+            hub.TextMessageReceived += (_, msg) =>
+            {
+                if (msg.Contains("\"patchAck\"", StringComparison.Ordinal))
+                    ackTcs.TrySetResult(msg);
+            };
+
+            using var agent = new HotReloadAgentClient(new Uri(hub.EndpointUrl));
+            agent.StartBackground();
+            await connectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // 3. Compile an edited .awaui version that:
+            //    - Reads existing private field `_count` via [UnsafeAccessor]
+            //    - Calls an edited @code helper method `FormatLabel()` AND typed event handler `OnTap(PointerEvent e)`
+            //    - Adds a BRAND NEW `State<string> _badge` AND mutable value-type `int _bonus = 5` (via HotReloadBox<T>!)
+            //    - Adds an edited computed property `Banner`
+            //    - Adds a brand new `<style>` block!
+            string editedAwaui = """
+                @code {
+                    private readonly State<int> _count = new(0);
+                    private readonly State<string> _badge = new("HOT!");
+                    private int _bonus = 5;
+                    public string Title { get; set; } = "Original";
+
+                    private string Banner => $"{Title} [{_badge.Value}] = {_count.Value + _bonus}";
+                    private void OnTap(PointerEvent e) { _bonus += 1; _count.Value += 1; }
+                    private string FormatLabel() => Banner;
+                }
+
+                <div class="hot-box" @onclick="OnTap">
+                    <text>@FormatLabel()</text>
+                </div>
+
+                <style>
+                    .hot-box { padding: 12px; }
+                </style>
+                """;
+
+            var extraRefs = AppDomain.CurrentDomain.GetAssemblies()
+                .Where(a => !a.IsDynamic && !string.IsNullOrEmpty(a.Location) && File.Exists(a.Location))
+                .Select(a => (MetadataReference)MetadataReference.CreateFromFile(a.Location))
+                .ToList();
+
+            HotPatchCompileResult compiled = HotPatchCompiler.CompileAwauiPatch(
+                editedAwaui,
+                Path.Combine(Path.GetTempPath(), "HotReloadSampleCounter.awaui"),
+                project: null,
+                extraReferences: extraRefs,
+                explicitNamespace: typeof(HotReloadSampleCounter).Namespace,
+                explicitClassName: nameof(HotReloadSampleCounter));
+
+            Assert.True(compiled.Ok, $"Patch compile failed: {compiled.Error}\nSource:\n{compiled.GeneratedPatchSource}");
+            Assert.NotNull(compiled.DllBytes);
+            Assert.NotNull(compiled.PdbBytes);
+            Assert.True(compiled.PdbBytes!.Length > 0); // Portable PDB emitted for F5 breakpoints!
+
+            // 4. Push patch over WebSocket to connected agent
+            string payload = JsonSerializer.Serialize(new
+            {
+                type = "componentPatch",
+                patchId = compiled.PatchId,
+                targetTypeName = compiled.TargetTypeName,
+                dllBase64 = Convert.ToBase64String(compiled.DllBytes!),
+                pdbBase64 = Convert.ToBase64String(compiled.PdbBytes!),
+                scopedCss = compiled.ScopedCss,
+                globalCss = compiled.GlobalCss,
+                overrideStyles = compiled.OverrideStyles,
+            });
+
+            int sent = await hub.BroadcastTextAsync(payload);
+            Assert.Equal(1, sent);
+
+            string ackJson = await ackTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            using JsonDocument ackDoc = JsonDocument.Parse(ackJson);
+            Assert.True(ackDoc.RootElement.GetProperty("ok").GetBoolean(), ackJson);
+
+            // 5. Pump one headless frame on the UI thread and assert:
+            //    - New markup rendered
+            //    - Existing private State<int> `_count` is STILL 42 (not reset to 0!)
+            //    - New State<string> `_badge` slot initialized to "HOT!"
+            //    - Component scoped stylesheet applied!
+            var (afterText, countVal, hasHotBoxStyle) = await OnUiThreadAsync(() =>
+            {
+                platform!.RunFrame();
+                return (
+                    FindFirstTextContent(host!.Root.RootElement),
+                    counter!.CurrentCount,
+                    host.Root.ComponentStyleSheets.Any(s => s.Text.Contains(".hot-box", StringComparison.Ordinal)));
+            });
+
+            Assert.True(lastError is null, $"UnhandledError: {lastError}\nPatch:\n{compiled.GeneratedPatchSource}");
+            Assert.Equal("Live [HOT!] = 47", afterText);
+            Assert.Equal(42, countVal);
+            Assert.True(hasHotBoxStyle);
+        }
+        finally
+        {
+            uiQueue.CompleteAdding();
+            uiThread.Join(TimeSpan.FromSeconds(2));
+        }
+    }
+
+    static string? FindFirstTextContent(Element el)
+    {
+        if (el is TextElement te && !string.IsNullOrEmpty(te.Content)) return te.Content;
+        if (el is TextNodeElement tne && !string.IsNullOrEmpty(tne.Text)) return tne.Text;
+        foreach (Element child in el.Children)
+        {
+            string? found = FindFirstTextContent(child);
+            if (found is not null) return found;
+        }
+        return null;
+    }
+
+    [Fact]
+    public async Task JsonRpcTransport_ReadMessageAsync_SurvivesAggressiveArrayPoolReuse()
+    {
+        const string body = "{\"jsonrpc\":\"2.0\",\"id\":12345,\"method\":\"awaui/preview/command\",\"params\":{\"cmd\":\"inspect\",\"x\":80,\"y\":40}}";
+        byte[] bodyBytes = Encoding.UTF8.GetBytes(body);
+        byte[] frame = Encoding.ASCII.GetBytes($"Content-Length: {bodyBytes.Length}\r\n\r\n").Concat(bodyBytes).ToArray();
+
+        using var input = new MemoryStream(frame);
+        using var output = new MemoryStream();
+        using var transport = new JsonRpcTransport(input, output);
+
+        using JsonDocument? doc = await transport.ReadMessageAsync();
+        Assert.NotNull(doc);
+
+        // Aggressively rent & zero ArrayPool buffers of matching sizes (would corrupt doc if transport pooled the backing buffer!)
+        var rented = new List<byte[]>();
+        for (int i = 0; i < 32; i++)
+        {
+            byte[] buf = ArrayPool<byte>.Shared.Rent(bodyBytes.Length);
+            Array.Clear(buf, 0, buf.Length);
+            rented.Add(buf);
+        }
+        foreach (byte[] buf in rented) ArrayPool<byte>.Shared.Return(buf);
+
+        Assert.Equal(12345, doc!.RootElement.GetProperty("id").GetInt64());
+        Assert.Equal("inspect", doc.RootElement.GetProperty("params").GetProperty("cmd").GetString());
+    }
+
+    [Fact]
+    public void LoopbackWebSocketHub_CanStopAndRestartCleanly()
+    {
+        using var hub = new LoopbackWebSocketHub();
+        hub.Start();
+        int port1 = hub.Port;
+        Assert.True(hub.IsRunning && port1 > 0);
+
+        hub.Stop();
+        Assert.False(hub.IsRunning);
+
+        hub.Start();
+        Assert.True(hub.IsRunning && hub.Port > 0);
+    }
+
+    [Fact]
+    public void HotPatchCompiler_SkipsConstStyleScopeAndInlinesCodeBehindConst()
+    {
+        string editedAwaui = """
+            <div class="styled">
+                <text>@SecretCodeBehindConst</text>
+            </div>
+            <style>
+                .styled { padding: 8px; }
+            </style>
+            """;
+
+        var extraRefs = AppDomain.CurrentDomain.GetAssemblies()
+            .Where(a => !a.IsDynamic && !string.IsNullOrEmpty(a.Location) && File.Exists(a.Location))
+            .Select(a => (MetadataReference)MetadataReference.CreateFromFile(a.Location))
+            .ToList();
+
+        HotPatchCompileResult compiled = HotPatchCompiler.CompileAwauiPatch(
+            editedAwaui,
+            Path.Combine(Path.GetTempPath(), "HotReloadSampleCounter.awaui"),
+            project: null,
+            extraReferences: extraRefs,
+            explicitNamespace: typeof(HotReloadSampleCounter).Namespace,
+            explicitClassName: nameof(HotReloadSampleCounter));
+
+        Assert.True(compiled.Ok, $"Compile failed: {compiled.Error}\n{compiled.GeneratedPatchSource}");
+        Assert.DoesNotContain("Name = \"__StyleScope\"", compiled.GeneratedPatchSource);
+        Assert.DoesNotContain("Name = \"SecretCodeBehindConst\"", compiled.GeneratedPatchSource);
+        Assert.Contains("\"CB_CONST\"", compiled.GeneratedPatchSource);
+    }
+
+    [Fact]
+    public void HotReloadRegistry_PartialStyleOverride_PreservesOppositeStyleChannel()
+    {
+        var comp = new HotReloadSampleCounter();
+        HotReloadRegistry.RegisterStyleOverride(typeof(HotReloadSampleCounter), scopedCss: ".patched-scoped { color: blue; }", globalCss: null);
+
+        Assert.True(HotReloadRegistry.TryGetStyleOverride(typeof(HotReloadSampleCounter), out string? hrScoped, out _));
+        Assert.Equal(".patched-scoped { color: blue; }", hrScoped);
+
+        // Mount into UIHost to verify GlobalStyleSheet (.global-keep) is preserved when only scoped sidecar is patched!
+        var platform = new HeadlessPlatform();
+        using var window = platform.CreateWindow(new WindowOptions { Size = new Size(300, 150) });
+        using var renderer = new SoftwareRenderBackend();
+        using var host = new UIHost(window, renderer, new TestTextEngine(), platform.Dispatcher);
+        host.Mount(comp);
+        platform.RunFrame();
+
+        Assert.Contains(host.Root.ComponentStyleSheets, s => s.Text.Contains(".patched-scoped"));
+        Assert.Contains(host.Root.ComponentStyleSheets, s => s.Text.Contains(".global-keep"));
+    }
+}

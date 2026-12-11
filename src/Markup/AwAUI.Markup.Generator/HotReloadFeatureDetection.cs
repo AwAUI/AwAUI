@@ -2,7 +2,7 @@ using Microsoft.CodeAnalysis;
 
 namespace AwAUI.Markup.Generator;
 
-/// <summary>检测被编译项目引用的 AwAUI.UI 是否已有生成样式热重载所需的运行时装配。</summary>
+/// <summary>检测被编译项目引用的 AwAUI.UI 是否已有生成样式热重载与调试期热替换钩子所需的运行时装配。</summary>
 internal static class HotReloadFeatureDetection
 {
     public static bool SupportsGeneratedStyleUpdates(Compilation compilation)
@@ -21,5 +21,15 @@ internal static class HotReloadFeatureDetection
                 return true;
         }
         return false;
+    }
+
+    public static bool SupportsHotReloadHooks(Compilation compilation)
+    {
+        var registry = compilation.GetTypeByMetadataName("AwAUI.UI.HotReload.HotReloadRegistry");
+        if (registry is null || !compilation.IsSymbolAccessibleWithin(registry, compilation.Assembly)) return false;
+        var feature = compilation.GetTypeByMetadataName("AwAUI.UI.HotReload.HotReloadFeature");
+        if (feature is null || !compilation.IsSymbolAccessibleWithin(feature, compilation.Assembly)) return false;
+        var svgCache = compilation.GetTypeByMetadataName("AwAUI.UI.HotReload.SvgDocumentCache");
+        return svgCache is not null && compilation.IsSymbolAccessibleWithin(svgCache, compilation.Assembly);
     }
 }

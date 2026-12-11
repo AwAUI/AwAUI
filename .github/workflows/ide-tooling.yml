@@ -1,0 +1,479 @@
+name: Package IDE Tooling (VS Code & Rider)
+
+# 自动构建并打包 AwAUI IDE 插件生态：
+# 1. 统一发布跨平台 .NET 11 后端服务包（awaui-lsp + awaui-preview + AwAUI.HotReload.Agent）
+# 2. 打包 VS Code 插件 (.vsix，内置上述后端服务，开箱即用支持高亮/补全/实时预览/F5 热更新)
+# 3. 打包 JetBrains Rider 插件 (.zip，内置上述后端服务，支持 Split Editor 实时预览与 F5 热更新)
+# 4. 在 GitHub Release 发布时自动上传 .vsix、Rider .zip、独立 server 包及 SHA256SUMS.txt
+# 5. 支持通过 workflow_dispatch 手动触发打包及可选发布至 VS Code Marketplace / Open VSX / JetBrains Marketplace
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'tooling/**'
+      - 'src/tools/AwAUI.LanguageServer/**'
+      - 'src/tools/AwAUI.PreviewWorker/**'
+      - 'src/tools/AwAUI.HotReload.Agent/**'
+      - 'src/AwAUI.UI/HotReload/**'
+      - 'src/AwAUI.UI/Preview/**'
+      - 'src/Markup/**'
+      - '.github/workflows/ide-tooling.yml'
+  pull_request:
+    paths:
+      - 'tooling/**'
+      - 'src/tools/AwAUI.LanguageServer/**'
+      - 'src/tools/AwAUI.PreviewWorker/**'
+      - 'src/tools/AwAUI.HotReload.Agent/**'
+      - 'src/AwAUI.UI/HotReload/**'
+      - 'src/AwAUI.UI/Preview/**'
+      - 'src/Markup/**'
+      - '.github/workflows/ide-tooling.yml'
+  release:
+    types: [ published ]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Plugin version (e.g. 0.2.0 or 0.3.0-preview.1; leave empty to use package.json version)"
+        required: false
+        default: ""
+        type: string
+      publish_vscode:
+        description: "Publish .vsix to VS Code Marketplace / Open VSX (requires VSCE_PAT / OVSX_PAT secrets)"
+        required: false
+        default: false
+        type: boolean
+      publish_rider:
+        description: "Publish Rider .zip to JetBrains Marketplace (requires JETBRAINS_MARKETPLACE_TOKEN secret)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ide-tooling-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'release' }}
+
+jobs:
+  build-server:
+    name: Build & Test Shared IDE Server
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      vscode_version: ${{ steps.version.outputs.vscode_version }}
+      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Resolve tooling version
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "release" ] && [ -n "$RELEASE_TAG" ]; then
+            ver="${RELEASE_TAG#v}"
+          elif [ -n "$INPUT_VERSION" ]; then
+            ver="${INPUT_VERSION#v}"
+          else
+            ver="$(node -p "require('./tooling/vscode-awaui/package.json').version")"
+          fi
+
+          # VS Code Marketplace requires strictly numeric X.Y.Z; prereleases use --pre-release flag
+          base_ver="${ver%%-*}"
+          base_ver="${base_ver%%+*}"
+          if ! [[ "$base_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid version '$ver' (expected semver like 0.2.0 or 0.3.0-preview.1)"
+            exit 1
+          fi
+
+          is_pre="false"
+          if [[ "$ver" == *-* ]]; then
+            is_pre="true"
+          fi
+
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "vscode_version=$base_ver" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$is_pre" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: $ver (vscode=$base_ver, prerelease=$is_pre)"
+
+      - name: Run LanguageServer, HotReload & Preview unit tests
+        run: |
+          dotnet test tests/AwAUI.LanguageServer.UnitTests/AwAUI.LanguageServer.UnitTests.csproj \
+            -c Release --nologo --logger "console;verbosity=normal"
+
+      - name: Publish unified cross-platform IDE server bundle (net11.0)
+        env:
+          TOOL_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/artifacts/ide-server"
+          rm -rf "$OUT" && mkdir -p "$OUT"
+
+          dotnet publish src/tools/AwAUI.LanguageServer/AwAUI.LanguageServer.csproj \
+            -c Release -f net11.0 --no-self-contained \
+            -p:UseAppHost=false -p:SatelliteResourceLanguages=en -p:DebugType=none \
+            -p:Version="$TOOL_VERSION" \
+            -o "$OUT" --nologo
+
+          dotnet publish src/tools/AwAUI.PreviewWorker/AwAUI.PreviewWorker.csproj \
+            -c Release -f net11.0 --no-self-contained \
+            -p:UseAppHost=false -p:SatelliteResourceLanguages=en -p:DebugType=none \
+            -p:Version="$TOOL_VERSION" \
+            -o "$OUT" --nologo
+
+          dotnet publish src/tools/AwAUI.HotReload.Agent/AwAUI.HotReload.Agent.csproj \
+            -c Release -f net11.0 --no-self-contained \
+            -p:DebugType=none \
+            -p:Version="$TOOL_VERSION" \
+            -o "$OUT" --nologo
+
+          for f in awaui-lsp.dll awaui-preview.dll AwAUI.HotReload.Agent.dll; do
+            if [ ! -f "$OUT/$f" ]; then
+              echo "::error::Missing required server binary: $f"
+              exit 1
+            fi
+          done
+          du -sh "$OUT"
+
+      - name: Smoke-test staged awaui-lsp & HotReload coordinator
+        run: |
+          node - <<'EOF'
+          const { spawn } = require('node:child_process');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const lspDll = path.resolve('artifacts/ide-server/awaui-lsp.dll');
+          const proc = spawn('dotnet', [lspDll], { stdio: ['pipe', 'pipe', 'pipe'] });
+          proc.stderr.on('data', (d) => process.stderr.write(d));
+          let buf = Buffer.alloc(0);
+          let nextId = 1;
+          const pending = new Map();
+          proc.stdout.on('data', (chunk) => {
+            buf = Buffer.concat([buf, chunk]);
+            while (true) {
+              const i = buf.indexOf('\r\n\r\n');
+              if (i < 0) return;
+              const m = /Content-Length:\s*(\d+)/i.exec(buf.subarray(0, i).toString('ascii'));
+              if (!m) { buf = buf.subarray(i + 4); continue; }
+              const len = parseInt(m[1], 10);
+              if (buf.length < i + 4 + len) return;
+              const msg = JSON.parse(buf.subarray(i + 4, i + 4 + len).toString('utf8'));
+              buf = buf.subarray(i + 4 + len);
+              if (msg.id && pending.has(msg.id)) {
+                const { resolve, reject } = pending.get(msg.id);
+                pending.delete(msg.id);
+                if (msg.error) reject(new Error(JSON.stringify(msg.error)));
+                else resolve(msg.result);
+              }
+            }
+          });
+          const req = (method, params) => {
+            const id = nextId++;
+            const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id, method, params }), 'utf8');
+            proc.stdin.write(Buffer.concat([Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, 'ascii'), body]));
+            return new Promise((resolve, reject) => {
+              pending.set(id, { resolve, reject });
+              setTimeout(() => reject(new Error(`Timeout waiting for ${method}`)), 15000);
+            });
+          };
+          (async () => {
+            try {
+              const init = await req('initialize', { processId: process.pid, rootUri: null });
+              if (!init?.capabilities?.semanticTokensProvider) throw new Error('Missing semanticTokensProvider');
+              const hr = await req('awaui/hotReload/start', {});
+              if (!hr?.running || !hr?.startupHookPath || !fs.existsSync(hr.startupHookPath)) {
+                throw new Error('Invalid hotReload/start result: ' + JSON.stringify(hr));
+              }
+              await req('shutdown', null);
+              console.log('Staged awaui-lsp smoke test passed:', { server: init.serverInfo, port: hr.port });
+            } finally {
+              proc.kill();
+            }
+          })().catch((err) => { console.error(err); process.exit(1); });
+          EOF
+
+      - name: Archive standalone IDE server bundle
+        env:
+          TOOL_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/dist
+          tar -czf "artifacts/dist/awaui-ide-server-${TOOL_VERSION}.tar.gz" -C artifacts/ide-server .
+          (cd artifacts/ide-server && zip -qr "$GITHUB_WORKSPACE/artifacts/dist/awaui-ide-server-${TOOL_VERSION}.zip" .)
+          ls -lh artifacts/dist/
+
+      - name: Upload staged IDE server for plugin packaging
+        uses: actions/upload-artifact@v4
+        with:
+          name: ide-server-raw
+          path: artifacts/ide-server/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload standalone IDE server archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: awaui-ide-server
+          path: |
+            artifacts/dist/awaui-ide-server-*.tar.gz
+            artifacts/dist/awaui-ide-server-*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  package-vscode:
+    name: Package VS Code Extension (.vsix)
+    needs: [ build-server ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Download staged IDE server
+        uses: actions/download-artifact@v4
+        with:
+          name: ide-server-raw
+          path: tooling/vscode-awaui/server
+
+      - name: Stamp version, compile & test VS Code extension
+        working-directory: tooling/vscode-awaui
+        env:
+          VSCODE_VERSION: ${{ needs.build-server.outputs.vscode_version }}
+        run: |
+          set -euo pipefail
+          node -e "
+            const fs = require('node:fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            pkg.version = process.env.VSCODE_VERSION;
+            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+          "
+          npm install --no-audit --no-fund
+          npm run compile
+          npm test
+
+      - name: Package .vsix
+        working-directory: tooling/vscode-awaui
+        env:
+          TOOL_VERSION: ${{ needs.build-server.outputs.version }}
+          IS_PRERELEASE: ${{ needs.build-server.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/artifacts/dist"
+          OUT_VSIX="$GITHUB_WORKSPACE/artifacts/dist/awaui-vscode-${TOOL_VERSION}.vsix"
+          ARGS=(package --no-dependencies -o "$OUT_VSIX")
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=(--pre-release)
+          fi
+          npx --yes @vscode/vsce "${ARGS[@]}"
+          ls -lh "$OUT_VSIX"
+
+          # Verify essential runtime files are bundled inside .vsix
+          for required in \
+            extension/out/extension.js \
+            extension/syntaxes/awaui.tmLanguage.json \
+            extension/server/awaui-lsp.dll \
+            extension/server/awaui-preview.dll \
+            extension/server/AwAUI.HotReload.Agent.dll; do
+            if ! unzip -Z1 "$OUT_VSIX" | grep -Fxq "$required"; then
+              echo "::error::Missing '$required' in packaged VSIX!"
+              exit 1
+            fi
+          done
+          echo "Verified all required files inside $(basename "$OUT_VSIX")."
+
+      - name: Upload VS Code .vsix artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: awaui-vscode-vsix
+          path: artifacts/dist/awaui-vscode-*.vsix
+          if-no-files-found: error
+          retention-days: 30
+
+  package-rider:
+    name: Package JetBrains Rider Plugin (.zip)
+    needs: [ build-server ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Download staged IDE server
+        uses: actions/download-artifact@v4
+        with:
+          name: ide-server-raw
+          path: artifacts/ide-server
+
+      - name: Build JetBrains Rider plugin (.zip)
+        env:
+          TOOL_VERSION: ${{ needs.build-server.outputs.version }}
+        run: |
+          set -euo pipefail
+          gradle -p tooling/rider-awaui buildPlugin \
+            -PpluginVersion="$TOOL_VERSION" \
+            -PawauiServerDir="$GITHUB_WORKSPACE/artifacts/ide-server" \
+            --no-daemon
+
+          mkdir -p artifacts/dist
+          BUILT_ZIP="$(find tooling/rider-awaui/build/distributions -maxdepth 1 -name '*.zip' | head -n 1)"
+          if [ -z "$BUILT_ZIP" ] || [ ! -f "$BUILT_ZIP" ]; then
+            echo "::error::Rider plugin distribution .zip not produced!"
+            exit 1
+          fi
+
+          OUT_ZIP="artifacts/dist/awaui-rider-${TOOL_VERSION}.zip"
+          cp "$BUILT_ZIP" "$OUT_ZIP"
+          ls -lh "$OUT_ZIP"
+
+          # Verify essential runtime files are bundled inside Rider plugin .zip
+          for required in \
+            /server/awaui-lsp.dll \
+            /server/awaui-preview.dll \
+            /server/AwAUI.HotReload.Agent.dll; do
+            if ! unzip -Z1 "$OUT_ZIP" | grep -Fq "$required"; then
+              echo "::error::Missing '*$required' in packaged Rider plugin ZIP!"
+              exit 1
+            fi
+          done
+          echo "Verified all required server binaries inside $(basename "$OUT_ZIP")."
+
+      - name: Upload Rider plugin .zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: awaui-rider-zip
+          path: artifacts/dist/awaui-rider-*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  attach-release:
+    name: Attach IDE Packages to GitHub Release
+    needs: [ build-server, package-vscode, package-rider ]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: awaui-vscode-vsix
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: awaui-rider-zip
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: awaui-ide-server
+          path: release-assets
+
+      - name: Generate checksums & upload to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum * > awaui-ide-SHA256SUMS.txt
+          cat awaui-ide-SHA256SUMS.txt
+          gh release upload "$RELEASE_TAG" * --clobber --repo "${{ github.repository }}"
+
+  publish-marketplaces:
+    name: Publish to IDE Marketplaces (Optional)
+    needs: [ build-server, package-vscode, package-rider ]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && (inputs.publish_vscode == true || inputs.publish_rider == true))
+      || github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: awaui-vscode-vsix
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: awaui-rider-zip
+          path: dist
+
+      - name: Publish to VS Code Marketplace
+        if: >-
+          (github.event_name == 'release' || inputs.publish_vscode == true)
+          && env.VSCE_PAT != ''
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          IS_PRERELEASE: ${{ needs.build-server.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          VSIX="$(find dist -maxdepth 1 -name 'awaui-vscode-*.vsix' | head -n 1)"
+          ARGS=(publish --packagePath "$VSIX" -p "$VSCE_PAT")
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=(--pre-release)
+          fi
+          npx --yes @vscode/vsce "${ARGS[@]}"
+
+      - name: Publish to Open VSX Registry
+        if: >-
+          (github.event_name == 'release' || inputs.publish_vscode == true)
+          && env.OVSX_PAT != ''
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          set -euo pipefail
+          VSIX="$(find dist -maxdepth 1 -name 'awaui-vscode-*.vsix' | head -n 1)"
+          npx --yes ovsx publish "$VSIX" -p "$OVSX_PAT"
+
+      - name: Publish to JetBrains Marketplace
+        if: >-
+          (github.event_name == 'release' || inputs.publish_rider == true)
+          && env.JETBRAINS_MARKETPLACE_TOKEN != ''
+        env:
+          JETBRAINS_MARKETPLACE_TOKEN: ${{ secrets.JETBRAINS_MARKETPLACE_TOKEN }}
+        run: |
+          set -euo pipefail
+          RIDER_ZIP="$(find dist -maxdepth 1 -name 'awaui-rider-*.zip' | head -n 1)"
+          HTTP_CODE="$(curl -sS -o /tmp/jb-upload.log -w '%{http_code}' \
+            -H "Authorization: Bearer ${JETBRAINS_MARKETPLACE_TOKEN}" \
+            -F "xmlId=com.awaui.rider" \
+            -F "file=@${RIDER_ZIP}" \
+            "https://plugins.jetbrains.com/plugin/uploadPlugin")"
+          cat /tmp/jb-upload.log
+          echo ""
+          if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ]; then
+            echo "Uploaded $(basename "$RIDER_ZIP") to JetBrains Marketplace."
+          elif [ "$HTTP_CODE" -eq 404 ] || grep -qi "not found" /tmp/jb-upload.log; then
+            echo "::warning::Plugin 'com.awaui.rider' is not yet registered on JetBrains Marketplace (HTTP $HTTP_CODE). Download $(basename "$RIDER_ZIP") from the GitHub Release and submit it once at https://plugins.jetbrains.com/plugin/add; subsequent releases will upload automatically."
+          else
+            echo "::error::JetBrains Marketplace upload failed (HTTP $HTTP_CODE)."
+            exit 1
+          fi

@@ -82,30 +82,43 @@ walkGrammar(grammar);
 const tsconfig = readJson('tsconfig.json');
 assert.ok(tsconfig.compilerOptions?.outDir);
 
-// 5. Editor completions and grammar must not advertise directives the compiler rejects.
-const extPath = path.join(root, 'src/extension.ts');
-assert.ok(fs.existsSync(extPath), 'src/extension.ts must exist');
-const extSource = fs.readFileSync(extPath, 'utf8');
-for (const unsupported of ['@inject', '@page', '@try', '@else', '@ondblclick']) {
-    assert.ok(!extSource.includes(unsupported), `extension must not complete unsupported ${unsupported}`);
-}
+// 5. Verify new grammar rules & absence of rejected directives / `<style scoped>`
+assert.ok(repoKeys.has('line-text'), 'Missing #line-text rule for @:');
+assert.ok(repoKeys.has('csharp-strings-and-comments'), 'Missing #csharp-strings-and-comments');
+assert.ok(!grammar.repository['style-block'].begin.includes('scoped'), 'Grammar must not advertise rejected <style scoped>');
 assert.ok(!grammar.repository.directives.patterns[0].begin.includes('inject'));
 assert.ok(!grammar.repository.directives.patterns[0].begin.includes('page'));
 assert.ok(!grammar.repository['code-block'].begin.includes('functions'));
 assert.ok(!grammar.repository['control-flow'].patterns[0].begin.includes('catch'));
 assert.ok(!grammar.repository['control-flow'].patterns[1].match.includes('@'));
 
-// 6. Check TypeScript syntax (via tsc if available, otherwise Node type-stripping check)
+const tsFiles = [
+    'src/lspClient.ts',
+    'src/previewPanel.ts',
+    'src/debugHotReload.ts',
+    'src/extension.ts',
+];
+for (const rel of tsFiles) {
+    const full = path.join(root, rel);
+    assert.ok(fs.existsSync(full), `${rel} must exist`);
+    const content = fs.readFileSync(full, 'utf8');
+    for (const unsupported of ['@inject', '@page', '@try', '@else', '@ondblclick']) {
+        assert.ok(!content.includes(unsupported), `${rel} must not advertise unsupported ${unsupported}`);
+    }
+}
+
+// 6. Check TypeScript syntax (via tsc if available, otherwise Node type-stripping check on all modules)
 try {
     execFileSync('tsc', ['--version'], { stdio: 'ignore' });
     execFileSync('tsc', ['--noEmit', '-p', root], { stdio: 'inherit' });
     console.log('Validated TypeScript with tsc --noEmit.');
 } catch {
-    // tsc or @types/vscode not installed locally; verify syntax with Node's --check on stripped TS
-    execFileSync(process.execPath, ['--experimental-strip-types', '--check', extPath], {
-        stdio: 'inherit',
-    });
-    console.log('Validated src/extension.ts syntax with Node --experimental-strip-types --check.');
+    for (const rel of tsFiles) {
+        execFileSync(process.execPath, ['--experimental-strip-types', '--check', path.join(root, rel)], {
+            stdio: 'inherit',
+        });
+    }
+    console.log(`Validated ${tsFiles.length} TypeScript modules with Node --experimental-strip-types --check.`);
 }
 
 console.log('All vscode-awaui validation checks passed.');

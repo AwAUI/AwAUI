@@ -1,0 +1,63 @@
+<idea-plugin>
+    <id>com.awaui.rider</id>
+    <name>AwAUI</name>
+    <vendor url="https://awaui.com">AwAUI</vendor>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.rider</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <!-- Language & Native Syntax Highlighting -->
+        <fileType
+            name="AwAUI"
+            implementationClass="com.awaui.rider.lang.AwAuiFileType"
+            fieldName="INSTANCE"
+            language="AwAUI"
+            extensions="awaui" />
+
+        <lang.syntaxHighlighterFactory
+            language="AwAUI"
+            implementationClass="com.awaui.rider.lang.AwAuiSyntaxHighlighterFactory" />
+
+        <colorSettingsPage
+            implementation="com.awaui.rider.lang.AwAuiColorSettingsPage" />
+
+        <lang.braceMatcher
+            language="AwAUI"
+            implementationClass="com.awaui.rider.lang.AwAuiBraceMatcher" />
+
+        <lang.commenter
+            language="AwAUI"
+            implementationClass="com.awaui.rider.lang.AwAuiCommenter" />
+
+        <!-- Shared awaui-lsp (Roslyn C# + CSS4 + Tailwind v4 + Markup LSP 3.17) -->
+        <platform.lsp.serverSupportProvider
+            implementation="com.awaui.rider.lsp.AwAuiLspServerSupportProvider" />
+
+        <!-- Interactive Split-Editor Live Preview (Code | Split | Preview) -->
+        <fileEditorProvider
+            implementation="com.awaui.rider.preview.AwAuiSplitEditorProvider" />
+
+        <!-- Project Service & Startup Activity for F5 Debug Hot Reload -->
+        <projectService
+            serviceImplementation="com.awaui.rider.hotreload.AwAuiHotReloadService" />
+
+        <postStartupActivity
+            implementation="com.awaui.rider.hotreload.AwAuiDebugHotReloadStartupActivity" />
+
+        <notificationGroup
+            id="AwAUI.HotReload"
+            displayType="BALLOON" />
+    </extensions>
+
+    <actions>
+        <action
+            id="AwAUI.ApplyHotReload"
+            class="com.awaui.rider.hotreload.AwAuiApplyHotReloadAction"
+            text="Apply AwAUI Hot Reload"
+            description="Push the current .awaui or .css file to the running debugged AwAUI application">
+            <add-to-group group-id="DebugMainMenu" anchor="last" />
+            <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt R" />
+        </action>
+    </actions>
+</idea-plugin>

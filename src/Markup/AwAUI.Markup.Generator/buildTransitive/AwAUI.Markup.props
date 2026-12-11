@@ -17,6 +17,9 @@
     <!-- 设为 true 时，只读取 State / Computed 的 class、style 与 <text>@expr</text> 生成为细粒度直绑（状态变化时不重建组件；
          「改普通字段 + 递增状态强制重渲染」的写法因此失效），默认 false -->
     <CompilerVisibleProperty Include="AwAUIDirectBindings" />
+    <!-- 设为 true 时在 Build() 入口注入调试期热替换钩子（默认仅在 Debug 配置开启；Release/NativeAOT 自动关闭） -->
+    <CompilerVisibleProperty Include="AwAUIHotReloadHooks" />
+    <CompilerVisibleProperty Include="Configuration" />
   </ItemGroup>
   <!--
     Tailwind 构建期接入（design/23 第 3 层）。项目里写：

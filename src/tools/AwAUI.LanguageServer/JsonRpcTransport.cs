@@ -66,26 +66,19 @@ public sealed class JsonRpcTransport : IDisposable
             throw new InvalidDataException("Missing or invalid Content-Length header.");
         }
 
-        byte[] payload = ArrayPool<byte>.Shared.Rent(contentLength);
-        try
+        byte[] payload = new byte[contentLength];
+        int offset = 0;
+        while (offset < contentLength)
         {
-            int offset = 0;
-            while (offset < contentLength)
+            int read = await _input.ReadAsync(payload.AsMemory(offset, contentLength - offset), cancellationToken).ConfigureAwait(false);
+            if (read == 0)
             {
-                int read = await _input.ReadAsync(payload.AsMemory(offset, contentLength - offset), cancellationToken).ConfigureAwait(false);
-                if (read == 0)
-                {
-                    return null;
-                }
-                offset += read;
+                return null;
             }
+            offset += read;
+        }
 
-            return JsonDocument.Parse(payload.AsMemory(0, contentLength));
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(payload);
-        }
+        return JsonDocument.Parse(payload);
     }
 
     /// <summary>

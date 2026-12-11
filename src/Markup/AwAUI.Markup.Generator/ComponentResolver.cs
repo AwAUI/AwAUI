@@ -35,6 +35,7 @@ internal static class ComponentResolver
         if (files.IsDefaultOrEmpty) return ImmutableArray<ResolvedFile>.Empty;
         var options = parseOptions ?? CSharpParseOptions.Default;
         bool nullable = options.LanguageVersion >= LanguageVersion.CSharp8;
+        bool supportsHotReloadHooks = HotReloadFeatureDetection.SupportsHotReloadHooks(compilation);
 
         var trees = new SyntaxTree[files.Length];
         for (int i = 0; i < files.Length; i++)
@@ -59,7 +60,8 @@ internal static class ComponentResolver
             string hint = MarkupSourceGenerator.HintName(f.Input.RelativePath);
             for (int n = 2; !hintNames.Add(hint); n++)
                 hint = MarkupSourceGenerator.HintName(f.Input.RelativePath, n);
-            result.Add(new ResolvedFile(f, new EquatableArray<ResolvedTag>(tags), classInfo, nullable, hint));
+            bool emitHr = f.Input.HotReloadHooks && supportsHotReloadHooks;
+            result.Add(new ResolvedFile(f, new EquatableArray<ResolvedTag>(tags), classInfo, nullable, hint, emitHr));
         }
         return result.MoveToImmutable();
     }

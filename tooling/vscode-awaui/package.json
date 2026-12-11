@@ -1,15 +1,25 @@
 {
   "name": "vscode-awaui",
   "displayName": "AwAUI",
-  "description": "Language support, syntax highlighting, and completions for AwAUI (.awaui) single-file components.",
-  "version": "0.1.0",
+  "description": "Full IDE tooling for AwAUI (.awaui): syntax highlighting, Roslyn/CSS4/Tailwind v4 IntelliSense, interactive Live Preview, and F5 Debug Hot Reload.",
+  "version": "0.2.0",
   "publisher": "awaui",
   "license": "MIT",
+  "homepage": "https://awaui.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AwAUI/AwAUI.git"
+  },
+  "bugs": {
+    "url": "https://github.com/AwAUI/AwAUI/issues"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },
   "categories": [
     "Programming Languages",
+    "Debuggers",
+    "Formatters",
     "Other"
   ],
   "keywords": [
@@ -18,10 +28,16 @@
     "csharp",
     "dotnet",
     "razor",
+    "tailwind",
+    "hot-reload",
+    "live-preview",
     "components"
   ],
   "activationEvents": [
-    "onLanguage:awaui"
+    "onLanguage:awaui",
+    "onCommand:awaui.openPreview",
+    "onDebugResolve:coreclr",
+    "onDebugResolve:netcoredbg"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -49,18 +65,63 @@
         }
       }
     ],
+    "commands": [
+      {
+        "command": "awaui.openPreview",
+        "title": "AwAUI: Open Live Preview",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "awaui.hotReloadApply",
+        "title": "AwAUI: Apply Hot Reload to Running Debug Session",
+        "icon": "$(flame)"
+      },
+      {
+        "command": "awaui.restartServer",
+        "title": "AwAUI: Restart Language Server"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "when": "resourceLangId == awaui",
+          "command": "awaui.openPreview",
+          "group": "navigation"
+        },
+        {
+          "when": "inDebugMode && (resourceLangId == awaui || resourceLangId == css || resourceLangId == csharp)",
+          "command": "awaui.hotReloadApply",
+          "group": "navigation"
+        }
+      ]
+    },
     "configuration": {
       "title": "AwAUI",
       "properties": {
         "awaui.lsp.path": {
           "type": "string",
           "default": "",
-          "description": "Optional path to an external AwAUI Language Server executable for diagnostics, hover, and go-to-definition."
+          "description": "Optional path to awaui-lsp executable, DLL, or .csproj. Leave empty for automatic discovery (bundled server -> workspace build -> PATH)."
         },
         "awaui.completion.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Enable built-in completions for .awaui directives, intrinsic elements, and attributes."
+          "description": "Enable AwAUI completions (Markup, C#, CSS4, and Tailwind v4)."
+        },
+        "awaui.hotReload.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically inject AwAUI Hot Reload agent during F5 debugging (coreclr / netcoredbg)."
+        },
+        "awaui.hotReload.onSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically push Hot Reload patches when saving .awaui or .css files during F5 debugging."
+        },
+        "awaui.preview.liveUpdate": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically update the Live Preview panel as you type (including unsaved changes)."
         }
       }
     }
@@ -72,6 +133,7 @@
     "package": "vsce package"
   },
   "devDependencies": {
+    "@types/node": "^22.0.0",
     "@types/vscode": "^1.85.0",
     "typescript": "^5.4.0"
   }

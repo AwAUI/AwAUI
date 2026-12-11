@@ -2,45 +2,43 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
+using System.Linq;
 using System.Text;
 using AwAUI.Css;
+using AwAUI.Css.Introspection;
 using AwAUI.Css.Values;
+using AwAUI.LanguageServer.Analysis;
+using AwAUI.LanguageServer.Workspace;
 using AwAUI.Markup.Compiler;
 using AwAUI.Markup.Compiler.Analysis;
+using AwAUI.Markup.Compiler.CodeGen;
+using AwAUI.Markup.Compiler.Formatting;
 using AwAUI.Markup.Compiler.Syntax;
+using AwAUI.Tailwind;
 
 namespace AwAUI.LanguageServer;
 
-public readonly record struct LspPosition(int Line, int Character);
-
-public readonly record struct LspRange(LspPosition Start, LspPosition End);
-
-public sealed record LspDiagnostic(LspRange Range, int Severity, string Code, string Source, string Message);
-
-public sealed record LspCompletionItem(
-    string Label,
-    int Kind,
-    string Detail,
-    string InsertText,
-    int InsertTextFormat);
-
-public sealed record LspHover(string Contents, LspRange? Range = null);
-
 /// <summary>
-/// Document store and language analysis service for <c>.awaui</c> files,
-/// powered by <see cref="MarkupCompiler"/> and <see cref="StyleSheet"/>.
+/// Full-stack language service for <c>.awaui</c> files combining:
+/// <list type="bullet">
+/// <item>Fault-tolerant <see cref="MarkupCompiler"/> AST &amp; bidirectional <see cref="SourceMapper"/>,</item>
+/// <item>Live project-aware Roslyn <see cref="Microsoft.CodeAnalysis.CSharp.CSharpCompilation"/> via <see cref="WorkspaceManager"/>,</item>
+/// <item>Full CSS4 introspection via <see cref="CssPropertyRegistry"/> / <see cref="CssValueIntrospection"/>,</item>
+/// <item>Full project-aware Tailwind v4 introspection via <see cref="TailwindIntrospection"/>.</item>
+/// </list>
 /// </summary>
 public sealed class AwAuiLanguageService
 {
     internal static class CompletionItemKind
     {
-        public const int Text = 1;
-        public const int Method = 2;
-        public const int Class = 7;
-        public const int Property = 10;
-        public const int Value = 12;
-        public const int Keyword = 14;
-        public const int Snippet = 15;
+        public const int Text = LspCompletionKind.Text;
+        public const int Method = LspCompletionKind.Method;
+        public const int Class = LspCompletionKind.Class;
+        public const int Property = LspCompletionKind.Property;
+        public const int Value = LspCompletionKind.Value;
+        public const int Keyword = LspCompletionKind.Keyword;
+        public const int Snippet = LspCompletionKind.Snippet;
     }
 
     internal static class InsertTextFormat
@@ -100,7 +98,6 @@ public sealed class AwAuiLanguageService
         ("@attributes", "Splat unmatched attributes dictionary", "attributes=\"$0\""),
     };
 
-    // 与标记编译器的运行时事件表一致：这里列出的名字在内建元素上能实际生成处理器。
     static readonly string[] CommonEvents =
     {
         "click", "pointerdown", "pointerup", "pointermove", "pointerenter", "pointerleave", "pointercancel",
@@ -110,82 +107,37 @@ public sealed class AwAuiLanguageService
 
     static readonly string[] TextInputEvents = { "input", "change", "submit" };
 
-    static bool IsRuntimeEventName(string eventName)
+    readonly ConcurrentDictionary<string, ProjectedDocument> _documents = new(StringComparer.Ordinal);
+    readonly WorkspaceManager _workspace;
+
+    public AwAuiLanguageService(WorkspaceManager? workspace = null)
     {
-        foreach (string evt in CommonEvents)
-            if (string.Equals(evt, eventName, StringComparison.Ordinal)) return true;
-        foreach (string evt in TextInputEvents)
-            if (string.Equals(evt, eventName, StringComparison.Ordinal)) return true;
-        return false;
+        _workspace = workspace ?? new WorkspaceManager();
     }
 
-    static readonly (string Utility, string Detail)[] TailwindUtilities =
+    public WorkspaceManager Workspace => _workspace;
+
+    public void SetWorkspaceRoot(string? rootUriOrPath)
     {
-        ("flex", "display: flex"),
-        ("inline-flex", "display: inline-flex"),
-        ("grid", "display: grid"),
-        ("block", "display: block"),
-        ("hidden", "display: none"),
-        ("flex-row", "flex-direction: row"),
-        ("flex-col", "flex-direction: column"),
-        ("flex-wrap", "flex-wrap: wrap"),
-        ("flex-1", "flex: 1 1 0%"),
-        ("items-center", "align-items: center"),
-        ("items-start", "align-items: flex-start"),
-        ("items-end", "align-items: flex-end"),
-        ("justify-center", "justify-content: center"),
-        ("justify-between", "justify-content: space-between"),
-        ("justify-end", "justify-content: flex-end"),
-        ("gap-1", "gap: 0.25rem"),
-        ("gap-2", "gap: 0.5rem"),
-        ("gap-4", "gap: 1rem"),
-        ("gap-6", "gap: 1.5rem"),
-        ("p-2", "padding: 0.5rem"),
-        ("p-4", "padding: 1rem"),
-        ("p-6", "padding: 1.5rem"),
-        ("px-3", "padding-inline: 0.75rem"),
-        ("px-4", "padding-inline: 1rem"),
-        ("py-2", "padding-block: 0.5rem"),
-        ("m-2", "margin: 0.5rem"),
-        ("m-4", "margin: 1rem"),
-        ("mx-auto", "margin-inline: auto"),
-        ("w-full", "width: 100%"),
-        ("h-full", "height: 100%"),
-        ("min-h-screen", "min-height: 100vh"),
-        ("text-xs", "font-size: 0.75rem"),
-        ("text-sm", "font-size: 0.875rem"),
-        ("text-base", "font-size: 1rem"),
-        ("text-lg", "font-size: 1.125rem"),
-        ("text-xl", "font-size: 1.25rem"),
-        ("font-medium", "font-weight: 500"),
-        ("font-semibold", "font-weight: 600"),
-        ("font-bold", "font-weight: 700"),
-        ("text-white", "color: #ffffff"),
-        ("text-slate-900", "color: oklch(...)"),
-        ("bg-white", "background-color: #ffffff"),
-        ("bg-slate-900", "background-color: oklch(...)"),
-        ("bg-blue-600", "background-color: oklch(...)"),
-        ("rounded", "border-radius: 0.25rem"),
-        ("rounded-md", "border-radius: 0.375rem"),
-        ("rounded-lg", "border-radius: 0.5rem"),
-        ("rounded-full", "border-radius: 9999px"),
-        ("border", "border-width: 1px"),
-        ("shadow", "box-shadow"),
-        ("shadow-md", "box-shadow (medium)"),
-        ("opacity-50", "opacity: 0.5"),
-        ("cursor-pointer", "cursor: pointer"),
-        ("hover:", "Tailwind hover variant"),
-        ("focus:", "Tailwind focus variant"),
-        ("dark:", "Tailwind dark mode variant"),
-    };
+        if (string.IsNullOrWhiteSpace(rootUriOrPath)) return;
+        string? local = TryGetLocalPath(rootUriOrPath);
+        _workspace.SetWorkspaceRoot(local ?? rootUriOrPath);
+    }
 
-    readonly ConcurrentDictionary<string, DocumentEntry> _documents = new(StringComparer.Ordinal);
+    public bool TryGetDocument(string uri, out ProjectedDocument? doc) => _documents.TryGetValue(uri, out doc);
 
-    sealed record DocumentEntry(string Uri, string Text, MarkupCompilation Compilation);
+    public IReadOnlyList<LspDiagnostic> OpenDocument(string uri, string text) => UpdateDocument(uri, text);
 
-    public IReadOnlyList<LspDiagnostic> OpenDocument(string uri, string text)
+    public IReadOnlyList<LspDiagnostic> ApplyChanges(string uri, IReadOnlyList<LspTextChange> changes)
     {
-        return UpdateDocument(uri, text);
+        if (!_documents.TryGetValue(uri, out ProjectedDocument? existing))
+        {
+            string initial = changes.Count > 0 ? changes[changes.Count - 1].Text : string.Empty;
+            return UpdateDocument(uri, initial);
+        }
+
+        string updated = SourceMapper.ApplyChanges(existing.Text, changes);
+        return UpdateDocument(uri, updated);
     }
 
     public IReadOnlyList<LspDiagnostic> UpdateDocument(string uri, string text)
@@ -194,9 +146,56 @@ public sealed class AwAuiLanguageService
         if (text is null) throw new ArgumentNullException(nameof(text));
 
         string? filePath = TryGetLocalPath(uri);
-        MarkupCompilation compilation = MarkupCompiler.Compile(text, filePath);
-        _documents[uri] = new DocumentEntry(uri, text, compilation);
-        return CollectDiagnostics(compilation);
+        ProjectContext? project = _workspace.GetOrLoadProjectForFile(filePath);
+
+        ProjectedDocument projected;
+        if (project is not null)
+        {
+            projected = project.ProjectAwauiDocument(uri, filePath, text);
+        }
+        else
+        {
+            var emitOptions = new CSharpEmitOptions
+            {
+                LineDirectiveMode = LineDirectiveMode.Enhanced,
+                EmitSourceMappings = true,
+                LineDirectivePath = filePath,
+            };
+            MarkupCompilation compiled = MarkupCompiler.Compile(text, filePath, emitOptions);
+            var mapper = new SourceMapper(compiled.Analysis.Tree.Source, compiled.GeneratedCode, compiled.SourceMappings);
+            projected = new ProjectedDocument(
+                uri, filePath, text, compiled, mapper,
+                syntaxTree: null, roslynCompilation: null, project: null,
+                effectiveImports: Array.Empty<string>());
+        }
+
+        _documents[uri] = projected;
+        return CollectDiagnostics(projected);
+    }
+
+    public void OnWatchedFileChanged(string uri)
+    {
+        string? path = TryGetLocalPath(uri);
+        if (string.IsNullOrEmpty(path)) return;
+
+        if (path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+        {
+            _workspace.ReloadProject(path);
+            return;
+        }
+
+        ProjectContext? project = _workspace.GetOrLoadProjectForFile(path);
+        if (project is null) return;
+
+        if (File.Exists(path))
+        {
+            try { project.UpdateBuffer(path, File.ReadAllText(path)); }
+            catch { }
+        }
+        else if (path.EndsWith(".css", StringComparison.OrdinalIgnoreCase))
+        {
+            project.InvalidateStyles();
+        }
     }
 
     public void CloseDocument(string uri)
@@ -207,434 +206,1338 @@ public sealed class AwAuiLanguageService
 
     public IReadOnlyList<LspDiagnostic> GetDiagnostics(string uri)
     {
-        if (_documents.TryGetValue(uri, out var entry))
-        {
-            return CollectDiagnostics(entry.Compilation);
-        }
-        return Array.Empty<LspDiagnostic>();
+        return _documents.TryGetValue(uri, out ProjectedDocument? doc)
+            ? CollectDiagnostics(doc)
+            : Array.Empty<LspDiagnostic>();
     }
+
+    // ------------------------------------------------------------------
+    // Completions
+    // ------------------------------------------------------------------
 
     public IReadOnlyList<LspCompletionItem> GetCompletions(string uri, LspPosition position)
     {
-        if (!_documents.TryGetValue(uri, out var entry))
-        {
+        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
             return Array.Empty<LspCompletionItem>();
+
+        SourceText source = doc.Mapper.AwauiSource;
+        int offset = SourceMapper.PositionToOffset(source, position);
+        DocumentSyntax root = doc.Compilation.Analysis.Tree.Root;
+        TailwindIntrospection tw = GetTailwind(doc);
+
+        // 1. Inside <style>...</style> -> full context-aware CSS4 completions
+        StyleBlockSyntax? styleBlock = FindEnclosingStyleBlock(root, offset);
+        if (styleBlock is not null)
+        {
+            int rel = Math.Clamp(offset - styleBlock.ContentSpan.Start, 0, styleBlock.Content.Length);
+            return CssAndTailwindIntelligence.GetCssCompletions(styleBlock.Content, rel, isInlineStyle: false);
         }
 
-        SourceText source = entry.Compilation.Analysis.Tree.Source;
-        int offset = PositionToOffset(source, position);
-
-        // 1. Inside <style>...</style> -> CSS property completions
-        if (FindEnclosingStyleBlock(entry.Compilation.Analysis.Tree.Root, offset) is not null)
+        // 2. Inside @code { ... } -> Roslyn C# completions
+        CodeBlockSyntax? codeBlock = FindEnclosingCodeBlock(root, offset);
+        if (codeBlock is not null)
         {
-            return GetCssPropertyCompletions();
+            return RoslynIntelliSense.GetCSharpCompletions(doc, offset);
         }
 
-        int lineStart = source.GetLineStart(position.Line + 1);
-        int prefixLength = Math.Max(0, offset - lineStart);
-        string linePrefix = entry.Text.Substring(lineStart, prefixLength);
-
-        // 2. Inside open tag
-        if (TryGetOpenTagContext(linePrefix, out string? tagName, out bool insideClassAttr))
+        // 3. Incomplete member access (`@item.`) -> Roslyn C# member completions
+        ExpressionSyntax? incompleteExpr = FindPrecedingIncompleteMemberAccess(root, offset);
+        if (incompleteExpr is not null)
         {
-            if (insideClassAttr)
+            string receiver = incompleteExpr.Code.TrimEnd();
+            if (receiver.EndsWith("?.", StringComparison.Ordinal) || receiver.EndsWith("!.", StringComparison.Ordinal))
+                receiver = receiver.Substring(0, receiver.Length - 2);
+            else if (receiver.EndsWith('.'))
+                receiver = receiver.Substring(0, receiver.Length - 1);
+            return RoslynIntelliSense.GetCSharpCompletions(doc, incompleteExpr.CodeSpan.Start, explicitReceiverOverride: receiver);
+        }
+
+        // 4. Inside an open tag (supports multi-line open tags!)
+        if (TryGetAstOrTextOpenTagContext(doc, offset, out OpenTagContext tagCtx))
+        {
+            // 4a. Inside class="..." -> full Tailwind v4 completions
+            if (tagCtx.InsideClassAttribute)
             {
-                return GetTailwindCompletions();
+                LspRange? replaceRange = tagCtx.ClassTokenSpan is TextSpan ts
+                    ? SourceMapper.SpanToRange(source, ts)
+                    : null;
+                return CssAndTailwindIntelligence.GetTailwindCompletions(tw, tagCtx.ClassTokenPrefix, replaceRange);
             }
 
-            if (linePrefix.EndsWith("@", StringComparison.Ordinal) || EndsWithPartialDirectiveAttribute(linePrefix))
+            // 4b. Inside inline style="..." -> full CSS4 property/value completions
+            if (tagCtx.InsideStyleAttribute)
             {
-                return GetAttributeDirectiveCompletions(tagName);
+                return CssAndTailwindIntelligence.GetCssCompletions(
+                    tagCtx.StyleTextBeforeCursor,
+                    tagCtx.StyleTextBeforeCursor.Length,
+                    isInlineStyle: true);
             }
 
-            return GetTagAttributeCompletions(tagName);
+            // 4c. Inside a C# expression attribute value (@onclick="...", @bind="...", Prop="@...") -> Roslyn C# completions
+            if (tagCtx.InsideExpressionAttribute)
+            {
+                var csharp = RoslynIntelliSense.GetCSharpCompletions(doc, offset);
+                if (csharp.Count > 0) return csharp;
+            }
+
+            // 4d. Inside an enum/role/boolean attribute value -> value completions
+            if (tagCtx.InsideAttributeValue && tagCtx.AttributeName is not null)
+            {
+                var valItems = GetAttributeValueCompletions(tagCtx.TagName, tagCtx.AttributeName);
+                if (valItems.Count > 0) return valItems;
+            }
+
+            // 4e. Directive attribute (`@` / `@on` / `@bind`)
+            if (tagCtx.AtDirectiveAttribute)
+            {
+                return GetAttributeDirectiveCompletions(tagCtx.TagName);
+            }
+
+            // 4f. Attribute / Component prop completions
+            return GetTagAttributeCompletions(doc, tagCtx.TagName);
         }
 
-        // 3. Directive context (@...)
-        if (linePrefix.EndsWith("@", StringComparison.Ordinal) || EndsWithPartialDirective(linePrefix))
+        // 5. Inside an explicit C# expression `@(...)` or `@{ ... }` or `@if (...)`
+        if (IsInsideCSharpMappedRegion(doc, offset))
         {
-            return GetDirectiveCompletions();
+            var csharp = RoslynIntelliSense.GetCSharpCompletions(doc, offset);
+            if (csharp.Count > 0) return csharp;
         }
 
-        // 4. Tag start context (<...)
-        if (linePrefix.EndsWith("<", StringComparison.Ordinal) || EndsWithPartialTag(linePrefix))
+        // 6. Line-prefix / token checks for `@` directives and `<` tags
+        int clampedLine = Math.Clamp(position.Line + 1, 1, Math.Max(1, source.LineCount));
+        int lineStart = source.GetLineStart(clampedLine);
+        string linePrefix = doc.Text.Substring(lineStart, Math.Max(0, offset - lineStart));
+
+        if (EndsWithPartialDirective(linePrefix))
         {
-            return GetElementCompletions();
+            var list = new List<LspCompletionItem>(GetDirectiveCompletions());
+            // Also offer C# locals/members/methods in scope for `@count` / `@HandleClick`!
+            if (doc.Project is not null)
+            {
+                foreach (var cs in RoslynIntelliSense.GetCSharpCompletions(doc, offset))
+                    list.Add(cs);
+            }
+            return list;
+        }
+
+        if (EndsWithPartialTag(linePrefix))
+        {
+            return GetElementAndComponentCompletions(doc, offset);
         }
 
         return Array.Empty<LspCompletionItem>();
     }
 
+    // ------------------------------------------------------------------
+    // Hover
+    // ------------------------------------------------------------------
+
     public LspHover? GetHover(string uri, LspPosition position)
     {
-        if (!_documents.TryGetValue(uri, out var entry))
-        {
+        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
             return null;
+
+        SourceText source = doc.Mapper.AwauiSource;
+        int offset = SourceMapper.PositionToOffset(source, position);
+        DocumentSyntax root = doc.Compilation.Analysis.Tree.Root;
+        TailwindIntrospection tw = GetTailwind(doc);
+
+        // 1. Inside <style> -> CSS property or selector specificity hover
+        StyleBlockSyntax? styleBlock = FindEnclosingStyleBlock(root, offset);
+        if (styleBlock is not null)
+        {
+            int rel = offset - styleBlock.ContentSpan.Start;
+            return CssAndTailwindIntelligence.GetCssHover(source, styleBlock.ContentSpan.Start, styleBlock.Content, rel);
         }
 
-        SourceText source = entry.Compilation.Analysis.Tree.Source;
-        int offset = PositionToOffset(source, position);
-        string text = entry.Text;
-
-        // 1. Inside <style>...</style> -> CSS property hover
-        if (FindEnclosingStyleBlock(entry.Compilation.Analysis.Tree.Root, offset) is not null)
+        // 2. Inside inline style="..." or class="..." -> CSS / Tailwind hover
+        if (TryGetAttributeValueUnderCursor(root, source, offset, out AttributeSyntax? attr, out AttributeLiteralSyntax? lit)
+            && attr is not null && lit is not null)
         {
-            if (TryExtractWord(text, offset, includeLeadingAt: false, includeHyphens: true, out string cssWord, out int cssStart, out int cssEnd)
-                && CssProperties.TryGet(cssWord, out var cssProp))
+            int contentStart = CssAndTailwindIntelligence.GetLiteralInnerStart(source, lit);
+            if (string.Equals(attr.Name, "style", StringComparison.OrdinalIgnoreCase))
             {
-                string initial = cssProp.InitialText is not null ? $"\n\nInitial: `{cssProp.InitialText}`" : string.Empty;
-                string md = $"**{cssProp.Name}** (CSS property)\n\nInherited: `{(cssProp.Inherited ? "yes" : "no")}` | Animatable: `{cssProp.Animatable}`{initial}";
-                return new LspHover(md, SpanToRange(source, new TextSpan(cssStart, cssEnd - cssStart)));
+                int rel = offset - contentStart;
+                LspHover? cssHover = CssAndTailwindIntelligence.GetCssHover(source, contentStart, lit.Value, rel);
+                if (cssHover is not null) return cssHover;
             }
-            return null;
+            else if (string.Equals(attr.Name, "class", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var tok in CssAndTailwindIntelligence.TokenizeClasses(lit.Value))
+                {
+                    int absStart = contentStart + tok.Start;
+                    int absEnd = absStart + tok.Length;
+                    if (offset >= absStart && offset <= absEnd)
+                    {
+                        LspHover? twHover = CssAndTailwindIntelligence.GetTailwindHover(tw, source, tok.Token, TextSpan.FromBounds(absStart, absEnd));
+                        if (twHover is not null) return twHover;
+                    }
+                }
+            }
         }
 
-        // 2. Directive or directive attribute (@code, @using, @bind, @onclick, ...)
-        if (TryExtractWord(text, offset, includeLeadingAt: true, includeHyphens: true, out string word, out int start, out int end))
+        // 3. Component / Element tag hover
+        ElementSyntax? tagElem = FindElementWithTagNameAt(root, offset);
+        if (tagElem is not null)
         {
-            if (word.StartsWith("@", StringComparison.Ordinal))
+            LspHover? compHover = GetComponentOrElementHover(doc, tagElem);
+            if (compHover is not null) return compHover;
+        }
+
+        // 4. Embedded C# symbol hover via Roslyn
+        LspHover? csharpHover = RoslynIntelliSense.GetCSharpHover(doc, offset);
+        if (csharpHover is not null)
+            return csharpHover;
+
+        // 5. Directives / directive attributes / built-in elements fallback hover
+        if (!TryExtractWord(doc.Text, offset, out string word, out int start, out int end))
+            return null;
+
+        LspRange range = SourceMapper.SpanToRange(source, TextSpan.FromBounds(start, end));
+
+        if (word.StartsWith('@'))
+        {
+            foreach (DirectiveInfo d in Directives)
             {
-                foreach (var d in Directives)
-                {
-                    if (string.Equals(d.Label, word, StringComparison.Ordinal))
-                    {
-                        return new LspHover($"**{d.Label}** — {d.Detail}\n\n{d.Documentation}",
-                            SpanToRange(source, new TextSpan(start, end - start)));
-                    }
-                }
-
-                if (word.StartsWith("@on", StringComparison.Ordinal) && word.Length > 3)
-                {
-                    string evt = word.Substring(3);
-                    if (IsRuntimeEventName(evt))
-                    {
-                        return new LspHover($"**{word}** — Event handler attribute for `{evt}`.",
-                            SpanToRange(source, new TextSpan(start, end - start)));
-                    }
-                }
-
-                if (word.Equals("@bind", StringComparison.Ordinal) || word.StartsWith("@bind-", StringComparison.Ordinal))
-                {
-                    return new LspHover($"**{word}** — Two-way data binding directive attribute.",
-                        SpanToRange(source, new TextSpan(start, end - start)));
-                }
-
-                if (word.Equals("@ref", StringComparison.Ordinal) || word.Equals("@key", StringComparison.Ordinal) || word.Equals("@attributes", StringComparison.Ordinal))
-                {
-                    foreach (var attr in DirectiveAttributes)
-                    {
-                        if (string.Equals(attr.Label, word, StringComparison.Ordinal))
-                        {
-                            return new LspHover($"**{attr.Label}** — {attr.Detail}",
-                                SpanToRange(source, new TextSpan(start, end - start)));
-                        }
-                    }
-                }
+                if (string.Equals(d.Label, word, StringComparison.Ordinal))
+                    return new LspHover($"**{d.Label}** — {d.Detail}\n\n{d.Documentation}", range);
             }
 
-            // 3. Built-in element name
-            foreach (var el in BuiltInElements)
+            if (word.StartsWith("@on", StringComparison.Ordinal) && word.Length > 3)
             {
-                if (string.Equals(el.Name, word, StringComparison.Ordinal))
-                {
-                    return new LspHover($"**<{el.Name}>** — {el.Detail}\n\n{el.Documentation}",
-                        SpanToRange(source, new TextSpan(start, end - start)));
-                }
+                string evt = word.Substring(3);
+                if (IsRuntimeEventName(evt))
+                    return new LspHover($"**{word}** — AwAUI event handler\n\nSubscribes to the `{evt}` event.", range);
             }
+
+            if (word.Equals("@bind", StringComparison.Ordinal) || word.StartsWith("@bind-", StringComparison.Ordinal))
+                return new LspHover($"**{word}** — AwAUI two-way binding\n\nBinds a property to a `State<T>` or field/property.", range);
+
+            foreach (var da in DirectiveAttributes)
+            {
+                if (string.Equals(da.Label, word, StringComparison.Ordinal))
+                    return new LspHover($"**{da.Label}** — {da.Detail}", range);
+            }
+        }
+
+        foreach (ElementInfo el in BuiltInElements)
+        {
+            if (string.Equals(el.Name, word, StringComparison.Ordinal))
+                return new LspHover($"**<{el.Name}>** — {el.Detail}\n\n{el.Documentation}", range);
         }
 
         return null;
     }
 
-    static IReadOnlyList<LspDiagnostic> CollectDiagnostics(MarkupCompilation compilation)
+    // ------------------------------------------------------------------
+    // Navigation, Rename, Formatting, Code Actions, Colors, Semantics
+    // ------------------------------------------------------------------
+
+    public IReadOnlyList<LspLocation> GetDefinitions(string uri, LspPosition position)
     {
-        var list = new List<LspDiagnostic>(compilation.Diagnostics.Count);
-        SourceText source = compilation.Analysis.Tree.Source;
+        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+            return Array.Empty<LspLocation>();
 
-        foreach (MarkupDiagnostic d in compilation.Diagnostics)
+        int offset = SourceMapper.PositionToOffset(doc.Mapper.AwauiSource, position);
+
+        // 1. Direct Component tag navigation -> jump straight to Component.awaui or Component.cs!
+        ElementSyntax? tagElem = FindElementWithTagNameAt(doc.Compilation.Analysis.Tree.Root, offset);
+        if (tagElem is not null && tagElem.ElementKind == ElementKind.Component && doc.Project is not null)
         {
-            int severity = d.Severity == DiagnosticSeverity.Error ? 1 : 2;
-            LspRange range = SpanToRange(source, d.Span);
-            list.Add(new LspDiagnostic(range, severity, d.Code, "awaui", d.Message));
-        }
-
-        CollectStyleDiagnostics(compilation.Analysis.Tree.Root, source, list);
-        return list;
-    }
-
-    static void CollectStyleDiagnostics(SyntaxNode node, SourceText source, List<LspDiagnostic> output)
-    {
-        if (node is StyleBlockSyntax styleBlock && !styleBlock.IsSvg && !string.IsNullOrEmpty(styleBlock.Content))
-        {
-            StyleSheet sheet = StyleSheet.Parse(styleBlock.Content);
-            var cssDiagnostics = new List<CssDiagnostic>(sheet.Diagnostics);
-            ValidateRules(sheet.Rules, cssDiagnostics);
-
-            int baseOffset = styleBlock.ContentSpan.Start;
-            foreach (CssDiagnostic cd in cssDiagnostics)
+            ComponentSymbolSummary? match = FindMatchingComponent(doc, tagElem.Name);
+            if (match is not null && !string.IsNullOrEmpty(match.SourceFilePath) && File.Exists(match.SourceFilePath))
             {
-                int startOffset = Math.Clamp(baseOffset + cd.Range.Start.Offset, 0, source.Length);
-                int endOffset = Math.Clamp(baseOffset + cd.Range.End.Offset, startOffset, source.Length);
-                var startPos = source.GetLinePosition(startOffset);
-                var endPos = source.GetLinePosition(endOffset);
-                var range = new LspRange(
-                    new LspPosition(startPos.Line - 1, startPos.Column - 1),
-                    new LspPosition(endPos.Line - 1, endPos.Column - 1));
-                int severity = cd.Severity switch
+                return new[]
                 {
-                    CssDiagnosticSeverity.Error => 1,
-                    CssDiagnosticSeverity.Warning => 2,
-                    _ => 3,
+                    new LspLocation(
+                        RoslynIntelliSense.PathToUri(match.SourceFilePath),
+                        new LspRange(new LspPosition(0, 0), new LspPosition(0, 0))),
                 };
-                output.Add(new LspDiagnostic(range, severity, cd.Code, "awaui-css", cd.Message));
             }
-            return;
         }
 
-        foreach (SyntaxNode child in node.ChildNodes())
+        // 2. Component attribute name -> jump to property declaration
+        if (TryFindComponentAttributeAt(doc.Compilation.Analysis.Tree.Root, offset, out ElementSyntax? ownerElem, out AttributeSyntax? attr)
+            && ownerElem is not null && attr is not null && ownerElem.ElementKind == ElementKind.Component && doc.Project is not null)
         {
-            CollectStyleDiagnostics(child, source, output);
+            ComponentSymbolSummary? comp = FindMatchingComponent(doc, ownerElem.Name);
+            ComponentPropSummary? prop = comp?.Props.FirstOrDefault(p => string.Equals(p.Name, attr.Name, StringComparison.Ordinal));
+            if (prop is not null && !string.IsNullOrEmpty(prop.DeclaringFilePath) && File.Exists(prop.DeclaringFilePath))
+            {
+                var pos = new LspPosition(prop.DeclaringLine, prop.DeclaringColumn);
+                return new[] { new LspLocation(RoslynIntelliSense.PathToUri(prop.DeclaringFilePath), new LspRange(pos, pos)) };
+            }
+        }
+
+        // 3. Embedded C# symbol definition via Roslyn
+        return RoslynIntelliSense.GetDefinitions(doc, offset);
+    }
+
+    public IReadOnlyList<LspLocation> GetReferences(string uri, LspPosition position, bool includeDeclaration)
+    {
+        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+            return Array.Empty<LspLocation>();
+
+        int offset = SourceMapper.PositionToOffset(doc.Mapper.AwauiSource, position);
+        return RoslynIntelliSense.GetReferences(doc, offset, includeDeclaration);
+    }
+
+    public LspPrepareRenameResult? PrepareRename(string uri, LspPosition position)
+    {
+        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+            return null;
+
+        int offset = SourceMapper.PositionToOffset(doc.Mapper.AwauiSource, position);
+        return RoslynIntelliSense.PrepareRename(doc, offset);
+    }
+
+    public LspWorkspaceEdit? Rename(string uri, LspPosition position, string newName)
+    {
+        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+            return null;
+
+        int offset = SourceMapper.PositionToOffset(doc.Mapper.AwauiSource, position);
+        return RoslynIntelliSense.Rename(doc, offset, newName);
+    }
+
+    public IReadOnlyList<LspTextEdit> FormatDocument(string uri, int tabSize = 2, bool insertSpaces = true)
+    {
+        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+            return Array.Empty<LspTextEdit>();
+
+        if (!MarkupFormatter.TryFormat(doc.Compilation.Analysis.Tree, out string formatted)
+            || string.Equals(formatted, doc.Text, StringComparison.Ordinal))
+        {
+            return Array.Empty<LspTextEdit>();
+        }
+
+        SourceText source = doc.Mapper.AwauiSource;
+        LspRange fullRange = SourceMapper.SpanToRange(source, new TextSpan(0, source.Length));
+        return new[] { new LspTextEdit(fullRange, formatted) };
+    }
+
+    public IReadOnlyList<LspColorInformation> GetDocumentColors(string uri)
+    {
+        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+            return Array.Empty<LspColorInformation>();
+
+        return CssAndTailwindIntelligence.CollectDocumentColors(doc.Compilation.Analysis.Tree, GetTailwind(doc));
+    }
+
+    public IReadOnlyList<LspColorPresentation> GetColorPresentations(LspColor color, LspRange range)
+    {
+        int r = (int)Math.Clamp(Math.Round(color.Red * 255), 0, 255);
+        int g = (int)Math.Clamp(Math.Round(color.Green * 255), 0, 255);
+        int b = (int)Math.Clamp(Math.Round(color.Blue * 255), 0, 255);
+        int a = (int)Math.Clamp(Math.Round(color.Alpha * 255), 0, 255);
+
+        string hex = a == 255
+            ? $"#{r:x2}{g:x2}{b:x2}"
+            : $"#{r:x2}{g:x2}{b:x2}{a:x2}";
+        string rgb = a == 255
+            ? $"rgb({r}, {g}, {b})"
+            : $"rgba({r}, {g}, {b}, {Math.Round(color.Alpha, 3).ToString(CultureInfo.InvariantCulture)})";
+
+        return new[]
+        {
+            new LspColorPresentation(hex, new LspTextEdit(range, hex)),
+            new LspColorPresentation(rgb, new LspTextEdit(range, rgb)),
+        };
+    }
+
+    public int[] GetSemanticTokens(string uri)
+    {
+        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+            return Array.Empty<int>();
+
+        return SemanticTokensProvider.Encode(doc);
+    }
+
+    public LspLinkedEditingRanges? GetLinkedEditingRanges(string uri, LspPosition position)
+    {
+        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+            return null;
+
+        SourceText source = doc.Mapper.AwauiSource;
+        int offset = SourceMapper.PositionToOffset(source, position);
+        ElementSyntax? elem = FindElementWithTagNameAt(doc.Compilation.Analysis.Tree.Root, offset);
+        if (elem is null || elem.EndTagNameSpan is not TextSpan endSpan)
+            return null;
+
+        return new LspLinkedEditingRanges(new[]
+        {
+            SourceMapper.SpanToRange(source, elem.OpenTagNameSpan),
+            SourceMapper.SpanToRange(source, endSpan),
+        });
+    }
+
+    public IReadOnlyList<LspFoldingRange> GetFoldingRanges(string uri)
+    {
+        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+            return Array.Empty<LspFoldingRange>();
+
+        var ranges = new List<LspFoldingRange>();
+        SourceText source = doc.Mapper.AwauiSource;
+
+        void Walk(IReadOnlyList<SyntaxNode> nodes)
+        {
+            foreach (SyntaxNode node in nodes)
+            {
+                LspRange r = SourceMapper.SpanToRange(source, node.Span);
+                if (r.End.Line > r.Start.Line)
+                {
+                    string? kind = node is CommentSyntax ? "comment" : null;
+                    if (node is ElementSyntax or StyleBlockSyntax or CodeBlockSyntax or IfSyntax or LoopSyntax or SwitchSyntax or CommentSyntax)
+                        ranges.Add(new LspFoldingRange(r.Start.Line, r.End.Line, kind));
+                }
+
+                switch (node)
+                {
+                    case ElementSyntax el: Walk(el.Children); break;
+                    case FragmentSyntax fr: Walk(fr.Children); break;
+                    case CodeBodySyntax cb: Walk(cb.Nodes); break;
+                    case IfSyntax ifs:
+                        foreach (var b in ifs.Branches) Walk(b.Body.Nodes);
+                        break;
+                    case LoopSyntax lp: Walk(lp.Body.Nodes); break;
+                    case SwitchSyntax sw:
+                        foreach (var sec in sw.Sections) Walk(sec.Nodes);
+                        break;
+                }
+            }
+        }
+
+        Walk(doc.Compilation.Analysis.Tree.Root.Items);
+        return ranges;
+    }
+
+    public IReadOnlyList<LspDocumentSymbol> GetDocumentSymbols(string uri)
+    {
+        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+            return Array.Empty<LspDocumentSymbol>();
+
+        var symbols = new List<LspDocumentSymbol>();
+        SourceText source = doc.Mapper.AwauiSource;
+
+        LspDocumentSymbol BuildElementSymbol(ElementSyntax el)
+        {
+            var children = new List<LspDocumentSymbol>();
+            foreach (SyntaxNode child in el.Children)
+            {
+                if (child is ElementSyntax childEl)
+                    children.Add(BuildElementSymbol(childEl));
+            }
+            string display = el.TypeArguments is not null ? $"<{el.Name}<{el.TypeArguments}>>" : $"<{el.Name}>";
+            return new LspDocumentSymbol(
+                Name: display,
+                Detail: el.ElementKind == ElementKind.Component ? "Component" : "Element",
+                Kind: el.ElementKind == ElementKind.Component ? LspSymbolKind.Class : LspSymbolKind.Field,
+                Range: SourceMapper.SpanToRange(source, el.Span),
+                SelectionRange: SourceMapper.SpanToRange(source, el.OpenTagNameSpan),
+                Children: children.Count > 0 ? children : null);
+        }
+
+        foreach (SyntaxNode node in doc.Compilation.Analysis.Tree.Root.Items)
+        {
+            switch (node)
+            {
+                case ElementSyntax el:
+                    symbols.Add(BuildElementSymbol(el));
+                    break;
+                case CodeBlockSyntax cb:
+                    LspRange cbRange = SourceMapper.SpanToRange(source, cb.Span);
+                    symbols.Add(new LspDocumentSymbol("@code", "C# code block", LspSymbolKind.Module, cbRange, cbRange));
+                    break;
+                case StyleBlockSyntax sb:
+                    LspRange sbRange = SourceMapper.SpanToRange(source, sb.Span);
+                    symbols.Add(new LspDocumentSymbol(sb.IsGlobal ? "<style global>" : "<style>", "Stylesheet", LspSymbolKind.File, sbRange, sbRange));
+                    break;
+            }
+        }
+
+        return symbols;
+    }
+
+    public IReadOnlyList<LspCodeAction> GetCodeActions(string uri, LspRange range)
+    {
+        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+            return Array.Empty<LspCodeAction>();
+
+        var actions = new List<LspCodeAction>();
+        SourceText source = doc.Mapper.AwauiSource;
+
+        // 1. Tailwind quick fixes (remove overridden classes, sort Tailwind v4 classes)
+        actions.AddRange(CssAndTailwindIntelligence.GetTailwindCodeActions(uri, doc.Compilation.Analysis.Tree, GetTailwind(doc), range));
+
+        // 2. Quick fix for missing @key inside loops (`AW4008`)
+        int reqStart = SourceMapper.PositionToOffset(source, range.Start);
+        int reqEnd = SourceMapper.PositionToOffset(source, range.End);
+        foreach (MarkupDiagnostic d in doc.Compilation.Diagnostics)
+        {
+            if (d.Code != "AW4008") continue;
+            if (d.Span.End < reqStart || d.Span.Start > reqEnd) continue;
+
+            ElementSyntax? elem = FindElementWithTagNameAt(doc.Compilation.Analysis.Tree.Root, d.Span.Start);
+            if (elem is not null)
+            {
+                LspPosition insertPos = SourceMapper.OffsetToPosition(source, elem.OpenTagNameSpan.End);
+                actions.Add(new LspCodeAction(
+                    Title: "AwAUI: Add @key attribute",
+                    Kind: "quickfix",
+                    Edit: new LspWorkspaceEdit(new Dictionary<string, IReadOnlyList<LspTextEdit>>
+                    {
+                        [uri] = new[] { new LspTextEdit(new LspRange(insertPos, insertPos), " @key=\"item\"") },
+                    }),
+                    IsPreferred: true));
+            }
+        }
+
+        // 3. Auto-import `@using` for unresolved component tag under cursor
+        if (doc.Project is not null)
+        {
+            ElementSyntax? elem = FindElementWithTagNameAt(doc.Compilation.Analysis.Tree.Root, reqStart);
+            if (elem is not null && elem.ElementKind == ElementKind.Component)
+            {
+                HashSet<string> imported = CollectImportedNamespaces(doc);
+                foreach (ComponentSymbolSummary comp in doc.Project.GetDiscoverableComponents())
+                {
+                    if (!string.Equals(comp.Name, elem.Name, StringComparison.Ordinal)) continue;
+                    if (string.IsNullOrEmpty(comp.Namespace) || imported.Contains(comp.Namespace)) continue;
+
+                    LspTextEdit importEdit = BuildAddUsingEdit(source, doc.Compilation.Analysis.Tree.Root, comp.Namespace);
+                    actions.Add(new LspCodeAction(
+                        Title: $"AwAUI: Add @using {comp.Namespace}",
+                        Kind: "quickfix",
+                        Edit: new LspWorkspaceEdit(new Dictionary<string, IReadOnlyList<LspTextEdit>>
+                        {
+                            [uri] = new[] { importEdit },
+                        }),
+                        IsPreferred: true));
+                }
+            }
+        }
+
+        return actions;
+    }
+
+    // ------------------------------------------------------------------
+    // Diagnostics Aggregation (Markup + CSS + Tailwind + Roslyn C#)
+    // ------------------------------------------------------------------
+
+    IReadOnlyList<LspDiagnostic> CollectDiagnostics(ProjectedDocument doc)
+    {
+        var diagnostics = new List<LspDiagnostic>();
+        SourceText source = doc.Mapper.AwauiSource;
+
+        // 1. Markup compiler diagnostics (AW4xxx)
+        foreach (MarkupDiagnostic md in doc.Compilation.Diagnostics)
+        {
+            int severity = md.Severity switch
+            {
+                DiagnosticSeverity.Error => 1,
+                DiagnosticSeverity.Warning => 2,
+                _ => 3,
+            };
+            diagnostics.Add(new LspDiagnostic(
+                SourceMapper.SpanToRange(source, md.Span),
+                severity,
+                md.Code,
+                "awaui",
+                md.Message));
+        }
+
+        // 2. <style> CSS diagnostics (AW2xxx)
+        CollectStyleBlockDiagnostics(doc.Compilation.Analysis.Tree.Root, source, diagnostics);
+
+        // 3. Inline style="..." CSS + Tailwind conflict diagnostics
+        CssAndTailwindIntelligence.CollectInlineStyleAndTailwindDiagnostics(
+            doc.Compilation.Analysis.Tree,
+            GetTailwind(doc),
+            diagnostics);
+
+        // 4. Roslyn C# semantic diagnostics (CSxxxx) mapped back to .awaui
+        RoslynIntelliSense.CollectRoslynDiagnostics(doc, diagnostics);
+
+        return diagnostics;
+    }
+
+    static void CollectStyleBlockDiagnostics(DocumentSyntax root, SourceText source, List<LspDiagnostic> diagnostics)
+    {
+        foreach (SyntaxNode node in root.Items)
+        {
+            if (node is not StyleBlockSyntax styleBlock || styleBlock.IsSvg) continue;
+            if (string.IsNullOrWhiteSpace(styleBlock.Content)) continue;
+
+            StyleSheet sheet = StyleSheet.Parse(styleBlock.Content);
+            var cssDiags = new List<CssDiagnostic>(sheet.Diagnostics);
+            ValidateRules(sheet.Rules, cssDiags);
+
+            int contentStart = styleBlock.ContentSpan.Start;
+            foreach (CssDiagnostic cd in cssDiags)
+            {
+                int startOff = contentStart + Math.Clamp(cd.Range.Start.Offset, 0, styleBlock.Content.Length);
+                int endOff = contentStart + Math.Clamp(cd.Range.End.Offset, 0, styleBlock.Content.Length);
+                if (endOff < startOff) endOff = startOff;
+                int severity = cd.Severity == CssDiagnosticSeverity.Error ? 1 : 2;
+                diagnostics.Add(new LspDiagnostic(
+                    SourceMapper.SpanToRange(source, TextSpan.FromBounds(startOff, endOff)),
+                    severity,
+                    cd.Code,
+                    "awaui-css",
+                    cd.Message));
+            }
         }
     }
 
-    static void ValidateRules(IReadOnlyList<CssRule> rules, List<CssDiagnostic> diagnostics)
+    static void ValidateRules(IReadOnlyList<CssRule> rules, List<CssDiagnostic> cssDiags)
     {
         foreach (CssRule rule in rules)
         {
             switch (rule)
             {
-                case CssStyleRule styleRule:
-                    if (styleRule.Declarations.Count > 0)
-                    {
-                        PropertyDeclarationBlock.Parse(styleRule.Declarations, diagnostics);
-                    }
+                case CssStyleRule sr:
+                    if (sr.Declarations.Count > 0) PropertyDeclarationBlock.Parse(sr.Declarations, cssDiags);
                     break;
-                case CssNestedDeclarationsRule nested:
-                    if (nested.Declarations.Count > 0)
-                    {
-                        PropertyDeclarationBlock.Parse(nested.Declarations, diagnostics);
-                    }
+                case CssNestedDeclarationsRule nd:
+                    if (nd.Declarations.Count > 0) PropertyDeclarationBlock.Parse(nd.Declarations, cssDiags);
                     break;
-                case CssKeyframeRule keyframe:
-                    if (keyframe.Declarations.Count > 0)
-                    {
-                        PropertyDeclarationBlock.Parse(keyframe.Declarations, diagnostics);
-                    }
+                case CssKeyframeRule kf:
+                    if (kf.Declarations.Count > 0) PropertyDeclarationBlock.Parse(kf.Declarations, cssDiags);
                     break;
-                case CssFontFaceRule fontFace:
-                    if (fontFace.Declarations.Count > 0)
-                    {
-                        PropertyDeclarationBlock.Parse(fontFace.Declarations, diagnostics);
-                    }
+                case CssFontFaceRule ff:
+                    if (ff.Declarations.Count > 0) PropertyDeclarationBlock.Parse(ff.Declarations, cssDiags);
                     break;
             }
-
-            if (rule.ChildRules.Count > 0)
-            {
-                ValidateRules(rule.ChildRules, diagnostics);
-            }
+            if (rule.ChildRules.Count > 0) ValidateRules(rule.ChildRules, cssDiags);
         }
     }
 
-    static StyleBlockSyntax? FindEnclosingStyleBlock(SyntaxNode node, int offset)
+    // ------------------------------------------------------------------
+    // Element, Component & Attribute Completion Helpers
+    // ------------------------------------------------------------------
+
+    IReadOnlyList<LspCompletionItem> GetElementAndComponentCompletions(ProjectedDocument doc, int offset)
     {
-        if (node is StyleBlockSyntax styleBlock && !styleBlock.IsSvg)
+        var items = new List<LspCompletionItem>(64);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        // 1. Named slots & scoped templates if inside a component element!
+        ElementSyntax? parentElem = FindEnclosingParentElement(doc.Compilation.Analysis.Tree.Root, offset);
+        if (parentElem is not null && parentElem.ElementKind == ElementKind.Component && doc.Project is not null)
         {
-            if (offset >= styleBlock.ContentSpan.Start && offset <= styleBlock.ContentSpan.End)
+            ComponentSymbolSummary? parentComp = FindMatchingComponent(doc, parentElem.Name);
+            if (parentComp is not null)
             {
-                return styleBlock;
+                foreach (ComponentPropSummary prop in parentComp.Props)
+                {
+                    if (prop.Kind is not (PropKind.Slot or PropKind.Template)) continue;
+                    if (!seen.Add(prop.Name)) continue;
+
+                    string insert = prop.Kind == PropKind.Template
+                        ? $"{prop.Name} Context=\"${{1:item}}\">$0</{prop.Name}>"
+                        : $"{prop.Name}>$0</{prop.Name}>";
+                    items.Add(new LspCompletionItem(
+                        Label: prop.Name,
+                        Kind: LspCompletionKind.Property,
+                        Detail: $"{parentComp.Name}.{prop.Name} ({(prop.Kind == PropKind.Slot ? "Slot" : "Template")})",
+                        InsertText: insert,
+                        InsertTextFormat: InsertTextFormat.Snippet,
+                        Documentation: prop.Documentation,
+                        SortText: $"0_{prop.Name}"));
+                }
             }
         }
 
-        foreach (SyntaxNode child in node.ChildNodes())
+        // 2. Intrinsic & built-in elements
+        foreach (ElementInfo el in BuiltInElements)
         {
-            var found = FindEnclosingStyleBlock(child, offset);
-            if (found is not null) return found;
+            seen.Add(el.Name);
+            string insert = el.SelfClosing ? $"{el.Name} $0/>" : $"{el.Name}>$0</{el.Name}>";
+            items.Add(new LspCompletionItem(
+                Label: el.Name,
+                Kind: char.IsUpper(el.Name[0]) ? LspCompletionKind.Class : LspCompletionKind.Keyword,
+                Detail: el.Detail,
+                InsertText: insert,
+                InsertTextFormat: InsertTextFormat.Snippet,
+                Documentation: el.Documentation,
+                SortText: $"1_{el.Name}"));
         }
 
-        return null;
-    }
-
-    static IReadOnlyList<LspCompletionItem> GetDirectiveCompletions()
-    {
-        var items = new List<LspCompletionItem>(Directives.Length);
-        foreach (var d in Directives)
+        // 3. Project & NuGet components from Roslyn (with automatic `@using` insertion!)
+        if (doc.Project is not null)
         {
-            items.Add(new LspCompletionItem(d.Label, CompletionItemKind.Keyword, d.Detail, d.InsertText, InsertTextFormat.Snippet));
+            HashSet<string> imported = CollectImportedNamespaces(doc);
+            SourceText source = doc.Mapper.AwauiSource;
+            DocumentSyntax root = doc.Compilation.Analysis.Tree.Root;
+
+            foreach (ComponentSymbolSummary comp in doc.Project.GetDiscoverableComponents())
+            {
+                bool alreadyImported = string.IsNullOrEmpty(comp.Namespace) || imported.Contains(comp.Namespace);
+                string key = alreadyImported ? comp.Name : comp.FullName;
+                if (!seen.Add(key)) continue;
+
+                string tagSnippet = comp.TypeParameterCount > 0
+                    ? $"{comp.Name}<${{1:{string.Join(", ", comp.TypeParameterNames)}}}>$0</{comp.Name}>"
+                    : $"{comp.Name} $0/>";
+
+                IReadOnlyList<LspTextEdit>? autoImport = null;
+                if (!alreadyImported)
+                {
+                    autoImport = new[] { BuildAddUsingEdit(source, root, comp.Namespace) };
+                }
+
+                string detail = alreadyImported
+                    ? $"{comp.FullName} (Component)"
+                    : $"{comp.FullName} (auto-import @using {comp.Namespace})";
+
+                items.Add(new LspCompletionItem(
+                    Label: comp.Name,
+                    Kind: LspCompletionKind.Class,
+                    Detail: detail,
+                    InsertText: tagSnippet,
+                    InsertTextFormat: InsertTextFormat.Snippet,
+                    Documentation: comp.Documentation,
+                    SortText: $"{(alreadyImported ? "1" : "2")}_{comp.Name}",
+                    AdditionalTextEdits: autoImport));
+            }
         }
+
         return items;
     }
 
-    static IReadOnlyList<LspCompletionItem> GetElementCompletions()
+    IReadOnlyList<LspCompletionItem> GetTagAttributeCompletions(ProjectedDocument doc, string? tagName)
     {
-        var items = new List<LspCompletionItem>(BuiltInElements.Length);
-        foreach (var el in BuiltInElements)
+        var items = new List<LspCompletionItem>(48);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        // 1. Intrinsic element attributes
+        if (!string.IsNullOrEmpty(tagName) && IntrinsicElements.IsIntrinsic(tagName!))
         {
-            int kind = char.IsUpper(el.Name[0]) ? CompletionItemKind.Class : CompletionItemKind.Property;
-            string insert = el.SelfClosing ? $"{el.Name} $0 />" : $"{el.Name}>$0</{el.Name}>";
-            items.Add(new LspCompletionItem(el.Name, kind, el.Detail, insert, InsertTextFormat.Snippet));
+            foreach (string attr in IntrinsicElements.AttributeNames(tagName!))
+            {
+                if (!seen.Add(attr)) continue;
+                items.Add(new LspCompletionItem(
+                    Label: attr,
+                    Kind: LspCompletionKind.Property,
+                    Detail: $"Attribute on <{tagName}>",
+                    InsertText: $"{attr}=\"$0\"",
+                    InsertTextFormat: InsertTextFormat.Snippet,
+                    SortText: $"0_{attr}"));
+            }
         }
+        // 2. Component props from Roslyn!
+        else if (!string.IsNullOrEmpty(tagName) && doc.Project is not null)
+        {
+            ComponentSymbolSummary? comp = FindMatchingComponent(doc, tagName!);
+            if (comp is not null)
+            {
+                foreach (ComponentPropSummary prop in comp.Props)
+                {
+                    if (prop.Kind is PropKind.Slot or PropKind.Template) continue;
+                    if (!seen.Add(prop.Name)) continue;
+
+                    string insert = prop.Kind == PropKind.Bool
+                        ? prop.Name
+                        : $"{prop.Name}=\"$0\"";
+                    string req = prop.IsRequired ? " (required)" : string.Empty;
+                    items.Add(new LspCompletionItem(
+                        Label: prop.Name,
+                        Kind: prop.Kind == PropKind.Delegate ? LspCompletionKind.Event : LspCompletionKind.Property,
+                        Detail: $"{prop.TypeDisplay}{req}",
+                        InsertText: insert,
+                        InsertTextFormat: prop.Kind == PropKind.Bool ? InsertTextFormat.PlainText : InsertTextFormat.Snippet,
+                        Documentation: prop.Documentation,
+                        SortText: $"{(prop.IsRequired ? "0" : "1")}_{prop.Name}"));
+                }
+            }
+        }
+
+        // 3. Directive attributes (@bind, @key, @ref, @attributes, @on*)
+        foreach (var da in DirectiveAttributes)
+        {
+            items.Add(new LspCompletionItem(
+                Label: da.Label,
+                Kind: LspCompletionKind.Keyword,
+                Detail: da.Detail,
+                InsertText: "@" + da.InsertText,
+                InsertTextFormat: InsertTextFormat.Snippet,
+                SortText: $"2_{da.Label}"));
+        }
+
+        AddEventCompletions(items, tagName, includeAtPrefix: true);
         return items;
     }
 
     static IReadOnlyList<LspCompletionItem> GetAttributeDirectiveCompletions(string? tagName)
     {
-        bool textInput = tagName is "input" or "textarea";
-        var items = new List<LspCompletionItem>(DirectiveAttributes.Length + CommonEvents.Length + (textInput ? TextInputEvents.Length : 0));
-        foreach (var d in DirectiveAttributes)
+        var items = new List<LspCompletionItem>(DirectiveAttributes.Length + CommonEvents.Length + TextInputEvents.Length);
+        foreach (var da in DirectiveAttributes)
         {
-            items.Add(new LspCompletionItem(d.Label, CompletionItemKind.Keyword, d.Detail, d.InsertText, InsertTextFormat.Snippet));
+            items.Add(new LspCompletionItem(
+                Label: da.Label,
+                Kind: LspCompletionKind.Keyword,
+                Detail: da.Detail,
+                InsertText: da.InsertText,
+                InsertTextFormat: InsertTextFormat.Snippet));
         }
+
+        AddEventCompletions(items, tagName, includeAtPrefix: false);
+        return items;
+    }
+
+    static void AddEventCompletions(List<LspCompletionItem> items, string? tagName, bool includeAtPrefix)
+    {
+        string prefix = includeAtPrefix ? "@on" : "on";
         foreach (string evt in CommonEvents)
         {
-            items.Add(new LspCompletionItem($"@on{evt}", CompletionItemKind.Method, $"Event handler for {evt}", $"on{evt}=\"$0\"", InsertTextFormat.Snippet));
+            items.Add(new LspCompletionItem(
+                Label: "@on" + evt,
+                Kind: LspCompletionKind.Event,
+                Detail: $"Event handler for {evt}",
+                InsertText: $"{prefix}{evt}=\"$0\"",
+                InsertTextFormat: InsertTextFormat.Snippet,
+                SortText: $"3_{evt}"));
         }
-        if (textInput)
+
+        if (string.Equals(tagName, "input", StringComparison.Ordinal)
+            || string.Equals(tagName, "textarea", StringComparison.Ordinal))
         {
             foreach (string evt in TextInputEvents)
             {
-                items.Add(new LspCompletionItem($"@on{evt}", CompletionItemKind.Method, $"Event handler for {evt}", $"on{evt}=\"$0\"", InsertTextFormat.Snippet));
+                items.Add(new LspCompletionItem(
+                    Label: "@on" + evt,
+                    Kind: LspCompletionKind.Event,
+                    Detail: $"Event handler for {evt}",
+                    InsertText: $"{prefix}{evt}=\"$0\"",
+                    InsertTextFormat: InsertTextFormat.Snippet,
+                    SortText: $"3_{evt}"));
             }
+        }
+    }
+
+    static IReadOnlyList<LspCompletionItem> GetAttributeValueCompletions(string? tagName, string attrName)
+    {
+        if (string.IsNullOrEmpty(tagName)) return Array.Empty<LspCompletionItem>();
+
+        if (string.Equals(attrName, "role", StringComparison.OrdinalIgnoreCase))
+        {
+            return new[]
+            {
+                "button", "checkbox", "dialog", "grid", "heading", "img", "link", "list", "listitem",
+                "main", "menu", "menuitem", "navigation", "progressbar", "radio", "region", "scrollbar",
+                "search", "separator", "slider", "spinbutton", "status", "switch", "tab", "tablist",
+                "tabpanel", "textbox", "toolbar", "tooltip", "tree", "treeitem",
+            }.Select(r => new LspCompletionItem(r, LspCompletionKind.EnumMember, "ARIA role", r, 1)).ToArray();
+        }
+
+        if (string.Equals(tagName, "input", StringComparison.Ordinal) && string.Equals(attrName, "type", StringComparison.Ordinal))
+        {
+            return new[] { "text", "password", "email", "number", "search", "tel", "url", "checkbox", "radio" }
+                .Select(v => new LspCompletionItem(v, LspCompletionKind.EnumMember, "Input type", v, 1)).ToArray();
+        }
+
+        if (string.Equals(attrName, "dir", StringComparison.OrdinalIgnoreCase))
+        {
+            return new[] { "ltr", "rtl", "auto" }
+                .Select(v => new LspCompletionItem(v, LspCompletionKind.EnumMember, "Text direction", v, 1)).ToArray();
+        }
+
+        return Array.Empty<LspCompletionItem>();
+    }
+
+    static IReadOnlyList<LspCompletionItem> GetDirectiveCompletions()
+    {
+        var items = new List<LspCompletionItem>(Directives.Length);
+        foreach (DirectiveInfo d in Directives)
+        {
+            items.Add(new LspCompletionItem(
+                Label: d.Label,
+                Kind: LspCompletionKind.Keyword,
+                Detail: d.Detail,
+                InsertText: d.InsertText,
+                InsertTextFormat: InsertTextFormat.Snippet,
+                Documentation: d.Documentation,
+                SortText: $"0_{d.Label}"));
         }
         return items;
     }
 
-    static IReadOnlyList<LspCompletionItem> GetTagAttributeCompletions(string? tagName)
-    {
-        var items = new List<LspCompletionItem>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+    // ------------------------------------------------------------------
+    // AST & Multi-Line Context Inspection
+    // ------------------------------------------------------------------
 
-        if (tagName is not null && IntrinsicElements.IsIntrinsic(tagName))
+    readonly record struct OpenTagContext(
+        string? TagName,
+        bool InsideClassAttribute,
+        string ClassTokenPrefix,
+        TextSpan? ClassTokenSpan,
+        bool InsideStyleAttribute,
+        string StyleTextBeforeCursor,
+        bool InsideExpressionAttribute,
+        bool InsideAttributeValue,
+        string? AttributeName,
+        bool AtDirectiveAttribute);
+
+    static bool TryGetAstOrTextOpenTagContext(ProjectedDocument doc, int offset, out OpenTagContext ctx)
+    {
+        ctx = default;
+        string text = doc.Text;
+        int clamped = Math.Clamp(offset, 0, text.Length);
+
+        // Scan backwards across lines to find candidate `<TagName` start, then verify forward with exact quote tracking.
+        int lt = -1;
+        int limit = Math.Max(0, clamped - 4096);
+        for (int i = clamped - 1; i >= limit; i--)
         {
-            foreach (string attr in IntrinsicElements.AttributeNames(tagName))
+            if (text[i] == '<' && i + 1 < clamped && (char.IsLetter(text[i + 1]) || text[i + 1] == '_'))
             {
-                if (seen.Add(attr))
+                // Verify forward from i+1 to clamped that no unquoted '>' closes this start tag before cursor.
+                bool inD = false;
+                bool inS = false;
+                bool closedBeforeCursor = false;
+                for (int k = i + 1; k < clamped; k++)
                 {
-                    items.Add(new LspCompletionItem(attr, CompletionItemKind.Property, $"Intrinsic attribute on <{tagName}>", $"{attr}=\"$0\"", InsertTextFormat.Snippet));
+                    char ch = text[k];
+                    if (ch == '"' && !inS) inD = !inD;
+                    else if (ch == '\'' && !inD) inS = !inS;
+                    else if (!inD && !inS && ch == '>')
+                    {
+                        // Skip generic type args `<T>` right after tag name
+                        if (k > i + 1)
+                        {
+                            // Check if this '>' closes a `<...>` generic argument inside the tag name
+                            int openGeneric = text.IndexOf('<', i + 1, k - (i + 1));
+                            int wsBefore = -1;
+                            for (int s = i + 1; s < k; s++)
+                                if (char.IsWhiteSpace(text[s])) { wsBefore = s; break; }
+                            if (openGeneric >= 0 && (wsBefore < 0 || openGeneric < wsBefore))
+                                continue;
+                        }
+                        closedBeforeCursor = true;
+                        break;
+                    }
+                }
+                if (!closedBeforeCursor)
+                {
+                    lt = i;
+                    break;
+                }
+                return false;
+            }
+        }
+
+        if (lt < 0 || lt + 1 >= clamped) return false;
+        if (text[lt + 1] is '/' or '!' or '?' or '>') return false;
+
+        // Read tag name (including optional generic type args `<T>`)
+        int p = lt + 1;
+        while (p < clamped && (char.IsLetterOrDigit(text[p]) || text[p] is '_' or '-' or '.')) p++;
+        if (p == lt + 1) return false;
+        string tagName = text.Substring(lt + 1, p - lt - 1);
+
+        // Skip generic type args `<...>` if completed
+        if (p < clamped && text[p] == '<')
+        {
+            int depth = 1;
+            p++;
+            while (p < clamped && depth > 0)
+            {
+                if (text[p] == '<') depth++;
+                else if (text[p] == '>') depth--;
+                p++;
+            }
+            if (depth > 0) return false; // Cursor is inside generic type args
+        }
+
+        if (p >= clamped || !char.IsWhiteSpace(text[p]))
+            return false; // Still typing tag name itself
+
+        // Parse attributes forward from `p` to `clamped` to determine exact attribute/value state
+        string? currentAttr = null;
+        bool insideQuote = false;
+        char quoteChar = '\0';
+        int quoteValueStart = -1;
+
+        int cur = p;
+        while (cur < clamped)
+        {
+            if (insideQuote)
+            {
+                if (text[cur] == quoteChar)
+                {
+                    insideQuote = false;
+                    currentAttr = null;
+                }
+                cur++;
+                continue;
+            }
+
+            if (char.IsWhiteSpace(text[cur])) { cur++; continue; }
+
+            // Attribute name
+            int attrStart = cur;
+            while (cur < clamped && !char.IsWhiteSpace(text[cur]) && text[cur] is not ('=' or '/' or '>'))
+                cur++;
+            string name = text.Substring(attrStart, cur - attrStart);
+
+            // Skip whitespace before '='
+            int eqProbe = cur;
+            while (eqProbe < clamped && char.IsWhiteSpace(text[eqProbe])) eqProbe++;
+            if (eqProbe < clamped && text[eqProbe] == '=')
+            {
+                cur = eqProbe + 1;
+                while (cur < clamped && char.IsWhiteSpace(text[cur])) cur++;
+                if (cur < clamped && (text[cur] == '"' || text[cur] == '\''))
+                {
+                    insideQuote = true;
+                    quoteChar = text[cur];
+                    quoteValueStart = cur + 1;
+                    currentAttr = name;
+                    cur++;
+                }
+                else
+                {
+                    currentAttr = name;
+                    // Unquoted value until whitespace
+                    while (cur < clamped && !char.IsWhiteSpace(text[cur])) cur++;
+                    if (cur < clamped) currentAttr = null;
+                }
+            }
+            else
+            {
+                // Still typing attribute name at cursor?
+                if (cur == clamped)
+                {
+                    bool isAt = name.StartsWith('@');
+                    ctx = new OpenTagContext(tagName, false, string.Empty, null, false, string.Empty, false, false, name, isAt);
+                    return true;
                 }
             }
         }
-        else
+
+        if (insideQuote && currentAttr is not null)
         {
-            foreach (string attr in new[] { "Class", "class", "style", "id", "aria-label" })
+            string valBefore = text.Substring(quoteValueStart, clamped - quoteValueStart);
+            if (string.Equals(currentAttr, "class", StringComparison.OrdinalIgnoreCase))
             {
-                if (seen.Add(attr))
-                {
-                    items.Add(new LspCompletionItem(attr, CompletionItemKind.Property, "Common attribute", $"{attr}=\"$0\"", InsertTextFormat.Snippet));
-                }
-            }
-        }
+                int tokStartRel = valBefore.Length;
+                while (tokStartRel > 0 && !char.IsWhiteSpace(valBefore[tokStartRel - 1]))
+                    tokStartRel--;
+                string tokPrefix = valBefore.Substring(tokStartRel);
+                int tokStartAbs = quoteValueStart + tokStartRel;
+                int tokEndAbs = clamped;
+                while (tokEndAbs < text.Length && !char.IsWhiteSpace(text[tokEndAbs]) && text[tokEndAbs] != quoteChar)
+                    tokEndAbs++;
 
-        foreach (var d in DirectiveAttributes)
-        {
-            items.Add(new LspCompletionItem(d.Label, CompletionItemKind.Keyword, d.Detail, $"@{d.InsertText}", InsertTextFormat.Snippet));
-        }
-        foreach (string evt in CommonEvents)
-        {
-            items.Add(new LspCompletionItem($"@on{evt}", CompletionItemKind.Method, $"Event handler for {evt}", $"@on{evt}=\"$0\"", InsertTextFormat.Snippet));
-        }
-        if (tagName is "input" or "textarea")
-        {
-            foreach (string evt in TextInputEvents)
+                ctx = new OpenTagContext(
+                    tagName,
+                    InsideClassAttribute: true,
+                    ClassTokenPrefix: tokPrefix,
+                    ClassTokenSpan: TextSpan.FromBounds(tokStartAbs, tokEndAbs),
+                    InsideStyleAttribute: false,
+                    StyleTextBeforeCursor: string.Empty,
+                    InsideExpressionAttribute: false,
+                    InsideAttributeValue: true,
+                    AttributeName: currentAttr,
+                    AtDirectiveAttribute: false);
+                return true;
+            }
+
+            if (string.Equals(currentAttr, "style", StringComparison.OrdinalIgnoreCase))
             {
-                items.Add(new LspCompletionItem($"@on{evt}", CompletionItemKind.Method, $"Event handler for {evt}", $"@on{evt}=\"$0\"", InsertTextFormat.Snippet));
+                ctx = new OpenTagContext(
+                    tagName,
+                    false, string.Empty, null,
+                    InsideStyleAttribute: true,
+                    StyleTextBeforeCursor: valBefore,
+                    InsideExpressionAttribute: false,
+                    InsideAttributeValue: true,
+                    AttributeName: currentAttr,
+                    AtDirectiveAttribute: false);
+                return true;
             }
+
+            bool isExprAttr = currentAttr.StartsWith('@') || valBefore.Contains('@');
+            ctx = new OpenTagContext(
+                tagName,
+                false, string.Empty, null,
+                false, string.Empty,
+                InsideExpressionAttribute: isExprAttr,
+                InsideAttributeValue: true,
+                AttributeName: currentAttr,
+                AtDirectiveAttribute: false);
+            return true;
         }
 
-        return items;
-    }
-
-    static IReadOnlyList<LspCompletionItem> GetCssPropertyCompletions()
-    {
-        var all = CssProperties.All;
-        var items = new List<LspCompletionItem>(all.Count);
-        foreach (CssProperty prop in all)
-        {
-            string detail = prop.InitialText is not null
-                ? $"CSS property (initial: {prop.InitialText})"
-                : "CSS shorthand property";
-            items.Add(new LspCompletionItem(prop.Name, CompletionItemKind.Property, detail, $"{prop.Name}: $0;", InsertTextFormat.Snippet));
-        }
-        return items;
-    }
-
-    static IReadOnlyList<LspCompletionItem> GetTailwindCompletions()
-    {
-        var items = new List<LspCompletionItem>(TailwindUtilities.Length);
-        foreach (var (utility, detail) in TailwindUtilities)
-        {
-            items.Add(new LspCompletionItem(utility, CompletionItemKind.Value, detail, utility, InsertTextFormat.PlainText));
-        }
-        return items;
-    }
-
-    static bool TryGetOpenTagContext(string linePrefix, out string? tagName, out bool insideClassAttr)
-    {
-        tagName = null;
-        insideClassAttr = false;
-
-        int lastOpen = linePrefix.LastIndexOf('<');
-        int lastClose = linePrefix.LastIndexOf('>');
-        if (lastOpen < 0 || lastOpen <= lastClose)
-        {
-            return false;
-        }
-
-        string afterLt = linePrefix.Substring(lastOpen + 1);
-        if (afterLt.StartsWith("/", StringComparison.Ordinal) || afterLt.StartsWith("!", StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        int space = afterLt.IndexOfAny(new[] { ' ', '\t' });
-        if (space < 0)
-        {
-            return false;
-        }
-
-        tagName = afterLt.Substring(0, space);
-
-        // Check if cursor is inside class="..." or Class="..."
-        int quoteCount = 0;
-        for (int i = 0; i < afterLt.Length; i++)
-        {
-            if (afterLt[i] == '"') quoteCount++;
-        }
-
-        if (quoteCount % 2 == 1)
-        {
-            int lastQuote = afterLt.LastIndexOf('"');
-            string beforeQuote = afterLt.Substring(0, lastQuote).TrimEnd();
-            if (beforeQuote.EndsWith("class=", StringComparison.OrdinalIgnoreCase))
-            {
-                insideClassAttr = true;
-            }
-        }
-
+        ctx = new OpenTagContext(tagName, false, string.Empty, null, false, string.Empty, false, false, null, false);
         return true;
+    }
+
+    static bool IsInsideCSharpMappedRegion(ProjectedDocument doc, int offset)
+    {
+        if (doc.Mapper.TryAwauiToGenerated(offset, out _, out SourceMapping m))
+        {
+            return m.Kind is SourceMappingKind.Expression
+                or SourceMappingKind.AttributeValueExpression
+                or SourceMappingKind.CodeBlock;
+        }
+        return false;
+    }
+
+    static StyleBlockSyntax? FindEnclosingStyleBlock(DocumentSyntax root, int offset)
+    {
+        foreach (SyntaxNode node in root.Items)
+        {
+            if (node is StyleBlockSyntax sb && !sb.IsSvg && offset >= sb.ContentSpan.Start && offset <= sb.ContentSpan.End)
+                return sb;
+        }
+        return null;
+    }
+
+    static CodeBlockSyntax? FindEnclosingCodeBlock(DocumentSyntax root, int offset)
+    {
+        foreach (SyntaxNode node in root.Items)
+        {
+            if (node is CodeBlockSyntax cb && offset >= cb.CodeSpan.Start && offset <= cb.CodeSpan.End)
+                return cb;
+        }
+        return null;
+    }
+
+    static ExpressionSyntax? FindPrecedingIncompleteMemberAccess(DocumentSyntax root, int offset)
+    {
+        ExpressionSyntax? found = null;
+        void Walk(IReadOnlyList<SyntaxNode> nodes)
+        {
+            foreach (SyntaxNode node in nodes)
+            {
+                if (node is ExpressionSyntax expr && expr.IsIncompleteMemberAccess)
+                {
+                    if (offset == expr.CodeSpan.End || offset == expr.Span.End
+                        || (expr.IncompleteMemberAccessSpan is TextSpan mSpan && offset >= mSpan.Start && offset <= mSpan.End))
+                    {
+                        found = expr;
+                        return;
+                    }
+                }
+                switch (node)
+                {
+                    case ElementSyntax el: Walk(el.Children); break;
+                    case FragmentSyntax fr: Walk(fr.Children); break;
+                    case CodeBodySyntax cb: Walk(cb.Nodes); break;
+                    case IfSyntax ifs:
+                        foreach (var b in ifs.Branches) Walk(b.Body.Nodes);
+                        break;
+                    case LoopSyntax lp: Walk(lp.Body.Nodes); break;
+                    case SwitchSyntax sw:
+                        foreach (var s in sw.Sections) Walk(s.Nodes);
+                        break;
+                }
+                if (found is not null) return;
+            }
+        }
+        Walk(root.Items);
+        return found;
+    }
+
+    static ElementSyntax? FindElementWithTagNameAt(DocumentSyntax root, int offset)
+    {
+        ElementSyntax? found = null;
+        CssAndTailwindIntelligence.WalkElements(root.Items, el =>
+        {
+            if (found is not null) return;
+            if ((offset >= el.OpenTagNameSpan.Start && offset <= el.OpenTagNameSpan.End)
+                || (el.EndTagNameSpan is TextSpan end && offset >= end.Start && offset <= end.End))
+            {
+                found = el;
+            }
+        });
+        return found;
+    }
+
+    static ElementSyntax? FindEnclosingParentElement(DocumentSyntax root, int offset)
+    {
+        ElementSyntax? best = null;
+        CssAndTailwindIntelligence.WalkElements(root.Items, el =>
+        {
+            if (offset > el.StartTagSpan.End && offset <= el.Span.End)
+            {
+                if (best is null || el.Span.Length < best.Span.Length)
+                    best = el;
+            }
+        });
+        return best;
+    }
+
+    static bool TryFindComponentAttributeAt(DocumentSyntax root, int offset, out ElementSyntax? element, out AttributeSyntax? attribute)
+    {
+        ElementSyntax? foundElem = null;
+        AttributeSyntax? foundAttr = null;
+        CssAndTailwindIntelligence.WalkElements(root.Items, el =>
+        {
+            if (foundAttr is not null) return;
+            foreach (AttributeSyntax attr in el.Attributes)
+            {
+                if (offset >= attr.NameSpan.Start && offset <= attr.NameSpan.End)
+                {
+                    foundElem = el;
+                    foundAttr = attr;
+                    return;
+                }
+            }
+        });
+        element = foundElem;
+        attribute = foundAttr;
+        return foundAttr is not null;
+    }
+
+    static bool TryGetAttributeValueUnderCursor(
+        DocumentSyntax root,
+        SourceText source,
+        int offset,
+        out AttributeSyntax? attribute,
+        out AttributeLiteralSyntax? literal)
+    {
+        AttributeSyntax? foundAttr = null;
+        AttributeLiteralSyntax? foundLit = null;
+        CssAndTailwindIntelligence.WalkElements(root.Items, el =>
+        {
+            if (foundLit is not null) return;
+            foreach (AttributeSyntax attr in el.Attributes)
+            {
+                if (attr.Value is { Parts.Count: 1 } && attr.Value.Parts[0] is AttributeLiteralSyntax lit
+                    && offset >= lit.Span.Start && offset <= lit.Span.End)
+                {
+                    foundAttr = attr;
+                    foundLit = lit;
+                    return;
+                }
+            }
+        });
+        attribute = foundAttr;
+        literal = foundLit;
+        return foundLit is not null;
+    }
+
+    LspHover? GetComponentOrElementHover(ProjectedDocument doc, ElementSyntax elem)
+    {
+        SourceText source = doc.Mapper.AwauiSource;
+        LspRange range = SourceMapper.SpanToRange(source, elem.OpenTagNameSpan);
+
+        if (elem.ElementKind == ElementKind.Component && doc.Project is not null)
+        {
+            ComponentSymbolSummary? comp = FindMatchingComponent(doc, elem.Name);
+            if (comp is not null)
+            {
+                var sb = new StringBuilder();
+                string generics = comp.TypeParameterCount > 0 ? $"<{string.Join(", ", comp.TypeParameterNames)}>" : string.Empty;
+                sb.Append("**Component** `").Append(comp.FullName).Append(generics).AppendLine("`");
+                if (!string.IsNullOrEmpty(comp.Documentation))
+                {
+                    sb.AppendLine();
+                    sb.AppendLine(comp.Documentation);
+                }
+                if (comp.Props.Count > 0)
+                {
+                    sb.AppendLine();
+                    sb.AppendLine("**Props:**");
+                    int shown = Math.Min(comp.Props.Count, 8);
+                    for (int i = 0; i < shown; i++)
+                    {
+                        ComponentPropSummary p = comp.Props[i];
+                        sb.Append("- `").Append(p.Name).Append("`: `").Append(p.TypeDisplay).AppendLine("`");
+                    }
+                    if (comp.Props.Count > shown)
+                        sb.Append("- *...and ").Append(comp.Props.Count - shown).AppendLine(" more*");
+                }
+                return new LspHover(sb.ToString(), range);
+            }
+        }
+
+        foreach (ElementInfo el in BuiltInElements)
+        {
+            if (string.Equals(el.Name, elem.Name, StringComparison.Ordinal))
+                return new LspHover($"**<{el.Name}>** — {el.Detail}\n\n{el.Documentation}", range);
+        }
+
+        return null;
+    }
+
+    ComponentSymbolSummary? FindMatchingComponent(ProjectedDocument doc, string tagName)
+    {
+        if (doc.Project is null) return null;
+        HashSet<string> imported = CollectImportedNamespaces(doc);
+        ComponentSymbolSummary? fallback = null;
+        foreach (ComponentSymbolSummary comp in doc.Project.GetDiscoverableComponents())
+        {
+            if (!string.Equals(comp.Name, tagName, StringComparison.Ordinal)
+                && !string.Equals(comp.FullName, tagName, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            if (string.IsNullOrEmpty(comp.Namespace) || imported.Contains(comp.Namespace))
+                return comp;
+            fallback ??= comp;
+        }
+        return fallback;
+    }
+
+    static HashSet<string> CollectImportedNamespaces(ProjectedDocument doc)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "System", "System.Collections.Generic", "System.Linq", "AwAUI.UI",
+            doc.Compilation.Namespace,
+        };
+        foreach (string ns in doc.EffectiveImports) set.Add(ns);
+        if (doc.Project is not null)
+        {
+            foreach (string ns in doc.Project.ExtraMarkupNamespaces) set.Add(ns);
+            foreach (string ns in doc.Project.BuiltInMarkupNamespaces) set.Add(ns);
+        }
+        foreach (SyntaxNode node in doc.Compilation.Analysis.Tree.Root.Items)
+        {
+            if (node is DirectiveSyntax d && d.Name == "using" && !string.IsNullOrWhiteSpace(d.Value))
+                set.Add(d.Value.Trim().TrimEnd(';'));
+        }
+        return set;
+    }
+
+    static LspTextEdit BuildAddUsingEdit(SourceText source, DocumentSyntax root, string ns)
+    {
+        int insertLine = 0;
+        foreach (SyntaxNode node in root.Items)
+        {
+            if (node is DirectiveSyntax d && d.Name == "using")
+            {
+                LspRange r = SourceMapper.SpanToRange(source, d.Span);
+                insertLine = Math.Max(insertLine, r.End.Line + 1);
+            }
+        }
+        var pos = new LspPosition(insertLine, 0);
+        return new LspTextEdit(new LspRange(pos, pos), $"@using {ns}\n");
+    }
+
+    TailwindIntrospection GetTailwind(ProjectedDocument doc) =>
+        doc.Project?.GetTailwindIntrospection() ?? _workspace.DefaultTailwindIntrospection;
+
+    static bool IsRuntimeEventName(string eventName)
+    {
+        foreach (string evt in CommonEvents)
+            if (string.Equals(evt, eventName, StringComparison.Ordinal)) return true;
+        foreach (string evt in TextInputEvents)
+            if (string.Equals(evt, eventName, StringComparison.Ordinal)) return true;
+        return false;
     }
 
     static bool EndsWithPartialDirective(string linePrefix)
     {
         int at = linePrefix.LastIndexOf('@');
         if (at < 0) return false;
+        if (at > 0 && (char.IsLetterOrDigit(linePrefix[at - 1]) || linePrefix[at - 1] == '@')) return false;
         for (int i = at + 1; i < linePrefix.Length; i++)
-        {
-            char c = linePrefix[i];
-            if (!char.IsLetter(c) && c != '-') return false;
-        }
-        return true;
-    }
-
-    static bool EndsWithPartialDirectiveAttribute(string linePrefix)
-    {
-        int at = linePrefix.LastIndexOf('@');
-        if (at < 0) return false;
-        for (int i = at + 1; i < linePrefix.Length; i++)
-        {
-            char c = linePrefix[i];
-            if (!char.IsLetterOrDigit(c) && c != '-') return false;
-        }
+            if (!char.IsLetter(linePrefix[i])) return false;
         return true;
     }
 
@@ -642,82 +1545,38 @@ public sealed class AwAuiLanguageService
     {
         int lt = linePrefix.LastIndexOf('<');
         if (lt < 0) return false;
+        int gt = linePrefix.LastIndexOf('>');
+        if (gt > lt) return false;
         for (int i = lt + 1; i < linePrefix.Length; i++)
-        {
-            char c = linePrefix[i];
-            if (!char.IsLetterOrDigit(c) && c != '_' && c != '.') return false;
-        }
+            if (!char.IsLetterOrDigit(linePrefix[i]) && linePrefix[i] != '_' && linePrefix[i] != '.') return false;
         return true;
     }
 
-    static bool TryExtractWord(string text, int offset, bool includeLeadingAt, bool includeHyphens, out string word, out int start, out int end)
+    static bool TryExtractWord(string text, int offset, out string word, out int start, out int end)
     {
         word = string.Empty;
         start = offset;
         end = offset;
-
         if (text.Length == 0) return false;
-        if (offset >= text.Length) offset = text.Length - 1;
-        if (offset < 0) return false;
+        int probe = Math.Clamp(offset, 0, text.Length - 1);
+        if (!IsWordChar(text[probe]) && probe > 0 && IsWordChar(text[probe - 1]))
+            probe--;
+        if (!IsWordChar(text[probe])) return false;
 
-        bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_' || (includeHyphens && c == '-');
-
-        if (!IsWordChar(text[offset]) && !(includeLeadingAt && text[offset] == '@'))
-        {
-            if (offset > 0 && (IsWordChar(text[offset - 1]) || (includeLeadingAt && text[offset - 1] == '@')))
-            {
-                offset--;
-            }
-            else
-            {
-                return false;
-            }
-        }
-
-        start = offset;
-        while (start > 0 && IsWordChar(text[start - 1]))
-        {
-            start--;
-        }
-
-        if (includeLeadingAt && start > 0 && text[start - 1] == '@')
-        {
-            start--;
-        }
-
-        end = offset + 1;
-        while (end < text.Length && IsWordChar(text[end]))
-        {
-            end++;
-        }
-
+        start = probe;
+        while (start > 0 && IsWordChar(text[start - 1])) start--;
+        end = probe + 1;
+        while (end < text.Length && IsWordChar(text[end])) end++;
         word = text.Substring(start, end - start);
         return word.Length > 0;
     }
 
-    static int PositionToOffset(SourceText source, LspPosition position)
-    {
-        int line = Math.Clamp(position.Line + 1, 1, source.LineCount);
-        int lineStart = source.GetLineStart(line);
-        int maxOffset = source.Length;
-        return Math.Clamp(lineStart + Math.Max(0, position.Character), 0, maxOffset);
-    }
+    static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c is '@' or '-' or '_';
 
-    static LspRange SpanToRange(SourceText source, TextSpan span)
-    {
-        var start = source.GetLinePosition(span.Start);
-        var end = source.GetLinePosition(span.End);
-        return new LspRange(
-            new LspPosition(start.Line - 1, start.Column - 1),
-            new LspPosition(end.Line - 1, end.Column - 1));
-    }
-
-    static string? TryGetLocalPath(string uri)
+    internal static string? TryGetLocalPath(string uri)
     {
         if (Uri.TryCreate(uri, UriKind.Absolute, out Uri? parsed) && parsed.IsFile)
-        {
             return parsed.LocalPath;
-        }
-        return uri.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase) ? uri : null;
+        return null;
     }
 }

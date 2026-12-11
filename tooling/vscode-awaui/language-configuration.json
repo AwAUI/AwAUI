@@ -98,6 +98,19 @@
       ">"
     ]
   ],
+  "indentationRules": {
+    "increaseIndentPattern": "(<([A-Za-z_][\\w.-]*)(?:<[^>]*>)?(?:\\s+[^>]*)?(?<!/)>\\s*$|\\{\\s*$)",
+    "decreaseIndentPattern": "^\\s*(</[A-Za-z_][\\w.-]*>|\\})"
+  },
+  "onEnterRules": [
+    {
+      "beforeText": "<([A-Za-z_][\\w.-]*)(?:<[^>]*>)?(?:\\s+[^>]*)?(?<!/)>\\s*$",
+      "afterText": "^\\s*</\\1>",
+      "action": {
+        "indent": "indentOutdent"
+      }
+    }
+  ],
   "folding": {
     "offSide": false
   },
