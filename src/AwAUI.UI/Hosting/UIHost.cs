@@ -362,6 +362,14 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         RequestFrame();
     }
 
+    /// <summary>幂等地加入应用样式表（已存在同一引用时跳过，避免并发快照与动态同步重复叠加）。</summary>
+    internal void EnsureStyleSheet(StyleSheet sheet)
+    {
+        if (sheet is null) throw new ArgumentNullException(nameof(sheet));
+        if (_hostStyleSheets is not null && _hostStyleSheets.ContainsKey(sheet)) return;
+        AddStyleSheet(sheet);
+    }
+
     /// <summary>移除先前经 <see cref="AddStyleSheet(StyleSheet)"/> 加入的样式表。</summary>
     public bool RemoveStyleSheet(StyleSheet sheet)
     {

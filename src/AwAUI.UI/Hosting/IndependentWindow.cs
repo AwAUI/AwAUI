@@ -100,6 +100,68 @@ public sealed class IndependentWindowHandle : IAsyncDisposable
         _postHost(action);
     }
 
+    /// <summary>
+    /// 线程安全地向本窗口所属 UI 线程封送操作并异步等待完成；若窗口已关闭或在执行前关闭，则以 <see cref="ObjectDisposedException"/> 失败。
+    /// </summary>
+    public Task InvokeAsync(Action<UIHost> action, CancellationToken cancellationToken = default)
+    {
+        if (action is null) throw new ArgumentNullException(nameof(action));
+        return InvokeAsync(host =>
+        {
+            action(host);
+            return true;
+        }, cancellationToken);
+    }
+
+    /// <summary>
+    /// 线程安全地向本窗口所属 UI 线程封送求值并异步返回结果；若窗口已关闭或在执行前关闭，则以 <see cref="ObjectDisposedException"/> 失败。
+    /// </summary>
+    public Task<T> InvokeAsync<T>(Func<UIHost, T> func, CancellationToken cancellationToken = default)
+    {
+        if (func is null) throw new ArgumentNullException(nameof(func));
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<T>(cancellationToken);
+        if (_closed)
+            return Task.FromException<T>(new ObjectDisposedException(nameof(IndependentWindowHandle), "The independent window has already closed."));
+
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationTokenRegistration ctReg = default;
+        if (cancellationToken.CanBeCanceled)
+            ctReg = cancellationToken.Register(static state => ((TaskCompletionSource<T>)state!).TrySetCanceled(), tcs);
+
+        // 若窗口在投递后、回调执行前关闭，确保调用方不会永久挂起
+        _ = Closed.ContinueWith(static (_, state) =>
+        {
+            ((TaskCompletionSource<T>)state!).TrySetException(
+                new ObjectDisposedException(nameof(IndependentWindowHandle), "The independent window closed before the invoked action could run."));
+        }, tcs, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
+        _postHost(host =>
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                tcs.TrySetCanceled(cancellationToken);
+                return;
+            }
+            try
+            {
+                tcs.TrySetResult(func(host));
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
+        });
+
+        return AwaitAndDisposeRegistrationAsync(tcs.Task, ctReg);
+
+        static async Task<T> AwaitAndDisposeRegistrationAsync(Task<T> task, CancellationTokenRegistration reg)
+        {
+            try { return await task.ConfigureAwait(false); }
+            finally { reg.Dispose(); }
+        }
+    }
+
     /// <summary>线程安全地请求关闭窗口（走关闭守卫；若需强制关闭请调用 <see cref="CloseAsync"/>）。</summary>
     public void RequestClose()
     {

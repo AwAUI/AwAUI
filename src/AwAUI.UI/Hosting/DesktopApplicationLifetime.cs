@@ -86,6 +86,11 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
     internal Action<UIHost>? HostConfigured { get; set; }
 
     /// <summary>
+    /// 独立 UI 线程窗口宿主挂载完内容之后调用，传入该独立线程自身的平台与渲染后端（避免把主线程平台/GPU 设备错传到子线程）。
+    /// </summary>
+    internal Action<UIHost, PlatformBackend, RenderBackend>? IndependentHostConfigured { get; set; }
+
+    /// <summary>
     /// 独立 UI 线程的平台后端工厂（design/38，D80–D81）：由组合根（<c>AwAppBuilder</c>）或测试宿主注入；
     /// 仅在 <see cref="PlatformBackend.SupportsMultipleUiThreads"/> 为 true 时使用。
     /// </summary>
@@ -230,6 +235,7 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
         UIHost? host = null;
         IndependentWindowHandle? handle = null;
         int threadId = Environment.CurrentManagedThreadId;
+        bool hostClosed = false;
 
         try
         {
@@ -265,15 +271,32 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
             host = new UIHost(impl, threadRenderer, _textEngine, threadPlatform.Dispatcher, threadPlatform.GetService<PlatformSettings>(), windowOptions);
 
             foreach (var sheet in initialStyles)
-                if (sheet is not null) host.AddStyleSheet(sheet);
+                if (sheet is not null) host.EnsureStyleSheet(sheet);
 
             var rootNode = contentFactory()
                 ?? throw new InvalidOperationException("Independent window content factory returned null.");
+            if (cancellationToken.IsCancellationRequested)
+            {
+                readyTcs.TrySetCanceled(cancellationToken);
+                return;
+            }
+
             host.Mount(rootNode);
-            HostConfigured?.Invoke(host);
+            if (IndependentHostConfigured is not null)
+                IndependentHostConfigured(host, threadPlatform, threadRenderer);
+            else
+                HostConfigured?.Invoke(host);
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                readyTcs.TrySetCanceled(cancellationToken);
+                return;
+            }
 
             var localHost = host;
             var localPlatform = threadPlatform;
+            localHost.Closed += _ => hostClosed = true;
+
             handle = new IndependentWindowHandle(
                 runsOnIndependentThread: true,
                 closeOnApplicationShutdown: options.CloseOnApplicationShutdown,
@@ -281,16 +304,21 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
                 managedThreadId: threadId,
                 postHost: action => localPlatform.Dispatcher.Post(() =>
                 {
-                    if (!localHost.Window.IsVisible && localHost.Root.RootNode is null) return;
+                    if (hostClosed) return;
                     action(localHost);
                 }),
                 requestClose: force => localPlatform.Dispatcher.Post(() =>
                 {
+                    if (hostClosed) return;
                     if (force) localHost.CloseApproved = true;
                     localHost.Window.Close();
                 }));
 
+            // 先登记再补采一次应用样式快照，消除启动期间 AddStyleSheet 的漏同步时间窗
             RegisterIndependentWindow(handle);
+            foreach (var sheet in SnapshotApplicationStyles())
+                if (sheet is not null) localHost.EnsureStyleSheet(sheet);
+
             impl.Show();
             readyTcs.TrySetResult(handle);
 
@@ -305,6 +333,7 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
         }
         finally
         {
+            hostClosed = true;
             try { host?.Dispose(); } catch { }
             if (ownsRenderer)
             {
@@ -456,7 +485,7 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
         foreach (var independent in IndependentWindows)
         {
             if (independent.RunsOnIndependentThread)
-                independent.Post(host => host.AddStyleSheet(sheet));
+                independent.Post(host => host.EnsureStyleSheet(sheet));
         }
     }
 

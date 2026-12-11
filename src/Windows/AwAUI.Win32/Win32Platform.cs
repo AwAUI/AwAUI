@@ -27,7 +27,7 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
     const string MessageClassName = "AwAUIMessageWindow";
 
     static readonly object s_processInitGate = new();
-    static bool s_processInitialized;
+    static volatile bool s_processInitialized;
     static IntPtr s_moduleInstance;
     static ushort s_windowClass;
     static ushort s_messageClass;
@@ -47,7 +47,8 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
     internal readonly Stopwatch Clock = Stopwatch.StartNew();
     Win32Window? _creating;
     bool _running;
-    bool _disposed;
+    volatile bool _exitRequested;
+    volatile bool _disposed;
     bool _oleAttempted;
     bool _oleInitialized;
     readonly Win32AppearancePreference _appearance = new();
@@ -273,6 +274,7 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
     public override void Run()
     {
         if (!_dispatcher.CheckAccess()) throw new InvalidOperationException("Run must be called on the UI thread.");
+        if (_disposed || _exitRequested || (ExitOnLastWindowClose && _windows.Count == 0)) return;
         _running = true;
         try
         {
@@ -324,6 +326,7 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
     public override void Exit()
     {
         if (_disposed) return;
+        _exitRequested = true;
         if (!_dispatcher.CheckAccess())
         {
             var hwnd = _messageWindow;
@@ -338,8 +341,15 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _exitRequested = true;
+        _dispatcher.Invalidate();
         if (_dispatcher.CheckAccess())
         {
+            if (_windows.Count > 0)
+            {
+                foreach (var win in _windows.ToArray())
+                    win.Close();
+            }
             if (_trayWindow != IntPtr.Zero)
             {
                 User32.DestroyWindow(_trayWindow);
@@ -384,7 +394,7 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
             if (hwnd == p._messageWindow)
             {
                 if (msg == WM_AWAUI_DRAIN) { p._dispatcher.Drain(); return IntPtr.Zero; }
-                if (msg == WM_AWAUI_EXIT) { if (p._running) User32.PostQuitMessage(0); return IntPtr.Zero; }
+                if (msg == WM_AWAUI_EXIT) { p._exitRequested = true; if (p._running) User32.PostQuitMessage(0); return IntPtr.Zero; }
                 if (msg == WM_AWAUI_TRAY) { p.HandleTrayMessage(wParam, lParam); return IntPtr.Zero; }
             }
             else if (p._trayWindow != IntPtr.Zero && hwnd == p._trayWindow)
@@ -525,17 +535,30 @@ internal sealed class Win32Dispatcher : IDispatcher
     readonly Queue<Action> _queue = new();
     readonly int _threadId = Environment.CurrentManagedThreadId;
     bool _scheduled;
+    volatile bool _invalidated;
 
     public Win32Dispatcher(IntPtr messageWindow) => _hwnd = messageWindow;
 
     public bool CheckAccess() => Environment.CurrentManagedThreadId == _threadId;
 
+    internal void Invalidate()
+    {
+        lock (_queue)
+        {
+            _invalidated = true;
+            _queue.Clear();
+            _scheduled = false;
+        }
+    }
+
     public void Post(Action action)
     {
         if (action is null) throw new ArgumentNullException(nameof(action));
+        if (_invalidated) return;
         bool schedule;
         lock (_queue)
         {
+            if (_invalidated) return;
             _queue.Enqueue(action);
             schedule = !_scheduled;
             _scheduled = true;
@@ -550,13 +573,21 @@ internal sealed class Win32Dispatcher : IDispatcher
     public void Drain()
     {
         int count;
-        lock (_queue) count = _queue.Count;
+        lock (_queue)
+        {
+            if (_invalidated) return;
+            count = _queue.Count;
+        }
         try
         {
             for (int i = 0; i < count; i++)
             {
                 Action a;
-                lock (_queue) a = _queue.Dequeue();
+                lock (_queue)
+                {
+                    if (_invalidated || _queue.Count == 0) return;
+                    a = _queue.Dequeue();
+                }
                 a();
             }
         }
@@ -566,7 +597,7 @@ internal sealed class Win32Dispatcher : IDispatcher
             bool repost;
             lock (_queue)
             {
-                repost = _queue.Count > 0;
+                repost = !_invalidated && _queue.Count > 0;
                 _scheduled = repost;
             }
             if (repost && User32.PostMessageW(_hwnd, Win32Platform.WM_AWAUI_DRAIN, IntPtr.Zero, IntPtr.Zero) == 0)

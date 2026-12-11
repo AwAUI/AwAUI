@@ -391,4 +391,103 @@ public partial class IndependentWindowThreadTests
             Application.ClearCurrent(app);
         }
     }
+
+    [Fact]
+    public async Task IndependentWindowHandle_invoke_async_returns_value_propagates_errors_and_fails_when_closed()
+    {
+        var lifetime = NewDesktopLifetime(out _);
+        var app = new Application { Lifetime = lifetime };
+        Application.SetCurrent(app);
+
+        Task? asyncBody = null;
+        try
+        {
+            var main = new Window(new WindowOptions { Title = "Main" }) { Content = new Div() };
+            lifetime.MainWindow = main;
+
+            main.Opened += _ =>
+            {
+                var mgr = app.WindowManager!;
+                asyncBody = Task.Run(async () =>
+                {
+                    CounterBox? box = null;
+                    var handle = await mgr.OpenOnNewThreadAsync(() => box = new CounterBox())
+                        .WaitAsync(TimeSpan.FromSeconds(5));
+
+                    // InvokeAsync<T> 正常求值并返回
+                    int builtValue = await handle.InvokeAsync(host =>
+                    {
+                        box!.Count.Value = 99;
+                        host.RunFrame();
+                        return box.LastBuiltValue;
+                    }).WaitAsync(TimeSpan.FromSeconds(5));
+                    Assert.Equal(99, builtValue);
+
+                    // InvokeAsync 异常传播
+                    var boom = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                        handle.InvokeAsync(_ => throw new InvalidOperationException("boom")).WaitAsync(TimeSpan.FromSeconds(5)));
+                    Assert.Equal("boom", boom.Message);
+
+                    await handle.CloseAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+                    // 关闭后调用 InvokeAsync 立即抛 ObjectDisposedException，不挂起
+                    await Assert.ThrowsAsync<ObjectDisposedException>(() =>
+                        handle.InvokeAsync(_ => 1).WaitAsync(TimeSpan.FromSeconds(5)));
+
+                    main.Host!.Dispatcher!.Post(main.Close);
+                });
+            };
+
+            Assert.Equal(0, lifetime.Start());
+            Assert.NotNull(asyncBody);
+            await asyncBody!.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            Application.ClearCurrent(app);
+        }
+    }
+
+    [Fact]
+    public async Task OpenOnNewThreadAsync_cancels_cleanly_when_cancelled_during_content_factory()
+    {
+        var lifetime = NewDesktopLifetime(out _);
+        var app = new Application { Lifetime = lifetime };
+        Application.SetCurrent(app);
+
+        Task? asyncBody = null;
+        try
+        {
+            var main = new Window(new WindowOptions { Title = "Main" }) { Content = new Div() };
+            lifetime.MainWindow = main;
+
+            main.Opened += _ =>
+            {
+                var mgr = app.WindowManager!;
+                asyncBody = Task.Run(async () =>
+                {
+                    using var cts = new CancellationTokenSource();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                    {
+                        await mgr.OpenOnNewThreadAsync(() =>
+                        {
+                            cts.Cancel();
+                            return new Div();
+                        }, cancellationToken: cts.Token).WaitAsync(TimeSpan.FromSeconds(5));
+                    });
+
+                    Assert.Empty(lifetime.IndependentWindows);
+                    main.Host!.Dispatcher!.Post(main.Close);
+                });
+            };
+
+            Assert.Equal(0, lifetime.Start());
+            Assert.NotNull(asyncBody);
+            await asyncBody!.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            Application.ClearCurrent(app);
+        }
+    }
 }

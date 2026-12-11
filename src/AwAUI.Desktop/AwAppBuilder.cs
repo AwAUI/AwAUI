@@ -39,6 +39,7 @@ public sealed class AwAppBuilder : IDisposable
     PlatformBackend? _platform;
     Func<PlatformBackend>? _independentPlatformFactory;
     bool _explicitPlatform;
+    bool _ownsPlatform;
     RenderBackend? _renderer;
     TextEngine? _textEngine;
     // DevTools 用延迟委托保存：未调用 UseDevTools 时，对 EnableDevTools 的引用在裁剪阶段不可达，
@@ -64,7 +65,8 @@ public sealed class AwAppBuilder : IDisposable
     public AwAppBuilder UsePlatformDetect()
     {
         ThrowIfDisposed();
-        _platform = DesktopPlatform.Create();
+        ReplaceOwnedPlatform(DesktopPlatform.Create());
+        _explicitPlatform = false;
         return this;
     }
 
@@ -72,7 +74,9 @@ public sealed class AwAppBuilder : IDisposable
     public AwAppBuilder UsePlatform(PlatformBackend platform)
     {
         ThrowIfDisposed();
+        if (_ownsPlatform && _platform is IDisposable disposable) disposable.Dispose();
         _platform = platform ?? throw new ArgumentNullException(nameof(platform));
+        _ownsPlatform = false;
         _explicitPlatform = true;
         return this;
     }
@@ -295,6 +299,7 @@ public sealed class AwAppBuilder : IDisposable
             IndependentRendererFactory = mode => CreateIndependentRenderer(renderer, mode),
         };
         lifetime.HostConfigured = ConfigureHostInstance;
+        lifetime.IndependentHostConfigured = ConfigureIndependentHostInstance;
 
         try
         {
@@ -337,7 +342,27 @@ public sealed class AwAppBuilder : IDisposable
             _configureHostWithContext(host, new DesktopHostContext(EnsurePlatform(), EnsureRenderer(), EnsureTextEngine()));
     }
 
-    PlatformBackend EnsurePlatform() => _platform ??= DesktopPlatform.Create();
+    void ConfigureIndependentHostInstance(UIHost host, PlatformBackend threadPlatform, RenderBackend threadRenderer)
+    {
+        if (_tableLayout) host.Pipeline.TableLayoutEnabled = true;
+        if (_inlineFormatting) host.Pipeline.InlineFormattingEnabled = true;
+        _configureHost?.Invoke(host);
+        if (_configureHostWithContext is not null)
+            _configureHostWithContext(host, new DesktopHostContext(threadPlatform, threadRenderer, EnsureTextEngine()));
+    }
+
+    PlatformBackend EnsurePlatform()
+    {
+        if (_platform is null) ReplaceOwnedPlatform(DesktopPlatform.Create());
+        return _platform!;
+    }
+
+    void ReplaceOwnedPlatform(PlatformBackend platform)
+    {
+        if (_ownsPlatform && _platform is IDisposable disposable) disposable.Dispose();
+        _platform = platform;
+        _ownsPlatform = true;
+    }
 
     RenderBackend EnsureRenderer()
     {
@@ -403,13 +428,16 @@ public sealed class AwAppBuilder : IDisposable
         if (_disposed) throw new ObjectDisposedException(nameof(AwAppBuilder));
     }
 
-    /// <summary>释放构建器创建的资源（仅限它自己创建的渲染后端）。</summary>
+    /// <summary>释放构建器创建的资源（它自己创建的渲染后端与平台后端）。</summary>
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
         if (_ownsRenderer) _renderer?.Dispose();
         _renderer = null;
+        if (_ownsPlatform && _platform is IDisposable disposablePlatform) disposablePlatform.Dispose();
+        _platform = null;
+        _ownsPlatform = false;
     }
 }
 

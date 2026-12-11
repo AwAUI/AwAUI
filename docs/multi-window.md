@@ -1,6 +1,6 @@
 # Multi-Window & Modal Dialogs
 
-AwAUI implements its cross-platform desktop windowing layer directly in pure C# (`AwAUI.Platform` + native Win32, macOS, X11, and Wayland backends) with zero third-party native dependencies. Every window in a process shares the UI thread, event loop, `TextEngine`, and `RenderBackend`, while each window owns an isolated `UIHost`, `UIRoot`, and swapchain/render target.
+AwAUI implements its cross-platform desktop windowing layer directly in pure C# (`AwAUI.Platform` + native Win32, macOS, X11, and Wayland backends) with zero third-party native dependencies. By default, every window in a process shares the primary UI thread, event loop, `TextEngine`, and `RenderBackend`, while each window owns an isolated `UIHost`, `UIRoot`, and swapchain/render target. For specialized Windows scenarios (on-screen keyboards, BCI/accessibility tools, secure keypads, non-blocking splash screens), AwAUI also supports **non-activating windows** and **independent UI-thread windows**.
 
 ---
 
@@ -121,19 +121,65 @@ Check `Window.Capabilities` (`WindowCapabilities` flags) for platform-specific b
 - **Multi-monitor helpers**: `CurrentScreen`, `CenterOnScreen(Screen?)`, `CenterOnOwner()`, `EnsureOnScreen(Screen?)`.
 - **Restore placement**: `GetPlacement()` returns a `WindowPlacement` capturing normal-state bounds even while maximized/minimized; `ApplyPlacement(placement, ensureOnScreen: true)` restores and clamps it into a visible monitor working area.
 - **User attention**: `RequestAttention(WindowAttentionKind.Informational | Critical | None)` (Win32 `FlashWindowEx`, macOS Dock bounce, X11 `_NET_WM_STATE_DEMANDS_ATTENTION`, Wayland `xdg_activation_v1`).
+- **Non-activating windows (`WindowCapabilities.NoActivate`)**: Set `WindowOptions.ShowActivated = false` to show without stealing focus on open, or `WindowOptions.CanActivate = false` so pointer/touch clicks interact with the window without activating it (Win32 `WS_EX_NOACTIVATE` + `WM_MOUSEACTIVATE` returning `MA_NOACTIVATE` + `SW_SHOWNOACTIVATE`).
 
 ---
 
-## 6. Cross-Window State & Styles
+## 6. Independent UI-Thread Windows (Windows)
 
-- **Shared `State<T>` / `QueryClient`**: All windows share the UI thread; mutating a shared `State<T>` automatically schedules frames in every window that reads it.
-- **Dynamic application stylesheets**: `Application.Current.AddStyleSheet(sheet)` and `RemoveStyleSheet(sheet)` immediately synchronize runtime stylesheets across all open windows.
+Most desktop apps should stay on the single primary UI thread. However, on Windows, windows on the same thread share a Win32 input queue (`THREADINFO`): if the main window enters a native modal loop (dragging borders, `OpenFileDialog`, system menus) or stalls during heavy layout, auxiliary windows such as an on-screen keyboard or secure keypad would freeze.
+
+Check `WindowManager.SupportsIndependentWindowThreads` (or `PlatformBackend.SupportsMultipleUiThreads`) and open an isolated STA UI-thread window via `WindowManager.OpenOnNewThreadAsync`:
+
+```csharp
+var osk = await WindowManager!.OpenOnNewThreadAsync(
+    () => new OnScreenKeyboardView(key => mainDispatcher.Post(() => HandleKey(key))),
+    new IndependentWindowOptions
+    {
+        ThreadName = "AwAUI.OSK",
+        Renderer = IndependentWindowRendererMode.Software, // Inherit | Software | Gpu (per-thread D3D11Device)
+        FallbackToMainThreadIfUnsupported = true,          // Optional fallback on macOS / single-thread platforms
+        Window = new WindowOptions
+        {
+            Title = "On-Screen Keyboard",
+            Size = new Size(720, 260),
+            Decorations = WindowDecorations.None,
+            Topmost = true,
+            ShowInTaskbar = false,
+            ShowActivated = false,
+            CanActivate = false,
+        },
+    });
+
+// Marshal work to the independent window's UI thread safely:
+osk.Post(host => host.Window.SetTitle("OSK (Active)"));
+var backend = await osk.InvokeAsync(host => host.BackendName);
+
+// Close gracefully (or automatically on application shutdown when CloseOnApplicationShutdown == true):
+await osk.CloseAsync();
+```
+
+Key thread-affinity rules & guarantees:
+
+- **Factory runs on the new UI thread**: `contentFactory` executes inside the newly spawned STA thread so `Component` instances and `State<T>` created inside it bind to that thread's `ReactiveRuntime` and `IDispatcher`.
+- **Per-thread rendering, shared text/styles**: Each independent thread gets its own `Win32Platform` message loop and `RenderBackend` (`Software` or an isolated `D3D11RenderBackend` with zero VSync contention against the main window), while sharing the thread-safe `TextEngine`, `AppStyleSheets`, and synced `Application.AddStyleSheet` / `RemoveStyleSheet` updates.
+- **No cross-thread `State<T>` observation**: Observing a `State<T>` belonging to another UI thread throws `InvalidOperationException` immediately. Marshal cross-window updates via `IndependentWindowHandle.Dispatcher.Post`, `Post`, `InvokeAsync`, or a thread-safe channel.
+- **No cross-thread `Owner` or `IsModal`**: Win32 implicitly calls `AttachThreadInput` across owned cross-thread windows, which would re-couple input queues and risk deadlocks. Use `Topmost = true`, `ShowInTaskbar = false`, and `CanActivate = false` instead.
+- **Platform boundaries**: Supported natively on Windows (`Win32Platform`) and `HeadlessPlatform` for deterministic testing. macOS (AppKit mandates the main thread), mobile, and WebAssembly report `SupportsIndependentWindowThreads == false` and either throw `PlatformNotSupportedException` or fall back to the main thread when `FallbackToMainThreadIfUnsupported = true`.
 
 ---
 
-## 7. Testing
+## 7. Cross-Window State & Styles
 
-All multi-window, modal stack, `ClosingRequested`, `WindowPlacement`, `RequestAttention`, and `WindowManager` behaviors are deterministically testable on `HeadlessPlatform` (including `HeadlessWindow.SimulatedCapabilities` to simulate restricted platforms like Wayland). See:
+- **Shared `State<T>` / `QueryClient` (same UI thread)**: Regular multi-window screens share the primary UI thread; mutating a shared `State<T>` automatically schedules frames in every window on that thread that reads it.
+- **Dynamic application stylesheets**: `Application.Current.AddStyleSheet(sheet)` and `RemoveStyleSheet(sheet)` immediately synchronize runtime stylesheets across all open main-thread and independent-thread windows.
+
+---
+
+## 8. Testing
+
+All multi-window, modal stack, `ClosingRequested`, `WindowPlacement`, `RequestAttention`, `NoActivate`, independent UI-thread windows (`OpenOnNewThreadAsync` / `IndependentWindowHandle`), and `WindowManager` behaviors are deterministically testable on `HeadlessPlatform` (including `HeadlessWindow.SimulatedCapabilities` and `HeadlessPlatform.SimulateMultipleUiThreads`). See:
 
 - `tests/AwAUI.UI.UnitTests/Hosting/MultiWindowAndModalTests.cs`
 - `tests/AwAUI.UI.UnitTests/Hosting/WindowManagerTests.cs`
+- `tests/AwAUI.UI.UnitTests/Hosting/IndependentWindowThreadTests.cs`
