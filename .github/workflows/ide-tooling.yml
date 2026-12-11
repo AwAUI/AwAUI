@@ -560,7 +560,7 @@ jobs:
           CURL_ARGS=(
             -sS -o /tmp/jb-upload.log -w '%{http_code}'
             -H "Authorization: Bearer ${JETBRAINS_MARKETPLACE_TOKEN}"
-            -F "xmlId=com.awaui.rider"
+            -F "xmlId=com.awaui.ide"
             -F "file=@${RIDER_ZIP}"
           )
           if [ "$IS_PRERELEASE" = "true" ]; then
@@ -572,7 +572,7 @@ jobs:
           if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ]; then
             echo "Uploaded $(basename "$RIDER_ZIP") to JetBrains Marketplace."
           elif [ "$HTTP_CODE" -eq 404 ] || grep -qi "not found" /tmp/jb-upload.log; then
-            echo "::warning::Plugin 'com.awaui.rider' is not yet registered on JetBrains Marketplace (HTTP $HTTP_CODE). Download $(basename "$RIDER_ZIP") from the GitHub Release and submit it once at https://plugins.jetbrains.com/plugin/add; subsequent releases will upload automatically."
+            echo "::warning::Plugin 'com.awaui.ide' is not yet registered on JetBrains Marketplace (HTTP $HTTP_CODE). Download $(basename "$RIDER_ZIP") from the GitHub Release and submit it once at https://plugins.jetbrains.com/plugin/add; subsequent releases will upload automatically."
           else
             echo "::error::JetBrains Marketplace upload failed (HTTP $HTTP_CODE)."
             exit 1
@@ -584,9 +584,7 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' && inputs.publish_vs == true)
       || github.event_name == 'release'
-    # windows-latest (VS 2026 / 18.x) has an MSAL binding-redirect bug in VsixPublisher.exe (VsixPub0031).
-    # Pin to windows-2025 (VS 2022 Enterprise) where VsixPublisher.exe authenticates cleanly.
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -612,19 +610,21 @@ jobs:
           $vsix = Get-ChildItem -Path dist -Filter 'awaui-vs-*.vsix' | Select-Object -First 1
           if (-not $vsix) { throw 'No Visual Studio .vsix found in dist/!' }
 
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsInstall = if (Test-Path $vswhere) { & $vswhere -latest -products * -property installationPath } else { $null }
-          $publisher = $null
-          if ($vsInstall) {
-            $candidate = Join-Path $vsInstall 'VSSDK\VisualStudioIntegration\Tools\Bin\VsixPublisher.exe'
-            if (Test-Path $candidate) { $publisher = $candidate }
-          }
-          if (-not $publisher) {
-            $found = Get-ChildItem -Path 'C:\Program Files\Microsoft Visual Studio' -Recurse -Filter 'VsixPublisher.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          # Download self-contained Microsoft.VSSDK.BuildTools 17.14.2120 so we avoid the broken
+          # MSAL binding redirect in VS 18's preinstalled VsixPublisher.exe (error VsixPub0031).
+          $vssdkDir = Join-Path $env:RUNNER_TEMP 'vssdk-buildtools-17.14.2120'
+          $vssdkZip = "$vssdkDir.zip"
+          Write-Host 'Downloading Microsoft.VSSDK.BuildTools 17.14.2120 for clean VsixPublisher.exe ...'
+          Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.VSSDK.BuildTools/17.14.2120' -OutFile $vssdkZip
+          Expand-Archive -Path $vssdkZip -DestinationPath $vssdkDir -Force
+
+          $publisher = Join-Path $vssdkDir 'tools\vssdk\bin\VsixPublisher.exe'
+          if (-not (Test-Path $publisher)) {
+            $found = Get-ChildItem -Path $vssdkDir -Recurse -Filter 'VsixPublisher.exe' | Select-Object -First 1
             if ($found) { $publisher = $found.FullName }
           }
-          if (-not $publisher) {
-            throw 'VsixPublisher.exe not found on runner. Ensure VSSDK workload is available.'
+          if (-not (Test-Path $publisher)) {
+            throw 'VsixPublisher.exe not found inside Microsoft.VSSDK.BuildTools package.'
           }
 
           Write-Host "Publishing $($vsix.Name) using $publisher ..."

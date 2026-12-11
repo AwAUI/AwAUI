@@ -38,7 +38,7 @@ intellijPlatform {
     buildSearchableOptions = false
     instrumentCode = false
     pluginConfiguration {
-        id = "com.awaui.rider"
+        id = "com.awaui.ide"
         name = "AwAUI"
         version = project.version.toString()
         description = """

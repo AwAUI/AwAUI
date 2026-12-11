@@ -16,7 +16,7 @@ import java.io.File
  */
 object AwAuiServerLocator {
     private val pluginServerDir: File?
-        get() = PluginManagerCore.getPlugin(PluginId.getId("com.awaui.rider"))
+        get() = PluginManagerCore.getPlugin(PluginId.getId("com.awaui.ide"))
             ?.pluginPath?.toFile()?.let { File(it, "server") }
 
     private fun resolveDotnetExecutable(): String {
