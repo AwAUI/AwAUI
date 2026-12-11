@@ -584,7 +584,9 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' && inputs.publish_vs == true)
       || github.event_name == 'release'
-    runs-on: windows-latest
+    # windows-latest (VS 2026 / 18.x) has an MSAL binding-redirect bug in VsixPublisher.exe (VsixPub0031).
+    # Pin to windows-2025 (VS 2022 Enterprise) where VsixPublisher.exe authenticates cleanly.
+    runs-on: windows-2025
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
