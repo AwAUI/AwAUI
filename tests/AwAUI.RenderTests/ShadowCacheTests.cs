@@ -87,15 +87,46 @@ public class ShadowCacheTests
     }
 
     [Fact]
-    public void Shadows_crossing_the_window_edge_are_computed_in_place()
+    public void Shadows_crossing_the_window_edge_reuse_canonical_mask_when_within_budget()
     {
         var shared = Create();
         var inside = At(Shadow(), 80, 60);
-        var edge = At(Shadow(), 300, 60);   // 阴影范围越过窗口右缘（窗口宽 400）
+        var edge = At(Shadow(), 300, 60);   // 阴影范围越过窗口右缘（窗口宽 400），但仍在常规像素预算内
         Assert.True(shared.Compute(inside, Matrix3x2.Identity, Window, Window, out var mi, out _, out _));
-        Assert.True(shared.Compute(edge, Matrix3x2.Identity, Window, Window, out var me, out _, out _));
-        Assert.NotSame(mi, me);
-        Assert.Equal(0, shared.CacheHits);
+        Assert.True(shared.Compute(edge, Matrix3x2.Identity, Window, Window, out var me, out var re, out var oe));
+        Assert.Same(mi, me);
+        Assert.Equal(1, shared.CacheHits);
+        Assert.True(oe.X >= Window.X && oe.Y >= Window.Y && oe.Right <= Window.Right && oe.Bottom <= Window.Bottom);
+
+        // 与单独计算（新的光栅器、没有缓存）逐位相同：结果不取决于渲染顺序
+        Assert.True(Create().Compute(edge, Matrix3x2.Identity, Window, Window, out var fresh, out var freshRect, out var freshOut));
+        Assert.Equal(freshOut, oe);
+        for (int y = oe.Y; y < oe.Bottom; y++)
+        for (int x = oe.X; x < oe.Right; x++)
+        {
+            float a = me[(y - re.Y) * re.Width + (x - re.X)];
+            float b = fresh[(y - freshRect.Y) * freshRect.Width + (x - freshRect.X)];
+            Assert.Equal(b, a);
+        }
+
+        // 超出工作区像素预算且越过窗口边界的阴影回退到原位置计算，不跨位置共享规范缓存
+        var oversized = new BoxShadowCmd
+        {
+            Shape = new RoundRect(new Rect(300, 60, 2200, 2200), 16),
+            OffsetX = 0, OffsetY = 10, Blur = 30, Spread = 0,
+            Color = Color.Parse("#1e293b"),
+        };
+        var oversizedEdge = new BoxShadowCmd
+        {
+            Shape = new RoundRect(new Rect(340, 60, 2200, 2200), 16),
+            OffsetX = 0, OffsetY = 10, Blur = 30, Spread = 0,
+            Color = Color.Parse("#1e293b"),
+        };
+        var fallback = Create();
+        Assert.True(fallback.Compute(oversized, Matrix3x2.Identity, Window, Window, out var mo1, out _, out _));
+        Assert.True(fallback.Compute(oversizedEdge, Matrix3x2.Identity, Window, Window, out var mo2, out _, out _));
+        Assert.NotSame(mo1, mo2);
+        Assert.Equal(0, fallback.CacheHits);
     }
 
     [Theory]
