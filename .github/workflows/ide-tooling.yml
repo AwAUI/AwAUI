@@ -630,12 +630,17 @@ jobs:
           Write-Host "Publishing $($vsix.Name) using $publisher ..."
           Push-Location tooling/vs-awaui
           try {
-            & $publisher publish `
+            $output = & $publisher publish `
               -payload $vsix.FullName `
               -publishManifest 'publishManifest.json' `
               -personalAccessToken $pat `
-              -ignoreWarnings "VSIXValidatorWarning01,VSIXValidatorWarning02"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              -ignoreWarnings "VSIXValidatorWarning01,VSIXValidatorWarning02" 2>&1 | Out-String
+            Write-Host $output
+            # VSSDK 17.14 VsixPublisher may throw a harmless TelemetryLogger Unsafe.dll exception
+            # during process teardown AFTER printing VsixPub0038 (Uploaded ... to the marketplace).
+            if ($LASTEXITCODE -ne 0 -and ($output -notmatch 'VsixPub0038')) {
+              exit $LASTEXITCODE
+            }
           } finally {
             Pop-Location
           }
