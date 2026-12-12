@@ -300,9 +300,15 @@ public sealed class WebNavigationStartingEventArgs
     public bool Cancel { get; set; }
 }
 
+/// <summary>Completion result for a main-frame navigation.</summary>
 public sealed class WebNavigationCompletedEventArgs
 {
-    public WebNavigationCompletedEventArgs(Uri uri, bool isSuccess, int httpStatusCode = 200, string? errorMessage = null)
+    /// <summary>Creates the normalized result for a completed navigation.</summary>
+    /// <param name="uri">The final main-frame URI.</param>
+    /// <param name="isSuccess">Whether the browser completed navigation without a transport or navigation failure.</param>
+    /// <param name="httpStatusCode">HTTP status for the main document, or null when the backend cannot provide one.</param>
+    /// <param name="errorMessage">Platform-provided details for a failed navigation, when available.</param>
+    public WebNavigationCompletedEventArgs(Uri uri, bool isSuccess, int? httpStatusCode = null, string? errorMessage = null)
     {
         Uri = uri ?? throw new ArgumentNullException(nameof(uri));
         IsSuccess = isSuccess;
@@ -311,8 +317,11 @@ public sealed class WebNavigationCompletedEventArgs
     }
 
     public Uri Uri { get; }
+    /// <summary>Whether the browser completed the navigation without a transport or navigation failure; an HTTP error page can still be a successful navigation.</summary>
     public bool IsSuccess { get; }
-    public int HttpStatusCode { get; }
+    /// <summary>The main-document HTTP status when the backend exposes it; null when no status is available.</summary>
+    public int? HttpStatusCode { get; }
+    /// <summary>Platform-provided details for a failed navigation, when available.</summary>
     public string? ErrorMessage { get; }
 }
 

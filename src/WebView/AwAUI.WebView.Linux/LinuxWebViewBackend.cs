@@ -409,7 +409,7 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
                 bool canFwd = WebKitGtkNative.webkit_web_view_can_go_forward != null && WebKitGtkNative.webkit_web_view_can_go_forward(webView) != 0;
                 inst._events.OnHistoryStateChanged(canBack, canFwd);
                 if (!inst._lastLoadFailed)
-                    inst._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: true, 200));
+                    inst._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: true));
             }
         }
         catch { }
@@ -426,7 +426,7 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
             inst._lastLoadFailed = true;
             string url = WebKitGtkNative.ReadUtf8(failingUri);
             if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) uri = new Uri("about:blank");
-            inst._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: false, 0, "Navigation failed."));
+            inst._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: false, errorMessage: "Navigation failed."));
         }
         catch { }
         return 0;

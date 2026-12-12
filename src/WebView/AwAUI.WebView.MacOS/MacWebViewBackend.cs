@@ -490,7 +490,7 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
 
             string title = FromNSString(Send(webView, Sel("title")));
             inst._events.OnTitleChanged(title);
-            inst._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: true, 200));
+            inst._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: true));
         }
         catch { }
     }
@@ -507,7 +507,7 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
             string urlStr = nsUrl != IntPtr.Zero ? FromNSString(Send(nsUrl, Sel("absoluteString"))) : "about:blank";
             if (!Uri.TryCreate(urlStr, UriKind.Absolute, out var uri)) uri = new Uri("about:blank");
             string errText = error != IntPtr.Zero ? FromNSString(Send(error, Sel("localizedDescription"))) : "Navigation failed.";
-            inst._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: false, 0, errText));
+            inst._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: false, errorMessage: errText));
         }
         catch { }
     }

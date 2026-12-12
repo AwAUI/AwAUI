@@ -318,7 +318,7 @@ internal sealed class IosWebViewInstance : WebViewInstance
             if (!Uri.TryCreate(urlStr, UriKind.Absolute, out var uri)) uri = new Uri("about:blank");
             owner._events.OnHistoryStateChanged(webView.CanGoBack, webView.CanGoForward);
             owner._events.OnTitleChanged(webView.Title ?? string.Empty);
-            owner._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: true, 200));
+            owner._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: true));
         }
 
         public override void DidFailNavigation(WKWebView webView, WKNavigation navigation, NSError error) =>
@@ -337,7 +337,7 @@ internal sealed class IosWebViewInstance : WebViewInstance
             if (!TryGetOwner(out var owner)) return;
             string urlStr = webView.Url?.AbsoluteString ?? "about:blank";
             if (!Uri.TryCreate(urlStr, UriKind.Absolute, out var uri)) uri = new Uri("about:blank");
-            owner._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: false, 0, error?.LocalizedDescription));
+            owner._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: false, errorMessage: error?.LocalizedDescription));
         }
     }
 

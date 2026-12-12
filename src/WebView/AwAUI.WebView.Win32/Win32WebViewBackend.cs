@@ -302,7 +302,7 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             var getFwd = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_get_CanGoForward);
             getFwd(_webView, &canFwd);
             _events.OnHistoryStateChanged(canBack != 0, canFwd != 0);
-            _events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, success != 0, success != 0 ? 200 : 0));
+            _events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, success != 0));
         });
 
         // WebMessageReceived

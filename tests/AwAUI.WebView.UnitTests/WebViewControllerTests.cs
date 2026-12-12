@@ -17,6 +17,21 @@ namespace AwAUI.WebView.UnitTests;
 
 public sealed class WebViewControllerTests
 {
+    [Fact]
+    public void Navigation_completion_does_not_invent_http_status_codes()
+    {
+        var uri = new Uri("https://example.com/");
+        var successfulNavigation = new WebNavigationCompletedEventArgs(uri, isSuccess: true);
+        var failedNavigation = new WebNavigationCompletedEventArgs(uri, isSuccess: false, errorMessage: "Network unavailable.");
+        var httpErrorPage = new WebNavigationCompletedEventArgs(uri, isSuccess: true, httpStatusCode: 404);
+
+        Assert.Null(successfulNavigation.HttpStatusCode);
+        Assert.Null(failedNavigation.HttpStatusCode);
+        Assert.Equal("Network unavailable.", failedNavigation.ErrorMessage);
+        Assert.Equal(404, httpErrorPage.HttpStatusCode);
+        Assert.True(httpErrorPage.IsSuccess);
+    }
+
     static (HeadlessPlatform Platform, HeadlessWindow Window, UIHost Host) CreateTestHost(Node root, bool enableNativeHost = true)
     {
         var platform = new HeadlessPlatform();
