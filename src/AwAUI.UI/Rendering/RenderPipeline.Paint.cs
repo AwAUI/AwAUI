@@ -393,7 +393,17 @@ public sealed partial class RenderPipeline
             _hitSpace = null;
         }
         if (!_damageAll) ExpandBackdropDamage();
-        _frame = dc.Finish();
+        if (ReuseRootDisplayListBuffer && !_buildLayerTree)
+        {
+            _rootFrameBufToggle = !_rootFrameBufToggle;
+            _frame = _rootFrameBufToggle
+                ? dc.FinishReusing(ref _rootFrameBufA)
+                : dc.FinishReusing(ref _rootFrameBufB);
+        }
+        else
+        {
+            _frame = dc.Finish();
+        }
         if (_layerStack.Count > 0)
         {
             var finishedRoot = PopLayerFrame(resumeParent: false);
@@ -444,8 +454,11 @@ public sealed partial class RenderPipeline
     /// 自底向上算出每个盒的墨迹范围（显式栈，后序）。<paramref name="dirtyOnly"/> 时只重算带绘制脏标记的路径
     /// （没有布局变化的帧：其余盒的墨迹不变）。
     /// </summary>
+    bool _treeHasOverflowClip = true;
+
     void ComputeInk(Element rootEl, bool dirtyOnly)
     {
+        if (!dirtyOnly) _treeHasOverflowClip = false;
         var stack = _inkStack;
         stack.Clear();
         stack.Push((rootEl, false));
@@ -462,6 +475,8 @@ public sealed partial class RenderPipeline
                     b.MonotonicChildAxis = RenderBox.MonotonicNone;
                     continue;
                 }
+                if (!_treeHasOverflowClip && b.Style is { } clipStyle && ClipsOverflow(clipStyle) && clipStyle.Display != CssDisplay.Contents)
+                    _treeHasOverflowClip = true;
                 stack.Push((e, true));
                 if (b.Kind == BoxKind.Container)
                 {
@@ -473,9 +488,12 @@ public sealed partial class RenderPipeline
                         stack.Push((c, false));
                     }
                     // 伪元素的布局与绘制变化由原始元素的脏标记表示。
-                    var (before, after) = GetGenerated(e);
-                    if (before is not null) stack.Push((before, false));
-                    if (after is not null) stack.Push((after, false));
+                    if (_generated.Count > 0)
+                    {
+                        var (before, after) = GetGenerated(e);
+                        if (before is not null) stack.Push((before, false));
+                        if (after is not null) stack.Push((after, false));
+                    }
                 }
                 // 列表标记（outside 标记也可能属于段落列表项）
                 if (_markers.Count > 0 && GetMarker(e) is { } marker) stack.Push((marker, false));
@@ -1997,7 +2015,7 @@ public sealed partial class RenderPipeline
             }
             if (EnterEffects(ctx, ref scope))
             {
-                if (!_buildLayerTree && TryPaintSimpleLeafWithFoldedOpacity(ctx))
+                if (!_buildLayerTree && ctx.Style!.Opacity < 1f && TryPaintSimpleLeafWithFoldedOpacity(ctx))
                 {
                     // 纯背景叶子节点已直接以折叠后的 alpha 绘制到父表面，省去离屏图层与子 DisplayList 分配
                 }
@@ -2437,6 +2455,34 @@ public sealed partial class RenderPipeline
         var s = b.Style!;
         if (s.Display == CssDisplay.Contents) return;
         bool visible = s.Visibility == CssVisibility.Visible;
+        // 极速直出快路径（覆盖绝大多数纯色矩形盒与无背景文本/容器节点）：
+        // 跳过 BackgroundImagesFor / ScrollAxes / BackgroundContext / OuterShape / BoxPainter.PaintBox 全链路检查。
+        if (!isRoot && visible && _suppress == 0 && !_tableLayout && _dc is { } fastDc
+            && s.BackgroundImage.IsNone && s.BoxShadow.IsNone
+            && s.BorderTopStyle is CssLineStyle.None or CssLineStyle.Hidden
+            && s.BorderRightStyle is CssLineStyle.None or CssLineStyle.Hidden
+            && s.BorderBottomStyle is CssLineStyle.None or CssLineStyle.Hidden
+            && s.BorderLeftStyle is CssLineStyle.None or CssLineStyle.Hidden
+            && !BoxPainter.HasBorderImage(s)
+            && s.BorderTopLeftRadius.IsZero && s.BorderTopRightRadius.IsZero
+            && s.BorderBottomRightRadius.IsZero && s.BorderBottomLeftRadius.IsZero
+            && s.BackgroundClip.GetRepeated(0) is CssBackgroundClip.BorderBox or CssBackgroundClip.PaddingBox)
+        {
+            var bgColor = s.ResolveColor(s.BackgroundColor);
+            if (bgColor.IsTransparent || bgColor.IsOpaque)
+            {
+                var border = b.Border;
+                if (!bgColor.IsTransparent && (border.Width > 0 || border.Height > 0))
+                    fastDc.FillRect(border, bgColor);
+                _hits.Add(new HitEntry(b.Element, new RoundRect(border, 0), _hitClip, _hitClipShape, s.PointerEvents == CssPointerEvents.None, _hitSpace));
+                if (_shiftCandidateHitIndex < 0 && _shiftCandidate is { } sc && ReferenceEquals(b.Element, sc.Element))
+                {
+                    _shiftCandidateHitIndex = _hits.Count - 1;
+                    _paintSideEffectSerial++;
+                }
+                return;
+            }
+        }
         RoundRect cachedOuter = default;
         bool hasCachedOuter = false;
         if (visible && _suppress == 0)
@@ -2605,40 +2651,70 @@ public sealed partial class RenderPipeline
             }
             else
             {
-                // flex / grid 容器的子元素按 order 修正后的文档顺序绘制（CSS Display 3 §3），与布局排列项目的顺序一致；
-                // 命中测试按绘制记录的逆序进行，所以随之一致
-                var scratch = RentOrderScratch();
-                var ch = LayoutMapper.PaintOrder(b.Element, scratch);
-                // 含原子行内盒的匿名段落：行内盒的 outline 画在其后的原子行内盒之后（design/27 §3.5）；图层组（第 3 期）画在 outline 之后，
-                // 组内的原子行内盒由组绘制（RenderPipeline.InlineEffects.cs）
-                RenderBox? pending = null;
-                int atomicCursor = 0;
-                for (int i = 0; i < ch.Count; i++)
+                // 0 或 1 个盒树子节点且无伪元素/标记时跳过 order 排序缓冲租借
+                var boxChildren = BoxChildrenOf(b.Element);
+                int rawCount = boxChildren.Count;
+                if (rawCount == 0 && _markers.Count == 0 && _generated.Count == 0)
                 {
-                    var cb = ch[i].Render;
-                    if (pending is not null && cb?.FlowRole != (byte)FlowRole.Atomic)
-                    {
-                        FinishAtomicParagraph(pending);
-                        pending = null;
-                    }
-                    if (cb is null || !cb.HasBox || cb.Style is null) continue;
-                    if (cb.Kind == BoxKind.AnonymousText)
-                    {
-                        if (Culled(cb)) continue;
-                        PaintParagraph(cb, s);
-                        if (cb.Paragraph is { Atomics: not null } ap && (ap.Effects is not null || HasInlineOutlines(ap)))
-                        {
-                            pending = cb;
-                            atomicCursor = 0;
-                        }
-                        continue;
-                    }
-                    if (IsLayered(cb)) continue;
-                    if (pending?.Paragraph is { Effects: not null } pp && AtomicLabelOf(pp, cb, ref atomicCursor) >= 0) continue;
-                    PaintElement(cb);
+                    // 空容器直接跳过
                 }
-                if (pending is not null) FinishAtomicParagraph(pending);
-                ReturnOrderScratch(scratch);
+                else if (rawCount == 1 && _markers.Count == 0 && _generated.Count == 0)
+                {
+                    var cb = boxChildren[0].Render;
+                    if (cb is not null && cb.HasBox && cb.Style is not null)
+                    {
+                        if (cb.Kind == BoxKind.AnonymousText)
+                        {
+                            if (!Culled(cb))
+                            {
+                                PaintParagraph(cb, s);
+                                if (cb.Paragraph is { Atomics: not null } ap && (ap.Effects is not null || HasInlineOutlines(ap)))
+                                    FinishAtomicParagraph(cb);
+                            }
+                        }
+                        else if (!IsLayered(cb))
+                        {
+                            PaintElement(cb);
+                        }
+                    }
+                }
+                else
+                {
+                    // flex / grid 容器的子元素按 order 修正后的文档顺序绘制（CSS Display 3 §3），与布局排列项目的顺序一致；
+                    // 命中测试按绘制记录的逆序进行，所以随之一致
+                    var scratch = RentOrderScratch();
+                    var ch = LayoutMapper.PaintOrder(b.Element, scratch);
+                    // 含原子行内盒的匿名段落：行内盒的 outline 画在其后的原子行内盒之后（design/27 §3.5）；图层组（第 3 期）画在 outline 之后，
+                    // 组内的原子行内盒由组绘制（RenderPipeline.InlineEffects.cs）
+                    RenderBox? pending = null;
+                    int atomicCursor = 0;
+                    for (int i = 0; i < ch.Count; i++)
+                    {
+                        var cb = ch[i].Render;
+                        if (pending is not null && cb?.FlowRole != (byte)FlowRole.Atomic)
+                        {
+                            FinishAtomicParagraph(pending);
+                            pending = null;
+                        }
+                        if (cb is null || !cb.HasBox || cb.Style is null) continue;
+                        if (cb.Kind == BoxKind.AnonymousText)
+                        {
+                            if (Culled(cb)) continue;
+                            PaintParagraph(cb, s);
+                            if (cb.Paragraph is { Atomics: not null } ap && (ap.Effects is not null || HasInlineOutlines(ap)))
+                            {
+                                pending = cb;
+                                atomicCursor = 0;
+                            }
+                            continue;
+                        }
+                        if (IsLayered(cb)) continue;
+                        if (pending?.Paragraph is { Effects: not null } pp && AtomicLabelOf(pp, cb, ref atomicCursor) >= 0) continue;
+                        PaintElement(cb);
+                    }
+                    if (pending is not null) FinishAtomicParagraph(pending);
+                    ReturnOrderScratch(scratch);
+                }
             }
         }
         if (clip)
@@ -2769,7 +2845,7 @@ public sealed partial class RenderPipeline
         {
             tl.Layout(b.ContentWidth + TextParagraph.WidthSlack);
             // 列表标记的图像（list-style-image，RenderPipeline.MarkerImages.cs）：标记自己的段落只有图像；承载 inside 标记的段落在文字之后补画
-            var markerImage = ParagraphMarkerImage(b);
+            var markerImage = _markers.Count > 0 ? ParagraphMarkerImage(b) : null;
             if (markerImage is not null && ReferenceEquals(markerImage, b.Element))
             {
                 PaintMarkerImage(_dc, tl, origin, markerImage);
@@ -2931,6 +3007,7 @@ public sealed partial class RenderPipeline
     /// </summary>
     bool HasClipChain(RenderBox item)
     {
+        if (!_treeHasOverflowClip) return false;
         var scope = _clipScope;
         var cur = item.Element;
         while (true)

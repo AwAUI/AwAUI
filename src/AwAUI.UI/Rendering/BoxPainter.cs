@@ -99,6 +99,18 @@ internal static partial class BoxPainter
     {
         if (border.Width <= 0 && border.Height <= 0) return;
         var widths = GetBorderWidths(s, scale);
+        // 高频无圆角/无边框/无阴影/无背景图的纯色矩形直出快路径（如仪表盘/表格单元格），跳过 IsPixelExact 与 PaintBoxCore 分发
+        if (outer.IsRect && widths.IsZero && s.BoxShadow.IsNone && s.BackgroundImage.IsNone && !HasBorderImage(s))
+        {
+            if (skipBackgroundColor) return;
+            var bg = s.ResolveColor(s.BackgroundColor);
+            if (bg.IsTransparent) return;
+            if (bg.IsOpaque && s.BackgroundClip.GetRepeated(0) is CssBackgroundClip.BorderBox or CssBackgroundClip.PaddingBox)
+            {
+                dc.FillRect(border, bg);
+                return;
+            }
+        }
         if ((border.X == 0 && border.Y == 0) || IsPixelExact(s, in outer, widths, skipBackgroundColor, paintBorder: true))
         {
             PaintBoxCore(dc, s, in outer, widths, scale, skipBackgroundColor, background.At(border.X, border.Y), paintBorder: true);

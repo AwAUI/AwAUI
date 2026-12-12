@@ -615,7 +615,46 @@ public sealed class DrawingContext : IDisposable
         var resources = resCount == 0 ? Array.Empty<object>()
             : resCount == 1 ? new object[1] { _resources[0] }
             : _resources.ToArray();
-        var list = new DisplayList(bytes, resources, _bounds, _commandCount, _hasBackdrop);
+        var list = new DisplayList(bytes, _length, resources, _bounds, _commandCount, _hasBackdrop);
+        ReturnBuffer();
+        return list;
+    }
+
+    /// <summary>
+    /// 复用调用方拥有的双缓冲字节数组冻结 <see cref="DisplayList"/>，彻底消除整帧大命令流（&gt; 85 KB）的逐帧 LOH 分配与清零开销。
+    /// 调用方须保证在下一轮复用同一 <paramref name="reusableBytes"/> 之前不再有渲染线程读取上一次产出的列表。
+    /// </summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public DisplayList FinishReusing(ref byte[]? reusableBytes)
+    {
+        if (_finished) throw new InvalidOperationException("DrawingContext has already been finished.");
+        while (_stack.Count > 0)
+        {
+            if (_state.IsLayer) PopLayer();
+            else if (_state.IsVisualSlot) PopVisualSlot();
+            else Restore();
+        }
+        if (_commandCount == 0)
+        {
+            _finished = true;
+            ReturnBuffer();
+            return DisplayList.Empty;
+        }
+        _finished = true;
+        var bytes = reusableBytes;
+        if (bytes is null || bytes.Length < _length)
+        {
+            int cap = Math.Max(_length, 4096);
+            if (bytes is not null) cap = Math.Max(cap, bytes.Length * 2);
+            bytes = new byte[cap];
+            reusableBytes = bytes;
+        }
+        Buffer.BlockCopy(_buffer, 0, bytes, 0, _length);
+        int resCount = _resources.Count;
+        var resources = resCount == 0 ? Array.Empty<object>()
+            : resCount == 1 ? new object[1] { _resources[0] }
+            : _resources.ToArray();
+        var list = new DisplayList(bytes, _length, resources, _bounds, _commandCount, _hasBackdrop);
         ReturnBuffer();
         return list;
     }

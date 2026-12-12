@@ -106,6 +106,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         // UIHost 直接向渲染目标提交规范的 DisplayList（Pipeline.Frame），不消费 SceneFrame / LayerDescriptionTree：
         // 关闭每帧层树与命令流切片构建可显著降低每帧分配与常驻内存。
         Pipeline.BuildLayerTree = false;
+        // 桌面主循环同步提交每一帧到渲染后端：启用根 DisplayList 双缓冲命令流复用，彻底消除高频大帧的 LOH 分配与 GC 抖动。
+        Pipeline.ReuseRootDisplayListBuffer = true;
         Root.Pipeline = Pipeline;
         // 帧时钟：State 写入或脏标记出现时请求一帧（宿主调度，不在处理器里同步执行帧）
         Root.FrameRequested += _ => RequestFrame();

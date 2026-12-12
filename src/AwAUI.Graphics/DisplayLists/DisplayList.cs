@@ -13,6 +13,7 @@ public sealed class DisplayList
     public const int FormatVersion = 2;
 
     readonly byte[] _commands;
+    readonly int _commandLength;
     readonly object[] _resources;
     /// <summary>与 <see cref="_resources"/> 对齐的位图版本快照（只含位图位置；没有位图时为 null）。哈希惰性计算也必须使用录制时的版本。</summary>
     readonly long[]? _bitmapVersions;
@@ -20,8 +21,14 @@ public sealed class DisplayList
     int _contentHashComputed;
 
     internal DisplayList(byte[] commands, object[] resources, Rect bounds, int commandCount, bool hasBackdrop = false)
+        : this(commands, commands.Length, resources, bounds, commandCount, hasBackdrop)
+    {
+    }
+
+    internal DisplayList(byte[] commands, int commandLength, object[] resources, Rect bounds, int commandCount, bool hasBackdrop = false)
     {
         _commands = commands;
+        _commandLength = commandLength;
         _resources = resources;
         Bounds = bounds;
         CommandCount = commandCount;
@@ -61,21 +68,21 @@ public sealed class DisplayList
         {
             if (System.Threading.Volatile.Read(ref _contentHashComputed) == 0)
             {
-                _contentHash = ComputeHash(_commands, _resources, _bitmapVersions);
+                _contentHash = ComputeHash(_commands.AsSpan(0, _commandLength), _resources, _bitmapVersions);
                 System.Threading.Volatile.Write(ref _contentHashComputed, 1);
             }
             return _contentHash;
         }
     }
 
-    public ReadOnlySpan<byte> CommandBytes => _commands;
+    public ReadOnlySpan<byte> CommandBytes => _commands.AsSpan(0, _commandLength);
     public IReadOnlyList<object> Resources => _resources;
 
-    public DisplayListReader GetReader() => new(_commands, _resources);
+    public DisplayListReader GetReader() => new(_commands.AsSpan(0, _commandLength), _resources);
 
-    public static DisplayList Empty { get; } = new(Array.Empty<byte>(), Array.Empty<object>(), Rect.Empty, 0);
+    public static DisplayList Empty { get; } = new(Array.Empty<byte>(), 0, Array.Empty<object>(), Rect.Empty, 0);
 
-    static ulong ComputeHash(byte[] bytes, object[] resources, long[]? bitmapVersions)
+    static ulong ComputeHash(ReadOnlySpan<byte> bytes, object[] resources, long[]? bitmapVersions)
     {
         ulong h = 14695981039346656037UL;
         unchecked

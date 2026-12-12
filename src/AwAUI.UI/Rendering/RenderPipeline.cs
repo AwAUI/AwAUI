@@ -108,6 +108,15 @@ public sealed partial class RenderPipeline : FramePipeline
     bool _viewportChanged = true;
     bool _forceRepaint = true;
     DisplayList _frame = DisplayList.Empty;
+    byte[]? _rootFrameBufA;
+    byte[]? _rootFrameBufB;
+    bool _rootFrameBufToggle;
+
+    /// <summary>
+    /// 启用整帧根 <see cref="DisplayList"/> 命令字节双缓冲复用（由 <see cref="UIHost"/> 桌面实时循环开启，消除每帧 &gt;85 KB LOH 分配与清零）。
+    /// 默认关闭，保证离线单测中跨多帧保留旧 <see cref="Frame"/> 引用时的完全不可变性。
+    /// </summary>
+    internal bool ReuseRootDisplayListBuffer { get; set; }
     long _frameVersion;
 
     /// <param name="textEngine">文本引擎（字体、整形、段落布局）。由应用的组合根选择，测试可传 <c>TestTextEngine</c>。</param>
