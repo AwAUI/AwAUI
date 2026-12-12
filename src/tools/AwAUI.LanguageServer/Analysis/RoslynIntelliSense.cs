@@ -410,6 +410,15 @@ internal static class RoslynIntelliSense
         {
             SymbolInfo maInfo = model.GetSymbolInfo(ma);
             if (maInfo.Symbol is not null) return maInfo.Symbol;
+            if (maInfo.CandidateSymbols.Length > 0) return maInfo.CandidateSymbols[0];
+        }
+
+        // Invocation expression fallback (e.g. overloaded method call inside @onclick lambda)
+        if (token.Parent.Parent is InvocationExpressionSyntax inv)
+        {
+            SymbolInfo invInfo = model.GetSymbolInfo(inv);
+            if (invInfo.Symbol is not null) return invInfo.Symbol;
+            if (invInfo.CandidateSymbols.Length > 0) return invInfo.CandidateSymbols[0];
         }
 
         return null;
@@ -449,8 +458,20 @@ internal static class RoslynIntelliSense
             FileLinePositionSpan mapped = loc.GetMappedLineSpan();
             string path = mapped.Path;
             if (string.IsNullOrEmpty(path)) path = loc.SourceTree.FilePath;
-            if (string.IsNullOrEmpty(path) || path.EndsWith(".skeleton.g.cs", StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrEmpty(path))
                 continue;
+
+            // Member declared inside another .awaui file's @code block (backed by a synthetic .skeleton.g.cs tree)
+            if (path.EndsWith(".skeleton.g.cs", StringComparison.OrdinalIgnoreCase))
+            {
+                string awauiPath = path.Substring(0, path.Length - ".skeleton.g.cs".Length);
+                if (File.Exists(awauiPath))
+                {
+                    LspRange targetRange = FindSymbolRangeInAwauiFile(awauiPath, symbol.Name);
+                    locations.Add(new LspLocation(PathToUri(awauiPath), targetRange));
+                }
+                continue;
+            }
 
             locations.Add(new LspLocation(
                 PathToUri(path),
@@ -617,6 +638,32 @@ internal static class RoslynIntelliSense
             || name.StartsWith("<", StringComparison.Ordinal)
             || name is "PropsEqual" or "AdoptProps" or "CanAdoptProps" or "ScopedStyleSheet" or "GlobalStyleSheet"
                 or "StyleSheetSource" or "GlobalStyleSheetSource";
+    }
+
+    static LspRange FindSymbolRangeInAwauiFile(string awauiPath, string symbolName)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(symbolName))
+            {
+                string[] lines = File.ReadAllLines(awauiPath);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    int col = lines[i].IndexOf(symbolName, StringComparison.Ordinal);
+                    while (col >= 0)
+                    {
+                        bool leftOk = col == 0 || !(char.IsLetterOrDigit(lines[i][col - 1]) || lines[i][col - 1] == '_');
+                        int end = col + symbolName.Length;
+                        bool rightOk = end >= lines[i].Length || !(char.IsLetterOrDigit(lines[i][end]) || lines[i][end] == '_');
+                        if (leftOk && rightOk)
+                            return new LspRange(new LspPosition(i, col), new LspPosition(i, end));
+                        col = lines[i].IndexOf(symbolName, col + 1, StringComparison.Ordinal);
+                    }
+                }
+            }
+        }
+        catch { }
+        return new LspRange(new LspPosition(0, 0), new LspPosition(0, 0));
     }
 
     internal static string PathToUri(string filePath)

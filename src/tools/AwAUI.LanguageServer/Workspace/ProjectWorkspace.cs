@@ -120,7 +120,8 @@ public sealed class ProjectContext
         IReadOnlyList<string> tailwindStylesheets,
         IReadOnlyList<string> globalStylesheets,
         bool isFallback = false,
-        IReadOnlyList<string>? runtimeReferencePaths = null)
+        IReadOnlyList<string>? runtimeReferencePaths = null,
+        bool implicitUsingsEnabled = false)
     {
         ProjectPath = Path.GetFullPath(projectPath);
         ProjectDir = Path.GetDirectoryName(ProjectPath) ?? string.Empty;
@@ -137,6 +138,7 @@ public sealed class ProjectContext
         TailwindStylesheets = tailwindStylesheets;
         GlobalStylesheets = globalStylesheets;
         IsFallback = isFallback;
+        ImplicitUsingsEnabled = implicitUsingsEnabled;
         CreatedUtc = DateTime.UtcNow;
 
         foreach (string f in compileFiles)
@@ -164,6 +166,7 @@ public sealed class ProjectContext
     public string ProjectPath { get; }
     public string ProjectDir { get; }
     public bool IsFallback { get; }
+    public bool ImplicitUsingsEnabled { get; }
     public DateTime CreatedUtc { get; }
     public string RootNamespace { get; }
     public string AssemblyName { get; }
@@ -609,7 +612,21 @@ public sealed class ProjectContext
             return _baseCompilation;
 
         _componentSourceFiles.Clear();
-        var trees = new List<SyntaxTree>(_csTexts.Count + _awauiTexts.Count);
+        var trees = new List<SyntaxTree>(_csTexts.Count + _awauiTexts.Count + 1);
+
+        if (ImplicitUsingsEnabled
+            && !_csTexts.Keys.Any(k => k.EndsWith(".GlobalUsings.g.cs", StringComparison.OrdinalIgnoreCase)))
+        {
+            const string sdkImplicitUsings =
+                "global using global::System;\n" +
+                "global using global::System.Collections.Generic;\n" +
+                "global using global::System.IO;\n" +
+                "global using global::System.Linq;\n" +
+                "global using global::System.Net.Http;\n" +
+                "global using global::System.Threading;\n" +
+                "global using global::System.Threading.Tasks;\n";
+            trees.Add(CSharpSyntaxTree.ParseText(sdkImplicitUsings, ParseOptions, Path.Combine(ProjectDir, "__AwAUI.ImplicitUsings.g.cs")));
+        }
 
         foreach (var kv in _csTexts)
         {
@@ -1629,6 +1646,7 @@ public sealed class WorkspaceManager
             psi.ArgumentList.Add("-getProperty:TargetPath");
             psi.ArgumentList.Add("-getProperty:AwAUIMarkupNamespaces");
             psi.ArgumentList.Add("-getProperty:AwAUIMarkupBuiltInNamespaces");
+            psi.ArgumentList.Add("-getProperty:ImplicitUsings");
             psi.ArgumentList.Add("-getItem:Compile");
             psi.ArgumentList.Add("-getItem:AdditionalFiles");
             psi.ArgumentList.Add("-getItem:AwAUITailwindStylesheet");
@@ -1651,6 +1669,9 @@ public sealed class WorkspaceManager
             string targetPath = GetProp(root, "TargetPath");
             string extraNsRaw = GetProp(root, "AwAUIMarkupNamespaces");
             string builtInNsRaw = GetProp(root, "AwAUIMarkupBuiltInNamespaces");
+            string implicitUsingsRaw = GetProp(root, "ImplicitUsings").Trim();
+            bool implicitUsingsEnabled = string.Equals(implicitUsingsRaw, "enable", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(implicitUsingsRaw, "true", StringComparison.OrdinalIgnoreCase);
 
             string projectDir = Path.GetDirectoryName(projectPath) ?? ".";
             // If default Debug TargetPath hasn't been built yet, check Release output (and vice-versa)
@@ -1714,7 +1735,7 @@ public sealed class WorkspaceManager
             context = new ProjectContext(
                 projectPath, rootNs, asmName, tfm, targetPath,
                 extraNs, builtInNs, refs, compileFiles, awauiFiles, importsFiles, twSheets, globalSheets,
-                isFallback: false, runtimeReferencePaths: runtimeRefs);
+                isFallback: false, runtimeReferencePaths: runtimeRefs, implicitUsingsEnabled: implicitUsingsEnabled);
             return true;
         }
         catch
@@ -1782,6 +1803,18 @@ public sealed class WorkspaceManager
             catch { }
         }
 
+        bool fallbackImplicitUsings = false;
+        try
+        {
+            var xdoc = XDocument.Load(projectPath);
+            string? iu = xdoc.Descendants()
+                .FirstOrDefault(e => string.Equals(e.Name.LocalName, "ImplicitUsings", StringComparison.OrdinalIgnoreCase))
+                ?.Value?.Trim();
+            fallbackImplicitUsings = string.Equals(iu, "enable", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(iu, "true", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { }
+
         return new ProjectContext(
             projectPath,
             name,
@@ -1796,7 +1829,8 @@ public sealed class WorkspaceManager
             importsFiles,
             twSheets,
             Array.Empty<string>(),
-            isFallback: true);
+            isFallback: true,
+            implicitUsingsEnabled: fallbackImplicitUsings);
     }
 
     static void ScanAwauiFiles(string projectDir, List<string> awauiFiles, List<string> importsFiles)

@@ -643,7 +643,9 @@ jobs:
             if ($LASTEXITCODE -ne 0 -and ($output -notmatch 'VsixPub0038')) {
               exit $LASTEXITCODE
             }
+            $global:LASTEXITCODE = 0
           } finally {
             Pop-Location
           }
           Write-Host "Successfully published $($vsix.Name) to Visual Studio Marketplace."
+          exit 0

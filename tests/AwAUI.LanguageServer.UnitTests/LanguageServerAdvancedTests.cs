@@ -527,6 +527,94 @@ public class LanguageServerAdvancedTests
         }
     }
 
+    [Fact]
+    public void EventHandlerLambda_GoToDefinition_ResolvesClassMethodAndModelProperty()
+    {
+        // Regression test for issue #17: Ctrl+Click on class & method inside
+        // @onclick="() => PlatformBridge.OpenUrl(link.Url)" with <ImplicitUsings>enable</ImplicitUsings>
+        string tempDir = Path.Combine(Path.GetTempPath(), "awaui-gotodef-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string csprojPath = Path.Combine(tempDir, "DemoApp.csproj");
+            File.WriteAllText(csprojPath, """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <ImplicitUsings>enable</ImplicitUsings>
+                    <Nullable>enable</Nullable>
+                  </PropertyGroup>
+                </Project>
+                """);
+
+            string bridgePath = Path.Combine(tempDir, "PlatformBridge.cs");
+            File.WriteAllText(bridgePath, """
+                namespace DemoApp;
+
+                public static class PlatformBridge
+                {
+                    public static void OpenUrl(string url) { }
+                }
+                """);
+
+            string modelsPath = Path.Combine(tempDir, "AppModels.cs");
+            File.WriteAllText(modelsPath, """
+                namespace DemoApp;
+
+                public sealed record LinkItem(string Title, string Url);
+                """);
+
+            string awauiPath = Path.Combine(tempDir, "AboutPage.awaui");
+            string awauiText = """
+                <div class="grid">
+                    @foreach (var link in Links)
+                    {
+                        <div @key="link.Title" class="card" @onclick="() => PlatformBridge.OpenUrl(link.Url)">
+                            <text>@link.Title</text>
+                        </div>
+                    }
+                </div>
+
+                @code {
+                    private readonly List<LinkItem> Links = new();
+                }
+                """;
+            File.WriteAllText(awauiPath, awauiText);
+
+            var svc = new AwAuiLanguageService();
+            svc.SetWorkspaceRoot(tempDir);
+            string uri = new Uri(awauiPath).AbsoluteUri;
+            svc.OpenDocument(uri, awauiText);
+
+            string[] lines = awauiText.Replace("\r\n", "\n").Split('\n');
+            int onclickLine = Array.FindIndex(lines, l => l.Contains("PlatformBridge.OpenUrl", StringComparison.Ordinal));
+            Assert.True(onclickLine >= 0);
+
+            int classCol = lines[onclickLine].IndexOf("PlatformBridge", StringComparison.Ordinal) + 2;
+            int methodCol = lines[onclickLine].IndexOf("OpenUrl", StringComparison.Ordinal) + 2;
+            int urlCol = lines[onclickLine].IndexOf("link.Url", StringComparison.Ordinal) + "link.".Length + 1;
+
+            // 1. Go to Definition on class `PlatformBridge` -> PlatformBridge.cs line 2
+            var classDefs = svc.GetDefinitions(uri, new LspPosition(onclickLine, classCol));
+            Assert.NotEmpty(classDefs);
+            Assert.Contains(classDefs, d => d.Uri.EndsWith("PlatformBridge.cs", StringComparison.OrdinalIgnoreCase) && d.Range.Start.Line == 2);
+
+            // 2. Go to Definition on method `OpenUrl` -> PlatformBridge.cs line 4
+            var methodDefs = svc.GetDefinitions(uri, new LspPosition(onclickLine, methodCol));
+            Assert.NotEmpty(methodDefs);
+            Assert.Contains(methodDefs, d => d.Uri.EndsWith("PlatformBridge.cs", StringComparison.OrdinalIgnoreCase) && d.Range.Start.Line == 4);
+
+            // 3. Go to Definition on model property `Url` -> AppModels.cs line 2
+            var propDefs = svc.GetDefinitions(uri, new LspPosition(onclickLine, urlCol));
+            Assert.NotEmpty(propDefs);
+            Assert.Contains(propDefs, d => d.Uri.EndsWith("AppModels.cs", StringComparison.OrdinalIgnoreCase) && d.Range.Start.Line == 2);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
     static string? FindRepoRoot()
     {
         string? dir = AppContext.BaseDirectory;

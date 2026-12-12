@@ -314,6 +314,17 @@ class AwAuiLexer : LexerBase() {
                     return
                 }
                 else -> {
+                    // Highlight C# expression attribute values like Document="@Vbi.ArrowUpRight" or Visible="@(count > 0)"
+                    if (tokenStart + 2 < endOffset && buffer[tokenStart + 1] == '@') {
+                        val afterAt = buffer[tokenStart + 2]
+                        if (afterAt.isLetter() || afterAt == '_' || afterAt == '(') {
+                            tokenEnd = tokenStart + 1
+                            tokenType = AwAuiTokenTypes.STRING
+                            pendingAttrKind = ATTR_NONE
+                            state = if (c == '"') STATE_ATTR_CSHARP_DQ else STATE_ATTR_CSHARP_SQ
+                            return
+                        }
+                    }
                     var p = tokenStart + 1
                     while (p < endOffset && buffer[p] != c) p++
                     if (p < endOffset) p++
@@ -555,6 +566,15 @@ class AwAuiLexer : LexerBase() {
             tokenType = AwAuiTokenTypes.STRING
             state = STATE_OPEN_TAG
             return
+        }
+
+        if (stopQuote != null && c == '@' && tokenStart + 1 < endOffset) {
+            val next = buffer[tokenStart + 1]
+            if (next.isLetter() || next == '_' || next == '(') {
+                tokenEnd = tokenStart + 1
+                tokenType = AwAuiTokenTypes.TRANSITION_AT
+                return
+            }
         }
 
         if (c == '/' && startsWith("//")) {
