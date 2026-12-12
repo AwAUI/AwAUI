@@ -78,6 +78,10 @@ public sealed class UIRoot
     readonly List<Component> _dirtySpare = new();
     readonly List<ElementBindingObserver> _dirtyBindings = new();
     readonly List<ElementBindingObserver> _dirtyBindingsSpare = new();
+    readonly List<VisualBindingObserver> _dirtyVisualBindings = new();
+    readonly List<VisualBindingObserver> _dirtyVisualBindingsSpare = new();
+    readonly List<Element> _dirtyComposite = new();
+    readonly List<Element> _dirtyCompositeSpare = new();
     readonly List<Component> _deferred = new();
     readonly List<Component> _commit = new();
     readonly List<ElementTreeObserver> _observers = new();
@@ -157,6 +161,7 @@ public sealed class UIRoot
 
     UIClock? _clock;
     bool _clockSet;
+    MotionEngine? _motion;
     ImageCache? _images;
     AccessibilityTree? _accessibility;
     List<NativeViewHostElement>? _nativeViewHosts;
@@ -265,6 +270,18 @@ public sealed class UIRoot
         }
     }
 
+    internal MotionEngine Motion => _motion ??= new MotionEngine(this);
+
+    internal MotionEngine? MotionOrNull => _motion;
+
+    internal bool HasActiveMotion => _motion is { HasActiveTracks: true };
+
+    internal bool PrefersReducedMotion =>
+        Host?.Window.GetFeature<IReducedMotionPreference>()?.PrefersReducedMotion == true
+        || (Pipeline is RenderPipeline rp && rp.StyleEngine.Environment.Media.PrefersReducedMotion);
+
+    internal void TickMotion(double nowSeconds) => _motion?.Tick(nowSeconds);
+
     /// <summary>本根的图片缓存（解码结果按来源共享、引用计数、异步解码、动画播放）。</summary>
     public ImageCache Images => _images ??= new ImageCache(this);
 
@@ -329,7 +346,8 @@ public sealed class UIRoot
     /// 以外的宿主也经 <see cref="FrameRequested"/> 得到这些帧。
     /// </summary>
     public bool NeedsFrame =>
-        _rootDirty || _dirty.Count > 0 || _dirtyBindings.Count > 0
+        _rootDirty || _dirty.Count > 0 || _dirtyBindings.Count > 0 || _dirtyVisualBindings.Count > 0 || _dirtyComposite.Count > 0
+        || HasActiveMotion
         || (Pipeline is not null && (RootElement.DirtyFlags != ElementDirtyFlags.None || RootElement.DescendantDirtyFlags != ElementDirtyFlags.None))
         || (Pipeline is RenderPipeline p && p.NeedsAnimationFrame)
         || _afterLayout.Count > 0;
@@ -386,6 +404,7 @@ public sealed class UIRoot
             }
             ProcessDirty();
             ProcessDirtyBindings();
+            ProcessDirtyVisualBindings();
             Commit();
             FinishDeferred();
             FocusManager.FlushRemovedFocus();
@@ -493,6 +512,9 @@ public sealed class UIRoot
 
     /// <summary>是否有尚未执行的一次性布局完成回调（回调中新请求的回调在下一轮执行）。</summary>
     internal bool HasPendingAfterLayout => _afterLayout.Count > 0;
+
+    /// <summary>纯合成旁路帧没有执行布局，标记帧末无需补发 <see cref="LayoutCompleted"/>。</summary>
+    internal void MarkLayoutCompletedHandled() => _layoutCompletedRaised = true;
 
     internal bool TryScheduleLayoutRebuild(Component component)
     {
@@ -642,12 +664,43 @@ public sealed class UIRoot
     public int RunUntilIdle(int maxFrames = 100)
     {
         int n = 0;
-        while ((_rootDirty || _dirty.Count > 0 || _dirtyBindings.Count > 0) && n < maxFrames)
+        while ((_rootDirty || _dirty.Count > 0 || _dirtyBindings.Count > 0 || _dirtyVisualBindings.Count > 0 || _dirtyComposite.Count > 0) && n < maxFrames)
         {
             RunFrame();
             n++;
         }
         return n;
+    }
+
+    internal void ProcessDirtyVisualBindings()
+    {
+        int rounds = 0;
+        while (_dirtyVisualBindings.Count > 0)
+        {
+            if (++rounds > 10_000) break;
+            _dirtyVisualBindingsSpare.Clear();
+            _dirtyVisualBindingsSpare.AddRange(_dirtyVisualBindings);
+            _dirtyVisualBindings.Clear();
+            for (int i = 0; i < _dirtyVisualBindingsSpare.Count; i++)
+            {
+                var b = _dirtyVisualBindingsSpare[i];
+                b._queued = false;
+                if (!b.Element.IsAttached || !ReferenceEquals(b.Element.Root, this)) continue;
+                if (!ReactiveRuntime.ShouldRun(b)) continue;
+                b.EvaluateAndApply();
+            }
+        }
+    }
+
+    internal bool HasDirtyComposite => _dirtyComposite.Count > 0;
+
+    internal List<Element> SwapDirtyComposite()
+    {
+        var list = _dirtyCompositeSpare;
+        list.Clear();
+        list.AddRange(_dirtyComposite);
+        _dirtyComposite.Clear();
+        return list;
     }
 
     void ProcessDirtyBindings()
@@ -797,6 +850,35 @@ public sealed class UIRoot
         {
             b._queued = true;
             _dirtyBindings.Add(b);
+        }
+        RequestFrame();
+    }
+
+    internal void ScheduleVisualBinding(VisualBindingObserver b)
+    {
+        if (!b.Element.IsAttached || !ReferenceEquals(b.Element.Root, this)) return;
+        if (!b._queued)
+        {
+            b._queued = true;
+            _dirtyVisualBindings.Add(b);
+        }
+        RequestFrame();
+    }
+
+    internal void ScheduleComposite(Element e)
+    {
+        if (!e.IsAttached || !ReferenceEquals(e.Root, this)) return;
+        if (e.Render is { } box)
+        {
+            if (!box.CompositeQueued)
+            {
+                box.CompositeQueued = true;
+                _dirtyComposite.Add(e);
+            }
+        }
+        else
+        {
+            _dirtyComposite.Add(e);
         }
         RequestFrame();
     }

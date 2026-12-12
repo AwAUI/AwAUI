@@ -256,7 +256,7 @@ public sealed partial class DrawerContent : Component
 
     protected override void OnUnmount()
     {
-        _dragHost?.SetStyleOverride("transform", null);
+        _dragHost?.ClearVisualOverride();
         _dragHost = null;
         _drag.End();
     }
@@ -296,8 +296,9 @@ public sealed partial class DrawerContent : Component
         // Positive drag follows pointer 1:1; opposite-axis pull applies soft Vaul-style rubber-band resistance.
         float offset = along >= 0f ? along : -MathF.Min(24f, MathF.Sqrt(-along) * 2.5f);
         _liveOffset = offset;
-        // Apply transform directly via style override for zero-rebuild 60fps dragging (critical in WASM interpreter).
-        _dragHost?.SetStyleOverride("transform", offset == 0f ? null : TransformValue(_resolvedSide, offset));
+        // Apply transform directly via VisualSlot for zero-rebuild, zero-layout, pure-composite 60–120Hz dragging.
+        if (_dragHost is not null)
+            _dragHost.SetVisualOverride(DragVisualProps(_resolvedSide, offset));
     }
 
     void HandlePointerUp(PointerEvent e)
@@ -308,7 +309,7 @@ public sealed partial class DrawerContent : Component
         bool wasDragging = _dragging.Peek();
         float along = _liveOffset;
         _liveOffset = 0f;
-        host?.SetStyleOverride("transform", null);
+        host?.ClearVisualOverride();
         _dragging.Value = false;
         if (!wasDragging || along <= 0f || _shared is null)
         {
@@ -337,19 +338,19 @@ public sealed partial class DrawerContent : Component
     void HandlePointerCancel(PointerEvent e)
     {
         if (!_drag.EndIfMatches(e)) return;
-        _dragHost?.SetStyleOverride("transform", null);
+        _dragHost?.ClearVisualOverride();
         _dragHost = null;
         _liveOffset = 0f;
         _dragging.Value = false;
         if (_offset.Peek() != 0f) _offset.Value = 0f;
     }
 
-    static string TransformValue(string resolvedSide, float offset) => resolvedSide switch
+    static VisualProps DragVisualProps(string resolvedSide, float offset) => resolvedSide switch
     {
-        "top" => "translate3d(0px, " + Format(-offset) + "px, 0px)",
-        "bottom" => "translate3d(0px, " + Format(offset) + "px, 0px)",
-        "left" => "translate3d(" + Format(-offset) + "px, 0px, 0px)",
-        _ => "translate3d(" + Format(offset) + "px, 0px, 0px)",
+        "top" => new VisualProps { TranslateY = -offset },
+        "bottom" => new VisualProps { TranslateY = offset },
+        "left" => new VisualProps { TranslateX = -offset },
+        _ => new VisualProps { TranslateX = offset },
     };
 
     float Along(Point position)

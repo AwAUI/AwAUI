@@ -198,8 +198,8 @@ public sealed partial class TextLayout
             HangStart = _unitCount,
             LastContentUnit = _unitCount - 1,
             StartOffset = 0,
-            EndOffset = _source.Length,
-            EndNoBreak = _source.Length,
+            EndOffset = _sourceLength,
+            EndNoBreak = _sourceLength,
             Width = contentW,
             HangWidth = 0f,
             X = left + indent,
@@ -671,7 +671,7 @@ public sealed partial class TextLayout
         {
             UnitStart = start,
             UnitEnd = end,
-            StartOffset = start < _unitCount ? _units[start].Start : _source.Length,
+            StartOffset = start < _unitCount ? _units[start].Start : _sourceLength,
             LastInParagraph = lastInParagraph,
         };
         int ellipsisItem = -1;

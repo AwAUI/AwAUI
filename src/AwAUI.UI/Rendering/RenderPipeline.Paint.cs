@@ -316,6 +316,7 @@ public sealed partial class RenderPipeline
     /// </summary>
     void PaintPass(UIRoot root, bool geometryChanged)
     {
+        _visualPaintSerial++;
         var rootEl = root.RootElement;
         _layerTree = null;
         _layerStack.Clear();
@@ -989,7 +990,8 @@ public sealed partial class RenderPipeline
     /// <summary>根、z-index 生效的元素、opacity &lt; 1，以及 fixed / sticky 定位（与浏览器一致，即使 z-index 为 auto）建立层叠上下文。</summary>
     static bool IsStackingContext(RenderBox b) =>
         b.Element.Parent is null || ZIndexOf(b) is not null || b.Style!.Opacity < 1f
-        || b.Style.Position is CssPosition.Fixed or CssPosition.Sticky || CreatesEffectContext(b.Style);
+        || b.Style.Position is CssPosition.Fixed or CssPosition.Sticky || CreatesEffectContext(b.Style)
+        || b.Element.HasVisualSlotOrOverride;
 
     /// <summary>是否脱离常规流的树序、由所在层叠上下文统一安排绘制顺序。</summary>
     static bool IsLayered(RenderBox b) =>
@@ -1246,9 +1248,9 @@ public sealed partial class RenderPipeline
             return;
         }
         if (activeLayer is not null) PauseLayerSegment(activeLayer);
-        // 统计非层叠上下文普通元素的连续帧缓存抖动：连续 3 帧都刚录完下一帧又失效，则下帧起暂时平铺直录进父单元，
-        // 避免高频动态仪表盘（如 600 格每帧变化）白白分配上千个命中率为 0% 的短命 DisplayList。
-        if (!isContext && activeLayer is null)
+        // 统计元素与层叠上下文的连续帧缓存抖动：连续 3 帧都刚录完下一帧又失效，则下帧起暂时平铺直录进父单元，
+        // 避免高频动态仪表盘（含 contain: layout size 单元格）白白分配上千个命中率为 0% 的短命 DisplayList。
+        if (activeLayer is null)
         {
             bool dirtyNow = b.DirtySerial == _paintSerial
                 || ((b.Element.DirtyFlags | b.Element.DescendantDirtyFlags) & DirtyMasks.Repaint) != 0;
@@ -1538,9 +1540,17 @@ public sealed partial class RenderPipeline
 
     void PaintStackingContext(RenderBox ctx, bool isRoot)
     {
-        if (!StackGuard.HasSufficientStack() || (!isRoot && Culled(ctx))) return;
+        if (!StackGuard.HasSufficientStack()) return;
+        if (!isRoot && Culled(ctx))
+        {
+            // 离屏被剔除的 VisualSlot 元素提前分配槽位（但不刷新 VisualRecordedPaintSerial）：
+            // 后续离屏动画走纯合成快路径零回退，一旦平移进视口即触发剔除守卫纳入 DisplayList。
+            if (ctx.Element.HasVisualSlotOrOverride)
+                SyncVisualSlotForPaint(ctx, out _, out _);
+            return;
+        }
         if (_snapshotExclude is not null && _snapshotExclude.Contains(ctx.Element)) return;
-        bool escape = !isRoot && (_escapeEverywhere || ctx.ClipEscape) && !HasGeometryEffects(ctx.Style!);
+        bool escape = !isRoot && (_escapeEverywhere || ctx.ClipEscape) && !HasGeometryEffects(ctx.Style!) && !ctx.Element.HasVisualSlotOrOverride;
         var scope = default(EffectsScope);
         if (isRoot)
         {
@@ -1844,7 +1854,7 @@ public sealed partial class RenderPipeline
             bool inlineClipPath = false;
             if (EnterEffects(ctx, ref scope, out int fxStart, out int fxEnd))
             {
-                if (ctx.ClipPath is not null || ctx.HasPerspectiveTransform)
+                if (ctx.ClipPath is not null || ctx.HasPerspectiveTransform || ctx.HasVisualSlot)
                 {
                     inlineClipPath = true;
                     // clip-path 与 3D 透视层无法用 2D LayerDescription 表达：不提升为层（整棵子树留在当前层命令流中，由整帧路径施加）。
@@ -1973,8 +1983,18 @@ public sealed partial class RenderPipeline
         }
         else
         {
-            _dc?.Save();
-            ApplyClipChain(ctx);
+            bool hasClip = HasClipChain(ctx);
+            bool needSave = hasClip || ctx.Element.HasVisualSlotOrOverride;
+            if (!needSave)
+            {
+                EnsureEffects(ctx);
+                needSave = ctx.HasEffects;
+            }
+            if (needSave)
+            {
+                _dc?.Save();
+                if (hasClip) ApplyClipChain(ctx);
+            }
             if (EnterEffects(ctx, ref scope))
             {
                 if (!_buildLayerTree && TryPaintSimpleLeafWithFoldedOpacity(ctx))
@@ -1986,7 +2006,31 @@ public sealed partial class RenderPipeline
                     bool layer = BeginGroup(ctx, scope.PerspectiveLayerPushed);
                     try
                     {
-                        if (CanBeUnit() && ctx.Style!.Opacity > 0) PaintUnit(ctx, isContext: true);
+                        if (CanBeUnit() && ctx.Style!.Opacity > 0)
+                        {
+                            // 与 PaintElement 同款的自适应抖动平铺：高频刷新（如 contain: layout size 仪表盘单元格）
+                            // 连续 3 帧缓存命中率为 0% 时直接平铺录进父流，消除每帧数百个短命子 DisplayList 分配。
+                            if (ctx.PaintChurn >= 3 && CurrentLayer is null)
+                            {
+                                bool dirtyNow = ctx.DirtySerial == _paintSerial
+                                    || ((ctx.Element.DirtyFlags | ctx.Element.DescendantDirtyFlags) & DirtyMasks.Repaint) != 0;
+                                if (dirtyNow)
+                                {
+                                    if (ctx.Cache is not null) { ctx.Cache = null; ctx.HitCache = null; }
+                                    ctx.CacheSerial = _paintSerial;
+                                    PaintContextBody(ctx, isRoot: false, escape: false, group: false);
+                                }
+                                else
+                                {
+                                    ctx.PaintChurn = 0;
+                                    PaintUnit(ctx, isContext: true);
+                                }
+                            }
+                            else
+                            {
+                                PaintUnit(ctx, isContext: true);
+                            }
+                        }
                         else PaintContextBody(ctx, isRoot: false, escape: false, group: false);
                     }
                     finally
@@ -1996,7 +2040,7 @@ public sealed partial class RenderPipeline
                 }
             }
             LeaveEffects(scope);
-            _dc?.Restore();
+            if (needSave) _dc?.Restore();
         }
         _hitClip = savedClip;
         _hitClipShape = savedShape;
@@ -2885,6 +2929,31 @@ public sealed partial class RenderPipeline
     /// 作用域之外的裁剪已在合成作用域时施加。链在作用域之上落地时（绝对定位跳出了作用域）也就此停止——
     /// 这种情况下作用域没有被它跳过的外部裁剪（否则作用域已标记为逃逸，见 <see cref="ComputeClipEscapes"/>）。
     /// </summary>
+    bool HasClipChain(RenderBox item)
+    {
+        var scope = _clipScope;
+        var cur = item.Element;
+        while (true)
+        {
+            var cs = cur.Render?.Style;
+            if (cs is null || cs.Position == CssPosition.Fixed) return false;
+            var next = cur.Parent;
+            if (cs.Position == CssPosition.Absolute)
+            {
+                while (next is not null && (next.Render?.Style is not { } ns || ns.Position == CssPosition.Static))
+                {
+                    if (ReferenceEquals(next, scope)) return false;
+                    next = next.Parent;
+                }
+            }
+            if (next is null) return false;
+            if (next.Render is { HasBox: true, Style: { } nextStyle } && ClipsOverflow(nextStyle) && nextStyle.Display != CssDisplay.Contents)
+                return true;
+            if (ReferenceEquals(next, scope)) return false;
+            cur = next;
+        }
+    }
+
     void ApplyClipChain(RenderBox item)
     {
         var scope = _clipScope;

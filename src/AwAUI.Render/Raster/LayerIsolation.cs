@@ -122,6 +122,7 @@ internal static class LayerIsolation
                 case DrawOp.FillPath: mode = reader.Read<FillPathCmd>().Paint.BlendMode; break;
                 case DrawOp.StrokePath: mode = reader.Read<StrokePathCmd>().Paint.BlendMode; break;
                 case DrawOp.DrawGlyphRun: mode = reader.Read<DrawGlyphRunCmd>().Paint.BlendMode; break;
+                case DrawOp.DrawGlyphRunInline: mode = reader.Read<DrawGlyphRunInlineCmd>().Paint.BlendMode; break;
                 default: continue;   // 状态命令、盒阴影（总是 SrcOver）、注释与未知命令
             }
             if (ReadsDestination(mode)) Mark();

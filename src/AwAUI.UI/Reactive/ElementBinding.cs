@@ -28,6 +28,69 @@ public static class DirectBinding
         node.Children = list;
     }
 
+    /// <summary>
+    /// 零分配格式化直绑辅助（design/39 D87）：复用 <c>char[]</c> 缓冲调用 <see cref="ISpanFormattable.TryFormat"/>，
+    /// 仅当格式化后的字符序列确实变化时才生成新 <see cref="string"/>，高频数字/遥测面板在值未变或舍入等价时 0 字符串分配。
+    /// </summary>
+    public static Func<string?> CreateFormattedGetter<T>(Func<T> getter, string? format = null, IFormatProvider? provider = null)
+        where T : ISpanFormattable
+    {
+        if (getter is null) throw new ArgumentNullException(nameof(getter));
+        var prov = provider ?? CultureInfo.InvariantCulture;
+        char[] buf = new char[64];
+        string? cached = null;
+        return () =>
+        {
+            T value = getter();
+            int written;
+            while (!value.TryFormat(buf, out written, format.AsSpan(), prov))
+            {
+                if (buf.Length >= 4096)
+                {
+                    string fallback = value.ToString(format, prov);
+                    if (cached is not null && string.Equals(cached, fallback, StringComparison.Ordinal))
+                        return cached;
+                    cached = fallback;
+                    return cached;
+                }
+                buf = new char[buf.Length * 2];
+            }
+            var span = buf.AsSpan(0, written);
+            if (cached is not null && span.SequenceEqual(cached.AsSpan()))
+                return cached;
+            cached = new string(span);
+            return cached;
+        };
+    }
+
+    /// <summary>
+    /// 真正零字符串分配的格式化直写器（design/39 D87）：复用 <c>char[]</c> 缓冲将 <see cref="ISpanFormattable"/>
+    /// 直接写入 <see cref="TextElement.SetFormattedContent"/>，配合 <c>TextLayout.TryUpdateTextOnlyFastAscii(ReadOnlySpan&lt;char&gt;)</c>
+    /// 全链路零 <see cref="string"/> 堆分配。
+    /// </summary>
+    internal static Action<TextElement> CreateFormattedWriter<T>(Func<T> getter, string? format = null, IFormatProvider? provider = null)
+        where T : ISpanFormattable
+    {
+        if (getter is null) throw new ArgumentNullException(nameof(getter));
+        var prov = provider ?? CultureInfo.InvariantCulture;
+        char[] buf = new char[64];
+        return target =>
+        {
+            T value = getter();
+            int written;
+            while (!value.TryFormat(buf, out written, format.AsSpan(), prov))
+            {
+                if (buf.Length >= 4096)
+                {
+                    target.SetContent(value.ToString(format, prov));
+                    return;
+                }
+                buf = new char[buf.Length * 2];
+            }
+            target.SetFormattedContent(buf.AsSpan(0, written));
+        };
+    }
+
     static string? ToText<T>(T value)
     {
         if (value is null) return null;
@@ -65,7 +128,8 @@ internal sealed class ElementBindingObserver : ReactiveCell
 {
     readonly Element _element;
     readonly ElementBindingTarget _target;
-    Func<string?> _getter;
+    Func<string?>? _getter;
+    Action<TextElement>? _formattedWriter;
     string? _lastValue;
     bool _hasLastValue;
     internal bool _queued;
@@ -78,9 +142,16 @@ internal sealed class ElementBindingObserver : ReactiveCell
         _getter = getter;
     }
 
+    public ElementBindingObserver(Element element, Action<TextElement> formattedWriter)
+    {
+        _element = element;
+        _target = ElementBindingTarget.TextContent;
+        _formattedWriter = formattedWriter;
+    }
+
     public Element Element => _element;
     public ElementBindingTarget Target => _target;
-    public Func<string?> Getter => _getter;
+    public Func<string?>? Getter => _getter;
 
     internal override bool IsLinked => _element.IsAttached;
 
@@ -92,13 +163,29 @@ internal sealed class ElementBindingObserver : ReactiveCell
 
     public void UpdateGetter(Func<string?> getter)
     {
-        if (Equals(_getter, getter))
+        if (_formattedWriter is null && Equals(_getter, getter))
         {
             if (_status != CellStatus.Clean && ReactiveRuntime.ShouldRun(this))
                 EvaluateAndApply();
             return;
         }
+        _formattedWriter = null;
         _getter = getter;
+        EvaluateAndApply();
+    }
+
+    public void UpdateFormattedWriter(Action<TextElement> writer)
+    {
+        if (_getter is null && Equals(_formattedWriter, writer))
+        {
+            if (_status != CellStatus.Clean && ReactiveRuntime.ShouldRun(this))
+                EvaluateAndApply();
+            return;
+        }
+        _getter = null;
+        _formattedWriter = writer;
+        _hasLastValue = false;
+        _lastValue = null;
         EvaluateAndApply();
     }
 
@@ -110,11 +197,20 @@ internal sealed class ElementBindingObserver : ReactiveCell
         string? value = null;
         Exception? error = null;
         bool stale;
+        bool handledByWriter = false;
         try
         {
             try
             {
-                value = _getter();
+                if (_formattedWriter is { } writer && _element is TextElement te)
+                {
+                    writer(te);
+                    handledByWriter = true;
+                }
+                else if (_getter is { } getter)
+                {
+                    value = getter();
+                }
             }
             catch (Exception ex)
             {
@@ -136,7 +232,8 @@ internal sealed class ElementBindingObserver : ReactiveCell
             return;
         }
 
-        ApplyValue(value);
+        if (!handledByWriter)
+            ApplyValue(value);
 
         if (stale && _element.Root is { } activeRoot)
         {

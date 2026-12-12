@@ -442,6 +442,7 @@ public sealed partial class RenderPipeline : FramePipeline
         Attach(root);
         AddPendingAppStyleSheets(root);
         PruneGeneratedContent();
+        LastFramePureComposite = false;
         // 上一帧的纯滚动候选与快路径结果不跨帧
         ResetScrollShiftState();
         // 滚动动画、惯性与回弹按帧时钟推进（偏移在布局阶段之后施加到几何上）
@@ -450,6 +451,20 @@ public sealed partial class RenderPipeline : FramePipeline
         long sw = Stopwatch.GetTimestamp();
         // CSS 动画与过渡：读取帧时钟，推进只有时间变化的元素（Animation/RenderPipeline.Animation.cs）
         BeginAnimationFrame(root);
+        // 驱动 VSync 连续数组 MotionEngine（在 Build 之后、样式/合成之前推进高频动画轨道）
+        root.ProcessDirtyVisualBindings();
+        if (root.HasDirtyComposite)
+        {
+            var dirtyComposite = root.SwapDirtyComposite();
+            if (TryRunPureCompositePass(root, dirtyComposite, sw))
+            {
+                root.MarkLayoutCompletedHandled();
+                EndAnimationFrame(root);
+                _scrollManager?.EndFrame();
+                return;
+            }
+            FallbackDirtyCompositeToPaint(dirtyComposite);
+        }
         int styled = StylePass(root);
         double styleMs = FrameClock.ElapsedMs(sw);
         sw = Stopwatch.GetTimestamp();
@@ -474,6 +489,8 @@ public sealed partial class RenderPipeline : FramePipeline
         }
         double layoutMs = FrameClock.ElapsedMs(sw);
         sw = Stopwatch.GetTimestamp();
+        // 布局或 LayoutCompleted 可能触发了滚动度量变更或新的 VisualBinding / SetVisualOverride，绘制前先就地求值
+        root.ProcessDirtyVisualBindings();
         var dirty = root.RootElement.DirtyFlags | root.RootElement.DescendantDirtyFlags;
         bool repaint = geometryChanged || _forceRepaint || _scrollRepaint || dirty != ElementDirtyFlags.None;
         // 纯滚动帧：只有滚动偏移变化，没有样式 / 布局 / 绘制变化，滚动条外观也没变。绘制之后若能证明安全，
@@ -488,6 +505,7 @@ public sealed partial class RenderPipeline : FramePipeline
             _recordedUnits = _reusedUnits = 0;
             _recordedElements.Clear();
         }
+        if (root.HasDirtyComposite) ClearCompositeQueueFlags(root.SwapDirtyComposite());
         _scrollRepaint = _scrollInkFull = false;
         _scrollbarVisualChanged = false;
         ClearAllFlags(root.RootElement);
@@ -559,14 +577,26 @@ public sealed partial class RenderPipeline : FramePipeline
 
     // ------------------------------------------------------------ 内联样式
 
-    /// <summary>按文本缓存解析后的内联样式（同样的 <c>Style</c> 文本只解析一次）。诊断报告到 <see cref="UIRoot.Diagnostic"/>。</summary>
-    internal CssInlineStyle GetInlineStyle(string text, Element element)
+    /// <summary>
+    /// 按文本缓存解析后的内联样式（同样的 <c>Style</c> 文本只解析一次）。
+    /// <paramref name="cacheable"/> 为 false（如运行时高频 <see cref="Element.SetStyleOverride"/> 产生的动态坐标字符串）时，
+    /// 先尝试命中全局表与元素单槽缓存，未命中则只缓存于元素自身而不污染全局 2048 槽缓存（design/39 P0）。
+    /// </summary>
+    internal CssInlineStyle GetInlineStyle(string text, Element element, bool cacheable = true)
     {
         if (_inlineStyles.TryGetValue(text, out var style)) return style;
+        if (!cacheable && element.TryGetCachedDynamicInlineStyle(text, out var dyn) && dyn is not null) return dyn;
         _inlineDiagnostics.Clear();
         style = CssInlineStyle.Parse(text, _inlineDiagnostics);
-        if (_inlineStyles.Count >= MaxInlineStyleCacheEntries) _inlineStyles.Clear();
-        _inlineStyles[text] = style;
+        if (cacheable)
+        {
+            if (_inlineStyles.Count >= MaxInlineStyleCacheEntries) _inlineStyles.Clear();
+            _inlineStyles[text] = style;
+        }
+        else
+        {
+            element.SetCachedDynamicInlineStyle(text, style);
+        }
         if (_inlineDiagnostics.Count > 0 && _root is not null)
         {
             foreach (var d in _inlineDiagnostics)

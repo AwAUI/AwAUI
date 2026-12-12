@@ -268,7 +268,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         var size = PixelSize.FromSize(new Size(bounds.Width, bounds.Height), s);
         if (size.IsEmpty) return null;
         using var target = _backend.CreateOffscreenTarget(size, s);
-        target.Render(list, new RenderOptions(clear ?? Color.Transparent));
+        target.Render(list, new RenderOptions(clear ?? Color.Transparent, visualSlots: Pipeline.VisualSlots));
         var fullRect = new PixelRect(0, 0, size.Width, size.Height);
         var rgba = new byte[checked(size.Width * size.Height * 4)];
         target.ReadPixels(fullRect, rgba, PixelFormat.Rgba8888);
@@ -302,7 +302,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         var size = PixelSize.FromSize(new Size(region.Width, region.Height), s);
         if (size.IsEmpty) return null;
         using var target = _backend.CreateOffscreenTarget(size, s);
-        target.Render(renderList, new RenderOptions(ClearColor));
+        target.Render(renderList, new RenderOptions(ClearColor, visualSlots: Pipeline.VisualSlots));
         var fullRect = new PixelRect(0, 0, size.Width, size.Height);
         var rgba = new byte[checked(size.Width * size.Height * 4)];
         target.ReadPixels(fullRect, rgba, PixelFormat.Rgba8888);
@@ -469,7 +469,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
                 damageRects = ExpandDamageRects(logical, Pipeline.Scale, _target.PixelSize);
             if (submitted)
             {
-                var options = new RenderOptions(ClearColor, damage, shift, damageRects);
+                var options = new RenderOptions(ClearColor, damage, shift, damageRects, Pipeline.VisualSlots);
                 _target.Render(frame, options);
             }
             PresentedFrame = frame;

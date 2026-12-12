@@ -98,9 +98,14 @@ public sealed partial class TextLayout
 
     readonly TextEngine _engine;
     ParagraphStyle _style;
-    string _source;
+    string? _source;
+    int _sourceLength;
+    char[]? _fastTextChars;
     object _text;                              // string 或 char[]：未改写时直接共享 _source 引用
     object _shapeText;                         // string 或 char[]：无替换时直接共享 _text 同一引用
+
+    string SourceString => _source ??= (_fastTextChars is not null ? new string(_fastTextChars, 0, _sourceLength) : "");
+    ReadOnlySpan<char> SourceSpan => _source is not null ? _source.AsSpan() : (_fastTextChars is not null ? _fastTextChars.AsSpan(0, _sourceLength) : ReadOnlySpan<char>.Empty);
     readonly byte[]? _levels;                  // 纯 LTR 段落保持 null（零分配，读取等价全 0）
     StyleInfo[] _styles;
     StyleInfo _strutStyle;
@@ -110,6 +115,7 @@ public sealed partial class TextLayout
     Item[] _items;
     Piece[] _pieces;
     ushort[]? _directGlyphs;                   // 纯安全单样式可打印 ASCII 快路径：1:1 字形表（省去词级 ShapedRun 与 Piece[] 分配）
+    bool _directGlyphsShared;                  // 若 _directGlyphs 已被不可变 GlyphRun 直接引用则置 true，避免后续原地改写破坏已录制 DisplayList
     Unit[] _units;
     int _unitCount;
     readonly int[]? _unitOfChar;               // 单 UTF-16 码元成簇（ASCII / 拉丁 / CJK BMP）时保持 null，恒等映射 c => c
@@ -195,18 +201,18 @@ public sealed partial class TextLayout
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static ReadOnlySpan<char> TextSpanOf(object textOrChars) => textOrChars switch
+    ReadOnlySpan<char> TextSpanOf(object textOrChars) => textOrChars switch
     {
         string str => str.AsSpan(),
-        char[] arr => arr.AsSpan(),
+        char[] arr => arr.AsSpan(0, _sourceLength),
         _ => ReadOnlySpan<char>.Empty,
     };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static ReadOnlyMemory<char> TextMemoryOf(object textOrChars) => textOrChars switch
+    ReadOnlyMemory<char> TextMemoryOf(object textOrChars) => textOrChars switch
     {
         string str => str.AsMemory(),
-        char[] arr => new ReadOnlyMemory<char>(arr),
+        char[] arr => new ReadOnlyMemory<char>(arr, 0, _sourceLength),
         _ => ReadOnlyMemory<char>.Empty,
     };
 
@@ -222,6 +228,7 @@ public sealed partial class TextLayout
         _engine = engine;
         _style = style;
         _source = text;
+        _sourceLength = text.Length;
         boxes ??= Array.Empty<InlineBoxRun>();
         if (spans.Length > 0 || placeholders.Length > 0 || boxes.Length > 0)
         {
@@ -261,10 +268,11 @@ public sealed partial class TextLayout
                 Item[]? fastItems = null;
                 Unit[]? fastUnits = null;
                 Segment[]? fastSegments = null;
+                ushort[]? fastDirectGlyphs = null;
                 if (otFace is not null
                     && TryPopulateFastSingleAscii(style, text, otFace, info0, strutFast,
                         ref fastItems, ref fastUnits, out int fastUnitCount, ref fastSegments, out int fastSegCount,
-                        out var fastDirectGlyphs, out float fastAbove, out float fastBelow, out float fastXHeight))
+                        ref fastDirectGlyphs, canReuseDirectGlyphs: false, out float fastAbove, out float fastBelow, out float fastXHeight))
                 {
                     _strutStyle = strutFast;
                     _styles = stylesFast;
@@ -463,7 +471,7 @@ public sealed partial class TextLayout
     }
 
     /// <summary>构建时追加的原文。</summary>
-    public string Text => _source;
+    public string Text => SourceString;
 
     public ParagraphStyle Style => _style;
 
@@ -574,7 +582,7 @@ public sealed partial class TextLayout
             i += len;
         }
         if (!capitalize) return;
-        var words = TextSegmenter.EnumerateWords(_source.AsSpan());
+        var words = TextSegmenter.EnumerateWords(SourceSpan);
         while (words.MoveNext())
         {
             var w = words.Current;
@@ -656,7 +664,7 @@ public sealed partial class TextLayout
                 if ((flags[i] & CharFlags.Removed) != 0) continue;
                 if (IsSegmentBreak(t[i]))
                 {
-                    if (prevKept >= 0 && IsSegmentBreak(_source[prevKept]))
+                    if (prevKept >= 0 && IsSegmentBreak(SourceSpan[prevKept]))
                         flags[i] |= CharFlags.Removed;
                     else
                     {
@@ -825,13 +833,16 @@ public sealed partial class TextLayout
         Item[]? itemsBuf = _items;
         Unit[]? unitsBuf = _units;
         Segment[]? segsBuf = _segments;
-        if (!TryPopulateFastSingleAscii(style, text, otFace, info0, strutFast,
+        ushort[]? directGlyphsBuf = _directGlyphs;
+        if (!TryPopulateFastSingleAscii(style, text.AsSpan(), otFace, info0, strutFast,
                 ref itemsBuf, ref unitsBuf, out int fastUnitCount, ref segsBuf, out int fastSegCount,
-                out var fastDirectGlyphs, out float fastAbove, out float fastBelow, out float fastXHeight))
+                ref directGlyphsBuf, canReuseDirectGlyphs: !_directGlyphsShared, out float fastAbove, out float fastBelow, out float fastXHeight))
             return false;
+        if (!ReferenceEquals(directGlyphsBuf, _directGlyphs)) _directGlyphsShared = false;
 
         _style = style;
         _source = text;
+        _sourceLength = text.Length;
         _text = text;
         _shapeText = text;
         _strutStyle = strutFast;
@@ -842,7 +853,7 @@ public sealed partial class TextLayout
         _singleParaLevel = 0;
         _items = itemsBuf!;
         _pieces = s_singleDirectPiece;
-        _directGlyphs = fastDirectGlyphs;
+        _directGlyphs = directGlyphsBuf;
         _units = unitsBuf!;
         _unitCount = fastUnitCount;
         _segments = segsBuf!;
@@ -895,23 +906,69 @@ public sealed partial class TextLayout
         Item[]? itemsBuf = _items;
         Unit[]? unitsBuf = _units;
         Segment[]? segsBuf = _segments;
-        if (!TryPopulateFastSingleAscii(_style, text, otFace, info0, _strutStyle,
+        ushort[]? directGlyphsBuf = _directGlyphs;
+        if (!TryPopulateFastSingleAscii(_style, text.AsSpan(), otFace, info0, _strutStyle,
                 ref itemsBuf, ref unitsBuf, out int fastUnitCount, ref segsBuf, out int fastSegCount,
-                out var fastDirectGlyphs, out float fastAbove, out float fastBelow, out float fastXHeight))
+                ref directGlyphsBuf, canReuseDirectGlyphs: !_directGlyphsShared, out float fastAbove, out float fastBelow, out float fastXHeight))
             return false;
+        if (!ReferenceEquals(directGlyphsBuf, _directGlyphs)) _directGlyphsShared = false;
 
         _source = text;
+        _sourceLength = text.Length;
         _text = text;
         _shapeText = text;
-        _strutAbove = fastAbove;
-        _strutBelow = fastBelow;
-        _strutXHeight = fastXHeight;
-        _items = itemsBuf!;
-        _directGlyphs = fastDirectGlyphs;
-        _units = unitsBuf!;
-        _unitCount = fastUnitCount;
-        _segments = segsBuf!;
-        _segmentCount = fastSegCount;
+        ApplyFastAsciiUpdate(itemsBuf!, directGlyphsBuf!, unitsBuf!, fastUnitCount, segsBuf!, fastSegCount, fastAbove, fastBelow, fastXHeight);
+        return true;
+    }
+
+    /// <summary>
+    /// 零字符串分配的纯文本原地快更（design/39 D87）：直接从 <see cref="ReadOnlySpan{Char}"/> 整形并拷贝到复用的
+    /// <see cref="_fastTextChars"/> 缓冲，<see cref="Text"/> 仅在被外部读取时惰性物化，消除每帧数百次 <see cref="string"/> 分配。
+    /// </summary>
+    public bool TryUpdateTextOnlyFastAscii(ReadOnlySpan<char> text)
+    {
+        if (text.IsEmpty || _isShared || _directGlyphs is null || _rich is not null)
+            return false;
+        if (_items.Length != 1 || _styles.Length != 1)
+            return false;
+        var info0 = _styles[0];
+        if (info0.Primary is not OpenType.OpenTypeFace otFace)
+            return false;
+
+        Item[]? itemsBuf = _items;
+        Unit[]? unitsBuf = _units;
+        Segment[]? segsBuf = _segments;
+        ushort[]? directGlyphsBuf = _directGlyphs;
+        if (!TryPopulateFastSingleAscii(_style, text, otFace, info0, _strutStyle,
+                ref itemsBuf, ref unitsBuf, out int fastUnitCount, ref segsBuf, out int fastSegCount,
+                ref directGlyphsBuf, canReuseDirectGlyphs: !_directGlyphsShared, out float fastAbove, out float fastBelow, out float fastXHeight))
+            return false;
+        if (!ReferenceEquals(directGlyphsBuf, _directGlyphs)) _directGlyphsShared = false;
+
+        if (_fastTextChars is null || _fastTextChars.Length < text.Length)
+            _fastTextChars = new char[Math.Max(text.Length, 32)];
+        text.CopyTo(_fastTextChars);
+        _source = null;
+        _sourceLength = text.Length;
+        _text = _fastTextChars;
+        _shapeText = _fastTextChars;
+        ApplyFastAsciiUpdate(itemsBuf!, directGlyphsBuf!, unitsBuf!, fastUnitCount, segsBuf!, fastSegCount, fastAbove, fastBelow, fastXHeight);
+        return true;
+    }
+
+    void ApplyFastAsciiUpdate(
+        Item[] items, ushort[] directGlyphs, Unit[] units, int unitCount, Segment[] segments, int segCount,
+        float strutAbove, float strutBelow, float strutXHeight)
+    {
+        _strutAbove = strutAbove;
+        _strutBelow = strutBelow;
+        _strutXHeight = strutXHeight;
+        _items = items;
+        _directGlyphs = directGlyphs;
+        _units = units;
+        _unitCount = unitCount;
+        _segments = segments;
+        _segmentCount = segCount;
 
         if (_paintData is not null)
         {
@@ -938,12 +995,11 @@ public sealed partial class TextLayout
         _height = 0f;
         _minIntrinsic = float.NaN;
         _maxIntrinsic = float.NaN;
-        return true;
     }
 
     static unsafe bool TryPopulateFastSingleAscii(
         ParagraphStyle paragraphStyle,
-        string text,
+        ReadOnlySpan<char> text,
         OpenType.OpenTypeFace otFace,
         StyleInfo info0,
         StyleInfo strutStyle,
@@ -952,14 +1008,14 @@ public sealed partial class TextLayout
         out int unitCountOut,
         ref Segment[]? segmentsBuf,
         out int segCountOut,
-        out ushort[]? directGlyphsOut,
+        ref ushort[]? directGlyphsBuf,
+        bool canReuseDirectGlyphs,
         out float strutAboveOut,
         out float strutBelowOut,
         out float strutXHeightOut)
     {
         unitCountOut = 0;
         segCountOut = 0;
-        directGlyphsOut = null;
         strutAboveOut = strutBelowOut = strutXHeightOut = 0;
 
         var ascii = otFace.LayoutData.GetAsciiFastTable(info0.Style.Locale);
@@ -1042,7 +1098,11 @@ public sealed partial class TextLayout
             itemsBuf = new Item[1];
         itemsBuf[0] = single;
 
-        var directGlyphs = new ushort[n];
+        ushort[] directGlyphs;
+        if (canReuseDirectGlyphs && directGlyphsBuf is not null && directGlyphsBuf.Length >= n)
+            directGlyphs = directGlyphsBuf;
+        else
+            directGlyphs = directGlyphsBuf = new ushort[canReuseDirectGlyphs ? Math.Max(n, Math.Max(16, (directGlyphsBuf?.Length ?? 0) * 2)) : n];
         Unit[] units;
         if (unitsBuf is null)
             units = unitsBuf = new Unit[n];
@@ -1143,7 +1203,7 @@ public sealed partial class TextLayout
             }
         }
 
-        directGlyphsOut = directGlyphs;
+        directGlyphsBuf = directGlyphs;
         unitCountOut = n;
         segCountOut = segCount;
         return true;
@@ -1879,7 +1939,7 @@ public sealed partial class TextLayout
         return t.Slice(index, i - index);
     }
 
-    bool IsReplacedChar(ReadOnlySpan<char> shapeSpan, int i) => shapeSpan[i] == Zwsp && _source[i] != Zwsp;
+    bool IsReplacedChar(ReadOnlySpan<char> shapeSpan, int i) => shapeSpan[i] == Zwsp && SourceSpan[i] != Zwsp;
 
     /// <summary>
     /// 一个字形覆盖多个字素单元（连字，如 "ffi"）时，把它的前进量平均分给这些单元，使连字内部也有光标位置与命中区域（与浏览器相同）。
@@ -1952,7 +2012,7 @@ public sealed partial class TextLayout
             return;
         }
         if (IsHardBreakChar(last)) f |= UnitFlags.HardBreak | UnitFlags.Removed;
-        else if (cp == Zwsp && _source[u.Start] != Zwsp) f |= UnitFlags.Removed;          // 折叠掉的空白
+        else if (cp == Zwsp && SourceSpan[u.Start] != Zwsp) f |= UnitFlags.Removed;          // 折叠掉的空白
         else if (cp < 0x20 && cp != '\t' || cp >= 0x7F && cp <= 0x9F) f |= UnitFlags.Removed;   // 控制字符
 
         var ws = _style.WhiteSpace;

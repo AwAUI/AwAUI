@@ -142,6 +142,14 @@ internal sealed class ElementRenderInspector : RenderInspector, IDisposable
                 var run = reader.GetGlyphRun(c);
                 return run.Bounds.Offset(c.Origin.X, c.Origin.Y);
             }
+            case DrawOp.DrawGlyphRunInline:
+            {
+                var c = reader.Read<DrawGlyphRunInlineCmd>();
+                var face = reader.GetInlineGlyphRun(in c, out var xs, out _);
+                if (xs.IsEmpty) return null;
+                float minX = xs[0], maxX = xs[xs.Length - 1];
+                return AwAUI.Graphics.Text.GlyphRun.ComputeHorizontalBounds(face, c.Size, c.RunFlags, minX, maxX).Offset(c.Origin.X, c.Origin.Y);
+            }
             case DrawOp.FillPath: return reader.GetResource<VectorPath>(reader.Read<FillPathCmd>().PathRef).Bounds;
             case DrawOp.StrokePath: return reader.GetResource<VectorPath>(reader.Read<StrokePathCmd>().PathRef).Bounds;
             default: return null;

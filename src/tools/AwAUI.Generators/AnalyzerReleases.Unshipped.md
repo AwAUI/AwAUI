@@ -10,3 +10,7 @@ AW1004 | AwAUI.Components | Warning | ComponentGlueGenerator
 AW1006 | AwAUI.Components | Warning | ComponentGlueGenerator
 AW1007 | AwAUI.Components | Warning | ComponentGlueGenerator
 AW1009 | AwAUI.Components | Warning | ComponentGlueGenerator
+AW1010 | AwAUI.Reactive | Warning | ReactiveMembersGenerator
+AW1011 | AwAUI.Reactive | Warning | ReactiveMembersGenerator
+AW1013 | AwAUI.Reactive | Warning | ReactiveMembersGenerator
+AW1014 | AwAUI.Reactive | Error | ReactiveMembersGenerator

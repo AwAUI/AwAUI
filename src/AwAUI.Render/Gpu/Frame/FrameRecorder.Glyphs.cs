@@ -15,6 +15,155 @@ internal sealed partial class FrameRecorder
     internal const float MaxCachedGlyphSize = GlyphRasterizer.MaxCachedGlyphSize;
     internal const int MaxGlyphMaskPixels = GlyphRasterizer.MaxGlyphMaskPixels;
 
+    void DrawGlyphRunInline(FontFace face, float size, GlyphRunFlags runFlags, ReadOnlySpan<ushort> glyphs, ReadOnlySpan<float> xs, Point origin, in PaintData paint, object? brush, bool aa)
+    {
+        var clip = _state.Clip;
+        int count = glyphs.Length;
+        if (clip.IsEmpty || count == 0 || face.Metrics.UnitsPerEm <= 0) return;
+
+        ColorGlyphTables colorTables;
+        if (ReferenceEquals(_lastColorFace, face))
+        {
+            colorTables = _lastColorTables!;
+        }
+        else
+        {
+            colorTables = ColorGlyphTables.Get(face);
+            _lastColorFace = face;
+            _lastColorTables = colorTables;
+        }
+        if (colorTables.HasOpenTypeColorTables || !GlyphRasterizer.TryPlan(face, size, runFlags, _state.Ctm, aa, out var plan, out bool visible))
+        {
+            DrawGlyphRun(MaterializeInlineGlyphRun(face, size, runFlags, glyphs, xs), origin, in paint, brush, aa);
+            return;
+        }
+        if (!visible) return;
+
+        GlyphCache.FaceFastBucket bucket;
+        if (ReferenceEquals(_lastGlyphFace, face)
+            && _lastGlyphSizeBucket == plan.SizeBucket
+            && _lastGlyphStyle == plan.Style
+            && _lastGlyphBoldBucket == plan.BoldBucket
+            && _lastGlyphVariation.IsDefault
+            && _lastGlyphBucket is not null)
+        {
+            bucket = _lastGlyphBucket;
+        }
+        else
+        {
+            bucket = _glyphCache.GetOrCreateBucket(face, default, plan.SizeBucket, plan.Style, plan.BoldBucket);
+            _lastGlyphFace = face;
+            _lastGlyphVariation = default;
+            _lastGlyphSizeBucket = plan.SizeBucket;
+            _lastGlyphStyle = plan.Style;
+            _lastGlyphBoldBucket = plan.BoldBucket;
+            _lastGlyphBucket = bucket;
+        }
+
+        var fastMasks = bucket.Masks;
+        var bounds = clip.Bounds;
+        float scale = plan.Scale;
+        float tx = origin.X * scale + plan.TranslateX;
+        float dy = origin.Y * scale + plan.TranslateY;
+        if (!(Math.Abs(dy) < 1e7f)) return;
+        int iy = (int)MathF.Floor(dy + 0.5f);
+
+        var q = new GpuQuadInstance();
+        bool hasPaint = false;
+        LutSource lut = default;
+        BlendMode mode = default;
+        bool allowFastBatch = !clip.HasMask && _cachedBackdropTarget is null;
+        int clipShapeW = clip.ShapeIndex >= 0 ? clip.ShapeIndex + 1 : 0;
+        DrawFrameOp? batchOp = null;
+        Atlas.AtlasPage? batchPage = null;
+        var ops = _target.Ops;
+
+        for (int i = 0; i < count; i++)
+        {
+            float dx = xs[i] * scale + tx;
+            if (!(Math.Abs(dx) < 1e7f)) continue;
+            float fx = MathF.Floor(dx);
+            int ix = (int)fx;
+            int sub = (int)((dx - fx) * GlyphKey.SubpixelSteps + 0.5f);
+            if (sub >= GlyphKey.SubpixelSteps) { ix++; sub = 0; }
+
+            ushort gid = glyphs[i];
+            GlyphMask? mask = gid < GlyphCache.FaceFastBucket.FastGlyphLimit ? fastMasks[(gid << 2) | sub] : null;
+            if (mask is not null)
+            {
+                _glyphCache.RecordFastHit(mask);
+            }
+            else
+            {
+                var key = new GlyphKey(face, default, gid, plan.SizeBucket, (byte)sub, plan.Style, plan.BoldBucket);
+                if (!_glyphCache.TryGet(key, out mask))
+                {
+                    if (GlyphRasterizer.IsCulled(plan, ix, iy, bounds)) continue;
+                    mask = _glyphRasterizer.Rasterize(key);
+                    _glyphCache.Add(mask);
+                    GlyphsRasterized++;
+                }
+            }
+            if (mask.TooLarge)
+            {
+                batchOp = null;
+                batchPage = null;
+                DrawGlyphsAsPath(MaterializeInlineGlyphRun(face, size, runFlags, glyphs.Slice(i, 1), xs.Slice(i, 1)), origin, 0, 1, paint, brush, aa);
+                continue;
+            }
+            if (mask.IsEmpty) continue;
+            int left = ix + mask.Left, top = iy + mask.Top;
+            var rect = new PixelRect(left, top, mask.Width, mask.Height).Intersect(bounds);
+            if (rect.IsEmpty) continue;
+            if (!hasPaint)
+            {
+                if (!SetPaint(ref q, paint, brush, out lut, out mode)) return;
+                hasPaint = true;
+                if (mode != BlendMode.SrcOver) allowFastBatch = false;
+                else
+                {
+                    q.Kinds.Shape = QuadShape.Mask;
+                    q.Kinds.Blend = 0;
+                    if (clipShapeW != 0) q.Clip.W = clipShapeW;
+                }
+            }
+            if (!GlyphSlot(mask, out var slot)) continue;
+            if (allowFastBatch && batchOp is not null && ReferenceEquals(slot.Page, batchPage))
+            {
+                q.Bounds = Box(rect);
+                q.Texture = new System.Numerics.Vector4(slot.X - left, slot.Y - top, 0, 0);
+                int idx = _graph.Add(in q);
+                _graph.AppendContiguousToDrawOp(batchOp, idx, rect);
+                _instancePixels += (long)rect.Width * rect.Height;
+            }
+            else
+            {
+                EmitMask(ref q, slot, left, top, rect, lut, mode);
+                if (allowFastBatch && ops.Count > 0 && ops[ops.Count - 1] is DrawFrameOp tail
+                    && tail.Last == _graph.InstanceCount - 1
+                    && tail.Coverage is Atlas.AtlasPage tailPage
+                    && ReferenceEquals(tailPage, slot.Page))
+                {
+                    batchOp = tail;
+                    batchPage = slot.Page;
+                }
+                else
+                {
+                    batchOp = null;
+                    batchPage = null;
+                }
+            }
+        }
+    }
+
+    static GlyphRun MaterializeInlineGlyphRun(FontFace face, float size, GlyphRunFlags flags, ReadOnlySpan<ushort> glyphs, ReadOnlySpan<float> xs)
+    {
+        var g = glyphs.ToArray();
+        var p = new Point[g.Length];
+        for (int i = 0; i < g.Length; i++) p[i] = new Point(xs[i], 0f);
+        return GlyphRun.CreateOwned(face, size, g, p, flags);
+    }
+
     void DrawGlyphRun(GlyphRun run, Point origin, in PaintData paint, object? brush, bool aa)
     {
         var clip = _state.Clip;

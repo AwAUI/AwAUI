@@ -315,14 +315,15 @@ public sealed partial class ItemsRepeater : Control
             _realizedPrev?.Clear();
         }
 
+        bool hasAuthorStyling = !Class.IsEmpty || !Style.IsEmpty;
         return Apply(new Div
         {
             Role = Role.List,
             TabIndex = 0,
             ScrollController = host.Controller,
             Style = horizontal
-                ? "overflow-y:hidden;overflow-x:auto;max-width:240px;isolation:isolate;"
-                : "overflow-x:hidden;overflow-y:auto;max-height:240px;isolation:isolate;",
+                ? (hasAuthorStyling ? "overflow-y:hidden;overflow-x:auto;isolation:isolate;" : "overflow-y:hidden;overflow-x:auto;max-width:240px;isolation:isolate;")
+                : (hasAuthorStyling ? "overflow-x:hidden;overflow-y:auto;isolation:isolate;" : "overflow-x:hidden;overflow-y:auto;max-height:240px;isolation:isolate;"),
             Children = [rows],
         }, "aw-items-repeater");
     }

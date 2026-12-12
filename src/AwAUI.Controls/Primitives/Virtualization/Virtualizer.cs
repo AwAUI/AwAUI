@@ -4,12 +4,24 @@ using AwAUI.UI;
 
 namespace AwAUI.Controls.Primitives;
 
+/// <summary>虚拟化列表的槽位复用策略（design/39 D88）。</summary>
+public enum VirtualizerRecyclingMode
+{
+    /// <summary>默认模式：按数据索引作为节点 Key，滚出视口即卸载、滚入即挂载。</summary>
+    Default = 0,
+    /// <summary>槽位复用模式：维护固定数量复用槽位，滚出槽位 O(1) 回收给新进入的数据项，避免高速滚动时的 Mount/Unmount 抖动。</summary>
+    ReuseElements = 1,
+}
+
 /// <summary>
 /// <see cref="Virtualizer"/> 的选项（对照 TanStack Virtual）。所有长度是沿滚动轴的逻辑像素。
 /// </summary>
 public sealed class VirtualizerOptions
 {
     public static readonly VirtualizerOptions Default = new();
+
+    /// <summary>槽位复用策略（默认 <see cref="VirtualizerRecyclingMode.Default"/>；设为 <see cref="VirtualizerRecyclingMode.ReuseElements"/> 启用零卸载复用池）。</summary>
+    public VirtualizerRecyclingMode RecyclingMode { get; init; } = VirtualizerRecyclingMode.Default;
 
     /// <summary>定高：设置后所有项（行）都是这个尺寸，测量被忽略，计算全部 O(1)、不分配与项数相关的内存。</summary>
     public double? ItemSize { get; init; }

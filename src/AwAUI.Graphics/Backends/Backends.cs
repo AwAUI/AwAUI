@@ -56,12 +56,18 @@ public readonly struct FramebufferShift
 /// <summary>一次渲染的参数。</summary>
 public readonly struct RenderOptions
 {
-    public RenderOptions(Color clearColor, PixelRect? damage = null, FramebufferShift? shift = null, IReadOnlyList<PixelRect>? damageRects = null)
+    public RenderOptions(
+        Color clearColor,
+        PixelRect? damage = null,
+        FramebufferShift? shift = null,
+        IReadOnlyList<PixelRect>? damageRects = null,
+        VisualSlotTable? visualSlots = null)
     {
         ClearColor = clearColor;
         Damage = damage;
         Shift = shift;
         DamageRects = damageRects;
+        VisualSlots = visualSlots;
     }
 
     /// <summary>绘制前用此颜色清空目标（受损区域内）。</summary>
@@ -84,6 +90,12 @@ public readonly struct RenderOptions
     /// 后端不支持复用像素时忽略它（结果仍是完整重画，因为 <see cref="Damage"/> 之外的像素保持不变）。
     /// </summary>
     public FramebufferShift? Shift { get; }
+
+    /// <summary>
+    /// 间接合成槽表（design/39 D82）：供渲染后端在回放 <see cref="DrawOp.PushVisualSlot"/> 时 O(1) 读取本帧最新的变换、透明度与裁剪。
+    /// 为 null 时回放命令按恒等变换处理。
+    /// </summary>
+    public VisualSlotTable? VisualSlots { get; }
 }
 
 /// <summary>

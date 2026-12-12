@@ -18,9 +18,9 @@ public sealed partial class TextLayout
         List<StyleSpan> spans, List<PlaceholderRun> placeholders, InlineBoxRun[] boxes)
     {
         if (!ReferenceEquals(previous._engine, engine)) return null;
-        if (!text.SequenceEqual(previous._source.AsSpan())) return null;
+        if (!text.SequenceEqual(previous.SourceSpan)) return null;
         if (!ParagraphEquivalent(previous._style, style)) return null;
-        int prevSpanCount = previous._spanList.Length == 0 && previous._source.Length > 0 ? 1 : previous._spanList.Length;
+        int prevSpanCount = previous._spanList.Length == 0 && previous._sourceLength > 0 ? 1 : previous._spanList.Length;
         if (placeholders.Count != previous._placeholders.Length || spans.Count != prevSpanCount) return null;
         if (boxes.Length != previous._boxes.Length) return null;
         bool placeholdersChanged = false;
@@ -41,7 +41,7 @@ public sealed partial class TextLayout
         for (int i = 0; i < spans.Count; i++)
         {
             var oldSpan = previous._spanList.Length == 0
-                ? new StyleSpan(0, previous._source.Length, previous._style.TextStyle)
+                ? new StyleSpan(0, previous._sourceLength, previous._style.TextStyle)
                 : previous._spanList[i];
             var newSpan = spans[i];
             if (oldSpan.Start != newSpan.Start || oldSpan.End != newSpan.End || !LayoutEquivalent(oldSpan.Style, newSpan.Style)) return null;
@@ -70,6 +70,8 @@ public sealed partial class TextLayout
         _engine = source._engine;
         _style = style;
         _source = source._source;
+        _sourceLength = source._sourceLength;
+        _fastTextChars = source._fastTextChars;
         _text = source._text;
         _shapeText = source._shapeText;
         _levels = source._levels;

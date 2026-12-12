@@ -118,7 +118,7 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
         var commands = Backend.Device.BeginCommands();
         try
         {
-            var stats = Backend.RenderFrame(commands, content, _texture, _scale, area, options.ClearColor);
+            var stats = Backend.RenderFrame(commands, content, _texture, _scale, area, options.ClearColor, options.VisualSlots);
             Submit(commands, stats);
         }
         catch
@@ -164,6 +164,7 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
     double _scale;
     RenderedFrame _lastFrame;
     Color _lastClear;
+    VisualSlotTable? _lastVisualSlots;
 
     public GpuSurfaceRenderTarget(GpuRenderBackend backend, GpuSwapchain swapchain, double scale) : base(backend)
     {
@@ -189,6 +190,7 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
     {
         _lastFrame = content;
         _lastClear = options.ClearColor;
+        _lastVisualSlots = options.VisualSlots;
         var texture = _swapchain.AcquireNextTexture();
         if (texture is null)
         {
@@ -199,7 +201,7 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         var commands = Backend.Device.BeginCommands();
         try
         {
-            var stats = Backend.RenderFrame(commands, content, texture, _scale, new PixelRect(0, 0, texture.Width, texture.Height), options.ClearColor);
+            var stats = Backend.RenderFrame(commands, content, texture, _scale, new PixelRect(0, 0, texture.Width, texture.Height), options.ClearColor, options.VisualSlots);
             commands.Present(_swapchain);
             Submit(commands, stats);
             _presented = true;
@@ -247,7 +249,7 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
                 offscreen.RenderScene(scene, new RenderOptions(_lastClear));
                 break;
             case DisplayList list:
-                offscreen.Render(list, new RenderOptions(_lastClear));
+                offscreen.Render(list, new RenderOptions(_lastClear, visualSlots: _lastVisualSlots));
                 break;
         }
         offscreen.ReadPixels(rect, destination, format);

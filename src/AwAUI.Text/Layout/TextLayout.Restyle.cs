@@ -18,7 +18,7 @@ public sealed partial class TextLayout
     public TextLayout WithPrefixStyles(int end, Func<TextStyle, TextStyle> map, TextLayout? previous = null)
     {
         if (map is null) throw new ArgumentNullException(nameof(map));
-        int n = _source.Length;
+        int n = _sourceLength;
         if (end > n) end = n;
         if (end <= 0) return this;
         var spans = new List<StyleSpan>(_spanList.Length + 2);
@@ -36,9 +36,9 @@ public sealed partial class TextLayout
         if (previous is not null)
         {
             var list = new List<PlaceholderRun>(placeholders);
-            if (TryRecolor(previous, _engine, _style, _source.AsSpan(), spans, list, _boxes) is { } recolored) return recolored;
+            if (TryRecolor(previous, _engine, _style, SourceSpan, spans, list, _boxes) is { } recolored) return recolored;
         }
-        return new TextLayout(_engine, _style, _source, spans.ToArray(), placeholders, _boxes);
+        return new TextLayout(_engine, _style, SourceString, spans.ToArray(), placeholders, _boxes);
     }
 
     /// <summary>
@@ -50,10 +50,10 @@ public sealed partial class TextLayout
     public TextLayout PrefixWithStyles(int length, Func<TextStyle, TextStyle> map)
     {
         if (map is null) throw new ArgumentNullException(nameof(map));
-        int n = _source.Length;
+        int n = _sourceLength;
         if (length >= n) return WithPrefixStyles(int.MaxValue, map);
         if (length < 0) length = 0;
-        if (length > 0 && char.IsHighSurrogate(_source[length - 1])) length--;
+        if (length > 0 && char.IsHighSurrogate(SourceSpan[length - 1])) length--;
         var spans = new List<StyleSpan>(_spanList.Length);
         int covered = 0;
         var defaultStyle = _style.TextStyle;
@@ -77,7 +77,7 @@ public sealed partial class TextLayout
             else if (b.Start < length) boxes[i] = new InlineBoxRun(b.Start, length, new InlineBoxEdges(b.Edges.Start, 0), b.Style, b.Parent, b.SubtreeEnd, b.StartSeq, b.EndSeq);
             else boxes[i] = new InlineBoxRun(length, length, InlineBoxEdges.None, b.Style, b.Parent, b.SubtreeEnd, b.StartSeq, b.EndSeq);
         }
-        return new TextLayout(_engine, _style, _source.Substring(0, length), spans.ToArray(), placeholders, boxes);
+        return new TextLayout(_engine, _style, SourceString.Substring(0, length), spans.ToArray(), placeholders, boxes);
     }
 
     static void AddMapped(List<StyleSpan> spans, int start, int stop, TextStyle style, int end, Func<TextStyle, TextStyle> map)

@@ -19,6 +19,8 @@
     <CompilerVisibleProperty Include="AwAUIDirectBindings" />
     <!-- 设为 true 时在 Build() 入口注入调试期热替换钩子（默认仅在 Debug 配置开启；Release/NativeAOT 自动关闭） -->
     <CompilerVisibleProperty Include="AwAUIHotReloadHooks" />
+    <!-- 设为 true 时把不含动态表达式/指令/事件的纯静态内建子树提升为 static readonly 节点（默认 true；热替换钩子开启时自动跳过） -->
+    <CompilerVisibleProperty Include="AwAUIHoistStaticSubtrees" />
     <CompilerVisibleProperty Include="Configuration" />
   </ItemGroup>
   <!--

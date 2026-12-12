@@ -82,7 +82,7 @@ public sealed partial class TextLayout
         }
     }
 
-    int ClampOffset(int offset) => offset < 0 ? 0 : offset > _source.Length ? _source.Length : offset;
+    int ClampOffset(int offset) => offset < 0 ? 0 : offset > _sourceLength ? _sourceLength : offset;
 
     /// <summary>插入点所在的行：软换行处的上游位置属于上一行。</summary>
     int LineIndexOf(TextPosition position)
@@ -264,23 +264,23 @@ public sealed partial class TextLayout
     /// </summary>
     public TextRange GetGraphemeAt(int offset)
     {
-        if (_source.Length == 0) return default;
-        int o = Math.Min(ClampOffset(offset), _source.Length - 1);
+        if (_sourceLength == 0) return default;
+        int o = Math.Min(ClampOffset(offset), _sourceLength - 1);
         ref readonly var u = ref _units[UnitOfChar(o)];
         return new TextRange(u.Start, u.End);
     }
 
     /// <summary>offset 之后的下一个字素簇边界（与布局的簇一致）。</summary>
-    int NextGraphemeBoundary(int offset) => offset >= _source.Length ? _source.Length : _units[UnitOfChar(offset)].End;
+    int NextGraphemeBoundary(int offset) => offset >= _sourceLength ? _sourceLength : _units[UnitOfChar(offset)].End;
 
     /// <summary>offset 之前的上一个字素簇边界（与布局的簇一致）。</summary>
-    int PreviousGraphemeBoundary(int offset) => offset <= 0 ? 0 : _units[UnitOfChar(Math.Min(offset, _source.Length) - 1)].Start;
+    int PreviousGraphemeBoundary(int offset) => offset <= 0 ? 0 : _units[UnitOfChar(Math.Min(offset, _sourceLength) - 1)].Start;
 
     /// <summary>包含 <paramref name="offset"/> 处字符的词段（UAX #29；空白与标点也各自成段）。</summary>
     public TextRange GetWordAt(int offset)
     {
-        if (_source.Length == 0) return default;
-        int o = Math.Min(ClampOffset(offset), _source.Length - 1);
+        if (_sourceLength == 0) return default;
+        int o = Math.Min(ClampOffset(offset), _sourceLength - 1);
         int p = ParagraphStartBefore(o);
         var e = TextSegmenter.EnumerateWords(TextSpanOf(_text).Slice(p));
         while (e.MoveNext())
@@ -317,7 +317,7 @@ public sealed partial class TextLayout
     public TextPosition Move(TextPosition from, CaretMove move)
     {
         EnsureLayout();
-        int len = _source.Length;
+        int len = _sourceLength;
         int o = ClampOffset(from.Offset);
         switch (move)
         {
@@ -386,7 +386,7 @@ public sealed partial class TextLayout
     /// <summary>offset 处的单元是否是零宽的折叠空白或控制字符（不含强制换行符）。</summary>
     bool IsCollapsed(int offset)
     {
-        if (offset < 0 || offset >= _source.Length) return false;
+        if (offset < 0 || offset >= _sourceLength) return false;
         var f = _units[UnitOfChar(offset)].Flags;
         return (f & UnitFlags.Removed) != 0 && (f & UnitFlags.HardBreak) == 0;
     }

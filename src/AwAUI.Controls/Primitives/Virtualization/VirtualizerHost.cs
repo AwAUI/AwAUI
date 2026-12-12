@@ -19,6 +19,7 @@ internal sealed class VirtualizerHost
     readonly List<RowBinding> _rows = new();
     readonly List<VirtualItem> _items = new();
     readonly Virtualizer _virtualizer = new(0);
+    readonly VirtualizerRecyclingPool _recyclingPool = new();
     readonly ScrollController _owned = new();
     ScrollController? _external;
     UIRoot? _root;
@@ -38,6 +39,8 @@ internal sealed class VirtualizerHost
 
     public Virtualizer Virtualizer => _virtualizer;
 
+    public VirtualizerRecyclingPool RecyclingPool => _recyclingPool;
+
     /// <summary>最近一次 <see cref="Begin"/> 时不带额外行的渲染范围。</summary>
     public VirtualRange Range { get; private set; }
 
@@ -52,6 +55,7 @@ internal sealed class VirtualizerHost
             || current.PaddingEnd != options.PaddingEnd || current.ScrollPaddingStart != options.ScrollPaddingStart
             || current.ScrollPaddingEnd != options.ScrollPaddingEnd || current.ScrollMargin != options.ScrollMargin
             || current.MaxRenderedItems != options.MaxRenderedItems
+            || current.RecyclingMode != options.RecyclingMode
             || !ReferenceEquals(current.StickyIndices, options.StickyIndices))
             _virtualizer.SetOptions(options);
     }
@@ -79,6 +83,7 @@ internal sealed class VirtualizerHost
         _active = false;
         _rows.Clear();
         _items.Clear();
+        _recyclingPool.Reset();
         _pendingAdjustment = 0;
     }
 
@@ -103,6 +108,10 @@ internal sealed class VirtualizerHost
         }
         return _items;
     }
+
+    /// <summary>同步行数与视口并通过 <see cref="RecyclingPool"/> 映射到稳定复用槽位。</summary>
+    public IReadOnlyList<RecycledVirtualItem> BeginRecycled(int count, int includeIndex = -1, bool orderBySlot = false) =>
+        _recyclingPool.Reconcile(Begin(count, includeIndex), orderBySlot);
 
     /// <summary>登记本次构建实现的一行：变高模式下布局完成后读取它的实际高度。</summary>
     public void Track(int index, Ref<Element> row) => _rows.Add(new RowBinding(index, row));

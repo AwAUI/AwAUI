@@ -63,11 +63,43 @@ public sealed class GlyphRun
         _bounds = ComputeBounds();
     }
 
+    GlyphRun(FontFace face, float size, ushort[] ownedGlyphs, Point[] ownedPositions, GlyphRunFlags flags, FontVariation variation, Rect bounds)
+    {
+        Face = face ?? throw new ArgumentNullException(nameof(face));
+        if (!(size >= 0) || float.IsInfinity(size)) throw new ArgumentOutOfRangeException(nameof(size), "Size must be a finite, non-negative number.");
+        if (ownedPositions.Length != ownedGlyphs.Length) throw new ArgumentException("Positions must match glyphs.", nameof(ownedPositions));
+        Size = size;
+        Flags = flags;
+        Variation = variation;
+        _glyphs = ownedGlyphs;
+        _positions = ownedPositions;
+        _bounds = bounds;
+    }
+
     /// <summary>接管调用方已独占的字形与坐标数组构造不可变 <see cref="GlyphRun"/>（省去二次数组拷贝；调用方此后不得再修改传入数组）。</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
     public static GlyphRun CreateOwned(FontFace face, float size, ushort[] ownedGlyphs, Point[] ownedPositions,
         GlyphRunFlags flags = GlyphRunFlags.None, FontVariation variation = default) =>
         new(face, size, ownedGlyphs, ownedPositions, flags, variation);
+
+    /// <summary>单行水平有限坐标字形串的 O(1) 包围盒快路径（跳过逐字形遍历与 NaN/Infinity 扫描）。</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static GlyphRun CreateHorizontalOwned(FontFace face, float size, ushort[] ownedGlyphs, Point[] ownedPositions,
+        float minX, float maxX, GlyphRunFlags flags = GlyphRunFlags.None, FontVariation variation = default)
+    {
+        if (ownedGlyphs.Length == 0 || size == 0)
+            return new(face, size, ownedGlyphs, ownedPositions, flags, variation, Rect.Empty);
+        var bounds = ComputeBoundsFromExtents(face, size, flags, minX, 0f, maxX, 0f);
+        return new(face, size, ownedGlyphs, ownedPositions, flags, variation, bounds);
+    }
+
+    /// <summary>计算水平单行字形串的局部包围盒（供零分配内联录制路径复用，与 <see cref="Bounds"/> 逐位一致）。</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static Rect ComputeHorizontalBounds(FontFace face, float size, GlyphRunFlags flags, float minX, float maxX)
+    {
+        if (face is null || !(size > 0) || float.IsInfinity(size)) return Rect.Empty;
+        return ComputeBoundsFromExtents(face, size, flags, minX, 0f, maxX, 0f);
+    }
 
     public FontFace Face { get; }
 
@@ -112,33 +144,6 @@ public sealed class GlyphRun
     Rect ComputeBounds()
     {
         if (IsEmpty) return Rect.Empty;
-        var m = Face.Metrics;
-        float scale = m.GetScale(Size);
-        float l, t, r, b;
-        if (m.XMax > m.XMin && m.YMax > m.YMin && scale > 0)
-        {
-            l = m.XMin * scale; r = m.XMax * scale;
-            t = -m.YMax * scale; b = -m.YMin * scale;
-        }
-        else
-        {
-            l = -Size; r = 2 * Size;
-            t = -1.5f * Size; b = 0.5f * Size;
-        }
-        if (IsSyntheticOblique)
-        {
-            // x' = x − y·k：y ∈ [t, b] 时 x 的偏移在 [−b·k, −t·k] 之间
-            float k = SyntheticObliqueSkew;
-            float s0 = -b * k, s1 = -t * k;
-            l += Math.Min(s0, s1);
-            r += Math.Max(s0, s1);
-        }
-        if (IsSyntheticBold)
-        {
-            float e = GetSyntheticBoldExtent(Size);
-            l -= e; t -= e; r += e; b += e;
-        }
-
         float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
         foreach (var p in _positions)
         {
@@ -148,6 +153,37 @@ public sealed class GlyphRun
             if (p.X > maxX) maxX = p.X;
             if (p.Y < minY) minY = p.Y;
             if (p.Y > maxY) maxY = p.Y;
+        }
+        return ComputeBoundsFromExtents(Face, Size, Flags, minX, minY, maxX, maxY);
+    }
+
+    static Rect ComputeBoundsFromExtents(FontFace face, float size, GlyphRunFlags flags, float minX, float minY, float maxX, float maxY)
+    {
+        var m = face.Metrics;
+        float scale = m.GetScale(size);
+        float l, t, r, b;
+        if (m.XMax > m.XMin && m.YMax > m.YMin && scale > 0)
+        {
+            l = m.XMin * scale; r = m.XMax * scale;
+            t = -m.YMax * scale; b = -m.YMin * scale;
+        }
+        else
+        {
+            l = -size; r = 2 * size;
+            t = -1.5f * size; b = 0.5f * size;
+        }
+        if ((flags & GlyphRunFlags.SyntheticOblique) != 0)
+        {
+            // x' = x − y·k：y ∈ [t, b] 时 x 的偏移在 [−b·k, −t·k] 之间
+            float k = SyntheticObliqueSkew;
+            float s0 = -b * k, s1 = -t * k;
+            l += Math.Min(s0, s1);
+            r += Math.Max(s0, s1);
+        }
+        if ((flags & GlyphRunFlags.SyntheticBold) != 0)
+        {
+            float e = GetSyntheticBoldExtent(size);
+            l -= e; t -= e; r += e; b += e;
         }
         return Rect.FromLTRB(minX + l, minY + t, maxX + r, maxY + b);
     }

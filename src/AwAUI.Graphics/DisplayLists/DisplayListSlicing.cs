@@ -38,10 +38,12 @@ public static class DisplayListSlicing
                 case DrawOp.Save:
                 case DrawOp.PushLayer:
                 case DrawOp.PushPerspectiveLayer:
+                case DrawOp.PushVisualSlot:
                     depth++;
                     break;
                 case DrawOp.Restore:
                 case DrawOp.PopLayer:
+                case DrawOp.PopVisualSlot:
                     if (depth > 0) depth--;
                     break;
             }

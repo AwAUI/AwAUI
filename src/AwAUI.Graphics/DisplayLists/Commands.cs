@@ -73,6 +73,23 @@ public struct StrokePathCmd { public int PathRef; public PaintData Paint; public
 public struct DrawGlyphRunCmd { public int GlyphRunRef; public Point Origin; public PaintData Paint; }
 
 /// <summary>
+/// 内联水平字形串（操作码 55）：<see cref="FaceRef"/> 指向资源表中的 <see cref="Text.FontFace"/>，
+/// 命令体后紧跟 <c>float[GlyphCount]</c>（相对 <see cref="Origin"/> 的水平 X 偏移，Y 恒为 0）与 <c>ushort[GlyphCount]</c>（字形 ID，按 4 字节补齐）。
+/// 彻底省去高频变动文本的逐帧 <see cref="Text.GlyphRun"/> / <c>ushort[]</c> / <c>Point[]</c> 堆分配与资源表哈希。
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DrawGlyphRunInlineCmd
+{
+    public int FaceRef;
+    public float Size;
+    public Point Origin;
+    public PaintData Paint;
+    public ushort GlyphCount;
+    public Text.GlyphRunFlags RunFlags;
+    public byte Reserved;
+}
+
+/// <summary>
 /// 绘制位图（操作码 34，design/13）：位图的 <see cref="Src"/> 部分（纹素坐标）映射到 <see cref="Dst"/>（局部坐标），
 /// 再经当前变换与裁剪绘制。<see cref="ImageRef"/> 指向资源表中的 <see cref="Bitmap"/>；后端在渲染时读取像素，
 /// 按（位图对象，<see cref="Bitmap.Version"/>）缓存派生数据。录制器保证 Src 落在位图内、两个矩形非空且有限、0 &lt; Opacity ≤ 1。
@@ -171,6 +188,21 @@ public struct PushPerspectiveLayerCmd
 
 [StructLayout(LayoutKind.Sequential)]
 public struct DrawDisplayListCmd { public int DisplayListRef; }
+
+/// <summary>
+/// 间接合成槽命令载荷（操作码 53，design/39 D82）。
+/// 渲染后端按 <see cref="SlotId"/> 与 <see cref="Generation"/> 从 <see cref="VisualSlotTable"/> O(1) 查表读取最新变换、透明度与裁剪。
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct PushVisualSlotCmd
+{
+    public uint SlotId;
+    public uint Generation;
+    public Rect LocalBounds;
+    /// <summary>bit 0: 允许在 Opacity &lt; 1 时按需开启离屏隔离层。</summary>
+    public byte Flags;
+    private byte _pad0, _pad1, _pad2;
+}
 
 [StructLayout(LayoutKind.Sequential)]
 public struct AnnotationCmd { public long ElementId; public int Category; public int Reserved; }

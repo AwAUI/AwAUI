@@ -195,6 +195,7 @@ internal sealed partial class RasterContext
     /// <summary>用 <paramref name="context"/> 依次领取并画完剩余的条带。条带之间行不相交，领取顺序不影响结果。</summary>
     void DrainBands(RasterContext context)
     {
+        context._visualSlots = _visualSlots;
         int i;
         while ((i = Interlocked.Increment(ref _nextBand) - 1) < _bandCount)
             context.RenderArea(_bandList, _bandTarget, _bandScale, _bands[i], _bandClear);

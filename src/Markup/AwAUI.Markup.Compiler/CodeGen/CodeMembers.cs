@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
+using AwAUI.CodeGen;
 using AwAUI.Markup.Compiler.Parsing;
 
 namespace AwAUI.Markup.Compiler.CodeGen;
@@ -33,6 +35,13 @@ internal sealed class CodeMembers
 
     /// <summary>类型为 <c>State&lt;T&gt;</c> 或 <c>Computed&lt;T&gt;</c> 的成员（细粒度直绑的可观察源）。</summary>
     public HashSet<string> ReactiveMembers { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>由 <c>[State]</c> / <c>[Motion]</c> / <c>[Computed]</c> 特性生成的响应式属性名（无需写 <c>.Value</c> 即可直绑）。</summary>
+    public HashSet<string> ReactivePropertyMembers { get; } = new(StringComparer.Ordinal);
+
+    public List<ReactiveStateMember> ReactiveStates { get; } = new();
+    public List<ReactiveMotionMember> ReactiveMotions { get; } = new();
+    public List<ReactiveComputedMember> ReactiveComputeds { get; } = new();
 
     public bool DeclaresPropsEqual { get; private set; }
     public bool DeclaresAdoptProps { get; private set; }
@@ -172,11 +181,16 @@ internal sealed class CodeMembers
     /// </summary>
     void Classify(string s, int start, int headerEnd, char headerStop, int i0, int close, HashSet<string> propNames)
     {
-        var tokens = HeaderTokens(s, start, headerEnd, out int typeStart);
+        var attrs = new List<string>();
+        var tokens = HeaderTokens(s, start, headerEnd, out int typeStart, attrs);
         if (tokens is null) return;
         var mods = tokens;
         foreach (var m in mods)
             if (TypeKeywords.Contains(m)) return;
+
+        bool hasStateAttr = HasAttr(attrs, "State", out string? stateArgs);
+        bool hasMotionAttr = HasAttr(attrs, "Motion", out string? motionArgs);
+        bool hasComputedAttr = HasAttr(attrs, "Computed", out string? computedArgs);
 
         // 头部去掉修饰符后为「类型 名称」
         string rest = s.Substring(typeStart, headerEnd - typeStart).Trim();
@@ -195,6 +209,18 @@ internal sealed class CodeMembers
                     case "CanAdoptProps": DeclaresCanAdoptProps = true; break;
                 }
             }
+            if (hasComputedAttr && !mods.Contains("static") && name.Length > 0)
+            {
+                int nameAtM = head.Length - name.Length;
+                string retType = Normalize(head.Substring(0, nameAtM));
+                if (retType.Length > 0 && retType != "void")
+                {
+                    string acc = AccessibilityFrom(mods);
+                    string propName = ReactiveMemberEmitter.DeriveComputedPropertyName(name, ParseNamedStringArg(computedArgs, "Name"));
+                    ReactiveComputeds.Add(new ReactiveComputedMember(propName, name, retType, acc, ReactiveComputeds.Count));
+                    ReactivePropertyMembers.Add(propName);
+                }
+            }
             return;
         }
 
@@ -204,6 +230,35 @@ internal sealed class CodeMembers
         string type = Normalize(rest.Substring(0, nameAt));
         if (type.Length == 0 || type.EndsWith(".", StringComparison.Ordinal)) return; // 没有类型，或显式接口实现
         if (memberName.StartsWith("@", StringComparison.Ordinal)) memberName = memberName.Substring(1);
+
+        if (hasStateAttr && !mods.Contains("static"))
+        {
+            string acc = AccessibilityFrom(mods);
+            bool isPartialProp = headerStop == '{' && mods.Contains("partial");
+            string propName = isPartialProp ? memberName : ReactiveMemberEmitter.DerivePropertyName(memberName);
+            string backing = isPartialProp ? "__aw_s_" + memberName : memberName;
+            string? initCode = isPartialProp ? ParsePositionalOrNamedArg(stateArgs, "InitialValue") : null;
+            string? factory = ParseNamedStringArg(stateArgs, "Factory");
+            string? comparer = ParseNamedStringArg(stateArgs, "Comparer");
+            ReactiveStates.Add(new ReactiveStateMember(propName, backing, type, acc, isPartialProp, initCode, factory, comparer, ReactiveStates.Count));
+            ReactivePropertyMembers.Add(propName);
+            return; // [State] 成员不作为 Props
+        }
+        if (hasMotionAttr && !mods.Contains("static"))
+        {
+            string acc = AccessibilityFrom(mods);
+            bool isPartialProp = headerStop == '{' && mods.Contains("partial");
+            string propName = isPartialProp ? memberName : ReactiveMemberEmitter.DerivePropertyName(memberName);
+            string backing = isPartialProp ? "__aw_m_" + memberName : memberName;
+            float initVal = ParseFloatArg(motionArgs);
+            ReactiveMotions.Add(new ReactiveMotionMember(propName, backing, propName + "Motion", acc, isPartialProp, initVal, ReactiveMotions.Count));
+            ReactivePropertyMembers.Add(propName);
+            return; // [Motion] 成员不作为 Props
+        }
+        if (hasComputedAttr)
+        {
+            return; // [Computed] 不作为 Props
+        }
 
         if (IsStateType(type)) StateMembers.Add(memberName);
         if (IsStateType(type) || IsComputedType(type)) ReactiveMembers.Add(memberName);
@@ -219,7 +274,7 @@ internal sealed class CodeMembers
     }
 
     /// <summary>成员头部的修饰符（含特性之后的部分）；<paramref name="typeStart"/> 为第一个非修饰符的位置。</summary>
-    static List<string>? HeaderTokens(string s, int start, int end, out int typeStart)
+    static List<string>? HeaderTokens(string s, int start, int end, out int typeStart, List<string>? attrs = null)
     {
         var mods = new List<string>();
         int i = start;
@@ -232,6 +287,7 @@ internal sealed class CodeMembers
             {
                 int close = CSharpScanner.FindClose(s, i);
                 if (close < 0 || close >= end) return null;
+                if (attrs is not null) attrs.Add(s.Substring(i + 1, close - i - 1).Trim());
                 i = close + 1;
                 continue;
             }
@@ -251,6 +307,102 @@ internal sealed class CodeMembers
         }
         typeStart = Math.Min(i, end);
         return mods;
+    }
+
+    static bool HasAttr(List<string> attrBlocks, string shortName, out string? args)
+    {
+        string full = shortName + "Attribute";
+        foreach (var block in attrBlocks)
+        {
+            string b = block.Trim();
+            int paren = b.IndexOf('(');
+            string head = (paren >= 0 ? b.Substring(0, paren) : b).Trim();
+            int dot = head.LastIndexOf('.');
+            if (dot >= 0) head = head.Substring(dot + 1);
+            if (head == shortName || head == full)
+            {
+                args = paren >= 0 && b.EndsWith(")", StringComparison.Ordinal)
+                    ? b.Substring(paren + 1, b.Length - paren - 2).Trim()
+                    : null;
+                return true;
+            }
+        }
+        args = null;
+        return false;
+    }
+
+    static string AccessibilityFrom(List<string> mods)
+    {
+        bool pub = mods.Contains("public");
+        bool prot = mods.Contains("protected");
+        bool intern = mods.Contains("internal");
+        bool priv = mods.Contains("private");
+        if (pub) return "public";
+        if (prot && intern) return "protected internal";
+        if (priv && prot) return "private protected";
+        if (prot) return "protected";
+        if (intern) return "internal";
+        return "private";
+    }
+
+    static string? ParsePositionalOrNamedArg(string? args, string named)
+    {
+        if (string.IsNullOrWhiteSpace(args)) return null;
+        string s = args!.Trim();
+        int eq = s.IndexOf('=');
+        if (eq < 0)
+        {
+            int comma = s.IndexOf(',');
+            return (comma >= 0 ? s.Substring(0, comma) : s).Trim();
+        }
+        string key = s.Substring(0, eq).Trim();
+        if (key == named)
+        {
+            string val = s.Substring(eq + 1).Trim();
+            int comma = val.IndexOf(',');
+            return (comma >= 0 ? val.Substring(0, comma) : val).Trim();
+        }
+        return null;
+    }
+
+    static string? ParseNamedStringArg(string? args, string name)
+    {
+        if (string.IsNullOrWhiteSpace(args)) return null;
+        string key = name + "=";
+        string s = args!;
+        int idx = s.IndexOf(name, StringComparison.Ordinal);
+        while (idx >= 0)
+        {
+            int after = idx + name.Length;
+            while (after < s.Length && char.IsWhiteSpace(s[after])) after++;
+            if (after < s.Length && s[after] == '=')
+            {
+                after++;
+                while (after < s.Length && char.IsWhiteSpace(s[after])) after++;
+                if (after < s.Length && s[after] == '"')
+                {
+                    int end = s.IndexOf('"', after + 1);
+                    if (end > after) return s.Substring(after + 1, end - after - 1);
+                }
+                else if (s.Substring(after).StartsWith("nameof(", StringComparison.Ordinal))
+                {
+                    int open = after + 7;
+                    int end = s.IndexOf(')', open);
+                    if (end > open) return s.Substring(open, end - open).Trim();
+                }
+            }
+            idx = s.IndexOf(name, idx + 1, StringComparison.Ordinal);
+        }
+        _ = key;
+        return null;
+    }
+
+    static float ParseFloatArg(string? args)
+    {
+        string? raw = ParsePositionalOrNamedArg(args, "InitialValue");
+        if (string.IsNullOrEmpty(raw)) return 0f;
+        string cleaned = raw!.Trim().TrimEnd('f', 'F', 'd', 'D');
+        return float.TryParse(cleaned, NumberStyles.Float, CultureInfo.InvariantCulture, out float f) ? f : 0f;
     }
 
     /// <summary>

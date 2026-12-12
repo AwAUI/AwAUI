@@ -134,15 +134,18 @@ public class ShadcnWave2Tests
         });
 
         var content = Slot(h, "drawer-content");
-        var center = content.GetBoundingClientRect().Center;
+        var initialRect = content.GetBoundingClientRect();
+        var center = initialRect.Center;
 
-        // Pulling upward on a bottom drawer produces gentle negative rubber-band offset via zero-rebuild style override.
+        // Pulling upward on a bottom drawer produces gentle negative rubber-band offset via pure-composite VisualSlot override.
         h.PointerDown(center);
         h.PointerMove(new Point(center.X, center.Y - 100));
         h.Frame();
-        string? upTransform = content.GetStyleOverride("transform");
-        Assert.NotNull(upTransform);
-        Assert.Contains("translate3d(0px, -", upTransform!);
+        Assert.True(content.HasVisualOverride);
+        Assert.True(content.VisualOverride.TranslateY < 0f, $"Expected negative rubber-band TranslateY, got {content.VisualOverride.TranslateY}");
+        var draggedRect = content.GetBoundingClientRect();
+        Assert.True(draggedRect.Y < initialRect.Y);
+        Assert.Equal(initialRect.Height, draggedRect.Height, 1);
         h.PointerUp(new Point(center.X, center.Y - 100));
         h.Frame();
         Assert.Equal("open", A(content, "data-state"));

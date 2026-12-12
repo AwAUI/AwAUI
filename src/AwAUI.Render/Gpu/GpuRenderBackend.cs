@@ -55,8 +55,7 @@ public sealed class GpuRenderBackend : RenderBackend
     public GpuRenderBackend(GpuDevice device, bool ownsDevice = true)
         : this(device, ownsDevice, DefaultAtlasPageSize(device), MaskAtlas.DefaultMaxPages) { }
 
-    static int DefaultAtlasPageSize(GpuDevice device) =>
-        device is not null && device.Capabilities.MaxTextureSize >= 2048 ? 2048 : MaskAtlas.DefaultPageSize;
+    static int DefaultAtlasPageSize(GpuDevice device) => MaskAtlas.DefaultPageSize;
 
     /// <summary>测试用：指定图集页的大小与页数上限（小图集用来检验淘汰与跨页）。</summary>
     internal GpuRenderBackend(GpuDevice device, bool ownsDevice, int atlasPageSize, int atlasMaxPages)
@@ -183,7 +182,7 @@ public sealed class GpuRenderBackend : RenderBackend
     }
 
     /// <summary>录制并编码一帧到 <paramref name="texture"/>。<paramref name="area"/> 小于整个目标时只重画该区域（目标原有内容保留）。</summary>
-    internal GpuFrameStats RenderFrame(GpuCommandList commands, DisplayList list, GpuTexture texture, double scale, PixelRect area, Color clear)
+    internal GpuFrameStats RenderFrame(GpuCommandList commands, DisplayList list, GpuTexture texture, double scale, PixelRect area, Color clear, VisualSlotTable? visualSlots = null)
     {
         ThrowIfDisposed();
         if (list is null) throw new ArgumentNullException(nameof(list));
@@ -200,7 +199,7 @@ public sealed class GpuRenderBackend : RenderBackend
         TimeSpan record;
         try
         {
-            _recorder.Record(list, _graph, full, area, scale, _frame, partial ? clear : null, targetOpaque: !partial && clear.A >= 1f);
+            _recorder.Record(list, _graph, full, area, scale, _frame, partial ? clear : null, targetOpaque: !partial && clear.A >= 1f, visualSlots: visualSlots);
             record = ElapsedSince(startTicks);
             _encoder.Encode(commands, _graph, texture, partial ? GpuLoadAction.Load : GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images);
             CollectConsumedFrames();

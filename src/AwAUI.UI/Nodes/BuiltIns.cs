@@ -41,8 +41,15 @@ public sealed class Text : ElementNode
     /// <summary>细粒度响应式文本直绑：依赖的 <see cref="State{T}"/> / <see cref="Computed{T}"/> 变化时以 O(1) 直接改写 <see cref="TextElement"/>，不触发父组件重建。</summary>
     public Func<string?>? BindContent { get; set; }
 
+    internal Action<TextElement>? BindFormattedWriter { get; set; }
+
     /// <summary>创建细粒度响应式直绑文本节点。</summary>
     public static Text Bind(Func<string?> content) => new() { BindContent = content };
+
+    /// <summary>创建零字符串分配的格式化直绑文本节点（design/39 D87）：复用 <c>char[]</c> 缓冲直写 <see cref="TextElement"/> 与文本快路径。</summary>
+    public static Text BindFormatted<T>(Func<T> getter, string? format = null, IFormatProvider? provider = null)
+        where T : ISpanFormattable
+        => new() { BindFormattedWriter = DirectBinding.CreateFormattedWriter(getter, format, provider) };
 
     protected internal override Element CreateElement() => new TextElement();
 
@@ -50,14 +57,19 @@ public sealed class Text : ElementNode
     {
         base.Diff(oldNode, element);
         var old = (Text?)oldNode;
-        if (BindContent is { } bind)
+        if (BindFormattedWriter is { } writer)
+        {
+            element.SetFormattedTextBinding(writer);
+        }
+        else if (BindContent is { } bind)
         {
             element.SetBinding(ElementBindingTarget.TextContent, bind);
         }
         else
         {
-            if (old?.BindContent is not null) element.SetBinding(ElementBindingTarget.TextContent, null);
-            if (old is null || old.BindContent is not null || !string.Equals(old.Content, Content, StringComparison.Ordinal))
+            bool hadBind = old?.BindContent is not null || old?.BindFormattedWriter is not null;
+            if (hadBind) element.SetBinding(ElementBindingTarget.TextContent, null);
+            if (old is null || hadBind || !string.Equals(old.Content, Content, StringComparison.Ordinal))
                 ((TextElement)element).SetContent(Content);
         }
     }
@@ -80,7 +92,14 @@ public class TextBlock : ElementNode
     /// <summary>Fine-grained reactive text binding that updates the underlying <see cref="TextElement"/> directly without rebuilding parent components.</summary>
     public Func<string?>? BindContent { get; set; }
 
+    internal Action<TextElement>? BindFormattedWriter { get; set; }
+
     public static TextBlock Bind(Func<string?> content) => new() { BindContent = content };
+
+    /// <summary>Zero-allocation formatted reactive text binding using <see cref="ISpanFormattable"/>.</summary>
+    public static TextBlock BindFormatted<T>(Func<T> getter, string? format = null, IFormatProvider? provider = null)
+        where T : ISpanFormattable
+        => new() { BindFormattedWriter = DirectBinding.CreateFormattedWriter(getter, format, provider) };
 
     protected internal override Element CreateElement() => new TextElement();
 
@@ -88,14 +107,19 @@ public class TextBlock : ElementNode
     {
         base.Diff(oldNode, element);
         var old = (TextBlock?)oldNode;
-        if (BindContent is { } bind)
+        if (BindFormattedWriter is { } writer)
+        {
+            element.SetFormattedTextBinding(writer);
+        }
+        else if (BindContent is { } bind)
         {
             element.SetBinding(ElementBindingTarget.TextContent, bind);
         }
         else
         {
-            if (old?.BindContent is not null) element.SetBinding(ElementBindingTarget.TextContent, null);
-            if (old is null || old.BindContent is not null || !string.Equals(old.Content, Content, StringComparison.Ordinal))
+            bool hadBind = old?.BindContent is not null || old?.BindFormattedWriter is not null;
+            if (hadBind) element.SetBinding(ElementBindingTarget.TextContent, null);
+            if (old is null || hadBind || !string.Equals(old.Content, Content, StringComparison.Ordinal))
                 ((TextElement)element).SetContent(Content);
         }
     }

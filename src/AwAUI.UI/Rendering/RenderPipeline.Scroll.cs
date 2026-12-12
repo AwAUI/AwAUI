@@ -120,7 +120,7 @@ public sealed partial class RenderPipeline
     /// 是否需要下一帧来推进 CSS 动画或滚动（平滑滚动、惯性、回弹、滚动条淡出、待报告的 scroll 事件）。<see cref="UIHost"/> 每帧之后检查它；
     /// 自己驱动 <see cref="UIRoot.RunFrame"/> 的宿主也应如此。
     /// </summary>
-    public bool NeedsAnimationFrame => HasRunningAnimations || _scrollManager?.NeedsAnimationFrame == true;
+    public bool NeedsAnimationFrame => HasRunningAnimations || _scrollManager?.NeedsAnimationFrame == true || (_root?.HasActiveMotion == true);
 
     /// <summary>最近一帧是否因滚动改变了元素的位置（不经布局）。宿主据此在指针下重新命中、更新悬停。</summary>
     public bool LastFrameScrolled { get; private set; }
@@ -217,13 +217,22 @@ public sealed partial class RenderPipeline
         if (metricsChanged && (EffectiveScrollbarStyle == ScrollbarStyle.Classic || c._scrollbarOpacity > 0)) DamageScrollbarStrips(e);
         // 拖动与惯性 / 回弹期间由物理决定（可以越界）；平滑滚动的动画不越界，同样钳制（Advance 在后续帧里继续钳制）
         bool free = c._dragging || (c._animationIsFling && (c._simX is not null || c._simY is not null));
-        if (free) return;
+        if (free)
+        {
+            if (metricsChanged) c.NotifyReactiveOffset();
+            return;
+        }
         double nx = c.Clamp(c._x, 0), ny = c.Clamp(c._y, 1);
-        if (nx == c._x && ny == c._y) return;
+        if (nx == c._x && ny == c._y)
+        {
+            if (metricsChanged) c.NotifyReactiveOffset();
+            return;
+        }
         c._x = nx;
         c._y = ny;
         c._movedSinceEnd = true;
         Scroll.NoteClamped(c);
+        c.NotifyReactiveOffset();
     }
 
     // ------------------------------------------------------------ 滚动几何

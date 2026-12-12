@@ -18,9 +18,28 @@ internal interface IComponentSymbolContract
     public static readonly SymbolDisplayFormat PropTypeFormat = SymbolDisplayFormat.FullyQualifiedFormat
         .WithMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers | SymbolDisplayMiscellaneousOptions.UseSpecialTypes);
 
+    public const string StateAttributeMetadataName = "AwAUI.UI.StateAttribute";
+    public const string MotionAttributeMetadataName = "AwAUI.UI.MotionAttribute";
+    public const string ComputedAttributeMetadataName = "AwAUI.UI.ComputedAttribute";
+
+    /// <summary>成员是否带有 <c>[State]</c>、<c>[Motion]</c> 或 <c>[Computed]</c> 响应式特性（design/39 D86）。</summary>
+    public static bool HasReactiveAttribute(ISymbol member)
+    {
+        foreach (var attr in member.GetAttributes())
+        {
+            var cls = attr.AttributeClass;
+            if (cls is null) continue;
+            string? ns = cls.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString() : null;
+            if (ns == "AwAUI.UI" && (cls.Name == "StateAttribute" || cls.Name == "MotionAttribute" || cls.Name == "ComputedAttribute"))
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>
     /// 判断成员是否符合 AwAUI 组件 Prop 规则（design/12）：
-    /// <c>public</c>、非 <c>static</c>、非索引器、<c>public get</c> + <c>public set/init</c>、非 <c>ref struct</c>/指针/函数指针、名称不是 <c>Key</c>。
+    /// <c>public</c>、非 <c>static</c>、非索引器、<c>public get</c> + <c>public set/init</c>、非 <c>ref struct</c>/指针/函数指针、名称不是 <c>Key</c>，
+    /// 且不带有 <c>[State]</c>/<c>[Motion]</c>/<c>[Computed]</c> 特性（design/39 D86）。
     /// </summary>
     public static bool TryGetComponentProp(ISymbol member, out IPropertySymbol prop, out bool isInitOnly)
     {
@@ -33,7 +52,8 @@ internal interface IComponentSymbolContract
             && !p.Type.IsRefLikeType
             && p.Type.TypeKind != TypeKind.Pointer
             && p.Type.TypeKind != TypeKind.FunctionPointer
-            && p.Name != "Key")
+            && p.Name != "Key"
+            && !HasReactiveAttribute(p))
         {
             prop = p;
             isInitOnly = set.IsInitOnly;

@@ -70,6 +70,9 @@ public sealed class ScrollController
     // 滚动条推迟到定位后代之后绘制的层叠结构版本（RenderPipeline.MarkDeferredScrollbars）
     internal long _scrollbarDeferSerial = -1;
 
+    // 响应式滚动偏移槽位（design/39 P3）：惰性分配，仅在 BindVisual / Computed / Component 读取 ReactiveOffset* 时启用
+    ReactiveSlotCell? _offsetCell;
+
     /// <summary>当前滚动偏移（逻辑像素）。这是 <see cref="OffsetX"/> / <see cref="OffsetY"/> 转成单精度的结果。</summary>
     public Point Offset => new((float)_x, (float)_y);
 
@@ -78,6 +81,56 @@ public sealed class ScrollController
 
     /// <summary>当前纵向滚动偏移（逻辑像素，double）；不经过单精度舍入，适合很长的内容与亚像素累积。</summary>
     public double OffsetY => _y;
+
+    /// <summary>
+    /// 响应式横向滚动偏移（逻辑像素，design/39 P3）。在 <see cref="ElementNode.BindVisual"/> 等响应式上下文中读取会自动订阅，
+    /// 滚动发生时同帧直写目标合成槽，无需组件重建且零帧延迟。
+    /// </summary>
+    public double ReactiveOffsetX
+    {
+        get { TrackOffset(); return _x; }
+    }
+
+    /// <summary>
+    /// 响应式纵向滚动偏移（逻辑像素，design/39 P3）。在 <see cref="ElementNode.BindVisual"/> 等响应式上下文中读取会自动订阅，
+    /// 滚动发生时同帧直写目标合成槽，无需组件重建且零帧延迟。
+    /// </summary>
+    public double ReactiveOffsetY
+    {
+        get { TrackOffset(); return _y; }
+    }
+
+    /// <summary>响应式横向滚动进度 [0, 1]（最大偏移为 0 时返回 0）。</summary>
+    public double ReactiveProgressX
+    {
+        get
+        {
+            TrackOffset();
+            double max = MaxOffsetX;
+            return max > 0 ? Math.Clamp(_x / max, 0.0, 1.0) : 0.0;
+        }
+    }
+
+    /// <summary>响应式纵向滚动进度 [0, 1]（最大偏移为 0 时返回 0）。</summary>
+    public double ReactiveProgressY
+    {
+        get
+        {
+            TrackOffset();
+            double max = MaxOffsetY;
+            return max > 0 ? Math.Clamp(_y / max, 0.0, 1.0) : 0.0;
+        }
+    }
+
+    void TrackOffset()
+    {
+        var rt = ReactiveRuntime.Current;
+        if (rt.CurrentObserver is null) return;
+        _offsetCell ??= new ReactiveSlotCell();
+        rt.Track(_offsetCell);
+    }
+
+    internal void NotifyReactiveOffset() => _offsetCell?.NotifyFast();
 
     /// <summary>可滚动内容的尺寸（CSS 的可滚动溢出区域：从内边距盒起点量起，含末端外边距与内边距）。尚未布局时为 0。</summary>
     public Size ContentSize => new((float)_contentW, (float)_contentH);
@@ -253,6 +306,7 @@ public sealed class ScrollController
         _y = y;
         _movedSinceEnd = true;
         Manager?.OffsetChanged(this);
+        _offsetCell?.NotifyFast();
     }
 
     internal ScrollMetrics MetricsFor(int axis) => axis == 0

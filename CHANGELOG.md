@@ -2,6 +2,22 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.2.5] - 2026-12-12
+
+### 新增
+
+- **响应式状态与高频视觉管线（design/39）**：
+  - 新增 `ReactiveMembersGenerator` 源生成器与 `[State]` / `[Motion]` 特性：`[State]` 同时支持 C# 13/14 `partial` 属性与传统字段，Props 载体仅存储原生值字段（0 堆分配），依赖追踪槽位惰性分配；`[State]` 成员即使为 `public` 也不会被 `ComponentGlueGenerator` 误判为 Props。
+  - `[Motion]` 声明 60–120Hz 高频视觉状态：写入走极轻直连通道标脏 `VisualSlotTable`，绝不触发组件 `Build()`、CSS 级联与布局；生成零分配伴生值类型控制器（如 `OffsetXMotion`），由帧管线内置 VSync `MotionEngine` 驱动弹簧（临界/欠阻尼）/衰减/缓动动画，预置 `SpringConfig.Snappy / Smooth / Bouncy / Stiff / Gentle`。
+  - 新增 `VisualSlotTable` 间接合成槽（56 字节 blittable 紧凑槽位，L1 Cache 友好）：UI 管线原地更新变换/裁剪/不透明度，渲染后端回放 `DrawOp.PushVisualSlot` 时按槽位下标 O(1) 读取；GPU `FrameRecorder` 与 SIMD 光栅 `RasterContext` 均已接入槽位回放与字形批次直通。
+  - 新增 `VirtualizerRecyclingPool` 虚拟化复用池：滚动换页时以 `SlotKey` 复用既有元素/组件实例，仅更新行数据与视觉偏移。
+  - 新增分析器规则 AW1010 / AW1011 / AW1013 / AW1014（`ReactiveMembersGenerator`）与 AW1001 / AW1004 / AW1006 / AW1007 / AW1009（`ComponentGlueGenerator`）。
+
+### 性能
+
+- 渲染管线全链路零分配改造：`DrawingContext`、`RenderPipeline`（布局/绘制/特效/滚动/动画）、`Element`、`UIRoot` 与 `Reconciler` 热路径减少分配；`TextLayout` 排版/重着色/重样式/命中测试与 `GlyphRun` 字形缓存优化；`ScrollController`、`ScrollArea`、`Drawer` 滚动与惯性路径优化。
+- `ElementBinding` 响应式绑定与 `ItemsRepeater` 虚拟化宿主支持槽位复用，极高频更新场景新增 `ExtremeHighFrequencyPipelineTests` / `VisualSlotTests` / `VisualSlotRenderTests` / `ReactiveAndHoistingTests` 回归覆盖。
+
 ## [0.2.0] - 2026-12-11
 
 ### 新增

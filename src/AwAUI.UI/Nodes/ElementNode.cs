@@ -32,6 +32,7 @@ public abstract class ElementNode : Node
         public ScrollController? ScrollController;
         public Func<string?>? BindClass;
         public Func<string?>? BindStyle;
+        public VisualBindCallback? BindVisual;
     }
 
     public string? Id
@@ -58,6 +59,16 @@ public abstract class ElementNode : Node
     {
         get => _extras?.BindStyle;
         set { if (_extras is not null || value is not null) Extras.BindStyle = value; }
+    }
+
+    /// <summary>
+    /// 强类型合成视觉直绑（design/39 D83/D84）：求值期间读取的 <see cref="State{T}"/> / <see cref="Computed{T}"/> / <c>[State]</c> / <c>[Motion]</c>
+    /// 变化时走纯合成快路径直接更新 <see cref="Graphics.VisualSlotTable"/>，跳过父组件 <c>Build()</c>、CSS 级联、布局与 DisplayList 重录。
+    /// </summary>
+    public VisualBindCallback? BindVisual
+    {
+        get => _extras?.BindVisual;
+        set { if (_extras is not null || value is not null) Extras.BindVisual = value; }
     }
 
     /// <summary>子节点。读取时按需创建，因此 <c>Children = [ ... ]</c> 与 <c>Children = { ... }</c> 两种写法都可用。</summary>
@@ -435,6 +446,14 @@ public abstract class ElementNode : Node
             if (ox?.BindStyle is not null) element.SetBinding(ElementBindingTarget.Style, null);
             if (oldNode is null || ox?.BindStyle is not null || oldNode.Style != Style) element.SetInlineStyle(Style.Text);
         }
+        if (nx?.BindVisual is { } bindVisual)
+        {
+            element.SetVisualBinding(bindVisual);
+        }
+        else if (ox?.BindVisual is not null)
+        {
+            element.SetVisualBinding(null);
+        }
         if (ox is not null || nx is not null)
         {
             if (oldNode is null || !string.Equals(ox?.Id, nx?.Id, StringComparison.Ordinal)) element.SetId(nx?.Id);
@@ -468,7 +487,7 @@ public abstract class ElementNode : Node
         if (a is not null || b is not null)
         {
             if (!ReferenceEquals(a?.Ref, b?.Ref) || !ReferenceEquals(a?.ScrollController, b?.ScrollController)) return false;
-            if (!Equals(a?.BindClass, b?.BindClass) || !Equals(a?.BindStyle, b?.BindStyle)) return false;
+            if (!Equals(a?.BindClass, b?.BindClass) || !Equals(a?.BindStyle, b?.BindStyle) || !Equals(a?.BindVisual, b?.BindVisual)) return false;
             if (!string.Equals(a?.Id, b?.Id, StringComparison.Ordinal)
                 || !string.Equals(a?.Scope, b?.Scope, StringComparison.Ordinal)
                 || (a?.Role ?? Role.None) != (b?.Role ?? Role.None)

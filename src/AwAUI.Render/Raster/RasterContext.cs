@@ -230,12 +230,14 @@ internal sealed partial class RasterContext
 
     readonly struct State
     {
-        public State(Matrix3x2 ctm, ClipState clip, bool isLayer) { Ctm = ctm; Clip = clip; IsLayer = isLayer; }
+        public State(Matrix3x2 ctm, ClipState clip, bool isLayer, float opacity = 1f) { Ctm = ctm; Clip = clip; IsLayer = isLayer; Opacity = opacity; }
         public Matrix3x2 Ctm { get; }
         public ClipState Clip { get; }
         public bool IsLayer { get; }
-        public State With(Matrix3x2 ctm) => new(ctm, Clip, IsLayer);
-        public State With(ClipState clip) => new(Ctm, clip, IsLayer);
+        public float Opacity { get; }
+        public State With(Matrix3x2 ctm) => new(ctm, Clip, IsLayer, Opacity);
+        public State With(ClipState clip) => new(Ctm, clip, IsLayer, Opacity);
+        public State WithOpacity(float opacity) => new(Ctm, Clip, IsLayer, opacity);
     }
 
     sealed class LayerFrame
@@ -307,6 +309,7 @@ internal sealed partial class RasterContext
         if (multi && areaCount == 0) return;            // 分解里没有与目标相交的区域
 
         BeginFrame(target, scale, WorkBudgetOverride ?? MaxWorkPerFrame);
+        _visualSlots = options.VisualSlots;
         _bandCommands = 0;
         _bandRasterPixels = 0;
         _bandWork = 0;
@@ -332,6 +335,7 @@ internal sealed partial class RasterContext
             RenderAreaBanded(list, target, scale, single, options.ClearColor);
         }
         _frameRasterPixels = _fillSink.RasterPixels;
+        _visualSlots = null;
         EndFrame();
         // 目标位图的内容变了：把它当作图片画的缓存（按版本做键）随之失效
         target.Invalidate();
@@ -459,6 +463,7 @@ internal sealed partial class RasterContext
     {
         _stack.Clear();
         _layers.Clear();
+        _visualSlotStack.Clear();
         _layerDepth = 0;
         _state = new State(Matrix3x2.CreateScale((float)scale), RentClip(area), false);
         // 首条命令整块覆盖区域时，清屏的像素会被它完全覆盖：跳过清屏（结果逐字节相同）。
@@ -467,7 +472,8 @@ internal sealed partial class RasterContext
         bool firstCovers = _commandBudget > 0 && FrameWork <= _workBudget && FirstFillCoversArea(list, area, ctm);
         if (!firstCovers) ClearArea(target, area, clearColor);
         Replay(list, 0);
-        // 损坏的输入可能留下未关闭的图层：合成回去并释放离屏位图
+        // 损坏的输入可能留下未关闭的合成槽与图层：合成回去并释放离屏位图
+        while (_visualSlotStack.Count > 0) PopVisualSlot();
         while (_layers.Count > 0) PopLayer();
     }
 
@@ -618,6 +624,13 @@ internal sealed partial class RasterContext
                     DrawGlyphRun(reader.GetGlyphRun(c), c.Origin, c.Paint, reader.GetBrush(c.Paint), aa);
                     break;
                 }
+                case DrawOp.DrawGlyphRunInline:
+                {
+                    var c = reader.Read<DrawGlyphRunInlineCmd>();
+                    var face = reader.GetInlineGlyphRun(in c, out var xs, out var glyphs);
+                    DrawGlyphRunInline(face, c.Size, c.RunFlags, glyphs, xs, c.Origin, c.Paint, reader.GetBrush(c.Paint), aa);
+                    break;
+                }
                 case DrawOp.DrawBoxShadow:
                     BoxShadow(reader.Read<BoxShadowCmd>());
                     break;
@@ -653,6 +666,23 @@ internal sealed partial class RasterContext
                 case DrawOp.PopLayer:
                     PopLayer();
                     break;
+                case DrawOp.PushVisualSlot:
+                {
+                    var c = reader.Read<PushVisualSlotCmd>();
+                    if (!PushVisualSlot(in c, in reader))
+                    {
+                        int skip = 1;
+                        while (skip > 0 && reader.MoveNext())
+                        {
+                            if (reader.Op == DrawOp.PushVisualSlot) skip++;
+                            else if (reader.Op == DrawOp.PopVisualSlot) skip--;
+                        }
+                    }
+                    break;
+                }
+                case DrawOp.PopVisualSlot:
+                    PopVisualSlot();
+                    break;
                 case DrawOp.DrawBackdrop:
                 {
                     var c = reader.Read<DrawBackdropCmd>();
@@ -672,8 +702,10 @@ internal sealed partial class RasterContext
                     var saved = _state;
                     int stackDepth = _stack.Count;
                     int layers = _layers.Count;
+                    int visualSlots = _visualSlotStack.Count;
                     Replay(child, depth + 1);
-                    // 子列表里未配对的图层与 Save 在这里关闭（录制器保证配对，这里只防御损坏的输入）
+                    // 子列表里未配对的合成槽、图层与 Save 在这里关闭（录制器保证配对，这里只防御损坏的输入）
+                    while (_visualSlotStack.Count > visualSlots) PopVisualSlot();
                     while (_layers.Count > layers) PopLayer();
                     while (_stack.Count > stackDepth) _stack.Pop();
                     _state = saved;
@@ -686,6 +718,146 @@ internal sealed partial class RasterContext
                     break;
             }
         }
+    }
+
+    internal VisualSlotTable? _visualSlots;
+    readonly Stack<byte> _visualSlotStack = new();
+
+    /// <summary>
+    /// 应用间接合成槽（design/39 D82）。返回 false 表示槽位完全不可见（Opacity &lt;= 0），调用方跳过整段子树直到配对的 PopVisualSlot。
+    /// 与 GPU 后端语义逐像素一致；局部损伤光栅与整帧光栅保持逐字节一致（D36）。
+    /// </summary>
+    bool PushVisualSlot(in PushVisualSlotCmd cmd, in DisplayListReader readerAfterPush)
+    {
+        if (_visualSlots is { } table && table.TryGet(cmd.SlotId, cmd.Generation, out var s))
+        {
+            if ((s.Flags & VisualSlotFlags.Invisible) != 0 || s.Opacity <= 0f)
+                return false;
+
+            _stack.Push(_state);
+            _state = new State(_state.Ctm, _state.Clip, false, _state.Opacity);
+            if ((s.Flags & VisualSlotFlags.HasTransform) != 0)
+                _state = _state.With(s.Transform * _state.Ctm);
+            if ((s.Flags & VisualSlotFlags.HasClipRect) != 0)
+                ClipRect(s.ClipRect, false);
+
+            bool pushLayer = (s.Flags & VisualSlotFlags.HasOpacity) != 0 && s.Opacity < 1f && (cmd.Flags & 1) != 0;
+            if (pushLayer)
+            {
+                if (CanFoldSingleSolidPrimitive(readerAfterPush, DrawOp.PopVisualSlot))
+                {
+                    _state = _state.WithOpacity(_state.Opacity * s.Opacity);
+                    _visualSlotStack.Push(0);
+                    return true;
+                }
+                var layerCmd = new PushLayerCmd
+                {
+                    Bounds = cmd.LocalBounds,
+                    HasBounds = !cmd.LocalBounds.IsEmpty ? (byte)1 : (byte)0,
+                    Opacity = s.Opacity,
+                    BlendMode = BlendMode.SrcOver,
+                };
+                PushLayer(layerCmd, isolate: true, filter: null);
+                _visualSlotStack.Push(1);
+            }
+            else
+            {
+                _visualSlotStack.Push(0);
+            }
+            return true;
+        }
+        _stack.Push(_state);
+        _state = new State(_state.Ctm, _state.Clip, false, _state.Opacity);
+        _visualSlotStack.Push(0);
+        return true;
+    }
+
+    static bool CanFoldSingleSolidPrimitive(DisplayListReader peek, DrawOp endOp)
+    {
+        int drawCount = 0;
+        return ScanSingleSolidPrimitive(peek, endOp, ref drawCount, 0) && drawCount == 1;
+    }
+
+    static bool ScanSingleSolidPrimitive(DisplayListReader peek, DrawOp endOp, ref int drawCount, int depth)
+    {
+        while (peek.MoveNext())
+        {
+            var op = peek.Op;
+            if (endOp != DrawOp.None && op == endOp) return true;
+            switch (op)
+            {
+                case DrawOp.Save:
+                case DrawOp.Restore:
+                case DrawOp.Translate:
+                case DrawOp.Transform:
+                case DrawOp.ClipRect:
+                case DrawOp.ClipRoundRect:
+                case DrawOp.ClipPath:
+                case DrawOp.Annotation:
+                    break;
+                case DrawOp.DrawDisplayList:
+                {
+                    if (depth >= 4) return false;
+                    var child = peek.GetResource<DisplayList>(peek.Read<DrawDisplayListCmd>().DisplayListRef);
+                    if (!child.IsEmpty && !ScanSingleSolidPrimitive(child.GetReader(), DrawOp.None, ref drawCount, depth + 1))
+                        return false;
+                    break;
+                }
+                case DrawOp.FillRect:
+                {
+                    if (++drawCount > 1) return false;
+                    var p = peek.Read<FillRectCmd>().Paint;
+                    if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
+                    break;
+                }
+                case DrawOp.FillRoundRect:
+                {
+                    if (++drawCount > 1) return false;
+                    var p = peek.Read<FillRoundRectCmd>().Paint;
+                    if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
+                    break;
+                }
+                case DrawOp.StrokeRect:
+                {
+                    if (++drawCount > 1) return false;
+                    var p = peek.Read<StrokeRectCmd>().Paint;
+                    if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
+                    break;
+                }
+                case DrawOp.StrokeRoundRect:
+                {
+                    if (++drawCount > 1) return false;
+                    var p = peek.Read<StrokeRoundRectCmd>().Paint;
+                    if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
+                    break;
+                }
+                case DrawOp.FillPath:
+                {
+                    if (++drawCount > 1) return false;
+                    var p = peek.Read<FillPathCmd>().Paint;
+                    if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
+                    break;
+                }
+                case DrawOp.DrawLine:
+                {
+                    if (++drawCount > 1) return false;
+                    var p = peek.Read<DrawLineCmd>().Paint;
+                    if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
+                    break;
+                }
+                default:
+                    return false;
+            }
+        }
+        return endOp == DrawOp.None;
+    }
+
+    void PopVisualSlot()
+    {
+        if (_visualSlotStack.Count == 0) return;
+        byte kind = _visualSlotStack.Pop();
+        if (kind == 1) PopLayer();
+        if (_stack.Count > 0) _state = _stack.Pop();
     }
 
     // ---------------------------------------------------------------- 裁剪
@@ -1187,6 +1359,7 @@ internal sealed partial class RasterContext
             && IsInt(dev.Left) && IsInt(dev.Top) && IsInt(dev.Right) && IsInt(dev.Bottom))
         {
             var p = Shader.Premultiply(paint.Color);
+            if (_state.Opacity < 1f) p *= _state.Opacity;
             if (paint.BlendMode == BlendMode.Src || p.W >= 1f)
             {
                 // 范围取四舍五入后的整像素边（与 ClipRect 的像素对齐路径一致）。按 RoundOut 取会把 227.99997 这样只差浮点舍入误差的边
@@ -1414,7 +1587,9 @@ internal sealed partial class RasterContext
         else if (brush is null or SolidColorBrush)
         {
             // 纯色填充复用同一个实例（FillSink 会复制颜色，命令结束后不再读取着色器）
-            _solidShader.Set(Shader.Premultiply(brush is SolidColorBrush s ? s.Color : paint.Color));
+            var sc = Shader.Premultiply(brush is SolidColorBrush s ? s.Color : paint.Color);
+            if (_state.Opacity < 1f) sc *= _state.Opacity;
+            _solidShader.Set(sc);
             shader = _solidShader;
         }
         else

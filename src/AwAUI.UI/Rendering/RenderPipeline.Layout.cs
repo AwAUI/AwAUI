@@ -263,11 +263,17 @@ public sealed partial class RenderPipeline
                             && box.Paragraph is { HasRareState: false, FixedInlineSize: false, IsEmpty: false } fastPara
                             && ReferenceEquals(fastPara.LastBuiltStyle, box.Style)
                             && e is TextElement fastTe && fastTe.Children.Count == 0
-                            && fastTe.Content is { Length: > 0 } fastContent
+                            && fastTe.ContentSpan is { Length: > 0 } fastSpan
                             && _markers.Count == 0 && _generated.Count == 0
-                            && fastPara.Layout.TryUpdateTextOnlyFastAscii(fastContent))
+                            && fastPara.Layout.TryUpdateTextOnlyFastAscii(fastSpan))
                         {
-                            if (layoutChange
+                            bool sizeContained = box.HasBox && box.Style is { } cs
+                                && (cs.Contain & (CssContain.Layout | CssContain.Size)) == (CssContain.Layout | CssContain.Size);
+                            if (sizeContained)
+                            {
+                                fastPara.Layout.Layout(box.ContentWidth + TextParagraph.WidthSlack);
+                            }
+                            else if (layoutChange
                                 && (!_tableLayout || e.Parent?.Render?.Style?.EmptyCells != CssEmptyCells.Hide)
                                 && !_layoutEngine.TryKeepCleanLeaf(node)
                                 && (!ReferenceEquals(node.Parent, e.Parent?.Render?.Layout)
@@ -325,7 +331,13 @@ public sealed partial class RenderPipeline
                                 && para.Ranges is null && para.Decorations is null && para.Effects is null
                                 && (_markers.Count == 0 || GetMarker(e) is null)
                                 && (!_tableLayout || e.Parent?.Render?.Style?.EmptyCells != CssEmptyCells.Hide);
-                            if (!canPrune
+                            bool sizeContained = !created && !force && !fixedChanged && box.HasBox && box.Style is { } cs
+                                && (cs.Contain & (CssContain.Layout | CssContain.Size)) == (CssContain.Layout | CssContain.Size);
+                            if (sizeContained)
+                            {
+                                para.Layout.Layout(box.ContentWidth);
+                            }
+                            else if (!canPrune
                                 || (!_layoutEngine.TryKeepCleanLeaf(node)
                                     && (!ReferenceEquals(node.Parent, e.Parent?.Render?.Layout)
                                         || !_layoutEngine.TryRelayoutCleanParent(node))))

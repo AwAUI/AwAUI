@@ -31,13 +31,14 @@ public sealed class DrawingContext : IDisposable
 
     readonly struct State
     {
-        public State(Matrix3x2 ctm, Rect? clip, bool isLayer, Filter? filter = null, Rect outerBounds = default, Rect? outerClip = null, Matrix4x4? perspective = null)
+        public State(Matrix3x2 ctm, Rect? clip, bool isLayer, Filter? filter = null, Rect outerBounds = default, Rect? outerClip = null, Matrix4x4? perspective = null, bool isVisualSlot = false)
         {
-            Ctm = ctm; Clip = clip; IsLayer = isLayer; Filter = filter; OuterBounds = outerBounds; OuterClip = outerClip; Perspective = perspective;
+            Ctm = ctm; Clip = clip; IsLayer = isLayer; Filter = filter; OuterBounds = outerBounds; OuterClip = outerClip; Perspective = perspective; IsVisualSlot = isVisualSlot;
         }
         public Matrix3x2 Ctm { get; }
         public Rect? Clip { get; }       // 根坐标系下的裁剪包围盒
         public bool IsLayer { get; }
+        public bool IsVisualSlot { get; }
 
         /// <summary>带滤镜的图层：组内容的包围盒单独累计，弹出时按滤镜外扩、与外层裁剪求交后并入 <see cref="OuterBounds"/>。</summary>
         public Filter? Filter { get; }
@@ -77,6 +78,7 @@ public sealed class DrawingContext : IDisposable
     {
         if (_stack.Count == 0) throw new InvalidOperationException("Restore without matching Save.");
         if (_state.IsLayer) throw new InvalidOperationException("Restore called while a layer is open; use PopLayer.");
+        if (_state.IsVisualSlot) throw new InvalidOperationException("Restore called while a visual slot is open; use PopVisualSlot.");
         _state = _stack.Pop();
         WriteEmpty(DrawOp.Restore);
     }
@@ -278,6 +280,57 @@ public sealed class DrawingContext : IDisposable
     }
 
     /// <summary>
+    /// 零堆分配内联录制单行水平字形串（操作码 55）：直接把 <paramref name="xs"/> 与 <paramref name="glyphs"/> 写入命令流，
+    /// 资源表只共享不可变的 <see cref="FontFace"/>（消除高频动态文本的逐帧 <see cref="GlyphRun"/> / 数组分配与资源表哈希）。
+    /// </summary>
+    public void DrawHorizontalGlyphRun(
+        FontFace face,
+        float size,
+        ReadOnlySpan<ushort> glyphs,
+        ReadOnlySpan<float> xs,
+        Rect localBounds,
+        Point origin,
+        Paint paint,
+        GlyphRunFlags flags = GlyphRunFlags.None)
+    {
+        if (_finished) throw new InvalidOperationException("DrawingContext has already been finished.");
+        if (face is null) throw new ArgumentNullException(nameof(face));
+        if (paint is null) throw new ArgumentNullException(nameof(paint));
+        int count = glyphs.Length;
+        if (count == 0 || count != xs.Length || count > 2048 || !(size > 0) || float.IsInfinity(size)) return;
+        if (!IsFinite(origin.X) || !IsFinite(origin.Y) || IsInvisible(paint) || !localBounds.IsFinite) return;
+
+        Include(localBounds.Offset(origin.X, origin.Y));
+        var cmd = new DrawGlyphRunInlineCmd
+        {
+            FaceRef = AddResource(face),
+            Size = size,
+            Origin = origin,
+            Paint = Encode(paint),
+            GlyphCount = (ushort)count,
+            RunFlags = flags,
+            Reserved = 0,
+        };
+        int cmdBytes = Unsafe.SizeOf<DrawGlyphRunInlineCmd>();
+        int xsBytes = count * sizeof(float);
+        int glyphsBytes = count * sizeof(ushort);
+        int rawPayload = cmdBytes + xsBytes + glyphsBytes;
+        int totalSize = 4 + ((rawPayload + 3) & ~3);
+        EnsureCapacity(totalSize);
+
+        var slice = _buffer.AsSpan(_length, totalSize);
+        if ((rawPayload & 3) != 0)
+            slice.Slice(4 + rawPayload).Clear();
+        ref byte dst = ref MemoryMarshal.GetReference(slice);
+        Unsafe.WriteUnaligned(ref dst, new CommandHeader { Op = DrawOp.DrawGlyphRunInline, Flags = Flags(paint), Size4 = (ushort)(totalSize / 4) });
+        Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, 4), cmd);
+        MemoryMarshal.AsBytes(xs).CopyTo(slice.Slice(4 + cmdBytes, xsBytes));
+        MemoryMarshal.AsBytes(glyphs).CopyTo(slice.Slice(4 + cmdBytes + xsBytes, glyphsBytes));
+        _length += totalSize;
+        _commandCount++;
+    }
+
+    /// <summary>
     /// 把位图的 <paramref name="source"/> 部分（纹素坐标，可为小数）画到 <paramref name="destination"/>（局部坐标），受当前变换、裁剪约束，
     /// 以 SrcOver 合成并乘上 <paramref name="opacity"/>（design/13，操作码 34）。
     /// <para>
@@ -447,6 +500,33 @@ public sealed class DrawingContext : IDisposable
         WriteEmpty(DrawOp.PopLayer);
     }
 
+    /// <summary>
+    /// 压入间接合成槽（design/39 D82，操作码 53）：渲染后端按 <paramref name="slotId"/> 与 <paramref name="generation"/>
+    /// 从 <see cref="VisualSlotTable"/> O(1) 读取本帧最新变换、透明度与可选裁剪，允许零重录动画帧复用同一份 <see cref="DisplayList"/>。
+    /// 必须与 <see cref="PopVisualSlot"/> 配对。
+    /// </summary>
+    public void PushVisualSlot(uint slotId, uint generation, Rect localBounds, bool canNeedLayer = true)
+    {
+        _stack.Push(_state);
+        _state = new State(_state.Ctm, _state.Clip, isLayer: false, isVisualSlot: true);
+        Write(DrawOp.PushVisualSlot, DrawFlags.None, new PushVisualSlotCmd
+        {
+            SlotId = slotId,
+            Generation = generation,
+            LocalBounds = localBounds,
+            Flags = canNeedLayer ? (byte)1 : (byte)0,
+        });
+    }
+
+    /// <summary>弹出与最近一次 <see cref="PushVisualSlot"/> 配对的间接合成槽（操作码 54）。</summary>
+    public void PopVisualSlot()
+    {
+        if (_stack.Count == 0 || !_state.IsVisualSlot)
+            throw new InvalidOperationException("PopVisualSlot without matching PushVisualSlot.");
+        _state = _stack.Pop();
+        WriteEmpty(DrawOp.PopVisualSlot);
+    }
+
     static Rect ProjectBounds4x4(Rect r, in Matrix4x4 m4, in Matrix3x2 ctm)
     {
         float minX = float.PositiveInfinity, minY = float.PositiveInfinity;
@@ -518,7 +598,9 @@ public sealed class DrawingContext : IDisposable
         if (_finished) throw new InvalidOperationException("DrawingContext has already been finished.");
         while (_stack.Count > 0)
         {
-            if (_state.IsLayer) PopLayer(); else Restore();
+            if (_state.IsLayer) PopLayer();
+            else if (_state.IsVisualSlot) PopVisualSlot();
+            else Restore();
         }
         if (_commandCount == 0)
         {
@@ -581,10 +663,10 @@ public sealed class DrawingContext : IDisposable
 
     // ---------------------------------------------------------------- 内部
 
-    void SetCtm(Matrix3x2 ctm) => _state = new State(ctm, _state.Clip, _state.IsLayer, _state.Filter, _state.OuterBounds, _state.OuterClip, _state.Perspective);
+    void SetCtm(Matrix3x2 ctm) => _state = new State(ctm, _state.Clip, _state.IsLayer, _state.Filter, _state.OuterBounds, _state.OuterClip, _state.Perspective, _state.IsVisualSlot);
 
     void IntersectClip(Rect deviceRect) =>
-        _state = new State(_state.Ctm, _state.Clip is { } c ? c.Intersect(deviceRect) : deviceRect, _state.IsLayer, _state.Filter, _state.OuterBounds, _state.OuterClip, _state.Perspective);
+        _state = new State(_state.Ctm, _state.Clip is { } c ? c.Intersect(deviceRect) : deviceRect, _state.IsLayer, _state.Filter, _state.OuterBounds, _state.OuterClip, _state.Perspective, _state.IsVisualSlot);
 
     void Include(Rect local)
     {

@@ -116,6 +116,11 @@ public sealed partial class ScrollBar : Component
     float _dragStartPointer;
     double _dragStartOffset;
     long _dragPointerId = -1;
+    bool? _lastVisible;
+    bool? _lastPointerAuto;
+    bool? _lastHorizontal;
+    double _lastThumbLen = -1;
+    double _lastThumbPos = double.NaN;
 
     public ScrollAreaOrientation Orientation { get; set; } = ScrollAreaOrientation.Vertical;
     public string? Class { get; set; }
@@ -163,6 +168,11 @@ public sealed partial class ScrollBar : Component
         _attachedRoot = null;
         _dragging = false;
         _dragPointerId = -1;
+        _lastVisible = null;
+        _lastPointerAuto = null;
+        _lastHorizontal = null;
+        _lastThumbLen = -1;
+        _lastThumbPos = double.NaN;
     }
 
     void RebindController(ScrollController? next)
@@ -263,8 +273,17 @@ public sealed partial class ScrollBar : Component
             _ => _scope.Hovered || _dragging || controller.IsScrolling,
         });
 
-        track.SetStyleOverride("opacity", visible ? "1" : "0");
-        track.SetStyleOverride("pointer-events", overflow && visible ? "auto" : "none");
+        bool pointerAuto = overflow && visible;
+        if (_lastVisible != visible)
+        {
+            _lastVisible = visible;
+            track.SetStyleOverride("opacity", visible ? "1" : "0");
+        }
+        if (_lastPointerAuto != pointerAuto)
+        {
+            _lastPointerAuto = pointerAuto;
+            track.SetStyleOverride("pointer-events", pointerAuto ? "auto" : "none");
+        }
         if (!overflow) return;
 
         double trackLen = Math.Max(1, viewportLen - 2);
@@ -273,19 +292,33 @@ public sealed partial class ScrollBar : Component
         double offset = horizontal ? controller.OffsetX : controller.OffsetY;
         double thumbPos = maxOffset > 0 ? Math.Clamp(offset / maxOffset, 0.0, 1.0) * travel : 0;
 
-        if (horizontal)
+        // 仅当方向或滑块尺寸变化时才触碰布局样式；常规滚动只更新 VisualSlot 偏移（零样式解析/零布局）
+        if (_lastHorizontal != horizontal || Math.Abs(_lastThumbLen - thumbLen) > 0.01)
         {
-            thumb.SetStyleOverride("left", Px(thumbPos));
-            thumb.SetStyleOverride("width", Px(thumbLen));
-            thumb.SetStyleOverride("top", null);
-            thumb.SetStyleOverride("height", null);
+            _lastHorizontal = horizontal;
+            _lastThumbLen = thumbLen;
+            if (horizontal)
+            {
+                thumb.SetStyleOverride("left", "0px");
+                thumb.SetStyleOverride("width", Px(thumbLen));
+                thumb.SetStyleOverride("top", null);
+                thumb.SetStyleOverride("height", null);
+            }
+            else
+            {
+                thumb.SetStyleOverride("top", "0px");
+                thumb.SetStyleOverride("height", Px(thumbLen));
+                thumb.SetStyleOverride("left", null);
+                thumb.SetStyleOverride("width", null);
+            }
         }
-        else
+
+        if (_lastThumbPos != thumbPos)
         {
-            thumb.SetStyleOverride("top", Px(thumbPos));
-            thumb.SetStyleOverride("height", Px(thumbLen));
-            thumb.SetStyleOverride("left", null);
-            thumb.SetStyleOverride("width", null);
+            _lastThumbPos = thumbPos;
+            thumb.SetVisualOverride(horizontal
+                ? new VisualProps { TranslateX = (float)thumbPos }
+                : new VisualProps { TranslateY = (float)thumbPos });
         }
     }
 

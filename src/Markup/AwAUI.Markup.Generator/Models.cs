@@ -59,7 +59,8 @@ internal sealed record ProjectSettings(
     EquatableArray<string>? BuiltInNamespaces = null,
     bool MinifyCss = true,
     bool DirectBindings = false,
-    bool HotReloadHooks = false);
+    bool HotReloadHooks = false,
+    bool HoistStaticSubtrees = true);
 
 /// <summary>一个 <c>.awaui</c> 文件的输入：路径、文本与按目录推出的默认命名空间。</summary>
 internal sealed record FileInput
@@ -67,7 +68,7 @@ internal sealed record FileInput
     public FileInput(string path, string text, string relativePath, string defaultNamespace,
         EquatableArray<string> globalUsings = default, EquatableArray<string> tagNamespaces = default,
         EquatableArray<string>? builtInNamespaces = null, string? scopedCss = null, string? globalCss = null,
-        bool minifyCss = true, bool directBindings = false, bool hotReloadHooks = false)
+        bool minifyCss = true, bool directBindings = false, bool hotReloadHooks = false, bool hoistStaticSubtrees = true)
     {
         Path = path;
         Text = text;
@@ -81,6 +82,7 @@ internal sealed record FileInput
         MinifyCss = minifyCss;
         DirectBindings = directBindings;
         HotReloadHooks = hotReloadHooks;
+        HoistStaticSubtrees = hoistStaticSubtrees;
     }
 
     /// <summary>完整路径（写入 <c>#line</c>，诊断位置用它）。</summary>
@@ -121,6 +123,9 @@ internal sealed record FileInput
     /// <summary>是否生成调试期热替换钩子（<c>AwAUIHotReloadHooks</c>，默认 Debug 配置为 true）。</summary>
     public bool HotReloadHooks { get; }
 
+    /// <summary>是否将纯静态内建子树提升为 <c>static readonly</c> 节点（<c>AwAUIHoistStaticSubtrees</c>，默认 true）。</summary>
+    public bool HoistStaticSubtrees { get; }
+
     public static FileInput Create(string path, string text, ProjectSettings settings,
         EquatableArray<string> globalUsings = default, string? scopedCss = null, string? globalCss = null)
     {
@@ -143,7 +148,7 @@ internal sealed record FileInput
             ns.Append(seg);
         }
         return new FileInput(path, text, relative, ns.Length > 0 ? ns.ToString() : "AwAUI.Generated", globalUsings,
-            settings.TagNamespaces, settings.BuiltInNamespaces, scopedCss, globalCss, settings.MinifyCss, settings.DirectBindings, settings.HotReloadHooks);
+            settings.TagNamespaces, settings.BuiltInNamespaces, scopedCss, globalCss, settings.MinifyCss, settings.DirectBindings, settings.HotReloadHooks, settings.HoistStaticSubtrees);
     }
 
     /// <summary>目录名 → 命名空间段：非法字符替换为 <c>_</c>，数字开头加 <c>_</c>（与 Razor 相同）。</summary>

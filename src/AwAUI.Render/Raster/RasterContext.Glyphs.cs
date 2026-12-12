@@ -41,6 +41,77 @@ internal sealed partial class RasterContext
     /// <summary>本上下文的字形掩码缓存（测试与诊断用）。</summary>
     internal GlyphCache GlyphCache => _glyphCache;
 
+    void DrawGlyphRunInline(FontFace face, float size, GlyphRunFlags runFlags, ReadOnlySpan<ushort> glyphs, ReadOnlySpan<float> xs, Point origin, in PaintData paint, object? brush, bool aa)
+    {
+        var clip = _state.Clip;
+        int count = glyphs.Length;
+        if (clip.IsEmpty || count == 0 || face.Metrics.UnitsPerEm <= 0) return;
+
+        var colorTables = ColorGlyphTables.Get(face);
+        if (colorTables.HasOpenTypeColorTables || !GlyphRasterizer.TryPlan(face, size, runFlags, _state.Ctm, aa, out var plan, out bool visible))
+        {
+            DrawGlyphRun(MaterializeInlineGlyphRun(face, size, runFlags, glyphs, xs), origin, in paint, brush, aa);
+            return;
+        }
+        if (!visible) return;
+
+        var bounds = clip.Bounds;
+        float scale = plan.Scale;
+        float tx = origin.X * scale + plan.TranslateX;
+        float dy = origin.Y * scale + plan.TranslateY;
+        if (!(Math.Abs(dy) < 1e7f)) return;
+        int iy = (int)MathF.Floor(dy + 0.5f);
+
+        var bucket = _glyphCache.GetOrCreateBucket(face, default, plan.SizeBucket, plan.Style, plan.BoldBucket);
+        var fastMasks = bucket.Masks;
+        FillSink? sink = null;
+
+        for (int i = 0; i < count; i++)
+        {
+            float dx = xs[i] * scale + tx;
+            if (!(Math.Abs(dx) < 1e7f)) continue;
+            float fx = MathF.Floor(dx);
+            int ix = (int)fx;
+            int sub = (int)((dx - fx) * GlyphKey.SubpixelSteps + 0.5f);
+            if (sub >= GlyphKey.SubpixelSteps) { ix++; sub = 0; }
+
+            ushort gid = glyphs[i];
+            GlyphMask? mask = gid < GlyphCache.FaceFastBucket.FastGlyphLimit ? fastMasks[(gid << 2) | sub] : null;
+            if (mask is not null)
+            {
+                _glyphCache.RecordFastHit(mask);
+            }
+            else
+            {
+                var key = new GlyphKey(face, default, gid, plan.SizeBucket, (byte)sub, plan.Style, plan.BoldBucket);
+                if (!_glyphCache.TryGet(key, out mask))
+                {
+                    if (GlyphRasterizer.IsCulled(plan, ix, iy, bounds)) continue;
+                    mask = _glyphRasterizer.Rasterize(key);
+                    _glyphCache.Add(mask);
+                }
+            }
+            if (mask.TooLarge)
+            {
+                DrawGlyphsAsPath(MaterializeInlineGlyphRun(face, size, runFlags, glyphs.Slice(i, 1), xs.Slice(i, 1)), origin, 0, 1, paint, brush, aa);
+                sink = null;
+                continue;
+            }
+            if (mask.IsEmpty) continue;
+            sink ??= PrepareSink(paint, brush);
+            if (sink == null) return;
+            CompositeGlyphMask(mask, ix + mask.Left, iy + mask.Top, bounds, sink);
+        }
+    }
+
+    static GlyphRun MaterializeInlineGlyphRun(FontFace face, float size, GlyphRunFlags flags, ReadOnlySpan<ushort> glyphs, ReadOnlySpan<float> xs)
+    {
+        var g = glyphs.ToArray();
+        var p = new Point[g.Length];
+        for (int i = 0; i < g.Length; i++) p[i] = new Point(xs[i], 0f);
+        return GlyphRun.CreateOwned(face, size, g, p, flags);
+    }
+
     void DrawGlyphRun(GlyphRun run, Point origin, in PaintData paint, object? brush, bool aa)
     {
         var clip = _state.Clip;

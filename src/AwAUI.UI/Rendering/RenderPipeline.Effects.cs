@@ -81,6 +81,13 @@ internal sealed class HitSpace
         HitZ = 0f;
     }
 
+    internal void UpdateInverse2D(in Matrix3x2 inverse, bool hasInverse)
+    {
+        Inverse = inverse;
+        HasInverse = hasInverse;
+        QueryId = 0;
+    }
+
     public HitSpace? Parent { get; private set; }
 
     /// <summary>父空间 → 本空间（2D 仿射快速路径）。</summary>
@@ -615,6 +622,7 @@ public sealed partial class RenderPipeline
     {
         b.ContentInkLocal = contentInk.Width <= 0 && contentInk.Height <= 0 ? default : contentInk.Offset(-b.Border.X, -b.Border.Y);
         EnsureEffects(b);
+        if (b.Element.HasVisualSlotOrOverride) SyncVisualMatrixOnly(b);
         if (Is3DContextRoot(b))
         {
             var r3d = Compute3DContextInk(b);
@@ -623,7 +631,7 @@ public sealed partial class RenderPipeline
             b.Ink = r3d;
             return;
         }
-        if (!b.HasEffects)
+        if (!b.HasEffects && !b.HasVisualMatrix)
         {
             // 行内元素图层组中的原子行内盒：按组的滤镜外扩（RenderPipeline.InlineEffects.cs；没有这样的盒时不查表）
             b.Ink = _inlineFilterAtomics.Count > 0 ? InflateForInlineGroups(b, contentInk) : contentInk;
@@ -638,6 +646,7 @@ public sealed partial class RenderPipeline
         if (b.Filter is { } f) r = InflateForFilter(f, r);
         if (b.HasPerspectiveTransform && (r.Width > 0 || r.Height > 0)) r = ProjectBounds4x4(r, b.Transform3D);
         else if (b.HasTransform && (r.Width > 0 || r.Height > 0)) r = r.TransformBounds(b.Transform);
+        if (b.HasVisualMatrix && (r.Width > 0 || r.Height > 0)) r = r.TransformBounds(b.VisualMatrix);
         if (_inlineFilterAtomics.Count > 0) r = InflateForInlineGroups(b, r);
         if (!r.IsFinite) r = Rect.FromLTRB(-1e7f, -1e7f, 1e7f, 1e7f);
         b.Ink = r;
@@ -809,10 +818,11 @@ public sealed partial class RenderPipeline
                 hasAcc3D = false;
                 acc3D = Matrix4x4.Identity;
             }
-            if (!xb.HasEffects) continue;
+            if (!xb.HasEffects && !xb.HasVisualMatrix) continue;
             if (xb.Filter is { } f) r = InflateForFilter(f, r);
             if (xb.HasPerspectiveTransform && (r.Width > 0 || r.Height > 0)) r = ProjectBounds4x4(r, xb.Transform3D);
             else if (xb.HasTransform && (r.Width > 0 || r.Height > 0)) r = r.TransformBounds(xb.Transform);
+            if (xb.HasVisualMatrix && (r.Width > 0 || r.Height > 0)) r = r.TransformBounds(xb.VisualMatrix);
         }
         if (hasAcc3D && (r.Width > 0 || r.Height > 0)) r = ProjectBounds4x4(r, in acc3D);
         return r;
@@ -886,10 +896,18 @@ public sealed partial class RenderPipeline
         for (var x = element; x is not null && ++steps <= MaxMapSteps; x = x.Parent)
         {
             if (x.Render is not { HasBox: true, Style: { } s } box || box.Kind is BoxKind.Inline or BoxKind.AnonymousText
-                || s.Display == CssDisplay.Contents || !HasTransformStyle(s)) continue;
-            // 布局完成回调需要本帧的变换；绘制仍需要上一帧的效果缓存来映射旧墨迹。
-            var local = CssTransforms.To2D(BoxTransform(box, s));
-            if (IsFinite(local)) m *= local;
+                || s.Display == CssDisplay.Contents) continue;
+            if (HasTransformStyle(s))
+            {
+                // 布局完成回调需要本帧的变换；绘制仍需要上一帧的效果缓存来映射旧墨迹。
+                var local = CssTransforms.To2D(BoxTransform(box, s));
+                if (IsFinite(local)) m *= local;
+            }
+            if (x.HasVisualOverride)
+            {
+                var vm = x.VisualOverride.ComputeMatrix(box.Border);
+                if (IsFinite(vm)) m *= vm;
+            }
         }
         return m;
     }
@@ -913,6 +931,11 @@ public sealed partial class RenderPipeline
                 var local = BoxTransform(box, s);
                 if (!IsFinite(in local)) return false;
                 result *= local;
+            }
+            if (x.HasVisualOverride)
+            {
+                var vm = x.VisualOverride.ComputeMatrix(box.Border);
+                if (IsFinite(vm)) result *= new Matrix4x4(vm);
             }
 
             if (TryGetParentPerspectiveStyle(box, out var pps, out var ppb)
@@ -974,14 +997,30 @@ public sealed partial class RenderPipeline
 
     bool EnterEffects(RenderBox ctx, ref EffectsScope scope, out int fxStart, out int fxEnd)
     {
-        scope = new EffectsScope(_hitSpace, _cull, _hitClip, _hitClipShape, entered: false, transformed: false, perspectiveLayerPushed: false);
+        scope = new EffectsScope(_hitSpace, _cull, _hitClip, _hitClipShape, entered: false, transformed: false, perspectiveLayerPushed: false, visualSlotPushed: false);
         fxStart = fxEnd = _dc?.CommandByteLength ?? 0;
         EnsureEffects(ctx);
-        if (!ctx.HasEffects) return true;
+        bool hasVisualSlot = ctx.Element.HasVisualSlotOrOverride;
+        if (!ctx.HasEffects && !hasVisualSlot) return true;
         if (ctx.EffectsInvisible) return false;
         var s = ctx.Style!;
         // 变换矩阵、裁剪路径与背景滤镜的形状都按绝对坐标录制在外层单元里（见 RenderBox.CacheAbsoluteContent）
-        if (ctx.HasTransform || ctx.HasPerspectiveTransform || ctx.ClipPath is not null || ctx.BackdropFilter is not null) _absoluteContentSerial++;
+        if (hasVisualSlot || ctx.HasTransform || ctx.HasPerspectiveTransform || ctx.ClipPath is not null || ctx.BackdropFilter is not null) _absoluteContentSerial++;
+
+        bool visualSlotPushed = false;
+        if (hasVisualSlot)
+        {
+            SyncVisualSlotForPaint(ctx, out uint slotId, out uint slotGen);
+            _dc?.PushVisualSlot(slotId, slotGen, ctx.Border, canNeedLayer: true);
+            ctx.VisualRecordedPaintSerial = _visualPaintSerial;
+            visualSlotPushed = true;
+            if (ctx.HasVisualMatrix)
+            {
+                var vc = _cull.TransformBounds(ctx.VisualInverseMatrix);
+                _cull = vc.IsFinite ? vc : new Rect(-1e7f, -1e7f, 2e7f, 2e7f);
+            }
+        }
+
         bool perspectivePushed = false;
         bool perspectiveBackdropPainted = false;
         if (ctx.HasPerspectiveTransform)
@@ -1014,7 +1053,7 @@ public sealed partial class RenderPipeline
                 pdc.PushPerspectiveLayer(ctx.Transform3D, new LayerOptions(opacity, blend, contentBounds), backfaceHidden);
                 perspectivePushed = true;
             }
-            scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: false, transformed: true, perspectiveLayerPushed: perspectivePushed);
+            scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: false, transformed: true, perspectiveLayerPushed: perspectivePushed, visualSlotPushed: visualSlotPushed);
             // 透视层内部在元素局部 2D 表面录制，外层已通过投影墨迹完成视口剔除，这里放宽剔除以避免近平面反投影失真误裁子元素
             _cull = s_noClip;
         }
@@ -1025,10 +1064,14 @@ public sealed partial class RenderPipeline
             bool exactIntTranslation = m.M11 == 1f && m.M12 == 0f && m.M21 == 0f && m.M22 == 1f
                                        && MathF.Floor(m.M31) == m.M31 && MathF.Floor(m.M32) == m.M32;
             if (!exactIntTranslation) _transformDepth++;
-            scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: false, transformed: !exactIntTranslation, perspectiveLayerPushed: false);
+            scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: false, transformed: !exactIntTranslation, perspectiveLayerPushed: false, visualSlotPushed: visualSlotPushed);
             _dc?.Transform(m);
             var c = _cull.TransformBounds(ctx.InverseTransform);
             _cull = c.IsFinite ? c : new Rect(-1e7f, -1e7f, 2e7f, 2e7f);
+        }
+        else if (visualSlotPushed)
+        {
+            scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: false, transformed: false, perspectiveLayerPushed: false, visualSlotPushed: true);
         }
         fxStart = _dc?.CommandByteLength ?? 0;
         if (ctx.ClipPath is { } clip) _dc?.ClipPath(clip);
@@ -1039,15 +1082,23 @@ public sealed partial class RenderPipeline
             _hitSpace = ctx.Reuse3DHitSpace(_hitSpace, in t3d, in inv3d, _hitSpace?.Context3DId ?? 0, _hitClip, in _hitClipShape, ctx.ClipPath);
             _hitClip = s_noClip;
             _hitClipShape = default;
-            scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: true, scope.Transformed, scope.PerspectiveLayerPushed);
+            scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: true, scope.Transformed, scope.PerspectiveLayerPushed, scope.VisualSlotPushed);
         }
-        else if (ctx.HasTransform || ctx.ClipPath is not null)
+        else if (ctx.HasTransform || ctx.ClipPath is not null || visualSlotPushed)
         {
-            var inv2d = ctx.InverseTransform;
-            _hitSpace = ctx.Reuse2DHitSpace(_hitSpace, in inv2d, true, _hitClip, in _hitClipShape, ctx.ClipPath);
+            Matrix3x2 inv2d;
+            if (ctx.HasTransform && ctx.HasVisualMatrix)
+                inv2d = ctx.VisualInverseMatrix * ctx.InverseTransform;
+            else if (ctx.HasVisualMatrix)
+                inv2d = ctx.VisualInverseMatrix;
+            else if (ctx.HasTransform)
+                inv2d = ctx.InverseTransform;
+            else
+                inv2d = Matrix3x2.Identity;
+            _hitSpace = ctx.Reuse2DHitSpace(_hitSpace, in inv2d, IsFinite(inv2d), _hitClip, in _hitClipShape, ctx.ClipPath);
             _hitClip = s_noClip;
             _hitClipShape = default;
-            scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: true, scope.Transformed, scope.PerspectiveLayerPushed);
+            scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: true, scope.Transformed, scope.PerspectiveLayerPushed, scope.VisualSlotPushed);
         }
         if (!perspectiveBackdropPainted && ctx.BackdropFilter is { } backdrop && s.Opacity > 0 && _suppress == 0 && s.Visibility == CssVisibility.Visible)
         {
@@ -1131,6 +1182,7 @@ public sealed partial class RenderPipeline
     void LeaveEffects(in EffectsScope scope)
     {
         if (scope.PerspectiveLayerPushed) _dc?.PopLayer();
+        if (scope.VisualSlotPushed) _dc?.PopVisualSlot();
         _cull = scope.Cull;
         if (scope.Transformed) _transformDepth--;
         if (!scope.Entered) return;
@@ -1141,7 +1193,7 @@ public sealed partial class RenderPipeline
 
     readonly struct EffectsScope
     {
-        public EffectsScope(HitSpace? space, Rect cull, Rect hitClip, in RoundRect hitClipShape, bool entered, bool transformed, bool perspectiveLayerPushed)
+        public EffectsScope(HitSpace? space, Rect cull, Rect hitClip, in RoundRect hitClipShape, bool entered, bool transformed, bool perspectiveLayerPushed, bool visualSlotPushed = false)
         {
             Space = space;
             Cull = cull;
@@ -1150,6 +1202,7 @@ public sealed partial class RenderPipeline
             Entered = entered;
             Transformed = transformed;
             PerspectiveLayerPushed = perspectiveLayerPushed;
+            VisualSlotPushed = visualSlotPushed;
         }
 
         /// <summary>进入时增加了 <see cref="_transformDepth"/>。</summary>
@@ -1157,6 +1210,9 @@ public sealed partial class RenderPipeline
 
         /// <summary>进入时向 <see cref="DrawingContext"/> 压入了 <see cref="DrawOp.PushPerspectiveLayer"/>，离开时需配对 PopLayer。</summary>
         public bool PerspectiveLayerPushed { get; }
+
+        /// <summary>进入时向 <see cref="DrawingContext"/> 压入了 <see cref="DrawOp.PushVisualSlot"/>，离开时需配对 PopVisualSlot。</summary>
+        public bool VisualSlotPushed { get; }
 
         public HitSpace? Space { get; }
         public Rect Cull { get; }

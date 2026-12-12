@@ -128,6 +128,50 @@ public sealed partial class TextLayout
     {
         if (dc is null) throw new ArgumentNullException(nameof(dc));
         EnsureLayout();
+        // 高频单行安全 ASCII 零堆分配内联直出路径：跳过 BuildPaintData / Point[] / GlyphRun 分配与资源表哈希，
+        // 直接将水平 X 偏移与字形 ID 内联写入 DisplayList（DrawOp.DrawGlyphRunInline），并与 _directGlyphs 复用完美配合。
+        if (_paintData is null && _directGlyphs is { } dg && _lines.Count == 1 && _frags.Count == 1)
+        {
+            ref readonly var l0 = ref _lines[0];
+            ref readonly var f0 = ref _frags[0];
+            if (f0.Item == 0 && f0.Edge == 0 && (f0.Level & 1) == 0 && l0.JustifyExtra == 0)
+            {
+                var info0 = _styles[0];
+                if (info0.Style.Variation.IsDefault
+                    && info0.Style.Decoration == TextDecorationLine.None
+                    && (info0.Style.Shadows is null || info0.Style.Shadows.Count == 0))
+                {
+                    int uStart = f0.UnitStart;
+                    int count = f0.UnitEnd - uStart;
+                    if (count == 0) return;
+                    if (count > 0 && count <= 256 && info0.Size > 0 && _items[0].Face is { } face)
+                    {
+                        Span<float> xs = stackalloc float[count];
+                        float px = 0f;
+                        float lastX = 0f;
+                        for (int i = 0; i < count; i++)
+                        {
+                            lastX = px;
+                            xs[i] = px;
+                            px += _units[uStart + i].Advance;
+                        }
+                        var synth = _items[0].Synthetic;
+                        var localBounds = GlyphRun.ComputeHorizontalBounds(face, info0.Size, synth, 0f, lastX);
+                        float baseY = l0.Baseline - TextStyle.Sanitize(info0.Style.BaselineShift, -TextStyle.MaxFontSize, TextStyle.MaxFontSize);
+                        dc.DrawHorizontalGlyphRun(
+                            face,
+                            info0.Size,
+                            dg.AsSpan(uStart, count),
+                            xs,
+                            localBounds,
+                            new Point(origin.X + l0.X + f0.X, origin.Y + baseY),
+                            colorOverride ?? info0.Paint,
+                            synth);
+                        return;
+                    }
+                }
+            }
+        }
         var data = _paintData ??= BuildPaintData(null);
         if (data.Runs.Length == 1 && data.Under.Length == 0 && data.Through.Length == 0 && data.Shadows.Length == 0)
         {
@@ -338,15 +382,26 @@ public sealed partial class TextLayout
                         }
                         else
                         {
-                            ushort[] runGlyphs = uStart == 0 && count == dg.Length ? dg : dg.AsSpan(uStart, count).ToArray();
+                            ushort[] runGlyphs;
+                            if (uStart == 0 && count == dg.Length)
+                            {
+                                runGlyphs = dg;
+                                _directGlyphsShared = true;
+                            }
+                            else
+                            {
+                                runGlyphs = dg.AsSpan(uStart, count).ToArray();
+                            }
                             var runPos = new Point[count];
                             float px = 0f;
+                            float lastX = 0f;
                             for (int i = 0; i < count; i++)
                             {
+                                lastX = px;
                                 runPos[i] = new Point(px, 0f);
                                 px += _units[uStart + i].Advance;
                             }
-                            gr = GlyphRun.CreateOwned(_items[0].Face!, info0.Size, runGlyphs, runPos, _items[0].Synthetic, info0.Style.Variation);
+                            gr = GlyphRun.CreateHorizontalOwned(_items[0].Face!, info0.Size, runGlyphs, runPos, 0f, lastX, _items[0].Synthetic, info0.Style.Variation);
                         }
                         float baseY = l0.Baseline - TextStyle.Sanitize(info0.Style.BaselineShift, -TextStyle.MaxFontSize, TextStyle.MaxFontSize);
                         var op = new GlyphRunOp(gr, l0.X + f0.X, baseY, info0.Paint, 0, uStart, f0.UnitEnd, 0f, false);

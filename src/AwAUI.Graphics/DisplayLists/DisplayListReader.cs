@@ -68,6 +68,21 @@ public ref struct DisplayListReader
     /// <summary>读取 <see cref="DrawOp.DrawGlyphRun"/> 命令引用的字形串。</summary>
     public Text.GlyphRun GetGlyphRun(in DrawGlyphRunCmd command) => (Text.GlyphRun)_resources[command.GlyphRunRef];
 
+    /// <summary>读取 <see cref="DrawOp.DrawGlyphRunInline"/> 命令引用的字型与紧随命令体后的内联 X 偏移/字形 ID 切片（零分配）。</summary>
+    public Text.FontFace GetInlineGlyphRun(in DrawGlyphRunInlineCmd command, out ReadOnlySpan<float> xs, out ReadOnlySpan<ushort> glyphs)
+    {
+        int count = command.GlyphCount;
+        int headerBytes = System.Runtime.CompilerServices.Unsafe.SizeOf<DrawGlyphRunInlineCmd>();
+        int xsBytes = count * sizeof(float);
+        int glyphsBytes = count * sizeof(ushort);
+        if (headerBytes + xsBytes + glyphsBytes > _payloadLength)
+            throw new InvalidOperationException($"Payload of {Op} is {_payloadLength} bytes, needs {headerBytes + xsBytes + glyphsBytes}.");
+        var payload = _data.Slice(_payloadStart, _payloadLength);
+        xs = MemoryMarshal.Cast<byte, float>(payload.Slice(headerBytes, xsBytes));
+        glyphs = MemoryMarshal.Cast<byte, ushort>(payload.Slice(headerBytes + xsBytes, glyphsBytes));
+        return (Text.FontFace)_resources[command.FaceRef];
+    }
+
     /// <summary>读取 <see cref="DrawOp.DrawImage"/> 命令引用的位图。</summary>
     public Bitmap GetImage(in DrawImageCmd command) => (Bitmap)_resources[command.ImageRef];
 

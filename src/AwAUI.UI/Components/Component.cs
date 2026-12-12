@@ -305,6 +305,184 @@ public abstract class Component : Node
         _root?.ScheduleRebuild(this);
     }
 
+    // ------------------------------------------------------------ 源生成 [State] / [Motion] / [Computed] 零载体分配槽位（design/39 D85/D86）
+
+    /// <summary>由 <c>[State]</c> 源生成属性 getter 调用：无活跃观察者时零分配直接返回；挂载后的载体才按需创建槽位。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected void __TrackStateSlot(int slot, int slotCount)
+    {
+        var rt = ReactiveRuntime.Current;
+        if (rt.CurrentObserver is null) return;
+        var live = EnsureLive();
+        var arr = live.StateSlots ??= new ReactiveSlotCell?[slotCount];
+        var cell = arr[slot] ??= new ReactiveSlotCell();
+        rt.Track(cell);
+    }
+
+    /// <summary>由 <c>[State]</c> 源生成属性 setter 调用：从未被订阅时仅递增全局版本，零槽位分配。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected void __NotifyStateSlot(int slot)
+    {
+        if (_live?.StateSlots is { } arr && (uint)slot < (uint)arr.Length && arr[slot] is { } cell)
+            cell.BumpAndPropagate();
+        else
+            ReactiveRuntime.Current.GlobalVersion++;
+    }
+
+    /// <summary>检查当前线程是否需要经本组件所在 UI 线程调度器封送写入。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected bool __NeedsStateMarshal(out Threading.IDispatcher? dispatcher)
+    {
+        var d = _root?.Dispatcher ?? ReactiveRuntime.Current.Dispatcher ?? Reactive.DefaultDispatcher;
+        if (d is not null && !d.CheckAccess())
+        {
+            dispatcher = d;
+            return true;
+        }
+        dispatcher = null;
+        return false;
+    }
+
+    /// <summary>由 <c>[Motion]</c> 源生成属性 getter 调用：在 <c>BindVisual</c> 中读取时自动登记到对应 <see cref="MotionSlotCell"/>。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected void __TrackMotionSlot(int slot, int slotCount)
+    {
+        var rt = ReactiveRuntime.Current;
+        if (rt.CurrentObserver is null) return;
+        var cell = EnsureMotionSlot(slot, slotCount);
+        rt.Track(cell);
+    }
+
+    /// <summary>由 <c>[Motion]</c> 源生成属性 setter 调用：停止正在运行的物理轨道并通知视觉绑定直通快路径。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected void __NotifyMotionSlot(int slot)
+    {
+        if (_live?.MotionSlots is { } arr && (uint)slot < (uint)arr.Length && arr[slot] is { } cell)
+        {
+            _root?.MotionOrNull?.StopBySink(cell);
+            cell.NotifyChanged();
+        }
+    }
+
+    /// <summary>返回指定 <c>[Motion]</c> 槽位的零分配伴生动画控制器。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected MotionHandle __GetMotionHandle(int slot, int slotCount) => new(this, slot, slotCount);
+
+    /// <summary>由 <c>[Motion]</c> 源生成器重写，供 <see cref="MotionEngine"/> 零委托分配回写原生字段。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    protected virtual void __WriteMotionSlotField(int slot, float value) { }
+
+    /// <summary>由 <c>[Motion]</c> 源生成器重写，供 <see cref="MotionHandle"/> 零委托分配读取原生字段。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    protected virtual float __ReadMotionSlotField(int slot) => 0f;
+
+    /// <summary>由 <c>[Computed]</c> 源生成属性调用：在 <c>_live.ComputedSlots</c> 上惰性缓存派生值。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected T __GetComputedSlot<T>(int slot, int slotCount, Func<T> compute)
+    {
+        var live = EnsureLive();
+        var arr = live.ComputedSlots ??= new ReactiveCell?[slotCount];
+        var cell = (Computed<T>?)arr[slot];
+        if (cell is null)
+        {
+            cell = new Computed<T>(compute);
+            arr[slot] = cell;
+        }
+        return cell.Value;
+    }
+
+    MotionSlotCell EnsureMotionSlot(int slot, int slotCount)
+    {
+        var live = EnsureLive();
+        var arr = live.MotionSlots ??= new MotionSlotCell?[slotCount];
+        return arr[slot] ??= new MotionSlotCell(this, slot);
+    }
+
+    internal void __SetMotionSlotFromEngine(int slot, float value)
+    {
+        __WriteMotionSlotField(slot, value);
+        if (_live?.MotionSlots is { } arr && (uint)slot < (uint)arr.Length && arr[slot] is { } cell)
+            cell.NotifyChanged();
+    }
+
+    internal float __PeekMotionSlot(int slot) => __ReadMotionSlotField(slot);
+
+    internal bool __IsMotionAnimating(int slot)
+    {
+        if (_root?.MotionOrNull is not { } m) return false;
+        if (_live?.MotionSlots is { } arr && (uint)slot < (uint)arr.Length && arr[slot] is { } cell)
+            return m.IsAnimating(cell, out _);
+        return false;
+    }
+
+    internal float __GetMotionVelocity(int slot)
+    {
+        if (_root?.MotionOrNull is not { } m) return 0f;
+        if (_live?.MotionSlots is { } arr && (uint)slot < (uint)arr.Length && arr[slot] is { } cell && m.IsAnimating(cell, out float v))
+            return v;
+        return 0f;
+    }
+
+    internal void __StartMotionSpring(int slot, int slotCount, float target, in SpringConfig config, Action? onComplete)
+    {
+        var cell = EnsureMotionSlot(slot, slotCount);
+        float from = __ReadMotionSlotField(slot);
+        if (_root is not { } root)
+        {
+            __SetMotionSlotFromEngine(slot, target);
+            onComplete?.Invoke();
+            return;
+        }
+        float vel = __GetMotionVelocity(slot);
+        root.Motion.StartSpring(cell, from, vel, target, in config, onComplete);
+    }
+
+    internal void __StartMotionDecay(int slot, int slotCount, float initialVelocity, float deceleration, float? min, float? max, Action? onComplete)
+    {
+        var cell = EnsureMotionSlot(slot, slotCount);
+        float from = __ReadMotionSlotField(slot);
+        if (_root is not { } root)
+        {
+            onComplete?.Invoke();
+            return;
+        }
+        root.Motion.StartDecay(cell, from, initialVelocity, deceleration, min, max, onComplete);
+    }
+
+    internal void __StartMotionTween(int slot, int slotCount, float target, float durationSeconds, Action? onComplete)
+    {
+        var cell = EnsureMotionSlot(slot, slotCount);
+        float from = __ReadMotionSlotField(slot);
+        if (_root is not { } root)
+        {
+            __SetMotionSlotFromEngine(slot, target);
+            onComplete?.Invoke();
+            return;
+        }
+        root.Motion.StartTween(cell, from, target, durationSeconds, onComplete);
+    }
+
+    internal void __StopMotionSlot(int slot)
+    {
+        if (_root?.MotionOrNull is not { } m) return;
+        if (_live?.MotionSlots is { } arr && (uint)slot < (uint)arr.Length && arr[slot] is { } cell)
+            m.StopBySink(cell);
+    }
+
+    internal void StopAllMotionSlots(UIRoot root)
+    {
+        if (_live?.MotionSlots is not { } arr || root.MotionOrNull is not { } m) return;
+        for (int i = 0; i < arr.Length; i++)
+            if (arr[i] is { } cell) m.StopBySink(cell);
+    }
+
     /// <summary>
     /// Rebuilds after the current layout callbacks and before paint when called from a layout callback
     /// on the standard pipeline. Use for children whose identity depends on the measured viewport,
@@ -473,6 +651,9 @@ internal sealed class ComponentObserver : ReactiveCell
     public Fiber? Fiber;
     public Component? Parent;
     public List<Component.EffectSlot>? Effects;
+    public ReactiveSlotCell?[]? StateSlots;
+    public MotionSlotCell?[]? MotionSlots;
+    public ReactiveCell?[]? ComputedSlots;
     public long QueueSeq;
     public long BuiltFrame = -1;
     public int Depth;

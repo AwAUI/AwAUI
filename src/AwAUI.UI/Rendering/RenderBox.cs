@@ -112,6 +112,14 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     const uint FlagHasBox = 1u << 5;
     const uint FlagClipEscape = 1u << 6;
     const uint FlagMarkerStale = 1u << 7;
+    const uint FlagCompositeQueued = 1u << 20;
+
+    /// <summary>本元素是否已排入 <see cref="UIRoot"/> 的纯合成脏队列（O(1) 去重）。</summary>
+    public bool CompositeQueued
+    {
+        get => (_flags & FlagCompositeQueued) != 0;
+        set => _flags = value ? _flags | FlagCompositeQueued : _flags & ~FlagCompositeQueued;
+    }
 
     // ---------------- 样式
 
@@ -479,7 +487,27 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
 
     BoxEffects Effects => _effects ??= new BoxEffects();
 
-    internal void ClearEffects() => _effects = null;
+    internal void ClearEffects()
+    {
+        if (_effects is not { } fx) return;
+        if (fx.VisualSlotId == 0 && !fx.HasVisualMatrix && !Element.HasVisualSlotOrOverride)
+        {
+            _effects = null;
+            return;
+        }
+        fx.Style = null;
+        fx.HasTransform = fx.HasPerspectiveTransform = fx.HasLocalTransform3D = fx.Invisible = fx.HasEffects = fx.HasParentPerspective = false;
+        fx.Transform = System.Numerics.Matrix3x2.Identity;
+        fx.InverseTransform = System.Numerics.Matrix3x2.Identity;
+        fx.LocalTransform3D = System.Numerics.Matrix4x4.Identity;
+        fx.Transform3D = System.Numerics.Matrix4x4.Identity;
+        fx.InverseHomography = System.Numerics.Matrix4x4.Identity;
+        fx.ParentStyle = null;
+        fx.Filter = null;
+        fx.BackdropFilter = null;
+        fx.ClipPath = null;
+        fx.Cached3DHitSpace = null;
+    }
 
     public ComputedStyle? EffectsStyle
     {
@@ -600,7 +628,61 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
         public Graphics.VectorPath? ClipPath;
         public HitSpace? Cached2DHitSpace;
         public HitSpace? Cached3DHitSpace;
+        // 间接合成槽（design/39 D82/D83）：仅存在 VisualOverride / BindVisual 时使用
+        public uint VisualSlotId;
+        public uint VisualSlotGeneration;
+        public bool HasVisualMatrix;
+        public System.Numerics.Matrix3x2 VisualMatrix = System.Numerics.Matrix3x2.Identity;
+        public System.Numerics.Matrix3x2 VisualInverseMatrix = System.Numerics.Matrix3x2.Identity;
+        public float VisualOpacity = 1f;
+        public long VisualRecordedPaintSerial;
     }
+
+    internal bool HasVisualSlot => _effects is { VisualSlotId: > 0 };
+
+    internal uint VisualSlotId
+    {
+        get => _effects is { } fx ? fx.VisualSlotId : 0u;
+        set { if (_effects is not null || value != 0u) Effects.VisualSlotId = value; }
+    }
+
+    internal uint VisualSlotGeneration
+    {
+        get => _effects is { } fx ? fx.VisualSlotGeneration : 0u;
+        set { if (_effects is not null || value != 0u) Effects.VisualSlotGeneration = value; }
+    }
+
+    internal bool HasVisualMatrix
+    {
+        get => _effects is { HasVisualMatrix: true };
+        set { if (_effects is not null || value) Effects.HasVisualMatrix = value; }
+    }
+
+    internal System.Numerics.Matrix3x2 VisualMatrix
+    {
+        get => _effects is { } fx ? fx.VisualMatrix : System.Numerics.Matrix3x2.Identity;
+        set { if (_effects is not null || value != System.Numerics.Matrix3x2.Identity) Effects.VisualMatrix = value; }
+    }
+
+    internal System.Numerics.Matrix3x2 VisualInverseMatrix
+    {
+        get => _effects is { } fx ? fx.VisualInverseMatrix : System.Numerics.Matrix3x2.Identity;
+        set { if (_effects is not null || value != System.Numerics.Matrix3x2.Identity) Effects.VisualInverseMatrix = value; }
+    }
+
+    internal float VisualOpacity
+    {
+        get => _effects is { } fx ? fx.VisualOpacity : 1f;
+        set { if (_effects is not null || value != 1f) Effects.VisualOpacity = value; }
+    }
+
+    internal long VisualRecordedPaintSerial
+    {
+        get => _effects is { } fx ? fx.VisualRecordedPaintSerial : 0;
+        set { if (_effects is not null || value != 0) Effects.VisualRecordedPaintSerial = value; }
+    }
+
+    internal HitSpace? Cached2DHitSpace => _effects?.Cached2DHitSpace;
 
     internal bool HasLocalTransform3D
     {

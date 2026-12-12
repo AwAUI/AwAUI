@@ -122,6 +122,7 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
         options.TryGetValue("build_property.AwAUICssMinify", out var minifyCss);
         options.TryGetValue("build_property.AwAUIDirectBindings", out var directBindings);
         options.TryGetValue("build_property.AwAUIHotReloadHooks", out var hotReloadHooks);
+        options.TryGetValue("build_property.AwAUIHoistStaticSubtrees", out var hoistStaticSubtrees);
         options.TryGetValue("build_property.Configuration", out var configuration);
         if (string.IsNullOrWhiteSpace(root)) root = assemblyName;
         bool minify = !string.Equals(minifyCss?.Trim(), "false", StringComparison.OrdinalIgnoreCase);
@@ -129,8 +130,9 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
         bool hrHooks = !string.IsNullOrWhiteSpace(hotReloadHooks)
             ? string.Equals(hotReloadHooks!.Trim(), "true", StringComparison.OrdinalIgnoreCase)
             : string.Equals(configuration?.Trim(), "Debug", StringComparison.OrdinalIgnoreCase);
+        bool hoistStatic = !string.Equals(hoistStaticSubtrees?.Trim(), "false", StringComparison.OrdinalIgnoreCase);
         return new ProjectSettings(SanitizeNamespace(root!.Trim()), string.IsNullOrWhiteSpace(dir) ? null : dir,
-            ParseNamespaces(namespaces), ParseBuiltInNamespaces(builtIns), minify, direct, hrHooks);
+            ParseNamespaces(namespaces), ParseBuiltInNamespaces(builtIns), minify, direct, hrHooks, hoistStatic);
     }
 
     /// <summary>
@@ -288,6 +290,7 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
             MinifyCss = decl.Input.MinifyCss,
             DirectBindings = decl.Input.DirectBindings,
             EmitHotReloadHooks = file.EmitHotReloadHooks,
+            HoistStaticSubtrees = decl.Input.HoistStaticSubtrees,
         };
         return MarkupCompiler.Compile(decl.Input.Text, decl.Input.Path, options);
     }

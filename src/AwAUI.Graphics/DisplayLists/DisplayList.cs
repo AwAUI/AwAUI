@@ -9,7 +9,7 @@ namespace AwAUI.Graphics;
 /// </summary>
 public sealed class DisplayList
 {
-    /// <summary>格式版本：2 = 第九批起 PushLayer 追加滤镜字段、新增 DrawBackdrop（操作码 38），见 design/13。</summary>
+    /// <summary>格式版本：2 = PushLayer 滤镜 + DrawBackdrop；新增操作码（如 39/52/53/54）属于纯增量扩展，不破坏既有命令编码。</summary>
     public const int FormatVersion = 2;
 
     readonly byte[] _commands;

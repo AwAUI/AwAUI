@@ -70,13 +70,19 @@ internal sealed class GlyphRasterizer
     /// 变换为「均匀正缩放 + 平移」且设备字号不超过 <see cref="MaxCachedGlyphSize"/> 时给出缓存路径的参数，否则返回 false
     /// （调用方整串走 <see cref="AppendOutlines"/> 的路径填充）。设备字号小于 1/128 px 时 <paramref name="visible"/> 为 false。
     /// </summary>
-    public static bool TryPlan(GlyphRun run, in Matrix3x2 ctm, bool antiAlias, out GlyphRunPlan plan, out bool visible)
+    public static bool TryPlan(GlyphRun run, in Matrix3x2 ctm, bool antiAlias, out GlyphRunPlan plan, out bool visible) =>
+        TryPlanCore(run, run.Face, run.Size, run.Flags, in ctm, antiAlias, out plan, out visible);
+
+    /// <summary>内联水平字形串的零分配规划重载（不依赖堆分配的 <see cref="GlyphRun"/> 对象）。</summary>
+    public static bool TryPlan(FontFace face, float size, GlyphRunFlags flags, in Matrix3x2 ctm, bool antiAlias, out GlyphRunPlan plan, out bool visible) =>
+        TryPlanCore(null!, face, size, flags, in ctm, antiAlias, out plan, out visible);
+
+    static bool TryPlanCore(GlyphRun run, FontFace face, float size, GlyphRunFlags flags, in Matrix3x2 ctm, bool antiAlias, out GlyphRunPlan plan, out bool visible)
     {
         plan = default;
         visible = true;
-        var face = run.Face;
         float s = ctm.M11;
-        float deviceSize = run.Size * s;
+        float deviceSize = size * s;
         if (!(ctm.M12 == 0 && ctm.M21 == 0 && ctm.M22 == s && s > 0 && deviceSize <= MaxCachedGlyphSize)) return false;
         int sizeBucket = (int)(deviceSize * GlyphKey.SizeScale + 0.5f);
         if (sizeBucket <= 0)
@@ -86,17 +92,18 @@ internal sealed class GlyphRasterizer
         }
         var style = GlyphStyle.None;
         int boldBucket = 0;
-        if (run.IsSyntheticBold)
+        if ((flags & GlyphRunFlags.SyntheticBold) != 0)
         {
             // 加宽量按逻辑字号计算再乘以缩放（与回退路径及 GlyphRun.Bounds 一致），不随设备像素比改变字重
             style |= GlyphStyle.SyntheticBold;
-            boldBucket = (int)(GlyphRun.GetSyntheticBoldExtent(run.Size) * s * GlyphKey.BoldScale + 0.5f);
+            boldBucket = (int)(GlyphRun.GetSyntheticBoldExtent(size) * s * GlyphKey.BoldScale + 0.5f);
         }
-        if (run.IsSyntheticOblique) style |= GlyphStyle.SyntheticOblique;
+        bool syntheticOblique = (flags & GlyphRunFlags.SyntheticOblique) != 0;
+        if (syntheticOblique) style |= GlyphStyle.SyntheticOblique;
         if (!antiAlias) style |= GlyphStyle.Aliased;
         // 未缓存的字形若明显落在裁剪区之外就不光栅化：按 'head' 边界框外扩 1 em 估计墨迹范围；
         // 掩码可能延伸到整像素原点之外 1 px（子像素偏移与外扩取整），再留 1 px 余量
-        GetCullExtents(face, run.IsSyntheticOblique, deviceSize, 2, out float l, out float t, out float r, out float b);
+        GetCullExtents(face, syntheticOblique, deviceSize, 2, out float l, out float t, out float r, out float b);
         plan = new GlyphRunPlan(run, s, ctm.M31, ctm.M32, sizeBucket, style, boldBucket, l, t, r, b);
         return true;
     }

@@ -121,7 +121,9 @@ internal sealed partial class RenderBox
 
     /// <summary>内联样式：DevTools 的修改（<see cref="RenderBox.InlineOverride"/>）优先于元素自身的文本。</summary>
     public override CssInlineStyle? InlineStyle =>
-        (InlineOverride ?? Element.InlineStyle) is { Length: > 0 } text ? _pipeline!.GetInlineStyle(text, Element) : null;
+        (InlineOverride ?? Element.InlineStyle) is { Length: > 0 } text
+            ? _pipeline!.GetInlineStyle(text, Element, cacheable: InlineOverride is null && !Element.HasStyleOverrides)
+            : null;
 
     public override bool IsPlainForStyleSharing => Element.IsPlainForStyleSharing && InlineOverride is null;
 

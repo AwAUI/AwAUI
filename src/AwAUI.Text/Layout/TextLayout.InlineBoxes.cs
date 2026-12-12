@@ -62,7 +62,7 @@ public sealed partial class TextLayout
     /// <summary>偏移 <paramref name="offset"/> 处的单元边界：第一个起点不早于它的单元（簇内的偏移归到该簇之后）。</summary>
     int UnitBoundary(int offset)
     {
-        if (offset >= _source.Length) return _unitCount;
+        if (offset >= _sourceLength) return _unitCount;
         if (offset <= 0) return 0;
         int u = UnitOfChar(offset);
         return _units[u].Start == offset ? u : u + 1;
@@ -370,7 +370,7 @@ public sealed partial class TextLayout
                         byte side = (byte)(fr.Edge - 1);
                         int g0 = FirstMark(fr.UnitStart, side), g1 = g0;
                         while (g1 < _edgeMarks.Length && _edgeMarks[g1].Unit == fr.UnitStart && _edgeMarks[g1].Side == side) g1++;
-                        int offset = fr.UnitStart >= _unitCount ? _source.Length
+                        int offset = fr.UnitStart >= _unitCount ? _sourceLength
                             : side == SideBefore ? _units[fr.UnitStart].Start : _units[fr.UnitStart].End;
                         long key = (long)fr.UnitStart * 3 + (side == SideBefore ? 0 : 2);
                         for (int i = 0; i < g1 - g0; i++)

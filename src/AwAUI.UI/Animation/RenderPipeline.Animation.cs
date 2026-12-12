@@ -61,13 +61,14 @@ public sealed partial class RenderPipeline
         return _cssAnimations.TryGetValue(element, out var e) ? e.State : null;
     }
 
-    /// <summary>帧开始（样式阶段之前）：读取时钟，推进只有时间变化的动画。</summary>
+    /// <summary>帧开始（样式阶段之前）：读取时钟，推进只有时间变化的 CSS 动画与内置 VSync MotionEngine 轨道。</summary>
     void BeginAnimationFrame(UIRoot root)
     {
         var clock = root.Clock;
         var animator = Animator;
         animator.Instant = clock is null;
         _animationTime = clock is null ? 0 : clock.Now.TotalSeconds;
+        root.TickMotion(_animationTime);
         if (_cssAnimations.Count > 0) AnimationTickPass();
     }
 

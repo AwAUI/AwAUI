@@ -670,6 +670,7 @@ internal sealed class Reconciler
             }
         }
         if (c._observer is not null) ReactiveRuntime.UnlinkAll(c._observer);
+        c.StopAllMotionSlots(_root);
     }
 
     /// <summary>

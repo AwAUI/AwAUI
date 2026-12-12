@@ -10,8 +10,8 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="AwAUI" Version="0.2.0" />
-    <PackageReference Include="AwAUI.Browser" Version="0.2.0" />
-    <PackageReference Include="AwAUI.Markup" Version="0.2.0" />
+    <PackageReference Include="AwAUI" Version="0.2.5" />
+    <PackageReference Include="AwAUI.Browser" Version="0.2.5" />
+    <PackageReference Include="AwAUI.Markup" Version="0.2.5" />
   </ItemGroup>
 </Project>

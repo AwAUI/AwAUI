@@ -56,7 +56,13 @@ public enum ElementDirtyFlags : byte
     /// </summary>
     Children = 1 << 5,
 
-    All = Style | Layout | Paint | Semantics | Overlay | Children,
+    /// <summary>
+    /// 仅间接合成槽（<see cref="VisualProps"/>）发生变化：无需样式级联、布局或重录 DisplayList，
+    /// 只需 O(K) 原地更新 <see cref="Graphics.VisualSlotTable"/> 与 <c>HitSpace</c>（design/39 D83）。
+    /// </summary>
+    Composite = 1 << 6,
+
+    All = Style | Layout | Paint | Semantics | Overlay | Children | Composite,
 }
 
 /// <summary>脏标记的组合。</summary>
@@ -138,6 +144,8 @@ public class Element
         public string? Scope;
         public List<KeyValuePair<string, string>>? StyleOverrides;
         public string? EffectiveStyle;
+        public string? CachedDynamicInlineText;
+        public AwAUI.Css.CssInlineStyle? CachedDynamicInlineStyle;
         public AttributeMap? AttributeOverrides;
         public List<Element>? ElementChildren;
         public PseudoStates ForcedStates;
@@ -153,6 +161,9 @@ public class Element
         public bool ScrollFromNode;
         public ITextInputClient? CustomTextInputClient;
         public ElementBindingObserver? Bindings;
+        public VisualBindingObserver? VisualBinding;
+        public VisualProps VisualOverride;
+        public bool HasVisualOverride;
     }
 
     internal ref HandlerStore HandlersRef => ref Rare.Handlers;
@@ -199,6 +210,27 @@ public class Element
     /// 内联样式的声明文本：节点的 <c>Style</c> 文本，其后接上 <see cref="SetStyleOverride"/> 设置的运行时覆盖（因此覆盖在级联中胜出）。
     /// </summary>
     public string? InlineStyle => _rare is { } r ? (r.StyleOverrides is null ? r.InlineStyle : r.EffectiveStyle) : null;
+
+    /// <summary>当前是否存在运行时样式覆盖（<see cref="SetStyleOverride"/>）；供管线将动态覆写与全局静态内联样式缓存隔离（design/39 P0）。</summary>
+    internal bool HasStyleOverrides => _rare?.StyleOverrides is { Count: > 0 };
+
+    internal bool TryGetCachedDynamicInlineStyle(string text, out AwAUI.Css.CssInlineStyle? style)
+    {
+        if (_rare is { } r && r.CachedDynamicInlineStyle is not null && string.Equals(r.CachedDynamicInlineText, text, StringComparison.Ordinal))
+        {
+            style = r.CachedDynamicInlineStyle;
+            return true;
+        }
+        style = null;
+        return false;
+    }
+
+    internal void SetCachedDynamicInlineStyle(string text, AwAUI.Css.CssInlineStyle style)
+    {
+        var r = Rare;
+        r.CachedDynamicInlineText = text;
+        r.CachedDynamicInlineStyle = style;
+    }
 
     /// <summary>作用域样式标记；作为一个值为空串的属性对 CSS 可见。</summary>
     public string? Scope => _rare?.Scope;
@@ -1150,6 +1182,83 @@ public class Element
         _root?.NotifyInlineStyleChanged(this);
     }
 
+    // ------------------------------------------------------------ 强类型合成层视觉覆盖（design/39 D83/D84）
+
+    /// <summary>是否存在强类型合成层视觉覆写或视觉直绑。</summary>
+    public bool HasVisualOverride => _rare is { HasVisualOverride: true };
+
+    /// <summary>当前的强类型合成层视觉覆写；未设置时返回 <see cref="VisualProps.Identity"/>。</summary>
+    public VisualProps VisualOverride => _rare is { HasVisualOverride: true } r ? r.VisualOverride : VisualProps.Identity;
+
+    /// <summary>元素是否已绑定视觉槽、视觉直绑或视觉覆写（需在绘制期建立合成槽上下文）。</summary>
+    internal bool HasVisualSlotOrOverride =>
+        (_rare is { } r && (r.HasVisualOverride || r.VisualBinding is not null))
+        || (Render is { HasVisualSlot: true });
+
+    /// <summary>
+    /// 设置强类型合成层视觉覆写（design/39 D83/D84）：零字符串分配、零 CSS 级联、零布局重算。
+    /// 首次设置时会标脏绘制以在 <see cref="Graphics.DisplayList"/> 中嵌入 <see cref="Graphics.DrawOp.PushVisualSlot"/>；
+    /// 之后所有 60–120Hz 帧均走纯合成 O(K) 快路径，不重录 DisplayList。
+    /// </summary>
+    public void SetVisualOverride(in VisualProps props)
+    {
+        var r = Rare;
+        if (r.HasVisualOverride && r.VisualOverride.Equals(props)) return;
+        bool firstActivation = !r.HasVisualOverride && Render is not { HasVisualSlot: true };
+        r.VisualOverride = props;
+        r.HasVisualOverride = true;
+        if (Render is { HasVisualSlot: true })
+        {
+            _dirty |= ElementDirtyFlags.Composite;
+            _root?.ScheduleComposite(this);
+        }
+        else
+        {
+            if (firstActivation) (_root?.Pipeline as RenderPipeline)?.OnVisualSlotActivated();
+            MarkDirty(ElementDirtyFlags.Paint);
+        }
+    }
+
+    /// <summary>清除强类型视觉覆写（恢复为恒等变换与不透明）；已分配合成槽时走纯合成快路径零重录归零。</summary>
+    public void ClearVisualOverride()
+    {
+        if (_rare is not { HasVisualOverride: true } r) return;
+        r.HasVisualOverride = false;
+        r.VisualOverride = VisualProps.Identity;
+        if (Render is { HasVisualSlot: true })
+        {
+            _dirty |= ElementDirtyFlags.Composite;
+            _root?.ScheduleComposite(this);
+        }
+        else
+        {
+            (_root?.Pipeline as RenderPipeline)?.OnVisualSlotActivated();
+            MarkDirty(ElementDirtyFlags.Paint);
+        }
+    }
+
+    /// <summary>配置或移除强类型合成视觉直绑（<see cref="ElementNode.BindVisual"/>）。</summary>
+    internal void SetVisualBinding(VisualBindCallback? callback)
+    {
+        if (callback is null)
+        {
+            if (_rare?.VisualBinding is not { } existing) return;
+            _rare.VisualBinding = null;
+            existing.Dispose();
+            ClearVisualOverride();
+            return;
+        }
+        var r = Rare;
+        if (r.VisualBinding is { } cur)
+        {
+            cur.UpdateCallback(callback);
+            return;
+        }
+        var obs = new VisualBindingObserver(this, callback);
+        r.VisualBinding = obs;
+        obs.EvaluateAndApply();
+    }
+
     /// <summary>
     /// 设置一个运行时属性（如浮层实际方位 <c>data-side / data-align</c>）：优先于节点的同名属性，组件重建时保留；<paramref name="value"/> 为 null 时移除覆盖。
     /// 只在值变化时打样式脏标记并通知观察者。
@@ -1187,11 +1296,14 @@ public class Element
     /// <summary>
     /// 值是否自成一体：引号与括号配对、没有注释开头、没有悬空的转义。否则它会吞掉拼接在其后的声明
     /// （未闭合的字符串、<c>(</c> 块或注释一直延续到文本末尾），使其他覆盖失效。
+    /// 优先使用栈上 <c>stackalloc char[32]</c>（<c>translate3d(...)</c> 等 60Hz 热路径零堆分配）。
     /// </summary>
     static bool IsSelfContainedValue(string v)
     {
-        if (v.IndexOfAny(s_structuralStyleChars) < 0) return true; // 常见情况（长度、颜色、关键字）：不分配
-        var open = new Stack<char>();
+        if (v.IndexOfAny(s_structuralStyleChars) < 0) return true;
+        Span<char> stack = stackalloc char[32];
+        int depth = 0;
+        Stack<char>? overflow = null;
         char quote = '\0';
         for (int i = 0; i < v.Length; i++)
         {
@@ -1212,20 +1324,29 @@ public class Element
                     quote = c;
                     break;
                 case '(':
-                    open.Push(')');
+                    if (depth < stack.Length) stack[depth++] = ')';
+                    else (overflow ??= new Stack<char>()).Push(')');
                     break;
                 case '[':
-                    open.Push(']');
+                    if (depth < stack.Length) stack[depth++] = ']';
+                    else (overflow ??= new Stack<char>()).Push(']');
                     break;
                 case ')' or ']':
-                    if (open.Count == 0 || open.Pop() != c) return false;
+                    if (overflow is { Count: > 0 })
+                    {
+                        if (overflow.Pop() != c) return false;
+                    }
+                    else
+                    {
+                        if (depth == 0 || stack[--depth] != c) return false;
+                    }
                     break;
                 case '/':
                     if (i + 1 < v.Length && v[i + 1] == '*') return false;
                     break;
             }
         }
-        return quote == '\0' && open.Count == 0;
+        return quote == '\0' && depth == 0 && (overflow is null || overflow.Count == 0);
     }
 
     static void ValidateOverrideName(string name, string paramName)
@@ -1239,9 +1360,20 @@ public class Element
         }
     }
 
+    [ThreadStatic] static StringBuilder? t_composeStyleBuilder;
+
     string ComposeStyle()
     {
-        var sb = new StringBuilder();
+        var sb = t_composeStyleBuilder;
+        if (sb is null)
+        {
+            sb = new StringBuilder(128);
+            t_composeStyleBuilder = sb;
+        }
+        else
+        {
+            sb.Clear();
+        }
         var r = _rare!;
         var node = r.InlineStyle;
         if (!string.IsNullOrWhiteSpace(node))
@@ -1254,7 +1386,9 @@ public class Element
             if (sb.Length > 0) sb.Append(' ');
             sb.Append(kv.Key).Append(": ").Append(kv.Value).Append(';');
         }
-        return sb.ToString();
+        string result = sb.ToString();
+        if (sb.Capacity > 4096) t_composeStyleBuilder = null;
+        return result;
     }
 
     // ------------------------------------------------------------ 脏标记
@@ -1515,12 +1649,39 @@ public class Element
         obs.EvaluateAndApply();
     }
 
+    /// <summary>配置或移除零字符串分配的格式化文本直绑（<see cref="Text.BindFormatted{T}"/>）。</summary>
+    internal void SetFormattedTextBinding(Action<TextElement>? writer)
+    {
+        if (writer is null)
+        {
+            SetBinding(ElementBindingTarget.TextContent, null);
+            return;
+        }
+        var r = Rare;
+        for (var cur = r.Bindings; cur is not null; cur = cur._next)
+        {
+            if (cur.Target == ElementBindingTarget.TextContent)
+            {
+                cur.UpdateFormattedWriter(writer);
+                return;
+            }
+        }
+        var obs = new ElementBindingObserver(this, writer) { _next = r.Bindings };
+        r.Bindings = obs;
+        obs.EvaluateAndApply();
+    }
+
     void NotifyBindingsRootChanged(UIRoot? newRoot)
     {
         for (var cur = _rare?.Bindings; cur is not null; cur = cur._next)
         {
             if (newRoot is not null) cur.OnAttached(newRoot);
             else cur.OnDetached();
+        }
+        if (_rare?.VisualBinding is { } vb)
+        {
+            if (newRoot is not null) vb.OnAttached(newRoot);
+            else vb.OnDetached();
         }
     }
 
@@ -1539,7 +1700,7 @@ public class Element
                     if (topOld is not null) topOld.PositiveTabIndexCount--;
                     if (root is not null) root.PositiveTabIndexCount++;
                 }
-                if (tr.Bindings is not null) top.NotifyBindingsRootChanged(root);
+                if (tr.Bindings is not null || tr.VisualBinding is not null) top.NotifyBindingsRootChanged(root);
             }
             top.OnRootChanged(topOld, root);
             return;
@@ -1559,7 +1720,7 @@ public class Element
                     if (oldRoot is not null) oldRoot.PositiveTabIndexCount--;
                     if (root is not null) root.PositiveTabIndexCount++;
                 }
-                if (er.Bindings is not null) e.NotifyBindingsRootChanged(root);
+                if (er.Bindings is not null || er.VisualBinding is not null) e.NotifyBindingsRootChanged(root);
             }
             e.OnRootChanged(oldRoot, root);
             var ch = e._children;
@@ -1667,18 +1828,53 @@ public sealed class TextNodeElement : Element
 public sealed class TextElement : Element
 {
     string? _content;
+    char[]? _formattedChars;
+    int _formattedLength;
+    bool _hasFormattedChars;
 
     public TextElement() : base("text") { }
 
-    /// <summary>段首的纯文本内容。</summary>
-    public string? Content => _content;
+    /// <summary>段首的纯文本内容（若经零分配格式化写入，则在首次读取时惰性物化为 <see cref="string"/>）。</summary>
+    public string? Content => _hasFormattedChars
+        ? (_content ??= (_formattedLength == 0 ? "" : new string(_formattedChars!, 0, _formattedLength)))
+        : _content;
 
-    public override bool IsEmpty => string.IsNullOrEmpty(_content) && base.IsEmpty;
+    /// <summary>段首文本的只读字符跨度（高频格式化直绑读取时零字符串分配）。</summary>
+    internal ReadOnlySpan<char> ContentSpan => _hasFormattedChars
+        ? _formattedChars.AsSpan(0, _formattedLength)
+        : (_content is not null ? _content.AsSpan() : ReadOnlySpan<char>.Empty);
+
+    public override bool IsEmpty => (_hasFormattedChars ? _formattedLength == 0 : string.IsNullOrEmpty(_content)) && base.IsEmpty;
 
     internal void SetContent(string? content)
     {
-        if (string.Equals(_content, content, StringComparison.Ordinal)) return;
+        if (!_hasFormattedChars && string.Equals(_content, content, StringComparison.Ordinal)) return;
+        if (_hasFormattedChars && content is not null && content.AsSpan().SequenceEqual(_formattedChars.AsSpan(0, _formattedLength)))
+        {
+            _content = content;
+            _hasFormattedChars = false;
+            return;
+        }
+        _hasFormattedChars = false;
+        _formattedLength = 0;
         _content = content;
+        MarkDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
+        Root?.NotifyTextChanged(this);
+    }
+
+    /// <summary>零字符串分配地写入格式化后的文本字符跨度（design/39 D87）。</summary>
+    internal void SetFormattedContent(ReadOnlySpan<char> chars)
+    {
+        if (_hasFormattedChars && chars.SequenceEqual(_formattedChars.AsSpan(0, _formattedLength)))
+            return;
+        if (!_hasFormattedChars && _content is not null && chars.SequenceEqual(_content.AsSpan()))
+            return;
+        if (_formattedChars is null || _formattedChars.Length < chars.Length)
+            _formattedChars = new char[Math.Max(chars.Length, 32)];
+        chars.CopyTo(_formattedChars);
+        _formattedLength = chars.Length;
+        _hasFormattedChars = true;
+        _content = null;
         MarkDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
         Root?.NotifyTextChanged(this);
     }
