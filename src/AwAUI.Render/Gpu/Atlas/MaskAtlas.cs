@@ -28,8 +28,8 @@ internal sealed class MaskAtlas : IDisposable
     public const long DefaultFrameOverflowBudget = 256L << 20;
 
     /// <summary>超出单页尺寸的静态大裁剪掩码（如 2× HiDPI 宽容器嵌套圆角裁剪）跨帧复用的专用页上限。</summary>
-    const int MaxCachedLargePages = 4;
-    const long MaxCachedLargeTotalBytes = 16L << 20;
+    const int MaxCachedLargePages = 8;
+    const long MaxCachedLargeTotalBytes = 24L << 20;
     const int CachedLargeEvictFrames = 8;
 
     readonly GpuDevice? _device;
@@ -283,8 +283,8 @@ internal sealed class MaskAtlas : IDisposable
 /// <summary>图集中的一页。</summary>
 internal sealed class AtlasPage : IDisposable
 {
-    /// <summary>常规与大裁剪图集页（≤ 2 MiB）影子副本的有界缓冲池：临时溢出页与专用页销毁时立即归还复用，避免频繁分配与淘汰 LOH 数组造成堆碎片。</summary>
-    const int MaxPooledShadowBytes = 2 << 20;
+    /// <summary>常规与大裁剪图集页（≤ 4 MiB）影子副本的有界缓冲池：临时溢出页与专用页销毁时立即归还复用，避免频繁分配与淘汰 LOH 数组造成堆碎片。</summary>
+    const int MaxPooledShadowBytes = 4 << 20;
     const int MaxDirtyRects = 64;
     const long CoalesceWasteThresholdBytes = 2048;
     static readonly ArrayPool<byte> s_shadowPool = ArrayPool<byte>.Create(maxArrayLength: MaxPooledShadowBytes, maxArraysPerBucket: 4);

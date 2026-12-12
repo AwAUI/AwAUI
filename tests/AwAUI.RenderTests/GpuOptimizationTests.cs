@@ -511,4 +511,88 @@ public class GpuOptimizationTests
         // Previously ~63 MB/frame LOH float[] (~3.78 GB over 60 frames); with caching + pooling should be < 200 KB/frame.
         Assert.True(perFrameBytes < 256 * 1024, $"Expected < 256 KB/frame allocated during nested clip scroll, got {perFrameBytes:N0} B/frame.");
     }
+
+    [Fact]
+    public void Concentric_padded_rounded_clips_stay_analytic_without_mask_rasterization()
+    {
+        // Reproduces BlockGroupShowcase (outer rounded-[18px] + p-4=16px + inner rounded-[14px] + p-5=20px + DeliveryTracker rounded-surface).
+        // Even though padding (16px) < outer radius (18px), the inner 14px rounded corners lie strictly inside the outer 18px rounded corners.
+        using var atlas = new MaskAtlas(null);
+        using var luts = new GradientLuts(null);
+        var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null);
+        var graph = new FrameGraph();
+        var target = new PixelRect(0, 0, 2760, 4400);
+
+        var dc = new DrawingContext();
+        for (int i = 0; i < 14; i++)
+        {
+            dc.Save();
+            dc.ClipRoundRect(new RoundRect(new Rect(40, 40, 700, 1080), 18));
+            dc.ClipRoundRect(new RoundRect(new Rect(56, 110, 668, 994), 14));
+            dc.ClipRoundRect(new RoundRect(new Rect(76, 130, 628, 954), 12));
+            dc.FillRect(new Rect(90, 140 + i * 50, 580, 40), Color.FromRgba(30, 100, 220, 255));
+            dc.Restore();
+        }
+        var dl = dc.Finish();
+
+        atlas.BeginFrame(1);
+        luts.BeginFrame(1);
+        recorder.Record(dl, graph, target, target, 2.0, 1, Color.White);
+        Assert.Equal(0, atlas.TransientPageCount);
+        Assert.Equal(0, atlas.CachedLargePageCount);
+        Assert.Equal(0, atlas.FrameOverflowBytes);
+        atlas.EndFrame();
+    }
+
+    [Fact]
+    public void Three_level_overlapping_rounded_clips_reuse_cached_mask_without_loh_churn()
+    {
+        // True 3-level overlapping rounded clips (e.g., DeliveryTracker scrolled across outer rounded borders) repeated 14 times in one frame.
+        using var atlas = new MaskAtlas(null);
+        using var luts = new GradientLuts(null);
+        var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null);
+        var graph = new FrameGraph();
+        var target = new PixelRect(0, 0, 2760, 4400);
+
+        static DisplayList BuildFrame()
+        {
+            var dc = new DrawingContext();
+            for (int i = 0; i < 14; i++)
+            {
+                dc.Save();
+                dc.ClipRoundRect(new RoundRect(new Rect(40, 40, 660, 1020), 18));
+                dc.ClipRoundRect(new RoundRect(new Rect(42, 42, 656, 1016), 14));
+                dc.ClipRoundRect(new RoundRect(new Rect(44, 44, 626, 978), 12));
+                dc.FillRect(new Rect(60, 60 + i * 55, 580, 44), Color.FromRgba(60, 140, 90, 255));
+                dc.Restore();
+            }
+            return dc.Finish();
+        }
+
+        // Warmup frames 1..2
+        for (int f = 1; f <= 2; f++)
+        {
+            atlas.BeginFrame(f);
+            luts.BeginFrame(f);
+            recorder.Record(BuildFrame(), graph, target, target, 2.0, f, Color.White);
+            atlas.EndFrame();
+        }
+
+        long beforeBytes = GC.GetAllocatedBytesForCurrentThread();
+        for (int f = 3; f <= 22; f++)
+        {
+            atlas.BeginFrame(f);
+            luts.BeginFrame(f);
+            recorder.Record(BuildFrame(), graph, target, target, 2.0, f, Color.White);
+            Assert.Equal(0, atlas.TransientPageCount);
+            Assert.Equal(0, atlas.FrameOverflowBytes);
+            Assert.True(atlas.CachedLargePageCount <= 2, $"Expected at most 2 cached large pages, got {atlas.CachedLargePageCount}");
+            atlas.EndFrame();
+        }
+        long afterBytes = GC.GetAllocatedBytesForCurrentThread();
+        long perFrameBytes = (afterBytes - beforeBytes) / 20;
+
+        // Previously ~307 MB/frame LOH float[] + transient atlas textures; with 3-level caching should be < 256 KB/frame.
+        Assert.True(perFrameBytes < 256 * 1024, $"Expected < 256 KB/frame allocated for 3-level nested clips, got {perFrameBytes:N0} B/frame.");
+    }
 }

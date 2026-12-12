@@ -259,4 +259,38 @@ public class ShadowCacheTests
         Assert.Same(pA.Mask, pB.Mask);
         Assert.Equal(1, sr.CacheHits);
     }
+
+    [Fact]
+    public void Large_card_outer_shadow_above_work_limit_still_folds_into_nine_slice_atlas_patch()
+    {
+        // A 1380x937 card at 2x Retina has device area 2760x1874 = 5.17M pixels (> MaxShadowWorkPixels 4M),
+        // yet nine-slice folding reduces it to a tiny canonical patch that fits in the GPU atlas.
+        var sr = Create();
+        var win = new PixelRect(0, 0, 2760, 4400);
+        var ctm = Matrix3x2.CreateScale(2f);
+        var largeCard = new BoxShadowCmd
+        {
+            Shape = new RoundRect(new Rect(0, 0, 1380, 937.5f), 12),
+            OffsetX = 0,
+            OffsetY = 2,
+            Blur = 8,
+            Spread = 0,
+            Color = Color.Parse("#00000033"),
+            Inset = 0,
+        };
+
+        Assert.True(sr.TryComputeAtlasPatch(largeCard, ctm, win, win, maxMaskDim: 960, maxMaskPixels: 360_000, out var patch, out bool invisible));
+        Assert.False(invisible);
+        Assert.True(patch.IsNineSlice);
+        Assert.InRange(patch.MaskRect.Width, 1, 960);
+        Assert.InRange(patch.MaskRect.Height, 1, 960);
+        Assert.True((long)patch.MaskRect.Width * patch.MaskRect.Height <= 360_000);
+
+        // Second frame hits cache with near-zero allocation
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.True(sr.TryComputeAtlasPatch(largeCard, ctm, win, win, maxMaskDim: 960, maxMaskPixels: 360_000, out var hit, out _));
+        long alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Same(patch.Mask, hit.Mask);
+        Assert.True(alloc < 64 * 1024, $"Expected < 64 KB on cached large-card shadow hit, got {alloc:N0} B.");
+    }
 }

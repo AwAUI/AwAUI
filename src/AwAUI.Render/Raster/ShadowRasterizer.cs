@@ -299,6 +299,89 @@ internal sealed class ShadowRasterizer
         return true;
     }
 
+    /// <summary>
+    /// GPU 图集九宫格阴影入口：优先走 <see cref="TryNineSlice"/> 折叠，未折叠时仅在阴影尺寸不超过图集上限
+    /// （<paramref name="maxMaskDim"/> / <paramref name="maxMaskPixels"/>）的前提下才在 CPU 上光栅化，
+    /// 避免大卡片先在 CPU 分配数十 MB 浮点蒙版再被 GPU 丢弃回退解析着色器。
+    /// </summary>
+    public bool TryComputeAtlasPatch(
+        in BoxShadowCmd c,
+        in Matrix3x2 ctm,
+        PixelRect clipBounds,
+        PixelRect window,
+        int maxMaskDim,
+        long maxMaskPixels,
+        out ShadowPatch patch,
+        out bool invisible,
+        Action<string>? degraded = null)
+    {
+        invisible = false;
+        if (TryNineSlice(c, ctm, clipBounds, window, out patch, degraded, out bool handled))
+        {
+            var mr = patch.MaskRect;
+            if (mr.Width > 0 && mr.Height > 0 && mr.Width <= maxMaskDim && mr.Height <= maxMaskDim
+                && (long)mr.Width * mr.Height <= maxMaskPixels)
+            {
+                return true;
+            }
+            patch = default;
+            return false;
+        }
+        if (handled)
+        {
+            invisible = true;
+            patch = default;
+            return false;
+        }
+
+        // 未走九宫格时，先按阴影包围盒预判是否超出图集上限，超出直接交回 GPU 解析阴影着色器，避免无谓的 CPU 大蒙版分配
+        if (clipBounds.IsEmpty || !HasFiniteParameters(c))
+        {
+            invisible = true;
+            patch = default;
+            return false;
+        }
+        float sigma = Sigma(c, ctm, out _);
+        int margin = (int)MathF.Ceiling(sigma * 3) + 1;
+        var offsetShape = new RoundRect(c.Shape.Rect.Offset(c.OffsetX, c.OffsetY),
+            c.Shape.TopLeft, c.Shape.TopRight, c.Shape.BottomRight, c.Shape.BottomLeft);
+        var blurred = c.Spread != 0 ? offsetShape.Inflate(c.Spread) : offsetShape;
+        if (!(blurred.Rect.Width > 0 && blurred.Rect.Height > 0))
+        {
+            invisible = true;
+            patch = default;
+            return false;
+        }
+        var extent = Inflate(PixelRect.RoundOut(blurred.Rect.TransformBounds(ctm)), margin + 1);
+        var vis = extent.Intersect(clipBounds);
+        if (vis.IsEmpty)
+        {
+            invisible = true;
+            patch = default;
+            return false;
+        }
+        if (vis.Width > maxMaskDim || vis.Height > maxMaskDim || (long)vis.Width * vis.Height > maxMaskPixels)
+        {
+            patch = default;
+            return false;
+        }
+
+        if (!Compute(c, ctm, clipBounds, window, out var mask, out var maskRect, out var outRect, degraded))
+        {
+            invisible = true;
+            patch = default;
+            return false;
+        }
+        if (maskRect.Width <= 0 || maskRect.Height <= 0 || maskRect.Width > maxMaskDim || maskRect.Height > maxMaskDim
+            || (long)maskRect.Width * maskRect.Height > maxMaskPixels)
+        {
+            patch = default;
+            return false;
+        }
+        patch = new ShadowPatch(mask, maskRect, outRect);
+        return true;
+    }
+
     public bool Compute(in BoxShadowCmd c, in Matrix3x2 ctm, PixelRect clipBounds, PixelRect window, out float[] mask, out PixelRect maskRect,
         out PixelRect outRect, Action<string>? degraded = null)
     {
@@ -338,8 +421,8 @@ internal sealed class ShadowRasterizer
             handled = true;
             return false;
         }
-        // 卡片滚动部分越出视口边界时仍可安全复用九宫格规范蒙版（只要整体阴影在常规像素预算内且坐标有限）
-        if (approx.Width <= 0 || approx.Height <= 0 || (long)approx.Width * approx.Height > MaxShadowWorkPixels
+        // 卡片滚动部分越出视口边界或宽/高极大时仍可安全折叠为小规范蒙版，只需先排除溢出级病态坐标，并在折叠后检查小蒙版面积上限
+        if (approx.Width <= 0 || approx.Height <= 0 || approx.Width > (1 << 24) || approx.Height > (1 << 24)
             || MathF.Abs(ctm.M31) >= 1e6f || MathF.Abs(ctm.M32) >= 1e6f)
             return false;
 
@@ -382,6 +465,7 @@ internal sealed class ShadowRasterizer
         cm.M32 = ctm.M32 + shape.Y * ctm.M22 - ty;
         int smallApproxW = Math.Max(1, approx.Width - shrinkX);
         int smallApproxH = Math.Max(1, approx.Height - shrinkY);
+        if ((long)smallApproxW * smallApproxH > MaxShadowWorkPixels) return false;
         var bound = new PixelRect(-2, -2, smallApproxW + 4, smallApproxH + 4);
         if (!ComputeCore(cc, cm, default, default, out var m, out var mr, out var or, null, canonical: true, bound)) return false;
 
