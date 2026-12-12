@@ -181,7 +181,7 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
                 assemblyPath = project.TargetPath,
                 componentType,
                 variantId,
-                referencePaths = project.ReferencePaths,
+                referencePaths = project.RuntimeReferencePaths,
             });
 
             string mountReply = await SendWorkerRequestAsync(id, mountCmd, ct).ConfigureAwait(false);
@@ -252,7 +252,7 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
             componentType = standalone.TargetTypeName,
             variantId,
             probeDirectory = probeDir,
-            referencePaths = project?.ReferencePaths,
+            referencePaths = project?.RuntimeReferencePaths,
         });
 
         return await SendWorkerRequestAsync(id, mountBytesCmd, ct).ConfigureAwait(false);
@@ -426,7 +426,7 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
                 _workerReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 readyTcs = _workerReady;
 
-                var psi = new ProcessStartInfo("dotnet")
+                var psi = new ProcessStartInfo(ResolveDotnetExecutable())
                 {
                     UseShellExecute = false,
                     CreateNoWindow = true,
@@ -537,12 +537,26 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
         {
             Path.Combine(baseDir, "awaui-preview.dll"),
             Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "AwAUI.PreviewWorker", "bin", "Debug", "net11.0", "awaui-preview.dll")),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "AwAUI.PreviewWorker", "bin", "Debug", "net10.0", "awaui-preview.dll")),
             Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "AwAUI.PreviewWorker", "bin", "Release", "net11.0", "awaui-preview.dll")),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "AwAUI.PreviewWorker", "bin", "Release", "net10.0", "awaui-preview.dll")),
         };
 
         foreach (string c in candidates)
             if (File.Exists(c)) return c;
         return null;
+    }
+
+    static string ResolveDotnetExecutable()
+    {
+        string? procPath = Environment.ProcessPath;
+        if (!string.IsNullOrEmpty(procPath) && File.Exists(procPath))
+        {
+            string fileName = Path.GetFileNameWithoutExtension(procPath);
+            if (string.Equals(fileName, "dotnet", StringComparison.OrdinalIgnoreCase))
+                return procPath;
+        }
+        return "dotnet";
     }
 
     void StopWorker()

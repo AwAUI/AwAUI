@@ -55,6 +55,9 @@ class AwAuiHotReloadService(private val project: Project) : Disposable {
     @Volatile private var processInitialized = false
     @Volatile private var endpointUrl: String? = null
     @Volatile private var startupHookPath: String? = null
+    private val stderrLock = Any()
+    private val stderrLines = ArrayDeque<String>()
+    @Volatile private var stderrThread: Thread? = null
 
     fun onDebugStarted() {
         activeDebugSessions.incrementAndGet()
@@ -192,8 +195,9 @@ class AwAuiHotReloadService(private val project: Project) : Disposable {
         val cmd = AwAuiServerLocator.resolveLspCommand(project).apply {
             project.basePath?.let { withWorkDirectory(it) }
         }
+        synchronized(stderrLock) { stderrLines.clear() }
         val p = cmd.createProcess()
-        startStderrDrainThread(p)
+        stderrThread = startStderrDrainThread(p)
         proc = p
         outStream = p.outputStream
         inStream = BufferedInputStream(p.inputStream)
@@ -250,12 +254,19 @@ class AwAuiHotReloadService(private val project: Project) : Disposable {
         }
     }
 
-    private fun startStderrDrainThread(process: Process) {
-        Thread({
+    private fun startStderrDrainThread(process: Process): Thread {
+        val t = Thread({
             try {
                 BufferedReader(InputStreamReader(process.errorStream, StandardCharsets.UTF_8)).use { reader ->
-                    while (reader.readLine() != null) {
-                        // Drain stderr continuously to prevent child process OS pipe buffer deadlock.
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        val trimmed = line.trim()
+                        if (trimmed.isNotEmpty()) {
+                            synchronized(stderrLock) {
+                                if (stderrLines.size >= 24) stderrLines.removeFirst()
+                                stderrLines.addLast(trimmed)
+                            }
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -263,6 +274,25 @@ class AwAuiHotReloadService(private val project: Project) : Disposable {
         }, "AwAUI-Rider-LspStderr").apply {
             isDaemon = true
             start()
+        }
+        return t
+    }
+
+    private fun buildStreamClosedMessage(method: String): String {
+        val p = proc
+        if (p != null) {
+            try { p.waitFor(250, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+        }
+        try { stderrThread?.join(250) } catch (_: Exception) {}
+
+        val exitSuffix = if (p != null && !p.isAlive) " (exit code ${p.exitValue()})" else ""
+        val stderrSnippet = synchronized(stderrLock) {
+            stderrLines.joinToString(" | ").take(600)
+        }
+        return if (stderrSnippet.isNotEmpty()) {
+            "awaui-lsp stream closed while waiting for '$method'$exitSuffix: $stderrSnippet"
+        } else {
+            "awaui-lsp stream closed while waiting for '$method'$exitSuffix. Ensure .NET 10 or .NET 11 runtime is installed."
         }
     }
 
@@ -273,7 +303,7 @@ class AwAuiHotReloadService(private val project: Project) : Disposable {
         try {
             writeFrame(body)
             while (true) {
-                val msg = readFrame() ?: throw IOException("awaui-lsp stream closed while waiting for '$method'.")
+                val msg = readFrame() ?: throw IOException(buildStreamClosedMessage(method))
                 val msgId = msg.get("id")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asInt
                 if (msgId == id) {
                     if (msg.has("error") && !msg.get("error").isJsonNull) {

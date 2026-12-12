@@ -119,7 +119,8 @@ public sealed class ProjectContext
         IReadOnlyList<string> importsFiles,
         IReadOnlyList<string> tailwindStylesheets,
         IReadOnlyList<string> globalStylesheets,
-        bool isFallback = false)
+        bool isFallback = false,
+        IReadOnlyList<string>? runtimeReferencePaths = null)
     {
         ProjectPath = Path.GetFullPath(projectPath);
         ProjectDir = Path.GetDirectoryName(ProjectPath) ?? string.Empty;
@@ -132,6 +133,7 @@ public sealed class ProjectContext
         ExtraMarkupNamespaces = extraMarkupNamespaces;
         BuiltInMarkupNamespaces = builtInMarkupNamespaces;
         ReferencePaths = referencePaths;
+        RuntimeReferencePaths = runtimeReferencePaths ?? FilterRuntimeReferencePaths(referencePaths);
         TailwindStylesheets = tailwindStylesheets;
         GlobalStylesheets = globalStylesheets;
         IsFallback = isFallback;
@@ -170,6 +172,8 @@ public sealed class ProjectContext
     public IReadOnlyList<string> ExtraMarkupNamespaces { get; }
     public IReadOnlyList<string> BuiltInMarkupNamespaces { get; }
     public IReadOnlyList<string> ReferencePaths { get; }
+    /// <summary>Runtime implementation assembly paths (copy-local DLLs, excluding compile-time <c>ref/</c> assemblies).</summary>
+    public IReadOnlyList<string> RuntimeReferencePaths { get; }
     public IReadOnlyList<string> TailwindStylesheets { get; }
     public IReadOnlyList<string> GlobalStylesheets { get; }
 
@@ -1010,6 +1014,26 @@ public sealed class ProjectContext
         return sb.ToString();
     }
 
+    internal static IReadOnlyList<string> FilterRuntimeReferencePaths(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0) return Array.Empty<string>();
+        var result = new List<string>(paths.Count);
+        foreach (string p in paths)
+        {
+            if (string.IsNullOrWhiteSpace(p)) continue;
+            string normalized = p.Replace('\\', '/');
+            if (normalized.Contains("/ref/", StringComparison.OrdinalIgnoreCase)
+                || normalized.Contains("/refint/", StringComparison.OrdinalIgnoreCase)
+                || normalized.Contains(".Ref/", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (!p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) continue;
+            result.Add(p);
+        }
+        return result;
+    }
+
     static string SafeReadAllText(string path)
     {
         try { return File.ReadAllText(path); }
@@ -1524,9 +1548,21 @@ public sealed class WorkspaceManager
             psi.Environment.Remove(name);
     }
 
+    static string ResolveDotnetExecutable()
+    {
+        string? procPath = Environment.ProcessPath;
+        if (!string.IsNullOrEmpty(procPath) && File.Exists(procPath))
+        {
+            string fileName = Path.GetFileNameWithoutExtension(procPath);
+            if (string.Equals(fileName, "dotnet", StringComparison.OrdinalIgnoreCase))
+                return procPath;
+        }
+        return "dotnet";
+    }
+
     static string? QueryMsBuildProperty(string projectPath, string propertyName)
     {
-        var psi = new ProcessStartInfo("dotnet")
+        var psi = new ProcessStartInfo(ResolveDotnetExecutable())
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -1573,7 +1609,7 @@ public sealed class WorkspaceManager
         context = null;
         try
         {
-            var psi = new ProcessStartInfo("dotnet")
+            var psi = new ProcessStartInfo(ResolveDotnetExecutable())
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -1598,6 +1634,7 @@ public sealed class WorkspaceManager
             psi.ArgumentList.Add("-getItem:AwAUITailwindStylesheet");
             psi.ArgumentList.Add("-getItem:AwAUIGlobalStylesheet");
             psi.ArgumentList.Add("-getItem:ReferencePath");
+            psi.ArgumentList.Add("-getItem:ReferenceCopyLocalPaths");
             psi.ArgumentList.Add("-target:ResolveReferences");
 
             if (!RunProcessCaptureStdout(psi, 30000, out string stdout) || string.IsNullOrWhiteSpace(stdout))
@@ -1644,6 +1681,21 @@ public sealed class WorkspaceManager
             List<string> twSheets = GetItemPaths(root, "AwAUITailwindStylesheet", projectDir);
             List<string> globalSheets = GetItemPaths(root, "AwAUIGlobalStylesheet", projectDir);
             List<string> refs = GetItemPaths(root, "ReferencePath", projectDir);
+            List<string> copyLocalRefs = GetItemPaths(root, "ReferenceCopyLocalPaths", projectDir);
+            var runtimeRefs = new List<string>(copyLocalRefs.Count + refs.Count);
+            var seenRuntimeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string p in ProjectContext.FilterRuntimeReferencePaths(copyLocalRefs))
+            {
+                string simple = Path.GetFileNameWithoutExtension(p);
+                if (!string.IsNullOrEmpty(simple) && seenRuntimeNames.Add(simple))
+                    runtimeRefs.Add(p);
+            }
+            foreach (string p in ProjectContext.FilterRuntimeReferencePaths(refs))
+            {
+                string simple = Path.GetFileNameWithoutExtension(p);
+                if (!string.IsNullOrEmpty(simple) && seenRuntimeNames.Add(simple))
+                    runtimeRefs.Add(p);
+            }
 
             var awauiFiles = new List<string>();
             var importsFiles = new List<string>();
@@ -1661,7 +1713,8 @@ public sealed class WorkspaceManager
 
             context = new ProjectContext(
                 projectPath, rootNs, asmName, tfm, targetPath,
-                extraNs, builtInNs, refs, compileFiles, awauiFiles, importsFiles, twSheets, globalSheets);
+                extraNs, builtInNs, refs, compileFiles, awauiFiles, importsFiles, twSheets, globalSheets,
+                isFallback: false, runtimeReferencePaths: runtimeRefs);
             return true;
         }
         catch

@@ -1,7 +1,7 @@
 name: Package IDE Tooling (VS Code, Visual Studio & Rider)
 
 # 自动构建并打包 AwAUI IDE 插件生态：
-# 1. 统一发布跨平台 .NET 11 后端服务包（awaui-lsp + awaui-preview）与兼容 net10.0/net11.0 的 AwAUI.HotReload.Agent
+# 1. 统一发布跨平台 .NET 10+（RollForward=LatestMajor 兼容 .NET 10/11）后端服务包（awaui-lsp + awaui-preview）与 AwAUI.HotReload.Agent
 # 2. 打包 VS Code 插件 (.vsix，内置上述后端服务，开箱即用支持高亮/补全/实时预览/F5 热更新)
 # 3. 打包 Visual Studio 插件 (.vsix，内置上述后端服务，支持分栏实时预览与 F5 热更新)
 # 4. 打包 JetBrains Rider 插件 (.zip，内置上述后端服务，支持 Split Editor 实时预览与 F5 热更新)
@@ -120,7 +120,7 @@ jobs:
           dotnet test tests/AwAUI.LanguageServer.UnitTests/AwAUI.LanguageServer.UnitTests.csproj \
             -c Release --nologo --logger "console;verbosity=normal"
 
-      - name: Publish unified cross-platform IDE server bundle (net11.0)
+      - name: Publish unified cross-platform IDE server bundle (net10.0 + LatestMajor roll-forward)
         env:
           TOOL_VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -128,14 +128,16 @@ jobs:
           OUT="$GITHUB_WORKSPACE/artifacts/ide-server"
           rm -rf "$OUT" && mkdir -p "$OUT"
 
+          # Publish targeting net10.0 with RollForward=LatestMajor so the same bundle runs on
+          # .NET 10-only machines AND automatically rolls forward to .NET 11 when installed.
           dotnet publish src/tools/AwAUI.LanguageServer/AwAUI.LanguageServer.csproj \
-            -c Release -f net11.0 --no-self-contained \
+            -c Release -f net10.0 --no-self-contained \
             -p:UseAppHost=false -p:SatelliteResourceLanguages=en -p:DebugType=none \
             -p:Version="$TOOL_VERSION" \
             -o "$OUT" --nologo
 
           dotnet publish src/tools/AwAUI.PreviewWorker/AwAUI.PreviewWorker.csproj \
-            -c Release -f net11.0 --no-self-contained \
+            -c Release -f net10.0 --no-self-contained \
             -p:UseAppHost=false -p:SatelliteResourceLanguages=en -p:DebugType=none \
             -p:Version="$TOOL_VERSION" \
             -o "$OUT" --nologo

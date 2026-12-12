@@ -5,6 +5,8 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Runtime.Loader;
 using AwAUI.Graphics;
 using AwAUI.Headless;
@@ -1006,6 +1008,7 @@ public sealed class PreviewSession : IDisposable
                 foreach (string p in referencePaths)
                 {
                     if (string.IsNullOrWhiteSpace(p) || !File.Exists(p)) continue;
+                    if (IsReferenceAssemblyPath(p)) continue;
                     string simpleName = Path.GetFileNameWithoutExtension(p);
                     if (!string.IsNullOrEmpty(simpleName) && !_referencePaths.ContainsKey(simpleName))
                         _referencePaths[simpleName] = p;
@@ -1015,35 +1018,136 @@ public sealed class PreviewSession : IDisposable
 
         protected override Assembly? Load(AssemblyName assemblyName)
         {
-            // Share AwAUI core assemblies with the worker's Default ALC so UIHost & Component types match
+            // 1. Share AwAUI core assemblies with the worker's Default ALC so UIHost & Component types match
             if (assemblyName.Name is not null && assemblyName.Name.StartsWith("AwAUI.", StringComparison.Ordinal))
             {
-                foreach (Assembly loaded in Default.Assemblies)
-                {
-                    if (string.Equals(loaded.GetName().Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase))
-                        return loaded;
-                }
-                try { return Default.LoadFromAssemblyName(assemblyName); } catch { }
+                if (TryLoadFromDefault(assemblyName) is Assembly awauiDefault)
+                    return awauiDefault;
             }
 
+            // 2. Prefer runtime implementation assemblies from .deps.json or the target output directory
             string? resolvedPath = _resolver?.ResolveAssemblyToPath(assemblyName);
             if (resolvedPath is null && !string.IsNullOrEmpty(_probeDirectory) && !string.IsNullOrEmpty(assemblyName.Name))
             {
                 string candidate = Path.Combine(_probeDirectory!, assemblyName.Name + ".dll");
                 if (File.Exists(candidate)) resolvedPath = candidate;
             }
-            if (resolvedPath is null && _referencePaths is not null && !string.IsNullOrEmpty(assemblyName.Name))
+            if (resolvedPath is not null && File.Exists(resolvedPath) && !IsReferenceAssemblyPath(resolvedPath))
             {
-                _referencePaths.TryGetValue(assemblyName.Name!, out resolvedPath);
+                if (TryLoadImplementationFromPath(resolvedPath) is Assembly localAsm)
+                    return localAsm;
             }
-            if (resolvedPath is not null && File.Exists(resolvedPath))
+
+            // 3. Defer BCL / shared-framework assemblies (e.g. System.Runtime) to the Default ALC
+            //    BEFORE consulting fallback MSBuild referencePaths, which may include ref/ assemblies.
+            if (TryLoadFromDefault(assemblyName) is Assembly frameworkAsm)
+                return frameworkAsm;
+
+            // 4. Fallback to MSBuild runtime reference paths (e.g. NuGet/project refs in unbuilt standalone mode)
+            if (_referencePaths is not null
+                && !string.IsNullOrEmpty(assemblyName.Name)
+                && _referencePaths.TryGetValue(assemblyName.Name!, out string? refPath)
+                && !string.IsNullOrEmpty(refPath)
+                && File.Exists(refPath))
             {
-                byte[] bytes = File.ReadAllBytes(resolvedPath);
-                using var ms = new MemoryStream(bytes, writable: false);
-                return LoadFromStream(ms);
+                if (TryLoadImplementationFromPath(refPath) is Assembly refAsm)
+                    return refAsm;
             }
 
             return null;
+        }
+
+        static Assembly? TryLoadFromDefault(AssemblyName assemblyName)
+        {
+            if (string.IsNullOrEmpty(assemblyName.Name))
+                return null;
+
+            foreach (Assembly loaded in Default.Assemblies)
+            {
+                if (string.Equals(loaded.GetName().Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase))
+                    return loaded;
+            }
+
+            try
+            {
+                return Default.LoadFromAssemblyName(assemblyName);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        Assembly? TryLoadImplementationFromPath(string path)
+        {
+            try
+            {
+                byte[] bytes = File.ReadAllBytes(path);
+                if (IsReferenceAssemblyImage(bytes))
+                    return null;
+                using var ms = new MemoryStream(bytes, writable: false);
+                return LoadFromStream(ms);
+            }
+            catch (BadImageFormatException)
+            {
+                return null;
+            }
+        }
+
+        internal static bool IsReferenceAssemblyPath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return false;
+
+            string normalized = path.Replace('\\', '/');
+            if (normalized.Contains("/ref/", StringComparison.OrdinalIgnoreCase)
+                || normalized.Contains("/refint/", StringComparison.OrdinalIgnoreCase)
+                || normalized.Contains(".Ref/", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            return false;
+        }
+
+        internal static bool IsReferenceAssemblyImage(byte[] peBytes)
+        {
+            try
+            {
+                using var ms = new MemoryStream(peBytes, writable: false);
+                using var peReader = new PEReader(ms);
+                if (!peReader.HasMetadata) return false;
+                MetadataReader mr = peReader.GetMetadataReader();
+                foreach (CustomAttributeHandle handle in mr.GetAssemblyDefinition().GetCustomAttributes())
+                {
+                    CustomAttribute attr = mr.GetCustomAttribute(handle);
+                    string? typeName = null;
+                    string? ns = null;
+                    if (attr.Constructor.Kind == HandleKind.MemberReference)
+                    {
+                        MemberReference memberRef = mr.GetMemberReference((MemberReferenceHandle)attr.Constructor);
+                        if (memberRef.Parent.Kind == HandleKind.TypeReference)
+                        {
+                            TypeReference tr = mr.GetTypeReference((TypeReferenceHandle)memberRef.Parent);
+                            typeName = mr.GetString(tr.Name);
+                            ns = mr.GetString(tr.Namespace);
+                        }
+                    }
+                    else if (attr.Constructor.Kind == HandleKind.MethodDefinition)
+                    {
+                        MethodDefinition md = mr.GetMethodDefinition((MethodDefinitionHandle)attr.Constructor);
+                        TypeDefinition td = mr.GetTypeDefinition(md.GetDeclaringType());
+                        typeName = mr.GetString(td.Name);
+                        ns = mr.GetString(td.Namespace);
+                    }
+                    if (string.Equals(typeName, "ReferenceAssemblyAttribute", StringComparison.Ordinal)
+                        && string.Equals(ns, "System.Runtime.CompilerServices", StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
         }
 
         protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)

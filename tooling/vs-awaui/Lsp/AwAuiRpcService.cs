@@ -32,6 +32,7 @@ namespace AwAUI.VisualStudio.Lsp
         int _nextId;
         string? _workspaceRoot;
         string? _customLspPath;
+        string? _lastFallbackStderr;
 
         private AwAuiRpcService() { }
 
@@ -143,10 +144,14 @@ namespace AwAUI.VisualStudio.Lsp
 
             if (!string.IsNullOrWhiteSpace(_workspaceRoot))
             {
-                string dbg = Path.Combine(_workspaceRoot!, "src", "tools", "AwAUI.LanguageServer", "bin", "Debug", "net11.0", "awaui-lsp.dll");
-                if (File.Exists(dbg)) return ("dotnet", $"\"{dbg}\"");
-                string rel = Path.Combine(_workspaceRoot!, "src", "tools", "AwAUI.LanguageServer", "bin", "Release", "net11.0", "awaui-lsp.dll");
-                if (File.Exists(rel)) return ("dotnet", $"\"{rel}\"");
+                string dbg11 = Path.Combine(_workspaceRoot!, "src", "tools", "AwAUI.LanguageServer", "bin", "Debug", "net11.0", "awaui-lsp.dll");
+                if (File.Exists(dbg11)) return ("dotnet", $"\"{dbg11}\"");
+                string dbg10 = Path.Combine(_workspaceRoot!, "src", "tools", "AwAUI.LanguageServer", "bin", "Debug", "net10.0", "awaui-lsp.dll");
+                if (File.Exists(dbg10)) return ("dotnet", $"\"{dbg10}\"");
+                string rel11 = Path.Combine(_workspaceRoot!, "src", "tools", "AwAUI.LanguageServer", "bin", "Release", "net11.0", "awaui-lsp.dll");
+                if (File.Exists(rel11)) return ("dotnet", $"\"{rel11}\"");
+                string rel10 = Path.Combine(_workspaceRoot!, "src", "tools", "AwAUI.LanguageServer", "bin", "Release", "net10.0", "awaui-lsp.dll");
+                if (File.Exists(rel10)) return ("dotnet", $"\"{rel10}\"");
             }
 
             return ("awaui-lsp", string.Empty);
@@ -267,7 +272,10 @@ namespace AwAUI.VisualStudio.Lsp
                     if (handled)
                         return result;
                 }
-                return new JObject { ["type"] = "error", ["error"] = "Failed to start awaui-lsp server. Ensure .NET 11 runtime is installed." };
+                string detail = string.IsNullOrWhiteSpace(_lastFallbackStderr)
+                    ? "Ensure .NET 10 or .NET 11 runtime is installed."
+                    : _lastFallbackStderr!.Trim();
+                return new JObject { ["type"] = "error", ["error"] = $"Failed to start awaui-lsp server. {detail}" };
             }
 
             JToken? raw = await SendFallbackRequestAsync(method, @params, ct).ConfigureAwait(false);
@@ -342,10 +350,24 @@ namespace AwAUI.VisualStudio.Lsp
                 if (!string.IsNullOrWhiteSpace(_workspaceRoot) && Directory.Exists(_workspaceRoot))
                     psi.WorkingDirectory = _workspaceRoot!;
 
+                _lastFallbackStderr = null;
                 proc = Process.Start(psi);
                 if (proc is null) return false;
 
-                proc.ErrorDataReceived += (_, _) => { };
+                var stderrBuf = new StringBuilder();
+                proc.ErrorDataReceived += (_, e) =>
+                {
+                    if (string.IsNullOrWhiteSpace(e.Data)) return;
+                    lock (stderrBuf)
+                    {
+                        if (stderrBuf.Length < 1024)
+                        {
+                            if (stderrBuf.Length > 0) stderrBuf.Append(' ');
+                            stderrBuf.Append(e.Data.Trim());
+                            _lastFallbackStderr = stderrBuf.ToString();
+                        }
+                    }
+                };
                 proc.BeginErrorReadLine();
 
                 _fallbackProc = proc;

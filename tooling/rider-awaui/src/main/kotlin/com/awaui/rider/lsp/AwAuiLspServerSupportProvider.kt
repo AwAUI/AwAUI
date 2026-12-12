@@ -20,13 +20,27 @@ object AwAuiServerLocator {
             ?.pluginPath?.toFile()?.let { File(it, "server") }
 
     private fun resolveDotnetExecutable(): String {
-        val candidates = listOf(
-            "/usr/local/share/dotnet/dotnet",
-            "/opt/homebrew/bin/dotnet",
-            File(System.getProperty("user.home"), ".dotnet/dotnet").absolutePath
-        )
+        val isWindows = System.getProperty("os.name").lowercase().contains("win")
+        val exeName = if (isWindows) "dotnet.exe" else "dotnet"
+        val candidates = buildList {
+            System.getenv("DOTNET_ROOT")?.takeIf { it.isNotBlank() }?.let {
+                add(File(it, exeName).absolutePath)
+            }
+            if (isWindows) {
+                System.getenv("ProgramFiles")?.takeIf { it.isNotBlank() }?.let {
+                    add(File(it, "dotnet\\dotnet.exe").absolutePath)
+                }
+                add("C:\\Program Files\\dotnet\\dotnet.exe")
+                add(File(System.getProperty("user.home"), ".dotnet\\dotnet.exe").absolutePath)
+            } else {
+                add("/usr/local/share/dotnet/dotnet")
+                add("/opt/homebrew/bin/dotnet")
+                add(File(System.getProperty("user.home"), ".dotnet/dotnet").absolutePath)
+            }
+        }
         for (p in candidates) {
-            if (File(p).canExecute()) return p
+            val f = File(p)
+            if (f.isFile && f.canExecute()) return p
         }
         return "dotnet"
     }
@@ -40,7 +54,9 @@ object AwAuiServerLocator {
             }
             project.basePath?.let { root ->
                 add(File(root, "src/tools/AwAUI.LanguageServer/bin/Debug/net11.0/awaui-lsp.dll"))
+                add(File(root, "src/tools/AwAUI.LanguageServer/bin/Debug/net10.0/awaui-lsp.dll"))
                 add(File(root, "src/tools/AwAUI.LanguageServer/bin/Release/net11.0/awaui-lsp.dll"))
+                add(File(root, "src/tools/AwAUI.LanguageServer/bin/Release/net10.0/awaui-lsp.dll"))
             }
         }
 
@@ -60,7 +76,9 @@ object AwAuiServerLocator {
         val candidates = buildList {
             pluginServerDir?.let { add(File(it, "AwAUI.HotReload.Agent.dll")) }
             project.basePath?.let { root ->
+                add(File(root, "src/tools/AwAUI.HotReload.Agent/bin/Debug/net10.0/AwAUI.HotReload.Agent.dll"))
                 add(File(root, "src/tools/AwAUI.HotReload.Agent/bin/Debug/net11.0/AwAUI.HotReload.Agent.dll"))
+                add(File(root, "src/tools/AwAUI.HotReload.Agent/bin/Release/net10.0/AwAUI.HotReload.Agent.dll"))
                 add(File(root, "src/tools/AwAUI.HotReload.Agent/bin/Release/net11.0/AwAUI.HotReload.Agent.dll"))
             }
         }

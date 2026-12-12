@@ -473,8 +473,10 @@ class AwAuiPreviewFileEditor(
     }
 
     private fun showError(msg: String) {
+        val singleLine = msg.replace(Regex("\\s+"), " ").trim()
         SwingUtilities.invokeLater {
-            errorLabel.text = msg
+            errorLabel.text = singleLine
+            errorLabel.toolTipText = msg
             errorLabel.isVisible = true
         }
     }

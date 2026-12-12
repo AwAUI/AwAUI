@@ -1,3 +1,8 @@
+; Explicitly associate .awaui with Visual Studio's native Core Text Editor so the
+; built-in XML Editor's wildcard content sniffer never hijacks files starting with '<'.
+[$RootKey$\Editors\{8B382828-6202-11D1-8870-0000F87579D2}\Extensions]
+"awaui"=dword:00000032
+
 [$RootKey$\TextMate\Repositories]
 "AwAUI"="$PackageFolder$\Grammars"
 

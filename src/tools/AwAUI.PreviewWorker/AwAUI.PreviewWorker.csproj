@@ -1,7 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <RollForward>LatestMajor</RollForward>
     <AssemblyName>awaui-preview</AssemblyName>
     <RootNamespace>AwAUI.PreviewWorker</RootNamespace>
     <IsPackable>false</IsPackable>

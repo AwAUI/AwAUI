@@ -438,7 +438,9 @@ export class AwAuiLspClient implements vscode.Disposable {
         for (const folder of vscode.workspace.workspaceFolders ?? []) {
             const root = folder.uri.fsPath;
             candidates.push(path.join(root, 'src', 'tools', 'AwAUI.LanguageServer', 'bin', 'Debug', 'net11.0', 'awaui-lsp.dll'));
+            candidates.push(path.join(root, 'src', 'tools', 'AwAUI.LanguageServer', 'bin', 'Debug', 'net10.0', 'awaui-lsp.dll'));
             candidates.push(path.join(root, 'src', 'tools', 'AwAUI.LanguageServer', 'bin', 'Release', 'net11.0', 'awaui-lsp.dll'));
+            candidates.push(path.join(root, 'src', 'tools', 'AwAUI.LanguageServer', 'bin', 'Release', 'net10.0', 'awaui-lsp.dll'));
         }
 
         for (const candidate of candidates) {

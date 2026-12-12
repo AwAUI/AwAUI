@@ -189,4 +189,114 @@ public class PreviewEndToEndTests
             foreach (var s in sessions.Values) s.Dispose();
         }
     }
+
+    [Fact]
+    public void PreviewSession_IgnoresCompileTimeReferenceAssembliesInReferencePaths()
+    {
+        // Regression test for issue #16: passing MSBuild ReferencePath entries containing
+        // [ReferenceAssembly] DLLs (e.g. Microsoft.NETCore.App.Ref/.../System.Runtime.dll)
+        // must never cause BadImageFormatException (0x80131058) during preview loading.
+        string tempDir = Path.Combine(Path.GetTempPath(), "awaui-refasm-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // Synthesize a real [assembly: ReferenceAssembly] DLL named System.Runtime.dll in a non-/ref/ folder
+            // so BOTH the path heuristic AND the PE metadata ReferenceAssemblyAttribute check are exercised!
+            string fakeRefDll = Path.Combine(tempDir, "System.Runtime.dll");
+            var syntaxTree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(
+                "[assembly: System.Runtime.CompilerServices.ReferenceAssembly]");
+            var coreRef = Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(typeof(object).Assembly.Location);
+            var runtimeRef = Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(
+                typeof(System.Runtime.CompilerServices.ReferenceAssemblyAttribute).Assembly.Location);
+            var comp = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
+                "System.Runtime",
+                new[] { syntaxTree },
+                new[] { coreRef, runtimeRef },
+                new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+            using (FileStream fs = File.Create(fakeRefDll))
+            {
+                var emitRes = comp.Emit(fs);
+                Assert.True(emitRes.Success, string.Join("\n", emitRes.Diagnostics));
+            }
+
+            // Also include any real SDK Microsoft.NETCore.App.Ref System.Runtime.dll if present on the machine
+            var refPaths = new List<string> { fakeRefDll };
+            string? dotnetRoot = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(typeof(object).Assembly.Location)));
+            if (!string.IsNullOrEmpty(dotnetRoot))
+            {
+                string packsDir = Path.Combine(dotnetRoot!, "packs", "Microsoft.NETCore.App.Ref");
+                if (Directory.Exists(packsDir))
+                {
+                    string? sdkRef = Directory.EnumerateFiles(packsDir, "System.Runtime.dll", SearchOption.AllDirectories).FirstOrDefault();
+                    if (!string.IsNullOrEmpty(sdkRef))
+                        refPaths.Add(sdkRef!);
+                }
+            }
+
+            // 1. Built-assembly path (LoadAssemblyAndMount)
+            using var session1 = new PreviewSession(320, 180, useTestTextEngine: true);
+            IReadOnlyList<PreviewVariantDescriptor> variants = session1.LoadAssemblyAndMount(
+                typeof(PreviewTestCard).Assembly.Location,
+                typeof(PreviewTestCard).FullName!,
+                referencePaths: refPaths);
+            Assert.NotEmpty(variants);
+            PreviewFrameOutput frame1 = session1.RenderFrame();
+            Assert.Null(frame1.Error);
+            Assert.True(frame1.PngBytes.Length > 64);
+
+            // 2. Standalone in-memory assembly path (LoadStandaloneBytesAndMount)
+            HotPatchCompileResult standalone = HotPatchCompiler.CompileStandalonePreview(
+                "<div id=\"ref-safe\" style=\"padding: 8px;\"><text>Ref Safe</text></div>",
+                Path.Combine(tempDir, "RefSafe.awaui"),
+                project: null);
+            Assert.True(standalone.Ok, standalone.Error);
+
+            using var session2 = new PreviewSession(320, 180, useTestTextEngine: true);
+            session2.LoadStandaloneBytesAndMount(
+                standalone.DllBytes!,
+                standalone.PdbBytes,
+                standalone.TargetTypeName!,
+                probeDirectory: tempDir,
+                referencePaths: refPaths);
+            PreviewFrameOutput frame2 = session2.RenderFrame();
+            Assert.Null(frame2.Error);
+            Assert.True(frame2.PngBytes.Length > 64);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ProjectContext_RuntimeReferencePaths_ExcludesRefAndRefintPaths()
+    {
+        var rawRefs = new[]
+        {
+            "/usr/local/share/dotnet/packs/Microsoft.NETCore.App.Ref/11.0.0/ref/net11.0/System.Runtime.dll",
+            @"C:\Users\dev\.nuget\packages\example\1.0.0\ref\net10.0\Example.dll",
+            "/workspace/app/obj/Debug/net11.0/refint/App.dll",
+            "/workspace/app/bin/Debug/net11.0/AwAUI.Shadcn.dll",
+            @"C:\Users\dev\.nuget\packages\awaui.shadcn\0.2.6\lib\net10.0\AwAUI.Shadcn.dll",
+        };
+
+        var ctx = new AwAUI.LanguageServer.Workspace.ProjectContext(
+            projectPath: Path.Combine(Path.GetTempPath(), "Sample.csproj"),
+            rootNamespace: "Sample",
+            assemblyName: "Sample",
+            targetFramework: "net11.0",
+            targetPath: null,
+            extraMarkupNamespaces: Array.Empty<string>(),
+            builtInMarkupNamespaces: Array.Empty<string>(),
+            referencePaths: rawRefs,
+            compileFiles: Array.Empty<string>(),
+            awauiFiles: Array.Empty<string>(),
+            importsFiles: Array.Empty<string>(),
+            tailwindStylesheets: Array.Empty<string>(),
+            globalStylesheets: Array.Empty<string>());
+
+        Assert.Equal(5, ctx.ReferencePaths.Count);
+        Assert.Equal(2, ctx.RuntimeReferencePaths.Count);
+        Assert.All(ctx.RuntimeReferencePaths, p => Assert.EndsWith("AwAUI.Shadcn.dll", p, StringComparison.OrdinalIgnoreCase));
+    }
 }
