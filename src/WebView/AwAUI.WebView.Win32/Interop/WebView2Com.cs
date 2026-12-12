@@ -19,6 +19,13 @@ public static class WebView2VtableSlots
     public const int Env_CreateCoreWebView2Controller = 3;
     public const int Env_CreateWebResourceResponse = 4;
 
+    // ICoreWebView2Environment10 (IID: EE0EB9DF-6F12-46CE-B53F-3F47B9C928E0)
+    public const int Env10_CreateCoreWebView2ControllerOptions = 20;
+    public const int Env10_CreateCoreWebView2ControllerWithOptions = 21;
+
+    // ICoreWebView2ControllerOptions (IID: 12AAE616-8CCB-44EC-BCB3-EB1831881635)
+    public const int ControllerOptions_put_IsInPrivateModeEnabled = 6;
+
     // ICoreWebView2Controller (IID: 4D00C0D1-9434-4EB6-8078-8697A560334F)
     public const int Controller_put_IsVisible = 4;
     public const int Controller_put_Bounds = 6;
@@ -84,6 +91,7 @@ internal static class WebView2Guids
 {
     public static readonly Guid IUnknown = new("00000000-0000-0000-C000-000000000046");
     public static readonly Guid ICoreWebView2Controller2 = new("C979903E-D4CA-4228-92EB-47EE3FA96EAB");
+    public static readonly Guid ICoreWebView2Environment10 = new("EE0EB9DF-6F12-46CE-B53F-3F47B9C928E0");
     public static readonly Guid CreateEnvironmentCompletedHandler = new("4E8A3389-C9D8-4BD2-B6B5-124FEE6CC14D");
     public static readonly Guid CreateControllerCompletedHandler = new("6C4819F3-C9B7-4260-8127-C9F5BDE7F68C");
     public static readonly Guid ExecuteScriptCompletedHandler = new("49511172-CC67-4BCA-9923-137112F4C4CC");
@@ -155,6 +163,13 @@ internal static unsafe class WebView2Com
     {
         IntPtr vtbl = *(IntPtr*)comPtr;
         return ((IntPtr*)vtbl)[slotIndex];
+    }
+
+    public static void AddRef(IntPtr comPtr)
+    {
+        if (comPtr == IntPtr.Zero) return;
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, uint>)GetVtableSlot(comPtr, WebView2VtableSlots.IUnknown_AddRef);
+        fn(comPtr);
     }
 
     public static int QueryInterface(IntPtr comPtr, in Guid iid, out IntPtr result)
