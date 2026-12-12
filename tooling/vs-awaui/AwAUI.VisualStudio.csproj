@@ -7,7 +7,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>AwAUI.VisualStudio</RootNamespace>
     <AssemblyName>AwAUI.VisualStudio</AssemblyName>
-    <Version>0.2.7</Version>
+    <Version>0.2.8</Version>
 
     <!-- VSSDK VSIX build properties -->
     <GeneratePkgDefFile>true</GeneratePkgDefFile>
