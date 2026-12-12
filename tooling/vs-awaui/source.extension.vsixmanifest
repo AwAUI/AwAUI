@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Id="AwAUI.VisualStudio.9f2e4a71-6c40-4d3b-9b7a-21c5e8a4c011" Version="0.2.6" Language="en-US" Publisher="awaui" />
+    <Identity Id="AwAUI.VisualStudio.9f2e4a71-6c40-4d3b-9b7a-21c5e8a4c011" Version="0.2.7" Language="en-US" Publisher="awaui" />
     <DisplayName>AwAUI for Visual Studio</DisplayName>
     <Description xml:space="preserve">Official AwAUI (.awaui) tooling for Visual Studio: native editor with side-by-side Split Live Preview, TextMate syntax highlighting, Roslyn/CSS4/Tailwind LSP, and F5 Hot Reload.</Description>
     <MoreInfo>https://awaui.com</MoreInfo>

@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.awaui"
-version = (findProperty("pluginVersion") as String?)?.takeIf { it.isNotBlank() } ?: "0.2.6"
+version = (findProperty("pluginVersion") as String?)?.takeIf { it.isNotBlank() } ?: "0.2.7"
 
 repositories {
     mavenCentral()
@@ -101,9 +101,9 @@ val stageAwAuiServer by tasks.registering(Copy::class) {
         }
         else -> {
             // Local development fallback when building without pre-staged dotnet publish output
-            from(File(repoRoot, "src/tools/AwAUI.LanguageServer/bin/Release/net11.0"))
-            from(File(repoRoot, "src/tools/AwAUI.PreviewWorker/bin/Release/net11.0"))
-            from(File(repoRoot, "src/tools/AwAUI.HotReload.Agent/bin/Release/net11.0")) {
+            from(File(repoRoot, "src/tools/AwAUI.LanguageServer/bin/Release/net10.0"))
+            from(File(repoRoot, "src/tools/AwAUI.PreviewWorker/bin/Release/net10.0"))
+            from(File(repoRoot, "src/tools/AwAUI.HotReload.Agent/bin/Release/net10.0")) {
                 include("AwAUI.HotReload.Agent.dll")
             }
             exclude("*.pdb")
