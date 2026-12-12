@@ -2,7 +2,7 @@
   "name": "vscode-awaui",
   "displayName": "AwAUI",
   "description": "Full IDE tooling for AwAUI (.awaui): syntax highlighting, Roslyn/CSS4/Tailwind v4 IntelliSense, interactive Live Preview, and F5 Debug Hot Reload.",
-  "version": "0.2.4",
+  "version": "0.2.6",
   "publisher": "awaui",
   "icon": "icon.png",
   "license": "MIT",
