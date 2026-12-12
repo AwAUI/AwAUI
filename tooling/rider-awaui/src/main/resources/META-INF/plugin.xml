@@ -19,6 +19,14 @@
             language="AwAUI"
             implementationClass="com.awaui.rider.lang.AwAuiSyntaxHighlighterFactory" />
 
+        <lang.parserDefinition
+            language="AwAUI"
+            implementationClass="com.awaui.rider.lang.AwAuiParserDefinition" />
+
+        <lang.foldingBuilder
+            language="AwAUI"
+            implementationClass="com.awaui.rider.lang.AwAuiFoldingBuilder" />
+
         <colorSettingsPage
             implementation="com.awaui.rider.lang.AwAuiColorSettingsPage" />
 

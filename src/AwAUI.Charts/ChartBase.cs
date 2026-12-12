@@ -351,13 +351,14 @@ public abstract partial class ChartBase : Control
         if (overlayChanged)
             _overlayVersion++;
 
+        var plotChildren = new NodeList();
         var canvasChildren = new NodeList();
         var dataLayer = new DrawingSurface
         {
-            Width = plotW,
-            Height = plotH,
+            Width = Responsive ? null : plotW,
+            Height = Responsive ? null : plotH,
             Style = Responsive
-                ? $"position:absolute;left:0;top:0;right:0;height:{Fmt(plotH)}px;"
+                ? "position:absolute;left:0;top:0;right:0;bottom:0;width:100%;height:100%;"
                 : $"position:absolute;left:0;top:0;width:{Fmt(plotW)}px;height:{Fmt(plotH)}px;",
             Draw = _drawDataLayer,
             PaintVersion = _dataVersion,
@@ -367,16 +368,16 @@ public abstract partial class ChartBase : Control
         };
         dataLayer.Attributes["part"] = "vector";
         dataLayer.Attributes["aria-hidden"] = "true";
-        canvasChildren.Add(dataLayer);
+        plotChildren.Add(dataLayer);
 
         if (SupportsSplitOverlay)
         {
             var overlayLayer = new DrawingSurface
             {
-                Width = plotW,
-                Height = plotH,
+                Width = Responsive ? null : plotW,
+                Height = Responsive ? null : plotH,
                 Style = Responsive
-                    ? $"position:absolute;left:0;top:0;right:0;height:{Fmt(plotH)}px;pointer-events:none;"
+                    ? "position:absolute;left:0;top:0;right:0;bottom:0;width:100%;height:100%;pointer-events:none;"
                     : $"position:absolute;left:0;top:0;width:{Fmt(plotW)}px;height:{Fmt(plotH)}px;pointer-events:none;",
                 Draw = _drawOverlayLayer,
                 PaintVersion = _overlayVersion,
@@ -385,7 +386,7 @@ public abstract partial class ChartBase : Control
             };
             overlayLayer.Attributes["part"] = "overlay";
             overlayLayer.Attributes["aria-hidden"] = "true";
-            canvasChildren.Add(overlayLayer);
+            plotChildren.Add(overlayLayer);
         }
 
         PopulatePlotCanvas(canvasChildren, plotBounds, highlighted);
@@ -408,16 +409,19 @@ public abstract partial class ChartBase : Control
             Style = canvasStyle,
             Children = canvasChildren,
         };
+        plotChildren.Add(canvas);
 
         string plotStyle = canvasStyle + (_plotFocusVisible.Value ? "outline:2px solid var(--aw-accent, #2563eb);outline-offset:2px;" : "");
         var plotHost = new Div
         {
             Ref = _plotRef,
             Style = plotStyle,
-            Children = { canvas },
+            Children = plotChildren,
             OnPointerMove = e =>
             {
-                var rect = (e.CurrentTarget as Element)?.GetBoundingClientRect() ?? plotBounds;
+                var rect = _dataSurfaceRef.Current?.GetBoundingClientRect()
+                    ?? (e.CurrentTarget as Element)?.GetBoundingClientRect()
+                    ?? plotBounds;
                 float bw = rect.Width > 0 ? rect.Width : plotW;
                 float bh = rect.Height > 0 ? rect.Height : plotH;
                 var local = new Point(e.Position.X - rect.X, e.Position.Y - rect.Y);

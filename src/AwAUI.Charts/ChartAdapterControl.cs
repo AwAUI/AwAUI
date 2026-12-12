@@ -239,13 +239,14 @@ public abstract partial class ChartAdapterControl : Control
             root.Children.Add(titleNode);
         }
 
+        var plotChildren = new NodeList();
         var canvasChildren = new NodeList();
         var dataSurface = new DrawingSurface
         {
-            Width = effectiveSize.Width,
-            Height = effectiveSize.Height,
+            Width = Responsive ? null : effectiveSize.Width,
+            Height = Responsive ? null : effectiveSize.Height,
             Style = Responsive
-                ? $"position:absolute;left:0;top:0;right:0;height:{Fmt(effectiveSize.Height)}px;"
+                ? "position:absolute;left:0;top:0;right:0;bottom:0;width:100%;height:100%;"
                 : $"position:absolute;left:0;top:0;width:{Fmt(effectiveSize.Width)}px;height:{Fmt(effectiveSize.Height)}px;",
             Draw = _drawDataLayer,
             PaintVersion = _dataVersion,
@@ -255,14 +256,14 @@ public abstract partial class ChartAdapterControl : Control
         };
         dataSurface.Attributes["part"] = "vector";
         dataSurface.Attributes["aria-hidden"] = "true";
-        canvasChildren.Add(dataSurface);
+        plotChildren.Add(dataSurface);
 
         var overlaySurface = new DrawingSurface
         {
-            Width = effectiveSize.Width,
-            Height = effectiveSize.Height,
+            Width = Responsive ? null : effectiveSize.Width,
+            Height = Responsive ? null : effectiveSize.Height,
             Style = Responsive
-                ? $"position:absolute;left:0;top:0;right:0;height:{Fmt(effectiveSize.Height)}px;pointer-events:none;"
+                ? "position:absolute;left:0;top:0;right:0;bottom:0;width:100%;height:100%;pointer-events:none;"
                 : $"position:absolute;left:0;top:0;width:{Fmt(effectiveSize.Width)}px;height:{Fmt(effectiveSize.Height)}px;pointer-events:none;",
             Draw = _drawOverlayLayer,
             PaintVersion = _overlayVersion,
@@ -271,7 +272,7 @@ public abstract partial class ChartAdapterControl : Control
         };
         overlaySurface.Attributes["part"] = "overlay";
         overlaySurface.Attributes["aria-hidden"] = "true";
-        canvasChildren.Add(overlaySurface);
+        plotChildren.Add(overlaySurface);
 
         if (KeyboardNavigationEnabled)
         {
@@ -307,11 +308,13 @@ public abstract partial class ChartAdapterControl : Control
             ? $"width:100%;height:{Fmt(Height)}px;position:relative;overflow:hidden;"
             : $"width:{Fmt(Width)}px;height:{Fmt(Height)}px;position:relative;overflow:hidden;";
 
+        plotChildren.Add(new Canvas { Style = hostStyle, Children = canvasChildren });
+
         var plotHost = new Div
         {
             Ref = _hostRef,
             Style = hostStyle,
-            Children = { new Canvas { Style = hostStyle, Children = canvasChildren } },
+            Children = plotChildren,
             OnPointerDown = e =>
             {
                 var size = ResolveInteractionSize(e.CurrentTarget as Element, effectiveSize, out var origin);

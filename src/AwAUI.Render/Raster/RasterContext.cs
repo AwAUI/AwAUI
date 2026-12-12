@@ -1987,7 +1987,8 @@ internal sealed partial class RasterContext
 
     /// <summary>源像素完全透明时该混合 / 合成模式是否保持目标不变。Src 与 Clear 会写入透明，DstIn 会把目标裁掉。</summary>
     static bool TransparentSourceIsIdentity(BlendMode mode) =>
-        mode is not (BlendMode.Src or BlendMode.Clear or BlendMode.DstIn);
+        mode is not (BlendMode.Src or BlendMode.Clear or BlendMode.DstIn
+            or BlendMode.SrcIn or BlendMode.SrcOut or BlendMode.DstAtop);
 
     // ---------------- 离屏图层位图池 ----------------
     // 透明度 / 混合模式 / 滤镜图层每帧都要一张与图层范围同尺寸的离屏位图。逐帧 new Bitmap 是一次本机分配加整幅清零，

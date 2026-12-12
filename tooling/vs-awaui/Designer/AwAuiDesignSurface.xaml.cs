@@ -121,16 +121,33 @@ namespace AwAUI.VisualStudio.Designer
                 safeMode = DisableProjectCodeToggle.IsChecked == true;
             });
 
-            JObject? reply = await AwAuiRpcService.Instance
-                .OpenPreviewAsync(_sessionId, filePath, variantId ?? _activeVariantId, textOverride, safeMode)
-                .ConfigureAwait(false);
+            JObject? reply;
+            try
+            {
+                reply = await AwAuiRpcService.Instance
+                    .OpenPreviewAsync(_sessionId, filePath, variantId ?? _activeVariantId, textOverride, safeMode)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                await Dispatcher.InvokeAsync(() => ShowError(ex.Message, needsBuild: false));
+                return;
+            }
 
-            await Dispatcher.InvokeAsync(() => ApplyReply(reply));
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (reply is null)
+                    ShowError("AwAUI preview server returned no response. Try rebuilding or reloading the preview.", needsBuild: false);
+                else
+                    ApplyReply(reply);
+            });
         }
 
         public void ScheduleLiveUpdate(string filePath, string unsavedText, int debounceMs = 150)
         {
-            if (_disposed || string.IsNullOrWhiteSpace(_currentFilePath)) return;
+            if (_disposed || string.IsNullOrWhiteSpace(filePath)) return;
+            if (string.IsNullOrWhiteSpace(_currentFilePath))
+                _currentFilePath = filePath;
 
             _liveEditCts?.Cancel();
             _liveEditCts?.Dispose();
@@ -207,12 +224,17 @@ namespace AwAUI.VisualStudio.Designer
 
         void ApplyReply(JObject? reply)
         {
-            if (_disposed || reply is null) return;
+            if (_disposed) return;
+            if (reply is null)
+            {
+                ShowError("Preview server returned no response.", needsBuild: false);
+                return;
+            }
             string type = reply["type"]?.ToString() ?? string.Empty;
 
-            if (type == "noop")
+            if (type == "noop" || type == "ignored")
             {
-                if (_sessionOpened && !_reattachReloadInFlight && !string.IsNullOrWhiteSpace(_currentFilePath))
+                if (!_reattachReloadInFlight && !string.IsNullOrWhiteSpace(_currentFilePath))
                 {
                     _reattachReloadInFlight = true;
                     _ = ReloadAsync();
@@ -1091,9 +1113,11 @@ namespace AwAUI.VisualStudio.Designer
 
         void ShowError(string msg, bool needsBuild)
         {
+            _reattachReloadInFlight = false;
             ErrorText.Text = msg;
             BuildProjectButton.Visibility = needsBuild ? Visibility.Visible : Visibility.Collapsed;
             ErrorBanner.Visibility = Visibility.Visible;
+            SetStatus(needsBuild ? "Build required" : "Preview error");
         }
 
         void HideError() => ErrorBanner.Visibility = Visibility.Collapsed;

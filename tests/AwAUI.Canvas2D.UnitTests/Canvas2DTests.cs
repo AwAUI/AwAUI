@@ -268,6 +268,119 @@ public sealed partial class Canvas2DTests
         Assert.Equal(Color.Transparent, bmp.GetPixel(80, 80));
     }
 
+    [Fact]
+    public void InvalidCssColor_PreservesPreviousStyle_PerHtml5Spec()
+    {
+        using var dc = new DrawingContext();
+        var ctx = new Canvas2DContext(dc, new TestTextEngine(), new Size(64, 64));
+
+        ctx.FillStyle = "#00ff00";
+        ctx.FillStyle = "not-a-valid-color";
+        ctx.StrokeStyle = "#0000ff";
+        ctx.StrokeStyle = "???";
+
+        Assert.False(CanvasStyle.FromCss("not-a-valid-color").IsValid);
+        Assert.True(ctx.FillStyle.IsValid);
+
+        ctx.FillRect(0, 0, 32, 32);
+        ctx.LineWidth = 6f;
+        ctx.StrokeRect(40, 10, 16, 16);
+
+        using var bmp = RenderToBitmap(dc.Finish(), 64, 64);
+        Assert.Equal(Color.FromRgb(0, 255, 0), bmp.GetPixel(16, 16));
+        Assert.Equal(Color.FromRgb(0, 0, 255), bmp.GetPixel(40, 18));
+    }
+
+    [Fact]
+    public void CurrentPath_StrokeUnderScaledCtm_TransformsLineWidth()
+    {
+        using var dc = new DrawingContext();
+        var ctx = new Canvas2DContext(dc, new TestTextEngine(), new Size(100, 100));
+
+        // Build horizontal line at y = 50 in identity space, then scale(1, 5) before stroke() with lineWidth = 4.
+        // Effective vertical stroke thickness must be 4 * 5 = 20px (covering y = 42..58), not 4px.
+        ctx.BeginPath();
+        ctx.MoveTo(10, 50);
+        ctx.LineTo(90, 50);
+        ctx.Scale(1f, 5f);
+        ctx.LineWidth = 4f;
+        ctx.StrokeStyle = "#ff0000";
+        ctx.Stroke();
+
+        using var bmp = RenderToBitmap(dc.Finish(), 100, 100);
+        Assert.Equal(Color.FromRgb(255, 0, 0), bmp.GetPixel(50, 44));
+        Assert.Equal(Color.FromRgb(255, 0, 0), bmp.GetPixel(50, 56));
+    }
+
+    [Fact]
+    public void StrokeText_EmitsStrokedGlyphOutlinesInsteadOfFillGlyphRun()
+    {
+        using var dc = new DrawingContext();
+        var ctx = new Canvas2DContext(dc, new TestTextEngine(), new Size(200, 80));
+
+        ctx.Font = "24px sans-serif";
+        ctx.StrokeStyle = "#112233";
+        ctx.LineWidth = 2f;
+        ctx.StrokeText("AwA", 10, 50);
+
+        var dl = dc.Finish();
+        Assert.True(HasDrawOp(dl, DrawOp.StrokePath), "StrokeText should stroke glyph outlines via StrokePath");
+        Assert.False(HasDrawOp(dl, DrawOp.DrawGlyphRun), "StrokeText must not emit filled DrawGlyphRun");
+    }
+
+    [Fact]
+    public void GlobalCompositeOperation_DestinationIn_DoesNotDoubleBlendInsideLayer()
+    {
+        using var dc = new DrawingContext();
+        var ctx = new Canvas2DContext(dc, new TestTextEngine(), new Size(80, 80));
+
+        // Fill red square (10..70, 10..70)
+        ctx.FillStyle = "#ff0000";
+        ctx.FillRect(10, 10, 60, 60);
+
+        // Mask with DestinationIn on (30..50, 30..50): center must remain red, outside mask must be cleared!
+        ctx.GlobalCompositeOperation = CanvasCompositeOperation.DestinationIn;
+        ctx.FillStyle = "#ffffff";
+        ctx.FillRect(30, 30, 20, 20);
+
+        using var bmp = RenderToBitmap(dc.Finish(), 80, 80);
+        Assert.Equal(Color.FromRgb(255, 0, 0), bmp.GetPixel(40, 40));
+        Assert.Equal(Color.Transparent, bmp.GetPixel(15, 15));
+    }
+
+    [Theory]
+    [InlineData(CanvasCompositeOperation.SourceIn, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0)]
+    [InlineData(CanvasCompositeOperation.SourceOut, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255)]
+    [InlineData(CanvasCompositeOperation.SourceAtop, 255, 0, 0, 255, 0, 0, 255, 255, 0, 0, 0, 0)]
+    [InlineData(CanvasCompositeOperation.DestinationOver, 255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 255)]
+    [InlineData(CanvasCompositeOperation.DestinationAtop, 0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 255, 255)]
+    [InlineData(CanvasCompositeOperation.Xor, 255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 255, 255)]
+    public void PorterDuffCompositeModes_RenderAccurately(
+        CanvasCompositeOperation op,
+        byte dstOnlyR, byte dstOnlyG, byte dstOnlyB, byte dstOnlyA,
+        byte overlapR, byte overlapG, byte overlapB, byte overlapA,
+        byte srcOnlyR, byte srcOnlyG, byte srcOnlyB, byte srcOnlyA)
+    {
+        using var dc = new DrawingContext();
+        var ctx = new Canvas2DContext(dc, new TestTextEngine(), new Size(90, 60));
+
+        // Destination: opaque red on x=10..50, y=10..50
+        ctx.FillStyle = "#ff0000";
+        ctx.FillRect(10, 10, 40, 40);
+
+        // Source: opaque blue on x=30..70, y=10..50
+        ctx.GlobalCompositeOperation = op;
+        ctx.FillStyle = "#0000ff";
+        ctx.FillRect(30, 10, 40, 40);
+
+        using var bmp = RenderToBitmap(dc.Finish(), 90, 60);
+
+        // Sample destination-only (20, 30), overlap (40, 30), source-only (60, 30)
+        Assert.Equal(Color.FromRgba(dstOnlyR, dstOnlyG, dstOnlyB, dstOnlyA), bmp.GetPixel(20, 30));
+        Assert.Equal(Color.FromRgba(overlapR, overlapG, overlapB, overlapA), bmp.GetPixel(40, 30));
+        Assert.Equal(Color.FromRgba(srcOnlyR, srcOnlyG, srcOnlyB, srcOnlyA), bmp.GetPixel(60, 30));
+    }
+
     // ------------------------------------------------------------ Helpers
 
     static Bitmap RenderToBitmap(DisplayList dl, int width, int height)

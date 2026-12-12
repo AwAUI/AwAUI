@@ -233,10 +233,19 @@ namespace AwAUI.VisualStudio.Designer
         public IWpfTextViewMargin? CreateMargin(IWpfTextViewHost wpfTextViewHost, IWpfTextViewMargin marginContainer)
         {
             string? filePath = null;
-            if (TextDocumentFactoryService is not null
-                && TextDocumentFactoryService.TryGetTextDocument(wpfTextViewHost.TextView.TextDataModel.DocumentBuffer, out ITextDocument doc))
+            ITextBuffer buffer = wpfTextViewHost.TextView.TextDataModel.DocumentBuffer;
+            if (TextDocumentFactoryService is not null)
             {
-                filePath = doc.FilePath;
+                if (TextDocumentFactoryService.TryGetTextDocument(wpfTextViewHost.TextView.TextDataModel.DocumentBuffer, out ITextDocument doc))
+                {
+                    filePath = doc.FilePath;
+                    buffer = wpfTextViewHost.TextView.TextDataModel.DocumentBuffer;
+                }
+                else if (TextDocumentFactoryService.TryGetTextDocument(wpfTextViewHost.TextView.TextBuffer, out ITextDocument fallbackDoc))
+                {
+                    filePath = fallbackDoc.FilePath;
+                    buffer = wpfTextViewHost.TextView.TextBuffer;
+                }
             }
 
             if (string.IsNullOrWhiteSpace(filePath))
@@ -247,7 +256,7 @@ namespace AwAUI.VisualStudio.Designer
                 AwAuiEditorPreviewController.PropertyKey,
                 () => new AwAuiEditorPreviewController(startWithPreview));
 
-            return new AwAuiRightPreviewMargin(wpfTextViewHost, filePath!, controller, ServiceProvider);
+            return new AwAuiRightPreviewMargin(wpfTextViewHost, buffer, filePath!, controller, ServiceProvider);
         }
     }
 
@@ -275,12 +284,13 @@ namespace AwAUI.VisualStudio.Designer
 
         public AwAuiRightPreviewMargin(
             IWpfTextViewHost host,
+            ITextBuffer buffer,
             string filePath,
             AwAuiEditorPreviewController controller,
             IServiceProvider? serviceProvider)
         {
             _host = host;
-            _buffer = host.TextView.TextDataModel.DocumentBuffer;
+            _buffer = buffer;
             _filePath = filePath;
             _controller = controller;
             _serviceProvider = serviceProvider;
@@ -362,7 +372,17 @@ namespace AwAUI.VisualStudio.Designer
             if (AwAuiPackage.Current?.Options.LiveUpdateWhileTyping == false) return;
             string text = e.After.GetText();
             if (_controller.IsPreviewVisible)
-                _surface.ScheduleLiveUpdate(_filePath, text, debounceMs: 150);
+            {
+                if (!_openedOnce)
+                {
+                    _openedOnce = true;
+                    _ = _surface.OpenDocumentAsync(_filePath, variantId: null, textOverride: text);
+                }
+                else
+                {
+                    _surface.ScheduleLiveUpdate(_filePath, text, debounceMs: 150);
+                }
+            }
             AwAuiBuildSyncService.NotifyBufferChanged(_filePath, text, excludeSurface: _surface);
         }
 

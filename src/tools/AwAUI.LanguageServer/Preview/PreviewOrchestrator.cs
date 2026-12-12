@@ -181,6 +181,7 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
                 assemblyPath = project.TargetPath,
                 componentType,
                 variantId,
+                referencePaths = project.ReferencePaths,
             });
 
             string mountReply = await SendWorkerRequestAsync(id, mountCmd, ct).ConfigureAwait(false);
@@ -251,6 +252,7 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
             componentType = standalone.TargetTypeName,
             variantId,
             probeDirectory = probeDir,
+            referencePaths = project?.ReferencePaths,
         });
 
         return await SendWorkerRequestAsync(id, mountBytesCmd, ct).ConfigureAwait(false);
@@ -284,7 +286,9 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
     public async Task<string> ApplyLiveEditAsync(string uri, string? textOverride, CancellationToken ct, string sessionId = "default")
     {
         if (_workerSession is null || !_workerSession.IsOpen)
-            return JsonSerializer.Serialize(new { type = "ignored", reason = "No active preview." });
+        {
+            return await OpenPreviewAsync(uri, variantId: null, ct, sessionId, textOverride, disableProjectCode: false).ConfigureAwait(false);
+        }
 
         string? filePath = AwAuiLanguageService.TryGetLocalPath(uri) ?? (File.Exists(uri) ? uri : null);
         if (string.IsNullOrEmpty(filePath))
@@ -324,10 +328,11 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
             return await SendStylePatchToSessionAsync(sessionId, id, $"preview:{Path.GetFileName(filePath)}", content, isApp: false, ct).ConfigureAwait(false);
         }
 
-        // If this session was mounted in standalone/safe mode, recompile standalone seamlessly
-        if (_sessions.TryGetValue(sessionId, out SessionRecord? rec) && rec.IsStandalone)
+        // If this session was never mounted (e.g. initial open had a compile/load error) or was mounted
+        // in standalone/safe mode, re-run OpenPreviewAsync so fixing the error immediately restores preview!
+        if (!_sessions.TryGetValue(sessionId, out SessionRecord? rec) || rec.IsStandalone)
         {
-            return await OpenPreviewAsync(uri, variantId: null, ct, sessionId, content, rec.DisableProjectCode).ConfigureAwait(false);
+            return await OpenPreviewAsync(uri, variantId: null, ct, sessionId, content, rec?.DisableProjectCode == true).ConfigureAwait(false);
         }
 
         // L2 In-Memory Roslyn Hot-Swap Patch (~50-70ms, state-preserving!)

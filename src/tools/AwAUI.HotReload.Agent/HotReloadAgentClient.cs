@@ -460,6 +460,11 @@ public sealed class HotReloadAgentClient : IDisposable
                     if (string.Equals(loaded.GetName().Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase))
                         return loaded;
                 }
+                try
+                {
+                    return targetAlc.LoadFromAssemblyName(assemblyName);
+                }
+                catch { }
             }
             // 2. Fallback to already-loaded assemblies in the process
             foreach (Assembly loaded in AppDomain.CurrentDomain.GetAssemblies())

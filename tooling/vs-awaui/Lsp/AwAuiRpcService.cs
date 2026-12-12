@@ -338,6 +338,7 @@ namespace AwAUI.VisualStudio.Lsp
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                 };
+                StripVisualStudioMsBuildEnv(psi);
                 if (!string.IsNullOrWhiteSpace(_workspaceRoot) && Directory.Exists(_workspaceRoot))
                     psi.WorkingDirectory = _workspaceRoot!;
 
@@ -591,6 +592,24 @@ namespace AwAUI.VisualStudio.Lsp
                 }
             }
             return contentLength;
+        }
+
+        internal static void StripVisualStudioMsBuildEnv(ProcessStartInfo psi)
+        {
+            string[] varsToClear =
+            {
+                "MSBUILD_EXE_PATH",
+                "MSBuildSDKsPath",
+                "MSBuildExtensionsPath",
+                "MSBuildExtensionsPath32",
+                "MSBuildExtensionsPath64",
+                "MSBuildLoadMicrosoftTargetsReadOnly",
+                "MSBuildUserExtensionsPath",
+                "VSToolsPath",
+                "VisualStudioVersion",
+            };
+            foreach (string name in varsToClear)
+                psi.EnvironmentVariables.Remove(name);
         }
 
         public void Dispose()

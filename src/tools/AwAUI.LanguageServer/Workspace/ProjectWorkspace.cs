@@ -118,7 +118,8 @@ public sealed class ProjectContext
         IReadOnlyList<string> awauiFiles,
         IReadOnlyList<string> importsFiles,
         IReadOnlyList<string> tailwindStylesheets,
-        IReadOnlyList<string> globalStylesheets)
+        IReadOnlyList<string> globalStylesheets,
+        bool isFallback = false)
     {
         ProjectPath = Path.GetFullPath(projectPath);
         ProjectDir = Path.GetDirectoryName(ProjectPath) ?? string.Empty;
@@ -133,6 +134,8 @@ public sealed class ProjectContext
         ReferencePaths = referencePaths;
         TailwindStylesheets = tailwindStylesheets;
         GlobalStylesheets = globalStylesheets;
+        IsFallback = isFallback;
+        CreatedUtc = DateTime.UtcNow;
 
         foreach (string f in compileFiles)
         {
@@ -158,6 +161,8 @@ public sealed class ProjectContext
 
     public string ProjectPath { get; }
     public string ProjectDir { get; }
+    public bool IsFallback { get; }
+    public DateTime CreatedUtc { get; }
     public string RootNamespace { get; }
     public string AssemblyName { get; }
     public string TargetFramework { get; }
@@ -631,16 +636,28 @@ public sealed class ProjectContext
         }
 
         var refs = new List<MetadataReference>(ReferencePaths.Count);
+        var seenRefNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string r in ReferencePaths)
         {
             MetadataReference? mr = MetadataReferenceCache.TryGet(r);
             if (mr is not null)
+            {
                 refs.Add(mr);
+                seenRefNames.Add(Path.GetFileNameWithoutExtension(r));
+            }
         }
 
-        if (refs.Count == 0)
+        if (refs.Count == 0 || IsFallback)
         {
-            refs.AddRange(MetadataReferenceCache.GetDefaultTrustedReferences());
+            foreach (MetadataReference tpa in MetadataReferenceCache.GetDefaultTrustedReferences())
+            {
+                if (tpa is PortableExecutableReference pe && !string.IsNullOrEmpty(pe.FilePath)
+                    && !seenRefNames.Add(Path.GetFileNameWithoutExtension(pe.FilePath)))
+                {
+                    continue;
+                }
+                refs.Add(tpa);
+            }
         }
 
         var compOptions = new CSharpCompilationOptions(
@@ -1358,7 +1375,14 @@ public sealed class WorkspaceManager
                 return null;
         }
 
-        return _projects.GetOrAdd(projectPath, LoadProject);
+        ProjectContext ctx = _projects.GetOrAdd(projectPath, LoadProject);
+        if (ctx.IsFallback && (DateTime.UtcNow - ctx.CreatedUtc).TotalSeconds >= 5.0)
+        {
+            ProjectContext refreshed = LoadProject(projectPath);
+            _projects[projectPath] = refreshed;
+            return refreshed;
+        }
+        return ctx;
     }
 
     public ProjectContext? ReloadProject(string projectPath)
@@ -1480,6 +1504,26 @@ public sealed class WorkspaceManager
         }
     }
 
+    static void SanitizeMsBuildEnvironment(ProcessStartInfo psi)
+    {
+        // Visual Studio's devenv.exe injects Desktop MSBuild variables into child processes;
+        // strip them so `dotnet msbuild` resolves the .NET SDK's own MSBuild cleanly.
+        string[] varsToClear =
+        {
+            "MSBUILD_EXE_PATH",
+            "MSBuildSDKsPath",
+            "MSBuildExtensionsPath",
+            "MSBuildExtensionsPath32",
+            "MSBuildExtensionsPath64",
+            "MSBuildLoadMicrosoftTargetsReadOnly",
+            "MSBuildUserExtensionsPath",
+            "VSToolsPath",
+            "VisualStudioVersion",
+        };
+        foreach (string name in varsToClear)
+            psi.Environment.Remove(name);
+    }
+
     static string? QueryMsBuildProperty(string projectPath, string propertyName)
     {
         var psi = new ProcessStartInfo("dotnet")
@@ -1490,6 +1534,7 @@ public sealed class WorkspaceManager
             CreateNoWindow = true,
             WorkingDirectory = Path.GetDirectoryName(projectPath) ?? ".",
         };
+        SanitizeMsBuildEnvironment(psi);
         psi.ArgumentList.Add("msbuild");
         psi.ArgumentList.Add(projectPath);
         psi.ArgumentList.Add("-nologo");
@@ -1536,6 +1581,7 @@ public sealed class WorkspaceManager
                 CreateNoWindow = true,
                 WorkingDirectory = Path.GetDirectoryName(projectPath) ?? ".",
             };
+            SanitizeMsBuildEnvironment(psi);
             psi.ArgumentList.Add("msbuild");
             psi.ArgumentList.Add(projectPath);
             psi.ArgumentList.Add("-nologo");
@@ -1656,20 +1702,48 @@ public sealed class WorkspaceManager
             }
         }
 
+        string? fallbackTargetPath = null;
+        var fallbackRefs = new List<string>();
+        string binDir = Path.Combine(projectDir, "bin");
+        if (Directory.Exists(binDir))
+        {
+            try
+            {
+                string expectedDll = name + ".dll";
+                fallbackTargetPath = Directory.EnumerateFiles(binDir, expectedDll, SearchOption.AllDirectories)
+                    .OrderByDescending(f => File.GetLastWriteTimeUtc(f))
+                    .FirstOrDefault();
+                if (!string.IsNullOrEmpty(fallbackTargetPath))
+                {
+                    string? outDir = Path.GetDirectoryName(fallbackTargetPath);
+                    if (!string.IsNullOrEmpty(outDir) && Directory.Exists(outDir))
+                    {
+                        foreach (string dll in Directory.EnumerateFiles(outDir, "*.dll", SearchOption.TopDirectoryOnly))
+                        {
+                            if (!string.Equals(Path.GetFullPath(dll), Path.GetFullPath(fallbackTargetPath!), StringComparison.OrdinalIgnoreCase))
+                                fallbackRefs.Add(Path.GetFullPath(dll));
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
         return new ProjectContext(
             projectPath,
             name,
             name,
             "net11.0",
-            null,
+            fallbackTargetPath,
             Array.Empty<string>(),
             new[] { "AwAUI.Controls", "AwAUI.Controls.Primitives" },
-            Array.Empty<string>(),
+            fallbackRefs,
             csFiles,
             awauiFiles,
             importsFiles,
             twSheets,
-            Array.Empty<string>());
+            Array.Empty<string>(),
+            isFallback: true);
     }
 
     static void ScanAwauiFiles(string projectDir, List<string> awauiFiles, List<string> importsFiles)

@@ -70,6 +70,12 @@ internal sealed class PanelView : Component
 /// <summary>工具栏：拾取按钮、标题、连接状态。</summary>
 internal sealed class Toolbar : Component
 {
+    static readonly AwAUI.Svg.SvgDocument s_pickIconIdle = AwAUI.Svg.SvgDocument.Parse(
+        """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="14" height="14" fill="none"><path d="M2.5 5V3.5C2.5 2.95 2.95 2.5 3.5 2.5H12.5C13.05 2.5 13.5 2.95 13.5 3.5V7.5M2.5 8V12.5C2.5 13.05 2.95 13.5 3.5 13.5H7.5" stroke="#424a53" stroke-width="1.4" stroke-linecap="round"/><path d="M8.5 8.5L14 10.6L11.7 11.7L10.6 14L8.5 8.5Z" fill="#424a53" stroke="#424a53" stroke-width="0.9" stroke-linejoin="round"/></svg>""");
+
+    static readonly AwAUI.Svg.SvgDocument s_pickIconActive = AwAUI.Svg.SvgDocument.Parse(
+        """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="14" height="14" fill="none"><path d="M2.5 5V3.5C2.5 2.95 2.95 2.5 3.5 2.5H12.5C13.05 2.5 13.5 2.95 13.5 3.5V7.5M2.5 8V12.5C2.5 13.05 2.95 13.5 3.5 13.5H7.5" stroke="#0969da" stroke-width="1.5" stroke-linecap="round"/><path d="M8.5 8.5L14 10.6L11.7 11.7L10.6 14L8.5 8.5Z" fill="#0969da" stroke="#0969da" stroke-width="0.9" stroke-linejoin="round"/></svg>""");
+
     readonly InspectorModel _m;
 
     public Toolbar(InspectorModel m) => _m = m;
@@ -87,7 +93,16 @@ internal sealed class Toolbar : Component
                     Id = "dt-pick",
                     Class = _m.Picking ? "dt-tool on" : "dt-tool",
                     OnClick = _ => _m.TogglePick(),
-                    Children = [new Div { Class = "dt-pick-icon" }, "Select"],
+                    Children =
+                    [
+                        new AwAUI.UI.Svg(_m.Picking ? s_pickIconActive : s_pickIconIdle)
+                        {
+                            Class = "dt-pick-icon",
+                            Width = 14,
+                            Height = 14,
+                        },
+                        "Select",
+                    ],
                 },
                 new Div { Class = "dt-sep" },
                 new UIText { Class = "dt-title", Children = ["Elements"] },

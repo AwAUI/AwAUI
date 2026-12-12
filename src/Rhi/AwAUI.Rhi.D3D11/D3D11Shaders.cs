@@ -446,6 +446,12 @@ float4 blendModes(float4 s, float4 d, uint mode) {
         case 3: return d * s.w;                        // DstIn
         case 4: return d * (1.0 - s.w);                // DstOut
         case 5: return min((float4)1.0, s + d);        // Plus
+        case 21: return s * d.w;                       // SrcIn
+        case 22: return s * (1.0 - d.w);               // SrcOut
+        case 23: return s * d.w + d * (1.0 - s.w);     // SrcAtop
+        case 24: return d + s * (1.0 - d.w);           // DstOver
+        case 25: return d * s.w + s * (1.0 - d.w);     // DstAtop
+        case 26: return s * (1.0 - d.w) + d * (1.0 - s.w); // Xor
         default: break;
     }
     float sa = s.w, da = d.w;

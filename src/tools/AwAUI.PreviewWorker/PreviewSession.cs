@@ -159,7 +159,8 @@ public sealed class PreviewSession : IDisposable
     public IReadOnlyList<PreviewVariantDescriptor> LoadAssemblyAndMount(
         string assemblyPath,
         string componentTypeName,
-        string? variantId = null)
+        string? variantId = null,
+        IReadOnlyList<string>? referencePaths = null)
     {
         if (string.IsNullOrWhiteSpace(assemblyPath) || !File.Exists(assemblyPath))
             throw new FileNotFoundException("Target assembly not found. Build the project once to enable live preview.", assemblyPath);
@@ -174,17 +175,38 @@ public sealed class PreviewSession : IDisposable
             || _loadedAssemblyLength != length;
         if (needsReload)
         {
-            UnloadUserAssembly();
-            _userAlc = new CollectibleUserAssemblyContext(fullPath);
-            byte[] dllBytes = File.ReadAllBytes(fullPath);
-            string pdbPath = Path.ChangeExtension(fullPath, ".pdb");
-            byte[]? pdbBytes = File.Exists(pdbPath) ? File.ReadAllBytes(pdbPath) : null;
+            var newAlc = new CollectibleUserAssemblyContext(fullPath, referencePaths);
+            Assembly newAssembly;
+            Type? newComponentType;
+            try
+            {
+                byte[] dllBytes = File.ReadAllBytes(fullPath);
+                string pdbPath = Path.ChangeExtension(fullPath, ".pdb");
+                byte[]? pdbBytes = File.Exists(pdbPath) ? File.ReadAllBytes(pdbPath) : null;
 
-            using var dllMs = new MemoryStream(dllBytes, writable: false);
-            using var pdbMs = pdbBytes is not null ? new MemoryStream(pdbBytes, writable: false) : null;
-            _userAssembly = pdbMs is not null
-                ? _userAlc.LoadFromStream(dllMs, pdbMs)
-                : _userAlc.LoadFromStream(dllMs);
+                using var dllMs = new MemoryStream(dllBytes, writable: false);
+                using var pdbMs = pdbBytes is not null ? new MemoryStream(pdbBytes, writable: false) : null;
+                newAssembly = pdbMs is not null
+                    ? newAlc.LoadFromStream(dllMs, pdbMs)
+                    : newAlc.LoadFromStream(dllMs);
+
+                newComponentType = newAssembly.GetType(componentTypeName, throwOnError: false)
+                    ?? SafeGetTypes(newAssembly).FirstOrDefault(t =>
+                        string.Equals(t.Name, componentTypeName, StringComparison.Ordinal)
+                        && typeof(Component).IsAssignableFrom(t));
+
+                if (newComponentType is null)
+                    throw new InvalidOperationException($"Component type '{componentTypeName}' was not found in '{Path.GetFileName(fullPath)}'.");
+            }
+            catch
+            {
+                try { newAlc.Unload(); } catch { }
+                throw;
+            }
+
+            UnloadUserAssembly();
+            _userAlc = newAlc;
+            _userAssembly = newAssembly;
             _loadedAssemblyPath = fullPath;
             _loadedAssemblyTicks = ticks;
             _loadedAssemblyLength = length;
@@ -194,15 +216,18 @@ public sealed class PreviewSession : IDisposable
 
             // Auto-initialize project theme / global styles (e.g. ShadcnTheme.Register(), Application.Initialize())
             InitializeUserAssemblyThemes(_userAssembly, _userAlc);
+            _componentType = newComponentType;
         }
+        else
+        {
+            _componentType = _userAssembly!.GetType(componentTypeName, throwOnError: false)
+                ?? SafeGetTypes(_userAssembly).FirstOrDefault(t =>
+                    string.Equals(t.Name, componentTypeName, StringComparison.Ordinal)
+                    && typeof(Component).IsAssignableFrom(t));
 
-        _componentType = _userAssembly!.GetType(componentTypeName, throwOnError: false)
-            ?? SafeGetTypes(_userAssembly).FirstOrDefault(t =>
-                string.Equals(t.Name, componentTypeName, StringComparison.Ordinal)
-                && typeof(Component).IsAssignableFrom(t));
-
-        if (_componentType is null)
-            throw new InvalidOperationException($"Component type '{componentTypeName}' was not found in '{Path.GetFileName(fullPath)}'.");
+            if (_componentType is null)
+                throw new InvalidOperationException($"Component type '{componentTypeName}' was not found in '{Path.GetFileName(fullPath)}'.");
+        }
 
         return MountComponentType(_componentType, variantId);
     }
@@ -216,21 +241,42 @@ public sealed class PreviewSession : IDisposable
         byte[]? pdbBytes,
         string componentTypeName,
         string? variantId = null,
-        string? probeDirectory = null)
+        string? probeDirectory = null,
+        IReadOnlyList<string>? referencePaths = null)
     {
         if (dllBytes is null || dllBytes.Length == 0)
             throw new ArgumentException("Standalone assembly bytes must not be empty.", nameof(dllBytes));
 
-        UnloadUserAssembly();
         string anchorPath = !string.IsNullOrWhiteSpace(probeDirectory)
             ? Path.Combine(probeDirectory!, "standalone.dll")
             : Path.Combine(AppContext.BaseDirectory, "standalone.dll");
-        _userAlc = new CollectibleUserAssemblyContext(anchorPath);
-        using var dllMs = new MemoryStream(dllBytes, writable: false);
-        using var pdbMs = pdbBytes is { Length: > 0 } ? new MemoryStream(pdbBytes, writable: false) : null;
-        _userAssembly = pdbMs is not null
-            ? _userAlc.LoadFromStream(dllMs, pdbMs)
-            : _userAlc.LoadFromStream(dllMs);
+        var newAlc = new CollectibleUserAssemblyContext(anchorPath, referencePaths);
+        Assembly newAssembly;
+        Type? newComponentType;
+        try
+        {
+            using var dllMs = new MemoryStream(dllBytes, writable: false);
+            using var pdbMs = pdbBytes is { Length: > 0 } ? new MemoryStream(pdbBytes, writable: false) : null;
+            newAssembly = pdbMs is not null
+                ? newAlc.LoadFromStream(dllMs, pdbMs)
+                : newAlc.LoadFromStream(dllMs);
+
+            newComponentType = newAssembly.GetType(componentTypeName, throwOnError: false)
+                ?? SafeGetTypes(newAssembly).FirstOrDefault(t =>
+                    typeof(Component).IsAssignableFrom(t) && !t.IsAbstract);
+
+            if (newComponentType is null)
+                throw new InvalidOperationException($"Standalone component type '{componentTypeName}' not found.");
+        }
+        catch
+        {
+            try { newAlc.Unload(); } catch { }
+            throw;
+        }
+
+        UnloadUserAssembly();
+        _userAlc = newAlc;
+        _userAssembly = newAssembly;
         _loadedAssemblyPath = null;
 
         if (!string.IsNullOrWhiteSpace(probeDirectory))
@@ -238,13 +284,10 @@ public sealed class PreviewSession : IDisposable
             RegisterFontsFromDirectory(Path.Combine(probeDirectory!, "Fonts"));
         }
 
-        _componentType = _userAssembly.GetType(componentTypeName, throwOnError: false)
-            ?? _userAssembly.GetTypes().FirstOrDefault(t =>
-                typeof(Component).IsAssignableFrom(t) && !t.IsAbstract);
+        // Auto-initialize theme/global styles referenced by the standalone assembly (e.g. AwAUI.Shadcn)
+        InitializeUserAssemblyThemes(_userAssembly, _userAlc);
 
-        if (_componentType is null)
-            throw new InvalidOperationException($"Standalone component type '{componentTypeName}' not found.");
-
+        _componentType = newComponentType;
         return MountComponentType(_componentType, variantId);
     }
 
@@ -950,12 +993,24 @@ public sealed class PreviewSession : IDisposable
     {
         readonly AssemblyDependencyResolver? _resolver;
         readonly string? _probeDirectory;
+        readonly Dictionary<string, string>? _referencePaths;
 
-        public CollectibleUserAssemblyContext(string assemblyPath)
+        public CollectibleUserAssemblyContext(string assemblyPath, IReadOnlyList<string>? referencePaths = null)
             : base($"AwAUI.PreviewUser.{Path.GetFileNameWithoutExtension(assemblyPath)}", isCollectible: true)
         {
             _probeDirectory = Path.GetDirectoryName(assemblyPath);
             _resolver = File.Exists(assemblyPath) ? new AssemblyDependencyResolver(assemblyPath) : null;
+            if (referencePaths is { Count: > 0 })
+            {
+                _referencePaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string p in referencePaths)
+                {
+                    if (string.IsNullOrWhiteSpace(p) || !File.Exists(p)) continue;
+                    string simpleName = Path.GetFileNameWithoutExtension(p);
+                    if (!string.IsNullOrEmpty(simpleName) && !_referencePaths.ContainsKey(simpleName))
+                        _referencePaths[simpleName] = p;
+                }
+            }
         }
 
         protected override Assembly? Load(AssemblyName assemblyName)
@@ -976,6 +1031,10 @@ public sealed class PreviewSession : IDisposable
             {
                 string candidate = Path.Combine(_probeDirectory!, assemblyName.Name + ".dll");
                 if (File.Exists(candidate)) resolvedPath = candidate;
+            }
+            if (resolvedPath is null && _referencePaths is not null && !string.IsNullOrEmpty(assemblyName.Name))
+            {
+                _referencePaths.TryGetValue(assemblyName.Name!, out resolvedPath);
             }
             if (resolvedPath is not null && File.Exists(resolvedPath))
             {

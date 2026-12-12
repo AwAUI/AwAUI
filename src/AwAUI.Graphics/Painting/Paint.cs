@@ -10,6 +10,7 @@ public enum BlendMode : byte
     SrcOver, Src, Clear, DstIn, DstOut, Plus,
     Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight,
     Difference, Exclusion, Hue, Saturation, Color, Luminosity,
+    SrcIn, SrcOut, SrcAtop, DstOver, DstAtop, Xor,
 }
 
 /// <summary>画刷（或内联纯色）+ 混合模式 + 抗锯齿（零装箱 C# 15 自定义联合体）。不可变。</summary>

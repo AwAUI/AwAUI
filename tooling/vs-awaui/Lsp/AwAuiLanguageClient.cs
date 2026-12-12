@@ -64,6 +64,7 @@ namespace AwAUI.VisualStudio.Lsp
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
+            AwAuiRpcService.StripVisualStudioMsBuildEnv(psi);
 
             string? workspaceRoot = AwAuiRpcService.Instance.WorkspaceRoot;
             if (!string.IsNullOrWhiteSpace(workspaceRoot) && Directory.Exists(workspaceRoot))

@@ -230,7 +230,7 @@ public sealed class AwAuiLanguageService
 
     public IReadOnlyList<LspCompletionItem> GetCompletions(string uri, LspPosition position)
     {
-        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+        if (!TryGetDocument(uri, out ProjectedDocument? doc) || doc is null)
             return Array.Empty<LspCompletionItem>();
 
         SourceText source = doc.Mapper.AwauiSource;
@@ -353,7 +353,7 @@ public sealed class AwAuiLanguageService
 
     public LspHover? GetHover(string uri, LspPosition position)
     {
-        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+        if (!TryGetDocument(uri, out ProjectedDocument? doc) || doc is null)
             return null;
 
         SourceText source = doc.Mapper.AwauiSource;
@@ -454,47 +454,89 @@ public sealed class AwAuiLanguageService
 
     public IReadOnlyList<LspLocation> GetDefinitions(string uri, LspPosition position)
     {
-        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+        if (!TryGetDocument(uri, out ProjectedDocument? doc) || doc is null)
             return Array.Empty<LspLocation>();
 
         int offset = SourceMapper.PositionToOffset(doc.Mapper.AwauiSource, position);
 
-        // 1. Direct Component tag navigation -> jump straight to Component.awaui or Component.cs!
+        // 1. Direct Component tag navigation -> jump to Component.awaui / Component.cs or external metadata stub!
         ElementSyntax? tagElem = FindElementWithTagNameAt(doc.Compilation.Analysis.Tree.Root, offset);
         if (tagElem is not null && tagElem.ElementKind == ElementKind.Component && doc.Project is not null)
         {
             ComponentSymbolSummary? match = FindMatchingComponent(doc, tagElem.Name);
-            if (match is not null && !string.IsNullOrEmpty(match.SourceFilePath) && File.Exists(match.SourceFilePath))
+            if (match is not null)
             {
-                return new[]
+                if (!string.IsNullOrEmpty(match.SourceFilePath) && File.Exists(match.SourceFilePath))
                 {
-                    new LspLocation(
-                        RoslynIntelliSense.PathToUri(match.SourceFilePath),
-                        new LspRange(new LspPosition(0, 0), new LspPosition(0, 0))),
-                };
+                    return new[]
+                    {
+                        new LspLocation(
+                            RoslynIntelliSense.PathToUri(match.SourceFilePath),
+                            new LspRange(new LspPosition(0, 0), new LspPosition(0, 0))),
+                    };
+                }
+
+                Microsoft.CodeAnalysis.INamedTypeSymbol? metaType = ResolveComponentTypeSymbol(doc, match);
+                LspLocation? metaLoc = MetadataAsSourceGenerator.TryGetLocation(metaType);
+                if (metaLoc is LspLocation loc)
+                    return new[] { loc };
             }
         }
 
-        // 2. Component attribute name -> jump to property declaration
+        // 2. Component attribute name -> jump to property declaration (source or external metadata stub)
         if (TryFindComponentAttributeAt(doc.Compilation.Analysis.Tree.Root, offset, out ElementSyntax? ownerElem, out AttributeSyntax? attr)
             && ownerElem is not null && attr is not null && ownerElem.ElementKind == ElementKind.Component && doc.Project is not null)
         {
             ComponentSymbolSummary? comp = FindMatchingComponent(doc, ownerElem.Name);
             ComponentPropSummary? prop = comp?.Props.FirstOrDefault(p => string.Equals(p.Name, attr.Name, StringComparison.Ordinal));
-            if (prop is not null && !string.IsNullOrEmpty(prop.DeclaringFilePath) && File.Exists(prop.DeclaringFilePath))
+            if (prop is not null)
             {
-                var pos = new LspPosition(prop.DeclaringLine, prop.DeclaringColumn);
-                return new[] { new LspLocation(RoslynIntelliSense.PathToUri(prop.DeclaringFilePath), new LspRange(pos, pos)) };
+                if (!string.IsNullOrEmpty(prop.DeclaringFilePath) && File.Exists(prop.DeclaringFilePath))
+                {
+                    var pos = new LspPosition(prop.DeclaringLine, prop.DeclaringColumn);
+                    return new[] { new LspLocation(RoslynIntelliSense.PathToUri(prop.DeclaringFilePath), new LspRange(pos, pos)) };
+                }
+
+                Microsoft.CodeAnalysis.INamedTypeSymbol? metaType = ResolveComponentTypeSymbol(doc, comp!);
+                Microsoft.CodeAnalysis.ISymbol? memberSym = FindMemberOnTypeHierarchy(metaType, prop.Name);
+                LspLocation? metaLoc = MetadataAsSourceGenerator.TryGetLocation(memberSym ?? metaType);
+                if (metaLoc is LspLocation loc)
+                    return new[] { loc };
             }
         }
 
-        // 3. Embedded C# symbol definition via Roslyn
+        // 3. Embedded C# symbol definition via Roslyn (including metadata-as-source fallback)
         return RoslynIntelliSense.GetDefinitions(doc, offset);
+    }
+
+    static Microsoft.CodeAnalysis.INamedTypeSymbol? ResolveComponentTypeSymbol(ProjectedDocument doc, ComponentSymbolSummary match)
+    {
+        if (doc.RoslynCompilation is null) return null;
+        string metadataName = match.TypeParameterCount > 0
+            ? $"{match.FullName}`{match.TypeParameterCount}"
+            : match.FullName;
+        return doc.RoslynCompilation.GetTypeByMetadataName(metadataName)
+            ?? doc.RoslynCompilation.GetTypeByMetadataName(match.FullName);
+    }
+
+    static Microsoft.CodeAnalysis.ISymbol? FindMemberOnTypeHierarchy(Microsoft.CodeAnalysis.INamedTypeSymbol? type, string memberName)
+    {
+        for (Microsoft.CodeAnalysis.INamedTypeSymbol? cur = type; cur is not null; cur = cur.BaseType)
+        {
+            Microsoft.CodeAnalysis.ISymbol? member = cur.GetMembers(memberName)
+                .FirstOrDefault(m => !m.IsImplicitlyDeclared && (m is Microsoft.CodeAnalysis.IPropertySymbol
+                    or Microsoft.CodeAnalysis.IEventSymbol
+                    or Microsoft.CodeAnalysis.IFieldSymbol
+                    or Microsoft.CodeAnalysis.IMethodSymbol));
+            if (member is not null)
+                return member;
+        }
+        return null;
     }
 
     public IReadOnlyList<LspLocation> GetReferences(string uri, LspPosition position, bool includeDeclaration)
     {
-        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+        if (!TryGetDocument(uri, out ProjectedDocument? doc) || doc is null)
             return Array.Empty<LspLocation>();
 
         int offset = SourceMapper.PositionToOffset(doc.Mapper.AwauiSource, position);
@@ -503,7 +545,7 @@ public sealed class AwAuiLanguageService
 
     public LspPrepareRenameResult? PrepareRename(string uri, LspPosition position)
     {
-        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+        if (!TryGetDocument(uri, out ProjectedDocument? doc) || doc is null)
             return null;
 
         int offset = SourceMapper.PositionToOffset(doc.Mapper.AwauiSource, position);
@@ -512,7 +554,7 @@ public sealed class AwAuiLanguageService
 
     public LspWorkspaceEdit? Rename(string uri, LspPosition position, string newName)
     {
-        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+        if (!TryGetDocument(uri, out ProjectedDocument? doc) || doc is null)
             return null;
 
         int offset = SourceMapper.PositionToOffset(doc.Mapper.AwauiSource, position);
@@ -521,7 +563,7 @@ public sealed class AwAuiLanguageService
 
     public IReadOnlyList<LspTextEdit> FormatDocument(string uri, int tabSize = 2, bool insertSpaces = true)
     {
-        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+        if (!TryGetDocument(uri, out ProjectedDocument? doc) || doc is null)
             return Array.Empty<LspTextEdit>();
 
         if (!MarkupFormatter.TryFormat(doc.Compilation.Analysis.Tree, out string formatted)
@@ -537,7 +579,7 @@ public sealed class AwAuiLanguageService
 
     public IReadOnlyList<LspColorInformation> GetDocumentColors(string uri)
     {
-        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+        if (!TryGetDocument(uri, out ProjectedDocument? doc) || doc is null)
             return Array.Empty<LspColorInformation>();
 
         return CssAndTailwindIntelligence.CollectDocumentColors(doc.Compilation.Analysis.Tree, GetTailwind(doc));
@@ -566,7 +608,7 @@ public sealed class AwAuiLanguageService
 
     public int[] GetSemanticTokens(string uri)
     {
-        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+        if (!TryGetDocument(uri, out ProjectedDocument? doc) || doc is null)
             return Array.Empty<int>();
 
         return SemanticTokensProvider.Encode(doc);
@@ -574,7 +616,7 @@ public sealed class AwAuiLanguageService
 
     public LspLinkedEditingRanges? GetLinkedEditingRanges(string uri, LspPosition position)
     {
-        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+        if (!TryGetDocument(uri, out ProjectedDocument? doc) || doc is null)
             return null;
 
         SourceText source = doc.Mapper.AwauiSource;
@@ -592,11 +634,62 @@ public sealed class AwAuiLanguageService
 
     public IReadOnlyList<LspFoldingRange> GetFoldingRanges(string uri)
     {
-        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+        if (!TryGetDocument(uri, out ProjectedDocument? doc) || doc is null)
             return Array.Empty<LspFoldingRange>();
 
         var ranges = new List<LspFoldingRange>();
+        var seen = new HashSet<(int Start, int End)>();
         SourceText source = doc.Mapper.AwauiSource;
+
+        void AddRange(int startLine, int endLine, string? kind = null)
+        {
+            if (endLine > startLine && seen.Add((startLine, endLine)))
+                ranges.Add(new LspFoldingRange(startLine, endLine, kind));
+        }
+
+        void CollectBraceRanges(string content, int contentStartOffset)
+        {
+            if (string.IsNullOrEmpty(content)) return;
+            var stack = new Stack<int>();
+            bool inLineComment = false;
+            bool inBlockComment = false;
+            char stringQuote = '\0';
+            for (int i = 0; i < content.Length; i++)
+            {
+                char ch = content[i];
+                char next = i + 1 < content.Length ? content[i + 1] : '\0';
+                if (inLineComment)
+                {
+                    if (ch == '\n') inLineComment = false;
+                    continue;
+                }
+                if (inBlockComment)
+                {
+                    if (ch == '*' && next == '/') { inBlockComment = false; i++; }
+                    continue;
+                }
+                if (stringQuote != '\0')
+                {
+                    if (ch == '\\' && i + 1 < content.Length) { i++; continue; }
+                    if (ch == stringQuote) stringQuote = '\0';
+                    continue;
+                }
+                if (ch == '/' && next == '/') { inLineComment = true; i++; continue; }
+                if (ch == '/' && next == '*') { inBlockComment = true; i++; continue; }
+                if (ch == '"' || ch == '\'') { stringQuote = ch; continue; }
+                if (ch == '{')
+                {
+                    stack.Push(contentStartOffset + i);
+                }
+                else if (ch == '}' && stack.Count > 0)
+                {
+                    int openOffset = stack.Pop();
+                    LspPosition s = SourceMapper.OffsetToPosition(source, openOffset);
+                    LspPosition e = SourceMapper.OffsetToPosition(source, contentStartOffset + i);
+                    AddRange(s.Line, e.Line);
+                }
+            }
+        }
 
         void Walk(IReadOnlyList<SyntaxNode> nodes)
         {
@@ -607,13 +700,19 @@ public sealed class AwAuiLanguageService
                 {
                     string? kind = node is CommentSyntax ? "comment" : null;
                     if (node is ElementSyntax or StyleBlockSyntax or CodeBlockSyntax or IfSyntax or LoopSyntax or SwitchSyntax or CommentSyntax)
-                        ranges.Add(new LspFoldingRange(r.Start.Line, r.End.Line, kind));
+                        AddRange(r.Start.Line, r.End.Line, kind);
                 }
 
                 switch (node)
                 {
                     case ElementSyntax el: Walk(el.Children); break;
                     case FragmentSyntax fr: Walk(fr.Children); break;
+                    case CodeBlockSyntax cbBlock:
+                        CollectBraceRanges(cbBlock.Code, cbBlock.CodeSpan.Start);
+                        break;
+                    case StyleBlockSyntax sbBlock:
+                        CollectBraceRanges(sbBlock.Content, sbBlock.ContentSpan.Start);
+                        break;
                     case CodeBodySyntax cb: Walk(cb.Nodes); break;
                     case IfSyntax ifs:
                         foreach (var b in ifs.Branches) Walk(b.Body.Nodes);
@@ -632,7 +731,7 @@ public sealed class AwAuiLanguageService
 
     public IReadOnlyList<LspDocumentSymbol> GetDocumentSymbols(string uri)
     {
-        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+        if (!TryGetDocument(uri, out ProjectedDocument? doc) || doc is null)
             return Array.Empty<LspDocumentSymbol>();
 
         var symbols = new List<LspDocumentSymbol>();
@@ -679,7 +778,7 @@ public sealed class AwAuiLanguageService
 
     public IReadOnlyList<LspCodeAction> GetCodeActions(string uri, LspRange range)
     {
-        if (!_documents.TryGetValue(uri, out ProjectedDocument? doc))
+        if (!TryGetDocument(uri, out ProjectedDocument? doc) || doc is null)
             return Array.Empty<LspCodeAction>();
 
         var actions = new List<LspCodeAction>();

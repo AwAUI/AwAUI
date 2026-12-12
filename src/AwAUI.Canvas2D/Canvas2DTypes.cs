@@ -188,6 +188,7 @@ internal enum CanvasStyleKind : byte
     Gradient = 1,
     Pattern = 2,
     Brush = 3,
+    Invalid = 4,
 }
 
 /// <summary>
@@ -202,6 +203,15 @@ public readonly struct CanvasStyle
     internal readonly CanvasGradient? GradientValue;
     internal readonly CanvasPattern? PatternValue;
     internal readonly Brush? BrushValue;
+
+    CanvasStyle(CanvasStyleKind kind)
+    {
+        Kind = kind;
+        ColorValue = Color.Transparent;
+        GradientValue = null;
+        PatternValue = null;
+        BrushValue = null;
+    }
 
     public CanvasStyle(Color color)
     {
@@ -239,12 +249,25 @@ public readonly struct CanvasStyle
         BrushValue = brush ?? throw new ArgumentNullException(nameof(brush));
     }
 
-    public static CanvasStyle FromCss(string cssColor)
+    /// <summary>Sentinel returned by <see cref="FromCss"/> when a CSS color string cannot be parsed.</summary>
+    public static CanvasStyle Invalid => new(CanvasStyleKind.Invalid);
+
+    /// <summary>True when this value represents a valid paint style (not <see cref="Invalid"/>).</summary>
+    public bool IsValid => Kind != CanvasStyleKind.Invalid;
+
+    public static bool TryFromCss(string cssColor, out CanvasStyle style)
     {
         if (Canvas2DStyleParser.TryParseColor(cssColor, out var c))
-            return new CanvasStyle(c);
-        return new CanvasStyle(Color.Black);
+        {
+            style = new CanvasStyle(c);
+            return true;
+        }
+        style = Invalid;
+        return false;
     }
+
+    public static CanvasStyle FromCss(string cssColor) =>
+        TryFromCss(cssColor, out var style) ? style : Invalid;
 
     public static implicit operator CanvasStyle(Color color) => new(color);
     public static implicit operator CanvasStyle(CanvasGradient gradient) => new(gradient);

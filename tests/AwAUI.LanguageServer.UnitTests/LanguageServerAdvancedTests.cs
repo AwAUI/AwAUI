@@ -315,6 +315,218 @@ public class LanguageServerAdvancedTests
         Assert.Empty(sessions);
     }
 
+    [Fact]
+    public void RiderAndVsNonCanonicalUri_ResolvesFoldingDefinitionsCompletionsAndHover()
+    {
+        // Regression test for Issue #13 & #14: Rider/VS send non-canonical URIs (e.g. percent-encoded
+        // characters / lowercase Windows drive) while UpdateDocument stores normalized URI keys.
+        var service = new AwAuiLanguageService();
+        string openUri = "file:///tmp/my%20app/FoldingTest.awaui";
+        string queryUri = "file:///tmp/my app/FoldingTest.awaui";
+        const string source = """
+            <div>
+                <text>@(GetGreeting())</text>
+            </div>
+
+            <style>
+            .card {
+                color: red;
+            }
+            </style>
+
+            @code {
+                string GetGreeting()
+                {
+                    return "hi";
+                }
+            }
+            """;
+
+        service.OpenDocument(openUri, source);
+
+        var folds = service.GetFoldingRanges(queryUri);
+        Assert.NotEmpty(folds);
+        // Should fold <div>, <style>, .card { ... }, @code { ... }, and GetGreeting() { ... }
+        Assert.True(folds.Count >= 5, $"Expected at least 5 folding ranges (markup + style rule + @code method), got {folds.Count}");
+
+        var symbols = service.GetDocumentSymbols(queryUri);
+        Assert.NotEmpty(symbols);
+
+        // Hover & completions via non-canonical URI must also resolve the document
+        var hover = service.GetHover(queryUri, new LspPosition(6, 5));
+        Assert.NotNull(hover);
+
+        // Real-project Go-to-Definition via a non-canonical percent-encoded URI (like Rider/VS send)
+        string? repoRoot = FindRepoRoot();
+        if (repoRoot is not null)
+        {
+            string recipePath = Path.Combine(repoRoot, "samples", "MarkupCookbook", "Recipes", "CompositionAndSlots.awaui");
+            if (File.Exists(recipePath))
+            {
+                service.SetWorkspaceRoot(repoRoot);
+                string canonicalUri = new Uri(recipePath).AbsoluteUri;
+                // Simulate Rider/VS percent-encoding characters in the URI differently from .NET's AbsoluteUri
+                string encodedQueryUri = canonicalUri.Replace("CompositionAndSlots", "CompositionAndSlots%2Eawaui").Replace("%2Eawaui.awaui", "%2Eawaui");
+                string recipeContent = File.ReadAllText(recipePath);
+                service.OpenDocument(canonicalUri, recipeContent);
+                Assert.True(service.TryGetDocument(encodedQueryUri, out var recipeDoc));
+                int idx = recipeContent.IndexOf("<SlotCard", StringComparison.Ordinal);
+                if (idx >= 0)
+                {
+                    LspPosition pos = AwAUI.LanguageServer.Workspace.SourceMapper.OffsetToPosition(recipeDoc!.Mapper.AwauiSource, idx + 2);
+                    var defs = service.GetDefinitions(encodedQueryUri, pos);
+                    Assert.Contains(defs, l => l.Uri.EndsWith("SlotCard.awaui", StringComparison.OrdinalIgnoreCase));
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void ExternalMetadataSymbol_GoToDefinition_GeneratesCachedMetadataStubFile()
+    {
+        // Regression test for Issue #13: Go-to-Definition on NuGet/framework components, attributes,
+        // and C# symbols (not in local source) must generate a readable metadata-as-source stub file.
+        string? repoRoot = FindRepoRoot();
+        if (repoRoot is null) return;
+
+        string appPath = Path.Combine(repoRoot, "samples", "TodoApp", "App.awaui");
+        if (!File.Exists(appPath)) return;
+
+        var service = new AwAuiLanguageService();
+        service.SetWorkspaceRoot(repoRoot);
+        string uri = new Uri(appPath).AbsoluteUri;
+        string content = File.ReadAllText(appPath);
+        service.OpenDocument(uri, content);
+        Assert.True(service.TryGetDocument(uri, out var doc));
+
+        // 1. External component tag <Button> (from AwAUI.Controls assembly)
+        int btnIdx = content.IndexOf("<Button", StringComparison.Ordinal);
+        Assert.True(btnIdx >= 0);
+        LspPosition btnPos = AwAUI.LanguageServer.Workspace.SourceMapper.OffsetToPosition(doc!.Mapper.AwauiSource, btnIdx + 2);
+        var btnDefs = service.GetDefinitions(uri, btnPos);
+        Assert.NotEmpty(btnDefs);
+        string? btnStubPath = AwAuiLanguageService.TryGetLocalPath(btnDefs[0].Uri);
+        Assert.NotNull(btnStubPath);
+        Assert.True(File.Exists(btnStubPath!), $"Expected metadata stub file at {btnStubPath}");
+        string btnStubText = File.ReadAllText(btnStubPath!);
+        Assert.Contains("class Button", btnStubText);
+
+        // 2. External component attribute (IsAccent on <Button>)
+        int attrIdx = content.IndexOf("IsAccent", btnIdx, StringComparison.Ordinal);
+        if (attrIdx >= 0)
+        {
+            LspPosition attrPos = AwAUI.LanguageServer.Workspace.SourceMapper.OffsetToPosition(doc.Mapper.AwauiSource, attrIdx + 2);
+            var attrDefs = service.GetDefinitions(uri, attrPos);
+            Assert.NotEmpty(attrDefs);
+            string? propStubPath = AwAuiLanguageService.TryGetLocalPath(attrDefs[0].Uri);
+            Assert.NotNull(propStubPath);
+            string[] lines = File.ReadAllLines(propStubPath!);
+            Assert.InRange(attrDefs[0].Range.Start.Line, 0, lines.Length - 1);
+            Assert.Contains("IsAccent", lines[attrDefs[0].Range.Start.Line]);
+        }
+    }
+
+    [Fact]
+    public void PreviewSession_StandaloneMount_ResolvesExternalReferencePaths_AndPreservesPreviousPreviewOnError()
+    {
+        // Regression test for Issue #14: standalone preview must resolve external NuGet/project DLLs
+        // (like AwAUI.Shadcn) via referencePaths, and failed reloads must not wipe an already-mounted preview.
+        string tempDir = Path.Combine(Path.GetTempPath(), "awaui-preview-ref-test-" + Guid.NewGuid().ToString("N"));
+        string depDir = Path.Combine(tempDir, "nuget-cache");
+        string emptyProbeDir = Path.Combine(tempDir, "empty-probe");
+        Directory.CreateDirectory(depDir);
+        Directory.CreateDirectory(emptyProbeDir);
+
+        try
+        {
+            // 1. Compile an external helper library (simulating AwAUI.Shadcn.dll in a NuGet cache folder)
+            var tpaRefs = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? string.Empty)
+                .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                .Where(File.Exists)
+                .Select(p => Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(p))
+                .ToList();
+            tpaRefs.Add(Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(typeof(AwAUI.UI.Component).Assembly.Location));
+
+            string depDllPath = Path.Combine(depDir, "FakeShadcnLib.dll");
+            var depComp = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
+                "FakeShadcnLib",
+                new[]
+                {
+                    Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText("""
+                        namespace FakeShadcn;
+                        public sealed class BadgeHelper
+                        {
+                            public static string Label => "Hello from FakeShadcn";
+                        }
+                        """),
+                },
+                tpaRefs,
+                new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+            using (var depFs = File.Create(depDllPath))
+            {
+                var depEmit = depComp.Emit(depFs);
+                Assert.True(depEmit.Success, string.Join("\n", depEmit.Diagnostics));
+            }
+
+            // 2. Compile an in-memory standalone AwAUI component that uses FakeShadcn.BadgeHelper
+            var compRefs = new List<Microsoft.CodeAnalysis.MetadataReference>(tpaRefs)
+            {
+                Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(depDllPath),
+            };
+            var compComp = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
+                "StandalonePreviewTest",
+                new[]
+                {
+                    Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText("""
+                        using AwAUI.UI;
+                        using FakeShadcn;
+                        namespace TestPreview;
+                        public sealed class DemoCard : Component
+                        {
+                            protected override Node Build() => new Div { Children = { new Text(BadgeHelper.Label) } };
+                        }
+                        """),
+                },
+                compRefs,
+                new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+            using var ms = new MemoryStream();
+            var compEmit = compComp.Emit(ms);
+            Assert.True(compEmit.Success, string.Join("\n", compEmit.Diagnostics));
+            byte[] standaloneBytes = ms.ToArray();
+
+            using var session = new AwAUI.PreviewWorker.PreviewSession();
+
+            // Mounting WITH referencePaths resolves FakeShadcnLib.dll even though emptyProbeDir has no DLLs!
+            var variants = session.LoadStandaloneBytesAndMount(
+                standaloneBytes,
+                pdbBytes: null,
+                componentTypeName: "TestPreview.DemoCard",
+                variantId: null,
+                probeDirectory: emptyProbeDir,
+                referencePaths: new[] { depDllPath });
+            Assert.NotEmpty(variants);
+            Assert.True(session.IsMounted);
+            var frame = session.RenderFrame();
+            Assert.True(frame.PngBytes.Length > 0);
+            Assert.Null(frame.Error);
+
+            // A subsequent failing reload (assembly with no Component types) throws, yet preserves the previously mounted preview!
+            Assert.Throws<InvalidOperationException>(() =>
+                session.LoadStandaloneBytesAndMount(
+                    File.ReadAllBytes(depDllPath),
+                    pdbBytes: null,
+                    componentTypeName: "TestPreview.DoesNotExist",
+                    variantId: null,
+                    probeDirectory: emptyProbeDir,
+                    referencePaths: new[] { depDllPath }));
+            Assert.True(session.IsMounted, "Failed reload must not wipe the previously mounted preview session.");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
     static string? FindRepoRoot()
     {
         string? dir = AppContext.BaseDirectory;

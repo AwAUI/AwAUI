@@ -33,7 +33,7 @@ internal static class PanelStyles
         .dt-tool:hover { background-color: #eaeef2; }
         .dt-tool.on { background-color: #ddf4ff; border-color: #80ccff; color: #0969da; }
         .dt-pick-icon {
-          width: 12px; height: 12px; margin-right: 6px; border: 1.5px solid currentColor; border-radius: 2px;
+          width: 14px; height: 14px; margin-right: 5px; flex-shrink: 0;
         }
         .dt-sep { width: 1px; height: 18px; margin: 0 6px; background-color: #d0d7de; }
         .dt-title { font-weight: 600; color: #1f2328; padding: 0 4px; }

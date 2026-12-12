@@ -459,6 +459,13 @@ internal static class RoslynIntelliSense
                     new LspPosition(mapped.EndLinePosition.Line, mapped.EndLinePosition.Character))));
         }
 
+        if (locations.Count == 0)
+        {
+            LspLocation? metadataLoc = MetadataAsSourceGenerator.TryGetLocation(symbol);
+            if (metadataLoc is LspLocation mloc)
+                locations.Add(mloc);
+        }
+
         return locations;
     }
 

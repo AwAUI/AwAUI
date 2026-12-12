@@ -12,7 +12,7 @@ internal static class Blender
 {
     const float ToFloat = 1 / 255f;
 
-    public static bool IsSupported(BlendMode mode) => mode is >= BlendMode.SrcOver and <= BlendMode.Luminosity;
+    public static bool IsSupported(BlendMode mode) => mode is >= BlendMode.SrcOver and <= BlendMode.Xor;
 
     /// <param name="dst">目标行中从第一个像素开始的字节（每像素 4 字节）。</param>
     public static void BlendRow(Span<byte> dst, bool bgra, ReadOnlySpan<Vector4> src, ReadOnlySpan<float> coverage, BlendMode mode)
@@ -63,11 +63,17 @@ internal static class Blender
             case BlendMode.DstOut: return d * (1 - s.W);
             case BlendMode.Plus: return Vector4.Min(Vector4.One, s + d);
             case BlendMode.SrcOver: return s + d * (1 - s.W);
+            case BlendMode.SrcIn: return s * d.W;
+            case BlendMode.SrcOut: return s * (1 - d.W);
+            case BlendMode.SrcAtop: return s * d.W + d * (1 - s.W);
+            case BlendMode.DstOver: return d + s * (1 - d.W);
+            case BlendMode.DstAtop: return d * s.W + s * (1 - d.W);
+            case BlendMode.Xor: return s * (1 - d.W) + d * (1 - s.W);
         }
 
         float sa = s.W, da = d.W;
         float ao = sa + da - sa * da;
-        if (mode is >= BlendMode.Hue)
+        if (mode is >= BlendMode.Hue and <= BlendMode.Luminosity)
         {
             // 非可分离混合（W3C Compositing 1）：B 同时作用于三个非预乘颜色通道，再按同一公式回到预乘输出。
             var cs = new Vector3(sa > 0 ? s.X / sa : 0, sa > 0 ? s.Y / sa : 0, sa > 0 ? s.Z / sa : 0);

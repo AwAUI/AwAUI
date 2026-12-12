@@ -21,6 +21,7 @@ namespace AwAUI.VisualStudio.Designer
         readonly AwAuiPackage _package;
         readonly DTE? _dte;
         readonly BuildEvents? _buildEvents;
+        bool _hadBuildFailure;
 
         public AwAuiBuildSyncService(AwAuiPackage package, DTE? dte)
         {
@@ -30,6 +31,8 @@ namespace AwAUI.VisualStudio.Designer
             if (_dte?.Events is not null)
             {
                 _buildEvents = _dte.Events.BuildEvents;
+                _buildEvents.OnBuildBegin += OnBuildBegin;
+                _buildEvents.OnBuildProjConfigDone += OnBuildProjConfigDone;
                 _buildEvents.OnBuildDone += OnBuildDone;
             }
         }
@@ -153,9 +156,22 @@ namespace AwAUI.VisualStudio.Designer
             catch { }
         }
 
+        void OnBuildBegin(vsBuildScope scope, vsBuildAction action)
+        {
+            _hadBuildFailure = false;
+        }
+
+        void OnBuildProjConfigDone(string project, string projectConfig, string platform, string solutionConfig, bool success)
+        {
+            if (!success)
+                _hadBuildFailure = true;
+        }
+
         void OnBuildDone(vsBuildScope scope, vsBuildAction action)
         {
             if (action is not (vsBuildAction.vsBuildActionBuild or vsBuildAction.vsBuildActionRebuildAll))
+                return;
+            if (_hadBuildFailure)
                 return;
 
             List<AwAuiDesignSurface> live;
@@ -188,7 +204,11 @@ namespace AwAUI.VisualStudio.Designer
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             if (_buildEvents is not null)
+            {
+                _buildEvents.OnBuildBegin -= OnBuildBegin;
+                _buildEvents.OnBuildProjConfigDone -= OnBuildProjConfigDone;
                 _buildEvents.OnBuildDone -= OnBuildDone;
+            }
         }
     }
 }

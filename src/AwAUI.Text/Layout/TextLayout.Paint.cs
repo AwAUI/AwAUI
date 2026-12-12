@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Text;
 
@@ -269,6 +270,39 @@ public sealed partial class TextLayout
         }
         foreach (var r in data.Runs) dc.DrawGlyphRun(r.Run, new Point(origin.X + r.X, origin.Y + r.Y), paint);
         if (translate) dc.Restore();
+    }
+
+    /// <summary>
+    /// 把整段排版结果的字形轮廓追加到 <paramref name="sink"/>（逻辑像素坐标，相对 <paramref name="origin"/>）。
+    /// 返回无法提取轮廓的字形数量（如位图 / 彩色字形）。
+    /// </summary>
+    public int AppendOutlines(PathBuilder sink, Point origin)
+    {
+        if (sink is null) throw new ArgumentNullException(nameof(sink));
+        EnsureLayout();
+        var data = _paintData ??= BuildPaintData(null);
+        int failed = 0;
+        foreach (var r in data.Runs)
+        {
+            var run = r.Run;
+            var glyphs = run.Glyphs;
+            var positions = run.Positions;
+            if (glyphs.Length == 0 || run.Size <= 0f) continue;
+            float scale = run.Face.Metrics.GetScale(run.Size);
+            var baseMatrix = Matrix3x2.CreateScale(scale);
+            if ((run.Flags & GlyphRunFlags.SyntheticOblique) != 0)
+                baseMatrix *= new Matrix3x2(1f, 0f, -GlyphRun.SyntheticObliqueSkew, 1f, 0f, 0f);
+            float runX = origin.X + r.X;
+            float runY = origin.Y + r.Y;
+            for (int i = 0; i < glyphs.Length; i++)
+            {
+                var p = positions[i];
+                var m = baseMatrix * Matrix3x2.CreateTranslation(runX + p.X, runY + p.Y);
+                if (!run.Face.GetOutline(glyphs[i], run.Variation, sink, in m))
+                    failed++;
+            }
+        }
+        return failed;
     }
 
     /// <summary>

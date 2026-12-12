@@ -135,7 +135,7 @@
                             <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.45" Color="Black"/>
                         </Border.Effect>
 
-                        <Grid x:Name="ArtboardContentHost" Background="Transparent" Focusable="True">
+                        <Grid x:Name="ArtboardContentHost" Background="Transparent" Focusable="True" MinWidth="320" MinHeight="200">
                             <!-- Live Rendered AwAUI Surface -->
                             <Image x:Name="PreviewImage"
                                    Stretch="Fill"

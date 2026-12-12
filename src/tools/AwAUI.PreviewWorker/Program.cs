@@ -220,7 +220,8 @@ public static class Program
                 string asm = root.GetProperty("assemblyPath").GetString() ?? string.Empty;
                 string typeName = root.GetProperty("componentType").GetString() ?? string.Empty;
                 string? variant = root.TryGetProperty("variantId", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-                IReadOnlyList<PreviewVariantDescriptor> variants = session.LoadAssemblyAndMount(asm, typeName, variant);
+                IReadOnlyList<string>? refPaths = ReadStringArray(root, "referencePaths");
+                IReadOnlyList<PreviewVariantDescriptor> variants = session.LoadAssemblyAndMount(asm, typeName, variant, refPaths);
                 PreviewFrameOutput frame = session.RenderFrame();
                 IReadOnlyList<PreviewPropDescriptor> props = session.GetProps();
                 return SerializeFrame(reqId, frame, variants, props);
@@ -235,7 +236,8 @@ public static class Program
                 string typeName = root.GetProperty("componentType").GetString() ?? string.Empty;
                 string? variant = root.TryGetProperty("variantId", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
                 string? probeDir = root.TryGetProperty("probeDirectory", out var pd) && pd.ValueKind == JsonValueKind.String ? pd.GetString() : null;
-                IReadOnlyList<PreviewVariantDescriptor> variants = session.LoadStandaloneBytesAndMount(dll, pdb, typeName, variant, probeDir);
+                IReadOnlyList<string>? refPaths = ReadStringArray(root, "referencePaths");
+                IReadOnlyList<PreviewVariantDescriptor> variants = session.LoadStandaloneBytesAndMount(dll, pdb, typeName, variant, probeDir, refPaths);
                 PreviewFrameOutput frame = session.RenderFrame();
                 IReadOnlyList<PreviewPropDescriptor> props = session.GetProps();
                 return SerializeFrame(reqId, frame, variants, props);
@@ -414,4 +416,17 @@ public static class Program
 
     static bool? GetOptBool(JsonElement root, string name) =>
         root.TryGetProperty(name, out var e) && e.ValueKind is JsonValueKind.True or JsonValueKind.False ? e.GetBoolean() : null;
+
+    static IReadOnlyList<string>? ReadStringArray(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out var arr) || arr.ValueKind != JsonValueKind.Array)
+            return null;
+        var list = new List<string>(arr.GetArrayLength());
+        foreach (JsonElement el in arr.EnumerateArray())
+        {
+            if (el.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(el.GetString()))
+                list.Add(el.GetString()!);
+        }
+        return list.Count > 0 ? list : null;
+    }
 }

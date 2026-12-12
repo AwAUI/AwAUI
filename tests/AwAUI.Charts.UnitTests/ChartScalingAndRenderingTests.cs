@@ -294,6 +294,56 @@ public sealed class ChartScalingAndRenderingTests
     }
 
     [Fact]
+    public void ResponsiveCharts_NarrowContainer_DataAndOverlaySurfacesMatchPlotHostWidth()
+    {
+        // Regression test for Issue #11: responsive charts with Width=420 inside a narrower container (300px)
+        // must shrink DrawingSurface data & overlay layers to match plotHost so hover hit-testing aligns.
+        var line = new LineChart
+        {
+            Title = "MAU",
+            Width = 420,
+            Height = 220,
+            Responsive = true,
+            XLabels = new[] { "Jan", "Feb", "Mar", "Apr", "May", "Jun" },
+            Series = new[]
+            {
+                new ChartSeries("Mobile", new double[] { 9, 12, 15, 20, 24, 28 }),
+            },
+        };
+
+        var wrapper = new Div { Style = "width:300px;", Children = { line } };
+        var pipeline = new RenderPipeline(new TestTextEngine());
+        pipeline.SetViewport(new Size(320, 400), 1f);
+        var root = new UIRoot { Pipeline = pipeline };
+        root.Mount(new ChartTestHost { Render = () => wrapper });
+        for (int i = 0; i < 10; i++)
+        {
+            root.RunFrame();
+            if (!root.NeedsFrame) break;
+        }
+
+        var elements = CollectElements(root.RootElement!);
+        var plot = elements.First(e => e.GetAttribute("part") == "plot");
+        var vector = elements.First(e => e.GetAttribute("part") == "vector");
+        var overlay = elements.First(e => e.GetAttribute("part") == "overlay");
+
+        var plotRect = plot.GetBoundingClientRect();
+        var vectorRect = vector.GetBoundingClientRect();
+        var overlayRect = overlay.GetBoundingClientRect();
+
+        Assert.InRange(plotRect.Width, 295f, 305f);
+        Assert.InRange(MathF.Abs(vectorRect.Width - plotRect.Width), 0f, 1f);
+        Assert.InRange(MathF.Abs(overlayRect.Width - plotRect.Width), 0f, 1f);
+        Assert.InRange(MathF.Abs(vectorRect.Height - plotRect.Height), 0f, 1f);
+
+        // Hit-test the rightmost point ("Jun", value 28 near top-right of plot) using plotRect bounds
+        var junHit = line.HitTest(new Point(plotRect.Width - 16f, 28f), new Rect(0, 0, plotRect.Width, plotRect.Height));
+        Assert.NotNull(junHit);
+        Assert.Equal("Jun", junHit!.Label);
+        Assert.True(junHit.Anchor.X <= plotRect.Width, $"Jun anchor X ({junHit.Anchor.X}) must fit inside responsive width ({plotRect.Width})");
+    }
+
+    [Fact]
     public void LineChart_KeyboardNavigation_FocusesPointsShowsTooltipAndEscapeClears()
     {
         var chart = new LineChart

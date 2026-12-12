@@ -356,6 +356,12 @@ vec4 blendModes(vec4 s, vec4 d, uint mode) {
         case 3u: return d * s.w;
         case 4u: return d * (1.0 - s.w);
         case 5u: return min(vec4(1.0), s + d);
+        case 21u: return s * d.w;
+        case 22u: return s * (1.0 - d.w);
+        case 23u: return s * d.w + d * (1.0 - s.w);
+        case 24u: return d + s * (1.0 - d.w);
+        case 25u: return d * s.w + s * (1.0 - d.w);
+        case 26u: return s * (1.0 - d.w) + d * (1.0 - s.w);
         default: break;
     }
     float sa = s.w, da = d.w;

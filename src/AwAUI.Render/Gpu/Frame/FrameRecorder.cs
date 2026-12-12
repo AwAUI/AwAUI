@@ -1308,7 +1308,7 @@ internal sealed partial class FrameRecorder
 
     // ---------------------------------------------------------------- 画刷与混合
 
-    static bool IsSupported(BlendMode mode) => mode is >= BlendMode.SrcOver and <= BlendMode.Luminosity;
+    static bool IsSupported(BlendMode mode) => mode is >= BlendMode.SrcOver and <= BlendMode.Xor;
 
     BlendMode ResolveBlend(BlendMode mode)
     {

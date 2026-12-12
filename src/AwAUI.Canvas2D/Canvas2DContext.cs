@@ -113,13 +113,21 @@ public sealed class Canvas2DContext
     public CanvasStyle FillStyle
     {
         get => _state.FillStyle;
-        set => _state.FillStyle = value;
+        set
+        {
+            if (value.IsValid)
+                _state.FillStyle = value;
+        }
     }
 
     public CanvasStyle StrokeStyle
     {
         get => _state.StrokeStyle;
-        set => _state.StrokeStyle = value;
+        set
+        {
+            if (value.IsValid)
+                _state.StrokeStyle = value;
+        }
     }
 
     public float GlobalAlpha
@@ -425,7 +433,7 @@ public sealed class Canvas2DContext
             {
                 FillPatternInRect(rect, pat);
             }
-            else if (TryBuildPaint(_state.FillStyle, out var paint))
+            else if (TryBuildPaint(_state.FillStyle, insideLayer: layer, out var paint))
             {
                 _dc.FillRect(rect, paint);
             }
@@ -452,7 +460,7 @@ public sealed class Canvas2DContext
         bool layer = BeginShadowAndAlphaLayer(rect.Inflate(stroke.Outset));
         try
         {
-            if (TryBuildPaint(_state.StrokeStyle, out var paint))
+            if (TryBuildPaint(_state.StrokeStyle, insideLayer: layer, out var paint))
                 _dc.StrokeRect(rect, paint, stroke);
         }
         finally
@@ -556,20 +564,21 @@ public sealed class Canvas2DContext
     public void Fill(CanvasFillRule fillRule = CanvasFillRule.NonZero)
     {
         if (_state.IsSingular || _state.GlobalAlpha <= 0f || _currentPath.IsEmpty) return;
-        var vp = _currentPath.ToVectorPath(fillRule);
-        if (vp.IsEmpty) return;
 
         if (_state.DcTransform.IsIdentity)
         {
-            FillVectorPathCore(vp);
+            var vp = _currentPath.ToVectorPath(fillRule);
+            if (!vp.IsEmpty) FillVectorPathCore(vp);
             return;
         }
         if (Matrix3x2.Invert(_state.DcTransform, out var inv))
         {
-            _dc.Save();
-            _dc.Transform(in inv);
-            FillVectorPathCore(vp);
-            _dc.Restore();
+            // Transform the CTM-frozen path back into current local space so gradients, patterns,
+            // and shadow/blend geometry still evaluate under the active draw-time CTM per HTML5 spec.
+            _scratchPath.Clear();
+            _scratchPath.AddPath(_currentPath, inv);
+            var vp = _scratchPath.ToVectorPath(fillRule);
+            if (!vp.IsEmpty) FillVectorPathCore(vp);
         }
     }
 
@@ -585,20 +594,21 @@ public sealed class Canvas2DContext
     public void Stroke()
     {
         if (_state.IsSingular || _state.GlobalAlpha <= 0f || _currentPath.IsEmpty) return;
-        var vp = _currentPath.ToVectorPath(CanvasFillRule.NonZero);
-        if (vp.IsEmpty) return;
 
         if (_state.DcTransform.IsIdentity)
         {
-            StrokeVectorPathCore(vp);
+            var vp = _currentPath.ToVectorPath(CanvasFillRule.NonZero);
+            if (!vp.IsEmpty) StrokeVectorPathCore(vp);
             return;
         }
         if (Matrix3x2.Invert(_state.DcTransform, out var inv))
         {
-            _dc.Save();
-            _dc.Transform(in inv);
-            StrokeVectorPathCore(vp);
-            _dc.Restore();
+            // Transform the CTM-frozen path back into current local space so lineWidth, lineDash,
+            // gradients, and stroke pen shape are transformed by the active draw-time CTM per HTML5 spec.
+            _scratchPath.Clear();
+            _scratchPath.AddPath(_currentPath, inv);
+            var vp = _scratchPath.ToVectorPath(CanvasFillRule.NonZero);
+            if (!vp.IsEmpty) StrokeVectorPathCore(vp);
         }
     }
 
@@ -711,7 +721,24 @@ public sealed class Canvas2DContext
         if (_state.IsSingular || string.IsNullOrEmpty(text) || !float.IsFinite(x) || !float.IsFinite(y) || _state.GlobalAlpha <= 0f)
             return;
         if (maxWidth is { } mw && mw <= 0f) return;
-        DrawTextCore(text, x, y, maxWidth, ResolveTextBrush(_state.StrokeStyle));
+
+        var layout = BuildTextLayout(text, ResolveTextBrush(_state.StrokeStyle));
+        ComputeTextPlacement(layout, x, y, maxWidth, out float drawX, out float drawY, out _, out _, out float scaleX);
+
+        var pb = new PathBuilder();
+        layout.AppendOutlines(pb, Point.Zero);
+        var outlines = pb.ToPath();
+        if (outlines.IsEmpty) return;
+
+        _dc.Save();
+        _dc.Translate(drawX, drawY);
+        if (scaleX < 0.9999f)
+        {
+            var sx = Matrix3x2.CreateScale(scaleX, 1f);
+            _dc.Transform(in sx);
+        }
+        StrokeVectorPathCore(outlines);
+        _dc.Restore();
     }
 
     // ------------------------------------------------------------ Images
@@ -790,7 +817,7 @@ public sealed class Canvas2DContext
                 FillPatternInRect(vp.Bounds, pat);
                 _dc.Restore();
             }
-            else if (TryBuildPaint(_state.FillStyle, out var paint))
+            else if (TryBuildPaint(_state.FillStyle, insideLayer: layer, out var paint))
             {
                 _dc.FillPath(vp, paint);
             }
@@ -813,7 +840,7 @@ public sealed class Canvas2DContext
         bool layer = BeginShadowAndAlphaLayer(vp.Bounds.Inflate(stroke.Outset));
         try
         {
-            if (TryBuildPaint(_state.StrokeStyle, out var paint))
+            if (TryBuildPaint(_state.StrokeStyle, insideLayer: layer, out var paint))
                 _dc.StrokePath(vp, paint, stroke);
         }
         finally
@@ -822,32 +849,39 @@ public sealed class Canvas2DContext
         }
     }
 
-    void DrawTextCore(string text, float x, float y, float? maxWidth, Brush brush)
+    void ComputeTextPlacement(TextLayout layout, float x, float y, float? maxWidth,
+        out float drawX, out float drawY, out float effW, out float height, out float scaleX)
     {
-        var layout = BuildTextLayout(text, brush);
         float width = layout.Width;
-        float height = layout.Height;
+        height = layout.Height;
         float baseline = layout.LineCount > 0 ? layout.FirstBaseline : height * 0.8f;
 
-        float scaleX = maxWidth is { } mw && width > mw && width > 0f ? mw / width : 1f;
-        float effW = width * scaleX;
+        scaleX = maxWidth is { } mw && width > mw && width > 0f ? mw / width : 1f;
+        effW = width * scaleX;
 
-        float drawX = _state.TextAlign switch
+        drawX = _state.TextAlign switch
         {
             CanvasTextAlign.Center => x - effW * 0.5f,
             CanvasTextAlign.Right or CanvasTextAlign.End => x - effW,
             _ => x,
         };
 
-        float drawY = _state.TextBaseline switch
+        drawY = _state.TextBaseline switch
         {
             CanvasTextBaseline.Top or CanvasTextBaseline.Hanging => y,
             CanvasTextBaseline.Middle => y - height * 0.5f,
             CanvasTextBaseline.Bottom or CanvasTextBaseline.Ideographic => y - height,
             _ => y - baseline,
         };
+    }
 
-        var bounds = new AwAUI.Rect(drawX, drawY, effW, height);
+    void DrawTextCore(string text, float x, float y, float? maxWidth, Brush brush)
+    {
+        var layout = BuildTextLayout(text, brush);
+        ComputeTextPlacement(layout, x, y, maxWidth, out float drawX, out float drawY, out float effW, out float height, out float scaleX);
+
+        float overhang = MathF.Max(4f, _state.Font.Size * 0.5f);
+        var bounds = new AwAUI.Rect(drawX - overhang, drawY - overhang * 0.5f, effW + overhang * 2f, height + overhang);
         bool layer = BeginShadowAndAlphaLayer(bounds);
         try
         {
@@ -952,14 +986,15 @@ public sealed class Canvas2DContext
         if (!hasShadow && !needsAlphaLayer && blend == BlendMode.SrcOver)
             return false;
 
-        Filter? filter = hasShadow
-            ? new Filter(new FilterOperation[]
-            {
-                FilterOperation.DropShadow(_state.ShadowOffsetX, _state.ShadowOffsetY, _state.ShadowBlur * 0.5f, _state.ShadowColor),
-            })
-            : null;
+        Filter? filter = hasShadow ? BuildDropShadowFilter() : null;
 
-        _dc.PushLayer(new LayerOptions(_state.GlobalAlpha, blend, bounds, filter));
+        // Porter-Duff modes where a transparent source alters destination pixels outside the drawn shape
+        // must composite across the full clipped canvas rather than clipping the layer to the shape bounds.
+        AwAUI.Rect? layerBounds = !hasShadow && AffectsOutsideBounds(blend)
+            ? null
+            : bounds;
+
+        _dc.PushLayer(new LayerOptions(_state.GlobalAlpha, blend, layerBounds, filter));
         return true;
     }
 
@@ -969,19 +1004,49 @@ public sealed class Canvas2DContext
         var blend = MapBlendMode(_state.Composite);
         if (!hasShadow && blend == BlendMode.SrcOver) return false;
 
-        Filter? filter = hasShadow
-            ? new Filter(new FilterOperation[]
-            {
-                FilterOperation.DropShadow(_state.ShadowOffsetX, _state.ShadowOffsetY, _state.ShadowBlur * 0.5f, _state.ShadowColor),
-            })
-            : null;
-        _dc.PushLayer(new LayerOptions(1f, blend, bounds, filter));
+        Filter? filter = hasShadow ? BuildDropShadowFilter() : null;
+
+        AwAUI.Rect? layerBounds = !hasShadow && AffectsOutsideBounds(blend)
+            ? null
+            : bounds;
+
+        _dc.PushLayer(new LayerOptions(1f, blend, layerBounds, filter));
         return true;
     }
 
-    bool TryBuildPaint(in CanvasStyle style, out Paint paint)
+    Filter BuildDropShadowFilter()
     {
-        var blend = MapBlendMode(_state.Composite);
+        float dx = _state.ShadowOffsetX;
+        float dy = _state.ShadowOffsetY;
+        float sigma = _state.ShadowBlur * 0.5f;
+
+        // HTML5 Canvas 2D specifies shadow offset & blur in untransformed canvas space,
+        // whereas FilterOperation.DropShadow transforms them by the active CTM.
+        if (!_state.DcTransform.IsIdentity && Matrix3x2.Invert(_state.DcTransform, out var inv))
+        {
+            float localDx = dx * inv.M11 + dy * inv.M21;
+            float localDy = dx * inv.M12 + dy * inv.M22;
+            float detScale = MathF.Sqrt(MathF.Abs(_state.DcTransform.GetDeterminant()));
+            dx = localDx;
+            dy = localDy;
+            if (detScale > 1e-4f)
+                sigma /= detScale;
+        }
+
+        return new Filter(new FilterOperation[]
+        {
+            FilterOperation.DropShadow(dx, dy, sigma, _state.ShadowColor),
+        });
+    }
+
+    static bool AffectsOutsideBounds(BlendMode blend) =>
+        blend is BlendMode.Src or BlendMode.DstIn or BlendMode.SrcIn or BlendMode.SrcOut or BlendMode.DstAtop;
+
+    bool TryBuildPaint(in CanvasStyle style, bool insideLayer, out Paint paint)
+    {
+        // When drawing inside an isolated PushLayer, the layer itself composites with the active
+        // GlobalCompositeOperation on PopLayer; inner draws must use SrcOver to avoid double-blending.
+        var blend = insideLayer ? BlendMode.SrcOver : MapBlendMode(_state.Composite);
         switch (style.Kind)
         {
             case CanvasStyleKind.Color:
@@ -1045,10 +1110,16 @@ public sealed class Canvas2DContext
 
     internal static BlendMode MapBlendMode(CanvasCompositeOperation op) => op switch
     {
-        CanvasCompositeOperation.Copy => BlendMode.Src,
+        CanvasCompositeOperation.SourceIn => BlendMode.SrcIn,
+        CanvasCompositeOperation.SourceOut => BlendMode.SrcOut,
+        CanvasCompositeOperation.SourceAtop => BlendMode.SrcAtop,
+        CanvasCompositeOperation.DestinationOver => BlendMode.DstOver,
         CanvasCompositeOperation.DestinationIn => BlendMode.DstIn,
         CanvasCompositeOperation.DestinationOut => BlendMode.DstOut,
+        CanvasCompositeOperation.DestinationAtop => BlendMode.DstAtop,
         CanvasCompositeOperation.Lighter => BlendMode.Plus,
+        CanvasCompositeOperation.Copy => BlendMode.Src,
+        CanvasCompositeOperation.Xor => BlendMode.Xor,
         CanvasCompositeOperation.Multiply => BlendMode.Multiply,
         CanvasCompositeOperation.Screen => BlendMode.Screen,
         CanvasCompositeOperation.Overlay => BlendMode.Overlay,
