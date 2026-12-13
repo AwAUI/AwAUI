@@ -298,6 +298,32 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             int success = 0;
             var getOk = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.NavCompletedArgs_get_IsSuccess);
             getOk(argsPtr, &success);
+            int? platformErrorCode = null;
+            if (success == 0)
+            {
+                int webErrorStatus = 0;
+                var getErrorStatus = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.NavCompletedArgs_get_WebErrorStatus);
+                if (getErrorStatus(argsPtr, &webErrorStatus) >= 0)
+                    platformErrorCode = webErrorStatus;
+            }
+            int? httpStatusCode = null;
+            if (WebView2Com.QueryInterface(argsPtr, WebView2Guids.ICoreWebView2NavigationCompletedEventArgs2, out IntPtr args2) >= 0
+                && args2 != IntPtr.Zero)
+            {
+                try
+                {
+                    int statusCode = 0;
+                    var getStatusCode = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)WebView2Com.GetVtableSlot(
+                        args2,
+                        WebView2VtableSlots.NavCompletedArgs2_get_HttpStatusCode);
+                    if (getStatusCode(args2, &statusCode) >= 0 && statusCode > 0)
+                        httpStatusCode = statusCode;
+                }
+                finally
+                {
+                    WebView2Com.Release(args2);
+                }
+            }
 
             IntPtr srcPtr = IntPtr.Zero;
             var getSource = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_get_Source);
@@ -311,7 +337,11 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             var getFwd = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_get_CanGoForward);
             getFwd(_webView, &canFwd);
             _events.OnHistoryStateChanged(canBack != 0, canFwd != 0);
-            _events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, success != 0, success != 0 ? 200 : 0));
+            _events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(
+                uri,
+                success != 0,
+                httpStatusCode,
+                platformErrorCode: platformErrorCode));
         });
 
         // WebMessageReceived

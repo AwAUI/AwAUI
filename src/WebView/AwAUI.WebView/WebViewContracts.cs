@@ -301,20 +301,38 @@ public sealed class WebNavigationStartingEventArgs
     public bool Cancel { get; set; }
 }
 
+/// <summary>Completion result for a main-frame navigation.</summary>
 public sealed class WebNavigationCompletedEventArgs
 {
-    public WebNavigationCompletedEventArgs(Uri uri, bool isSuccess, int httpStatusCode = 200, string? errorMessage = null)
+    /// <summary>Creates the normalized result for a completed navigation.</summary>
+    /// <param name="uri">The final main-frame URI.</param>
+    /// <param name="isSuccess">Whether the backend reports that navigation succeeded; this is independent of the HTTP status.</param>
+    /// <param name="httpStatusCode">HTTP status for the main document, or null when the backend cannot provide one.</param>
+    /// <param name="errorMessage">Platform-provided details for a failed navigation, when available.</param>
+    /// <param name="platformErrorCode">Native error code for a failed navigation, or null when unavailable.</param>
+    public WebNavigationCompletedEventArgs(
+        Uri uri,
+        bool isSuccess,
+        int? httpStatusCode = null,
+        string? errorMessage = null,
+        int? platformErrorCode = null)
     {
         Uri = uri ?? throw new ArgumentNullException(nameof(uri));
         IsSuccess = isSuccess;
         HttpStatusCode = httpStatusCode;
         ErrorMessage = errorMessage;
+        PlatformErrorCode = platformErrorCode;
     }
 
     public Uri Uri { get; }
+    /// <summary>Whether the backend reports that navigation succeeded; this is independent of the HTTP status.</summary>
     public bool IsSuccess { get; }
-    public int HttpStatusCode { get; }
+    /// <summary>The main-document HTTP status when the backend exposes it; null when no status is available.</summary>
+    public int? HttpStatusCode { get; }
+    /// <summary>Platform-provided details for a failed navigation, when available.</summary>
     public string? ErrorMessage { get; }
+    /// <summary>Platform-native navigation error code; its meaning is backend-specific.</summary>
+    public int? PlatformErrorCode { get; }
 }
 
 public sealed class WebMessageReceivedEventArgs
