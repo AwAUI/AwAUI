@@ -1,0 +1,191 @@
+using System;
+using System.Linq;
+using AwAUI.Css;
+using AwAUI.UI;
+using UIText = AwAUI.UI.Text;
+
+namespace AwAUI.DevTools.Tests;
+
+/// <summary>
+/// 内置 DevTools 的 Performance 与 Memory 面板端到端测试：
+/// 覆盖面板切换、实时帧流与录制、FPS/CPU/帧耗时拆解、内存快照/Diff/泄漏告警与强制 GC。
+/// </summary>
+public partial class PerfAndMemoryPanelTests
+{
+    sealed partial class GrowingListApp : Component
+    {
+        public readonly State<int> ItemCount = new(2);
+
+        protected override Node Build()
+        {
+            var children = new NodeList();
+            int count = ItemCount.Value;
+            for (int i = 0; i < count; i++)
+                children.Add(new ItemRow(i) { Key = i });
+            return new Div { Id = "grow-root", Children = children };
+        }
+    }
+
+    sealed partial class ItemRow : Component
+    {
+        readonly int _index;
+        public ItemRow(int index) => _index = index;
+
+        protected override Node Build() => new Div
+        {
+            Class = "item-row",
+            Children = [new UIText { Children = ["Item " + _index] }],
+        };
+    }
+
+    [Fact]
+    public void Performance_panel_streams_frames_records_and_renders_metrics()
+    {
+        using var h = new Harness();
+        h.Open();
+        var model = h.Model;
+
+        // 切换到 Performance 面板
+        h.ClickPanel(h.PanelById("dt-panel-performance")!);
+        Assert.Equal(PanelTab.Performance, model.ActivePanel);
+        Assert.NotNull(h.PanelById("dt-perf-view"));
+        Assert.True(model.PerfRealtime);
+
+        // 触发应用渲染数帧，验证实时推送与可视化渲染
+        for (int i = 0; i < 4; i++)
+        {
+            h.App.RequestFrame();
+            h.Frames(2);
+        }
+        h.Settle();
+
+        Assert.True(model.PerfTotalFrames >= 4, "total frames: " + model.PerfTotalFrames);
+        Assert.NotEmpty(model.PerfHistory);
+        Assert.NotNull(model.PerfLastFrame);
+        Assert.NotNull(h.PanelById("dt-perf-fps"));
+        Assert.NotNull(h.PanelById("dt-perf-cpu"));
+        Assert.NotNull(h.PanelById("dt-perf-frametime"));
+        Assert.NotNull(h.PanelById("dt-perf-dropped"));
+        Assert.NotNull(h.PanelById("dt-perf-chart"));
+        Assert.NotNull(h.PanelById("dt-perf-phases"));
+        Assert.Contains("Build", h.PanelById("dt-perf-phases")!.TextContent);
+        Assert.Contains("Style", h.PanelById("dt-perf-phases")!.TextContent);
+        Assert.Contains("Layout", h.PanelById("dt-perf-phases")!.TextContent);
+        Assert.Contains("Paint", h.PanelById("dt-perf-phases")!.TextContent);
+        Assert.Contains("Raster", h.PanelById("dt-perf-phases")!.TextContent);
+
+        // Perf.frame 不应刷屏事件日志
+        Assert.DoesNotContain(model.Log, entry => entry.Method == "Perf.frame");
+
+        // 开始录制 → 推进几帧 → 停止录制并显示录制汇总
+        h.ClickPanel(h.PanelById("dt-perf-record")!);
+        Assert.True(model.PerfRecording);
+        Assert.NotNull(h.PanelById("dt-perf-rec-badge"));
+        for (int i = 0; i < 3; i++)
+        {
+            h.App.RequestFrame();
+            h.Frames(2);
+        }
+        h.Settle();
+
+        h.ClickPanel(h.PanelById("dt-perf-record")!);
+        Assert.False(model.PerfRecording);
+        Assert.NotNull(model.LastRecording);
+        Assert.True(model.LastRecording!.FrameCount >= 3);
+        var recBanner = h.PanelById("dt-perf-recording-summary");
+        Assert.NotNull(recBanner);
+        Assert.Contains("frames", recBanner!.TextContent);
+
+        // 离开 Performance 面板后关闭实时帧流
+        h.ClickPanel(h.PanelById("dt-panel-elements")!);
+        Assert.Equal(PanelTab.Elements, model.ActivePanel);
+        Assert.False(model.PerfRealtime);
+    }
+
+    [Fact]
+    public void Memory_panel_captures_snapshots_diffs_detects_leak_trend_and_runs_force_gc()
+    {
+        var app = new GrowingListApp();
+        using var h = new Harness(root: app, sheets: Array.Empty<StyleSheet>());
+        h.Open();
+        var model = h.Model;
+
+        // 切换到 Memory 面板
+        h.ClickPanel(h.PanelById("dt-panel-memory")!);
+        Assert.Equal(PanelTab.Memory, model.ActivePanel);
+        Assert.NotNull(h.PanelById("dt-mem-view"));
+        Assert.NotNull(model.Memory);
+        Assert.True(model.Memory!.ManagedBytes > 0);
+        Assert.NotNull(h.PanelById("dt-mem-managed"));
+        Assert.NotNull(h.PanelById("dt-mem-workingset"));
+        Assert.NotNull(h.PanelById("dt-mem-gc-counts"));
+        Assert.NotNull(h.PanelById("dt-mem-alloc-rate"));
+        Assert.NotNull(h.PanelById("dt-mem-resources"));
+
+        // 快照 1（基线）
+        h.ClickPanel(h.PanelById("dt-mem-snapshot")!);
+        Assert.Single(model.MemorySnapshots);
+
+        // 模拟应用增长节点与组件
+        app.ItemCount.Value = 15;
+        h.Settle();
+
+        // 快照 2：自动对比快照 1 与 2
+        h.ClickPanel(h.PanelById("dt-mem-snapshot")!);
+        Assert.Equal(2, model.MemorySnapshots.Count);
+        Assert.NotNull(model.MemoryDiff);
+        Assert.True(model.MemoryDiff!.ElementsDelta > 0);
+        Assert.True(model.MemoryDiff.ComponentsDelta >= 13);
+        Assert.True(model.MemoryDiff.HasSuspectedLeak);
+        Assert.NotNull(h.PanelById("dt-mem-diff"));
+        Assert.NotNull(h.PanelById("dt-mem-leak-alert"));
+        Assert.Contains("ItemRow", h.PanelById("dt-mem-diff-components")!.TextContent);
+
+        // 快照 3：继续增长，触发多快照单调递增泄漏趋势告警
+        app.ItemCount.Value = 30;
+        h.Settle();
+        h.ClickPanel(h.PanelById("dt-mem-snapshot")!);
+        Assert.Equal(3, model.MemorySnapshots.Count);
+        Assert.True(model.MemoryTrendSuspected);
+        Assert.Contains("Potential Memory Leak Trend Detected", h.PanelById("dt-mem-leak-alert")!.TextContent);
+
+        // 触发 Force GC 并显示回收摘要
+        h.ClickPanel(h.PanelById("dt-mem-gc")!);
+        Assert.NotNull(model.LastGcSummary);
+        Assert.NotNull(h.PanelById("dt-mem-gc-result"));
+
+        // 清空快照
+        h.ClickPanel(h.PanelById("dt-mem-clear")!);
+        Assert.Empty(model.MemorySnapshots);
+        Assert.Null(model.MemoryDiff);
+        Assert.False(model.MemoryTrendSuspected);
+    }
+
+    [Fact]
+    public void DockHost_also_supports_switching_to_performance_and_memory_panels()
+    {
+        using var h = new Harness(attach: false);
+        var dock = DevToolsDockHost.Attach(h.App, new Div { Id = "docked-content", Children = [new UIText { Children = ["App"] }] },
+            new DevToolsDockOptions { OpenInitially = true, InitialSize = 480 });
+        try
+        {
+            h.App.Mount(dock);
+            h.Settle();
+            Assert.NotNull(dock.Model);
+
+            dock.Model!.SetPanelTab(PanelTab.Performance);
+            h.Settle();
+            Assert.Equal(PanelTab.Performance, dock.Model.ActivePanel);
+            Assert.NotNull(Harness.Descendants(h.App.Root.RootElement).FirstOrDefault(e => e.Id == "dt-perf-view"));
+
+            dock.Model.SetPanelTab(PanelTab.Memory);
+            h.Settle();
+            Assert.Equal(PanelTab.Memory, dock.Model.ActivePanel);
+            Assert.NotNull(Harness.Descendants(h.App.Root.RootElement).FirstOrDefault(e => e.Id == "dt-mem-view"));
+        }
+        finally
+        {
+            dock.Dispose();
+        }
+    }
+}

@@ -18,7 +18,7 @@ namespace AwAUI.UI.UnitTests;
 /// DevTools 的 UI 侧 Render / Perf / Resources provider：无窗口平台 + 软件后端，经真实协议 Agent 与进程内传输驱动，
 /// 断言层树、命令列表、PNG 截图与回放、性能采样与资源统计。
 /// </summary>
-public class DevToolsRenderPerfResourcesTests
+public partial class DevToolsRenderPerfResourcesTests
 {
     const string Css = """
         :root { background-color: #ffffff; }
@@ -302,5 +302,75 @@ public class DevToolsRenderPerfResourcesTests
         var f = new Fixture(SimpleRoot());
         f.Client.Call("Resources.enable");
         Assert.Equal(-32004L, f.Client.Fail("Resources.getAtlas", new JsonObject { ["kind"] = "glyph", ["page"] = 0 }));
+    }
+
+    [Fact]
+    public void Perf_getMetrics_reports_live_frame_timings_and_cpu_processor_count()
+    {
+        var f = new Fixture(SimpleRoot());
+        f.Client.Call("Perf.enable");
+        f.Frame();
+        f.Frame();
+        f.Frame();
+
+        var metrics = f.Client.Call("Perf.getMetrics");
+        Assert.True(metrics["totalFrames"]!.GetInt64() >= 3);
+        Assert.True(metrics["avgFrameMs"]!.GetDouble() >= 0);
+        Assert.True(metrics["p95FrameMs"]!.GetDouble() >= 0);
+        Assert.True(metrics["processorCount"]!.GetInt64() >= 1);
+        Assert.NotEmpty(metrics["recentFrames"]!.AsArray());
+        Assert.False(metrics["lastFrame"]!.IsNull);
+    }
+
+    [Fact]
+    public void Resources_memory_snapshots_diff_and_forceGc_report_live_ui_objects()
+    {
+        var items = new State<int>(2);
+        var root = new DynamicListComponent(items);
+        var f = new Fixture(root);
+        f.Client.Call("Resources.enable");
+
+        var memory = f.Client.Call("Resources.getMemory");
+        Assert.True(memory["managedBytes"]!.GetInt64() > 0);
+        Assert.False(memory["gc"]!["gen0"]!.IsNull);
+        Assert.False(memory["allocatedBytes"]!.IsNull);
+        Assert.True(memory["liveObjects"]!["elements"]!.GetInt64() >= 3);
+        Assert.True(memory["liveObjects"]!["components"]!.GetInt64() >= 1);
+
+        var snap1 = f.Client.Call("Resources.takeMemorySnapshot", P("label", "Before"))["snapshot"]!.AsObject();
+        long baseElements = snap1["elements"]!.GetInt64();
+        Assert.True(baseElements >= 3);
+        Assert.True(snap1["elementTagCounts"]!["div"]!.GetInt64() >= 2);
+
+        items.Value = 12;
+        f.Frame();
+        f.Frame();
+
+        var snap2 = f.Client.Call("Resources.takeMemorySnapshot", P("label", "After"))["snapshot"]!.AsObject();
+        Assert.True(snap2["elements"]!.GetInt64() >= baseElements + 10);
+
+        var diff = f.Client.Call("Resources.diffMemorySnapshots", new JsonObject { ["baselineId"] = 1, ["currentId"] = 2 })["diff"]!.AsObject();
+        Assert.True(diff["elementsDelta"]!.GetInt64() >= 10);
+        Assert.True(diff["hasSuspectedLeak"]!.GetBoolean());
+        Assert.Contains(diff["elementTagDeltas"]!.AsArray(), d => d!["name"]!.GetString() == "div" && d["delta"]!.GetInt64() >= 10);
+
+        var gc = f.Client.Call("Resources.forceGc");
+        Assert.True(gc["before"]!["managedBytes"]!.GetInt64() > 0);
+        Assert.True(gc["after"]!["managedBytes"]!.GetInt64() > 0);
+    }
+
+    sealed partial class DynamicListComponent : Component
+    {
+        readonly State<int> _count;
+        public DynamicListComponent(State<int> count) => _count = count;
+
+        protected override Node Build()
+        {
+            var children = new NodeList();
+            int n = _count.Value;
+            for (int i = 0; i < n; i++)
+                children.Add(new Div { Key = i, Class = "box" });
+            return new Div { Id = "dynamic-root", Children = children };
+        }
     }
 }

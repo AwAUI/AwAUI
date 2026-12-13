@@ -37,6 +37,12 @@ internal static class PanelStyles
         }
         .dt-sep { width: 1px; height: 18px; margin: 0 6px; background-color: #d0d7de; }
         .dt-title { font-weight: 600; color: #1f2328; padding: 0 4px; }
+        .dt-panel-tab {
+          height: 28px; padding: 0 10px; border: none; border-bottom: 2px solid transparent; border-radius: 0;
+          background-color: transparent; color: #57606a; font-size: 12px; font-weight: 500;
+        }
+        .dt-panel-tab:hover { color: #1f2328; background-color: #eaeef2; }
+        .dt-panel-tab.on { color: #0969da; border-bottom-color: #0969da; font-weight: 600; }
         .dt-spacer { flex: 1; }
         .dt-conn { display: flex; align-items: center; color: #57606a; padding: 0 6px; }
         .dt-dot { width: 8px; height: 8px; border-radius: 4px; margin-right: 6px; background-color: #8c959f; }
@@ -293,6 +299,121 @@ internal static class PanelStyles
         .dt-dock-splitter.vertical { width: 4px; cursor: ew-resize; }
         .dt-dock-splitter.horizontal { height: 4px; cursor: ns-resize; }
         .dt-dock-splitter:hover { background-color: #0969da; }
+
+        /* 性能与内存监控面板 */
+        .dt-full-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background-color: #ffffff; }
+        .dt-subbar {
+          display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; flex-shrink: 0;
+          background-color: #fafbfc; border-bottom: 1px solid #d0d7de;
+        }
+        .dt-subbar-meta { color: #57606a; font-size: 11px; white-space: nowrap; }
+        .dt-btn {
+          height: 22px; padding: 0 9px; border-radius: 4px; font-size: 11px; font-weight: 500;
+          border: 1px solid #d0d7de; background-color: #ffffff; color: #24292f;
+        }
+        .dt-btn:hover { background-color: #f3f4f6; }
+        .dt-btn:disabled { color: #8c959f; background-color: #f6f8fa; border-color: #d8dee4; }
+        .dt-btn.on { background-color: #ddf4ff; border-color: #80ccff; color: #0969da; }
+        .dt-btn.primary { background-color: #0969da; border-color: #0969da; color: #ffffff; }
+        .dt-btn.primary:hover { background-color: #0550ae; }
+        .dt-btn.danger { background-color: #cf222e; border-color: #cf222e; color: #ffffff; }
+        .dt-btn.danger:hover { background-color: #a40e26; }
+        .dt-pill { padding: 2px 7px; border-radius: 10px; font-size: 11px; font-weight: 600; }
+        .dt-pill.danger { color: #cf222e; background-color: #ffebe9; border: 1px solid #ffcecb; }
+
+        .dt-pane-body { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px 18px; }
+        .dt-kpi-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+        .dt-kpi {
+          flex: 1; min-width: 150px; padding: 8px 10px; border-radius: 6px;
+          border: 1px solid #d0d7de; background-color: #f6f8fa;
+          display: flex; flex-direction: column; gap: 2px;
+        }
+        .dt-kpi.ok { border-color: #82e596; background-color: #f0fff4; }
+        .dt-kpi.warn { border-color: #eac54f; background-color: #fff8c5; }
+        .dt-kpi.bad { border-color: #ff8182; background-color: #ffebe9; }
+        .dt-kpi-label { font-size: 11px; color: #57606a; }
+        .dt-kpi-value { font-size: 18px; font-weight: 700; font-family: monospace; color: #1f2328; }
+        .dt-kpi-sub { font-size: 11px; color: #57606a; font-family: monospace; }
+
+        .dt-banner {
+          padding: 7px 10px; border-radius: 6px; font-size: 11px;
+          display: flex; flex-direction: column; gap: 4px;
+        }
+        .dt-banner.info { background-color: #ddf4ff; border: 1px solid #80ccff; color: #0550ae; }
+        .dt-banner.ok { background-color: #dafbe1; border: 1px solid #82e596; color: #116329; }
+        .dt-banner.warn { background-color: #fff8c5; border: 1px solid #d4a72c; color: #7d4e00; }
+        .dt-leak-title { font-weight: 700; font-size: 12px; color: #9a6700; }
+        .dt-leak-row { display: flex; align-items: center; gap: 6px; }
+        .dt-leak-badge {
+          padding: 1px 5px; border-radius: 3px; font-family: monospace; font-size: 10px; font-weight: 600;
+          background-color: #eaeef2; color: #24292f; flex-shrink: 0;
+        }
+        .dt-leak-badge.warning { background-color: #ffebe9; color: #cf222e; }
+        .dt-leak-badge.info { background-color: #ddf4ff; color: #0969da; }
+        .dt-leak-msg { color: #4d2d00; }
+
+        .dt-section { border: 1px solid #d0d7de; border-radius: 6px; overflow: hidden; background-color: #ffffff; }
+        .dt-chart-wrap {
+          position: relative; height: 108px; padding: 8px 10px 4px; background-color: #fafbfc;
+          border-bottom: 1px solid #eaeef2; display: flex; align-items: flex-end;
+        }
+        .dt-chart-budget {
+          position: absolute; left: 0; right: 0; height: 1px; background-color: #0969da; opacity: 0.45;
+        }
+        .dt-chart-bars {
+          display: flex; align-items: flex-end; gap: 2px; width: 100%; height: 96px;
+        }
+        .dt-bar { flex: 1; min-width: 3px; max-width: 14px; border-radius: 2px 2px 0 0; }
+        .dt-bar.ok { background-color: #2da44e; }
+        .dt-bar.warn { background-color: #bf8700; }
+        .dt-bar.bad { background-color: #cf222e; }
+        .dt-legend { display: flex; align-items: center; gap: 12px; padding: 5px 10px; font-size: 11px; color: #57606a; }
+        .dt-legend-item { display: flex; align-items: center; gap: 4px; }
+        .dt-legend-dot { width: 8px; height: 8px; border-radius: 2px; }
+        .dt-legend-dot.ok { background-color: #2da44e; }
+        .dt-legend-dot.warn { background-color: #bf8700; }
+        .dt-legend-dot.bad { background-color: #cf222e; }
+        .dt-legend-scale { font-family: monospace; color: #6e7781; }
+
+        .dt-phase-list { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; }
+        .dt-phase-row { display: flex; align-items: center; gap: 8px; height: 18px; }
+        .dt-phase-name { width: 72px; flex-shrink: 0; color: #24292f; font-size: 11px; font-weight: 500; }
+        .dt-phase-track { flex: 1; height: 8px; border-radius: 4px; background-color: #eaeef2; overflow: hidden; }
+        .dt-phase-fill { height: 8px; border-radius: 4px; }
+        .dt-phase-val { width: 70px; text-align: right; flex-shrink: 0; font-family: monospace; font-size: 11px; color: #24292f; }
+        .dt-dirty-bar {
+          display: flex; align-items: center; gap: 14px; padding: 6px 10px;
+          border-top: 1px solid #eaeef2; background-color: #fafbfc; font-family: monospace; font-size: 11px; color: #57606a;
+        }
+
+        .dt-kv-grid { display: flex; flex-direction: column; }
+        .dt-kv-row {
+          display: flex; align-items: center; justify-content: space-between;
+          height: 24px; padding: 0 10px; border-bottom: 1px solid #f0f2f4; font-size: 11px;
+        }
+        .dt-kv-label { color: #57606a; }
+        .dt-kv-value { color: #1f2328; font-family: monospace; }
+        .dt-delta { font-family: monospace; font-weight: 600; padding: 1px 5px; border-radius: 3px; }
+        .dt-delta.up { color: #cf222e; background-color: #ffebe9; }
+        .dt-delta.down { color: #116329; background-color: #dafbe1; }
+        .dt-delta.flat { color: #57606a; background-color: #f6f8fa; }
+        .dt-delta-sub { border-top: 1px solid #d0d7de; }
+        .dt-sub-heading { padding: 5px 10px; font-size: 11px; font-weight: 600; color: #24292f; background-color: #fafbfc; border-bottom: 1px solid #eaeef2; }
+
+        .dt-snap-list { display: flex; flex-direction: column; }
+        .dt-snap-row {
+          display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 10px;
+          border-bottom: 1px solid #f0f2f4; font-size: 11px; white-space: nowrap;
+        }
+        .dt-snap-row:hover { background-color: #f6f8fa; }
+        .dt-snap-row.on { background-color: #f0f6ff; }
+        .dt-snap-label { font-weight: 600; color: #1f2328; min-width: 96px; }
+        .dt-snap-stat { font-family: monospace; color: #57606a; font-size: 11px; }
+        .dt-snap-btn {
+          height: 18px; padding: 0 6px; border-radius: 3px; font-size: 10px;
+          border: 1px solid #d0d7de; background-color: #ffffff; color: #424a53;
+        }
+        .dt-snap-btn.on { background-color: #0969da; border-color: #0969da; color: #ffffff; }
 
         /* 状态栏 */
         .dt-status {

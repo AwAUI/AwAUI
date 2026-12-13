@@ -99,6 +99,18 @@ internal sealed class InspectorModel : IDisposable
     int _componentDetailsToken;
     bool _hasComponentsDomain;
     bool _componentsEnabled;
+    bool _hasPerfDomain = true;
+    bool _perfEnabled;
+    bool _perfEnabling;
+    bool _perfLiveWanted = true;
+    bool _hasResourcesDomain = true;
+    bool _resourcesEnabled;
+    bool _resourcesEnabling;
+    readonly List<PerfFrameEntry> _perfHistory = new();
+    readonly List<Action> _perfReadyActions = new();
+    readonly List<Action> _resourcesReadyActions = new();
+    int _perfMetricsToken;
+    int _memoryToken;
     bool _searchScheduled;
     bool _refreshQueued;
     bool _refreshAfterEdit;
@@ -139,14 +151,57 @@ internal sealed class InspectorModel : IDisposable
     /// <summary>组件详情（Props / State / 源码位置）的版本。</summary>
     public readonly State<int> ComponentsRevision = new(0);
 
+    /// <summary>性能面板（FPS / CPU / 帧耗时 / 录制）的版本。</summary>
+    public readonly State<int> PerfRevision = new(0);
+
+    /// <summary>内存面板（堆 / WorkingSet / GC / 快照与 Diff）的版本。</summary>
+    public readonly State<int> MemoryRevision = new(0);
+
+    /// <summary>性能面板保留的最近帧历史条数上限。</summary>
+    public const int MaxPerfHistory = 120;
+
     public string? TargetId { get; private set; }
     public string? AppName { get; private set; }
     public bool Connected { get; private set; }
     public bool Loaded { get; private set; }
     public string Status { get; private set; } = "Connecting…";
     public bool Picking { get; private set; }
+    public PanelTab ActivePanel { get; private set; } = PanelTab.Elements;
     public SideTab Tab { get; private set; } = SideTab.Styles;
     public bool ShowAllComputed { get; private set; }
+
+    // ---- 性能面板状态 ----
+    public bool PerfRealtime { get; private set; }
+    public bool PerfRecording { get; private set; }
+    public bool PerfLiveWanted => _perfLiveWanted;
+    public string? PerfError { get; private set; }
+    public double? PerfFps { get; private set; }
+    public double? PerfCpuUsagePercent { get; private set; }
+    public int PerfProcessorCount { get; private set; } = Math.Max(1, Environment.ProcessorCount);
+    public double? PerfAvgFrameMs { get; private set; }
+    public double? PerfP95FrameMs { get; private set; }
+    public double? PerfMaxFrameMs { get; private set; }
+    public long PerfDroppedFrames { get; private set; }
+    public int PerfWindowDroppedFrames { get; private set; }
+    public long PerfTotalFrames { get; private set; }
+    public PerfFrameEntry? PerfLastFrame { get; private set; }
+    public IReadOnlyList<PerfFrameEntry> PerfHistory => _perfHistory;
+    public PerfRecordingSummary? LastRecording { get; private set; }
+
+    // ---- 内存面板状态 ----
+    public bool MemoryLoading { get; private set; }
+    public bool MemoryGcRunning { get; private set; }
+    public string? MemoryError { get; private set; }
+    public MemoryMetricsSnapshot? Memory { get; private set; }
+    public IReadOnlyList<ResourceImageEntry> MemoryImages { get; private set; } = Array.Empty<ResourceImageEntry>();
+    public IReadOnlyList<string> MemoryFonts { get; private set; } = Array.Empty<string>();
+    public List<MemorySnapshotEntry> MemorySnapshots { get; private set; } = new();
+    public bool MemoryTrendSuspected { get; private set; }
+    public List<MemoryLeakSuspectEntry> MemoryTrendSuspects { get; private set; } = new();
+    public long BaselineSnapshotId { get; private set; }
+    public long CompareSnapshotId { get; private set; }
+    public MemoryDiffEntry? MemoryDiff { get; private set; }
+    public ForceGcSummary? LastGcSummary { get; private set; }
 
     public DomNode? Selected { get; private set; }
     public long HoveredId { get; private set; }
@@ -314,7 +369,10 @@ internal sealed class InspectorModel : IDisposable
             if (TargetId is null && o["targets"] is JsonArray { Count: > 0 } targets && targets[0] is JsonObject t0)
                 TargetId = t0.GetStringOrDefault("id");
             Connected = true;
-            _hasComponentsDomain = HasDomain(o["domains"] as JsonArray, "Components");
+            var domains = o["domains"] as JsonArray;
+            _hasComponentsDomain = HasDomain(domains, "Components");
+            _hasPerfDomain = domains is null || HasDomain(domains, "Perf");
+            _hasResourcesDomain = domains is null || HasDomain(domains, "Resources");
             Call("Tree.enable", null, null);
             Call("Css.enable", null, null);
             Call("Overlay.enable", null, null);
@@ -322,6 +380,8 @@ internal sealed class InspectorModel : IDisposable
                 Call("Components.enable", null, ce => { if (!ce.IsError) _componentsEnabled = true; });
             LoadStyleSheets();
             LoadDocument();
+            if (ActivePanel == PanelTab.Performance) ActivatePerformancePanel();
+            else if (ActivePanel == PanelTab.Memory) ActivateMemoryPanel();
         });
     }
 
@@ -618,11 +678,16 @@ internal sealed class InspectorModel : IDisposable
     {
         if (_disposed) return;
         if (e.Target is not null && TargetId is not null && e.Target != TargetId) return;
-        AddLog(e);
         string m = e.Method;
         int dot = m.IndexOf('.');
         string domain = dot > 0 ? m.Substring(0, dot) : m;
         string name = dot > 0 ? m.Substring(dot + 1) : "";
+        if (domain == "Perf" && name == "frame")
+        {
+            OnPerfFrame(e.Params);
+            return;
+        }
+        AddLog(e);
         switch (domain)
         {
             case "Tree":
@@ -704,6 +769,14 @@ internal sealed class InspectorModel : IDisposable
         if (_disposed) return;
         Connected = false;
         Picking = false;
+        _perfEnabled = false;
+        _perfEnabling = false;
+        _resourcesEnabled = false;
+        _resourcesEnabling = false;
+        PerfRealtime = false;
+        PerfRecording = false;
+        _perfReadyActions.Clear();
+        _resourcesReadyActions.Clear();
         // 协议层在断开时已经撤销强制伪状态，面板只需复位开关
         ResetForcedPseudoStates(0, notify: false);
         SearchError = null;
@@ -730,6 +803,20 @@ internal sealed class InspectorModel : IDisposable
     void BumpTree() => TreeRevision.Value++;
 
     void BumpStyles() => StylesRevision.Value++;
+
+    void BumpPerf() => PerfRevision.Value++;
+
+    void BumpMemory() => MemoryRevision.Value++;
+
+    void BumpActiveSide()
+    {
+        switch (ActivePanel)
+        {
+            case PanelTab.Performance: BumpPerf(); break;
+            case PanelTab.Memory: BumpMemory(); break;
+            default: BumpStyles(); break;
+        }
+    }
 
     void BumpSearch() => SearchRevision.Value++;
 
@@ -1275,6 +1362,27 @@ internal sealed class InspectorModel : IDisposable
         ChromeRevision.Value++;
     }
 
+    public void SetPanelTab(PanelTab panel)
+    {
+        if (ActivePanel == panel) return;
+        var previous = ActivePanel;
+        CancelEdit();
+        CancelAttributeEdit();
+        ActivePanel = panel;
+        SideScrollTop = 0;
+        ChromeRevision.Value++;
+
+        if (previous == PanelTab.Performance && _perfEnabled && PerfRealtime && !PerfRecording)
+            SetPerfRealtimeRemote(false);
+
+        if (panel == PanelTab.Performance)
+            ActivatePerformancePanel();
+        else if (panel == PanelTab.Memory)
+            ActivateMemoryPanel();
+        else
+            BumpStyles();
+    }
+
     public void SetTab(SideTab tab)
     {
         if (Tab == tab) return;
@@ -1285,6 +1393,560 @@ internal sealed class InspectorModel : IDisposable
         BumpStyles();
         // 打开样式表页时刷新列表（选择项由列表回调按需加载文本）
         if (tab == SideTab.Stylesheets) LoadStyleSheets();
+    }
+
+    // ------------------------------------------------------------ 性能监控（Perf 域）
+
+    void ActivatePerformancePanel()
+    {
+        if (!Connected) return;
+        if (!_hasPerfDomain)
+        {
+            PerfError = "Perf domain is not advertised by this target.";
+            BumpPerf();
+            return;
+        }
+        EnsurePerfEnabled(() =>
+        {
+            if (ActivePanel == PanelTab.Performance && _perfLiveWanted && !PerfRealtime)
+                SetPerfRealtimeRemote(true);
+            RefreshPerfCore();
+        });
+    }
+
+    void EnsurePerfEnabled(Action onReady)
+    {
+        if (_perfEnabled)
+        {
+            onReady();
+            return;
+        }
+        _perfReadyActions.Add(onReady);
+        if (_perfEnabling) return;
+        _perfEnabling = true;
+        Call("Perf.enable", null, r =>
+        {
+            _perfEnabling = false;
+            var actions = _perfReadyActions.ToArray();
+            _perfReadyActions.Clear();
+            if (r.IsError)
+            {
+                PerfError = DescribeProtocolError("Enabling Perf", r);
+                BumpPerf();
+                return;
+            }
+            _perfEnabled = true;
+            PerfError = null;
+            foreach (var act in actions) act();
+        });
+    }
+
+    void SetPerfRealtimeRemote(bool enabled)
+    {
+        Call("Perf.getRealtime", new JsonObject { ["enabled"] = enabled }, r =>
+        {
+            if (r.IsError)
+            {
+                PerfError = DescribeProtocolError("Updating live frame stream", r);
+                BumpPerf();
+                return;
+            }
+            PerfRealtime = enabled;
+            PerfError = null;
+            BumpPerf();
+        });
+    }
+
+    /// <summary>切换实时帧推送开关。</summary>
+    public void TogglePerfRealtime()
+    {
+        _perfLiveWanted = !_perfLiveWanted;
+        if (!Connected)
+        {
+            BumpPerf();
+            return;
+        }
+        EnsurePerfEnabled(() => SetPerfRealtimeRemote(_perfLiveWanted));
+    }
+
+    /// <summary>主动拉取 <c>Perf.getMetrics</c>（含实时 CPU%、滑动窗口 FPS、P95 与最近帧）。</summary>
+    public void RefreshPerf()
+    {
+        if (!Connected) return;
+        EnsurePerfEnabled(RefreshPerfCore);
+    }
+
+    void RefreshPerfCore()
+    {
+        int token = ++_perfMetricsToken;
+        Call("Perf.getMetrics", new JsonObject { ["maxFrames"] = MaxPerfHistory }, r =>
+        {
+            if (token != _perfMetricsToken) return;
+            if (r.IsError)
+            {
+                PerfError = DescribeProtocolError("Loading performance metrics", r);
+                BumpPerf();
+                return;
+            }
+            PerfError = null;
+            var o = r.ResultObject;
+            PerfRecording = o["recording"] is JsonBoolean rb && rb.GetBoolean();
+            PerfRealtime = o["realtime"] is JsonBoolean ltb && ltb.GetBoolean();
+            PerfFps = PerfFrameEntry.ReadNullableDouble(o["fps"]);
+            PerfAvgFrameMs = PerfFrameEntry.ReadNullableDouble(o["avgFrameMs"]);
+            PerfP95FrameMs = PerfFrameEntry.ReadNullableDouble(o["p95FrameMs"]);
+            PerfMaxFrameMs = PerfFrameEntry.ReadNullableDouble(o["maxFrameMs"]);
+            PerfDroppedFrames = PerfFrameEntry.ReadInt64(o["droppedFrames"]);
+            PerfWindowDroppedFrames = (int)Math.Max(0, PerfFrameEntry.ReadInt64(o["windowDroppedFrames"]));
+            PerfTotalFrames = PerfFrameEntry.ReadInt64(o["totalFrames"]);
+            PerfCpuUsagePercent = PerfFrameEntry.ReadNullableDouble(o["cpuUsagePercent"]);
+            int cores = (int)PerfFrameEntry.ReadInt64(o["processorCount"]);
+            if (cores > 0) PerfProcessorCount = cores;
+            PerfLastFrame = PerfFrameEntry.Parse(o["lastFrame"]);
+
+            _perfHistory.Clear();
+            if (o["recentFrames"] is JsonArray frames)
+            {
+                foreach (var item in frames)
+                {
+                    if (PerfFrameEntry.Parse(item) is { } entry) _perfHistory.Add(entry);
+                }
+                while (_perfHistory.Count > MaxPerfHistory) _perfHistory.RemoveAt(0);
+            }
+            if (PerfLastFrame is null && _perfHistory.Count > 0)
+                PerfLastFrame = _perfHistory[_perfHistory.Count - 1];
+            BumpPerf();
+        });
+    }
+
+    /// <summary>开始 / 停止帧性能录制（<c>Perf.startRecording</c> / <c>Perf.stopRecording</c>）。</summary>
+    public void TogglePerfRecording()
+    {
+        if (PerfRecording) StopPerfRecording();
+        else StartPerfRecording();
+    }
+
+    public void StartPerfRecording()
+    {
+        if (!Connected) return;
+        EnsurePerfEnabled(() =>
+        {
+            Call("Perf.startRecording", null, r =>
+            {
+                if (r.IsError)
+                {
+                    PerfError = DescribeProtocolError("Starting recording", r);
+                    BumpPerf();
+                    return;
+                }
+                PerfRecording = true;
+                PerfError = null;
+                BumpPerf();
+            });
+        });
+    }
+
+    public void StopPerfRecording()
+    {
+        if (!Connected || !_perfEnabled) return;
+        Call("Perf.stopRecording", null, r =>
+        {
+            PerfRecording = false;
+            if (r.IsError)
+            {
+                PerfError = DescribeProtocolError("Stopping recording", r);
+                BumpPerf();
+                return;
+            }
+            PerfError = null;
+            var o = r.ResultObject;
+            var summary = o["summary"] as JsonObject;
+            LastRecording = new PerfRecordingSummary
+            {
+                FrameCount = (int)Math.Max(0, PerfFrameEntry.ReadInt64(o["frameCount"])),
+                Fps = PerfFrameEntry.ReadNullableDouble(summary?["fps"]),
+                AvgFrameMs = PerfFrameEntry.ReadNullableDouble(summary?["avgFrameMs"]) ?? 0,
+                P95FrameMs = PerfFrameEntry.ReadNullableDouble(summary?["p95FrameMs"]) ?? 0,
+                MaxFrameMs = PerfFrameEntry.ReadNullableDouble(summary?["maxFrameMs"]) ?? 0,
+                DroppedFrames = (int)Math.Max(0, PerfFrameEntry.ReadInt64(summary?["droppedFrames"])),
+            };
+            BumpPerf();
+            if (ActivePanel == PanelTab.Performance) RefreshPerfCore();
+        });
+    }
+
+    /// <summary>清空性能面板的本地与服务端最近帧历史。</summary>
+    public void ClearPerfHistory()
+    {
+        _perfHistory.Clear();
+        PerfFps = null;
+        PerfAvgFrameMs = null;
+        PerfP95FrameMs = null;
+        PerfMaxFrameMs = null;
+        PerfDroppedFrames = 0;
+        PerfWindowDroppedFrames = 0;
+        PerfTotalFrames = 0;
+        PerfLastFrame = null;
+        LastRecording = null;
+        BumpPerf();
+        if (Connected && _perfEnabled)
+            Call("Perf.clearHistory", null, null);
+    }
+
+    void OnPerfFrame(JsonObject parameters)
+    {
+        var entry = PerfFrameEntry.Parse(parameters);
+        if (entry is null) return;
+        _perfHistory.Add(entry);
+        while (_perfHistory.Count > MaxPerfHistory) _perfHistory.RemoveAt(0);
+        PerfLastFrame = entry;
+        PerfTotalFrames++;
+        if (entry.Dropped) PerfDroppedFrames++;
+        if (entry.CpuUsagePercent is { } cpu) PerfCpuUsagePercent = cpu;
+        RecomputePerfWindow();
+        BumpPerf();
+    }
+
+    void RecomputePerfWindow()
+    {
+        int n = _perfHistory.Count;
+        if (n == 0)
+        {
+            PerfFps = null;
+            PerfAvgFrameMs = null;
+            PerfP95FrameMs = null;
+            PerfMaxFrameMs = null;
+            PerfWindowDroppedFrames = 0;
+            return;
+        }
+        var totals = new double[n];
+        double sum = 0;
+        double max = 0;
+        int dropped = 0;
+        for (int i = 0; i < n; i++)
+        {
+            double ms = _perfHistory[i].TotalMs;
+            totals[i] = ms;
+            sum += ms;
+            if (ms > max) max = ms;
+            if (_perfHistory[i].Dropped) dropped++;
+        }
+        Array.Sort(totals);
+        int p95Idx = Math.Clamp((int)Math.Ceiling(0.95 * n) - 1, 0, n - 1);
+        PerfAvgFrameMs = sum / n;
+        PerfP95FrameMs = totals[p95Idx];
+        PerfMaxFrameMs = max;
+        PerfWindowDroppedFrames = dropped;
+
+        var latest = _perfHistory[n - 1];
+        double? fps = null;
+        if (n >= 2)
+        {
+            long cutoff = latest.Timestamp - 1000;
+            int first = n - 1;
+            while (first > 0 && _perfHistory[first - 1].Timestamp >= cutoff) first--;
+            int count = n - first;
+            long spanMs = latest.Timestamp - _perfHistory[first].Timestamp;
+            if (count >= 2 && spanMs > 0) fps = (count - 1) * 1000.0 / spanMs;
+            else
+            {
+                long pairSpan = latest.Timestamp - _perfHistory[n - 2].Timestamp;
+                if (pairSpan > 0) fps = 1000.0 / pairSpan;
+            }
+        }
+        PerfFps = fps ?? latest.Fps;
+    }
+
+    // ------------------------------------------------------------ 内存监控与泄漏追踪（Resources 域）
+
+    void ActivateMemoryPanel()
+    {
+        if (!Connected) return;
+        if (!_hasResourcesDomain)
+        {
+            MemoryError = "Resources domain is not advertised by this target.";
+            BumpMemory();
+            return;
+        }
+        EnsureResourcesEnabled(RefreshMemoryCore);
+    }
+
+    void EnsureResourcesEnabled(Action onReady)
+    {
+        if (_resourcesEnabled)
+        {
+            onReady();
+            return;
+        }
+        _resourcesReadyActions.Add(onReady);
+        if (_resourcesEnabling) return;
+        _resourcesEnabling = true;
+        Call("Resources.enable", null, r =>
+        {
+            _resourcesEnabling = false;
+            var actions = _resourcesReadyActions.ToArray();
+            _resourcesReadyActions.Clear();
+            if (r.IsError)
+            {
+                MemoryError = DescribeProtocolError("Enabling Resources", r);
+                BumpMemory();
+                return;
+            }
+            _resourcesEnabled = true;
+            MemoryError = null;
+            foreach (var act in actions) act();
+        });
+    }
+
+    /// <summary>刷新内存指标、已加载资源明细及已有快照列表。</summary>
+    public void RefreshMemory()
+    {
+        if (!Connected) return;
+        EnsureResourcesEnabled(RefreshMemoryCore);
+    }
+
+    void RefreshMemoryCore()
+    {
+        int token = ++_memoryToken;
+        MemoryLoading = true;
+        BumpMemory();
+
+        Call("Resources.getMemory", null, r =>
+        {
+            if (token != _memoryToken) return;
+            MemoryLoading = false;
+            if (r.IsError)
+            {
+                MemoryError = DescribeProtocolError("Loading memory", r);
+                BumpMemory();
+                return;
+            }
+            MemoryError = null;
+            Memory = MemoryMetricsSnapshot.Parse(r.ResultObject);
+            BumpMemory();
+        });
+
+        Call("Resources.getImages", null, r =>
+        {
+            if (token != _memoryToken || r.IsError) return;
+            var list = new List<ResourceImageEntry>();
+            if (r.ResultObject["images"] is JsonArray arr)
+            {
+                foreach (var item in arr)
+                {
+                    if (item is not JsonObject o) continue;
+                    var sz = o["size"] as JsonObject;
+                    list.Add(new ResourceImageEntry
+                    {
+                        Id = o.GetStringOrDefault("id") ?? "",
+                        Source = o.GetStringOrDefault("source"),
+                        Width = PerfFrameEntry.ReadNullableDouble(sz?["width"]) ?? 0,
+                        Height = PerfFrameEntry.ReadNullableDouble(sz?["height"]) ?? 0,
+                        DecodedBytes = PerfFrameEntry.ReadInt64(o["decodedBytes"]),
+                    });
+                }
+            }
+            MemoryImages = list;
+            BumpMemory();
+        });
+
+        Call("Resources.getFonts", null, r =>
+        {
+            if (token != _memoryToken || r.IsError) return;
+            var list = new List<string>();
+            if (r.ResultObject["fonts"] is JsonArray arr)
+            {
+                foreach (var item in arr)
+                    if (item is JsonObject o && o.GetStringOrDefault("family") is { } fam) list.Add(fam);
+            }
+            MemoryFonts = list;
+            BumpMemory();
+        });
+
+        Call("Resources.listMemorySnapshots", null, r =>
+        {
+            if (token != _memoryToken || r.IsError) return;
+            var list = new List<MemorySnapshotEntry>();
+            if (r.ResultObject["snapshots"] is JsonArray arr)
+            {
+                foreach (var item in arr)
+                    if (MemorySnapshotEntry.Parse(item) is { } snap) list.Add(snap);
+            }
+            MemorySnapshots = list;
+            ApplyTrendJson(r.ResultObject["trend"] as JsonObject);
+            SyncSnapshotSelection();
+            BumpMemory();
+        });
+    }
+
+    /// <summary>捕获一张轻量级内存与存活对象快照；存在 ≥2 张快照时自动对比前一张与最新一张。</summary>
+    public void TakeMemorySnapshot(string? label = null)
+    {
+        if (!Connected) return;
+        EnsureResourcesEnabled(() =>
+        {
+            var p = string.IsNullOrWhiteSpace(label) ? null : new JsonObject { ["label"] = label };
+            Call("Resources.takeMemorySnapshot", p, r =>
+            {
+                if (r.IsError)
+                {
+                    MemoryError = DescribeProtocolError("Taking memory snapshot", r);
+                    BumpMemory();
+                    return;
+                }
+                MemoryError = null;
+                var snap = MemorySnapshotEntry.Parse(r.ResultObject["snapshot"]);
+                if (snap is not null)
+                {
+                    MemorySnapshots.Add(snap);
+                    while (MemorySnapshots.Count > ResourcesDevToolsDomain.MaxSnapshotsPerTarget)
+                        MemorySnapshots.RemoveAt(0);
+                }
+                ApplyTrendJson(r.ResultObject["trend"] as JsonObject);
+                if (MemorySnapshots.Count >= 2)
+                {
+                    long prevId = MemorySnapshots[MemorySnapshots.Count - 2].Id;
+                    long currId = MemorySnapshots[MemorySnapshots.Count - 1].Id;
+                    BaselineSnapshotId = prevId;
+                    CompareSnapshotId = currId;
+                    CompareSnapshots(prevId, currId);
+                }
+                else if (snap is not null)
+                {
+                    BaselineSnapshotId = snap.Id;
+                    CompareSnapshotId = 0;
+                    MemoryDiff = null;
+                }
+                BumpMemory();
+                // 同步刷新当前内存卡片，保持实时数值一致
+                Call("Resources.getMemory", null, mr =>
+                {
+                    if (!mr.IsError)
+                    {
+                        Memory = MemoryMetricsSnapshot.Parse(mr.ResultObject);
+                        BumpMemory();
+                    }
+                });
+            });
+        });
+    }
+
+    public void SelectBaselineSnapshot(long id)
+    {
+        if (id <= 0 || BaselineSnapshotId == id) return;
+        BaselineSnapshotId = id;
+        if (CompareSnapshotId > 0 && CompareSnapshotId != BaselineSnapshotId)
+            CompareSnapshots(BaselineSnapshotId, CompareSnapshotId);
+        BumpMemory();
+    }
+
+    public void SelectCompareSnapshot(long id)
+    {
+        if (id <= 0 || CompareSnapshotId == id) return;
+        CompareSnapshotId = id;
+        if (BaselineSnapshotId > 0 && CompareSnapshotId != BaselineSnapshotId)
+            CompareSnapshots(BaselineSnapshotId, CompareSnapshotId);
+        BumpMemory();
+    }
+
+    /// <summary>调用 <c>Resources.diffMemorySnapshots</c> 对比两张快照。</summary>
+    public void CompareSnapshots(long baselineId, long currentId)
+    {
+        if (!Connected || baselineId <= 0 || currentId <= 0) return;
+        BaselineSnapshotId = baselineId;
+        CompareSnapshotId = currentId;
+        EnsureResourcesEnabled(() =>
+        {
+            Call("Resources.diffMemorySnapshots", new JsonObject { ["baselineId"] = baselineId, ["currentId"] = currentId }, r =>
+            {
+                if (r.IsError)
+                {
+                    MemoryError = DescribeProtocolError("Diffing memory snapshots", r);
+                    BumpMemory();
+                    return;
+                }
+                MemoryError = null;
+                MemoryDiff = MemoryDiffEntry.Parse(r.ResultObject["diff"]);
+                BumpMemory();
+            });
+        });
+    }
+
+    /// <summary>触发目标进程完整 GC 并对比前后内存回收情况（<c>Resources.forceGc</c>）。</summary>
+    public void ForceGc()
+    {
+        if (!Connected) return;
+        MemoryGcRunning = true;
+        BumpMemory();
+        EnsureResourcesEnabled(() =>
+        {
+            Call("Resources.forceGc", null, r =>
+            {
+                MemoryGcRunning = false;
+                if (r.IsError)
+                {
+                    MemoryError = DescribeProtocolError("Running GC", r);
+                    BumpMemory();
+                    return;
+                }
+                MemoryError = null;
+                var o = r.ResultObject;
+                var before = o["before"] as JsonObject;
+                var after = o["after"] as JsonObject;
+                if (after is not null) Memory = MemoryMetricsSnapshot.Parse(after);
+                LastGcSummary = new ForceGcSummary
+                {
+                    BeforeManagedBytes = PerfFrameEntry.ReadInt64(before?["managedBytes"]),
+                    AfterManagedBytes = PerfFrameEntry.ReadInt64(after?["managedBytes"]),
+                    ReclaimedManagedBytes = PerfFrameEntry.ReadInt64(o["reclaimedManagedBytes"]),
+                    ReclaimedWorkingSetBytes = PerfFrameEntry.ReadNullableInt64(o["reclaimedWorkingSetBytes"]),
+                };
+                BumpMemory();
+            });
+        });
+    }
+
+    /// <summary>清空全部内存快照与 Diff 状态。</summary>
+    public void ClearMemorySnapshots()
+    {
+        MemorySnapshots.Clear();
+        BaselineSnapshotId = 0;
+        CompareSnapshotId = 0;
+        MemoryDiff = null;
+        MemoryTrendSuspected = false;
+        MemoryTrendSuspects.Clear();
+        BumpMemory();
+        if (Connected && _resourcesEnabled)
+            Call("Resources.clearMemorySnapshots", null, null);
+    }
+
+    void ApplyTrendJson(JsonObject? trend)
+    {
+        if (trend is null)
+        {
+            MemoryTrendSuspected = false;
+            MemoryTrendSuspects = new List<MemoryLeakSuspectEntry>();
+            return;
+        }
+        MemoryTrendSuspected = trend["suspected"] is JsonBoolean sb && sb.GetBoolean();
+        MemoryTrendSuspects = MemoryLeakSuspectEntry.ParseList(trend["suspects"]);
+    }
+
+    void SyncSnapshotSelection()
+    {
+        if (MemorySnapshots.Count == 0)
+        {
+            BaselineSnapshotId = 0;
+            CompareSnapshotId = 0;
+            MemoryDiff = null;
+            return;
+        }
+        bool hasBase = MemorySnapshots.Exists(s => s.Id == BaselineSnapshotId);
+        bool hasComp = MemorySnapshots.Exists(s => s.Id == CompareSnapshotId);
+        if (!hasBase) BaselineSnapshotId = MemorySnapshots.Count >= 2 ? MemorySnapshots[MemorySnapshots.Count - 2].Id : MemorySnapshots[0].Id;
+        if (!hasComp) CompareSnapshotId = MemorySnapshots.Count >= 2 ? MemorySnapshots[MemorySnapshots.Count - 1].Id : 0;
+        if (BaselineSnapshotId > 0 && CompareSnapshotId > 0 && BaselineSnapshotId != CompareSnapshotId && MemoryDiff is null)
+            CompareSnapshots(BaselineSnapshotId, CompareSnapshotId);
     }
 
     public void ToggleShowAllComputed()
@@ -1347,7 +2009,7 @@ internal sealed class InspectorModel : IDisposable
         if (SideScrollTop > max)
         {
             SideScrollTop = max;
-            BumpStyles();
+            BumpActiveSide();
         }
     }
 
@@ -1358,7 +2020,7 @@ internal sealed class InspectorModel : IDisposable
         float t = Math.Max(0, Math.Min(MaxSideScroll, SideScrollTop + dy));
         if (Math.Abs(t - SideScrollTop) < 0.01f) return;
         SideScrollTop = t;
-        BumpStyles();
+        BumpActiveSide();
     }
 
     // ------------------------------------------------------------ 样式
@@ -1575,6 +2237,13 @@ internal sealed class InspectorModel : IDisposable
             _client.Call("Overlay.disable", null, TargetId, null);
             _client.Call("Css.disable", null, TargetId, null);
             _client.Call("Tree.disable", null, TargetId, null);
+            if (_perfEnabled)
+            {
+                if (PerfRealtime) _client.Call("Perf.getRealtime", new JsonObject { ["enabled"] = false }, TargetId, null);
+                _client.Call("Perf.disable", null, TargetId, null);
+            }
+            if (_resourcesEnabled)
+                _client.Call("Resources.disable", null, TargetId, null);
         }
         _disposed = true;
         _client.EventReceived -= OnEvent;

@@ -202,6 +202,7 @@ public sealed class DevToolsAgent : IDisposable
         Css.ForgetTarget(removed);
         Overlay.ForgetTarget(removed);
         Perf.ForgetTarget(removed);
+        Resources.ForgetTarget(removed);
         return true;
     }
 

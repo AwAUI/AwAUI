@@ -28,8 +28,9 @@ public class DependencyRulesTests
         // design/01：UI 不引用 Render（渲染后端由应用的组合根选择）；Diagnostics 提供 DevTools 的检查接缝。
         // design/18：UI 在绘制阶段产出 LayerDescription 层树（Scene 只含与后端无关的模型），呈现仍由组合根选择的后端负责。
         ["AwAUI.UI"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Layout", "AwAUI.Text", "AwAUI.Diagnostics", "AwAUI.Imaging", "AwAUI.Svg", "AwAUI.Scene" },
-        // 内嵌 DevTools 面板：用 UI 写成，只经 Diagnostics 的协议客户端访问被检查的应用；不引用 Render（后端由组合根传入）
-        ["AwAUI.DevTools"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Layout", "AwAUI.Text", "AwAUI.Diagnostics", "AwAUI.UI" },
+        // 内嵌 DevTools 面板：用 UI 写成，只经 Diagnostics 的协议客户端访问被检查的应用；不引用 Render（后端由组合根传入）；
+        // 工具栏拾取图标使用 AwAUI.UI.Svg，因此允许引用 AwAUI.Svg（与 AwAUI.Controls 相同）。
+        ["AwAUI.DevTools"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Layout", "AwAUI.Text", "AwAUI.Diagnostics", "AwAUI.UI", "AwAUI.Svg" },
         ["AwAUI.Markup.Compiler"] = Array.Empty<string>(),
         ["AwAUI.Svg"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics" },
         // design/23 第 3 层（D41）：Tailwind 工具类引擎只输出 CSS 文本，不引用任何 AwAUI 程序集，可被 Roslyn 源生成器（netstandard2.0）引用

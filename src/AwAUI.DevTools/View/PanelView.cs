@@ -45,26 +45,50 @@ internal sealed class PanelView : Component
             Children =
             [
                 new Toolbar(_m),
-                new Div
-                {
-                    Class = "dt-main",
-                    Children =
-                    [
-                        new Div
-                        {
-                            Class = "dt-left",
-                            Children =
-                            [
-                                new SearchBar(_m),
-                                new TreeView(_m, _refs),
-                            ],
-                        },
-                        new SidePane(_m, _refs),
-                    ],
-                },
+                new PanelBody(_m, _refs),
                 new StatusBar(_m),
             ],
         };
+}
+
+/// <summary>主内容区：根据顶层页签切换 Elements / Performance / Memory。</summary>
+internal sealed class PanelBody : Component
+{
+    readonly InspectorModel _m;
+    readonly PanelRefs _refs;
+
+    public PanelBody(InspectorModel model, PanelRefs refs)
+    {
+        _m = model;
+        _refs = refs;
+    }
+
+    protected override Node Build()
+    {
+        _ = _m.ChromeRevision.Value;
+        return _m.ActivePanel switch
+        {
+            PanelTab.Performance => new Div { Class = "dt-main", Children = [new PerformanceView(_m, _refs)] },
+            PanelTab.Memory => new Div { Class = "dt-main", Children = [new MemoryView(_m, _refs)] },
+            _ => new Div
+            {
+                Class = "dt-main",
+                Children =
+                [
+                    new Div
+                    {
+                        Class = "dt-left",
+                        Children =
+                        [
+                            new SearchBar(_m),
+                            new TreeView(_m, _refs),
+                        ],
+                    },
+                    new SidePane(_m, _refs),
+                ],
+            },
+        };
+    }
 }
 
 /// <summary>工具栏：拾取按钮、标题、连接状态。</summary>
@@ -83,6 +107,15 @@ internal sealed class Toolbar : Component
     protected override Node Build()
     {
         _ = _m.ChromeRevision.Value;
+        var active = _m.ActivePanel;
+        Node PanelButton(string label, PanelTab tab, string id) => new Button
+        {
+            Key = id,
+            Id = id,
+            Class = active == tab ? "dt-panel-tab on" : "dt-panel-tab",
+            OnClick = _ => _m.SetPanelTab(tab),
+            Children = [label],
+        };
         return new Div
         {
             Class = "dt-toolbar",
@@ -105,7 +138,9 @@ internal sealed class Toolbar : Component
                     ],
                 },
                 new Div { Class = "dt-sep" },
-                new UIText { Class = "dt-title", Children = ["Elements"] },
+                PanelButton("Elements", PanelTab.Elements, "dt-panel-elements"),
+                PanelButton("Performance", PanelTab.Performance, "dt-panel-performance"),
+                PanelButton("Memory", PanelTab.Memory, "dt-panel-memory"),
                 new Div { Class = "dt-spacer" },
                 new Div
                 {
@@ -1309,6 +1344,668 @@ internal sealed class StatusBar : Component
                 new UIText { Class = "dt-crumb", Id = "dt-crumbs", Children = [TreeView.Clip(path, 200)] },
                 new Div { Class = "dt-spacer" },
                 new UIText { Id = "dt-count", Children = [count] },
+            ],
+        };
+    }
+}
+
+/// <summary>
+/// 性能监控面板：实时 FPS、CPU%、平均 / P95 / 最大帧耗时、掉帧计数、最近帧时间柱状图、阶段耗时拆解与录制控制。
+/// </summary>
+internal sealed class PerformanceView : Component
+{
+    const double FrameBudgetMs = 16.67;
+    const int MaxChartBars = 60;
+
+    readonly InspectorModel _m;
+    readonly PanelRefs _refs;
+
+    public PerformanceView(InspectorModel m, PanelRefs refs)
+    {
+        _m = m;
+        _refs = refs;
+    }
+
+    protected override Node Build()
+    {
+        _ = _m.PerfRevision.Value;
+        var content = new NodeList();
+        if (_m.PerfError is { } err)
+            content.Add(new UIText { Class = "dt-error", Id = "dt-perf-error", Children = [err] });
+
+        content.Add(KpiGrid());
+
+        if (_m.LastRecording is { } rec)
+        {
+            string summary = "Last recording: " + rec.FrameCount.ToString(CultureInfo.InvariantCulture) + " frames  ·  FPS "
+                + DevToolsFormat.Fps(rec.Fps) + "  ·  Avg " + DevToolsFormat.Ms(rec.AvgFrameMs)
+                + "  ·  P95 " + DevToolsFormat.Ms(rec.P95FrameMs)
+                + "  ·  Max " + DevToolsFormat.Ms(rec.MaxFrameMs)
+                + "  ·  Dropped " + rec.DroppedFrames.ToString(CultureInfo.InvariantCulture);
+            content.Add(new Div
+            {
+                Class = "dt-banner info",
+                Id = "dt-perf-recording-summary",
+                Children = [new UIText { Children = [summary] }],
+            });
+        }
+
+        content.Add(FrameChartSection());
+        content.Add(PhaseBreakdownSection());
+
+        return new Div
+        {
+            Class = "dt-full-pane",
+            Id = "dt-perf-view",
+            Children =
+            [
+                SubBar(),
+                new Div
+                {
+                    Class = "dt-scroll",
+                    Ref = _refs.SideViewport,
+                    OnWheel = e =>
+                    {
+                        _m.ScrollSideBy(e.DeltaY);
+                        e.PreventDefault();
+                    },
+                    Children =
+                    [
+                        new Div
+                        {
+                            Class = "dt-scroll-content dt-pane-body",
+                            Style = "top:" + TreeView.Px(-_m.SideScrollTop),
+                            Children = content,
+                        },
+                    ],
+                },
+            ],
+        };
+    }
+
+    Node SubBar()
+    {
+        var items = new NodeList
+        {
+            new Button
+            {
+                Id = "dt-perf-record",
+                Class = _m.PerfRecording ? "dt-btn danger" : "dt-btn primary",
+                OnClick = _ => _m.TogglePerfRecording(),
+                Children = [_m.PerfRecording ? "Stop Recording" : "Start Recording"],
+            },
+            new Button
+            {
+                Id = "dt-perf-live",
+                Class = _m.PerfLiveWanted ? "dt-btn on" : "dt-btn",
+                OnClick = _ => _m.TogglePerfRealtime(),
+                Children = [_m.PerfLiveWanted ? "Live: On" : "Live: Off"],
+            },
+            new Button
+            {
+                Id = "dt-perf-refresh",
+                Class = "dt-btn",
+                OnClick = _ => _m.RefreshPerf(),
+                Children = ["Refresh"],
+            },
+            new Button
+            {
+                Id = "dt-perf-clear",
+                Class = "dt-btn",
+                OnClick = _ => _m.ClearPerfHistory(),
+                Children = ["Clear"],
+            },
+            new Div { Class = "dt-spacer" },
+        };
+        if (_m.PerfRecording)
+            items.Add(new UIText { Class = "dt-pill danger", Id = "dt-perf-rec-badge", Children = ["● Recording"] });
+        else
+            items.Add(new UIText
+            {
+                Class = "dt-subbar-meta",
+                Children = [_m.PerfTotalFrames.ToString(CultureInfo.InvariantCulture) + " frames observed"],
+            });
+        return new Div { Class = "dt-subbar", Children = items };
+    }
+
+    Node KpiGrid()
+    {
+        string fpsTone = _m.PerfFps is not { } fps ? "" : fps >= 50 ? " ok" : fps >= 30 ? " warn" : " bad";
+        string cpuTone = _m.PerfCpuUsagePercent is not { } cpu ? "" : cpu >= 80 ? " bad" : cpu >= 50 ? " warn" : "";
+        string frameTone = _m.PerfAvgFrameMs is not { } avg ? "" : avg <= FrameBudgetMs ? " ok" : avg <= 33.33 ? " warn" : " bad";
+        string dropTone = _m.PerfDroppedFrames > 0 ? " bad" : " ok";
+
+        string frameSub = "P95 " + DevToolsFormat.Ms(_m.PerfP95FrameMs) + "  ·  Max " + DevToolsFormat.Ms(_m.PerfMaxFrameMs);
+        string dropSub = "Window: " + _m.PerfWindowDroppedFrames.ToString(CultureInfo.InvariantCulture)
+            + "  ·  Frames: " + _m.PerfTotalFrames.ToString(CultureInfo.InvariantCulture);
+
+        return new Div
+        {
+            Class = "dt-kpi-grid",
+            Children =
+            [
+                KpiCard("dt-perf-fps", "FPS", DevToolsFormat.Fps(_m.PerfFps), "Target 60 FPS (16.7 ms)", fpsTone),
+                KpiCard("dt-perf-cpu", "CPU Usage", DevToolsFormat.Percent(_m.PerfCpuUsagePercent),
+                    _m.PerfProcessorCount.ToString(CultureInfo.InvariantCulture) + " logical cores", cpuTone),
+                KpiCard("dt-perf-frametime", "Avg Frame Time", DevToolsFormat.Ms(_m.PerfAvgFrameMs), frameSub, frameTone),
+                KpiCard("dt-perf-dropped", "Dropped Frames", _m.PerfDroppedFrames.ToString(CultureInfo.InvariantCulture), dropSub, dropTone),
+            ],
+        };
+    }
+
+    Node FrameChartSection()
+    {
+        var history = _m.PerfHistory;
+        int start = Math.Max(0, history.Count - MaxChartBars);
+        int shown = history.Count - start;
+
+        var body = new NodeList
+        {
+            new UIText
+            {
+                Class = "dt-section-title",
+                Children = ["Recent Frame Times (" + shown.ToString(CultureInfo.InvariantCulture) + " frames · 16.7 ms = 60 FPS budget)"],
+            },
+        };
+
+        if (shown == 0)
+        {
+            body.Add(new UIText { Class = "dt-note", Id = "dt-perf-empty", Children = ["No frames captured yet. Interact with the app or click Start Recording."] });
+            return new Div { Class = "dt-section", Id = "dt-perf-chart", Children = body };
+        }
+
+        double maxMs = 0;
+        for (int i = start; i < history.Count; i++)
+            if (history[i].TotalMs > maxMs) maxMs = history[i].TotalMs;
+        double ceiling = Math.Max(33.34, maxMs * 1.1);
+        const float chartHeight = 96f;
+        float budgetBottom = (float)Math.Clamp(FrameBudgetMs / ceiling * chartHeight, 2, chartHeight - 2);
+
+        var bars = new NodeList();
+        for (int i = start; i < history.Count; i++)
+        {
+            var f = history[i];
+            float h = (float)Math.Clamp(f.TotalMs / ceiling * chartHeight, 2, chartHeight);
+            string cls = f.Dropped || f.TotalMs > 33.33 ? "dt-bar bad" : f.TotalMs > FrameBudgetMs ? "dt-bar warn" : "dt-bar ok";
+            bars.Add(new Div
+            {
+                Key = f.FrameId.ToString(CultureInfo.InvariantCulture) + ":" + i.ToString(CultureInfo.InvariantCulture),
+                Class = cls,
+                Style = "height:" + TreeView.Px(h),
+            });
+        }
+
+        body.Add(new Div
+        {
+            Class = "dt-chart-wrap",
+            Children =
+            [
+                new Div
+                {
+                    Class = "dt-chart-budget",
+                    Style = "bottom:" + TreeView.Px(budgetBottom),
+                },
+                new Div { Class = "dt-chart-bars", Children = bars },
+            ],
+        });
+        body.Add(new Div
+        {
+            Class = "dt-legend",
+            Children =
+            [
+                LegendItem("ok", "≤ 16.7 ms (60 FPS)"),
+                LegendItem("warn", "16.7 – 33.3 ms"),
+                LegendItem("bad", "> 33.3 ms / Dropped"),
+                new Div { Class = "dt-spacer" },
+                new UIText { Class = "dt-legend-scale", Children = ["Scale: 0 – " + ceiling.ToString("0.0", CultureInfo.InvariantCulture) + " ms"] },
+            ],
+        });
+        return new Div { Class = "dt-section", Id = "dt-perf-chart", Children = body };
+    }
+
+    Node PhaseBreakdownSection()
+    {
+        var last = _m.PerfLastFrame;
+        var body = new NodeList
+        {
+            new UIText
+            {
+                Class = "dt-section-title",
+                Children =
+                [
+                    last is null
+                        ? "Latest Frame Phase Breakdown"
+                        : "Latest Frame Phase Breakdown  ·  Frame #" + last.FrameId.ToString(CultureInfo.InvariantCulture)
+                            + "  ·  Total " + DevToolsFormat.Ms(last.TotalMs),
+                ],
+            },
+        };
+
+        if (last is null)
+        {
+            body.Add(new UIText { Class = "dt-note", Children = ["Waiting for frame sample…"] });
+            return new Div { Class = "dt-section", Id = "dt-perf-phases", Children = body };
+        }
+
+        double denom = Math.Max(0.1, last.TotalMs);
+        var rows = new NodeList
+        {
+            PhaseRow("Build", last.BuildMs, denom, "#0969da"),
+            PhaseRow("Style", last.StyleMs, denom, "#8250df"),
+            PhaseRow("Layout", last.LayoutMs, denom, "#bf8700"),
+            PhaseRow("Paint", last.PaintMs, denom, "#2da44e"),
+            PhaseRow("Raster", last.RasterMs, denom, "#cf222e"),
+        };
+        if (last.InputMs is not null) rows.Add(PhaseRow("Input", last.InputMs, denom, "#57606a"));
+        if (last.AnimateMs is not null) rows.Add(PhaseRow("Animate", last.AnimateMs, denom, "#0e8a16"));
+        if (last.CompositeMs is not null) rows.Add(PhaseRow("Composite", last.CompositeMs, denom, "#fb8500"));
+        if (last.PresentMs is not null) rows.Add(PhaseRow("Present", last.PresentMs, denom, "#6e7781"));
+
+        body.Add(new Div { Class = "dt-phase-list", Children = rows });
+        body.Add(new Div
+        {
+            Class = "dt-dirty-bar",
+            Id = "dt-perf-dirty",
+            Children =
+            [
+                new UIText { Children = ["Dirty  ·  Styled: " + last.Styled.ToString(CultureInfo.InvariantCulture)] },
+                new UIText { Children = ["Laid out: " + last.LaidOut.ToString(CultureInfo.InvariantCulture)] },
+                new UIText { Children = ["Painted: " + last.Painted.ToString(CultureInfo.InvariantCulture)] },
+                new UIText { Children = ["Components: " + last.Components.ToString(CultureInfo.InvariantCulture)] },
+            ],
+        });
+        return new Div { Class = "dt-section", Id = "dt-perf-phases", Children = body };
+    }
+
+    static Node PhaseRow(string name, double? ms, double total, string color)
+    {
+        double pct = ms is { } v && total > 0 ? Math.Clamp(v / total * 100.0, 0, 100) : 0;
+        return new Div
+        {
+            Key = name,
+            Class = "dt-phase-row",
+            Children =
+            [
+                new UIText { Class = "dt-phase-name", Children = [name] },
+                new Div
+                {
+                    Class = "dt-phase-track",
+                    Children =
+                    [
+                        new Div
+                        {
+                            Class = "dt-phase-fill",
+                            Style = "width:" + pct.ToString("0.#", CultureInfo.InvariantCulture) + "%;background-color:" + color,
+                        },
+                    ],
+                },
+                new UIText { Class = "dt-phase-val", Children = [DevToolsFormat.Ms(ms)] },
+            ],
+        };
+    }
+
+    static Node LegendItem(string tone, string label) => new Div
+    {
+        Class = "dt-legend-item",
+        Children =
+        [
+            new Div { Class = "dt-legend-dot " + tone },
+            new UIText { Children = [label] },
+        ],
+    };
+
+    internal static Node KpiCard(string id, string label, string value, string sub, string toneClass) => new Div
+    {
+        Class = "dt-kpi" + toneClass,
+        Id = id,
+        Children =
+        [
+            new UIText { Class = "dt-kpi-label", Children = [label] },
+            new UIText { Class = "dt-kpi-value", Children = [value] },
+            new UIText { Class = "dt-kpi-sub", Children = [sub] },
+        ],
+    };
+}
+
+/// <summary>
+/// 内存监控与泄漏追踪面板：托管堆、WorkingSet、GC Gen0/1/2、分配速率、存活对象/资源明细、
+/// 快照捕获与 Diff 对比、强制 GC 及泄漏增长趋势告警。
+/// </summary>
+internal sealed class MemoryView : Component
+{
+    readonly InspectorModel _m;
+    readonly PanelRefs _refs;
+
+    public MemoryView(InspectorModel m, PanelRefs refs)
+    {
+        _m = m;
+        _refs = refs;
+    }
+
+    protected override Node Build()
+    {
+        _ = _m.MemoryRevision.Value;
+        var content = new NodeList();
+        if (_m.MemoryError is { } err)
+            content.Add(new UIText { Class = "dt-error", Id = "dt-mem-error", Children = [err] });
+
+        if (LeakAlertBanner() is { } leakAlert) content.Add(leakAlert);
+
+        if (_m.LastGcSummary is { } gc)
+        {
+            string msg = "Force GC: Managed " + DevToolsFormat.Bytes(gc.BeforeManagedBytes)
+                + " → " + DevToolsFormat.Bytes(gc.AfterManagedBytes)
+                + "  (reclaimed " + DevToolsFormat.Bytes(gc.ReclaimedManagedBytes) + ")"
+                + (gc.ReclaimedWorkingSetBytes is { } ws ? "  ·  WorkingSet reclaimed " + DevToolsFormat.Bytes(ws) : "");
+            content.Add(new Div
+            {
+                Class = "dt-banner ok",
+                Id = "dt-mem-gc-result",
+                Children = [new UIText { Children = [msg] }],
+            });
+        }
+
+        content.Add(KpiGrid());
+        content.Add(ResourcesSection());
+        content.Add(SnapshotsSection());
+        if (_m.MemoryDiff is { } diff) content.Add(DiffSection(diff));
+
+        return new Div
+        {
+            Class = "dt-full-pane",
+            Id = "dt-mem-view",
+            Children =
+            [
+                SubBar(),
+                new Div
+                {
+                    Class = "dt-scroll",
+                    Ref = _refs.SideViewport,
+                    OnWheel = e =>
+                    {
+                        _m.ScrollSideBy(e.DeltaY);
+                        e.PreventDefault();
+                    },
+                    Children =
+                    [
+                        new Div
+                        {
+                            Class = "dt-scroll-content dt-pane-body",
+                            Style = "top:" + TreeView.Px(-_m.SideScrollTop),
+                            Children = content,
+                        },
+                    ],
+                },
+            ],
+        };
+    }
+
+    Node SubBar() => new Div
+    {
+        Class = "dt-subbar",
+        Children =
+        [
+            new Button
+            {
+                Id = "dt-mem-snapshot",
+                Class = "dt-btn primary",
+                OnClick = _ => _m.TakeMemorySnapshot(),
+                Children = ["Take Snapshot"],
+            },
+            new Button
+            {
+                Id = "dt-mem-gc",
+                Class = "dt-btn",
+                Disabled = _m.MemoryGcRunning,
+                OnClick = _ => _m.ForceGc(),
+                Children = [_m.MemoryGcRunning ? "Running GC…" : "Force GC"],
+            },
+            new Button
+            {
+                Id = "dt-mem-refresh",
+                Class = "dt-btn",
+                OnClick = _ => _m.RefreshMemory(),
+                Children = ["Refresh"],
+            },
+            new Button
+            {
+                Id = "dt-mem-clear",
+                Class = "dt-btn",
+                Disabled = _m.MemorySnapshots.Count == 0,
+                OnClick = _ => _m.ClearMemorySnapshots(),
+                Children = ["Clear Snapshots"],
+            },
+            new Div { Class = "dt-spacer" },
+            new UIText
+            {
+                Class = "dt-subbar-meta",
+                Children = [_m.MemoryLoading ? "Sampling…" : _m.MemorySnapshots.Count.ToString(CultureInfo.InvariantCulture) + " snapshots"],
+            },
+        ],
+    };
+
+    Node? LeakAlertBanner()
+    {
+        var suspects = new List<MemoryLeakSuspectEntry>();
+        if (_m.MemoryTrendSuspected && _m.MemoryTrendSuspects.Count > 0)
+            suspects.AddRange(_m.MemoryTrendSuspects);
+        else if (_m.MemoryDiff is { HasSuspectedLeak: true } diff)
+            suspects.AddRange(diff.Suspects);
+        if (suspects.Count == 0) return null;
+
+        var rows = new NodeList
+        {
+            new UIText
+            {
+                Class = "dt-leak-title",
+                Children = [_m.MemoryTrendSuspected ? "Potential Memory Leak Trend Detected" : "Growth Highlighted Between Snapshots"],
+            },
+        };
+        foreach (var s in suspects)
+        {
+            rows.Add(new Div
+            {
+                Class = "dt-leak-row",
+                Children =
+                [
+                    new UIText { Class = "dt-leak-badge " + s.Severity, Children = [s.Category] },
+                    new UIText { Class = "dt-leak-msg", Children = [s.Message] },
+                ],
+            });
+        }
+        return new Div { Class = "dt-banner warn", Id = "dt-mem-leak-alert", Children = rows };
+    }
+
+    Node KpiGrid()
+    {
+        var mem = _m.Memory;
+        string managed = mem is null ? "—" : DevToolsFormat.Bytes(mem.ManagedBytes);
+        string managedSub = mem?.GcHeapSizeBytes is { } heap ? "GC Heap: " + DevToolsFormat.Bytes(heap) : "GC.GetTotalMemory";
+        string ws = mem is null ? "—" : DevToolsFormat.Bytes(mem.WorkingSetBytes);
+        string wsSub = mem?.PrivateMemoryBytes is { } priv ? "Private: " + DevToolsFormat.Bytes(priv) : "Process WorkingSet";
+        string gcCounts = mem is null
+            ? "—"
+            : (mem.Gen0?.ToString(CultureInfo.InvariantCulture) ?? "—") + " / "
+                + (mem.Gen1?.ToString(CultureInfo.InvariantCulture) ?? "—") + " / "
+                + (mem.Gen2?.ToString(CultureInfo.InvariantCulture) ?? "—");
+        string rate = mem is null ? "—" : DevToolsFormat.Rate(mem.AllocationRateBytesPerSec);
+        string allocSub = mem?.AllocatedBytes is { } total ? "Total: " + DevToolsFormat.Bytes(total) : "Cumulative allocated";
+
+        return new Div
+        {
+            Class = "dt-kpi-grid",
+            Children =
+            [
+                PerformanceView.KpiCard("dt-mem-managed", "Managed Heap", managed, managedSub, ""),
+                PerformanceView.KpiCard("dt-mem-workingset", "Working Set", ws, wsSub, ""),
+                PerformanceView.KpiCard("dt-mem-gc-counts", "GC Gen 0 / 1 / 2", gcCounts, "Collection counts", ""),
+                PerformanceView.KpiCard("dt-mem-alloc-rate", "Allocation Rate", rate, allocSub, ""),
+            ],
+        };
+    }
+
+    Node ResourcesSection()
+    {
+        var mem = _m.Memory;
+        var rows = new NodeList
+        {
+            MetricRow("Mounted Elements", mem?.Elements?.ToString(CultureInfo.InvariantCulture) ?? "N/A"),
+            MetricRow("Live Components", mem?.Components?.ToString(CultureInfo.InvariantCulture) ?? "N/A"),
+            MetricRow("Decoded Bitmaps",
+                mem?.Bitmaps is { } bc
+                    ? bc.ToString(CultureInfo.InvariantCulture) + "  (" + DevToolsFormat.Bytes(mem.BitmapDecodedBytes ?? 0) + ")"
+                    : _m.MemoryImages.Count.ToString(CultureInfo.InvariantCulture)),
+            MetricRow("Retained Image Cache",
+                mem?.RetainedImages is { } rc
+                    ? rc.ToString(CultureInfo.InvariantCulture) + "  (" + DevToolsFormat.Bytes(mem.RetainedImageBytes ?? 0) + ")"
+                    : "N/A"),
+            MetricRow("DisplayList Bytes", mem is null ? "—" : DevToolsFormat.Bytes(mem.DisplayListBytes)),
+            MetricRow("Texture Memory", mem is null ? "—" : DevToolsFormat.Bytes(mem.TextureBytes)),
+            MetricRow("Loaded Fonts", _m.MemoryFonts.Count.ToString(CultureInfo.InvariantCulture)),
+        };
+
+        return new Div
+        {
+            Class = "dt-section",
+            Id = "dt-mem-resources",
+            Children =
+            [
+                new UIText { Class = "dt-section-title", Children = ["Live Objects & Resources"] },
+                new Div { Class = "dt-kv-grid", Children = rows },
+            ],
+        };
+    }
+
+    Node SnapshotsSection()
+    {
+        var snaps = _m.MemorySnapshots;
+        var body = new NodeList
+        {
+            new UIText
+            {
+                Class = "dt-section-title",
+                Children = ["Memory Snapshots (" + snaps.Count.ToString(CultureInfo.InvariantCulture) + ")  ·  Capture before & after an action or Force GC"],
+            },
+        };
+
+        if (snaps.Count == 0)
+        {
+            body.Add(new UIText { Class = "dt-note", Id = "dt-mem-snapshots-empty", Children = ["No snapshots yet. Click Take Snapshot to establish a baseline."] });
+            return new Div { Class = "dt-section", Id = "dt-mem-snapshots", Children = body };
+        }
+
+        var list = new NodeList();
+        foreach (var s in snaps)
+        {
+            bool isBase = s.Id == _m.BaselineSnapshotId;
+            bool isCurr = s.Id == _m.CompareSnapshotId;
+            string idStr = s.Id.ToString(CultureInfo.InvariantCulture);
+            list.Add(new Div
+            {
+                Key = s.Id,
+                Id = "dt-mem-snap-" + idStr,
+                Class = isBase || isCurr ? "dt-snap-row on" : "dt-snap-row",
+                Children =
+                [
+                    new UIText { Class = "dt-snap-label", Children = [TreeView.Clip(s.Label, 40)] },
+                    new UIText { Class = "dt-snap-stat", Children = ["Heap " + DevToolsFormat.Bytes(s.ManagedBytes)] },
+                    new UIText { Class = "dt-snap-stat", Children = ["WS " + DevToolsFormat.Bytes(s.WorkingSetBytes)] },
+                    new UIText { Class = "dt-snap-stat", Children = ["El " + s.Elements.ToString(CultureInfo.InvariantCulture)] },
+                    new UIText { Class = "dt-snap-stat", Children = ["Comp " + s.Components.ToString(CultureInfo.InvariantCulture)] },
+                    new UIText { Class = "dt-snap-stat", Children = ["Img " + s.Bitmaps.ToString(CultureInfo.InvariantCulture)] },
+                    new Div { Class = "dt-spacer" },
+                    new Button
+                    {
+                        Id = "dt-mem-base-" + idStr,
+                        Class = isBase ? "dt-snap-btn on" : "dt-snap-btn",
+                        OnClick = _ => _m.SelectBaselineSnapshot(s.Id),
+                        Children = ["Base"],
+                    },
+                    new Button
+                    {
+                        Id = "dt-mem-curr-" + idStr,
+                        Class = isCurr ? "dt-snap-btn on" : "dt-snap-btn",
+                        OnClick = _ => _m.SelectCompareSnapshot(s.Id),
+                        Children = ["Diff"],
+                    },
+                ],
+            });
+        }
+        body.Add(new Div { Class = "dt-snap-list", Children = list });
+        return new Div { Class = "dt-section", Id = "dt-mem-snapshots", Children = body };
+    }
+
+    Node DiffSection(MemoryDiffEntry diff)
+    {
+        var rows = new NodeList
+        {
+            DeltaRow("Managed Heap", DevToolsFormat.SignedBytes(diff.ManagedBytesDelta), diff.ManagedBytesDelta),
+            DeltaRow("Working Set", DevToolsFormat.SignedBytes(diff.WorkingSetBytesDelta), diff.WorkingSetBytesDelta ?? 0),
+            DeltaRow("DisplayList", DevToolsFormat.SignedBytes(diff.DisplayListBytesDelta), diff.DisplayListBytesDelta),
+            DeltaRow("Mounted Elements", DevToolsFormat.SignedCount(diff.ElementsDelta), diff.ElementsDelta),
+            DeltaRow("Live Components", DevToolsFormat.SignedCount(diff.ComponentsDelta), diff.ComponentsDelta),
+            DeltaRow("Decoded Bitmaps",
+                DevToolsFormat.SignedCount(diff.BitmapsDelta) + "  (" + DevToolsFormat.SignedBytes(diff.BitmapDecodedBytesDelta) + ")",
+                diff.BitmapsDelta != 0 ? diff.BitmapsDelta : diff.BitmapDecodedBytesDelta),
+            DeltaRow("Retained Images",
+                DevToolsFormat.SignedCount(diff.RetainedImagesDelta) + "  (" + DevToolsFormat.SignedBytes(diff.RetainedImageBytesDelta) + ")",
+                diff.RetainedImagesDelta != 0 ? diff.RetainedImagesDelta : diff.RetainedImageBytesDelta),
+        };
+
+        var body = new NodeList
+        {
+            new UIText
+            {
+                Class = "dt-section-title",
+                Children = ["Snapshot Diff: " + diff.BaselineLabel + "  →  " + diff.CurrentLabel],
+            },
+            new Div { Class = "dt-kv-grid", Children = rows },
+        };
+
+        if (diff.ElementTagDeltas.Count > 0)
+            body.Add(TypeDeltaList("Element Tag Deltas", "dt-mem-diff-tags", diff.ElementTagDeltas));
+        if (diff.ComponentTypeDeltas.Count > 0)
+            body.Add(TypeDeltaList("Component Type Deltas", "dt-mem-diff-components", diff.ComponentTypeDeltas));
+
+        return new Div { Class = "dt-section", Id = "dt-mem-diff", Children = body };
+    }
+
+    static Node TypeDeltaList(string title, string id, List<MemoryCountDeltaEntry> deltas)
+    {
+        var rows = new NodeList { new UIText { Class = "dt-sub-heading", Children = [title] } };
+        int limit = Math.Min(deltas.Count, 8);
+        for (int i = 0; i < limit; i++)
+        {
+            var d = deltas[i];
+            string text = DevToolsFormat.SignedCount(d.Delta) + "  (" + d.Baseline.ToString(CultureInfo.InvariantCulture)
+                + " → " + d.Current.ToString(CultureInfo.InvariantCulture) + ")";
+            rows.Add(DeltaRow(d.Name, text, d.Delta));
+        }
+        return new Div { Class = "dt-delta-sub", Id = id, Children = rows };
+    }
+
+    static Node MetricRow(string label, string value) => new Div
+    {
+        Key = label,
+        Class = "dt-kv-row",
+        Children =
+        [
+            new UIText { Class = "dt-kv-label", Children = [label] },
+            new UIText { Class = "dt-kv-value", Children = [value] },
+        ],
+    };
+
+    static Node DeltaRow(string label, string formattedDelta, long numericDelta)
+    {
+        string cls = numericDelta > 0 ? "dt-delta up" : numericDelta < 0 ? "dt-delta down" : "dt-delta flat";
+        return new Div
+        {
+            Key = label,
+            Class = "dt-kv-row",
+            Children =
+            [
+                new UIText { Class = "dt-kv-label", Children = [label] },
+                new UIText { Class = cls, Children = [formattedDelta] },
             ],
         };
     }

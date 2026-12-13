@@ -21,23 +21,33 @@ internal sealed class ImageIdMap
 
 /// <summary>
 /// DevTools <c>Resources</c> 域的数据源（design/20 <c>Resources</c>）：扫描 <see cref="RenderPipeline"/> 最近一帧
-/// DisplayList 的资源表（递归展开嵌套列表）得到位图，从 <see cref="TextEngine"/> 得到已注册的字体族，并报告托管堆与
+/// DisplayList 的资源表（递归展开嵌套列表）得到位图，从 <see cref="TextEngine"/> 得到已注册的字体族，
+/// 遍历 <see cref="UIRoot"/> 元素/组件树统计存活对象，并报告托管堆、进程 WorkingSet、GC 分代、分配速率与
 /// DisplayList 命令流的字节数。
 /// </summary>
 /// <remarks>
 /// 能报告的是：位图（尺寸与解码字节数；来源与引用元素不可得）、字体族名（face / 来源 / 已加载表不可得）、
-/// 托管堆与 DisplayList 字节数。纹理内存与字形图集在 UI 运行时没有暴露，分别报告 null 与 <see cref="NotSupportedException"/>。
+/// 托管堆、进程 WorkingSet、GC 分代与分配速率、存活 Element / Component / Bitmap / 空闲缓存图片统计与 DisplayList 字节数。
+/// 纹理内存与字形图集在 UI 运行时没有暴露，分别报告 null 与 <see cref="NotSupportedException"/>。
 /// 只在 UI 线程上使用。
 /// </remarks>
 internal sealed class ElementResourceInspector : ResourceInspector
 {
+    readonly UIRoot? _root;
     readonly RenderPipeline _pipeline;
     readonly TextEngine _textEngine;
+    readonly ProcessMemorySampler _memorySampler = new();
     // 只持弱引用：查询过的位图不会因此被固定在目标生命周期内。
     readonly ImageIdMap _imageIds = new();
 
     public ElementResourceInspector(RenderPipeline pipeline, TextEngine textEngine)
+        : this(null, pipeline, textEngine)
     {
+    }
+
+    public ElementResourceInspector(UIRoot? root, RenderPipeline pipeline, TextEngine textEngine)
+    {
+        _root = root;
         _pipeline = pipeline ?? throw new ArgumentNullException(nameof(pipeline));
         _textEngine = textEngine ?? throw new ArgumentNullException(nameof(textEngine));
     }
@@ -89,14 +99,117 @@ internal sealed class ElementResourceInspector : ResourceInspector
 
     public override ResourceMemoryInfo GetMemory()
     {
+        var images = new List<Bitmap>();
+        var seenBitmaps = new HashSet<Bitmap>();
+        Collect(_pipeline.Frame, images, seenBitmaps);
+        long bitmapDecodedBytes = 0;
+        for (int i = 0; i < images.Count; i++)
+            bitmapDecodedBytes += (long)images[i].Width * images[i].Height * 4;
+
         long displayListBytes = _pipeline.Frame.CommandBytes.Length;
-        var breakdown = new Dictionary<string, long> { ["displayList"] = displayListBytes };
-        return new ResourceMemoryInfo
+        var breakdown = new Dictionary<string, long>(StringComparer.Ordinal) { ["displayList"] = displayListBytes };
+        if (bitmapDecodedBytes > 0) breakdown["bitmaps"] = bitmapDecodedBytes;
+
+        int? elementCount = null;
+        int? componentCount = null;
+        int? retainedCount = null;
+        long? retainedBytes = null;
+        if (_root is not null)
+        {
+            CountLiveTree(_root.RootElement, out int elements, out int components, null, null);
+            elementCount = elements;
+            componentCount = components;
+            var cache = _root.ImagesOrNull;
+            retainedCount = cache?.RetainedCount ?? 0;
+            retainedBytes = cache?.RetainedDecodedBytes ?? 0;
+            if (retainedBytes > 0) breakdown["retainedImages"] = retainedBytes.Value;
+        }
+
+        var info = new ResourceMemoryInfo
         {
             ManagedBytes = GC.GetTotalMemory(false),
             TextureBytes = null,
             DisplayListBytes = displayListBytes,
+            ElementCount = elementCount,
+            ComponentCount = componentCount,
+            BitmapCount = images.Count,
+            BitmapDecodedBytes = bitmapDecodedBytes,
+            RetainedImageCount = retainedCount,
+            RetainedImageBytes = retainedBytes,
             Breakdown = breakdown,
         };
+        _memorySampler.Populate(info);
+        return info;
+    }
+
+    public override MemorySnapshot TakeMemorySnapshot(long id, string? label = null)
+    {
+        var memory = GetMemory();
+        var tagCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var compCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        int elementCount = memory.ElementCount ?? 0;
+        int componentCount = memory.ComponentCount ?? 0;
+        if (_root is not null)
+            CountLiveTree(_root.RootElement, out elementCount, out componentCount, tagCounts, compCounts);
+
+        return new MemorySnapshot(id, label ?? string.Empty)
+        {
+            Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            ManagedBytes = memory.ManagedBytes,
+            WorkingSetBytes = memory.WorkingSetBytes,
+            DisplayListBytes = memory.DisplayListBytes,
+            TextureBytes = memory.TextureBytes,
+            Gen0Collections = memory.Gen0Collections,
+            Gen1Collections = memory.Gen1Collections,
+            Gen2Collections = memory.Gen2Collections,
+            AllocatedBytes = memory.AllocatedBytes,
+            AllocationRateBytesPerSec = memory.AllocationRateBytesPerSec,
+            ElementCount = elementCount,
+            ComponentCount = componentCount,
+            BitmapCount = memory.BitmapCount ?? 0,
+            BitmapDecodedBytes = memory.BitmapDecodedBytes ?? 0,
+            RetainedImageCount = memory.RetainedImageCount ?? 0,
+            RetainedImageBytes = memory.RetainedImageBytes ?? 0,
+            ElementTagCounts = tagCounts,
+            ComponentTypeCounts = compCounts,
+        };
+    }
+
+    /// <summary>迭代遍历元素树（避免极深树栈溢出）统计存活 Element 与 Component 及其类型分布。</summary>
+    static void CountLiveTree(
+        Element root,
+        out int elementCount,
+        out int componentCount,
+        Dictionary<string, int>? tagCounts,
+        Dictionary<string, int>? componentTypeCounts)
+    {
+        elementCount = 0;
+        var seenComponents = new HashSet<Component>();
+        var stack = new Stack<Element>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var e = stack.Pop();
+            elementCount++;
+            if (tagCounts is not null)
+            {
+                string tag = e.IsTextNode ? "#text" : (e.Tag ?? "?");
+                tagCounts.TryGetValue(tag, out int c);
+                tagCounts[tag] = c + 1;
+            }
+            for (var owner = e.Owner; owner is not null; owner = owner.ParentComponent)
+            {
+                if (!seenComponents.Add(owner)) break;
+                if (componentTypeCounts is not null)
+                {
+                    string name = owner.GetType().Name;
+                    componentTypeCounts.TryGetValue(name, out int c);
+                    componentTypeCounts[name] = c + 1;
+                }
+            }
+            var children = e.Children;
+            for (int i = children.Count - 1; i >= 0; i--) stack.Push(children[i]);
+        }
+        componentCount = seenComponents.Count;
     }
 }
