@@ -1720,6 +1720,7 @@ internal sealed partial class RasterContext
     {
         if (_state.Clip.IsEmpty) return false;
         if (!localBounds.IsFinite) return true;
+        if (localBounds.IsEmpty) return false;
         var dev = localBounds.TransformBounds(_state.Ctm);
         if (!dev.IsFinite) return true;
         return !PixelRect.RoundOut(dev.Inflate(1f)).Intersect(_state.Clip.Bounds).IsEmpty;

@@ -428,7 +428,7 @@ public sealed class DrawingContext : IDisposable
             if (bounds is { } b)
             {
                 var dev = b.TransformBounds(_state.Ctm);
-                clip = clip is { } c ? c.Intersect(dev) : dev;
+                clip = clip is { } c ? IntersectConservative(c, dev) : dev;
             }
             _state = new State(_state.Ctm, clip, true);
         }
@@ -477,7 +477,7 @@ public sealed class DrawingContext : IDisposable
             if (content.Width > 0 || content.Height > 0)
             {
                 var proj = ProjectBounds4x4(content, in m4, _state.Ctm);
-                if (inner.OuterClip is { } oc) proj = proj.Intersect(oc);
+                if (inner.OuterClip is { } oc) proj = IntersectConservative(oc, proj);
                 if (proj.IsFinite && !proj.IsEmpty) merged = merged.Union(proj);
             }
             _bounds = merged;
@@ -492,7 +492,7 @@ public sealed class DrawingContext : IDisposable
                 filter.GetOutset(out float l, out float t, out float r, out float b);
                 float k = inner.Ctm.MaxScale();
                 var dev = Rect.FromLTRB(content.Left - l * k, content.Top - t * k, content.Right + r * k, content.Bottom + b * k);
-                if (inner.OuterClip is { } oc) dev = dev.Intersect(oc);
+                if (inner.OuterClip is { } oc) dev = IntersectConservative(oc, dev);
                 if (dev.IsFinite) merged = merged.Union(dev);
             }
             _bounds = merged;
@@ -754,13 +754,54 @@ public sealed class DrawingContext : IDisposable
     void SetCtm(Matrix3x2 ctm) => _state = new State(ctm, _state.Clip, _state.IsLayer, _state.Filter, _state.OuterBounds, _state.OuterClip, _state.Perspective, _state.IsVisualSlot);
 
     void IntersectClip(Rect deviceRect) =>
-        _state = new State(_state.Ctm, _state.Clip is { } c ? c.Intersect(deviceRect) : deviceRect, _state.IsLayer, _state.Filter, _state.OuterBounds, _state.OuterClip, _state.Perspective, _state.IsVisualSlot);
+        _state = new State(_state.Ctm, _state.Clip is { } c ? IntersectConservative(c, deviceRect) : deviceRect, _state.IsLayer, _state.Filter, _state.OuterBounds, _state.OuterClip, _state.Perspective, _state.IsVisualSlot);
 
     void Include(Rect local)
     {
         var dev = local.TransformBounds(_state.Ctm);
-        if (_state.Clip is { } c) dev = dev.Intersect(c);
+        if (_state.Clip is { } c) dev = IntersectConservative(c, dev);
         _bounds = _bounds.Union(dev);
+    }
+
+    /// <summary>
+    /// 尺度无关的保守裁剪交集：当 <paramref name="clip"/> 与 <paramref name="rect"/> 严格重叠时返回精确交集；
+    /// 当两者不相交或仅边界相接时，在任意缩放（含 <c>scale &lt; 1</c>）、亚像素平移或抗锯齿/取整下，
+    /// 像素级共同覆盖只可能落在 <paramref name="clip"/> 最靠近 <paramref name="rect"/> 的边界处。
+    /// 因此保留贴近该边界、严格位于 <paramref name="clip"/> 内部的一条非空细带，避免包围盒坍缩为 <see cref="Rect.Empty"/>。
+    /// </summary>
+    static Rect IntersectConservative(Rect clip, Rect rect)
+    {
+        if (!clip.IsFinite) return clip;
+        if (clip.IsEmpty) return Rect.Empty;
+        if (!rect.IsFinite) return rect;
+        if (rect.IsEmpty) return Rect.Empty;
+
+        IntersectAxis(clip.Left, clip.Right, rect.Left, rect.Right, out float l, out float r);
+        IntersectAxis(clip.Top, clip.Bottom, rect.Top, rect.Bottom, out float t, out float b);
+        return Rect.FromLTRB(l, t, r, b);
+    }
+
+    static void IntersectAxis(float c0, float c1, float r0, float r1, out float lo, out float hi)
+    {
+        float l = MathF.Max(c0, r0);
+        float r = MathF.Min(c1, r1);
+        if (l < r)
+        {
+            lo = l;
+            hi = r;
+            return;
+        }
+        const float EdgeStrip = 0.25f;
+        if (c1 <= r0)
+        {
+            lo = MathF.Max(c0, MathF.Min(c1 - EdgeStrip, MathF.BitDecrement(c1)));
+            hi = c1;
+        }
+        else
+        {
+            lo = c0;
+            hi = MathF.Min(c1, MathF.Max(c0 + EdgeStrip, MathF.BitIncrement(c0)));
+        }
     }
 
     int AddResource(object resource)

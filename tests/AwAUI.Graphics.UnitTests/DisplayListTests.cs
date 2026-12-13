@@ -45,6 +45,135 @@ public class DisplayListTests
     }
 
     [Fact]
+    public void Disjoint_fractional_clip_and_fill_preserves_clip_edge_bounds()
+    {
+        var dc = new DrawingContext();
+        dc.ClipRect(new Rect(0, 0, 5.4f, 8));
+        dc.FillRect(new Rect(5.45f, 1, 4, 4), Color.FromRgb(222, 36, 3));
+        var list = dc.Finish();
+
+        Assert.False(list.Bounds.IsEmpty);
+        Assert.True(list.Bounds.Left >= 0 && list.Bounds.Right == 5.4f, list.Bounds.ToString());
+        Assert.Equal(1f, list.Bounds.Top);
+        Assert.Equal(5f, list.Bounds.Bottom);
+    }
+
+    [Theory]
+    [InlineData(5.5f)]
+    [InlineData(5f)]
+    public void Exact_touch_between_clip_and_fill_preserves_non_empty_bounds(float edge)
+    {
+        var dc = new DrawingContext();
+        dc.ClipRect(new Rect(0, 0, edge, 8));
+        dc.FillRect(new Rect(edge, 1, 4, 4), Color.Black);
+        var list = dc.Finish();
+
+        Assert.False(list.Bounds.IsEmpty);
+        Assert.Equal(edge, list.Bounds.Right);
+        Assert.Equal(1f, list.Bounds.Top);
+        Assert.Equal(5f, list.Bounds.Bottom);
+    }
+
+    [Fact]
+    public void Double_subpixel_clip_preserves_non_empty_bounds()
+    {
+        var dc = new DrawingContext();
+        dc.ClipRect(new Rect(0, 0, 5.4f, 8));
+        dc.ClipRect(new Rect(5.42f, 0, 4, 8));
+        dc.FillRect(new Rect(5.45f, 1, 4, 4), Color.Black);
+        var list = dc.Finish();
+
+        Assert.False(list.Bounds.IsEmpty);
+        Assert.Equal(5.4f, list.Bounds.Right);
+        Assert.Equal(1f, list.Bounds.Top);
+        Assert.Equal(5f, list.Bounds.Bottom);
+    }
+
+    [Fact]
+    public void Non_empty_list_with_subpixel_clipped_sibling_extends_bounds_to_clip_edge()
+    {
+        var dc = new DrawingContext();
+        dc.ClipRect(new Rect(0, 0, 5.4f, 8));
+        dc.FillRect(new Rect(0, 1, 2, 4), Color.FromRgb(0, 0, 255));
+        dc.FillRect(new Rect(5.45f, 1, 4, 4), Color.FromRgb(222, 36, 3));
+        var list = dc.Finish();
+
+        Assert.False(list.Bounds.IsEmpty);
+        Assert.Equal(0f, list.Bounds.Left);
+        Assert.Equal(5.4f, list.Bounds.Right);
+        Assert.Equal(1f, list.Bounds.Top);
+        Assert.Equal(5f, list.Bounds.Bottom);
+    }
+
+    [Fact]
+    public void Truly_empty_clip_or_non_drawing_commands_keep_empty_bounds()
+    {
+        var emptyClip = new DrawingContext();
+        emptyClip.ClipRect(new Rect(5.4f, 0, 0, 8));
+        emptyClip.FillRect(new Rect(0, 0, 10, 10), Color.Black);
+        Assert.True(emptyClip.Finish().Bounds.IsEmpty);
+
+        var annotateOnly = new DrawingContext();
+        annotateOnly.Annotate(42);
+        var list = annotateOnly.Finish();
+        Assert.False(list.IsEmpty);
+        Assert.True(list.Bounds.IsEmpty);
+    }
+
+    [Fact]
+    public void Layers_preserve_subpixel_clip_bounds_across_push_and_pop()
+    {
+        // 普通图层带亚像素 Bounds
+        var plain = new DrawingContext();
+        plain.ClipRect(new Rect(0, 0, 5.4f, 8));
+        plain.PushLayer(new LayerOptions(0.5f, BlendMode.SrcOver, new Rect(5.45f, 1, 4, 4)));
+        plain.FillRect(new Rect(5.45f, 1, 4, 4), Color.Black);
+        plain.PopLayer();
+        var plainList = plain.Finish();
+        Assert.False(plainList.Bounds.IsEmpty);
+        Assert.Equal(5.4f, plainList.Bounds.Right);
+
+        // 滤镜图层外层带亚像素裁剪
+        var filtered = new DrawingContext();
+        filtered.ClipRect(new Rect(0, 0, 5.4f, 8));
+        filtered.PushLayer(new LayerOptions(1f, BlendMode.SrcOver, new Rect(5.45f, 1, 4, 4), new Filter(FilterOperation.Grayscale(1))));
+        filtered.FillRect(new Rect(5.45f, 1, 4, 4), Color.Black);
+        filtered.PopLayer();
+        var filteredList = filtered.Finish();
+        Assert.False(filteredList.Bounds.IsEmpty);
+        Assert.Equal(5.4f, filteredList.Bounds.Right);
+
+        // 透视图层外层带亚像素裁剪
+        var perspective = new DrawingContext();
+        perspective.ClipRect(new Rect(0, 0, 5.4f, 8));
+        perspective.PushPerspectiveLayer(Matrix4x4.Identity, new LayerOptions(1f, BlendMode.SrcOver, new Rect(5.45f, 1, 4, 4)));
+        perspective.FillRect(new Rect(5.45f, 1, 4, 4), Color.Black);
+        perspective.PopLayer();
+        var perspList = perspective.Finish();
+        Assert.False(perspList.Bounds.IsEmpty);
+        Assert.Equal(5.4f, perspList.Bounds.Right);
+    }
+
+    [Fact]
+    public void Multi_level_nested_display_lists_preserve_subpixel_clip_bounds()
+    {
+        var inner = new DrawingContext();
+        inner.ClipRect(new Rect(0, 0, 5.4f, 8));
+        inner.FillRect(new Rect(5.45f, 1, 4, 4), Color.Black);
+        var innerList = inner.Finish();
+
+        var middle = new DrawingContext();
+        middle.ClipRect(new Rect(5.48f, 0, 6, 8));
+        middle.DrawDisplayList(innerList);
+        var middleList = middle.Finish();
+
+        Assert.False(middleList.Bounds.IsEmpty);
+        Assert.Equal(5.48f, middleList.Bounds.Left);
+        Assert.Equal(1f, middleList.Bounds.Top);
+        Assert.Equal(5f, middleList.Bounds.Bottom);
+    }
+
+    [Fact]
     public void Stroke_bounds_include_miter_outset()
     {
         var dc = new DrawingContext();
