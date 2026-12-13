@@ -45,7 +45,16 @@ public sealed partial class ComputedStyle
     public static ComputedStyle Initial { get; } = CreateInitial();
 
     /// <summary>自定义属性的计算值。</summary>
-    public CustomPropertyMap CustomProperties { get; }
+    public CustomPropertyMap CustomProperties { get; private set; }
+
+    // Only for a proven pass-through node. Keep all twelve immutable style groups and old snapshots intact.
+    internal ComputedStyle WithInheritedMap(CustomPropertyMap map)
+    {
+        if (ReferenceEquals(CustomProperties, map)) return this;
+        var copy = (ComputedStyle)MemberwiseClone();
+        copy.CustomProperties = map;
+        return copy;
+    }
 
     /// <summary>根元素的字体大小（rem 的基准，px）。</summary>
     public float RootFontSize { get; }

@@ -36,6 +36,7 @@ public sealed partial class StyleEngine
         public int? TabIndex;
         public int StateKey;
         public ComputedStyle? Result;
+        public VariablePlan? Plan;
         public CssPropertyId[]? AboveAnimation;
         public CssPropertyId[]? AboveTransition;
     }
@@ -200,6 +201,7 @@ public sealed partial class StyleEngine
                 && SameAttributes(e.Attributes, attributes))
             {
                 StyleSharingHits++;
+                LastVariablePlan = e.Plan;
                 if (i != 0)
                 {
                     var hit = e;
@@ -247,6 +249,7 @@ public sealed partial class StyleEngine
         table[slot + 1] = table[slot];
         table[slot] = new StyleSharingEntry
         {
+            Plan = LastVariablePlan,
             ParentEquivId = parentEquivId,
             SelfEquivId = selfEquivId,
             ParentStyle = parent,

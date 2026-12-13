@@ -113,6 +113,7 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     const uint FlagClipEscape = 1u << 6;
     const uint FlagMarkerStale = 1u << 7;
     const uint FlagCompositeQueued = 1u << 20;
+    const uint FlagDeferredChildMaps = 1u << 21;
 
     /// <summary>本元素是否已排入 <see cref="UIRoot"/> 的纯合成脏队列（O(1) 去重）。</summary>
     public bool CompositeQueued
@@ -125,6 +126,26 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
 
     /// <summary>计算样式；文本节点与父元素共享同一实例。</summary>
     public ComputedStyle? Style;
+
+    internal AwAUI.Css.Cascade.StyleEngine.VariablePlan? VariablePlan;
+
+    internal bool DeferredChildMaps
+    {
+        get => (_flags & FlagDeferredChildMaps) != 0;
+        set => _flags = value ? _flags | FlagDeferredChildMaps : _flags & ~FlagDeferredChildMaps;
+    }
+
+    // A skipped terminal has no local variable definitions. Materialize the new map only
+    // when queried or when this terminal becomes a parent. Never mutate a published style.
+    internal ComputedStyle? ObservableStyle()
+    {
+        if (Element.IsTextNode && Element.Parent?.Render is { } owner)
+            return Style = owner.ObservableStyle();
+        if (Style is { } style && !ReferenceEquals(VariablePlan, AwAUI.Css.Cascade.StyleEngine.VariablePlan.Recalculate)
+            && Element.Parent?.Render is { DeferredChildMaps: true, Style: { } parent })
+            Style = style.WithInheritedMap(parent.CustomProperties);
+        return Style;
+    }
 
     /// <summary>上次样式计算时的 class 数组（元素每次修改 class 都换成新数组），用于算出变化的 class。</summary>
     public System.Collections.Generic.IReadOnlyList<string>? StyledClasses;

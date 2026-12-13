@@ -69,6 +69,7 @@ public sealed partial class StyleEngine
         public int BlockCount;
         public BlockKey[] Blocks = Array.Empty<BlockKey>();
         public ComputedStyle Result = null!;
+        public VariablePlan? Plan;
         public CssPropertyId[] AboveAnimation = Array.Empty<CssPropertyId>();
         public CssPropertyId[] AboveTransition = Array.Empty<CssPropertyId>();
     }
@@ -234,6 +235,7 @@ public sealed partial class StyleEngine
         }
         entry.Parent = parent;
         entry.EvaluatedHas = _evaluatedHas;
+        entry.Plan = LastVariablePlan;
         entry.IsRoot = isRoot;
         entry.DirHint = dirHint;
         entry.Result = result;
@@ -252,6 +254,7 @@ public sealed partial class StyleEngine
     ComputedStyle MatchedCacheReuse(ComputedStyle cached, ComputedStyle parent, Animation.CascadeLevelSink? levels)
     {
         MatchedCacheHits++;
+        LastVariablePlan = _lastHit!.Plan;
         if (levels is not null)
         {
             levels.Clear();

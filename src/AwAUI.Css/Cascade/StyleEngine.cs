@@ -163,6 +163,7 @@ public sealed partial class StyleEngine
     {
         if (_batchDepth++ == 0)
         {
+            _replays?.Clear();
             _hasCache.Clear();
             ClearScopeRoots();
             _ancestorBloom.Reset();
@@ -187,6 +188,7 @@ public sealed partial class StyleEngine
                 e._hasCache.Clear();
                 e.ClearScopeRoots();
                 e._ancestorBloom.Reset();
+                e._replays?.Clear();
                 e.ResetStyleSharing();
             }
         }
@@ -588,6 +590,8 @@ public sealed partial class StyleEngine
             if (levels is not null) ReportLevels(levels);
             _early = early;
             var result = Compute(element, pseudoElement, parent, isRoot, record, dirHint);
+            if (TrackVariablePlans && pseudoElement == PseudoElementKind.None && !startingStyle && record is null && early is null)
+                LastVariablePlan = CaptureVariablePlan(result, parent, isRoot);
             if (slot >= 0)
             {
                 MatchedCacheStore(slot, parent, isRoot, (byte)dirHint, result);
@@ -611,6 +615,7 @@ public sealed partial class StyleEngine
 
     void CollectBlocks(StyleElement element, ComputedStyle? parentStyle, PseudoElementKind pseudo, StyleMatchRecord? record, bool startingStyle)
     {
+        MatchPasses++;
         _entries.Clear();
         _blocks.Clear();
         _blocksHaveLogicalInline = false;
@@ -715,6 +720,7 @@ public sealed partial class StyleEngine
     {
         int n = _blocks.Count;
         if (n <= 1) return;
+        BlockSorts++;
         if (n <= 16)
         {
             var span = CollectionsMarshal.AsSpan(_blocks);

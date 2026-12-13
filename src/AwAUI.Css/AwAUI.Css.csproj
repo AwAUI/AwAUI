@@ -6,5 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <!-- Share immutable variable plans with the rendering pipeline without exposing a public API. -->
+    <InternalsVisibleTo Include="AwAUI.UI" />
   </ItemGroup>
 </Project>

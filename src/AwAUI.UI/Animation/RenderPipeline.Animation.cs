@@ -73,11 +73,12 @@ public sealed partial class RenderPipeline
     }
 
     /// <summary>样式阶段为一个元素重算样式：级联，然后（有动画声明或状态时）叠加动画与过渡。</summary>
-    ComputedStyle ResolveStyle(Element e, RenderBox box, ComputedStyle? parent)
+    ComputedStyle ResolveStyle(Element e, RenderBox box, ComputedStyle? parent, out AwAUI.Css.Cascade.StyleEngine.VariablePlan? plan)
     {
         var animator = Animator;
         var view = box.GetView(this);
         var baseStyle = animator.ResolveBase(view, parent);
+        plan = _engine.LastVariablePlan;
         AnimationEntry? entry = null;
         if (_cssAnimations.Count > 0) _cssAnimations.TryGetValue(e, out entry);
         if (entry is null && !CssAnimator.HasAnimationDeclarations(baseStyle)) return baseStyle;

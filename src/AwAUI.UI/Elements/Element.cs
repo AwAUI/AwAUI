@@ -799,7 +799,7 @@ public class Element
     /// 计算样式（CSS 级联结果）。由 <see cref="RenderPipeline"/> 在样式阶段写入；尚未经过样式阶段、或没有帧管线时为 null。
     /// 文本节点没有自己的计算样式，返回父元素的。
     /// </summary>
-    public AwAUI.Css.ComputedStyle? ComputedStyle => Render?.Style;
+    public AwAUI.Css.ComputedStyle? ComputedStyle => Render?.ObservableStyle();
 
     /// <summary>边框盒在客户区中的矩形（逻辑像素，已对齐到设备像素）。布局之前为空矩形。</summary>
     public Rect BoundingRect { get; internal set; }
