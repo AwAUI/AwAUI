@@ -201,6 +201,24 @@ public sealed class DesktopWebViewTests
     }
 
     [Fact]
+    public async Task Disposed_webview_releases_an_environment_lease_before_adopting_it()
+    {
+        int releaseCount = 0;
+        var cache = new WebView2EnvironmentCache(_ => { }, _ => releaseCount++);
+        WebView2EnvironmentCache.Lease lease = await cache.AcquireAsync(
+            Path.Combine(Path.GetTempPath(), "awaui-disposed-profile"),
+            () => Task.FromResult(new IntPtr(789)),
+            CancellationToken.None);
+
+        bool adopted = Win32WebViewInstance.TryAdoptEnvironmentLease(
+            lease, true, CancellationToken.None, out IntPtr environment);
+
+        Assert.False(adopted);
+        Assert.Equal(IntPtr.Zero, environment);
+        Assert.Equal(2, releaseCount);
+    }
+
+    [Fact]
     public void Desktop_UseWebView_registers_backend_and_global_schemes()
     {
         WebViewRegistry.Reset();

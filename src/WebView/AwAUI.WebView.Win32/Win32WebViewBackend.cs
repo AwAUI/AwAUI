@@ -157,11 +157,16 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
     {
         // 1. 按 UserDataFolder 共享环境，调用与后续控制器创建仍保持 UI STA 线程亲和
         string? userDataFolder = WebView2EnvironmentCache.NormalizeUserDataFolder(_options.ProfileDirectory);
-        _environmentLease = await Win32WebViewBackend.s_environmentCache.AcquireAsync(
+        WebView2EnvironmentCache.Lease environmentLease = await Win32WebViewBackend.s_environmentCache.AcquireAsync(
             userDataFolder,
             () => CreateEnvironmentAsync(createEnvFn, userDataFolder),
             ct);
-        _environment = _environmentLease.Environment;
+        if (!TryAdoptEnvironmentLease(environmentLease, _disposed, ct, out _environment))
+        {
+            throw new OperationCanceledException("WebView2 instance was disposed during initialization.");
+        }
+
+        _environmentLease = environmentLease;
 
         // 2. 创建 ICoreWebView2Controller
         var ctrlTcs = new TaskCompletionSource<IntPtr>();
@@ -216,6 +221,24 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             _controller2 = ctrl2;
 
         ApplySettingsAndWireEvents();
+    }
+
+    internal static bool TryAdoptEnvironmentLease(
+        WebView2EnvironmentCache.Lease environmentLease,
+        bool isDisposed,
+        CancellationToken cancellationToken,
+        out IntPtr environment)
+    {
+        if (isDisposed || cancellationToken.IsCancellationRequested)
+        {
+            environmentLease.Dispose();
+            cancellationToken.ThrowIfCancellationRequested();
+            environment = IntPtr.Zero;
+            return false;
+        }
+
+        environment = environmentLease.Environment;
+        return true;
     }
 
     int CreateController(IntPtr completionHandler)
