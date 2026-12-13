@@ -25,6 +25,7 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
     WebViewCreationOptions? _frozenOptions;
     WebViewState _state = WebViewState.Unattached;
     WebViewFailureReason _failureReason = WebViewFailureReason.None;
+    string? _failureMessage;
     NativeViewHostElement? _hostElement;
     UIHost? _uiHost;
     WindowImpl? _instanceWindow;
@@ -55,6 +56,8 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
 
     public WebViewState State => _state;
     public WebViewFailureReason FailureReason => _failureReason;
+    /// <summary>Detailed message for the most recent initialization failure, or null when no failure has occurred.</summary>
+    public string? FailureMessage => _failureMessage;
     public Uri? Source { get; private set; }
     public string Title { get; private set; } = string.Empty;
     public bool CanGoBack { get; private set; }
@@ -218,7 +221,10 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
         if (_state == WebViewState.Disposed)
             return Task.FromResult(WebScriptResult.Fail("WebViewController has been disposed."));
         if (_state == WebViewState.Failed)
-            return Task.FromResult(WebScriptResult.Fail($"WebView initialization failed ({_failureReason})."));
+            return Task.FromResult(WebScriptResult.Fail(
+                string.IsNullOrEmpty(_failureMessage)
+                    ? $"WebView initialization failed ({_failureReason})."
+                    : $"WebView initialization failed ({_failureReason}): {_failureMessage}"));
 
         if (_state == WebViewState.Ready && _instance is not null)
             return _instance.EvaluateScriptAsync(script, ct);
@@ -446,6 +452,7 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
         }
 
         _failureReason = WebViewFailureReason.None;
+        _failureMessage = null;
         _instanceWindow = uiHost.Window;
         SetState(WebViewState.Attaching);
         if (_state == WebViewState.Disposed || !ReferenceEquals(_hostElement, hostElement)) return;
@@ -708,6 +715,7 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
     void FailInitialization(WebViewFailureReason reason, string message, Exception? ex = null)
     {
         _failureReason = reason;
+        _failureMessage = message;
         SetState(WebViewState.Failed);
         FailPendingScripts($"WebView initialization failed ({reason}): {message}");
         InitializationFailed?.Invoke(new WebViewInitializationFailedEventArgs(reason, message, ex));

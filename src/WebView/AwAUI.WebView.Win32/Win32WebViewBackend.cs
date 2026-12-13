@@ -46,6 +46,7 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             throw new WebViewInitializationException(WebViewFailureReason.LibraryLoadFailed, "Win32WebViewBackend can only run on Windows.");
 
+        EnsureSta(Thread.CurrentThread.GetApartmentState());
         IntPtr createEnvFn = EnsureEmbeddedRuntimeLoaded();
         var instance = new Win32WebViewInstance(options, events);
         try
@@ -59,6 +60,14 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
             instance.Dispose();
             throw;
         }
+    }
+
+    internal static void EnsureSta(ApartmentState apartmentState)
+    {
+        if (apartmentState != ApartmentState.STA)
+            throw new WebViewInitializationException(
+                WebViewFailureReason.ThreadingModelUnsupported,
+                $"WebView2 must be initialized on a single-threaded apartment (STA) UI thread. Current thread apartment state: {apartmentState}.");
     }
 
     static IntPtr EnsureEmbeddedRuntimeLoaded()

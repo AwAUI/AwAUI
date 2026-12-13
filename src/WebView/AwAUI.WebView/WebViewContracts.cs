@@ -51,6 +51,7 @@ public enum WebViewFailureReason
     InitializationTimeout,
     Cancelled,
     InternalError,
+    ThreadingModelUnsupported,
 }
 
 /// <summary>元素从视觉树卸载时的处理策略。</summary>

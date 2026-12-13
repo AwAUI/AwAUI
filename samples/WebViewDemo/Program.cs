@@ -10,24 +10,31 @@ using AwAUI.WebView;
 using AwAUI.WebView.Desktop;
 using WebViewDemo;
 
-bool smokeMode = Array.IndexOf(args, "--smoke") >= 0;
-bool preferGpu = !smokeMode && Array.IndexOf(args, "--software") < 0;
-
-WebViewDemoApplication.SmokeMode = smokeMode;
-
-int exitCode = AwAppBuilder.Create()
-    .UsePlatformDetect()
-    .UseWebView(wv => wv.RegisterCustomScheme("app", DemoAssets.CreateHandler()))
-    .UseGpuRenderer(preferGpu)
-    .UseDefaultTextEngine()
-    .ConfigureHost(host =>
+internal static class Program
+{
+    [STAThread]
+    static int Main(string[] args)
     {
-        host.UseFluentTheme();
-        FluentTheme.SetVariant(host.Root, FluentThemeVariant.Dark);
-    })
-    .Run<WebViewDemoApplication>(args);
+        bool smokeMode = Array.IndexOf(args, "--smoke") >= 0;
+        bool preferGpu = !smokeMode && Array.IndexOf(args, "--software") < 0;
 
-return smokeMode ? WebViewDemoApplication.SmokeExitCode : exitCode;
+        WebViewDemoApplication.SmokeMode = smokeMode;
+
+        int exitCode = AwAppBuilder.Create()
+            .UsePlatformDetect()
+            .UseWebView(wv => wv.RegisterCustomScheme("app", DemoAssets.CreateHandler()))
+            .UseGpuRenderer(preferGpu)
+            .UseDefaultTextEngine()
+            .ConfigureHost(host =>
+            {
+                host.UseFluentTheme();
+                FluentTheme.SetVariant(host.Root, FluentThemeVariant.Dark);
+            })
+            .Run<WebViewDemoApplication>(args);
+
+        return smokeMode ? WebViewDemoApplication.SmokeExitCode : exitCode;
+    }
+}
 
 namespace WebViewDemo
 {
