@@ -224,7 +224,9 @@ public sealed partial class StyleEngine
                 }
                 var cached = e.Result!;
                 var previous = element.CurrentStyle;
-                if (previous is null || ReferenceEquals(previous, cached) || ReferenceEquals(previous, parent))
+                // 前景色已经不同，ShareEqualGroups 不可能使旧实例成为本次结果。
+                if (previous is null || ReferenceEquals(previous, cached) || ReferenceEquals(previous, parent)
+                    || !previous.Color.Equals(cached.Color))
                     return cached;
                 var b = _builder;
                 b.ResetGroupsFrom(cached);
@@ -237,6 +239,15 @@ public sealed partial class StyleEngine
         }
         return null;
     }
+
+    // 以共享表中的实际条目为准。仅限无额外属性和作用域的叶子，同父同键的后续行无需再哈希。
+    internal bool CanRepeatPaintStyle(StyleElement leaf, ComputedStyle parent, ComputedStyle expected) =>
+        leaf.IsPlainForStyleSharing && ReferenceEquals(TryPreMatchShare(leaf, parent, null, out _, out _), expected)
+        && LastVariablePlan is null;
+
+    internal static bool SamePlainKey(StyleElement first, StyleElement leaf) =>
+        leaf.IsPlainForStyleSharing && first.States == leaf.States && first.CanBeDisabled == leaf.CanBeDisabled
+        && first.Tag == leaf.Tag && SameClasses(first.Classes, leaf.Classes);
 
     void StorePreMatchShare(int slot, int parentEquivId, StyleElement element, ComputedStyle parent, ComputedStyle result,
         CssPropertyId[]? aboveAnim, CssPropertyId[]? aboveTrans)

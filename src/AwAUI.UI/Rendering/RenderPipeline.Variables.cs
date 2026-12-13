@@ -14,6 +14,8 @@ public sealed partial class RenderPipeline
     // keep a detached subtree out of the lifetime of its old pipeline, including indexed children.
     ConditionalWeakTable<Element, VariableChildren>? _variableChildren;
     internal long VariableIndexBuilds { get; private set; }
+    internal int VariableRunCount(Element parent) =>
+        _variableChildren is not null && _variableChildren.TryGetValue(parent, out var index) ? index.Runs.Count : 0;
     internal long VariableBranches { get; private set; }
     internal bool IncrementalVariables { get; set; } = true;
 
@@ -44,7 +46,9 @@ public sealed partial class RenderPipeline
     // tables/lists share a single comparison, including rows that read an unrelated token.
     sealed class VariableChildren
     {
-        internal readonly List<(int First, int End, VariablePlan Plan)> Runs = new();
+        // Empty slots need no subscription. A stride keeps alternating consumers in one
+        // run without ever spanning a different plan or dispatching to an empty slot.
+        internal readonly List<(int First, int Last, int Stride, VariablePlan Plan)> Runs = new();
 
         internal VariableChildren(IReadOnlyList<Element> children)
         {
@@ -56,20 +60,47 @@ public sealed partial class RenderPipeline
                 // Always visit intermediate nodes: a grandchild may read a variable its parent doesn't.
                 if (!Terminal(c)) plan = VariablePlan.Recalculate;
                 if (plan is null) continue;
-                if (Runs.Count > 0 && Runs[^1] is var last && last.End == i && ReferenceEquals(last.Plan, plan))
-                    Runs[^1] = (last.First, i + 1, plan);
-                else Runs.Add((i, i + 1, plan));
+                if (Runs.Count > 0 && Runs[^1] is var last && ReferenceEquals(last.Plan, plan)
+                    && (last.First == last.Last || i - last.Last == last.Stride))
+                    Runs[^1] = (last.First, i, i - last.Last, plan);
+                else Runs.Add((i, i, 1, plan));
             }
         }
     }
 
     static bool Terminal(Element e) => e.Children.Count == 0 || (e.Children.Count == 1 && e.Children[0].IsTextNode);
 
-    void DispatchVariables(RenderBox box, ComputedStyle parent)
+    // Identical, childless consumers require one replay and one diff. No changes are
+    // committed until the entire range passes the identity and paint-only checks.
+    bool TryPaintRun(IReadOnlyList<Element> children, int first, int end, VariablePlan plan, ComputedStyle parent)
+    {
+        if (end - first < 16 || !plan.OnlyColorInputs()) return false;
+        var head = children[first].Render!;
+        var old = head.Style!;
+        for (int i = first; i < end; i++)
+        {
+            var e = children[i];
+            if (e.Children.Count != 0 || e.Render is not { RestyleSubtree: false, RestyleChildren: false } leaf
+                || !ReferenceEquals(leaf.Style, old) || !ReferenceEquals(leaf.VariablePlan, plan)) return false;
+        }
+        var next = _engine.ReplayVariables(plan, head.GetView(this), old, parent);
+        if (next is null || ComputedStyle.Diff(old, next) != (StyleDifference.Paint | StyleDifference.CustomProperties)
+            || AffectsLayering(old, next)) return false;
+        for (int i = first; i < end; i++)
+        {
+            var e = children[i];
+            e.Render!.Style = next;
+            e.MarkDirty(ElementDirtyFlags.Paint);
+        }
+        VariableBranches += end - first;
+        return true;
+    }
+
+    int DispatchVariables(RenderBox box, ComputedStyle parent)
     {
         var e = box.Element;
         var children = e.Children;
-        if (children.Count == 0) return;
+        if (children.Count == 0) return 0;
         box.DeferredChildMaps = true;
         if (children.Count >= 32)
         {
@@ -79,13 +110,19 @@ public sealed partial class RenderPipeline
                 _variableChildren.Add(e, index = new VariableChildren(children));
                 VariableIndexBuilds++;
             }
+            int applied = 0;
             for (int r = index.Runs.Count - 1; r >= 0; r--)
             {
                 var run = index.Runs[r];
                 if (!run.Plan.Affected(children[run.First].Render!.Style!.CustomProperties, parent.CustomProperties)) continue;
-                for (int i = run.End - 1; i >= run.First; i--) PushVariableChild(children[i], parent);
+                if (run.Stride == 1 && TryPaintRun(children, run.First, run.Last + 1, run.Plan, parent))
+                {
+                    applied += run.Last - run.First + 1;
+                    continue;
+                }
+                for (int i = run.Last; i >= run.First; i -= run.Stride) PushVariableChild(children[i], parent);
             }
-            return;
+            return applied;
         }
         for (int i = children.Count - 1; i >= 0; i--)
         {
@@ -95,6 +132,7 @@ public sealed partial class RenderPipeline
                 && (leaf.VariablePlan is null || !leaf.VariablePlan.Affected(old.CustomProperties, parent.CustomProperties))) continue;
             PushVariableChild(child, parent);
         }
+        return 0;
     }
 
     void PushVariableChild(Element child, ComputedStyle parent)

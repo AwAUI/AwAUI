@@ -226,15 +226,19 @@ public sealed partial class StyleEngine
     /// <paramref name="sheet"/> 未注册时返回 null。
     /// </summary>
     public CascadeStyleSheet? ReplaceStyleSheet(CascadeStyleSheet sheet, StyleSheet replacement)
+        => ReplaceStyleSheet(sheet, replacement, out _);
+
+    internal CascadeStyleSheet? ReplaceStyleSheet(CascadeStyleSheet sheet, StyleSheet replacement, out bool sameFeatures)
     {
+        sameFeatures = false;
         if (sheet is null) throw new ArgumentNullException(nameof(sheet));
         if (replacement is null) throw new ArgumentNullException(nameof(replacement));
         int i = _sheets.IndexOf(sheet);
         if (i < 0) return null;
         var cs = new CascadeStyleSheet(replacement, sheet.Origin);
-        _sheets[i] = cs;
         ParseDeclarations(cs);
-        MarkGlobalDirty();
+        if (!TryRebindDeclarations(sheet, cs, out sameFeatures)) MarkGlobalDirty();
+        _sheets[i] = cs;
         return cs;
     }
 
@@ -271,6 +275,57 @@ public sealed partial class StyleEngine
 
     // ================= 编译 =================
 
+    readonly List<CompiledRule> _compiledRules = new();
+    readonly System.Runtime.CompilerServices.ConditionalWeakTable<CssRule, PropertyDeclarationBlock> _parsedBlocks = new();
+    internal int IndexBuilds { get; private set; }
+
+    bool TryRebindDeclarations(CascadeStyleSheet previous, CascadeStyleSheet next, out bool sameFeatures)
+    {
+        sameFeatures = false;
+        var a = previous.Sheet;
+        var b = next.Sheet;
+        int count = a.Rules.Count;
+        int start = previous.CompiledStart;
+        if (_dirty || _batchDepth != 0 || a.SourceName != b.SourceName || count != b.Rules.Count
+            || count > _compiledRules.Count - start || a.Diagnostics.Count != 0 || b.Diagnostics.Count != 0
+            || previous.Diagnostics.Count != 0 || next.Diagnostics.Count != 0) return false;
+
+        // 先校验整张表，禁止半途修改正在使用的索引。只接受一条源规则对应一条索引规则的普通表。
+        bool stable = true;
+        for (int i = 0; i < count; i++)
+        {
+            var compiled = _compiledRules[start + i];
+            if (a.Rules[i] is not CssStyleRule { ChildRules.Count: 0 } oldRule
+                || b.Rules[i] is not CssStyleRule { ChildRules.Count: 0 } newRule
+                || !ReferenceEquals(compiled.Sheet, previous) || !ReferenceEquals(compiled.Source, oldRule)
+                || oldRule.SelectorText != newRule.SelectorText
+                || !next.Blocks.TryGetValue(newRule, out var block) || block.IsEmpty) return false;
+            if (stable && !ReferenceEquals(oldRule, newRule))
+                stable = !HasInvalidationInputs(oldRule) && !HasInvalidationInputs(newRule);
+        }
+
+        next.CompiledStart = start;
+        for (int i = 0; i < count; i++) _compiledRules[start + i].Rebind(next, b.Rules[i]);
+        sameFeatures = stable;
+        _inputGeneration++;
+        _compileGeneration++; // 保持动画和 var() 替换缓存的编译代号契约
+        _vars.ResetMapCache();
+        return true;
+    }
+
+    // 与 UI 的样式失效特征保持一致：content 可能生成伪元素，attr() 会登记反射属性名。
+    static bool HasInvalidationInputs(CssStyleRule rule)
+    {
+        var declarations = rule.Declarations;
+        for (int i = 0; i < declarations.Count; i++)
+        {
+            var d = declarations[i];
+            if (d.Name == "content" || d.ValueText.IndexOf("attr(", StringComparison.OrdinalIgnoreCase) >= 0
+                || d.ValueText.IndexOf('\\') >= 0) return true;
+        }
+        return false;
+    }
+
     void ParseDeclarations(CascadeStyleSheet cs)
     {
         if (cs.Parsed) return;
@@ -284,7 +339,15 @@ public sealed partial class StyleEngine
                 _ => null,
             };
             if (decls is null || decls.Count == 0) continue;
-            cs.Blocks[rule] = PropertyDeclarationBlock.Parse(decls, cs._diagnostics);
+            // ParseIncremental 保留的规则与反复安装的不可变表可复用声明。含诊断的规则重新解析，
+            // 保证每个注册句柄都拿到自己的诊断和源码位置。
+            if (!_parsedBlocks.TryGetValue(rule, out var block))
+            {
+                int before = cs._diagnostics.Count;
+                block = PropertyDeclarationBlock.Parse(decls, cs._diagnostics);
+                if (cs._diagnostics.Count == before) _parsedBlocks.Add(rule, block);
+            }
+            cs.Blocks[rule] = block;
         }
     }
 
@@ -292,6 +355,8 @@ public sealed partial class StyleEngine
     {
         if (!_dirty) return;
         _dirty = false;
+        _compiledRules.Clear();
+        IndexBuilds++;
         _index = new SelectorIndex<CompiledRule>();
         _startingIndex = new SelectorIndex<CompiledRule>();
         _scopedIndex = new SelectorIndex<CompiledRule>();
@@ -314,6 +379,7 @@ public sealed partial class StyleEngine
         foreach (var sheet in _sheets)
         {
             var root = _layerRoots[(int)sheet.Origin];
+            sheet.CompiledStart = _compiledRules.Count;
             CompileRules(sheet.Sheet.Rules, sheet, root, null, null, null, starting: false, registry, has, ref order);
         }
         foreach (var root in _layerRoots) root.AssignRanks();
@@ -418,6 +484,7 @@ public sealed partial class StyleEngine
             if (block is null || block.RejectedDeclarations.Count == 0) return;
         }
         var compiled = new CompiledRule(rule, selectors, block, sheet, layer, media) { Order = order++, Container = container, Scope = scope };
+        _compiledRules.Add(compiled);
         // 作用域中的规则单独索引：匹配时还要求作用域根（见 StyleEngine.Scope）
         var index = scope is null ? (starting ? _startingIndex : _index) : (starting ? _startingScopedIndex : _scopedIndex);
         index.Add(selectors, compiled);
@@ -765,6 +832,12 @@ public sealed partial class StyleEngine
     /// <summary>为一次解析中命中的规则创建 DevTools 记录（只在记录模式下调用）。</summary>
     static MatchedRule CreateRecord(CompiledRule rule, Specificity specificity, ComplexSelector selector)
     {
+        if (rule.Source is CssStyleRule source && !ReferenceEquals(source.Selectors, rule.Selectors))
+        {
+            var indexed = rule.Selectors.Selectors;
+            for (int i = 0; i < indexed.Count; i++)
+                if (ReferenceEquals(indexed[i], selector)) { selector = source.Selectors.Selectors[i]; break; }
+        }
         var media = new List<MediaQueryList>();
         rule.Media?.CollectChain(media);
         string selectorText = rule.Source switch

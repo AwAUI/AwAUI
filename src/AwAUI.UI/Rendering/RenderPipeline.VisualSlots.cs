@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
+using AwAUI.Css.Values;
 using AwAUI.Graphics;
 
 namespace AwAUI.UI;
@@ -92,7 +93,8 @@ public sealed partial class RenderPipeline
 
     void ReleaseVisualSlot(Element e)
     {
-        if (e.Render is not { HasVisualSlot: true } box) return;
+        if (e.Render is not { } box) return;
+        ReleaseTranslationSlot(box);
         uint id = box.VisualSlotId;
         if (id != 0)
         {
@@ -107,6 +109,83 @@ public sealed partial class RenderPipeline
             box.CompositeQueued = false;
             if (_activeVisualSlotCount > 0) _activeVisualSlotCount--;
         }
+    }
+
+    void ReleaseTranslationSlot(RenderBox box)
+    {
+        if (box.TranslationSlot == 0) return;
+        _visualSlots.Free(box.TranslationSlot);
+        box.TranslationSlot = 0;
+        box.TranslationSerial = 0;
+        _activeVisualSlotCount--;
+    }
+
+    // 只允许宿主逐帧使用槽表的平面叶子。快照、场景树及普通离线 DisplayList 仍录制绝对矩阵。
+    static bool IsTranslationLeaf(RenderBox b) =>
+        b.Kind == BoxKind.Container && b.HasBox && b.Element.ChildCount == 0 && !b.Element.HasVisualSlotOrOverride
+        && b.Before is null && b.After is null && b.Marker is null && !b.HasParentPerspective && !IsParentPreserve3D(b)
+        && b.Style is { IsAnimatedSample: true, Opacity: 1f, Visibility: CssVisibility.Visible, Display: not CssDisplay.Contents } s
+        && s.Transform.Functions is { Count: 1 } functions
+        && functions[0].Kind is CssTransformFunctionKind.Translate or CssTransformFunctionKind.TranslateX or CssTransformFunctionKind.TranslateY
+        && s.Translate.IsNone && s.Rotate.IsNone && s.Scale.IsNone && s.Perspective < 0
+        && s.TransformStyle != CssTransformStyle.Preserve3d && s.Filter.IsNone && s.BackdropFilter.IsNone
+        && s.ClipPath.Kind == CssClipPathKind.None && s.MaskImage.IsNone && s.MixBlendMode == CssBlendMode.Normal;
+
+    bool CanRecordTranslation(RenderBox b)
+    {
+        if (!_incremental || !ReuseRootDisplayListBuffer || _buildLayerTree || _dc is null || _suppress != 0
+            || b.EffectsInvisible || b.HasPerspectiveTransform || !IsTranslationLeaf(b)) return false;
+        // 祖先图层的范围可能由子元素的墨迹决定，不能保留旧的离屏层边界。
+        for (var p = b.Element.Parent; p is not null; p = p.Parent)
+        {
+            if (p.Render is not { Style: { } s } parent || parent.HasPerspectiveTransform || parent.HasParentPerspective
+                || s.Opacity != 1f || !s.Filter.IsNone || !s.BackdropFilter.IsNone || !s.MaskImage.IsNone
+                || s.MixBlendMode != CssBlendMode.Normal || s.TransformStyle == CssTransformStyle.Preserve3d) return false;
+        }
+        return true;
+    }
+
+    void RecordTranslation(RenderBox box)
+    {
+        uint id = box.TranslationSlot;
+        if (id == 0)
+        {
+            box.TranslationSlot = id = _visualSlots.Allocate(out _);
+            _activeVisualSlotCount++;
+        }
+        ref var slot = ref _visualSlots.GetRef(id);
+        slot.Transform = box.Transform;
+        slot.Flags = VisualSlotFlags.AffineOnly | VisualSlotFlags.HasTransform;
+        _dc!.PushVisualSlot(id, slot.Generation, box.Border, canNeedLayer: false);
+        box.TranslationSerial = _visualPaintSerial;
+    }
+
+    bool TryReuseTranslationFrame()
+    {
+        if (_compositeChanged.Count == 0 || !_incremental || !ReuseRootDisplayListBuffer || _buildLayerTree
+            || _frame.IsEmpty || _visualPaintSerial == 0 || _escapeDirty || _has3DHits || _backdrops.Count != 0
+            || _scrollInkFull || _scrollbarVisualChanged || LastFrameScrolled || _shiftCandidate is not null) return false;
+
+        // 先检查整批，再更新。未录制的元素可能从裁剪区外移入，必须重建绘制列表和命中表。
+        foreach (var b in _compositeChanged)
+        {
+            if (b.TranslationSerial != _visualPaintSerial || b.Cached2DHitSpace is null || !IsTranslationLeaf(b)
+                || !b.Element.IsAttached || !ReferenceEquals(b.Element.Root, _root)) return false;
+            EnsureEffects(b);
+            if (b.EffectsInvisible || b.HasPerspectiveTransform) return false;
+        }
+        foreach (var b in _compositeChanged)
+        {
+            _visualSlots.GetRef(b.TranslationSlot).Transform = b.Transform;
+            var inverse = b.InverseTransform;
+            b.Cached2DHitSpace!.UpdateInverse2D(in inverse, true);
+        }
+        _visualSlots.TouchVersion();
+        ApplyCompositeChanges();
+        _recordedElements.Clear();
+        _recordedUnits = _reusedUnits = 0;
+        // CSS 仍经过样式采样，不计入 BindVisual 的零样式纯合成统计。
+        return true;
     }
 
     /// <summary>

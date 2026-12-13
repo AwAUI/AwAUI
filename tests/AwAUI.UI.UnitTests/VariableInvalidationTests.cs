@@ -39,6 +39,92 @@ public sealed class VariableInvalidationTests
     }
 
     [Fact]
+    public void Strided_consumers_skip_gaps_and_keep_independent_dependencies_in_order()
+    {
+        var rows = new NodeList(1000);
+        for (int i = 0; i < 1000; i++)
+            rows.Add(new Text($"row {i}") { Class = i % 100 == 0 ? "hit" : i % 2 == 0 ? "other" : "gap" });
+        var h = new PipelineHarness(new Div { Id = "list", Children = rows },
+            "#list {--a:#111;--b:#222} .hit {color:var(--a)} .other {color:var(--b)} .gap {color:#333}");
+        var list = h.El("list");
+        list.SetStyleOverride("--a", "#abc");
+        h.Frame();
+        Assert.Equal(11, h.Pipeline.LastTimings.StyledElements);
+        Assert.Equal(20, h.Pipeline.VariableRunCount(list));
+        list.SetStyleOverride("--b", "#def");
+        h.Frame();
+        Assert.Equal(491, h.Pipeline.LastTimings.StyledElements);
+        Assert.Equal(1, h.Pipeline.VariableIndexBuilds);
+        for (int i = 0; i < 1000; i++)
+            Assert.Equal(Color.Parse(i % 100 == 0 ? "#abc" : i % 2 == 0 ? "#def" : "#333"), Ink(list.Children[i]));
+    }
+
+    [Fact]
+    public void Full_restyle_stops_at_a_different_key_and_preserves_structural_rules_and_dependencies()
+    {
+        static Div Rows()
+        {
+            var rows = new NodeList(64);
+            for (int i = 0; i < 64; i++)
+                rows.Add(new Text($"行 {i}") { Class = i == 20 ? "row special" : "row" });
+            return new Div { Id = "list", Children = rows };
+        }
+
+        const string common = "#list {--ink:#753} .row {font-size:10px;height:12px;flex-shrink:0}";
+        var h = new PipelineHarness(Rows(), common, width: 100, height: 800);
+        var sheet = h.Pipeline.AddStyleSheet(".row {color:#111}");
+        h.Frame();
+        foreach (var css in new[]
+        {
+            ".row {color:#333} .special {color:var(--ink)}",
+            ".row {color:#555} .row:nth-child(odd) {color:#999}",
+            ".row {color:#aaa;background:#333}",
+            ".row {color:#555} .special {color:var(--ink)}",
+        })
+        {
+            sheet = h.Pipeline.ReplaceStyleSheet(sheet, StyleSheet.Parse(css))!;
+            h.Frame();
+            var fresh = new PipelineHarness(Rows(), common + css, width: 100, height: 800);
+            for (int i = 0; i < 64; i++)
+                Assert.Equal(Ink(fresh.El("list").Children[i]), Ink(h.El("list").Children[i]));
+            using var expected = fresh.Render();
+            using var actual = h.Render();
+            Assert.True(expected.ToRgbaUnpremultiplied().AsSpan().SequenceEqual(actual.ToRgbaUnpremultiplied()), css);
+        }
+        h.El("list").SetStyleOverride("--ink", "#def");
+        h.Frame();
+        Assert.Equal(2, h.Pipeline.LastTimings.StyledElements);
+        Assert.Equal(Color.Parse("#def"), Ink(h.El("list").Children[20]));
+        Assert.Equal(Color.Parse("#555"), Ink(h.El("list").Children[21]));
+    }
+
+    [Fact]
+    public void Replacing_colors_and_editing_text_matches_a_fresh_frame()
+    {
+        var label = new State<string>("row 42");
+        var h = new PipelineHarness(new Lambda { Render = () => new Text(label.Value) { Id = "row" } });
+        var sheet = h.Pipeline.AddStyleSheet("#row {color:#111}");
+        h.Frame();
+        var layout = h.El("row").Render!.Paragraph!.Layout;
+        foreach (var (color, value) in new[] { ("#eee", "row 42"), ("#222", "row 42"), ("#abc", "row 43"), ("#357", "新 row 44") })
+        {
+            var css = $"#row {{color:{color};background:#777}}";
+            sheet = h.Pipeline.ReplaceStyleSheet(sheet, StyleSheet.Parse(css))!;
+            label.Value = value;
+            h.Frame();
+            if (value == "row 42")
+            {
+                Assert.Same(layout, h.El("row").Render!.Paragraph!.Layout);
+                Assert.False(h.Pipeline.LastTimings.LayoutRan);
+            }
+            var fresh = new PipelineHarness(new Text(value) { Id = "row" }, css);
+            using var expected = fresh.Render();
+            using var actual = h.Render();
+            Assert.True(expected.ToRgbaUnpremultiplied().AsSpan().SequenceEqual(actual.ToRgbaUnpremultiplied()));
+        }
+    }
+
+    [Fact]
     public void Text_nodes_follow_the_updated_parent_snapshot()
     {
         var h = new PipelineHarness(new Text { Id = "t", Children = ["prefix", new Span("suffix")] });

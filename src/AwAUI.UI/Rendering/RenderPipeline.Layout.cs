@@ -63,6 +63,8 @@ public sealed partial class RenderPipeline
     /// </summary>
     int LayoutPass(UIRoot root, out bool layoutRan, out bool geometryChanged)
     {
+        _unchangedTextInk = null;
+        _textColorDamage?.Clear();
         var rootEl = root.RootElement;
         var rootBox = RenderBox.Get(rootEl);
         rootBox.Kind = BoxKind.Container;
@@ -184,9 +186,23 @@ public sealed partial class RenderPipeline
         return count;
     }
 
+    // 同一轮布局中已验证的整组纯文本。不能跨帧、跨布局回调或用于有阴影等外扩的行。
+    Element? _unchangedTextInk;
+
+    static bool PlainInkStyle(ComputedStyle s) => !MayBeLayered(s) && !ClipsOverflow(s)
+        && s.BoxShadow.IsNone && s.OutlineStyle is CssLineStyle.None or CssLineStyle.Hidden
+        && !BoxPainter.HasBorderImage(s);
+
     int SyncLayoutTree(Element rootEl, bool force)
     {
         int paragraphs = 0;
+        // 同父、同计算样式的纯文本兄弟共享一次祖先装饰查找和样式映射，仅在本次遍历内有效。
+        Element? paintParent = null;
+        ComputedStyle? paintStyle = null;
+        ComputedStyle? previousStyle = null;
+        int stableRows = 0;
+        bool sparseColor = false;
+        ParagraphStyle? mapped = null;
         var stack = _layoutStack;
         stack.Clear();
         stack.Push(rootEl);
@@ -231,7 +247,7 @@ public sealed partial class RenderPipeline
                         if (synced) paragraphs += SyncMarker(e, force);
                         else if ((flags & ElementDirtyFlags.Layout) != 0 && GetMarker(e) is { Outside: true }) QueueMarkerFixup(e);
                     }
-                    var ch = BoxChildrenOf(e);
+                    var ch = synced ? BoxChildrenOf(e) : DirtyBoxBranches(e);
                     for (int i = ch.Count - 1; i >= 0; i--)
                     {
                         var c = ch[i];
@@ -260,6 +276,52 @@ public sealed partial class RenderPipeline
                         paragraphs++;
                         float dirtyTop = 0;
                         _textTailDamage?.Remove(box);
+                        if (!layoutChange && box.Kind == BoxKind.Paragraph && box.Style is { IsAnimatedSample: false } style
+                            && box.Paragraph is { HasRareState: false, IsEmpty: false, FixedInlineSize: false, Layout.IsShared: false } plain
+                            && plain.LastBuiltStyle is not null && !ReferenceEquals(plain.LastBuiltStyle, style)
+                            && e is TextElement label && e.Children.Count == 0 && label.Content is { Length: > 0 } content
+                            && _markers.Count == 0 && _generated.Count == 0 && _paragraphBuilder is { } builder)
+                        {
+                            if (!ReferenceEquals(paintParent, e.Parent) || !ReferenceEquals(paintStyle, style))
+                            {
+                                paintParent = e.Parent;
+                                paintStyle = style;
+                                previousStyle = plain.LastBuiltStyle;
+                                bool sparse = paintParent?.DirtyBranches is { } dirty && dirty.Count < paintParent.ChildCount;
+                                stableRows = !sparse && _firstTextLayoutPass && paintParent is { ChildCount: >= 64 }
+                                    && PlainInkStyle(previousStyle) && PlainInkStyle(style) ? 0 : -1;
+                                var ts = _textStyles.Get(style, 1f, DecorationInfo.Propagated(e));
+                                sparseColor = sparse && _firstTextLayoutPass && !_damageAll && !SuppressDamageTracking && !_effectsSeen
+                                    && ts.Decoration == TextDecorationLine.None && CanLimitColorDamage(previousStyle, style);
+                                mapped = _textStyles.GetParagraphStyle(style, ts, singleLine: false);
+                            }
+                            builder.Reset(mapped!);
+                            builder.AddText(content);
+                            var previousLayout = plain.Layout;
+                            Rect glyphs = default;
+                            bool narrow = sparseColor && ReferenceEquals(previousStyle, plain.LastBuiltStyle) && box.HasBox
+                                && !box.HasEffects && !e.HasVisualSlotOrOverride && flags == ElementDirtyFlags.Paint
+                                && previousLayout.TryGetRecolorBounds(content, out glyphs);
+                            plain.Layout = builder.BuildOrUpdateInPlace(previousLayout);
+                            if (narrow && ReferenceEquals(plain.Layout, previousLayout))
+                                (_textColorDamage ??= new())[box] = glyphs;
+                            if (stableRows >= 0)
+                            {
+                                if (!ReferenceEquals(previousStyle, plain.LastBuiltStyle) || !ReferenceEquals(plain.Layout, previousLayout)
+                                    || plain.MaxFontSize != style.FontSize || !box.HasBox || box.HasEffects || e.HasVisualSlotOrOverride)
+                                    stableRows = -1;
+                                else
+                                {
+                                    // 首行沿祖先链失效，后续同级叶子只更新自身；屏外行也不能保留旧缓存。
+                                    if (stableRows == 0) InvalidateCache(box);
+                                    else box.DirtySerial = _paintSerial;
+                                    if (++stableRows == paintParent!.ChildCount) _unchangedTextInk = paintParent;
+                                }
+                            }
+                            plain.LastBuiltStyle = style;
+                            plain.MaxFontSize = style.FontSize;
+                            break;
+                        }
                         // 极速直通路径：样式与结构均未变、无标记/伪元素/子节点的纯文本元素内容原地更新，
                         // 直接跳过 DecorationInfo.Propagated 祖先遍历、文本样式映射与 ParagraphBuilder 借还。
                         if (!created && !force && box.Kind == BoxKind.Paragraph

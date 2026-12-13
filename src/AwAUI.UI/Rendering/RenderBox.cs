@@ -657,6 +657,21 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
         public System.Numerics.Matrix3x2 VisualInverseMatrix = System.Numerics.Matrix3x2.Identity;
         public float VisualOpacity = 1f;
         public long VisualRecordedPaintSerial;
+        // CSS 平移与应用的 VisualOverride 使用不同的槽，不能改变元素的层叠上下文。
+        public uint TranslationSlot;
+        public long TranslationSerial;
+    }
+
+    internal uint TranslationSlot
+    {
+        get => _effects?.TranslationSlot ?? 0;
+        set => Effects.TranslationSlot = value;
+    }
+
+    internal long TranslationSerial
+    {
+        get => _effects?.TranslationSerial ?? 0;
+        set => Effects.TranslationSerial = value;
     }
 
     internal bool HasVisualSlot => _effects is { VisualSlotId: > 0 };

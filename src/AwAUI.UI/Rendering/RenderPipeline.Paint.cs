@@ -248,11 +248,31 @@ public sealed partial class RenderPipeline
     // A text-only update still records a complete list. Narrow only the raster damage,
     // in the box's own coordinate space, before mapping through ancestor effects.
     Dictionary<RenderBox, float>? _textTailDamage;
+    Dictionary<RenderBox, Rect>? _textColorDamage;
     long _paintedSelectionVersion;
     bool _firstTextLayoutPass;
 
-    Rect DamageInk(RenderBox b)
+    // 即使背景和边框的声明未变，currentColor 也可能改变整盒像素。
+    bool CanLimitColorDamage(ComputedStyle old, ComputedStyle next) =>
+        !old.Color.Equals(next.Color) && old.Visibility == next.Visibility
+        && PlainInkStyle(old) && PlainInkStyle(next) && old.TextShadow.IsNone && next.TextShadow.IsNone
+        && old.BackgroundImage.IsNone && next.BackgroundImage.IsNone
+        && old.ResolveColor(old.BackgroundColor).Equals(next.ResolveColor(next.BackgroundColor))
+        && ReferenceEquals(old.BackgroundGroup, next.BackgroundGroup) && ReferenceEquals(old.BorderGroup, next.BorderGroup)
+        && ReferenceEquals(old.EffectsGroup, next.EffectsGroup) && BoxPainter.GetBorderWidths(next, _scale).IsZero;
+
+    Rect DamageInk(RenderBox b, bool allowRecolor)
     {
+        if (allowRecolor && _textColorDamage is { Count: > 0 } && _textColorDamage.TryGetValue(b, out var run)
+            && !_scrollRepaint && !_forceRepaint && !_effectsSeen && _root is { Selection.HasSelection: false }
+            && _root.Selection.SelectionVersion == _paintedSelectionVersion)
+        {
+            var rect = b.Ink;
+            float pad = 2 / _scale;
+            float left = Math.Max(rect.Left, b.ContentX + run.Left - pad);
+            float right = Math.Min(rect.Right, b.ContentX + run.Right + pad);
+            if (right > left) return Rect.FromLTRB(left, rect.Top, right, rect.Bottom);
+        }
         if (_textTailDamage is null || !_textTailDamage.TryGetValue(b, out float top)
             || _scrollRepaint || _forceRepaint || b.HasEffects || b.Element.HasVisualSlotOrOverride
             || b.Paragraph is not { } paragraph || _root is null || _root.Selection.HasSelection
@@ -364,18 +384,14 @@ public sealed partial class RenderPipeline
 
         if (!_incremental || SuppressDamageTracking) _damageAll = true;
         InvalidatePaintDirtyCaches(rootEl);
-        if (!_damageAll) CollectDamageBefore(rootEl);
+        if (!_damageAll) CollectDamageBefore(rootEl, geometryChanged);
         // 合成变化会改写祖先的墨迹，因此要先收集旧墨迹。
         ApplyCompositeChanges();
         // 墨迹只取决于布局几何与（会标记绘制脏的）样式变化：没有布局几何变化时（例如 InvalidateAll /
         // 滚动条样式变化触发的整帧重绘）只沿绘制脏路径重算，不再遍历整棵树。合成属性的变化已由
         // ApplyCompositeChanges 就地更新。调用方在 _scrollInkFull 时把 geometryChanged 置为 true。
         ComputeInk(rootEl, dirtyOnly: !geometryChanged);
-        if (!_damageAll)
-        {
-            foreach (var b in _damageBoxes)
-                if (b.HasBox && b.Element.IsAttached) AddDamage(DamageInk(b));
-        }
+        CollectNewDamage();
         try
         {
             var rootBox = rootEl.Render;
@@ -432,6 +448,20 @@ public sealed partial class RenderPipeline
             _layerTree = BuildLayerDescription(finishedRoot);
         }
         ReturnDrawingContext(dc);
+        if (_activeVisualSlotCount != 0) _visualSlots.TouchVersion();
+        FinishFrameDamage(root);
+        _root?.ImagesOrNull?.AfterPaint();
+    }
+
+    void CollectNewDamage()
+    {
+        if (_damageAll) return;
+        foreach (var b in _damageBoxes)
+            if (b.HasBox && b.Element.IsAttached) AddDamage(DamageInk(b, allowRecolor: true));
+    }
+
+    void FinishFrameDamage(UIRoot root)
+    {
         _frameVersion++;
         if (_buildLayerTree) FinalizeSceneFrame();
         else
@@ -464,7 +494,6 @@ public sealed partial class RenderPipeline
         _damageRects.Clear();
         _damageRectsCollapsed = false;
         _paintSerial++;
-        _root?.ImagesOrNull?.AfterPaint();
     }
 
     Rect _cull;
@@ -478,6 +507,10 @@ public sealed partial class RenderPipeline
     /// （没有布局变化的帧：其余盒的墨迹不变）。
     /// </summary>
     bool _treeHasOverflowClip = true;
+
+    // 行内格式化可能把 DOM 子节点映射到另一组匿名盒，不能直接使用元素的稀疏下标。
+    static IReadOnlyList<Element> DirtyBoxBranches(Element e) =>
+        e.Render?.Flow?.OwnBoxes ?? e.DirtyBranches ?? e.Children;
 
     void ComputeInk(Element rootEl, bool dirtyOnly)
     {
@@ -500,10 +533,11 @@ public sealed partial class RenderPipeline
                 }
                 if (!_treeHasOverflowClip && b.Style is { } clipStyle && ClipsOverflow(clipStyle) && clipStyle.Display != CssDisplay.Contents)
                     _treeHasOverflowClip = true;
+                if (dirtyOnly && b.MonotonicChildAxis != RenderBox.MonotonicNone && TryKeepContainerInk(e, b)) continue;
                 stack.Push((e, true));
                 if (b.Kind == BoxKind.Container)
                 {
-                    var ch = BoxChildrenOf(e);
+                    var ch = dirtyOnly ? DirtyBoxBranches(e) : BoxChildrenOf(e);
                     for (int i = 0; i < ch.Count; i++)
                     {
                         var c = ch[i];
@@ -536,6 +570,45 @@ public sealed partial class RenderPipeline
             if (_markers.Count > 0 && b.Kind != BoxKind.Container && GetMarker(e)?.Render is { HasBox: true } mb) ink = Union(ink, mb.Ink);
             FinishInk(b, ink);
         }
+    }
+
+    internal int SparseInkReuses { get; private set; }
+    internal int DenseInkReuses { get; private set; }
+    internal int UniformTextInkReuses { get; private set; }
+
+    // 原先单调的列表仅有普通文本叶子重绘时，逐个验证子墨迹不变即可保留父盒并集和剔除轴。
+    // 边界扩大或缩小、层叠变化或有额外盒时，原后序遍历负责重新合并。
+    bool TryKeepContainerInk(Element e, RenderBox box)
+    {
+        if (box.Kind != BoxKind.Container || (e.DirtyFlags & DirtyMasks.Repaint) != 0
+            || box.Flow?.OwnBoxes is not null
+            || _generated.Count != 0 || _markers.Count != 0 || _inlineFilterAtomics.Count != 0) return false;
+
+        if (ReferenceEquals(e, _unchangedTextInk))
+        {
+            UniformTextInkReuses++;
+            DenseInkReuses++;
+            return true;
+        }
+
+        // 大批改色时稀疏索引会溢出。仍可顺序验证整段叶子，省去入栈、出栈和第二次合并。
+        var sparse = e.DirtyBranches;
+        if (sparse is null && (e.ChildCount < 64 || (e.DescendantDirtyFlags & DirtyMasks.Repaint) != ElementDirtyFlags.Paint)) return false;
+        var branches = sparse ?? e.Children;
+        for (int i = 0; i < branches.Count; i++)
+        {
+            var child = branches[i];
+            if (((child.DirtyFlags | child.DescendantDirtyFlags) & DirtyMasks.Repaint) == 0) continue;
+            if (child.ChildCount != 0 || child.Render is not { Kind: BoxKind.Paragraph, HasBox: true, Style: { } s } row
+                || s.Order != 0 || s.Display is CssDisplay.None or CssDisplay.Contents || IsLayered(row)
+                || row.HasEffects || child.HasVisualSlotOrOverride || (!_treeHasOverflowClip && ClipsOverflow(s))) return false;
+            var previous = row.Ink;
+            FinishInk(row, OwnInk(row));
+            if (row.HasEffects || !row.Ink.Equals(previous)) return false;
+        }
+        if (sparse is null) DenseInkReuses++;
+        else SparseInkReuses++;
+        return true;
     }
 
     /// <summary>普通子节点和生成的盒都参与父盒的墨迹，并影响剔除、滤镜输入范围和损伤；同时检测直接子盒墨迹是否沿主轴单调不减。</summary>
@@ -796,17 +869,19 @@ public sealed partial class RenderPipeline
     }
 
     /// <summary>几何变化或自身绘制变化：旧墨迹现在计入损伤，新墨迹在本轮墨迹重算后计入。</summary>
-    void DamageBox(RenderBox b)
+    void DamageBox(RenderBox b, bool allowRecolor = false)
     {
         if (_damageAll || b.DamageSerial == _paintSerial) return;
         b.DamageSerial = _paintSerial;
         // 墨迹位于父元素的空间：经祖先的变换 / 滤镜映射到根空间
-        AddDamage(DamageInk(b));
+        AddDamage(DamageInk(b, allowRecolor));
         _damageBoxes.Add(b);
     }
 
+    internal int GroupedTextDamage { get; private set; }
+
     /// <summary>沿绘制脏路径找出自身有变化的盒（段落连同其行内后代的变化），记录旧墨迹；其墨迹已覆盖后代，不再深入。</summary>
-    void CollectDamageBefore(Element rootEl)
+    void CollectDamageBefore(Element rootEl, bool geometryChanged)
     {
         if ((rootEl.DirtyFlags & DirtyMasks.SelfPaint) != 0)
         {
@@ -829,16 +904,27 @@ public sealed partial class RenderPipeline
                         // empty-cells: hide 的单元格：内容变化可能让它在「空 / 非空」之间切换，背景与边框随之出现或消失
                         || (_tableLayout && b.Style is { Display: CssDisplay.TableCell, EmptyCells: CssEmptyCells.Hide }
                             && ((e.DirtyFlags | e.DescendantDirtyFlags) & DirtyMasks.Repaint) != 0);
+            // 无几何变化时父墨迹已包含所有行的旧、新墨迹。仍须逐行失效缓存，
+            // 但无需把每个屏外行加入两次损伤映射和矩形分解。
+            if (!self && ReferenceEquals(e, _unchangedTextInk) && !geometryChanged && !_scrollRepaint
+                && !_effectsSeen && !b.HasEffects && !b.HasVisualMatrix && b.HasBox && b.Ink.IsFinite
+                && b.MonotonicChildAxis != RenderBox.MonotonicNone && b.Flow?.OwnBoxes is null
+                && _inlineFilterAtomics.Count == 0 && (e.DirtyFlags & DirtyMasks.Repaint) == 0)
+            {
+                GroupedTextDamage++;
+                DamageBox(b);
+                continue;
+            }
             if (self && !ReferenceEquals(e, rootEl))
             {
-                DamageBox(b);
+                DamageBox(b, allowRecolor: !geometryChanged);
                 // 行内元素（开启行内格式化时）没有自己的盒与墨迹：它的像素在所在匿名段落里（段落自己计入损伤），
                 // 它的块中行内片段、原子盒与定位后代却是各自成盒、挂在别处的。元素变成别的角色（例如切换为绝对定位）时
                 // 这些盒的旧位置也必须计入损伤（design/27 §3.1）。样式阶段已经改了角色，所以按"上一帧没有墨迹"判断
                 if (_inlineFormatting && (b.Kind == BoxKind.Inline || (b.Ink.Width <= 0 && b.Ink.Height <= 0))) DamageInlineDescendants(e);
                 continue;
             }
-            var ch = BoxChildrenOf(e);
+            var ch = DirtyBoxBranches(e);
             for (int i = 0; i < ch.Count; i++)
                 if (((ch[i].DirtyFlags | ch[i].DescendantDirtyFlags) & DirtyMasks.Repaint) != 0) stack.Push(ch[i]);
         }
@@ -881,7 +967,8 @@ public sealed partial class RenderPipeline
             var e = stack.Pop();
             if (e.Render is { } b) b.DirtySerial = _paintSerial;
             if ((e.DescendantDirtyFlags & DirtyMasks.Repaint) == 0) continue;
-            var ch = BoxChildrenOf(e);
+            if (ReferenceEquals(e, _unchangedTextInk) && e.Render?.Flow?.OwnBoxes is null) continue;
+            var ch = DirtyBoxBranches(e);
             for (int i = 0; i < ch.Count; i++)
                 if (((ch[i].DirtyFlags | ch[i].DescendantDirtyFlags) & DirtyMasks.Repaint) != 0) stack.Push(ch[i]);
         }
@@ -2026,18 +2113,16 @@ public sealed partial class RenderPipeline
         else
         {
             bool hasClip = HasClipChain(ctx);
-            bool needSave = hasClip || ctx.Element.HasVisualSlotOrOverride;
-            if (!needSave)
-            {
-                EnsureEffects(ctx);
-                needSave = ctx.HasEffects;
-            }
+            EnsureEffects(ctx);
+            bool translation = ctx.Style is { IsAnimatedSample: true } && CanRecordTranslation(ctx);
+            // Push/PopVisualSlot 已经保护矩阵；外部裁剪仍需独立的 Save/Restore。
+            bool needSave = hasClip || (!translation && (ctx.HasEffects || ctx.Element.HasVisualSlotOrOverride));
             if (needSave)
             {
                 _dc?.Save();
                 if (hasClip) ApplyClipChain(ctx);
             }
-            if (EnterEffects(ctx, ref scope))
+            if (EnterEffects(ctx, ref scope, out _, out _, translation))
             {
                 if (!_buildLayerTree && ctx.Style!.Opacity < 1f && TryPaintSimpleLeafWithFoldedOpacity(ctx))
                 {

@@ -65,6 +65,42 @@ public class RecolorTests
     }
 
     [Fact]
+    public void Exclusive_plain_layout_reuses_lines_and_refreshes_paint_without_mutating_peers()
+    {
+        const string sample = "中文 mixed 123";
+        var red = new TextStyle { FontSize = 10, Color = Color.Parse("#f00") };
+        var blue = new TextStyle { FontSize = 10, Color = Color.Parse("#00f"), Decoration = TextDecorationLine.Underline };
+        var builder = Engine.CreateParagraphBuilder(P(style: red));
+        builder.AddText(sample);
+        var peer = builder.Build();
+        var layout = builder.Build();
+        peer.Layout(55);
+        layout.Layout(55);
+        Assert.Equal(red.Color, Record(layout).Glyphs[0].Paint.Color);
+        int[] breaks = [2];
+        Color FirstSegment() => Record(dc => layout.Paint(dc, default, breaks, [0, 1], 0)).Glyphs[0].Paint.Color;
+        Assert.Equal(red.Color, FirstSegment());
+        foreach (var style in new[] { blue, red, blue })
+        {
+            builder.Reset(P(style: style));
+            builder.AddText(sample);
+            Assert.Same(layout, builder.BuildOrUpdateInPlace(layout));
+            var fresh = builder.Build();
+            fresh.Layout(55);
+            Assert.Equal(Lines(fresh), Lines(layout));
+            Assert.Same(style, layout.GetStyleAt(1));
+            Assert.Equal(style.Color, FirstSegment());
+            var paint = Record(layout);
+            Assert.Equal(Record(fresh).Ops, paint.Ops);
+            Assert.All(paint.Glyphs, g => Assert.Equal(style.Color, g.Paint.Color));
+            Assert.Equal(red.Color, Record(peer).Glyphs[0].Paint.Color);
+        }
+        peer.MarkShared();
+        Assert.NotSame(peer, builder.BuildOrUpdateInPlace(peer));
+        Assert.Equal(red.Color, Record(peer).Glyphs[0].Paint.Color);
+    }
+
+    [Fact]
     public void Paragraph_default_color_change_reuses_shaping()
     {
         var red = new TextStyle { FontSize = 10, Color = Color.Parse("#ff0000") };

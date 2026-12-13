@@ -295,7 +295,10 @@ public sealed partial class RenderPipeline
     /// </summary>
     static bool InlineContentDirty(Element e)
     {
-        var ch = e.Children;
+        // 单调子盒序列只含常规盒。无行内片段且角色不可能改变时，改色不必再逐行检查。
+        if ((e.DescendantDirtyFlags & ElementDirtyFlags.Layout) == 0
+            && e.Render is { MonotonicChildAxis: not RenderBox.MonotonicNone, Flow.HasInlineContent: false }) return false;
+        var ch = e.DirtyBranches ?? e.Children;
         for (int i = 0; i < ch.Count; i++)
         {
             var c = ch[i];

@@ -349,7 +349,7 @@ public sealed class UIRoot
         _rootDirty || _dirty.Count > 0 || _dirtyBindings.Count > 0 || _dirtyVisualBindings.Count > 0 || _dirtyComposite.Count > 0
         || HasActiveMotion
         || (Pipeline is not null && (RootElement.DirtyFlags != ElementDirtyFlags.None || RootElement.DescendantDirtyFlags != ElementDirtyFlags.None))
-        || (Pipeline is RenderPipeline p && p.NeedsAnimationFrame)
+        || (Pipeline is RenderPipeline p && (p.NeedsAnimationFrame || p.HasPendingRuleChange))
         || _afterLayout.Count > 0;
 
     /// <summary>从「不需要帧」变为「需要帧」时触发一次（帧执行中产生的请求在帧末尾统一触发）。</summary>

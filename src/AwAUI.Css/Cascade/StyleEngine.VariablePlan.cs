@@ -21,6 +21,15 @@ public sealed partial class StyleEngine
         internal VariablePlan(string[] names, (int, CssValue)[] winners, int generation)
             => (Names, Winners, Generation) = (names, winners, generation);
 
+        internal bool OnlyColorInputs()
+        {
+            if (Names.Length == 0) return false;
+            foreach (var (id, value) in Winners)
+                if (value is UnparsedValue or PendingSubstitutionValue
+                    && (CssPropertyId)id is not (CssPropertyId.Color or CssPropertyId.BackgroundColor)) return false;
+            return true;
+        }
+
         internal bool Affected(CustomPropertyMap before, CustomPropertyMap after)
         {
             if (ReferenceEquals(this, Recalculate)) return true;

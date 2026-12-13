@@ -8,6 +8,39 @@ namespace AwAUI.Text;
 
 public sealed partial class TextLayout
 {
+    /// <summary>Conservative horizontal range for recoloring a single plain run, without shaping or recording it again.</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public bool TryGetRecolorBounds(ReadOnlySpan<char> text, out Rect bounds)
+    {
+        bounds = default;
+        if (_lines.Count != 1 || _frags.Count != 1 || _styles.Length != 1 || _rich is not null
+            || !text.SequenceEqual(SourceSpan)) return false;
+        if (_paintData is { } data)
+        {
+            if (data.ActiveRuns.Length != 1 || data.Under.Length != 0 || data.Through.Length != 0 || data.Shadows.Length != 0) return false;
+            ref readonly var op = ref data.ActiveRuns[0];
+            bounds = op.Run.Bounds.Offset(op.X, op.Y);
+        }
+        else
+        {
+            // PaintDirect bypasses the cached run. Use the same glyph positions and font extents.
+            ref readonly var line = ref _lines[0];
+            ref readonly var frag = ref _frags[0];
+            var info = _styles[0];
+            if (_directGlyphs is null || frag.Item != 0 || frag.Edge != 0 || (frag.Level & 1) != 0 || line.JustifyExtra != 0
+                || !info.Style.Variation.IsDefault || info.Style.Decoration != TextDecorationLine.None || info.Style.Shadows is { Count: > 0 }
+                || frag.UnitEnd - frag.UnitStart is <= 0 or > 256 || _items[0].Face is not { } face) return false;
+            float last = 0;
+            for (int i = frag.UnitStart; i < frag.UnitEnd - 1; i++)
+            {
+                if (_units[i].Advance < 0) return false;
+                last += _units[i].Advance;
+            }
+            bounds = GlyphRun.ComputeHorizontalBounds(face, info.Size, _items[0].Synthetic, 0, last).Offset(line.X + frag.X, 0);
+        }
+        return bounds.IsFinite && bounds.Width > 0;
+    }
+
     readonly struct GlyphRunOp
     {
         public GlyphRunOp(GlyphRun run, float x, float y, Paint paint, int seg = 0,

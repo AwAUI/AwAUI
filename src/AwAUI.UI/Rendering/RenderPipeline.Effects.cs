@@ -250,6 +250,8 @@ public sealed partial class RenderPipeline
     internal void EnsureEffects(RenderBox b)
     {
         var s = b.Kind == BoxKind.AnonymousText ? null : b.Style;
+        if (b.TranslationSlot != 0 && (s is not { IsAnimatedSample: true } || !b.HasBox || !HasTransformStyle(s)))
+            ReleaseTranslationSlot(b);
         bool hasParentPersp = TryGetParentPerspectiveStyle(b, out var parentStyle, out var parentBorder);
         // 绝大多数元素无任何几何/滤镜/裁剪效果：直接清空并返回，不分配 BoxEffects 附加对象
         if (!hasParentPersp && (s is null || !b.HasBox || b.Kind == BoxKind.Inline || s.Display == CssDisplay.Contents
@@ -995,20 +997,31 @@ public sealed partial class RenderPipeline
     bool EnterEffects(RenderBox ctx, ref EffectsScope scope) =>
         EnterEffects(ctx, ref scope, out _, out _);
 
-    bool EnterEffects(RenderBox ctx, ref EffectsScope scope, out int fxStart, out int fxEnd)
+    bool EnterEffects(RenderBox ctx, ref EffectsScope scope, out int fxStart, out int fxEnd, bool translation = false)
     {
         scope = new EffectsScope(_hitSpace, _cull, _hitClip, _hitClipShape, entered: false, transformed: false, perspectiveLayerPushed: false, visualSlotPushed: false);
         fxStart = fxEnd = _dc?.CommandByteLength ?? 0;
         EnsureEffects(ctx);
         bool hasVisualSlot = ctx.Element.HasVisualSlotOrOverride;
-        if (!ctx.HasEffects && !hasVisualSlot) return true;
+        if (!translation && ctx.TranslationSlot != 0)
+        {
+            // 子树快照会重新使用命中空间，但不能释放当前屏幕仍在引用的槽。
+            if (!_incremental) ctx.TranslationSerial = 0;
+            else ReleaseTranslationSlot(ctx);
+        }
+        if (!ctx.HasEffects && !hasVisualSlot && !translation) return true;
         if (ctx.EffectsInvisible) return false;
         var s = ctx.Style!;
         // 变换矩阵、裁剪路径与背景滤镜的形状都按绝对坐标录制在外层单元里（见 RenderBox.CacheAbsoluteContent）
-        if (hasVisualSlot || ctx.HasTransform || ctx.HasPerspectiveTransform || ctx.ClipPath is not null || ctx.BackdropFilter is not null) _absoluteContentSerial++;
+        if (translation || hasVisualSlot || ctx.HasTransform || ctx.HasPerspectiveTransform || ctx.ClipPath is not null || ctx.BackdropFilter is not null) _absoluteContentSerial++;
 
         bool visualSlotPushed = false;
-        if (hasVisualSlot)
+        if (translation)
+        {
+            RecordTranslation(ctx);
+            visualSlotPushed = true;
+        }
+        else if (hasVisualSlot)
         {
             SyncVisualSlotForPaint(ctx, out uint slotId, out uint slotGen);
             _dc?.PushVisualSlot(slotId, slotGen, ctx.Border, canNeedLayer: true);
@@ -1065,7 +1078,7 @@ public sealed partial class RenderPipeline
                                        && MathF.Floor(m.M31) == m.M31 && MathF.Floor(m.M32) == m.M32;
             if (!exactIntTranslation) _transformDepth++;
             scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: false, transformed: !exactIntTranslation, perspectiveLayerPushed: false, visualSlotPushed: visualSlotPushed);
-            _dc?.Transform(m);
+            if (!translation) _dc?.Transform(m);
             var c = _cull.TransformBounds(ctx.InverseTransform);
             _cull = c.IsFinite ? c : new Rect(-1e7f, -1e7f, 2e7f, 2e7f);
         }
