@@ -188,6 +188,22 @@ public sealed class CssAnimator
         return final;
     }
 
+    // 与 Tick 共用时间轴、事件与插值；即使帧内切回普通路径，也不重复采样。
+    internal ComputedStyle? TickTranslation(CssAnimationState state, double now, List<CssAnimationEvent> events,
+        out CssTransformList? translation)
+    {
+        translation = null;
+        if (state.Base is not { } basis || state.Transitions.Count != 0 || state.Animations.Count != 1
+            || state.Animations[0] is not { Composite: CssCompositeOperation.Replace, Keyframes: { IsFastComposited: true } kf } a
+            || kf.Tracks.Length != 1 || kf.Tracks[0].Id != CssPropertyId.Transform)
+            return Tick(state, now, events);
+
+        var result = ComputeFastComposited(state, a, kf, basis, now, events, false, out translation, deferTranslation: true);
+        if (translation is null) return state.Final = result;
+        state.DeferTranslation(basis, translation);
+        return null;
+    }
+
     /// <summary>取消全部动画与过渡（元素被移除、变为 <c>display: none</c>）：处于 before / active 阶段的产生 cancel 事件。</summary>
     public void Cancel(CssAnimationState state, double now, List<CssAnimationEvent>? events)
     {
@@ -476,7 +492,7 @@ public sealed class CssAnimator
             if (a0.Composite == CssCompositeOperation.Replace && a0.Keyframes is { } kf0)
             {
                 if (kf0.IsFastComposited)
-                    return ComputeFastComposited(st, a0, kf0, baseStyle, now, animationEvents, recordAnimatedProperties);
+                    return ComputeFastComposited(st, a0, kf0, baseStyle, now, animationEvents, recordAnimatedProperties, out _);
                 if (kf0.IsSimpleReplace)
                     return ComputeSingleReplace(st, a0, kf0, baseStyle, now, animationEvents, recordAnimatedProperties);
             }
@@ -573,8 +589,9 @@ public sealed class CssAnimator
     }
 
     ComputedStyle ComputeFastComposited(CssAnimationState st, RunningAnimation a, CssKeyframes kf, ComputedStyle baseStyle, double now,
-        List<CssAnimationEvent>? events, bool recordAnimatedProperties)
+        List<CssAnimationEvent>? events, bool recordAnimatedProperties, out CssTransformList? translation, bool deferTranslation = false)
     {
+        translation = null;
         var t = Timing(a);
         double local = LocalTime(a, t, now);
         var s = SampleAt(a, t, local);
@@ -612,6 +629,13 @@ public sealed class CssAnimator
                     hasTransform = true;
                 }
             }
+        }
+        if (deferTranslation && !hasOpacity && transform?.Functions is { Count: 1 } functions
+            && functions[0].Kind is CssTransformFunctionKind.Translate or CssTransformFunctionKind.TranslateX or CssTransformFunctionKind.TranslateY
+            && !baseStyle.Transform.Equals(transform))
+        {
+            translation = transform;
+            return baseStyle;
         }
         return _engine.ApplyCompositedValues(baseStyle, hasOpacity, opacity, hasTransform, transform);
     }

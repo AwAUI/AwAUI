@@ -894,14 +894,13 @@ public sealed partial class StyleEngine
                 DeclarationStatus status;
                 if (d.IsCustom)
                 {
-                    _customSlots.TryGetValue(d.CustomName!, out var cs);
+                    ref var cs = ref CollectionsMarshal.GetValueRefOrAddDefault(_customSlots, d.CustomName!, out _);
                     status = Consider(ref cs, b, d.Value);
                     if (record is not null)
                     {
                         var m = Record(record, b, d, status);
                         if (status == DeclarationStatus.Active) cs.Record = m;
                     }
-                    _customSlots[d.CustomName!] = cs;
                 }
                 else
                 {

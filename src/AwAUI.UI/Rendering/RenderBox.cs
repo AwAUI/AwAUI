@@ -125,7 +125,60 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     // ---------------- 样式
 
     /// <summary>计算样式；文本节点与父元素共享同一实例。</summary>
-    public ComputedStyle? Style;
+    ComputedStyle? _style;
+    public ComputedStyle? Style
+    {
+        get
+        {
+            if (_effects?.PendingTranslation is { } transform)
+            {
+                _style = _style!.WithAnimatedTransform(transform);
+                _effects.PendingTranslation = null;
+            }
+            return _style;
+        }
+        set
+        {
+            _style = value;
+            if (_effects is { } fx) fx.PendingTranslation = null;
+        }
+    }
+
+    // 只有 transform 列表可被延迟。合成路径从这里读不变量，矩阵求值使用当前列表。
+    internal ComputedStyle? TranslationBasis => _style;
+    internal AwAUI.Css.Values.CssTransformList? PendingTranslation => _effects?.PendingTranslation;
+    internal void DeferTranslation(AwAUI.Css.Values.CssTransformList transform)
+    {
+        Effects.PendingTranslation = transform;
+        Effects.Style = null;
+    }
+
+    // 仅更新已验证、几何未变的平移叶子。其余特效与参考盒沿用上一次完整绘制的结果。
+    internal bool TryRefreshTranslation(float scale)
+    {
+        if (_effects is not { PendingTranslation: { } sample, Invisible: false, HasPerspectiveTransform: false,
+                HasParentPerspective: false, HasVisualMatrix: false } fx || _style is not { } style
+            || fx.Scale != scale || !fx.Border.Equals(Border) || sample.Functions is not { Count: 1 } functions)
+            return false;
+
+        var fn = functions[0];
+        var reference = style.TransformBox is AwAUI.Css.Values.CssTransformBox.ContentBox or AwAUI.Css.Values.CssTransformBox.FillBox
+            ? new Rect(ContentX, ContentY, ContentWidth, ContentHeight) : Border;
+        var origin = style.TransformOrigin;
+        float ox = reference.X + origin.X.Resolve(reference.Width), oy = reference.Y + origin.Y.Resolve(reference.Height);
+        // 与 CssTransforms.GetTransform 的 -origin / transform / +origin 使用相同的单精度舍入。
+        float x = (fn.X.Resolve(reference.Width) - ox) + ox;
+        float y = (fn.Y.Resolve(reference.Height) - oy) + oy;
+        if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(origin.Z) || fn.Z != 0) return false;
+
+        fx.Transform = System.Numerics.Matrix3x2.CreateTranslation(x, y);
+        fx.InverseTransform = System.Numerics.Matrix3x2.CreateTranslation(-x, -y);
+        fx.LocalTransform3D = System.Numerics.Matrix4x4.CreateTranslation(x, y, 0);
+        fx.HasLocalTransform3D = true;
+        fx.HasEffects = fx.HasTransform = x != 0 || y != 0;
+        fx.Style = style;
+        return true;
+    }
 
     internal AwAUI.Css.Cascade.StyleEngine.VariablePlan? VariablePlan;
 
@@ -659,6 +712,7 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
         public long VisualRecordedPaintSerial;
         // CSS 平移与应用的 VisualOverride 使用不同的槽，不能改变元素的层叠上下文。
         public uint TranslationSlot;
+        public AwAUI.Css.Values.CssTransformList? PendingTranslation;
         public long TranslationSerial;
     }
 

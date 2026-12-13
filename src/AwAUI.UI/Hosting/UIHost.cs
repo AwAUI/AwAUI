@@ -101,6 +101,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         _sizeToContent = windowOptions?.SizeToContent ?? SizeToContent.Manual;
         Root = new UIRoot(dispatcher);
         Root.Host = this;
+        // 窗口宿主默认启用 32 MiB 有界 LRU 图片空闲保留池，避免虚拟列表滚动与 Tab 切换反复解码。
+        Root.Images.MaxRetainedDecodedBytes = 32L * 1024 * 1024;
         Pipeline = new RenderPipeline(textEngine);
         if (windowOptions is not null)
             Pipeline.ConfigureContentSizing(_sizeToContent, windowOptions.MinWidth, windowOptions.MinHeight, windowOptions.MaxWidth, windowOptions.MaxHeight);
@@ -1125,6 +1127,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             try { Root.Unmount(); }
             catch (InvalidOperationException) { }
             finally { Root.Pipeline = prevPipeline; }
+            Root.Images.DisposeRetainedImmediate();
         }
         if (ReferenceEquals(Root.Host, this)) Root.Host = null;
         if (Root.NativeViewHostsOrNull is { Count: > 0 } remainingNativeHosts)

@@ -16,9 +16,12 @@ public sealed class VectorPath
     readonly Point[] _points;
     readonly int _verbCount;
     readonly int _pointCount;
+    readonly bool _shared;
+    int _geometryHash;
+    bool _hasGeometryHash;
 
     internal VectorPath(PathVerb[] verbs, Point[] points, FillRule fillRule)
-        : this(verbs, verbs.Length, points, points.Length, fillRule)
+        : this(verbs, verbs.Length, points, points.Length, fillRule, shared: false)
     {
     }
 
@@ -26,12 +29,13 @@ public sealed class VectorPath
     /// 用数组的前 <paramref name="verbCount"/>/<paramref name="pointCount"/> 项构建路径（数组可大于实际长度）。
     /// 只在数组不会再被修改时使用；<see cref="PathBuilder.ToPathShared"/> 会故意共享可复用缓冲，调用方负责生命周期。
     /// </summary>
-    internal VectorPath(PathVerb[] verbs, int verbCount, Point[] points, int pointCount, FillRule fillRule)
+    internal VectorPath(PathVerb[] verbs, int verbCount, Point[] points, int pointCount, FillRule fillRule, bool shared = false)
     {
         _verbs = verbs;
         _points = points;
         _verbCount = verbCount;
         _pointCount = pointCount;
+        _shared = shared;
         FillRule = fillRule;
         Bounds = ComputeBounds(points, pointCount);
     }
@@ -46,7 +50,27 @@ public sealed class VectorPath
     public bool IsEmpty => _verbCount == 0;
 
     /// <summary>得到一个只改变填充规则的副本（共享数据）。</summary>
-    public VectorPath WithFillRule(FillRule rule) => rule == FillRule ? this : new VectorPath(_verbs, _verbCount, _points, _pointCount, rule);
+    public VectorPath WithFillRule(FillRule rule) => rule == FillRule ? this : new VectorPath(_verbs, _verbCount, _points, _pointCount, rule, _shared);
+
+    /// <summary>动词与控制点的内容哈希（不可变路径惰性缓存一次，避免 GPU PathMaskKey 每帧 O(顶点数) 重算）。</summary>
+    public int GetGeometryHash()
+    {
+        if (!_shared && System.Threading.Volatile.Read(ref _hasGeometryHash))
+            return _geometryHash;
+        int h = _verbCount * 31 + _pointCount;
+        for (int i = 0; i < _verbCount; i++) h = h * 31 + (int)_verbs[i];
+        for (int i = 0; i < _pointCount; i++)
+        {
+            var p = _points[i];
+            h = HashCodeCompat.Combine(h, p.X.GetHashCode(), p.Y.GetHashCode());
+        }
+        if (!_shared)
+        {
+            _geometryHash = h;
+            System.Threading.Volatile.Write(ref _hasGeometryHash, true);
+        }
+        return h;
+    }
 
     static Rect ComputeBounds(Point[] pts, int count)
     {

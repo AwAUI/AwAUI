@@ -192,6 +192,9 @@ internal sealed partial class RasterContext
         _gradientShader.Clear();
         _imageShader.Clear();
         _bitmapRowShader.Clear();
+        _lastColorFace = null;
+        _lastColorTables = null;
+        _lastGlyphBucket = null;
         for (int i = 0; i < _clipPoolUsed; i++) _clipPool[i].ClearReferences();
         _clipPoolUsed = 0;
         if (_clipPool.Count > 256) _clipPool.RemoveRange(256, _clipPool.Count - 256);
@@ -308,8 +311,12 @@ internal sealed partial class RasterContext
         if (!multi && single.IsEmpty) return;
         if (multi && areaCount == 0) return;            // 分解里没有与目标相交的区域
 
+        // 上一帧的所有分带都已退出。工作线程的 BeginFrame 不能重置共享租约。
+        _glyphCache.NextEpoch();
+        _roundClips.BeginFillFrame();
         BeginFrame(target, scale, WorkBudgetOverride ?? MaxWorkPerFrame);
         _visualSlots = options.VisualSlots;
+        PrepareFillRun(list, (float)scale);
         _bandCommands = 0;
         _bandRasterPixels = 0;
         _bandWork = 0;
@@ -347,6 +354,7 @@ internal sealed partial class RasterContext
         _frameCommands = 0;
         _frameRasterPixels = 0;
         _clipPoolUsed = 0;
+        if (_localFills is not null) Array.Clear(_localFills, 0, _localFills.Length);
         _rootSurface.Reset(target, 0, 0, target.Width, target.Height);
         _surface = _rootSurface;
         // 行颜色是按设备像素算的：目标尺寸或缩放变了，旧条目全部作废（缓存也随之重新计数）
@@ -668,7 +676,18 @@ internal sealed partial class RasterContext
                     break;
                 case DrawOp.PushVisualSlot:
                 {
+                    if (depth == 0 && _fillRun is { Active: true } run && reader.Index == run.Start
+                        && TryReplayFillRun(run, ref reader))
+                    {
+                        if (_budgetReported && _commandBudget == 0) return;
+                        break;
+                    }
                     var c = reader.Read<PushVisualSlotCmd>();
+                    if (c.Flags == 0 && TryReplayTranslatedFill(in c, ref reader))
+                    {
+                        if (_budgetReported && _commandBudget == 0) return;
+                        break;
+                    }
                     if (!PushVisualSlot(in c, in reader))
                     {
                         int skip = 1;
@@ -721,6 +740,42 @@ internal sealed partial class RasterContext
     }
 
     internal VisualSlotTable? _visualSlots;
+
+    // 只合并完整的 Push / 单个纯色填充 / Pop。探测失败不移动 reader，保留原回放语义。
+    bool TryReplayTranslatedFill(in PushVisualSlotCmd cmd, ref DisplayListReader reader)
+    {
+        if (_commandBudget < 2 || _visualSlots is not { } table
+            || !table.TryGet(cmd.SlotId, cmd.Generation, out var slot)
+            || slot.Flags != (VisualSlotFlags.HasTransform | VisualSlotFlags.AffineOnly) || slot.Opacity != 1f)
+            return false;
+        var peek = reader;
+        if (!peek.MoveNext() || peek.Op != DrawOp.FillRoundRect) return false;
+        var fill = peek.Read<FillRoundRectCmd>();
+        bool aa = (peek.Flags & DrawFlags.AntiAlias) != 0;
+        if (fill.Paint.BrushRef >= 0 || !peek.MoveNext() || peek.Op != DrawOp.PopVisualSlot) return false;
+
+        var saved = _state;
+        _state = new State(slot.Transform * saved.Ctm, saved.Clip, false, saved.Opacity);
+        if (!saved.Clip.IsEmpty && IntersectsClip(fill.Shape.Rect))
+        {
+            _insideSlotFill = true;
+            try { FillRoundRect(fill.Shape, fill.Paint, null, aa); }
+            finally { _insideSlotFill = false; _state = saved; }
+        }
+        else _state = saved;
+        _frameCommands += 2;
+        _commandBudget -= 2;
+        reader = peek;
+        if (FrameWork > _workBudget)
+        {
+            if (!_budgetReported) _degraded?.Invoke($"Frame exceeded the work limit of {_workBudget} pixel operations; the rest of the frame was skipped.");
+            _budgetReported = true;
+            _commandBudget = 0;
+        }
+        return true;
+    }
+
+    bool _insideSlotFill;
     readonly Stack<byte> _visualSlotStack = new();
 
     /// <summary>
@@ -972,6 +1027,44 @@ internal sealed partial class RasterContext
     /// <summary>圆角条带蒙版的线程安全 LRU 缓存：主上下文与所有条带工作线程共享同一份只读蒙版，避免 4× 重复光栅与内存驻留；预存键哈希以单次整型比较快速拒绝未命中项。</summary>
     internal sealed class RoundClipCache
     {
+        // 动态填充不进入持久化的 _entries，也不会被 ClipState 持有。
+        // 容量与位图一致。保留过往相位，但只能回收本帧尚未读过的条带。
+        const int FillCapacity = 32;
+        LocalFill[]? _frameFills;
+        uint _leased;
+        int _nextFill;
+        public void BeginFillFrame() => _leased = 0;
+
+        // 调用方持有缓存锁直至发布，当前帧已经归属一个 key 的条带不可改写。
+        public RoundRectMask? FindFill(in RoundClipKey key, out int free, out RoundRectMask? returned)
+        {
+            var fills = _frameFills ??= new LocalFill[FillCapacity];
+            returned = null;
+            free = -1;
+            for (int i = 0; i < fills.Length; ++i)
+            {
+                int index = (_nextFill - 1 - i) & (FillCapacity - 1);
+                if (fills[index].Mask is not { } match || !fills[index].Key.Equals(key)) continue;
+                _leased |= 1u << index;
+                return match;
+            }
+            if (_leased != uint.MaxValue)
+            {
+                free = _nextFill;
+                while ((_leased & (1u << free)) != 0) free = (free + 1) & (FillCapacity - 1);
+                returned = fills[free].Mask;
+                fills[free] = default;
+            }
+            return null;
+        }
+
+        public void PublishFill(int index, in RoundClipKey key, RoundRectMask mask)
+        {
+            _frameFills![index] = new LocalFill { Key = key, Mask = mask };
+            _leased |= 1u << index;
+            _nextFill = (index + 1) & (FillCapacity - 1);
+        }
+
         readonly List<RoundClipEntry> _entries = new();
         long _clock;
         int _floats;
@@ -1025,6 +1118,9 @@ internal sealed partial class RasterContext
             lock (_entries)
             {
                 _entries.Clear();
+                _frameFills = null;
+                _leased = 0;
+                _nextFill = 0;
                 _floats = 0;
             }
         }
@@ -1032,12 +1128,52 @@ internal sealed partial class RasterContext
 
     readonly RoundClipCache _roundClips;
 
+    // 分带线程只在本地缓存共享遮罩的只读引用。未命中仍查共享缓存，避免各带分别光栅化。
+    const int SmallMaskFloats = 4096;
+    const int LocalFillEntries = 8;
+    struct LocalFill
+    {
+        public RoundClipKey Key;
+        public RoundRectMask? Mask;
+    }
+    LocalFill[]? _localFills;
+    int _nextFill;
+    float[]? _roundScratch;
+
+    RoundRectMask? FindLocalFill(in RoundClipKey key, out int replace)
+    {
+        var slots = _localFills ??= new LocalFill[LocalFillEntries];
+        replace = _nextFill;
+        for (int i = 0; i < slots.Length; ++i)
+        {
+            ref var slot = ref slots[(_nextFill - 1 - i) & (LocalFillEntries - 1)];
+            if (slot.Mask is not null && slot.Key.Equals(key))
+            {
+                replace = -1;
+                return slot.Mask;
+            }
+        }
+        return null;
+    }
+
+    float[] RoundScratch(int count)
+    {
+        if (count > SmallMaskFloats) return new float[count];
+        if (_roundScratch is null || _roundScratch.Length < count)
+            return _roundScratch = new float[Math.Max(1024, count)];
+        Array.Clear(_roundScratch, 0, count);
+        return _roundScratch;
+    }
+
     RoundStrip RasterizeCompressedStrip(FillRule fillRule, bool aa, PixelRect stripRect, PixelRect normBounds)
+        => RasterizeFillStrip(fillRule, aa, stripRect, normBounds, null);
+
+    RoundStrip RasterizeFillStrip(FillRule fillRule, bool aa, PixelRect stripRect, PixelRect normBounds, RoundStrip? returned)
     {
         int count = stripRect.Width * stripRect.Height;
-        var buf = new float[count];
+        var buf = RoundScratch(count);
         _rasterizer.Fill(_poly, fillRule, aa, stripRect, normBounds, new MaskSink(buf, stripRect, null));
-        return RoundStrip.Compress(buf, stripRect.Width, stripRect.Height);
+        return RoundStrip.CompressFill(buf, stripRect.Width, stripRect.Height, returned);
     }
 
     void ClipRoundRect(in RoundRect shape, bool aa)
@@ -1252,56 +1388,22 @@ internal sealed partial class RasterContext
         var normCtm = new Matrix3x2(ctm.M11, 0, 0, ctm.M22,
             ctm.M31 + outer.Rect.X * ctm.M11 - tx, ctm.M32 + outer.Rect.Y * ctm.M22 - ty);
         var key = new RoundClipKey(normOuter, normCtm, devBounds.Width, devBounds.Height, aa, strokeWidth);
-        var cached = _roundClips.TryGet(in key);
+        int replace = -1;
+        bool local = (_insideSlotFill || _visualSlotStack.Count != 0) && !hasInner && strokeWidth == 0f
+            && (long)devBounds.Width * (stripRows + 1) <= SmallMaskFloats;
+        var cached = local ? FindLocalFill(in key, out replace) : null;
+        cached ??= _roundClips.TryGet(in key);
 
         if (cached is null)
         {
-            var normBounds = new PixelRect(0, 0, devBounds.Width, devBounds.Height);
-            _pathScratch.Clear();
-            if (hasInner)
-            {
-                _pathScratch.FillRule = FillRule.EvenOdd;
-                _pathScratch.AddRoundRect(normOuter);
-                var normInner = new RoundRect(
-                    new Rect(inner.Rect.X - outer.Rect.X, inner.Rect.Y - outer.Rect.Y, inner.Rect.Width, inner.Rect.Height),
-                    inner.TopLeft, inner.TopRight, inner.BottomRight, inner.BottomLeft);
-                _pathScratch.AddRoundRect(normInner);
-            }
-            else
-            {
-                _pathScratch.FillRule = FillRule.NonZero;
-                _pathScratch.AddRoundRect(normOuter);
-            }
-            var path = _pathScratch.ToPathShared();
-            _poly.Clear();
-            Flattener.FlattenToPolygons(path, normCtm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(normBounds, 1));
-            if (!_poly.TryGetBounds(out _, out _, out _, out _))
-                return true;
-
-            RoundStrip? topStrip = topEnd > 0
-                ? RasterizeCompressedStrip(path.FillRule, aa, new PixelRect(0, 0, normBounds.Width, topEnd), normBounds)
-                : null;
-
-            RoundStrip? botStrip = botStart < normBounds.Bottom
-                ? RasterizeCompressedStrip(path.FillRule, aa, new PixelRect(0, botStart, normBounds.Width, normBounds.Bottom - botStart), normBounds)
-                : null;
-
-            RoundStrip? midStrip = null;
-            if (topEnd < botStart)
-            {
-                var midRect = new PixelRect(0, topEnd, normBounds.Width, 1);
-                var row = new float[normBounds.Width];
-                _rasterizer.Fill(_poly, path.FillRule, aa, midRect, normBounds, new MaskSink(row, midRect, null));
-                bool allOne = true;
-                for (int i = 0; i < row.Length; i++)
-                {
-                    if (row[i] != 1f) { allOne = false; break; }
-                }
-                if (!allOne) midStrip = RoundStrip.Compress(row, normBounds.Width, 1);
-            }
-
-            cached = new RoundRectMask(normBounds, topEnd, botStart, topStrip, midStrip, botStrip);
-            _roundClips.Add(in key, cached);
+            cached = BuildRoundFill(key, normOuter, normCtm, devBounds.Width, devBounds.Height, topEnd, botStart,
+                aa, hasInner, inner, outer.Rect, local);
+            if (cached is null) return true;
+        }
+        if (replace >= 0)
+        {
+            _localFills![replace] = new LocalFill { Key = key, Mask = cached };
+            _nextFill = (replace + 1) & (LocalFillEntries - 1);
         }
 
         var sink = PrepareSink(paint, brush);
@@ -1342,6 +1444,72 @@ internal sealed partial class RasterContext
                 bs.EmitRow(y - absBotStart, y, tx, colOff, colLen, sink);
         }
         return true;
+    }
+
+    RoundRectMask? BuildRoundFill(RoundClipKey key, RoundRect normOuter, Matrix3x2 normCtm,
+        int width, int height, int topEnd, int botStart, bool aa, bool hasInner, RoundRect inner, Rect outerRect, bool local)
+    {
+        // 分带同时首次遇到同一相位时，只有第一个未命中的线程生成并发布不可变遮罩。
+        if (!local) return Build(-1, null);
+        lock (_roundClips)
+        {
+            var mask = _roundClips.FindFill(in key, out int free, out var returned);
+            if (mask is not null) return mask;
+            if (free < 0 && _roundClips.TryGet(in key) is { } shared) return shared;
+            return Build(free, returned);
+        }
+
+        RoundRectMask? Build(int free, RoundRectMask? returned)
+        {
+            var normBounds = new PixelRect(0, 0, width, height);
+            _pathScratch.Clear();
+            if (hasInner)
+            {
+                _pathScratch.FillRule = FillRule.EvenOdd;
+                _pathScratch.AddRoundRect(normOuter);
+                var normInner = new RoundRect(
+                    new Rect(inner.Rect.X - outerRect.X, inner.Rect.Y - outerRect.Y, inner.Rect.Width, inner.Rect.Height),
+                    inner.TopLeft, inner.TopRight, inner.BottomRight, inner.BottomLeft);
+                _pathScratch.AddRoundRect(normInner);
+            }
+            else
+            {
+                _pathScratch.FillRule = FillRule.NonZero;
+                _pathScratch.AddRoundRect(normOuter);
+            }
+            var path = _pathScratch.ToPathShared();
+            _poly.Clear();
+            Flattener.FlattenToPolygons(path, normCtm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(normBounds, 1));
+            if (!_poly.TryGetBounds(out _, out _, out _, out _))
+                return null;
+
+            RoundStrip? topStrip = topEnd > 0
+                ? RasterizeFillStrip(path.FillRule, aa, new PixelRect(0, 0, normBounds.Width, topEnd), normBounds, returned?.TopStrip)
+                : null;
+
+            RoundStrip? botStrip = botStart < normBounds.Bottom
+                ? RasterizeFillStrip(path.FillRule, aa, new PixelRect(0, botStart, normBounds.Width, normBounds.Bottom - botStart), normBounds, returned?.BotStrip)
+                : null;
+
+            RoundStrip? midStrip = null;
+            if (topEnd < botStart)
+            {
+                var midRect = new PixelRect(0, topEnd, normBounds.Width, 1);
+                var row = RoundScratch(normBounds.Width);
+                _rasterizer.Fill(_poly, path.FillRule, aa, midRect, normBounds, new MaskSink(row, midRect, null));
+                bool allOne = true;
+                for (int i = 0; i < normBounds.Width; i++)
+                {
+                    if (row[i] != 1f) { allOne = false; break; }
+                }
+                if (!allOne) midStrip = RoundStrip.CompressFill(row, normBounds.Width, 1, returned?.MidStrip);
+            }
+
+            var cached = new RoundRectMask(normBounds, topEnd, botStart, topStrip, midStrip, botStrip);
+            if (free >= 0) _roundClips.PublishFill(free, in key, cached);
+            else _roundClips.Add(in key, cached);
+            return cached;
+        }
     }
 
     void FillRect(Rect rect, in PaintData paint, object? brush, bool aa)
@@ -1478,8 +1646,30 @@ internal sealed partial class RasterContext
     /// </summary>
     void RectCoverage(Rect dev, PixelRect area, FillSink sink)
     {
-        // 解析式覆盖率：水平覆盖 × 垂直覆盖
-        // 行缓冲复用：每个矩形填充（背景、边框、选区……）都走这里，逐次分配会让每一帧产生与绘制命令数成正比的垃圾
+        // 解析式覆盖率：水平满覆盖区间 [innerL, innerR) 直接走 sink.Run（直达 FillPixels / SrcOverSolidConst SIMD 通道），
+        // 仅在左右边缘 1px 抗锯齿列按标量/单像素输出，彻底省去每行整宽度的 Kernels.Scale 浮点乘与写回。
+        int innerL = Math.Max(area.X, (int)MathF.Ceiling(dev.Left));
+        int innerR = Math.Min(area.Right, (int)MathF.Floor(dev.Right));
+        if (innerR > innerL)
+        {
+            float leftCov = innerL > area.X ? Overlap(area.X, area.X + 1, dev.Left, dev.Right) : 0f;
+            float rightCov = innerR < area.Right ? Overlap(innerR, innerR + 1, dev.Left, dev.Right) : 0f;
+            int innerW = innerR - innerL;
+            bool hasLeft = innerL == area.X + 1 && leftCov > 0f;
+            bool hasRight = innerR + 1 == area.Right && rightCov > 0f;
+            if ((innerL - area.X <= 1) && (area.Right - innerR <= 1))
+            {
+                for (int y = area.Y; y < area.Bottom; y++)
+                {
+                    float vy = Overlap(y, y + 1, dev.Top, dev.Bottom);
+                    if (vy <= 0) continue;
+                    if (hasLeft) sink.Run(y, area.X, 1, leftCov * vy);
+                    sink.Run(y, innerL, innerW, vy);
+                    if (hasRight) sink.Run(y, innerR, 1, rightCov * vy);
+                }
+                return;
+            }
+        }
         var cov = RowScratch(ref _rowA, area.Width);
         var horizontal = RowScratch(ref _rowB, area.Width);
         for (int x = 0; x < horizontal.Length; x++)
@@ -1491,8 +1681,15 @@ internal sealed partial class RasterContext
         {
             float vy = Overlap(y, y + 1, dev.Top, dev.Bottom);
             if (vy <= 0) continue;
-            Kernels.Scale(horizontal, vy, cov);
-            sink.Row(y, area.X, cov);
+            if (vy == 1f)
+            {
+                sink.Row(y, area.X, horizontal);
+            }
+            else
+            {
+                Kernels.Scale(horizontal, vy, cov);
+                sink.Row(y, area.X, cov);
+            }
         }
     }
 
@@ -2057,6 +2254,10 @@ internal sealed partial class RasterContext
         foreach (var b in _layerPool) b.Dispose();
         _layerPool.Clear();
         _roundClips.Clear();
+        _fillRun = null;
+        _localFills = null;
+        _roundScratch = null;
+        _nextFill = 0;
         _shadows.Cache.Clear();
         _glyphCache.Clear();
         _gradientRows.Clear();

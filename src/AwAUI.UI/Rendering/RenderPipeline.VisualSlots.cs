@@ -124,7 +124,7 @@ public sealed partial class RenderPipeline
     static bool IsTranslationLeaf(RenderBox b) =>
         b.Kind == BoxKind.Container && b.HasBox && b.Element.ChildCount == 0 && !b.Element.HasVisualSlotOrOverride
         && b.Before is null && b.After is null && b.Marker is null && !b.HasParentPerspective && !IsParentPreserve3D(b)
-        && b.Style is { IsAnimatedSample: true, Opacity: 1f, Visibility: CssVisibility.Visible, Display: not CssDisplay.Contents } s
+        && b.TranslationBasis is { IsAnimatedSample: true, Opacity: 1f, Visibility: CssVisibility.Visible, Display: not CssDisplay.Contents } s
         && s.Transform.Functions is { Count: 1 } functions
         && functions[0].Kind is CssTransformFunctionKind.Translate or CssTransformFunctionKind.TranslateX or CssTransformFunctionKind.TranslateY
         && s.Translate.IsNone && s.Rotate.IsNone && s.Scale.IsNone && s.Perspective < 0
@@ -166,12 +166,17 @@ public sealed partial class RenderPipeline
             || _frame.IsEmpty || _visualPaintSerial == 0 || _escapeDirty || _has3DHits || _backdrops.Count != 0
             || _scrollInkFull || _scrollbarVisualChanged || LastFrameScrolled || _shiftCandidate is not null) return false;
 
+        return RefreshRecordedTranslations();
+    }
+
+    bool RefreshRecordedTranslations()
+    {
         // 先检查整批，再更新。未录制的元素可能从裁剪区外移入，必须重建绘制列表和命中表。
         foreach (var b in _compositeChanged)
         {
             if (b.TranslationSerial != _visualPaintSerial || b.Cached2DHitSpace is null || !IsTranslationLeaf(b)
                 || !b.Element.IsAttached || !ReferenceEquals(b.Element.Root, _root)) return false;
-            EnsureEffects(b);
+            if (!b.TryRefreshTranslation(_scale)) EnsureEffects(b);
             if (b.EffectsInvisible || b.HasPerspectiveTransform) return false;
         }
         foreach (var b in _compositeChanged)
@@ -181,7 +186,7 @@ public sealed partial class RenderPipeline
             b.Cached2DHitSpace!.UpdateInverse2D(in inverse, true);
         }
         _visualSlots.TouchVersion();
-        ApplyCompositeChanges();
+        ApplyCompositeChanges(preparedTranslations: true);
         _recordedElements.Clear();
         _recordedUnits = _reusedUnits = 0;
         // CSS 仍经过样式采样，不计入 BindVisual 的零样式纯合成统计。

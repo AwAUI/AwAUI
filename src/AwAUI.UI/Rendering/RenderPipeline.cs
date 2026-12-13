@@ -94,11 +94,14 @@ public sealed partial class RenderPipeline : FramePipeline
     readonly LayoutEngine _layoutEngine = new() { RecordUsedTracks = false };
     readonly StyleInvalidation _invalidation = new();
     readonly TextStyleMapper _textStyles = new();
-    readonly Dictionary<string, CssInlineStyle> _inlineStyles = new(StringComparer.Ordinal);
+    Dictionary<string, CssInlineStyle> _inlineStyles = new(StringComparer.Ordinal);
+    Dictionary<string, CssInlineStyle> _inlineStylesPrev = new(StringComparer.Ordinal);
+    readonly HashSet<Element> _stickyElements = new();
     readonly PipelineObserver _observer;
     readonly HitTester _hitTester;
     readonly List<CssDiagnostic> _inlineDiagnostics = new();
     const int MaxInlineStyleCacheEntries = 2048;
+    const int InlineStyleGenCapacity = MaxInlineStyleCacheEntries / 2;
 
     UIRoot? _root;
     Size _viewport = new(800, 600);
@@ -561,6 +564,7 @@ public sealed partial class RenderPipeline : FramePipeline
         }
         if (_generated.Count > 0 || _markers.Count > 0 || _inlinePseudo.Count > 0) _pruneGenerated = true;
         _countersDirty = true;
+        _stickyElements.Clear();
         _root = root;
         _ruleTargets?.Forget();
         root.AddObserver(_observer);
@@ -619,12 +623,21 @@ public sealed partial class RenderPipeline : FramePipeline
     internal CssInlineStyle GetInlineStyle(string text, Element element, bool cacheable = true)
     {
         if (_inlineStyles.TryGetValue(text, out var style)) return style;
+        if (_inlineStylesPrev.TryGetValue(text, out style))
+        {
+            if (cacheable)
+            {
+                if (_inlineStyles.Count >= InlineStyleGenCapacity) RotateInlineStyleCache();
+                _inlineStyles[text] = style;
+            }
+            return style;
+        }
         if (!cacheable && element.TryGetCachedDynamicInlineStyle(text, out var dyn) && dyn is not null) return dyn;
         _inlineDiagnostics.Clear();
         style = CssInlineStyle.Parse(text, _inlineDiagnostics);
         if (cacheable)
         {
-            if (_inlineStyles.Count >= MaxInlineStyleCacheEntries) _inlineStyles.Clear();
+            if (_inlineStyles.Count >= InlineStyleGenCapacity) RotateInlineStyleCache();
             _inlineStyles[text] = style;
         }
         else
@@ -639,6 +652,12 @@ public sealed partial class RenderPipeline : FramePipeline
                     "内联样式（" + element + "）：" + d.Message, element.Owner));
         }
         return style;
+    }
+
+    void RotateInlineStyleCache()
+    {
+        _inlineStylesPrev.Clear();
+        (_inlineStyles, _inlineStylesPrev) = (_inlineStylesPrev, _inlineStyles);
     }
 
     // ------------------------------------------------------------ 样式
@@ -752,6 +771,8 @@ public sealed partial class RenderPipeline : FramePipeline
                     {
                         changed = true;
                         box.Style = next;
+                        if (next.Position == CssPosition.Sticky) _stickyElements.Add(e);
+                        else if (old?.Position == CssPosition.Sticky) _stickyElements.Remove(e);
                         ComputedStyleChanged?.Invoke(e);
                         var diff = ComputedStyle.Diff(old, next);
                         ApplyStyleDifference(e, box, diff, old, next);
@@ -947,17 +968,25 @@ public sealed partial class RenderPipeline : FramePipeline
     }
 
     /// <summary>视口尺寸变化但媒体查询结果未变（或字体集合变化）：只重算带有 <paramref name="flags"/> 中依赖标记的元素。</summary>
-    static void MarkDependent(Element rootEl, ComputedStyleFlags flags)
+    void MarkDependent(Element rootEl, ComputedStyleFlags flags)
     {
-        var stack = new Stack<Element>();
+        var stack = _clearStack;
+        stack.Clear();
         stack.Push(rootEl);
-        while (stack.Count > 0)
+        try
         {
-            var e = stack.Pop();
-            if (e.Render?.Style is { } s && !e.IsTextNode && (s.Flags & flags) != 0)
-                e.MarkDirty(ElementDirtyFlags.Style);
-            var ch = e.Children;
-            for (int i = ch.Count - 1; i >= 0; i--) stack.Push(ch[i]);
+            while (stack.Count > 0)
+            {
+                var e = stack.Pop();
+                if (e.Render?.Style is { } s && !e.IsTextNode && (s.Flags & flags) != 0)
+                    e.MarkDirty(ElementDirtyFlags.Style);
+                var ch = e.Children;
+                for (int i = ch.Count - 1; i >= 0; i--) stack.Push(ch[i]);
+            }
+        }
+        finally
+        {
+            stack.Clear();
         }
     }
 

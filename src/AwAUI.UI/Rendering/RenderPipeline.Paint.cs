@@ -329,7 +329,7 @@ public sealed partial class RenderPipeline
         return new DrawingContext(initialCapacity);
     }
 
-    /// <summary>归还绘制上下文。Finished 的列表已经拥有独立的字节与资源副本，可以安全复用。</summary>
+    /// <summary>归还绘制上下文。保留 <= 4 KB 的小型命令缓冲，避免稳态帧每单元反复向 ArrayPool 租还。</summary>
     void ReturnDrawingContext(DrawingContext dc, int initialCapacity = 0)
     {
         if (_dcPool.Count >= MaxPooledDrawingContexts)
@@ -337,7 +337,7 @@ public sealed partial class RenderPipeline
             dc.Dispose();
             return;
         }
-        dc.Reset(0);
+        dc.ResetForPool(4096);
         _dcPool.Push(dc);
     }
 
@@ -635,7 +635,7 @@ public sealed partial class RenderPipeline
                 ink = Union(ink, cink);
                 if (monoV || monoH)
                 {
-                    if (cb.Style is not { } cs
+                    if (cb.TranslationBasis is not { } cs
                         || cb.Kind is not (BoxKind.Container or BoxKind.Paragraph or BoxKind.Replaced)
                         || cs.Display is CssDisplay.None or CssDisplay.Contents
                         || cs.Order != 0
@@ -1427,7 +1427,7 @@ public sealed partial class RenderPipeline
             if (activeLayer is not null) PauseLayerSegment(activeLayer);
             _unitDepth--;
             _dc = parent;
-            list = child.Finish();
+            list = child.FinishKeepingBuffer();
         }
         int hitEnd = _hits.Count;
         if (startSpaceNull && sideEffectStart == _paintSideEffectSerial && backdropStart == _backdrops.Count
@@ -1627,16 +1627,19 @@ public sealed partial class RenderPipeline
                 }
             }
         }
+        int oldCount = _hits.Count;
+        System.Runtime.InteropServices.CollectionsMarshal.SetCount(_hits, oldCount + replay.Length);
+        var dstSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hits).Slice(oldCount);
         if (!moved)
         {
-            for (int i = 0; i < replay.Length; i++) _hits.Add(replay[i]);
+            replay.AsSpan().CopyTo(dstSpan);
         }
         else
         {
             for (int i = 0; i < replay.Length; i++)
             {
-                var h = replay[i];
-                _hits.Add(new HitEntry(h.Element, h.Shape.Offset(dx, dy), _hitClip, _hitClipShape, h.PointerEventsNone, null, 0));
+                ref readonly var h = ref replay[i];
+                dstSpan[i] = new HitEntry(h.Element, h.Shape.Offset(dx, dy), _hitClip, _hitClipShape, h.PointerEventsNone, null, 0);
             }
         }
         _reusedUnits += cache.NestedUnits;
@@ -2124,9 +2127,9 @@ public sealed partial class RenderPipeline
             }
             if (EnterEffects(ctx, ref scope, out _, out _, translation))
             {
-                if (!_buildLayerTree && ctx.Style!.Opacity < 1f && TryPaintSimpleLeafWithFoldedOpacity(ctx))
+                if (!_buildLayerTree && (translation || ctx.Style!.Opacity < 1f) && TryPaintSimpleLeafWithFoldedOpacity(ctx))
                 {
-                    // 纯背景叶子节点已直接以折叠后的 alpha 绘制到父表面，省去离屏图层与子 DisplayList 分配
+                    // 纯背景直接写入父表面，平移槽内不再嵌套本地坐标和子列表。
                 }
                 else
                 {
@@ -2183,7 +2186,7 @@ public sealed partial class RenderPipeline
         if (ctx.HasPerspectiveTransform) return false;
         var s = ctx.Style!;
         float opacity = s.Opacity;
-        if (!(opacity > 0f && opacity < 1f)) return false;
+        if (!(opacity > 0f && opacity <= 1f) || BoxPainter.HasBorderImage(s)) return false;
         if (ToBlendMode(s.MixBlendMode) != BlendMode.SrcOver) return false;
         if ((ReferenceEquals(ctx.EffectsStyle, s) ? ctx.Filter : null) is not null) return false;
         if (s.Isolation == CssIsolation.Isolate || !s.MaskImage.IsNone) return false;
@@ -2437,36 +2440,46 @@ public sealed partial class RenderPipeline
     /// 因为它的定位后代仍属于本上下文）。按绘制顺序（flex / grid 容器的子元素按 order 修正后的文档顺序，
     /// 见 <see cref="LayoutMapper.PaintOrder"/>）编号以便稳定排序，z 相同的项与常规流的绘制顺序一致。
     /// </summary>
+    readonly Stack<Element> _collectLayeredStack = new();
+
     void CollectLayered(RenderBox ctx, ref List<(RenderBox, int, int)>? negative, ref List<RenderBox>? zero, ref List<(RenderBox, int, int)>? positive)
     {
         if (ctx.Kind != BoxKind.Container) return;
-        var stack = new Stack<Element>();
+        var stack = _collectLayeredStack;
+        stack.Clear();
         var scratch = RentOrderScratch();
-        var ch0 = LayoutMapper.PaintOrder(ctx.Element, scratch);
-        for (int i = ch0.Count - 1; i >= 0; i--) stack.Push(ch0[i]);
-        int order = 0;
-        while (stack.Count > 0)
+        try
         {
-            var e = stack.Pop();
-            var b = e.Render;
-            if (b is null || !b.HasBox || b.Style is null || b.Kind is BoxKind.AnonymousText or BoxKind.Inline) continue;
-            if (IsLayered(b))
+            var ch0 = LayoutMapper.PaintOrder(ctx.Element, scratch);
+            for (int i = ch0.Count - 1; i >= 0; i--) stack.Push(ch0[i]);
+            int order = 0;
+            while (stack.Count > 0)
             {
-                if (IsStackingContext(b))
+                var e = stack.Pop();
+                var b = e.Render;
+                if (b is null || !b.HasBox || b.Style is null || b.Kind is BoxKind.AnonymousText or BoxKind.Inline) continue;
+                if (IsLayered(b))
                 {
-                    int z = ZIndexOf(b) ?? 0;
-                    if (z < 0) (negative ??= new()).Add((b, z, order++));
-                    else if (z > 0) (positive ??= new()).Add((b, z, order++));
-                    else (zero ??= new()).Add(b);
-                    continue;
+                    if (IsStackingContext(b))
+                    {
+                        int z = ZIndexOf(b) ?? 0;
+                        if (z < 0) (negative ??= new()).Add((b, z, order++));
+                        else if (z > 0) (positive ??= new()).Add((b, z, order++));
+                        else (zero ??= new()).Add(b);
+                        continue;
+                    }
+                    (zero ??= new()).Add(b);
                 }
-                (zero ??= new()).Add(b);
+                if (b.Kind != BoxKind.Container) continue;
+                var ch = LayoutMapper.PaintOrder(e, scratch);
+                for (int i = ch.Count - 1; i >= 0; i--) stack.Push(ch[i]);
             }
-            if (b.Kind != BoxKind.Container) continue;
-            var ch = LayoutMapper.PaintOrder(e, scratch);
-            for (int i = ch.Count - 1; i >= 0; i--) stack.Push(ch[i]);
         }
-        ReturnOrderScratch(scratch);
+        finally
+        {
+            stack.Clear();
+            ReturnOrderScratch(scratch);
+        }
     }
 
     /// <summary>

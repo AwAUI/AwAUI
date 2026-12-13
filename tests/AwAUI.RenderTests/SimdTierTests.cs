@@ -213,13 +213,16 @@ public class SimdTierTests
                     foreach (bool aa in new[] { true, false })
                     {
                         var expected = new float[n];
-                        bool anyExpected = WithTier(SimdTier.Scalar, () => Kernels.AccumulateCoverage(cells, acc, expected, nonZero, aa));
+                        float expectedAcc = acc;
+                        bool anyExpected = WithTier(SimdTier.Scalar, () => Kernels.AccumulateCoverage(cells, ref expectedAcc, expected, nonZero, aa));
                         foreach (var tier in VectorTiers)
                         {
                             var actual = new float[n];
-                            bool any = WithTier(tier, () => Kernels.AccumulateCoverage(cells, acc, actual, nonZero, aa));
+                            float actualAcc = acc;
+                            bool any = WithTier(tier, () => Kernels.AccumulateCoverage(cells, ref actualAcc, actual, nonZero, aa));
                             AssertIdentical($"AccumulateCoverage n={n} nonZero={nonZero} aa={aa} tier={tier}", Bits(expected), Bits(actual));
                             Assert.Equal(anyExpected, any);
+                            Assert.Equal(expectedAcc, actualAcc);
                         }
                     }
             }

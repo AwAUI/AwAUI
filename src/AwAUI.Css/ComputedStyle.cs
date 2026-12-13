@@ -56,6 +56,30 @@ public sealed partial class ComputedStyle
         return copy;
     }
 
+    /// <summary>
+    /// 零变异、短路比较两个计算样式是否逐项值相等（先比较廉价标量与 CustomProperties 引用，再逐组 ReferenceEquals || Equals 短路），
+    /// 替代 MatchedCacheReuse / TryPreMatchShare 中先 ResetGroupsFrom + 非短路 ShareEqualGroups 的昂贵写法。
+    /// </summary>
+    internal static bool ValueEquals(ComputedStyle a, ComputedStyle b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.Flags != b.Flags || a.RootFontSize != b.RootFontSize || a.RootLineHeight != b.RootLineHeight
+            || !ReferenceEquals(a.CustomProperties, b.CustomProperties))
+            return false;
+        return (ReferenceEquals(a.BoxGroup, b.BoxGroup) || a.BoxGroup.Equals(b.BoxGroup))
+            && (ReferenceEquals(a.PositionGroup, b.PositionGroup) || a.PositionGroup.Equals(b.PositionGroup))
+            && (ReferenceEquals(a.FlexGroup, b.FlexGroup) || a.FlexGroup.Equals(b.FlexGroup))
+            && (ReferenceEquals(a.BorderGroup, b.BorderGroup) || a.BorderGroup.Equals(b.BorderGroup))
+            && (ReferenceEquals(a.BackgroundGroup, b.BackgroundGroup) || a.BackgroundGroup.Equals(b.BackgroundGroup))
+            && (ReferenceEquals(a.EffectsGroup, b.EffectsGroup) || a.EffectsGroup.Equals(b.EffectsGroup))
+            && (ReferenceEquals(a.TransformGroup, b.TransformGroup) || a.TransformGroup.Equals(b.TransformGroup))
+            && (ReferenceEquals(a.AnimationGroup, b.AnimationGroup) || a.AnimationGroup.Equals(b.AnimationGroup))
+            && (ReferenceEquals(a.BehaviorGroup, b.BehaviorGroup) || a.BehaviorGroup.Equals(b.BehaviorGroup))
+            && (ReferenceEquals(a.FontGroup, b.FontGroup) || a.FontGroup.Equals(b.FontGroup))
+            && (ReferenceEquals(a.TextGroup, b.TextGroup) || a.TextGroup.Equals(b.TextGroup))
+            && (ReferenceEquals(a.InteractionGroup, b.InteractionGroup) || a.InteractionGroup.Equals(b.InteractionGroup));
+    }
+
     /// <summary>根元素的字体大小（rem 的基准，px）。</summary>
     public float RootFontSize { get; }
 
@@ -66,6 +90,19 @@ public sealed partial class ComputedStyle
 
     /// <summary>是否为动画 / 过渡中间帧采样产生的临时样式（不进长期缓存，避免中间帧污染稳态缓存）。</summary>
     public bool IsAnimatedSample { get; internal set; }
+
+    // 观察者只拿到不可变快照；未被读取的平移样本不需要复制样式。
+    internal ComputedStyle WithAnimatedTransform(AwAUI.Css.Values.CssTransformList transform)
+    {
+        var b = new StyleBuilder();
+        b.ResetGroupsFrom(this);
+        b.MutableTransform().Transform = transform;
+        b.CustomProperties = CustomProperties;
+        b.RootFontSize = RootFontSize;
+        b.RootLineHeight = RootLineHeight;
+        b.Flags = Flags;
+        return new ComputedStyle(b) { IsAnimatedSample = true };
+    }
 
     /// <summary>得到颜色的使用值：<c>currentColor</c> 取本元素的 <c>color</c>。</summary>
     public global::AwAUI.Color ResolveColor(CssColor color) => color.Resolve(TextGroup.Color.Value);

@@ -92,8 +92,11 @@ public class Element
     static long s_nextId;
 
     static readonly List<Element> s_noChildren = new(0);
-    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string[]> s_classSplitCache = new(StringComparer.Ordinal);
+    [ThreadStatic] static Dictionary<string, string[]>? t_classSplitCache;
+    [ThreadStatic] static Dictionary<string, string[]>? t_classSplitCachePrev;
+    [ThreadStatic] static Stack<Element>? t_rootWalkStack;
     const int MaxClassSplitCacheEntries = 2048;
+    const int ClassSplitGenCapacity = MaxClassSplitCacheEntries / 2;
 
     readonly string _tag;
     string[] _classes = Array.Empty<string>();
@@ -107,9 +110,10 @@ public class Element
     PseudoStates _states;
     ElementDirtyFlags _dirty = ElementDirtyFlags.All;
     ElementDirtyFlags _descendantDirty;
-    // bit 0: IndicesValid, bit 1: IsTextNode, bit 2: HasTextChildren
+    // bit 0: IndicesValid, bit 1: IsTextNode, bit 2: HasTextChildren, bit 3: ShareablePlainType, bit 4: IsButtonType
     byte _elemFlags = ElemFlagIndicesValid;
-    const byte ElemFlagIndicesValid = 1, ElemFlagIsTextNode = 2, ElemFlagHasTextChildren = 4;
+    const byte ElemFlagIndicesValid = 1, ElemFlagIsTextNode = 2, ElemFlagHasTextChildren = 4,
+        ElemFlagShareablePlainType = 8, ElemFlagIsButtonType = 16;
 
     bool _indicesValid
     {
@@ -180,7 +184,13 @@ public class Element
     {
         _tag = tag ?? throw new ArgumentNullException(nameof(tag));
         UniqueId = Interlocked.Increment(ref s_nextId);
-        if (this is TextNodeElement) _elemFlags |= ElemFlagIsTextNode;
+        var t = GetType();
+        if (t == typeof(Element) || t == typeof(TextElement) || t == typeof(SvgElement))
+            _elemFlags |= ElemFlagShareablePlainType;
+        else if (this is ButtonElement)
+            _elemFlags |= ElemFlagIsButtonType;
+        else if (this is TextNodeElement)
+            _elemFlags |= ElemFlagIsTextNode;
     }
 
     // ------------------------------------------------------------ 身份
@@ -322,8 +332,8 @@ public class Element
     }
 
     bool IsShareableElementType =>
-        GetType() == typeof(Element) || GetType() == typeof(TextElement) || GetType() == typeof(SvgElement)
-        || (this is ButtonElement && !IsDisabled);
+        (_elemFlags & ElemFlagShareablePlainType) != 0
+        || ((_elemFlags & ElemFlagIsButtonType) != 0 && !IsDisabled);
 
     static bool CanPreMatchShareRare(ElementRare r)
     {
@@ -1525,18 +1535,54 @@ public class Element
         {
             _classes = Array.Empty<string>();
         }
-        else if (s_classSplitCache.TryGetValue(text, out var cached))
+        else if (TryGetCachedClasses(text, out var cached))
         {
             _classes = cached;
         }
         else
         {
             var split = value.Split();
-            if (s_classSplitCache.Count < MaxClassSplitCacheEntries) s_classSplitCache.TryAdd(text, split);
+            StoreCachedClasses(text, split);
             _classes = split;
         }
         MarkDirty(ElementDirtyFlags.Style, "class");
         _root?.NotifyClassesChanged(this);
+    }
+
+    static bool TryGetCachedClasses(string text, out string[] classes)
+    {
+        var cur = t_classSplitCache;
+        if (cur is not null && cur.TryGetValue(text, out classes!)) return true;
+        var prev = t_classSplitCachePrev;
+        if (prev is not null && prev.TryGetValue(text, out classes!))
+        {
+            cur ??= t_classSplitCache = new Dictionary<string, string[]>(64, StringComparer.Ordinal);
+            if (cur.Count < ClassSplitGenCapacity) cur[text] = classes;
+            return true;
+        }
+        classes = null!;
+        return false;
+    }
+
+    static void StoreCachedClasses(string text, string[] split)
+    {
+        var cur = t_classSplitCache ??= new Dictionary<string, string[]>(64, StringComparer.Ordinal);
+        if (cur.Count >= ClassSplitGenCapacity)
+        {
+            var prev = t_classSplitCachePrev;
+            if (prev is null)
+            {
+                t_classSplitCachePrev = cur;
+                cur = t_classSplitCache = new Dictionary<string, string[]>(64, StringComparer.Ordinal);
+            }
+            else
+            {
+                prev.Clear();
+                t_classSplitCachePrev = cur;
+                cur = t_classSplitCache = prev;
+            }
+        }
+        cur[text] = split;
     }
 
     internal void SetInlineStyle(string? text)
@@ -1623,10 +1669,11 @@ public class Element
     {
         if (!handlers.HasValue)
         {
-            if (_rare is not null) _rare.Handlers.CopyFrom(in handlers);
+            if (_rare is not null) _rare.Handlers = default;
             return;
         }
-        Rare.Handlers.CopyFrom(in handlers);
+        // ElementNode 在 Build() 返回后不可变，Element 也从不修改其 HandlerStore，直接按值拷贝 16B 结构体即可（零分配零数组复制）
+        Rare.Handlers = handlers;
     }
 
     internal Delegate? GetHandler(EventKind kind) =>
@@ -1745,27 +1792,37 @@ public class Element
             top.OnRootChanged(topOld, root);
             return;
         }
-        var stack = new Stack<Element>();
-        stack.Push(top);
-        while (stack.Count > 0)
+        var stack = t_rootWalkStack;
+        t_rootWalkStack = null;
+        stack ??= new Stack<Element>(16);
+        try
         {
-            var e = stack.Pop();
-            var oldRoot = e._root;
-            if (ReferenceEquals(oldRoot, root)) continue;
-            e._root = root;
-            if (e._rare is { } er)
+            stack.Push(top);
+            while (stack.Count > 0)
             {
-                if (er.TabIndex > 0)
+                var e = stack.Pop();
+                var oldRoot = e._root;
+                if (ReferenceEquals(oldRoot, root)) continue;
+                e._root = root;
+                if (e._rare is { } er)
                 {
-                    if (oldRoot is not null) oldRoot.PositiveTabIndexCount--;
-                    if (root is not null) root.PositiveTabIndexCount++;
+                    if (er.TabIndex > 0)
+                    {
+                        if (oldRoot is not null) oldRoot.PositiveTabIndexCount--;
+                        if (root is not null) root.PositiveTabIndexCount++;
+                    }
+                    if (er.Bindings is not null || er.VisualBinding is not null) e.NotifyBindingsRootChanged(root);
                 }
-                if (er.Bindings is not null || er.VisualBinding is not null) e.NotifyBindingsRootChanged(root);
+                e.OnRootChanged(oldRoot, root);
+                var ch = e._children;
+                for (int i = 0; i < ch.Count; i++)
+                    if (!ReferenceEquals(ch[i]._root, root)) stack.Push(ch[i]);
             }
-            e.OnRootChanged(oldRoot, root);
-            var ch = e._children;
-            for (int i = 0; i < ch.Count; i++)
-                if (!ReferenceEquals(ch[i]._root, root)) stack.Push(ch[i]);
+        }
+        finally
+        {
+            stack.Clear();
+            if (t_rootWalkStack is null && stack.Count == 0) t_rootWalkStack = stack;
         }
     }
 
@@ -1811,6 +1868,28 @@ public class Element
         _dirty = ElementDirtyFlags.All;
         _descendantDirty = _children.Count > 0 ? ElementDirtyFlags.All : ElementDirtyFlags.None;
         MarkDirty(ElementDirtyFlags.All);
+    }
+
+    /// <summary>批量插入子节点时的本地标脏：仅设置自身与后代脏位，由宿主在循环外单次向上传播，避免宽容器 DirtyBranches 抖动。</summary>
+    internal void MarkInsertedDirtyLocal()
+    {
+        if (_root is { TrackInvalidation: true })
+        {
+            MarkInsertedDirty();
+            return;
+        }
+        _rare?.DirtyBranches?.Clear();
+        _dirty = ElementDirtyFlags.All;
+        _descendantDirty = _children.Count > 0 ? ElementDirtyFlags.All : ElementDirtyFlags.None;
+    }
+
+    /// <summary>配合 <see cref="MarkInsertedDirtyLocal"/> 在批量插入完成后单次通知祖先链与根。</summary>
+    internal void NoteInsertedChildrenDirty()
+    {
+        _rare?.DirtyBranches?.Clear();
+        _descendantDirty |= ElementDirtyFlags.All;
+        PropagateDirty(ElementDirtyFlags.All);
+        _root?.OnElementDirty();
     }
 
     public override string ToString()

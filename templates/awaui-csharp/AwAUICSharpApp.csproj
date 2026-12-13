@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 纯 C# 代码优先应用（不依赖 .awaui 标记）：展示 Text.BindFormatted 与 BindVisual 零重建快路径 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>__AWAUI_TFM__</TargetFramework>
+    <RootNamespace>AwAUICSharpApp</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <AwAUIDesktopRuntime Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</AwAUIDesktopRuntime>
+    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">win</AwAUIDesktopRuntime>
+    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">osx</AwAUIDesktopRuntime>
+    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('Linux'))">linux</AwAUIDesktopRuntime>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AwAUI" Version="0.2.10" />
+    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.10"
+                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('win'))" />
+    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.2.10"
+                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('osx'))" />
+    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.2.10"
+                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('linux'))" />
+  </ItemGroup>
+</Project>

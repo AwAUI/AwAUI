@@ -82,6 +82,22 @@ public class PackagingTests
         Assert.Contains("content/awaui-harmony-app/App/AppScope/app.json5", entries);
         Assert.Contains("content/awaui-harmony-app/App/entry/src/main/cpp/awaui_ohos_napi.cpp", entries);
         Assert.Contains("content/awaui-harmony-app/App/entry/src/main/ets/pages/Index.ets", entries);
+        Assert.Contains("content/awaui-cross/.template.config/template.json", entries);
+        Assert.Contains("content/awaui-cross/AwAUICrossApp.slnx", entries);
+        Assert.Contains("content/awaui-cross/src/AwAUICrossApp/App.cs", entries);
+        Assert.Contains("content/awaui-cross/src/AwAUICrossApp.Desktop/AwAUICrossApp.Desktop.csproj", entries);
+        Assert.Contains("content/awaui-cross/src/AwAUICrossApp.Browser/AwAUICrossApp.Browser.csproj", entries);
+        Assert.Contains("content/awaui-cross/src/AwAUICrossApp.iOS/AwAUICrossApp.iOS.csproj", entries);
+        Assert.Contains("content/awaui-cross/src/AwAUICrossApp.Android/AwAUICrossApp.Android.csproj", entries);
+        Assert.Contains("content/awaui-cross/src/AwAUICrossApp.HarmonyOS/Native/AwAUICrossApp.HarmonyOS.csproj", entries);
+        Assert.Contains("content/awaui-shadcn/.template.config/template.json", entries);
+        Assert.Contains("content/awaui-shadcn/AwAUIShadcnApp.csproj", entries);
+        Assert.Contains("content/awaui-mvvm/.template.config/template.json", entries);
+        Assert.Contains("content/awaui-mvvm/ViewModels/MainViewModel.cs", entries);
+        Assert.Contains("content/awaui-csharp/.template.config/template.json", entries);
+        Assert.Contains("content/awaui-csharp/MainView.cs", entries);
+        Assert.Contains("content/awaui-lib/.template.config/template.json", entries);
+        Assert.Contains("content/awaui-lib/StatCard.awaui", entries);
     }
 
     [Fact]

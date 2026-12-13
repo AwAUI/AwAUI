@@ -63,7 +63,7 @@ public sealed partial class StyleEngine
         }
         if (_parentEquivIds is { Count: > 0 } map)
         {
-            if (map.Count > 128) _parentEquivIds = null;
+            if (map.Count > 8192) _parentEquivIds = null;
             else map.Clear();
         }
         _lastParentEl = null;
@@ -224,17 +224,11 @@ public sealed partial class StyleEngine
                 }
                 var cached = e.Result!;
                 var previous = element.CurrentStyle;
-                // 前景色已经不同，ShareEqualGroups 不可能使旧实例成为本次结果。
+                // 前景色已经不同，ValueEquals 不可能使旧实例成为本次结果。
                 if (previous is null || ReferenceEquals(previous, cached) || ReferenceEquals(previous, parent)
                     || !previous.Color.Equals(cached.Color))
                     return cached;
-                var b = _builder;
-                b.ResetGroupsFrom(cached);
-                if (b.ShareEqualGroups(previous) && ReferenceEquals(cached.CustomProperties, previous.CustomProperties)
-                    && cached.RootFontSize == previous.RootFontSize && cached.RootLineHeight == previous.RootLineHeight
-                    && cached.Flags == previous.Flags)
-                    return previous;
-                return cached;
+                return ComputedStyle.ValueEquals(cached, previous) ? previous : cached;
             }
         }
         return null;

@@ -167,6 +167,7 @@ public sealed partial class RenderPipeline
     void ClearSharedParagraphs()
     {
         _sharedParagraphs.Clear();
+        _sharedParagraphsPrev.Clear();
         Array.Clear(_sharedParagraphSeen, 0, _sharedParagraphSeen.Length);
     }
 
@@ -460,7 +461,7 @@ public sealed partial class RenderPipeline
     /// </summary>
     readonly SharedLayoutStyle[] _sharedLayoutStyles = new SharedLayoutStyle[2 * SharedLayoutStyleSets];
 
-    const int SharedLayoutStyleSets = 128;
+    const int SharedLayoutStyleSets = 512;
 
     struct SharedLayoutStyle
     {
@@ -471,13 +472,26 @@ public sealed partial class RenderPipeline
     }
 
     bool Matches(in SharedLayoutStyle e, ComputedStyle s) =>
-        ReferenceEquals(e.Source, s) && e.Scale == _scale && e.Tables == _tableLayout && e.InlineFormatting == _inlineFormatting;
+        e.Source is { } src && e.Scale == _scale && e.Tables == _tableLayout && e.InlineFormatting == _inlineFormatting
+        && (ReferenceEquals(src, s) || (ReferenceEquals(src.BoxGroup, s.BoxGroup)
+            && ReferenceEquals(src.PositionGroup, s.PositionGroup)
+            && ReferenceEquals(src.FlexGroup, s.FlexGroup)
+            && ReferenceEquals(src.BorderGroup, s.BorderGroup)
+            && src.Direction == s.Direction
+            && (!e.Tables || s.Display is not (CssDisplay.Table or CssDisplay.InlineTable or CssDisplay.TableRowGroup
+                or CssDisplay.TableHeaderGroup or CssDisplay.TableFooterGroup or CssDisplay.TableRow or CssDisplay.TableCell
+                or CssDisplay.TableColumn or CssDisplay.TableColumnGroup or CssDisplay.TableCaption))));
 
     LayoutStyle MapShared(ComputedStyle s)
     {
         if (s.IsAnimatedSample)
             return LayoutMapper.Map(s, _scale, _tableLayout, _inlineFormatting);
-        int set = 2 * (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s) & (SharedLayoutStyleSets - 1));
+        // 按 4 个布局分组对象引用求哈希：仅绘制属性（color/background/font/opacity）不同的 ComputedStyle 共享同一 LayoutStyle 实例
+        int hash = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s.BoxGroup)
+            ^ (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s.PositionGroup) * 31)
+            ^ (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s.FlexGroup) * 131)
+            ^ (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s.BorderGroup) * 523);
+        int set = 2 * (hash & (SharedLayoutStyleSets - 1));
         var table = _sharedLayoutStyles;
         ref var first = ref table[set];
         if (Matches(first, s)) return first.Mapped;
@@ -656,8 +670,9 @@ public sealed partial class RenderPipeline
     /// <summary>参与共享的段落文字的最大长度：长段落很少重复，比较与哈希也更贵。</summary>
     const int MaxSharedParagraphLength = 256;
 
-    /// <summary>共享表的最大条目数（满了整体清空；条目只是对已有布局的引用，元素卸载后最多再保留这么多个）。</summary>
+    /// <summary>共享表的最大条目数（双代轮转，每代最多保留一半，热项命中自动晋升，避免满载时全量清空抖动）。</summary>
     const int MaxSharedParagraphs = 512;
+    const int SharedParagraphGenCapacity = MaxSharedParagraphs / 2;
 
     /// <summary>
     /// 段落共享表：（原文, 段落样式）→ 作为模板的布局。同一原文、同一段落样式（<see cref="TextStyleMapper.GetParagraphStyle"/> 共享实例）的
@@ -665,7 +680,8 @@ public sealed partial class RenderPipeline
     /// 字体回退与整形结果的新布局（各自断行），只分配布局对象本身。列表中每行都有的按钮文字、标签等因此只分析一次。
     /// 字体集合变化（<see cref="InvalidateTextLayout"/> 强制重建段落）时清空。
     /// </summary>
-    readonly Dictionary<SharedParagraphKey, TextLayout> _sharedParagraphs = new();
+    Dictionary<SharedParagraphKey, TextLayout> _sharedParagraphs = new();
+    Dictionary<SharedParagraphKey, TextLayout> _sharedParagraphsPrev = new();
 
     /// <summary>
     /// 见过一次的（原文, 段落样式）的哈希（直接映射）：第二次出现才登记模板，只出现一次的文字（序号、各行不同的名称）不占共享表。
@@ -682,6 +698,15 @@ public sealed partial class RenderPipeline
             shared.MarkShared();
             return shared;
         }
+        if (_sharedParagraphsPrev.TryGetValue(key, out template))
+        {
+            if (_sharedParagraphs.Count >= SharedParagraphGenCapacity) RotateSharedParagraphs();
+            _sharedParagraphs[key] = template;
+            template.MarkShared();
+            var shared = builder.Build(template);
+            shared.MarkShared();
+            return shared;
+        }
         var tl = builder.Build(null);
         ref int seen = ref _sharedParagraphSeen[key.Hash & (_sharedParagraphSeen.Length - 1)];
         int tag = key.Hash | 1;
@@ -690,10 +715,16 @@ public sealed partial class RenderPipeline
             seen = tag;
             return tl;
         }
-        if (_sharedParagraphs.Count >= MaxSharedParagraphs) _sharedParagraphs.Clear();
+        if (_sharedParagraphs.Count >= SharedParagraphGenCapacity) RotateSharedParagraphs();
         tl.MarkShared();
         _sharedParagraphs[key] = tl;
         return tl;
+    }
+
+    void RotateSharedParagraphs()
+    {
+        _sharedParagraphsPrev.Clear();
+        (_sharedParagraphs, _sharedParagraphsPrev) = (_sharedParagraphsPrev, _sharedParagraphs);
     }
 
     readonly struct SharedParagraphKey : IEquatable<SharedParagraphKey>

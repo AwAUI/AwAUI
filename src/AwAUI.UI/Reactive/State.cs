@@ -19,7 +19,7 @@ public sealed class State<T> : ReactiveCell
 {
     T _value;
     Func<T>? _lazy;
-    readonly IEqualityComparer<T> _comparer;
+    readonly IEqualityComparer<T>? _comparer;
     readonly IDispatcher? _dispatcher;
     readonly bool _pinDispatcher;
 
@@ -28,14 +28,14 @@ public sealed class State<T> : ReactiveCell
     public State(T initial, IEqualityComparer<T>? comparer)
     {
         _value = initial;
-        _comparer = comparer ?? EqualityComparer<T>.Default;
+        _comparer = ReferenceEquals(comparer, EqualityComparer<T>.Default) ? null : comparer;
         _dispatcher = ReactiveRuntime.Current.Dispatcher ?? Reactive.DefaultDispatcher;
     }
 
     internal State(T initial, IDispatcher? dispatcher, bool pinDispatcher)
     {
         _value = initial;
-        _comparer = EqualityComparer<T>.Default;
+        _comparer = null;
         _dispatcher = dispatcher;
         _pinDispatcher = pinDispatcher;
     }
@@ -47,7 +47,7 @@ public sealed class State<T> : ReactiveCell
     {
         _lazy = lazyInitial ?? throw new ArgumentNullException(nameof(lazyInitial));
         _value = default!;
-        _comparer = comparer ?? EqualityComparer<T>.Default;
+        _comparer = ReferenceEquals(comparer, EqualityComparer<T>.Default) ? null : comparer;
         _dispatcher = ReactiveRuntime.Current.Dispatcher ?? Reactive.DefaultDispatcher;
     }
 
@@ -57,24 +57,27 @@ public sealed class State<T> : ReactiveCell
         get
         {
             var rt = ReactiveRuntime.Current;
-            if (rt.CurrentObserver is not null)
+            if (rt.Top is { Observer: not null })
             {
                 var d = _pinDispatcher ? _dispatcher : (_dispatcher ?? Reactive.DefaultDispatcher);
-                if (d is not null && !d.CheckAccess())
+                if (d is not null && !ReferenceEquals(d, rt.VerifiedDispatcher) && !d.CheckAccess())
                 {
                     throw new InvalidOperationException(
                         "State<T> cannot be observed across different UI threads (design/38). Marshal state changes through IndependentWindowHandle.Dispatcher.Post or a thread-safe message channel.");
                 }
+                if (_lazy is not null) EnsureInitialized();
+                rt.Track(this);
+                return _value;
             }
-            EnsureInitialized();
-            rt.Track(this);
+            if (_lazy is not null) EnsureInitialized();
             return _value;
         }
         set
         {
             // 创建时还没有调度器（例如宿主设置 DefaultDispatcher 之前创建的全局 Store）时，写入时再取进程级默认值
             var d = _pinDispatcher ? _dispatcher : (_dispatcher ?? Reactive.DefaultDispatcher);
-            if (d is not null && !d.CheckAccess())
+            var rt = ReactiveRuntime.Current;
+            if (d is not null && !ReferenceEquals(d, rt.VerifiedDispatcher) && !d.CheckAccess())
             {
                 var v = value;
                 d.Post(() => SetCore(v));
@@ -87,7 +90,7 @@ public sealed class State<T> : ReactiveCell
     /// <summary>读取但不登记依赖。</summary>
     public T Peek()
     {
-        EnsureInitialized();
+        if (_lazy is not null) EnsureInitialized();
         return _value;
     }
 
@@ -96,7 +99,8 @@ public sealed class State<T> : ReactiveCell
     {
         if (updater is null) throw new ArgumentNullException(nameof(updater));
         var d = _pinDispatcher ? _dispatcher : (_dispatcher ?? Reactive.DefaultDispatcher);
-        if (d is not null && !d.CheckAccess())
+        var rt = ReactiveRuntime.Current;
+        if (d is not null && !ReferenceEquals(d, rt.VerifiedDispatcher) && !d.CheckAccess())
         {
             d.Post(() => SetCore(updater(Peek())));
             return;
@@ -115,13 +119,18 @@ public sealed class State<T> : ReactiveCell
     void SetCore(T value)
     {
         _lazy = null;
-        if (_comparer.Equals(_value, value)) return;
+        if (_comparer is null ? EqualityComparer<T>.Default.Equals(_value, value) : _comparer.Equals(_value, value)) return;
         var rt = ReactiveRuntime.Current;
         if (rt.ComputingDepth > 0)
             throw new InvalidOperationException("不能在 Computed 的计算函数中写入 State：Computed 必须是无副作用的纯计算。");
         if (rt.CurrentObserver is ComponentObserver co) co.Component.ReportStateWriteDuringBuild();
         _value = value;
         _version++;
+        if (_subs is null)
+        {
+            rt.GlobalVersion++;
+            return;
+        }
         rt.Propagate(this);
         if (rt.BatchDepth == 0) rt.FlushEffects();
     }
@@ -136,7 +145,7 @@ public sealed class State<T> : ReactiveCell
 public sealed class Computed<T> : ReactiveCell, IComputedCell
 {
     readonly Func<T> _compute;
-    readonly IEqualityComparer<T> _comparer;
+    readonly IEqualityComparer<T>? _comparer;
     T _value = default!;
     Exception? _error;
     bool _initialized;
@@ -148,7 +157,8 @@ public sealed class Computed<T> : ReactiveCell, IComputedCell
     public Computed(Func<T> compute, IEqualityComparer<T>? comparer)
     {
         _compute = compute ?? throw new ArgumentNullException(nameof(compute));
-        _comparer = comparer ?? EqualityComparer<T>.Default;
+        _comparer = ReferenceEquals(comparer, EqualityComparer<T>.Default) ? null : comparer;
+        _cellFlags = CellFlagIsComputed;
     }
 
     public T Value
@@ -230,7 +240,7 @@ public sealed class Computed<T> : ReactiveCell, IComputedCell
         }
         else
         {
-            changed = !_initialized || _error is not null || !_comparer.Equals(_value, value);
+            changed = !_initialized || _error is not null || !(_comparer is null ? EqualityComparer<T>.Default.Equals(_value, value) : _comparer.Equals(_value, value));
             if (changed) _value = value;
             _error = null;
         }

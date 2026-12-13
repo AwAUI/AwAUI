@@ -11,8 +11,8 @@
     <PackageId>AwAUI.Templates</PackageId>
     <PackageType>Template</PackageType>
     <IsPackable>true</IsPackable>
-    <Description>Project templates for AwAUI: desktop app, WebAssembly browser app, iOS app, Android app, and HarmonyOS NEXT NativeAOT app.</Description>
-    <PackageTags>awaui;templates;dotnet-new;ios;android;mobile;harmonyos</PackageTags>
+    <Description>Project templates for AwAUI: selectable cross-platform multi-head solution (Desktop, WebAssembly, iOS, Android, HarmonyOS), Shadcn + Tailwind v4, Fluent MVVM, pure C# code-first, component library, and single-platform starters.</Description>
+    <PackageTags>awaui;templates;dotnet-new;cross-platform;multi-platform;shadcn;mvvm;ios;android;mobile;harmonyos;wasm</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <!-- 模板目录里没有需要编译的代码 -->
     <EnableDefaultItems>false</EnableDefaultItems>
@@ -21,10 +21,15 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="/" />
-    <Content Include="awaui-app/**/*" PackagePath="content/awaui-app/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Content Include="awaui-browser-app/**/*" PackagePath="content/awaui-browser-app/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Content Include="awaui-ios-app/**/*" PackagePath="content/awaui-ios-app/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Content Include="awaui-android-app/**/*" PackagePath="content/awaui-android-app/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Content Include="awaui-harmony-app/**/*" PackagePath="content/awaui-harmony-app/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="awaui-cross/**/*" Exclude="awaui-cross/**/bin/**;awaui-cross/**/obj/**;awaui-cross/**/.DS_Store" PackagePath="content/awaui-cross/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="awaui-app/**/*" Exclude="awaui-app/**/bin/**;awaui-app/**/obj/**;awaui-app/**/.DS_Store" PackagePath="content/awaui-app/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="awaui-shadcn/**/*" Exclude="awaui-shadcn/**/bin/**;awaui-shadcn/**/obj/**;awaui-shadcn/**/.DS_Store" PackagePath="content/awaui-shadcn/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="awaui-mvvm/**/*" Exclude="awaui-mvvm/**/bin/**;awaui-mvvm/**/obj/**;awaui-mvvm/**/.DS_Store" PackagePath="content/awaui-mvvm/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="awaui-csharp/**/*" Exclude="awaui-csharp/**/bin/**;awaui-csharp/**/obj/**;awaui-csharp/**/.DS_Store" PackagePath="content/awaui-csharp/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="awaui-lib/**/*" Exclude="awaui-lib/**/bin/**;awaui-lib/**/obj/**;awaui-lib/**/.DS_Store" PackagePath="content/awaui-lib/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="awaui-browser-app/**/*" Exclude="awaui-browser-app/**/bin/**;awaui-browser-app/**/obj/**;awaui-browser-app/**/.DS_Store" PackagePath="content/awaui-browser-app/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="awaui-ios-app/**/*" Exclude="awaui-ios-app/**/bin/**;awaui-ios-app/**/obj/**;awaui-ios-app/**/.DS_Store" PackagePath="content/awaui-ios-app/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="awaui-android-app/**/*" Exclude="awaui-android-app/**/bin/**;awaui-android-app/**/obj/**;awaui-android-app/**/.DS_Store" PackagePath="content/awaui-android-app/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="awaui-harmony-app/**/*" Exclude="awaui-harmony-app/**/bin/**;awaui-harmony-app/**/obj/**;awaui-harmony-app/**/.DS_Store" PackagePath="content/awaui-harmony-app/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

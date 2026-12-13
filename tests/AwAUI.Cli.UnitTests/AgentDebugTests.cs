@@ -18,6 +18,10 @@ public class AgentDebugTests
         string updated = File.ReadAllText(notes);
         Assert.StartsWith("existing instructions", updated);
         Assert.Contains(".agents/skills/awaui-debug/SKILL.md", updated);
+        Assert.Contains("<!-- awaui-rules -->", updated);
+        Assert.Contains("BindVisual", updated);
+        Assert.Contains("ItemsRepeater", updated);
+        Assert.Contains("https://awaui.com/llms/rules.txt", updated);
         Assert.Equal(0, CliHarness.Run("agent", "init", temp.Path).ExitCode);
         Assert.Equal(updated, File.ReadAllText(notes));
         string skill = File.ReadAllText(Path.Combine(temp.Path, ".agents/skills/awaui-debug/SKILL.md"));

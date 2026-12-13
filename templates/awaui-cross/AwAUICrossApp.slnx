@@ -1,0 +1,25 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AwAUICrossApp/AwAUICrossApp.csproj" />
+    <!--#if (Desktop)-->
+    <Project Path="src/AwAUICrossApp.Desktop/AwAUICrossApp.Desktop.csproj" />
+    <!--#endif-->
+    <!--#if (Browser)-->
+    <Project Path="src/AwAUICrossApp.Browser/AwAUICrossApp.Browser.csproj" />
+    <!--#endif-->
+    <!--#if (Ios)-->
+    <Project Path="src/AwAUICrossApp.iOS/AwAUICrossApp.iOS.csproj" />
+    <!--#endif-->
+    <!--#if (Android)-->
+    <Project Path="src/AwAUICrossApp.Android/AwAUICrossApp.Android.csproj" />
+    <!--#endif-->
+    <!--#if (Harmony)-->
+    <Project Path="src/AwAUICrossApp.HarmonyOS/Native/AwAUICrossApp.HarmonyOS.csproj" />
+    <!--#endif-->
+  </Folder>
+  <!--#if (IncludeTests)-->
+  <Folder Name="/tests/">
+    <Project Path="tests/AwAUICrossApp.Tests/AwAUICrossApp.Tests.csproj" />
+  </Folder>
+  <!--#endif-->
+</Solution>

@@ -1435,7 +1435,7 @@ public static class CSharpEmitter
                 EnsureCaptured(v, ref captured);
                 key = Literal(a.Name);
                 if (known != null)
-                    Mapped($"{captured}.Merge({key}, {UI}EventHandlers.Wrap<{UI}{known.ArgsType}>(", handler.Text, handler.Offset, "));", a.Span.Start,
+                    Mapped($"{captured}.Merge({key}, {UI}EventHandlers.Wrap<{UI}{known.ArgsType}>({HandlerCacheArgs(known.ArgsType)}", handler.Text, handler.Offset, "));", a.Span.Start,
                         kind: SourceMappingKind.AttributeValueExpression);
                 else
                     Mapped($"{captured}.Merge({key}, ", handler.Text, handler.Offset, ");", a.Span.Start,

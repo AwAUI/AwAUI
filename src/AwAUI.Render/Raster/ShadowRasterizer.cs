@@ -69,14 +69,17 @@ internal sealed class ShadowRasterizer
             _ctm = ctm;
             _window = window;
             _workPixels = workPixels;
+            _hash = HashCodeCompat.Combine(_shape.GetHashCode(), _blur.GetHashCode(), _ctm.GetHashCode(), _window.GetHashCode());
         }
 
+        internal readonly int _hash;
+
         public bool Equals(CacheKey o) =>
-            _shape.Equals(o._shape) && _offsetX == o._offsetX && _offsetY == o._offsetY && _blur == o._blur && _spread == o._spread
+            _hash == o._hash && _shape.Equals(o._shape) && _offsetX == o._offsetX && _offsetY == o._offsetY && _blur == o._blur && _spread == o._spread
             && _inset == o._inset && _ctm == o._ctm && _window.Equals(o._window) && _workPixels == o._workPixels;
 
         public override bool Equals(object? obj) => obj is CacheKey o && Equals(o);
-        public override int GetHashCode() => _shape.GetHashCode() ^ _blur.GetHashCode() ^ _ctm.GetHashCode();
+        public override int GetHashCode() => _hash;
     }
 
     /// <summary>
@@ -114,9 +117,10 @@ internal sealed class ShadowRasterizer
             {
                 while (true)
                 {
-                    foreach (var e in _entries)
+                    for (int i = 0; i < _entries.Count; i++)
                     {
-                        if (!e.Key.Equals(key)) continue;
+                        var e = _entries[i];
+                        if (e.Key._hash != key._hash || !e.Key.Equals(key)) continue;
                         var o = e.OutRect;
                         if (outRect.X < o.X || outRect.Y < o.Y || outRect.Right > o.Right || outRect.Bottom > o.Bottom) break;
                         e.LastUsed = ++_clock;

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <!-- WebAssembly 浏览器头项目：引用共享核心库 AwAUICrossApp -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-browser</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>AwAUICrossApp.Browser</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../AwAUICrossApp/AwAUICrossApp.csproj" />
+    <PackageReference Include="AwAUI.Browser" Version="0.2.10" />
+    <PackageReference Include="AwAUI.Rhi.WebGL" Version="0.2.10" />
+  </ItemGroup>
+</Project>

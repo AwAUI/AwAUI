@@ -63,6 +63,11 @@ public sealed record LayoutStyle
     /// <summary>列间距；百分比相对容器内容盒宽度。未设置时视为 <c>normal</c>（子网格继承父网格列间距）。</summary>
     public LengthPercentage ColumnGap { get => _columnGap; init { _columnGap = value; _columnGapExplicit = true; } }
 
+    /// <summary>仅当非 null 时设置行间距并置显式标记，供映射层单次构造避免 <c>with</c> 复制。</summary>
+    public LengthPercentage? OptionalRowGap { init { if (value.HasValue) { _rowGap = value.Value; _rowGapExplicit = true; } } }
+    /// <summary>仅当非 null 时设置列间距并置显式标记，供映射层单次构造避免 <c>with</c> 复制。</summary>
+    public LengthPercentage? OptionalColumnGap { init { if (value.HasValue) { _columnGap = value.Value; _columnGapExplicit = true; } } }
+
     /// <summary>行间距是否显式指定（包括 <c>0px</c>）；false 表示 <c>normal</c>。</summary>
     public bool HasExplicitRowGap => _rowGapExplicit;
     /// <summary>列间距是否显式指定（包括 <c>0px</c>）；false 表示 <c>normal</c>。</summary>

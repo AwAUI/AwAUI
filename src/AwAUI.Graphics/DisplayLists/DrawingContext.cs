@@ -659,7 +659,56 @@ public sealed class DrawingContext : IDisposable
         return list;
     }
 
+    /// <summary>
+    /// 冻结 <see cref="DisplayList"/> 并保留小型内部字节缓冲（&lt;= <paramref name="maxRetainBytes"/>），
+    /// 供对象池复用时跳过每单元一次的 <see cref="ArrayPool{T}.Rent"/> / <see cref="ArrayPool{T}.Return"/>。
+    /// </summary>
+    public DisplayList FinishKeepingBuffer(int maxRetainBytes = 4096)
+    {
+        if (_finished) throw new InvalidOperationException("DrawingContext has already been finished.");
+        while (_stack.Count > 0)
+        {
+            if (_state.IsLayer) PopLayer();
+            else if (_state.IsVisualSlot) PopVisualSlot();
+            else Restore();
+        }
+        if (_commandCount == 0)
+        {
+            _finished = true;
+            if (_buffer.Length > maxRetainBytes) ReturnBuffer();
+            return DisplayList.Empty;
+        }
+        _finished = true;
+        var bytes = new byte[_length];
+        Buffer.BlockCopy(_buffer, 0, bytes, 0, _length);
+        int resCount = _resources.Count;
+        var resources = resCount == 0 ? Array.Empty<object>()
+            : resCount == 1 ? new object[1] { _resources[0] }
+            : _resources.ToArray();
+        var list = new DisplayList(bytes, _length, resources, _bounds, _commandCount, _hasBackdrop);
+        if (_buffer.Length > maxRetainBytes) ReturnBuffer();
+        return list;
+    }
+
     public void Dispose() => ReturnBuffer();
+
+    /// <summary>
+    /// 重置录制状态但尽量保留已有小型字节缓冲（&lt;= <paramref name="maxRetainBytes"/>），供池化归还时使用。
+    /// </summary>
+    public void ResetForPool(int maxRetainBytes = 4096)
+    {
+        _stack.Clear();
+        _state = new State(Matrix3x2.Identity, null, false);
+        _bounds = Rect.Empty;
+        _hasBackdrop = false;
+        _backdropCount = 0;
+        _length = 0;
+        _commandCount = 0;
+        _resources.Clear();
+        if (_resourceIndex.Count > 0) _resourceIndex.Clear();
+        _finished = false;
+        if (_buffer.Length > maxRetainBytes) ReturnBuffer();
+    }
 
     /// <summary>
     /// 清空录制状态并保留已分配的内部缓冲（Resources 列表、引用索引与状态栈），让同一个实例可以继续录制下一段内容。

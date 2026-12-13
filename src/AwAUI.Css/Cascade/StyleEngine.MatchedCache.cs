@@ -62,6 +62,7 @@ public sealed partial class StyleEngine
 
     sealed class MatchedEntry
     {
+        public uint Hash;
         public ComputedStyle Parent = null!;
         public bool EvaluatedHas;
         public bool IsRoot;
@@ -111,7 +112,8 @@ public sealed partial class StyleEngine
     {
         dirHint = -1;
         if (!MatchedCacheEnabled || _usedContainer || parent.IsAnimatedSample) return -1;
-        byte dh = DirHintOf(element);
+        // CanPreMatchShare 已排除了 dir 属性，直接跳过虚调用 GetAttribute("dir")
+        byte dh = element.CanPreMatchShare ? (byte)0 : DirHintOf(element);
         dirHint = (sbyte)dh;
         if (_matchedCacheGeneration != _compileGeneration || _matchedCacheInputGeneration != _inputGeneration)
         {
@@ -136,7 +138,7 @@ public sealed partial class StyleEngine
     bool EntryMatches(MatchedEntry e, ComputedStyle parent, bool isRoot, byte dirHint)
     {
         int count = _blocks.Count;
-        if (!ReferenceEquals(e.Parent, parent) || e.IsRoot != isRoot || e.DirHint != dirHint
+        if ((!isRoot && e.Hash != _lastMatchedHash) || !ReferenceEquals(e.Parent, parent) || e.IsRoot != isRoot || e.DirHint != dirHint
             || e.EvaluatedHas != _evaluatedHas || e.BlockCount != count) return false;
         var blocks = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_blocks);
         var keys = e.Blocks;
@@ -192,13 +194,33 @@ public sealed partial class StyleEngine
         }
         else
         {
-            // 按需扩容（64 → 256 → 1024 组）：小型界面常驻仅 2 KB，大型树封顶 4096 槽
+            // 按需扩容（64 → 256 → 1024 组）：重哈希保留既有热项，避免扩容瞬间冷启动风暴
             if (_matchedCachePopulated >= _matchedCacheSets * 2 && _matchedCacheSets < MaxMatchedCacheSets)
             {
-                _matchedCacheSets = Math.Min(_matchedCacheSets * 4, MaxMatchedCacheSets);
-                _matchedCache = new MatchedEntry?[_matchedCacheSets * MatchedCacheWays];
-                _matchedCachePopulated = 0;
-                slot = (int)(_lastMatchedHash & (uint)(_matchedCacheSets - 1)) * MatchedCacheWays;
+                var oldTable = _matchedCache;
+                int newSets = Math.Min(_matchedCacheSets * 4, MaxMatchedCacheSets);
+                var newTable = new MatchedEntry?[newSets * MatchedCacheWays];
+                int populated = 0;
+                uint mask = (uint)(newSets - 1);
+                for (int i = 0; i < oldTable.Length; i++)
+                {
+                    var oldEntry = oldTable[i];
+                    if (oldEntry is null) continue;
+                    int dst = (int)(oldEntry.Hash & mask) * MatchedCacheWays;
+                    for (int w = 0; w < MatchedCacheWays; w++)
+                    {
+                        if (newTable[dst + w] is null)
+                        {
+                            newTable[dst + w] = oldEntry;
+                            populated++;
+                            break;
+                        }
+                    }
+                }
+                _matchedCacheSets = newSets;
+                _matchedCache = newTable;
+                _matchedCachePopulated = populated;
+                slot = (int)(_lastMatchedHash & mask) * MatchedCacheWays;
             }
             table = _matchedCache;
             start = slot;
@@ -221,17 +243,28 @@ public sealed partial class StyleEngine
         for (int i = 0; i < blockCount; i++) keys[i] = new BlockKey(in blocks[i]);
         entry.BlockCount = blockCount;
 
-        // 层级信息（与 ReportLevels 相同；槽位在 ResetSlots 之前仍然有效）
-        _aboveAnimScratch.Clear();
-        _aboveTransScratch.Clear();
-        var touched = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_touched);
-        for (int i = 0; i < touched.Length; i++)
+        // 层级信息（仅当存在高于 animation 层的声明块时才扫描 _touched，常规样式零循环）
+        entry.Hash = _lastMatchedHash;
+        if (blockCount > 0 && blocks[0].Level > LevelAnimation)
         {
-            int id = touched[i];
-            ref var s = ref _slots[id];
-            if (s.State != SlotState.Decided) continue;
-            if (s.Level > LevelAnimation) _aboveAnimScratch.Add((CssPropertyId)id);
-            if (s.Level > LevelTransition) _aboveTransScratch.Add((CssPropertyId)id);
+            _aboveAnimScratch.Clear();
+            _aboveTransScratch.Clear();
+            var touched = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_touched);
+            for (int i = 0; i < touched.Length; i++)
+            {
+                int id = touched[i];
+                ref var s = ref _slots[id];
+                if (s.State != SlotState.Decided) continue;
+                if (s.Level > LevelAnimation) _aboveAnimScratch.Add((CssPropertyId)id);
+                if (s.Level > LevelTransition) _aboveTransScratch.Add((CssPropertyId)id);
+            }
+            entry.AboveAnimation = _aboveAnimScratch.Count == 0 ? Array.Empty<CssPropertyId>() : _aboveAnimScratch.ToArray();
+            entry.AboveTransition = _aboveTransScratch.Count == 0 ? Array.Empty<CssPropertyId>() : _aboveTransScratch.ToArray();
+        }
+        else
+        {
+            entry.AboveAnimation = Array.Empty<CssPropertyId>();
+            entry.AboveTransition = Array.Empty<CssPropertyId>();
         }
         entry.Parent = parent;
         entry.EvaluatedHas = _evaluatedHas;
@@ -239,8 +272,6 @@ public sealed partial class StyleEngine
         entry.IsRoot = isRoot;
         entry.DirHint = dirHint;
         entry.Result = result;
-        entry.AboveAnimation = _aboveAnimScratch.Count == 0 ? Array.Empty<CssPropertyId>() : _aboveAnimScratch.ToArray();
-        entry.AboveTransition = _aboveTransScratch.Count == 0 ? Array.Empty<CssPropertyId>() : _aboveTransScratch.ToArray();
 
         for (int i = count - 1; i > 0; i--) table[start + i] = table[start + i - 1];
         table[start] = entry;
@@ -254,19 +285,15 @@ public sealed partial class StyleEngine
     ComputedStyle MatchedCacheReuse(ComputedStyle cached, ComputedStyle parent, Animation.CascadeLevelSink? levels)
     {
         MatchedCacheHits++;
-        LastVariablePlan = _lastHit!.Plan;
+        var hit = _lastHit!;
+        LastVariablePlan = hit.Plan;
         if (levels is not null)
         {
             levels.Clear();
-            levels.AboveAnimation.AddRange(_lastHit!.AboveAnimation);
-            levels.AboveTransition.AddRange(_lastHit.AboveTransition);
+            if (hit.AboveAnimation.Length > 0) levels.AboveAnimation.AddRange(hit.AboveAnimation);
+            if (hit.AboveTransition.Length > 0) levels.AboveTransition.AddRange(hit.AboveTransition);
         }
         if (_previous is not { } previous || ReferenceEquals(previous, cached) || ReferenceEquals(previous, parent)) return cached;
-        var b = _builder;
-        b.ResetGroupsFrom(cached);
-        if (b.ShareEqualGroups(previous) && ReferenceEquals(cached.CustomProperties, previous.CustomProperties)
-            && cached.RootFontSize == previous.RootFontSize && cached.RootLineHeight == previous.RootLineHeight && cached.Flags == previous.Flags)
-            return previous;
-        return cached;
+        return ComputedStyle.ValueEquals(cached, previous) ? previous : cached;
     }
 }

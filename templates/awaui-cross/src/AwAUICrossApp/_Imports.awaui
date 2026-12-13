@@ -1,0 +1,15 @@
+@using System
+@using System.Collections.Generic
+@using AwAUI.Controls.Primitives
+<!--#if (UseShadcn)-->
+@using AwAUI.Shadcn
+@using AwAUI.Icons.Lucide
+<!--#else-->
+@using AwAUI.Controls
+@using AwAUI.Themes.Fluent
+<!--#endif-->
+<!--#if (IncludeMvvm)-->
+@using AwAUI.Mvvm
+@using AwAUICrossApp.ViewModels
+<!--#endif-->
+@using AwAUI.UI

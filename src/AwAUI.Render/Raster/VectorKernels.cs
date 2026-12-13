@@ -96,18 +96,17 @@ internal static unsafe class VectorKernels
                 var vgc = new Vector<float>(gc);
                 var vbc = new Vector<float>(bc);
                 var vac = new Vector<float>(ac);
-                var vinv = new Vector<float>(inv);
-                var k0 = new Vector<float>(K0);
-                var k1 = new Vector<float>(K1);
-                var k2 = new Vector<float>(K2);
-                var k3 = new Vector<float>(K3);
+                var k0 = new Vector<float>(K0 * inv);
+                var k1 = new Vector<float>(K1 * inv);
+                var k2 = new Vector<float>(K2 * inv);
+                var k3 = new Vector<float>(K3 * inv);
                 for (; i <= n - w; i += w)
                 {
                     var u = Load(pu + i);
-                    var f0 = vrc + Channel0(u) * k0 * vinv;
-                    var f1 = vgc + Channel1(u) * k1 * vinv;
-                    var f2 = vbc + Channel2(u) * k2 * vinv;
-                    var f3 = vac + Channel3(u) * k3 * vinv;
+                    var f0 = vrc + Channel0(u) * k0;
+                    var f1 = vgc + Channel1(u) * k1;
+                    var f2 = vbc + Channel2(u) * k2;
+                    var f3 = vac + Channel3(u) * k3;
                     Store(pu + i, Pack(ToByte(f0), ToByte(f1), ToByte(f2), ToByte(f3)));
                 }
             }
@@ -155,10 +154,10 @@ internal static unsafe class VectorKernels
                     }
                     var u = Load(pu + i);
                     var inv = one - va * c;
-                    var f0 = vr * c + Channel0(u) * new Vector<float>(K0) * inv;
-                    var f1 = vg * c + Channel1(u) * new Vector<float>(K1) * inv;
-                    var f2 = vb * c + Channel2(u) * new Vector<float>(K2) * inv;
-                    var f3 = va * c + Channel3(u) * new Vector<float>(K3) * inv;
+                    var f0 = vr * c + Channel0(u) * (new Vector<float>(K0) * inv);
+                    var f1 = vg * c + Channel1(u) * (new Vector<float>(K1) * inv);
+                    var f2 = vb * c + Channel2(u) * (new Vector<float>(K2) * inv);
+                    var f3 = va * c + Channel3(u) * (new Vector<float>(K3) * inv);
                     if (opaque)
                     {
                         var full = Vector.GreaterThanOrEqual(c, one);
@@ -217,10 +216,10 @@ internal static unsafe class VectorKernels
                 var u = Load(pu + i);
                 var inv = one - sa * c;
                 var full = Vector.GreaterThanOrEqual(c, one) & Vector.GreaterThanOrEqual(sa, one);
-                var f0 = Vector.ConditionalSelect(full, sr, sr * c + Channel0(u) * new Vector<float>(K0) * inv);
-                var f1 = Vector.ConditionalSelect(full, sg, sg * c + Channel1(u) * new Vector<float>(K1) * inv);
-                var f2 = Vector.ConditionalSelect(full, sb, sb * c + Channel2(u) * new Vector<float>(K2) * inv);
-                var f3 = Vector.ConditionalSelect(full, sa, sa * c + Channel3(u) * new Vector<float>(K3) * inv);
+                var f0 = Vector.ConditionalSelect(full, sr, sr * c + Channel0(u) * (new Vector<float>(K0) * inv));
+                var f1 = Vector.ConditionalSelect(full, sg, sg * c + Channel1(u) * (new Vector<float>(K1) * inv));
+                var f2 = Vector.ConditionalSelect(full, sb, sb * c + Channel2(u) * (new Vector<float>(K2) * inv));
+                var f3 = Vector.ConditionalSelect(full, sa, sa * c + Channel3(u) * (new Vector<float>(K3) * inv));
                 var p = Pack(ToByte(f0), ToByte(f1), ToByte(f2), ToByte(f3));
                 var skip = Vector.AsVectorUInt32(Vector.LessThanOrEqual(c, zero));
                 Store(pu + i, Vector.ConditionalSelect(skip, u, p));
@@ -316,8 +315,9 @@ internal static unsafe class VectorKernels
     /// 整组单元为 0 时累积值不变（x + 0 == x，仅可能改变零的符号，不影响 |acc|），直接写常量覆盖率。
     /// 返回是否存在非零覆盖。
     /// </summary>
-    public static bool AccumulateCoverage(ReadOnlySpan<float> cells, float acc, Span<float> row, bool nonZero, bool antiAlias)
+    public static bool AccumulateCoverage(ReadOnlySpan<float> cells, ref float acc, Span<float> row, bool nonZero, bool antiAlias)
     {
+        float a = acc;
         int n = row.Length;
         int w = Vector<float>.Count;
         bool any = false;
@@ -326,7 +326,7 @@ internal static unsafe class VectorKernels
         {
             int i = 0;
             var anyMask = Vector<int>.Zero;
-            var flat = new Vector<float>(ScalarKernels.Coverage(acc, nonZero, antiAlias));
+            var flat = new Vector<float>(ScalarKernels.Coverage(a, nonZero, antiAlias));
             for (; i <= n - w; i += w)
             {
                 if (Vector.EqualsAll(Load(pc + i), Vector<float>.Zero))
@@ -337,8 +337,8 @@ internal static unsafe class VectorKernels
                 }
                 for (int j = 0; j < w; j++)
                 {
-                    acc += pc[i + j];
-                    pr[i + j] = acc;
+                    a += pc[i + j];
+                    pr[i + j] = a;
                 }
                 var v = Load(pr + i);
                 if (TryCoverage(ref v, nonZero, antiAlias))
@@ -355,15 +355,16 @@ internal static unsafe class VectorKernels
                         any |= cov > 0;
                     }
                 }
-                flat = new Vector<float>(ScalarKernels.Coverage(acc, nonZero, antiAlias));
+                flat = new Vector<float>(ScalarKernels.Coverage(a, nonZero, antiAlias));
             }
             for (; i < n; i++)
             {
-                acc += pc[i];
-                float cov = ScalarKernels.Coverage(acc, nonZero, antiAlias);
+                a += pc[i];
+                float cov = ScalarKernels.Coverage(a, nonZero, antiAlias);
                 pr[i] = cov;
                 any |= cov > 0;
             }
+            acc = a;
             // 覆盖率非负，按位或之后不为零即存在正值
             return any || !Vector.EqualsAll(anyMask, Vector<int>.Zero);
         }

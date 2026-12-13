@@ -73,21 +73,34 @@ public static class DirectBinding
     {
         if (getter is null) throw new ArgumentNullException(nameof(getter));
         var prov = provider ?? CultureInfo.InvariantCulture;
-        char[] buf = new char[64];
         return target =>
         {
             T value = getter();
-            int written;
-            while (!value.TryFormat(buf, out written, format.AsSpan(), prov))
+            Span<char> stackBuf = stackalloc char[128];
+            if (value.TryFormat(stackBuf, out int written, format.AsSpan(), prov))
             {
-                if (buf.Length >= 4096)
-                {
-                    target.SetContent(value.ToString(format, prov));
-                    return;
-                }
-                buf = new char[buf.Length * 2];
+                target.SetFormattedContent(stackBuf[..written]);
+                return;
             }
-            target.SetFormattedContent(buf.AsSpan(0, written));
+            int size = 256;
+            while (size <= 4096)
+            {
+                char[] rented = System.Buffers.ArrayPool<char>.Shared.Rent(size);
+                try
+                {
+                    if (value.TryFormat(rented, out written, format.AsSpan(), prov))
+                    {
+                        target.SetFormattedContent(rented.AsSpan(0, written));
+                        return;
+                    }
+                }
+                finally
+                {
+                    System.Buffers.ArrayPool<char>.Shared.Return(rented);
+                }
+                size *= 2;
+            }
+            target.SetContent(value.ToString(format, prov));
         };
     }
 

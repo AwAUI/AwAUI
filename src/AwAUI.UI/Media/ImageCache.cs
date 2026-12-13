@@ -32,6 +32,10 @@ public sealed class ImageCache
 
     readonly UIRoot _root;
     readonly Dictionary<CacheKey, ImageEntry> _entries = new();
+    readonly Dictionary<CacheKey, LinkedListNode<RetainedEntry>> _retained = new();
+    readonly LinkedList<RetainedEntry> _retainedLru = new();
+    long _retainedBytes;
+    long _maxRetainedDecodedBytes;
     readonly List<ImageContent> _releaseAfterPaint = new();
     readonly List<ImageContent> _releaseNow = new();
     List<(ImageSource Source, Exception? Error, UIDiagnostic? Diagnostic)> _notifications = new();
@@ -59,8 +63,56 @@ public sealed class ImageCache
     /// <summary>是否允许在线程池上解码（需要调度器）。为 false 时总是同步解码。</summary>
     public bool AsyncDecoding { get; set; } = true;
 
+    /// <summary>
+    /// 空闲图片（最后一个使用者卸载后）按解码体积保留的 LRU 上限（字节）。
+    /// 默认 0（保持离线/无头场景确定性立即释放）；<see cref="UIHost"/> 窗口宿主默认设为 32 MiB，
+    /// 避免虚拟列表滚动和 Tab 切换时反复读盘与重新解码静态图片。
+    /// </summary>
+    public long MaxRetainedDecodedBytes
+    {
+        get => _maxRetainedDecodedBytes;
+        set
+        {
+            long next = value < 0 ? 0 : value;
+            if (_maxRetainedDecodedBytes == next) return;
+            _maxRetainedDecodedBytes = next;
+            TrimRetained();
+        }
+    }
+
     /// <summary>当前缓存（被至少一个元素使用）的图片数。</summary>
     public int Count => _entries.Count;
+
+    /// <summary>当前在空闲 LRU 池中保留的已解码图片数。</summary>
+    public int RetainedCount => _retained.Count;
+
+    /// <summary>当前空闲 LRU 池占用的估算解码字节数。</summary>
+    public long RetainedDecodedBytes => _retainedBytes;
+
+    /// <summary>清空空闲 LRU 池中保留的图片（待本轮绘制结束后释放位图）。</summary>
+    public void ClearRetained()
+    {
+        if (_retainedLru.Count == 0) return;
+        for (var node = _retainedLru.First; node is not null; node = node.Next)
+            _releaseAfterPaint.Add(node.Value.Content);
+        _retained.Clear();
+        _retainedLru.Clear();
+        _retainedBytes = 0;
+    }
+
+    /// <summary>宿主销毁时立即释放所有空闲保留池与待释放队列中的位图。</summary>
+    internal void DisposeRetainedImmediate()
+    {
+        for (var node = _retainedLru.First; node is not null; node = node.Next)
+            node.Value.Content.Release();
+        _retained.Clear();
+        _retainedLru.Clear();
+        _retainedBytes = 0;
+        foreach (var c in _releaseAfterPaint) c.Release();
+        _releaseAfterPaint.Clear();
+        foreach (var c in _releaseNow) c.Release();
+        _releaseNow.Clear();
+    }
 
     /// <summary>正在加载的图片数。</summary>
     public int PendingLoads { get; private set; }
@@ -82,6 +134,15 @@ public sealed class ImageCache
         var key = new CacheKey(source);
         if (!_entries.TryGetValue(key, out var entry))
         {
+            if (_retained.Remove(key, out var retainedNode))
+            {
+                _retainedLru.Remove(retainedNode);
+                _retainedBytes -= retainedNode.Value.Bytes;
+                entry = new ImageEntry(this, source) { Result = retainedNode.Value.Content };
+                _entries.Add(key, entry);
+                entry.Users.Add(user);
+                return entry;
+            }
             entry = new ImageEntry(this, source);
             _entries.Add(key, entry);
             entry.Users.Add(user);
@@ -97,14 +158,69 @@ public sealed class ImageCache
     internal void Release(ImageEntry entry, IImageUser user)
     {
         if (!entry.Users.Remove(user) || entry.Users.Count > 0) return;
-        _entries.Remove(new CacheKey(entry.Source));
+        var key = new CacheKey(entry.Source);
+        _entries.Remove(key);
         entry.Released = true;
         entry.ResetPlayback();
         if (entry.Content is { } c)
         {
             entry.Result = default;
+            if (TryRetain(key, c)) return;
             _releaseAfterPaint.Add(c);
         }
+    }
+
+    bool TryRetain(CacheKey key, ImageContent content)
+    {
+        if (_maxRetainedDecodedBytes <= 0) return false;
+        if (content.Animation is not null) return false;
+        if (!content.OwnsBitmap && content.Vector is null) return false;
+        long bytes = EstimateDecodedBytes(content);
+        if (bytes > _maxRetainedDecodedBytes) return false;
+        if (_retained.Remove(key, out var existing))
+        {
+            _retainedLru.Remove(existing);
+            _retainedBytes -= existing.Value.Bytes;
+            if (!ReferenceEquals(existing.Value.Content, content))
+                _releaseAfterPaint.Add(existing.Value.Content);
+        }
+        var node = _retainedLru.AddFirst(new RetainedEntry(key, content, bytes));
+        _retained.Add(key, node);
+        _retainedBytes += bytes;
+        TrimRetained();
+        return true;
+    }
+
+    void TrimRetained()
+    {
+        while (_retainedBytes > _maxRetainedDecodedBytes && _retainedLru.Last is { } oldest)
+        {
+            _retainedLru.RemoveLast();
+            _retained.Remove(oldest.Value.Key);
+            _retainedBytes -= oldest.Value.Bytes;
+            _releaseAfterPaint.Add(oldest.Value.Content);
+        }
+    }
+
+    static long EstimateDecodedBytes(ImageContent content)
+    {
+        if (content.Bitmap is { } bmp)
+            return Math.Max(4096L, (long)bmp.Width * bmp.Height * 4L);
+        return 4096L;
+    }
+
+    readonly struct RetainedEntry
+    {
+        public RetainedEntry(CacheKey key, ImageContent content, long bytes)
+        {
+            Key = key;
+            Content = content;
+            Bytes = bytes;
+        }
+
+        public readonly CacheKey Key;
+        public readonly ImageContent Content;
+        public readonly long Bytes;
     }
 
     /// <summary>
@@ -121,7 +237,17 @@ public sealed class ImageCache
     public bool NotifyChanged(ImageSource source)
     {
         if (source is null) throw new ArgumentNullException(nameof(source));
-        if (!_entries.TryGetValue(new CacheKey(source), out var entry)) return false;
+        var key = new CacheKey(source);
+        if (!_entries.TryGetValue(key, out var entry))
+        {
+            if (_retained.Remove(key, out var retainedNode))
+            {
+                _retainedLru.Remove(retainedNode);
+                _retainedBytes -= retainedNode.Value.Bytes;
+                _releaseAfterPaint.Add(retainedNode.Value.Content);
+            }
+            return false;
+        }
         if (entry.Content is { OwnsBitmap: false, Bitmap: { } bitmap, Animation: null, Vector: null })
         {
             bitmap.Invalidate();

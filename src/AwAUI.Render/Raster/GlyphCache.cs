@@ -123,6 +123,8 @@ internal sealed class GlyphMask
     // LRU 双向链表（头部为最近使用）
     internal GlyphMask? Prev;
     internal GlyphMask? Next;
+    /// <summary>最近一次被提升到 LRU 链表头时的世代号，同帧内重复命中同一字形时跳过 MoveToFront 指针改写。</summary>
+    internal long LastTouchEpoch;
 }
 
 internal static class GlyphMaskExtensions
@@ -240,11 +242,21 @@ internal sealed class GlyphCache
         return created;
     }
 
+    long _touchEpoch = 1;
+
+    /// <summary>推进命中去重世代（每帧开始或淘汰发生时调用）：同一世代内重复命中同一字形无需反复改写 LRU 链表。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void NextEpoch() => _touchEpoch++;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void RecordFastHit(GlyphMask mask)
     {
         Hits++;
-        MoveToFront(mask);
+        if (mask.LastTouchEpoch != _touchEpoch)
+        {
+            mask.LastTouchEpoch = _touchEpoch;
+            MoveToFront(mask);
+        }
     }
 
     public bool TryGet(in GlyphKey key, out GlyphMask mask)
@@ -252,6 +264,7 @@ internal sealed class GlyphCache
         if (_map.TryGetValue(key, out var found))
         {
             Hits++;
+            found.LastTouchEpoch = _touchEpoch;
             MoveToFront(found);
             mask = found;
             return true;
@@ -280,16 +293,21 @@ internal sealed class GlyphCache
             }
         }
         Bytes += mask.Bytes;
+        mask.LastTouchEpoch = _touchEpoch;
         mask.Prev = null;
         mask.Next = _head;
         if (_head is not null) _head.Prev = mask;
         _head = mask;
         _tail ??= mask;
 
-        while ((_map.Count > MaxEntries || Bytes > MaxBytes) && _tail is not null && _tail != mask)
+        if (_map.Count > MaxEntries || Bytes > MaxBytes)
         {
-            Remove(_tail);
-            Evictions++;
+            _touchEpoch++;
+            while ((_map.Count > MaxEntries || Bytes > MaxBytes) && _tail is not null && _tail != mask)
+            {
+                Remove(_tail);
+                Evictions++;
+            }
         }
     }
 

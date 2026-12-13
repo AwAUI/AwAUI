@@ -834,7 +834,8 @@ public sealed partial class TextLayout
         Span<int> order = count <= 256 ? stackalloc int[count] : new int[count];
         for (int f = 0; f < count; f++) levels[f] = _frags[start + f].Level;
         BidiAlgorithm.ReorderVisual(levels, order);
-        var copy = _frags.AsSpan(start, count).ToArray();
+        Span<Frag> copy = count <= 64 ? stackalloc Frag[count] : new Frag[count];
+        _frags.AsSpan(start, count).CopyTo(copy);
         for (int f = 0; f < count; f++) _frags[start + f] = copy[order[f]];
     }
 
@@ -844,7 +845,7 @@ public sealed partial class TextLayout
         var face = item >= 0 ? _items[item].Face! : info.Primary;
         string text = _style.Ellipsis!;
         int first = -1;
-        var chars = text.ToCharArray();
+        var chars = text.AsSpan();
         if (!Covers(face, chars, 0, chars.Length, ref first))
         {
             var fb = first >= 0 ? _engine.Fonts.Fallback(first, info.Query, info.Style.Locale) : null;

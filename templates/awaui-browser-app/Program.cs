@@ -1,29 +1,48 @@
+using System;
 using System.Threading.Tasks;
+using AwAUI;
 using AwAUI.Browser;
+using AwAUI.Graphics;
 using AwAUI.Render;
+using AwAUI.Rhi.WebGL;
 using AwAUI.Text;
+using AwAUI.Themes.Fluent;
 using AwAUI.UI;
 
 namespace AwAUIBrowserApp;
 
 /// <summary>
-/// 应用入口：创建浏览器平台、附加页面中的 canvas，并用软件渲染后端挂载 <see cref="MainPage"/>。
-/// <para>与 samples/BrowserDemo 一样，Main 只做初始化；之后由浏览器的 rAF 与输入事件驱动。</para>
+/// WebAssembly 浏览器入口：优先启用 WebGL GPU 渲染（不可用时自动回退到软件渲染），
+/// 并通过 <see cref="SingleViewApplicationLifetime"/> 挂载标准 <see cref="Application"/>。
 /// </summary>
 public static class Program
 {
-    // 保留宿主与后端：Main 返回后浏览器事件仍要访问它们。
-    static SoftwareRenderBackend? s_backend;
-    static UIHost? s_host;
+    static IDisposable? s_session;
+    static RenderBackend? s_backend;
 
     public static async Task<int> Main(string[] args)
     {
+        bool preferWebGL = Array.IndexOf(args, "--software") < 0;
         BrowserPlatform platform = await BrowserPlatform.CreateAsync();
-        BrowserWindow window = platform.AttachCanvas("app");
-        s_backend = new SoftwareRenderBackend();
-        s_host = new UIHost(window, s_backend, new DefaultTextEngine(SystemFonts.CreateCollection()), platform.Dispatcher);
-        s_host.Mount(new MainPage());
-        window.RequestFrame();
+        BrowserWindow window = platform.AttachCanvas("app", new BrowserWindowOptions { WebGL = preferWebGL });
+        s_backend = preferWebGL
+            ? await WebGLRenderer.CreateAsync(window.Handle, preferGpu: true)
+            : new SoftwareRenderBackend();
+
+        var lifetime = new SingleViewApplicationLifetime(window, platform, s_backend, new DefaultTextEngine(SystemFonts.CreateCollection()))
+        {
+            HostConfiguring = host => host.UseFluentTheme(),
+        };
+        s_session = lifetime.Attach(new BrowserApp(), args);
         return 0;
+    }
+}
+
+public sealed class BrowserApp : Application
+{
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (Lifetime is SingleViewApplicationLifetime singleView)
+            singleView.MainView = new MainPage();
     }
 }

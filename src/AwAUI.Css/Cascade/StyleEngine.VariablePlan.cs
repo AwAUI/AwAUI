@@ -85,8 +85,9 @@ public sealed partial class StyleEngine
     bool CollectVariableNames(IReadOnlyList<CssComponentValue> values, int depth)
     {
         if (depth > 32) return false;
-        foreach (var value in values)
+        for (int i = 0; i < values.Count; i++)
         {
+            var value = values[i];
             if (value is CssFunction f)
             {
                 if (string.Equals(f.Name, "var", StringComparison.OrdinalIgnoreCase))

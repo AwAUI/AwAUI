@@ -1,0 +1,32 @@
+@* 可复用卡片组件：scoped 样式 + 自动 PropsEqual（请确保可变 Prop 用 { get; set; }）。 *@
+<div class="stat-card @Class">
+    <text class="stat-label">@Label</text>
+    <text class="stat-value">@Value</text>
+</div>
+
+@code {
+    public string Label { get; set; } = string.Empty;
+    public string Value { get; set; } = string.Empty;
+    public string? Class { get; set; }
+}
+
+<style scoped>
+    .stat-card {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 16px 20px;
+        border-radius: 12px;
+        border: 1px solid var(--aw-border, #e2e8f0);
+        background-color: var(--aw-surface, #ffffff);
+    }
+    .stat-label {
+        font-size: 12px;
+        color: var(--aw-text-muted, #64748b);
+    }
+    .stat-value {
+        font-size: 24px;
+        font-weight: 700;
+        color: var(--aw-text, #0f172a);
+    }
+</style>

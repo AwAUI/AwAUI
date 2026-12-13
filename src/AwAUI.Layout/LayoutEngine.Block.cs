@@ -31,8 +31,7 @@ public sealed partial class LayoutEngine
         if (!perform && IsDef(w) && ((IsDef(h) && !ratioMin) || input.WidthOnly) && !input.RequestBaseline && !input.RequestLastBaseline)
             return new LayoutOutput(w, h, float.NaN);
 
-        var children = RentList();
-        CollectChildren(node, children, perform);
+        var children = GetEffectiveChildren(node, perform, sortByOrder: false, out bool rentedChildren);
 
         var margin = ResolveMargin(s, input.ParentWidth, out _);
         if (!IsDef(w))
@@ -41,7 +40,7 @@ public sealed partial class LayoutEngine
             w = Clamp(content + pbW, sz.MinWidth, sz.MaxWidth);
             if (input.WidthOnly)
             {
-                ReturnList(children);
+                if (rentedChildren) ReturnList(children);
                 return new LayoutOutput(w, float.NaN, float.NaN);
             }
         }
@@ -137,7 +136,7 @@ public sealed partial class LayoutEngine
         else if (ratioMin) h = Math.Max(h, Math.Min(y - contentTop + pbH, sz.MaxHeight));
 
         if (perform) FinishContainer(node, w, h, baseline, pad, bor, extentR, extentB);
-        ReturnList(children);
+        if (rentedChildren) ReturnList(children);
         var output = new LayoutOutput(w, h, baseline);
         if (input.RequestLastBaseline && !perform)
         {

@@ -49,25 +49,61 @@ public sealed partial class LayoutEngine
         public float MainGap, CrossGap;
     }
 
-    readonly Stack<FlexItem[]> _itemPool = new();
-    readonly Stack<FlexLine[]> _linePool = new();
+    // 按 2 的幂次分桶的数组池（按需延迟分配）：避免大容器（如 2000 项）与小容器（4 项）嵌套时 LIFO 栈尺寸错配导致 LOH 反复重分配
+    const int PoolBuckets = 16; // 8 .. 262144
+    Stack<FlexItem[]>?[]? _itemBuckets;
+    Stack<FlexLine[]>?[]? _lineBuckets;
+
+    static int BucketIndex(int n, int minCap, out int cap)
+    {
+        int c = minCap;
+        int idx = 0;
+        while (c < n && idx < PoolBuckets - 1) { c <<= 1; idx++; }
+        cap = Math.Max(n, c);
+        return idx;
+    }
 
     FlexItem[] RentItems(int n)
     {
-        var a = _itemPool.Count > 0 ? _itemPool.Pop() : new FlexItem[Math.Max(n, 8)];
-        return a.Length >= n ? a : new FlexItem[Math.Max(n, a.Length * 2)];
+        if (n <= 0) return Array.Empty<FlexItem>();
+        int idx = BucketIndex(n, 8, out int cap);
+        var stack = _itemBuckets?[idx];
+        if (stack is { Count: > 0 })
+        {
+            var a = stack.Pop();
+            if (a.Length >= n) return a;
+        }
+        return new FlexItem[cap];
     }
 
     void ReturnItems(FlexItem[] a, int count)
     {
+        if (a.Length == 0) return;
         Array.Clear(a, 0, count);
-        _itemPool.Push(a);
+        int idx = BucketIndex(a.Length, 8, out _);
+        var buckets = _itemBuckets ??= new Stack<FlexItem[]>[PoolBuckets];
+        (buckets[idx] ??= new Stack<FlexItem[]>(4)).Push(a);
     }
 
     FlexLine[] RentLines(int n)
     {
-        var a = _linePool.Count > 0 ? _linePool.Pop() : new FlexLine[Math.Max(n, 4)];
-        return a.Length >= n ? a : new FlexLine[Math.Max(n, a.Length * 2)];
+        if (n <= 0) return Array.Empty<FlexLine>();
+        int idx = BucketIndex(n, 4, out int cap);
+        var stack = _lineBuckets?[idx];
+        if (stack is { Count: > 0 })
+        {
+            var a = stack.Pop();
+            if (a.Length >= n) return a;
+        }
+        return new FlexLine[cap];
+    }
+
+    void ReturnLines(FlexLine[] a)
+    {
+        if (a.Length == 0) return;
+        int idx = BucketIndex(a.Length, 4, out _);
+        var buckets = _lineBuckets ??= new Stack<FlexLine[]>[PoolBuckets];
+        (buckets[idx] ??= new Stack<FlexLine[]>(4)).Push(a);
     }
 
     /// <summary>Flex 容器布局，按 CSS Flexible Box Layout Level 1 §9 的步骤编号组织。</summary>
@@ -104,9 +140,7 @@ public sealed partial class LayoutEngine
         ctx.CrossReversed = (!ctx.IsRow && rtl) != (s.FlexWrap == FlexWrap.WrapReverse);
 
         var margin = ResolveMargin(s, input.ParentWidth, out _);
-        var children = RentList();
-        CollectChildren(node, children, perform);
-        SortByOrder(children);
+        var children = GetEffectiveChildren(node, perform, sortByOrder: true, out bool rentedChildren);
 
         // column 容器的宽度（交叉轴，也是行内轴）未定时先按内容求出：fit-content
         if (!ctx.IsRow && !IsDef(w))
@@ -115,7 +149,7 @@ public sealed partial class LayoutEngine
             w = Clamp(content + pbW, sz.MinWidth, sz.MaxWidth);
             if (input.WidthOnly)
             {
-                ReturnList(children);
+                if (rentedChildren) ReturnList(children);
                 return new LayoutOutput(w, float.NaN, float.NaN);
             }
             if (input.Sizing == SizingMode.Inherent) RatioAsMinHeight(s, ref w, ref h, pbW, pbH, ref sz, input.KnownHeight);
@@ -157,8 +191,8 @@ public sealed partial class LayoutEngine
         // §9.2 第 3 步：flex 基准尺寸与假想主尺寸
         for (int i = 0; i < count; i++) DetermineBaseSize(ref ctx, ref items[i]);
 
-        // §9.3 第 5 步：收集 flex 行
-        var lines = RentLines(Math.Max(1, count));
+        // §9.3 第 5 步：收集 flex 行（nowrap 永远只有 1 行，避免大列表分配 FlexLine[count] 进入 LOH）
+        var lines = RentLines(ctx.Wrap ? Math.Max(1, count) : 1);
         float lineLimit;
         if (!ctx.Wrap) lineLimit = float.PositiveInfinity;
         else if (IsDef(ctx.InnerMain)) lineLimit = ctx.InnerMain;
@@ -220,8 +254,8 @@ public sealed partial class LayoutEngine
         {
             // 只求宽度：row 容器的宽度（主尺寸）在第 4 步已确定（column 容器在前面已返回）
             ReturnItems(items, count);
-            _linePool.Push(lines);
-            ReturnList(children);
+            ReturnLines(lines);
+            if (rentedChildren) ReturnList(children);
             return new LayoutOutput(w, float.NaN, float.NaN);
         }
 
@@ -498,8 +532,8 @@ public sealed partial class LayoutEngine
         }
 
         ReturnItems(items, count);
-        _linePool.Push(lines);
-        ReturnList(children);
+        ReturnLines(lines);
+        if (rentedChildren) ReturnList(children);
         var result = new LayoutOutput(w, h, baseline);
         if (input.RequestLastBaseline)
         {

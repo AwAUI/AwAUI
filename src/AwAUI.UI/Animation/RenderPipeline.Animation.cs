@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using AwAUI.Css;
 using AwAUI.Css.Animation;
 using AwAUI.Css.Selectors;
+using AwAUI.Css.Values;
 
 namespace AwAUI.UI;
 
@@ -114,7 +115,7 @@ public sealed partial class RenderPipeline
         _animationEventScratch.Clear();
     }
 
-    readonly List<(Element Element, RenderBox Box, ComputedStyle Old, ComputedStyle Next, AnimationEntry Entry)> _ticked = new();
+    readonly List<(Element Element, RenderBox Box, ComputedStyle Old, ComputedStyle Next, AnimationEntry Entry, CssTransformList? Translation)> _ticked = new();
 
     /// <summary>
     /// 只有时间前进的元素：从缓存的基础样式重新采样，按与样式阶段相同的规则把差异转成脏标记。本帧本来就要重算样式的元素跳过（由样式阶段处理）；
@@ -140,7 +141,7 @@ public sealed partial class RenderPipeline
                 continue;
             }
             if (entry.WakeAt > _animationTime || _fullRestyle) continue;
-            if (e.Render is not { Style: { } old } box) continue;
+            if (e.Render is not { TranslationBasis: { } basis } box) continue;
             if (AncestorOrSelfNeedsRestyle(e) || !IsParentRendered(e))
             {
                 // 由样式阶段按本帧的祖先样式采样或取消，避免先派发基于旧样式的事件。伪元素不在子树里，
@@ -149,8 +150,21 @@ public sealed partial class RenderPipeline
                 continue;
             }
             _animationEventScratch.Clear();
-            var next = animator.Tick(entry.State, _animationTime, _animationEventScratch);
+            CssTransformList? translation = null;
+            bool defer = box.TranslationSlot != 0 && box.TranslationSerial == _visualPaintSerial
+                && _incremental && ReuseRootDisplayListBuffer && !_buildLayerTree && ComputedStyleChanged is null
+                && e is not GeneratedContentElement && e.Parent is not null && IsTranslationLeaf(box);
+            var sample = defer ? animator.TickTranslation(entry.State, _animationTime, _animationEventScratch, out translation)
+                               : animator.Tick(entry.State, _animationTime, _animationEventScratch);
             QueueAnimationEvents(e is GeneratedContentElement generated ? generated.Originating : e);
+            if (translation is not null)
+            {
+                if (!(box.PendingTranslation ?? basis.Transform).Equals(translation))
+                    _ticked.Add((e, box, basis, basis, entry, translation));
+                continue;
+            }
+            var old = box.Style!;
+            var next = sample!;
             if (ReferenceEquals(next, old))
             {
                 if (entry.State.IsEmpty) _cssAnimations.Remove(e);
@@ -159,7 +173,7 @@ public sealed partial class RenderPipeline
             if (e is GeneratedContentElement)
             {
                 // 生成的内容没有子元素，样式差异由伪元素路径直接转成原始元素上的布局 / 绘制失效。
-                _ticked.Add((e, box, old, next, entry));
+                _ticked.Add((e, box, old, next, entry, null));
                 continue;
             }
             if (InheritedChanged(old, next) || next.Display != old.Display || DecorationChanged(old, next))
@@ -167,14 +181,21 @@ public sealed partial class RenderPipeline
                 e.MarkDirty(ElementDirtyFlags.Style);
                 continue;
             }
-            _ticked.Add((e, box, old, next, entry));
+            _ticked.Add((e, box, old, next, entry, null));
         }
-        foreach (var (e, box, old, next, entry) in _ticked)
+        foreach (var (e, box, old, next, entry, translation) in _ticked)
         {
             if (AncestorOrSelfNeedsRestyle(e))
             {
                 // 样式阶段会以同样的时间重新计算它（事件已在上面产生，不会重复）
                 if (e is not GeneratedContentElement) e.MarkDirty(ElementDirtyFlags.Style);
+                continue;
+            }
+            if (translation is not null)
+            {
+                QueueCompositeChange(e, box);
+                box.DeferTranslation(translation);
+                if (entry.State.IsEmpty) _cssAnimations.Remove(e);
                 continue;
             }
             if (e is GeneratedContentElement generated)

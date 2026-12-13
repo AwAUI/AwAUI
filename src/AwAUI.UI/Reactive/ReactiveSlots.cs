@@ -137,8 +137,9 @@ public static class ReactiveSlotHelper
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool NeedsMarshal(out IDispatcher? dispatcher)
     {
-        var d = ReactiveRuntime.Current.Dispatcher ?? Reactive.DefaultDispatcher;
-        if (d is not null && !d.CheckAccess())
+        var rt = ReactiveRuntime.Current;
+        var d = rt.Dispatcher ?? Reactive.DefaultDispatcher;
+        if (d is not null && !ReferenceEquals(d, rt.VerifiedDispatcher) && !d.CheckAccess())
         {
             dispatcher = d;
             return true;

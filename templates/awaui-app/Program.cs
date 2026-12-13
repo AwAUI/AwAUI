@@ -1,28 +1,65 @@
+using System;
 using AwAUI;
 using AwAUI.Desktop;
+//#if (IncludeDevTools)
+using AwAUI.DevTools;
+//#endif
 using AwAUI.Platform;
 using AwAUI.Themes.Fluent;
+using AwAUI.UI;
 
 namespace AwAUIApp;
 
 /// <summary>
-/// 应用入口（组合根）：桌面平台元包在启动时注册当前 OS 的窗口与 GPU 后端，
-/// <see cref="AwAppBuilder"/> 负责装配平台、渲染后端与文本引擎；关闭主窗口即退出。
+/// 应用入口（组合根）：默认启用 GPU 硬件渲染（可用 <c>--software</c> 回退到软件光栅），
+/// 并通过 <see cref="Application"/> 统一桌面与单视图生命周期。
 /// </summary>
 public static class Program
 {
     public static int Main(string[] args)
     {
+        bool preferGpu = Array.IndexOf(args, "--software") < 0;
+//#if (IncludeDevTools)
+        bool openDevTools = Array.IndexOf(args, "--devtools") >= 0;
+//#endif
+
         return AwAppBuilder.Create()
             .UsePlatformDetect()
-            .UseSoftwareRenderer()
+            .UseGpuRenderer(preferGpu)
             .UseDefaultTextEngine()
-            .UseWindow(options =>
+//#if (IncludeDevTools)
+            .ConfigureHost((host, ctx) =>
             {
-                options.Title = "AwAUIApp";
-                options.Size = new Size(800, 600);
+                host.UseFluentTheme();
+                var panel = DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine);
+                if (openDevTools) panel.Open();
             })
+//#else
             .ConfigureHost(host => host.UseFluentTheme())
-            .Run(new MainPage());
+//#endif
+            .Run<App>(args);
+    }
+}
+
+public sealed class App : Application
+{
+    public override void OnFrameworkInitializationCompleted()
+    {
+        switch (Lifetime)
+        {
+            case DesktopApplicationLifetime desktop:
+                desktop.MainWindow = new Window(new WindowOptions
+                {
+                    Title = "AwAUIApp",
+                    Size = new Size(920, 620),
+                })
+                {
+                    Content = new MainPage(),
+                };
+                break;
+            case SingleViewApplicationLifetime singleView:
+                singleView.MainView = new MainPage();
+                break;
+        }
     }
 }

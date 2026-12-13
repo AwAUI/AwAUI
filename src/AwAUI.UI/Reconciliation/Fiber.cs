@@ -99,30 +99,44 @@ internal static class Lis
 {
     /// <summary>
     /// <paramref name="positions"/> 中 &lt; 0 的项不参与；返回的 <paramref name="keep"/>[i] 为 true 表示第 i 项在 LIS 中（不需要移动）。
+    /// 零堆分配（小序列用 stackalloc，大序列单次 ArrayPool 租借拆分 tails/prev）。
     /// </summary>
-    public static void Compute(int[] positions, int count, bool[] keep)
+    public static void Compute(ReadOnlySpan<int> positions, Span<bool> keep)
     {
-        Array.Clear(keep, 0, count);
+        int count = positions.Length;
+        keep.Slice(0, count).Clear();
         if (count == 0) return;
-        var tails = new int[count];      // tails[k] = 长度为 k+1 的递增子序列末尾元素在 positions 中的下标
-        var prev = new int[count];
-        int len = 0;
-        for (int i = 0; i < count; i++)
+
+        int[]? rented = null;
+        Span<int> buf = count <= 128
+            ? stackalloc int[count * 2]
+            : (rented = System.Buffers.ArrayPool<int>.Shared.Rent(count * 2)).AsSpan(0, count * 2);
+        try
         {
-            int p = positions[i];
-            if (p < 0) continue;
-            int lo = 0, hi = len;
-            while (lo < hi)
+            Span<int> tails = buf.Slice(0, count);
+            Span<int> prev = buf.Slice(count, count);
+            int len = 0;
+            for (int i = 0; i < count; i++)
             {
-                int mid = (lo + hi) >> 1;
-                if (positions[tails[mid]] < p) lo = mid + 1;
-                else hi = mid;
+                int p = positions[i];
+                if (p < 0) continue;
+                int lo = 0, hi = len;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi) >> 1;
+                    if (positions[tails[mid]] < p) lo = mid + 1;
+                    else hi = mid;
+                }
+                prev[i] = lo > 0 ? tails[lo - 1] : -1;
+                tails[lo] = i;
+                if (lo == len) len++;
             }
-            prev[i] = lo > 0 ? tails[lo - 1] : -1;
-            tails[lo] = i;
-            if (lo == len) len++;
+            if (len == 0) return;
+            for (int i = tails[len - 1]; i >= 0; i = prev[i]) keep[i] = true;
         }
-        if (len == 0) return;
-        for (int i = tails[len - 1]; i >= 0; i = prev[i]) keep[i] = true;
+        finally
+        {
+            if (rented is not null) System.Buffers.ArrayPool<int>.Shared.Return(rented);
+        }
     }
 }

@@ -64,6 +64,118 @@ public class AnimationTranslationTests
         Assert.True(a.ToRgbaUnpremultiplied().AsSpan().SequenceEqual(b.ToRgbaUnpremultiplied()));
     }
 
+    [Fact]
+    public void Reading_a_deferred_sample_preserves_earlier_public_snapshots()
+    {
+        var scene = new Scene(true);
+        var reference = new Scene(false);
+        var tile = scene.Tile;
+        var state = scene.P.GetAnimationState(tile)!;
+        scene.Step(250);
+        reference.Step(250);
+        Assert.NotNull(tile.Render!.PendingTranslation);
+        var quarter = tile.ComputedStyle!;
+        var animationQuarter = state.CurrentStyle!;
+        Assert.Same(quarter, tile.ComputedStyle);
+        Assert.True(quarter.IsAnimatedSample);
+        Assert.Equal(reference.Tile.ComputedStyle!.Transform, quarter.Transform);
+        Assert.Equal(quarter.Transform, animationQuarter.Transform);
+        Assert.Null(tile.Render.PendingTranslation);
+        var saved = quarter.Transform;
+        for (int i = 0; i < 10; i++)
+        {
+            scene.Step(50);
+            reference.Step(50);
+            SamePixels(scene, reference);
+        }
+        Assert.Equal(saved, quarter.Transform);
+        Assert.Equal(saved, animationQuarter.Transform);
+        Assert.NotEqual(saved, state.CurrentStyle!.Transform);
+        Assert.Equal(reference.Tile.ComputedStyle!.Transform, state.CurrentStyle.Transform);
+        Assert.Equal(state.CurrentStyle.Transform, tile.ComputedStyle!.Transform);
+        scene.Step(1250);
+        Assert.False(tile.ComputedStyle!.IsAnimatedSample);
+        Assert.True(tile.ComputedStyle.Transform.IsNone);
+        Assert.Equal(saved, animationQuarter.Transform);
+    }
+
+    [Theory]
+    [InlineData("transform:translate(175%,47%);", "transform-origin:13.25% 83.125%; transform-box:content-box; padding:1.5px;")]
+    [InlineData("transform:translateX(61.35px);", "transform-origin:85.5px 0px; left:10.75px;")]
+    [InlineData("transform:translateY(48.3px);", "transform-origin:0px 0px;top:3.25px;")]
+    public void Fractional_translation_survives_mask_rotation_and_matches_full_matrix(string to, string style)
+    {
+        string from = to[..to.IndexOf('(')] + (to.StartsWith("transform:translate(", StringComparison.Ordinal) ? "(0%,0%);" : "(0px);");
+        string css = "#tile {" + style + "} @keyframes slide {from{" + from + "}to{" + to + "}}";
+        var scene = new Scene(true, css);
+        var reference = new Scene(false, css);
+        using var backend = new SoftwareRenderBackend();
+        using var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(PixelSize.FromSize(scene.P.Viewport, 2), 2);
+        var retained = scene.P.Frame;
+        for (int frame = 0; frame < 64; frame++)
+        {
+            scene.Step(17);
+            reference.Step(17);
+            Assert.Same(retained, scene.P.Frame);
+            var box = scene.Tile.Render!;
+            Assert.Equal(reference.Tile.Render!.Transform, box.Transform);
+            Assert.Equal(reference.Tile.Render.Ink, box.Ink);
+            Assert.Equal(reference.P.LastDamage, scene.P.LastDamage);
+            target.Render(scene.P.Frame, new RenderOptions(Color.White, visualSlots: scene.P.VisualSlots));
+            using var expected = reference.H.Render();
+            Assert.True(expected.ToRgbaUnpremultiplied().AsSpan().SequenceEqual(target.Bitmap.ToRgbaUnpremultiplied()), $"frame {frame}");
+        }
+    }
+
+    [Fact]
+    public void Scroll_anchor_and_ink_scans_do_not_materialize_translated_tiles()
+    {
+        const int count = 96;
+        var parent = new Div { Id = "list", Style = "width:400px;height:240px;overflow:auto;" };
+        for (int i = 0; i < count; i++)
+            parent.Children.Add(new Div { Id = $"t{i}", Class = "moving", Style = $"position:absolute;left:{i%12*24}px;top:{i/12*24}px;width:18px;height:18px;background:red;border-radius:3px;" });
+        var h = new PipelineHarness(parent, Css, deferMount: true);
+        var clock = new ManualUIClock();
+        h.Root.Clock = clock;
+        h.Pipeline.BuildLayerTree = false;
+        h.Pipeline.ReuseRootDisplayListBuffer = true;
+        h.MountNow();
+        h.Root.RunFrame();
+        var frame = h.Pipeline.Frame;
+        Assert.InRange(frame.CommandCount, count * 3, count * 3 + 16);
+        for (int i = 0; i < 25; i++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(17));
+            h.Root.RunFrame();
+            Assert.Same(frame, h.Pipeline.Frame);
+        }
+        for (int i = 0; i < count; i++) Assert.NotNull(h.El($"t{i}").Render!.PendingTranslation);
+        Assert.NotNull(h.El("t1").ComputedStyle);
+        Assert.Null(h.El("t1").Render!.PendingTranslation);
+        Assert.NotNull(h.El("t2").Render!.PendingTranslation);
+    }
+
+    [Theory]
+    [InlineData("#tile { background:rgba(20,40,60,.42);border-radius:6px;left:8.5px; }")]
+    [InlineData("#tile { border:2px solid green; padding:3px; transform-box:content-box; } @keyframes slide {from{transform:translateY(0%)}to{transform:translateY(100%)}}")]
+    [InlineData("#tile { box-shadow: 3px 1px 2px #444; }")]
+    [InlineData("@keyframes slide {from{transform:translateX(0px)}50%{transform:translateX(15px)}to{transform:rotate(55deg)}}")]
+    [InlineData("@keyframes slide {from{transform:translateX(0px);opacity:1}to{transform:translateX(30px);opacity:0.4}}")]
+    public void Direct_and_fallback_paint_match_after_repeated_samples(string css)
+    {
+        var scene = new Scene(true, css);
+        var reference = new Scene(false, css);
+        foreach (int ms in new[] { 13, 230, 257, 17, 330, 153, 77, 923 })
+        {
+            scene.Step(ms);
+            reference.Step(ms);
+            SamePixels(scene, reference);
+            Assert.Equal(reference.Tile.ComputedStyle!.Transform, scene.Tile.ComputedStyle!.Transform);
+            Assert.Equal(reference.Tile.ComputedStyle.Opacity, scene.Tile.ComputedStyle.Opacity);
+        }
+        Assert.Equal(reference.Events, scene.Events);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("@keyframes slide { from {transform:translateX(0%)} to {transform:translateX(480%)} }")]

@@ -122,14 +122,21 @@ public sealed class CustomPropertyMap
         if (changes.Count == 0) return parent;
         if (parent._depth + 1 < MaxChainDepth)
             return new CustomPropertyMap(parent, new Dictionary<string, CustomPropertyValue?>(changes, StringComparer.Ordinal), parent._depth + 1);
-        // 压平：把整条链合并成一个字典
+        // 压平：直接沿父链自下而上写入（跳过已由更近层覆盖或删除的键），省去 Enumerate() 的临时字典、列表与 O(N log N) 排序
         var flat = new Dictionary<string, CustomPropertyValue?>(StringComparer.Ordinal);
-        foreach (var kv in parent.Enumerate()) flat[kv.Key] = kv.Value;
         foreach (var kv in changes)
+            flat[kv.Key] = kv.Value;
+        for (var m = parent; m is not null; m = m._parent)
         {
-            if (kv.Value is null) flat.Remove(kv.Key);
-            else flat[kv.Key] = kv.Value;
+            foreach (var kv in m._own)
+                flat.TryAdd(kv.Key, kv.Value);
         }
+        // 移除值为 null 的删除标记（根层平面字典不再需要墓碑）
+        List<string>? toRemove = null;
+        foreach (var kv in flat)
+            if (kv.Value is null) (toRemove ??= new()).Add(kv.Key);
+        if (toRemove is not null)
+            for (int i = 0; i < toRemove.Count; i++) flat.Remove(toRemove[i]);
         return new CustomPropertyMap(null, flat, 0);
     }
 
@@ -611,7 +618,8 @@ internal sealed class VariableResolver
         }
         try
         {
-            var result = new List<CssComponentValue>(list.Count);
+            // 写时复制：不含任何 var()/env()/attr() 替换的子列表直接原样返回，避免每层函数参数都分配 List 与 CssFunction
+            List<CssComponentValue>? result = null;
             for (int i = 0; i < list.Count; i++)
             {
                 if (--budget < 0 || --_elementBudget < 0) return null;
@@ -620,6 +628,7 @@ internal sealed class VariableResolver
                 {
                     case CssFunction f when Values.PropertyParsers.IsReferenceFunction(f.Name):
                     {
+                        result ??= CopyPrefix(list, i);
                         if (!SubstituteReference(f, result, ref budget)) return null;
                         break;
                     }
@@ -630,27 +639,50 @@ internal sealed class VariableResolver
                         var args = Substitute(f.Arguments, ref budget);
                         if (url) _urlDepth--;
                         if (args is null) return null;
-                        result.Add(ReferenceEquals(args, f.Arguments) ? f : new CssFunction(f.Name, args, f.Range, f.IsClosed));
+                        if (ReferenceEquals(args, f.Arguments))
+                        {
+                            result?.Add(f);
+                        }
+                        else
+                        {
+                            result ??= CopyPrefix(list, i);
+                            result.Add(new CssFunction(f.Name, args, f.Range, f.IsClosed));
+                        }
                         break;
                     }
                     case CssSimpleBlock b:
                     {
                         var vals = Substitute(b.Values, ref budget);
                         if (vals is null) return null;
-                        result.Add(new CssSimpleBlock(b.Open, vals, b.Range, b.IsClosed));
+                        if (ReferenceEquals(vals, b.Values))
+                        {
+                            result?.Add(b);
+                        }
+                        else
+                        {
+                            result ??= CopyPrefix(list, i);
+                            result.Add(new CssSimpleBlock(b.Open, vals, b.Range, b.IsClosed));
+                        }
                         break;
                     }
                     default:
-                        result.Add(c);
+                        result?.Add(c);
                         break;
                 }
             }
-            return result;
+            return result ?? list;
         }
         finally
         {
             _depth--;
         }
+    }
+
+    static List<CssComponentValue> CopyPrefix(IReadOnlyList<CssComponentValue> list, int count)
+    {
+        var copy = new List<CssComponentValue>(list.Count);
+        for (int i = 0; i < count; i++) copy.Add(list[i]);
+        return copy;
     }
 
     bool SubstituteReference(CssFunction f, List<CssComponentValue> result, ref int budget)
@@ -663,13 +695,11 @@ internal sealed class VariableResolver
         if (i >= args.Count || args[i] is not CssToken { Type: CssTokenType.Ident } nameTok) return false;
         i++;
         while (i < args.Count && args[i] is CssToken { Type: CssTokenType.Whitespace }) i++;
-        List<CssComponentValue>? fallback = null;
+        int fallbackStart = -1;
         if (i < args.Count)
         {
             if (args[i] is not CssToken { Type: CssTokenType.Comma }) return false;
-            fallback = new List<CssComponentValue>();
-            for (int k = i + 1; k < args.Count; k++) fallback.Add(args[k]);
-            Trim(fallback);
+            fallbackStart = i + 1;
         }
         bool isVar = Syntax.CssSerializer.EqualsIgnoreAsciiCase(f.Name, "var");
         if (isVar)
@@ -684,7 +714,7 @@ internal sealed class VariableResolver
                     _tainted = true;
                 }
                 // 依赖图包含回退中的引用（CSS Variables 1 §2.3）：回退未被使用也要参与循环检测
-                if (fallback is not null && _stack.Count > 0) VisitFallbackReferences(fallback, 0);
+                if (fallbackStart >= 0 && _stack.Count > 0) VisitFallbackReferencesSlice(args, fallbackStart, 0);
                 budget -= v.Weight;
                 _elementBudget -= v.Weight;
                 if (budget < 0 || _elementBudget < 0) return false;
@@ -701,11 +731,39 @@ internal sealed class VariableResolver
                 return true;
             }
         }
-        if (fallback is null) return false;
+        if (fallbackStart < 0) return false;
+        var fallback = new List<CssComponentValue>(args.Count - fallbackStart);
+        for (int k = fallbackStart; k < args.Count; k++) fallback.Add(args[k]);
+        Trim(fallback);
         var sub = Substitute(fallback, ref budget);
         if (sub is null) return false;
         result.AddRange(sub);
         return true;
+    }
+
+    void VisitFallbackReferencesSlice(IReadOnlyList<CssComponentValue> args, int start, int depth)
+    {
+        if (depth > MaxDepth) return;
+        for (int i = start; i < args.Count; i++)
+        {
+            var c = args[i];
+            if (c is CssFunction fn)
+            {
+                if (Syntax.CssSerializer.EqualsIgnoreAsciiCase(fn.Name, "var"))
+                {
+                    int j = 0;
+                    var a = fn.Arguments;
+                    while (j < a.Count && a[j] is CssToken { Type: CssTokenType.Whitespace }) j++;
+                    if (j < a.Count && a[j] is CssToken { Type: CssTokenType.Ident } tok)
+                        Lookup(tok.Value);
+                }
+                VisitFallbackReferencesSlice(fn.Arguments, 0, depth + 1);
+            }
+            else if (c is CssSimpleBlock blk)
+            {
+                VisitFallbackReferencesSlice(blk.Values, 0, depth + 1);
+            }
+        }
     }
 
     /// <summary>
@@ -745,32 +803,6 @@ internal sealed class VariableResolver
         if (subFallback is null) return false;
         result.AddRange(subFallback);
         return true;
-    }
-
-    /// <summary>
-    /// 解析未使用的回退中引用的、本元素声明的自定义属性（结果不用），使经由回退形成的循环被检测到。
-    /// 每个属性的解析结果都被缓存，因此总开销与声明的规模成线性关系。
-    /// </summary>
-    void VisitFallbackReferences(IReadOnlyList<CssComponentValue> list, int depth)
-    {
-        if (depth > MaxDepth) return;
-        for (int i = 0; i < list.Count; i++)
-        {
-            switch (list[i])
-            {
-                case CssFunction f:
-                    if (Syntax.CssSerializer.EqualsIgnoreAsciiCase(f.Name, "var"))
-                    {
-                        var r = new ValueReader(f.Arguments);
-                        if (r.Next() is CssToken { Type: CssTokenType.Ident } n && _entries.TryGetValue(n.Value, out var e)) Resolve(n.Value, e);
-                    }
-                    VisitFallbackReferences(f.Arguments, depth + 1);
-                    break;
-                case CssSimpleBlock b:
-                    VisitFallbackReferences(b.Values, depth + 1);
-                    break;
-            }
-        }
     }
 
     static void Trim(List<CssComponentValue> list)

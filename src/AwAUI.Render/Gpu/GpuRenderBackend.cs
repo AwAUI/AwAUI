@@ -191,6 +191,7 @@ public sealed class GpuRenderBackend : RenderBackend
         long startTicks = Stopwatch.GetTimestamp();
         _atlas.BeginFrame(_frame);
         SyncAtlasEvictions();
+        _glyphs.NextEpoch();
         _luts.BeginFrame(_frame);
         _images.BeginFrame(_frame);
         var full = new PixelRect(0, 0, texture.Width, texture.Height);
@@ -254,6 +255,7 @@ public sealed class GpuRenderBackend : RenderBackend
         long startTicks = Stopwatch.GetTimestamp();
         _atlas.BeginFrame(_frame);
         SyncAtlasEvictions();
+        _glyphs.NextEpoch();
         _luts.BeginFrame(_frame);
         _images.BeginFrame(_frame);
 

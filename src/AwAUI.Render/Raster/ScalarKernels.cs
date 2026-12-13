@@ -38,11 +38,11 @@ internal static unsafe class ScalarKernels
             return;
         }
         r *= c; g *= c; b *= c; a *= c;
-        float inv = 1 - a;
-        d[0] = ToByte(r + d[0] * ToFloat * inv);
-        d[1] = ToByte(g + d[1] * ToFloat * inv);
-        d[2] = ToByte(b + d[2] * ToFloat * inv);
-        d[3] = ToByte(a + d[3] * ToFloat * inv);
+        float kInv = ToFloat * (1 - a);
+        d[0] = ToByte(r + d[0] * kInv);
+        d[1] = ToByte(g + d[1] * kInv);
+        d[2] = ToByte(b + d[2] * kInv);
+        d[3] = ToByte(a + d[3] * kInv);
     }
 
     public static void SrcOverBitmapRow(Span<byte> destination, ReadOnlySpan<byte> source, float opacity)
@@ -92,16 +92,16 @@ internal static unsafe class ScalarKernels
             return;
         }
         r *= coverage; g *= coverage; b *= coverage; a *= coverage;
-        float inv = 1f - a;
+        float kInv = ToFloat * (1f - a);
         fixed (byte* pd = dst)
         {
             for (int i = 0; i < n; i++)
             {
                 byte* d = pd + i * 4;
-                d[0] = ToByte(r + d[0] * ToFloat * inv);
-                d[1] = ToByte(g + d[1] * ToFloat * inv);
-                d[2] = ToByte(b + d[2] * ToFloat * inv);
-                d[3] = ToByte(a + d[3] * ToFloat * inv);
+                d[0] = ToByte(r + d[0] * kInv);
+                d[1] = ToByte(g + d[1] * kInv);
+                d[2] = ToByte(b + d[2] * kInv);
+                d[3] = ToByte(a + d[3] * kInv);
             }
         }
     }
@@ -146,16 +146,18 @@ internal static unsafe class ScalarKernels
         return cov;
     }
 
-    public static bool AccumulateCoverage(ReadOnlySpan<float> cells, float acc, Span<float> row, bool nonZero, bool antiAlias)
+    public static bool AccumulateCoverage(ReadOnlySpan<float> cells, ref float acc, Span<float> row, bool nonZero, bool antiAlias)
     {
+        float a = acc;
         bool any = false;
         for (int x = 0; x < row.Length; x++)
         {
-            acc += cells[x];
-            float cov = Coverage(acc, nonZero, antiAlias);
+            a += cells[x];
+            float cov = Coverage(a, nonZero, antiAlias);
             row[x] = cov;
             any |= cov > 0;
         }
+        acc = a;
         return any;
     }
 

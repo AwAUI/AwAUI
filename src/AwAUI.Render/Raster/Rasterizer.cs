@@ -308,14 +308,17 @@ internal sealed unsafe class Rasterizer
                 {
                     var cells = new ReadOnlySpan<float>(cellBase, len);
                     var buffer = new Span<float>(rowPtr, len);
-                    if (Kernels.AccumulateCoverage(cells, acc, buffer, nonZero, antiAlias))
+                    if (Kernels.AccumulateCoverage(cells, ref acc, buffer, nonZero, antiAlias))
                     {
                         int start = Math.Max(x, outFrom);
                         sink.Row(y, originX + start, buffer.Slice(start - x));
                     }
                 }
-                // 段末的累积值（与内核相同的顺序逐个相加）接到下一段
-                for (int k = 0; k < len; k++) acc += cellBase[k];
+                else
+                {
+                    // 裁剪左边界之前的段只需推进累积值，无需计算覆盖率
+                    for (int k = 0; k < len; k++) acc += cellBase[k];
+                }
             }
             x = end;
         }
@@ -336,17 +339,20 @@ internal sealed unsafe class Rasterizer
     {
         if (y0 == y1) return;
         float w = _width;
+        // 绝大部分多边形边完全落在 [0, width] 内：零除法、零 stackalloc 直接光栅化
+        if (x0 >= 0 && x0 <= w && x1 >= 0 && x1 <= w)
+        {
+            DrawLine(x0, y0, x1, y1, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
+            return;
+        }
         float* ts = stackalloc float[4];
         int count = 0;
         ts[count++] = 0;
         if (x0 != x1)
         {
-            float invDx = 1f / (x1 - x0);
-            float tA = (0 - x0) * invDx;
-            float tB = (w - x0) * invDx;
-            // 保持与除法相同的边界检查；用原式保证逐位一致
-            tA = (0 - x0) / (x1 - x0);
-            tB = (w - x0) / (x1 - x0);
+            float dx = x1 - x0;
+            float tA = (0 - x0) / dx;
+            float tB = (w - x0) / dx;
             if (tA > 0 && tA < 1) ts[count++] = tA;
             if (tB > 0 && tB < 1) ts[count++] = tB;
         }

@@ -460,15 +460,15 @@ public abstract class ElementNode : Node
         }
         if (ox is not null || nx is not null)
         {
-            if (oldNode is null || !string.Equals(ox?.Id, nx?.Id, StringComparison.Ordinal)) element.SetId(nx?.Id);
-            if (oldNode is null || !string.Equals(ox?.Scope, nx?.Scope, StringComparison.Ordinal)) element.SetScope(nx?.Scope);
+            if (!string.Equals(ox?.Id, nx?.Id, StringComparison.Ordinal)) element.SetId(nx?.Id);
+            if (!string.Equals(ox?.Scope, nx?.Scope, StringComparison.Ordinal)) element.SetScope(nx?.Scope);
             var oldRole = ox?.Role ?? Role.None;
             var newRole = nx?.Role ?? Role.None;
-            if (oldNode is null || oldRole != newRole) element.SetRole(newRole);
-            if (oldNode is null || !string.Equals(ox?.AriaLabel, nx?.AriaLabel, StringComparison.Ordinal)) element.SetAriaLabel(nx?.AriaLabel);
-            if (oldNode is null || ox?.TabIndex != nx?.TabIndex) element.SetTabIndex(nx?.TabIndex);
-            if (oldNode is null || !AttributeMap.ContentEquals(ox?.Attributes, nx?.Attributes)) element.SetAttributes(nx?.Attributes);
-            if (oldNode is null || !ReferenceEquals(ox?.ScrollController, nx?.ScrollController)) element.SetScrollController(nx?.ScrollController);
+            if (oldRole != newRole) element.SetRole(newRole);
+            if (!string.Equals(ox?.AriaLabel, nx?.AriaLabel, StringComparison.Ordinal)) element.SetAriaLabel(nx?.AriaLabel);
+            if (ox?.TabIndex != nx?.TabIndex) element.SetTabIndex(nx?.TabIndex);
+            if (!AttributeMap.ContentEquals(ox?.Attributes, nx?.Attributes)) element.SetAttributes(nx?.Attributes);
+            if (!ReferenceEquals(ox?.ScrollController, nx?.ScrollController)) element.SetScrollController(nx?.ScrollController);
             var oldRef = ox?.Ref;
             var newRef = nx?.Ref;
             if (!ReferenceEquals(oldRef, newRef))

@@ -1,0 +1,115 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "AwAUI",
+  "classifications": [ "AwAUI", "Cross-Platform", "Multi-Platform", "Desktop", "WebAssembly", "iOS", "Android", "HarmonyOS" ],
+  "identity": "AwAUI.Templates.Cross",
+  "name": "AwAUI Cross-Platform Multi-Head App",
+  "description": "Shared AwAUI core UI library with selectable platform heads (Desktop, Browser/WASM, iOS, Android, HarmonyOS), Shadcn or Fluent UI stack, optional MVVM and Headless tests.",
+  "shortName": [ "awaui-cross", "awaui-multi", "awaui-cross-platform" ],
+  "sourceName": "AwAUICrossApp",
+  "preferNameDirectory": true,
+  "tags": {
+    "language": "C#",
+    "type": "solution"
+  },
+  "symbols": {
+    "Desktop": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "true",
+      "description": "Include Desktop head (Windows / macOS / Linux)."
+    },
+    "Browser": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "true",
+      "description": "Include WebAssembly Browser head (net10.0-browser)."
+    },
+    "Ios": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "false",
+      "description": "Include iOS / iPadOS head (net10.0-ios + Metal)."
+    },
+    "Android": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "false",
+      "description": "Include Android head (net10.0-android + GLES)."
+    },
+    "Harmony": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "false",
+      "description": "Include HarmonyOS NEXT NativeAOT head (AwAUI.HarmonyOS + GLES)."
+    },
+    "UiStack": {
+      "type": "parameter",
+      "datatype": "choice",
+      "defaultValue": "shadcn",
+      "description": "Primary UI component stack: shadcn (Tailwind v4 + Lucide) or fluent (AwAUI.Controls + Fluent).",
+      "choices": [
+        { "choice": "shadcn", "description": "AwAUI.Shadcn + Tailwind v4 + Lucide Icons" },
+        { "choice": "fluent", "description": "AwAUI.Controls + Fluent Theme" }
+      ]
+    },
+    "IncludeMvvm": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "false",
+      "description": "Include AwAUI.Mvvm ViewModel scaffold with leak-free ObservableStateAdapter.For."
+    },
+    "IncludeTests": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "true",
+      "description": "Include AwAUI.Headless xUnit test project."
+    },
+    "IncludeDevTools": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "true",
+      "description": "Attach built-in F12 DevTools in the Desktop head."
+    },
+    "Framework": {
+      "type": "parameter",
+      "datatype": "choice",
+      "defaultValue": "net10.0",
+      "replaces": "__AWAUI_TFM__",
+      "description": "Target .NET framework for shared core, Desktop, and Tests (net10.0 or net11.0).",
+      "choices": [
+        { "choice": "net10.0", "description": ".NET 10.0 LTS" },
+        { "choice": "net11.0", "description": ".NET 11.0" }
+      ]
+    },
+    "BundleId": {
+      "type": "parameter",
+      "datatype": "string",
+      "defaultValue": "com.example.awauicrossapp",
+      "replaces": "com.example.awauicrossapp",
+      "description": "Bundle / Application ID for iOS, Android, and HarmonyOS heads."
+    },
+    "UseShadcn": {
+      "type": "computed",
+      "value": "(UiStack == 'shadcn')"
+    },
+    "UseFluent": {
+      "type": "computed",
+      "value": "(UiStack == 'fluent')"
+    }
+  },
+  "sources": [
+    {
+      "modifiers": [
+        { "condition": "(!Desktop)", "exclude": [ "src/AwAUICrossApp.Desktop/**" ] },
+        { "condition": "(!Browser)", "exclude": [ "src/AwAUICrossApp.Browser/**" ] },
+        { "condition": "(!Ios)", "exclude": [ "src/AwAUICrossApp.iOS/**" ] },
+        { "condition": "(!Android)", "exclude": [ "src/AwAUICrossApp.Android/**" ] },
+        { "condition": "(!Harmony)", "exclude": [ "src/AwAUICrossApp.HarmonyOS/**" ] },
+        { "condition": "(!UseShadcn)", "exclude": [ "src/AwAUICrossApp/awaui.json", "src/AwAUICrossApp/Styles/**" ] },
+        { "condition": "(!IncludeMvvm)", "exclude": [ "src/AwAUICrossApp/ViewModels/**" ] },
+        { "condition": "(!IncludeTests)", "exclude": [ "tests/**" ] }
+      ]
+    }
+  ]
+}

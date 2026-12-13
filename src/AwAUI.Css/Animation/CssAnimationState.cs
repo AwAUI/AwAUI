@@ -86,7 +86,27 @@ public sealed class CssAnimationState
     internal ComputedStyle? Base;
 
     /// <summary>最近一次的最终样式（含动画与过渡）。</summary>
-    internal ComputedStyle? Final;
+    ComputedStyle? _final;
+    CssTransformList? _deferredTranslation;
+    internal ComputedStyle? Final
+    {
+        get
+        {
+            if (_deferredTranslation is { } transform)
+            {
+                _final = _final!.WithAnimatedTransform(transform);
+                _deferredTranslation = null;
+            }
+            return _final;
+        }
+        set { _final = value; _deferredTranslation = null; }
+    }
+
+    internal void DeferTranslation(ComputedStyle basis, CssTransformList transform)
+    {
+        _final = basis;
+        _deferredTranslation = transform;
+    }
 
     internal ComputedStyle? Parent;
     internal StyleElement? Element;

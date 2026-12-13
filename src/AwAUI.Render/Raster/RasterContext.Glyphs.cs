@@ -26,14 +26,36 @@ internal sealed partial class RasterContext
 
     readonly GlyphCache _glyphCache;
     readonly GlyphRasterizer _glyphRasterizer;
+    FontFace? _lastColorFace;
+    ColorGlyphTables? _lastColorTables;
+    GlyphCache.FaceFastBucket? _lastGlyphBucket;
 
-    /// <summary>字节覆盖率到浮点的查找表：i / 255，且 255 精确映射为 1。</summary>
+    ColorGlyphTables GetColorTables(FontFace face)
+    {
+        if (ReferenceEquals(_lastColorFace, face) && _lastColorTables is not null)
+            return _lastColorTables;
+        var tables = ColorGlyphTables.Get(face);
+        _lastColorFace = face;
+        _lastColorTables = tables;
+        return tables;
+    }
+
+    GlyphCache.FaceFastBucket GetFastBucket(FontFace face, FontVariation variation, int sizeBucket, GlyphStyle style, int boldBucket)
+    {
+        if (_lastGlyphBucket is { } last && last.Matches(face, variation, sizeBucket, style, boldBucket))
+            return last;
+        var bucket = _glyphCache.GetOrCreateBucket(face, variation, sizeBucket, style, boldBucket);
+        _lastGlyphBucket = bucket;
+        return bucket;
+    }
+
+    /// <summary>字节覆盖率到浮点的查找表：i * (1/255f)，与 SIMD A8 内核逐位一致，且 255 精确映射为 1。</summary>
     static readonly float[] s_coverageLut = BuildCoverageLut();
 
     static float[] BuildCoverageLut()
     {
         var lut = new float[256];
-        for (int i = 0; i < 255; i++) lut[i] = i / 255f;
+        for (int i = 0; i < 255; i++) lut[i] = i * ScalarKernels.ToFloat;
         lut[255] = 1f;
         return lut;
     }
@@ -47,7 +69,7 @@ internal sealed partial class RasterContext
         int count = glyphs.Length;
         if (clip.IsEmpty || count == 0 || face.Metrics.UnitsPerEm <= 0) return;
 
-        var colorTables = ColorGlyphTables.Get(face);
+        var colorTables = GetColorTables(face);
         if (colorTables.HasOpenTypeColorTables || !GlyphRasterizer.TryPlan(face, size, runFlags, _state.Ctm, aa, out var plan, out bool visible))
         {
             DrawGlyphRun(MaterializeInlineGlyphRun(face, size, runFlags, glyphs, xs), origin, in paint, brush, aa);
@@ -62,7 +84,7 @@ internal sealed partial class RasterContext
         if (!(Math.Abs(dy) < 1e7f)) return;
         int iy = (int)MathF.Floor(dy + 0.5f);
 
-        var bucket = _glyphCache.GetOrCreateBucket(face, default, plan.SizeBucket, plan.Style, plan.BoldBucket);
+        var bucket = GetFastBucket(face, default, plan.SizeBucket, plan.Style, plan.BoldBucket);
         var fastMasks = bucket.Masks;
         FillSink? sink = null;
 
@@ -118,7 +140,7 @@ internal sealed partial class RasterContext
         if (clip.IsEmpty || run.IsEmpty) return;
         if (run.Face.Metrics.UnitsPerEm <= 0) return;
 
-        var colorTables = ColorGlyphTables.Get(run.Face);
+        var colorTables = GetColorTables(run.Face);
         if (!GlyphRasterizer.TryPlan(run, _state.Ctm, aa, out var plan, out bool visible))
         {
             if (!colorTables.HasOpenTypeColorTables)
@@ -134,6 +156,58 @@ internal sealed partial class RasterContext
         var bounds = clip.Bounds;
         var glyphs = run.Glyphs;
         bool hasColorTables = colorTables.HasOpenTypeColorTables;
+        if (!hasColorTables)
+        {
+            // 非彩色字形快路径：复用 FaceFastBucket 直映表，跳过每字符 GlyphKey 构造与字典哈希探查
+            var face = run.Face;
+            var variation = run.Variation;
+            var positions = run.Positions;
+            float scale = plan.Scale;
+            float tx = origin.X * scale + plan.TranslateX;
+            float ty = origin.Y * scale + plan.TranslateY;
+            var bucket = GetFastBucket(face, variation, plan.SizeBucket, plan.Style, plan.BoldBucket);
+            var fastMasks = bucket.Masks;
+            for (int i = 0; i < run.Count; i++)
+            {
+                var p = positions[i];
+                float dx = p.X * scale + tx;
+                float dy = p.Y * scale + ty;
+                if (!(Math.Abs(dx) < 1e7f && Math.Abs(dy) < 1e7f)) continue;
+                float fx = MathF.Floor(dx);
+                int ix = (int)fx;
+                int sub = (int)((dx - fx) * GlyphKey.SubpixelSteps + 0.5f);
+                if (sub >= GlyphKey.SubpixelSteps) { ix++; sub = 0; }
+                int iy = (int)MathF.Floor(dy + 0.5f);
+
+                ushort gid = glyphs[i];
+                GlyphMask? mask = gid < GlyphCache.FaceFastBucket.FastGlyphLimit ? fastMasks[(gid << 2) | sub] : null;
+                if (mask is not null)
+                {
+                    _glyphCache.RecordFastHit(mask);
+                }
+                else
+                {
+                    var key = new GlyphKey(face, variation, gid, plan.SizeBucket, (byte)sub, plan.Style, plan.BoldBucket);
+                    if (!_glyphCache.TryGet(key, out mask))
+                    {
+                        if (GlyphRasterizer.IsCulled(plan, ix, iy, bounds)) continue;
+                        mask = _glyphRasterizer.Rasterize(key);
+                        _glyphCache.Add(mask);
+                    }
+                }
+                if (mask.TooLarge)
+                {
+                    DrawGlyphsAsPath(run, origin, i, 1, paint, brush, aa);
+                    sink = null;
+                    continue;
+                }
+                if (mask.IsEmpty) continue;
+                sink ??= PrepareSink(paint, brush);
+                if (sink == null) return;
+                CompositeGlyphMask(mask, ix + mask.Left, iy + mask.Top, bounds, sink);
+            }
+            return;
+        }
         for (int i = 0; i < run.Count; i++)
         {
             if (!GlyphRasterizer.TryPlace(plan, origin, i, out var key, out int ix, out int iy)) continue;

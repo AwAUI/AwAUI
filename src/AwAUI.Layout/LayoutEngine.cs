@@ -813,6 +813,32 @@ public sealed partial class LayoutEngine
     }
 
     /// <summary>
+    /// 零拷贝快路径：当直接子节点均不含 <c>display: none</c>、<c>display: contents</c> 且无需按 <c>order</c> 重排时，
+    /// 直接返回 <see cref="LayoutNode.ChildList"/>（不租借/复制/清空临时列表，也省去二次 <c>SortByOrder</c> 扫描）。
+    /// 调用方只在 <paramref name="rented"/> 为 true 时调用 <see cref="ReturnList"/>。
+    /// </summary>
+    List<LayoutNode> GetEffectiveChildren(LayoutNode node, bool perform, bool sortByOrder, out bool rented)
+    {
+        var raw = node.ChildList;
+        int n = raw.Count;
+        for (int i = 0; i < n; i++)
+        {
+            var s = raw[i].Style;
+            var d = s.Display;
+            if (d == Display.None || d == Display.Contents || (sortByOrder && s.Order != 0))
+            {
+                var list = RentList();
+                CollectChildren(node, list, perform);
+                if (sortByOrder) SortByOrder(list);
+                rented = true;
+                return list;
+            }
+        }
+        rented = false;
+        return raw;
+    }
+
+    /// <summary>
     /// 收集参与布局的盒子节点：跳过 display:none（完整布局时把其子树清零），展开 display:contents。
     /// </summary>
     void CollectChildren(LayoutNode node, List<LayoutNode> list, bool perform)

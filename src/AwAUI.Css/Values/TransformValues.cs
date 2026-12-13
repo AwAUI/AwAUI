@@ -417,12 +417,17 @@ public static class CssTransforms
     public static Matrix4x4 GetTransform(ComputedStyle style, Rect referenceBox)
     {
         if (style is null) throw new ArgumentNullException(nameof(style));
+        return GetTransform(style, referenceBox, style.Transform);
+    }
+
+    internal static Matrix4x4 GetTransform(ComputedStyle style, Rect referenceBox, CssTransformList transform)
+    {
         float w = referenceBox.Width, h = referenceBox.Height;
         var origin = style.TransformOrigin;
         float ox = referenceBox.X + origin.X.Resolve(w), oy = referenceBox.Y + origin.Y.Resolve(h), oz = origin.Z;
         // 列向量的 T(o)·Translate·Rotate·Scale·F1…Fn·T(-o) 对应行向量的逆序乘积
         var m = Matrix4x4.CreateTranslation(-ox, -oy, -oz);
-        if (!style.Transform.IsNone) m *= style.Transform.ToMatrix(w, h);
+        if (!transform.IsNone) m *= transform.ToMatrix(w, h);
         var s = style.Scale;
         if (!s.IsNone) m *= Matrix4x4.CreateScale(s.X, s.Y, s.Z);
         var r = style.Rotate;

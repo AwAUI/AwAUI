@@ -615,39 +615,42 @@ public sealed partial class RenderPipeline
     }
 
     /// <summary>
-    /// 树上是否存在任何 <c>position: sticky</c> 的元素。纯滚动快路径的全局保守检查：粘性元素相对滚动视口固定，
-    /// 其像素不随容器整体平移。线性遍历，只在存在纯滚动候选时每帧做一次。
+    /// 树上是否存在任何 <c>position: sticky</c> 的元素。使用 <see cref="_stickyElements"/> 跟踪集合，无 sticky 时 O(1) 返回，
+    /// 避免每次纯滚动帧遍历整棵元素树；存在候选时顺带惰性清理已卸载或不再是 sticky 的项。
     /// </summary>
     bool HasAnyStickyElement()
     {
-        var root = _root?.RootElement;
-        if (root is null) return false;
-        var stack = _probeStack;
-        stack.Clear();
-        stack.Push(root);
-        while (stack.Count > 0)
+        if (_stickyElements.Count == 0) return false;
+        var root = _root;
+        if (root is null)
         {
-            var e = stack.Pop();
-            if (e.Render?.Style is { Position: CssPosition.Sticky }) return true;
-            var children = e.Children;
-            for (int i = 0; i < children.Count; i++) stack.Push(children[i]);
+            _stickyElements.Clear();
+            return false;
         }
-        return false;
+        List<Element>? stale = null;
+        bool found = false;
+        foreach (var e in _stickyElements)
+        {
+            if (!e.IsAttached || !ReferenceEquals(e.Root, root) || e.Render?.Style is not { Position: CssPosition.Sticky })
+                (stale ??= new()).Add(e);
+            else
+                found = true;
+        }
+        if (stale is not null)
+            for (int i = 0; i < stale.Count; i++) _stickyElements.Remove(stale[i]);
+        return found;
     }
 
     /// <summary>容器子树里是否有 <c>position: sticky</c> 的后代（保守：粘性内容不随容器像素平移）。</summary>
     bool HasStickyDescendant(Element container)
     {
-        var stack = _probeStack;
-        stack.Clear();
-        var children = container.Children;
-        for (int i = 0; i < children.Count; i++) stack.Push(children[i]);
-        while (stack.Count > 0)
+        if (_stickyElements.Count == 0) return false;
+        var root = _root;
+        foreach (var e in _stickyElements)
         {
-            var e = stack.Pop();
-            if (e.Render?.Style is { Position: CssPosition.Sticky }) return true;
-            var gc = e.Children;
-            for (int i = 0; i < gc.Count; i++) stack.Push(gc[i]);
+            if (!e.IsAttached || !ReferenceEquals(e.Root, root) || e.Render?.Style is not { Position: CssPosition.Sticky }) continue;
+            for (var p = e.Parent; p is not null; p = p.Parent)
+                if (ReferenceEquals(p, container)) return true;
         }
         return false;
     }

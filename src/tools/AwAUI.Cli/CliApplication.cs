@@ -237,7 +237,9 @@ public static class CliApplication
         string? template = null;
         string? templateRoot = null;
         bool force = false;
+        bool list = false;
         bool endOfOptions = false;
+        var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         for (int i = 0; i < args.Count; i++)
         {
@@ -255,6 +257,10 @@ public static class CliApplication
                     case "--help":
                         output.Write(NewHelp);
                         return ExitSuccess;
+                    case "-l":
+                    case "--list":
+                        list = true;
+                        break;
                     case "-o":
                     case "--output":
                         if (++i >= args.Count)
@@ -285,6 +291,99 @@ public static class CliApplication
                     case "--force":
                         force = true;
                         break;
+                    case "--platforms":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 --platforms 缺少平台列表（如 desktop,browser,ios,android,harmony 或 all）。");
+                            return ExitFailure;
+                        }
+                        if (!ApplyPlatformsParameter(args[i], parameters, error))
+                            return ExitFailure;
+                        break;
+                    case "--desktop":
+                        parameters["Desktop"] = "true";
+                        break;
+                    case "--no-desktop":
+                        parameters["Desktop"] = "false";
+                        break;
+                    case "--browser":
+                        parameters["Browser"] = "true";
+                        break;
+                    case "--no-browser":
+                        parameters["Browser"] = "false";
+                        break;
+                    case "--ios":
+                        parameters["Ios"] = "true";
+                        break;
+                    case "--no-ios":
+                        parameters["Ios"] = "false";
+                        break;
+                    case "--android":
+                        parameters["Android"] = "true";
+                        break;
+                    case "--no-android":
+                        parameters["Android"] = "false";
+                        break;
+                    case "--harmony":
+                        parameters["Harmony"] = "true";
+                        break;
+                    case "--no-harmony":
+                        parameters["Harmony"] = "false";
+                        break;
+                    case "--ui":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 --ui 缺少组件栈名称（shadcn | fluent）。");
+                            return ExitFailure;
+                        }
+                        string ui = args[i].Trim().ToLowerInvariant();
+                        if (ui is not ("shadcn" or "fluent"))
+                        {
+                            error.WriteLine("awaui: --ui 只支持 shadcn 或 fluent，实际为 '" + args[i] + "'。");
+                            return ExitFailure;
+                        }
+                        parameters["UiStack"] = ui;
+                        break;
+                    case "--mvvm":
+                        parameters["IncludeMvvm"] = "true";
+                        break;
+                    case "--no-mvvm":
+                        parameters["IncludeMvvm"] = "false";
+                        break;
+                    case "--tests":
+                        parameters["IncludeTests"] = "true";
+                        break;
+                    case "--no-tests":
+                        parameters["IncludeTests"] = "false";
+                        break;
+                    case "--devtools":
+                        parameters["IncludeDevTools"] = "true";
+                        break;
+                    case "--no-devtools":
+                        parameters["IncludeDevTools"] = "false";
+                        break;
+                    case "--framework":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 --framework 缺少目标框架（net10.0 | net11.0）。");
+                            return ExitFailure;
+                        }
+                        string fw = args[i].Trim();
+                        if (fw is not ("net10.0" or "net11.0"))
+                        {
+                            error.WriteLine("awaui: --framework 只支持 net10.0 或 net11.0，实际为 '" + args[i] + "'。");
+                            return ExitFailure;
+                        }
+                        parameters["Framework"] = fw;
+                        break;
+                    case "--bundle-id":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 --bundle-id 缺少包标识。");
+                            return ExitFailure;
+                        }
+                        parameters["BundleId"] = args[i].Trim();
+                        break;
                     default:
                         error.WriteLine("awaui: 未知选项 '" + arg + "'。");
                         error.Write(NewHelp);
@@ -301,6 +400,9 @@ public static class CliApplication
             name = arg;
         }
 
+        if (list)
+            return new NewProjectCommand().ListTemplates(templateRoot, output, error);
+
         if (string.IsNullOrWhiteSpace(name))
         {
             error.WriteLine("awaui: new 需要项目名。");
@@ -309,8 +411,73 @@ public static class CliApplication
         }
 
         return new NewProjectCommand().Execute(
-            new NewProjectOptions(name!, outputDirectory ?? Environment.CurrentDirectory, template ?? "awaui-app", templateRoot, force),
+            new NewProjectOptions(
+                name!,
+                outputDirectory ?? Environment.CurrentDirectory,
+                template ?? "awaui-app",
+                templateRoot,
+                force,
+                parameters.Count > 0 ? parameters : null),
             output, error);
+    }
+
+    static bool ApplyPlatformsParameter(string raw, Dictionary<string, string> parameters, TextWriter error)
+    {
+        parameters["Desktop"] = "false";
+        parameters["Browser"] = "false";
+        parameters["Ios"] = "false";
+        parameters["Android"] = "false";
+        parameters["Harmony"] = "false";
+
+        int selected = 0;
+        foreach (string part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            switch (part.ToLowerInvariant())
+            {
+                case "all":
+                    parameters["Desktop"] = "true";
+                    parameters["Browser"] = "true";
+                    parameters["Ios"] = "true";
+                    parameters["Android"] = "true";
+                    parameters["Harmony"] = "true";
+                    selected = 5;
+                    break;
+                case "desktop":
+                    parameters["Desktop"] = "true";
+                    selected++;
+                    break;
+                case "browser":
+                case "web":
+                case "wasm":
+                    parameters["Browser"] = "true";
+                    selected++;
+                    break;
+                case "ios":
+                    parameters["Ios"] = "true";
+                    selected++;
+                    break;
+                case "android":
+                    parameters["Android"] = "true";
+                    selected++;
+                    break;
+                case "harmony":
+                case "harmonyos":
+                case "ohos":
+                    parameters["Harmony"] = "true";
+                    selected++;
+                    break;
+                default:
+                    error.WriteLine("awaui: 未知平台 '" + part + "'。支持: desktop, browser, ios, android, harmony, all。");
+                    return false;
+            }
+        }
+
+        if (selected == 0)
+        {
+            error.WriteLine("awaui: --platforms 至少需要选择一个平台（desktop, browser, ios, android, harmony 或 all）。");
+            return false;
+        }
+        return true;
     }
 
     static int RunInit(List<string> args, TextWriter output, TextWriter error)
@@ -795,14 +962,27 @@ public static class CliApplication
     const string NewHelp =
         "用法: awaui new [选项] <项目名>\n" +
         "\n" +
-        "从模板创建项目。默认模板为 awaui-app（桌面）。\n" +
+        "从模板创建项目。默认模板为 awaui-app（桌面）；跨端多端模板为 awaui-cross。\n" +
         "\n" +
         "选项:\n" +
-        "  -o, --output <目录>     输出目录（默认当前目录）\n" +
-        "  -t, --template <名称>   模板的 shortName（默认 awaui-app）\n" +
-        "      --templates <目录>  模板根目录（默认从仓库结构自动查找）\n" +
-        "  -f, --force             目标目录非空时覆盖同名文件\n" +
-        "  -h, --help              显示帮助\n";
+        "  -l, --list                 列出所有可用模板\n" +
+        "  -o, --output <目录>        输出目录（默认当前目录）\n" +
+        "  -t, --template <名称>      模板的 shortName（默认 awaui-app）\n" +
+        "      --templates <目录>     模板根目录（默认从仓库结构自动查找）\n" +
+        "      --platforms <列表>     多端模板目标平台，逗号分隔：desktop,browser,ios,android,harmony 或 all\n" +
+        "      --desktop/--no-desktop 开关桌面端头项目\n" +
+        "      --browser/--no-browser 开关 WebAssembly 浏览器端头项目\n" +
+        "      --ios/--no-ios         开关 iOS 端头项目\n" +
+        "      --android/--no-android 开关 Android 端头项目\n" +
+        "      --harmony/--no-harmony 开关 HarmonyOS NEXT 端头项目\n" +
+        "      --ui <shadcn|fluent>   选择 UI 组件栈（默认按模板决定）\n" +
+        "      --mvvm/--no-mvvm       开关 AwAUI.Mvvm 视图模型脚手架\n" +
+        "      --tests/--no-tests     开关 AwAUI.Headless 单元测试项目\n" +
+        "      --devtools/--no-devtools 开关桌面端 F12 DevTools\n" +
+        "      --framework <TFM>      目标框架（net10.0 | net11.0）\n" +
+        "      --bundle-id <标识>     移动端 / 鸿蒙应用包标识（如 com.example.myapp）\n" +
+        "  -f, --force                目标目录非空时覆盖同名文件\n" +
+        "  -h, --help                 显示帮助\n";
 
     const string InitHelp =
         "用法: awaui init [选项] [目录]\n" +

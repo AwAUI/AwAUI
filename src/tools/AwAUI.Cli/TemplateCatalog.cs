@@ -47,13 +47,24 @@ public sealed class TemplateException : Exception
 /// <summary>一个可用的项目模板（来自 <c>.template.config/template.json</c>）。</summary>
 public sealed class ProjectTemplate
 {
-    internal ProjectTemplate(string directoryPath, string identity, string name, string sourceName, IReadOnlyList<string> shortNames)
+    internal ProjectTemplate(
+        string directoryPath,
+        string identity,
+        string name,
+        string sourceName,
+        IReadOnlyList<string> shortNames,
+        string? description = null,
+        IReadOnlyList<TemplateSymbol>? symbols = null,
+        IReadOnlyList<TemplateSourceModifier>? modifiers = null)
     {
         DirectoryPath = directoryPath;
         Identity = identity;
         Name = name;
         SourceName = sourceName;
         ShortNames = shortNames;
+        Description = description;
+        Symbols = symbols ?? Array.Empty<TemplateSymbol>();
+        Modifiers = modifiers ?? Array.Empty<TemplateSourceModifier>();
     }
 
     /// <summary>模板目录的绝对路径。</summary>
@@ -65,11 +76,20 @@ public sealed class ProjectTemplate
     /// <summary>显示名（<c>name</c>）。</summary>
     public string Name { get; }
 
+    /// <summary>描述（<c>description</c>）。</summary>
+    public string? Description { get; }
+
     /// <summary>内容中用作项目名的令牌（<c>sourceName</c>）。</summary>
     public string SourceName { get; }
 
     /// <summary><c>shortName</c>，可多个。</summary>
     public IReadOnlyList<string> ShortNames { get; }
+
+    /// <summary><c>template.json</c> 中的参数、计算和生成符号。</summary>
+    public IReadOnlyList<TemplateSymbol> Symbols { get; }
+
+    /// <summary><c>template.json</c> 中 <c>sources[].modifiers[]</c> 的条件排除规则。</summary>
+    public IReadOnlyList<TemplateSourceModifier> Modifiers { get; }
 }
 
 /// <summary>
@@ -232,7 +252,8 @@ public static class TemplateCatalog
         if (shortNames.Count == 0)
             throw new TemplateException("模板配置的 shortName 为空: " + configPath);
 
-        return new ProjectTemplate(directory, identity, name, sourceName, shortNames);
+        var (symbols, modifiers, description) = TemplateProcessor.ReadMetadata(configPath);
+        return new ProjectTemplate(directory, identity, name, sourceName, shortNames, description, symbols, modifiers);
     }
 
     static List<string> ParseShortNames(ShortNameSpec spec, string configPath) => spec switch
