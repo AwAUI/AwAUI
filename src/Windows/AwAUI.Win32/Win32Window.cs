@@ -610,6 +610,34 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     }
 
     bool _dropTargetAttempted;
+    Win32DirectManipulation? _directManipulation;
+    bool _directManipulationAttempted;
+
+    internal PointerButtons CurrentButtons => _buttons;
+    internal TimeSpan ElapsedTime => _platform.Clock.Elapsed;
+
+    internal Point CurrentCursorPositionOrFallback(Point fallback)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return fallback;
+        POINT pt;
+        if (User32.GetCursorPos(&pt) == 0) return fallback;
+        User32.ScreenToClient(_hwnd, &pt);
+        return ClientPoint(pt.X, pt.Y);
+    }
+
+    internal void DispatchDirectManipulationWheel(in RawPointerEvent e) => Events?.OnPointer(e);
+
+    internal void DispatchDirectManipulationGesture(in RawGestureEvent e) =>
+        (Events as IWindowGestureEvents)?.OnGesture(e);
+
+    /// <summary>初始化 DirectManipulation（精密触控板相位与捏合缩放）；不可用时静默退回 WM_POINTERWHEEL。</summary>
+    void TryInitDirectManipulation()
+    {
+        if (_directManipulationAttempted || _closed || _hwnd == IntPtr.Zero) return;
+        _directManipulationAttempted = true;
+        if (!_platform.OleAvailable) return;
+        _directManipulation = Win32DirectManipulation.TryCreate(this, _hwnd, _clientPx.Width, _clientPx.Height);
+    }
 
     /// <summary>注册 OLE 拖放目标；OLE 不可用或注册失败时窗口只是不接受拖放。</summary>
     void TryRegisterDropTarget()
@@ -1014,7 +1042,11 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     void UpdateClientSize()
     {
         RECT rc;
-        if (User32.GetClientRect(_hwnd, &rc) != 0) _clientPx = new PixelSize(rc.Width, rc.Height);
+        if (User32.GetClientRect(_hwnd, &rc) != 0)
+        {
+            _clientPx = new PixelSize(rc.Width, rc.Height);
+            _directManipulation?.Resize(_clientPx.Width, _clientPx.Height);
+        }
     }
 
     void CheckResize()
@@ -1210,6 +1242,10 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 if (OnPointerWheel(msg == WM_POINTERHWHEEL, wParam, lParam)) return IntPtr.Zero;
                 break;
 
+            case DM_POINTERHITTEST:
+                if (OnDirectManipulationHitTest(wParam)) return IntPtr.Zero;
+                break;
+
             case WM_MOUSEMOVE:
                 if (!ShouldIgnoreSyntheticMouseMessage()) OnMouseMove(wParam, lParam);
                 return IntPtr.Zero;
@@ -1313,6 +1349,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             case WM_KILLFOCUS:
                 _chars.Reset();
                 _ignoreWmChar = false;
+                _directManipulation?.OnFocusLost();
                 Events?.OnFocusChanged(false);
                 _accessibility?.OnWindowFocusChanged(false);
                 return IntPtr.Zero;
@@ -1353,6 +1390,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     void Paint()
     {
         CheckResize();
+        _directManipulation?.Update();
         _surface.ResetFramePresented();
         _inPaint = true;
         try
@@ -1376,6 +1414,15 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (!_dropTargetAttempted && !_closed)
         {
             _platform.Dispatcher.Post(TryRegisterDropTarget);
+        }
+        if (!_directManipulationAttempted && !_closed)
+        {
+            _platform.Dispatcher.Post(TryInitDirectManipulation);
+        }
+
+        if (_directManipulation is { NeedsUpdate: true } && !_closed)
+        {
+            _framePending = true;
         }
 
         if (_framePending && !_closed)
@@ -1411,6 +1458,12 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         _tracking = false;
         // 窗口销毁前解除输入法关联并销毁自建的输入上下文
         _textInput?.Release(_hwnd);
+        // DirectManipulation 必须在窗口销毁与 OLE 反初始化之前释放
+        if (_directManipulation is not null)
+        {
+            _directManipulation.Dispose();
+            _directManipulation = null;
+        }
         // OLE 拖放目标必须在窗口销毁前注销
         if (_dropTarget is not null)
         {
@@ -1592,6 +1645,20 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     }
 
     /// <summary>
+    /// DM_POINTERHITTEST：仅把精密触控板（PT_TOUCHPAD）触点交给 DirectManipulation 接管，
+    /// 触摸屏与手写笔继续走原生 WM_POINTER* 路径，保证多点触摸识别器不受影响。
+    /// </summary>
+    bool OnDirectManipulationHitTest(IntPtr wParam)
+    {
+        uint pointerId = (uint)LoWord(wParam);
+        if (!TryGetPointerInfo(pointerId, out var info)) return false;
+        if (info.pointerType != Win32Pointer.TypeTouchpad) return false;
+        TryInitDirectManipulation();
+        if (_directManipulation is null) return false;
+        return _directManipulation.OnTouchpadHitTest(pointerId, CurrentCursorPositionOrFallback(_lastPosition));
+    }
+
+    /// <summary>
     /// WM_POINTERWHEEL/HWHEEL：触摸板与高分辨率设备的滚动。POINTER_INFO.InputData 保留完整 32 位增量
     /// （wParam 高 16 位只是截断形式）；PT_TOUCHPAD 按连续精确设备处理。
     /// </summary>
@@ -1600,6 +1667,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         uint pointerId = (uint)LoWord(wParam);
         if (!TryGetPointerInfo(pointerId, out var info)) return false;
         if (info.pointerType is not (Win32Pointer.TypeTouch or Win32Pointer.TypePen or Win32Pointer.TypeTouchpad)) return false;
+        // DirectManipulation 正在接管精密触控板手势时忽略重复的触控板回退滚轮消息
+        if (info.pointerType == Win32Pointer.TypeTouchpad && _directManipulation is { IsActive: true }) return true;
         if (!_wheelSettingsRead) ReadWheelSettings();
 
         int raw = info.InputData != 0 ? info.InputData : (short)HiWord(wParam);

@@ -541,13 +541,95 @@ function attachPointer(w, flags, signal) {
     on('pointerleave', POINTER_LEAVE);
     on('pointercancel', POINTER_CANCEL);
 
+    let safariGestureActive = false;
+    let safariLastScale = 1;
+    let safariLastRotation = 0;
+    let safariHasRotated = false;
+    let wheelPinchActive = false;
+    let wheelPinchScale = 1;
+    let wheelPinchTimer = 0;
+    let wheelPinchLastX = 0;
+    let wheelPinchLastY = 0;
+    let wheelPinchLastMods = 0;
+
+    const endWheelPinch = () => {
+        wheelPinchTimer = 0;
+        if (!wheelPinchActive) return;
+        wheelPinchActive = false;
+        const r = w.rect || refreshCanvasRect(w);
+        if (typeof cb.OnGesture === 'function') {
+            cb.OnGesture(w.handle, 0, 3, wheelPinchLastX, wheelPinchLastY, r.width, r.height,
+                wheelPinchScale, 0, 0, 0, wheelPinchLastMods, performance.now());
+        }
+        wheelPinchScale = 1;
+    };
+
+    // Safari 原生触控板捏合 / 旋转手势（非标准 GestureEvent）
+    const sendSafariGesture = (phase, e) => {
+        e.preventDefault();
+        const r = w.rect || refreshCanvasRect(w);
+        const ox = (typeof e.clientX === 'number' ? e.clientX : r.left) - r.left;
+        const oy = (typeof e.clientY === 'number' ? e.clientY : r.top) - r.top;
+        const scale = typeof e.scale === 'number' && Number.isFinite(e.scale) && e.scale > 0 ? e.scale : 1;
+        const rot = typeof e.rotation === 'number' && Number.isFinite(e.rotation) ? e.rotation : 0;
+        const mods = modifiers(e);
+        if (phase === 1) {
+            safariGestureActive = true;
+            safariLastScale = 1;
+            safariLastRotation = 0;
+            safariHasRotated = false;
+        }
+        const deltaScale = scale - safariLastScale;
+        const deltaRot = rot - safariLastRotation;
+        safariLastScale = scale;
+        safariLastRotation = rot;
+        if (typeof cb.OnGesture === 'function') {
+            cb.OnGesture(w.handle, 0, phase, ox, oy, r.width, r.height, scale, deltaScale, 0, 0, mods, e.timeStamp);
+            if (safariHasRotated || Math.abs(deltaRot) > 0.001) {
+                const rotPhase = phase === 3 ? 3 : (safariHasRotated ? 2 : 1);
+                safariHasRotated = true;
+                cb.OnGesture(w.handle, 1, rotPhase, ox, oy, r.width, r.height, 1, 0, rot, deltaRot, mods, e.timeStamp);
+            }
+        }
+        if (phase === 3) {
+            safariGestureActive = false;
+            safariHasRotated = false;
+        }
+    };
+
+    canvas.addEventListener('gesturestart', (e) => sendSafariGesture(1, e), { passive: false, signal });
+    canvas.addEventListener('gesturechange', (e) => sendSafariGesture(2, e), { passive: false, signal });
+    canvas.addEventListener('gestureend', (e) => sendSafariGesture(3, e), { passive: false, signal });
+
     canvas.addEventListener('wheel', (e) => {
         e.preventDefault(); // 页面不随之滚动；Ctrl+滚轮（触控板捏合）也不缩放页面
         const r = w.rect || refreshCanvasRect(w);
+        const ox = e.clientX - r.left;
+        const oy = e.clientY - r.top;
+        // Chromium / Firefox 把触控板双指捏合编码为 ctrlKey=true 的像素级 wheel 事件
+        if (e.ctrlKey && e.deltaMode === 0 && !safariGestureActive && typeof cb.OnGesture === 'function') {
+            const phase = wheelPinchActive ? 2 : 1;
+            if (!wheelPinchActive) {
+                wheelPinchActive = true;
+                wheelPinchScale = 1;
+            }
+            const factor = Math.exp(-Math.max(-100, Math.min(100, e.deltaY)) * 0.01);
+            const nextScale = Math.max(0.001, Math.min(1000, wheelPinchScale * factor));
+            const deltaScale = nextScale - wheelPinchScale;
+            wheelPinchScale = nextScale;
+            wheelPinchLastX = ox;
+            wheelPinchLastY = oy;
+            wheelPinchLastMods = modifiers(e);
+            cb.OnGesture(w.handle, 0, phase, ox, oy, r.width, r.height, nextScale, deltaScale, 0, 0, wheelPinchLastMods, e.timeStamp);
+            if (wheelPinchTimer) clearTimeout(wheelPinchTimer);
+            wheelPinchTimer = setTimeout(endWheelPinch, 150);
+            return;
+        }
         const legacy = typeof e.wheelDeltaY === 'number' ? e.wheelDeltaY : NaN;
-        cb.OnWheel(w.handle, e.clientX - r.left, e.clientY - r.top, r.width, r.height, e.deltaX, e.deltaY, e.deltaMode,
+        cb.OnWheel(w.handle, ox, oy, r.width, r.height, e.deltaX, e.deltaY, e.deltaMode,
             legacy, e.buttons, modifiers(e), e.timeStamp);
     }, { passive: false, signal });
+    signal.addEventListener('abort', () => { if (wheelPinchTimer) { clearTimeout(wheelPinchTimer); wheelPinchTimer = 0; } });
 }
 
 // ------------------------------------------------------------------ HTML5 拖放目标

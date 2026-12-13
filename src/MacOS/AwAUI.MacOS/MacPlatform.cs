@@ -214,6 +214,7 @@ public sealed class MacPlatform : PlatformBackend
             "mouseDown:", "mouseUp:", "mouseDragged:", "mouseMoved:", "mouseEntered:", "mouseExited:",
             "rightMouseDown:", "rightMouseUp:", "rightMouseDragged:", "otherMouseDown:", "otherMouseUp:", "otherMouseDragged:",
             "scrollWheel:", "tabletPoint:", "tabletProximity:", "pressureChangeWithEvent:",
+            "magnifyWithEvent:", "rotateWithEvent:", "swipeWithEvent:", "smartMagnifyWithEvent:",
             "touchesBeganWithEvent:", "touchesMovedWithEvent:", "touchesEndedWithEvent:", "touchesCancelledWithEvent:",
             "keyDown:", "keyUp:", "flagsChanged:",
         };

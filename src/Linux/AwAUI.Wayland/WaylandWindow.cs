@@ -823,6 +823,8 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     // ---------------------------------------------------------------- Internal event dispatchers
 
     internal void DispatchPointer(in RawPointerEvent e) => Events?.OnPointer(e);
+
+    internal void DispatchGesture(in RawGestureEvent e) => (Events as IWindowGestureEvents)?.OnGesture(e);
     internal void DispatchKey(in RawKeyEvent e) => Events?.OnKey(e);
     internal void DispatchTextInput(string text) => Events?.OnTextInput(text);
     internal void DispatchFocusChanged(bool focused) => Events?.OnFocusChanged(focused);

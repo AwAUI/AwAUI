@@ -152,6 +152,7 @@ internal static class RuntimeElements
         ["pinch"] = new("OnPinch", "PinchEvent"),
         ["rotate"] = new("OnRotate", "RotateEvent"),
         ["edgeswipe"] = new("OnEdgeSwipe", "EdgeSwipeEvent"),
+        ["smartmagnify"] = new("OnSmartMagnify", "SmartMagnifyEvent"),
         ["scroll"] = new("OnScroll", "ScrollEvent"),
         ["wheel"] = new("OnWheel", "WheelEvent"),
     };
@@ -168,7 +169,7 @@ internal static class RuntimeElements
     [
         with(StringComparer.Ordinal),
         "Event", "PointerEvent", "KeyEvent", "FocusEvent", "InputEvent", "SubmitEvent", "TapEvent", "PanEvent",
-        "LongPressEvent", "DoubleTapEvent", "SwipeEvent", "PinchEvent", "RotateEvent", "EdgeSwipeEvent", "ScrollEvent", "WheelEvent",
+        "LongPressEvent", "DoubleTapEvent", "SwipeEvent", "PinchEvent", "RotateEvent", "EdgeSwipeEvent", "SmartMagnifyEvent", "ScrollEvent", "WheelEvent",
     ];
 
     /// <summary>ARIA 角色名 → <c>AwAUI.UI.Role</c> 成员名。</summary>

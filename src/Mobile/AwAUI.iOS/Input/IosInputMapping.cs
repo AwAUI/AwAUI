@@ -305,4 +305,77 @@ public static class IosInputMapping
             PointerType.Mouse);
         return true;
     }
+
+    static bool TryMapGesturePhase(int gestureState, out RawGesturePhase phase)
+    {
+        switch (gestureState)
+        {
+            case GestureStateBegan: phase = RawGesturePhase.Began; return true;
+            case GestureStateChanged: phase = RawGesturePhase.Changed; return true;
+            case GestureStateEnded: phase = RawGesturePhase.Ended; return true;
+            case GestureStateCancelled: phase = RawGesturePhase.Cancelled; return true;
+            default: phase = RawGesturePhase.None; return false;
+        }
+    }
+
+    /// <summary>把 iPadOS 触控板捏合手势（<c>UIPinchGestureRecognizer</c>）映射为 <see cref="RawGestureEvent"/>。</summary>
+    public static bool TryCreateTrackpadPinchEvent(
+        int gestureState,
+        double x,
+        double y,
+        double scale,
+        double lastScale,
+        long modifierFlags,
+        double timestampSeconds,
+        out RawGestureEvent gestureEvent)
+    {
+        if (!TryMapGesturePhase(gestureState, out var phase))
+        {
+            gestureEvent = default;
+            return false;
+        }
+        float cur = RawGestureEvent.SanitizeScale((float)scale);
+        float prev = phase == RawGesturePhase.Began ? 1f : RawGestureEvent.SanitizeScale((float)lastScale);
+        var ts = TimeSpan.FromSeconds(double.IsNaN(timestampSeconds) || timestampSeconds < 0 ? 0 : timestampSeconds);
+        gestureEvent = RawGestureEvent.CreatePinch(
+            phase,
+            new Point((float)Sanitize(x), (float)Sanitize(y)),
+            cur,
+            cur - prev,
+            MapModifiers(modifierFlags),
+            ts,
+            fingerCount: 2);
+        return true;
+    }
+
+    /// <summary>把 iPadOS 触控板旋转手势（<c>UIRotationGestureRecognizer</c>，弧度顺时针正）映射为 <see cref="RawGestureEvent"/>。</summary>
+    public static bool TryCreateTrackpadRotateEvent(
+        int gestureState,
+        double x,
+        double y,
+        double rotationRadians,
+        double lastRotationRadians,
+        long modifierFlags,
+        double timestampSeconds,
+        out RawGestureEvent gestureEvent)
+    {
+        if (!TryMapGesturePhase(gestureState, out var phase))
+        {
+            gestureEvent = default;
+            return false;
+        }
+        const double radToDeg = 180.0 / Math.PI;
+        float curDeg = RawGestureEvent.SanitizeFinite((float)(Sanitize(rotationRadians) * radToDeg));
+        float prevDeg = phase == RawGesturePhase.Began ? 0f : RawGestureEvent.SanitizeFinite((float)(Sanitize(lastRotationRadians) * radToDeg));
+        var ts = TimeSpan.FromSeconds(double.IsNaN(timestampSeconds) || timestampSeconds < 0 ? 0 : timestampSeconds);
+        gestureEvent = RawGestureEvent.CreateRotate(
+            phase,
+            new Point((float)Sanitize(x), (float)Sanitize(y)),
+            curDeg,
+            curDeg - prevDeg,
+            MapModifiers(modifierFlags),
+            ts,
+            fingerCount: 2);
+        return true;
+    }
 }

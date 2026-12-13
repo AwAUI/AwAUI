@@ -56,7 +56,7 @@ public readonly struct HostFrameStatistics
 /// </list>
 /// 渲染后端与文本引擎由应用传入（UI 不引用 AwAUI.Render，design/01 规则 1）。所有方法只能在 UI 线程上调用。
 /// </summary>
-public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycleEvents, IWindowMemoryPressureEvents, IWindowDragDropEvents, IWindowUserResizeEvents, IDisposable
+public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycleEvents, IWindowMemoryPressureEvents, IWindowDragDropEvents, IWindowUserResizeEvents, IWindowGestureEvents, IDisposable
 {
     readonly WindowImpl _window;
     readonly RenderTarget _target;
@@ -117,8 +117,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         Root.GpuInterop = backend.GetFeature<GpuInteropFeature>();
         Pipeline.SetViewport(window.ClientSize, (float)window.RenderScale);
         Pipeline.SetSafeArea(window.SafeAreaInsets);
-        // 滚动条样式随平台（design/21「滚动条」）
+        // 滚动条样式与触控板越界回弹随平台（design/21「滚动条」「滚动物理」）
         Pipeline.ScrollbarStyle = window.PreferredScrollbarStyle;
+        Pipeline.TrackpadBounceEnabled = window.SupportsTrackpadBounce;
         window.Events = this;
         // 输入法桥与剪贴板：焦点所在的输入框作为文本输入客户端交给窗口（design/04「IME」）
         Root.Input.TextInputMethod = window.TextInput;
@@ -1000,6 +1001,13 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         // WPF 语义：用户交互式调整尺寸之后停止自动跟随内容。程序性 SetClientSize、
         // 最大化/还原与窗口状态切换不视为用户调整（平台只报告真正的交互式 resize）。
         _sizeToContentFollows = false;
+    }
+
+    void IWindowGestureEvents.OnGesture(in RawGestureEvent e)
+    {
+        if (IsModalBlocked) return;
+        _lastPointer = e.Position;
+        Root.Input.DispatchPlatformGesture(e);
     }
 
     void IWindowLifecycleEvents.OnSurfaceLost()

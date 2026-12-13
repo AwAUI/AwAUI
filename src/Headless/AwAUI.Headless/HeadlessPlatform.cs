@@ -265,6 +265,11 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
 
     public override WindowCapabilities Capabilities => SimulatedCapabilities;
 
+    /// <summary>模拟平台是否支持触控板越界橡皮筋回弹（默认 false；设为 true 可测试 macOS 触控板回弹行为）。</summary>
+    public bool SimulatedTrackpadBounce { get; set; }
+
+    public override bool SupportsTrackpadBounce => SimulatedTrackpadBounce;
+
     /// <summary>模态阻塞计数（由 <see cref="SetModalBlocked"/> 增减）。</summary>
     public int ModalBlockCount { get; private set; }
 
@@ -561,6 +566,9 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
 
     public void SendPointer(in RawPointerEvent e) => Events?.OnPointer(e);
     public void SendKey(in RawKeyEvent e) => Events?.OnKey(e);
+
+    /// <summary>模拟平台发送一条原生触控板高级手势事件（<see cref="IWindowGestureEvents.OnGesture"/>）。</summary>
+    public void SendGesture(in RawGestureEvent e) => (Events as IWindowGestureEvents)?.OnGesture(e);
 
     // ------------------------------------------------------------ 拖放目标
 

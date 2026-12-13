@@ -140,6 +140,8 @@ public class DependencyRulesTests
             "AwAUI.Platform.IWindowMemoryPressureEvents",
             // design/04「拖放」：窗口作为拖放目标的可选回调，同样用 Events as 查询
             "AwAUI.Platform.IWindowDragDropEvents",
+            // design/21、B9：桌面 / 平板原生触控板高级手势（捏合 / 旋转 / 轻扫 / 智能缩放）的可选回调，同样用 Events as 查询
+            "AwAUI.Platform.IWindowGestureEvents",
             // design/24：移动端系统服务能力契约（返回键、触觉、分享、外部唤起、系统栏），经 GetService/GetFeature 查询
             "AwAUI.Platform.IBackButtonService",
             "AwAUI.Platform.IHapticsService",

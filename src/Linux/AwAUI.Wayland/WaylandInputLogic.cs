@@ -223,3 +223,106 @@ internal sealed class WaylandAxisTracker
         }
     }
 }
+
+/// <summary>
+/// Translates Wayland <c>zwp_pointer_gestures_v1</c> (pinch / swipe / hold) protocol events into
+/// platform-neutral <see cref="RawGestureEvent"/> (and <see cref="ScrollPhase.MayBegin"/> for hold).
+/// </summary>
+internal sealed class WaylandGestureTracker
+{
+    float _pinchScale = 1f;
+    float _accumRotation;
+    bool _hasRotated;
+    byte _pinchFingers;
+    byte _swipeFingers;
+
+    public RawGestureEvent OnPinchBegin(uint time, uint fingers, Point position, KeyModifiers modifiers)
+    {
+        _pinchScale = 1f;
+        _accumRotation = 0f;
+        _hasRotated = false;
+        _pinchFingers = ClampFingers(fingers);
+        return RawGestureEvent.CreatePinch(RawGesturePhase.Began, position, 1f, 0f, modifiers,
+            TimeSpan.FromMilliseconds(time), _pinchFingers);
+    }
+
+    /// <summary>
+    /// Wayland pinch_update carries both absolute <paramref name="scale"/> (relative to begin) and per-frame
+    /// clockwise <paramref name="rotationDeltaDegrees"/>. Emits Pinch always, and Rotate whenever rotation occurs.
+    /// </summary>
+    public void OnPinchUpdate(
+        uint time,
+        double scale,
+        double rotationDeltaDegrees,
+        Point position,
+        KeyModifiers modifiers,
+        out RawGestureEvent pinch,
+        out RawGestureEvent? rotate)
+    {
+        var ts = TimeSpan.FromMilliseconds(time);
+        float nextScale = RawGestureEvent.SanitizeScale((float)scale);
+        float deltaScale = nextScale - _pinchScale;
+        _pinchScale = nextScale;
+        pinch = RawGestureEvent.CreatePinch(RawGesturePhase.Changed, position, nextScale, deltaScale, modifiers, ts, _pinchFingers);
+
+        float rotDelta = RawGestureEvent.SanitizeFinite((float)rotationDeltaDegrees);
+        if (_hasRotated || Math.Abs(rotDelta) > 0.001f)
+        {
+            var rotPhase = _hasRotated ? RawGesturePhase.Changed : RawGesturePhase.Began;
+            _hasRotated = true;
+            _accumRotation += rotDelta;
+            rotate = RawGestureEvent.CreateRotate(rotPhase, position, _accumRotation, rotDelta, modifiers, ts, _pinchFingers);
+        }
+        else
+        {
+            rotate = null;
+        }
+    }
+
+    public void OnPinchEnd(
+        uint time,
+        bool cancelled,
+        Point position,
+        KeyModifiers modifiers,
+        out RawGestureEvent pinch,
+        out RawGestureEvent? rotate)
+    {
+        var ts = TimeSpan.FromMilliseconds(time);
+        var phase = cancelled ? RawGesturePhase.Cancelled : RawGesturePhase.Ended;
+        pinch = RawGestureEvent.CreatePinch(phase, position, _pinchScale, 0f, modifiers, ts, _pinchFingers);
+        rotate = _hasRotated
+            ? RawGestureEvent.CreateRotate(phase, position, _accumRotation, 0f, modifiers, ts, _pinchFingers)
+            : null;
+        _pinchScale = 1f;
+        _accumRotation = 0f;
+        _hasRotated = false;
+        _pinchFingers = 0;
+    }
+
+    public RawGestureEvent OnSwipeBegin(uint time, uint fingers, Point position, KeyModifiers modifiers)
+    {
+        _swipeFingers = ClampFingers(fingers);
+        return RawGestureEvent.CreateSwipe(RawGesturePhase.Began, position, 0f, 0f, modifiers,
+            TimeSpan.FromMilliseconds(time), _swipeFingers);
+    }
+
+    public RawGestureEvent OnSwipeUpdate(uint time, double dx, double dy, Point position, KeyModifiers modifiers) =>
+        RawGestureEvent.CreateSwipe(RawGesturePhase.Changed, position,
+            RawGestureEvent.SanitizeFinite((float)dx), RawGestureEvent.SanitizeFinite((float)dy),
+            modifiers, TimeSpan.FromMilliseconds(time), _swipeFingers);
+
+    public RawGestureEvent OnSwipeEnd(uint time, bool cancelled, Point position, KeyModifiers modifiers)
+    {
+        byte fingers = _swipeFingers;
+        _swipeFingers = 0;
+        return RawGestureEvent.CreateSwipe(cancelled ? RawGesturePhase.Cancelled : RawGesturePhase.Ended,
+            position, 0f, 0f, modifiers, TimeSpan.FromMilliseconds(time), fingers);
+    }
+
+    /// <summary>Touchpad hold begin: equivalent to macOS <see cref="ScrollPhase.MayBegin"/> to cancel momentum.</summary>
+    public static RawPointerEvent OnHoldBegin(uint time, Point position, PointerButtons buttons, KeyModifiers modifiers) =>
+        RawPointerEvent.CreateWheel(position, 0f, 0f, WheelDeltaMode.Pixel, precise: true,
+            ScrollPhase.MayBegin, ScrollPhase.None, buttons, modifiers, TimeSpan.FromMilliseconds(time), PointerType.Touch);
+
+    static byte ClampFingers(uint fingers) => fingers > byte.MaxValue ? byte.MaxValue : (byte)fingers;
+}

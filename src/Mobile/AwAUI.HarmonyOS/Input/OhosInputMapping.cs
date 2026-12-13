@@ -439,4 +439,33 @@ public static class OhosInputMapping
         fontScale > 0 && !double.IsNaN(fontScale) && !double.IsInfinity(fontScale)
             ? Math.Clamp(fontScale, 0.5, 4.0)
             : 1.0;
+
+    /// <summary>把 OpenHarmony 原生触控板手势回调参数转换为平台无关的 <see cref="RawGestureEvent"/>。</summary>
+    public static RawGestureEvent CreateGestureEvent(
+        RawGestureKind kind,
+        RawGesturePhase phase,
+        float physicalX,
+        float physicalY,
+        double renderScale,
+        float scale,
+        float deltaScale,
+        float rotationDegrees,
+        float deltaRotationDegrees,
+        float deltaX,
+        float deltaY,
+        byte fingerCount,
+        OhosKeyModifierFlags modifiers,
+        long timestampNanoseconds)
+    {
+        var pos = PixelsToDip(physicalX, physicalY, renderScale);
+        var mods = MapModifiers(modifiers);
+        var ts = TimeSpan.FromTicks(timestampNanoseconds / 100L);
+        return kind switch
+        {
+            RawGestureKind.Rotate => RawGestureEvent.CreateRotate(phase, pos, rotationDegrees, deltaRotationDegrees, mods, ts, fingerCount),
+            RawGestureKind.Swipe => RawGestureEvent.CreateSwipe(phase, pos, deltaX, deltaY, mods, ts, fingerCount),
+            RawGestureKind.SmartMagnify => RawGestureEvent.CreateSmartMagnify(pos, mods, ts),
+            _ => RawGestureEvent.CreatePinch(phase, pos, scale, deltaScale, mods, ts, fingerCount),
+        };
+    }
 }

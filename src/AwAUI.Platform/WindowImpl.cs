@@ -105,6 +105,12 @@ public abstract class WindowImpl : IDisposable
     /// </summary>
     public virtual ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Overlay;
 
+    /// <summary>
+    /// 平台是否启用触控板越界橡皮筋回弹（macOS 为 true，Windows / Linux 等默认 false）。
+    /// 只对带手势/惯性相位的精确触控板滚动生效，不影响普通鼠标滚轮。
+    /// </summary>
+    public virtual bool SupportsTrackpadBounce => false;
+
     /// <summary>当前窗口实例实际支持的平台能力位（design/35，D73）。默认返回 <see cref="WindowCapabilities.None"/>。</summary>
     public virtual WindowCapabilities Capabilities => WindowCapabilities.None;
 

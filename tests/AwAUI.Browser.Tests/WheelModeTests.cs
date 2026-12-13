@@ -34,4 +34,28 @@ public class WheelModeTests
         Assert.Equal(WheelDeltaMode.Page, page.WheelDeltaMode);
         Assert.Equal(-440, page.WheelDeltaY);
     }
+
+    [Fact]
+    public void Browser_gestures_translate_pinch_and_rotate_with_logical_coordinates()
+    {
+        var pinch = PointerTranslator.TranslateGesture(
+            new DomGestureSample(kind: 0, phase: 2, offsetX: 160, offsetY: 110, rectWidth: 320, rectHeight: 220,
+                scale: 1.4, deltaScale: 0.1, rotation: 0, deltaRotation: 0, modifiers: 2, timeMs: 250),
+            Client);
+        Assert.Equal(RawGestureKind.Pinch, pinch.Kind);
+        Assert.Equal(RawGesturePhase.Changed, pinch.Phase);
+        Assert.Equal(new Point(320, 220), pinch.Position);
+        Assert.Equal(1.4f, pinch.Scale, 3);
+        Assert.Equal(0.1f, pinch.DeltaScale, 3);
+        Assert.Equal(KeyModifiers.Control, pinch.Modifiers);
+
+        var rotate = PointerTranslator.TranslateGesture(
+            new DomGestureSample(kind: 1, phase: 3, offsetX: 10, offsetY: 20, rectWidth: 640, rectHeight: 440,
+                scale: 1, deltaScale: 0, rotation: 45, deltaRotation: 5, modifiers: 0, timeMs: 300),
+            Client);
+        Assert.Equal(RawGestureKind.Rotate, rotate.Kind);
+        Assert.Equal(RawGesturePhase.Ended, rotate.Phase);
+        Assert.Equal(45f, rotate.RotationDegrees, 3);
+        Assert.Equal(5f, rotate.DeltaRotationDegrees, 3);
+    }
 }

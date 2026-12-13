@@ -31,6 +31,12 @@ internal static partial class BrowserCallbacks
         Find(handle)?.HandleWheel(new DomWheelSample(offsetX, offsetY, rectWidth, rectHeight, deltaX, deltaY, deltaMode,
             legacyWheelDeltaY, buttons, modifiers, timeMs));
 
+    [JSExport]
+    internal static void OnGesture(int handle, int kind, int phase, double offsetX, double offsetY, double rectWidth,
+        double rectHeight, double scale, double deltaScale, double rotation, double deltaRotation, int modifiers, double timeMs) =>
+        Find(handle)?.HandleGesture(new DomGestureSample(kind, phase, offsetX, offsetY, rectWidth, rectHeight,
+            scale, deltaScale, rotation, deltaRotation, modifiers, timeMs));
+
     /// <summary>返回 true 时 JS 端对该 keydown/keyup 调用 preventDefault。</summary>
     [JSExport]
     internal static bool OnKey(int handle, bool down, string code, string key, int keyCode, int modifiers, bool repeat,

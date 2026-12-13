@@ -161,6 +161,8 @@ Attach event handlers to intrinsic elements or components using `@on<event>`:
 - `@oninput` / `@onchange` — Text or value changes
 - `@onkeydown` / `@onkeyup` — Keyboard events
 - `@onpointerdown` / `@onpointermove` / `@onpointerup` — Pointer events
+- `@onwheel` / `@onscroll` — Mouse wheel, precision trackpad scroll, and scroll container events
+- `@onpinch` / `@onrotate` / `@onswipe` / `@onsmartmagnify` — Touch gestures and OS-native trackpad gestures (`PinchEvent`, `RotateEvent`, `SwipeEvent`, `SmartMagnifyEvent`; trackpad gestures dispatch directly without attaching a recognizer)
 
 Handlers can be method groups (`@onclick="AddTask"`) or lambdas (`@onclick="() => _count.Value++"`).
 

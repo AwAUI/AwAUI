@@ -154,4 +154,44 @@ public class MobileInputAndInsetsTests
         var withoutKb = IosInputMapping.MergeSafeAreaWithKeyboard(-5, double.NaN, 10, 34, keyboardOverlapHeight: 0);
         Assert.Equal(new Thickness(0, 0, 10, 34), withoutKb);
     }
+
+    [Fact]
+    public void Ios_trackpad_pinch_and_rotate_translate_scale_and_radians_to_degrees()
+    {
+        Assert.True(IosInputMapping.TryCreateTrackpadPinchEvent(
+            IosInputMapping.GestureStateChanged, 80, 90, scale: 1.5, lastScale: 1.2,
+            IosInputMapping.ModifierCommand, 2.0, out var pinch));
+        Assert.Equal(RawGestureKind.Pinch, pinch.Kind);
+        Assert.Equal(RawGesturePhase.Changed, pinch.Phase);
+        Assert.Equal(1.5f, pinch.Scale, 3);
+        Assert.Equal(0.3f, pinch.DeltaScale, 3);
+        Assert.Equal(KeyModifiers.Meta, pinch.Modifiers);
+
+        Assert.True(IosInputMapping.TryCreateTrackpadRotateEvent(
+            IosInputMapping.GestureStateEnded, 80, 90, rotationRadians: Math.PI / 2.0, lastRotationRadians: Math.PI / 4.0,
+            0, 2.5, out var rotate));
+        Assert.Equal(RawGestureKind.Rotate, rotate.Kind);
+        Assert.Equal(RawGesturePhase.Ended, rotate.Phase);
+        Assert.Equal(90f, rotate.RotationDegrees, 2);
+        Assert.Equal(45f, rotate.DeltaRotationDegrees, 2);
+
+        Assert.False(IosInputMapping.TryCreateTrackpadPinchEvent(0, 0, 0, 1, 1, 0, 0, out _));
+    }
+
+    [Fact]
+    public void HarmonyOS_gesture_mapping_converts_physical_coords_and_preserves_fields()
+    {
+        var ev = AwAUI.HarmonyOS.OhosInputMapping.CreateGestureEvent(
+            RawGestureKind.Pinch, RawGesturePhase.Changed,
+            physicalX: 300f, physicalY: 600f, renderScale: 3.0,
+            scale: 1.25f, deltaScale: 0.05f, rotationDegrees: 0f, deltaRotationDegrees: 0f,
+            deltaX: 0f, deltaY: 0f, fingerCount: 2,
+            AwAUI.HarmonyOS.OhosKeyModifierFlags.Shift, timestampNanoseconds: 50_000_000L);
+        Assert.Equal(RawGestureKind.Pinch, ev.Kind);
+        Assert.Equal(RawGesturePhase.Changed, ev.Phase);
+        Assert.Equal(new Point(100f, 200f), ev.Position);
+        Assert.Equal(1.25f, ev.Scale, 3);
+        Assert.Equal(KeyModifiers.Shift, ev.Modifiers);
+        Assert.Equal(TimeSpan.FromMilliseconds(50), ev.Timestamp);
+    }
 }

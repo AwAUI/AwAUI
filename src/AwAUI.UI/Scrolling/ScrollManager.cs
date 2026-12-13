@@ -192,6 +192,9 @@ internal sealed class ScrollManager
             else ScheduleWakeup(c._gestureStaleAt);
         }
         c.SetOffset(x, y);
+        // 触控板手势或惯性结束（含超时兜底）时若仍处于越界状态，启动弹簧回弹
+        if (gestureEnded && !c._dragging && c._simX is null && c._simY is null)
+            StartBounceBackIfOutOfRange(c, now);
         // 一次用户输入结束（惯性 / 滚轮动画 / 触控板手势）：尝试吸附到最近的吸附点
         if (c._snapEligible && !c._dragging && !c._gesture && c._simX is null && c._simY is null
             && (gestureEnded || hadSimulation))
@@ -558,12 +561,92 @@ internal sealed class ScrollManager
     ScrollController? _latched;
     double _latchedEndedAt = double.PositiveInfinity;
     const double MomentumHandoffSeconds = 0.15;
+    static readonly BouncingPhysics s_trackpadBouncing = new();
 
     void ClearLatch()
     {
         _latched = null;
         _latchedEndedAt = double.PositiveInfinity;
     }
+
+    bool AllowsTrackpadBounce(ScrollController c, int axis)
+    {
+        if (c._element is not { IsAttached: true } el) return false;
+        int axes = RenderPipeline.ScrollAxes(el);
+        if ((axes & (axis == 0 ? RenderPipeline.UserScrollX : RenderPipeline.UserScrollY)) == 0) return false;
+        if (!HasOverflow(c, axis)) return false;
+        if (BehaviorFor(c, axis) == OverscrollBehavior.None) return false;
+        if (c.Physics is { } custom) return custom.Overscroll == OverscrollMode.Bounce;
+        return _p.TrackpadBounceEnabled || _p.DefaultScrollPhysics.Overscroll == OverscrollMode.Bounce;
+    }
+
+    ScrollController? FindTrackpadBouncingScroller(Element? start, double dx, double dy)
+    {
+        int axis = Math.Abs(dx) > Math.Abs(dy) ? 0 : 1;
+        for (var e = start; e is not null; e = e.Parent)
+        {
+            int axes = RenderPipeline.ScrollAxes(e);
+            if ((axes & (axis == 0 ? RenderPipeline.UserScrollX : RenderPipeline.UserScrollY)) == 0 || e.Render is not { HasBox: true }) continue;
+            var c = e.ScrollController;
+            if (!HasOverflow(c, axis)) continue;
+            if (AllowsTrackpadBounce(c, axis)) return c;
+            if (BehaviorFor(c, axis) != OverscrollBehavior.Auto) return null;
+        }
+        return null;
+    }
+
+    static double ApplyTrackpadAxisDelta(ScrollController c, int axis, double delta, bool isMomentum)
+    {
+        if (delta == 0) return 0;
+        var m = c.MetricsFor(axis);
+        ScrollPhysics physics = c.Physics is { Overscroll: OverscrollMode.Bounce } custom ? custom : s_trackpadBouncing;
+        double applied = physics.ApplyDrag(m, delta);
+        if (isMomentum)
+        {
+            // 系统惯性冲过边界时加重阻尼并限制最大越界量，避免惯性把内容甩得过远
+            double cap = Math.Min(Math.Max(m.ViewportDimension * 0.25, 24), 120);
+            if (applied < 0 && m.Pixels + applied < m.MinScrollExtent)
+            {
+                if (m.Pixels <= m.MinScrollExtent) applied *= 0.35;
+                double minTarget = m.MinScrollExtent - cap;
+                if (m.Pixels + applied < minTarget) applied = Math.Min(0, minTarget - m.Pixels);
+            }
+            else if (applied > 0 && m.Pixels + applied > m.MaxScrollExtent)
+            {
+                if (m.Pixels >= m.MaxScrollExtent) applied *= 0.35;
+                double maxTarget = m.MaxScrollExtent + cap;
+                if (m.Pixels + applied > maxTarget) applied = Math.Max(0, maxTarget - m.Pixels);
+            }
+        }
+        return applied;
+    }
+
+    bool StartBounceBackIfOutOfRange(ScrollController c, double now)
+    {
+        if (!c._hasMetrics) return false;
+        bool started = false;
+        if (c._simX is null && (c._x < 0 || c._x > c.MaxOffsetX))
+        {
+            double targetX = c._x < 0 ? 0 : c.MaxOffsetX;
+            c._simX = new SpringSimulation(BouncingPhysics.Spring, c._x, targetX, 0);
+            c._simStartX = now;
+            c._animationIsFling = true;
+            started = true;
+        }
+        if (c._simY is null && (c._y < 0 || c._y > c.MaxOffsetY))
+        {
+            double targetY = c._y < 0 ? 0 : c.MaxOffsetY;
+            c._simY = new SpringSimulation(BouncingPhysics.Spring, c._y, targetY, 0);
+            c._simStartY = now;
+            c._animationIsFling = true;
+            started = true;
+        }
+        if (started) Activate(c);
+        return started;
+    }
+
+    static bool IsOutOfRange(ScrollController c) =>
+        c._hasMetrics && (c._x < 0 || c._x > c.MaxOffsetX || c._y < 0 || c._y > c.MaxOffsetY);
 
     /// <summary>
     /// 滚轮：先向指针下的元素派发 <c>wheel</c>（可取消），再滚动最内层能在该方向滚动的容器（不能滚时沿滚动链交给祖先）。
@@ -600,12 +683,24 @@ internal sealed class ScrollManager
         if (phase == ScrollPhase.MayBegin)
         {
             ClearLatch();
-            // 手指放上触控板：停止进行中的惯性 / 动画
+            double mayBeginNow = Now;
+            // 手指放上触控板：停止进行中的惯性 / 动画；若停在越界状态，预约极短兜底确保不移动直接抬手也能回弹
             for (var e = target; e is not null; e = e.Parent)
-                if (e._scroll is { } sc && (sc._simX is not null || sc._simY is not null)) sc.Stop();
+            {
+                if (e._scroll is not { } sc) continue;
+                if (sc._simX is not null || sc._simY is not null) sc.Stop();
+                if (IsOutOfRange(sc))
+                {
+                    sc._gesture = true;
+                    sc._gestureEndDeadline = mayBeginNow + GestureEndDelaySeconds;
+                    sc._gestureStaleAt = double.PositiveInfinity;
+                    Activate(sc);
+                }
+            }
             return;
         }
         bool hasPhase = phase != ScrollPhase.None || momentum != ScrollPhase.None;
+        bool trackpadBounce = precise && hasPhase && raw.WheelDeltaMode != WheelDeltaMode.Page;
         double now = Now;
         if (phase == ScrollPhase.Began)
         {
@@ -642,6 +737,8 @@ internal sealed class ScrollManager
         {
             double probeX = dx, probeY = dy;
             c = FindScroller(target ?? _root?.RootElement, probeX, probeY, out _, physicalX: true);
+            if (c is null && trackpadBounce && (probeX != 0 || probeY != 0))
+                c = FindTrackpadBouncingScroller(target ?? _root?.RootElement, probeX, probeY);
             if (hasPhase)
             {
                 _latched = c;
@@ -657,10 +754,12 @@ internal sealed class ScrollManager
                 dx *= PageSize(c._viewportW);
                 dy *= PageSize(c._viewportH);
             }
-            // 只在本容器能滚的轴上滚（另一轴的增量不传给别的容器，与浏览器一致）
+            // 只在本容器能滚（或允许触控板橡皮筋越界）的轴上滚（另一轴的增量不传给别的容器，与浏览器一致）
             var el = c._element!;
-            if (!CanScroll(el, c, 0, dx)) dx = 0;
-            if (!CanScroll(el, c, 1, dy)) dy = 0;
+            bool bounceX = trackpadBounce && AllowsTrackpadBounce(c, 0);
+            bool bounceY = trackpadBounce && AllowsTrackpadBounce(c, 1);
+            if (!bounceX && !CanScroll(el, c, 0, dx)) dx = 0;
+            if (!bounceY && !CanScroll(el, c, 1, dy)) dy = 0;
             if (precise || hasPhase)
             {
                 // 嵌套滚动：父级先拿走一部分（折叠标题栏等），剩下的交给本容器
@@ -682,12 +781,22 @@ internal sealed class ScrollManager
                 c._gestureStaleAt = ended ? double.PositiveInfinity : now + GestureTimeoutSeconds;
                 if (!ended) ScheduleWakeup(c._gestureStaleAt);
                 double beforeX = c._x, beforeY = c._y;
-                c.SetOffset(c.Clamp(c._x + dx, 0), c.Clamp(c._y + dy, 1));
+                bool isMomentum = momentum != ScrollPhase.None;
+                double nextX = bounceX ? c._x + ApplyTrackpadAxisDelta(c, 0, dx, isMomentum) : c.Clamp(c._x + dx, 0);
+                double nextY = bounceY ? c._y + ApplyTrackpadAxisDelta(c, 1, dy, isMomentum) : c.Clamp(c._y + dy, 1);
+                c.SetOffset(nextX, nextY);
                 c._lastActivity = now;
                 Activate(c);
                 if (c.NestedConnection is not null)
                     PostScroll(c, new Vector2((float)(c._x - beforeX), (float)(c._y - beforeY)), available, ScrollSource.Wheel);
                 c._snapEligible = true;
+                // 越界回弹：惯性结束 / 手势取消，或手指在越界位置抬起时，立即启动弹簧回弹
+                if (trackpadBounce && IsOutOfRange(c) && (
+                    momentum is ScrollPhase.Ended or ScrollPhase.Cancelled
+                    || (phase is ScrollPhase.Ended or ScrollPhase.Cancelled && momentum == ScrollPhase.None)))
+                {
+                    StartBounceBackIfOutOfRange(c, now);
+                }
             }
             else
             {

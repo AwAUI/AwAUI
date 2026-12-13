@@ -102,7 +102,7 @@ public sealed class AwAuiLanguageService
     {
         "click", "pointerdown", "pointerup", "pointermove", "pointerenter", "pointerleave", "pointercancel",
         "keydown", "keyup", "focus", "blur", "focusin", "focusout", "wheel", "scroll",
-        "tap", "doubletap", "longpress", "pan", "pinch", "rotate", "swipe", "edgeswipe",
+        "tap", "doubletap", "longpress", "pan", "pinch", "rotate", "swipe", "edgeswipe", "smartmagnify",
     };
 
     static readonly string[] TextInputEvents = { "input", "change", "submit" };

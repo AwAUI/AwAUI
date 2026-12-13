@@ -192,4 +192,65 @@ internal static class PointerTranslator
         if ((buttons & 16) != 0) b |= PointerButtons.X2;
         return b;
     }
+
+    /// <summary>
+    /// 翻译浏览器原生手势采样（Safari <c>gesture*</c> 或 Chromium/Firefox <c>wheel(ctrlKey)</c> 触控板捏合）。
+    /// 种类编码：0 = Pinch、1 = Rotate、2 = Swipe、3 = SmartMagnify；
+    /// 阶段编码：0 = None、1 = Began、2 = Changed、3 = Ended、4 = Cancelled。
+    /// </summary>
+    public static RawGestureEvent TranslateGesture(in DomGestureSample s, Size clientSize)
+    {
+        var position = ToLogical(s.OffsetX, s.OffsetY, s.RectWidth, s.RectHeight, clientSize);
+        var mods = DomKeyMap.ToModifiers(s.Modifiers);
+        var ts = DomProtocol.ToTimeSpan(s.TimeMs);
+        var phase = s.Phase switch
+        {
+            1 => RawGesturePhase.Began,
+            2 => RawGesturePhase.Changed,
+            3 => RawGesturePhase.Ended,
+            4 => RawGesturePhase.Cancelled,
+            _ => RawGesturePhase.None,
+        };
+        return s.Kind switch
+        {
+            1 => RawGestureEvent.CreateRotate(phase, position, (float)s.Rotation, (float)s.DeltaRotation, mods, ts, fingerCount: 2),
+            2 => RawGestureEvent.CreateSwipe(phase, position, (float)s.DeltaScale, (float)s.DeltaRotation, mods, ts),
+            3 => RawGestureEvent.CreateSmartMagnify(position, mods, ts),
+            _ => RawGestureEvent.CreatePinch(phase, position, (float)s.Scale, (float)s.DeltaScale, mods, ts, fingerCount: 2),
+        };
+    }
+}
+
+/// <summary>JS 端传入的浏览器原生触控板手势采样。</summary>
+public readonly struct DomGestureSample
+{
+    public DomGestureSample(int kind, int phase, double offsetX, double offsetY, double rectWidth, double rectHeight,
+        double scale, double deltaScale, double rotation, double deltaRotation, int modifiers, double timeMs)
+    {
+        Kind = kind;
+        Phase = phase;
+        OffsetX = offsetX;
+        OffsetY = offsetY;
+        RectWidth = rectWidth;
+        RectHeight = rectHeight;
+        Scale = scale;
+        DeltaScale = deltaScale;
+        Rotation = rotation;
+        DeltaRotation = deltaRotation;
+        Modifiers = modifiers;
+        TimeMs = timeMs;
+    }
+
+    public int Kind { get; }
+    public int Phase { get; }
+    public double OffsetX { get; }
+    public double OffsetY { get; }
+    public double RectWidth { get; }
+    public double RectHeight { get; }
+    public double Scale { get; }
+    public double DeltaScale { get; }
+    public double Rotation { get; }
+    public double DeltaRotation { get; }
+    public int Modifiers { get; }
+    public double TimeMs { get; }
 }
