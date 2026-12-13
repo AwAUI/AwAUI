@@ -21,13 +21,15 @@ internal sealed unsafe class Win32DirectManipulation : IDisposable
     static readonly Guid IidContent = new("B89962CB-3D89-442B-BB58-5098FA0F9F16");
     static readonly Guid IidViewportEventHandler = new("952121DA-D69F-45F9-B0F9-F23944321A6D");
 
-    // DIRECTMANIPULATION_CONFIGURATION
+    // DIRECTMANIPULATION_CONFIGURATION（与 Windows SDK directmanipulation.h 保持一致）
     const uint ConfigInteraction = 0x0001;
     const uint ConfigTranslationX = 0x0002;
     const uint ConfigTranslationY = 0x0004;
-    const uint ConfigTranslationInertia = 0x0010;
-    const uint ConfigScaling = 0x0100;
-    const uint ConfigTouchpad = ConfigInteraction | ConfigTranslationX | ConfigTranslationY | ConfigTranslationInertia | ConfigScaling;
+    const uint ConfigScaling = 0x0010;
+    const uint ConfigTranslationInertia = 0x0020;
+    const uint ConfigScalingInertia = 0x0080;
+    const uint ConfigTouchpad = ConfigInteraction | ConfigTranslationX | ConfigTranslationY
+        | ConfigScaling | ConfigTranslationInertia | ConfigScalingInertia;
 
     // DIRECTMANIPULATION_VIEWPORT_OPTIONS
     const uint OptionManualUpdate = 0x0002;

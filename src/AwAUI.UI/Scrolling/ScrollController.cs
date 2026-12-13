@@ -57,6 +57,15 @@ public sealed class ScrollController
     /// <summary>手势进行中（还没收到 Ended / Cancelled）时的兜底结束时刻：到时仍没有新的滚轮事件就视为手势结束。</summary>
     internal double _gestureStaleAt = double.PositiveInfinity;
 
+    // 精确滚轮（Windows 精密触控板、高分辨率滚轮）：事件之间做帧间插值，而不是每个事件直接跳 offset。
+    // 标记当前模拟来自哪条轴上的精确滚轮流；下一次事件用它把增量叠加到旧 target 上，而不是从屏幕上的旧位置重新开始。
+    internal bool _preciseWheelX, _preciseWheelY;
+    internal bool _preciseWheelOverscroll;
+    internal bool _preciseBounceActive;
+    internal double _preciseBounceAt = double.NaN;
+    internal double _preciseTargetX, _preciseTargetY;
+    internal double _lastPreciseWheelAt = double.NegativeInfinity;
+
     // 吸附（scroll-snap-*）：用户输入引起的一段运动（惯性、滚轮动画、拖动、触控板手势）结束后尝试一次吸附；
     // 吸附自己的平滑动画结束时它已经为 false，不会反复吸附。
     internal bool _snapEligible;
@@ -227,6 +236,10 @@ public sealed class ScrollController
     internal void StartScrollTo(double x, double y, ScrollAnimation? animation, TaskCompletionSource<bool> tcs)
     {
         animation ??= ScrollCss.DefaultAnimation(this); // CSS scroll-behavior（默认样式表为 smooth）
+        _preciseWheelX = _preciseWheelY = false;
+        _preciseWheelOverscroll = false;
+        _preciseBounceActive = false;
+        _preciseBounceAt = double.NaN;
         _explicitOffset = true;
         _anchorSuspended = true;
         double tx = Clamp(x, 0), ty = Clamp(y, 1);
@@ -271,6 +284,10 @@ public sealed class ScrollController
     {
         bool had = _simX is not null || _simY is not null;
         _simX = _simY = null;
+        _preciseWheelX = _preciseWheelY = false;
+        _preciseWheelOverscroll = false;
+        _preciseBounceActive = false;
+        _preciseBounceAt = double.NaN;
         CompleteAnimation();
         if (had && (_x < 0 || _y < 0 || (_hasMetrics && (_x > MaxOffsetX || _y > MaxOffsetY))))
             SetOffset(Clamp(_x, 0), Clamp(_y, 1));

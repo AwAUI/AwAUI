@@ -69,7 +69,7 @@ public readonly struct RawPointerEvent
     /// <param name="deltaY">纵向增量（逻辑像素；正值 = 向上滚动）。</param>
     /// <param name="mode">设备报告增量的单位（换算之前）：<see cref="WheelDeltaMode.Line"/> 是普通的分格滚轮，
     /// <see cref="WheelDeltaMode.Page"/> 时增量按「窗口客户区的一页」换算，框架再按滚动容器自己的页尺寸重新换算。</param>
-    /// <param name="precise">精确设备（触控板、自由滚动的高分辨率滚轮）：框架直接跟随增量，不做平滑动画。</param>
+    /// <param name="precise">精确设备（触控板、自由滚动的高分辨率滚轮）。滚动系统按其相位、平台回弹策略与平滑设置决定直接跟随或帧间插值。</param>
     /// <param name="phase">触控板手势相位（手指在板上）；平台没有相位信息时为 <see cref="ScrollPhase.None"/>。</param>
     /// <param name="momentumPhase">系统惯性相位（手指离开之后的惯性滚动）；有它时框架不叠加自己的惯性。</param>
     public static RawPointerEvent CreateWheel(Point position, float deltaX, float deltaY, WheelDeltaMode mode, bool precise,
@@ -94,7 +94,7 @@ public readonly struct RawPointerEvent
     public float WheelDeltaX { get; }
     public float WheelDeltaY { get; }
 
-    /// <summary>来自触控板等精确设备（带相位，不应再做平滑）。</summary>
+    /// <summary>来自触控板等精确设备。带相位时由滚动系统按平台回弹策略决定直接跟随或帧间插值。</summary>
     public bool PreciseWheel { get; }
 
     /// <summary>设备报告增量的单位（增量本身已换算成逻辑像素）。</summary>

@@ -614,9 +614,9 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     /// scrollingDeltaY 符号相反），带手势相位与系统惯性相位。
     /// </summary>
     public void TrackpadScroll(Point position, float down, float right, ScrollPhase phase, ScrollPhase momentumPhase = ScrollPhase.None,
-        KeyModifiers modifiers = KeyModifiers.None, TimeSpan timestamp = default) =>
+        KeyModifiers modifiers = KeyModifiers.None, TimeSpan timestamp = default, PointerType device = PointerType.Mouse) =>
         Events?.OnPointer(RawPointerEvent.CreateWheel(position, -right, -down, WheelDeltaMode.Pixel, precise: true, phase, momentumPhase,
-            PointerButtons.None, modifiers, timestamp));
+            PointerButtons.None, modifiers, timestamp, device));
 
     /// <summary>直接经 <see cref="IWindowEvents.OnTextInput"/> 送达文本（绕过输入法桥；平台式的送达见 <see cref="TypeText"/>）。</summary>
     public void SendText(string text) => Events?.OnTextInput(text);
