@@ -192,7 +192,12 @@ public readonly struct CustomSchemeRegistration : IEquatable<CustomSchemeRegistr
 /// </summary>
 public sealed class WebViewCreationOptions
 {
+    /// <summary>Browser data directory, when supported by the backend.</summary>
     public string? ProfileDirectory { get; set; }
+
+    /// <summary>
+    /// Requests a private browsing profile where supported. On Windows, instances using the same profile directory may share an InPrivate profile; per-instance isolation is not guaranteed.
+    /// </summary>
     public bool IsIncognito { get; set; }
     public string? UserAgent { get; set; }
     public bool EnableDevTools { get; set; }

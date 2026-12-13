@@ -78,7 +78,7 @@ internal sealed class WebView2EnvironmentCache
             lock (_gate)
             {
                 entry.IsCompleted = true;
-                if (entry.LeaseCount == 0)
+                if (_entries.TryGetValue(entry.Key, out var current) && ReferenceEquals(current, entry))
                     _entries.Remove(entry.Key);
             }
             entry.Completion.TrySetException(exception);
@@ -104,7 +104,7 @@ internal sealed class WebView2EnvironmentCache
     }
 
     internal static string? NormalizeUserDataFolder(string? userDataFolder) =>
-        userDataFolder is null
+        string.IsNullOrWhiteSpace(userDataFolder)
             ? null
             : Path.TrimEndingDirectorySeparator(Path.GetFullPath(userDataFolder));
 
@@ -116,7 +116,8 @@ internal sealed class WebView2EnvironmentCache
             entry.LeaseCount--;
             if (entry.LeaseCount == 0 && entry.IsCompleted)
             {
-                _entries.Remove(entry.Key);
+                if (_entries.TryGetValue(entry.Key, out var current) && ReferenceEquals(current, entry))
+                    _entries.Remove(entry.Key);
                 cachedEnvironment = entry.Environment;
                 entry.Environment = IntPtr.Zero;
             }

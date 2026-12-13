@@ -174,8 +174,6 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
         {
             if (hr < 0 || ctrlPtr == IntPtr.Zero)
             {
-                if (ctrlPtr != IntPtr.Zero)
-                    WebView2Com.Release(ctrlPtr);
                 ctrlTcs.TrySetException(new WebViewInitializationException(WebViewFailureReason.InternalError, $"CreateCoreWebView2Controller failed: 0x{hr:X8}"));
                 return;
             }
@@ -296,8 +294,6 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
         {
             if (hr < 0 || envPtr == IntPtr.Zero)
             {
-                if (envPtr != IntPtr.Zero)
-                    WebView2Com.Release(envPtr);
                 envTcs.TrySetException(new WebViewInitializationException(WebViewFailureReason.InternalError, $"CreateWebView2Environment failed: 0x{hr:X8}"));
                 return;
             }
