@@ -120,10 +120,18 @@ public sealed class OhosWebViewBackend : WebViewBackend
     }
 
     /// <summary>由 ArkTS NAPI 回调：导航完成与历史栈状态更新；statusCode 为 0 时表示未知。</summary>
-    public void NotifyNavigationCompleted(string webTag, Uri uri, bool isSuccess, bool canGoBack, bool canGoForward, int statusCode = 0, string? error = null)
+    public void NotifyNavigationCompleted(
+        string webTag,
+        Uri uri,
+        bool isSuccess,
+        bool canGoBack,
+        bool canGoForward,
+        int statusCode = 0,
+        string? error = null,
+        int? platformErrorCode = null)
     {
         if (_instancesByTag.TryGetValue(webTag, out var inst))
-            inst.NotifyNavigationCompleted(uri, isSuccess, canGoBack, canGoForward, statusCode, error);
+            inst.NotifyNavigationCompleted(uri, isSuccess, canGoBack, canGoForward, statusCode, error, platformErrorCode);
     }
 
     /// <summary>由 ArkTS NAPI 回调：ArkWeb 渲染进程异常退出（<c>onRenderExited</c>）。</summary>
@@ -202,7 +210,14 @@ internal sealed class OhosWebViewInstance : WebViewInstance
         return args.Cancel;
     }
 
-    internal void NotifyNavigationCompleted(Uri uri, bool isSuccess, bool canGoBack, bool canGoForward, int statusCode, string? error)
+    internal void NotifyNavigationCompleted(
+        Uri uri,
+        bool isSuccess,
+        bool canGoBack,
+        bool canGoForward,
+        int statusCode,
+        string? error,
+        int? platformErrorCode)
     {
         if (_disposed) return;
         _arkTsNavActive = true;
@@ -212,7 +227,8 @@ internal sealed class OhosWebViewInstance : WebViewInstance
             uri,
             isSuccess,
             statusCode > 0 ? statusCode : null,
-            error));
+            error,
+            platformErrorCode));
     }
 
     public override void Navigate(Uri uri)

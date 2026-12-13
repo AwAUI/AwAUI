@@ -472,7 +472,7 @@ internal sealed class AndroidWebViewInstance : WebViewInstance
             if (!_owner._disposed && request is { IsForMainFrame: true })
             {
                 _owner._lastNavigationError = error?.Description?.ToString() ?? "Navigation failed.";
-                _owner._lastNavigationPlatformErrorCode = error?.ErrorCode;
+                _owner._lastNavigationPlatformErrorCode = error is null ? null : (int)error.ErrorCode;
             }
         }
 
