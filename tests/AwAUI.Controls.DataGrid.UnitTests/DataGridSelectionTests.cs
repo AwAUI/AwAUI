@@ -26,6 +26,88 @@ public class DataGridSelectionTests
     }
 
     [Fact]
+    public void Batch_delta_is_in_display_order_and_survives_reentrant_clear()
+    {
+        var (grid, items) = Create();
+        var h = new UIHarness(() => grid);
+        h.Click(GridTest.RowCells(h, 1)[0]);
+        var events = new List<DataGridSelectionChangedEventArgs>();
+        grid.SelectionChanged = e =>
+        {
+            events.Add(e);
+            if (events.Count == 1) grid.ClearSelection();
+        };
+        grid.SelectAll();
+        grid.ClearSelection();
+        Assert.Equal(2, events.Count);
+        Assert.Equal(items, events[0].SelectedItems);
+        Assert.Equal(new[] { items[0], items[2], items[3] }, events[0].AddedItems);
+        Assert.Empty(events[0].RemovedItems);
+        Assert.Equal(items, events[1].RemovedItems);
+        Assert.Empty(events[1].SelectedItems);
+        Assert.Empty(grid.SelectedItems);
+    }
+
+    [Fact]
+    public void Equal_count_replacement_emits_one_delta_and_repeated_select_all_is_silent()
+    {
+        var (grid, items) = Create();
+        var h = new UIHarness(() => grid);
+        var events = new List<DataGridSelectionChangedEventArgs>();
+        grid.SelectionChanged = events.Add;
+        h.Click(GridTest.RowCells(h, 2)[0]);
+        h.Click(GridTest.RowCells(h, 0)[0]);
+        grid.SelectAll();
+        grid.SelectAll();
+        Assert.Equal(3, events.Count);
+        Assert.Same(items[0], Assert.Single(events[1].AddedItems));
+        Assert.Same(items[2], Assert.Single(events[1].RemovedItems));
+        Assert.Equal(items, events[2].SelectedItems);
+    }
+
+    [Fact]
+    public void Nonzero_range_and_sparse_selection_keep_independent_snapshots()
+    {
+        var (grid, items) = Create(SelectionMode.Multiple);
+        var h = new UIHarness(() => grid);
+        h.Click(GridTest.RowCells(h, 1)[0]);
+        h.Click(GridTest.RowCells(h, 2)[0]);
+        var range = grid.SelectedItems;
+        h.Click(GridTest.RowCells(h, 3)[0]);
+        h.Click(GridTest.RowCells(h, 2)[0]);
+        var sparse = grid.SelectedItems;
+        DataGridSelectionChangedEventArgs? removal = null;
+        grid.SelectionChanged = e => removal = e;
+        grid.ClearSelection();
+        grid.ItemsSource = Array.Empty<Row>();
+        h.Frame();
+
+        Assert.Equal(new[] { items[1], items[2] }, range);
+        Assert.Equal(new[] { items[1], items[3] }, sparse);
+        Assert.Equal(sparse, removal!.RemovedItems);
+        Assert.Empty(grid.SelectedItems);
+    }
+
+    [Fact]
+    public void Select_all_and_clear_without_listeners_does_not_expand_the_range()
+    {
+        var (grid, _) = Create();
+        grid.ItemsSource = Enumerable.Repeat(new Row(), 10_000).ToArray();
+        var h = new UIHarness(() => grid);
+        grid.SelectAll();
+        grid.ClearSelection();
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        grid.SelectAll();
+        int selected = grid.CurrentSelectedIndex;
+        grid.ClearSelection();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.Equal(0, selected);
+        Assert.Equal(-1, grid.CurrentSelectedIndex);
+        Assert.True(allocated < 32_768, $"Selection allocated {allocated} bytes");
+        GC.KeepAlive(h);
+    }
+
+    [Fact]
     public void Clicking_a_row_selects_it_and_reports_the_change()
     {
         var (grid, items) = Create();

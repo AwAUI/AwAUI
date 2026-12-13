@@ -1,43 +1,155 @@
-@* 主页：一个按钮和一个计数。修改后重新构建即可看到变化。 *@
+@* 主页：演示 [State]、[Computed]、Reactive.Batch 与主题令牌。修改后在 awaui dev 下支持热重载。 *@
 <div class="page">
-    <text class="title">Hello from AwAUI</text>
-    <text class="hint">编辑 MainPage.awaui 后重新构建。</text>
-    <Button class="primary" @onclick="() => count.Value++">点击 @count.Value 次</Button>
+    <div class="card">
+        <div class="header">
+            <text class="badge">AwAUI 0.2.10 · GPU-First</text>
+            <text class="title">Welcome to AwAUIApp</text>
+            <text class="hint">编辑 MainPage.awaui 保存即可实时预览；支持 Windows、macOS、Linux、Web、iOS、Android 与 HarmonyOS。</text>
+        </div>
+
+        <div class="counter-row">
+            <Button Class="primary" @onclick="Increment">点击计数：@_count</Button>
+            <Button Class="ghost" @onclick="Reset">重置</Button>
+            <text class="summary">@Summary</text>
+        </div>
+
+        <div class="tips">
+            @foreach (var tip in _tips)
+            {
+                <div @key="tip.Id" class="tip-row">
+                    <text class="tip-tag">@tip.Tag</text>
+                    <text class="tip-text">@tip.Text</text>
+                </div>
+            }
+        </div>
+    </div>
 </div>
 
 @code {
-    readonly State<int> count = new(0);
+    sealed record TipItem(int Id, string Tag, string Text);
+
+    [State] int _count;
+    readonly IReadOnlyList<TipItem> _tips =
+    [
+        new(1, "State", "优先使用 [State] / [Computed] / [Motion] 声明响应式状态，零额外分配。"),
+        new(2, "Lists", "动态列表始终提供稳定 @key；超过 100 项改用带固定 ItemHeight 的 ItemsRepeater。"),
+        new(3, "60fps", "高频拖拽与动画使用 BindVisual / SetVisualOverride，避免在 16ms 回调里写 State。"),
+    ];
+
+    [Computed] string Summary => _count == 0 ? "尚未点击" : $"已累计点击 {_count} 次";
+
+    void Increment() => _count++;
+
+    void Reset() => _count = 0;
 }
 
 <style>
     .page {
         display: flex;
-        flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 12px;
         width: 100%;
         height: 100%;
-        background-image: linear-gradient(160deg, #eef2ff, #f8fafc);
+        padding: 32px;
+        background-color: var(--aw-bg, #f8fafc);
+        color: var(--aw-text, #0f172a);
+    }
+
+    .card {
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+        width: 100%;
+        max-width: 640px;
+        padding: 28px;
+        border-radius: 16px;
+        border: 1px solid var(--aw-border, #e2e8f0);
+        background-color: var(--aw-surface, #ffffff);
+    }
+
+    .header {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    .badge {
+        align-self: flex-start;
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        color: #4338ca;
+        background-color: #eef2ff;
     }
 
     .title {
-        font-size: 28px;
-        font-weight: 600;
-        color: #1e1b4b;
+        font-size: 26px;
+        font-weight: 700;
     }
 
     .hint {
-        color: #64748b;
+        font-size: 14px;
+        color: var(--aw-text-muted, #64748b);
     }
 
-    button.primary {
-        height: 40px;
-        padding: 0 20px;
+    .counter-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+
+    .summary {
+        font-size: 14px;
+        color: var(--aw-text-muted, #64748b);
+    }
+
+    .tips {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    .tip-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 12px;
         border-radius: 10px;
-        font-size: 15px;
+        background-color: var(--aw-surface-subtle, #f1f5f9);
+    }
+
+    .tip-tag {
+        padding: 2px 8px;
+        border-radius: 6px;
+        font-size: 12px;
+        font-weight: 600;
+        color: #0f172a;
+        background-color: #e2e8f0;
+    }
+
+    .tip-text {
+        font-size: 13px;
+        color: var(--aw-text, #1e293b);
+    }
+
+    .primary {
+        height: 38px;
+        padding: 0 18px;
+        border-radius: 10px;
+        font-size: 14px;
+        font-weight: 600;
         color: #ffffff;
         background-color: #4f46e5;
+        cursor: pointer;
+    }
+
+    .ghost {
+        height: 38px;
+        padding: 0 14px;
+        border-radius: 10px;
+        font-size: 14px;
+        border: 1px solid var(--aw-border, #cbd5e1);
         cursor: pointer;
     }
 </style>

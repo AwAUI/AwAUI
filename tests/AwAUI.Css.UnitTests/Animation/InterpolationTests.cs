@@ -7,6 +7,33 @@ namespace AwAUI.Css.UnitTests.Animation;
 /// <summary>计算值的插值（CSS Values 4 §3、CSS Color 4 §12、Backgrounds 3、Filter Effects 1、Shapes 1）。</summary>
 public class InterpolationTests
 {
+    [Fact]
+    public void Dispatch_capabilities_follow_manifest_including_unsupported_masks()
+    {
+        for (int i = 0; i < CssProperties.LonghandCount; i++)
+        {
+            var id = (CssPropertyId)i;
+            bool expected = CssProperties.Get(id).Animatable == CssAnimatable.ByComputedValue
+                && id is not (CssPropertyId.MaskPosition or CssPropertyId.MaskSize);
+            Assert.Equal(expected, AnimationDispatch.IsInterpolable(id));
+        }
+    }
+
+    [Theory]
+    [InlineData(CssPropertyId.Display)]
+    [InlineData(CssPropertyId.Margin)]
+    [InlineData((CssPropertyId)ushort.MaxValue)]
+    public void Discrete_and_unknown_ids_preserve_each_operations_fallback(CssPropertyId id)
+    {
+        var a = new AnimatedValue(1f);
+        var b = new AnimatedValue(2f);
+        Assert.False(AnimationDispatch.IsInterpolable(id));
+        Assert.False(AnimationDispatch.TryInterpolate(id, in a, in b, .25, out var lerp));
+        Assert.Equal(a, lerp);
+        Assert.False(AnimationDispatch.TryAdd(id, in a, in b, false, out var sum));
+        Assert.Equal(b, sum);
+    }
+
     [Theory]
     [InlineData("width", "0px", "100px", 0.25, "25px")]
     [InlineData("width", "10%", "30%", 0.5, "20%")]

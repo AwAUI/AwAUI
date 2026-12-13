@@ -42,6 +42,7 @@ public sealed class CascadeStyleSheet
     internal readonly Dictionary<CssRule, PropertyDeclarationBlock> Blocks = new();
 
     internal bool Parsed;
+    internal int CompiledStart;
 
     public override string ToString() => $"{Origin}: {Sheet.SourceName ?? "(inline)"}";
 }
@@ -199,10 +200,14 @@ internal sealed class CompiledRule
         Media = media;
     }
 
-    public CssRule Source { get; }
+    public CssRule Source { get; private set; }
     public SelectorList Selectors { get; }
-    public PropertyDeclarationBlock Block { get; }
-    public CascadeStyleSheet Sheet { get; }
+    public PropertyDeclarationBlock Block { get; private set; }
+    public CascadeStyleSheet Sheet { get; private set; }
+
+    // 冻结索引持有最初的选择器。只有逐条验证结构后才能更换声明与调试来源。
+    internal void Rebind(CascadeStyleSheet sheet, CssRule source) =>
+        (Sheet, Source, Block) = (sheet, source, sheet.Blocks[source]);
     public LayerNode Layer { get; }
     public MediaGate? Media { get; }
     public CascadeOrigin Origin => Sheet.Origin;

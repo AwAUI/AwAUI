@@ -69,8 +69,12 @@ public closed class Node
         }
     }
 
-    /// <summary>协调匹配用的类型身份。默认是运行时类型。</summary>
-    internal virtual Type MatchType => GetType();
+    /// <summary>协调匹配用的类型身份（始终是运行时类型）。</summary>
+    internal Type MatchType
+    {
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        get => GetType();
+    }
 }
 
 /// <summary>纯文本节点：<see cref="NodeList"/> 中的字符串会成为它，对应元素树中的 <see cref="TextNodeElement"/>。</summary>

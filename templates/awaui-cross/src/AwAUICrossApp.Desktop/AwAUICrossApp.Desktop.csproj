@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 桌面端头项目（Windows / macOS / Linux）：引用共享核心库 AwAUICrossApp -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>__AWAUI_TFM__</TargetFramework>
+    <RootNamespace>AwAUICrossApp.Desktop</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <AwAUIDesktopRuntime Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</AwAUIDesktopRuntime>
+    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">win</AwAUIDesktopRuntime>
+    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">osx</AwAUIDesktopRuntime>
+    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('Linux'))">linux</AwAUIDesktopRuntime>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../AwAUICrossApp/AwAUICrossApp.csproj" />
+    <!--#if (IncludeDevTools)-->
+    <PackageReference Include="AwAUI.DevTools" Version="0.2.10" />
+    <!--#endif-->
+    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.10"
+                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('win'))" />
+    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.2.10"
+                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('osx'))" />
+    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.2.10"
+                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('linux'))" />
+  </ItemGroup>
+</Project>

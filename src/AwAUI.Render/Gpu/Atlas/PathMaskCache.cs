@@ -117,8 +117,7 @@ internal readonly struct PathMaskKey : IEquatable<PathMaskKey>
         int h = HashCodeCompat.Combine(KeyHash.Seed, (int)path.FillRule, area.GetHashCode(), antiAlias ? 1 : 0);
         h = HashCodeCompat.Combine(h, matrix.M11.GetHashCode(), matrix.M12.GetHashCode(), matrix.M21.GetHashCode());
         h = HashCodeCompat.Combine(h, matrix.M22.GetHashCode(), matrix.M31.GetHashCode(), matrix.M32.GetHashCode());
-        foreach (var v in path.Verbs) h = h * 31 + (int)v;
-        foreach (var p in path.Points) h = HashCodeCompat.Combine(h, p.X.GetHashCode(), p.Y.GetHashCode());
+        h = HashCodeCompat.Combine(h, path.GetGeometryHash());
         if (stroke is not null) h = HashCodeCompat.Combine(h, StrokeHash(stroke));
         _hash = h;
     }

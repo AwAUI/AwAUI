@@ -273,8 +273,8 @@ public sealed partial class LayoutEngine
         }
     }
 
-    readonly Stack<GItem[]> _gItemPool = new();
-    readonly Stack<GTrack[]> _gTrackPool = new();
+    Stack<GItem[]>?[]? _gItemBuckets;
+    Stack<GTrack[]>?[]? _gTrackBuckets;
     readonly Stack<GridAxis> _gAxisPool = new();
     readonly Stack<GridOccupancy> _gOccPool = new();
     readonly List<int> _gScratchLines = new();
@@ -287,21 +287,46 @@ public sealed partial class LayoutEngine
 
     GItem[] RentGItems(int n)
     {
-        var a = _gItemPool.Count > 0 ? _gItemPool.Pop() : new GItem[Math.Max(n, 8)];
-        return a.Length >= n ? a : new GItem[Math.Max(n, a.Length * 2)];
+        if (n <= 0) return Array.Empty<GItem>();
+        int idx = BucketIndex(n, 8, out int cap);
+        var stack = _gItemBuckets?[idx];
+        if (stack is { Count: > 0 })
+        {
+            var a = stack.Pop();
+            if (a.Length >= n) return a;
+        }
+        return new GItem[cap];
+    }
+
+    void ReturnGItems(GItem[] a, int count)
+    {
+        if (a.Length == 0) return;
+        Array.Clear(a, 0, count);
+        int idx = BucketIndex(a.Length, 8, out _);
+        var buckets = _gItemBuckets ??= new Stack<GItem[]>[PoolBuckets];
+        (buckets[idx] ??= new Stack<GItem[]>(4)).Push(a);
     }
 
     GTrack[] RentGTracks(int n)
     {
-        var a = _gTrackPool.Count > 0 ? _gTrackPool.Pop() : new GTrack[Math.Max(n, 8)];
-        if (a.Length < n) a = new GTrack[Math.Max(n, a.Length * 2)];
-        Array.Clear(a, 0, n);
-        return a;
+        if (n <= 0) return Array.Empty<GTrack>();
+        int idx = BucketIndex(n, 8, out int cap);
+        var stack = _gTrackBuckets?[idx];
+        GTrack[] a;
+        if (stack is { Count: > 0 } && (a = stack.Pop()).Length >= n)
+        {
+            Array.Clear(a, 0, n);
+            return a;
+        }
+        return new GTrack[cap];
     }
 
     void ReturnGTracks(GTrack[]? a)
     {
-        if (a is not null) _gTrackPool.Push(a);
+        if (a is null || a.Length == 0) return;
+        int idx = BucketIndex(a.Length, 8, out _);
+        var buckets = _gTrackBuckets ??= new Stack<GTrack[]>[PoolBuckets];
+        (buckets[idx] ??= new Stack<GTrack[]>(4)).Push(a);
     }
 
     GridAxis RentAxis()
@@ -358,9 +383,7 @@ public sealed partial class LayoutEngine
 
         bool rtl = s.Direction == Direction.Rtl;
         var margin = ResolveMargin(s, input.ParentWidth, out _);
-        var children = RentList();
-        CollectChildren(node, children, perform);
-        SortByOrder(children);
+        var children = GetEffectiveChildren(node, perform, sortByOrder: true, out bool rentedChildren);
 
         int count = 0;
         for (int i = 0; i < children.Count; i++)
@@ -583,9 +606,8 @@ public sealed partial class LayoutEngine
             _gAxisPool.Push(colAx);
             _gAxisPool.Push(rowAx);
             _gOccPool.Push(occ);
-            Array.Clear(items, 0, count);
-            _gItemPool.Push(items);
-            ReturnList(children);
+            ReturnGItems(items, count);
+            if (rentedChildren) ReturnList(children);
         }
     }
 
@@ -911,15 +933,8 @@ public sealed partial class LayoutEngine
         ax.Explicit = ax.Sizes.Count;
     }
 
-    static GridTrackSize[] FlattenAuto(GridTrackList? auto)
-    {
-        if (auto is null) return Array.Empty<GridTrackSize>();
-        var list = new List<GridTrackSize>();
-        foreach (var seg in auto.SegmentArray)
-            foreach (var t in seg.TrackArray)
-                if (list.Count < GridLine.MaxLine) list.Add(t);
-        return list.ToArray();
-    }
+    static GridTrackSize[] FlattenAuto(GridTrackList? auto) =>
+        auto is null ? Array.Empty<GridTrackSize>() : auto.FlattenedAuto;
 
     /// <summary>
     /// auto-fill / auto-fit 的重复次数（§7.2.3.2）：确定尺寸（或最大尺寸）下不溢出的最大正整数；只有最小尺寸时为满足它的最小正整数；
@@ -2275,10 +2290,7 @@ public sealed partial class LayoutEngine
         finally
         {
             if (sItems is not null)
-            {
-                Array.Clear(sItems, 0, sCount);
-                _gItemPool.Push(sItems);
-            }
+                ReturnGItems(sItems, sCount);
             _gAxisPool.Push(sColAx);
             _gAxisPool.Push(sRowAx);
             _gOccPool.Push(occ);
@@ -2438,10 +2450,7 @@ public sealed partial class LayoutEngine
         {
             if (ownsSCols) ReturnGTracks(sCols);
             if (sItems is not null)
-            {
-                Array.Clear(sItems, 0, sCount);
-                _gItemPool.Push(sItems);
-            }
+                ReturnGItems(sItems, sCount);
             _gAxisPool.Push(sColAx);
             _gAxisPool.Push(sRowAx);
             _gOccPool.Push(occ);

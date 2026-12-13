@@ -40,6 +40,30 @@ public class AutoCompleteBoxProviderTests
     }
 
     [Fact]
+    public void Typing_filters_static_items_once_per_keystroke_instead_of_twice()
+    {
+        int calls = 0;
+        var items = new[] { "apple", "apricot", "banana" };
+        var h = new UIHarness(() => new AutoCompleteBox
+        {
+            ItemsSource = items,
+            ItemFilter = (item, text) =>
+            {
+                calls++;
+                return item?.ToString()?.StartsWith(text, StringComparison.OrdinalIgnoreCase) == true;
+            },
+        });
+
+        calls = 0;
+        Input(h).Focus();
+        h.TypeText("a");
+
+        // OnInput 过滤一次（3 个项），随后的 Build 直接复用本次过滤结果而不重复扫描。
+        Assert.Equal(items.Length, calls);
+        Assert.Equal(new[] { "apple", "apricot" }, Options(h).Select(e => e.TextContent()).ToList());
+    }
+
+    [Fact]
     public void Provider_results_replace_static_items_and_report_busy()
     {
         var pending = new TaskCompletionSource<IEnumerable<object?>?>();

@@ -176,8 +176,9 @@ public sealed class Label : ElementNode
 
     protected internal override void Diff(ElementNode? oldNode, Element element)
     {
-        // for 以普通属性写到元素上，供语义树按 id 关联；每次 Diff 都同步到当前描述节点的属性表。
-        Attributes["for"] = For;
+        // for 以普通属性写到元素上，供语义树按 id 关联；For 为 null 且未曾设置时不触发 Attributes 分配。
+        if (For is not null) Attributes["for"] = For;
+        else if (oldNode is Label { For: not null }) Attributes["for"] = null;
         base.Diff(oldNode, element);
     }
 }

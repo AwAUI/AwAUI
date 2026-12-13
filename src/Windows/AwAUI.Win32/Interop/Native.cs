@@ -246,6 +246,8 @@ internal static unsafe class Ole32
     /// <summary>释放 IDataObject::GetData 返回的 STGMEDIUM（TYMED_HGLOBAL 时释放 HGLOBAL）。</summary>
     [DllImport("ole32.dll", ExactSpelling = true)] public static extern void ReleaseStgMedium(Win32StgMedium* medium);
     [DllImport("ole32.dll", ExactSpelling = true)] public static extern void CoTaskMemFree(IntPtr memory);
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    public static extern int CoCreateInstance(ref Guid rclsid, IntPtr pUnkOuter, uint dwClsContext, ref Guid riid, out IntPtr ppv);
 }
 
 /// <summary>dwmapi.dll：Windows Vista+。</summary>
@@ -382,6 +384,9 @@ internal static class Const
     public const uint WM_POINTERCAPTURECHANGED = 0x024C;
     public const uint WM_POINTERWHEEL = 0x024E;
     public const uint WM_POINTERHWHEEL = 0x024F;
+    /// <summary>DirectManipulation 触控板命中测试消息（Windows 8+；winuser.h）。</summary>
+    public const uint DM_POINTERHITTEST = 0x0250;
+    public const uint CLSCTX_INPROC_SERVER = 0x1;
     public const uint WM_NCLBUTTONDOWN = 0x00A1;
     public const uint WM_NCCALCSIZE = 0x0083;
     public const uint FLASHW_STOP = 0;

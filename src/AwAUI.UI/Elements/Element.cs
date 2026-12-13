@@ -92,8 +92,11 @@ public class Element
     static long s_nextId;
 
     static readonly List<Element> s_noChildren = new(0);
-    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string[]> s_classSplitCache = new(StringComparer.Ordinal);
+    [ThreadStatic] static Dictionary<string, string[]>? t_classSplitCache;
+    [ThreadStatic] static Dictionary<string, string[]>? t_classSplitCachePrev;
+    [ThreadStatic] static Stack<Element>? t_rootWalkStack;
     const int MaxClassSplitCacheEntries = 2048;
+    const int ClassSplitGenCapacity = MaxClassSplitCacheEntries / 2;
 
     readonly string _tag;
     string[] _classes = Array.Empty<string>();
@@ -107,9 +110,10 @@ public class Element
     PseudoStates _states;
     ElementDirtyFlags _dirty = ElementDirtyFlags.All;
     ElementDirtyFlags _descendantDirty;
-    // bit 0: IndicesValid, bit 1: IsTextNode, bit 2: HasTextChildren
+    // bit 0: IndicesValid, bit 1: IsTextNode, bit 2: HasTextChildren, bit 3: ShareablePlainType, bit 4: IsButtonType
     byte _elemFlags = ElemFlagIndicesValid;
-    const byte ElemFlagIndicesValid = 1, ElemFlagIsTextNode = 2, ElemFlagHasTextChildren = 4;
+    const byte ElemFlagIndicesValid = 1, ElemFlagIsTextNode = 2, ElemFlagHasTextChildren = 4,
+        ElemFlagShareablePlainType = 8, ElemFlagIsButtonType = 16;
 
     bool _indicesValid
     {
@@ -148,6 +152,7 @@ public class Element
         public AwAUI.Css.CssInlineStyle? CachedDynamicInlineStyle;
         public AttributeMap? AttributeOverrides;
         public List<Element>? ElementChildren;
+        public List<Element>? DirtyBranches;
         public PseudoStates ForcedStates;
         public Element? InvalidatedBy;
         public string? InvalidatedByProperty;
@@ -179,7 +184,13 @@ public class Element
     {
         _tag = tag ?? throw new ArgumentNullException(nameof(tag));
         UniqueId = Interlocked.Increment(ref s_nextId);
-        if (this is TextNodeElement) _elemFlags |= ElemFlagIsTextNode;
+        var t = GetType();
+        if (t == typeof(Element) || t == typeof(TextElement) || t == typeof(SvgElement))
+            _elemFlags |= ElemFlagShareablePlainType;
+        else if (this is ButtonElement)
+            _elemFlags |= ElemFlagIsButtonType;
+        else if (this is TextNodeElement)
+            _elemFlags |= ElemFlagIsTextNode;
     }
 
     // ------------------------------------------------------------ 身份
@@ -321,8 +332,8 @@ public class Element
     }
 
     bool IsShareableElementType =>
-        GetType() == typeof(Element) || GetType() == typeof(TextElement) || GetType() == typeof(SvgElement)
-        || (this is ButtonElement && !IsDisabled);
+        (_elemFlags & ElemFlagShareablePlainType) != 0
+        || ((_elemFlags & ElemFlagIsButtonType) != 0 && !IsDisabled);
 
     static bool CanPreMatchShareRare(ElementRare r)
     {
@@ -799,7 +810,7 @@ public class Element
     /// 计算样式（CSS 级联结果）。由 <see cref="RenderPipeline"/> 在样式阶段写入；尚未经过样式阶段、或没有帧管线时为 null。
     /// 文本节点没有自己的计算样式，返回父元素的。
     /// </summary>
-    public AwAUI.Css.ComputedStyle? ComputedStyle => Render?.Style;
+    public AwAUI.Css.ComputedStyle? ComputedStyle => Render?.ObservableStyle();
 
     /// <summary>边框盒在客户区中的矩形（逻辑像素，已对齐到设备像素）。布局之前为空矩形。</summary>
     public Rect BoundingRect { get; internal set; }
@@ -1398,6 +1409,37 @@ public class Element
     /// <summary>后代中存在的脏标记（用于只沿脏路径遍历）。</summary>
     public ElementDirtyFlags DescendantDirtyFlags => _descendantDirty;
 
+    // 宽容器只登记少量脏分支。无索引或索引溢出时仍按原来的脏标记遍历全部子节点。
+    internal IReadOnlyList<Element>? DirtyBranches =>
+        _descendantDirty != ElementDirtyFlags.None && (_dirty & ElementDirtyFlags.Children) == 0
+        && _rare?.DirtyBranches is { Count: > 0 } branches ? branches : null;
+
+    void NoteDirtyChild(Element child)
+    {
+        if ((_dirty & ElementDirtyFlags.Children) != 0) return;
+        var branches = _rare?.DirtyBranches;
+        if (_descendantDirty == ElementDirtyFlags.None)
+        {
+            branches ??= Rare.DirtyBranches = new List<Element>(8);
+            branches.Clear();
+            EnsureIndices();
+        }
+        else if (branches is not { Count: > 0 }) return;
+
+        // 匿名盒不一定在元素子表中。结构变化、过密或无法证明下标有效时放弃本轮索引。
+        int index = child._index;
+        if (!_indicesValid || (uint)index >= (uint)_children.Count || !ReferenceEquals(_children[index], child))
+        {
+            branches.Clear();
+            return;
+        }
+        int pos = branches.Count;
+        while (pos > 0 && branches[pos - 1]._index > index) pos--;
+        if (pos > 0 && ReferenceEquals(branches[pos - 1], child)) return;
+        if (branches.Count == 64) branches.Clear();
+        else branches.Insert(pos, child);
+    }
+
     /// <summary>
     /// 最近一次把本元素（或其后代）标脏的来源元素；没有记录时为 null。
     /// </summary>
@@ -1421,8 +1463,9 @@ public class Element
             var r = Rare;
             r.InvalidatedBy = source;
             r.InvalidatedByProperty = property;
-            for (var p = _parent; p is not null; p = p._parent)
+            for (var child = this; child._parent is { } p; child = p)
             {
+                if (p._children.Count >= 64) p.NoteDirtyChild(child);
                 var pr = p.Rare;
                 pr.InvalidatedBy = source;
                 pr.InvalidatedByProperty = property;
@@ -1431,11 +1474,7 @@ public class Element
         }
         else
         {
-            for (var p = _parent; p is not null; p = p._parent)
-            {
-                if ((p._descendantDirty & flags) == flags) break;
-                p._descendantDirty |= flags;
-            }
+            PropagateDirty(flags);
         }
         _root?.OnElementDirty();
     }
@@ -1448,8 +1487,15 @@ public class Element
     {
         if (flags == ElementDirtyFlags.None) return;
         _dirty |= flags;
-        for (var p = _parent; p is not null; p = p._parent)
+        PropagateDirty(flags);
+    }
+
+    void PropagateDirty(ElementDirtyFlags flags)
+    {
+        for (var child = this; child._parent is { } p; child = p)
         {
+            // 即使父节点已经有相同的位，新变脏的兄弟也必须先登记再停止向上冒泡。
+            if (p._children.Count >= 64) p.NoteDirtyChild(child);
             if ((p._descendantDirty & flags) == flags) break;
             p._descendantDirty |= flags;
         }
@@ -1489,18 +1535,54 @@ public class Element
         {
             _classes = Array.Empty<string>();
         }
-        else if (s_classSplitCache.TryGetValue(text, out var cached))
+        else if (TryGetCachedClasses(text, out var cached))
         {
             _classes = cached;
         }
         else
         {
             var split = value.Split();
-            if (s_classSplitCache.Count < MaxClassSplitCacheEntries) s_classSplitCache.TryAdd(text, split);
+            StoreCachedClasses(text, split);
             _classes = split;
         }
         MarkDirty(ElementDirtyFlags.Style, "class");
         _root?.NotifyClassesChanged(this);
+    }
+
+    static bool TryGetCachedClasses(string text, out string[] classes)
+    {
+        var cur = t_classSplitCache;
+        if (cur is not null && cur.TryGetValue(text, out classes!)) return true;
+        var prev = t_classSplitCachePrev;
+        if (prev is not null && prev.TryGetValue(text, out classes!))
+        {
+            cur ??= t_classSplitCache = new Dictionary<string, string[]>(64, StringComparer.Ordinal);
+            if (cur.Count < ClassSplitGenCapacity) cur[text] = classes;
+            return true;
+        }
+        classes = null!;
+        return false;
+    }
+
+    static void StoreCachedClasses(string text, string[] split)
+    {
+        var cur = t_classSplitCache ??= new Dictionary<string, string[]>(64, StringComparer.Ordinal);
+        if (cur.Count >= ClassSplitGenCapacity)
+        {
+            var prev = t_classSplitCachePrev;
+            if (prev is null)
+            {
+                t_classSplitCachePrev = cur;
+                cur = t_classSplitCache = new Dictionary<string, string[]>(64, StringComparer.Ordinal);
+            }
+            else
+            {
+                prev.Clear();
+                t_classSplitCachePrev = cur;
+                cur = t_classSplitCache = prev;
+            }
+        }
+        cur[text] = split;
     }
 
     internal void SetInlineStyle(string? text)
@@ -1587,10 +1669,11 @@ public class Element
     {
         if (!handlers.HasValue)
         {
-            if (_rare is not null) _rare.Handlers.CopyFrom(in handlers);
+            if (_rare is not null) _rare.Handlers = default;
             return;
         }
-        Rare.Handlers.CopyFrom(in handlers);
+        // ElementNode 在 Build() 返回后不可变，Element 也从不修改其 HandlerStore，直接按值拷贝 16B 结构体即可（零分配零数组复制）
+        Rare.Handlers = handlers;
     }
 
     internal Delegate? GetHandler(EventKind kind) =>
@@ -1602,12 +1685,16 @@ public class Element
     internal void ReplaceChildren(List<Element> children)
     {
         _children = children;
-        _indicesValid = false;
+        InvalidateIndices();
     }
 
     internal List<Element> MutableChildren => _children;
 
-    internal void InvalidateIndices() => _indicesValid = false;
+    internal void InvalidateIndices()
+    {
+        _indicesValid = false;
+        _rare?.DirtyBranches?.Clear();
+    }
 
     /// <summary>元素挂接到根或从根摘离时由 <see cref="SetRootRecursive"/> 调用。</summary>
     internal virtual void OnRootChanged(UIRoot? oldRoot, UIRoot? newRoot) { }
@@ -1705,27 +1792,37 @@ public class Element
             top.OnRootChanged(topOld, root);
             return;
         }
-        var stack = new Stack<Element>();
-        stack.Push(top);
-        while (stack.Count > 0)
+        var stack = t_rootWalkStack;
+        t_rootWalkStack = null;
+        stack ??= new Stack<Element>(16);
+        try
         {
-            var e = stack.Pop();
-            var oldRoot = e._root;
-            if (ReferenceEquals(oldRoot, root)) continue;
-            e._root = root;
-            if (e._rare is { } er)
+            stack.Push(top);
+            while (stack.Count > 0)
             {
-                if (er.TabIndex > 0)
+                var e = stack.Pop();
+                var oldRoot = e._root;
+                if (ReferenceEquals(oldRoot, root)) continue;
+                e._root = root;
+                if (e._rare is { } er)
                 {
-                    if (oldRoot is not null) oldRoot.PositiveTabIndexCount--;
-                    if (root is not null) root.PositiveTabIndexCount++;
+                    if (er.TabIndex > 0)
+                    {
+                        if (oldRoot is not null) oldRoot.PositiveTabIndexCount--;
+                        if (root is not null) root.PositiveTabIndexCount++;
+                    }
+                    if (er.Bindings is not null || er.VisualBinding is not null) e.NotifyBindingsRootChanged(root);
                 }
-                if (er.Bindings is not null || er.VisualBinding is not null) e.NotifyBindingsRootChanged(root);
+                e.OnRootChanged(oldRoot, root);
+                var ch = e._children;
+                for (int i = 0; i < ch.Count; i++)
+                    if (!ReferenceEquals(ch[i]._root, root)) stack.Push(ch[i]);
             }
-            e.OnRootChanged(oldRoot, root);
-            var ch = e._children;
-            for (int i = 0; i < ch.Count; i++)
-                if (!ReferenceEquals(ch[i]._root, root)) stack.Push(ch[i]);
+        }
+        finally
+        {
+            stack.Clear();
+            if (t_rootWalkStack is null && stack.Count == 0) t_rootWalkStack = stack;
         }
     }
 
@@ -1740,7 +1837,7 @@ public class Element
         if (index < 0 || index > _children.Count) index = _children.Count;
         _children.Insert(index, child);
         child._parent = this;
-        _indicesValid = false;
+        InvalidateIndices();
         if (_root is not null) SetRootRecursive(child, _root);
         child.MarkInsertedDirty();
         _root?.NotifyChildInserted(this, child);
@@ -1755,7 +1852,7 @@ public class Element
         if (index < 0) return false;
         _children.RemoveAt(index);
         child._parent = null;
-        _indicesValid = false;
+        InvalidateIndices();
         var root = _root;
         if (root is not null) root.OnSubtreeRemoved(this, child);
         SetRootRecursive(child, null);
@@ -1767,9 +1864,32 @@ public class Element
     /// <summary>新插入的子树需要完整的样式、布局与绘制。</summary>
     internal void MarkInsertedDirty()
     {
+        _rare?.DirtyBranches?.Clear();
         _dirty = ElementDirtyFlags.All;
         _descendantDirty = _children.Count > 0 ? ElementDirtyFlags.All : ElementDirtyFlags.None;
         MarkDirty(ElementDirtyFlags.All);
+    }
+
+    /// <summary>批量插入子节点时的本地标脏：仅设置自身与后代脏位，由宿主在循环外单次向上传播，避免宽容器 DirtyBranches 抖动。</summary>
+    internal void MarkInsertedDirtyLocal()
+    {
+        if (_root is { TrackInvalidation: true })
+        {
+            MarkInsertedDirty();
+            return;
+        }
+        _rare?.DirtyBranches?.Clear();
+        _dirty = ElementDirtyFlags.All;
+        _descendantDirty = _children.Count > 0 ? ElementDirtyFlags.All : ElementDirtyFlags.None;
+    }
+
+    /// <summary>配合 <see cref="MarkInsertedDirtyLocal"/> 在批量插入完成后单次通知祖先链与根。</summary>
+    internal void NoteInsertedChildrenDirty()
+    {
+        _rare?.DirtyBranches?.Clear();
+        _descendantDirty |= ElementDirtyFlags.All;
+        PropagateDirty(ElementDirtyFlags.All);
+        _root?.OnElementDirty();
     }
 
     public override string ToString()

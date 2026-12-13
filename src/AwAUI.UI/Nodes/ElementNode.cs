@@ -179,17 +179,20 @@ public abstract class ElementNode : Node
     /// <summary>双击手势（需要元素上有 <see cref="DoubleTapGestureRecognizer"/>）。</summary>
     public Action<DoubleTapEvent>? OnDoubleTap { get => Get<DoubleTapEvent>(EventKind.DoubleTap); set => Set(EventKind.DoubleTap, value); }
 
-    /// <summary>滑动手势（需要元素上有 <see cref="SwipeGestureRecognizer"/>）。</summary>
+    /// <summary>滑动手势（触摸屏需 <see cref="SwipeGestureRecognizer"/>；平台原生触控板多指轻扫可直接触发）。</summary>
     public Action<SwipeEvent>? OnSwipe { get => Get<SwipeEvent>(EventKind.Swipe); set => Set(EventKind.Swipe, value); }
 
-    /// <summary>捏合手势（需要元素上有 <see cref="PinchGestureRecognizer"/>）。</summary>
+    /// <summary>捏合手势（触摸屏需 <see cref="PinchGestureRecognizer"/>；平台原生触控板捏合可直接触发）。</summary>
     public Action<PinchEvent>? OnPinch { get => Get<PinchEvent>(EventKind.Pinch); set => Set(EventKind.Pinch, value); }
 
-    /// <summary>旋转手势（需要元素上有 <see cref="RotateGestureRecognizer"/>）。</summary>
+    /// <summary>旋转手势（触摸屏需 <see cref="RotateGestureRecognizer"/>；平台原生触控板旋转可直接触发）。</summary>
     public Action<RotateEvent>? OnRotate { get => Get<RotateEvent>(EventKind.Rotate); set => Set(EventKind.Rotate, value); }
 
     /// <summary>边缘滑动手势（需要元素上有 <see cref="EdgeSwipeGestureRecognizer"/>）。</summary>
     public Action<EdgeSwipeEvent>? OnEdgeSwipe { get => Get<EdgeSwipeEvent>(EventKind.EdgeSwipe); set => Set(EventKind.EdgeSwipe, value); }
+
+    /// <summary>双指轻点智能缩放手势（macOS 触控板 <c>smartMagnifyWithEvent:</c>，冒泡）。</summary>
+    public Action<SmartMagnifyEvent>? OnSmartMagnify { get => Get<SmartMagnifyEvent>(EventKind.SmartMagnify); set => Set(EventKind.SmartMagnify, value); }
 
     /// <summary>本元素（滚动容器）的滚动偏移变化（每帧最多一次，不冒泡）；等价于订阅 <see cref="UI.ScrollController.Scrolled"/>。</summary>
     public Action<ScrollEvent>? OnScroll { get => Get<ScrollEvent>(EventKind.Scroll); set => Set(EventKind.Scroll, value); }
@@ -350,6 +353,7 @@ public abstract class ElementNode : Node
             case "onpinch": return MergeHandler<PinchEvent>(EventKind.Pinch, name, value);
             case "onrotate": return MergeHandler<RotateEvent>(EventKind.Rotate, name, value);
             case "onedgeswipe": return MergeHandler<EdgeSwipeEvent>(EventKind.EdgeSwipe, name, value);
+            case "onsmartmagnify": return MergeHandler<SmartMagnifyEvent>(EventKind.SmartMagnify, name, value);
             case "onscroll": return MergeHandler<ScrollEvent>(EventKind.Scroll, name, value);
             case "onwheel": return MergeHandler<WheelEvent>(EventKind.Wheel, name, value);
             case "onanimationstart": return MergeHandler<AnimationEvent>(EventKind.AnimationStart, name, value);
@@ -456,15 +460,15 @@ public abstract class ElementNode : Node
         }
         if (ox is not null || nx is not null)
         {
-            if (oldNode is null || !string.Equals(ox?.Id, nx?.Id, StringComparison.Ordinal)) element.SetId(nx?.Id);
-            if (oldNode is null || !string.Equals(ox?.Scope, nx?.Scope, StringComparison.Ordinal)) element.SetScope(nx?.Scope);
+            if (!string.Equals(ox?.Id, nx?.Id, StringComparison.Ordinal)) element.SetId(nx?.Id);
+            if (!string.Equals(ox?.Scope, nx?.Scope, StringComparison.Ordinal)) element.SetScope(nx?.Scope);
             var oldRole = ox?.Role ?? Role.None;
             var newRole = nx?.Role ?? Role.None;
-            if (oldNode is null || oldRole != newRole) element.SetRole(newRole);
-            if (oldNode is null || !string.Equals(ox?.AriaLabel, nx?.AriaLabel, StringComparison.Ordinal)) element.SetAriaLabel(nx?.AriaLabel);
-            if (oldNode is null || ox?.TabIndex != nx?.TabIndex) element.SetTabIndex(nx?.TabIndex);
-            if (oldNode is null || !AttributeMap.ContentEquals(ox?.Attributes, nx?.Attributes)) element.SetAttributes(nx?.Attributes);
-            if (oldNode is null || !ReferenceEquals(ox?.ScrollController, nx?.ScrollController)) element.SetScrollController(nx?.ScrollController);
+            if (oldRole != newRole) element.SetRole(newRole);
+            if (!string.Equals(ox?.AriaLabel, nx?.AriaLabel, StringComparison.Ordinal)) element.SetAriaLabel(nx?.AriaLabel);
+            if (ox?.TabIndex != nx?.TabIndex) element.SetTabIndex(nx?.TabIndex);
+            if (!AttributeMap.ContentEquals(ox?.Attributes, nx?.Attributes)) element.SetAttributes(nx?.Attributes);
+            if (!ReferenceEquals(ox?.ScrollController, nx?.ScrollController)) element.SetScrollController(nx?.ScrollController);
             var oldRef = ox?.Ref;
             var newRef = nx?.Ref;
             if (!ReferenceEquals(oldRef, newRef))

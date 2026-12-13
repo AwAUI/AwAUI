@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "AwAUI",
+  "classifications": [ "AwAUI", "Desktop", "MVVM", "Fluent", "Enterprise" ],
+  "identity": "AwAUI.Templates.Mvvm",
+  "name": "AwAUI MVVM Desktop App",
+  "description": "Enterprise desktop MVVM app using AwAUI.Controls, Fluent theme, AwAUI.Mvvm (ObservableObject + leak-free ObservableStateAdapter.For), and virtualized ItemsRepeater.",
+  "shortName": [ "awaui-mvvm", "awaui-mvvm-app" ],
+  "sourceName": "AwAUIMvvmApp",
+  "preferNameDirectory": true,
+  "tags": {
+    "language": "C#",
+    "type": "project"
+  },
+  "symbols": {
+    "Framework": {
+      "type": "parameter",
+      "datatype": "choice",
+      "defaultValue": "net10.0",
+      "replaces": "__AWAUI_TFM__",
+      "description": "Target .NET framework (net10.0 or net11.0).",
+      "choices": [
+        { "choice": "net10.0", "description": ".NET 10.0 LTS" },
+        { "choice": "net11.0", "description": ".NET 11.0" }
+      ]
+    }
+  }
+}

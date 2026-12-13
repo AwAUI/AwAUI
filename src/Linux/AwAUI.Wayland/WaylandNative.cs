@@ -438,6 +438,15 @@ internal static unsafe class WaylandNative
     public const uint XDG_ACTIVATION_TOKEN_V1_COMMIT = 3;
     public const uint XDG_ACTIVATION_TOKEN_V1_DESTROY = 4;
 
+    // zwp_pointer_gestures_v1 (protocol version 1..3)
+    public const uint ZWP_POINTER_GESTURES_V1_GET_SWIPE_GESTURE = 0;
+    public const uint ZWP_POINTER_GESTURES_V1_GET_PINCH_GESTURE = 1;
+    public const uint ZWP_POINTER_GESTURES_V1_RELEASE = 2;
+    public const uint ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE = 3;
+
+    // zwp_pointer_gesture_swipe_v1 / pinch_v1 / hold_v1
+    public const uint ZWP_POINTER_GESTURE_DESTROY = 0;
+
     // ---------------------------------------------------------------- Marshal helpers
 
     public static IntPtr MarshalConstructor(IntPtr proxy, uint opcode, WlInterface* @interface, uint version)
@@ -603,6 +612,10 @@ internal static unsafe class WlProtocols
     public static readonly WlInterface* ZwpTextInputV3;
     public static readonly WlInterface* XdgActivationV1;
     public static readonly WlInterface* XdgActivationTokenV1;
+    public static readonly WlInterface* ZwpPointerGesturesV1;
+    public static readonly WlInterface* ZwpPointerGestureSwipeV1;
+    public static readonly WlInterface* ZwpPointerGesturePinchV1;
+    public static readonly WlInterface* ZwpPointerGestureHoldV1;
 
     static WlProtocols()
     {
@@ -638,6 +651,10 @@ internal static unsafe class WlProtocols
         ZwpTextInputV3 = AllocInterface("zwp_text_input_v3", 1);
         XdgActivationV1 = AllocInterface("xdg_activation_v1", 1);
         XdgActivationTokenV1 = AllocInterface("xdg_activation_token_v1", 1);
+        ZwpPointerGesturesV1 = AllocInterface("zwp_pointer_gestures_v1", 3);
+        ZwpPointerGestureSwipeV1 = AllocInterface("zwp_pointer_gesture_swipe_v1", 3);
+        ZwpPointerGesturePinchV1 = AllocInterface("zwp_pointer_gesture_pinch_v1", 3);
+        ZwpPointerGestureHoldV1 = AllocInterface("zwp_pointer_gesture_hold_v1", 3);
 
         // Populate methods/events needed by libwayland-client for new_id & object signature verification.
         SetMethods(WlRegistry, ("bind", "usun", new[] { null, null, null, (WlInterface*)null }));
@@ -859,6 +876,29 @@ internal static unsafe class WlProtocols
             ("destroy", "", null),
             ("get_activation_token", "n", new[] { XdgActivationTokenV1 }),
             ("activate", "so", new[] { null, WlSurface }));
+
+        SetMethods(ZwpPointerGesturesV1,
+            ("get_swipe_gesture", "no", new[] { ZwpPointerGestureSwipeV1, WlPointer }),
+            ("get_pinch_gesture", "no", new[] { ZwpPointerGesturePinchV1, WlPointer }),
+            ("release", "", null),
+            ("get_hold_gesture", "no", new[] { ZwpPointerGestureHoldV1, WlPointer }));
+
+        SetMethods(ZwpPointerGestureSwipeV1, ("destroy", "", null));
+        SetEvents(ZwpPointerGestureSwipeV1,
+            ("begin", "uuou", new[] { null, null, WlSurface, null }),
+            ("update", "uff", null),
+            ("end", "uui", null));
+
+        SetMethods(ZwpPointerGesturePinchV1, ("destroy", "", null));
+        SetEvents(ZwpPointerGesturePinchV1,
+            ("begin", "uuou", new[] { null, null, WlSurface, null }),
+            ("update", "uffff", null),
+            ("end", "uui", null));
+
+        SetMethods(ZwpPointerGestureHoldV1, ("destroy", "", null));
+        SetEvents(ZwpPointerGestureHoldV1,
+            ("begin", "uuou", new[] { null, null, WlSurface, null }),
+            ("end", "uui", null));
         SetMethods(XdgActivationTokenV1,
             ("set_serial", "uo", new[] { null, WlSeat }),
             ("set_app_id", "s", null),

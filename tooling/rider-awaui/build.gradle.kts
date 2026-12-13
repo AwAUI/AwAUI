@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.awaui"
-version = (findProperty("pluginVersion") as String?)?.takeIf { it.isNotBlank() } ?: "0.2.8"
+version = (findProperty("pluginVersion") as String?)?.takeIf { it.isNotBlank() } ?: "0.2.10"
 
 repositories {
     mavenCentral()
@@ -20,7 +20,7 @@ dependencies {
         if (localRider != null) {
             local(localRider)
         } else {
-            rider("2025.1", useInstaller = false)
+            rider("2026.1.4", useInstaller = false)
         }
         pluginVerifier()
         zipSigner()
@@ -80,13 +80,13 @@ intellijPlatform {
             </ul>
         """.trimIndent()
         ideaVersion {
-            sinceBuild = "251"
+            sinceBuild = "261.26222"
             untilBuild = provider { null }
         }
     }
 }
 
-val stageAwAuiServer by tasks.registering(Copy::class) {
+val stageAwAuiServer = tasks.register<Copy>("stageAwAuiServer") {
     description = "Copies published awaui-lsp, awaui-preview, and AwAUI.HotReload.Agent binaries into plugin resources."
     val repoRoot = projectDir.parentFile.parentFile
     val explicitDir = (findProperty("awauiServerDir") as String?)?.takeIf { it.isNotBlank() }?.let { File(it) }

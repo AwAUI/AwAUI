@@ -126,6 +126,71 @@ internal static class LayoutMapper
             display = Display.InlineBlock;
             inlineBlock = false;
         }
+        // 单次分配构造 LayoutStyle：把 Flex / Grid / InlineBlock / TableRow / Gap 预计算到局部变量，
+        // 避免原来对 ~600B LayoutStyle 记录连续执行 2–4 次 with 复制。
+        var flexDirection = FlexDirection.Row;
+        var flexWrap = FlexWrap.NoWrap;
+        var justifyContent = JustifyContent.Normal;
+        var alignItems = AlignItems.Normal;
+        var alignContent = AlignContent.Normal;
+        var justifyItems = JustifyItems.Normal;
+        AwAUI.Layout.LengthPercentage? optRowGap = null;
+        AwAUI.Layout.LengthPercentage? optColumnGap = null;
+        GridTrackList? gridTemplateCols = null;
+        GridTrackList? gridTemplateRows = null;
+        GridAreas? gridTemplateAreas = null;
+        GridTrackList? gridAutoCols = null;
+        GridTrackList? gridAutoRows = null;
+        var gridAutoFlow = GridAutoFlow.Row;
+
+        if (inlineBlock)
+        {
+            // inline-block：子元素按块堆叠（纵向主轴、拉伸），flex 容器属性不生效
+            flexDirection = FlexDirection.Column;
+        }
+        else if (s.Display == CssDisplay.TableRow && !tables)
+        {
+            // 表格行映射为横向 flex：单元格默认拉伸到行高（与表格单元格一样等高）
+            flexDirection = FlexDirection.Row;
+            alignItems = AlignItems.Stretch;
+        }
+        else if (display is Display.Flex or Display.InlineFlex)
+        {
+            flexDirection = s.FlexDirection switch
+            {
+                CssFlexDirection.RowReverse => FlexDirection.RowReverse,
+                CssFlexDirection.Column => FlexDirection.Column,
+                CssFlexDirection.ColumnReverse => FlexDirection.ColumnReverse,
+                _ => FlexDirection.Row,
+            };
+            flexWrap = s.FlexWrap switch
+            {
+                CssFlexWrap.Wrap => FlexWrap.Wrap,
+                CssFlexWrap.WrapReverse => FlexWrap.WrapReverse,
+                _ => FlexWrap.NoWrap,
+            };
+            justifyContent = MapJustify(s.JustifyContent);
+            alignItems = MapAlignItems(s.AlignItems);
+            alignContent = MapAlignContent(s.AlignContent);
+            if (s.RowGap.Kind == SizeKind.LengthPercentage) optRowGap = ToLength(s.RowGap.Value);
+            if (s.ColumnGap.Kind == SizeKind.LengthPercentage) optColumnGap = ToLength(s.ColumnGap.Value);
+        }
+        else if (display is Display.Grid or Display.InlineGrid)
+        {
+            gridTemplateCols = ToTrackList(s.GridTemplateColumns);
+            gridTemplateRows = ToTrackList(s.GridTemplateRows);
+            gridTemplateAreas = ToAreas(s.GridTemplateAreas);
+            gridAutoCols = ToAutoTracks(s.GridAutoColumns);
+            gridAutoRows = ToAutoTracks(s.GridAutoRows);
+            gridAutoFlow = (GridAutoFlow)(int)s.GridAutoFlow;
+            justifyItems = MapJustifyItems(s.JustifyItems);
+            justifyContent = MapJustify(s.JustifyContent);
+            alignItems = MapAlignItems(s.AlignItems);
+            alignContent = MapAlignContent(s.AlignContent);
+            if (s.RowGap.Kind == SizeKind.LengthPercentage) optRowGap = ToLength(s.RowGap.Value);
+            if (s.ColumnGap.Kind == SizeKind.LengthPercentage) optColumnGap = ToLength(s.ColumnGap.Value);
+        }
+
         var style = new LayoutStyle
         {
             Display = display,
@@ -155,72 +220,34 @@ internal static class LayoutMapper
             Border = new Edges<float>(BorderWidth(s.BorderTopWidth, s.BorderTopStyle, scale), BorderWidth(s.BorderRightWidth, s.BorderRightStyle, scale),
                 BorderWidth(s.BorderBottomWidth, s.BorderBottomStyle, scale), BorderWidth(s.BorderLeftWidth, s.BorderLeftStyle, scale)),
             Inset = new Edges<LengthPercentageAuto>(ToAuto(s.Top), ToAuto(s.Right), ToAuto(s.Bottom), ToAuto(s.Left)),
+            FlexDirection = flexDirection,
+            FlexWrap = flexWrap,
             FlexGrow = s.FlexGrow,
             FlexShrink = s.FlexShrink,
             FlexBasis = ToDimension(s.FlexBasis),
+            JustifyContent = justifyContent,
+            AlignItems = alignItems,
             AlignSelf = MapAlignSelf(s.AlignSelf),
+            AlignContent = alignContent,
+            OptionalRowGap = optRowGap,
+            OptionalColumnGap = optColumnGap,
             Order = s.Order,
+            JustifyItems = justifyItems,
             JustifySelf = MapJustifySelf(s.JustifySelf),
+            GridTemplateColumns = gridTemplateCols,
+            GridTemplateRows = gridTemplateRows,
+            GridTemplateAreas = gridTemplateAreas,
+            GridAutoColumns = gridAutoCols,
+            GridAutoRows = gridAutoRows,
+            GridAutoFlow = gridAutoFlow,
             GridRowStart = ToLine(s.GridRowStart),
             GridRowEnd = ToLine(s.GridRowEnd),
             GridColumnStart = ToLine(s.GridColumnStart),
             GridColumnEnd = ToLine(s.GridColumnEnd),
         };
-        if (inlineBlock)
-        {
-            // inline-block：子元素按块堆叠（纵向主轴、拉伸），flex 容器属性不生效
-            return style with { FlexDirection = FlexDirection.Column };
-        }
         if (tables && display is Display.Table or Display.TableCell or Display.TableCaption or Display.TableRow or Display.TableRowGroup
                 or Display.TableHeaderGroup or Display.TableFooterGroup or Display.TableColumn or Display.TableColumnGroup)
             return MapTableProperties(s, style);
-        if (s.Display == CssDisplay.TableRow && !tables)
-        {
-            // 表格行映射为横向 flex：单元格默认拉伸到行高（与表格单元格一样等高）
-            return style with { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Stretch };
-        }
-        if (display is Display.Flex or Display.InlineFlex)
-        {
-            style = style with
-            {
-                FlexDirection = s.FlexDirection switch
-                {
-                    CssFlexDirection.RowReverse => FlexDirection.RowReverse,
-                    CssFlexDirection.Column => FlexDirection.Column,
-                    CssFlexDirection.ColumnReverse => FlexDirection.ColumnReverse,
-                    _ => FlexDirection.Row,
-                },
-                FlexWrap = s.FlexWrap switch
-                {
-                    CssFlexWrap.Wrap => FlexWrap.Wrap,
-                    CssFlexWrap.WrapReverse => FlexWrap.WrapReverse,
-                    _ => FlexWrap.NoWrap,
-                },
-                JustifyContent = MapJustify(s.JustifyContent),
-                AlignItems = MapAlignItems(s.AlignItems),
-                AlignContent = MapAlignContent(s.AlignContent),
-            };
-            if (s.RowGap.Kind == SizeKind.LengthPercentage) style = style with { RowGap = ToLength(s.RowGap.Value) };
-            if (s.ColumnGap.Kind == SizeKind.LengthPercentage) style = style with { ColumnGap = ToLength(s.ColumnGap.Value) };
-        }
-        else if (display is Display.Grid or Display.InlineGrid)
-        {
-            style = style with
-            {
-                GridTemplateColumns = ToTrackList(s.GridTemplateColumns),
-                GridTemplateRows = ToTrackList(s.GridTemplateRows),
-                GridTemplateAreas = ToAreas(s.GridTemplateAreas),
-                GridAutoColumns = ToAutoTracks(s.GridAutoColumns),
-                GridAutoRows = ToAutoTracks(s.GridAutoRows),
-                GridAutoFlow = (GridAutoFlow)(int)s.GridAutoFlow,
-                JustifyItems = MapJustifyItems(s.JustifyItems),
-                JustifyContent = MapJustify(s.JustifyContent),
-                AlignItems = MapAlignItems(s.AlignItems),
-                AlignContent = MapAlignContent(s.AlignContent),
-            };
-            if (s.RowGap.Kind == SizeKind.LengthPercentage) style = style with { RowGap = ToLength(s.RowGap.Value) };
-            if (s.ColumnGap.Kind == SizeKind.LengthPercentage) style = style with { ColumnGap = ToLength(s.ColumnGap.Value) };
-        }
         return style;
     }
 
@@ -238,13 +265,19 @@ internal static class LayoutMapper
         var marker = isContainer ? RenderPipeline.MarkerBoxOf(container) : null;
         if (before is null && after is null && marker is null) return OrderedChildren(container, scratch);
         var ordered = OrderedChildren(container, scratch);
-        var list = new List<Element>(ordered.Count + 3);
-        if (marker is not null) list.Add(marker);
-        if (before is not null) list.Add(before);
-        list.AddRange(ordered);
-        if (after is not null) list.Add(after);
+        if (ReferenceEquals(ordered, scratch))
+        {
+            // 原地插入到调用方复用的 scratch，零临时列表分配
+            if (before is not null) scratch.Insert(0, before);
+            if (marker is not null) scratch.Insert(0, marker);
+            if (after is not null) scratch.Add(after);
+            return scratch;
+        }
         scratch.Clear();
-        scratch.AddRange(list);
+        if (marker is not null) scratch.Add(marker);
+        if (before is not null) scratch.Add(before);
+        for (int i = 0; i < ordered.Count; i++) scratch.Add(ordered[i]);
+        if (after is not null) scratch.Add(after);
         return scratch;
     }
 

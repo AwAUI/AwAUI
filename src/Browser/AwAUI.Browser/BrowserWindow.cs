@@ -378,6 +378,13 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurfac
         Events?.OnPointer(e);
     }
 
+    internal void HandleGesture(in DomGestureSample sample)
+    {
+        if (_closed) return;
+        var e = PointerTranslator.TranslateGesture(sample, ClientSize);
+        (Events as IWindowGestureEvents)?.OnGesture(e);
+    }
+
     /// <summary>
     /// 2D 上下文是否真的带 alpha（页面先以 <c>alpha: true</c> 取过上下文时，即使窗口请求不透明也为 true）。
     /// <see cref="WindowOptions.TransparentBackground"/> 映射为 canvas 的 alpha 选项；上下文已存在时由浏览器决定，

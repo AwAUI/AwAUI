@@ -5,7 +5,7 @@
     在运行时使用当前 OS 注册的后端，无需手写 PlatformFactory 或平台常量。
   -->
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
+    <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>AwAUIApp</RootNamespace>
     <Nullable>enable</Nullable>
@@ -22,16 +22,19 @@
 
   <ItemGroup>
     <!-- 核心运行时、标准控件与默认 Fluent 主题 -->
-    <PackageReference Include="AwAUI" Version="0.2.5" />
+    <PackageReference Include="AwAUI" Version="0.2.10" />
     <!-- .awaui 源生成器：自动把项目里的 *.awaui 编译成组件类 -->
-    <PackageReference Include="AwAUI.Markup" Version="0.2.5" />
+    <PackageReference Include="AwAUI.Markup" Version="0.2.10" />
+    <!--#if (IncludeDevTools)-->
+    <PackageReference Include="AwAUI.DevTools" Version="0.2.10" />
+    <!--#endif-->
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.5"
+    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.10"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('win'))" />
-    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.2.5"
+    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.2.10"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('osx'))" />
-    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.2.5"
+    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.2.10"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('linux'))" />
   </ItemGroup>
 </Project>

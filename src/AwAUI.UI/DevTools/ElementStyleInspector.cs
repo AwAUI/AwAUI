@@ -344,7 +344,7 @@ internal sealed class ElementStyleInspector : StyleInspector
     {
         var record = new StyleMatchRecord();
         var view = RenderBox.Get(e).GetView(_pipeline);
-        var parentStyle = pseudo == PseudoElementKind.None ? e.Parent?.Render?.Style : e.Render?.Style ?? ComputedStyle.Initial;
+        var parentStyle = pseudo == PseudoElementKind.None ? e.Parent?.ComputedStyle : e.ComputedStyle ?? ComputedStyle.Initial;
         try
         {
             if (pseudo == PseudoElementKind.None) _pipeline.StyleEngine.Resolve(view, parentStyle, record);
@@ -460,7 +460,7 @@ internal sealed class ElementStyleInspector : StyleInspector
         if (e.IsTextNode) return Array.Empty<ComputedStyleProperty>();
         EnsureSorted();
         var record = Record(e);
-        var style = e.Render?.Style ?? _pipeline.StyleEngine.Resolve(RenderBox.Get(e).GetView(_pipeline), e.Parent?.Render?.Style);
+        var style = e.ComputedStyle ?? _pipeline.StyleEngine.Resolve(RenderBox.Get(e).GetView(_pipeline), e.Parent?.ComputedStyle);
         var ancestorRecords = new List<StyleMatchRecord?>();
         var list = new List<ComputedStyleProperty>(s_sortedIds!.Length + style.CustomProperties.Count);
         for (int i = 0; i < s_sortedIds.Length; i++)

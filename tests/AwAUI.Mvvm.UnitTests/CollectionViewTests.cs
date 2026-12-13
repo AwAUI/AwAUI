@@ -79,6 +79,33 @@ public sealed class CollectionViewTests
     }
 
     [Fact]
+    public void GroupDescriptionsPreserveFirstSeenOrderWithNullAndManyKeys()
+    {
+        var people = new List<Person>
+        {
+            new() { Name = "Null1", Address = null },
+            new() { Name = "B1", Address = new Address { City = "Berlin" } },
+            new() { Name = "A1", Address = new Address { City = "Amsterdam" } },
+            new() { Name = "Null2", Address = null },
+            new() { Name = "B2", Address = new Address { City = "Berlin" } },
+        };
+        for (int i = 0; i < 50; i++)
+            people.Add(new Person { Name = $"P{i}", Address = new Address { City = $"City{i}" } });
+
+        using var view = new CollectionView<Person>(people);
+        view.GroupDescriptions.Add(GroupDescription.Create<Person>(p => p.Address?.City));
+        view.Refresh();
+
+        Assert.Equal(53, view.Groups.Count);
+        Assert.Null(view.Groups[0].Key);
+        Assert.Equal(2, view.Groups[0].ItemCount);
+        Assert.Equal("Berlin", view.Groups[1].Key);
+        Assert.Equal(2, view.Groups[1].ItemCount);
+        Assert.Equal("Amsterdam", view.Groups[2].Key);
+        Assert.Equal(1, view.Groups[2].ItemCount);
+    }
+
+    [Fact]
     public void NestedGroupDescriptionsProduceSubgroups()
     {
         var people = new[]

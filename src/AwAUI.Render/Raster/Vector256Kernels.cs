@@ -69,16 +69,15 @@ internal static unsafe class Vector256Kernels
                 var vgc = Vector256.Create(gc);
                 var vbc = Vector256.Create(bc);
                 var vac = Vector256.Create(ac);
-                var vinv = Vector256.Create(inv);
-                var k = Vector256.Create(ToFloat);
+                var kInv = Vector256.Create(ToFloat * inv);
                 for (; i <= n - 8; i += 8)
                 {
                     var u = Vector256.Load(pu + i);
                     Pack(
-                        ToByte(vrc + Channel(u, 0) * k * vinv),
-                        ToByte(vgc + Channel(u, 8) * k * vinv),
-                        ToByte(vbc + Channel(u, 16) * k * vinv),
-                        ToByte(vac + Channel(u, 24) * k * vinv)).Store(pu + i);
+                        ToByte(vrc + Channel(u, 0) * kInv),
+                        ToByte(vgc + Channel(u, 8) * kInv),
+                        ToByte(vbc + Channel(u, 16) * kInv),
+                        ToByte(vac + Channel(u, 24) * kInv)).Store(pu + i);
                 }
             }
         }
@@ -109,11 +108,11 @@ internal static unsafe class Vector256Kernels
                 }
                 var dst = Vector256.Load(destinationPixels + i);
                 var alpha = Channel(src, 24) * scale * coverage;
-                var inverse = Vector256<float>.One - alpha;
-                var r = Channel(src, 0) * scale * coverage + Channel(dst, 0) * scale * inverse;
-                var g = Channel(src, 8) * scale * coverage + Channel(dst, 8) * scale * inverse;
-                var b = Channel(src, 16) * scale * coverage + Channel(dst, 16) * scale * inverse;
-                var a = alpha + Channel(dst, 24) * scale * inverse;
+                var kInv = scale * (Vector256<float>.One - alpha);
+                var r = Channel(src, 0) * scale * coverage + Channel(dst, 0) * kInv;
+                var g = Channel(src, 8) * scale * coverage + Channel(dst, 8) * kInv;
+                var b = Channel(src, 16) * scale * coverage + Channel(dst, 16) * kInv;
+                var a = alpha + Channel(dst, 24) * kInv;
                 Pack(ToByte(r), ToByte(g), ToByte(b), ToByte(a)).Store(destinationPixels + i);
             }
         }
@@ -153,11 +152,11 @@ internal static unsafe class Vector256Kernels
                         continue;
                     }
                     var u = Vector256.Load(pu + i);
-                    var inv = one - va * c;
-                    var f0 = vr * c + Channel(u, 0) * k * inv;
-                    var f1 = vg * c + Channel(u, 8) * k * inv;
-                    var f2 = vb * c + Channel(u, 16) * k * inv;
-                    var f3 = va * c + Channel(u, 24) * k * inv;
+                    var kInv = k * (one - va * c);
+                    var f0 = vr * c + Channel(u, 0) * kInv;
+                    var f1 = vg * c + Channel(u, 8) * kInv;
+                    var f2 = vb * c + Channel(u, 16) * kInv;
+                    var f3 = va * c + Channel(u, 24) * kInv;
                     if (opaque)
                     {
                         var full = Vector256.GreaterThanOrEqual(c, one);
@@ -186,7 +185,6 @@ internal static unsafe class Vector256Kernels
             bool opaque = a >= 1f;
             fixed (byte* pd = dst)
             fixed (byte* pc = coverage)
-            fixed (float* plut = lut)
             {
                 uint* pu = (uint*)pd;
                 var vr = Vector256.Create(r);
@@ -208,15 +206,13 @@ internal static unsafe class Vector256Kernels
                         solid.Store(pu + i);
                         continue;
                     }
-                    var c = Vector256.Create(
-                        plut[pc[i]], plut[pc[i + 1]], plut[pc[i + 2]], plut[pc[i + 3]],
-                        plut[pc[i + 4]], plut[pc[i + 5]], plut[pc[i + 6]], plut[pc[i + 7]]);
+                    var c = Vector256.ConvertToSingle(Vector256.WidenLower(Vector128.WidenLower(Vector128.CreateScalarUnsafe(m).AsByte()).ToVector256Unsafe())) * k;
                     var u = Vector256.Load(pu + i);
-                    var inv = one - va * c;
-                    var f0 = vr * c + Channel(u, 0) * k * inv;
-                    var f1 = vg * c + Channel(u, 8) * k * inv;
-                    var f2 = vb * c + Channel(u, 16) * k * inv;
-                    var f3 = va * c + Channel(u, 24) * k * inv;
+                    var kInv = k * (one - va * c);
+                    var f0 = vr * c + Channel(u, 0) * kInv;
+                    var f1 = vg * c + Channel(u, 8) * kInv;
+                    var f2 = vb * c + Channel(u, 16) * kInv;
+                    var f3 = va * c + Channel(u, 24) * kInv;
                     if (opaque)
                     {
                         var full = Vector256.GreaterThanOrEqual(c, one);
@@ -266,12 +262,12 @@ internal static unsafe class Vector256Kernels
                         continue;
                     }
                     var u = Vector256.Load(pu + i);
-                    var inv = one - sa * c;
+                    var kInv = k * (one - sa * c);
                     var full = Vector256.GreaterThanOrEqual(c, one) & Vector256.GreaterThanOrEqual(sa, one);
-                    var f0 = Vector256.ConditionalSelect(full, sr, sr * c + Channel(u, 0) * k * inv);
-                    var f1 = Vector256.ConditionalSelect(full, sg, sg * c + Channel(u, 8) * k * inv);
-                    var f2 = Vector256.ConditionalSelect(full, sb, sb * c + Channel(u, 16) * k * inv);
-                    var f3 = Vector256.ConditionalSelect(full, sa, sa * c + Channel(u, 24) * k * inv);
+                    var f0 = Vector256.ConditionalSelect(full, sr, sr * c + Channel(u, 0) * kInv);
+                    var f1 = Vector256.ConditionalSelect(full, sg, sg * c + Channel(u, 8) * kInv);
+                    var f2 = Vector256.ConditionalSelect(full, sb, sb * c + Channel(u, 16) * kInv);
+                    var f3 = Vector256.ConditionalSelect(full, sa, sa * c + Channel(u, 24) * kInv);
                     var p = Pack(ToByte(f0), ToByte(f1), ToByte(f2), ToByte(f3));
                     var skip = Vector256.LessThanOrEqual(c, zero).AsUInt32();
                     Vector256.ConditionalSelect(skip, u, p).Store(pu + i);
@@ -325,15 +321,16 @@ internal static unsafe class Vector256Kernels
         return Vector256.ConditionalSelect(Vector256.LessThan(v, Vector256.Create(1f / 512f)), Vector256<float>.Zero, v);
     }
 
-    public static bool AccumulateCoverage(ReadOnlySpan<float> cells, float acc, Span<float> row, bool nonZero, bool antiAlias)
+    public static bool AccumulateCoverage(ReadOnlySpan<float> cells, ref float acc, Span<float> row, bool nonZero, bool antiAlias)
     {
+        float a = acc;
         int n = row.Length;
         fixed (float* pc = cells)
         fixed (float* pr = row)
         {
             int i = 0;
             var anyMask = Vector256<float>.Zero;
-            var flat = Coverage(Vector256.Create(acc), nonZero, antiAlias);
+            var flat = Coverage(Vector256.Create(a), nonZero, antiAlias);
             for (; i <= n - 8; i += 8)
             {
                 var cell = Vector256.Load(pc + i);
@@ -343,27 +340,28 @@ internal static unsafe class Vector256Kernels
                     anyMask |= flat;
                     continue;
                 }
-                float a0 = acc + pc[i];
+                float a0 = a + pc[i];
                 float a1 = a0 + pc[i + 1];
                 float a2 = a1 + pc[i + 2];
                 float a3 = a2 + pc[i + 3];
                 float a4 = a3 + pc[i + 4];
                 float a5 = a4 + pc[i + 5];
                 float a6 = a5 + pc[i + 6];
-                acc = a6 + pc[i + 7];
-                var v = Coverage(Vector256.Create(a0, a1, a2, a3, a4, a5, a6, acc), nonZero, antiAlias);
+                a = a6 + pc[i + 7];
+                var v = Coverage(Vector256.Create(a0, a1, a2, a3, a4, a5, a6, a), nonZero, antiAlias);
                 anyMask |= v;
                 v.Store(pr + i);
-                flat = Coverage(Vector256.Create(acc), nonZero, antiAlias);
+                flat = Coverage(Vector256.Create(a), nonZero, antiAlias);
             }
             bool any = anyMask.AsUInt32() != Vector256<uint>.Zero;
             for (; i < n; i++)
             {
-                acc += pc[i];
-                float cov = ScalarKernels.Coverage(acc, nonZero, antiAlias);
+                a += pc[i];
+                float cov = ScalarKernels.Coverage(a, nonZero, antiAlias);
                 pr[i] = cov;
                 any |= cov > 0;
             }
+            acc = a;
             return any;
         }
     }

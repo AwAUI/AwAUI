@@ -2,13 +2,13 @@ package com.awaui.rider.lsp
 
 import com.awaui.rider.lang.AwAuiFileType
 import com.intellij.execution.configurations.GeneralCommandLine
-import com.intellij.ide.plugins.PluginManagerCore
-import com.intellij.openapi.extensions.PluginId
+import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.platform.lsp.api.LspServerSupportProvider
-import com.intellij.platform.lsp.api.ProjectWideLspServerDescriptor
+import com.intellij.platform.lsp.api.LspIntegrationProvider
+import com.intellij.platform.lsp.api.ProjectWideLspClientDescriptor
 import java.io.File
+import java.nio.file.Path
 
 /**
  * Resolves the bundled or workspace-built AwAUI tooling binaries (`awaui-lsp`, `awaui-preview`,
@@ -16,8 +16,26 @@ import java.io.File
  */
 object AwAuiServerLocator {
     private val pluginServerDir: File?
-        get() = PluginManagerCore.getPlugin(PluginId.getId("com.awaui.ide"))
-            ?.pluginPath?.toFile()?.let { File(it, "server") }
+        get() = runCatching {
+            val jarPath = PathManager.getJarPathForClass(AwAuiServerLocator::class.java)
+            val codeFile = when {
+                !jarPath.isNullOrBlank() -> File(jarPath)
+                else -> AwAuiServerLocator::class.java.protectionDomain?.codeSource?.location?.toURI()
+                    ?.let { Path.of(it).toFile() }
+            } ?: return@runCatching null
+
+            val candidates = buildList {
+                if (codeFile.isFile) {
+                    // Standard JetBrains plugin layout: <pluginRoot>/lib/<plugin>.jar -> <pluginRoot>/server
+                    codeFile.parentFile?.parentFile?.let { add(File(it, "server")) }
+                    codeFile.parentFile?.let { add(File(it, "server")) }
+                } else {
+                    add(File(codeFile, "server"))
+                    codeFile.parentFile?.let { add(File(it, "server")) }
+                }
+            }
+            candidates.firstOrNull { it.isDirectory }
+        }.getOrNull()
 
     private fun resolveDotnetExecutable(): String {
         val isWindows = System.getProperty("os.name").lowercase().contains("win")
@@ -91,24 +109,24 @@ object AwAuiServerLocator {
  * for full Roslyn C#, CSS4, Tailwind v4, and AwAUI Markup IntelliSense, Diagnostics, Hover,
  * Go-to-Definition, Rename, Formatting, Semantic Tokens, and Document Colors.
  */
-class AwAuiLspServerSupportProvider : LspServerSupportProvider {
+class AwAuiLspServerSupportProvider : LspIntegrationProvider {
     override fun fileOpened(
         project: Project,
         file: VirtualFile,
-        serverStarter: LspServerSupportProvider.LspServerStarter
+        clientStarter: LspIntegrationProvider.LspClientStarter
     ) {
         if (file.fileType == AwAuiFileType.INSTANCE || file.extension.equals("awaui", ignoreCase = true)) {
-            serverStarter.ensureServerStarted(AwAuiLspServerDescriptor(project))
+            clientStarter.ensureClientStarted(AwAuiLspClientDescriptor(project))
         }
     }
 }
 
-class AwAuiLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor(project, "AwAUI") {
+class AwAuiLspClientDescriptor(project: Project) : ProjectWideLspClientDescriptor(project, "AwAUI") {
     override fun isSupportedFile(file: VirtualFile): Boolean =
         file.fileType == AwAuiFileType.INSTANCE || file.extension.equals("awaui", ignoreCase = true)
 
     override fun createCommandLine(): GeneralCommandLine =
         AwAuiServerLocator.resolveLspCommand(project).apply {
-            project.basePath?.let { withWorkDirectory(it) }
+            project.basePath?.let { withWorkingDirectory(Path.of(it)) }
         }
 }

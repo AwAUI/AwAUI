@@ -25,6 +25,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     readonly WaylandSettingsPreference _preferences;
     readonly WaylandXkbState _xkb = new();
     readonly WaylandAxisTracker _axisTracker = new();
+    readonly WaylandGestureTracker _gestureTracker = new();
     readonly WaylandKeyRepeat _keyRepeat = new();
     readonly Dictionary<int, WaylandWindow> _touches = new();
     readonly Dictionary<int, Point> _touchPositions = new();
@@ -48,11 +49,19 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     IntPtr _viewporter;
     IntPtr _textInputManager;
     IntPtr _xdgActivation;
+    IntPtr _pointerGestures;
+    uint _pointerGesturesVersion;
+    IntPtr _swipeGesture;
+    IntPtr _pinchGesture;
+    IntPtr _holdGesture;
 
     IntPtr* _registryListener;
     IntPtr* _xdgWmBaseListener;
     IntPtr* _seatListener;
     IntPtr* _pointerListener;
+    IntPtr* _swipeGestureListener;
+    IntPtr* _pinchGestureListener;
+    IntPtr* _holdGestureListener;
     IntPtr* _keyboardListener;
     IntPtr* _touchListener;
     IntPtr* _dataDeviceListener;
@@ -63,6 +72,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     WaylandTrayIconProvider? _trayProvider;
     LinuxDBusNotificationService? _notifications;
     WaylandWindow? _pointerFocus;
+    WaylandWindow? _gestureFocus;
     WaylandWindow? _keyboardFocus;
     Point _pointerPos;
     PointerButtons _pointerButtons;
@@ -345,6 +355,14 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         foreach (var o in _outputs.Values) o.Dispose();
         _outputs.Clear();
 
+        ReleasePointerGestures();
+        if (_pointerGestures != IntPtr.Zero)
+        {
+            if (_pointerGesturesVersion >= 2) MarshalDestroy(_pointerGestures, ZWP_POINTER_GESTURES_V1_RELEASE);
+            else wl_proxy_destroy(_pointerGestures);
+            _pointerGestures = IntPtr.Zero;
+            _pointerGesturesVersion = 0;
+        }
         if (_pointer != IntPtr.Zero) { MarshalDestroy(_pointer, WL_POINTER_RELEASE); _pointer = IntPtr.Zero; }
         if (_keyboard != IntPtr.Zero) { MarshalDestroy(_keyboard, WL_KEYBOARD_RELEASE); _keyboard = IntPtr.Zero; }
         if (_touch != IntPtr.Zero) { MarshalDestroy(_touch, WL_TOUCH_RELEASE); _touch = IntPtr.Zero; }
@@ -366,6 +384,9 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         FreeTable(ref _xdgWmBaseListener);
         FreeTable(ref _seatListener);
         FreeTable(ref _pointerListener);
+        FreeTable(ref _swipeGestureListener);
+        FreeTable(ref _pinchGestureListener);
+        FreeTable(ref _holdGestureListener);
         FreeTable(ref _keyboardListener);
         FreeTable(ref _touchListener);
         FreeTable(ref _dataDeviceListener);
@@ -436,6 +457,11 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
             case "xdg_activation_v1":
                 _xdgActivation = RegistryBind(_registry, name, WlProtocols.XdgActivationV1, 1u);
                 break;
+            case "zwp_pointer_gestures_v1":
+                _pointerGesturesVersion = Math.Min(version, 3u);
+                _pointerGestures = RegistryBind(_registry, name, WlProtocols.ZwpPointerGesturesV1, _pointerGesturesVersion);
+                AttachPointerGestures();
+                break;
         }
     }
 
@@ -463,10 +489,12 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
                         PointerAxisEntry, PointerFrameEntry, PointerAxisSourceEntry, PointerAxisStopEntry,
                         PointerAxisDiscreteEntry, PointerAxisValue120Entry, PointerAxisRelativeDirEntry);
                 wl_proxy_add_listener(_pointer, _pointerListener, GCHandle.ToIntPtr(_selfHandle));
+                AttachPointerGestures();
             }
         }
         else if (!hasPointer && _pointer != IntPtr.Zero)
         {
+            ReleasePointerGestures();
             MarshalDestroy(_pointer, WL_POINTER_RELEASE);
             _pointer = IntPtr.Zero;
         }
@@ -596,6 +624,123 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
                 source, axisEvent.DiscreteSteps, axisEvent.Value120, _pointerButtons, _xkb.Modifiers,
                 axisEvent.Timestamp, axisEvent.Phase));
         }
+    }
+
+    // ---------------------------------------------------------------- Pointer Gestures (zwp_pointer_gestures_v1)
+
+    void AttachPointerGestures()
+    {
+        if (_pointer == IntPtr.Zero || _pointerGestures == IntPtr.Zero) return;
+        IntPtr ud = GCHandle.ToIntPtr(_selfHandle);
+
+        if (_swipeGesture == IntPtr.Zero)
+        {
+            _swipeGesture = MarshalConstructor(_pointerGestures, ZWP_POINTER_GESTURES_V1_GET_SWIPE_GESTURE,
+                WlProtocols.ZwpPointerGestureSwipeV1, _pointerGesturesVersion, default, WlArgument.FromPointer(_pointer));
+            if (_swipeGesture != IntPtr.Zero)
+            {
+                if (_swipeGestureListener == null)
+                    _swipeGestureListener = AllocTable(3, GestureSwipeBeginEntry, GestureSwipeUpdateEntry, GestureSwipeEndEntry);
+                wl_proxy_add_listener(_swipeGesture, _swipeGestureListener, ud);
+            }
+        }
+        if (_pinchGesture == IntPtr.Zero)
+        {
+            _pinchGesture = MarshalConstructor(_pointerGestures, ZWP_POINTER_GESTURES_V1_GET_PINCH_GESTURE,
+                WlProtocols.ZwpPointerGesturePinchV1, _pointerGesturesVersion, default, WlArgument.FromPointer(_pointer));
+            if (_pinchGesture != IntPtr.Zero)
+            {
+                if (_pinchGestureListener == null)
+                    _pinchGestureListener = AllocTable(3, GesturePinchBeginEntry, GesturePinchUpdateEntry, GesturePinchEndEntry);
+                wl_proxy_add_listener(_pinchGesture, _pinchGestureListener, ud);
+            }
+        }
+        if (_holdGesture == IntPtr.Zero && _pointerGesturesVersion >= 3)
+        {
+            _holdGesture = MarshalConstructor(_pointerGestures, ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE,
+                WlProtocols.ZwpPointerGestureHoldV1, _pointerGesturesVersion, default, WlArgument.FromPointer(_pointer));
+            if (_holdGesture != IntPtr.Zero)
+            {
+                if (_holdGestureListener == null)
+                    _holdGestureListener = AllocTable(2, GestureHoldBeginEntry, GestureHoldEndEntry);
+                wl_proxy_add_listener(_holdGesture, _holdGestureListener, ud);
+            }
+        }
+    }
+
+    void ReleasePointerGestures()
+    {
+        if (_swipeGesture != IntPtr.Zero) { MarshalDestroy(_swipeGesture, ZWP_POINTER_GESTURE_DESTROY); _swipeGesture = IntPtr.Zero; }
+        if (_pinchGesture != IntPtr.Zero) { MarshalDestroy(_pinchGesture, ZWP_POINTER_GESTURE_DESTROY); _pinchGesture = IntPtr.Zero; }
+        if (_holdGesture != IntPtr.Zero) { MarshalDestroy(_holdGesture, ZWP_POINTER_GESTURE_DESTROY); _holdGesture = IntPtr.Zero; }
+        _gestureFocus = null;
+    }
+
+    WaylandWindow? ResolveGestureWindow(IntPtr surface) =>
+        surface != IntPtr.Zero && _windowsBySurface.TryGetValue(surface, out var win) ? win : _pointerFocus;
+
+    void OnGestureSwipeBegin(uint serial, uint time, IntPtr surface, uint fingers)
+    {
+        _lastInputSerial = serial;
+        _gestureFocus = ResolveGestureWindow(surface);
+        _gestureFocus?.DispatchGesture(_gestureTracker.OnSwipeBegin(time, fingers, _pointerPos, _xkb.Modifiers));
+    }
+
+    void OnGestureSwipeUpdate(uint time, int dx, int dy)
+    {
+        (_gestureFocus ?? _pointerFocus)?.DispatchGesture(
+            _gestureTracker.OnSwipeUpdate(time, WlFixedToDouble(dx), WlFixedToDouble(dy), _pointerPos, _xkb.Modifiers));
+    }
+
+    void OnGestureSwipeEnd(uint serial, uint time, int cancelled)
+    {
+        _lastInputSerial = serial;
+        var win = _gestureFocus ?? _pointerFocus;
+        _gestureFocus = null;
+        win?.DispatchGesture(_gestureTracker.OnSwipeEnd(time, cancelled != 0, _pointerPos, _xkb.Modifiers));
+    }
+
+    void OnGesturePinchBegin(uint serial, uint time, IntPtr surface, uint fingers)
+    {
+        _lastInputSerial = serial;
+        _gestureFocus = ResolveGestureWindow(surface);
+        _gestureFocus?.DispatchGesture(_gestureTracker.OnPinchBegin(time, fingers, _pointerPos, _xkb.Modifiers));
+    }
+
+    void OnGesturePinchUpdate(uint time, int dx, int dy, int scale, int rotation)
+    {
+        _ = dx; _ = dy;
+        var win = _gestureFocus ?? _pointerFocus;
+        if (win is null) return;
+        _gestureTracker.OnPinchUpdate(time, WlFixedToDouble(scale), WlFixedToDouble(rotation), _pointerPos, _xkb.Modifiers,
+            out var pinch, out var rotate);
+        win.DispatchGesture(pinch);
+        if (rotate is { } rot) win.DispatchGesture(rot);
+    }
+
+    void OnGesturePinchEnd(uint serial, uint time, int cancelled)
+    {
+        _lastInputSerial = serial;
+        var win = _gestureFocus ?? _pointerFocus;
+        _gestureFocus = null;
+        if (win is null) return;
+        _gestureTracker.OnPinchEnd(time, cancelled != 0, _pointerPos, _xkb.Modifiers, out var pinch, out var rotate);
+        win.DispatchGesture(pinch);
+        if (rotate is { } rot) win.DispatchGesture(rot);
+    }
+
+    void OnGestureHoldBegin(uint serial, uint time, IntPtr surface, uint fingers)
+    {
+        _lastInputSerial = serial;
+        _ = fingers;
+        var win = ResolveGestureWindow(surface);
+        win?.DispatchPointer(WaylandGestureTracker.OnHoldBegin(time, _pointerPos, _pointerButtons, _xkb.Modifiers));
+    }
+
+    void OnGestureHoldEnd(uint serial, uint time, int cancelled)
+    {
+        _lastInputSerial = serial;
+        _ = time; _ = cancelled;
     }
 
     // ---------------------------------------------------------------- Touch events
@@ -793,6 +938,14 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     static void PointerAxisDiscreteImpl(IntPtr d, IntPtr p, uint ax, int disc) => FromUserData(d)?.OnPointerAxisDiscrete(ax, disc);
     static void PointerAxisValue120Impl(IntPtr d, IntPtr p, uint ax, int v120) => FromUserData(d)?.OnPointerAxisValue120(ax, v120);
     static void PointerAxisRelDirImpl(IntPtr d, IntPtr p, uint ax, uint dir) { }
+    static void GestureSwipeBeginImpl(IntPtr d, IntPtr g, uint ser, uint t, IntPtr surf, uint f) => FromUserData(d)?.OnGestureSwipeBegin(ser, t, surf, f);
+    static void GestureSwipeUpdateImpl(IntPtr d, IntPtr g, uint t, int dx, int dy) => FromUserData(d)?.OnGestureSwipeUpdate(t, dx, dy);
+    static void GestureSwipeEndImpl(IntPtr d, IntPtr g, uint ser, uint t, int c) => FromUserData(d)?.OnGestureSwipeEnd(ser, t, c);
+    static void GesturePinchBeginImpl(IntPtr d, IntPtr g, uint ser, uint t, IntPtr surf, uint f) => FromUserData(d)?.OnGesturePinchBegin(ser, t, surf, f);
+    static void GesturePinchUpdateImpl(IntPtr d, IntPtr g, uint t, int dx, int dy, int sc, int rot) => FromUserData(d)?.OnGesturePinchUpdate(t, dx, dy, sc, rot);
+    static void GesturePinchEndImpl(IntPtr d, IntPtr g, uint ser, uint t, int c) => FromUserData(d)?.OnGesturePinchEnd(ser, t, c);
+    static void GestureHoldBeginImpl(IntPtr d, IntPtr g, uint ser, uint t, IntPtr surf, uint f) => FromUserData(d)?.OnGestureHoldBegin(ser, t, surf, f);
+    static void GestureHoldEndImpl(IntPtr d, IntPtr g, uint ser, uint t, int c) => FromUserData(d)?.OnGestureHoldEnd(ser, t, c);
     static void KeyboardKeymapImpl(IntPtr d, IntPtr k, uint fmt, int fd, uint sz) => FromUserData(d)?.OnKeyboardKeymap(fmt, fd, sz);
     static void KeyboardEnterImpl(IntPtr d, IntPtr k, uint ser, IntPtr surf, WlArray* keys) => FromUserData(d)?.OnKeyboardEnter(ser, surf, keys);
     static void KeyboardLeaveImpl(IntPtr d, IntPtr k, uint ser, IntPtr surf) => FromUserData(d)?.OnKeyboardLeave(ser, surf);
@@ -842,6 +995,14 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     [UnmanagedCallersOnly] static void PtrAxisDiscCb(IntPtr d, IntPtr p, uint ax, int di) => PointerAxisDiscreteImpl(d, p, ax, di);
     [UnmanagedCallersOnly] static void PtrAxisV120Cb(IntPtr d, IntPtr p, uint ax, int v) => PointerAxisValue120Impl(d, p, ax, v);
     [UnmanagedCallersOnly] static void PtrAxisRelCb(IntPtr d, IntPtr p, uint ax, uint dir) => PointerAxisRelDirImpl(d, p, ax, dir);
+    [UnmanagedCallersOnly] static void GSwipeBeginCb(IntPtr d, IntPtr g, uint ser, uint t, IntPtr su, uint f) => GestureSwipeBeginImpl(d, g, ser, t, su, f);
+    [UnmanagedCallersOnly] static void GSwipeUpdCb(IntPtr d, IntPtr g, uint t, int dx, int dy) => GestureSwipeUpdateImpl(d, g, t, dx, dy);
+    [UnmanagedCallersOnly] static void GSwipeEndCb(IntPtr d, IntPtr g, uint ser, uint t, int c) => GestureSwipeEndImpl(d, g, ser, t, c);
+    [UnmanagedCallersOnly] static void GPinchBeginCb(IntPtr d, IntPtr g, uint ser, uint t, IntPtr su, uint f) => GesturePinchBeginImpl(d, g, ser, t, su, f);
+    [UnmanagedCallersOnly] static void GPinchUpdCb(IntPtr d, IntPtr g, uint t, int dx, int dy, int sc, int rot) => GesturePinchUpdateImpl(d, g, t, dx, dy, sc, rot);
+    [UnmanagedCallersOnly] static void GPinchEndCb(IntPtr d, IntPtr g, uint ser, uint t, int c) => GesturePinchEndImpl(d, g, ser, t, c);
+    [UnmanagedCallersOnly] static void GHoldBeginCb(IntPtr d, IntPtr g, uint ser, uint t, IntPtr su, uint f) => GestureHoldBeginImpl(d, g, ser, t, su, f);
+    [UnmanagedCallersOnly] static void GHoldEndCb(IntPtr d, IntPtr g, uint ser, uint t, int c) => GestureHoldEndImpl(d, g, ser, t, c);
     [UnmanagedCallersOnly] static void KbdKeymapCb(IntPtr d, IntPtr k, uint fmt, int fd, uint sz) => KeyboardKeymapImpl(d, k, fmt, fd, sz);
     [UnmanagedCallersOnly] static void KbdEnterCb(IntPtr d, IntPtr k, uint ser, IntPtr su, WlArray* keys) => KeyboardEnterImpl(d, k, ser, su, keys);
     [UnmanagedCallersOnly] static void KbdLeaveCb(IntPtr d, IntPtr k, uint ser, IntPtr su) => KeyboardLeaveImpl(d, k, ser, su);
@@ -878,6 +1039,14 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     static IntPtr PointerAxisDiscreteEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, int, void>)&PtrAxisDiscCb;
     static IntPtr PointerAxisValue120Entry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, int, void>)&PtrAxisV120Cb;
     static IntPtr PointerAxisRelativeDirEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, void>)&PtrAxisRelCb;
+    static IntPtr GestureSwipeBeginEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, IntPtr, uint, void>)&GSwipeBeginCb;
+    static IntPtr GestureSwipeUpdateEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, int, int, void>)&GSwipeUpdCb;
+    static IntPtr GestureSwipeEndEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, int, void>)&GSwipeEndCb;
+    static IntPtr GesturePinchBeginEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, IntPtr, uint, void>)&GPinchBeginCb;
+    static IntPtr GesturePinchUpdateEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, int, int, int, int, void>)&GPinchUpdCb;
+    static IntPtr GesturePinchEndEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, int, void>)&GPinchEndCb;
+    static IntPtr GestureHoldBeginEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, IntPtr, uint, void>)&GHoldBeginCb;
+    static IntPtr GestureHoldEndEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, uint, int, void>)&GHoldEndCb;
     static IntPtr KeyboardKeymapEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, int, uint, void>)&KbdKeymapCb;
     static IntPtr KeyboardEnterEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, IntPtr, WlArray*, void>)&KbdEnterCb;
     static IntPtr KeyboardLeaveEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, IntPtr, void>)&KbdLeaveCb;
@@ -920,6 +1089,9 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void TouchMotionFn(IntPtr d, IntPtr t, uint time, int id, int x, int y);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void TouchShapeFn(IntPtr d, IntPtr t, int id, int major, int minor);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void TouchOrientationFn(IntPtr d, IntPtr t, int id, int orientation);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void GestureBeginFn(IntPtr d, IntPtr g, uint ser, uint t, IntPtr su, uint f);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void GesturePinchUpdFn(IntPtr d, IntPtr g, uint t, int dx, int dy, int sc, int rot);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void GestureEndFn(IntPtr d, IntPtr g, uint ser, uint t, int c);
 
     static readonly RegGlobalFn s_regGlobal = RegistryGlobalImpl;
     static readonly PtrUintFn s_regRemove = RegistryGlobalRemoveImpl, s_wmPing = XdgWmBasePingImpl, s_seatCaps = SeatCapabilitiesImpl, s_axisSrc = PointerAxisSourceImpl;
@@ -944,6 +1116,10 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     static readonly TouchShapeFn s_touchShape = TouchShapeImpl;
     static readonly TouchOrientationFn s_touchOrientation = TouchOrientationImpl;
     static readonly DdEnterFn s_ddEnter = DataDeviceEnterImpl;
+    static readonly GestureBeginFn s_gSwipeBegin = GestureSwipeBeginImpl, s_gPinchBegin = GesturePinchBeginImpl, s_gHoldBegin = GestureHoldBeginImpl;
+    static readonly PtrMotionFn s_gSwipeUpd = GestureSwipeUpdateImpl;
+    static readonly GesturePinchUpdFn s_gPinchUpd = GesturePinchUpdateImpl;
+    static readonly GestureEndFn s_gSwipeEnd = GestureSwipeEndImpl, s_gPinchEnd = GesturePinchEndImpl, s_gHoldEnd = GestureHoldEndImpl;
 
     static IntPtr RegistryGlobalEntry => Marshal.GetFunctionPointerForDelegate(s_regGlobal);
     static IntPtr RegistryGlobalRemoveEntry => Marshal.GetFunctionPointerForDelegate(s_regRemove);
@@ -980,6 +1156,14 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     static IntPtr TouchCancelEntry => Marshal.GetFunctionPointerForDelegate(s_touchCancel);
     static IntPtr TouchShapeEntry => Marshal.GetFunctionPointerForDelegate(s_touchShape);
     static IntPtr TouchOrientationEntry => Marshal.GetFunctionPointerForDelegate(s_touchOrientation);
+    static IntPtr GestureSwipeBeginEntry => Marshal.GetFunctionPointerForDelegate(s_gSwipeBegin);
+    static IntPtr GestureSwipeUpdateEntry => Marshal.GetFunctionPointerForDelegate(s_gSwipeUpd);
+    static IntPtr GestureSwipeEndEntry => Marshal.GetFunctionPointerForDelegate(s_gSwipeEnd);
+    static IntPtr GesturePinchBeginEntry => Marshal.GetFunctionPointerForDelegate(s_gPinchBegin);
+    static IntPtr GesturePinchUpdateEntry => Marshal.GetFunctionPointerForDelegate(s_gPinchUpd);
+    static IntPtr GesturePinchEndEntry => Marshal.GetFunctionPointerForDelegate(s_gPinchEnd);
+    static IntPtr GestureHoldBeginEntry => Marshal.GetFunctionPointerForDelegate(s_gHoldBegin);
+    static IntPtr GestureHoldEndEntry => Marshal.GetFunctionPointerForDelegate(s_gHoldEnd);
 #endif
 }
 

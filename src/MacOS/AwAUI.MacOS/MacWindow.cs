@@ -98,6 +98,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     bool _penInProximity;
     // 直接触摸（触摸屏 / 支持 direct touch 的设备）的活动指针；触控板 indirect touch 不映射成屏幕触摸。
     readonly HashSet<long> _activeTouchPointers = new();
+    readonly MacGestureTracker _gestureTracker = new();
     MacWindow? _ownerWindow;
     bool _attachedToOwner;
     bool _isModal;
@@ -188,6 +189,9 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     /// </summary>
     public override ScrollbarStyle PreferredScrollbarStyle =>
         SendULong(Class("NSScroller"), Sel("preferredScrollerStyle")) == 0 ? ScrollbarStyle.Classic : ScrollbarStyle.Overlay;
+
+    /// <summary>macOS 触控板支持带相位的越界橡皮筋回弹。</summary>
+    public override bool SupportsTrackpadBounce => true;
 
     /// <summary>
     /// 平台无障碍桥（design/10）：第一次读取时惰性创建 NSAccessibility 桥并给内容视图补上
@@ -958,6 +962,30 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             var device = MacPointerInput.IsTouchScrollDevice(scrollSubtype, SendULong(e, Sel("phase")), SendULong(e, Sel("momentumPhase")))
                 ? PointerType.Touch : PointerType.Mouse;
             Events.OnPointer(RawPointerEvent.CreateWheel(pos, dx, dy, mode, precise, phase, momentum, _buttons, mods, time, device));
+            return;
+        }
+        if (sel == Sel("magnifyWithEvent:"))
+        {
+            var raw = _gestureTracker.OnMagnify(SendULong(e, Sel("phase")), SendDouble(e, Sel("magnification")), pos, mods, time);
+            (Events as IWindowGestureEvents)?.OnGesture(raw);
+            return;
+        }
+        if (sel == Sel("rotateWithEvent:"))
+        {
+            var raw = _gestureTracker.OnRotate(SendULong(e, Sel("phase")), SendFloat(e, Sel("rotation")), pos, mods, time);
+            (Events as IWindowGestureEvents)?.OnGesture(raw);
+            return;
+        }
+        if (sel == Sel("swipeWithEvent:"))
+        {
+            var raw = MacGestureTracker.OnSwipe(SendDouble(e, Sel("deltaX")), SendDouble(e, Sel("deltaY")), pos, mods, time);
+            (Events as IWindowGestureEvents)?.OnGesture(raw);
+            return;
+        }
+        if (sel == Sel("smartMagnifyWithEvent:"))
+        {
+            var raw = MacGestureTracker.OnSmartMagnify(pos, mods, time);
+            (Events as IWindowGestureEvents)?.OnGesture(raw);
             return;
         }
         ulong eventType = SendULong(e, Sel("type"));

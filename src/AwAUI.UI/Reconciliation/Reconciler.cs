@@ -120,14 +120,13 @@ internal sealed class Reconciler
 
             if (old is null)
             {
-                parent.Children = new List<Fiber>(next);
+                parent.Children = next;
             }
             else
             {
-                old.Clear();
-                old.AddRange(next);
+                parent.Children = next;
+                ReturnFiberList(old);
             }
-            ReturnFiberList(next);
         }
         finally
         {
@@ -247,11 +246,14 @@ internal sealed class Reconciler
     void MatchHashed(Fiber parent, List<Fiber> old, NodeList? list, Node? single, int count, Fiber?[] matches, long stamp, Component? owner)
     {
         var keyed = RentKeyedMap();
-        var ordinals = RentOrdinalMap();
+        Dictionary<Type, int>? ordinals = null;
         try
         {
-            foreach (var f in old)
+            keyed.EnsureCapacity(old.Count);
+            var oldSpan = CollectionsMarshal.AsSpan(old);
+            for (int i = 0; i < oldSpan.Length; i++)
             {
+                var f = oldSpan[i];
                 MatchKey k;
                 if (f.Key is not null)
                 {
@@ -259,13 +261,13 @@ internal sealed class Reconciler
                 }
                 else
                 {
-                    ordinals.TryGetValue(f.Type!, out int o);
-                    ordinals[f.Type!] = o + 1;
-                    k = new MatchKey(f.Type!, null, o);
+                    ordinals ??= RentOrdinalMap();
+                    ref int o = ref CollectionsMarshal.GetValueRefOrAddDefault(ordinals, f.Type!, out _);
+                    k = new MatchKey(f.Type!, null, o++);
                 }
-                if (!keyed.ContainsKey(k)) keyed.Add(k, f);
+                keyed.TryAdd(k, f);
             }
-            ordinals.Clear();
+            ordinals?.Clear();
             for (int i = 0; i < count; i++)
             {
                 var node = list is not null ? list[i] : single!;
@@ -277,9 +279,9 @@ internal sealed class Reconciler
                 }
                 else
                 {
-                    ordinals.TryGetValue(type, out int o);
-                    ordinals[type] = o + 1;
-                    k = new MatchKey(type, null, o);
+                    ordinals ??= RentOrdinalMap();
+                    ref int o = ref CollectionsMarshal.GetValueRefOrAddDefault(ordinals, type, out _);
+                    k = new MatchKey(type, null, o++);
                 }
                 Fiber? found = null;
                 if (keyed.TryGetValue(k, out var f))
@@ -293,7 +295,7 @@ internal sealed class Reconciler
         finally
         {
             ReturnKeyedMap(keyed);
-            ReturnOrdinalMap(ordinals);
+            if (ordinals is not null) ReturnOrdinalMap(ordinals);
         }
     }
 
@@ -592,11 +594,22 @@ internal sealed class Reconciler
     /// <summary>独立重建一个脏组件；若其顶层元素序列变化，同步其宿主。</summary>
     public void RebuildStandalone(Component c)
     {
+        var fiber = c._fiber!;
+        // 单一元素根快路径（95%+ 的组件）：渲染前后顶层仍是同一个 Element 引用时完全跳过两次 CollectHosts 与列表租借
+        if (fiber.Children is { Count: 1 } ch0 && ch0[0].Element is { } beforeSingle)
+        {
+            Render(c, firstMount: false);
+            if (c._fiber is null) return;
+            if (c._fiber.Children is { Count: 1 } ch1 && ReferenceEquals(ch1[0].Element, beforeSingle))
+                return;
+            SyncHost(HostOf(c._fiber));
+            return;
+        }
         var before = RentElementList();
         var after = RentElementList();
         try
         {
-            CollectHosts(c._fiber!, before);
+            CollectHosts(fiber, before);
             Render(c, firstMount: false);
             if (c._fiber is null) return;
             CollectHosts(c._fiber, after);
@@ -791,127 +804,164 @@ internal sealed class Reconciler
                     list0.Add(d);
                 }
                 host.ReplaceChildren(list0);
+                // 先在宿主上置 Children 脏标记，再设置子节点本地脏状态并单次向上传播：
+                // 避免 >=64 宽容器挂载时逐子触发 DirtyBranches O(K²) 插入 + EnsureIndices() O(N) 扫描 + 溢出清零。
+                host.MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Layout | ElementDirtyFlags.Children);
                 for (int i = 0; i < n0; i++)
                 {
                     var e = list0[i];
                     if (attached0) Element.SetRootRecursive(e, _root);
-                    e.MarkInsertedDirty();
+                    e.MarkInsertedDirtyLocal();
                 }
+                host.NoteInsertedChildrenDirty();
                 if (attached0 && _root.HasTreeObservers)
                 {
                     for (int i = n0 - 1; i >= 0; i--)
                         _root.NotifyChildInserted(host, list0[i]);
                 }
-                host.MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Layout | ElementDirtyFlags.Children);
                 return;
             }
 
             long stamp = ++_syncStamp;
-            foreach (var d in desired) d._syncStamp = stamp;
+            for (int i = 0; i < desired.Count; i++) desired[i]._syncStamp = stamp;
             bool attached = host._root is not null;
 
             // 移除
             List<Element>? removed = null;
-            for (int i = 0; i < current.Count; i++)
-            {
-                var c = current[i];
-                c._index = i; // 旧位置，供 LIS
-                if (c._syncStamp != stamp && ReferenceEquals(c._parent, host))
-                {
-                    c._parent = null;
-                    (removed ??= new List<Element>()).Add(c);
-                }
-            }
-
-            // 已有元素的旧位置 → LIS
-            int n = desired.Count;
-            var positions = ArrayPool<int>.Shared.Rent(Math.Max(n, 1));
-            var keep = ArrayPool<bool>.Shared.Rent(Math.Max(n, 1));
-            // 每个位置的变化：0 保留、1 插入、2 移动（供下面按最终顺序发出通知）
-            var kinds = ArrayPool<byte>.Shared.Rent(Math.Max(n, 1));
             try
             {
-                bool anyInserted = false, anyMoved = false;
-                for (int i = 0; i < n; i++)
+                for (int i = 0; i < current.Count; i++)
                 {
-                    var d = desired[i];
-                    positions[i] = ReferenceEquals(d._parent, host) ? d._index : -1;
-                }
-                Lis.Compute(positions, n, keep);
-                for (int i = 0; i < n; i++)
-                {
-                    var d = desired[i];
-                    if (positions[i] < 0)
+                    var c = current[i];
+                    c._index = i; // 旧位置，供 LIS
+                    if (c._syncStamp != stamp && ReferenceEquals(c._parent, host))
                     {
-                        if (d._parent is not null)
-                            throw new InvalidOperationException("元素 " + d + " 已有父节点，不能再插入到 " + host + "。");
-                        d._parent = host;
-                        kinds[i] = 1;
-                        anyInserted = true;
+                        c._parent = null;
+                        (removed ??= RentElementList()).Add(c);
                     }
-                    else if (!keep[i])
-                    {
-                        kinds[i] = 2;
-                        anyMoved = true;
-                    }
-                    else kinds[i] = 0;
                 }
 
-                // 写入新顺序
-                List<Element> list = current.Capacity == 0 ? new List<Element>(n) : current;
-                list.Clear();
-                list.AddRange(desired);
-                host.ReplaceChildren(list);
-
-                if (removed is not null)
+                // 已有元素的旧位置：若所有保留项已经单调递增（追加 / 头插 / 中间插删占 95%+），完全跳过 LIS 与 positions/keep 租借
+                int n = desired.Count;
+                byte[]? rentedKinds = null;
+                Span<byte> kinds = n <= 128
+                    ? stackalloc byte[Math.Max(n, 1)]
+                    : (rentedKinds = ArrayPool<byte>.Shared.Rent(n)).AsSpan(0, n);
+                try
                 {
-                    foreach (var r in removed)
-                    {
-                        if (attached) _root.OnSubtreeRemoved(host, r);
-                        Element.SetRootRecursive(r, null);
-                        if (attached) _root.NotifyChildRemoved(host, r);
-                    }
-                }
-                if (anyInserted)
-                {
+                    bool anyInserted = false, anyMoved = false;
+                    bool monotonic = true;
+                    int lastPos = -1;
                     for (int i = 0; i < n; i++)
                     {
-                        if (kinds[i] != 1) continue;
-                        var e = desired[i];
-                        if (attached) Element.SetRootRecursive(e, _root);
-                        e.MarkInsertedDirty();
-                    }
-                }
-                if (attached && (anyMoved || anyInserted))
-                {
-                    // 通知顺序让增量维护子节点顺序的观察者（DevTools 的元素树镜像）每一步都能定位：
-                    // 先从后往前报告移动，before 取其后第一个不是新插入的兄弟（此时它们都已在最终位置）；
-                    // 再从后往前报告插入，此时其后的兄弟全部已报告且位于最终位置。总计 O(子节点数)。
-                    if (anyMoved)
-                    {
-                        Element? settled = null;
-                        for (int i = n - 1; i >= 0; i--)
+                        var d = desired[i];
+                        if (ReferenceEquals(d._parent, host))
                         {
-                            if (kinds[i] == 1) continue;
-                            if (kinds[i] == 2) _root.NotifyChildMoved(host, desired[i], settled);
-                            settled = desired[i];
+                            int pos = d._index;
+                            if (pos < lastPos) monotonic = false;
+                            else lastPos = pos;
+                            kinds[i] = 0;
+                        }
+                        else
+                        {
+                            if (d._parent is not null)
+                                throw new InvalidOperationException("元素 " + d + " 已有父节点，不能再插入到 " + host + "。");
+                            d._parent = host;
+                            kinds[i] = 1;
+                            anyInserted = true;
+                        }
+                    }
+
+                    if (!monotonic)
+                    {
+                        int[]? rentedPos = null;
+                        bool[]? rentedKeep = null;
+                        Span<int> positions = n <= 128
+                            ? stackalloc int[n]
+                            : (rentedPos = ArrayPool<int>.Shared.Rent(n)).AsSpan(0, n);
+                        Span<bool> keep = n <= 128
+                            ? stackalloc bool[n]
+                            : (rentedKeep = ArrayPool<bool>.Shared.Rent(n)).AsSpan(0, n);
+                        try
+                        {
+                            for (int i = 0; i < n; i++)
+                                positions[i] = kinds[i] == 0 ? desired[i]._index : -1;
+                            Lis.Compute(positions, keep);
+                            for (int i = 0; i < n; i++)
+                            {
+                                if (kinds[i] == 0 && !keep[i])
+                                {
+                                    kinds[i] = 2;
+                                    anyMoved = true;
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            if (rentedPos is not null) ArrayPool<int>.Shared.Return(rentedPos);
+                            if (rentedKeep is not null) ArrayPool<bool>.Shared.Return(rentedKeep);
+                        }
+                    }
+
+                    // 写入新顺序
+                    List<Element> list = current.Capacity == 0 ? new List<Element>(n) : current;
+                    list.Clear();
+                    list.AddRange(desired);
+                    host.ReplaceChildren(list);
+                    host.MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Layout | ElementDirtyFlags.Children);
+
+                    if (removed is not null)
+                    {
+                        for (int i = 0; i < removed.Count; i++)
+                        {
+                            var r = removed[i];
+                            if (attached) _root.OnSubtreeRemoved(host, r);
+                            Element.SetRootRecursive(r, null);
+                            if (attached) _root.NotifyChildRemoved(host, r);
                         }
                     }
                     if (anyInserted)
                     {
-                        for (int i = n - 1; i >= 0; i--)
-                            if (kinds[i] == 1) _root.NotifyChildInserted(host, desired[i]);
+                        for (int i = 0; i < n; i++)
+                        {
+                            if (kinds[i] != 1) continue;
+                            var e = desired[i];
+                            if (attached) Element.SetRootRecursive(e, _root);
+                            e.MarkInsertedDirtyLocal();
+                        }
+                        host.NoteInsertedChildrenDirty();
                     }
+                    if (attached && (anyMoved || anyInserted) && _root.HasTreeObservers)
+                    {
+                        // 通知顺序让增量维护子节点顺序的观察者（DevTools 的元素树镜像）每一步都能定位：
+                        // 先从后往前报告移动，before 取其后第一个不是新插入的兄弟（此时它们都已在最终位置）；
+                        // 再从后往前报告插入，此时其后的兄弟全部已报告且位于最终位置。总计 O(子节点数)。
+                        if (anyMoved)
+                        {
+                            Element? settled = null;
+                            for (int i = n - 1; i >= 0; i--)
+                            {
+                                if (kinds[i] == 1) continue;
+                                if (kinds[i] == 2) _root.NotifyChildMoved(host, desired[i], settled);
+                                settled = desired[i];
+                            }
+                        }
+                        if (anyInserted)
+                        {
+                            for (int i = n - 1; i >= 0; i--)
+                                if (kinds[i] == 1) _root.NotifyChildInserted(host, desired[i]);
+                        }
+                    }
+                }
+                finally
+                {
+                    if (rentedKinds is not null) ArrayPool<byte>.Shared.Return(rentedKinds);
                 }
             }
             finally
             {
-                ArrayPool<int>.Shared.Return(positions);
-                ArrayPool<bool>.Shared.Return(keep);
-                ArrayPool<byte>.Shared.Return(kinds);
+                if (removed is not null) ReturnElementList(removed);
             }
-            // 子元素集合变化：重录宿主的录制单元，受损区域由插入 / 移除 / 移动的子元素各自给出（见 ElementDirtyFlags.Children）
-            host.MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Layout | ElementDirtyFlags.Children);
         }
         finally
         {

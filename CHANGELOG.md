@@ -2,6 +2,82 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.2.10] - 2026-12-14
+
+### 新增
+
+- **跨平台触控板手势与回弹滚动**：新增跨平台触控板捏合缩放（`@onpinch`）、旋转（`@onrotate`）、智能缩放（`@onsmartmagnify`）与触控板滑动手势支持，接入 macOS 橡皮筋越界回弹、Win32 `DirectManipulation`、Wayland、Browser、iOS 与 HarmonyOS 平台输入映射。
+- **全面升级与扩展项目模板（共 10 套）**：
+  - 将既有 `awaui-app`、`awaui-browser-app`、`awaui-android-app`、`awaui-ios-app`、`awaui-harmony-app` 全部升级至 `0.2.10` 与最新 API（GPU 优先渲染、`Application` 跨端生命周期、`[State]` / `[Computed]`、`_Imports.awaui`）。
+  - 新增 5 套官方模板：`awaui-cross`（支持通过 `--desktop` / `--browser` / `--ios` / `--android` / `--harmony` 与 `--ui` / `--mvvm` / `--tests` 按需选择任意平台头项目的跨端方案）、`awaui-shadcn`、`awaui-mvvm`、`awaui-csharp`、`awaui-lib`。
+  - 新增统一模板条件处理器 `TemplateProcessor`，使 `awaui new` 与 `dotnet new` 共用同一份 `template.json` 条件符号与 `#if` 裁剪逻辑。
+- **AI 代理与文档性能护栏**：在 `awaui agent init` 生成的 `AGENTS.md` 与站点 `/llms/rules.txt` 中补齐基础使用性能护栏（`[State]`/`[Motion]`、`ItemsRepeater` 虚拟化与样式共享约束、`ObservableStateAdapter.For`、跨端模板选择）。
+
+### 性能
+
+- **CSS 级联与样式共享**：
+  - 新增自定义属性增量失效与规则/主题热切换稀疏脏路径优化；新增零副作用短路的 `ComputedStyle.ValueEquals`；`MatchedCache` 扩容改为重哈希而非清空；`StyleSharing` 保留 `_parentEquivIds` 至 8192 容量复用；`CustomPropertyMap` 改为父链直接拍平与写时复制 `Substitute`；`SelectorIndex` 将 `isRoot` / `isPlain` 提出内层循环。
+- **布局引擎与映射**：
+  - `LayoutEngine` 新增 `GetEffectiveChildren` 零拷贝快路径（跳过无 `display: none/contents` 与无非零 `order` 时的临时列表租借与二次排序扫描）、延迟分配的 2 次幂分桶 Flex/Grid 数组池（消除 `NoWrap` 大列表 LOH 分配）、3 槽内联叶子测量缓存与缓存 `GridTrackList.FlattenedAuto`（10,101 节点全量重排降至 ~1.17 ms、1 B 分配）。
+  - `LayoutMapper.Map` 改为单次分配构造 `LayoutStyle`（消除 2–4 次 ~600B `with` 复制），`RenderPipeline` 布局样式共享表扩容至 512×2 并按 4 个布局分组键复用。
+- **响应式、协调器与元素树**：
+  - macOS `MacDispatcher` 缓存托管主线程 ID 避免每次 `objc_msgSend` P/Invoke；响应式 `State<T>` / `Computed<T>` / `ReactiveSlots` 新增 TLS `VerifiedDispatcher` 指针快路径与默认比较器去虚化。
+  - `TrackingFrame` 升级为就地游标依赖追踪（支持连续重复读去重与 `GlobalVersion` 未变 O(1) 完成），`FlushEffects` 改用双缓冲消除 `.ToArray()`，`ElementBinding` 格式化改用 `stackalloc char[128]`。
+  - `CSharpEmitter` 缓存未匹配事件委托包装；`Fiber.Lis.Compute` 零堆分配；`Reconciler.SyncHost` 新增单调序列快路径与批量插槽脏标；`UIRoot` 脏批改为 O(1) 交换；`Element` 改为 `[ThreadStatic]` 两代无锁类切分缓存并增量追踪 `_stickyElements`。
+- **光栅化、SIMD、GPU 缓存与控件**：
+  - 4 档 SIMD/标量混合内核（`Scalar` / `Vector<T>` / `Vector128` / `Vector256`）与 `Blender` 统一 `kInv = ToFloat * inv` 预乘（每像素省 3 次乘法且保持全档逐位一致）；A8 字形混合改为向量 `WidenLower + ConvertToSingle` 消除标量 LUT gather；`AccumulateCoverage` 改为 `ref float acc` 消除重复标量前缀和；`Rasterizer.AddLine` 新增未裁剪快速路径；`RasterContext.RectCoverage` 内段直发 `sink.Run`；新增 `RasterContext.FillRun` 实心矩形与平移动画直通合成槽优化。
+  - `GlyphCache` 新增逐帧 `NextEpoch()` 命中去重与 `FaceFastBucket` / `ColorGlyphTables` MRU 缓存；`ShadowRasterizer.CacheKey` 预计算哈希；`VectorPath` 惰性缓存几何哈希加速 GPU `PathMaskCache`；`DrawingContext` 池化保留 ≤4KB 缓冲并批量回放命中项；`TextLayout` 消除行重排与省略号整形分配。
+  - `UIHost` / `ImageCache` 新增 32 MiB LRU 驻留池；`AutoCompleteBox` 复用单次过滤结果；`CollectionView.BuildGroups` 改为字典 O(N) 分组；`Label.Diff` 无 `For` 时零分配；`TextEditHistory` 增加 200 万字符上限守卫。
+
+## [0.2.9] - 2026-12-13
+
+### 新增
+
+- **CLI 代理调试工作流**：新增 `awaui agent init`，可为 Codex / Claude Code 安装项目级 `awaui-debug` 技能与路由提示；新增 `awaui dev --agent` 本地调试会话，以及 `awaui debug status / snapshot / inspect / screenshot / verify / logs` 命令，可查看元素快照、截取 PNG、等待同一窗口热更新后的新帧，并校验文本、尺寸或计算样式。
+- **WorkspaceApp 示例**：新增 `WorkspaceApp.NetWasm` 浏览器宿主，并为窄屏项目行与指标卡片补充响应式布局。
+- **辅助功能树**：完善静态文本规范化、名称优先级、引用解析、角色/状态推断、关系与 live region、虚拟化位置、输入选区和组合文本信息，并支持按需构建与元素变更失效。
+
+### 修复
+
+- **DataGrid**：重做选择/排序/视图热路径，重复引用、`null` 与值相等行在排序、反转、替换和删除后仍保持独立选中状态、主选择项与当前行；批量选择增量按显示顺序发出，全选/清空不再无谓展开范围。
+- **DataGrid**：排序键每列只读取一次，编辑排序键时仅重排一次；集合变更只失效活动数据源，自动宽度在视口更新间缓存并在格式或数据变化时正确失效。
+- **文本与渲染**：尾部文本编辑可走增量布局并与完整排版结果一致；共享或复杂布局安全拒绝增量复用。修复离屏编辑后再编辑可见区域时的尾部 damage 复用，避免错误像素复用。
+- **Rider / LSP / 热更新**：加强 Rider LSP server support、热更新服务与 Split Editor 预览集成，修复语言服务高级场景回归。
+- **LSP 属性值补全**：新增组件 `enum` / `bool`（含 `bool?`）属性值补全、本地 `<style>` `.class` 选择器补全以及更多 HTML / ARIA 属性值补全，修复普通属性引号内误回落提示属性名的问题（#17）。
+
+### 性能
+
+- DataGrid 视口与选择路径避免重复读取、重复排序和逐行搜索，降低大范围选择重映射成本。
+- 文本尾部编辑与渲染 damage 增量复用减少整段排版及整棵树重绘开销。
+- CSS 动画生成分发代码精简，降低生成输出体积。
+
+## [0.2.8] - 2026-12-12
+
+### 修复
+
+- Rider 插件补齐 HTML 标签、CSS 选择器与嵌入 C# 的语法高亮。
+- 强化 LSP Go-to-Definition 在复杂项目与多目标场景中的稳定性。
+- 修复 Visual Studio 扩展发布流程的退出码处理问题。
+
+## [0.2.7] - 2026-12-12
+
+### 修复
+
+- 修复 Live Preview 引用程序集加载失败的问题。
+- 修复 Visual Studio XML 编辑器劫持 `.awaui` 文件的问题。
+- 修复 Rider 插件在 .NET 10 / .NET 11 环境中的兼容性问题。
+
+## [0.2.6] - 2026-12-12
+
+### 性能
+
+- 消除 GPU 嵌套圆角裁剪造成的大型对象堆分配抖动，并减少大卡片阴影渲染浪费。
+- 根 `DisplayList` 改为双缓冲，并新增实心不透明矩形快速路径。
+
+### 修复
+
+- 修复图表悬停偏移、DevTools 元素选择图标、Rider 折叠/导航、Visual Studio 预览与 Canvas2D 规范兼容缺口。
+
 ## [0.2.5] - 2026-12-12
 
 ### 新增

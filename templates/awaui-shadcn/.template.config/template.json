@@ -1,0 +1,34 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "AwAUI",
+  "classifications": [ "AwAUI", "Desktop", "Shadcn", "Tailwind", "SaaS" ],
+  "identity": "AwAUI.Templates.Shadcn",
+  "name": "AwAUI Shadcn + Tailwind v4 App",
+  "description": "Modern SaaS/AI desktop app with AwAUI.Shadcn (New York v4), Tailwind v4, Lucide icons, virtualized list, and F12 DevTools.",
+  "shortName": [ "awaui-shadcn", "awaui-shadcn-app" ],
+  "sourceName": "AwAUIShadcnApp",
+  "preferNameDirectory": true,
+  "tags": {
+    "language": "C#",
+    "type": "project"
+  },
+  "symbols": {
+    "Framework": {
+      "type": "parameter",
+      "datatype": "choice",
+      "defaultValue": "net10.0",
+      "replaces": "__AWAUI_TFM__",
+      "description": "Target .NET framework (net10.0 or net11.0).",
+      "choices": [
+        { "choice": "net10.0", "description": ".NET 10.0 LTS" },
+        { "choice": "net11.0", "description": ".NET 11.0" }
+      ]
+    },
+    "IncludeDevTools": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "true",
+      "description": "Attach built-in F12 DevTools panel (AwAUI.DevTools)."
+    }
+  }
+}

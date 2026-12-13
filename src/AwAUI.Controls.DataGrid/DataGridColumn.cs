@@ -14,16 +14,43 @@ namespace AwAUI.Controls.DataGrid;
 public closed class DataGridColumn
 {
     /// <summary>The header content: a <see cref="Node"/> or a value formatted as text.</summary>
-    public object? Header { get; set; }
+    public object? Header
+    {
+        get;
+        set
+        {
+            if (ReferenceEquals(field, value)) return;
+            field = value;
+            Owner?.OnColumnContentChanged(this);
+        }
+    }
 
     /// <summary>
     /// Property path used to read and write the cell value (for example <c>"Name"</c> or <c>"Address.City"</c>).
     /// The path is resolved against each row object with public instance properties.
     /// </summary>
-    public string? Binding { get; set; }
+    public string? Binding
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            Owner?.OnColumnContentChanged(this);
+        }
+    }
 
     /// <summary>The property path used for sorting; defaults to <see cref="Binding"/> when null.</summary>
-    public string? SortMemberPath { get; set; }
+    public string? SortMemberPath
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            Owner?.OnColumnLayoutChanged();
+        }
+    }
 
     DataGridLength? _width;
     DataGridSortDirection _sortDirection;
@@ -65,7 +92,16 @@ public closed class DataGridColumn
     }
 
     /// <summary>An optional comparer used for sorting; when null the values are compared through <see cref="IComparable"/>.</summary>
-    public IComparer? Comparer { get; set; }
+    public IComparer? Comparer
+    {
+        get;
+        set
+        {
+            if (ReferenceEquals(field, value)) return;
+            field = value;
+            Owner?.OnColumnLayoutChanged();
+        }
+    }
 
     /// <summary>Whether this column's cells are read-only even when the grid is editable.</summary>
     public bool IsReadOnly { get; set; }
@@ -127,10 +163,28 @@ public closed class DataGridColumn
 public sealed class DataGridTextColumn : DataGridColumn
 {
     /// <summary>An optional formatter; when null the value is formatted with the current culture.</summary>
-    public Func<object?, string?>? Formatter { get; set; }
+    public Func<object?, string?>? Formatter
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            Owner?.OnColumnContentChanged(this);
+        }
+    }
 
     /// <summary>An optional composite format string passed to <see cref="IFormattable"/>.</summary>
-    public string? FormatString { get; set; }
+    public string? FormatString
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            Owner?.OnColumnContentChanged(this);
+        }
+    }
 
     /// <summary>Formats a row value for display.</summary>
     internal string Format(object? item)

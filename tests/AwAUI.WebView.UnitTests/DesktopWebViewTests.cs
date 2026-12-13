@@ -120,6 +120,7 @@ public sealed class DesktopWebViewTests
         Assert.Equal(51, WebView2VtableSlots.WebView_OpenDevToolsWindow);
         Assert.Equal(6, WebView2VtableSlots.Settings_put_IsWebMessageEnabled);
         Assert.Equal(8, WebView2VtableSlots.NewWindowArgs_get_IsUserInitiated);
+        Assert.Equal(6, WebView2VtableSlots.NavCompletedArgs2_get_HttpStatusCode);
     }
 
     [Fact]

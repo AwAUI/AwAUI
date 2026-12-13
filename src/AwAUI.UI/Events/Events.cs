@@ -30,6 +30,7 @@ internal enum EventKind : byte
     Pinch,
     Rotate,
     EdgeSwipe,
+    SmartMagnify,
     ClickCapture,
     PointerDownCapture,
     PointerUpCapture,
@@ -307,6 +308,16 @@ public enum SwipeDirection : byte
     Down,
 }
 
+/// <summary>高层手势的输入来源：区分触摸屏多指识别与平台原生触控板手势。</summary>
+public enum GestureSource : byte
+{
+    /// <summary>来自直接指针（触摸屏 / 笔 / 鼠标）的手势识别器。</summary>
+    Touch,
+
+    /// <summary>来自平台原生识别的触控板 / 间接手势（macOS / Wayland / Browser / iPadOS / HarmonyOS）。</summary>
+    Trackpad,
+}
+
 /// <summary>滑动手势事件（design/21，<c>swipe</c>，冒泡）。</summary>
 public sealed class SwipeEvent : Event
 {
@@ -318,14 +329,20 @@ public sealed class SwipeEvent : Event
     /// <summary>抬起时的速度（逻辑像素每秒）。</summary>
     public Point Velocity { get; internal set; }
 
-    /// <summary>自按下到抬起的累计位移（逻辑像素）。</summary>
+    /// <summary>自按下到抬起的累计位移（逻辑像素；触控板离散轻扫时为单位方向）。</summary>
     public Point Distance { get; internal set; }
 
-    /// <summary>抬起位置（客户区坐标，逻辑像素）。</summary>
+    /// <summary>抬起 / 触发位置（客户区坐标，逻辑像素）。</summary>
     public Point Position { get; internal set; }
 
     /// <summary>引起手势的指针类型。</summary>
     public PointerType PointerType { get; internal set; }
+
+    /// <summary>手势输入来源（触摸识别器或平台原生触控板）。</summary>
+    public GestureSource Source { get; internal set; }
+
+    /// <summary>触控板轻扫手指数；未知或单指触摸滑动为 0 / 1。</summary>
+    public byte FingerCount { get; internal set; }
 }
 
 /// <summary>屏幕边缘（边缘滑动手势的起点）。</summary>
@@ -386,13 +403,13 @@ public sealed class PinchEvent : Event
 {
     public PinchEvent() : base("pinch") { }
 
-    /// <summary>相对手势开始时的缩放比（两指距离之比）。</summary>
+    /// <summary>相对手势开始时的缩放比（两指距离之比或触控板累计缩放比）。</summary>
     public float Scale { get; internal set; }
 
     /// <summary>本帧（本次事件）的缩放比增量。</summary>
     public float DeltaScale { get; internal set; }
 
-    /// <summary>两指中点（客户区坐标，逻辑像素）。</summary>
+    /// <summary>两指中点或光标焦点（客户区坐标，逻辑像素）。</summary>
     public Point Focus { get; internal set; }
 
     /// <summary>本事件的阶段。</summary>
@@ -400,6 +417,12 @@ public sealed class PinchEvent : Event
 
     /// <summary>引起变化的指针类型。</summary>
     public PointerType PointerType { get; internal set; }
+
+    /// <summary>手势输入来源（触摸识别器或平台原生触控板）。</summary>
+    public GestureSource Source { get; internal set; }
+
+    /// <summary>修饰键状态（触控板手势时由平台提供）。</summary>
+    public KeyModifiers Modifiers { get; internal set; }
 }
 
 /// <summary>旋转手势事件（design/21，<c>rotate</c>，冒泡）。</summary>
@@ -410,10 +433,10 @@ public sealed class RotateEvent : Event
     /// <summary>相对手势开始时的角度（度，顺时针为正）。</summary>
     public float AngleDegrees { get; internal set; }
 
-    /// <summary>本帧（本次事件）的角度增量（度）。</summary>
+    /// <summary>本帧（本次事件）的角度增量（度，顺时针为正）。</summary>
     public float DeltaDegrees { get; internal set; }
 
-    /// <summary>两指中点（客户区坐标，逻辑像素）。</summary>
+    /// <summary>两指中点或光标焦点（客户区坐标，逻辑像素）。</summary>
     public Point Focus { get; internal set; }
 
     /// <summary>本事件的阶段。</summary>
@@ -421,4 +444,25 @@ public sealed class RotateEvent : Event
 
     /// <summary>引起变化的指针类型。</summary>
     public PointerType PointerType { get; internal set; }
+
+    /// <summary>手势输入来源（触摸识别器或平台原生触控板）。</summary>
+    public GestureSource Source { get; internal set; }
+
+    /// <summary>修饰键状态（触控板手势时由平台提供）。</summary>
+    public KeyModifiers Modifiers { get; internal set; }
+}
+
+/// <summary>双指轻点智能缩放事件（<c>smartmagnify</c>，冒泡；macOS 触控板 <c>smartMagnifyWithEvent:</c>）。</summary>
+public sealed class SmartMagnifyEvent : Event
+{
+    public SmartMagnifyEvent() : base("smartmagnify") { }
+
+    /// <summary>触发时的光标焦点（客户区坐标，逻辑像素）。</summary>
+    public Point Focus { get; internal set; }
+
+    /// <summary>手势输入来源（通常为 <see cref="GestureSource.Trackpad"/>）。</summary>
+    public GestureSource Source { get; internal set; }
+
+    /// <summary>修饰键状态。</summary>
+    public KeyModifiers Modifiers { get; internal set; }
 }

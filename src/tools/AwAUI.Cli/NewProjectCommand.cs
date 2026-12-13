@@ -8,13 +8,20 @@ namespace AwAUI.Cli;
 /// <summary><c>new</c> 的选项。</summary>
 public sealed class NewProjectOptions
 {
-    public NewProjectOptions(string name, string outputDirectory, string template, string? templateRoot, bool force)
+    public NewProjectOptions(
+        string name,
+        string outputDirectory,
+        string template,
+        string? templateRoot,
+        bool force,
+        IReadOnlyDictionary<string, string>? parameters = null)
     {
         Name = name ?? throw new ArgumentNullException(nameof(name));
         OutputDirectory = outputDirectory ?? throw new ArgumentNullException(nameof(outputDirectory));
         Template = template ?? throw new ArgumentNullException(nameof(template));
         TemplateRoot = templateRoot;
         Force = force;
+        Parameters = parameters;
     }
 
     /// <summary>项目名，同时替换模板中的 <c>sourceName</c> 令牌。</summary>
@@ -31,6 +38,9 @@ public sealed class NewProjectOptions
 
     /// <summary>目标目录非空时覆盖同名文件。</summary>
     public bool Force { get; }
+
+    /// <summary>可选的模板参数覆盖（与 <c>template.json</c> 的 <c>symbols</c> 对齐）。</summary>
+    public IReadOnlyDictionary<string, string>? Parameters { get; }
 }
 
 /// <summary>
@@ -42,9 +52,9 @@ public sealed class NewProjectCommand
     static readonly HashSet<string> s_textExtensions =
     [
         with(StringComparer.OrdinalIgnoreCase),
-        ".cs", ".csproj", ".awaui", ".css", ".html", ".js", ".json", ".md",
+        ".cs", ".csproj", ".slnx", ".sln", ".awaui", ".css", ".html", ".js", ".json", ".md",
         ".props", ".targets", ".txt", ".xml", ".plist", ".razor", ".editorconfig",
-        ".ets", ".ts", ".json5", ".cpp", ".c", ".h", ".hpp", ".sh", ".cmake",
+        ".ets", ".ts", ".json5", ".cpp", ".c", ".h", ".hpp", ".sh", ".cmake", ".gitignore",
     ];
 
     public int Execute(NewProjectOptions options, TextWriter output, TextWriter error)
@@ -98,7 +108,7 @@ public sealed class NewProjectCommand
 
         try
         {
-            CopyTemplate(template, options.Name, destination);
+            CopyTemplate(template, options.Name, destination, options.Parameters);
         }
         catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is NotSupportedException)
         {
@@ -107,6 +117,35 @@ public sealed class NewProjectCommand
         }
 
         output.WriteLine("已创建项目: " + destination);
+        return CliApplication.ExitSuccess;
+    }
+
+    /// <summary>列出所有可用模板。</summary>
+    public int ListTemplates(string? templateRoot, TextWriter output, TextWriter error)
+    {
+        string? root = templateRoot ?? TemplateCatalog.FindDefaultRoot(AppContext.BaseDirectory, Environment.CurrentDirectory);
+        if (root is null)
+        {
+            error.WriteLine("awaui: 找不到模板目录；请用 --templates 指定。");
+            return CliApplication.ExitFailure;
+        }
+        IReadOnlyList<ProjectTemplate> templates;
+        try
+        {
+            templates = TemplateCatalog.Load(root);
+        }
+        catch (Exception ex) when (ex is TemplateException || ex is IOException || ex is UnauthorizedAccessException)
+        {
+            error.WriteLine("awaui: " + ex.Message);
+            return CliApplication.ExitFailure;
+        }
+
+        output.WriteLine("可用 AwAUI 模板:");
+        foreach (ProjectTemplate t in templates)
+        {
+            string aliases = string.Join(", ", t.ShortNames);
+            output.WriteLine($"  {aliases,-26} {t.Name}" + (string.IsNullOrWhiteSpace(t.Description) ? "" : " — " + t.Description));
+        }
         return CliApplication.ExitSuccess;
     }
 
@@ -124,16 +163,24 @@ public sealed class NewProjectCommand
         return entries.MoveNext();
     }
 
-    internal static void CopyTemplate(ProjectTemplate template, string projectName, string destination)
+    internal static void CopyTemplate(
+        ProjectTemplate template,
+        string projectName,
+        string destination,
+        IReadOnlyDictionary<string, string>? parameters = null)
     {
         string sourceRoot = Path.GetFullPath(template.DirectoryPath);
         string destinationRoot = Path.GetFullPath(destination);
         Directory.CreateDirectory(destinationRoot);
 
+        Dictionary<string, string> symbols = TemplateProcessor.ResolveSymbols(template, projectName, parameters);
+        List<(string Token, string Replacement)> replacements = TemplateProcessor.BuildReplacements(template, projectName, symbols);
+
         foreach (string source in Directory.EnumerateFiles(sourceRoot, "*", SearchOption.AllDirectories))
         {
             string relative = Path.GetRelativePath(sourceRoot, source);
             if (IsExcluded(relative)) continue;
+            if (TemplateProcessor.ShouldExclude(template, relative, symbols)) continue;
 
             string targetRelative = relative.Replace(template.SourceName, projectName, StringComparison.Ordinal);
             string target = Path.GetFullPath(Path.Combine(destinationRoot, targetRelative));
@@ -144,7 +191,7 @@ public sealed class NewProjectCommand
             if (!string.IsNullOrEmpty(targetDirectory)) Directory.CreateDirectory(targetDirectory);
 
             if (IsTextFile(source))
-                File.WriteAllText(target, File.ReadAllText(source).Replace(template.SourceName, projectName, StringComparison.Ordinal));
+                File.WriteAllText(target, TemplateProcessor.ProcessText(File.ReadAllText(source), replacements, symbols));
             else
                 File.Copy(source, target, overwrite: true);
         }

@@ -196,6 +196,7 @@ internal sealed partial class RasterContext
     void DrainBands(RasterContext context)
     {
         context._visualSlots = _visualSlots;
+        context._fillRun = _fillRun;
         int i;
         while ((i = Interlocked.Increment(ref _nextBand) - 1) < _bandCount)
             context.RenderArea(_bandList, _bandTarget, _bandScale, _bands[i], _bandClear);

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using AwAUI.Css.Values;
 using AwAUI.Platform;
 
 namespace AwAUI.UI;
@@ -42,6 +43,15 @@ public sealed partial class InputManager
 
     // 没有平台 DragSource 时的应用内拖动会话（design/04「拖放」）
     InProcessDrag? _dragSession;
+
+    // 平台原生触控板手势锁定目标与连续轻扫累计状态（design/21、B9）
+    Element? _pinchGestureTarget;
+    Element? _rotateGestureTarget;
+    Element? _swipeGestureTarget;
+    float _swipeAccumX;
+    float _swipeAccumY;
+    TimeSpan _swipeStartTime;
+    byte _swipeFingers;
 
     internal InputManager(UIRoot root)
     {
@@ -869,6 +879,239 @@ public sealed partial class InputManager
         }
     }
 
+    /// <summary>
+    /// 派发平台原生识别的触控板高级手势（<see cref="RawGestureEvent"/>）：
+    /// 按 <see cref="HitTester"/> 命中目标并锁定到本次手势结束，遵守 CSS <c>touch-action</c>，
+    /// 直接冒泡派发到 <c>OnPinch</c> / <c>OnRotate</c> / <c>OnSwipe</c> / <c>OnSmartMagnify</c>（无需手动挂载识别器）。
+    /// </summary>
+    public void DispatchPlatformGesture(in RawGestureEvent raw) =>
+        DispatchPlatformGesture(raw, hit: null, useHitTester: true);
+
+    /// <summary>带显式命中目标的平台原生手势派发（供无命中测试器的单元测试使用）。</summary>
+    public void DispatchPlatformGesture(in RawGestureEvent raw, Element? hit) =>
+        DispatchPlatformGesture(raw, hit, useHitTester: false);
+
+    void DispatchPlatformGesture(in RawGestureEvent raw, Element? hit, bool useHitTester)
+    {
+        _root.BeginDispatch();
+        try
+        {
+            switch (raw.Kind)
+            {
+                case RawGestureKind.Pinch:
+                    DispatchPlatformPinch(raw, hit, useHitTester);
+                    break;
+                case RawGestureKind.Rotate:
+                    DispatchPlatformRotate(raw, hit, useHitTester);
+                    break;
+                case RawGestureKind.Swipe:
+                    DispatchPlatformSwipe(raw, hit, useHitTester);
+                    break;
+                case RawGestureKind.SmartMagnify:
+                    DispatchPlatformSmartMagnify(raw, hit, useHitTester);
+                    break;
+            }
+        }
+        finally
+        {
+            _root.EndDispatch();
+        }
+    }
+
+    Element? ResolveGestureTarget(ref Element? latched, RawGesturePhase phase, Point position, Element? hit, bool useHitTester)
+    {
+        if (phase == RawGesturePhase.Began || latched is null)
+        {
+            latched = ResolveHit(position, hit, useHitTester);
+        }
+        if (latched is not { IsAttached: true } target || !ReferenceEquals(target.Root, _root))
+        {
+            latched = null;
+            return null;
+        }
+        return target;
+    }
+
+    Element? ResolveHit(Point position, Element? hit, bool useHitTester)
+    {
+        var target = useHitTester ? HitTester?.HitTest(position) : hit;
+        if (target is null && _root.RootElement is { IsAttached: true } root) target = root;
+        return target;
+    }
+
+    static bool AllowsPlatformGesture(Element target, RawGestureKind kind)
+    {
+        var action = target.ComputedStyle?.TouchAction ?? CssTouchAction.Auto;
+        return kind switch
+        {
+            RawGestureKind.Swipe => (action & CssTouchAction.None) == 0,
+            _ => GestureRecognizer.AllowsTwoPointerTouchAction(action),
+        };
+    }
+
+    static GesturePhase MapGesturePhase(RawGesturePhase phase) => phase switch
+    {
+        RawGesturePhase.Began => GesturePhase.Started,
+        RawGesturePhase.Ended => GesturePhase.Ended,
+        RawGesturePhase.Cancelled => GesturePhase.Cancelled,
+        _ => GesturePhase.Changed,
+    };
+
+    void DispatchPlatformPinch(in RawGestureEvent raw, Element? hit, bool useHitTester)
+    {
+        var target = ResolveGestureTarget(ref _pinchGestureTarget, raw.Phase, raw.Position, hit, useHitTester);
+        bool terminal = raw.Phase is RawGesturePhase.Ended or RawGesturePhase.Cancelled;
+        try
+        {
+            if (target is null || !AllowsPlatformGesture(target, RawGestureKind.Pinch)) return;
+            var e = new PinchEvent
+            {
+                Scale = raw.Scale,
+                DeltaScale = raw.DeltaScale,
+                Focus = raw.Position,
+                Phase = MapGesturePhase(raw.Phase),
+                PointerType = PointerType.Touch,
+                Source = GestureSource.Trackpad,
+                Modifiers = raw.Modifiers,
+                Timestamp = raw.Timestamp,
+            };
+            Dispatch(target, e, EventKind.Pinch, null);
+        }
+        finally
+        {
+            if (terminal) _pinchGestureTarget = null;
+        }
+    }
+
+    void DispatchPlatformRotate(in RawGestureEvent raw, Element? hit, bool useHitTester)
+    {
+        var target = ResolveGestureTarget(ref _rotateGestureTarget, raw.Phase, raw.Position, hit, useHitTester);
+        bool terminal = raw.Phase is RawGesturePhase.Ended or RawGesturePhase.Cancelled;
+        try
+        {
+            if (target is null || !AllowsPlatformGesture(target, RawGestureKind.Rotate)) return;
+            var e = new RotateEvent
+            {
+                AngleDegrees = raw.RotationDegrees,
+                DeltaDegrees = raw.DeltaRotationDegrees,
+                Focus = raw.Position,
+                Phase = MapGesturePhase(raw.Phase),
+                PointerType = PointerType.Touch,
+                Source = GestureSource.Trackpad,
+                Modifiers = raw.Modifiers,
+                Timestamp = raw.Timestamp,
+            };
+            Dispatch(target, e, EventKind.Rotate, null);
+        }
+        finally
+        {
+            if (terminal) _rotateGestureTarget = null;
+        }
+    }
+
+    void DispatchPlatformSwipe(in RawGestureEvent raw, Element? hit, bool useHitTester)
+    {
+        // 离散轻扫（如 macOS swipeWithEvent:）：直接按平台给的方向派发一次 SwipeEvent
+        if (raw.Phase == RawGesturePhase.None)
+        {
+            var target = ResolveHit(raw.Position, hit, useHitTester);
+            if (target is null || !AllowsPlatformGesture(target, RawGestureKind.Swipe)) return;
+            if (raw.DeltaX == 0f && raw.DeltaY == 0f) return;
+            var dist = new Point(raw.DeltaX, raw.DeltaY);
+            var e = new SwipeEvent
+            {
+                Direction = DirectionOf(dist),
+                Distance = dist,
+                Velocity = default,
+                Position = raw.Position,
+                PointerType = PointerType.Touch,
+                Source = GestureSource.Trackpad,
+                FingerCount = raw.FingerCount,
+                Timestamp = raw.Timestamp,
+            };
+            Dispatch(target, e, EventKind.Swipe, null);
+            return;
+        }
+
+        // 连续轻扫（如 Wayland zwp_pointer_gesture_swipe_v1）：在 Began/Changed 阶段累积位移，Ended 时按主导轴派发
+        if (raw.Phase == RawGesturePhase.Began)
+        {
+            _swipeGestureTarget = ResolveHit(raw.Position, hit, useHitTester);
+            _swipeAccumX = raw.DeltaX;
+            _swipeAccumY = raw.DeltaY;
+            _swipeStartTime = raw.Timestamp;
+            _swipeFingers = raw.FingerCount;
+            return;
+        }
+        if (raw.Phase == RawGesturePhase.Changed)
+        {
+            if (_swipeGestureTarget is null) _swipeGestureTarget = ResolveHit(raw.Position, hit, useHitTester);
+            _swipeAccumX += raw.DeltaX;
+            _swipeAccumY += raw.DeltaY;
+            if (raw.FingerCount != 0) _swipeFingers = raw.FingerCount;
+            return;
+        }
+        if (raw.Phase == RawGesturePhase.Cancelled)
+        {
+            ResetPlatformSwipe();
+            return;
+        }
+        // RawGesturePhase.Ended
+        var endedTarget = _swipeGestureTarget;
+        float totalX = _swipeAccumX + raw.DeltaX;
+        float totalY = _swipeAccumY + raw.DeltaY;
+        double seconds = Math.Max(0.001, (raw.Timestamp - _swipeStartTime).TotalSeconds);
+        byte fingers = raw.FingerCount != 0 ? raw.FingerCount : _swipeFingers;
+        ResetPlatformSwipe();
+        if (endedTarget is not { IsAttached: true } || !ReferenceEquals(endedTarget.Root, _root)) return;
+        if (!AllowsPlatformGesture(endedTarget, RawGestureKind.Swipe)) return;
+        const float minTrackpadSwipeDistance = 24f;
+        if (totalX * totalX + totalY * totalY < minTrackpadSwipeDistance * minTrackpadSwipeDistance) return;
+        var total = new Point(totalX, totalY);
+        var swipe = new SwipeEvent
+        {
+            Direction = DirectionOf(total),
+            Distance = total,
+            Velocity = new Point((float)(totalX / seconds), (float)(totalY / seconds)),
+            Position = raw.Position,
+            PointerType = PointerType.Touch,
+            Source = GestureSource.Trackpad,
+            FingerCount = fingers,
+            Timestamp = raw.Timestamp,
+        };
+        Dispatch(endedTarget, swipe, EventKind.Swipe, null);
+    }
+
+    void ResetPlatformSwipe()
+    {
+        _swipeGestureTarget = null;
+        _swipeAccumX = 0f;
+        _swipeAccumY = 0f;
+        _swipeStartTime = TimeSpan.Zero;
+        _swipeFingers = 0;
+    }
+
+    void DispatchPlatformSmartMagnify(in RawGestureEvent raw, Element? hit, bool useHitTester)
+    {
+        var target = ResolveHit(raw.Position, hit, useHitTester);
+        if (target is null || !AllowsPlatformGesture(target, RawGestureKind.SmartMagnify)) return;
+        var e = new SmartMagnifyEvent
+        {
+            Focus = raw.Position,
+            Source = GestureSource.Trackpad,
+            Modifiers = raw.Modifiers,
+            Timestamp = raw.Timestamp,
+        };
+        Dispatch(target, e, EventKind.SmartMagnify, null);
+    }
+
+    static SwipeDirection DirectionOf(Point distance)
+    {
+        if (Math.Abs(distance.X) >= Math.Abs(distance.Y))
+            return distance.X >= 0 ? SwipeDirection.Right : SwipeDirection.Left;
+        return distance.Y >= 0 ? SwipeDirection.Down : SwipeDirection.Up;
+    }
+
     /// <summary>两个元素最近的公共祖先（含自身）；任一为 null 或不在同一棵树时为 null。</summary>
     public static Element? CommonAncestor(Element? a, Element? b)
     {
@@ -906,6 +1149,9 @@ public sealed partial class InputManager
             _active = parent;
         }
         if (_spacePressed is not null && removed.IsInclusiveAncestorOf(_spacePressed)) _spacePressed = null;
+        if (_pinchGestureTarget is not null && removed.IsInclusiveAncestorOf(_pinchGestureTarget)) _pinchGestureTarget = null;
+        if (_rotateGestureTarget is not null && removed.IsInclusiveAncestorOf(_rotateGestureTarget)) _rotateGestureTarget = null;
+        if (_swipeGestureTarget is not null && removed.IsInclusiveAncestorOf(_swipeGestureTarget)) ResetPlatformSwipe();
         if (_dragSession is { } dragSession && removed.IsInclusiveAncestorOf(dragSession.Source)) CancelInProcessDrag();
         _root.DragDrop.OnSubtreeRemoved(removed);
         RemoveWithin(_captures, removed);

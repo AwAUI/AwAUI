@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 企业桌面 MVVM 应用：Fluent 主题 + AwAUI.Mvvm（零反射强类型绑定）+ 虚拟化列表 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>__AWAUI_TFM__</TargetFramework>
+    <RootNamespace>AwAUIMvvmApp</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <AwAUIDesktopRuntime Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</AwAUIDesktopRuntime>
+    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">win</AwAUIDesktopRuntime>
+    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">osx</AwAUIDesktopRuntime>
+    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('Linux'))">linux</AwAUIDesktopRuntime>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AwAUI" Version="0.2.10" />
+    <PackageReference Include="AwAUI.Markup" Version="0.2.10" />
+    <PackageReference Include="AwAUI.Mvvm" Version="0.2.10" />
+    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.10"
+                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('win'))" />
+    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.2.10"
+                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('osx'))" />
+    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.2.10"
+                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('linux'))" />
+  </ItemGroup>
+</Project>

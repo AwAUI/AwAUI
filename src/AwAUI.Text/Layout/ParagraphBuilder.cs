@@ -14,6 +14,7 @@ public sealed class ParagraphBuilder
 
     ParagraphStyle _style;
     readonly TextEngine _engine;
+    TextLayout.PlainRepaint _repaint;
     readonly List<TextStyle> _stack = new();
     /// <summary>与 <see cref="_stack"/> 平行：该层对应的行内盒序号，普通样式为 -1。</summary>
     readonly List<int> _stackBoxes = new();
@@ -199,6 +200,9 @@ public sealed class ParagraphBuilder
         if (previous is not null && !previous.IsShared && _boxes.Count == 0 && _placeholders.Count == 0)
         {
             var span = _singleString is not null ? _singleString.AsSpan() : new ReadOnlySpan<char>(_buffer, 0, _length);
+            if (_spans.Count == 1 && _spans[0].Start == 0 && _spans[0].End == span.Length
+                && ReferenceEquals(_spans[0].Style, _style.TextStyle) && _repaint.TryApply(previous, _engine, _style, span))
+                return previous;
             if (TextLayout.TryRecolor(previous, _engine, _style, span, _spans, _placeholders, Array.Empty<InlineBoxRun>()) is { } reused)
                 return reused;
             if (_singleString is { Length: > 0 } single && previous.TryUpdateFastSingleAscii(_engine, _style, single, _spans))

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Northwind Workspace · AwAUI NetWasm</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; }
+    #app { display: block; width: 100vw; height: 100vh; }
+    #loading { position: fixed; inset: 0; display: grid; place-items: center; font: 14px system-ui; }
+  </style>
+</head>
+<body>
+  <canvas id="app" aria-label="Northwind Workspace"></canvas>
+  <div id="loading" role="status">Loading Northwind Workspace…</div>
+  <script type="module" src="./main.mjs"></script>
+</body>
+</html>

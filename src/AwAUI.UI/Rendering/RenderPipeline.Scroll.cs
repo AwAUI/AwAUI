@@ -75,6 +75,12 @@ public sealed partial class RenderPipeline
     public bool SmoothScrolling { get; set; } = true;
 
     /// <summary>
+    /// 带手势/惯性相位的精确触控板滚动是否启用越界橡皮筋回弹（<see cref="UIHost"/> 按 <see cref="WindowImpl.SupportsTrackpadBounce"/> 设置，macOS 默认开启）。
+    /// 不影响普通鼠标滚轮；容器仍可通过 CSS <c>overscroll-behavior: none</c> 或显式 <see cref="ScrollController.Physics"/> 覆盖。
+    /// </summary>
+    public bool TrackpadBounceEnabled { get; set; }
+
+    /// <summary>
     /// 滚动条样式（平台偏好，<see cref="UIHost"/> 按 <see cref="WindowImpl.PreferredScrollbarStyle"/> 设置）。最近一次指针输入是触摸时总是用覆盖式。
     /// 经典样式在 v1 中不占布局空间（画在内边距盒内侧，覆盖内容的边缘）。
     /// </summary>
@@ -609,39 +615,42 @@ public sealed partial class RenderPipeline
     }
 
     /// <summary>
-    /// 树上是否存在任何 <c>position: sticky</c> 的元素。纯滚动快路径的全局保守检查：粘性元素相对滚动视口固定，
-    /// 其像素不随容器整体平移。线性遍历，只在存在纯滚动候选时每帧做一次。
+    /// 树上是否存在任何 <c>position: sticky</c> 的元素。使用 <see cref="_stickyElements"/> 跟踪集合，无 sticky 时 O(1) 返回，
+    /// 避免每次纯滚动帧遍历整棵元素树；存在候选时顺带惰性清理已卸载或不再是 sticky 的项。
     /// </summary>
     bool HasAnyStickyElement()
     {
-        var root = _root?.RootElement;
-        if (root is null) return false;
-        var stack = _probeStack;
-        stack.Clear();
-        stack.Push(root);
-        while (stack.Count > 0)
+        if (_stickyElements.Count == 0) return false;
+        var root = _root;
+        if (root is null)
         {
-            var e = stack.Pop();
-            if (e.Render?.Style is { Position: CssPosition.Sticky }) return true;
-            var children = e.Children;
-            for (int i = 0; i < children.Count; i++) stack.Push(children[i]);
+            _stickyElements.Clear();
+            return false;
         }
-        return false;
+        List<Element>? stale = null;
+        bool found = false;
+        foreach (var e in _stickyElements)
+        {
+            if (!e.IsAttached || !ReferenceEquals(e.Root, root) || e.Render?.Style is not { Position: CssPosition.Sticky })
+                (stale ??= new()).Add(e);
+            else
+                found = true;
+        }
+        if (stale is not null)
+            for (int i = 0; i < stale.Count; i++) _stickyElements.Remove(stale[i]);
+        return found;
     }
 
     /// <summary>容器子树里是否有 <c>position: sticky</c> 的后代（保守：粘性内容不随容器像素平移）。</summary>
     bool HasStickyDescendant(Element container)
     {
-        var stack = _probeStack;
-        stack.Clear();
-        var children = container.Children;
-        for (int i = 0; i < children.Count; i++) stack.Push(children[i]);
-        while (stack.Count > 0)
+        if (_stickyElements.Count == 0) return false;
+        var root = _root;
+        foreach (var e in _stickyElements)
         {
-            var e = stack.Pop();
-            if (e.Render?.Style is { Position: CssPosition.Sticky }) return true;
-            var gc = e.Children;
-            for (int i = 0; i < gc.Count; i++) stack.Push(gc[i]);
+            if (!e.IsAttached || !ReferenceEquals(e.Root, root) || e.Render?.Style is not { Position: CssPosition.Sticky }) continue;
+            for (var p = e.Parent; p is not null; p = p.Parent)
+                if (ReferenceEquals(p, container)) return true;
         }
         return false;
     }
@@ -892,6 +901,7 @@ public sealed partial class RenderPipeline
 
     /// <summary>
     /// 滑块的位置与长度：长度按视口 / 内容的比例（不小于 20 像素），位置按偏移在 [0, max] 中的比例。
+    /// 越界（橡皮筋回弹）时按越界距离比例收缩滑块长度并贴紧对应端点，不超出轨道。
     /// 偏移用已施加到几何上的值（对齐设备像素）：滑块与内容在同一帧、同一个缓存失效条件下变化。
     /// </summary>
     static bool Thumb(float start, float trackLen, float viewport, float content, float offset, float max, out float pos, out float len)
@@ -899,6 +909,12 @@ public sealed partial class RenderPipeline
         pos = len = 0;
         if (max <= 0 || content <= 0 || trackLen <= 0) return false;
         len = Math.Min(trackLen, Math.Max(20f, trackLen * viewport / content));
+        float over = offset < 0f ? -offset : offset > max ? offset - max : 0f;
+        if (over > 0f && viewport > 0f)
+        {
+            float minBounceLen = Math.Min(12f, len);
+            len = Math.Max(minBounceLen, len * viewport / (viewport + over * 2f));
+        }
         float f = Math.Max(0, Math.Min(1, offset / max));
         pos = start + (trackLen - len) * f;
         return len > 0;

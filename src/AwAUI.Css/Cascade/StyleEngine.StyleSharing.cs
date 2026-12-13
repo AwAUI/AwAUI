@@ -36,6 +36,7 @@ public sealed partial class StyleEngine
         public int? TabIndex;
         public int StateKey;
         public ComputedStyle? Result;
+        public VariablePlan? Plan;
         public CssPropertyId[]? AboveAnimation;
         public CssPropertyId[]? AboveTransition;
     }
@@ -62,7 +63,7 @@ public sealed partial class StyleEngine
         }
         if (_parentEquivIds is { Count: > 0 } map)
         {
-            if (map.Count > 128) _parentEquivIds = null;
+            if (map.Count > 8192) _parentEquivIds = null;
             else map.Clear();
         }
         _lastParentEl = null;
@@ -200,6 +201,7 @@ public sealed partial class StyleEngine
                 && SameAttributes(e.Attributes, attributes))
             {
                 StyleSharingHits++;
+                LastVariablePlan = e.Plan;
                 if (i != 0)
                 {
                     var hit = e;
@@ -222,19 +224,24 @@ public sealed partial class StyleEngine
                 }
                 var cached = e.Result!;
                 var previous = element.CurrentStyle;
-                if (previous is null || ReferenceEquals(previous, cached) || ReferenceEquals(previous, parent))
+                // 前景色已经不同，ValueEquals 不可能使旧实例成为本次结果。
+                if (previous is null || ReferenceEquals(previous, cached) || ReferenceEquals(previous, parent)
+                    || !previous.Color.Equals(cached.Color))
                     return cached;
-                var b = _builder;
-                b.ResetGroupsFrom(cached);
-                if (b.ShareEqualGroups(previous) && ReferenceEquals(cached.CustomProperties, previous.CustomProperties)
-                    && cached.RootFontSize == previous.RootFontSize && cached.RootLineHeight == previous.RootLineHeight
-                    && cached.Flags == previous.Flags)
-                    return previous;
-                return cached;
+                return ComputedStyle.ValueEquals(cached, previous) ? previous : cached;
             }
         }
         return null;
     }
+
+    // 以共享表中的实际条目为准。仅限无额外属性和作用域的叶子，同父同键的后续行无需再哈希。
+    internal bool CanRepeatPaintStyle(StyleElement leaf, ComputedStyle parent, ComputedStyle expected) =>
+        leaf.IsPlainForStyleSharing && ReferenceEquals(TryPreMatchShare(leaf, parent, null, out _, out _), expected)
+        && LastVariablePlan is null;
+
+    internal static bool SamePlainKey(StyleElement first, StyleElement leaf) =>
+        leaf.IsPlainForStyleSharing && first.States == leaf.States && first.CanBeDisabled == leaf.CanBeDisabled
+        && first.Tag == leaf.Tag && SameClasses(first.Classes, leaf.Classes);
 
     void StorePreMatchShare(int slot, int parentEquivId, StyleElement element, ComputedStyle parent, ComputedStyle result,
         CssPropertyId[]? aboveAnim, CssPropertyId[]? aboveTrans)
@@ -247,6 +254,7 @@ public sealed partial class StyleEngine
         table[slot + 1] = table[slot];
         table[slot] = new StyleSharingEntry
         {
+            Plan = LastVariablePlan,
             ParentEquivId = parentEquivId,
             SelfEquivId = selfEquivId,
             ParentStyle = parent,

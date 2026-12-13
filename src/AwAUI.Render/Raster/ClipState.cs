@@ -37,7 +37,13 @@ internal sealed class RoundStrip
     public int Floats => (Full?.Length ?? 0) + (Left?.Length ?? 0) + (Right?.Length ?? 0) + (Mid?.Length ?? 0);
 
     public static RoundStrip Compress(ReadOnlySpan<float> data, int width, int rows)
+        => CompressFill(data, width, rows, null);
+
+    // 只允许复用前一帧已归还的填充条带，普通裁剪遮罩从不借用这些数组。
+    internal static RoundStrip CompressFill(ReadOnlySpan<float> data, int width, int rows, RoundStrip? returned)
     {
+        static float[] Fit(float[]? previous, int count) => previous is not null && previous.Length >= count
+            ? previous : new float[count];
         int leftW = 0, rightX = width;
         if (width >= 16)
         {
@@ -59,9 +65,9 @@ internal sealed class RoundStrip
         if (rightX - leftW >= 16)
         {
             int rightW = width - rightX;
-            var left = leftW > 0 ? new float[leftW * rows] : null;
-            var right = rightW > 0 ? new float[rightW * rows] : null;
-            var mid = new float[rows];
+            var left = leftW > 0 ? Fit(returned?.Left, leftW * rows) : null;
+            var right = rightW > 0 ? Fit(returned?.Right, rightW * rows) : null;
+            var mid = Fit(returned?.Mid, rows);
             for (int r = 0; r < rows; r++)
             {
                 var row = data.Slice(r * width, width);
@@ -69,10 +75,15 @@ internal sealed class RoundStrip
                 mid[r] = row[leftW];
                 if (right is not null) row.Slice(rightX, rightW).CopyTo(right.AsSpan(r * rightW, rightW));
             }
+            if (returned is { Full: null } && returned.Width == width && returned.Rows == rows
+                && returned.LeftW == leftW && returned.RightX == rightX) return returned;
             return new RoundStrip(width, rows, null, left, right, mid, leftW, rightX);
         }
 
-        return new RoundStrip(width, rows, data.Slice(0, width * rows).ToArray(), null, null, null, 0, width);
+        var full = Fit(returned?.Full, width * rows);
+        data.Slice(0, width * rows).CopyTo(full);
+        if (returned is not null && returned.Full == full && returned.Width == width && returned.Rows == rows) return returned;
+        return new RoundStrip(width, rows, full, null, null, null, 0, width);
     }
 
     public void ApplyRow(int r, int dx, Span<float> coverage)

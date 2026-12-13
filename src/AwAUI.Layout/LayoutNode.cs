@@ -24,7 +24,7 @@ public sealed class LayoutNode
     // ---- 脏标记、缓存计数与标志位全部压缩在单个 uint 中（节省 ~16 B/节点） ----
     // bit 0: IsDirty, bit 1: Hidden, bit 2: EscValid, bit 3: EscAbs, bit 4: EscFixed,
     // bit 5: HasFinal, bit 6: GeometryDirty, bits 8-9: BasisFlags,
-    // bits 10-11: MCount (0..2), bits 12-15: CacheCount (0..6), bits 16-19: CacheNext (0..5),
+    // bits 10-11: MCount (0..3), bits 12-15: CacheCount (0..6), bits 16-19: CacheNext (0..5),
     // bit 20: SubtreeNeedsRound, bit 21: SubtreeHasGeometryDirty
     uint _flags = FlagDirty | FlagSubtreeNeedsRound;
     const uint FlagDirty = 1u << 0;
@@ -54,8 +54,8 @@ public sealed class LayoutNode
     internal CacheEntry[]? _cache;
     internal LayoutInput _finalInput;
     internal LayoutOutput _finalOutput;
-    internal MeasureConstraints _mk0, _mk1;
-    internal Size _mv0, _mv1;
+    internal MeasureConstraints _mk0, _mk1, _mk2;
+    internal Size _mv0, _mv1, _mv2;
 
     // ---- 样式是否引用包含块尺寸（百分比/calc/fit-content）；不引用时缓存键忽略对应的包含块尺寸 ----
     internal const byte UsesParentWidth = 1, UsesParentHeight = 2;
@@ -394,18 +394,22 @@ public sealed class LayoutNode
 
     internal bool TryGetMeasured(in MeasureConstraints c, out Size size)
     {
-        if (_mCount > 0 && _mk0.Equals(c)) { size = _mv0; return true; }
-        if (_mCount > 1 && _mk1.Equals(c)) { size = _mv1; return true; }
+        int count = _mCount;
+        if (count > 0 && _mk0.Equals(c)) { size = _mv0; return true; }
+        if (count > 1 && _mk1.Equals(c)) { size = _mv1; return true; }
+        if (count > 2 && _mk2.Equals(c)) { size = _mv2; return true; }
         size = default;
         return false;
     }
 
     internal void StoreMeasured(in MeasureConstraints c, Size size)
     {
-        // 最近使用的放在 0 号槽
+        // 最近使用的放在 0 号槽；3 槽内联缓存覆盖 min-content / max-content / definite-width 三探测且零额外堆分配
+        _mk2 = _mk1; _mv2 = _mv1;
         _mk1 = _mk0; _mv1 = _mv0;
         _mk0 = c; _mv0 = size;
-        if (_mCount < 2) _mCount++;
+        int count = _mCount;
+        if (count < 3) _mCount = count + 1;
     }
 
     public override string ToString() =>

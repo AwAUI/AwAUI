@@ -460,6 +460,30 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         Events?.OnPointer(in ev);
     }
 
+    /// <summary>派发原生触控板高级手势事件（2-in-1 / 平板外接触控板的捏合、旋转、多指轻扫、智能缩放）。</summary>
+    public void NotifyGesture(
+        RawGestureKind kind,
+        RawGesturePhase phase,
+        float physicalX,
+        float physicalY,
+        float scale,
+        float deltaScale,
+        float rotationDegrees,
+        float deltaRotationDegrees,
+        float deltaX,
+        float deltaY,
+        byte fingerCount,
+        OhosKeyModifierFlags modifiers,
+        long timestampNanoseconds)
+    {
+        if (_disposed) return;
+        var ev = OhosInputMapping.CreateGestureEvent(
+            kind, phase, physicalX, physicalY, _renderScale,
+            scale, deltaScale, rotationDegrees, deltaRotationDegrees, deltaX, deltaY,
+            fingerCount, modifiers, timestampNanoseconds);
+        (Events as IWindowGestureEvents)?.OnGesture(in ev);
+    }
+
     /// <summary>派发实体键盘或系统返回键事件。</summary>
     public bool NotifyKey(
         OhosKeyAction action,

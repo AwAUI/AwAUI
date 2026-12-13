@@ -34,11 +34,11 @@ internal static class Blender
                     continue;
                 }
                 s *= c;
-                float inv = 1 - s.W;
-                dst[o + ir] = ToByte(s.X + dst[o + ir] * ToFloat * inv);
-                dst[o + 1] = ToByte(s.Y + dst[o + 1] * ToFloat * inv);
-                dst[o + ib] = ToByte(s.Z + dst[o + ib] * ToFloat * inv);
-                dst[o + 3] = ToByte(s.W + dst[o + 3] * ToFloat * inv);
+                float kInv = ToFloat * (1 - s.W);
+                dst[o + ir] = ToByte(s.X + dst[o + ir] * kInv);
+                dst[o + 1] = ToByte(s.Y + dst[o + 1] * kInv);
+                dst[o + ib] = ToByte(s.Z + dst[o + ib] * kInv);
+                dst[o + 3] = ToByte(s.W + dst[o + 3] * kInv);
                 continue;
             }
 

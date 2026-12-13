@@ -286,6 +286,23 @@ public class LanguageServerAdvancedTests
     }
 
     [Fact]
+    public void TryGetLocalPath_NormalizesJavaSingleSlashFileUri()
+    {
+        string? unix = AwAuiLanguageService.TryGetLocalPath("file:/Users/token/My%20Project/MainPage.awaui");
+        Assert.Equal("/Users/token/My Project/MainPage.awaui", unix?.Replace('\\', '/'));
+
+        string? win = AwAuiLanguageService.TryGetLocalPath("file:/c%3A/Users/dev/MainPage.awaui");
+        Assert.NotNull(win);
+        Assert.DoesNotContain("%3A", win!, StringComparison.OrdinalIgnoreCase);
+        Assert.EndsWith("MainPage.awaui", win, StringComparison.Ordinal);
+
+        var service = new AwAuiLanguageService();
+        service.OpenDocument("file:/Users/token/code/Scribe/MainPage.awaui", "<div class=\"card\"></div>\n<style>\n.card { background-c }\n</style>\n");
+        var items = service.GetCompletions("file:///Users/token/code/Scribe/MainPage.awaui", new LspPosition(2, ".card { background-c".Length));
+        Assert.Contains(items, i => i.Label == "background-color");
+    }
+
+    [Fact]
     public void CssPropertyCompletion_EmitsTextEditCoveringHyphenatedPrefix()
     {
         var service = new AwAuiLanguageService();
@@ -608,6 +625,117 @@ public class LanguageServerAdvancedTests
             var propDefs = svc.GetDefinitions(uri, new LspPosition(onclickLine, urlCol));
             Assert.NotEmpty(propDefs);
             Assert.Contains(propDefs, d => d.Uri.EndsWith("AppModels.cs", StringComparison.OrdinalIgnoreCase) && d.Range.Start.Line == 2);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void AttributeValueCompletions_SupportComponentEnumsBools_LocalStyleClasses_AndNoAttributeFallthrough()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "awaui-attrval-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string csprojPath = Path.Combine(tempDir, "DemoApp.csproj");
+            File.WriteAllText(csprojPath, """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <ImplicitUsings>enable</ImplicitUsings>
+                    <Nullable>enable</Nullable>
+                  </PropertyGroup>
+                </Project>
+                """);
+
+            string compPath = Path.Combine(tempDir, "DemoBadge.cs");
+            File.WriteAllText(compPath, """
+                namespace AwAUI.UI
+                {
+                    public abstract class Node { }
+                    public abstract class Component : Node { }
+                }
+
+                namespace DemoApp
+                {
+                    public enum BadgeTone { Info, Warning, Danger }
+
+                    public sealed class DemoBadge : AwAUI.UI.Component
+                    {
+                        public BadgeTone Tone { get; set; }
+                        public bool? Solid { get; set; }
+                        public string Label { get; set; } = string.Empty;
+                    }
+                }
+                """);
+
+            string awauiPath = Path.Combine(tempDir, "BadgePage.awaui");
+            string awauiText = """
+                <div class="pa">
+                    <DemoBadge Tone="" Solid="" Label="" />
+                    <button type=""></button>
+                    <div id="" aria-live=""></div>
+                </div>
+
+                <style>
+                /* .ignored-comment { } */
+                .page-shell { opacity: .5; }
+                @media (min-width: 640px) {
+                    .panel-card { padding: 12px; }
+                }
+                </style>
+                """;
+            File.WriteAllText(awauiPath, awauiText);
+
+            var svc = new AwAuiLanguageService();
+            svc.SetWorkspaceRoot(tempDir);
+            string uri = new Uri(awauiPath).AbsoluteUri;
+            svc.OpenDocument(uri, awauiText);
+
+            string[] lines = awauiText.Replace("\r\n", "\n").Split('\n');
+
+            // 1. Local <style> class selectors suggested inside class="pa|" (and comments/decimals excluded)
+            int classCol = lines[0].IndexOf("pa\"", StringComparison.Ordinal) + 2;
+            var classItems = svc.GetCompletions(uri, new LspPosition(0, classCol));
+            Assert.Contains(classItems, i => i.Label == "page-shell" && i.Detail == "Local <style> class");
+            Assert.Contains(classItems, i => i.Label == "panel-card" && i.Detail == "Local <style> class");
+            Assert.DoesNotContain(classItems, i => i.Label == "ignored-comment");
+
+            // 2. Component enum prop value completion (`Tone="|"`)
+            int toneCol = lines[1].IndexOf("Tone=\"\"", StringComparison.Ordinal) + "Tone=\"".Length;
+            var toneItems = svc.GetCompletions(uri, new LspPosition(1, toneCol));
+            Assert.Contains(toneItems, i => i.Label == "Info");
+            Assert.Contains(toneItems, i => i.Label == "Warning");
+            Assert.Contains(toneItems, i => i.Label == "Danger");
+            Assert.DoesNotContain(toneItems, i => i.Label == "Label");
+
+            // 3. Component nullable bool prop value completion (`Solid="|"`)
+            int solidCol = lines[1].IndexOf("Solid=\"\"", StringComparison.Ordinal) + "Solid=\"".Length;
+            var solidItems = svc.GetCompletions(uri, new LspPosition(1, solidCol));
+            Assert.Contains(solidItems, i => i.Label == "true");
+            Assert.Contains(solidItems, i => i.Label == "false");
+
+            // 4. Free-text component/HTML attribute value never falls through to attribute names
+            int labelCol = lines[1].IndexOf("Label=\"\"", StringComparison.Ordinal) + "Label=\"".Length;
+            var labelItems = svc.GetCompletions(uri, new LspPosition(1, labelCol));
+            Assert.Empty(labelItems);
+
+            int idCol = lines[3].IndexOf("id=\"\"", StringComparison.Ordinal) + "id=\"".Length;
+            var idItems = svc.GetCompletions(uri, new LspPosition(3, idCol));
+            Assert.Empty(idItems);
+
+            // 5. Standard HTML & ARIA enumerated attribute values
+            int btnTypeCol = lines[2].IndexOf("type=\"\"", StringComparison.Ordinal) + "type=\"".Length;
+            var btnTypeItems = svc.GetCompletions(uri, new LspPosition(2, btnTypeCol));
+            Assert.Contains(btnTypeItems, i => i.Label == "submit");
+            Assert.Contains(btnTypeItems, i => i.Label == "button");
+
+            int liveCol = lines[3].IndexOf("aria-live=\"\"", StringComparison.Ordinal) + "aria-live=\"".Length;
+            var liveItems = svc.GetCompletions(uri, new LspPosition(3, liveCol));
+            Assert.Contains(liveItems, i => i.Label == "polite");
+            Assert.Contains(liveItems, i => i.Label == "assertive");
         }
         finally
         {

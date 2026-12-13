@@ -42,17 +42,14 @@
             implementation="com.awaui.rider.lang.AwAuiFileNestingRulesProvider" />
 
         <!-- Shared awaui-lsp (Roslyn C# + CSS4 + Tailwind v4 + Markup LSP 3.17) -->
-        <platform.lsp.serverSupportProvider
+        <platform.lsp.integrationProvider
             implementation="com.awaui.rider.lsp.AwAuiLspServerSupportProvider" />
 
         <!-- Interactive Split-Editor Live Preview (Code | Split | Preview) -->
         <fileEditorProvider
             implementation="com.awaui.rider.preview.AwAuiSplitEditorProvider" />
 
-        <!-- Project Service & Startup Activity for F5 Debug Hot Reload -->
-        <projectService
-            serviceImplementation="com.awaui.rider.hotreload.AwAuiHotReloadService" />
-
+        <!-- Startup Activity for F5 Debug Hot Reload (AwAuiHotReloadService is a light @Service) -->
         <postStartupActivity
             implementation="com.awaui.rider.hotreload.AwAuiDebugHotReloadStartupActivity" />
 

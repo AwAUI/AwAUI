@@ -74,14 +74,14 @@ public sealed class UIRoot
     readonly IDispatcher? _dispatcher;
     readonly Fiber _rootFiber;
     readonly Reconciler _reconciler;
-    readonly List<Component> _dirty = new();
-    readonly List<Component> _dirtySpare = new();
-    readonly List<ElementBindingObserver> _dirtyBindings = new();
-    readonly List<ElementBindingObserver> _dirtyBindingsSpare = new();
-    readonly List<VisualBindingObserver> _dirtyVisualBindings = new();
-    readonly List<VisualBindingObserver> _dirtyVisualBindingsSpare = new();
-    readonly List<Element> _dirtyComposite = new();
-    readonly List<Element> _dirtyCompositeSpare = new();
+    List<Component> _dirty = new();
+    List<Component> _dirtySpare = new();
+    List<ElementBindingObserver> _dirtyBindings = new();
+    List<ElementBindingObserver> _dirtyBindingsSpare = new();
+    List<VisualBindingObserver> _dirtyVisualBindings = new();
+    List<VisualBindingObserver> _dirtyVisualBindingsSpare = new();
+    List<Element> _dirtyComposite = new();
+    List<Element> _dirtyCompositeSpare = new();
     readonly List<Component> _deferred = new();
     readonly List<Component> _commit = new();
     readonly List<ElementTreeObserver> _observers = new();
@@ -349,7 +349,7 @@ public sealed class UIRoot
         _rootDirty || _dirty.Count > 0 || _dirtyBindings.Count > 0 || _dirtyVisualBindings.Count > 0 || _dirtyComposite.Count > 0
         || HasActiveMotion
         || (Pipeline is not null && (RootElement.DirtyFlags != ElementDirtyFlags.None || RootElement.DescendantDirtyFlags != ElementDirtyFlags.None))
-        || (Pipeline is RenderPipeline p && p.NeedsAnimationFrame)
+        || (Pipeline is RenderPipeline p && (p.NeedsAnimationFrame || p.HasPendingRuleChange))
         || _afterLayout.Count > 0;
 
     /// <summary>从「不需要帧」变为「需要帧」时触发一次（帧执行中产生的请求在帧末尾统一触发）。</summary>
@@ -678,16 +678,23 @@ public sealed class UIRoot
         while (_dirtyVisualBindings.Count > 0)
         {
             if (++rounds > 10_000) break;
-            _dirtyVisualBindingsSpare.Clear();
-            _dirtyVisualBindingsSpare.AddRange(_dirtyVisualBindings);
-            _dirtyVisualBindings.Clear();
-            for (int i = 0; i < _dirtyVisualBindingsSpare.Count; i++)
+            var batch = _dirtyVisualBindings;
+            _dirtyVisualBindings = _dirtyVisualBindingsSpare;
+            _dirtyVisualBindingsSpare = batch;
+            try
             {
-                var b = _dirtyVisualBindingsSpare[i];
-                b._queued = false;
-                if (!b.Element.IsAttached || !ReferenceEquals(b.Element.Root, this)) continue;
-                if (!ReactiveRuntime.ShouldRun(b)) continue;
-                b.EvaluateAndApply();
+                for (int i = 0; i < batch.Count; i++)
+                {
+                    var b = batch[i];
+                    b._queued = false;
+                    if (!b.Element.IsAttached || !ReferenceEquals(b.Element.Root, this)) continue;
+                    if (!ReactiveRuntime.ShouldRun(b)) continue;
+                    b.EvaluateAndApply();
+                }
+            }
+            finally
+            {
+                batch.Clear();
             }
         }
     }
@@ -696,9 +703,9 @@ public sealed class UIRoot
 
     internal List<Element> SwapDirtyComposite()
     {
-        var list = _dirtyCompositeSpare;
-        list.Clear();
-        list.AddRange(_dirtyComposite);
+        var list = _dirtyComposite;
+        _dirtyComposite = _dirtyCompositeSpare;
+        _dirtyCompositeSpare = list;
         _dirtyComposite.Clear();
         return list;
     }
@@ -709,16 +716,23 @@ public sealed class UIRoot
         while (_dirtyBindings.Count > 0)
         {
             if (++rounds > 10_000) break;
-            _dirtyBindingsSpare.Clear();
-            _dirtyBindingsSpare.AddRange(_dirtyBindings);
-            _dirtyBindings.Clear();
-            for (int i = 0; i < _dirtyBindingsSpare.Count; i++)
+            var batch = _dirtyBindings;
+            _dirtyBindings = _dirtyBindingsSpare;
+            _dirtyBindingsSpare = batch;
+            try
             {
-                var b = _dirtyBindingsSpare[i];
-                b._queued = false;
-                if (!b.Element.IsAttached || !ReferenceEquals(b.Element.Root, this)) continue;
-                if (!ReactiveRuntime.ShouldRun(b)) continue;
-                b.EvaluateAndApply();
+                for (int i = 0; i < batch.Count; i++)
+                {
+                    var b = batch[i];
+                    b._queued = false;
+                    if (!b.Element.IsAttached || !ReferenceEquals(b.Element.Root, this)) continue;
+                    if (!ReactiveRuntime.ShouldRun(b)) continue;
+                    b.EvaluateAndApply();
+                }
+            }
+            finally
+            {
+                batch.Clear();
             }
         }
     }
@@ -729,37 +743,61 @@ public sealed class UIRoot
         while (_dirty.Count > 0)
         {
             if (++rounds > 10_000) break; // 防御：同一帧内脏集合不断增长
-            _dirtySpare.Clear();
-            _dirtySpare.AddRange(_dirty);
-            _dirty.Clear();
-            // 按深度自上而下；同深度保持入队顺序
-            StableSortByDepth(_dirtySpare);
-            for (int i = 0; i < _dirtySpare.Count; i++)
+            var batch = _dirty;
+            _dirty = _dirtySpare;
+            _dirtySpare = batch;
+            try
             {
-                var c = _dirtySpare[i];
-                c._queued = false;
-                if (!c._mounted || c._unmounting) continue;
-                if (c._builtFrame == FrameNumber && !c._extraBuildAllowed)
+                // 按深度自上而下；同深度保持入队顺序
+                StableSortByDepth(batch);
+                for (int i = 0; i < batch.Count; i++)
                 {
-                    // 已被父组件在本帧重建且之后没再变脏：无需处理
-                    if (!c._forceRebuild && c._observer!._status == CellStatus.Clean) continue;
-                    c._queued = true;
-                    _deferred.Add(c);
-                    continue;
+                    var c = batch[i];
+                    c._queued = false;
+                    if (!c._mounted || c._unmounting) continue;
+                    if (c._builtFrame == FrameNumber && !c._extraBuildAllowed)
+                    {
+                        // 已被父组件在本帧重建且之后没再变脏：无需处理
+                        if (!c._forceRebuild && c._observer!._status == CellStatus.Clean) continue;
+                        c._queued = true;
+                        _deferred.Add(c);
+                        continue;
+                    }
+                    if (!c._forceRebuild && !c._extraBuildAllowed && !ReactiveRuntime.ShouldRun(c._observer!)) continue;
+                    _reconciler.RebuildStandalone(c);
                 }
-                if (!c._forceRebuild && !c._extraBuildAllowed && !ReactiveRuntime.ShouldRun(c._observer!)) continue;
-                _reconciler.RebuildStandalone(c);
+            }
+            finally
+            {
+                batch.Clear();
             }
         }
     }
 
-    static readonly Comparison<Component> s_byDepth = (a, b) =>
-        a._depth != b._depth ? a._depth.CompareTo(b._depth) : a._queueSeq.CompareTo(b._queueSeq);
+    readonly struct DepthComparer : IComparer<Component>
+    {
+        public int Compare(Component? a, Component? b) =>
+            a!._depth != b!._depth ? a._depth.CompareTo(b._depth) : a._queueSeq.CompareTo(b._queueSeq);
+    }
 
-    /// <summary>按深度自上而下，同深度保持入队顺序（O(n log n)）。</summary>
+    /// <summary>按深度自上而下，同深度保持入队顺序（已有序时 O(n) 零排序）。</summary>
     static void StableSortByDepth(List<Component> list)
     {
-        if (list.Count > 1) list.Sort(s_byDepth);
+        int n = list.Count;
+        if (n <= 1) return;
+        var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(list);
+        bool sorted = true;
+        for (int i = 1; i < n; i++)
+        {
+            var prev = span[i - 1];
+            var cur = span[i];
+            if (prev._depth > cur._depth || (prev._depth == cur._depth && prev._queueSeq > cur._queueSeq))
+            {
+                sorted = false;
+                break;
+            }
+        }
+        if (!sorted) span.Sort(default(DepthComparer));
     }
 
     /// <summary>一帧内「错误边界切换后备界面 → 提交」的最大轮数（防御 OnError 中反复 Reset 之类的死循环）。</summary>
@@ -900,6 +938,8 @@ public sealed class UIRoot
         if (Pipeline is not null) RequestFrame();
     }
 
+    internal event Action? HotReloadApplied;
+
     /// <summary>热重载通知：按类型过滤标记已挂载组件重建，并刷新样式与视觉。</summary>
     internal void InvalidateForHotReload(Type[]? updatedTypes)
     {
@@ -934,6 +974,7 @@ public sealed class UIRoot
         InvalidateComponentsRecursive(_rootFiber, filterByType ? updatedTypes : null);
         RootElement.MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Paint);
         if (Pipeline is RenderPipeline rp) rp.InvalidateAll();
+        HotReloadApplied?.Invoke();
         RequestFrame();
     }
 

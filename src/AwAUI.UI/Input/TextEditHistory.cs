@@ -44,7 +44,11 @@ internal sealed class TextEditHistory
     /// <summary>保留的编辑组上限；更早的组被丢弃。</summary>
     public const int MaxEntries = 100;
 
+    /// <summary>历史快照保留的总字符数上限（默认 2M 字符 ≈ 4 MiB UTF-16），防止超大文本框编辑时撤销历史无界增长。</summary>
+    public const int MaxTotalCharacters = 2 * 1024 * 1024;
+
     readonly List<Snapshot> _states = new();
+    long _totalChars;
     int _index;
     EditKind _lastKind = EditKind.Other;
     int _lastEditEnd = -1;
@@ -56,6 +60,7 @@ internal sealed class TextEditHistory
     {
         _states.Clear();
         _states.Add(new Snapshot(text, anchor, focus));
+        _totalChars = text.Length;
         _index = 0;
         _lastKind = EditKind.Other;
         _lastEditEnd = -1;
@@ -79,18 +84,26 @@ internal sealed class TextEditHistory
             && kind == _lastKind && caretBefore == _lastEditEnd;
         if (merge)
         {
+            _totalChars += text.Length - _states[_index].Text.Length;
             _states[_index] = new Snapshot(text, anchor, focus);
         }
         else
         {
-            if (_index < _states.Count - 1) _states.RemoveRange(_index + 1, _states.Count - _index - 1);
-            _states.Add(new Snapshot(text, anchor, focus));
-            _index = _states.Count - 1;
-            if (_states.Count > MaxEntries)
+            if (_index < _states.Count - 1)
             {
-                _states.RemoveAt(0);
-                _index--;
+                for (int i = _index + 1; i < _states.Count; i++)
+                    _totalChars -= _states[i].Text.Length;
+                _states.RemoveRange(_index + 1, _states.Count - _index - 1);
             }
+            _states.Add(new Snapshot(text, anchor, focus));
+            _totalChars += text.Length;
+            _index = _states.Count - 1;
+        }
+        while ((_states.Count > MaxEntries || (_states.Count > 2 && _totalChars > MaxTotalCharacters)) && _index > 0)
+        {
+            _totalChars -= _states[0].Text.Length;
+            _states.RemoveAt(0);
+            _index--;
         }
         _lastKind = kind;
         _lastEditEnd = caretAfter;

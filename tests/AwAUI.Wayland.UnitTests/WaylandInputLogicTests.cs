@@ -152,4 +152,48 @@ public class WaylandInputLogicTests
         Assert.True((hint & 0x80) != 0);
         Assert.True((hint & 0x40) != 0);
     }
+
+    [Fact]
+    public void GestureTracker_translates_pinch_rotate_swipe_and_hold_maybegin()
+    {
+        var tracker = new WaylandGestureTracker();
+        var pos = new Point(100, 50);
+
+        var pBegin = tracker.OnPinchBegin(10, fingers: 2, pos, KeyModifiers.None);
+        Assert.Equal(RawGestureKind.Pinch, pBegin.Kind);
+        Assert.Equal(RawGesturePhase.Began, pBegin.Phase);
+        Assert.Equal(1f, pBegin.Scale, 3);
+
+        // 纯缩放不发旋转
+        tracker.OnPinchUpdate(20, scale: 1.25, rotationDeltaDegrees: 0.0, pos, KeyModifiers.None, out var pUpd1, out var rUpd1);
+        Assert.Equal(1.25f, pUpd1.Scale, 3);
+        Assert.Equal(0.25f, pUpd1.DeltaScale, 3);
+        Assert.Null(rUpd1);
+
+        // 带旋转分量时同时产出 Rotate(Began -> Ended)
+        tracker.OnPinchUpdate(30, scale: 1.5, rotationDeltaDegrees: 12.5, pos, KeyModifiers.Shift, out var pUpd2, out var rUpd2);
+        Assert.Equal(1.5f, pUpd2.Scale, 3);
+        Assert.NotNull(rUpd2);
+        Assert.Equal(RawGesturePhase.Began, rUpd2!.Value.Phase);
+        Assert.Equal(12.5f, rUpd2.Value.RotationDegrees, 3);
+
+        tracker.OnPinchEnd(40, cancelled: false, pos, KeyModifiers.None, out var pEnd, out var rEnd);
+        Assert.Equal(RawGesturePhase.Ended, pEnd.Phase);
+        Assert.NotNull(rEnd);
+        Assert.Equal(RawGesturePhase.Ended, rEnd!.Value.Phase);
+        Assert.Equal(12.5f, rEnd.Value.RotationDegrees, 3);
+
+        var sBegin = tracker.OnSwipeBegin(50, fingers: 3, pos, KeyModifiers.None);
+        var sUpd = tracker.OnSwipeUpdate(60, dx: 24.5, dy: -3.0, pos, KeyModifiers.None);
+        var sEnd = tracker.OnSwipeEnd(70, cancelled: true, pos, KeyModifiers.None);
+        Assert.Equal(RawGesturePhase.Began, sBegin.Phase);
+        Assert.Equal(3, sBegin.FingerCount);
+        Assert.Equal(24.5f, sUpd.DeltaX, 3);
+        Assert.Equal(-3f, sUpd.DeltaY, 3);
+        Assert.Equal(RawGesturePhase.Cancelled, sEnd.Phase);
+
+        var hold = WaylandGestureTracker.OnHoldBegin(80, pos, PointerButtons.None, KeyModifiers.None);
+        Assert.Equal(RawPointerEventType.Wheel, hold.Type);
+        Assert.Equal(ScrollPhase.MayBegin, hold.ScrollPhase);
+    }
 }

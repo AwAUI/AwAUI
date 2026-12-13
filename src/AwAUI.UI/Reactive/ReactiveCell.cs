@@ -24,6 +24,8 @@ public abstract class ReactiveCell
     // ---- 作为观察者
     internal List<Edge>? _deps;
     internal CellStatus _status;
+    internal byte _cellFlags;
+    internal const byte CellFlagIsComputed = 1;
 
     // 依赖收尾时的临时标记（同步、不可重入）
     internal long _mark;
@@ -68,12 +70,15 @@ internal sealed class Edge
     }
 }
 
-/// <summary>正在收集依赖的一次执行。</summary>
+/// <summary>正在收集依赖的一次执行（稳态下使用游标原地校验 _deps，零列表写入与零循环收尾）。</summary>
 internal sealed class TrackingFrame
 {
     public ReactiveCell? Observer;
-    public readonly List<ReactiveCell> Sources = new();
-    public readonly List<int> Versions = new();
+    public List<Edge>? ExpectedDeps;
+    public int MatchCursor;
+    public bool Mismatched;
+    public long StartGlobalVersion;
+    public readonly List<(ReactiveCell Source, int Version)> Fallback = new();
 }
 
 /// <summary>每个 UI 线程一份的响应式运行时（依赖收集栈、批处理深度、待执行副作用）。</summary>
@@ -86,7 +91,18 @@ internal sealed class ReactiveRuntime
     /// <summary>每次写入递增：无订阅者的 Computed 用它快速判断是否可能过期。</summary>
     public long GlobalVersion;
 
-    public IDispatcher? Dispatcher;
+    IDispatcher? _dispatcher;
+    internal IDispatcher? VerifiedDispatcher;
+
+    public IDispatcher? Dispatcher
+    {
+        get => _dispatcher;
+        set
+        {
+            _dispatcher = value;
+            VerifiedDispatcher = value is not null && value.CheckAccess() ? value : null;
+        }
+    }
 
     readonly List<TrackingFrame> _framePool = new();
     int _depth;
@@ -94,7 +110,8 @@ internal sealed class ReactiveRuntime
 
     public int BatchDepth;
     public int ComputingDepth;
-    readonly List<ReactiveCell> _pendingEffects = new();
+    List<ReactiveCell> _pendingEffects = new();
+    List<ReactiveCell> _pendingEffectsSpare = new();
     bool _flushing;
     long _markCounter;
     readonly List<ReactiveCell> _propagateStack = new();
@@ -107,8 +124,11 @@ internal sealed class ReactiveRuntime
         if (_depth == _framePool.Count) _framePool.Add(new TrackingFrame());
         var f = _framePool[_depth++];
         f.Observer = observer;
-        f.Sources.Clear();
-        f.Versions.Clear();
+        var deps = observer?._deps;
+        f.ExpectedDeps = deps;
+        f.MatchCursor = 0;
+        f.Mismatched = deps is null;
+        f.StartGlobalVersion = GlobalVersion;
         Top = f;
         return f;
     }
@@ -117,8 +137,8 @@ internal sealed class ReactiveRuntime
     {
         var f = _framePool[--_depth];
         f.Observer = null;
-        f.Sources.Clear();
-        f.Versions.Clear();
+        f.ExpectedDeps = null;
+        if (f.Fallback.Count > 0) f.Fallback.Clear();
         Top = _depth > 0 ? _framePool[_depth - 1] : null;
     }
 
@@ -129,8 +149,27 @@ internal sealed class ReactiveRuntime
     {
         var f = Top;
         if (f is null || f.Observer is null) return;
-        f.Sources.Add(source);
-        f.Versions.Add(source._version);
+        if (!f.Mismatched)
+        {
+            var deps = f.ExpectedDeps!;
+            int cursor = f.MatchCursor;
+            if (cursor < deps.Count && ReferenceEquals(deps[cursor].Source, source))
+            {
+                deps[cursor].Version = source._version;
+                f.MatchCursor = cursor + 1;
+                return;
+            }
+            if (cursor > 0 && ReferenceEquals(deps[cursor - 1].Source, source))
+                return; // 连续重复读取同一 State：原地去重，仍留在零分配快速路径
+            // 序列发生变化：把已匹配前缀回填到 Fallback，转入通用收尾路径
+            var fb = f.Fallback;
+            for (int i = 0; i < cursor; i++)
+                fb.Add((deps[i].Source, deps[i].Version));
+            f.Mismatched = true;
+            fb.Add((source, source._version));
+            return;
+        }
+        f.Fallback.Add((source, source._version));
     }
 
     /// <summary>
@@ -140,58 +179,56 @@ internal sealed class ReactiveRuntime
     public bool FinishTracking(ReactiveCell observer, TrackingFrame frame)
     {
         var old = observer._deps;
-        var sources = frame.Sources;
-        var versions = frame.Versions;
-
-        // 快速路径：依赖序列与上次完全相同（最常见），原地更新版本，不分配
-        if (old is not null && old.Count == sources.Count)
+        // 极速路径：依赖序列与上次完全匹配（含连续重复读取去重），已在 Track() 中原地更新完版本号
+        if (!frame.Mismatched && old is not null && frame.MatchCursor == old.Count)
         {
-            bool same = true;
+            if (GlobalVersion == frame.StartGlobalVersion)
+                return false; // 期间无任何 State 写入，绝不可能出现读后写过期（O(1) 零循环）
             for (int i = 0; i < old.Count; i++)
             {
-                if (!ReferenceEquals(old[i].Source, sources[i])) { same = false; break; }
+                var e = old[i];
+                if (e.Source._version != e.Version) return true;
             }
-            if (same)
-            {
-                bool staleFast = false;
-                for (int i = 0; i < old.Count; i++)
-                {
-                    var e = old[i];
-                    e.Version = versions[i];
-                    if (e.Source._version != e.Version) staleFast = true;
-                }
-                return staleFast;
-            }
+            return false;
+        }
+
+        // 若未触发 Mismatched 但读取的依赖变少了（MatchCursor < old.Count），先把已匹配前缀拷入 Fallback
+        var collected = frame.Fallback;
+        if (!frame.Mismatched && old is not null)
+        {
+            for (int i = 0; i < frame.MatchCursor; i++)
+                collected.Add((old[i].Source, old[i].Version));
         }
 
         long oldMark = ++_markCounter;
         if (old is not null)
         {
-            foreach (var e in old)
+            for (int i = 0; i < old.Count; i++)
             {
+                var e = old[i];
                 e.Source._mark = oldMark;
                 e.Source._markEdge = e;
             }
         }
         long newMark = ++_markCounter;
         bool linked = observer.IsLinked;
-        // 收集到暂存表，最后拷回旧表：同一 State 被读取多次（常见）时不走快速路径，也不必每次分配新表
+        // 收集到暂存表，最后拷回旧表：同一 State 被读取多次时不走快速路径，也不必每次分配新表
         var next = _edgeScratch;
         next.Clear();
         bool stale = false;
-        for (int i = 0; i < sources.Count; i++)
+        for (int i = 0; i < collected.Count; i++)
         {
-            var s = sources[i];
+            var (s, ver) = collected[i];
             if (s._mark == newMark) continue; // 重复读取：保留第一次读到的版本
             Edge e;
             if (s._mark == oldMark)
             {
                 e = s._markEdge!;
-                e.Version = versions[i];
+                e.Version = ver;
             }
             else
             {
-                e = new Edge(s, observer, versions[i]);
+                e = new Edge(s, observer, ver);
                 if (linked) Link(e);
             }
             s._mark = newMark;
@@ -201,8 +238,9 @@ internal sealed class ReactiveRuntime
         }
         if (old is not null)
         {
-            foreach (var e in old)
+            for (int i = 0; i < old.Count; i++)
             {
+                var e = old[i];
                 if (e.Source._mark != newMark)
                 {
                     e.Source._markEdge = null;
@@ -233,7 +271,7 @@ internal sealed class ReactiveRuntime
         if (s._subs is not null) s._subs.Prev = e;
         s._subs = e;
         e.Linked = true;
-        if (first && s is IComputedCell c) c.OnBecameObserved();
+        if (first && (s._cellFlags & ReactiveCell.CellFlagIsComputed) != 0) ((IComputedCell)s).OnBecameObserved();
     }
 
     public static void Unlink(Edge e)
@@ -245,7 +283,7 @@ internal sealed class ReactiveRuntime
         if (e.Next is not null) e.Next.Prev = e.Prev;
         e.Prev = e.Next = null;
         e.Linked = false;
-        if (s._subs is null && s is IComputedCell c) c.OnBecameUnobserved();
+        if (s._subs is null && (s._cellFlags & ReactiveCell.CellFlagIsComputed) != 0) ((IComputedCell)s).OnBecameUnobserved();
     }
 
     /// <summary>断开观察者的全部依赖（副作用销毁、组件卸载）。</summary>
@@ -253,8 +291,8 @@ internal sealed class ReactiveRuntime
     {
         var deps = observer._deps;
         if (deps is null) return;
-        foreach (var e in deps)
-            if (e.Linked) Unlink(e);
+        for (int i = 0; i < deps.Count; i++)
+            if (deps[i].Linked) Unlink(deps[i]);
         observer._deps = null;
     }
 
@@ -279,7 +317,7 @@ internal sealed class ReactiveRuntime
         bool needsNotify = target._status <= CellStatus.Unverified;
         target._status = level;
         if (!needsNotify) return;
-        if (target is IComputedCell) stack.Add(target);
+        if ((target._cellFlags & ReactiveCell.CellFlagIsComputed) != 0) stack.Add(target);
         else target.Schedule();
     }
 
@@ -318,7 +356,7 @@ internal sealed class ReactiveRuntime
 
     public void FlushEffects()
     {
-        if (_flushing) return;
+        if (_pendingEffects.Count == 0 || _flushing) return;
         _flushing = true;
         try
         {
@@ -331,20 +369,28 @@ internal sealed class ReactiveRuntime
                     throw new InvalidOperationException(
                         "AW1005: 副作用之间的 State 写入形成了循环（超过 " + MaxEffectIterations + " 轮仍未稳定）。检查副作用是否写入了自己读取的 State。");
                 }
-                var batch = _pendingEffects.ToArray();
-                _pendingEffects.Clear();
-                for (int i = 0; i < batch.Length; i++)
+                var batch = _pendingEffects;
+                _pendingEffects = _pendingEffectsSpare;
+                _pendingEffectsSpare = batch;
+                try
                 {
-                    try
+                    for (int i = 0; i < batch.Count; i++)
                     {
-                        ((EffectCell)batch[i]).RunIfNeeded();
+                        try
+                        {
+                            ((EffectCell)batch[i]).RunIfNeeded();
+                        }
+                        catch
+                        {
+                            // 未执行的副作用保留到下一次刷新，否则它们的状态停在非 Clean 而永远不会再排期
+                            for (int j = i + 1; j < batch.Count; j++) _pendingEffects.Add(batch[j]);
+                            throw;
+                        }
                     }
-                    catch
-                    {
-                        // 未执行的副作用保留到下一次刷新，否则它们的状态停在非 Clean 而永远不会再排期
-                        for (int j = i + 1; j < batch.Length; j++) _pendingEffects.Add(batch[j]);
-                        throw;
-                    }
+                }
+                finally
+                {
+                    batch.Clear();
                 }
             }
         }

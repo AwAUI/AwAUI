@@ -50,7 +50,7 @@ public class AttributeSplattingTests
         Assert.Contains("__n2_attrs.Merge(\"id\", \"ignored\");", page);
         Assert.Contains("__n2_attrs.Merge(\"disabled\", true);", page); // HTML 布尔写法
         Assert.Contains("__n2_attrs.Merge(\"aria-expanded\", (", page);
-        Assert.Contains("__n2_attrs.Merge(\"onclick\", global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PointerEvent>(", page);
+        Assert.Contains("__n2_attrs.Merge(\"onclick\", global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PointerEvent>(ref __hs0, ref __hr0, ", page);
         // 展开值先写入（与位置无关），显式属性随后覆盖
         Assert.True(page.IndexOf("__n2_attrs.AddRange(", StringComparison.Ordinal) < page.IndexOf("__n2_attrs.Merge(\"id\"", StringComparison.Ordinal));
         Assert.Contains(".Rest = __n2_attrs;", page);

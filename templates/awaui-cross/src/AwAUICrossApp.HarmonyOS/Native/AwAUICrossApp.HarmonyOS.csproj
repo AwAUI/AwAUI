@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    HarmonyOS NEXT NativeAOT 头项目：引用共享核心库 AwAUICrossApp，输出 libAwAUIApp.so。
+    完整 ArkTS XComponent 壳可通过 `awaui harmony new` 生成或直接拷贝自 awaui-harmony-app/App。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <RootNamespace>AwAUICrossApp.HarmonyOS</RootNamespace>
+    <AssemblyName>AwAUIApp</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot>true</PublishAot>
+    <NativeLib>Shared</NativeLib>
+    <SelfContained>true</SelfContained>
+    <StripSymbols>true</StripSymbols>
+    <IlcExportUnmanagedEntrypoints>true</IlcExportUnmanagedEntrypoints>
+    <AwAUIHarmonyOS>true</AwAUIHarmonyOS>
+    <AwAUIHarmonyOSIcuMode>invariant</AwAUIHarmonyOSIcuMode>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <UnmanagedEntryPointsAssembly Include="AwAUI.HarmonyOS" />
+    <ProjectReference Include="../../AwAUICrossApp/AwAUICrossApp.csproj" />
+    <PackageReference Include="AwAUI.HarmonyOS" Version="0.2.10" />
+    <PackageReference Include="AwAUI.Rhi.Gles" Version="0.2.10" />
+  </ItemGroup>
+</Project>

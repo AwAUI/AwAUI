@@ -220,6 +220,6 @@ public sealed class PathBuilder
             verbs--;
             points--;
         }
-        return new VectorPath(_verbs, verbs, _points, points, FillRule);
+        return new VectorPath(_verbs, verbs, _points, points, FillRule, shared: true);
     }
 }

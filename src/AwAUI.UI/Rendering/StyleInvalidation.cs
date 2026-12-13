@@ -381,7 +381,7 @@ internal sealed class StyleInvalidation
     /// 复合选择器的必要键：元素要匹配它就必须具备其中至少一个（id &gt; class &gt; 类型 &gt; :is()/:where() &gt; 属性 &gt; &amp;）。
     /// <c>&amp;</c> 与 <c>:is() / :where()</c> 取参数选择器列表中每个主体复合选择器的键的并集。没有键时返回 false（按通配处理）。
     /// </summary>
-    static bool TryCollectCompoundKeys(CompoundSelector compound, List<(byte Kind, string Value)> keys, int depth)
+    internal static bool TryCollectCompoundKeys(CompoundSelector compound, List<(byte Kind, string Value)> keys, int depth)
     {
         string? id = null, cls = null, tag = null, attr = null;
         NestingSelector? nesting = null;

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 可复用跨端 AwAUI 组件库：支持 Desktop / Browser / iOS / Android / HarmonyOS 共同引用，兼容 NativeAOT -->
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <RootNamespace>AwAUIComponentLib</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AwAUI" Version="0.2.10" />
+    <PackageReference Include="AwAUI.Markup" Version="0.2.10" />
+  </ItemGroup>
+</Project>

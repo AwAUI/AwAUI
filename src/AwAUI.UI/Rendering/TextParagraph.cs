@@ -591,9 +591,11 @@ internal readonly struct DecorationInfo : IEquatable<DecorationInfo>
 /// <summary>计算样式 → 文本栈样式（<see cref="TextStyle"/> / <see cref="ParagraphStyle"/>）。</summary>
 internal sealed class TextStyleMapper
 {
-    // 按（字体分组, 文本分组, 装饰, 基线偏移, 语言）缓存：同一组合的 TextStyle 复用同一实例，ParagraphBuilder 可以合并相邻片段
-    readonly Dictionary<(FontStyleGroup, TextStyleGroup, DecorationInfo, float, string?), TextStyle> _cache = new();
+    // 按（字体分组, 文本分组, 装饰, 基线偏移, 语言）双代缓存：同一组合的 TextStyle 复用同一实例，ParagraphBuilder 可以合并相邻片段
+    Dictionary<(FontStyleGroup, TextStyleGroup, DecorationInfo, float, string?), TextStyle> _cache = new();
+    Dictionary<(FontStyleGroup, TextStyleGroup, DecorationInfo, float, string?), TextStyle> _cachePrev = new();
     const int MaxCacheEntries = 512;
+    const int CacheGenCapacity = MaxCacheEntries / 2;
 
     /// <summary>
     /// 进程的语言环境（BCP 47）：解析 <c>locl</c> 特性、汉字变体与字体回退（design/19「字体回退」）。
@@ -631,10 +633,22 @@ internal sealed class TextStyleMapper
         var deco = DecorationInfo.Combine(DecorationInfo.Of(s), inherited);
         var key = (s.FontGroup, s.TextGroup, deco, baselineShift, s_locale);
         if (_cache.TryGetValue(key, out var ts)) return ts;
+        if (_cachePrev.TryGetValue(key, out ts))
+        {
+            if (_cache.Count >= CacheGenCapacity) RotateCache();
+            _cache[key] = ts;
+            return ts;
+        }
         ts = Create(s, 1f, deco, baselineShift);
-        if (_cache.Count >= MaxCacheEntries) _cache.Clear();
+        if (_cache.Count >= CacheGenCapacity) RotateCache();
         _cache[key] = ts;
         return ts;
+    }
+
+    void RotateCache()
+    {
+        _cachePrev.Clear();
+        (_cache, _cachePrev) = (_cachePrev, _cache);
     }
 
     const int TextStyleSets = 64;
@@ -644,6 +658,7 @@ internal sealed class TextStyleMapper
     public void Clear()
     {
         _cache.Clear();
+        _cachePrev.Clear();
         Array.Clear(_textStyleFront, 0, _textStyleFront.Length);
         Array.Clear(_paragraphStyles, 0, _paragraphStyles.Length);
     }

@@ -214,6 +214,7 @@ public sealed class MacPlatform : PlatformBackend
             "mouseDown:", "mouseUp:", "mouseDragged:", "mouseMoved:", "mouseEntered:", "mouseExited:",
             "rightMouseDown:", "rightMouseUp:", "rightMouseDragged:", "otherMouseDown:", "otherMouseUp:", "otherMouseDragged:",
             "scrollWheel:", "tabletPoint:", "tabletProximity:", "pressureChangeWithEvent:",
+            "magnifyWithEvent:", "rotateWithEvent:", "swipeWithEvent:", "smartMagnifyWithEvent:",
             "touchesBeganWithEvent:", "touchesMovedWithEvent:", "touchesEndedWithEvent:", "touchesCancelledWithEvent:",
             "keyDown:", "keyUp:", "flagsChanged:",
         };
@@ -345,12 +346,19 @@ public sealed class MacPlatform : PlatformBackend
 internal sealed class MacDispatcher : IDispatcher
 {
     readonly IntPtr _target;
+    readonly int _mainThreadId;
     readonly Queue<Action> _queue = new();
     bool _scheduled;
 
-    public MacDispatcher(IntPtr target) => _target = target;
+    public MacDispatcher(IntPtr target)
+    {
+        _target = target;
+        _mainThreadId = SendByte(Class("NSThread"), Sel("isMainThread")) != 0 ? Environment.CurrentManagedThreadId : -1;
+    }
 
-    public bool CheckAccess() => SendByte(Class("NSThread"), Sel("isMainThread")) != 0;
+    public bool CheckAccess() => _mainThreadId >= 0
+        ? Environment.CurrentManagedThreadId == _mainThreadId
+        : SendByte(Class("NSThread"), Sel("isMainThread")) != 0;
 
     public void Post(Action action)
     {

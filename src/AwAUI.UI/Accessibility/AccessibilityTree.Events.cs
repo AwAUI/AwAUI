@@ -46,8 +46,6 @@ public sealed partial class AccessibilityTree
         public string? Value;
         public string? ParentId;
         public bool Focused;
-        public bool Live;
-        public AccessibilityLiveRegion LiveRegion;
         public int SelectionStart;
         public int SelectionEnd;
         public string? TextValue;
@@ -63,14 +61,12 @@ public sealed partial class AccessibilityTree
             Value = node.Value,
             ParentId = node.Parent?.Id,
             Focused = (node.State & AccessibilityState.Focused) != 0,
-            Live = node.LiveRegion != AccessibilityLiveRegion.Off,
-            LiveRegion = node.LiveRegion,
             TextValue = node.TextPattern?.Value,
         };
         if (node.LiveRegion != AccessibilityLiveRegion.Off)
         {
             // 实时区域的播报文本是整棵子树的可见文本（区域节点本身通常没有名称）。
-            record.AnnounceText = node.TextPattern?.Value ?? Normalize(CollectVisibleText(node.Element));
+            record.AnnounceText = node.TextPattern?.Value ?? CollectVisibleText(node.Element);
         }
         if (node.TextPattern is { } pattern)
         {
@@ -138,30 +134,14 @@ public sealed partial class AccessibilityTree
         }
 
         // 3. 结构变化：增删节点、角色或父子关系变化。合并为一条事件。
-        var added = new List<string>();
-        var removed = new List<string>();
-        bool structureChanged = false;
+        List<string>? added = null, removed = null;
         foreach (var pair in current)
-        {
-            if (!previous.TryGetValue(pair.Key, out var old) || !string.Equals(old.Role, pair.Value.Role, StringComparison.Ordinal)
-                || !string.Equals(old.ParentId, pair.Value.ParentId, StringComparison.Ordinal))
-            {
-                added.Add(pair.Key);
-                structureChanged = true;
-            }
-        }
-        foreach (var pair in previous)
-        {
-            if (!current.ContainsKey(pair.Key))
-            {
-                removed.Add(pair.Key);
-                structureChanged = true;
-            }
-        }
-        if (structureChanged)
-        {
-            Emit(new StructureChangedAccessibilityEvent(_version, added, removed));
-        }
+            if (!previous.TryGetValue(pair.Key, out var old) || old.Role != pair.Value.Role || old.ParentId != pair.Value.ParentId)
+                (added ??= []).Add(pair.Key);
+        foreach (var id in previous.Keys)
+            if (!current.ContainsKey(id)) (removed ??= []).Add(id);
+        if (added is not null || removed is not null)
+            Emit(new StructureChangedAccessibilityEvent(_version, added ?? [], removed ?? []));
 
         // 4. 实时区域播报：可读文本变化时产生 Announcement，按节点去重。
         foreach (var node in _nodes)
@@ -171,8 +151,7 @@ public sealed partial class AccessibilityTree
             string? text = now.AnnounceText;
             if (string.IsNullOrEmpty(text)) continue;
 
-            previous.TryGetValue(node.Id, out var old);
-            if (!old.Equals(default(NodeRecord)) && string.Equals(old.AnnounceText, text, StringComparison.Ordinal))
+            if (previous.TryGetValue(node.Id, out var old) && old.AnnounceText == text)
                 continue;
 
             _lastAnnouncements ??= new Dictionary<string, string>(StringComparer.Ordinal);

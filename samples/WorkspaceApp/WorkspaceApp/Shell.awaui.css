@@ -121,3 +121,8 @@
     .ws-sidebar { display: none; }
     .ws-mobile-trigger { display: inline-flex; }
 }
+
+@media (max-width: 540px) {
+    .ws-content { padding: 12px; }
+    .ws-topbar { padding: 0 12px; }
+}

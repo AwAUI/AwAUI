@@ -94,11 +94,14 @@ public sealed partial class RenderPipeline : FramePipeline
     readonly LayoutEngine _layoutEngine = new() { RecordUsedTracks = false };
     readonly StyleInvalidation _invalidation = new();
     readonly TextStyleMapper _textStyles = new();
-    readonly Dictionary<string, CssInlineStyle> _inlineStyles = new(StringComparer.Ordinal);
+    Dictionary<string, CssInlineStyle> _inlineStyles = new(StringComparer.Ordinal);
+    Dictionary<string, CssInlineStyle> _inlineStylesPrev = new(StringComparer.Ordinal);
+    readonly HashSet<Element> _stickyElements = new();
     readonly PipelineObserver _observer;
     readonly HitTester _hitTester;
     readonly List<CssDiagnostic> _inlineDiagnostics = new();
     const int MaxInlineStyleCacheEntries = 2048;
+    const int InlineStyleGenCapacity = MaxInlineStyleCacheEntries / 2;
 
     UIRoot? _root;
     Size _viewport = new(800, 600);
@@ -125,7 +128,7 @@ public sealed partial class RenderPipeline : FramePipeline
     public RenderPipeline(TextEngine textEngine, CssEnvironment? environment = null, bool includeDefaultStyleSheet = true)
     {
         TextEngine = textEngine ?? throw new ArgumentNullException(nameof(textEngine));
-        _engine = new StyleEngine(environment);
+        _engine = new StyleEngine(environment) { TrackVariablePlans = true };
         // ex / ch / cap / ic 按文本引擎匹配到的真实字体换算（宿主已提供度量来源时沿用）
         _engine.Environment.FontMetrics ??= new TextEngineFontMetrics(textEngine);
         if (includeDefaultStyleSheet) _engine.AddStyleSheet(DefaultStyleSheet.Sheet, CascadeOrigin.UserAgent);
@@ -234,13 +237,15 @@ public sealed partial class RenderPipeline : FramePipeline
     }
 
     /// <summary>
-    /// 原位替换样式表（沿用其来源与级联位置），下一帧全量重算样式。DevTools 编辑规则、热重载使用。<paramref name="sheet"/> 未注册时返回 null。
+    /// 原位替换样式表（沿用其来源与级联位置），下一帧重算受影响的样式，无法限定范围时回退全量。<paramref name="sheet"/> 未注册时返回 null。
     /// </summary>
     public CascadeStyleSheet? ReplaceStyleSheet(CascadeStyleSheet sheet, StyleSheet replacement)
     {
-        var cs = _engine.ReplaceStyleSheet(sheet, replacement);
+        int previousGeneration = _engine.InputGeneration;
+        var cs = _engine.ReplaceStyleSheet(sheet, replacement, out bool sameFeatures);
         if (cs is null) return null;
-        StyleSheetsChanged();
+        _invalidationDirty |= !sameFeatures;
+        if (!TryInvalidateRules(sheet.Sheet, replacement, previousGeneration, sameFeatures)) RequestFullRestyle();
         StyleSheetReplaced?.Invoke(sheet, cs);
         return cs;
     }
@@ -337,6 +342,11 @@ public sealed partial class RenderPipeline : FramePipeline
     void StyleSheetsChanged()
     {
         _invalidationDirty = true;
+        RequestFullRestyle();
+    }
+
+    void RequestFullRestyle()
+    {
         _fullRestyle = true;
         _root?.RootElement.MarkDirty(ElementDirtyFlags.Style);
     }
@@ -397,7 +407,7 @@ public sealed partial class RenderPipeline : FramePipeline
     /// </summary>
     public void InvalidateAll()
     {
-        if (_engine.InputGeneration != _resolvedInputGeneration) _fullRestyle = true;
+        if (_engine.InputGeneration != _resolvedInputGeneration && _engine.InputGeneration != _targetedGeneration) _fullRestyle = true;
         _forceRepaint = true;
         _cacheEpoch++;
         _damageAll = true;
@@ -477,6 +487,9 @@ public sealed partial class RenderPipeline : FramePipeline
         int styled = StylePass(root);
         double styleMs = FrameClock.ElapsedMs(sw);
         sw = Stopwatch.GetTimestamp();
+        // A second layout callback may replace more than the suffix seen by the first one.
+        _textTailDamage?.Clear();
+        _firstTextLayoutPass = true;
         int paragraphs = LayoutPass(root, out bool layoutRan, out bool geometryChanged);
         // 容器查询：查询容器的尺寸由布局给出，依赖它的元素在布局之后重算样式并再布局（有上限，RenderPipeline.Containers.cs）。
         // 不只在本帧布局过时检查：上一帧布局完成事件之后的再布局也可能改变了容器尺寸（只比较登记的容器，开销与容器数成正比）
@@ -508,12 +521,26 @@ public sealed partial class RenderPipeline : FramePipeline
                             && !_scrollbarVisualChanged && dirty == ElementDirtyFlags.None && _shiftCandidate is not null;
         // 传给绘制阶段的几何标记只表示「墨迹可能变了」：纯 _forceRepaint（InvalidateAll、滚动条样式变化等）
         // 不改几何，墨迹沿用上一帧，只沿绘制脏路径重算即可。
-        if (repaint) PaintPass(root, geometryChanged || _scrollInkFull);
+        if (layoutRan || geometryChanged || root.HasDirtyComposite)
+        {
+            _unchangedTextInk = null;
+            _textColorDamage?.Clear();
+        }
+        if (repaint && !layoutRan && !geometryChanged && !_forceRepaint && dirty == ElementDirtyFlags.None
+            && !root.HasDirtyComposite && TryReuseTranslationFrame())
+        {
+            if (SuppressDamageTracking) _damageAll = true;
+            CollectNewDamage();
+            FinishFrameDamage(root);
+        }
+        else if (repaint) PaintPass(root, geometryChanged || _scrollInkFull);
         else
         {
             _recordedUnits = _reusedUnits = 0;
             _recordedElements.Clear();
         }
+        _unchangedTextInk = null;
+        _textColorDamage?.Clear();
         if (root.HasDirtyComposite) ClearCompositeQueueFlags(root.SwapDirtyComposite());
         _scrollRepaint = _scrollInkFull = false;
         _scrollbarVisualChanged = false;
@@ -537,7 +564,9 @@ public sealed partial class RenderPipeline : FramePipeline
         }
         if (_generated.Count > 0 || _markers.Count > 0 || _inlinePseudo.Count > 0) _pruneGenerated = true;
         _countersDirty = true;
+        _stickyElements.Clear();
         _root = root;
+        _ruleTargets?.Forget();
         root.AddObserver(_observer);
         _layerTree = null;
         _sceneFrame = null;
@@ -569,9 +598,9 @@ public sealed partial class RenderPipeline : FramePipeline
         {
             var e = stack.Pop();
             bool descend = e.DescendantDirtyFlags != ElementDirtyFlags.None;
+            var ch = e.DirtyBranches ?? e.Children;
             e.ClearDirty(ElementDirtyFlags.All);
             if (!descend) continue;
-            var ch = e.Children;
             for (int i = ch.Count - 1; i >= 0; i--)
             {
                 var c = ch[i];
@@ -594,12 +623,21 @@ public sealed partial class RenderPipeline : FramePipeline
     internal CssInlineStyle GetInlineStyle(string text, Element element, bool cacheable = true)
     {
         if (_inlineStyles.TryGetValue(text, out var style)) return style;
+        if (_inlineStylesPrev.TryGetValue(text, out style))
+        {
+            if (cacheable)
+            {
+                if (_inlineStyles.Count >= InlineStyleGenCapacity) RotateInlineStyleCache();
+                _inlineStyles[text] = style;
+            }
+            return style;
+        }
         if (!cacheable && element.TryGetCachedDynamicInlineStyle(text, out var dyn) && dyn is not null) return dyn;
         _inlineDiagnostics.Clear();
         style = CssInlineStyle.Parse(text, _inlineDiagnostics);
         if (cacheable)
         {
-            if (_inlineStyles.Count >= MaxInlineStyleCacheEntries) _inlineStyles.Clear();
+            if (_inlineStyles.Count >= InlineStyleGenCapacity) RotateInlineStyleCache();
             _inlineStyles[text] = style;
         }
         else
@@ -616,14 +654,22 @@ public sealed partial class RenderPipeline : FramePipeline
         return style;
     }
 
+    void RotateInlineStyleCache()
+    {
+        _inlineStylesPrev.Clear();
+        (_inlineStyles, _inlineStylesPrev) = (_inlineStylesPrev, _inlineStyles);
+    }
+
     // ------------------------------------------------------------ 样式
 
     struct StyleWork
     {
         public Element Element;
         public ComputedStyle? Parent;
-        /// <summary>0：只在自身有标记时重算；1：重算自身；2：重算整棵子树。</summary>
+        /// <summary>0：只在自身有标记时重算；1：重算自身；2：重算整棵子树；3：仅继承变量变化。</summary>
         public byte Mode;
+        // 全量重算宽列表时只压入首项。非零表示尚未提交的下一个兄弟下标。
+        public int NextSibling;
     }
 
     readonly Stack<StyleWork> _styleStack = new();
@@ -654,11 +700,13 @@ public sealed partial class RenderPipeline : FramePipeline
             _fontMetricsRestyle = false;
             if (!_fullRestyle) MarkDependent(rootEl, ComputedStyleFlags.DependsOnFontMetrics);
         }
-        // 样式表、环境或媒体条件变化后，即使没有元素被标脏也要全量重算（外部代码可能只调用了 EnvironmentChanged）
+        // 只有本管线已标脏的连续规则替换可跳过全量重算。外部输入变化或容器查询仍走原路径。
         bool inputsChanged = _engine.InputGeneration != _resolvedInputGeneration;
         _resolvedInputGeneration = _engine.InputGeneration;
         if (inputsChanged) CounterStylesMayHaveChanged();
-        bool full = _fullRestyle || inputsChanged;
+        bool full = _fullRestyle || (inputsChanged && (_targetedGeneration != _resolvedInputGeneration || _engine.HasContainerQueries));
+        _targetedGeneration = null;
+        if (full) _variableChildren?.Clear();
         _fullRestyle = false;
         if (!full && ((rootEl.DirtyFlags | rootEl.DescendantDirtyFlags) & ElementDirtyFlags.Style) == 0) return 0;
 
@@ -679,39 +727,65 @@ public sealed partial class RenderPipeline : FramePipeline
                 {
                     UpdateTextNodeStyle(e, box, w.Parent);
                     e.ClearDirty(ElementDirtyFlags.Style);
+                    if (w.NextSibling != 0) PushNextSibling(w);
                     continue;
                 }
 
                 byte childMode = w.Mode == 2 || box.RestyleSubtree ? (byte)2 : (byte)0;
                 bool changed = false;
+                bool variablesOnly = false;
                 bool self = w.Mode != 0 || box.RestyleSubtree || box.Style is null || (e.DirtyFlags & ElementDirtyFlags.Style) != 0;
+                if (!self) box.ObservableStyle();
                 if (self)
                 {
-                    count++;
                     var old = box.Style;
+                    bool repeatPaint = false;
                     ComputedStyle next;
                     try
                     {
-                        next = ResolveStyle(e, box, w.Parent);
+                        if (w.Mode == 3 && old is not null && box.VariablePlan is null)
+                            next = old.WithInheritedMap(w.Parent!.CustomProperties);
+                        else
+                        {
+                            count++;
+                            var replay = w.Mode == 3 && old is not null && box.VariablePlan is { } plan
+                                ? _engine.ReplayVariables(plan, box.GetView(this), old, w.Parent!) : null;
+                            if (replay is not null) next = replay;
+                            else
+                            {
+                                next = ResolveStyle(e, box, w.Parent, out var basePlan);
+                                NoteVariablePlan(e, box, next, basePlan, full);
+                            }
+                        }
                     }
                     catch (InsufficientExecutionStackException ex)
                     {
                         // 选择器匹配在极深的树上可能耗尽栈：保留旧样式（或继承父样式），报告后继续
                         root.ReportDiagnostic(new UIDiagnostic("AW0001", DiagnosticSeverity.Error, "样式计算失败：" + ex.Message, e.Owner));
                         next = old ?? w.Parent ?? ComputedStyle.Initial;
+                        box.VariablePlan = StyleEngine.VariablePlan.Recalculate;
+                        ForgetVariableChildren(e.Parent);
                     }
                     box.StyledClasses = e.Classes;
                     if (!ReferenceEquals(old, next))
                     {
                         changed = true;
                         box.Style = next;
+                        if (next.Position == CssPosition.Sticky) _stickyElements.Add(e);
+                        else if (old?.Position == CssPosition.Sticky) _stickyElements.Remove(e);
                         ComputedStyleChanged?.Invoke(e);
                         var diff = ComputedStyle.Diff(old, next);
                         ApplyStyleDifference(e, box, diff, old, next);
                         if (AffectsLayering(old, next)) LayeringChanged();
-                        if (old is null || InheritedChanged(old, next)) childMode = Math.Max(childMode, (byte)1);
+                        else if (w.NextSibling != 0 && old is not null && diff == StyleDifference.Paint && box.VariablePlan is null
+                            && e is TextElement && e.Children.Count == 0)
+                            repeatPaint = true;
+                        variablesOnly = old is not null && diff == StyleDifference.CustomProperties && childMode == 0
+                            && !box.RestyleChildren && (e.DescendantDirtyFlags & ElementDirtyFlags.Style) == 0
+                            && CanDispatchVariables(old, next);
+                        if (!variablesOnly && (old is null || InheritedChanged(old, next))) childMode = Math.Max(childMode, (byte)1);
                         // 子元素的块级化（CSS Display 3 §2.7）取决于本元素是不是 flex / grid 容器：变了时子元素的计算 display 随之变化
-                        else if (BlockifiesChildren(old.Display) != BlockifiesChildren(next.Display)) childMode = Math.Max(childMode, (byte)1);
+                        else if (old is not null && BlockifiesChildren(old.Display) != BlockifiesChildren(next.Display)) childMode = Math.Max(childMode, (byte)1);
                         // 祖先的 display:none 切换会停止或重启后代的动画，包括暂停和延迟的动画。
                         if (old is not null && (old.Display == CssDisplay.None) != (next.Display == CssDisplay.None)) childMode = 2;
                         if (old is not null && (DecorationChanged(old, next) || (_inlineFormatting && (DecorationColorChanged(old, next) || DecorationBarrierChanged(old, next)))))
@@ -721,16 +795,36 @@ public sealed partial class RenderPipeline : FramePipeline
                     UpdatePseudoElements(e, box);
                     // 计数器：元素是否参与、参与的输入是否变化（RenderPipeline.Counters.cs）
                     UpdateCounterMembership(e, box, old);
+                    if (repeatPaint && w.Parent is not null)
+                    {
+                        int consumed = ApplySiblingPaintStyles(box, w.Parent, old!, next, w.NextSibling);
+                        count += consumed;
+                        w.NextSibling += consumed;
+                    }
                 }
+                // 必须先放回兄弟，再压入当前节点的子树，保持原有深度优先顺序。
+                if (w.NextSibling != 0) PushNextSibling(w);
                 box.RestyleSubtree = false;
                 byte directMode = childMode;
                 if (box.RestyleChildren) directMode = Math.Max(directMode, box.RestyleChildSubtrees ? (byte)2 : (byte)1);
                 box.RestyleChildren = box.RestyleChildSubtrees = false;
                 bool descend = directMode != 0 || changed || (e.DescendantDirtyFlags & ElementDirtyFlags.Style) != 0;
+                var ch = directMode == 0 && !changed ? e.DirtyBranches ?? e.Children : e.Children;
                 e.ClearDirty(ElementDirtyFlags.Style);
                 if (!descend) continue;
-                var ch = e.Children;
+                if (variablesOnly)
+                {
+                    count += DispatchVariables(box, box.Style!);
+                    continue;
+                }
+                if (directMode != 0) box.DeferredChildMaps = false;
                 var parentStyle = box.Style;
+                if (full && directMode == 2 && ch.Count >= 17 && ch[0] is TextElement { Render.Style: not null }
+                    && ComputedStyleChanged is null)
+                {
+                    stack.Push(new StyleWork { Element = ch[0], Parent = parentStyle, Mode = 2, NextSibling = 1 });
+                    continue;
+                }
                 for (int i = ch.Count - 1; i >= 0; i--)
                 {
                     var c = ch[i];
@@ -757,6 +851,55 @@ public sealed partial class RenderPipeline : FramePipeline
         {
             batch.Dispose();
         }
+        return count;
+    }
+
+    internal long BatchedPaintLeaves { get; private set; }
+
+    void PushNextSibling(StyleWork work)
+    {
+        var siblings = work.Element.Parent!.Children;
+        if (work.NextSibling >= siblings.Count) return;
+        work.Element = siblings[work.NextSibling++];
+        _styleStack.Push(work);
+    }
+
+    // 普通共享键已覆盖标签、类名和属性。与本批无关的伪元素规则不应禁用整个窗口的批处理。
+    // 遇到不能共享的行即停，调用者从该行继续普通遍历。
+    int ApplySiblingPaintStyles(RenderBox first, ComputedStyle parent, ComputedStyle old, ComputedStyle next, int start)
+    {
+        var siblings = first.Element.Parent!.Children;
+        if (siblings.Count - start < 16 || ComputedStyleChanged is not null || _cssAnimations.Count != 0 || old.IsAnimatedSample || next.IsAnimatedSample
+            || _engine.HasContainerQueries || _invalidation.MayGenerateContent(first.Element)
+            || _markers.Count != 0 || _inlinePseudo.Count != 0 || _invalidation.UsesFirstLine || _invalidation.UsesFirstLetter
+            || old.Display != next.Display || next.Display == CssDisplay.ListItem || IsTablePartDisplay(next.Display)
+            || next.ContainerType != CssContainerType.Normal || HasCounterOps(old) || HasCounterOps(next)
+            || CompositeOnlyChange(old, next) || !_engine.CanRepeatPaintStyle(first, parent, next)) return 0;
+
+        bool checkGutter = _gutterBoxes.Count != 0 || EffectiveScrollbarStyle == ScrollbarStyle.Classic;
+        int count = 0;
+        for (int i = start; i < siblings.Count; i++)
+        {
+            if (siblings[i] is not TextElement e || e.Children.Count != 0
+                || !ReferenceEquals(e.Parent, first.Element.Parent)
+                || e.Render is not { RestyleSubtree: false, RestyleChildren: false, VariablePlan: null } box
+                || !ReferenceEquals(box.Style, old) || !StyleEngine.SamePlainKey(first, box.GetView(this))
+                || (_generated.Count != 0 && (box.Before is not null || box.After is not null))
+                || (_counterNodes.Count != 0 && _counterNodes.Contains(e))) break;
+            box.StyledClasses = e.Classes;
+            box.Style = next;
+            box.DeferredChildMaps = false;
+            if (checkGutter && GutterStale(e, box))
+            {
+                box.LayoutStyleDirty = true;
+                e.MarkDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
+            }
+            else if (_root!.TrackInvalidation) e.MarkDirty(ElementDirtyFlags.Paint);
+            else e.MarkDirtyQuiet(ElementDirtyFlags.Paint);
+            e.ClearDirty(ElementDirtyFlags.Style);
+            count++;
+        }
+        BatchedPaintLeaves += count;
         return count;
     }
 
@@ -825,17 +968,25 @@ public sealed partial class RenderPipeline : FramePipeline
     }
 
     /// <summary>视口尺寸变化但媒体查询结果未变（或字体集合变化）：只重算带有 <paramref name="flags"/> 中依赖标记的元素。</summary>
-    static void MarkDependent(Element rootEl, ComputedStyleFlags flags)
+    void MarkDependent(Element rootEl, ComputedStyleFlags flags)
     {
-        var stack = new Stack<Element>();
+        var stack = _clearStack;
+        stack.Clear();
         stack.Push(rootEl);
-        while (stack.Count > 0)
+        try
         {
-            var e = stack.Pop();
-            if (e.Render?.Style is { } s && !e.IsTextNode && (s.Flags & flags) != 0)
-                e.MarkDirty(ElementDirtyFlags.Style);
-            var ch = e.Children;
-            for (int i = ch.Count - 1; i >= 0; i--) stack.Push(ch[i]);
+            while (stack.Count > 0)
+            {
+                var e = stack.Pop();
+                if (e.Render?.Style is { } s && !e.IsTextNode && (s.Flags & flags) != 0)
+                    e.MarkDirty(ElementDirtyFlags.Style);
+                var ch = e.Children;
+                for (int i = ch.Count - 1; i >= 0; i--) stack.Push(ch[i]);
+            }
+        }
+        finally
+        {
+            stack.Clear();
         }
     }
 
@@ -866,6 +1017,7 @@ public sealed partial class RenderPipeline : FramePipeline
 
         public override void OnClassesChanged(Element element)
         {
+            _p._ruleTargets?.Forget();
             var old = element.Render?.StyledClasses;
             var now = element.Classes;
             var inv = Inv;
@@ -892,6 +1044,7 @@ public sealed partial class RenderPipeline : FramePipeline
 
         public override void OnIdChanged(Element element, string? oldId)
         {
+            _p._ruleTargets?.Forget();
             var inv = Inv;
             if (inv.IsDeepId(oldId) || inv.IsDeepId(element.Id)) Deep(element);
             if (inv.Has.IsRelevantId(oldId) || inv.Has.IsRelevantId(element.Id)) inv.InvalidateHas(element, inclusive: false);
@@ -961,6 +1114,9 @@ public sealed partial class RenderPipeline : FramePipeline
 
         public override void OnChildInserted(Element parent, Element child)
         {
+            _p._ruleTargets?.Forget();
+            _p.ForgetVariableChildren(parent);
+            _p.ForgetVariableChildren(parent.Parent);
             _p.OnCounterStructureChanged(child, inserted: true);
             // 新子树还没有样式：是否影响层叠结构由样式阶段对每个新元素判断（AffectsLayering(null, 新样式)）
             Structure(parent);
@@ -969,6 +1125,9 @@ public sealed partial class RenderPipeline : FramePipeline
 
         public override void OnChildRemoved(Element parent, Element child)
         {
+            _p._ruleTargets?.Forget();
+            _p.ForgetVariableChildren(parent);
+            _p.ForgetVariableChildren(parent.Parent);
             if (Inv.Has.UsesHas) Inv.InvalidateHas(parent, inclusive: true);
             _p.OnSubtreeRemoved(parent, child);
             // ::first-line / ::first-letter 的容器登记（_inlinePseudo）也在这里清理：页面可能只有这两种伪元素、没有 ::before / ::marker
@@ -983,6 +1142,7 @@ public sealed partial class RenderPipeline : FramePipeline
 
         public override void OnChildMoved(Element parent, Element child)
         {
+            _p.ForgetVariableChildren(parent);
             _p.OnCounterStructureChanged(child, inserted: false);
             _p.OnChildMovedDamage(child);
             if (_p.SubtreeHasLayered(child)) _p.LayeringChanged();

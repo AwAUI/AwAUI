@@ -1,41 +1,85 @@
-@* 主页：一个按钮和一个计数。修改后重新发布即可看到变化。 *@
+@* 浏览器主页：演示 [State] 与 [Computed]。修改后重新构建/发布即可在浏览器中预览。 *@
 <div class="page">
-    <text class="title">Hello from AwAUI on the web</text>
-    <text class="hint">编辑 MainPage.awaui 后重新发布。</text>
-    <Button class="primary" @onclick="() => count.Value++">Clicked @count.Value time(s)</Button>
+    <div class="card">
+        <text class="badge">AwAUI 0.2.10 · WebAssembly</text>
+        <text class="title">Hello from AwAUIBrowserApp</text>
+        <text class="hint">纯 C# 自绘 UI 渲染到 HTML5 Canvas（支持 WebGL GPU 与软件回退）。</text>
+        <div class="actions">
+            <Button Class="primary" @onclick="Increment">Clicked @_count time(s)</Button>
+            <text class="status">@StatusText</text>
+        </div>
+    </div>
 </div>
 
 @code {
-    readonly State<int> count = new(0);
+    [State] int _count;
+
+    [Computed] string StatusText => _count == 0 ? "Ready" : $"Total clicks: {_count}";
+
+    void Increment() => _count++;
 }
 
 <style>
     .page {
         display: flex;
-        flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 12px;
         width: 100%;
         height: 100%;
-        background-image: linear-gradient(160deg, #eef2ff, #f8fafc);
+        padding: 24px;
+        background-color: var(--aw-bg, #f8fafc);
+        color: var(--aw-text, #0f172a);
+    }
+
+    .card {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        width: 100%;
+        max-width: 520px;
+        padding: 28px;
+        border-radius: 16px;
+        border: 1px solid var(--aw-border, #e2e8f0);
+        background-color: var(--aw-surface, #ffffff);
+    }
+
+    .badge {
+        align-self: flex-start;
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        color: #0369a1;
+        background-color: #e0f2fe;
     }
 
     .title {
         font-size: 24px;
-        font-weight: 600;
-        color: #1e1b4b;
+        font-weight: 700;
     }
 
     .hint {
-        color: #64748b;
+        font-size: 14px;
+        color: var(--aw-text-muted, #64748b);
     }
 
-    button.primary {
-        height: 40px;
-        padding: 0 20px;
+    .actions {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+
+    .status {
+        font-size: 14px;
+        color: var(--aw-text-muted, #64748b);
+    }
+
+    .primary {
+        height: 38px;
+        padding: 0 18px;
         border-radius: 10px;
-        font-size: 15px;
+        font-size: 14px;
+        font-weight: 600;
         color: #ffffff;
         background-color: #4f46e5;
         cursor: pointer;

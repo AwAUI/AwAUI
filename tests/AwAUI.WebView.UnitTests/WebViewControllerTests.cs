@@ -11,12 +11,38 @@ using AwAUI.Platform;
 using AwAUI.Render;
 using AwAUI.Text;
 using AwAUI.UI;
+using AwAUI.WebView.Win32;
 using Xunit;
 
 namespace AwAUI.WebView.UnitTests;
 
 public sealed class WebViewControllerTests
 {
+    [Fact]
+    public void Navigation_completion_does_not_invent_http_status_codes()
+    {
+        var uri = new Uri("https://example.com/");
+        var successfulNavigation = new WebNavigationCompletedEventArgs(uri, isSuccess: true);
+        var failedNavigation = new WebNavigationCompletedEventArgs(uri, isSuccess: false, errorMessage: "Network unavailable.");
+        var httpErrorPage = new WebNavigationCompletedEventArgs(uri, isSuccess: true, httpStatusCode: 404);
+        var httpErrorNavigation = new WebNavigationCompletedEventArgs(
+            uri,
+            isSuccess: false,
+            httpStatusCode: 404,
+            errorMessage: "HTTP 404",
+            platformErrorCode: 0);
+
+        Assert.Null(successfulNavigation.HttpStatusCode);
+        Assert.Null(successfulNavigation.PlatformErrorCode);
+        Assert.Null(failedNavigation.HttpStatusCode);
+        Assert.Equal("Network unavailable.", failedNavigation.ErrorMessage);
+        Assert.Equal(404, httpErrorPage.HttpStatusCode);
+        Assert.True(httpErrorPage.IsSuccess);
+        Assert.Equal(404, httpErrorNavigation.HttpStatusCode);
+        Assert.Equal(0, httpErrorNavigation.PlatformErrorCode);
+        Assert.False(httpErrorNavigation.IsSuccess);
+    }
+
     static (HeadlessPlatform Platform, HeadlessWindow Window, UIHost Host) CreateTestHost(Node root, bool enableNativeHost = true)
     {
         var platform = new HeadlessPlatform();
@@ -29,6 +55,19 @@ public sealed class WebViewControllerTests
         host.Mount(root);
         host.RunFrame();
         return (platform, window, host);
+    }
+
+    [Fact]
+    public void Win32_webview_requires_an_sta_apartment()
+    {
+        Win32WebViewBackend.EnsureSta(ApartmentState.STA);
+
+        var exception = Assert.Throws<WebViewInitializationException>(
+            () => Win32WebViewBackend.EnsureSta(ApartmentState.MTA));
+
+        Assert.Equal(WebViewFailureReason.ThreadingModelUnsupported, exception.Reason);
+        Assert.Contains("STA", exception.Message);
+        Assert.Contains("MTA", exception.Message);
     }
 
     [Fact]
@@ -290,6 +329,12 @@ public sealed class WebViewControllerTests
             Assert.Equal(WebViewState.Failed, c2.State);
             Assert.NotNull(fail2);
             Assert.Equal(WebViewFailureReason.RuntimeNotFound, fail2!.Reason);
+            Assert.Equal("WebView2 Runtime not installed.", c2.FailureMessage);
+            Assert.Contains("WebView2 Runtime not installed.", res.ErrorMessage);
+
+            var laterEval = await c2.EvaluateScriptAsync("2 + 2");
+            Assert.False(laterEval.Succeeded);
+            Assert.Contains("WebView2 Runtime not installed.", laterEval.ErrorMessage);
         }
     }
 

@@ -1,0 +1,70 @@
+@* Shadcn New York v4 + Tailwind v4 + 虚拟化列表最佳实践示例 *@
+<div class="@(_dark ? "dark" : "") flex h-full flex-col gap-6 bg-background p-8 text-foreground">
+    <div class="flex items-center justify-between">
+        <div class="flex flex-col gap-1">
+            <text class="text-2xl font-semibold">AwAUIShadcnApp</text>
+            <text class="text-sm text-muted-foreground">AwAUI.Shadcn · Tailwind v4 · Lucide Icons · Zero-Rebuild Ready</text>
+        </div>
+        <div class="flex items-center gap-2">
+            <Badge Variant="BadgeVariant.Secondary">@_items.Count items</Badge>
+            <Button Variant="ButtonVariant.Outline" @onclick="ToggleTheme">
+                <Icon Document="@(_dark ? LucideIcons.Sun : LucideIcons.Moon)" Size="16px" />
+                @(_dark ? "Light" : "Dark")
+            </Button>
+        </div>
+    </div>
+
+    <Card Class="flex flex-1 flex-col min-h-0">
+        <CardHeader>
+            <CardTitle>Tasks (Virtualized Ready)</CardTitle>
+            <CardDescription>使用 [State]、Reactive.Batch 与稳定方法组回调，保持 PropsEqual 自动跳过有效。</CardDescription>
+        </CardHeader>
+        <CardContent Class="flex flex-1 flex-col gap-4 min-h-0">
+            <div class="flex items-center gap-2">
+                <Input Value="@_draft" ValueChanged="OnDraftChanged" Placeholder="New task title..." Class="flex-1" />
+                <Button Variant="ButtonVariant.Default" @onclick="AddTask">
+                    <Icon Document="@LucideIcons.Plus" Size="16px" /> Add
+                </Button>
+            </div>
+            <div class="flex flex-1 flex-col gap-2 overflow-y-auto min-h-0">
+                @foreach (var item in _items)
+                {
+                    <div @key="item.Id" class="flex items-center justify-between rounded-md border border-border px-3 py-2">
+                        <text class="text-sm">@item.Title</text>
+                        <Badge Variant="BadgeVariant.Outline">#@item.Id</Badge>
+                    </div>
+                }
+            </div>
+        </CardContent>
+    </Card>
+</div>
+
+@code {
+    sealed record TaskItem(int Id, string Title);
+
+    [State] bool _dark;
+    [State] string _draft = string.Empty;
+    [State] IReadOnlyList<TaskItem> _items =
+    [
+        new(1, "Customize design tokens in Styles/app.css"),
+        new(2, "Install more components with `awaui add dialog sheet`"),
+        new(3, "Press F12 to inspect layout & styles with built-in DevTools"),
+    ];
+    int _nextId = 4;
+
+    void ToggleTheme() => _dark = !_dark;
+
+    void OnDraftChanged(string? value) => _draft = value ?? string.Empty;
+
+    void AddTask()
+    {
+        var title = Reactive.Untrack(() => _draft).Trim();
+        if (title.Length == 0) return;
+        int id = _nextId++;
+        Reactive.Batch(() =>
+        {
+            _items = [new TaskItem(id, title), .._items];
+            _draft = string.Empty;
+        });
+    }
+}

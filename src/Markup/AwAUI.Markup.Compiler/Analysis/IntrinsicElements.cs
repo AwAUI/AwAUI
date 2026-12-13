@@ -92,7 +92,7 @@ public static class IntrinsicElements
         "keydown", "keyup", "beforeinput", "input", "change", "submit",
         "focus", "blur", "focusin", "focusout",
         "compositionstart", "compositionupdate", "compositionend",
-        "scroll", "tap", "doubletap", "longpress", "pan", "pinch", "rotate", "swipe", "edgeswipe",
+        "scroll", "tap", "doubletap", "longpress", "pan", "pinch", "rotate", "swipe", "edgeswipe", "smartmagnify",
         "dragstart", "drag", "dragend", "dragenter", "dragleave", "dragover", "drop",
         "resize", "load", "error",
     ];

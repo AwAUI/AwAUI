@@ -215,6 +215,7 @@ internal abstract class EventSlots
         new Slot<PinchEvent>("onpinch", n => n.OnPinch, (n, h) => n.OnPinch = h),
         new Slot<RotateEvent>("onrotate", n => n.OnRotate, (n, h) => n.OnRotate = h),
         new Slot<EdgeSwipeEvent>("onedgeswipe", n => n.OnEdgeSwipe, (n, h) => n.OnEdgeSwipe = h),
+        new Slot<SmartMagnifyEvent>("onsmartmagnify", n => n.OnSmartMagnify, (n, h) => n.OnSmartMagnify = h),
         new Slot<ScrollEvent>("onscroll", n => n.OnScroll, (n, h) => n.OnScroll = h),
         new Slot<WheelEvent>("onwheel", n => n.OnWheel, (n, h) => n.OnWheel = h),
         new Slot<PointerEvent>("onclickcapture", n => n.OnClickCapture, (n, h) => n.OnClickCapture = h),

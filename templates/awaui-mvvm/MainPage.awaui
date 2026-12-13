@@ -1,0 +1,104 @@
+@* MVVM + 虚拟化 ItemsRepeater 示范：强类型适配器在 OnUnmount 释放、固定 ItemHeight 与缓存委托保证 60fps 滚动复用。 *@
+<div class="page">
+    <div class="toolbar">
+        <text class="title">AwAUIMvvmApp</text>
+        <TextBox Text="@(_queryAdapter?.State.Value ?? string.Empty)" TextChanged="OnQueryChanged" Watermark="按名称或分类过滤 500 条记录..." Class="search" />
+        <text class="count">匹配 @((_itemsAdapter?.State.Value.Count ?? 0)) 条</text>
+    </div>
+
+    <ItemsRepeater Class="list-viewport"
+                   ItemsSource="@(_itemsAdapter?.State.Value)"
+                   ItemHeight="44"
+                   ItemKey="@_itemKey"
+                   ItemTemplate="@_itemTemplate" />
+</div>
+
+@code {
+    readonly MainViewModel _vm = new();
+    ObservableStateAdapter<MainViewModel, string>? _queryAdapter;
+    ObservableStateAdapter<MainViewModel, IReadOnlyList<CatalogItem>>? _itemsAdapter;
+
+    // 缓存模板与 Key 委托，防止父组件重建时静默关闭 ItemsRepeater 的行节点复用
+    static readonly Func<object?, object?> _itemKey = item => ((CatalogItem)item!).Id;
+    static readonly Func<object?, int, Node> _itemTemplate = (item, _) =>
+    {
+        var row = (CatalogItem)item!;
+        return new Div
+        {
+            Class = "row",
+            Children =
+            [
+                new TextBlock { Class = "row-name", Text = row.Name },
+                new TextBlock { Class = "row-cat", Text = row.Category },
+            ],
+        };
+    };
+
+    protected override void OnMount()
+    {
+        _queryAdapter = ObservableStateAdapter.For(_vm, nameof(MainViewModel.Query), x => x.Query, (x, v) => x.Query = v);
+        _itemsAdapter = ObservableStateAdapter.For(_vm, nameof(MainViewModel.Filtered), x => x.Filtered);
+    }
+
+    protected override void OnUnmount()
+    {
+        _queryAdapter?.Dispose();
+        _itemsAdapter?.Dispose();
+        _queryAdapter = null;
+        _itemsAdapter = null;
+    }
+
+    void OnQueryChanged(string value) => _vm.Query = value;
+}
+
+<style>
+    .page {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        width: 100%;
+        height: 100%;
+        padding: 20px;
+        background-color: var(--aw-bg, #f8fafc);
+        color: var(--aw-text, #0f172a);
+    }
+    .toolbar {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+    .title {
+        font-size: 20px;
+        font-weight: 700;
+    }
+    .search {
+        flex: 1;
+    }
+    .count {
+        font-size: 13px;
+        color: var(--aw-text-muted, #64748b);
+    }
+    .list-viewport {
+        flex: 1;
+        min-height: 0;
+        border: 1px solid var(--aw-border, #e2e8f0);
+        border-radius: 10px;
+        background-color: var(--aw-surface, #ffffff);
+    }
+    .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 44px;
+        padding: 0 14px;
+        border-bottom: 1px solid var(--aw-border, #f1f5f9);
+    }
+    .row-name {
+        font-size: 14px;
+        font-weight: 500;
+    }
+    .row-cat {
+        font-size: 12px;
+        color: var(--aw-text-muted, #64748b);
+    }
+</style>

@@ -48,7 +48,7 @@ gh variable set NUGET_USER --repo AwAUI/AwAUI --body "<你的 nuget.org 用户�
 
 ## 包清单
 
-发布工作流会从 `AwAUI.slnx` 筛出 `src/` 库项目与 `templates/AwAUI.Templates.csproj` 逐个打包（不构建 samples/tests/tools），包括：
+发布工作流从 `AwAUI.slnx` 筛出库项目、CLI 和项目模板逐个打包，不构建示例或测试。包括：
 
 - 运行时：`AwAUI.Foundation`、`AwAUI.Graphics`、`AwAUI.Imaging`、`AwAUI.Svg`、
   `AwAUI.Platform`、`AwAUI.Css`、`AwAUI.Layout`、`AwAUI.Text`、`AwAUI.Unicode`、
@@ -60,7 +60,7 @@ gh variable set NUGET_USER --repo AwAUI/AwAUI --body "<你的 nuget.org 用户�
 - 浏览器：`AwAUI.Browser`（`net10.0-browser`）
 - 组件与工具：`AwAUI.Controls`、`AwAUI.Controls.DataGrid`、`AwAUI.Mvvm`、
   `AwAUI.Themes.Fluent`、`AwAUI.Shadcn`、`AwAUI.Icons.Lucide`、`AwAUI.Markup`
-- 开发工具：`AwAUI.DevTools`
+- 开发工具：`AwAUI.DevTools`、`AwAUI.Cli`（.NET 10 / 11 全局工具，命令名 `awaui`）
 - 项目模板：`AwAUI.Templates`
 
 移动平台后端单独打包：
@@ -74,7 +74,9 @@ gh variable set NUGET_USER --repo AwAUI/AwAUI --body "<你的 nuget.org 用户�
 暂不发布：
 
 - `AwAUI.Markup.Compiler`：源码以链接方式编入 `AwAUI.Markup` 分析器包；
-- `src/tools/*`、`tests/*`、`samples/*`：不对外发布。
+- 除 `AwAUI.Cli` 外的 `src/tools/*`、`tests/*`、`samples/*`。
+
+首次上线 CLI 时，先在 NuGet.org 确认 `AwAUI.Cli` 由官方账号持有，发布稳定版本并从干净目录测试 `dotnet tool update --global AwAUI.Cli --source https://api.nuget.org/v3/index.json` 和 `awaui --version`。通过后再部署官网的 `/install.sh` 和 `/install.ps1`。
 
 ## 包元数据
 

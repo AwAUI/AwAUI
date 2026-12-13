@@ -373,11 +373,15 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
     readonly IosTouchState _touchState = new();
     readonly UIHoverGestureRecognizer _hoverRecognizer;
     readonly UIPanGestureRecognizer _scrollRecognizer;
+    readonly UIPinchGestureRecognizer _pinchRecognizer;
+    readonly UIRotationGestureRecognizer _rotationRecognizer;
     readonly UILongPressGestureRecognizer _longPressRecognizer;
     readonly IosDragInteractionDelegate _dragDelegate;
     readonly IosDropInteractionDelegate _dropDelegate;
     readonly UIKeyCommand[] _keyCommands;
     CGPoint _lastScrollTranslation;
+    double _lastPinchScale = 1.0;
+    double _lastRotationRadians;
 
     public AwAUIView(CGRect frame, IosWindow owner, IosDragSource dragSource) : base(frame)
     {
@@ -401,6 +405,22 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
             CancelsTouchesInView = false,
         };
         AddGestureRecognizer(_scrollRecognizer);
+
+        // 仅接收 iPadOS 触控板间接手势（IndirectPointer），避免与直接多点触摸的 Pinch/RotateGestureRecognizer 重复
+        var indirectOnly = new NSNumber[] { NSNumber.FromNInt((nint)UITouchType.IndirectPointer) };
+        _pinchRecognizer = new UIPinchGestureRecognizer(OnTrackpadPinchGesture)
+        {
+            AllowedTouchTypes = indirectOnly,
+            CancelsTouchesInView = false,
+        };
+        AddGestureRecognizer(_pinchRecognizer);
+
+        _rotationRecognizer = new UIRotationGestureRecognizer(OnTrackpadRotationGesture)
+        {
+            AllowedTouchTypes = indirectOnly,
+            CancelsTouchesInView = false,
+        };
+        AddGestureRecognizer(_rotationRecognizer);
 
         _longPressRecognizer = new UILongPressGestureRecognizer(HandleTextLongPress)
         {
@@ -510,6 +530,48 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
             out var pe))
         {
             events.OnPointer(pe);
+        }
+    }
+
+    void OnTrackpadPinchGesture(UIPinchGestureRecognizer recognizer)
+    {
+        if (_owner.Events is not IWindowGestureEvents gestureEvents) return;
+        double scale = (double)recognizer.Scale;
+        double prev = recognizer.State == UIGestureRecognizerState.Began ? 1.0 : _lastPinchScale;
+        _lastPinchScale = recognizer.State is UIGestureRecognizerState.Ended or UIGestureRecognizerState.Cancelled ? 1.0 : scale;
+        var pt = recognizer.LocationInView(this);
+        if (IosInputMapping.TryCreateTrackpadPinchEvent(
+            (int)recognizer.State,
+            (double)pt.X,
+            (double)pt.Y,
+            scale,
+            prev,
+            (long)recognizer.ModifierFlags,
+            NSProcessInfo.ProcessInfo.SystemUptime,
+            out var ge))
+        {
+            gestureEvents.OnGesture(ge);
+        }
+    }
+
+    void OnTrackpadRotationGesture(UIRotationGestureRecognizer recognizer)
+    {
+        if (_owner.Events is not IWindowGestureEvents gestureEvents) return;
+        double rot = (double)recognizer.Rotation;
+        double prev = recognizer.State == UIGestureRecognizerState.Began ? 0.0 : _lastRotationRadians;
+        _lastRotationRadians = recognizer.State is UIGestureRecognizerState.Ended or UIGestureRecognizerState.Cancelled ? 0.0 : rot;
+        var pt = recognizer.LocationInView(this);
+        if (IosInputMapping.TryCreateTrackpadRotateEvent(
+            (int)recognizer.State,
+            (double)pt.X,
+            (double)pt.Y,
+            rot,
+            prev,
+            (long)recognizer.ModifierFlags,
+            NSProcessInfo.ProcessInfo.SystemUptime,
+            out var ge))
+        {
+            gestureEvents.OnGesture(ge);
         }
     }
 

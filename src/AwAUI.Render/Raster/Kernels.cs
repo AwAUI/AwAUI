@@ -131,20 +131,20 @@ internal static partial class Kernels
         }
     }
 
-    public static bool AccumulateCoverage(ReadOnlySpan<float> cells, float acc, Span<float> row, bool nonZero, bool antiAlias)
+    public static bool AccumulateCoverage(ReadOnlySpan<float> cells, ref float acc, Span<float> row, bool nonZero, bool antiAlias)
     {
         if (cells.Length < row.Length) throw new ArgumentException("Cells too short.", nameof(cells));
         if (UseHardwareDefault() && BitConverter.IsLittleEndian)
         {
-            if (Vector256.IsHardwareAccelerated) return Vector256Kernels.AccumulateCoverage(cells, acc, row, nonZero, antiAlias);
-            if (Vector128.IsHardwareAccelerated) return Vector128Kernels.AccumulateCoverage(cells, acc, row, nonZero, antiAlias);
+            if (Vector256.IsHardwareAccelerated) return Vector256Kernels.AccumulateCoverage(cells, ref acc, row, nonZero, antiAlias);
+            if (Vector128.IsHardwareAccelerated) return Vector128Kernels.AccumulateCoverage(cells, ref acc, row, nonZero, antiAlias);
         }
         switch (s_active)
         {
-            case SimdTier.Vector256: return Vector256Kernels.AccumulateCoverage(cells, acc, row, nonZero, antiAlias);
-            case SimdTier.Vector128: return Vector128Kernels.AccumulateCoverage(cells, acc, row, nonZero, antiAlias);
-            case SimdTier.Vector: return VectorKernels.AccumulateCoverage(cells, acc, row, nonZero, antiAlias);
-            default: return ScalarKernels.AccumulateCoverage(cells, acc, row, nonZero, antiAlias);
+            case SimdTier.Vector256: return Vector256Kernels.AccumulateCoverage(cells, ref acc, row, nonZero, antiAlias);
+            case SimdTier.Vector128: return Vector128Kernels.AccumulateCoverage(cells, ref acc, row, nonZero, antiAlias);
+            case SimdTier.Vector: return VectorKernels.AccumulateCoverage(cells, ref acc, row, nonZero, antiAlias);
+            default: return ScalarKernels.AccumulateCoverage(cells, ref acc, row, nonZero, antiAlias);
         }
     }
 

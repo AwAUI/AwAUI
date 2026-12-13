@@ -1,0 +1,51 @@
+<Project Sdk="NetWasm.Sdk/0.16.1">
+  <PropertyGroup>
+    <BridgeRoot>$(RepoRoot)samples/ShadcnGallery/ShadcnGallery.NetWasm/</BridgeRoot>
+    <TargetFramework>net10.0-netwasm</TargetFramework>
+    <OutputType>JsModule</OutputType>
+    <RootNamespace>WorkspaceApp.NetWasm</RootNamespace>
+    <NetWasmJavaScriptHosts>page</NetWasmJavaScriptHosts>
+    <NetWasmTypeNames>false</NetWasmTypeNames>
+    <NetWasmOptimization Condition="'$(Configuration)' == 'Release' and '$(NetWasmOptimization)' == ''">O2</NetWasmOptimization>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <InvariantTimezone>true</InvariantTimezone>
+    <DefineConstants>$(DefineConstants);AWAUI_NETWASM</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../WorkspaceApp/WorkspaceApp.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Render/AwAUI.Render.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.Text/AwAUI.Text.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.UI/AwAUI.UI.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Reuse the existing NetWasm heap, window and WebGL interop. -->
+    <Compile Include="$(BridgeRoot)Bridge/*.cs" Link="Bridge/%(Filename)%(Extension)" />
+    <Compile Include="$(RepoRoot)src/Shared/Polyfills/HashCodeCompat.cs" Link="Shared/Polyfills/HashCodeCompat.cs" />
+    <Compile Include="$(RepoRoot)src/Browser/AwAUI.Browser/**/*.cs"
+             Exclude="$(RepoRoot)src/Browser/AwAUI.Browser/Interop/BrowserInterop.cs;$(RepoRoot)src/Browser/AwAUI.Browser/obj/**;$(RepoRoot)src/Browser/AwAUI.Browser/bin/**"
+             Link="Linked/AwAUI.Browser/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="$(RepoRoot)src/Rhi/AwAUI.Rhi.WebGL/**/*.cs"
+             Exclude="$(RepoRoot)src/Rhi/AwAUI.Rhi.WebGL/Interop/WebGLInterop.cs;$(RepoRoot)src/Rhi/AwAUI.Rhi.WebGL/obj/**;$(RepoRoot)src/Rhi/AwAUI.Rhi.WebGL/bin/**"
+             Link="Linked/AwAUI.Rhi.WebGL/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="$(RepoRoot)tests/TestFiles/Fonts/NotoSans-Regular.ttf"
+                      LogicalName="WorkspaceApp.NetWasm.NotoSans-Regular.ttf" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <NetWasmJavaScriptModule Include="$(BridgeRoot)wwwroot/netwasm-heap.mjs" Module="AwAUI.NetWasm" />
+    <NetWasmJavaScriptModule Include="$(BridgeRoot)wwwroot/netwasm-browser.mjs" Module="AwAUI.Browser" />
+    <NetWasmJavaScriptModule Include="$(BridgeRoot)wwwroot/netwasm-webgl.mjs" Module="AwAUI.Rhi.WebGL" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="wwwroot/index.html" Link="index.html" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="wwwroot/main.mjs" Link="main.mjs" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

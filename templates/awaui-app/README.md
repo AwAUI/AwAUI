@@ -1,20 +1,21 @@
 # AwAUIApp
 
-由 `awaui new` 生成的 AwAUI 桌面应用。
+AwAUI 桌面应用（Windows / macOS / Linux），默认开启 GPU 渲染并在不支持的环境中自动回退到软件渲染。
 
-## 运行
+## 运行与热重载
 
 ```bash
 dotnet run
+# 强制软件渲染
+dotnet run -- --software
+# 热重载开发（需要安装 awaui CLI）
+awaui dev
 ```
 
-项目按 `RuntimeIdentifier`（普通运行时按当前操作系统）引用 `AwAUI.Desktop.Windows`、
-`AwAUI.Desktop.macOS` 或 `AwAUI.Desktop.Linux` 之一。平台元包会在应用启动时自动注册窗口后端，
-`Program.cs` 中的 `UsePlatformDetect()` 无需手写平台工厂。
+## AI 辅助开发
 
-## 结构
+```bash
+awaui agent init
+```
 
-- `Program.cs`：入口与组合根，用 `AwAppBuilder` 装配平台、渲染后端、文本引擎与 Fluent 主题。
-- `MainPage.awaui`：主页面（标记、C# 逻辑与作用域样式在同一个文件里）。
-
-在项目目录中可以用 `awaui compile MainPage.awaui` 查看编译出的 C#，用 `awaui format --check .` 检查格式。
+这会为项目安装 `awaui-debug` 实时调试技能，并将 AwAUI 编码与性能护栏写入 `AGENTS.md` / `CLAUDE.md`。

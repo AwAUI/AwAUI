@@ -389,6 +389,31 @@ public sealed class GridTrackList : IEquatable<GridTrackList>
 
     public IReadOnlyList<GridTrackRepeat> Segments { get; }
 
+    GridTrackSize[]? _flattenedAuto;
+
+    internal GridTrackSize[] FlattenedAuto
+    {
+        get
+        {
+            if (_flattenedAuto is { } cached) return cached;
+            var segs = SegmentArray;
+            int total = 0;
+            for (int i = 0; i < segs.Length; i++)
+                total = Math.Min(GridLine.MaxLine, total + segs[i].TrackArray.Length);
+            if (total == 0) return _flattenedAuto = Array.Empty<GridTrackSize>();
+            var arr = new GridTrackSize[total];
+            int k = 0;
+            for (int i = 0; i < segs.Length && k < total; i++)
+            {
+                var tracks = segs[i].TrackArray;
+                int take = Math.Min(tracks.Length, total - k);
+                Array.Copy(tracks, 0, arr, k, take);
+                k += take;
+            }
+            return _flattenedAuto = arr;
+        }
+    }
+
     /// <summary><see cref="IsSubgrid"/> 为 true 时的附加线名列表。</summary>
     public IReadOnlyList<GridSubgridLineNames> SubgridNames { get; }
 

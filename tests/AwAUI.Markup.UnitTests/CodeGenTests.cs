@@ -177,7 +177,7 @@ public class CodeGenTests
                 <img src="a.png" alt="A" width="10" />
                 <input type="password" value="@v" placeholder="p" disabled readonly="false" name="n" inputmode="decimal" enterkeyhint="send" autocorrect="off" autocapitalize="words" @onchange="Changed" @onsubmit="() => Go()" />
                 <span @onclick="Go" @onkeydown="e => Key(e)" @onfocusin="F" @onpointerenter="P" @ontap="T" @onpan="Pan"
-                      @onlongpress="L" @ondoubletap="D" @onswipe="S" @onpinch="Pi" @onrotate="Ro" @onedgeswipe="Ed">x</span>
+                      @onlongpress="L" @ondoubletap="D" @onswipe="S" @onpinch="Pi" @onrotate="Ro" @onedgeswipe="Ed" @onsmartmagnify="Sm">x</span>
             </div>
             """, "A.awaui", new CSharpEmitOptions { EmitLineDirectives = false });
         string cs = c.GeneratedCode;
@@ -224,6 +224,7 @@ public class CodeGenTests
         Assert.Matches(TestUtil.CachedHandler(".OnPinch = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.PinchEvent>(", "Pi);"), cs);
         Assert.Matches(TestUtil.CachedHandler(".OnRotate = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.RotateEvent>(", "Ro);"), cs);
         Assert.Matches(TestUtil.CachedHandler(".OnEdgeSwipe = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.EdgeSwipeEvent>(", "Ed);"), cs);
+        Assert.Matches(TestUtil.CachedHandler(".OnSmartMagnify = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.SmartMagnifyEvent>(", "Sm);"), cs);
         // 只有行为未实现的属性报 AW4012 警告；没有错误
         Assert.False(c.HasErrors, string.Join("\n", c.Diagnostics));
         Assert.Equal(new[] { "hidden" }, c.Diagnostics.Where(d => d.Code == DiagnosticCodes.NotSupportedByRuntime).Select(d => d.Message.Split(' ')[1]));
@@ -236,7 +237,7 @@ public class CodeGenTests
             .Awaui("Gestures.awaui", """
                 <div @ontap="e => Count++" @ondoubletap="e => Count++" @onlongpress="e => Count++"
                      @onpan="e => Count++" @onswipe="e => Count++" @onpinch="e => Count++" @onrotate="e => Count++"
-                     @onedgeswipe="e => Count++">x</div>
+                     @onedgeswipe="e => Count++" @onsmartmagnify="e => Count++">x</div>
                 @code {
                     int Count;
                 }
@@ -250,6 +251,7 @@ public class CodeGenTests
         Assert.Contains("OnPinch", generated);
         Assert.Contains("OnRotate", generated);
         Assert.Contains("OnEdgeSwipe", generated);
+        Assert.Contains("OnSmartMagnify", generated);
     }
 
     [Fact]

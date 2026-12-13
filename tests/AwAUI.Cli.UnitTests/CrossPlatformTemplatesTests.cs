@@ -1,0 +1,170 @@
+using System;
+using System.IO;
+using Xunit;
+
+namespace AwAUI.Cli.UnitTests;
+
+/// <summary>
+/// 跨平台可选端模板（awaui-cross）与新增栈模板（awaui-shadcn / awaui-mvvm / awaui-csharp / awaui-lib）及 --list 测试。
+/// </summary>
+public sealed class CrossPlatformTemplatesTests
+{
+    static string TemplatesRoot => TestRepository.TemplatesRoot;
+
+    static void AssertNoTemplateArtifacts(string projectRoot, string sourceToken)
+    {
+        foreach (string file in Directory.EnumerateFiles(projectRoot, "*", SearchOption.AllDirectories))
+        {
+            string text = File.ReadAllText(file);
+            Assert.DoesNotContain(sourceToken, text, StringComparison.Ordinal);
+            Assert.DoesNotContain("__AWAUI_TFM__", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("//#if", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("//#endif", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("<!--#if", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("<!--#endif", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("/*#if", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("/*#endif", text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void New_list_displays_all_10_templates()
+    {
+        CliRun run = CliHarness.Run("new", "--list", "--templates", TemplatesRoot);
+        Assert.Equal(0, run.ExitCode);
+        foreach (string name in new[]
+        {
+            "awaui-cross", "awaui-app", "awaui-shadcn", "awaui-mvvm", "awaui-csharp",
+            "awaui-lib", "awaui-browser-app", "awaui-ios-app", "awaui-android-app", "awaui-harmony-app",
+        })
+        {
+            Assert.Contains(name, run.Output, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Cross_template_default_includes_desktop_and_browser_with_shadcn_and_tests_only()
+    {
+        using var temp = new TempDirectory();
+        CliRun run = CliHarness.Run("new", "AcmePortal", "-t", "awaui-cross", "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(0, run.ExitCode);
+
+        string root = Path.Combine(temp.Path, "AcmePortal");
+        Assert.True(File.Exists(Path.Combine(root, "AcmePortal.slnx")));
+        Assert.True(File.Exists(Path.Combine(root, "AGENTS.md")));
+        Assert.True(File.Exists(Path.Combine(root, "src", "AcmePortal", "AcmePortal.csproj")));
+        Assert.True(File.Exists(Path.Combine(root, "src", "AcmePortal", "awaui.json")));
+        Assert.True(File.Exists(Path.Combine(root, "src", "AcmePortal", "Styles", "app.css")));
+        Assert.True(File.Exists(Path.Combine(root, "src", "AcmePortal.Desktop", "AcmePortal.Desktop.csproj")));
+        Assert.True(File.Exists(Path.Combine(root, "src", "AcmePortal.Browser", "AcmePortal.Browser.csproj")));
+        Assert.True(File.Exists(Path.Combine(root, "tests", "AcmePortal.Tests", "AcmePortal.Tests.csproj")));
+
+        Assert.False(Directory.Exists(Path.Combine(root, "src", "AcmePortal.iOS")));
+        Assert.False(Directory.Exists(Path.Combine(root, "src", "AcmePortal.Android")));
+        Assert.False(Directory.Exists(Path.Combine(root, "src", "AcmePortal.HarmonyOS")));
+        Assert.False(Directory.Exists(Path.Combine(root, "src", "AcmePortal", "ViewModels")));
+
+        string slnx = File.ReadAllText(Path.Combine(root, "AcmePortal.slnx"));
+        Assert.Contains("AcmePortal.Desktop.csproj", slnx);
+        Assert.Contains("AcmePortal.Browser.csproj", slnx);
+        Assert.Contains("AcmePortal.Tests.csproj", slnx);
+        Assert.DoesNotContain("AcmePortal.iOS.csproj", slnx);
+        Assert.DoesNotContain("AcmePortal.Android.csproj", slnx);
+        Assert.DoesNotContain("AcmePortal.HarmonyOS.csproj", slnx);
+
+        string coreCsproj = File.ReadAllText(Path.Combine(root, "src", "AcmePortal", "AcmePortal.csproj"));
+        Assert.Contains("<TargetFramework>net10.0</TargetFramework>", coreCsproj);
+        Assert.Contains("AwAUI.Shadcn", coreCsproj);
+        Assert.Contains("0.2.10", coreCsproj);
+
+        AssertNoTemplateArtifacts(root, "AwAUICrossApp");
+    }
+
+    [Fact]
+    public void Cross_template_allows_selecting_arbitrary_platform_subset_and_options()
+    {
+        using var temp = new TempDirectory();
+        CliRun run = CliHarness.Run(
+            "new", "FieldSuite",
+            "-t", "awaui-multi",
+            "--platforms", "desktop,ios,android",
+            "--ui", "fluent",
+            "--mvvm",
+            "--no-tests",
+            "--framework", "net11.0",
+            "--bundle-id", "com.acme.fieldsuite",
+            "-o", temp.Path,
+            "--templates", TemplatesRoot);
+        Assert.Equal(0, run.ExitCode);
+
+        string root = Path.Combine(temp.Path, "FieldSuite");
+        Assert.True(File.Exists(Path.Combine(root, "src", "FieldSuite.Desktop", "FieldSuite.Desktop.csproj")));
+        Assert.True(File.Exists(Path.Combine(root, "src", "FieldSuite.iOS", "FieldSuite.iOS.csproj")));
+        Assert.True(File.Exists(Path.Combine(root, "src", "FieldSuite.Android", "FieldSuite.Android.csproj")));
+        Assert.True(File.Exists(Path.Combine(root, "src", "FieldSuite", "ViewModels", "MainViewModel.cs")));
+
+        Assert.False(Directory.Exists(Path.Combine(root, "src", "FieldSuite.Browser")));
+        Assert.False(Directory.Exists(Path.Combine(root, "src", "FieldSuite.HarmonyOS")));
+        Assert.False(Directory.Exists(Path.Combine(root, "tests")));
+        Assert.False(File.Exists(Path.Combine(root, "src", "FieldSuite", "awaui.json")));
+        Assert.False(Directory.Exists(Path.Combine(root, "src", "FieldSuite", "Styles")));
+
+        string coreCsproj = File.ReadAllText(Path.Combine(root, "src", "FieldSuite", "FieldSuite.csproj"));
+        Assert.Contains("<TargetFramework>net11.0</TargetFramework>", coreCsproj);
+        Assert.Contains("AwAUI.Mvvm", coreCsproj);
+        Assert.DoesNotContain("AwAUI.Shadcn", coreCsproj);
+
+        string iosCsproj = File.ReadAllText(Path.Combine(root, "src", "FieldSuite.iOS", "FieldSuite.iOS.csproj"));
+        Assert.Contains("<ApplicationId>com.acme.fieldsuite</ApplicationId>", iosCsproj);
+
+        string androidManifest = File.ReadAllText(Path.Combine(root, "src", "FieldSuite.Android", "AndroidManifest.xml"));
+        Assert.Contains("package=\"com.acme.fieldsuite\"", androidManifest);
+
+        string slnx = File.ReadAllText(Path.Combine(root, "FieldSuite.slnx"));
+        Assert.Contains("FieldSuite.Desktop.csproj", slnx);
+        Assert.Contains("FieldSuite.iOS.csproj", slnx);
+        Assert.Contains("FieldSuite.Android.csproj", slnx);
+        Assert.DoesNotContain("FieldSuite.Browser.csproj", slnx);
+        Assert.DoesNotContain("FieldSuite.HarmonyOS.csproj", slnx);
+        Assert.DoesNotContain("FieldSuite.Tests.csproj", slnx);
+
+        AssertNoTemplateArtifacts(root, "AwAUICrossApp");
+    }
+
+    [Fact]
+    public void Cross_template_supports_all_platforms_and_rejects_unknown_platform()
+    {
+        using var temp = new TempDirectory();
+        CliRun bad = CliHarness.Run("new", "BadApp", "-t", "awaui-cross", "--platforms", "desktop,symbian", "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(CliApplication.ExitFailure, bad.ExitCode);
+        Assert.Contains("未知平台", bad.Error);
+
+        CliRun all = CliHarness.Run("new", "OmniApp", "-t", "awaui-cross", "--platforms", "all", "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(0, all.ExitCode);
+
+        string root = Path.Combine(temp.Path, "OmniApp");
+        Assert.True(File.Exists(Path.Combine(root, "src", "OmniApp.Desktop", "OmniApp.Desktop.csproj")));
+        Assert.True(File.Exists(Path.Combine(root, "src", "OmniApp.Browser", "OmniApp.Browser.csproj")));
+        Assert.True(File.Exists(Path.Combine(root, "src", "OmniApp.iOS", "OmniApp.iOS.csproj")));
+        Assert.True(File.Exists(Path.Combine(root, "src", "OmniApp.Android", "OmniApp.Android.csproj")));
+        Assert.True(File.Exists(Path.Combine(root, "src", "OmniApp.HarmonyOS", "Native", "OmniApp.HarmonyOS.csproj")));
+        AssertNoTemplateArtifacts(root, "AwAUICrossApp");
+    }
+
+    [Theory]
+    [InlineData("awaui-shadcn", "AwAUIShadcnApp", "DemoShadcn.csproj")]
+    [InlineData("awaui-mvvm", "AwAUIMvvmApp", "DemoMvvm.csproj")]
+    [InlineData("awaui-csharp", "AwAUICSharpApp", "DemoCSharp.csproj")]
+    [InlineData("awaui-lib", "AwAUIComponentLib", "DemoLib.csproj")]
+    public void New_specialized_templates_generate_clean_projects(string templateName, string sourceToken, string expectedCsproj)
+    {
+        using var temp = new TempDirectory();
+        string projectName = Path.GetFileNameWithoutExtension(expectedCsproj);
+        CliRun run = CliHarness.Run("new", projectName, "-t", templateName, "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(0, run.ExitCode);
+
+        string root = Path.Combine(temp.Path, projectName);
+        Assert.True(File.Exists(Path.Combine(root, expectedCsproj)));
+        AssertNoTemplateArtifacts(root, sourceToken);
+    }
+}

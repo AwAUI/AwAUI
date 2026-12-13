@@ -1,0 +1,15 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "AwAUI",
+  "classifications": [ "AwAUI", "Library", "Cross-Platform", "Components" ],
+  "identity": "AwAUI.Templates.ComponentLib",
+  "name": "AwAUI Cross-Platform Component Library",
+  "description": "Reusable AOT-safe AwAUI component class library targeting net10.0 and net11.0 with scoped .awaui components.",
+  "shortName": [ "awaui-lib", "awaui-component-lib" ],
+  "sourceName": "AwAUIComponentLib",
+  "preferNameDirectory": true,
+  "tags": {
+    "language": "C#",
+    "type": "project"
+  }
+}

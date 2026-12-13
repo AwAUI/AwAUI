@@ -6,6 +6,23 @@ namespace AwAUI.Controls.DataGrid;
 
 public sealed partial class DataGrid
 {
+    /// <summary>
+    /// Optional stable identity for non-null rows replaced by new instances. Surviving references
+    /// are matched first; remaining rows match by this key (by value when omitted), in occurrence
+    /// order for ties. Return immutable keys with consistent equality and hash codes.
+    /// </summary>
+    public Func<object?, object?>? RowKey
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            ResetItemLookup();
+            Invalidate();
+        }
+    }
+
     object? _requestedSelectionItem;
     int _requestedSelectionIndex = -1;
     bool _hasRequestedSelectionItem;
@@ -27,6 +44,7 @@ public sealed partial class DataGrid
         set
         {
             if (value is null && !IsSelectionControlled) return;
+            _requestedSelectionIndex = -1;
             _requestedSelectionItem = value;
             _hasRequestedSelectionItem = true;
             // SelectedIndex and SelectedItem are two views of the same selection; the item wins when both are supplied.
@@ -45,6 +63,7 @@ public sealed partial class DataGrid
         set
         {
             if (value < 0 && !IsSelectionControlled) return;
+            _requestedSelectionItem = null;
             _requestedSelectionIndex = value;
             _hasRequestedSelectionIndex = true;
             _hasRequestedSelectionItem = false;
@@ -53,7 +72,7 @@ public sealed partial class DataGrid
     }
 
     /// <summary>The selected row objects, in display order.</summary>
-    public IReadOnlyList<object?> SelectedItems => SnapshotSelection();
+    public IReadOnlyList<object?> SelectedItems => new GridRows(_displayItems).Snapshot(_selection.SelectedIndexes);
 
     /// <summary>The primary selected row index, or -1 (read-only view of <see cref="SelectedIndex"/>).</summary>
     public int CurrentSelectedIndex => _selection.SelectedIndex;
@@ -88,21 +107,7 @@ public sealed partial class DataGrid
         });
     }
 
-    AWSelectionMode PrimitiveSelectionMode
-    {
-        get
-        {
-            switch (SelectionMode)
-            {
-                case SelectionMode.Single:
-                    return AWSelectionMode.Single;
-                case SelectionMode.Multiple:
-                    return AWSelectionMode.Multiple | AWSelectionMode.Toggle;
-                default:
-                    return AWSelectionMode.Multiple;
-            }
-        }
-    }
+    AWSelectionMode PrimitiveSelectionMode => GridSelection.GestureMode(SelectionMode);
 
     void ApplySelectionProps()
     {
@@ -118,7 +123,7 @@ public sealed partial class DataGrid
             {
                 SelectSingle(_requestedSelectionIndex);
             }
-            else if (_requestedSelectionItem is null && _requestedSelectionIndex < 0)
+            else
             {
                 _selection.Clear();
             }
@@ -149,92 +154,141 @@ public sealed partial class DataGrid
         _currentRow = index;
     }
 
-    int IndexOfItem(object? item)
+    // Construct these only for item-based selection, not index/gesture selection.
+    static readonly object NullKey = new();
+    Dictionary<object, int>? _byReference;
+    Dictionary<object, int>? _byValue;
+
+    void ResetItemLookup()
     {
-        for (int i = 0; i < _displayItems.Count; i++)
-            if (ReferenceEquals(_displayItems[i], item) || Equals(_displayItems[i], item)) return i;
-        return -1;
+        _byReference = null;
+        _byValue = null;
     }
 
-    IReadOnlyList<object?> SnapshotSelection()
-    {
-        var items = new List<object?>();
-        foreach (var index in _selection.SelectedIndexes)
-            if (index >= 0 && index < _displayItems.Count) items.Add(_displayItems[index]);
-        return items;
-    }
+    object ValueKey(object? item) => item is null ? NullKey :
+        RowKey is { } selector ? selector(item) ?? NullKey : item;
 
-    List<int> SelectionIndexes()
+    int IndexOfItem(object item)
     {
-        var indexes = new List<int>();
-        foreach (var index in _selection.SelectedIndexes) indexes.Add(index);
-        return indexes;
+        if (_byReference is null)
+        {
+            _byReference = new Dictionary<object, int>(RowCount, ReferenceEqualityComparer.Instance);
+            for (int i = 0; i < RowCount; i++) _byReference.TryAdd(_displayItems[i] ?? NullKey, i);
+        }
+        if (_byReference.TryGetValue(item, out int index)) return index;
+        if (_byValue is null)
+        {
+            _byValue = new Dictionary<object, int>(RowCount);
+            for (int i = 0; i < RowCount; i++) _byValue.TryAdd(ValueKey(_displayItems[i]), i);
+        }
+        return _byValue.TryGetValue(ValueKey(item), out index) ? index : -1;
     }
 
     void ChangeSelection(Action change)
     {
-        var beforeIndexes = SelectionIndexes();
         int beforePrimary = _selection.SelectedIndex;
-        change();
-        var afterIndexes = SelectionIndexes();
-        bool changed = beforeIndexes.Count != afterIndexes.Count;
-        if (!changed)
-        {
-            for (int i = 0; i < beforeIndexes.Count; i++)
-                if (beforeIndexes[i] != afterIndexes[i]) { changed = true; break; }
-        }
-        if (!changed) return;
-
-        var before = new HashSet<int>(beforeIndexes);
-        var after = new HashSet<int>(afterIndexes);
-        var added = new List<object?>();
-        var removed = new List<object?>();
-        foreach (var index in afterIndexes)
-            if (!before.Contains(index) && index >= 0 && index < _displayItems.Count) added.Add(_displayItems[index]);
-        foreach (var index in beforeIndexes)
-            if (!after.Contains(index) && index >= 0 && index < _displayItems.Count) removed.Add(_displayItems[index]);
-
-        SelectionChanged?.Invoke(new DataGridSelectionChangedEventArgs(SnapshotSelection(), added, removed, _selection.SelectedIndex));
+        if (GridSelection.Apply(_selection, change) is not { } delta) return;
+        SelectionChanged?.Invoke(new GridRows(_displayItems).Event(_selection, delta));
         if (beforePrimary != _selection.SelectedIndex) SelectedIndexChanged?.Invoke(_selection.SelectedIndex);
         Invalidate();
+    }
+
+    // No selection or anchor: most refreshes only need to follow the current row.
+    // Match its occurrence without allocating an index for the entire table.
+    bool TryMoveCurrent(List<object?> previous, List<object?> display)
+    {
+        if (_currentRow < 0) return true;
+        if (_currentRow >= previous.Count) return false;
+        var item = previous[_currentRow];
+        int occurrence = 0;
+        for (int i = 0; i < _currentRow; i++)
+            if (ReferenceEquals(previous[i], item)) occurrence++;
+        for (int i = 0; i < display.Count; i++)
+        {
+            if (!ReferenceEquals(display[i], item) || occurrence-- > 0) continue;
+            _currentRow = i;
+            return true;
+        }
+        return false;
     }
 
     /// <summary>Re-selects the same row objects after a sort (indices move with the rows, not with positions).</summary>
     void RemapSelectionAfterReorder(List<object?> oldDisplay, List<object?> newDisplay)
     {
-        if (oldDisplay.Count == 0 || newDisplay.Count == 0) return;
-        var selected = new List<object?>();
-        foreach (var index in _selection.SelectedIndexes)
-            if (index >= 0 && index < oldDisplay.Count) selected.Add(oldDisplay[index]);
-        object? anchor = _selection.AnchorIndex >= 0 && _selection.AnchorIndex < oldDisplay.Count
-            ? oldDisplay[_selection.AnchorIndex] : null;
-        object? current = _currentRow >= 0 && _currentRow < oldDisplay.Count ? oldDisplay[_currentRow] : null;
-        if (selected.Count == 0 && anchor is null && current is null) return;
+        if (oldDisplay.Count == 0) return;
+        if (_selection.Count == 0 && _selection.AnchorIndex < 0 && !_isEditing
+            && TryMoveCurrent(oldDisplay, newDisplay)) return;
+        var map = MapOccurrences(oldDisplay, newDisplay);
+        int Move(int index) => (uint)index < (uint)map.Length ? map[index] : -1;
 
+        int primary = Move(_selection.SelectedIndex);
+        int anchor = Move(_selection.AnchorIndex);
+        _currentRow = Move(_currentRow);
+        if (_isEditing)
+        {
+            int target = Move(_editRow);
+            if (target < 0 || !ReferenceEquals(oldDisplay[_editRow], newDisplay[target])) CancelEdit();
+            else _editRow = target;
+        }
+
+        // Seed the original primary first, then add contiguous runs in display order.
+        // A per-item Select would snapshot the entire selection on every insertion.
+        var selected = new bool[newDisplay.Count];
+        foreach (int oldIndex in _selection.SelectedIndexes)
+        {
+            int index = Move(oldIndex);
+            if (index >= 0) selected[index] = true;
+        }
+        using var batch = _selection.BatchUpdate();
         _selection.SingleSelect = false;
         _selection.Clear();
-        foreach (var item in selected)
+        if (primary >= 0) _selection.Select(primary);
+        for (int i = 0; i < selected.Length; i++)
         {
-            int index = IndexOfItemIn(newDisplay, item);
-            if (index >= 0) _selection.Select(index);
+            if (!selected[i]) continue;
+            int start = i;
+            while (i + 1 < selected.Length && selected[i + 1]) i++;
+            _selection.SelectRange(start, i);
         }
-        _selection.SingleSelect = SelectionMode == SelectionMode.Single;
-        if (anchor is not null)
-        {
-            int anchorIndex = IndexOfItemIn(newDisplay, anchor);
-            if (anchorIndex >= 0) _selection.AnchorIndex = anchorIndex;
-        }
-        if (current is not null)
-        {
-            int currentIndex = IndexOfItemIn(newDisplay, current);
-            if (currentIndex >= 0) _currentRow = currentIndex;
-        }
+        _selection.AnchorIndex = anchor >= 0 ? anchor : _selection.SelectedIndex;
     }
 
-    static int IndexOfItemIn(List<object?> items, object? item)
+    // Reserve *all* surviving references before matching replacements by key/value.
+    // Otherwise a removed row could steal an equal, unselected survivor's position.
+    int[] MapOccurrences(List<object?> oldDisplay, List<object?> newDisplay)
     {
-        for (int i = 0; i < items.Count; i++)
-            if (ReferenceEquals(items[i], item) || Equals(items[i], item)) return i;
-        return -1;
+        var map = new int[oldDisplay.Count];
+        Array.Fill(map, -1);
+        var next = new int[newDisplay.Count];
+        var claimed = new bool[newDisplay.Count];
+        int matched = 0;
+        Match(byReference: true);
+        if (matched < Math.Min(map.Length, next.Length)) Match(byReference: false);
+        return map;
+
+        void Match(bool byReference)
+        {
+            object Key(object? row) => byReference ? row ?? NullKey : ValueKey(row);
+            var heads = new Dictionary<object, int>(newDisplay.Count - matched,
+                byReference ? ReferenceEqualityComparer.Instance : EqualityComparer<object>.Default);
+            // Prepend in reverse to get FIFO matching for repeated references, keys and nulls.
+            for (int i = newDisplay.Count - 1; i >= 0; i--)
+            {
+                if (claimed[i]) continue;
+                object key = Key(newDisplay[i]);
+                next[i] = heads.TryGetValue(key, out int head) ? head : -1;
+                heads[key] = i;
+            }
+            for (int i = 0; i < oldDisplay.Count; i++)
+            {
+                if (map[i] >= 0) continue;
+                object key = Key(oldDisplay[i]);
+                if (!heads.TryGetValue(key, out int index) || index < 0) continue;
+                map[i] = index;
+                claimed[index] = true;
+                heads[key] = next[index];
+                matched++;
+            }
+        }
     }
 }

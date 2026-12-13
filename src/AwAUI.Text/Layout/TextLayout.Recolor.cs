@@ -8,6 +8,44 @@ namespace AwAUI.Text;
 // 分段、双向分析、字体回退、整形与断行机会全部可以沿用，只需要换掉样式（颜色 / 画刷 / 装饰 / 阴影）并重新断行与生成绘制数据。
 public sealed partial class TextLayout
 {
+    // 只供独占布局的 BuildOrUpdateInPlace 使用。整形和断行不变，不能写入线程内共享的样式表。
+    internal struct PlainRepaint
+    {
+        // 构建器逐行复用。相同的样式切换只比较一次字体和段落度量；不保存布局或文字。
+        ParagraphStyle? _from, _to;
+        StyleInfo? _source;
+        StyleInfo[]? _target;
+
+        internal bool TryApply(TextLayout layout, TextEngine engine, ParagraphStyle style, ReadOnlySpan<char> text)
+        {
+            if (layout._isShared || layout._rich is not null || layout._styles.Length != 1
+                || !ReferenceEquals(layout._styles[0], layout._strutStyle) || !ReferenceEquals(layout._engine, engine)
+                || !text.SequenceEqual(layout.SourceSpan)) return false;
+            if (ReferenceEquals(layout._style, style)) return true;
+            if (!ReferenceEquals(_from, layout._style) || !ReferenceEquals(_to, style)
+                || !ReferenceEquals(_source, layout._strutStyle))
+            {
+                if (!ParagraphEquivalent(layout._style, style)) return false;
+                var (info, styles) = layout.SharedStyles(style.TextStyle);
+                if (!ReferenceEquals(info.Primary, layout._strutStyle.Primary)) return false;
+                _from = layout._style;
+                _to = style;
+                _source = layout._strutStyle;
+                _target = styles;
+            }
+            layout._style = style;
+            layout._styles = _target!;
+            layout._strutStyle = layout._styles[0];
+            layout._paintData = null;
+            if (layout._layoutExtras is { } ex)
+            {
+                ex.SegmentPaintData = null;
+                ex.RangeMaskData = null;
+            }
+            return true;
+        }
+    }
+
     /// <summary>
     /// 与 <paramref name="previous"/> 相比只有绘制属性不同时，返回共享其整形结果的新布局；否则返回 null（调用方完整构建）。
     /// 条件：同一引擎、相同原文、占位盒位置相同、行内盒（范围、间距、嵌套）相同、片段边界相同且每个片段的样式在布局上等价

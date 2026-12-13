@@ -74,6 +74,7 @@ public static class WebView2VtableSlots
 
     public const int NavCompletedArgs_get_IsSuccess = 3;
     public const int NavCompletedArgs_get_WebErrorStatus = 4;
+    public const int NavCompletedArgs2_get_HttpStatusCode = 6;
 
     public const int WebMessageArgs_get_Source = 3;
     public const int WebMessageArgs_TryGetWebMessageAsString = 5;
@@ -92,6 +93,7 @@ internal static class WebView2Guids
     public static readonly Guid IUnknown = new("00000000-0000-0000-C000-000000000046");
     public static readonly Guid ICoreWebView2Controller2 = new("C979903E-D4CA-4228-92EB-47EE3FA96EAB");
     public static readonly Guid ICoreWebView2Environment10 = new("EE0EB9DF-6F12-46CE-B53F-3F47B9C928E0");
+    public static readonly Guid ICoreWebView2NavigationCompletedEventArgs2 = new("FDF8B738-EE1E-4DB2-A329-8D7D7B74D792");
     public static readonly Guid CreateEnvironmentCompletedHandler = new("4E8A3389-C9D8-4BD2-B6B5-124FEE6CC14D");
     public static readonly Guid CreateControllerCompletedHandler = new("6C4819F3-C9B7-4260-8127-C9F5BDE7F68C");
     public static readonly Guid ExecuteScriptCompletedHandler = new("49511172-CC67-4BCA-9923-137112F4C4CC");

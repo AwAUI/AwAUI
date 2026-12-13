@@ -94,7 +94,7 @@ internal sealed class ScrollAnchor
     {
         var b = e.Render;
         if (b is null || !b.HasBox) return false;
-        var s = b.Style;
+        var s = b.TranslationBasis;
         if (s is not null)
         {
             if (s.Visibility != CssVisibility.Visible) return false;

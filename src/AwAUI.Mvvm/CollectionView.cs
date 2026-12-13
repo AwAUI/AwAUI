@@ -347,22 +347,30 @@ public sealed class CollectionView<T> : IReadOnlyList<T>, INotifyCollectionChang
 
         var description = GroupDescriptions[depth];
         var buckets = new List<GroupBucket>();
+        Dictionary<object, GroupBucket>? bucketMap = null;
+        GroupBucket? nullBucket = null;
         foreach (var item in items)
         {
             object? key = description.GetKey(item);
-            GroupBucket? bucket = null;
-            foreach (var candidate in buckets)
+            GroupBucket? bucket;
+            if (key is null)
             {
-                if (Equals(candidate.Key, key))
+                if (nullBucket is null)
                 {
-                    bucket = candidate;
-                    break;
+                    nullBucket = new GroupBucket(null);
+                    buckets.Add(nullBucket);
                 }
+                bucket = nullBucket;
             }
-            if (bucket is null)
+            else
             {
-                bucket = new GroupBucket(key);
-                buckets.Add(bucket);
+                bucketMap ??= new Dictionary<object, GroupBucket>();
+                if (!bucketMap.TryGetValue(key, out bucket))
+                {
+                    bucket = new GroupBucket(key);
+                    bucketMap[key] = bucket;
+                    buckets.Add(bucket);
+                }
             }
             bucket.Items.Add(item);
         }

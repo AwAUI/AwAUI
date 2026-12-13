@@ -117,6 +117,8 @@ public sealed partial class DataGrid
             return false;
         }
 
+        // A setter may also affect a computed sort key or an auto-sized column.
+        _orderDirty = true;
         FinishEdit();
         return true;
     }

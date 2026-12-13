@@ -176,7 +176,7 @@ public sealed class HeadlessWebViewInstance : WebViewInstance
         _history.Add(uri);
         _historyIndex = _history.Count - 1;
         NotifyHistory();
-        _events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: true, 200));
+        _events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: true));
     }
 
     public override void LoadHtml(string html, Uri? baseUri)
@@ -187,7 +187,7 @@ public sealed class HeadlessWebViewInstance : WebViewInstance
         if (starting.Cancel) return;
 
         _loadedHtml.Add((html, baseUri));
-        _events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(target, isSuccess: true, 200));
+        _events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(target, isSuccess: true));
     }
 
     public override void GoBack()
@@ -196,7 +196,7 @@ public sealed class HeadlessWebViewInstance : WebViewInstance
         _historyIndex--;
         NotifyHistory();
         var uri = _history[_historyIndex];
-        _events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: true, 200));
+        _events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: true));
     }
 
     public override void GoForward()
@@ -205,7 +205,7 @@ public sealed class HeadlessWebViewInstance : WebViewInstance
         _historyIndex++;
         NotifyHistory();
         var uri = _history[_historyIndex];
-        _events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: true, 200));
+        _events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: true));
     }
 
     public override void Reload() => ReloadCount++;

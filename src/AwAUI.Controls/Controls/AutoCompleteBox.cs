@@ -138,6 +138,12 @@ public sealed partial class AutoCompleteBox : ItemsControl
     public object? SelectedItem => _selected.Value >= 0 && _selected.Value < ItemsSourceCount ? ItemAt(_selected.Value) : null;
 
     int ItemsSourceCount { get; set; }
+    bool _hasInputFiltered;
+    ItemView? _inputFilteredItems;
+    string? _inputFilteredText;
+    Func<object?, string, bool>? _inputItemFilter;
+    Func<object?, string?>? _inputItemText;
+    Func<object?, bool>? _inputIsItemEnabled;
 
     protected override Node Build()
     {
@@ -151,7 +157,21 @@ public sealed partial class AutoCompleteBox : ItemsControl
         bool enabled = IsEnabled;
         bool open = _open.Sync(IsDropDownOpen, DefaultDropDownOpen, IsDropDownOpenChanged) && enabled;
 
-        _filtered = ItemsSourceProvider is null ? Filter(items, text) : FilterSuggestions(items);
+        bool reuseInputFilter = _hasInputFiltered;
+        _hasInputFiltered = false;
+        if (ItemsSourceProvider is not null)
+        {
+            _filtered = FilterSuggestions(items);
+        }
+        else if (!(reuseInputFilter
+            && ReferenceEquals(_inputFilteredItems, items)
+            && string.Equals(_inputFilteredText, text, StringComparison.Ordinal)
+            && Equals(_inputItemFilter, ItemFilter)
+            && Equals(_inputItemText, ItemText)
+            && Equals(_inputIsItemEnabled, IsItemEnabled)))
+        {
+            _filtered = Filter(items, text);
+        }
         if (!open) _highlight = -1;
         else _highlight = _filtered.Count == 0 ? -1 : Math.Max(0, Math.Min(_highlight, _filtered.Count - 1));
         _closeRequested = false;
@@ -336,6 +356,12 @@ public sealed partial class AutoCompleteBox : ItemsControl
         }
         if (_itemsView is not { } items) return;
         _filtered = Filter(items, e.Value);
+        _hasInputFiltered = true;
+        _inputFilteredItems = items;
+        _inputFilteredText = e.Value ?? "";
+        _inputItemFilter = ItemFilter;
+        _inputItemText = ItemText;
+        _inputIsItemEnabled = IsItemEnabled;
         _highlight = _filtered.Count > 0 ? 0 : -1;
         bool shouldOpen = _filtered.Count > 0 && (e.Value?.Length ?? 0) >= MinimumPrefixLength;
         if (shouldOpen && !_open.Value) _open.Set(true);
@@ -483,6 +509,7 @@ public sealed partial class AutoCompleteBox : ItemsControl
 
     void ClearSuggestions()
     {
+        _hasInputFiltered = false;
         _asyncItems.Clear();
         _asyncView = new ItemView(_asyncItems, _asyncView);
         _filtered = new List<object?>();

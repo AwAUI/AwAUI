@@ -63,6 +63,8 @@ public sealed partial class RenderPipeline
     /// </summary>
     int LayoutPass(UIRoot root, out bool layoutRan, out bool geometryChanged)
     {
+        _unchangedTextInk = null;
+        _textColorDamage?.Clear();
         var rootEl = root.RootElement;
         var rootBox = RenderBox.Get(rootEl);
         rootBox.Kind = BoxKind.Container;
@@ -73,6 +75,7 @@ public sealed partial class RenderPipeline
         int paragraphs = 0;
         if (rootBox.Layout is null || force || ((rootEl.DirtyFlags | rootEl.DescendantDirtyFlags) & (ElementDirtyFlags.Layout | ElementDirtyFlags.Paint)) != 0)
             paragraphs = SyncLayoutTree(rootEl, force);
+        _firstTextLayoutPass = false;
 
         layoutRan = false;
         geometryChanged = false;
@@ -164,6 +167,7 @@ public sealed partial class RenderPipeline
     void ClearSharedParagraphs()
     {
         _sharedParagraphs.Clear();
+        _sharedParagraphsPrev.Clear();
         Array.Clear(_sharedParagraphSeen, 0, _sharedParagraphSeen.Length);
     }
 
@@ -183,9 +187,23 @@ public sealed partial class RenderPipeline
         return count;
     }
 
+    // 同一轮布局中已验证的整组纯文本。不能跨帧、跨布局回调或用于有阴影等外扩的行。
+    Element? _unchangedTextInk;
+
+    static bool PlainInkStyle(ComputedStyle s) => !MayBeLayered(s) && !ClipsOverflow(s)
+        && s.BoxShadow.IsNone && s.OutlineStyle is CssLineStyle.None or CssLineStyle.Hidden
+        && !BoxPainter.HasBorderImage(s);
+
     int SyncLayoutTree(Element rootEl, bool force)
     {
         int paragraphs = 0;
+        // 同父、同计算样式的纯文本兄弟共享一次祖先装饰查找和样式映射，仅在本次遍历内有效。
+        Element? paintParent = null;
+        ComputedStyle? paintStyle = null;
+        ComputedStyle? previousStyle = null;
+        int stableRows = 0;
+        bool sparseColor = false;
+        ParagraphStyle? mapped = null;
         var stack = _layoutStack;
         stack.Clear();
         stack.Push(rootEl);
@@ -230,7 +248,7 @@ public sealed partial class RenderPipeline
                         if (synced) paragraphs += SyncMarker(e, force);
                         else if ((flags & ElementDirtyFlags.Layout) != 0 && GetMarker(e) is { Outside: true }) QueueMarkerFixup(e);
                     }
-                    var ch = BoxChildrenOf(e);
+                    var ch = synced ? BoxChildrenOf(e) : DirtyBoxBranches(e);
                     for (int i = ch.Count - 1; i >= 0; i--)
                     {
                         var c = ch[i];
@@ -257,6 +275,54 @@ public sealed partial class RenderPipeline
                     if (box.Paragraph is null || layoutChange || (flags & ElementDirtyFlags.Paint) != 0)
                     {
                         paragraphs++;
+                        float dirtyTop = 0;
+                        _textTailDamage?.Remove(box);
+                        if (!layoutChange && box.Kind == BoxKind.Paragraph && box.Style is { IsAnimatedSample: false } style
+                            && box.Paragraph is { HasRareState: false, IsEmpty: false, FixedInlineSize: false, Layout.IsShared: false } plain
+                            && plain.LastBuiltStyle is not null && !ReferenceEquals(plain.LastBuiltStyle, style)
+                            && e is TextElement label && e.Children.Count == 0 && label.Content is { Length: > 0 } content
+                            && _markers.Count == 0 && _generated.Count == 0 && _paragraphBuilder is { } builder)
+                        {
+                            if (!ReferenceEquals(paintParent, e.Parent) || !ReferenceEquals(paintStyle, style))
+                            {
+                                paintParent = e.Parent;
+                                paintStyle = style;
+                                previousStyle = plain.LastBuiltStyle;
+                                bool sparse = paintParent?.DirtyBranches is { } dirty && dirty.Count < paintParent.ChildCount;
+                                stableRows = !sparse && _firstTextLayoutPass && paintParent is { ChildCount: >= 64 }
+                                    && PlainInkStyle(previousStyle) && PlainInkStyle(style) ? 0 : -1;
+                                var ts = _textStyles.Get(style, 1f, DecorationInfo.Propagated(e));
+                                sparseColor = sparse && _firstTextLayoutPass && !_damageAll && !SuppressDamageTracking && !_effectsSeen
+                                    && ts.Decoration == TextDecorationLine.None && CanLimitColorDamage(previousStyle, style);
+                                mapped = _textStyles.GetParagraphStyle(style, ts, singleLine: false);
+                            }
+                            builder.Reset(mapped!);
+                            builder.AddText(content);
+                            var previousLayout = plain.Layout;
+                            Rect glyphs = default;
+                            bool narrow = sparseColor && ReferenceEquals(previousStyle, plain.LastBuiltStyle) && box.HasBox
+                                && !box.HasEffects && !e.HasVisualSlotOrOverride && flags == ElementDirtyFlags.Paint
+                                && previousLayout.TryGetRecolorBounds(content, out glyphs);
+                            plain.Layout = builder.BuildOrUpdateInPlace(previousLayout);
+                            if (narrow && ReferenceEquals(plain.Layout, previousLayout))
+                                (_textColorDamage ??= new())[box] = glyphs;
+                            if (stableRows >= 0)
+                            {
+                                if (!ReferenceEquals(previousStyle, plain.LastBuiltStyle) || !ReferenceEquals(plain.Layout, previousLayout)
+                                    || plain.MaxFontSize != style.FontSize || !box.HasBox || box.HasEffects || e.HasVisualSlotOrOverride)
+                                    stableRows = -1;
+                                else
+                                {
+                                    // 首行沿祖先链失效，后续同级叶子只更新自身；屏外行也不能保留旧缓存。
+                                    if (stableRows == 0) InvalidateCache(box);
+                                    else box.DirtySerial = _paintSerial;
+                                    if (++stableRows == paintParent!.ChildCount) _unchangedTextInk = paintParent;
+                                }
+                            }
+                            plain.LastBuiltStyle = style;
+                            plain.MaxFontSize = style.FontSize;
+                            break;
+                        }
                         // 极速直通路径：样式与结构均未变、无标记/伪元素/子节点的纯文本元素内容原地更新，
                         // 直接跳过 DecorationInfo.Propagated 祖先遍历、文本样式映射与 ParagraphBuilder 借还。
                         if (!created && !force && box.Kind == BoxKind.Paragraph
@@ -265,8 +331,12 @@ public sealed partial class RenderPipeline
                             && e is TextElement fastTe && fastTe.Children.Count == 0
                             && fastTe.ContentSpan is { Length: > 0 } fastSpan
                             && _markers.Count == 0 && _generated.Count == 0
-                            && fastPara.Layout.TryUpdateTextOnlyFastAscii(fastSpan))
+                            && ((fastSpan.Length >= 256 && fastTe.Content is { } text
+                                && fastPara.Layout.TryUpdateTextTail(text, out dirtyTop))
+                                || fastPara.Layout.TryUpdateTextOnlyFastAscii(fastSpan)))
                         {
+                            if (dirtyTop > 0 && _firstTextLayoutPass && box.HasBox && !SuppressDamageTracking)
+                                (_textTailDamage ??= new())[box] = dirtyTop;
                             bool sizeContained = box.HasBox && box.Style is { } cs
                                 && (cs.Contain & (CssContain.Layout | CssContain.Size)) == (CssContain.Layout | CssContain.Size);
                             if (sizeContained)
@@ -391,7 +461,7 @@ public sealed partial class RenderPipeline
     /// </summary>
     readonly SharedLayoutStyle[] _sharedLayoutStyles = new SharedLayoutStyle[2 * SharedLayoutStyleSets];
 
-    const int SharedLayoutStyleSets = 128;
+    const int SharedLayoutStyleSets = 512;
 
     struct SharedLayoutStyle
     {
@@ -402,13 +472,26 @@ public sealed partial class RenderPipeline
     }
 
     bool Matches(in SharedLayoutStyle e, ComputedStyle s) =>
-        ReferenceEquals(e.Source, s) && e.Scale == _scale && e.Tables == _tableLayout && e.InlineFormatting == _inlineFormatting;
+        e.Source is { } src && e.Scale == _scale && e.Tables == _tableLayout && e.InlineFormatting == _inlineFormatting
+        && (ReferenceEquals(src, s) || (ReferenceEquals(src.BoxGroup, s.BoxGroup)
+            && ReferenceEquals(src.PositionGroup, s.PositionGroup)
+            && ReferenceEquals(src.FlexGroup, s.FlexGroup)
+            && ReferenceEquals(src.BorderGroup, s.BorderGroup)
+            && src.Direction == s.Direction
+            && (!e.Tables || s.Display is not (CssDisplay.Table or CssDisplay.InlineTable or CssDisplay.TableRowGroup
+                or CssDisplay.TableHeaderGroup or CssDisplay.TableFooterGroup or CssDisplay.TableRow or CssDisplay.TableCell
+                or CssDisplay.TableColumn or CssDisplay.TableColumnGroup or CssDisplay.TableCaption))));
 
     LayoutStyle MapShared(ComputedStyle s)
     {
         if (s.IsAnimatedSample)
             return LayoutMapper.Map(s, _scale, _tableLayout, _inlineFormatting);
-        int set = 2 * (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s) & (SharedLayoutStyleSets - 1));
+        // 按 4 个布局分组对象引用求哈希：仅绘制属性（color/background/font/opacity）不同的 ComputedStyle 共享同一 LayoutStyle 实例
+        int hash = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s.BoxGroup)
+            ^ (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s.PositionGroup) * 31)
+            ^ (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s.FlexGroup) * 131)
+            ^ (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s.BorderGroup) * 523);
+        int set = 2 * (hash & (SharedLayoutStyleSets - 1));
         var table = _sharedLayoutStyles;
         ref var first = ref table[set];
         if (Matches(first, s)) return first.Mapped;
@@ -587,8 +670,9 @@ public sealed partial class RenderPipeline
     /// <summary>参与共享的段落文字的最大长度：长段落很少重复，比较与哈希也更贵。</summary>
     const int MaxSharedParagraphLength = 256;
 
-    /// <summary>共享表的最大条目数（满了整体清空；条目只是对已有布局的引用，元素卸载后最多再保留这么多个）。</summary>
+    /// <summary>共享表的最大条目数（双代轮转，每代最多保留一半，热项命中自动晋升，避免满载时全量清空抖动）。</summary>
     const int MaxSharedParagraphs = 512;
+    const int SharedParagraphGenCapacity = MaxSharedParagraphs / 2;
 
     /// <summary>
     /// 段落共享表：（原文, 段落样式）→ 作为模板的布局。同一原文、同一段落样式（<see cref="TextStyleMapper.GetParagraphStyle"/> 共享实例）的
@@ -596,7 +680,8 @@ public sealed partial class RenderPipeline
     /// 字体回退与整形结果的新布局（各自断行），只分配布局对象本身。列表中每行都有的按钮文字、标签等因此只分析一次。
     /// 字体集合变化（<see cref="InvalidateTextLayout"/> 强制重建段落）时清空。
     /// </summary>
-    readonly Dictionary<SharedParagraphKey, TextLayout> _sharedParagraphs = new();
+    Dictionary<SharedParagraphKey, TextLayout> _sharedParagraphs = new();
+    Dictionary<SharedParagraphKey, TextLayout> _sharedParagraphsPrev = new();
 
     /// <summary>
     /// 见过一次的（原文, 段落样式）的哈希（直接映射）：第二次出现才登记模板，只出现一次的文字（序号、各行不同的名称）不占共享表。
@@ -613,6 +698,15 @@ public sealed partial class RenderPipeline
             shared.MarkShared();
             return shared;
         }
+        if (_sharedParagraphsPrev.TryGetValue(key, out template))
+        {
+            if (_sharedParagraphs.Count >= SharedParagraphGenCapacity) RotateSharedParagraphs();
+            _sharedParagraphs[key] = template;
+            template.MarkShared();
+            var shared = builder.Build(template);
+            shared.MarkShared();
+            return shared;
+        }
         var tl = builder.Build(null);
         ref int seen = ref _sharedParagraphSeen[key.Hash & (_sharedParagraphSeen.Length - 1)];
         int tag = key.Hash | 1;
@@ -621,10 +715,16 @@ public sealed partial class RenderPipeline
             seen = tag;
             return tl;
         }
-        if (_sharedParagraphs.Count >= MaxSharedParagraphs) _sharedParagraphs.Clear();
+        if (_sharedParagraphs.Count >= SharedParagraphGenCapacity) RotateSharedParagraphs();
         tl.MarkShared();
         _sharedParagraphs[key] = tl;
         return tl;
+    }
+
+    void RotateSharedParagraphs()
+    {
+        _sharedParagraphsPrev.Clear();
+        (_sharedParagraphs, _sharedParagraphsPrev) = (_sharedParagraphsPrev, _sharedParagraphs);
     }
 
     readonly struct SharedParagraphKey : IEquatable<SharedParagraphKey>

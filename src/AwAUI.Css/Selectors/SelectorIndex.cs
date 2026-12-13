@@ -300,10 +300,12 @@ public sealed class SelectorIndex<T>
         {
             evaluatedHas = false;
             PseudoStates states = element.States;
+            bool isRoot = element.IsRoot;
+            bool isPlain = element.IsPlainForStyleSharing;
             if (_frozen)
             {
                 if (_frozenIds is not null && element.Id is { } id && _frozenIds.TryGetValue(id, out var byId))
-                    MatchSpan(byId, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                    MatchSpan(byId, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 if (_frozenClasses is not null)
                 {
                     var classes = element.Classes;
@@ -314,7 +316,7 @@ public sealed class SelectorIndex<T>
                         {
                             var c = span[i];
                             if (_frozenClasses.TryGetValue(c, out var byClass) && (i == 0 || !IsDuplicateSpan(span, i)))
-                                MatchSpan(byClass, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                                MatchSpan(byClass, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                         }
                     }
                     else if (classes is string[] clsArr)
@@ -324,7 +326,7 @@ public sealed class SelectorIndex<T>
                         {
                             var c = span[i];
                             if (_frozenClasses.TryGetValue(c, out var byClass) && (i == 0 || !IsDuplicateSpan(span, i)))
-                                MatchSpan(byClass, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                                MatchSpan(byClass, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                         }
                     }
                     else
@@ -334,12 +336,12 @@ public sealed class SelectorIndex<T>
                         {
                             var c = classes[i];
                             if (_frozenClasses.TryGetValue(c, out var byClass) && (i == 0 || !IsDuplicate(classes, i)))
-                                MatchSpan(byClass, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                                MatchSpan(byClass, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                         }
                     }
                 }
                 if (_frozenTags is not null && _frozenTags.TryGetValue(element.Tag, out var byTag))
-                    MatchSpan(byTag, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                    MatchSpan(byTag, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 if (_frozenParts is not null)
                 {
                     var parts = element.Parts;
@@ -347,7 +349,7 @@ public sealed class SelectorIndex<T>
                     for (int i = 0; i < partCount; i++)
                     {
                         if (_frozenParts.TryGetValue(parts[i], out var byPart) && (i == 0 || !IsDuplicate(parts, i)))
-                            MatchSpan(byPart, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                            MatchSpan(byPart, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                     }
                 }
                 if (_frozenParentClasses is not null && element.Parent is { } parentEl)
@@ -359,7 +361,7 @@ public sealed class SelectorIndex<T>
                         for (int i = 0; i < span.Length; i++)
                         {
                             if (_frozenParentClasses.TryGetValue(span[i], out var byParent) && (i == 0 || !IsDuplicateSpan(span, i)))
-                                MatchSpan(byParent, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                                MatchSpan(byParent, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                         }
                     }
                     else
@@ -368,17 +370,17 @@ public sealed class SelectorIndex<T>
                         for (int i = 0; i < pCount; i++)
                         {
                             if (_frozenParentClasses.TryGetValue(pClasses[i], out var byParent) && (i == 0 || !IsDuplicate(pClasses, i)))
-                                MatchSpan(byParent, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                                MatchSpan(byParent, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                         }
                     }
                 }
                 if (_frozenUniversal is { Length: > 0 } univ)
-                    MatchSpan(univ, element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                    MatchSpan(univ, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 return;
             }
 
             if (Ids.Count > 0 && element.Id is { } id2 && Ids.TryGetValue(id2, out var byId2))
-                MatchSpan(CollectionsMarshal.AsSpan(byId2), element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                MatchSpan(CollectionsMarshal.AsSpan(byId2), element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
             if (Classes.Count > 0)
             {
                 var classes = element.Classes;
@@ -387,11 +389,11 @@ public sealed class SelectorIndex<T>
                 {
                     var c = classes[i];
                     if (Classes.TryGetValue(c, out var byClass) && (i == 0 || !IsDuplicate(classes, i)))
-                        MatchSpan(CollectionsMarshal.AsSpan(byClass), element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        MatchSpan(CollectionsMarshal.AsSpan(byClass), element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 }
             }
             if (Tags.Count > 0 && Tags.TryGetValue(element.Tag, out var byTag2))
-                MatchSpan(CollectionsMarshal.AsSpan(byTag2), element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                MatchSpan(CollectionsMarshal.AsSpan(byTag2), element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
             if (Parts.Count > 0)
             {
                 var parts = element.Parts;
@@ -399,7 +401,7 @@ public sealed class SelectorIndex<T>
                 for (int i = 0; i < partCount; i++)
                 {
                     if (Parts.TryGetValue(parts[i], out var byPart) && (i == 0 || !IsDuplicate(parts, i)))
-                        MatchSpan(CollectionsMarshal.AsSpan(byPart), element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        MatchSpan(CollectionsMarshal.AsSpan(byPart), element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 }
             }
             if (ParentClasses.Count > 0 && element.Parent is { } parentEl2)
@@ -409,20 +411,18 @@ public sealed class SelectorIndex<T>
                 for (int i = 0; i < pCount; i++)
                 {
                     if (ParentClasses.TryGetValue(pClasses[i], out var byParent) && (i == 0 || !IsDuplicate(pClasses, i)))
-                        MatchSpan(CollectionsMarshal.AsSpan(byParent), element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        MatchSpan(CollectionsMarshal.AsSpan(byParent), element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 }
             }
             if (Universal.Count > 0)
-                MatchSpan(CollectionsMarshal.AsSpan(Universal), element, states, pseudoElement, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                MatchSpan(CollectionsMarshal.AsSpan(Universal), element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static void MatchSpan<TFilter>(ReadOnlySpan<Entry> entries, StyleElement element, PseudoStates states, PseudoElementKind pseudoElement,
-            List<Entry> result, ref HasMatchCache? hasCache, AncestorBloomFilter? ancestorBloom, ref TFilter filter, ref bool evaluatedHas)
+            bool isRoot, bool isPlain, List<Entry> result, ref HasMatchCache? hasCache, AncestorBloomFilter? ancestorBloom, ref TFilter filter, ref bool evaluatedHas)
             where TFilter : struct, IEntryFilter<T>
         {
-            bool isRoot = element.IsRoot;
-            bool isPlain = element.IsPlainForStyleSharing;
             for (int i = 0; i < entries.Length; i++)
             {
                 var e = entries[i];

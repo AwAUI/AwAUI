@@ -119,6 +119,36 @@ public static class OhosNativeHost
             (OhosKeyModifierFlags)modifiers,
             timestampNanoseconds);
 
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_gesture", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void Gesture(
+        int kind,
+        int phase,
+        float physicalX,
+        float physicalY,
+        float scale,
+        float deltaScale,
+        float rotationDegrees,
+        float deltaRotationDegrees,
+        float deltaX,
+        float deltaY,
+        byte fingerCount,
+        int modifiers,
+        long timestampNanoseconds) =>
+        CurrentPlatform?.CurrentWindow?.NotifyGesture(
+            (RawGestureKind)kind,
+            (RawGesturePhase)phase,
+            physicalX,
+            physicalY,
+            scale,
+            deltaScale,
+            rotationDegrees,
+            deltaRotationDegrees,
+            deltaX,
+            deltaY,
+            fingerCount,
+            (OhosKeyModifierFlags)modifiers,
+            timestampNanoseconds);
+
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_key", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static byte Key(
         int action,
@@ -377,6 +407,37 @@ public static class OhosNativeHost
             (ScrollPhase)phase,
             (ScrollPhase)momentumPhase,
             (OhosMouseEventButton)pressedButtons,
+            (OhosKeyModifierFlags)modifiers,
+            timestampNanoseconds);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_win_gesture", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void WinGesture(
+        int windowId,
+        int kind,
+        int phase,
+        float physicalX,
+        float physicalY,
+        float scale,
+        float deltaScale,
+        float rotationDegrees,
+        float deltaRotationDegrees,
+        float deltaX,
+        float deltaY,
+        byte fingerCount,
+        int modifiers,
+        long timestampNanoseconds) =>
+        CurrentPlatform?.FindWindow(windowId)?.NotifyGesture(
+            (RawGestureKind)kind,
+            (RawGesturePhase)phase,
+            physicalX,
+            physicalY,
+            scale,
+            deltaScale,
+            rotationDegrees,
+            deltaRotationDegrees,
+            deltaX,
+            deltaY,
+            fingerCount,
             (OhosKeyModifierFlags)modifiers,
             timestampNanoseconds);
 

@@ -28,7 +28,10 @@ public sealed partial class DataGrid : Control
     readonly ScrollController _scrollController = new ScrollController();
     readonly SelectionModel<int> _selection = new SelectionModel<int>();
     readonly List<int> _indices = new List<int>();
-    readonly List<object?> _displayItems = new List<object?>();
+    List<object?> _displayItems = new();
+    List<object?>? _sourceSnapshot;
+    Type? _sourceItemType;
+    readonly Dictionary<DataGridColumn, double> _autoWidths = new();
     readonly List<DataGridColumn> _columns = new List<DataGridColumn>();
     readonly List<DataGridColumn> _autoColumns = new List<DataGridColumn>();
     readonly List<double> _columnWidths = new List<double>();
@@ -68,7 +71,11 @@ public sealed partial class DataGrid : Control
 
     // ------------------------------------------------------------ 内容
 
-    /// <summary>The row objects. Assign a new sequence to replace the rows; observable sources may also change in place.</summary>
+    /// <summary>
+    /// Row objects are snapshotted on assignment and on collection notifications. Call
+    /// <see cref="Refresh"/> after external edits or in-place changes to a plain enumerable.
+    /// Scrolling, selection and changing the sort order do not re-enumerate the source.
+    /// </summary>
     public IEnumerable? ItemsSource
     {
         get => _itemsSource;
@@ -76,7 +83,7 @@ public sealed partial class DataGrid : Control
         {
             if (ReferenceEquals(_itemsSource, value)) return;
             _itemsSource = value;
-            Invalidate();
+            Refresh();
         }
     }
 
@@ -270,7 +277,12 @@ public sealed partial class DataGrid : Control
     public IReadOnlyList<double> ColumnActualWidths => _columnWidths;
 
     /// <summary>Requests a rebuild after mutating a property or a non-observable source in place.</summary>
-    public void Refresh() => Invalidate();
+    public void Refresh()
+    {
+        _sourceSnapshot = null;
+        _orderDirty = true;
+        Invalidate();
+    }
 
     // ------------------------------------------------------------ 构建
 
@@ -279,11 +291,11 @@ public sealed partial class DataGrid : Control
         AttachRoot();
         UseObservableSource();
 
-        var raw = ReadSource();
-        GenerateAutoColumns(raw);
+        var source = _sourceSnapshot ??= ReadSource();
+        GenerateAutoColumns(_sourceItemType);
         EnsureColumns();
-        var display = BuildDisplayItems(raw);
-        UpdateDisplayItems(display);
+        EnsureDisplayOrder(source);
+        _selection.SingleSelect = SelectionMode == SelectionMode.Single;
 
         if (RowCount > 0)
         {
@@ -298,7 +310,6 @@ public sealed partial class DataGrid : Control
         }
 
         ApplySelectionProps();
-        ApplySortState();
 
         double rowHeight = RowHeight > 0 && !double.IsInfinity(RowHeight) ? RowHeight : DefaultRowHeight;
         double headerHeight = ShowsColumnHeaders ? Math.Max(0, HeaderHeight) : 0;
@@ -312,7 +323,7 @@ public sealed partial class DataGrid : Control
         {
             lengths.Add(column.Width ?? ColumnWidth);
             autos.Add(column.Width is { IsAuto: true } || (column.Width is null && ColumnWidth.IsAuto)
-                ? EstimateAutoWidth(column, display)
+                ? EstimateAutoWidth(column)
                 : 0);
         }
         var widths = DataGridColumnWidths.Allocate(lengths, autos, available);
@@ -468,14 +479,6 @@ public sealed partial class DataGrid : Control
             if (a.Count != b.Count) return false;
             for (int i = 0; i < a.Count; i++)
                 if (!a[i].Equals(b[i])) return false;
-            return true;
-        }
-
-        static bool SameRefs(List<object?> a, List<object?> b)
-        {
-            if (a.Count != b.Count) return false;
-            for (int i = 0; i < a.Count; i++)
-                if (!ReferenceEquals(a[i], b[i])) return false;
             return true;
         }
     }
@@ -658,10 +661,15 @@ public sealed partial class DataGrid : Control
 
     List<object?> ReadSource()
     {
-        var items = new List<object?>();
+        _sourceItemType = null;
+        var items = new List<object?>(ItemsSource is ICollection collection ? collection.Count : 0);
         if (ItemsSource is IEnumerable source)
         {
-            foreach (var item in source) items.Add(item);
+            foreach (var item in source)
+            {
+                items.Add(item);
+                _sourceItemType ??= item?.GetType();
+            }
         }
         return items;
     }
@@ -671,22 +679,14 @@ public sealed partial class DataGrid : Control
         UseEffect(() =>
         {
             if (ItemsSource is not INotifyCollectionChanged observable) return null;
-            NotifyCollectionChangedEventHandler handler = (_, _) => Invalidate();
+            NotifyCollectionChangedEventHandler handler = (_, _) => Refresh();
             observable.CollectionChanged += handler;
             return () => observable.CollectionChanged -= handler;
         }, ItemsSource);
     }
 
-    void GenerateAutoColumns(List<object?> items)
+    void GenerateAutoColumns(Type? itemType)
     {
-        Type? itemType = null;
-        foreach (var item in items)
-        {
-            if (item is null) continue;
-            itemType = item.GetType();
-            break;
-        }
-
         if (!AutoGenerateColumns || itemType is null)
         {
             RemoveAutoColumns();
@@ -733,55 +733,54 @@ public sealed partial class DataGrid : Control
         return false;
     }
 
+    static bool SameRefs(List<object?> a, List<object?> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+            if (!ReferenceEquals(a[i], b[i])) return false;
+        return true;
+    }
+
     void UpdateDisplayItems(List<object?> display)
     {
-        if (!SameSequence(_displayItems, display))
+        // The selection model validates indices against this live list. Grow it before
+        // restoring a row that moved beyond the previous end of the collection.
+        if (_indices.Count > display.Count) _indices.RemoveRange(display.Count, _indices.Count - display.Count);
+        for (int i = _indices.Count; i < display.Count; i++) _indices.Add(i);
+        if (_selection.Source is null) _selection.Source = _indices;
+
+        if (!ReferenceEquals(_displayItems, display) && !SameRefs(_displayItems, display))
             RemapSelectionAfterReorder(_displayItems, display);
-        _displayItems.Clear();
-        _displayItems.AddRange(display);
-        SyncSelectionSource(display.Count);
+        _displayItems = display;
+        ResetItemLookup();
+        _autoWidths.Clear();
+        _fullRebuildPending = true;
     }
 
-    void SyncSelectionSource(int count)
+    double EstimateAutoWidth(DataGridColumn column)
     {
-        if (_indices.Count != count)
-        {
-            _indices.Clear();
-            for (int i = 0; i < count; i++) _indices.Add(i);
-            if (_indices.Count == 0)
-            {
-                _selection.Clear();
-            }
-            else
-            {
-                foreach (var index in _selection.SelectedIndexes)
-                    if (index >= count) _selection.Deselect(index);
-                if (_selection.SelectedIndex >= count) _selection.SelectedIndex = -1;
-            }
-        }
-        if (!ReferenceEquals(_selection.Source, _indices)) _selection.Source = _indices;
-        _selection.SingleSelect = SelectionMode == SelectionMode.Single;
-    }
-
-    double EstimateAutoWidth(DataGridColumn column, List<object?> items)
-    {
+        if (_autoWidths.TryGetValue(column, out double cached)) return cached;
         int longest = column.GetHeaderText().Length;
-        int limit = Math.Min(items.Count, 2_000);
+        int limit = Math.Min(_displayItems.Count, 2_000);
         for (int i = 0; i < limit; i++)
         {
-            int length = column.GetCellText(items[i]).Length;
+            int length = column.GetCellText(_displayItems[i]).Length;
             if (length > longest) longest = length;
         }
         double width = longest * 7.5 + 20;
         if (width < 40) width = 40;
         if (width > 400) width = 400;
-        return width;
+        return _autoWidths[column] = width;
     }
 
     void EnsureColumns()
     {
         foreach (var old in _columns)
-            if (!Columns.Contains(old)) old.Owner = null;
+            if (!Columns.Contains(old))
+            {
+                old.Owner = null;
+                _autoWidths.Remove(old);
+            }
         _columns.Clear();
         foreach (var column in Columns)
         {
@@ -792,6 +791,12 @@ public sealed partial class DataGrid : Control
 
     /// <summary>A column width or sort direction changed: rebuild so layout and rows pick it up.</summary>
     internal void OnColumnLayoutChanged() => Invalidate();
+
+    internal void OnColumnContentChanged(DataGridColumn column)
+    {
+        _autoWidths.Remove(column);
+        Invalidate();
+    }
 
     void ConfigureVirtualizer(int count, double rowHeight, double headerHeight)
     {
@@ -851,14 +856,6 @@ public sealed partial class DataGrid : Control
         return start != _builtColumnStart || end != _builtColumnEnd;
     }
 
-    static bool SameSequence(List<object?> left, List<object?> right)
-    {
-        if (left.Count != right.Count) return false;
-        for (int i = 0; i < left.Count; i++)
-            if (!ReferenceEquals(left[i], right[i]) && !Equals(left[i], right[i])) return false;
-        return true;
-    }
-
     // ------------------------------------------------------------ 滚动与生命周期
 
     void OnScrolled(ScrollEvent e)
@@ -916,6 +913,10 @@ public sealed partial class DataGrid : Control
     {
         if (_root is not null) _root.LayoutCompleted -= OnLayoutCompleted;
         _root = null;
+        _sourceSnapshot = null;
+        _orderDirty = true;
+        _autoWidths.Clear();
+        ResetItemLookup();
         for (int i = 0; i < _columns.Count; i++)
         {
             if (ReferenceEquals(_columns[i].Owner, this)) _columns[i].Owner = null;

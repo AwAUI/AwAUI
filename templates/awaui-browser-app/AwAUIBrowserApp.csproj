@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk.WebAssembly">
-  <!-- AwAUI 浏览器应用：WebAssembly 宿主 + 浏览器平台 + .awaui 标记编译器。 -->
+  <!-- AwAUI 浏览器应用：WebAssembly 宿主 + 浏览器平台 + WebGL/软件渲染 + .awaui 标记编译器。 -->
   <PropertyGroup>
     <TargetFramework>net10.0-browser</TargetFramework>
     <OutputType>Exe</OutputType>
@@ -10,8 +10,9 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="AwAUI" Version="0.2.5" />
-    <PackageReference Include="AwAUI.Browser" Version="0.2.5" />
-    <PackageReference Include="AwAUI.Markup" Version="0.2.5" />
+    <PackageReference Include="AwAUI" Version="0.2.10" />
+    <PackageReference Include="AwAUI.Browser" Version="0.2.10" />
+    <PackageReference Include="AwAUI.Rhi.WebGL" Version="0.2.10" />
+    <PackageReference Include="AwAUI.Markup" Version="0.2.10" />
   </ItemGroup>
 </Project>

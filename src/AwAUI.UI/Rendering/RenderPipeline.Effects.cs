@@ -194,7 +194,7 @@ public sealed partial class RenderPipeline
 
     /// <summary>元素实际是否建立或延续 3D 渲染上下文（<c>transform-style: preserve-3d</c> 且无强制扁平化属性）。</summary>
     internal static bool UsedPreserve3D(RenderBox b) =>
-        b.HasBox && b.Kind == BoxKind.Container && b.Style is { } s
+        b.HasBox && b.Kind == BoxKind.Container && b.TranslationBasis is { } s
         && s.Display != CssDisplay.Contents
         && s.TransformStyle == CssTransformStyle.Preserve3d
         && !FlattensPreserve3D(s);
@@ -249,7 +249,9 @@ public sealed partial class RenderPipeline
     /// </summary>
     internal void EnsureEffects(RenderBox b)
     {
-        var s = b.Kind == BoxKind.AnonymousText ? null : b.Style;
+        var s = b.Kind == BoxKind.AnonymousText ? null : b.TranslationBasis;
+        if (b.TranslationSlot != 0 && (s is not { IsAnimatedSample: true } || !b.HasBox || !HasTransformStyle(s)))
+            ReleaseTranslationSlot(b);
         bool hasParentPersp = TryGetParentPerspectiveStyle(b, out var parentStyle, out var parentBorder);
         // 绝大多数元素无任何几何/滤镜/裁剪效果：直接清空并返回，不分配 BoxEffects 附加对象
         if (!hasParentPersp && (s is null || !b.HasBox || b.Kind == BoxKind.Inline || s.Display == CssDisplay.Contents
@@ -350,7 +352,7 @@ public sealed partial class RenderPipeline
         var reference = s.TransformBox is CssTransformBox.ContentBox or CssTransformBox.FillBox
             ? new Rect(b.ContentX, b.ContentY, b.ContentWidth, b.ContentHeight)
             : b.Border;
-        return CssTransforms.GetTransform(s, reference);
+        return CssTransforms.GetTransform(s, reference, b.PendingTranslation ?? s.Transform);
     }
 
     /// <summary>
@@ -995,20 +997,31 @@ public sealed partial class RenderPipeline
     bool EnterEffects(RenderBox ctx, ref EffectsScope scope) =>
         EnterEffects(ctx, ref scope, out _, out _);
 
-    bool EnterEffects(RenderBox ctx, ref EffectsScope scope, out int fxStart, out int fxEnd)
+    bool EnterEffects(RenderBox ctx, ref EffectsScope scope, out int fxStart, out int fxEnd, bool translation = false)
     {
         scope = new EffectsScope(_hitSpace, _cull, _hitClip, _hitClipShape, entered: false, transformed: false, perspectiveLayerPushed: false, visualSlotPushed: false);
         fxStart = fxEnd = _dc?.CommandByteLength ?? 0;
         EnsureEffects(ctx);
         bool hasVisualSlot = ctx.Element.HasVisualSlotOrOverride;
-        if (!ctx.HasEffects && !hasVisualSlot) return true;
+        if (!translation && ctx.TranslationSlot != 0)
+        {
+            // 子树快照会重新使用命中空间，但不能释放当前屏幕仍在引用的槽。
+            if (!_incremental) ctx.TranslationSerial = 0;
+            else ReleaseTranslationSlot(ctx);
+        }
+        if (!ctx.HasEffects && !hasVisualSlot && !translation) return true;
         if (ctx.EffectsInvisible) return false;
         var s = ctx.Style!;
         // 变换矩阵、裁剪路径与背景滤镜的形状都按绝对坐标录制在外层单元里（见 RenderBox.CacheAbsoluteContent）
-        if (hasVisualSlot || ctx.HasTransform || ctx.HasPerspectiveTransform || ctx.ClipPath is not null || ctx.BackdropFilter is not null) _absoluteContentSerial++;
+        if (translation || hasVisualSlot || ctx.HasTransform || ctx.HasPerspectiveTransform || ctx.ClipPath is not null || ctx.BackdropFilter is not null) _absoluteContentSerial++;
 
         bool visualSlotPushed = false;
-        if (hasVisualSlot)
+        if (translation)
+        {
+            RecordTranslation(ctx);
+            visualSlotPushed = true;
+        }
+        else if (hasVisualSlot)
         {
             SyncVisualSlotForPaint(ctx, out uint slotId, out uint slotGen);
             _dc?.PushVisualSlot(slotId, slotGen, ctx.Border, canNeedLayer: true);
@@ -1065,7 +1078,7 @@ public sealed partial class RenderPipeline
                                        && MathF.Floor(m.M31) == m.M31 && MathF.Floor(m.M32) == m.M32;
             if (!exactIntTranslation) _transformDepth++;
             scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: false, transformed: !exactIntTranslation, perspectiveLayerPushed: false, visualSlotPushed: visualSlotPushed);
-            _dc?.Transform(m);
+            if (!translation) _dc?.Transform(m);
             var c = _cull.TransformBounds(ctx.InverseTransform);
             _cull = c.IsFinite ? c : new Rect(-1e7f, -1e7f, 2e7f, 2e7f);
         }
@@ -1262,6 +1275,12 @@ public sealed partial class RenderPipeline
     {
         if (!_incremental || old is null || e.Parent is null || !box.HasBox || box.Kind is BoxKind.Inline or BoxKind.AnonymousText) return false;
         if (!CompositeOnlyChange(old, next)) return false;
+        QueueCompositeChange(e, box);
+        return true;
+    }
+
+    void QueueCompositeChange(Element e, RenderBox box)
+    {
         DamageBox(box);
         // 合成进父盒的录制单元：块中行内的块级盒的父元素是行内元素（没有盒），要作废最近的有盒的祖先
         var parent = e.Parent;
@@ -1269,7 +1288,6 @@ public sealed partial class RenderPipeline
         if (parent?.Render is { } pb) InvalidateCache(pb);
         _compositeChanged.Add(box);
         _scrollRepaint = true;   // 没有脏标记也要重画（与滚动的几何平移相同的机制；样式阶段在帧内，本帧就会绘制）
-        return true;
     }
 
     /// <summary>
@@ -1304,7 +1322,9 @@ public sealed partial class RenderPipeline
     readonly HashSet<Element> _compositeParents = new();
 
     /// <summary>绘制前：只改了合成属性的盒按新效果更新墨迹（内容墨迹不变），祖先的墨迹按父节点去重后合并（避免同父多动画 O(N²)）。</summary>
-    void ApplyCompositeChanges()
+    void ApplyCompositeChanges() => ApplyCompositeChanges(preparedTranslations: false);
+
+    void ApplyCompositeChanges(bool preparedTranslations)
     {
         int count = _compositeChanged.Count;
         if (count == 0) return;
@@ -1314,7 +1334,7 @@ public sealed partial class RenderPipeline
             _compositeChanged.Clear();
             var e = b.Element;
             if (!e.IsAttached || !ReferenceEquals(e.Root, _root) || !b.HasBox) return;
-            FinishInk(b, b.ContentInk);
+            FinishCompositeInk(b, preparedTranslations);
             if (e.Parent is { } p) RecomputeInkUpward(p);
             return;
         }
@@ -1325,7 +1345,7 @@ public sealed partial class RenderPipeline
             var b = _compositeChanged[i];
             var e = b.Element;
             if (!e.IsAttached || !ReferenceEquals(e.Root, _root) || !b.HasBox) continue;
-            FinishInk(b, b.ContentInk);
+            FinishCompositeInk(b, preparedTranslations);
             if (e.Parent is { } p)
             {
                 if (!multiParent)
@@ -1350,6 +1370,19 @@ public sealed partial class RenderPipeline
         }
         foreach (var p in _compositeParents) RecomputeInkUpward(p);
         _compositeParents.Clear();
+    }
+
+    void FinishCompositeInk(RenderBox box, bool preparedTranslations)
+    {
+        var ink = box.ContentInk;
+        if (!preparedTranslations || _inlineFilterAtomics.Count != 0 || box.HasVisualMatrix)
+        {
+            FinishInk(box, ink);
+            return;
+        }
+        // 预检已更新效果。保留原来 ContentInkLocal，避免再次进入完整的特效与 3D 检查。
+        if (box.HasTransform && (ink.Width > 0 || ink.Height > 0)) ink = ink.TransformBounds(box.Transform);
+        box.Ink = ink.IsFinite ? ink : Rect.FromLTRB(-1e7f, -1e7f, 1e7f, 1e7f);
     }
 
     // ------------------------------------------------------------ 命中测试
