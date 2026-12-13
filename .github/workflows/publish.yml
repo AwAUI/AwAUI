@@ -1,95 +1,20 @@
 name: Publish NuGet
-run-name: AwAUI.Cli 0.2.8 / ${{ inputs.dry_run && 'website smoke' || 'publish only CLI' }}
-
+run-name: AwAUI.Cli 0.2.9 / website smoke only
 on:
   workflow_dispatch:
     inputs:
       version:
         type: string
         required: true
-        default: '0.2.8'
+        default: '0.2.9'
       dry_run:
         type: boolean
         required: true
         default: true
-
-permissions:
-  contents: read
-
-concurrency:
-  group: nuget-publish
-  cancel-in-progress: false
-
+permissions: {}
 jobs:
-  pack:
-    if: inputs.dry_run == false && inputs.version == '0.2.8' && github.ref == 'refs/heads/release/awaui-cli-0.2.8-80e4dfc1'
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: |
-            10.0.x
-            11.0.x
-      - name: Pack only AwAUI.Cli and smoke test outside checkout
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $feed = Join-Path $env:GITHUB_WORKSPACE 'artifacts/packages'
-          dotnet pack src/tools/AwAUI.Cli/AwAUI.Cli.csproj -c Release -p:ContinuousIntegrationBuild=true -p:Version=0.2.8 -p:RepositoryCommit=$env:GITHUB_SHA -o $feed
-          if ((Get-ChildItem $feed -Filter '*.nupkg').Count -ne 1) { throw 'Unexpected package count' }
-          Get-FileHash (Join-Path $feed 'AwAUI.Cli.0.2.8.nupkg') | Format-List
-          Set-Location $env:RUNNER_TEMP
-          dotnet tool install --tool-path ./cli AwAUI.Cli --version 0.2.8 --source $feed
-          if ((./cli/awaui --version) -ne 'awaui 0.2.8') { throw 'Incorrect version' }
-          ./cli/awaui new LocalSmoke
-          ./cli/awaui agent init LocalSmoke
-          if (!(Test-Path 'LocalSmoke/.claude/skills/awaui-debug/SKILL.md')) { throw 'No skill' }
-      - uses: actions/upload-artifact@v7
-        with:
-          name: cli-only
-          path: |
-            artifacts/packages/AwAUI.Cli.0.2.8.nupkg
-            artifacts/packages/AwAUI.Cli.0.2.8.snupkg
-          if-no-files-found: error
-          retention-days: 7
-
-  publish:
-    needs: pack
-    if: inputs.dry_run == false && inputs.version == '0.2.8' && github.ref == 'refs/heads/release/awaui-cli-0.2.8-80e4dfc1'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: cli-only
-          path: artifacts/packages
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: 11.0.x
-      - name: NuGet login
-        id: login
-        uses: NuGet/login@v1.2.0
-        with:
-          user: ${{ vars.NUGET_USER }}
-      - name: Publish only AwAUI.Cli 0.2.8
-        shell: bash
-        env:
-          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
-        run: |
-          set -euo pipefail
-          dotnet nuget push artifacts/packages/AwAUI.Cli.0.2.8.nupkg \
-            --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json \
-            --symbol-api-key "$NUGET_API_KEY" --symbol-source https://api.nuget.org/v3/index.json
-
   website:
-    if: inputs.dry_run == true && inputs.version == '0.2.8'
+    if: inputs.dry_run == true && inputs.version == '0.2.9'
     permissions: {}
     strategy:
       fail-fast: false
@@ -128,7 +53,7 @@ jobs:
             $binary = (Get-Command awaui -CommandType Application | Select-Object -First 1).Source
             if ((Split-Path $binary) -ne (Resolve-Path $tools).Path) { throw "Unexpected tool: $binary" }
             $version = awaui --version
-            if ($version -ne 'awaui 0.2.8') { throw "Bad version: $version" }
+            if ($version -ne 'awaui 0.2.9') { throw "Bad version: $version" }
             Write-Host "PASS install $i / $version"
           }
           awaui new SmokeApp
