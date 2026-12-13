@@ -2,6 +2,28 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.2.11] - 2026-12-14
+
+### 新增
+
+- **DevTools 性能、CPU、内存与内存泄漏追踪面板（#21）**：
+  - `AwAUI.Diagnostics` 与 `AwAUI.UI` 协议/采集层新增 1s 滑动窗口 FPS、平均 / P95 / 最大帧耗时、进程 CPU 占用率采样（`ProcessCpuSampler`，Browser/WASI 及受限环境优雅降级为 `null`）、工作集与私有内存、GC Gen0/1/2 回收次数与分配速率、存活 `Element` / `Component` / `Bitmap` 统计，以及轻量级快照捕获、两次快照 Diff、连续 3+ 次单调增长泄漏趋势告警与手动触发 GC。
+  - 新增协议方法 `Perf.getMetrics`、`Perf.clearHistory`、`Resources.takeMemorySnapshot`、`Resources.diffMemorySnapshots`、`Resources.forceGc`，并扩展 `Perf.frame` / `Perf.stopRecording` / `Resources.getMemory()` 输出。
+  - 内置 `AwAUI.DevTools`（F12）新增 **Performance（性能）** 与 **Memory（内存）** 面板，支持实时帧率与阶段耗时可视化、录制与快照对比泄漏排查。
+
+### 修复
+
+- **嵌套 `DisplayList` 亚像素抗锯齿裁剪一致性（#23）**：
+  - 在 `DrawingContext` 引入尺度无关的保守裁剪交集（`IntersectConservative`），当裁剪框与图元在浮点空间相接或不相交但存在亚像素抗锯齿/取整共同像素覆盖时，保留贴近临界边界、严格位于 `clip` 内侧的非空细带，避免 `DisplayList.Bounds` 坍缩丢失边缘（同时保持重叠区间的紧致边界不变，并对 `scale < 1`、`antiAlias: false` 与 `PushLayer`/`PopLayer` 均成立）。
+  - 在软件光栅器 `RasterContext.IntersectsChildBounds` 与 GPU `FrameRecorder.IntersectsChildBounds` 中补充 `localBounds.IsEmpty` 守卫，消除空包围盒 `Inflate(1f)` 导致的剔除误判。
+- **WebView2 Profile 环境复用与生命周期加固（#18）**：
+  - 按 `(UI 线程, UserDataFolder)` 复用 `ICoreWebView2Environment` 并支持通过 `ICoreWebView2Environment10` + `ICoreWebView2ControllerOptions` 配置 InPrivate 模式。
+  - 移除异步回调失败分支对借用 COM 指针的误释放；失败缓存项改用身份校验立即移除避免阻塞并发重试；空白 `ProfileDirectory` 统一归一化为默认目录。
+- **WebView 导航结果元数据规范化（#19）**：
+  - 将 `WebNavigationCompletedEventArgs.HttpStatusCode` 改为可空 `int?` 并与 `IsSuccess` 解耦；Win32 后端通过 `ICoreWebView2NavigationCompletedEventArgs2::get_HttpStatusCode` 读取主文档 HTTP 状态码，并在 Windows、Linux、macOS、iOS、Android 与 HarmonyOS 后端暴露可选平台原生错误码 `PlatformErrorCode`。
+- **WebView 启动诊断与 `[STAThread]` 检测（#20）**：
+  - 在 Win32 WebView2 初始化前检测非 STA UI 线程并上报结构化 `WebViewFailureReason.ThreadingModelUnsupported`；在 `WebViewController.FailureMessage` 及后续 `EvaluateScriptAsync` 失败中保留详细错误信息；将 `samples/WebViewDemo` 更新为显式 `[STAThread] Main`。
+
 ## [0.2.10] - 2026-12-14
 
 ### 新增
