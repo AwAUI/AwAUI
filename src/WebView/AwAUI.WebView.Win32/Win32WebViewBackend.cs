@@ -19,6 +19,8 @@ namespace AwAUI.WebView.Win32;
 public sealed unsafe class Win32WebViewBackend : WebViewBackend
 {
     static readonly object s_loadGate = new();
+    internal static readonly WebView2EnvironmentCache s_environmentCache =
+        new(ptr => WebView2Com.AddRef(ptr), ptr => { WebView2Com.Release(ptr); });
     static IntPtr s_embeddedModule;
     static IntPtr s_createEnvInternal;
 
@@ -132,6 +134,7 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
     IntPtr _controller;
     IntPtr _controller2;
     IntPtr _webView;
+    WebView2EnvironmentCache.Lease? _environmentLease;
     bool _disposed;
 
     internal Win32WebViewInstance(WebViewCreationOptions options, IWebViewEvents events)
@@ -161,33 +164,18 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
 
     internal async Task InitializeAsync(IntPtr createEnvFn, CancellationToken ct)
     {
-        // 1. 创建 ICoreWebView2Environment（不使用 RunContinuationsAsynchronously / ConfigureAwait(false)，保留 UI STA 线程亲和）
-        var envTcs = new TaskCompletionSource<IntPtr>();
-        var envCb = WebView2ComCallback.CreateCompletedHandler(WebView2Guids.CreateEnvironmentCompletedHandler, (hr, envPtr) =>
+        // 1. 按 UserDataFolder 共享环境，调用与后续控制器创建仍保持 UI STA 线程亲和
+        string? userDataFolder = WebView2EnvironmentCache.NormalizeUserDataFolder(_options.ProfileDirectory);
+        WebView2EnvironmentCache.Lease environmentLease = await Win32WebViewBackend.s_environmentCache.AcquireAsync(
+            userDataFolder,
+            () => CreateEnvironmentAsync(createEnvFn, userDataFolder),
+            ct);
+        if (!TryAdoptEnvironmentLease(environmentLease, _disposed, ct, out _environment))
         {
-            if (hr < 0 || envPtr == IntPtr.Zero)
-            {
-                envTcs.TrySetException(new WebViewInitializationException(WebViewFailureReason.InternalError, $"CreateWebView2Environment failed: 0x{hr:X8}"));
-                return;
-            }
-            var addRef = (delegate* unmanaged[Stdcall]<IntPtr, uint>)WebView2Com.GetVtableSlot(envPtr, WebView2VtableSlots.IUnknown_AddRef);
-            addRef(envPtr);
-            if (_disposed || !envTcs.TrySetResult(envPtr))
-                WebView2Com.Release(envPtr);
-        });
-
-        int callHr;
-        var createEnv = (delegate* unmanaged[Stdcall]<int, int, char*, IntPtr, IntPtr, int>)createEnvFn;
-        fixed (char* userData = _options.ProfileDirectory)
-        {
-            callHr = createEnv(1, 0, _options.ProfileDirectory is null ? null : userData, IntPtr.Zero, envCb.ComPointer);
+            throw new OperationCanceledException("WebView2 instance was disposed during initialization.");
         }
-        envCb.ReleaseManagedRef();
-        if (callHr < 0)
-            throw new WebViewInitializationException(WebViewFailureReason.InternalError, $"CreateWebViewEnvironmentWithOptionsInternal returned 0x{callHr:X8}.");
 
-        using (ct.Register(static s => ((TaskCompletionSource<IntPtr>)s!).TrySetCanceled(), envTcs))
-            _environment = await envTcs.Task;
+        _environmentLease = environmentLease;
 
         // 2. 创建 ICoreWebView2Controller
         var ctrlTcs = new TaskCompletionSource<IntPtr>();
@@ -198,25 +186,40 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
                 ctrlTcs.TrySetException(new WebViewInitializationException(WebViewFailureReason.InternalError, $"CreateCoreWebView2Controller failed: 0x{hr:X8}"));
                 return;
             }
-            var addRef = (delegate* unmanaged[Stdcall]<IntPtr, uint>)WebView2Com.GetVtableSlot(ctrlPtr, WebView2VtableSlots.IUnknown_AddRef);
-            addRef(ctrlPtr);
+            WebView2Com.AddRef(ctrlPtr);
             if (_disposed || !ctrlTcs.TrySetResult(ctrlPtr))
             {
-                var closeFn = (delegate* unmanaged[Stdcall]<IntPtr, int>)WebView2Com.GetVtableSlot(ctrlPtr, WebView2VtableSlots.Controller_Close);
-                closeFn(ctrlPtr);
-                WebView2Com.Release(ctrlPtr);
+                CloseController(ctrlPtr);
             }
         });
 
-        var createCtrl = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, int>)
-            WebView2Com.GetVtableSlot(_environment, WebView2VtableSlots.Env_CreateCoreWebView2Controller);
-        int ctrlHr = createCtrl(_environment, _hostHwnd, ctrlCb.ComPointer);
-        ctrlCb.ReleaseManagedRef();
+        int ctrlHr = 0;
+        try
+        {
+            ctrlHr = CreateController(ctrlCb.ComPointer);
+        }
+        finally
+        {
+            ctrlCb.ReleaseManagedRef();
+        }
+
+        WebViewInitializationException? controllerCallError = null;
         if (ctrlHr < 0)
-            throw new WebViewInitializationException(WebViewFailureReason.InternalError, $"CreateCoreWebView2Controller returned 0x{ctrlHr:X8}.");
+        {
+            controllerCallError = new WebViewInitializationException(WebViewFailureReason.InternalError,
+                $"CreateCoreWebView2Controller returned 0x{ctrlHr:X8}.");
+            ctrlTcs.TrySetException(controllerCallError);
+        }
 
         using (ct.Register(static s => ((TaskCompletionSource<IntPtr>)s!).TrySetCanceled(), ctrlTcs))
             _controller = await ctrlTcs.Task;
+
+        if (controllerCallError is not null)
+        {
+            CloseController(_controller);
+            _controller = IntPtr.Zero;
+            throw controllerCallError;
+        }
 
         // 3. 获取 ICoreWebView2 与可选 ICoreWebView2Controller2
         _webView = GetCoreWebView2(_controller);
@@ -225,6 +228,116 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             _controller2 = ctrl2;
 
         ApplySettingsAndWireEvents();
+    }
+
+    internal static bool TryAdoptEnvironmentLease(
+        WebView2EnvironmentCache.Lease environmentLease,
+        bool isDisposed,
+        CancellationToken cancellationToken,
+        out IntPtr environment)
+    {
+        if (isDisposed || cancellationToken.IsCancellationRequested)
+        {
+            environmentLease.Dispose();
+            cancellationToken.ThrowIfCancellationRequested();
+            environment = IntPtr.Zero;
+            return false;
+        }
+
+        environment = environmentLease.Environment;
+        return true;
+    }
+
+    int CreateController(IntPtr completionHandler)
+    {
+        if (!_options.IsIncognito)
+        {
+            var createController = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, int>)
+                WebView2Com.GetVtableSlot(_environment, WebView2VtableSlots.Env_CreateCoreWebView2Controller);
+            return createController(_environment, _hostHwnd, completionHandler);
+        }
+
+        int environment10Hr = WebView2Com.QueryInterface(
+            _environment,
+            WebView2Guids.ICoreWebView2Environment10,
+            out IntPtr environment10);
+        if (environment10Hr < 0 || environment10 == IntPtr.Zero)
+        {
+            WebView2Com.Release(environment10);
+            throw new WebViewInitializationException(WebViewFailureReason.InternalError,
+                "The installed WebView2 Runtime does not support InPrivate profiles. Update it to version 1.0.1210.39 or later.");
+        }
+
+        IntPtr controllerOptions = IntPtr.Zero;
+        try
+        {
+            var createOptions = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)
+                WebView2Com.GetVtableSlot(environment10, WebView2VtableSlots.Env10_CreateCoreWebView2ControllerOptions);
+            int optionsHr = createOptions(environment10, &controllerOptions);
+            if (optionsHr < 0 || controllerOptions == IntPtr.Zero)
+                throw new WebViewInitializationException(WebViewFailureReason.InternalError,
+                    $"CreateCoreWebView2ControllerOptions failed: 0x{optionsHr:X8}.");
+
+            var setPrivateMode = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)
+                WebView2Com.GetVtableSlot(controllerOptions, WebView2VtableSlots.ControllerOptions_put_IsInPrivateModeEnabled);
+            int privateModeHr = setPrivateMode(controllerOptions, 1);
+            if (privateModeHr < 0)
+                throw new WebViewInitializationException(WebViewFailureReason.InternalError,
+                    $"Enabling the WebView2 InPrivate profile failed: 0x{privateModeHr:X8}.");
+
+            var createController = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr, int>)
+                WebView2Com.GetVtableSlot(environment10, WebView2VtableSlots.Env10_CreateCoreWebView2ControllerWithOptions);
+            return createController(environment10, _hostHwnd, controllerOptions, completionHandler);
+        }
+        finally
+        {
+            WebView2Com.Release(controllerOptions);
+            WebView2Com.Release(environment10);
+        }
+    }
+
+    async Task<IntPtr> CreateEnvironmentAsync(IntPtr createEnvFn, string? userDataFolder)
+    {
+        var envTcs = new TaskCompletionSource<IntPtr>();
+        var envCb = WebView2ComCallback.CreateCompletedHandler(WebView2Guids.CreateEnvironmentCompletedHandler, (hr, envPtr) =>
+        {
+            if (hr < 0 || envPtr == IntPtr.Zero)
+            {
+                envTcs.TrySetException(new WebViewInitializationException(WebViewFailureReason.InternalError, $"CreateWebView2Environment failed: 0x{hr:X8}"));
+                return;
+            }
+            WebView2Com.AddRef(envPtr);
+            if (!envTcs.TrySetResult(envPtr))
+                WebView2Com.Release(envPtr);
+        });
+
+        int callHr;
+        var createEnv = (delegate* unmanaged[Stdcall]<int, int, char*, IntPtr, IntPtr, int>)createEnvFn;
+        fixed (char* userData = userDataFolder)
+        {
+            callHr = createEnv(1, 0, userDataFolder is null ? null : userData, IntPtr.Zero, envCb.ComPointer);
+        }
+        envCb.ReleaseManagedRef();
+        if (callHr < 0)
+        {
+            var exception = new WebViewInitializationException(WebViewFailureReason.InternalError,
+                $"CreateWebViewEnvironmentWithOptionsInternal returned 0x{callHr:X8}.");
+            if (!envTcs.TrySetException(exception) && envTcs.Task.Status == TaskStatus.RanToCompletion)
+            {
+                WebView2Com.Release(envTcs.Task.Result);
+                throw exception;
+            }
+        }
+
+        return await envTcs.Task;
+    }
+
+    static void CloseController(IntPtr controller)
+    {
+        var closeFn = (delegate* unmanaged[Stdcall]<IntPtr, int>)
+            WebView2Com.GetVtableSlot(controller, WebView2VtableSlots.Controller_Close);
+        closeFn(controller);
+        WebView2Com.Release(controller);
     }
 
     static IntPtr GetCoreWebView2(IntPtr controller)
@@ -590,7 +703,7 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
         WebView2Com.Release(_controller2); _controller2 = IntPtr.Zero;
         WebView2Com.Release(_webView); _webView = IntPtr.Zero;
         WebView2Com.Release(_controller); _controller = IntPtr.Zero;
-        WebView2Com.Release(_environment); _environment = IntPtr.Zero;
+        _environmentLease?.Dispose(); _environmentLease = null; _environment = IntPtr.Zero;
         if (_hostHwnd != IntPtr.Zero)
         {
             if (_prevWndProc != IntPtr.Zero)

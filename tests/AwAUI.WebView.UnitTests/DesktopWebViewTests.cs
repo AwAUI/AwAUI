@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using AwAUI;
 using AwAUI.Desktop;
 using AwAUI.MacOS;
@@ -96,6 +99,9 @@ public sealed class DesktopWebViewTests
         Assert.Equal(1, WebView2VtableSlots.IUnknown_AddRef);
         Assert.Equal(2, WebView2VtableSlots.IUnknown_Release);
         Assert.Equal(3, WebView2VtableSlots.Env_CreateCoreWebView2Controller);
+        Assert.Equal(20, WebView2VtableSlots.Env10_CreateCoreWebView2ControllerOptions);
+        Assert.Equal(21, WebView2VtableSlots.Env10_CreateCoreWebView2ControllerWithOptions);
+        Assert.Equal(6, WebView2VtableSlots.ControllerOptions_put_IsInPrivateModeEnabled);
         Assert.Equal(6, WebView2VtableSlots.Controller_put_Bounds);
         Assert.Equal(12, WebView2VtableSlots.Controller_MoveFocus);
         Assert.Equal(13, WebView2VtableSlots.Controller_add_MoveFocusRequested);
@@ -115,6 +121,164 @@ public sealed class DesktopWebViewTests
         Assert.Equal(6, WebView2VtableSlots.Settings_put_IsWebMessageEnabled);
         Assert.Equal(8, WebView2VtableSlots.NewWindowArgs_get_IsUserInitiated);
         Assert.Equal(6, WebView2VtableSlots.NavCompletedArgs2_get_HttpStatusCode);
+    }
+
+    [Fact]
+    public async Task WebView2_environment_cache_shares_creation_for_the_same_profile()
+    {
+        int addRefCount = 0;
+        int releaseCount = 0;
+        int createCount = 0;
+        var cache = new WebView2EnvironmentCache(_ => addRefCount++, _ => releaseCount++);
+        var environmentSource = new TaskCompletionSource<IntPtr>();
+        string profile = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "awaui-cache-profile"));
+
+        Task<WebView2EnvironmentCache.Lease> first = cache.AcquireAsync(
+            profile,
+            () => { createCount++; return environmentSource.Task; },
+            CancellationToken.None);
+        Task<WebView2EnvironmentCache.Lease> second = cache.AcquireAsync(
+            profile + Path.DirectorySeparatorChar,
+            () => { createCount++; return environmentSource.Task; },
+            CancellationToken.None);
+
+        Assert.Equal(1, createCount);
+        environmentSource.SetResult(new IntPtr(123));
+        WebView2EnvironmentCache.Lease firstLease = await first;
+        WebView2EnvironmentCache.Lease secondLease = await second;
+
+        Assert.Equal(firstLease.Environment, secondLease.Environment);
+        Assert.Equal(2, addRefCount);
+
+        firstLease.Dispose();
+        Assert.Equal(1, releaseCount);
+        secondLease.Dispose();
+        Assert.Equal(3, releaseCount);
+    }
+
+    [Fact]
+    public async Task WebView2_environment_cache_keeps_profiles_isolated()
+    {
+        int createCount = 0;
+        int releaseCount = 0;
+        var cache = new WebView2EnvironmentCache(_ => { }, _ => releaseCount++);
+        string profile = Path.Combine(Path.GetTempPath(), "awaui-profile-" + Guid.NewGuid().ToString("N"));
+
+        WebView2EnvironmentCache.Lease first = await cache.AcquireAsync(
+            Path.Combine(profile, "first"),
+            () => Task.FromResult(new IntPtr(++createCount)),
+            CancellationToken.None);
+        WebView2EnvironmentCache.Lease second = await cache.AcquireAsync(
+            Path.Combine(profile, "second"),
+            () => Task.FromResult(new IntPtr(++createCount)),
+            CancellationToken.None);
+
+        Assert.NotEqual(first.Environment, second.Environment);
+        Assert.Equal(2, createCount);
+
+        first.Dispose();
+        second.Dispose();
+        Assert.Equal(4, releaseCount);
+    }
+
+    [Fact]
+    public async Task WebView2_environment_cache_retries_after_creation_failure_before_all_waiters_unwind()
+    {
+        int createCount = 0;
+        var cache = new WebView2EnvironmentCache(_ => { }, _ => { });
+        var environmentSource = new TaskCompletionSource<IntPtr>();
+        string profile = Path.Combine(Path.GetTempPath(), "awaui-failed-profile-" + Guid.NewGuid().ToString("N"));
+        var queuedContext = new QueuedSynchronizationContext();
+        SynchronizationContext? originalContext = SynchronizationContext.Current;
+
+        Task<WebView2EnvironmentCache.Lease> first;
+        Task<WebView2EnvironmentCache.Lease> second;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(null);
+            first = cache.AcquireAsync(
+                profile,
+                () => { createCount++; return environmentSource.Task; },
+                CancellationToken.None);
+
+            SynchronizationContext.SetSynchronizationContext(queuedContext);
+            second = cache.AcquireAsync(
+                profile,
+                () => { createCount++; return Task.FromResult(new IntPtr(456)); },
+                CancellationToken.None);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(originalContext);
+        }
+
+        environmentSource.SetException(new InvalidOperationException("Environment creation failed."));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => first);
+
+        WebView2EnvironmentCache.Lease retryLease = await cache.AcquireAsync(
+            profile,
+            () => { createCount++; return Task.FromResult(new IntPtr(789)); },
+            CancellationToken.None);
+
+        queuedContext.RunPending();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => second);
+
+        WebView2EnvironmentCache.Lease sharedLease = await cache.AcquireAsync(
+            profile,
+            () => { createCount++; return Task.FromResult(new IntPtr(999)); },
+            CancellationToken.None);
+
+        Assert.Equal(2, createCount);
+        Assert.Equal(retryLease.Environment, sharedLease.Environment);
+        retryLease.Dispose();
+        sharedLease.Dispose();
+    }
+
+    [Fact]
+    public void WebView2_environment_cache_treats_blank_profile_directories_as_default()
+    {
+        Assert.Null(WebView2EnvironmentCache.NormalizeUserDataFolder(null));
+        Assert.Null(WebView2EnvironmentCache.NormalizeUserDataFolder(string.Empty));
+        Assert.Null(WebView2EnvironmentCache.NormalizeUserDataFolder(" \t "));
+    }
+
+    [Fact]
+    public async Task WebView2_environment_cache_releases_an_unleased_environment_after_cancellation()
+    {
+        int releaseCount = 0;
+        var cache = new WebView2EnvironmentCache(_ => { }, _ => releaseCount++);
+        var environmentSource = new TaskCompletionSource<IntPtr>();
+        using var cancellation = new CancellationTokenSource();
+
+        Task<WebView2EnvironmentCache.Lease> acquisition = cache.AcquireAsync(
+            Path.Combine(Path.GetTempPath(), "awaui-cancelled-profile"),
+            () => environmentSource.Task,
+            cancellation.Token);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => acquisition);
+
+        environmentSource.SetResult(new IntPtr(456));
+        await Task.Yield();
+
+        Assert.Equal(1, releaseCount);
+    }
+
+    [Fact]
+    public async Task Disposed_webview_releases_an_environment_lease_before_adopting_it()
+    {
+        int releaseCount = 0;
+        var cache = new WebView2EnvironmentCache(_ => { }, _ => releaseCount++);
+        WebView2EnvironmentCache.Lease lease = await cache.AcquireAsync(
+            Path.Combine(Path.GetTempPath(), "awaui-disposed-profile"),
+            () => Task.FromResult(new IntPtr(789)),
+            CancellationToken.None);
+
+        bool adopted = Win32WebViewInstance.TryAdoptEnvironmentLease(
+            lease, true, CancellationToken.None, out IntPtr environment);
+
+        Assert.False(adopted);
+        Assert.Equal(IntPtr.Zero, environment);
+        Assert.Equal(2, releaseCount);
     }
 
     [Fact]
@@ -149,9 +313,29 @@ public sealed class DesktopWebViewTests
                 Assert.IsType<Win32WebViewBackend>(DesktopWebView.CreateBackend());
             }
         }
+
         finally
         {
             WebViewRegistry.Reset();
+        }
+    }
+}
+
+sealed class QueuedSynchronizationContext : SynchronizationContext
+{
+    readonly ConcurrentQueue<(SendOrPostCallback Callback, object? State)> _posted = new();
+
+    public override void Post(SendOrPostCallback callback, object? state) =>
+        _posted.Enqueue((callback, state));
+
+    public void RunPending()
+    {
+        while (_posted.TryDequeue(out var work))
+        {
+            SynchronizationContext? previous = Current;
+            SetSynchronizationContext(this);
+            try { work.Callback(work.State); }
+            finally { SetSynchronizationContext(previous); }
         }
     }
 }
