@@ -14,6 +14,14 @@ using AwAUI.X11;
 
 namespace AwAUI.WebView.Linux;
 
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct GError
+{
+    public uint Domain;
+    public int Code;
+    public byte* Message;
+}
+
 /// <summary>
 /// Linux WebKitGTK 后端（design/31 §4.3，D56 方案 A）：
 /// 自动识别宿主窗口类型——
@@ -426,7 +434,15 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
             inst._lastLoadFailed = true;
             string url = WebKitGtkNative.ReadUtf8(failingUri);
             if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) uri = new Uri("about:blank");
-            inst._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: false, errorMessage: "Navigation failed."));
+            var nativeError = (GError*)error;
+            string errorMessage = nativeError == null ? string.Empty : WebKitGtkNative.ReadUtf8(nativeError->Message);
+            if (string.IsNullOrEmpty(errorMessage)) errorMessage = "Navigation failed.";
+            int? platformErrorCode = nativeError == null ? null : nativeError->Code;
+            inst._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(
+                uri,
+                isSuccess: false,
+                errorMessage: errorMessage,
+                platformErrorCode: platformErrorCode));
         }
         catch { }
         return 0;

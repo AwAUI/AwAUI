@@ -337,7 +337,11 @@ internal sealed class IosWebViewInstance : WebViewInstance
             if (!TryGetOwner(out var owner)) return;
             string urlStr = webView.Url?.AbsoluteString ?? "about:blank";
             if (!Uri.TryCreate(urlStr, UriKind.Absolute, out var uri)) uri = new Uri("about:blank");
-            owner._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, isSuccess: false, errorMessage: error?.LocalizedDescription));
+            owner._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(
+                uri,
+                isSuccess: false,
+                errorMessage: error?.LocalizedDescription,
+                platformErrorCode: error is null ? null : unchecked((int)error.Code)));
         }
     }
 

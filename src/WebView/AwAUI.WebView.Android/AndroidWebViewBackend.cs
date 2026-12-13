@@ -97,6 +97,7 @@ internal sealed class AndroidWebViewInstance : WebViewInstance
     PortCallback? _portCallback;
     string? _lastNavigationError;
     int? _lastNavigationHttpStatusCode;
+    int? _lastNavigationPlatformErrorCode;
     bool _disposed;
 
     internal AndroidWebViewInstance(AndroidWindow window, WebViewCreationOptions options, IWebViewEvents events)
@@ -461,6 +462,7 @@ internal sealed class AndroidWebViewInstance : WebViewInstance
             if (_owner._disposed) return;
             _owner._lastNavigationError = null;
             _owner._lastNavigationHttpStatusCode = null;
+            _owner._lastNavigationPlatformErrorCode = null;
             _owner.InjectBridgeAndPreloadScripts(url ?? "about:blank", attachPort: false);
         }
 
@@ -468,7 +470,10 @@ internal sealed class AndroidWebViewInstance : WebViewInstance
         {
             base.OnReceivedError(view, request, error);
             if (!_owner._disposed && request is { IsForMainFrame: true })
+            {
                 _owner._lastNavigationError = error?.Description?.ToString() ?? "Navigation failed.";
+                _owner._lastNavigationPlatformErrorCode = error?.ErrorCode;
+            }
         }
 
         public override void OnReceivedHttpError(
@@ -491,10 +496,17 @@ internal sealed class AndroidWebViewInstance : WebViewInstance
             if (!Uri.TryCreate(resolved, UriKind.Absolute, out var uri)) uri = new Uri("about:blank");
             string? err = _owner._lastNavigationError;
             int? statusCode = _owner._lastNavigationHttpStatusCode;
+            int? platformErrorCode = _owner._lastNavigationPlatformErrorCode;
             _owner._lastNavigationError = null;
             _owner._lastNavigationHttpStatusCode = null;
+            _owner._lastNavigationPlatformErrorCode = null;
             _owner._events.OnHistoryStateChanged(_owner._webView.CanGoBack(), _owner._webView.CanGoForward());
-            _owner._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(uri, err is null, statusCode, err));
+            _owner._events.OnNavigationCompleted(new WebNavigationCompletedEventArgs(
+                uri,
+                err is null,
+                statusCode,
+                err,
+                platformErrorCode));
         }
 
         public override AndroidWebResourceResponse? ShouldInterceptRequest(AndroidWebView? view, IWebResourceRequest? request)
