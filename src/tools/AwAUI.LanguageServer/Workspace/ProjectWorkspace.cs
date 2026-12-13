@@ -39,7 +39,8 @@ public sealed record ComponentPropSummary(
     string? Documentation,
     string? DeclaringFilePath,
     int DeclaringLine,
-    int DeclaringColumn);
+    int DeclaringColumn,
+    IReadOnlyList<string>? EnumValues = null);
 
 /// <summary>Compiled projection snapshot for a single <c>.awaui</c> document.</summary>
 public sealed class ProjectedDocument
@@ -1221,6 +1222,7 @@ internal sealed class RoslynComponentCatalog : ComponentCatalog
                 if (!seen.Add(p.Name)) continue;
 
                 PropKind kind = ClassifyPropByName(p.Type, nodeType);
+                IReadOnlyList<string>? enumValues = ExtractEnumMemberNames(p.Type);
                 string? declPath = null;
                 int declLine = 0;
                 int declCol = 0;
@@ -1241,7 +1243,8 @@ internal sealed class RoslynComponentCatalog : ComponentCatalog
                     Documentation: ProjectContext.ExtractXmlSummary(p.GetDocumentationCommentXml()),
                     DeclaringFilePath: declPath,
                     DeclaringLine: declLine,
-                    DeclaringColumn: declCol));
+                    DeclaringColumn: declCol,
+                    EnumValues: enumValues));
             }
         }
 
@@ -1286,8 +1289,12 @@ internal sealed class RoslynComponentCatalog : ComponentCatalog
     {
         if (type.SpecialType == SpecialType.System_String || type.Name is "ClassValue" or "StyleValue")
             return PropKind.String;
-        if (type.SpecialType == SpecialType.System_Boolean)
+        if (type.SpecialType == SpecialType.System_Boolean
+            || (type is INamedTypeSymbol nt && nt.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
+                && nt.TypeArguments.Length == 1 && nt.TypeArguments[0].SpecialType == SpecialType.System_Boolean))
+        {
             return PropKind.Bool;
+        }
         if (type.Name == "NodeList")
             return PropKind.Slot;
         if (type is INamedTypeSymbol del && del.TypeKind == TypeKind.Delegate && del.DelegateInvokeMethod is IMethodSymbol invoke)
@@ -1297,6 +1304,29 @@ internal sealed class RoslynComponentCatalog : ComponentCatalog
             return PropKind.Delegate;
         }
         return PropKind.Other;
+    }
+
+    static IReadOnlyList<string>? ExtractEnumMemberNames(ITypeSymbol type)
+    {
+        ITypeSymbol unwrapped = type;
+        if (type is INamedTypeSymbol nt
+            && nt.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
+            && nt.TypeArguments.Length == 1)
+        {
+            unwrapped = nt.TypeArguments[0];
+        }
+
+        if (unwrapped.TypeKind != TypeKind.Enum)
+            return null;
+
+        var names = new List<string>();
+        foreach (IFieldSymbol field in unwrapped.GetMembers().OfType<IFieldSymbol>())
+        {
+            if (field.IsStatic && field.HasConstantValue && field.DeclaredAccessibility == Accessibility.Public)
+                names.Add(field.Name);
+        }
+
+        return names.Count > 0 ? names : null;
     }
 
     internal static bool DerivesFrom(ITypeSymbol? type, INamedTypeSymbol targetBase)

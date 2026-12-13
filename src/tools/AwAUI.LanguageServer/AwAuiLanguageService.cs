@@ -270,13 +270,14 @@ public sealed class AwAuiLanguageService
         // 4. Inside an open tag (supports multi-line open tags!)
         if (TryGetAstOrTextOpenTagContext(doc, offset, out OpenTagContext tagCtx))
         {
-            // 4a. Inside class="..." -> full Tailwind v4 completions
+            // 4a. Inside class="..." -> local <style> classes + full Tailwind v4 completions
             if (tagCtx.InsideClassAttribute)
             {
                 LspRange? replaceRange = tagCtx.ClassTokenSpan is TextSpan ts
                     ? SourceMapper.SpanToRange(source, ts)
                     : null;
-                return CssAndTailwindIntelligence.GetTailwindCompletions(tw, tagCtx.ClassTokenPrefix, replaceRange);
+                var twItems = CssAndTailwindIntelligence.GetTailwindCompletions(tw, tagCtx.ClassTokenPrefix, replaceRange);
+                return MergeLocalStyleClassCompletions(root, tagCtx.ClassTokenPrefix, replaceRange, twItems);
             }
 
             // 4b. Inside inline style="..." -> full CSS4 property/value completions
@@ -294,15 +295,16 @@ public sealed class AwAuiLanguageService
             // 4c. Inside a C# expression attribute value (@onclick="...", @bind="...", Prop="@...") -> Roslyn C# completions
             if (tagCtx.InsideExpressionAttribute)
             {
-                var csharp = RoslynIntelliSense.GetCSharpCompletions(doc, offset);
-                if (csharp.Count > 0) return csharp;
+                return RoslynIntelliSense.GetCSharpCompletions(doc, offset);
             }
 
-            // 4d. Inside an enum/role/boolean attribute value -> value completions
-            if (tagCtx.InsideAttributeValue && tagCtx.AttributeName is not null)
+            // 4d. Inside an enum/role/boolean/component prop attribute value -> value completions
+            //     Never fall through to attribute names while the cursor is inside quotes.
+            if (tagCtx.InsideAttributeValue)
             {
-                var valItems = GetAttributeValueCompletions(tagCtx.TagName, tagCtx.AttributeName);
-                if (valItems.Count > 0) return valItems;
+                return tagCtx.AttributeName is not null
+                    ? GetAttributeValueCompletions(doc, tagCtx.TagName, tagCtx.AttributeName)
+                    : Array.Empty<LspCompletionItem>();
             }
 
             // 4e. Directive attribute (`@` / `@on` / `@bind`)
@@ -1133,34 +1135,322 @@ public sealed class AwAuiLanguageService
         }
     }
 
-    static IReadOnlyList<LspCompletionItem> GetAttributeValueCompletions(string? tagName, string attrName)
+    IReadOnlyList<LspCompletionItem> GetAttributeValueCompletions(ProjectedDocument doc, string? tagName, string attrName)
     {
         if (string.IsNullOrEmpty(tagName)) return Array.Empty<LspCompletionItem>();
 
-        if (string.Equals(attrName, "role", StringComparison.OrdinalIgnoreCase))
+        // 1. Roslyn component prop enum / boolean value completions
+        if (doc.Project is not null && !IntrinsicElements.IsIntrinsic(tagName!))
         {
-            return new[]
+            ComponentSymbolSummary? comp = FindMatchingComponent(doc, tagName!);
+            ComponentPropSummary? prop = comp?.Props.FirstOrDefault(p =>
+                string.Equals(p.Name, attrName, StringComparison.OrdinalIgnoreCase));
+            if (prop is not null)
             {
-                "button", "checkbox", "dialog", "grid", "heading", "img", "link", "list", "listitem",
-                "main", "menu", "menuitem", "navigation", "progressbar", "radio", "region", "scrollbar",
-                "search", "separator", "slider", "spinbutton", "status", "switch", "tab", "tablist",
-                "tabpanel", "textbox", "toolbar", "tooltip", "tree", "treeitem",
-            }.Select(r => new LspCompletionItem(r, LspCompletionKind.EnumMember, "ARIA role", r, 1)).ToArray();
+                if (prop.EnumValues is { Count: > 0 })
+                {
+                    var items = new List<LspCompletionItem>(prop.EnumValues.Count);
+                    for (int i = 0; i < prop.EnumValues.Count; i++)
+                    {
+                        string val = prop.EnumValues[i];
+                        items.Add(new LspCompletionItem(
+                            Label: val,
+                            Kind: LspCompletionKind.EnumMember,
+                            Detail: prop.TypeDisplay,
+                            InsertText: val,
+                            InsertTextFormat: InsertTextFormat.PlainText,
+                            SortText: $"0_{i:D3}_{val}"));
+                    }
+                    return items;
+                }
+
+                if (prop.Kind == PropKind.Bool)
+                {
+                    return new[]
+                    {
+                        new LspCompletionItem("true", LspCompletionKind.Keyword, prop.TypeDisplay, "true", InsertTextFormat.PlainText, SortText: "0_true"),
+                        new LspCompletionItem("false", LspCompletionKind.Keyword, prop.TypeDisplay, "false", InsertTextFormat.PlainText, SortText: "1_false"),
+                    };
+                }
+            }
         }
 
-        if (string.Equals(tagName, "input", StringComparison.Ordinal) && string.Equals(attrName, "type", StringComparison.Ordinal))
+        // 2. Intrinsic HTML / ARIA enumerated & boolean attribute values
+        if (string.Equals(attrName, "role", StringComparison.OrdinalIgnoreCase))
         {
-            return new[] { "text", "password", "email", "number", "search", "tel", "url", "checkbox", "radio" }
-                .Select(v => new LspCompletionItem(v, LspCompletionKind.EnumMember, "Input type", v, 1)).ToArray();
+            return BuildEnumValueCompletions(
+                "ARIA role",
+                new[]
+                {
+                    "button", "checkbox", "dialog", "grid", "heading", "img", "link", "list", "listitem",
+                    "main", "menu", "menuitem", "navigation", "progressbar", "radio", "region", "scrollbar",
+                    "search", "separator", "slider", "spinbutton", "status", "switch", "tab", "tablist",
+                    "tabpanel", "textbox", "toolbar", "tooltip", "tree", "treeitem",
+                });
+        }
+
+        if (string.Equals(tagName, "input", StringComparison.Ordinal) && string.Equals(attrName, "type", StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildEnumValueCompletions(
+                "Input type",
+                new[] { "text", "password", "email", "number", "search", "tel", "url", "checkbox", "radio", "date", "time", "range", "color", "file", "hidden" });
+        }
+
+        if (string.Equals(tagName, "button", StringComparison.Ordinal) && string.Equals(attrName, "type", StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildEnumValueCompletions("Button type", new[] { "button", "submit", "reset" });
         }
 
         if (string.Equals(attrName, "dir", StringComparison.OrdinalIgnoreCase))
         {
-            return new[] { "ltr", "rtl", "auto" }
-                .Select(v => new LspCompletionItem(v, LspCompletionKind.EnumMember, "Text direction", v, 1)).ToArray();
+            return BuildEnumValueCompletions("Text direction", new[] { "ltr", "rtl", "auto" });
+        }
+
+        if (string.Equals(attrName, "target", StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildEnumValueCompletions("Link target", new[] { "_self", "_blank", "_parent", "_top" });
+        }
+
+        if (string.Equals(attrName, "autocomplete", StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildEnumValueCompletions(
+                "Autocomplete hint",
+                new[] { "on", "off", "name", "email", "username", "new-password", "current-password", "one-time-code" });
+        }
+
+        if (string.Equals(attrName, "loading", StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildEnumValueCompletions("Image loading", new[] { "eager", "lazy" });
+        }
+
+        if (string.Equals(attrName, "decoding", StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildEnumValueCompletions("Image decoding", new[] { "sync", "async", "auto" });
+        }
+
+        if (string.Equals(tagName, "textarea", StringComparison.Ordinal) && string.Equals(attrName, "wrap", StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildEnumValueCompletions("Textarea wrap", new[] { "soft", "hard", "off" });
+        }
+
+        if (string.Equals(attrName, "inputmode", StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildEnumValueCompletions("Input mode", new[] { "none", "text", "decimal", "numeric", "tel", "search", "email", "url" });
+        }
+
+        if (string.Equals(attrName, "enterkeyhint", StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildEnumValueCompletions("Enter key hint", new[] { "enter", "done", "go", "next", "previous", "search", "send" });
+        }
+
+        if (string.Equals(attrName, "tabindex", StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildEnumValueCompletions("Tab order", new[] { "0", "-1" });
+        }
+
+        if (string.Equals(attrName, "aria-live", StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildEnumValueCompletions("ARIA live region", new[] { "off", "polite", "assertive" });
+        }
+
+        if (string.Equals(attrName, "aria-orientation", StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildEnumValueCompletions("ARIA orientation", new[] { "horizontal", "vertical" });
+        }
+
+        if (string.Equals(attrName, "aria-autocomplete", StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildEnumValueCompletions("ARIA autocomplete", new[] { "none", "inline", "list", "both" });
+        }
+
+        if (string.Equals(attrName, "aria-haspopup", StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildEnumValueCompletions("ARIA haspopup", new[] { "false", "true", "menu", "listbox", "tree", "grid", "dialog" });
+        }
+
+        if (string.Equals(attrName, "aria-checked", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(attrName, "aria-pressed", StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildEnumValueCompletions("ARIA tri-state", new[] { "true", "false", "mixed" });
+        }
+
+        if (IsStandardBooleanAttribute(attrName))
+        {
+            return BuildEnumValueCompletions("Boolean attribute", new[] { "true", "false" });
         }
 
         return Array.Empty<LspCompletionItem>();
+    }
+
+    static IReadOnlyList<LspCompletionItem> BuildEnumValueCompletions(string detail, string[] values)
+    {
+        var items = new LspCompletionItem[values.Length];
+        for (int i = 0; i < values.Length; i++)
+        {
+            string v = values[i];
+            items[i] = new LspCompletionItem(
+                Label: v,
+                Kind: LspCompletionKind.EnumMember,
+                Detail: detail,
+                InsertText: v,
+                InsertTextFormat: InsertTextFormat.PlainText,
+                SortText: $"0_{i:D3}_{v}");
+        }
+        return items;
+    }
+
+    static bool IsStandardBooleanAttribute(string attrName) =>
+        attrName.Equals("disabled", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("readonly", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("checked", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("selected", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("multiple", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("required", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("autofocus", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("hidden", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("draggable", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("spellcheck", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("contenteditable", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("aria-hidden", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("aria-disabled", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("aria-expanded", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("aria-selected", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("aria-required", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("aria-invalid", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("aria-busy", StringComparison.OrdinalIgnoreCase)
+        || attrName.Equals("aria-modal", StringComparison.OrdinalIgnoreCase);
+
+    static IReadOnlyList<LspCompletionItem> MergeLocalStyleClassCompletions(
+        DocumentSyntax root,
+        string prefix,
+        LspRange? replaceRange,
+        IReadOnlyList<LspCompletionItem> tailwindItems)
+    {
+        var localClasses = ExtractLocalStyleClasses(root);
+        if (localClasses.Count == 0)
+            return tailwindItems;
+
+        var merged = new List<LspCompletionItem>(localClasses.Count + tailwindItems.Count);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        int localIdx = 0;
+
+        foreach (string cls in localClasses)
+        {
+            if (!string.IsNullOrEmpty(prefix)
+                && cls.IndexOf(prefix, StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                continue;
+            }
+            if (!seen.Add(cls)) continue;
+            merged.Add(new LspCompletionItem(
+                Label: cls,
+                Kind: LspCompletionKind.Value,
+                Detail: "Local <style> class",
+                InsertText: cls,
+                InsertTextFormat: InsertTextFormat.PlainText,
+                SortText: $"0000_{localIdx++:D3}_{cls}",
+                TextEdit: replaceRange is LspRange r ? new LspTextEdit(r, cls) : null));
+        }
+
+        if (merged.Count == 0)
+            return tailwindItems;
+
+        foreach (LspCompletionItem tw in tailwindItems)
+        {
+            if (seen.Add(tw.Label))
+                merged.Add(tw);
+        }
+
+        return merged;
+    }
+
+    static IReadOnlyList<string> ExtractLocalStyleClasses(DocumentSyntax root)
+    {
+        var results = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (SyntaxNode node in root.Items)
+        {
+            if (node is not StyleBlockSyntax sb || sb.IsSvg || string.IsNullOrEmpty(sb.Content))
+                continue;
+
+            string css = sb.Content;
+            int len = css.Length;
+            int braceDepth = 0;
+            bool inComment = false;
+            bool inDouble = false;
+            bool inSingle = false;
+
+            for (int i = 0; i < len; i++)
+            {
+                char c = css[i];
+                if (inComment)
+                {
+                    if (c == '*' && i + 1 < len && css[i + 1] == '/') { inComment = false; i++; }
+                    continue;
+                }
+                if (inDouble)
+                {
+                    if (c == '\\') { i++; continue; }
+                    if (c == '"') inDouble = false;
+                    continue;
+                }
+                if (inSingle)
+                {
+                    if (c == '\\') { i++; continue; }
+                    if (c == '\'') inSingle = false;
+                    continue;
+                }
+
+                if (c == '/' && i + 1 < len && css[i + 1] == '*') { inComment = true; i++; continue; }
+                if (c == '"') { inDouble = true; continue; }
+                if (c == '\'') { inSingle = true; continue; }
+
+                if (c == '{')
+                {
+                    braceDepth++;
+                    continue;
+                }
+                if (c == '}')
+                {
+                    if (braceDepth > 0) braceDepth--;
+                    continue;
+                }
+
+                // Only collect `.className` selectors at top level or nested at-rule selector headers (skip declarations).
+                if (c == '.' && i + 1 < len && IsCssIdentStart(css[i + 1]))
+                {
+                    // Check we're not inside a property declaration (e.g., `opacity: .5` is already skipped by IsCssIdentStart,
+                    // and inside `{ ... }` only collect if followed by selector syntax before `{` rather than `;` / `}`).
+                    if (braceDepth > 0 && !LooksLikeSelectorContext(css, i))
+                        continue;
+
+                    int start = i + 1;
+                    int end = start + 1;
+                    while (end < len && IsCssIdentChar(css[end])) end++;
+                    string cls = css.Substring(start, end - start);
+                    if (seen.Add(cls))
+                        results.Add(cls);
+                    i = end - 1;
+                }
+            }
+        }
+
+        return results;
+    }
+
+    static bool IsCssIdentStart(char c) => char.IsLetter(c) || c == '_' || c == '-';
+    static bool IsCssIdentChar(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '-';
+
+    static bool LooksLikeSelectorContext(string css, int dotIndex)
+    {
+        for (int j = dotIndex + 1; j < css.Length; j++)
+        {
+            char c = css[j];
+            if (c == '{') return true;
+            if (c == ';' || c == '}') return false;
+        }
+        return false;
     }
 
     static IReadOnlyList<LspCompletionItem> GetDirectiveCompletions()
