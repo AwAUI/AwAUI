@@ -1,35 +1,17 @@
 name: Publish NuGet
-
-# 发布机制：NuGet.org Trusted Publishing（OIDC + 短期 API key），不保存任何长期 API key。
-#
-# 首次发布前需要：
-# 1. 在 nuget.org → 用户名 → Trusted Publishing 添加策略：
-#      Repository Owner: AwAUI
-#      Repository:       AwAUI
-#      Workflow File:    publish.yml   （只写文件名，不要带 .github/workflows/）
-#      Environment:      （留空）
-# 2. 在本仓库设置变量 NUGET_USER（nuget.org 的账号名，不是邮箱）：
-#      gh variable set NUGET_USER --repo AwAUI/AwAUI --body "<nuget-username>"
-#
-# 发布方式：
-# - 在 GitHub 创建 Release（tag 形如 v0.1.0 / v0.2.0-preview.1）并发布；
-# - 或在 Actions 里手动运行本工作流并填写 version。
-# 详见 .github/PUBLISHING.md。
+run-name: AwAUI.Cli 0.2.8 / ${{ inputs.dry_run && 'website smoke' || 'publish only CLI' }}
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       version:
-        description: "Package version, e.g. 0.1.0 or 0.2.0-preview.1"
-        required: true
         type: string
+        required: true
+        default: '0.2.8'
       dry_run:
-        description: "Only pack and upload the artifacts; do not push to nuget.org"
-        required: false
-        default: false
         type: boolean
+        required: true
+        default: true
 
 permissions:
   contents: read
@@ -40,227 +22,119 @@ concurrency:
 
 jobs:
   pack:
-    name: Pack
+    if: inputs.dry_run == false && inputs.version == '0.2.8' && github.ref == 'refs/heads/release/awaui-cli-0.2.8-80e4dfc1'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    outputs:
-      version: ${{ steps.version.outputs.version }}
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: |
-            8.0.x
-            10.0.x
-            11.0.x
-
-      - name: Resolve version
-        id: version
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" = "release" ]; then
-            version="$RELEASE_TAG"
-          else
-            version="$INPUT_VERSION"
-          fi
-          version="${version#v}"
-          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Invalid package version '$version' (expected e.g. 0.1.0 or 0.2.0-preview.1)"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Packing version $version"
-
-      # AwAUI.Android 面向 net10.0-android，必须有 android workload。
-      # 它故意不在 AwAUI.slnx 中：否则全解决方案还原会强制所有开发机与 CI 安装移动 workload。
-      - name: Install Android workload
-        shell: bash
-        run: dotnet workload install android
-
-      # 只打包发布项目（src 库、templates 和 awaui 全局工具）。
-      # dotnet pack 解决方案会还原浏览器示例宿主并强制要求 wasm-tools workload；
-      # NuGet 包发布不需要这些示例，因此从 slnx 中筛出实际发布项目逐个打包。
-      - name: Pack
-        shell: bash
-        env:
-          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts/packages
-          python3 - <<'PY' > artifacts/pack-projects.txt
-          import xml.etree.ElementTree as ET
-
-          root = ET.parse('AwAUI.slnx').getroot()
-          skip_prefixes = ('samples/', 'tests/')
-          skip_exact = {'src/Markup/AwAUI.Markup.Compiler/AwAUI.Markup.Compiler.csproj'}
-          projects = []
-          for project in root.iter('Project'):
-              path = project.attrib['Path'].replace('\\', '/')
-              if path.startswith('src/tools/') and path != 'src/tools/AwAUI.Cli/AwAUI.Cli.csproj':
-                  continue
-              if path.startswith(skip_prefixes) or path in skip_exact:
-                  continue
-              projects.append(path)
-          print('\n'.join(projects))
-          PY
-
-          # AwAUI.Android 不在 slnx 中（见上），在此显式追加；
-          # AwAUI.iOS 只能在 macOS 上构建，由 pack-ios 作业处理。
-          echo "src/Mobile/AwAUI.Android/AwAUI.Android.csproj" >> artifacts/pack-projects.txt
-
-          while IFS= read -r project; do
-            echo "Packing $project"
-            dotnet pack "$project" \
-              -c Release \
-              -p:Version="$PACKAGE_VERSION" \
-              -p:ContinuousIntegrationBuild=true \
-              -p:RunAOTCompilation=false \
-              -p:RepositoryCommit="${{ github.sha }}" \
-              -p:PackageOutputPath="$GITHUB_WORKSPACE/artifacts/packages"
-          done < artifacts/pack-projects.txt
-
-      - name: List packages
-        shell: bash
-        run: |
-          set -euo pipefail
-          find artifacts/packages -maxdepth 1 -type f \( -name '*.nupkg' -o -name '*.snupkg' \) -printf '%f\n' | sort
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: nuget-packages
-          path: |
-            artifacts/packages/*.nupkg
-            artifacts/packages/*.snupkg
-          if-no-files-found: error
-          retention-days: 14
-
-  # AwAUI.iOS 面向 net10.0-ios，只能在 macOS + Xcode 上构建（Linux/Windows 连还原都不行），
-  # 因此它同样不进 AwAUI.slnx，由本作业单独打包。
-  pack-ios:
-    name: Pack iOS
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-
+          persist-credentials: false
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
             10.0.x
             11.0.x
-
-      - name: Resolve version
-        id: version
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          INPUT_VERSION: ${{ inputs.version }}
+      - name: Pack only AwAUI.Cli and smoke test outside checkout
+        shell: pwsh
         run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" = "release" ]; then
-            version="$RELEASE_TAG"
-          else
-            version="$INPUT_VERSION"
-          fi
-          version="${version#v}"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Packing version $version"
-
-      - name: Install iOS workload
-        shell: bash
-        run: dotnet workload install ios
-
-      - name: Pack
-        shell: bash
-        env:
-          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts/packages
-          dotnet pack src/Mobile/AwAUI.iOS/AwAUI.iOS.csproj \
-            -c Release \
-            -p:Version="$PACKAGE_VERSION" \
-            -p:ContinuousIntegrationBuild=true \
-            -p:RunAOTCompilation=false \
-            -p:RepositoryCommit="${{ github.sha }}" \
-            -p:PackageOutputPath="$GITHUB_WORKSPACE/artifacts/packages"
-          find artifacts/packages -maxdepth 1 -type f \( -name '*.nupkg' -o -name '*.snupkg' \) -print | sort
-
+          $PSNativeCommandUseErrorActionPreference = $true
+          $feed = Join-Path $env:GITHUB_WORKSPACE 'artifacts/packages'
+          dotnet pack src/tools/AwAUI.Cli/AwAUI.Cli.csproj -c Release -p:ContinuousIntegrationBuild=true -p:Version=0.2.8 -p:RepositoryCommit=$env:GITHUB_SHA -o $feed
+          if ((Get-ChildItem $feed -Filter '*.nupkg').Count -ne 1) { throw 'Unexpected package count' }
+          Get-FileHash (Join-Path $feed 'AwAUI.Cli.0.2.8.nupkg') | Format-List
+          Set-Location $env:RUNNER_TEMP
+          dotnet tool install --tool-path ./cli AwAUI.Cli --version 0.2.8 --source $feed
+          if ((./cli/awaui --version) -ne 'awaui 0.2.8') { throw 'Incorrect version' }
+          ./cli/awaui new LocalSmoke
+          ./cli/awaui agent init LocalSmoke
+          if (!(Test-Path 'LocalSmoke/.claude/skills/awaui-debug/SKILL.md')) { throw 'No skill' }
       - uses: actions/upload-artifact@v7
         with:
-          name: nuget-packages-ios
+          name: cli-only
           path: |
-            artifacts/packages/*.nupkg
-            artifacts/packages/*.snupkg
+            artifacts/packages/AwAUI.Cli.0.2.8.nupkg
+            artifacts/packages/AwAUI.Cli.0.2.8.snupkg
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
 
   publish:
-    name: Publish to nuget.org
-    needs: [pack, pack-ios]
-    if: ${{ github.event_name == 'release' || inputs.dry_run == false }}
+    needs: pack
+    if: inputs.dry_run == false && inputs.version == '0.2.8' && github.ref == 'refs/heads/release/awaui-cli-0.2.8-80e4dfc1'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     permissions:
       contents: read
-      id-token: write   # GitHub OIDC token，供 NuGet/login 换取短期 API key
+      id-token: write
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: nuget-packages
+          name: cli-only
           path: artifacts/packages
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: nuget-packages-ios
-          path: artifacts/packages
-
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x
-
-      - name: Require NUGET_USER
-        shell: bash
-        env:
-          NUGET_USER: ${{ vars.NUGET_USER }}
-        run: |
-          if [ -z "$NUGET_USER" ]; then
-            echo "::error::Set the repository variable NUGET_USER to your nuget.org username."
-            exit 1
-          fi
-
-      # 用 OIDC token 换取 1 小时有效的临时 API key（不会保存到仓库）
-      - name: NuGet login (OIDC -> temporary API key)
+      - name: NuGet login
         id: login
         uses: NuGet/login@v1.2.0
         with:
           user: ${{ vars.NUGET_USER }}
-
-      - name: Push packages
+      - name: Publish only AwAUI.Cli 0.2.8
         shell: bash
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          packages=(artifacts/packages/*.nupkg)
-          if [ ${#packages[@]} -eq 0 ]; then
-            echo "::error::No .nupkg files found"
-            exit 1
-          fi
-          for package in "${packages[@]}"; do
-            echo "Pushing $(basename "$package")"
-            dotnet nuget push "$package" \
-              --api-key "$NUGET_API_KEY" \
-              --source https://api.nuget.org/v3/index.json \
-              --symbol-api-key "$NUGET_API_KEY" \
-              --symbol-source https://api.nuget.org/v3/index.json \
-              --skip-duplicate
-          done
+          dotnet nuget push artifacts/packages/AwAUI.Cli.0.2.8.nupkg \
+            --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json \
+            --symbol-api-key "$NUGET_API_KEY" --symbol-source https://api.nuget.org/v3/index.json
+
+  website:
+    if: inputs.dry_run == true && inputs.version == '0.2.8'
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+      - name: Test the production installer with an empty tool home
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:DOTNET_CLI_HOME = Join-Path $env:RUNNER_TEMP 'awaui tool home'
+          $env:NUGET_PACKAGES = Join-Path $env:RUNNER_TEMP 'awaui packages'
+          $env:DOTNET_NOLOGO = '1'
+          $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+          $work = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'test-cli')
+          Set-Location $work
+          [Runtime.InteropServices.RuntimeInformation]::OSDescription
+          [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          dotnet --version
+          $name = if ($IsWindows) { 'install.ps1' } else { 'install.sh' }
+          $sha = if ($IsWindows) { '3ca49855e1e4caa8f226c5c9056c36acccddbf5f34ced23522a598ef560237ca' } else { '4597aa9aaa797447f9e26bbec78b5c34bfa761914214f62e03145335b34ba225' }
+          $url = "https://awaui.com/$name"
+          $file = Join-Path $work $name
+          Invoke-WebRequest -Uri $url -OutFile $file -MaximumRetryCount 2
+          if ((Get-FileHash $file).Hash -ne $sha) { throw 'Unexpected installer content' }
+          Write-Host "Verified $url SHA256 $sha"
+          $tools = Join-Path $env:DOTNET_CLI_HOME '.dotnet/tools'
+          foreach ($i in 1..2) {
+            if ($IsWindows) { & $file } else { sh $file }
+            if ($i -eq 1) { $env:PATH = $tools + [IO.Path]::PathSeparator + $env:PATH }
+            $binary = (Get-Command awaui -CommandType Application | Select-Object -First 1).Source
+            if ((Split-Path $binary) -ne (Resolve-Path $tools).Path) { throw "Unexpected tool: $binary" }
+            $version = awaui --version
+            if ($version -ne 'awaui 0.2.8') { throw "Bad version: $version" }
+            Write-Host "PASS install $i / $version"
+          }
+          awaui new SmokeApp
+          awaui agent init SmokeApp
+          awaui check SmokeApp
+          foreach ($rel in 'SmokeApp.csproj', '.agents/skills/awaui-debug/SKILL.md', '.claude/skills/awaui-debug/SKILL.md') {
+            if (!(Test-Path (Join-Path 'SmokeApp' $rel))) { throw "Missing $rel" }
+          }
+          Write-Host 'PASS project + both skills + check'
