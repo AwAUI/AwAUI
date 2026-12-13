@@ -2,6 +2,33 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.2.10] - 2026-12-14
+
+### 新增
+
+- **跨平台触控板手势与回弹滚动**：新增跨平台触控板捏合缩放（`@onpinch`）、旋转（`@onrotate`）、智能缩放（`@onsmartmagnify`）与触控板滑动手势支持，接入 macOS 橡皮筋越界回弹、Win32 `DirectManipulation`、Wayland、Browser、iOS 与 HarmonyOS 平台输入映射。
+- **全面升级与扩展项目模板（共 10 套）**：
+  - 将既有 `awaui-app`、`awaui-browser-app`、`awaui-android-app`、`awaui-ios-app`、`awaui-harmony-app` 全部升级至 `0.2.10` 与最新 API（GPU 优先渲染、`Application` 跨端生命周期、`[State]` / `[Computed]`、`_Imports.awaui`）。
+  - 新增 5 套官方模板：`awaui-cross`（支持通过 `--desktop` / `--browser` / `--ios` / `--android` / `--harmony` 与 `--ui` / `--mvvm` / `--tests` 按需选择任意平台头项目的跨端方案）、`awaui-shadcn`、`awaui-mvvm`、`awaui-csharp`、`awaui-lib`。
+  - 新增统一模板条件处理器 `TemplateProcessor`，使 `awaui new` 与 `dotnet new` 共用同一份 `template.json` 条件符号与 `#if` 裁剪逻辑。
+- **AI 代理与文档性能护栏**：在 `awaui agent init` 生成的 `AGENTS.md` 与站点 `/llms/rules.txt` 中补齐基础使用性能护栏（`[State]`/`[Motion]`、`ItemsRepeater` 虚拟化与样式共享约束、`ObservableStateAdapter.For`、跨端模板选择）。
+
+### 性能
+
+- **CSS 级联与样式共享**：
+  - 新增自定义属性增量失效与规则/主题热切换稀疏脏路径优化；新增零副作用短路的 `ComputedStyle.ValueEquals`；`MatchedCache` 扩容改为重哈希而非清空；`StyleSharing` 保留 `_parentEquivIds` 至 8192 容量复用；`CustomPropertyMap` 改为父链直接拍平与写时复制 `Substitute`；`SelectorIndex` 将 `isRoot` / `isPlain` 提出内层循环。
+- **布局引擎与映射**：
+  - `LayoutEngine` 新增 `GetEffectiveChildren` 零拷贝快路径（跳过无 `display: none/contents` 与无非零 `order` 时的临时列表租借与二次排序扫描）、延迟分配的 2 次幂分桶 Flex/Grid 数组池（消除 `NoWrap` 大列表 LOH 分配）、3 槽内联叶子测量缓存与缓存 `GridTrackList.FlattenedAuto`（10,101 节点全量重排降至 ~1.17 ms、1 B 分配）。
+  - `LayoutMapper.Map` 改为单次分配构造 `LayoutStyle`（消除 2–4 次 ~600B `with` 复制），`RenderPipeline` 布局样式共享表扩容至 512×2 并按 4 个布局分组键复用。
+- **响应式、协调器与元素树**：
+  - macOS `MacDispatcher` 缓存托管主线程 ID 避免每次 `objc_msgSend` P/Invoke；响应式 `State<T>` / `Computed<T>` / `ReactiveSlots` 新增 TLS `VerifiedDispatcher` 指针快路径与默认比较器去虚化。
+  - `TrackingFrame` 升级为就地游标依赖追踪（支持连续重复读去重与 `GlobalVersion` 未变 O(1) 完成），`FlushEffects` 改用双缓冲消除 `.ToArray()`，`ElementBinding` 格式化改用 `stackalloc char[128]`。
+  - `CSharpEmitter` 缓存未匹配事件委托包装；`Fiber.Lis.Compute` 零堆分配；`Reconciler.SyncHost` 新增单调序列快路径与批量插槽脏标；`UIRoot` 脏批改为 O(1) 交换；`Element` 改为 `[ThreadStatic]` 两代无锁类切分缓存并增量追踪 `_stickyElements`。
+- **光栅化、SIMD、GPU 缓存与控件**：
+  - 4 档 SIMD/标量混合内核（`Scalar` / `Vector<T>` / `Vector128` / `Vector256`）与 `Blender` 统一 `kInv = ToFloat * inv` 预乘（每像素省 3 次乘法且保持全档逐位一致）；A8 字形混合改为向量 `WidenLower + ConvertToSingle` 消除标量 LUT gather；`AccumulateCoverage` 改为 `ref float acc` 消除重复标量前缀和；`Rasterizer.AddLine` 新增未裁剪快速路径；`RasterContext.RectCoverage` 内段直发 `sink.Run`；新增 `RasterContext.FillRun` 实心矩形与平移动画直通合成槽优化。
+  - `GlyphCache` 新增逐帧 `NextEpoch()` 命中去重与 `FaceFastBucket` / `ColorGlyphTables` MRU 缓存；`ShadowRasterizer.CacheKey` 预计算哈希；`VectorPath` 惰性缓存几何哈希加速 GPU `PathMaskCache`；`DrawingContext` 池化保留 ≤4KB 缓冲并批量回放命中项；`TextLayout` 消除行重排与省略号整形分配。
+  - `UIHost` / `ImageCache` 新增 32 MiB LRU 驻留池；`AutoCompleteBox` 复用单次过滤结果；`CollectionView.BuildGroups` 改为字典 O(N) 分组；`Label.Diff` 无 `For` 时零分配；`TextEditHistory` 增加 200 万字符上限守卫。
+
 ## [0.2.9] - 2026-12-13
 
 ### 新增
