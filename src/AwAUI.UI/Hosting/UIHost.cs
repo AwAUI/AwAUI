@@ -76,6 +76,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     readonly IDispatcher? _dispatcher;
     readonly long _startTimestamp = Stopwatch.GetTimestamp();
     UIDevTools? _devTools;
+    AgentSession? _agentSession;
     int _renderedOverlayVersion = -1;
     bool _overlayShown;
     IDisposable? _accessibilityConnection;
@@ -396,6 +397,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         var t = Pipeline.LastTimings;
         LastFrame = new HostFrameStatistics(Root.FrameNumber, Math.Max(0, total - t.StyleMs - t.LayoutMs - t.PaintMs), t, 0, total, false);
         MountStatistics = LastFrame;
+        if (AwAUI.Diagnostics.DiagnosticsFeature.IsEnabled && _dispatcher is not null)
+            _agentSession ??= AgentSession.TryAttach(this);
         SyncNativeViews();
         ApplySizeToContent();
         RequestFrame();
@@ -415,6 +418,14 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     /// 测试与无窗口渲染也可以直接调用。
     /// </summary>
     public void RunFrame() => RunFrameCore(CurrentTimestamp());
+
+    // Platform frame clocks may be paused for background windows. Never acknowledge
+    // a hot reload on the strength of a dispatcher callback alone.
+    internal void PresentDebugFrame()
+    {
+        _needsPresent = true;
+        RunFrame();
+    }
 
     TimeSpan CurrentTimestamp()
     {
@@ -1147,6 +1158,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         _accessibilityConnection?.Dispose();
         _accessibilityConnection = null;
         Root.Input.TextInputMethod = null;
+        _agentSession?.Dispose();
         _devTools?.Dispose();
         _devTools = null;
         _target.Dispose();

@@ -20,6 +20,7 @@ import java.awt.image.BufferedImage
 import java.beans.PropertyChangeListener
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.nio.file.Path
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -59,7 +60,7 @@ class AwAuiPreviewFileEditor(
         Thread(r, "AwAUI-Rider-PreviewDebounce").apply { isDaemon = true }
     }
     private val sessionId: String = "rider-${UUID.randomUUID()}"
-    private val fileUri: String = File(file.path).toURI().toASCIIString()
+    private val fileUri: String = Path.of(file.path).toUri().toASCIIString()
 
     private val rootPanel = JPanel(BorderLayout())
     private val variantBox = JComboBox<String>()
@@ -439,10 +440,10 @@ class AwAuiPreviewFileEditor(
     private fun jumpToSource(sourcePath: String) {
         ApplicationManager.getApplication().executeOnPooledThread {
             val resolved = resolveSourceFile(sourcePath) ?: return@executeOnPooledThread
-            val vf = LocalFileSystem.getInstance().findFileByIoFile(resolved) ?: return@executeOnPooledThread
+            val vf = LocalFileSystem.getInstance().findFileByNioFile(resolved.toPath()) ?: return@executeOnPooledThread
             ApplicationManager.getApplication().invokeLater {
                 if (!project.isDisposed) {
-                    FileEditorManager.getInstance(project).openFile(vf, true)
+                    OpenFileDescriptor(project, vf).navigate(true)
                 }
             }
         }

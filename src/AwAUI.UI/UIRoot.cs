@@ -900,6 +900,8 @@ public sealed class UIRoot
         if (Pipeline is not null) RequestFrame();
     }
 
+    internal event Action? HotReloadApplied;
+
     /// <summary>热重载通知：按类型过滤标记已挂载组件重建，并刷新样式与视觉。</summary>
     internal void InvalidateForHotReload(Type[]? updatedTypes)
     {
@@ -934,6 +936,7 @@ public sealed class UIRoot
         InvalidateComponentsRecursive(_rootFiber, filterByType ? updatedTypes : null);
         RootElement.MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Paint);
         if (Pipeline is RenderPipeline rp) rp.InvalidateAll();
+        HotReloadApplied?.Invoke();
         RequestFrame();
     }
 

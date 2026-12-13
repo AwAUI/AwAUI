@@ -156,20 +156,7 @@ public sealed partial class TreeDataGrid : Control
     public int SelectedIndex => _selection.SelectedIndex;
     public IReadOnlyList<int> SelectedIndices => _selection.SelectedIndexes;
 
-    public IReadOnlyList<object?> SelectedItems
-    {
-        get
-        {
-            if (_source is null || _selection.Count == 0) return Array.Empty<object?>();
-            var rows = _source.Rows;
-            var items = new List<object?>(_selection.Count);
-            foreach (int index in _selection.SelectedIndexes)
-            {
-                if (index >= 0 && index < rows.Count) items.Add(rows[index].Model);
-            }
-            return items;
-        }
-    }
+    public IReadOnlyList<object?> SelectedItems => new GridRows(_source?.Rows).Snapshot(_selection.SelectedIndexes);
 
     public event EventHandler<DataGridSelectionChangedEventArgs>? SelectionChanged;
     public Action<int>? SelectedIndexChanged { get; set; }
@@ -576,51 +563,17 @@ public sealed partial class TreeDataGrid : Control
 
     void ChangeSelection(Action mutate)
     {
-        var before = new HashSet<int>(_selection.SelectedIndexes);
-        mutate();
-        var after = _selection.SelectedIndexes;
-        bool changed = before.Count != after.Count;
-        if (!changed)
+        if (GridSelection.Apply(_selection, mutate) is { } delta)
         {
-            foreach (int i in after)
-            {
-                if (!before.Contains(i)) { changed = true; break; }
-            }
+            // Capture event data before a subscriber can change the row source.
+            var args = SelectionChanged is null ? null : new GridRows(_source?.Rows).Event(_selection, delta);
+            SelectedIndexChanged?.Invoke(_selection.SelectedIndex);
+            if (args is not null) SelectionChanged?.Invoke(this, args);
         }
-        if (!changed)
-        {
-            Invalidate();
-            return;
-        }
-
-        var rows = _source?.Rows;
-        var selectedItems = new List<object?>(after.Count);
-        var added = new List<object?>();
-        var removed = new List<object?>();
-
-        foreach (int i in after)
-        {
-            object? item = rows is not null && i >= 0 && i < rows.Count ? rows[i].Model : null;
-            selectedItems.Add(item);
-            if (!before.Contains(i)) added.Add(item);
-        }
-        foreach (int i in before)
-        {
-            if (!_selection.IsSelected(i))
-                removed.Add(rows is not null && i >= 0 && i < rows.Count ? rows[i].Model : null);
-        }
-
-        SelectedIndexChanged?.Invoke(_selection.SelectedIndex);
-        SelectionChanged?.Invoke(this, new DataGridSelectionChangedEventArgs(selectedItems, added, removed, _selection.SelectedIndex));
         Invalidate();
     }
 
-    AwAUI.Controls.Primitives.SelectionMode PrimitiveSelectionMode => SelectionMode switch
-    {
-        SelectionMode.Single => AwAUI.Controls.Primitives.SelectionMode.Single,
-        SelectionMode.Multiple => AwAUI.Controls.Primitives.SelectionMode.Multiple | AwAUI.Controls.Primitives.SelectionMode.Toggle,
-        _ => AwAUI.Controls.Primitives.SelectionMode.Multiple,
-    };
+    AwAUI.Controls.Primitives.SelectionMode PrimitiveSelectionMode => GridSelection.GestureMode(SelectionMode);
 
     void OnSourceChanged() => Invalidate();
 

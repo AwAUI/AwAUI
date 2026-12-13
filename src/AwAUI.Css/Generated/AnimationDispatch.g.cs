@@ -1144,356 +1144,177 @@ internal static class AnimationDispatch
     /// <summary>把装箱计算值直接写入构建器（值相同则不复制分组）。</summary>
     public static void SetValue(StyleBuilder b, CssPropertyId id, object value) => SetAnimatedValue(b, id, AnimatedValue.FromObject(value));
 
-    /// <summary>属性是否按计算值插值（否则离散）。</summary>
-    public static bool IsInterpolable(CssPropertyId id)
+    // 每个长属性一个操作码；255 表示离散或不支持，简写/未知 ID 同样回退。
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    static int Operation(CssPropertyId id)
     {
-        switch (id)
-        {
-            case CssPropertyId.Width:
-            case CssPropertyId.Height:
-            case CssPropertyId.MinWidth:
-            case CssPropertyId.MinHeight:
-            case CssPropertyId.MaxWidth:
-            case CssPropertyId.MaxHeight:
-            case CssPropertyId.MarginTop:
-            case CssPropertyId.MarginRight:
-            case CssPropertyId.MarginBottom:
-            case CssPropertyId.MarginLeft:
-            case CssPropertyId.PaddingTop:
-            case CssPropertyId.PaddingRight:
-            case CssPropertyId.PaddingBottom:
-            case CssPropertyId.PaddingLeft:
-            case CssPropertyId.AspectRatio:
-            case CssPropertyId.VerticalAlign:
-            case CssPropertyId.Top:
-            case CssPropertyId.Right:
-            case CssPropertyId.Bottom:
-            case CssPropertyId.Left:
-            case CssPropertyId.ZIndex:
-            case CssPropertyId.FlexGrow:
-            case CssPropertyId.FlexShrink:
-            case CssPropertyId.FlexBasis:
-            case CssPropertyId.RowGap:
-            case CssPropertyId.ColumnGap:
-            case CssPropertyId.Order:
-            case CssPropertyId.BorderTopWidth:
-            case CssPropertyId.BorderRightWidth:
-            case CssPropertyId.BorderBottomWidth:
-            case CssPropertyId.BorderLeftWidth:
-            case CssPropertyId.BorderTopColor:
-            case CssPropertyId.BorderRightColor:
-            case CssPropertyId.BorderBottomColor:
-            case CssPropertyId.BorderLeftColor:
-            case CssPropertyId.BorderTopLeftRadius:
-            case CssPropertyId.BorderTopRightRadius:
-            case CssPropertyId.BorderBottomRightRadius:
-            case CssPropertyId.BorderBottomLeftRadius:
-            case CssPropertyId.BackgroundColor:
-            case CssPropertyId.BackgroundPositionX:
-            case CssPropertyId.BackgroundPositionY:
-            case CssPropertyId.BackgroundSize:
-            case CssPropertyId.Opacity:
-            case CssPropertyId.BoxShadow:
-            case CssPropertyId.OutlineWidth:
-            case CssPropertyId.OutlineColor:
-            case CssPropertyId.OutlineOffset:
-            case CssPropertyId.ObjectPosition:
-            case CssPropertyId.Filter:
-            case CssPropertyId.BackdropFilter:
-            case CssPropertyId.ClipPath:
-            case CssPropertyId.TextDecorationColor:
-            case CssPropertyId.TextDecorationThickness:
-            case CssPropertyId.Transform:
-            case CssPropertyId.TransformOrigin:
-            case CssPropertyId.Translate:
-            case CssPropertyId.Rotate:
-            case CssPropertyId.Scale:
-            case CssPropertyId.Perspective:
-            case CssPropertyId.PerspectiveOrigin:
-            case CssPropertyId.ScrollMarginTop:
-            case CssPropertyId.ScrollMarginRight:
-            case CssPropertyId.ScrollMarginBottom:
-            case CssPropertyId.ScrollMarginLeft:
-            case CssPropertyId.ScrollPaddingTop:
-            case CssPropertyId.ScrollPaddingRight:
-            case CssPropertyId.ScrollPaddingBottom:
-            case CssPropertyId.ScrollPaddingLeft:
-            case CssPropertyId.FontSize:
-            case CssPropertyId.FontWeight:
-            case CssPropertyId.FontStretch:
-            case CssPropertyId.LineHeight:
-            case CssPropertyId.FontVariationSettings:
-            case CssPropertyId.Color:
-            case CssPropertyId.Visibility:
-            case CssPropertyId.LetterSpacing:
-            case CssPropertyId.WordSpacing:
-            case CssPropertyId.TextIndent:
-            case CssPropertyId.TabSize:
-            case CssPropertyId.TextShadow:
-            case CssPropertyId.TextUnderlineOffset:
-            case CssPropertyId.WebkitTextFillColor:
-            case CssPropertyId.BorderSpacing:
-            case CssPropertyId.CaretColor:
-            case CssPropertyId.AccentColor:
-            case CssPropertyId.ScrollbarColor:
-            case CssPropertyId.Fill:
-            case CssPropertyId.Stroke:
-            case CssPropertyId.StrokeWidth:
-                return true;
-            default: return false;
-        }
+        System.ReadOnlySpan<byte> kinds =
+        [
+            255, 255, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 255, 255, 2, 2, // Display …
+            2, 2, 255, 255, 255, 255, 3, 4, 255, 255, 255, 255, 255, 255, 255, 255, // PaddingBottom …
+            255, 255, 255, 255, 255, 255, 1, 1, 1, 1, 255, 255, 5, 255, 255, 255, // CounterSet …
+            6, 6, 0, 255, 255, 255, 255, 0, 0, 7, 255, 255, 255, 255, 255, 255, // FlexGrow …
+            255, 255, 255, 255, 255, 255, 6, 6, 6, 6, 255, 255, 255, 255, 8, 8, // GridAutoRows …
+            8, 8, 255, 255, 255, 255, 255, 255, 9, 9, 9, 9, 255, 255, 255, 255, // BorderBottomColor …
+            8, 255, 255, 10, 10, 11, 255, 255, 255, 255, 12, 13, 255, 6, 255, 8, // BackgroundColor …
+            14, 255, 15, 16, 16, 17, 255, 255, 255, 8, 18, 255, 255, 255, 255, 255, // OutlineOffset …
+            255, 255, 255, 255, 19, 20, 255, 21, 22, 23, 24, 15, 255, 255, 255, 255, // MaskOrigin …
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, // TransitionTimingFunction …
+            255, 255, 255, 255, 255, 25, 25, 25, 25, 255, 255, 0, 0, 0, 0, 255, // OverscrollBehaviorX …
+            255, 255, 255, 255, 6, 26, 255, 6, 27, 255, 28, 255, 255, 255, 255, 255, // ScrollPaddingInlineEnd …
+            255, 8, 255, 255, 255, 255, 255, 29, 255, 25, 25, 30, 31, 255, 255, 255, // MozOsxFontSmoothing …
+            13, 1, 255, 255, 8, 255, 255, 255, 255, 255, 32, 255, 255, 33, 33, 34, // TextShadow …
+            255, 35, 35, 2, 255, 255, 255, 255, 255, 255, 255, 255, 255, // ColorScheme …
+        ];
+        return (int)id < kinds.Length ? kinds[(int)id] : byte.MaxValue;
     }
 
-    /// <summary>按零装箱计算值插值；两个值不能插值（如 auto 与长度）时返回 false，由调用方离散处理。</summary>
+    public static bool IsInterpolable(CssPropertyId id) => Operation(id) != byte.MaxValue;
+
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public static bool TryInterpolate(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
     {
-        switch ((int)id >> 4)
+        int op = Operation(id);
+        switch (op)
         {
-            case 0: return TryInterpolate_0(id, in a, in b, p, out result);
-            case 1: return TryInterpolate_1(id, in a, in b, p, out result);
-            case 2: return TryInterpolate_2(id, in a, in b, p, out result);
-            case 3: return TryInterpolate_3(id, in a, in b, p, out result);
-            case 4: return TryInterpolate_4(id, in a, in b, p, out result);
-            case 5: return TryInterpolate_5(id, in a, in b, p, out result);
-            case 6: return TryInterpolate_6(id, in a, in b, p, out result);
-            case 7: return TryInterpolate_7(id, in a, in b, p, out result);
-            case 8: return TryInterpolate_8(id, in a, in b, p, out result);
-            case 10: return TryInterpolate_10(id, in a, in b, p, out result);
-            case 11: return TryInterpolate_11(id, in a, in b, p, out result);
-            case 12: return TryInterpolate_12(id, in a, in b, p, out result);
-            case 13: return TryInterpolate_13(id, in a, in b, p, out result);
-            case 14: return TryInterpolate_14(id, in a, in b, p, out result);
+            case 6: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 7: { if (CssInterpolation.Integer(a.AsInt(), b.AsInt(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 12: { if (CssInterpolation.Alpha(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 24: { if (CssInterpolation.Perspective(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 25: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 26: { if (CssInterpolation.FontWeight(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        switch (op >> 2)
+        {
+            case 0: return TryInterpolate_0(op, in a, in b, p, out result);
+            case 1: return TryInterpolate_1(op, in a, in b, p, out result);
+            case 2: return TryInterpolate_2(op, in a, in b, p, out result);
+            case 3: return TryInterpolate_3(op, in a, in b, p, out result);
+            case 4: return TryInterpolate_4(op, in a, in b, p, out result);
+            case 5: return TryInterpolate_5(op, in a, in b, p, out result);
+            case 6: return TryInterpolate_6(op, in a, in b, p, out result);
+            case 7: return TryInterpolate_7(op, in a, in b, p, out result);
+            case 8: return TryInterpolate_8(op, in a, in b, p, out result);
         }
         result = a;
         return false;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryInterpolate_0(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    static bool TryInterpolate_0(int op, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
     {
-        switch (id)
+        switch (op)
         {
-            case CssPropertyId.Width: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Height: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.MinWidth: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.MinHeight: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.MaxWidth: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.MaxHeight: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.MarginTop: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.MarginRight: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.MarginBottom: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.MarginLeft: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.PaddingTop: { if (CssInterpolation.LengthPercentage(a.AsLengthPercentage(), b.AsLengthPercentage(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.PaddingRight: { if (CssInterpolation.LengthPercentage(a.AsLengthPercentage(), b.AsLengthPercentage(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 0: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 1: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 2: { if (CssInterpolation.LengthPercentage(a.AsLengthPercentage(), b.AsLengthPercentage(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 3: { if (CssInterpolation.AspectRatio(a.AsAspectRatio(), b.AsAspectRatio(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
         }
         result = a;
         return false;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryInterpolate_1(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    static bool TryInterpolate_1(int op, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
     {
-        switch (id)
+        switch (op)
         {
-            case CssPropertyId.PaddingBottom: { if (CssInterpolation.LengthPercentage(a.AsLengthPercentage(), b.AsLengthPercentage(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.PaddingLeft: { if (CssInterpolation.LengthPercentage(a.AsLengthPercentage(), b.AsLengthPercentage(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.AspectRatio: { if (CssInterpolation.AspectRatio(a.AsAspectRatio(), b.AsAspectRatio(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.VerticalAlign: { if (CssInterpolation.VerticalAlign(a.AsVerticalAlign(), b.AsVerticalAlign(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 4: { if (CssInterpolation.VerticalAlign(a.AsVerticalAlign(), b.AsVerticalAlign(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 5: { if (CssInterpolation.IntegerOrAuto(a.AsIntegerOrAuto(), b.AsIntegerOrAuto(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
         }
         result = a;
         return false;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryInterpolate_2(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    static bool TryInterpolate_2(int op, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
     {
-        switch (id)
+        switch (op)
         {
-            case CssPropertyId.Top: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Right: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Bottom: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Left: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ZIndex: { if (CssInterpolation.IntegerOrAuto(a.AsIntegerOrAuto(), b.AsIntegerOrAuto(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 8: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 9: { if (CssInterpolation.Radius(a.AsCornerRadius(), b.AsCornerRadius(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 10: { if (CssInterpolation.LengthPercentageList(a.AsClass<CssList<LengthPercentage>>(), b.AsClass<CssList<LengthPercentage>>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case 11: { if (CssInterpolation.BackgroundSizeList(a.AsClass<CssList<CssBackgroundSize>>(), b.AsClass<CssList<CssBackgroundSize>>(), p, true, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
         }
         result = a;
         return false;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryInterpolate_3(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    static bool TryInterpolate_3(int op, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
     {
-        switch (id)
+        switch (op)
         {
-            case CssPropertyId.FlexGrow: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.FlexShrink: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.FlexBasis: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.RowGap: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ColumnGap: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Order: { if (CssInterpolation.Integer(a.AsInt(), b.AsInt(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 13: { if (CssInterpolation.Shadows(a.AsClass<ShadowList>(), b.AsClass<ShadowList>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case 14: { if (CssInterpolation.LengthPercentage(a.AsLengthPercentage(), b.AsLengthPercentage(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 15: { if (CssInterpolation.Position(a.AsPosition(), b.AsPosition(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
         }
         result = a;
         return false;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryInterpolate_4(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    static bool TryInterpolate_4(int op, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
     {
-        switch (id)
+        switch (op)
         {
-            case CssPropertyId.BorderTopWidth: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderRightWidth: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderBottomWidth: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderLeftWidth: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderTopColor: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderRightColor: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 16: { if (CssInterpolation.Filters(a.AsClass<CssFilterList>(), b.AsClass<CssFilterList>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case 17: { if (CssInterpolation.ClipPath(a.AsClass<CssClipPath>(), b.AsClass<CssClipPath>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case 18: { if (CssInterpolation.DecorationThickness(a.AsDecorationThickness(), b.AsDecorationThickness(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 19: { if (CssInterpolation.Transform(a.AsClass<CssTransformList>(), b.AsClass<CssTransformList>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
         }
         result = a;
         return false;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryInterpolate_5(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    static bool TryInterpolate_5(int op, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
     {
-        switch (id)
+        switch (op)
         {
-            case CssPropertyId.BorderBottomColor: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderLeftColor: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderTopLeftRadius: { if (CssInterpolation.Radius(a.AsCornerRadius(), b.AsCornerRadius(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderTopRightRadius: { if (CssInterpolation.Radius(a.AsCornerRadius(), b.AsCornerRadius(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderBottomRightRadius: { if (CssInterpolation.Radius(a.AsCornerRadius(), b.AsCornerRadius(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderBottomLeftRadius: { if (CssInterpolation.Radius(a.AsCornerRadius(), b.AsCornerRadius(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 20: { if (CssInterpolation.TransformOrigin(a.AsTransformOrigin(), b.AsTransformOrigin(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 21: { if (CssInterpolation.Translate(a.AsTranslate(), b.AsTranslate(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 22: { if (CssInterpolation.Rotate(a.AsRotate(), b.AsRotate(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 23: { if (CssInterpolation.Scale(a.AsScale(), b.AsScale(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
         }
         result = a;
         return false;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryInterpolate_6(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    static bool TryInterpolate_6(int op, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
     {
-        switch (id)
+        switch (op)
         {
-            case CssPropertyId.BackgroundColor: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BackgroundPositionX: { if (CssInterpolation.LengthPercentageList(a.AsClass<CssList<LengthPercentage>>(), b.AsClass<CssList<LengthPercentage>>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-            case CssPropertyId.BackgroundPositionY: { if (CssInterpolation.LengthPercentageList(a.AsClass<CssList<LengthPercentage>>(), b.AsClass<CssList<LengthPercentage>>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-            case CssPropertyId.BackgroundSize: { if (CssInterpolation.BackgroundSizeList(a.AsClass<CssList<CssBackgroundSize>>(), b.AsClass<CssList<CssBackgroundSize>>(), p, true, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-            case CssPropertyId.Opacity: { if (CssInterpolation.Alpha(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BoxShadow: { if (CssInterpolation.Shadows(a.AsClass<ShadowList>(), b.AsClass<ShadowList>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-            case CssPropertyId.OutlineWidth: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.OutlineColor: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 27: { if (CssInterpolation.LineHeight(a.AsLineHeight(), b.AsLineHeight(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
         }
         result = a;
         return false;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryInterpolate_7(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    static bool TryInterpolate_7(int op, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
     {
-        switch (id)
+        switch (op)
         {
-            case CssPropertyId.OutlineOffset: { if (CssInterpolation.LengthPercentage(a.AsLengthPercentage(), b.AsLengthPercentage(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ObjectPosition: { if (CssInterpolation.Position(a.AsPosition(), b.AsPosition(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Filter: { if (CssInterpolation.Filters(a.AsClass<CssFilterList>(), b.AsClass<CssFilterList>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-            case CssPropertyId.BackdropFilter: { if (CssInterpolation.Filters(a.AsClass<CssFilterList>(), b.AsClass<CssFilterList>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-            case CssPropertyId.ClipPath: { if (CssInterpolation.ClipPath(a.AsClass<CssClipPath>(), b.AsClass<CssClipPath>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-            case CssPropertyId.TextDecorationColor: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.TextDecorationThickness: { if (CssInterpolation.DecorationThickness(a.AsDecorationThickness(), b.AsDecorationThickness(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 28: { if (CssInterpolation.FontVariations(a.AsClass<CssList<CssFontVariation>>(), b.AsClass<CssList<CssFontVariation>>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case 29: { if (CssInterpolation.Visibility(a.AsEnum<CssVisibility>(), b.AsEnum<CssVisibility>(), p, false, out var r)) { result = AnimatedValue.FromEnum(r); return true; } break; }
+            case 30: { if (CssInterpolation.TextIndent(a.AsTextIndent(), b.AsTextIndent(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 31: { if (CssInterpolation.TabSize(a.AsTabSize(), b.AsTabSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
         }
         result = a;
         return false;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryInterpolate_8(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
+    static bool TryInterpolate_8(int op, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
     {
-        switch (id)
+        switch (op)
         {
-            case CssPropertyId.Transform: { if (CssInterpolation.Transform(a.AsClass<CssTransformList>(), b.AsClass<CssTransformList>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-            case CssPropertyId.TransformOrigin: { if (CssInterpolation.TransformOrigin(a.AsTransformOrigin(), b.AsTransformOrigin(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Translate: { if (CssInterpolation.Translate(a.AsTranslate(), b.AsTranslate(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Rotate: { if (CssInterpolation.Rotate(a.AsRotate(), b.AsRotate(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Scale: { if (CssInterpolation.Scale(a.AsScale(), b.AsScale(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Perspective: { if (CssInterpolation.Perspective(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.PerspectiveOrigin: { if (CssInterpolation.Position(a.AsPosition(), b.AsPosition(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-        }
-        result = a;
-        return false;
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryInterpolate_10(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
-    {
-        switch (id)
-        {
-            case CssPropertyId.ScrollMarginTop: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ScrollMarginRight: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ScrollMarginBottom: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ScrollMarginLeft: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ScrollPaddingTop: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ScrollPaddingRight: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ScrollPaddingBottom: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ScrollPaddingLeft: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-        }
-        result = a;
-        return false;
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryInterpolate_11(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
-    {
-        switch (id)
-        {
-            case CssPropertyId.FontSize: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.FontWeight: { if (CssInterpolation.FontWeight(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.FontStretch: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.LineHeight: { if (CssInterpolation.LineHeight(a.AsLineHeight(), b.AsLineHeight(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.FontVariationSettings: { if (CssInterpolation.FontVariations(a.AsClass<CssList<CssFontVariation>>(), b.AsClass<CssList<CssFontVariation>>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-        }
-        result = a;
-        return false;
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryInterpolate_12(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
-    {
-        switch (id)
-        {
-            case CssPropertyId.Color: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Visibility: { if (CssInterpolation.Visibility(a.AsEnum<CssVisibility>(), b.AsEnum<CssVisibility>(), p, false, out var r)) { result = AnimatedValue.FromEnum(r); return true; } break; }
-            case CssPropertyId.LetterSpacing: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.WordSpacing: { if (CssInterpolation.Float(a.AsFloat(), b.AsFloat(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.TextIndent: { if (CssInterpolation.TextIndent(a.AsTextIndent(), b.AsTextIndent(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.TabSize: { if (CssInterpolation.TabSize(a.AsTabSize(), b.AsTabSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-        }
-        result = a;
-        return false;
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryInterpolate_13(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
-    {
-        switch (id)
-        {
-            case CssPropertyId.TextShadow: { if (CssInterpolation.Shadows(a.AsClass<ShadowList>(), b.AsClass<ShadowList>(), p, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-            case CssPropertyId.TextUnderlineOffset: { if (CssInterpolation.Size(a.AsSize(), b.AsSize(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.WebkitTextFillColor: { if (CssInterpolation.Color(a.AsColor(), b.AsColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderSpacing: { if (CssInterpolation.BorderSpacing(a.AsBorderSpacing(), b.AsBorderSpacing(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.CaretColor: { if (CssInterpolation.AutoColor(a.AsAutoColor(), b.AsAutoColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.AccentColor: { if (CssInterpolation.AutoColor(a.AsAutoColor(), b.AsAutoColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ScrollbarColor: { if (CssInterpolation.ScrollbarColor(a.AsStructFallback<CssScrollbarColor>(), b.AsStructFallback<CssScrollbarColor>(), p, false, out var r)) { result = AnimatedValue.FromStructFallback(r); return true; } break; }
-        }
-        result = a;
-        return false;
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryInterpolate_14(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)
-    {
-        switch (id)
-        {
-            case CssPropertyId.Fill: { if (CssInterpolation.SvgPaint(a.AsStructFallback<CssSvgPaint>(), b.AsStructFallback<CssSvgPaint>(), p, false, out var r)) { result = AnimatedValue.FromStructFallback(r); return true; } break; }
-            case CssPropertyId.Stroke: { if (CssInterpolation.SvgPaint(a.AsStructFallback<CssSvgPaint>(), b.AsStructFallback<CssSvgPaint>(), p, false, out var r)) { result = AnimatedValue.FromStructFallback(r); return true; } break; }
-            case CssPropertyId.StrokeWidth: { if (CssInterpolation.LengthPercentage(a.AsLengthPercentage(), b.AsLengthPercentage(), p, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 32: { if (CssInterpolation.BorderSpacing(a.AsBorderSpacing(), b.AsBorderSpacing(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 33: { if (CssInterpolation.AutoColor(a.AsAutoColor(), b.AsAutoColor(), p, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 34: { if (CssInterpolation.ScrollbarColor(a.AsStructFallback<CssScrollbarColor>(), b.AsStructFallback<CssScrollbarColor>(), p, false, out var r)) { result = AnimatedValue.FromStructFallback(r); return true; } break; }
+            case 35: { if (CssInterpolation.SvgPaint(a.AsStructFallback<CssSvgPaint>(), b.AsStructFallback<CssSvgPaint>(), p, false, out var r)) { result = AnimatedValue.FromStructFallback(r); return true; } break; }
         }
         result = a;
         return false;
@@ -1506,240 +1327,114 @@ internal static class AnimationDispatch
         return false;
     }
 
-    /// <summary>零装箱加法合成（<c>add</c>；<paramref name="accumulate"/> 为 <c>accumulate</c>）；不支持时返回 false（按替换处理）。</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public static bool TryAdd(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
     {
-        switch ((int)id >> 4)
+        int op = Operation(id);
+        switch (op)
         {
-            case 0: return TryAdd_0(id, in a, in b, accumulate, out result);
-            case 1: return TryAdd_1(id, in a, in b, accumulate, out result);
-            case 2: return TryAdd_2(id, in a, in b, accumulate, out result);
-            case 3: return TryAdd_3(id, in a, in b, accumulate, out result);
-            case 4: return TryAdd_4(id, in a, in b, accumulate, out result);
-            case 5: return TryAdd_5(id, in a, in b, accumulate, out result);
-            case 6: return TryAdd_6(id, in a, in b, accumulate, out result);
-            case 7: return TryAdd_7(id, in a, in b, accumulate, out result);
-            case 8: return TryAdd_8(id, in a, in b, accumulate, out result);
-            case 10: return TryAdd_10(id, in a, in b, accumulate, out result);
-            case 11: return TryAdd_11(id, in a, in b, accumulate, out result);
-            case 12: return TryAdd_12(id, in a, in b, accumulate, out result);
-            case 13: return TryAdd_13(id, in a, in b, accumulate, out result);
-            case 14: return TryAdd_14(id, in a, in b, accumulate, out result);
+            case 6: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 7: { if (CssInterpolation.IntegerAdd(a.AsInt(), b.AsInt(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 12: { if (CssInterpolation.AlphaAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 25: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 26: { if (CssInterpolation.FontWeightAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+        }
+        switch (op >> 2)
+        {
+            case 0: return TryAdd_0(op, in a, in b, accumulate, out result);
+            case 1: return TryAdd_1(op, in a, in b, accumulate, out result);
+            case 2: return TryAdd_2(op, in a, in b, accumulate, out result);
+            case 3: return TryAdd_3(op, in a, in b, accumulate, out result);
+            case 4: return TryAdd_4(op, in a, in b, accumulate, out result);
+            case 5: return TryAdd_5(op, in a, in b, accumulate, out result);
+            case 6: return TryAdd_6(op, in a, in b, accumulate, out result);
         }
         result = b;
         return false;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryAdd_0(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    static bool TryAdd_0(int op, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
     {
-        switch (id)
+        switch (op)
         {
-            case CssPropertyId.Width: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Height: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.MinWidth: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.MinHeight: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.MaxWidth: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.MaxHeight: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.MarginTop: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.MarginRight: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.MarginBottom: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.MarginLeft: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.PaddingTop: { if (CssInterpolation.LengthPercentageAdd(a.AsLengthPercentage(), b.AsLengthPercentage(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.PaddingRight: { if (CssInterpolation.LengthPercentageAdd(a.AsLengthPercentage(), b.AsLengthPercentage(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 0: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 1: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 2: { if (CssInterpolation.LengthPercentageAdd(a.AsLengthPercentage(), b.AsLengthPercentage(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
         }
         result = b;
         return false;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryAdd_1(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    static bool TryAdd_1(int op, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
     {
-        switch (id)
+        switch (op)
         {
-            case CssPropertyId.PaddingBottom: { if (CssInterpolation.LengthPercentageAdd(a.AsLengthPercentage(), b.AsLengthPercentage(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.PaddingLeft: { if (CssInterpolation.LengthPercentageAdd(a.AsLengthPercentage(), b.AsLengthPercentage(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 5: { if (CssInterpolation.IntegerOrAutoAdd(a.AsIntegerOrAuto(), b.AsIntegerOrAuto(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
         }
         result = b;
         return false;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryAdd_2(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    static bool TryAdd_2(int op, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
     {
-        switch (id)
+        switch (op)
         {
-            case CssPropertyId.Top: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Right: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Bottom: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Left: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ZIndex: { if (CssInterpolation.IntegerOrAutoAdd(a.AsIntegerOrAuto(), b.AsIntegerOrAuto(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 8: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 9: { if (CssInterpolation.RadiusAdd(a.AsCornerRadius(), b.AsCornerRadius(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 10: { if (CssInterpolation.LengthPercentageListAdd(a.AsClass<CssList<LengthPercentage>>(), b.AsClass<CssList<LengthPercentage>>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
         }
         result = b;
         return false;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryAdd_3(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    static bool TryAdd_3(int op, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
     {
-        switch (id)
+        switch (op)
         {
-            case CssPropertyId.FlexGrow: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.FlexShrink: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.FlexBasis: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.RowGap: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ColumnGap: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Order: { if (CssInterpolation.IntegerAdd(a.AsInt(), b.AsInt(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 13: { if (CssInterpolation.ShadowsAdd(a.AsClass<ShadowList>(), b.AsClass<ShadowList>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case 14: { if (CssInterpolation.LengthPercentageAdd(a.AsLengthPercentage(), b.AsLengthPercentage(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 15: { if (CssInterpolation.PositionAdd(a.AsPosition(), b.AsPosition(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
         }
         result = b;
         return false;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryAdd_4(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    static bool TryAdd_4(int op, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
     {
-        switch (id)
+        switch (op)
         {
-            case CssPropertyId.BorderTopWidth: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderRightWidth: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderBottomWidth: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderLeftWidth: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderTopColor: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderRightColor: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 16: { if (CssInterpolation.FiltersAdd(a.AsClass<CssFilterList>(), b.AsClass<CssFilterList>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
+            case 19: { if (CssInterpolation.TransformAdd(a.AsClass<CssTransformList>(), b.AsClass<CssTransformList>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
         }
         result = b;
         return false;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryAdd_5(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    static bool TryAdd_5(int op, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
     {
-        switch (id)
+        switch (op)
         {
-            case CssPropertyId.BorderBottomColor: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderLeftColor: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderTopLeftRadius: { if (CssInterpolation.RadiusAdd(a.AsCornerRadius(), b.AsCornerRadius(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderTopRightRadius: { if (CssInterpolation.RadiusAdd(a.AsCornerRadius(), b.AsCornerRadius(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderBottomRightRadius: { if (CssInterpolation.RadiusAdd(a.AsCornerRadius(), b.AsCornerRadius(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BorderBottomLeftRadius: { if (CssInterpolation.RadiusAdd(a.AsCornerRadius(), b.AsCornerRadius(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 20: { if (CssInterpolation.TransformOriginAdd(a.AsTransformOrigin(), b.AsTransformOrigin(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 21: { if (CssInterpolation.TranslateAdd(a.AsTranslate(), b.AsTranslate(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 22: { if (CssInterpolation.RotateAdd(a.AsRotate(), b.AsRotate(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 23: { if (CssInterpolation.ScaleAdd(a.AsScale(), b.AsScale(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
         }
         result = b;
         return false;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryAdd_6(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
+    static bool TryAdd_6(int op, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
     {
-        switch (id)
+        switch (op)
         {
-            case CssPropertyId.BackgroundColor: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BackgroundPositionX: { if (CssInterpolation.LengthPercentageListAdd(a.AsClass<CssList<LengthPercentage>>(), b.AsClass<CssList<LengthPercentage>>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-            case CssPropertyId.BackgroundPositionY: { if (CssInterpolation.LengthPercentageListAdd(a.AsClass<CssList<LengthPercentage>>(), b.AsClass<CssList<LengthPercentage>>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-            case CssPropertyId.Opacity: { if (CssInterpolation.AlphaAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.BoxShadow: { if (CssInterpolation.ShadowsAdd(a.AsClass<ShadowList>(), b.AsClass<ShadowList>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-            case CssPropertyId.OutlineWidth: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.OutlineColor: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-        }
-        result = b;
-        return false;
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryAdd_7(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
-    {
-        switch (id)
-        {
-            case CssPropertyId.OutlineOffset: { if (CssInterpolation.LengthPercentageAdd(a.AsLengthPercentage(), b.AsLengthPercentage(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ObjectPosition: { if (CssInterpolation.PositionAdd(a.AsPosition(), b.AsPosition(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Filter: { if (CssInterpolation.FiltersAdd(a.AsClass<CssFilterList>(), b.AsClass<CssFilterList>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-            case CssPropertyId.BackdropFilter: { if (CssInterpolation.FiltersAdd(a.AsClass<CssFilterList>(), b.AsClass<CssFilterList>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-            case CssPropertyId.TextDecorationColor: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-        }
-        result = b;
-        return false;
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryAdd_8(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
-    {
-        switch (id)
-        {
-            case CssPropertyId.Transform: { if (CssInterpolation.TransformAdd(a.AsClass<CssTransformList>(), b.AsClass<CssTransformList>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-            case CssPropertyId.TransformOrigin: { if (CssInterpolation.TransformOriginAdd(a.AsTransformOrigin(), b.AsTransformOrigin(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Translate: { if (CssInterpolation.TranslateAdd(a.AsTranslate(), b.AsTranslate(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Rotate: { if (CssInterpolation.RotateAdd(a.AsRotate(), b.AsRotate(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.Scale: { if (CssInterpolation.ScaleAdd(a.AsScale(), b.AsScale(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.PerspectiveOrigin: { if (CssInterpolation.PositionAdd(a.AsPosition(), b.AsPosition(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-        }
-        result = b;
-        return false;
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryAdd_10(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
-    {
-        switch (id)
-        {
-            case CssPropertyId.ScrollMarginTop: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ScrollMarginRight: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ScrollMarginBottom: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ScrollMarginLeft: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ScrollPaddingTop: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ScrollPaddingRight: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ScrollPaddingBottom: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.ScrollPaddingLeft: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-        }
-        result = b;
-        return false;
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryAdd_11(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
-    {
-        switch (id)
-        {
-            case CssPropertyId.FontSize: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.FontWeight: { if (CssInterpolation.FontWeightAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.FontStretch: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.LineHeight: { if (CssInterpolation.LineHeightAdd(a.AsLineHeight(), b.AsLineHeight(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-        }
-        result = b;
-        return false;
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryAdd_12(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
-    {
-        switch (id)
-        {
-            case CssPropertyId.Color: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.LetterSpacing: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.WordSpacing: { if (CssInterpolation.FloatAdd(a.AsFloat(), b.AsFloat(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-        }
-        result = b;
-        return false;
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryAdd_13(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
-    {
-        switch (id)
-        {
-            case CssPropertyId.TextShadow: { if (CssInterpolation.ShadowsAdd(a.AsClass<ShadowList>(), b.AsClass<ShadowList>(), accumulate, false, out var r)) { result = AnimatedValue.FromClass(r); return true; } break; }
-            case CssPropertyId.TextUnderlineOffset: { if (CssInterpolation.SizeAdd(a.AsSize(), b.AsSize(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-            case CssPropertyId.WebkitTextFillColor: { if (CssInterpolation.ColorAdd(a.AsColor(), b.AsColor(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
-        }
-        result = b;
-        return false;
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static bool TryAdd_14(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)
-    {
-        switch (id)
-        {
-            case CssPropertyId.StrokeWidth: { if (CssInterpolation.LengthPercentageAdd(a.AsLengthPercentage(), b.AsLengthPercentage(), accumulate, true, out var r)) { result = new AnimatedValue(r); return true; } break; }
+            case 27: { if (CssInterpolation.LineHeightAdd(a.AsLineHeight(), b.AsLineHeight(), accumulate, false, out var r)) { result = new AnimatedValue(r); return true; } break; }
         }
         result = b;
         return false;

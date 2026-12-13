@@ -73,6 +73,7 @@ public sealed partial class RenderPipeline
         int paragraphs = 0;
         if (rootBox.Layout is null || force || ((rootEl.DirtyFlags | rootEl.DescendantDirtyFlags) & (ElementDirtyFlags.Layout | ElementDirtyFlags.Paint)) != 0)
             paragraphs = SyncLayoutTree(rootEl, force);
+        _firstTextLayoutPass = false;
 
         layoutRan = false;
         geometryChanged = false;
@@ -257,6 +258,8 @@ public sealed partial class RenderPipeline
                     if (box.Paragraph is null || layoutChange || (flags & ElementDirtyFlags.Paint) != 0)
                     {
                         paragraphs++;
+                        float dirtyTop = 0;
+                        _textTailDamage?.Remove(box);
                         // 极速直通路径：样式与结构均未变、无标记/伪元素/子节点的纯文本元素内容原地更新，
                         // 直接跳过 DecorationInfo.Propagated 祖先遍历、文本样式映射与 ParagraphBuilder 借还。
                         if (!created && !force && box.Kind == BoxKind.Paragraph
@@ -265,8 +268,12 @@ public sealed partial class RenderPipeline
                             && e is TextElement fastTe && fastTe.Children.Count == 0
                             && fastTe.ContentSpan is { Length: > 0 } fastSpan
                             && _markers.Count == 0 && _generated.Count == 0
-                            && fastPara.Layout.TryUpdateTextOnlyFastAscii(fastSpan))
+                            && ((fastSpan.Length >= 256 && fastTe.Content is { } text
+                                && fastPara.Layout.TryUpdateTextTail(text, out dirtyTop))
+                                || fastPara.Layout.TryUpdateTextOnlyFastAscii(fastSpan)))
                         {
+                            if (dirtyTop > 0 && _firstTextLayoutPass && box.HasBox && !SuppressDamageTracking)
+                                (_textTailDamage ??= new())[box] = dirtyTop;
                             bool sizeContained = box.HasBox && box.Style is { } cs
                                 && (cs.Contain & (CssContain.Layout | CssContain.Size)) == (CssContain.Layout | CssContain.Size);
                             if (sizeContained)

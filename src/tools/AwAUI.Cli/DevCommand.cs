@@ -39,6 +39,7 @@ public sealed class DevOptions
     public bool NoCheck { get; }
     public bool NonInteractive { get; }
     public bool Verbose { get; }
+    public bool Agent { get; init; }
     public IReadOnlyList<string> ApplicationArguments { get; }
 }
 
@@ -82,6 +83,12 @@ public sealed class DevCommand
             }
         }
 
+        if (options.Agent && options.NoHotReload)
+        {
+            error.WriteLine("awaui: --agent requires hot reload; remove --no-hot-reload.");
+            return CliApplication.ExitFailure;
+        }
+        using var session = options.Agent ? new AgentLog() : null;
         var writeGate = new object();
         var transformer = new DevOutputTransformer();
         using var watcher = new DevChangeWatcher(projectDirectory);
@@ -91,6 +98,12 @@ public sealed class DevCommand
         };
 
         DevProcessLaunch launch = CreateDotnetWatchLaunch(projectPath, projectDirectory, options);
+        if (session != null)
+        {
+            launch.Environment["AWAUI_AGENT_RUN"] = session.Id;
+            launch.Environment["AWAUI_AGENT_PROJECT"] = projectPath;
+            output.WriteLine("[awaui] Agent diagnostics enabled. In another terminal: awaui debug snapshot");
+        }
         IDevProcessFactory factory = _processFactory ?? DotnetProcessFactory.Instance;
         IDevProcess process;
         try
@@ -105,14 +118,16 @@ public sealed class DevCommand
 
         using (process)
         {
-            process.OutputDataReceived += line =>
+            void Forward(string line)
             {
-                lock (writeGate) WriteTransformed(output, transformer, line);
-            };
-            process.ErrorDataReceived += line =>
-            {
-                lock (writeGate) WriteTransformed(output, transformer, line);
-            };
+                lock (writeGate)
+                {
+                    session?.Append(line);
+                    WriteTransformed(output, transformer, line);
+                }
+            }
+            process.OutputDataReceived += Forward;
+            process.ErrorDataReceived += Forward;
 
             output.WriteLine("[awaui] 启动开发循环: " + projectPath);
             output.WriteLine(options.NoHotReload
@@ -259,6 +274,8 @@ public sealed class DevCommand
         launch.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         launch.Environment["DOTNET_WATCH_SUPPRESS_LAUNCH_BROWSER"] = "1";
         launch.Environment["AWAUI_DEV"] = "1";
+        launch.Environment["AWAUI_AGENT_RUN"] = null;
+        launch.Environment["AWAUI_AGENT_PROJECT"] = null;
         foreach (string name in DotnetBuildEnvironment.InheritedVariables)
             launch.Environment[name] = null;
         return launch;

@@ -1143,125 +1143,118 @@ internal static class PropertyCodeGenerator
         w.Line("/// <summary>把装箱计算值直接写入构建器（值相同则不复制分组）。</summary>");
         w.Line("public static void SetValue(StyleBuilder b, CssPropertyId id, object value) => SetAnimatedValue(b, id, AnimatedValue.FromObject(value));");
 
-        // 5. IsInterpolable
-        w.Line();
-        w.Line("/// <summary>属性是否按计算值插值（否则离散）。</summary>");
-        w.Line("public static bool IsInterpolable(CssPropertyId id)");
-        w.Open();
-        w.Line("switch (id)");
-        w.Open();
+        // 相同的解包、插值、非负约束、装包和合成逻辑只发出一次。按清单首次出现顺序编号，
+        // 不依赖字典遍历顺序。按完整方法体分组，不会把同类型但钳制规则不同的属性合并。
+        List<(string Interpolate, string? Add, bool Scalar)> operations = [];
+        List<byte> kinds = [with(capacity: longhands.Count)];
         foreach (var l in longhands)
-            if (InterpFor(l) is not null) w.Line($"case CssPropertyId.{l.Pascal}:");
+        {
+            if (InterpFor(l) is not { } it)
+            {
+                kinds.Add(byte.MaxValue);
+                continue;
+            }
+            string Body(string method, string arg) =>
+                $"{{ if (CssInterpolation.{method}({UnpackAnimated(l, "a")}, {UnpackAnimated(l, "b")}, {arg}, {B(it.NonNegative || l.Flags.Contains("NonNegative"))}, out var r)) {{ result = {PackAnimated(l, "r")}; return true; }} break; }}";
+            var operation = (Body(it.Interp, "p"), it.Add is null ? null : Body(it.Add, "accumulate"), Cs(l) is "float" or "int");
+            int index = operations.IndexOf(operation);
+            if (index < 0)
+            {
+                index = operations.Count;
+                if (index >= byte.MaxValue) throw new FormatException("动画操作数超出单字节编码容量");
+                operations.Add(operation);
+            }
+            kinds.Add((byte)index);
+        }
+
+        w.Line();
+        w.Line("// 每个长属性一个操作码；255 表示离散或不支持，简写/未知 ID 同样回退。");
+        w.Line("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
+        w.Line("static int Operation(CssPropertyId id)");
+        w.Open();
+        w.Line("System.ReadOnlySpan<byte> kinds =");
+        w.Line("[");
         w.Indent++;
-        w.Line("return true;");
+        for (int i = 0; i < kinds.Count; i += ChunkSize)
+            w.Line(string.Join(", ", kinds.GetRange(i, Math.Min(ChunkSize, kinds.Count - i))) + $", // {longhands[i].Pascal} …");
         w.Indent--;
-        w.Line("default: return false;");
+        w.Line("];");
+        w.Line("return (int)id < kinds.Length ? kinds[(int)id] : byte.MaxValue;");
         w.Close();
-        w.Close();
-
-        // 6. TryInterpolate
         w.Line();
-        w.Line("/// <summary>按零装箱计算值插值；两个值不能插值（如 auto 与长度）时返回 false，由调用方离散处理。</summary>");
-        w.Line("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
-        w.Line("public static bool TryInterpolate(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)");
-        w.Open();
-        w.Line("switch ((int)id >> 4)");
-        w.Open();
-        for (int c = 0; c < chunkCount; c++)
-        {
-            int start = c * ChunkSize, end = Math.Min(start + ChunkSize, longhands.Count);
-            bool any = false;
-            for (int i = start; i < end; i++) if (InterpFor(longhands[i]) is not null) { any = true; break; }
-            if (any) w.Line($"case {c}: return TryInterpolate_{c}(id, in a, in b, p, out result);");
-        }
-        w.Close();
-        w.Line("result = a;");
-        w.Line("return false;");
-        w.Close();
-        for (int c = 0; c < chunkCount; c++)
-        {
-            int start = c * ChunkSize, end = Math.Min(start + ChunkSize, longhands.Count);
-            bool any = false;
-            for (int i = start; i < end; i++) if (InterpFor(longhands[i]) is not null) { any = true; break; }
-            if (!any) continue;
-            w.Line();
-            w.Line("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]");
-            w.Line($"static bool TryInterpolate_{c}(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, double p, out AnimatedValue result)");
-            w.Open();
-            w.Line("switch (id)");
-            w.Open();
-            for (int i = start; i < end; i++)
-            {
-                var l = longhands[i];
-                if (InterpFor(l) is not { } it) continue;
-                bool nonNeg = it.NonNegative || l.Flags.Contains("NonNegative");
-                w.Line($"case CssPropertyId.{l.Pascal}: {{ if (CssInterpolation.{it.Interp}({UnpackAnimated(l, "a")}, {UnpackAnimated(l, "b")}, p, {B(nonNeg)}, out var r)) {{ result = {PackAnimated(l, "r")}; return true; }} break; }}");
-            }
-            w.Close();
-            w.Line("result = a;");
-            w.Line("return false;");
-            w.Close();
-        }
-        w.Line();
-        w.Line("public static bool TryInterpolate(CssPropertyId id, object a, object b, double p, out object result)");
-        w.Open();
-        w.Line("if (TryInterpolate(id, AnimatedValue.FromObject(a), AnimatedValue.FromObject(b), p, out var r)) { result = r.Value!; return true; }");
-        w.Line("result = a;");
-        w.Line("return false;");
-        w.Close();
-
-        // 7. TryAdd
-        w.Line();
-        w.Line("/// <summary>零装箱加法合成（<c>add</c>；<paramref name=\"accumulate\"/> 为 <c>accumulate</c>）；不支持时返回 false（按替换处理）。</summary>");
-        w.Line("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
-        w.Line("public static bool TryAdd(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)");
-        w.Open();
-        w.Line("switch ((int)id >> 4)");
-        w.Open();
-        for (int c = 0; c < chunkCount; c++)
-        {
-            int start = c * ChunkSize, end = Math.Min(start + ChunkSize, longhands.Count);
-            bool any = false;
-            for (int i = start; i < end; i++) if (InterpFor(longhands[i]) is { Add: not null }) { any = true; break; }
-            if (any) w.Line($"case {c}: return TryAdd_{c}(id, in a, in b, accumulate, out result);");
-        }
-        w.Close();
-        w.Line("result = b;");
-        w.Line("return false;");
-        w.Close();
-        for (int c = 0; c < chunkCount; c++)
-        {
-            int start = c * ChunkSize, end = Math.Min(start + ChunkSize, longhands.Count);
-            bool any = false;
-            for (int i = start; i < end; i++) if (InterpFor(longhands[i]) is { Add: not null }) { any = true; break; }
-            if (!any) continue;
-            w.Line();
-            w.Line("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]");
-            w.Line($"static bool TryAdd_{c}(CssPropertyId id, in AnimatedValue a, in AnimatedValue b, bool accumulate, out AnimatedValue result)");
-            w.Open();
-            w.Line("switch (id)");
-            w.Open();
-            for (int i = start; i < end; i++)
-            {
-                var l = longhands[i];
-                if (InterpFor(l) is not { Add: { } add } it) continue;
-                bool nonNeg = it.NonNegative || l.Flags.Contains("NonNegative");
-                w.Line($"case CssPropertyId.{l.Pascal}: {{ if (CssInterpolation.{add}({UnpackAnimated(l, "a")}, {UnpackAnimated(l, "b")}, accumulate, {B(nonNeg)}, out var r)) {{ result = {PackAnimated(l, "r")}; return true; }} break; }}");
-            }
-            w.Close();
-            w.Line("result = b;");
-            w.Line("return false;");
-            w.Close();
-        }
-        w.Line();
-        w.Line("public static bool TryAdd(CssPropertyId id, object a, object b, bool accumulate, out object result)");
-        w.Open();
-        w.Line("if (TryAdd(id, AnimatedValue.FromObject(a), AnimatedValue.FromObject(b), accumulate, out var r)) { result = r.Value!; return true; }");
-        w.Line("result = b;");
-        w.Line("return false;");
-        w.Close();
+        w.Line("public static bool IsInterpolable(CssPropertyId id) => Operation(id) != byte.MaxValue;");
+        EmitOperation(false);
+        EmitOperation(true);
         w.Close();
         return w.ToString();
+
+        // 复杂操作按 4 个一组，避免单个方法持有过多不同类型的 out 局部变量。
+        void EmitOperation(bool add)
+        {
+            const int shift = 2, size = 1 << shift;
+            string name = add ? "TryAdd" : "TryInterpolate";
+            string parameter = add ? "bool accumulate" : "double p";
+            string arg = add ? "accumulate" : "p";
+            string fallback = add ? "b" : "a";
+            string args = $"in AnimatedValue a, in AnimatedValue b, {parameter}, out AnimatedValue result";
+            // 纯标量独立分派，避免在常用的数值路径为复杂类型预留栈帧。
+            List<int> chunks = [];
+            List<int> scalars = [];
+            for (int i = 0; i < operations.Count; i++)
+            {
+                if (add && operations[i].Add is null) continue;
+                if (operations[i].Scalar) scalars.Add(i);
+                else if (chunks.Count == 0 || chunks[^1] != (i >> shift)) chunks.Add(i >> shift);
+            }
+            w.Line();
+            w.Line("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
+            w.Line($"public static bool {name}(CssPropertyId id, {args})");
+            w.Open();
+            if (scalars.Count + chunks.Count > 0) w.Line("int op = Operation(id);");
+            if (scalars.Count > 0)
+            {
+                w.Line("switch (op)");
+                w.Open();
+                foreach (int i in scalars)
+                    w.Line($"case {i}: {(add ? operations[i].Add : operations[i].Interpolate)}");
+                w.Close();
+            }
+            if (chunks.Count > 0)
+            {
+                w.Line($"switch (op >> {shift})");
+                w.Open();
+                foreach (int c in chunks) w.Line($"case {c}: return {name}_{c}(op, in a, in b, {arg}, out result);");
+                w.Close();
+            }
+            w.Line($"result = {fallback};");
+            w.Line("return false;");
+            w.Close();
+            foreach (int c in chunks)
+            {
+                w.Line();
+                w.Line("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]");
+                w.Line($"static bool {name}_{c}(int op, {args})");
+                w.Open();
+                w.Line("switch (op)");
+                w.Open();
+                for (int i = c * size; i < Math.Min((c + 1) * size, operations.Count); i++)
+                {
+                    var body = add ? operations[i].Add : operations[i].Interpolate;
+                    if (!operations[i].Scalar && body is not null) w.Line($"case {i}: {body}");
+                }
+                w.Close();
+                w.Line($"result = {fallback};");
+                w.Line("return false;");
+                w.Close();
+            }
+            w.Line();
+            w.Line($"public static bool {name}(CssPropertyId id, object a, object b, {parameter}, out object result)");
+            w.Open();
+            w.Line($"if ({name}(id, AnimatedValue.FromObject(a), AnimatedValue.FromObject(b), {arg}, out var r)) {{ result = r.Value!; return true; }}");
+            w.Line($"result = {fallback};");
+            w.Line("return false;");
+            w.Close();
+        }
     }
 
     // ================= 辅助 =================

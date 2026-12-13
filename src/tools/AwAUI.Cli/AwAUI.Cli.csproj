@@ -10,12 +10,21 @@
     <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <AssemblyName>awaui</AssemblyName>
     <RootNamespace>AwAUI.Cli</RootNamespace>
-    <!-- 暂不作为 dotnet tool 发布 -->
-    <IsPackable>false</IsPackable>
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>awaui</ToolCommandName>
+    <PackageId>AwAUI.Cli</PackageId>
+    <Description>AwAUI development tools for project scaffolding, diagnostics and live UI debugging.</Description>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="AwAUI.Cli.UnitTests" />
+    <Compile Include="../../AwAUI.UI/DevTools/AgentProtocol.cs" Link="AgentProtocol.cs" />
+    <EmbeddedResource Include="../../../.agents/skills/awaui-debug/SKILL.md" LogicalName="awaui-debug.md" />
+    <!-- awaui new resolves templates relative to the installed tool, outside the checkout. -->
+    <None Include="$(RepoRoot)templates/awaui-*/**/*"
+          Exclude="$(RepoRoot)templates/**/bin/**;$(RepoRoot)templates/**/obj/**;$(RepoRoot)templates/**/.DS_Store"
+          LinkBase="templates" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../Markup/AwAUI.Markup.Compiler/AwAUI.Markup.Compiler.csproj" />

@@ -9,44 +9,55 @@ public sealed partial class DataGrid
 {
     DataGridColumn? _sortColumn;
 
-    /// <summary>Builds the displayed row order, applying the current column sort to a copy of the source rows.</summary>
-    List<object?> BuildDisplayItems(List<object?> raw)
+    DataGridColumn? _appliedColumn;
+    DataGridSortDirection _appliedDirection;
+    string? _appliedPath;
+    IComparer? _appliedComparer;
+    bool _orderDirty = true;
+
+    // Invalidation is split: a source snapshot may survive many sort orders, and
+    // a display order survives all viewport/selection/layout-only builds.
+    void EnsureDisplayOrder(List<object?> source)
     {
-        var order = new List<int>(raw.Count);
-        for (int i = 0; i < raw.Count; i++) order.Add(i);
+        ApplySortState();
+        var column = _sortColumn;
+        var direction = column?.SortDirection ?? DataGridSortDirection.None;
+        string? path = column?.SortMemberPath ?? column?.Binding;
+        var comparer = column?.Comparer;
+        if (!_orderDirty && ReferenceEquals(column, _appliedColumn) && direction == _appliedDirection
+            && path == _appliedPath && ReferenceEquals(comparer, _appliedComparer)) return;
 
-        var column = ResolveSortColumn();
-        if (column is not null && column.SortDirection != DataGridSortDirection.None && raw.Count > 1)
+        var display = column is null || source.Count < 2 ? source : SortRows(source, column);
+        UpdateDisplayItems(display);
+        _appliedColumn = column;
+        _appliedDirection = direction;
+        _appliedPath = path;
+        _appliedComparer = comparer;
+        _orderDirty = false;
+    }
+
+    static List<object?> SortRows(List<object?> source, DataGridColumn column)
+    {
+        bool ascending = column.SortDirection == DataGridSortDirection.Ascending;
+        var comparer = column.Comparer;
+        var keys = new object?[source.Count];
+        var order = new int[source.Count];
+        for (int i = 0; i < order.Length; i++)
         {
-            bool ascending = column.SortDirection == DataGridSortDirection.Ascending;
-            var comparer = column.Comparer;
-            order.Sort((a, b) =>
-            {
-                int result = CompareValues(column.GetSortValue(raw[a]), column.GetSortValue(raw[b]), comparer);
-                if (result == 0) return a.CompareTo(b); // 稳定排序：相等项保持源顺序（降序也不反转）
-                return ascending ? result : -result;
-            });
+            order[i] = i;
+            keys[i] = column.GetSortValue(source[i]);
         }
-
-        var display = new List<object?>(raw.Count);
-        for (int i = 0; i < order.Count; i++) display.Add(raw[order[i]]);
+        Array.Sort(order, (a, b) =>
+        {
+            int result = CompareValues(keys[a], keys[b], comparer);
+            if (result == 0) return a.CompareTo(b); // Stable even for descending order.
+            return ascending ? result : (result < 0 ? 1 : -1);
+        });
+        var display = new List<object?>(source.Count);
+        foreach (int index in order) display.Add(source[index]);
         return display;
     }
 
-    DataGridColumn? ResolveSortColumn()
-    {
-        if (_sortColumn is not null && _sortColumn.SortDirection != DataGridSortDirection.None) return _sortColumn;
-        _sortColumn = null;
-        foreach (var column in _columns)
-        {
-            if (column.SortDirection == DataGridSortDirection.None) continue;
-            _sortColumn = column;
-            break;
-        }
-        return _sortColumn;
-    }
-
-    /// <summary>Cycles the header's sort direction: none to ascending, ascending to descending, descending to none.</summary>
     void SortByColumn(int index)
     {
         if (!CanUserSortColumns || !IsEnabled || index < 0 || index >= _columns.Count) return;

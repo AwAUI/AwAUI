@@ -1715,9 +1715,17 @@ public sealed class AwAuiLanguageService
         if (string.IsNullOrWhiteSpace(uri))
             return null;
 
+        // Normalize Java's File.toURI() single-slash form (file:/Users/... or file:/C:/...) to RFC 8089
+        // triple-slash form (file:///...), because .NET's Uri.TryCreate rejects single-slash file URIs.
+        string normalized = uri.Trim();
+        if (normalized.StartsWith("file:/", StringComparison.OrdinalIgnoreCase)
+            && !normalized.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = string.Concat("file:///", normalized.AsSpan(6));
+        }
+
         // Normalize VS Code's Windows percent-encoded drive colon (file:///c%3A/...) before Uri.TryCreate,
         // because .NET's Uri.LocalPath otherwise produces an invalid leading backslash (\c:\...).
-        string normalized = uri;
         if (normalized.StartsWith("file:///", StringComparison.OrdinalIgnoreCase)
             && normalized.Length >= 12
             && char.IsAsciiLetter(normalized[8])

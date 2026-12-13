@@ -99,6 +99,12 @@ struct ValueList<T>
             Array.Resize(ref _items, _count);
     }
 
+    public void Truncate(int count)
+    {
+        if ((uint)count > (uint)_count) throw new ArgumentOutOfRangeException(nameof(count));
+        _count = count;
+    }
+
     public void Clear() => _count = 0;
 
     public readonly Span<T> AsSpan(int start, int length) => (_items ?? Array.Empty<T>()).AsSpan(start, length);

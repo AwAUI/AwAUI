@@ -27,6 +27,7 @@ import com.intellij.xdebugger.XDebuggerManagerListener
 import java.awt.datatransfer.StringSelection
 import java.io.*
 import java.nio.charset.StandardCharsets
+import java.nio.file.Path
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -154,7 +155,7 @@ class AwAuiHotReloadService(private val project: Project) : Disposable {
         if (!file.name.endsWith(".awaui", ignoreCase = true) && !file.name.endsWith(".css", ignoreCase = true)) {
             return
         }
-        val uri = File(file.path).toURI().toASCIIString()
+        val uri = Path.of(file.path).toUri().toASCIIString()
         try {
             executor.submit {
                 try {
@@ -193,7 +194,7 @@ class AwAuiHotReloadService(private val project: Project) : Disposable {
         cleanupProcessLocked()
 
         val cmd = AwAuiServerLocator.resolveLspCommand(project).apply {
-            project.basePath?.let { withWorkDirectory(it) }
+            project.basePath?.let { withWorkingDirectory(Path.of(it)) }
         }
         synchronized(stderrLock) { stderrLines.clear() }
         val p = cmd.createProcess()

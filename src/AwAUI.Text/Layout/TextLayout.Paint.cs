@@ -74,6 +74,9 @@ public sealed partial class TextLayout
     sealed class PaintData
     {
         public GlyphRunOp[] Runs = Array.Empty<GlyphRunOp>();
+        // A mutable tail can change the run count without replacing the entire backing array.
+        public int RunCount = -1;
+        public ReadOnlySpan<GlyphRunOp> ActiveRuns => RunCount < 0 ? Runs : Runs.AsSpan(0, RunCount);
         /// <summary>下划线与上划线：在文字之前绘制。</summary>
         public DecorationOp[] Under = Array.Empty<DecorationOp>();
         /// <summary>删除线：在文字之后绘制。</summary>
@@ -174,9 +177,9 @@ public sealed partial class TextLayout
             }
         }
         var data = _paintData ??= BuildPaintData(null);
-        if (data.Runs.Length == 1 && data.Under.Length == 0 && data.Through.Length == 0 && data.Shadows.Length == 0)
+        if (data.ActiveRuns.Length == 1 && data.Under.Length == 0 && data.Through.Length == 0 && data.Shadows.Length == 0)
         {
-            ref readonly var r = ref data.Runs[0];
+            ref readonly var r = ref data.ActiveRuns[0];
             dc.DrawGlyphRun(r.Run, new Point(origin.X + r.X, origin.Y + r.Y), colorOverride ?? r.Paint);
             return;
         }
@@ -222,7 +225,7 @@ public sealed partial class TextLayout
     /// <param name="labels">为空时绘制全部命令；否则只绘制 <c>labels[op.Seg] == label</c> 的命令。</param>
     static void PaintOps(DrawingContext dc, Point origin, PaintData data, ReadOnlySpan<int> labels, int label, Paint? colorOverride)
     {
-        if (data.Runs.Length == 0 && data.Under.Length == 0 && data.Through.Length == 0 && data.Shadows.Length == 0) return;
+        if (data.ActiveRuns.Length == 0 && data.Under.Length == 0 && data.Through.Length == 0 && data.Shadows.Length == 0) return;
         // 在以 origin 为原点的局部坐标中录制：字形与装饰线的坐标只取决于排版结果，origin（通常对齐到设备像素）作为平移量进入变换。
         // 若把 origin 加进每个坐标，同一段落在不同位置（或经由不同的录制单元平移组合）录制时，「origin + 局部坐标」的浮点舍入
         // 随 origin 变化，落在半像素 / 1/4 像素边界上的字形会差一个设备像素（见 MatrixExtensions.PreTranslate）
@@ -242,7 +245,7 @@ public sealed partial class TextLayout
         }
         foreach (var d in data.Under)
             if (all || labels[d.Seg] == label) DrawDecoration(dc, origin, d);
-        foreach (var r in data.Runs)
+        foreach (var r in data.ActiveRuns)
             if (all || labels[r.Seg] == label) dc.DrawGlyphRun(r.Run, new Point(origin.X + r.X, origin.Y + r.Y), colorOverride ?? r.Paint);
         foreach (var d in data.Through)
             if (all || labels[d.Seg] == label) DrawDecoration(dc, origin, d);
@@ -260,7 +263,7 @@ public sealed partial class TextLayout
         if (paint is null) throw new ArgumentNullException(nameof(paint));
         EnsureLayout();
         var data = _paintData ??= BuildPaintData(null);
-        if (data.Runs.Length == 0) return;
+        if (data.ActiveRuns.Length == 0) return;
         bool translate = origin.X != 0 || origin.Y != 0;
         if (translate)
         {
@@ -268,7 +271,7 @@ public sealed partial class TextLayout
             dc.Translate(origin.X, origin.Y);
             origin = default;
         }
-        foreach (var r in data.Runs) dc.DrawGlyphRun(r.Run, new Point(origin.X + r.X, origin.Y + r.Y), paint);
+        foreach (var r in data.ActiveRuns) dc.DrawGlyphRun(r.Run, new Point(origin.X + r.X, origin.Y + r.Y), paint);
         if (translate) dc.Restore();
     }
 
@@ -282,7 +285,7 @@ public sealed partial class TextLayout
         EnsureLayout();
         var data = _paintData ??= BuildPaintData(null);
         int failed = 0;
-        foreach (var r in data.Runs)
+        foreach (var r in data.ActiveRuns)
         {
             var run = r.Run;
             var glyphs = run.Glyphs;
@@ -329,7 +332,7 @@ public sealed partial class TextLayout
             ex.RangeMaskData = BuildPaintData(ex.RangeMaskBreaks);
         }
         var data = ex.RangeMaskData;
-        if (data.Runs.Length == 0) return;
+        if (data.ActiveRuns.Length == 0) return;
         bool translate = origin.X != 0 || origin.Y != 0;
         if (translate)
         {
@@ -338,7 +341,7 @@ public sealed partial class TextLayout
             origin = default;
         }
         // 断点 [start, end] 把文本分成三段：区间内是第 1 段
-        foreach (var r in data.Runs)
+        foreach (var r in data.ActiveRuns)
             if (r.Seg == 1) dc.DrawGlyphRun(r.Run, new Point(origin.X + r.X, origin.Y + r.Y), paint);
         if (translate) dc.Restore();
     }
@@ -377,7 +380,8 @@ public sealed partial class TextLayout
     static PaintBuildScratch? t_paintScratch;
 
     /// <param name="breaks">绘制段的断点（见 <see cref="Paint(DrawingContext, Point, int[], ReadOnlySpan{int}, int, Paint?)"/>）；为 null 时不切开（所有命令在第 0 段）。</param>
-    PaintData BuildPaintData(int[]? breaks)
+    /// <param name="firstLine">First complete line to record when replacing a plain text suffix.</param>
+    PaintData BuildPaintData(int[]? breaks, int firstLine = 0)
     {
         // 单行无截断可打印安全 ASCII 直出快路径：跳过 PaintBuildScratch 借还与字形数组二次复制，直接与 GlyphRun 共享 _directGlyphs，并复用 PaintData / GlyphRunOp[1]
         if (breaks is null && _directGlyphs is { } dg && _lines.Count == 1 && _frags.Count == 1)
@@ -394,6 +398,7 @@ public sealed partial class TextLayout
                     int count = f0.UnitEnd - uStart;
                     var pd = _reusableFastPaintData;
                     _reusableFastPaintData = null;
+                    if (pd is not null) pd.RunCount = -1;
 
                     GlyphRun? reusedGr = null;
                     if (pd is { Runs.Length: 1 } && pd.Runs[0].Run is { } r0 && pd.Runs[0].MatchesReuse(uStart, f0.UnitEnd, 0f, false))
@@ -494,7 +499,7 @@ public sealed partial class TextLayout
         try
         {
             int decorationBudget = MaxDecorationPiecesPerLayout;
-            for (int li = 0; li < _lines.Count; li++)
+            for (int li = firstLine; li < _lines.Count; li++)
             {
                 ref readonly var line = ref _lines[li];
                 int end = line.FragStart + line.FragCount;

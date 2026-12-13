@@ -286,6 +286,23 @@ public class LanguageServerAdvancedTests
     }
 
     [Fact]
+    public void TryGetLocalPath_NormalizesJavaSingleSlashFileUri()
+    {
+        string? unix = AwAuiLanguageService.TryGetLocalPath("file:/Users/token/My%20Project/MainPage.awaui");
+        Assert.Equal("/Users/token/My Project/MainPage.awaui", unix?.Replace('\\', '/'));
+
+        string? win = AwAuiLanguageService.TryGetLocalPath("file:/c%3A/Users/dev/MainPage.awaui");
+        Assert.NotNull(win);
+        Assert.DoesNotContain("%3A", win!, StringComparison.OrdinalIgnoreCase);
+        Assert.EndsWith("MainPage.awaui", win, StringComparison.Ordinal);
+
+        var service = new AwAuiLanguageService();
+        service.OpenDocument("file:/Users/token/code/Scribe/MainPage.awaui", "<div class=\"card\"></div>\n<style>\n.card { background-c }\n</style>\n");
+        var items = service.GetCompletions("file:///Users/token/code/Scribe/MainPage.awaui", new LspPosition(2, ".card { background-c".Length));
+        Assert.Contains(items, i => i.Label == "background-color");
+    }
+
+    [Fact]
     public void CssPropertyCompletion_EmitsTextEditCoveringHyphenatedPrefix()
     {
         var service = new AwAuiLanguageService();

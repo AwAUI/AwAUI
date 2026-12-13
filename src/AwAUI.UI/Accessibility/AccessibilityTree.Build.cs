@@ -115,24 +115,21 @@ public sealed partial class AccessibilityTree
         else role = explicitRoleName ?? InferRole(element) ?? (HasExplicitName(element) ? ContainerRole(element) : "generic");
         node.Role = role;
 
-        char? mnemonic;
-        node.Name = ComputeName(element, role, out mnemonic);
-        node.Description = ComputeDescription(element, node.Name);
-        node.Value = ComputeValue(element);
-        node.State = ComputeState(element, role);
-        node.Actions = ComputeActions(element, role, node.State);
         node.LabelledBy = SplitIds(element.GetAttribute("aria-labelledby"));
         node.Controls = SplitIds(element.GetAttribute("aria-controls"));
         node.DescribedBy = SplitIds(element.GetAttribute("aria-describedby"));
         node.LiveRegion = ComputeLiveRegion(element, role);
+        node.IsStaticText = IsStaticTextRole(role);
+        node.TextPattern = node.IsStaticText || role == "heading" ? ComputeTextPattern(element) : null;
+        node.Name = ComputeName(node, out var mnemonic);
+        node.Description = ComputeDescription(node);
+        node.Value = ComputeValue(element);
+        node.State = ComputeState(element, role, node.LiveRegion);
+        node.Actions = ComputeActions(element, role, node.State);
         node.HeadingLevel = ComputeHeadingLevel(element, role);
         node.PosInSet = ParseInt(element.GetAttribute("aria-posinset"));
         node.SetSize = ParseInt(element.GetAttribute("aria-setsize"));
         node.Text = element is InputElement input ? new AccessibilityTextInfo(input) : null;
-
-        bool staticText = IsStaticTextRole(role);
-        node.IsStaticText = staticText;
-        node.TextPattern = staticText || role == "heading" ? ComputeTextPattern(element) : null;
 
         ComputeAccessKey(element, mnemonic, node);
         node.ActiveDescendant = FirstId(element.GetAttribute("aria-activedescendant"));
@@ -306,41 +303,23 @@ public sealed partial class AccessibilityTree
 
     // ------------------------------------------------------------ 名称、描述、值
 
-    string? ComputeName(Element element, string role)
-    {
-        char? ignored;
-        return ComputeName(element, role, out ignored);
-    }
-
     /// <summary>
     /// 按 ARIA 的名称计算顺序得出可访问名称：
     /// <c>aria-labelledby</c> → 关联的 <c>label</c>（for 或包裹）→ <c>aria-label</c> → <c>alt</c> → 文本内容 → <c>title</c>。
     /// 内容中的 Windows 风格 <c>&amp;X</c> 助记符会被去掉，并通过 <paramref name="mnemonic"/> 返回访问键。
     /// </summary>
-    string? ComputeName(Element element, string role, out char? mnemonic)
+    string? ComputeName(AccessibilityNode node, out char? mnemonic)
     {
+        var element = node.Element;
+        string role = node.Role;
         mnemonic = null;
-
-        // 1. aria-labelledby：按 id 解析；全部断链时继续走后续规则。
-        var labelledBy = element.GetAttribute("aria-labelledby");
-        if (labelledBy is not null)
-        {
-            var parts = new List<string>();
-            var visited = new HashSet<Element>();
-            foreach (var id in SplitIds(labelledBy))
-            {
-                if (!_elementsById.TryGetValue(id, out var referenced)) continue;
-                var name = ReferenceName(referenced, visited);
-                if (name is not null) parts.Add(name);
-            }
-            if (parts.Count > 0) return string.Join(" ", parts.ToArray());
-        }
+        if (ReferenceNames(node.LabelledBy) is { } label) return label;
 
         // 2. 关联标签：for 指向本元素，或包裹本元素的 label。
         var labelElement = FindLabelElement(element);
         if (labelElement is not null)
         {
-            var labelText = Normalize(CollectVisibleText(labelElement));
+            var labelText = CollectVisibleText(labelElement);
             if (labelText.Length > 0) return StripMnemonic(labelText, out mnemonic);
         }
 
@@ -361,7 +340,7 @@ public sealed partial class AccessibilityTree
         // 5. 文本内容（按钮、链接、标题等，或无独立语义后代的容器）。
         if (s_nameFromContents.Contains(role) || (role != "root" && !HasSemanticDescendant(element)))
         {
-            var text = Normalize(CollectVisibleText(element));
+            var text = node.TextPattern?.Value ?? CollectVisibleText(element);
             if (text.Length > 0) return StripMnemonic(text, out mnemonic);
         }
 
@@ -436,8 +415,9 @@ public sealed partial class AccessibilityTree
     /// </summary>
     static bool HasSemanticDescendant(Element element)
     {
-        var stack = new Stack<Element>();
         var children = element.Children;
+        if (children.Count == 0) return false;
+        var stack = new Stack<Element>();
         for (int i = children.Count - 1; i >= 0; i--) stack.Push(children[i]);
         while (stack.Count > 0)
         {
@@ -452,6 +432,17 @@ public sealed partial class AccessibilityTree
         return false;
     }
 
+    string? ReferenceNames(IReadOnlyList<string> ids, HashSet<Element>? visited = null)
+    {
+        if (ids.Count == 0) return null;
+        visited ??= [];
+        List<string> parts = [with(capacity: ids.Count)];
+        foreach (var id in ids)
+            if (_elementsById.TryGetValue(id, out var target) && ReferenceName(target, visited) is { } name)
+                parts.Add(name);
+        return parts.Count == 0 ? null : string.Join(" ", parts);
+    }
+
     string? ReferenceName(Element element, HashSet<Element> visited)
     {
         if (!visited.Add(element)) return null;
@@ -459,18 +450,7 @@ public sealed partial class AccessibilityTree
         var label = Trimmed(element.GetAttribute("aria-label"));
         if (label is not null) return label;
 
-        var labelledBy = element.GetAttribute("aria-labelledby");
-        if (labelledBy is not null)
-        {
-            var parts = new List<string>();
-            foreach (var id in SplitIds(labelledBy))
-            {
-                if (!_elementsById.TryGetValue(id, out var referenced)) continue;
-                var name = ReferenceName(referenced, visited);
-                if (name is not null) parts.Add(name);
-            }
-            if (parts.Count > 0) return string.Join(" ", parts.ToArray());
-        }
+        if (ReferenceNames(SplitIds(element.GetAttribute("aria-labelledby")), visited) is { } name) return name;
 
         if (element is ImageElement image && !string.IsNullOrEmpty(image.Alt))
         {
@@ -481,7 +461,7 @@ public sealed partial class AccessibilityTree
         var altAttribute = Trimmed(element.GetAttribute("alt"));
         if (altAttribute is not null) return altAttribute;
 
-        var text = Normalize(CollectVisibleText(element));
+        var text = CollectVisibleText(element);
         if (text.Length > 0)
         {
             char? ignored;
@@ -491,43 +471,19 @@ public sealed partial class AccessibilityTree
         return Trimmed(element.GetAttribute("title"));
     }
 
-    string? ComputeDescription(Element element, string? name)
+    string? ComputeDescription(AccessibilityNode node)
     {
-        var description = Trimmed(element.GetAttribute("aria-description"));
+        var element = node.Element;
+        var description = Trimmed(element.GetAttribute("aria-description")) ?? ReferenceNames(node.DescribedBy);
         if (description is not null) return description;
-
-        var describedBy = element.GetAttribute("aria-describedby");
-        if (describedBy is not null)
-        {
-            var parts = new List<string>();
-            var visited = new HashSet<Element>();
-            foreach (var id in SplitIds(describedBy))
-            {
-                if (!_elementsById.TryGetValue(id, out var referenced)) continue;
-                var text = ReferenceName(referenced, visited);
-                if (text is not null) parts.Add(text);
-            }
-            if (parts.Count > 0) return string.Join(" ", parts.ToArray());
-        }
-
         var title = Trimmed(element.GetAttribute("title"));
-        if (title is not null && !string.Equals(title, name, StringComparison.Ordinal)) return title;
-        return null;
+        return string.Equals(title, node.Name, StringComparison.Ordinal) ? null : title;
     }
 
     static string? ComputeValue(Element element)
     {
-        if (element is InputElement input)
-        {
-            var valueText = Trimmed(element.GetAttribute("aria-valuetext"));
-            if (valueText is not null) return valueText;
-            var valueNow = Trimmed(element.GetAttribute("aria-valuenow"));
-            if (valueNow is not null) return valueNow;
-            return input.Value;
-        }
-        var text = Trimmed(element.GetAttribute("aria-valuetext"));
-        if (text is not null) return text;
-        return Trimmed(element.GetAttribute("aria-valuenow"));
+        return Trimmed(element.GetAttribute("aria-valuetext")) ?? Trimmed(element.GetAttribute("aria-valuenow"))
+            ?? (element as InputElement)?.Value;
     }
 
     static bool IsStaticTextRole(string role) => role is
@@ -536,7 +492,7 @@ public sealed partial class AccessibilityTree
     AccessibilityTextPatternInfo? ComputeTextPattern(Element element)
     {
         if (element is not TextElement) return null;
-        var value = Normalize(CollectVisibleText(element));
+        var value = CollectVisibleText(element);
         int start = 0, end = 0;
         if (_root.Selection.TryGetSelectionRange(element, out int rangeStart, out int rangeEnd))
         {
@@ -624,8 +580,11 @@ public sealed partial class AccessibilityTree
         return double.TryParse(value.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double result) ? result : null;
     }
 
+    // The common leaf case already owns its text. Do not allocate a stack and
+    // two builders per node merely to append and then trim a trailing space.
     static string CollectVisibleText(Element root)
     {
+        if (root.Children.Count == 0) return root is TextElement leaf ? Normalize(leaf.Content ?? "") : "";
         var sb = new StringBuilder();
         if (root is TextElement rootText && rootText.Content is { Length: > 0 } rootContent)
             sb.Append(rootContent).Append(' ');
@@ -651,12 +610,16 @@ public sealed partial class AccessibilityTree
             var kids = element.Children;
             for (int i = kids.Count - 1; i >= 0; i--) stack.Push(kids[i]);
         }
-        return sb.ToString();
+        return Normalize(sb.ToString());
     }
 
     static string Normalize(string text)
     {
-        if (text.Length == 0) return "";
+        int i = 0;
+        while (i < text.Length && (!char.IsWhiteSpace(text[i]) ||
+               (text[i] == ' ' && i > 0 && i + 1 < text.Length && !char.IsWhiteSpace(text[i + 1])))) i++;
+        if (i == text.Length) return text;
+
         var sb = new StringBuilder(text.Length);
         bool space = false;
         foreach (char c in text)
@@ -691,7 +654,7 @@ public sealed partial class AccessibilityTree
 
     // ------------------------------------------------------------ 状态与动作
 
-    static AccessibilityState ComputeState(Element element, string role)
+    static AccessibilityState ComputeState(Element element, string role, AccessibilityLiveRegion live)
     {
         var state = AccessibilityState.None;
 
@@ -720,7 +683,7 @@ public sealed partial class AccessibilityTree
             || Truthy(element.GetAttribute("readonly")))
             state |= AccessibilityState.ReadOnly;
         if (Truthy(element.GetAttribute("aria-multiselectable"))) state |= AccessibilityState.MultiSelectable;
-        if (ComputeLiveRegion(element, role) != AccessibilityLiveRegion.Off) state |= AccessibilityState.LiveRegion;
+        if (live != AccessibilityLiveRegion.Off) state |= AccessibilityState.LiveRegion;
         if (IsStaticTextRole(role) || role == "heading") state |= AccessibilityState.ReadOnly;
         return state;
     }
@@ -804,8 +767,9 @@ public sealed partial class AccessibilityTree
         for (int i = 0; i < _nodes.Count; i++)
         {
             var node = _nodes[i];
-            var childIds = new string[node.Children.Count];
-            for (int c = 0; c < childIds.Length; c++) childIds[c] = node.Children[c].Id;
+            var children = node.Children;
+            string[] childIds = children.Count == 0 ? [] : new string[children.Count];
+            for (int c = 0; c < childIds.Length; c++) childIds[c] = children[c].Id;
             nodes[i] = new AccessibilityNodeSnapshot
             {
                 Id = node.Id,
@@ -831,10 +795,14 @@ public sealed partial class AccessibilityTree
         return new AccessibilitySnapshot { Version = _version, RootId = _rootNode?.Id, Nodes = nodes };
     }
 
+    static readonly IReadOnlyList<string> s_readOnly = Array.AsReadOnly<string>(["readonly"]);
+    static readonly IReadOnlyList<AccessibilityActionKind> s_scrollOnly = Array.AsReadOnly<AccessibilityActionKind>([AccessibilityActionKind.ScrollIntoView]);
+
     static IReadOnlyList<string> StateNames(AccessibilityState state)
     {
         if (state == AccessibilityState.None) return Array.Empty<string>();
-        var names = new List<string>(4);
+        if (state == AccessibilityState.ReadOnly) return s_readOnly;
+        List<string> names = [with(capacity: System.Numerics.BitOperations.PopCount((uint)state))];
         if ((state & AccessibilityState.Disabled) != 0) names.Add("disabled");
         if ((state & AccessibilityState.Checked) != 0) names.Add("checked");
         if ((state & AccessibilityState.Mixed) != 0) names.Add("mixed");
@@ -855,7 +823,8 @@ public sealed partial class AccessibilityTree
     static IReadOnlyList<AccessibilityActionKind> ActionKinds(AccessibilityAction actions)
     {
         if (actions == AccessibilityAction.None) return Array.Empty<AccessibilityActionKind>();
-        var list = new List<AccessibilityActionKind>(4);
+        if (actions == AccessibilityAction.ScrollIntoView) return s_scrollOnly;
+        List<AccessibilityActionKind> list = [with(capacity: System.Numerics.BitOperations.PopCount((uint)actions))];
         if ((actions & AccessibilityAction.Invoke) != 0) list.Add(AccessibilityActionKind.Invoke);
         if ((actions & AccessibilityAction.Focus) != 0) list.Add(AccessibilityActionKind.Focus);
         if ((actions & AccessibilityAction.Toggle) != 0) list.Add(AccessibilityActionKind.Toggle);

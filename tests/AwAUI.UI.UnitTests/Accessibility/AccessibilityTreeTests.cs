@@ -20,6 +20,44 @@ public class AccessibilityTreeTests
     }
 
     [Fact]
+    public void Static_text_normalization_keeps_mnemonics_in_pattern_and_preserves_label_precedence()
+    {
+        var root = Mount(new Div { Children =
+        {
+            new Text("  &Open\t  file\n") { Id = "text" },
+            new Text("  raw\u3000value ") { Id = "named", AriaLabel = "Name" },
+            new Text("普通 文字") { Id = "plain" },
+        } });
+        var tree = Tree(root);
+        Assert.Equal("Open file", tree.FindById("text")!.Name);
+        Assert.Equal("&Open file", tree.FindById("text")!.TextPattern!.Value);
+        Assert.Equal("Name", tree.FindById("named")!.Name);
+        Assert.Equal("raw value", tree.FindById("named")!.TextPattern!.Value);
+        Assert.Equal("普通 文字", tree.FindById("plain")!.Name);
+        var snapshot = tree.CreateSnapshot();
+        var states = snapshot.Find("text")!.States;
+        Assert.Equal("readonly", Assert.Single(states));
+        if (states is IList<string> mutable) Assert.Throws<NotSupportedException>(() => mutable[0] = "bad");
+        Assert.Empty(snapshot.Find("plain")!.ChildIds);
+        Assert.Equal("readonly", Assert.Single(snapshot.Find("plain")!.States));
+    }
+
+    [Fact]
+    public void References_resolve_once_per_chain_not_across_name_and_description()
+    {
+        var tree = Tree(Mount(new Div { Children =
+        {
+            new Text("one") { Id = "a", Attributes = { ["aria-labelledby"] = "a" } },
+            new Text("two") { Id = "b" },
+            new Button { Id = "subject", Attributes = { ["aria-labelledby"] = "a missing b a", ["aria-describedby"] = "b a" } },
+        } }));
+        var node = tree.FindById("subject")!;
+        Assert.Equal("one two", node.Name);
+        Assert.Equal("two one", node.Description);
+        Assert.Equal(new[] { "a", "missing", "b", "a" }, node.LabelledBy);
+    }
+
+    [Fact]
     public void Name_precedence_is_labelledby_then_aria_label_then_alt_then_text_then_title()
     {
         var root = Mount(new Div

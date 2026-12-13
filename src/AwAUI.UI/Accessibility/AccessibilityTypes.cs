@@ -218,7 +218,7 @@ public sealed class AccessibilityTextInfo
 /// </summary>
 public sealed class AccessibilityNode
 {
-    readonly List<AccessibilityNode> _children = new();
+    List<AccessibilityNode>? _children;
 
     internal AccessibilityNode(string id, Element element, AccessibilityTree tree)
     {
@@ -260,7 +260,7 @@ public sealed class AccessibilityNode
     public AccessibilityNode? Parent { get; internal set; }
 
     /// <summary>子节点，按树序。</summary>
-    public IReadOnlyList<AccessibilityNode> Children => _children;
+    public IReadOnlyList<AccessibilityNode> Children => _children is null ? [] : _children;
 
     /// <summary><c>aria-labelledby</c> 引用的节点标识。</summary>
     public IReadOnlyList<string> LabelledBy { get; internal set; } = Array.Empty<string>();
@@ -355,7 +355,7 @@ public sealed class AccessibilityNode
     internal void AddChild(AccessibilityNode child)
     {
         child.Parent = this;
-        _children.Add(child);
+        (_children ??= []).Add(child);
     }
 
     /// <summary>

@@ -477,6 +477,9 @@ public sealed partial class RenderPipeline : FramePipeline
         int styled = StylePass(root);
         double styleMs = FrameClock.ElapsedMs(sw);
         sw = Stopwatch.GetTimestamp();
+        // A second layout callback may replace more than the suffix seen by the first one.
+        _textTailDamage?.Clear();
+        _firstTextLayoutPass = true;
         int paragraphs = LayoutPass(root, out bool layoutRan, out bool geometryChanged);
         // 容器查询：查询容器的尺寸由布局给出，依赖它的元素在布局之后重算样式并再布局（有上限，RenderPipeline.Containers.cs）。
         // 不只在本帧布局过时检查：上一帧布局完成事件之后的再布局也可能改变了容器尺寸（只比较登记的容器，开销与容器数成正比）

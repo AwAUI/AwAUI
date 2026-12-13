@@ -23,6 +23,26 @@ jobs:
       # 编译全部目标：net10.0 / net11.0（库与测试；含 AwAUI.Wayland.UnitTests、AwAUI.LanguageServer.UnitTests、AwAUI.Charts.UnitTests、AwAUI.Mobile.UnitTests）
       - run: dotnet build AwAUI.slnx -c Release
       - run: dotnet test AwAUI.slnx -c Release --no-build --logger "console;verbosity=normal"
+      - name: Smoke test the packaged awaui CLI
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = Join-Path $env:RUNNER_TEMP 'awaui-cli-smoke'
+          $feed = Join-Path $root 'feed'
+          dotnet pack src/tools/AwAUI.Cli/AwAUI.Cli.csproj -c Release --no-restore -o $feed
+          # Do not fall back to the repository's templates or an installed tool.
+          Set-Location $root
+          $env:DOTNET_CLI_HOME = $root
+          $env:NUGET_PACKAGES = Join-Path $root 'packages'
+          dotnet tool update --global AwAUI.Cli --source $feed
+          $cli = Join-Path $root '.dotnet/tools/awaui'
+          if ($IsWindows) { $cli += '.exe' }
+          & $cli --version
+          & $cli new SmokeApp
+          & $cli agent init SmokeApp
+          foreach ($file in 'SmokeApp.csproj', '.agents/skills/awaui-debug/SKILL.md', '.claude/skills/awaui-debug/SKILL.md') {
+            if (!(Test-Path (Join-Path 'SmokeApp' $file))) { throw "Missing $file" }
+          }
       - name: Setup Node.js for vscode-awaui tests
         if: runner.os == 'Linux'
         uses: actions/setup-node@v4

@@ -245,6 +245,27 @@ public sealed partial class RenderPipeline
     bool _damageAll = true;
     readonly List<RenderBox> _damageBoxes = new();
 
+    // A text-only update still records a complete list. Narrow only the raster damage,
+    // in the box's own coordinate space, before mapping through ancestor effects.
+    Dictionary<RenderBox, float>? _textTailDamage;
+    long _paintedSelectionVersion;
+    bool _firstTextLayoutPass;
+
+    Rect DamageInk(RenderBox b)
+    {
+        if (_textTailDamage is null || !_textTailDamage.TryGetValue(b, out float top)
+            || _scrollRepaint || _forceRepaint || b.HasEffects || b.Element.HasVisualSlotOrOverride
+            || b.Paragraph is not { } paragraph || _root is null || _root.Selection.HasSelection
+            || _root.Selection.SelectionVersion != _paintedSelectionVersion)
+            return InkInRoot(b);
+
+        var ink = b.Ink;
+        float y = b.ContentY + top - GlyphExtentEm * paragraph.MaxFontSize - 1;
+        if (y <= ink.Top || y >= ink.Bottom) return InkInRoot(b);
+        var suffix = Rect.FromLTRB(ink.Left, y, ink.Right, ink.Bottom);
+        return _effectsSeen ? MapDamageToRoot(b.Element.Parent, suffix) : suffix;
+    }
+
     /// <summary>损伤分解的最大矩形数；再多就退回单个包围盒（宿主与后端逐矩形重放的成本随矩形数线性增长）。</summary>
     const int MaxDamageRects = 4;
 
@@ -353,7 +374,7 @@ public sealed partial class RenderPipeline
         if (!_damageAll)
         {
             foreach (var b in _damageBoxes)
-                if (b.HasBox && b.Element.IsAttached) AddDamage(InkInRoot(b));
+                if (b.HasBox && b.Element.IsAttached) AddDamage(DamageInk(b));
         }
         try
         {
@@ -438,6 +459,8 @@ public sealed partial class RenderPipeline
         _damageAll = false;
         _damage = Rect.Empty;
         _damageBoxes.Clear();
+        _textTailDamage?.Clear();
+        _paintedSelectionVersion = root.Selection.SelectionVersion;
         _damageRects.Clear();
         _damageRectsCollapsed = false;
         _paintSerial++;
@@ -778,7 +801,7 @@ public sealed partial class RenderPipeline
         if (_damageAll || b.DamageSerial == _paintSerial) return;
         b.DamageSerial = _paintSerial;
         // 墨迹位于父元素的空间：经祖先的变换 / 滤镜映射到根空间
-        AddDamage(InkInRoot(b));
+        AddDamage(DamageInk(b));
         _damageBoxes.Add(b);
     }
 
@@ -869,6 +892,7 @@ public sealed partial class RenderPipeline
     {
         // 整体移位：全部像素随之移动，新旧墨迹都计入。只是尺寸变化：自身没有任何随尺寸变化的外观时不计入整个墨迹——
         // 移动了的子元素各自报告几何变化，插入 / 移除的子元素各自计入损伤（往长列表追加一行时，列表容器变高不再整屏重画）
+        _textTailDamage?.Remove(b);
         if (!self || SizeChangeRepaintsSelf(b)) DamageBox(b);
         var target = self ? b : b.Element.Parent?.Render;
         if (target is not null) InvalidateCache(target);

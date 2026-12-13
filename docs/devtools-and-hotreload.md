@@ -4,6 +4,35 @@ AwAUI ships with an integrated F12 DevTools inspector (`AwAUI.DevTools` + `AwAUI
 
 ---
 
+## Agent debugging (Codex and Claude Code)
+
+Run `awaui agent init` at the project root, or use `awaui agent init <directory> --target codex` or `--target claude`. This installs the project skill and appends a short routing hint to `AGENTS.md` and/or `CLAUDE.md`. Restart the agent session to pick it up. Repeating init preserves existing instructions and refuses to replace a different skill. This checkout already includes both integrations.
+
+From the repository root, if the CLI is not on PATH:
+
+```sh
+dotnet build src/tools/AwAUI.Cli -f net11.0
+# Use this executable for awaui in both terminals:
+src/tools/AwAUI.Cli/bin/Debug/net11.0/awaui dev --agent samples/TodoApp -- --software
+```
+
+In another terminal, use the same CLI:
+
+```sh
+awaui debug snapshot --project samples/TodoApp
+awaui debug inspect '.title'
+# Change .title font-size in App.awaui.css from 22px to 30px and save.
+awaui debug verify '.title' --since <revision> --expect 'font-size=30px'
+awaui debug screenshot
+awaui debug logs
+```
+
+Replace `<revision>` with the full window ID and counter from the snapshot, including the colon. Use `--project` or `--session` to disambiguate windows. Use a unique CSS selector or a window-local `eN` reference. A snapshot is limited to 256 nodes and 48 levels; pass a selector to scope it. Source locations are optional. Use `--json` for structured results. Errors and timeouts return a nonzero exit code.
+
+`verify` waits for a hot reload notification followed by a rendered frame in that same window. A restarted process needs a fresh baseline. The notification does not identify the originating edit: check the result, particularly if multiple people are editing. `--expect` checks one exact text, box width/height (logical pixels, no units), or reported computed style. Use `--screenshot` to request a PNG, or `--timeout 30000` to change the 15-second deadline. The watcher can restart for unsupported edits; do not automate restart prompts for a user's session.
+
+Use a trusted local desktop Debug project with diagnostics enabled. Only `dev --agent` opts into the current-user named pipe and watch log. It exposes no input or mutation commands. Snapshots omit editor values; visible text, screenshots and console logs can still contain sensitive data. PNGs and session files live under the user's local application data directory in `AwAUI/debug-v1`, outside the project. Remove sensitive captures after use.
+
 ## Built-in F12 DevTools (`AwAUI.DevTools`)
 
 Every `UIHost` can attach DevTools in three deployment modes:

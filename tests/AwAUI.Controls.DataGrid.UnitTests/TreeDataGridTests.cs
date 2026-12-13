@@ -54,6 +54,26 @@ public class TreeDataGridTests
             .ToList();
 
     [Fact]
+    public void Selection_delta_contains_models_and_preserves_callback_order()
+    {
+        var items = SampleTree();
+        var grid = new TreeDataGrid { Style = "width:400px;height:240px;", Source = CreateSource(items) };
+        var h = new UIHarness(() => grid);
+        var rows = Rows(h);
+        var order = new List<string>();
+        var events = new List<DataGridSelectionChangedEventArgs>();
+        grid.SelectedIndexChanged = i => order.Add("index:" + i);
+        grid.SelectionChanged += (_, e) => { order.Add("delta:" + e.SelectedIndex); events.Add(e); };
+        h.Click(rows[0]);
+        h.Click(rows[1]);
+        Assert.Equal(new[] { "index:0", "delta:0", "index:1", "delta:1" }, order);
+        Assert.Same(items[0], Assert.Single(events[0].SelectedItems));
+        Assert.Same(items[0], Assert.Single(events[1].RemovedItems));
+        Assert.Same(items[1], Assert.Single(events[1].AddedItems));
+        Assert.Same(items[1], Assert.Single(grid.SelectedItems));
+    }
+
+    [Fact]
     public void Hierarchical_source_flattens_and_toggles_expand_collapse()
     {
         var source = CreateSource();
