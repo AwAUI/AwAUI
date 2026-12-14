@@ -8,7 +8,7 @@
         </div>
 
         <div class="counter-row">
-            <Button Class="primary" @onclick="Increment">点击计数：@_count</Button>
+            <Button Class="primary" @onclick="Increment">点击计数：@Count</Button>
             <Button Class="ghost" @onclick="Reset">重置</Button>
             <text class="summary">@Summary</text>
         </div>
@@ -36,11 +36,11 @@
         new(3, "60fps", "高频拖拽与动画使用 BindVisual / SetVisualOverride，避免在 16ms 回调里写 State。"),
     ];
 
-    [Computed] string Summary => _count == 0 ? "尚未点击" : $"已累计点击 {_count} 次";
+    [Computed] string Summary => Count == 0 ? "尚未点击" : $"已累计点击 {Count} 次";
 
-    void Increment() => _count++;
+    void Increment() => Count++;
 
-    void Reset() => _count = 0;
+    void Reset() => Count = 0;
 }
 
 <style>
