@@ -419,6 +419,14 @@ public sealed class WebViewControllerTests
     }
 
     [Fact]
+    public void Bridge_protocol_normalizes_document_url_to_origin()
+    {
+        Assert.Equal("https://example.com", WebViewBridgeProtocol.NormalizeOrigin("HTTPS://Example.COM:443/path/page.html?q=1#top"));
+        Assert.Equal("http://127.0.0.1:8080", WebViewBridgeProtocol.NormalizeOrigin("http://127.0.0.1:8080/a/b.html"));
+        Assert.Equal("app://local", WebViewBridgeProtocol.NormalizeOrigin("app://local/index.html"));
+    }
+
+    [Fact]
     public void Bridge_protocol_escapes_dangerous_characters_in_js_literals()
     {
         string encoded = WebViewBridgeProtocol.EncodeJsStringLiteral("a\"b\\c\n</script>\u2028\u2029");
