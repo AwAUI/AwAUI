@@ -208,4 +208,21 @@ internal static partial class BrowserInterop
 
     [JSImport("notificationClearAll", ModuleName)]
     public static partial void NotificationClearAll();
+
+    // ---------------------------------------------------------------- Browser History / Location API
+
+    [JSImport("historyInit", ModuleName)]
+    public static partial void HistoryInit();
+
+    [JSImport("historyGetLocation", ModuleName)]
+    public static partial string? HistoryGetLocation();
+
+    [JSImport("historyPush", ModuleName)]
+    public static partial void HistoryPush(string location);
+
+    [JSImport("historyReplace", ModuleName)]
+    public static partial void HistoryReplace(string location);
+
+    [JSImport("historyGo", ModuleName)]
+    public static partial void HistoryGo(int delta);
 }
