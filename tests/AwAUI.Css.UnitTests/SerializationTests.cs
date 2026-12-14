@@ -86,6 +86,25 @@ public class SerializationTests
     }
 
     [Fact]
+    public void Large_integers_match_BigInteger_serialization()
+    {
+        double[] samples =
+        [
+            1e15, -1e15, 1e15 + 0.75, -1e15 - 0.75,
+            4503599627370495.0, 4503599627370496.0, 9007199254740992.0,
+            1e20, -1e20, 1.234567890123456e30, 1e100, -1e200,
+            double.MaxValue, -double.MaxValue,
+        ];
+        foreach (double v in samples)
+        {
+            var sb = new System.Text.StringBuilder();
+            CssSerializer.AppendLargeInteger(sb, v);
+            var expected = new System.Numerics.BigInteger(v).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            Assert.Equal(expected, sb.ToString());
+        }
+    }
+
+    [Fact]
     public void Random_token_sequences_roundtrip()
     {
         var rnd = new Random(7);

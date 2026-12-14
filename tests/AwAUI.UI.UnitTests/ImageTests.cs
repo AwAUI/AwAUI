@@ -458,4 +458,33 @@ public partial class ImageTests
         Assert.Equal(0, Img(h).CurrentFrame);
         Assert.NotNull(Img(h).Content?.Animation);
     }
+
+    [Fact]
+    public void File_uri_and_percent_decoding_match_system_uri()
+    {
+        string[] uris =
+        [
+            "file:///Users/test/a%20b/icon.png",
+            "file:///tmp/hello%23world.svg?v=1#frag",
+            "file:///tmp/%E4%B8%AD%E6%96%87%20file.png",
+        ];
+        foreach (string uri in uris)
+        {
+            Assert.Equal(new Uri(uri).LocalPath, ImageSource.ParseFileUriLocalPath(uri));
+        }
+        // RFC 8089: file://localhost/path 指向本机路径
+        Assert.Equal("/tmp/hello#world.svg", ImageSource.ParseFileUriLocalPath("file://localhost/tmp/hello%23world.svg?v=1#frag"));
+
+        string[] payloads =
+        [
+            "plain-text",
+            "%3Csvg%20width%3D%2210%22%3E%3C%2Fsvg%3E",
+            "%E4%B8%AD%E6%96%87+100%25%ZZ",
+        ];
+        foreach (string payload in payloads)
+        {
+            var expected = System.Text.Encoding.UTF8.GetBytes(Uri.UnescapeDataString(payload));
+            Assert.Equal(expected, ImageSource.DecodePercentEncodedBytes(payload));
+        }
+    }
 }

@@ -1,10 +1,21 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using AwAUI.Css.Cascade;
 using AwAUI.Css.Selectors;
 using AwAUI.Css.Values;
 
 namespace AwAUI.Css.Animation;
+
+/// <summary>CSS 动画与过渡引擎裁剪开关（默认 <c>true</c>；不需要 CSS 动画/过渡的 NativeAOT 发布可设为 <c>false</c> 以整块裁剪动画引擎）。</summary>
+public static class CssAnimationFeatures
+{
+    public const string SwitchName = "AwAUI.Css.Animation.Enabled";
+
+    [FeatureSwitchDefinition(SwitchName)]
+    public static bool IsEnabled { get; } =
+        !AppContext.TryGetSwitch(SwitchName, out bool enabled) || enabled;
+}
 
 /// <summary>
 /// CSS 动画引擎（CSS Transitions 1/2、CSS Animations 1、Web Animations 1 的时间模型）：在级联结果上叠加动画与过渡的值，维护每个元素的

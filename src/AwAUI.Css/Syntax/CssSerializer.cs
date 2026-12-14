@@ -142,12 +142,75 @@ public static class CssSerializer
         if (type == CssNumberType.Integer)
         {
             if (Math.Abs(value) < 1e15) sb.Append(FormatNumber(value));
-            else sb.Append(new System.Numerics.BigInteger(value).ToString(CultureInfo.InvariantCulture));
+            else AppendLargeInteger(sb, value);
             return;
         }
         string text = FormatNumber(value);
         sb.Append(text);
         if (text.IndexOf('.') < 0 && text.IndexOf('E') < 0 && text.IndexOf('e') < 0) sb.Append(".0");
+    }
+
+    /// <summary>
+    /// 精确写出绝对值不小于 1e15 的有限 IEEE-754 双精度整数（向零截断，输出与 <c>BigInteger.ToString()</c> 逐位一致），
+    /// 避免在 NativeAOT 发布中因单处调用拖入 <c>System.Runtime.Numerics</c>。
+    /// </summary>
+    internal static void AppendLargeInteger(StringBuilder sb, double value)
+    {
+        if (value < 0)
+        {
+            sb.Append('-');
+            value = -value;
+        }
+        value = Math.Truncate(value);
+        ulong bits = BitConverter.DoubleToUInt64Bits(value);
+        int exp = (int)((bits >> 52) & 0x7FFUL) - 1023;
+        ulong mantissa = (bits & 0x000F_FFFF_FFFF_FFFFUL) | 0x0010_0000_0000_0000UL;
+        int shift = exp - 52;
+        if (shift <= 0)
+        {
+            ulong exact = shift == 0 ? mantissa : mantissa >> -shift;
+            sb.Append(exact.ToString(CultureInfo.InvariantCulture));
+            return;
+        }
+
+        // 双精度最大有限值 < 2^1024 < 10^309，以 10^9 为基最多需要 35 个 uint 块。
+        const ulong Base = 1_000_000_000UL;
+        Span<uint> limbs = stackalloc uint[36];
+        limbs[0] = (uint)(mantissa % Base);
+        limbs[1] = (uint)(mantissa / Base);
+        int len = limbs[1] != 0 ? 2 : 1;
+
+        while (shift > 0)
+        {
+            int step = shift > 29 ? 29 : shift;
+            ulong mult = 1UL << step;
+            ulong carry = 0;
+            for (int i = 0; i < len; i++)
+            {
+                ulong prod = limbs[i] * mult + carry;
+                limbs[i] = (uint)(prod % Base);
+                carry = prod / Base;
+            }
+            while (carry != 0)
+            {
+                limbs[len++] = (uint)(carry % Base);
+                carry /= Base;
+            }
+            shift -= step;
+        }
+
+        sb.Append(limbs[len - 1].ToString(CultureInfo.InvariantCulture));
+        Span<char> digits = stackalloc char[9];
+        for (int i = len - 2; i >= 0; i--)
+        {
+            uint v = limbs[i];
+            for (int d = 8; d >= 0; d--)
+            {
+                digits[d] = (char)('0' + (v % 10));
+                v /= 10;
+            }
+            sb.Append(digits);
+        }
     }
 
     static void WriteCodePointEscape(StringBuilder sb, char c)

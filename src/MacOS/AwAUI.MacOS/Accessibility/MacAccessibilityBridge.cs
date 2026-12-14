@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using AwAUI.Platform;
@@ -87,11 +88,18 @@ internal sealed class MacAccessibilityBridge : AccessibilityBridge, IDisposable
         _window = window;
     }
 
+    public const string SwitchName = "AwAUI.MacOS.Accessibility.Enabled";
+
+    [FeatureSwitchDefinition(SwitchName)]
+    internal static bool FeatureEnabled { get; } =
+        !AppContext.TryGetSwitch(SwitchName, out bool enabled) || enabled;
+
     /// <summary>
     /// 创建桥并把它注册到内容视图；不可用（非 macOS、环境变量关闭、类注册失败）时返回 null，绝不抛异常。
     /// </summary>
     public static MacAccessibilityBridge? TryCreate(IntPtr view, IntPtr window)
     {
+        if (!FeatureEnabled) return null;
         if (view == IntPtr.Zero || window == IntPtr.Zero) return null;
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) return null;
         var flag = Environment.GetEnvironmentVariable("AWAUI_MAC_A11Y");

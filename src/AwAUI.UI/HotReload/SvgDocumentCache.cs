@@ -25,7 +25,6 @@ public static class SvgDocumentCache
     static readonly object s_gate = new();
     static readonly Dictionary<string, LinkedListNode<Entry>> s_entries = new(StringComparer.Ordinal);
     static readonly LinkedList<Entry> s_lru = new();
-    static readonly Func<string, SvgDocument> s_defaultFactory = static xml => SvgDocument.Parse(xml);
 
     static int s_capacity = DefaultCapacity;
 
@@ -87,7 +86,7 @@ public static class SvgDocumentCache
         if (TryGet(xml, out var cached))
             return cached!;
 
-        var parsed = (factory ?? s_defaultFactory)(xml);
+        var parsed = factory is not null ? factory(xml) : SvgDocument.Parse(xml);
 
         lock (s_gate)
         {

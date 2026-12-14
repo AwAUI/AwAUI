@@ -126,8 +126,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         // 输入法桥与剪贴板：焦点所在的输入框作为文本输入客户端交给窗口（design/04「IME」）
         Root.Input.TextInputMethod = window.TextInput;
         Root.Input.Clipboard = window.Clipboard;
-        // 无障碍桥（design/10）：平台把语义树暴露给辅助技术；没有桥时不创建语义树
-        _accessibilityConnection = window.Accessibility is { } accessibility
+        // 无障碍桥（design/10）：平台把语义树暴露给辅助技术；没有桥或关闭无障碍开关时不创建语义树
+        _accessibilityConnection = AwAUI.UI.Accessibility.AccessibilityFeatures.IsEnabled && window.Accessibility is { } accessibility
             ? Root.Accessibility.ConnectBridge(accessibility)
             : null;
         _reducedMotion = window.GetFeature<IReducedMotionPreference>();

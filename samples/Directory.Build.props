@@ -45,6 +45,8 @@
   <ItemGroup Condition="'$(NativeAot)' == 'true' and '$(SizeOptimized)' == 'true'">
     <RuntimeHostConfigurationOption Include="AwAUI.Diagnostics.Enabled" Value="false" Trim="true" />
     <RuntimeHostConfigurationOption Include="AwAUI.UI.HotReload.Enabled" Value="false" Trim="true" />
+    <RuntimeHostConfigurationOption Include="AwAUI.UI.DesignMode.Enabled" Value="false" Trim="true" />
     <RuntimeHostConfigurationOption Include="AwAUI.Render.AllowForcedSimdTier" Value="false" Trim="true" />
+    <RuntimeHostConfigurationOption Include="AwAUI.Rhi.Metal.RuntimeShaderCompilation.Enabled" Value="false" Trim="true" />
   </ItemGroup>
 </Project>

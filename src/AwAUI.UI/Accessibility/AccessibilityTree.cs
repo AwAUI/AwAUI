@@ -1,9 +1,20 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using AwAUI.Platform;
 
 namespace AwAUI.UI.Accessibility;
+
+/// <summary>无障碍语义树裁剪开关（默认 <c>true</c>；不需要无障碍桥的嵌入式/极简 NativeAOT 发布可设为 <c>false</c>）。</summary>
+public static class AccessibilityFeatures
+{
+    public const string SwitchName = "AwAUI.UI.Accessibility.Enabled";
+
+    [FeatureSwitchDefinition(SwitchName)]
+    public static bool IsEnabled { get; } =
+        !AppContext.TryGetSwitch(SwitchName, out bool enabled) || enabled;
+}
 
 /// <summary>
 /// 语义树（design/10）：按需从 <see cref="UIRoot"/> 的元素树构建，过滤装饰性盒子与

@@ -29,7 +29,7 @@ public sealed partial class RenderPipeline
 
     void NoteVariablePlan(Element e, RenderBox box, ComputedStyle next, VariablePlan? plan, bool full)
     {
-        if (next.IsAnimatedSample || CssAnimator.HasAnimationDeclarations(next) || (_cssAnimations.Count != 0 && _cssAnimations.ContainsKey(e))
+        if (next.IsAnimatedSample || (CssAnimationFeatures.IsEnabled && (CssAnimator.HasAnimationDeclarations(next) || (_cssAnimations.Count != 0 && _cssAnimations.ContainsKey(e))))
             || e is InputElement || next.Display == CssDisplay.ListItem || (_invalidation.UsesGeneratedContent && _invalidation.MayGenerateContent(e))
             || _invalidation.UsesFirstLine || _invalidation.UsesFirstLetter)
             plan = VariablePlan.Recalculate;

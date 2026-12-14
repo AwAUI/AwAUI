@@ -231,11 +231,93 @@ public abstract class ImageSource : IEquatable<ImageSource>
                     throw new InvalidDataException("data: URI 的 base64 无效。", ex);
                 }
             }
-            var unescaped = Uri.UnescapeDataString(payload);
-            return System.Text.Encoding.UTF8.GetBytes(unescaped);
+            return DecodePercentEncodedBytes(payload);
         }
 
         public override string ToString() => _uri.Length <= 48 ? _uri : _uri.Substring(0, 48) + "…";
+    }
+
+    /// <summary>
+    /// 轻量百分号解码为 UTF-8 字节序列（与 <c>Encoding.UTF8.GetBytes(Uri.UnescapeDataString(s))</c> 等价，
+    /// 避免在 NativeAOT 发布中整块拖入 <c>System.Private.Uri</c>）。
+    /// </summary>
+    internal static byte[] DecodePercentEncodedBytes(string input)
+    {
+        if (input.IndexOf('%') < 0) return System.Text.Encoding.UTF8.GetBytes(input);
+        var buf = new byte[System.Text.Encoding.UTF8.GetMaxByteCount(input.Length)];
+        int written = 0;
+        int i = 0;
+        while (i < input.Length)
+        {
+            if (input[i] == '%' && i + 2 < input.Length
+                && TryHexDigit(input[i + 1], out int hi)
+                && TryHexDigit(input[i + 2], out int lo))
+            {
+                buf[written++] = (byte)((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+            int start = i;
+            while (i < input.Length && !(input[i] == '%' && i + 2 < input.Length
+                && TryHexDigit(input[i + 1], out _) && TryHexDigit(input[i + 2], out _)))
+            {
+                i++;
+            }
+            written += System.Text.Encoding.UTF8.GetBytes(input, start, i - start, buf, written);
+        }
+        var result = new byte[written];
+        Buffer.BlockCopy(buf, 0, result, 0, written);
+        return result;
+    }
+
+    /// <summary>解析 <c>file://</c> URI 为本地文件系统路径，避免引入 <c>System.Private.Uri</c>。</summary>
+    internal static string ParseFileUriLocalPath(string uri)
+    {
+        // 去掉 "file://" 前缀以及可选的 ?query / #fragment
+        int start = 7;
+        int end = uri.Length;
+        for (int i = start; i < uri.Length; i++)
+        {
+            if (uri[i] == '?' || uri[i] == '#') { end = i; break; }
+        }
+        string rest = uri.Substring(start, end - start);
+        string rawPath;
+        string? uncHost = null;
+        if (rest.Length == 0 || rest[0] == '/')
+        {
+            rawPath = rest;
+        }
+        else
+        {
+            int slash = rest.IndexOf('/');
+            string host = slash < 0 ? rest : rest.Substring(0, slash);
+            rawPath = slash < 0 ? string.Empty : rest.Substring(slash);
+            if (!string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+                uncHost = host;
+        }
+        string decoded = System.Text.Encoding.UTF8.GetString(DecodePercentEncodedBytes(rawPath));
+        if (uncHost is not null)
+        {
+            return System.IO.Path.DirectorySeparatorChar == '\\'
+                ? "\\\\" + uncHost + decoded.Replace('/', '\\')
+                : "//" + uncHost + decoded;
+        }
+        if (System.IO.Path.DirectorySeparatorChar == '\\')
+        {
+            if (decoded.Length >= 3 && decoded[0] == '/' && char.IsLetter(decoded[1]) && decoded[2] == ':')
+                decoded = decoded.Substring(1);
+            return decoded.Replace('/', '\\');
+        }
+        return decoded;
+    }
+
+    static bool TryHexDigit(char c, out int value)
+    {
+        if (c >= '0' && c <= '9') { value = c - '0'; return true; }
+        if (c >= 'a' && c <= 'f') { value = c - 'a' + 10; return true; }
+        if (c >= 'A' && c <= 'F') { value = c - 'A' + 10; return true; }
+        value = 0;
+        return false;
     }
 
     sealed class UriImageSource : ImageSource
@@ -268,7 +350,7 @@ public abstract class ImageSource : IEquatable<ImageSource>
                 }
             }
             if (_kind == Kind.Resource) throw new FileNotFoundException("找不到图片资源：" + _uri);
-            var path = _uri.StartsWith("file://", StringComparison.OrdinalIgnoreCase) ? new Uri(_uri).LocalPath : _uri;
+            var path = _uri.StartsWith("file://", StringComparison.OrdinalIgnoreCase) ? ParseFileUriLocalPath(_uri) : _uri;
             if (!System.IO.Path.IsPathRooted(path)) path = System.IO.Path.Combine(context.BaseDirectory ?? AppContext.BaseDirectory, path);
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             return ImageContent.Decode(ImageLoadContext.ReadAll(fs, context.MaxEncodedBytes), context);

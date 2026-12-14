@@ -66,18 +66,25 @@ public sealed partial class RenderPipeline
     void BeginAnimationFrame(UIRoot root)
     {
         var clock = root.Clock;
-        var animator = Animator;
-        animator.Instant = clock is null;
         _animationTime = clock is null ? 0 : clock.Now.TotalSeconds;
         root.TickMotion(_animationTime);
+        if (!CssAnimationFeatures.IsEnabled) return;
+        var animator = Animator;
+        animator.Instant = clock is null;
         if (_cssAnimations.Count > 0) AnimationTickPass();
     }
 
     /// <summary>样式阶段为一个元素重算样式：级联，然后（有动画声明或状态时）叠加动画与过渡。</summary>
     ComputedStyle ResolveStyle(Element e, RenderBox box, ComputedStyle? parent, out AwAUI.Css.Cascade.StyleEngine.VariablePlan? plan)
     {
-        var animator = Animator;
         var view = box.GetView(this);
+        if (!CssAnimationFeatures.IsEnabled)
+        {
+            var style = _engine.Resolve(view, parent);
+            plan = _engine.LastVariablePlan;
+            return style;
+        }
+        var animator = Animator;
         var baseStyle = animator.ResolveBase(view, parent);
         plan = _engine.LastVariablePlan;
         AnimationEntry? entry = null;
@@ -228,6 +235,7 @@ public sealed partial class RenderPipeline
     /// <summary>帧末（绘制之后）：派发事件，并为下一次需要采样的时刻请求帧或安排定时器。</summary>
     void EndAnimationFrame(UIRoot root)
     {
+        if (!CssAnimationFeatures.IsEnabled) return;
         if (_pendingAnimationEvents.Count > 0) DispatchAnimationEvents(root);
         _hasRunningAnimations = false;
         if (_cssAnimations.Count == 0)

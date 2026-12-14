@@ -152,6 +152,7 @@ internal sealed class BackgroundImageSet : IImageUser
     /// </summary>
     public DisplayList GetSvgList(SvgDocument doc, float width, float height)
     {
+        if (!ImageContent.IsSvgEnabled) return DisplayList.Empty;
         _svgLists ??= new();
         for (int i = 0; i < _svgLists.Count; i++)
         {

@@ -147,19 +147,26 @@ public sealed partial class RenderPipeline
         {
             try
             {
-                var animator = Animator;
-                var baseStyle = animator.ResolveBase(view, box.Style, kind);
-                bool generates = GeneratedText(baseStyle) is not null;
-                if ((state is not null || generates) && (state is not null || CssAnimator.HasAnimationDeclarations(baseStyle)))
+                if (!CssAnimationFeatures.IsEnabled)
                 {
-                    _animationEventScratch.Clear();
-                    ps = animator.Animate(view, baseStyle, box.Style, kind, slot?.Render?.Style, IsParentRendered(e), ref state, _animationTime,
-                        _animationEventScratch);
-                    QueueAnimationEvents(e);
+                    ps = _engine.Resolve(view, box.Style, kind, null);
                 }
                 else
                 {
-                    ps = baseStyle;
+                    var animator = Animator;
+                    var baseStyle = animator.ResolveBase(view, box.Style, kind);
+                    bool generates = GeneratedText(baseStyle) is not null;
+                    if ((state is not null || generates) && (state is not null || CssAnimator.HasAnimationDeclarations(baseStyle)))
+                    {
+                        _animationEventScratch.Clear();
+                        ps = animator.Animate(view, baseStyle, box.Style, kind, slot?.Render?.Style, IsParentRendered(e), ref state, _animationTime,
+                            _animationEventScratch);
+                        QueueAnimationEvents(e);
+                    }
+                    else
+                    {
+                        ps = baseStyle;
+                    }
                 }
             }
             catch (InsufficientExecutionStackException)
@@ -246,6 +253,7 @@ public sealed partial class RenderPipeline
     /// <summary>伪元素不再生成（content/display 或原始元素隐藏）时取消其动画与过渡；事件派发给原始元素，事件的 pseudoElement 仍指示伪元素。</summary>
     void CancelGeneratedAnimation(GeneratedContentElement g, Element eventTarget)
     {
+        if (!CssAnimationFeatures.IsEnabled) return;
         if (!_cssAnimations.TryGetValue(g, out var entry)) return;
         _animationEventScratch.Clear();
         Animator.Cancel(entry.State, _animationTime, _animationEventScratch);

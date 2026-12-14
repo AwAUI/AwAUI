@@ -231,7 +231,7 @@ public sealed partial class RenderPipeline
         }
         else if (use.Content is { } content)
         {
-            if (content.Vector is { } doc)
+            if (ImageContent.IsSvgEnabled && content.Vector is { } doc)
             {
                 var slotRef = m.ListImage;
                 DisplayList list;

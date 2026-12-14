@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -19,6 +20,25 @@ public sealed class MetalDevice : GpuDevice
 {
     /// <summary>同时在 GPU 上执行的命令列表上限；超出时 <see cref="BeginCommands"/> 等待最早的一个。</summary>
     public const int MaxFramesInFlight = 3;
+
+    public const string RuntimeShaderCompilationSwitchName = "AwAUI.Rhi.Metal.RuntimeShaderCompilation.Enabled";
+    public const string GenericMetallibSwitchName = "AwAUI.Rhi.Metal.GenericMetallib.Enabled";
+
+    /// <summary>
+    /// 运行时 MSL 源码编译回退开关（默认 <c>true</c>）。
+    /// 设为 <c>false</c> 时仅使用预编译 <c>.metallib</c>，可在 NativeAOT 发布中彻底裁剪内嵌 MSL 源码字符串（约 92 KiB）。
+    /// </summary>
+    [FeatureSwitchDefinition(RuntimeShaderCompilationSwitchName)]
+    public static bool IsRuntimeShaderCompilationEnabled { get; } =
+        !AppContext.TryGetSwitch(RuntimeShaderCompilationSwitchName, out bool enabled) || enabled;
+
+    /// <summary>
+    /// 通用 macOS（Intel / 非 Apple4 GPU）内嵌 <c>.metallib</c> 裁剪开关（默认 <c>true</c>）。
+    /// 仅面向 Apple Silicon 的发布可设为 <c>false</c> 以额外裁剪约 78 KiB 字节码。
+    /// </summary>
+    [FeatureSwitchDefinition(GenericMetallibSwitchName)]
+    public static bool IsGenericMetallibEnabled { get; } =
+        !AppContext.TryGetSwitch(GenericMetallibSwitchName, out bool enabled) || enabled;
 
     // 常规 UI 帧的实例与脏区上传通常仅数十 KB：512 KB 起步可避免 3 帧并发即常驻 12 MB+ 共享显存，
     // 超出单块的大纹理上传仍按需向上取整到 4 KB 分配并在归还后超出上限时立即释放。
@@ -76,7 +96,8 @@ public sealed class MetalDevice : GpuDevice
 
         using (AutoreleasePool.Push())
         {
-            if (TryLoadPrecompiledLibrary(device, metallibPath, hwFbFetch, out var precompiled, out var vf, out var ff, out var pvf, out var pff))
+            uint shaderFingerprint;
+            if (TryLoadPrecompiledLibrary(device, metallibPath, hwFbFetch, out var precompiled, out var vf, out var ff, out var pvf, out var pff, out shaderFingerprint))
             {
                 _library = precompiled;
                 _vertexFunction = vf;
@@ -85,7 +106,7 @@ public sealed class MetalDevice : GpuDevice
                 _perspectiveFragmentFunction = pff;
                 UsedPrecompiledLibrary = true;
             }
-            else
+            else if (IsRuntimeShaderCompilationEnabled)
             {
                 var source = NewString(MetalShaders.GetSource(hwFbFetch));
                 var options = New("MTLCompileOptions");
@@ -102,11 +123,17 @@ public sealed class MetalDevice : GpuDevice
                 _fragmentFunction = NewFunction(MetalShaders.FragmentFunction);
                 _perspectiveVertexFunction = NewFunction(MetalShaders.PerspectiveVertexFunction);
                 _perspectiveFragmentFunction = NewFunction(MetalShaders.PerspectiveFragmentFunction);
+                shaderFingerprint = Fnv1a(MetalShaders.Source);
+                if (hwFbFetch) shaderFingerprint = Fnv1a(MetalShaders.FbFetchExtension, shaderFingerprint);
+            }
+            else
+            {
+                throw new GpuException("Metal precompiled library unavailable and runtime MSL compilation is disabled.");
             }
             _fragmentFastFunction = TryNewFunction(MetalShaders.FragmentFastFunction);
             _fragmentFilterFunction = TryNewFunction(MetalShaders.FragmentFilterFunction);
             _fragmentFbFetchFunction = hwFbFetch ? TryNewFunction(MetalShaders.FragmentFbFetchFunction) : IntPtr.Zero;
-            TryOpenBinaryArchive(device, _name, hwFbFetch, out _binaryArchive, out _binaryArchiveArray, out _binaryArchivePath, out _binaryArchiveLoadedFromDisk);
+            TryOpenBinaryArchive(device, _name, shaderFingerprint, out _binaryArchive, out _binaryArchiveArray, out _binaryArchivePath, out _binaryArchiveLoadedFromDisk);
         }
 
         _samplers[(int)GpuSamplerFilter.Nearest] = CreateSampler(Mtl.SamplerFilterNearest);
@@ -129,39 +156,61 @@ public sealed class MetalDevice : GpuDevice
     public bool UsedPrecompiledLibrary { get; }
 
     static bool TryLoadPrecompiledLibrary(IntPtr device, string? metallibPath, bool hwFbFetch,
-        out IntPtr library, out IntPtr vertexFn, out IntPtr fragmentFn, out IntPtr perspVertexFn, out IntPtr perspFragmentFn)
+        out IntPtr library, out IntPtr vertexFn, out IntPtr fragmentFn, out IntPtr perspVertexFn, out IntPtr perspFragmentFn,
+        out uint shaderFingerprint)
     {
         library = IntPtr.Zero;
         vertexFn = IntPtr.Zero;
         fragmentFn = IntPtr.Zero;
         perspVertexFn = IntPtr.Zero;
         perspFragmentFn = IntPtr.Zero;
+        shaderFingerprint = 2166136261u;
 
         IntPtr candidate = IntPtr.Zero;
         if (!string.IsNullOrEmpty(metallibPath))
         {
             candidate = TryOpenMetallibFile(device, metallibPath!);
+            if (candidate != IntPtr.Zero) shaderFingerprint = Fnv1a(metallibPath!, hwFbFetch ? 0x9E3779B9u : 2166136261u);
         }
         else
         {
             // iOS / macOS 应用包若随包提供含 AwAUI 着色器的 default.metallib，或可执行文件同目录存在 AwAUI.metallib，则直接零编译启动
             candidate = Send(device, Sel("newDefaultLibrary"));
-            if (candidate == IntPtr.Zero)
+            if (candidate != IntPtr.Zero)
+            {
+                shaderFingerprint = Fnv1a("default.metallib", hwFbFetch ? 0x9E3779B9u : 2166136261u);
+            }
+            else
             {
                 string? baseDir = AppContext.BaseDirectory;
                 if (!string.IsNullOrEmpty(baseDir))
                 {
                     string p1 = Path.Combine(baseDir, "AwAUI.metallib");
-                    if (File.Exists(p1)) candidate = TryOpenMetallibFile(device, p1);
+                    if (File.Exists(p1))
+                    {
+                        candidate = TryOpenMetallibFile(device, p1);
+                        if (candidate != IntPtr.Zero) shaderFingerprint = Fnv1a(p1, hwFbFetch ? 0x9E3779B9u : 2166136261u);
+                    }
                     if (candidate == IntPtr.Zero)
                     {
                         string p2 = Path.Combine(baseDir, "default.metallib");
-                        if (File.Exists(p2)) candidate = TryOpenMetallibFile(device, p2);
+                        if (File.Exists(p2))
+                        {
+                            candidate = TryOpenMetallibFile(device, p2);
+                            if (candidate != IntPtr.Zero) shaderFingerprint = Fnv1a(p2, hwFbFetch ? 0x9E3779B9u : 2166136261u);
+                        }
                     }
                 }
                 if (candidate == IntPtr.Zero)
                 {
-                    candidate = TryOpenEmbeddedMetallib(device, hwFbFetch ? MetalShaders.AppleMetallib : MetalShaders.GenericMetallib);
+                    ReadOnlySpan<byte> embedded = hwFbFetch
+                        ? MetalShaders.AppleMetallib
+                        : (IsGenericMetallibEnabled ? MetalShaders.GenericMetallib : default);
+                    if (!embedded.IsEmpty)
+                    {
+                        candidate = TryOpenEmbeddedMetallib(device, embedded);
+                        if (candidate != IntPtr.Zero) shaderFingerprint = Fnv1a(embedded);
+                    }
                 }
             }
         }
@@ -239,7 +288,18 @@ public sealed class MetalDevice : GpuDevice
         return h;
     }
 
-    static void TryOpenBinaryArchive(IntPtr device, string deviceName, bool hwFbFetch,
+    static uint Fnv1a(ReadOnlySpan<byte> bytes, uint seed = 2166136261u)
+    {
+        uint h = seed;
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            h ^= bytes[i];
+            h *= 16777619u;
+        }
+        return h;
+    }
+
+    static void TryOpenBinaryArchive(IntPtr device, string deviceName, uint shaderFingerprint,
         out IntPtr archive, out IntPtr archiveArray, out string? archivePath, out bool loadedFromDisk)
     {
         archive = IntPtr.Zero;
@@ -253,8 +313,7 @@ public sealed class MetalDevice : GpuDevice
             if (SendByte(device, Sel("respondsToSelector:"), (ulong)Sel("newBinaryArchiveWithDescriptor:error:")) == 0)
                 return;
 
-            uint hash = Fnv1a(MetalShaders.Source, Fnv1a(deviceName));
-            if (hwFbFetch) hash = Fnv1a(MetalShaders.FbFetchExtension, hash);
+            uint hash = Fnv1a(deviceName, shaderFingerprint);
             string cacheDir = Path.Combine(Path.GetTempPath(), "awaui-metal-cache");
             Directory.CreateDirectory(cacheDir);
             string path = Path.Combine(cacheDir, $"pso-{hash:x8}.bin");

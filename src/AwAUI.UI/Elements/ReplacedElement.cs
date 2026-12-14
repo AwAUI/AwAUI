@@ -331,6 +331,7 @@ internal closed class ReplacedContent
 
         public DisplayList Get(SvgDocument doc, float width, float height, Color currentColor)
         {
+            if (!ImageContent.IsSvgEnabled) return DisplayList.Empty;
             bool colorMatters = doc.UsesCurrentColor;
             if (_list is not null && ReferenceEquals(_doc, doc) && _w == width && _h == height && (!colorMatters || _color.Equals(currentColor)))
                 return _list;
